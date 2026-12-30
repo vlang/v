@@ -317,8 +317,9 @@ fn test_my_markdown() {
 Top-level bullet and ordered list markers may have up to three leading spaces.
 Continuation lines use the item's indentation; further indented markers form nested lists.
 Leading tabs used for block indentation expand to four-column tab stops.
-Tabs after a line's first non-whitespace character remain literal content,
-including in fenced and indented code blocks.
+Inside a fenced code block, tabs beyond the opening fence's indentation stay literal.
+If only part of a tab is removed, the remaining columns become spaces.
+Tabs after a line's first non-whitespace character also remain literal.
 
 - Follow V style guidelines (use `v fmt -w` on edits)
 - Add tests for new features

@@ -158,7 +158,7 @@ pub:
 |`empty_cell`|return this string if the query coordinates are on an empty cell|
 |`end_line_len`|size of the endline, `endline_cr_len=1`,`endline_crlf_len=2`|
 |`quote`|quote char for the cells|
-|`quote_remove`| if **true** try to remove the quotes from each cell, use only in quoted csv files|
+|`quote_remove`|If **true**, strip outer quotes and decode doubled quotes inside quoted cells.|
 
 ## Random Access reading
 The main feature of this module is to allow random access to CSV file cells, 

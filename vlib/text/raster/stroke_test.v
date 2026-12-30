@@ -204,9 +204,11 @@ fn test_stroke_all_off_curve_contour() {
 	s := stroke_outline(xs, ys, on, [2], default_stroke_options(0.5))
 	// Implied on-curve midpoints turn the three off-curve points into a
 	// hexagon; consecutive off-curve pairs then flatten as quadratics, so
-	// the two loops hold fourteen points.
+	// the two loops hold sixteen points. (The stale-current-point walk
+	// used to flatten the second and third curves from the first
+	// on-curve point, which subdivided less and answered fourteen.)
 	assert s.n_contours() == 2
-	assert s.n_points() == 14
+	assert s.n_points() == 16
 }
 
 fn test_stroke_open_polyline_degenerate() {
@@ -259,6 +261,38 @@ fn test_stroke_right_turn_polyline() {
 	x0, y0, x1, y1 := s.bbox()
 	assert stroke_close(x0, 0) && stroke_close(x1, 11)
 	assert stroke_close(y0, -10) && stroke_close(y1, 1)
+}
+
+fn test_stroke_flatten_closed_contour_tracks_current_point() {
+	// A(on) B(off) C(on) D(off) E(on) F(off) -> A. The first two curves
+	// have their control on the chord, so they flatten to single points:
+	// the walk must answer A, C, E in order. Re-flattening the second
+	// curve from A instead of C inserts points between C and E.
+	xs := [0, 10, 20, 20, 20, 0]
+	ys := [0, 0, 0, 10, 20, 20]
+	on := [true, false, true, false, true, false]
+	poly := flatten_closed_contour(xs, ys, on, 0, 5, 1.0)
+	assert poly.len >= 3
+	assert poly[0].x == 0 && poly[0].y == 0
+	assert poly[1].x == 20 && poly[1].y == 0
+	assert poly[2].x == 20 && poly[2].y == 20
+	// A line before the first curve must move the current point too:
+	// A(on) C(on) D(off) E(on) F(off) -> A.
+	poly2 := flatten_closed_contour([0, 20, 20, 20, 0], [0, 0, 10, 20, 20],
+		[true, true, false, true, false], 0, 4, 1.0)
+	assert poly2.len >= 3
+	assert poly2[1].x == 20 && poly2[1].y == 0
+	assert poly2[2].x == 20 && poly2[2].y == 20
+	// Every flattened point stays in the control hull.
+	for p in poly {
+		assert p.x >= -1e-9 && p.x <= 20 + 1e-9
+		assert p.y >= -1e-9 && p.y <= 20 + 1e-9
+	}
+	// The stroked ring of the first contour stays within the hull plus
+	// a miter's overshoot; the stale-current-point walk spiked to x=24.7.
+	s := stroke_outline(xs, ys, on, [5], default_stroke_options(1))
+	x0, y0, x1, y1 := s.bbox()
+	assert x0 >= -2.01 && y0 >= -2.01 && x1 <= 22.01 && y1 <= 22.01
 }
 
 fn test_stroke_round_join_wraps_arc() {

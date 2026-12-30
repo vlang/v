@@ -23,6 +23,22 @@ fn test_new_library_rejects_invalid_names_before_writing() {
 	}
 }
 
+fn test_init_library_checks_the_directory_name_before_writing() {
+	for name in ['2d_tools', 'match'] {
+		dir := os.join_path(project_root, name)
+		os.mkdir_all(dir)!
+		result := cmdexec.run_in_merged(creator, ['init', '--lib'], dir)
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('invalid library module name `${name}`'), result.output
+		assert os.ls(dir)!.len == 0
+	}
+	dir := os.join_path(project_root, 'my-lib')
+	os.mkdir_all(dir)!
+	result := cmdexec.run_in_merged(creator, ['init', '--lib'], dir)
+	assert result.exit_code == 0, result.output
+	assert os.read_file(os.join_path(dir, 'my_lib', 'my_lib.v'))!.starts_with('module my_lib\n')
+}
+
 fn test_project_creation_without_git() {
 	path := os.join_path(project_root, 'empty')
 	os.mkdir_all(path)!
@@ -80,5 +96,20 @@ fn test_library_imports_survive_special_filename_markers() {
 		}
 		assert os.read_file(os.join_path(dir, filename))!.starts_with('module ${name}\n')
 		assert os.read_file(os.join_path(dir, 'AGENTS.md'))!.contains('`${filename}` is the module root')
+	}
+}
+
+fn test_init_web_preserves_existing_files_and_creates_missing_ones() {
+	for keep in ['assets/main.css', 'templates/index.html'] {
+		dir := os.join_path(project_root, 'web_' + os.file_ext(keep).trim_left('.'))
+		path := os.join_path(dir, keep)
+		os.mkdir_all(os.dir(path))!
+		os.write_file(path, 'custom content')!
+		result := cmdexec.run_in_merged(creator, ['init', '--web'], dir)
+		assert result.exit_code == 0, result.output
+		assert os.read_file(path)! == 'custom content'
+		for file in ['main.v', 'assets/main.css', 'templates/index.html'] {
+			assert os.read_file(os.join_path(dir, file))!.len > 0
+		}
 	}
 }

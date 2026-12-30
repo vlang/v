@@ -12059,12 +12059,12 @@ fn parse_memory_limit(value string) !i64 {
 }
 
 fn v_driver_option_requires_value(option string) bool {
-	return option in ['-e', '-o', '-output', '-b', '-backend', '-es', '--es', '-os', '-arch', '-target', '-platform',
-		'-compile-backend', '--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size',
-		'-hot-fn', '-path', '-cov', '-coverage', '-file-list', '-message-limit', '-printfn',
-		'-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem',
-		'-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon', '-line-info',
-		'-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
+	return option in ['-e', '-o', '-output', '-b', '-backend', '-es', '--es', '-os', '-arch', '-target',
+		'-platform', '-compile-backend', '--compile-backend', '-d', '-define', '-gc', '-cc',
+		'-thread-stack-size', '-hot-fn', '-path', '-cov', '-coverage', '-file-list', '-message-limit',
+		'-printfn', '-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns',
+		'-subsystem', '-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon',
+		'-line-info', '-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
 		'-max-generic-instances', '-std', '-c-extensions', '-cxx-std']
 }
 
@@ -12183,15 +12183,16 @@ fn v3_module_cache_refresh_args(args []string, compiler string, module_search_pa
 			i += 2
 			continue
 		}
-		if arg in ['-prod', '-no-prod-options', '-no-lto', '-no-closures', '-g', '-cg', '-cdebug', '-shared',
-			'--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated', '-O0',
-			'-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow', '-check-casts',
-			'-force-bounds-checking', '-checked-unsafe', '-static-analysis', '-static-analysis=no',
-			'-static-analysis=yes', '-no-bounds-checking', '-nofloat', '-autofree', '-manualfree',
-			'-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes', '-silent', '-W', '-w',
-			'-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit', '-musl', '-glibc',
-			'-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict', '-building-v',
-			'-building_v', '-strict-c', '-error-c-std-downgrade', macos_v_compat_c99_flag]
+		if arg in ['-prod', '-no-prod-options', '-no-lto', '-no-closures', '-g', '-cg', '-cdebug',
+			'-shared', '--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated',
+			'-O0', '-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow',
+			'-check-casts', '-force-bounds-checking', '-checked-unsafe', '-static-analysis',
+			'-static-analysis=no', '-static-analysis=yes', '-no-bounds-checking', '-nofloat',
+			'-autofree', '-manualfree', '-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes',
+			'-silent', '-W', '-w', '-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit',
+			'-musl', '-glibc', '-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict',
+			'-building-v', '-building_v', '-strict-c', '-error-c-std-downgrade',
+			macos_v_compat_c99_flag]
 			|| arg.starts_with('-std=') || arg.starts_with('-c-extensions=')
 			|| arg.starts_with('-cxx-std=') || (arg.starts_with('-d') && arg.len > 2) {
 			flags << arg
@@ -17651,9 +17652,11 @@ pub fn run(args []string) {
 			finish_meta_expressions(mut a)
 			pre_tc.refresh_node_indexes(a)
 		}
-		if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts()
-			|| pre_tc.has_nosuspend_contracts() {
-			if cache_state.manager.enabled && !cache_state.force_source {
+		needs_bodies := require_allocator || pre_tc.has_noalloc_contracts()
+			|| pre_tc.has_nosuspend_contracts()
+		if needs_bodies || pre_tc.has_ffi_lifetime_contracts() {
+			if cache_state.manager.enabled && !cache_state.force_source
+				&& (needs_bodies || pre_tc.ffi_lifetime_needs_source()) {
 				// Allocation contracts inspect V callee bodies, which cache headers omit.
 				trace_v_cache_fallback('allocation contracts need the original function bodies')
 				restart_v_with_args([v_internal_force_cache_source_flag], '')
@@ -17898,6 +17901,8 @@ pub fn run(args []string) {
 		} else if library_body_frontiers {
 			used_fns, uses_generics = markused.mark_used_checking_library_bodies(a, mut pre_tc,
 				check_may_be_parallel)
+		} else if backend == 'wasm' {
+			used_fns, uses_generics = markused.mark_used_for_wasm_with_generic_usage(a, markused_tc)
 		} else if effective_c_compiler == 'msvc' || debug_literal_full_runtime
 			|| (target.os in ['windows', 'ios'] && markused.is_trivial_literal_output_program(a, pre_tc.diagnostic_files)) {
 			// Retain MSVC backtrace dependencies and Windows' Unicode console output
@@ -33114,13 +33119,14 @@ fn resolve_module_path_in_roots(prefs &pref.Preferences, mod_name string, mod_pa
 	return ''
 }
 
-// record_missing_import_hint stores the migration hint for an import that a
-// `modules/` directory would have satisfied, so the checker can print it next to
-// the "not found" error. Nothing is stored when no such directory exists.
+// record_missing_import_hint adds migration guidance to an unresolved import.
+// A local module in the old layout takes precedence over installing a package.
 fn record_missing_import_hint(mut a flat.FlatAst, prefs &pref.Preferences, node_idx int, mod_name string, importing_file string) {
 	hint := removed_modules_layout_hint(prefs, mod_name, importing_file)
 	if hint.len > 0 {
 		a.missing_import_hints[node_idx] = hint
+	} else if mod_name == 'cli' {
+		a.missing_import_hints[node_idx] = '\nThe `cli` module moved out of the standard library. Run `v install cli` to install it.'
 	}
 }
 

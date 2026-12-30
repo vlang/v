@@ -40,8 +40,8 @@ fn checker_assignment_run_good_batch(entry CheckerAssignmentCase, cases []Checke
 		os.write_file(os.join_path(module_dir, 'v_${case.name}.v'), fixture.replace_once('\nfn main()',
 			'\npub fn exercise()')) or { panic(err) }
 	}
-	main := entry.source.replace_once('\nfn main() {\n', "\nfn main() {\n\tmatch os.args[1] {\n\t\t'${entry.name}' {}\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n")
-	os.write_file(os.join_path(root, 'main.v'), 'module main\n\nimport os\n${imports.join('\n')}\n\n' + main) or {
+	main := entry.source.replace_once('\nfn main() {\n', "\nfn main() {\n\tmatch arguments()[1] {\n\t\t'${entry.name}' {}\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n")
+	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${imports.join('\n')}\n\n' + main) or {
 		panic(err)
 	}
 	bin := os.join_path(root, 'program')
@@ -79,12 +79,13 @@ fn main() {
 
 fn test_checker_assignment_runtime_fixtures() {
 	// The optional assignment case uses main's Option propagation rules.
-	checker_assignment_run_good_batch(CheckerAssignmentCase{'optional_assignment_and_qualified_cast', 'import time
+	// TextScanner keeps the cast module-qualified and the option payload pointer-bearing.
+	checker_assignment_run_good_batch(CheckerAssignmentCase{'optional_assignment_and_qualified_cast', 'import strings.textscanner
 
 type Values = []int
 
 struct Holder {
-	value  ?time.Time
+	value  ?textscanner.TextScanner
 	values ?Values
 }
 
@@ -98,7 +99,7 @@ fn main() {
 	copy := first
 	assert copy? == first?
 	holder := Holder{}
-	casted := holder.value as ?time.Time
+	casted := holder.value as ?textscanner.TextScanner
 	assert casted == none
 	if holder.values != none {
 		assert holder.values ?.str() == "Values([])"

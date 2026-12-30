@@ -11,6 +11,9 @@ that becomes data loss.
 
 ## v_references before v_rename_symbol
 
+Choose a `new_name` that is a valid V identifier. The tool rejects V keywords
+such as `match` and `fn`.
+
 A rename is the riskiest of the three, because it can touch files you never
 opened. Find out what it will cost first:
 
@@ -59,6 +62,9 @@ argument is the guard, and it is not optional for a file that exists:
 }}
 ```
 
+Keep the original line endings in `expected_old`, including `\r\n` for CRLF.
+Inserted lines use the surrounding line ending.
+
 Read the range first, paste it back exactly, and the write happens only if the
 file still says that. If it does not, the response reports `expected` against
 `actual` and writes nothing.
@@ -73,6 +79,9 @@ The three shapes:
 | Replace | `expected_old` is the current text, `new_text` is the replacement |
 | Insert | `expected_old` is `""`, `start_line` is where the text goes |
 | Delete | `new_text` is omitted or `""` |
+
+To insert one blank line, pass `"\n"` as `new_text`. Each additional newline
+adds another blank line.
 
 An insert does not touch the line it is inserted before. A delete removes the
 range. `end_line` defaults to `start_line`.

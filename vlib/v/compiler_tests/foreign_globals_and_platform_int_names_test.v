@@ -1,5 +1,6 @@
 import os
 import v.cmdexec
+import v.tempname
 
 fn test_foreign_global_preserves_local_and_parameter_bindings() ! {
 	os.find_abs_path_of_executable('gcc') or { return }
@@ -72,13 +73,19 @@ static i64 c_names_legacy_usize(void) {
 }
 '
 
-fn platform_c_names_root() string {
-	return os.join_path(os.vtmp_dir(), 'platform_int_c_names_${os.getpid()}')
+const platform_c_names_root = os.join_path(os.vtmp_dir(), 'platform_int_c_names_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(platform_c_names_root) or {}
 }
 
-// platform_c_names_write_fixture writes a program whose C code spells V's platform
-// types with the generated names, and returns its main file.
-fn platform_c_names_write_fixture(root string) !string {
+// Build on first use so either test can run alone and both inspect the same program.
+fn build_platform_c_names_fixture() !string {
+	root := platform_c_names_root
+	exe := os.join_path(root, 'main') + $if windows { '.exe' } $else { '' }
+	if os.is_file(exe) {
+		return exe
+	}
 	os.mkdir_all(root)!
 	header := os.join_path(root, 'names.h')
 	os.write_file(header, platform_c_names_header)!
@@ -119,34 +126,27 @@ fn main() {
 	println("ok")
 }
 ')!
-	return source
+	compile := cmdexec.run_in_merged_with_env(@VEXE, ['-keepc', '-o', exe, source], '', {
+		'VTMP': root
+	})
+	assert compile.exit_code == 0, compile.output
+	return exe
 }
 
 fn test_c_code_uses_the_generated_platform_int_names() {
-	root := platform_c_names_root()
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := platform_c_names_write_fixture(root)!
-	exe := os.join_path(root, 'main') + $if windows { '.exe' } $else { '' }
-	compile := os.exec([@VEXE, '-o', exe, source])
-	assert compile.exit_code == 0, compile.output
+	exe := build_platform_c_names_fixture()!
 	run := os.exec([exe])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'ok'
 }
 
 fn test_native_c_output_defines_the_names_before_user_headers() {
-	root := platform_c_names_root()
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := platform_c_names_write_fixture(root)!
+	build_platform_c_names_fixture()!
+	root := platform_c_names_root
 	header_c := os.join_path(root, 'names.h').replace('\\', '/')
-	c_file := os.join_path(root, 'main.c')
-	compile := os.exec([@VEXE, '-o', c_file, source])
-	assert compile.exit_code == 0, compile.output
-	code := os.read_file(c_file)!
+	retained := os.ls(root)!.filter(it.starts_with('main.') && it.ends_with('.tmp.c'))
+	assert retained.len == 1, 'expected one retained C file, got ${retained}'
+	code := os.read_file(os.join_path(root, retained[0]))!
 	int_ct := if sizeof(voidptr) == 8 { 'i64' } else { 'i32' }
 	int_typedef := 'typedef ${int_ct} __v_int;\n'
 	uint_typedef := 'typedef size_t __v_uint;\n'

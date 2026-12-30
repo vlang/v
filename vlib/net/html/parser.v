@@ -260,14 +260,6 @@ pub fn (mut parser Parser) split_parse(data string) {
 				complete_lexeme := parser.builder_str()
 				parser.lexical_attributes.current_tag.closed = (parser.lexical_attributes.current_tag.last_attribute == '' && complete_lexeme.len > 0
 					&& complete_lexeme[complete_lexeme.len - 1] == `/`)
-				if complete_lexeme.len > 0 && complete_lexeme[0] == `/` {
-					parser.dom.close_tags[complete_lexeme.to_lower()] = true
-				}
-				/*
-				else if complete_lexeme.len > 0 && complete_lexeme[complete_lexeme.len - 1] == 47 { // if end tag like "/>"
-					parser.lexical_attributes.current_tag.closed = true
-				}
-				*/
 				if parser.lexical_attributes.current_tag.name == '' {
 					parser.lexical_attributes.current_tag.name = complete_lexeme.trim_string_right('/').to_lower()
 					parser.lexical_attributes.current_tag.is_element_node = !complete_lexeme.starts_with('/')
@@ -277,6 +269,9 @@ pub fn (mut parser Parser) split_parse(data string) {
 					parser.begin_attribute(complete_lexeme.to_lower())
 				}
 				parser.lexical_attributes.pending_attribute = ''
+				if parser.lexical_attributes.current_tag.name.starts_with('/') {
+					parser.dom.close_tags[parser.lexical_attributes.current_tag.name] = true
+				}
 				if is_void_element(parser.lexical_attributes.current_tag.name) {
 					parser.lexical_attributes.current_tag.closed = true
 					parser.lexical_attributes.current_tag.close_type = .in_name

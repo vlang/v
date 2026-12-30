@@ -44,7 +44,7 @@ fn shared_locals_run(project string, files map[string]string, args ...string) !s
 			os.mkdir_all(os.dir(path))!
 			os.write_file(path, source)!
 		}
-		compile := os.exec([@VEXE, '-o', bin, os.join_path(root, 'main.v')])
+		compile := os.exec([@VEXE, '-nocache', '-o', bin, os.join_path(root, 'main.v')])
 		assert compile.exit_code == 0, compile.output
 	}
 	run := os.exec([bin, ...args])

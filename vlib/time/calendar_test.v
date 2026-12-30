@@ -8,6 +8,18 @@ fn check_roundtrip(k CalendarKind, from i64, to i64) ! {
 	}
 }
 
+fn test_parse_month_code_requires_two_digits() {
+	assert parse_month_code('M01')!.str() == 'M01'
+	assert parse_month_code('M05L')!.str() == 'M05L'
+	for code in ['M1x', 'M+1', 'M1xL', 'M+1L'] {
+		parse_month_code(code) or {
+			assert err.msg() == 'invalid month code: "${code}"'
+			continue
+		}
+		assert false, 'accepted ${code}'
+	}
+}
+
 fn test_iso_epoch_and_roundtrip() {
 	f := CalendarKind.iso8601.to_date(0)!
 	assert f.year == 1970
@@ -43,6 +55,22 @@ fn test_buddhist_and_roc() {
 	assert (r.era or { '' }) == 'roc'
 	check_roundtrip(.buddhist, -20_000, 20_000)!
 	check_roundtrip(.roc, -20_000, 20_000)!
+}
+
+fn test_julian_leap_years() {
+	assert CalendarKind.julian.in_leap_year(1900)
+	assert !CalendarKind.julian.in_leap_year(1901)
+	assert !CalendarKind.gregory.in_leap_year(1900)
+}
+
+fn test_buddhist_leap_years() {
+	assert CalendarKind.buddhist.in_leap_year(2567)
+	assert !CalendarKind.buddhist.in_leap_year(2568)
+}
+
+fn test_roc_leap_years() {
+	assert CalendarKind.roc.in_leap_year(113)
+	assert !CalendarKind.roc.in_leap_year(112)
 }
 
 fn test_japanese_eras() {
