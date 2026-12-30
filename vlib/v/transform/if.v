@@ -537,7 +537,12 @@ fn (mut t Transformer) expand_channel_receive_if_guard(node Node, lhs_name strin
 	then_invalidated := t.reset_guard_smartcasts(smartcasts)
 	t.restore_var_types(saved_var_types)
 	t.restore_heaped_local_state(saved_heaped_state)
-	then_block := t.make_block(then_children)
+	// The checker makes no scope for a guard that only has `_`.
+	then_block := if lhs_name == '_' {
+		t.make_block(then_children)
+	} else {
+		t.make_block_prefix_scope_drops(then_children)
+	}
 
 	mut else_block := flat.empty_node
 	if node.children_count >= 3 {
@@ -643,7 +648,12 @@ fn (mut t Transformer) guard_else_block(else_id NodeId, tail GuardReturnTail) No
 	if stmts.len == 1 && t.a.nodes[else_id].kind == .if_expr && !tail.active {
 		return stmts[0]
 	}
-	return t.make_block(stmts)
+	// The checker has no scope for the wrapper of an `else if`.
+	return if t.a.nodes[else_id].kind == .if_expr {
+		t.make_block_skip_scope_drops(stmts)
+	} else {
+		t.make_block(stmts)
+	}
 }
 
 // transform_else_if_expr transforms transform else if expr data for transform.
@@ -828,8 +838,13 @@ fn (mut t Transformer) expand_array_index_if_guard(node Node, lhs_name string, i
 		for i in 1 .. then_children.len {
 			inner_children << then_children[i]
 		}
-		inner_if := t.make_if(ok_cond, t.make_block_prefix_scope_drops(inner_children), else_block)
-		selected_block = t.make_block([opt_decl, inner_if])
+		inner_else := if else_block < 0 {
+			else_block
+		} else {
+			t.make_block_shared_scope_drops(else_block)
+		}
+		inner_if := t.make_if(ok_cond, t.make_block_prefix_scope_drops(inner_children), inner_else)
+		selected_block = t.make_block_skip_scope_drops([opt_decl, inner_if])
 	}
 	t.pending_stmts = outer_pending
 	mut expanded := []NodeId{cap: prelude.len + 1}
@@ -2090,8 +2105,8 @@ fn (mut t Transformer) build_array_index_if_value_guard_chain(if_node Node, lhs_
 	mut selected_block := then_block
 	if t.is_optional_type_name(info.value_type) && opt_name.len > 0 {
 		ok_cond := t.make_named_selector(opt_name, 'ok', flat.source_type_bool)
-		inner_if := t.make_if(ok_cond, then_block, else_block)
-		selected_block = t.make_block([opt_decl, inner_if])
+		inner_if := t.make_if(ok_cond, then_block, t.make_block_shared_scope_drops(else_block))
+		selected_block = t.make_block_skip_scope_drops([opt_decl, inner_if])
 	}
 	result << t.make_if(found_cond, selected_block, else_block)
 	return result

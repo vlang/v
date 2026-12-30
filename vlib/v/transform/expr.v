@@ -3534,10 +3534,10 @@ fn (mut t Transformer) make_optional_semantic_eq_expr(lhs NodeId, rhs NodeId, lh
 	t.pending_stmts << t.make_decl_assign_typed(result_name, ok_same, flat.source_type_bool)
 	compare_values := t.make_infix(.logical_and, t.make_ident(result_name), t.make_selector(lhs_value, 'ok', flat.source_type_bool))
 	set_false := t.make_assign(t.make_ident(result_name), t.make_bool_literal(false))
-	body_stmts << t.make_if(t.make_prefix(.not, t.make_paren(value_eq)), t.make_block([
+	body_stmts << t.make_if_with_skip_ownership_drops(t.make_prefix(.not, t.make_paren(value_eq)), t.make_block([
 		set_false,
 	]), t.make_empty())
-	t.pending_stmts << t.make_if(compare_values, t.make_block(body_stmts), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(compare_values, t.make_block(body_stmts), t.make_empty())
 	result := t.make_ident(result_name)
 	t.annotate(result, flat.source_type_bool)
 	return result
@@ -3557,7 +3557,7 @@ fn (mut t Transformer) make_optional_pointer_payload_eq_expr(lhs NodeId, rhs Nod
 	pointee_eq := t.make_membership_eq_expr_with_seen(lhs_value, rhs_value, pointee_type_id, seen)
 	mut body_stmts := t.take_pending_since(pending_start)
 	body_stmts << t.make_named_assign(result_name, pointee_eq)
-	t.pending_stmts << t.make_if(compare_pointees, t.make_block(body_stmts), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(compare_pointees, t.make_block(body_stmts), t.make_empty())
 	result := t.make_ident(result_name)
 	t.annotate(result, flat.source_type_bool)
 	return result
@@ -3641,7 +3641,7 @@ fn (mut t Transformer) make_array_elementwise_eq_call_with_seen(lhs NodeId, rhs 
 	elem_eq := t.make_membership_eq_expr_with_seen(lhs_elem, rhs_elem, clean_elem, seen)
 	mut body_stmts := t.take_pending_since(pending_start)
 	set_false := t.make_assign(t.make_ident(result_name), t.make_bool_literal(false))
-	body_stmts << t.make_if(t.make_prefix(.not, t.make_paren(elem_eq)), t.make_block([
+	body_stmts << t.make_if_with_skip_ownership_drops(t.make_prefix(.not, t.make_paren(elem_eq)), t.make_block([
 		set_false,
 	]), t.make_empty())
 	t.pending_stmts << t.make_for_stmt(init, cond, post, body_stmts, src)
@@ -3668,7 +3668,7 @@ fn (mut t Transformer) make_fixed_array_elementwise_eq_expr_with_seen(lhs NodeId
 	elem_eq := t.make_membership_eq_expr_with_seen(lhs_elem, rhs_elem, elem_type, seen)
 	mut body_stmts := t.take_pending_since(pending_start)
 	set_false := t.make_assign(t.make_ident(result_name), t.make_bool_literal(false))
-	body_stmts << t.make_if(t.make_prefix(.not, t.make_paren(elem_eq)), t.make_block([
+	body_stmts << t.make_if_with_skip_ownership_drops(t.make_prefix(.not, t.make_paren(elem_eq)), t.make_block([
 		set_false,
 	]), t.make_empty())
 	t.pending_stmts << t.make_for_stmt(init, t.make_infix(.logical_and, t.make_ident(result_name), cond), post, body_stmts, Node{})
@@ -3716,7 +3716,7 @@ fn (mut t Transformer) make_map_elementwise_eq_call_with_seen(lhs NodeId, rhs No
 	failed := t.make_infix(.logical_or, missing, value_diff)
 	active := t.make_infix(.logical_and, t.make_ident(result_name), failed)
 	set_false := t.make_assign(t.make_ident(result_name), t.make_bool_literal(false))
-	body << t.make_if(active, t.make_block([set_false]), t.make_empty())
+	body << t.make_if_with_skip_ownership_drops(active, t.make_block([set_false]), t.make_empty())
 	start := t.a.children.len
 	t.a.children << key_ident
 	t.a.children << val_ident
@@ -3880,7 +3880,7 @@ fn (mut t Transformer) make_interface_semantic_eq_expr(lhs NodeId, rhs NodeId, i
 		lhs_case := t.make_infix(.eq, lhs_typ, t.make_int_literal(type_id))
 		rhs_case := t.make_infix(.eq, rhs_typ, t.make_int_literal(type_id))
 		cond := t.make_infix(.logical_and, lhs_case, rhs_case)
-		t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+		t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 	}
 	result := t.make_ident(result_name)
 	t.annotate(result, flat.source_type_bool)

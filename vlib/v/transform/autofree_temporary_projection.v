@@ -71,7 +71,7 @@ fn (mut t Transformer) materialize_autofree_temporary(value NodeId, typ u32, mut
 	t.pending_stmts << t.make_decl_assign_typed(live, t.make_bool_literal(true), flat.source_type_bool)
 	drop := t.make_call_stmt('drop_owned', [owner])
 	guard := t.make_if_with_skip_ownership_drops(t.make_ident(live), t.make_block([drop]), t.make_empty())
-	body := t.make_block([guard])
+	body := t.make_block_skip_scope_drops([guard])
 	t.pending_stmts << t.add_unary(body, Node{ kind: .defer_stmt })
 	drops << t.make_assign(t.make_ident(live), t.make_bool_literal(false))
 	return owner

@@ -3490,6 +3490,16 @@ fn (mut t Transformer) transform_array_predicate(predicate_id NodeId, default_el
 }
 
 // lower_array_filter_call builds lower array filter call data for transform.
+// inlined_callback_loop_body marks the body of the loop that replaces a call such as
+// `a.map(|x| if x > 1 { x } else { 0 })`. The checker records no drops for the blocks of a
+// lambda, so they must not use the records of the next scopes of the function.
+fn (mut t Transformer) inlined_callback_loop_body(call Node, body []NodeId) []NodeId {
+	if call.children_count < 2 || t.child_value(call, 1).kind != .lambda_expr { return body }
+	id := t.make_block(body)
+	t.a.nodes[id].value = no_scope_drops_block_value
+	return [id]
+}
+
 fn (mut t Transformer) lower_array_filter_call(node Node, fn_node Node, base_type_id u32, lowered_base NodeId) ?NodeId {
 	if node.children_count < 2 || !is_array_type(base_type_id) {
 		return none
@@ -3525,7 +3535,7 @@ fn (mut t Transformer) lower_array_filter_call(node Node, fn_node Node, base_typ
 			]),
 		]
 		guarded_drop := t.make_if_with_skip_ownership_drops(t.make_ident(cleanup_guard_name), t.make_block(deferred_drops), t.make_empty())
-		defer_body := t.make_block([guarded_drop])
+		defer_body := t.make_block_skip_scope_drops([guarded_drop])
 		prefix << t.add_unary(defer_body, Node{ kind: .defer_stmt })
 	}
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
@@ -3620,7 +3630,7 @@ fn (mut t Transformer) lower_array_filter_call(node Node, fn_node Node, base_typ
 	// The generated branch is not a source scope; it must not take the scope-exit
 	// drops of the block that contains the filter call.
 	loop_body << t.make_if_with_skip_ownership_drops(predicate, then_block, t.make_empty())
-	prefix << t.make_for_stmt(init, cond, post, loop_body, Node{
+	prefix << t.make_for_stmt(init, cond, post, t.inlined_callback_loop_body(node, loop_body), Node{
 		flags: flat.node_flag_skip_ownership_drops
 	})
 	if source_needs_drop {
@@ -3893,7 +3903,7 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 			]),
 		]
 		guarded_drop := t.make_if_with_skip_ownership_drops(t.make_ident(cleanup_guard_name), t.make_block(deferred_drops), t.make_empty())
-		defer_body := t.make_block([guarded_drop])
+		defer_body := t.make_block_skip_scope_drops([guarded_drop])
 		prefix << t.add_unary(defer_body, Node{ kind: .defer_stmt })
 	}
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
@@ -3930,7 +3940,7 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 			t.make_prefix(.amp, t.make_ident(pushed_name)),
 		])
 	}
-	prefix << t.make_for_stmt(init, cond, post, loop_body, Node{
+	prefix << t.make_for_stmt(init, cond, post, t.inlined_callback_loop_body(node, loop_body), Node{
 		flags: flat.node_flag_skip_ownership_drops
 	})
 	if source_needs_drop {
@@ -6508,7 +6518,7 @@ fn (mut t Transformer) lower_array_count_call(node Node, fn_node Node, base_type
 		guarded_drop := t.make_if_with_skip_ownership_drops(t.make_ident(cleanup_guard_name), t.make_block([
 			deferred_drop,
 		]), t.make_empty())
-		defer_body := t.make_block([guarded_drop])
+		defer_body := t.make_block_skip_scope_drops([guarded_drop])
 		prefix << t.add_unary(defer_body, Node{ kind: .defer_stmt })
 	}
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
@@ -6528,7 +6538,7 @@ fn (mut t Transformer) lower_array_count_call(node Node, fn_node Node, base_type
 	loop_body << t.make_if_with_skip_ownership_drops(predicate, t.make_block_skip_scope_drops([
 		inc,
 	]), t.make_empty())
-	prefix << t.make_for_stmt(init, cond, post, loop_body, Node{
+	prefix << t.make_for_stmt(init, cond, post, t.inlined_callback_loop_body(node, loop_body), Node{
 		flags: flat.node_flag_skip_ownership_drops
 	})
 	if source_is_owned_temporary {
@@ -6571,7 +6581,7 @@ fn (mut t Transformer) lower_array_any_all_call(node Node, fn_node Node, base_ty
 		guarded_drop := t.make_if_with_skip_ownership_drops(t.make_ident(cleanup_guard_name), t.make_block([
 			deferred_drop,
 		]), t.make_empty())
-		defer_body := t.make_block([guarded_drop])
+		defer_body := t.make_block_skip_scope_drops([guarded_drop])
 		prefix << t.add_unary(defer_body, Node{ kind: .defer_stmt })
 	}
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
@@ -6594,7 +6604,7 @@ fn (mut t Transformer) lower_array_any_all_call(node Node, fn_node Node, base_ty
 		assign_true := t.make_assign(t.make_ident(result_name), t.make_bool_literal(true))
 		loop_body << t.make_if_with_skip_ownership_drops(predicate, t.make_block([assign_true]), t.make_empty())
 	}
-	prefix << t.make_for_stmt(init, cond, post, loop_body, Node{
+	prefix << t.make_for_stmt(init, cond, post, t.inlined_callback_loop_body(node, loop_body), Node{
 		flags: flat.node_flag_skip_ownership_drops
 	})
 	if source_is_owned_temporary {

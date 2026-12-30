@@ -54,6 +54,8 @@ pub const option_unwrap_marker = '?opt'
 const option_unwrap_marker_id = source_type_id(option_unwrap_marker)
 const skip_scope_drops_block_value = '__v_skip_scope_drops'
 const prefix_scope_drops_block_value = '__v_prefix_scope_drops'
+const shared_scope_drops_block_value = '__v_shared_scope_drops'
+const no_scope_drops_block_value = '__v_no_scope_drops'
 // Keep in sync with vlib/v/gen/c/stmt.v: an `or` body carrying the scope-drop slots
 // the checker recorded for it, and an empty block that only consumes such slots.
 const or_scope_slots_block_prefix = '__v_or_scope_slots:'
@@ -14691,7 +14693,7 @@ fn (mut t Transformer) dump_value_string(expr NodeId, typ_id u32) NodeId {
 	t.unset_var_type(ptr_name)
 	then_body << t.make_assign(t.make_ident(text_name), t.string_plus(t.make_string_literal('&'), value_text))
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-	t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 	return t.make_ident(text_name)
 }
 
@@ -15968,7 +15970,7 @@ fn (mut t Transformer) heap_copy_escaping_interface_box_local(name string) ?stri
 		object_lhs := t.make_named_selector(tmp_name, '_object', flat.source_type_voidptr)
 		object_rhs := t.make_named_selector(tmp_name, '_object', flat.source_type_voidptr)
 		dup := t.make_memdup_call_for_type(object_rhs, impl)
-		t.pending_stmts << t.make_if(cond, t.make_block([
+		t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block([
 			t.make_assign(object_lhs, dup),
 		]), t.make_empty())
 	}
@@ -18321,8 +18323,8 @@ fn (mut t Transformer) transform_and_snapshot_sum_index_lvalue(id NodeId) NodeId
 				cond := t.make_infix(.lt, idx, t.make_int_literal(0))
 				t.annotate(cond, flat.source_type_bool)
 				wrapped := t.make_typed_infix(.plus, idx, len_sel, flat.source_type_int)
-				then_block := t.make_block([t.make_expr_stmt(wrapped)])
-				else_block := t.make_block([t.make_expr_stmt(idx)])
+				then_block := t.make_block_skip_scope_drops([t.make_expr_stmt(wrapped)])
+				else_block := t.make_block_skip_scope_drops([t.make_expr_stmt(idx)])
 				if_start := t.a.children.len
 				t.a.children << cond
 				t.a.children << then_block
@@ -18810,7 +18812,7 @@ fn (mut t Transformer) build_interface_field_assign_chain(base_ptr NodeId, impl_
 	}
 	then_stmt := t.make_assign_op(field_lhs, rhs, op)
 	else_stmt := t.build_interface_field_assign_chain(base_ptr, impl_index, field, field_type_id, rhs, op, idx + 1)
-	return t.make_if(cond, t.make_block([then_stmt]), else_stmt)
+	return t.make_if_with_skip_ownership_drops(cond, t.make_block([then_stmt]), else_stmt)
 }
 
 fn (mut t Transformer) lower_interface_field_selector(base NodeId, base_type_id u32, iface_name_id u32, field string, field_type_id u32) NodeId {
@@ -18877,10 +18879,10 @@ fn (mut t Transformer) build_interface_field_selector_chain(base NodeId, base_ty
 	} else {
 		value
 	}
-	then_block := t.make_block([t.make_expr_stmt(branch_value)])
+	then_block := t.make_block_skip_scope_drops([t.make_expr_stmt(branch_value)])
 	else_expr := t.build_interface_field_selector_chain(base, base_type_id, iface_name_id, impl_index,
 		field, field_type_id, fallback, addressable, idx + 1)
-	else_block := t.make_block([t.make_expr_stmt(else_expr)])
+	else_block := t.make_block_skip_scope_drops([t.make_expr_stmt(else_expr)])
 	start := t.a.children.len
 	t.a.children << cond
 	t.a.children << then_block
@@ -19023,7 +19025,7 @@ fn (mut t Transformer) build_sum_shared_field_assign_chain(base NodeId, sum_type
 	}
 	then_block := t.make_block([then_stmt])
 	else_stmt := t.build_sum_shared_field_assign_chain(base, sum_type_id, resolved_sum_id, variants_ids, field, field_type_id, rhs, op, idx + 1, skip_ownership_drops)
-	return t.make_if(cond, then_block, else_stmt)
+	return t.make_if_with_skip_ownership_drops(cond, then_block, else_stmt)
 }
 
 // assignment_sum_target supports assignment sum target handling for Transformer.
@@ -21164,7 +21166,7 @@ fn (mut t Transformer) append_local_closure_aggregate_value_cleanup(value NodeId
 }
 
 fn (mut t Transformer) make_local_closure_cleanup_defer(name string) NodeId {
-	body := t.make_block([t.make_local_closure_destroy_stmt(name)])
+	body := t.make_block_skip_scope_drops([t.make_local_closure_destroy_stmt(name)])
 	return t.add_unary(body, Node{ kind: .defer_stmt })
 }
 
@@ -22535,7 +22537,7 @@ fn (mut t Transformer) transform_expr_stmt(id NodeId, node Node) []NodeId {
 	if discarded := t.lower_discarded_spawn_value(child_id) { return discarded }
 	if t.autolock_depth == 0 {
 		if lock_id := t.shared_postfix_autolock_target(child_id) {
-			body := t.make_block([id])
+			body := t.make_block_skip_scope_drops([id])
 			auto_lock := t.add_binary(lock_id, body, Node{ kind: .lock_expr, value: 'lock' })
 			return t.transform_lock_stmt(auto_lock, t.a.nodes[auto_lock])
 		}
@@ -22646,7 +22648,7 @@ fn (mut t Transformer) try_lower_shared_array_append_autolock_stmt(append_id Nod
 }
 
 fn (mut t Transformer) lower_shared_array_append_autolock_stmt(lock_id NodeId, stmt_id NodeId) []NodeId {
-	body := t.make_block([stmt_id])
+	body := t.make_block_skip_scope_drops([stmt_id])
 	auto_lock := t.add_binary(lock_id, body, Node{ kind: .lock_expr, value: 'lock' })
 	return t.transform_lock_stmt(auto_lock, t.a.nodes[auto_lock])
 }
@@ -23743,7 +23745,11 @@ fn (mut t Transformer) transform_lock_node(id NodeId, node Node) NodeId {
 		if lock_target_type == flat.source_type_void || block_typ == flat.source_type_void {
 			mut block_children := t.a.children_of(&t.a.nodes[new_block]).clone()
 			block_children << t.make_expr_stmt(t.make_int_literal(0))
-			new_block = t.make_block(block_children)
+			new_block = if body.value == skip_scope_drops_block_value {
+				t.make_block_skip_scope_drops(block_children)
+			} else {
+				t.make_block(block_children)
+			}
 			t.annotate(new_block, flat.source_type_int)
 		} else {
 			t.annotate(new_block, lock_target_type)
@@ -25883,8 +25889,8 @@ fn (mut t Transformer) lower_gated_scalar_index(node Node) ?NodeId {
 	cond := t.make_infix(.lt, idx, t.make_int_literal(0))
 	t.annotate(cond, flat.source_type_bool)
 	wrapped := t.make_typed_infix(.plus, idx, len_sel, flat.source_type_int)
-	then_block := t.make_block([t.make_expr_stmt(wrapped)])
-	else_block := t.make_block([t.make_expr_stmt(idx)])
+	then_block := t.make_block_skip_scope_drops([t.make_expr_stmt(wrapped)])
+	else_block := t.make_block_skip_scope_drops([t.make_expr_stmt(idx)])
 	if_start := t.a.children.len
 	t.a.children << cond
 	t.a.children << then_block
@@ -27546,14 +27552,14 @@ fn (mut t Transformer) transform_map_index_address_or_expr(node Node, expr_id No
 	prelude << t.make_staging_value_decl(value_name, target_type)
 	condition := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
 	found := t.cast_to(target_type, t.make_ident(ptr_name))
-	found_block := t.make_block([t.make_named_assign(value_name, found)])
+	found_block := t.make_block_skip_scope_drops([t.make_named_assign(value_name, found)])
 	failure := if node.value_text() == '!' {
 		t.make_call_typed('error', [t.make_string_literal('map key does not exist')], source_type_id('IError'))
 	} else {
 		flat.empty_node
 	}
-	missing_block := t.make_block(t.lower_map_or_body_to_stmts(t.child(node, 1),
-		value_name, target_type, node.value_text(), failure))
+	missing_block := t.make_or_else_block(node.value_text(), t.lower_map_or_body_to_stmts(t.child(node,
+		1), value_name, target_type, node.value_text(), failure))
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
 	t.pending_stmts << t.make_if(condition, found_block, missing_block)
@@ -28135,8 +28141,8 @@ fn (mut t Transformer) make_optional_conversion(source NodeId, value NodeId, tar
 	t.pending_stmts.trim(pending_start)
 	success << t.make_expr_stmt(t.make_optional_some(value, target_id))
 	failure := t.make_optional_none_with_err(target_id, t.result_error_expr(source))
-	then_block := t.make_block(success)
-	else_block := t.make_block([t.make_expr_stmt(failure)])
+	then_block := t.make_block_skip_scope_drops(success)
+	else_block := t.make_block_skip_scope_drops([t.make_expr_stmt(failure)])
 	ok := t.make_selector(source, 'ok', flat.source_type_bool)
 	result := t.make_if(ok, then_block, else_block)
 	t.annotate(result, target_id)
@@ -30360,6 +30366,14 @@ fn (mut t Transformer) make_block_consume_scope_drops(count int) NodeId {
 	return id
 }
 
+// make_block_shared_scope_drops makes the first copy of an `or` or `else` body that C generation
+// writes twice. The checker checks the body once, so both copies use the same drop records.
+fn (mut t Transformer) make_block_shared_scope_drops(body NodeId) NodeId {
+	id := t.make_block([body])
+	t.a.nodes[id].value = shared_scope_drops_block_value
+	return t.make_block_skip_scope_drops([id])
+}
+
 fn (mut t Transformer) make_block_prefix_scope_drops(stmts []NodeId) NodeId {
 	id := t.make_block(stmts)
 	t.a.nodes[id].value = prefix_scope_drops_block_value
@@ -30381,7 +30395,12 @@ pub fn (mut t Transformer) make_paren(expr NodeId) NodeId {
 	return t.add_unary(expr, Node{ kind: .paren })
 }
 
+// make_typed_if builds an if expression that is not in the source. The checker recorded no
+// scopes for its blocks, so they must not take the drops of the scopes around it.
 fn (mut t Transformer) make_typed_if(cond NodeId, then_block NodeId, else_block NodeId, typ u32) NodeId {
+	for block in [then_block, else_block] {
+		if t.a.nodes[block].kind == .block { t.a.nodes[block].value = skip_scope_drops_block_value }
+	}
 	start := t.a.children.len
 	t.a.children << cond
 	t.a.children << then_block
@@ -32357,14 +32376,14 @@ fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branch
 		&& t.match_subject_cannot_miss(original) {
 		// The checker requires exhaustive value matches. Trap invalid native values.
 		message := t.make_string_literal('match: no branch for the value')
-		tail = t.make_block([t.make_expr_stmt(t.make_call('panic', [message]))])
+		tail = t.make_block_skip_scope_drops([t.make_expr_stmt(t.make_call('panic', [message]))])
 	} else if target.subject_drop != 0 {
 		tail = t.make_match_subject_drop_block(subject, flat.empty_node)
 	}
 	result := t.make_if(cond, body, tail)
 	if prelude.len == 0 { return result }
 	prelude << result
-	return t.make_block(prelude)
+	return t.make_block_skip_scope_drops(prelude)
 }
 
 // match_subject_drop_type returns the type of a subject such as `f()`, a new string that
