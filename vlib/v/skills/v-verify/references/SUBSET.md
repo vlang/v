@@ -155,6 +155,29 @@ fn main() {
 }
 ```
 
+Even after taking the address of a local array, the verifier can use
+its length to check a pop after a direct assignment to `offset`, `flags`
+or `cap` with a side-effect-free right-hand side.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [3, 7, 11, 13]
+	// Keep a writable view and a pointer to the original header.
+	mut part := unsafe { a[..] }
+	ptr := &a
+	unsafe {
+		a.offset = 0
+		a.cap = a.len
+		a.flags = .noshrink
+	}
+	assert a.len == 4 && part.len == 4
+	a.pop()
+	_ = ptr
+}
+```
+
 To copy a named dynamic integer or Boolean array, put a single spread first
 in a local declaration or reassignment. You can follow it with plain literals
 or local variables of the element type. A spread copies the current elements

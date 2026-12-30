@@ -6322,6 +6322,89 @@ fn unmanaged() {
 	}
 }
 
+fn test_array_metadata_preserves_length_when_the_header_address_is_taken() ! {
+	config := sequence_solver() or { return }
+	source := 'fn owner() {
+	mut a := [3, 7, 11, 13]
+	// Keep both a writable view and the address of the header.
+	mut b := unsafe { a[..] }
+	ptr := &a
+	unsafe { a.offset = 0 }
+	assert a.len == 4
+	unsafe { a.flags = .noshrink }
+	_ = a[3]
+	a.pop()
+}
+fn view(lo int) {
+	if lo < 0 || lo >= 4 { return }
+	mut a := [3, 7, 11, 13]
+	// The view has a separate header with a symbolic length.
+	mut b := unsafe { a[lo..] }
+	ptr := &b
+	unsafe { b.cap = b.len }
+	assert b.len == 4 - lo
+	b.pop_left()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('metadata_address.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 2
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 2
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_array_metadata_with_an_exposed_header_checks_resizes_and_bounds() ! {
+	config := sequence_solver() or { return }
+	source := 'fn stale() {
+	mut a := [3, 7, 11, 13]
+	// A pointer to the header observes a subsequent pop.
+	mut b := unsafe { a[..] }
+	ptr := &a
+	unsafe { a.offset = 0 }
+	a.pop()
+	assert ptr.len == 4
+}
+fn empty() {
+	mut a := [3, 7]
+	// Taking the address does not make the view nonempty.
+	mut b := unsafe { a[..0] }
+	ptr := &b
+	unsafe { b.cap = 0 }
+	b.pop_left()
+}
+fn drain(mut a []int) int {
+	if a.len > 0 { a.pop() }
+	return 0
+}
+fn effects() {
+	mut a := [3]
+	// The right-hand side can change the length before the metadata write.
+	mut b := unsafe { a[..] }
+	ptr := &a
+	unsafe { a.offset = drain(mut a) }
+	a.pop()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('metadata_resize.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description}'
+			}
+		}
+		failures.sort()
+		assert failures == ['effects array is not empty: a.pop()',
+			'empty array is not empty: b.pop_left()', 'stale assertion: assert ptr.len == 4'], failures.str()
+	}
+}
+
 fn test_saved_dynamic_array_slices_across_appends() ! {
 	config := sequence_solver() or { return }
 	source := 'fn full() {

@@ -295,26 +295,29 @@ fn (mut g Generator) share_local(node &flat.Node, name string) ! {
 	g.shares_locals = true
 }
 
-// assign_header already forgets the affected buffer or capacity information.
-// A private header can change without writing any of the shared elements.
-fn (g &Generator) writes_only_array_metadata(node &flat.Node, state State) bool {
+// A direct metadata assignment with a stable right-hand side cannot resize
+// the local array, even if another value holds its address.
+fn (g &Generator) array_metadata_owner(node &flat.Node, state State) string {
 	if node.op != .assign || node.children_count != 2 || g.inline_exit.active || g.in_induction {
-		return false
+		return ''
 	}
 	field := g.a.child_node(node, 0)
 	if field.kind != .selector || field.children_count != 1
 		|| field.value !in ['offset', 'flags', 'cap'] {
-		return false
+		return ''
 	}
 	owner := g.a.child_node(field, 0)
-	if owner.kind != .ident || owner.children_count != 0 || g.escaped_header(owner.value)
+	if owner.kind != .ident || owner.children_count != 0 || owner.value in g.entry_bindings
 		|| g.smart_cast_roots[owner.value] {
-		return false
+		return ''
 	}
-	binding := state.bindings[owner.value] or { return false }
+	binding := state.bindings[owner.value] or { return '' }
 	array := binding.value
-	return binding.is_mut && array.typ == .array && array.fixed_length < 0 && !array.pointer
-		&& array.element_type != .opaque && g.is_stable_operand(g.a.child(node, 1), state)
+	if !binding.is_mut || array.typ != .array || array.fixed_length >= 0 || array.pointer
+		|| array.element_type == .opaque || !g.is_stable_operand(g.a.child(node, 1), state) {
+		return ''
+	}
+	return owner.value
 }
 
 // writes_local_memory reports whether a statement itself writes a local that
@@ -323,7 +326,10 @@ fn (g &Generator) writes_local_memory(node &flat.Node, state State) bool {
 	mut targets := []flat.NodeId{}
 	match node.kind {
 		.index_assign, .asm_stmt { return true }
-		.selector_assign { return !g.writes_only_array_metadata(node, state) }
+		.selector_assign {
+			owner := g.array_metadata_owner(node, state)
+			return owner == '' || g.escaped_header(owner)
+		}
 		.assign, .decl_assign {
 			for index, child in g.a.children_of(node) {
 				if index % 2 == 0 || node.value != '' { targets << child }
@@ -2756,11 +2762,21 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 			}
 		}
 	}
+	// An exposed header still needs fresh contents. Preserve only the length
+	// of the assignment target without changing which aliases share a term.
+	metadata_owner := if g.refreshes_memory && node.kind == .selector_assign {
+		g.array_metadata_owner(node, state)
+	} else {
+		''
+	}
 	mut done := map[string]bool{}
 	for variable in changed {
 		if done[variable] { continue }
 		previous := state.bindings[variable] or { continue }
-		fresh := if keep[variable] && previous.value.typ in [.array, .text] {
+		fresh := if (keep[variable] || variable == metadata_owner) && previous.value.typ in [
+			.array,
+			.text,
+		] {
 			g.loop_sequence('${variable} after call', previous.value, false, mut state)
 		} else {
 			g.havoc_value(variable, previous.value, mut state)

@@ -974,6 +974,12 @@ verifier from tracking whether a later write reaches a view. Assigning to
 `a.cap` discards the known spare capacity. The verifier leaves the new capacity
 after growth and the result of reading `a.cap` unknown.
 
+If a pointer holds the address of a local scalar array's header, a direct
+assignment to `offset`, `flags` or `cap` with a side-effect-free right-hand
+side still preserves that array's length. The verifier can use this length
+to check a subsequent index or pop. It can lose track of the elements and
+of the length after a call that might resize the array.
+
 Reassigning a local array to a fresh literal, an initializer such as
 `[]int{len: 2, init: 5}` or a built-in clone also leaves a saved slice on
 the old buffer. The verifier tracks these replacements when the operands
