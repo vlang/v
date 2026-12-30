@@ -107,20 +107,6 @@ fn run_bad_with_flags(compiler string, name string, src string, expected string,
 	assert !result.output.contains('C compilation failed'), '${name}: C compilation failed: ${result.output}'
 }
 
-// run_good supports run good handling for v3 tests.
-fn run_good(compiler string, name string, src string) string {
-	good_bin := compile_good_source(compiler, name, src)
-	return run_good_binary(name, good_bin)
-}
-
-fn compile_good_source(compiler string, name string, src string) string {
-	out := unique_temp_path(name)
-	good_src := out + '.v'
-	os.write_file(good_src, src) or { panic(err) }
-	compile_good_input(compiler, name, good_src, out)
-	return out
-}
-
 fn compile_good_input(compiler string, name string, input_path string, good_bin string) {
 	compile := run_type_checker_compiler(compiler, ['-nocache', '-enable-globals', input_path,
 		'-b', 'c', '-o', good_bin])
@@ -227,19 +213,20 @@ mut:
 
 const main_module_fixtures = &MainModuleFixtures{}
 
-// Compile both groups once, even when the storage test runs first.
-fn run_main_module_cases(cases []TypeCheckerRuntimeCase) string {
+// Build once, whichever main-module test runs first.
+fn main_module_binary() string {
 	mut fixtures := main_module_fixtures
 	if fixtures.bin == '' {
 		fixtures.bin = compile_main_module_fixtures()
 	}
-	run_good_batch_cases(fixtures.bin, cases)
 	return fixtures.bin
 }
 
 fn compile_main_module_fixtures() string {
 	mut cases := main_module_qualification_cases()
 	cases << main_module_storage_cases()
+	cases << bare_thread_wait_case()
+	cases << capitalized_fixed_array_field_case()
 	mut files := main_module_support_files()
 	mut calls := []string{cap: cases.len}
 	for case in cases {
@@ -359,7 +346,8 @@ pub fn trace(x int) {}
 }
 
 fn test_main_module_qualification() {
-	good_bin := run_main_module_cases(main_module_qualification_cases())
+	good_bin := main_module_binary()
+	run_good_batch_cases(good_bin, main_module_qualification_cases())
 	shadowed_c := os.read_file(good_bin + '.c') or { panic(err) }
 	shadowed_compact := shadowed_c.replace('\t', '').replace(' ', '').replace('\n', '')
 	assert shadowed_compact.contains('Arraymain__xs;'), shadowed_c
@@ -388,7 +376,8 @@ fn main() {
 }
 
 fn test_main_module_storage_and_symbols() {
-	good_bin := run_main_module_cases(main_module_storage_cases())
+	good_bin := main_module_binary()
+	run_good_batch_cases(good_bin, main_module_storage_cases())
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	mixed_const_compact := c_source.replace('\t', '').replace(' ', '').replace('\n', '')
 	// v3 lowers V `int` to the target's pointer width (FlatGen.set_target picks
@@ -1697,13 +1686,16 @@ fn static_method_value_cases() []TypeCheckerRuntimeCase {
 
 // Regression tests for the fifth PR-review batch (vlang/v#27557).
 fn test_pr_review_codegen_batch_five() {
-	// A const-expression fixed-array length using `/` and `%` (and mixed precedence)
-	// must fold to the right literal, not mangle the raw expression into an identifier:
-	// `segs / 2` = 4, `segs % 3` = 2, `segs * 2 + 1` = 17, `segs / 2 * 2` = 8.
 	// A bare `[]thread` (threads with no return value) joins to `void`: `.wait()` is a
 	// valid statement that runs every spawned thread to completion.
-	void_wait := run_good(v_bin, 'good_bare_thread_void_wait', "fn work() {\n\tprintln('w')\n}\nfn main() {\n\tmut threads := []thread{}\n\tthreads << spawn work()\n\tthreads << spawn work()\n\tthreads.wait()\n\tprintln('done')\n}\n")
-	assert void_wait.contains('done')
+	fixture := bare_thread_wait_case()
+	out := run_good_binary(fixture.name, main_module_binary(), fixture.name)
+	// The two workers can interleave their writes.
+	assert out.contains(fixture.expected), '${fixture.name}: expected `${fixture.expected}` in `${out}`'
+}
+
+fn bare_thread_wait_case() TypeCheckerRuntimeCase {
+	return TypeCheckerRuntimeCase{'good_bare_thread_void_wait', "fn work() {\n\tprintln('w')\n}\nfn main() {\n\tmut threads := []thread{}\n\tthreads << spawn work()\n\tthreads << spawn work()\n\tthreads.wait()\n\tprintln('done')\n}\n", 'done'}
 }
 
 fn test_local_and_stored_method_value_runtime() {
@@ -2056,6 +2048,9 @@ fn pointer_assignment_cases() []TypeCheckerRuntimeCase {
 			source:   "fn work() [0x10]u8 {\n\tmut r := [0x10]u8{}\n\tr[0] = 42\n\tr[15] = 7\n\treturn r\n}\nfn main() {\n\tmut threads := []thread [0x10]u8{}\n\tthreads << spawn work()\n\tresults := threads.wait()\n\tprintln(int_str(results[0][0]) + ',' + int_str(results[0][15]))\n}\n"
 			expected: '42,7'
 		},
+		// A const-expression fixed-array length using `/` and `%` (and mixed precedence)
+		// must fold to the right literal, not mangle the raw expression into an identifier:
+		// `segs / 2` = 4, `segs % 3` = 2, `segs * 2 + 1` = 17, `segs / 2 * 2` = 8.
 		// 4 + 2 + 17 + 8 = 31
 		TypeCheckerRuntimeCase{'good_const_expr_fixed_array_divmod', 'const segs = 8\nstruct Buf {\n\ta [segs / 2]u8\n\tb [segs % 3]u8\n\tc [segs * 2 + 1]u8\n\td [segs / 2 * 2]u8\n}\nfn main() {\n\tx := Buf{}\n\tprintln(int_str(x.a.len + x.b.len + x.c.len + x.d.len))\n}\n', '31'},
 		// 4 + 4 + 8 = 16
@@ -2208,8 +2203,11 @@ fn pointer_assignment_cases() []TypeCheckerRuntimeCase {
 fn test_pr_review_codegen_batch_twentynine() {
 	// A capitalized field followed by a const-sized fixed array is a named field whose type is
 	// `[n]int`, not a failed generic embedded-field probe that skips `[n]` and leaves `int`.
-	fixed_field := run_good(v_bin, 'good_capitalized_fixed_array_field', '@[translated]\nmodule main\n\nconst n = 2\nstruct S {\n\tFoo [n]int\n}\nfn main() {\n\ts := S{\n\t\tFoo: [1, 2]!\n\t}\n\tprintln(int_str(s.Foo.len) + ":" + int_str(s.Foo[1]))\n}\n')
-	assert fixed_field == '2:2'
+	run_good_batch_cases(main_module_binary(), [capitalized_fixed_array_field_case()])
+}
+
+fn capitalized_fixed_array_field_case() TypeCheckerRuntimeCase {
+	return TypeCheckerRuntimeCase{'good_capitalized_fixed_array_field', '@[translated]\nmodule main\n\nconst n = 2\nstruct S {\n\tFoo [n]int\n}\nfn main() {\n\ts := S{\n\t\tFoo: [1, 2]!\n\t}\n\tprintln(int_str(s.Foo.len) + ":" + int_str(s.Foo[1]))\n}\n', '2:2'}
 }
 
 fn test_defer_result_review_regressions() {
