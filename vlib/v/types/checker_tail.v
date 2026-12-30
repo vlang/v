@@ -19525,9 +19525,16 @@ fn (mut tc TypeChecker) push_array_dsl_scope(node flat.Node, name string) {
 	if is_array_sort_dsl_call_name(name) {
 		tc.cur_scope.insert_id(flat.source_type_id('a'), 'a', arr.elem_type)
 		tc.cur_scope.insert_id(flat.source_type_id('b'), 'b', arr.elem_type)
+		$if ownership ? {
+			tc.ownership_bind_array_dsl_element('a')
+			tc.ownership_bind_array_dsl_element('b')
+		}
 		return
 	}
 	tc.cur_scope.insert_id(flat.source_type_id('it'), 'it', arr.elem_type)
+	$if ownership ? {
+		tc.ownership_bind_array_dsl_element('it')
+	}
 }
 
 fn is_array_sort_dsl_call_name(name string) bool {
