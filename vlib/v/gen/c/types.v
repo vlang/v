@@ -272,19 +272,6 @@ fn (mut g FlatGen) optional_result_type_name(clean_type &types.Type, base_type t
 	mut inner_ct := g.optional_payload_c_type(base_type)
 	if inner_ct.starts_with('fn_ptr:') {
 		inner_ct = g.resolve_fn_ptr_type(inner_ct)
-	} else if inner_ct.starts_with('_fn_ptr_') {
-		// `optional_payload_c_type` may spell a function pointer through a
-		// memoized C name without re-registering it after `fn_ptr_types` was
-		// cleared for this generation. Register it here so the `__Vo__`
-		// wrapper emitted by `optional_typedefs` can reference it.
-		clean_base := unalias_type(base_type)
-		if clean_base is types.FnType {
-			// Encode from the original (possibly aliased) type, as
-			// `value_c_type_uncached` does, so the registered typedef name
-			// matches the memoized `_fn_ptr_*` spelling.
-			encoded := g.fn_ptr_signature_type(base_type) or { g.fn_ptr_type_key(clean_base) }
-			g.resolve_fn_ptr_type(encoded)
-		}
 	}
 	if inner_ct == 'int' {
 		return prefix
@@ -338,13 +325,7 @@ fn (mut g FlatGen) value_c_type(t &types.Type) string {
 	entry := unsafe { &memo.value_c_types[slot] }
 	if entry.generation == memo.generation && entry.hash == hash
 		&& types.semantic_types_equal(&entry.typ, t) {
-		// Never serve a function-pointer name from the memo: the `fn_ptr_types`
-		// registration it came from may have been cleared for a new
-		// generation, and the memoized spelling is context-dependent. Falling
-		// through re-registers the typedef in the current context.
-		if !entry.name.starts_with('_fn_ptr_') {
-			return entry.name
-		}
+		return entry.name
 	}
 	name := g.value_c_type_uncached(t)
 	memo.value_c_types[slot] = BodyValueCTypeQuery{
@@ -1192,15 +1173,6 @@ fn is_generic_struct_instance_c_type(c_type string, prefix string) bool {
 // optional_typedefs supports optional typedefs handling for FlatGen.
 fn (mut g FlatGen) optional_typedefs() {
 	g.collect_optional_typedefs()
-	// In parallel C-gen the declaration task may have collected on a worker
-	// whose `fn_ptr_types` registrations never reach this instance. Re-collect
-	// with the expression-type memo disabled so `resolve_fn_ptr_type` runs
-	// here and `__Vo__fn_ptr_*` wrappers can reference their base typedefs.
-	saved_memo := g.memo_usable_expr_types
-	g.memo_usable_expr_types = false
-	g.optional_types_ready = false
-	g.collect_optional_typedefs()
-	g.memo_usable_expr_types = saved_memo
 	// Declaration collection can have completed before the final selected-function
 	// list is available. Revisit that concrete list immediately before emission so
 	// every wrapper used by forward_decls() is already defined.
@@ -1220,11 +1192,6 @@ fn (mut g FlatGen) optional_typedefs() {
 			generic_struct_prefixes << '${g.struct_cname(flat.source_type_name(id))}_'
 		}
 	}
-	// Collection may have registered function-pointer typedefs (e.g. the
-	// `!fn_ptr` payload of a collected signature) after the declaration
-	// phase's `fn_ptr_typedefs()` pass. Flush them now so a `__Vo__fn_ptr_*`
-	// wrapper below never references a typedef that was never emitted.
-	g.fn_ptr_typedefs()
 	mut wrote := false
 	mut names := g.needed_optional_types.keys()
 	names.sort()
@@ -1896,11 +1863,6 @@ fn (mut g FlatGen) collect_concrete_optional_typedef_type(t types.Type) {
 			g.collect_concrete_optional_typedef_type(t.base_type)
 		}
 		types.FnType {
-			// Register the function-pointer typedef itself so a `!fn_ptr` or
-			// `?fn_ptr` wrapper collected here can reference it: `optional_typedefs`
-			// emits the wrapper after `fn_ptr_typedefs`, and `ensure_fn_ptr_typedef_by_name`
-			// can only emit a typedef that was registered.
-			g.resolve_fn_ptr_type(g.fn_ptr_type_key(t))
 			for parameter in t.params {
 				param := parameter.typ
 				g.collect_concrete_optional_typedef_type(param)
