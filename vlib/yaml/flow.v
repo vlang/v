@@ -195,7 +195,7 @@ fn (mut p FlowParser) read_key() !string {
 	start := p.pos
 	for p.pos < p.src.len {
 		ch := p.src[p.pos]
-		if ch in [`:`, `,`, `}`] || (ch == `#` && p.pos > start && p.src[p.pos - 1].is_space()) {
+		if (ch == `:` && (p.pos + 1 == p.src.len || p.src[p.pos + 1].is_space() || p.src[p.pos + 1] in [`,`, `]`, `}`])) || ch in [`,`, `}`] || (ch == `#` && p.pos > start && p.src[p.pos - 1].is_space()) {
 			break
 		}
 		p.pos++
