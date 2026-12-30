@@ -5983,9 +5983,9 @@ fn main() {
 	])
 }
 
-fn test_owned_value_receiver_method_closure_clones_and_drops_context() {
-	v_bin := build_v_review_transform_ownership()
-	source := 'struct Holder implements IClone {
+const owned_method_receiver_fixtures = &TransformRuntimeFixtures{}
+
+const owned_method_receiver_source = 'struct Holder implements IClone {
 	text   string
 	values []int
 }
@@ -6008,48 +6008,59 @@ fn use_callbacks() {
 	println(holder_cb())
 }
 
-fn main() {
-	use_callbacks()
-}
-'
-	out, c_source := run_good_with_c(v_bin, 'owned_value_receiver_method_closure', '-nocache -ownership', source)
-	assert c_source.contains('closure__closure_create_with_data_and_drop'), c_source
-	assert c_source.contains('string__free(&((ctx->receiver).text));'), c_source
-	assert c_source.contains('.receiver = __v_method_receiver_clone_'), c_source
-	assert c_source.contains('Holder__read(__v_method_receiver_clone_'), c_source
-	assert out == 'owned:7\nowned:7'
-}
-
-fn test_owned_rvalue_method_receiver_is_materialized_before_cloning() {
-	v_bin := build_v_review_transform_ownership()
-	source := 'struct Holder implements IClone {
-	text   string
-	values []int
-}
-
-fn (holder Holder) read() string {
-	return holder.text + ":" + int_str(holder.values[0])
-}
-
 fn make_holder() Holder {
 	return Holder{
 		text:   "owned".to_owned()
-		values: [7]
+		values: [8]
 	}
 }
 
 fn main() {
-	callback := make_holder().read
-	println(callback())
-	println(callback())
+	match arguments()[1] {
+		"value" { use_callbacks() }
+		"rvalue" {
+			callback := make_holder().read
+			println(callback())
+			println(callback())
+		}
+		else { panic("unknown fixture") }
+	}
 }
 '
-	out, c_source := run_good_with_c(v_bin, 'owned_rvalue_method_receiver', '-nocache -ownership', source)
+
+fn run_owned_method_receiver_case(name string) (string, string) {
+	mut fixtures := owned_method_receiver_fixtures
+	if fixtures.bin == '' {
+		fixtures.bin = compile_good_source(build_v_review_transform_ownership(), 'owned_method_receivers',
+			'-nocache -ownership', owned_method_receiver_source)
+	}
+	c_source := os.read_file(fixtures.bin + '.c') or { panic(err) }
+	return run_good_binary(fixtures.bin, name, name), c_source
+}
+
+fn test_owned_value_receiver_method_closure_clones_and_drops_context() {
+	out, c_source := run_owned_method_receiver_case('value')
+	reader := c_fn_body(c_source, ' make_holder_reader(void) {')
+	assert reader.contains('closure__closure_create_with_data_and_drop('), reader
+	assert reader.contains('.receiver = __v_method_receiver_clone_'), reader
+	// Check the wrapper and cleanup used by this closure, since both bind Holder.read.
+	id := reader.find_between('(void*)_mvwrap_', ',')
+	assert id != '', reader
+	assert reader.contains('(void*)_mvdrop_${id}'), reader
+	wrapper := c_fn_body(c_source, 'static string _mvwrap_${id}(')
+	assert wrapper.contains('Holder__read(__v_method_receiver_clone_'), wrapper
+	drop := c_fn_body(c_source, 'static void _mvdrop_${id}(')
+	assert drop.contains('string__free(&((ctx->receiver).text));'), drop
+	assert out == 'owned:7\nowned:7'
+}
+
+fn test_owned_rvalue_method_receiver_is_materialized_before_cloning() {
+	out, c_source := run_owned_method_receiver_case('rvalue')
 	main_body := c_fn_body(c_source, 'int main(int argc, char** argv) {')
 	assert main_body.contains('((void*)&__method_receiver_'), main_body
 	assert main_body.contains('string__free(&((__method_receiver_'), main_body
 	assert !main_body.contains('&(make_holder())'), main_body
-	assert out == 'owned:7\nowned:7'
+	assert out == 'owned:8\nowned:8'
 }
 
 fn test_owned_fn_literal_capture_context_has_type_aware_drop() {
