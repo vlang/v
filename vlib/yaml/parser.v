@@ -649,7 +649,11 @@ fn (mut b FlowBalance) scan(s string) {
 		}
 		match ch {
 			`"` { b.in_double = true }
-			`'` { b.in_single = true }
+			`'` {
+				if i == 0 || s[i - 1].is_space() || s[i - 1] in [`[`, `{`, `,`, `:`] {
+					b.in_single = true
+				}
+			}
 			`[` { b.bracket++ }
 			`]` { b.bracket-- }
 			`{` { b.brace++ }
