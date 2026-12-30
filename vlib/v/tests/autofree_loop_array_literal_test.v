@@ -41,6 +41,59 @@ fn fields(m Message) int {
 	return total
 }
 
+fn fixed_param(name string) int {
+	mut total := 0
+	for s in [name, 'user']! {
+		total += s.len
+	}
+	for list in [[name]!, ['user']!]! {
+		total += list[0].len
+	}
+	return total
+}
+
+fn fixed_fields(m Message) int {
+	mut total := 0
+	for list in [m.a, m.b]! {
+		total += list[0].len
+	}
+	for s in [m.name, m.a[0]]! {
+		total += s.len
+	}
+	for list in [[m.name]!, [m.b[0]]!] {
+		total += list[0].len
+	}
+	for list in [[m.name], m.a]! {
+		total += list[0].len
+	}
+	return total
+}
+
+fn paren_param(name string) int {
+	mut total := 0
+	for s in (['user', name]) {
+		total += s.len
+	}
+	for s in ([(name), 'user']!) {
+		total += s.len
+	}
+	return total
+}
+
+fn paren_fields(m Message) int {
+	mut total := 0
+	for list in ([m.a, m.b]) {
+		total += list[0].len
+	}
+	for list in [(m.a), m.b] {
+		total += list[0].len
+	}
+	for list in [([m.name]), (m.b)] {
+		total += list[0].len
+	}
+	return total
+}
+
 fn first(m &Message) string {
 	for s in [m.name, m.b[0]] {
 		if s.len > 0 {
@@ -55,6 +108,10 @@ fn check(n int) {
 	m := new_message(n)
 	assert param(name) == n + 4
 	assert fields(m) == 6 * n
+	assert fixed_param(name) == 2 * (n + 4)
+	assert fixed_fields(m) == 8 * n
+	assert paren_param(name) == 2 * (n + 4)
+	assert paren_fields(m) == 6 * n
 	for list in [m.a, m.b, m.a] {
 		assert list[0].len == n
 	}
