@@ -1192,8 +1192,9 @@ fn main() {
 ```
 
 When replacing a row of a local dynamic array, the bounds check uses the original
-index even when the row type is an alias. Here `advance` changes `c.pos` after the
-write has selected the second row.
+index even when the row type is an alias. Here `match` selects an array with two
+or three rows. Index one fits either length, and `advance` changes `c.pos` only
+after the write has selected that row.
 
 ```v compile
 module main
@@ -1210,11 +1211,19 @@ fn advance(mut c Cursor) Row {
 	return Row([9])
 }
 
-fn main() {
+fn replace(key int) {
+	mut rows := match key {
+		0 { []Row{len: 2} }
+		else { [Row([1]), Row([2]), Row([3])] }
+	}
 	mut c := Cursor{ pos: 1 }
-	mut rows := [Row([1]), Row([2])]
 	rows[c.pos] = advance(mut c)
-	assert rows.len == 2
+	assert rows.len >= 2
+}
+
+fn main() {
+	replace(0)
+	replace(1)
 }
 ```
 

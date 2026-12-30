@@ -546,6 +546,63 @@ fn fixed_outer() {
 	}
 }
 
+fn test_selected_rows_keep_the_outer_store_index() ! {
+	config := order_config() or { return }
+	source := order_helpers + 'type Pair = [2]int
+fn advance(mut p P) []int {
+	p.x = 100
+	return [9]
+}
+fn reset(mut p P) Pair {
+	p.x = 0
+	return Pair([8, 9]!)
+}
+fn selected(flag bool) {
+	mut p := P{x: 1}
+	mut a := if flag { [][]int{len: 2} } else { [[1], [2]] }
+	a[p.x] = advance(mut p)
+	p.x = 1
+	mut b := if flag { [[1], [2]] } else { [][]int{len: 2} }
+	b[p.x] = advance(mut p)
+}
+fn pairs(key int) {
+	mut a := match key {
+		0 { []Pair{len: 2} }
+		1 { [Pair([1, 2]!), Pair([3, 4]!)] }
+		else { []Pair{len: 3} }
+	}
+	mut p := P{x: 2}
+	a[2 / p.x] = reset(mut p)
+	assert a.len >= 2
+	assert a.len == 2
+}
+fn short_branch(flag bool) {
+	mut a := if flag { [][]int{len: 1} } else { [[1], [2]] }
+	mut p := P{x: 1}
+	a[p.x] = advance(mut p)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('selected_rows.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.function_name in ['selected', 'pairs', 'short_branch'])
+		assert goals.count(it.description.starts_with('element index is in bounds:')) == 4
+		assert goals.count(it.description.starts_with('division divisor is nonzero:')) == 1
+		mut failures := []string{}
+		for goal in goals {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'pairs assertion: assert a.len == 2',
+			'short_branch element index is in bounds: a[p.x]',
+		], failures.str()
+	}
+}
+
 fn test_inferred_rows_keep_range_checks_on_appends() ! {
 	program := generate_partial('row_append.v', 'type Percent = int in 0..100
 fn check(n int) {

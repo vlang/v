@@ -402,6 +402,17 @@ fn (g &Generator) mutable_array(owner &flat.Node, state State) !Value {
 	return binding.value
 }
 
+// A dynamic array can have rows even when a literal leaves their type unknown.
+fn (g &Generator) is_dynamic_row_array(array Value) bool {
+	if array.typ != .array || array.fixed_length >= 0 || array.alias_name != ''
+		|| array.element_type != .opaque {
+		return false
+	}
+	if array.inferred_rows { return true }
+	return container_text(array.type_name).starts_with('[]')
+		&& g.is_row_type(element_type_name(array.type_name))
+}
+
 // The C backend saves the index before the right-hand call for these
 // built-in stores. Fixed arrays can evaluate the call first.
 fn (g &Generator) saves_store_index(array Value, op flat.Op) bool {
@@ -411,10 +422,8 @@ fn (g &Generator) saves_store_index(array Value, op flat.Op) bool {
 		name := container_text(array.type_name)
 		if name == '[]string' { return op in [.assign, .plus_assign] }
 		if op != .assign { return false }
-		if array.inferred_rows { return true }
-		if !name.starts_with('[]') { return false }
-		element := element_type_name(array.type_name)
-		return g.is_row_type(element) || g.is_struct_array_element(element)
+		return g.is_dynamic_row_array(array)
+			|| (name.starts_with('[]') && g.is_struct_array_element(element_type_name(array.type_name)))
 	}
 	if op == .assign { return true }
 	if array.element_type.is_float() {

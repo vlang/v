@@ -750,6 +750,9 @@ The verifier tracks the length but leaves the written element's fields unknown.
 When replacing a row of a dynamic array such as `[][]int` or `[][2]int`, the verifier
 checks the original index against the outer length. This also applies to `[]Row` when
 `Row` is an alias of a dynamic or fixed array. The new row's contents are unknown.
+For an outer array selected by `if` or `match`, the verifier checks the saved index
+against the length of the chosen array. One branch can use a typed initializer
+such as `[][]int{len: 2}` and another an inferred literal such as `[[1], [2]]`.
 If the outer array is fixed, the call can run first. This applies to both `[a, b]!` and
 explicitly typed literals such as `[2]int[1, 2]`.
 In `a[i] = f(mut a)`, the saved index must still fit the array after the call.
@@ -1451,8 +1454,10 @@ rune literals such as `` `a` `` and the escapes `\n`, `\t`, `\r`, `\0`, `\x1b`, 
 accepted as patterns and in expressions. Comma-separated literals are supported. The subject is
 evaluated once and only the chosen arm's effects and obligations are reachable. A match value must
 give a number, a `bool`, a string, a struct or an opaque value in every arm. The verifier rejects
-patterns with calls, aggregate patterns, and matches with more than 512 arms. An array that an arm
-gives is an opaque value afterwards. Unsupported syntax in any arm still skips the function.
+patterns with calls, aggregate patterns, and matches with more than 512 arms.
+When every possible result is a dynamic array of rows, the verifier tracks the outer length.
+Other array results remain opaque unless a loop consumes them directly.
+Unsupported syntax in any arm still skips the function.
 
 A `match` over a string compares it with string literals and constants, as `==` does, and needs
 a final `else` arm.
