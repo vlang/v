@@ -589,6 +589,7 @@ fn (mut p ConnectionPool) prune_connections() {
 	max_lifetime := p.config.max_lifetime
 	idle_timeout := p.config.idle_timeout
 	min_idle := p.config.min_idle_conns
+	initial_max_conns := p.config.max_conns
 	p.config_mutex.runlock()
 
 	p.idle_pool_mutex.lock()
@@ -612,8 +613,18 @@ fn (mut p ConnectionPool) prune_connections() {
 	current_idle := p.idle_pool.len
 	p.idle_pool_mutex.unlock()
 
-	// Calculate connections to create
-	to_create := if min_idle > current_idle { min_idle - current_idle } else { 0 }
+	// Calculate connections to create without exceeding max_conns
+	mut to_create := if min_idle > current_idle { min_idle - current_idle } else { 0 }
+	p.all_conns_mutex.rlock()
+	available := if initial_max_conns > p.all_conns.len {
+		initial_max_conns - p.all_conns.len
+	} else {
+		0
+	}
+	p.all_conns_mutex.runlock()
+	if to_create > available {
+		to_create = available
+	}
 
 	// Create needed connections
 	mut new_conns := []&ConnectionPoolable{}
