@@ -169,15 +169,25 @@ pub fn fxx_to_str_l_parse(s string) string {
 			exp--
 		}
 	} else {
-		mut dot_p := true
-		for exp > 0 {
+		if exp < d_pos {
+			int_digits := d_pos - exp
+			for i < int_digits && b[i] != 0 {
+				res[r_i] = b[i]
+				r_i++
+				i++
+			}
+			res[r_i] = `.`
+			r_i++
+		} else {
 			res[r_i] = `0`
 			r_i++
-			exp--
-			if dot_p {
-				res[r_i] = `.`
+			res[r_i] = `.`
+			r_i++
+			mut zeros := exp - d_pos
+			for zeros > 0 {
+				res[r_i] = `0`
 				r_i++
-				dot_p = false
+				zeros--
 			}
 		}
 		for b[i] != 0 {
@@ -309,15 +319,25 @@ pub fn fxx_to_str_l_parse_with_dot(s string) string {
 			exp--
 		}
 	} else {
-		mut dot_p := true
-		for exp > 0 {
+		if exp < d_pos {
+			int_digits := d_pos - exp
+			for i < int_digits && b[i] != 0 {
+				res[r_i] = b[i]
+				r_i++
+				i++
+			}
+			res[r_i] = `.`
+			r_i++
+		} else {
 			res[r_i] = `0`
 			r_i++
-			exp--
-			if dot_p {
-				res[r_i] = `.`
+			res[r_i] = `.`
+			r_i++
+			mut zeros := exp - d_pos
+			for zeros > 0 {
+				res[r_i] = `0`
 				r_i++
-				dot_p = false
+				zeros--
 			}
 		}
 		for b[i] != 0 {
