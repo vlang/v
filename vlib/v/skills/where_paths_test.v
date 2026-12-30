@@ -76,3 +76,61 @@ fn test_where_filter_keeps_source_line_numbers() {
 	check_symbol('fn run() {}\npub fn run() {}', 2, 'fn', 'run', '-vis', 'pub')
 	check_symbol('count := 0\nmut count := 1', 2, 'var', 'count', '-mut', 'yes')
 }
+
+fn test_where_const_visibility() {
+	standalone := 'const limit = 10\npub const limit = 20'
+	check_symbol(standalone, 1, 'const', 'limit', '-vis', 'pri')
+	check_symbol(standalone, 2, 'const', 'limit', '-vis', 'pub')
+	grouped := 'const (\n\tlimit = 10\n)\npub const (\n\tlimit = 20\n)'
+	check_symbol(grouped, 2, 'const', 'limit', '-vis', 'pri')
+	check_symbol(grouped, 5, 'const', 'limit', '-vis', 'pub')
+}
+
+fn test_where_const_visibility_uses_declaration_tokens() {
+	for private_decl in ["const limit = 'a pub nearby'", 'const limit = 10 // pub',
+		'/* pub */ const limit = 10', 'const /* pub */ limit = 10'] {
+		source := '// pub const limit = 0\n/*\npub const limit = 1\n*/\n' +
+			private_decl + '\npub\tconst\tlimit = 20'
+		check_symbol(source, 5, 'const', 'limit', '-vis', 'pri')
+		check_symbol(source, 6, 'const', 'limit', '-vis', 'pub')
+	}
+	grouped := 'const ( // pub\n\tfirst = max(1, 2)\n\tlimit = 10\n\t)\n' +
+		'pub\tconst (\n\tlimit = 20\n)\nconst note = "pub const limit = 30"'
+	check_symbol(grouped, 3, 'const', 'limit', '-vis', 'pri')
+	check_symbol(grouped, 6, 'const', 'limit', '-vis', 'pub')
+}
+
+fn test_where_const_skips_nested_fields() {
+	source := 'module main
+
+struct Point {
+	x int
+	y int
+}
+
+pub const (
+	origin = Point{
+		x: 1
+		y: 2
+	}
+	points = [
+		Point{
+			x: 3
+			y: 4
+		},
+	]
+	y = 5
+)
+
+const\tprivate_limit = 6 // pub
+pub\tconst\tpublic_limit = 7
+
+fn main() {
+	assert origin.y + points[0].y + y + private_limit == 17
+	assert public_limit == 7
+}'
+	check_symbol(source, 19, 'const', 'y', '-vis', 'pub')
+	check_symbol(source, 13, 'const', 'points', '-vis', 'pub')
+	check_symbol(source, 22, 'const', 'private_limit', '-vis', 'pri')
+	check_symbol(source, 23, 'const', 'public_limit', '-vis', 'pub')
+}
