@@ -1,20 +1,5 @@
 import os
-
-// Never reuse a project or executable left by a previous process with the same PID.
-fn new_import_test_dir(name string) !string {
-	base := os.join_path(os.vtmp_dir(), '${name}_${os.getpid()}')
-	for i in 0 .. 100 {
-		path := '${base}_${i}'
-		os.mkdir(path, mode: 0o700) or {
-			if os.exists(path) {
-				continue
-			}
-			return err
-		}
-		return path
-	}
-	return error('could not create a fresh test directory for ${base}')
-}
+import v.compiler_tests.testdir
 
 fn test_generic_struct_literal_with_qualified_type_argument() ! {
 	exe := generic_import_executable()!
@@ -23,7 +8,7 @@ fn test_generic_struct_literal_with_qualified_type_argument() ! {
 }
 
 fn test_selective_import_generic_argument_resolution() {
-	dir := new_import_test_dir('v_selective_generic_args')!
+	dir := testdir.create('v_selective_generic_args')!
 	defer { os.rmdir_all(dir) or {} }
 	files := {
 		// A generic call resolves its type arguments in the file that writes the call.
@@ -304,7 +289,7 @@ fn test_generic_parameter_wins_over_same_named_selective_import() ! {
 }
 
 fn test_each_unresolved_module_import_is_reported() {
-	root := new_import_test_dir('v_missing_import_project')!
+	root := testdir.create('v_missing_import_project')!
 	defer { os.rmdir_all(root) or {} }
 	output := os.join_path(root, 'program')
 	module_name := 'definitely_missing_v_review_module'
@@ -361,7 +346,7 @@ fn build_import_projects(projects []string, flags ...string) []os.Result {
 // The command has to be runnable as printed, and it may only be printed when the
 // directory really holds a module this build could have used.
 fn test_removed_modules_directory_reports_the_move_it_needs() {
-	root := new_import_test_dir('v_modules_layout_project')!
+	root := testdir.create('v_modules_layout_project')!
 	defer { os.rmdir_all(root) or {} }
 	hint := 'the virtual `modules/` directory is no longer searched for modules.'
 
@@ -458,7 +443,7 @@ fn write_modules_layout_main(root string, import_path string) {
 }
 
 fn test_eager_import_resolution_matches_authoritative_resolution() {
-	root := new_import_test_dir('v_eager_import_project')!
+	root := testdir.create('v_eager_import_project')!
 	defer { os.rmdir_all(root) or {} }
 	mut expected := map[string]string{}
 	// These imports can share one main file. Keep the manifest-based alias and
@@ -665,7 +650,7 @@ fn main() {
 // recorded as `bench.Thing` used to be alias-expanded a second time on its way
 // to C and landed on the same-named struct in `x.bench`.
 
-const alias_shadow_root = new_import_test_dir('v_alias_shadow') or { panic(err) }
+const alias_shadow_root = testdir.create('v_alias_shadow') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(alias_shadow_root) or {}
@@ -967,7 +952,7 @@ fn main() {
 }
 
 fn test_imported_module_fn_short_name_does_not_pollute_builtin_return_type() {
-	root := new_import_test_dir('v_module_fn_collision')!
+	root := testdir.create('v_module_fn_collision')!
 	defer { os.rmdir_all(root) or {} }
 	main_path := module_fn_collision_write_project(root)
 	out := os.join_path(root, 'v_module_fn_collision_out')
@@ -1075,7 +1060,7 @@ fn test_a_module_checked_out_beside_the_project_is_found() ! {
 // The walk goes all the way up, not one level: a file deep inside the project still
 // reaches a module sitting beside the project root.
 fn test_the_walk_reaches_past_more_than_one_level() {
-	root := new_import_test_dir('v_sibling_module_deep')!
+	root := testdir.create('v_sibling_module_deep')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -1136,7 +1121,7 @@ fn test_a_dotted_submodule_of_a_neighbour_is_found() ! {
 // copy sits, before it reaches what is beside the project, so a source file buried
 // in the project still gets the project's own copy.
 fn test_the_projects_own_modules_beat_a_neighbour_of_the_same_name() {
-	root := new_import_test_dir('v_sibling_module_own')!
+	root := testdir.create('v_sibling_module_own')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
