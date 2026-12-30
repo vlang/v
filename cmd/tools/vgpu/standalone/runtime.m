@@ -31,8 +31,8 @@ static BOOL append_file(NSString *path) {
         vg_message(error.localizedDescription.UTF8String);
         return NO;
     }
-    if (source.length + bytes.length + 4 > 4*1024*1024) {
-        vg_message("GPU input exceeds 4 MiB");
+    if (source.length + bytes.length + 4 > 32*1024*1024) {
+        vg_message("GPU input exceeds 32 MiB");
         return NO;
     }
     unsigned start = (unsigned)source.length;

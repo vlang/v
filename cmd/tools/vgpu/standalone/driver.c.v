@@ -21,8 +21,9 @@ fn C.exit(code int)
 
 fn compile_program(files int, rebuild int) int {
 	n := C.vg_source_size()
-	capacity := 4096
-	object_bytes := n * 48 + 512
+	capacity := if n / 8 < 65536 { n / 8 + 1 } else { 65536 }
+	requested := n * 48 + 512
+	object_bytes := if requested < 268435456 { requested } else { 268435456 }
 	C.vg_buffer(0, n)
 	C.vg_buffer(1, (files * 2 + 1) * 4)
 	C.vg_buffer(2, 32)
@@ -71,8 +72,8 @@ fn run(input int, output int) int {
 }
 
 fn main() {
-	if C.vg_argc() == 2 {
-		if C.vg_arg_is(1, c'self') == 1 { C.exit(run(1, 0)) }
+	if C.vg_argc() == 2 && C.vg_arg_is(1, c'self') == 1 {
+		C.exit(run(1, 0))
 	}
 	if C.vg_argc() == 4 {
 		if C.vg_arg_is(1, c'-o') == 1 { C.exit(run(3, 2)) }
