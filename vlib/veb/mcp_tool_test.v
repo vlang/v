@@ -105,6 +105,9 @@ fn test_mcp_tool_registration_and_call() {
 	body := mcp_tools_call(mut server, session_id, 'get_user', '{"id":"42"}')
 	assert body.contains('\\"id\\":\\"42\\"'), body
 	assert !body.contains('"isError":true'), body
+	missing_id := mcp_tools_call(mut server, session_id, 'get_user', '{}')
+	assert missing_id.contains('"isError":true'), missing_id
+	assert missing_id.contains('missing required argument `id`'), missing_id
 	// The unmarked route is not a tool: the call is rejected before dispatch.
 	missing := mcp_tools_call(mut server, session_id, 'plain', '{}')
 	assert missing.contains('"error"'), missing
@@ -134,4 +137,55 @@ fn test_mcp_tool_rejects_non_result_handler() {
 		return
 	}
 	assert false, 'register_mcp_tools should have rejected the non-Result handler'
+}
+
+// update records dispatch and echoes the values received after argument conversion.
+@['/update/:label/:amount/:active'; post; McpTool('Update')]
+pub fn (mut app McpToolTestApp) update(mut ctx McpToolTestContext, label string, amount int, active bool) !Result {
+	app.count++
+	return ctx.text('${label}:${amount}:${active}')
+}
+
+fn test_mcp_tool_validates_arguments_before_dispatch() {
+	mut app := &McpToolTestApp{}
+	mut server := mcp.new_server(name: 'veb-mcp-test', version: '0')
+	register_mcp_tools[McpToolTestApp, McpToolTestContext](mut server, app)!
+	session_id := mcp_initialize(mut server)!
+	mcp_notify_initialized(mut server, session_id)
+	list := server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   '{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}'
+		header: mcp_session_header(session_id)
+	})
+	assert list.body.contains('"amount":{"type":"integer"}'), list.body
+	assert list.body.contains('"active":{"type":"boolean"}'), list.body
+	assert list.body.contains('"required":["label","amount","active"]'), list.body
+	for arguments in [
+		'{"amount":1,"active":true}',
+		'{"label":"x","active":true}',
+		'{"label":"x","amount":1}',
+		'{"label":null,"amount":1,"active":true}',
+		'{"label":[],"amount":1,"active":true}',
+		'{"label":{},"amount":1,"active":true}',
+		'{"label":42,"amount":1,"active":true}',
+		'{"label":"x","amount":"1","active":true}',
+		'{"label":"x","amount":1.5,"active":true}',
+		'{"label":"x","amount":9223372036854775808,"active":true}',
+		'{"label":"x","amount":1,"active":"false"}',
+	] {
+		body := mcp_tools_call(mut server, session_id, 'update', arguments)
+		assert app.count == 0, body
+		assert body.contains('"isError":true'), body
+	}
+	for arguments, expected in {
+		'{"active":true,"amount":-42,"label":"ok"}': 'ok:-42:true'
+		'{"label":"","amount":0,"active":false}':    ':0:false'
+	} {
+		body := mcp_tools_call(mut server, session_id, 'update', arguments)
+		assert body.contains(expected), body
+	}
+	body := mcp_tools_call(mut server, session_id, 'update', '{"label":"max","amount":${max_int},"active":true}')
+	assert body.contains('max:${max_int}:true'), body
+	assert app.count == 3
 }

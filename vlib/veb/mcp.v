@@ -34,6 +34,18 @@ pub:
 	open_world_hint  bool   = false
 }
 
+// Keep the original number token until binding so large integers never round through f64.
+struct McpNumber {
+mut:
+	raw string
+}
+
+fn (mut n McpNumber) from_json_number(raw string) ! {
+	n.raw = raw
+}
+
+type McpArgument = McpNumber | []json2.Any | bool | json2.Null | map[string]json2.Any | string
+
 // register_mcp_tools exposes every route handler marked with @[McpTool] as a
 // tool on `server`.
 //
@@ -103,17 +115,40 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 						}
 					}
 					handler := fn [app] [A, X](mcp_ctx mcp.Context, arguments string) !mcp.ToolResult {
-						mut veb_ctx := &X{}
 						mut args := []string{}
-						parsed := json2.decode[map[string]json2.Any](arguments) or {
-							map[string]json2.Any{}
+						parsed := json2.decode_standard[map[string]McpArgument](arguments) or {
+							return error('invalid tool arguments')
 						}
 						$for param in method.params {
 							$if param.typ !is $pointer {
-								value := parsed[param.name] or { json2.Any('') }
-								args << value.str()
+								value := parsed[param.name] or {
+									return error('missing required argument `${param.name}`')
+								}
+								$if param.typ is int {
+									if value !is McpNumber {
+										return error('expected integer argument `${param.name}`')
+									}
+									number := json2.decode_standard[i64](value.raw) or {
+										return error('expected integer argument `${param.name}`')
+									}
+									if number < min_int || number > max_int {
+										return error('argument `${param.name}` is out of range')
+									}
+									args << number.str()
+								} $else $if param.typ is bool {
+									if value !is bool {
+										return error('expected boolean argument `${param.name}`')
+									}
+									args << value.str()
+								} $else {
+									if value !is string {
+										return error('expected string argument `${param.name}`')
+									}
+									args << value
+								}
 							}
 						}
+						mut veb_ctx := &X{}
 						$if method.return_type is Result {
 							$if method.args.len > 1 || (method.args.len == 1 && method.args[0].typ !is $pointer) {
 								app.$method(mut veb_ctx, ...args)

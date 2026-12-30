@@ -76,6 +76,17 @@ mut server := mcp.new_server(name: 'shop', version: '1.0.0')
 veb.register_mcp_tools[App, Context](mut server, app)!
 ```
 
+Supply each required argument by name with the JSON type shown in the schema.
+For example, the `id` above is a string.
+
+```v
+import mcp
+
+fn fetch_user(mut client mcp.Client) !mcp.ToolResult {
+	return client.call_tool('get_user', '{"id":"42"}')
+}
+```
+
 The tool handler is invoked directly with a zero-value context and the
 `tools/call` arguments bound by parameter name, so veb middleware does not
 run. A handler response with status >= 400 is reported as `isError`.
