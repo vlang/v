@@ -4,10 +4,7 @@ fn (a Any) value_(current Any, key []string) ?Any {
 	if key.len == 0 {
 		return none
 	}
-	k, indices, valid := parse_array_key(key[0])
-	if !valid {
-		return none
-	}
+	k, indices := parse_array_key(key[0])?
 	mut value := current
 	if current is map[string]Any {
 		value = current[k] or { return none }
@@ -72,23 +69,21 @@ fn parse_dotted_key(key string) ![]string {
 }
 
 // parse_array_key separates the array indices from the key, `servers[0][1]` gives `servers` and `[0, 1]`.
-fn parse_array_key(key string) (string, []int, bool) {
+// It returns none unless everything after the first `[` is consecutive groups of decimal digits.
+fn parse_array_key(key string) ?(string, []int) {
 	mut indices := []int{}
-	mut rest := key
-	for rest.contains('[') {
-		rest = rest.all_after('[')
-		close := rest.index(']') or { return key, []int{}, false }
-		index_text := rest[..close]
-		if index_text == '' {
-			return key, []int{}, false
+	name := key.all_before('[')
+	mut rest := key[name.len..]
+	for rest != '' {
+		if rest[0] != `[` {
+			return none
 		}
-		for ch in index_text {
-			if ch < `0` || ch > `9` {
-				return key, []int{}, false
-			}
+		digits := rest[1..].all_before(']')
+		if digits == '' || digits.len + 1 == rest.len || !digits.bytes().all(it.is_digit()) {
+			return none
 		}
-		indices << index_text.int()
-		rest = rest[close + 1..]
+		indices << digits.int()
+		rest = rest[digits.len + 2..]
 	}
-	return key.all_before('['), indices, true
+	return name, indices
 }
