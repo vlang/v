@@ -1,0 +1,27 @@
+vlib/v/checker/tests/option_internal_fields.vv:5:17: error: cannot access fields of an Option, handle the error with `or {...}` or propagate it with `?`
+    3 | fn main() {
+    4 |     number := ?int(42)
+    5 |     println(number.ok)
+      |                    ~~
+    6 |     println(number.value)
+    7 |     alias := ?MaybeInt(42)
+vlib/v/checker/tests/option_internal_fields.vv:6:17: error: cannot access fields of an Option, handle the error with `or {...}` or propagate it with `?`
+    4 |     number := ?int(42)
+    5 |     println(number.ok)
+    6 |     println(number.value)
+      |                    ~~~~~
+    7 |     alias := ?MaybeInt(42)
+    8 |     println(alias.ok)
+vlib/v/checker/tests/option_internal_fields.vv:8:16: error: cannot access fields of an Option, handle the error with `or {...}` or propagate it with `?`
+    6 |     println(number.value)
+    7 |     alias := ?MaybeInt(42)
+    8 |     println(alias.ok)
+      |                   ~~
+    9 |     ptr := &number
+   10 |     println(ptr.value)
+vlib/v/checker/tests/option_internal_fields.vv:10:14: error: cannot access fields of an Option, handle the error with `or {...}` or propagate it with `?`
+    8 |     println(alias.ok)
+    9 |     ptr := &number
+   10 |     println(ptr.value)
+      |                 ~~~~~
+   11 | }

@@ -1788,6 +1788,7 @@ mut:
 	source_index              SourceWork
 	node_indexes_trusted      bool
 	has_goto_nodes            bool
+	label_count               int
 	// Memo of comptime_methods_loop_exists for the AST at comptime_methods_scan_ast.
 	comptime_methods_scan_ast   voidptr
 	comptime_methods_scan_len   int
@@ -2122,6 +2123,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		preflight_node_ids:                    tc.preflight_node_ids
 		preflight_index_nodes_len:             tc.preflight_index_nodes_len
 		has_goto_nodes:                        tc.has_goto_nodes
+		label_count:                           tc.label_count
 		comptime_methods_scan_ast:             tc.comptime_methods_scan_ast
 		comptime_methods_scan_len:             tc.comptime_methods_scan_len
 		comptime_methods_loop_found:           tc.comptime_methods_loop_found
@@ -2748,6 +2750,7 @@ fn (mut tc TypeChecker) reserve_node_indexes(a &flat.FlatAst) {
 	tc.strings_builder_candidates = []i32{cap: 1024}
 	tc.synthetic_top_level_type_ids = []i32{cap: 2048}
 	tc.has_goto_nodes = false
+	tc.label_count = 0
 	tc.preflight_node_ids = []i32{}
 	tc.preflight_index_nodes_len = -1
 	tc.comptime_methods_scan_ast = unsafe { nil }
@@ -2774,6 +2777,7 @@ mut:
 	metadata_node_ids   []i32
 	synthetic_type_ids  []i32
 	has_goto_nodes      bool
+	label_count         int
 }
 
 fn (mut tc TypeChecker) fill_node_indexes(a &flat.FlatAst) {
@@ -2818,8 +2822,11 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 			chunk.metadata_node_ids << parent_idx
 		}
 		if node.kind in [.postfix, .for_in_stmt, .comptime_for, .break_stmt, .continue_stmt,
-			.goto_stmt] {
+			.goto_stmt, .label_stmt] {
 			chunk.preflight_node_ids << parent_idx
+			if node.kind == .label_stmt {
+				chunk.label_count++
+			}
 		}
 		if profile_fn_costs {
 			// Node count alone severely underestimates index-heavy and control-flow
@@ -2925,6 +2932,7 @@ fn (mut tc TypeChecker) merge_node_index_chunk(chunk NodeIndexChunk) {
 	tc.preflight_node_ids << chunk.preflight_node_ids
 	tc.synthetic_top_level_type_ids << chunk.synthetic_type_ids
 	tc.has_goto_nodes = tc.has_goto_nodes || chunk.has_goto_nodes
+	tc.label_count += chunk.label_count
 }
 
 fn (mut tc TypeChecker) publish_parsed_parents(a &flat.FlatAst) {
@@ -5200,6 +5208,34 @@ fn (tc &TypeChecker) pass2_fn_name_registered(name string) bool {
 	return name in tc.fn_param_types
 }
 
+// Check before recording the edge so recursive method lookup sees an acyclic graph.
+fn (tc &TypeChecker) interface_embedding_closes_cycle(embed_id u32, owner_id u32) bool {
+	start := tc.interface_metadata_name(embed_id)
+	if start == owner_id {
+		return true
+	}
+	if !tc.interface_embeds.contains(start) {
+		return false
+	}
+	mut pending := [start]
+	mut seen := map[u32]bool{}
+	for pending.len > 0 {
+		current := pending.pop()
+		if seen[current] {
+			continue
+		}
+		seen[current] = true
+		for next in tc.interface_embeds.type_ids(current) or { continue } {
+			name := tc.interface_metadata_name(next)
+			if name == owner_id {
+				return true
+			}
+			pending << name
+		}
+	}
+	return false
+}
+
 // collect_pass2 collects the struct fields and function signatures of the
 // top-level declarations `entries`, in their order, and returns the time it
 // took on functions and on structs when the checker is verbose. `pass2_preps`
@@ -5595,9 +5631,12 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 						}
 						tc.interface_fields[iface_type_id] = fields
 					} else if f.value.len > 0 {
-						tc.interface_embeds.append_ids(iface_type_id, [
-							tc.qualify_type_name(f.source_value_id()),
-						])
+						embed_id := tc.qualify_type_name(f.source_value_id())
+						if tc.interface_embedding_closes_cycle(embed_id, iface_type_id) {
+							tc.record_value_error(.unknown_type, 'invalid recursive interface embedding of `${f.value}`', a.child(node_ref, i))
+							continue
+						}
+						tc.interface_embeds.append_ids(iface_type_id, [embed_id])
 					}
 				}
 			}
@@ -7067,6 +7106,20 @@ fn (tc &TypeChecker) const_type_for_selector(node flat.Node) ?Type {
 	return tc.const_type_from_initializer(key, typ)
 }
 
+// imported_module_for_ident resolves an import in the identifier's source file.
+// During code generation the checker may no longer be in that file.
+pub fn (tc &TypeChecker) imported_module_for_ident(base &flat.Node) ?string {
+	if base.kind != .ident {
+		return none
+	}
+	file := tc.a.source_files[base.pos.id] or { return tc.resolve_import_alias(base.value) }
+	if file.name == tc.cur_file {
+		return tc.resolve_import_alias(base.value)
+	}
+	info := tc.file_imports_by_file[file.name] or { return none }
+	return info.imports[base.value]
+}
+
 fn (tc &TypeChecker) global_type_for_selector(node flat.Node) ?Type {
 	if node.kind != .selector || node.children_count == 0 {
 		return none
@@ -7075,7 +7128,7 @@ fn (tc &TypeChecker) global_type_for_selector(node flat.Node) ?Type {
 	if base_node.kind != .ident || tc.selector_names_no_global(node.value) {
 		return none
 	}
-	resolved := tc.resolve_import_alias(base_node.value) or {
+	resolved := tc.imported_module_for_ident(base_node) or {
 		if base_node.value == short_name_view(tc.cur_module) {
 			tc.cur_module
 		} else {
@@ -7832,6 +7885,12 @@ fn (tc &TypeChecker) qualify_type_text_impl(typ_id u32, resolution bool, generic
 			}
 			if candidates.len == 1 {
 				return candidates[0]
+			}
+			// A nested import records its path and its file-local spelling for
+			// the same symbol. Before that type is collected, resolve the
+			// spelling just like an explicit `shape.Value` in this file.
+			if !resolution && candidates.len == 2 {
+				return tc.resolve_imported_type_text(candidates[1])
 			}
 		}
 	}
@@ -10991,10 +11050,9 @@ fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
 				if base_id := tc.first_child_id(&node) {
 					base_type := tc.resolve_type(base_id)
 					if type_contains_unknown(base_type)
-						|| ((base_type is OptionType || base_type is ResultType)
-							&& node.value !in ['ok', 'value', 'err'])
-						|| (tc.fn_context.generic_params.len > 0 && (base_type is OptionType
-							|| base_type is ResultType)) {
+						|| base_type is OptionType
+						|| (base_type is ResultType && (node.value !in ['ok', 'value', 'err']
+							|| tc.fn_context.generic_params.len > 0)) {
 						tc.annotate_node(base_id)
 						continue
 					}
@@ -13753,15 +13811,18 @@ fn (tc &TypeChecker) fn_declaration_source_signature(node flat.Node, pos token.P
 }
 
 fn (mut tc TypeChecker) check_goto_labels() {
-	if !tc.has_goto_nodes {
+	if !tc.has_goto_nodes && tc.label_count < 2 {
 		return
 	}
-	// A goto only depends on labels in its enclosing function or script. Find
+	// Gotos and duplicate labels are scoped to a function or script. Find
 	// those roots through the parsed parent index instead of walking every body.
 	indexed := tc.node_indexes_trusted && tc.preflight_index_nodes_len == tc.a.nodes.len
 	mut roots := map[int]bool{}
 	if indexed {
-		for index in tc.preflight_nodes(.goto_stmt) {
+		for index in tc.preflight_node_ids {
+			if tc.a.nodes[index].kind !in [.goto_stmt, .label_stmt] {
+				continue
+			}
 			mut current := flat.NodeId(index)
 			for tc.valid_node_id(current) {
 				if tc.a.node(current).kind in [.fn_decl, .file] {
@@ -13800,14 +13861,27 @@ fn (mut tc TypeChecker) check_goto_boundary(id flat.NodeId) {
 	tc.validate_goto_boundary_nodes(id, false, labels)
 }
 
-fn (tc &TypeChecker) collect_goto_boundary_labels(id flat.NodeId, mut labels map[string]bool) {
+fn (mut tc TypeChecker) collect_goto_boundary_labels(id flat.NodeId, mut labels map[string]bool) {
 	node := tc.a.node(id)
+	if node.kind == .comptime_if && node.children_count == 2 {
+		// Either branch can see prior labels, but only one branch is emitted.
+		mut alternate := labels.clone()
+		tc.collect_goto_boundary_labels(tc.a.child(node, 0), mut labels)
+		tc.collect_goto_boundary_labels(tc.a.child(node, 1), mut alternate)
+		for name, _ in alternate {
+			labels[name] = true
+		}
+		return
+	}
 	for child_id in tc.a.children_of(node) {
 		child := tc.a.node(child_id)
 		if child.kind in [.fn_decl, .fn_literal, .lambda_expr] {
 			continue
 		}
-		if child.kind == .label_stmt {
+		if child.kind == .label_stmt && child.value != '' {
+			if child.value in labels {
+				tc.record_goto_diagnostic(child_id, false, 'label `${child.value}` is already defined')
+			}
 			labels[child.value] = true
 		}
 		tc.collect_goto_boundary_labels(child_id, mut labels)
@@ -18854,6 +18928,16 @@ fn (tc &TypeChecker) recursive_struct_lookup_name(name_id u32) u32 {
 	return if qualified_id in tc.structs { qualified_id } else { name_id }
 }
 
+// Fixed arrays store their elements inline, unlike dynamic arrays and pointers.
+@[inline]
+fn inline_field_base_type(t &Type) &Type {
+	mut current := t
+	for current is ArrayFixed {
+		current = unalias_type(current.elem_type)
+	}
+	return current
+}
+
 fn (tc &TypeChecker) struct_value_path_reaches(current_name_id u32, target_name_id u32, owner_decl int, mut seen map[u32]bool) bool {
 	current_id := tc.recursive_struct_lookup_name(current_name_id)
 	target_id := tc.recursive_struct_lookup_name(target_name_id)
@@ -18870,7 +18954,7 @@ fn (tc &TypeChecker) struct_value_path_reaches(current_name_id u32, target_name_
 		}
 	}
 	for field in tc.structs[current_id] or { []StructField{} } {
-		field_type := unalias_type(field.typ)
+		field_type := inline_field_base_type(unalias_type(field.typ))
 		if field_type is Struct
 			&& tc.struct_value_path_reaches(field_type.source_type_id(), target_id, owner_decl, mut seen) {
 			return true
@@ -19412,7 +19496,7 @@ fn (tc &TypeChecker) attribute_schema_int_default_is_faithful(id flat.NodeId, mo
 		return false
 	}
 	if node.kind in [.ident, .selector] {
-		const_name := if node.kind == .ident { node.value } else { tc.source_text_for_node(id) }
+		const_name := tc.expr_key(id)
 		if const_name in seen {
 			return false
 		}
@@ -19916,6 +20000,12 @@ fn (mut tc TypeChecker) check_attribute_use_pieces(node_id flat.NodeId, node fla
 			if flat.attribute_schema_name_candidate(base) {
 				quoted[base] = true
 			}
+			continue
+		}
+		if base == 'deprecated' && pieces[start].contains(':') && start < kinds.len
+			&& kinds[start] & flat.attribute_kind_mask != 1 {
+			tc.record_error_at(.assignment_mismatch, '`@[deprecated]` message must be a string literal',
+				node_id, tc.attribute_use_pos(node, base, lo, hi))
 			continue
 		}
 		if base == 'repeatable' && node.kind == .struct_decl && start < kinds.len
@@ -20500,6 +20590,13 @@ fn attribute_kind_word(kind AttributeFieldKind) string {
 	}
 }
 
+fn (tc &TypeChecker) struct_array_bound_pos(pos token.Pos, name string) token.Pos {
+	text, start := tc.source_view(pos) or { return pos }
+	index := text.index('[${name}]') or { return pos }
+	offset := start + index + 1
+	return token.new_span(pos.id, offset, offset + name.len)
+}
+
 // check_struct_field_defaults validates check struct field defaults state for types.
 fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node flat.Node) {
 	node_name_id := node.source_value_id()
@@ -20516,14 +20613,27 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		field_type_id := if field.typ != 0 { field.typ } else { field.source_value_id() }
 		field_type_text := flat.source_type_name(field_type_id)
 		clean_field_type_id := trimmed_source_type_id(field_type_id)
-		if flat.source_type_shape(clean_field_type_id).has(.leading_bracket) {
-			syntax := flat.source_type_syntax(clean_field_type_id)
-			if syntax.bracket_closed() && syntax.bracket_inner() != 0 {
-				bound := flat.source_type_syntax(syntax.bracket_inner())
-				if bound.dollar_prefix() && !bound.define_prefix() {
-					tc.record_error_at(.assignment_mismatch, 'only \$d() is supported as fixed array size quantifier at compile time', field_id, tc.fixed_array_bound_pos(*field, flat.source_type_name(syntax.bracket_inner())))
+		mut dimension := clean_field_type_id
+		for flat.source_type_shape(dimension).has(.leading_bracket) {
+			syntax := flat.source_type_syntax(dimension)
+			if !syntax.bracket_closed() {
+				break
+			}
+			bound_id := syntax.bracket_inner()
+			if bound_id != 0 {
+				bound := flat.source_type_syntax(bound_id)
+				if dimension == clean_field_type_id && bound.dollar_prefix() && !bound.define_prefix() {
+					tc.record_error_at(.assignment_mismatch, 'only \$d() is supported as fixed array size quantifier at compile time', field_id, tc.fixed_array_bound_pos(*field, flat.source_type_name(bound_id)))
+					break
+				} else if bound.named_type() {
+					name := flat.source_type_name(bound_id)
+					if message := tc.fixed_array_bound_type_diagnostic(name, bound_id) {
+						tc.record_error_at(.assignment_mismatch, message, field_id, tc.struct_array_bound_pos(field.pos, name))
+						break
+					}
 				}
 			}
+			dimension = syntax.bracket_suffix()
 		}
 		field_type_raw := tc.parse_type(field_type_id)
 		field_type := unalias_type(field_type_raw)
@@ -20548,9 +20658,10 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		is_embed := source_field_decl_is_embed(field, field_type_id)
 		direct_recursive_default := !is_embed && field.children_count > 0 && field_type is Struct
 			&& flat.source_type_syntax(field_type.source_type_id()).unqualified() == node_short_id
-		if !recursive_struct_reported && field_type is Struct && !direct_recursive_default {
+		inline_type := inline_field_base_type(field_type)
+		if !recursive_struct_reported && inline_type is Struct && !direct_recursive_default {
 			mut seen := map[u32]bool{}
-			if tc.struct_value_path_reaches(field_type.source_type_id(), node_name_id, int(node_id), mut seen) {
+			if tc.struct_value_path_reaches(inline_type.source_type_id(), node_name_id, int(node_id), mut seen) {
 				pos := if is_embed {
 					tc.recursive_struct_declaration_pos(node)
 				} else {
@@ -20734,9 +20845,12 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		tc.annotate_expected_expr(default_id, expected)
 		tc.check_node_with_expected_context(default_id, expected)
 		actual := tc.resolve_expr(default_id, expected)
-		if !tc.node_is_in_translated_file(default_id) && type_is_unsigned_integer(expected)
-			&& tc.expr_is_negative_integer_literal(default_id) {
-			tc.record_error_at(.assignment_mismatch, 'cannot assign negative value to unsigned integer type', default_id, default_node.pos)
+		if !tc.node_is_in_translated_file(default_id) && type_is_unsigned_integer(expected) {
+			if tc.expr_is_negative_integer_literal(default_id) {
+				tc.record_error_at(.assignment_mismatch, 'cannot assign negative value to unsigned integer type', default_id, default_node.pos)
+			} else if !is_custom_integer(expected) {
+				tc.check_integer_literal_cast_overflow(default_id, default_node, default_id, expected)
+			}
 		}
 		if clean_expected !is Pointer && clean_expected !is Interface
 			&& unalias_type(actual) is Pointer {
@@ -23037,6 +23151,9 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 		ComptimeStaticValueCases{}
 	}
 	match parts[1] {
+		'methods' {
+			tc.check_comptime_members(body_id, parts[0], parts[1], 'FunctionData')
+		}
 		'fields' {
 			tc.check_comptime_members(body_id, parts[0], parts[1], 'FieldData')
 		}

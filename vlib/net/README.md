@@ -4,6 +4,9 @@
 so you can listen on a port, connect to remote TCP/UDP services, and
 communicate with them.
 
+`dial_tcp_with_deadline` shares one deadline across TCP connection attempts.
+Synchronous host name resolution may still take longer than the deadline.
+
 Blocking TCP reads on POSIX sockets use `SO_RCVTIMEO` to enforce the configured
 read timeout directly in `recv`, avoiding a readiness poll before each read.
 `set_read_timeout` updates this socket timeout; `no_timeout` and `infinite_timeout`
@@ -13,8 +16,8 @@ POSIX network waits backed by select reject descriptors at or above `FD_SETSIZE`
 
 On Windows, processes started by the program do not inherit the sockets that `net`, `net.unix`,
 `picoev` and `fasthttp` open, nor the ones they accept, so a closed port is free again even while
-such a process is running. TLS client connections that the TLS library opens itself are still
-inherited. `net.new_socket_handle` opens a bare socket with the same property.
+such a process is running. This includes the TLS connections that `net.mbedtls`, `net.openssl` and
+`net.http` open. `net.new_socket_handle` opens a bare socket with the same property.
 
 A deadline set with `set_read_deadline`, `set_write_deadline` or `set_accept_deadline` takes
 precedence over the matching timeout for as long as it is set: a UDP read with a 400 ms deadline
@@ -28,9 +31,17 @@ the timestamp, including when it has already expired.
 Far-future deadlines, including dates in year 9999, remain finite and retain their full timestamp.
 Waits use bounded intervals internally so the remaining time cannot overflow a duration.
 
-A deadline applies where an operation waits before its system call: the
+TCP `read_line` and `read_line_max` wait for input without changing the socket's blocking mode.
+This lets a concurrent timed write continue to use nonblocking sends on Windows.
+
+TCP writes share a single deadline across partial sends and readiness waits.
+Unless an explicit deadline is set, the write timeout starts when the write begins.
+After a timeout, `last_write_sent` counts the bytes accepted by the local TCP stack.
+A nonzero count means replaying the entire write could duplicate data.
+
+For other operations, a deadline applies where an operation waits before its system call: the
 `wait_for_read`/`wait_for_write`/`wait_for_accept` methods, and in the default build TCP reads and
-accepts and UDP reads. In the default build, writes (TCP, UDP and Unix) and Unix stream reads and
+accepts and UDP reads. In the default build, UDP and Unix writes and Unix stream reads and
 accepts call `send`/`recv`/`accept` first and block there, where no deadline reaches them. Builds
 with `-d net_nonblocking_sockets` or `-use-coroutines` wait first instead, so deadlines apply
 there too. `-use-coroutines` builds enable `net_nonblocking_sockets` from the driver: sockets

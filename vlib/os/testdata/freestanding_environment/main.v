@@ -125,6 +125,20 @@ fn check_clear() {
 	require(os.environ().len == 0, 'repeated clearenv failed')
 }
 
+// Process must snapshot the live environment after setenv.
+fn check_spawn() {
+	require(os.setenv('FENV_CHILD', 'from-parent', true) == 0, 'child environment setup failed')
+	mut child := os.new_process(os.args[0])
+	child.set_args(['child'])
+	child.set_redirect_stdio()
+	child.run()
+	child.wait()
+	message := child.stdout_slurp()
+	status := child.code
+	child.close()
+	require(status == 0 && message == 'child environment passed\n', 'child did not inherit current environment')
+}
+
 fn main() {
 	require(os.args.len == 2, 'pass a validation mode')
 	mode := os.args[1]
@@ -134,6 +148,12 @@ fn main() {
 		'arena' { check_arena() }
 		'threads' { check_threads() }
 		'clear' { check_clear() }
+		'spawn' { check_spawn() }
+		'child' {
+			require(os.getenv('FENV_CHILD') == 'from-parent', 'child environment value lost')
+			println('child environment passed')
+			return
+		}
 		else { panic('unknown validation mode') }
 	}
 	println('environment ${mode} passed')

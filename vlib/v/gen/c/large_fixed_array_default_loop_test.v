@@ -1,4 +1,4 @@
-module c
+module main
 
 import os
 import v.cmdexec
@@ -48,16 +48,14 @@ fn test_large_fixed_array_defaults_use_loop_instead_of_unrolling() {
 	}
 	source_path := os.join_path(dir, 'main.v')
 	os.write_file(source_path, large_fixed_default_source) or { panic(err) }
-	c_path := os.join_path(dir, 'main.c')
-	res := cmdexec.run(@VEXE, ['-o', c_path, source_path])
-	assert res.exit_code == 0, res.output
-	code := os.read_file(c_path) or { panic(err) }
+	program := os.join_path(dir, 'main')
+	run_res := cmdexec.run(@VEXE, ['-b', 'c', '-o', program, 'run', source_path])
+	assert run_res.exit_code == 0, run_res.output
+	assert run_res.output.trim_space() == '0', run_res.output
+	code := os.read_file(program + '.c') or { panic(err) }
 	assert code.contains('main__SlabPage_Item* make_page_T_Item(void) {'), code
 	fn_body := code.all_after('main__SlabPage_Item* make_page_T_Item(void) {').all_before('\n}')
 	// One default expression in a C loop, not 1024 unrolled compound literals.
 	assert fn_body.count('(main__Item){.b = 1}') == 1, fn_body
 	assert fn_body.contains('for (int ') && fn_body.contains('< 1024; ++'), fn_body
-	run_res := cmdexec.run(@VEXE, ['run', source_path])
-	assert run_res.exit_code == 0, run_res.output
-	assert run_res.output.trim_space() == '0', run_res.output
 }

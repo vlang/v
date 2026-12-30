@@ -70,6 +70,11 @@ fn test_written_or_non_native_slots_keep_their_loads() {
 }
 
 fn test_arm64_reads_fields_of_a_copy_from_its_source() {
+	check_field_copy_forwarding(false)
+	check_field_copy_forwarding(true)
+}
+
+fn check_field_copy_forwarding(after_branch bool) {
 	mut m := ssa.Module.new()
 	m.target = ssa.TargetData{
 		arch: 'arm64'
@@ -85,9 +90,12 @@ fn test_arm64_reads_fields_of_a_copy_from_its_source() {
 	src := m.add_value(.argument, m.type_store.get_ptr(str), 'src', 0)
 	m.func_add_param(f, src)
 	entry := m.add_block(f, 'entry')
-	next := m.add_block(f, 'next')
-	m.add_instr(.jmp, entry, 0, [ssa.ValueID(next)])
-	// `node := *src` declared after a branch, then only `node.len` is read.
+	// Exercise both a straight-line field read and a copy after a branch.
+	mut next := entry
+	if after_branch {
+		next = m.add_block(f, 'next')
+		m.add_instr(.jmp, entry, 0, [ssa.ValueID(next)])
+	}
 	whole := m.add_instr(.load, next, str, [src])
 	slot := m.add_instr(.alloca, next, m.type_store.get_ptr(str), [])
 	m.add_instr(.store, next, 0, [whole, slot])

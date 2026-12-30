@@ -512,14 +512,19 @@ fn caret_ceiling(raw_version string, min_ver Version) Version {
 }
 
 fn expand_hyphen(raw_range string) ?ComparatorSet {
-	raw_versions := raw_range.split(hyphen_range_sep)
+	raw_versions := raw_range.split(hyphen_range_sep).map(it.trim_space())
 	if raw_versions.len != 2 {
 		return none
 	}
-	min_ver := coerce_version(raw_versions[0]) or { return none }
+	// The grammar is exactly `partial - partial`. Coercion reads only the numeric
+	// prefix of a component, so it would drop the ` <1.5.0` of `1.0.0 - 2.0.0 <1.5.0`.
+	// parse_xrange checks each whole operand instead.
+	min_ver := parse_xrange(raw_versions[0]) or { return none }
+	parse_xrange(raw_versions[1]) or { return none }
 	if is_major_only(raw_versions[1]) {
 		// `1.2.3 - 2` runs to the end of major 2, not to 2.0.0
-		next := numeric_core(raw_versions[1]).int() + 1
+		upper := coerce_version(raw_versions[1]) or { return none }
+		next := upper.major + 1
 		return make_comparator_set_ge_lt(min_ver, Version{next, 0, 0, '', ''})
 	}
 	if first_wildcard_index(raw_versions[1]) == 0 {
@@ -531,18 +536,21 @@ fn expand_hyphen(raw_range string) ?ComparatorSet {
 	if first_wildcard_index(raw_versions[1]) == 1 && !has_prerelease(raw_versions[1]) {
 		// `1.2 - 2.x` runs to the end of major 2 rather than to 2.0.0: a wildcard
 		// minor means the whole series, the same reading `2 - 3.*` gets.
-		next := numeric_core(raw_versions[1]).int() + 1
+		upper := coerce_version(raw_versions[1]) or { return none }
+		next := upper.major + 1
 		return make_comparator_set_ge_lt(min_ver, Version{next, 0, 0, '', ''})
 	}
 	raw_max_ver := parse(raw_versions[1])
 	if raw_max_ver.is_missing(ver_major) {
 		return none
 	}
-	if raw_max_ver.is_missing(ver_minor) {
-		max_ver := raw_max_ver.coerce() or { return none }.increment(.minor)
-		return make_comparator_set_ge_lt(min_ver, max_ver)
-	}
+	wildcard_patch := raw_max_ver.raw_ints.len == 3 && !raw_max_ver.has_prerelease
+		&& raw_max_ver.raw_ints[ver_patch] in ['x', 'X', '*']
 	max_ver := raw_max_ver.coerce() or { return none }
+	if raw_max_ver.is_missing(ver_minor) || wildcard_patch {
+		// Include the whole series without incrementing a potentially maximal minor.
+		return make_comparator_set_ge_le(min_ver, build(max_ver.major, max_ver.minor, max_int))
+	}
 	return make_comparator_set_ge_le(min_ver, max_ver)
 }
 

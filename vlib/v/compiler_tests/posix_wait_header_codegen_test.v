@@ -76,8 +76,7 @@ fn wait_header_compile(root string, name string, source string) WaitHeaderProgra
 	os.write_file(src, source) or { panic(err) }
 	compile := wait_header_execute_without_vflags([@VEXE, '-b', 'c', '-o', out, src])
 	assert compile.exit_code == 0, compile.output
-	gen_c := wait_header_execute_without_vflags([@VEXE, '-b', 'c', '-o', out + '.c', src])
-	assert gen_c.exit_code == 0, gen_c.output
+	// Explicit -b c keeps the generated C beside the executable.
 	return WaitHeaderProgram{
 		c_code: os.read_file(out + '.c') or { panic(err) }
 		out:    out

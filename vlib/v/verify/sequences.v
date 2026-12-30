@@ -199,7 +199,7 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 }
 
 fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
-	if node.value == 'range' { return g.string_slice(node, mut state) }
+	if node.value == 'range' { return g.string_slice(node, '', mut state) }
 	if !g.in_contract && g.constant_stack.len == 0 && node.children_count > 0
 		&& g.a.child_node(node, 0).kind == .ident
 		&& g.a.child_node(node, 0).value !in state.bindings && g.is_function_name(node) {
@@ -261,11 +261,114 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 	index_bits := g.checked_index(node, value, mut state)!
 	// The element is read after the index was evaluated.
 	current := if g.can_change(g.a.child(node, 1)) {
-		g.reread_sequence(g.a.child(node, 0), value, state) or { value }
+		owner := g.a.child(node, 0)
+		g.reread_sequence(owner, value, state) or {
+			// The call can write through a shared buffer even if it
+			// cannot reach the field's header. Read the new snapshot.
+			g.snapshot(owner, state) or { value }
+		}
 	} else {
 		value
 	}
+	// An index expression can expose the array, so look up the snapshot
+	// only after evaluating the index and checking its bounds.
+	if items := g.local_records(g.a.child_node(node, 0), state) {
+		return g.indexed_record(items, index_bits)
+	}
 	return g.read_element(node, current, index_bits)
+}
+
+struct RecordArray {
+	items []Value
+	// Unlike the saved fields, array method dispatch uses the declared type.
+	element string
+	// For an empty or symbolic slice, retain the source and the captured
+	// offset. Otherwise items contains exactly the selected elements.
+	start  string
+	length string
+}
+
+// Reversing [start, start + length) in a backing array of size n
+// selects [n - start - length, n - start) in the reversed array.
+fn (records RecordArray) reversed(bits int) RecordArray {
+	if records.start == '' { return RecordArray{ ...records, items: records.items.reverse() } }
+	end := '(bvadd ${records.start} ${records.length})'
+	return RecordArray{
+		...records
+		items: records.items.reverse()
+		start: '(bvsub (_ bv${records.items.len} ${bits}) ${end})'
+	}
+}
+
+fn is_plain_slice(node &flat.Node) bool {
+	return node.kind == .index && node.value == 'range' && node.op == .none
+		&& node.children_count in [2, 3] && !node.is_mut
+}
+
+fn (g &Generator) is_fixed_literal(node &flat.Node) bool {
+	return node.kind == .postfix && node.op == .not && node.children_count == 1
+		&& g.a.child_node(node, 0).kind == .array_literal
+}
+
+// A literal, checked slice or nested copy can record its fields directly
+// under the destination name. Evaluate the receiver and its bounds once.
+fn (mut g Generator) array_copy_receiver(id flat.NodeId, local string, mut state State) !Value {
+	node := g.a.node(id)
+	if node.is_mut { return g.expression(id, mut state) }
+	if node.kind == .array_literal { return g.array_literal(node, false, local, mut state) }
+	if g.is_fixed_literal(node) {
+		return g.array_literal(g.a.child_node(node, 0), true, local, mut state)
+	}
+	if is_plain_slice(node) {
+		source := g.array_copy_receiver(g.a.child(node, 0), local, mut state)!
+		return g.slice_from(node, source, local, true, mut state)
+	}
+	if g.is_array_copy_call(node) { return g.call_into(node, local, mut state) }
+	return g.expression(id, mut state)
+}
+
+// Only use snapshots of immutable local arrays whose storage has not escaped.
+// An opaque element write can preserve the length and buffer identity.
+fn (g &Generator) local_records(owner &flat.Node, state State) ?RecordArray {
+	if owner.kind != .ident || owner.children_count != 0 { return none }
+	return g.bound_records(owner.value, state)
+}
+
+fn (g &Generator) bound_records(name string, state State) ?RecordArray {
+	if g.record_arrays.len == 0 || g.escaped[name] { return none }
+	binding := state.bindings[name] or { return none }
+	array := binding.value
+	if binding.is_mut || array.typ != .array || array.alias_name != '' || g.escaped_terms[array.term] {
+		return none
+	}
+	records := g.record_arrays['${name} ${array.term}'] or { return none }
+	if records.start == '' {
+		if constant_length(array.length) != records.items.len { return none }
+	} else if array.length != records.length {
+		return none
+	}
+	return records
+}
+
+// The checked index selects exactly one element. Use the same condition
+// for all fields, including nested records, strings and fixed arrays.
+fn (mut g Generator) indexed_record(records RecordArray, offset string) Value {
+	items := records.items
+	index := if records.start == '' { offset } else { '(bvadd ${records.start} ${offset})' }
+	position := constant_length(index)
+	if position >= 0 && position < items.len { return items[position] }
+	mut result := items[0]
+	for i in 1 .. items.len {
+		condition := '(= ${index} (_ bv${i} ${g.word_bits}))'
+		result = g.merge_record(condition, items[i], result)
+	}
+	return result
+}
+
+fn (g &Generator) index_preserves_array_field(node &flat.Node, state State) bool {
+	call := g.array_field_index_call(node, state) or { return false }
+	root := g.cache_root(g.a.child(node, 0)) or { return false }
+	return g.simple_array_call(call, state) != none && g.call_preserves_local_record(call, root, state)
 }
 
 fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State) !string {
@@ -278,7 +381,8 @@ fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State
 		index = g.fresh_scalar(g.source_text(g.a.node(index_id)), .signed64)
 	}
 	// `a[f(mut a)]` takes the length before or after the call.
-	if active && g.reread_sequence(g.a.child(node, 0), value, state) == none {
+	if active && g.reread_sequence(g.a.child(node, 0), value, state) == none
+		&& !g.index_preserves_array_field(node, state) {
 		g.check_order(g.a.child(node, 0), g.effects_since(mark, state), state)!
 	}
 	if !index.typ.is_integer() { return g.failure(node, 'an element index must be an integer') }
@@ -295,16 +399,31 @@ fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State
 }
 
 fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits string) Value {
+	return g.read_named_element(g.source_text(node), value, index_bits)
+}
+
+fn (mut g Generator) read_named_element(name string, value Value, index_bits string) Value {
 	if value.element_type == .opaque {
 		element := element_type_name(value.type_name)
 		// Strings are immutable, so an element of `[]string` is a fresh string.
-		if element == 'string' { return g.fresh_text(g.source_text(node)) }
+		if element == 'string' { return g.fresh_text(name) }
 		return Value{
 			typ:       .opaque
 			type_name: element
 		}
 	}
-	result := g.define(value.element_at(index_bits), value.element_type)
+	g.constrain_copied_element(value.term, index_bits)
+	// The loop expansion search understands the two byte lookups and
+	// their condition, but cannot evaluate a call to the string function.
+	lookup := if value.typ == .text && value.term == g.loop_join.term {
+		joined_byte(g.loop_join.left, g.loop_join.right, index_bits)
+	} else {
+		value.element_at(index_bits)
+	}
+	result := g.define(lookup, value.element_type)
+	if value.typ == .array && name != '' {
+		g.record_array_cell(value.term, index_bits)
+	}
 	if value.element_type.is_float() { return result }
 	// Only the original, guarded SMT array has this fact. Stores and havoc
 	// produce different terms. Array cells outside the logical length are free.
@@ -312,7 +431,12 @@ fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits strin
 		condition := g.integer_bounds_condition(fact.bounds, result.term)
 		g.definitions << '(assert (=> (bvult ${index_bits} ${fact.length}) ${condition}))'
 	}
-	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: value.element_type.name() }
+	if name != '' {
+		g.inputs << Input{ name: name, symbol: result.term, type_name: value.element_type.name() }
+	}
+	if value.typ == .text {
+		g.record_text_read(value.term, index_bits, result.term)
+	}
 	return result
 }
 
@@ -321,31 +445,233 @@ fn (g &Generator) is_spread(id flat.NodeId) bool {
 	return node.kind == .prefix && node.value == '...' && node.children_count == 1
 }
 
-// spread_literal translates `[...a, x]`, a new array whose elements are not modeled.
-fn (mut g Generator) spread_literal(node &flat.Node, fixed bool, mut state State) !Value {
+// A spread copies the source elements into a new buffer. Reading a tracked
+// local here does not expose its buffer to subsequent writes. A temporary
+// uses its own fresh term, as in a loop over a literal.
+fn (mut g Generator) spread_part(id flat.NodeId, spread bool, mut state State) !RecordArray {
+	node := g.a.node(id)
+	if !node.is_mut && !spread && g.stable_record_operand(id, state) {
+		writes := g.memory_writes
+		value := g.forgotten_value(id, mut state)!
+		if writes == g.memory_writes && value.typ == .record && value.interface_name == '' {
+			return RecordArray{ items: [value], element: g.literal_elements[int(id)] }
+		}
+		return RecordArray{}
+	}
+	if !node.is_mut && spread {
+		if records := g.local_records(node, state) { return records }
+		if g.is_fixed_literal(node) || is_plain_slice(node) || node.kind == .array_literal
+			|| g.is_array_copy_call(node) {
+			value := g.array_copy_receiver(id, '@spread', mut state)!
+			return g.record_arrays['@spread ${value.term}'] or { g.spread_shape(value) }
+		}
+		if node.kind in [.ident, .array_init] {
+			value := g.forgotten_value(id, mut state)!
+			return g.spread_shape(value)
+		}
+	}
+	g.hand_over(id, mut state)!
+	return RecordArray{}
+}
+
+// Resolve aliases for the layout check only. Method lookup still needs the declared type.
+fn (g &Generator) is_struct_array_element(element string) bool {
+	if element.starts_with('&') { return false }
+	layout := g.receiver_owner(element, '')
+	return layout in g.structs && layout !in g.interfaces
+}
+
+// A spread of a parameter or a large literal has a known length and
+// element type even when there is no snapshot of its fields.
+fn (g &Generator) spread_shape(value Value) RecordArray {
+	if value.typ != .array || value.element_type != .opaque || value.length == '' {
+		return RecordArray{}
+	}
+	element := element_type_name(value.type_name)
+	if !g.is_struct_array_element(element) { return RecordArray{} }
+	return RecordArray{ element: element, length: value.length }
+}
+
+// Sum the lengths without expanding any of the source arrays. Only the
+// spread operands can contribute a symbolic number of elements.
+fn (mut g Generator) spread_length(node &flat.Node, parts []RecordArray, mut state State) string {
+	mut count := 0
+	mut length := ''
+	for part in parts {
+		if part.length == '' {
+			count += part.items.len
+		} else if length == '' {
+			length = part.length
+		} else {
+			length = g.grown_length(node, length, part.length, false, mut state)
+		}
+	}
+	fixed := '(_ bv${count} ${g.word_bits})'
+	if length == '' { return fixed }
+	if count == 0 { return length }
+	return g.grown_length(node, length, fixed, false, mut state)
+}
+
+// Keep at most max_copied_elements possible positions. A slice may have
+// fewer live elements than its source, including none at all.
+fn (records RecordArray) count_bound() int {
+	if records.start == '' { return records.items.len }
+	count := constant_length(records.length)
+	return if count >= 0 { count } else { records.items.len }
+}
+
+fn (mut g Generator) join_record_spreads(parts []RecordArray) RecordArray {
+	if parts.len == 1 { return parts[0] }
+	// A leading spread determines the element type even when its slice is empty.
+	element := parts[0].element
+	mut items := []Value{}
+	mut length := ''
+	for part in parts {
+		bound := part.count_bound()
+		if bound == 0 { continue }
+		if length == '' && part.start == '' {
+			items << part.items
+			continue
+		}
+		// A symbolic prefix places the next part at its actual length.
+		// Positions outside the final length are never read.
+		previous := items.len
+		offset := if length == '' { '(_ bv${previous} ${g.word_bits})' } else { length }
+		first := if length == '' { previous } else { 0 }
+		for i in first .. previous + bound {
+			position := '(_ bv${i} ${g.word_bits})'
+			value := g.indexed_record(part, '(bvsub ${position} ${offset})')
+			if i < previous {
+				items[i] = g.merge_record('(bvult ${position} ${offset})', items[i], value)
+			} else {
+				items << value
+			}
+		}
+		count := if part.start == '' { '(_ bv${bound} ${g.word_bits})' } else { part.length }
+		length = g.define('(bvadd ${offset} ${count})', .integer).term
+	}
+	// Empty snapshots keep a source for unreachable checked reads.
+	if items.len == 0 { return parts[0] }
+	if length == '' { return RecordArray{ items: items, element: element } }
+	return RecordArray{ items: items, element: element, start: g.zero_term(.integer), length: length }
+}
+
+fn (mut g Generator) spread_literal(node &flat.Node, fixed bool, local string, mut state State) !Value {
 	if fixed || g.in_contract || g.constant_stack.len > 0 || g.declares_checked_types() {
 		return g.failure(node, 'unsupported spread in an array literal')
 	}
-	operands := g.a.children_of(node).map(if g.is_spread(it) {
+	children := g.a.children_of(node)
+	operands := children.map(if g.is_spread(it) {
 		g.a.child(g.a.node(it), 0)
 	} else {
 		it
 	})
 	active := operands.len > 1 && operands.any(g.can_change(it))
 	mut marks := [g.order_mark(active, state)]
-	for id in operands {
+	mut known := local != ''
+	mut parts := []RecordArray{}
+	mut layout := ''
+	mut bound := 0
+	mut capture := true
+	for i, id in operands {
 		if active { restart_operand(marks, mut state) }
-		g.hand_over(id, mut state)!
-		if active { marks << g.order_mark(true, state) }
+		if known {
+			part := g.spread_part(id, g.is_spread(children[i]), mut state)!
+			name := if part.items.len > 0 {
+				part.items[0].record_name
+			} else {
+				g.receiver_owner(part.element, '')
+			}
+			if i == 0 { layout = name }
+			known = name != '' && name == layout
+			bound += part.count_bound()
+			// An empty spread contributes its type but needs no saved fields.
+			capture = capture && bound <= max_copied_elements
+				&& (part.items.len > 0 || constant_length(part.length) == 0)
+			parts << part
+		} else {
+			g.hand_over(id, mut state)!
+		}
+		if active {
+			// A write can change another operand's source length or slice bounds.
+			if known && g.effects_since(marks.last(), state).changed.len > 0 { known = false }
+			marks << g.order_mark(true, state)
+		}
 	}
 	if active {
 		g.join_operands(operands, marks, mut state)
 		g.check_operand_goals(operands, marks, state)!
 	}
-	return Value{ typ: .opaque }
+	if !known { return Value{ typ: .opaque } }
+	element := parts[0].element
+	term := g.fresh_array(.opaque)
+	length := if capture {
+		records := g.join_record_spreads(parts)
+		// Even unreachable checked reads need a source item to select from.
+		if records.items.len > 0 {
+			g.record_arrays['${local} ${term}'] = records
+		}
+		if records.start == '' {
+			'(_ bv${records.items.len} ${g.word_bits})'
+		} else {
+			records.length
+		}
+	} else {
+		g.spread_length(node, parts, mut state)
+	}
+	return Value{
+		typ:          .array
+		element_type: .opaque
+		type_name:    if !element.starts_with('&') && g.receiver_owner(element, '') == layout {
+			'[]${element}'
+		} else {
+			''
+		}
+		term:         term
+		length:       length
+		fixed_length: -1
+	}
 }
 
-fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State) !Value {
+// float_array_element follows the checker's numeric array inference. A declared
+// f64 wins over f32, but a decimal literal takes the precision of an f32 element.
+fn (g &Generator) float_array_element(children []flat.NodeId, values []Value, state State) Scalar {
+	if values.any(!it.typ.is_float() && !it.typ.is_integer()) { return .opaque }
+	if !values.any(it.typ == .float32) { return .float64 }
+	mut element := Scalar.float32
+	for i, value in values {
+		if value.typ != .float64 { continue }
+		if g.is_declared_float(children[i], state) { return .float64 }
+		mut child := g.a.node(children[i])
+		for child.kind == .paren || (child.kind == .prefix && child.op in [.plus, .minus]) {
+			child = g.a.child_node(child, 0)
+		}
+		// A constant or compound expression may itself have a declared type.
+		if child.kind != .float_literal { element = .opaque }
+	}
+	return element
+}
+
+// A conditional can build a struct in either branch. The first operand
+// has already run, so check its effects before saving the other elements.
+fn (g &Generator) stable_record_elements(children []flat.NodeId, before OrderMark, state State) bool {
+	if g.a.node(children[0]).kind == .if_expr {
+		effects := g.effects_since(before, state)
+		if effects.memory || effects.changed.len > 0 { return false }
+	} else if !g.stable_record_operand(children[0], state) {
+		return false
+	}
+	return children[1..].all(g.stable_record_operand(it, state))
+}
+
+// An explicit fixed array type takes precedence over the first element.
+fn (g &Generator) record_literal_element(node &flat.Node) string {
+	if node.typ != 0 { return g.type_key_at(node, element_type_name(node.typ_text())) }
+	if node.children_count == 0 { return '' }
+	return g.literal_elements[int(g.a.child(node, 0))]
+}
+
+fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mut state State) !Value {
 	if node.children_count == 0 {
 		if fixed || g.in_contract || g.constant_stack.len > 0 {
 			return g.failure(node, 'empty inferred array literals require a supported element type')
@@ -362,10 +688,13 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 		}
 	}
 	children := g.a.children_of(node)
-	if children.any(g.is_spread(it)) { return g.spread_literal(node, fixed, mut state) }
+	if children.any(g.is_spread(it)) { return g.spread_literal(node, fixed, local, mut state) }
 	if _ := g.opaque_operand(children[0], state) {
 		return g.unmodeled_array_literal(node, fixed, mut state)
 	}
+	writes := g.memory_writes
+	before := g.order_mark(local != '' && children.len <= max_copied_elements
+		&& g.a.node(children[0]).kind == .if_expr, state)
 	mut values := []Value{}
 	mut has_value_branch := false
 	for index, child in children {
@@ -377,10 +706,38 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 		if value.typ in [.dictionary, .channel, .worker] {
 			return g.failure(node, 'a map or handle cannot become an unmodeled value')
 		}
-		if index == 0 && !value.typ.is_integer() && value.typ != .boolean {
+		if index == 0 && !value.typ.is_scalar() && !value.typ.is_float() {
 			// The first element was evaluated; the others are forgotten too.
 			if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
 			g.escape_value(value, state)
+			if value.typ == .record && value.interface_name == '' {
+				// The element type survives even when writes or the size limit
+				// prevent us from saving the fields. Evaluate each element once.
+				element := g.record_literal_element(node)
+				capture := local != '' && children.len <= max_copied_elements
+					&& !g.record_carries_pointers(value.record_name, 0)
+					&& g.stable_record_elements(children, before, state)
+				if capture { values << value }
+				for id in children[1..] {
+					item := g.forgotten_value(id, mut state)!
+					if capture { values << item }
+				}
+				array := g.unmodeled_array_literal_from(node, fixed || node.typ != 0,
+					[]flat.NodeId{}, false, mut state)!
+				if capture && writes == g.memory_writes && values.all(it.typ == .record
+					&& it.interface_name == '' && it.record_name == value.record_name) {
+					g.record_arrays['${local} ${array.term}'] = RecordArray{
+						items:   values
+						element: element
+					}
+				}
+				if element == '' || element.starts_with('&')
+					|| g.receiver_owner(element, '') != value.record_name {
+					return array
+				}
+				size := if array.fixed_length >= 0 { children.len.str() } else { '' }
+				return Value{ ...array, type_name: '[${size}]${element}' }
+			}
 			return g.unmodeled_array_literal_from(node, fixed, children[1..], value.typ == .text, mut
 				state)
 		}
@@ -389,9 +746,15 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 	if has_value_branch && values.any(it.promoted) {
 		return g.failure(node, 'promoted narrow array elements beside value branches require explicit typed variables')
 	}
-	element := values[0].typ
-	if !element.is_integer() && element != .boolean {
-		return g.failure(node, 'array literals must contain scalar elements')
+	mut element := values[0].typ
+	if values.any(it.typ.is_float()) {
+		element = g.float_array_element(children, values, state)
+		if element == .opaque || (children.len > 1 && children.any(g.can_change(it))) {
+			// The elements were evaluated above. Keep only the length when their
+			// precision or the order of their side effects is unknown.
+			return g.unmodeled_array_literal_from(node, fixed, []flat.NodeId{}, false, mut state)
+		}
+		g.uses_floats = true
 	}
 	g.uses_arrays = true
 	symbol := 'a${g.next_symbol}'
@@ -448,6 +811,7 @@ fn (mut g Generator) string_literal(node &flat.Node) !Value {
 		term.write_string(' (_ bv${index} ${g.word_bits}) (_ bv${byte} 8))')
 	}
 	g.definitions << '(define-fun ${symbol} () ${g.array_sort(.unsigned8)} ${term.str()})'
+	g.text_literals[symbol] = node.value
 	return Value{
 		term:         symbol
 		typ:          .text
@@ -460,6 +824,16 @@ fn (mut g Generator) string_literal(node &flat.Node) !Value {
 fn (mut g Generator) constant_value(node &flat.Node, name string) !Value {
 	file := g.node_files[int(node.pos.id)] or { g.file }
 	scope := if file in g.constant_scopes { g.constant_scopes[file] } else { g.constants }
+	// When main shadows a builtin, shadowed_builtin_const_key can give
+	// another module's alias the builtin type even though C emits the
+	// module's own literal. An inferred local can then truncate the value.
+	if g.constant_stack.len > 0 && g.modules[file] !in ['main', 'builtin']
+		&& name in scope && name in g.module_constants['main'] && name in g.module_constants['builtin'] {
+		builtin_type := g.builtin_constant_types[name].numeric_type
+		if builtin_type == '' || g.constant_type(g.a, scope[name]).numeric_type != builtin_type {
+			return g.failure(node, 'constant initializer depends on a shadowed builtin')
+		}
+	}
 	return g.constant_in(node, name, scope)
 }
 
@@ -684,25 +1058,35 @@ fn (g &Generator) array_shape(node &flat.Node, name string) !(Scalar, int) {
 // string_slice models `s[low..high]`, flattened to the string, the optional
 // low bound (`empty` when left out) and the optional high bound. The result is
 // a fresh string reading the same bytes; strings are immutable, so sharing them
-// is unobservable. Array slices share their buffer and are rejected.
-fn (mut g Generator) string_slice(node &flat.Node, mut state State) !Value {
+// is unobservable. Array slices use array_view.
+fn (mut g Generator) string_slice(node &flat.Node, local string, mut state State) !Value {
 	if node.children_count !in [2, 3] || (node.op != .none && (g.in_contract
 		|| g.constant_stack.len > 0)) {
 		return g.failure(node, 'unsupported slice expression')
 	}
 	value := g.expression(g.a.child(node, 0), mut state)!
+	return g.slice_from(node, value, local, false, mut state)
+}
+
+fn (mut g Generator) slice_from(node &flat.Node, value Value, local string, copying bool, mut state State) !Value {
 	if (node.op != .none || value.typ == .opaque) && !g.in_contract && g.constant_stack.len == 0 {
 		return g.unmodeled_slice(node, value, mut state)
 	}
-	if value.typ == .array { return g.array_view(node, value, mut state) }
+	if value.typ == .array {
+		return g.array_view(node, value, local, copying && value.element_type == .opaque, mut state)
+	}
 	if value.typ != .text { return g.failure(node, 'slicing requires an array or a string') }
-	start, length := g.slice_range(node, value, mut state)!
+	start, length, known, _ := g.slice_range(node, value, mut state)!
+	return g.string_slice_value(node, value, start, length, known)
+}
+
+fn (mut g Generator) string_slice_value(node &flat.Node, value Value, start string, length string, known int) !Value {
 	if value.text_parts + 1 > max_text_parts {
 		// A long chain of slices keeps the length and forgets the bytes.
 		return g.text_of_length(length)
 	}
 	body := value.element_at('(bvadd i ${start})')
-	return g.text_value(node, body, length, -1, value.text_parts + 1)
+	return g.text_value(node, body, length, known, value.text_parts + 1)
 }
 
 // unmodeled_slice translates `s#[low..high]`, whose bounds V clamps, and a slice of
@@ -747,35 +1131,102 @@ fn (mut g Generator) unmodeled_slice(node &flat.Node, value Value, mut state Sta
 	length := g.fresh_length('${g.source_text(node)}.len')
 	state.path = g.path_and(state.path, '(bvule ${length} ${value.length})')
 	if value.typ == .text { return g.text_of_length(length) }
-	if root := g.address_root(g.a.child(node, 0)) {
-		if binding := state.bindings[root] {
-			if binding.is_mut { g.share_local(node, root)! }
-			g.escaped[root] = true
-		}
-	}
-	g.shares_locals = true
-	term := g.fresh_array(value.element_type)
-	g.escaped_terms[term] = true
-	return Value{
-		...value
-		term:         term
-		length:       length
-		fixed_length: -1
-	}
+	return g.shared_array_slice(node, value, length, value.type_name, state)
 }
 
-// array_view models `a[low..high]`, which shares the buffer of `a`: its length
-// is exact and its elements are unknown. Writes to a local array refresh every
-// view, and unseen code that receives the view can write the array.
-fn (mut g Generator) array_view(node &flat.Node, value Value, mut state State) !Value {
+// ArrayCopy describes the initial contents of a fixed array slice before
+// any writes to the new dynamic array or its source.
+struct ArrayCopy {
+	base   string
+	source string
+	start  string
+	length string
+}
+
+// constrain_copied_element relates just the requested cell of the initial
+// buffer to the source. Later stores may override that cell independently.
+fn (mut g Generator) constrain_copied_element(term string, index string) {
+	origin := g.array_copies[term] or { return }
+	position := '(bvadd ${origin.start} ${index})'
+	equal := '(= (select ${origin.base} ${index}) (select ${origin.source} ${position}))'
+	g.definitions << '(assert (=> (bvult ${index} ${origin.length}) ${equal}))'
+}
+
+// array_view models a checked slice. Fixed arrays copy the selected elements.
+// A dynamic slice shares its buffer unless it is immediately cloned.
+fn (mut g Generator) array_view(node &flat.Node, value Value, local string, cloning bool, mut state State) !Value {
 	if g.in_contract || g.constant_stack.len > 0 {
 		return g.failure(node, 'array slices share their buffer and are not supported here')
 	}
-	_, length := g.slice_range(node, value, mut state)!
+	writes := g.memory_writes
+	start, length, known, low := g.slice_range(node, value, mut state)!
+	// A fixed array slice dispatches methods on the dynamic array type.
+	type_name := if value.fixed_length >= 0 && value.type_name != '' {
+		value.type_name.replace_once('[${value.fixed_length}]', '[]')
+	} else {
+		value.type_name
+	}
+	stable := (value.fixed_length >= 0 || cloning) && writes == g.memory_writes
+		&& !g.a.children_of(node)[1..].any(g.may_write(it))
+	records := if stable && local != '' && value.element_type == .opaque {
+		// A temporary uses the destination name at each step of the copy.
+		// Always recheck a named source for escapes after evaluating the bounds.
+		source := g.a.child_node(node, 0)
+		if cloning && source.kind != .ident {
+			g.record_arrays['${local} ${value.term}'] or { RecordArray{} }
+		} else {
+			g.local_records(source, state) or { RecordArray{} }
+		}
+	} else {
+		RecordArray{}
+	}
+	if stable && (value.element_type != .opaque || records.items.len > 0) {
+		term := g.fresh_array(value.element_type)
+		count := if known >= 0 { '(_ bv${known} ${g.word_bits})' } else { length }
+		if value.element_type != .opaque {
+			g.array_copies[term] = ArrayCopy{
+				base:   term
+				source: value.term
+				start:  start
+				length: count
+			}
+		} else if known <= 0 || records.start != '' {
+			// Slicing an earlier symbolic copy adds its captured offset.
+			offset := if records.start == '' { start } else { '(bvadd ${records.start} ${start})' }
+			g.record_arrays['${local} ${term}'] = RecordArray{
+				...records
+				start:  offset
+				length: count
+			}
+		} else if low >= 0 && low <= records.items.len - known {
+			// Invalid bounds must yield a counterexample without indexing
+			// outside the verifier's own snapshot.
+			g.record_arrays['${local} ${term}'] = RecordArray{
+				...records
+				items: records.items[low..low + known]
+			}
+		}
+		return Value{
+			...value
+			term:         term
+			length:       count
+			type_name:    type_name
+			fixed_length: -1
+		}
+	}
+	return g.shared_array_slice(node, value, length, type_name, state)
+}
+
+fn (mut g Generator) shared_array_slice(node &flat.Node, value Value, length string, type_name string, state State) !Value {
 	if root := g.address_root(g.a.child(node, 0)) {
 		if binding := state.bindings[root] {
 			if binding.is_mut { g.share_local(node, root)! }
-			g.escaped[root] = true
+			// A dynamic field slice shares the elements without exposing the
+			// enclosing record or the field's array header. A fixed array can
+			// store its elements directly inside the record.
+			if binding.is_mut || binding.value.typ != .record || value.fixed_length >= 0 {
+				g.escaped[root] = true
+			}
 		}
 	}
 	g.shares_locals = true
@@ -785,25 +1236,30 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, mut state State) !
 		...value
 		term:         term
 		length:       length
+		type_name:    type_name
 		fixed_length: -1
 	}
 }
 
 // slice_range checks the bounds of `value[low..high]` and returns the start and
-// the length of the slice as `int` terms.
-fn (mut g Generator) slice_range(node &flat.Node, value Value, mut state State) !(string, string) {
+// length as `int` terms, then the known count and lower bound (-1 if unknown).
+fn (mut g Generator) slice_range(node &flat.Node, value Value, mut state State) !(string, string, int, int) {
 	length64 := g.resize(value.length, .integer, .unsigned64)
 	active := g.can_change(g.a.child(node, 1))
 		|| (node.children_count == 3 && g.can_change(g.a.child(node, 2)))
 	mark := g.order_mark(active, state)
 	before := state.path
-	low := g.slice_bound(node, g.a.child(node, 1), '(_ bv0 64)', mut state)!
+	low, known_low := g.slice_bound(node, g.a.child(node, 1), '(_ bv0 64)', 0, mut state)!
 	lowered := state.path
 	if active { state.path = before }
-	high := if node.children_count == 3 {
-		g.slice_bound(node, g.a.child(node, 2), length64, mut state)!
+	mut high := length64
+	mut known_high := if value.typ == .array && value.fixed_length < 0 {
+		constant_length(value.length)
 	} else {
-		length64
+		value.fixed_length
+	}
+	if node.children_count == 3 {
+		high, known_high = g.slice_bound(node, g.a.child(node, 2), length64, known_high, mut state)!
 	}
 	if active {
 		state.path = g.path_and(lowered, state.path)
@@ -822,14 +1278,21 @@ fn (mut g Generator) slice_range(node &flat.Node, value Value, mut state State) 
 	g.safety(node, 'slice bounds are in range', bounds, mut state)
 	state.path = g.path_and(state.path, bounds)
 	start := g.resize(low, .unsigned64, .integer)
+	// Preserve an exact zero for spreads, including a[i..i]. Compare the
+	// evaluated bounds only after checking both and their range.
+	if value.typ == .array && value.element_type == .opaque
+		&& (low == high || (known_low >= 0 && known_low == known_high)) {
+		return start, g.zero_term(.integer), 0, known_low
+	}
 	length := g.resize('(bvsub ${high} ${low})', .unsigned64, .integer)
-	return start, length
+	known := if known_low >= 0 && known_high >= known_low { known_high - known_low } else { -1 }
+	return start, length, known, known_low
 }
 
-// slice_bound returns one bound of a slice as a 64-bit term that the caller
-// compares unsigned; a negative bound fails the obligation it adds.
-fn (mut g Generator) slice_bound(node &flat.Node, id flat.NodeId, default string, mut state State) !string {
-	if g.a.node(id).kind == .empty { return default }
+// Keep the known value alongside the unsigned term so a bound is evaluated
+// only once. A negative bound still fails its own obligation.
+fn (mut g Generator) slice_bound(node &flat.Node, id flat.NodeId, default string, known_default int, mut state State) !(string, int) {
+	if g.a.node(id).kind == .empty { return default, known_default }
 	mut bound := g.expression(id, mut state)!
 	if bound.typ == .opaque && !bound.pointer && !g.in_contract && g.constant_stack.len == 0 {
 		bound = g.fresh_scalar(g.source_text(g.a.node(id)), .signed64)
@@ -842,5 +1305,11 @@ fn (mut g Generator) slice_bound(node &flat.Node, id flat.NodeId, default string
 		g.safety(node, 'slice bound is not negative', nonnegative, mut state)
 		state.path = g.path_and(state.path, nonnegative)
 	}
-	return bound64
+	known := if bound.is_literal && bound.typ == .integer && bound.literal_integer >= 0
+		&& bound.literal_integer <= max_i32 {
+		int(bound.literal_integer)
+	} else {
+		-1
+	}
+	return bound64, known
 }

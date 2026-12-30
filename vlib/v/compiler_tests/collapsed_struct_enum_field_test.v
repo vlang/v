@@ -1,5 +1,15 @@
 import os
 
+const collapsed_enum_root = os.join_path(os.vtmp_dir(), 'v_collapsed_enum_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.mkdir(collapsed_enum_root) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(collapsed_enum_root) or {}
+}
+
 const collapsed_enum_fixture = 'module ui2
 
 pub enum MessageBoxStyle {
@@ -49,7 +59,7 @@ pub fn wrong_style() MessageBoxButtons {
 '
 
 fn collapsed_enum_test_project(name string, extra_module_source string) string {
-	root := os.join_path(os.temp_dir(), 'v_collapsed_enum_${name}_${os.getpid()}')
+	root := os.join_path(collapsed_enum_root, name)
 	os.mkdir_all(os.join_path(root, 'ui2')) or { panic(err) }
 	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "collapsed_enum_test" }\n') or {
 		panic(err)
@@ -65,9 +75,6 @@ pub fn confirm(title string, text string) bool {
 	return message_box(title: title, text: text, style: .question, buttons: .yes_no) == .yes
 }
 ')
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	main_path := os.join_path(root, 'main.v')
 	os.write_file(main_path, 'import ui2
 
@@ -101,49 +108,66 @@ fn main() {
 	}
 }
 
-fn check_invalid_collapsed_enum_field(name string, expression string, diagnostic string) {
-	root := collapsed_enum_test_project(name, '')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	main_path := os.join_path(root, 'main.v')
-	os.write_file(main_path, 'import ui2
+// Keep each invalid call in its own file so identical diagnostics cannot
+// satisfy another case. Check the whole project once per mode on first use.
+fn run_invalid_collapsed_enum_fields(modes []string) ! {
+	root := collapsed_enum_test_project('invalid', '')
+	mut calls := []string{}
+	for name, expression in {
+		'integer':           '0'
+		'other_enum':        'ui2.MessageBoxButtons.yes_no'
+		'other_enum_call':   'ui2.wrong_style()'
+		'unknown_shorthand': '.missing'
+	} {
+		calls << 'reject_${name}()'
+		os.write_file(os.join_path(root, '${name}.v'), 'import ui2
 
-fn main() {
+fn reject_${name}() {
 	_ := ui2.message_box(title: "title", text: "text", style: ${expression},
 		buttons: ui2.MessageBoxButtons.yes_no)
 }
-') or { panic(err) }
-	modes := ['', '-no-parallel']
+')!
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'fn main() {\n${calls.join('\n')}\n}\n')!
 	mut jobs := []thread os.Result{}
 	for flags in modes {
-		jobs << spawn os.exec([@VEXE, '-gc', 'none', ...(os.split_args(flags) or { panic(err) }),
-			'-check', main_path])
+		jobs << spawn os.exec([@VEXE, '-gc', 'none', ...os.split_args(flags)!, '-nocolor', '-check',
+			root])
 	}
 	for i, result in jobs.wait() {
-		flags := modes[i]
-		assert result.exit_code != 0, '${name}, flags=${flags}: invalid enum field was accepted'
+		assert result.exit_code != 0, 'flags=${modes[i]}: invalid enum fields were accepted'
 		output := result.output.replace('${os.file_name(root)}.ui2.', 'ui2.')
-		assert output.contains(diagnostic), '${name}, flags=${flags}: ${result.output}'
+		os.write_file(os.join_path(collapsed_enum_root, 'errors_${i}.txt'), output)!
+	}
+}
+
+fn check_invalid_collapsed_enum_field(name string, diagnostic string) ! {
+	modes := ['', '-no-parallel']
+	if !os.is_dir(os.join_path(collapsed_enum_root, 'invalid')) {
+		run_invalid_collapsed_enum_fields(modes)!
+	}
+	for i, flags in modes {
+		output := os.read_file(os.join_path(collapsed_enum_root, 'errors_${i}.txt'))!
+		assert output.split_into_lines().any(it.contains('${name}.v:') && it.contains(': error: ${diagnostic}')), '${name}, flags=${flags}: ${output}'
 	}
 }
 
 fn test_collapsed_struct_enum_field_rejects_integer() {
-	check_invalid_collapsed_enum_field('integer', '0',
-		'cannot assign to field `style`: expected `ui2.MessageBoxStyle`, not `int literal`')
+	check_invalid_collapsed_enum_field('integer',
+		'cannot assign to field `style`: expected `ui2.MessageBoxStyle`, not `int literal`')!
 }
 
 fn test_collapsed_struct_enum_field_rejects_other_enum() {
-	check_invalid_collapsed_enum_field('other_enum', 'ui2.MessageBoxButtons.yes_no',
-		'cannot assign to field `style`: expected `ui2.MessageBoxStyle`, not `ui2.MessageBoxButtons`')
+	check_invalid_collapsed_enum_field('other_enum',
+		'cannot assign to field `style`: expected `ui2.MessageBoxStyle`, not `ui2.MessageBoxButtons`')!
 }
 
 fn test_collapsed_struct_enum_field_rejects_other_enum_call() {
-	check_invalid_collapsed_enum_field('other_enum_call', 'ui2.wrong_style()',
-		'cannot assign to field `style`: expected `ui2.MessageBoxStyle`, not `ui2.MessageBoxButtons`')
+	check_invalid_collapsed_enum_field('other_enum_call',
+		'cannot assign to field `style`: expected `ui2.MessageBoxStyle`, not `ui2.MessageBoxButtons`')!
 }
 
 fn test_collapsed_struct_enum_field_rejects_unknown_shorthand() {
-	check_invalid_collapsed_enum_field('unknown_shorthand', '.missing',
-		'unknown enum field `missing` for `ui2.MessageBoxStyle`')
+	check_invalid_collapsed_enum_field('unknown_shorthand',
+		'unknown enum field `missing` for `ui2.MessageBoxStyle`')!
 }

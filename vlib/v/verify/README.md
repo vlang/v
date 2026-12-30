@@ -16,7 +16,43 @@ methods.
 Explicit scalar generic specializations are checked over all inputs, with a shared dependency
 for each declaration. Field-only interface parameters use symbolic fields. Calls through
 interface methods require a concrete immutable receiver. Floating-point queries use IEEE 754
-operators and report counterexamples with the original input bits.
+operators and report counterexamples with the original input bits. In arithmetic and
+comparisons with an `f32`, an untyped decimal expression rounds to `f32` while an `f64`
+variable widens the operation. The verifier follows named decimal constants and plain
+aliases, including imported constants, and distinguishes explicit `f64` initializers.
+Comparisons and divisor checks also account for computed constants such as
+`const derived = tenth + 0.0` that keep their `f64` precision on the C backend.
+For arithmetic with these constants, a direct assignment, return or cast to `f32`
+rounds the result after the operation. Unary `+` and `-` preserve the rounding
+rules for storage, assertion temporaries and comparisons. For example,
+`f64(-(x + derived))` keeps the full negated sum for an `f32` local `x`
+and `const tenth = 0.1`. When checking a call, the verifier tracks the
+parameter precision and any earlier rounding when V saves an argument
+before evaluating a later branch or a call with a mutable argument.
+For imported constants, the verifier
+resolves values in the declaring module and tracks the inferred type of the local
+separately from the precision of the arithmetic. For direct comparisons such as
+`x + tenth > 0.2` with an `f32` local and a named decimal constant, it also tracks
+whether the C backend widens the rounded sum before the comparison. A constant
+with the same name in a dependency can keep the comparison in `f32` without
+changing the value of `tenth`. The verifier follows both direct and transitive
+imports from `main` when each import along the path is unconditional.
+For an imported alias such as `pub const copied = unit`, the verifier reads
+the value in the declaring module and looks up `unit` in the module containing
+the comparison to determine its precision. If the lookup reaches a builtin
+constant, the verifier classifies literal arithmetic, casts and shifts from
+signature-only files without evaluating the builtin value. An integer literal
+can combine with a decimal to keep the inferred local in `f32`. Casts and shifts
+break that rule. When `main` shadows a builtin, another module's alias can
+inherit the builtin type. The verifier keeps the module's value when both
+initializers have the same known numeric type, including matching integer
+casts. It leaves ambiguous initializers opaque. In ordinary assertions, the
+verifier tracks how the C backend rounds arithmetic with an imported constant
+or a computed constant from the same module. The temporary that holds the
+result before comparison can have a different precision from an inferred local.
+In a condition or Boolean assignment, arithmetic with a computed constant can
+keep its full `f64` result while a decimal on the other side rounds to `f32`.
+The verifier tracks those two precisions separately.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,
@@ -53,7 +89,158 @@ Functions declared in the branches of a top-level `$if` chain are checked the sa
 a repeated name is reported as `name@file:line`.
 
 Struct fields can be scalars, strings, fixed scalar arrays and nested structs, with literal
-scalar defaults. Parameters, struct fields, results, option and result payloads, and array
+scalar defaults. Plain struct aliases share the underlying fields, defaults and invariants.
+Built-in `==` and `!=` compare all modeled fields, including nested structs,
+strings and fixed scalar arrays of up to 64 elements. Comparisons stop at the
+first mismatch in declaration order. For a nested struct the verifier can expand
+the underlying struct's checked `==` on the two field values. Opaque fields and
+overloads with unknown effects keep the comparison conservative.
+For struct values, `x in [a, b]` and `x !in [a, b]` use the underlying struct's
+equality with `x` on the left. Comparisons stop at the first match. The verifier
+checks all struct initializers for safety because V can evaluate them first.
+For immutable local arrays initialized with up to 16 struct values, the verifier
+uses the saved elements for checked indexing, `first()` and `last()`, as well as
+`in`, `!in`, `contains`, `index` and `last_index`. A symbolic index selects the same
+element for every field. Loops over these arrays, inline literals and checked
+slices also track the struct fields. A loop that can write through an alias
+of a dynamic slice gets unknown elements.
+Saving a checked slice of a fixed struct array in an immutable local preserves
+the copied fields, even with symbolic bounds. Searches visit only elements of
+the slice and return indices relative to its start.
+The built-in `clone()` preserves saved fields in a separate buffer for
+immutable locals and loop temporaries. This includes a checked dynamic
+slice cloned immediately, as in `part := items[lo..hi].clone()`.
+The built-in `reverse()` copies the same fields in reverse order. On a
+nonempty slice, the last selected element becomes the first in the copy.
+For a named array of structs with a known element type, a custom `clone()`
+or `reverse()` uses the declared result type. Guard reads with the result's
+own length. An override on an array of a struct alias applies to that exact
+element type. For inferred struct arrays, the first element or leading spread
+determines the type, even when the spread is empty. This also applies to
+`clone()` and `reverse()` called directly on literals and their slices.
+For example, `[...[]Draft{}, Entry{1}].clone()` uses the method on `[]Draft`.
+A slice of a fixed struct array uses the dynamic array's copy methods.
+For example, `items[..].reverse()` on a `[2]Draft` uses the method on
+`[]Draft`, including when the slice is followed by another slice.
+Chained copies use the result type of each call. For example, if a custom
+`reverse()` returns `[]Entry`, then `items.reverse().clone()` calls
+`clone()` on `[]Entry`.
+A call such as `source.items().reverse()` uses the declared array element
+type of `items()` to select the copy method.
+A local struct literal can preserve an array initializer's length for
+each field path, including nested literals. Immutable locals can keep
+those lengths across calls that receive the struct by value. A write or
+an escaped address can invalidate them. Shared elements remain opaque.
+A direct initializer such as `Page{ids: book.page.ids}` copies the length
+of the source field at that point. The two arrays can share elements.
+A new local or a struct field initialized from a local record keeps its
+known array lengths. Selecting a nested record, as in `page := book.left`,
+keeps only the lengths under that field.
+For a struct parameter, a copy uses the same array lengths as a direct
+read of the source fields at the time of the copy. This also applies to
+copies of nested records such as `saved := src.left`.
+A short-circuit guard and a simple scalar store such as `dst.ids[i] = 9`
+can preserve tracked lengths. The store invalidates previous element
+values, including reads through other structs that share the array.
+The assigned value can also be a length, an indexed scalar or the result
+of a built-in `first()` or `last()` on an array field. For example,
+`page.ids[0] = page.ids.last()` checks both accesses and keeps the length.
+In `dst.ids[i] = f(mut src)`, a direct call that cannot reach the local
+destination's array header can preserve its length for the bounds check
+and later reads. For a scalar field store, the C backend saves `i`
+before evaluating the right side. The verifier can use this saved
+index even when `f` changes an array length used to compute it.
+For a scalar field access such as `page.ids[f(mut other)]`, the verifier
+checks the index against the saved length if the call cannot reach the
+array header. It reads the element from the snapshot after the call
+because the two records can share storage.
+A direct call in the index of a scalar store, as in
+`page.ids[f(mut other)] = 9`, can preserve the length for later reads.
+When the call is in the source index, as in `dst.ids[i] = page.ids[f(mut other)]`,
+the verifier also checks the saved index against the destination length
+after the call.
+A mutable local can keep those lengths across a direct function call
+when its address has stayed local and the call omits the struct or takes
+it by value. Arguments can include variables, scalar literals and array
+field lengths passed by value, as in `println(page.ids.len)`. The same holds
+for scalar elements passed by value, such as `page.ids[page.ids.len - 1]`.
+The index can use built-in arithmetic on integer literals, local integers
+and array lengths. A `mut` parameter can replace the array. Shared elements
+can change even with a value parameter.
+The verifier follows defaults through omitted nested structs, so `Book{}`
+and `Book{ page: Page{} }` use the same array lengths for a field declared
+as `page Page`. For omitted dynamic array fields, it tracks the empty default,
+literal lists with known spread lengths and array initializers with a constant length.
+Reserving capacity alone leaves the length at zero.
+A default list of plain struct literals preserves the known length of a
+sibling array initializer. Calls inside the literals or their field defaults
+can still change shared data. Built-in `first()` and
+`last()` on an array field check that its current length is positive.
+Passing a scalar result by value, as in `println(page.ids.first())`,
+preserves the known length for later reads, including on nested fields.
+The nonempty check also covers temporary records such as `page().ids.last()`.
+A single return of a struct literal can supply the length from a list or a
+field default. The list can spread nested lists, fixed array literals and
+array initializers with literal lengths such as `[]int{len: 6}`.
+If a spread has unknown length, the other elements still give a lower bound.
+For example, a field initialized with `[1, ...ids, 2]` has at least two
+elements. This also applies to local struct literals and field defaults.
+In local struct literals, spreads of local arrays, parameters and dynamic
+array fields preserve their lengths at the time of the copy. For example,
+`[...source.ids]` uses the same length as a guard on `source.ids.len`.
+Struct literals such as `Entry{7}` can appear alongside spreads or in
+`[]Entry{len: n, init: Entry{7}}`. The verifier checks the fields and
+defaults for possible side effects before using the spread lengths.
+Counterexamples report the nonnegative field length used in the proof.
+A checked slice contributes its length, including when the bounds are
+variables. Spreading `[]int{len: n}` adds `n` elements, while spreading
+`[]int{cap: n}` adds none. The verifier checks both sizes and any element
+initializer. It can add the lengths of several spreads when the operands
+are stable and the sum fits in an `int`. Parentheses around a
+spread operand do not count toward the nesting limit. If a nested list
+exceeds the limit, only the lower bound is retained.
+The verifier tracks lengths across fields of the same literal, including
+nested struct literals, when their initializers cannot change each other's
+inputs. It checks slice bounds and allocation sizes independently.
+An immutable record whose address stays local keeps the same array lengths after an
+`if` when both branches preserve them.
+Separate calls have independent snapshots.
+An override on another array element type or on an alias of the array
+leaves these checks in place.
+For dynamic array fields, including nested fields, built-in copies use
+the field's current length. A custom copy has its own result length.
+Checked and clipped slices of a dynamic array field preserve the original
+field's known length on immutable locals. Shared elements can still change.
+For immutable locals, a known struct element type still selects the copy
+method when an initializer writes to a local or the literal exceeds 16
+elements. Built-in copies preserve the length even when fields are unknown.
+Array literals such as `[a, ...items, ...tail]` preserve the copied struct
+fields when the combined upper bound is at most 16. A spread of a checked
+slice uses its actual length to locate the following elements. A known
+empty spread, including a checked `items[i..i]`, preserves the other
+elements' fields even if the source fields are unknown.
+Spreads and built-in copies can use slices of literals, copies and other
+slices. Each range is checked against its immediate source, so
+`items[1..][..2].clone()` requires at least three elements.
+Spreads of struct array parameters and larger literals can retain the
+element type and total length in immutable locals. The verifier checks
+that adding the lengths stays within the range of `int`.
+Named arrays compare the element on the left. Membership checks every element,
+while index searches stop comparing at the first match in the search direction.
+Method lookup starts at the declared alias and follows the chain to the struct.
+For operands of the same declared struct or alias type, the verifier can expand
+direct operator overloads with value parameters. It checks the overload on its own
+and uses the evaluated operands at the call site. Reference operands, unresolved
+dispatch and effects on shared memory keep the result conservative.
+Floating-point fields retain their declared `f32` or `f64` precision across
+initialization, copies and writes. The verifier evaluates floating-point defaults built from
+numeric literals, float casts and basic floating-point arithmetic when the field is omitted.
+For computed constants, a later branch in a struct literal can cause an earlier sum to
+round to `f32` before storage in an `f64` field. The verifier models this temporary and
+uses the declared field precision for direct assignments and struct updates.
+An untyped decimal operand rounds to the precision of its `f32` peer, while an explicit
+`f64` operand widens the operation. Defaults that call functions leave the field opaque.
+Parameters, struct fields, results, option and result payloads, and array
 elements of other types are opaque: a function that only produces, stores or forwards them is
 still checked. Their `.len`, `nil` comparisons, map and array membership and scalar struct
 fields are fresh values of the declared type, opaque arrays read as arrays whose elements
@@ -64,7 +251,34 @@ their length.
 `mut` struct and scalar array parameters are mutable locals of the callee's proof; the
 caller's variable gets a fresh value after the call. Strings and scalar arrays can be
 returned; callers receive a fresh sequence. `for c in s` visits a string's bytes. String
-slices are checked and read the same bytes; array slices are skipped.
+slices are checked and read the same bytes. Checked slices of fixed scalar arrays
+copy the selected elements. A dynamic array slice stored in a local keeps its
+length, but its elements are unknown because the buffer can be shared.
+For fixed and dynamic floating-point array literals, the verifier converts each
+element to the inferred `f32` or `f64` precision before storing it.
+For a local dynamic array of scalars, `a[p.x] = f(mut p)` saves the index before
+the direct call. Compound integer and floating-point updates also use the saved index
+to identify which elements remain unchanged. The verifier still checks shift counts
+and divisors, including floating-point divisors.
+For a local `[]string`, assignment and concatenation use the saved index for bounds
+checks. The verifier tracks the array length but leaves the strings unknown.
+Plain assignment to a local dynamic array of structs also uses the saved index,
+including when the element type is a struct alias.
+The verifier tracks the array length and leaves the stored fields unknown.
+A call that can resize the destination still requires a bounds check after the call.
+For fixed arrays, the call can run before the index is read.
+On modeled arrays, `a.first()` and `a.last()` check that the array is nonempty
+and read tracked scalar elements at index zero and `a.len - 1`, respectively.
+For integer, Boolean and floating-point arrays, the verifier checks `in`, `!in`,
+`contains`, `index` and `last_index` using built-in equality. Floating-point searches
+treat both signs of zero as equal and never match a NaN. Integer values and decimal
+literals convert to the element precision. A plain `f64` variable keeps its precision
+when searching a named `f32` array. V rounds a parenthesized or negated variable
+and the result of basic arithmetic to `f32` before searching that array.
+For a named `f64` array `b` and a local integer `i`, a search for `b[i]` keeps full
+precision, while a search for `b[i + 1]` rounds the element to `f32` first.
+It compares every element for arrays bounded by 16 elements. Otherwise it models a match
+with a symbolic index and uses observed reads and writes to constrain the search.
 C headers, inserted C, link flags, raw C conditionals and macros that cannot
 rename V-emitted identifiers are trusted toolchain inputs; other macros, `#pragma` and
 unknown directives block the module.

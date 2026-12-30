@@ -81,11 +81,11 @@ pub fn (mut sse SSEConnection) send_message(message SSEMessage) ! {
 	sse.conn.write(message.encode().bytes())!
 }
 
-// send a 'close' event and close the tcp connection.
+// close sends a 'close' event without a retry interval and closes the TCP connection.
 pub fn (mut sse SSEConnection) close() {
 	if sse.conn == nil {
 		return
 	}
-	sse.send_message(event: 'close', data: 'Closing the connection', retry: -1) or {}
+	sse.send_message(event: 'close', data: 'Closing the connection') or {}
 	sse.conn.close() or {}
 }

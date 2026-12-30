@@ -17,8 +17,8 @@ const max_set_size = 255
 // for SET OF types elements are sorted into ascending order of encoding.
 pub struct Set {
 mut:
-	//	maximal size of this set fields
-	size int = default_set_size
+	size           int = default_set_size
+	has_size_limit bool
 	// fields is the elements of the set
 	fields []Element
 }
@@ -58,7 +58,7 @@ pub fn (s Set) tag() Tag {
 	return default_set_tag
 }
 
-// payload returns the payload of the Set element.
+// payload returns the DER payload without reordering the set's fields.
 //
 // Note: Required for DER encoding.
 // The encodings of the component values of a set value shall appear in an order determined by their tags.
@@ -73,6 +73,7 @@ pub fn (s Set) payload() ![]u8 {
 	// ie, with messages `asn1.Set` incorrectly implements method `payload` of interface `asn1.Element`:
 	// expected `asn1.Element` which is immutable, not `mut &asn1.Set`
 	mut set := s
+	set.fields = s.fields.clone()
 	return set.payload_with_rule(.der)!
 }
 
@@ -161,8 +162,7 @@ fn (s Set) equal(o Set) bool {
 	return true
 }
 
-// add_element adds an element el into Set.
-// By default it allowing adds element with the same tag
+// add_element accepts repeated tags and respects the field limit configured by set_size.
 pub fn (mut set Set) add_element(el Element) ! {
 	set.relaxed_add_element(el, true)!
 }
@@ -171,6 +171,9 @@ pub fn (mut set Set) add_element(el Element) ! {
 // Its does not allow adding element when is already the same tag in the fields.
 // but, some exception when you set relaxed to true
 fn (mut set Set) relaxed_add_element(el Element, relaxed bool) ! {
+	if set.has_size_limit && set.fields.len >= set.size {
+		return error('Set size limit reached')
+	}
 	if set.fields.len == 0 {
 		// just adds it then return
 		set.fields << el
@@ -196,7 +199,8 @@ fn (mut set Set) relaxed_add_element(el Element, relaxed bool) ! {
 	}
 }
 
-// `set_size` set internal maximal size of this set fields.
+// set_size sets a maximum field count between 0 and 255. It rejects limits
+// below the current field count without changing the previous limit.
 pub fn (mut set Set) set_size(size int) ! {
 	if size < 0 {
 		return error('provides the correct size')
@@ -204,7 +208,11 @@ pub fn (mut set Set) set_size(size int) ! {
 	if size > max_set_size {
 		return error('Provided limit was exceed current one')
 	}
+	if size < set.fields.len {
+		return error('Set size limit is below the current field count')
+	}
 	set.size = size
+	set.has_size_limit = true
 }
 
 // sort_set_fields sort the Set fields in places with sort_with_compare support
@@ -266,9 +274,10 @@ pub fn (so SetOf[T]) fields() []T {
 	return so.fields
 }
 
-// payload returns the payload of SetOf[T] element.
+// payload returns the DER payload without reordering the set's values.
 pub fn (so SetOf[T]) payload() ![]u8 {
 	mut sto := so
+	sto.fields = so.fields.clone()
 	return sto.payload_with_rule(.der)!
 }
 
@@ -303,41 +312,9 @@ fn (mut so SetOf[T]) sort_setof_fields() {
 	})
 }
 
-// add_element adds an element el into SetOf[T] fields.
+// add_element appends a value of type T, preserving repeated values as specified
+// by ASN.1 SET OF (X.680, section 28.3, note 3).
 pub fn (mut so SetOf[T]) add_element(el Element) ! {
-	so.relaxed_add_element(el, true)!
-}
-
-// add_element allows adding a new element into current Set fields.
-// Its does not allow adding element when is already the same tag in the fields.
-// but, some exception when you set relaxed to true
-fn (mut so SetOf[T]) relaxed_add_element(el Element, relaxed bool) ! {
-	the_t := el.into_object[T]()!
-	if so.fields.len == 0 {
-		// just adds it then return
-		so.fields << the_t
-		return
-	}
-	mut filtered_by_tag := []T{}
-	for field in so.fields {
-		item := Element.from_object(field)!
-		if item.equal(el) {
-			return error('has already in the fields')
-		}
-		if item.tag().equal(el.tag()) {
-			// add this to filtered
-			filtered_by_tag << field
-		}
-	}
-
-	if filtered_by_tag.len == 0 {
-		so.fields << the_t
-		return
-	} else {
-		if !relaxed {
-			return error('You can not insert element without forcing')
-		}
-		so.fields << the_t
-		return
-	}
+	value := el.into_object[T]()!
+	so.fields << value
 }

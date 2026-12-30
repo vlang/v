@@ -70,6 +70,7 @@ fn test_loops_that_may_not_end_keep_their_exit_goal() ! {
 		'fn f(n int) { mut i := 0 mut m := n for i < m { i++ m++ } }',
 		'fn f(n int) { mut x := n for x > 0 { x /= 10 } }',
 		'fn f(mut a []int) { for i in 0 .. a.len { a << i } }',
+		"fn f() { mut s := 'a' for _ in s { s += 'x' } }",
 	] {
 		assert expansion_goals(source)!.len == 1, source
 	}
@@ -225,11 +226,14 @@ fn test_witness_search_finds_only_satisfying_values() {
 	definitions := ['(declare-fun n () (_ BitVec 64))',
 		'(declare-fun a () (Array (_ BitVec 64) (_ BitVec 8)))',
 		'(define-fun half () (_ BitVec 64) (bvlshr n (_ bv1 64)))']
-	for condition in ['(bvsgt half (_ bv64 64))', '(= (select a n) (_ bv7 8))',
+	for condition in ['(bvsgt half (_ bv64 64))',
+		'(bvsgt ((_ extract 31 0) (bvsub n (_ bv1 64))) (_ bv64 32))', '(= (select a n) (_ bv7 8))',
 		'(and (bvslt n (_ bv9 64)) (not (bvslt n (_ bv8 64))))', '(or (bvslt n n) (= half (_ bv3 64)))'] {
 		assert has_witness(definitions, condition), condition
 	}
-	for condition in ['false', '(bvslt n n)', '(and (bvslt n (_ bv9 64)) (bvsgt n (_ bv9 64)))',
+	for condition in ['false', '(bvslt n n)',
+		'(and (= n (_ bv1 64)) (bvsgt ((_ extract 31 0) n) (_ bv64 32)))',
+		'(and (bvslt n (_ bv9 64)) (bvsgt n (_ bv9 64)))',
 		'(and (= (select a n) (_ bv7 8)) (= (select a n) (_ bv8 8)))',
 		'(= (bvurem n (_ bv5 64)) (_ bv6 64))'] {
 		assert !has_witness(definitions, condition), condition

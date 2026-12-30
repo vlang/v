@@ -86,6 +86,9 @@ pub fn (mut s GrpcServer) handle(req http.Request) http.Response {
 	// request messages in the body
 	reqs := decode_request_frames(req.data.bytes()) or {
 		if err is StatusError {
+			if err.status.code == .unimplemented {
+				ctx.set_header('grpc-accept-encoding', 'identity')
+			}
 			return grpc_error(err.status, ctx)
 		}
 		return grpc_error(Status{ code: .internal, message: err.msg() }, ctx)

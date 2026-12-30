@@ -1,0 +1,12 @@
+vlib/v/checker/tests/option_string_numeric_cast_err.vv:2:10: error: cannot cast string to `int`, use `'a'.int()` instead.
+    1 | fn main() {
+    2 |     println(?int('a'))
+      |             ~~~~~~~~~
+    3 |     println(?string(5))
+    4 | }
+vlib/v/checker/tests/option_string_numeric_cast_err.vv:3:10: error: cannot cast number to string, use `5.str()` instead.
+    1 | fn main() {
+    2 |     println(?int('a'))
+    3 |     println(?string(5))
+      |             ~~~~~~~~~~
+    4 | }

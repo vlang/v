@@ -136,3 +136,86 @@ fn test_shifted_mask_branch_tests_original_bit() {
 		assert g.text_words[start] == asm_test_bit(Reg(0), 5, op == .ne, i32(end - start))
 	}
 }
+
+fn test_far_bit_test_keeps_ordinary_branches_direct() {
+	for sign in [false, true] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		bit := m.type_store.get_int(1)
+		f := m.new_function('far_bit', word)
+		entry := m.add_block(f, 'entry')
+		body := m.add_block(f, 'body')
+		tail := m.add_block(f, 'tail')
+		done := m.add_block(f, 'done')
+		arg := m.add_value(.argument, word, 'arg', 0)
+		dst := m.add_value(.argument, m.type_store.get_ptr(word), 'dst', 1)
+		m.func_add_param(f, arg)
+		m.func_add_param(f, dst)
+		zero := m.get_or_add_const(word, '0')
+		one := m.get_or_add_const(word, '1')
+		check := if sign {
+			m.add_instr(.lt, entry, bit, [arg, zero])
+		} else {
+			masked := m.add_instr(.and_, entry, word, [arg, one])
+			m.add_instr(.ne, entry, bit, [masked, zero])
+		}
+		m.add_instr(.br, entry, ssa.TypeID(0), [check, ssa.ValueID(done), ssa.ValueID(body)])
+		// The first edge exceeds imm14 but both edges fit imm19.
+		pad := m.add_instr(.store, body, ssa.TypeID(0), [zero, dst])
+		m.blocks[body].instrs << []ssa.ValueID{len: 8192, init: pad}
+		m.add_instr(.br, body, ssa.TypeID(0), [one, ssa.ValueID(done), ssa.ValueID(tail)])
+		m.add_instr(.ret, tail, ssa.TypeID(0), [zero])
+		m.add_instr(.ret, done, ssa.TypeID(0), [one])
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		middle := g.block_offset(body)? / 4
+		near := g.block_offset(tail)? / 4
+		end := g.block_offset(done)? / 4
+		assert end - middle >= 8192
+		cond := if sign { cond_lt } else { cond_ne }
+		assert g.text_words[middle - 1] == asm_b_cond(cond, i32(end - middle + 1))
+		assert g.text_words[near - 1] == asm_cbnz(Reg(8), i32(end - near + 1))
+	}
+}
+
+fn test_constant_phi_copy_can_skip_a_join_test() {
+	for op in [ssa.OpCode.eq, .ne, .lt, .ge, .br] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		bit := m.type_store.get_int(1)
+		f := m.new_function('test_constant_phi', word)
+		entry := m.add_block(f, 'entry')
+		dynamic := m.add_block(f, 'dynamic')
+		known := m.add_block(f, 'known')
+		join := m.add_block(f, 'join')
+		yes := m.add_block(f, 'yes')
+		no := m.add_block(f, 'no')
+		arg := m.add_value(.argument, word, 'arg', 0)
+		m.func_add_param(f, arg)
+		zero := m.get_or_add_const(word, '0')
+		fallback := m.get_or_add_const(word, if op in [.lt, .ge] { '-1' } else { '0' })
+		phi := m.add_value(.phi_result, word, 'value', -1)
+		m.add_instr(.br, entry, ssa.TypeID(0), [arg, ssa.ValueID(known), ssa.ValueID(dynamic)])
+		m.add_instr(.assign, dynamic, word, [phi, arg])
+		m.add_instr(.jmp, dynamic, ssa.TypeID(0), [ssa.ValueID(join)])
+		m.add_instr(.assign, known, word, [phi, fallback])
+		m.add_instr(.jmp, known, ssa.TypeID(0), [ssa.ValueID(join)])
+		test := if op == .br { phi } else { m.add_instr(op, join, bit, [phi, zero]) }
+		m.add_instr(.br, join, ssa.TypeID(0), [test, ssa.ValueID(yes), ssa.ValueID(no)])
+		m.add_instr(.ret, yes, ssa.TypeID(0), [phi])
+		m.add_instr(.ret, no, ssa.TypeID(0), [zero])
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		assert g.constant_phi_target(dynamic, join) == none
+		target := if op in [.eq, .lt] { yes } else { no }
+		assert g.constant_phi_target(known, join)? == target
+		// Verify the emitted edge as well as the decision. Force a non-fallthrough jump.
+		g.fallthrough_block = -1
+		g.gen_block_body(known)
+		assert g.pending_jmps.last().block_id == target
+		if op == .br { continue }
+		// A comparison with a materialized result must still execute.
+		g.regalloc_assign_home(test, 14, 0)
+		assert g.constant_phi_target(known, join) == none
+	}
+}

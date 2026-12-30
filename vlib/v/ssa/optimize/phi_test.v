@@ -199,3 +199,48 @@ fn test_eliminate_phi_nodes_cycle_assign_dests_are_phi_results() {
 		assert !err.msg.contains('assign'), err.str()
 	}
 }
+
+fn test_boolean_join_preserves_successor_phi_inputs() {
+	for conflict in [false, true] {
+		mut m := ssa.Module.new()
+		bit := m.type_store.get_int(1)
+		word := m.type_store.get_int(64)
+		f := m.new_function('choose', word)
+		a := m.add_value(.argument, bit, 'a', 0)
+		b := m.add_value(.argument, bit, 'b', 1)
+		m.func_add_param(f, a)
+		m.func_add_param(f, b)
+		entry := m.add_block(f, 'entry')
+		left := m.add_block(f, 'left')
+		right := m.add_block(f, 'right')
+		join := m.add_block(f, 'join')
+		yes := m.add_block(f, 'yes')
+		no := m.add_block(f, 'no')
+		zero := m.get_or_add_const(bit, '0')
+		first := m.get_or_add_const(word, '17')
+		second := m.get_or_add_const(word, '23')
+		m.add_instr(.br, entry, 0, [a, ssa.ValueID(left), ssa.ValueID(right)])
+		// When left already reaches no, redirecting left's other edge to
+		// no would lose the distinction between the two incoming values.
+		other := if conflict { no } else { yes }
+		branch := m.add_instr(.br, left, 0, [b, ssa.ValueID(join), ssa.ValueID(other)])
+		m.add_instr(.jmp, right, 0, [ssa.ValueID(join)])
+		test := m.add_instr(.phi, join, bit, [zero, ssa.ValueID(left), b, ssa.ValueID(right)])
+		m.add_instr(.br, join, 0, [test, ssa.ValueID(yes), ssa.ValueID(no)])
+		result := m.add_instr(.phi, other, word, [first, ssa.ValueID(left), second, ssa.ValueID(join)])
+		m.add_instr(.ret, other, 0, [result])
+		m.add_instr(.ret, if conflict { yes } else { no }, 0, [first])
+		build_cfg(mut m)
+		rebuild_use_lists(mut m)
+		assert thread_boolean_join(mut m, join) == !conflict
+		build_cfg(mut m)
+		remove_unreachable_blocks(mut m)
+		build_cfg(mut m)
+		prune_phi_operands(mut m)
+		expected := if conflict { join } else { right }
+		assert m.instrs[m.values[result].index].operands == [first, ssa.ValueID(left), second,
+			ssa.ValueID(expected)]
+		assert m.instrs[m.values[branch].index].operands[1] == if conflict { join } else { no }
+		assert verify(m).len == 0
+	}
+}

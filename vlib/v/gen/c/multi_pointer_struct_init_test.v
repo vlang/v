@@ -127,6 +127,18 @@ fn main() {
 // exe_suffix is needed because os.exec spawns an absolute path as written, without adding .exe.
 const exe_suffix = $if windows { '.exe' } $else { '' }
 
+// Give each mode its own output and join both builds before checking either
+// result, so a failed assertion cannot remove a running compiler's inputs.
+fn compile_parallel_and_serial(compiler []string, source string, outputs [2]string) [2]os.Result {
+	mut serial := [...compiler, '-no-parallel']
+	if '-nocache' !in compiler {
+		serial << '-nocache'
+	}
+	job := spawn os.exec([...serial, '-o', outputs[1], source])
+	parallel := os.exec([...compiler, '-o', outputs[0], source])
+	return [parallel, job.wait()]!
+}
+
 fn test_main_locals_can_use_argument_names() {
 	root := os.join_path(os.vtmp_dir(), 'main_argument_names_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -165,12 +177,11 @@ return "\${argc}:\${argv}"
 	] {
 		path := os.join_path(root, 'main_${index}.v')
 		os.write_file(path, source)!
-		for flags in ['', '-no-parallel -nocache'] {
-			executable := os.join_path(root, 'program_${index}${exe_suffix}')
-			build := os.exec([...compiler, ...(os.split_args(flags) or { panic(err) }), '-gc',
-				'none', '-o', executable, path])
+		programs := [os.join_path(root, 'program_${index}${exe_suffix}'),
+			os.join_path(root, 'serial_${index}${exe_suffix}')]!
+		for i, build in compile_parallel_and_serial([...compiler, '-gc', 'none'], path, programs) {
 			assert build.exit_code == 0, build.output
-			run := os.exec([executable, 'first', 'second'])
+			run := os.exec([programs[i], 'first', 'second'])
 			assert run.exit_code == 0, run.output
 		}
 	}
@@ -188,12 +199,10 @@ fn main() {
  println("unreachable")
 }
 ')!
-	for flags in ['', '-no-parallel -nocache'] {
-		object := os.join_path(root, 'main.o')
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-gc', 'none', '-d',
-			'no_main', '-o', '${object}', source])
+	objects := [os.join_path(root, 'main.o'), os.join_path(root, 'serial.o')]!
+	for i, result in compile_parallel_and_serial([@VEXE, '-gc', 'none', '-d', 'no_main'], source, objects) {
 		assert result.exit_code == 0, result.output
-		assert os.exists(object)
+		assert os.exists(objects[i])
 	}
 	mut compiler := [@VEXE]
 	$if linux && glibc ? {
@@ -396,14 +405,11 @@ fn test_comptime_string_sources_emit_no_runtime_parsing_or_array() {
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(@VEXEROOT, 'vlib/v/tests/comptime/comptime_string_sources_test.v')
 	mut first_body := ''
-	for flags in [([]string{}), ['-no-parallel']] {
-		c_path := os.join_path(root, if flags.len == 0 { 'parallel.c' } else { 'serial.c' })
-		mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-o', c_path]
-		args << flags
-		args << source_path
-		result := os.exec(args)
+	outputs := [os.join_path(root, 'parallel.c'), os.join_path(root, 'serial.c')]!
+	compiler := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none']
+	for i, result in compile_parallel_and_serial(compiler, source_path, outputs) {
 		assert result.exit_code == 0, result.output
-		code := os.read_file(c_path)!
+		code := os.read_file(outputs[i])!
 		signatures := code.split_into_lines().filter(it.contains(' static_string_dispatch(') && it.ends_with(' {'))
 		assert signatures.len == 1, signatures.str()
 		body := code.all_after(signatures[0] + '\n').all_before('\n}')
@@ -434,17 +440,14 @@ fn test_comptime_string_sources_emit_no_runtime_parsing_or_array() {
 fn check_comptime_string_diagnostics(root string, name string, source string, expected []string) ! {
 	path := os.join_path(root, '${name}.v')
 	os.write_file(path, source)!
-	for flags in [[]string{}, ['-no-parallel']] {
-		check_comptime_string_diagnostics_with_flags(root, name, path, flags, expected)
+	outputs := [os.join_path(root, '${name}.c'), os.join_path(root, '${name}_serial.c')]!
+	compiler := [@VEXE, '-no-retry-compilation', '-nocache', '-nocolor']
+	for result in compile_parallel_and_serial(compiler, path, outputs) {
+		check_comptime_string_diagnostic_output(result, path, expected)
 	}
 }
 
-fn check_comptime_string_diagnostics_with_flags(root string, name string, path string, flags []string, expected []string) {
-	mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-nocolor', '-o',
-		os.join_path(root, '${name}.c')]
-	args << flags
-	args << path
-	result := os.exec(args)
+fn check_comptime_string_diagnostic_output(result os.Result, path string, expected []string) {
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('C compilation error'), result.output
 	path_prefix := os.real_path(path).replace('\\', '/')

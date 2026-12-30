@@ -16,7 +16,7 @@ fn test_analyse_treats_rune_255_as_character() {
 	assert r.analyse(int(`ÿ`)) == .insert_character
 	// the real control characters still end the line
 	assert r.analyse(0) == .eof
-	assert r.analyse(0x3) == .eof
+	assert r.analyse(0x3) == .interrupt
 	assert r.analyse(0x4) == .eof
 }
 
@@ -215,4 +215,97 @@ fn wait_for_suspend_child(pid int) int {
 // is_stopped does the same as the C macro `WIFSTOPPED`.
 fn is_stopped(status int) bool {
 	return status & 0xff == 0x7f
+}
+
+fn test_tab_completion_after_history_navigation() {
+	mut r := Readline{
+		current:         'h'.runes()
+		previous_lines:  [[]rune{}, 'q'.runes(), []rune{}]
+		completion_list: ['help', 'hello', 'quit']
+	}
+	r.execute(.completion, 0)
+	assert r.current.string() == 'help'
+	r.execute(.history_previous, 0)
+	r.execute(.completion, 0)
+	assert r.current.string() == 'quit'
+	r.execute(.history_next, 0)
+	r.execute(.completion, 0)
+	assert r.current.string() == 'help'
+}
+
+fn test_tab_completion_resets_after_cursor_movement_and_commit() {
+	mut r := Readline{
+		current:         'h'.runes()
+		previous_lines:  [[]rune{}, []rune{}]
+		completion_list: ['help', 'hello']
+	}
+	r.execute(.completion, 0)
+	r.execute(.completion, 0)
+	assert r.current.string() == 'hello'
+	r.execute(.move_cursor_left, 0)
+	r.execute(.completion, 0)
+	assert r.current.string() == 'hello'
+	r.execute(.commit_line, 0)
+	assert r.last_prefix_completion.len == 0
+	assert r.last_completion_offset == 0
+}
+
+fn test_word_deletion_and_history_buffers() {
+	mut r := Readline{
+		current:        'left x'.runes()
+		cursor:         6
+		overwrite:      true
+		previous_lines: [
+			[]rune{},
+			'saved'.runes(),
+			[]rune{},
+		]
+	}
+	r.delete_word_left()
+	assert r.current.string() == 'left '
+	assert r.cursor == 5
+	r.history_previous()
+	r.cursor = 0
+	r.insert_character(int(`X`))
+	assert r.current.string() == 'Xaved'
+	assert r.previous_lines[1].string() == 'saved'
+	r.history_next()
+	r.cursor = 0
+	r.insert_character(int(`X`))
+	assert r.previous_lines[0].string() == 'left '
+}
+
+fn test_zero_width_uses_default_terminal_width() {
+	assert calculate_screen_position(0, 0, 0, 81, [0, 0]) == [1, 1]
+}
+
+fn test_ctrl_c_cancels_input_without_adding_history() ! {
+	mut input := os.pipe()!
+	saved := C.dup(0)
+	assert saved >= 0
+	defer {
+		C.dup2(saved, 0)
+		C.close(saved)
+		C.clearerr(C.stdin)
+	}
+	input.write('saved\ndiscard\x03keep\x04\x04'.bytes())!
+	assert C.dup2(input.read_fd, 0) == 0
+	input.close()
+	mut r := Readline{}
+	assert r.read_line('')! == 'saved'
+	if line := r.read_line('') {
+		assert false, 'Ctrl+C returned ${line}'
+	} else {
+		assert err.msg() == 'interrupted'
+	}
+	assert !r.is_raw
+	assert r.current.len == 0 && r.cursor == 0
+	assert r.previous_lines.len == 3
+	assert r.previous_lines[1].string() == 'saved'
+	assert r.read_line('')! == 'keep'
+	r.read_line('') or {
+		assert err.msg() == 'empty line'
+		return
+	}
+	assert false, 'Ctrl+D on an empty line must end input'
 }

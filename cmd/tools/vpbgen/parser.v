@@ -1,5 +1,7 @@
 module main
 
+import strconv
+
 // max_field_number is the largest field number a protobuf message can carry. It
 // bounds an open-ended `reserved N to max` range.
 pub const max_field_number = 536870911
@@ -40,7 +42,7 @@ pub fn new_parser(path string, text string) !&Parser {
 	return p
 }
 
-// parse reads the whole file.
+// parse reads the whole file and requires an explicit proto3 syntax declaration.
 pub fn (mut p Parser) parse() !File {
 	mut file := File{
 		path:     p.path
@@ -76,7 +78,9 @@ pub fn (mut p Parser) parse() !File {
 			p.advance()
 		}
 	}
-	if file.syntax != '' && file.syntax != 'proto3' {
+	if file.syntax == '' {
+		p.fail('only proto3 is supported, expected `syntax = "proto3";`')
+	} else if file.syntax != 'proto3' {
 		p.fail('only proto3 is supported, found syntax = "${file.syntax}"')
 	}
 	file.package_parts = if file.package == '' {
@@ -154,7 +158,14 @@ pub fn (mut p Parser) expect_ident(what string) !string {
 // expect_number consumes an integer literal, or records a diagnostic.
 pub fn (mut p Parser) expect_number(what string) !int {
 	if p.cur.kind == .number {
-		return p.advance().text.int()
+		// Base zero recognizes protobuf's leading-zero octal and 0x hexadecimal literals.
+		value := strconv.parse_int(p.cur.text, 0, 0) or {
+			p.fail('invalid integer `${p.cur.text}` for ${what}')
+			p.advance()
+			return 0
+		}
+		p.advance()
+		return int(value)
 	}
 	p.fail('expected ${what} but found `${p.cur.text}`')
 	return 0
@@ -244,23 +255,17 @@ pub fn (mut p Parser) skip_option() ! {
 	p.read_option()!
 }
 
-// read_option reads an `option name = value;` statement and returns the name
-// and, for a scalar or a dotted name, the value's text. An aggregate value in
-// braces is skipped and reported as an empty string, and a custom option in
-// parentheses is skipped whole.
+// read_option consumes a standard or custom option through its semicolon.
+// It returns the option name and scalar value, or an empty value for aggregates.
 pub fn (mut p Parser) read_option() !(string, string) {
 	p.advance() // option
-	if p.is_cur('(') {
-		p.skip_balanced('(', ')')!
-		return '', ''
-	}
 	name := p.parse_option_name()!
 	p.expect('=')!
 	// A value can be a scalar, a message literal in braces, or a dotted name.
 	mut value := ''
 	if p.is_cur('{') {
 		p.skip_balanced('{', '}')!
-	} else if p.cur.kind == .str || p.cur.kind == .number {
+	} else if p.cur.kind in [.str, .number, .float_literal] {
 		value = p.advance().text
 	} else {
 		value = p.parse_dotted_name()!
@@ -269,16 +274,25 @@ pub fn (mut p Parser) read_option() !(string, string) {
 	return name, value
 }
 
-// parse_option_name reads a `(fully.qualified.option)` name without the parens.
+// parse_option_name reads a dotted option name, keeping parentheses so custom
+// options such as `(packed)` stay distinct from built-in options.
 pub fn (mut p Parser) parse_option_name() !string {
 	mut out := ''
-	if p.is_cur('(') {
+	for {
+		if p.is_cur('(') {
+			p.advance()
+			out += '(' + p.parse_dotted_name()! + ')'
+			p.expect(')')!
+		} else {
+			out += p.expect_ident('an option name')!
+		}
+		if !p.is_cur('.') {
+			break
+		}
 		p.advance()
-		out = p.parse_dotted_name()!
-		p.expect(')')!
-		return out
+		out += '.'
 	}
-	return p.expect_ident('an option name')!
+	return out
 }
 
 // skip_balanced consumes a bracketed region, nesting included. It is what makes
@@ -291,9 +305,9 @@ pub fn (mut p Parser) skip_balanced(open string, close string) ! {
 			p.fail('unbalanced `${open}`')
 			return
 		}
-		if p.cur.text == open {
+		if p.is_cur(open) {
 			depth++
-		} else if p.cur.text == close {
+		} else if p.is_cur(close) {
 			depth--
 		}
 		p.advance()
@@ -382,9 +396,14 @@ pub fn (mut p Parser) parse_oneof(mut msg Message) !Oneof {
 			p.skip_option()!
 			continue
 		}
+		before := p.cur.pos
 		f := p.parse_field(comments, group.name)!
 		if f.name != '' {
 			msg.fields << f
+		}
+		if p.cur.kind != .eof && p.cur.pos == before {
+			p.fail('could not parse a statement in oneof `${group.name}`')
+			p.advance()
 		}
 	}
 	p.expect('}')!
@@ -396,25 +415,28 @@ pub fn (mut p Parser) parse_oneof(mut msg Message) !Oneof {
 // The numbers are recorded rather than enforced here, so a schema that reuses
 // one can be reported by the generator against the offending field.
 pub fn (mut p Parser) parse_reserved(mut msg Message) ! {
+	p.parse_reservations(mut msg.reserved_names, mut msg.reserved_ranges, max_field_number)!
+}
+
+// The upper bound of a `to max` range depends on the declaration's number space.
+fn (mut p Parser) parse_reservations(mut names []string, mut ranges []ReservedRange, upper_bound int) ! {
 	p.advance() // reserved
 	for {
 		if p.cur.kind == .str {
-			msg.reserved_names << p.advance().text
+			names << p.advance().text
 		} else if p.cur.kind == .number {
-			start := p.advance().text.int()
+			start := p.expect_number('the start of a reserved range')!
 			mut end := start
 			if p.cur.text == 'to' {
 				p.advance()
-				// `to max` is an open-ended range, which runs to the top of the
-				// field-number space.
 				if p.cur.text == 'max' {
 					p.advance()
-					end = max_field_number
+					end = upper_bound
 				} else {
 					end = p.expect_number('the end of a reserved range')!
 				}
 			}
-			msg.reserved_ranges << ReservedRange{
+			ranges << ReservedRange{
 				start: start
 				end:   end
 			}
@@ -455,14 +477,13 @@ pub fn (mut p Parser) parse_map_field(comments []string) !Field {
 	// A map field carries no `packed`: it is a repeated Entry message, which has
 	// a length-delimited element and so has nothing to pack.
 	p.parse_field_options()!
-	p.expect(';')!
+	p.finish_field(mut f)!
 	return f
 }
 
 // parse_field reads `[label] Type name = number [options];`.
 //
-// `oneof_group` is non-empty for a member of a `oneof`, which proto3 spells
-// without a label.
+// Members of a `oneof` are represented as optional fields and reject explicit labels.
 pub fn (mut p Parser) parse_field(comments []string, oneof_group string) !Field {
 	pos := p.cur.pos
 	mut f := Field{
@@ -472,12 +493,11 @@ pub fn (mut p Parser) parse_field(comments []string, oneof_group string) !Field 
 	}
 	if oneof_group != '' {
 		f.label = .optional
-	} else {
-		f.label = .singular
-	}
-	// The three cardinality keywords are all optional context, and which one is
-	// present decides how the field is written.
-	if p.cur.text == 'repeated' {
+		if p.cur.text in ['repeated', 'optional', 'required'] {
+			p.fail('oneof `${oneof_group}` members cannot have the `${p.cur.text}` label')
+			p.advance()
+		}
+	} else if p.cur.text == 'repeated' {
 		f.label = .repeated
 		p.advance()
 	} else if p.cur.text == 'optional' {
@@ -488,6 +508,8 @@ pub fn (mut p Parser) parse_field(comments []string, oneof_group string) !Field 
 		// because `required` changes what a decoder must accept.
 		p.fail('`required` is proto2 and is not supported; use `optional`')
 		p.advance()
+	} else {
+		f.label = .singular
 	}
 	f.type_name = p.parse_type_name()!
 	if f.type_name == '' {
@@ -498,8 +520,18 @@ pub fn (mut p Parser) parse_field(comments []string, oneof_group string) !Field 
 	f.number = p.expect_number('a field number')!
 	f.kind = classify_type(f.type_name)
 	f.packed_option = p.parse_field_options()!
-	p.expect(';')!
+	p.finish_field(mut f)!
 	return f
+}
+
+// Collect comments starting on the semicolon's line before advancing to the
+// next token, which also collects the following declaration's leading comments.
+fn (mut p Parser) finish_field(mut f Field) ! {
+	if p.is_cur(';') {
+		p.scanner.skip_space(true)!
+		f.comments << p.scanner.take_comments()
+	}
+	p.expect(';')!
 }
 
 // parse_type_name reads a scalar keyword or a possibly-qualified type name. A
@@ -546,9 +578,12 @@ fn (mut p Parser) parse_field_options() !string {
 		if name == 'packed' {
 			packed = value
 		}
-		if p.is_cur(',') {
-			p.advance()
+		// Only a comma continues the list. Going on without one would never end
+		// when the closing bracket is missing, since a failed read consumes nothing.
+		if !p.is_cur(',') {
+			break
 		}
+		p.advance()
 	}
 	p.expect(']')!
 	return packed
@@ -560,7 +595,7 @@ fn (mut p Parser) skip_option_value() ! {
 		p.skip_balanced('{', '}')!
 		return
 	}
-	if p.cur.kind == .str || p.cur.kind == .number {
+	if p.cur.kind in [.str, .number, .float_literal] {
 		p.advance()
 		return
 	}
@@ -583,7 +618,7 @@ pub fn classify_type(name string) FieldKind {
 	}
 }
 
-// parse_enum reads `enum Name { VALUE = 0; ... }`.
+// parse_enum reads enum values and their reserved names and number ranges.
 pub fn (mut p Parser) parse_enum(comments []string) !EnumDecl {
 	pos := p.cur.pos
 	p.advance() // enum
@@ -617,13 +652,10 @@ pub fn (mut p Parser) parse_enum(comments []string) !EnumDecl {
 			continue
 		}
 		if p.cur.text == 'reserved' {
-			p.advance()
-			for !p.is_cur(';') && p.cur.kind != .eof {
-				p.advance()
-			}
-			p.advance()
+			p.parse_reservations(mut e.reserved_names, mut e.reserved_ranges, int(max_i32))!
 			continue
 		}
+		before := p.cur.pos
 		name := p.expect_ident('an enum value name')!
 		// proto3 lets a value omit its number, in which case it continues from
 		// the previous one. The generated enum always spells every value out, so
@@ -642,6 +674,10 @@ pub fn (mut p Parser) parse_enum(comments []string) !EnumDecl {
 			comments: value_comments
 		}
 		last_value = number + 1
+		if p.cur.kind != .eof && p.cur.pos == before {
+			p.fail('could not parse a statement in enum `${e.name}`')
+			p.advance()
+		}
 	}
 	p.expect('}')!
 	return e

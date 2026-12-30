@@ -87,3 +87,71 @@ struct MainJob {
 		}
 	}
 }
+
+fn test_cross_module_callback_preserves_nested_selective_import() {
+	root := os.join_path(os.vtmp_dir(), 'fn_alias_import_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'geo', 'shape'))!
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(os.join_path(root, 'draw'))!
+	os.mkdir_all(os.join_path(root, 'other'))!
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'callback' }\n")!
+	os.write_file(os.join_path(root, 'geo', 'shape', 'shape.v'), 'module shape
+pub struct Value {
+pub:
+	n int
+}
+')!
+	os.write_file(os.join_path(root, 'other', 'other.v'), 'module other
+pub struct Value {}
+pub fn hello() {}
+')!
+	os.write_file(os.join_path(root, 'draw', 'draw.v'), 'module draw
+import geo.shape { Value }
+pub type Callback = fn (x Value) Value
+
+pub fn run(callback Callback) int {
+	return callback(Value{1}).n
+}
+')!
+	os.write_file(os.join_path(root, 'main.v'), 'import draw
+import other
+import geo.shape { Value }
+
+fn twice(x Value) Value {
+	return Value{x.n * 2}
+}
+
+fn main() {
+	other.hello()
+	assert draw.run(twice) == 2
+}
+')!
+	result := os.exec([@VEXE, '-nocache', 'run', root])
+	assert result.exit_code == 0, result.output
+}
+
+fn test_function_alias_static_method_default() {
+	for method in ['', 'fn FnPtr.nop(_ voidptr) {}'] {
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_text('fn_alias.v', 'module main
+type FnPtr = fn (voidptr)
+${method}
+struct Holder {
+    callback FnPtr = FnPtr.nop
+}
+fn main() {
+    _ = Holder{}
+}
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		mut tc := TypeChecker.new(a)
+		tc.collect(a)
+		tc.check_semantics()
+		if method.len == 0 {
+			assert tc.errors.len == 1, tc.errors.str()
+			assert tc.errors[0].msg == 'unknown method: `FnPtr.nop`', tc.errors.str()
+		} else {
+			assert tc.errors.len == 0, tc.errors.str()
+		}
+	}
+}

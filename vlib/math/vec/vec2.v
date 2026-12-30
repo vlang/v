@@ -312,21 +312,9 @@ pub fn (v Vec2[T]) eq_epsilon(u Vec2[T]) bool {
 	return v.eq_approx[T, T](u, T(vec_epsilon))
 }
 
-// eq_approx returns whether these vectors are approximately equal within `tolerance`.
+// eq_approx checks each component against an absolute or relative tolerance.
 pub fn (v Vec2[T]) eq_approx[T, U](u Vec2[T], tolerance U) bool {
-	diff_x := math.abs(v.x - u.x)
-	diff_y := math.abs(v.y - u.y)
-	if diff_x <= tolerance && diff_y <= tolerance {
-		return true
-	}
-
-	max_x := math.max(math.abs(v.x), math.abs(u.x))
-	max_y := math.max(math.abs(v.y), math.abs(u.y))
-	if diff_x < max_x * tolerance && diff_y < max_y * tolerance {
-		return true
-	}
-
-	return false
+	return component_eq_approx[T, U](v.x, u.x, tolerance) && component_eq_approx[T, U](v.y, u.y, tolerance)
 }
 
 // is_approx_zero returns whether this vector is equal to zero within `tolerance`.

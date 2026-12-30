@@ -1,6 +1,8 @@
 module main
 
+import arrays
 import os
+import runtime
 import time
 import v.cmdexec
 
@@ -22,50 +24,62 @@ fn test_cached_dependencies_preserve_dispatch_and_module_test_functions() ! {
 	root := os.join_path(os.vtmp_dir(), 'v_cached_dispatch_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	// These cover local io.Writer implementations, indirect json2.Any receivers,
-	// and sqlite's calls back into the orm module under test.
-	for test_file in ['io/reader_and_writer_test.v', 'json2/tests/any_and_attributes_test.v',
-		'orm/row_mapping_conversion_test.v'] {
-		// Each input builds twice. The no-GC sanitizer jobs share dependency objects.
-		cache_name := if share_cache { 'shared' } else { os.base(test_file) }
-		cache := os.join_path(root, cache_name)
-		// Keep warm declaration headers available even when the outer runner forces source mode.
-		environment := {
-			'V3_INTERNAL_CACHE_FORCE_SOURCE':      ''
-			'V3_CACHE_FORCE_SOURCE':               ''
-			'V3CACHE':                             cache
-			'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE': '1'
-		}
-		for phase in ['cold', 'warm'] {
-			binary := os.join_path(root, phase)
-			mut args := ['-cc', cc, '-show-timings']
-			// vtest-self removes VFLAGS before running each test. Nested musl builds
-			// must keep the matching GC-free toolchain flags explicitly, even in full VLIB.
-			if is_ubuntu_musl {
-				args << ['-gc', 'none', '-d', 'use_bundled_libgc']
-			} else if share_cache {
-				args << ['-gc', 'none']
-				$if linux && glibc ? {
-					args << '-glibc'
-				}
-			}
-			if asan {
-				args << ['-d', 'no_segfault_handler']
-			}
-			// Instrumented SQLite needs the MemorySanitizer runtime at the final link.
-			if msan {
-				args << ['-cflags', '-fsanitize=memory']
-			}
-			args << ['-o', binary, os.join_path(@VMODROOT, 'vlib', test_file)]
-			compiled := cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
-			assert compiled.exit_code == 0, '${test_file} ${phase}: ${compiled.output}'
-			if phase == 'warm' {
-				assert compiled.output.contains('parsed .vh files'), compiled.output
-			}
-			result := os.exec([binary])
-			assert result.exit_code == 0, '${test_file} ${phase}: ${result.output}'
+	mut flags := ['-cc', cc, '-show-timings']
+	// vtest-self removes VFLAGS before running each test. Nested musl builds
+	// must keep the matching GC-free toolchain flags explicitly, even in full VLIB.
+	if is_ubuntu_musl {
+		flags << ['-gc', 'none', '-d', 'use_bundled_libgc']
+	} else if share_cache {
+		flags << ['-gc', 'none']
+		$if linux && glibc ? {
+			flags << '-glibc'
 		}
 	}
+	if asan {
+		flags << ['-d', 'no_segfault_handler']
+	}
+	// Instrumented SQLite needs the MemorySanitizer runtime at the final link.
+	if msan {
+		flags << ['-cflags', '-fsanitize=memory']
+	}
+	// These cover local io.Writer implementations, indirect json2.Any receivers,
+	// and sqlite's calls back into the orm module under test.
+	files := ['io/reader_and_writer_test.v', 'json2/tests/any_and_attributes_test.v',
+		'orm/row_mapping_conversion_test.v']
+	// Only overlap builds with independent caches. Sanitizer jobs reuse
+	// dependency objects and must finish each cold/warm pair in order.
+	batch_size := if share_cache { 1 } else { runtime.nr_jobs() }
+	for batch in arrays.chunk(files, batch_size) {
+		for phase in ['cold', 'warm'] {
+			binaries := []string{len: batch.len, init: os.join_path(root, '${phase}_${index}')}
+			mut builds := []thread os.Result{}
+			for i, test_file in batch {
+				cache := os.join_path(root, if share_cache { 'shared' } else { os.base(test_file) })
+				builds << spawn build_dispatch_fixture(test_file, flags, binaries[i], cache)
+			}
+			for i, compiled in builds.wait() {
+				test_file := batch[i]
+				assert compiled.exit_code == 0, '${test_file} ${phase}: ${compiled.output}'
+				if phase == 'warm' {
+					assert compiled.output.contains('parsed .vh files'), compiled.output
+				}
+				result := os.exec([binaries[i]])
+				assert result.exit_code == 0, '${test_file} ${phase}: ${result.output}'
+			}
+		}
+	}
+}
+
+fn build_dispatch_fixture(test_file string, flags []string, binary string, cache string) os.Result {
+	// Keep warm declaration headers available even when the outer runner forces source mode.
+	environment := {
+		'V3_INTERNAL_CACHE_FORCE_SOURCE':      ''
+		'V3_CACHE_FORCE_SOURCE':               ''
+		'V3CACHE':                             cache
+		'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE': '1'
+	}
+	args := [...flags, '-o', binary, os.join_path(@VMODROOT, 'vlib', test_file)]
+	return cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
 }
 
 const startup_shared_cache = os.join_path(os.vtmp_dir(),

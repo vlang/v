@@ -1,4 +1,4 @@
-module ts
+module main
 
 import os
 import time

@@ -7,13 +7,13 @@ import encoding.html
 import net.urllib
 
 const myexe = os.executable()
-const myexe_prefix = os.file_name(myexe.all_before_last('.'))
+const myexe_name = os.file_name(myexe)
 
 fn get_folder_index_html(requested_file_path string, uri_path string, filter_myexe bool) string {
 	sw := time.new_stopwatch()
 	mut files := os.ls(requested_file_path) or { [] }
-	if filter_myexe {
-		files = files.filter(!it.contains(myexe_prefix))
+	if filter_myexe && os.real_path(requested_file_path) == os.real_path(os.dir(myexe)) {
+		files = files.filter(it != myexe_name)
 	}
 	mut sb := strings.new_builder(files.len * 200)
 	write_page_header(mut sb, uri_path)
@@ -28,7 +28,6 @@ fn url_path_escape(path string) string {
 	segments := path.split('/')
 	mut escaped_segments := []string{cap: segments.len}
 	for segment in segments {
-		// The static handler decodes paths with query semantics, where `+` means a space.
 		escaped_segments << urllib.path_escape(segment).replace('+', '%2B')
 	}
 	return escaped_segments.join('/')
@@ -84,7 +83,7 @@ fn write_page_table(mut sb strings.Builder, uri_path string, requested_file_path
 		sb.writeln('<td></td>')
 		sb.writeln('<td></td>')
 		href := html.escape(url_path_escape('/${uri_path}/..'))
-		sb.writeln('<td><a href="${href}">..</td>')
+		sb.writeln('<td><a href="${href}">..</a></td>')
 		sb.writeln('</tr>')
 	}
 	mut entities := []Entity{cap: files.len}

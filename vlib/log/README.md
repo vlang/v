@@ -85,6 +85,8 @@ The built-in `time`, `level`, and `msg` keys precede user fields sorted by key.
 Fields with those reserved names are ignored, and all string keys and values are JSON escaped.
 The plain logging methods retain their text format. `fatal_with` panics like `fatal`.
 Use `ThreadSafeLog` when multiple threads share a logger.
+File changes and writes use the same mutex. After setting a file path, you can call
+`log_to_console_too()` repeatedly. Changing files keeps the console output enabled.
 
 ## Structured logging with log.slog
 
@@ -117,6 +119,7 @@ fn main() {
 As in Go's `log/slog`, `with_group` only qualifies attributes added after it:
 `l.with(slog.str_attr('req', 'r1')).with_group('sub').info('m', slog.int_attr('n', 1))`
 writes `"req":"r1","sub":{"n":1}`. Groups without attributes are omitted.
+Derived loggers retain their inherited attributes across calls, including under `-autofree`.
 
 The global `RecordLogger` returned by `slog.get_record_logger` writes JSON lines
 on stderr. It is created on first use and follows the level of the default `log`

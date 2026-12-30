@@ -7,6 +7,9 @@ Usage:
   v sqlite --help                   Show the full help text
   v sqlite --version                Show version
 
+A failed SQL statement exits with status 1 in single-statement mode. With -f, the tool
+continues through the file and exits with status 1 if any statement failed.
+
 Interactive mode supports the usual dot commands: .tables, .schema,
 .import, .export, .dump, .backup and many others. Query results can be
 formatted as tables, csv, json, html, markdown and more, with .mode
@@ -14,3 +17,22 @@ and .headers.
 
 The complete list of commands and settings is printed by
 `v sqlite --help`.
+
+Table and box widths use display columns. Markdown escapes pipes and uses <br> for line
+breaks. JSON escapes control characters. CSV quotes fields containing carriage returns.
+
+Scripts and interactive input use SQLite statement boundaries, including trigger bodies.
+
+Dumps turn off foreign key checks during restore and turn them on after commit.
+Triggers follow views. Only names beginning with sqlite_ are reserved.
+
+.import and .mode insert quote column names as SQLite identifiers. Headers and aliases
+can contain spaces, SQL keywords and double quotes. Table names can include a schema.
+
+Queries with leading comments and writes with RETURNING display their result rows.
+An empty result clears the previous rows for .export. JSON mode prints one array per
+query without a row count, including [] for an empty result. INSERT statements without
+RETURNING report the number of rows inserted.
+
+Result formatting distinguishes empty text from SQL NULL. JSON mode writes an empty
+string as "" and SQL NULL as null. INSERT mode writes them as '' and NULL.

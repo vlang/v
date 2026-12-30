@@ -16,7 +16,11 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 		}
 	}
 	if target.is_float() {
-		value := g.size_or_value(operand_id, mut state)!
+		value := if g.a.node(operand_id).kind in [.infix, .paren, .prefix] {
+			g.expression_for_storage(operand_id, target, mut state)!
+		} else {
+			g.size_or_value(operand_id, mut state)!
+		}
 		if value.typ.is_integer() {
 			// C converts an integer to the nearest float, ties to even, under
 			// the default rounding mode.
@@ -278,6 +282,21 @@ fn (mut g Generator) join_value_branches(node &flat.Node, condition string, then
 fn (mut g Generator) join_values(node &flat.Node, condition string, left_value Value, right_value Value, state State) !Value {
 	mut left := left_value
 	mut right := right_value
+	if left.slots.len > 0 || right.slots.len > 0 {
+		// Without both lists of results, no slot can be paired reliably.
+		if left.slots.len != right.slots.len { return Value{ typ: .opaque } }
+		mut slots := []Value{cap: left.slots.len}
+		for i, a in left.slots {
+			b := right.slots[i]
+			// Different widths can have different storage types across builds.
+			slots << if a.typ == b.typ && a.enum_name == b.enum_name && a.alias_name == b.alias_name {
+				g.join_values(node, condition, a, b, state)!
+			} else {
+				Value{ typ: .opaque }
+			}
+		}
+		return Value{ typ: .opaque, slots: slots }
+	}
 	if left.typ == .opaque || right.typ == .opaque {
 		// One branch is not modeled, or both are: nothing is known.
 		for value in [left, right] {
@@ -388,11 +407,17 @@ fn (mut g Generator) last_value(children []flat.NodeId, mut state State) !Value 
 	if last.kind == .if_expr { return g.if_value(last, mut state) }
 	if last.kind == .match_stmt { return g.scalar_match(last, true, mut state) }
 	if last.kind == .comptime_if { return g.comptime_value(last, mut state) }
+	if children.last() in g.return_arms && !g.ends_program(last, state) {
+		g.check_named_return(last, mut state)!
+		state.path = 'false'
+		return Value{ typ: .void }
+	}
 	if last.kind == .block && last.value == 'comma_exprs' && !g.in_contract {
-		// The values of `a, b := if c { 1, 2 } else { 3, 4 }`.
-		for id in g.a.children_of(last) { g.forget_value(g.a.child(g.a.node(id), 0), mut state)! }
+		// A branch can supply several results to a return or an assignment.
+		operands := g.a.children_of(last).map(g.a.child(g.a.node(it), 0))
 		return Value{
-			typ: .opaque
+			typ:   .opaque
+			slots: g.result_operands(operands, true, mut state)!
 		}
 	}
 	if last.kind == .block && last.value == 'unsafe' && last.children_count > 0 {

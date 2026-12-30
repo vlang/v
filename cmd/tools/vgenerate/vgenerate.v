@@ -4,6 +4,7 @@
 module main
 
 import os
+import v.pref
 
 // field_types maps the `v generate model` field vocabulary to V types. It is
 // deliberately small: a generated model is a starting point, and anything
@@ -99,7 +100,7 @@ fn valid_field_name(name string) bool {
 		return false
 	}
 	first := name[0]
-	if !(first == `_` || (first >= `a` && first <= `z`)) {
+	if name != '_' && (first < `a` || first > `z`) {
 		return false
 	}
 	for c in name.bytes()[1..] {
@@ -122,6 +123,19 @@ fn write_new_file(path string, content string) ! {
 		os.mkdir_all(dir)!
 	}
 	os.write_file(path, content)!
+}
+
+// Keep the table name intact when its snake_case spelling would cause V
+// to filter the model out of a build. An empty target matches no specific
+// OS or architecture. The _nix group also matches an empty OS.
+fn model_filename(snake string) string {
+	file := snake + '.v'
+	if snake.ends_with('_test') || snake.ends_with('_default') || snake.ends_with('_nix')
+		|| snake.contains('_d_') || snake.contains('_notd_')
+		|| pref.file_has_incompatible_target_suffix(file, pref.Target{}) {
+		return snake.replace('_', '-') + '.v'
+	}
+	return file
 }
 
 // generate_model writes an ORM struct: `v generate model User name:string age:int`.
@@ -179,7 +193,7 @@ fn generate_model(args []string) ! {
 	lines << fields.join('\n')
 	lines << '}'
 	content := lines.join('\n') + '\n'
-	path := os.join_path('models', '${snake}.v')
+	path := os.join_path('models', model_filename(snake))
 	write_new_file(path, content)!
 	println('created ${path}')
 }

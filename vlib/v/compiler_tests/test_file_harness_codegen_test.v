@@ -15,9 +15,14 @@ fn testsuite_end() {
 }
 
 fn run_harness_compiler(compiler string, args []string) os.Result {
-	return cmdexec.run_in_merged_with_env(compiler, args, '', {
+	mut env := {
 		'VFLAGS': ''
-	})
+	}
+	if '-keepc' in args {
+		// Keep each suite's generated C separate from concurrent test runs.
+		env['VTMP'] = harness_fixture_dir
+	}
+	return cmdexec.run_in_merged_with_env(compiler, args, '', env)
 }
 
 fn write_source(name string, suffix string, src string) string {
@@ -38,44 +43,33 @@ fn write_project(name string, files map[string]string) string {
 }
 
 fn gen_c(compiler string, name string, suffix string, src string) string {
-	return gen_c_flags(compiler, name, suffix, src, '')
-}
-
-fn gen_c_flags(compiler string, name string, suffix string, src string, flags string) string {
 	src_path := write_source(name, suffix, src)
 	c_path := os.join_path(harness_fixture_dir, 'v_${name}.c')
 	os.rm(c_path) or {}
-	compile := run_harness_compiler(compiler, [
-		...(os.split_args(flags) or { panic(err) }),
-		src_path,
-		'-b',
-		'c',
-		'-o',
-		c_path,
-	])
+	compile := run_harness_compiler(compiler, [src_path, '-b', 'c', '-o', c_path])
 	assert compile.exit_code == 0, '${name}: C output failed: ${compile.output}'
 	assert os.exists(c_path), '${name}: missing generated C file ${c_path}'
 	return os.read_file(c_path) or { panic(err) }
 }
 
-fn compile_and_run(compiler string, name string, suffix string, src string) os.Result {
-	return compile_and_run_flags(compiler, name, suffix, src, '')
-}
-
-fn compile_and_run_flags(compiler string, name string, suffix string, src string, flags string) os.Result {
+fn compile_and_run(compiler string, name string, suffix string, src string, flags ...string) os.Result {
 	src_path := write_source(name, suffix, src)
 	bin_path := os.join_path(harness_fixture_dir, 'v_${name}')
-	compile := run_harness_compiler(compiler, [
-		...(os.split_args(flags) or { panic(err) }),
-		src_path,
-		'-b',
-		'c',
-		'-o',
-		bin_path,
-	])
+	compile := run_harness_compiler(compiler, [...flags, src_path, '-b', 'c', '-o', bin_path])
 	assert compile.exit_code == 0, '${name}: compile failed: ${compile.output}'
 	assert !compile.output.contains("undefined reference to `main'"), compile.output
 	return os.exec([bin_path])
+}
+
+// Test executables only retain their generated C with -keepc.
+fn compile_and_run_with_c(compiler string, name string, suffix string, src string, flags ...string) (os.Result, string) {
+	args := ['-keepc', ...flags]
+	run := compile_and_run(compiler, name, suffix, src, ...args)
+	prefix := 'v_${name}.'
+	retained := (os.ls(harness_fixture_dir) or { panic(err) }).filter(it.starts_with(prefix) && it.ends_with('.tmp.c'))
+	assert retained.len == 1, '${name}: expected one retained C file, got ${retained}'
+	c_code := os.read_file(os.join_path(harness_fixture_dir, retained[0])) or { panic(err) }
+	return run, c_code
 }
 
 fn compile_and_run_with_stats(compiler string, name string, suffix string, src string) os.Result {
@@ -404,8 +398,8 @@ fn test_two() {
 	println('two')
 }
 "
-	cli_run := compile_and_run_flags(v_bin, 'harness_module_run_only_cli', '_test.v', source,
-		'-run-only sample.test_one')
+	cli_run := compile_and_run(v_bin, 'harness_module_run_only_cli', '_test.v', source,
+		'-run-only', 'sample.test_one')
 	assert cli_run.exit_code == 0, cli_run.output
 	assert cli_run.output.trim_space() == 'one', cli_run.output
 
@@ -424,13 +418,12 @@ fn test_two() {
 	println('two')
 }
 "
-	order_c := gen_c(v_bin, 'harness_order', '_test.c.v', order_src)
+	order_run, order_c := compile_and_run_with_c(v_bin, 'harness_order', '_test.c.v', order_src)
 	assert order_c.contains(harness_entry_point), order_c
 	one_idx := order_c.index('test_one();') or { -1 }
 	two_idx := order_c.index('test_two();') or { -1 }
 	assert one_idx >= 0, order_c
 	assert two_idx > one_idx, order_c
-	order_run := compile_and_run(v_bin, 'harness_order_run', '_test.c.v', order_src)
 	assert order_run.exit_code == 0, order_run.output
 	assert order_run.output.trim_space() == 'one\ntwo'
 	// Compiler builds enable the parallel generator by default, so this also covers what a
@@ -749,10 +742,9 @@ fn test_one() {
 	println('test')
 }
 "
-	c_code := gen_c(v_bin, 'harness_user_main', '_test.v', src)
+	run, c_code := compile_and_run_with_c(v_bin, 'harness_user_main', '_test.v', src)
 	assert c_code.count(harness_entry_point) == 1, c_code
 	assert c_code.contains('test_one();'), c_code
-	run := compile_and_run(v_bin, 'harness_user_main_run', '_test.v', src)
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'test'
 }
@@ -766,12 +758,11 @@ fn test_call_main() {
 	main()
 }
 "
-	c_code := gen_c(v_bin, 'harness_user_main_callable', '_test.v', src)
+	run, c_code := compile_and_run_with_c(v_bin, 'harness_user_main_callable', '_test.v', src)
 	assert c_code.count(harness_entry_point) == 1, c_code
 	assert c_code.contains('main__user_main'), c_code
 	assert c_code.contains('main__user_main();'), c_code
 	assert c_code.contains('test_call_main();'), c_code
-	run := compile_and_run(v_bin, 'harness_user_main_callable_run', '_test.v', src)
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'user-main'
 }
@@ -785,14 +776,13 @@ fn main() {
 	println('late-main')
 }
 "
-	c_code := gen_c(v_bin, 'harness_user_main_forward', '_test.v', src)
+	run, c_code := compile_and_run_with_c(v_bin, 'harness_user_main_forward', '_test.v', src)
 	assert c_code.count(harness_entry_point) == 1, c_code
 	proto_idx := c_code.index('void main__user_main(void);') or { -1 }
 	test_idx := c_code.index('void test_call_main(void) {') or { -1 }
 	assert proto_idx >= 0, c_code
 	assert test_idx > proto_idx, c_code
 	assert c_code.contains('main__user_main();'), c_code
-	run := compile_and_run(v_bin, 'harness_user_main_forward_run', '_test.v', src)
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'late-main'
 }
@@ -811,13 +801,12 @@ fn test_call_both() {
 	main()
 }
 "
-	c_code := gen_c(v_bin, 'harness_user_main_collision', '_test.v', src)
+	run, c_code := compile_and_run_with_c(v_bin, 'harness_user_main_collision', '_test.v', src)
 	assert c_code.count(harness_entry_point) == 1, c_code
 	assert c_code.contains('void main__user_main('), c_code
 	assert c_code.contains('void main__user_main_1('), c_code
 	assert c_code.contains('main__user_main();'), c_code
 	assert c_code.contains('main__user_main_1();'), c_code
-	run := compile_and_run(v_bin, 'harness_user_main_collision_run', '_test.v', src)
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'collision\nuser-main'
 }
@@ -832,12 +821,11 @@ fn test_fn_value_main() {
 	f()
 }
 "
-	c_code := gen_c(v_bin, 'harness_user_main_fn_value', '_test.v', src)
+	run, c_code := compile_and_run_with_c(v_bin, 'harness_user_main_fn_value', '_test.v', src)
 	assert c_code.count(harness_entry_point) == 1, c_code
 	assert c_code.contains('main__user_main'), c_code
 	assert c_code.contains('test_fn_value_main();'), c_code
 	assert !c_code.contains('= main;'), c_code
-	run := compile_and_run(v_bin, 'harness_user_main_fn_value_run', '_test.v', src)
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'user-main'
 }
@@ -855,11 +843,10 @@ fn test_fn_arg_main() {
 	takes(main)
 }
 "
-	c_code := gen_c(v_bin, 'harness_user_main_fn_arg', '_test.v', src)
+	run, c_code := compile_and_run_with_c(v_bin, 'harness_user_main_fn_arg', '_test.v', src)
 	assert c_code.count(harness_entry_point) == 1, c_code
 	assert c_code.contains('takes(main__user_main);'), c_code
 	assert !c_code.contains('takes(main);'), c_code
-	run := compile_and_run(v_bin, 'harness_user_main_fn_arg_run', '_test.v', src)
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'user-main'
 }
@@ -881,11 +868,10 @@ fn test_shadowed_main() {
 	call_shadowed(local_cb)
 }
 "
-	c_code := gen_c(v_bin, 'harness_shadowed_main_fn_value_call', '_test.v', src)
+	run, c_code := compile_and_run_with_c(v_bin, 'harness_shadowed_main_fn_value_call', '_test.v', src)
 	assert c_code.count(harness_entry_point) == 1, c_code
 	assert c_code.contains('main();'), c_code
 	assert !c_code.contains('main__user_main();'), c_code
-	run := compile_and_run(v_bin, 'harness_shadowed_main_fn_value_call_run', '_test.v', src)
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'local-cb'
 }
@@ -901,11 +887,9 @@ fn test_v_test_file_harness_finds_top_level_comptime_block_tests() {
 	}
 }
 "
-	c_code := gen_c_flags(v_bin, 'harness_nested_block', '_test.v', src, '-d v_nested_harness')
+	run, c_code := compile_and_run_with_c(v_bin, 'harness_nested_block', '_test.v', src, '-d', 'v_nested_harness')
 	assert c_code.contains('before_each();'), c_code
 	assert c_code.contains('test_nested();'), c_code
-	run := compile_and_run_flags(v_bin, 'harness_nested_block_run', '_test.v', src,
-		'-d v_nested_harness')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'before\nnested'
 

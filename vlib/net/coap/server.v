@@ -1,6 +1,7 @@
 module coap
 
 import net
+import rand
 import sync
 import time
 
@@ -33,6 +34,18 @@ pub mut:
 	token []u8
 	path  string
 	seq   u32
+mut:
+	notification Message
+	pending_id   u16
+}
+
+struct PendingNotification {
+	key  string
+	data []u8
+mut:
+	due     time.Time
+	delay   time.Duration
+	retries int
 }
 
 // ServerOptions configures block-wise limits and the response block size.
@@ -66,8 +79,8 @@ mut:
 	observables map[string]bool
 	// observers are the registered peers, keyed by peer address and token.
 	observers map[string]ObserveRegistration
-	// notify_ids maps a notification message id to its observer, for RSTs.
-	notify_ids map[u16]string
+	// Keep at most the latest confirmable notification per registration.
+	notify_ids map[u16]PendingNotification
 }
 
 // new_server binds address (`host:port`, port 0 for an ephemeral one) and
@@ -85,7 +98,7 @@ pub fn new_server(address string, handler Handler, options ServerOptions) !&Serv
 		block2:      map[string]Message{}
 		observables: map[string]bool{}
 		observers:   map[string]ObserveRegistration{}
-		notify_ids:  map[u16]string{}
+		notify_ids:  map[u16]PendingNotification{}
 	}
 }
 
@@ -95,10 +108,15 @@ pub fn (s &Server) local_addr() !net.Addr {
 }
 
 // serve handles requests until stop is called or the socket fails.
+// It answers empty confirmable messages (CoAP pings) with a Reset.
+// A handler reply that cannot be encoded yields a 5.00 response.
 pub fn (mut s Server) serve() ! {
 	mut buf := []u8{len: 65535}
 	for {
 		s.mu.lock()
+		if !s.stopped && s.notify_ids.len > 0 {
+			s.retry_notifications(time.now())
+		}
 		stopped := s.stopped
 		s.mu.unlock()
 		if stopped {
@@ -123,17 +141,29 @@ pub fn (mut s Server) serve() ! {
 		request := decode(buf[..n]) or { continue }
 		if request.msg_type in [.ack, .rst] {
 			s.mu.lock()
-			if key := s.notify_ids[request.message_id] {
+			if pending := s.notify_ids[request.message_id] {
+				key := pending.key
 				if reg := s.observers[key] {
 					if reg.addr.str() == addr.str() {
 						if request.msg_type == .rst {
-							s.observers.delete(key)
+							s.remove_observer(key)
 						}
 						s.notify_ids.delete(request.message_id)
+						if request.msg_type == .ack {
+							s.observers[key].pending_id = 0
+						}
 					}
 				}
 			}
 			s.mu.unlock()
+			continue
+		}
+		if request.msg_type == .con && request.code == code_empty {
+			reset := Message{
+				msg_type:   .rst
+				message_id: request.message_id
+			}
+			s.conn.write_to(addr, reset.encode()!)!
 			continue
 		}
 		if !is_request(request.code) {
@@ -165,7 +195,21 @@ pub fn (mut s Server) serve() ! {
 		}
 		mut encoded := []u8{}
 		if outgoing.code != code_empty {
-			encoded = outgoing.encode()!
+			encoded = outgoing.encode() or {
+				if request.option(opt_observe) != none && outgoing.option(opt_observe) != none {
+					s.mu.lock()
+					s.remove_observer('${addr.str()}#${request.token.bytestr()}')
+					s.mu.unlock()
+				}
+				s.block2.delete('${addr.str()}#${request.token.hex()}#${request.code}#${request.uri_path()}')
+				fallback := Message{
+					msg_type:   outgoing.msg_type
+					message_id: outgoing.message_id
+					token:      request.token
+					code:       code_internal_server_error
+				}
+				fallback.encode()!
+			}
 		} else if request.msg_type == .con {
 			ack := Message{
 				msg_type:   .ack
@@ -176,20 +220,96 @@ pub fn (mut s Server) serve() ! {
 		if encoded.len > 0 {
 			s.conn.write_to(addr, encoded)!
 		}
-		if s.seen.len >= 1024 {
-			s.seen.clear()
-		}
-		// Default EXCHANGE_LIFETIME from RFC 7252 section 4.8.2.
-		s.seen[key] = CachedReply{
-			data:    encoded
-			expires: time.now().add(247 * time.second)
-		}
+		s.cache_reply(key, encoded)
 	}
 }
 
-// process runs one request through Block1 reassembly, observe registration,
-// the handler and Block2 slicing.
-fn (mut s Server) process(request Message, addr net.Addr) Message {
+fn (mut s Server) cache_reply(key string, encoded []u8) {
+	// Maps iterate in insertion order. Reinsert expired keys at the back.
+	s.seen.delete(key)
+	if s.seen.len >= 1024 {
+		for oldest, _ in s.seen {
+			s.seen.delete(oldest)
+			break
+		}
+	}
+	// Default EXCHANGE_LIFETIME from RFC 7252 section 4.8.2.
+	s.seen[key] = CachedReply{
+		data:    encoded
+		expires: time.now().add(247 * time.second)
+	}
+}
+
+// Called with s.mu held.
+fn (mut s Server) remove_observer(key string) {
+	if reg := s.observers[key] {
+		s.notify_ids.delete(reg.pending_id)
+		s.observers.delete(key)
+	}
+}
+
+// The serve loop polls even on an idle socket. Newer values supersede older ones.
+fn (mut s Server) retry_notifications(now time.Time) {
+	for _, mut pending in s.notify_ids {
+		if now < pending.due { continue }
+		if pending.retries >= 4 {
+			s.remove_observer(pending.key)
+			continue
+		}
+		reg := s.observers[pending.key] or { continue }
+		pending.retries++
+		pending.delay *= 2
+		pending.due = now.add(pending.delay)
+		s.conn.write_to(reg.addr, pending.data) or { continue }
+	}
+}
+
+// process applies Observe to the final response, including block-wise errors.
+fn (mut s Server) process(req Message, addr net.Addr) Message {
+	// Cancel immediately, but wait for the final response before registering.
+	mut register := false
+	if opt := req.option(opt_observe) {
+		value := option_uint(opt)
+		register = value == 0 && req.code == code_get
+		if value == 1 {
+			s.mu.lock()
+			s.remove_observer('${addr.str()}#${req.token.bytestr()}')
+			s.mu.unlock()
+		}
+	}
+	mut out := s.process_blocks(req, addr)
+	// A Block1 Continue is an intermediate response, not a completed registration.
+	if register && out.code != code_continue {
+		path := req.uri_path()
+		key := '${addr.str()}#${req.token.bytestr()}'
+		s.mu.lock()
+		if code_class(out.code) == 2 && s.observables[path] {
+			mut reg := s.observers[key] or {
+				ObserveRegistration{
+					addr:  addr
+					token: req.token.clone()
+				}
+			}
+			// A refresh supersedes both the old representation and its retry timer.
+			s.notify_ids.delete(reg.pending_id)
+			reg.pending_id = 0
+			reg.notification = Message{}
+			reg.path = path
+			s.observers[key] = reg
+			out.set_option(uint_option(opt_observe, reg.seq))
+		} else {
+			out.remove_option(opt_observe)
+			if code_class(out.code) != 2 && s.observers[key].path == path {
+				s.remove_observer(key)
+			}
+		}
+		s.mu.unlock()
+	}
+	return out
+}
+
+// process_blocks handles Block1 reassembly, the handler and Block2 slicing.
+fn (mut s Server) process_blocks(request Message, addr net.Addr) Message {
 	mut req := request
 	req_block2 := req.block(opt_block2)
 	if b := req_block2 {
@@ -241,34 +361,6 @@ fn (mut s Server) process(request Message, addr net.Addr) Message {
 		s.block1.delete(key)
 		req.remove_option(opt_block1)
 	}
-	// Observe: register or deregister the peer for this token.
-	mut observe_seq := ?u32(none)
-	if opt := req.option(opt_observe) {
-		value := option_uint(opt)
-		observe_key := '${addr.str()}#${req.token.bytestr()}'
-		if value == 0 {
-			if req.code == code_get {
-				s.mu.lock()
-				observable := s.observables[req.uri_path()] or { false }
-				if observable {
-					mut reg := s.observers[observe_key] or {
-						ObserveRegistration{
-							addr:  addr
-							token: req.token.clone()
-							path:  req.uri_path()
-						}
-					}
-					s.observers[observe_key] = reg
-					observe_seq = reg.seq
-				}
-				s.mu.unlock()
-			}
-		} else if value == 1 {
-			s.mu.lock()
-			s.observers.delete(observe_key)
-			s.mu.unlock()
-		}
-	}
 	// Block2: a follow-up block request is served from the cached response,
 	// so a handler with side effects runs once per transfer.
 	cache_key := '${addr.str()}#${req.token.hex()}#${req.code}#${req.uri_path()}'
@@ -276,12 +368,24 @@ fn (mut s Server) process(request Message, addr net.Addr) Message {
 	mut from_cache := false
 	if b := req_block2 {
 		if b.num > 0 {
-			if cached := s.block2[cache_key] {
-				reply = cached
-				from_cache = true
-			} else if req.code != code_get {
-				// A follow-up has no original body. Never replay a write on cache eviction.
-				return response(code_bad_option, []u8{}, none)
+			if req.code == code_get {
+				s.mu.lock()
+				if reg := s.observers['${addr.str()}#${req.token.bytestr()}'] {
+					if reg.path == req.uri_path() && reg.notification.code == code_content {
+						reply = reg.notification
+						from_cache = true
+					}
+				}
+				s.mu.unlock()
+			}
+			if !from_cache {
+				if cached := s.block2[cache_key] {
+					reply = cached
+					from_cache = true
+				} else if req.code != code_get {
+					// A follow-up has no original body. Never replay a write on cache eviction.
+					return response(code_bad_option, []u8{}, none)
+				}
 			}
 		}
 	}
@@ -322,8 +426,9 @@ fn (mut s Server) process(request Message, addr net.Addr) Message {
 			out.set_option(uint_option(opt_size2, u32(reply.payload.len)))
 		}
 	}
-	if seq := observe_seq {
-		out.set_option(uint_option(opt_observe, seq))
+	// Acknowledge the completed upload only on this response, outside the Block2 cache.
+	if last := request.block(opt_block1) {
+		out.set_option(last.option(opt_block1))
 	}
 	return out
 }
@@ -337,8 +442,8 @@ pub fn (mut s Server) stop() {
 	s.conn.close() or {}
 }
 
-// set_observable marks path as observable: GET requests carrying Observe=0
-// register their peer for notifications.
+// set_observable allows successful GET requests carrying Observe=0 to
+// register their peer for notifications on path.
 pub fn (mut s Server) set_observable(path string) {
 	s.mu.lock()
 	s.observables[path] = true
@@ -370,6 +475,7 @@ pub fn (mut s Server) observer_count(path string) int {
 
 // notify sends a CON notification with the next Observe sequence number to
 // every peer observing path, and returns the number of peers notified.
+// The latest notification is retried up to four times. Large values use Block2.
 pub fn (mut s Server) notify(path string, payload []u8, content_format ?u16) !int {
 	s.mu.lock()
 	defer {
@@ -385,8 +491,13 @@ pub fn (mut s Server) notify(path string, payload []u8, content_format ?u16) !in
 	for key in keys {
 		mut reg := s.observers[key] or { continue }
 		reg.seq = (reg.seq + 1) & 0xffffff
-		s.observers[key] = reg
+		if s.notify_ids.len >= 65535 {
+			return error('no free notification message ID')
+		}
 		s.next_id = if s.next_id == 0xffff { u16(1) } else { s.next_id + 1 }
+		for s.next_id in s.notify_ids {
+			s.next_id = if s.next_id == 0xffff { u16(1) } else { s.next_id + 1 }
+		}
 		mut msg := Message{
 			msg_type:   MessageType.con
 			code:       code_content
@@ -398,12 +509,28 @@ pub fn (mut s Server) notify(path string, payload []u8, content_format ?u16) !in
 		if cf := content_format {
 			msg.set_option(uint_option(opt_content_format, u32(cf)))
 		}
+		szx := block_szx(s.options.block_size)
+		size := 16 << szx
+		reg.notification = Message{}
+		if payload.len > size {
+			msg.set_option(uint_option(opt_etag, reg.seq))
+			reg.notification = Message{ ...msg, options: msg.options.clone(), payload: payload.clone() }
+			reg.notification.remove_option(opt_observe)
+			msg.payload = payload[..size]
+			msg.set_option(Block{ more: true, szx: szx }.option(opt_block2))
+		}
 		encoded := msg.encode()!
 		s.conn.write_to(reg.addr, encoded)!
-		if s.notify_ids.len >= 256 {
-			s.notify_ids.clear()
+		s.notify_ids.delete(reg.pending_id)
+		reg.pending_id = msg.message_id
+		s.observers[key] = reg
+		delay := time.Duration(2000 + rand.intn(1001) or { 0 }) * time.millisecond
+		s.notify_ids[msg.message_id] = PendingNotification{
+			key:   key
+			data:  encoded
+			delay: delay
+			due:   time.now().add(delay)
 		}
-		s.notify_ids[msg.message_id] = key
 		sent++
 	}
 	return sent

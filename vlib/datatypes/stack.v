@@ -35,7 +35,7 @@ pub fn (stack &Stack[T]) str() string {
 	return stack.elements.str()
 }
 
-// array returns a array representation of the stack
+// array returns a copy of the stack elements from bottom to top.
 pub fn (stack &Stack[T]) array() []T {
-	return stack.elements
+	return stack.elements.clone()
 }

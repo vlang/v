@@ -1,5 +1,7 @@
 module semver
 
+import strconv
+
 // * Private structs and functions.
 struct RawVersion {
 	prerelease     string
@@ -41,8 +43,20 @@ fn parse(input string) RawVersion {
 	}
 }
 
+// Only the numeric core is stored as ints. Coercion accepts trailing text,
+// so check the value of the parsed prefix even when parsing stops early.
+fn (ver RawVersion) components_fit() bool {
+	for index in versions {
+		value, status := strconv.common_parse_uint2(ver.raw_ints[index], 10, 0)
+		if status < 0 || value > u64(max_int) {
+			return false
+		}
+	}
+	return true
+}
+
 fn (ver RawVersion) is_valid() bool {
-	if ver.raw_ints.len != 3 {
+	if ver.raw_ints.len != 3 || !ver.components_fit() {
 		return false
 	}
 	return is_valid_number(ver.raw_ints[ver_major]) && is_valid_number(ver.raw_ints[ver_minor])
@@ -61,6 +75,9 @@ fn (raw_ver RawVersion) coerce() !Version {
 	ver := raw_ver.complete()
 	if !is_valid_number(ver.raw_ints[ver_major]) {
 		return error('Invalid major version: ${ver.raw_ints}[ver_major]')
+	}
+	if !ver.components_fit() {
+		return error('Version component exceeds int range')
 	}
 	return ver.to_version()
 }

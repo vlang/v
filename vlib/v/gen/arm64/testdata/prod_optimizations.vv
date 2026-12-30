@@ -525,6 +525,20 @@ fn main() {
 		}
 	}
 	println('${walk_chain(chain, unsafe { nil })} ${walk_chain(chain, stop)} ${nest_loops(1000)}')
+	// Compare equal bytes at different addresses, then leave a hole at slot zero.
+	mut names := map[string]int{}
+	names['a\0b'.clone()] = 41
+	hit := names['a\0b'] or { -1 }
+	miss := names['a\0c'] or { -2 }
+	println('${hit} ${miss} ${'a\0b' in names} ${'a' in names}')
+	names[''] = 23
+	names.delete('a\0b')
+	println('${names['']} ${names['a\0b']} ${'' in names}')
+	names.clear()
+	names[''] = 31
+	mut words := map[u64]int{}
+	words[u64(1) << 40] = 7
+	println('${names['']} ${words[u64(1) << 40]} ${u64(0) in words}')
 	// Integer keys hash and compare inline, without the builtin callbacks.
 	mut ints := map[int]int{}
 	mut runes := map[rune]int{}

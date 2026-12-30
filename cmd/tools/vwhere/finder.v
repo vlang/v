@@ -4,6 +4,9 @@ import os
 import term { blue, bright_cyan, bright_green, bright_magenta, bright_red, bright_yellow, colorize }
 import regex
 import os.cmdline
+import v.pref
+import v.scanner
+import v.token
 
 // Finder is entity that contains all the logic
 struct Finder {
@@ -35,7 +38,7 @@ fn (mut fdr Finder) configure_from_arguments(args []string) {
 	} else {
 		fdr.name = args[1]
 	}
-	if fdr.name.contains('-') {
+	if fdr.symbol != .regexp && fdr.name.contains('-') {
 		make_and_print_error('It seems you forgot positional arg name:', [], fdr.name)
 	}
 	fdr.visib.set_from_str(cmdline.option(args, '-vis', '${Visibility.all}'))
@@ -65,11 +68,14 @@ fn (mut fdr Finder) search_for_matches() {
 	mut recursive := true
 	mut paths_to_search := []string{}
 	if fdr.dirs.len == 0 && fdr.modul == '' {
-		paths_to_search << [current_dir, vmod_dir]
+		paths_to_search << current_dir
+		if os.is_dir(vmod_dir) {
+			paths_to_search << vmod_dir
+		}
 		if vlib_dir !in paths_to_search && paths_to_search.all(!vlib_dir.starts_with(it)) {
 			paths_to_search << vlib_dir
 		}
-		paths_to_search << vmod_paths
+		paths_to_search << vmod_paths.filter(os.is_dir(it))
 	} else if fdr.dirs.len == 0 && fdr.modul != '' {
 		paths_to_search << if fdr.modul == 'main' {
 			current_dir
@@ -79,7 +85,7 @@ fn (mut fdr Finder) search_for_matches() {
 			}
 		}
 	} else if fdr.dirs.len != 0 && fdr.modul == '' {
-		paths_to_search << fdr.dirs.map(resolve_module(it) or { panic(err) })
+		paths_to_search << fdr.dirs.map(resolve_dir(it) or { panic(err) })
 	} else {
 		recursive = false
 		paths_to_search << if fdr.modul == 'main' {
@@ -89,7 +95,7 @@ fn (mut fdr Finder) search_for_matches() {
 				panic(err)
 			}
 		}
-		paths_to_search << fdr.dirs.map(resolve_module(it) or { panic(err) })
+		paths_to_search << fdr.dirs.map(resolve_dir(it) or { panic(err) })
 	}
 
 	// dump(paths_to_search)
@@ -104,22 +110,27 @@ fn (mut fdr Finder) search_for_matches() {
 	op := r'\('
 	cp := r'\)'
 
+	generics := r'(?:\[[^\]]+\])?'
+	separator := r'\s+'
+
 	// Build regex query
 	sy := '${fdr.symbol}'
 	st := if fdr.receiver != '' {
-		'${sp}${op}${sp}[a-z].*${sp}${fdr.receiver}${cp}${sp}'
+		'${sp}${op}${sp}[a-z].*${separator}&?${fdr.receiver}${generics}${cp}${sp}'
 	} else {
 		'.*'
 	}
-	na := '${fdr.name}'
+	na := fdr.name
+	before_name := r'(?:.*[^a-zA-Z0-9_])?'
+	after_name := r'(?![a-zA-Z0-9_])'
 
 	query := match fdr.symbol {
-		.fn { '.*${sy}${sp}${na}${sp}${op}.*${cp}.*' }
-		.method { '.*fn${st}${na}${sp}${op}.*${cp}.*' }
-		.var { '.*${na}${sp}:=.*' }
-		.const { '.*${na}${sp} = .*' }
+		.fn { '.*${sy}${separator}${na}${generics}${sp}${op}.*${cp}.*' }
+		.method { '.*fn${st}${na}${generics}${sp}${op}.*${cp}.*' }
+		.var { '${before_name}${na}${sp}:=.*' }
+		.const { '${na}${after_name}' }
 		.regexp { '${na}' }
-		else { '.*${sy}${sp}${na}${sp}.*' }
+		else { '.*${sy}${separator}${na}${after_name}.*' }
 	}
 
 	// struct, enum, interface
@@ -130,41 +141,70 @@ fn (mut fdr Finder) search_for_matches() {
 	}
 }
 
-fn (mut fdr Finder) search_within_file(file string, query string) {
-	mut re := regex.regex_opt(query) or { panic(err) }
-	lines := os.read_lines(file) or { panic(err) }
-	mut const_found := if fdr.symbol == .const { false } else { true }
-	mut n_line := 1
-	for line in lines {
-		match fdr.visib {
-			.all {
-				if line.contains('const (') {
-					const_found = true
-				}
+// Read declaration tokens so comments and values cannot change visibility.
+fn (mut fdr Finder) search_constants(file string, re &regex.RE) {
+	source := os.read_file(file) or { panic(err) }
+	if !source.contains('const') {
+		return
+	}
+	mut info := token.File.unindexed(file, source.len)
+	mut scan := scanner.new_scanner(pref.new_preferences(), .skip_interpolation)
+	scan.init(info, source)
+	mut prev := token.Token.eof
+	mut visibility := Visibility.pri
+	mut group_depth := 0
+	mut candidate_pos := -1
+	for {
+		tok := scan.scan()
+		if tok == .eof {
+			break
+		}
+		// Only a name followed by an assignment declares a constant.
+		if tok == .assign && candidate_pos >= 0 {
+			if info.line_count() == 0 {
+				info.index_line_starts(source)
 			}
-			.pub {
-				if line.contains('pub const (') {
-					const_found = true
-				}
-			}
-			.pri {
-				if line.contains('const (') && !line.contains('pub') {
-					const_found = true
-				}
+			line := info.find_line(candidate_pos)
+			text := source[info.line_start(line)..].all_before('\n').trim_space()
+			fdr.matches << Match{file, line, text}
+		}
+		candidate_pos = -1
+		if tok == .key_const && group_depth == 0 {
+			visibility = if prev == .key_pub { Visibility.pub } else { Visibility.pri }
+		} else if (prev == .key_const && tok == .lpar)
+			|| (group_depth > 0 && tok in [.lpar, .lcbr, .lsbr]) {
+			group_depth++
+		} else if group_depth > 0 && tok in [.rpar, .rcbr, .rsbr] {
+			group_depth--
+		} else if tok == .name && ((group_depth == 0 && prev == .key_const)
+			|| (group_depth == 1 && prev in [.lpar, .semicolon])) {
+			if (fdr.visib == .all || fdr.visib == visibility) && re.matches_string(scan.lit) {
+				candidate_pos = scan.pos
 			}
 		}
+		prev = tok
+	}
+}
 
-		if re.matches_string(line) && (const_found || line.contains('const')) {
+fn (mut fdr Finder) search_within_file(file string, query string) {
+	mut re := regex.regex_opt(query) or { panic(err) }
+	if fdr.symbol == .const {
+		fdr.search_constants(file, re)
+		return
+	}
+	lines := os.read_lines(file) or { panic(err) }
+	for i, line in lines {
+		if re.matches_string(line) {
 			words := line.split(' ').filter(it != '').map(it.trim('\t'))
 			match fdr.visib {
 				.all {}
 				.pub {
-					if 'pub' !in words && fdr.symbol != .const {
+					if 'pub' !in words {
 						continue
 					}
 				}
 				.pri {
-					if 'pub' in words && fdr.symbol != .const {
+					if 'pub' in words {
 						continue
 					}
 				}
@@ -184,12 +224,8 @@ fn (mut fdr Finder) search_within_file(file string, query string) {
 				}
 			}
 
-			fdr.matches << Match{file, n_line, words.join(' ').trim(' {')}
+			fdr.matches << Match{file, i + 1, words.join(' ').trim(' {')}
 		}
-		if line.starts_with(')') && fdr.symbol == .const {
-			const_found = false
-		}
-		n_line++
 	}
 }
 

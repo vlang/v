@@ -600,6 +600,41 @@ fn test_process_server_hello_rejects_unoffered_cipher_suite_and_second_hello_ret
 	assert_server_hello_rejected(mut retry, hrr_framed, .unexpected_message, 'second HelloRetryRequest')!
 }
 
+// A ServerHello that repeats an extension reaches the caller of process_server_hello with the
+// illegal_parameter code the parser gave it, not the decode_error that a plain failure gets.
+fn test_process_server_hello_keeps_the_code_of_a_repeated_extension() {
+	mut body := [u8(0x03), 0x03]
+	body << []u8{len: 32, init: 0x66}
+	body << [u8(0)]
+	body << [u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8), u8(cipher_suite_tls_aes_128_gcm_sha256)]
+	body << u8(0)
+	body << [u8(0), 8, 0xff, 0x01, 0, 0, 0xff, 0x01, 0, 0]
+	framed := encode_handshake_message(.server_hello, body)!
+	mut h := Tls13ClientHandshake{
+		ephemeral:  fake_server_ephemeral()
+		state:      .wait_server_hello
+		transcript: []u8{len: 4, init: 0x01}
+	}
+	assert_server_hello_rejected(mut h, framed, .illegal_parameter, 'duplicate')!
+}
+
+// The same for EncryptedExtensions: the parser's illegal_parameter is not remapped to decode_error.
+fn test_process_encrypted_extensions_keeps_the_code_of_a_repeated_extension() {
+	mut h := encrypted_extensions_fixture()
+	before := h.transcript_hash()
+	body := [u8(0), 8, 0xff, 0x01, 0, 0, 0xff, 0x01, 0, 0]
+	framed := encode_handshake_message(.encrypted_extensions, body)!
+	msg, _ := parse_handshake_message(framed)!
+	h.process_encrypted_extensions(msg, framed, handshake_server_scid, client_original_dcid, none) or {
+		assert err.msg().contains('duplicate'), err.msg()
+		assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter)), '${err.code()}'
+		assert h.state() == .wait_encrypted_extensions
+		assert h.transcript_hash() == before
+		return
+	}
+	assert false, 'expected a repeated extension in EncryptedExtensions to fail'
+}
+
 fn build_fake_hello_retry_request() ![]u8 {
 	ks_data := [u8(named_group_secp256r1 >> 8), u8(named_group_secp256r1)]
 	ks_ext := encode_extension(ext_key_share, ks_data)!

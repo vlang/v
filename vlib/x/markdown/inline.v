@@ -64,18 +64,23 @@ fn (mut p InlineParser) parse() []&Node {
 	mut result := []&Node{}
 	mut delims := []EmphDelim{}
 	for p.pos < p.src.len {
-		if p.src[p.pos] == `*` || p.src[p.pos] == `_` {
+		if p.src[p.pos] in [`*`, `_`] || (p.opts.strikethrough && p.src[p.pos] == `~`) {
 			start := p.pos
 			ch := p.src[p.pos]
 			for p.pos < p.src.len && p.src[p.pos] == ch {
 				p.pos++
 			}
 			run := p.src[start..p.pos]
+			result << text_node(run)
+			// Only complete ~~ runs participate. Escapes and code spans have
+			// already been consumed as separate nodes by parse_one.
+			if ch == `~` && run.len != 2 {
+				continue
+			}
 			before := prev_rune_or_space(p.src, start)
 			after := rune_at_or_space(p.src, p.pos)
 			can_open := can_open_emphasis(ch, before, after)
 			can_close := can_close_emphasis(ch, before, after)
-			result << text_node(run)
 			if can_open || can_close {
 				delims << EmphDelim{
 					node_idx:  result.len - 1
@@ -188,9 +193,23 @@ fn resolve_emphasis(mut nodes []&Node, mut delims []EmphDelim) {
 		delims[opener].length -= use_len
 		delims[i].length -= use_len
 
-		mut emph := new_node(if use_len == 2 { .strong } else { .emphasis })
-		for child_idx in opener_idx + 1 .. closer_idx {
-			emph.append_child(nodes[child_idx])
+		mut emph := new_node(if delims[i].ch == `~` {
+			.strikethrough
+		} else if use_len == 2 {
+			.strong
+		} else {
+			.emphasis
+		})
+		if emph.kind == .strikethrough {
+			// Preserve the compact text nodes exposed by parse_inline.
+			children := compact_empty_text_nodes(nodes[opener_idx + 1..closer_idx])
+			for child in merge_text_nodes(children) {
+				emph.append_child(child)
+			}
+		} else {
+			for child_idx in opener_idx + 1 .. closer_idx {
+				emph.append_child(nodes[child_idx])
+			}
 		}
 
 		n_inner := closer_idx - opener_idx - 1
@@ -260,18 +279,9 @@ fn (mut p InlineParser) parse_one() []&Node {
 			}
 			return [text_node(p.src[start..p.pos])]
 		}
-		`*`, `_` {
+		`*`, `_`, `~` {
 			p.pos++
 			return [text_node(c.ascii_str())]
-		}
-		`~` {
-			if p.opts.strikethrough {
-				if node := p.try_strikethrough() {
-					return [node]
-				}
-			}
-			p.pos++
-			return [text_node('~')]
 		}
 		`[` {
 			if nodes := p.try_link_or_footnote() {
@@ -355,7 +365,7 @@ fn can_open_emphasis(delim u8, before rune, after rune) bool {
 	right_flanking := !is_unicode_space(before)
 		&& (!is_unicode_punct(before) || is_unicode_space(after)
 			|| is_unicode_punct(after))
-	if delim == `*` {
+	if delim in [`*`, `~`] {
 		return left_flanking
 	}
 	if delim == `_` {
@@ -371,7 +381,7 @@ fn can_close_emphasis(delim u8, before rune, after rune) bool {
 	right_flanking := !is_unicode_space(before)
 		&& (!is_unicode_punct(before) || is_unicode_space(after)
 			|| is_unicode_punct(after))
-	if delim == `*` {
+	if delim in [`*`, `~`] {
 		return right_flanking
 	}
 	if delim == `_` {
@@ -588,27 +598,6 @@ fn (mut p InlineParser) match_close_delim(c u8, count int, opener_run int, opene
 	// Not found; reset.
 	p.pos = content_start
 	return none
-}
-
-// try_strikethrough parses ~~text~~.
-fn (mut p InlineParser) try_strikethrough() ?&Node {
-	if p.pos + 1 >= p.src.len || p.src[p.pos + 1] != `~` {
-		return none
-	}
-	p.pos += 2
-	close := p.src.index_after_('~~', p.pos)
-	if close < 0 {
-		p.pos -= 2
-		return none
-	}
-	inner := p.src[p.pos..close]
-	inner_nodes := parse_inline(inner, p.opts, p.ref_map)
-	mut node := new_node(.strikethrough)
-	for child in inner_nodes {
-		node.append_child(child)
-	}
-	p.pos = close + 2
-	return node
 }
 
 // link_text_opts returns the options for parsing the text of a link, in which a bare URL is
@@ -955,13 +944,8 @@ fn (mut p InlineParser) try_autolink_or_html() ?&Node {
 		content := rest[1..auto_end]
 		mut node := new_node(.autolink)
 		node.literal = content
-		if content.to_lower().starts_with('mailto:') {
-			node.dest = content
-		} else if content.contains('@') && !content.contains('://') {
-			node.dest = 'mailto:' + content
-		} else {
-			node.dest = content
-		}
+		// try_autolink already validated either a URI scheme or a bare email.
+		node.dest = if content.contains(':') { content } else { 'mailto:' + content }
 		p.pos += auto_end + 1
 		return node
 	}
@@ -1318,6 +1302,7 @@ fn (mut p InlineParser) try_linkify() ?&Node {
 					break
 				}
 			}
+			if end == scheme.len { return none }
 			url := rest[..end]
 			mut node := new_node(.autolink)
 			node.literal = url

@@ -26,8 +26,7 @@ fn compile_closure_probe_for_arch(name string, arch string, source string) MipsC
 	}
 }
 
-fn test_mips64le_rejects_capturing_fn_literal() {
-	res := compile_closure_probe_for_arch('fn_literal', 'mips64le', 'module main
+const capturing_fn_source = 'module main
 
 fn main() {
 	value := 12
@@ -36,7 +35,44 @@ fn main() {
 	}
 	println(callback())
 }
-')
+'
+
+// Tests in this file run sequentially. Compile each shared input on first use
+// so either test in a pair can also run on its own.
+struct MipsClosureProbe {
+	name   string
+	source string
+mut:
+	result ?MipsClosureResult
+}
+
+fn (mut probe MipsClosureProbe) compile() MipsClosureResult {
+	if result := probe.result {
+		return result
+	}
+	result := compile_closure_probe_for_arch(probe.name, 'mips64le', probe.source)
+	probe.result = result
+	return result
+}
+
+const mips64le_literal_probe = &MipsClosureProbe{
+	name:   'fn_literal'
+	source: capturing_fn_source
+}
+
+const mips64le_plain_probe = &MipsClosureProbe{
+	name:   'plain'
+	source: 'module main
+
+fn main() {
+	println(42)
+}
+'
+}
+
+fn test_mips64le_rejects_capturing_fn_literal() {
+	mut probe := mips64le_literal_probe
+	res := probe.compile()
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('capturing closures are not supported'), res.output
 	// The rejected build must never carry PowerPC instructions to mips64le.
@@ -83,28 +119,16 @@ fn main() {
 }
 
 fn test_mips64le_user_closure_keeps_location_without_function_name() {
-	res := compile_closure_probe_for_arch('user_location', 'mips64le', 'module main
-
-fn main() {
-	value := 12
-	callback := fn [value] () int {
-		return value
-	}
-	println(callback())
-}
-')
+	mut probe := mips64le_literal_probe
+	res := probe.compile()
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('probe.v:'), res.output
 	assert !res.output.contains('(in '), res.output
 }
 
 fn test_mips64le_generates_c_without_ppc_thunk_bytes_without_closures() {
-	res := compile_closure_probe_for_arch('plain', 'mips64le', 'module main
-
-fn main() {
-	println(42)
-}
-')
+	mut probe := mips64le_plain_probe
+	res := probe.compile()
 	assert res.exit_code == 0, res.output
 	assert !res.c_source.contains('0x7c, 0x08, 0x02, 0xa6'), res.c_source
 	assert !res.c_source.contains('0x94, 0x21, 0xff, 0xf0'), res.c_source
@@ -149,12 +173,8 @@ fn test_mips64le_headerless_c_compiles() {
 		eprintln('skipping: clang is not available')
 		return
 	}
-	res := compile_closure_probe_for_arch('syntax', 'mips64le', 'module main
-
-fn main() {
-	println(42)
-}
-')
+	mut probe := mips64le_plain_probe
+	res := probe.compile()
 	assert res.exit_code == 0, res.output
 	assert !res.c_source.contains('#include <'), 'the probe is expected to use the headerless preamble'
 	dir := os.join_path(os.vtmp_dir(), 'v3_mips64le_syntax_${os.getpid()}')
@@ -188,27 +208,22 @@ _Static_assert(MAP_ANONYMOUS == 0x800 && SIGCONT == 25 && SYS_getrandom == 5313,
 }
 
 fn test_other_targets_still_emit_capturing_closures() {
-	res := compile_closure_probe_for_arch('amd64', 'amd64', 'module main
-
-fn main() {
-	value := 12
-	callback := fn [value] () int {
-		return value
-	}
-	println(callback())
-}
-')
+	res := compile_closure_probe_for_arch('amd64', 'amd64', capturing_fn_source)
 	assert res.exit_code == 0, res.output
 	assert res.c_source.contains('closure__closure_thunk'), res.c_source
 }
 
 fn test_mips64le_comptime_arch_aliases() {
-	for alias in ['mips64', 'mips64el', 'mips64le'] {
-		marker := '${alias}_branch_selected'
-		source := 'module main\n\nfn main() {\n\t\$if ${alias} {\n\t\tprintln("${marker}")\n\t} \$else {\n\t\tprintln("wrong_branch")\n\t}\n}\n'
-		res := compile_closure_probe_for_arch('comptime_${alias}', 'mips64le', source)
-		assert res.exit_code == 0, res.output
-		assert res.c_source.contains(marker), res.c_source
-		assert !res.c_source.contains('wrong_branch'), res.c_source
+	aliases := ['mips64', 'mips64el', 'mips64le']
+	mut source := 'module main\n\nfn main() {\n'
+	for alias in aliases {
+		source += '\t\$if ${alias} { println("${alias}_branch_selected") } \$else { println("wrong_branch") }\n'
 	}
+	source += '}\n'
+	res := compile_closure_probe_for_arch('comptime_aliases', 'mips64le', source)
+	assert res.exit_code == 0, res.output
+	for alias in aliases {
+		assert res.c_source.contains('${alias}_branch_selected'), res.c_source
+	}
+	assert !res.c_source.contains('wrong_branch'), res.c_source
 }

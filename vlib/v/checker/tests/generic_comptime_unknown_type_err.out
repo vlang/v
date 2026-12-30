@@ -1,0 +1,6 @@
+vlib/v/checker/tests/generic_comptime_unknown_type_err.vv:2:11: error: unknown type `Foo`
+    1 | fn f[T](x T) {
+    2 |     $if T is Foo {
+      |              ~~~
+    3 |         println(1)
+    4 |     } $else {

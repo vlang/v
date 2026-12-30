@@ -248,6 +248,10 @@ fn test_orm_select_gen_vsql_and_mssql_limit_spellings() {
 	}
 	assert orm_select_gen_with_dialect(.mssql, offset_only, '"', false, '?', 1,
 		QueryData{}) == 'SELECT "id" FROM "users" ORDER BY (SELECT NULL) OFFSET ? ROWS;'
+	assert orm_select_gen_with_dialect(.sqlite, offset_only, '"', false, '?', 1,
+		QueryData{}) == 'SELECT "id" FROM "users" LIMIT -1 OFFSET ?;'
+	assert orm_select_gen_with_dialect(.mysql, offset_only, '"', false, '?', 1,
+		QueryData{}) == 'SELECT "id" FROM "users" LIMIT 18446744073709551615 OFFSET ?;'
 
 	mut distinct_limit := SelectConfig{
 		table:        sqlgen_test_table()
@@ -391,6 +395,11 @@ fn test_orm_table_gen_references() {
 			attrs: [VAttribute{ name: 'primary' }]
 		},
 		TableField{
+			name:  'paid_id'
+			typ:   type_idx['int']
+			attrs: [VAttribute{ name: 'references' }]
+		},
+		TableField{
 			name:  'owner_id'
 			typ:   type_idx['int']
 			attrs: [VAttribute{ name: 'references' }]
@@ -410,6 +419,7 @@ fn test_orm_table_gen_references() {
 	]
 	sql := orm_table_gen(.sqlite, new_table('items', []), '"', false, 0, fields,
 		sqlgen_test_sql_from_v, false)!
+	assert sql.contains('"paid_id" INTEGER REFERENCES "paid"("id")'), sql
 	assert sql.contains('"owner_id" INTEGER REFERENCES "owner"("id")'), sql
 	assert sql.contains('"tag_id" INTEGER REFERENCES "tags"("code")'), sql
 }
@@ -506,7 +516,7 @@ fn test_orm_table_gen_unique_groups_and_indexes() {
 	assert !mysql.contains('CREATE INDEX')
 
 	pg := orm_table_gen(.pg, table, '"', false, 100, fields, sqlgen_test_sql_from_v, false)!
-	assert pg.contains('\nCREATE INDEX "idx_items" ON "items" ("tenant","code");'), pg
+	assert pg.contains('\nCREATE INDEX IF NOT EXISTS "idx_items" ON "items" ("tenant","code");'), pg
 }
 
 fn test_orm_table_gen_unique_default_length_and_comments() {
@@ -556,6 +566,31 @@ fn test_orm_table_gen_unique_default_length_and_comments() {
 	assert quoted_mysql.ends_with(") COMMENT = 'the owner''s accounts';"), quoted_mysql
 	quoted_pg := orm_table_gen(.pg, quoted, '"', false, 64, fields, sqlgen_test_sql_from_v, false)!
 	assert quoted_pg.contains('\nCOMMENT ON TABLE "users" IS \'the owner\'\'s accounts\';'), quoted_pg
+}
+
+fn test_orm_table_statements_keep_quoted_semicolons() {
+	table := new_table('notes', [
+		VAttribute{ name: 'comment', has_arg: true, arg: "owner's; notes", kind: .string },
+		VAttribute{ name: 'index', has_arg: true, arg: 'sep', kind: .string },
+	])
+	fields := [
+		TableField{
+			name:  'sep'
+			typ:   type_string
+			attrs: [
+				VAttribute{ name: 'default', has_arg: true, arg: "';'", kind: .string },
+				VAttribute{ name: 'comment', has_arg: true, arg: 'a;\nb', kind: .string },
+			]
+		},
+	]
+	statements := orm_table_statements(.pg, table, '"', true, 0, fields, sqlgen_test_sql_from_v, false)!
+	assert statements == [
+		'CREATE TABLE IF NOT EXISTS "notes" ("sep" TEXT DEFAULT \';\' NOT NULL);',
+		'COMMENT ON TABLE "notes" IS \'owner\'\'s; notes\';',
+		'COMMENT ON COLUMN "notes"."sep" IS \'a;\nb\';',
+		'CREATE INDEX IF NOT EXISTS "idx_notes" ON "notes" ("sep");',
+	]
+	assert orm_table_gen(.pg, table, '"', true, 0, fields, sqlgen_test_sql_from_v, false)! == statements.join('\n')
 }
 
 fn test_orm_table_gen_default_literals() {

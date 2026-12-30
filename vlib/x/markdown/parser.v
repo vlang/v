@@ -90,7 +90,52 @@ fn (mut p BlockParser) parse() &Node {
 			doc.append_child(fn_node)
 		}
 	}
+	if p.opts.parser_opts.auto_heading_id {
+		mut used := map[string]int{}
+		p.assign_heading_ids(mut doc, mut used)
+	}
 	return doc
+}
+
+// Wait for all link definitions and share IDs across nested block containers.
+fn (p &BlockParser) assign_heading_ids(mut node Node, mut used map[string]int) {
+	if node.kind != .heading {
+		for mut child in node.children {
+			p.assign_heading_ids(mut child, mut used)
+		}
+		return
+	}
+	inlines := parse_inline(node.literal, p.opts, p.ref_map)
+	mut text := strings.new_builder(node.literal.len)
+	p.append_heading_text(inlines, mut text)
+	base := heading_id_from_text(text.str())
+	if base == '' {
+		return
+	}
+	mut id := base
+	mut suffix := used[base]
+	for (id in used) {
+		suffix++
+		id = '${base}-${suffix}'
+	}
+	used[base] = suffix
+	used[id] = 0
+	node.id = id
+}
+
+fn (p &BlockParser) append_heading_text(nodes []&Node, mut text strings.Builder) {
+	for node in nodes {
+		match node.kind {
+			.text, .code_span, .autolink { text.write_string(node.literal) }
+			.soft_break, .hard_break { text.write_u8(` `) }
+			.footnote_ref {
+				if node.fn_label !in p.fn_defs {
+					text.write_string('[^${node.fn_label}]')
+				}
+			}
+			else { p.append_heading_text(node.children, mut text) }
+		}
+	}
 }
 
 // parse_blocks fills parent with block-level children parsed from p.lines[p.pos..].
@@ -154,17 +199,8 @@ fn (mut p BlockParser) parse_blocks(mut parent Node, indent int) {
 			continue
 		}
 
-		// --- link reference definition ---
-		// CommonMark allows 0-3 leading spaces after container indentation.
-		if sp <= 3 && p.try_link_ref_def(indent) {
+		if p.try_reference_definition(content, indent) {
 			continue
-		}
-
-		// --- footnote definition (if footnotes extension enabled) ---
-		if p.opts.footnotes {
-			if p.try_footnote_def(stripped, indent) {
-				continue
-			}
 		}
 
 		// --- list (bullet or ordered) ---
@@ -252,9 +288,6 @@ fn (mut p BlockParser) try_atx_heading(line string) ?&Node {
 	mut node := new_node(.heading)
 	node.level = level
 	node.literal = content
-	if p.opts.parser_opts.auto_heading_id {
-		node.id = heading_id_from_text(content)
-	}
 	return node
 }
 
@@ -277,25 +310,20 @@ fn (mut p BlockParser) try_fenced_code(line string, indent int) ?&Node {
 	p.pos++
 	mut code_lines := []string{}
 	for p.pos < p.lines.len {
-		raw := expand_tabs(p.lines[p.pos])
-		stripped := trim_indent(raw, indent)
+		raw := p.lines[p.pos]
+		stripped := trim_fence_indent(raw, indent)
 		// Check for closing fence (up to 3 spaces of indentation allowed).
 		close_offset := leading_spaces(stripped)
-		if close_offset > 3 {
-			code_lines << trim_indent(stripped, fence_offset)
-			p.pos++
-			continue
-		}
-		close_line := trim_indent(stripped, close_offset)
-		close_char, close_len := detect_fence(close_line)
-		if close_char == fence_char && close_len >= fence_len {
-			rest := close_line[close_len..].trim_space()
-			if rest.len == 0 {
+		if close_offset <= 3 {
+			close_line := stripped[close_offset..]
+			close_char, close_len := detect_fence(close_line)
+			if close_char == fence_char && close_len >= fence_len
+				&& close_line[close_len..].trim_space() == '' {
 				p.pos++
 				break
 			}
 		}
-		code_lines << trim_indent(stripped, fence_offset)
+		code_lines << trim_fence_indent(raw, indent + fence_offset)
 		p.pos++
 	}
 	mut node := new_node(.fenced_code)
@@ -306,6 +334,24 @@ fn (mut p BlockParser) try_fenced_code(line string, indent int) ?&Node {
 	}
 	node.literal = literal
 	return node
+}
+
+// Remove only the opening indent. A tab crossing its boundary leaves spaces,
+// but subsequent tabs are literal code (for example, a Makefile recipe).
+fn trim_fence_indent(line string, columns int) string {
+	if columns == 0 {
+		return line
+	}
+	mut i := 0
+	mut col := 0
+	for col < columns && i < line.len && (line[i] == ` ` || line[i] == `\t`) {
+		col += if line[i] == `\t` { 4 - col % 4 } else { 1 }
+		i++
+	}
+	if col > columns {
+		return ' '.repeat(col - columns) + line[i..]
+	}
+	return line[i..]
 }
 
 // detect_fence returns (fence_char, fence_length) if line starts with a valid
@@ -326,6 +372,14 @@ fn detect_fence(line string) (u8, int) {
 		return c, n
 	}
 	return 0, 0
+}
+
+// opens_code_fence reports whether line, without its indentation, opens a fenced
+// code block. A line such as `` ```a``` b `` is inline code: the info string of a
+// backtick fence cannot contain a backtick.
+fn opens_code_fence(line string) bool {
+	fence_char, fence_len := detect_fence(line)
+	return fence_len >= 3 && !(fence_char == `\`` && line[fence_len..].contains('`'))
 }
 
 // parse_indented_code collects lines that are indented by at least (indent+4)
@@ -544,6 +598,18 @@ fn is_complete_html_tag(s string) bool {
 		return false
 	}
 	return s.trim_left(' \t')[tag_end..].trim_space().len == 0
+}
+
+// try_reference_definition consumes a footnote or link definition at a block boundary.
+fn (mut p BlockParser) try_reference_definition(content string, indent int) bool {
+	if !content.starts_with('[') {
+		return false
+	}
+	// A one-word footnote is also a valid link reference definition.
+	if p.opts.footnotes && p.try_footnote_def(content, indent) {
+		return true
+	}
+	return p.try_link_ref_def(indent)
 }
 
 // try_link_ref_def attempts to parse a link reference definition at p.pos.
@@ -810,7 +876,7 @@ fn is_para_text_line(s string) bool {
 	if ls <= 3 && s[ls..].starts_with('>') {
 		return true
 	}
-	if t.starts_with('```') || t.starts_with('~~~') {
+	if opens_code_fence(t) {
 		return false
 	}
 	if t[0] == `#` && atx_heading_level(t) > 0 {
@@ -1276,7 +1342,7 @@ fn (mut p BlockParser) parse_list_item(base_indent int) (&Node, bool) {
 		}
 
 		// Check if it might be a sub-block (less indented but meaningful)
-		if is_thematic_break(stripped_base) || stripped_base.starts_with('#') {
+		if interrupts_paragraph(stripped_base) {
 			break
 		}
 
@@ -1326,8 +1392,10 @@ fn (mut p BlockParser) parse_list_item(base_indent int) (&Node, bool) {
 						n++
 					}
 					if fence_ch == 0 {
-						fence_ch = c
-						fence_len = n
+						if opens_code_fence(rest) {
+							fence_ch = c
+							fence_len = n
+						}
 					} else if c == fence_ch && n >= fence_len
 						&& rest[n..].trim_space().len == 0 {
 						fence_ch = 0
@@ -1396,15 +1464,13 @@ fn (mut p BlockParser) try_table(indent int) ?&Node {
 	sep_raw := expand_tabs(p.lines[p.pos + 1])
 	sep_line := trim_indent(sep_raw, indent)
 
-	if !is_table_separator(sep_line) {
-		return none
-	}
 	if !header_line.contains('|') {
 		return none
 	}
 
-	aligns := parse_table_alignments(sep_line)
-	if aligns.len == 0 {
+	aligns := parse_table_alignments(sep_line) or { return none }
+	header := split_table_cells(header_line)
+	if header.len != aligns.len {
 		return none
 	}
 
@@ -1412,7 +1478,7 @@ fn (mut p BlockParser) try_table(indent int) ?&Node {
 
 	// Header row.
 	mut head := new_node(.table_head)
-	header_row := parse_table_row(header_line, aligns)
+	header_row := parse_table_row(header, aligns)
 	head.append_child(header_row)
 	tbl.append_child(head)
 
@@ -1423,10 +1489,16 @@ fn (mut p BlockParser) try_table(indent int) ?&Node {
 	for p.pos < p.lines.len {
 		raw := expand_tabs(p.lines[p.pos])
 		stripped := trim_indent(raw, indent)
-		if is_blank(stripped) || !stripped.contains('|') {
+		if is_blank(stripped) || interrupts_paragraph(stripped) {
 			break
 		}
-		body.append_child(parse_table_row(stripped, aligns))
+		// A definition consumes its own lines and ends the table. Ordinary
+		// bracketed text and inline links remain valid cells.
+		sp := leading_spaces(stripped)
+		if sp <= 3 && p.try_reference_definition(stripped[sp..], indent) {
+			break
+		}
+		body.append_child(parse_table_row(split_table_cells(stripped), aligns))
 		p.pos++
 	}
 	if body.children.len > 0 {
@@ -1435,53 +1507,19 @@ fn (mut p BlockParser) try_table(indent int) ?&Node {
 	return tbl
 }
 
-// is_table_separator returns true if line is a table alignment separator row.
-fn is_table_separator(line string) bool {
-	trimmed := line.trim('| \t')
-	if trimmed.len == 0 {
-		return false
-	}
-	cells := split_table_cells(line)
-	if cells.len == 0 {
-		return false
-	}
-	for cell in cells {
-		c := cell.trim_space()
-		if c.len == 0 {
-			continue
-		}
-		inner := if c.starts_with(':') && c.ends_with(':') {
-			c[1..c.len - 1]
-		} else if c.starts_with(':') {
-			c[1..]
-		} else if c.ends_with(':') {
-			c[..c.len - 1]
-		} else {
-			c
-		}
-		for ch in inner.runes() {
-			if ch != `-` {
-				return false
-			}
-		}
-		if inner.len == 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// parse_table_alignments returns the alignment for each column from a separator line.
-fn parse_table_alignments(line string) []Alignment {
-	cells := split_table_cells(line)
+// parse_table_alignments accepts only separator cells with one or more
+// hyphens and optional leading and trailing colons.
+fn parse_table_alignments(line string) ?[]Alignment {
 	mut aligns := []Alignment{}
-	for cell in cells {
+	for cell in split_table_cells(line) {
 		c := cell.trim_space()
-		if c.len == 0 {
-			continue
-		}
 		left := c.starts_with(':')
 		right := c.ends_with(':')
+		start := if left { 1 } else { 0 }
+		end := if right { c.len - 1 } else { c.len }
+		if start >= end || count_leading(c[start..end], `-`) != end - start {
+			return none
+		}
 		if left && right {
 			aligns << .center
 		} else if left {
@@ -1495,14 +1533,15 @@ fn parse_table_alignments(line string) []Alignment {
 	return aligns
 }
 
-// parse_table_row parses a table row line into a table_row node.
-fn parse_table_row(line string, aligns []Alignment) &Node {
-	cells := split_table_cells(line)
+// parse_table_row fills missing cells and ignores extras beyond the header width.
+fn parse_table_row(cells []string, aligns []Alignment) &Node {
 	mut row := new_node(.table_row)
-	for i, cell_text in cells {
+	for i, align in aligns {
 		mut cell := new_node(.table_cell)
-		cell.align = if i < aligns.len { aligns[i] } else { .none_ }
-		cell.literal = cell_text.trim_space()
+		cell.align = align
+		if i < cells.len {
+			cell.literal = cells[i].trim_space()
+		}
 		row.append_child(cell)
 	}
 	return row
@@ -1511,16 +1550,19 @@ fn parse_table_row(line string, aligns []Alignment) &Node {
 // split_table_cells splits a table row line by pipe characters.
 fn split_table_cells(line string) []string {
 	trimmed := line.trim_space()
-	// Strip leading/trailing pipe.
-	inner := if trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len > 1 {
-		trimmed[1..trimmed.len - 1]
-	} else if trimmed.starts_with('|') {
-		trimmed[1..]
-	} else if trimmed.ends_with('|') {
-		trimmed[..trimmed.len - 1]
-	} else {
-		trimmed
+	start := if trimmed.starts_with('|') { 1 } else { 0 }
+	mut end := trimmed.len
+	if end > start && trimmed.ends_with('|') {
+		// An odd run of backslashes escapes the final pipe into the cell.
+		mut i := end - 1
+		for i > start && trimmed[i - 1] == `\\` {
+			i--
+		}
+		if (end - 1 - i) % 2 == 0 {
+			end--
+		}
 	}
+	inner := trimmed[start..end]
 	mut cells := []string{}
 	mut current := strings.new_builder(32)
 	for i := 0; i < inner.len; i++ {
@@ -1539,22 +1581,21 @@ fn split_table_cells(line string) []string {
 	return cells
 }
 
+fn is_definition_marker(s string) bool {
+	return s.len >= 2 && s[0] == `:` && s[1] in [` `, `\t`]
+}
+
 // try_definition_list attempts to parse a definition list starting at p.pos.
 fn (mut p BlockParser) try_definition_list(indent int) ?&Node {
-	if p.pos + 1 >= p.lines.len {
-		return none
-	}
-	next_raw := expand_tabs(p.lines[p.pos + 1])
-	next_stripped := trim_indent(next_raw, indent)
-	if !next_stripped.starts_with(':') {
-		return none
-	}
 	mut dl := new_node(.definition_list)
 	for p.pos < p.lines.len {
 		raw := expand_tabs(p.lines[p.pos])
 		stripped := trim_indent(raw, indent)
 		if is_blank(stripped) {
 			p.pos++
+			break
+		}
+		if p.pos + 1 >= p.lines.len || !is_definition_marker(trim_indent(expand_tabs(p.lines[p.pos + 1]), indent)) {
 			break
 		}
 		// Collect term line.
@@ -1565,7 +1606,7 @@ fn (mut p BlockParser) try_definition_list(indent int) ?&Node {
 		for p.pos < p.lines.len {
 			def_raw := expand_tabs(p.lines[p.pos])
 			def_stripped := trim_indent(def_raw, indent)
-			if def_stripped.starts_with(':') {
+			if is_definition_marker(def_stripped) {
 				mut desc := new_node(.definition_desc)
 				desc.literal = def_stripped[1..].trim_left(' \t')
 				term.append_child(desc)
@@ -1598,21 +1639,25 @@ fn (mut p BlockParser) try_footnote_def(line string, indent int) bool {
 	content := line[end + 2..].trim_left(' \t')
 	mut fn_node := new_node(.footnote_def)
 	fn_node.fn_label = label
-	fn_node.literal = content
+	mut lines := [content]
 	p.pos++
 	// Collect continuation lines (indented by at least 4 spaces).
 	for p.pos < p.lines.len {
 		raw := expand_tabs(p.lines[p.pos])
 		stripped := trim_indent(raw, indent)
 		if is_blank(stripped) || leading_spaces(stripped) >= 4 {
-			fn_node.literal += '\n' + stripped.trim_left('    ')
+			lines << trim_indent(stripped, 4)
 			p.pos++
 		} else {
 			break
 		}
 	}
 	if label !in p.fn_defs {
+		fn_node.literal = lines.join('\n')
 		p.fn_defs[label] = fn_node
+		mut inner := p.nested_block_parser(lines)
+		inner.parse_blocks(mut fn_node, 0)
+		p.merge_nested_state(inner)
 	}
 	return true
 }
@@ -1639,9 +1684,6 @@ fn (mut p BlockParser) parse_paragraph(indent int) &Node {
 				mut node := new_node(.heading)
 				node.level = level
 				node.literal = content
-				if p.opts.parser_opts.auto_heading_id {
-					node.id = heading_id_from_text(content)
-				}
 				p.pos++
 				return node
 			}
@@ -1703,7 +1745,7 @@ fn interrupts_paragraph(stripped string) bool {
 		// Only a valid ATX heading start interrupts.
 		return atx_heading_level(t) > 0
 	}
-	if t.starts_with('```') || t.starts_with('~~~') {
+	if opens_code_fence(t) {
 		return true
 	}
 	if t[0] == `>` {

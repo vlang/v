@@ -550,7 +550,7 @@ fn test_wasm32_and_native_string_layouts() {
 fn test_wasm32_global_constant_initializers() {
 	path := os.join_path(os.vtmp_dir(), 'ssa_wasm_global_initializers_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
-	os.write_file(path, 'const base = 10\n__global nested = int(u8(u16(300)))\n__global signed = int(i8(128))\n__global wrapped = int(u8(250) + u8(10))\n__global folded = base * 4 + 1\n__global half = u64(18446744073709551615) / u64(2)\n__global fractional = 1.5 + 2.0\n__global oversized64 = u64(1) << u64(64)\n__global oversized32 = u32(1) << u64(32)\n__global narrow_signed = int(i8(-1) >> u64(8))\n__global narrow_sign_kept = int(i8(-1) >> u64(7))\n__global narrow_logical = int(i8(-5) >>> 1)\n')!
+	os.write_file(path, 'const base = 10\n__global nested = int(u8(u16(300)))\n__global signed = int(i8(u8(128)))\n__global wrapped = int(u8(250) + u8(10))\n__global folded = base * 4 + 1\n__global half = u64(18446744073709551615) / u64(2)\n__global fractional = 1.5 + 2.0\n__global oversized64 = u64(1) << u64(64)\n__global oversized32 = u32(1) << u64(32)\n__global narrow_signed = int(i8(-1) >> u64(8))\n__global narrow_sign_kept = int(i8(-1) >> u64(7))\n__global narrow_logical = int(i8(-5) >>> 1)\n')!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -1528,4 +1528,48 @@ fn main() {}
 		}
 	}
 	assert checked > 0
+}
+
+fn test_arm64_map_callbacks_require_matching_runtime_pair_and_key_size() {
+	mut b := Builder{ m: Module.new() }
+	b.m.target = TargetData{ arch: 'arm64' }
+	word := b.m.type_store.get_int(64)
+	b.i64_type = word
+	b.str_type = b.m.type_store.register(Type{
+		kind:   .struct_t
+		fields: [word, word, word]
+	})
+	mut refs := map[string]ValueID{}
+	for name in ['new_map', 'v_new_map_bytes', 'map_hash_string', 'map_eq_string', 'map_hash_int_4',
+		'map_eq_int_4', 'map_hash_int_8', 'map_eq_int_8'] {
+		id := b.m.new_function(name, word)
+		b.runtime_fn_ids[name] = id
+		refs[name] = b.m.add_value(.func_ref, word, name, id)
+	}
+	zero := b.m.get_or_add_const(word, '0')
+	custom := b.m.add_value(.argument, word, 'callback', 0)
+	for suffix, width in {
+		'int_4':  '4'
+		'int_8':  '8'
+		'string': '24'
+	} {
+		size := b.m.get_or_add_const(word, width)
+		hash := refs['map_hash_${suffix}']
+		equal := refs['map_eq_${suffix}']
+		original := [refs['new_map'], size, size, hash, equal, custom, custom]
+		mut args := original.clone()
+		b.fold_arm64_map_callbacks(mut args)
+		assert args == [refs['new_map'], size, size, zero, zero, custom, custom]
+		for index in [0, 1, 3, 4] {
+			args = original.clone()
+			args[index] = match index {
+				0 { refs['v_new_map_bytes'] }
+				1 { b.m.get_or_add_const(word, '2') }
+				else { custom }
+			}
+			expected := args.clone()
+			b.fold_arm64_map_callbacks(mut args)
+			assert args == expected
+		}
+	}
 }

@@ -464,7 +464,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
 		t.restore_var_types(saved_var_types.clone())
 		t.restore_heaped_local_state(heaped_state)
 		else_id := t.child(node, 2)
-		else_block = t.transform_if_guard_else_block(else_id, tmp_name, tail)
+		else_block = t.transform_if_guard_else_block(else_id, tmp_name, false, tail)
 	}
 	t.merge_guard_smartcasts(smartcasts, then_invalidated)
 	mut expanded := []NodeId{cap: prelude.len + 3}
@@ -512,7 +512,7 @@ fn (mut t Transformer) expand_channel_receive_if_guard(node Node, lhs_name strin
 
 	mut else_block := flat.empty_node
 	if node.children_count >= 3 {
-		else_block = t.guard_else_block(t.child(node, 2), tail)
+		else_block = t.transform_if_guard_else_block(t.child(node, 2), channel_name, true, tail)
 	}
 	t.merge_guard_smartcasts(smartcasts, then_invalidated)
 	t.pending_stmts = outer_pending
@@ -581,17 +581,19 @@ fn (t &Transformer) optional_type_name_from_type(typ types.Type) ?u32 {
 }
 
 // transform_if_guard_else_block transforms transform if guard else block data for transform.
-fn (mut t Transformer) transform_if_guard_else_block(else_id NodeId, err_source string, tail GuardReturnTail) NodeId {
+fn (mut t Transformer) transform_if_guard_else_block(else_id NodeId, err_source string, channel_receive bool, tail GuardReturnTail) NodeId {
 	if t.a.nodes[else_id].kind == .if_expr { return t.guard_else_block(else_id, tail) }
 	heaped_state := t.save_heaped_local_state()
 	defer {
 		t.restore_heaped_local_state(heaped_state)
 	}
 	mut children := []NodeId{}
-	err_expr := if err_source != '' {
-		t.result_error_expr(t.make_ident(err_source))
+	err_expr := if channel_receive {
+		t.mark_fn_used('sync__Channel__closed_error')
+		t.make_call_typed('sync__Channel__closed_error', [t.make_ident(err_source)],
+			source_type_id('IError'))
 	} else {
-		flat.empty_node
+		t.result_error_expr(t.make_ident(err_source))
 	}
 	error_tail := if err_expr >= 0 { guard_assignment_tail(tail, ['err']) } else { tail }
 	staging := t.stage_guard_assignments(error_tail, err_expr >= 0)
@@ -1663,6 +1665,13 @@ fn (t &Transformer) infix_type_with_context_bindings(node Node, contexts []Smart
 		return none
 	}
 	left_type := t.node_type_with_smartcasts(left_id, contexts)
+	// Equal operands can still produce a different type, e.g. Time - Time returns Duration.
+	if is_known_type(left_type) {
+		result_type := t.infix_struct_operator_result_type(node, left_type)
+		if result_type != 0 {
+			return result_type
+		}
+	}
 	if node.op in [.left_shift, .right_shift, .right_shift_unsigned] {
 		if is_known_type(left_type) {
 			return left_type
@@ -1742,12 +1751,14 @@ fn (t &Transformer) merge_if_expr_types(current_id u32, next_id u32) u32 {
 		&& t.array_elem_type(next_id) == fixed_array_elem_type(current_id) {
 		return next_id
 	}
+	// In a recursive sum such as Value = []Value | string, the array is
+	// itself a variant. Keep the common sum in either branch order.
 	if current_shape.has(.array_type) && !next_shape.has(.array_type)
-		&& raw_base(current_id) == next_id {
+		&& raw_base(current_id) == next_id && !t.sum_target_accepts_variant_type(next_id, current_id) {
 		return current_id
 	}
 	if next_shape.has(.array_type) && !current_shape.has(.array_type)
-		&& raw_base(next_id) == current_id {
+		&& raw_base(next_id) == current_id && !t.sum_target_accepts_variant_type(current_id, next_id) {
 		return next_id
 	}
 	if t.is_optional_type_name(current_id) && !t.is_optional_type_name(next_id) {

@@ -44,3 +44,27 @@ fn main() {
 	assert plaintext == message
 }
 ```
+
+## Wiping the key
+
+`new` and `new_psiv` copy the key, so you can wipe yours as soon as they return. The one-shot
+functions wipe their own copies. For an instance from `new`, call `wipe` when you are done with
+it; afterward `encrypt` and `decrypt` return an error. For one from `new_psiv`, call `free`.
+Values that the compiler keeps on the stack or in registers are not wiped.
+
+```v
+import crypto.rand
+import crypto.subtle
+import x.crypto.chacha20poly1305
+
+fn main() {
+	mut key := rand.bytes(32)!
+	mut c := chacha20poly1305.new(key, chacha20poly1305.nonce_size)!
+	subtle.secure_zero(mut key)
+	ciphertext := c.encrypt('hello'.bytes(), rand.bytes(12)!, [])!
+	assert ciphertext.len == 5 + chacha20poly1305.tag_size
+	if mut c is chacha20poly1305.Chacha20Poly1305 {
+		c.wipe()
+	}
+}
+```

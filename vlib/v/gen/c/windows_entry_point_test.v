@@ -1,6 +1,7 @@
 // vtest batch: allowed
 module c
 
+import arrays
 import os
 import time
 import v.cmdexec
@@ -65,13 +66,18 @@ fn test_captured_failure() {
 	assert false, "captured test assertion"
 }
 ')!
-	for subsystem in ['auto', 'console', 'windows'] {
+	subsystems := ['auto', 'console', 'windows']
+	mut builds := []thread os.Result{}
+	for subsystem in subsystems {
 		output := os.join_path(root, '${subsystem}.c')
-		generated := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-os',
+		builds << spawn os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-os',
 			'windows', '-arch', 'amd64', '-subsystem', subsystem, '-run-only', 'test_captured_failure',
 			'-o', output, source])
+	}
+	for i, generated in builds.wait() {
+		subsystem := subsystems[i]
 		assert generated.exit_code == 0, generated.output
-		code := os.read_file(output)!
+		code := os.read_file(os.join_path(root, '${subsystem}.c'))!
 		if subsystem == 'windows' {
 			assert code.contains('int WINAPI wWinMain('), 'explicit Windows subsystem must keep its GUI entry'
 			assert code.contains('AttachConsole(ATTACH_PARENT_PROCESS)'), 'explicit GUI tests should keep the normal console attachment'
@@ -96,13 +102,8 @@ fn test_captured_failure() {
 	}
 }
 
-fn test_export_prefers_its_own_file_abi_and_keeps_first_fallback() ! {
-	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows programs
-	// with, so use the MinGW gcc there.
-	cc := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or { return }
-	root := os.join_path(os.vtmp_dir(), 'export_local_abi_${os.getpid()}')
+fn write_export_abi_project(root string) ! {
 	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'api.h'), 'int local_abi_increment(int value);\nint local_abi_consumer(void);\n')!
 	os.write_file(os.join_path(root, 'consumer.c'), '#include "api.h"
 #include <limits.h>
@@ -112,32 +113,51 @@ int local_abi_consumer(void) {
 }
 ')!
 	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn C.local_abi_consumer() i32\nfn main() { assert C.local_abi_consumer() == 0 }\n')!
+}
+
+fn test_export_prefers_its_own_file_abi_and_keeps_first_fallback() ! {
+	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows programs
+	// with, so use the MinGW gcc there.
+	cc := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or { return }
+	root := os.join_path(os.vtmp_dir(), 'export_local_abi_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
 	exported := "@[export: 'local_abi_increment']\nfn implementation(value int) int { return value + 1 }\n"
 	exact := 'fn C.local_abi_increment(value i32) i32\n'
 	broad := 'fn C.local_abi_increment(value i64) i64\n'
 	preamble := 'module main\n#include "@DIR/api.h"\n#flag @DIR/consumer.c\n'
+	// Each declaration order needs its own V files and native input while builds overlap.
+	mut projects := []string{}
 	for local_first in [false, true] {
 		for declaration_first in [false, true] {
 			local_name := if local_first { 'a_local.c.v' } else { 'z_local.c.v' }
 			other_name := if local_first { 'z_other.c.v' } else { 'a_other.c.v' }
 			local := if declaration_first { exact + exported } else { exported + exact }
-			os.write_file(os.join_path(root, local_name), preamble + local)!
-			os.write_file(os.join_path(root, other_name), 'module main\n' + broad)!
-			built := os.exec([@VEXE, '-cc', cc, '-gc', 'none', '-nocache', '-no-retry-compilation',
-				'run', root])
-			assert built.exit_code == 0, built.output
-			os.rm(os.join_path(root, local_name))!
-			os.rm(os.join_path(root, other_name))!
+			dir := os.join_path(root, 'order_${local_first}_${declaration_first}')
+			write_export_abi_project(dir)!
+			os.write_file(os.join_path(dir, local_name), preamble + local)!
+			os.write_file(os.join_path(dir, other_name), 'module main\n' + broad)!
+			projects << dir
 		}
 	}
 	// Without a declaration beside the V definition, retain the existing first
 	// declaration in that module, even when a broader declaration follows it.
-	os.write_file(os.join_path(root, 'a_exact.c.v'), 'module main\n' + exact)!
-	os.write_file(os.join_path(root, 'b_other.c.v'), 'module main\n' + broad)!
-	os.write_file(os.join_path(root, 'z_export.c.v'), preamble + exported)!
-	built := os.exec([@VEXE, '-cc', cc, '-gc', 'none', '-nocache', '-no-retry-compilation', 'run',
-		root])
-	assert built.exit_code == 0, built.output
+	fallback := os.join_path(root, 'fallback')
+	write_export_abi_project(fallback)!
+	os.write_file(os.join_path(fallback, 'a_exact.c.v'), 'module main\n' + exact)!
+	os.write_file(os.join_path(fallback, 'b_other.c.v'), 'module main\n' + broad)!
+	os.write_file(os.join_path(fallback, 'z_export.c.v'), preamble + exported)!
+	projects << fallback
+	for batch in arrays.chunk(projects, 3) {
+		mut builds := []thread os.Result{}
+		for project in batch {
+			builds << spawn os.exec([@VEXE, '-cc', cc, '-gc', 'none', '-nocache',
+				'-no-retry-compilation', 'run', project])
+		}
+		for i, built in builds.wait() {
+			assert built.exit_code == 0, '${batch[i]}: ${built.output}'
+		}
+	}
 }
 
 // The export wrappers a `-shared` build emits carry the symbol visibility,
@@ -941,10 +961,23 @@ fn test_no_trace_omits_entry_but_preserves_callees_and_profiling() ! {
 	source := os.join_path(root, 'main.v')
 	fixture := os.read_file(os.join_path(@VEXEROOT, 'vlib/v/gen/c/testdata/no_profile.vv'))!
 	os.write_file(source, fixture.replace('no_profile', 'no_trace'))!
-	for selected in ['main.*', 'main.ignored'] {
-		report := os.join_path(root, 'profile.txt')
-		ran := os.exec([@VEXE, '-cc', cc, '-gc', 'none', '-nocache', '-no-retry-compilation',
-			'-trace-calls', '-trace-fns', selected, '-profile', report, 'run', source])
+	// Exclusion from profiling alone does not suppress call tracing.
+	profile_source := os.join_path(root, 'no_profile.v')
+	os.write_file(profile_source, fixture)!
+	compiler := [@VEXE, '-cc', cc, '-gc', 'none', '-nocache', '-no-retry-compilation', '-trace-calls',
+		'-trace-fns']
+	selections := ['main.*', 'main.ignored']
+	mut runs := []thread os.Result{}
+	for i, selected in selections {
+		report := os.join_path(root, 'profile_${i}.txt')
+		runs << spawn os.exec([...compiler, selected, '-profile', report, '-o',
+			os.join_path(root, 'program_${i}'), 'run', source])
+	}
+	traced := os.exec([...compiler, 'main.*', '-o', os.join_path(root, 'traced'), 'run',
+		profile_source])
+	for i, ran in runs.wait() {
+		selected := selections[i]
+		report := os.join_path(root, 'profile_${i}.txt')
 		assert ran.exit_code == 0, ran.output
 		assert !ran.output.contains('main.ignored/'), ran.output
 		assert !ran.output.contains('ignored_method/'), ran.output
@@ -958,12 +991,8 @@ fn test_no_trace_omits_entry_but_preserves_callees_and_profiling() ! {
 		assert contents.contains('ignored_method'), contents
 		assert contents.contains('ignored_generic'), contents
 	}
-	// Exclusion from profiling alone does not suppress call tracing.
-	os.write_file(source, fixture)!
-	ran := os.exec([@VEXE, '-cc', cc, '-gc', 'none', '-nocache', '-no-retry-compilation', '-trace-calls',
-		'-trace-fns', 'main.*', 'run', source])
-	assert ran.exit_code == 0, ran.output
-	assert ran.output.contains('main.ignored/0'), ran.output
-	assert ran.output.contains('ignored_method/1'), ran.output
-	assert ran.output.contains('ignored_generic'), ran.output
+	assert traced.exit_code == 0, traced.output
+	assert traced.output.contains('main.ignored/0'), traced.output
+	assert traced.output.contains('ignored_method/1'), traced.output
+	assert traced.output.contains('ignored_generic'), traced.output
 }

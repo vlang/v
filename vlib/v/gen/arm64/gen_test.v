@@ -21,6 +21,23 @@ fn arm64_constant_rhs_words(op ssa.OpCode, width int, unsigned bool, count strin
 	return g.text_words
 }
 
+fn test_field_offsets_use_arithmetic_immediates() {
+	for offset, word in {
+		'4095':     asm_add_imm(8, 8, 4095)
+		'0x20000':  asm_add_imm_lsl12(8, 8, 32)
+		'-4096':    asm_sub_imm_lsl12(8, 8, 1)
+		'0xfff000': asm_add_imm_lsl12(8, 8, 4095)
+	} {
+		assert arm64_constant_rhs_words(.get_element_ptr, 64, true, offset) == [
+			u32(0xf85f83a8),
+			word,
+			0xf81f03a8,
+		], offset
+	}
+	// The low bits cannot be discarded to fit a shifted immediate.
+	assert arm64_constant_rhs_words(.get_element_ptr, 64, true, '4097').len == 4
+}
+
 fn test_logical_immediate_masks() {
 	for width in [2, 4, 8, 16, 32, 64] {
 		for ones in 1 .. width {
@@ -204,6 +221,97 @@ fn test_scalar_zero_stores_use_zero_register() {
 	}
 }
 
+fn test_narrow_store_reads_low_bits_without_extending() {
+	for width in [8, 16, 32] {
+		for signed in [false, true] {
+			mut m := ssa.Module.new()
+			typ := if signed { m.type_store.get_int(width) } else { m.type_store.get_uint(width) }
+			f := m.new_function('put', ssa.TypeID(0))
+			block := m.add_block(f, 'entry')
+			ptr := m.add_value(.argument, m.type_store.get_ptr(typ), 'dst', 0)
+			arg := m.add_value(.argument, m.type_store.get_int(64), 'n', 1)
+			m.func_add_param(f, ptr)
+			m.func_add_param(f, arg)
+			v := m.add_instr(.trunc, block, typ, [arg])
+			m.add_instr(.store, block, 0, [v, ptr])
+			m.add_instr(.ret, block, 0, [])
+			mut g := Gen.new(m)
+			g.gen_func(f)
+			store := match width {
+				8 { asm_str_imm_b(Reg(1), Reg(0), 0) }
+				16 { asm_str_imm_h(Reg(1), Reg(0), 0) }
+				else { asm_str_imm_w(Reg(1), Reg(0), 0) }
+			}
+			assert g.text_words == [store, asm_ret()]
+		}
+	}
+}
+
+fn test_narrow_store_folds_extension_across_field_address() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	narrow := m.type_store.get_int(32)
+	ptr := m.type_store.get_ptr(narrow)
+	f := m.new_function('put_field', ssa.TypeID(0))
+	block := m.add_block(f, 'entry')
+	base := m.add_value(.argument, ptr, 'dst', 0)
+	arg := m.add_value(.argument, word, 'n', 1)
+	m.func_add_param(f, base)
+	m.func_add_param(f, arg)
+	offset := m.get_or_add_const(word, '12')
+	v := m.add_instr(.trunc, block, narrow, [arg])
+	field := m.add_instr(.get_element_ptr, block, ptr, [base, offset])
+	m.add_instr(.store, block, 0, [v, field])
+	m.add_instr(.ret, block, 0, [])
+	mut g := Gen.new(m)
+	g.gen_func(f)
+	assert g.value_home_reg(field) == folded_address_home
+	assert g.text_words == [asm_str_imm_w(Reg(1), Reg(0), 3), asm_ret()]
+}
+
+fn test_store_keeps_extension_for_wider_store_or_second_use() {
+	for wide in [false, true] {
+		mut m := ssa.Module.new()
+		byte := m.type_store.get_int(8)
+		word := m.type_store.get_int(64)
+		typ := if wide { word } else { byte }
+		f := m.new_function('put', if wide { ssa.TypeID(0) } else { byte })
+		block := m.add_block(f, 'entry')
+		ptr := m.add_value(.argument, m.type_store.get_ptr(typ), 'dst', 0)
+		arg := m.add_value(.argument, if wide { byte } else { word }, 'n', 1)
+		m.func_add_param(f, ptr)
+		m.func_add_param(f, arg)
+		op := if wide { ssa.OpCode.sext } else { ssa.OpCode.trunc }
+		v := m.add_instr(op, block, typ, [arg])
+		m.add_instr(.store, block, 0, [v, ptr])
+		m.add_instr(.ret, block, 0, if wide { []ssa.ValueID{} } else { [v] })
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		assert g.text_words.any(it & 0xfffffc00 == 0x93401c00)
+	}
+}
+
+fn test_spilled_phi_zero_uses_zero_register_only_for_integers() {
+	for floating in [false, true] {
+		mut m := ssa.Module.new()
+		typ := if floating { m.type_store.get_float(64) } else { m.type_store.get_int(64) }
+		f := m.new_function('spill', typ)
+		block := m.add_block(f, 'entry')
+		dst := m.add_value(.phi_result, typ, 'dst', -1)
+		zero := m.get_or_add_const(typ, if floating { '-0.0' } else { '0' })
+		m.add_instr(.assign, block, typ, [dst, zero])
+		mut g := Gen.new(m)
+		g.reset_value_slots(&m.funcs[f])
+		g.set_stack_slot(dst, -8)
+		g.emit_phi_copy_value(zero, dst)
+		if floating {
+			assert g.text_words == [u32(0xb24103e8), asm_stur(Reg(8), fp, -8)]
+		} else {
+			assert g.text_words == [asm_stur(xzr, fp, -8)]
+		}
+	}
+}
+
 fn test_constant_materialization_skips_redundant_halfwords() {
 	mut m := ssa.Module.new()
 	mut g := Gen.new(m)
@@ -346,6 +454,46 @@ fn test_scalar_arguments_stay_in_registers_only_until_a_call() {
 			assert asm_str_imm(Reg(1), sp, 0) !in g.text_words
 		}
 	}
+}
+
+fn test_reuse_argument_registers_only_on_paths_after_a_call() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	f := m.new_function('choose', word)
+	a := m.add_value(.argument, word, 'a', 0)
+	b := m.add_value(.argument, word, 'b', 1)
+	m.func_add_param(f, a)
+	m.func_add_param(f, b)
+	entry := m.add_block(f, 'entry')
+	called := m.add_block(f, 'called')
+	next := m.add_block(f, 'next')
+	bypass := m.add_block(f, 'bypass')
+	callee := m.new_function('consume', word)
+	target := m.add_value(.func_ref, word, 'consume', callee)
+	one := m.get_or_add_const(word, '1')
+	two := m.get_or_add_const(word, '2')
+	m.add_instr(.br, entry, 0, [a, ssa.ValueID(called), ssa.ValueID(bypass)])
+	m.add_instr(.call, called, word, [target, one, two])
+	left := m.add_instr(.add, called, word, [one, two])
+	right := m.add_instr(.sub, called, word, [two, one])
+	m.add_instr(.call, called, word, [target, left, right])
+	m.add_instr(.jmp, called, 0, [ssa.ValueID(next)])
+	key := m.add_instr(.add, next, word, [one, two])
+	result := m.add_instr(.call, next, word, [target, one, key])
+	m.add_instr(.ret, next, 0, [result])
+	// This block follows the calls in layout, but still reads the incoming x1.
+	early := m.add_instr(.add, bypass, word, [one, two])
+	sum := m.add_instr(.add, bypass, word, [a, b])
+	other := m.add_instr(.call, bypass, word, [target, sum, early])
+	m.add_instr(.ret, bypass, 0, [other])
+	mut g := Gen.new(m)
+	g.gen_func(f)
+	assert g.value_home_reg(a) == 1
+	assert g.value_home_reg(b) == 2
+	assert g.value_home_reg(early) != 2
+	assert g.value_home_reg(left) == 1
+	assert g.value_home_reg(right) == 2
+	assert g.value_home_reg(key) == 2
 }
 
 fn test_madd_folds_only_adjacent_single_use_full_width_products() {
@@ -1026,4 +1174,60 @@ fn test_rotate_loops_finds_first_latch_after_outer_rotation() {
 	mut order := m.funcs[f].blocks.map(int(it))
 	g.rotate_loops(mut order)
 	assert order == [entry, body, first, inner, second, back, outer, exit].map(int(it))
+}
+
+fn test_lookup_key_reuses_spill_only_for_a_borrowed_key() {
+	for scenario in ['parameter', 'result', 'scalar', 'write', 'fallback', 'escape'] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		bytes := m.type_store.get_ptr(m.type_store.get_int(8))
+		str := m.type_store.register(ssa.Type{
+			kind:        .struct_t
+			fields:      [bytes, word, word]
+			field_names: ['str', 'len', 'is_lit']
+		})
+		typ := if scenario == 'scalar' { word } else { str }
+		ptr := m.type_store.get_ptr(typ)
+		f := m.new_function('query', word)
+		entry := m.add_block(f, 'entry')
+		body := m.add_block(f, 'lookup')
+		table := m.add_value(.argument, bytes, 'table', 0)
+		m.func_add_param(f, table)
+		param := m.add_value(.argument, typ, 'key', 1)
+		m.func_add_param(f, param)
+		m.add_instr(.jmp, entry, ssa.TypeID(0), [ssa.ValueID(body)])
+		key := if scenario == 'result' {
+			make_key := m.add_value(.func_ref, ssa.TypeID(0), 'make_key', -1)
+			m.add_instr(.call, body, typ, [make_key])
+		} else {
+			param
+		}
+		local := m.add_instr(.alloca, body, ptr, [])
+		m.add_instr(.store, body, ssa.TypeID(0), [key, local])
+		name := match scenario {
+			'write' { 'map__set' }
+			'fallback' { 'map__get' }
+			else { 'map__exists' }
+		}
+		callee := m.add_value(.func_ref, ssa.TypeID(0), name, -1)
+		mut args := [callee, table, local]
+		if scenario == 'fallback' { args << local }
+		if scenario == 'write' { args << table }
+		m.add_instr(.call, body, word, args)
+		if scenario == 'escape' {
+			sink := m.add_value(.func_ref, ssa.TypeID(0), 'sink', -1)
+			m.add_instr(.call, body, ssa.TypeID(0), [sink, local])
+		}
+		// Keep the original value live across the lookup.
+		consume := m.add_value(.func_ref, ssa.TypeID(0), 'consume', -1)
+		result := m.add_instr(.call, body, word, [consume, key])
+		m.add_instr(.ret, body, ssa.TypeID(0), [result])
+		m.release_codegen_analysis_metadata()
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		assert g.alloca_slot(local) != none, scenario
+		assert g.stack_slot(key) != none, scenario
+		shared := g.alloca_slot(local)? == g.stack_slot(key)?
+		assert shared == (scenario in ['parameter', 'result', 'scalar']), scenario
+	}
 }

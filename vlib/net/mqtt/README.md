@@ -10,6 +10,9 @@ TLS (`net.ssl`), or a Unix socket.
 
 ## Client
 
+The client uses the MQTT 5 Server Keep Alive value from CONNACK when present.
+The default ping interval is half the negotiated keep-alive. Zero disables automatic pings.
+
 ```v ignore
 import net
 import net.mqtt

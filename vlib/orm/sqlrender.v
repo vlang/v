@@ -12,6 +12,9 @@ mut:
 }
 
 fn render_qname(name string, q string) string {
+	if name.contains(table_qualified_field_separator) {
+		return gen_qualified_field(name, q)
+	}
 	// The common case is a plain identifier with no qualification; avoid the
 	// split + join allocations (same output as the dotted path for one part).
 	if !name.contains('.') {
@@ -77,10 +80,10 @@ fn render_expr(dialect SQLDialect, q string, num bool, qm string, mut c RowRende
 			return 'NOT (${render_expr(dialect, q, num, qm, mut c, e.children[0])})'
 		}
 		.in_values {
-			field := render_qname(e.field, q)
 			if e.values.len == 0 {
-				return '${field} IN (NULL)'
+				return '1 = 0'
 			}
+			field := render_qname(e.field, q)
 			mut markers := []string{cap: e.values.len}
 			for value in e.values {
 				markers << render_bind(value, num, qm, mut c)
@@ -131,9 +134,13 @@ fn render_expr(dialect SQLDialect, q string, num bool, qm string, mut c RowRende
 	return '1 = 1'
 }
 
-// render_order_expr spells an ORDER BY function for the dialect: MySQL and MariaDB
-// have no `random()`, only `RAND()`.
-fn render_order_expr(dialect SQLDialect, expr string) string {
+// render_order_expr spells an ORDER BY expression for the dialect and quote
+// character: MySQL and MariaDB have no `random()`, only `RAND()`.
+fn render_order_expr(dialect SQLDialect, q string, item SqlOrderItem) string {
+	if item.column != '' {
+		return render_qname(item.column, q)
+	}
+	expr := item.expr
 	if dialect == .mysql && expr.to_lower() == 'random()' {
 		return 'RAND()'
 	}
@@ -186,6 +193,9 @@ fn render_limit_offset(dialect SQLDialect, num bool, qm string, mut c RowRenderS
 		if dialect == .mysql && query.limit < 0 {
 			// MySQL has no OFFSET without LIMIT; its manual uses the largest u64 for "no limit".
 			out += ' LIMIT 18446744073709551615'
+		} else if dialect == .sqlite && query.limit < 0 {
+			// SQLite requires LIMIT before OFFSET. A negative limit allows all rows.
+			out += ' LIMIT -1'
 		}
 		out += ' OFFSET ${render_bind(query.offset, num, qm, mut c)}'
 	}
@@ -223,7 +233,11 @@ fn render_query_inner(dialect SQLDialect, q string, num bool, qm string, mut c R
 	} else {
 		mut items := []string{cap: query.items.len}
 		for item in query.items {
-			mut text := if item.star {
+			mut text := if item.aggregate_kind == .count {
+				item.aggregate_kind.to_str()
+			} else if item.aggregate_kind != .none {
+				'${item.aggregate_kind.to_str()}(${gen_qualified_field(item.field, q)})'
+			} else if item.star {
 				'*'
 			} else if expr := item.expr {
 				render_expr(dialect, q, num, qm, mut c, expr)
@@ -265,13 +279,6 @@ fn render_query_inner(dialect SQLDialect, q string, num bool, qm string, mut c R
 	if having := query.having {
 		out += ' HAVING ${render_expr(dialect, q, num, qm, mut c, having)}'
 	}
-	if query.order_by.len > 0 {
-		mut parts := []string{cap: query.order_by.len}
-		for item in query.order_by {
-			parts << '${render_order_expr(dialect, item.expr)}${if item.desc { ' DESC' } else { '' }}'
-		}
-		out += ' ORDER BY ${parts.join(', ')}'
-	}
 	for set_op in query.set_ops {
 		op := match set_op.kind {
 			.union { 'UNION' }
@@ -279,10 +286,28 @@ fn render_query_inner(dialect SQLDialect, q string, num bool, qm string, mut c R
 			.intersect { 'INTERSECT' }
 			.except { 'EXCEPT' }
 		}
-		out += ' ${op} ${render_query_inner(dialect, q, num, qm, mut c, set_op.query)}'
+		sub := set_op.query
+		inner := render_query_inner(dialect, q, num, qm, mut c, sub)
+		if sub.limit >= 0 || sub.offset >= 0 || sub.order_by.len > 0 {
+			if dialect == .mysql {
+				// MySQL and MariaDB reject duplicate column names in derived tables.
+				out += ' ${op} (${inner})'
+			} else {
+				// SQLite requires a simple SELECT here.
+				out += ' ${op} SELECT * FROM (${inner}) AS ${q}v_orm_operand${q}'
+			}
+		} else {
+			out += ' ${op} ${inner}'
+		}
 	}
-	// LIMIT/OFFSET apply to the whole compound, so they follow the set ops.
-	// Bind order still matches emitted marker order (set-op binds come first).
+	// Ordering and pagination apply to the entire compound query.
+	if query.order_by.len > 0 {
+		mut parts := []string{cap: query.order_by.len}
+		for item in query.order_by {
+			parts << '${render_order_expr(dialect, q, item)}${if item.desc { ' DESC' } else { '' }}'
+		}
+		out += ' ORDER BY ${parts.join(', ')}'
+	}
 	out += render_limit_offset(dialect, num, qm, mut c, query)
 	return out
 }

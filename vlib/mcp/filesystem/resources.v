@@ -17,8 +17,9 @@ fn (f &FileSystem) resources() []mcp.Resource {
 	mut resources := []mcp.Resource{}
 	resources << f.directory_resource('.')
 	for rel in f.walk_relative('.', -1, max_resource_entries - 1) {
-		f.resolve(rel) or { continue }
-		if os.is_dir(f.absolute_path(rel)) {
+		path := f.absolute_path(rel)
+		f.resolve(path) or { continue }
+		if os.is_dir(path) {
 			resources << f.directory_resource(rel)
 		} else {
 			resources << f.file_resource(rel)
