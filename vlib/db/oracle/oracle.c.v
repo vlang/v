@@ -30,6 +30,8 @@ const attr_data_type = 2
 const attr_data_size = 1
 const stmt_select = 1
 const sqlt_str = 5
+const sqlt_lng = 8
+const sqlt_clob = 112
 
 // Param is a single bind value for `Connection.exec`.
 pub struct Param {
@@ -90,6 +92,12 @@ mut:
 	ind    i16
 	rlen   u16
 	rcode  u16
+}
+
+fn column_buffer_size(data_size int, data_type u16) int {
+	// The declared size of LONG and CLOB does not describe the value length.
+	min_size := if data_type == sqlt_lng || data_type == sqlt_clob { 32768 } else { 4096 }
+	return if data_size < min_size { min_size } else { data_size + 1 }
 }
 
 // is_connected reports whether this connection currently owns live OCI handles.
@@ -297,10 +305,12 @@ pub fn (mut conn Connection) exec(query string, params []Param) !Result {
 			conn.err)
 		conn.check(rc, 'OCIAttrGet(data_size)')!
 
-		mut sz := int(data_size) + 1
-		if sz < 4096 {
-			sz = 4096
-		}
+		mut data_type := u16(0)
+		rc = C.OCIAttrGet(param, u32(dtype_param), voidptr(&data_type), &out_size, u32(attr_data_type),
+			conn.err)
+		conn.check(rc, 'OCIAttrGet(data_type)')!
+
+		sz := column_buffer_size(int(data_size), data_type)
 		cols[i].buf = []u8{len: sz}
 		rc = C.OCIDefineByPos(stmt, &cols[i].define, conn.err, u32(i + 1),
 			voidptr(cols[i].buf.data), i32(cols[i].buf.len), u16(sqlt_str),
@@ -419,7 +429,7 @@ pub fn (mut conn Connection) release_savepoint(name string) ! {
 }
 
 // last_id returns CURRVAL of the sequence backing the most recent `insert`,
-// or 0 when that table had no serial field. The sequence is resolved per table
+// or 0 if no serial ID was generated. The sequence is resolved per table
 // so inserting into one table never reads another table's sequence.
 pub fn (mut conn Connection) last_id() int {
 	sequence := conn.last_insert_sequence

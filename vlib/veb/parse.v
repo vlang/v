@@ -68,6 +68,10 @@ fn parse_attrs(name string, attrs []string) !([]http.Method, string, string) {
 			x.delete(i)
 			continue
 		}
+		if attribute_name == 'McpTool' || attribute_name.starts_with('McpTool_') {
+			x.delete(i)
+			continue
+		}
 		if attr.starts_with('host:') {
 			host = attr.all_after('host:').trim_space().trim('\'"')
 			x.delete(i)

@@ -295,6 +295,14 @@ e: -1.0e-5
 	assert doc.value('e').f64() == -1.0e-5
 }
 
+fn test_parse_leading_underscore_as_string() ! {
+	for value in ['_42', '-_1', '+_2', '_1.5'] {
+		doc := parse_text('key: ${value}')!
+		assert doc.value('key') is string
+		assert doc.value('key').string() == value
+	}
+}
+
 fn test_parse_quoted_string_escapes() ! {
 	doc := parse_text('
 a: "line1\\nline2"
@@ -833,6 +841,30 @@ fn test_value_returns_null_on_array_out_of_bounds() ! {
 	assert doc.value('a[99]') is Null
 }
 
+fn test_value_follows_chained_array_indices() ! {
+	doc := parse_text('[["a","b"],["c",["d","e"]]]')!
+	assert doc.value('[0][1]').string() == 'b'
+	assert doc.value('[1][1][0]').string() == 'd'
+	assert doc.value('[0]').to_json() == '["a","b"]'
+	nested := parse_text('grid: [[1, 2], [3, {name: x}]]\n')!
+	assert nested.value('grid[1][0]').int() == 3
+	assert nested.value('grid[1][1].name').string() == 'x'
+	assert nested.value('grid[1].[0]').int() == 3
+}
+
+fn test_value_opt_errors_on_missing_chained_array_index() ! {
+	doc := parse_text('[["a","b"]]')!
+	nested := parse_text('grid: [[1, 2]]\n')!
+	for key in ['[0][99]', '[99][0]', '[0][0][0]'] {
+		if value := doc.value_opt(key) {
+			assert false, 'expected an error for ${key}, got ${value}'
+		}
+		if value := nested.value_opt('grid${key}') {
+			assert false, 'expected an error for grid${key}, got ${value}'
+		}
+	}
+}
+
 fn test_parse_skips_yaml_directives() ! {
 	// `%YAML`, `%TAG`, and any other `%`-prefixed directive line is consumed
 	// without becoming part of the document.
@@ -1104,6 +1136,14 @@ fn test_block_scalar_indentation_and_folding() ! {
 	assert parse_text('a: >\n  x\n\n    y\n    z\n\n  w')!.value('a').string() == 'x\n\n  y\n  z\n\nw\n'
 }
 
+fn test_quoted_line_folding_at_boundaries() ! {
+	assert parse_text('a: "\n\n  x"')!.value('a').string() == '\nx'
+	assert parse_text("a: 'x\n  \n  '")!.value('a').string() == 'x\n'
+	assert parse_text('a: "\n  "')!.value('a').string() == ' '
+	assert parse_text("a: '\n  \n  \n  '")!.value('a').string() == '\n\n'
+	assert parse_text('a: "\n  x\n  y\n  "')!.value('a').string() == ' x y '
+}
+
 fn test_double_quoted_yaml_escapes() ! {
 	assert parse_text('a: "x\\\n\n  y"')!.value('a').string() == 'x\ny'
 	assert parse_text('a: "x\\\n\n  \n  y"')!.value('a').string() == 'x\n\ny'
@@ -1233,4 +1273,11 @@ fn test_anchored_mapping_keys_and_duplicate_explicit_keys() ! {
 	} else {
 		assert err.msg().contains('duplicate mapping key')
 	}
+}
+
+fn test_sequence_mapping_uses_first_key_column() ! {
+	doc := parse_text('items:\n  -   name: x\n      port: 1\n  - name: y\n    port: 2\n')!
+	assert doc.value('items[0].name').string() == 'x'
+	assert doc.value('items[0].port').int() == 1
+	assert doc.value('items[1].port').int() == 2
 }

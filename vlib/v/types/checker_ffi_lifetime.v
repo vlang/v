@@ -31,7 +31,17 @@ fn ffi_lifetime_contract_family(name string) bool {
 // has_ffi_lifetime_contracts reports whether any declaration carries an FFI
 // lifetime contract attribute.
 pub fn (tc &TypeChecker) has_ffi_lifetime_contracts() bool {
-	for _, attributes in tc.declaration_attributes {
+	return tc.find_ffi_lifetime_contract(false)
+}
+
+// ffi_lifetime_needs_source reports whether lifetime checks require a source build.
+// A C noescape promise is validated from the declaration alone.
+pub fn (tc &TypeChecker) ffi_lifetime_needs_source() bool {
+	return tc.find_ffi_lifetime_contract(true)
+}
+
+fn (tc &TypeChecker) find_ffi_lifetime_contract(require_source bool) bool {
+	for index, attributes in tc.declaration_attributes {
 		for attribute in attributes {
 			// Most attributes cannot start an FFI capability. Avoid copying
 			// their names just to reject them during finalization.
@@ -40,8 +50,14 @@ pub fn (tc &TypeChecker) has_ffi_lifetime_contracts() bool {
 				&& (attribute[start] == ` ` || attribute[start] in [`\t`, `\n`, `\r`, `\v`, `\f`]) {
 				start++
 			}
-			if start < attribute.len && attribute[start] in [`n`, `l`, `r`]
-				&& ffi_lifetime_contract_family(attribute.all_before(':').trim_space()) {
+			if start >= attribute.len || attribute[start] !in [`n`, `l`, `r`] {
+				continue
+			}
+			name := attribute.all_before(':').trim_space()
+			if require_source && name == 'noescape' && tc.a.nodes[index].kind == .c_fn_decl {
+				continue
+			}
+			if ffi_lifetime_contract_family(name) {
 				return true
 			}
 		}

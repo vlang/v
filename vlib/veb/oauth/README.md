@@ -9,7 +9,8 @@ for an access token.
   access token), or an error for transport failures and non-2xx responses.
   `get_token(code)` returns an empty string on request errors.
 - Both formats send `grant_type=authorization_code` and the configured `redirect_uri`.
-- `Request` holds the JSON token request fields.
+- `Request{client_id, client_secret, code, state}` accepts four positional values.
+  `Context` supplies the grant type and redirect URI when building the token request.
 - `TokenPostType` selects whether the token request is sent as `.form`
   (the default) or `.json`.
 

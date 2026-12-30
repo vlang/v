@@ -141,8 +141,9 @@ pub mut:
 
 pub struct SqlOrderItem {
 pub mut:
-	expr string
-	desc bool
+	expr   string
+	desc   bool
+	column string // raw column name; quoted by the renderer for the target dialect
 }
 
 pub struct SqlFromItem {

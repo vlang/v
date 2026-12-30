@@ -12,7 +12,7 @@ fn fixed_array_borrow_body(source string, function string) string {
 	panic('missing generated function ${function}')
 }
 
-fn build_fixed_array_borrow_fixture(root string, flags []string) !(string, string) {
+fn build_fixed_array_borrow_fixture(root string, flags []string) !(string, string, string) {
 	source_path := os.join_path(root, 'main.v')
 	binary := os.join_path(root, 'fixed_array_borrow_${tempname.unique_token()}') + $if windows { '.exe' } $else { '' }
 	compiled := os.exec([@VEXE, '-gc', 'none', ...flags, '-keepc', '-o', binary, source_path])
@@ -26,7 +26,7 @@ fn build_fixed_array_borrow_fixture(root string, flags []string) !(string, strin
 	}
 	assert compiled.exit_code == 0, compiled.output
 	assert retained.len == 1, 'expected one retained C file for ${binary}, got ${retained}'
-	return os.read_file(os.join_path(tmp, retained[0]))!, binary
+	return os.read_file(os.join_path(tmp, retained[0]))!, binary, compiled.output
 }
 
 fn run_fixed_array_borrow_fixture(binary string, args ...string) {
@@ -40,7 +40,6 @@ fn test_fixed_array_scalar_read_write_callees_borrow_stack_storage() ! {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(root, 'main.v')
-	c_path := os.join_path(root, 'main.c')
 	os.write_file(source_path, 'struct Slice { start int; len int }
 struct Params {
 mut:
@@ -121,12 +120,7 @@ fn main() {
  println("OK")
 }
 ')!
-	warning_job := spawn os.exec([@VEXE, '-warn-about-allocs', '-o', c_path, source_path])
-	source, binary := build_fixed_array_borrow_fixture(root, []) or {
-		warning_job.wait()
-		return err
-	}
-	warnings := warning_job.wait()
+	source, binary, warnings := build_fixed_array_borrow_fixture(root, ['-warn-about-allocs'])!
 	for name in ['params_by_mut', 'params_by_ref', 'params_by_unsafe_ref', 'params_by_method',
 		'params_by_copy', 'params_by_alias', 'params_by_pair', 'params_by_field', 'params_by_compaction'] {
 		body := fixed_array_borrow_body(source, name)
@@ -139,8 +133,64 @@ fn main() {
 		assert body.contains('memdup_noscan('), body
 	}
 	run_fixed_array_borrow_fixture(binary)
-	assert warnings.exit_code == 0, warnings.output
-	assert warnings.output.contains('local moved to the heap: its fixed array storage may escape'), warnings.output
+	assert warnings.contains('local moved to the heap: its fixed array storage may escape'), warnings
+}
+
+fn test_fixed_array_receiver_pointer_field_local_borrows_for_scalar_access() {
+	root := os.join_path(os.vtmp_dir(), 'fixed_array_pointer_field_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), '@[heap]
+struct Worker {
+mut:
+ n int
+}
+struct Ctx {
+ w &Worker
+ pad [64]u8
+}
+fn (c &Ctx) add() {
+ mut w := unsafe { c.w }
+ w.n++
+}
+fn (c &Ctx) read() int {
+ w := c.w
+ return w.n
+}
+fn (c &Ctx) retain() &u8 {
+ mut w := unsafe { c.w }
+ w.n++
+ return &c.pad[0]
+}
+fn through_local(w &Worker) {
+ c := Ctx{w: w}
+ c.add()
+}
+fn read_local(w &Worker) int {
+ c := Ctx{w: w}
+ return c.read()
+}
+fn retain_storage(w &Worker) &u8 {
+ c := Ctx{w: w}
+ return c.retain()
+}
+fn main() {
+ w := &Worker{}
+ through_local(w)
+ assert read_local(w) == 1
+ assert *retain_storage(w) == 0
+ assert w.n == 2
+ println("OK")
+}
+')!
+	source, binary := build_fixed_array_borrow_fixture(root, [])!
+	run_fixed_array_borrow_fixture(binary)
+	for name in ['through_local', 'read_local'] {
+		body := fixed_array_borrow_body(source, name)
+		assert !body.contains('memdup'), body
+	}
+	body := fixed_array_borrow_body(source, 'retain_storage')
+	assert body.contains('memdup'), body
 }
 
 fn test_fixed_array_element_local_with_implicit_clone_promotes_storage() {
@@ -222,8 +272,12 @@ fn main() {
  println("OK")
 }
 ')!
-	source, binary := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation', '-enable-globals',
-		'-cc', @CCOMPILER])!
+	source, binary, _ := build_fixed_array_borrow_fixture(root, [
+		'-no-retry-compilation',
+		'-enable-globals',
+		'-cc',
+		@CCOMPILER,
+	])!
 	for name in ['shadowed_local', 'shadowed_nested', 'shadowed_parameter'] {
 		body := fixed_array_borrow_body(source, name)
 		assert body.contains('memdup_noscan('), body
@@ -262,7 +316,7 @@ fn main() {
 '
 		os.write_file(os.join_path(element_borrow_root, 'main.v'), element_address_source +
 			element_copy_source + entry_point)!
-		source, binary := build_fixed_array_borrow_fixture(element_borrow_root, [
+		source, binary, _ := build_fixed_array_borrow_fixture(element_borrow_root, [
 			'-no-retry-compilation',
 			'-enable-globals',
 		])!
@@ -349,7 +403,7 @@ fn main() {
  println("OK")
 }
 ')!
-	source, binary := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation'])!
+	source, binary, _ := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation'])!
 	// specialized during monomorphization, before the callee's body is transformed
 	assert !fixed_array_borrow_body(source, 'generic_borrowed_T_v_int').contains('memdup')
 	assert fixed_array_borrow_body(source, 'generic_retained_T_v_int').contains('memdup_noscan(')
@@ -422,7 +476,10 @@ fn main() {
  println("OK")
 }
 ')!
-	source, binary := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation', '-enable-globals'])!
+	source, binary, _ := build_fixed_array_borrow_fixture(root, [
+		'-no-retry-compilation',
+		'-enable-globals',
+	])!
 	// `p[1]` calls the method, which keeps its receiver: the caller's array must outlive the frame
 	for name in ['copy_retained', 'scalar_retained'] {
 		body := fixed_array_borrow_body(source, name)

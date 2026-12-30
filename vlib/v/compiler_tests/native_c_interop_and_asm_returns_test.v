@@ -469,34 +469,26 @@ fn test_ordinary_functions_still_require_a_v_return_and_naked_returns_are_type_c
 	root := os.join_path(os.vtmp_dir(), 'naked_asm_diagnostics_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	cases := {
-		'ordinary':   'fn work() int {}
-fn main() { println(work()) }
-'
-		'wrong_type': '@[_naked]
-fn work() int { return "wrong" }
-fn main() { println(work()) }
-'
-	}
-	for name, source in cases {
-		os.write_file(os.join_path(root, '${name}.v'), source)!
-	}
-	names := cases.keys()
-	mut jobs := []thread os.Result{}
-	for name in names {
-		path := os.join_path(root, '${name}.v')
-		jobs << spawn os.exec([@VEXE, '-check', path])
-	}
-	results := jobs.wait()
-	for i, checked in results {
-		name := names[i]
-		assert checked.exit_code != 0, checked.output
-		if name == 'ordinary' {
-			assert checked.output.contains('missing return at end of function `work`'), checked.output
-		} else {
-			assert checked.output.contains('return') && checked.output.contains('string'), checked.output
-		}
-	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'fn work() int {}
+
+@[_naked]
+fn naked_work() int { return "wrong" }
+
+fn main() {
+	println(work())
+	println(naked_work())
+}
+')!
+	// Both errors must be visible even if the caller limits diagnostics.
+	checked := cmdexec.run_in_merged_with_env(@VEXE, ['-check', '-nocolor', source], '', {
+		'VFLAGS': ''
+	})
+	assert checked.exit_code == 1, checked.output
+	errors := checked.output.split_into_lines().filter(it.contains(': error: ')).map(it.all_after(': error: '))
+	assert 'missing return at end of function `work`' in errors, checked.output
+	assert 'cannot use `string` as type `int` in return argument' in errors, checked.output
+	assert errors.len == 2, checked.output
 }
 
 fn test_c_extern_called_from_imported_const_has_prototype() {

@@ -9616,14 +9616,17 @@ fn (mut p Parser) parse_embed_file_expr(embed_start int) flat.NodeId {
 // that it copies into every program, and its source tree changes under it: after
 // a `git pull`, the executable that has to rebuild V would otherwise generate C
 // from the new headers.
+// Android and wasm32 builds embed them too: neither can read the build
+// machine's file system at run time.
 fn (p &Parser) embed_file_payload_is_embedded() bool {
 	mut embed := p.prefs.is_prod || p.prefs.output_cross_c || p.prefs.building_v
 		|| 'freestanding' in p.prefs.user_defines
-	if p.prefs.target.os == 'android' {
-		// An Android app cannot read the compile-time file system: `path` and
-		// `apath` name locations on the machine that compiled the program, and
-		// the panic in `reload_from_file_at_runtime` would abort the app at
-		// startup. Embed the bytes, like a portable `-os cross` snapshot does.
+	if p.prefs.target.os == 'android' || p.prefs.target.arch == 'wasm32' {
+		// An Android app or a wasm32 program cannot read the compile-time file
+		// system: `path` and `apath` name locations on the machine that
+		// compiled the program, and the panic in
+		// `reload_from_file_at_runtime` would abort it at startup. Embed the
+		// bytes, like a portable `-os cross` snapshot does.
 		embed = true
 	}
 	return embed
@@ -9663,6 +9666,11 @@ fn (mut p Parser) embed_file_payload(apath string, compression_type string, sour
 	mut bytes := os.read_bytes(apath) or {
 		p.record_diagnostic_span('cannot embed file "${apath}": ${err.msg()}', source_start, p.prev_tok_end)
 		return none
+	}
+	if p.prefs.target.arch == 'wasm32' {
+		// The payload has no runtime apath. Reuse the template input marker
+		// so dependency lists and file watchers still track the source file.
+		p.add_node(flat.veb_template_input_node(apath))
 	}
 	mut payload_bytes := bytes
 	mut stored_compression := 'none'

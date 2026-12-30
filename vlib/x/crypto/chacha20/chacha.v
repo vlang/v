@@ -46,9 +46,11 @@ pub mut:
 // If you want more control, use Cipher instance and setup the counter by your self.
 pub fn encrypt(key []u8, nonce []u8, plaintext []u8, opt Options) ![]u8 {
 	mut stream := new_stream_with_options(key, nonce, opt)!
+	defer {
+		unsafe { stream.reset() }
+	}
 	mut dst := []u8{len: plaintext.len}
 	stream.keystream_full(mut dst, plaintext)!
-	unsafe { stream.reset() }
 	return dst
 }
 
@@ -56,9 +58,11 @@ pub fn encrypt(key []u8, nonce []u8, plaintext []u8, opt Options) ![]u8 {
 // instance with provided key and nonce.
 pub fn decrypt(key []u8, nonce []u8, ciphertext []u8, opt Options) ![]u8 {
 	mut stream := new_stream_with_options(key, nonce)!
+	defer {
+		unsafe { stream.reset() }
+	}
 	mut dst := []u8{len: ciphertext.len}
 	stream.keystream_full(mut dst, ciphertext)!
-	unsafe { stream.reset() }
 	return dst
 }
 
@@ -68,7 +72,7 @@ pub struct Cipher {
 	Stream
 mut:
 	// internal buffer for storing key stream results
-	block []u8 = []u8{len: block_size}
+	block [64]u8
 	// The last length of leftover unprocessed keystream from internal buffer
 	length int
 }
@@ -86,6 +90,15 @@ pub fn new_cipher(key []u8, nonce []u8, opt Options) !&Cipher {
 	}
 }
 
+// clone returns an independent copy of the cipher at its current stream position.
+pub fn (c &Cipher) clone() Cipher {
+	return Cipher{
+		Stream: c.Stream
+		block:  c.block
+		length: c.length
+	}
+}
+
 // xor_key_stream xors each byte in the given slice in the src with a byte from the
 // cipher's key stream. It fulfills `cipher.Stream` interface. It encrypts the plaintext message
 // in src and stores the ciphertext result in dst in a key stream fashion.
@@ -99,8 +112,8 @@ pub fn (mut c Cipher) xor_key_stream(mut dst []u8, src []u8) {
 	if dst.len < src.len {
 		panic('chacha20/chacha: dst buffer is to small')
 	}
-	dst = dst[..src.len]
-	if subtle.inexact_overlap(dst, src) {
+	// slices, since with `-autofree` or `-ownership` the call would take over `dst` and `src`
+	if subtle.inexact_overlap(unsafe { dst[..src.len] }, unsafe { src[..] }) {
 		panic('chacha20: invalid buffer overlap')
 	}
 	// index of position within src bytes
@@ -109,50 +122,41 @@ pub fn (mut c Cipher) xor_key_stream(mut dst []u8, src []u8) {
 	// First, try to drain any remaining key stream from internal buffer
 	if c.length != 0 {
 		// remaining keystream on internal buffer
-		mut kstream := c.block[block_size - c.length..]
-		if src.len < kstream.len {
-			kstream = kstream[..src.len]
-		}
+		start := block_size - c.length
+		n := if src.len < c.length { src.len } else { c.length }
 		// xors every bytes in src with bytes from key stream and stored into dst
-		for i, b in kstream {
-			dst[idx + i] = src[idx + i] ^ b
+		for i in 0 .. n {
+			dst[i] = src[i] ^ c.block[start + i]
 		}
 		// updates position and internal buffer length.
-		// when c.length reaches the block_size, we reset it for future use.
-		c.length -= kstream.len
-		idx += kstream.len
-		if c.length == block_size {
-			unsafe { c.block.reset() }
-			c.length = 0
-		}
+		c.length -= n
+		idx += n
 	}
-	// process for remaining unprocessed src bytes
-	mut remains := unsafe { src[idx..] }
-	nr_blocks := remains.len / block_size
-
 	// process for full block_size-d message
-	for i := 0; i < nr_blocks; i++ {
+	for src.len - idx >= block_size {
 		// for every block_sized message, we generates 64-bytes block key stream
 		// and then xor-ing this block with generated key stream
-		block := unsafe { remains[i * block_size..(i + 1) * block_size] }
-		ks := c.keystream() or { panic(err) }
-		for j, b in ks {
-			dst[idx + j] = block[j] ^ b
+		c.Stream.keystream(mut c.block) or { panic(err) }
+		for j, b in c.block {
+			dst[idx + j] = src[idx + j] ^ b
 		}
 		// updates position
 		idx += block_size
 	}
 
 	// process for remaining partial block
-	if remains.len % block_size != 0 {
-		last_block := unsafe { remains[nr_blocks * block_size..] }
+	if idx < src.len {
 		// generates one 64-bytes keystream block
-		c.block = c.keystream() or { panic(err) }
-		for i, b in last_block {
-			dst[idx + i] = b ^ c.block[i]
+		c.Stream.keystream(mut c.block) or { panic(err) }
+		n := src.len - idx
+		for i in 0 .. n {
+			dst[idx + i] = src[idx + i] ^ c.block[i]
 		}
-		c.length = block_size - last_block.len
-		idx += last_block.len
+		c.length = block_size - n
+	}
+	if c.length == 0 {
+		// every byte of the buffer is used up
+		c.wipe_block()
 	}
 }
 
@@ -169,31 +173,45 @@ pub fn (mut c Cipher) encrypt(mut dst []u8, src []u8) ! {
 	if dst.len < src.len {
 		return error('chacha20: dst buffer is to small')
 	}
-	if subtle.inexact_overlap(dst, src) {
+	// a slice, since with `-ownership` the call would take over `src`
+	if subtle.inexact_overlap(dst, unsafe { src[..] }) {
 		return error('chacha20: invalid buffer overlap')
 	}
 
 	c.Stream.keystream_full(mut dst, src)!
 }
 
-// free the resources taken by the Cipher `c`. Dont use cipher after .free call
-@[unsafe]
-pub fn (mut c Cipher) free() {
-	$if prealloc {
-		return
-	}
-	c.block.free()
+// wipe overwrites the key, the nonce and the buffered key stream with zeros. Afterward `encrypt`
+// returns an error and `xor_key_stream` panics for any message that is not empty, until `rekey`
+// sets a new key.
+// Every copy of a Cipher value has its own key and buffer: wipe each copy.
+// It does not reach what the compiler keeps on the stack.
+pub fn (mut c Cipher) wipe() {
+	unsafe { c.Stream.reset() }
+	c.Stream.wiped = true
+	c.wipe_block()
+	c.length = 0
 }
 
-// reset quickly sets all Cipher's fields to default value.
+// wipe_block overwrites the buffered key stream with zeros.
+fn (mut c Cipher) wipe_block() {
+	// unsafe: the call covers exactly the fixed array.
+	unsafe { subtle.secure_zero_memory(&c.block[0], c.block.len) }
+}
+
+// free wipes the Cipher `c`. Dont use cipher after .free call
+@[unsafe]
+pub fn (mut c Cipher) free() {
+	c.wipe()
+}
+
+// reset wipes the Cipher `c`, see `wipe`.
 // This method will be deprecated.
 @[deprecated: 'do not use .reset() at all, create a new Cipher instead']
 @[deprecated_after: '2025-11-30']
 @[unsafe]
 pub fn (mut c Cipher) reset() {
-	c.Stream.reset()
-	c.block.reset()
-	c.length = 0
+	c.wipe()
 }
 
 // set_counter sets Cipher's counter
@@ -206,16 +224,10 @@ pub fn (c Cipher) counter() u64 {
 	return c.Stream.ctr()
 }
 
-// rekey resets internal Cipher's state and reinitializes state with the provided key and nonce
+// rekey resets internal Cipher's state and reinitializes state with the provided key and nonce.
+// After an error the cipher is wiped, see `wipe`.
 pub fn (mut c Cipher) rekey(key []u8, nonce []u8) ! {
-	// start of .reset() inline
-	unsafe {
-		c.Stream.reset()
-		c.block.reset()
-	}
-	c.length = 0
-	// end of .reset() inline
-
+	c.wipe()
 	// we use c.Stream.mode info to get 64-bit counter capability
 	w64 := if c.mode == .original { true } else { false }
 	opt := Options{

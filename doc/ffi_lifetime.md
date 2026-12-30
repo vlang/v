@@ -48,6 +48,9 @@ A parameter also listed in `returns_borrowed` receives no such optimization.
 On V functions, `noescape` names are validated but the body still determines
 whether arguments escape.
 
+A `noescape` annotation on a C declaration alone allows module cache reuse.
+The compiler still validates the named parameters when using cached modules.
+
 Call-site checks use the function declaration resolved by the checker. A local
 closure or function parameter does not inherit contracts from a declaration it
 shadows. Unannotated C declarations keep their current behavior, and calls without
@@ -56,8 +59,8 @@ a resolved declaration are skipped.
 Annotations on C declarations are trusted claims: the C implementation, not the
 compiler, upholds them. The declaration author must verify them. The standalone
 FastC backend rejects V functions carrying these contracts; use the C backend.
-Cached dependencies are re-read from source when contracts are present so their
-declarations stay visible.
+Lifetime contracts other than C `noescape` still cause the compiler to re-read
+cached dependencies from source.
 
 Buffer-length checking beyond schema validation, ownership-transfer enforcement
 for `returns_owned`, and borrow tracking for `returns_borrowed` are deferred to later phases.

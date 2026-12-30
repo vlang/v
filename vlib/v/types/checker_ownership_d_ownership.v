@@ -14443,33 +14443,22 @@ fn (tc &TypeChecker) ownership_name_is_loop_view_binding(name string) bool {
 	return false
 }
 
-fn (mut tc TypeChecker) ownership_bind_array_dsl_element(node flat.Node, target_name string, elem_type Type) {
-	if tc.ownership_effects_disabled() || target_name == ''
-		|| !tc.ownership_type_requires_destruction(elem_type) || node.children_count == 0 {
+// Even a scalar element can shadow a moved aggregate. Save its outer binding
+// in the DSL scope so ownership_pop_scope restores it after the argument.
+fn (mut tc TypeChecker) ownership_bind_array_dsl_element(target_name string) {
+	if tc.autofree_mode || tc.ownership_effects_disabled()
+		|| tc.ownership_moved_conflict(target_name) == none {
 		return
-	}
-	fn_node := tc.a.child_node(&node, 0)
-	if fn_node.kind != .selector || fn_node.children_count == 0 {
-		return
-	}
-	receiver_id := tc.a.child(fn_node, 0)
-	receiver_name := tc.ownership_expr_ident_name(receiver_id)
-	source_name := if receiver_name.len > 0 {
-		'${receiver_name}[*]'
-	} else {
-		'${tc.ownership_state().cur_fn}__array_dsl_source_${int(receiver_id)}[*]'
 	}
 	tc.ownership_note_decl(target_name)
 	tc.ownership_release_borrower(target_name)
 	tc.ownership_clear_descendant_state(target_name)
-	{
-		mut st := tc.ownership_state()
-		st.owned_vars.delete(target_name)
-		st.owned_var_types.delete(target_name)
-		st.moved_vars.delete(target_name)
-		st.ownership_fn_value_vars.delete(target_name)
-	}
-	tc.ownership_add_borrow(source_name, target_name, receiver_id, false)
+	mut st := tc.ownership_state()
+	st.owned_vars.delete(target_name)
+	st.owned_var_types.delete(target_name)
+	st.moved_vars.delete(target_name)
+	st.ownership_fn_value_vars.delete(target_name)
+	st.pointer_index_aliases.delete(target_name)
 }
 
 fn (mut tc TypeChecker) check_array_dsl_fn_borrows_element(node flat.Node, elem_type Type, pos flat.NodeId, label string) {

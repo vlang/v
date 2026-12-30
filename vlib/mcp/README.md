@@ -198,6 +198,32 @@ fn main() {
 }
 ```
 
+### Exposing veb routes as tools
+
+A veb route handler marked with `@[McpTool(...)]` can be registered as a
+tool on the server instead of hand-writing a `Tool` and handler:
+
+```v ignore
+@['/users/:id'; get; veb.McpTool('Fetch a user by id', name: 'get_user')]
+pub fn (mut app App) user(mut ctx Context, id string) veb.Result {
+	return ctx.json(User{id: id})
+}
+
+mut server := mcp.new_server(name: 'shop', version: '1.0.0')
+veb.register_mcp_tools[App, Context](mut server, app)!
+```
+
+The tool name defaults to the handler name, the description to the
+positional value, and the input schema to one required property per
+non-context handler parameter. Pass JSON integers for `int`, booleans for
+`bool`, and strings for string properties. Missing or mistyped arguments
+produce `isError` before the handler runs. An empty string is a valid string.
+The handler is invoked directly with a
+zero-value context and the `tools/call` arguments bound by parameter name,
+so veb middleware does not run; a handler response with status >= 400 is
+reported as `isError`. Only handlers returning `veb.Result` or
+`!veb.Result` are registered.
+
 ## Cancellation, progress and logs
 
 Tool/resource/prompt handlers receive a `Context`. When the client supplies a
