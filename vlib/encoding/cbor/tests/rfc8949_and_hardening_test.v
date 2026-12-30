@@ -1998,3 +1998,28 @@ fn test_encode_rejects_option_of_unsupported_type() {
 	assert_unsupported([?IntOrText(IntOrText(5))], 'IntOrText')
 	assert_unsupported(OptionalSumType{ value: IntOrText(5) }, 'IntOrText')
 }
+
+struct OptionalPointer {
+	ptr ?voidptr
+}
+
+struct OptionalPointers {
+	ptrs []?voidptr
+}
+
+fn test_encode_optional_voidptr() {
+	null := unsafe { voidptr(nil) }
+	assert_encodes(?voidptr(none), 'f6')
+	assert_encodes(?voidptr(null), 'f6')
+	assert_encodes([?voidptr(null), none], '82f6f6')
+	assert_encodes({
+		'a': ?voidptr(none)
+	}, 'a16161f6')
+	assert_encodes(OptionalPointers{ ptrs: [?voidptr(null), none] }, 'a1647074727382f6f6')
+	assert_encodes(OptionalPointer{}, 'a163707472f6')
+	assert_encodes(OptionalPointer{ ptr: null }, 'a163707472f6')
+	num := 5
+	assert_unsupported(?voidptr(voidptr(&num)), 'voidptr')
+	assert_unsupported([?voidptr(voidptr(&num))], 'voidptr')
+	assert_unsupported(OptionalPointer{ ptr: voidptr(&num) }, 'voidptr')
+}

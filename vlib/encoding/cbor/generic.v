@@ -236,7 +236,7 @@ pub fn (mut p Packer) pack[T](val T) ! {
 // Its signature exists solely so V's generic inferrer can pick up the
 // inner T at the comptime call site.
 fn get_value_from_optional[T](val ?T) T {
-	return val or { T{} }
+	return val or { $zero(T) }
 }
 
 // unpack reads one CBOR value from the buffer and converts it to T.
