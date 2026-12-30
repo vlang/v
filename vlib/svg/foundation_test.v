@@ -32,6 +32,8 @@ fn test_colors() {
 
 fn test_transform() {
 	t := parse_transform('translate(10,20) scale(2)')!
+	assert parse_transform('translate(10,20),scale(2)')! == t
+	assert parse_transform('translate(10,20) , scale(2)')! == t
 	p := t.apply(vec2(1, 1))
 	assert p.x == 12 && p.y == 22
 	inv := t.inverse() or {
@@ -40,6 +42,14 @@ fn test_transform() {
 	}
 	back := inv.apply(p)
 	assert back.x == 1 && back.y == 1
+}
+
+fn test_transform_rejects_misplaced_commas() {
+	for input in [',scale(2)', 'scale(2),', 'scale(2),,scale(3)'] {
+		if _ := parse_transform(input) {
+			assert false, input
+		}
+	}
 }
 
 fn test_length_angle_viewbox() {
