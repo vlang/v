@@ -5,24 +5,15 @@ import v.cmdexec
 import v.tempname
 
 fn test_concrete_pointer_forwarded_to_interface_pointer_is_boxed_once() {
-	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v_src := os.join_path(os.dir(@FILE), '../v.v')
-	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
-		os.real_path(shared)
-	} else {
-		@VEXE
-	}
-	root := os.join_path(os.vtmp_dir(), 'v_interface_pointer_forward_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	project := os.join_path(root, 'v_interface_pointer_forward_project')
-	output := os.join_path(root, 'v_interface_pointer_forward_program')
-	os.mkdir_all(os.join_path(project, 'matcher')) or { panic(err) }
-	os.mkdir_all(os.join_path(project, 'printer')) or { panic(err) }
-	os.write_file(os.join_path(project, 'v.mod'), "Module { name: 'interface_pointer_forward' }\n") or {
-		panic(err)
-	}
+	output := interface_pointer_args_binary()!
+	run := os.exec([output, 'forward'])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'forward ok', run.output
+}
+
+fn write_interface_pointer_forward_fixture(project string) ! {
+	os.mkdir_all(os.join_path(project, 'matcher'))!
+	os.mkdir_all(os.join_path(project, 'printer'))!
 	os.write_file(os.join_path(project, 'matcher', 'matcher.v'), 'module matcher
 
 pub interface Finder {
@@ -33,9 +24,7 @@ pub fn find_iter_at(finder &Finder, n int, found fn (int) bool) ! {
 	value := finder.find_at(n)!
 	_ = found(value)
 }
-') or {
-		panic(err)
-	}
+')!
 	os.write_file(os.join_path(project, 'printer', 'printer.v'), 'module printer
 
 import matcher
@@ -52,30 +41,17 @@ pub fn forward(finder &Concrete, n int) !int {
 	})!
 	return 42
 }
-') or {
-		panic(err)
-	}
-	os.write_file(os.join_path(project, 'main.v'), "module main
+')!
+	os.write_file(os.join_path(project, 'forward.v'), "module main
 
 import printer
 
-fn main() {
+fn check_forward() {
 	finder := &printer.Concrete{}
 	assert printer.forward(finder, 41) or { 0 } == 42
-	println('ok')
+	println('forward ok')
 }
-") or {
-		panic(err)
-	}
-	compile := cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-d', 'ownership', '-nocache',
-		'-no-parallel', '-o', output, os.join_path(project, 'main.v')], '', {
-		'VFLAGS':               ''
-		'VTOOLS_CACHE_VERBOSE': ''
-	})
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([output])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'ok', run.output
+")!
 }
 
 fn test_map_address_fallbacks_and_contextual_enum_branches() {
@@ -671,14 +647,23 @@ fn interface_pointer_args_compiler(work_dir string) string {
 	return v_bin
 }
 
-fn test_interface_pointer_arguments_preserve_value_and_storage_types() {
-	work_dir := os.join_path(os.temp_dir(), 'v_interface_pointer_args_${os.getpid()}')
-	os.mkdir_all(work_dir)!
-	defer {
-		os.rmdir_all(work_dir) or {}
+const interface_pointer_args_dir = os.join_path(os.vtmp_dir(), 'v_interface_pointer_args_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(interface_pointer_args_dir) or {}
+}
+
+// Build on first use so either pointer test can run independently.
+fn interface_pointer_args_binary() !string {
+	work_dir := interface_pointer_args_dir
+	output := os.join_path(work_dir, 'program') + $if windows { '.exe' } $else { '' }
+	if os.is_file(output) {
+		return output
 	}
+	os.mkdir_all(work_dir)!
 	v_bin := interface_pointer_args_compiler(work_dir)
 
+	write_interface_pointer_forward_fixture(work_dir)!
 	// #28734: a value cast passed to &Iface must not gain an extra address-of.
 	os.write_file(os.join_path(work_dir, 'value_cast.v'), "interface ValueWidget {
 	x int
@@ -842,6 +827,7 @@ fn check_qualified() {
 
 fn main() {
 	match arguments()[1] {
+		'forward' { check_forward() }
 		'value_cast' { check_value_cast() }
 		'mutable_pointer_loop' { check_mutable_pointer_loop() }
 		'qualified' { check_qualified() }
@@ -849,12 +835,16 @@ fn main() {
 	}
 }
 ")!
-	output := os.join_path(work_dir, 'program')
 	compile := cmdexec.run_in_merged_with_env(v_bin, ['-ownership', '-d', 'ownership', '-nocache',
 		'-no-parallel', '-o', output, work_dir], '', {
 		'VFLAGS': ''
 	})
 	assert compile.exit_code == 0, compile.output
+	return output
+}
+
+fn test_interface_pointer_arguments_preserve_value_and_storage_types() {
+	output := interface_pointer_args_binary()!
 	for name in ['value_cast', 'mutable_pointer_loop', 'qualified'] {
 		run := os.exec([output, name])
 		assert run.exit_code == 0, '${name}: ${run.output}'
