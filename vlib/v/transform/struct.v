@@ -14,9 +14,10 @@ fn (mut t Transformer) transform_field_init_expr(id NodeId, node Node) NodeId {
 }
 
 struct PartialFieldCopy {
-	fn_name string
-	name    string
-	typ     u32
+	array_buffer bool
+	fn_name      string
+	name         string
+	typ          u32
 }
 
 // transform_struct_fields transforms struct initialization fields with enum resolution.
