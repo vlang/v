@@ -1797,6 +1797,11 @@ fn compile_good_project(v_bin string, name string, flags string, files map[strin
 }
 
 fn run_good_main_fixture_project(v_bin string, name string, cases []TransformFixture, mut files map[string]string) {
+	good_bin := compile_good_main_fixture_project(v_bin, name, cases, mut files)
+	run_module_cases(good_bin, cases)
+}
+
+fn compile_good_main_fixture_project(v_bin string, name string, cases []TransformFixture, mut files map[string]string) string {
 	// Keep each caller in its own main-module file so its imports stay file-local.
 	mut calls := []string{cap: cases.len}
 	for case in cases {
@@ -1804,11 +1809,7 @@ fn run_good_main_fixture_project(v_bin string, name string, cases []TransformFix
 		files['${case.name}.v'] = case.source.replace_once('fn main() {', 'fn ${case.name}() {')
 	}
 	files['main.v'] = "module main\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
-	good_bin := compile_good_project(v_bin, name, '', files, '')
-	for case in cases {
-		out := run_good_binary(good_bin, case.name, case.name)
-		assert out == case.expected, '${case.name}: expected `${case.expected}`, got `${out}`'
-	}
+	return compile_good_project(v_bin, name, '', files, '')
 }
 
 fn run_good_module_batch(v_bin string, name string, cases []TransformFixture) {
@@ -6387,13 +6388,31 @@ fn check_imported_struct_default_fn_alias(c_source string) {
 	assert !c_source.contains('(Callback)'), c_source
 }
 
-fn test_json2_module_field_types() {
-	v_bin := build_v_review_transform()
-	mut files := {
-		'model/model.v':     'module model\n\npub type Values = map[string]int\n\npub struct Config {\npub mut:\n\tvalues Values\n}\n'
-		'discord/discord.v': 'module discord\n\nimport x.json2\n\npub struct Packet {\npub:\n\tvalue int\n}\n\npub fn encode_packet(value int) string {\n\treturn json2.encode[Packet](Packet{\n\t\tvalue: value\n\t})\n}\n\npub fn decode_packet(src string) !Packet {\n\treturn json2.decode[Packet](src)!\n}\n'
+const json2_runtime_fixtures = &TransformRuntimeFixtures{}
+
+fn run_json2_cases(cases []TransformFixture) {
+	mut fixtures := json2_runtime_fixtures
+	if fixtures.bin == '' {
+		mut all := json2_module_field_cases()
+		all << json2_type_homonym_cases()
+		mut files := {
+			'model/model.v':     'module model\n\npub type Values = map[string]int\n\npub struct Config {\npub mut:\n\tvalues Values\n}\n'
+			'discord/packet.v':  'module discord\n\nimport x.json2\n\npub struct Packet {\npub:\n\tvalue int\n}\n\npub fn encode_packet(value int) string {\n\treturn json2.encode[Packet](Packet{\n\t\tvalue: value\n\t})\n}\n\npub fn decode_packet(src string) !Packet {\n\treturn json2.decode[Packet](src)!\n}\n'
+			'discord/discord.v': 'module discord\n\npub struct Discord {\npub:\n\tname string\n}\n'
+			'event.v':           'struct Event {\n\tvalue int\n}\n'
+		}
+		fixtures.bin = compile_good_main_fixture_project(build_v_review_transform(),
+			'json2_field_types_and_homonyms', all, mut files)
 	}
-	run_good_main_fixture_project(v_bin, 'json2_module_field_types', [
+	run_module_cases(fixtures.bin, cases)
+}
+
+fn test_json2_module_field_types() {
+	run_json2_cases(json2_module_field_cases())
+}
+
+fn json2_module_field_cases() []TransformFixture {
+	return [
 		TransformFixture{'json2_c_alias_field_types', 'import sokol.sapp
 import x.json2
 
@@ -6429,7 +6448,7 @@ fn main() {
 	println(decoded.value)
 }
 ', '42'},
-	], mut files)
+	]
 }
 
 fn test_json2_reflected_fields_keep_independent_decoder_specializations() {
@@ -6451,12 +6470,11 @@ fn test_json2_reflected_fields_keep_independent_decoder_specializations() {
 }
 
 fn test_json2_main_and_imported_type_homonyms() {
-	v_bin := build_v_review_transform()
-	mut files := {
-		'discord/discord.v': 'module discord\n\npub struct Discord {\npub:\n\tname string\n}\n'
-		'event.v':           'struct Event {\n\tvalue int\n}\n'
-	}
-	run_good_main_fixture_project(v_bin, 'json2_main_and_imported_type_homonyms', [
+	run_json2_cases(json2_type_homonym_cases())
+}
+
+fn json2_type_homonym_cases() []TransformFixture {
+	return [
 		TransformFixture{'json2_reflected_main_type_collision', 'module main
 
 import discord
@@ -6498,7 +6516,7 @@ fn main() {
 	println(event.value)
 }
 ', '42'},
-	], mut files)
+	]
 }
 
 fn test_json2_encode_keeps_independent_array_element_specializations() {
