@@ -1307,8 +1307,9 @@ fn main() {
 }
 ```
 
-For an array of empty interfaces, a bare literal takes its element type from the
-destination. Appending a named `[]bool` or an explicit `[]bool{}` adds one entry.
+For a destination declared as `[]Entry` with an empty interface `Entry`, a bare
+literal takes its element type from the destination. Appending a named `[]bool`
+or an explicit `[]bool{}` adds one entry.
 Use `...` to append the elements of the named array. Assigning the named array
 directly replaces the entries with its elements.
 
@@ -1368,6 +1369,37 @@ fn main() {
 	rows := [[true], [false]]
 	entries << rows
 	assert entries.len == 6
+}
+```
+
+If the array itself has an alias, use a named or explicitly typed array on the
+right of `<<`. The built-in `println` receives a copy of the length, so a mutable
+array parameter keeps its known length after `println(a.len)`.
+
+```v compile
+module main
+
+interface Entry {}
+
+type Items = []Entry
+
+fn update(mut a Items) {
+	if a.len != 0 {
+		return
+	}
+	a << []bool{}
+	println(a.len)
+	assert a.len == 1
+	mut b := []Entry{}
+	b << Items{}
+	assert b.len == 0
+	b << a
+	assert b.len == 1
+}
+
+fn main() {
+	mut a := Items{}
+	update(mut a)
 }
 ```
 

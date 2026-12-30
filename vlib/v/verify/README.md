@@ -293,6 +293,16 @@ literal to an array of sums or interfaces preserves its declared element type,
 including in parallel assignments. The same rules apply to a cloned slice of
 `[1]Entry[false]`. The verifier checks the payload expressions and tracks the
 length while leaving the interface values unknown.
+
+With `type Items = []Entry`, a direct `Items{}` starts empty. Appending a named
+`Items` array adds its length to either `[]Entry` or `Items`. Appending `[]bool{}`
+to `Items` adds one entry. A bare literal can be inferred differently for an
+aliased destination, so its append count can remain unknown.
+
+The built-in functions `print`, `println`, `eprint` and `eprintln` receive a copy
+of `a.len` for a named array `a`. This preserves the known length and elements
+even for a mutable parameter. Other arguments can run user-defined `str` methods.
+
 When an `if` or `match` selects between dynamic arrays of rows, the bounds check
 uses the selected length even if only one branch names its row type explicitly.
 A call that can resize the destination still requires a bounds check after the call.

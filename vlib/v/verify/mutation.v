@@ -466,17 +466,23 @@ fn (g &Generator) array_alias_shape(node &flat.Node) ?Value {
 	}
 	if node.kind == .struct_init && !g.direct_array_alias(node, alias) { return none }
 	name, id := g.alias_resolution(node, node.value_text())?
-	if !name.starts_with('[]') || name[2..] !in builtin_type_names { return none }
+	if !name.starts_with('[]') { return none }
 	context := g.a.node(id)
 	file, _ := g.node_source(context)
+	type_name := g.type_name_at(file, name)
 	element := if name == '[]string' {
 		Scalar.opaque
-	} else {
+	} else if name[2..] in builtin_type_names {
 		g.scalar(context, name[2..]) or { return none }
+	} else if node.kind == .struct_init && node.children_count == 0
+		&& g.empty_interface_type(element_type_name(type_name)) != '' {
+		Scalar.opaque
+	} else {
+		return none
 	}
 	return Value{
 		typ:          .array
-		type_name:    g.type_name_at(file, name)
+		type_name:    type_name
 		alias_name:   alias
 		element_type: element
 		fixed_length: -1
@@ -992,8 +998,15 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	}
 	rhs_id := g.a.child(node, 1)
 	opaque_elements := destination.element_type == .opaque
-	interface_element := g.empty_interface_element(destination)
-	source := g.a.node(if interface_element != '' { g.unparenthesized(rhs_id) } else { rhs_id })
+	source := g.a.node(if opaque_elements { g.unparenthesized(rhs_id) } else { rhs_id })
+	// An array alias can change the inferred type of a bare literal. Only
+	// use the interface count rules for a named or explicitly typed array.
+	interface_element := if destination.alias_name == '' || source.kind in [.ident, .array_init,
+		.struct_init, .cast_expr] {
+		g.empty_interface_element(destination)
+	} else {
+		''
+	}
 	rhs := if interface_element != '' && source.kind == .array_literal && source.typ == 0
 		&& !source.is_mut {
 		g.boxed_array_literal(source, mut state)!
@@ -1010,7 +1023,7 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	}
 	// V evaluates the value first: `a << f(mut a)` appends to the new `a`.
 	array := g.mutable_array(owner, state)!
-	count := g.pushed_count(node, array, rhs, interface_element)!
+	count := g.pushed_count(node, source, array, rhs, interface_element)!
 	if count != '' {
 		// `a << b` appends every element of `b`. The exact length is kept; the
 		// contents are too when the number of new elements is a small constant.
@@ -1079,17 +1092,26 @@ fn (g &Generator) unambiguous_array_type(name string) string {
 	return if key in g.aliases { '' } else { key }
 }
 
-// An array alias or a generic instantiation can lose the context that
-// makes an untyped literal an array of interface values.
+// Resolve only a direct array alias. A chain can change how the backend
+// identifies an array when choosing between one element and a bulk append.
+fn (g &Generator) direct_array_type(alias string) bool {
+	return g.aliases[alias].starts_with('[]') && g.unambiguous_array_type(alias) != ''
+}
+
 fn (g &Generator) empty_interface_element(array Value) string {
-	if array.element_type != .opaque || array.alias_name != '' || g.current_generics.len > 0
+	if array.element_type != .opaque || (array.alias_name != '' && !g.direct_array_type(array.alias_name))
+		|| g.current_generics.len > 0
 		|| g.current_node == flat.empty_node || g.inline_exit.active {
 		return ''
 	}
-	element := g.unambiguous_array_type(element_type_name(array.type_name))
+	if g.a.node(g.current_node).generic_params().len > 0 { return '' }
+	return g.empty_interface_type(element_type_name(array.type_name))
+}
+
+fn (g &Generator) empty_interface_type(item string) string {
+	element := g.unambiguous_array_type(item)
 	id := g.boxed_types[element] or { return '' }
-	if id == flat.empty_node || g.a.node(id).kind != .interface_decl || element in g.aliases
-		|| g.a.node(g.current_node).generic_params().len > 0 {
+	if id == flat.empty_node || g.a.node(id).kind != .interface_decl || element in g.aliases {
 		return ''
 	}
 	return element
@@ -1098,31 +1120,30 @@ fn (g &Generator) empty_interface_element(array Value) string {
 // pushed_count returns the number of elements `array << value` appends, as a
 // term, when `value` is an array of elements, or '' when it is one element.
 // V decides by the types; a type that is not known well enough is rejected.
-fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value, interface_element string) !string {
+fn (mut g Generator) pushed_count(node &flat.Node, source &flat.Node, array Value, value Value, interface_element string) !string {
 	message := 'the appended value can be one element or an array of elements'
 	if value.typ == .void { return g.failure(node, 'cannot append a void expression') }
 	if interface_element != '' {
-		rhs := g.a.child(node, 1)
-		source := g.a.node(g.unparenthesized(rhs))
-		if g.is_spread(rhs) {
+		if g.is_spread(g.a.child(node, 1)) {
 			if value.typ == .array { return value.length }
 			// A spread can dereference an array pointer of unknown length.
 			if value.typ in [.opaque, .reference] || value.pointer {
 				return g.fresh_length('${g.source_text(node)} count')
 			}
 		}
-		if value.typ == .array && value.fixed_length < 0
-			&& (value.alias_name == '' || element_type_name(value.type_name) in builtin_type_names) {
+		if value.typ == .array && value.fixed_length < 0 {
 			if source.kind == .array_literal { return value.length }
 			if source.kind in [.array_init, .ident]
 				|| (value.alias_name != '' && g.fresh_array_constructor(source)) {
 				item := element_type_name(value.type_name)
-				if g.unambiguous_array_type(item) == interface_element {
+				if (value.alias_name == '' || g.direct_array_type(value.alias_name))
+					&& g.unambiguous_array_type(item) == interface_element {
 					return value.length
 				}
 				// The backend can compare C types using a same-named alias
 				// from another module. Otherwise a scalar array is one value.
-				if interface_element.all_after_last('.') !in g.alias_short_names
+				if (value.alias_name == '' || item in builtin_type_names)
+					&& interface_element.all_after_last('.') !in g.alias_short_names
 					&& (value.element_type.is_scalar() || value.element_type.is_float()
 						|| item == 'string' || container_text(item).starts_with('[]') || value.inferred_rows) {
 					return ''

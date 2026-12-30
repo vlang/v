@@ -942,6 +942,13 @@ the source length when V evaluates it. If `nums` starts with two integers,
 integers, `[nums.pop(), ...nums]` contributes two. Store the result of `pop()` in
 a separate statement when an assertion also reads the array's length.
 
+For `interface Entry {}` and `type Items = []Entry`, `mut a := Items{}` starts
+empty. Appending `[]bool{}` adds one entry, while appending another `Items` array
+adds its length. Use an explicitly typed array or a named variable here. On an
+aliased destination, the verifier can leave the count of a bare literal unknown.
+Printing `a.len` with a built-in print function preserves the facts about `a`,
+including when `a` is a mutable array parameter.
+
 In a fixed array literal `[N]T[...]`, the verifier converts each scalar to `T` on storage.
 For example, `[1]f32[16777217.0]` stores `16777216.0`, and incrementing the element of
 `[1]u8[255]` triggers an overflow check.

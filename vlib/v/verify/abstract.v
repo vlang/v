@@ -19,6 +19,8 @@ struct Signature {
 	result      string
 	ambiguous   bool
 	module_name string
+	// A matching declaration in user code must not inherit builtin effects.
+	builtin_print bool
 	// Declarations of one C function that disagree on the result type leave
 	// the result opaque.
 	result_unknown bool
@@ -59,6 +61,7 @@ fn merge_signature(name string, previous Signature, current Signature) Signature
 	}
 	return Signature{
 		...previous
+		builtin_print:  previous.builtin_print && current.builtin_print
 		has_requires:   previous.has_requires || current.has_requires
 		parameters:     parameters
 		result_unknown: previous.result_unknown || current.result_unknown
@@ -116,8 +119,12 @@ fn collect_signatures(a &flat.FlatAst, modules map[string]string, unqualified bo
 			mut signature := function_signature(a, node) or { Signature{ ambiguous: true } }
 			signature = Signature{
 				...signature
-				module_name: module_name
-				decl:        if unqualified { flat.empty_node } else { id }
+				module_name:   module_name
+				decl:          if unqualified { flat.empty_node } else { id }
+				builtin_print: unqualified && module_name == 'builtin'
+					&& name in ['print', 'println', 'eprint', 'eprintln']
+					&& signature.parameters.len == 1 && !signature.parameters[0].is_mut
+					&& signature.parameters[0].typ == 'string' && signature.result in ['', 'void']
 			}
 			if previous := signatures[name] {
 				signatures[name] = merge_signature(name, previous, signature)
@@ -964,6 +971,8 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	// Only the call's own effects trust `builtin`; its arguments were done.
 	saved_builtin := g.unseen_builtin
 	g.unseen_builtin = trusts_strings(name, signature)
+		|| (signature.builtin_print && !g.hidden_functions[name] && name !in g.file_selections[g.file]
+			&& argument_ids.len == 1 && g.is_array_length_argument(argument_ids[0], state))
 	g.havoc_written(node, changed, keep_length, receives_opaque, writes_references, mut state) or {
 		g.unseen_builtin = saved_builtin
 		return err
@@ -2742,6 +2751,19 @@ fn (g &Generator) contains_closure(id flat.NodeId) bool {
 // Free functions such as `vmemcpy` and C prototypes write raw memory.
 fn trusts_strings(name string, signature Signature) bool {
 	return signature.module_name == 'builtin' && name.contains('.') && !name.starts_with('C.')
+}
+
+// Printing a built-in array length converts a copied int. Other arguments
+// can invoke a user-defined str method with access to the caller's memory.
+fn (g &Generator) is_array_length_argument(id flat.NodeId, state State) bool {
+	arg := g.a.node(id)
+	if arg.kind != .selector || arg.value != 'len' || arg.children_count != 1 || arg.is_mut {
+		return false
+	}
+	owner := g.a.child_node(arg, 0)
+	if owner.kind != .ident || owner.children_count != 0 { return false }
+	binding := state.bindings[owner.value] or { return false }
+	return binding.value.typ == .array
 }
 
 // copies_receiver reports whether an abstract call is a method of `builtin`

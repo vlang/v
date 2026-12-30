@@ -897,8 +897,7 @@ fn (g &Generator) copies_array_field_scalar(target string, args []flat.NodeId, i
 	if parameter.is_mut { return false }
 	scalar_type := g.array_field_scalar_type(arg, state, true) or { return false }
 	// The built-in print functions convert a copied scalar to a string.
-	return parameter.typ == scalar_type || (signature.module_name == 'builtin'
-		&& parameter.typ == 'string' && target in ['print', 'println', 'eprint', 'eprintln'])
+	return parameter.typ == scalar_type || signature.builtin_print
 }
 
 // A scalar read on the right of a store cannot resize the destination,

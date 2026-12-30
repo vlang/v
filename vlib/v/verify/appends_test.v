@@ -389,7 +389,14 @@ fn captured() {
 fn test_custom_pop_does_not_require_a_nonempty_array() ! {
 	program := generate_partial('custom.v', 'type Numbers = []int
 type More = Numbers
+interface Entry {}
+type Items = []Entry
 fn (mut a Numbers) pop() int { return 42 }
+fn (mut a Items) pop() int { return 7 }
+fn boxed() {
+	mut a := Items{}
+	_ = a.pop()
+}
 fn example() {
 	mut a := Numbers{}
 	_ = a.pop()
@@ -473,6 +480,133 @@ fn example() {
 	assert a.len == 9
 	assert a.len == 10
 }', config)! == [Status.proved, .proved, .proved, .proved, .proved, .proved, .proved, .disproved]
+}
+
+fn test_explicit_appends_to_an_alias_of_an_empty_interface_array() ! {
+	config := appends_config() or { return }
+	source := 'module main
+interface Entry {}
+type Items = []Entry
+fn local() {
+	mut a := Items{}
+	assert a.len == 0
+	a << []bool{}
+	assert a.len == 1
+	flags := [true, false]
+	a << flags
+	assert a.len == 2
+	a << []Entry{len: 2, init: Entry(true)}
+	assert a.len == 4
+	mut b := []Entry{}
+	b << Items{}
+	assert b.len == 0
+	b << a
+	assert b.len == 4
+}
+fn update(mut a Items, b Items) {
+	if a.len != 0 || b.len != 2 { return }
+	a << []int{len: 3}
+	assert a.len == 1
+	a << b
+	assert a.len == 3
+}'
+	for bits in [32, 64] {
+		program := generate_partial('alias_append.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 8
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+	assert append_statuses('interface Entry {}
+type Items = []Entry
+fn wrong() {
+	mut a := Items{}
+	a << []bool{}
+	assert a.len == 0
+}
+fn empty() {
+	mut a := []Entry{}
+	b := Items{}
+	a << b
+	assert a.len == 1
+}', config)! == [Status.disproved, .disproved]
+}
+
+fn test_printing_an_array_length_preserves_the_checked_array() ! {
+	config := appends_config() or { return }
+	printing := SourceFile{
+		file:            'builtin/printing.v'
+		module_name:     'builtin'
+		signatures_only: true
+		source:          'module builtin
+pub fn print(s string) {}
+pub fn println(s string) {}
+pub fn eprint(s string) {}
+pub fn eprintln(s string) {}'
+	}
+	source := SourceFile{
+		file:        'print_length.v'
+		module_name: 'main'
+		source:      'module main
+interface Entry {}
+type Items = []Entry
+fn append_one(mut a Items) {
+	if a.len != 0 { return }
+	a << []bool{}
+	println(a.len)
+	assert a.len == 1
+}
+fn print_values(mut a []int) {
+	if a.len != 2 { return }
+	last := a[1]
+	print(a.len)
+	println((a.len))
+	eprint(a.len)
+	eprintln(a.len)
+	assert a.len == 2 && a[1] == last
+}
+fn changed(mut a []int) {
+	if a.len != 2 { return }
+	a.pop()
+	println(a.len)
+	assert a.len == 2
+}
+fn index(mut a []int) {
+	if a.len != 2 { return }
+	println(a[2])
+}
+fn indirect(mut a []int, log fn (int)) {
+	if a.len != 2 { return }
+	log(a.len)
+	assert a.len == 2
+}
+struct Message {}
+fn (m Message) str() string { return "ok" }
+fn custom(mut a []int) {
+	if a.len != 2 { return }
+	println(Message{})
+	assert a.len == 2
+}'
+	}
+	for bits in [32, 64] {
+		program := generate_sources([printing, source], bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 5
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['changed assertion', 'custom assertion', 'index element index is in bounds',
+			'indirect assertion'], failures.str()
+	}
 }
 
 fn test_typed_array_of_the_same_sum_appends_every_element() ! {
