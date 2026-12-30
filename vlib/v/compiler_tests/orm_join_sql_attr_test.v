@@ -183,7 +183,7 @@ fn main() {
 }
 
 fn test_v_static_where_and_join_sql_attribute_regressions() {
-	mut static_cases := {
+	mut runtime_cases := {
 		'orm_limit_zero':            "import db.sqlite
 
 struct LimitUser {
@@ -391,7 +391,7 @@ fn main() {
 	assert invalid_result.exit_code != 0
 	assert invalid_result.output.contains("ORM: left side of the `==` expression must be one of the `InvalidWhereUser`'s fields"), invalid_result.output
 
-	maps.merge_in_place(mut static_cases, {
+	maps.merge_in_place(mut runtime_cases, {
 		'orm_signed_static_where':        "import db.sqlite
 
 struct SignedScoreUser {
@@ -761,7 +761,7 @@ fn main() {
 "
 	})
 
-	static_cases['orm_generic_after_select'] = "import db.sqlite
+	runtime_cases['orm_generic_after_select'] = "import db.sqlite
 
 struct FirstGenericSqlRow[T] {
 	id int @[primary]
@@ -799,7 +799,7 @@ fn main() {
 }
 "
 
-	static_cases['orm_grouped_local_model'] = "import db.sqlite
+	runtime_cases['orm_grouped_local_model'] = "import db.sqlite
 
 struct GroupItem {
 	id int @[primary]
@@ -829,9 +829,7 @@ fn main() {
 }
 "
 
-	orm_join_sql_attr_run_batch(static_cases)
-
-	mut runtime_cases := {
+	maps.merge_in_place(mut runtime_cases, {
 		'orm_dynamic_is_rejects_non_null':   "import db.sqlite
 
 struct DynamicIsUser {
@@ -1182,7 +1180,7 @@ fn main() {
 	assert rows[0].name == 'Ada'
 }
 "
-	}
+	})
 
 	runtime_cases['orm_optional_relation_where'] = 'import db.sqlite
 
