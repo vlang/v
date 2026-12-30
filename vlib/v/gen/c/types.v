@@ -2847,7 +2847,7 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
 				return ev
 			}
 			lookup_module := if enum_module.len > 0 { enum_module } else { g.tc.cur_module }
-			return i64(g.tc.const_int_value_in_module(node.value, lookup_module, []string{})?)
+			return g.tc.comptime_enum_const_value(node.value, lookup_module, mut resolving)
 		}
 		.paren {
 			if node.children_count == 0 {
@@ -2870,12 +2870,20 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
 				return none
 			}
 			value := g.enum_field_expr_value_with_enum(g.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
-			return match node.op {
+			result := match node.op {
 				.plus { value }
 				.minus { -value }
 				.bit_not { ~value }
-				else { none }
+				else { return none }
 			}
+			if !isnil(g.tc) {
+				// A narrow result wraps in the type of its operand, like the run-time operation.
+				typ := types.unalias_type(g.usable_expr_type(id)).source_type_id()
+				if types.comptime_enum_arith_wraps_in_type(typ) {
+					return g.enum_comptime_integer_cast(result, typ)
+				}
+			}
+			return result
 		}
 		.infix {
 			if node.children_count < 2 {
@@ -2958,6 +2966,11 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
 		.selector {
 			if field := g.enum_decl_selector_ref_field(id, enum_module, enum_name) {
 				return g.enum_decl_field_ref_value(field, enum_module, enum_name, mut field_values, field_exprs, mut resolving)
+			}
+			if !isnil(g.tc) {
+				if value := g.tc.comptime_enum_module_const_value(&node, enum_module, mut resolving) {
+					return value
+				}
 			}
 			prefix := g.enum_decl_selector_base_text(g.a.child(&node, 0))
 			if enum_type := g.enum_decl_selector_type(prefix, enum_module) {
