@@ -787,6 +787,34 @@ fn test_connection_loss_after_malformed_reply() ! {
 	_ := <-done
 }
 
+fn test_malformed_continuation_line_is_rejected() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	server := spawn fn (mut listener net.TcpListener) !string {
+		mut conn := listener.accept()!
+		defer { conn.close() or {} }
+		conn.set_read_timeout(5 * time.second)
+		conn.write_string('220 ready\r\n')!
+		assert conn.read_line().starts_with('EHLO ')
+		conn.write_string('250 OK\r\n')!
+		assert conn.read_line().starts_with('MAIL FROM:')
+		conn.write_string('250 OK\r\n')!
+		assert conn.read_line().starts_with('RCPT TO:')
+		conn.write_string('gar-bage\r\n250 ok\r\n')!
+		return conn.read_line()
+	}(mut listener)
+	mut client := new_client(server: '127.0.0.1', port: int(port), timeout: 5 * time.second)!
+	if _ := client.send(Mail{ from: 'a@example.com', to: 'b@example.com' }) {
+		assert false, 'expected a malformed RCPT TO reply'
+	} else {
+		assert err.msg().ends_with('Invalid SMTP response: gar-bage')
+	}
+	assert !client.is_open
+	next_line := server.wait()!
+	assert next_line == '', 'no command may follow a malformed reply'
+}
+
 fn smtp_drop_setup(mut listener net.TcpListener, greet bool) ! {
 	mut conn := listener.accept()!
 	defer {

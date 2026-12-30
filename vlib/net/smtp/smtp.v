@@ -286,9 +286,9 @@ fn (mut c Client) expect_reply(expected ...ReplyCode) ! {
 			c.disconnect() or {}
 			return err
 		}
-		if str.len < 3 {
-			// A short line is not a usable reply; the connection cannot be
-			// trusted to stay in sync, so release it like a read failure.
+		if str.len < 3 || !str[..3].bytes().all(it.is_digit()) {
+			// A line without a 3-digit code is not a usable reply; the connection
+			// cannot be trusted to stay in sync, so release it like a read failure.
 			c.disconnect() or {}
 			return error('Invalid SMTP response: ${str}')
 		}
@@ -305,10 +305,6 @@ fn (mut c Client) expect_reply(expected ...ReplyCode) ! {
 		eprint(str)
 	}
 
-	if !str[..3].bytes().all(it >= `0` && it <= `9`) {
-		c.disconnect() or {}
-		return error('Invalid SMTP response: ${str}')
-	}
 	status := str[..3].int()
 	if status == 421 {
 		// The server is closing the transmission channel.
