@@ -30,7 +30,10 @@ fn test_lint_index_prefixes() {
 }
 
 fn test_cli_preserves_journal_mode() {
-	path := os.join_path(os.vtmp_dir(), 'sqlite_journal_${os.getpid()}.db')
+	cwd := os.getwd()
+	os.chdir(os.vtmp_dir())!
+	defer { os.chdir(cwd) or { panic(err) } }
+	path := 'sqlite_journal_${os.getpid()}.db'
 	defer { os.rm(path) or {} }
 	mut db := sqlite.connect(path)!
 	db.exec('create table t(x)')!
