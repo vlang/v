@@ -1960,7 +1960,12 @@ fn (mut t Transformer) clone_borrowed_storage_projection(source_id NodeId, value
 		return t.clone_owned_array_storage_value_with_pointer_borrow(value, typ_id,
 			t.array_storage_source_is_mut_param(source_id), true)
 	}
-	return t.clone_owned_array_storage_value(value, typ_id, t.array_storage_source_is_mut_param(source_id))
+	// The checker can also ask for a copy of a borrowed element, such as `old` in
+	// `if old := m[1] { m[2] = old }`. A copy of only the slice views would share its buffer.
+	copy_value := t.array_storage_source_is_mut_param(source_id) || (!isnil(t.tc)
+		&& t.tc.ownership_expr_clones_borrowed_storage(source_id)
+		&& !is_pointer_type(t.comptime_normalize_type_alias_chain(typ_id)))
+	return t.clone_owned_array_storage_value(value, typ_id, copy_value)
 }
 
 // Mutable array parameters also borrow through option/result and sum wrappers,
