@@ -26,14 +26,8 @@ pub fn (mut owner OwnedWaitGroup) drop() {
 	if isnil(owner.inner) {
 		return
 	}
-	owner.inner.destroy()
+	owner.inner.sem.destroy()
 	// This wait group was allocated by new_waitgroup and has no remaining users.
 	unsafe { free(owner.inner) }
 	owner.inner = unsafe { nil }
-}
-
-// destroy releases the semaphore of an initialized wait group without freeing its storage.
-// Call once after all users have finished, never on a borrowed OwnedWaitGroup.
-pub fn (mut wg WaitGroup) destroy() {
-	wg.sem.destroy()
 }
