@@ -951,7 +951,7 @@ fn x11_query_system_dpi() {
 			mut value := C.XrmValue{}
 			mut @type := &char(unsafe { nil })
 			if C.XrmGetResource(db, c'Xft.dpi', c'Xft.Dpi', &@type, &value) != 0 {
-				if @type != unsafe { nil } && C.strcmp(@type, c'String') == 0 {
+				if @type != unsafe { nil } && unsafe { C.strcmp(@type, c'String') } == 0 {
 					g_sapp_state.x11.dpi = f32(C.atof(value.addr))
 					dpi_ok = true
 				}
@@ -1084,10 +1084,46 @@ fn x11_set_fullscreen(enable bool) {
 
 // set_resizable toggles whether the current Linux window can be resized by the window manager.
 pub fn set_resizable(resizable bool) {
+	C.v_sapp_set_resizable(resizable)
 	$if sokol_wayland ? {
-		wl_set_resizable(resizable)
-	} $else {
+		if g_sapp_state.wl.display != unsafe { nil } {
+			wl_set_resizable(resizable)
+			return
+		}
+	}
+	if g_sapp_state.x11.display != unsafe { nil } {
 		x11_set_resizable(resizable)
+	}
+}
+
+fn linux_set_window_title(title string) {
+	$if sokol_wayland ? {
+		if g_sapp_state.wl.display != unsafe { nil } {
+			wl_set_window_title(&char(title.str))
+			return
+		}
+	}
+	if g_sapp_state.x11.display != unsafe { nil } && g_sapp_state.x11.window != x_window_none {
+		sapp_copy_cstr(&char(title.str), &g_sapp_state.window_title[0], g_sapp_state.window_title.len)
+		x11_update_window_title()
+	}
+}
+
+fn x11_update_app_id() {
+	if g_sapp_state.x11.display == unsafe { nil } || g_sapp_state.x11.window == x_window_none {
+		return
+	}
+	app_id := sapp_resolve_app_id()
+	if app_id == unsafe { nil } || unsafe { C.strlen(app_id) } == 0 {
+		return
+	}
+	mut class_hint := C.XAllocClassHint()
+	if class_hint != unsafe { nil } {
+		class_hint.res_name = app_id
+		class_hint.res_class = app_id
+		C.XSetClassHint(g_sapp_state.x11.display, g_sapp_state.x11.window, class_hint)
+		C.XFree(class_hint)
+		C.XFlush(g_sapp_state.x11.display)
 	}
 }
 
@@ -1166,6 +1202,7 @@ fn x11_create_window(visual_ &C.Visual, depth int) {
 			unsafe { &u8(&version) }, 1)
 	}
 	x11_update_window_title()
+	x11_update_app_id()
 	x11_update_dimensions_from_window_size()
 }
 
@@ -1200,14 +1237,15 @@ fn x11_show_window() {
 
 fn x11_update_window_title() {
 	title := &char(&g_sapp_state.window_title[0])
+	title_len := unsafe { int(C.strlen(title)) }
 	C.Xutf8SetWMProperties(g_sapp_state.x11.display, g_sapp_state.x11.window, title, title,
 		unsafe { nil }, 0, unsafe { nil }, unsafe { nil }, unsafe { nil })
 	C.XChangeProperty(g_sapp_state.x11.display, g_sapp_state.x11.window,
 		g_sapp_state.x11.net_wm_name, g_sapp_state.x11.utf8_string, 8, prop_mode_replace,
-		&g_sapp_state.window_title[0], int(C.strlen(title)))
+		&g_sapp_state.window_title[0], title_len)
 	C.XChangeProperty(g_sapp_state.x11.display, g_sapp_state.x11.window,
 		g_sapp_state.x11.net_wm_icon_name, g_sapp_state.x11.utf8_string, 8, prop_mode_replace,
-		&g_sapp_state.window_title[0], int(C.strlen(title)))
+		&g_sapp_state.window_title[0], title_len)
 	C.XFlush(g_sapp_state.x11.display)
 }
 
@@ -1982,7 +2020,8 @@ fn x11_linux_frame() {
 	C.eglSwapBuffers(g_sapp_state.egl.display, g_sapp_state.egl.surface)
 }
 
-fn x11_run() {
+fn x11_run(desc &Desc) {
+	sapp_init_state(desc)
 	C.XInitThreads()
 	C.XrmInitialize()
 	g_sapp_state.x11.display = C.XOpenDisplay(unsafe { nil })

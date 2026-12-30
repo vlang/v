@@ -762,7 +762,7 @@ $if sokol_wayland ? {
 	// === Data device callbacks (drag and drop) ===
 
 	fn wl_data_offer_offer(data voidptr, offer &C.wl_data_offer, mime_type &char) {
-		if C.strcmp(mime_type, c'text/uri-list') == 0 {
+		if unsafe { C.strcmp(mime_type, c'text/uri-list') } == 0 {
 			g_sapp_state.wl.data_offer = unsafe { offer }
 		}
 	}
@@ -844,7 +844,7 @@ $if sokol_wayland ? {
 
 			mut line := C.strtok(&char(&buffer[0]), c'\r\n')
 			for line != unsafe { nil } && g_sapp_state.drop.num_files < g_sapp_state.drop.max_files {
-				if C.strlen(line) == 0 {
+				if unsafe { C.strlen(line) } == 0 {
 					line = C.strtok(unsafe { nil }, c'\r\n')
 					continue
 				}
@@ -964,6 +964,86 @@ $if sokol_wayland ? {
 	]!
 	// === Main Wayland run function ===
 
+	fn wl_set_window_title(title &char) {
+		if g_sapp_state.wl.xdg_toplevel != unsafe { nil } && title != unsafe { nil } {
+			C.xdg_toplevel_set_title(g_sapp_state.wl.xdg_toplevel, title)
+			if g_sapp_state.wl.display != unsafe { nil } {
+				C.wl_display_flush(g_sapp_state.wl.display)
+			}
+		}
+	}
+
+	fn wl_update_app_id() {
+		if g_sapp_state.wl.xdg_toplevel == unsafe { nil } {
+			return
+		}
+		app_id := sapp_resolve_app_id()
+		if app_id != unsafe { nil } && unsafe { C.strlen(app_id) } > 0 {
+			C.xdg_toplevel_set_app_id(g_sapp_state.wl.xdg_toplevel, app_id)
+			if g_sapp_state.wl.surface != unsafe { nil } {
+				C.wl_surface_commit(g_sapp_state.wl.surface)
+			}
+			if g_sapp_state.wl.display != unsafe { nil } {
+				C.wl_display_flush(g_sapp_state.wl.display)
+			}
+		}
+	}
+
+	fn wl_cleanup_globals() {
+		if g_sapp_state.wl.seat != unsafe { nil } {
+			C.wl_seat_destroy(g_sapp_state.wl.seat)
+			g_sapp_state.wl.seat = unsafe { nil }
+		}
+		if g_sapp_state.wl.shm != unsafe { nil } {
+			C.wl_shm_destroy(g_sapp_state.wl.shm)
+			g_sapp_state.wl.shm = unsafe { nil }
+		}
+		if g_sapp_state.wl.data_device_manager != unsafe { nil } {
+			C.wl_data_device_manager_destroy(g_sapp_state.wl.data_device_manager)
+			g_sapp_state.wl.data_device_manager = unsafe { nil }
+		}
+		if g_sapp_state.wl.pointer_constraints != unsafe { nil } {
+			C.zwp_pointer_constraints_v1_destroy(g_sapp_state.wl.pointer_constraints)
+			g_sapp_state.wl.pointer_constraints = unsafe { nil }
+		}
+		if g_sapp_state.wl.relative_pointer_mgr != unsafe { nil } {
+			C.zwp_relative_pointer_manager_v1_destroy(g_sapp_state.wl.relative_pointer_mgr)
+			g_sapp_state.wl.relative_pointer_mgr = unsafe { nil }
+		}
+		if g_sapp_state.wl.cursor_shape_manager != unsafe { nil } {
+			C.wp_cursor_shape_manager_v1_destroy(g_sapp_state.wl.cursor_shape_manager)
+			g_sapp_state.wl.cursor_shape_manager = unsafe { nil }
+		}
+		if g_sapp_state.wl.fractional_scale_mgr != unsafe { nil } {
+			C.wp_fractional_scale_manager_v1_destroy(g_sapp_state.wl.fractional_scale_mgr)
+			g_sapp_state.wl.fractional_scale_mgr = unsafe { nil }
+		}
+		if g_sapp_state.wl.viewporter != unsafe { nil } {
+			C.wp_viewporter_destroy(g_sapp_state.wl.viewporter)
+			g_sapp_state.wl.viewporter = unsafe { nil }
+		}
+		if g_sapp_state.wl.decoration_manager != unsafe { nil } {
+			C.zxdg_decoration_manager_v1_destroy(g_sapp_state.wl.decoration_manager)
+			g_sapp_state.wl.decoration_manager = unsafe { nil }
+		}
+		if g_sapp_state.wl.xdg_wm_base != unsafe { nil } {
+			C.xdg_wm_base_destroy(g_sapp_state.wl.xdg_wm_base)
+			g_sapp_state.wl.xdg_wm_base = unsafe { nil }
+		}
+		if g_sapp_state.wl.compositor != unsafe { nil } {
+			C.wl_compositor_destroy(g_sapp_state.wl.compositor)
+			g_sapp_state.wl.compositor = unsafe { nil }
+		}
+		if g_sapp_state.wl.registry != unsafe { nil } {
+			C.wl_registry_destroy(g_sapp_state.wl.registry)
+			g_sapp_state.wl.registry = unsafe { nil }
+		}
+		if g_sapp_state.wl.display != unsafe { nil } {
+			C.wl_display_disconnect(g_sapp_state.wl.display)
+			g_sapp_state.wl.display = unsafe { nil }
+		}
+	}
+
 	fn wl_set_resizable(resizable bool) {
 		if g_sapp_state.wl.xdg_toplevel == unsafe { nil }
 			|| g_sapp_state.wl.surface == unsafe { nil } {
@@ -997,6 +1077,11 @@ $if sokol_wayland ? {
 	}
 
 	pub fn wl_run(desc &Desc) {
+		if sapp_wayland_env_disabled() {
+			x11_run(desc)
+			return
+		}
+
 		sapp_init_state(desc)
 
 		// Initialize key repeat
@@ -1004,10 +1089,11 @@ $if sokol_wayland ? {
 		g_sapp_state.wl.key_repeat_rate = 25
 		g_sapp_state.wl.key_repeat_delay = 600
 
-		// Connect to Wayland display
+		// Connect to Wayland display; fall back to X11 cleanly when unavailable
 		g_sapp_state.wl.display = C.wl_display_connect(unsafe { nil })
 		if g_sapp_state.wl.display == unsafe { nil } {
-			eprintln('sokol_app: failed to connect to Wayland display')
+			sapp_discard_state()
+			x11_run(desc)
 			return
 		}
 
@@ -1018,8 +1104,9 @@ $if sokol_wayland ? {
 
 		if g_sapp_state.wl.compositor == unsafe { nil }
 			|| g_sapp_state.wl.xdg_wm_base == unsafe { nil } {
-			eprintln('sokol_app: Wayland compositor or xdg_wm_base not available')
-			C.wl_display_disconnect(g_sapp_state.wl.display)
+			wl_cleanup_globals()
+			sapp_discard_state()
+			x11_run(desc)
 			return
 		}
 
@@ -1068,6 +1155,10 @@ $if sokol_wayland ? {
 		C.xdg_toplevel_add_listener(g_sapp_state.wl.xdg_toplevel, voidptr(&wl_xdg_toplevel_listener),
 			unsafe { nil })
 		C.xdg_toplevel_set_title(g_sapp_state.wl.xdg_toplevel, &char(&g_sapp_state.window_title[0]))
+		app_id := sapp_resolve_app_id()
+		if app_id != unsafe { nil } && unsafe { C.strlen(app_id) } > 0 {
+			C.xdg_toplevel_set_app_id(g_sapp_state.wl.xdg_toplevel, app_id)
+		}
 
 		// Request server-side decorations if available
 		if g_sapp_state.wl.decoration_manager != unsafe { nil } {
@@ -1227,6 +1318,7 @@ $if sokol_wayland ? {
 		}
 		if g_sapp_state.wl.display != unsafe { nil } {
 			C.wl_display_disconnect(g_sapp_state.wl.display)
+			g_sapp_state.wl.display = unsafe { nil }
 		}
 
 		sapp_discard_state()

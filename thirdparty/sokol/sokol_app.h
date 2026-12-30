@@ -2276,6 +2276,7 @@ typedef struct sapp_desc {
   int min_width;
   int min_height;
   bool borderless_window; // V patch to remove native window decorations
+  const char *app_id;     // V patch to set Linux Wayland app_id / X11 WM_CLASS
   // __v_ end
 } sapp_desc;
 
@@ -2497,6 +2498,11 @@ SOKOL_APP_API_DECL const void *sapp_x11_get_display(void);
 /* Android: get native activity handle */
 SOKOL_APP_API_DECL const void *sapp_android_get_native_activity(void);
 
+/* Linux Wayland / app_id helpers */
+SOKOL_APP_API_DECL bool sapp_is_wayland_active(void);
+SOKOL_APP_API_DECL void sapp_set_app_id(const char *app_id);
+SOKOL_APP_API_DECL void v_sapp_set_resizable(bool resizable);
+
 #ifdef __cplusplus
 } /* extern "C" */
 
@@ -2609,7 +2615,9 @@ inline void sapp_run(const sapp_desc &desc) { return sapp_run(&desc); }
 #endif
 
 // Wayland/X11 platform selection
-// Default to X11 on Linux unless SOKOL_WAYLAND or SOKOL_X11 is explicitly defined
+// Default to X11 on Linux unless SOKOL_WAYLAND or SOKOL_X11 is explicitly defined.
+// When SOKOL_WAYLAND is enabled, also compile X11 support so Wayland can fall back
+// cleanly to X11 at runtime when a Wayland compositor is unavailable.
 // Note: This must come AFTER sokol_app.h checks for SOKOL_GLCORE etc.
 #if defined(__linux__) && !defined(SOKOL_WAYLAND) && !defined(SOKOL_X11)
 #define SOKOL_X11 (1)
@@ -2619,7 +2627,7 @@ inline void sapp_run(const sapp_desc &desc) { return sapp_run(&desc); }
 #define _SAPP_WAYLAND (1)
 #endif
 #endif
-#if !defined(_SAPP_WAYLAND)
+#if !defined(_SAPP_WAYLAND) || defined(SOKOL_WAYLAND)
 #define _SAPP_X11 (1)
 #endif
 
@@ -2642,7 +2650,8 @@ inline void sapp_run(const sapp_desc &desc) { return sapp_run(&desc); }
 #elif defined(SOKOL_VULKAN)
 #if defined(_SAPP_WAYLAND)
 #define VK_USE_PLATFORM_WAYLAND_KHR
-#else
+#endif
+#if defined(_SAPP_X11)
 #define VK_USE_PLATFORM_XLIB_KHR
 #endif
 #include <vulkan/vulkan.h>
@@ -2806,18 +2815,6 @@ inline void sapp_run(const sapp_desc &desc) { return sapp_run(&desc); }
 #include <unistd.h>
 #elif defined(_SAPP_LINUX)
 #define GL_GLEXT_PROTOTYPES
-#if defined(_SAPP_X11)
-#include <X11/XKBlib.h>
-#include <X11/Xatom.h>
-#include <X11/Xcursor/Xcursor.h>
-#include <X11/Xlib.h>
-#include <X11/Xmd.h> /* CARD32 */
-#include <X11/Xresource.h>
-#include <X11/Xutil.h>
-#include <X11/cursorfont.h> /* XC_* font cursors */
-#include <X11/extensions/XInput2.h>
-#include <X11/keysym.h>
-#endif
 #if defined(_SAPP_WAYLAND)
 #include <linux/input-event-codes.h>
 #include <string.h>
@@ -2859,11 +2856,6 @@ extern const struct wl_interface wp_cursor_shape_manager_v1_interface;
 extern const struct wl_interface wp_fractional_scale_manager_v1_interface;
 extern const struct wl_interface wp_viewporter_interface;
 extern const struct wl_interface zxdg_decoration_manager_v1_interface;
-#endif
-#if defined(_SAPP_EGL)
-#include <EGL/egl.h>
-#endif
-#if defined(_SAPP_WAYLAND)
 #include "cursor-shape-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
 #include "pointer-constraints-unstable-v1-client-protocol.h"
@@ -2871,6 +2863,21 @@ extern const struct wl_interface zxdg_decoration_manager_v1_interface;
 #include "viewporter-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
+#endif
+#if defined(_SAPP_X11)
+#include <X11/XKBlib.h>
+#include <X11/Xatom.h>
+#include <X11/Xcursor/Xcursor.h>
+#include <X11/Xlib.h>
+#include <X11/Xmd.h> /* CARD32 */
+#include <X11/Xresource.h>
+#include <X11/Xutil.h>
+#include <X11/cursorfont.h> /* XC_* font cursors */
+#include <X11/extensions/XInput2.h>
+#include <X11/keysym.h>
+#endif
+#if defined(_SAPP_EGL)
+#include <EGL/egl.h>
 #endif
 #include <dlfcn.h>  /* dlopen, dlsym, dlclose */
 #include <fcntl.h>  /* fcntl, F_GETFL, F_SETFL, O_NONBLOCK for the wakeup pipe */
@@ -3675,6 +3682,10 @@ typedef struct {
   uint32_t key_repeat_delay;
   int key_repeat_timer_fd;
   xkb_keycode_t key_repeat_keycode;
+
+  // Wakeup pipe and deadline callback for idle polling (sapp_wake / sapp_set_frame_deadline_cb).
+  int wakeup_fd[2];
+  double (*frame_deadline_cb)(void);
 } _sapp_wl_t;
 #endif // _SAPP_WAYLAND
 
@@ -3820,11 +3831,12 @@ typedef struct {
   _sapp_x11_t x11;
 #if defined(_SAPP_GLX)
   _sapp_glx_t glx;
-#elif defined(_SAPP_EGL)
-  _sapp_egl_t egl;
 #endif
-#elif defined(_SAPP_WAYLAND)
+#endif
+#if defined(_SAPP_WAYLAND)
   _sapp_wl_t wl;
+#endif
+#if defined(_SAPP_EGL)
   _sapp_egl_t egl;
 #endif
 #endif
@@ -3834,6 +3846,7 @@ typedef struct {
   char html5_canvas_selector[_SAPP_MAX_TITLE_LENGTH];
   char window_title[_SAPP_MAX_TITLE_LENGTH];         // UTF-8
   wchar_t window_title_wide[_SAPP_MAX_TITLE_LENGTH]; // UTF-32 or UCS-2 */
+  char app_id[256];                                  // UTF-8 Linux Wayland app_id / X11 WM_CLASS
   sapp_keycode keycodes[SAPP_MAX_KEYCODES];
   // __v_ start
   bool __v_native_render; /* V patch to allow for native rendering */
@@ -3843,6 +3856,7 @@ typedef struct {
                                                    // slot
 } _sapp_t;
 static _sapp_t _sapp;
+static char _sapp_pending_app_id[256];
 
 // ██       ██████   ██████   ██████  ██ ███    ██  ██████
 // ██      ██    ██ ██       ██       ██ ████   ██ ██
@@ -4457,7 +4471,21 @@ _SOKOL_PRIVATE void _sapp_wgpu_create_swapchain(bool called_from_resize) {
     from_hwnd.hwnd = _sapp.win32.hwnd;
     surf_desc.nextInChain = &from_hwnd.chain;
 #elif defined(_SAPP_LINUX)
-#if defined(_SAPP_X11)
+#if defined(_SAPP_WAYLAND) && defined(_SAPP_X11)
+    _SAPP_STRUCT(WGPUSurfaceSourceWaylandSurface, from_wayland);
+    _SAPP_STRUCT(WGPUSurfaceSourceXlibWindow, from_xlib);
+    if (_sapp.wl.display) {
+      from_wayland.chain.sType = WGPUSType_SurfaceSourceWaylandSurface;
+      from_wayland.display = _sapp.wl.display;
+      from_wayland.surface = _sapp.wl.surface;
+      surf_desc.nextInChain = &from_wayland.chain;
+    } else {
+      from_xlib.chain.sType = WGPUSType_SurfaceSourceXlibWindow;
+      from_xlib.display = _sapp.x11.display;
+      from_xlib.window = _sapp.x11.window;
+      surf_desc.nextInChain = &from_xlib.chain;
+    }
+#elif defined(_SAPP_X11)
     _SAPP_STRUCT(WGPUSurfaceSourceXlibWindow, from_xlib);
     from_xlib.chain.sType = WGPUSType_SurfaceSourceXlibWindow;
     from_xlib.display = _sapp.x11.display;
@@ -5209,7 +5237,23 @@ _SOKOL_PRIVATE void _sapp_vk_create_surface(void) {
   VkResult res = VK_SUCCESS;
 
 #if defined(_SAPP_LINUX)
-#if defined(_SAPP_X11)
+#if defined(_SAPP_WAYLAND) && defined(_SAPP_X11)
+  if (_sapp.wl.display) {
+    _SAPP_STRUCT(VkWaylandSurfaceCreateInfoKHR, wl_info);
+    wl_info.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
+    wl_info.display = _sapp.wl.display;
+    wl_info.surface = _sapp.wl.surface;
+    res = vkCreateWaylandSurfaceKHR(_sapp.vk.instance, &wl_info, 0,
+                                    &_sapp.vk.surface);
+  } else {
+    _SAPP_STRUCT(VkXlibSurfaceCreateInfoKHR, xlib_info);
+    xlib_info.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
+    xlib_info.dpy = _sapp.x11.display;
+    xlib_info.window = _sapp.x11.window;
+    res = vkCreateXlibSurfaceKHR(_sapp.vk.instance, &xlib_info, 0,
+                                 &_sapp.vk.surface);
+  }
+#elif defined(_SAPP_X11)
   _SAPP_STRUCT(VkXlibSurfaceCreateInfoKHR, xlib_info);
   xlib_info.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
   xlib_info.dpy = _sapp.x11.display;
@@ -5589,7 +5633,8 @@ _SOKOL_PRIVATE void _sapp_vk_destroy_swapchain(void) {
 #if defined(_SAPP_LINUX)
 #if defined(_SAPP_X11)
 _SOKOL_PRIVATE void _sapp_x11_app_event(sapp_event_type type);
-#elif defined(_SAPP_WAYLAND)
+#endif
+#if defined(_SAPP_WAYLAND)
 _SOKOL_PRIVATE void _sapp_wl_app_event(sapp_event_type type);
 #endif
 [_sapp.macos.window center];
@@ -5612,7 +5657,13 @@ if (!_sapp.__v_native_render) { // __v_
         (fb_height != _sapp.framebuffer_height)) {
       if (!_sapp.first_frame) {
 #if defined(_SAPP_LINUX)
-#if defined(_SAPP_X11)
+#if defined(_SAPP_WAYLAND) && defined(_SAPP_X11)
+        if (_sapp.wl.display) {
+          _sapp_wl_app_event(SAPP_EVENTTYPE_RESIZED);
+        } else {
+          _sapp_x11_app_event(SAPP_EVENTTYPE_RESIZED);
+        }
+#elif defined(_SAPP_X11)
         _sapp_x11_app_event(SAPP_EVENTTYPE_RESIZED);
 #elif defined(_SAPP_WAYLAND)
         _sapp_wl_app_event(SAPP_EVENTTYPE_RESIZED);
@@ -12200,12 +12251,45 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void *saved_state,
 //
 // >>linux
 
-// Forward declarations for Wayland helper functions
-#if defined(_SAPP_LINUX) && defined(_SAPP_WAYLAND)
+// Forward declarations for Linux app_id and Wayland/X11 helper functions
+#if defined(_SAPP_LINUX)
+_SOKOL_PRIVATE const char *_sapp_linux_resolve_app_id(void) {
+  if (_sapp.app_id[0] != '\0') {
+    return _sapp.app_id;
+  }
+  if (_sapp.desc.app_id && _sapp.desc.app_id[0] != '\0') {
+    _sapp_strcpy(_sapp.desc.app_id, _sapp.app_id, sizeof(_sapp.app_id));
+    return _sapp.app_id;
+  }
+  if (_sapp_pending_app_id[0] != '\0') {
+    _sapp_strcpy(_sapp_pending_app_id, _sapp.app_id, sizeof(_sapp.app_id));
+    return _sapp.app_id;
+  }
+  const char *env_app_id = getenv("SAPP_APP_ID");
+  if (env_app_id && env_app_id[0] != '\0') {
+    _sapp_strcpy(env_app_id, _sapp.app_id, sizeof(_sapp.app_id));
+    return _sapp.app_id;
+  }
+  if (_sapp.window_title[0] != '\0') {
+    _sapp_strcpy(_sapp.window_title, _sapp.app_id, sizeof(_sapp.app_id));
+    return _sapp.app_id;
+  }
+  _sapp_strcpy("sokol-app", _sapp.app_id, sizeof(_sapp.app_id));
+  return _sapp.app_id;
+}
+#if defined(_SAPP_X11)
+_SOKOL_PRIVATE void _sapp_x11_run(const sapp_desc *desc);
+_SOKOL_PRIVATE void _sapp_x11_set_app_id(const char *app_id);
+_SOKOL_PRIVATE void _sapp_x11_set_resizable(bool resizable);
+#endif
+#if defined(_SAPP_WAYLAND)
 _SOKOL_PRIVATE void _sapp_wl_set_clipboard_string(const char *str);
 _SOKOL_PRIVATE const char *_sapp_wl_get_clipboard_string(void);
 _SOKOL_PRIVATE void _sapp_wl_set_window_title(const char *title);
+_SOKOL_PRIVATE void _sapp_wl_set_app_id(const char *app_id);
+_SOKOL_PRIVATE void _sapp_wl_set_resizable(bool resizable);
 _SOKOL_PRIVATE void _sapp_wl_app_event(sapp_event_type type);
+#endif
 #endif
 
 #if defined(_SAPP_LINUX) && defined(_SAPP_X11)
@@ -14136,7 +14220,9 @@ _SOKOL_PRIVATE void _sapp_x11_create_standard_cursors(void) {
 }
 
 _SOKOL_PRIVATE void _sapp_x11_destroy_standard_cursors(void) {
-  SOKOL_ASSERT(_sapp.x11.display);
+  if (!_sapp.x11.display) {
+    return;
+  }
   if (_sapp.x11.hidden_cursor) {
     XFreeCursor(_sapp.x11.display, _sapp.x11.hidden_cursor);
     _sapp.x11.hidden_cursor = 0;
@@ -14356,6 +14442,43 @@ _SOKOL_PRIVATE void _sapp_x11_set_icon(const sapp_icon_desc *icon_desc,
   XFlush(_sapp.x11.display);
 }
 
+_SOKOL_PRIVATE void _sapp_x11_set_app_id(const char *app_id) {
+  if (_sapp.x11.display && _sapp.x11.window && app_id && app_id[0] != '\0') {
+    XClassHint *class_hint = XAllocClassHint();
+    if (class_hint) {
+      class_hint->res_name = (char *)app_id;
+      class_hint->res_class = (char *)app_id;
+      XSetClassHint(_sapp.x11.display, _sapp.x11.window, class_hint);
+      XFree(class_hint);
+      XFlush(_sapp.x11.display);
+    }
+  }
+}
+
+_SOKOL_PRIVATE void _sapp_x11_set_resizable(bool resizable) {
+  if (!_sapp.x11.display || !_sapp.x11.window) {
+    return;
+  }
+  XSizeHints *hints = XAllocSizeHints();
+  if (!hints) {
+    return;
+  }
+  hints->flags = PWinGravity;
+  hints->win_gravity = CenterGravity;
+  if (!resizable) {
+    XWindowAttributes attribs;
+    XGetWindowAttributes(_sapp.x11.display, _sapp.x11.window, &attribs);
+    hints->flags |= PMinSize | PMaxSize;
+    hints->min_width = attribs.width;
+    hints->min_height = attribs.height;
+    hints->max_width = attribs.width;
+    hints->max_height = attribs.height;
+  }
+  XSetWMNormalHints(_sapp.x11.display, _sapp.x11.window, hints);
+  XFree(hints);
+  XFlush(_sapp.x11.display);
+}
+
 _SOKOL_PRIVATE void _sapp_x11_create_window(Visual *visual_or_null, int depth) {
   Visual *visual = visual_or_null;
   if (0 == visual_or_null) {
@@ -14417,10 +14540,14 @@ _SOKOL_PRIVATE void _sapp_x11_create_window(Visual *visual_or_null, int depth) {
                     (unsigned char *)&version, 1);
   }
   _sapp_x11_update_window_title();
+  _sapp_x11_set_app_id(_sapp_linux_resolve_app_id());
   _sapp_x11_update_dimensions_from_window_size();
 }
 
 _SOKOL_PRIVATE void _sapp_x11_destroy_window(void) {
+  if (!_sapp.x11.display) {
+    return;
+  }
   if (_sapp.x11.window) {
     XUnmapWindow(_sapp.x11.display, _sapp.x11.window);
     XDestroyWindow(_sapp.x11.display, _sapp.x11.window);
@@ -15326,7 +15453,7 @@ _SOKOL_PRIVATE void _sapp_egl_destroy(void) {
 
 #if defined(_SAPP_LINUX) && defined(_SAPP_X11)
 
-_SOKOL_PRIVATE void _sapp_linux_frame(void) {
+_SOKOL_PRIVATE void _sapp_x11_frame(void) {
   _sapp_x11_update_dimensions_from_window_size();
 #if defined(SOKOL_WGPU)
   _sapp_wgpu_frame();
@@ -15345,7 +15472,7 @@ _SOKOL_PRIVATE void _sapp_linux_frame(void) {
 #endif
 }
 
-_SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
+_SOKOL_PRIVATE void _sapp_x11_run(const sapp_desc *desc) {
   /* The following lines are here to trigger a linker error instead of an
       obscure runtime error if the user has forgotten to add -pthread to
       the compiler or linker options. They have no other purpose.
@@ -15367,6 +15494,8 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
   _sapp.x11.display = XOpenDisplay(NULL);
   if (!_sapp.x11.display) {
     _SAPP_PANIC(LINUX_X11_OPEN_DISPLAY_FAILED);
+    _sapp_discard_state();
+    return;
   }
   if (pipe(_sapp.x11.wakeup_fd) == 0) {
     // Both ends nonblocking: the loop's poll reports readability without
@@ -15437,7 +15566,7 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
        CPU use low without busy-spinning. */
     struct timespec frame_start_ts;
     clock_gettime(_SAPP_CLOCK_MONOTONIC, &frame_start_ts);
-    _sapp_linux_frame();
+    _sapp_x11_frame();
     XFlush(_sapp.x11.display);
     if (XPending(_sapp.x11.display) == 0) {
       struct timespec frame_end_ts;
@@ -15515,7 +15644,10 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
 #endif
   _sapp_x11_destroy_window();
   _sapp_x11_destroy_standard_cursors();
-  XCloseDisplay(_sapp.x11.display);
+  if (_sapp.x11.display) {
+    XCloseDisplay(_sapp.x11.display);
+    _sapp.x11.display = NULL;
+  }
   if (_sapp.x11.wakeup_fd[0] >= 0) {
     close(_sapp.x11.wakeup_fd[0]);
     _sapp.x11.wakeup_fd[0] = -1;
@@ -15526,6 +15658,12 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
   }
   _sapp_discard_state();
 }
+
+#if !defined(_SAPP_WAYLAND)
+_SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
+  _sapp_x11_run(desc);
+}
+#endif
 
 #endif // _SAPP_LINUX && _SAPP_X11
 
@@ -16642,6 +16780,90 @@ _SOKOL_PRIVATE void _sapp_wl_set_window_title(const char *title) {
   }
 }
 
+_SOKOL_PRIVATE void _sapp_wl_set_app_id(const char *app_id) {
+  if (_sapp.wl.xdg_toplevel && app_id && app_id[0] != '\0') {
+    xdg_toplevel_set_app_id(_sapp.wl.xdg_toplevel, app_id);
+  }
+}
+
+_SOKOL_PRIVATE void _sapp_wl_set_resizable(bool resizable) {
+  if (!_sapp.wl.xdg_toplevel || !_sapp.wl.surface) {
+    return;
+  }
+  if (resizable) {
+    xdg_toplevel_set_min_size(_sapp.wl.xdg_toplevel, 0, 0);
+    xdg_toplevel_set_max_size(_sapp.wl.xdg_toplevel, 0, 0);
+  } else {
+    const int w = (_sapp.window_width > 0) ? _sapp.window_width
+                  : ((_sapp.wl.width > 0) ? _sapp.wl.width
+                                          : _SAPP_FALLBACK_DEFAULT_WINDOW_WIDTH);
+    const int h = (_sapp.window_height > 0) ? _sapp.window_height
+                  : ((_sapp.wl.height > 0) ? _sapp.wl.height
+                                           : _SAPP_FALLBACK_DEFAULT_WINDOW_HEIGHT);
+    xdg_toplevel_set_min_size(_sapp.wl.xdg_toplevel, w, h);
+    xdg_toplevel_set_max_size(_sapp.wl.xdg_toplevel, w, h);
+  }
+  wl_surface_commit(_sapp.wl.surface);
+  if (_sapp.wl.display) {
+    wl_display_flush(_sapp.wl.display);
+  }
+}
+
+_SOKOL_PRIVATE void _sapp_wl_cleanup_globals(void) {
+  if (_sapp.wl.seat) {
+    wl_seat_destroy(_sapp.wl.seat);
+    _sapp.wl.seat = NULL;
+  }
+  if (_sapp.wl.shm) {
+    wl_shm_destroy(_sapp.wl.shm);
+    _sapp.wl.shm = NULL;
+  }
+  if (_sapp.wl.data_device_manager) {
+    wl_data_device_manager_destroy(_sapp.wl.data_device_manager);
+    _sapp.wl.data_device_manager = NULL;
+  }
+  if (_sapp.wl.pointer_constraints) {
+    zwp_pointer_constraints_v1_destroy(_sapp.wl.pointer_constraints);
+    _sapp.wl.pointer_constraints = NULL;
+  }
+  if (_sapp.wl.relative_pointer_manager) {
+    zwp_relative_pointer_manager_v1_destroy(_sapp.wl.relative_pointer_manager);
+    _sapp.wl.relative_pointer_manager = NULL;
+  }
+  if (_sapp.wl.cursor_shape_manager) {
+    wp_cursor_shape_manager_v1_destroy(_sapp.wl.cursor_shape_manager);
+    _sapp.wl.cursor_shape_manager = NULL;
+  }
+  if (_sapp.wl.fractional_scale_manager) {
+    wp_fractional_scale_manager_v1_destroy(_sapp.wl.fractional_scale_manager);
+    _sapp.wl.fractional_scale_manager = NULL;
+  }
+  if (_sapp.wl.viewporter) {
+    wp_viewporter_destroy(_sapp.wl.viewporter);
+    _sapp.wl.viewporter = NULL;
+  }
+  if (_sapp.wl.decoration_manager) {
+    zxdg_decoration_manager_v1_destroy(_sapp.wl.decoration_manager);
+    _sapp.wl.decoration_manager = NULL;
+  }
+  if (_sapp.wl.xdg_wm_base) {
+    xdg_wm_base_destroy(_sapp.wl.xdg_wm_base);
+    _sapp.wl.xdg_wm_base = NULL;
+  }
+  if (_sapp.wl.compositor) {
+    wl_compositor_destroy(_sapp.wl.compositor);
+    _sapp.wl.compositor = NULL;
+  }
+  if (_sapp.wl.registry) {
+    wl_registry_destroy(_sapp.wl.registry);
+    _sapp.wl.registry = NULL;
+  }
+  if (_sapp.wl.display) {
+    wl_display_disconnect(_sapp.wl.display);
+    _sapp.wl.display = NULL;
+  }
+}
+
 static void _sapp_wl_xdg_surface_configure(void *data,
                                            struct xdg_surface *xdg_surface,
                                            uint32_t serial) {
@@ -16786,21 +17008,40 @@ static const struct xdg_wm_base_listener _sapp_wl_wm_base_listener = {
 };
 
 _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
+#if defined(_SAPP_X11)
+  const char *wl_display_env = getenv("WAYLAND_DISPLAY");
+  if (wl_display_env && wl_display_env[0] == '\0') {
+    _sapp_x11_run(desc);
+    return;
+  }
+#endif
+
   pthread_attr_t pthread_attr;
   pthread_attr_init(&pthread_attr);
   pthread_attr_destroy(&pthread_attr);
 
   _sapp_init_state(desc);
 
-  // Initialize key repeat
+  // Initialize key repeat and idle wakeup pipe
   _sapp.wl.key_repeat_timer_fd = -1;
   _sapp.wl.key_repeat_rate = 25;
   _sapp.wl.key_repeat_delay = 600;
+  _sapp.wl.wakeup_fd[0] = -1;
+  _sapp.wl.wakeup_fd[1] = -1;
+  _sapp.wl.frame_deadline_cb = 0;
 
   // Connect to Wayland display
   _sapp.wl.display = wl_display_connect(NULL);
   if (!_sapp.wl.display) {
+#if defined(_SAPP_X11)
+    _sapp_discard_state();
+    _sapp_x11_run(desc);
+    return;
+#else
     _SAPP_PANIC(LINUX_WAYLAND_CONNECT_DISPLAY_FAILED);
+    _sapp_discard_state();
+    return;
+#endif
   }
 
   // Get registry and bind global objects
@@ -16810,7 +17051,29 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
   wl_display_roundtrip(_sapp.wl.display);
 
   if (!_sapp.wl.compositor || !_sapp.wl.xdg_wm_base) {
+#if defined(_SAPP_X11)
+    _sapp_wl_cleanup_globals();
+    _sapp_discard_state();
+    _sapp_x11_run(desc);
+    return;
+#else
     _SAPP_PANIC(LINUX_WAYLAND_NO_REQUIRED_PROTOCOLS);
+    _sapp_wl_cleanup_globals();
+    _sapp_discard_state();
+    return;
+#endif
+  }
+
+  if (pipe(_sapp.wl.wakeup_fd) == 0) {
+    for (int i = 0; i < 2; i++) {
+      int flags = fcntl(_sapp.wl.wakeup_fd[i], F_GETFL, 0);
+      if (flags >= 0) {
+        fcntl(_sapp.wl.wakeup_fd[i], F_SETFL, flags | O_NONBLOCK);
+      }
+    }
+  } else {
+    _sapp.wl.wakeup_fd[0] = -1;
+    _sapp.wl.wakeup_fd[1] = -1;
   }
 
   // Create surface
@@ -16859,6 +17122,7 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
   xdg_toplevel_add_listener(_sapp.wl.xdg_toplevel,
                             &_sapp_wl_xdg_toplevel_listener, NULL);
   xdg_toplevel_set_title(_sapp.wl.xdg_toplevel, _sapp.window_title);
+  _sapp_wl_set_app_id(_sapp_linux_resolve_app_id());
 
   // Request server-side decorations if available
   if (_sapp.wl.decoration_manager) {
@@ -16927,8 +17191,10 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
   // _sapp_frame() handles first-frame init via the _sapp.first_frame flag.
 
   // Main event loop
+  bool run_frame = true;
   while (!_sapp.quit_ordered) {
-    wl_display_dispatch_pending(_sapp.wl.display);
+    _sapp_timing_measure(&_sapp.timing);
+    const int dispatched = wl_display_dispatch_pending(_sapp.wl.display);
 
     // Handle key repeat
     _sapp_wl_handle_key_repeat();
@@ -16940,16 +17206,106 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
       /* if user code hasn't intervened, quit the app */
       if (_sapp.quit_requested) {
         _sapp.quit_ordered = true;
+        break;
       }
     }
 
-    _sapp_frame();
-
+    struct timespec frame_start_ts;
+    clock_gettime(_SAPP_CLOCK_MONOTONIC, &frame_start_ts);
+    if (run_frame || !_sapp.present_on_demand || _sapp.present_requested || dispatched > 0) {
+      _sapp_frame();
+      if (!_sapp.present_on_demand || _sapp.present_requested) {
 #if defined(_SAPP_EGL)
-    eglSwapBuffers(_sapp.egl.display, _sapp.egl.surface);
+        eglSwapBuffers(_sapp.egl.display, _sapp.egl.surface);
 #endif
-
+      }
+      _sapp.present_requested = false;
+    }
+    run_frame = false;
     wl_display_flush(_sapp.wl.display);
+
+    if (_sapp.quit_ordered) {
+      break;
+    }
+    if (_sapp.quit_requested || _sapp.present_requested) {
+      run_frame = true;
+      continue;
+    }
+
+    if (wl_display_prepare_read(_sapp.wl.display) != 0) {
+      run_frame = true;
+      continue;
+    }
+    wl_display_flush(_sapp.wl.display);
+
+    struct timespec frame_end_ts;
+    clock_gettime(_SAPP_CLOCK_MONOTONIC, &frame_end_ts);
+    const long elapsed_ms = (frame_end_ts.tv_sec - frame_start_ts.tv_sec) * 1000L
+                            + (frame_end_ts.tv_nsec - frame_start_ts.tv_nsec) / 1000000L;
+    long timeout_ms;
+    if (_sapp.wl.frame_deadline_cb) {
+      const double s = _sapp.wl.frame_deadline_cb();
+      if (s < 0.0) {
+        timeout_ms = -1;
+      } else {
+        timeout_ms = (long)(s * 1000.0);
+        if (timeout_ms < 0) {
+          timeout_ms = 0;
+        }
+      }
+    } else if (_sapp.present_on_demand) {
+      timeout_ms = -1;
+    } else {
+      const long frame_ms = (long)((1000.0 / 60.0) * _sapp.swap_interval);
+      timeout_ms = frame_ms - elapsed_ms;
+      if (timeout_ms < 0) {
+        timeout_ms = 0;
+      }
+    }
+
+    struct pollfd fds[3];
+    int nfds = 0;
+    fds[nfds].fd = wl_display_get_fd(_sapp.wl.display);
+    fds[nfds].events = POLLIN;
+    fds[nfds].revents = 0;
+    const int wl_poll_idx = nfds++;
+    int wake_poll_idx = -1;
+    if (_sapp.wl.wakeup_fd[0] >= 0) {
+      fds[nfds].fd = _sapp.wl.wakeup_fd[0];
+      fds[nfds].events = POLLIN;
+      fds[nfds].revents = 0;
+      wake_poll_idx = nfds++;
+    }
+    int repeat_poll_idx = -1;
+    if (_sapp.wl.key_repeat_timer_fd >= 0 && _sapp.wl.key_repeat_keycode != 0) {
+      fds[nfds].fd = _sapp.wl.key_repeat_timer_fd;
+      fds[nfds].events = POLLIN;
+      fds[nfds].revents = 0;
+      repeat_poll_idx = nfds++;
+    }
+
+    const int poll_rc = poll(fds, nfds, (int)timeout_ms);
+    if (poll_rc > 0 && (fds[wl_poll_idx].revents & POLLIN)) {
+      wl_display_read_events(_sapp.wl.display);
+      run_frame = true;
+    } else {
+      wl_display_cancel_read(_sapp.wl.display);
+    }
+    if (wake_poll_idx >= 0 && (fds[wake_poll_idx].revents & POLLIN)) {
+      run_frame = true;
+    }
+    if (repeat_poll_idx >= 0 && (fds[repeat_poll_idx].revents & POLLIN)) {
+      run_frame = true;
+    }
+    if (poll_rc == 0) {
+      run_frame = true;
+    }
+    if (_sapp.wl.wakeup_fd[0] >= 0) {
+      char drain_buf[256];
+      while (read(_sapp.wl.wakeup_fd[0], drain_buf, sizeof(drain_buf)) > 0) {
+        // discard
+      }
+    }
   }
 
   _sapp_call_cleanup();
@@ -17040,6 +17396,15 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
   }
   if (_sapp.wl.display) {
     wl_display_disconnect(_sapp.wl.display);
+    _sapp.wl.display = NULL;
+  }
+  if (_sapp.wl.wakeup_fd[0] >= 0) {
+    close(_sapp.wl.wakeup_fd[0]);
+    _sapp.wl.wakeup_fd[0] = -1;
+  }
+  if (_sapp.wl.wakeup_fd[1] >= 0) {
+    close(_sapp.wl.wakeup_fd[1]);
+    _sapp.wl.wakeup_fd[1] = -1;
   }
 
   _sapp_discard_state();
@@ -17202,16 +17567,20 @@ SOKOL_API_IMPL void sapp_toggle_fullscreen(void) {
 #if defined(_SAPP_MACOS)
   _sapp_macos_toggle_fullscreen();
 #elif defined(_SAPP_LINUX)
+#if defined(_SAPP_WAYLAND)
+  if (_sapp.wl.display) {
+    if (_sapp.wl.xdg_toplevel) {
+      if (_sapp.fullscreen) {
+        xdg_toplevel_unset_fullscreen(_sapp.wl.xdg_toplevel);
+      } else {
+        xdg_toplevel_set_fullscreen(_sapp.wl.xdg_toplevel, NULL);
+      }
+    }
+    return;
+  }
+#endif
 #if defined(_SAPP_X11)
   _sapp_x11_toggle_fullscreen();
-#elif defined(_SAPP_WAYLAND)
-  if (_sapp.wl.xdg_toplevel) {
-    if (_sapp.fullscreen) {
-      xdg_toplevel_unset_fullscreen(_sapp.wl.xdg_toplevel);
-    } else {
-      xdg_toplevel_set_fullscreen(_sapp.wl.xdg_toplevel, NULL);
-    }
-  }
 #endif
 #elif defined(_SAPP_WIN32)
   _sapp_win32_toggle_fullscreen();
@@ -17224,47 +17593,57 @@ _SOKOL_PRIVATE void _sapp_update_cursor(sapp_mouse_cursor cursor, bool shown) {
 #elif defined(_SAPP_WIN32)
   _sapp_win32_update_cursor(cursor, shown, false);
 #elif defined(_SAPP_LINUX)
-#if defined(_SAPP_X11)
-  _sapp_x11_update_cursor(cursor, shown);
-#elif defined(_SAPP_WAYLAND)
-  if (_sapp.wl.cursor_shape_device && shown) {
-    uint32_t shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
-    switch (cursor) {
-    case SAPP_MOUSECURSOR_ARROW:
-      shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
-      break;
-    case SAPP_MOUSECURSOR_IBEAM:
-      shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT;
-      break;
-    case SAPP_MOUSECURSOR_CROSSHAIR:
-      shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CROSSHAIR;
-      break;
-    case SAPP_MOUSECURSOR_POINTING_HAND:
-      shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER;
-      break;
-    case SAPP_MOUSECURSOR_RESIZE_EW:
-      shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE;
-      break;
-    case SAPP_MOUSECURSOR_RESIZE_NS:
-      shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE;
-      break;
-    case SAPP_MOUSECURSOR_RESIZE_NWSE:
-      shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NWSE_RESIZE;
-      break;
-    case SAPP_MOUSECURSOR_RESIZE_NESW:
-      shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NESW_RESIZE;
-      break;
-    case SAPP_MOUSECURSOR_RESIZE_ALL:
-      shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ALL_SCROLL;
-      break;
-    case SAPP_MOUSECURSOR_NOT_ALLOWED:
-      shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NOT_ALLOWED;
-      break;
-    default:
-      break;
+#if defined(_SAPP_WAYLAND)
+  if (_sapp.wl.display) {
+    if (_sapp.wl.cursor_shape_device && shown) {
+      uint32_t shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
+      switch (cursor) {
+      case SAPP_MOUSECURSOR_ARROW:
+        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
+        break;
+      case SAPP_MOUSECURSOR_IBEAM:
+        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT;
+        break;
+      case SAPP_MOUSECURSOR_CROSSHAIR:
+        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CROSSHAIR;
+        break;
+      case SAPP_MOUSECURSOR_POINTING_HAND:
+        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER;
+        break;
+      case SAPP_MOUSECURSOR_RESIZE_EW:
+        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE;
+        break;
+      case SAPP_MOUSECURSOR_RESIZE_NS:
+        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE;
+        break;
+      case SAPP_MOUSECURSOR_RESIZE_NWSE:
+        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NWSE_RESIZE;
+        break;
+      case SAPP_MOUSECURSOR_RESIZE_NESW:
+        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NESW_RESIZE;
+        break;
+      case SAPP_MOUSECURSOR_RESIZE_ALL:
+        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ALL_SCROLL;
+        break;
+      case SAPP_MOUSECURSOR_NOT_ALLOWED:
+        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NOT_ALLOWED;
+        break;
+      default:
+        break;
+      }
+      wp_cursor_shape_device_v1_set_shape(_sapp.wl.cursor_shape_device,
+                                          _sapp.wl.seat_version, shape);
     }
-    wp_cursor_shape_device_v1_set_shape(_sapp.wl.cursor_shape_device,
-                                        _sapp.wl.seat_version, shape);
+  } else
+#endif
+#if defined(_SAPP_X11)
+  {
+    _sapp_x11_update_cursor(cursor, shown);
+  }
+#else
+  {
+    (void)cursor;
+    (void)shown;
   }
 #endif
 #elif defined(_SAPP_EMSCRIPTEN)
@@ -17292,24 +17671,28 @@ SOKOL_API_IMPL void sapp_lock_mouse(bool lock) {
 #elif defined(_SAPP_WIN32)
   _sapp_win32_lock_mouse(lock);
 #elif defined(_SAPP_LINUX)
+#if defined(_SAPP_WAYLAND)
+  if (_sapp.wl.display) {
+    if (lock) {
+      if (_sapp.wl.pointer_constraints && _sapp.wl.pointer &&
+          _sapp.wl.surface && !_sapp.wl.locked_pointer) {
+        _sapp.wl.locked_pointer = zwp_pointer_constraints_v1_lock_pointer(
+            _sapp.wl.pointer_constraints, _sapp.wl.surface, _sapp.wl.pointer,
+            NULL, ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
+        _sapp.mouse.locked = true;
+      }
+    } else {
+      if (_sapp.wl.locked_pointer) {
+        zwp_locked_pointer_v1_destroy(_sapp.wl.locked_pointer);
+        _sapp.wl.locked_pointer = NULL;
+        _sapp.mouse.locked = false;
+      }
+    }
+    return;
+  }
+#endif
 #if defined(_SAPP_X11)
   _sapp_x11_lock_mouse(lock);
-#elif defined(_SAPP_WAYLAND)
-  if (lock) {
-    if (_sapp.wl.pointer_constraints && _sapp.wl.pointer && _sapp.wl.surface &&
-        !_sapp.wl.locked_pointer) {
-      _sapp.wl.locked_pointer = zwp_pointer_constraints_v1_lock_pointer(
-          _sapp.wl.pointer_constraints, _sapp.wl.surface, _sapp.wl.pointer,
-          NULL, ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
-      _sapp.mouse.locked = true;
-    }
-  } else {
-    if (_sapp.wl.locked_pointer) {
-      zwp_locked_pointer_v1_destroy(_sapp.wl.locked_pointer);
-      _sapp.wl.locked_pointer = NULL;
-      _sapp.mouse.locked = false;
-    }
-  }
 #endif
 #else
   _sapp.mouse.locked = lock;
@@ -17352,11 +17735,21 @@ SOKOL_API_IMPL sapp_mouse_cursor sapp_bind_mouse_cursor_image(
 #elif defined(_SAPP_WIN32)
   res = _sapp_win32_make_custom_mouse_cursor(cursor, desc);
 #elif defined(_SAPP_LINUX)
+#if defined(_SAPP_WAYLAND)
+  if (_sapp.wl.display) {
+    // TODO: Implement Wayland custom cursor
+    res = false;
+  } else
+#endif
 #if defined(_SAPP_X11)
-  res = _sapp_x11_make_custom_mouse_cursor(cursor, desc);
-#elif defined(_SAPP_WAYLAND)
-  // TODO: Implement Wayland custom cursor
-  res = false;
+  {
+    res = _sapp_x11_make_custom_mouse_cursor(cursor, desc);
+  }
+#else
+  {
+    _SOKOL_UNUSED(desc);
+    res = false;
+  }
 #endif
 #else
   _SOKOL_UNUSED(desc);
@@ -17391,10 +17784,18 @@ sapp_unbind_mouse_cursor_image(sapp_mouse_cursor cursor) {
 #elif defined(_SAPP_WIN32)
     _sapp_win32_destroy_custom_mouse_cursor(cursor);
 #elif defined(_SAPP_LINUX)
+#if defined(_SAPP_WAYLAND)
+    if (_sapp.wl.display) {
+      // TODO: Implement Wayland custom cursor destruction
+    } else
+#endif
 #if defined(_SAPP_X11)
-    _sapp_x11_destroy_custom_mouse_cursor(cursor);
-#elif defined(_SAPP_WAYLAND)
-    // TODO: Implement Wayland custom cursor destruction
+    {
+      _sapp_x11_destroy_custom_mouse_cursor(cursor);
+    }
+#else
+    {
+    }
 #endif
 #endif
   }
@@ -17405,7 +17806,7 @@ SOKOL_API_IMPL void sapp_request_quit(void) { _sapp.quit_requested = true; }
 SOKOL_API_IMPL void sapp_cancel_quit(void) { _sapp.quit_requested = false; }
 
 SOKOL_API_IMPL bool sapp_set_present_on_demand(bool enabled) {
-#if defined(_SAPP_LINUX) && defined(_SAPP_X11) && !defined(SOKOL_WGPU) && !defined(SOKOL_VULKAN)
+#if defined(_SAPP_LINUX) && !defined(SOKOL_WGPU) && !defined(SOKOL_VULKAN)
   _sapp.present_on_demand = enabled;
   return true;
 #else
@@ -17416,21 +17817,39 @@ SOKOL_API_IMPL bool sapp_set_present_on_demand(bool enabled) {
 
 SOKOL_API_IMPL void sapp_request_present(void) { _sapp.present_requested = true; }
 
-/* X11 only: deadline-based idle polling support. The callback runs on the
-   frame thread right before the loop sleeps, so it may read state without
-   taking application locks; its negative return means "sleep until an X event
-   or a sapp_wake()". */
+/* Linux (Wayland and X11): deadline-based idle polling support. The callback
+   runs on the frame thread right before the loop sleeps, so it may read state
+   without taking application locks; its negative return means "sleep until
+   a display event or a sapp_wake()". */
 SOKOL_API_IMPL void sapp_set_frame_deadline_cb(double (*cb)(void)) {
-#if defined(_SAPP_LINUX) && defined(_SAPP_X11)
+#if defined(_SAPP_LINUX)
+#if defined(_SAPP_WAYLAND)
+  if (_sapp.wl.display) {
+    _sapp.wl.frame_deadline_cb = cb;
+    return;
+  }
+#endif
+#if defined(_SAPP_X11)
   _sapp.x11.frame_deadline_cb = cb;
+#endif
 #else
   (void)cb;
 #endif
 }
 
 SOKOL_API_IMPL void sapp_wake(void) {
-#if defined(_SAPP_LINUX) && defined(_SAPP_X11)
-  const int wr = _sapp.x11.wakeup_fd[1];
+#if defined(_SAPP_LINUX)
+  int wr = -1;
+#if defined(_SAPP_WAYLAND)
+  if (_sapp.wl.display) {
+    wr = _sapp.wl.wakeup_fd[1];
+  } else
+#endif
+#if defined(_SAPP_X11)
+  {
+    wr = _sapp.x11.wakeup_fd[1];
+  }
+#endif
   if (wr >= 0) {
     const char b = 1;
     // Nonblocking write: a full pipe means the loop has as many pending wake
@@ -17461,10 +17880,19 @@ SOKOL_API_IMPL void sapp_set_clipboard_string(const char *str) {
 #elif defined(_SAPP_WIN32)
   _sapp_win32_set_clipboard_string(str);
 #elif defined(_SAPP_LINUX)
+#if defined(_SAPP_WAYLAND)
+  if (_sapp.wl.display) {
+    _sapp_wl_set_clipboard_string(str);
+  } else
+#endif
 #if defined(_SAPP_X11)
-  _sapp_x11_set_clipboard_string(str);
-#elif defined(_SAPP_WAYLAND)
-  _sapp_wl_set_clipboard_string(str);
+  {
+    _sapp_x11_set_clipboard_string(str);
+  }
+#else
+  {
+    (void)str;
+  }
 #endif
 #else
   /* not implemented */
@@ -17483,10 +17911,15 @@ SOKOL_API_IMPL const char *sapp_get_clipboard_string(void) {
 #elif defined(_SAPP_WIN32)
   return _sapp_win32_get_clipboard_string();
 #elif defined(_SAPP_LINUX)
+#if defined(_SAPP_WAYLAND)
+  if (_sapp.wl.display) {
+    return _sapp_wl_get_clipboard_string();
+  }
+#endif
 #if defined(_SAPP_X11)
   return _sapp_x11_get_clipboard_string();
-#elif defined(_SAPP_WAYLAND)
-  return _sapp_wl_get_clipboard_string();
+#else
+  return _sapp.clipboard.buffer;
 #endif
 #else
   /* not implemented */
@@ -17502,10 +17935,14 @@ SOKOL_API_IMPL void sapp_set_window_title(const char *title) {
 #elif defined(_SAPP_WIN32)
   _sapp_win32_update_window_title();
 #elif defined(_SAPP_LINUX)
+#if defined(_SAPP_WAYLAND)
+  if (_sapp.wl.display) {
+    _sapp_wl_set_window_title(title);
+    return;
+  }
+#endif
 #if defined(_SAPP_X11)
   _sapp_x11_update_window_title();
-#elif defined(_SAPP_WAYLAND)
-  _sapp_wl_set_window_title(title);
 #endif
 #endif
 }
@@ -17532,12 +17969,16 @@ SOKOL_API_IMPL void sapp_set_icon(const sapp_icon_desc *desc) {
 #elif defined(_SAPP_WIN32)
   _sapp_win32_set_icon(desc, num_images);
 #elif defined(_SAPP_LINUX)
+#if defined(_SAPP_WAYLAND)
+  if (_sapp.wl.display) {
+    // TODO: Implement Wayland icon setting
+    (void)desc;
+    (void)num_images;
+    return;
+  }
+#endif
 #if defined(_SAPP_X11)
   _sapp_x11_set_icon(desc, num_images);
-#elif defined(_SAPP_WAYLAND)
-  // TODO: Implement Wayland icon setting
-  (void)desc;
-  (void)num_images;
 #endif
 #elif defined(_SAPP_EMSCRIPTEN)
   _sapp_emsc_set_icon(desc, num_images);
@@ -17821,6 +18262,57 @@ SOKOL_API_IMPL const void *sapp_android_get_native_activity(void) {
 
 SOKOL_API_IMPL void sapp_html5_ask_leave_site(bool ask) {
   _sapp.html5_ask_leave_site = ask;
+}
+
+SOKOL_API_IMPL bool sapp_is_wayland_active(void) {
+#if defined(_SAPP_LINUX) && defined(_SAPP_WAYLAND)
+  return _sapp.wl.display != NULL;
+#else
+  return false;
+#endif
+}
+
+SOKOL_API_IMPL void sapp_set_app_id(const char *app_id) {
+  if (!app_id) {
+    _sapp_pending_app_id[0] = '\0';
+    _sapp.app_id[0] = '\0';
+    return;
+  }
+  _sapp_strcpy(app_id, _sapp_pending_app_id, sizeof(_sapp_pending_app_id));
+  _sapp_strcpy(app_id, _sapp.app_id, sizeof(_sapp.app_id));
+#if defined(_SAPP_LINUX)
+#if defined(_SAPP_WAYLAND)
+  if (_sapp.wl.display) {
+    _sapp_wl_set_app_id(_sapp.app_id);
+    if (_sapp.wl.surface) {
+      wl_surface_commit(_sapp.wl.surface);
+      wl_display_flush(_sapp.wl.display);
+    }
+    return;
+  }
+#endif
+#if defined(_SAPP_X11)
+  if (_sapp.x11.display && _sapp.x11.window) {
+    _sapp_x11_set_app_id(_sapp.app_id);
+  }
+#endif
+#endif
+}
+
+SOKOL_API_IMPL void v_sapp_set_resizable(bool resizable) {
+#if defined(_SAPP_LINUX)
+#if defined(_SAPP_WAYLAND)
+  if (_sapp.wl.display) {
+    _sapp_wl_set_resizable(resizable);
+    return;
+  }
+#endif
+#if defined(_SAPP_X11)
+  _sapp_x11_set_resizable(resizable);
+#endif
+#else
+  _SOKOL_UNUSED(resizable);
+#endif
 }
 
 #endif /* SOKOL_APP_IMPL */

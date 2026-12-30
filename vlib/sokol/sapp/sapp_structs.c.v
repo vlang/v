@@ -267,10 +267,11 @@ pub mut:
 	html5 Html5Desc // HTML5 specific options
 	ios   IosDesc   // iOS specific options
 	// V patches
-	__v_native_render bool // V patch to allow for native rendering
-	min_width         int  // V patch to allow for min window width
-	min_height        int  // V patch to allow for min window height
-	borderless_window bool // V patch to create a window without native decorations when supported
+	__v_native_render bool  // V patch to allow for native rendering
+	min_width         int   // V patch to allow for min window width
+	min_height        int   // V patch to allow for min window height
+	borderless_window bool  // V patch to create a window without native decorations when supported
+	app_id            &char // V patch to set Linux Wayland app_id / X11 WM_CLASS
 }
 
 pub type Desc = C.sapp_desc

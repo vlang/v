@@ -166,3 +166,8 @@ fn C.sapp_android_get_native_activity() voidptr
 
 // V-specific: read RGBA pixels from the active backend framebuffer
 fn C.v_sapp_read_rgba_pixels(x int, y int, width int, height int, pixels charptr) int
+
+// V-specific: Linux Wayland/X11 runtime and app_id helpers
+fn C.sapp_is_wayland_active() bool
+fn C.sapp_set_app_id(app_id &char)
+fn C.v_sapp_set_resizable(resizable bool)

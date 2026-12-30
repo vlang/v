@@ -438,12 +438,9 @@ fn C.munmap(addr voidptr, length uint) int
 fn C.close(fd int) int
 fn C.read(fd int, buf voidptr, count uint) C.ptrdiff_t
 fn C.pipe(fds &i32) i32
-fn C.strcmp(s1 &char, s2 &char) int
 fn C.strncmp(s1 &char, s2 &char, n uint) int
-fn C.strlen(s &char) uint
 fn C.strtok(str &char, delim &char) &char
 fn C.strtol(str &char, endptr &&char, base int) i64
-fn C.memset(s voidptr, c int, n uint) voidptr
 fn C.atof(s &char) f64
 
 // mmap constants
@@ -677,6 +674,13 @@ mut:
 }
 
 @[typedef]
+pub struct C.XClassHint {
+mut:
+	res_name  &char = unsafe { nil }
+	res_class &char = unsafe { nil }
+}
+
+@[typedef]
 pub struct C.XVisualInfo {
 mut:
 	visual   &C.Visual = unsafe { nil }
@@ -878,6 +882,8 @@ fn C.XFilterEvent(event &C.XEvent, window Window) int
 fn C.XSetWMProtocols(display &C.Display, window Window, protocols &Atom, count int) int
 fn C.XSetWMNormalHints(display &C.Display, window Window, hints &C.XSizeHints) int
 fn C.XAllocSizeHints() &C.XSizeHints
+fn C.XAllocClassHint() &C.XClassHint
+fn C.XSetClassHint(display &C.Display, window Window, class_hints &C.XClassHint) int
 fn C.XGetWindowAttributes(display &C.Display, window Window, attrs &C.XWindowAttributes) int
 fn C.XGetWindowProperty(display &C.Display, window Window, property Atom, long_offset i64, long_length i64, delete int, req_type Atom, actual_type &Atom, actual_format &int, nitems &XlibULong, bytes_after &XlibULong, prop &&u8) int
 fn C.XChangeProperty(display &C.Display, window Window, property Atom, @type Atom, format int, mode int, data &u8, nelements int) int

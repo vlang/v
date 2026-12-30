@@ -3,13 +3,17 @@ module sapp
 // EGL initialization and teardown.
 // Shared between Wayland and X11 backends.
 
+fn sapp_egl_alpha_size(alpha bool) EGLint {
+	return if alpha { EGLint(8) } else { EGLint(0) }
+}
+
 fn sapp_egl_choose_config() EGLConfig {
 	samples := if g_sapp_state.desc.sample_count > 1 {
 		EGLint(g_sapp_state.desc.sample_count)
 	} else {
 		EGLint(0)
 	}
-	alpha_size := if g_sapp_state.desc.alpha { EGLint(8) } else { EGLint(0) }
+	alpha_size := sapp_egl_alpha_size(g_sapp_state.desc.alpha)
 	sample_buffers := if g_sapp_state.desc.sample_count > 1 { EGLint(1) } else { EGLint(0) }
 
 	config_attrs := [

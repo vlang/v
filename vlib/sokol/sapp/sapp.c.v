@@ -237,6 +237,33 @@ pub fn get_clipboard_string() &char {
 	return &char(C.sapp_get_clipboard_string())
 }
 
+// is_wayland_active reports whether native Wayland is the active Linux backend at runtime.
+pub fn is_wayland_active() bool {
+	$if linux {
+		$if sokol_wayland ? {
+			return C.sapp_is_wayland_active() || g_sapp_state.wl.display != unsafe { nil }
+		}
+	}
+	return false
+}
+
+// set_app_id configures the Linux application identifier (xdg_toplevel app_id on Wayland,
+// WM_CLASS on X11). Safe to call both before run() and while a window is active.
+pub fn set_app_id(id string) {
+	$if linux {
+		sapp_store_pending_app_id(id)
+	}
+	C.sapp_set_app_id(&char(id.str))
+}
+
+// set_window_title sets the title of the main application window.
+pub fn set_window_title(title string) {
+	C.sapp_set_window_title(&char(title.str))
+	$if linux {
+		linux_set_window_title(title)
+	}
+}
+
 // special run-function for SOKOL_NO_ENTRY (in standard mode this is an empty stub)
 pub fn run(desc &Desc) {
 	if desc.allocator.alloc_fn == unsafe { nil } && desc.allocator.free_fn == unsafe { nil } {
