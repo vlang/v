@@ -21,6 +21,7 @@ const tool_exe = os.join_path(tree_dir, 'vtimeout.exe')
 // `tree ring DIR` presses Ctrl-Break for every process of its console, and exits with 7 at once.
 // `tree chime DIR` starts `tree tidy DIR`, and once DIR/beats is there, presses Ctrl-C for every
 // process of its console, and exits with 7 at once. Ctrl-C is switched off in its process group.
+// `tree args ARGS` prints the arguments it received.
 // `tree deaf CMD ARGS` executes CMD with SIGCHLD ignored, on Unix.
 // `tree shield DIR` is `tree start DIR` whose grandchild goes on after Ctrl-C and Ctrl-Break, on
 // Windows.
@@ -73,6 +74,10 @@ fn press(dir string, event int, cmd []string) {
 }
 
 fn main() {
+	if os.args[1] == 'args' {
+		println(os.args[2..])
+		return
+	}
 	role, dir := os.args[1], os.args[2]
 	beats := os.join_path(dir, 'beats')
 	if role == 'hardy' {
@@ -590,16 +595,17 @@ fn test_v_timeout_passes_the_exit_code_on() {
 	}
 }
 
-// Behind the limit `--foreground` can be meant for the command. It is refused there without a
-// `--`, and not taken away from the command.
+// Options after CMD belong to the command, with or without an explicit separator.
 fn test_foreground_behind_the_limit_is_not_taken_from_the_command() {
-	for args in [['30', tree_exe, '--foreground'], ['30', tree_exe, '--foreground=true'],
-		['30', '--foreground', tree_exe], ['--foreground', '30', tree_exe, '--foreground']] {
-		mut all := [tool_exe]
-		all << args
-		res := os.exec(all)
-		assert res.exit_code == 125, '${args}: ${res.output}'
-		assert res.output.contains('--foreground'), '${args}: ${res.output}'
+	child := ['--foreground', '--foreground=true', '--help', '--', '--foreground=false']
+	for before in [['30'], ['30', '--'], ['--foreground', '30'], ['--foreground', '30', '--']] {
+		mut cmd := [tool_exe]
+		cmd << before
+		cmd << [tree_exe, 'args']
+		cmd << child
+		res := os.exec(cmd)
+		assert res.exit_code == 0, '${before}: ${res.output}'
+		assert res.output.trim_space() == child.str(), '${before}: ${res.output}'
 	}
 	// behind a `--` the command, a second `v timeout`, gets it, and complains about its own limit
 	for before in [['30', '--'], ['--', '30'], ['--foreground', '--', '30']] {
@@ -1013,6 +1019,57 @@ fn test_one_ctrl_c_reaches_the_command_once_with_foreground() {
 		}
 	}
 	assert twice.len <= rounds / 2, 'the command acted on one Ctrl-C more than once in ${twice.len} of ${rounds} runs: ${twice}'
+}
+
+// Queue SIGTSTP in the forked child while signals are still blocked. With the default
+// disposition the child stops before exec and reaches the limit. An inherited SIG_IGN
+// must survive, allowing the command to exit normally.
+fn test_a_pending_sigtstp_before_exec_stops_the_command() {
+	$if !linux {
+		return
+	}
+	cc := os.find_abs_path_of_executable('cc') or {
+		println('skip: no cc to build the SIGTSTP startup helper')
+		return
+	}
+	dir := new_run_dir('early_stop')
+	source := os.join_path(dir, 'early_stop.c')
+	shim := os.join_path(dir, 'early_stop.so')
+	os.write_file(source, '#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+static void queue_stop(void) {
+    kill(getpid(), SIGTSTP);
+}
+
+__attribute__((constructor)) static void setup(void) {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGTSTP);
+    signal(SIGTSTP, getenv("VTIMEOUT_IGNORE_STOP") ? SIG_IGN : SIG_DFL);
+    pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+    if (pthread_atfork(NULL, NULL, queue_stop) != 0) _exit(99);
+}
+')!
+	res := os.exec([cc, '-shared', '-fPIC', '-pthread', '-o', shim, source])
+	assert res.exit_code == 0, res.output
+	for ignored in [false, true] {
+		mut env := os.environ()
+		env['LD_PRELOAD'] = shim
+		if ignored {
+			env['VTIMEOUT_IGNORE_STOP'] = '1'
+		} else {
+			env.delete('VTIMEOUT_IGNORE_STOP')
+		}
+		mut p := os.new_process(tool_exe)
+		p.set_environment(env)
+		p.set_args(['2', '--', '/bin/true'])
+		p.run()
+		p.wait()
+		assert p.code == if ignored { 0 } else { 124 }, 'ignored=${ignored}, exit=${p.code}'
+	}
 }
 
 // Ctrl-Z stops the job of a shell. Without --foreground the command is in a process group of its

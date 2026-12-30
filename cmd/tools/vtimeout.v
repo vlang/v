@@ -120,24 +120,26 @@ fn send_to_command(pid int, group int, sig int) {
 	}
 }
 
-// note_stop notes a SIGTSTP for the main loop. It does nothing else: a forked child that still has
-// this handler must go on to execute the command.
+// note_stop records SIGTSTP for the main loop. The child restores the default action before
+// unblocking signals, so a stop forwarded before exec takes effect there too.
 fn note_stop(_ os.Signal) {
 	stop_requested.store(1)
 }
 
 // note_signals keeps the signals that would end this process for the main loop, and on Unix
 // SIGTSTP when `with_stop` is set. On Windows those are Ctrl-C and Ctrl-Break.
-fn note_signals(with_stop bool) {
+// It returns whether the SIGTSTP handler was installed.
+fn note_signals(with_stop bool) bool {
 	signals := $if windows { [os.Signal.int, sigbreak] } $else { [os.Signal.hup, .int, .quit, .term] }
 	for sig in signals {
 		catch(sig, note_signal)
 	}
 	$if !windows {
 		if with_stop {
-			catch(signal_of(C.SIGTSTP), note_stop)
+			return catch(signal_of(C.SIGTSTP), note_stop)
 		}
 	}
+	return false
 }
 
 // signal_of returns the system's signal number `n` as an os.Signal. V turns a number into an
@@ -152,13 +154,15 @@ fn set_default(sig os.Signal) {
 	os.signal_opt(sig, os.SignalHandler(voidptr(0))) or {}
 }
 
-// catch has `handler` called for `sig`. A signal that is ignored already, as SIGHUP is under
-// `nohup`, stays ignored, here and in the command.
-fn catch(sig os.Signal, handler os.SignalHandler) {
-	previous := os.signal_opt(sig, handler) or { return }
-	if voidptr(previous) == voidptr(1) { // SIG_IGN
+// catch reports whether it installed `handler` for `sig`. A signal that is ignored already,
+// as SIGHUP is under `nohup`, stays ignored here and in the command.
+fn catch(sig os.Signal, handler os.SignalHandler) bool {
+	previous := os.signal_opt(sig, handler) or { return false }
+	if voidptr(previous) == voidptr(C.SIG_IGN) {
 		os.signal_opt(sig, previous) or {}
+		return false
 	}
+	return true
 }
 
 // pass_on passes Ctrl-C or Ctrl-Break on to the command on Windows, where the command is not
@@ -282,7 +286,7 @@ fn exit_on_failed_start() {
 // as it starts, and has the handler until it executes the command, which ends it at such a signal.
 // A signal that came before the block ends this process before the fork: there was no command
 // yet to pass it on to.
-fn start_command(mut p os.Process, args []string) {
+fn start_command(mut p os.Process, args []string, reset_stop bool) {
 	$if !windows {
 		// The child gets everything it needs from here: after the fork it may only call functions
 		// that are safe in a signal handler, and must not allocate.
@@ -313,6 +317,11 @@ fn start_command(mut p os.Process, args []string) {
 		if pid == 0 {
 			if group {
 				C.setpgid(0, 0)
+			}
+			// A forwarded SIGTSTP may already be pending. Preserve an inherited SIG_IGN.
+			if reset_stop {
+				// After fork, reset the disposition directly without allocating.
+				unsafe { C.signal(C.SIGTSTP, C.SIG_DFL) }
 			}
 			C.pthread_sigmask(C.SIG_SETMASK, &old, unsafe { nil }) // no old mask wanted; nil only in unsafe
 			C.execvp(argv[0], argv.data)
@@ -384,13 +393,14 @@ fn command_is_alive(mut p os.Process) bool {
 
 fn main() {
 	mut fp := flag.new_flag_parser(os.args[1..])
+	fp.stop_on_first_non_flag()
 	fp.application('v timeout')
 	fp.version('0.0.2')
 	fp.description('Run a command with a time limit. When it passes, the command and everything it started (on Unix: everything in its process group) are ended, and the exit code is 124. It is 127 when the command is not found, and 126 when it is not executable. Example: `v timeout 0.3 v run examples/hello_world.v`')
-	fp.arguments_description('timeout_in_seconds CMD [ARGS]')
+	fp.arguments_description('timeout_in_seconds [--] CMD [ARGS]')
 	fp.limit_free_args_to_at_least(2)!
 
-	foreground := fp.bool('foreground', 0, false, 'Keep CMD in the foreground: on Unix it can read from the terminal and change its settings then, on Windows it gets Ctrl-C itself. Only CMD itself is ended then, not what it started. On Unix a signal that `v timeout` gets is passed on to CMD then, as without the option. It has to be the first argument.')
+	foreground := fp.bool('foreground', 0, false, 'Keep CMD in the foreground: on Unix it can read from the terminal and change its settings then, on Windows it gets Ctrl-C itself. Only CMD itself is ended then, not what it started. On Unix a signal that `v timeout` gets is passed on to CMD then, as without the option. Put this option before the timeout.')
 	if fp.bool('help', `h`, false, 'Show this help screen.') {
 		println(fp.usage())
 		exit(0)
@@ -400,24 +410,19 @@ fn main() {
 		eprintln('Argument error: ${err}')
 		exit(125) // mimic the exit codes of `timeout` in coreutils
 	}
-	// The parser also takes options from behind the limit. There this one can be meant for CMD, so it
-	// is taken as the first argument only, and refused in any other place before a `--`.
-	for i, arg in os.args#[1..] {
-		if arg == '--' {
-			break
-		}
-		if i > 0 && (arg == '--foreground' || arg.starts_with('--foreground=')) {
-			eprintln('Argument error: `${arg}` has to be the first argument. Put `--` before CMD to pass it to CMD.')
-			exit(125)
-		}
-	}
 
+	// An explicit separator may follow the duration. Later separators belong to CMD.
+	start := if args[1] == '--' { 2 } else { 1 }
+	if start >= args.len {
+		eprintln('Argument error: missing command')
+		exit(125)
+	}
 	ctx := Context{
 		timeout:  strconv.atof64(args[0]) or {
 			eprintln('Invalid timeout: ${args[0]}')
 			exit(125)
 		}
-		cmd_args: args[1..].clone()
+		cmd_args: args[start..].clone()
 	}
 
 	mut p := command // set up and run only here
@@ -442,8 +447,8 @@ fn main() {
 		// default action too, which the command then has as well.
 		set_default(signal_of(C.SIGCHLD))
 		// With --foreground a Ctrl-Z at the terminal stops the command itself.
-		note_signals(p.use_pgroup)
-		start_command(mut p, ctx.cmd_args)
+		reset_stop := note_signals(p.use_pgroup)
+		start_command(mut p, ctx.cmd_args, reset_stop)
 	}
 	limit := i64(ctx.timeout * time.second)
 	started := time.new_stopwatch()
