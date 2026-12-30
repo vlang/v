@@ -9598,6 +9598,9 @@ fn source_contains_spec_contracts(source string) bool {
 	for offset < source.len {
 		index := source.index_after('spec', offset) or { return false }
 		offset = index + 4
+		if source[..index].all_after_last('\n').contains('//') {
+			continue
+		}
 		if index > 0 && signature_name_char(source[index - 1]) {
 			continue
 		}
