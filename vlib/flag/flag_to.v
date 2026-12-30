@@ -1206,7 +1206,7 @@ fn (mut fm FlagMapper) map_go_flag_short(flag_ctx FlagContext, field StructField
 	used_delimiter := flag_ctx.delimiter
 
 	if field.hints.has(.is_bool) {
-		if flag_name == field.match_name {
+		if flag_name == field.match_name || flag_name == field.short {
 			arg := if flag_raw.contains('=') { flag_raw.all_after('=') } else { '' }
 			if arg != '' {
 				return error('flag `${flag_raw}` can not be assigned to bool field "${field.name}"')
@@ -1603,21 +1603,22 @@ fn (mut fm FlagMapper) map_posix_short(flag_ctx FlagContext, field StructField) 
 				fm.handled_pos << pos + 1 // next
 			}
 			return true
-		} else if !flag_ctx.next.starts_with(used_delimiter) {
-			if field.short == flag_name {
-				trace_println('${@FN}: found match for (${field.type_name}) ${fm.dbg_match(flag_ctx, field, next, '')}')
-				fm.field_map_flag[field.name] = FlagData{
-					raw:        flag_raw
-					field_name: field.name
-					delimiter:  used_delimiter
-					name:       flag_name
-					arg:        ?string(next)
-					pos:        pos
-				}
-				fm.handled_pos << pos
-				fm.handled_pos << pos + 1 // next
-				return true
+		} else if field.short == flag_name {
+			arg, next_is_used := fm.flag_arg(flag_ctx, field)!
+			trace_println('${@FN}: found match for (${field.type_name}) ${fm.dbg_match(flag_ctx, field, arg, '')}')
+			fm.field_map_flag[field.name] = FlagData{
+				raw:        flag_raw
+				field_name: field.name
+				delimiter:  used_delimiter
+				name:       flag_name
+				arg:        ?string(arg)
+				pos:        pos
 			}
+			fm.handled_pos << pos
+			if next_is_used {
+				fm.handled_pos << pos + 1 // next
+			}
+			return true
 		}
 	}
 	if (fm.config.style == .short || field.hints.has(.short_only)) && first_letter == field.short {
