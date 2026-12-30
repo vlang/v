@@ -983,10 +983,14 @@ fn (mut t Transformer) lower_range_for_in(id NodeId, node Node, key_id NodeId, l
 		new_body << t.make_guard_value_decls(key.value, t.make_ident(loop_name), range_type)
 	}
 	// Decide on the source body: lowering may hide its writes behind helper calls.
-	in_range_target := if escaping_value || key.value == '_' {
+	mut in_range_target := if escaping_value || key.value == '_' {
 		''
 	} else {
-		t.range_for_in_len_target(low_id, high_id, loop_name, body_ids) or { '' }
+		t.range_for_in_len_target(low_id, high_id, loop_name, body_ids, false) or { '' }
+	}
+	if in_range_target.len == 0 && !(escaping_value || key.value == '_') {
+		// The store proof pass also accepts stores to `a[i]`.
+		in_range_target = t.range_for_in_len_target(low_id, high_id, loop_name, body_ids, true) or { '' }
 	}
 	new_body << t.transform_scope_stmts(body_ids)
 	if in_range_target.len > 0 {

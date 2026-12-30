@@ -1,0 +1,13 @@
+module main
+
+fn main() {
+	mut a := []int{len: 8}
+	for i in 0 .. a.len {
+		a[i] = i * 3 + 7
+	}
+	mut sum := 0
+	for i in 0 .. a.len {
+		sum += a[i]
+	}
+	println(sum)
+}

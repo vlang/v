@@ -12,8 +12,10 @@ import v.types { unalias_type }
 // are marked with node_flag_in_range_index, and cgen omits their bounds check.
 
 // range_for_in_len_target returns `a` for a loop `for i in low .. a.len` whose
-// reads `a[i]` cannot be out of range, or none when that cannot be shown.
-fn (t &Transformer) range_for_in_len_target(low_id NodeId, high_id NodeId, loop_name string, body_ids []NodeId) ?string {
+// reads `a[i]` cannot be out of range, or none when that cannot be shown. With
+// allow_element_stores, stores whose target is exactly `a[loop_name]` are
+// accepted as well, and the reads and stores are marked the same way.
+fn (t &Transformer) range_for_in_len_target(low_id NodeId, high_id NodeId, loop_name string, body_ids []NodeId, allow_element_stores bool) ?string {
 	if t.cur_fn_is_generic || isnil(t.tc) || low_id < 0 || high_id < 0 { return none }
 	low := *t.a.node(low_id)
 	if low.kind != .int_literal || low.value.len == 0 || !low.value.bytes().all(it.is_digit()) {
@@ -23,16 +25,32 @@ fn (t &Transformer) range_for_in_len_target(low_id NodeId, high_id NodeId, loop_
 	if high.kind != .selector || high.value != 'len' || high.children_count != 1 { return none }
 	base := t.first_child_node(high)
 	name := base.value
-	if base.kind != .ident || base.is_mut || name.len == 0 || name == '_' || name == loop_name {
+	if base.kind != .ident || name.len == 0 || name == '_' || name == loop_name {
 		return none
 	}
-	// Mutable bindings can be changed through aliases that the loop body does not
-	// name. Globals can be changed by any call.
-	if !t.var_is_immutable(name) || t.range_index_name_is_global(name) { return none }
-	base_type := unalias_type(t.tc.parse_type(t.var_type(name)))
+	// Globals can be changed by any call, and from other threads. Bindings the
+	// transformer does not know have unknown mutability.
+	if t.range_index_name_is_global(name) || t.var_type_index(name) < 0 { return none }
+	mut is_immutable := t.var_is_immutable(name)
+	mut base_type := unalias_type(t.tc.parse_type(t.var_type(name)))
+	if base_type is types.Pointer {
+		// Mutable array parameters are recorded as references to the array.
+		base_type = unalias_type(base_type.base_type)
+	}
 	if base_type !is types.Array && base_type !is types.String { return none }
 	for id in body_ids {
-		if !t.range_index_body_keeps_bounds(id, name, loop_name) { return none }
+		if is_immutable {
+			if !t.range_index_body_keeps_bounds(id, name, loop_name) { return none }
+		} else {
+			// A mutable binding can be changed through an alias taken before the
+			// loop, but such an alias can only act while the loop runs if the
+			// body runs code that the transformer does not see: any call, spawn
+			// or function literal. With none of those in the body, nothing can
+			// change `name` between the loop condition and a read or a store.
+			if !t.range_index_body_keeps_bounds_mut(id, name, loop_name, allow_element_stores) {
+				return none
+			}
+		}
 	}
 	return name
 }
@@ -51,6 +69,20 @@ fn (t &Transformer) range_index_name_is_global(name string) bool {
 // the array `name` and the loop variable `loop_name` unchanged, does not bind
 // either name again, and cannot run after the loop condition stops holding.
 fn (t &Transformer) range_index_body_keeps_bounds(id NodeId, name string, loop_name string) bool {
+	return t.range_index_body_keeps_bounds_tiered(id, name, loop_name, false, false)
+}
+
+// range_index_body_keeps_bounds_mut is the mutable-binding variant: no call,
+// spawn or function literal may appear, since such code could reach `name`
+// through an alias taken before the loop. With allow_stores, stores whose
+// target is exactly `name[loop_name]` are accepted: they change no length,
+// and the loop condition checked `loop_name < name.len` right before the
+// iteration began.
+fn (t &Transformer) range_index_body_keeps_bounds_mut(id NodeId, name string, loop_name string, allow_stores bool) bool {
+	return t.range_index_body_keeps_bounds_tiered(id, name, loop_name, true, allow_stores)
+}
+
+fn (t &Transformer) range_index_body_keeps_bounds_tiered(id NodeId, name string, loop_name string, mut_only bool, allow_stores bool) bool {
 	if !t.valid_node_id(id) { return true }
 	node := *t.a.node(id)
 	match node.kind {
@@ -58,6 +90,16 @@ fn (t &Transformer) range_index_body_keeps_bounds(id NodeId, name string, loop_n
 		// without checking the loop condition. Inline assembly can write anything.
 		.defer_stmt, .goto_stmt, .label_stmt, .asm_stmt {
 			return false
+		}
+		.call, .spawn_expr {
+			if mut_only {
+				// The array may be reachable through an alias the body does not
+				// name; a call could resize it.
+				return false
+			}
+		}
+		.lock_expr, .select_stmt {
+			if mut_only { return false }
 		}
 		.ident {
 			if node.is_mut && (node.value == name || node.value == loop_name) { return false }
@@ -91,7 +133,19 @@ fn (t &Transformer) range_index_body_keeps_bounds(id NodeId, name string, loop_n
 			}
 		}
 		.selector_assign, .index_assign {
-			if node.children_count > 0
+			mut element_store := false
+			if mut_only && allow_stores && node.kind == .index_assign && node.children_count == 2 {
+				lhs := t.first_child_node(node)
+				if lhs.kind == .index && lhs.op != .gated_index && lhs.children_count == 2 {
+					lbase := t.first_child_node(lhs)
+					lindex := t.a.child_node(lhs, 1)
+					if lbase.kind == .ident && lbase.value == name
+						&& lindex.kind == .ident && lindex.value == loop_name {
+						element_store = true
+					}
+				}
+			}
+			if !element_store && node.children_count > 0
 				&& t.range_index_root_is(t.first_child(node), name, loop_name) {
 				return false
 			}
@@ -119,7 +173,10 @@ fn (t &Transformer) range_index_body_keeps_bounds(id NodeId, name string, loop_n
 		else {}
 	}
 	for i in 0 .. node.children_count {
-		if !t.range_index_body_keeps_bounds(t.child(node, i), name, loop_name) { return false }
+		if !t.range_index_body_keeps_bounds_tiered(t.child(node, i), name, loop_name, mut_only,
+			allow_stores) {
+			return false
+		}
 	}
 	return true
 }

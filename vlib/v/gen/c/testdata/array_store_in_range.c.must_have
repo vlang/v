@@ -1,0 +1,2 @@
+(*((i64*)((__internal_symbol_ab_0)->data) + (__internal_symbol_ai_0))) = __internal_symbol_av_0;
+sum += (*((i64*)((a).data) + (i)));
