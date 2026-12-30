@@ -86,6 +86,9 @@ println(t.unix())
 
 V's time module also has these parse methods:
 
+For numeric weekdays, `parse_format` accepts 0 through 6 for `d` and 1 through 7 for `c`.
+Other digits return an error. The parser does not check whether the weekday matches the date.
+
 Month and weekday names in `parse_format` may end the input. For example,
 `time.parse_format('May', 'MMMM')!` and `time.parse_format('Jul', 'MMM')!`
 return times in May and July, respectively; weekday tokens also accept a terminal name.
