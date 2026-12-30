@@ -73,3 +73,19 @@ fn dimension_value(src []u8, n Token) u32 {
 	}
 	return count
 }
+
+// The low byte of an unflagged map value is its scalar type. Reserve
+// the next block for channels carrying those same scalar types.
+const channel_slot_base = u32(256)
+
+fn channel_slot(value u32) bool {
+	return value >= channel_slot_base && value < channel_slot_base * 2
+}
+
+fn map_key_index(src []u8, key Token) u32 {
+	if spelling(src, key, 'string') { return 0 }
+	if spelling(src, key, 'int') { return 1 }
+	if spelling(src, key, 'u32') { return 2 }
+	if spelling(src, key, 'u64') { return 3 }
+	return 4
+}

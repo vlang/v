@@ -2388,7 +2388,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 // lazily, without inserting the missing key into the outer map.
                 if (depth == 1 && c.guard == 1 && t[c.i+1].kind == '{') {
                     c.guard = '['; // find_key leaves a nonzero slot in x1 on success
-                } else if (sum_type(c.type) || record_ref(c.type)) return 18;
+                } else if (sum_type(c.type) || record_ref(c.type) || channel_type(c.type)) return 18;
                 else if (c.type == Str || map_type(c.type) || c.type >= Record) {
                     uint found = c.pc;
                     emit(c, 0xb5000001); // cbnz x1, found

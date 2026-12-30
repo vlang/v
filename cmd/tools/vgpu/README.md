@@ -153,13 +153,14 @@ build selectors are needed.
   `.data` (in an `unsafe` block). Changes to the copy do not affect the source array.
   Maps accept `string`, `int`, `u32` or `u64` keys and support lookup, assignment, length,
   membership and deletion by key. Values can be integers, booleans, strings, enums, structs
-  or dynamic arrays of these types. Read-only map arguments accept `&map[K]V`.
+  or dynamic arrays of these types. Maps also store channels carrying integers, strings
+  or booleans, such as `map[u64]chan bool`. Read-only map arguments accept `&map[K]V`.
   The value can also be a string-keyed map of these types,
   as in `map[u32]map[string]bool`. Missing keys yield the struct defaults or an empty
   collection for struct or collection values. A single-expression fallback
   such as `counts[key] or { 42 }` runs only when the key is absent.
   Use a guard like `if item := items[key] { ... }` or an `or` block when looking up a sum
-  value, a reference to a sum or a reference to a struct. The guard checks key presence
+  value, a channel or a reference to a sum or struct. The guard checks key presence
   even when the stored value is zero. A loop like `for key, value in items { ... }` visits
   entries in insertion order. Updating an existing key preserves its position.
 - Literal constants and arithmetic on numeric constants, including forward references

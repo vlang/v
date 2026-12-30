@@ -4158,3 +4158,46 @@ fn main() {
 		assert imported.output.trim_space() == 'five\n6'
 	}
 }
+
+fn test_metal_channel_map() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_channel_map_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, 'module main
+fn C.alarm(seconds u32) u32
+struct Parker {
+mut:
+	waiters map[u64]chan bool
+}
+fn main() {
+	C.alarm(u32(8))
+	mut p := Parker{}
+	tid := u64(9)
+	ch := chan bool{cap: 1}
+	p.waiters[tid] = ch
+	if saved := p.waiters[tid] {
+		saved <- true
+		println(<-ch)
+	}
+	fallback := p.waiters[u64(42)] or { ch }
+	fallback <- false
+	println(<-ch)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nfalse'
+		for invalid in [
+			'm := map[u64]chan bool{} ch := m[u64(0)]',
+			'mut m := map[u64]chan bool{} m[u64(1)] = chan int{}',
+		] {
+			os.write_file(input, 'fn main() { ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, invalid
+		}
+	}
+}

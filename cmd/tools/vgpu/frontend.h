@@ -377,6 +377,7 @@ GPU uint map_value(Input b, uint type) {
     if (type >= SumRefMap) return SumRef + sum_id(type);
     uint value = (type - MapBase) % MapKeyUnit;
     if (value & NestedMapFlag) return MapBase + (value & ~NestedMapFlag);
+    if (channel_slot(value)) return ChannelBase + value - channel_slot_base;
     uint flags = value & (MapRecordFlag | MapEnumFlag);
     uint base = flags == MapRecordFlag ? Record : flags == MapEnumFlag ? EnumBase : flags ? SumBase : 0;
     return (value & MapArrayFlag ? ArrayUnit : 0) + base + (value & 65535);
@@ -560,11 +561,19 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
                b.tokens[i+2].kind == Name && b.tokens[i+3].kind == ']';
     uint flags = 0;
     if (map) {
-        if (word(b, i+2, "int")) flags = MapKeyUnit;
-        else if (word(b, i+2, "u32")) flags = 2 * MapKeyUnit;
-        else if (word(b, i+2, "u64")) flags = 3 * MapKeyUnit;
-        else if (!word(b, i+2, "string")) return Void;
+        uint key = map_key_index(b.src, b.tokens[i+2]);
+        if (key >= 4) return Void;
+        flags = key * MapKeyUnit;
         i += 4;
+        if (word(b, i, "chan")) {
+            uint elem = fixed_element(b, i+1, file);
+            if (elem != Str && elem != Bool && !signed_type(elem) && !unsigned_type(elem)) {
+                i = start;
+                return Void;
+            }
+            i += 2;
+            return rank * ArrayUnit + MapBase + flags + channel_slot_base + underlying_integer(elem);
+        }
         if (string_map(b, i)) {
             flags |= NestedMapFlag;
             i += 4;
