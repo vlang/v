@@ -4,6 +4,20 @@ import os
 
 const sqlite_cmd = [@VEXE, '-no-prod-options', 'sqlite', ':memory:']
 
+fn test_sqlite_dot_command_exit_status() {
+	missing := 'vsqlite-missing-${os.getpid()}/file'
+	for cmd in ['.import ${missing} t', '.unknown', '.read ${missing}', '.dump ${missing}',
+		'.backup ${missing}', '.headers invalid', '.explain select * from missing'] {
+		result := os.exec([...sqlite_cmd, cmd])
+		assert result.exit_code == 1, '${cmd}: ${result.output}'
+		assert result.output.trim_space() != '', cmd
+	}
+	for cmd in ['.tables', '.mode', '.dump'] {
+		result := os.exec([...sqlite_cmd, cmd])
+		assert result.exit_code == 0, '${cmd}: ${result.output}'
+	}
+}
+
 fn test_sqlite_statement_exit_status() {
 	ok := os.exec([...sqlite_cmd, 'select 1'])
 	assert ok.exit_code == 0, ok.output
