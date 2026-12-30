@@ -493,6 +493,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.jump_scopes = []JumpScope{}
 	g.array_ranges = map[string]ArrayRange{}
 	g.array_copies = map[string]ArrayCopy{}
+	g.array_buffers.clear()
 	g.array_searches.clear()
 	g.record_arrays.clear()
 	g.array_cells.clear()
@@ -962,7 +963,14 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 						}
 						if '${local} ${value.term}' in g.record_arrays { return value }
 					}
-					return Value{ ...value, term: g.array_term(value.element_type, value.term) }
+					term := g.array_term(value.element_type, value.term)
+					if value.element_type != .opaque {
+						// The clone starts with the same cells, including any
+						// not yet read from a saved slice, in a new buffer.
+						g.array_buffers[term] = term
+						if origin := g.array_copies[value.term] { g.array_copies[term] = origin }
+					}
+					return Value{ ...value, term: term }
 				}
 				if value.typ == .opaque && container_kind(value.type_name) in ['array', 'map']
 					&& !value.pointer {

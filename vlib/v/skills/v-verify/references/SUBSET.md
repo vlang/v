@@ -69,7 +69,9 @@ side-effect-free bounds, the verifier tracks their values even after writes to t
 original array. For a named dynamic scalar array, use side-effect-free bounds
 and declare `part := a[lo..hi]` directly. Outside `unsafe`, if either binding is
 mutable, V copies the elements. The verifier also tracks the built-in `.clone()`
-on a slice. A built-in `a.pop()` preserves the saved slice.
+on a slice. A built-in `a.pop()` preserves the saved slice. A slice of the copy
+can share its buffer. The verifier keeps the nested slice's elements across
+simple indexed writes and appends to the original array.
 
 ```v compile
 module main
@@ -77,8 +79,16 @@ module main
 fn main() {
 	mut a := [1, 2, 3, 4]
 	part := a[1..]
+	tail := part[1..]
 	a[1] = 9
+	a[2] = 8
+	a << 5
 	assert part[0] == 2
+	assert tail[0] == 3
+
+	mut other := tail.clone()
+	other[0] = 6
+	assert tail[0] == 3 && other[1] == 4
 
 	mut b := part[..2]
 	b[0] = 7

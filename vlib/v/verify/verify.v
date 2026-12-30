@@ -271,9 +271,12 @@ mut:
 	calls_unseen         map[string]bool
 	escapes              map[string]bool
 	// Terms of call results that can share memory with escaped locals.
-	escaped_terms  map[string]bool
-	array_ranges   map[string]ArrayRange
-	array_copies   map[string]ArrayCopy
+	escaped_terms map[string]bool
+	array_ranges  map[string]ArrayRange
+	array_copies  map[string]ArrayCopy
+	// Map array terms to their original allocation. A missing entry can
+	// alias any buffer, even if its current contents have a fresh term.
+	array_buffers  map[string]string
 	array_searches map[string]ArraySearch
 	array_cells    []ArrayCell
 	// Immutable struct array snapshots, keyed by local and original buffer.
@@ -760,7 +763,8 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		}
 	}
 	if g.shares_locals && g.writes_local_memory(g.a.node(id), state) {
-		g.refresh_shared(g.a.node(id), mut state)!
+		node := g.a.node(id)
+		g.refresh_after_write(node, g.written_array_buffer(node, state), mut state)!
 	}
 }
 

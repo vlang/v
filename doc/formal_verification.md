@@ -913,13 +913,19 @@ bounds and put the slice directly on the right of `:=`.
 Outside `unsafe`, V copies the selected elements if either binding is mutable.
 For example, after `mut a := [1, 2, 3]` and `part := a[1..]`, setting `a[1] = 9`
 leaves `part[0] == 2`. A write to `mut part := a[1..]` likewise leaves `a` unchanged.
-The verifier also tracks an explicit built-in copy such as `a[1..].clone()`.
+The verifier also tracks built-in copies such as `a[1..].clone()` and `part.clone()`.
 When slicing a copy again, a read uses the values at the time of the second slice,
 including any intervening writes.
 
-Two immutable bindings can share storage. An enclosing `unsafe` block or parentheses
-around the slice expression can also leave the buffer shared. After a possible write to
-shared storage, the verifier keeps the slice's length and forgets its elements.
+Two immutable bindings can share storage. For example, `tail := part[1..]` can
+share `part`'s buffer. In the example above, both use the copy, so writing to
+`a[2]` leaves `tail[0] == 3`. The verifier keeps these values across an indexed
+write or append to a separate local scalar array when it can identify both buffers
+and the operands have no side effects.
+
+An enclosing `unsafe` block or parentheses around the slice expression can also
+leave the buffer shared. After a possible write to shared storage, the verifier
+keeps the slice's length and forgets its elements.
 The built-in `a.pop()` leaves a saved slice intact. Allocation and capacity management
 are outside the proof.
 

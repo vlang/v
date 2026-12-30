@@ -337,10 +337,34 @@ fn (g &Generator) is_shared_view(binding Binding) bool {
 		&& binding.value.fixed_length < 0
 }
 
-// refresh_shared gives fresh contents to every string and every array view,
-// after a direct write to a local whose memory they can share. Lengths are
-// copies, which the write cannot change.
+// Only a direct scalar store or append with side-effect-free operands
+// confines the write to a single known array buffer.
+fn (g &Generator) written_array_buffer(node &flat.Node, state State) string {
+	if g.aliases_memory || g.unsafe_depth > 0 || g.array_buffers.len == 0 { return '' }
+	if node.kind == .expr_stmt && node.children_count == 1 {
+		expr := g.a.child_node(node, 0)
+		if !is_append(expr) || g.can_change(g.a.child(expr, 1)) { return '' }
+	} else if !g.is_scalar_write(node, state) {
+		return ''
+	}
+	target := g.a.child_node(node, 0)
+	owner := g.a.child_node(target, 0)
+	if owner.kind != .ident || owner.children_count != 0 { return '' }
+	binding := state.bindings[owner.value] or { return '' }
+	if !binding.is_mut || binding.value.typ != .array || binding.value.element_type == .opaque {
+		return ''
+	}
+	return g.array_buffers[binding.value.term]
+}
+
+// Calls and loop effects can reach any shared buffer.
 fn (mut g Generator) refresh_shared(node &flat.Node, mut state State) ! {
+	g.refresh_after_write(node, '', mut state)!
+}
+
+// Give fresh contents to strings and arrays that can share the written
+// memory. Lengths are copies, which the write cannot change.
+fn (mut g Generator) refresh_after_write(node &flat.Node, written string, mut state State) ! {
 	if g.aliases_memory && !g.refreshes_memory {
 		g.refreshes_memory = true
 		g.writes_scalar = g.is_scalar_write(node, state)
@@ -366,6 +390,11 @@ fn (mut g Generator) refresh_shared(node &flat.Node, mut state State) ! {
 		value := binding.value
 		if value.typ == .text || (value.typ == .array && g.escaped_terms[value.term])
 			|| g.is_shared_view(binding) {
+			if written != '' && value.typ == .array {
+				if buffer := g.array_buffers[value.term] {
+					if buffer != written { continue }
+				}
+			}
 			fresh := g.loop_sequence('${name} after write', value, false, mut state)
 			if g.escaped_terms[value.term] { g.escaped_terms[fresh.term] = true }
 			state.bindings[name] = Binding{

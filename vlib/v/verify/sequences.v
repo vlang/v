@@ -1247,6 +1247,13 @@ struct ArrayCopy {
 	length string
 }
 
+// A view shares its source buffer even when its contents can be expressed
+// using an earlier copy. A store or append cannot introduce an alias to
+// another live allocation, even if the array grows.
+fn (mut g Generator) inherit_array_buffer(term string, source string) {
+	if buffer := g.array_buffers[source] { g.array_buffers[term] = buffer }
+}
+
 // A store keeps the original base for unchanged cells. Fold a nested
 // slice's offset only if the source still has that original term.
 fn (mut g Generator) record_slice(term string, source string, start string, length string) {
@@ -1313,11 +1320,13 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, clon
 			// Pop shortens only the source. A write to the buffer must
 			// still invalidate this view, so keep its own escaped term.
 			view := g.shared_array_slice(node, value, count, type_name, state)!
+			g.inherit_array_buffer(view.term, value.term)
 			g.record_slice(view.term, value.term, start, count)
 			return view
 		}
 		term := g.fresh_array(value.element_type)
 		if value.element_type != .opaque {
+			g.array_buffers[term] = term
 			g.record_slice(term, value.term, start, count)
 		} else if known <= 0 || records.start != '' {
 			// Slicing an earlier symbolic copy adds its captured offset.

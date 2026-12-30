@@ -6010,6 +6010,51 @@ fn explicit() {
 	}
 }
 
+fn test_saved_dynamic_array_slices_survive_writes_to_other_buffers() ! {
+	config := sequence_solver() or { return }
+	source := 'fn nested(flag bool) {
+	mut a := [1, 2, 3, 4]
+	b := a[1..]
+	c := b[1..]
+	if flag { a[2] = 8 } else { a[2] = 9 }
+	a[1] = 7
+	assert b[0] == 2 && c[0] == 3
+}
+fn appended(flag bool) {
+	src := [1, 2, 3]
+	part := src[1..]
+	mut dst := [0]
+	if flag { dst << part } else { dst << 5 }
+	dst[0] = part[0]
+	assert part[0] == 2 && src[2] == 3
+}
+fn cloned() {
+	a := [false, true, false]
+	part := a[1..]
+	mut other := part.clone()
+	other[1] = true
+	assert other[0] && other[1] && !part[1]
+}
+fn stored() {
+	mut a := [1, 2, 3]
+	mut part := a[1..]
+	part[1] = 9
+	saved := part.clone()
+	tail := saved[1..]
+	part[0] = 8
+	assert saved[0] == 2 && tail[0] == 9
+}'
+	for bits in [32, 64] {
+		program := generate_partial('buffers.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 4
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
 fn test_saved_dynamic_array_slices_check_bounds_and_sharing() ! {
 	config := sequence_solver() or { return }
 	source := 'fn wrong() {
@@ -6057,6 +6102,30 @@ fn independent() {
 fn wrapped() {
 	mut a := [1, 2, 3]
 	part := (a[1..])
+	a[1] = 9
+	assert part[0] == 2
+}
+fn hidden_source() {
+	mut a := [1, 2, 3]
+	b := ((unsafe { a })[..])
+	part := b[1..]
+	old := part[0]
+	a[1] = 9
+	assert part[0] == old
+}
+fn shared_copy() {
+	a := [1, 2, 3]
+	mut b := a[..]
+	part := (b[1..])
+	old := part[0]
+	b[1] = 9
+	assert part[0] == old
+}
+fn rebound() {
+	mut a := [1, 2, 3]
+	b := a[..]
+	part := b[1..]
+	a = unsafe { b }
 	a[1] = 9
 	assert part[0] == 2
 }
@@ -6113,10 +6182,11 @@ fn shared_argument(flag bool) {
 			}
 		}
 		failures.sort()
-		assert failures == ['independent assertion', 'nested assertion',
-			'past element index is in bounds', 'shared_argument assertion', 'shared_block assertion',
-			'shared_branch assertion', 'shared_value assertion', 'shortened element index is in bounds',
-			'wrapped assertion', 'wrong assertion'], failures.str()
+		assert failures == ['hidden_source assertion', 'independent assertion', 'nested assertion',
+			'past element index is in bounds', 'rebound assertion', 'shared_argument assertion',
+			'shared_block assertion', 'shared_branch assertion', 'shared_copy assertion',
+			'shared_value assertion', 'shortened element index is in bounds', 'wrapped assertion',
+			'wrong assertion'], failures.str()
 	}
 }
 

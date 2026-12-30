@@ -255,8 +255,10 @@ slices are checked and read the same bytes. Checked slices of fixed scalar array
 copy the selected elements. For a named dynamic scalar array with side-effect-free
 bounds, `part := a[lo..hi]` relates `part[i]` to `a[lo + i]` at declaration.
 Outside `unsafe`, a direct slice declaration makes an independent copy when
-either binding is mutable. The verifier also tracks `a[lo..hi].clone()` when
-it resolves to the built-in method. Nested slices retain intervening stores.
+either binding is mutable. The verifier tracks built-in `a[lo..hi].clone()`
+and `part.clone()`. Nested slices retain intervening stores. With side-effect-free
+operands, indexed writes and appends to a separate local scalar array preserve
+saved elements when the verifier can identify both buffers.
 Two immutable arrays can share storage, as can slices taken in `unsafe` or
 wrapped in parentheses. A possible write to shared storage makes its elements
 unknown. A built-in `a.pop()` preserves a saved slice.

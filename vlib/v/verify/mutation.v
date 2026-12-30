@@ -11,8 +11,11 @@ fn (mut g Generator) check_array_source(id flat.NodeId, value Value, mutable boo
 		return
 	}
 	node := g.a.node(id)
-	if node.kind in [.array_literal, .array_init] { return }
-	if value.alias_name != '' && g.fresh_array_constructor(node) { return }
+	if node.kind in [.array_literal, .array_init]
+		|| (value.alias_name != '' && g.fresh_array_constructor(node)) {
+		if value.element_type != .opaque { g.array_buffers[value.term] = value.term }
+		return
+	}
 	if node.kind == .index && node.value == 'range' && value.term in g.array_copies
 		&& !g.escaped_terms[value.term] {
 		return
@@ -1044,6 +1047,7 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 			g.fresh_array(array.element_type)
 		}
 		if g.escaped_terms[array.term] { g.escaped_terms[term] = true }
+		g.inherit_array_buffer(term, array.term)
 		if known >= 0 {
 			if array.element_type.is_scalar() || array.element_type.is_float() {
 				for index in 0 .. known {
@@ -1315,6 +1319,7 @@ fn (mut g Generator) store_element(name string, array Value, index string, term 
 	}
 	// The array still shares the buffer it shared before.
 	if g.escaped_terms[array.term] { g.escaped_terms[updated] = true }
+	g.inherit_array_buffer(updated, array.term)
 	if origin := g.array_copies[array.term] { g.array_copies[updated] = origin }
 	state.bindings[name] = Binding{ is_mut: true, value: Value{ ...array, term: updated, length: length } }
 }
@@ -1361,6 +1366,9 @@ fn (mut g Generator) merge_sequence(node &flat.Node, condition string, left Valu
 	}
 	term := g.array_term(left.element_type, '(ite ${condition} ${left.term} ${right.term})')
 	if g.escaped_terms[left.term] || g.escaped_terms[right.term] { g.escaped_terms[term] = true }
+	if buffer := g.array_buffers[left.term] {
+		if buffer == g.array_buffers[right.term] { g.array_buffers[term] = buffer }
+	}
 	// Conditional writes can still refer to the same original copy.
 	if origin := g.array_copies[left.term] {
 		other := g.array_copies[right.term] or { ArrayCopy{} }
