@@ -530,6 +530,43 @@ fn main() {
 	assert run.output.split_into_lines() == expected, run.output
 }
 
+fn test_js_backend_aliased_global_arithmetic() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('aliased_arithmetic')!
+	defer { os.rmdir_all(root) or {} }
+	js_write_fixture(root, 'v.mod', "Module { name: 'test' }")!
+	sub := os.join_path(root, 'counter')
+	os.mkdir_all(sub)!
+	js_write_fixture(sub, 'counter.v', '@[has_globals]
+module counter
+
+pub __global count = -41
+pub __global divisor = 2
+')!
+	program := js_write_fixture(root, 'main.v', 'import counter as c
+fn main() {
+	println(-c.count / 2)
+	println((c.count + 2) / 2)
+	println(c.count / 2 / 3)
+	println((c.count * 3) / c.divisor)
+	println(-c.count / 2.0)
+	println((c.count + 2.0) / 2)
+	println(c.count / 2 / 1.6)
+	println((c.count * 3.0) / c.divisor)
+	println(c.count / (c.divisor + 0.5))
+}')!
+	for target in ['latest', '5'] {
+		output := os.join_path(root, 'counter.js')
+		code, message, _ := js_compile_extra(program, output, ['-es', target])
+		assert code == 0, message
+		strict := js_write_fixture(root, 'counter.mjs', os.read_file(output)!)!
+		run := js_run_java_script(strict, [])
+		assert run.exit_code == 0, run.output
+		assert run.output.split_into_lines() == ['20', '-19', '-6', '-61', '20.5', '-19.5', '-12.5',
+			'-61.5', '-16.4'], run.output
+	}
+}
+
 fn test_js_backend_warns_for_unsupported_interface_initializer() {
 	root := js_new_fixture_root('interface_global')!
 	defer { os.rmdir_all(root) or {} }

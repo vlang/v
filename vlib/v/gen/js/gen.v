@@ -542,16 +542,11 @@ fn (mut g Gen) register_global(module_ string, name string) ?string {
 	return storage
 }
 
-fn (g &Gen) selector_module(base &flat.Node) ?string {
-	if base.kind != .ident || g.globals.len == 0 {
+fn (mut g Gen) selector_global(base &flat.Node, name string) ?string {
+	if g.globals.len == 0 {
 		return none
 	}
-	file := g.a.source_files[base.pos.id] or { return none }
-	return g.tc.file_imports['${file.name}\n${base.value}']
-}
-
-fn (mut g Gen) selector_global(base &flat.Node, name string) ?string {
-	mod := g.selector_module(base) or { return none }
+	mod := g.tc.imported_module_for_ident(base) or { return none }
 	return g.register_global(mod, name)
 }
 
@@ -1026,46 +1021,13 @@ fn (mut g Gen) assign_str(node &flat.Node, declare bool) string {
 	return g.named_assignment(node, name, value, declare)
 }
 
-// The checker stores imported globals under their module name, even for aliases.
-fn (g &Gen) imported_global_is_integer(id flat.NodeId) ?bool {
-	mut target := g.a.node(id)
-	for target.kind == .paren && target.children_count == 1 {
-		target = g.a.child_node(target, 0)
-	}
-	if target.kind != .selector {
-		return none
-	}
-	mod := g.selector_module(g.a.child_node(target, 0)) or { return none }
-	if fn_key(mod, target.value) !in g.globals {
-		return none
-	}
-	typ := g.tc.file_scope.lookup_id(flat.source_type_id('${mod}.${target.value}')) or { return none }
-	return typ.is_integer()
-}
-
-fn (g &Gen) is_integer_operand(id flat.NodeId) bool {
-	return g.imported_global_is_integer(id) or { g.tc.resolve_type(id).is_integer() }
-}
-
-fn (g &Gen) is_integer_division(id flat.NodeId, node &flat.Node) bool {
-	left := g.a.child(node, 0)
-	right := g.a.child(node, 1)
-	if integer := g.imported_global_is_integer(left) {
-		return integer && g.is_integer_operand(right)
-	}
-	if integer := g.imported_global_is_integer(right) {
-		return integer && g.tc.resolve_type(left).is_integer()
-	}
-	return g.tc.resolve_type(id).is_integer()
-}
-
 fn (mut g Gen) named_assignment(node &flat.Node, name string, value string, declare bool) string {
 	op := assign_op(node.op)
 	if op == '' {
 		g.warn('unsupported assignment operator: ${node.op}')
 		return 'undefined = undefined'
 	}
-	if node.op == .div_assign && g.is_integer_operand(g.a.child(node, 0)) {
+	if node.op == .div_assign && g.tc.resolve_type(g.a.child(node, 0)).is_integer() {
 		return '${name} = ${integer_quotient(name, value)}'
 	}
 	if g.is_typescript && declare && op == '=' {
@@ -1670,7 +1632,7 @@ fn (mut g Gen) gen_infix(id flat.NodeId, node flat.Node) string {
 	}
 	left := g.gen_expr(g.a.child(&node, 0))
 	right := g.gen_expr(g.a.child(&node, 1))
-	if node.op == .div && g.is_integer_division(id, &node) {
+	if node.op == .div && g.tc.resolve_type(id).is_integer() {
 		return integer_quotient(left, right)
 	}
 	if node.op == .power && !g.es_version.at_least(.es2016) {
