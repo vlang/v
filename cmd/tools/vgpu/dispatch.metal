@@ -6,9 +6,13 @@
 
 kernel void lex_files(ARGS) {
     lex(INPUT, files[id], files[id + 1] - 4);
+    code[files[id]] = has_templates(src, tokens, files[id]);
 }
 
 kernel void index_functions(ARGS) {
+    Generics g = {src, files, tokens, code, files[state->file_count], state->file_count};
+    specialize_templates(g);
+    if (g.err) { state->error = g.err; state->pos = g.pos; return; }
     index_program(INPUT);
 }
 

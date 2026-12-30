@@ -30,6 +30,7 @@ enum Kind as u32 {
 	logical_or
 	append
 	arrow
+	instance_range
 }
 
 fn digit(c u32) bool {
@@ -215,6 +216,7 @@ fn rune_value(src []u8, token Token) u32 {
 }
 
 fn same_spelling(src []u8, a Token, b Token) bool {
+	if a.start == a.end || b.start == b.end { return a.start == b.start && a.end == b.end }
 	if a.end - a.start != b.end - b.start { return false }
 	mut i := u32(0)
 	for i < a.end - a.start {

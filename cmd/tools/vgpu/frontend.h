@@ -32,6 +32,7 @@ struct Input {
 // Keep the comparison loop out of the many keyword sites in the Metal kernels.
 GPU_NOINLINE bool word(Input b, uint i, LITERAL const char *s) {
     Token t = b.tokens[i];
+    if (t.kind == InstanceRange) return false; // instruction bounds, not source bytes
     for (uint p = t.start; p < t.end; p++, s++)
         if (!*s || *s != b.src[p]) return false;
     return !*s;
@@ -390,6 +391,7 @@ GPU uint table_size(Input b) {
 
 GPU uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const char *method = nullptr) {
     uint hash = external ? ~0u : mod;
+    if (!method && t.start == t.end) hash ^= t.start;
     if (method) {
         for (uint p = 0; method[p]; p++) hash = (hash ^ method[p]) * 16777619u;
     } else {
@@ -1576,7 +1578,9 @@ GPU void index_program(Input b) {
                     return fail(b, i, 3);
             }
             Function f = {};
-            f.base = t[i].start * 8;
+            bool instance = t[i].kind == InstanceRange;
+            f.base = instance ? t[i].start : t[i].start * 8;
+            if (instance) f.limit = t[i++].end;
             f.file = file;
             bool flags = false;
             bool cinit = globals && t[i].kind == '@' && t[i+1].kind == '[' &&
@@ -1852,7 +1856,7 @@ GPU void index_program(Input b) {
                         f.argc++;
                     }
                     f.end = i++;
-                    f.limit = t[f.end].end * 8;
+                    if (!instance) f.limit = t[f.end].end * 8;
                     b.functions[index] = f;
                     continue;
                 }
@@ -2194,7 +2198,7 @@ GPU void index_program(Input b) {
                 while (t[i].kind) i++;
                 f.end = i;
             } else return fail(b, i, 2);
-            f.limit = t[f.end].end * 8;
+            if (!instance) f.limit = t[f.end].end * 8;
             b.functions[id] = f;
         }
     }

@@ -7,3 +7,9 @@ using namespace metal;
 #define GPU inline
 // Avoid cloning the expression parser into every statement and literal site.
 #define GPU_NOINLINE __attribute__((noinline))
+
+struct KernelText {
+    LITERAL const char *data;
+    uint len;
+    char operator[](uint i) const thread { return data[i]; }
+};

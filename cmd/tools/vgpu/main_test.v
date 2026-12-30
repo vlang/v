@@ -4038,3 +4038,107 @@ fn main() { println(leading_zeros_8(1)) }')!
 		}
 	}
 }
+
+fn test_metal_generic_struct_methods() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_generic_structs_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'boxes'))!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, "module main
+struct Pair[K, V] {
+	key K
+mut:
+	value V
+}
+fn (p Pair[K, V]) get() V {
+	return p.value
+}
+fn (mut p Pair[K, V]) set(value V) {
+	p.value = value
+}
+fn make_pair[A, B](a A, b B) Pair[A, B] {
+	return Pair[A, B]{key: a, value: b}
+}
+fn main() {
+	mut a := make_pair[string, int]('one', 7)
+	println(a.key)
+	println(a.get())
+	a.set(42)
+	println(a.get())
+	b := Pair[int, string]{key: 3, value: 'three'}
+	println(b.key)
+	println(b.get())
+}
+")!
+		build(input, program)!
+		local := os.exec([program])
+		assert local.exit_code == 0, local.output
+		assert local.output.trim_space() == 'one\n7\n42\n3\nthree'
+		os.write_file(input, "module main
+struct Trio[A,B,C] {
+	a A
+	b B
+	c C
+}
+fn (t Trio[X,Y,Z]) last() Z { return t.c }
+fn reorder[A,B,C](a A,b B,c C) Trio[B,C,A] {
+	return Trio[B,C,A]{a:b,b:c,c:a}
+}
+struct Cell[T] {
+	value T
+}
+fn cell[T](v T) Cell[T] { return Cell[T]{value:v} }
+fn (c &Cell[T]) get() T { return c.value }
+fn main() {
+	t := reorder[int,string,bool](42, 'answer', true)
+	println(t.a)
+	println(t.b)
+	println(t.last())
+	c := cell[string]('ok')
+	println(c.get())
+}
+")!
+		build(input, program)!
+		forwarded := os.exec([program])
+		assert forwarded.exit_code == 0, forwarded.output
+		assert forwarded.output.trim_space() == 'answer\ntrue\n42\nok'
+		for invalid in [
+			'struct Pair[K,V] { x K y V } fn main() { a := Pair[int,string]{x:1,y:2} }',
+			'struct Pair[K,V] { x K y V } fn main() { a := Pair[int,string]{x:1,y:"s"} b := Pair[string,int]{x:"b",y:2} mut c := a c = b }',
+			'struct Pair[K,V] { x K } fn main() { a := Pair[int]{x:1} }',
+			'struct Pair[K,V] { x K y V } fn (mut p Pair[K,V]) set(v V) { p.y = v } fn main() { a := Pair[int,int]{} a.set(1) }',
+		] {
+			os.write_file(input, invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, invalid
+		}
+		os.write_file(os.join_path(dir, 'boxes/items.v'), 'module boxes
+pub struct Pair[K, V] {
+pub:
+	key K
+	value V
+}
+pub fn make[K, V](k K, v V) Pair[K, V] {
+	return Pair[K, V]{key:k, value:v}
+}
+')!
+		os.write_file(os.join_path(dir, 'boxes/methods.v'), 'module boxes
+pub fn (p &Pair[A, B]) read() B { return p.value }
+')!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import boxes as b
+fn main() {
+	a := b.make[int, string](5, 'five')
+	println(a.read())
+	c := b.Pair[string, int]{key:'a',value:6}
+	println(c.read())
+}
+")!
+		build(dir, program)!
+		imported := os.exec([program])
+		assert imported.exit_code == 0, imported.output
+		assert imported.output.trim_space() == 'five\n6'
+	}
+}

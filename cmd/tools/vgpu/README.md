@@ -17,7 +17,7 @@ repository root on an arm64 Mac with the command line tools installed.
 /tmp/vgpu -o /tmp/hello.o examples/hello_world.v
 /tmp/vgpu -o /tmp/hello examples/hello_world.v
 /tmp/hello
-./vnew -cc clang cmd/tools/vgpu/device/tokenize_test.v
+./vnew -cc clang test cmd/tools/vgpu/device/
 ./vnew -cc clang cmd/tools/vgpu/main_test.v
 ```
 
@@ -43,7 +43,7 @@ The linker combines these two objects, embedding a copy of the native support ob
 and the device sources for reuse.
 The `x2` option runs the newly linked compiler for the second build.
 
-The tokenizer, fixed array dimensions and array instruction emitter live in `device/*.v`.
+The tokenizer, generic specialization and array instruction emitter live in `device/*.v`.
 At bootstrap, `kernel_gen.v` uses the V parser to translate these compiler functions to Metal.
 It accepts a small subset of V with scalar operations, structs and explicit buffer arguments.
 The host parser only reads the embedded compiler sources. Metal tokenizes and compiles user code.
@@ -94,6 +94,14 @@ build selectors are needed.
   or string type. Calls inside a generic can forward `[T]`. Integer specializations support
   `T(n)`, `T{}` and `sizeof(T)`. Type inference and calls with `&T` are unsupported.
   Instances share the declaration's instruction space and count toward the declaration limit.
+- Structs with one to nine type parameters and functions with two to nine parameters
+  accept explicit lists of simple type names. A single-parameter factory can return a
+  generic struct.
+  For example, `Pair[string, int]` specializes `struct Pair[K, V]` and methods declared on
+  `Pair[K, V]`, including mutable and reference receivers. Functions can reorder and forward
+  parameters in return types, constructors and calls. The device expands up to four distinct
+  type combinations per declaration. The expanded tokens must fit in the declaring file's allocation
+  of one slot per source byte. Nested type arguments and inference are unsupported.
 - Method-only interfaces such as `v.backend.Backend` accept structs and struct references
   with matching methods. Convert explicitly with `Backend(value)`, or supply the value
   where an interface is expected, including array elements, arguments, fields and returns.
@@ -374,7 +382,8 @@ The V driver reads files and passes the bytes and offsets to Metal. The Objectiv
 compiles the compute kernels at runtime and submits five ordered dispatches.
 
 1. One worker per file tokenizes its byte range and selects active declarations.
-2. A single worker reserves type identities, resolves imports and constant dependencies,
+2. A single worker finds concrete type arguments, expands generic structs and methods,
+   reserves type identities, resolves imports and constant dependencies,
    and indexes signatures and body spans. It reuses the object buffer for the name table.
    Explicit generic calls reserve one body worker per declaration and concrete type.
    Missing imports request a path by source span. The host appends the files and resubmits.

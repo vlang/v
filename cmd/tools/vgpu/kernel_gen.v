@@ -106,8 +106,8 @@ fn kernel_node(tree &flat.FlatAst, id flat.NodeId) !string {
 		.const_field { return 'enum : uint { ${n.value} = ${parts[0]} };' }
 		.struct_decl { return 'struct ${n.value} {\n' + parts.join('\n') + '\n};' }
 		.field_decl {
-			if n.typ_text() == '[]u32' && parts.len == 0 {
-				return 'GLOBAL uint *${n.value};'
+			if n.typ_text().starts_with('[]') && parts.len == 0 {
+				return 'GLOBAL ${kernel_type(n.typ_text()[2..])!} *${n.value};'
 			}
 			if parts.len == 0 {
 				return '${kernel_type(n.typ_text())!} ${n.value};'
@@ -132,6 +132,7 @@ fn kernel_node(tree &flat.FlatAst, id flat.NodeId) !string {
 		}
 		.param {
 			typ := n.typ_text()
+			if typ == 'string' { return 'KernelText ${n.value}' }
 			if typ.starts_with('[]') || typ.starts_with('&[]') {
 				access := if n.is_mut { '' } else { 'const ' }
 				elem := kernel_type(typ.trim_string_left('&').trim_string_left('[]'))!
@@ -166,6 +167,11 @@ fn kernel_node(tree &flat.FlatAst, id flat.NodeId) !string {
 			}
 		}
 		.char_literal { return kernel_char(n.value) }
+		.string_literal {
+			if n.value.bytes().all(it.is_alnum() || it == `_`) {
+				return 'KernelText{"${n.value}", ${n.value.len}}'
+			}
+		}
 		.ident, .bool_literal { return n.value }
 		.int_literal { return n.value.replace('_', '') }
 		.infix { return '(${parts[0]} ${kernel_op(n.op)!} ${parts[1]})' }
