@@ -122,6 +122,16 @@ Search the language reference with `{"query":"defer"}`. Choose an excerpt from
 
 The documentation of a standard library module or one of its symbols.
 
+Use `strings.Builder.write_string` to look up this method on a specific receiver.
+
+```v
+import strings
+
+mut b := strings.new_builder(8)
+b.write_string('hello')
+assert b.str() == 'hello'
+```
+
 ```json
 {"symbol": "strings"}
 {"symbol": "strings.Builder"}
