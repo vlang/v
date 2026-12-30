@@ -45,8 +45,11 @@ pub mut:
 // needs, the passes that run in order, and what the host must provide.
 pub struct JobMetadata {
 pub mut:
-	schema_version        int
-	name                  string
+	schema_version int
+	name           string
+	// source is the backend-specific program source for the job (for example,
+	// a Metal shader). It is consumed by backends that execute source directly.
+	source                string
 	buffers               []BufferSpec
 	passes                []PassDesc
 	required_capabilities []string
