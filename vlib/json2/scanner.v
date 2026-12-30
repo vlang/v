@@ -421,9 +421,20 @@ pub fn (mut s Scanner) next() !Token {
 // used to set the next token
 @[manualfree]
 fn (mut s Scanner) scan() Token {
-	if s.pos < s.text.len && (s.text[s.pos] == ` ` || s.text[s.pos] == `\t`
-		|| s.text[s.pos] in newlines) {
-		s.move()
+	for s.pos < s.text.len {
+		ch := s.text[s.pos]
+		if ch in newlines {
+			s.pos++
+			if ch == `\r` && s.pos < s.text.len && s.text[s.pos] == `\n` {
+				s.pos++
+			}
+			s.line++
+			s.col = 1
+		} else if ch == ` ` || ch == `\t` {
+			s.move()
+		} else {
+			break
+		}
 	}
 	if s.pos >= s.text.len {
 		return s.tokenize([]u8{}, .eof)

@@ -1359,3 +1359,22 @@ fn test_reader_scanner_tab_is_not_a_newline() {
 	assert token.literal() == '1'
 	assert token.line == 1
 }
+
+fn test_scanner_counts_newlines_after_numbers() {
+	for whitespace, line in {
+		'\n':      2
+		'\r':      2
+		'\r\n':    2
+		'\n \t\n': 3
+		'\t':      1
+	} {
+		mut scanner := json.new_scanner('[1${whitespace},2]')
+		scanner.next()!
+		number := scanner.next()!
+		assert number.literal() == '1'
+		assert number.line == 1
+		comma := scanner.next()!
+		assert comma.kind == .comma
+		assert comma.line == line
+	}
+}
