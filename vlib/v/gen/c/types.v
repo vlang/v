@@ -2876,14 +2876,11 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
 				.bit_not { ~value }
 				else { return none }
 			}
-			if !isnil(g.tc) {
-				// A narrow result wraps in the type of its operand, like the run-time operation.
-				typ := types.unalias_type(g.usable_expr_type(id)).source_type_id()
-				if types.comptime_enum_arith_wraps_in_type(typ) {
-					return g.enum_comptime_integer_cast(result, typ)
-				}
+			if isnil(g.tc) {
+				return result
 			}
-			return result
+			// A narrow result wraps in the type of its operand, like the run-time operation.
+			return types.comptime_enum_wrapped_result(result, g.usable_expr_type(id))
 		}
 		.infix {
 			if node.children_count < 2 {
@@ -2950,9 +2947,7 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
 			if isnil(g.tc) {
 				return result
 			}
-			left_type := g.usable_expr_type(g.a.child(&node, 0))
-			right_type := g.usable_expr_type(g.a.child(&node, 1))
-			return g.tc.comptime_enum_infix_result(&node, result, left_type, right_type, g.usable_expr_type(id))
+			return types.comptime_enum_wrapped_result(result, g.usable_expr_type(id))
 		}
 		.selector {
 			if field := g.enum_decl_selector_ref_field(id, enum_module, enum_name) {

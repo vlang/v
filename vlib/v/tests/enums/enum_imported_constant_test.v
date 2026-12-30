@@ -151,8 +151,21 @@ enum Bitwise32 as u32 {
 	and_neg  = enumlimits.all_u32 & low_bits - 1
 }
 
-enum BitwiseTyped as i64 {
-	typed = u32(5) ^ int(-1)
+const own_typed = u32(5) ^ int(-1)
+
+// The V type of every value is the type of its first operand.
+enum MixedOperands as i64 {
+	bitwise  = u32(5) ^ int(-1)
+	constant = own_typed - 2
+	imported = enumlimits.typed - 1
+	low_bits = ~u32(0) ^ int(-8)
+	narrow   = u8(16) | i8(-100)
+	minus    = u32(11) - int(70000)
+	plus     = i32(13) + u32(4000000000)
+}
+
+enum MixedU32 as u32 {
+	low_bits = ~u32(0) ^ int(-8)
 }
 
 enum WrappedInt {
@@ -162,12 +175,9 @@ enum WrappedInt {
 }
 
 enum Wrapped32 as i64 {
-	zero   = ~u32(0) + 1
-	below  = ~u32(0) - 1
-	sum    = u32(4000000000) + u16(60000)
-	or_neg = u8(16) | i8(-100)
-	typed  = u32(11) - int(70000)
-	mixed  = i32(13) + u32(4000000000)
+	zero  = ~u32(0) + 1
+	below = ~u32(0) - 1
+	sum   = u32(4000000000) + u16(60000)
 }
 
 fn int_storage_index(e IntStorage) int {
@@ -226,26 +236,41 @@ fn test_enum_value_wraps_in_the_promoted_type_like_the_run_time_value() {
 
 fn test_bitwise_enum_value_with_a_negative_operand_equals_the_run_time_value() {
 	mut five, mut three, mut all_u32 := u32(5), u32(3), ~u32(0)
-	mut minus_one := int(-1)
 	assert u32(Bitwise32.literal) == ~five ^ ~0
 	assert u32(Bitwise32.literal) == 5
 	assert u32(Bitwise32.imported) == all_u32 ^ low_bits
 	assert u32(Bitwise32.imported) == 7
 	assert u32(Bitwise32.or_neg) == three | low_bits
 	assert u32(Bitwise32.and_neg) == all_u32 & low_bits - 1
-	assert i64(BitwiseTyped.typed) == i64(five ^ minus_one)
+}
+
+fn test_enum_value_of_mixed_operands_equals_a_variable_that_holds_it() {
+	mut five, mut eleven, mut all_u32 := u32(5), u32(11), ~u32(0)
+	mut minus_one, mut minus_eight, mut big := int(-1), int(-8), int(70000)
+	mut sixteen, mut neg8 := u8(16), i8(-100)
+	mut thirteen, mut big32 := i32(13), u32(4000000000)
+	bitwise := five ^ minus_one
+	imported := enumlimits.typed
+	low := all_u32 ^ minus_eight
+	narrow := sixteen | neg8
+	minus := eleven - big
+	plus := thirteen + big32
+	assert i64(MixedOperands.bitwise) == i64(bitwise)
+	assert i64(MixedOperands.constant) == i64(bitwise) - 2
+	assert i64(MixedOperands.imported) == i64(imported) - 1
+	assert i64(MixedOperands.imported) == i64(bitwise) - 1
+	assert i64(MixedOperands.low_bits) == i64(low)
+	assert u32(MixedU32.low_bits) == low
+	assert u32(MixedU32.low_bits) == 7
+	assert i64(MixedOperands.narrow) == i64(narrow)
+	assert i64(MixedOperands.minus) == i64(minus)
+	assert i64(MixedOperands.plus) == i64(plus)
 }
 
 fn test_32_bit_enum_value_wraps_like_the_run_time_value() {
-	mut zero32, mut big32, mut small32 := u32(0), u32(4000000000), u32(11)
+	mut zero32, mut big32 := u32(0), u32(4000000000)
 	mut word := u16(60000)
-	mut thirteen := i32(13)
-	mut a8, mut neg8 := u8(16), i8(-100)
-	mut typed := int(70000)
 	assert i64(Wrapped32.zero) == i64(~zero32 + 1)
 	assert i64(Wrapped32.below) == i64(~zero32 - 1)
 	assert i64(Wrapped32.sum) == i64(big32 + word)
-	assert i64(Wrapped32.or_neg) == i64(a8 | neg8)
-	assert i64(Wrapped32.typed) == i64(small32 - typed)
-	assert i64(Wrapped32.mixed) == i64(thirteen + big32)
 }

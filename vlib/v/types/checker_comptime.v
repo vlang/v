@@ -1282,11 +1282,7 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
 				else { return none }
 			}
 			// A narrow result wraps in the type of its operand, like the run-time operation.
-			typ := unalias_type(tc.comptime_enum_local_expr_type(id, map[string]Type{})).source_type_id()
-			if comptime_enum_arith_wraps_in_type(typ) {
-				return comptime_enum_integer_cast(result, typ)
-			}
-			return result
+			return comptime_enum_wrapped_result(result, tc.comptime_enum_local_expr_type(id, map[string]Type{}))
 		}
 		.infix {
 			if node.children_count < 2 {
@@ -1294,16 +1290,14 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
 			}
 			left := tc.comptime_static_enum_field_value(tc.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
 			right := tc.comptime_static_enum_field_value(tc.a.child(&node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
-			left_type := tc.comptime_enum_local_expr_type(tc.a.child(&node, 0), map[string]Type{})
-			right_type := tc.comptime_enum_local_expr_type(tc.a.child(&node, 1), map[string]Type{})
 			result_type := tc.comptime_enum_local_expr_type(id, map[string]Type{})
 			typ := if node.op in [.right_shift, .right_shift_unsigned] {
-				left_type
+				tc.comptime_enum_local_expr_type(tc.a.child(&node, 0), map[string]Type{})
 			} else {
 				result_type
 			}
 			result := comptime_enum_infix(node.op, left, right, unalias_type(typ).source_type_id()) or { return none }
-			return tc.comptime_enum_infix_result(&node, result, left_type, right_type, result_type)
+			return comptime_enum_wrapped_result(result, result_type)
 		}
 		.selector {
 			if field := tc.comptime_static_enum_selector_ref_field(id, enum_module, enum_name) {
@@ -1553,62 +1547,16 @@ pub fn comptime_enum_integer_cast(value i64, typ_id u32) i64 {
 	return value
 }
 
-// comptime_enum_arith_wraps_in_type reports whether an operation of the sized integer type
-// typ_id wraps in that type at run time (u8/i8/u16/i16/u32/i32).
-// typ_id is a process-wide source-spelling ID.
-pub fn comptime_enum_arith_wraps_in_type(typ_id u32) bool {
-	return typ_id in [flat.source_type_u8, comptime_source_type_byte, flat.source_type_i8,
-		flat.source_type_u16, flat.source_type_i16, flat.source_type_u32, flat.source_type_i32]
-}
-
-// comptime_enum_infix_result wraps the value of an infix operation in the promoted type of its
-// operands, `typ`, like the run-time operation.
-pub fn (tc &TypeChecker) comptime_enum_infix_result(node &flat.Node, value i64, left &Type, right &Type, typ &Type) i64 {
+// comptime_enum_wrapped_result wraps the result of a prefix or infix operation in its V type `typ`,
+// when that is a sized type of at most 32 bits (u8/i8/u16/i16/u32/i32). A variable or a constant
+// that holds the result has the same value. An inline `i64(u32(5) ^ int(-1))` can differ from it,
+// because C computes operands of mixed types in a promoted type.
+pub fn comptime_enum_wrapped_result(value i64, typ &Type) i64 {
 	typ_id := unalias_type(typ).source_type_id()
-	if !comptime_enum_arith_wraps_in_type(typ_id) {
-		return value
-	}
-	if node.op in [.amp, .pipe, .xor] {
-		// A negative operand sets the bits above a `u32` (`u32(5) ^ -1`), but C has converted it
-		// to `u32`. C computes narrower operands as `int` and does not cast that result back.
-		if typ_id == flat.source_type_u32 && !tc.comptime_enum_has_typed_int_operand(node, left, right) {
-			return comptime_enum_integer_cast(value, typ_id)
-		}
-		return value
-	}
-	if node.op !in [.plus, .minus, .mul, .left_shift, .power] {
-		// A quotient, a remainder or a right shift is not larger than its left operand.
-		return value
-	}
-	if typ_id in [flat.source_type_u32, flat.source_type_i32]
-		&& node.op !in [.left_shift, .power] && !tc.comptime_enum_operands_have_type(node, left, right, typ_id) {
+	if typ_id == flat.source_type_int {
 		return value
 	}
 	return comptime_enum_integer_cast(value, typ_id)
-}
-
-// comptime_enum_operands_have_type reports whether the operands of an infix node promote to the
-// 32-bit type typ_id. The C backend casts only the results of narrower types, so C computes
-// operands without a common V type (`u32(1) - int(2)`, `i32(1) + u32(2)`) in another type.
-fn (tc &TypeChecker) comptime_enum_operands_have_type(node &flat.Node, left &Type, right &Type, typ_id u32) bool {
-	if promoted := infix_integer_promotion_type(left, right) {
-		if unalias_type(promoted).source_type_id() == typ_id {
-			return true
-		}
-	}
-	// An integer literal has no type of its own: it adopts that of the other operand.
-	has_int := unalias_type(left).source_type_id() == flat.source_type_int
-		|| unalias_type(right).source_type_id() == flat.source_type_int
-	return has_int && !tc.comptime_enum_has_typed_int_operand(node, left, right)
-}
-
-// comptime_enum_has_typed_int_operand reports whether an operand of an infix node is an `int`
-// because of a cast, as in `u32(1) - int(2)`, and not an untyped literal.
-fn (tc &TypeChecker) comptime_enum_has_typed_int_operand(node &flat.Node, left &Type, right &Type) bool {
-	return (unalias_type(left).source_type_id() == flat.source_type_int
-		&& tc.int_constant_has_explicit_cast(tc.a.child(node, 0)))
-		|| (unalias_type(right).source_type_id() == flat.source_type_int
-			&& tc.int_constant_has_explicit_cast(tc.a.child(node, 1)))
 }
 
 // comptime_enum_int_storage_value converts the value of a member of an enum without `as` to the
