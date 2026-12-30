@@ -5335,7 +5335,8 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 				r.body_resolve_memo.begin(item.range_lo, item.idx)
 			}
 			node := r.a.nodes[item.idx]
-			if node.typ == 0 || node.typ == flat.source_type_void {
+			if (node.typ == 0 || node.typ == flat.source_type_void)
+				&& !r.ownership_fn_has_fn_literal(item) {
 				if scan_sum_storage {
 					previous_fn := r.ownership_state().cur_fn
 					r.ownership_state().cur_fn = item.name
@@ -5621,6 +5622,20 @@ fn (mut tc TypeChecker) ownership_return_prescan_fn_state_count(name string) int
 		n += 1 + value.len
 	}
 	return n
+}
+
+// ownership_fn_has_fn_literal reports whether the body of an -autofree function holds a function
+// literal, whose returns are scanned with the function, even if the function returns nothing.
+fn (tc &TypeChecker) ownership_fn_has_fn_literal(item OwnershipFnScanItem) bool {
+	if !tc.autofree_mode || item.range_lo < 0 {
+		return false
+	}
+	for i in item.range_lo .. item.idx {
+		if tc.a.nodes[i].kind == .fn_literal {
+			return true
+		}
+	}
+	return false
 }
 
 fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node flat.Node, scan_sum_storage bool) {
@@ -9123,6 +9138,14 @@ fn (mut tc TypeChecker) ownership_prescan_returns_in(fn_name string, id flat.Nod
 	if node.kind == .for_in_stmt {
 		tc.ownership_prescan_for_in_returns_in(fn_name, node, param_names, mut owned_locals, mut local_types)
 		return
+	}
+	if tc.autofree_mode && node.kind == .decl_assign && node.children_count == 2 {
+		// `name := fn () string { ... }`: a call of `name` is a call of the function literal.
+		value_id := tc.ownership_unwrap_expr(tc.a.child(&node, 1))
+		if tc.valid_node_id(value_id) && tc.a.node(value_id).kind == .fn_literal
+			&& !tc.a.child_node(&node, 0).is_mut {
+			tc.ownership_prescan_returned_fn_literal(fn_name, value_id, *tc.a.node(value_id))
+		}
 	}
 	if node.kind in [.decl_assign, .assign, .selector_assign, .index_assign] {
 		tc.ownership_prescan_assign_for_owned_calls(node, mut owned_locals, mut local_types)
