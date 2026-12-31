@@ -1361,6 +1361,50 @@ fn main() {
 	}
 }
 
+fn test_metal_interpolates_struct_fields_and_array_joins() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_interpolation_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'diagnostic')
+		source := r"module main
+
+const backends = ['c', 'fastc', 'arm64', 'amd64', 'wasm']
+
+struct Manifest {
+	id int
+	backend string
+	flags []string
+}
+
+fn main() {
+	path := 'v.mod'
+	m := Manifest{17, 'invalid', ['fast', 'safe']}
+	println('${path}: unknown backend `${m.backend}`; expected ${backends.join(', ')}')
+	println('${m.id}: ${m.flags.join(' + ')}')
+	arr := ['a', 'b', 'c']
+	println('${arr.join('')}/${arr.join('猫')}')
+}
+"
+		os.write_file(input, source)!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.split_into_lines() == [
+			'v.mod: unknown backend `invalid`; expected c, fastc, arm64, amd64, wasm',
+			'17: fast + safe',
+			'abc/a猫b猫c',
+		]
+		for invalid in ['m.unknown', "m.id.join('|')", 'backends.join()', 'backends.join(1)',
+			"arr.join('a', 'b')", "arr.join('|')extra"] {
+			os.write_file(input, source.replace("arr.join('猫')", invalid))!
+			build(input, program) or { continue }
+			assert false, 'accepted interpolation of ${invalid}'
+		}
+	}
+}
+
 fn test_metal_project_test_groups() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_groups_${os.getpid()}')
