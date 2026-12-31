@@ -2220,6 +2220,77 @@ fn main() {
 	}
 }
 
+fn test_metal_forward_array_dimensions() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_dimensions_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v', 'flat')
+		syntax := os.read_file(os.join_path(lib, 'source_type_syntax.c.v'))!
+		types := os.read_file(os.join_path(lib, 'source_types.c.v'))!
+		pages := syntax.split_into_lines().filter(it.starts_with('__global g_source_type_syntax_pages '))
+		size := types.split_into_lines().filter(it.starts_with('const source_type_chunk_count ='))
+		assert pages.len == 1
+		assert size.len == 1
+		use := '@[has_globals]\nmodule main\n' + pages[0] + '
+struct Bucket {
+	slots [bucket_size]u8
+}
+fn main() {
+	b := Bucket{}
+	println(b.slots.len)
+	println(g_source_type_syntax_pages.len)
+	println(g_source_type_syntax_pages[16383] == unsafe { nil })
+}
+'
+		defs := 'module main\n' + size[0] + '
+const bucket_size = 1 << bits
+const bits = 5
+'
+		first := os.join_path(dir, 'a.c.v')
+		second := os.join_path(dir, 'b.c.v')
+		program := os.join_path(dir, 'pages')
+		for forward in [true, false] {
+			os.write_file(first, if forward { use } else { defs })!
+			os.write_file(second, if forward { defs } else { use })!
+			build(dir, program)!
+			run := os.exec([program])
+			assert run.exit_code == 0, run.output
+			assert run.output.trim_space() == '32\n16384\ntrue'
+		}
+		os.write_file(first, use)!
+		for invalid in [defs + 'const bits = 6', defs.replace('bits = 5', 'bits = 18'),
+			defs.replace('bits = 5', 'bits = 5 + 1')] {
+			os.write_file(second, invalid)!
+			build(dir, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		flags := types.split_into_lines().filter(it.starts_with('__global g_source_type_flags '))
+		assert flags.len == 1
+		os.write_file(first, '@[has_globals]\nmodule main\n' + flags[0] + '
+fn main() {
+	println(g_source_type_flags == unsafe { nil })
+	mut words := [2]u64{}
+	unsafe {
+		g_source_type_flags = &words[1]
+		println(g_source_type_flags == &words[1])
+		println(g_source_type_flags != &words[0])
+		g_source_type_flags = nil
+	}
+	println(g_source_type_flags == unsafe { nil })
+}
+')!
+		build(first, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\ntrue\ntrue'
+		os.write_file(first, '@[has_globals]\nmodule main\n' + flags[0] +
+			'\nfn wrong(p &u32) { g_source_type_flags = p } fn main() {}')!
+		build(first, program + '.o') or { return }
+		assert false, 'accepted &u32 for &u64 global'
+	}
+}
+
 fn test_metal_source_type_composition_slots() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_slots_${os.getpid()}')

@@ -210,7 +210,7 @@ build defines. Use explicit input files when other build selectors are needed.
 - Files marked `@[has_globals]` can declare storage such as `__global words = [16]u64{}`.
   They can also initialize globals with a zero-argument function call.
   Typed declarations such as `__global count int` and `__global path [4096]u8` start at
-  zero. Globals of type `voidptr` or `&voidptr` start at nil.
+  zero. Typed pointer globals such as `__global flags &u64` start at nil.
   A typed struct global uses the struct's field defaults. Typed dynamic arrays can use
   a matching empty literal, such as `__global ids []u32 = []u32{}`. Assign integers, booleans,
   structs, struct references, dynamic arrays and callbacks directly, and write individual
@@ -234,12 +234,13 @@ build defines. Use explicit input files when other build selectors are needed.
   pointer. Initialize and destroy each object through pthreads. Direct field reads and writes
   are unsupported. The `@[trusted]` attribute on C declarations preserves argument checks.
 - Fixed arrays of `int`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`, `bool`, `string`, `voidptr`
-  and `thread` accept decimal lengths from 1 to 131072. A length may also name an earlier
+  and `thread` accept decimal lengths from 1 to 131072. A length may also name a
   constant in the same module defined by a decimal literal or a left shift such as
   `const shard_count = 1 << shard_bits`, where the shift count is a literal or a constant
-  defined by an integer literal. Mutable locals and arguments
-  support checked element assignments. A local integer alias such as `type Cc = u8` uses
-  its underlying element type in a fixed array. String elements start empty.
+  defined by an integer literal. Either constant can appear later, even in a different file.
+  Mutable locals and arguments support checked element assignments. A local integer alias
+  such as `type Cc = u8` uses its underlying element type in a fixed array.
+  String elements start empty.
   Use `unsafe { [4096]voidptr{} }` for null pointers.
   Use `[3]int{}` to zero-initialize an array or `[-1, -1, -1]!` for a literal of up to
   4095 elements. Slicing produces a dynamic array.

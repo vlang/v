@@ -685,7 +685,7 @@ GPU bool shift_literal(Input b, uint file, uint i, LOCAL ulong &amount) {
 }
 
 // Dimensions are needed during signature indexing, before constant bodies
-// run. Accept a literal shifted by a literal or an earlier literal constant.
+// run. Accept a literal shifted by a literal or a same-module literal constant.
 GPU uint fixed_dimension(Input b, uint i, uint file) {
     if (b.tokens[i+1].kind != Name) return decimal_size(b, b.tokens[i+1]);
     uint mod = file_module(b, file);
@@ -1293,6 +1293,8 @@ GPU_NOINLINE void reserve_records(Input b) {
     }
 }
 
+GPU uint numeric_end(Input b, uint i);
+
 // Imports append files after their callers. Reserve type identities before
 // reading signatures, so file order never determines whether a type exists.
 GPU_NOINLINE void declare_types(Input b) {
@@ -1316,7 +1318,10 @@ GPU_NOINLINE void declare_types(Input b) {
             bool overlay = word(b, i, "union") && t[i+2].kind == '{';
             bool record = overlay || word(b, i, "struct");
             uint width = record ? type_arguments(b, i+1) : 0;
-            if (!alias && !enumeration && !iface && !(record && t[i+2+width].kind == '{')) continue;
+            // A fixed dimension can be defined later in this module. Reserve
+            // literal and shifted dimensions in the same table as their users.
+            bool dimension = t[i+2].kind == '=' && t[i+3].kind == Number && word(b, i, "const");
+            if (!dimension && !alias && !enumeration && !iface && !(record && t[i+2+width].kind == '{')) continue;
             if (enumeration && t[i+2].kind != '{' && !word(b, i+2, "as")) continue;
             uint slot = function_slot(b, i+1, file_module(b, file), false);
             if (st.count == st.capacity || slot == table_size(b)) return fail(b, i+1, 11);
@@ -1336,6 +1341,13 @@ GPU_NOINLINE void declare_types(Input b) {
             f.result = sum ? SumBase + st.count : bytes ? ByteArrayBase + st.count :
                        integer ? AliasBase + (integer << 16) + st.count : signature ? Void :
                        (iface ? InterfaceBase : enumeration ? EnumBase : Record) + st.count;
+            if (dimension) {
+                f.kind = ConstantDecl;
+                f.result = Void;
+                f.body = i+3;
+                f.end = numeric_end(b, f.body);
+                if (!f.end) return fail(b, f.body, 18);
+            }
             b.functions[st.count++] = f;
             b.object[slot] = st.count;
         }
@@ -2406,7 +2418,10 @@ GPU void index_program(Input b) {
                 }
                 uint previous = b.object[slot];
                 if (previous) {
-                    if (!f.external) return fail(b, i, 4);
+                    // Only the declaration that reserved this name can complete it.
+                    if (f.kind == ConstantDecl && b.functions[previous-1].name == i)
+                        id = previous-1;
+                    else if (!f.external) return fail(b, i, 4);
                 } else {
                     if (st.count == st.capacity) return fail(b, i, 11);
                     b.object[slot] = id + 1;
@@ -2457,8 +2472,7 @@ GPU void index_program(Input b) {
                                 t[i].kind != '{' || t[i+1].kind != '}') return fail(b, i, 3);
                             i += 2;
                         } else if (!fixed_length(type) && !signed_type(type) && !unsigned_type(type) &&
-                                   type != Bool && type != Opaque && type != VoidptrPointer &&
-                                   !record_ref(type) && !callback_type(type) &&
+                                   type != Bool && !pointer_type(type) &&
                                    !(type >= Record && type < Reference && b.functions[type-Record].kind == StructDecl))
                             return fail(b, f.body, 3);
                         f.result = type;
@@ -2596,7 +2610,7 @@ GPU void index_program(Input b) {
                     } else if (t[i].kind == StringLit) f.result = Str;
                     else if (word(b, i, "true") || word(b, i, "false")) f.result = Bool;
                     else {
-                        uint end = numeric_end(b, i);
+                        uint end = previous ? b.functions[id].end : numeric_end(b, i);
                         if (!end) return fail(b, i, 18);
                         b.code[f.base] = 0;
                         b.code[f.base+1] = i;
