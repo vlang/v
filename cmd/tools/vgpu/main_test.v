@@ -12,7 +12,9 @@ fn test_batch_file_boundaries() ! {
 	os.write_file(os.join_path(dir, 'main.v'), 'module main\nfn main() {}')!
 	os.write_file(os.join_path(dir, 'empty.v'), '')!
 	os.write_file(os.join_path(dir, 'skip_test.v'), 'ignored')!
-	os.write_file(os.join_path(dir, 'skip.wasm.v'), 'ignored')!
+	for suffix in ['wasm', 'amd64', 'arm64', 'rv64'] {
+		os.write_file(os.join_path(dir, 'skip.${suffix}.v'), 'ignored')!
+	}
 	os.write_file(os.join_path(dir, 'skip_windows.c.v'), 'ignored')!
 	batch := load_sources(dir)!
 	assert batch.paths.len == 2
@@ -337,7 +339,8 @@ fn test_metal_self_rebuilds_from_source() ! {
 		os.mkdir('platform/outer')!
 		os.mkdir('platform/inner')!
 		os.mkdir('platform/leaf')!
-		os.write_file('platform/leaf/value.v', 'module leaf\npub fn value() int { return 3 }')!
+		os.write_file('platform/leaf/value.v', 'module leaf\npub fn value() int { return helper() }')!
+		os.write_file('platform/leaf/value.c.v', 'module leaf\npub fn value() int { return 99 }\nfn helper() int { return 3 }')!
 		os.write_file('platform/inner/value.v', 'module inner\nimport leaf\n//' + 'x'.repeat(16384) +
 			'\npub fn value() int { return leaf.value() }')!
 		os.write_file('platform/outer/value.v', 'module outer\nimport inner\npub fn value() int { return inner.value() }')!
@@ -345,13 +348,24 @@ fn test_metal_self_rebuilds_from_source() ! {
 		os.write_file('platform/target_darwin.c.v', 'module main\nfn target() int { return 1 }')!
 		os.write_file('platform/fallback_default.v', 'module main\nfn fallback() int { return 2 }')!
 		for file in ['target_default.v', 'target_linux.c.v', 'target_freebsd.v', 'target_amd64.v',
-			'optional_d_linux.v', 'fallback_windows.c.v', 'other.wasm.v'] {
+			'optional_d_linux.v', 'fallback_windows.c.v', 'other.wasm.v', 'other.amd64.v',
+			'other.arm64.v', 'other.rv64.v'] {
 			os.write_file('platform/${file}', 'must be excluded')!
 		}
 		selected := os.exec([second, '-o', 'platform.o', 'platform'])
 		assert selected.exit_code == 0, selected.output
 		mut platform := load_sources('platform')!
 		assert os.read_bytes('platform.o')! == compile(mut platform)!
+		build('platform', './platform_app')!
+		platform_run := os.exec(['./platform_app'])
+		assert platform_run.exit_code == 0 && platform_run.output.trim_space() == '6', platform_run.output
+		for name in ['value.c.v', 'other.c.v'] {
+			os.write_file('platform/leaf/${name}', 'module leaf\npub fn value() int { return 7 }\n' +
+				if name == 'value.c.v' { 'pub fn value() int { return 8 }' } else { '' })!
+			rejected := os.exec([second, '-o', 'bad.o', 'platform'])
+			assert rejected.exit_code != 0 && rejected.output.contains('duplicate function'), rejected.output
+			os.rm('platform/leaf/${name}')!
+		}
 		// The raw object must exclude the GPU's link input spans. Only an
 		// executable needs the prebuilt dependency, and it is linked once.
 		flag_file := os.join_path(@VMODROOT, 'vlib', 'os', 'execute_capture_nix_flag_notd_freestanding.c.v')
@@ -2045,6 +2059,54 @@ fn main() {
 			os.write_file(input, invalid + '\nfn main() {}')!
 			build(input, obj) or { continue }
 			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_union_byte_arrays() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_union_bytes_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'encoding', 'binary', 'unions.v'))!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'bytes')
+		os.write_file(input, src.replace_once('module binary', 'module main') + '
+union Partial {
+mut:
+	word u64
+	bytes [2]u8
+}
+fn set_byte(mut u U32, i int, b u8) {
+	unsafe { u.b[i] = b }
+}
+fn main() {
+	unsafe {
+		mut u := U32{u: u32(0x12345678)}
+		saved := u
+		set_byte(mut u, 2, u8(255))
+		println(u.u == u32(0x12ff5678))
+		println(saved.b[2])
+		println(u.b[0])
+		v := U16{b: [u8(1), 2]!}
+		println(v.u)
+		mut p := Partial{word: u64(0x1122334455667788)}
+		p.bytes = [u8(5), 6]!
+		println(p.word == u64(0x1122334455660605))
+		w := U64{u: u64(0xaabbccdd11223344)}
+		println(w.b[7])
+		f := F32{u: f32(1.0)}
+		println(f.b[3])
+	}
+}')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\n52\n120\n513\ntrue\n170\n63'
+		for fields in ['b [9]u8', 'b []u8', 'b [2]u16', 'b [4]u8 b int'] {
+			os.write_file(input, 'union Bad { ${fields} } fn main() {}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${fields}'
 		}
 	}
 }
@@ -4287,15 +4349,23 @@ fn test_metal_named_byte_array_methods() ! {
 		os.write_file(os.join_path(lib, 'builder.c.v'), 'module strings\n' + decl[0] + '\n' +
 			source_block(src, 'pub fn (mut b Builder) write_byte(')! +
 			source_block(src, 'pub fn (mut b Builder) write_u8(')!)!
-		os.write_file(os.join_path(dir, 'main.v'), 'module main
-import strings
+		jsdoc := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'js', 'jsdoc.v'))!
+		header := 'module main\nimport strings\n' + source_block(jsdoc, 'pub struct JsDoc {')! +
+			source_block(jsdoc, 'pub fn new_jsdoc(')!
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, header + '
+fn length(b &strings.Builder) int { return b.len }
 fn append(mut b strings.Builder, chars ...u8) {
 	for ch in chars { b.write_byte(ch) }
 }
 fn main() {
 	mut b := strings.Builder([]u8{})
 	b.write_u8(65)
+	doc := new_jsdoc(&b)
 	append(mut b, 0x80, 255)
+	println(doc.out.len)
+	println(length(b))
+	println(length(&b))
 	println(b.len)
 	println(b[0])
 	println(b[1..][1])
@@ -4306,7 +4376,16 @@ fn main() {
 		build(dir, program)!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
-		assert result.output.trim_space() == '3\n65\n255\ntrue\n65\n128\n255'
+		assert result.output.trim_space() == '3\n3\n3\n3\n65\n255\ntrue\n65\n128\n255'
+		for invalid in ['mut data := []u8{} println(length(&data))',
+			'mut b := strings.Builder([]u8{}) println(read(&b))'] {
+			os.write_file(input, header + '
+fn length(b &strings.Builder) int { return b.len }
+fn read(data &[]u8) int { return data.len }
+fn main() { ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
 	}
 }
 
@@ -4997,6 +5076,76 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '2\n2\n0\n-1'
+	}
+}
+
+fn test_metal_interface_mutable_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_pass_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'ssa'))!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'ssa', 'optimize', 'pass.v'))!
+		os.write_file(os.join_path(dir, 'ssa', 'module.v'), 'module ssa
+pub struct Module {
+pub mut:
+	total int
+}
+')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'pass')
+		header := 'module main\nimport ssa\n' + source_block(src, 'pub interface Pass {')!
+		os.write_file(input, header + "
+struct PassContext {
+mut:
+	step int
+}
+struct Add { amount int }
+fn (a Add) label() string { return 'add' }
+fn (a Add) run(mut m ssa.Module, mut ctx PassContext) {
+	m.total = m.total + a.amount
+	ctx.step = ctx.step + m.total
+}
+fn apply(p Pass, mut m ssa.Module, mut ctx PassContext) {
+	p.run(mut m, mut ctx)
+	println(p.label())
+}
+interface Adjuster {
+mut:
+	adjust(by int, mut ctx PassContext) int
+}
+fn (a Add) adjust(by int, mut ctx PassContext) int {
+	ctx.step = ctx.step + a.amount + by
+	return ctx.step
+}
+fn main() {
+	mut m := ssa.Module{total: 2}
+	mut ctx := PassContext{step: 3}
+	apply(Add{amount: 5}, mut m, mut ctx)
+	println(m.total)
+	println(ctx.step)
+	mut a := Adjuster(Add{amount: 7})
+	println(a.adjust(4, mut ctx))
+	println(ctx.step)
+}
+")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'add\n7\n10\n21\n21'
+		for invalid in [
+			'fn (w Work) run(x Item) {} fn main() { t := Task(Work{}) }',
+			'fn (w Work) run(mut x Work) {} fn main() { t := Task(Work{}) }',
+			'fn apply(t Task, mut x Item) { t.run(x) } fn main() {}',
+			'fn apply(t Task, x Item) { t.run(mut x) } fn main() {}',
+			'fn apply(t Task, mut x Work) { t.run(mut x) } fn main() {}',
+		] {
+			os.write_file(input, 'interface Task { run(mut x Item) }
+struct Item { n int }
+struct Work {}
+' + invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
 	}
 }
 

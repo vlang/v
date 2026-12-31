@@ -37,15 +37,26 @@ fn load_sources(path string) !Batch {
 fn (mut batch Batch) append_sources(path string, module_id u32) ! {
 	mut paths := [path]
 	if os.is_dir(path) {
-		// Match the standalone reader when the directory includes WASM sources.
-		paths = pref.get_v_files_from_dir(path, [], 'macos').filter(!it.ends_with('.wasm.v'))
+		// Use the portable definitions when a module also has assembly variants.
+		paths = pref.get_v_files_from_dir(path, [], 'macos').filter(!it.ends_with('.wasm.v')
+			&& !it.ends_with('.amd64.v') && !it.ends_with('.arm64.v') && !it.ends_with('.rv64.v'))
 	}
 	if paths.len == 0 {
 		return error('no V sources in ${path}')
 	}
+	// Plain sources precede .c.v files. For a matching pair, encode the
+	// portable file index so Metal can select definitions by name.
+	mut portable := map[string]u32{}
 	for file in paths {
-		// The high bit marks a .c.v source, independently of its module.
-		tag := if file.ends_with('.c.v') { module_id | u32(0x80000000) } else { module_id }
+		mut tag := module_id
+		if file.ends_with('.c.v') {
+			tag |= u32(0x80000000)
+			if index := portable[file[..file.len - 4] + '.v'] {
+				tag = u32(0xa0000000) | index
+			}
+		} else {
+			portable[file] = u32(batch.paths.len)
+		}
 		batch.append_file(file, tag)!
 	}
 }

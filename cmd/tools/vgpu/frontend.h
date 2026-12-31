@@ -19,11 +19,11 @@ struct Function {
 };
 static_assert(sizeof(Token) == 12 && sizeof(Function) <= 64 && sizeof(State) == 32,
               "device buffer layout changed");
-// Share one byte between visibility and the optional '?' or '!' token
-// to keep the device declaration record within its 64-byte allocation.
-enum { Exported = 128 };
+// The optional '?' or '!' token fits in six bits. Keep two flags
+// alongside it so the declaration still fits in 64 bytes.
+enum { Exported = 128, HasCVariant = 64 };
 GPU bool is_exported(Function f) { return f.modifiers & Exported; }
-GPU uint error_kind(Function f) { return f.modifiers & 127; }
+GPU uint error_kind(Function f) { return f.modifiers & 63; }
 
 struct Input {
     GLOBAL uchar *src;
@@ -347,9 +347,12 @@ GPU uint file_tag(Input b, uint file) {
 }
 
 // Opaque inputs carry the requesting '$' token instead of a module ID.
-enum { EmbedTag = 0x40000000u, NeedEmbed = 23 };
+// A paired .c.v input points to the earlier .v file instead of a module.
+// Both file indices and token indices fit below bit 29 (32 MiB input cap).
+enum { EmbedTag = 0x40000000u, PairedTag = 0x20000000u, NeedEmbed = 23 };
 GPU uint file_module(Input b, uint file) {
     uint tag = file_tag(b, file);
+    if (tag & PairedTag) return file_tag(b, tag & (PairedTag-1));
     return tag & EmbedTag ? 0 : tag & 0x7fffffffu;
 }
 
@@ -724,7 +727,7 @@ GPU uint map_pointee(uint type) { return MapBase + (type - MapPointer); }
 GPU bool array_pointer(uint type) { return type >= ArrayPointer && type < NamedPointer; }
 GPU uint array_pointee(uint type) { return ArrayUnit + (type - ArrayPointer); }
 GPU uint array_address_type(uint type) {
-    return type >= ArrayUnit && type < 33u * ArrayUnit && !fixed_length(type) && !named_bytes(type)
+    return type >= ArrayUnit && type < 33u * ArrayUnit && !fixed_length(type)
         ? ArrayPointer + (type - ArrayUnit) : Void;
 }
 GPU bool map_type(uint type) { return type >= MapBase && type < AliasBase; }
@@ -1332,6 +1335,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
                       f.kind == ByteArrayAlias || f.kind == ReferenceAlias || f.kind == EnumDecl) &&
                 (!qualified || is_exported(f))) {
                 if (reference && f.kind == IntegerAlias && !rank && !map) type = AliasPointer + index;
+                else if (reference && f.kind == ByteArrayAlias && !rank && !map) type = array_address_type(f.result);
                 else if (reference) type = record_decl(f.kind) ? Reference + index : Void;
                 else type = f.result;
             }
@@ -1653,7 +1657,8 @@ GPU_NOINLINE uint param_type(Input b, Function f, uint index) {
     uint i = parameter_start(b, f);
     for (uint j = (f.kind == Method || f.kind == InterfaceMethod) ? 1 : 0; j <= index; j++) {
         uint type = Void;
-        if (f.kind == Signature || f.kind == InterfaceMethod || f.external) type = read_type(b, i, f.external != 0, f.file);
+        if (f.kind == Signature || f.external || (f.kind == InterfaceMethod && !(f.mut_args & (1u << j))))
+            type = read_type(b, i, f.external != 0, f.file);
         if (!type) {
             i += (f.mut_args & (1u << j)) ? 2 : 1;
             if ((f.attributes & PackedArgs) && j+1 == f.argc) i += 3;
@@ -1968,8 +1973,13 @@ GPU_NOINLINE void index_interface(Input b, LOCAL uint &i, uint file, uint mod) {
         sig.modifiers = decl.modifiers;
         i += 2;
         while (t[i].kind != ')') {
-            if (sig.argc == 32 || word(b, i, "mut")) return fail(b, i, 3);
-            if (!read_type(b, i, false, file)) {
+            if (sig.argc == 32) return fail(b, i, 3);
+            bool writable = word(b, i, "mut");
+            if (writable) {
+                sig.mut_args |= 1u << sig.argc;
+                i++;
+            }
+            if (writable || !read_type(b, i, false, file)) {
                 if (t[i].kind != Name) return fail(b, i, 3);
                 i++;
                 if (!read_type(b, i, false, file)) return fail(b, i, 3);
@@ -2528,12 +2538,20 @@ GPU_NOINLINE void index_fields(Input b, Function f, uint index, LOCAL uint &i) {
                 field_section(b, j, false);
                 if (j == i) break;
                 if (same(b, i, j)) return fail(b, i, 3);
-                j += 2;
+                j++;
+                if (!record_field_type(b, f, j)) return fail(b, j, 3);
             }
             i++;
-            if (!numeric_type(b, i) && !word(b, i, "voidptr") && !word(b, i, "bool"))
-                return fail(b, i, 3);
-            i++;
+            if (t[i].kind == '[') {
+                uint start = i;
+                uint type = read_type(b, i, false, file);
+                if (!fixed_length(type) || fixed_length(type) > 8 || element_type(type) != U8)
+                    return fail(b, start, 3);
+            } else {
+                if (!numeric_type(b, i) && !word(b, i, "voidptr") && !word(b, i, "bool"))
+                    return fail(b, i, 3);
+                i++;
+            }
             f.argc++;
             continue;
         }
@@ -3249,7 +3267,20 @@ GPU void index_program(Input b) {
                     // Only the declaration that reserved this name can complete it.
                     if (f.kind == ConstantDecl && b.functions[previous-1].name == i)
                         id = previous-1;
-                    else if (!f.external) return fail(b, i, 4);
+                    else if (!f.external) {
+                        // Keep the portable function, but still index C-only helpers.
+                        // A second definition in either file remains an error.
+                        Function prior = b.functions[previous-1];
+                        if (f.kind != Plain || f.specialization || prior.kind != Plain ||
+                            prior.specialization || prior.external || (prior.modifiers & HasCVariant) ||
+                            file_tag(b, file) != (0x80000000u | PairedTag | prior.file))
+                            return fail(b, i, 4);
+                        b.functions[previous-1].modifiers |= HasCVariant;
+                        i++;
+                        uint err = template_function(b, i);
+                        if (err) return fail(b, i, err);
+                        continue;
+                    }
                 } else {
                     if (st.count == st.capacity) return fail(b, i, 11);
                     b.object[slot] = id + 1;
