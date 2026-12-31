@@ -2074,6 +2074,11 @@ fn test_channel_ops() {
 	assert !out.contains('->')
 }
 
+fn test_formatter_preserves_comptime_accessor_zero_values() {
+	source := "fn main() {\n\tx := ?int(5)\n\tprintln(typeof(x).payload_type{})\n\tprintln(typeof(x){})\n\tprintln('__v_comptime_zero')\n}\n"
+	assert vfmt('comptime_accessor_zero', source) == source
+}
+
 fn test_comptime_selector() {
 	out := vfmt('ctsel', 'fn f[T](owned T) {\n\tdrop_owned(owned.\$(field.name))\n}\n')
 	assert out.contains('owned.\$(field.name)')
