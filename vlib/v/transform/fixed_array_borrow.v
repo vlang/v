@@ -27,6 +27,19 @@ struct BorrowParamRef {
 	index int
 }
 
+// release_borrow_dependents decrements the open dependency counts of the entries
+// waiting on `proven_idx` and enqueues those that just became provable. Shared by
+// the fixed-array borrow and call-provenance borrow fixed points.
+fn release_borrow_dependents(dependents [][]int, mut remaining []int, proven_idx int, mut queue []int) {
+	for dependent in dependents[proven_idx] {
+		if remaining[dependent] <= 0 { continue }
+		remaining[dependent]--
+		if remaining[dependent] == 0 {
+			queue << dependent
+		}
+	}
+}
+
 // The AST stays immutable during summary preparation. One mask answers the
 // mention queries for all parameters of a function, including repeated queries
 // of nested calls and selectors. Exact node IDs make collisions harmless.
@@ -217,13 +230,7 @@ fn (mut t Transformer) prepare_fixed_array_borrow_params() {
 			mut summary := t.fixed_array_borrow_params[proven.decl] or { []bool{len: proven.nparams} }
 			summary[proven.index] = true
 			t.fixed_array_borrow_params[proven.decl] = summary
-			for dependent in dependents[proven_idx] {
-				if remaining[dependent] <= 0 { continue }
-				remaining[dependent]--
-				if remaining[dependent] == 0 {
-					queue << dependent
-				}
-			}
+			release_borrow_dependents(dependents, mut remaining, proven_idx, mut queue)
 		}
 	}
 	t.prepare_times.fixed_point = f64(sw.elapsed().microseconds()) / 1000.0
