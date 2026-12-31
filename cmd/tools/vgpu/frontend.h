@@ -9,9 +9,9 @@ enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, Pack
 struct Function {
     uint name, file, body, end;
     uint mut_args;
-    ushort external;
-    uchar argc, second, specialization, modifiers, attributes, kind;
-    uint base, limit, words, offset, error, pos, reloc_count, reloc_start;
+    ushort external, argc, error;
+    uchar second, specialization, modifiers, attributes, kind;
+    uint base, limit, words, offset, pos, reloc_count, reloc_start;
     uint result;
 };
 static_assert(sizeof(Token) == 12 && sizeof(Function) <= 64 && sizeof(State) == 32,
@@ -1217,9 +1217,9 @@ GPU bool field_section(Input b, LOCAL uint &i, bool writable) {
 // The first slot of an embedding record holds the embedded value. The
 // declaration spells the field name and type with a single identifier.
 // Union members share slot zero but need loads and stores of their own width.
-// The field count fits in Function.argc. Keep the offset markers outside
-// both the direct and embedded field ranges.
-enum { MaxFields = 255, EmbeddedOffset = 256, UnionOffset = 512, RequiredFieldBits = 64 };
+// ARM64 unsigned-offset loads and stores have a 12-bit slot index.
+// Keep both markers outside the preceding range of field indices.
+enum { MaxFields = 4096, EmbeddedOffset = MaxFields, UnionOffset = 2 * MaxFields, RequiredFieldBits = 64 };
 GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offset, bool writing) {
     uint i = f.body;
     bool writable = false;
@@ -2457,7 +2457,8 @@ GPU void index_program(Input b) {
                                 t[i].kind != '{' || t[i+1].kind != '}') return fail(b, i, 3);
                             i += 2;
                         } else if (!fixed_length(type) && !signed_type(type) && !unsigned_type(type) &&
-                                   type != Bool && !record_ref(type) && !callback_type(type) &&
+                                   type != Bool && type != Opaque && type != VoidptrPointer &&
+                                   !record_ref(type) && !callback_type(type) &&
                                    !(type >= Record && type < Reference && b.functions[type-Record].kind == StructDecl))
                             return fail(b, f.body, 3);
                         f.result = type;

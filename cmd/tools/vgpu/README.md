@@ -210,7 +210,8 @@ build defines. Use explicit input files when other build selectors are needed.
 - Files marked `@[has_globals]` can declare storage such as `__global words = [16]u64{}`.
   They can also initialize globals with a zero-argument function call.
   Typed declarations such as `__global count int` and `__global path [4096]u8` start at
-  zero. A typed struct global uses the struct's field defaults. Typed dynamic arrays can use
+  zero. Globals of type `voidptr` or `&voidptr` start at nil.
+  A typed struct global uses the struct's field defaults. Typed dynamic arrays can use
   a matching empty literal, such as `__global ids []u32 = []u32{}`. Assign integers, booleans,
   structs, struct references, dynamic arrays and callbacks directly, and write individual
   fixed array elements with bounds checks. Inferred globals declared with `=` stay read-only.
@@ -262,7 +263,7 @@ build defines. Use explicit input files when other build selectors are needed.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
   Mutable unsigned integer fields also accept `&=` to clear bits using a mask.
-  Structs support up to 255 fields. Only the first 64 can be marked `@[required]`.
+  Structs support up to 4096 fields. Only the first 64 can be marked `@[required]`.
   Struct literals must supply each required field. In a `.c.v` file,
   record references, typed pointers and `voidptr` fields can default to `nil`. In other files
   use `unsafe { nil }`. V fields can store `&string` and `&voidptr` as distinct pointer types.

@@ -2151,9 +2151,15 @@ fn test_metal_source_type_layout_defaults() ! {
 			|| it.starts_with('const source_type_syntax_zero_layout ='))
 		assert constants.len == 2
 		input := os.join_path(dir, 'main.c.v')
-		os.write_file(input, 'module main\n' + source_block(src, 'pub struct SourceTypeSyntax {')! +
+		globals := src.split_into_lines().filter(it.starts_with('__global g_source_type_syntax_empty ')
+			|| it.starts_with('__global g_source_type_syntax_entries '))
+		assert globals.len == 2
+		os.write_file(input, '@[has_globals]\nmodule main\n' + globals.join('\n') + '\n' +
+			source_block(src, 'pub struct SourceTypeSyntax {')! +
 			source_block(src, 'struct SourceTypeSyntaxLayout {')! + constants.join('\n') + '
 fn main() {
+	println(g_source_type_syntax_empty == unsafe { nil })
+	println(g_source_type_syntax_entries == unsafe { nil })
 	first := SourceTypeSyntax{}
 	second := SourceTypeSyntax{}
 	println(first.layout.scalar_present.len)
@@ -2168,7 +2174,7 @@ fn main() {
 		build(input, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '2\n0\ntrue\ntrue'
+		assert run.output.trim_space() == 'true\ntrue\n2\n0\ntrue\ntrue'
 		os.write_file(input, 'module main
 @[heap]
 struct PkgconfigConditions {
@@ -2681,30 +2687,33 @@ fn test_metal_large_struct_fields() ! {
 		input := os.join_path(dir, 'main.v')
 		program := os.join_path(dir, 'large')
 		mut fields := ''
-		for i in 0 .. 255 {
+		for i in 0 .. 4096 {
 			fields += 'field_${i} int' + if i == 63 { ' @[required]\n' } else { '\n' }
 		}
 		header := 'struct Large {\nmut:\n' + fields + '}\n'
 		os.write_file(input, header + '
 fn main() {
-	mut item := Large{field_63: 63, field_64: 64, field_128: 128, field_254: 254}
+	mut item := Large{field_63: 63, field_64: 64, field_128: 128, field_254: 254, field_4095: 7}
 	original := item
 	item.field_254 = 255
+	item.field_4095 = 9
 	println(item.field_63)
 	println(item.field_64)
 	println(item.field_128)
 	println(original.field_254)
 	println(item.field_254)
+	println(original.field_4095)
+	println(item.field_4095)
 }
 ')!
 		build(input, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '63\n64\n128\n254\n255'
+		assert run.output.trim_space() == '63\n64\n128\n254\n255\n7\n9'
 		for invalid in [
 			header + 'fn main() { item := Large{field_95: 1} }',
 			header.replace('field_64 int', 'field_64 int @[required]') + 'fn main() {}',
-			header.replace('field_254 int', 'field_254 int\nextra int') + 'fn main() {}',
+			header.replace('field_4095 int', 'field_4095 int\nextra int') + 'fn main() {}',
 		] {
 			os.write_file(input, invalid)!
 			build(input, program + '.o') or { continue }
