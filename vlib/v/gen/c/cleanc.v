@@ -30504,10 +30504,12 @@ fn (mut g FlatGen) is_const_expr_inner(id flat.NodeId, mut visiting map[int]bool
 		.struct_init {
 			// Sum constructors lower to struct initializers with nested payload
 			// compound literals, which need runtime storage on GCC.
-			if g.struct_init_is_lowered_sum_literal(node)
-				|| cgen_unalias_type(g.tc.parse_type(node.source_value_id())) is types.SumType {
+			init_type := cgen_unalias_type(g.tc.parse_type(node.source_value_id()))
+			if g.struct_init_is_lowered_sum_literal(node) || init_type is types.SumType {
 				return false
 			}
+			// A call creates the channel.
+			if init_type is types.Channel { return false }
 			if g.struct_needs_default_init(node.source_value_id()) {
 				return false
 			}
