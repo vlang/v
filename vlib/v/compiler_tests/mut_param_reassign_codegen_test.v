@@ -1,8 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn mut_param_reassign_fixture_dir() string {
-	return os.join_path(os.vtmp_dir(), 'v_mut_param_reassign_${tempname.unique_token()}')
+	return testdir.create('v_mut_param_reassign') or { panic(err) }
 }
 
 struct MutParamReassignCase {

@@ -173,6 +173,18 @@ fn main() {
 }
 ```
 
+Use `err.msg()` in a Result's `or` block. The `IError` interface has no `message` field.
+
+```v failcompile
+fn fail() ! {
+	return error('test')
+}
+
+fn main() {
+	fail() or { println(err.message) }
+}
+```
+
 The block of `or` supplies a fallback value or leaves with `return`, `break`,
 `continue` or `panic`. A `return` there follows the enclosing function's return
 type, not the type of the call that failed. `err` exists only in the block of a

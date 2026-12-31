@@ -9397,9 +9397,24 @@ fn (mut t Transformer) infer_generic_call_args_with_explicit(decl GenericFnDecl,
 		}
 		// V accepts the full legacy spelling `value.method[T, U]()` as well as
 		// `value.method[U]()`. The receiver's `T` is already inferred from value;
-		// only the trailing method-level arguments seed this specialization.
-		if method_param_count > 0 && explicit_ids.len == receiver_params.len + method_param_count {
-			method_explicit = explicit[receiver_params.len..].clone()
+		// only the method-level arguments seed this specialization.
+		if method_param_count > 0 {
+			declared := generic_declared_param_names(decl.node)
+			receiver_arg_count := t.generic_receiver_type_args(decl).len
+			start := if explicit.len in [declared.len, receiver_arg_count + declared.len] {
+				explicit.len - declared.len
+			} else if explicit.len == param_names.len {
+				// An inferred list, which an earlier pass recorded in the order of `param_names`.
+				0
+			} else {
+				-1
+			}
+			if start >= 0 {
+				method_explicit = []u32{cap: declared.len}
+				for i, name in declared {
+					if name !in receiver_params { method_explicit << explicit[start + i] }
+				}
+			}
 		}
 	}
 	if param_names.len == 0 || method_explicit.len > param_names.len { return none }
@@ -9429,6 +9444,48 @@ fn (mut t Transformer) infer_generic_call_args_with_explicit(decl GenericFnDecl,
 	}
 	if explicit_idx != method_explicit.len { return none }
 	return (t.infer_generic_call_args_seeded(decl, id, node, call_module, mut inferred)?).clone()
+}
+
+// generic_declared_param_names returns the type parameters that a function declares after its name.
+fn generic_declared_param_names(node Node) []string {
+	mut names := []string{}
+	for raw_param in node.generic_params() {
+		param := generic_param_name_from_decl_param(raw_param)
+		if param.len > 0 { names << param }
+	}
+	return names
+}
+
+// generic_receiver_type_args returns the type arguments that the declaration of a method gives to
+// the type of its receiver: `[]T` for `fn (h Holder[[]T]) names[U]()`.
+fn (t &Transformer) generic_receiver_type_args(decl GenericFnDecl) []u32 {
+	for i in 0 .. decl.node.children_count {
+		child := t.a.child_node(&decl.node, i)
+		if child.kind != .param { continue }
+		syntax := source_type_syntax(pointer_base(generic_inference_param_type(child)))
+		if syntax.generic_app_valid() { return syntax.generic_app_args().clone() }
+		break
+	}
+	return []u32{}
+}
+
+// explicit_method_type_args returns the type parameters of the method `decl` that `args`, the list
+// in the source of a call, fixes. The list has the parameters that the method declares, `[string]`
+// for `names[U]`, or the arguments of the receiver before them: `[[]int, string]` for a
+// `Holder[[]T]`, which makes `T` an `int`.
+fn (t &Transformer) explicit_method_type_args(decl GenericFnDecl, args []u32) map[string]u32 {
+	mut fixed := map[string]u32{}
+	declared := generic_declared_param_names(decl.node)
+	receiver_args := t.generic_receiver_type_args(decl)
+	if args.len !in [declared.len, receiver_args.len + declared.len] { return fixed }
+	receiver_count := args.len - declared.len
+	for i, name in declared {
+		fixed[name] = args[receiver_count + i]
+	}
+	for i in 0 .. receiver_count {
+		t.infer_generic_type_args(receiver_args[i], args[i], mut fixed)
+	}
+	return fixed
 }
 
 fn (mut t Transformer) infer_generic_call_args_seeded(decl GenericFnDecl, _id NodeId, node Node, call_module string, mut inferred map[string]u32) ?[]u32 {
@@ -10542,6 +10599,8 @@ fn (t &Transformer) generic_arg_expr_type(id NodeId) u32 {
 			}
 			if t.in_monomorphize_scan && t.cloning_generic_fn_depth == 0 && !isnil(t.tc)
 				&& node.children_count > 0 {
+				parsed_type := t.parsed_mutable_value_type(t.first_child(node))
+				if parsed_type != 0 { return array_of(parsed_type) }
 				if checked := t.tc.expr_type(t.first_child(node)) {
 					checked_id := checked.source_type_id()
 					if generic_inference_arg_type_usable(checked_id)
@@ -10588,8 +10647,14 @@ fn (t &Transformer) generic_arg_expr_type(id NodeId) u32 {
 				if right_type != 0 { return right_type }
 			}
 		}
-		.prefix, .paren {
+		.prefix {
 			if node.children_count > 0 { return t.first_child_type(node) }
+		}
+		.paren {
+			if node.children_count > 0 { return t.generic_arg_expr_type(t.first_child(node)) }
+		}
+		.dump_expr {
+			if typ := t.dumped_value_type(id) { return typ }
 		}
 		.index {
 			typ_type := t.node_type(id)
@@ -10665,6 +10730,11 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 	if view_type := mut_optional_arg_view_type(node) {
 		// The `&?&T` built for a `mut a ?T` parameter: `T` is the payload's type.
 		return view_type
+	}
+	if node.kind in [.paren, .dump_expr] && node.children_count == 1 {
+		// Transparent wrappers have the type of their operand. Their own type is read from
+		// the operand's binding, which can be the pointer that stores a mutable variable.
+		return t.generic_call_arg_type_for_inference(t.first_child(node))
 	}
 	if t.scans_parsed_tree && t.cloning_generic_fn_depth == 0 && !isnil(t.tc) {
 		// A tree that was not lowered still has `s` here, where a build has the
@@ -10847,7 +10917,7 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		var_typ := t.var_type(node.value_text())
 
 		raw_var_typ := t.raw_var_type(node.value_text())
-		scoped_var_typ := (if raw_var_typ != 0 {
+		scoped_var_typ := t.pointer_storage_read_type(node.value_text(), if raw_var_typ != 0 {
 			raw_var_typ
 		} else {
 			var_typ
@@ -10864,7 +10934,7 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 				if fn_name_id := fn_value_type_name_from_type(checked) {
 					return t.normalize_type_alias(fn_name_id)
 				}
-				checked_id := checked.source_type_id()
+				checked_id := t.pointer_storage_read_type(node.value_text(), checked.source_type_id())
 				if generic_inference_arg_type_usable(checked_id)
 					&& !t.generic_arg_is_unresolved(t.normalize_type_alias(checked_id)) {
 					return t.generic_inference_argument_type(checked_id, t.node_module_or(int(id),
@@ -10899,6 +10969,20 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		typ = t.generic_arg_expr_type(id)
 	}
 	return typ
+}
+
+// pointer_storage_read_type returns the type that the local `name` reads as when `typ` is the
+// pointer that stores it: a `for mut` binding, a mutable capture, a local moved to the heap or
+// a `mut` interface parameter is a `&T`, but its value is a `T`. Other types, also a `&T` held
+// in such storage, are returned as they are.
+fn (t &Transformer) pointer_storage_read_type(name string, typ u32) u32 {
+	if !is_pointer_type(typ) { return typ }
+	if !t.pointer_value_rvalues[name] && !t.fixed_array_value_rvalues[name]
+		&& !(t.mut_param_values[name] && t.is_interface_type(raw_base(typ))) {
+		return typ
+	}
+	if t.normalize_type_alias(typ) != t.normalize_type_alias(t.var_type(name)) { return typ }
+	return raw_base(typ)
 }
 
 fn generic_inference_arg_type_usable(typ_id u32) bool {
@@ -11435,8 +11519,13 @@ fn (t &Transformer) infer_generic_fn_type_args(param_id u32, arg_id u32, mut inf
 		t.infer_generic_type_args(source_type_syntax(p_param).parameter_type(),
 			source_type_syntax(a.function_params()[i]).parameter_type(), mut inferred)
 	}
-	if p.function_result() != 0 && a.function_result() != 0 {
-		t.infer_generic_type_args(p.function_result(), a.function_result(), mut inferred)
+	result := p.function_result()
+	if result == 0 { return }
+	if a.function_result() != 0 {
+		t.infer_generic_type_args(result, a.function_result(), mut inferred)
+	} else if flat.source_type_query(result).has(.generic_fn_name) {
+		// An omitted callback return type binds a direct result parameter to void.
+		t.infer_generic_type_args(result, flat.source_type_void, mut inferred)
 	}
 }
 
@@ -11873,14 +11962,24 @@ fn (mut t Transformer) generic_clone_call_type_args(node Node, decl GenericFnDec
 		param_idx++
 	}
 	if explicit_source_ids := t.explicit_generic_call_args(node, t.cur_module) {
-		names := if explicit_source_ids.len == param_names.len {
-			param_names
+		if is_receiver && t.call_has_source_generic_args(node) {
+			mut explicit_args := []u32{cap: explicit_source_ids.len}
+			for source_id in explicit_source_ids {
+				explicit_args << t.subst_type(source_id, args_ids)
+			}
+			for name, arg_id in t.explicit_method_type_args(decl, explicit_args) {
+				inferred[name] = arg_id
+			}
 		} else {
-			param_names.filter(it !in receiver_params)
-		}
-		for i, name in names {
-			if i < explicit_source_ids.len {
-				inferred[name] = t.subst_type(explicit_source_ids[i], args_ids)
+			names := if explicit_source_ids.len == param_names.len {
+				param_names
+			} else {
+				param_names.filter(it !in receiver_params)
+			}
+			for i, name in names {
+				if i < explicit_source_ids.len {
+					inferred[name] = t.subst_type(explicit_source_ids[i], args_ids)
+				}
 			}
 		}
 	} else if node.children_count > 0 {
@@ -12788,7 +12887,6 @@ fn (mut t Transformer) seed_cloned_generic_for_in_bindings(node Node, key_id Nod
 		}
 	}
 	if elem == 0 { return }
-	if indexed && node.op == .amp { elem = pointer_to(elem) }
 	t.annotate(item_id, elem)
 	t.set_var_type(t.node_value(item_id).value, elem)
 }
@@ -13292,15 +13390,17 @@ fn is_lowered_map_key_temp_name(name string) bool {
 // `param_names`, in their order) that give a type parameter the method repeats
 // from its receiver another type than the cloned receiver fixes, and sets them
 // to that type: `b.own[int]()` in the instance of a generic function where `b`
-// is a `Box[string]` (see types.TypeChecker.explicit_receiver_type_args).
+// is a `Box[string]` (see types.TypeChecker.explicit_receiver_type_args). The
+// same goes for `receiver_list`, the arguments of the receiver in a full list.
 // `callee_id` is the cloned callee. A build leaves them as they are.
-fn (mut t Transformer) hold_receiver_type_args(decl GenericFnDecl, callee_id NodeId, node Node, param_names []string, mut call_args []u32) {
-	if isnil(t.tc) || !t.tc.check_concrete_generic_bodies || call_args.len != param_names.len
+fn (mut t Transformer) hold_receiver_type_args(decl GenericFnDecl, callee_id NodeId, node Node, param_names []string, receiver_list []u32, mut call_args []u32) {
+	if isnil(t.tc) || !t.tc.check_concrete_generic_bodies
+		|| (call_args.len != param_names.len && receiver_list.len == 0)
 		|| !t.valid_node_id(callee_id) {
 		return
 	}
 	receiver_params := t.generic_receiver_param_names(decl)
-	if !param_names.any(it in receiver_params) { return }
+	if receiver_list.len == 0 && !param_names.any(it in receiver_params) { return }
 	mut callee := t.node_value(callee_id)
 	if is_index(callee) && callee.value != 'range' {
 		callee = t.a.nodes[int(t.first_child(callee))]
@@ -13309,19 +13409,47 @@ fn (mut t Transformer) hold_receiver_type_args(decl GenericFnDecl, callee_id Nod
 	receiver_type_id := t.generic_call_arg_type_for_inference(t.first_child(callee))
 	if receiver_type_id == 0 || t.generic_arg_is_unresolved(receiver_type_id) { return }
 	fixed := t.receiver_fixed_type_args(decl, receiver_type_id)
-	for i, param in param_names {
-		if param !in receiver_params { continue }
-		receiver_arg_id := fixed[param] or { continue }
-		if receiver_arg_id == call_args[i] { continue }
-		expected_id := t.tc.parse_type(receiver_arg_id).source_type_id()
-		given_id := t.tc.parse_type(call_args[i]).source_type_id()
-		if expected_id == given_id { continue }
-		expected := source_type_name(expected_id)
-		given := source_type_name(given_id)
-		t.tc.report_receiver_type_arg_mismatch(t.cur_file, node.pos, decl.node.value_text().all_after_last('.'),
-			param, t.tc.parse_type(receiver_type_id).name().trim_left('&'), expected, given)
-		call_args[i] = receiver_arg_id
+	mut held := false
+	if call_args.len == param_names.len {
+		for i, param in param_names {
+			if param !in receiver_params { continue }
+			receiver_arg_id := fixed[param] or { continue }
+			if t.report_wrong_receiver_type_arg(decl, node, receiver_type_id, param, receiver_arg_id,
+				call_args[i])
+			{
+				call_args[i] = receiver_arg_id
+				held = true
+			}
+		}
 	}
+	if held { return }
+	mut fixed_params := []u32{cap: fixed.len}
+	mut fixed_args := []u32{cap: fixed.len}
+	for name, arg_id in fixed {
+		fixed_params << source_type_id(name)
+		fixed_args << arg_id
+	}
+	for i, declared_arg in t.generic_receiver_type_args(decl) {
+		if i >= receiver_list.len { break }
+		expected := types.subst_generic_text(declared_arg, fixed_args, fixed_params)
+		if t.generic_arg_is_unresolved(expected) { continue }
+		t.report_wrong_receiver_type_arg(decl, node, receiver_type_id, source_type_name(declared_arg),
+			expected, receiver_list[i])
+	}
+}
+
+// report_wrong_receiver_type_arg reports whether `given_type` is another type than `expected_type`,
+// which the receiver of the type `receiver_type` fixes for `param`, and has the check record it.
+fn (mut t Transformer) report_wrong_receiver_type_arg(decl GenericFnDecl, node Node, receiver_type u32, param string, expected_type u32, given_type u32) bool {
+	if expected_type == given_type { return false }
+	expected_id := t.tc.parse_type(expected_type).source_type_id()
+	given_id := t.tc.parse_type(given_type).source_type_id()
+	if expected_id == given_id { return false }
+	expected := source_type_name(expected_id)
+	given := source_type_name(given_id)
+	t.tc.report_receiver_type_arg_mismatch(t.cur_file, node.pos, decl.node.value_text().all_after_last('.'),
+		param, t.tc.parse_type(receiver_type).name().trim_left('&'), expected, given)
+	return true
 }
 
 // receiver_fixed_type_args returns the types that a receiver of the type
@@ -13354,18 +13482,30 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
 	if param_names.len == 0 { return 0 }
 	mut call_args := []u32{}
 	if explicit_source_ids := t.explicit_generic_call_args(node, t.cur_module) {
-		if is_receiver && explicit_source_ids.len < param_names.len {
-			// A partial method list pins only method-level parameters; the receiver's
-			// generic arguments must be inferred from the fully cloned receiver below.
-			return 0
-		}
 		for arg_source_id in explicit_source_ids {
 			call_args << t.resolve_substituted_type_text(t.subst_type(arg_source_id, args_ids))
 		}
-		// A full list spells the receiver's parameters too: the cloned receiver
-		// fixes them.
 		if is_receiver {
-			t.hold_receiver_type_args(decl, children[0], node, param_names, mut call_args)
+			mut receiver_list := []u32{}
+			if t.call_has_source_generic_args(node) {
+				fixed := t.explicit_method_type_args(decl, call_args)
+				declared_count := generic_declared_param_names(decl.node).len
+				if call_args.len > declared_count {
+					receiver_list = call_args[..call_args.len - declared_count].clone()
+				}
+				call_args = []u32{cap: param_names.len}
+				for name in param_names {
+					if name in fixed { call_args << fixed[name] }
+				}
+			}
+			// A full list spells the receiver's parameters too: the cloned receiver
+			// fixes them.
+			t.hold_receiver_type_args(decl, children[0], node, param_names, receiver_list, mut call_args)
+			if call_args.len < param_names.len {
+				// A partial method list pins only method-level parameters; the receiver's
+				// generic arguments must be inferred from the fully cloned receiver below.
+				return 0
+			}
 		}
 	} else {
 		callee_id := children[0]

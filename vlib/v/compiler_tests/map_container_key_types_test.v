@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_map_container_key_types() ! {
-	dir := os.join_path(os.vtmp_dir(), 'map_keys_${tempname.unique_token()}')
-	os.mkdir_all(dir)!
+	dir := testdir.create('map_keys')!
 	defer { os.rmdir_all(dir) or {} }
 	path := os.join_path(dir, 'main.v')
 	args := [@VEXE, '-nocolor', '-o', os.join_path(dir, 'out.c'), path]

@@ -1,5 +1,4 @@
 // vtest ownership
-import arrays.parallel
 import os
 
 const generic_map_array_source = "module main
@@ -49,10 +48,11 @@ fn test_autofree_generic_map_array_value_stays_independent() ! {
 				'none', ...flags, ...mode, '-o', output, 'run', source]
 		}
 	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
-	for i, out in results {
+	mut jobs := []thread os.Result{cap: commands.len}
+	for command in commands {
+		jobs << spawn os.exec(command)
+	}
+	for i, out in jobs.wait() {
 		assert out.exit_code == 0, '${commands[i]}: ${out.output}'
 		assert out.output.trim_space() == 'ok', '${commands[i]}: ${out.output}'
 	}

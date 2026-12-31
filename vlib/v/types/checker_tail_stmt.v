@@ -6933,7 +6933,7 @@ fn (mut tc TypeChecker) infer_generic_struct_init_param_texts(node flat.Node, ba
 		if field_type_text == 0 {
 			field_type_text = field_type.source_type_id()
 		}
-		actual := tc.resolve_type(value_id)
+		actual := tc.mutable_value_type(value_id, tc.resolve_type(value_id))
 		tc.infer_generic_type_text_from_type(field_type_text, actual, params, mut inferred)
 	}
 	return inferred
@@ -8606,13 +8606,8 @@ fn (tc &TypeChecker) selector_type(_id flat.NodeId, node flat.Node) ?Type {
 			return typ
 		}
 	}
-	if node.value in ['message', '_object'] && is_builtin_ierror_name(clean.source_type_id()) {
-		if node.value == 'message' {
-			return builtin_string_type
-		}
-		if node.value == '_object' {
-			return *tc.parse_type(flat.source_type_voidptr)
-		}
+	if node.value == '_object' && is_builtin_ierror_name(clean.source_type_id()) {
+		return *tc.parse_type(flat.source_type_voidptr)
 	}
 	if clean is SumType {
 		if typ := tc.sum_shared_field_type(clean, node.value) {
@@ -12527,6 +12522,12 @@ fn (tc &TypeChecker) const_int_cast_text_value(text string, module_name string, 
 }
 
 fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
+	mut resolving := map[string]bool{}
+	return tc.const_int_enum_selector_value_resolving(text, mut resolving)
+}
+
+// const_int_enum_selector_value_resolving evaluates only the enum fields that the value needs.
+fn (tc &TypeChecker) const_int_enum_selector_value_resolving(text string, mut resolving map[string]bool) ?int {
 	expr := trimmed_space(text)
 	dot := expr.last_index_u8(`.`)
 	if dot <= 0 || dot >= expr.len - 1 {
@@ -12534,7 +12535,7 @@ fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
 	}
 	enum_name_id := tc.resolve_enum_name(flat.source_type_id(trimmed_space(expr[..dot]))) or { return none }
 	field := tc.enum_field_name(enum_name_id, trimmed_space(expr[dot + 1..])) or { return none }
-	for item in tc.comptime_static_enum_decl_value_cases(enum_name_id) {
+	for item in tc.comptime_static_enum_decl_value_cases_resolving(enum_name_id, field, mut resolving) {
 		if item.name == field && item.has_value {
 			if item.value_from_c {
 				return none

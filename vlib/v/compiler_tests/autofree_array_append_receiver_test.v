@@ -1,5 +1,4 @@
 // vtest ownership
-import arrays.parallel
 import os
 import v.cmdexec
 
@@ -178,17 +177,19 @@ fn test_autofree_array_append_copies_borrowed_receiver_fields() {
 			}
 		}
 	}
-	results := parallel.amap(cases, fn [source] (fixture AppendReceiverCase) os.Result {
+	mut jobs := []thread os.Result{cap: cases.len}
+	for fixture in cases {
 		mut args := ['-nocache', '-gc', 'none', ...fixture.mode]
 		if fixture.autofree {
 			args << '-autofree'
 		}
 		args << ['-o', fixture.c_path, source]
-		return cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+		jobs << spawn cmdexec.run_in_merged_with_env(@VEXE, args, '', {
 			'VFLAGS':               ''
 			'VTOOLS_CACHE_VERBOSE': ''
 		})
-	}, workers: 4)
+	}
+	results := jobs.wait()
 	for i, fixture in cases {
 		compiled := results[i]
 		context := 'autofree=${fixture.autofree}, mode=${fixture.mode}'

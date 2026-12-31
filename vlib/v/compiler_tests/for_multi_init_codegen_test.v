@@ -1,10 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn for_multi_init_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v_for_multi_init_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create('v_for_multi_init') or { panic(err) }
 }
 
 fn for_multi_init_run_bad(name string, source string) string {
@@ -19,7 +17,7 @@ fn for_multi_init_run_bad(name string, source string) string {
 	return result.output
 }
 
-const for_loop_root = os.join_path(os.vtmp_dir(), 'v_for_multi_init_${tempname.unique_token()}')
+const for_loop_root = for_multi_init_fixture_dir()
 
 fn testsuite_end() {
 	os.rmdir_all(for_loop_root) or {}
@@ -31,7 +29,6 @@ fn for_loop_binary() !string {
 	if os.is_file(bin) {
 		return bin
 	}
-	os.mkdir_all(for_loop_root)!
 	src := os.join_path(for_loop_root, 'v_for_loop_runtime.v')
 	// The empty-post loop must leave following_iterator as a top-level declaration.
 	os.write_file(src, 'struct Iter {

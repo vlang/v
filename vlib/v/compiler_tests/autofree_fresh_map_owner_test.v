@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 const autofree_fresh_map_owner_source = r"fn mk() map[string]string {
@@ -178,9 +177,11 @@ const map_owner_compiler = [@VEXE, '-no-retry-compilation', '-no-memory-limit', 
 	'-gc', 'none']
 
 fn run_map_owner_commands(commands [][]string) []os.Result {
-	return parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
+	mut jobs := []thread os.Result{cap: commands.len}
+	for command in commands {
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 // Under -autofree, a map local set from a call that returns a new map (a map literal or a

@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 struct ConstMapRangeCase {
 	name     string
@@ -8,8 +8,7 @@ struct ConstMapRangeCase {
 }
 
 fn run_v_const_map_range_programs(cases []ConstMapRangeCase) {
-	root := os.join_path(os.vtmp_dir(), 'v_const_map_range_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_const_map_range') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	mut imports := []string{cap: cases.len}
 	mut calls := []string{cap: cases.len}

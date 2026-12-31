@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn generic_struct_str_write_project(root string, main_source string) string {
 	os.mkdir_all(os.join_path(root, 'gr')) or { panic(err) }
@@ -141,7 +141,7 @@ pub fn (holder Box[T]) str() string {
 	return os.join_path(root, 'main.v')
 }
 
-const generic_struct_str_root = os.join_path(os.vtmp_dir(), 'v_generic_struct_str_${tempname.unique_token()}')
+const generic_struct_str_root = testdir.create('v_generic_struct_str') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(generic_struct_str_root) or {}

@@ -63,8 +63,8 @@ Options:
                         in the comments.
 
 For HTML mode:
-  -inline-assets  Embeds the contents of the CSS and JS assets into the
-                  webpage directly.
+  -inline-assets  Embeds the contents of the CSS and JS assets, and of the
+                  fonts, into the webpage directly.
   -theme-dir      The directory for doc theme template
                   HTML output tracks generated CSS and JS in .vdoc-assets so it can
                   refresh unchanged copies without replacing edited or untracked files.

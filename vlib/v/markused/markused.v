@@ -166,6 +166,13 @@ pub fn mark_used_for_tests_with_generic_usage(a &flat.FlatAst, tc &types.TypeChe
 	return mark_used_with_test_files(a, tc, file_map, map[string]bool{}, false, true, false, true, unsafe { nil }, unsafe { nil }, false, unsafe { nil }, false)
 }
 
+// mark_used_for_wasm_with_generic_usage roots every main-module function so
+// library-style WebAssembly modules without `fn main()` still discover generics.
+pub fn mark_used_for_wasm_with_generic_usage(a &flat.FlatAst, tc &types.TypeChecker) (map[string]bool, bool) {
+	return mark_used_with_test_files_impl(a, tc, map[string]bool{}, map[string]bool{}, false, true,
+		false, false, unsafe { nil }, unsafe { nil }, false, unsafe { nil }, false, true)
+}
+
 // mark_used_for_native_tests_with_generic_usage roots test hooks and discovers
 // runtime helpers only in reachable bodies, avoiding unused unsupported native code.
 pub fn mark_used_for_native_tests_with_generic_usage(a &flat.FlatAst, tc &types.TypeChecker, test_files []string) (map[string]bool, bool) {
@@ -707,8 +714,14 @@ fn markused_shared_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, decl_cache 
 	return cache.scan
 }
 
-@[direct_array_access]
 fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files map[string]bool, cache_modules map[string]bool, cache_mode bool, detect_generics bool, all_functions bool, allow_trivial_literal_output bool, prepared &PreparedMarkusedDecls, library_body_checker voidptr, library_check_parallel bool, decl_cache &MarkusedDeclCache, reachable_test_helpers bool) (map[string]bool, bool) {
+	return mark_used_with_test_files_impl(a, tc, test_files, cache_modules, cache_mode, detect_generics,
+		all_functions, allow_trivial_literal_output, prepared, library_body_checker, library_check_parallel,
+		decl_cache, reachable_test_helpers, false)
+}
+
+@[direct_array_access]
+fn mark_used_with_test_files_impl(a &flat.FlatAst, tc &types.TypeChecker, test_files map[string]bool, cache_modules map[string]bool, cache_mode bool, detect_generics bool, all_functions bool, allow_trivial_literal_output bool, prepared &PreparedMarkusedDecls, library_body_checker voidptr, library_check_parallel bool, decl_cache &MarkusedDeclCache, reachable_test_helpers bool, seed_main_fns bool) (map[string]bool, bool) {
 	mut mu_sw := time.new_stopwatch()
 	trivial_literal_output := allow_trivial_literal_output && !cache_mode && cache_modules.len == 0
 		&& test_files.len == 0 && !all_functions
@@ -1006,7 +1019,15 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 			}
 		}
 	}
-	enqueue_main_module_roots(fn_decls, mut used, mut queue)
+	if seed_main_fns {
+		for name, info in fn_decls {
+			if info.module in ['', 'main'] {
+				enqueue(name, mut used, mut queue)
+			}
+		}
+	} else {
+		enqueue_main_module_roots(fn_decls, mut used, mut queue)
+	}
 	if use_prepared {
 		for root in prepared.auto_roots {
 			enqueue(root, mut used, mut queue)
@@ -2792,12 +2813,15 @@ fn enqueue_top_level_calls(a &flat.FlatAst, collector CallCollector, fn_decls ma
 			}
 			child := a.node(child_id)
 			if !markused_is_top_level_stmt(child) {
+				if child.kind == .comptime_for && collector.detect_generics {
+					uses_generics = true
+				}
 				continue
 			}
 			calls.clear()
 			collector.collect_top_level_stmt_calls(child_id, module_name, file_imports, mut local_values, mut local_types, mut calls)
-			if collector.detect_generics && !uses_generics
-				&& collector.node_tree_uses_generics(child_id, module_name, file_imports) {
+			if collector.detect_generics && !uses_generics && (generic_default_marker in calls
+				|| collector.node_tree_uses_generics(child_id, module_name, file_imports)) {
 				uses_generics = true
 			}
 			for callee in calls {
@@ -5462,6 +5486,11 @@ fn (c &CallCollector) node_tree_uses_generics(root flat.NodeId, cur_module strin
 }
 
 fn (c &CallCollector) node_uses_generics(node &flat.Node, cur_module string, imports map[string]string) bool {
+	// The functions that a `$for` reaches, as in `value.$method()`, are known only once
+	// transform unrolls it, too late to find the generic calls in their bodies here.
+	if node.kind == .comptime_for {
+		return true
+	}
 	if c.type_text_uses_generics(node.typ, cur_module, imports) {
 		return true
 	}
@@ -7068,7 +7097,7 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
 			}
 		}
 	}
-	return uses_generics
+	return uses_generics || (detect_generics && generic_default_marker in calls)
 }
 
 fn (c &CallCollector) call_callee_expr_to_collect(node &flat.Node) ?flat.NodeId {
@@ -7085,7 +7114,7 @@ fn (c &CallCollector) call_callee_expr_to_collect(node &flat.Node) ?flat.NodeId 
 			return none
 		}
 		base_id := c.a.child(callee, 0)
-		if int(base_id) >= 0 && c.expr_contains_call_or_index(base_id) {
+		if int(base_id) >= 0 && c.receiver_expr_has_edges(base_id) {
 			return base_id
 		}
 		return none
@@ -7096,15 +7125,29 @@ fn (c &CallCollector) call_callee_expr_to_collect(node &flat.Node) ?flat.NodeId 
 	if c.expr_contains_call(callee_id) {
 		return callee_id
 	}
+	// `(Hold{}.cb)()` and `Hold{}.cbs[0]()` have their receiver behind parentheses or an index.
+	mut inner_id := callee_id
+	for c.a.node(inner_id).kind in [.paren, .index] {
+		inner_id = c.a.child(c.a.node(inner_id), 0)
+	}
+	inner := c.a.node(inner_id)
+	if inner.kind == .selector && inner.children_count > 0 {
+		base_id := c.a.child(inner, 0)
+		if c.receiver_expr_has_edges(base_id) {
+			return base_id
+		}
+	}
 	return none
 }
 
-fn (c &CallCollector) expr_contains_call_or_index(id flat.NodeId) bool {
+// receiver_expr_has_edges reports whether a receiver needs a visit of its own: it contains a call,
+// an index, or a literal such as `Hold{}`, which brings the default values of its fields.
+fn (c &CallCollector) receiver_expr_has_edges(id flat.NodeId) bool {
 	if int(id) < 0 {
 		return false
 	}
 	root := c.a.node(id)
-	if root.kind in [.call, .index] {
+	if root.kind in [.call, .index, .struct_init, .array_init] {
 		return true
 	}
 	if root.children_count == 0 {
@@ -7117,7 +7160,7 @@ fn (c &CallCollector) expr_contains_call_or_index(id flat.NodeId) bool {
 			continue
 		}
 		node := c.a.node(cur_id)
-		if node.kind in [.call, .index] {
+		if node.kind in [.call, .index, .struct_init, .array_init] {
 			return true
 		}
 		for i in 0 .. node.children_count {
@@ -11905,6 +11948,21 @@ fn (c &CallCollector) collect_struct_default_calls_from_info(info StructDeclInfo
 	c.collect_struct_default_calls_from_info_guarded(info, struct_name_id, provided, mut active_defaults, mut calls)
 }
 
+// generic_default_marker reports in a list of calls that a collected field default uses generics.
+// The lists of defaults are memoized, so the report has to be part of them. No symbol
+// has this name, and none ends in it.
+const generic_default_marker = '@markused.generic_default:'
+
+// collect_default_calls collects the calls of a default value and reports the generic code that
+// only the walk itself finds, as in `Box{v: 4}.v`.
+fn (c &CallCollector) collect_default_calls(node &flat.Node, cur_module string, imports map[string]string, mut calls []string) {
+	if !c.detect_generics {
+		c.collect_calls(node, cur_module, imports, '', u32(0), mut calls)
+	} else if c.collect_calls_with_generic_usage(node, cur_module, imports, '', u32(0), mut calls) {
+		calls << generic_default_marker
+	}
+}
+
 fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info StructDeclInfo, struct_name_id u32, provided map[string]bool, mut active_defaults map[u64]bool, mut calls []string) {
 	node := c.a.node(info.node_id)
 	imports := c.imports(info.import_context)
@@ -11930,6 +11988,9 @@ fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info Struct
 			continue
 		}
 		active_defaults[active_key] = true
+		if c.detect_generics && c.node_tree_uses_generics(c.a.child(field, 0), info.module, imports) {
+			calls << generic_default_marker
+		}
 		default := c.a.child_node(field, 0)
 		if default.kind == .struct_init {
 			default_type := c.specialized_struct_default_type(default.source_value_id(), c.a.child(field, 0), info.module, imports, generic_args, generic_params)
@@ -11941,7 +12002,7 @@ fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info Struct
 						if explicit_field.kind == .field_init {
 							nested_provided[explicit_field.value] = true
 						}
-						c.collect_calls(explicit_field, info.module, imports, '', u32(0), mut calls)
+						c.collect_default_calls(explicit_field, info.module, imports, mut calls)
 					}
 					c.collect_struct_default_calls_from_info_guarded(default_info, value_struct_default_type_name(default_type), nested_provided, mut active_defaults, mut calls)
 					active_defaults.delete(active_key)
@@ -11949,7 +12010,7 @@ fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info Struct
 				}
 			}
 		}
-		c.collect_calls(field, info.module, imports, '', u32(0), mut calls)
+		c.collect_default_calls(field, info.module, imports, mut calls)
 		active_defaults.delete(active_key)
 	}
 }

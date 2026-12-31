@@ -426,6 +426,12 @@ NB: the build flags are shared with the run command too:
     without verbose compiler traces. -silent suppresses this summary, as does writing
     generated C to stdout with -o -.
 
+  -timings-json
+    Emit a single-line JSON telemetry summary with stage timings, unaccounted wall time,
+    cache hit/miss ratios, and performance alarms (such as `stage_unexplained` or
+    `c_obj_cache_bypass`). Setting `V_TELEMETRY_JSON=<path>` appends the same JSONL
+    record per build, and `V_PERF_WARN=1` prints a warning to stderr when an alarm fires.
+
   -show-instructions
     Like -show-timings, and also prints the retired CPU instructions of each compiler
     stage, summed over all threads, plus the total for the whole process. Instruction

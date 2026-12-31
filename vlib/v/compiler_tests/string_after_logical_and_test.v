@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_single_quoted_strings_after_logical_and() {
-	dir := os.join_path(os.vtmp_dir(), 'string_after_logical_and_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('string_after_logical_and')!
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'main.v')
 	os.write_file(src, "fn main() {

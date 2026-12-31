@@ -37,16 +37,25 @@ const neutral_struct_attributes = ['heap', 'params', 'noinit', 'markused', 'depr
 // In partial mode an unavailable layout must not block unrelated functions.
 fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) ! {
 	mut seen := map[string]bool{}
-	// Aliases of builtin scalar, string and array types come first, so later
-	// declarations can use them.
+	// Register aliases and sums before declarations that use them.
 	for raw in g.a.file_node_ids {
 		file := g.a.node(flat.NodeId(raw))
 		for id in g.a.children_of(file) {
 			node := g.a.node(id)
-			if node.kind == .type_decl && node.children_count == 0 && node.typ_text() != '' {
-				key := qualified_function(g.modules[file.value], node.value)
+			if node.kind != .type_decl { continue }
+			key := qualified_function(g.modules[file.value], node.value)
+			if attributes[int(id)].any(attribute_name(it) == 'callconv') {
+				// The checker indexes declarations under both names. Looking
+				// up a main-module alias can see an imported attribute too.
+				g.callconv_aliases[key] = true
+				g.callconv_aliases[node.value] = true
+			}
+			if node.children_count == 0 && node.typ_text() != '' {
 				g.aliases[key] = node.typ_text()
 				g.alias_nodes[key] = id
+				g.alias_short_names[node.value] = true
+			} else if node.children_count > 0 {
+				g.boxed_types[key] = if key in g.boxed_types { flat.empty_node } else { id }
 			}
 		}
 	}
@@ -95,10 +104,16 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 				seen[name] = true
 				g.structs.delete(name)
 				g.interfaces.delete(name)
+				if name in g.boxed_types { g.boxed_types[name] = flat.empty_node }
 				continue
 			}
 			seen[name] = true
 			if node.kind == .interface_decl {
+				// An empty interface can hold an array. This does not give it
+				// a modeled record layout or make its payload available.
+				if node.children_count == 0 && node.generic_params().len == 0 && node.typ_text() == '' {
+					g.boxed_types[name] = if name in g.boxed_types { flat.empty_node } else { id }
+				}
 				g.collect_interface(node, name) or { if strict { return err } }
 				continue
 			}
@@ -136,11 +151,18 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 	}
 }
 
-// collect_nested_structs names the structs that a top-level `$if` declares. Which of its
-// branches applies is not known, so nothing else about them is.
+// collect_nested_structs records types in a top-level `$if` without choosing a branch.
 fn (mut g Generator) collect_nested_structs(id flat.NodeId, module_name string) {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return }
 	node := g.a.node(id)
+	if node.kind in [.type_decl, .interface_decl] {
+		// An inactive branch can change whether the element holds an array.
+		if node.kind == .type_decl && node.children_count == 0 {
+			g.alias_short_names[node.value] = true
+		}
+		g.boxed_types[qualified_function(module_name, node.value)] = flat.empty_node
+		return
+	}
 	if node.kind == .struct_decl {
 		name := qualified_function(module_name, node.value)
 		g.nested_structs[name] = true
@@ -577,18 +599,23 @@ fn (g &Generator) type_key_at(node &flat.Node, name string) string {
 		return unresolved_type
 	}
 	file, _ := g.node_source(node)
-	if name.contains('.') {
-		prefix := name.all_before_last('.')
+	base := name.all_before('[')
+	if base.contains('.') {
+		prefix := base.all_before_last('.')
 		if module_name := g.file_imports[file][prefix] {
-			return qualified_function(module_name, name.all_after_last('.'))
+			return qualified_function(module_name, name[prefix.len + 1..])
 		}
+		if g.module_type_imports[g.modules[file]][prefix] == unresolved_type {
+			return unresolved_type
+		}
+		if prefix == 'main' && g.modules[file] in ['', 'main'] { return name['main.'.len..] }
 		return name
 	}
 	module_name := g.modules[file]
-	// `import m { Foo }` names `m.Foo`; see `selective_type_names`.
-	if module_name in g.selective_imports && name in g.selective_imports[module_name] {
-		resolved := g.selective_type_names(module_name, name)
-		return if resolved == unresolved_type { unresolved_type } else { resolved }
+	if base in g.selective_imports[module_name] {
+		resolved := g.selective_type_names(module_name, file, base)
+		if resolved == unresolved_type { return unresolved_type }
+		if resolved != base { return resolved + name[base.len..] }
 	}
 	return qualified_function(module_name, name)
 }
@@ -1105,7 +1132,11 @@ const max_field_spread_depth = 16
 // Both length passes must see the same list nesting. Parentheses do not
 // contribute elements or consume a level of the spread budget.
 fn (g &Generator) field_spread_operand(id flat.NodeId) flat.NodeId {
-	mut operand := g.a.child(g.a.node(id), 0)
+	return g.unparenthesized(g.a.child(g.a.node(id), 0))
+}
+
+fn (g &Generator) unparenthesized(id flat.NodeId) flat.NodeId {
+	mut operand := id
 	mut node := g.a.node(operand)
 	for node.kind == .paren && node.value == '' && node.children_count == 1 && !node.is_mut {
 		operand = g.a.child(node, 0)
@@ -1125,7 +1156,7 @@ fn (g &Generator) stable_field_initializer(id flat.NodeId, state State) bool {
 	if part.kind in [.array_literal, .array_init] {
 		return g.stable_field_array(part, state)
 	}
-	if part.kind != .struct_init { return g.stable_field_operand(operand, state) }
+	if part.kind != .struct_init { return g.is_stable_operand(operand, state) }
 	return g.stable_field_struct(part, state)
 }
 
@@ -1156,6 +1187,11 @@ fn (g &Generator) stable_field_spread(id flat.NodeId, state State) bool {
 	operand := g.field_spread_operand(id)
 	part := g.a.node(operand)
 	if part.is_mut { return false }
+	if g.is_fixed_literal(part) {
+		// The postfix ! fixes the array length and has no effect of its own.
+		literal := g.a.child_node(part, 0)
+		return !g.a.children_of(literal).any(g.is_spread(it)) && g.stable_field_array(literal, state)
+	}
 	if part.kind in [.array_literal, .array_init] {
 		return g.stable_field_array(part, state)
 	}
@@ -1170,7 +1206,7 @@ fn (g &Generator) stable_field_array(part &flat.Node, state State) bool {
 	for child in g.a.children_of(part) {
 		field := g.a.node(child)
 		if field.value in ['len', 'cap'] && field.children_count == 1 {
-			if !g.stable_field_operand(g.a.child(field, 0), state) { return false }
+			if !g.is_stable_operand(g.a.child(field, 0), state) { return false }
 		} else if field.value == 'init' && field.children_count == 1 {
 			if !g.stable_field_element(g.a.child(field, 0), state) { return false }
 		} else if g.can_change(child) {
@@ -1179,15 +1215,6 @@ fn (g &Generator) stable_field_array(part &flat.Node, state State) bool {
 	}
 	file, _ := g.node_source(part)
 	return !g.type_runs_code(g.modules[file], part.value_text(), 0)
-}
-
-// An unrelated overload can make can_change flag integer arithmetic.
-// A numeric operand can still contain a call, as in load().len + 1.
-fn (g &Generator) stable_field_operand(id flat.NodeId, state State) bool {
-	if !g.can_change(id) { return true }
-	node := g.a.node(id)
-	return node.kind in [.infix, .paren] && g.is_known_number(id, state)
-		&& g.a.children_of(node).all(g.stable_field_operand(it, state))
 }
 
 // Evaluate a field spread once, keeping the normal escape and bounds checks.
@@ -1205,7 +1232,7 @@ fn (mut g Generator) local_spread_lengths(value &flat.Node, depth int, mut parts
 			if spread { known = false }
 			continue
 		}
-		if part.kind == .array_literal {
+		if part.kind == .array_literal || g.is_fixed_literal(part) {
 			// Ordinary sublists are already counted by literal_array_length.
 			if g.a.children_of(part).any(g.is_spread(it)) {
 				known = g.local_spread_lengths(part, depth + 1, mut parts, mut state)!
@@ -1611,8 +1638,15 @@ fn (mut g Generator) assign_header(node &flat.Node, lhs &flat.Node, name string,
 		return g.failure(lhs, 'expected a struct field')
 	}
 	g.forget_value(rhs_id, mut state)!
-	if lhs.value in ['data', 'str'] {
-		// The buffer is any memory now.
+	if lhs.value == 'cap' {
+		g.array_spare.delete(state.bindings[name].value.term)
+	}
+	if lhs.value in ['flags', 'offset'] {
+		// The runtime uses both to locate the managed buffer's slice marker.
+		g.forget_array_buffer(state.bindings[name].value.term)
+	}
+	if lhs.value in ['data', 'str', 'element_size'] {
+		// Changing the base address or stride invalidates the element mapping.
 		value := state.bindings[name].value
 		g.shares_locals = true
 		g.aliases_memory = true

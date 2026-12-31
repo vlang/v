@@ -1,7 +1,7 @@
 module main
 
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const coroutine_program = '
 import coroutines as co
@@ -398,7 +398,7 @@ fn exercise_sockets() {
 }
 '
 
-const coroutine_dir = os.join_path(os.vtmp_dir(), 'native_coroutines_${tempname.unique_token()}')
+const coroutine_dir = testdir.create('native_coroutines') or { panic(err) }
 const coroutine_cc = $if windows { @CCOMPILER } $else { 'cc' }
 
 fn testsuite_end() {
@@ -426,7 +426,6 @@ fn coroutine_binary() !string {
 fn test_detached_go_uses_coroutines_when_thread_local_state_allows_it() ! {
 	$if macos || linux || windows {
 		// Recovery and scoped arenas each disable coroutine spawns for the whole program.
-		os.mkdir_all(coroutine_dir)!
 		recover_program := os.join_path(coroutine_dir, 'recover.v')
 		arena_program := os.join_path(coroutine_dir, 'arena.v')
 		os.write_file(recover_program, coroutine_recover_program)!
@@ -452,8 +451,7 @@ fn test_detached_go_uses_coroutines_when_thread_local_state_allows_it() ! {
 
 fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
 	$if macos || linux || windows {
-		dir := os.join_path(os.vtmp_dir(), 'native_coroutine_codegen_${os.getpid()}')
-		os.mkdir_all(dir)!
+		dir := testdir.create('native_coroutine_codegen')!
 		defer { os.rmdir_all(dir) or {} }
 		program := os.join_path(dir, 'main.v')
 		generated := os.join_path(dir, 'main.c')

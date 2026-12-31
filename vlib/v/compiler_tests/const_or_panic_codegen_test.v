@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 struct ConstOrPanicCase {
 	name     string
@@ -8,8 +8,7 @@ struct ConstOrPanicCase {
 }
 
 fn run_v_const_or_panic_programs(cases []ConstOrPanicCase) {
-	root := os.join_path(os.vtmp_dir(), 'v_const_or_panic_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_const_or_panic') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	mut imports := []string{cap: cases.len}
 	mut calls := []string{cap: cases.len}

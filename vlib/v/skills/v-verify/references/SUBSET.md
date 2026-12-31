@@ -66,8 +66,209 @@ Ordering contracts can also relate strings of unknown length. The verifier can
 combine bounds on different strings by comparing their literal bounds.
 A checked slice of a fixed scalar array copies the selected elements. With
 side-effect-free bounds, the verifier tracks their values even after writes to the
-original array. For a dynamic array slice stored in a local, the verifier tracks
-its length and leaves its elements unknown.
+original array. For a named dynamic scalar array, use side-effect-free bounds
+and declare `part := a[lo..hi]` directly. Outside `unsafe`, if either binding is
+mutable, V copies the elements. The verifier also tracks the built-in `.clone()`
+on a slice. A built-in `a.pop()` preserves the saved slice. A slice of the copy
+can share its buffer. The verifier keeps the nested slice's elements across
+simple indexed writes and appends to the original array. The index and the
+value can use built-in integer arithmetic without side effects.
+
+Parentheses or `unsafe` around a slice expression can leave it sharing the
+original buffer. The verifier follows a built-in indexed write through a saved
+view when the source and offset are known and the operands have no side effects.
+For a managed local array, the built-in `pop()` separates the shortened array
+from existing views, so later stores and appends leave those views intact.
+Reassigning the local to a fresh literal or built-in clone with side-effect-free
+operands also leaves a saved view on the old buffer. If only one branch calls
+`pop()`, a later indexed write reaches the view on the other branch.
+The view keeps writes made before that `pop()`. A view saved after the
+branches rejoin follows writes on either path until a further `pop()`
+separates the shortened array from both views.
+
+A slice declared inside an `unsafe` block can share its local array's buffer.
+For a mutable view, the verifier follows direct indexed writes in both
+directions while the source and offset remain known. Keep the index within
+the bounds of the view.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [1, 2, 3]
+	// Share the buffer so writes through either name reach the same cells.
+	unsafe {
+		mut part := a[1..]
+		part[0] += 5
+		assert a[1] == 7
+		a[2] = 9
+		assert part[1] == 9
+	}
+}
+```
+
+To check a shared slice after an append, use a plain array literal or literal
+`len` and `cap` values. A plain literal starts full. An append that fits exactly
+keeps the buffer shared. Once an append exceeds capacity, the saved slice
+keeps the old elements.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a << 4
+	a[1] = 9
+	assert part[0] == 2
+
+	mut b := []int{len: 3, cap: 5, init: 2}
+	tail := (b[1..])
+	b << [4, 5]
+	b[1] = 7
+	assert tail[0] == 7
+	b << 6
+	b[1] = 9
+	assert tail[0] == 7 && b[1] == 9
+}
+```
+
+A direct assignment to `offset`, `flags` or `cap` on an independent local
+array header can preserve the known elements of a shared slice. Use a
+right-hand side without side effects.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [3, 7, 11, 13]
+	// Keep a view of the original elements while updating the header.
+	saved := (a[1..])
+	unsafe {
+		a.offset = 0
+		a.cap = a.len
+		a.flags = .noshrink
+	}
+	first := a.pop_left()
+	assert first == 3 && a[0] == 7
+	assert saved.len == 3 && saved[0] == 7 && saved[2] == 13
+}
+```
+
+Even after taking the address of a local array, the verifier can use
+its length to check a pop after a direct assignment to `offset`, `flags`
+or `cap` with a side-effect-free right-hand side.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [3, 7, 11, 13]
+	// Keep a writable view and a pointer to the original header.
+	mut part := unsafe { a[..] }
+	ptr := &a
+	unsafe {
+		a.offset = 0
+		a.cap = a.len
+		a.flags = .noshrink
+	}
+	assert a.len == 4 && part.len == 4
+	a.pop()
+	_ = ptr
+}
+```
+
+To copy a named dynamic integer or Boolean array, put a single spread first
+in a local declaration or reassignment. You can follow it with plain literals
+or local variables of the element type. A spread copies the current elements
+of a saved slice. Later writes to the new array leave the slice unchanged.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	a[1] = 8
+	a = [...part, 6]
+	a[1] = 9
+	assert a.len == 4 && a[0] == 8 && a[3] == 6
+	assert part[1] == 3 && a[1] == 9
+
+	flags := [true, false]
+	last := true
+	more := [...flags, last]
+	assert more.len == 3 && !more[1] && more[2]
+}
+```
+
+```v compile
+module main
+
+fn conditional_pop(flag bool) {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	if flag {
+		a[1] = 6
+		a.pop()
+	} else {
+		a[1] = 7
+	}
+	middle := (a[1..])
+	a[1] = 9
+	a.pop()
+	a[1] = 10
+	assert part[0] == if flag { 6 } else { 9 }
+	assert middle[0] == 9 && a[1] == 10
+}
+
+fn main() {
+	mut a := [1, 2, 3, 4]
+	part := a[1..]
+	tail := part[1..]
+	a[1] = 9
+	i := 1
+	a[i + 1] = tail[0] + 5
+	a << tail[0] + 2
+	assert a[2] == 8 && a.last() == 5
+	assert part[0] == 2
+	assert tail[0] == 3
+
+	mut other := tail.clone()
+	other[0] = 6
+	assert tail[0] == 3 && other[1] == 4
+
+	mut b := part[..2]
+	b[0] = 7
+	assert part[0] == 2 && b[0] == 7
+	saved := b[..].clone()
+	b[1] = 8
+	assert saved[0] == 7 && saved[1] == 3
+
+	mut values := [1, 2, 3]
+	view := (values[1..])
+	all := unsafe { values[..] }
+	assert view[0] == 2 && all[2] == 3
+	values[1] = 6
+	assert view[0] == 6 && all[1] == 6
+	values.pop()
+	values[1] = 8
+	values << 9
+	assert view[0] == 6 && view[1] == 3
+	assert all[1] == 6 && all[2] == 3
+
+	mut src := [1, 2, 3]
+	first := (src[1..])
+	src = [4, 5]
+	second := (src[1..])
+	src = src.clone()
+	src[1] = 8
+	assert first[0] == 2 && second[0] == 5 && src[1] == 8
+	conditional_pop(true)
+	conditional_pop(false)
+}
+```
+
 Struct fields store floating-point values at their declared precision. Defaults can
 use numeric literals, float casts and arithmetic such as `1.0 / 4.0`. Cast operands to
 `f32` before subtraction to round them individually. Adding a decimal literal to
@@ -103,10 +304,336 @@ With `import math` and no declaration of `pi` in your module, the inferred local
 `sum := f32(1) + math.pi_2` retains the sum in `f64`.
 When searching a named `f32` array for an `f64` field, use
 `f32(s.value)` if you want the field rounded before comparison.
-For floating-point array literals, an `f32` element makes decimal literals round
-to `f32` on storage. An explicit `f64` element takes precedence.
-Guard `a.first()` and `a.last()` with a nonempty check. On integer arrays the
-verifier reads the same elements as `a[0]` and `a[a.len - 1]`, respectively.
+For inferred floating-point array literals, an `f32` element makes decimal literals
+round to `f32` on storage. An explicit `f64` element takes precedence.
+In `[N]T[...]`, the declared type `T` sets the precision. Widening a stored `f32`
+to `f64` preserves the rounded value, as in `check_storage` below.
+Guard the built-in `a.first()` and `a.last()` with a nonempty check. On integer
+arrays they read the stored elements at index zero and `a.len - 1`, respectively.
+Guard the built-in `a.pop()` the same way, even if you discard the result. Save the old length
+before the call to check that the array shrinks by one.
+For a dynamic array alias with the built-in `pop()`, construct a fresh array
+from a literal or with `len` and `init`. A bare `[]` takes its element type from
+the alias, including through a chain such as `More` below. You can also slice
+the saved copy again and check its elements after a pop.
+
+```v compile
+module main
+
+type Values = []int
+type More = Values
+
+fn main() {
+	mut a := More([1, 2])
+	part := a[..]
+	tail := part[1..]
+	last := a.pop()
+	assert last == 2
+	assert a.len == 1 && a[0] == 1
+	assert tail.len == 1 && tail[0] == last
+
+	mut b := Values{ len: 2, init: 7 }
+	item := b.pop()
+	assert item == 7 && b.len == 1
+
+	mut c := More([])
+	c << 3
+	c << 257
+	assert c[0] == 3 && c[1] == 257
+}
+```
+
+Guard the built-in `a.pop_left()` against an empty array even when discarding
+its result. On a local integer array, it returns the first element and
+leaves the remaining elements in order. A live slice keeps its original
+start and length. After one removal, writing to `a[0]` updates `saved[1]`
+in the full view saved below.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [3, 7, 11]
+	saved := (a[..])
+	x := a.pop_left()
+	assert x == 3 && a.len == 2
+	assert a[0] == 7
+	a[0] = 9
+	assert saved.len == 3 && saved[0] == 3 && saved[1] == 9
+	if a.len > 0 {
+		a.pop_left()
+	}
+	assert a.len == 1 && a[0] == 11
+}
+```
+
+For a writable view of the same local buffer, `pop_left()` shortens only
+the receiver. Use each array's own bounds when writing a shared element.
+A subsequent `pop()` detaches the shortened array from the live view.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [3, 7, 11]
+	// Keep a writable view of the original buffer.
+	mut part := unsafe { a[..] }
+	first := a.pop_left()
+	part[1] = 9
+	assert first == 3 && a.len == 2 && part.len == 3
+	assert a[0] == 9
+	x := part.pop_left()
+	a[1] = 12
+	assert x == 3 && part.len == 2 && a.len == 2
+	assert part[0] == 9 && part[1] == 12
+	last := a.pop()
+	part[0] = 6
+	assert last == 12 && a.len == 1 && part.len == 2
+	assert a[0] == 9 && part[0] == 6
+}
+```
+
+When two locals have separate headers, each built-in pop shortens only
+its receiver. Even if the verifier cannot tell whether the arrays still
+share storage, a write through the copy preserves both lengths.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [3, 7, 11, 13]
+	// Copy the header while keeping the same buffer.
+	mut b := unsafe { a }
+	last := a.pop()
+	first := a.pop_left()
+	assert last == 13 && first == 3 && a[0] == 7
+	b[1] = 9
+	assert a.len == 2 && b.len == 4
+}
+```
+
+For a qualified alias declared directly as a numeric array, pass the list of
+literals directly to the cast. The verifier uses the declared element width,
+including the rounding of a stored `f32`.
+
+```v compile
+module main
+
+type Bytes = []u8
+type Samples = []f32
+
+fn main() {
+	mut a := main.Bytes([1, 255])
+	assert a.pop() == 255
+	assert a.len == 1 && a[0] == 1
+
+	b := main.Samples([16777217.0])
+	assert f64(b[0]) == 16777216.0
+}
+```
+
+With a second alias, the literal can keep its original storage width.
+For a fresh local numeric array, the verifier still tracks the shorter length
+after a built-in `pop()`. You can use the result's declared range even when
+its exact value is unknown.
+
+```v compile
+module main
+
+type Bytes = []u8
+type More = Bytes
+
+fn main() {
+	mut a := More([1, 255])
+	x := a.pop()
+	assert int(x) >= 0 && int(x) <= 255
+	assert a.len == 1
+	a.pop()
+	assert a.len == 0
+}
+```
+
+In an assertion, a direct `a.pop()` on the right runs after V captures `a.len`.
+When the pop supplies an element of a dynamic literal, V builds the literal
+first. The verifier then compares the shortened length with the selected element.
+For a local `[]int`, a pop in the index runs after the length is captured.
+With a pop in both positions, the comparison uses the length between the calls.
+The single pop in the fixed array example below also runs after the capture.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [1]
+	assert a.len == a.pop()
+
+	mut b := [0]
+	assert b.len == [b.pop()][0]
+	assert b.len == 0
+
+	mut c := [8, 5, 2]
+	assert c.len == [7, c.pop()].last()
+
+	mut d := [0]
+	assert d.len == [1][d.pop()]
+	assert d.len == 0
+
+	mut e := [8, 0, 2]
+	assert e.len == [e.pop()][e.pop()]
+	assert e.len == 1
+
+	mut f := [1]
+	assert f.len == [1]int[f.pop()][0]
+	assert f.len == 0
+}
+```
+
+When a local array alias defines `[]`, use a named initializer or an alias
+parameter to call the getter on the C backend. Here the getter returns its
+`int` key even outside the array bounds. A direct cast of a literal uses the
+underlying array for indexed reads.
+
+```v compile
+module main
+
+type Keys = []int
+
+fn (a Keys) [] (i int) int {
+	return i
+}
+
+fn check(a Keys) {
+	assert a[6] == 6
+}
+
+fn main() {
+	mut a := Keys{ len: 2, init: 7 }
+	assert a[1] == 1
+	assert a.first() == 7 && a.last() == 7
+	x := a.pop()
+	assert x == 7
+	check(a)
+
+	b := Keys([7, 7])
+	assert b[1] == 7
+}
+```
+
+When a local scalar array alias defines `[]=`, the declaration matters on the
+C backend. A direct cast of a literal uses the underlying array for indexed
+assignment. A named initializer or a `mut` alias parameter calls the alias
+setter. The key can be outside the array bounds. Both arguments still run.
+With an empty setter and no custom getter, the verifier keeps the elements
+of the array and its shared views.
+
+```v compile
+module main
+
+type Scores = []int
+
+fn (mut scores Scores) []= (index int, value int) {
+}
+
+fn set(mut scores Scores) {
+	n := scores.len
+	scores[n] = 9
+	assert scores.len == n
+}
+
+fn main() {
+	mut a := Scores([1, 2])
+	part := (a[1..])
+	a[1] = 9
+	assert part[0] == 9
+
+	mut b := Scores{ len: 2, init: 7 }
+	view := (b[1..])
+	mut keys := [0, 6]
+	mut values := [3, 4]
+	b[keys.pop()] = values.pop()
+	assert keys.len == 1 && values.len == 1
+	assert b[1] == 7 && view[0] == 7
+	set(mut b)
+}
+```
+
+When a local array alias defines both operators with an `int` key and value,
+a compound assignment such as `b[i] += x` can use a getter that simply returns
+its key. The verifier evaluates the key and right operand once each and checks
+the addition even when the setter ignores the sum. Use `b.last()` to check
+the stored value when `b[1]` calls the getter. In `b[b.pop()] += b.pop()`,
+the C backend saves the first pop as the key. The second pop uses the
+shortened array, so the operation needs at least two elements.
+
+```v compile
+module main
+
+type Scores = []int
+
+fn (scores Scores) [] (index int) int {
+	return index
+}
+
+fn (mut scores Scores) []= (index int, value int) {
+}
+
+fn main() {
+	mut a := Scores([1, 2])
+	a[1] += 3
+	assert a.last() == 5
+
+	mut b := Scores{ len: 2, init: 7 }
+	mut keys := [0, 6]
+	mut values := [3, 4]
+	b[keys.pop()] += values.pop()
+	assert keys.len == 1 && values.len == 1
+	assert b[1] == 1 && b.last() == 7
+	b[b.pop()] += b.pop()
+	assert b.len == 0
+}
+```
+
+An array alias can define or inherit its own `pop()`. For an alias parameter or
+a local created with an alias constructor, the verifier can use a method that
+takes only the receiver and whose entire body returns an `int` or `bool` literal
+or the receiver's `len` as an `int`. Here the custom `pop()` leaves the array
+unchanged even though its receiver is `mut`.
+
+```v compile
+module main
+
+type Values = []int
+type More = Values
+
+fn (mut a Values) pop() int {
+	return 9
+}
+
+fn (a Values) amount() int {
+	return a.len
+}
+
+fn (a Values) ready() bool {
+	return true
+}
+
+fn check(mut items More) {
+	n := items.len
+	x := items.pop()
+	assert x == 9 && items.amount() == n
+}
+
+fn main() {
+	mut a := Values{}
+	x := a.pop()
+	assert x == 9 && a.len == 0 && a.ready()
+	mut b := More([1, 2])
+	y := b.pop()
+	assert y == 9 && b.amount() == 2 && b[1] == 2
+	check(mut b)
+}
+```
+
 For integer, Boolean and floating-point arrays, use side-effect-free operands and
 built-in equality with `in` and `!in`. When searching a named `f32` array, decimal
 literals and integers round to `f32`. A plain `f64` variable keeps its precision.
@@ -127,6 +654,25 @@ matching indices, or `-1` if the value is absent.
 module properties
 
 import math
+
+pub fn check_storage() {
+	a := [2]f32[16777217.0, 16777217]
+	assert f64(a[0]) == 16777216.0
+	assert f64(a[1]) == 16777216.0
+	b := [1]f64[16777217.0]
+	assert b[0] == 16777217.0
+}
+
+pub fn check_pop(mut a []int) {
+	if a.len == 0 {
+		return
+	}
+	n := a.len
+	last := a.last()
+	item := a.pop()
+	assert item == last
+	assert a.len == n - 1
+}
 
 pub fn check_slice(s string) {
 	assert s[..] == s
@@ -1136,6 +1682,24 @@ fn main() {
 }
 ```
 
+For an unshared local `[]int`, a built-in `pop()` in the index runs once.
+A plain store checks the index after the right operand. With `+=`, `-=` or
+`*=`, the verifier also checks the old element before the right operand.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [8, 3, 5, 1]
+	a[a.pop()] += a.pop()
+	assert a.len == 2 && a[1] == 8
+
+	mut b := [3, 6, 0]
+	b[b.pop()] = b.pop()
+	assert b.len == 1 && b[0] == 6
+}
+```
+
 For a local `[]string`, the bounds check also uses the original index.
 Here `reset` sets the divisor to zero after the index has been computed.
 
@@ -1188,6 +1752,221 @@ fn main() {
 	mut items := [Draft{1}, Draft{2}]
 	items[c.pos] = advance(mut c)
 	assert items.len == 2
+}
+```
+
+When replacing a row of a local dynamic array, the bounds check uses the original
+index even when the row type is an alias. Here `match` selects an array with two
+or three rows. Index one fits either length, and `advance` changes `c.pos` only
+after the write has selected that row.
+In `main`, slicing a fixed array also gives a dynamic array. The saved index
+selects the second of the two rows in `tail`.
+
+```v compile
+module main
+
+struct Cursor {
+mut:
+	pos int
+}
+
+type Row = []int
+
+fn advance(mut c Cursor) Row {
+	c.pos = 100
+	return Row([9])
+}
+
+fn replace(key int) {
+	mut rows := match key {
+		0 { []Row{len: 2} }
+		else { [Row([1]), Row([2]), Row([3])] }
+	}
+	mut c := Cursor{ pos: 1 }
+	rows[c.pos] = advance(mut c)
+	assert rows.len >= 2
+}
+
+fn main() {
+	replace(0)
+	replace(1)
+
+	source := [Row([1]), Row([2]), Row([3])]!
+	mut tail := source[1..].clone()
+	mut c := Cursor{ pos: 1 }
+	tail[c.pos] = advance(mut c)
+	assert tail.len == 2
+}
+```
+
+Appending a row to an inferred matrix increases its length by one, even for
+an empty `[]int{}`. This also works after cloning a slice of a fixed array.
+
+```v compile
+module main
+
+fn main() {
+	mut rows := [[1], [2]]
+	rows << [3, 4]
+	assert rows.len == 3
+
+	source := [[1], [2]]!
+	mut cloned := source[..].clone()
+	cloned << []int{}
+	assert cloned.len == 3
+}
+```
+
+For a destination declared as `[]Entry` with an empty interface `Entry`, a bare
+literal takes its element type from the destination. Appending a named `[]bool`
+or an explicit `[]bool{}` adds one entry.
+Use `...` to append the elements of the named array. Assigning the named array
+directly replaces the entries with its elements.
+
+```v compile
+module main
+
+interface Entry {}
+
+fn main() {
+	source := [1]Entry[false]
+	mut entries := source[..].clone()
+	entries << [true, false]
+	assert entries.len == 3
+
+	flags := [true, false]
+	entries << flags
+	assert entries.len == 4
+	entries << ...flags
+	assert entries.len == 6
+	entries << []bool{}
+	assert entries.len == 7
+
+	entries = flags
+	assert entries.len == 2
+	entries << [...flags, false]
+	assert entries.len == 5
+	entries = [true, 2]
+	assert entries.len == 2
+
+	mut nums := [1, 2]
+	entries = [...nums, nums.pop()]
+	assert entries.len == 3
+	assert nums.len == 1
+}
+```
+
+An alias of the empty interface keeps these append counts. A named array of
+Booleans or a named matrix contributes one entry without a spread.
+
+```v compile
+module main
+
+interface Item {}
+
+type Entry = Item
+type Flags = []bool
+
+fn main() {
+	mut entries := []Entry{}
+	entries << [true, false]
+	assert entries.len == 2
+	flags := Flags([true, false])
+	entries << flags
+	assert entries.len == 3
+	entries << ...flags
+	assert entries.len == 5
+	rows := [[true], [false]]
+	entries << rows
+	assert entries.len == 6
+}
+```
+
+With `type Items = []Entry`, appending `[true, false]` to a local created with
+`Items{}` or a mutable `Items` parameter adds one entry holding the Boolean array.
+Cast each value to `Entry` to append two entries. The built-in `println` receives
+a copy of the length, so a mutable array parameter keeps its known length after
+`println(a.len)`.
+
+```v compile
+module main
+
+interface Entry {}
+
+type Items = []Entry
+
+fn update(mut a Items) {
+	if a.len != 0 {
+		return
+	}
+	a << []bool{}
+	println(a.len)
+	assert a.len == 1
+	mut b := []Entry{}
+	b << Items{}
+	assert b.len == 0
+	b << a
+	assert b.len == 1
+	a << [true, false]
+	assert a.len == 2
+	a << [Entry(true), Entry(false)]
+	assert a.len == 4
+}
+
+fn main() {
+	mut a := Items{}
+	update(mut a)
+	mut local := Items{}
+	local << [true, false]
+	assert local.len == 1
+}
+```
+
+For an array of sums, check whether the entire literal matches a variant.
+Here `[true, false]` adds two items to the first array and one to the second.
+An explicit `[]Flag{}` adds zero items to `[]Flag`.
+
+```v compile
+module main
+
+type Item = []int | bool
+type Flag = []bool | bool
+
+fn main() {
+	mut items := []Item{}
+	items << [true, false]
+	assert items.len == 2
+
+	source := [1]Flag[false]
+	mut flags := source[..].clone()
+	flags << [true, false]
+	assert flags.len == 2
+	flags << []Flag{}
+	assert flags.len == 2
+
+	filled := [1]Flag{init: false}
+	mut cloned := filled[..].clone()
+	cloned << [true, false]
+	assert cloned.len == 2
+}
+```
+
+When a top-level `$if` selects the sum declaration, check both possible lengths.
+
+```v compile
+module main
+
+$if macos {
+	type Entry = []bool | bool
+} $else {
+	type Entry = []int | bool
+}
+
+fn main() {
+	source := [1]Entry[false]
+	mut entries := source[..].clone()
+	entries << [true, false]
+	assert entries.len == 2 || entries.len == 3
 }
 ```
 
@@ -1837,6 +2616,28 @@ computation:
 These rules do not restrict values held in named `int` variables. An explicit
 `int(...)` or `u32(...)` cast establishes the target width and generates a
 range-check obligation.
+
+For a direct comparison with a large hexadecimal literal, the stored integer's
+width affects how C compares a negative value. Use a fixed-width variable when
+the comparison should behave the same on both targets. A built-in `pop()` in
+either operand runs once.
+
+```v compile
+module main
+
+fn main() {
+	small := i32(-1)
+	large := i64(-1)
+	assert small == 0xffffffff
+	assert large < 0xffffffff
+	mut bytes := [u8(1), 2]
+	assert bytes.pop() != 0x80000000
+	assert bytes.len == 1
+	mut numbers := [f64(1), 2147483648.0]
+	assert 0x80000000 == numbers.pop()
+	assert numbers.len == 1
+}
+```
 
 ## What a proof is not
 

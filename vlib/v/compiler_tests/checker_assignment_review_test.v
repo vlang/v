@@ -1,10 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn checker_assignment_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v_checker_assignment_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create('v_checker_assignment') or { panic(err) }
 }
 
 fn checker_assignment_run_bad(name string, source string, expected string) {

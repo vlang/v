@@ -1,6 +1,5 @@
-import arrays.parallel
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const autofree_builder_cleanup_source = 'import strings
 
@@ -70,7 +69,7 @@ fn main() {
 }
 '
 
-const autofree_string_trace_root = os.join_path(os.vtmp_dir(), 'autofree_string_traces_${tempname.unique_token()}')
+const autofree_string_trace_root = testdir.create('autofree_string_traces') or { panic(err) }
 
 const builder_modes = [['-no-parallel'], []string{}]
 
@@ -79,16 +78,17 @@ fn testsuite_end() {
 }
 
 fn run_builder_commands(commands [][]string) []os.Result {
-	return parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
+	mut jobs := []thread os.Result{cap: commands.len}
+	for command in commands {
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 // Build once per compiler mode and collect each case's free trace in its own process.
 fn trace_autofree_modes(name string) ![]os.Result {
 	source := os.join_path(autofree_string_trace_root, 'main.v')
 	if !os.is_file(source) {
-		os.mkdir_all(autofree_string_trace_root)!
 		os.write_file(source, autofree_builder_cleanup_source + autofree_conditional_string_source +
 			autofree_string_trace_main)!
 	}
