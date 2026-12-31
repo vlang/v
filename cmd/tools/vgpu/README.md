@@ -69,7 +69,7 @@ build defines. Use explicit input files when other build selectors are needed.
   cannot be variadic, generic, unsafe or fallible. Call `.wait()` once on a thread handle
   or on an array of handles to collect results in launch order. A standalone `spawn`
   statement detaches the worker. Workers share the startup frame and referenced storage.
-  A struct reference can be passed as `voidptr(args)` without an unsafe block.
+  A struct or sum reference can be passed as `voidptr(args)` without an unsafe block.
   Workers returning `voidptr` can be joined individually or as `[]thread voidptr`. Use
   `_ = threads.wait()` to wait for all workers and discard their return values.
 - `chan int{}` creates an unbuffered channel. A positive `cap` in `chan Job{cap: n}` creates
@@ -81,7 +81,8 @@ build defines. Use explicit input files when other build selectors are needed.
   `select` are unsupported. An array initializer such as `[]thread int{cap: n}` evaluates the
   capacity hint but still copies the array on append.
 - A final variadic parameter such as `dirs ...string` receives an array. Pass individual
-  arguments, omit the tail or supply a single array with `...parts`.
+  arguments, omit the tail or supply a single array with `...parts`. A `...voidptr` tail accepts
+  pointers and can be forwarded as `[]voidptr`.
 - Generic structs accept one or two explicit scalar arguments, such as `Box[int]` or
   `Pair[string, int]`. Fields can use a parameter directly, in an array (`[]T`), or in
   a map (`map[K]V`) with a supported key and value. Each combination has its own type and
@@ -92,6 +93,9 @@ build defines. Use explicit input files when other build selectors are needed.
 - Single-parameter generic functions and methods accept explicit scalar type arguments,
   for example `first[int](values)`. Signatures can use `T`, `[]T` or `map[int]T` with an integer,
   boolean or string type. The map key can also be `string`, `u32` or `u64`.
+  Functions can constrain the parameter to a named sum type, as in `[T Numeric]`
+  or `[T strconv.Numeric]`. The compiler checks explicit and forwarded scalar arguments
+  against the declared variants, including `f32` and `f64`.
   Calls inside a generic can forward `[T]`. Integer specializations support
   `T(n)`, `T{}` and `sizeof(T)`. Type inference and calls with `&T` are unsupported.
   In a specialization, `$if T is u64` tests the concrete scalar type. Forwarding a type
@@ -101,8 +105,10 @@ build defines. Use explicit input files when other build selectors are needed.
   with matching methods. Convert explicitly with `Backend(value)`, or supply the value
   where an interface is expected, including array elements, arguments, fields and returns.
   Dispatch uses a receiver and method addresses in declaration order. Each interface can
-  declare up to 255 methods with immutable receivers and parameters and zero or one result,
-  including `!` and `?` returns. Interface fields, embedding and mutable methods are unsupported.
+  declare up to 255 methods with immutable parameters and zero or one result, including
+  `!` and `?` returns. Methods after `mut:` require a writable local receiver and can be
+  implemented by mutable or read-only methods. Methods marked `@[unsafe]` require an unsafe
+  block. Interface fields and embedding are unsupported.
 - Named V functions as values, including callback parameters and struct fields.
   Named callback types such as `type Handler = fn (string) bool` work across modules. Callbacks
   accept immutable arguments and return zero or one value. Their signatures must match,
@@ -132,10 +138,12 @@ build defines. Use explicit input files when other build selectors are needed.
   braces inside interpolation so skipped branches cannot hide later declarations.
   This does not enable arbitrary expressions in emitted interpolations.
   Decimal, octal and hexadecimal integers default to signed 64-bit `int` on Darwin arm64.
-  Decimal literals may use underscores between digits, as in `1_000_000`.
+  Use underscores between digits in any of these bases, as in `1_000_000`, `0o7_55` or
+  `0x7f80_0000`.
   Use a cast such as `i32(-2147483648)`, `u32(0o700)` or `u8(0xff)` for other widths or
-  signedness. The types `i64`, `uint` and `u64` also use 64 bits. Byte, 16-bit and `i32`
-  arithmetic wrap at the selected width. Mixed `int` and `i32` operations widen to `int`.
+  signedness. The types `i64`, `uint`, `u64` and legacy `isize` also use 64 bits.
+  Byte, 16-bit and `i32` arithmetic wrap at the selected width.
+  Mixed `int` and `i32` operations widen to `int`.
   Mixed `u32` and `u64` operations widen to `u64`.
   Arithmetic, bitwise `&`, `|`, `^` and `~`, comparisons, `!`, short-circuit `&&` and `||` work.
   Use `|=` for bit masks. Shifts `<<` and `>>` take a count below the 32- or 64-bit width.
@@ -144,7 +152,8 @@ build defines. Use explicit input files when other build selectors are needed.
   and either kind of count on the right. Signed right shifts extend the sign bit.
 - `f32` and `f64` support casts, unary minus, `+`, `-`, `*`, `/` and comparisons.
   The GPU rounds decimal literals such as `0.5` and `1.25e-2` to the nearest binary value.
-  The digits before scaling and the scaled numerator and denominator must fit in `u64`.
+  The significand and any scaled numerator must fit in `u64`. The denominator can be
+  a power of ten up to `10^36`, including for the rounding table in `strconv`.
   The compiler reports `unsupported floating-point literal` for malformed or larger values.
   Generated arm64 code performs the arithmetic. Native C float arguments and results are
   unsupported.
@@ -156,10 +165,17 @@ build defines. Use explicit input files when other build selectors are needed.
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
   Concatenate strings with `+`. The `.replace()` method accepts a one- or two-byte ASCII search
   literal and a single-byte ASCII replacement, as in `name.replace('__', '.')`.
-  A constant initializer can replace bytes in a local or imported string constant and append
+  A constant initializer can append literal suffixes to a local or imported string constant,
+  as in `shared_object_cache + '.shared'`. It can also replace bytes before appending
   literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.
 - Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
   `in` and `!in` for arrays of strings, integers or enums.
+  Pass a local dynamic array to a read-only parameter such as `chunks &[][]Item` with
+  `process(chunks)` or `process(&chunks)`. A reference points to the array variable, so
+  appending to the variable before reading the reference exposes the updated array.
+  In `unsafe`, a worker can recover a reference with `&[][]Item(ptr)` from a `voidptr`
+  taken with `voidptr(&chunks)`. Keep the variable alive until the worker has finished.
+  Use `*chunks` to read the array. Direct indexing of a stored pointer requires `unsafe`.
   Internal `array` parameters in `builtin`, `os`, `strconv` and `sync` accept dynamic arrays of
   integers and booleans. They receive a packed copy with `.len`, `.element_size` and
   `.data` (in an `unsafe` block). Changes to the copy do not affect the source array.
@@ -169,13 +185,29 @@ build defines. Use explicit input files when other build selectors are needed.
   sorted in place. Values can be integers, booleans, strings, enums, structs
   or dynamic arrays of these types. A map can also store channels of integers, booleans
   or strings, as in `map[u64]chan bool`. Read-only map arguments accept `&map[K]V`.
+  Single-level maps with these four key types can store arrays of struct references, as in
+  `map[u64][]&Entry`. Outside `unsafe`, use an `if` guard or an `or` fallback for these lookups.
   A struct field can store a read-only map reference with an `unsafe { nil }` default.
   Check it with `isnil(g.used_fns)` before indexing through `(*g.used_fns)[name]`.
+  Use `[]&map[string]bool{}` to collect read-only references to several maps. Inside
+  `unsafe`, `&t.used_fns` borrows the current map allocation from a mutable field.
+  Updating entries is visible through the reference. Replacing the field leaves existing
+  references pointing to the previous allocation.
   A single-level map with integer, boolean, string or `[]int` values can use an integer alias
   as its key, as in `map[flat.NodeId]string`. The key and value can use the same integer
   alias or different ones, as in `map[flat.NodeId]ValueID`. Lookup and iteration preserve
-  each alias for method calls.
+  each alias for method calls. Integer alias keys also accept enum and struct values,
+  as in `map[TypeId]AllocationLayout` and `map[flat.NodeId]PreflightOptionLayer`.
   Use `g.entries.delete(id)` to remove a key from a mutable map field.
+  Use `.clear()` to remove all entries from a mutable local map or map field.
+  A map's `.clone()` copies the entries in insertion order. Nested arrays and maps still
+  share storage. Use `for _, mut values in result { values = values.clone() }` on a
+  mutable local map to copy each array as well. The key remains read-only.
+  Maps with `string`, `int`, `u32` or `u64` keys can hold arrays of maps with those key types
+  and integer, boolean or string values or arrays of these, as in
+  `map[string][]map[string][]string`.
+  These four key types also support two-dimensional arrays of integers, booleans or
+  strings as values, as in `map[u32][][]u32`.
   An `i32` key can index integer, boolean and string values or an inner map with these
   values and one of the four keys above, as in `map[i32]map[string]string`.
   Two-level maps also accept the four original key types at each level, as in `map[u32]map[u32]int`
@@ -190,20 +222,23 @@ build defines. Use explicit input files when other build selectors are needed.
   entries in insertion order. Updating an existing key preserves its position.
 - Literal constants and arithmetic on numeric constants, including forward references
   and imported constants. Integer constants can use `<<` with either kind of shift count.
-  Constant arrays accept integer expressions starting with a literal, rune or string literals and
-  local or imported string constants. Add `!` after the closing bracket for fixed literal arrays.
+  Constant arrays accept integer expressions starting with a literal, `f64`, rune or string
+  literals and local or imported string constants. Add `!` after the closing bracket for
+  fixed literal arrays.
   The driver sets no user defines. A call like `$d('limit', 200)` uses its integer literal
   default in constants and other expressions, including casts and arithmetic.
-  Fixed arrays of rune literals use integer elements. An initial integer cast sets the element
-  width, as in `[u8(65), 66]!` for bytes.
-  A constant array starting with a function call, enum member or
+  Fixed arrays of rune literals use integer elements. An initial numeric cast sets the element
+  type, as in `[u8(65), 66]!` for bytes or `[f64(0.5), 0.05]!` for doubles.
+  A constant array starting with a struct literal, function call, enum member or
   imported constant takes its element type from the first value and runs once during startup.
   Constant maps accept string literal keys and values of one kind
   (strings, nonnegative integers, booleans, members of one enum or nonempty arrays of strings).
   The entry point builds these maps and
   references such as `const settings = &Settings{}` once.
   A constant may call a local or imported function returning one ordinary value.
-  Calls accept zero or more string literal arguments, as in `make_key('builtin', 'map.set')`.
+  Arguments can be string literals or calls with no arguments, as in
+  `make_key('builtin', 'map.set')` or `name_set(util.names())`.
+  A string result can be compared with a string literal using `==` or `!=`.
   The generated entry point evaluates these calls once before `main`, ordering dependencies
   through direct calls. The dependency check includes calls in conditional branches.
   Indirect calls are checked at runtime.
@@ -225,10 +260,13 @@ build defines. Use explicit input files when other build selectors are needed.
   Enum fields accept defaults such as `status State = .ready`. Enums can have methods
   and a byte backing type, as in `enum Kind as u8 { first last }`.
   The members of an `@[flag]` enum have successive power-of-two values (up to 32 bits).
+  Combine members of the same flag enum with `|`, as in `props: .integer | .unsigned`.
   The builtin `ChanState` enum supports `.success`, `.not_ready` and `.closed`, including
   comparisons, field defaults and exhaustive matches.
-- Sum types with up to 32 distinct variants support integers, booleans, strings, enums,
-  structs and arrays. Wrap values explicitly with `Value(item)` or pass a variant where a
+- Sum types with up to 32 distinct variants support integers, floats, booleans, strings,
+  enums, structs and arrays. The integer variants `int`, `isize`, `i64`, `uint` and `u64`
+  have distinct tags even when their storage widths match.
+  Wrap values explicitly with `Value(item)` or pass a variant where a
   sum is expected in an argument, return, assignment or field. Each box contains a tag
   and one payload slot. An immutable `&Value` borrows the box.
   Test a variant with `is` or `!is`. A failed `as` cast traps at runtime.
@@ -245,16 +283,21 @@ build defines. Use explicit input files when other build selectors are needed.
   A typed struct global uses the struct's field defaults. Typed dynamic arrays can use
   a matching empty literal, such as `__global ids []u32 = []u32{}`. Assign integers, booleans,
   structs, struct references, dynamic arrays and callbacks directly, and write individual
-  fixed array elements with bounds checks. Inferred globals declared with `=` stay read-only.
+  fixed array elements with bounds checks. Globals initialized with integer, boolean or string
+  literals, such as `__global width = 64` or `__global spelling = 'i64'`, also allow reassignment.
+  Globals initialized with a call or a fixed array literal stay read-only.
   Spawned workers inherit the entry thread’s storage.
   The entry point initializes storage before running each module's `fn init()` once,
   with imported modules first. Globals, call-initialized constants and module initializers
-  share a limit of 255 startup slots. A constant initialized with a local struct's defaults,
-  such as `const empty_node_value = Node{}`, also uses one slot. The struct can be declared
+  share a limit of 2048 startup slots. A constant initialized with a local struct literal
+  uses one slot. It can supply named fields, as in `const small = Primitive{size: 8}`, or
+  use the defaults, as in `const empty_node_value = Node{}`. The struct can be declared
   later in the module. A second constant such as `const empty_node_ptr = &empty_node_value`
   can reference that storage without another slot. A field of type `&Node` can use the
   pointer constant as its default in the same module. A constant initialized directly with
   `&Node{}` creates one shared instance and uses one startup slot.
+  A struct constant can borrow a named sum constant in the same module, including one
+  declared later. Fields initialized with `&builtin_u8_type` share that constant's box.
   For Darwin mutexes, mark `__global lock C.pthread_mutex_t = C.PTHREAD_MUTEX_INITIALIZER`
   with `@[cinit]`. The generated startup code allocates the storage once and calls
   `pthread_mutex_init` with default attributes before module initialization.
@@ -264,8 +307,8 @@ build defines. Use explicit input files when other build selectors are needed.
   address such as `&m.mutex` directly to a C function taking `voidptr` or the matching typed
   pointer. Initialize and destroy each object through pthreads. Direct field reads and writes
   are unsupported. The `@[trusted]` attribute on C declarations preserves argument checks.
-- Fixed arrays of `int`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`, `bool`, `string`, `voidptr`
-  and `thread` accept decimal lengths from 1 to 131072. A length may also name a
+- Fixed arrays of `int`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`, `f64`, `bool`, `string`,
+  `voidptr` and `thread` accept decimal lengths from 1 to 131072. A length may also name a
   local or exported imported constant, as in `[sha256.size]u8`. Define the constant with
   a decimal literal or a left shift such as `const shard_count = 1 << shard_bits`. The shift
   count can be a literal or a literal constant in the defining module. Either constant can
@@ -276,7 +319,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Use `unsafe { [4096]voidptr{} }` for null pointers.
   Use `[3]int{}` to zero-initialize an array or `[-1, -1, -1]!` for a literal of up to
   4095 elements. Slicing produces a dynamic array.
-  Two-dimensional fixed arrays of the listed integers, booleans and strings support up to
+  Two-dimensional fixed arrays of the listed numbers, booleans and strings support up to
   32 rows and 64 columns. Use `[16][8]u64{}` for zeroes or
   `[16][8]u64{init: [8]u64{init: ~u64(0)}}` for all ones. The initializer runs once per element.
   Each row has separate storage. Assign individual elements with `a[row][column] = value`.
@@ -288,6 +331,13 @@ build defines. Use explicit input files when other build selectors are needed.
   such as `values [4096]types.Type` starts without an active variant. Initialize a local array
   with an expression such as `[2]types.Type{init: types.Type(types.Void{})}` outside `unsafe`.
   Indexed writes to mutable fixed array fields check bounds.
+- Fixed arrays of dynamic arrays of structs or sum types support 1 to 1024 rows, as in
+  `params [128][]types.Type`. Each row starts empty. Assign a whole row with
+  `cache.params[slot] = params` and read elements with `cache.params[slot][i]`.
+- Fixed arrays of references to sum types or structs support lengths from 1 to 4096.
+  A field such as `values [512]&Type` starts with nil slots. Initialize local arrays
+  with an expression such as `[2]&Type{init: &value}` or use `unsafe { [2]&Type{} }`
+  for nil slots. Check for nil before using an unfilled slot.
 - Fixed arrays of structs support lengths from 1 to 4096.
   Each slot holds a separately constructed record. A struct marked `@[aligned: 64]`
   starts on a 64-byte boundary, including when used as an array element. Alignment
@@ -299,6 +349,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Writing a narrower member preserves the other bytes. Use `unsafe` to read union fields.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
+  Integer fields can use a rune literal cast to their declared type as the default.
   Dynamic array fields accept nonempty array literals such as `line_offsets []i32 = [i32(0)]`.
   Each instance gets its own array.
   Mutable unsigned integer fields also accept `&=` to clear bits using a mask.
@@ -308,6 +359,7 @@ build defines. Use explicit input files when other build selectors are needed.
   In other files use `unsafe { nil }`. V fields can store `&string` and `&voidptr` as distinct
   pointer types. A sum type field can default to a constant of the same type declared in
   the same module, including a conversion such as `const empty = types.Type(types.void_)`.
+  A sum type field can also use a conversion directly, as in `Type(Void{})` or `Type(void_)`.
   A reference field such as `return_type &types.Type = types.empty_type` can use an exported
   constant that takes the address of a named sum conversion. References to the same constant
   share a single startup slot for its value.
@@ -323,6 +375,10 @@ build defines. Use explicit input files when other build selectors are needed.
   A struct may embed one leading local struct. Its fields support initialization and read
   access through the outer struct. Use the embedded name to call its methods, for example
   `info.FileMode.bitmask()`.
+  A leading reference alias such as `type UnknownDataRef = &UnknownData` can be embedded
+  with a named constant default initialized by `&UnknownData{}`. Empty literals share that
+  reference. Initializing promoted fields such as `Unknown{reason: 'missing'}` creates a
+  fresh payload. Supplying `UnknownDataRef: p` preserves `p` and excludes promoted fields.
   Methods accept value, read-only reference and mutable receivers.
   Call mutable methods on mutable variables. A struct marked `@[noinit]` can only be
   constructed in its defining module.
@@ -360,15 +416,18 @@ build defines. Use explicit input files when other build selectors are needed.
   `time.Time.new(t)` or `Token.from_string_tinyv(name)`.
   Static methods have a separate scope from module functions and instance methods.
 - Struct values with a declared equality method like `fn (a Pair) == (b Pair) bool`
-  use it for both `==` and `!=`. A declared `<` method supplies all four ordering comparisons.
+  use it for both `==` and `!=`. Sum types also support a declared equality method.
+  Without one, nonempty flat structs of integers, enums, booleans and strings compare by
+  field value, including after dereferencing a struct reference.
+  A declared `<` method on a struct supplies all four ordering comparisons.
   A binary `-` method can return an integer or integer alias such as `time.Duration`.
   The compiler accepts `@[deprecated_after: '...']` and `@[json: '...']` metadata without
   emitting deprecation warnings or generating serialization code.
-- Optional integers (`?int`, `?i64`), strings, enums and sums such as `?types.Type` support guards,
-  comparison to `none` and single-expression `or` fallbacks. A present zero or empty string
-  passes the guard. Unwrapping an optional integer alias such as `?ValueID` preserves
-  the alias and its methods. Optional arrays of scalars, enums, structs or sum types, like
-  `?[]types.Type`, distinguish a present empty array from `none`.
+- Optional integers (`?int`, `?i64`, `?u32`, `?u64`), strings, enums and sums such as `?types.Type`
+  support guards, comparison to `none` and single-expression `or` fallbacks.
+  A present zero or empty string passes the guard. Unwrapping an optional integer alias
+  such as `?ValueID` preserves the alias and its methods. Optional arrays of scalars, enums,
+  structs or sum types, like `?[]types.Type`, distinguish a present empty array from `none`.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
   A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.
@@ -433,7 +492,15 @@ build defines. Use explicit input files when other build selectors are needed.
   Repeated declarations share a symbol when their signatures agree. In C declarations,
   `charptr` is equivalent to `&char`, and by-value `int` and `i32` use the same signed
   32-bit slot. If both result spellings occur, the shared declaration uses `i32`.
-  Pointer parameters such as `&int` and `&i32` remain distinct.
+  Pointer parameters such as `&int` and `&i32` remain distinct. If one compatible declaration
+  includes `@[noreturn]`, the shared declaration retains it.
+  The target recognizes the diagnostics server's `<errno.h>`, `<signal.h>`, `<sys/file.h>`,
+  `<sys/wait.h>` and `<unistd.h>` directives without reading the headers.
+- Darwin's `C.proc_pid_rusage` can write to a mutable local of the `V3RusageInfo` type in
+  `v.bench`. Use a literal or a same-module integer constant for flavor 0 or 4. The native
+  output starts with a 16-byte UUID followed by up to 35 unsigned 64-bit counters.
+  A successful call replaces the local and preserves counters beyond the requested prefix.
+  A failed call leaves the local unchanged.
 - Borrow a mutable `int` or `i32` local for a matching output parameter with `&n`.
   The pointer must stay within the lifetime of the local. The Darwin `os.wait4` wrapper
   uses an `if` expression to select a local `&i32` or a typed nil pointer. In an `unsafe`
