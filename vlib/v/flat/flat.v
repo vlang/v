@@ -445,7 +445,8 @@ pub fn node_payload_at(id u32) &NodePayload {
 }
 
 // node_flag_distinct marks a nominal numeric type declaration.
-pub const node_flag_distinct = u8(4)
+// Keep it separate from node_flag_deprecated, which also applies to type aliases.
+pub const node_flag_distinct = u8(8)
 // node_flag_skip_ownership_drops marks a block/if/for/fn node whose scope must
 // not consume ownership drops (see Node.skip_ownership_drops()).
 pub const node_flag_skip_ownership_drops = u8(1)
