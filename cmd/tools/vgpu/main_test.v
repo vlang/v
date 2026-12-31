@@ -1518,6 +1518,85 @@ fn main() { println(choose()) }")!
 	}
 }
 
+fn test_metal_cleanup_calls_in_or_blocks() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_cleanup_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'cleanup')
+		os.write_file(input, r"module main
+
+struct Stage {
+	path string
+}
+
+fn install(ok bool) ! {
+	if !ok { return error_with_code('install', 17) }
+}
+
+fn remove(path string) ! {
+	println(path)
+	return error('cleanup')
+}
+
+fn (s Stage) close() {
+	println(s.path)
+}
+
+fn publish(ok bool, path string) ! {
+	install(ok) or {
+		remove(path) or {}
+		return error('failed: ${err.msg()}')
+	}
+}
+
+fn number() !int {
+	return error_with_code('number', 8)
+}
+
+fn recover_number() int {
+	return 10 + number() or {
+		remove('retry') or { println(err.msg()) }
+		err.code()
+	}
+}
+
+fn finish() ! {
+	println('done')
+}
+
+fn main() {
+	publish(true, 'skipped') or { println('unexpected') }
+	publish(false, 'staged') or { println(err.msg()) }
+	println(recover_number())
+	s := Stage{path: 'closed'}
+	install(false) or {
+		remove('nested') or {
+			println(err.msg())
+			s.close()
+		}
+		println(err.code())
+		finish() or {}
+	}
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'staged\nfailed: install\nretry\ncleanup\n18\nnested\ncleanup\nclosed\n17\ndone\n'
+		for invalid in ['cleanup() or {}', 'cleanup()', '1 + cleanup() or {}',
+			'println(cleanup() or {})', 'return cleanup() or {}'] {
+			os.write_file(input, "fn cleanup() ! {}
+fn read() !int { return error('missing') }
+fn choose() int { return read() or { ${invalid} } }
+fn main() { println(choose()) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid} as an or value'
+		}
+	}
+}
+
 fn test_metal_compiles_launcher_functions() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_launcher_${os.getpid()}')

@@ -527,6 +527,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Single values, array indexing and string indexing accept `or` blocks. A block can start with
   `println` or `eprintln` calls, then supply a replacement expression, return from the enclosing
   function or call `exit(code)`. A discarded result needs no replacement value.
+  A block can also call functions and methods that return no value. For example,
+  `save() or { remove(tmp) or {} return err }` discards the cleanup error and returns the
+  original error. A nested `or` block has its own `err` while handling a failed result.
   Only the failure path runs the block. Result fallbacks can inspect `err`, for example
   `read() or { eprintln(err.msg()) return err }` in a function returning a result.
   Use `if value := call() { ... }` to bind an option or result on success.
