@@ -4991,7 +4991,7 @@ fn test_metal_integer_alias_map_keys() ! {
 		start := flat.index('pub type NodeId =') or { return error('missing NodeId') }
 		end := flat.index('const parent_page_size') or { return error('missing empty_node') }
 		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat\n' + flat[start..end] +
-			'\npub fn (id NodeId) number() int { return int(id) }\ntype Hidden = i32\n')!
+			'\npub fn (id NodeId) number() int { return int(id) }\npub fn (id TextId) text_number() u32 { return u32(id) }\ntype Hidden = i32\n')!
 		input := os.join_path(dir, 'main.v')
 		program := os.join_path(dir, 'keys')
 		header := 'module main
@@ -5001,6 +5001,12 @@ struct FlatGen {
 mut:
 	cabi_int_out_args map[flat.NodeId]string
 	public_predicates map[flat.NodeId]flat.NodeId
+	defer_active_slots map[flat.NodeId]ValueID
+}
+type ValueID = int
+fn (id ValueID) slot() int { return int(id) + 1 }
+fn active(slots &map[flat.NodeId]ValueID, id flat.NodeId) ValueID {
+	return slots[id]
 }
 '
 		os.write_file(input, header + "
@@ -5035,6 +5041,20 @@ fn main() {
 		println(key.number())
 		println(value.number())
 	}
+	g.defer_active_slots = map[flat.NodeId]ValueID{}
+	g.defer_active_slots[id] = ValueID(41)
+	mut texts := map[flat.NodeId]flat.TextId{}
+	texts[id] = flat.TextId(9)
+	for key, value in texts {
+		println(key.number())
+		println(value.text_number())
+	}
+	slot_id := active(g.defer_active_slots, id)
+	println(slot_id.slot())
+	for key, slot in g.defer_active_slots {
+		println(key.number())
+		println(slot.slot())
+	}
 	mut tags := map[Tag]bool{}
 	tags[4294967297] = true
 	tags[1] = false
@@ -5048,12 +5068,15 @@ fn main() {
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'true\nnew\nnew\n-1\nnew\n7\nseven\nmissing\n1\ntrue\n7\n-1\n7\ntrue\nfalse\n4294967297'
+		assert run.output.trim_space() == 'true\nnew\nnew\n-1\nnew\n7\nseven\nmissing\n1\ntrue\n7\n-1\n7\n-1\n9\n42\n-1\n42\ntrue\nfalse\n4294967297'
 		for invalid in [
 			"mut g := FlatGen{}\ng.cabi_int_out_args['wrong'] = 'value'",
 			"mut g := FlatGen{}\ng.cabi_int_out_args.delete('wrong')",
 			'g := FlatGen{}\ng.cabi_int_out_args.delete(flat.empty_node)',
-			'm := map[flat.NodeId]flat.TextId{}\nprintln(m.len)',
+			'm := map[flat.NodeId]flat.TextId{}\nprintln(active(m, flat.empty_node))',
+			'm := map[flat.NodeId]flat.Hidden{}\nprintln(m.len)',
+			'm := map[flat.NodeId]flat.Missing{}\nprintln(m.len)',
+			'm := map[flat.NodeId]FlatGen{}\nprintln(m.len)',
 			'm := map[flat.Hidden]string{}\nprintln(m.len)',
 			'm := map[flat.Missing]string{}\nprintln(m.len)',
 			'm := map[FlatGen]string{}\nprintln(m.len)',

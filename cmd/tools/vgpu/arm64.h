@@ -4524,7 +4524,7 @@ GPU void save_argument(LOCAL Builder &c, uint count, uint index) {
 
 GPU void compile_body(Input b, uint id) {
     GLOBAL Function &f = b.functions[id];
-    if (f.kind == RecordTemplate || f.kind == FunctionTemplate ||
+    if (f.kind == RecordTemplate || f.kind == FunctionTemplate || f.kind == AliasPair ||
         f.specialization == TypeParam || f.kind == LinkInput || f.kind == IntegerAlias || f.kind == ByteArrayAlias ||
         f.kind == EnumDecl || f.kind == SumDecl || f.kind == InterfaceDecl ||
         f.kind == InterfaceMethod || f.kind == Signature)

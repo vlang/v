@@ -425,7 +425,7 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "pthread_mutex_init";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair };
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl; }
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, Rune, AtomicSlot,
@@ -446,8 +446,8 @@ enum ValueType {
     I32MapEnd = I32NestedMap + 4 * 256,
     SumRefMap = NestedMapBase + 4 * MapSpan, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasKeyMap = AliasMap + 4 * SumBase,
-    // Scalar map values never use CStr. Reuse that tag for the key's own alias.
-    SameAliasMap = AliasKeyMap + (CStr - Int) * SumBase,
+    // Scalar map values never use CStr. Reuse that tag for maps with two aliases.
+    AliasPairMap = AliasKeyMap + (CStr - Int) * SumBase,
     // Reuse the previously empty slot before the first integer alias.
     AliasIntArrayMap = AliasKeyMap + U64 * SumBase,
     AliasBase = AliasIntArrayMap + SumBase,
@@ -654,7 +654,10 @@ GPU uint map_value(Input b, uint type) {
     }
     if (type >= AliasKeyMap) {
         if (type >= AliasIntArrayMap) return ArrayUnit + Int;
-        if (type >= SameAliasMap && type < SameAliasMap + SumBase) return map_key(b, type);
+        if (type >= AliasPairMap && type < AliasPairMap + SumBase) {
+            Function pair = b.functions[type & 65535];
+            return pair.kind == AliasPair ? pair.body : pair.result;
+        }
         return Int + ((type - AliasKeyMap) >> 16);
     }
     if (type >= AliasMap) return b.functions[type & 65535].result;
@@ -937,9 +940,10 @@ GPU uint concrete_record(Input b, Function decl, LOCAL uint &name) {
     return id;
 }
 
-// One 16-bit declaration id and a scalar value tag fit in the map type.
-// Preserve the key identity without allocating a type table per map use.
-GPU_NOINLINE uint alias_key_map(Input b, LOCAL uint &i, uint file) {
+// The map tag has room for one declaration id. Distinct aliases share a
+// pair declaration with the key type in result and the value type in body.
+// Only the reservation pass extends the per-key list, before body workers run.
+GPU_NOINLINE uint alias_key_map(Input b, LOCAL uint &i, uint file, bool reserve = false) {
     uint name = i+2;
     uint id = named_decl(b, name, file);
     if (id == ~0u || b.functions[id].kind != IntegerAlias || b.tokens[name+1].kind != ']') return Void;
@@ -950,9 +954,26 @@ GPU_NOINLINE uint alias_key_map(Input b, LOCAL uint &i, uint file) {
     uint value = scalar_argument(b, name+2);
     if (!value) {
         uint other = name+2;
-        if (named_decl(b, other, file) != id) return Void;
+        if (b.tokens[other].kind != Name) return Void;
+        uint val = named_decl(b, other, file);
+        if (val == ~0u || b.functions[val].kind != IntegerAlias) return Void;
         i = other+1;
-        return SameAliasMap + id;
+        if (val == id) return AliasPairMap + id;
+        GLOBAL Function &key = b.functions[id];
+        uint result = b.functions[val].result;
+        for (uint p = key.reloc_start; p; p = b.functions[p-1].reloc_start)
+            if (b.functions[p-1].body == result) return AliasPairMap + p-1;
+        if (!reserve) return Void;
+        GLOBAL State &st = *b.state;
+        if (st.count == st.capacity) { fail(b, other, 11); return Void; }
+        Function pair = {};
+        pair.kind = AliasPair;
+        pair.result = key.result;
+        pair.body = result;
+        pair.reloc_start = key.reloc_start;
+        b.functions[st.count++] = pair;
+        key.reloc_start = st.count;
+        return AliasPairMap + st.count-1;
     }
     if (value < Int || value > U64 || value == CStr) return Void;
     i = name+3;
@@ -1514,15 +1535,22 @@ GPU bool sum_definition(Input b, uint i) {
     return t[i+1].kind == '|';
 }
 
-// Reserve one constructor per distinct argument list before reading any
-// signatures. The same module can be imported under different qualifiers.
-GPU_NOINLINE void reserve_records(Input b) {
+// Reserve record instances and alias pairs before reading signatures.
+// The same module can be imported under different qualifiers.
+GPU_NOINLINE void reserve_instances(Input b, bool records) {
     GLOBAL State &st = *b.state;
     GLOBAL Token *t = b.tokens;
     for (uint file = 0; file < st.file_count; file++) {
         uint start = b.files[file];
         for (uint i = start; t[i].kind; i++) {
             if (t[i].kind != Name || t[i+1].kind != '[') continue;
+            if (t[i+2].kind == Name && word(b, i, "map")) {
+                uint cursor = i;
+                alias_key_map(b, cursor, file, true);
+                if (st.error) return;
+                continue;
+            }
+            if (!records) continue;
             uint width = type_arguments(b, i);
             if (!width) continue;
             uint key = record_key(b, i, width);
@@ -1552,6 +1580,7 @@ GPU uint numeric_end(Input b, uint i);
 // reading signatures, so file order never determines whether a type exists.
 GPU_NOINLINE void declare_types(Input b) {
     bool records = false;
+    uint aliases = 0;
     GLOBAL Token *t = b.tokens;
     GLOBAL State &st = *b.state;
     for (uint file = 0; file < st.file_count; file++) {
@@ -1566,6 +1595,7 @@ GPU_NOINLINE void declare_types(Input b) {
             uint integer = definition ? integer_type(b, i+3) : Void;
             bool sum = definition && sum_definition(b, i+3);
             bool alias = sum || signature || bytes || integer;
+            if (integer) aliases++;
             bool enumeration = word(b, i, "enum");
             bool iface = word(b, i, "interface") && t[i+2].kind == '{';
             bool overlay = word(b, i, "union") && t[i+2].kind == '{';
@@ -1605,7 +1635,7 @@ GPU_NOINLINE void declare_types(Input b) {
             b.object[slot] = st.count;
         }
     }
-    if (records) reserve_records(b);
+    if (records || aliases > 1) reserve_instances(b, records);
 }
 
 // Interface methods occupy consecutive signature slots. The declaration

@@ -169,9 +169,9 @@ build defines. Use explicit input files when other build selectors are needed.
   A struct field can store a read-only map reference with an `unsafe { nil }` default.
   Check it with `isnil(g.used_fns)` before indexing through `(*g.used_fns)[name]`.
   A single-level map with integer, boolean, string or `[]int` values can use an integer alias
-  as its key, as in `map[flat.NodeId]string`. The same integer alias can be both the key
-  and value, as in `map[flat.NodeId]flat.NodeId`. Lookup and iteration preserve the alias
-  for method calls.
+  as its key, as in `map[flat.NodeId]string`. The key and value can use the same integer
+  alias or different ones, as in `map[flat.NodeId]ValueID`. Lookup and iteration preserve
+  each alias for method calls.
   Use `g.entries.delete(id)` to remove a key from a mutable map field.
   An `i32` key can index integer, boolean and string values or an inner map with these
   values and one of the four keys above, as in `map[i32]map[string]string`.
