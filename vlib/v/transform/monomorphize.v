@@ -863,6 +863,14 @@ fn (t &Transformer) explicit_generic_fn_value_decl_candidates(id NodeId, base_id
 	if !is_selector(base) || isnil(t.tc) {
 		return []string{}
 	}
+	mut static_candidates := []string{}
+	for type_name in t.generic_static_assoc_type_candidates(t.first_child(base)) {
+		for method_spelling in generic_call_name_spellings(base.value_text()) {
+			key := generic_fn_decl_base_value(flat.encode_static_type_method_name(source_type_name(type_name), method_spelling))
+			if key !in static_candidates { static_candidates << key }
+		}
+	}
+	if static_candidates.len > 0 { return static_candidates }
 	qualifier := t.first_child_node(base)
 	if qualifier.kind != .ident {
 		return []string{}
@@ -7174,6 +7182,7 @@ fn (t &Transformer) generic_fn_value_base_may_match(id NodeId, base_id NodeId, b
 		|| !t.generic_name_cannot_spell_decl(base.value_text()) {
 		return true
 	}
+	if base.kind == .selector && t.generic_static_method_names[base.value_text()] { return true }
 	if base.kind != .ident || isnil(t.tc) { return false }
 	if _ := t.tc.resolved_fn_value_name(id) { return true }
 	if _ := t.tc.resolved_fn_value_name(base_id) { return true }

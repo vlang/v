@@ -11474,11 +11474,24 @@ fn (tc &TypeChecker) generic_call_base_name(base_node flat.Node) ?string {
 		return none
 	}
 	if base_node.kind == .selector && base_node.children_count > 0 {
-		if inner := tc.child_of_kind(&base_node, 0, .ident) {
-			if static_name := tc.static_assoc_fn_key_for_base(inner.source_value_id(), base_node.value) {
+		inner_node := tc.a.child_node(&base_node, 0)
+		if inner_node.kind == .selector && inner_node.children_count > 0 {
+			module_node := tc.a.child_node(inner_node, 0)
+			if module_node.kind == .ident {
+				mod_name := tc.resolve_import_alias(module_node.value) or { module_node.value }
+				type_name_id := flat.source_type_composition_two(.qualified,
+					flat.source_type_id(mod_name), inner_node.source_value_id())
+				if static_name := tc.static_assoc_fn_key_for_base(type_name_id, base_node.value) {
+					return static_name
+				}
+			}
+			return none
+		}
+		if inner_node.kind == .ident {
+			if static_name := tc.static_assoc_fn_key_for_base(inner_node.source_value_id(), base_node.value) {
 				return static_name
 			}
-			mod_name := tc.resolve_import_alias(inner.value) or { inner.value }
+			mod_name := tc.resolve_import_alias(inner_node.value) or { inner_node.value }
 			full_name := '${mod_name}.${base_node.value}'
 			if full_name in tc.fn_ret_types {
 				return full_name
