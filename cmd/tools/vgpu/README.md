@@ -153,7 +153,8 @@ build defines. Use explicit input files when other build selectors are needed.
 - String comparisons, `.len`, `.starts_with()`, indexing and slicing. String indices count
   UTF-8 bytes. Indexing and iteration yield `u8` values. Slices copy their bytes.
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
-  Concatenate strings with `+`. The `.replace()` method accepts two single-byte ASCII literals.
+  Concatenate strings with `+`. The `.replace()` method accepts a one- or two-byte ASCII search
+  literal and a single-byte ASCII replacement, as in `name.replace('__', '.')`.
   A constant initializer can replace bytes in a local or imported string constant and append
   literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.
 - Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
@@ -193,7 +194,7 @@ build defines. Use explicit input files when other build selectors are needed.
   A constant array starting with a function call, enum member or
   imported constant takes its element type from the first value and runs once during startup.
   Constant maps accept string literal keys and values of one kind
-  (strings, nonnegative integers, booleans or nonempty arrays of string literals).
+  (strings, nonnegative integers, booleans, members of one enum or nonempty arrays of strings).
   The entry point builds these maps and
   references such as `const settings = &Settings{}` once.
   A constant may call a local or imported function returning one ordinary value.
@@ -414,7 +415,10 @@ build defines. Use explicit input files when other build selectors are needed.
   `C.EPERM`, `C.ENOENT`, `C.EACCES`, `C.EEXIST` and `C.ENOTDIR`, plus the `C.FIONREAD`
   request for `C.ioctl`. A C call can borrow a mutable local `int` as a `voidptr` using `&n`.
   It also defines `C.STDIN_FILENO`, `C.STDOUT_FILENO` and `C.STDERR_FILENO`.
-  Repeated declarations share a symbol when their signatures agree.
+  Repeated declarations share a symbol when their signatures agree. In C declarations,
+  `charptr` is equivalent to `&char`, and by-value `int` and `i32` use the same signed
+  32-bit slot. If both result spellings occur, the shared declaration uses `i32`.
+  Pointer parameters such as `&int` and `&i32` remain distinct.
 - Borrow a mutable `int` or `i32` local for a matching output parameter with `&n`.
   The pointer must stay within the lifetime of the local. The Darwin `os.wait4` wrapper
   uses an `if` expression to select a local `&i32` or a typed nil pointer. In an `unsafe`

@@ -779,9 +779,10 @@ GPU uint numeric_type(Input b, uint i) {
 
 // Resolve a type name in the declaring file. Leave name on the final
 // identifier so callers can consume both local and qualified spellings.
-GPU_NOINLINE uint named_decl(Input b, LOCAL uint &name, uint file) {
+GPU_NOINLINE uint named_decl(Input b, LOCAL uint &name, uint file, bool member = false) {
     uint mod = file_module(b, file);
-    bool qualified = b.tokens[name+1].kind == '.';
+    // In Enum.member the first dot belongs to the value, not a module.
+    bool qualified = b.tokens[name+1].kind == '.' && (!member || b.tokens[name+3].kind == '.');
     if (qualified) {
         mod = qualifier_module(b, file, name);
         if (!mod) return ~0u;
@@ -1071,6 +1072,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (record) i += 3;
         return record;
     } else if (external) {
+        if (word(b, i, "charptr")) { i++; return CStr; }
         if (word(b, i, "bool")) { i++; return Bool; }
         if (!word(b, i, "C") || b.tokens[i+1].kind != '.' || !word(b, i+2, "ptrdiff_t")) return Void;
         i += 3;
@@ -1383,11 +1385,16 @@ GPU bool same_c_type(Input b, uint a, uint z) {
     return a == z || (a >= NamedPointer && z >= NamedPointer && same(b, a-NamedPointer, z-NamedPointer));
 }
 
+// Darwin passes both legacy int and i32 declarations in a 32-bit C slot.
+// Pointer types and V calls keep their distinct widths.
+GPU uint c_slot_type(uint type) { return type == Int ? I32 : type; }
+
 GPU_NOINLINE bool same_c_signature(Input b, Function a, Function z) {
     if (a.kind != z.kind || a.attributes != z.attributes || a.argc != z.argc ||
-        !same_c_type(b, a.result, z.result)) return false;
+        !same_c_type(b, c_slot_type(a.result), c_slot_type(z.result))) return false;
     for (uint j = 0; j < a.argc; j++)
-        if (!same_c_type(b, param_type(b, a, j), param_type(b, z, j))) return false;
+        if (!same_c_type(b, c_slot_type(param_type(b, a, j)),
+                         c_slot_type(param_type(b, z, j)))) return false;
     return true;
 }
 
@@ -2863,7 +2870,21 @@ GPU void index_program(Input b) {
                             i += 2;
                             uint value = t[i].kind == StringLit ? Str : t[i].kind == Number ? Int :
                                          word(b, i, "true") || word(b, i, "false") ? Bool : Void;
-                            if (t[i].kind == '[') {
+                            // Only resolve the first enum here. The map's expression
+                            // worker checks every member and its exact enum type.
+                            if (t[i].kind == Name && t[i+1].kind == '.' && t[i+2].kind == Name) {
+                                if (!f.result) {
+                                    uint id = named_decl(b, i, file, true);
+                                    if (id == ~0u || b.functions[id].kind != EnumDecl) return fail(b, i, 18);
+                                    value = MapEnumFlag + id;
+                                } else {
+                                    value = f.result - MapBase;
+                                    if (value < MapEnumFlag || value >= MapEnumFlag + SumBase) return fail(b, i, 18);
+                                    if (t[i+3].kind == '.') i += 2;
+                                }
+                                if (t[i+2].kind != Name) return fail(b, i, 18);
+                                i += 2;
+                            } else if (t[i].kind == '[') {
                                 value = MapArrayFlag + Str;
                                 i++;
                                 if (t[i].kind != StringLit) return fail(b, i, 18);
@@ -3055,6 +3076,8 @@ GPU void index_program(Input b) {
                     }
                     if (previous) {
                         if (!same_c_signature(b, b.functions[previous-1], f)) return fail(b, f.name, 4);
+                        // Prefer the explicit width regardless of declaration order.
+                        if (f.result == I32) b.functions[previous-1].result = I32;
                         next_symbol--;
                         continue;
                     }

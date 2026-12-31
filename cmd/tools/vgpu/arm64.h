@@ -340,6 +340,20 @@ GPU_NOINLINE void copy_string(LOCAL Builder &c, uint from = 0, uint to = 0) {
         emit(c, 0xaa0203e1); // right: mov x1, x2
     }
     emit(c, 0x38401424); // loop: ldrb w4, [x1], #1
+    if (from >> 8) {
+        // Shrinking a two-byte match fits the original allocation. Only
+        // look ahead after a nonzero match, and consume both bytes once.
+        emit(c, 0x7100009f | ((from & 255) << 10)); // cmp w4, #first
+        emit(c, 0x540000c1); // b.ne store
+        emit(c, 0x39400025); // ldrb w5, [x1]
+        emit(c, 0x710000bf | ((from >> 8) << 10)); // cmp w5, #second
+        emit(c, 0x54000061); // b.ne store
+        emit(c, 0x52800004 | (to << 5)); // mov w4, #to
+        emit(c, 0x91000421); // add x1, x1, #1
+        emit(c, 0x38001464); // store: strb w4, [x3], #1
+        emit(c, 0x35fffee4); // cbnz w4, loop
+        return;
+    }
     if (from) {
         emit(c, 0x7100009f | (from << 10)); // cmp w4, #from
         emit(c, 0x52800005 | (to << 5)); // mov w5, #to
@@ -626,13 +640,18 @@ GPU uint rune_literal(Input b, Token token) {
     return value;
 }
 
-GPU uint single_byte(Input b, Token s) {
+// Pack the first pattern byte into the low bits. Zero signals an invalid literal.
+GPU uint replacement_bytes(Input b, Token s, uint limit) {
     bool raw = b.src[s.start] == 'r';
-    uint p = s.start + 1 + uint(raw);
-    uint ch = b.src[p++];
-    if (!raw && ch == '\\' && p < s.end-1) ch = escaped_byte(b.src[p++]);
-    else if (!raw && ch == '$') return 0;
-    return p == s.end-1 && ch <= 127 ? ch : 0;
+    uint p = s.start + 1 + uint(raw), value = 0;
+    for (uint j = 0; j < limit && p < s.end-1; j++) {
+        uint ch = b.src[p++];
+        if (!raw && ch == '\\' && p < s.end-1) ch = escaped_byte(b.src[p++]);
+        else if (!raw && ch == '$') return 0;
+        if (!ch || ch > 127) return 0;
+        value |= ch << (8*j);
+    }
+    return p == s.end-1 ? value : 0;
 }
 
 GPU void literal_byte(LOCAL Builder &c, uint ch, LOCAL uint &data, LOCAL uint &shift) {
@@ -1326,7 +1345,7 @@ GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint 
     if (c.b.functions[fn].external) {
         // Darwin C int results occupy w0, including legacy declarations using int.
         uint result = c.b.functions[fn].result;
-        narrow_integer(c, result == Int ? I32 : result);
+        narrow_integer(c, c_slot_type(result));
     }
     uint kind = error_kind(c.b.functions[fn]);
     if (!kind) return c.error;
@@ -2756,7 +2775,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             continue;
         }
         if (c.type == Str && byte_replace(c.b, c.i)) {
-            uint from = single_byte(c.b, t[c.i+3]), to = single_byte(c.b, t[c.i+5]);
+            uint from = replacement_bytes(c.b, t[c.i+3], 2);
+            uint to = replacement_bytes(c.b, t[c.i+5], 1);
             if (!from || !to) return 18;
             copy_string(c, from, to);
             emit(c, Push);

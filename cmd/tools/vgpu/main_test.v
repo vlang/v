@@ -191,6 +191,8 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'println(i16(32768))':                                                        'integer literal out of range'
 			'println(u16(65536))':                                                        'integer literal out of range'
 			'fn C.a(&C.Foo) i32 fn C.a(&C.Bar) i32 fn main() {}':                         'duplicate function'
+			'fn C.a(&int) int fn C.a(&i32) i32 fn main() {}':                             'duplicate function'
+			'fn C.a(int) int fn C.a(u32) i32 fn main() {}':                               'duplicate function'
 			'fn C.a(i32) i32 fn C.a(i32) i64 fn main() {}':                               'duplicate function'
 			'fn C.a(i32, v ...int) fn C.a(i32, v ...voidptr) fn main() {}':               'duplicate function'
 			'fn C.a(voidptr) fn main() { n := 0 C.a(&n) }':                               'invalid call arguments'
@@ -2712,7 +2714,7 @@ fn main() {
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'a/b/c/\na\\b\\c\nabc123\nA:b:c:\nok\na-b\ntrue'
 		for invalid in ["'s' + 2", "'s'.replace('', 'x')", "'s'.replace('s', 'xx')",
-			"5.replace('s', 'x')"] {
+			"'s'.replace('abc', 'x')", "5.replace('s', 'x')"] {
 			os.write_file(input, 'module main\nfn main() { println(${invalid}) }')!
 			build(input, program + '.o') or { continue }
 			assert false, 'accepted ${invalid}'
@@ -5133,6 +5135,81 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '5\ntrue\ntrue\nfalse\ntrue\nfalse\n1\n0\n9\n11\nfalse\n5\nupdated\nsecond\n2'
+	}
+}
+
+fn test_metal_linker_and_toolcache_c_declarations() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_linker_decls_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'files')
+		cache := os.read_lines(os.join_path(@VMODROOT, 'cmd', 'v', 'toolcache_nix.c.v'))!
+		linker := os.read_lines(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'arm64', 'linker.v'))!
+		modern := cache.filter(it.starts_with('fn C.open(') || it.starts_with('fn C.close('))
+		legacy := linker.filter(it.starts_with('fn C.open(') || it.starts_with('fn C.close('))
+		assert modern.len == 2 && legacy.len == 2
+		for declarations in [modern.join('\n') + '\n' + legacy.join('\n'),
+			legacy.join('\n') + '\n' + modern.join('\n')] {
+			os.write_file(input, 'module main\n' + declarations + "
+fn main() {
+	fd := C.open(c'.', i32(0))
+	println(fd >= 0)
+	println(C.close(fd))
+	println(C.close(-1))
+}
+")!
+			build(input, program)!
+			run := os.exec([program])
+			assert run.exit_code == 0, run.output
+			assert run.output.trim_space() == 'true\n0\n-1'
+		}
+	}
+}
+
+fn test_metal_simd_intrinsic_table() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_intrinsics_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'ops'))!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'intrinsics')
+		gen := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'arm64', 'gen.v'))!
+		decl := source_block(gen, 'enum SimdIntrinsicOp {')!
+		table := source_block(gen, 'const simd_intrinsics = {')!
+		lookup := source_block(gen, 'fn simd_intrinsic_op(')!
+		os.write_file(input, 'module main\n' + decl + table + lookup + "
+fn main() {
+	println(simd_intrinsics.len)
+	println(simd_intrinsics['simd.add_native'] == .vadd)
+	println(simd_intrinsics['simd.F32x4.div'] == .vdiv)
+	println(simd_intrinsic_op('simd.sqrt_native') or { SimdIntrinsicOp.vadd } == .vsqrt)
+	println(simd_intrinsic_op('simd__F32x4__mul') or { SimdIntrinsicOp.vadd } == .vmul)
+	println(simd_intrinsic_op('simd__other') or { SimdIntrinsicOp.vdiv } == .vdiv)
+	println('aaaaa'.replace('aa', 'b'))
+	println('xabababa'.replace('ab', '-'))
+	println(''.replace('ab', 'c').len)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '14\ntrue\ntrue\ntrue\ntrue\ntrue\nbba\nx---a\n0'
+
+		os.write_file(os.join_path(dir, 'ops', 'ops.v'), 'module ops\npub ' + decl)!
+		header := 'module main\nimport ops\n' + decl
+		os.write_file(input, header + "const names = {'a': ops.SimdIntrinsicOp.vadd, 'b': ops.SimdIntrinsicOp.vsub}
+fn main() { println(names['b'] == ops.SimdIntrinsicOp.vsub) }")!
+		build(dir, program)!
+		imported := os.exec([program])
+		assert imported.exit_code == 0, imported.output
+		assert imported.output.trim_space() == 'true'
+		for invalid in ['SimdIntrinsicOp.vsub', 'ops.SimdIntrinsicOp.missing', '1'] {
+			os.write_file(input, header + "const names = {'a': ops.SimdIntrinsicOp.vadd, 'b': ${invalid}}\nfn main() {}")!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled enum map value ${invalid}'
+		}
 	}
 }
 
