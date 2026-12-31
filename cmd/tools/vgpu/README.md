@@ -154,7 +154,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   A string constant can join literal fragments with `+` across lines. The GPU emits one
   string for the whole constant, including when it appears in a braced interpolation.
   Braced interpolation accepts string constants such as `${module_name.flag}`, local
-  strings (including parameters) and `${err.msg()}`. Use `${name.len}` for the decimal byte
+  strings and integers (including parameters) and `${err.msg()}`. Local integers use decimal
+  notation. A local string can use `.replace()` with the same literal arguments as outside
+  interpolation, for example `${path.replace('\\', '/')}`. Use `${name.len}` for the decimal byte
   length of a local string or `${items.len}` for the element count of a local array or map.
   `'${module_name}/${name}'` combines the runtime parts in a single allocation. The scanner
   recognizes nested quotes and braces inside interpolation so skipped branches cannot hide

@@ -771,7 +771,7 @@ GPU_NOINLINE int expression_local(LOCAL Builder &c, Token name) {
 
 // Resolve locals before constants so a shadowed name uses its runtime value.
 GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &value,
-                                LOCAL uint &next, LOCAL uint &end, LOCAL uint &slot_id, LOCAL bool &length) {
+                                LOCAL uint &next, LOCAL uint &end, LOCAL uint &slot_id) {
     Input b = c.b;
     uint mod = file_module(b, c.file);
     if (b.src[++p] != '{') return 15;
@@ -787,16 +787,6 @@ GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL To
     Token name = {first, p, Name};
     int local_id = expression_local(c, name);
     if (local_id >= 0) {
-        if (c.types[local_id] == ErrorValue) {
-            if (b.src[p] != '.' || b.src[p+1] != 'm' || b.src[p+2] != 's' ||
-                b.src[p+3] != 'g' || b.src[p+4] != '(' || b.src[p+5] != ')') return 15;
-            p += 6;
-        } else if (b.src[p] == '.' && b.src[p+1] == 'l' && b.src[p+2] == 'e' &&
-                   b.src[p+3] == 'n') {
-            length = true;
-            p += 4;
-        } else if (c.types[local_id] != Str) return 15;
-        if (b.src[p] != '}') return 15;
         slot_id = local_id;
         return 0;
     }
@@ -932,13 +922,18 @@ GPU_NOINLINE bool sequence_length(LOCAL Builder &c, uint type) {
     return true;
 }
 
-// Write decimal digits backwards. A 64-bit length needs at most 20
-// digits plus the terminator. The loop also emits one digit for zero.
-GPU_NOINLINE void decimal_length(LOCAL Builder &c) {
+// Write digits backwards. A 64-bit integer needs at most 20 characters
+// including its sign. Unsigned division also handles the magnitude of min_i64.
+GPU_NOINLINE void decimal_string(LOCAL Builder &c, bool negative_allowed) {
     emit(c, Push);
     emit(c, 0x528002a0); // mov w0, #21
     library_call(c, CallMalloc);
     emit(c, Pop | 1);
+    if (negative_allowed) {
+        emit(c, 0xaa0103e5); // mov x5, x1
+        emit(c, 0xf100003f); // cmp x1, #0
+        emit(c, 0xda815421); // cneg x1, x1, mi
+    }
     emit(c, 0x91005000); // add x0, x0, #20
     emit(c, 0x3900001f); // strb wzr, [x0]
     emit(c, 0xd2800142); // mov x2, #10
@@ -948,6 +943,62 @@ GPU_NOINLINE void decimal_length(LOCAL Builder &c) {
     emit(c, 0x381ffc04); // strb w4, [x0, #-1]!
     emit(c, 0xaa0303e1); // mov x1, x3
     emit(c, 0xb5ffff61); // cbnz x1, digit
+    if (negative_allowed) {
+        emit(c, 0xb6f80065); // tbz x5, #63, done
+        emit(c, 0x528005a4); // mov w4, #'-'
+        emit(c, 0x381ffc04); // strb w4, [x0, #-1]!
+    }
+}
+
+// Interpolation is one token. Delimit each nested literal before using
+// the same byte decoder as the standalone replace method.
+GPU_NOINLINE uint interpolation_bytes(Input b, LOCAL uint &p, uint end, uint limit) {
+    while (p < end && (b.src[p] == ' ' || b.src[p] == '\t')) p++;
+    uint start = p;
+    bool raw = p < end && b.src[p] == 'r';
+    if (raw) p++;
+    if (p >= end || (b.src[p] != '\'' && b.src[p] != '"')) return 0;
+    uint quote = b.src[p++];
+    while (p < end && b.src[p] != quote) {
+        if (!raw && b.src[p] == '\\') p++;
+        p++;
+    }
+    if (p >= end) return 0;
+    Token literal = {start, ++p, StringLit};
+    while (p < end && (b.src[p] == ' ' || b.src[p] == '\t')) p++;
+    return replacement_bytes(b, literal, limit);
+}
+
+GPU_NOINLINE uint interpolate_local(LOCAL Builder &c, uint slot, LOCAL uint &p, uint end) {
+    Input b = c.b;
+    uint type = c.types[slot];
+    load_local(c, slot, 0);
+    if (b.src[p] == '}') {
+        if (type == Str) return c.error;
+        if (type == Rune || integer_alias(type) || (!signed_type(type) && !unsigned_type(type))) return 15;
+        decimal_string(c, signed_type(type));
+        return c.error;
+    }
+    if (b.src[p++] != '.') return 15;
+    uint start = p;
+    while (p < end && letter(b.src[p])) p++;
+    Token property = {start, p, Name};
+    if (token_word(b, property, "len")) {
+        if (!sequence_length(c, type)) return 15;
+        decimal_string(c, false);
+    } else if (type == ErrorValue && token_word(b, property, "msg")) {
+        if (p+2 >= end || b.src[p++] != '(' || b.src[p++] != ')') return 15;
+        error_property(c, true);
+    } else if (type == Str && token_word(b, property, "replace")) {
+        if (p >= end || b.src[p++] != '(') return 15;
+        uint from = interpolation_bytes(b, p, end, 2);
+        if (!from || p >= end || b.src[p++] != ',') return 15;
+        uint to = interpolation_bytes(b, p, end, 1);
+        if (!to || p >= end || b.src[p++] != ')') return 15;
+        emit(c, Push);
+        copy_string(c, from, to);
+    } else return 15;
+    return p < end && b.src[p] == '}' ? c.error : 15;
 }
 
 // ADR x0, .+8, followed by a branch over a padded NUL-terminated literal.
@@ -1000,19 +1051,15 @@ GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = t
         } else if (!raw && ch == '$') {
             if (!interpolate || resume) return 15;
             uint slot = ~0u;
-            bool length = false;
-            uint err = string_interpolation(c, p, part, inner_next, inner_end, slot, length);
+            uint err = string_interpolation(c, p, part, inner_next, inner_end, slot);
             if (err) return err;
             if (slot != ~0u) {
                 if (finish_literal(c, branch, data, shift, false)) {
                     emit(c, Push);
                     pieces++;
                 }
-                load_local(c, slot, 0);
-                if (length) {
-                    if (!sequence_length(c, c.types[slot])) return 15;
-                    decimal_length(c);
-                } else if (c.types[slot] == ErrorValue) error_property(c, true);
+                err = interpolate_local(c, slot, p, part.end-1);
+                if (err) return err;
                 emit(c, Push);
                 pieces++;
                 emit(c, Literal);
