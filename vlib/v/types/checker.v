@@ -2837,7 +2837,7 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 			chunk.metadata_node_ids << parent_idx
 		}
 		if node.kind in [.postfix, .for_in_stmt, .comptime_for, .break_stmt, .continue_stmt,
-			.goto_stmt, .label_stmt] {
+			.goto_stmt, .label_stmt, .map_init] {
 			chunk.preflight_node_ids << parent_idx
 			if node.kind == .label_stmt {
 				chunk.label_count++
