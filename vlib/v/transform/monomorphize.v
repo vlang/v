@@ -5127,6 +5127,8 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	}
 	old_clone_var_types := t.var_types.clone()
 	old_clone_mut_param_values := t.mut_param_values.clone()
+	mut old_clone_pointer_value_rvalues := t.pointer_value_rvalues.move()
+	mut old_clone_fixed_array_value_rvalues := t.fixed_array_value_rvalues.move()
 	// The clone restores the bindings of an outer block at the end of an inner one.
 	undo_was_active := t.var_type_undo_active
 	undo_start := t.var_type_undo_log.len
@@ -5139,6 +5141,11 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	// binds it to `Concrete`, leaving the call-site type and the emitted
 	// specialization in disagreement.
 	t.reset_var_types()
+	// Clear caller/previous-specialization local storage marks too so cloning
+	// cannot mistake a genuine pointer local with the same name for heap storage.
+	t.mut_param_values = map[string]bool{}
+	t.pointer_value_rvalues = map[string]bool{}
+	t.fixed_array_value_rvalues = map[string]bool{}
 	for i in 0 .. decl.node.children_count {
 		param_child := t.a.child_node(&decl.node, i)
 		if int(param_child.kind) != 75 {
@@ -5277,6 +5284,8 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	t.collect_lowered_interface_boxed_types_range(specialization_nodes_start, t.a.nodes.len)
 	t.interface_boxed_types_frozen = was_boxed_types_frozen
 	t.mut_param_values = old_clone_mut_param_values.clone()
+	t.pointer_value_rvalues = old_clone_pointer_value_rvalues.move()
+	t.fixed_array_value_rvalues = old_clone_fixed_array_value_rvalues.move()
 	if check_fixture_semantics && t.tc.errors.len == concrete_error_count {
 		started := t.specialization_profile.start()
 		t.tc.check_concrete_fn_semantics(int(clone_id), decl.file, decl.module)
@@ -5608,6 +5617,8 @@ fn (mut t Transformer) generated_fn_body_call_names_filtered(root NodeId, candid
 	mut saved_vars := unsafe { t.var_types }
 	mut saved_var_indices := t.var_type_indices.move()
 	mut saved_mut_param_values := t.mut_param_values.move()
+	mut saved_pointer_value_rvalues := t.pointer_value_rvalues.move()
+	mut saved_fixed_array_value_rvalues := t.fixed_array_value_rvalues.move()
 	mut saved_fn_value_locals := t.fn_value_locals.move()
 	mut saved_fixed_array_param_values := t.fixed_array_param_values.move()
 	mut saved_interface_var_concrete_types := t.interface_var_concrete_types.move()
@@ -5618,6 +5629,8 @@ fn (mut t Transformer) generated_fn_body_call_names_filtered(root NodeId, candid
 	t.var_types = []VarTypeBinding{}
 	t.var_type_indices = map[string]int{}
 	t.mut_param_values = map[string]bool{}
+	t.pointer_value_rvalues = map[string]bool{}
+	t.fixed_array_value_rvalues = map[string]bool{}
 	t.seed_generated_fn_body_context(root)
 	// The filtered scan only declares or rebinds locals while it walks a body, so its
 	// scopes restore from the undo log. Queued nested specializations can run other
@@ -5634,6 +5647,8 @@ fn (mut t Transformer) generated_fn_body_call_names_filtered(root NodeId, candid
 	t.var_types = unsafe { saved_vars }
 	t.var_type_indices = saved_var_indices.move()
 	t.mut_param_values = saved_mut_param_values.move()
+	t.pointer_value_rvalues = saved_pointer_value_rvalues.move()
+	t.fixed_array_value_rvalues = saved_fixed_array_value_rvalues.move()
 	t.fn_value_locals = saved_fn_value_locals.move()
 	t.fixed_array_param_values = saved_fixed_array_param_values.move()
 	t.interface_var_concrete_types = saved_interface_var_concrete_types.move()
