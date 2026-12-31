@@ -103,7 +103,19 @@ pub fn seeded_fn_names() []string {
 	names << map_snapshot_runtime_helpers
 	names << string_method_runtime_helpers
 	names << single_runtime_helpers
-	return names
+	// Dedupe: several seed lists share entries (e.g. map.free / map__free appear in
+	// both ownership_runtime_seeds and map_snapshot_runtime_helpers). Keeping them
+	// once avoids redundant enqueue work; enqueue() would skip them anyway.
+	mut seen := map[string]bool{}
+	mut unique := []string{cap: names.len}
+	for name in names {
+		if name in seen {
+			continue
+		}
+		seen[name] = true
+		unique << name
+	}
+	return unique
 }
 
 // mark_used updates mark used state for markused.
