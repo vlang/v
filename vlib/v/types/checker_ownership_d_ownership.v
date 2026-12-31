@@ -370,6 +370,7 @@ mut:
 	must_consume_structs           map[u32]bool
 	must_consume_reported          map[string]bool
 	drop_requirements              map[string]map[u64]bool
+	destruction_requirements       map[string]map[u64]bool
 	drop_at_fn_exit                map[string][]OwnershipDropEntry
 	drop_at_returns                map[string][]OwnershipDropEntry
 	drop_at_return_nodes           map[string][]OwnershipDropEntry
@@ -632,6 +633,7 @@ fn new_ownership_state() &OwnershipState {
 		must_consume_structs:             map[u32]bool{}
 		must_consume_reported:            map[string]bool{}
 		drop_requirements:                map[string]map[u64]bool{}
+		destruction_requirements:         map[string]map[u64]bool{}
 		drop_at_fn_exit:                  map[string][]OwnershipDropEntry{}
 		drop_at_returns:                  map[string][]OwnershipDropEntry{}
 		drop_at_return_nodes:             map[string][]OwnershipDropEntry{}
@@ -835,6 +837,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		must_consume_structs:             src.must_consume_structs
 		must_consume_reported:            map[string]bool{}
 		drop_requirements:                map[string]map[u64]bool{}
+		destruction_requirements:         map[string]map[u64]bool{}
 		drop_at_fn_exit:                  map[string][]OwnershipDropEntry{}
 		drop_at_returns:                  map[string][]OwnershipDropEntry{}
 		drop_at_return_nodes:             map[string][]OwnershipDropEntry{}
@@ -3143,14 +3146,37 @@ pub fn (tc &TypeChecker) ownership_type_requires_destruction(typ Type) bool {
 	if tc.ownership == unsafe { nil } {
 		return false
 	}
+	name_id := typ.source_type_id()
+	cacheable := typ !is Unknown && tc.fn_context.generic_params.len == 0
+		&& !tc.type_text_has_generic_placeholder(name_id)
+	key := ownership_drop_requirement_type_key(typ, name_id)
+	if cacheable {
+		if cached := tc.ownership.destruction_requirements[tc.cur_module][key] {
+			return cached
+		}
+		if !isnil(tc.storage_query_probe) {
+			base := tc.storage_query_probe.read_base
+			if !isnil(base) && !isnil(base.ownership) {
+				if cached := base.ownership.destruction_requirements[tc.cur_module][key] {
+					return cached
+				}
+			}
+		}
+	}
+	mut result := false
 	match typ {
-		String, Array, Map, Interface, ResultType, SumType { return true }
+		String, Array, Map, Interface, ResultType, SumType { result = true }
 		OptionType, Alias, ArrayFixed, Struct {
 			mut seen := map[u32]bool{}
-			return tc.ownership_type_requires_destruction_inner(typ, 0, mut seen)
+			result = tc.ownership_type_requires_destruction_inner(typ, 0, mut seen)
 		}
-		else { return false }
+		else { result = false }
 	}
+	if cacheable {
+		mut st := tc.ownership
+		st.destruction_requirements[tc.cur_module][key] = result
+	}
+	return result
 }
 
 // check_ownership_map_assignment_key rejects borrowed map keys that cannot be cloned
@@ -5258,6 +5284,7 @@ fn (mut tc TypeChecker) ownership_after_collect() {
 	tc.ownership_prepare_replaced_fields()
 	mut st := tc.ownership_state()
 	st.drop_requirements = map[string]map[u64]bool{}
+	st.destruction_requirements = map[string]map[u64]bool{}
 	if tc.autofree_mode {
 		for method_name, _ in tc.fn_ret_types {
 			if !method_name.ends_with('.free') {
@@ -13447,6 +13474,7 @@ fn (mut tc TypeChecker) ownership_begin_fn(node flat.Node) {
 	fn_name := tc.ownership_fn_name(node)
 	// Generic bindings and collected type metadata are stable within one body.
 	st.drop_requirements = map[string]map[u64]bool{}
+	st.destruction_requirements = map[string]map[u64]bool{}
 	st.frames << OwnershipFrame{
 		cur_fn:          st.cur_fn
 		owned_vars:      st.owned_vars.clone()
