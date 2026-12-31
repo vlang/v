@@ -2247,6 +2247,14 @@ fn (mut g FlatGen) direct_call_name_uncached(name string) string {
 			return legacy_c_name
 		}
 	}
+	// The default of a field of a main struct is a function of main, which is also called where a
+	// generic function of another module creates the struct.
+	if (g.tc.autofree_mode || g.target.os == 'vinix') && name.starts_with('__anon_fn_') {
+		candidate := g.qualified_fn_name_in_module_c('main', name)
+		if g.c_fn_symbol_exists(candidate) {
+			return candidate
+		}
+	}
 	// Comptime-expanded calls in a library module can name a method of a
 	// main-module type without the `main.` qualifier (e.g. `Name.from_json_string`).
 	// Under -autofree its definition is `main__Name_from_json_string`.

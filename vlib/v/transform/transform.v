@@ -204,6 +204,8 @@ mut:
 	struct_short_name_index       flat.SourceTypeBindings
 	struct_short_name_index_ready bool
 	non_main_type_short_names     map[u32]bool
+	default_type_locks            map[u32]u32 // see collect_default_type_locks
+	locking_default_types         bool
 	non_main_type_index_ready     bool
 	unique_fields                 flat.TypeTextBindings
 	alias_methods                 map[u32]map[string]string
@@ -3318,6 +3320,7 @@ fn (mut t Transformer) prepare() {
 	t.prepare_runtime_type_indexes()
 	t.rebuild_struct_short_name_index()
 	t.rebuild_non_main_type_short_names()
+	t.collect_default_type_locks()
 	if !t.defer_pre_scan_indexes {
 		t.collect_multi_return_fn_ret_types()
 	}
@@ -4874,6 +4877,7 @@ fn (mut t Transformer) collect_types() {
 				} else {
 					name_id
 				})
+				is_generic := !isnil(t.tc) && owner_type in t.tc.struct_generic_params
 				mut fields := []FieldInfo{}
 				for i in 0 .. node.children_count {
 					f := t.a.node(t.child(node, i))
@@ -4888,7 +4892,12 @@ fn (mut t Transformer) collect_types() {
 					} else {
 						f.source_value_id()
 					})
-					field_typ := t.normalize_field_type(raw_field_typ, owner_type)
+					mut field_typ := t.normalize_field_type(raw_field_typ, owner_type)
+					if is_generic {
+						// This type is read again, with the type arguments, in every file that uses
+						// the struct. The fields of other structs have the checker's type.
+						field_typ = t.written_type_name_in_file(cur_file, t.child(node, i), field_typ)
+					}
 
 					fields << FieldInfo{
 						name:         f.value
@@ -6129,6 +6138,7 @@ fn (t &Transformer) fork_worker_with_caches(ast &flat.FlatAst, wtc &types.TypeCh
 	// shared backing array); the master marks each worker's chunk items when it
 	// merges the worker.
 	w.transformed_fns = []bool{}
+	w.global_temp_counter = t.global_temp_counter
 	w.temp_counter = 0
 	w.cur_file = ''
 	w.cur_module = ''
@@ -6335,6 +6345,7 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		struct_short_name_index:                t.struct_short_name_index
 		struct_short_name_index_ready:          t.struct_short_name_index_ready
 		non_main_type_short_names:              t.non_main_type_short_names
+		default_type_locks:                     t.default_type_locks
 		non_main_type_index_ready:              t.non_main_type_index_ready
 		unique_fields:                          fork_prepared_type_bindings(t.unique_fields)
 		file_import_name_filter:                t.file_import_name_filter
@@ -19624,8 +19635,13 @@ fn (mut t Transformer) transform_array_value_for_type(id NodeId, target_type_id 
 		} else {
 			t.resolve_expr_type(id)
 		}
+		// In a field default, `t.tc` is still in the file that uses the struct.
+		mut written_type_id := actual_type_id
+		if node.kind == .array_init {
+			written_type_id = t.written_type_name(id, actual_type_id)
+		}
 		actual_type := if actual_type_id != 0 {
-			*t.tc.parse_type(actual_type_id)
+			*t.tc.parse_type(written_type_id)
 		} else {
 			t.tc.expr_type(id) or { t.tc.resolve_type(id) }
 		}
@@ -25507,6 +25523,90 @@ fn transform_is_anonymous_struct_name(name_id u32) bool {
 	return query.has(.anon_struct_prefix) || query.has(.anon_union_prefix)
 }
 
+// written_type_name resolves the bare names in the type `type_id` of the literal `id` through the
+// selective imports of the file that wrote it. The type tables list the types of every module by
+// their short names too, so a name left bare can be taken for one of another module.
+fn (t &Transformer) written_type_name(id NodeId, type_id u32) u32 {
+	return t.written_type_name_in_file(t.cur_file, id, type_id)
+}
+
+// written_type_name_in_file is written_type_name for a node that `file` wrote.
+fn (t &Transformer) written_type_name_in_file(file string, id NodeId, type_id u32) u32 {
+	if type_id == 0 || isnil(t.tc) { return type_id }
+	shape := source_type_shape(type_id)
+	syntax := source_type_syntax(type_id)
+	if kind := generic_type_wrapper_composition(shape) {
+		base := syntax.raw_base()
+		written := t.written_type_name_in_file(file, id, base)
+		if written == base { return type_id }
+		return flat.source_type_composition_one(kind, written)
+	}
+	if shape.has(.map_type) && syntax.bracket_closed() {
+		key := syntax.bracket_raw_inner()
+		value := syntax.raw_base()
+		written_key := t.written_type_name_in_file(file, id, key)
+		written_value := t.written_type_name_in_file(file, id, value)
+		if written_key == key && written_value == value { return type_id }
+		return map_of(written_key, written_value)
+	}
+	if shape.has(.leading_bracket) && syntax.bracket_closed() {
+		elem := syntax.raw_base()
+		written := t.written_type_name_in_file(file, id, elem)
+		if written == elem { return type_id }
+		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), written)
+	}
+	is_generic := syntax.generic_app_valid()
+	base := if is_generic { syntax.generic_app_base() } else { type_id }
+	if is_dotted_type(base) { return type_id }
+	selected := t.selective_import_type_name_for_file(file, base) or { return type_id }
+	// A node made after parsing is a copy of a written literal, as in a `$for` body, or a
+	// specialized `T{}`. In the second one, a bare name is a type that the program declares.
+	if int(id) >= t.a.parsed_node_count && t.program_declares_type(base) { return type_id }
+	if !is_generic { return selected }
+	return flat.source_type_composition_two(.concat, selected, syntax.generic_app_legacy_suffix())
+}
+
+// collect_default_type_locks finds the types that a default of a struct of the main module can name
+// and that a file of another module names differently, through a selective import. The default is
+// lowered in the file that creates the struct, as in the `T{}` of a generic function, and a bare
+// name would be the selected type there.
+fn (mut t Transformer) collect_default_type_locks() {
+	t.default_type_locks = map[u32]u32{}
+	if isnil(t.tc) { return }
+	for file, info in t.tc.selective_import_files {
+		if !qualifies_names(t.tc.file_modules[file] or { '' }) { continue }
+		for name_id, _ in info.selective_imports {
+			// `main.Name` also stands for a struct of `builtin`: it has a bare name too.
+			if name_id in t.tc.structs || t.program_declares_type(name_id) {
+				t.default_type_locks[name_id] = qualified_type(transform_source_type_main, name_id)
+			}
+		}
+	}
+}
+
+// default_field_type returns the type of a field, of a struct of `module`, that `user_module` sets to
+// its default value.
+fn (mut t Transformer) default_field_type(field_type u32, module string, user_module string) u32 {
+	if t.default_needs_scope(module, user_module) { return t.lock_default_type(field_type) }
+	return field_type
+}
+
+fn (mut t Transformer) lock_default_type(type_id u32) u32 {
+	if type_id == 0 { return 0 }
+	t.locking_default_types = true
+	locked := t.lock_colliding_main_generic_type_text(type_id, 'builtin')
+	t.locking_default_types = false
+	return locked
+}
+
+// program_declares_type reports whether the bare name `name_id` is a type of the main module. The
+// structs of `builtin`, such as `Error`, have bare names too.
+fn (t &Transformer) program_declares_type(name_id u32) bool {
+	if name_id in t.tc.structs { return t.tc.struct_modules[name_id] != 'builtin' }
+	return t.tc.sum_types.contains(name_id) || name_id in t.tc.enum_names
+		|| name_id in t.tc.interface_names || t.tc.type_aliases.contains(name_id)
+}
+
 // transform_struct_init transforms transform struct init data for transform.
 fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 	if node.flags & flat.node_flag_deferred_generic_init != 0 && !isnil(t.tc) {
@@ -25526,7 +25626,7 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 		}
 	}
 	if node.value_text().len > 0 {
-		clean_value_id := t.normalize_type_alias(node.source_value_id())
+		clean_value_id := t.normalize_type_alias(t.written_type_name(id, node.source_value_id()))
 		// After specialization T{...} can denote scalar or array values.
 		if node.children_count > 0 && (is_numeric_type_name(clean_value_id)
 			|| is_array_type(clean_value_id) || t.is_fixed_array_type(clean_value_id)) {
@@ -26619,7 +26719,7 @@ fn (mut t Transformer) comptime_type_expr_type(id NodeId) ?u32 {
 			return typ_id
 		}
 		if node.value_text().len > 0 {
-			return t.normalize_type_in_module(node.source_value_id(), t.cur_module)
+			return t.normalize_type_in_module(t.written_type_name(id, node.source_value_id()), t.cur_module)
 		}
 		return none
 	}
@@ -30667,6 +30767,11 @@ fn (t &Transformer) infer_decl_type(node &Node) u32 {
 			target_id := t.normalize_type_alias(t.checker_type_for_spelling(rhs_id, rhs.source_value_id()))
 			if decl_type_is_usable(target_id) { return target_id }
 		}
+		if rhs.kind == .map_init {
+			// The value of a missing key is made from the type of the variable.
+			written := t.written_type_name(rhs_id, rhs.source_value_id())
+			if written != rhs.source_value_id() { return written }
+		}
 	}
 	if !isnil(t.tc) && node.children_count > 0 {
 		// Use only the type that the checker recorded for this declaration. Falling
@@ -31063,8 +31168,14 @@ fn (t &Transformer) resolve_nonident_expr_type(id NodeId) u32 {
 			return 0
 		}
 		.cast_expr {
-			if node.value_text().len > 0 { return node.source_value_id() }
-			return node.typ
+			if node.value_text().len == 0 { return node.typ }
+			target_id := node.source_value_id()
+			// The sum type table has short names of every module too.
+			return if t.sum_types.contains(target_id) {
+				t.written_type_name(id, target_id)
+			} else {
+				target_id
+			}
 		}
 		.as_expr {
 			if node.value_text().len == 0 { return node.typ }
