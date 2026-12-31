@@ -823,6 +823,17 @@ fn (mut g Generator) spread_literal(node &flat.Node, fixed bool, local string, m
 	}
 }
 
+// Look through signs and parentheses for type inference only. The expression
+// still evaluates with its original sign, including negative zero.
+fn (g &Generator) signed_literal_kind(id flat.NodeId) flat.NodeKind {
+	mut child := g.a.node(id)
+	for child.children_count == 1 && (child.kind == .paren
+		|| (child.kind == .prefix && child.op in [.plus, .minus])) {
+		child = g.a.child_node(child, 0)
+	}
+	return child.kind
+}
+
 // float_array_element follows the checker's numeric array inference. A declared
 // f64 wins over f32, but a decimal literal takes the precision of an f32 element.
 fn (g &Generator) float_array_element(children []flat.NodeId, values []Value, state State) Scalar {
@@ -832,12 +843,8 @@ fn (g &Generator) float_array_element(children []flat.NodeId, values []Value, st
 	for i, value in values {
 		if value.typ != .float64 { continue }
 		if g.is_declared_float(children[i], state) { return .float64 }
-		mut child := g.a.node(children[i])
-		for child.kind == .paren || (child.kind == .prefix && child.op in [.plus, .minus]) {
-			child = g.a.child_node(child, 0)
-		}
 		// A constant or compound expression may itself have a declared type.
-		if child.kind != .float_literal { element = .opaque }
+		if g.signed_literal_kind(children[i]) != .float_literal { element = .opaque }
 	}
 	return element
 }
@@ -883,7 +890,7 @@ fn (mut g Generator) array_alias_cast(node &flat.Node, shape Value, mut state St
 		} else {
 			Scalar.opaque
 		}
-		g.array_literal_as(source, false, '', expected, mut state)!
+		g.array_literal_as(source, false, '', expected, false, mut state)!
 	}
 	// Some spreads give no length. The operands have already run.
 	g.uses_arrays = true
@@ -900,10 +907,10 @@ fn (mut g Generator) array_alias_cast(node &flat.Node, shape Value, mut state St
 }
 
 fn (mut g Generator) array_literal(node &flat.Node, postfix_fixed bool, local string, mut state State) !Value {
-	return g.array_literal_as(node, postfix_fixed, local, .opaque, mut state)
+	return g.array_literal_as(node, postfix_fixed, local, .opaque, false, mut state)
 }
 
-fn (mut g Generator) array_literal_as(node &flat.Node, postfix_fixed bool, local string, expected Scalar, mut state State) !Value {
+fn (mut g Generator) array_literal_as(node &flat.Node, postfix_fixed bool, local string, expected Scalar, direct_append bool, mut state State) !Value {
 	// Both [a, b]! and [2]T[a, b] are fixed arrays.
 	fixed := postfix_fixed || node.typ != 0
 	if node.children_count == 0 {
@@ -992,11 +999,14 @@ fn (mut g Generator) array_literal_as(node &flat.Node, postfix_fixed bool, local
 	if has_value_branch && values.any(it.promoted) {
 		return g.failure(node, 'promoted narrow array elements beside value branches require explicit typed variables')
 	}
-	// A fixed type or an array alias can give numeric literals a storage
-	// width different from the one inferred from their values.
+	// Direct appends already checked each numeric literal, including signs.
+	// For alias casts only bare literals take the expected width.
 	element := if node.typ != 0 {
 		g.scalar(node, declared) or { Scalar.opaque }
-	} else if expected != .opaque && children.all(g.a.node(it).kind in [.int_literal, .float_literal]) {
+	} else if expected != .opaque && (direct_append || children.all(g.a.node(it).kind in [
+		.int_literal,
+		.float_literal,
+	])) {
 		expected
 	} else if values.any(it.typ.is_float()) {
 		g.float_array_element(children, values, state)
@@ -1016,8 +1026,10 @@ fn (mut g Generator) array_literal_as(node &flat.Node, postfix_fixed bool, local
 	g.definitions << '(declare-fun ${symbol}_base () ${g.array_sort(element)})'
 	mut term := '${symbol}_base'
 	for index, value in values {
-		converted := if element.is_float() && value.unknown_literal {
-			// A large literal can exceed the range of a signed int.
+		// A sign around an out-of-range integer such as -(0x100000000)
+		// can leave a symbolic int with a narrower range than the literal.
+		converted := if element.is_float() && (value.unknown_literal
+			|| (direct_append && value.typ.is_integer() && !value.is_literal)) {
 			g.fresh_scalar('literal', element)
 		} else if (node.typ != 0 || expected != .opaque) && element.is_float() && value.typ.is_integer() && value.is_literal {
 			// Integer literals can round when stored in a declared float array.

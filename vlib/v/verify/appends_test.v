@@ -154,6 +154,73 @@ fn precision() {
 	}
 }
 
+fn test_appending_signed_and_mixed_numeric_literals_uses_the_float_destination_width() ! {
+	config := appends_config() or { return }
+	source := 'fn signed() {
+	mut a := [f32(0)]
+	a << [-16777217.0, (+0.25), (-(-2.5))]
+	assert a.len == 4 && a[2] == 0.25 && a[3] == 2.5
+	assert f64(a[1]) == -16777216.0
+	assert f64(a[1]) == -16777217.0
+}
+fn mixed() {
+	mut a := []f32{}
+	a << [16777217, (-2), -0.5]
+	assert a.len == 3 && a[1] == -2.0 && a[2] == -0.5
+	assert f64(a[0]) == 16777216.0
+	_ = a[3]
+}
+fn wide() {
+	mut a := []f64{}
+	a << [-16777217, (+2), 3]
+	assert a.len == 3 && a[1] == 2.0 && a[2] == 3.0
+	assert a[0] == -16777217.0
+	assert a[0] == -16777216.0
+}'
+	for bits in [32, 64] {
+		program := generate_partial('append_numbers.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 8
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['assertion: assert a[0] == -16777216.0',
+			'assertion: assert f64(a[1]) == -16777217.0', 'element index is in bounds: a[3]'], failures.str()
+	}
+}
+
+fn test_appended_wide_integer_is_not_limited_by_the_verifier_word_size() ! {
+	config := appends_config() or { return }
+	source := 'fn large() {
+	mut a := []f64{}
+	a << [-(0x100000000)]
+	assert a.len == 1
+	assert a[0] >= -2147483648.0
+}'
+	program := generate_partial('append_wide.v', source, 32)!
+	assert program.skipped.len == 0, program.skipped.str()
+	mut statuses := []Status{}
+	for goal in program.obligations.filter(it.description.starts_with('assertion:')) {
+		statuses << check(goal, config)!.status
+	}
+	assert statuses == [Status.proved, .disproved]
+}
+
+fn test_appending_a_parenthesized_array_keeps_its_inferred_width() ! {
+	config := appends_config() or { return }
+	assert append_statuses('fn wrapped() {
+	mut a := [f32(0)]
+	a << ([16777217.0, 0.25])
+	assert f64(a[1]) == 16777216.0
+}', config)! == [Status.disproved]
+}
+
 fn test_exposed_append_invalidates_pointer_reads_and_checks_bounds() ! {
 	config := appends_config() or { return }
 	source := 'fn stale() {

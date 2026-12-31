@@ -1493,11 +1493,15 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 		g.boxed_array_literal(source, mut state)!
 	} else if interface_element != '' && g.is_spread(rhs_id) {
 		g.forgotten_value(g.a.child(source, 0), mut state)!
-	} else if destination.element_type == .float32 && destination.alias_name == ''
+	} else if destination.element_type.is_float() && destination.alias_name == ''
 		&& source.kind == .array_literal && source.typ == 0 && !source.is_mut
-		&& source.children_count > 0 && g.a.children_of(source).all(g.a.node(it).kind == .float_literal) {
-		// In `a << [0.1, 0.2]`, a plain []f32 destination supplies the literal's storage width.
-		g.array_literal_as(source, false, '', .float32, mut state)!
+		&& source.children_count > 0 && g.a.children_of(source).all(g.signed_literal_kind(it) in [
+		.int_literal,
+		.float_literal,
+	]) {
+		// Only an immediate list takes the destination width. Parentheses around
+		// the whole list can leave it with its own inferred storage width.
+		g.array_literal_as(source, false, '', destination.element_type, true, mut state)!
 	} else if unmodeled := g.opaque_operand(rhs_id, state) {
 		g.snapshot(rhs_id, state) or { unmodeled }
 	} else if opaque_elements {

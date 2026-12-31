@@ -220,18 +220,25 @@ fn main() {
 }
 ```
 
-When you append decimal literals directly to a plain `[]f32`, check their
-values at the precision of the destination.
+When appending integer or decimal literals to a plain `[]f32` or `[]f64`, put
+the list directly after `<<`. Individual literals can have signs or parentheses.
+Check the stored values at the precision of the destination.
 
 ```v compile
 module main
 
 fn main() {
 	mut a := [f32(0)]
-	a << [16777217.0, 0.25]
-	assert a.len == 3
-	assert f64(a[1]) == 16777216.0
+	a << [(-16777217.0), 0.25, 16777217]
+	assert a.len == 4
+	assert f64(a[1]) == -16777216.0
 	assert a[2] == 0.25
+	assert f64(a[3]) == 16777216.0
+
+	mut b := []f64{}
+	b << [-16777217, (+2)]
+	assert b.len == 2
+	assert b[0] == -16777217.0 && b[1] == 2.0
 }
 ```
 

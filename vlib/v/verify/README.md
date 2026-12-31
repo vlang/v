@@ -360,7 +360,11 @@ alias, the spread stays abstract.
 
 In `[N]T[...]`, the verifier stores scalar elements at the declared width of `T`.
 For example, `[1]f32[16777217]` rounds the integer to `16777216.0` on storage.
-In `[...]` and `[...]!`, it infers the floating-point precision from the elements.
+In an ordinary `[...]` or `[...]!` literal, it infers the floating-point precision
+from the elements. A list of integer or decimal literals appended directly to a
+plain `[]f32` or `[]f64` takes the destination precision, even when individual
+literals have signs or parentheses. For example, `a << [(-16777217.0), 2]`
+stores `-16777216.0` in an `[]f32` and `-16777217.0` in an `[]f64`.
 For a local dynamic array of scalars, `a[p.x] = f(mut p)` saves the index before
 the direct call. Compound integer and floating-point updates also use the saved index
 to identify which elements remain unchanged. The verifier still checks shift counts

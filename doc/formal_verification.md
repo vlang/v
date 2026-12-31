@@ -736,10 +736,13 @@ copies of the same shape.
 For a scalar array, `a << x` appends one scalar and `a << b` appends every element of
 an array `b` of the same type as `a`. The verifier tracks the new length and keeps the
 contents when `b` has a known length of at most 16 elements.
-When you append a list of decimal literals directly to a plain `[]f32`, the
-verifier rounds each value to `f32` on storage. For example, after
-`mut a := [f32(0)]` and `a << [16777217.0, 0.25]`, it can prove `a.len == 3`
-and `f64(a[1]) == 16777216.0`.
+When you append a list of integer or decimal literals directly to a plain
+`[]f32` or `[]f64`, the verifier rounds each value to the destination precision.
+Individual literals can have signs and parentheses. For example, after
+`mut a := [f32(0)]` and `a << [(-16777217.0), 0.25, 16777217]`, it can prove
+`a.len == 4`, `f64(a[1]) == -16777216.0` and `f64(a[3]) == 16777216.0`.
+Parentheses around the entire list can change its storage width, so the
+verifier does not assume this conversion for `a << ([16777217.0, 0.25])`.
 
 For `mut rows := [[1], [2]]`, both `rows << [3, 4]` and `rows << []int{}` add one row.
 The same rule applies to a cloned slice of a fixed array of rows.
