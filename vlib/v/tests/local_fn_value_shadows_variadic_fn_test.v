@@ -40,3 +40,11 @@ fn test_local_closure_shadows_a_bodyless_function() {
 	}
 	assert bodyless_target(21) == 42
 }
+
+fn test_local_function_values_named_like_builtin_types() {
+	array := fn () string { return 'array' }
+	any := fn (n int) int { return n + 1 }
+	assert array() == 'array'
+	assert any(2) == 3
+	assert int(1.5) == 1
+}

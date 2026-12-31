@@ -14529,7 +14529,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			// type cast: TypeName(expr) or builtin_type(expr)
 			if p.tok == .lpar && local_type_name.len > 0
 				&& ((local_type_name[0] >= `A` && local_type_name[0] <= `Z`)
-					|| (is_builtin_type(name) && !(flat.is_custom_integer_name(name) && p.is_local_binding(name)))
+					|| (is_builtin_type(name) && !p.is_local_binding(name))
 					|| p.is_generated_type_name(name)) {
 				local_type_name = p.canonical_integer_type(local_type_name, name_pos, name_end)
 				p.next() // skip (
