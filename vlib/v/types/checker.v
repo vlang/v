@@ -2291,6 +2291,10 @@ const overlay_range_enabled = os.getenv('V3_NO_OVERLAY_RANGE') == ''
 pub fn (tc &TypeChecker) fork_for_parallel_transform(ast &flat.FlatAst) &TypeChecker {
 	mut forked := tc.fork_program_view(ast, map[int][]SymbolId{})
 	forked.fork_expr_type_base = tc.expr_type_values.len
+	// Lowering can check a `map` body again, which adds smartcasts. In the parent's
+	// map they would be shared with the other workers, and their storage would be
+	// left dangling when the arena of this fork is released.
+	forked.smartcasts = map[string]Type{}
 	// Type queries in a worker open and close scopes in the ownership state, so each worker
 	// needs its own.
 	forked.inherit_ownership_codegen_metadata_from(tc)
@@ -3662,7 +3666,8 @@ pub fn (mut tc TypeChecker) begin_sparse_transform_node_caches(base_nodes int) {
 }
 
 // promote_scoped_transform_interners moves additions made by a scoped
-// transform into the current compilation arena before that scope is freed.
+// transform into the current compilation arena before that scope is freed, and
+// drops the function-checking state that the transform left in it.
 pub fn (mut tc TypeChecker) promote_scoped_transform_interners(type_start int, scope voidptr) {
 	if !isnil(tc.type_cache) {
 		tc.type_cache.parsed_scalars = unsafe { nil }
@@ -3672,6 +3677,18 @@ pub fn (mut tc TypeChecker) promote_scoped_transform_interners(type_start int, s
 		mut interner := tc.type_interner
 		interner.promote_from(type_start, scope)
 	}
+	tc.drop_scoped_function_check_state()
+}
+
+// drop_scoped_function_check_state forgets the function-local state of checks that
+// lowering ran again, such as those of a `map` body. The scopes they pooled, and the
+// storage they grew in the maps and the older scopes, belong to an arena that is
+// about to be released.
+fn (mut tc TypeChecker) drop_scoped_function_check_state() {
+	tc.scope_pool = []&Scope{}
+	tc.scope_pool_index = 0
+	tc.smartcasts = map[string]Type{}
+	tc.fn_context = new_function_check_context()
 }
 
 fn reserve_symbol_cache(mut values []SymbolId, n int) {
