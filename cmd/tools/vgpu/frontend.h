@@ -478,7 +478,7 @@ enum ValueType {
     // Dynamic rows need ten length bits and a record or sum declaration id.
     FixedRecordRows = 40 * ArrayUnit, FixedSumRows = FixedRecordRows + 4 * ArrayUnit,
     FixedRecordBase = 48 * ArrayUnit, FixedSumBase = FixedRecordBase + 16 * ArrayUnit,
-    StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
+    StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256, ThreadMapBase = ThreadBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedUnit = 1 << 17,
     MatrixBase = ArrayUnit + Reference + SumBase, FixedBase = ArrayUnit + Reference + FixedUnit,
     FixedTags = 13, FixedEnd = FixedBase + FixedTags * FixedUnit,
@@ -658,6 +658,14 @@ GPU uint handle_type(uint base, uint payload) {
     // A voidptr result fits the pthread return slot, but its type id
     // doesn't fit in the low 16 bits of the thread handle.
     if (base == ThreadBase && payload == Opaque) return ThreadBase + OpaqueSlot;
+    // A map returns through the same slot as other pointers. Compress the
+    // four standard key tags and scalar value into unused thread tags.
+    if (base == ThreadBase && payload >= MapBase && payload < NestedMapBase) {
+        uint value = (payload - MapBase) % MapKeyUnit;
+        if (value >= 256 || (!signed_type(value) && !unsigned_type(value) && value != Str && value != Bool))
+            return Void;
+        return ThreadMapBase + ((payload - MapBase) / MapKeyUnit) * 256 + value;
+    }
     bool array = array_type(payload);
     if (array) {
         if (fixed_length(payload)) return Void;
@@ -675,6 +683,8 @@ GPU uint handle_type(uint base, uint payload) {
 
 GPU uint handle_payload(uint t) {
     if (t == ThreadBase + OpaqueSlot) return Opaque;
+    if (t >= ThreadMapBase && t < ThreadMapBase + 4 * 256)
+        return MapBase + ((t - ThreadMapBase) >> 8) * MapKeyUnit + (t & 255);
     if (t >= NestedChannelBase && t < NestedChannelBase + 256)
         return ChannelBase + (t - NestedChannelBase);
     uint value = t - (thread_type(t) ? ThreadBase : ChannelBase);

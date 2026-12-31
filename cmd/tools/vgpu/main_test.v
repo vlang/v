@@ -5794,6 +5794,54 @@ fn main() {
 	}
 }
 
+fn test_metal_fastc_worker_map_results() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_worker_maps_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'workers')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'fastc',
+			'parallel_notd_v3_no_parallel.v'))!
+		os.write_file(input, 'module main\n' + source_block(src, 'struct FastcPendingReferences {')! +
+			source_block(src, 'fn fastc_wait_referenced_function_names(')! + "
+fn collect(key string) map[string]bool {
+	mut hits := map[string]bool{}
+	hits[key] = true
+	return hits
+}
+fn names() map[u64]string {
+	mut items := map[u64]string{}
+	items[u64(4294967296)] = 'worker'
+	return items
+}
+fn main() {
+	mut pending := FastcPendingReferences{workers: [spawn collect('used')]}
+	found := fastc_wait_referenced_function_names(mut pending)
+	println(found['used'])
+	println('unused' in found)
+	mut workers := []thread map[u64]string{}
+	workers << spawn names()
+	all := workers.wait()
+	println(all[0][u64(4294967296)])
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nfalse\nworker'
+		for invalid in ['map[int]bool', 'map[string]int'] {
+			os.write_file(input, 'fn collect() map[string]bool { return map[string]bool{} }
+fn main() {
+	mut workers := []thread ${invalid}{}
+	workers << spawn collect()
+}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted mismatched thread result ${invalid}'
+		}
+	}
+}
+
 fn test_metal_worker_pointer_results() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_thread_ptr_${os.getpid()}')

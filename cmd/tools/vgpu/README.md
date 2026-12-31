@@ -77,6 +77,8 @@ build defines. Use explicit input files when other build selectors are needed.
   or on an array of handles to collect results in launch order. A standalone `spawn`
   statement detaches the worker. Workers share the startup frame and referenced storage.
   A struct or sum reference can be passed as `voidptr(args)` without an unsafe block.
+  A worker can return a map with `string`, `int`, `u32` or `u64` keys and integer, string or boolean
+  values. For example, waiting on a `thread map[string]bool` returns a `map[string]bool`.
   Workers returning `voidptr` can be joined individually or as `[]thread voidptr`. Use
   `_ = threads.wait()` to wait for all workers and discard their return values.
 - `chan int{}` creates an unbuffered channel. A positive `cap` in `chan Job{cap: n}` creates
