@@ -133,6 +133,26 @@ GPU void empty_map(LOCAL Builder &c) {
     emit(c, 0xf900041f);
 }
 
+// The map is on the expression stack. Copy keys in insertion order to
+// an independent dynamic array, including a length slot for an empty map.
+GPU_NOINLINE void map_keys(LOCAL Builder &c) {
+    emit(c, 0xf94003e0); // ldr x0, [sp]
+    emit(c, 0xf9400400); // count
+    emit(c, 0x91000400); // add x0, x0, #1
+    emit(c, 0xd37df000); // lsl x0, x0, #3
+    library_call(c, CallMalloc);
+    emit(c, Pop | 1);
+    emit(c, 0xa9400821); // ldp x1, x2, [x1] (head, count)
+    emit(c, 0xf9000002); // str x2, [x0]
+    emit(c, 0xaa0003e2); // mov x2, x0
+    emit(c, 0xb40000a1); // cbz x1, done
+    emit(c, 0xf9400023); // loop: ldr x3, [x1]
+    emit(c, 0xf8008c43); // str x3, [x2, #8]!
+    emit(c, 0xf9400821); // ldr x1, [x1, #16]
+    emit(c, 0xb5ffffa1); // cbnz x1, loop
+    emit(c, Push);
+}
+
 // Search for key x0 in map x1. Return the value in x0, the node (or null)
 // in x1 and the address of its incoming link in x2 for deletion.
 GPU_NOINLINE void find_key(LOCAL Builder &c, uint key) {
@@ -2775,9 +2795,21 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             c.i += 4;
             continue;
         }
-        // Array storage is immutable. Appends always construct a new value.
+        if (k == '.' && (map_type(c.type) || map_pointer(c.type)) && word(c.b, c.i+1, "keys") &&
+            t[c.i+2].kind == '(' && t[c.i+3].kind == ')') {
+            map_keys(c);
+            c.type = ArrayUnit + map_key(c.b, map_pointer(c.type) ? map_pointee(c.type) : c.type);
+            c.i += 4;
+            continue;
+        }
         if (k == '.' && word(c.b, c.i+1, "clone") && t[c.i+2].kind == '(' &&
             t[c.i+3].kind == ')' && array_type(c.type)) {
+            // Indexed writes must not change the original array.
+            if (!fixed_length(c.type)) {
+                emit(c, Push | 31); // start at zero
+                slice_sequence(c, false, false);
+                emit(c, Push);
+            }
             c.i += 4;
             continue;
         }
@@ -4311,7 +4343,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (err) return err;
             continue;
         }
-        if (op == '[' && slot >= 0 && (fixed_length(c.types[slot]) || alias_pointer(c.types[slot]))) {
+        if (op == '[' && slot >= 0 && (array_type(c.types[slot]) || alias_pointer(c.types[slot]))) {
             if (alias_pointer(c.types[slot]) && !c.unsafe_depth) return 21;
             if (writable || (!alias_pointer(c.types[slot]) && !c.writable[slot])) return 13;
             load_local(c, uint(slot), 0);

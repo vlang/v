@@ -90,8 +90,9 @@ build defines. Use explicit input files when other build selectors are needed.
   generic functions. The compiler checks their delimiters but cannot compile calls to those
   declarations yet.
 - Single-parameter generic functions and methods accept explicit scalar type arguments,
-  for example `first[int](values)`. Signatures can use `T` or `[]T` with an integer, boolean
-  or string type. Calls inside a generic can forward `[T]`. Integer specializations support
+  for example `first[int](values)`. Signatures can use `T`, `[]T` or `map[int]T` with an integer,
+  boolean or string type. The map key can also be `string`, `u32` or `u64`.
+  Calls inside a generic can forward `[T]`. Integer specializations support
   `T(n)`, `T{}` and `sizeof(T)`. Type inference and calls with `&T` are unsupported.
   In a specialization, `$if T is u64` tests the concrete scalar type. Forwarding a type
   argument preserves its name for `${T.name}` in strings, including `uint` and `u64`.
@@ -163,7 +164,9 @@ build defines. Use explicit input files when other build selectors are needed.
   integers and booleans. They receive a packed copy with `.len`, `.element_size` and
   `.data` (in an `unsafe` block). Changes to the copy do not affect the source array.
   Maps accept `string`, `int`, `u32` or `u64` keys and support lookup, assignment, length,
-  membership and deletion by key. Values can be integers, booleans, strings, enums, structs
+  membership and deletion by key. `.keys()` returns an independent array in insertion order.
+  Mutable dynamic arrays support bounds-checked element assignment, so the keys can be
+  sorted in place. Values can be integers, booleans, strings, enums, structs
   or dynamic arrays of these types. A map can also store channels of integers, booleans
   or strings, as in `map[u64]chan bool`. Read-only map arguments accept `&map[K]V`.
   A struct field can store a read-only map reference with an `unsafe { nil }` default.

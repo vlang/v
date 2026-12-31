@@ -6190,6 +6190,65 @@ fn main() {
 	}
 }
 
+fn test_metal_generic_map_keys() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_generic_keys_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		source := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'ssa', 'ir_text.v'))!
+		header := 'module main\n' +
+			source_block(source, 'fn sorted_int_keys[T](table map[int]T) []int {')! +
+			source_block(source, 'fn str_less(a string, b string) bool {')! +
+			source_block(source, 'fn sorted_string_keys[T](table map[string]T) []string {')! + '
+fn identity[T](table map[string]T) map[string]T { return table }
+'
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'keys')
+		os.write_file(input, header + "
+fn main() {
+	mut nums := map[int]string{}
+	println(sorted_int_keys[string](nums).len)
+	nums[8] = 'first'
+	nums[2] = 'second'
+	nums[8] = 'updated'
+	saved := nums.keys()
+	sorted := sorted_int_keys[string](nums)
+	nums.delete(8)
+	println(saved.len)
+	println(saved[0])
+	println(sorted[0])
+	println(sorted[1])
+	println(nums.keys()[0])
+	mut names := map[string]int{}
+	names['foo'] = 42
+	names['bar'] = 7
+	table := identity[int](names)
+	keys := sorted_string_keys[int](table)
+	mut copy := keys.clone()
+	copy[0] = 'changed'
+	println(keys[0])
+	println(copy[0])
+	println(table[keys[1]])
+}
+")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n2\n8\n2\n8\n2\nbar\nchanged\n42'
+		for invalid in [
+			'm := map[int]string{}\nprintln(sorted_int_keys[int](m).len)',
+			'm := map[string]int{}\nprintln(sorted_int_keys[int](m).len)',
+			'm := map[int]string{}\nprintln(m.keys(1).len)',
+			'm := map[int]string{}\nkeys := m.keys()\nkeys[0] = 1',
+			"m := map[int]string{}\nmut keys := m.keys()\nkeys[0] = 'wrong'",
+		] {
+			os.write_file(input, header + '\nfn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_large_function_index() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_index_${os.getpid()}')

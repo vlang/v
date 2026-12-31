@@ -1409,6 +1409,13 @@ GPU uint signature_type(Input b, LOCAL uint &i, Function f) {
             i += 3;
             return ArrayUnit + f.specialization;
         }
+        if (word(b, i, "map") && b.tokens[i+1].kind == '[' && b.tokens[i+2].kind == Name &&
+            b.tokens[i+3].kind == ']' && same(b, i+4, name)) {
+            uint key = map_key_tag(b, i+2);
+            if (key == 4 || float_type(f.specialization)) return Void;
+            i += 5;
+            return MapBase + key * MapKeyUnit + f.specialization;
+        }
         if (b.tokens[i].kind == '&' && same(b, i+1, name)) {
             i += 2;
             return RefParam;
@@ -2116,7 +2123,10 @@ GPU_NOINLINE void specialize_calls(Input b, uint templates) {
                 Function f = decl;
                 f.specialization = uchar(type);
                 f.reloc_start = argument; // free until object layout
-                if (f.result == TypeParam || f.result == ArrayUnit + TypeParam)
+                bool generic_map = f.result >= MapBase && f.result < NestedMapBase &&
+                                   (f.result - MapBase) % MapKeyUnit == TypeParam;
+                if (generic_map && float_type(type)) return fail(b, argument, 18);
+                if (generic_map || f.result == TypeParam || f.result == ArrayUnit + TypeParam)
                     f.result = f.result - TypeParam + type;
                 f.pos = 0;
                 b.functions[st.count++] = f;
