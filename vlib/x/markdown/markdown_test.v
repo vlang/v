@@ -480,6 +480,16 @@ fn test_fenced_code_preserves_literal_tabs() {
 	assert to_html('~~~\n\t~~~\n~~~') == '<pre><code>\t~~~\n</code></pre>\n'
 }
 
+fn test_indented_code_preserves_literal_tabs() {
+	assert to_html('\tall:\n\t\techo hi') == '<pre><code>all:\n\techo hi\n</code></pre>\n'
+	assert to_html('    if x {\n    \treturn\n    }') == '<pre><code>if x {\n\treturn\n}\n</code></pre>\n'
+	// A tab after five spaces ends at column eight.
+	assert to_html('     \tx') == '<pre><code> \tx\n</code></pre>\n'
+	// Blank lines keep what follows the indentation.
+	assert to_html('\ta\n\t\t\n\tb') == '<pre><code>a\n\t\nb\n</code></pre>\n'
+	assert to_html('\ta\n  \n\tb') == '<pre><code>a\n\nb\n</code></pre>\n'
+}
+
 fn test_linkify_leaves_out_a_closing_parenthesis_that_is_not_part_of_the_url() {
 	mut md := Markdown.new(extensions: [Extension(linkify())])
 	assert md.convert('(see https://vlang.io)') == '<p>(see <a href="https://vlang.io">https://vlang.io</a>)</p>\n'

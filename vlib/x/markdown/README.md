@@ -318,6 +318,7 @@ Top-level bullet and ordered list markers may have up to three leading spaces.
 Continuation lines use the item's indentation; further indented markers form nested lists.
 Leading tabs used for block indentation expand to four-column tab stops.
 Inside a fenced code block, tabs beyond the opening fence's indentation stay literal.
+Inside an indented code block, tabs beyond the four columns of indentation stay literal.
 If only part of a tab is removed, the remaining columns become spaces.
 Tabs after a line's first non-whitespace character also remain literal.
 

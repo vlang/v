@@ -311,7 +311,7 @@ fn (mut p BlockParser) try_fenced_code(line string, indent int) ?&Node {
 	mut code_lines := []string{}
 	for p.pos < p.lines.len {
 		raw := p.lines[p.pos]
-		stripped := trim_fence_indent(raw, indent)
+		stripped := trim_code_indent(raw, indent)
 		// Check for closing fence (up to 3 spaces of indentation allowed).
 		close_offset := leading_spaces(stripped)
 		if close_offset <= 3 {
@@ -323,7 +323,7 @@ fn (mut p BlockParser) try_fenced_code(line string, indent int) ?&Node {
 				break
 			}
 		}
-		code_lines << trim_fence_indent(raw, indent + fence_offset)
+		code_lines << trim_code_indent(raw, indent + fence_offset)
 		p.pos++
 	}
 	mut node := new_node(.fenced_code)
@@ -338,7 +338,7 @@ fn (mut p BlockParser) try_fenced_code(line string, indent int) ?&Node {
 
 // Remove only the opening indent. A tab crossing its boundary leaves spaces,
 // but subsequent tabs are literal code (for example, a Makefile recipe).
-fn trim_fence_indent(line string, columns int) string {
+fn trim_code_indent(line string, columns int) string {
 	if columns == 0 {
 		return line
 	}
@@ -387,23 +387,20 @@ fn opens_code_fence(line string) bool {
 fn (mut p BlockParser) parse_indented_code(indent int) &Node {
 	mut lines := []string{}
 	for p.pos < p.lines.len {
-		raw := expand_tabs(p.lines[p.pos])
-		if is_blank(raw) {
+		raw := p.lines[p.pos]
+		stripped := trim_indent(expand_tabs(raw), indent)
+		if is_blank(stripped) {
 			// Blank line may be included, but only if followed by more indented code.
 			// Whitespace beyond the code indent is content (e.g. 6 spaces
 			// contribute 2 spaces); trailing blank lines are trimmed below.
-			stripped := trim_indent(raw, indent)
-			sp := leading_spaces(stripped)
-			lines << if sp >= 4 { stripped[4..] } else { stripped[sp..] }
+			lines << trim_code_indent(raw, indent + 4)
 			p.pos++
 			continue
 		}
-		stripped := trim_indent(raw, indent)
-		sp := leading_spaces(stripped)
-		if sp < 4 {
+		if leading_spaces(stripped) < 4 {
 			break
 		}
-		lines << trim_indent(stripped, 4)
+		lines << trim_code_indent(raw, indent + 4)
 		p.pos++
 	}
 	// Trim trailing blank lines.
