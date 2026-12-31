@@ -5,7 +5,9 @@
 #define INPUT Input{src, files, state, tokens, functions, code, object}
 
 kernel void lex_files(ARGS) {
-    lex(INPUT, files[id], files[id + 1] - 4);
+    uint begin = files[id];
+    // Embedded data has an empty token stream, even if it looks like V.
+    lex(INPUT, begin, file_tag(INPUT, id) & EmbedTag ? begin : files[id+1]-4);
 }
 
 kernel void index_functions(ARGS) {
