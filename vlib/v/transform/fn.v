@@ -16334,13 +16334,22 @@ fn (t &Transformer) raw_selector_field_type(id NodeId) ?u32 {
 		// The declaration's spelling names types through the owner's module, so
 		// another module would rebind a bare `[]Row` to its own (or a first-wins) `Row`.
 		// A struct declared in `main` has no module prefix, so it maps to `main`.
+		// Inside the owner's module, an import-relative `b.Face` can still name a
+		// sibling module `b` instead of the imported `a.b`, so use the canonical type
+		// there too. `shared` and `atomic` are only kept in the raw spelling.
 		owner_module := if is_dotted_type(owner_type_id) {
 			owner_syntax.qualifier()
 		} else {
 			source_type_id('main')
 		}
 		cur_module := if t.cur_module.len > 0 { t.cur_module } else { 'main' }
-		if owner_module != source_type_id(cur_module) { return canonical_id }
+		if owner_module != source_type_id(cur_module)
+			|| (canonical_id != raw_type_id
+				&& source_type_syntax(t.trim_pointer_type(canonical_id)).unqualified() == source_type_syntax(t.trim_pointer_type(raw_type_id)).unqualified()
+				&& !source_type_name(raw_type_id).contains('shared ')
+				&& !source_type_name(raw_type_id).contains('atomic ')) {
+			return canonical_id
+		}
 	}
 	return raw_type_id
 }
