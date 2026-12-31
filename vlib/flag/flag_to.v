@@ -1463,10 +1463,14 @@ fn (mut fm FlagMapper) map_posix_short_cluster(flag_ctx FlagContext) ! {
 					mut next_is_used := false
 					if arg == '' {
 						arg = flag_ctx.next
-						if arg != '' {
+						if fm.config.style == .unix {
+							// An empty argument is a value, only a missing one is an error
+							if flag_ctx.pos + 1 >= fm.input.len {
+								return error('flag "${flag_ctx.raw}" expects an argument for `${flag_ctx.delimiter}${mflag}`')
+							}
 							next_is_used = true
-						} else if fm.config.style == .unix {
-							return error('flag "${flag_ctx.raw}" expects an argument for `${flag_ctx.delimiter}${mflag}`')
+						} else if arg != '' {
+							next_is_used = true
 						}
 					}
 					if field.hints.has(.is_array) {
@@ -1588,7 +1592,8 @@ fn (mut fm FlagMapper) map_posix_short(flag_ctx FlagContext, field StructField) 
 				next_is_handled = false
 			}
 
-			if next == '' {
+			// In Unix style an empty argument is a value, only a missing one is an error
+			if next == '' && (fm.config.style != .unix || pos + 1 >= fm.input.len) {
 				return error('flag "${flag_raw}" expects an argument')
 			}
 			trace_println('${@FN}: found match for (multiple occurrences) ${fm.dbg_match(flag_ctx, field, next, '')}')
@@ -1608,7 +1613,7 @@ fn (mut fm FlagMapper) map_posix_short(flag_ctx FlagContext, field StructField) 
 			return true
 		} else if !flag_ctx.next.starts_with(used_delimiter) {
 			if field.short == flag_name {
-				if next == '' && fm.config.style == .unix {
+				if fm.config.style == .unix && pos + 1 >= fm.input.len {
 					return error('flag "${flag_raw}" expects an argument')
 				}
 				trace_println('${@FN}: found match for (${field.type_name}) ${fm.dbg_match(flag_ctx, field, next, '')}')

@@ -77,6 +77,48 @@ fn test_unix_missing_value_is_an_error() {
 	assert false, 'expected an error for a bundled array flag without a value'
 }
 
+fn test_unix_explicit_empty_value() {
+	for args in [['-o', ''], ['-o', '', '-a'], ['-ao', ''], ['-bo', '', '-a']] {
+		config, no_matches := flag.to_struct[UnixConfig](args, style: .unix)!
+		assert config.output == '', '${args}'
+		assert config.all == args.any(it.contains('a')), '${args}'
+		assert no_matches == [], '${args}'
+	}
+}
+
+fn test_unix_explicit_empty_array_value() {
+	for args in [['-i', ''], ['-i', '', '-a'], ['-ai', '']] {
+		config, no_matches := flag.to_struct[UnixArrayConfig](args, style: .unix)!
+		assert config.includes == [''], '${args}'
+		assert config.all == args.any(it.contains('a')), '${args}'
+		assert no_matches == [], '${args}'
+	}
+	config, no_matches := flag.to_struct[UnixArrayConfig](['-i', 'x', '-i', '', '-iy'],
+		style: .unix
+	)!
+	assert config.includes == ['x', '', 'y']
+	assert no_matches == []
+	flag.to_struct[UnixArrayConfig](['-i'], style: .unix) or {
+		assert err.msg().contains('expects an argument')
+		return
+	}
+	assert false, 'expected an error for an array flag without a value'
+}
+
+fn test_unix_empty_value_other_styles_unchanged() {
+	for style in [flag.Style.short, .short_long] {
+		config, no_matches := flag.to_struct[UnixConfig](['-ao', ''], style: style)!
+		assert config.all
+		assert config.output == ''
+		assert no_matches == [''], '${style}'
+		flag.to_struct[UnixArrayConfig](['-i', ''], style: style) or {
+			assert err.msg().contains('expects an argument')
+			continue
+		}
+		assert false, 'expected an error for an empty array value in ${style}'
+	}
+}
+
 fn test_unix_bundled_array_flag_takes_value() {
 	config, _ := flag.to_struct[UnixArrayConfig](['-ai', 'x', '-iy'], style: .unix)!
 	assert config.all
