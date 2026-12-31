@@ -203,7 +203,7 @@ GPU void narrow_integer(LOCAL Builder &c, uint type) {
 // Plain scalar fields have canonical eight-byte slots. A reference comparison
 // can compare their contents directly without following nested pointers.
 GPU_NOINLINE void compare_record_fields(LOCAL Builder &c, Function f) {
-    if (!f.argc || (f.attributes & (EmbedsRecord | EmbedsError))) return;
+    if (!f.argc || f.kind == UnionDecl || (f.attributes & (EmbedsRecord | EmbedsError))) return;
     uint i = f.body;
     for (uint j = 0; j < f.argc; j++) {
         field_section(c.b, i, false);
@@ -484,6 +484,15 @@ GPU_NOINLINE uint string_constant(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &
         if (same_name(b, name, c.names[j])) return 15;
     bool qualified = b.src[p] == '.';
     if (qualified) {
+        Function caller = b.functions[c.function_id];
+        if (caller.specialization && same_name(b, name, caller.name+2)) {
+            uint property = ++p;
+            while (letter(b.src[p]) || digit(b.src[p])) p++;
+            if (p-property != 4 || b.src[p] != '}' || b.src[property] != 'n' ||
+                b.src[property+1] != 'a' || b.src[property+2] != 'm' || b.src[property+3] != 'e') return 15;
+            value = b.tokens[caller.reloc_start];
+            return 0;
+        }
         mod = qualifier_module(b, c.file, name);
         if (!mod || !letter(b.src[++p])) return 9;
         first = p;
@@ -591,6 +600,12 @@ GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = t
             if (!interpolate || resume) return 15;
             uint err = string_constant(c, p, part);
             if (err) return err;
+            if (part.kind == Name) {
+                for (uint j = part.start; j < part.end; j++) literal_byte(c, c.b.src[j], data, shift);
+                part = s;
+                p++;
+                continue;
+            }
             resume = p+1;
             p = begin_string(c, part, raw, data, shift);
             continue;
@@ -1148,9 +1163,9 @@ GPU uint concrete_function(LOCAL Builder &c, uint fn, uint name) {
     if (c.b.functions[fn].kind == RecordTemplate) return concrete_record(c.b, c.b.functions[fn], c.i);
     if (c.b.functions[fn].specialization != TypeParam) return fn;
     if (!generic_call(c.b, name)) return c.b.state->capacity;
-    uint type = scalar_type(c.b, name+2, c.b.functions[c.function_id]);
+    uint argument = type_argument(c.b, name+2, c.b.functions[c.function_id]);
     c.i += 3;
-    return instance_id(c.b, fn, type);
+    return instance_id(c.b, fn, argument);
 }
 
 // Transfer arguments to heap slots before starting a pthread. The inline
@@ -1436,6 +1451,23 @@ GPU void native_store(LOCAL Builder &c, uint field, uint offset) {
     emit(c, (wide ? 0xf9000001 : 0xb9000001) | ((offset / (wide ? 8 : 4)) << 10));
 }
 
+// Scalar union members all start at byte zero. Narrow stores preserve the
+// high bytes of the previous value. Floating values use their raw bits.
+GPU void union_store(LOCAL Builder &c, uint type) {
+    uint op = type == Bool || type == U8 || type == I8 ? 0x39000001 : // strb w1, [x0]
+              type == U16 || type == I16 ? 0x79000001 : // strh
+              is_wide(type) || type == Opaque ? 0xf9000001 : 0xb9000001;
+    emit(c, op);
+}
+
+GPU void union_load(LOCAL Builder &c, uint type) {
+    uint op = type == Bool || type == U8 ? 0x39400000 : type == I8 ? 0x39800000 :
+              type == U16 ? 0x79400000 : type == I16 ? 0x79800000 :
+              type == I32 || type == Rune ? 0xb9800000 :
+              type == U32 || type == F32 ? 0xb9400000 : 0xf9400000;
+    emit(c, op);
+}
+
 GPU uint begin_instance(LOCAL Builder &c, LOCAL Operator *ops, LOCAL uint &depth, LOCAL bool &operand) {
     GLOBAL Token *t = c.b.tokens;
     emit(c, Push);
@@ -1701,7 +1733,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (k == '$') {
                 uint close = 0, resume = 0;
-                uint err = select_branch(c.b, c.i, close, resume);
+                uint err = select_branch(c.b, c.i, close, resume, c.function_id);
                 if (err) return err;
                 if (!close || close == c.i) return 8;
                 ops[depth++] = Operator{Selected, close, resume};
@@ -2123,7 +2155,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 }
                 if (c.b.functions[fn].kind == ModuleInit) return 18;
                 c.type = c.b.functions[fn].result;
-                if (c.b.functions[fn].kind == StructDecl) {
+                if (record_decl(c.b.functions[fn].kind)) {
                     if (qualified && (c.b.functions[fn].attributes & NoInit)) return 18;
                     if (reference) c.type = Reference + fn;
                     if (t[c.i+1].kind != '{') return 18;
@@ -2365,11 +2397,14 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             c.type = field_type(c.b, c.type, c.i+1, offset);
             if (!c.type) return 9;
             pop_value(c, 0);
-            if (offset >= EmbeddedOffset) {
-                emit(c, 0xf9400000); // ldr x0, [x0]
-                offset -= EmbeddedOffset;
+            if (offset == UnionOffset) union_load(c, c.type);
+            else {
+                if (offset >= EmbeddedOffset) {
+                    emit(c, 0xf9400000); // ldr x0, [x0]
+                    offset -= EmbeddedOffset;
+                }
+                emit(c, 0xf9400000 | (offset << 10)); // ldr x0, [x0, #field]
             }
-            emit(c, 0xf9400000 | (offset << 10)); // ldr x0, [x0, #field]
             if (native_record(c.type) && t[c.i+2].kind != '.') native_storage(c, c.type, true);
             emit(c, Push);
             c.i += 2;
@@ -2591,6 +2626,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             emit(c, 0xf94003e0); // ldr x0, [sp]
             if (native_record(instance.target)) {
                 native_store(c, expected, offset);
+                offset = ~0u;
+            } else if (offset == UnionOffset) {
+                if (t[c.i + uint(k == ',')].kind != '}') return 18;
+                union_store(c, expected);
                 offset = ~0u;
             } else if (offset >= EmbeddedOffset) {
                 emit(c, 0xf9400000); // use the fresh embedded record
@@ -3281,6 +3320,8 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
         native_store(c, type, offset);
         return c.error;
     }
+    bool overlay = offset == UnionOffset;
+    if (overlay) offset = 0;
     // Ordinary records share storage until a field is written.
     uint count = c.b.functions[record - Record].argc;
     emit(c, Push);
@@ -3297,7 +3338,8 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
         emit(c, 0xf9400002 | (offset << 10)); // ldr x2, [x0, #field]
         emit(c, 0x8a010041); // and x1, x2, x1
     }
-    emit(c, 0xf9000001 | (offset << 10));
+    if (overlay) union_store(c, type);
+    else emit(c, 0xf9000001 | (offset << 10));
     store_local(c, slot);
     return c.error;
 }
@@ -3573,7 +3615,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         }
         if (t[c.i].kind == '$') {
             uint close = 0, resume = 0;
-            uint err = select_branch(c.b, c.i, close, resume);
+            uint err = select_branch(c.b, c.i, close, resume, c.function_id);
             if (err) return err;
             if (!close) continue;
             if (depth == 32) return 11;
@@ -3918,6 +3960,13 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
 // A struct declaration emits a constructor. Immutable fields occupy
 // register-sized slots in declaration order and start with V defaults.
 GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
+    if (f.kind == UnionDecl) {
+        load_u32(c, 8);
+        library_call(c, CallMalloc);
+        emit(c, 0xf900001f); // str xzr, [x0]
+        epilogue(c);
+        return c.error;
+    }
     // Darwin malloc provides 16-byte alignment. For larger boundaries
     // reserve the rounding slack and align the process-lifetime record.
     uint shift = f.second, slack = shift > 4 ? (1u << shift) - 1 : 0;
@@ -4033,7 +4082,7 @@ GPU void compile_body(Input b, uint id) {
     emit(c, 0xa9bf7bfd); // stp x29, x30, [sp, #-16]!
     emit(c, 0xd10803ff); // sub sp, sp, #512
     emit(c, 0x910003fd); // mov x29, sp
-    if (f.kind == StructDecl) {
+    if (record_decl(f.kind)) {
         c.mut_args = 0;
         f.error = constructor(c, f);
         f.words = c.pc - f.base;

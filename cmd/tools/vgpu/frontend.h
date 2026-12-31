@@ -143,9 +143,11 @@ GPU_NOINLINE bool word(Input b, uint i, LITERAL const char *s) {
     return !*s;
 }
 
+GPU uint type_predicate(Input b, uint caller, uint name, LOCAL uint &cursor, LOCAL bool &enabled);
+
 // Target predicates describe the generated program, independently of the
 // compute API. No optional build defines are set by the standalone driver.
-GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL uint &resume) {
+GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL uint &resume, uint caller = ~0u) {
     GLOBAL Token *t = b.tokens;
     uint cursor = i, first = 0;
     for (;;) {
@@ -170,7 +172,10 @@ GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL
                 if (t[cursor].kind != Name) return 7;
                 uint key = cursor++;
                 bool enabled = false;
-                if (t[cursor].kind == '?') cursor++;
+                if (caller != ~0u && word(b, cursor, "is")) {
+                    uint err = type_predicate(b, caller, key, cursor, enabled);
+                    if (err) return err;
+                } else if (t[cursor].kind == '?') cursor++;
                 else if (word(b, key, "macos") || word(b, key, "arm64")) enabled = true;
                 else if (!word(b, key, "windows") && !word(b, key, "linux") && !word(b, key, "ios") &&
                          !word(b, key, "solaris") && !word(b, key, "amd64") && !word(b, key, "i386") &&
@@ -334,7 +339,8 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "pthread_mutex_init";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl };
+GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl; }
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CMutex, Rune,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
@@ -703,6 +709,24 @@ GPU uint scalar_argument(Input b, uint i) {
     return numeric_type(b, i);
 }
 
+// Generic instances currently carry scalar tags only. Neither pointers nor
+// isize are available as type arguments, so their branches stay inactive.
+GPU uint type_predicate(Input b, uint caller, uint name, LOCAL uint &cursor, LOCAL bool &enabled) {
+    Function f = b.functions[caller];
+    if (!f.specialization || !same(b, name, f.name+2)) return 9;
+    cursor++;
+    if (b.tokens[cursor].kind == '$' && word(b, cursor+1, "pointer")) {
+        cursor += 2;
+        return 0;
+    }
+    if (b.tokens[cursor].kind != Name) return 7;
+    uint type = scalar_argument(b, cursor);
+    if (!type && !word(b, cursor, "isize")) return 9;
+    enabled = same(b, f.reloc_start, cursor);
+    cursor++;
+    return 0;
+}
+
 GPU uint record_key(Input b, uint name, uint width) {
     uint first = scalar_argument(b, name+2);
     uint second = width == 5 ? scalar_argument(b, name+4) : 0;
@@ -870,9 +894,9 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
                 type = (reference ? SumRef : SumBase) + index;
             else if (f.kind == Signature && (!qualified || is_exported(f)) && !reference)
                 type = CallbackBase + index;
-            else if ((f.kind == StructDecl || f.kind == IntegerAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl) &&
+            else if ((record_decl(f.kind) || f.kind == IntegerAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl) &&
                 (!qualified || is_exported(f))) {
-                if (reference) type = f.kind == StructDecl ? Reference + index : Void;
+                if (reference) type = record_decl(f.kind) ? Reference + index : Void;
                 else type = f.result;
             }
         }
@@ -1027,7 +1051,8 @@ GPU uint field_default(Input b, uint i, uint type) {
         if (b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) i += 2;
         return b.tokens[i].kind == '{' && b.tokens[i+1].kind == '}' ? i+2 : 0;
     }
-    if (record_ref(type) && word(b, i, "nil")) return i+1; // .c.v checked during indexing
+    // Bare nil is restricted to .c.v files during indexing.
+    if ((record_ref(type) || type >= Opaque || type == CStr) && word(b, i, "nil")) return i+1;
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if (optional_payload(type) && word(b, i, "none")) return i+1;
@@ -1151,7 +1176,8 @@ GPU bool field_section(Input b, LOCAL uint &i, bool writable) {
 
 // The first slot of an embedding record holds the embedded value. The
 // declaration spells the field name and type with a single identifier.
-enum { EmbeddedOffset = 64 };
+// Union members share slot zero but need loads and stores of their own width.
+enum { EmbeddedOffset = 64, UnionOffset = 128 };
 GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offset, bool writing) {
     uint i = f.body;
     bool writable = false;
@@ -1174,6 +1200,7 @@ GPU uint field_type(Input b, uint type, uint name, LOCAL uint &offset, bool writ
     if (type < Record || type >= ArrayUnit) return Void;
     Function f = b.functions[record_id(type)];
     uint value = direct_field(b, f, name, offset, writing);
+    if (value && f.kind == UnionDecl) offset = UnionOffset;
     if (value || writing || !(f.attributes & EmbedsRecord)) return value;
     uint i = f.body;
     uint inner = read_type(b, i, false, f.file);
@@ -1244,7 +1271,8 @@ GPU_NOINLINE void declare_types(Input b) {
             bool alias = sum || signature || bytes || integer;
             bool enumeration = word(b, i, "enum");
             bool iface = word(b, i, "interface") && t[i+2].kind == '{';
-            bool record = word(b, i, "struct");
+            bool overlay = word(b, i, "union") && t[i+2].kind == '{';
+            bool record = overlay || word(b, i, "struct");
             uint width = record ? type_arguments(b, i+1) : 0;
             if (!alias && !enumeration && !iface && !(record && t[i+2+width].kind == '{')) continue;
             if (enumeration && t[i+2].kind != '{' && !word(b, i+2, "as")) continue;
@@ -1253,7 +1281,7 @@ GPU_NOINLINE void declare_types(Input b) {
             if (b.object[slot]) return fail(b, i+1, 4);
             Function f = {};
             f.kind = sum ? SumDecl : signature ? Signature : bytes ? ByteArrayAlias : alias ? IntegerAlias :
-                     iface ? InterfaceDecl : enumeration ? EnumDecl : StructDecl;
+                     iface ? InterfaceDecl : enumeration ? EnumDecl : overlay ? UnionDecl : StructDecl;
             if (width) {
                 if (width == 5 && same(b, i+3, i+5)) return fail(b, i+5, 3);
                 f.kind = RecordTemplate;
@@ -1685,11 +1713,17 @@ GPU uint scalar_type(Input b, uint i, Function caller) {
     return scalar_argument(b, i);
 }
 
+// Preserve the type token through forwarded calls. The scalar tag alone
+// cannot distinguish uint from u64 for type predicates or T.name.
+GPU uint type_argument(Input b, uint i, Function caller) {
+    return caller.specialization && same(b, i, caller.name+2) ? caller.reloc_start : i;
+}
+
 // The offset field is free until object layout. Use it for a one-based
 // list of concrete instances belonging to each generic declaration.
-GPU uint instance_id(Input b, uint id, uint type) {
+GPU uint instance_id(Input b, uint id, uint argument) {
     for (uint p = b.functions[id].offset; p; p = b.functions[p-1].offset)
-        if (b.functions[p-1].specialization == type) return p-1;
+        if (same(b, b.functions[p-1].reloc_start, argument)) return p-1;
     return b.state->capacity;
 }
 
@@ -1705,7 +1739,8 @@ GPU_NOINLINE void specialize_calls(Input b, uint templates) {
              caller.kind != StaticMethod && caller.kind != ModuleInit)) continue;
         for (uint i = caller.body; i+4 < caller.end; i++) {
             if (t[i].kind != Name || !generic_call(b, i)) continue;
-            uint type = scalar_type(b, i+2, caller);
+            uint argument = type_argument(b, i+2, caller);
+            uint type = scalar_argument(b, argument);
             if (!type) continue;
             bool qualified = i >= caller.body+2 && t[i-1].kind == '.';
             uint mod = qualified ? qualifier_module(b, caller.file, i-2) : file_module(b, caller.file);
@@ -1715,10 +1750,11 @@ GPU_NOINLINE void specialize_calls(Input b, uint templates) {
                 if (decl.kind == Method) {
                     if (!qualified) continue;
                 } else if ((qualified && !mod) || file_module(b, decl.file) != mod) continue;
-                if (instance_id(b, p-1, type) != st.capacity) continue;
+                if (instance_id(b, p-1, argument) != st.capacity) continue;
                 if (st.count == st.capacity) return fail(b, i, 11);
                 Function f = decl;
                 f.specialization = uchar(type);
+                f.reloc_start = argument; // free until object layout
                 if (f.result == TypeParam || f.result == ArrayUnit + TypeParam)
                     f.result = f.result - TypeParam + type;
                 f.pos = 0;
@@ -1775,12 +1811,26 @@ GPU_NOINLINE void index_fields(Input b, Function f, uint index, LOCAL uint &i) {
     while (t[i].kind != '}') {
         field_section(b, i, false);
         if (f.argc == 64 || t[i].kind != Name) return fail(b, i, 3);
+        if (f.kind == UnionDecl) {
+            for (uint j = f.body; j < i; ) {
+                field_section(b, j, false);
+                if (j == i) break;
+                if (same(b, i, j)) return fail(b, i, 3);
+                j += 2;
+            }
+            i++;
+            if (!numeric_type(b, i) && !word(b, i, "voidptr") && !word(b, i, "bool"))
+                return fail(b, i, 3);
+            i++;
+            f.argc++;
+            continue;
+        }
         i++;
         uint type = f.reloc_start ? record_field_type(b, f, i) : declared_type(b, i, file);
         if (!type || (fixed_records(type) && element_type(type) == f.result)) return fail(b, i, 3);
         uint next = field_default(b, i, type);
         if (!next) return fail(b, i, 3);
-        if (record_ref(type) && next == i+2 && word(b, i+1, "nil") &&
+        if (pointer_type(type) && next == i+2 && word(b, i+1, "nil") &&
             !(file_tag(b, file) >> 31)) return fail(b, i+1, 21);
         if (required_field(b, next)) {
             // Constructors have no mutable arguments. Before layout,
@@ -1790,6 +1840,10 @@ GPU_NOINLINE void index_fields(Input b, Function f, uint index, LOCAL uint &i) {
         }
         i = after_field(b, next);
         f.argc++;
+    }
+    if (f.kind == UnionDecl) {
+        if (!f.argc) return fail(b, i, 3);
+        f.argc = 1; // allocation and copy size in eight-byte slots
     }
     f.end = i++;
     f.limit = t[f.end].end * 8;
@@ -2162,8 +2216,9 @@ GPU void index_program(Input b) {
             }
             uint id = st.count;
             bool storage = globals && word(b, i, "__global");
-            if (storage || word(b, i, "fn") || word(b, i, "const") || word(b, i, "struct")) {
-                f.kind = word(b, i, "struct") ? StructDecl :
+            bool overlay = word(b, i, "union");
+            if (storage || word(b, i, "fn") || word(b, i, "const") || word(b, i, "struct") || overlay) {
+                f.kind = overlay ? UnionDecl : word(b, i, "struct") ? StructDecl :
                          storage || word(b, i, "const") ? ConstantDecl : Plain;
                 i++;
                 uint scope = mod;
@@ -2238,12 +2293,12 @@ GPU void index_program(Input b) {
                     f.specialization = TypeParam;
                     f.pos = templates;
                     templates = id+1;
-                } else if (!typed_global && f.kind != StructDecl && t[i+1].kind != (f.kind == ConstantDecl ? '=' : '('))
+                } else if (!typed_global && !record_decl(f.kind) && t[i+1].kind != (f.kind == ConstantDecl ? '=' : '('))
                     return fail(b, i, 3);
                 f.name = i;
                 uint slot = function_slot(b, i, scope, f.external != 0);
                 if (slot == table_size(b)) return fail(b, i, 11);
-                if (f.kind == StructDecl) {
+                if (record_decl(f.kind)) {
                     if (noinit) f.attributes |= NoInit;
                     if (!b.object[slot]) return fail(b, i, 3);
                     uint index = b.object[slot]-1;
@@ -2255,16 +2310,17 @@ GPU void index_program(Input b) {
                     if (t[i+1].kind != '{') return fail(b, i, 3);
                     i += 2;
                     // The builtin Error base is empty. Its methods need no field slot.
-                    if (word(b, i, "Error")) {
+                    if (!overlay && word(b, i, "Error")) {
                         f.attributes |= EmbedsError;
                         i++;
                     }
                     f.body = i;
                     f.result = Record + index;
-                    if (t[i].kind == Name && b.src[t[i].start] >= 'A' && b.src[t[i].start] <= 'Z' &&
+                    if (!overlay && t[i].kind == Name && b.src[t[i].start] >= 'A' && b.src[t[i].start] <= 'Z' &&
                         (t[i+1].kind == '}' || t[i+1].kind == Name)) {
                         uint inner = read_type(b, i, false, file);
-                        if (inner < Record || inner >= Reference || inner == f.result)
+                        if (inner < Record || inner >= Reference || inner == f.result ||
+                            b.functions[inner-Record].kind == UnionDecl)
                             return fail(b, f.body, 3);
                         f.pos = embeddings;
                         embeddings = index+1;

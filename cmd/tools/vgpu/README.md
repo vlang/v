@@ -88,6 +88,8 @@ build defines. Use explicit input files when other build selectors are needed.
   for example `first[int](values)`. Signatures can use `T` or `[]T` with an integer, boolean
   or string type. Calls inside a generic can forward `[T]`. Integer specializations support
   `T(n)`, `T{}` and `sizeof(T)`. Type inference and calls with `&T` are unsupported.
+  In a specialization, `$if T is u64` tests the concrete scalar type. Forwarding a type
+  argument preserves its name for `${T.name}` in strings, including `uint` and `u64`.
   Instances share the declaration's instruction space and count toward the declaration limit.
 - Method-only interfaces such as `v.backend.Backend` accept structs and struct references
   with matching methods. Convert explicitly with `Backend(value)`, or supply the value
@@ -234,11 +236,15 @@ build defines. Use explicit input files when other build selectors are needed.
   must be a power of two from 1 to 4096. Use `unsafe { &slots[i] }` to obtain the
   address of an element. Pass a direct `u64` field address such as `&counter.slots[i].value`
   to a function taking `&u64`. Element storage is noncontiguous.
+- A `union` can contain integer, boolean, rune, floating-point and `voidptr` fields.
+  Members overlap in one zeroed eight-byte slot. A literal can set one member.
+  Writing a narrower member preserves the other bytes. Use `unsafe` to read union fields.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
   Mutable unsigned integer fields also accept `&=` to clear bits using a mask.
-  Struct literals must supply each field marked `@[required]`. In a `.c.v` file a reference
-  field can default to `nil`. In other files use `unsafe { nil }`.
+  Struct literals must supply each field marked `@[required]`. In a `.c.v` file,
+  record references, typed pointers and `voidptr` fields can default to `nil`. In other files
+  use `unsafe { nil }`.
   Floating-point fields accept decimal literals, including negative values. Callback fields
   accept local or imported functions with matching signatures as defaults.
   Field defaults may call a zero-argument function in the same or an imported module.

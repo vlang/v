@@ -724,6 +724,19 @@ fn main() ! {
 			'@[aligned: 8192] struct Bad {} fn main() {}',
 			'@[aligned: 32] fn main() {}',
 			'struct Loop { slots [1]Loop } fn main() {}',
+			'union Empty {} fn main() {}',
+			'union Bad { text string } fn main() {}',
+			'union Bad { x u8 = 1 } fn main() {}',
+			'union Bad { x int x u32 } fn main() {}',
+			'union Bad { x bool y u64 } fn main() { v := Bad{x: true, y: u64(1)} }',
+			'union Bits { x u8 } fn main() { mut b := Bits{} b.x = u8(1) }',
+			'union Bits { mut: x u8 } fn main() { b := Bits{} b.x = u8(1) }',
+			'union Bits { x u8 } fn main() { b := Bits{x: true} }',
+			'union Bits { x u8 } fn main() { b := Bits{} println(b.y) }',
+			r'fn bad[T]() { $if T is Unknown { println(1) } } fn main() { bad[int]() }',
+			r'fn bad[T]() { $if U is int { println(1) } } fn main() { bad[int]() }',
+			'struct Bad { ptr &u32 = nil } fn main() {}',
+			'struct Bad { ptr voidptr = nil } fn main() {}',
 			'struct Item {} fn main() { a := [4097]Item{} }',
 			'struct Item {} struct Other {} fn main() { mut a := [2]Item{} a[1] = Other{} }',
 			'struct Item {} fn main() { a := [2]Item{} p := &a[0] }',
@@ -766,9 +779,12 @@ fn test_metal_required_fields_and_c_pointer_defaults() ! {
 		assert signature.len == 1
 		input := os.join_path(dir, 'main.c.v')
 		program := os.join_path(dir, 'required')
+		channels := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'channels.c.v'))!
+		subscription := source_block(channels, 'struct Subscription')!
 		// Exercise required fields on both sides of the 32-field boundary.
 		padding := []string{len: 31, init: 'padding${index} int'}.join('\n')
-		decl := 'module main\n' + signature[0] + '\n' + source_block(src, 'struct ZoneinfoLoaderNode')! + '
+		decl := 'module main\n' + signature[0] + '\n' + source_block(src, 'struct ZoneinfoLoaderNode')! + subscription + '
+struct Semaphore {}
 struct Pair {
 	node ZoneinfoLoaderNode @[required]
 	${padding}
@@ -783,12 +799,15 @@ fn main() {
 	pair := Pair{value: 3, node: ZoneinfoLoaderNode{loader: load}}
 	println(pair.value)
 	println(pair.node.next == unsafe { nil })
+	sub := Subscription{}
+	println(sub.state == unsafe { nil })
+	println(sub.prev == unsafe { nil })
 }
 ')!
 		build(input, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '3\ntrue'
+		assert run.output.trim_space() == '3\ntrue\ntrue\ntrue'
 		for expr in ['ZoneinfoLoaderNode{}', 'Pair{value: 3}',
 			'Pair{node: ZoneinfoLoaderNode{loader: load}}', 'Pair{value: 3, node: ZoneinfoLoaderNode{}}'] {
 			os.write_file(input, decl + 'fn main() { x := ${expr} }')!
@@ -1237,6 +1256,64 @@ fn main() {
 			build(input, obj) or { continue }
 			assert false, 'accepted ${invalid}'
 		}
+	}
+}
+
+fn test_metal_scalar_unions_and_type_predicates() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_unions_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		tls := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'tls.v'))!
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, tls.replace_once('module sync', 'module main') + r"
+fn describe[T]() string {
+	$if T is uint {
+		return 'native ${T.name}'
+	} $else $if T is u64 {
+		return 'fixed ${T.name}'
+	} $else {
+		return 'other ${T.name}'
+	}
+}
+fn forward[T]() string {
+	return describe[T]()
+}
+fn exercise() ! {
+	unsafe {
+		mut f := DataConversion{f_u64: u64(0x1122334455667788)}
+		original := f
+		f.f_u8 = u8(255)
+		println(f.f_i8)
+		println(f.f_u16)
+		println(f.f_u64 == u64(0x11223344556677ff))
+		println(original.f_u64 == u64(0x1122334455667788))
+		f.f_i16 = i16(-2)
+		println(f.f_i16)
+		println(f.f_u32 == u32(0x5566fffe))
+		f.f_f32 = f32(1.5)
+		println(f.f_u32 == u32(0x3fc00000))
+		f.f_f64 = 2.5
+		println(f.f_u64 == u64(0x4004000000000000))
+	}
+	p := convert_t_to_voidptr[i16](i16(-7))!
+	println(convert_voidptr_to_t[i16](p)!)
+	q := convert_t_to_voidptr[u64](u64(12345678901))!
+	println(convert_voidptr_to_t[u64](q)!)
+}
+fn main() {
+	exercise() or {}
+	println(forward[uint]())
+	println(forward[u64]())
+	println(forward[rune]())
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['-1', '30719', 'true', 'true', '-2',
+			'true', 'true', 'true', '-7', '12345678901', 'native uint', 'fixed u64', 'other rune']
 	}
 }
 
