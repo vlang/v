@@ -15974,6 +15974,14 @@ fn (tc &TypeChecker) ownership_expr_is_unsafe_storage_read(id flat.NodeId) bool 
 		|| (tail.kind == .prefix && tail.op == .mul)
 }
 
+// ownership_shares_unsafe_read reports whether the local that `assign_id` sets from `rhs_id`, an
+// `unsafe` read, never owns the value. A local set from a lookup in a map pointer owns the default
+// of a missing key, and has a flag for that.
+fn (tc &TypeChecker) ownership_shares_unsafe_read(rhs_id flat.NodeId, assign_id flat.NodeId) bool {
+	return tc.ownership_expr_is_unsafe_storage_read(rhs_id)
+		&& (!tc.valid_node_id(assign_id) || tc.unsafe_map_pointer_lookup(assign_id) == 0)
+}
+
 // A conditional `+=` needs a binding that is safe to drop on either path. Acquire
 // borrowed initial storage before the branch, so an untaken append cannot make
 // the final cleanup destroy the caller's string.
@@ -16656,7 +16664,8 @@ fn (mut tc TypeChecker) ownership_note_unowned_reassignment(lhs_name string, lhs
 		// A local set from `unsafe { o.field }` shares storage the source still owns.
 		if tc.autofree_mode && tc.ownership_type_requires_destruction(lhs_type) {
 			mut st := tc.ownership_state()
-			if st.autofree_unsafe_aliases['${st.cur_fn}\x01${lhs_name}'] {
+			// So does a field of a struct that was set from such a read.
+			if st.autofree_unsafe_aliases['${st.cur_fn}\x01${lhs_name.all_before('.')}'] {
 				st.skip_drop_before_assign[int(at)] = true
 			}
 		}
@@ -17252,11 +17261,12 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		return
 	}
 	// A part of a borrowed local still belongs to the source of that local, so a local that
-	// has an owned value on another path needs a copy of it. So does the string of an `unsafe`
-	// read. Other values of such a read stay shared, since writes to them must reach the source.
+	// has an owned value on another path needs a copy of it. So does the string or struct of an
+	// `unsafe` read. Other values of such a read stay shared, since writes to them must reach the source.
 	if tc.autofree_mode && lhs_name != rhs_name && !lhs_name.contains_any('.[')
 		&& (tc.ownership_expr_projects_borrowed_local(rhs_id)
-			|| (unalias_type(lhs_type) is String && tc.ownership_expr_is_unsafe_storage_read(rhs_id)))
+			|| (unalias_type(lhs_type) is String && tc.ownership_expr_is_unsafe_storage_read(rhs_id))
+			|| (unalias_type(lhs_type) is Struct && tc.ownership_shares_unsafe_read(rhs_id, assign_id)))
 		&& tc.ownership_param_element_needs_owner(lhs_name, rhs_id, assign_id) {
 		st.borrowed_projection_actions[int(rhs_id)] = .clone_value
 		st.borrowed_projection_actions[int(tc.ownership_unwrap_expr(rhs_id))] = .clone_value
@@ -17360,9 +17370,18 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		st.owned_var_types.delete(lhs_name)
 		return
 	}
+	// A local that is set from `unsafe { storage }` shares the value. The source still frees it.
+	is_unsafe_read := tc.autofree_mode && !lhs_name.contains_any('.[')
+		&& !tc.ident_is_global_binding(lhs_name) && tc.ownership_expr_is_unsafe_storage_read(rhs_id)
+	shares_unsafe_read := is_unsafe_read && tc.ownership_shares_unsafe_read(rhs_id, assign_id)
 	// A read from retained storage either becomes an independent clone or is rejected.
 	// Never let an uncloneable borrowed read fall through to move bookkeeping.
-	match tc.ownership_borrowed_projection_action(rhs_id, assign_id) {
+	projection_action := if is_unsafe_read {
+		OwnershipBorrowedProjectionAction.not_borrowed
+	} else {
+		tc.ownership_borrowed_projection_action(rhs_id, assign_id)
+	}
+	match projection_action {
 		.string_view {
 			tc.ownership_mark_string_view(lhs_name, rhs_id, assign_id)
 			return
@@ -17542,7 +17561,8 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 			return
 		}
 	}
-	if lhs_owned || tc.ownership_type_is_owned(tc.resolve_type(rhs_id)) {
+	if !shares_unsafe_read
+		&& (lhs_owned || tc.ownership_type_is_owned(tc.resolve_type(rhs_id))) {
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
@@ -20728,9 +20748,15 @@ fn (tc &TypeChecker) ownership_local_decl_types(id flat.NodeId, name string, is_
 }
 
 fn (mut tc TypeChecker) ownership_mark_from_conditional_expr(lhs_name string, rhs_id flat.NodeId, lhs_type Type, pos flat.NodeId) bool {
-	cond_id := tc.ownership_sum_wrapped_value(rhs_id, lhs_type)
+	mut cond_id := tc.ownership_sum_wrapped_value(rhs_id, lhs_type)
 	if !tc.valid_node_id(cond_id) {
 		return false
+	}
+	if tc.autofree_mode && tc.a.node(cond_id).kind == .block
+		&& tc.a.node(cond_id).value == 'unsafe' {
+		// `unsafe { values[key] or { ... } }` copies the found value like the same `or` outside.
+		tail_id := tc.ownership_unwrap_expr(tc.branch_tail_expr_id(cond_id))
+		if tc.valid_node_id(tail_id) { cond_id = tail_id }
 	}
 	node := tc.a.nodes[int(cond_id)]
 	if node.kind !in [.if_expr, .match_stmt, .or_expr] {
@@ -28485,6 +28511,11 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		source_id := tc.a.child(&node, 0)
 		return tc.ownership_expr_borrows_storage(source_id)
 			&& tc.ownership_type_requires_destruction(tc.resolve_type(source_id))
+	}
+	if tc.autofree_mode && tc.ownership_expr_is_unsafe_storage_read(clean_id) {
+		// The caller of `return unsafe { x.values }` borrows the value.
+		if tc.ownership_expr_is_returned_value(clean_id) { return false }
+		return tc.ownership_expr_borrows_storage(tc.branch_tail_expr_id(clean_id))
 	}
 	if node.kind !in [.ident, .selector, .index, .prefix, .as_expr] {
 		return false
