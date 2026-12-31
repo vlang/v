@@ -48,13 +48,13 @@ const init_copy_home = 52
 // Constant string descriptors materialized at their uses.
 const literal_home = 53
 
-// A by-value call argument whose original address survives to the call.
+// A by-value call argument whose original address survives to call setup.
 const indirect_arg_home = 54
 
 // A narrow load can perform the following integer extension itself.
 const extended_load_home = 55
 
-// A large result written directly into the caller's indirect return buffer.
+// A result already in the return registers or the caller's indirect buffer.
 const return_buffer_home = 56
 
 // An adjacent arithmetic instruction or comparison extends this operand.
@@ -579,13 +579,14 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 					g.regalloc_mark_crossing(index)
 				}
 			}
-			if instr.op in [.call, .inline_string_init] && !g.freestanding && g.is_large_struct_type(val.typ)
+			if !g.freestanding && ((instr.op == .call && g.is_aggregate_type(val.typ))
+				|| (instr.op == .inline_string_init && g.is_large_struct_type(val.typ)))
 				&& vi + 2 < g.m.blocks[blk_id].instrs.len && g.initializes_local(val_id, g.m.blocks[blk_id].instrs, vi) {
 				g.ra_value_block[int(val_id) - g.slot_value_base] = bi
 				g.regalloc_add_interval(val_id, pos)
 				g.ra_list[g.ra_list.len - 1].folded_home = init_copy_home
 			} else if instr.op in [.call, .inline_string_init] && !g.freestanding
-				&& g.is_large_struct_type(func.typ)
+				&& g.is_aggregate_type(func.typ)
 				&& (val.typ == func.typ || (instr.op == .inline_string_init && g.m.type_size(func.typ) == 24
 					&& g.m.type_store.types[func.typ].field_names == ['str', 'len', 'is_lit']))
 				&& g.can_forward_return(val_id, instr, g.m.blocks[blk_id].instrs, vi) {
@@ -712,6 +713,11 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		first := g.ra_block_first[bi]
 		ids := g.m.blocks[func.blocks[bi]].instrs
 		home := g.copy_home(iv.value, ids, iv.start - first, iv.end - first) or { continue }
+		if (home == indirect_arg_home || (home == folded_copy_home
+			&& g.m.instrs[g.m.values[ids[iv.end - first]].index].op == .ret))
+			&& g.m.type_size(g.m.values[iv.value].typ) == 16 {
+			g.fold_pair_address(iv, home == indirect_arg_home)
+		}
 		if home == indirect_arg_home {
 			src := g.m.instrs[g.m.values[iv.value].index].operands[0]
 			sv := g.m.values[src]
@@ -725,7 +731,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 				if sv.index < g.param_uses.len {
 					g.param_uses[sv.index].needs_slot = true
 				}
-			} else {
+			} else if sv.kind != .global {
 				index := g.regalloc_interval_index(src)
 				if index < 0 { continue }
 				g.ra_list[index].end = arm64_max_int(g.ra_list[index].end, iv.end)
@@ -1181,7 +1187,7 @@ fn (g &Gen) scalar_call_register(call ssa.Instruction, id int) int {
 	return -1
 }
 
-// A direct V callee with the same return layout uses the same x8 ABI.
+// A direct V callee with the same layout returns in x0/x1 or through x8.
 // Exclude C calls, which can return homogeneous aggregates in SIMD registers.
 fn (g &Gen) can_forward_return(id int, instr ssa.Instruction, ids []ssa.ValueID, i int) bool {
 	if i + 1 >= ids.len || instr.operands.len == 0 { return false }
@@ -1193,6 +1199,8 @@ fn (g &Gen) can_forward_return(id int, instr ssa.Instruction, ids []ssa.ValueID,
 		return instr.operands.len == 3 && g.m.type_size(instr.typ) == 24
 	}
 	ref := g.m.values[instr.operands[0]]
+	// SIMD intrinsics write a local vector slot instead of x0/x1.
+	if _ := simd_intrinsic_op(ref.name) { return false }
 	return ref.kind == .func_ref && ref.index >= 0 && ref.index < g.m.funcs.len
 		&& !g.m.funcs[ref.index].is_c_extern && g.m.funcs[ref.index].typ == instr.typ
 		&& ref.name !in g.m.export_c_names
@@ -1207,7 +1215,7 @@ fn (g &Gen) initializes_local(id int, ids []ssa.ValueID, i int) bool {
 	alloc := g.m.instrs[slot.index]
 	store := g.m.instrs[next.index]
 	typ := g.m.values[id].typ
-	return alloc.op == .alloca && alloc.operands.len == 0 && store.op == .store
+	return alloc.op == .alloca && alloc.operands.len == 0 && store.op == .store && store.atomic_ord == .not_atomic
 		&& store.operands.len == 2 && store.operands[0] == id && store.operands[1] == ids[i + 1]
 		&& g.m.type_store.types[slot.typ].elem_type == typ && g.m.type_align(typ) <= 16
 }
@@ -1223,8 +1231,8 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 	if consumer.op == .store && end == start + 2 && g.initializes_local(id, ids, start) {
 		return init_copy_home
 	}
-	if consumer.op == .ret && end == start + 1 && g.is_large_struct_type(load.typ)
-		&& load.typ == g.cur_func_ret_type {
+	if consumer.op == .ret && end == start + 1 && load.typ == g.cur_func_ret_type
+		&& load.atomic_ord == .not_atomic && !g.is_string_struct_type(load.typ) {
 		size := g.m.type_size(load.typ)
 		if size <= 256 && size % 8 == 0 { return folded_copy_home }
 	}
@@ -1233,14 +1241,16 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 		size := g.m.type_size(load.typ)
 		if size <= 256 && size % 8 == 0 { return folded_copy_home }
 	}
-	// A large parameter read in place arrives as a pointer argument; its
-	// bytes can be passed on the same way as any other unchanged source.
-	if src.kind !in [.instruction, .argument] || g.ptr_elem_type(load.operands[0]) != load.typ
-		|| g.m.type_align(load.typ) > 16 {
+	// A complete pair can load directly into the outgoing registers.
+	// Keep the specialized string and SIMD argument paths slot-based.
+	size := g.m.type_size(load.typ)
+	if src.kind !in [.instruction, .argument, .global] || g.ptr_elem_type(load.operands[0]) != load.typ
+		|| g.m.type_align(load.typ) > 16 || load.atomic_ord != .not_atomic {
 		return none
 	}
 	local := src.kind == .instruction && g.m.instrs[src.index].op == .alloca
-	if !local && (!g.is_large_struct_type(load.typ) || g.m.type_size(load.typ) % 8 != 0) {
+	if !local && (size % 8 != 0 || (src.kind == .global && size != 16)
+		|| (size == 16 && g.is_string_struct_type(load.typ))) {
 		return none
 	}
 	if consumer.op == .call && consumer.operands.len > 1 && id in consumer.operands[1..] {
@@ -1249,6 +1259,9 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 			|| g.m.funcs[ref.index].is_c_extern {
 			return none
 		}
+		if !local && size == 16 {
+			if _ := simd_intrinsic_op(ref.name) { return none }
+		}
 	} else if consumer.op != .ret || !local {
 		return none
 	}
@@ -1256,16 +1269,62 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 		v := g.m.values[ids[i]]
 		if v.kind != .instruction { return none }
 		op := g.m.instrs[v.index]
-		if op.op !in [.alloca, .load, .get_element_ptr, .bitcast, .trunc, .sext, .zext,
-			.inline_string_init, .add, .sub, .mul, .shl, .lshr, .ashr, .and_, .or_, .xor] || id in op.operands {
+		if op.atomic_ord != .not_atomic || op.op !in [.alloca, .load, .get_element_ptr, .bitcast,
+			.trunc, .sext, .zext, .inline_string_init, .add, .sub, .mul, .shl, .lshr, .ashr, .and_,
+			.or_, .xor] || id in op.operands {
 			return none
 		}
 	}
 	return if local { local_copy_home } else { indirect_arg_home }
 }
 
+fn (g &Gen) single_pointer_def(id int, use_pos int) ?ssa.Instruction {
+	index := g.regalloc_interval_index(id)
+	if index < 0 || g.ra_list[index].uses != 1 || g.ra_list[index].crosses
+		|| g.ra_list[index].start != use_pos - 1 || g.m.values[id].kind != .instruction {
+		return none
+	}
+	instr := g.m.instrs[g.m.values[id].index]
+	if g.m.type_store.types[instr.typ].kind != .ptr_t { return none }
+	return instr
+}
+
+// A single-use field or array address feeding a forwarded pair can use
+// LDP's signed, scaled offset. Keep the base live until the actual load.
+fn (mut g Gen) fold_pair_address(iv LiveInterval, outgoing bool) {
+	src := g.m.instrs[g.m.values[iv.value].index].operands[0]
+	mut addr := g.single_pointer_def(src, iv.start) or { return }
+	// Array indexing may cast a byte pointer to the element pointer type.
+	mut ptr := src
+	if addr.op == .bitcast && addr.operands.len == 1 {
+		ptr = addr.operands[0]
+		addr = g.single_pointer_def(ptr, iv.start - 1) or { return }
+	}
+	if addr.op !in [.get_element_ptr, .add] || addr.operands.len != 2 { return }
+	field := g.m.values[addr.operands[1]]
+	if field.kind != .constant || g.is_float_type(field.typ) { return }
+	offset := parse_arm64_int(field.name)
+	if offset < -512 || offset >= 512 || offset % 8 != 0 { return }
+	base := addr.operands[0]
+	value := g.m.values[base]
+	if value.kind == .argument {
+		// Earlier argument moves can overwrite an incoming register.
+		if outgoing && (value.index < 0 || value.index >= g.param_uses.len
+			|| !g.param_uses[value.index].needs_slot) {
+			return
+		}
+	} else if value.kind != .global && !(value.kind == .instruction && g.m.instrs[value.index].op == .alloca) {
+		bi := g.regalloc_interval_index(base)
+		if bi < 0 || !g.regalloc_scalar(base) { return }
+		// copy_home already ruled out clobbers before the consumer.
+		g.ra_list[bi].end = arm64_max_int(g.ra_list[bi].end, iv.end)
+	}
+	if ptr != src { g.regalloc_assign_home(ptr, folded_address_home, 0) }
+	g.regalloc_assign_home(src, folded_address_home, 0)
+}
+
 // can_fold_address requires a scaled unsigned offset and a scalar access.
-// Aggregate copies still need a materialized pointer.
+// Forwarded pairs are handled separately once the copy is resolved.
 fn (g &Gen) can_fold_address(id int, consumer ssa.Instruction) bool {
 	value := g.m.values[id]
 	if value.kind != .instruction {
