@@ -1702,6 +1702,12 @@ fn (mut tc TypeChecker) field_drop_walk_call(mut scan FieldDropScan, id flat.Nod
 		mask := tc.field_drop_place_mask(mut scan, operand)
 		if frees {
 			scan.blocked |= mask | through
+			typ := unalias_type(tc.field_drop_type(operand))
+			if i == 0 && has_receiver && callee.value in ['free', 'drop'] && typ is Pointer {
+				// The destructor frees the fields behind the reference, and the program can
+				// assign them again.
+				scan.blocked |= tc.field_drop_held(mut scan, unwrap_all_pointers(typ))
+			}
 		} else if mask != 0 && !is_print
 			&& !(has_receiver && callee.value == 'clear' && operands.len == 1
 				&& int(operand) in tc.ownership.field_drop_assigns) {
