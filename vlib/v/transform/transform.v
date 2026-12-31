@@ -26198,7 +26198,8 @@ fn (t &Transformer) string_interp_part_is_fresh_or_value(id NodeId) bool {
 	if t.node_value(call_id).kind != .call { return false }
 	if t.tc.resolve_type(t.unwrap_parens(id)) !is types.String { return false }
 	name := t.tc.resolved_call_name(call_id) or { return false }
-	if !t.tc.ownership_fn_returns_fresh_string(name) && !t.tc.ownership_fn_returns_fresh_owned(name) {
+	if !t.tc.ownership_fn_returns_fresh_string(name) && !t.tc.ownership_fn_returns_fresh_owned(name)
+		&& !t.tc.ownership_interface_method_returns_new_value(name) {
 		return false
 	}
 	if node.value in ['!', '?'] || node.children_count < 2 { return true }

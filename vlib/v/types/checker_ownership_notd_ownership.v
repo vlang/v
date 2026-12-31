@@ -172,6 +172,11 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
 	return false
 }
 
+// ownership_interface_method_returns_new_value requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_interface_method_returns_new_value(_ string) bool {
+	return false
+}
+
 // ownership_unwrapped_fresh_string requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_unwrapped_fresh_string(_ flat.NodeId) bool {
 	return false

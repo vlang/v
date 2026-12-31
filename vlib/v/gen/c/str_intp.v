@@ -143,12 +143,24 @@ fn (g &FlatGen) string_join_part_is_owned(id flat.NodeId) bool {
 		}
 		// A function value can shadow a declaration with a fresh-return summary.
 		// Only the resolved callee can establish ownership of the returned buffer.
-		name := g.resolved_call_name(current) or { return false }
+		name := g.resolved_call_name(current) or { return g.interface_call_returns_new_string(node) }
 		return g.tc.ownership_fn_returns_fresh_owned(name)
 			|| g.tc.ownership_fn_returns_fresh_string(name)
 			|| g.tc.ownership_builtin_returns_fresh_string(name)
 	}
 	return false
+}
+
+// interface_call_returns_new_string reports a call such as `err.msg()`, if the method of each
+// implementation of the interface returns a new string.
+fn (g &FlatGen) interface_call_returns_new_string(call &flat.Node) bool {
+	callee := g.a.child_node(call, 0)
+	if callee.kind != .selector || callee.children_count != 1 {
+		return false
+	}
+	receiver := types.unalias_type(g.tc.resolve_type(g.a.child(callee, 0)))
+	return receiver is types.Interface
+		&& g.tc.ownership_interface_method_returns_new_value('${receiver.name()}.${callee.value}')
 }
 
 fn (g &FlatGen) can_use_fixed_float_buffer() bool {
