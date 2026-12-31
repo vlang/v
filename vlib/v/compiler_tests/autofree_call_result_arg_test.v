@@ -177,8 +177,9 @@ const autofree_call_args = [@VEXE, '-no-retry-compilation', '-no-memory-limit', 
 // results of functions that return a concatenation or an interpolation, string
 // concatenations and interpolations, the unwrapped result of a call with an `or` block,
 // and the struct behind a projected field.
-// id returns a clone, so its argument is freed. Captured arguments and values
-// kept in errors stay live. A single-part interpolation lowers to the part itself.
+// id returns a clone, so its argument is freed. An error keeps a copy of its message, so
+// the argument of fails is freed too. Captured arguments and kept values stay live.
+// A single-part interpolation lowers to the part itself.
 fn test_autofree_frees_fresh_call_result_args() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_call_result_arg_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -213,7 +214,7 @@ fn test_autofree_frees_fresh_call_result_args() {
 			'loop':          2
 			'copied':        3
 			'returned_copy': 1
-			'kept':          0
+			'kept':          1
 			'number':        3
 			'grow':          1
 		} {
