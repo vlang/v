@@ -1609,7 +1609,7 @@ GPU_NOINLINE uint box_interface(LOCAL Builder &c, uint dest, bool stacked) {
     return c.error;
 }
 
-GPU uint box_value(LOCAL Builder &c, uint dest, bool stacked) {
+GPU_NOINLINE uint box_value(LOCAL Builder &c, uint dest, bool stacked) {
     // Strings are already non-null pointers. Box integers and enums so zero
     // remains distinguishable from the null pointer representing none.
     uint payload = boxed_optional(dest) ? optional_payload(c.b.functions, dest) : Void;
