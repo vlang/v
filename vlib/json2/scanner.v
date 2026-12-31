@@ -250,7 +250,7 @@ fn (mut s Scanner) move_pos(include_space bool, include_newlines bool) {
 					s.pos++
 				}
 				loops << 1
-			} else if allow_space && ch == ` ` {
+			} else if allow_space && (ch == ` ` || ch == `\t`) {
 				s.pos++
 				s.col++
 				loops << 2
@@ -263,7 +263,7 @@ fn (mut s Scanner) move_pos(include_space bool, include_newlines bool) {
 			cond := if last == 1 {
 				s.pos < s.text.len && s.text[s.pos] in newlines
 			} else {
-				s.pos < s.text.len && s.text[s.pos] == ` `
+				s.pos < s.text.len && (s.text[s.pos] == ` ` || s.text[s.pos] == `\t`)
 			}
 			if cond {
 				allow_space = true

@@ -130,6 +130,9 @@ const g_type_simple = u16(1) // simple type
 
 const g_type_complex = u16(2)
 
+// Maximum recursion depth for nested compound glyphs, guarding against cyclic references.
+const max_glyph_depth = 32
+
 // Glyph represents a single renderable unit ("a character") of the TTF.
 pub struct Glyph {
 pub mut:
@@ -259,6 +262,13 @@ pub fn (mut tf TTF_File) get_ttf_widths() ([]int, int, int) {
 
 // read_glyph returns `Glyph` data for the glyph at `index`.
 pub fn (mut tf TTF_File) read_glyph(index u16) Glyph {
+	return tf.read_glyph_with_depth(index, 0)
+}
+
+fn (mut tf TTF_File) read_glyph_with_depth(index u16, depth int) Glyph {
+	if depth >= max_glyph_depth {
+		return Glyph{}
+	}
 	index_int := int(index) // index.str()
 	if index_int in tf.glyph_cache {
 		// dprintln("Found glyp: ${index}")
@@ -304,7 +314,7 @@ pub fn (mut tf TTF_File) read_glyph(index u16) Glyph {
 
 	if tmp_glyph.number_of_contours == -1 {
 		// dprintln("read_compound_glyph")
-		tf.read_compound_glyph(mut tmp_glyph)
+		tf.read_compound_glyph(mut tmp_glyph, depth)
 	} else {
 		// dprintln("read_simple_glyph")
 		tf.read_simple_glyph(mut tmp_glyph)
@@ -435,7 +445,11 @@ fn (c &Component) transform(point Point) (f32, f32) {
 	return c.matrix[0] * x + c.matrix[2] * y + c.matrix[4], c.matrix[1] * x + c.matrix[3] * y + c.matrix[5]
 }
 
-fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph) {
+fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph, depth int) {
+	if depth >= max_glyph_depth {
+		in_glyph.valid_glyph = false
+		return
+	}
 	in_glyph.g_type = g_type_complex
 	mut flags := tfkc_more_components
 	for (flags & tfkc_more_components) > 0 {
@@ -469,7 +483,7 @@ fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph) {
 
 		old_pos := tf.pos
 
-		simple_glyph := tf.read_glyph(component.glyph_index)
+		simple_glyph := tf.read_glyph_with_depth(component.glyph_index, depth + 1)
 		if simple_glyph.valid_glyph {
 			if !xy {
 				if component.dest_point_index >= in_glyph.points.len

@@ -58,8 +58,12 @@ fn requote_arg(arg string) string {
 }
 
 // is_batch_file reports whether `filename` names a cmd.exe batch script.
+// Windows normalizes a path (dropping trailing dots/spaces and resolving
+// `.`/`..`) before deciding how to launch it, so the check must run on the
+// normalized name rather than on the spelling the caller supplied.
 fn is_batch_file(filename string) bool {
-	lc := filename.to_lower_ascii()
+	normalized := real_path(filename)
+	lc := normalized.to_lower_ascii()
 	return lc.ends_with('.bat') || lc.ends_with('.cmd')
 }
 

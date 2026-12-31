@@ -131,8 +131,47 @@ fn (mut r LayerReader) hide_lower_tree(target string) {
 	}
 }
 
+// read_bounded_blob reads a layer blob without allocating more than `limit` bytes.
+fn read_bounded_blob(path string, limit u64) ![]u8 {
+	mut f := os.open(path)!
+	defer {
+		f.close()
+	}
+	size := os.file_size(path)
+	if size >= 0 {
+		if u64(size) > limit {
+			return error('container: compressed layer blob exceeds ${limit} bytes')
+		}
+		mut data := []u8{len: int(size)}
+		mut total := 0
+		for total < data.len {
+			n := f.read(mut data[total..])!
+			if n <= 0 {
+				return error('container: short read of layer blob')
+			}
+			total += n
+		}
+		return data
+	}
+	mut data := []u8{}
+	mut chunk := []u8{len: 64 * 1024}
+	for {
+		n := f.read(mut chunk)!
+		if n <= 0 {
+			break
+		}
+		if u64(data.len + n) > limit {
+			return error('container: compressed layer blob exceeds ${limit} bytes')
+		}
+		data << chunk[..n]
+	}
+	return data
+}
+
 // extract_oci_rootfs applies every layer of an OCI image to an in-memory VFS.
 // Layers are applied in manifest order; gzip and raw tar layers are supported.
+// Compressed blobs and gzip output are bounded before extraction, and
+// max_total_size and max_entries apply cumulatively across all layers.
 pub fn extract_oci_rootfs(layout OciLayout, options LayerExtractOptions) !&fs.MemoryFileSystem {
 	mut vfs := fs.new_memory()
 	mut reader := &LayerReader{
@@ -140,13 +179,35 @@ pub fn extract_oci_rootfs(layout OciLayout, options LayerExtractOptions) !&fs.Me
 		max_size:    options.max_total_size
 		max_entries: options.max_entries
 	}
+	max_int_limit := u64(2147483647)
+	compressed_limit := if options.max_total_size < max_int_limit {
+		options.max_total_size
+	} else {
+		max_int_limit
+	}
 	for layer in layout.manifest.layers {
 		reader.written.clear()
 		reader.current_path = ''
-		blob := os.read_bytes(blob_path(layout.root, layer.digest))!
-		blocks := if blob.len >= 2 && blob[0] == 0x1f && blob[1] == 0x8b {
-			gzip.decompress(blob)!
+		blob := read_bounded_blob(blob_path(layout.root, layer.digest)!, compressed_limit)!
+		remaining := if options.max_total_size > reader.total_size {
+			options.max_total_size - reader.total_size
 		} else {
+			0
+		}
+		if remaining == 0 {
+			return error('container: layers exceed ${options.max_total_size} bytes')
+		}
+		blocks := if blob.len >= 2 && blob[0] == 0x1f && blob[1] == 0x8b {
+			decompress_limit := if remaining < max_int_limit {
+				int(remaining)
+			} else {
+				int(max_int_limit)
+			}
+			gzip.decompress_bounded(blob, decompress_limit)!
+		} else {
+			if u64(blob.len) > remaining {
+				return error('container: layer exceeds ${options.max_total_size} bytes')
+			}
 			blob
 		}
 		mut untar := tar.new_untar(reader)
