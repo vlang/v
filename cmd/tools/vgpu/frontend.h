@@ -862,20 +862,29 @@ GPU bool shift_literal(Input b, uint file, uint i, LOCAL ulong &amount) {
     return b.tokens[i].kind == Number && !parse_integer(b, i, Int, false, amount);
 }
 
+// Return the token after [N] or [module.N], or zero for an array literal.
+GPU uint dimension_end(Input b, uint i) {
+    GLOBAL Token *t = b.tokens;
+    if (t[i].kind != '[' || (t[i+1].kind != Number && t[i+1].kind != Name)) return 0;
+    if (t[i+2].kind == ']') return i+3;
+    return t[i+1].kind == Name && t[i+2].kind == '.' && t[i+3].kind == Name &&
+           t[i+4].kind == ']' ? i+5 : 0;
+}
+
 // Dimensions are needed during signature indexing, before constant bodies
-// run. Accept a literal shifted by a literal or a same-module literal constant.
+// run. Resolve a shift count in the defining module, even for imported sizes.
 GPU uint fixed_dimension(Input b, uint i, uint file) {
     if (b.tokens[i+1].kind != Name) return decimal_size(b, b.tokens[i+1]);
-    uint mod = file_module(b, file);
-    uint slot = function_slot(b, i+1, mod, false);
-    if (slot == table_size(b) || !b.object[slot]) return 0;
-    Function size = b.functions[b.object[slot]-1];
+    uint name = i+1;
+    uint id = named_decl(b, name, file);
+    if (id == ~0u) return 0;
+    Function size = b.functions[id];
     if (size.kind != ConstantDecl) return 0;
     uint count = decimal_size(b, b.tokens[size.body]);
     if (size.end == size.body+1) return count;
     if (size.end != size.body+3 || b.tokens[size.body+1].kind != Append) return 0;
     ulong amount = 0;
-    if (!shift_literal(b, file, size.body+2, amount) ||
+    if (!shift_literal(b, size.file, size.body+2, amount) ||
         amount > 17 || count > (FixedUnit >> uint(amount))) return 0;
     return count << uint(amount);
 }
@@ -991,11 +1000,12 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (++rank > 32) return Void;
         i += 2;
     }
-    if (!external && b.tokens[i].kind == '[' && b.tokens[i+2].kind == ']' &&
-        (b.tokens[i+1].kind == Number || b.tokens[i+1].kind == Name)) {
+    uint after = external ? 0 : dimension_end(b, i);
+    if (after) {
         uint rows = fixed_dimension(b, i, file);
-        bool matrix = b.tokens[i+3].kind == '[';
-        uint name = i + (matrix ? 6 : 3);
+        bool matrix = b.tokens[after].kind == '[';
+        uint name = matrix ? dimension_end(b, after) : after;
+        if (!name) { i = start; return Void; }
         uint elem = fixed_element(b, name, file);
         if (!rank && !matrix && rows && rows <= 4096 &&
             (sum_value(elem) || (elem >= Record && elem < Reference))) {
@@ -1005,7 +1015,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         }
         if (!rows || rank == 32 || (elem != Int && !fixed_tag(elem))) { i = start; return Void; }
         if (matrix) {
-            uint cols = b.tokens[i+5].kind == ']' ? fixed_dimension(b, i+3, file) : 0;
+            uint cols = fixed_dimension(b, after, file);
             if (!cols || cols > 64 || rows > 32 || elem == OpaqueSlot || elem == ThreadBase) {
                 i = start;
                 return Void;
@@ -1346,13 +1356,17 @@ GPU uint after_field(Input b, uint i) {
     return i;
 }
 
+GPU_NOINLINE uint template_group(Input b, LOCAL uint &i);
+
 // The indexer, field lookup and constructor must advance over the same tokens.
-GPU uint field_default(Input b, uint i, uint type) {
+GPU_NOINLINE uint field_default(Input b, uint i, uint type) {
     if (b.tokens[i].kind != '=') return i;
     if (pthread_slot(type)) return 0;
     i++;
     uint factory = factory_end(b, i);
     if (factory) return factory;
+    if (array_type(type) && !fixed_length(type) && b.tokens[i].kind == '[' && b.tokens[i+1].kind != ']')
+        return template_group(b, i) ? 0 : i;
     if (record_ref(type) && b.tokens[i].kind == '&' && b.tokens[i+1].kind == Name) {
         i += 2;
         if (b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) i += 2;

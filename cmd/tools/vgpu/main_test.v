@@ -4861,6 +4861,55 @@ fn main() {
 	}
 }
 
+fn test_metal_token_file_array_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_token_file_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'layout'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'layout', 'layout.v'), 'module layout
+pub const size = 1 << bits
+const bits = 5
+const hidden = 4
+')!
+		position := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'token', 'position.v'))!
+		header := 'module main
+import layout as sha256
+const bits = 2
+struct LineDirective {}
+'
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'file')
+		os.write_file(input, header + source_block(position, 'pub struct File {')! +
+			source_block(position, 'pub fn (f &File) line_count() int {')! + '
+fn main() {
+	a := File{}
+	b := File{line_offsets: [i32(0), i32(7)]}
+	println(a.line_count())
+	println(a.line_offsets[0])
+	println(b.line_count())
+	println(b.line_offsets[1])
+	println(a.source_digest.len)
+	digest := [sha256.size]u8{}
+	println(digest.len)
+	matrix := [bits][sha256.size]int{}
+	println(matrix.len)
+	println(matrix[0].len)
+}
+')!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '1\n0\n2\n7\n32\n32\n2\n32'
+		for field in ['[sha256.hidden]u8', '[sha256.unknown]u8', '[unknown.size]u8', '[]i32 = [true]',
+			'[]i32 = [i32(0), false]', '[]int = [1, 2'] {
+			os.write_file(input, header +
+				'struct Bad { data ${field} }\nfn main() { b := Bad{} println(b.data.len) }')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${field}'
+		}
+	}
+}
+
 fn test_metal_file_reference_map_iteration() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_file_refs_${os.getpid()}')

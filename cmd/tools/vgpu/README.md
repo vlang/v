@@ -266,9 +266,10 @@ build defines. Use explicit input files when other build selectors are needed.
   are unsupported. The `@[trusted]` attribute on C declarations preserves argument checks.
 - Fixed arrays of `int`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`, `bool`, `string`, `voidptr`
   and `thread` accept decimal lengths from 1 to 131072. A length may also name a
-  constant in the same module defined by a decimal literal or a left shift such as
-  `const shard_count = 1 << shard_bits`, where the shift count is a literal or a constant
-  defined by an integer literal. Either constant can appear later, even in a different file.
+  local or exported imported constant, as in `[sha256.size]u8`. Define the constant with
+  a decimal literal or a left shift such as `const shard_count = 1 << shard_bits`. The shift
+  count can be a literal or a literal constant in the defining module. Either constant can
+  appear later, even in a different file.
   Mutable locals and arguments support checked element assignments. A local integer alias
   such as `type Cc = u8` uses its underlying element type in a fixed array.
   String elements start empty.
@@ -298,6 +299,8 @@ build defines. Use explicit input files when other build selectors are needed.
   Writing a narrower member preserves the other bytes. Use `unsafe` to read union fields.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
+  Dynamic array fields accept nonempty array literals such as `line_offsets []i32 = [i32(0)]`.
+  Each instance gets its own array.
   Mutable unsigned integer fields also accept `&=` to clear bits using a mask.
   Structs support up to 4096 fields. Only the first 64 can be marked `@[required]`.
   Struct literals must supply each required field. In a `.c.v` file,

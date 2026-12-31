@@ -2085,11 +2085,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (k == '[') {
-                uint scalar = c.i+3;
-                bool fixed = (t[c.i+1].kind == Number || t[c.i+1].kind == Name) && t[c.i+2].kind == ']';
-                if (fixed && t[scalar].kind == '[' && t[scalar+2].kind == ']') scalar += 3;
-                if (fixed && t[scalar].kind == Name && t[scalar+1].kind == '.') scalar += 2;
-                if (t[c.i+1].kind == ']' || (fixed && t[scalar].kind == Name && t[scalar+1].kind == '{')) {
+                uint scalar = dimension_end(c.b, c.i);
+                if (scalar && t[scalar].kind == '[') scalar = dimension_end(c.b, scalar);
+                if (scalar && t[scalar].kind == Name && t[scalar+1].kind == '.') scalar += 2;
+                if (t[c.i+1].kind == ']' || (scalar && t[scalar].kind == Name && t[scalar+1].kind == '{')) {
                     c.type = read_type(c.b, c.i, false, c.file);
                     if (!array_type(c.type) || t[c.i].kind != '{') return 18;
                     if (fixed_length(c.type) && element_type(c.type) == Opaque && !c.unsafe_depth) return 21;
@@ -4457,7 +4456,7 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
         uint type = record_field_type(c.b, f, c.i);
         uint next = field_default(c.b, c.i, type);
         if (next != c.i && (float_type(type) || (callback_type(type) && !nil_literal(c.b, c.i+1)) ||
-            factory_end(c.b, c.i+1) || c.b.tokens[c.i+1].kind == '&' ||
+            factory_end(c.b, c.i+1) || c.b.tokens[c.i+1].kind == '&' || c.b.tokens[c.i+1].kind == '[' ||
             (type == Rune && c.b.tokens[c.i+1].kind == RuneLit) || (type == Int &&
             c.b.tokens[c.i+1].kind != Name && next > c.i+3))) {
             c.i++;
