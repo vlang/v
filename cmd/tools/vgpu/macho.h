@@ -338,7 +338,7 @@ GPU void write_function(Input b, uint id) {
             uint delta = (b.functions[v & 65535].offset - adr) * 4;
             uint part = high ? delta >> 16 : delta & 65535;
             v = (high ? 0x72a00009 : 0x52800009) | (part << 5); // movk/movz w9
-        } else if ((v & 0xfc000000) == Call || (v >= CallPuts && v <= CallMutexInit)) {
+        } else if ((v & 0xfc000000) == Call || (v >= CallPuts && v <= CallExit)) {
             uint symbol = v >= CallPuts ? v - CallPuts + 1 : b.functions[v-Call].external;
             if (symbol) {
                 r -= 2;

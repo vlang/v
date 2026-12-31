@@ -6,7 +6,8 @@ enum Insn : uint {
     Call = 0x94000000, Branch = 0x14000000, Literal = 0x10000040,
     AddressLow = 0xfe000000, AddressHigh = 0xfe010000,
     CallPuts = 0xff000001, CallPrintf, CallMalloc, CallStrcmp, CallStrlen, CallErrno,
-    CallCreate, CallJoin, CallDetach, CallSemaphore, CallWait, CallSignal, CallMutexInit
+    CallCreate, CallJoin, CallDetach, CallSemaphore, CallWait, CallSignal, CallMutexInit,
+    CallDprintf, CallExit
 };
 
 // A mutable map iteration variable holds the address of the node's value.
@@ -86,7 +87,7 @@ GPU void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, RequiredFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
+enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, RequiredFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -2106,6 +2107,7 @@ GPU_NOINLINE uint rusage_call(LOCAL Builder &c, Operator call) {
 // Comparisons use int so that an upper bound such as 256 stays representable.
 GPU_NOINLINE uint literal_context(LOCAL Builder &c, Operator op) {
     if (op.kind == FillArray) return element_type(op.target);
+    if (op.kind == IfThen || op.kind == IfElse) return op.target;
     if (op.kind == Invoke || op.kind == SpawnInvoke || op.kind == InvokePointer)
         return param_type(c.b, c.b.functions[op.target], op.commas);
     if (op.kind == Instance) {
@@ -2289,6 +2291,14 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 word(c.b, c.i, "error_with_code"))) {
                 ops[depth++] = Operator{MakeError, word(c.b, c.i, "error") ? 1u : 2u, 0};
                 c.i += 2;
+                continue;
+            }
+            // Keep pending operands (including earlier arguments) below the
+            // condition and its two arms. Only the selected arm runs.
+            if (k == Name && word(c.b, c.i, "if")) {
+                uint hint = depth ? literal_context(c, ops[depth-1]) : expected;
+                ops[depth++] = Operator{IfTest, hint, 0};
+                c.i++;
                 continue;
             }
             if (word(c.b, c.i, "unsafe") && t[c.i+1].kind == '{' && !nil_literal(c.b, c.i)) {
@@ -2783,7 +2793,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     uint offset = 0;
                     type = field_type(c.b, op.target, op.commas, offset);
                 } else if (op.kind != Eq && op.kind != Ne && op.kind != '|' && op.kind != ArrayLiteral &&
-                           op.kind != Fallback && op.kind != CastValue) return 18;
+                           op.kind != Fallback && op.kind != IfThen && op.kind != IfElse &&
+                           op.kind != CastValue) return 18;
                 if (optional_enum(type)) type = optional_payload(c.b.functions, type);
                 c.i++;
                 uint err = enum_member(c, type);
@@ -3280,7 +3291,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         while (depth) {
             uint op = ops[depth-1].kind;
             if (op == TakeAddress || op == FieldAddress) return 18;
-            if (op == Capacity || op == FillArray) break;
+            if (op == Capacity || op == FillArray || op == IfTest || op == IfThen || op == IfElse) break;
             if (op == Receive) {
                 if (!channel_type(c.type)) return 18;
                 depth--;
@@ -3353,6 +3364,32 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             ops[depth++] = Operator{k, c.type, patch};
             operand = true;
+        } else if (k == '{' && depth && ops[depth-1].kind == IfTest) {
+            if (c.type != Bool) return 14;
+            pop_value(c, 0);
+            ops[depth-1].kind = IfThen;
+            ops[depth-1].commas = c.pc;
+            emit(c, 0x34000000); // cbz w0, else
+            operand = true;
+        } else if (k == '}' && depth && (ops[depth-1].kind == IfThen || ops[depth-1].kind == IfElse)) {
+            Operator arm = ops[depth-1];
+            if (!c.type) return 18;
+            pop_value(c, 0);
+            if (arm.kind == IfThen) {
+                if (!word(c.b, c.i+1, "else") || t[c.i+2].kind != '{') return 7;
+                ops[depth-1] = Operator{IfElse, c.type, c.pc};
+                emit(c, Branch);
+                if (c.error || c.pc - arm.commas >= (1u << 18)) return 11;
+                c.b.code[arm.commas] |= (c.pc - arm.commas) << 5;
+                c.i += 2;
+                operand = true;
+            } else {
+                if (c.type != arm.target) return 18;
+                depth--;
+                c.b.code[arm.commas] |= c.pc - arm.commas;
+                // Join in x0 before pushing so pop_value can elide the push on both paths.
+                emit(c, Push);
+            }
         } else if (k == '}' && depth && ops[depth-1].kind == FillArray) {
             Operator fill = ops[--depth];
             uint elem = element_type(fill.target);
@@ -3828,6 +3865,47 @@ struct MatchState {
     bool wildcard, all_returned, arm_returned;
 };
 
+// Plain string literals have a fixed layout: ADR, branch, padded data.
+// Chain labels through their ADR slots until the match closes. Comparing
+// emitted bytes catches equivalent escapes without decoding a second time.
+GPU_NOINLINE uint string_patterns(LOCAL Builder &c, LOCAL MatchState &m) {
+    GLOBAL uint *code = c.b.code;
+    uint hits = 0;
+    for (;;) {
+        Token label = c.b.tokens[c.i];
+        if (label.kind != StringLit) return 7;
+        uint start = c.pc;
+        uint err = string_literal(c, label, false);
+        if (err) return err;
+        uint bucket = (code[start+2] ^ code[start+1]) & 7;
+        for (uint prev = m.seen[bucket]; prev; prev = code[prev]) {
+            uint j = 1;
+            while (start+j < c.pc && code[start+j] == code[prev+j]) j++;
+            if (start+j == c.pc) return 4;
+        }
+        code[start] = m.seen[bucket];
+        m.seen[bucket] = start;
+        load_local(c, m.base, 1);
+        library_call(c, CallStrcmp);
+        c.i++;
+        if (c.b.tokens[c.i].kind != ',') break;
+        c.i++;
+        uint site = c.pc;
+        emit(c, hits);
+        hits = site;
+    }
+    m.miss = c.pc;
+    emit(c, 0x35000000); // cbnz w0, next arm
+    if (c.error) return c.error;
+    while (hits) {
+        uint site = hits;
+        hits = code[site];
+        if (c.pc - site >= (1u << 18)) return 11;
+        code[site] = 0x34000000 | ((c.pc - site) << 5); // cbz w0, arm body
+    }
+    return 0;
+}
+
 GPU_NOINLINE uint match_arm(LOCAL Builder &c, LOCAL MatchState &m) {
     GLOBAL Token *t = c.b.tokens;
     if (m.wildcard) return 7;
@@ -3836,6 +3914,9 @@ GPU_NOINLINE uint match_arm(LOCAL Builder &c, LOCAL MatchState &m) {
     if (word(c.b, c.i, "else")) {
         m.wildcard = true;
         c.i++;
+    } else if (c.types[m.base] == Str) {
+        uint err = string_patterns(c, m);
+        if (err) return err;
     } else if (enum_type(c.types[m.base])) {
         Function decl = enum_decl(c.b, c.types[m.base]);
         if (decl.end - decl.body > 256) return 11;
@@ -3903,7 +3984,7 @@ GPU_NOINLINE uint begin_match(LOCAL Builder &c, LOCAL MatchState &m) {
     uint start = ++c.i;
     uint err = expression(c, false);
     if (err) return err;
-    if (!sum_type(c.type) && !enum_type(c.type)) return 18;
+    if (!sum_type(c.type) && !enum_type(c.type) && c.type != Str) return 18;
     if (c.b.tokens[c.i].kind != '{') return 7;
     if (c.locals == 64) return 11;
     m = MatchState{};
@@ -3940,9 +4021,20 @@ GPU_NOINLINE uint finish_arm(LOCAL Builder &c, LOCAL MatchState &m, LOCAL bool &
     }
     if (!finished) return match_arm(c, m);
     uint type = c.types[m.base];
-    Function decl = enum_type(type) ? enum_decl(c.b, type) : c.b.functions[sum_id(type)];
-    uint count = enum_type(type) ? decl.end - decl.body : decl.argc;
-    if (!m.wildcard && m.covered != count) return 18;
+    if (type == Str) {
+        if (!m.wildcard) return 18;
+        for (uint j = 0; j < 8; j++) {
+            uint site = m.seen[j];
+            while (site) {
+                uint prev = c.b.code[site];
+                c.b.code[site] = Literal;
+                site = prev;
+            }
+        }
+    } else if (!m.wildcard) {
+        Function decl = enum_type(type) ? enum_decl(c.b, type) : c.b.functions[sum_id(type)];
+        if (m.covered != (enum_type(type) ? decl.end - decl.body : decl.argc)) return 18;
+    }
     while (m.done) {
         uint site = m.done;
         m.done = c.b.code[site];
@@ -3968,7 +4060,7 @@ GPU_NOINLINE uint match_value(LOCAL Builder &c, uint expected) {
     return err;
 }
 
-GPU uint println_call(LOCAL Builder &c) {
+GPU uint println_call(LOCAL Builder &c, bool diagnostic) {
     GLOBAL Token *t = c.b.tokens;
     if (t[++c.i].kind != '(') return 7;
     c.i++;
@@ -3988,7 +4080,17 @@ GPU uint println_call(LOCAL Builder &c) {
             emit(c, 0x736c6166); // false
             emit(c, 0x65);
         }
-        emit(c, CallPuts);
+        if (!diagnostic) {
+            library_call(c, CallPuts);
+            if (t[c.i].kind != ')') return 7;
+            c.i++;
+            return c.error;
+        }
+        // Never pass the user's string as the format.
+        emit(c, Push);
+        emit(c, Literal);
+        emit(c, Branch | 2);
+        emit(c, 0x000a7325); // "%s\n"
     } else if (float_type(c.type) || signed_type(c.type) || unsigned_type(c.type)) {
         // Darwin varargs are passed on the stack, with f32 promoted to double.
         if (float_type(c.type)) {
@@ -4027,10 +4129,13 @@ GPU uint println_call(LOCAL Builder &c) {
             emit(c, Branch | 2);
             emit(c, underlying_integer(c.type) == U32 ? 0x000a7525 : 0x000a6425); // "%d\n"
         }
-        emit(c, CallPrintf);
-        emit(c, Pop);
     } else return 18;
-    c.reloc_count++;
+    if (diagnostic) {
+        emit(c, 0xaa0003e1); // mov x1, x0 (format)
+        emit(c, 0x52800040); // mov w0, #2 (stderr)
+    }
+    library_call(c, diagnostic ? CallDprintf : CallPrintf);
+    emit(c, Pop);
     if (t[c.i].kind != ')') return 7;
     c.i++;
     return c.error;
@@ -4732,8 +4837,21 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (depth == selected) returned = true;
             continue;
         }
-        if (word(c.b, c.i, "println")) {
-            uint err = println_call(c);
+        if (word(c.b, c.i, "exit") && t[c.i+1].kind == '(') {
+            c.i += 2;
+            uint err = value_expression(c, Int);
+            if (err) return err;
+            if (c.type != Int || t[c.i].kind != ')') return 10;
+            c.i++;
+            library_call(c, CallExit);
+            if (depth == selected) returned = true;
+            if (depth && blocks[depth-1].patch == match_block)
+                matches[depth-1].arm_returned = true;
+            continue;
+        }
+        bool diagnostic = word(c.b, c.i, "eprintln");
+        if (diagnostic || word(c.b, c.i, "println")) {
+            uint err = println_call(c, diagnostic);
             if (err) return err;
             continue;
         }

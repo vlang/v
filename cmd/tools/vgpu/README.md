@@ -181,7 +181,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   The compiler accepts `@[noalloc; nosuspend]` on math bindings. Darwin supplies
   `#flag -lm` through libSystem.
 - Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
-  `if` expressions in assignments and returns. Loops support conditions, integer ranges,
+  `if` expressions in assignments, returns and call arguments. Both arms must produce
+  the same type. Only the selected arm runs. Loops support conditions, integer ranges,
   and array or string iteration with an optional index, including `break` and `continue`.
 - Array and string indices and slice bounds accept signed and unsigned integers.
   Bounds checks use the full index width and reject negative indices.
@@ -321,6 +322,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   subject once. Use variant types for sums and `.member` for enums of up to 256 members.
   Separate alternatives with commas. Cover every case or finish with `else`. A single
   variant arm narrows an immutable local to its payload for the duration of that arm.
+  String subjects accept non-interpolated string literals, including comma-separated
+  alternatives. Use a final `else` arm. Duplicate labels are rejected after decoding escapes.
 - Files marked `@[has_globals]` can declare storage such as `__global words = [16]u64{}`.
   They can also initialize globals with a zero-argument function call.
   Typed declarations such as `__global count int` and `__global path [4096]u8` start at
@@ -500,8 +503,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
   The `else` arm of a result guard can inspect `err`. Optional error and struct fields
   and locals support `?IError(none)` or `?Item(none)`, comparison with `none`, guards
   and `or` fallbacks.
-- `println` with integer, floating-point, boolean or string values. Float formatting uses
-  Darwin `printf` and can differ from the standard compiler in precision and exponent notation.
+- `println` writes to standard output and `eprintln` to standard error. Both accept integers,
+  floats, booleans and strings. Float formatting uses Darwin's printf family and can differ
+  from the standard compiler in precision and exponent notation. `exit(code)` terminates
+  the program with an `int` status code.
 - Simple imports such as `import lib.maths` with calls to public functions like
   `maths.product()`. The host looks under the program directory, then `vlib` (relative to
   the working directory for the standalone compiler). Imported files must declare the
