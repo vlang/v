@@ -938,6 +938,9 @@ fn fastc_value_flow_program() !string {
 		'main_type_capture':               fastc_value_flow_main_type_capture
 		'nested_callback_alias':           fastc_value_flow_nested_callback_alias
 		'or_block_nested_final_statement': fastc_value_flow_or_block_nested_final_statement
+		'parallel_fixed_array':            fastc_value_flow_parallel_fixed_array
+		'parallel_fixed_array_containers': fastc_value_flow_parallel_fixed_array_containers
+		'parallel_fixed_array_globals':    fastc_value_flow_parallel_fixed_array_globals
 		'type_test_flow':                  fastc_value_flow_type_test_flow
 	}
 	mut dispatch := 'module main
@@ -1634,5 +1637,161 @@ fn test_fastc_type_tests_narrow_else_or_and_mutated_loop_subjects() {
 	$if macos || linux {
 		output := run_fastc_value_flow_case('type_test_flow')!
 		assert output.trim_space() == 'type flow works', output
+	}
+}
+
+const fastc_value_flow_parallel_fixed_array = 'module main
+
+struct BezierSpec {
+mut:
+	tag    int
+	bezier [4]f64
+}
+
+fn check_parallel_fixed_array() {
+	mut a := BezierSpec{
+		tag:    1
+		bezier: [1.0, 2.0, 3.0, 4.0]!
+	}
+	mut b := BezierSpec{
+		tag:    2
+		bezier: [5.0, 6.0, 7.0, 8.0]!
+	}
+	local := [0.25, 0.5, 0.75, 1.0]!
+	a.tag, a.bezier = 10, local
+	assert a.tag == 10
+	assert a.bezier[0] == 0.25 && a.bezier[3] == 1.0
+	a.bezier, b.bezier = b.bezier, a.bezier
+	assert a.bezier[0] == 5.0 && a.bezier[3] == 8.0
+	assert b.bezier[0] == 0.25 && b.bezier[3] == 1.0
+	b.tag, b.bezier = 20, [4]f64{}
+	assert b.tag == 20
+	assert b.bezier[0] == 0.0 && b.bezier[3] == 0.0
+	println("parallel fixed array ok")
+}
+'
+
+fn test_fastc_parallel_assignment_fixed_array_struct_fields() {
+	$if macos || linux {
+		output := run_fastc_value_flow_case('parallel_fixed_array')!
+		assert output.trim_space() == 'parallel fixed array ok', output
+	}
+}
+
+// Dynamic arrays and maps of fixed arrays, pointers to fixed arrays, and aliases of them are
+// ordinary C values, even in a struct field.
+const fastc_value_flow_parallel_fixed_array_containers = 'module main
+
+type ParallelMatrix = [4]int
+
+type ParallelMatrixPointer = &[4]int
+
+struct ParallelContainers {
+mut:
+	rows     [][4]int
+	by_name  map[string][4]int
+	pointers []&[4]int
+	pointer  ParallelMatrixPointer = unsafe { nil }
+	matrix   ParallelMatrix
+	matrices [2]ParallelMatrix
+}
+
+fn check_parallel_fixed_array_containers() {
+	first := [1, 2, 3, 4]!
+	second := [5, 6, 7, 8]!
+	mut a := ParallelContainers{
+		rows:     [first]
+		pointers: [&first, &second]
+		pointer:  &first
+		matrix:   ParallelMatrix(first)
+	}
+	mut b := ParallelContainers{
+		rows:    [second, first]
+		pointer: &second
+		matrix:  ParallelMatrix(second)
+	}
+	b.by_name["x"] = first
+	a.rows, b.rows = b.rows, a.rows
+	assert a.rows.len == 2 && b.rows.len == 1
+	assert a.rows[0][3] == 8 && b.rows[0][3] == 4
+	a.rows[0], a.rows[1] = a.rows[1], a.rows[0]
+	assert a.rows[0][3] == 4 && a.rows[1][3] == 8
+	a.by_name, b.by_name = b.by_name, a.by_name
+	assert a.by_name.len == 1 && b.by_name.len == 0
+	assert a.by_name["x"][2] == 3
+	a.pointers[0], a.pointers[1] = a.pointers[1], a.pointers[0]
+	assert a.pointers[0] == &second && a.pointers[1] == &first
+	a.pointer, b.pointer = b.pointer, a.pointer
+	assert a.pointer == &second && b.pointer == &first
+	a.matrix, b.matrix = b.matrix, a.matrix
+	assert a.matrix[0] == 5 && b.matrix[0] == 1
+	a.matrices[0], a.matrices[1] = a.matrix, b.matrix
+	a.matrices[0], a.matrices[1] = a.matrices[1], a.matrices[0]
+	assert a.matrices[0][0] == 1 && a.matrices[1][0] == 5
+	println("parallel fixed array containers ok")
+}
+'
+
+fn test_fastc_parallel_assignment_containers_and_pointers_of_fixed_arrays() {
+	$if macos || linux {
+		output := run_fastc_value_flow_case('parallel_fixed_array_containers')!
+		assert output.trim_space() == 'parallel fixed array containers ok', output
+	}
+}
+
+const fastc_value_flow_parallel_fixed_array_globals = '@[has_globals]
+module main
+
+type ParallelGlobalMatrix = [4]int
+
+type ParallelGlobalPointer = &[4]int
+
+struct ParallelGlobalHolder {
+mut:
+	values [4]int
+}
+
+__global parallel_global_a [4]int
+__global parallel_global_b [4]int
+__global parallel_global_rows [][4]int
+__global parallel_global_pointer_a ParallelGlobalPointer
+__global parallel_global_pointer_b ParallelGlobalPointer
+__global parallel_global_matrix_a ParallelGlobalMatrix
+__global parallel_global_matrix_b ParallelGlobalMatrix
+
+fn check_parallel_fixed_array_globals() {
+	parallel_global_a[0] = 1
+	parallel_global_b[0] = 2
+	parallel_global_a, parallel_global_b = parallel_global_b, parallel_global_a
+	assert parallel_global_a[0] == 2 && parallel_global_b[0] == 1
+	mut holder := ParallelGlobalHolder{
+		values: [7, 8, 9, 10]!
+	}
+	holder.values, parallel_global_a = parallel_global_a, holder.values
+	assert holder.values[0] == 2 && parallel_global_a[3] == 10
+	parallel_global_a, holder.values = holder.values, parallel_global_a
+	assert holder.values[3] == 10 && parallel_global_a[0] == 2
+	mut local, field := parallel_global_a, holder.values
+	assert local[0] == 2 && field[3] == 10
+	local, parallel_global_a = parallel_global_a, [3, 3, 3, 3]!
+	assert local[0] == 2 && parallel_global_a[0] == 3
+	mut rows := [local]
+	parallel_global_rows, rows = rows, parallel_global_rows
+	assert parallel_global_rows.len == 1 && rows.len == 0
+	parallel_global_pointer_a = &local
+	parallel_global_pointer_a, parallel_global_pointer_b = parallel_global_pointer_b, parallel_global_pointer_a
+	assert parallel_global_pointer_a == unsafe { nil } && parallel_global_pointer_b == &local
+	parallel_global_matrix_a[0] = 4
+	parallel_global_matrix_b[0] = 5
+	parallel_global_matrix_a, parallel_global_matrix_b = parallel_global_matrix_b, parallel_global_matrix_a
+	assert parallel_global_matrix_a[0] == 5 && parallel_global_matrix_b[0] == 4
+	println("parallel fixed array globals ok")
+}
+'
+
+fn test_fastc_parallel_assignment_fixed_array_globals() {
+	$if macos || linux {
+		output := run_fastc_value_flow_case('parallel_fixed_array_globals')!
+		assert output.trim_space() == 'parallel fixed array globals ok', output
 	}
 }

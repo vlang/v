@@ -141,6 +141,15 @@ pub fn (mut c Code) br_if(depth int) {
 	leb_u(mut c.bytes, u64(depth))
 }
 
+pub fn (mut c Code) br_table(labels []int, default_label int) {
+	c.bytes << 0x0e
+	leb_u(mut c.bytes, u64(labels.len))
+	for label in labels {
+		leb_u(mut c.bytes, u64(label))
+	}
+	leb_u(mut c.bytes, u64(default_label))
+}
+
 pub fn (mut c Code) ret() {
 	c.bytes << 0x0f
 }
@@ -152,4 +161,141 @@ pub fn (mut c Code) call(idx int) {
 
 pub fn (mut c Code) drop() {
 	c.bytes << 0x1a
+}
+
+// ---- SIMD128 (0xfd prefix) ----
+
+const simd_prefix = u8(0xfd)
+
+pub const simd_v128_load = u32(0x00)
+pub const simd_v128_store = u32(0x0b)
+pub const simd_v128_const = u32(0x0c)
+pub const simd_i32x4_splat = u32(0x11)
+pub const simd_f32x4_splat = u32(0x13)
+pub const simd_i32x4_extract_lane = u32(0x1b)
+pub const simd_f32x4_extract_lane = u32(0x1f)
+pub const simd_f32x4_replace_lane = u32(0x20)
+pub const simd_v128_and = u32(0x4e)
+pub const simd_v128_or = u32(0x50)
+pub const simd_v128_xor = u32(0x51)
+pub const simd_i32x4_add = u32(0xae)
+pub const simd_i32x4_sub = u32(0xb1)
+pub const simd_i32x4_mul = u32(0xb5)
+pub const simd_f32x4_abs = u32(0xe0)
+pub const simd_f32x4_neg = u32(0xe1)
+pub const simd_f32x4_sqrt = u32(0xe3)
+pub const simd_f32x4_add = u32(0xe4)
+pub const simd_f32x4_sub = u32(0xe5)
+pub const simd_f32x4_mul = u32(0xe6)
+pub const simd_f32x4_div = u32(0xe7)
+pub const simd_f32x4_min = u32(0xe8)
+pub const simd_f32x4_max = u32(0xe9)
+
+fn (mut c Code) simd_op(subop u32) {
+	c.bytes << simd_prefix
+	leb_u(mut c.bytes, u64(subop))
+}
+
+fn (mut c Code) simd_mem_op(subop u32, align int, offset int) {
+	c.simd_op(subop)
+	leb_u(mut c.bytes, u64(align))
+	leb_u(mut c.bytes, u64(offset))
+}
+
+pub fn (mut c Code) v128_load(align int, offset int) {
+	c.simd_mem_op(simd_v128_load, align, offset)
+}
+
+pub fn (mut c Code) v128_store(align int, offset int) {
+	c.simd_mem_op(simd_v128_store, align, offset)
+}
+
+pub fn (mut c Code) v128_const(bytes [16]u8) {
+	c.simd_op(simd_v128_const)
+	for b in bytes {
+		c.bytes << b
+	}
+}
+
+pub fn (mut c Code) i32x4_splat() {
+	c.simd_op(simd_i32x4_splat)
+}
+
+pub fn (mut c Code) f32x4_splat() {
+	c.simd_op(simd_f32x4_splat)
+}
+
+pub fn (mut c Code) i32x4_extract_lane(lane u8) {
+	c.simd_op(simd_i32x4_extract_lane)
+	c.bytes << lane
+}
+
+pub fn (mut c Code) f32x4_extract_lane(lane u8) {
+	c.simd_op(simd_f32x4_extract_lane)
+	c.bytes << lane
+}
+
+pub fn (mut c Code) f32x4_replace_lane(lane u8) {
+	c.simd_op(simd_f32x4_replace_lane)
+	c.bytes << lane
+}
+
+pub fn (mut c Code) v128_and() {
+	c.simd_op(simd_v128_and)
+}
+
+pub fn (mut c Code) v128_or() {
+	c.simd_op(simd_v128_or)
+}
+
+pub fn (mut c Code) v128_xor() {
+	c.simd_op(simd_v128_xor)
+}
+
+pub fn (mut c Code) i32x4_add() {
+	c.simd_op(simd_i32x4_add)
+}
+
+pub fn (mut c Code) i32x4_sub() {
+	c.simd_op(simd_i32x4_sub)
+}
+
+pub fn (mut c Code) i32x4_mul() {
+	c.simd_op(simd_i32x4_mul)
+}
+
+pub fn (mut c Code) f32x4_abs() {
+	c.simd_op(simd_f32x4_abs)
+}
+
+pub fn (mut c Code) f32x4_neg() {
+	c.simd_op(simd_f32x4_neg)
+}
+
+pub fn (mut c Code) f32x4_sqrt() {
+	c.simd_op(simd_f32x4_sqrt)
+}
+
+pub fn (mut c Code) f32x4_add() {
+	c.simd_op(simd_f32x4_add)
+}
+
+pub fn (mut c Code) f32x4_sub() {
+	c.simd_op(simd_f32x4_sub)
+}
+
+pub fn (mut c Code) f32x4_mul() {
+	c.simd_op(simd_f32x4_mul)
+}
+
+pub fn (mut c Code) f32x4_div() {
+	c.simd_op(simd_f32x4_div)
+}
+
+pub fn (mut c Code) f32x4_min() {
+	c.simd_op(simd_f32x4_min)
+}
+
+pub fn (mut c Code) f32x4_max() {
+	c.simd_op(simd_f32x4_max)
 }

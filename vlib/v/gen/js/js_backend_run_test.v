@@ -684,3 +684,64 @@ fn test_import() {
 	assert run.exit_code == 0, run.output
 	assert run.output.split_into_lines() == ['test_import was called', 'test_value was called'], run.output
 }
+
+fn test_js_backend_fills_lowered_array_literals() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('lowered_array_literal')!
+	defer { os.rmdir_all(root) or {} }
+	run := js_run_program(root, 'main.v', "fn first(a []u32) int {
+	println(a.len)
+	return int(a[0])
+}
+
+fn append(mut a []string, s string) {
+	a << s
+}
+
+fn main() {
+	println(first([u32(42)]))
+	println(first([u32(7), 8]))
+	nested := [[1, 2], [3]]
+	println(nested.len)
+	println(nested[0].len)
+	println(nested[1][0])
+	mut names := []string{}
+	names << 'a'
+	append(mut names, 'b')
+	println(names.len)
+	println(names[1])
+}
+", [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.split_into_lines() == ['1', '42', '2', '7', '2', '2', '3', '2', 'b'], run.output
+}
+
+fn test_js_backend_evaluates_capacity_of_empty_array() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('empty_array_capacity')!
+	defer { os.rmdir_all(root) or {} }
+	run := js_run_program(root, 'main.v', "fn number(label string, n int) int {
+	println(label)
+	return n
+}
+
+fn size(a []int) int {
+	return a.len
+}
+
+fn main() {
+	mut ints := []int{cap: number('cap int', 3)}
+	println(ints.len)
+	ints << 5
+	println(ints[0])
+	names := []string{len: 0, cap: number('cap string', 1) + number('cap sum', 1)}
+	println(names.len)
+	println(size([]int{cap: number('cap argument', 1)}))
+	unfilled := []int{len: 0, cap: number('cap init', 1), init: number('init', 1)}
+	println(unfilled.len)
+}
+", [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.split_into_lines() == ['cap int', '0', '5', 'cap string', 'cap sum', '0',
+		'cap argument', '0', 'cap init', '0'], run.output
+}

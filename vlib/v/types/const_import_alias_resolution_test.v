@@ -117,3 +117,18 @@ fn test_const_import_alias_snapshot_falls_back_when_files_are_added_or_cleared()
 	assert key == ''
 	assert !cleared_ambiguous
 }
+
+fn test_identifier_is_not_folded_from_a_constant_of_another_module() {
+	mut a := flat.FlatAst.new()
+	mut tc := TypeChecker.new(&a)
+	tc.const_exprs['other.limit'] = a.add_val(.int_literal, '100')
+	tc.const_types['other.limit'] = Type(int_)
+	tc.const_modules['other.limit'] = 'other'
+	tc.build_const_suffixes()
+	limit := a.add_val(.ident, 'limit')
+	assert tc.const_int_expr(limit, 'main', []string{}) == none
+	assert tc.const_uint_expr(limit, 'main', []string{}) == none
+	assert tc.const_int_expr(limit, 'other', []string{}) or { -1 } == 100
+	// The text of an array length does not tell in which module it was written.
+	assert tc.const_int_value('limit', []string{}) or { -1 } == 100
+}

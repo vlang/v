@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn dump_expr_compact_c(s string) string {
 	return s.replace('\t', '').replace(' ', '').replace('\n', '')
@@ -19,8 +19,7 @@ fn dump_expr_run(bin string, args []string) (string, string) {
 }
 
 fn test_dump_expr_codegen_and_output() {
-	dir := os.join_path(os.vtmp_dir(), 'v_dump_expr_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_dump_expr')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
@@ -117,8 +116,7 @@ fn main() {
 }
 
 fn test_dump_expr_respects_nop_dump_and_preserves_evaluation() {
-	dir := os.join_path(os.vtmp_dir(), 'v_dump_expr_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_dump_expr')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
@@ -204,7 +202,7 @@ fn test_ierror_str_uses_builtin_formatter() {
 	assert generated.contains('return err.code;'), generated
 }
 
-const codegen_case_root = os.join_path(os.vtmp_dir(), 'v_error_array_cases_${tempname.unique_token()}')
+const codegen_case_root = testdir.create('v_error_array_cases') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(codegen_case_root) or {}
@@ -214,7 +212,6 @@ fn testsuite_end() {
 fn run_codegen_case(name string, expected string) !string {
 	bin := os.join_path(codegen_case_root, 'out') + $if windows { '.exe' } $else { '' }
 	if !os.is_file(bin) {
-		os.mkdir_all(codegen_case_root)!
 		write_codegen_project(codegen_case_root)
 		compile := os.exec([@VEXE, '-nocache', codegen_case_root, '-b', 'c', '-o', bin])
 		assert compile.exit_code == 0, compile.output
@@ -271,8 +268,7 @@ fn test_local_fixed_array_zero_init_declarations_use_direct_c_arrays() {
 }
 
 fn test_struct_field_rejects_pointer_to_fixed_array_alias() {
-	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_struct_field_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_fixed_array_struct_field')!
 	defer { os.rmdir_all(root) or {} }
 	bin := os.join_path(root, 'v_fixed_array_struct_field')
 	src := bin + '.v'
@@ -302,8 +298,7 @@ fn main() {
 }
 
 fn test_fixed_array_pointer_assignment_targets_element() {
-	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_pointer_assignment_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_fixed_array_pointer_assignment')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
 	os.write_file(src, 'fn pair() (int, int) {

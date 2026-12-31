@@ -15,6 +15,9 @@ An anonymous struct return type consumes its own braces. A V function definition
 a separate body. Both `is` and `!is` require a type on the right.
 
 Separate each map key from its value with `:`. A map spread such as `...other` needs no colon.
+When every entry is a single expression on its own line, the braces may be another construct in the
+wrong place, so the checker reports them. In a generic function or method and in a `$for` body the
+parser still reports them at once, because the checker does not see their entries there.
 
 Specify a key type between the brackets of a map type, as in `map[string]int`.
 

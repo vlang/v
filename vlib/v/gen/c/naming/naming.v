@@ -842,6 +842,21 @@ pub fn optional_payload_name(inner_ct string, is_result bool) string {
 
 // fn_ptr_type_name returns the stable C typedef name for an encoded function-pointer signature.
 pub fn fn_ptr_type_name(encoded string) string {
+	// Spell short signatures directly. Restrict the alphabet so the separators
+	// cannot collide with characters in a type name or a nested signature.
+	if encoded.len <= 48 && encoded.starts_with('fn_ptr:') {
+		payload := encoded['fn_ptr:'.len..]
+		mut simple := true
+		for c in payload {
+			if !c.is_alnum() && c !in [`|`, `,`, ` `] {
+				simple = false
+				break
+			}
+		}
+		if simple && !payload.replace(', ', '').contains_any(', ') {
+			return '_fn_ptr_' + payload.replace('|', '_args_').replace(', ', '_')
+		}
+	}
 	mut hash := u64(1469598103934665603)
 	for c in encoded.bytes() {
 		hash = (hash ^ u64(c)) * u64(1099511628211)

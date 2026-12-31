@@ -7,12 +7,17 @@ import v.ssa
 fn constant_fold(mut m ssa.Module) bool {
 	mut changed := false
 	for fi in 0 .. m.funcs.len {
+		trap_overflow := m.overflow_fns[m.funcs[fi].name] == .trap
 		for blk_id in m.funcs[fi].blocks {
 			for val_id in m.blocks[blk_id].instrs {
 				if m.values[val_id].kind != .instruction {
 					continue
 				}
 				instr := m.instrs[m.values[val_id].index]
+				if trap_overflow && instr.op in [.add, .sub, .mul]
+					&& m.type_store.types[instr.typ].kind == .int_t {
+					continue
+				}
 				if instr.operands.len == 1 && (instr.op == .trunc
 					|| (instr.op in [.zext, .sext, .bitcast] && m.target.uses_ssa_backend())) {
 					if fold_integer_cast(mut m, val_id, instr.operands[0], instr.op) {
