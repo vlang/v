@@ -199,7 +199,7 @@ fn vpm_audit(query []string) {
 	for name in report.missing {
 		vpm_error('failed to find `${name}` in `${fmt_mod_path(settings.vmodules_path)}`.')
 	}
-	if report.missing.len == 0 || report.unchecked.len > 0 {
+	if report.missing.len == 0 || report.unchecked.len > 0 || report.matches.len > 0 {
 		println(format_audit_report(report))
 	}
 	if report.missing.len > 0 {
