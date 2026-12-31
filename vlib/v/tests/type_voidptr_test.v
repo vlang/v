@@ -45,3 +45,48 @@ fn test_mut_builtin_pointer_args() {
 	assert chars == next_chars
 	assert returned_chars == next_chars
 }
+
+fn replace_voidptr(mut value voidptr, replacement voidptr) voidptr {
+	value = replacement
+	return value
+}
+
+fn clear_voidptr(mut value voidptr) {
+	value = unsafe { nil }
+}
+
+fn test_assign_to_mut_voidptr_param() {
+	first := 1
+	second := 2
+	mut ptr := voidptr(&first)
+	returned := replace_voidptr(mut ptr, voidptr(&second))
+	assert ptr == voidptr(&second)
+	assert returned == voidptr(&second)
+	clear_voidptr(mut ptr)
+	assert ptr == unsafe { nil }
+	replace := fn (mut value voidptr, replacement voidptr) {
+		value = replacement
+	}
+	replace(mut ptr, voidptr(&first))
+	assert ptr == voidptr(&first)
+}
+
+fn test_assign_to_mut_voidptr_loop_variable() {
+	mut list := [voidptr(1), voidptr(3)]
+	for mut item in list {
+		item = voidptr(2)
+	}
+	assert list == [voidptr(2), voidptr(2)]
+	mut fixed := [voidptr(1), voidptr(3)]!
+	for mut item in fixed {
+		item = voidptr(2)
+	}
+	assert fixed == [voidptr(2), voidptr(2)]!
+	mut by_name := {
+		'a': voidptr(1)
+	}
+	for _, mut item in by_name {
+		item = voidptr(2)
+	}
+	assert by_name.values() == [voidptr(2)]
+}
