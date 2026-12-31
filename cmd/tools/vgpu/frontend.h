@@ -5,7 +5,8 @@ struct State {
 struct Token {
     uint start, end, kind;
 };
-enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, EmbedsRecord = 32, NoInit = 64, Disabled = 128 };
+// Structs reuse the variadic function bit for @[params].
+enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, ParamsStruct = PointerVarargs, EmbedsRecord = 32, NoInit = 64, Disabled = 128 };
 // AArch64 scaled loads address 4096 words of eight bytes each. Each
 // initializer needs a value and a state word relative to x28.
 enum { MaxStartup = 2048 };
@@ -3099,10 +3100,14 @@ GPU void index_program(Input b) {
                 }
                 i = attr+1;
             }
+            bool params = false;
             // Struct constructors already allocate process-lifetime heap storage.
             if (t[i].kind == '@' && t[i+1].kind == '[' && t[i+3].kind == ']' &&
                 (word(b, i+2, "params") || word(b, i+2, "heap")) &&
-                word(b, i+4+uint(word(b, i+4, "pub")), "struct")) i += 4;
+                word(b, i+4+uint(word(b, i+4, "pub")), "struct")) {
+                params = word(b, i+2, "params");
+                i += 4;
+            }
             if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "c_extern")) {
                 uint end = i+3;
                 if (t[end].kind == ';' && word(b, end+1, "markused")) end += 2;
@@ -3364,6 +3369,7 @@ GPU void index_program(Input b) {
                 if (slot == table_size(b)) return fail(b, i, 11);
                 if (record_decl(f.kind)) {
                     if (noinit) f.attributes |= NoInit;
+                    if (params) f.attributes |= ParamsStruct;
                     if (!b.object[slot]) return fail(b, i, 3);
                     uint index = b.object[slot]-1;
                     if (b.functions[index].kind == RecordTemplate) {

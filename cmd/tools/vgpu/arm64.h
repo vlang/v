@@ -771,7 +771,7 @@ GPU_NOINLINE int expression_local(LOCAL Builder &c, Token name) {
 
 // Resolve locals before constants so a shadowed name uses its runtime value.
 GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &value,
-                                LOCAL uint &next, LOCAL uint &end, LOCAL uint &slot_id) {
+                                LOCAL uint &next, LOCAL uint &end, LOCAL uint &slot_id, LOCAL uint &callee) {
     Input b = c.b;
     uint mod = file_module(b, c.file);
     if (b.src[++p] != '{') return 15;
@@ -807,11 +807,19 @@ GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL To
         while (letter(b.src[p]) || digit(b.src[p])) p++;
         name = Token{first, p, Name};
     }
+    bool call = b.src[p] == '(' && b.src[p+1] == ')';
+    if (call) p += 2;
     if (b.src[p] != '}') return 15;
     uint slot = function_slot(b, name, mod, false);
     if (slot == table_size(b) || !b.object[slot]) return 9;
     Function f = b.functions[b.object[slot]-1];
     if (qualified && !is_exported(f)) return 9;
+    if (call) {
+        if (f.kind != Plain || f.argc || f.second || f.external || f.attributes ||
+            f.specialization || error_kind(f)) return 15;
+        callee = b.object[slot]-1;
+        return 0;
+    }
     if (f.kind != ConstantDecl || f.result != Str) return 15;
     value = b.tokens[f.body];
     if (value.kind == '$') {
@@ -969,10 +977,16 @@ GPU_NOINLINE uint interpolation_bytes(Input b, LOCAL uint &p, uint end, uint lim
     return replacement_bytes(b, literal, limit);
 }
 
-GPU_NOINLINE uint interpolate_local(LOCAL Builder &c, uint slot, LOCAL uint &p, uint end) {
+GPU_NOINLINE uint interpolate_value(LOCAL Builder &c, uint slot, uint callee, LOCAL uint &p, uint end) {
     Input b = c.b;
-    uint type = c.types[slot];
-    load_local(c, slot, 0);
+    uint type;
+    if (callee != ~0u) {
+        type = b.functions[callee].result;
+        emit_call(c, callee);
+    } else {
+        type = c.types[slot];
+        load_local(c, slot, 0);
+    }
     if (b.src[p] == '}') {
         if (type == Str) return c.error;
         if (type == Rune || integer_alias(type) || (!signed_type(type) && !unsigned_type(type))) return 15;
@@ -1050,15 +1064,15 @@ GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = t
             }
         } else if (!raw && ch == '$') {
             if (!interpolate || resume) return 15;
-            uint slot = ~0u;
-            uint err = string_interpolation(c, p, part, inner_next, inner_end, slot);
+            uint slot = ~0u, callee = ~0u;
+            uint err = string_interpolation(c, p, part, inner_next, inner_end, slot, callee);
             if (err) return err;
-            if (slot != ~0u) {
+            if (slot != ~0u || callee != ~0u) {
                 if (finish_literal(c, branch, data, shift, false)) {
                     emit(c, Push);
                     pieces++;
                 }
-                err = interpolate_local(c, slot, p, part.end-1);
+                err = interpolate_value(c, slot, callee, p, part.end-1);
                 if (err) return err;
                 emit(c, Push);
                 pieces++;
@@ -2583,6 +2597,21 @@ GPU_NOINLINE uint finish_fallback(LOCAL Builder &c, Operator fallback, bool term
     return c.error;
 }
 
+// Only a final, by-value @[params] struct can be omitted. Its constructor
+// supplies field defaults just as it would for an explicit empty literal.
+GPU_NOINLINE bool default_argument(LOCAL Builder &c, Function f, uint supplied) {
+    if (supplied+1 != f.argc || f.external ||
+        (f.kind != Plain && f.kind != Method && f.kind != StaticMethod) ||
+        (supplied < 32 && (f.mut_args & (1u << supplied)))) return false;
+    uint type = param_type(c.b, f, supplied);
+    if (type < Record || type >= Reference) return false;
+    Function decl = c.b.functions[type - Record];
+    if (decl.kind != StructDecl || !(decl.attributes & ParamsStruct) ||
+        decl.mut_args || decl.offset || (decl.attributes & NoInit)) return false;
+    emit_call(c, type - Record);
+    return true;
+}
+
 GPU_NOINLINE uint mutable_receiver(LOCAL Builder &c, Function f) {
     // A reference can mutate its target even when the binding is immutable.
     if (record_ref(c.type)) {
@@ -3413,7 +3442,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (c.b.functions[fn].attributes & PackedArgs) {
                     if (c.b.functions[fn].argc != 1) return 10;
                     make_array(c, 0);
-                } else if (c.b.functions[fn].argc) return 10;
+                } else if (c.b.functions[fn].argc && !default_argument(c, c.b.functions[fn], 0)) return 10;
                 if (c.b.functions[fn].second) tuple = fn+1;
                 uint before = depth;
                 uint err = finish_call(c, fn, ops, depth, call_statement);
@@ -3595,7 +3624,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     if (f.argc != 2) return 10;
                     make_array(c, 0);
                     emit(c, 0xaa0003e1); // mov x1, x0
-                } else if (f.argc != 1) return 10;
+                } else if (f.argc != 1) {
+                    if (!default_argument(c, f, 1)) return 10;
+                    emit(c, 0xaa0003e1); // mov x1, x0
+                }
                 pop_value(c, 0);
                 uint before = depth;
                 uint err = finish_call(c, fn, ops, depth, call_statement);
@@ -4236,7 +4268,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     emit(c, Push);
                     n = f.argc;
                 }
-                if (n < f.argc || (n != f.argc && f.kind != Variadic)) return 10;
+                if (n < f.argc) {
+                    if (call.kind != Invoke || !default_argument(c, f, n)) return 10;
+                    emit(c, Push);
+                    n++;
+                }
+                if (n != f.argc && f.kind != Variadic) return 10;
                 if (f.attributes & Disabled) {
                     // Disabled calls are statements. Check argument types as usual,
                     // then discard their code, including any nested calls.
