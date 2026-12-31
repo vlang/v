@@ -538,18 +538,21 @@ GPU Token embedded_literal(Input b, uint file) {
     return Token{b.files[file], b.files[file+1]-3, EmbedLit};
 }
 
-// Resolve a braced string constant directly from its source span. A local
-// with the same spelling must never silently interpolate the global value.
-GPU_NOINLINE uint string_constant(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &value,
-                                  LOCAL uint &next, LOCAL uint &end) {
+// Resolve locals before constants so a shadowed name uses its runtime value.
+GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &value,
+                                LOCAL uint &next, LOCAL uint &end, LOCAL uint &slot_id) {
     Input b = c.b;
     uint mod = file_module(b, c.file);
     if (b.src[++p] != '{' || !letter(b.src[++p])) return 15;
     uint first = p;
     while (letter(b.src[p]) || digit(b.src[p])) p++;
     Token name = {first, p, Name};
-    for (uint j = 0; j < c.locals; j++)
-        if (same_name(b, name, c.names[j])) return 15;
+    for (uint j = c.locals; j; j--) {
+        if (!same_name(b, name, c.names[j-1])) continue;
+        if (b.src[p] != '}' || c.types[j-1] != Str) return 15;
+        slot_id = j-1;
+        return 0;
+    }
     bool qualified = b.src[p] == '.';
     if (qualified) {
         Function caller = b.functions[c.function_id];
@@ -654,6 +657,21 @@ GPU uint begin_string(LOCAL Builder &c, Token part, LOCAL bool &raw,
     return part.start+1+uint(raw);
 }
 
+GPU_NOINLINE void join_strings(LOCAL Builder &c, uint count);
+
+// Close a run of static text. Discard the ADR and branch for an empty
+// run between adjacent dynamic parts, but keep a standalone empty string.
+GPU bool finish_literal(LOCAL Builder &c, uint branch, uint data, uint shift, bool required) {
+    if (c.error) return false;
+    if (!required && !shift && c.pc == branch+1) {
+        c.pc = branch-1;
+        return false;
+    }
+    emit(c, data);
+    if (!c.error) c.b.code[branch] |= c.pc - branch;
+    return true;
+}
+
 // ADR x0, .+8, followed by a branch over a padded NUL-terminated literal.
 // The object pass recognizes this pair and skips data when resolving BLs.
 GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = true, uint end = 0) {
@@ -661,7 +679,7 @@ GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = t
     uint branch = c.pc;
     emit(c, Branch);
     uint data = 0, shift = 0, resume = 0;
-    uint inner_next = 0, inner_end = 0;
+    uint inner_next = 0, inner_end = 0, pieces = 0;
     Token part = s;
     bool raw = false;
     uint p = begin_string(c, part, raw, data, shift);
@@ -689,12 +707,38 @@ GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = t
         uint ch = c.b.src[p];
         if (!ch) return 15;
         if (!raw && ch == '\\') {
-            ch = escaped_byte(c.b.src[++p]);
-            if (ch > 255) return 15;
+            ch = c.b.src[++p];
+            if (ch == 'x') {
+                if (p+2 >= part.end-1) return 15;
+                uint hi = hex_digit(c.b.src[p+1]), lo = hex_digit(c.b.src[p+2]);
+                if (hi > 15 || lo > 15) return 15;
+                ch = hi * 16 + lo;
+                p += 2;
+                if (!ch) return 15; // strings are NUL-terminated
+            } else {
+                ch = escaped_byte(ch);
+                if (ch > 255) return 15;
+            }
         } else if (!raw && ch == '$') {
             if (!interpolate || resume) return 15;
-            uint err = string_constant(c, p, part, inner_next, inner_end);
+            uint slot = ~0u;
+            uint err = string_interpolation(c, p, part, inner_next, inner_end, slot);
             if (err) return err;
+            if (slot != ~0u) {
+                if (finish_literal(c, branch, data, shift, false)) {
+                    emit(c, Push);
+                    pieces++;
+                }
+                load_local(c, slot, 0);
+                emit(c, Push);
+                pieces++;
+                emit(c, Literal);
+                branch = c.pc;
+                emit(c, Branch);
+                data = shift = 0;
+                p++;
+                continue;
+            }
             if (part.kind == Name) {
                 for (uint j = part.start; j < part.end; j++) literal_byte(c, c.b.src[j], data, shift);
                 part = s;
@@ -708,8 +752,12 @@ GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = t
         literal_byte(c, ch, data, shift);
         p++;
     }
-    emit(c, data);
-    if (!c.error) c.b.code[branch] |= c.pc - branch;
+    if (finish_literal(c, branch, data, shift, !pieces) && pieces) {
+        emit(c, Push);
+        pieces++;
+    }
+    if (pieces == 1) pop_value(c, 0);
+    else if (pieces) join_strings(c, pieces);
     return c.error;
 }
 
@@ -824,6 +872,38 @@ GPU_NOINLINE uint pack_array(LOCAL Builder &c) {
 GPU void load_u32(LOCAL Builder &c, uint value, uint reg = 0) {
     emit(c, 0x52800000 | ((value & 65535) << 5) | reg);
     if (value >> 16) emit(c, 0x72a00000 | ((value >> 16) << 5) | reg);
+}
+
+// Walk the saved pointers in source order, first to size one allocation
+// and then to copy the bytes. The instruction count is independent of the
+// number of fragments. Restore sp without disturbing outer expressions.
+GPU_NOINLINE void join_strings(LOCAL Builder &c, uint count) {
+    load_u32(c, count * 16, 1);
+    emit(c, 0xd2800020); // mov x0, #1 (terminator)
+    emit(c, 0x8b2163e1); // add x1, sp, x1
+    emit(c, 0xf85f0c22); // size: ldr x2, [x1, #-16]!
+    emit(c, 0xaa0203e3); // mov x3, x2
+    emit(c, 0x38401464); // scan: ldrb w4, [x3], #1
+    emit(c, 0x35ffffe4); // cbnz w4, scan
+    emit(c, 0xcb020063); // sub x3, x3, x2
+    emit(c, 0xd1000463); // sub x3, x3, #1
+    emit(c, 0x8b030000); // add x0, x0, x3
+    emit(c, 0xeb2163ff); // cmp sp, x1
+    emit(c, 0x54ffff01); // b.ne size
+    library_call(c, CallMalloc);
+    load_u32(c, count * 16, 1);
+    emit(c, 0xaa0003e3); // mov x3, x0
+    emit(c, 0x8b2163e1); // add x1, sp, x1
+    emit(c, 0xaa0103e5); // mov x5, x1
+    emit(c, 0xf85f0c22); // copy: ldr x2, [x1, #-16]!
+    emit(c, 0x38401444); // byte: ldrb w4, [x2], #1
+    emit(c, 0x34000064); // cbz w4, next
+    emit(c, 0x38001464); // strb w4, [x3], #1
+    emit(c, 0x17fffffd); // b byte
+    emit(c, 0xeb2163ff); // next: cmp sp, x1
+    emit(c, 0x54ffff41); // b.ne copy
+    emit(c, 0x3900007f); // strb wzr, [x3]
+    emit(c, 0x910000bf); // mov sp, x5
 }
 
 // These instruction sequences have only internal branches and no relocations.

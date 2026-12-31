@@ -3056,6 +3056,69 @@ fn main() {
 	}
 }
 
+fn test_metal_constant_calls_and_string_interpolation() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_constant_calls_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'helper'))!
+		defer { os.rmdir_all(dir) or {} }
+		gen := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c')
+		keys := os.read_lines(os.join_path(gen, 'fn.v'))!.filter(it.starts_with('const builtin_map_set_fn_key = '))
+		assert keys.len == 1
+		make_key := source_block(os.read_file(os.join_path(gen, 'cleanc.v'))!, 'fn fn_decl_module_key(')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'calls')
+		os.write_file(os.join_path(dir, 'helper', 'helper.v'), r"module helper
+pub fn combine(a string, b string, c string) string {
+	println('combine')
+	return '${a}${b}::${c}!'
+}
+pub fn blank() string { return '' }
+")!
+		os.write_file(input, 'module main\nimport helper\n' + keys[0] + '\n' + make_key + r"
+const triple = helper.combine('A', 'B', 'C')
+const blank = helper.blank()
+const prefix = 'pre' + 'fix'
+fn decorate(a string, b string) string {
+	t := '${a}${b}'
+	return '${prefix} <${t}> ${b}\x2f${a}'
+}
+fn simple(v string) string { return '${v}' }
+fn main() {
+	println(builtin_map_set_fn_key.len)
+	println(builtin_map_set_fn_key[7])
+	println(builtin_map_set_fn_key == 'builtin\x01map.set')
+	println(triple)
+	println(triple)
+	println(blank.len)
+	println(decorate('hé', ''))
+	println(helper.combine('1', simple('2'), decorate('a', 'b')))
+	mut part := 'left'
+	println('a${part}b')
+	part = 'right'
+	println('${part}${part}')
+	println(r'\x01')
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['combine', '15', '1', 'true', 'AB::C!',
+			'AB::C!', '0', 'prefix <hé> /hé', 'combine', '12::prefix <ab> b/a!', 'aleftb',
+			'rightright', r'\x01']
+		for invalid in [
+			"const key = fn_decl_module_key('a', 'b', 'c')\nfn main() {}",
+			"const key = fn_decl_module_key('a',)\nfn main() {}",
+			r"fn main() { println('\x00') }",
+			r"fn main() { println('\xg1') }",
+			r"fn main() { println('\x1') }",
+			r"fn main() { n := 1 println('${n}') }",
+		] {
+			os.write_file(input, 'module main\n' + make_key + invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_startup_constants() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_startup_${os.getpid()}')

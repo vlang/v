@@ -2727,14 +2727,20 @@ GPU void index_program(Input b) {
                     } else if (t[i].kind == Name && (t[i+1].kind == '(' &&
                                (t[i+2].kind == ')' || (!storage && t[i+2].kind == StringLit)) ||
                                (!storage && t[i+1].kind == '.' && t[i+2].kind == Name &&
-                                t[i+3].kind == '(' && (t[i+4].kind == StringLit ||
-                                (word(b, i, "C") && t[i+4].kind == ')'))))) {
+                                t[i+3].kind == '(' && (t[i+4].kind == StringLit || t[i+4].kind == ')')))) {
                         // A single-result constant can reuse the tuple offset byte as its slot.
                         if (initializers == 255) return fail(b, i, 11);
                         f.kind = StartupDecl;
                         f.second = uchar(initializers++);
                         i += t[i+1].kind == '.' ? 4 : 2;
-                        if (t[i].kind == StringLit) i++;
+                        // Locate the closing token now. The expression worker checks
+                        // the arity and argument types once the callee is known.
+                        while (t[i].kind == StringLit) {
+                            i++;
+                            if (t[i].kind != ',') break;
+                            i++;
+                            if (t[i].kind != StringLit) return fail(b, i, 3);
+                        }
                         if (t[i].kind != ')') return fail(b, i, 3);
                     } else if (!storage && t[i].kind == '&') {
                         if (initializers == 255) return fail(b, i, 11);

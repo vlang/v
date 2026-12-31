@@ -110,6 +110,8 @@ build defines. Use explicit input files when other build selectors are needed.
   Invalid UTF-8 consumes one byte per replacement character. Encoding replaces invalid scalars
   and U+0000 with U+FFFD because strings are NUL-terminated.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
+  String literals also accept two-digit hexadecimal byte escapes such as `\x01`.
+  The byte `\x00` is unsupported because strings are NUL-terminated.
   Raw strings such as `r'abc'` preserve newlines, backslashes and dollar signs literally.
   `@VEXEROOT` yields the directory used to resolve `vlib` at compile time. The bootstrap tool
   uses its V repository root. The standalone compiler uses its working directory.
@@ -120,7 +122,9 @@ build defines. Use explicit input files when other build selectors are needed.
   the 32 MiB input limit. NUL bytes, path interpolation and path escapes are unsupported.
   A string constant can join literal fragments with `+` across lines. The GPU emits one
   string for the whole constant, including when it appears in a braced interpolation.
-  Braced interpolation accepts string constants such as `${module_name.flag}`.
+  Braced interpolation accepts string constants such as `${module_name.flag}` and local
+  strings, including parameters. An expression such as `'${module_name}/${name}'` combines
+  the runtime parts in a single allocation.
   Decimal, octal and hexadecimal integers default to signed 64-bit `int` on Darwin arm64.
   Decimal literals may use underscores between digits, as in `1_000_000`.
   Use a cast such as `i32(-2147483648)`, `u32(0o700)` or `u8(0xff)` for other widths or
@@ -185,8 +189,8 @@ build defines. Use explicit input files when other build selectors are needed.
   (strings, nonnegative integers, booleans or nonempty arrays of string literals).
   The entry point builds these maps and
   references such as `const settings = &Settings{}` once.
-  A constant may call a local zero-argument function returning one ordinary value.
-  Local and imported calls with one string literal argument are also supported.
+  A constant may call a local or imported function returning one ordinary value.
+  Calls accept zero or more string literal arguments, as in `make_key('builtin', 'map.set')`.
   The generated entry point evaluates these calls once before `main`, ordering dependencies
   through direct calls. The dependency check includes calls in conditional branches.
   Indirect calls are checked at runtime.
