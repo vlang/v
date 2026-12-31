@@ -105,8 +105,10 @@ build defines. Use explicit input files when other build selectors are needed.
   with matching methods. Convert explicitly with `Backend(value)`, or supply the value
   where an interface is expected, including array elements, arguments, fields and returns.
   Dispatch uses a receiver and method addresses in declaration order. Each interface can
-  declare up to 255 methods with immutable receivers and parameters and zero or one result,
-  including `!` and `?` returns. Interface fields, embedding and mutable methods are unsupported.
+  declare up to 255 methods with immutable parameters and zero or one result, including
+  `!` and `?` returns. Methods after `mut:` require a writable local receiver and can be
+  implemented by mutable or read-only methods. Methods marked `@[unsafe]` require an unsafe
+  block. Interface fields and embedding are unsupported.
 - Named V functions as values, including callback parameters and struct fields.
   Named callback types such as `type Handler = fn (string) bool` work across modules. Callbacks
   accept immutable arguments and return zero or one value. Their signatures must match,
@@ -274,8 +276,8 @@ build defines. Use explicit input files when other build selectors are needed.
   A typed struct global uses the struct's field defaults. Typed dynamic arrays can use
   a matching empty literal, such as `__global ids []u32 = []u32{}`. Assign integers, booleans,
   structs, struct references, dynamic arrays and callbacks directly, and write individual
-  fixed array elements with bounds checks. Globals initialized with integer or string literals,
-  such as `__global width = 64` or `__global spelling = 'i64'`, also allow reassignment.
+  fixed array elements with bounds checks. Globals initialized with integer, boolean or string
+  literals, such as `__global width = 64` or `__global spelling = 'i64'`, also allow reassignment.
   Globals initialized with a call or a fixed array literal stay read-only.
   Spawned workers inherit the entry thread’s storage.
   The entry point initializes storage before running each module's `fn init()` once,

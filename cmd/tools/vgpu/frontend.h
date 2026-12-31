@@ -1797,12 +1797,22 @@ GPU_NOINLINE void index_interface(Input b, LOCAL uint &i, uint file, uint mod) {
     GLOBAL Function &decl = b.functions[b.object[slot]-1];
     decl.body = st.count;
     i += 3;
+    bool mutating = false;
     while (t[i].kind != '}') {
         if (st.count == st.capacity || decl.argc == 255) return fail(b, i, 11);
+        if (!mutating && word(b, i, "mut") && t[i+1].kind == ':') {
+            mutating = true;
+            i += 2;
+        }
+        Function sig = {};
+        sig.mut_args = uint(mutating);
+        if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "unsafe") && t[i+3].kind == ']') {
+            sig.attributes = RequiresUnsafe;
+            i += 4;
+        }
         if (t[i].kind != Name || t[i+1].kind != '(') return fail(b, i, 3);
         for (uint j = 0; j < decl.argc; j++)
             if (same(b, i, b.functions[decl.body+j].name)) return fail(b, i, 4);
-        Function sig = {};
         sig.kind = InterfaceMethod;
         sig.file = file;
         sig.name = i;
@@ -1824,7 +1834,8 @@ GPU_NOINLINE void index_interface(Input b, LOCAL uint &i, uint file, uint mod) {
         }
         i++;
         if (t[i].kind == '!' || t[i].kind == '?') sig.modifiers |= t[i++].kind;
-        if (t[i].kind != '}' && !(t[i].kind == Name && t[i+1].kind == '(')) {
+        if (t[i].kind != '}' && t[i].kind != '@' && !(word(b, i, "mut") && t[i+1].kind == ':') &&
+            !(t[i].kind == Name && t[i+1].kind == '(')) {
             sig.result = read_type(b, i, false, file);
             if (!sig.result) return fail(b, i, 3);
         }
@@ -3083,6 +3094,9 @@ GPU void index_program(Input b) {
                         f.result = type;
                         f.kind = StartupDecl;
                         i--; // common end handling consumes the last type token
+                    } else if (storage && (word(b, i, "true") || word(b, i, "false"))) {
+                        f.result = Bool;
+                        f.kind = StartupDecl;
                     } else if (storage && (t[i].kind == StringLit || t[i].kind == Number ||
                                (t[i].kind == '-' && t[i+1].kind == Number))) {
                         f.result = t[i].kind == StringLit ? Str : Int;

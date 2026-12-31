@@ -1430,6 +1430,11 @@ GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint 
         emit(c, 0xb5000040); // cbnz x0, dispatch
         emit(c, 0xd4200020); // uninitialized interface field
         emit(c, 0xf9400010 | (sig.body << 10)); // ldr x16, [x0, #method]
+        if (sig.mut_args) {
+            // The receiver slot is at offset zero in the interface box.
+            emit(c, 0x36000070); // tbz w16, #0, call
+            emit(c, 0xd1000610); // sub x16, x16, #1
+        }
         emit(c, 0xf9400000); // ldr x0, [x0]
         if (sig.argc > 16) emit(c, 0xf90003e0 | offset);
         emit(c, 0xd63f0200); // blr x16
@@ -1698,11 +1703,14 @@ GPU_NOINLINE uint box_interface(LOCAL Builder &c, uint dest, bool stacked) {
         uint id = c.b.object[slot]-1;
         Function method = c.b.functions[id];
         if (method.kind != Method || method.argc != sig.argc || method.result != sig.result ||
-            error_kind(method) != error_kind(sig) || method.second || method.mut_args ||
-            method.specialization || method.attributes) return 18;
+            error_kind(method) != error_kind(sig) || method.second || (method.mut_args & ~sig.mut_args) ||
+            method.specialization || (method.attributes & ~sig.attributes)) return 18;
         for (uint k = 1; k < sig.argc; k++)
             if (param_type(c.b, sig, k) != param_type(c.b, method, k)) return 18;
         function_address(c, id);
+        // A read-only method can implement a mutable signature. Tag its aligned
+        // code address so dispatch can pass the value instead of its slot.
+        if (sig.mut_args && !method.mut_args) emit(c, 0x91000400); // add x0, x0, #1
         emit(c, 0xf9000020 | (sig.body << 10)); // str x0, [x1, #method]
     }
     emit(c, 0xaa0103e0); // mov x0, x1
@@ -2836,9 +2844,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     int receiver = lookup(c, c.i-1);
                     if (record_ref(c.type) || receiver < 0 || !c.writable[receiver] || c.types[receiver] != c.type ||
                         (c.i >= 2 && t[c.i-2].kind == '.')) return 13;
-                    pop_value(c, 0);
-                    local_address(c, uint(receiver));
-                    emit(c, Push);
+                    if (f.kind != InterfaceMethod) {
+                        pop_value(c, 0);
+                        local_address(c, uint(receiver));
+                        emit(c, Push);
+                    }
                 }
                 fn = concrete_function(c, fn, c.i+1);
                 if (fn == c.b.state->capacity || t[c.i+2].kind != '(') return 10;
@@ -3847,7 +3857,8 @@ GPU_NOINLINE uint global_assignment(LOCAL Builder &c, uint name) {
     if (!typed_storage(f)) {
         if (f.kind != StartupDecl || !word(c.b, f.name-1, "__global")) return 13;
         uint k = c.b.tokens[f.body].kind;
-        if (k != StringLit && k != Number && k != '-') return 13;
+        if (k != StringLit && k != Number && k != '-' &&
+            !word(c.b, f.body, "true") && !word(c.b, f.body, "false")) return 13;
     }
     // Retain the initializer dependency even for a write in another initializer.
     emit_call(c, id);

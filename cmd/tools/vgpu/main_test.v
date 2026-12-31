@@ -767,6 +767,13 @@ fn main() ! {
 			'interface Task { run() } fn f(t Task) { t.missing() } fn main() {}',
 			'interface Task { run() } fn main() { x := Task(3) }',
 			'interface Task { run() } fn f(t Task) { t.run(1) } fn main() {}',
+			'interface Task { mut: run() } fn f(t Task) { t.run() } fn main() {}',
+			'interface Task { mut: @[unsafe] run() } fn f(mut t Task) { t.run() } fn main() {}',
+			'interface Task { mut: run() } struct Work {} @[unsafe] fn (mut w Work) run() {} fn main() { mut t := Task(Work{}) }',
+			'interface Task { mut: run() mut: next() } fn main() {}',
+			'interface Task { mut: } fn main() {}',
+			'interface Task { @[unsafe] } fn main() {}',
+			'interface Task { mut: run(n int) } struct Work {} fn (mut w Work) run(mut n int) {} fn main() { mut t := Task(Work{}) }',
 			"const values = {'a': ['x'], 'b': [2]} fn main() {}",
 			"const values = {'a': ['x'], 'b': 'x'} fn main() {}",
 			'module main\n#flag @VMODROOT/../bad.c\nfn main() {}',
@@ -3180,6 +3187,8 @@ fn main() {
 			"__global width = 64 fn main() { width = 'i64' }",
 			"__global spelling = 'i64' fn main() { spelling = 32 }",
 			"const spelling = 'i64' fn main() { spelling = 'i32' }",
+			'__global enabled = false fn main() { enabled = 1 }',
+			'__global enabled = read() fn read() bool { return true } fn main() { enabled = false }',
 			'__global width = read() fn read() int { return 64 } fn main() { width = 32 }',
 			'struct Data { size u16 } const item = Data{size: 65536} fn main() {}',
 			'struct Data { size u16 } const item = Data{size: -1} fn main() {}',
@@ -4407,6 +4416,76 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '0\nmetal\n1\ntrue\ndemo.o\n1\nother\n2\nfalse\nunsupported\nmetal\npicked\nother\ndemo.o'
+	}
+}
+
+fn test_metal_boolean_global_initializers() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_colors_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'ansi', 'ansi.v'))!
+		body := source_block(src, '__global colors_enabled = ')!
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, '@[has_globals]\nmodule main\n' + body + '
+__global previous = false
+fn main() {
+	println(previous)
+	previous = colors_enabled
+	set_colors_enabled(false)
+	println(colors_enabled)
+	set_colors_enabled(previous)
+	println(colors_enabled)
+}
+')!
+		program := os.join_path(dir, 'program')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'false\nfalse\ntrue'
+	}
+}
+
+fn test_metal_mutable_interface_methods() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_mutable_interface_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'hash'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.cp(os.join_path(@VMODROOT, 'vlib', 'hash', 'hash.v'), os.join_path(dir, 'hash', 'hash.v'))!
+		os.write_file(os.join_path(dir, 'main.v'), 'module main
+import hash
+struct Buffer {
+mut:
+	n int
+}
+fn (b &Buffer) sum(bytes []u8) []u8 { return bytes }
+fn (b &Buffer) size() int { return b.n }
+fn (b &Buffer) block_size() int { return 8 }
+@[unsafe]
+fn (mut b Buffer) free() { b.n = -1 }
+fn (mut b Buffer) reset() { b.n = 0 }
+fn (mut b Buffer) write(bytes []u8) !int {
+	b.n = b.n + bytes.len
+	return b.n
+}
+fn use(mut h hash.Hash) {
+	println(h.write([u8(5), 7]) or { -2 })
+	println(h.size())
+	h.reset()
+}
+fn main() {
+	mut h := hash.Hash(Buffer{})
+	use(mut h)
+	println(h.size())
+	unsafe { h.free() }
+	println(h.size())
+}
+')!
+		program := os.join_path(dir, 'calls')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '2\n2\n0\n-1'
 	}
 }
 
