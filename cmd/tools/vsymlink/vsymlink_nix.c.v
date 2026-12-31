@@ -31,6 +31,10 @@ fn create_symlink_in(link_dir string) bool {
 		os.mkdir_all(link_dir) or { return false }
 	}
 	link_path := symlink_path(link_dir)
+	if os.exists(link_path) {
+		same := os.same_file(link_path, vexe) or { return false }
+		if same { return true }
+	}
 	os.rm(link_path) or {}
 	os.symlink(vexe, link_path) or { return false }
 	return true

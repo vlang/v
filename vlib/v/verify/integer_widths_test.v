@@ -120,6 +120,34 @@ fn test_assertion_capture_and_contract_expressions_use_their_runtime_boundaries(
 	assert ordinary_valid.all(it.status == .proved), '${ordinary_valid}'
 }
 
+fn test_wide_comparisons_use_the_c_integer_conversions() ! {
+	config := width_solver() or { return }
+	source := 'fn main() {
+	byte_value := u8(255)
+	assert byte_value < 0b10000000000000000000000000000000
+	small := i8(-1)
+	assert 0o37777777777 == small
+	medium := i32(-1)
+	assert medium == 0xffff_ffff
+	assert medium < 0x100000000
+	large := i64(-1)
+	assert large < 0xffffffff
+	assert large == 0xffffffffffffffff
+	assert 0x8000000000000000 < large
+}'
+	for bits in [32, 64] {
+		results := width_results(source, bits, config)!
+		assert results.count(it.obligation.description.starts_with('assertion:')) == 7
+		assert results.all(it.status == .proved), '${bits}: ${results}'
+		width := width_results('fn check() {
+			x := int(-1)
+			assert x == 0xffffffff
+		}', bits, config)!.filter(it.obligation.description.starts_with('assertion:'))
+		assert width.len == 1
+		assert width[0].status == if bits == 32 { Status.proved } else { Status.disproved }
+	}
+}
+
 fn test_promoted_narrow_values_beside_hoisted_branches_require_storage() {
 	cases := [
 		'fn f(value u8, flag bool) bool { return (value | u8(0)) < if flag { u8(1) } else { u8(2) } }',

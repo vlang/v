@@ -20,6 +20,7 @@ pub fn (s SourceLocation) str() string {
 
 // Record is the structured representation of a single log event. Handlers
 // receive a Record and are responsible for formatting and writing it.
+// RecordLogger sets time before dispatch. Handlers use the current time for an unset timestamp.
 pub struct Record {
 pub mut:
 	time   time.Time
@@ -43,4 +44,10 @@ pub fn (r &Record) clone() Record {
 		source: r.source
 		logger: r.logger
 	}
+}
+
+fn (r &Record) timestamp(local bool) time.Time {
+	stamp := if r.time.is_zero() { time.utc() } else { r.time }
+	if local { return stamp.local() }
+	return stamp.local_to_utc()
 }

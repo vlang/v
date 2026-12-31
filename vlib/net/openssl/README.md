@@ -24,6 +24,11 @@ files. Update both files before calling it. New TLS sessions use the replacement
 after validation succeeds. Existing sessions retain their original context, and a failed
 reload leaves the active context in place.
 
+## Closing after an error
+
+Use `conn.abort()!` to release an OpenSSL connection without further TLS I/O after a
+fatal error. Like `shutdown`, this leaves a borrowed TCP socket with its owner.
+
 ## Thread safety
 
 `SSLConn` does not synchronize access to its TLS context. Serialize calls on the same

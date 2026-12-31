@@ -185,6 +185,47 @@ fn test_byte_view_and_narrow_result_keep_the_iterator_and_value_parameter_on_the
 	assert sum == (rounds + 1) * 8
 }
 
+fn (mut it Iter) indexed_view() ?[]u8 {
+	if it.i >= it.data.len {
+		return none
+	}
+	// The bounds check keeps the one-byte view inside the input array.
+	return unsafe { (&it.data[it.i]).vbytes(1) }
+}
+
+struct OuterIter {
+mut:
+	inner Iter
+}
+
+fn (mut outer OuterIter) next() ?[]u8 {
+	return outer.inner.indexed_view()
+}
+
+@[noinline]
+fn indexed_and_forwarded_views(data []u8) int {
+	mut it := Iter{ data: data }
+	a := it.indexed_view() or { return 0 }
+	mut outer := OuterIter{ inner: Iter{ data: data, i: 1 } }
+	b := outer.next() or { return 0 }
+	row := Row{ payload: data }
+	return int(a[0]) + int(b[0]) + int(row.int4(0) or { 0 })
+}
+
+fn test_indexed_and_forwarded_views_keep_iterators_on_stack_across_narrow_result() {
+	data := [u8(3), 4]
+	mut sum := indexed_and_forwarded_views(data)
+	before := gc_heap_usage().total_bytes
+	for _ in 0 .. rounds {
+		sum += indexed_and_forwarded_views(data)
+	}
+	allocated := gc_heap_usage().total_bytes - before
+	if sizeof(voidptr) > sizeof(i32) {
+		assert allocated == 0
+	}
+	assert sum == (rounds + 1) * 10
+}
+
 struct EncodedAddressValue {
 	value int
 }

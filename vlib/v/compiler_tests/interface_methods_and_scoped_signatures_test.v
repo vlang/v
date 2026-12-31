@@ -60,53 +60,135 @@ pub fn exercise_inherited() int {
 }
 '
 
-fn compile_interface_visibility_case(name string, source string, run bool) !os.Result {
-	root := os.join_path(os.vtmp_dir(), 'interface_method_visibility_${name}_${os.getpid()}')
+fn write_interface_visibility_case(root string, source string) !string {
 	os.mkdir_all(os.join_path(root, 'holder'))!
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	os.write_file(os.join_path(root, 'holder', 'holder.v'), interface_visibility_module)!
 	file := os.join_path(root, 'main.v')
 	os.write_file(file, 'import holder\n' + source)!
-	mode := if run { 'run' } else { '-check' }
-	return cmdexec.run(@VEXE, ['-nocache', mode, file])
+	return file
 }
 
-fn test_interface_methods_ignore_private_concrete_short_name_collisions() {
-	result := compile_interface_visibility_case('collision', 'struct Downloader {}
+fn check_interface_visibility_case(name string, source string) !os.Result {
+	root := os.join_path(os.vtmp_dir(), 'interface_method_visibility_${name}_${os.getpid()}')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	file := write_interface_visibility_case(root, source)!
+	return cmdexec.run(@VEXE, ['-nocache', '-check', file])
+}
+
+const interface_collision_dir = os.join_path(os.vtmp_dir(), 'v_interface_collision_${tempname.unique_token()}')
+
+const interface_codegen_dir = os.join_path(os.vtmp_dir(), 'v_interface_codegen_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(interface_codegen_dir) or {}
+	os.rmdir_all(interface_collision_dir) or {}
+}
+
+// Build on first use so either collision test can also run on its own.
+fn run_interface_collision_case(name string) !os.Result {
+	exe := os.join_path(interface_collision_dir, 'collision' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(exe) {
+		file := write_interface_visibility_case(interface_collision_dir, "struct Downloader {}
 fn (d &Downloader) read() int { return 7 }
 fn (mut d Downloader) change() int { return 8 }
-fn main() {
+fn direct() {
  assert holder.exercise() == 11
  mut own := Downloader{}
  assert own.read() == 7
  assert own.change() == 8
-}', true)!
-	assert result.exit_code == 0, result.output
 }
 
-fn test_inherited_interface_methods_ignore_private_concrete_short_name_collisions() {
-	result := compile_interface_visibility_case('inherited_collision', 'struct InheritedDownloader {}
+struct InheritedDownloader {}
 fn (d &InheritedDownloader) read() int { return 7 }
 fn (mut d InheritedDownloader) change() int { return 8 }
-fn main() {
+fn inherited() {
  assert holder.exercise_inherited() == 11
  mut own := InheritedDownloader{}
  assert own.read() == 7
  assert own.change() == 8
-}', true)!
+}
+
+fn main() {
+ match arguments()[1] {
+  'direct' { direct() }
+  'inherited' { inherited() }
+  else { panic('unknown interface collision case') }
+ }
+}
+")!
+		build := cmdexec.run(@VEXE, ['-nocache', '-o', exe, file])
+		if build.exit_code != 0 {
+			return build
+		}
+	}
+	return cmdexec.run(exe, [name])
+}
+
+fn test_interface_methods_ignore_private_concrete_short_name_collisions() {
+	result := run_interface_collision_case('direct')!
 	assert result.exit_code == 0, result.output
 }
 
-fn check_private_methods(name string, cases map[string]string) ! {
-	// Each receiver and method has a distinct diagnostic. Custom flags can limit
-	// the number of messages, so keep those checks separate.
+fn test_inherited_interface_methods_ignore_private_concrete_short_name_collisions() {
+	result := run_interface_collision_case('inherited')!
+	assert result.exit_code == 0, result.output
+}
+
+const private_concrete_methods = {
+	'holder.Record.read':    'pub fn read_value() { r := holder.Record{}; println(r.read()) }'
+	'&holder.Record.read':   'pub fn read_pointer() { r := &holder.Record{}; println(r.read()) }'
+	'holder.Record.change':  'pub fn change_value() { mut r := holder.Record{}; println(r.change()) }'
+	'&holder.Record.change': 'pub fn change_pointer() { mut r := &holder.Record{}; println(r.change()) }'
+}
+
+const private_default_methods = {
+	'holder.Downloader.hidden_default':          'pub fn inspect(r holder.Downloader) int { return r.hidden_default() }'
+	'holder.InheritedDownloader.hidden_default': 'pub fn inspect_inherited(r holder.InheritedDownloader) int { return r.hidden_default() }'
+}
+
+const private_interface_program = 'struct Reader {}
+fn (r Reader) read() int { return 1 }
+fn main() { println(holder.consume_hidden(Reader{})) }
+'
+
+struct InterfaceVisibilityDiagnostics {
+mut:
+	output string
+}
+
+const interface_visibility_diagnostics = &InterfaceVisibilityDiagnostics{}
+
+fn visibility_messages_limited() bool {
 	flags := os.getenv('VFLAGS')
-	if flags.contains('-message-limit') || flags.contains('-Wfatal-errors') {
+	return flags.contains('-message-limit') || flags.contains('-Wfatal-errors')
+}
+
+// Each receiver has a distinct diagnostic. Share the check on first use unless
+// compiler flags limit messages, in which case the methods are checked separately.
+fn private_interface_diagnostics() !string {
+	mut diagnostics := interface_visibility_diagnostics
+	if diagnostics.output == '' {
+		mut source := private_interface_program
+		if !visibility_messages_limited() {
+			mut cases := private_concrete_methods.values()
+			cases << private_default_methods.values()
+			cases << private_interface_program
+			source = cases.join('\n')
+		}
+		result := check_interface_visibility_case('private_interface', source)!
+		assert result.exit_code != 0, result.output
+		diagnostics.output = result.output
+	}
+	return diagnostics.output
+}
+
+fn check_private_methods(name string, cases map[string]string) ! {
+	if visibility_messages_limited() {
 		mut jobs := []thread !os.Result{}
 		for i, source in cases.values() {
-			jobs << spawn compile_interface_visibility_case('${name}_${i}', source + '\nfn main() {}', false)
+			jobs << spawn check_interface_visibility_case('${name}_${i}', source + '\nfn main() {}')
 		}
 		methods := cases.keys()
 		for i, result in jobs.wait()! {
@@ -115,37 +197,24 @@ fn check_private_methods(name string, cases map[string]string) ! {
 		}
 		return
 	}
-	source := cases.values().join('\n') + '\nfn main() {}'
-	result := compile_interface_visibility_case(name, source, false)!
-	assert result.exit_code != 0, result.output
+	output := private_interface_diagnostics()!
 	for method, _ in cases {
-		assert result.output.contains('method `${method}` is private'), result.output
+		expected := 'method `${method}` is private'
+		assert output.contains(expected), 'expected ${expected}\n${output}'
 	}
 }
 
 fn test_concrete_private_methods_remain_private_through_values_and_pointers() {
-	check_private_methods('private', {
-		'holder.Record.read':    'pub fn read_value() { r := holder.Record{}; println(r.read()) }'
-		'&holder.Record.read':   'pub fn read_pointer() { r := &holder.Record{}; println(r.read()) }'
-		'holder.Record.change':  'pub fn change_value() { mut r := holder.Record{}; println(r.change()) }'
-		'&holder.Record.change': 'pub fn change_pointer() { mut r := &holder.Record{}; println(r.change()) }'
-	})!
+	check_private_methods('private', private_concrete_methods)!
 }
 
 fn test_private_interface_type_remains_private() {
-	result := compile_interface_visibility_case('private_interface', 'struct Reader {}
-fn (r Reader) read() int { return 1 }
-fn main() { println(holder.consume_hidden(Reader{})) }
-', false)!
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('cannot implement private interface'), result.output
+	output := private_interface_diagnostics()!
+	assert output.contains('cannot implement private interface'), 'expected private interface rejection\n${output}'
 }
 
 fn test_private_interface_default_methods_remain_private() {
-	check_private_methods('private_default', {
-		'holder.Downloader.hidden_default':          'pub fn inspect(r holder.Downloader) int { return r.hidden_default() }'
-		'holder.InheritedDownloader.hidden_default': 'pub fn inspect_inherited(r holder.InheritedDownloader) int { return r.hidden_default() }'
-	})!
+	check_private_methods('private_default', private_default_methods)!
 }
 
 fn test_interface_dispatch_uses_promoted_receivers() {
@@ -344,12 +413,36 @@ fn main() {
 	assert run.output.trim_space() == 'promoted:42\npointer:7\nnested:8\nembedded:7\n42', run.output
 }
 
-fn test_ierror_embed_compatible_method_dependencies_are_marked_used() {
-	root := os.join_path(os.vtmp_dir(), 'v_ierror_embed_method_deps_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
+// Build both cases on first use and run each in its own process.
+fn interface_codegen_executable() !string {
+	root := interface_codegen_dir
+	bin := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	if os.is_file(bin) {
+		return bin
+	}
+	os.mkdir_all(os.join_path(root, 'core'))!
+	os.write_file(os.join_path(root, 'core', 'core.v'), 'module core
+
+pub interface EventData {}
+
+pub interface Connector {
+	connect(handler fn (EventData))
+}
+
+pub fn use_connector(connector Connector) {
+	connector.connect(fn (event EventData) {})
+}
+')!
 	src := os.join_path(root, 'main.v')
-	os.write_file(src, "struct GhostError {
+	os.write_file(src, "module main
+
+import core
+
+struct App {}
+
+fn (app App) connect(handler fn (core.EventData)) {}
+
+struct GhostError {
 	Error
 	text string
 }
@@ -368,30 +461,41 @@ fn fail() !int {
 	}
 }
 
-fn main() {
+fn check_error() {
 	fail() or {
 		println('ok')
 		return
 	}
 	println('bad')
 }
-") or {
-		panic(err)
-	}
 
-	bin := os.join_path(root, 'app')
-	// The assertions below inspect implementation bodies in monolithic C output.
-	compile := os.exec([@VEXE, '-nocache', '${src}', '-b', 'c', '-o', bin])
+fn main() {
+	match arguments()[1] {
+		'error' { check_error() }
+		'connector' {
+			core.use_connector(App{})
+			print('ok')
+		}
+		else { panic('unknown interface case') }
+	}
+}
+")!
+	// The error case inspects implementation bodies in monolithic C output.
+	compile := os.exec([@VEXE, '-nocache', src, '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
+	return bin
+}
 
-	c_code := os.read_file('${bin}.c') or { '' }
+fn test_ierror_embed_compatible_method_dependencies_are_marked_used() ! {
+	bin := interface_codegen_executable()!
+	c_code := os.read_file('${bin}.c')!
 	assert c_code.contains('GhostError__msg'), c_code
 	assert c_code.contains('string ghost_msg_part('), c_code
 
-	run := os.exec([bin])
+	run := os.exec([bin, 'error'])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'ok'
+	assert run.output.replace('\r\n', '\n') == 'ok\n', run.output
 }
 
 fn test_unused_ierror_compatible_method_dependencies_are_marked_used_without_unpruning_dead_fns() {
@@ -598,26 +702,9 @@ fn test_parallel_signature_checks_merge_the_diagnostics_they_replace() {
 }
 
 // https://github.com/vlang/v/issues/28042
-fn test_interface_method_fn_parameter_uses_c_typedef() {
-	root := os.join_path(os.vtmp_dir(), 'v_interface_fn_project_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.mkdir(os.join_path(root, 'core'))!
-	os.write_file(os.join_path(root, 'core', 'core.v'),
-		'module core\n\npub interface EventData {}\n\npub interface Connector {\n\tconnect(handler fn (EventData))\n}\n\npub fn use_connector(connector Connector) {\n\tconnector.connect(fn (event EventData) {})\n}\n') or {
-		panic(err)
-	}
-	os.write_file(os.join_path(root, 'main.v'),
-		'module main\n\nimport core\n\nstruct App {}\n\nfn (app App) connect(handler fn (core.EventData)) {}\n\nfn main() {\n\tcore.use_connector(App{})\n\tprint("ok")\n}\n') or {
-		panic(err)
-	}
-	output := os.join_path(root, 'interface_fn_parameter')
-	compile := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', output, os.join_path(root, 'main.v')])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-	run := os.exec([output])
+fn test_interface_method_fn_parameter_uses_c_typedef() ! {
+	bin := interface_codegen_executable()!
+	run := os.exec([bin, 'connector'])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'ok'
 }
@@ -641,7 +728,7 @@ fn compile_interface_return_batch(output_path string, cases []InterfaceReturnCas
 		os.write_file(os.join_path(module_dir, '${case.name}.v'), fixture.replace_once('\nfn main()',
 			'\npub fn exercise()')) or { panic(err) }
 	}
-	os.write_file(os.join_path(root, 'main.v'), "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
+	os.write_file(os.join_path(root, 'main.v'), "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
 		panic(err)
 	}
 	return os.exec([@VEXE, '-nocache', '-b', 'c', '-nocolor', '-o', output_path, root])

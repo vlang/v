@@ -27,6 +27,7 @@ pub enum Style {
 	short         // Posix short only, allows multiple shorts -def is `-d -e -f` and "sticky" arguments e.g.: `-ofoo` = `-o foo`
 	long          // GNU style long option *only*. E.g.: `--name`, `--name=value` or `--name value`
 	short_long    // extends `posix` style shorts with GNU style long options: `--flag`, `--name=value` or `--name value`. A single dash exact long name, e.g. `-name value`, is also accepted
+	unix          // Unix style: long flags require `--flag`, short flags use `-f`, `-abc` bundles bool flags and `-oapp.out` or `-o app.out` pass a value; a bundle's last flag may take the value
 	v             // V style flags as found in flags for the `v` compiler. Single flag denote `-` followed by string identifier e.g.: `-verbose`, `-name value`, `-v`, `-n value` or `-d ident=value`
 	v_flag_parser // V `flag.FlagParser` style flags as supported by `flag.FlagParser`. Long flag denote `--` followed by string identifier e.g.: `--verbose`, `--name value`, `-v` or `-n value`.
 	go_flag       // GO `flag` module style. Single flag denote `-` followed by string identifier e.g.: `-verbose`, `-name value`, `-name=value`, `-v` or `-n value` and both long `--name value` and GNU long `--name=value`
@@ -336,7 +337,7 @@ fn (fm FlagMapper) get_struct_info[T]() !StructInfo {
 			mut short := ''
 			if short_alias := attrs['short'] {
 				if short_alias.len != 1 {
-					return error('attribute @[short: ${short}] on ${struct_name}.${field.name} can only be a single character')
+					return error('attribute @[short: ${short_alias}] on ${struct_name}.${field.name} can only be a single character')
 				}
 				short = short_alias
 
@@ -526,8 +527,8 @@ pub fn (mut fm FlagMapper) parse[T]() ! {
 		if arg.starts_with(delimiter) {
 			is_flag = true
 			flag_name = arg.trim_left(delimiter)
-			// Parse GNU (GO `flag`) `--name=value`
-			if style in [.long, .short_long, .go_flag] {
+			// Parse GNU (GO `flag`) `--name=value`. Unix style allows `=` on long flags only.
+			if style in [.long, .short_long, .go_flag] || (style == .unix && arg.starts_with('--')) {
 				flag_name = flag_name.all_before('=')
 			}
 		}
@@ -603,7 +604,7 @@ pub fn (mut fm FlagMapper) parse[T]() ! {
 			}
 
 			// Identify and match short clusters first. Example: `-yxz( arg)` = `-y -x -z( arg)`
-			if is_short_delimiter && !is_long_name && style in [.short, .short_long] {
+			if is_short_delimiter && !is_long_name && style in [.short, .short_long, .unix] {
 				fm.map_posix_short_cluster(flag_ctx)!
 			}
 
@@ -639,7 +640,7 @@ pub fn (mut fm FlagMapper) parse[T]() ! {
 				}
 
 				if is_short_delimiter && !is_long_name {
-					if style in [.short, .short_long] {
+					if style in [.short, .short_long, .unix] {
 						if fm.map_posix_short(flag_ctx, field)! {
 							continue
 						}
@@ -664,7 +665,7 @@ pub fn (mut fm FlagMapper) parse[T]() ! {
 
 				if is_long_delimiter || is_long_name {
 					// Parse GNU `--name=value` or `--name value`
-					if style in [.long, .short_long] {
+					if style in [.long, .short_long, .unix] {
 						if fm.map_gnu_long(flag_ctx, field)! {
 							continue
 						}
@@ -854,13 +855,13 @@ pub fn (fm FlagMapper) to_doc(dc DocConfig) !string {
 // fields_docs returns every line of the combined field documentation.
 pub fn (fm FlagMapper) fields_docs(dc DocConfig) ![]string {
 	short_delimiter := match dc.style {
-		.short, .short_long, .v, .v_flag_parser, .go_flag, .cmd_exe { dc.delimiter }
+		.short, .short_long, .unix, .v, .v_flag_parser, .go_flag, .cmd_exe { dc.delimiter }
 		.long { dc.delimiter.repeat(2) }
 	}
 
 	long_delimiter := match dc.style {
 		.short, .v, .go_flag, .cmd_exe { dc.delimiter }
-		.long, .v_flag_parser, .short_long { dc.delimiter.repeat(2) }
+		.long, .v_flag_parser, .short_long, .unix { dc.delimiter.repeat(2) }
 	}
 
 	pad_desc := if dc.layout.description_padding < 0 { 0 } else { dc.layout.description_padding }
@@ -1462,7 +1463,13 @@ fn (mut fm FlagMapper) map_posix_short_cluster(flag_ctx FlagContext) ! {
 					mut next_is_used := false
 					if arg == '' {
 						arg = flag_ctx.next
-						if arg != '' {
+						if fm.config.style == .unix {
+							// An empty argument is a value, only a missing one is an error
+							if flag_ctx.pos + 1 >= fm.input.len {
+								return error('flag "${flag_ctx.raw}" expects an argument for `${flag_ctx.delimiter}${mflag}`')
+							}
+							next_is_used = true
+						} else if arg != '' {
 							next_is_used = true
 						}
 					}
@@ -1585,7 +1592,8 @@ fn (mut fm FlagMapper) map_posix_short(flag_ctx FlagContext, field StructField) 
 				next_is_handled = false
 			}
 
-			if next == '' {
+			// In Unix style an empty argument is a value, only a missing one is an error
+			if next == '' && (fm.config.style != .unix || pos + 1 >= fm.input.len) {
 				return error('flag "${flag_raw}" expects an argument')
 			}
 			trace_println('${@FN}: found match for (multiple occurrences) ${fm.dbg_match(flag_ctx, field, next, '')}')
@@ -1605,6 +1613,9 @@ fn (mut fm FlagMapper) map_posix_short(flag_ctx FlagContext, field StructField) 
 			return true
 		} else if !flag_ctx.next.starts_with(used_delimiter) {
 			if field.short == flag_name {
+				if fm.config.style == .unix && pos + 1 >= fm.input.len {
+					return error('flag "${flag_raw}" expects an argument')
+				}
 				trace_println('${@FN}: found match for (${field.type_name}) ${fm.dbg_match(flag_ctx, field, next, '')}')
 				fm.field_map_flag[field.name] = FlagData{
 					raw:        flag_raw
@@ -1620,7 +1631,8 @@ fn (mut fm FlagMapper) map_posix_short(flag_ctx FlagContext, field StructField) 
 			}
 		}
 	}
-	if (fm.config.style == .short || field.hints.has(.short_only)) && first_letter == field.short {
+	if (fm.config.style in [.short, .unix] || field.hints.has(.short_only))
+		&& first_letter == field.short {
 		split := flag_name.trim_string_left(field.short)
 		mut next_is_handled := true
 		if split != '' {

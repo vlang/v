@@ -1585,6 +1585,24 @@ fn (mut t Transformer) make_none_return_stmt_with_err_expr(err_expr NodeId) Node
 		t.cur_fn_ret_type)
 }
 
+fn (mut t Transformer) propagation_return_stmts(ret NodeId) []NodeId {
+	if t.partial_field_copies.len == 0 { return [ret] }
+	mut stmts := []NodeId{}
+	for i := t.partial_field_copies.len - 1; i >= 0; i-- {
+		field := t.partial_field_copies[i]
+		if field.fn_name != t.cur_fn_name { break }
+		value := t.make_ident_typed(field.name, field.typ)
+		if field.array_buffer {
+			t.mark_fn_used('array.free')
+			stmts << t.make_call_stmt('array__free', [t.make_prefix(.amp, value)])
+		} else {
+			stmts << t.make_call_stmt('drop_owned', [value])
+		}
+	}
+	stmts << ret
+	return stmts
+}
+
 // Preserve a Result's error for the test harness before returning an empty Option.
 fn (mut t Transformer) make_test_aware_propagation_return(err_expr NodeId, source_id NodeId) NodeId {
 	ret := t.make_none_return_stmt_with_err_expr(err_expr)
@@ -2408,13 +2426,25 @@ fn (t &Transformer) or_err_is_fresh(body_id flat.NodeId) bool {
 	call := t.first_child_node(or_node)
 	if call.kind != .call || call.children_count == 0 { return false }
 	callee := t.a.child_node(call, 0)
-	// A function value can be any function.
-	if callee.kind == .ident && t.var_type(callee.value) != 0 { return false }
+	// A function value can be any function of its type.
+	if callee.kind == .ident && t.var_type(callee.value) != 0 {
+		return t.tc.ownership_fn_value_returns_fresh_errors(t.tc.parse_type(t.var_type(callee.value)))
+	}
 	if !(callee.kind == .ident && t.fresh_error_fns[callee.pos.id][callee.value])
-		&& !t.tc.ownership_call_returns_fresh_errors(t.first_child(or_node)) {
+		&& !t.tc.ownership_call_returns_fresh_errors(t.first_child(or_node))
+		&& !t.generic_call_returns_fresh_errors(t.first_child(or_node)) {
 		return false
 	}
 	return true
+}
+
+// generic_call_returns_fresh_errors is ownership_call_returns_fresh_errors for a call of a
+// generic function, which the checker does not resolve to a declaration.
+fn (t &Transformer) generic_call_returns_fresh_errors(call flat.NodeId) bool {
+	if !t.generic_fn_decls_ready { return false }
+	spec := t.generic_call_spec_cache[int(call)] or { return false }
+	decl := t.generic_fn_decls_cache[spec.decl_key] or { return false }
+	return t.tc.ownership_decl_returns_fresh_errors(int(decl.id))
 }
 
 // A path-specific cleanup runs before any earlier defer, which could still
@@ -2540,11 +2570,9 @@ fn (t &Transformer) or_err_reads_only(id flat.NodeId, printed bool) bool {
 			if callee.kind == .selector && callee.children_count > 0 {
 				receiver := t.a.nodes[int(t.a.child(&callee, 0))]
 				if receiver.kind == .ident && receiver.value == 'err' {
-					return node.children_count == 1
-						&& (callee.value == 'code' || (printed && callee.value in [
-							'msg',
-							'str',
-						]))
+					return node.children_count == 1 && (callee.value == 'code'
+						|| (callee.value in ['msg', 'str']
+							&& (printed || t.tc.ownership_error_method_returns_copy(callee.value))))
 				}
 			}
 			prints := callee.kind == .ident
@@ -2552,9 +2580,30 @@ fn (t &Transformer) or_err_reads_only(id flat.NodeId, printed bool) bool {
 				&& t.var_type(callee.value) == 0 && t.or_builtin_call(id, callee.value)
 			for i in 0 .. node.children_count {
 				if prints && i == 0 { continue }
+				if i > 0 && t.or_err_is_borrowed_arg(id, node, callee, i) { continue }
 				if !t.or_err_reads_only(t.a.child(&node, i), prints && i > 0) {
 					return false
 				}
+			}
+			return true
+		}
+		.selector_assign {
+			// `x.err = err` can store a copy.
+			copies := node.op == .assign && node.children_count == 2 && t.or_err_is_copied(t.a.child(&node, 1))
+			for i in 0 .. node.children_count {
+				if !t.or_err_reads_only(t.a.child(&node, i), copies && i == 1) { return false }
+			}
+			return true
+		}
+		.field_init {
+			// `Failure{ err: err }` can store a copy.
+			return t.or_err_reads_only(t.a.child(&node, 0), t.or_err_is_copied(t.a.child(&node, 0)))
+		}
+		.infix {
+			// `errors << err` can append a copy.
+			copies := node.op == .left_shift && t.or_append_copies_err(node)
+			for i in 0 .. node.children_count {
+				if !t.or_err_reads_only(t.a.child(&node, i), copies && i == 1) { return false }
 			}
 			return true
 		}
@@ -2567,6 +2616,50 @@ fn (t &Transformer) or_err_reads_only(id flat.NodeId, printed bool) bool {
 			return true
 		}
 	}
+}
+
+// or_append_copies_err reports whether `errors << err` copies `err`. If a type of error can't be
+// copied, the array takes the error itself.
+fn (t &Transformer) or_append_copies_err(node flat.Node) bool {
+	if node.children_count != 2 { return false }
+	err_id := t.a.child(&node, 1)
+	err_node := t.a.node(err_id)
+	if err_node.kind != .ident || err_node.value != 'err' { return false }
+	list := types.unalias_type(types.unwrap_pointer(t.tc.resolve_type(t.a.child(&node, 0))))
+	if list !is types.Array { return false }
+	elem := *list.elem_type
+	return elem is types.Interface && t.borrowed_projection_clone_required(err_id, elem.source_type_id())
+		&& t.tc.ownership_default_clone_missing_method(elem) == none
+}
+
+// or_err_is_copied reports whether the value `err_id` of a field is `err`, and the field gets a
+// copy of it. If a type of error can't be copied, the field takes the error itself.
+fn (t &Transformer) or_err_is_copied(err_id flat.NodeId) bool {
+	err_node := t.a.node(err_id)
+	if err_node.kind != .ident || err_node.value != 'err' { return false }
+	typ := t.tc.resolve_type(err_id)
+	return typ is types.Interface && t.borrowed_projection_clone_required(err_id, typ.source_type_id())
+		&& t.tc.ownership_default_clone_missing_method(typ) == none
+}
+
+// or_err_is_borrowed_arg reports whether argument `i` of the call is `err`, and the called
+// function neither keeps nor returns it.
+fn (t &Transformer) or_err_is_borrowed_arg(id flat.NodeId, call flat.Node, callee flat.Node, i int) bool {
+	arg := t.a.child_node(&call, i)
+	if arg.kind != .ident || arg.value != 'err' { return false }
+	// A function value can be any function.
+	if callee.kind == .ident && t.var_type(callee.value) != 0 { return false }
+	name := t.tc.resolved_call_name(id) or { return false }
+	params := t.tc.fn_param_types[name] or { return false }
+	// The first parameter of a method is its receiver.
+	index := match params.len {
+		int(call.children_count) { i }
+		int(call.children_count) - 1 { i - 1 }
+		else { return false }
+	}
+	param := params[index]
+	return param is types.Interface
+		&& t.tc.ownership_parameter_borrows_temporary(name, index, param, flat.empty_node)
 }
 
 // make_err_drop_defer frees `err` on every exit of the or block, after a return
@@ -2607,7 +2700,7 @@ fn (mut t Transformer) lower_or_body_to_multi_return_stmts(body_id NodeId, targe
 fn (mut t Transformer) lower_or_body_to_multi_return_stmts_with_err_expr(body_id NodeId, target_name string, target_type_id u32, field_types []types.Type, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
-			return [t.make_test_aware_propagation_return(err_expr, body_id)]
+			return t.propagation_return_stmts(t.make_test_aware_propagation_return(err_expr, body_id))
 		}
 		return t.make_propagation_panic_stmts(mode, err_expr, body_id)
 	}
@@ -2779,7 +2872,7 @@ fn (mut t Transformer) lower_or_multi_return_expr(expr_id NodeId, target_name st
 fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id NodeId, target_name string, target_type_id u32, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
-			return [t.make_test_aware_propagation_return(err_expr, body_id)]
+			return t.propagation_return_stmts(t.make_test_aware_propagation_return(err_expr, body_id))
 		}
 		return t.make_propagation_panic_stmts(mode, err_expr, body_id)
 	}

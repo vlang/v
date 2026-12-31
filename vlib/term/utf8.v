@@ -57,8 +57,12 @@ pub fn utf8_len(c u8) int {
 // It uses the same width rules as utf8_str_visible_length. Cursor movement and
 // control characters are not simulated as terminal operations.
 pub fn printable_len(s string) int {
+	return utf8_str_visible_length(printable_text(s))
+}
+
+fn printable_text(s string) string {
 	if !s.contains('\x1b') {
-		return utf8_str_visible_length(s)
+		return s
 	}
 	mut visible := []u8{cap: s.len}
 	mut i := 0
@@ -70,7 +74,7 @@ pub fn printable_len(s string) int {
 			i++
 		}
 	}
-	return utf8_str_visible_length(visible.bytestr())
+	return visible.bytestr()
 }
 
 // skip_ansi returns the index just past the ANSI escape beginning at s[i].

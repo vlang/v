@@ -31,3 +31,21 @@ fn test_check_fs_reports_a_missing_directory_entry() {
 		assert false, 'a missing child must be reported'
 	}
 }
+
+fn test_check_fs_walk_uses_directory_order() {
+	mut mem := fs.memfs()
+	mem.mkdir_all('a', os.FileMode{})!
+	mem.write_file('a/b', 'child'.bytes())!
+	mem.write_file('a-b', 'sibling'.bytes())!
+	mem.write_file('!first', 'first'.bytes())!
+	check_fs(mem, [
+		file('a-b', 'sibling'),
+		file('a/b', 'child'),
+		dir('a'),
+		file('!first', 'first'),
+	])!
+}
+
+fn test_check_fs_with_explicit_root() {
+	check_fs(fs.memfs(), [dir('.')])!
+}

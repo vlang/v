@@ -618,6 +618,13 @@ fn collect_stage_built_name_patterns(source string, mut patterns map[string]bool
 			for after < source.len && source[after] in [` `, `\t`, `\n`] {
 				after++
 			}
+			// `start + 'import'.len` is integer arithmetic on a literal's length,
+			// not string concatenation.
+			if after + 4 <= source.len && source[after..after + 4] == '.len'
+				&& (after + 4 == source.len || (!source[after + 4].is_letter()
+					&& !source[after + 4].is_digit() && source[after + 4] != `_`)) {
+				continue
+			}
 			joined_before := before >= 0 && source[before] == `+`
 			joined_after := after + 1 < source.len && source[after] == `+`
 				&& source[after + 1] != `=`

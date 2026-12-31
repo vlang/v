@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // A template lowered into an IIFE (here because `$tmpl()` is a subexpression of `+`) whose
 // interpolation contains a lambda — `@{items.map(|item| item.name)}` — must NOT capture the lambda
@@ -8,8 +8,7 @@ import v.tempname
 // wrong shadowed one) and reject otherwise valid template code. Only the real outer local `items`
 // is captured.
 fn test_template_iife_does_not_capture_lambda_parameters() {
-	root := os.join_path(os.vtmp_dir(), 'v_tmpl_lambda_param_capture_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_tmpl_lambda_param_capture')!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'tlp' }\n") or { panic(err) }
 	os.write_file(os.join_path(root, 't.html'), '[@{items.map(|item| item.name).join(",")}]') or {

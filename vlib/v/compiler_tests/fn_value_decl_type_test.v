@@ -1,10 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn fn_value_new_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v_fn_value_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create('v_fn_value') or { panic(err) }
 }
 
 fn fn_value_write_project_file(root string, rel string, src string) {
@@ -25,34 +23,10 @@ fn fn_value_write_project(fixture_dir string, name string, files map[string]stri
 	return root
 }
 
-fn fn_value_compile_good_project(fixture_dir string, name string, input string, files map[string]string) string {
-	root := fn_value_write_project(fixture_dir, name, files)
-	good_bin := os.join_path(fixture_dir, 'v_${name}')
-	compile := os.exec([@VEXE, os.join_path(root, input), '-b', 'c', '-o', good_bin])
-	assert compile.exit_code == 0, '${name}: compile failed: ${compile.output}'
-	assert !compile.output.contains('C compilation failed'), '${name}: C compilation failed: ${compile.output}'
-	return good_bin
-}
-
 struct FnValueRuntimeCase {
 	name     string
 	source   string
 	expected string
-}
-
-fn fn_value_compile_good_batch(fixture_dir string, name string, cases []FnValueRuntimeCase) string {
-	mut files := map[string]string{}
-	mut imports := []string{cap: cases.len}
-	mut calls := []string{cap: cases.len}
-	for case in cases {
-		module_name := case.name
-		imports << 'import ${module_name}'
-		calls << "\t\t'${case.name}' { ${module_name}.exercise() }"
-		source := 'module ${module_name}\n\n' + case.source
-		files['${module_name}/fixture.v'] = source.replace_once('\nfn main()', '\npub fn exercise()')
-	}
-	files['main.v'] = "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
-	return fn_value_compile_good_project(fixture_dir, name, 'main.v', files)
 }
 
 fn fn_value_c_definition(generated string, function string) string {
@@ -88,13 +62,14 @@ const fn_value_callback_alias_src = 'module callbacks
 pub type Callback[T] = fn (T) int
 '
 
+// Keep the function/constant collision separate from the local fixtures' shadowed foo.
 fn imported_fn_value_project_files() map[string]string {
 	return {
 		'v.mod':                 "Module { name: 'fn_value_imported' }\n"
 		'callbacks/callbacks.v': fn_value_callback_alias_src
 		'collision/collision.v': 'module collision
 
-pub const foo = 7
+pub const score = 7
 '
 		'worker/worker.v':       "module worker
 
@@ -117,7 +92,7 @@ pub fn read_other(i int) !int {
 	return i + 50
 }
 "
-		'main.v':                "module main
+		'imported.v':            "module main
 
 import callbacks
 import collision
@@ -146,7 +121,7 @@ fn invoke(callback callbacks.Callback[int]) int {
 	return callback(21)
 }
 
-fn foo() int {
+fn score() int {
 	return 42
 }
 
@@ -154,7 +129,7 @@ fn take(callback fn () int) int {
 	return callback()
 }
 
-fn main() {
+fn case_imported() {
 	mut f := worker.inc
 	assert f(4) == 5
 	f = worker.dec
@@ -169,7 +144,7 @@ fn main() {
 	assert local_f == 7
 	println('imported-ok')
 	println(int_str(invoke(twice)))
-	println(int_str(take(foo) + collision.foo))
+	println(int_str(take(score) + collision.score))
 }
 "
 	}
@@ -402,10 +377,8 @@ println(int_str(take(foo)))
 }
 '
 
-fn test_local_fn_literal_decl_types_are_callable() {
-	fixture_dir := fn_value_new_fixture_dir()
-	defer { os.rmdir_all(fixture_dir) or {} }
-	cases := [
+fn fn_value_local_cases() []FnValueRuntimeCase {
+	return [
 		FnValueRuntimeCase{
 			name:     'fn_value_optional_void_local'
 			source:   optional_fn_src
@@ -528,7 +501,10 @@ fn main() {
 			expected: '42'
 		},
 	]
-	bin := fn_value_compile_good_batch(fixture_dir, 'fn_value_locals', cases)
+}
+
+fn test_local_fn_literal_decl_types_are_callable() {
+	bin := fn_value_runtime_binary()
 	generated := os.read_file(bin + '.c') or { panic(err) }
 	// Check the typedef used by each local declaration, since other cases emit their own.
 	fn_value_check_literal_pointer(generated, 'fn_value_optional_void_local', 'struct __v_result')
@@ -547,7 +523,7 @@ fn main() {
 	shadow_call := fn_value_c_definition(generated, 'void fn_value_local_call_shadows_global_return__exercise')
 	assert shadow_call.contains('i64 x ='), shadow_call
 	assert !shadow_call.contains('string x ='), shadow_call
-	for case in cases {
+	for case in fn_value_local_cases() {
 		run := os.exec([bin, case.name])
 		assert run.exit_code == 0, '${case.name}: run failed: ${run.output}'
 		assert run.output.trim_space() == case.expected, '${case.name}: expected `${case.expected}` in\n${run.output}'
@@ -618,11 +594,19 @@ fn main() {
 	assert diagnostics['variadic_fn_value_shadowed_by_plain_fn.v'] == ['expected 1 argument, but got 2'], output
 }
 
-fn test_main_and_imported_fn_values_keep_callable_types() {
-	fixture_dir := fn_value_new_fixture_dir()
-	defer { os.rmdir_all(fixture_dir) or {} }
+const fn_value_runtime_dir = fn_value_new_fixture_dir()
+
+fn testsuite_end() {
+	os.rmdir_all(fn_value_runtime_dir) or {}
+}
+
+// Both runtime tests can build the project first and inspect the same generated C.
+fn fn_value_runtime_binary() string {
+	bin := os.join_path(fn_value_runtime_dir, 'v_fn_value_callables') + $if windows { '.exe' } $else { '' }
+	if os.is_file(bin) {
+		return bin
+	}
 	mut files := imported_fn_value_project_files()
-	files['imported.v'] = files['main.v'].replace_once('\nfn main() {', '\nfn case_imported() {')
 	files['main_runtime.v'] = 'fn accept(value int) int {
 	return value + 1
 }
@@ -672,10 +656,23 @@ fn case_shadowed_calls() {
 	invoke_drop(record, 23)
 }
 '
+	cases := fn_value_local_cases()
+	mut imports := []string{cap: cases.len}
+	mut calls := []string{cap: cases.len}
+	for case in cases {
+		module_name := case.name
+		imports << 'import ${module_name}'
+		calls << "\t\t'${case.name}' { ${module_name}.exercise() }"
+		source := 'module ${module_name}\n\n' + case.source
+		files['${module_name}/fixture.v'] = source.replace_once('\nfn main()', '\npub fn exercise()')
+	}
 	files['main.v'] = "module main
+
+${imports.join('\n')}
 
 fn main() {
 	match arguments()[1] {
+${calls.join('\n')}
 		'main_runtime' { case_main_runtime() }
 		'imported' { case_imported() }
 		'shadowed_calls' { case_shadowed_calls() }
@@ -683,7 +680,15 @@ fn main() {
 	}
 }
 "
-	bin := fn_value_compile_good_project(fixture_dir, 'fn_value_callables', '.', files)
+	root := fn_value_write_project(fn_value_runtime_dir, 'fn_value_callables', files)
+	compile := os.exec([@VEXE, root, '-b', 'c', '-o', bin])
+	assert compile.exit_code == 0, compile.output
+	assert !compile.output.contains('C compilation failed'), compile.output
+	return bin
+}
+
+fn test_main_and_imported_fn_values_keep_callable_types() {
+	bin := fn_value_runtime_binary()
 	generated := os.read_file(bin + '.c') or { panic(err) }
 	assert !generated.contains('i64 f = worker__inc'), generated
 	assert !generated.contains('i64 loader = worker__read_ok'), generated

@@ -1,5 +1,7 @@
 `v watch` collects all .v files needed for a compilation, then when
 any of the .v source files change, it re-runs the compilation.
+It detects deleted files and rapid saves within one second. After a change,
+it refreshes the list of watched folders to include newly imported modules.
 
 Usage:
   v watch [--clear] [--ignore .db] [--add /path/to/a/file.v] [other V options] [run] program.v
@@ -21,7 +23,8 @@ Options:
                          the same folder.
 
   -o, --only-watch <string>
-                         Watch only files matching these glob patterns
+                         Watch only files matching these glob patterns.
+                         Both forms override the default veb filter.
                          The patterns are separated by `,`. Example for
                          a markdown renderer project:
                              v watch --only-watch=*.v,*.md run .

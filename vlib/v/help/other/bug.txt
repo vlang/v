@@ -1,4 +1,5 @@
 Open a prefilled bug report on GitHub.
+Source and output blocks use longer Markdown fences when the text contains backticks.
 
 Usage:
   v bug [options] FILE
@@ -6,3 +7,8 @@ Usage:
 Options:
   -v  Enable verbosity while gathering various information
   -y  Force the submission of the issue, even if an error occurred
+  -o, -output PATH  Use PATH for the compiled program, its run step and cleanup.
+                    End PATH with a slash to select an output directory.
+  -check, -check-syntax  Check without running or removing an executable.
+  -print-v-files, -print-watched-files, -dump-target
+                    List files or target information without running or removing a program.

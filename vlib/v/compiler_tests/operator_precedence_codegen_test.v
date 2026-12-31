@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // Locks in V's documented operator precedence (see the language reference,
 // Appendix II) for the v3 parser. `+ - | ^` all share the `sum` level and
@@ -55,8 +55,7 @@ fn test_operator_precedence_boundaries() {
 		PrecedenceCase{'int(true || false && false)', '1'},
 	]
 
-	dir := os.join_path(os.vtmp_dir(), 'v_prec_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_prec')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

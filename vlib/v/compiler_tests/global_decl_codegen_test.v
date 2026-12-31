@@ -1,10 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn global_decl_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v_global_decl_codegen_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create('v_global_decl_codegen') or { panic(err) }
 }
 
 fn global_decl_run_good(name string, source string) string {

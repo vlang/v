@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_fixed_slot_spread_variadic_call_rejects_trailing_args() {
-	dir := os.join_path(os.vtmp_dir(), 'v_variadic_call_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_variadic_call')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
@@ -26,8 +25,7 @@ fn main() {
 }
 
 fn test_variadic_calls_expand_fixed_slots_and_forward_arrays() {
-	dir := os.join_path(os.vtmp_dir(), 'v_variadic_call_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_variadic_call')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
@@ -93,8 +91,7 @@ fn main() {
 }
 
 fn test_source_var_with_generated_variadic_prefix_is_not_forwarded() {
-	dir := os.join_path(os.vtmp_dir(), 'v_variadic_call_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_variadic_call')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

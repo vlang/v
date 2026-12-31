@@ -2029,6 +2029,9 @@ fn test_string_wrap() {
 	assert 'Hello World'.wrap(width: 10, end: '<linea-break>') == 'Hello<linea-break>World'
 	assert 'The V programming language'.wrap(width: 20, end: '|') == 'The V programming|language'
 	assert 'Hello, my name is Carl and I am a delivery'.wrap(width: 20) == 'Hello, my name is\nCarl and I am a\ndelivery'
+	assert 'éééé éééé'.wrap(width: 10) == 'éééé éééé'
+	assert 'ееее ееее'.wrap(width: 10) == 'ееее ееее'
+	assert 'ééé ééé'.wrap(width: 5) == 'ééé\nééé'
 }
 
 fn test_hex() {

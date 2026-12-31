@@ -70,10 +70,18 @@ pub fn (mut s Scheduler) every(name string, interval time.Duration, f fn ()) &Jo
 	return job
 }
 
+fn valid_daily_time(hour int, minute int) bool {
+	return hour >= 0 && hour < 24 && minute >= 0 && minute < 60
+}
+
 // daily_at schedules `f` to run once a day at `hour:minute` under `name`.
 // The job fires when a tick lands inside its minute; a scheduler started
 // after today's time simply waits for tomorrow.
+// Invalid clock times panic before the job is registered.
 pub fn (mut s Scheduler) daily_at(name string, hour int, minute int, f fn ()) &Job {
+	if !valid_daily_time(hour, minute) {
+		panic('scheduler: daily_at requires an hour from 0 to 23 and a minute from 0 to 59')
+	}
 	job := &Job{
 		name:       name
 		f:          f

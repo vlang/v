@@ -1,5 +1,16 @@
 net/html is an **HTML Parser** written in pure V.
 
+Text between inline tags retains its spaces. Inside `title` and `textarea`, markup stays text
+until the matching end tag. End tags can include whitespace before `>`.
+CDATA sections contribute their contents as text, including embedded markup.
+
+Void elements such as `img` and `br` serialize without a closing tag.
+Text after a void element is a sibling. A `br` contributes a newline to `text()`.
+
+Text extraction and attribute values decode HTML character references once.
+Script, style, custom code tags and CDATA payloads stay literal. Serialization escapes
+attribute values and preserves the source spelling of character references in text.
+
 ## Usage
 
 ```v
@@ -52,6 +63,7 @@ Document searches include the root element in name, class, and attribute matches
 match all supplied class names and return elements in document order. Searches on a `Tag` inspect
 only its descendants.
 
+Tag name searches ignore case. Repeated attribute names keep their first value.
 Attribute searches match attributes by presence, including boolean attributes such as `disabled`
 and attributes with an empty value. Searching for an empty value matches only tags that have the
 attribute. Searches on a `Tag` recursively inspect its children.

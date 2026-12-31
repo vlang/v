@@ -3,7 +3,7 @@ import os
 
 struct FfiLifetimeCase {
 	name     string
-	batch    string
+	isolated bool
 	accepted bool
 	source   string
 }
@@ -15,160 +15,140 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 	cases := [
 		FfiLifetimeCase{
 			name:     'valid_pointer_args'
-			batch:    'valid_pointers'
 			accepted: true
 			source:   "@[nonnull: 'p']\nfn C.check_ptr(p &u8) int\nfn main() { s := 'hello'\n\tn := C.check_ptr(s.str)\n\tprintln(n) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'checked_optional'
-			batch:    'valid_optionals'
 			accepted: true
-			source:   "@[nonnull: 'p']\nfn C.check_ptr(p ?&u8) int\nfn maybe() ?&u8 {\n\treturn none\n}\nfn main() { s := 'hi'\n\tval := maybe()\n\tn := C.check_ptr(val or { s.str })\n\tprintln(n) }\n"
+			source:   "@[nonnull: 'p']\nfn C.check_optional_ptr(p ?&u8) int\nfn maybe() ?&u8 {\n\treturn none\n}\nfn main() { s := 'hi'\n\tval := maybe()\n\tn := C.check_optional_ptr(val or { s.str })\n\tprintln(n) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'unknown_unannotated'
+			isolated: true
 			accepted: true
 			source:   'fn C.other(p &u8) int\nfn main() { m := unsafe { C.other(nil) }\n\tprintln(m) }\n'
 		}
 		FfiLifetimeCase{
 			name:     'unannotated_program'
+			isolated: true
 			accepted: true
 			source:   "fn main() { println('ok') }\n"
 		}
 		FfiLifetimeCase{
 			name:     'callstyle'
 			accepted: true
-			source:   "@[nonnull('p')]\nfn C.check_ptr(p &u8) int\nfn main() { s := 'hi'\n\tn := C.check_ptr(s.str)\n\tprintln(n) }\n"
+			source:   "@[nonnull('p')]\nfn C.check_callstyle(p &u8) int\nfn main() { s := 'hi'\n\tn := C.check_callstyle(s.str)\n\tprintln(n) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'comma_list'
-			batch:    'valid_pointers'
 			accepted: true
 			source:   "@[nonnull: 'a, b']\nfn C.two(a &u8, b &u8) int\nfn main() { s := 'hi'\n\tn := C.two(s.str, s.str)\n\tprintln(n) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'len_of_valid'
-			batch:    'valid_pointers'
 			accepted: true
 			source:   "@[len_of: 'buf=n']\nfn C.copy_data(buf &u8, n int) int\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'returns_owned_valid'
-			batch:    'valid_pointers'
 			accepted: true
 			source:   "fn my_free(p voidptr) {\n\tunsafe { C.free(p) }\n}\n@[returns_owned: 'my_free']\nfn C.my_alloc(n int) voidptr\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'returns_borrowed_valid'
-			batch:    'valid_pointers'
 			accepted: true
 			source:   "@[returns_borrowed: 'p']\nfn C.get_str(p &u8) &u8\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'method_valid'
-			batch:    'valid_pointers'
 			accepted: true
 			source:   "struct Buf {\n\tmut:\n\t\tn int\n}\n@[nonnull: 'p']\nfn (b &Buf) write(p &u8) int {\n\treturn 0\n}\nfn main() { mut b := Buf{}\n\ts := 'hi'\n\tprintln(b.write(s.str)) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'nil_literal'
-			batch:    'invalid_calls'
 			accepted: false
 			source:   "@[nonnull: 'p']\nfn C.check_ptr(p &u8) int\nfn main() { val := unsafe { C.check_ptr(nil) }\n\tprintln(val) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'unsafe_nil'
 			accepted: false
-			source:   "@[nonnull: 'p']\nfn C.check_ptr(p &u8) int\nfn main() { n := C.check_ptr(unsafe { nil })\n\tprintln(n) }\n"
+			source:   "@[nonnull: 'p']\nfn C.check_unsafe_nil(p &u8) int\nfn main() { n := C.check_unsafe_nil(unsafe { nil })\n\tprintln(n) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'unchecked_optional'
-			batch:    'invalid_optionals'
 			accepted: false
-			source:   "@[nonnull: 'p']\nfn C.check_ptr(p ?&u8) int\nfn maybe() ?&u8 {\n\treturn none\n}\nfn main() { val := maybe()\n\tn := C.check_ptr(val)\n\tprintln(n) }\n"
+			source:   "@[nonnull: 'p']\nfn C.check_optional_ptr(p ?&u8) int\nfn maybe() ?&u8 {\n\treturn none\n}\nfn main() { val := maybe()\n\tn := C.check_optional_ptr(val)\n\tprintln(n) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'unknown_param'
-			batch:    'invalid_declarations'
 			accepted: false
-			source:   "@[nonnull: 'q']\nfn C.check_ptr(p &u8) int\nfn main() { println(1) }\n"
+			source:   "@[nonnull: 'q']\nfn C.check_unknown_param(p &u8) int\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'bad_len_of'
-			batch:    'invalid_declarations'
 			accepted: false
 			source:   "@[len_of: 'buf']\nfn C.copy_data(buf &u8, n int) int\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'unknown_releaser'
-			batch:    'invalid_declarations'
 			accepted: false
 			source:   "@[returns_owned: 'C.free_value']\nfn C.my_alloc(n int) voidptr\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'noescape_nil'
-			batch:    'valid_pointers'
 			accepted: true
 			source:   "@[noescape: 'p']\nfn C.use_ptr(p &u8) int\nfn main() { m := unsafe { C.use_ptr(nil) }\n\tprintln(m) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'noescape_optional'
-			batch:    'valid_optionals'
 			accepted: true
-			source:   "@[noescape: 'p']\nfn use_ptr(p ?&u8) int {\n\treturn if p == none { 0 } else { 1 }\n}\nfn main() {\n\tprintln(use_ptr(none))\n\tp := ?&u8(none)\n\tprintln(use_ptr(p))\n}\n"
+			source:   "@[noescape: 'p']\nfn use_optional_ptr(p ?&u8) int {\n\treturn if p == none { 0 } else { 1 }\n}\nfn main() {\n\tprintln(use_optional_ptr(none))\n\tp := ?&u8(none)\n\tprintln(use_optional_ptr(p))\n}\n"
 		}
 		FfiLifetimeCase{
 			name:     'noescape_nonnull_nil'
-			batch:    'invalid_calls'
 			accepted: false
 			source:   "@[noescape: 'p']\n@[nonnull: 'p']\nfn C.use_ptr(p &u8) int\nfn main() { println(unsafe { C.use_ptr(nil) }) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'noescape_unknown_param'
-			batch:    'invalid_declarations'
 			accepted: false
-			source:   "@[noescape: 'missing']\nfn C.use_ptr(p &u8) int\nfn main() { println(1) }\n"
+			source:   "@[noescape: 'missing']\nfn C.use_unknown_param(p &u8) int\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'closure_shadows_annotated_function'
-			batch:    'valid_pointers'
 			accepted: true
 			source:   "@[nonnull: 'p']\nfn callback(p ?&u8) int { return 1 }\nfn main() {\n\tcallback := fn (p ?&u8) int { return if p == none { 0 } else { 1 } }\n\tprintln(callback(none))\n}\n"
 		}
 		FfiLifetimeCase{
 			name:     'parameter_shadows_annotated_function'
-			batch:    'valid_optionals'
 			accepted: true
-			source:   "@[nonnull: 'p']\nfn callback(p ?&u8) int { return 1 }\nfn invoke(callback fn (?&u8) int) int { return callback(none) }\nfn main() {\n\tprintln(invoke(fn (p ?&u8) int { return if p == none { 0 } else { 1 } }))\n}\n"
+			source:   "@[nonnull: 'p']\nfn param_callback(p ?&u8) int { return 1 }\nfn invoke(param_callback fn (?&u8) int) int { return param_callback(none) }\nfn main() {\n\tprintln(invoke(fn (p ?&u8) int { return if p == none { 0 } else { 1 } }))\n}\n"
 		}
 		FfiLifetimeCase{
 			name:     'direct_annotated_function_none'
-			batch:    'invalid_calls'
 			accepted: false
-			source:   "@[nonnull: 'p']\nfn callback(p ?&u8) int { return 1 }\nfn main() { println(callback(none)) }\n"
+			source:   "@[nonnull: 'p']\nfn callback(p ?&u8) int { _ = p; return 1 }\nfn main() { println(callback(none)) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'generic_annotated_function_none'
-			batch:    'invalid_optionals'
 			accepted: false
-			source:   "@[nonnull: 'p']\nfn callback[T](p ?&u8, value T) int { return 1 }\nfn main() { println(callback[int](none, 1)) }\n"
+			source:   "@[nonnull: 'p']\nfn generic_callback[T](p ?&u8, value T) int { _ = p; _ = value; return 1 }\nfn main() { println(generic_callback[int](none, 1)) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'non_fn_target'
-			batch:    'invalid_declarations'
 			accepted: false
 			source:   "@[nonnull: 'p']\nstruct Foo {\n\tn int\n}\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'unknown_capability'
 			accepted: false
-			source:   "@[nonnull_extra: 'p']\nfn C.check_ptr(p &u8) int\nfn main() { println(1) }\n"
+			source:   "@[nonnull_extra: 'p']\nfn C.check_capability(p &u8) int\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'method_nil'
-			batch:    'invalid_calls'
 			accepted: false
-			source:   "struct Buf {\n\tmut:\n\t\tn int\n}\n@[nonnull: 'p']\nfn (b &Buf) write(p &u8) int {\n\treturn 0\n}\nfn main() { mut b := Buf{}\n\tm := unsafe { b.write(nil) }\n\tprintln(m) }\n"
+			source:   "struct Buf {\n\tmut:\n\t\tn int\n}\n@[nonnull: 'p']\nfn (b &Buf) write(p &u8) int {\n\t_ = p\n\treturn 0\n}\nfn main() { mut b := Buf{}\n\tm := unsafe { b.write(nil) }\n\tprintln(m) }\n"
 		}
 	]
 	// The standalone FastC parser must reject contracts it cannot check.
@@ -181,12 +161,18 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 		assert fastc_result.exit_code != 0 && fastc_result.output.contains('ffi'), fastc_result.output
 	}
 
-	// Only group compatible declarations. Keep the unannotated programs independent.
+	// Keep C names distinct within each batch and the unannotated programs independent.
 	// Custom flags may limit diagnostics or change how a directory is compiled.
 	batch := os.getenv('VFLAGS').trim_space() in ['', '-gc none']
 	mut groups := map[string][]FfiLifetimeCase{}
 	for case in cases {
-		name := if batch && case.batch != '' { case.batch } else { case.name }
+		name := if !batch || case.isolated {
+			case.name
+		} else if case.accepted {
+			'valid_pointers'
+		} else {
+			'rejected'
+		}
 		groups[name] << case
 	}
 	names := groups.keys()
@@ -205,10 +191,10 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 			group := groups[names[i]]
 			diagnostics := result.output.split_into_lines().filter(it.contains('@[ffi]'))
 			for case in group {
-				assert (result.exit_code == 0) == case.accepted, '${case.name} ${mode}: ${result.output}'
+				assert (result.exit_code == 0) == case.accepted, '${names[i]} ${mode}: ${result.output}'
 				if !case.accepted {
 					// A rejection in another file must not satisfy this case.
-					assert diagnostics.any(group.len == 1 || it.contains('${case.name}.c.v:')), '${case.name} ${mode}: ${result.output}'
+					assert diagnostics.any(group.len == 1 || os.file_name(it.all_before('.c.v:')) == case.name), '${case.name} ${mode}: ${result.output}'
 				}
 			}
 		}
@@ -247,16 +233,23 @@ fn test_ffi_lifetime_contracts_with_autofree() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	sources := [
-		"@[nonnull: 'p']\nfn C.review_count(p &u8) int\nfn main() {\n\ttext := 'hello'\n\tprintln(C.review_count(text.str))\n}\n",
-		"@[nonnull: 'p']\nfn handler(p &u8) int {\n\treturn 0\n}\nfn main() {\n\ts := 'hi'\n\tprintln(handler(s.str))\n}\n",
-	]
-	for i, program in sources {
-		source := os.join_path(root, 'autofree_${i}.v')
-		os.write_file(source, program) or { panic(err) }
-		output := os.join_path(root, 'autofree_${i}.c')
-		check_ffi_lifetime_modes('autofree ${i}', ['-autofree'], source, output)
-	}
+	source := os.join_path(root, 'main.c.v')
+	os.write_file(source, "@[nonnull: 'p']
+fn C.review_count(p &u8) int
+
+@[nonnull: 'p']
+fn handler(p &u8) int {
+	return 0
+}
+
+fn main() {
+	text := 'hello'
+	println(C.review_count(text.str))
+	s := 'hi'
+	println(handler(s.str))
+}
+") or { panic(err) }
+	check_ffi_lifetime_modes('autofree', ['-autofree'], source, os.join_path(root, 'autofree.c'))
 }
 
 fn test_ffi_lifetime_returns_owned_resolves_own_module() {
@@ -265,20 +258,32 @@ fn test_ffi_lifetime_returns_owned_resolves_own_module() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	releasers := ['release', 'resource.release']
-	for i, releaser in releasers {
-		os.write_file(os.join_path(root, 'resource', 'resource.v'),
-			"module resource\n@[returns_owned: '${releaser}']\npub fn acquire() voidptr {\n\treturn unsafe { nil }\n}\npub fn release(p voidptr) {}\n") or {
-			panic(err)
-		}
-		source := os.join_path(root, 'main_${i}.v')
-		os.write_file(source,
-			'import resource\nfn main() {\n\tp := resource.acquire()\n\tresource.release(p)\n\tprintln(1)\n}\n') or {
-			panic(err)
-		}
-		output := os.join_path(root, 'owned_${i}.c')
-		check_ffi_lifetime_modes('releaser ${releaser}', ['-gc', 'none'], source, output)
-	}
+	os.write_file(os.join_path(root, 'resource', 'resource.v'), "module resource
+
+@[returns_owned: 'release']
+pub fn acquire() voidptr {
+	return unsafe { nil }
+}
+
+@[returns_owned: 'resource.release']
+pub fn acquire_qualified() voidptr {
+	return unsafe { nil }
+}
+
+pub fn release(p voidptr) {}
+") or { panic(err) }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'import resource
+
+fn main() {
+	p := resource.acquire()
+	resource.release(p)
+	q := resource.acquire_qualified()
+	resource.release(q)
+	println(1)
+}
+') or { panic(err) }
+	check_ffi_lifetime_modes('releaser', ['-gc', 'none'], source, os.join_path(root, 'owned.c'))
 }
 
 fn test_ffi_lifetime_cannot_reuse_an_unsafe_cached_dependency() {

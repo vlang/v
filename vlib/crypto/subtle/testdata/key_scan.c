@@ -136,6 +136,12 @@ int key_scan_is_live(uintptr_t address) {
 	return 0;
 }
 
+// key_scan_live_count returns how many blocks allocated since `key_scan_begin` are not released.
+// Call it before `key_scan_end`. It returns -1 when the helper ran out of space.
+int key_scan_live_count(void) {
+	return key_scan_failed ? -1 : key_scan_block_count;
+}
+
 // key_scan_end stops recording and returns one bit for each pattern that was found,
 // or all bits when the helper ran out of space and cannot tell.
 uint64_t key_scan_end(void) {

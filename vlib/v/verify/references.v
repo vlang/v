@@ -73,6 +73,8 @@ fn (mut g Generator) address_of(node &flat.Node, mut state State) !Value {
 	if binding.value.typ != .record && !binding.value.typ.is_scalar() {
 		return g.failure(node, 'expected an integer, Boolean or struct reference target')
 	}
+	// A reference can outlive the statement that exposes the struct's headers.
+	if binding.array_lengths.len > 0 { g.escaped_headers[operand.value] = true }
 	return Value{ typ: .reference, target: operand.value }
 }
 
@@ -89,16 +91,35 @@ fn (g &Generator) check_local_effect(node &flat.Node) ! {
 	}
 }
 
-fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
+fn (mut g Generator) assignment_value(node &flat.Node, mut state State, mut array_lengths []ArrayFieldLength) !Value {
 	id := g.a.child(node, 1)
 	expr := g.a.node(id)
+	if expr.kind == .array_literal {
+		if source := g.scalar_spread_source(node, state) {
+			return g.scalar_spread_literal(expr, source, mut state)
+		}
+	}
 	if node.kind == .decl_assign {
 		if value := g.forwarded_opaque(id, state) { return value }
-		// Capture only the immutable local which owns the buffer. Copies
-		// of mutable fixed arrays can reuse an opaque term after writes.
 		lhs := g.a.child_node(node, 0)
+		// Match the checker's implicit slice clone on direct declarations.
+		// An unsafe block opts into sharing even if both locals are mutable.
+		if expr.kind in [.index, .paren, .block] && lhs.value != '_' {
+			slice := g.a.node(g.unwrap_value(id))
+			if source := g.scalar_slice_source(slice, state) {
+				if expr.kind == .index && (node.is_mut || lhs.is_mut || source.is_mut)
+					&& g.safe_slice_declaration(id) {
+					return g.array_view(slice, source.value, '', true, mut state)
+				}
+				// Parentheses and a single-expression unsafe block can also
+				// suppress the implicit clone. Keep the offset for later stores.
+				return g.array_view(slice, source.value, lhs.value, false, mut state)
+			}
+		}
+		// Save the destination of an immutable slice or literal. Copies
+		// of mutable fixed arrays can reuse an opaque term after writes.
 		if !node.is_mut && !lhs.is_mut && !expr.is_mut {
-			if expr.kind == .index && expr.value == 'range' && g.record_arrays.len > 0 {
+			if expr.kind == .index && expr.value == 'range' {
 				return g.string_slice(expr, lhs.value, mut state)
 			}
 			if expr.kind == .array_literal {
@@ -117,6 +138,9 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 				return g.unmodeled_channel(expr, mut state)
 			}
 			return g.new_channel(expr)
+		}
+		if expr.kind == .struct_init && !expr.is_mut {
+			return g.struct_literal_with_lengths(expr, '', false, mut state, mut array_lengths)
 		}
 		if expr.kind == .spawn_expr {
 			if !g.is_modeled_worker(expr, state) { return g.spawned_value(expr, mut state) }
@@ -144,13 +168,24 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 	} else if node.kind == .decl_assign {
 		g.expression_for_storage(id, .opaque, mut state)!
 	} else if node.op == .assign {
-		target := state.bindings[g.a.child_node(node, 0).value].value.typ
-		g.expression_for_storage(id, if target.is_float() { target } else { Scalar.void }, mut state)!
+		target := state.bindings[g.a.child_node(node, 0).value].value
+		if target.typ == .array {
+			g.array_assignment_value(id, target, mut state)!
+		} else {
+			g.expression_for_storage(id, if target.typ.is_float() {
+				target.typ
+			} else {
+				Scalar.void
+			}, mut state)!
+		}
 	} else {
 		g.expression(id, mut state)!
 	}
 	if value.typ in [.channel, .worker] {
 		return g.failure(node, 'channel and thread aliases are unsupported')
+	}
+	if node.kind == .decl_assign && value.typ == .record {
+		g.copy_record_array_lengths(id, '', mut state, mut array_lengths)
 	}
 	return value
 }

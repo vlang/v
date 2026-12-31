@@ -1,10 +1,9 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // test_unknown_function_stops_in_type_checker validates this v3 regression case.
 fn test_unknown_function_stops_in_type_checker() {
-	root := os.join_path(os.vtmp_dir(), 'v_unknown_fn_error_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_unknown_fn_error')!
 	defer { os.rmdir_all(root) or {} }
 	bad_bin := os.join_path(root, 'v_unknown_fn_error_input')
 	bad_src := bad_bin + '.v'

@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // Regression coverage for #28084: `for x in &arr` must bind elements by
 // reference, not by value. The checker's `for_in_iterable_yields_ref` used to
@@ -8,9 +8,7 @@ import v.tempname
 // through it were silently lost.
 
 fn for_in_ref_binding_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v_for_in_ref_binding_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create('v_for_in_ref_binding') or { panic(err) }
 }
 
 fn for_in_ref_binding_run_good(name string, src string) string {

@@ -75,3 +75,15 @@ fn test_mysql_stmt_reset_and_multi_result_reuse() {
 	assert statement.exec_one(['5'])!.val(0) == '5'
 	assert database.stats().open_connections == 1
 }
+
+fn test_mysql_driver_preserves_null_flags() {
+	legacy := mysql.Row{['x']}
+	assert legacy.val(0) == 'x'
+	mut vals := []?string{}
+	vals << none
+	vals << ''
+	source := mysql.NullableRow{ vals: vals }
+	row := nullable_from_options(DriverRow{source.values(), ['missing', 'present']}, source.vals)
+	assert row.val_opt(0) == none
+	assert row.val_opt(1)? == ''
+}

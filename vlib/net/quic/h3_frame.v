@@ -492,6 +492,7 @@ struct H3RequestStreamItem {
 @[heap]
 struct H3RequestStreamReader {
 mut:
+	paused    bool
 	pending   []u8
 	mode      H3RequestReaderMode
 	remaining u64

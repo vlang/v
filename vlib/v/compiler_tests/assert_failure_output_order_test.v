@@ -11,19 +11,15 @@ import os
 // buffering that the C runtime gives it, and then with stderr, stdout or both of them
 // fully buffered. A fully buffered stderr is what the C runtime on Windows has for a pipe;
 // setting it explicitly makes a report, that is not flushed, arrive late on every platform.
-const output_order_buffer_modes = ['', 'stderr', 'stdout', 'both']
+const output_order_buffer_modes = ['default', 'stderr', 'stdout', 'both']
 
-const output_order_buffer_env = 'V_OUTPUT_ORDER_BUFFER'
-
-const output_order_buffer_setup = "import os
-
-fn buffer_fully(stream &C.FILE) {
+const output_order_buffer_setup = "fn buffer_fully(stream &C.FILE) {
 	// The buffer has to outlive `main`: the stream is flushed again at exit.
 	unsafe { C.setvbuf(stream, &char(C.malloc(4096)), C._IOFBF, 4096) }
 }
 
 fn setup_buffers() {
-	mode := os.getenv('${output_order_buffer_env}')
+	mode := arguments()[1]
 	if mode in ['stderr', 'both'] {
 		buffer_fully(C.stderr)
 	}
@@ -151,18 +147,20 @@ fn output_order_lines(output string, source string) []string {
 	return lines
 }
 
+fn (child OutputOrderChild) build(output string, flags ...string) {
+	// Run all child tests even when VTEST_ONLY_FN selects a single parent test.
+	result := os.exec([@VEXE, '-no-memory-limit', '-run-only', '*', ...flags, '-o', output,
+		child.source])
+	assert result.exit_code == 0, result.output
+}
+
 // check_output_order builds the child once, and checks its output for every buffering.
 fn check_output_order(child OutputOrderChild, expected []string) {
 	base := os.join_path(child.dir, 'child')
 	exe := if os.user_os() == 'windows' { '${base}.exe' } else { base }
-	build := os.exec([@VEXE, '-no-memory-limit', '-o', base, child.source])
-	assert build.exit_code == 0, build.output
-	defer {
-		os.unsetenv(output_order_buffer_env)
-	}
+	child.build(base)
 	for mode in output_order_buffer_modes {
-		os.setenv(output_order_buffer_env, mode, true)
-		result := os.exec([exe])
+		result := os.exec([exe, mode])
 		assert result.exit_code == 1, 'buffered: `${mode}`\n${result.output}'
 		lines := output_order_lines(result.output, child.source)
 		assert lines == expected, 'buffered: `${mode}`\n${result.output}'
@@ -172,8 +170,7 @@ fn check_output_order(child OutputOrderChild, expected []string) {
 // output_order_windows_c returns the C, that is generated for the child on Windows.
 fn output_order_windows_c(child OutputOrderChild) string {
 	c_path := os.join_path(child.dir, 'child.c')
-	generate := os.exec([@VEXE, '-no-memory-limit', '-os', 'windows', '-o', c_path, child.source])
-	assert generate.exit_code == 0, generate.output
+	child.build(c_path, '-os', 'windows')
 	c := os.read_file(c_path) or { panic(err) }
 	return c.replace('\r\n', '\n')
 }

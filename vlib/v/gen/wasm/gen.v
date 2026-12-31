@@ -153,13 +153,47 @@ fn (g &Gen) bits_intrinsic_source_sig_ok(f FnInfo, width int) bool {
 	return false
 }
 
-fn (g &Gen) sqrt_intrinsic_op(f FnInfo) u8 {
-	if f.name !in ['sqrt', 'sqrtf'] || g.vroot.len == 0 || f.file.len == 0
-		|| os.real_path(f.file) != os.real_path(os.join_path(g.vroot, 'vlib', 'math', 'sqrt.v')) {
+fn (g &Gen) is_verified_intrinsic_fn(f FnInfo) bool {
+	if f.module == 'math' {
+		return g.math_float_intrinsic_op(f) != 0
+	}
+	if f.module in ['bits', 'math.bits'] {
+		op, width := bits_intrinsic_leaf_op(f.name)
+		return op != 0 && is_vlib_math_bits_file(f.file, g.vroot)
+			&& g.bits_intrinsic_source_sig_ok(f, width)
+	}
+	return false
+}
+
+fn (g &Gen) math_float_intrinsic_op(f FnInfo) u8 {
+	if g.vroot.len == 0 || f.file.len == 0 {
+		return 0
+	}
+	real_file := os.real_path(f.file)
+	mut expected := ''
+	mut op := u8(0)
+	if f.name in ['sqrt', 'sqrtf'] {
+		if real_file != os.real_path(os.join_path(g.vroot, 'vlib', 'math', 'sqrt.v')) {
+			return 0
+		}
+		expected = if f.name == 'sqrt' { 'f64' } else { 'f32' }
+		op = if f.name == 'sqrt' { u8(0x9f) } else { u8(0x91) }
+	} else if f.name in ['floor', 'floorf', 'ceil', 'trunc', 'round_to_even'] {
+		if real_file != os.real_path(os.join_path(g.vroot, 'vlib', 'math', 'floor.v')) {
+			return 0
+		}
+		expected = if f.name == 'floorf' { 'f32' } else { 'f64' }
+		op = match f.name {
+			'floor' { u8(0x9c) }
+			'floorf' { u8(0x8e) }
+			'ceil' { u8(0x9b) }
+			'trunc' { u8(0x9d) }
+			else { u8(0x9e) }
+		}
+	} else {
 		return 0
 	}
 	node := g.a.nodes[int(f.node_id)]
-	expected := if f.name == 'sqrt' { 'f64' } else { 'f32' }
 	if node.kind != .fn_decl || node.is_static_type_method() || node.generic_params().len > 0
 		|| node.typ_text() != expected || f.params.len != 1 {
 		return 0
@@ -167,7 +201,7 @@ fn (g &Gen) sqrt_intrinsic_op(f FnInfo) u8 {
 	for i in 0 .. node.children_count {
 		child := g.a.child_node(&node, i)
 		if child.kind == .param && child.typ_text() == expected {
-			return if f.name == 'sqrt' { u8(0x9f) } else { u8(0x91) }
+			return op
 		}
 	}
 	return 0
@@ -204,7 +238,7 @@ pub:
 // ssa_configuration collects export and initialization metadata without emitting instructions.
 pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 	g.collect_imports()
-	fns := g.collect_user_fns()
+	fns, indirect_refs := g.collect_user_fns_with_indirect()
 	imports := g.collect_wasm_imports()!
 	mut exports := map[string]string{}
 	// SSA supplies its own runtime helpers. AST reachability includes C runtime
@@ -245,19 +279,26 @@ pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 	mut bits_intrinsics := map[string]u8{}
 	for f in fns {
 		key := qualified_fn_key(f.module, f.name)
-		exports[key] = g.explicit_export_fn_name(f) or { export_fn_name(f.module, f.name) }
 		used[key] = true
+		mut is_intrinsic := false
 		if f.module == 'math' {
-			op := g.sqrt_intrinsic_op(f)
+			op := g.math_float_intrinsic_op(f)
 			if op != 0 {
 				bits_intrinsics[key] = op
+				is_intrinsic = true
 			}
 		} else if f.module in ['bits', 'math.bits'] {
 			op, width := bits_intrinsic_leaf_op(f.name)
 			if op != 0 && is_vlib_math_bits_file(f.file, g.vroot)
 				&& g.bits_intrinsic_source_sig_ok(f, width) {
 				bits_intrinsics[key] = op
+				is_intrinsic = true
 			}
+		}
+		explicit_export := g.explicit_export_fn_name(f)
+		if !is_intrinsic || key in indirect_refs || explicit_export != none
+			|| f.module in ['', 'main'] {
+			exports[key] = explicit_export or { export_fn_name(f.module, f.name) }
 		}
 		if f.name == 'main' && f.module in ['', 'main'] {
 			main_fn = key
@@ -483,6 +524,11 @@ pub fn (mut g Gen) write(path string) ! {
 // ---- function collection ----
 
 fn (mut g Gen) collect_user_fns() []FnInfo {
+	fns, _ := g.collect_user_fns_with_indirect()
+	return fns
+}
+
+fn (mut g Gen) collect_user_fns_with_indirect() ([]FnInfo, map[string]bool) {
 	// 1. Gather every candidate (primitive-signature, non-generic) function in
 	//    user code, keyed by qualified name, preserving source order.
 	mut candidates := map[string]FnInfo{}
@@ -516,19 +562,25 @@ fn (mut g Gen) collect_user_fns() []FnInfo {
 				if node.generic_params().len > 0 || node.value == '' {
 					continue
 				}
+				spec_mod := g.a.specialized_fn_modules[i] or { '' }
+				spec_file := g.a.specialized_fn_files[i] or { '' }
+				eff_mod := if spec_mod.len > 0 { spec_mod } else { cur_module }
+				eff_file := if spec_file.len > 0 { spec_file } else { cur_file }
 				// Prefer the import path (distinguishes same-leaf modules); fall
 				// back to the module declaration name if no import matched.
-				mod_key := if cur_module_path != '' {
+				mod_key := if spec_mod.len > 0 {
+					spec_mod
+				} else if cur_module_path != '' {
 					cur_module_path
-				} else if cur_module != '' && cur_module != 'main' {
-					cur_module
+				} else if eff_mod != '' && eff_mod != 'main' {
+					eff_mod
 				} else {
 					''
 				}
-				if info := g.fn_info(node, flat.NodeId(i), mod_key, cur_file) {
+				if info := g.fn_info(node, flat.NodeId(i), mod_key, eff_file) {
 					fi := FnInfo{
 						...info
-						decl_module: cur_module
+						decl_module: eff_mod
 					}
 					key := qualified_fn_key(mod_key, node.value)
 					if key !in candidates {
@@ -542,12 +594,10 @@ fn (mut g Gen) collect_user_fns() []FnInfo {
 	}
 
 	// 2. Seed with every main-module candidate (all of them are compiled and
-	//    exported), then BFS-follow direct calls into imported-module
-	//    candidates. This deliberately ignores markused reachability: builtins
-	//    such as strconv__format_int are intercepted by the print path and
-	//    never emitted as real calls, so their numeric helpers must not be
-	//    pulled in.
+	//    exported), then BFS-follow direct calls and indirect function references
+	//    into imported-module candidates.
 	mut reached := map[string]bool{}
+	mut indirect_refs := map[string]bool{}
 	mut work := []string{}
 	for key in order {
 		f := candidates[key]
@@ -574,7 +624,7 @@ fn (mut g Gen) collect_user_fns() []FnInfo {
 			if child.kind in [.expr_stmt, .assign, .decl_assign, .selector_assign, .index_assign,
 				.for_stmt, .for_in_stmt, .if_expr, .assert_stmt, .defer_stmt, .block] {
 				g.collect_call_keys(child_id, '', file_node.value, candidates, mut script_keys,
-					0)
+					mut indirect_refs, 0)
 			}
 		}
 	}
@@ -600,11 +650,23 @@ fn (mut g Gen) collect_user_fns() []FnInfo {
 			work << key
 		}
 	}
+	mut walked := map[string]bool{}
 	for work.len > 0 {
-		f := candidates[work.pop()]
-		for callee_key in g.called_candidate_keys(f, candidates) {
+		key := work.pop()
+		if key in walked {
+			continue
+		}
+		f := candidates[key]
+		if g.is_verified_intrinsic_fn(f) && key !in indirect_refs
+			&& g.explicit_export_fn_name(f) == none {
+			continue
+		}
+		walked[key] = true
+		for callee_key in g.called_candidate_keys(f, candidates, mut indirect_refs) {
 			if callee_key !in reached {
 				reached[callee_key] = true
+			}
+			if callee_key !in walked {
 				work << callee_key
 			}
 		}
@@ -617,14 +679,15 @@ fn (mut g Gen) collect_user_fns() []FnInfo {
 			out << candidates[key]
 		}
 	}
-	return out
+	return out, indirect_refs
 }
 
 // called_candidate_keys returns the qualified keys of candidate functions called
 // or referenced inside f's body. Runtime functions outside candidates are ignored.
-fn (g &Gen) called_candidate_keys(f FnInfo, candidates map[string]FnInfo) []string {
+fn (g &Gen) called_candidate_keys(f FnInfo, candidates map[string]FnInfo, mut indirect_refs map[string]bool) []string {
 	mut keys := []string{}
-	g.collect_call_keys(f.node_id, f.module, f.file, candidates, mut keys, 0)
+	g.collect_call_keys(f.node_id, f.module, f.file, candidates, mut keys, mut indirect_refs,
+		0)
 	return keys
 }
 
@@ -650,12 +713,56 @@ fn (g &Gen) selector_path(node &flat.Node) string {
 // checker ever let one through.
 const const_expansion_depth_limit = 8
 
-fn (g &Gen) collect_call_keys(id flat.NodeId, cur_mod string, cur_file string, candidates map[string]FnInfo, mut keys []string, depth int) {
+fn (g &Gen) collect_call_keys(id flat.NodeId, cur_mod string, cur_file string, candidates map[string]FnInfo, mut keys []string, mut indirect_refs map[string]bool, depth int) {
 	node := g.a.nodes[int(id)]
+	if node.kind == .call && node.children_count > 0 {
+		mut found_direct := false
+		if resolved := g.tc.resolved_call_name(id) {
+			for key in [resolved, resolved.replace('__', '.'), qualified_fn_key(cur_mod, resolved)] {
+				if key in candidates {
+					keys << key
+					found_direct = true
+					break
+				}
+			}
+		}
+		callee_id := g.a.child(&node, 0)
+		callee := g.a.nodes[int(callee_id)]
+		if !found_direct {
+			for key in g.resolve_call_keys(&callee, cur_mod, cur_file) {
+				if key in candidates {
+					keys << key
+					break
+				}
+			}
+		}
+		if callee.kind in [.ident, .selector] {
+			if callee.kind == .selector && callee.children_count > 0 {
+				base_id := g.a.child(&callee, 0)
+				base := g.a.nodes[int(base_id)]
+				if g.selector_path(&base) == '' {
+					g.collect_call_keys(base_id, cur_mod, cur_file, candidates, mut keys,
+						mut indirect_refs, depth)
+				}
+			}
+		} else {
+			g.collect_call_keys(callee_id, cur_mod, cur_file, candidates, mut keys,
+				mut indirect_refs, depth)
+		}
+		for i in 1 .. node.children_count {
+			cid := g.a.child(&node, i)
+			if int(cid) >= 0 {
+				g.collect_call_keys(cid, cur_mod, cur_file, candidates, mut keys,
+					mut indirect_refs, depth)
+			}
+		}
+		return
+	}
 	if name := g.tc.resolved_fn_value_name(id) {
 		for key in [name, name.replace('__', '.'), qualified_fn_key(cur_mod, name)] {
 			if key in candidates {
 				keys << key
+				indirect_refs[key] = true
 				break
 			}
 		}
@@ -678,25 +785,17 @@ fn (g &Gen) collect_call_keys(id flat.NodeId, cur_mod string, cur_file string, c
 					owner_file := g.a.source_files[int(expr.pos.id)] or { break }
 					owner_mod := g.module_path_for_file(owner_file.name)
 					g.collect_call_keys(expr_id, owner_mod, owner_file.name, candidates,
-						mut keys, depth + 1)
+						mut keys, mut indirect_refs, depth + 1)
 					break
 				}
-			}
-		}
-	}
-	if node.kind == .call && node.children_count > 0 {
-		callee := g.a.child_node(&node, 0)
-		for key in g.resolve_call_keys(callee, cur_mod, cur_file) {
-			if key in candidates {
-				keys << key
-				break
 			}
 		}
 	}
 	for i in 0 .. node.children_count {
 		cid := g.a.child(&node, i)
 		if int(cid) >= 0 {
-			g.collect_call_keys(cid, cur_mod, cur_file, candidates, mut keys, depth)
+			g.collect_call_keys(cid, cur_mod, cur_file, candidates, mut keys,
+				mut indirect_refs, depth)
 		}
 	}
 }
@@ -1517,7 +1616,7 @@ fn (mut g Gen) gen_expr(id flat.NodeId) WType {
 				return g.global_wtype[gkey]
 			}
 			// Top-level consts are inlined from their recorded value expression.
-			if cid := g.const_value_node(node.value) {
+			if cid := g.ident_const_node(node) {
 				return g.gen_expr(cid)
 			}
 			g.warn('unknown ident: ${node.value}')
@@ -1566,7 +1665,7 @@ fn (mut g Gen) gen_expr(id flat.NodeId) WType {
 // selector_const_node resolves a `module.name` selector to a top-level const's
 // value expression. v3 keys module consts by the module declaration name, so we
 // try the literal base, the resolved import path and its last component, then
-// the bare field name as an unambiguous suffix.
+// the bare field name, for a const of main or builtin.
 fn (g &Gen) selector_const_node(node flat.Node) ?flat.NodeId {
 	if node.children_count == 0 {
 		return none
@@ -1585,11 +1684,22 @@ fn (g &Gen) selector_const_node(node flat.Node) ?flat.NodeId {
 	return g.const_value_node(field)
 }
 
-// const_value_node resolves an identifier to the value expression of a
-// top-level const, if any (numeric/bool consts are inlined at the use site).
+// ident_const_node resolves an identifier to the value expression of the
+// top-level const that it names, if any (numeric/bool consts are inlined at the
+// use site).
+fn (g &Gen) ident_const_node(node &flat.Node) ?flat.NodeId {
+	key := g.tc.const_key_for_ident(node)?
+	return g.tc.const_exprs[key] or { return none }
+}
+
+// const_value_node returns the value expression of the const with the key `name`,
+// or with the module-qualified suffix `name`.
 fn (g &Gen) const_value_node(name string) ?flat.NodeId {
 	if cid := g.tc.const_exprs[name] {
 		return cid
+	}
+	if !name.contains('.') {
+		return none
 	}
 	if key := g.tc.const_suffixes[name] {
 		if key.len > 0 {
@@ -2196,7 +2306,7 @@ fn (g &Gen) fold_const_int(id flat.NodeId) i64 {
 		}
 		.ident {
 			// A constant referenced by name folds to its own constant value.
-			if cid := g.const_value_node(n.value) {
+			if cid := g.ident_const_node(n) {
 				return g.fold_const_int(cid)
 			}
 		}
@@ -2399,7 +2509,7 @@ fn (g &Gen) fold_const_float(id flat.NodeId) f64 {
 			return f64(parse_int_literal(n.value))
 		}
 		.ident {
-			if cid := g.const_value_node(n.value) {
+			if cid := g.ident_const_node(n) {
 				return g.fold_const_float(cid)
 			}
 		}

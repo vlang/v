@@ -1,0 +1,7 @@
+fn main() {
+	println($d(5, 5))
+	println($env(5))
+	println($d(, 1))
+	println($env('A' + 'B'))
+	println($d('foo' + 'bar', 1))
+}

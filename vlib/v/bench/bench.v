@@ -2,6 +2,7 @@ module bench
 
 import os
 import runtime
+import strings
 import sync
 import time
 
@@ -15,13 +16,30 @@ const memory_monitor_interval = 10 * time.millisecond
 // Step represents step data used by bench.
 pub struct Step {
 pub:
-	name              string
-	time_us           i64
-	ram_kb            i64
-	stage_peak_ram_kb i64
-	peak_ram_kb       i64
-	allocation_count  u64
-	allocated_bytes   u64
+	name                   string
+	time_us                i64
+	ram_kb                 i64
+	stage_peak_ram_kb      i64
+	peak_ram_kb            i64
+	allocation_count       u64
+	allocated_bytes        u64
+	measured_inside_parent bool
+}
+
+// PerfAlarm describes a compiler performance anomaly detected from stage timings or cache metrics.
+pub struct PerfAlarm {
+pub:
+	code    string
+	message string
+}
+
+// CacheRatio summarizes hit/miss efficiency for one compiler cache.
+pub struct CacheRatio {
+pub:
+	name          string
+	hits          i64
+	misses        i64
+	hit_ratio_pct f64
 }
 
 // StepPart describes one measured part of a pipeline step.
@@ -84,6 +102,7 @@ mut:
 	memory_monitor_started  bool
 	show_instructions       bool
 	last_instructions       u64
+	timings_json            bool
 }
 
 // new creates a new value for bench.
@@ -136,6 +155,13 @@ pub fn (mut b Bench) set_quiet() {
 pub fn (mut b Bench) enable_instruction_counts() {
 	b.show_instructions = true
 	b.last_instructions = current_instruction_count() or { 0 }
+}
+
+// enable_timings_json configures the benchmark to emit a structured JSON telemetry
+// line instead of the human-readable ASCII summary table.
+pub fn (mut b Bench) enable_timings_json() {
+	b.timings_json = true
+	b.quiet = true
 }
 
 // start_memory_monitor starts the compiler memory safety watchdog.
@@ -292,7 +318,7 @@ pub fn (b &Bench) current_step_time_us() i64 {
 // account for their full wall time.
 pub fn (mut b Bench) step_measured(name string, elapsed_us i64) {
 	allocations := current_allocation_stats()
-	b.report_step(name, false, elapsed_us, 0, 0, allocations.enabled, false, '')
+	b.report_step(name, false, elapsed_us, 0, 0, allocations.enabled, false, true, '')
 }
 
 // step_parallel records a pipeline step, appending "(parallel)" to its name
@@ -303,7 +329,7 @@ pub fn (mut b Bench) step_parallel(name string, parallel bool) {
 	instructions := b.step_instructions()
 	b.report_step(name, parallel, elapsed_us,
 		allocations.allocation_count - b.last_allocation_count,
-		allocations.allocated_bytes - b.last_allocated_bytes, allocations.enabled, true,
+		allocations.allocated_bytes - b.last_allocated_bytes, allocations.enabled, true, false,
 		instructions)
 	b.finish_step_report()
 }
@@ -346,14 +372,14 @@ pub fn (mut b Bench) step_parts(parts []StepPart) {
 			''
 		}
 		b.report_step(part.name, part.parallel, part.time_us, allocation_count, allocated_bytes,
-			allocations.enabled, false, part_instructions)
+			allocations.enabled, false, false, part_instructions)
 		reported_allocation_count += allocation_count
 		reported_allocated_bytes += allocated_bytes
 	}
 	b.finish_step_report()
 }
 
-fn (mut b Bench) report_step(name string, parallel bool, elapsed_us i64, allocation_count u64, allocated_bytes u64, allocations_enabled bool, has_stage_peak bool, instructions string) {
+fn (mut b Bench) report_step(name string, parallel bool, elapsed_us i64, allocation_count u64, allocated_bytes u64, allocations_enabled bool, has_stage_peak bool, measured_inside_parent bool, instructions string) {
 	label := if parallel { '${name} (parallel)' } else { name }
 	ram_kb := current_rss_kb()
 	stage_peak_ram_kb := if has_stage_peak { b.finish_stage_memory(ram_kb) } else { i64(0) }
@@ -386,13 +412,14 @@ fn (mut b Bench) report_step(name string, parallel bool, elapsed_us i64, allocat
 		println('  ${label:-20s} ${ms:8.2f} ms   ${ram_mb:6.0f} MB RSS${footprint_suffix}${stage_peak_suffix}   ${peak_ram_mb:6.0f} MB peak${allocation_suffix}${instruction_suffix(instructions)}')
 	}
 	b.steps << Step{
-		name:              label
-		time_us:           elapsed_us
-		ram_kb:            ram_kb
-		stage_peak_ram_kb: stage_peak_ram_kb
-		peak_ram_kb:       peak_ram_kb
-		allocation_count:  allocation_count
-		allocated_bytes:   allocated_bytes
+		name:                   label
+		time_us:                elapsed_us
+		ram_kb:                 ram_kb
+		stage_peak_ram_kb:      stage_peak_ram_kb
+		peak_ram_kb:            peak_ram_kb
+		allocation_count:       allocation_count
+		allocated_bytes:        allocated_bytes
+		measured_inside_parent: measured_inside_parent
 	}
 }
 
@@ -480,12 +507,268 @@ fn print_metric(metric Metric) {
 	println('    ${metric.name:-28s} ${metric.value}${suffix}')
 }
 
+// accounted_time_us returns the sum of non-overlapping pipeline step durations.
+pub fn (b &Bench) accounted_time_us() i64 {
+	mut total := i64(0)
+	for step in b.steps {
+		if !step.measured_inside_parent {
+			total += step.time_us
+		}
+	}
+	return total
+}
+
+// unaccounted_time_us returns wall time not attributed to any disjoint pipeline step.
+pub fn (b &Bench) unaccounted_time_us(wall_us i64) i64 {
+	accounted := b.accounted_time_us()
+	return if wall_us > accounted { wall_us - accounted } else { 0 }
+}
+
+// metric_value looks up the latest recorded value for `name`.
+pub fn (b &Bench) metric_value(name string) ?i64 {
+	for i := b.metrics.len - 1; i >= 0; i-- {
+		if b.metrics[i].name == name {
+			return b.metrics[i].value
+		}
+	}
+	return none
+}
+
+// cache_ratios computes hit/miss ratios for compiler caches that saw activity.
+pub fn (b &Bench) cache_ratios() []CacheRatio {
+	mut ratios := []CacheRatio{}
+	type_hits := b.metric_value('type parse cache hits') or { 0 }
+	type_misses := b.metric_value('type parse cache misses') or { 0 }
+	if type_hits + type_misses > 0 {
+		ratios << CacheRatio{
+			name:          'type_parse_cache'
+			hits:          type_hits
+			misses:        type_misses
+			hit_ratio_pct: f64(type_hits) * 100.0 / f64(type_hits + type_misses)
+		}
+	}
+	c_type_hits := b.metric_value('C type cache hits') or { 0 }
+	c_type_misses := b.metric_value('C type cache misses') or { 0 }
+	if c_type_hits + c_type_misses > 0 {
+		ratios << CacheRatio{
+			name:          'c_type_cache'
+			hits:          c_type_hits
+			misses:        c_type_misses
+			hit_ratio_pct: f64(c_type_hits) * 100.0 / f64(c_type_hits + c_type_misses)
+		}
+	}
+	c_obj_hits := (b.metric_value('C object content-key hits') or { 0 }) +
+		(b.metric_value('C object manifest hits') or { 0 })
+	c_obj_misses := b.metric_value('C object cache misses') or { 0 }
+	if c_obj_hits + c_obj_misses > 0 {
+		ratios << CacheRatio{
+			name:          'c_object_cache'
+			hits:          c_obj_hits
+			misses:        c_obj_misses
+			hit_ratio_pct: f64(c_obj_hits) * 100.0 / f64(c_obj_hits + c_obj_misses)
+		}
+	}
+	return ratios
+}
+
+const perf_stage_unexplained_min_ms = i64(1000)
+const perf_c_obj_bypass_min_requests = i64(20)
+
+// perf_alarms evaluates Blood-inspired compiler performance alarms over timings and cache metrics.
+pub fn (b &Bench) perf_alarms(wall_us i64) []PerfAlarm {
+	mut alarms := []PerfAlarm{}
+	wall_ms := if wall_us > 0 { wall_us / 1000 } else { 0 }
+	unexplained_ms := b.unaccounted_time_us(wall_us) / 1000
+	if unexplained_ms > perf_stage_unexplained_min_ms && unexplained_ms > wall_ms / 4 {
+		alarms << PerfAlarm{
+			code:    'stage_unexplained'
+			message: 'unexplained wall time ${unexplained_ms}ms exceeds 25% of ${wall_ms}ms total'
+		}
+	}
+	c_obj_reqs := b.metric_value('C object cache requests') or { 0 }
+	c_obj_direct := b.metric_value('C object cache direct') or { 0 }
+	c_obj_ck_hits := b.metric_value('C object content-key hits') or { 0 }
+	c_obj_man_hits := b.metric_value('C object manifest hits') or { 0 }
+	if c_obj_reqs >= perf_c_obj_bypass_min_requests && c_obj_ck_hits == 0 && c_obj_man_hits == 0
+		&& c_obj_direct < c_obj_reqs {
+		alarms << PerfAlarm{
+			code:    'c_obj_cache_bypass'
+			message: '${c_obj_reqs} C object cache requests with 0 hits (${c_obj_direct} direct)'
+		}
+	}
+	type_hits := b.metric_value('type parse cache hits') or { 0 }
+	type_misses := b.metric_value('type parse cache misses') or { 0 }
+	type_total := type_hits + type_misses
+	if type_total >= 100 && type_hits * 4 < type_total {
+		alarms << PerfAlarm{
+			code:    'low_type_cache_hit_ratio'
+			message: 'type parse cache hit ratio below 25% (${type_hits}/${type_total})'
+		}
+	}
+	return alarms
+}
+
+// perf_warn_line_at formats a single stderr warning line when alarms fire, or '' if clean.
+pub fn (b &Bench) perf_warn_line_at(wall_us i64) string {
+	alarms := b.perf_alarms(wall_us)
+	if alarms.len == 0 {
+		return ''
+	}
+	mut codes := []string{cap: alarms.len}
+	for alarm in alarms {
+		codes << alarm.code
+	}
+	wall_ms := if wall_us > 0 { wall_us / 1000 } else { 0 }
+	return 'perf warning (${wall_ms}ms): ${codes.join(', ')}'
+}
+
+fn bench_json_escape(s string) string {
+	mut out := strings.new_builder(s.len + 4)
+	for i in 0 .. s.len {
+		ch := s[i]
+		match ch {
+			`"` {
+				out.write_string('\\"')
+			}
+			`\\` {
+				out.write_string('\\\\')
+			}
+			`\n` {
+				out.write_string('\\n')
+			}
+			`\r` {
+				out.write_string('\\r')
+			}
+			`\t` {
+				out.write_string('\\t')
+			}
+			else {
+				if ch < 0x20 {
+					out.write_string('\\u00')
+					out.write_u8('0123456789abcdef'[int(ch >> 4)])
+					out.write_u8('0123456789abcdef'[int(ch & 0xf)])
+				} else {
+					out.write_u8(ch)
+				}
+			}
+		}
+	}
+	return out.str()
+}
+
+// telemetry_json renders a structured single-line JSON summary of the current benchmark state.
+pub fn (b &Bench) telemetry_json() string {
+	return b.telemetry_json_at(b.total_sw.elapsed().microseconds())
+}
+
+// telemetry_json_at renders a structured single-line JSON telemetry summary for `wall_us`.
+pub fn (b &Bench) telemetry_json_at(wall_us i64) string {
+	accounted_us := b.accounted_time_us()
+	unaccounted_us := b.unaccounted_time_us(wall_us)
+	ratios := b.cache_ratios()
+	alarms := b.perf_alarms(wall_us)
+	mut out := strings.new_builder(512)
+	out.write_string('{"schema":1,"wall_ms":')
+	out.write_string('${f64(wall_us) / 1000.0:.2f}')
+	out.write_string(',"accounted_ms":')
+	out.write_string('${f64(accounted_us) / 1000.0:.2f}')
+	out.write_string(',"unaccounted_ms":')
+	out.write_string('${f64(unaccounted_us) / 1000.0:.2f}')
+	out.write_string(',"steps":[')
+	for i, step in b.steps {
+		if i > 0 {
+			out.write_u8(`,`)
+		}
+		out.write_string('{"name":"')
+		out.write_string(bench_json_escape(step.name))
+		out.write_string('","ms":')
+		out.write_string('${f64(step.time_us) / 1000.0:.2f}')
+		out.write_string(',"ram_kb":${step.ram_kb},"stage_peak_ram_kb":${step.stage_peak_ram_kb},"peak_ram_kb":${step.peak_ram_kb},"measured_inside_parent":${step.measured_inside_parent}}')
+	}
+	out.write_string('],"metrics":[')
+	for i, metric in b.metrics {
+		if i > 0 {
+			out.write_u8(`,`)
+		}
+		out.write_string('{"name":"')
+		out.write_string(bench_json_escape(metric.name))
+		out.write_string('","value":${metric.value},"unit":"')
+		out.write_string(bench_json_escape(metric.unit))
+		out.write_string('"}')
+	}
+	out.write_string('],"cache_ratios":[')
+	for i, ratio in ratios {
+		if i > 0 {
+			out.write_u8(`,`)
+		}
+		out.write_string('{"name":"')
+		out.write_string(bench_json_escape(ratio.name))
+		out.write_string('","hits":${ratio.hits},"misses":${ratio.misses},"hit_ratio_pct":')
+		out.write_string('${ratio.hit_ratio_pct:.2f}')
+		out.write_u8(`}`)
+	}
+	out.write_string('],"alarms":[')
+	for i, alarm in alarms {
+		if i > 0 {
+			out.write_u8(`,`)
+		}
+		out.write_string('{"code":"')
+		out.write_string(bench_json_escape(alarm.code))
+		out.write_string('","message":"')
+		out.write_string(bench_json_escape(alarm.message))
+		out.write_string('"}')
+	}
+	out.write_string(']}')
+	return out.str()
+}
+
+fn perf_warn_env_enabled(raw string) bool {
+	return raw.trim_space().to_lower() in ['1', 'true', 'on', 'yes']
+}
+
+fn append_telemetry_line(path string, line string) {
+	parent := os.dir(path)
+	if parent.len > 0 && parent != '.' {
+		os.mkdir_all(parent) or { return }
+	}
+	mut f := os.open_append(path) or { return }
+	defer {
+		f.close()
+	}
+	f.writeln(line) or {}
+}
+
+fn (b &Bench) emit_telemetry_at(wall_us i64) {
+	sink := os.getenv('V_TELEMETRY_JSON').trim_space()
+	warn_enabled := perf_warn_env_enabled(os.getenv('V_PERF_WARN'))
+	if !b.timings_json && sink.len == 0 && !warn_enabled {
+		return
+	}
+	if b.timings_json || sink.len > 0 {
+		json_line := b.telemetry_json_at(wall_us)
+		if b.timings_json {
+			println(json_line)
+		}
+		if sink.len > 0 {
+			append_telemetry_line(sink, json_line)
+		}
+	}
+	if warn_enabled {
+		warn := b.perf_warn_line_at(wall_us)
+		if warn.len > 0 {
+			eprintln(warn)
+		}
+	}
+}
+
 // print_report updates print report state for Bench.
 pub fn (b &Bench) print_report() {
+	wall_us := b.total_sw.elapsed().microseconds()
+	b.emit_telemetry_at(wall_us)
 	if b.quiet {
 		return
 	}
-	total_ms := f64(b.total_sw.elapsed().microseconds()) / 1000.0
+	total_ms := f64(wall_us) / 1000.0
 	mut total_instructions := ''
 	if b.show_instructions {
 		// The process total includes startup and everything between the steps,

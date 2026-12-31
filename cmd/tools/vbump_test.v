@@ -120,3 +120,19 @@ version: 0.2.4
 fn test_all_skip_bump_cases() ! {
 	run_bump_cases(skip_test_cases, ['--skip=cff-version'])!
 }
+
+fn test_first_version_and_file_permissions() {
+	path := os.join_path(tfolder, 'versions.txt')
+	os.write_file(path, 'Version history\r\nversion 1.2.3 (was 1.2.2)')!
+	$if !windows {
+		os.chmod(path, 0o750)!
+	}
+	os.exec_or_exit([...bump_cmd, '--patch', path])
+	assert os.read_file(path)! == 'Version history\r\nversion 1.2.4 (was 1.2.2)'
+	$if !windows {
+		assert os.stat(path)!.mode & 0o777 == 0o750
+	}
+	os.write_file(path, 'version pending')!
+	os.exec_or_exit([...bump_cmd, '--patch', path])
+	assert os.read_file(path)! == 'version pending'
+}

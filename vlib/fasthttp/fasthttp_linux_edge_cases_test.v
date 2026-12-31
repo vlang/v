@@ -874,19 +874,59 @@ fn test_process_events_handles_hangup_and_stale_readiness() ! {
 	C.close(conn.sock.handle)
 	time.sleep(200 * time.millisecond)
 
-	// An epoll event for an fd the worker does not track must be ignored.
+	// An epoll event for an fd the worker does not track must be ignored,
+	// including EPOLLHUP/EPOLLERR so an unrelated fd is never written to or closed.
 	mut sockets := [2]i32{}
 	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
 	set_blocking(sockets[0], false)
 	assert add_fd_to_epoll(epoll_fd, sockets[0], u32(C.EPOLLIN | C.EPOLLET)) == 0
 	msg := 'x'
 	assert C.send(sockets[1], msg.str, msg.len, C.MSG_NOSIGNAL) == msg.len
+	time.sleep(100 * time.millisecond)
+	// Trigger EPOLLHUP on the untracked sockets[0] by closing its peer.
+	C.close(sockets[1])
 	time.sleep(150 * time.millisecond)
+	// sockets[0] must still be open because the worker never owned it.
+	assert C.fcntl(sockets[0], C.F_GETFD, 0) != -1
 	mut shutting_down := server.shutting_down
 	shutting_down.store(true)
 	worker_thread.wait()
 	C.close(sockets[0])
-	C.close(sockets[1])
 	listener.close() or {}
 	C.close(epoll_fd)
+}
+
+fn test_close_conn_ignores_untracked_or_detached_fd() ! {
+	mut server := new_server(ServerConfig{
+		family:  .ip
+		port:    0
+		handler: edge_ok_handler
+	})!
+	epoll_fd := C.epoll_create1(0)
+	assert epoll_fd >= 0
+	defer { C.close(epoll_fd) }
+	mut w := Worker{
+		server:   server
+		epoll_fd: epoll_fd
+		conns:    []&ConnState{len: conn_table_min, init: unsafe { nil }}
+	}
+
+	mut sockets := [2]i32{}
+	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
+	fd := int(sockets[0])
+	defer {
+		C.close(sockets[0])
+		C.close(sockets[1])
+	}
+	assert add_fd_to_epoll(epoll_fd, fd, u32(C.EPOLLIN | C.EPOLLET)) == 0
+	_ = state_for(mut w, fd)
+	// Detach as .manual takeover (SSE/WebSocket): fd remains open and owned by caller.
+	detach_conn(mut w, fd)
+	assert C.fcntl(fd, C.F_GETFD, 0) != -1
+	// A stale close_conn on the detached fd must be a no-op and leave fd open.
+	close_conn(mut w, fd)
+	assert C.fcntl(fd, C.F_GETFD, 0) != -1
+	// A stale close_conn on an out-of-range or never-tracked fd must also leave it open.
+	close_conn(mut w, int(sockets[1]))
+	assert C.fcntl(sockets[1], C.F_GETFD, 0) != -1
 }

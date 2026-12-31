@@ -22,6 +22,19 @@ Module {
 }
 ```
 
+`//` line comments are allowed, on their own line or after a value. `vmod.decode`
+skips them, and `vmod.encode` does not write them back:
+
+```v
+import v.vmod
+
+fn main() {
+	manifest := vmod.decode("Module {\n\t// shown on the package page\n\tname: 'app'\n}")!
+	assert manifest.name == 'app'
+	assert !vmod.encode(manifest).contains('//')
+}
+```
+
 A dependency is a package name, optionally followed by `@` and a version range
 (`^0.1.47`, `>=0.4.0 <0.6.0`) or an exact Git ref (`@v1.2.3`). A bare name follows
 the package's default branch. vpm also reads `dev_dependencies`,
