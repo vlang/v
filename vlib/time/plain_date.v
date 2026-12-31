@@ -261,17 +261,18 @@ pub fn (d PlainDate) until(other PlainDate, largest DateUnit) !CalendarDuration 
 	})!
 	mut months := i64(0)
 	for {
-		next := cursor.add(CalendarDuration{
+		// Apply both units from start, as add does. The year step alone
+		// may have constrained February 29 to February 28.
+		next := start.add(CalendarDuration{
+			years:  years
 			months: months + 1
 		}) or { break }
 		if next.iso_days > end.iso_days {
 			break
 		}
 		months++
+		cursor = next
 	}
-	cursor = cursor.add(CalendarDuration{
-		months: months
-	})!
 	days := end.iso_days - cursor.iso_days
 	return CalendarDuration{
 		years:  years * sign
