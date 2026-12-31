@@ -1604,7 +1604,7 @@ fn (g &FlatGen) ownership_struct_destructor_method(type_name_id u32) string {
 // ownership_free_call releases boxed storage with the allocator used to create it.
 // memdup uses the prealloc arena even for boxes inside detached spawn results.
 fn (g &FlatGen) ownership_free_call(ptr string) string {
-	if g.gc_kind() == .boehm {
+	if g.uses_gc(.boehm) && !g.uses_gc(.prealloc) && !g.uses_gc(.vgc) {
 		return 'v_gc_free(${ptr});'
 	}
 	return 'v_free(${ptr});'
