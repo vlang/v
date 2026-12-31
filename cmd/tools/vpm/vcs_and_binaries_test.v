@@ -151,6 +151,65 @@ fn test_enable_git_longpaths_reaches_git_without_config_count() {
 	assert res.output.trim_space() == 'true'
 }
 
+fn test_git_checkout_preserves_lf_with_autocrlf_true() ! {
+	saved := save_git_config_env()
+	defer {
+		restore_git_config_env(saved)
+	}
+	root := os.join_path(os.vtmp_dir(), 'vpm_autocrlf_${rand.ulid()}')
+	origin := os.join_path(root, 'origin')
+	os.mkdir_all(origin)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	global_cfg := os.join_path(root, '.gitconfig')
+	os.write_file(global_cfg, '[core]\n\tautocrlf = true\n')!
+	os.unsetenv('GIT_CONFIG_COUNT')
+	os.unsetenv('GIT_CONFIG_PARAMETERS')
+	os.setenv('HOME', root, true)
+	os.setenv('XDG_CONFIG_HOME', root, true)
+	os.setenv('GIT_CONFIG_NOSYSTEM', '1', true)
+	os.setenv('GIT_CONFIG_GLOBAL', global_cfg, true)
+	vcs_test_git(origin, ['init', '--quiet'])
+	os.write_file(os.join_path(origin, 'v.mod'), "Module {\n\tname: 'demo'\n\tversion: '0.1.0'\n}\n")!
+	os.write_file(os.join_path(origin, 'demo.v'), 'module demo\npub fn value() int {\n\treturn 1\n}\n')!
+	vcs_test_git(origin, ['-c', 'core.autocrlf=false', 'add', '.'])
+	vcs_test_git(origin, ['commit', '--quiet', '-m', 'first'])
+	rev1 := vcs_test_git(origin, ['rev-parse', 'HEAD']).trim_space()
+	hash1 := dir_sha256(origin)!
+	os.write_file(os.join_path(origin, 'demo.v'), 'module demo\npub fn value() int {\n\treturn 2\n}\n')!
+	vcs_test_git(origin, ['-c', 'core.autocrlf=false', 'add', 'demo.v'])
+	vcs_test_git(origin, ['commit', '--quiet', '-m', 'second'])
+	rev2 := vcs_test_git(origin, ['rev-parse', 'HEAD']).trim_space()
+	hash2 := dir_sha256(origin)!
+	// Confirm core.autocrlf=true is active and would rewrite LF to CRLF without vpm's override.
+	plain_clone := os.join_path(root, 'plain')
+	plain_res := os.exec(['git', 'clone', '--quiet', origin, plain_clone])
+	assert plain_res.exit_code == 0, plain_res.output
+	assert os.read_file(os.join_path(plain_clone, 'demo.v'))!.contains('\r\n')
+	locked_clone := os.join_path(root, 'locked')
+	mut scope := LockScope{
+		dir:     root
+		active:  true
+		entries: {
+			'demo': LockedModule{
+				requested: 'demo'
+				revision:  rev1
+				url:       origin
+				hash:      hash1
+			}
+		}
+	}
+	clone_module_source(.git, 'demo', origin, '', locked_clone, mut scope)!
+	assert !os.read_file(os.join_path(locked_clone, 'demo.v'))!.contains('\r\n')
+	assert dir_sha256(locked_clone)! == hash1
+	// Subsequent checkout with local core.autocrlf=true must also keep LF bytes.
+	vcs_test_git(locked_clone, ['config', 'core.autocrlf', 'true'])
+	VCS.git.checkout(locked_clone, rev2)!
+	assert !os.read_file(os.join_path(locked_clone, 'demo.v'))!.contains('\r\n')
+	assert dir_sha256(locked_clone)! == hash2
+}
+
 fn test_git_clone_contains_historical_blobs() {
 	root := os.join_path(os.vtmp_dir(), 'vpm_clone_blobs_${rand.ulid()}')
 	repo := os.join_path(root, 'source')

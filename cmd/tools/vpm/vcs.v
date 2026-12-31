@@ -144,6 +144,14 @@ fn enable_git_longpaths() {
 	os.setenv('GIT_CONFIG_COUNT', '${count + 1}', true)
 }
 
+// git_cmd prefixes `args` with `git -c core.autocrlf=false` so working-tree
+// checkouts keep committed line endings instead of rewriting LF to CRLF.
+fn git_cmd(args []string) []string {
+	mut cmd := ['git', '-c', 'core.autocrlf=false']
+	cmd << args
+	return cmd
+}
+
 fn (vcs VCS) clone_args(url string, version string, path string) ![]string {
 	if version.contains('\0') || version.contains('\r') || version.contains('\n') {
 		return error('version contains NUL, CR, or LF')
@@ -153,7 +161,7 @@ fn (vcs VCS) clone_args(url string, version string, path string) ![]string {
 		return error('refusing to clone from `${url}`, which looks like an option')
 	}
 	info := vcs_info[vcs]
-	mut args := [vcs.str()]
+	mut args := if vcs == .git { git_cmd([]) } else { [vcs.str()] }
 	args << info.args.install
 	if version != '' {
 		if vcs == .git {
@@ -175,7 +183,11 @@ fn (vcs VCS) clone(url string, version string, path string) ! {
 	vpm_log(@FILE_LINE, @FN, 'cmd output: ${res.output}')
 	submodules := vcs_info[vcs].args.submodules
 	if submodules.len > 0 && has_git_submodules(path) {
-		submodule_args := [vcs.str(), '-C', path, ...submodules]
+		submodule_args := if vcs == .git {
+			git_cmd(['-C', path, ...submodules])
+		} else {
+			[vcs.str(), '-C', path, ...submodules]
+		}
 		vpm_log(@FILE_LINE, @FN, 'cmd: ${submodule_args}')
 		submodule_res := os.exec(submodule_args)
 		if submodule_res.exit_code != 0 {
@@ -331,7 +343,7 @@ fn (vcs VCS) checkout(dir string, rev string) ! {
 			return error('failed to fetch `${rev}` from the origin of `${fmt_mod_path(dir)}`: ${fetch_res.output.trim_space()}')
 		}
 	}
-	args := ['git', '-C', dir, 'checkout', '--quiet', rev]
+	args := git_cmd(['-C', dir, 'checkout', '--quiet', rev])
 	vpm_log(@FILE_LINE, @FN, 'cmd: ${args}')
 	res := os.exec_opt(args) or {
 		return error('failed to checkout `${rev}` in `${fmt_mod_path(dir)}`: ${err.msg()}')
@@ -350,7 +362,7 @@ fn update_git_submodules(dir string) ! {
 	if !has_git_submodules(dir) {
 		return
 	}
-	args := ['git', '-C', dir, 'submodule', 'update', '--init', '--recursive']
+	args := git_cmd(['-C', dir, 'submodule', 'update', '--init', '--recursive'])
 	vpm_log(@FILE_LINE, @FN, 'cmd: ${args}')
 	res := os.exec(args)
 	if res.exit_code != 0 {
