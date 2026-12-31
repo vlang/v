@@ -416,6 +416,7 @@ fn test_a_generic_struct_method_without_a_return_is_reported() {
 // Keep the missing return above separate: a declaration error stops instance checking.
 const invalid_method_programs = {
 	'method_immutable_receiver': 'struct SetterBox[T] {\nmut:\n\tv T\n}\n\nfn (b &SetterBox[T]) set(v T) {\n\tb.v = v\n}\n\nfn main() {\n\tmut b := SetterBox[int]{}\n\tb.set(1)\n\tprintln(b.v)\n}\n'
+	'constant_assignment':       'struct SizeLimits {\nmut:\n\tsize int\n}\n\nconst size_limits = SizeLimits{}\n\nfn raise_limits[T](x T) {\n\tsize_limits.size = 3\n\tprintln(x)\n}\n\nfn main() {\n\traise_limits(1)\n}\n'
 	'method_arg_count':          'struct ShowBox[T] {\n\tv T\n}\n\nfn (b ShowBox[T]) show(n int, rest []int) {\n\tprintln(n)\n\tprintln(rest.len)\n}\n\nfn call[T](b ShowBox[T]) {\n\tb.show()\n}\n\nfn main() {\n\tcall(ShowBox[int]{ v: 1 })\n}\n'
 	'smartcast_method_param':    "struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label[U](u U) string {\n\treturn u.name + b.v.str()\n}\n\ntype Sum = Box[int] | string\n\nfn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { s.label(1) }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
 }
@@ -460,6 +461,12 @@ fn assert_generic_method_error(file string, expected string) {
 // reported for the instance: the receiver is immutable whatever `T` is.
 fn test_a_generic_struct_method_assigning_through_an_immutable_receiver_is_reported() {
 	assert_generic_method_error('method_immutable_receiver.v', '16:2: `b` is immutable, declare it with `mut` to make it mutable')
+}
+
+// Assigning to a constant in a generic function is reported for the instance: a
+// constant cannot change whatever `T` is.
+fn test_a_generic_function_assigning_to_a_constant_is_reported() {
+	assert_generic_method_error('constant_assignment.v', '18:2: cannot modify constant `size_limits`')
 }
 
 // Calling a method of a generic struct with fewer arguments than it takes is
