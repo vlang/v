@@ -1750,6 +1750,75 @@ fn main() {
 	}
 }
 
+fn test_metal_fastc_struct_aliases() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_record_alias_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		os.mkdir(os.join_path(dir, 'fastc'))!
+		os.mkdir(os.join_path(dir, 'machosign'))!
+		root := os.join_path(@VMODROOT, 'vlib', 'v')
+		wrapper := os.read_file(os.join_path(root, 'gen', 'fastc', 'macho_sign.v'))!
+		signer := os.read_file(os.join_path(root, 'util', 'machosign', 'macho_sign.v'))!
+		// Exercise the compiler wrappers without invoking the system signer or changing PATH.
+		os.write_file(os.join_path(dir, 'fastc', 'macho_sign.v'),
+			wrapper.replace('import v.util.machosign', 'import machosign') + "
+pub fn (shim FastcCodesignShim) label() string { return 'alias' }
+")!
+		os.write_file(os.join_path(dir, 'machosign', 'shim.v'), 'module machosign\n' +
+			source_block(signer, 'pub struct CodesignShim {')! + "
+pub fn codesign_shim_dir() CodesignShim { return CodesignShim{dir: 'temp'} }
+pub fn (shim CodesignShim) label() string { return 'base' }
+pub fn remove_codesign_shim_dir(shim CodesignShim) {
+	println(shim.label())
+	println(shim.dir)
+}
+pub fn sign_adhoc(path string) ! { println(path) }
+struct Hidden {}
+@[noinit]
+pub struct Locked {}
+")!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'alias')
+		os.write_file(input, "module main
+import fastc
+
+type Counter = Count
+struct Count {
+mut:
+	value int = 7
+}
+fn main() {
+	shim := fastc.fastc_codesign_shim_dir()
+	println(shim.label())
+	println(shim.dir)
+	fastc.fastc_remove_codesign_shim_dir(shim)
+	other := fastc.FastcCodesignShim{dir: 'other'}
+	fastc.fastc_remove_codesign_shim_dir(other)
+	original := Counter{}
+	mut changed := Count(original)
+	changed.value = 42
+	println(original.value)
+	println(changed.value)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'alias\ntemp\nbase\ntemp\nbase\nother\n7\n42'
+		for invalid in [
+			'type Shim = machosign.Hidden\nfn main() {}',
+			'type Shim = machosign.Locked\nfn main() { s := Shim{} }',
+			'type Shim = machosign.CodesignShim\nfn main() { s := Shim(1) }',
+			'type Shim = machosign.CodesignShim\nstruct Other { dir string }\nfn main() { s := Shim(Other{}) }',
+		] {
+			os.write_file(input, 'module main\nimport machosign\n' + invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_alias_sum_variants() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_string_alias_${os.getpid()}')
@@ -5722,6 +5791,54 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '42\n79800\n0\n100\n200\n300\n123\n456\ntrue'
+	}
+}
+
+fn test_metal_fastc_worker_map_results() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_worker_maps_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'workers')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'fastc',
+			'parallel_notd_v3_no_parallel.v'))!
+		os.write_file(input, 'module main\n' + source_block(src, 'struct FastcPendingReferences {')! +
+			source_block(src, 'fn fastc_wait_referenced_function_names(')! + "
+fn collect(key string) map[string]bool {
+	mut hits := map[string]bool{}
+	hits[key] = true
+	return hits
+}
+fn names() map[u64]string {
+	mut items := map[u64]string{}
+	items[u64(4294967296)] = 'worker'
+	return items
+}
+fn main() {
+	mut pending := FastcPendingReferences{workers: [spawn collect('used')]}
+	found := fastc_wait_referenced_function_names(mut pending)
+	println(found['used'])
+	println('unused' in found)
+	mut workers := []thread map[u64]string{}
+	workers << spawn names()
+	all := workers.wait()
+	println(all[0][u64(4294967296)])
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nfalse\nworker'
+		for invalid in ['map[int]bool', 'map[string]int'] {
+			os.write_file(input, 'fn collect() map[string]bool { return map[string]bool{} }
+fn main() {
+	mut workers := []thread ${invalid}{}
+	workers << spawn collect()
+}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted mismatched thread result ${invalid}'
+		}
 	}
 }
 
