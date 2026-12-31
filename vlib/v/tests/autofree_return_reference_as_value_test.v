@@ -552,3 +552,86 @@ fn test_autofree_returned_reference_parameter_is_copied_once() {
 		}
 	}
 }
+
+// Another path can return a call whose result is still a part of an argument, so the caller
+// must not free it.
+const autofree_returned_reference_or_borrowing_call_source = "import os
+
+struct Item {
+	name string
+	tags []string
+}
+
+struct Box {
+	item Item
+}
+
+fn same(item Item) Item {
+	return item
+}
+
+fn read[T](p &T) T {
+	return *p
+}
+
+fn pick_string(p &string, first bool) !string {
+	if first {
+		return p
+	}
+	return read(p)
+}
+
+fn pick_item(p &Item, box Box, first bool) !Item {
+	if first {
+		return p
+	}
+	return same(box.item)
+}
+
+fn new_item(n int) Item {
+	return Item{
+		name: 'a'.repeat(n)
+		tags: ['b'.repeat(n)]
+	}
+}
+
+fn check(n int) ! {
+	text := 'a'.repeat(n)
+	item := new_item(n)
+	box := Box{new_item(n + 1)}
+	for first in [true, false] {
+		value := pick_string(&text, first)!
+		other := 'x'.repeat(n)
+		assert value == 'a'.repeat(n) && other == 'x'.repeat(n)
+		len := pick_item(&item, box, first)!.name.len
+		assert len == if first { n } else { n + 1 }
+		churn := ['y'.repeat(n + 1), 'z'.repeat(n + 1)]
+		assert churn[0] != churn[1]
+	}
+	assert text == 'a'.repeat(n)
+	assert item == new_item(n)
+	assert box.item == new_item(n + 1)
+}
+
+fn main() {
+	for _ in 0 .. 3 {
+		check(os.args.len + 3) or { panic(err) }
+	}
+	println('ok')
+}
+"
+
+fn test_autofree_returned_reference_or_borrowing_call() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_returned_reference_or_call_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_returned_reference_or_borrowing_call_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
+			'run', source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.trim_space() == 'ok', '${jobs}: ${out.output}'
+	}
+}
