@@ -472,6 +472,14 @@ const optional_compiler_target_flags = ['CFLAGS', 'LDFLAGS']
 // coverage, so that its own sources stay out of the reports and a new folder reuses its binary.
 const tools_built_without_coverage = ['vtest', 'vtest-self']
 
+// test_session_tools are the `cmd/tools/` programs that start a test session for the compiler
+// options in their prefix. They compile and run programs with those options, which they receive
+// again as runtime arguments. `-cflags`, `-ldflags` and `CFLAGS`/`LDFLAGS` describe the programs
+// under test, not the session runner itself: building the runner with sanitizer flags makes a
+// sanitizer report the runner's own allocations and emit misleading target coverage.
+const test_session_tools = ['vtest', 'vtest-self', 'vtest-cleancode', 'vtest-fmt', 'vtest-all',
+	'vbuild-examples', 'vbuild-tools', 'vbuild-vbinaries']
+
 // tools_independent_of_vmodules are the test runners, the formatter, the REPL and the package
 // manager. They import only `vlib`, where every import is looked up first, and modules of their
 // own folder. The only native library is the mbedtls of `vlib`, which comes with V. `VMODULES`
@@ -502,7 +510,8 @@ fn tool_cache_key(vexe string, tool_name string, tool_sources []string, build_ar
 	// anywhere else in the identity. A tool first built with a sanitizer, an extra macro or a
 	// coverage directory must not be handed back once that setting is gone.
 	for name in ambient_build_variables {
-		if options.optional_compiler && name in optional_compiler_target_flags {
+		if (options.optional_compiler || tool_name in test_session_tools)
+			&& name in optional_compiler_target_flags {
 			continue
 		}
 		if name == 'VCOVDIR' && tool_name in tools_built_without_coverage {
@@ -1323,13 +1332,13 @@ fn unique_cache_path_token(attempt int) string {
 // tool_cache_build_lock_wait bounds the wait for another process building the same tool.
 const tool_cache_build_lock_wait = 30 * time.minute
 
-// tool_build_environment keeps target link inputs out of the host compiler bootstrap, and
-// coverage out of the test runners.
+// tool_build_environment keeps target link inputs out of the host compiler bootstrap and out of
+// the test session runners, and coverage out of the test runners.
 fn tool_build_environment(tool_name string, optional_compiler bool) map[string]string {
 	mut environment := os.environ()
 	// A tool build already has any VFLAGS it needs in its explicit arguments.
 	environment['VFLAGS'] = ''
-	if optional_compiler {
+	if optional_compiler || tool_name in test_session_tools {
 		delete_environment_variables(mut environment, optional_compiler_target_flags)
 	}
 	if tool_name in tools_built_without_coverage {

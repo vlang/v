@@ -96,6 +96,10 @@ remove.
 The `v test` runner is built for the host using the C backend. Backend and target options such
 as `-b arm64` apply to the test programs it compiles. Architecture-suffixed test discovery
 uses the requested `-arch`, including when it differs from the runner's host architecture.
+The runner is built with the host tool flags: `-gc`, `-cflags`, `-ldflags`, `-race` and the
+allocator-tracking defines (`-prealloc`, `-d track_heap`, `-d vrace` and the `prealloc_*`
+defines) apply only to the test programs, so a sanitizer in the runner's own `-cflags` does not
+instrument the runner itself.
 
 By default, `v test` uses one parallel worker per CPU and budgets one worker per 2 GiB of
 memory, whichever is lower. The memory budget is read once at startup. On Linux it is the

@@ -1462,6 +1462,47 @@ fn test_the_test_runner_is_built_without_the_coverage_folder() {
 	assert tools_built_without_coverage == ['vtest', 'vtest-self']
 }
 
+// The session runners pass `CFLAGS` and `LDFLAGS` to the tests they compile, but their own
+// binary is built without them: a sanitizer in them instruments the runner and reports its
+// own leaks, and the folder of the user's target toolchain is no reason to rebuild the runner.
+fn test_the_test_session_runners_are_built_without_target_c_flags() {
+	directory := toolcache_test_dir('session_target_flags')
+	defer {
+		os.rmdir_all(directory) or {}
+	}
+	vexe := os.join_path(directory, 'v')
+	os.write_file(vexe, 'a pretend V executable')!
+	source := os.join_path(directory, 'vtest.v')
+	os.write_file(source, 'module main\n')!
+	mut previous := map[string]string{}
+	for name in optional_compiler_target_flags {
+		previous[name] = os.getenv(name)
+		os.setenv(name, '', true)
+	}
+	defer {
+		for name, value in previous {
+			os.setenv(name, value, true)
+		}
+	}
+	mut tools := ['vdemo', 'vfmt']
+	tools << test_session_tools
+	for tool in tools {
+		session := tool in test_session_tools
+		for name in optional_compiler_target_flags {
+			os.setenv(name, '', true)
+		}
+		baseline := tool_cache_key(vexe, tool, [source], [])
+		for name in optional_compiler_target_flags {
+			os.setenv(name, '-O0 -fsanitize=address,leak', true)
+			assert (tool_cache_key(vexe, tool, [source], []) == baseline) == session, '${tool} ${name}'
+			assert (tool_build_environment(tool, false)[name] or { '' } == '') == session, '${tool} ${name}'
+			os.setenv(name, '', true)
+		}
+	}
+	assert test_session_tools.contains('vtest') && test_session_tools.contains('vtest-self')
+	assert test_session_tools.contains('vbuild-tools') && test_session_tools.contains('vtest-cleancode')
+}
+
 // A tool that compiles local C sources or includes local headers has to be rebuilt when any
 // of them changes. `vlib/db/sqlite/sqlite.c.v` is the real case: it builds
 // `thirdparty/sqlite/sqlite3.c` and includes `sqlite3.h`, neither of which is a V source.
