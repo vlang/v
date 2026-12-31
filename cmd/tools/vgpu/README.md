@@ -24,6 +24,9 @@ The input can be a single script, a file with `fn main()`, or a directory contai
 `main` module. The bootstrap tool uses V's filename filters for directory inputs. An output name
 ending in `.o` requests the raw arm64 Mach-O object. Other names request a linked executable.
 
+For the optional compiler that translates V device functions to Metal, see the
+[V kernel experiment](vkernels/README.md). Its supported V subset differs from this one.
+
 ## GPU self-builds
 
 From the repository root on an arm64 Mac, run
