@@ -630,6 +630,18 @@ fn (g &Generator) is_local_array_pop(node &flat.Node, state State) bool {
 		&& g.local_pop_type(owner, array, state) != none
 }
 
+fn (mut g Generator) opaque_pop_element(node &flat.Node, name string, array Value, result_type Scalar, index string) Value {
+	if result_type == .unsigned8 && !g.escaped[name] && !g.escaped_terms[array.term] {
+		if literal := g.snapshots[g.byte_pop_key(array.term)] {
+			if literal.length == array.length {
+				// The first byte of each little-endian integer is its low byte.
+				return g.define(g.resize(literal.element_at(index), .integer, .unsigned8), .unsigned8)
+			}
+		}
+	}
+	return g.fresh_scalar(g.source_text(node), result_type)
+}
+
 // Read the removed element before shortening the array. The old last
 // index is the new length, while the first element is always at zero.
 fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, result_type Scalar, from_left bool, mut state State) Value {
@@ -641,7 +653,7 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, resu
 	}
 	index := if from_left { g.zero_term(.integer) } else { length }
 	item := if array.element_type == .opaque && result_type != .text {
-		g.fresh_scalar(g.source_text(node), result_type)
+		g.opaque_pop_element(node, name, array, result_type, index)
 	} else {
 		g.read_element(node, array, index)
 	}

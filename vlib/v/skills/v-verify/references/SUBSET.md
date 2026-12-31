@@ -497,9 +497,10 @@ fn main() {
 ```
 
 With a second alias, the literal can keep its original storage width.
-For a fresh local numeric array, the verifier still tracks the shorter length
-after a built-in `pop()`. You can use the result's declared range even when
-its exact value is unknown.
+For a fresh local `[]u8` alias, use bare integer literals from 0 to 255.
+On little-endian hosts the verifier can prove the byte returned by a built-in
+`pop()` or `pop_left()` before a possible write or escape. You can still use
+the shorter length and the result's declared range on other hosts.
 
 ```v compile
 module main
@@ -512,6 +513,11 @@ fn main() {
 	x := a.pop()
 	assert int(x) >= 0 && int(x) <= 255
 	assert a.len == 1
+	$if little_endian {
+		assert x == 255
+		mut b := More([128, 1])
+		assert b.pop_left() == 128
+	}
 	a.pop()
 	assert a.len == 0
 }

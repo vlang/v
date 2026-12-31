@@ -1187,6 +1187,62 @@ fn empty() {
 	}
 }
 
+fn test_byte_alias_pops_use_the_runtime_element_size() ! {
+	config := appends_config() or { return }
+	source := 'module main
+type Bytes = []u8
+type More = Bytes
+fn right() {
+	mut a := More([1, 255])
+	x := a.pop()
+	assert a.len == 1 && x == 255
+}
+fn left() {
+	mut a := main.More(([0x80, 1]))
+	x := a.pop_left()
+	assert a.len == 1 && x == 128
+}
+fn wrong() {
+	mut a := More([1, 255])
+	assert a.pop() == 1
+}
+fn indexed() {
+	mut a := More([1, 255])
+	assert a[1] == 255
+}
+fn exposed() {
+	mut a := More([1, 255])
+	view := a[..]
+	x := a.pop()
+	assert view.len == 2 && x == 255
+}
+fn changed() {
+	mut a := More([255, 1])
+	a[0] = 2
+	assert a.pop_left() == 255
+}
+fn appended() {
+	mut a := More([1, 255])
+	a << u8(2)
+	assert a.pop() == 255
+}'
+	for bits in [32, 64] {
+		program := generate_partial('bytes.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 7
+		for goal in program.obligations {
+			exact := goal.function_name in ['left', 'right']
+				&& comptime_fact('little_endian') == 'true'
+			expected := if !exact && goal.description.starts_with('assertion:') {
+				Status.disproved
+			} else {
+				Status.proved
+			}
+			assert check(goal, config)!.status == expected, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
 fn test_alias_pop_shortens_the_array_with_unknown_storage_width() ! {
 	config := appends_config() or { return }
 	source := 'module main

@@ -873,6 +873,19 @@ fn (g &Generator) record_literal_element(node &flat.Node) string {
 	return g.literal_elements[int(g.a.child(node, 0))]
 }
 
+fn (g &Generator) is_byte_literal(id flat.NodeId) bool {
+	literal := g.a.node(id)
+	if literal.kind != .int_literal { return false }
+	magnitude := g.cast_magnitude(literal) or { return false }
+	return magnitude <= 255
+}
+
+// An opaque element write can keep the array term. Only reuse the literal
+// within the same memory epoch.
+fn (g &Generator) byte_pop_key(term string) string {
+	return 'byte-pop|${g.memory_epoch}|${term}'
+}
+
 fn (mut g Generator) array_alias_cast(node &flat.Node, shape Value, mut state State) !Value {
 	id := g.unparenthesized(g.a.child(node, 0))
 	source := g.a.node(id)
@@ -902,8 +915,15 @@ fn (mut g Generator) array_alias_cast(node &flat.Node, shape Value, mut state St
 	if array.typ == .array && array.element_type == shape.element_type && array.element_bounds == '' {
 		return Value{ ...shape, term: array.term, length: length }
 	}
-	// A cast can retain the operand's storage width, even after an append.
-	return Value{ ...shape, element_type: .opaque, term: g.fresh_array(.opaque), length: length }
+	// A cast can retain the operand's storage width. Built-in pops use the
+	// runtime element size, but direct indexing can use the declared width.
+	term := g.fresh_array(.opaque)
+	if shape.element_type == .unsigned8 && array.element_type == .integer
+		&& source.kind == .array_literal && source.typ == 0
+		&& comptime_fact('little_endian') == 'true' && g.a.children_of(source).all(g.is_byte_literal(it)) {
+		g.snapshots[g.byte_pop_key(term)] = array
+	}
+	return Value{ ...shape, element_type: .opaque, term: term, length: length }
 }
 
 fn (mut g Generator) array_literal(node &flat.Node, postfix_fixed bool, local string, mut state State) !Value {
