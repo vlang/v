@@ -8729,10 +8729,11 @@ fn (tc &TypeChecker) ownership_autofree_returns_value_param_copy_in_body(id flat
 
 // ownership_autofree_returns_mixed_param_copy reports `return p` of a by-value struct
 // parameter in a named function that returns an update of a parameter, `T{...p, f: value}`,
-// on another path. The caller cannot tell which one it gets, so under -autofree the return
-// copies `p`, and the caller owns every result. Every other function keeps the caller-side
-// copy (see ownership_autofree_returns_value_param_copy_in_body): that one can leak a new
-// value, but it never frees storage that the function still shares with its argument.
+// or a `&T` parameter as a `!T` on another path. The caller cannot tell which one it gets,
+// so under -autofree the return copies `p`, and the caller owns every result. Every other
+// function keeps the caller-side copy (see
+// ownership_autofree_returns_value_param_copy_in_body): that one can leak a new value, but
+// it never frees storage that the function still shares with its argument.
 fn (tc &TypeChecker) ownership_autofree_returns_mixed_param_copy(fn_name string, param_idx int, id flat.NodeId, typ Type) bool {
 	if !tc.autofree_mode || typ !is Struct || !tc.ownership_type_requires_destruction(typ) {
 		return false
@@ -8759,7 +8760,7 @@ fn (tc &TypeChecker) ownership_autofree_returns_mixed_param_copy_in_body(id flat
 enum OwnershipMixedReturn {
 	failure // no value: `none` or an error
 	param   // a by-value parameter of the return type, which the return can copy
-	update  // an update of such a parameter, which owns all of its fields
+	update  // an update of such a parameter, or a copy of a `&T` one: it owns all of its fields
 	unknown // anything else, which may alias storage that the function does not own
 }
 
@@ -8769,9 +8770,9 @@ fn ownership_join_mixed_returns(a OwnershipMixedReturn, b OwnershipMixedReturn) 
 }
 
 // ownership_fn_returns_param_or_update reports whether the named function returns an update
-// of a by-value parameter of the return type `ret` on some path, and only such updates and
-// parameters on the others. The answer comes from the declaration, so it is the same before
-// and after the body is checked.
+// of a by-value parameter of the return type `ret`, or a copy of a `&T` parameter, on some
+// path, and only such values and by-value parameters on the others. The answer comes from the
+// declaration, so it is the same before and after the body is checked.
 fn (tc &TypeChecker) ownership_fn_returns_param_or_update(fn_name string, ret Type) bool {
 	decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return false }
 	decl_id := flat.NodeId(decl.idx)
@@ -8781,11 +8782,15 @@ fn (tc &TypeChecker) ownership_fn_returns_param_or_update(fn_name string, ret Ty
 	mut params := map[string]Type{}
 	for i in 0 .. fn_node.children_count {
 		param := tc.child_of_kind(fn_node, i, .param) or { continue }
-		if param.value.len == 0 || param.is_mut || param.op == .amp
+		if param.value.len == 0 || param.is_mut
 			|| tc.ownership_subtree_rebinds_parameter(decl_id, param.value) {
 			continue
 		}
-		params[param.value] = tc.parse_type(param.typ)
+		typ := tc.parse_type(param.typ)
+		if param.op == .amp && typ !is Pointer {
+			continue
+		}
+		params[param.value] = typ
 	}
 	mut result := OwnershipMixedReturn.failure
 	for i in 0 .. fn_node.children_count {
@@ -8836,6 +8841,10 @@ fn (tc &TypeChecker) ownership_mixed_return(expr_id flat.NodeId, ret Type, param
 		}
 		.ident {
 			typ := params[node.value] or { return .unknown }
+			// `return p` of a `&T` copies `*p`, so it owns all of its fields, as an update does.
+			if typ is Pointer && ownership_is_struct_type(typ.base_type, ret) {
+				return .update
+			}
 			return if ownership_is_struct_type(typ, ret) { .param } else { .unknown }
 		}
 		.if_expr, .match_stmt {
@@ -10614,6 +10623,11 @@ fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, e
 		&& tc.ownership_type_requires_destruction(tc.resolve_type(expr_id)) {
 		return
 	}
+	if tc.ownership_prescan_return_copies_pointer(fn_name, expr_id, local_types) {
+		tc.ownership_state().mark_fn_return_owned(fn_name)
+		tc.ownership_add_fn_return_slot(fn_name, slot_idx)
+		return
+	}
 	name := tc.ownership_expr_ident_name(expr_id)
 	if name.len > 0 {
 		for pi, pname in param_names {
@@ -10750,6 +10764,109 @@ fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, e
 	for callee_param_idx in return_param_idxs {
 		tc.ownership_prescan_add_return_param_from_call_arg(fn_name, node, info, callee_param_idx, slot_idx, param_names)
 	}
+}
+
+// ownership_prescan_return_copies_pointer reports `return p` of a `&T` in a function that
+// returns `!T`. The return copies `*p` (see ownership_mark_returned_pointer_value), so the
+// caller owns the result, and must not copy it again as part of its argument.
+fn (mut tc TypeChecker) ownership_prescan_return_copies_pointer(fn_name string, expr_id flat.NodeId, local_types map[string]Type) bool {
+	if !tc.autofree_mode || tc.ownership_state().prescan_fn_is_manualfree {
+		return false
+	}
+	return_type := tc.fn_ret_types[fn_name] or {
+		tc.ownership_state().ownership_fn_literal_ret_types[fn_name] or { return false }
+	}
+	typ := unwrap_option_or_result(unalias_type(return_type))
+	if unalias_type(typ) is Pointer {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(expr_id)
+	value_type := tc.ownership_prescan_projection_type(clean_id, local_types) or {
+		tc.ownership_prescan_call_result_type(clean_id, local_types) or { return false }
+	}
+	pointer := unalias_type(unwrap_option_or_result(unalias_type(value_type)))
+	if pointer !is Pointer || !semantic_types_equal((pointer as Pointer).base_type, typ)
+		|| !tc.ownership_autofree_value_can_be_copied(clean_id, typ) {
+		return false
+	}
+	// `unsafe { return p }` gives the value itself, and so does an instance of a generic
+	// function. A `mut p T` parameter is a reference only for the function itself.
+	name := tc.a.node(clean_id).value
+	mut parent := tc.direct_parent_id(clean_id)
+	for tc.valid_node_id(parent) {
+		node := tc.a.node(parent)
+		if node.kind == .block && node.value == 'unsafe' {
+			return false
+		}
+		if node.kind in [.fn_decl, .fn_literal] {
+			for i in 0 .. node.children_count {
+				param := tc.child_of_kind(node, i, .param) or { continue }
+				if param.is_mut && param.value == name {
+					return false
+				}
+			}
+		}
+		if node.kind == .fn_decl {
+			if tc.ownership_decl_is_generic(*node) {
+				return false
+			}
+			break
+		}
+		parent = tc.direct_parent_id(parent)
+	}
+	// A by-value parameter that is returned without a copy is still a part of the argument. The
+	// caller then copies every result of this function.
+	return unalias_type(typ) is String || !tc.ownership_fn_returns_value_param(fn_name, typ)
+		|| tc.ownership_fn_returns_param_or_update(fn_name, typ)
+}
+
+// ownership_fn_returns_value_param reports whether `fn_name` can return one of its by-value
+// parameters of type `typ`, also as the result of a call that gets it as an argument.
+fn (tc &TypeChecker) ownership_fn_returns_value_param(fn_name string, typ Type) bool {
+	fn_node := tc.ownership_fn_body(fn_name) or { return true }
+	mut params := []string{}
+	for i in 0 .. fn_node.children_count {
+		param := tc.child_of_kind(&fn_node, i, .param) or { continue }
+		if semantic_types_equal(unalias_type(tc.parse_type(param.typ)), unalias_type(typ)) {
+			params << param.value
+		}
+	}
+	if params.len == 0 {
+		return false
+	}
+	mut returns := []flat.NodeId{}
+	tc.ownership_collect_returns(&fn_node, false, mut returns)
+	return returns.any(tc.ownership_reads_whole_name(it, params))
+}
+
+// ownership_reads_whole_name reports whether `id` reads one of the variables `names`, other than
+// to select a field of it.
+fn (tc &TypeChecker) ownership_reads_whole_name(id flat.NodeId, names []string) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind == .ident {
+		return node.value in names
+	}
+	for i in 0 .. node.children_count {
+		mut child := tc.a.child(node, i)
+		if !tc.valid_node_id(child) {
+			continue
+		}
+		if node.kind == .selector && tc.a.node(child).kind == .ident {
+			continue
+		}
+		if node.kind == .call && i == 0 && tc.a.node(child).kind == .selector
+			&& tc.a.node(child).children_count > 0 {
+			// The receiver of a method call.
+			child = tc.a.child(tc.a.node(child), 0)
+		}
+		if tc.ownership_reads_whole_name(child, names) {
+			return true
+		}
+	}
+	return false
 }
 
 fn (mut tc TypeChecker) ownership_prescan_conditional_return_param_sources(fn_name string, id flat.NodeId, slot_idx int, param_names []string, local_types map[string]Type) {

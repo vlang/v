@@ -361,3 +361,194 @@ fn test_autofree_return_reference_as_value() {
 		assert out.output.contains('ok'), out.output
 	}
 }
+
+// A function that returns its own `&Item` parameter or receiver makes the only copy: the
+// caller frees that copy, and does not copy the result again as a part of its argument.
+const autofree_returned_reference_parameter_source = "import os
+
+struct Item {
+	name string
+	tags []string
+}
+
+fn from_param(item &Item) !Item {
+	return item
+}
+
+fn from_deref(item &Item) !Item {
+	return *item
+}
+
+fn (item &Item) copy() !Item {
+	return item
+}
+
+fn after_error(item &Item, n int) !Item {
+	if n == 0 {
+		return error('no item')
+	}
+	return item
+}
+
+fn in_if(item &Item, n int) !Item {
+	if n > 0 {
+		return item
+	}
+	return error('no item')
+}
+
+fn in_match(item &Item, n int) !Item {
+	match n {
+		0 { return error('no item') }
+		else { return item }
+	}
+}
+
+fn with_defer(item &Item, n int) !Item {
+	mut left := n
+	defer {
+		left--
+	}
+	return item
+}
+
+fn either(a &Item, b &Item, first bool) !Item {
+	return if first { a } else { b }
+}
+
+fn pick(item &Item) &Item {
+	return item
+}
+
+fn from_call(item &Item) !Item {
+	return pick(item)
+}
+
+fn find(item &Item, n int) !&Item {
+	if n > 0 {
+		return error('no item')
+	}
+	return item
+}
+
+fn or_param(item &Item, n int) !Item {
+	return find(item, n) or { item }
+}
+
+// The other result is a value that only the caller frees.
+fn or_new(item &Item, n int, first bool) !Item {
+	if first {
+		return item
+	}
+	return Item{
+		name: 'a'.repeat(n)
+		tags: ['b'.repeat(n)]
+	}
+}
+
+// The other result still belongs to the caller's argument.
+fn or_value(item &Item, value Item, first bool) !Item {
+	if first {
+		return item
+	}
+	return value
+}
+
+fn check_item(item Item, n int) {
+	assert item.name.len == n && item.name[0] == `a`
+	assert item.tags.len == 1 && item.tags[0].len == n && item.tags[0][0] == `b`
+}
+
+fn run(kind string, n int) ! {
+	item := Item{
+		name: 'a'.repeat(n)
+		tags: ['b'.repeat(n)]
+	}
+	for i in 0 .. 4 {
+		first := i % 2 == 0
+		value := match kind {
+			'param' { from_param(&item)! }
+			'deref' { from_deref(&item)! }
+			'receiver' { item.copy()! }
+			'error' { after_error(&item, n)! }
+			'if' { in_if(&item, n)! }
+			'match' { in_match(&item, n)! }
+			'defer' { with_defer(&item, n)! }
+			'either' { either(&item, &item, first)! }
+			'call' { from_call(&item)! }
+			'or' { or_param(&item, n)! }
+			'new' { or_new(&item, n, first)! }
+			else { or_value(&item, item, first)! }
+		}
+		check_item(value, n)
+	}
+	check_item(item, n)
+}
+
+fn run_locals(n int) ! {
+	item := Item{
+		name: 'a'.repeat(n)
+		tags: ['b'.repeat(n)]
+	}
+	a := from_param(&item)!
+	b := item.copy()!
+	c := after_error(&item, n)!
+	d := in_if(&item, n)!
+	e := in_match(&item, n)!
+	f := with_defer(&item, n)!
+	g := either(&item, &item, true)!
+	h := from_call(&item)!
+	i := or_param(&item, n)!
+	j := or_new(&item, n, true)!
+	k := or_value(&item, item, true)!
+	l := or_value(&item, item, false)!
+	for value in [a, b, c, d, e, f, g, h, i, j, k, l] {
+		check_item(value, n)
+	}
+	check_item(item, n)
+}
+
+fn main() {
+	n := os.args.len + 3
+	eprintln('BEGIN locals')
+	run_locals(n) or { panic(err) }
+	eprintln('END locals')
+	for kind in ['param', 'deref', 'receiver', 'error', 'if', 'match', 'defer', 'either', 'call',
+		'or', 'new', 'value'] {
+		eprintln('BEGIN ' + kind)
+		run(kind, n) or { panic(err) }
+		eprintln('END ' + kind)
+	}
+	println('ok')
+}
+"
+
+fn region(output string, name string) string {
+	assert output.contains('BEGIN ${name}\n'), output
+	assert output.contains('END ${name}\n'), output
+	return output.all_after('BEGIN ${name}\n').all_before('END ${name}\n')
+}
+
+fn test_autofree_returned_reference_parameter_is_copied_once() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_returned_reference_parameter_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_returned_reference_parameter_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', '-d', 'trace_vcalloc', 'run',
+			source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+		for name in ['locals', 'param', 'deref', 'receiver', 'error', 'if', 'match', 'defer', 'either',
+			'call', 'or', 'new', 'value'] {
+			r := region(out.output, name)
+			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
+				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
+			assert allocs > 0, out.output
+			assert r.count('free ptr:') == allocs, '${jobs} ${name}: ${r}'
+		}
+	}
+}
