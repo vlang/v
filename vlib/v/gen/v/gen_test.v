@@ -100,6 +100,11 @@ fn test_formatter_keeps_the_spacing_of_compile_time_conditions() {
 	assert vfmt('comptime_condition_spacing', source) == source
 }
 
+fn test_formatter_preserves_comptime_arithmetic_operators() {
+	source := "const size = 5\n\nfn main() {\n\t\$if size + 1 == 2 * 3 {\n\t\tprintln('six')\n\t}\n\t\$if size - 1 == 8 / 2 {\n\t\tprintln('four')\n\t}\n\t\$if size == -5 {\n\t\tprintln('negative')\n\t}\n}\n"
+	assert vfmt('comptime_arithmetic', source) == source
+}
+
 fn test_formatter_keeps_binary_ampersands_after_array_literals() {
 	// `v fmt` wrote `assert a == []&&b{} == []`: the `&&` after the `]` was read as the
 	// reference prefix of an element type.

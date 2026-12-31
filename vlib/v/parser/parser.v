@@ -6354,6 +6354,7 @@ fn (mut p Parser) parse_comptime_cond() string {
 	mut cond := strings.new_builder(64)
 	mut prev_tok_str := ''
 	mut prev_and_starts_type := false
+	mut prev_unary := false
 	for p.tok != .lcbr && p.tok != .eof {
 		raw_tok_str := p.comptime_cond_token_text()
 		tok_str := if raw_tok_str.starts_with('@') && !p.prefs.is_fmt {
@@ -6381,10 +6382,13 @@ fn (mut p Parser) parse_comptime_cond() string {
 			needs_space = comptime_cond_fmt_needs_space(prev_tok_str, tok_str, needs_space,
 				and_starts_type, prev_and_starts_type)
 		}
-		if cond.len > 0 && needs_space {
+		if cond.len > 0 && needs_space && !prev_unary {
 			cond.write_string(' ')
 		}
 		cond.write_string(tok_str)
+		prev_unary = tok_str == '~' || (tok_str in ['-', '+']
+			&& prev_tok_str in ['', '(', '==', '!=', '>', '<', '>=', '<=', '+', '-', '*', '/',
+				'%', '|', '^', '&', '<<', '>>'])
 		prev_tok_str = tok_str
 		prev_and_starts_type = and_starts_type
 		p.next()
@@ -6614,6 +6618,9 @@ fn (p &Parser) comptime_cond_token_text() string {
 	}
 	if tok == .and {
 		return '&&'
+	}
+	if tok in [.plus, .minus, .mul, .div, .mod, .pipe, .xor, .bit_not] {
+		return tok.str()
 	}
 	if tok == .amp {
 		return '&'
