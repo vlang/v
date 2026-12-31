@@ -25676,6 +25676,16 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 			if values.len == node.children_count {
 				if is_numeric_type_name(clean_value_id) {
 					if values.len == 1 {
+						// `&int{n}` needs the struct-init node so the backend allocates
+						// heap storage for the pointee; a plain cast would point at a
+						// temporary or invalid memory.
+						parent := t.a.parent(id)
+						if t.valid_node_id(parent) {
+							pnode := t.node_value(parent)
+							if pnode.kind == .prefix && pnode.op == .amp {
+								return t.transform_struct_children(id, node)
+							}
+						}
 						return t.make_cast(clean_value_id, t.transform_expr(values[0]), clean_value_id)
 					}
 				} else {
