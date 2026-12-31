@@ -433,3 +433,7 @@ pub fn (tc &TypeChecker) ownership_expr_is_owned_string_range(_ flat.NodeId) boo
 pub fn (tc &TypeChecker) ownership_decl_returns_fresh_errors(_ int) bool {
 	return false
 }
+
+pub fn (tc &TypeChecker) ownership_match_copies_value(_ flat.NodeId) bool {
+	return false
+}
