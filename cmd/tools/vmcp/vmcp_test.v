@@ -3033,13 +3033,15 @@ fn test_test_run_changed_runs_only_affected_tests() {
 // test_run_arguments places compiler options before `test` and runner options
 // after it, and preserves the difference between an omitted and empty `changed`.
 fn test_test_run_arguments_order_cache_and_seed() {
-	mut got := test_run_arguments(['-cc', 'tcc'], 'src', false, '', false, false, '')
+	mut got := test_run_arguments(['-cc', 'tcc'], 'src', false, '', false, false, '', '')
 	assert got == ['-cc', 'tcc', '-silent', 'test', 'src'], '${got}'
-	got = test_run_arguments([], 'src', true, '', true, false, '42')
+	got = test_run_arguments([], 'src', true, '', true, false, '', '42')
 	assert got == ['-silent', 'test', '-seed', '42', '--changed', '--cache', 'src'], '${got}'
-	got = test_run_arguments([], 'src', true, 'HEAD~1', false, true, 'random')
+	got = test_run_arguments([], 'src', true, 'HEAD~1', false, true, '', 'random')
 	assert got == ['-silent', 'test', '-seed', 'random', '--changed=HEAD~1', '--cache',
 		'--cache-refresh', 'src'], '${got}'
+	got = test_run_arguments([], 'src', false, '', false, true, 'verdicts', '')
+	assert got == ['-silent', 'test', '--cache=verdicts', '--cache-refresh', 'src'], '${got}'
 }
 
 // `v_test_run` forwards cache and seed options to the test runner.
@@ -3049,6 +3051,11 @@ fn test_test_run_forwards_cache_and_seed() {
 	os.write_file(os.join_path(root, 'seeded', 'one_test.v'),
 		'module seeded\n\nfn test_one() {\n\tassert true\n}\n')!
 	ws := new_workspace(@VEXEROOT, root, false)
+	saved_only_fn := os.getenv_opt('VTEST_ONLY_FN') or { '' }
+	os.unsetenv('VTEST_ONLY_FN')
+	defer {
+		os.setenv('VTEST_ONLY_FN', saved_only_fn, true)
+	}
 	answer := call_tool_on(ws, 'v_test_run',
 		'{"path": "seeded", "cache": true, "cache_refresh": true, "seed": "42"}')
 	flat := replace_all(answer, '\t', '')
@@ -3056,6 +3063,35 @@ fn test_test_run_forwards_cache_and_seed() {
 	for flag in ['-seed', '--cache', '--cache-refresh'] {
 		assert flat.contains(flag), '${flag} missing from ${answer}'
 	}
+}
+
+// `cache_dir` and `salt` control where verdicts are stored and which external
+// inputs they depend on; neither may leak into the long-lived MCP server.
+fn test_test_run_cache_dir_and_salt() {
+	root := probe_root() or { panic(err) }
+	os.mkdir_all(os.join_path(root, 'salted'))!
+	os.write_file(os.join_path(root, 'salted', 'one_test.v'),
+		'module salted\n\nfn test_one() {\n\tassert true\n}\n')!
+	ws := new_workspace(@VEXEROOT, root, false)
+	cache_dir := os.join_path(root, 'verdicts')
+	saved := os.getenv_opt('VTEST_CACHE_SALT') or { '' }
+	saved_only_fn := os.getenv_opt('VTEST_ONLY_FN') or { '' }
+	saved_vflags := os.getenv_opt('VTEST_VFLAGS') or { '' }
+	// An outer `v test` runner exports these filters; they must not narrow the
+	// nested runner started by `v_test_run`.
+	os.unsetenv('VTEST_ONLY_FN')
+	os.unsetenv('VTEST_VFLAGS')
+	defer {
+		os.setenv('VTEST_ONLY_FN', saved_only_fn, true)
+		os.setenv('VTEST_VFLAGS', saved_vflags, true)
+	}
+	answer := call_tool_on(ws, 'v_test_run',
+		'{"path": "salted", "cache_dir": ${json.encode(cache_dir)}, "cache_refresh": true, "salt": "session-1"}')
+	flat := replace_all(answer, '\t', '')
+	assert field(flat, 'exit_code') == '0', answer
+	assert flat.contains('--cache-refresh'), answer
+	assert os.getenv_opt('VTEST_CACHE_SALT') or { '' } == saved, 'salt leaked into the server'
+	assert os.walk_ext(cache_dir, '.verdict').len == 1, answer
 }
 
 // verify_spec returns the catalogue entry for `v_verify`.

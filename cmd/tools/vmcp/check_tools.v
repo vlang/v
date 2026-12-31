@@ -128,6 +128,14 @@ fn spec_test_run() ToolSpec {
 				kind:        'boolean'
 				description: 'Clear matching verdicts first.'
 			}
+			'cache_dir':       SchemaProperty{
+				kind:        'string'
+				description: 'Verdict directory (`--cache=DIR`).'
+			}
+			'salt':            SchemaProperty{
+				kind:        'string'
+				description: 'VTEST_CACHE_SALT for external inputs.'
+			}
 			'seed':            SchemaProperty{
 				kind:        'string'
 				description: 'Fixed test seed (`-seed`).'
@@ -150,7 +158,7 @@ fn spec_test_run() ToolSpec {
 // test_run_arguments builds the `v` argument list for `v_test_run`. Compiler
 // flags go before `test`; `-seed` and the other runner flags follow it.
 fn test_run_arguments(flags []string, path string, has_changed bool,
-	changed string, cache bool, cache_refresh bool, seed string) []string {
+	changed string, cache bool, cache_refresh bool, cache_dir string, seed string) []string {
 	mut argv := flags.clone()
 	argv << ['-silent', 'test']
 	if seed != '' {
@@ -159,7 +167,9 @@ fn test_run_arguments(flags []string, path string, has_changed bool,
 	if has_changed {
 		argv << if changed == '' { '--changed' } else { '--changed=${changed}' }
 	}
-	if cache || cache_refresh {
+	if cache_dir != '' {
+		argv << '--cache=${cache_dir}'
+	} else if cache || cache_refresh {
 		argv << '--cache'
 	}
 	if cache_refresh {
@@ -175,21 +185,33 @@ fn tool_test_run(ws &Workspace, arguments string) string {
 	path := ws.resolve_or_root(args.text('path', '')) or { return error_json(err.msg()) }
 	compiler_args := test_run_arguments(args.list('flags'), path, args.has('changed'),
 		args.text('changed', ''), args.boolean('cache', false),
-		args.boolean('cache_refresh', false), args.text('seed', ''))
-	// `VTEST_ONLY` is read by the test runner itself, not by the compiler, so it
-	// has to reach the child through the environment.
+		args.boolean('cache_refresh', false), args.text('cache_dir', ''), args.text('seed', ''))
+	// `VTEST_ONLY` and `VTEST_CACHE_SALT` are read by the test runner itself, so
+	// they have to reach the child through the environment.
 	//
-	// The previous value is put back rather than merely cleared: this server is a
-	// long-lived process, and a filter left behind by one `v_test_run` would
-	// silently narrow every later one.
+	// Previous values are put back rather than merely cleared: this server is a
+	// long-lived process, and a filter or salt left behind by one `v_test_run`
+	// would silently affect every later one.
 	only := args.text('only', '')
-	saved := os.getenv_opt('VTEST_ONLY') or { '' }
+	saved_only := os.getenv_opt('VTEST_ONLY') or { '' }
 	os.setenv('VTEST_ONLY', only, true)
+	has_salt := args.has('salt')
+	saved_salt := os.getenv_opt('VTEST_CACHE_SALT') or { '' }
+	if has_salt {
+		os.setenv('VTEST_CACHE_SALT', args.text('salt', ''), true)
+	}
 	run := run_compiler_agent(ws, compiler_args)
-	if saved == '' {
+	if saved_only == '' {
 		os.unsetenv('VTEST_ONLY')
 	} else {
-		os.setenv('VTEST_ONLY', saved, true)
+		os.setenv('VTEST_ONLY', saved_only, true)
+	}
+	if has_salt {
+		if saved_salt == '' {
+			os.unsetenv('VTEST_CACHE_SALT')
+		} else {
+			os.setenv('VTEST_CACHE_SALT', saved_salt, true)
+		}
 	}
 	items := parse_diagnostics(run.output)
 	// The test runner prints a report of its own, so its output is only shown

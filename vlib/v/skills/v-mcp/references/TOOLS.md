@@ -269,7 +269,8 @@ the failures said.
 
 ```json
 {"path": "src", "only": "parser", "changed": "HEAD~1",
- "cache": true, "cache_refresh": true, "seed": "42"}
+ "cache": true, "cache_dir": "build/verdicts", "cache_refresh": true,
+ "salt": "external-input-v1", "seed": "42"}
 ```
 
 `only` is what `VTEST_ONLY` takes: comma-separated fragments, and a test file
@@ -281,9 +282,11 @@ not test functions. The run is always silent, whatever `silent` says.
 the whole target. `v_affected` lists a similar selection without running it.
 
 `cache: true` passes `--cache` to reuse passing verdicts from the user cache
-directory (never the workspace); `cache_refresh: true` also passes
-`--cache-refresh` to discard matching verdicts first. `seed` passes `-seed` to
-pin random inputs (`u64`, `random` or `0`), as `VTEST_SEED` does.
+directory; `cache_dir` passes `--cache=DIR` to pick another directory, and
+`cache_refresh: true` passes `--cache-refresh` to discard matching verdicts
+first. `salt` sets `VTEST_CACHE_SALT` for the call when a test depends on
+inputs outside its V sources. `seed` passes `-seed` to pin random inputs
+(`u64`, `random` or `0`), as `VTEST_SEED` does.
 
 ### `v_doctor`
 
