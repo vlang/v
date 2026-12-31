@@ -165,7 +165,8 @@ build defines. Use explicit input files when other build selectors are needed.
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
   Concatenate strings with `+`. The `.replace()` method accepts a one- or two-byte ASCII search
   literal and a single-byte ASCII replacement, as in `name.replace('__', '.')`.
-  A constant initializer can replace bytes in a local or imported string constant and append
+  A constant initializer can append literal suffixes to a local or imported string constant,
+  as in `shared_object_cache + '.shared'`. It can also replace bytes before appending
   literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.
 - Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
   `in` and `!in` for arrays of strings, integers or enums.

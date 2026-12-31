@@ -2751,6 +2751,30 @@ fn main() {
 			build(input, program + '.o') or { continue }
 			assert false, 'accepted ${invalid}'
 		}
+		src := os.read_lines(os.join_path(lib, 'v', 'util', 'testsession', 'testsession.v'))!
+		cache := src.filter(it.starts_with('const shared_object_cache = ') || it.starts_with('pub const shared_object_cache_pointer = '))
+		assert cache.len == 2
+		os.write_file(input, "module main
+import os
+${cache.join('\n')}
+const output = os.wd_at_startup + '/' + 'logs'
+fn main() {
+	println(shared_object_cache_pointer)
+	println(output)
+}")!
+		build(dir, program)!
+		joined := os.exec([program])
+		assert joined.exit_code == 0, joined.output
+		assert joined.output.trim_space().split_into_lines() == [
+			'v3_thirdparty_objs.shared',
+			'a\\b\\c/logs',
+		]
+		for invalid in ["const a = 1 const b = a + 'x'", "const a = b + 'x' const b = a + 'y'",
+			"const b = missing + 'x'"] {
+			os.write_file(input, 'module main\n${invalid}\nfn main() { println(b) }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
 	}
 }
 

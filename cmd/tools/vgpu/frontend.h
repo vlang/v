@@ -2416,9 +2416,9 @@ GPU uint string_transform_end(Input b, uint i) {
     GLOBAL Token *t = b.tokens;
     if (t[i].kind != Name && t[i].kind != StringLit) return 0;
     if (t[i].kind == Name && t[i+1].kind == '.' && t[i+2].kind == Name &&
-        t[i+3].kind == '.') i += 2;
-    if (!byte_replace(b, i+1)) return 0;
-    i += 7;
+        (t[i+3].kind == '.' || t[i+3].kind == '+')) i += 2;
+    if (byte_replace(b, i+1)) i += 7;
+    else if (t[i].kind != Name || t[i+1].kind != '+' || t[i+2].kind != StringLit) return 0;
     while (t[i+1].kind == '+' && t[i+2].kind == StringLit) i += 2;
     return i;
 }
