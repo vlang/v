@@ -289,6 +289,9 @@ actual cause instead of guessing.
 The HTTP methods, paths and handlers a veb application registers. The fastest way
 to understand a web app you have not opened.
 
+For `@['/login'; get; post]`, expect two entries for `/login` in attribute order,
+first `get` and then `post`.
+
 ```json
 {"path": "src/main.v"}
 ```
