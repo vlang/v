@@ -357,3 +357,143 @@ fn test_autofree_shared_container_field() {
 	assert out.exit_code == 0, out.output
 	assert out.output.contains('ok'), out.output
 }
+
+// The loop variable is a shallow copy: `Res` has no `clone()`. The body replaces the error of the
+// element through `alias`, so the previous error must not be freed.
+const autofree_loop_error_field_source = "module main
+
+import os
+
+struct TextError {
+	Error
+	text string
+}
+
+fn (e TextError) msg() string {
+	return e.text
+}
+
+fn new_error(n int) IError {
+	return TextError{
+		text: 'v'.repeat(n)
+	}
+}
+
+fn reuse(n int) {
+	// This reuses storage that was freed by mistake.
+	other := ['x'.repeat(n), 'y'.repeat(n), 'z'.repeat(n)]
+	assert other.len == 3
+}
+
+struct Res {
+mut:
+	fd int
+}
+
+fn (mut r Res) free() {
+	r.fd = 0
+}
+
+struct Item {
+mut:
+	err ?IError
+	res Res
+}
+
+struct Holder {
+mut:
+	items []Item
+}
+
+fn check_field(n int) {
+	mut h := Holder{ items: [Item{}] }
+	h.items[0].err = new_error(n)
+	mut alias := &h
+	for item in h.items {
+		alias.items[0].err = none
+		reuse(n)
+		mut is_read := false
+		if err := item.err {
+			assert err.msg() == 'v'.repeat(n)
+			is_read = true
+		}
+		assert is_read
+	}
+}
+
+struct Record {
+mut:
+	err ?IError
+}
+
+struct RecordItem {
+mut:
+	record Record
+	res    Res
+}
+
+struct RecordHolder {
+mut:
+	items []RecordItem
+}
+
+fn check_nested_field(n int) {
+	mut h := RecordHolder{ items: [RecordItem{}] }
+	h.items[0].record.err = new_error(n)
+	mut alias := &h
+	for i, item in h.items {
+		alias.items[i].record.err = none
+		reuse(n)
+		mut is_read := false
+		if err := item.record.err {
+			assert err.msg() == 'v'.repeat(n)
+			is_read = true
+		}
+		assert is_read
+	}
+}
+
+struct ListItem {
+mut:
+	errs []IError
+	res  Res
+}
+
+struct ListHolder {
+mut:
+	items []ListItem
+}
+
+fn check_list(n int) {
+	mut h := ListHolder{ items: [ListItem{}] }
+	h.items[0].errs = [new_error(n)]
+	mut alias := &h
+	for item in h.items {
+		for _ in 0 .. 1 {
+			alias.items[0].errs = []
+		}
+		reuse(n)
+		assert item.errs[0].msg() == 'v'.repeat(n)
+	}
+}
+
+fn main() {
+	n := os.args.len + 7
+	check_field(n)
+	check_nested_field(n)
+	check_list(n)
+	println('ok')
+}
+"
+
+fn test_autofree_loop_error_field() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_loop_error_field_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_loop_error_field_source) or { panic(err) }
+	out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none', 'run',
+		source])
+	assert out.exit_code == 0, out.output
+	assert out.output.contains('ok'), out.output
+}

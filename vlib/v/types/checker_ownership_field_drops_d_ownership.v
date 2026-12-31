@@ -899,8 +899,11 @@ fn (tc &TypeChecker) field_drop_loop_effects(mut scan FieldDropScan, id flat.Nod
 		}
 		.assign, .selector_assign, .index_assign {
 			for i := 0; i < node.children_count; i += 2 {
-				typ := tc.field_drop_type(tc.a.child(node, i))
+				target := tc.a.child(node, i)
+				typ := tc.field_drop_type(target)
 				mask |= tc.field_drop_reached(mut scan, typ) | tc.field_drop_outside(mut scan, typ, 0)
+				// An error does not lead back to the struct that holds it.
+				mask |= tc.field_drop_error_place_mask(mut scan, target)
 			}
 		}
 		.lock_expr {
