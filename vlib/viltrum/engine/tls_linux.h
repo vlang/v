@@ -15,6 +15,7 @@
 #include <mbedtls/x509_crt.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/ctr_drbg.h>
+#include <mbedtls/error.h>
 #include <psa/crypto.h>
 #include <mbedtls/hkdf.h>
 #include <mbedtls/md.h>
@@ -53,6 +54,54 @@ static const uint16_t viltrum_tls_groups[] = {
 static const char *viltrum_tls_alpn[] = {"http/1.1", NULL};
 static const char *viltrum_tls_alpn_h2[] = {"h2", "http/1.1", NULL};
 
+// viltrum_tls_policy is what listeners and the client (viltrum_tls_client_conf) share.
+static void viltrum_tls_policy(mbedtls_ssl_config *conf, mbedtls_ctr_drbg_context *drbg) {
+	mbedtls_ssl_conf_rng(conf, mbedtls_ctr_drbg_random, drbg);
+	mbedtls_ssl_conf_min_tls_version(conf, MBEDTLS_SSL_VERSION_TLS1_2);
+	mbedtls_ssl_conf_max_tls_version(conf, MBEDTLS_SSL_VERSION_TLS1_3);
+	mbedtls_ssl_conf_ciphersuites(conf, viltrum_tls_suites);
+	mbedtls_ssl_conf_groups(conf, viltrum_tls_groups);
+	mbedtls_ssl_conf_renegotiation(conf, MBEDTLS_SSL_RENEGOTIATION_DISABLED);
+}
+
+// viltrum_tls_client_conf applies the client policy (Ctx.fetch to an https upstream): the
+// server's certificate must chain to ca and name the host the session was given
+// (mbedtls_ssl_set_hostname), or the handshake fails.
+static int viltrum_tls_client_conf(mbedtls_ssl_config *conf, mbedtls_x509_crt *ca,
+		mbedtls_ctr_drbg_context *drbg) {
+	int ret = mbedtls_ssl_config_defaults(conf, MBEDTLS_SSL_IS_CLIENT,
+		MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
+	if (ret != 0) {
+		return ret;
+	}
+	viltrum_tls_policy(conf, drbg);
+	mbedtls_ssl_conf_authmode(conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+	mbedtls_ssl_conf_ca_chain(conf, ca, NULL);
+#if defined(MBEDTLS_SSL_SESSION_TICKETS)
+	mbedtls_ssl_conf_session_tickets(conf, MBEDTLS_SSL_SESSION_TICKETS_DISABLED);
+#endif
+	return mbedtls_ssl_conf_alpn_protocols(conf, viltrum_tls_alpn);
+}
+
+// viltrum_tls_why writes why a client's handshake failed into buf: what is wrong with the
+// server's certificate, else mbedtls' words for ret. It returns a number that tells one
+// reason from another.
+static int64_t viltrum_tls_why(const mbedtls_ssl_context *ssl, int ret, char *buf, size_t n) {
+	uint32_t flags = mbedtls_ssl_get_verify_result(ssl);
+	buf[0] = 0;
+	if (flags == 0 || flags == (uint32_t)-1) {
+		mbedtls_strerror(ret, buf, n);
+		return ret;
+	}
+	mbedtls_x509_crt_verify_info(buf, n, "", flags);
+	for (char *p = buf; *p != 0; p++) {
+		if (*p == 10) { // a line per problem
+			*p = p[1] != 0 ? ' ' : 0;
+		}
+	}
+	return flags;
+}
+
 // viltrum_tls_conf applies the server policy to conf. The certificate comes from
 // cert_cb on every handshake rather than being bound here, which is what lets a
 // replaced file take effect without touching live connections.
@@ -63,13 +112,8 @@ static int viltrum_tls_conf(mbedtls_ssl_config *conf, int (*cert_cb)(mbedtls_ssl
 	if (ret != 0) {
 		return ret;
 	}
-	mbedtls_ssl_conf_rng(conf, mbedtls_ctr_drbg_random, drbg);
+	viltrum_tls_policy(conf, drbg);
 	mbedtls_ssl_conf_authmode(conf, MBEDTLS_SSL_VERIFY_NONE);
-	mbedtls_ssl_conf_min_tls_version(conf, MBEDTLS_SSL_VERSION_TLS1_2);
-	mbedtls_ssl_conf_max_tls_version(conf, MBEDTLS_SSL_VERSION_TLS1_3);
-	mbedtls_ssl_conf_ciphersuites(conf, viltrum_tls_suites);
-	mbedtls_ssl_conf_groups(conf, viltrum_tls_groups);
-	mbedtls_ssl_conf_renegotiation(conf, MBEDTLS_SSL_RENEGOTIATION_DISABLED);
 #if defined(MBEDTLS_SSL_SESSION_TICKETS) && defined(MBEDTLS_SSL_PROTO_TLS1_3)
 	// no ticket keys are configured; do not promise tickets in TLS 1.3 either
 	mbedtls_ssl_conf_new_session_tickets(conf, 0);
@@ -489,15 +533,24 @@ static void viltrum_ktls_close_notify(int fd) {
 	viltrum_ktls_record(fd, 21, alert, 2);
 }
 
+// viltrum_ktls_fits reports whether one packet on fd holds a whole 16 KiB record and its
+// overhead (loopback at its default MTU), which is when viltrum_ktls_send should batch.
+static int viltrum_ktls_fits(int fd) {
+	int mss = 0;
+	socklen_t len = sizeof(mss);
+	return getsockopt(fd, IPPROTO_TCP, TCP_MAXSEG, &mss, &len) == 0 && mss >= 16384 + 22;
+}
+
 // viltrum_ktls_send writes plaintext; the kernel makes the records: bytes taken, -1
 // when the socket is full, -2 an error. The kernel pushes each full record to TCP on
-// its own unless MSG_MORE is set, which on a large write means four times the packets
-// (and the per-packet work: softirq, netfilter) of one sealed batch. So the full
-// records go with MSG_MORE and the last one without, which pushes them all; a write cut
-// short by a full socket is taken up again from where it stopped, and its last send
-// still closes the record.
-static int viltrum_ktls_send(int fd, const unsigned char *buf, size_t n) {
-	size_t head = n > 16384 ? (n - 1) / 16384 * 16384 : 0;
+// its own. Where a packet has room for more than one (batch: viltrum_ktls_fits), the full
+// records go with MSG_MORE and the last one without, so they share packets: four times
+// fewer on a large write. MSG_MORE holds back only what does not fill a packet, so at an
+// Ethernet MTU it joins no records and the second send is pure cost: one send there. A
+// write cut short by a full socket is taken up again from where it stopped, and its last
+// send still closes the record.
+static int viltrum_ktls_send(int fd, const unsigned char *buf, size_t n, int batch) {
+	size_t head = batch && n > 16384 ? (n - 1) / 16384 * 16384 : 0;
 	size_t done = 0;
 	if (head > 0) {
 		ssize_t r = send(fd, buf, head, MSG_NOSIGNAL | MSG_MORE);

@@ -1,5 +1,7 @@
 module protobuf
 
+import math
+
 // Byte strings are the examples of protobuf's encoding guide
 // (https://protobuf.dev/programming-guides/encoding/).
 
@@ -49,6 +51,8 @@ struct Gaps {
 	b    int // 2
 	c    int @[pb: 7]
 	d    int // 8
+	e    int @[pb] // 9: no number given
+	f    int @['pb: 12']
 }
 
 fn enc[T](v T) []u8 {
@@ -100,9 +104,11 @@ fn test_numbers_follow_position_and_attributes() {
 		b:    2
 		c:    3
 		d:    4
+		e:    5
+		f:    6
 	}
 	b := enc(g)
-	assert b == [u8(0x08), 1, 0x10, 2, 0x38, 3, 0x40, 4]
+	assert b == [u8(0x08), 1, 0x10, 2, 0x38, 3, 0x40, 4, 0x48, 5, 0x60, 6]
 	mut got := Gaps{}
 	assert decode(b, mut got)
 	assert got == Gaps{
@@ -197,6 +203,22 @@ fn test_strings_are_views() {
 	assert decode(b, mut t)
 	assert t.b == 'hi'
 	assert voidptr(t.b.str) == voidptr(&b[2])
+}
+
+struct NegZero {
+	d f64 @[pb: 1]
+	f f32 @[pb: 2]
+}
+
+// proto3 omits +0.0 but keeps -0.0: its sign is a value of its own.
+fn test_negative_zero_floats_are_encoded() {
+	assert enc(NegZero{ d: math.copysign(0.0, -1.0) }) == [u8(0x09), 0, 0, 0, 0, 0, 0, 0, 0x80]
+	assert enc(NegZero{ f: f32(math.copysign(0.0, -1.0)) }) == [u8(0x15), 0, 0, 0, 0x80]
+	assert enc(NegZero{}) == []u8{}
+	assert enc(NegZero{ d: 0.0, f: 0.0 }) == []u8{}
+	mut got := NegZero{}
+	assert decode([u8(0x09), 0, 0, 0, 0, 0, 0, 0, 0x80], mut got)
+	assert math.signbit(got.d)
 }
 
 fn test_scalars_allocate_nothing() {

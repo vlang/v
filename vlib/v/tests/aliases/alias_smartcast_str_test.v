@@ -157,17 +157,22 @@ fn test_alias_str_method_and_compound_operands_are_preserved() {
 	}) == 'tagged\ntagged\ntagged\n'
 }
 
-// Keep the old output on excluded pointer-backed paths. In particular, &nil is
-// the current (incorrect) rendering of a non-null pointer holding integer zero,
-// not an assertion that the pointer is actually null.
-fn test_pointer_and_mutable_loop_printing_are_preserved() {
+fn test_pointer_alias_prints_narrowed_payload() {
 	assert captured_stdout(fn () {
-		a := unsafe { &AliasValue(Value(int(0))) }
-		if a is int {
-			println(a)
-		} else {
-			assert false
+		for value in [0, 7] {
+			a := unsafe { &AliasValue(Value(value)) }
+			if a is int {
+				println(a)
+				assert '${a}' == value.str()
+			} else {
+				assert false
+			}
 		}
+	}) == '0\n7\n'
+}
+
+fn test_mutable_loop_printing_is_preserved() {
+	assert captured_stdout(fn () {
 		mut values := [unsafe { &AliasValue(Value(int(5))) }]
 		for mut item in values {
 			if mut item is int {
@@ -176,5 +181,5 @@ fn test_pointer_and_mutable_loop_printing_are_preserved() {
 				assert false
 			}
 		}
-	}) == '&nil\nAliasValue(Value(5))\n'
+	}) == 'AliasValue(Value(5))\n'
 }

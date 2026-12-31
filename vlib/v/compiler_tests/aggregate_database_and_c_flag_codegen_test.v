@@ -69,11 +69,11 @@ interface Inner {
 	inner()
 }
 
-struct Leaf {
+struct InnerLeaf {
 	text string
 }
 
-fn (l Leaf) inner() {}
+fn (l InnerLeaf) inner() {}
 
 struct OtherLeaf {
 	text string
@@ -92,18 +92,18 @@ fn (left CustomLeaf) == (right CustomLeaf) bool {
 	return left.key == right.key
 }
 
-struct Branch {
+struct OuterBranch {
 	value Inner
 }
 
-fn (b Branch) outer() {}
+fn (b OuterBranch) outer() {}
 
 struct Wrap {
 	value Outer
 }
 
 fn wrap(value Inner) Wrap {
-	return Wrap{Branch{value}}
+	return Wrap{OuterBranch{value}}
 }
 
 interface CycleValue {
@@ -136,11 +136,11 @@ struct OptionalCycleBranch {
 
 fn (b OptionalCycleBranch) cycle() {}
 
-fn main() {
-	left := wrap(Leaf{'same'.clone()})
-	right := wrap(Leaf{['sa', 'me'].join('')})
+fn check_interfaces() {
+	left := wrap(InnerLeaf{'same'.clone()})
+	right := wrap(InnerLeaf{['sa', 'me'].join('')})
 	assert left == right
-	assert left != wrap(Leaf{'different'})
+	assert left != wrap(InnerLeaf{'different'})
 	assert left != wrap(OtherLeaf{'same'})
 	assert wrap(CustomLeaf{'key', 'left'}) == wrap(CustomLeaf{'key', 'right'})
 	assert Wrap{} == Wrap{}
@@ -167,23 +167,15 @@ fn main() {
 "
 
 fn test_interface_equality_helpers_preserve_values_and_cycles() {
-	root := os.join_path(os.vtmp_dir(), 'interface_eq_semantics_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'main.v')
-	bin := os.join_path(root, 'main')
-	os.write_file(src, interface_eq_semantic_source)!
-	compile := os.exec([@VEXE, '-nocache', '-o', bin, src])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin])
+	bin := equality_binary()!
+	run := os.exec([bin, 'interfaces'])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'ok', run.output
 }
 
-const struct_eq_vexe = @VEXE
+const equality_dir = os.join_path(os.vtmp_dir(), 'equality_helpers_${tempname.unique_token()}')
 
-const struct_eq_source = "module main
-
+const struct_eq_source = "
 struct Leaf {
 	name   string
 	values []int
@@ -222,7 +214,7 @@ fn unused_compare(a NeverCompared, b NeverCompared) bool {
 	return a == b
 }
 
-fn main() {
+fn check_structs() {
 	leaf := Leaf{
 		name:   'a'
 		values: [1, 2]
@@ -288,10 +280,32 @@ fn main() {
 }
 "
 
-fn struct_eq_paths() (string, string, string) {
-	dir := os.join_path(os.vtmp_dir(), 'struct_eq_helper_codegen_${os.getpid()}')
-	os.mkdir_all(dir) or { panic(err) }
-	return os.join_path(dir, 'main.v'), os.join_path(dir, 'main.c'), os.join_path(dir, 'main')
+fn testsuite_end() {
+	os.rmdir_all(equality_dir) or {}
+}
+
+// Build on first use so each test can run alone. Keep the C for the helper checks.
+fn equality_binary() !string {
+	bin := os.join_path(equality_dir, 'main' + $if windows { '.exe' } $else { '' })
+	if os.is_file(bin) {
+		return bin
+	}
+	os.mkdir_all(equality_dir)!
+	src := os.join_path(equality_dir, 'main.v')
+	source := interface_eq_semantic_source + struct_eq_source + '
+fn main() {
+	match arguments()[1] {
+		"interfaces" { check_interfaces() }
+		"structs" { check_structs() }
+		else { panic("unknown equality case") }
+	}
+}
+'
+	os.write_file(src, source)!
+	compile := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', bin, src])
+	assert compile.exit_code == 0, compile.output
+	assert os.is_file(bin), compile.output
+	return bin
 }
 
 // struct_eq_c_function returns the body of a generated helper, skipping its prototype.
@@ -310,11 +324,8 @@ fn struct_eq_c_function(source string, name string) string {
 }
 
 fn test_struct_equality_compares_nested_aggregates_through_helpers() {
-	src, c_file, _ := struct_eq_paths()
-	os.write_file(src, struct_eq_source) or { panic(err) }
-	compile := os.exec([struct_eq_vexe, '-nocache', '-o', c_file, src])
-	assert compile.exit_code == 0, compile.output
-	c := os.read_file(c_file) or { panic(err) }
+	bin := equality_binary()!
+	c := os.read_file(bin + '.c')!
 	tree := struct_eq_c_function(c, '__v_struct_eq_Tree__v_program')
 	branch := struct_eq_c_function(c, '__v_struct_eq_Branch__v_program')
 	leaf := struct_eq_c_function(c, '__v_struct_eq_Leaf__v_program')
@@ -337,11 +348,8 @@ fn test_struct_equality_compares_nested_aggregates_through_helpers() {
 }
 
 fn test_struct_equality_through_helpers_keeps_deep_semantics() {
-	src, _, bin := struct_eq_paths()
-	os.write_file(src, struct_eq_source) or { panic(err) }
-	compile := os.exec([struct_eq_vexe, '-nocache', '-o', bin, src])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin])
+	bin := equality_binary()!
+	run := os.exec([bin, 'structs'])
 	assert run.exit_code == 0, run.output
 	// Different `right` pointers to equal leaves compare equal by value.
 	assert run.output.trim_space().split_into_lines() == ['true', 'true', 'true', 'true', '0',

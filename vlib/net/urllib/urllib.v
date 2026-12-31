@@ -443,13 +443,24 @@ fn get_scheme(rawurl string) !string {
 // If sep does not occur in s then s and the empty string is returned.
 fn split(s string, sep u8, cutc bool) (string, string) {
 	i := s.index_u8(sep)
-	if i < 0 {
-		return s, ''
+	$if ownership ? {
+		// `s` is consumed here, so the returned views must own independent copies.
+		if i < 0 {
+			return s.clone(), ''
+		}
+		if cutc {
+			return s[..i].clone(), s[i + 1..].clone()
+		}
+		return s[..i].clone(), s[i..].clone()
+	} $else {
+		if i < 0 {
+			return s, ''
+		}
+		if cutc {
+			return s[..i], s[i + 1..]
+		}
+		return s[..i], s[i..]
 	}
-	if cutc {
-		return s[..i], s[i + 1..]
-	}
-	return s[..i], s[i..]
 }
 
 // parse parses rawurl into a URL structure.
@@ -955,6 +966,7 @@ pub fn (u &URL) parse(ref string) !URL {
 // URL instance, even if the returned URL is identical to either the
 // base or reference. If ref is an absolute URL, then resolve_reference
 // ignores base and returns a copy of ref.
+// A pathless relative reference retains the opaque part of the base URI.
 // Resolving dot segments preserves empty segments, including those next to the root.
 pub fn (u &URL) resolve_reference(ref &URL) !URL {
 	mut url := *ref
@@ -981,6 +993,10 @@ pub fn (u &URL) resolve_reference(ref &URL) !URL {
 		if ref.fragment == '' {
 			url.fragment = u.fragment
 		}
+	}
+	if ref.path == '' && u.opaque != '' {
+		url.opaque = u.opaque
+		return url
 	}
 	// The 'abs_path' or 'rel_path' cases.
 	url.host = u.host

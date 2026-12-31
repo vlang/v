@@ -66,10 +66,31 @@ change, idle connections stay open.
 `stats()` reports open, idle, in-use, and waiting connections. Negative count limits
 are normalized to zero.
 
+`PoolConfig` also offers opt-in admission controls: `acquire_budget` bounds how long
+an acquire may wait for capacity and checkout (zero means unlimited; expiry returns
+`db: pool acquire budget exceeded`), and `max_waiters` bounds the FIFO wait queue
+(zero means unlimited; a full queue returns `db: pool wait queue full` and increments
+`PoolStats.overload_count` instead of blocking). Context cancellation and deadlines
+still take precedence, and the pool cannot interrupt a running query or a blocked
+`DriverFactory.connect`. The pool discards expired connections at the final handoff.
+It retries a reused connection. If a new connection already exceeded its lifetime,
+acquisition returns `db: pool lease expired` to avoid an endless reconnect loop.
+With `track_stage_timings` enabled, `stats()` also accumulates `wait_ns`, `validate_ns`
+and `connect_ns`. These stay zero by default.
+
 Implement `DriverFactory.connect() !&Driver` to use a third-party driver with `new_pool`,
 `new_db`, or the named registry described below. The factory must support concurrent calls
 and return an independent physical connection each time. `Pool.acquire()` and `DB.acquire()`
 return fresh `Conn` handles;
+`DB.close()` and `Pool.close()` stop acquisition and close idle connections. Borrowed
+connections close when released. To wait for all physical closes, call
+`database.close_ctx(mut ctx)!` or `pool.close_ctx(mut ctx)!`. Release your own connections
+first. Cancellation ends the wait and leaves the pool closed. Another call with a fresh
+context can wait for shutdown to finish. After all close attempts finish, `close_ctx()`
+returns the first `Driver.close()` error recorded during the pool's lifetime, if any.
+Repeated waits report the same error without retrying the driver. As before, `close()`
+does not report physical close errors.
+
 `Conn.close()` returns the physical connection. A released handle remains invalid even
 when another caller acquires the same physical connection. Copies of a `Conn` share the same
 checkout: releasing any copy invalidates every copy and returns the physical connection once.
@@ -92,9 +113,18 @@ Operations that accept a `context.Context` stop waiting for pool capacity when t
 is canceled or its deadline passes: `Pool.acquire_ctx`, `DB.acquire_ctx`, `DB.exec_ctx`,
 `DB.exec_one_ctx`, and `DB.exec_param_many_ctx`. Cancellation is checked before checkout,
 while waiting for capacity, after checkout, and before the query starts. The context's own
-error (`context canceled` or `context deadline exceeded`) is returned unchanged. A query
-that has already started cannot be interrupted, because `Driver` has no interrupt hook; its
-connection is still released when the operation returns.
+error (`context canceled` or `context deadline exceeded`) is returned unchanged.
+
+While a query runs, the context-aware operations also watch for cancellation. A driver that
+implements the optional `InterruptDriver.interrupt()` hook is interrupted when the context
+fires, and the operation returns the context error instead of any rows. The pool discards
+the interrupted connection because a statement may leave partial results or an open
+transaction. SQLite uses `sqlite3_interrupt`, which has no effect on an idle connection.
+PostgreSQL uses libpq's `PQgetCancel`/`PQcancel`. MySQL is not implemented: killing the
+query over its own connection does not abort it (measured: the statement runs to completion).
+The MSSQL adapter cannot implement it either: each statement handle lives only inside its
+`exec` call, so another thread has nothing to cancel. Those queries therefore finish before
+the context-aware operation returns, as before; their connection is still released.
 
 Use a checked-out `Conn` to pin several statements to one session. `new_orm_conn` and
 `new_orm_tx` adapt pinned connections for the ORM; see [ORM adapter](#orm-adapter).
@@ -127,13 +157,16 @@ are serialized by the pool. `Stmt.close()` releases every prepared handle and is
 idempotent; using the statement after close returns an error.
 
 A driver can implement `PrepareDriver`, a `Driver` that adds
-`prepare(query) !PreparedStmt`, to provide real prepared statements. SQLite does.
-Drivers without it remain fully usable: their `Stmt` operations call
-`exec_param_many` on each checkout, so nothing is cached and the driver prepares
-the query for every execution. Prepared handles belong to their physical
-connection and are released before that connection is discarded or closed. A
-`PrepareDriver`'s `reset()` must keep its prepared statements valid; the pool
-reuses them across checkouts.
+`prepare(query) !PreparedStmt`, to provide real prepared statements. SQLite,
+MSSQL, PostgreSQL, and MySQL do. Drivers without it remain fully usable: their
+`Stmt` operations call `exec_param_many` on each checkout, so nothing is cached
+and the driver prepares the query for every execution. Prepared handles belong
+to their physical connection and are released before that connection is
+discarded or closed. A `PrepareDriver`'s `reset()` must keep its prepared
+statements valid across checkouts. MySQL resets the session on release, which
+invalidates native statements. Its adapter closes the native handles before
+reset and prepares them again on the next use. Stored procedures return the
+first result set. The adapter drains any remaining results before reuse.
 
 ## Rows iterator and typed scan
 
@@ -192,10 +225,20 @@ differ. Every field must have a matching column, and extra columns are ignored. 
 supports `string`, `int`, `i64`, `f64`, `bool`, `time.Time`, and their `?T` forms;
 other types are reported as unsupported.
 
-`DriverRow.vals` contains only strings, so SQL `NULL` and an empty string are
-indistinguishable. Both become `''` in non-optional fields and `none` in optional ones.
-Backends that preserve NULL (such as `db.pg`'s `Row.val_opt`) are more precise, but that
-information is lost when a query goes through the shared `Driver` interface.
+Legacy queries and `exec` keep the original `DriverRow` layout. SQL `NULL` and empty text
+both read as `''` and scan as `none` into optional fields on legacy cursors.
+
+Use `database.query_nullable(sql, params)!` to preserve SQL `NULL`. Pass `[]` for a plain
+query. After `next()`, `rows.nullable_row()!` returns a copy with `is_null(i)` and
+`val_opt(i)`. The latter returns `none` for SQL `NULL` or a missing column. On this cursor
+`scan` preserves empty text in `?string` fields. Other optional types still treat empty
+input as `none`. The ordinary `row()`, `val()` and `values()` still flatten NULL to `''`.
+
+`conn.exec_nullable(sql, params)!` returns `[]db.NullableRow` directly. SQLite, PostgreSQL
+and MySQL support plain and parameterized queries. MSSQL supports plain queries only.
+Custom drivers may implement `db.NullableDriver` by returning each `DriverRow` with
+parallel `nulls` flags in a `NullableRow`. Missing flags mean non-NULL. Without this
+capability, nullable queries fail before execution. Existing drivers need no changes.
 
 ## Driver registration and raw connections
 

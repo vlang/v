@@ -271,7 +271,14 @@ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
 		}
 		if !suffix_ambiguous && suffix_match != 0 { return suffix_match }
 		short_sum_id := syntax.unqualified()
-		if t.sum_types.contains(short_sum_id) { return short_sum_id }
+		if t.sum_types.contains(short_sum_id) {
+			// `main.Name` is the program's own struct, not the sum type of another module.
+			if syntax.qualifier() == transform_source_type_main
+				&& t.bare_sum_name_names_local_type(short_sum_id) {
+				return 0
+			}
+			return short_sum_id
+		}
 	}
 	if !has_dot && qualifies_names(t.cur_module) {
 		qsum_id := type_in_module(t.cur_module, sum_name_id)
@@ -637,6 +644,8 @@ fn (t &Transformer) concrete_sum_variants_for_candidate(sum_name_id u32) []u32 {
 	args := syntax.generic_app_args()
 	is_generic := syntax.generic_app_valid()
 	if variants := t.sum_types.type_ids(sum_name_id) {
+		// The table has the sum types of every module by their short names too.
+		if !is_generic && t.bare_sum_name_names_local_type(sum_name_id) { return []u32{} }
 		if is_generic {
 			params := t.sum_generic_params_for_base_id(syntax.generic_app_base())
 			if params.len == args.len && params.len > 0 {
@@ -1380,6 +1389,28 @@ fn (t &Transformer) sum_variant_path_inner(sum_name_id u32, variant_id u32, mut 
 	return []u32{}
 }
 
+// sum_variant_pointer_expr turns `&Variant(value)` into the address of the
+// variant inside the sum storage when `value` is a smartcast variant of a sum
+// held behind a pointer. That address is as stable as the pointee, unlike a
+// heap copy of the variant.
+fn (mut t Transformer) sum_variant_pointer_expr(id NodeId, storage_type u32, sum_id u32) ?NodeId {
+	if !is_pointer_type(storage_type) || is_pointer_type(t.trim_pointer_type(storage_type)) {
+		return none
+	}
+	base_sum := t.resolve_sum_name(t.trim_pointer_type(storage_type))
+	if base_sum == 0 || !t.sum_types.contains(base_sum) {
+		return none
+	}
+	if t.sum_variant_path(base_sum, sum_id).len == 0 || t.smartcasts_for_expr(id).len == 0 {
+		return none
+	}
+	value := t.transform_expr(id)
+	if t.node_type(value) != sum_id {
+		return none
+	}
+	return t.make_prefix_typed(.amp, value, pointer_to(sum_id))
+}
+
 // make_sum_type_pattern_check builds make sum type pattern check data for transform.
 fn (mut t Transformer) make_sum_type_pattern_check(expr NodeId, expr_type_id u32, sum_name_id u32, variant_id u32) ?NodeId {
 	clean_sum := t.trim_pointer_type(sum_name_id)
@@ -1743,7 +1774,16 @@ fn (mut t Transformer) interface_as_concrete(expr_id NodeId, iface_box NodeId, e
 	if iface_box < 0 {
 		if sc := t.find_smartcast_for_expr(expr_id) {
 			if t.variant_names_match(t.trim_pointer_type(t.smartcast_target_type(sc)), concrete_id) {
-				if !target_is_pointer { return t.transform_expr(expr_id) }
+				if !target_is_pointer {
+					value := t.transform_expr(expr_id)
+					// A smartcast to a struct gives the pointer to the boxed object. Read the
+					// value through it, so that `&(x as T)` is this pointer and not the address
+					// of a copy.
+					if is_pointer_type(t.node_type(value)) && !is_pointer_type(concrete_id) {
+						return t.make_deref(value, concrete_id)
+					}
+					return value
+				}
 				proven = true
 			}
 		}
@@ -1948,19 +1988,31 @@ fn (mut t Transformer) wrap_sum_value_for_storage(expr_id NodeId, target_sum_id 
 	return t.wrap_sum_value_with_storage(expr_id, target_sum_id, true)
 }
 
+// sum_cast_payload_is_copied reports that the checker asks for a copy of the value inside all
+// nested casts to a sum type, such as `s` in `Outer(Any(s))`.
+fn (mut t Transformer) sum_cast_payload_is_copied(id NodeId) bool {
+	mut value := t.unwrap_parens(id)
+	for t.node_value(value).kind == .cast_expr && t.node_value(value).children_count == 1 {
+		value = t.unwrap_parens(t.first_child(t.node_value(value)))
+	}
+	return t.borrowed_projection_clone_required(value, t.node_type(value))
+}
+
 fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id u32, storage_boundary bool) NodeId {
 	resolved_sum_source_id_6, variants := t.concrete_sum_name_and_variants(target_sum_id)
 	if variants.len == 0 { return t.transform_expr(expr_id) }
 	detach_array_payload := storage_boundary && !t.borrowed_projection_clone_required(expr_id, target_sum_id)
-	if storage := t.sum_storage_value(expr_id, resolved_sum_source_id_6, variants) {
-		return storage
-	}
 	expr := t.node_value(expr_id)
 	if expr.kind == .paren && expr.children_count == 1 {
 		return t.wrap_sum_value_with_storage(t.first_child(expr), target_sum_id, storage_boundary)
 	}
+	if storage := t.sum_storage_value(expr_id, resolved_sum_source_id_6, variants) {
+		return storage
+	}
 	constructor_type := match expr.kind {
-		.cast_expr, .struct_init { t.normalize_type_alias(expr.source_value_id()) }
+		.cast_expr, .struct_init {
+			t.normalize_type_alias(t.written_type_name(expr_id, expr.source_value_id()))
+		}
 		else { u32(0) }
 	}
 	if t.resolve_sum_name(constructor_type) == resolved_sum_source_id_6 {
@@ -1976,10 +2028,23 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 			if variant_id != 0 && t.resolve_sum_name(value_type) != resolved_sum_source_id_6
 				&& t.borrowed_projection_clone_required(value_id, value_type) {
 				value := t.clone_borrowed_projection(value_id, t.transform_expr(value_id), value_type)
-				return t.make_sum_literal(resolved_sum_source_id_6, variant_id, value)
+				// The nested payload is already an independent clone, so the outer
+				// storage boundary must not clone the new sum value a second time.
+				return t.mark_owned_array_storage_value(t.make_sum_literal(resolved_sum_source_id_6,
+					variant_id, value), resolved_sum_source_id_6)
 			}
 		}
 		return t.transform_expr(expr_id)
+	}
+	if expr.kind == .cast_expr && t.resolve_sum_name(constructor_type) != 0
+		&& t.sum_cast_payload_is_copied(expr_id) {
+		// The value of another sum type is built here too, so that its payload gets the copy.
+		variant_id := t.resolve_variant(resolved_sum_source_id_6, constructor_type)
+		if variant_id != 0 {
+			value := t.wrap_sum_value_with_storage(expr_id, constructor_type, storage_boundary)
+			return t.mark_owned_array_storage_value(t.make_sum_literal(resolved_sum_source_id_6,
+				variant_id, value), resolved_sum_source_id_6)
+		}
 	}
 	if nil_variant_id := t.single_pointer_sum_nil_variant(expr_id, resolved_sum_source_id_6) {
 		value := t.transform_expr_for_type(expr_id, nil_variant_id)

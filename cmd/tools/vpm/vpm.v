@@ -10,12 +10,13 @@ import v.help
 import v.vmod
 
 const value_option_names = ['-m', '--mirror', '-server-url', '--server-url', '--server-urls',
-	'--precise', '-p', '--package', '--pin', '--exclude-newer', '--minimum-release-age', '--advisories']
+	'--precise', '-p', '--package', '--pin', '--exclude-newer', '--minimum-release-age', '--advisories',
+	'-o', '-key']
 const settings = init_settings()
 const default_vpm_server_urls = ['https://vpm.vlang.io', 'https://vpm.url4e.com']
 const vpm_server_urls = rand.shuffle_clone(default_vpm_server_urls) or { [] } // ensure that all queries are distributed fairly
 const valid_vpm_commands = ['help', 'search', 'install', 'link', 'update', 'upgrade', 'outdated',
-	'audit', 'list', 'remove', 'show', 'unlink', 'why', 'vendor', 'registry']
+	'audit', 'attest', 'list', 'remove', 'show', 'unlink', 'why', 'vendor', 'registry', 'memory']
 const excluded_dirs = ['.cache', 'vlib']
 
 fn main() {
@@ -47,8 +48,8 @@ fn main() {
 		vpm_registry(query)
 		return
 	}
-	// Help output must not depend on a writable module store.
-	if !settings.is_help {
+	// Help and memory reports can run without a writable module store.
+	if !settings.is_help && vpm_command != 'memory' {
 		ensure_vmodules_dir_exist()
 	}
 	match vpm_command {
@@ -76,6 +77,9 @@ fn main() {
 		'audit' {
 			vpm_audit(query)
 		}
+		'attest' {
+			vpm_attest(query)
+		}
 		'list' {
 			vpm_list()
 		}
@@ -100,6 +104,9 @@ fn main() {
 		}
 		'registry' {
 			vpm_registry(query)
+		}
+		'memory' {
+			vpm_memory(query)
 		}
 		else {
 			// Unreachable in regular usage. V will catch unknown commands beforehand.
@@ -200,7 +207,10 @@ fn vpm_remove(query []string) {
 	}
 	mut errors := 0
 	for m in query {
-		final_module_path := get_path_of_existing_module(m) or { continue }
+		final_module_path := get_path_of_existing_module(m) or {
+			errors++
+			continue
+		}
 		if !install_path_is_in_vmodules(final_module_path, settings.vmodules_path) {
 			vpm_error('refusing to remove `${m}`: `${fmt_mod_path(final_module_path)}` is outside the modules directory.',
 				details: 'Run `v unlink` first to replace it.'

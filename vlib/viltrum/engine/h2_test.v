@@ -3,6 +3,7 @@ module engine
 import encoding.binary
 import os
 import rand
+import sync.stdatomic
 import time
 import viltrum.http1
 import viltrum.http2
@@ -60,6 +61,10 @@ fn h2_headers_back(mut c http1.Ctx) {
 
 fn h2_file(mut c http1.Ctx) {
 	c.file(h2_file_path, http1.FileOptions{})
+}
+
+fn h2_static(mut c http1.Ctx) {
+	c.static_file(os.temp_dir(), 'viltrum_h2_static_test.bin')
 }
 
 // h2_defer_cb defers again arg more times, then answers
@@ -180,12 +185,18 @@ fn h2_router() &router.Router {
 	r.add(.post, '/bench.Svc/GetSum', [http1.Handler(h2_grpc_sum)]) or { panic(err) }
 	r.add(.get, '/headers', [http1.Handler(h2_headers_back)]) or { panic(err) }
 	r.add(.get, '/file', [http1.Handler(h2_file)]) or { panic(err) }
+	r.add(.get, '/static', [http1.Handler(h2_static)]) or { panic(err) }
 	r.add(.get, '/defer', [http1.Handler(h2_defer)]) or { panic(err) }
 	r.add(.get, '/status/:n', [http1.Handler(h2_status)]) or { panic(err) }
 	r.add(.get, '/sse', [http1.Handler(h2_sse)]) or { panic(err) }
 	r.add(.get, '/gen', [http1.Handler(h2_gen)]) or { panic(err) }
 	r.add(.get, '/sub', [http1.Handler(h2_sub)]) or { panic(err) }
 	r.add(.get, '/now', [http1.Handler(h2_now)]) or { panic(err) }
+	r.add(.get, '/dir/*f', [http1.Handler(h2_dir_file)]) or { panic(err) }
+	r.add(.get, '/built/*f', [http1.Handler(h2_dir_build), h2_dir_file]) or { panic(err) }
+	r.add(.get, '/build', [http1.Handler(h2_dir_build)]) or { panic(err) }
+	r.add(.get, '/later', [http1.Handler(h2_dir_later)]) or { panic(err) }
+	r.add(.get, '/ticking', [http1.Handler(h2_dir_ticking)]) or { panic(err) }
 	return r
 }
 
@@ -1526,6 +1537,130 @@ fn test_h2_allocates_nothing() {
 	}
 }
 
+// A small static file goes out of the worker's file cache (Ctx.file_mem), also when
+// flow control holds part of it back, and a rewrite on disk is sent from then on.
+fn test_cached_file_answer() {
+	path := os.join_path(os.temp_dir(), 'viltrum_h2_static_test.bin')
+	defer {
+		os.rm(path) or {}
+	}
+	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut batch := small_frame_batch()
+	mut c := batch.open(mut w, small_stream_window)
+	mut cl := Client{}
+	for id in [u32(1), 3, 5] {
+		data := []u8{len: 5000, init: u8(index * (if id < 5 { 11 } else { 7 }))}
+		if id != 3 {
+			os.write_file_array(path, data) or { panic(err) }
+			time.sleep(30 * time.millisecond) // until a copy of it may be kept
+		}
+		cl.feed_get(mut w, mut c, id, '/static')
+		batch.read(mut w, mut c)
+		mut r := cl.responses(batch.frames)
+		assert r[id].status == '200' && r[id].body.len == 1000 && !r[id].ended
+		mut got := r[id].body.clone()
+		feed_window_update(mut w, mut c, id, 200000)
+		batch.read(mut w, mut c)
+		r = cl.responses(batch.frames)
+		got << r[id].body
+		assert r[id].ended && got == data, 'stream ${id}'
+	}
+	assert c.h2.open == 0 && c.h2.sending == 0
+}
+
+// A larger one goes out of the cache in pieces, with no file open. A rewrite in the middle
+// is for the requests after it: the response under way keeps the bytes it began with.
+fn test_large_cached_file_answer() {
+	path := os.join_path(os.temp_dir(), 'viltrum_h2_static_test.bin')
+	defer {
+		os.rm(path) or {}
+	}
+	first := []u8{len: 150000, init: u8(index * 11)}
+	second := []u8{len: 150000, init: u8(index * 7)}
+	os.write_file_array(path, first) or { panic(err) }
+	time.sleep(30 * time.millisecond) // until a copy of it may be kept
+	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut batch := small_frame_batch()
+	mut c := batch.open(mut w, [])
+	mut cl := Client{}
+	feed_window_update(mut w, mut c, 0, 1 << 20)
+	cl.feed_get(mut w, mut c, 1, '/static')
+	batch.read(mut w, mut c)
+	mut r := cl.responses(batch.frames)
+	mut got := r[1].body.clone()
+	assert r[1].headers['content-length'] == '150000' && got.len == 65535 && !r[1].ended
+	$if !windows {
+		assert c.h2.files == 0
+	}
+	os.write_file_array(path, second) or { panic(err) }
+	time.sleep(30 * time.millisecond)
+	mut b := cl.get(3, '/static')
+	append_window_update(mut b, 3, 1 << 20)
+	feed(mut w, mut c, b)
+	batch.read(mut w, mut c)
+	r = cl.responses(batch.frames)
+	assert r[3].ended && r[3].body == second
+	$if !windows {
+		gc_collect() // the first copy lives on in stream 1 alone
+		feed_window_update(mut w, mut c, 1, 1 << 20)
+		batch.read(mut w, mut c)
+		r = cl.responses(batch.frames)
+		got << r[1].body
+		assert r[1].ended && got == first
+		assert c.h2.open == 0 && c.h2.sending == 0
+	}
+}
+
+// A range of a large cached file goes out from where it starts. A stream reset while the
+// file is going out, or whose connection closes, sends nothing more and lets go of the copy.
+fn test_large_cached_file_range_reset_and_close() {
+	path := os.join_path(os.temp_dir(), 'viltrum_h2_static_test.bin')
+	defer {
+		os.rm(path) or {}
+	}
+	data := []u8{len: 150000, init: u8(index * 13)}
+	os.write_file_array(path, data) or { panic(err) }
+	time.sleep(30 * time.millisecond) // until a copy of it may be kept
+	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut batch := small_frame_batch()
+	mut c := batch.open(mut w, [])
+	mut cl := Client{}
+	mut b := window_update(0, 1 << 20)
+	b << frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, 1, cl.block([
+		':method: GET',
+		':scheme: http',
+		':path: /static',
+		':authority: x',
+		'range: bytes=1000-140999',
+	]))
+	append_window_update(mut b, 1, 1 << 20)
+	feed(mut w, mut c, b)
+	batch.read(mut w, mut c)
+	mut r := cl.responses(batch.frames)
+	assert r[1].status == '206' && r[1].headers['content-range'] == 'bytes 1000-140999/150000'
+	assert r[1].ended && r[1].body == data[1000..141000]
+	for id in [u32(3), 5] {
+		cl.feed_get(mut w, mut c, id, '/static')
+		batch.read(mut w, mut c)
+		r = cl.responses(batch.frames)
+		assert r[id].body == data[..65535] && !r[id].ended && c.h2.sending == 1
+		$if !windows {
+			assert c.h2.streams.any(!isnil(it.file_mem))
+		}
+		if id == 3 {
+			feed_reset(mut w, mut c, id)
+			feed_window_update(mut w, mut c, 0, 1 << 20)
+			batch.read(mut w, mut c)
+			assert cl.responses(batch.frames).len == 0
+		} else {
+			w.h2_end_streams(mut c) // as Loop.close does
+			c.h2.close_streams()
+		}
+		assert c.h2.open == 0 && c.h2.sending == 0 && c.h2.held == 0 && c.h2.files == 0
+		assert c.h2.streams.all(isnil(it.file_mem) && it.file_fd < 0)
+	}
+}
+
 // and a deferred response: parked on its stream, answered when its timer is due
 fn test_h2_deferred_allocates_nothing() {
 	mut w := new_worker(shared_h2_router, Options{}, 0)
@@ -1802,7 +1937,8 @@ fn test_h2_send_and_publish_reach_streams() {
 	process_pending(mut w, mut c)
 	batch.data.clear()
 	flow_into(mut w, mut c, mut batch.data)
-	mut conns := [unsafe { &Conn(nil) }, unsafe { nil }, unsafe { nil }, c]
+	mut conns := FdTable{}
+	conns.set(3, c)
 	one := http1.StreamId{
 		worker: 0
 		fd:     3
@@ -1822,7 +1958,7 @@ fn test_h2_send_and_publish_reach_streams() {
 		http1.ws_post('news', http1.WsId{}, http1.WsId{}, http1.ws_text, c'ws', 2),
 	]
 	for p in posts {
-		w.deliver(p, mut conns, mut touched)
+		w.deliver(p, &conns, mut touched)
 	}
 	assert touched.len == 1 && c.touched
 	batch.read_flow(mut w, mut c)
@@ -1851,12 +1987,12 @@ fn test_h2_slow_stream_is_reset() {
 	append_window_update(mut c.rbuf, 5, 1 << 20)
 	process_pending(mut w, mut c)
 	flow(mut w, mut c)
-	mut conns := [c]
+	mut conns := FdTable{}
+	conns.set(0, c)
 	mut touched := []&Conn{}
 	batch.data.clear()
 	for _ in 0 .. 3 {
-		w.deliver(http1.stream_post('news', http1.StreamId{}, http1.StreamId{}, big.data, big.len), mut
-			conns, mut touched)
+		w.deliver(http1.stream_post('news', http1.StreamId{}, http1.StreamId{}, big.data, big.len), &conns, mut touched)
 		flow_into(mut w, mut c, mut batch.data)
 	}
 	batch.parse_frames()
@@ -1901,7 +2037,8 @@ fn test_h2_stream_allocates_nothing() {
 	append_window_update(mut c.rbuf, 1, 0x7fff0000)
 	process_pending(mut w, mut c)
 	flow(mut w, mut c)
-	mut conns := [c]
+	mut conns := FdTable{}
+	conns.set(0, c)
 	me := http1.StreamId{
 		fd:     0
 		gen:    c.gen
@@ -1917,7 +2054,7 @@ fn test_h2_stream_allocates_nothing() {
 		}
 		t := w.timers.pop()
 		assert w.st_tick(mut c, t.stream, t.cb(), t.arg)
-		w.deliver(post, mut conns, mut touched)
+		w.deliver(post, &conns, mut touched)
 		touched.clear()
 		c.touched = false
 		for {
@@ -2029,4 +2166,345 @@ fn test_flood_counts_every_idle_frame() {
 		w.h2_end_streams(mut c)
 		c.h2.close_streams()
 	}
+}
+
+// --- a stat shared by the static_files requests of one read (http1/file_cache.v) ---
+
+const h2_dir = os.join_path(os.temp_dir(), 'viltrum_h2_dir_${os.getpid()}')
+
+// h2_dir_file is what App.static_files registers.
+fn h2_dir_file(mut c http1.Ctx) {
+	c.share_stats()
+	c.static_file(h2_dir, c.param('f') or { '' }, precompressed: true)
+}
+
+// h2_grow makes built.txt one byte longer: a handler or middleware (h2_dir_build), a
+// deferred response's callback (h2_dir_later) and a stream's (h2_dir_ticking) call it.
+fn h2_grow() {
+	path := os.join_path(h2_dir, 'built.txt')
+	os.write_file(path, (os.read_file(path) or { '' }) + 'b') or { panic(err) }
+}
+
+fn h2_dir_later(mut c http1.Ctx) {
+	c.after(1, fn (mut c http1.Ctx, _ u64) {
+		h2_grow()
+		c.text(200, 'ok')
+	}, 0)
+}
+
+const h2_ticking_h = &http1.StreamHandler{
+	on_open: fn (mut s http1.Stream, mut _ http1.Ctx) {
+		s.after(1, fn (mut s http1.Stream, _ u64) {
+			h2_grow()
+			s.end()
+		}, 0)
+	}
+}
+
+fn h2_dir_ticking(mut c http1.Ctx) {
+	c.stream(200, 'text/plain', h2_ticking_h)
+}
+
+fn h2_dir_build(mut c http1.Ctx) {
+	h2_grow()
+	c.next()
+	if !c.responded {
+		c.text(200, 'ok')
+	}
+}
+
+// h2_put replaces a file of h2_dir as a deploy does, by a rename.
+fn h2_put(name string, text string) {
+	path := os.join_path(h2_dir, name)
+	$if windows {
+		os.write_file(path, text) or { panic(err) }
+	} $else {
+		os.write_file(path + '.new', text) or { panic(err) }
+		os.rename(path + '.new', path) or { panic(err) }
+	}
+}
+
+// h2_settle lets a file grow old enough for the cache to keep a copy, which is what a
+// stale stat would bring back.
+fn h2_settle() {
+	time.sleep(30 * time.millisecond)
+}
+
+fn h2_dir_reset() {
+	os.rmdir_all(h2_dir) or {}
+	os.mkdir_all(h2_dir) or { panic(err) }
+}
+
+// The first request after a change gets the new file, whatever was stat'ed before it: on
+// the same connection or another, alone or one of many in a read, whether the file was
+// replaced, or its compressed copy came or went.
+fn test_a_changed_file_is_in_the_next_answer() {
+	h2_dir_reset()
+	defer {
+		os.rmdir_all(h2_dir) or {}
+	}
+	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut batch := small_frame_batch()
+	mut conns := [batch.open(mut w, []), batch.open(mut w, [])]
+	mut cls := [Client{}, Client{}]
+	mut id := u32(1)
+	for round in 0 .. 24 {
+		text := 'x'.repeat(round + 1) // sizes differ: no waiting for the clock to tick
+		h2_put('a.txt', text)
+		want := if round % 3 == 0 {
+			h2_put('a.txt.br', 'br' + text)
+			'br' + text
+		} else {
+			os.rm(os.join_path(h2_dir, 'a.txt.br')) or {}
+			text
+		}
+		if round % 2 == 0 {
+			h2_settle()
+		}
+		k := round / 2 % 2
+		mut b := []u8{}
+		n := if round % 4 == 0 { 1 } else { 8 }
+		for i in 0 .. n {
+			b << frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, id +
+				u32(2 * i), cls[k].block([':method: GET', ':scheme: http', ':path: /dir/a.txt',
+				':authority: x', 'accept-encoding: br']))
+		}
+		mut c := conns[k]
+		feed(mut w, mut c, b)
+		batch.read(mut w, mut c)
+		r := cls[k].responses(batch.frames)
+		for i in 0 .. n {
+			assert r[id + u32(2 * i)].body_text() == want, 'round ${round}, request ${i}'
+		}
+		id += u32(2 * n)
+	}
+}
+
+// Requests that had arrived before the change share the stat made for the first of them,
+// also when they wait in rbuf; a request that comes in behind them does not, nor does one
+// whose frame was only half there.
+fn test_a_stat_is_shared_only_by_requests_already_read() {
+	h2_dir_reset()
+	defer {
+		os.rmdir_all(h2_dir) or {}
+	}
+	old := 'o'.repeat(20000)
+	new := 'n'.repeat(20001)
+	for late in [false, true] {
+		h2_put('a.txt', old)
+		h2_settle()
+		mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+		mut batch := small_frame_batch()
+		mut c := batch.open(mut w, [])
+		mut cl := Client{}
+		feed_window_update(mut w, mut c, 0, 1 << 20)
+		for i in 0 .. 4 {
+			cl.append_get(mut c.rbuf, u32(2 * i + 1), '/dir/a.txt')
+		}
+		last := cl.get(9, '/dir/a.txt')
+		c.rbuf << last[..last.len / 2]
+		w.process(mut c)
+		batch.read(mut w, mut c)
+		mut r := cl.responses(batch.frames)
+		assert c.rbuf.len > last.len, 'some of the read waits'
+		h2_put('a.txt', new)
+		if late {
+			c.rbuf << last[last.len / 2..]
+		}
+		batch.feed_all(mut w, mut c, [])
+		cl.collect_responses(batch.frames, mut r)
+		if !late {
+			$if !windows { // nothing is cached there, so the file is opened again
+				assert r[7].body_text() == old // from the shared stat
+			}
+			continue
+		}
+		assert r[1].body_text() == old
+		assert r[9].body_text() == new
+	}
+}
+
+// TLS hands out what one recv brought record by record: read_ahead tells process so. A
+// connection's first bytes never count as read ahead, since nothing noted that recv.
+fn test_a_stat_is_shared_by_the_records_of_one_recv() {
+	h2_dir_reset()
+	defer {
+		os.rmdir_all(h2_dir) or {}
+	}
+	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut batch := small_frame_batch()
+	mut c := batch.open(mut w, [])
+	mut cl := Client{}
+	mut want := ['1', '1', '333', '4444']
+	$if windows {
+		want[1] = '22' // nothing is cached there, so the file is opened again
+	}
+	for i in 0 .. 3 {
+		h2_put('a.txt', '${i + 1}'.repeat(i + 1))
+		h2_settle()
+		c.h2.read_ahead = i == 1
+		id := u32(2 * i + 1)
+		cl.feed_get(mut w, mut c, id, '/dir/a.txt')
+		batch.read(mut w, mut c)
+		assert cl.responses(batch.frames)[id].body_text() == want[i]
+	}
+	h2_put('a.txt', '4444')
+	mut c2 := new_conn()
+	w.h2_open(mut c2) // as after ALPN
+	c2.h2.read_ahead = true
+	mut cl2 := Client{}
+	mut b := preface_bytes.clone()
+	append_settings(mut b, [])
+	cl2.append_get(mut b, 1, '/dir/a.txt')
+	feed(mut w, mut c2, b)
+	batch.read(mut w, mut c2)
+	assert cl2.responses(batch.frames)[1].body_text() == want[3]
+}
+
+// A handler, or middleware before static_files, may write a file: what follows it in the
+// same read sees that.
+fn test_no_stat_is_shared_across_a_handler() {
+	h2_dir_reset()
+	defer {
+		os.rmdir_all(h2_dir) or {}
+	}
+	h2_put('built.txt', 'b')
+	h2_settle()
+	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut batch := small_frame_batch()
+	mut c := batch.open(mut w, [])
+	mut cl := Client{}
+	mut b := []u8{}
+	for i, path in ['/dir/built.txt', '/build', '/dir/built.txt', '/built/built.txt', '/built/built.txt',
+		'/dir/built.txt'] {
+		cl.append_get(mut b, u32(2 * i + 1), path)
+	}
+	feed(mut w, mut c, b)
+	batch.read(mut w, mut c)
+	r := cl.responses(batch.frames)
+	assert [u32(1), 5, 7, 9, 11].map(r[it].body.len) == [1, 2, 3, 4, 4]
+}
+
+// Nor across what runs while requests already read wait in rbuf: a deferred response's
+// callback, a stream's, or a handler of another connection of the worker.
+fn test_no_stat_is_shared_across_a_callback() {
+	defer {
+		os.rmdir_all(h2_dir) or {}
+	}
+	for path in ['/later', '/ticking', '/build'] {
+		for other in [false, true] {
+			if path == '/build' && !other {
+				continue // it would run before the files are asked for
+			}
+			h2_dir_reset()
+			h2_put('built.txt', 'b'.repeat(20000))
+			h2_settle()
+			mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+			mut batch := small_frame_batch()
+			mut c := batch.open(mut w, [])
+			mut c1 := new_conn() // speaks HTTP/1.1
+			mut cl := Client{}
+			feed_window_update(mut w, mut c, 0, 1 << 20)
+			c1.rbuf << 'GET ${path} HTTP/1.1\r\nHost: x\r\n\r\n'.bytes()
+			if !other {
+				cl.append_get(mut c.rbuf, 1, path)
+			} else if path != '/build' {
+				w.process(mut c1) // only its callback is still to come
+			}
+			for id in [u32(3), 5, 7, 9] {
+				cl.append_get(mut c.rbuf, id, '/dir/built.txt')
+			}
+			w.process(mut c)
+			batch.read(mut w, mut c)
+			mut r := cl.responses(batch.frames)
+			assert c.rbuf.len > 0, 'some of the read waits'
+			if path == '/build' {
+				w.process(mut c1)
+			}
+			for w.timers.a.len > 0 {
+				t := w.timers.pop()
+				if t.tick != 0 {
+					mut on := if other { c1 } else { c }
+					assert w.st_tick(mut on, t.stream, t.cb(), t.arg)
+				} else if other {
+					w.resume(mut c1)
+				} else {
+					assert w.h2_resume(mut c, t.stream)
+				}
+			}
+			batch.feed_all(mut w, mut c, [])
+			cl.collect_responses(batch.frames, mut r)
+			assert r[3].body.len == 20000 && r[9].body.len == 20001, '${path}, other connection: ${other}'
+			turn := w.ctx.stat_turn
+			w.ws_lend(mut c1) // before every WebSocket callback
+			assert w.ctx.stat_turn > turn
+		}
+	}
+}
+
+// h2_dir_reader asks for v.txt in batches on two connections of its own worker until the
+// writer is done, and returns how often an answer was older than what was on disk when its
+// batch was sent, or -1 when it got no batch in.
+fn h2_dir_reader(r &router.Router, version &u64, last u64) int {
+	mut w := new_worker(r, Options{ send_date: false }, 0)
+	mut batch := small_frame_batch()
+	mut conns := [batch.open(mut w, []), batch.open(mut w, [])]
+	mut cls := [Client{}, Client{}]
+	mut stale := -1
+	for id := u32(1); true; id += 16 {
+		for k in 0 .. 2 {
+			on_disk := stdatomic.load_u64(version)
+			if on_disk == last {
+				return stale
+			}
+			mut b := window_update(0, 640) // about what a batch takes
+			for i in 0 .. 8 {
+				cls[k].append_get(mut b, id + u32(2 * i), '/dir/v.txt')
+			}
+			mut c := conns[k]
+			feed(mut w, mut c, b)
+			batch.read(mut w, mut c)
+			rs := cls[k].responses(batch.frames)
+			stale = if stale < 0 { 0 } else { stale }
+			for i in 0 .. 8 {
+				if rs[id + u32(2 * i)].body.bytestr().all_before(' ').u64() < on_disk {
+					stale++
+				}
+			}
+		}
+	}
+	return stale
+}
+
+// The same with a file replaced all the time while three workers answer batches: no answer
+// is older than what was on disk when its request was sent. Not on Windows, where a file
+// being read cannot be replaced.
+fn test_no_stale_answer_while_a_file_is_replaced() {
+	$if windows {
+		return
+	}
+	h2_dir_reset()
+	defer {
+		os.rmdir_all(h2_dir) or {}
+	}
+	h2_put('v.txt', '0 ')
+	version := unsafe { &u64(malloc(8)) }
+	stdatomic.store_u64(version, 0)
+	last := u64(200)
+	r := h2_router()
+	mut readers := []thread int{}
+	for _ in 0 .. 3 {
+		readers << spawn h2_dir_reader(r, version, last)
+	}
+	for v in u64(1) .. last + 1 {
+		// the size differs from that of the last 60: an inode number may come back
+		h2_put('v.txt', '${v} ' + 'x'.repeat(int(v % 61)))
+		stdatomic.store_u64(version, v)
+		if v % 5 == 0 {
+			h2_settle()
+		} else {
+			time.sleep(time.millisecond)
+		}
+	}
+	assert readers.wait() == [0, 0, 0]
 }

@@ -48,6 +48,14 @@ static inline void v_mbedtls_ssl_set_bio_nonblocking(mbedtls_ssl_context *ssl, m
 	mbedtls_ssl_set_bio(ssl, net, v_mbedtls_net_send, mbedtls_net_recv, NULL);
 }
 
+/* v_mbedtls_ssl_out_left returns the number of encrypted bytes that ssl has not
+ * sent yet. A full-duplex caller needs it to notice that a read flushed the
+ * record of an unfinished write. */
+static inline int v_mbedtls_ssl_out_left(mbedtls_ssl_context *ssl)
+{
+	return (int)ssl->MBEDTLS_PRIVATE(out_left);
+}
+
 /* v_mbedtls_x509_crt_get_pk returns a pointer to crt's embedded public-key
  * context. mbedtls_x509_crt's `pk` field is a plain (non-MBEDTLS_PRIVATE)
  * member, but the struct as a whole is still kept opaque on the V side

@@ -1,16 +1,33 @@
-import arrays.parallel
 import os
 
 const cleanup_modes = [['-no-parallel'], []string{}]
 const aggregate_flags = ['-no-memory-limit', '-ownership', '-cc', 'clang']
 
-fn run_cleanup_modes(source string, flags []string) []os.Result {
-	return parallel.amap(cleanup_modes, fn [source, flags] (mode []string) os.Result {
+const aggregate_root = os.join_path(os.vtmp_dir(), 'ownership_aggregate_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.mkdir(aggregate_root) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(aggregate_root) or {}
+}
+
+fn run_cleanup_modes(source string, flags []string, run_args ...string) []os.Result {
+	mut jobs := []thread os.Result{cap: cleanup_modes.len}
+	for mode in cleanup_modes {
 		name := if mode.len == 0 { 'parallel' } else { 'serial' }
-		output := os.join_path(os.dir(source), name)
-		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-d', 'trace_free',
-			...flags, ...mode, '-o', output, 'run', source])
-	}, workers: 2)
+		output := os.join_path(os.dir(source), name + $if windows { '.exe' } $else { '' })
+		// Share the aggregate build per mode, keeping each free trace in its own process.
+		command := if run_args.len > 0 && os.is_file(output) {
+			[output, ...run_args]
+		} else {
+			[@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-d', 'trace_free', ...flags,
+				...mode, '-o', output, 'run', source, ...run_args]
+		}
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 const autofree_map_result_source = "struct Person {
@@ -167,15 +184,27 @@ fn test_autofree_releases_map_results_and_fresh_mapped_values() {
 	}
 }
 
+fn run_aggregate_modes(name string) ![]os.Result {
+	source := os.join_path(aggregate_root, 'main.v')
+	if !os.is_file(source) {
+		os.write_file(source, ownership_aggregate_scope_drop_source + '\n' +
+			ownership_aggregate_escape_source + "
+fn main() {
+	match arguments()[1] {
+		'scope_drop' { check_scope_drop() }
+		'escapes' { check_escapes() }
+		else { panic('unknown aggregate case') }
+	}
+}
+")!
+	}
+	return run_cleanup_modes(source, aggregate_flags, name)
+}
+
 // Strict ownership releases owning struct and array locals at scope exit, except for
 // fields that were moved out before (issue #33009).
 fn test_ownership_owning_struct_and_array_locals_are_dropped_once() {
-	root := os.join_path(os.vtmp_dir(), 'ownership_aggregate_scope_drop_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, ownership_aggregate_scope_drop_source)!
-	for i, out in run_cleanup_modes(source, aggregate_flags) {
+	for i, out in run_aggregate_modes('scope_drop')! {
 		mode := cleanup_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
@@ -237,7 +266,7 @@ fn early_return(flag bool) int {
 	return b.label.len
 }
 
-fn main() {
+fn check_scope_drop() {
 	eprintln('BEGIN struct')
 	for _ in 0 .. 3 {
 		b := Box{
@@ -332,12 +361,7 @@ fn main() {
 // (branches, `or` blocks, array fields, struct literals, stored addresses). The scope exit
 // must not release it; each region counts only the frees inside the called function.
 fn test_ownership_escaped_projections_are_not_dropped() {
-	root := os.join_path(os.vtmp_dir(), 'ownership_aggregate_escapes_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, ownership_aggregate_escape_source)!
-	for i, out in run_cleanup_modes(source, aggregate_flags) {
+	for i, out in run_aggregate_modes('escapes')! {
 		mode := cleanup_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
@@ -365,7 +389,7 @@ fn test_ownership_escaped_projections_are_not_dropped() {
 	}
 }
 
-const ownership_aggregate_escape_source = "struct Box {
+const ownership_aggregate_escape_source = "struct EscapeBox {
 	name  string
 	label string
 	tags  []string
@@ -378,8 +402,8 @@ mut:
 	p    &string = unsafe { nil }
 }
 
-fn new_box() Box {
-	return Box{
+fn new_box() EscapeBox {
+	return EscapeBox{
 		name:  'abc'.to_owned()
 		label: 'def'.to_owned()
 		tags:  ['x'.to_owned(), 'y'.to_owned()]
@@ -495,7 +519,7 @@ fn store_address(mut h Holder) {
 	h.p = &b.name
 }
 
-fn main() {
+fn check_escapes() {
 	{
 		eprintln('BEGIN array_field_return')
 		t := returned_array_field()

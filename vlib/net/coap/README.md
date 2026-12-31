@@ -46,7 +46,10 @@ The server answers confirmable requests with a piggybacked ACK, deduplicates
 retransmissions, and caches responses. The client retransmits confirmable
 requests with exponential backoff and accepts both piggybacked and separate
 responses. It matches empty ACKs and resets by peer and message ID, and matches
-responses by peer and token.
+responses by peer and token. The server replies to an empty confirmable message
+(a CoAP ping) with an empty Reset carrying the same message ID.
+An unencodable handler response produces a 5.00 reply and the server keeps running.
+The server caches up to 1024 replies for 247 seconds, evicting the oldest first.
 
 ## Block-wise transfer
 
@@ -70,7 +73,9 @@ into a u32, `decode(value)` unpacks it, and `size()` returns the block size
 block options and requests past the end of a representation. A non-GET
 follow-up requires a cached response for the same method. The server rejects
 it after eviction to avoid repeating a write. A 2.31 Continue response must
-acknowledge the same Block1 number and size with the more flag set.
+acknowledge the same Block1 number with the more flag set. A smaller acknowledged
+size makes the client continue at the next byte using that size. The server also
+acknowledges the final upload block with the more flag cleared.
 
 ## Observe
 
@@ -84,7 +89,10 @@ server.notify('/sensors/temp', '22.0'.bytes(), ?u16(coap.format_text_plain))!
 ```
 
 Clients register with `observe`, which dispatches notifications on a
-background thread, and deregister with `cancel`:
+background thread, and deregister with `cancel`. The client filters stale sequence
+numbers, including across wraparound. A response without Observe ends the
+observation and is delivered once unless the client cancelled it. The reader
+closes its socket on exit, including when deregistration fails.
 
 ```v ignore
 mut handle := client.observe('/sensors/temp', fn (msg coap.Message) {
@@ -93,6 +101,13 @@ mut handle := client.observe('/sensors/temp', fn (msg coap.Message) {
 handle.cancel()!
 ```
 
+Registration requires a successful 2.xx response to the GET request. An error
+response omits Observe and leaves no registration for that resource and token.
+
 The server drops a registration on Observe=1 or when the client resets a
 notification, and each notification carries an increasing Observe sequence
 number.
+
+The server retries the latest unacknowledged notification up to four times with exponential
+backoff. A newer value supersedes it. Large notifications use Block2. The built-in observer
+assembles up to 1 MiB before dispatching a value, discarding incomplete older values.

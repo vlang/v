@@ -1,7 +1,7 @@
 module clipboard
 
 // new returns a new `Clipboard` instance allocated on the heap.
-// The `Clipboard` resources can be released with `free()`
+// Call destroy after use. With -ownership, use new_owned for automatic cleanup.
 pub fn new() &Clipboard {
 	return new_clipboard()
 }

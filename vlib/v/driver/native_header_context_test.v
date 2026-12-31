@@ -1,6 +1,6 @@
 // vtest build: macos
 
-module driver
+module main
 
 import os
 import time

@@ -62,6 +62,26 @@ fn collect_imports(a &flat.FlatAst, id flat.NodeId, mut imports []flat.NodeId) {
 	for child in a.children_of(node) { collect_imports(a, child, mut imports) }
 }
 
+fn import_alias(node &flat.Node) string {
+	return if node.typ_text() != '' { node.typ_text() } else { node.value.all_after_last('.') }
+}
+
+// Only a path of unconditional imports guarantees that the checker saw
+// the module's constants. Other paths can include inactive $if branches.
+fn unconditional_main_imports(direct map[string][]string) map[string]bool {
+	mut reached := map[string]bool{}
+	mut pending := ['main']
+	for pending.len > 0 {
+		owner := pending.pop()
+		for imported in direct[owner] {
+			if imported == 'main' || imported in reached { continue }
+			reached[imported] = true
+			pending << imported
+		}
+	}
+	return reached
+}
+
 // source_imports reads imports without evaluating compile-time expressions.
 pub fn source_imports(file string, source string) ![]SourceImport {
 	mut prefs := pref.new_preferences()
@@ -79,11 +99,7 @@ pub fn source_imports(file string, source string) ![]SourceImport {
 		for id in imports {
 			node := a.node(id)
 			if node.kind == .import_decl {
-				alias := if node.typ_text() != '' {
-					node.typ_text()
-				} else {
-					node.value.all_after_last('.')
-				}
+				alias := import_alias(node)
 				mut functions := []string{}
 				for candidate in a.nodes {
 					if candidate.kind != .call || candidate.children_count < 1 { continue }
@@ -227,10 +243,11 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	mut declaration_groups := map[string][]flat.NodeId{}
 	mut public_functions := map[string]bool{}
 	mut conditional_functions := map[string]bool{}
+	mut direct_imports := map[string][]string{}
 	mut constants := map[string]map[string]flat.NodeId{}
 	mut globals := map[string]map[string]flat.NodeId{}
 	mut skipped := []SkippedFunction{}
-	mut attributes := map[int][]string{}
+	attributes := declaration_attributes(a)
 	mut levels := map[string]string{}
 	mut covered := map[string]bool{}
 	mut unsupported_files := map[string]string{}
@@ -238,11 +255,6 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	// Declarations inside a top-level `$if` are verified whichever branch the
 	// target selects, like the declarations of a target-specific file family.
 	mut conditional := map[int]bool{}
-	for node in a.nodes {
-		if node.kind == .directive && node.value.starts_with('@attributes:') {
-			attributes[node.value.all_after(':').int()] = unsafe { flat.node_payload_at(node.payload) }.generic_params
-		}
-	}
 	for raw in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw))
 		if file_node.children_count == 0 { continue }
@@ -287,6 +299,11 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 		}
 		for child in a.children_of(file_node) {
 			node := a.node(child)
+			if node.kind == .import_decl {
+				if imported := imports[file][import_alias(node)] {
+					direct_imports[module_name] << imported
+				}
+			}
 			if node.kind == .module_decl {
 				if selection.replay && !dependency_files[file] {
 					replay_modules[file] = node.value
@@ -325,17 +342,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 			}
 			if node.kind == .const_decl {
 				mut module_constants := constants[module_name]
-				for value_id in a.children_of(node) {
-					value := a.node(value_id)
-					// `markused` only keeps a declaration through dead-code elimination.
-					if value.value in module_constants
-						|| attributes[int(child)].any(it != 'markused')
-						|| attributes[int(value_id)].any(it != 'markused') {
-						module_constants[value.value] = flat.empty_node
-					} else if value.children_count == 1 {
-						module_constants[value.value] = a.child(value, 0)
-					}
-				}
+				collect_constants(a, child, attributes, mut module_constants)
 				constants[module_name] = module_constants
 			} else if node.kind == .global_decl {
 				mut module_constants := constants[module_name]
@@ -377,40 +384,77 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	}
 	g.conditional_functions = conditional_functions.clone()
 	g.file_imports = imports.clone()
-	mut selected_names := map[string]map[string]string{}
+	g.main_imports = unconditional_main_imports(direct_imports)
 	for raw in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw))
 		module_name := modules[file_node.value]
+		mut prefixes := g.module_type_imports[module_name]
+		for alias, target in imports[file_node.value] {
+			if alias in prefixes && prefixes[alias] != target {
+				prefixes[alias] = unresolved_type
+			} else {
+				prefixes[alias] = target
+			}
+		}
 		mut import_ids := []flat.NodeId{}
 		collect_imports(a, flat.NodeId(raw), mut import_ids)
 		for child in import_ids {
 			import_node := a.node(child)
+			alias := import_alias(import_node)
+			// Different $if branches can import distinct modules as the same
+			// name. The loader leaves that name out of the file's imports.
+			if alias !in imports[file_node.value] && import_node.value !in ['C', 'JS'] {
+				prefixes[alias] = unresolved_type
+			}
 			if import_node.children_count == 0 { continue }
 			mut symbols := g.selective_imports[module_name]
+			// A conditional selection can disappear and expose a local type.
+			imported := if child in a.children_of(file_node) {
+				imports[file_node.value][alias] or { '' }
+			} else {
+				''
+			}
 			for symbol_id in a.children_of(import_node) {
 				symbol := a.node(symbol_id).value_text()
 				if symbol == '' { continue }
-				alias := if import_node.typ_text() != '' {
-					import_node.typ_text()
+				target := if imported == '' { '' } else { qualified_function(imported, symbol) }
+				previous := g.file_selections[file_node.value][symbol] or { target }
+				g.file_selections[file_node.value][symbol] = if previous == target {
+					target
 				} else {
-					import_node.value.all_after_last('.')
+					''
 				}
-				if imported := imports[file_node.value][alias] {
-					target := qualified_function(imported, symbol)
-					previous := selected_names[file_node.value][symbol] or { target }
-					selected_names[file_node.value][symbol] = if previous == target {
-						target
-					} else {
-						''
-					}
-				}
-				symbols[symbol] = if symbol in symbols && symbols[symbol] != import_node.value {
+				symbols[symbol] = if symbol in symbols && symbols[symbol] != imported {
 					''
 				} else {
-					import_node.value
+					imported
 				}
 			}
 			g.selective_imports[module_name] = symbols
+		}
+		g.module_type_imports[module_name] = prefixes
+	}
+	// A bare name in an imported alias can resolve to a builtin for type
+	// inference. Node IDs from the signature AST cannot be used in g.a.
+	mut builtins := map[string]flat.NodeId{}
+	signature_attributes := declaration_attributes(signature_parser.a)
+	for raw in signature_parser.a.file_node_ids {
+		root := signature_parser.a.node(flat.NodeId(raw))
+		if root.children_count == 0 || signature_modules[root.value] != 'builtin' { continue }
+		for child in signature_parser.a.children_of(root) {
+			kind := signature_parser.a.node(child).kind
+			if kind == .const_decl {
+				collect_constants(signature_parser.a, child, signature_attributes, mut builtins)
+			} else if kind == .comptime_if {
+				block_unresolved_values(signature_parser.a, child, mut builtins)
+			}
+		}
+	}
+	for name, init in builtins {
+		if name in constants['builtin'] { continue }
+		constants['builtin'][name] = flat.empty_node
+		if init != flat.empty_node {
+			g.builtin_constant_types[name] = g.constant_type(signature_parser.a, init)
 		}
 	}
 	// Signatures let a call to a skipped or unavailable function be abstracted.
@@ -449,7 +493,9 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	}
 	for name, _ in g.signatures {
 		symbol := name.all_after_last('.')
-		if symbol != name && symbol in overloadable_operators { g.overloads[symbol] = true }
+		if symbol != name && (symbol in overloadable_operators || symbol in ['[]', '[]=']) {
+			g.overloads[symbol] = true
+		}
 	}
 	for raw in inactive_parser.a.file_node_ids {
 		file_node := inactive_parser.a.node(flat.NodeId(raw))
@@ -563,7 +609,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 		}
 		mut locals := map[string]bool{}
 		collect_local_names(a, id, mut locals)
-		resolve_call_targets(mut a, id, module_name, imports[file], selected_names[file], declarations,
+		resolve_call_targets(mut a, id, module_name, imports[file], g.file_selections[file], declarations,
 			public_functions, locals) or {
 			failures[name] = err.msg()
 			continue
@@ -816,6 +862,31 @@ fn first_top_level_execution(a &flat.FlatAst, id flat.NodeId) ?flat.NodeId {
 			return id
 		}
 		else { return id }
+	}
+}
+
+fn declaration_attributes(a &flat.FlatAst) map[int][]string {
+	mut attributes := map[int][]string{}
+	for node in a.nodes {
+		if node.kind == .directive && node.value.starts_with('@attributes:') {
+			// The parser stores attribute strings in the directive payload.
+			attributes[node.value.all_after(':').int()] = unsafe { flat.node_payload_at(node.payload) }.generic_params
+		}
+	}
+	return attributes
+}
+
+fn collect_constants(a &flat.FlatAst, id flat.NodeId, attributes map[int][]string, mut constants map[string]flat.NodeId) {
+	for value_id in a.children_of(a.node(id)) {
+		if int(value_id) < 0 { continue }
+		value := a.node(value_id)
+		// `markused` only keeps a declaration through dead-code elimination.
+		if value.value in constants || attributes[int(id)].any(it != 'markused')
+			|| attributes[int(value_id)].any(it != 'markused') {
+			constants[value.value] = flat.empty_node
+		} else if value.children_count == 1 {
+			constants[value.value] = a.child(value, 0)
+		}
 	}
 }
 
@@ -1275,6 +1346,7 @@ fn (mut g Generator) precondition_feasibility(node &flat.Node, path string) {
 		description:   'preconditions are satisfiable'
 		condition:     path
 		logic:         logic
+		literal_ranks: g.known_literal_ranks()
 		definitions:   g.known_definitions()
 		smtlib:        '\n(assert ${path})\n(check-sat)\n'
 		inputs:        g.known_inputs()

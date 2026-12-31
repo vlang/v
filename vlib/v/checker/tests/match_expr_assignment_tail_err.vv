@@ -1,0 +1,33 @@
+struct Aa {
+	x int
+}
+
+struct Bb {
+	y int
+}
+
+type Sum = Aa | Bb
+
+fn f(s Sum) int {
+	v := match s {
+		Aa, Bb {
+			w := 2
+			_ = w
+		}
+	}
+	return v
+}
+
+fn g(n int) int {
+	mut x := 0
+	v := match n {
+		1 { x = 1 }
+		else { x = 2 }
+	}
+	return v + x
+}
+
+fn main() {
+	println(f(Aa{}))
+	println(g(1))
+}

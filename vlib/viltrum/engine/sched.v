@@ -1,7 +1,7 @@
 module engine
 
-// How a worker meets the CPU: which one it is pinned to (Options.pin_workers) and
-// when it polls instead of sleeping (Spin). Linux uses both (worker_linux.c.v,
+// How a worker meets the CPU: which one it is pinned to (Options.pin_workers) and when
+// (Pin), and when it polls instead of sleeping (Spin). Linux uses both (worker_linux.c.v,
 // serve_linux.c.v); they are plain code so the tests run everywhere.
 
 const turn_slice = 64 // events between the timer and send checks inside a long turn (VILTRUM_SLICE)
@@ -41,6 +41,32 @@ fn nth_cpu(mask []u64, i int) int {
 		}
 	}
 	return -1
+}
+
+// Pin keeps a worker on its CPU while it is busy: there the scheduler only ever moves it
+// away from its cache. A worker that mostly sleeps wakes cheaper where the scheduler puts
+// it, on a CPU that is awake and has the kernel's code in cache: held on its own idle one,
+// 10K requests a second over 64 workers cost 28 us of CPU each instead of 23.
+struct Pin {
+mut:
+	own  []u64 // the worker's CPU alone, as an affinity mask; empty when it has none
+	all  []u64 // the CPUs it may use otherwise
+	on   bool
+	used i64 // at the last look: the CPU time the thread had used, and the clock, in ns
+	at   i64
+}
+
+// moves takes the thread's CPU time and the clock, about once a second, and reports whether
+// on changed: pinned from half of the time on the CPU, let go below a quarter.
+fn (mut p Pin) moves(used i64, at i64) bool {
+	busy := (used - p.used) * if p.on { i64(4) } else { i64(2) } >= at - p.at
+	p.used = used
+	p.at = at
+	if busy == p.on {
+		return false
+	}
+	p.on = busy
+	return true
 }
 
 // Spin is a worker's adaptive busy-poll. After two waits in a row that returned events

@@ -1,0 +1,15 @@
+struct Item {
+	tags []string
+}
+
+fn show[T](v T) string {
+	return '${v}'
+}
+
+fn first[T](x T) string {
+	return show(x.tags['k'])
+}
+
+fn main() {
+	println(first(Item{}))
+}

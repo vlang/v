@@ -30,9 +30,6 @@ const max_shared_transform_jobs = 8
 const max_shared_selfhost_transform_jobs = 18
 // One chunk per lane bounds the number of private worker views kept until merge.
 const shared_transform_chunks_per_job = 1
-// Normal function lowering needs part of the shared append pool too. Limit
-// expansion estimates to the other half before assigning fixed worker regions.
-const shared_expansion_pool_divisor = 2
 const max_parallel_monomorph_jobs = 18
 // User builds keep bounded specialization batches. Use the host's wider pool
 // for those batches now that each batch releases its scratch before the next.
@@ -793,6 +790,9 @@ fn (mut t Transformer) fork_shared_pieces(mut pieces []SharedChunkArgs, a &Share
 		wtc := t.tc.fork_for_parallel_transform(view)
 		mut ww := t.fork_worker_accumulator(view, wtc)
 		ww.defer_oor_writes = false
+		// The default of a struct field can have a function literal, which a function without
+		// one lifts where it creates the struct. Two helpers must not give it the same name.
+		ww.global_temp_counter = a.node_starts[idx]
 		pieces[idx].worker = voidptr(ww)
 		a.queue <- idx
 	}
@@ -1619,12 +1619,14 @@ mut:
 @[heap]
 struct MonomorphClaimState {
 mut:
-	mu          &sync.Mutex = unsafe { nil }
-	cond        &sync.Cond  = unsafe { nil }
-	claimed     GenericFnSpecBoolMap
-	queues      [][]PendingGenericFnSpec
-	queue_costs []i64
-	remaining   int
+	mu             &sync.Mutex = unsafe { nil }
+	cond           &sync.Cond  = unsafe { nil }
+	claimed        GenericFnSpecBoolMap
+	type_instances u64
+	limit_reached  bool
+	queues         [][]PendingGenericFnSpec
+	queue_costs    []i64
+	remaining      int
 }
 
 fn monomorph_scan_thread(arg voidptr) voidptr {
@@ -1691,7 +1693,11 @@ fn monomorph_chunk_thread(arg voidptr) voidptr {
 			value := specialized_generic_fn_value(spec.decl.node.value, spec.args.ids)
 			w.register_specialized_fn_signature_value(spec.decl, value, spec.args.ids)
 		}
-		if !private_region && !w.monomorph_worker_has_headroom(spec) {
+		// What a specialization appends can be many times its source: an interface
+		// conversion is lowered once per implementing type. Only a build of the
+		// compiler keeps the fixed shared regions sized from that source; every other
+		// build works on a private copy that can grow, as the transform stage does.
+		if !private_region && (!w.building_v || !w.monomorph_worker_has_headroom(spec)) {
 			w.detach_monomorph_worker_region(a.base_nodes, a.base_children, a.node_start, a.child_start, spec)
 			private_region = true
 		}
@@ -1710,6 +1716,14 @@ fn monomorph_chunk_thread(arg voidptr) voidptr {
 		claims.mu.lock()
 		for request in pending {
 			if !claims.claimed.contains(request.key) {
+				// Deduplicate before charging a nested request, including requests
+				// discovered by different workers in the same batch.
+				if w.max_generic_instances > 0
+					&& u64(claims.claimed.len) + claims.type_instances >= w.max_generic_instances {
+					claims.limit_reached = true
+					w.pending_generic_fn_spec_keys.delete(request.key)
+					continue
+				}
 				claims.claimed.set(request.key, true)
 				target := monomorph_spec_worker(request.key, claims.queues.len)
 				claims.queues[target] << request
@@ -1847,6 +1861,7 @@ fn (mut t Transformer) run_parallel_monomorphize_specs(specs []PendingGenericFnS
 				sum_decls, mut emitted, mut generated, false) {
 				return false
 			}
+			if t.generic_instantiation_limit_reported { break }
 			start = end
 		}
 		return true
@@ -1930,8 +1945,25 @@ fn (mut t Transformer) run_parallel_monomorphize_specs_impl(specs []PendingGener
 		remaining:   specs.len
 	}
 	claims.cond = sync.new_cond(claims.mu)
+	// While workers run, even the master's local maps change. Seed the shared
+	// ledger before dispatch with earlier results and all reserved batches.
+	if t.max_generic_instances > 0 {
+		claims.type_instances = u64(t.generic_struct_specs_cache.len) + u64(t.generic_sum_specs_cache.len)
+		for _, entries in t.generic_fn_spec_nodes.buckets {
+			for entry in entries {
+				claims.claimed.set(entry.key, true)
+			}
+		}
+		for _, entries in t.pending_generic_fn_spec_keys.buckets {
+			for entry in entries {
+				claims.claimed.set(entry.key, true)
+			}
+		}
+	}
 	for spec in specs {
-		claims.claimed.set(spec.key, true)
+		if !claims.claimed.contains(spec.key) {
+			claims.claimed.set(spec.key, true)
+		}
 		target := monomorph_spec_worker(spec.key, n_jobs)
 		claims.queues[target] << spec
 		claims.queue_costs[target] += i64(t.generic_decl_source_cost(spec.decl))
@@ -2012,6 +2044,9 @@ fn (mut t Transformer) run_parallel_monomorphize_specs_impl(specs []PendingGener
 	transform_worker_scope_leave(setup_scope)
 	t.monomorph_profile('mono setup: ${time.ticks() - debug_started} ms')
 	any_started := t.a.worker_pool.run(tasks)
+	if claims.limit_reached {
+		t.report_generic_instantiation_limit('generic functions')
+	}
 	t.monomorph_profile('mono workers: ${time.ticks() - debug_started} ms')
 	unsafe {
 		if t.a.nodes.data == original_nodes_data {
@@ -2222,7 +2257,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 	}
 	decls := t.cached_generic_fn_decls()
 	mut start := 0
-	for start < specs.len {
+	for start < specs.len && !t.generic_instantiation_limit_reported {
 		end := if start + scoped_monomorph_batch_specs < specs.len {
 			start + scoped_monomorph_batch_specs
 		} else {
@@ -2263,6 +2298,14 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 		// batches never look up a parent, so the base index is built on demand.
 		mut wast := shared_region_view_lazy_parents(mut t.a, base_nodes, t.a.nodes.cap, base_children,
 			t.a.children.cap)
+		unsafe {
+			// The reserve above is sized from the specializations' source, and what
+			// one appends can be many times that. Nothing else uses this tree while
+			// the batch runs, so a batch that outgrows it moves to a block of its own
+			// and take_back_grown_batch_tree copies the result back.
+			wast.nodes.flags.clear(.nogrow)
+			wast.children.flags.clear(.nogrow)
+		}
 		wast.specialized_fn_nodes = map[int]bool{}
 		mut wtc := t.tc.fork_for_parallel_transform(wast)
 		wtc.ensure_private_transform_signatures()
@@ -2356,6 +2399,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 		// the next batch (and the following materialization passes) after it.
 		t.global_temp_counter = w.global_temp_counter
 
+		t.take_back_grown_batch_tree(w, base_nodes, base_children)
 		node_shift := t.a.nodes.len - base_nodes
 		// The parent pre-registered the generic signatures, but the worker can
 		// also lift function literals. Publish those additional signatures before
@@ -2629,6 +2673,31 @@ fn monomorph_private_region_cap(current_len int, headroom int) int {
 	required := current_len + headroom
 	grown := current_len + current_len / 2
 	return if grown > required { grown } else { required }
+}
+
+// take_back_grown_batch_tree handles a one-job batch whose tree outgrew the reserve
+// and moved to a block of its own. The batch also writes nodes and children below
+// `base_nodes` and `base_children`, and after the move those writes are only in its
+// block, so they are copied back. This tree grows in the arena that holds it, so the
+// merge that follows appends the new nodes without growing it in the batch arena.
+fn (mut t Transformer) take_back_grown_batch_tree(w &Transformer, base_nodes int, base_children int) {
+	nodes_moved := w.a.nodes.data != t.a.nodes.data
+	children_moved := w.a.children.data != t.a.children.data
+	if !nodes_moved && !children_moved { return }
+	parent_state := transform_stage_scope_suspend(t.stage_scope)
+	t.a.nodes.ensure_cap(w.a.nodes.len)
+	t.a.children.ensure_cap(w.a.children.len)
+	transform_stage_scope_resume(t.stage_scope, parent_state)
+	unsafe {
+		// Both copies hold the same number of shared entries: this tree is idle while
+		// the batch runs, and the batch only appends after them.
+		if nodes_moved && base_nodes > 0 {
+			vmemcpy(t.a.nodes.data, w.a.nodes.data, base_nodes * int(sizeof(Node)))
+		}
+		if children_moved && base_children > 0 {
+			vmemcpy(t.a.children.data, w.a.children.data, base_children * int(sizeof(NodeId)))
+		}
+	}
 }
 
 fn clone_monomorph_node_region(source []Node, base_count int, region_start int, new_cap int) []Node {
@@ -2935,6 +3004,8 @@ fn promote_scoped_specialization_texts(values map[int]string, scope voidptr) map
 // absorb_scoped_batch publishes one batch's observable state into the helper's
 // result arena before its large scratch arena is released.
 fn (mut t Transformer) absorb_scoped_batch(batch &Transformer, scope voidptr, new_node_start int) {
+	// The next batch must not reuse the names of the function literals that this one has lifted.
+	t.global_temp_counter = int_max(t.global_temp_counter, batch.global_temp_counter)
 	t.call_param_types_recent = unsafe { nil }
 	t.clear_fn_return_name_cache()
 	t.begin_promote_text_window()
@@ -3011,11 +3082,23 @@ fn (mut t Transformer) absorb_scoped_batch(batch &Transformer, scope voidptr, ne
 	for message in batch.monomorph_errors {
 		t.monomorph_errors << t.promote_scoped_result_text(message)
 	}
+	if batch.generic_instantiation_limit_reported {
+		t.generic_instantiation_limit_reported = true
+	}
 	for warning in batch.alloc_warnings {
 		t.alloc_warnings << warning
 	}
 	for item in batch.unevaluated_comptime_ifs {
 		t.unevaluated_comptime_ifs << item
+	}
+	// An error the batch's checker records, such as an unsupported `$for` source.
+	// A batch appends to the master's arrays, so its nodes keep their ids. The
+	// copies and the master's list outlive the merge scratch arena.
+	if !isnil(t.tc) && !isnil(batch.tc) {
+		mut mtc := unsafe { &types.TypeChecker(voidptr(t.tc)) }
+		error_state := transform_stage_scope_suspend(t.merge_scratch_scope)
+		mtc.adopt_transform_fork_errors(batch.tc, t.a.nodes.len, 0)
+		transform_stage_scope_resume(t.merge_scratch_scope, error_state)
 	}
 	deferred_start := t.deferred_base_writes.len
 	for write in batch.deferred_base_writes {
@@ -3492,9 +3575,13 @@ fn (mut t Transformer) run_parallel_transform(items []FnWorkItem, base_nodes int
 		t.used_fns_helper_snapshot = unsafe { &helper_used_fns }
 	}
 	for ci, wast in worker_asts {
-		wtc := t.tc.fork_for_parallel_transform(wast)
+		mut wtc := t.tc.fork_for_parallel_transform(wast)
+		wtc.detach_resolved_calls()
 		mut ww := t.fork_worker(wast, wtc)
 		ww.clone_base_nodes = base_nodes
+		// The names of lifted function literals must differ, see fork_shared_pieces. A helper
+		// lifts far fewer of them than the tree has nodes.
+		ww.global_temp_counter = t.global_temp_counter + base_nodes * (ci + 1)
 		transform_workers << voidptr(ww)
 		args << TransformChunkArgs{
 			worker:    voidptr(ww)
@@ -3717,35 +3804,19 @@ fn shared_region_view_without_parents(a &flat.FlatAst, nstart int, nend int, cst
 	return view
 }
 
-// bound_shared_expansion keeps the combined map and interpolation lowering
-// estimate within the shared append pool. Individually bounded expansions can
-// still exhaust the fixed .nogrow regions when many functions contain them.
-fn (mut t Transformer) bound_shared_expansion(items []FnWorkItem, node_pool int, child_pool int) []FnWorkItem {
-	mut pool := node_pool
-	if child_pool < pool {
-		pool = child_pool
-	}
-	if pool < 0 {
-		pool = 0
-	}
-	budget := pool / shared_expansion_pool_divisor
-	mut used := 0
-	mut bounded := []FnWorkItem{cap: items.len}
-	mut deferred_any := false
-	for item in items {
-		estimate := item.map_expansion_estimate + item.interp_expansion_estimate
-		if estimate > 0 && estimate > budget - used {
-			t.deferred_expansion_items << item
-			deferred_any = true
-			continue
+// handed_back_items_in_source_order returns the items of each chunk after the
+// first `lowered[ci]`, which its fixed region had no room for, sorted by
+// fn_idx. The chunks are not contiguous ranges of the source, so the sort makes
+// the serial pass after the join lower them in the order a one-job build does.
+fn handed_back_items_in_source_order(chunks [][]FnWorkItem, lowered []int) []FnWorkItem {
+	mut items := []FnWorkItem{}
+	for ci, chunk in chunks {
+		if lowered[ci] < chunk.len {
+			items << chunk[lowered[ci]..]
 		}
-		used += estimate
-		bounded << item
 	}
-	if deferred_any {
-		t.deferred_expansion_items.sort(a.fn_idx < b.fn_idx)
-	}
-	return bounded
+	items.sort(a.fn_idx < b.fn_idx)
+	return items
 }
 
 // run_parallel_transform_shared is the clone-free variant of the parallel
@@ -3758,18 +3829,15 @@ fn (mut t Transformer) bound_shared_expansion(items []FnWorkItem, node_pool int,
 // layout with the same shift arithmetic merge_worker always used (a region
 // start plays the role the clone base played). A thread lowers the functions
 // of its chunk until one has no room left in its region; the functions it did
-// not lower are added after the join to deferred_expansion_items, and
-// transform_deferred_expansion_items lowers them on the growable arrays.
+// not lower are added after the join to handed_back_items, and
+// transform_handed_back_items lowers them on the growable arrays.
 fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_nodes int, base_children int, n_jobs int) bool {
 	mut ttsw := time.new_stopwatch()
 	// The tail reserved for monomorphization is not this pool's.
 	node_pool := t.a.nodes.cap - t.a.monomorph_tail_nodes - base_nodes
 	child_pool := t.a.children.cap - t.a.monomorph_tail_children - base_children
-	// Bounding may append to t.deferred_expansion_items, which outlives this
-	// call, so it must run before the disposable setup arena becomes current.
-	bounded_items := t.bound_shared_expansion(items, node_pool, child_pool)
-	if node_pool <= 0 || child_pool <= 0 || bounded_items.len < min_parallel_transform_items {
-		t.transform_pure_items_serial(bounded_items)
+	if node_pool <= 0 || child_pool <= 0 || items.len < min_parallel_transform_items {
+		t.transform_pure_items_serial(items)
 		return false
 	}
 	// A test can shrink every append region (see shared_region_test_percent).
@@ -3794,10 +3862,10 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 	// only read until the join; keep them out of the retained stage arena.
 	setup_scope := transform_worker_scope_begin(t.scope_parallel_workers)
 	mut chunk_target := n_jobs * shared_transform_chunks_per_job
-	if chunk_target > bounded_items.len {
-		chunk_target = bounded_items.len
+	if chunk_target > items.len {
+		chunk_target = items.len
 	}
-	job_chunks := split_work_items_by_file_runs(bounded_items, chunk_target, shared_master_chunk_share_percent)
+	job_chunks := split_work_items_by_file_runs(items, chunk_target, shared_master_chunk_share_percent)
 	// Helpers that only run scoped batches can be forked cheaply and in any
 	// number, so their chunks are cut into pieces for a queue. The pieces keep the
 	// order of the chunks: node numbering and merge order stay those of one chunk
@@ -3877,6 +3945,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 		// entry of every copy).
 		mut ww := t.fork_worker_config(view, wtc, false)
 		ww.defer_oor_writes = false
+		ww.global_temp_counter = node_starts[ci + 1] // see fork_shared_pieces
 		args[ci + 1] = SharedChunkArgs{
 			worker:    voidptr(ww)
 			items_ptr: unsafe { voidptr(&chunks[ci + 1]) }
@@ -3979,17 +4048,8 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 		}
 	}
 	// The functions a fixed region had no room for are lowered after the join,
-	// against the growable arrays, with the deferred expansion items.
-	mut handed_back := false
-	for ci in 0 .. chunk_count {
-		if args[ci].lowered < chunks[ci].len {
-			t.deferred_expansion_items << chunks[ci][args[ci].lowered..]
-			handed_back = true
-		}
-	}
-	if handed_back {
-		t.deferred_expansion_items.sort(a.fn_idx < b.fn_idx)
-	}
+	// against the growable arrays.
+	t.handed_back_items << handed_back_items_in_source_order(chunks, args.map(it.lowered))
 	if t.retain_worker_results && t.worker_scope != unsafe { nil } {
 		mut master_base_nodes := t.scoped_owned_base_node_ids()
 		for write in t.deferred_base_writes {

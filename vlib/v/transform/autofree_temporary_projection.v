@@ -9,6 +9,15 @@ fn (mut t Transformer) autofree_temporary_projection_root(id flat.NodeId) ?flat.
 	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr {
 		return none
 	}
+	// Reading the length of a freshly allocated interpolation only copies a scalar.
+	// A single borrowed string interpolation must not be freed here.
+	node := t.node_value(id)
+	if node.kind == .selector && node.value == 'len' && node.children_count == 1 {
+		base := t.unwrap_parens(t.first_child(node))
+		if t.node_value(base).kind == .string_interp && t.tc.ownership_string_interp_allocates(base) {
+			return base
+		}
+	}
 	root := t.tc.ownership_temporary_projection_root(id, t.autofree_generic_return_spec(id, true)) or { return none }
 	value := types.unalias_type(t.tc.resolve_type(id))
 	if t.tc.ownership_type_requires_destruction(value)
@@ -191,7 +200,7 @@ fn (mut t Transformer) lower_autofree_struct_operator(id NodeId, node Node) ?Nod
 	free_left := t.autofree_struct_operand_is_fresh(left)
 	free_right := t.autofree_struct_operand_is_fresh(right)
 	if !free_left && !free_right { return none }
-	info := t.struct_operator_call_info_for_operand(typ.source_type_id(), node.op, false) or { return none }
+	info := t.struct_operator_call_info(typ.source_type_id(), node.op) or { return none }
 	params := t.tc.fn_param_types[info.name] or { return none }
 	if params.len != 2 { return none }
 	for i, param in params {

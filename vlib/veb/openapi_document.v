@@ -231,7 +231,19 @@ pub fn (mut doc OpenApiDocument) add_app[A, X](app &A) ! {
 			}
 			mut item := doc.paths[path]
 			if verb in item {
-				return error('duplicate OpenAPI operation: ${verb.to_upper()} ${path}')
+				mut existing := item[verb].clone()
+				host := (existing['x-veb-host'] or { json2.Any('') }).str()
+				mut others := (existing['x-veb-additional-hosts'] or { json2.Any([]json2.Any{}) }).as_array().clone()
+				if host == '' || route.host == '' || host == route.host
+					|| others.any(it.str() == route.host) {
+					return error('duplicate OpenAPI operation: ${verb.to_upper()} ${path}')
+				}
+				// OpenAPI allows a single operation per path and method.
+				others << json2.Any(route.host)
+				existing['x-veb-additional-hosts'] = others
+				item[verb] = existing
+				doc.paths[path] = item
+				continue
 			}
 			mut params := []json2.Any{}
 			mut path_index := 0
@@ -252,7 +264,8 @@ pub fn (mut doc OpenApiDocument) add_app[A, X](app &A) ! {
 					params << param
 				}
 			}
-			if path_index == 0 && method == .get {
+			uses_form := method in methods_with_form
+			if path_index == 0 && !uses_form {
 				for i, name in route.parameter_names {
 					params << map[string]json2.Any{
 						'name':     json2.Any(name)
@@ -291,7 +304,7 @@ pub fn (mut doc OpenApiDocument) add_app[A, X](app &A) ! {
 			if route.description != '' {
 				operation['description'] = route.description
 			}
-			if path_index == 0 && method == .post && route.parameter_names.len > 0 {
+			if path_index == 0 && uses_form && route.parameter_names.len > 0 {
 				mut properties := map[string]json2.Any{}
 				mut required := []json2.Any{}
 				for i, name in route.parameter_names {

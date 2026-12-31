@@ -166,6 +166,41 @@ fn test_partial_explicit_method_generics_survive_inside_generic_fn() {
 	assert method_caller(7) == 'string/int string/int'
 }
 
+fn (_h &Holder[T]) tagged_ref[U](_u U) string {
+	return '${typeof[T]().name}/${typeof[U]().name}'
+}
+
+fn (_h Holder[T]) own_first[U, T](_u U) string {
+	return '${typeof[T]().name}/${typeof[U]().name}'
+}
+
+// The full list has the parameters of the receiver before those of the method, `[T, U]`. A method
+// that declares the receiver's parameters itself takes them in the order of its declaration.
+fn full_method_list_caller[U, T](u U, value T) []string {
+	h := Holder[string]{}
+	of_t := Holder[T]{
+		value: value
+	}
+	return [
+		h.tagged[string, int](1),
+		h.tagged[string, U](u),
+		of_t.tagged[T, U](u),
+		of_t.tagged[U](u),
+		of_t.tagged_ref[T, U](u),
+		of_t.own_first[U, T](u),
+	]
+}
+
+fn test_full_explicit_method_generics_inside_generic_fn() {
+	h := Holder[string]{}
+	assert h.tagged[string, int](1) == 'string/int'
+	assert h.own_first[int, string](1) == 'string/int'
+	assert full_method_list_caller(1.5, true) == ['string/int', 'string/f64', 'bool/f64', 'bool/f64',
+		'bool/f64', 'bool/f64']
+	assert full_method_list_caller('s', 1) == ['string/int', 'string/string', 'int/string', 'int/string',
+		'int/string', 'int/string']
+}
+
 // Regression coverage for implicit nested generic calls in a generic body that is instantiated with
 // several outer types.
 //

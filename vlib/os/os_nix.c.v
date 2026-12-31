@@ -46,15 +46,18 @@ pub const s_iroth = u32(0o0004) // Read by others
 pub const s_iwoth = u32(0o0002) // Write by others
 pub const s_ixoth = u32(0o0001)
 
-fn C.utime(&char, &C.utimbuf) i32
+@[noescape: 'path']
+fn C.utime(path &char, times &C.utimbuf) i32
 
 fn C.uname(name &C.utsname) i32
 
-fn C.symlink(&char, &char) i32
+@[noescape: 'target, link_name']
+fn C.symlink(target &char, link_name &char) i32
 
 fn C.readlink(&char, &char, uint) i32
 
-fn C.link(&char, &char) i32
+@[noescape: 'origin, target']
+fn C.link(origin &char, target &char) i32
 
 fn C.gethostname(&char, uint) i32
 
@@ -100,7 +103,7 @@ fn glob_match_wildcard(name string, pattern string) bool {
 	return true
 }
 
-fn glob_match(dir string, pattern string, next_pattern string, is_last bool, mut matches []string) []string {
+fn glob_match(dir string, pattern string, next_pattern string, is_last bool, after_double_star bool, mut matches []string) []string {
 	mut subdirs := []string{}
 	if is_file(dir) {
 		return subdirs
@@ -110,7 +113,7 @@ fn glob_match(dir string, pattern string, next_pattern string, is_last bool, mut
 	mut pat := pattern
 	if pat == '*' {
 		mode = GlobMatch.any
-		if !is_last && next_pattern != '' {
+		if !is_last && next_pattern != '' && !after_double_star {
 			for file in files {
 				if is_dir('${dir}/${file}') {
 					subdirs << '${dir}/${file}'
@@ -143,7 +146,7 @@ fn glob_match(dir string, pattern string, next_pattern string, is_last bool, mut
 			fpath = if dir == '.' { file } else { '${dir}/${file}' }
 			file
 		}
-		if f in ['.', '..'] || f == '' {
+		if f in ['.', '..'] || f == '' || (after_double_star && f.starts_with('.')) {
 			continue
 		}
 		hit := match mode {
@@ -170,16 +173,38 @@ fn glob_match(dir string, pattern string, next_pattern string, is_last bool, mut
 
 		if hit {
 			if is_dir(fpath) {
+				if after_double_star && !is_last && is_link(fpath) {
+					continue
+				}
 				subdirs << fpath
 				if is_last {
 					matches << '${fpath}${path_separator}'
 				}
-			} else {
+			} else if is_last {
 				matches << fpath
 			}
 		}
 	}
 	return subdirs
+}
+
+fn glob_subdirs(dir string) []string {
+	mut dirs := [dir]
+	mut stack := [dir]
+	for stack.len > 0 {
+		current := stack.pop()
+		for entry in ls(current) or { continue } {
+			if entry == '' || entry.starts_with('.') {
+				continue
+			}
+			path := if current == '.' { entry } else { '${current}/${entry}' }
+			if is_dir(path) && !is_link(path) {
+				dirs << path
+				stack << path
+			}
+		}
+	}
+	return dirs
 }
 
 fn native_glob_pattern(pattern string, mut matches []string) ! {
@@ -205,26 +230,32 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 		if step == '' {
 			continue
 		}
-		if is_dir('${cwd}${path_separator}${step}') {
-			dd := if cwd == '/' {
-				step
-			} else {
-				if cwd == '.' || cwd == '' {
-					step
-				} else {
-					if step == '.' || step == '/' { cwd } else { '${cwd}/${step}' }
-				}
+		if step == '.' || step == '..' {
+			mut next := []string{}
+			for sd in subdirs {
+				next << if sd == '.' { step } else { '${sd}/${step}' }
 			}
-			if !is_last {
-				if dd !in subdirs {
-					subdirs << dd
-				}
-			}
+			subdirs = next.clone()
+			continue
 		}
+		if step == '**' && !is_last {
+			mut next := []string{}
+			for sd in subdirs {
+				for dir in glob_subdirs(sd) {
+					if dir !in next {
+						next << dir
+					}
+				}
+			}
+			subdirs = next.clone()
+			continue
+		}
+		// The segment matched in each walked directory shares walk_ext's entry rules.
+		after_double_star := i > first && steps[i - 1] == '**'
 		mut subs := []string{}
 		for sd in subdirs {
 			// The folders walked already carry the start folder in front.
-			subs << glob_match(sd.replace('//', '/'), step, step2, is_last, mut matches)
+			subs << glob_match(sd.replace('//', '/'), step, step2, is_last, after_double_star, mut matches)
 		}
 		subdirs = subs.clone()
 	}
@@ -351,6 +382,13 @@ pub fn hostname() !string {
 		}
 		return name
 	}
+	$if vlibc ? {
+		name := uname().nodename
+		if name.len == 0 {
+			return error('os.hostname: uname did not report a node name')
+		}
+		return name
+	}
 	mut hstnme := ''
 	size := 256
 	buf := unsafe { &char(malloc_noscan(size)) }
@@ -406,11 +444,13 @@ pub fn ls(path string) ![]string {
 		return fsys_ls(path)
 	}
 	$if !freestanding && !syscalls {
-		mut res := []string{cap: 50}
 		dir_ptr := unsafe { C.opendir(&char(path.str)) }
 		if isnil(dir_ptr) {
 			return error_posix(msg: 'ls() couldnt open dir "${path}"')
 		}
+		mut res := []string{cap: 50}
+		// Free each outgrown buffer: `res` is only appended to until it is returned.
+		unsafe { res.flags.set(.noslices) }
 		mut ent := &C.dirent(unsafe { nil })
 		for {
 			ent = C.readdir(dir_ptr)
@@ -428,6 +468,8 @@ pub fn ls(path string) ![]string {
 		}
 	}
 		C.closedir(dir_ptr)
+		// The caller may slice `res`, so it has to keep outgrown buffers again.
+		unsafe { res.flags.clear(.noslices) }
 		return res
 	}
 }

@@ -8,6 +8,7 @@ import v.flat
 import v.pref
 import v.scanner
 import v.tempname
+import v.token as vtoken
 import v.types
 import v.util
 import v.util.cache_refresh
@@ -587,70 +588,7 @@ struct SourceSignatureDetails {
 // declared_module_in_source returns the module that the source text `content`
 // declares, or an empty string when it declares none.
 pub fn declared_module_in_source(content string) string {
-	mut in_block_comment := false
-	mut in_attr := false
-	mut line_start := 0
-	for line_start < content.len {
-		// The lines that `split_into_lines` makes of the file, one at a time: the
-		// declaration is among the first of them, and the rest is never looked at.
-		mut line_end := line_start
-		for line_end < content.len && content[line_end] != `\n` && content[line_end] != `\r` {
-			line_end++
-		}
-		raw_line := content[line_start..line_end]
-		line_start = if line_end + 1 < content.len && content[line_end] == `\r`
-			&& content[line_end + 1] == `\n` {
-			line_end + 2
-		} else {
-			line_end + 1
-		}
-		mut line := raw_line.trim_space()
-		if in_block_comment {
-			if end := line.index('*/') {
-				line = line[end + 2..].trim_space()
-				in_block_comment = false
-			} else {
-				continue
-			}
-		}
-		if in_attr {
-			if line.contains(']') {
-				in_attr = false
-			}
-			continue
-		}
-		for line.starts_with('/*') {
-			if end := line.index('*/') {
-				line = line[end + 2..].trim_space()
-			} else {
-				in_block_comment = true
-				line = ''
-				break
-			}
-		}
-		if line.len == 0 || line.starts_with('//') {
-			continue
-		}
-		if line.starts_with('@[') || line.starts_with('[') {
-			if !line.contains(']') {
-				in_attr = true
-			}
-			continue
-		}
-		if line.starts_with('module ') {
-			mut module_name := line[7..]
-			if comment := module_name.index('//') {
-				module_name = module_name[..comment]
-			}
-			if comment := module_name.index('/*') {
-				module_name = module_name[..comment]
-			}
-			module_name = module_name.trim_space()
-			return module_name
-		}
-		return ''
-	}
-	return ''
+	return pref.declared_module_in_source(content)
 }
 
 fn source_signature_details(source_files []string, build_pseudo_values string, version_pseudo_values string) SourceSignatureDetails {
@@ -834,8 +772,9 @@ fn source_file_facts(path string) ?SourceFileFacts {
 }
 
 // source_file_facts_kind names the facts in the memo of file hashes; it changes
-// with their encoding (encode_source_fact_names).
-const source_file_facts_kind = 'facts4'
+// with their encoding (encode_source_fact_names), and with the meaning of a fact: the
+// memo outlives the compiler that wrote it.
+const source_file_facts_kind = 'facts5'
 
 fn source_file_facts_uncached(path string) string {
 	source := os.read_file(path) or { return '' }
@@ -8963,16 +8902,8 @@ fn fn_is_disabled(a &flat.FlatAst, module_name string, name string) bool {
 	} else {
 		'${module_name}.${name}'
 	}
-	if qualified_name in a.disabled_fns {
-		return true
-	}
-	short_module := module_name.all_after_last('.')
-	short_qualified_name := if name.starts_with('${short_module}.') {
-		name
-	} else {
-		'${short_module}.${name}'
-	}
-	return short_qualified_name in a.disabled_fns
+	// Only the exact module: `dbg` of `c.util` is not the disabled one of `util`.
+	return qualified_name in a.disabled_fns
 }
 
 fn fn_export_name(a &flat.FlatAst, module_name string, name string) ?string {
@@ -8984,16 +8915,7 @@ fn fn_export_name(a &flat.FlatAst, module_name string, name string) ?string {
 	} else {
 		'${module_name}.${name}'
 	}
-	if export_name := a.export_fn_names[qualified_name] {
-		return export_name
-	}
-	short_module := module_name.all_after_last('.')
-	short_qualified_name := if name.starts_with('${short_module}.') {
-		name
-	} else {
-		'${short_module}.${name}'
-	}
-	return a.export_fn_names[short_qualified_name] or { none }
+	return a.export_fn_names[qualified_name] or { none }
 }
 
 fn fn_is_noreturn(a &flat.FlatAst, module_name string, name string) bool {
@@ -9671,22 +9593,58 @@ fn c_string_expr_text(value string) string {
 	return out.str()
 }
 
-// Conservative lexical detection: false positives merely disable caching.
+// source_contains_spec_contracts reports whether `source` declares a `spec fn` or a
+// `spec interface`. It reads the tokens that the parser reads and applies the test of
+// the parser, so comments and strings neither hide a declaration nor look like one.
 // Declaration-only cache headers cannot yet carry inherited contract metadata.
 fn source_contains_spec_contracts(source string) bool {
-	mut offset := 0
-	for offset < source.len {
-		index := source.index_after('spec', offset) or { return false }
-		offset = index + 4
-		if index > 0 && signature_name_char(source[index - 1]) {
+	if !source_may_contain_spec_contracts(source) {
+		return false
+	}
+	// The facts of a file are shared by builds with and without `-ownership`, which read
+	// an expression like `f['a](x)` differently, so a declaration in either reading counts.
+	for defines in [[]string{}, ['ownership']] {
+		prefs := pref.Preferences{
+			user_defines: defines
+		}
+		// `.skip_interpolation` would count the braces of a string inside `${}`, and
+		// could run past the end of the outer string.
+		mut tokens := scanner.new_scanner(&prefs, .normal)
+		tokens.init(&vtoken.File{}, source)
+		mut after_spec := false
+		for {
+			tok := tokens.scan()
+			if tok == .eof {
+				break
+			}
+			if after_spec && tok in [.key_fn, .key_interface] {
+				return true
+			}
+			after_spec = tok == .name && tokens.lit == 'spec'
+		}
+	}
+	return false
+}
+
+// source_may_contain_spec_contracts reports whether the word `spec` occurs in `source`
+// before a comment or a word with the first letter of `fn` or of `interface`. A source
+// without that needs no scan.
+fn source_may_contain_spec_contracts(source string) bool {
+	mut pos := 0
+	for {
+		start := source.index_after('spec', pos) or { return false }
+		pos = start + 4
+		if start > 0 && signature_name_char(source[start - 1]) {
 			continue
 		}
-		if offset >= source.len || signature_name_char(source[offset]) {
-			continue
+		mut next := pos
+		for next < source.len && source[next] in [` `, `\t`, `\r`, `\n`] {
+			next++
 		}
-		next := skip_signature_space_and_comments(source, offset)
-		if next < source.len && (source[next..].starts_with('fn')
-			|| source[next..].starts_with('interface')) {
+		if next >= source.len {
+			return false
+		}
+		if source[next] == `/` || (next > pos && source[next] in [`f`, `i`]) {
 			return true
 		}
 	}

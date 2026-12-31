@@ -26,7 +26,7 @@ fn test_vgc_parse_u64() {
 fn testsuite_begin() {
 	$if vgc ? {
 		if os.args.len == 2 && os.args[1] == '--vgc-print-config' {
-			println('${vgc_heap.gc_percent} ${vgc_heap.gc_min_heap} ${vgc_heap.next_gc}')
+			println('${vgc_heap.gc_percent} ${vgc_heap.gc_min_heap} ${vgc_heap.next_gc} ${vgc_heap.gc_floor}')
 			exit(0)
 		}
 	}
@@ -51,29 +51,61 @@ fn vgc_test_startup(settings map[string]string) string {
 
 fn test_vgc_env_config_at_startup() {
 	$if vgc ? {
-		assert vgc_test_startup({}) == '100 268435456 268435456'
+		// Without VGC_MIN_HEAP, the effective floor starts at the adaptive minimum
+		// and next_gc is seeded from it; gc_min_heap keeps the 256 MiB default as
+		// the cap the floor adapts toward.
+		assert vgc_test_startup({}) == '100 268435456 4194304 4194304'
+		// A set VGC_MIN_HEAP pins the effective floor to it.
 		assert vgc_test_startup({
 			'VGC_PERCENT':  '50'
 			'VGC_MIN_HEAP': '4194304'
-		}) == '50 4194304 4194304'
+		}) == '50 4194304 4194304 4194304'
 		assert vgc_test_startup({
 			'VGC_PERCENT':  '0'
 			'VGC_MIN_HEAP': '-1'
-		}) == '0 268435456 268435456'
+		}) == '0 268435456 4194304 4194304'
 		assert vgc_test_startup({
 			'VGC_PERCENT': '2147483647'
-		}) == '2147483647 268435456 268435456'
+		}) == '2147483647 268435456 4194304 4194304'
 		assert vgc_test_startup({
 			'VGC_PERCENT': '2147483648'
-		}) == '100 268435456 268435456'
+		}) == '100 268435456 4194304 4194304'
 		assert vgc_test_startup({
 			'VGC_PERCENT': '18446744073709551615'
-		}) == '100 268435456 268435456'
+		}) == '100 268435456 4194304 4194304'
 		// A collection can already have changed next_gc when the floor is disabled.
-		assert vgc_test_startup({
+		zero := vgc_test_startup({
 			'VGC_PERCENT':  'bad'
 			'VGC_MIN_HEAP': '0'
-		}).starts_with('100 0 ')
+		})
+		assert zero.starts_with('100 0 ')
+		assert zero.ends_with(' 0')
+	}
+}
+
+fn test_vgc_adapt_floor() {
+	$if vgc ? {
+		mib := u64(1024 * 1024)
+		cap := 256 * mib
+		// The live heap is far below the floor: halve toward the adaptive minimum.
+		assert vgc_adapt_floor(cap, 0, cap) == 128 * mib
+		assert vgc_adapt_floor(8 * mib, 0, cap) == 4 * mib
+		assert vgc_adapt_floor(4 * mib, 0, cap) == 4 * mib
+		// ... but never below four times the live heap.
+		assert vgc_adapt_floor(cap, 40 * mib, cap) == 160 * mib
+		// Between a quarter and a half of the floor, the floor does not move.
+		assert vgc_adapt_floor(100 * mib, 30 * mib, cap) == 100 * mib
+		// The live heap grows into the floor: double, up to the cap.
+		assert vgc_adapt_floor(4 * mib, 3 * mib, cap) == 8 * mib
+		assert vgc_adapt_floor(128 * mib, 100 * mib, cap) == cap
+		assert vgc_adapt_floor(cap, 200 * mib, cap) == cap
+		assert vgc_adapt_floor(100, 100, 1000) == 200
+		assert vgc_adapt_floor(4 * mib, max_u64, cap) == 8 * mib
+		// Integer edges: zero stays zero, and the doubling saturates.
+		assert vgc_adapt_floor(0, 0, 0) == 0
+		assert vgc_adapt_floor(0, 0, cap) == 0
+		assert vgc_adapt_floor(max_u64, max_u64, max_u64) == max_u64
+		assert vgc_adapt_floor(max_u64, 0, max_u64) == max_u64 / 2
 	}
 }
 

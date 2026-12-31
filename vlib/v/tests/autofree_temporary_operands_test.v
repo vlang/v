@@ -12,6 +12,10 @@ fn items(n int) []Item {
 	return [Item{'a\${n}'}, Item{'b\${n}'}]
 }
 
+fn length_text(n int) string {
+	return 'made\${n}'
+}
+
 fn matched(n int) int {
 	match 'x\${n}' {
 		'x3' { return 7 }
@@ -92,6 +96,16 @@ fn main() {
 		assert b == '3' && c.name == 'b3' && items(n)[0].name == 'a3'
 	}
 	eprintln('END element')
+	eprintln('BEGIN length')
+	for _ in 0 .. 2 {
+		a := length_text(n)
+		l := '<\${length_text(n)}>'.len
+		paren_len := ('x\${n}').len
+		borrowed_len := '\${a}'.len
+		assert l == 7 && paren_len == 2 && borrowed_len == 5
+		assert a == 'made3'
+	}
+	eprintln('END length')
 	eprintln('BEGIN number')
 	for _ in 0 .. 2 {
 		if n.str() != '3' {
@@ -128,7 +142,7 @@ fn test_autofree_temporary_operands() {
 			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', 'run', source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['compare', 'chained', 'membership', 'subject', 'element', 'number'] {
+		for name in ['compare', 'chained', 'membership', 'subject', 'element', 'length', 'number'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan')).len

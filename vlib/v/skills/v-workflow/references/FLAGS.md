@@ -26,6 +26,7 @@ v run main.v -- --verbose --input=x
 | `-g` | larger binary, V line numbers | whenever you will debug |
 | `-cg` | adds C line numbers; keeps the C beside the output | when you need to step into the C |
 | `-prod` | slower build | release builds only |
+| `-no-lto` | keeps `-prod`'s flags, no automatic LTO | when LTO breaks the toolchain |
 | `-O2` | request level 2 C optimization | tuning without `-prod` |
 | `-Os`, `-Oz` | optimize for size | when size is the constraint |
 | `-showcc` | prints the C command and post-link steps | when a C build or its output goes wrong |
@@ -39,6 +40,11 @@ level alone leaves `$if prod` disabled. With `-prod`, it overrides the default l
 for cross-module inlining. Native C support objects keep their separate cache.
 The production array regression in
 [`prod_module_cache_test.v`](../../prod_module_cache_test.v) checks this behavior.
+
+`-no-lto` removes only the automatic `-flto` (and the Apple Silicon parallel
+self-host `-flto=thin`) that `-prod` adds. The `-prod` optimization level stays,
+and an explicit `-flto` from `-cflags`, `-ldflags` or `#flag` still applies.
+[`no_lto_flag_test.v`](../../no_lto_flag_test.v) checks this with `-dump-c-flags`.
 
 `-g` is nearly free and turns an unreadable crash into a usable backtrace. Leave it
 on unless you are measuring size.
@@ -92,6 +98,11 @@ v -os windows -arch amd64 -shared build.c.v
 v -b js main.v
 v -b wasm32 main.v
 ```
+
+`-b ext:<command>` keeps C code generation and replaces the final C
+compile/link with `<command>`, one executable path (not a shell line). The
+command gets `--c`, `--cc`, `--os`, `--arch`, `--emit` and `--out`. See
+`doc/backends.md` and [the driver test](../../../driver/external_backend_test.v).
 
 For a Windows C build with an explicit `-cc` and no `-arch`, V uses the compiler's
 MinGW target from `-dumpmachine` to select x86, amd64 or arm64. This also applies

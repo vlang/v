@@ -11,6 +11,10 @@ const struct_init_option_source_type = flat.source_type_id('__v_option')
 const struct_init_union_source_type = flat.source_type_id('union')
 const cgen_embed_file_data_source_type = flat.source_type_id('embed_file.EmbedFileData')
 
+// fixed_array_default_loop_threshold bounds how many uniform element defaults
+// are unrolled into a stack compound literal before switching to a C loop.
+const fixed_array_default_loop_threshold = 16
+
 struct PromotedStructInitField {
 	root       string
 	root_type  u32
@@ -323,7 +327,7 @@ fn (mut g FlatGen) gen_struct_field_expr_for_field(value_id flat.NodeId, struct_
 			}
 		}
 	}
-	if g.gen_embed_file_uncompressed_field(value_id, struct_name_id, field_name) {
+	if g.gen_embed_file_payload_field(value_id, struct_name_id, field_name) {
 		return
 	}
 	if raw_source_id, module_name := g.shared_array_field_raw_type(struct_name_id, field_name) {
@@ -362,8 +366,9 @@ fn (mut g FlatGen) gen_struct_field_expr_for_field(value_id flat.NodeId, struct_
 	g.gen_struct_field_expr(value_id, expected)
 }
 
-fn (mut g FlatGen) gen_embed_file_uncompressed_field(value_id flat.NodeId, struct_name_id u32, field_name string) bool {
-	if field_name != 'uncompressed' || struct_name_id != cgen_embed_file_data_source_type {
+fn (mut g FlatGen) gen_embed_file_payload_field(value_id flat.NodeId, struct_name_id u32, field_name string) bool {
+	if field_name !in ['uncompressed', 'compressed']
+		|| struct_name_id != cgen_embed_file_data_source_type {
 		return false
 	}
 	mut data_id := value_id
@@ -944,6 +949,18 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
 		if g.optional_struct_init_is_none(node) {
 			g.write('(${name}){.ok = false}')
 			return
+		}
+		// A present generic ?T{} can lower to just the success flag. A map
+		// needs its key operations and element size even before its first insert.
+		if node.children_count == 1 && g.a.child_node(&node, 0).value == 'ok' {
+			if payload := g.optional_struct_init_payload_type(init_type) {
+				if unalias_type(payload) is types.Map {
+					g.write('(${name}){.ok = true, .value = ')
+					g.gen_default_value_for_type(payload)
+					g.write('}')
+					return
+				}
+			}
 		}
 		if g.gen_optional_fixed_array_struct_init(node, name, init_type) {
 			return
@@ -1710,10 +1727,25 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, 
 	} else {
 		resolved_defaults_key
 	}
+	mut deferred_large_fixed := []DeferredLargeFixedArrayDefault{}
 	if defaults_key in g.tc.structs {
 		for f in g.tc.structs[defaults_key] {
 			if f.name in set_fields {
 				continue
+			}
+			if fixed := array_fixed_type(f.typ) {
+				// A shared field needs its wrapper in the literal. Only an inline
+				// array can receive element stores directly on the temporary.
+				if fixed.len > 0 && g.fixed_array_default_init_is_large(fixed)
+					&& g.shared_field_info(sname, f.name) == none
+					&& g.fixed_array_elem_needs_default_init(fixed.elem_type) {
+					deferred_large_fixed << DeferredLargeFixedArrayDefault{
+						cfield: g.init_field_c_name(sname, f.name)
+						fixed:  fixed
+					}
+					set_fields[f.name] = true
+					continue
+				}
 			}
 			has_field = g.gen_unset_struct_field_default(sname, f.name, f.typ, g.init_field_c_name(sname, f.name), has_field)
 
@@ -1745,16 +1777,16 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, 
 				continue
 			}
 			if fixed := array_fixed_type(field.typ) {
-				if g.fixed_array_elem_needs_default_init(fixed.elem_type) {
+				if fixed.len > 0 && g.shared_field_info(lookup_name, field.name) == none
+					&& g.fixed_array_elem_needs_default_init(fixed.elem_type) {
 					cfield := g.init_field_c_name(lookup_name, field.name)
-					for idx in 0 .. fixed.len {
-						g.write(' ${tmp}.${cfield}[${idx}] = ')
-						g.gen_default_value_for_type(fixed.elem_type)
-						g.write(';')
-					}
+					g.write_fixed_array_element_defaults('${tmp}.${cfield}', fixed)
 				}
 			}
 		}
+	}
+	for d in deferred_large_fixed {
+		g.write_fixed_array_element_defaults('${tmp}.${d.cfield}', d.fixed)
 	}
 	if heap {
 		mut seen := map[u32]bool{}
@@ -2483,6 +2515,13 @@ struct DeferredFixedArrayDefault {
 	value  flat.NodeId
 	typ    types.Type
 	source StructDefaultDeclSource
+}
+
+// DeferredLargeFixedArrayDefault is a fixed array field whose uniform element
+// defaults are assigned after the compound literal instead of being unrolled.
+struct DeferredLargeFixedArrayDefault {
+	cfield string
+	fixed  types.ArrayFixed
 }
 
 fn (mut g FlatGen) gen_struct_default_fields(type_name_id u32, mut set_fields map[string]bool, has_field bool) bool {
@@ -3350,6 +3389,32 @@ fn (mut g FlatGen) fixed_array_elem_needs_default_init(elem_type types.Type) boo
 		|| g.field_needs_default_init(elem_type)
 }
 
+// fixed_array_default_init_is_large reports whether the uniform element defaults
+// of `fixed` should be assigned in a C loop rather than unrolled.
+fn (g &FlatGen) fixed_array_default_init_is_large(fixed types.ArrayFixed) bool {
+	length := g.tc.fixed_array_len_value(fixed) or { fixed.len }
+	return length > fixed_array_default_loop_threshold
+}
+
+// write_fixed_array_element_defaults assigns the default element value to each
+// element of `target`, using a C loop for large arrays to keep the generated
+// compound literal and stack frame small.
+fn (mut g FlatGen) write_fixed_array_element_defaults(target string, fixed types.ArrayFixed) {
+	if g.fixed_array_default_init_is_large(fixed) {
+		length := g.tc.fixed_array_len_value(fixed) or { fixed.len }
+		idx := g.tmp_name()
+		g.write(' for (int ${idx} = 0; ${idx} < ${length}; ++${idx}) { ${target}[${idx}] = ')
+		g.gen_default_value_for_type(fixed.elem_type)
+		g.write('; }')
+		return
+	}
+	for idx in 0 .. fixed.len {
+		g.write(' ${target}[${idx}] = ')
+		g.gen_default_value_for_type(fixed.elem_type)
+		g.write(';')
+	}
+}
+
 // struct_needs_default_init reports whether building `type_name` as a struct
 // literal would set any field that C's `{0}` would not: a field with an explicit
 // default (`x int = 5`), an omitted dynamic array/map, or a by-value struct field
@@ -3993,7 +4058,7 @@ fn (mut g FlatGen) collect_shared_type_names() {
 	old_module := g.tc.cur_module
 	for _, info in g.struct_decl_infos {
 		g.tc.cur_module = info.module
-		if info.node.generic_params().len > 0 || flat.source_type_query(info.node.typ).has(.generic_word) {
+		if info.node.generic_params().len > 0 || struct_decl_is_generic(info.node) {
 			g.collect_generic_shared_type_names(info)
 			continue
 		}
@@ -4995,10 +5060,10 @@ fn (g &FlatGen) struct_init_value_c_type(typ &types.Type) string {
 	clean := unalias_type(types.unwrap_all_pointers(typ))
 	if clean is types.Struct && !flat.source_type_query(clean.source_type_id()).has(.c_prefix) {
 		// A bare (unqualified) struct name that is not itself a registered struct is
-		// the short form of a type reached through a selective import (`import cli
+		// the short form of a type reached through a selective import (`import flag
 		// { Command }`, then `Command{...}`). Resolve it to the declaring module's
 		// qualified name so the C declaration type matches the struct initializer
-		// (`cli__Command`), not a bare `Command`.
+		// (`flag__Command`), not a bare `Command`.
 		if !flat.source_type_shape(clean.source_type_id()).has(.dotted) && clean.source_type_id() !in g.tc.structs {
 			if info := g.find_struct_decl(clean.source_type_id()) {
 				if !flat.source_type_query(info.full_name).has(.c_prefix) && info.full_name != clean.source_type_id() {
@@ -5830,10 +5895,11 @@ fn (g &FlatGen) find_struct_decl_preferred_uncached(type_name_id u32) ?StructDec
 	}
 	// A program (`main`) type is bare-keyed (`full_name == short`) in the decl
 	// tables; resolve an explicit `main.X` reference to it, and only to a genuinely
-	// main-module declaration, so it never binds a same-named imported struct.
+	// main-module declaration, so it never binds a same-named imported struct. A struct of
+	// `builtin` has a bare name too.
 	if flat.source_type_query(type_name_id).has(.main_prefix) {
 		if info := g.struct_decl_infos[short_name_id] {
-			if info.node.source_value_id() == short_name_id && info.module in ['', 'main'] {
+			if info.node.source_value_id() == short_name_id && info.module in ['', 'main', 'builtin'] {
 				return info
 			}
 		}
@@ -6600,6 +6666,45 @@ fn (g &FlatGen) embedded_field_path_for_promoted_field_inner(type_name_id u32, f
 	return none
 }
 
+// promoted_embedded_struct_path_for_selector resolves an embedded struct
+// accessed by its short name through any number of intermediate embeds
+// (including embeds from another module, whose C field name is qualified).
+fn (g &FlatGen) promoted_embedded_struct_path_for_selector(base_type types.Type, short_name string) ?[]types.StructField {
+	type_name := g.type_lookup_name(base_type)
+	if type_name == 0 {
+		return none
+	}
+	mut seen := map[u32]bool{}
+	return g.promoted_embedded_struct_path(type_name, short_name, mut seen)
+}
+
+fn (g &FlatGen) promoted_embedded_struct_path(type_name u32, short_name string, mut seen map[u32]bool) ?[]types.StructField {
+	if seen[type_name] {
+		return none
+	}
+	seen[type_name] = true
+	for field in g.struct_embedded_fields(type_name) {
+		embedded_type_name := g.embedded_field_type_name(field)
+		if embedded_type_name == 0 {
+			continue
+		}
+		short_id := flat.source_type_syntax(embedded_type_name).unqualified()
+		short_base := types.generic_base_type_id(short_id)
+		embedded_name := flat.source_type_name(embedded_type_name)
+		if short_name == embedded_name || short_name == flat.source_type_name(short_id)
+			|| short_name == flat.source_type_name(short_base)
+			|| g.cname(short_name) == g.cname(embedded_name) {
+			return [field]
+		}
+		if nested := g.promoted_embedded_struct_path(embedded_type_name, short_name, mut seen) {
+			mut path := [field]
+			path << nested
+			return path
+		}
+	}
+	return none
+}
+
 fn (g &FlatGen) embedded_field_path_for_promoted_selector(base_type types.Type, field_name string) ?[]types.StructField {
 	clean := types.unwrap_pointer(base_type)
 	if clean !is types.Struct {
@@ -7198,6 +7303,23 @@ fn (mut g FlatGen) precompute_fixed_array_map_key_types() {
 			continue
 		}
 		g.register_fixed_array_map_key_type(g.tc.parse_type(key_size.source_value_id()))
+	}
+	// Omitted struct fields synthesize new_map during lowering, without a
+	// corresponding new_map AST node. Discover concrete map fields here so
+	// the parallel declaration worker has their callbacks before it emits C.
+	for _, fields in g.tc.structs {
+		for field in fields {
+			if field.typ !is types.Map && field.typ !is types.Alias {
+				continue
+			}
+			clean := unalias_type(field.typ)
+			if clean is types.Map {
+				key := unalias_type(clean.key_type)
+				if key is types.ArrayFixed && !g.type_contains_generic_placeholder(key) {
+					g.register_fixed_array_map_key_type(key)
+				}
+			}
+		}
 	}
 }
 
@@ -8426,13 +8548,19 @@ fn (g &FlatGen) struct_decl_pack_for_name(type_name_id u32) string {
 fn (g &FlatGen) is_generic_struct(name string) bool {
 	name_id := flat.source_type_id(name)
 	if info := g.struct_decl_infos[name_id] {
-		return flat.source_type_id('generic') in flat.source_type_syntax(info.node.typ).plain_comma_parts()
+		return struct_decl_is_generic(info.node)
 	}
 	short_name_id := flat.source_type_syntax(name_id).unqualified()
 	if info := g.struct_decl_short_infos[short_name_id] {
-		return info.full_name == name_id && flat.source_type_id('generic') in flat.source_type_syntax(info.node.typ).plain_comma_parts()
+		return info.full_name == name_id && struct_decl_is_generic(info.node)
 	}
 	return false
+}
+
+// struct_decl_is_generic reads the flag that the parser sets. The word can also be a part of
+// another flag, as in `implements=generics.Counter`.
+fn struct_decl_is_generic(node flat.Node) bool {
+	return flat.source_type_generic in flat.source_type_syntax(node.typ).plain_comma_parts()
 }
 
 fn (mut g FlatGen) soa_companion_decls() {

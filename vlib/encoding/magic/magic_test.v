@@ -33,6 +33,8 @@ fn test_detect_formats() {
 	// Little-endian 64-bit and 32-bit Mach-O images.
 	assert detect_fixture('\xcf\xfa\xed\xfe') == .macho
 	assert detect_fixture('\xce\xfa\xed\xfe') == .macho
+	assert detect_fixture('\xca\xfe\xba\xbf\x00\x00\x00\x02') == .macho_fat
+	assert detect_fixture('\xca\xfe\xba\xbf') == .macho_fat
 	assert detect_fixture('\xca\xfe\xba\xbe\x00\x00\x00\x02') == .macho_fat
 	assert detect_fixture('\xca\xfe\xba\xbe\x00\x00\x00\x34') == .java_class
 	assert detect_fixture('\x00asm\x01\x00\x00\x00') == .wasm
@@ -103,4 +105,22 @@ fn test_detect_file() {
 
 fn test_large_signature_offset_is_out_of_range() {
 	assert !has_at(fixture_bytes('abcd'), max_int - 1, fixture_bytes('xyz'))
+}
+
+fn test_detect_file_bounded_prefix_and_distant_pe() {
+	path := os.join_path(os.vtmp_dir(), 'magic_prefix_${os.getpid()}.bin')
+	os.write_file(path, '')!
+	defer { os.rm(path) or {} }
+	assert detect_file(path)! == .unknown
+	mut image := []u8{len: 0x10004}
+	copy(mut image[0x8001..], 'CD001'.bytes())
+	os.write_file_array(path, image)!
+	assert detect_file(path)! == .iso9660
+	copy(mut image[..2], 'MZ'.bytes())
+	image[0x3e] = 1
+	copy(mut image[0x10000..], 'PE\x00\x00'.bytes())
+	os.write_file_array(path, image)!
+	assert detect_file(path)! == .pe
+	os.write_file_array(path, image[..0x10000])!
+	assert detect_file(path)! == .iso9660
 }

@@ -17,19 +17,22 @@ assert bytes.bytestr() == 'ababcd'
 ```
 
 `copy(mut dst, mut src)!` copies from a `Reader` into a `Writer` until the reader reports
-`io.Eof`. It returns the total byte count on success and uses a 32 KiB buffer.
+`io.Eof` or `os.Eof`. It returns the total byte count on success and uses a 32 KiB buffer.
 `copy_buffer(mut dst, mut src, mut buffer)!` uses the supplied buffer instead. An empty buffer
 is replaced with a 32 KiB buffer; a nonempty buffer keeps its length.
 
 `copy_n(mut dst, mut src, n)!` copies exactly `n` bytes without reading beyond that limit.
-If `n <= 0`, it returns zero without reading or writing. Early `io.Eof` returns an unexpected-EOF
-error.
+If `n <= 0`, it returns zero without reading or writing. Early `io.Eof` or `os.Eof` returns an
+unexpected-EOF error.
 
-All three stream helpers handle short reads and retry short writes. Negative or oversized counts,
+`cp(mut src, mut dst)!` uses the same copy loop with the reader first, a configurable buffer
+(default 64 KiB), and no returned byte count.
+
+All four stream helpers handle short reads and retry short writes. Negative or oversized counts,
 zero-byte reads, and zero-byte writes return errors. A zero-byte read is a no-progress error,
 not a completed stream. Other reader and writer errors propagate unchanged, including a writer's
-`io.Eof`. Errors may leave partial output in the writer; the result carries a byte count only
-on success.
+`io.Eof`. Errors may leave partial output in the writer. Only successful calls to `copy`,
+`copy_buffer` and `copy_n` return a byte count.
 
 ## Synchronous pipes
 
@@ -74,8 +77,9 @@ reads consume the region from the cursor through the current length.
 unread bytes, `reset(s)` restarts it on a new string, and `read` reports `Eof` at the end.
 `limited_reader` and `section_reader` cap the remaining bytes without changing the caller's
 buffer length. `tee_reader` mirrors read bytes and reports write errors or short writes.
-`multi_reader` advances only at `Eof`; it preserves other errors and zero-byte reads from the
-current reader. Reader combinators reject negative counts or counts larger than the buffer.
+`multi_reader` advances only at `io.Eof` or `os.Eof`. It preserves other errors and zero-byte
+reads from the current reader.
+Reader combinators reject negative counts or counts larger than the buffer.
 `read_full` fills the buffer, propagates reader errors, and errors on a zero-byte read.
 `read_byte` reads one byte. `BufferedReader.unread_byte` permits one undo of a successful
 buffered `read_byte`; another read operation, peek, or failed read clears that permission.
@@ -85,11 +89,26 @@ An empty buffer succeeds without reading. Early `Eof` or a zero-byte read return
 other reader errors propagate. Negative counts or counts larger than the remaining buffer
 return errors. A failure may leave the bytes read so far in the buffer.
 
+`BufferedReader` treats both `io.Eof` and `os.Eof` as end of input. Its `read`, `read_byte`,
+`read_line` and `peek` methods propagate other read errors. A failed `peek` leaves buffered
+bytes available. A failed `read_line` consumes the partial line without returning it.
+
 `BufferedReader.lines()` produces a `LineIterator`; `next()` returns a line without its
 newline delimiter and handles CRLF and a final line without a newline.
 Iteration ends with `none` at EOF or any read error. The iterator uses the original reader,
 which must remain valid until iteration finishes.
-`Seeker` describes `seek(position, os.SeekMode)!`; `os.File` implements it.
+`Seeker` describes `seek(position, os.SeekMode)!`. Files and in-memory readers implement it.
+
+## In-memory readers
+
+`StringReader` and `BytesReader` count positions in bytes. Use `seek` relative to
+`.start`, `.current` or `.end`. A seek outside the input fails and leaves the cursor
+unchanged. `peek(n)` copies up to the next n bytes and `bytes()` copies the unread
+suffix. Neither advances the cursor. `read_byte()` consumes a byte or returns `Eof`.
+
+`read_from(pos, mut buf)` reads at an absolute position without moving the cursor.
+An empty destination returns zero even at the end of the input. With a nonempty
+destination, an offset at or past the end returns `Eof`. Closing a reader is a no-op.
 
 ## Writing strings
 

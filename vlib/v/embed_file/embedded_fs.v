@@ -7,6 +7,10 @@ pub struct EmbeddedFile {
 pub:
 	name string
 	file EmbedFileData
+	// hash is the FNV-1a hash of the file contents, computed at compile time
+	// when the payload is embedded. It is 0 when it is not known, as in a
+	// development build that reads the file from disk.
+	hash u64
 }
 
 // EmbeddedFS is a read-only filesystem over files embedded at compile time,
@@ -15,7 +19,8 @@ pub:
 //
 // `aroot` is the absolute directory the files were read from. The compiler
 // records it as a build input, and it is what lets a later build notice files
-// added to the directory. It is empty in EmbeddedFS values built by hand.
+// added to the directory. It is empty in EmbeddedFS values built by hand, and
+// in builds that carry the payloads instead of reloading them.
 //
 // The files are borrowed from the compiled-in constants: an EmbeddedFS does not
 // own them, so its entries must not be freed individually.
@@ -24,6 +29,21 @@ pub:
 	root  string
 	aroot string
 	files []EmbeddedFile
+mut:
+	// include_all keeps names starting with `.` or `_` in a live view.
+	include_all bool
+	// rules are the patterns a live view matches source files against. They
+	// are only present in a development build.
+	rules []EmbedRule
+}
+
+// EmbedRule limits a live EmbeddedFS to the files one embed pattern selects.
+// `prefix` is the directory the pattern is relative to, with `.` for the root,
+// and `pattern` is the wildcard remainder.
+pub struct EmbedRule {
+pub:
+	prefix  string
+	pattern string
 }
 
 // EmbeddedChild is one immediate child of a directory in an EmbeddedFS.
@@ -119,4 +139,14 @@ fn (ef EmbeddedFS) file_size(name string) int {
 		return 0
 	}
 	return ef.files[index].file.len
+}
+
+// content_hash returns the compile time content hash of the embedded file
+// `name`, or none when this build did not embed its bytes.
+pub fn (ef EmbeddedFS) content_hash(name string) ?u64 {
+	index := ef.file_index(name)
+	if index < 0 || ef.files[index].hash == 0 {
+		return none
+	}
+	return ef.files[index].hash
 }

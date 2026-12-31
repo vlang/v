@@ -1,5 +1,6 @@
 module main
 
+import math
 import simd
 
 fn test_f32x4_arithmetic() {
@@ -43,4 +44,28 @@ fn test_f32x4_rejects_invalid_lengths() {
 	failed = false
 	simd.f32x4(1, 2, 3, 4).store_part(mut long) or { failed = true }
 	assert failed
+}
+
+fn test_fma_is_fused() {
+	// (1 + 2^-23) * (1 - 2^-23) is 1 - 2^-46, which the unfused product rounds
+	// to 1.0 before the subtraction, so only a fused operation keeps it.
+	x := f32(1.0 + math.pow(2, -23))
+	y := f32(1.0 - math.pow(2, -23))
+	a := simd.f32x4(x, 0, 0, 0)
+	b := simd.f32x4(y, 0, 0, 0)
+	c := simd.f32x4(-1.0, 0, 0, 0)
+	assert a.fma(b, c).to_array()[0] == f32(-math.pow(2, -46))
+	// x * 1.5 is a midpoint. The tiny negative addend is lost by f64
+	// rounding, which would then round up instead of down when narrowed.
+	below := a.fma(simd.splat_f32x4(1.5), simd.splat_f32x4(f32(-math.pow(2, -60))))
+	assert math.f32_bits(below.to_array()[0]) == 0x3fc00001
+	xa := 1.0 + math.pow(2, -52)
+	ya := 1.0 - math.pow(2, -52)
+	da := simd.f64x2(xa, 0)
+	db := simd.f64x2(ya, 0)
+	dc := simd.f64x2(-1.0, 0)
+	assert da.fma(db, dc).to_array()[0] == -math.pow(2, -104)
+	// The fused 0*inf + 1 is NaN, like the exact expression.
+	assert math.is_nan(simd.f32x4(0, 0, 0, 0).fma(simd.splat_f32x4(f32(math.inf(1))),
+		simd.f32x4(1, 0, 0, 0))[0])
 }

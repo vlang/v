@@ -1041,6 +1041,14 @@ fn test_utf8_strings_are_not_modified() {
 	assert json.decode[string]('"Schilddrüsenerkrankungen"')! == 'Schilddrüsenerkrankungen'
 }
 
+fn test_complete_unicode_escape_missing_closing_quote() {
+	json.decode[string](r'"\u1234') or {
+		assert err.msg().contains('EOF: string not closed')
+		return
+	}
+	assert false
+}
+
 fn test_json_string_invalid_escapes() {
 	mut has_error := false
 
@@ -1071,7 +1079,21 @@ fn test_json_string_invalid_escapes() {
 fn test_json_string_whitespace() {
 	// Test strings with whitespace
 	assert json.decode[string]('"   "')! == '   '
-	assert json.decode[string]('"\t\n\r"')! == '\t\n\r'
+	assert json.decode[string](r'"\t\n\r"')! == '\t\n\r'
+	assert json.decode[string]('\t\n"ok"\r')! == 'ok'
+}
+
+fn test_json_string_rejects_unescaped_controls() ! {
+	for ch in 0 .. 0x20 {
+		value := 'a' + u8(ch).ascii_str() + 'b'
+		if _ := json.decode[string]('"${value}"') {
+			assert false, 'accepted raw control byte ${ch}'
+		}
+		assert json.decode[string](json.encode(value))! == value
+	}
+	if _ := json.decode[json.Any]('{"a\tb":1}') {
+		assert false, 'accepted a raw tab in a key'
+	}
 }
 
 type Prices = Price | []Price
@@ -1256,4 +1278,103 @@ fn test_sum_type_alias() {
 	}
 	assert json.decode[[]SumAlias]('[99, "hi", true, ["bye"]]')! == [SumAlias(99), SumAlias('hi'),
 		SumAlias(true), SumAlias(['bye'])]
+}
+
+fn scanner_number_literals(text string) ![]string {
+	mut scanner := json.new_scanner(text)
+	mut got := []string{}
+	for {
+		token := scanner.next()!
+		if token.is_eof() {
+			break
+		}
+		if token.kind == .int || token.kind == .float {
+			got << token.literal()
+		}
+	}
+	return got
+}
+
+fn reader_scanner_number_literals(text string) ![]string {
+	mut reader := ChunkedReader{
+		data:       scanner_bytes(text)
+		chunk_size: 1
+	}
+	mut scanner := json.new_reader_scanner(reader: reader, buffer_size: 1)
+	defer {
+		scanner.free()
+	}
+	mut got := []string{}
+	for {
+		token := scanner.next()!
+		if token.is_eof() {
+			break
+		}
+		if token.kind == .int || token.kind == .float {
+			got << token.literal()
+		}
+	}
+	return got
+}
+
+fn test_scanner_does_not_join_numbers_across_whitespace() {
+	assert scanner_number_literals('1\n2')! == ['1', '2']
+	assert scanner_number_literals('1\t2')! == ['1', '2']
+	assert scanner_number_literals('1.5\n2')! == ['1.5', '2']
+	assert scanner_number_literals('-3\n4')! == ['-3', '4']
+	assert scanner_number_literals('1e2\n3')! == ['1e2', '3']
+}
+
+fn test_reader_scanner_does_not_join_numbers_across_whitespace() {
+	assert reader_scanner_number_literals('1\n2')! == ['1', '2']
+	assert reader_scanner_number_literals('1\t2')! == ['1', '2']
+	assert reader_scanner_number_literals('1.5\n2')! == ['1.5', '2']
+	assert reader_scanner_number_literals('1e2\n3')! == ['1e2', '3']
+}
+
+fn test_scanner_tab_is_not_a_newline() {
+	mut scanner := json.new_scanner('[\t1]')
+	scanner.next()!
+	token := scanner.next()!
+	assert token.literal() == '1'
+	assert token.line == 1
+	mut scanner2 := json.new_scanner('[\n\t1]')
+	scanner2.next()!
+	token2 := scanner2.next()!
+	assert token2.literal() == '1'
+	assert token2.line == 2
+}
+
+fn test_reader_scanner_tab_is_not_a_newline() {
+	mut reader := ChunkedReader{
+		data:       scanner_bytes('[\t1]')
+		chunk_size: 1
+	}
+	mut scanner := json.new_reader_scanner(reader: reader, buffer_size: 1)
+	defer {
+		scanner.free()
+	}
+	scanner.next()!
+	token := scanner.next()!
+	assert token.literal() == '1'
+	assert token.line == 1
+}
+
+fn test_scanner_counts_newlines_after_numbers() {
+	for whitespace, line in {
+		'\n':      2
+		'\r':      2
+		'\r\n':    2
+		'\n \t\n': 3
+		'\t':      1
+	} {
+		mut scanner := json.new_scanner('[1${whitespace},2]')
+		scanner.next()!
+		number := scanner.next()!
+		assert number.literal() == '1'
+		assert number.line == 1
+		comma := scanner.next()!
+		assert comma.kind == .comma
+		assert comma.line == line
+	}
 }

@@ -115,6 +115,25 @@ fn mcp_text_of(json_text string) string {
 	return ''
 }
 
+fn test_card_for_builds_a_valid_server_card() {
+	card := card_for('https://example.com/')!
+	card.validate() or { panic(err.msg()) }
+	assert card.remotes.len == 1
+	assert card.remotes[0].url == 'https://example.com/mcp'
+	assert card.remotes[0].supported_protocol_versions == [
+		mcp.protocol_version_2025_11_25,
+		mcp.protocol_version_2026_07_28,
+	]
+}
+
+fn test_card_for_rejects_invalid_public_urls() {
+	for url in ['https://', 'http://:80', 'https://someone@example.com', 'https://example.com/?k=v', 'https://example.com/#top'] {
+		if _ := card_for(url) {
+			assert false, url
+		}
+	}
+}
+
 fn test_server_config_honours_the_protocol_version() {
 	ws := probe_workspace()
 	assert server_config(ws, '').protocol_version == mcp.protocol_version
@@ -228,6 +247,19 @@ fn test_modules_lists_declared_and_installed() {
 	assert answer.contains('"local_module_dirs"'), answer
 }
 
+fn test_modules_recognizes_local_sources_with_unrelated_names() {
+	ws := probe_workspace()
+	os.write_file(probe_path('util/strings.v'), 'module util\n')!
+	os.write_file(probe_path('util/paths.v'), 'module util\n')!
+	os.write_file(probe_path('tests/only_test.v'), 'module tests\n')!
+	os.write_file(probe_path('nested/sub/source.v'), 'module sub\n')!
+	os.write_file(probe_path('manifest/v.mod'), sample_manifest)!
+	os.mkdir_all(probe_path('empty/dir.v'))!
+	answer := call_tool_on(ws, 'v_modules', '{}')
+	data := json.decode[map[string]json.Any](answer)!
+	assert data['local_module_dirs']!.as_array().map(it.str()) == ['manifest', 'util'], answer
+}
+
 fn test_modules_honours_the_filter() {
 	answer := call_tool('v_modules', '{"filter":"zzz-nothing"}')
 	assert answer.contains('"declared"'), answer
@@ -339,6 +371,23 @@ fn test_references_does_not_match_text() {
 	assert field(replace_all(answer, '\t', ''), 'count') == '0', answer
 }
 
+fn test_stdlib_doc_lists_a_dotted_module() {
+	page := call_tool('v_stdlib_doc', '{"symbol":"net.http","limit":1}')
+	assert field(page, 'module') == 'net.http', page
+	assert field(page, 'returned') == '1', page
+	member := call_tool('v_stdlib_doc', '{"symbol":"net.http.get"}')
+	assert field(member, 'module') == 'net.http', member
+	assert field(member, 'found') == 'true', member
+}
+
+fn test_stdlib_doc_ignores_non_module_directories() {
+	ws := probe_workspace()
+	os.write_file(probe_path('os/write_file/README.md'), 'Notes')!
+	answer := call_tool_on(ws, 'v_stdlib_doc', '{"symbol":"os.write_file"}')
+	assert field(answer, 'module') == 'os', answer
+	assert field(answer, 'found') == 'true', answer
+}
+
 fn test_stdlib_doc_reports_a_module() {
 	answer := call_tool('v_stdlib_doc', '{"symbol":"strings"}')
 	assert answer.contains('"found":\ttrue') || answer.contains('"found": true'), answer
@@ -348,6 +397,7 @@ fn test_stdlib_doc_reports_a_module() {
 
 fn test_stdlib_doc_reports_a_symbol() {
 	answer := call_tool('v_stdlib_doc', '{"symbol":"strings.Builder"}')
+	assert answer.contains('"found":\ttrue') || answer.contains('"found": true'), answer
 	assert answer.contains('"name":\t"Builder"') || answer.contains('"name": "Builder"'), answer
 	assert answer.contains('"signature"'), answer
 	assert answer.contains('append'), answer
@@ -358,8 +408,20 @@ fn test_stdlib_doc_reports_an_unknown_module() {
 	assert answer.contains('"error"'), answer
 }
 
+fn test_stdlib_doc_finds_a_receiver_qualified_method() {
+	answer := call_tool('v_stdlib_doc', '{"symbol":"strings.Builder.write_string"}')
+	assert field(answer, 'module') == 'strings', answer
+	assert field(answer, 'found') == 'true', answer
+	assert answer.contains('appends the string'), answer
+	wrong := call_tool('v_stdlib_doc', '{"symbol":"strings.Other.write_string"}')
+	assert field(wrong, 'found') == 'false', wrong
+	bare := call_tool('v_stdlib_doc', '{"symbol":"strings.write_string"}')
+	assert field(bare, 'found') == 'true', bare
+}
+
 fn test_stdlib_doc_reports_an_undocumented_member() {
 	answer := call_tool('v_stdlib_doc', '{"symbol":"strings.NoSuchSymbol"}')
+	assert answer.count('"found":') == 1, answer
 	assert answer.contains('"found":\tfalse') || answer.contains('"found": false'), answer
 	assert answer.contains('"hint"'), answer
 }
@@ -384,6 +446,17 @@ fn test_files_clamps_an_enormous_limit() {
 	assert clamp_file_limit(2000) == 2000
 	assert clamp_file_limit(500) == 500
 	assert clamp_file_limit(1) == 1
+}
+
+fn test_stdlib_doc_includes_function_and_method_parameters() {
+	answer := call_tool('v_stdlib_doc', '{"symbol":"os.write_file"}')
+	assert answer.contains('fn write_file(path string, text string) !'), answer
+	ws := probe_workspace()
+	os.write_file(probe_path('sample/api.v'), 'module sample\n\npub struct Item {}\n\n' +
+		'// apply calls f.\npub fn (i Item) apply(\n f fn (int) int,\n x int\n) int { return f(x) }\n')!
+	method := call_tool_on(ws, 'v_stdlib_doc', '{"symbol":"sample.apply"}')
+	assert method.contains('fn Item.apply(f fn (int) int, x int) int'), method
+	assert !method.contains('return f'), method
 }
 
 fn test_stdlib_doc_bounds_large_limits_and_offsets() {
@@ -576,26 +649,27 @@ fn test_signature_of_renders_the_forms_a_caller_writes() {
 	fn_decl := astquery.Declaration{
 		kind:      .fn
 		name:      'read_file'
+		line:      1
 		type_name: 'string'
 	}
-	assert signature_of(fn_decl) == 'fn read_file() string'
+	assert signature_of(fn_decl, ['pub fn read_file(path string) string {']) == 'fn read_file(path string) string'
 	method := astquery.Declaration{
 		kind:      .method
 		name:      'write'
 		receiver:  'Builder'
 		type_name: 'void'
 	}
-	assert signature_of(method) == 'fn Builder.write() void', signature_of(method)
+	assert signature_of(method, []) == 'fn Builder.write() void', signature_of(method, [])
 	field := astquery.Declaration{
 		kind:      .field
 		name:      'len'
 		type_name: 'int'
 	}
-	assert signature_of(field) == 'field len int', signature_of(field)
+	assert signature_of(field, []) == 'field len int', signature_of(field, [])
 	assert signature_of(astquery.Declaration{
 		kind: .struct
 		name: 'Builder'
-	}) == 'struct Builder'
+	}, []) == 'struct Builder'
 }
 
 fn test_doctor_reports_the_installation() {
@@ -708,6 +782,8 @@ const veb_main = 'module main\n\nimport veb\n\npub struct App {}\n\n' +
 	'pub struct Context {}\n\n' +
 	"@[get]\npub fn (mut app App) index(mut ctx Context) veb.Result {\n\treturn ctx.text('hi')\n}\n\n" +
 	"@[post; /submit]\npub fn (mut app App) submit(mut ctx Context) veb.Result {\n\treturn ctx.text('ok')\n}\n\n" +
+	"@[get; '/export.mcptool']\npub fn (mut app App) download(mut ctx Context) veb.Result {\n\treturn ctx.text('data')\n}\n\n" +
+	"@[get; veb.McpTool; '/export.McpTool_name']\npub fn (mut app App) preview(mut ctx Context) veb.Result {\n\treturn ctx.text('preview')\n}\n\n" +
 	'fn main() {\n\tmut app := &App{}\n\tveb.run[App, Context](mut app, 8080)\n}\n'
 
 fn test_veb_routes_reads_a_web_app() {
@@ -718,6 +794,8 @@ fn test_veb_routes_reads_a_web_app() {
 	assert answer.contains('/index'), answer
 	assert answer.contains('"method":\t"post"') || answer.contains('"method": "post"'), answer
 	assert answer.contains('/submit'), answer
+	assert answer.contains('"/export.mcptool"'), answer
+	assert answer.contains('"/export.McpTool_name"'), answer
 }
 
 fn test_veb_routes_ignores_a_plain_main() {
@@ -745,12 +823,14 @@ fn test_skills_lists_the_catalog_and_the_install_state() {
 }
 
 fn test_bundled_skills_are_published_as_resources() {
-	// register_resources registers every bundled skill through the Skills
-	// extension; a collision, a bad SKILL.md frontmatter or an unreadable file
-	// would fail here. The mcp module's own tests cover the served wire shape.
+	// register_selected_resources registers every bundled skill through the
+	// Skills extension; a collision, a bad SKILL.md frontmatter or an unreadable
+	// file would fail here. The mcp module's own tests cover the served wire
+	// shape.
 	ws := probe_workspace()
 	mut server := mcp.new_server(server_config(ws, ''))
-	register_resources(mut server, ws) or { panic(err) }
+	selection := parse_resource_selection([], [], false) or { panic(err) }
+	register_selected_resources(mut server, ws, selection) or { panic(err) }
 	assert skills.catalog(ws.vroot).len > 0
 }
 
@@ -1734,6 +1814,16 @@ fn test_antigravity_uses_its_own_mcp_config_files() {
 	assert entry.contains('"args": ["mcp", "serve"]'), entry
 }
 
+fn test_atomcode_has_a_user_file_and_no_project_file_of_its_own() {
+	h := find_harness('atomcode') or { panic('atomcode is missing') }
+	assert h.key == 'mcpServers'
+	assert h.user.replace('\\', '/').ends_with('.atomcode/mcp.json'), h.user
+	assert !h.has_project_scope()
+	entry := h.entry('/usr/bin/v', ['mcp', 'serve'])
+	assert entry.contains('"command": "/usr/bin/v"'), entry
+	assert entry.contains('"args": ["mcp", "serve"]'), entry
+}
+
 fn test_a_windows_executable_keeps_its_backslashes() {
 	cursor := find_harness('cursor') or { panic('cursor is missing') }
 	entry := cursor.entry('C:\\Users\\me\\v.exe', ['mcp'])
@@ -1897,6 +1987,26 @@ fn test_print_keeps_scope_and_creation_restrictions() {
 	project := print_one(h, '', true)
 	assert project == 'test  ()\n  (no project-level file)\n', project
 	assert !os.exists(path)
+}
+
+// `--` hands the rest of the command line to `mcp serve` verbatim, so an
+// option the installer has never heard of still reaches the server.
+fn test_install_passes_serve_options_through() {
+	h := find_harness('opencode') or { panic('the opencode harness is missing') }
+	path := config_fixture('serveargs', '{"mcp":{}}')!
+	serve_args := ['--resource', 'v://help/test', '--docs', 'docs/**/*.md']
+	rendered := print_one(h, path, false, ...serve_args)
+	mut at := 0
+	for arg in serve_args {
+		found := rendered.index_after(arg, at) or { -1 }
+		assert found >= 0, '${arg} is missing or out of order: ${rendered}'
+		at = found + arg.len
+	}
+	written_args := ['--resource', 'v://help/test']
+	write_entry(h, path, false, ...written_args)!
+	written := read_config(path)
+	assert written.contains('--resource'), written
+	assert written.contains('v://help/test'), written
 }
 
 fn test_server_entry_escapes_control_bytes() {
@@ -2786,6 +2896,28 @@ fn test_affected_tracks_deleted_modules_by_exact_directory() {
 	assert answer.contains('bar_test.v'), answer
 	bad := call_tool_on(ws, 'v_affected', '{"base":"unknown-commit"}')
 	assert bad.contains('Could not determine changes'), bad
+}
+
+// `changed` narrows a `v_test_run` to the tests a Git change can reach, the
+// same selection `v_affected` reports. two_test.v asserts false, so a run that
+// does not select it exits 0, while one that runs it exits 1.
+fn test_test_run_changed_runs_only_affected_tests() {
+	root := git_affected_root('test_changed')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	dir := os.join_path(root, 'changed')
+	os.mkdir_all(dir)!
+	one := os.join_path(dir, 'one_test.v')
+	os.write_file(one, 'module changed\n\nfn test_one() {\n\tassert true\n}\n')!
+	os.write_file(os.join_path(dir, 'two_test.v'),
+		'module changed\n\nfn test_two() {\n\tassert false\n}\n')!
+	git_commit_all(root)
+	os.write_file(one, 'module changed\n\nfn test_one() {\n\tassert true\n}\n// modified\n')!
+	ws := new_workspace(@VEXEROOT, root, false)
+	answer := call_tool_on(ws, 'v_test_run', '{"path": "changed", "changed": ""}')
+	flat := replace_all(answer, '\t', '')
+	assert field(flat, 'exit_code') == '0', answer
 }
 
 // verify_spec returns the catalogue entry for `v_verify`.

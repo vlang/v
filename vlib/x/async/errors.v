@@ -15,7 +15,9 @@ const err_pool_queue_size_invalid = 'async: pool queue size must be positive'
 const err_pool_wait_called = 'async: pool wait was already called'
 const err_pool_workers_invalid = 'async: pool worker count must be positive'
 const err_task_wait_called = 'async: task wait was already called'
+const err_tasks_empty = 'async: task list is empty'
 const err_timeout = 'async: timeout'
+const err_workers_invalid = 'async: worker count must be positive'
 
 const context_canceled = 'context canceled'
 

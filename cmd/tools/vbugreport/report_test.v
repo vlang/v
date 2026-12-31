@@ -16,6 +16,14 @@ fn sample_bug_report() BugReport {
 	}
 }
 
+fn test_fenced_block_keeps_embedded_markdown_inside_the_report() {
+	source := "println('\n```\ncode\n```\n')"
+	assert fenced_block('v', source) == '````v\n${source}\n````'
+	output := 'before\n`````\nafter\n```'
+	assert fenced_block('', output) == '``````\n${output}\n``````'
+	assert fenced_block('sh', 'echo ``') == '```sh\necho ``\n```'
+}
+
 fn test_github_issue_form_uri_prefills_bug_report_fields() {
 	report := sample_bug_report()
 	uri := github_issue_form_uri(report)
@@ -105,4 +113,40 @@ fn test_c_error_string_preserves_v_internal_error_message() {
 	// too, so unrelated V3 failures do not collapse into the same stored error.
 	msg := 'error: the experimental V3 compiler hit an internal compiler error building this program during semantic checking (the stable V compiler built it successfully)'
 	assert c_error_string(msg) == msg
+}
+
+fn test_output_path_for_build_and_run() {
+	suffix := $if windows { '.exe' } $else { '' }
+	assert output_path('my project/main.v', '') == os.join_path('my project', 'main' + suffix)
+	path := output_path('hello.v', 'other directory/my app')
+	assert path == 'other directory/my app' + suffix
+	assert output_path('hello.v', 'other.exe') == 'other.exe'
+	command := quoted_command('my source.v', path, '-o ' + os.quoted_path(path))
+	assert command.ends_with('&& ' + os.quoted_path(os.real_path(path)))
+}
+
+fn test_output_path_does_not_enable_tool_flags() {
+	for name in ['-y', '-v', 'name with spaces', 'other.v'] {
+		opts := parse_options(['bug', '-o', name, 'main.v'])!
+		assert !opts.yes && !opts.verbose
+		assert opts.source == 'main.v'
+		assert opts.output == name
+		assert opts.compiler_args == ['-o', name]
+	}
+	opts := parse_options(['bug', '-y', '-v', 'main.v'])!
+	assert opts.yes && opts.verbose
+}
+
+fn test_non_building_commands_skip_the_run_step() {
+	for flag in ['-check', '-check-syntax', '-line-info', '-print-v-files', '-print-watched-files',
+		'-dump-target', '-h', '--help', '-version', '--version'] {
+		opts := parse_options(['bug', flag, 'main.v'])!
+		assert opts.no_executable
+		assert opts.compiler_args == [flag]
+		other := parse_options(['bug', '-output', flag, 'main.v'])!
+		assert !other.no_executable
+		assert other.output == flag
+	}
+	command := quoted_command('main.v', '', '-check')
+	assert command.ends_with('-check ' + os.quoted_path('main.v'))
 }

@@ -185,9 +185,12 @@ fn (mut r Request) phr_parse_request(buf_start &u8, buf_end &u8, mut pret Pret) 
 fn (mut r Request) parse_headers(buf_start &u8, buf_end &u8, mut pret Pret) &u8 {
 	mut buf := unsafe { buf_start }
 
-	mut i := 0
-
-	for i = r.num_headers; i < max_headers; i++ {
+	limit := if r.max_headers < 0 || r.max_headers > max_headers {
+		max_headers
+	} else {
+		r.max_headers
+	}
+	for i := r.num_headers; ; i++ {
 		// CHECK_EOF
 		if buf == buf_end {
 			pret.ret = -2
@@ -211,6 +214,14 @@ fn (mut r Request) parse_headers(buf_start &u8, buf_end &u8, mut pret Pret) &u8 
 		} else if *buf == `\n` {
 			unsafe { buf++ }
 			break
+		}
+
+		// The empty line that ends the headers does not consume a slot.
+		if i >= limit {
+			eprintln('Too many headers!')
+			pret.ret = -1
+			pret.err = 'error parsing request: too many headers!'
+			return unsafe { nil }
 		}
 
 		if !(*buf == ` ` || *buf == `\t`) {
@@ -242,7 +253,7 @@ fn (mut r Request) parse_headers(buf_start &u8, buf_end &u8, mut pret Pret) &u8 
 				pret.err = 'error parsing request: invalid header name'
 				return unsafe { nil }
 			}
-			r.headers[i].name = unsafe { tos(name_start, name_len) }
+			r.headers[i].name = unsafe { name_start.vstring_literal_with_len(name_len) }
 
 			unsafe { buf++ }
 			for { // CHECK_EOF
@@ -274,20 +285,12 @@ fn (mut r Request) parse_headers(buf_start &u8, buf_end &u8, mut pret Pret) &u8 
 			unsafe { value_end-- }
 		}
 
-		r.headers[i].value = unsafe { tos(buf, value_end - buf) }
+		r.headers[i].value = unsafe { buf.vstring_literal_with_len(value_end - buf) }
 		r.num_headers++
 
 		unsafe {
 			buf += pret.ret
 		}
-	}
-
-	if i == max_headers {
-		// too many headers
-		eprintln('Too many headers!')
-		pret.ret = -1
-		pret.err = 'error parsing request: too many headers!'
-		return unsafe { nil }
 	}
 
 	pret.ret = unsafe { buf - buf_start }
@@ -445,6 +448,8 @@ fn get_token_length_to_eol(buf_start &u8, buf_end &u8, mut pret Pret) int {
 	return token_len
 }
 
+// Token and header strings borrow the request buffer. Mark these views as non-owning
+// so autofree cannot release the caller's storage on reassignment or scope exit.
 // following functions are #define in the C version, but inline here for better readability
 
 @[inline]
@@ -467,7 +472,7 @@ fn advance_token(tok_start &u8, tok_end &u8, mut pret Pret) string {
 	}
 
 	pret.ret = unsafe { buf - tok_start }
-	return unsafe { tos(tok_start, pret.ret) }
+	return unsafe { tok_start.vstring_literal_with_len(pret.ret) }
 }
 
 // advance_token2 scans pipeline tokens without validating each character.
@@ -482,7 +487,7 @@ fn advance_token2(tok_start &u8, tok_end &u8, mut pret Pret) string {
 				i++
 			}
 			pret.ret = i
-			return unsafe { tos(tok_start, len) }
+			return unsafe { tok_start.vstring_literal_with_len(len) }
 		}
 		i++
 	}

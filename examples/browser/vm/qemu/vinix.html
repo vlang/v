@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vinix in the browser</title>
+<link rel="stylesheet" href="xterm.css">
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; }
+#screen { min-height: 20rem; background: #111; padding: 0.5rem; }
+</style>
+</head>
+<body>
+<h1>Vinix in the browser</h1>
+<p>Boots a Vinix ISO under QEMU-WASM through <code>browser.virtual</code>.
+Place <code>vinix.iso</code> next to this page; see the README for preparing one
+with serial output enabled.</p>
+<div id="screen"></div>
+<script src="xterm.js"></script>
+<script src="xterm-pty.js"></script>
+<script>
+window.Module = {
+  locateFile: (path) => './' + path,
+  mainScriptUrlOrBlob: new URL('out.js', location.href).href,
+  print: (text) => console.log(text),
+  printErr: (text) => console.error(text),
+};
+window.QEMU_PREPARE = async (Module) => {
+  const response = await fetch('vinix.iso');
+  if (!response.ok) throw new Error(`vinix.iso: ${response.status}`);
+  const data = new Uint8Array(await response.arrayBuffer());
+  (Module.preRun ||= []).push((mod) => mod.FS.writeFile('/vinix.iso', data));
+};
+</script>
+<script src="qemu_wasm.js"></script>
+<script src="load-rom.js"></script>
+<script src="vinix_boot.js"></script>
+</body>
+</html>

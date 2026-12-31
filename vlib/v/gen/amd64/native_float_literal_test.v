@@ -106,9 +106,9 @@ fn test_native_float_formatting_matches_c_rounding_and_shortest_decimal_expansio
 		precisions := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
 			35, 40, 200]
 		values := ['1.25', '-1.25', '1.125', '-1.125', '2.15', '-2.15', '2.675', '0.125', '0.005',
-			'-0.005', '0.0005', '9.95', '-9.95', '9.995', '-9.995', '99.95', '999.5', '0.1',
-			'1.2345678901234567', '1e23', '-1e23', '0.0', 'math.copysign(0.0, -1.0)', 'math.inf(1)',
-			'math.inf(-1)', 'math.nan()']
+			'-0.005', '0.0005', '0.285', '5e-7', '-5e-7', '9.95', '-9.95', '9.995', '-9.995', '99.95',
+			'999.5', '0.1', '1.2345678901234567', '1e23', '-1e23', '0.0', 'math.copysign(0.0, -1.0)',
+			'math.inf(1)', 'math.inf(-1)', 'math.nan()']
 		for typ in ['f64', 'f32'] {
 			for value in values {
 				for precision in precisions {
@@ -157,6 +157,31 @@ fn test_native_float_formatting_matches_c_rounding_and_shortest_decimal_expansio
 		for index, expected in expected_lines {
 			assert actual_lines[index] == expected, '${cases[index]}: native=${actual_lines[index]}, C=${expected}'
 		}
+	}
+}
+
+fn test_native_building_v_specializes_math_abs() {
+	$if linux && amd64 {
+		path := os.join_path(os.vtmp_dir(), 'amd64_building_v_abs_${os.getpid()}.v')
+		output := path.all_before_last('.')
+		defer {
+			os.rm(path) or {}
+			os.rm(output) or {}
+		}
+		os.write_file(path, 'module main
+import math
+fn magnitude(x f64) f64 { return math.abs(x) }
+fn main() {
+    assert magnitude(-1.25) == 1.25
+    assert math.f64_bits(magnitude(-0.0)) == 0
+}
+')!
+		compiled := exec_native(['env', 'VFLAGS=', @VEXE, '-building-v', '-gc', 'none', '-nocache',
+			'-b', 'amd64', '-o', output, path])
+		assert compiled.exit_code == 0, compiled.output
+		assert !compiled.output.contains('unsupported node kind'), compiled.output
+		result := os.exec([output])
+		assert result.exit_code == 0, result.output
 	}
 }
 

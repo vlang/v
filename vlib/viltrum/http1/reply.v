@@ -12,6 +12,7 @@ pub enum FetchError {
 	protocol // not a valid HTTP/1.1 reply
 	too_big  // the reply is past the upstream's max_reply
 	busy     // every connection and the queue were taken
+	tls      // no TLS session with an https upstream: its certificate is not trusted, or the handshake failed
 }
 
 // Upstream names an upstream's pool (App.upstream); pass it to Ctx.fetch.

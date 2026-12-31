@@ -463,6 +463,34 @@ fn (mut tc TypeChecker) ownership_check_unwaited_thread_handles(frame OwnershipS
 	}
 }
 
+// The normal scope-exit check consumes handle records. At an early return
+// only diagnose live borrows, preserving both maps for the continuing path.
+fn (mut tc TypeChecker) ownership_check_return_thread_borrows() {
+	if !tc.ownership_checks_threads() {
+		return
+	}
+	st := tc.ownership_state()
+	if st.thread_borrows.len == 0 {
+		return
+	}
+	prefix := '${st.cur_fn}\x01'
+	for key, entries in st.thread_borrows {
+		if key.starts_with(prefix) {
+			for entry in entries {
+				tc.ownership_report_thread_borrow(entry)
+			}
+		}
+	}
+}
+
+// Multiple exits can expose the same outstanding borrow.
+fn (mut tc TypeChecker) ownership_report_thread_borrow(entry ThreadHandleBorrow) {
+	msg := 'thread handle `${entry.handle}` outlives borrowed local `${entry.local}`; call `${entry.handle}.wait()` first'
+	if !tc.has_type_error(.thread_safety, msg, entry.spawn_id) {
+		tc.record_error_at(.thread_safety, msg, entry.spawn_id, tc.a.node(entry.spawn_id).pos)
+	}
+}
+
 // ownership_check_thread_scope_exit rejects a spawned thread handle that is still not joined
 // when one of the locals it borrowed leaves scope, and a handle that leaves scope without
 // being waited or passed on.
@@ -495,8 +523,7 @@ fn (mut tc TypeChecker) ownership_check_thread_scope_exit(frame OwnershipScopeFr
 		}
 	}
 	for entry in reported {
-		spawn_node := tc.a.node(entry.spawn_id)
-		tc.record_error_at(.thread_safety, 'thread handle `${entry.handle}` outlives borrowed local `${entry.local}`; call `${entry.handle}.wait()` first', entry.spawn_id, spawn_node.pos)
+		tc.ownership_report_thread_borrow(entry)
 	}
 	mut cleared := map[string]bool{}
 	for entry in reported {

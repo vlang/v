@@ -72,20 +72,36 @@ fn sign_generic(mut signature []u8, privatekey []u8, message []u8) ! {
 	}
 	seed, publickey := privatekey[..seed_size], privatekey[seed_size..]
 
+	// sum512 wipes its digest; the hash is wiped here.
 	mut h := sha512.sum512(seed)
+	defer {
+		subtle.secure_zero(mut h)
+	}
+	// The secret scalar and the nonce are wiped, because the compiler can put them on the heap.
 	mut s := edwards25519.new_scalar()
+	defer {
+		s.wipe()
+	}
 	s.set_bytes_with_clamping(h[..32])!
-	mut prefix := unsafe { h[32..] }
+	prefix := unsafe { h[32..] }
 
+	// The digest of the prefix and the message gives the nonce.
+	mut msg_digest := []u8{len: sha512.size}
+	defer {
+		subtle.secure_zero(mut msg_digest)
+	}
 	mut mh := sha512.new()
 	mh.write(prefix)!
 	mh.write(message)!
-
-	mut msg_digest := []u8{cap: sha512.size}
-	msg_digest = mh.sum(msg_digest)
+	mh.checksum_into(mut msg_digest)
+	unsafe { mh.free() }
 
 	mut r := edwards25519.new_scalar()
-	r.set_uniform_bytes(msg_digest)!
+	defer {
+		r.wipe()
+	}
+	// unsafe: a view, so that `-ownership` does not move `msg_digest` before it is wiped.
+	r.set_uniform_bytes(unsafe { msg_digest[..] })!
 
 	mut rr := edwards25519.Point{}
 	rr.scalar_base_mult(mut r)
@@ -146,8 +162,12 @@ pub fn verify(publickey PublicKey, message []u8, sig []u8) !bool {
 // generate_key generates a public/private key pair entropy using `crypto.rand`.
 pub fn generate_key() !(PublicKey, PrivateKey) {
 	mut seed := rand.bytes(seed_size)!
+	defer {
+		subtle.secure_zero(mut seed)
+	}
 
-	privatekey := new_key_from_seed(seed)
+	// unsafe: a view, so that `-ownership` does not move `seed` before it is wiped.
+	privatekey := new_key_from_seed(unsafe { seed[..] })
 	mut publickey := []u8{len: public_key_size}
 	copy(mut publickey, privatekey[32..])
 
@@ -168,8 +188,15 @@ fn new_key_from_seed_generic(mut privatekey []u8, seed []u8) {
 		panic('ed25519: bad seed length: ${seed.len}')
 	}
 
+	// sum512 wipes its digest; the hash is wiped here.
 	mut h := sha512.sum512(seed)
+	defer {
+		subtle.secure_zero(mut h)
+	}
 	mut s := edwards25519.new_scalar()
+	defer {
+		s.wipe()
+	}
 	s.set_bytes_with_clamping(h[..32]) or { panic(err) }
 	mut aa := edwards25519.Point{}
 	aa.scalar_base_mult(mut s)

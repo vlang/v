@@ -63,7 +63,15 @@ fn (mut c Context) read_pairs[T](mut out T, src PairSource) ! {
 	$for field in T.fields {
 		// name, not field.name, in or blocks: V 0.5.2 does not declare field inside them
 		name := field.name
-		if 'skip' !in field.attrs {
+		mut skip := false
+		$if new_int ? {
+			$for x in field.attributes {
+				skip = skip || x.name == 'skip'
+			}
+		} $else {
+			skip = 'skip' in field.attrs
+		}
+		if !skip {
 			mut bad := ''
 			$if field.typ is $array {
 				vals := c.pair_values(src, name)

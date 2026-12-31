@@ -12,6 +12,8 @@
 //   v mcp serve --http 127.0.0.1:0  serve over Streamable HTTP
 //   v mcp serve --root DIR          resolve relative paths against DIR
 //   v mcp serve --read-only         register no tool that writes a file
+//   v mcp serve --resource SPEC     expose only the matching built-in resources
+//   v mcp serve --docs SPEC         expose workspace documents as resources
 //   v mcp serve --instructions      print the model instructions and exit
 //   v mcp tools                     list the tools this server exposes
 module main
@@ -38,6 +40,7 @@ import os
 const usage = 'Usage: v mcp serve [options]\n' +
 	'       v mcp fs [options]\n' +
 	'       v mcp tools\n' +
+	'       v mcp card [--url URL | --public-url URL]\n' +
 	'       v mcp mount|ls|cat|search|call [options] (--http URL | --stdio -- CMD ARGS...)\n' +
 	'       v mcp install [client] [--project] [--print]\n' +
 	'       v mcp uninstall [client|--all] [--project]\n' +
@@ -47,8 +50,18 @@ const usage = 'Usage: v mcp serve [options]\n' +
 	'  --root <dir>     resolve relative paths against <dir> (default: cwd)\n' +
 	'  --protocol-version <rev>\n' +
 	'                   preferred revision: 2026-07-28 or 2025-11-25 (default)\n' +
+	'  --public-url <url>\n' +
+	"                   publish this server's Server Card at <url>/mcp/server-card\n" +
 	'  --read-only      register no tool that writes a file\n' +
 	'  --compact        expose only v_check and v_stdlib_doc\n' +
+	'  --resource <spec>\n' +
+	'                   expose only the built-in resources matching <spec>, a URI\n' +
+	'                   glob (repeatable). A bare name means v://help/<name>;\n' +
+	'                   `all` and `none` select everything or nothing. Default:\n' +
+	'                   v://version, v://help/*, v://docs/language\n' +
+	'  --no-resources   expose no document resources (same as --resource none)\n' +
+	'  --docs <spec>    expose workspace documents matching <spec>, a file,\n' +
+	'                   directory or glob relative to the root (repeatable)\n' +
 	'  --instructions   print the model instructions and exit\n' +
 	'  -h, --help       show this help and exit\n' +
 	'\n' +
@@ -92,6 +105,9 @@ fn main() {
 		'tools' {
 			list_tools()
 		}
+		'card' {
+			card_command(args[1..])
+		}
 		'install' {
 			install(args[1..])
 		}
@@ -114,6 +130,10 @@ fn serve(args []string) {
 	mut compact := false
 	mut show_instructions := false
 	mut protocol_version := ''
+	mut public_url := ''
+	mut resource_values := []string{}
+	mut doc_values := []string{}
+	mut no_resources := false
 	mut i := 0
 	for i < args.len {
 		match args[i] {
@@ -127,6 +147,13 @@ fn serve(args []string) {
 					mcp.protocol_version_2026_07_28] {
 					fail('unsupported protocol version `${protocol_version}`; use ${mcp.protocol_version_2025_11_25} or ${mcp.protocol_version_2026_07_28}')
 				}
+			}
+			'--public-url' {
+				i++
+				if i >= args.len || args[i].trim_space() == '' {
+					fail('--public-url needs a URL')
+				}
+				public_url = args[i]
 			}
 			'--http' {
 				i++
@@ -148,6 +175,23 @@ fn serve(args []string) {
 			'--compact' {
 				compact = true
 			}
+			'--resource' {
+				i++
+				if i >= args.len {
+					fail('--resource needs a URI pattern')
+				}
+				resource_values << args[i]
+			}
+			'--no-resources' {
+				no_resources = true
+			}
+			'--docs' {
+				i++
+				if i >= args.len {
+					fail('--docs needs a path or glob')
+				}
+				doc_values << args[i]
+			}
 			'--instructions' {
 				show_instructions = true
 			}
@@ -167,8 +211,18 @@ fn serve(args []string) {
 		return
 	}
 	mut server := mcp.new_server(server_config(ws, protocol_version))
+	if public_url != '' {
+		if http_addr == '' {
+			fail('--public-url requires --http')
+		}
+		card := card_for(public_url) or { fail(err.msg()) }
+		server.set_server_card(card) or { fail(err.msg()) }
+	}
 	register_all(mut server, ws) or { fail(err.msg()) }
-	register_resources(mut server, ws) or { fail(err.msg()) }
+	selection := parse_resource_selection(resource_values, doc_values, no_resources) or {
+		fail(err.msg())
+	}
+	register_selected_resources(mut server, ws, selection) or { fail(err.msg()) }
 	if http_addr != '' {
 		eprintln('v mcp serving on http://${http_addr}/mcp')
 		server.serve_http(http_addr) or { fail(err.msg()) }
@@ -204,6 +258,74 @@ fn list_tools() {
 	for spec in tool_specs() {
 		println('${spec.tool.name}\t${spec.read_only()}\t${spec.tool.description.replace('\n', ' ')}')
 	}
+}
+
+// card_command runs `v mcp card`: print this server's Server Card, or fetch
+// the card a remote server publishes.
+fn card_command(args []string) {
+	mut public_url := ''
+	mut fetch_url := ''
+	mut i := 0
+	for i < args.len {
+		match args[i] {
+			'--url' {
+				i++
+				if i >= args.len || args[i].trim_space() == '' {
+					fail('--url needs a server URL')
+				}
+				fetch_url = args[i]
+			}
+			'--public-url' {
+				i++
+				if i >= args.len || args[i].trim_space() == '' {
+					fail('--public-url needs a URL')
+				}
+				public_url = args[i]
+			}
+			else {
+				fail('unknown option `${args[i]}`')
+			}
+		}
+		i++
+	}
+	if fetch_url != '' {
+		if public_url != '' {
+			fail('use only one of --url and --public-url')
+		}
+		println(mcp.fetch_server_card(fetch_url) or { fail(err.msg()) })
+		return
+	}
+	if public_url == '' {
+		public_url = 'http://127.0.0.1:8080'
+	}
+	card := card_for(public_url) or { fail(err.msg()) }
+	println(card.encode())
+}
+
+// card_for builds the Server Card this server publishes for `public_url`, the
+// public base URL a client reaches it at.
+fn card_for(public_url string) !mcp.ServerCard {
+	if public_url.contains('?') || public_url.contains('#') || public_url.starts_with('{') {
+		return error('--public-url must be an HTTP(S) base URL without a query or fragment')
+	}
+	card := mcp.ServerCard{
+		schema:      mcp.server_card_schema_url
+		name:        'io.vlang/v-mcp'
+		version:     server_version
+		description: 'The V compiler as MCP tools and resources.'
+		title:       'V language server'
+		website_url: 'https://vlang.io'
+		remotes:     [
+			mcp.ServerCardRemote{
+				type_:                       'streamable-http'
+				url:                         public_url.trim_right('/') + '/mcp'
+				supported_protocol_versions: [mcp.protocol_version_2025_11_25,
+					mcp.protocol_version_2026_07_28]
+			},
+		]
+	}
+	card.validate()!
+	return card
 }
 
 // find_vroot walks up from an executable to the V source tree it belongs to.

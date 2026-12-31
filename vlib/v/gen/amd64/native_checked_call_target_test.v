@@ -34,6 +34,12 @@ fn test_amd64_checked_unsafe_call_targets() {
 				exit_code: 0
 			},
 			CallTargetCase{
+				name:      'concurrent_closures'
+				body:      'fn invoke(start int) int {\n\tmut total := 0\n\tfor i in 0 .. 512 {\n\t\tn := start + i\n\t\tf := fn [n] () int {\n\t\t\treturn n\n\t\t}\n\t\ttotal += f()\n\t}\n\treturn total\n}\n\nfn main() {\n\ta := spawn invoke(1)\n\tb := spawn invoke(2)\n\tprintln(a.wait() + b.wait())\n}'
+				expected:  '263168'
+				exit_code: 0
+			},
+			CallTargetCase{
 				name:      'closure'
 				body:      'fn main() {\n\tx := 3\n\tf := fn [x] (y int) int {\n\t\treturn x + y\n\t}\n\tprintln(f(4))\n}'
 				expected:  '7'
@@ -60,6 +66,18 @@ fn test_amd64_checked_unsafe_call_targets() {
 			CallTargetCase{
 				name:      'heap_target'
 				body:      'type Fn = fn (int) int\nfn main() {\n\tf := unsafe { Fn(voidptr(malloc(64))) }\n\tprintln(f(1))\n}'
+				expected:  'invalid indirect call target'
+				exit_code: 1
+			},
+			CallTargetCase{
+				name:      'unmapped_target'
+				body:      'type Cb = fn (int) int\nfn main() {\n\taddr := u64(arguments().len) * 0x1234560\n\tcb := unsafe { Cb(voidptr(addr)) }\n\tprintln(cb(1))\n}'
+				expected:  'invalid indirect call target'
+				exit_code: 1
+			},
+			CallTargetCase{
+				name:      'libc_data_target'
+				body:      "import dl\n\ntype Cb = fn (int) int\nfn main() {\n\taddr := dl.sym(nil, 'stdout')\n\tcb := unsafe { Cb(addr) }\n\tprintln(cb(1))\n}"
 				expected:  'invalid indirect call target'
 				exit_code: 1
 			},

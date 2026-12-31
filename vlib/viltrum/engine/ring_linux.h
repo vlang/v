@@ -226,9 +226,22 @@ static viltrum_ring *viltrum_ring_new(unsigned entries) {
 	return r;
 }
 
-// viltrum_ring_batch sends q[0..n] in one call and sets each one's sent; entries with
-// fd -1 are skipped. 0, or -errno when the ring failed: what did not go out has sent 0.
+// Fewer sends than this go out with send(): one io_uring_enter costs more than one send
+// (one worker, CPU per request: 20.1 us against 18.9 at one connection), and at a low rate
+// nearly every turn has a single response. A limit of 8 lost 6% at 8 connections.
+#define VILTRUM_RING_MIN 3
+
+// viltrum_ring_batch sends q[0..n], in one call from VILTRUM_RING_MIN on, and sets each
+// one's sent; entries with fd -1 are skipped. 0, or -errno when the ring failed: what did
+// not go out has sent 0.
 static int viltrum_ring_batch(viltrum_ring *r, viltrum_send *q, int n, const char *slab) {
+	if (n < VILTRUM_RING_MIN) {
+		for (int i = 0; i < n; i++) {
+			ssize_t s = q[i].fd < 0 ? 0 : send(q[i].fd, slab + q[i].off, (size_t)q[i].len, MSG_DONTWAIT | MSG_NOSIGNAL);
+			q[i].sent = s > 0 ? (int)s : 0;
+		}
+		return 0;
+	}
 	int k = 0;
 	for (int i = 0; i < n; i++) {
 		q[i].sent = 0;

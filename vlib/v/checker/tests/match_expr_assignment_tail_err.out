@@ -1,0 +1,21 @@
+vlib/v/checker/tests/match_expr_assignment_tail_err.vv:13:3: error: `match` expression requires an expression as the last statement of every branch
+   11 | fn f(s Sum) int {
+   12 |     v := match s {
+   13 |         Aa, Bb {
+      |         ~~~~~~~~
+   14 |             w := 2
+   15 |             _ = w
+vlib/v/checker/tests/match_expr_assignment_tail_err.vv:24:3: error: `match` expression requires an expression as the last statement of every branch
+   22 |     mut x := 0
+   23 |     v := match n {
+   24 |         1 { x = 1 }
+      |         ~~~~~~~~~~~
+   25 |         else { x = 2 }
+   26 |     }
+vlib/v/checker/tests/match_expr_assignment_tail_err.vv:25:3: error: `match` expression requires an expression as the last statement of every branch
+   23 |     v := match n {
+   24 |         1 { x = 1 }
+   25 |         else { x = 2 }
+      |         ~~~~~~~~~~~~~~
+   26 |     }
+   27 |     return v + x

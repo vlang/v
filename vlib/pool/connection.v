@@ -40,6 +40,7 @@ mut:
 	last_used_at  time.Time           // Last time connection was used
 	last_valid_at time.Time           // Last time connection was validated
 	usage_count   int                 // How many times this connection has been used
+	leased        bool                // Protected by all_conns_mutex
 }
 
 // EvictionPriority indicates urgency of connection cleanup
@@ -104,7 +105,7 @@ pub fn new_connection_pool(conn_factory fn () !&ConnectionPoolable, config Conne
 
 	// Initialize minimum idle connections
 	for _ in 0 .. config.min_idle_conns {
-		conn := p.create_conn_with_retry() or {
+		conn := p.create_conn_with_retry(none) or {
 			// Cleanup if initialization fails
 			p.all_conns_mutex.lock()
 			for _, mut wrapper in p.all_conns {
@@ -134,7 +135,7 @@ pub fn new_connection_pool(conn_factory fn () !&ConnectionPoolable, config Conne
 }
 
 // create_conn_with_retry creates a connection with exponential backoff retries
-fn (mut p ConnectionPool) create_conn_with_retry() !&ConnectionPoolable {
+fn (mut p ConnectionPool) create_conn_with_retry(deadline ?time.Time) !&ConnectionPoolable {
 	// Get current configuration
 	p.config_mutex.rlock()
 	max_attempts := p.config.max_retry_attempts
@@ -142,8 +143,16 @@ fn (mut p ConnectionPool) create_conn_with_retry() !&ConnectionPoolable {
 	max_delay := p.config.max_retry_delay
 	p.config_mutex.runlock()
 
-	// Serialize connection creation
-	p.create_mutex.lock()
+	// Background maintenance has no acquisition deadline.
+	if until := deadline {
+		for !p.create_mutex.try_lock() {
+			left := until - time.utc()
+			if left <= 0 { return error('Connection acquisition timeout') }
+			time.sleep(if left < time.millisecond { left } else { time.millisecond })
+		}
+	} else {
+		p.create_mutex.lock()
+	}
 	defer {
 		p.create_mutex.unlock()
 	}
@@ -155,6 +164,9 @@ fn (mut p ConnectionPool) create_conn_with_retry() !&ConnectionPoolable {
 	}
 
 	for {
+		if until := deadline {
+			if time.utc() >= until { return error('Connection acquisition timeout') }
+		}
 		mut conn := p.conn_factory() or {
 			// Handle creation error with exponential backoff
 			if attempt >= max_attempts {
@@ -167,9 +179,14 @@ fn (mut p ConnectionPool) create_conn_with_retry() !&ConnectionPoolable {
 				delay = max_delay
 			}
 
+			p.creation_errors.add(1)
+			if until := deadline {
+				left := until - time.utc()
+				if left <= 0 { return error('Connection acquisition timeout') }
+				if delay > left { delay = left }
+			}
 			time.sleep(delay)
 			attempt++
-			p.creation_errors.add(1)
 			continue
 		}
 
@@ -186,6 +203,9 @@ fn (mut p ConnectionPool) create_conn_with_retry() !&ConnectionPoolable {
 // try_wakeup_waiters attempts to notify waiting clients of available resources
 fn (mut p ConnectionPool) try_wakeup_waiters() {
 	can_create := p.can_create()
+	p.idle_pool_mutex.rlock()
+	has_idle := p.idle_pool.len > 0
+	p.idle_pool_mutex.runlock()
 	p.wait_queue_mutex.lock()
 	defer {
 		p.wait_queue_mutex.unlock()
@@ -193,7 +213,7 @@ fn (mut p ConnectionPool) try_wakeup_waiters() {
 
 	// Notify first client if resources are available
 	if p.wait_queue.len > 0 {
-		if p.idle_pool.len > 0 || can_create {
+		if has_idle || can_create {
 			to_wake := p.wait_queue[0]
 			p.wait_queue.delete(0)
 			to_wake <- true
@@ -207,13 +227,18 @@ fn (mut p ConnectionPool) can_create() bool {
 	p.config_mutex.rlock()
 	max_conns := p.config.max_conns
 	p.config_mutex.runlock()
+	p.all_conns_mutex.rlock()
+	total_conns := p.all_conns.len
+	p.all_conns_mutex.runlock()
 	return p.active_count.load() + p.creating_count.load() < max_conns && !p.is_closed.load()
-		&& p.all_conns.len < max_conns
+		&& total_conns < max_conns
 }
 
 // get acquires a connection from the pool with timeout
 pub fn (mut p ConnectionPool) get() !&ConnectionPoolable {
-	start_time := time.utc()
+	p.config_mutex.rlock()
+	deadline := time.utc().add(p.config.get_timeout)
+	p.config_mutex.runlock()
 	for {
 		// Check if pool is closed
 		if p.is_closed.load() {
@@ -229,7 +254,7 @@ pub fn (mut p ConnectionPool) get() !&ConnectionPoolable {
 		// Check if new connection can be created
 		can_create := p.can_create()
 		if can_create {
-			mut new_conn := p.create_conn_with_retry()!
+			mut new_conn := p.create_conn_with_retry(deadline)!
 
 			// Final check before adding to pool
 			if p.is_closed.load() {
@@ -247,13 +272,14 @@ pub fn (mut p ConnectionPool) get() !&ConnectionPoolable {
 				now := time.utc()
 				wrapper := &ConnectionWrapper{
 					conn:          new_conn
+					leased:        true
 					created_at:    now
 					last_used_at:  now
 					last_valid_at: now
 				}
 				p.all_conns[new_conn] = wrapper
-				p.all_conns_mutex.unlock()
 				p.active_count.add(1)
+				p.all_conns_mutex.unlock()
 				return new_conn
 			} else {
 				// Connection limit reached - close new connection
@@ -267,26 +293,25 @@ pub fn (mut p ConnectionPool) get() !&ConnectionPoolable {
 			return conn
 		}
 
-		// Calculate remaining time for connection acquisition
-		p.config_mutex.rlock()
-		timeout := p.config.get_timeout
-		p.config_mutex.runlock()
-		elapsed := time.utc() - start_time
-		if elapsed > timeout {
+		remaining := deadline - time.utc()
+		if remaining <= 0 {
 			return error('Connection acquisition timeout')
 		}
-		remaining := timeout - elapsed
 
 		// Set up notification channel
 		notify_chan := chan bool{cap: 1}
-		defer {
-			notify_chan.close()
-		}
 
 		// Add to wait queue
 		p.wait_queue_mutex.lock()
+		if p.is_closed.load() {
+			p.wait_queue_mutex.unlock()
+			notify_chan.close()
+			return error('Connection pool closed')
+		}
 		p.wait_queue << notify_chan
 		p.wait_queue_mutex.unlock()
+		// A connection may have been returned between try_get and enqueue.
+		p.try_wakeup_waiters()
 
 		select {
 			_ := <-notify_chan {
@@ -301,13 +326,20 @@ pub fn (mut p ConnectionPool) get() !&ConnectionPoolable {
 						break
 					}
 				}
+				notify_chan.close()
 				p.wait_queue_mutex.unlock()
+				if p.is_closed.load() {
+					return error('Connection pool closed')
+				}
 				if conn := p.try_get() {
 					return conn
 				}
 				return error('Connection acquisition timeout')
 			}
 		}
+		p.wait_queue_mutex.lock()
+		notify_chan.close()
+		p.wait_queue_mutex.unlock()
 	}
 
 	return error('Unreachable code')
@@ -322,9 +354,6 @@ fn (mut p ConnectionPool) try_get() ?&ConnectionPoolable {
 	p.config_mutex.runlock()
 
 	p.idle_pool_mutex.lock()
-	defer {
-		p.idle_pool_mutex.unlock()
-	}
 
 	// Determine eviction priority based on idle count
 	priority := if p.idle_pool.len <= min_idle {
@@ -334,7 +363,11 @@ fn (mut p ConnectionPool) try_get() ?&ConnectionPoolable {
 	} else {
 		EvictionPriority.medium
 	}
-	p.eviction_ch <- priority
+	defer {
+		p.idle_pool_mutex.unlock()
+		// Maintenance may need this mutex to drain the event queue.
+		p.eviction_ch <- priority
+	}
 
 	// Process idle connections
 	for p.idle_pool.len > 0 {
@@ -364,7 +397,10 @@ fn (mut p ConnectionPool) try_get() ?&ConnectionPoolable {
 		wrapper.last_valid_at = time.utc()
 
 		// Mark connection as active
+		p.all_conns_mutex.lock()
+		wrapper.leased = true
 		p.active_count.add(1)
+		p.all_conns_mutex.unlock()
 		wrapper.last_used_at = time.utc()
 		wrapper.usage_count++
 		return wrapper.conn
@@ -374,11 +410,6 @@ fn (mut p ConnectionPool) try_get() ?&ConnectionPoolable {
 
 // put returns a connection to the pool
 pub fn (mut p ConnectionPool) put(conn &ConnectionPoolable) ! {
-	if p.active_count.load() > 0 {
-		// TODO: may need a atomic check here, compare_exchange?
-		p.active_count.sub(1)
-	}
-
 	mut conn_ptr := unsafe { conn }
 	// Handle closed pool case
 	if p.is_closed.load() {
@@ -386,43 +417,48 @@ pub fn (mut p ConnectionPool) put(conn &ConnectionPoolable) ! {
 		return
 	}
 
-	// Reset connection to initial state
+	// Claim the lease before calling reset so two returns cannot publish the same
+	// connection twice or decrement another client's active count.
+	p.all_conns_mutex.lock()
+	mut wrapper := p.all_conns[conn] or {
+		p.all_conns_mutex.unlock()
+		conn_ptr.close()!
+		return error('Unmanaged connection')
+	}
+	if !wrapper.leased {
+		p.all_conns_mutex.unlock()
+		return error('Connection already returned')
+	}
+	wrapper.leased = false
+	p.all_conns_mutex.unlock()
+
 	conn_ptr.reset() or {
 		conn_ptr.close() or {}
 		p.all_conns_mutex.lock()
 		p.all_conns.delete(conn)
+		p.active_count.sub(1)
 		p.all_conns_mutex.unlock()
+		p.try_wakeup_waiters()
 		return err
 	}
 
+	p.config_mutex.rlock()
+	min_idle := p.config.min_idle_conns
+	p.config_mutex.runlock()
+
 	p.idle_pool_mutex.lock()
-	p.all_conns_mutex.lock()
-	defer {
-		p.all_conns_mutex.unlock()
-		p.idle_pool_mutex.unlock()
-	}
+	wrapper.last_used_at = time.utc()
+	p.idle_pool << wrapper
+	p.active_count.sub(1)
+	low_eviction := p.idle_pool.len > min_idle
+	p.idle_pool_mutex.unlock()
 
-	// Return connection to idle pool
-	if mut wrapper := p.all_conns[conn] {
-		wrapper.last_used_at = time.utc()
-		p.idle_pool << wrapper
+	// Wake any waiting clients without holding the idle/all_conns locks.
+	p.try_wakeup_waiters()
 
-		// Determine if eviction is needed
-		p.config_mutex.rlock()
-		low_eviction := p.idle_pool.len > p.config.min_idle_conns
-		p.config_mutex.runlock()
-
-		// Wake any waiting clients
-		p.try_wakeup_waiters()
-
-		// Trigger eviction if needed
-		priority := if low_eviction { EvictionPriority.low } else { EvictionPriority.urgent }
-		p.eviction_ch <- priority
-	} else {
-		// Handle unmanaged connection
-		conn_ptr.close()!
-		return error('Unmanaged connection')
-	}
+	// Trigger eviction if needed
+	priority := if low_eviction { EvictionPriority.low } else { EvictionPriority.urgent }
+	p.eviction_ch <- priority
 }
 
 // close shuts down the connection pool and cleans up resources
@@ -450,13 +486,12 @@ pub fn (mut p ConnectionPool) close() {
 
 	// Process clients in the wait queue
 	p.wait_queue_mutex.lock()
-	waiters := p.wait_queue.clone()
+	// Each one-shot channel has one buffered slot and a single sender.
+	for ch in p.wait_queue {
+		ch <- true
+	}
 	p.wait_queue.clear()
 	p.wait_queue_mutex.unlock()
-
-	for ch in waiters {
-		ch <- true // Notify all waiting clients
-	}
 
 	p.eviction_ch.close()
 
@@ -584,7 +619,7 @@ fn (mut p ConnectionPool) prune_connections() {
 	mut new_conns := []&ConnectionPoolable{}
 	if to_create > 0 {
 		for _ in 0 .. to_create {
-			if new_conn := p.create_conn_with_retry() {
+			if new_conn := p.create_conn_with_retry(none) {
 				new_conns << new_conn
 			}
 		}
@@ -606,10 +641,6 @@ fn (mut p ConnectionPool) prune_connections() {
 	// Add new connections to the pool
 	p.idle_pool_mutex.lock()
 	p.all_conns_mutex.lock()
-	defer {
-		p.all_conns_mutex.unlock()
-		p.idle_pool_mutex.unlock()
-	}
 
 	actual_needed := if current_min_idle > p.idle_pool.len {
 		current_min_idle - p.idle_pool.len
@@ -637,6 +668,8 @@ fn (mut p ConnectionPool) prune_connections() {
 	for i in actual_to_add .. new_conns.len {
 		new_conns[i].close() or {}
 	}
+	p.all_conns_mutex.unlock()
+	p.idle_pool_mutex.unlock()
 
 	// Wake clients if connections were added
 	if actual_to_add > 0 {

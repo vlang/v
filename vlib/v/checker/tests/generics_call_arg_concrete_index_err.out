@@ -1,0 +1,7 @@
+vlib/v/checker/tests/generics_call_arg_concrete_index_err.vv:10:21: error: non-integer index `string` (array type `[]string`)
+    8 | 
+    9 | fn first[T](x T) string {
+   10 |     return show(x.tags['k'])
+      |                        ~~~
+   11 | }
+   12 |

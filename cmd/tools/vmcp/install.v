@@ -26,8 +26,17 @@ fn install(args []string) {
 	mut name := ''
 	mut project := false
 	mut print_only := false
+	mut serve_args := []string{}
+	mut passthrough := false
 	for arg in args {
+		if passthrough {
+			serve_args << arg
+			continue
+		}
 		match arg {
+			'--' {
+				passthrough = true
+			}
 			'--project' {
 				project = true
 			}
@@ -52,7 +61,7 @@ fn install(args []string) {
 		}
 	}
 	if name == '' {
-		print_registrations(project)
+		print_registrations(project, ...serve_args)
 		return
 	}
 	harness := find_harness(name) or {
@@ -66,10 +75,10 @@ fn install(args []string) {
 	}
 	path := harness.path_for(os.getwd(), project)
 	if print_only {
-		println(print_one(harness, path, project))
+		println(print_one(harness, path, project, ...serve_args))
 		return
 	}
-	write_entry(harness, path, project) or {
+	write_entry(harness, path, project, ...serve_args) or {
 		// The message already says what to do, including the member to paste when
 		// the file was refused rather than written.
 		eprintln('v mcp install: ${err.msg()}')
@@ -83,6 +92,10 @@ fn uninstall(args []string) {
 	mut project := false
 	mut all := false
 	for arg in args {
+		// Entries are matched by server id, so serve arguments do not matter.
+		if arg == '--' {
+			break
+		}
 		match arg {
 			'--project' {
 				project = true
@@ -144,6 +157,7 @@ const install_usage = 'Usage: v mcp install [client] [options]\n' +
 	'Options:\n' +
 	'  --project   the project-level file rather than the user-level one\n' +
 	'  --print     print the entry instead of writing it\n' +
+	"  -- <args>   append <args> to the registered 'mcp serve' command\n" +
 	'  -h, --help  show this help and exit\n'
 
 const uninstall_usage = 'Usage: v mcp uninstall [client] [options]\n' +
@@ -159,7 +173,7 @@ fn known_names() string {
 
 // print_registrations prints the entry for every client whose config file
 // already exists, which is how the user finds out which ones they have.
-fn print_registrations(project bool) {
+fn print_registrations(project bool, serve_args ...string) {
 	mut any := false
 	for h in harnesses() {
 		path := h.path_for(os.getwd(), project)
@@ -169,7 +183,7 @@ fn print_registrations(project bool) {
 		if any {
 			println('')
 		}
-		println(print_one(h, path, project))
+		println(print_one(h, path, project, ...serve_args))
 		any = true
 	}
 	if !any {
@@ -180,7 +194,7 @@ fn print_registrations(project bool) {
 
 // print_one is what `v mcp install <client> --print` reports for one client. It
 // returns the text rather than printing it, so the wording can be asserted.
-fn print_one(h Harness, path string, project bool) string {
+fn print_one(h Harness, path string, project bool, serve_args ...string) string {
 	mut out := '${h.label}  (${path})\n'
 	if project && !h.has_project_scope() {
 		return out + '  (no project-level file)\n'
@@ -192,7 +206,7 @@ fn print_one(h Harness, path string, project bool) string {
 		} else {
 			out += '  no config file yet; this is what would be created:\n'
 		}
-		out += '  { ${json_string(h.key)}: { ${json_string(server_id)}: ${entry_text(h)} } }\n'
+		out += '  { ${json_string(h.key)}: { ${json_string(server_id)}: ${entry_text(h, ...serve_args)} } }\n'
 		return out
 	}
 	if !os.is_file(path) {
@@ -201,13 +215,13 @@ fn print_one(h Harness, path string, project bool) string {
 	text := os.read_file(path) or { return out + '  could not read ${path}: ${err.msg()}\n' }
 	if has_top_level_key(text, h.key) {
 		out += '  top-level key: ${h.key}\n'
-		out += '  ${json_string(server_id)}: ${entry_text(h)}\n'
+		out += '  ${json_string(server_id)}: ${entry_text(h, ...serve_args)}\n'
 	} else {
 		// The entry alone is not something a client can read: it has to sit
 		// inside the client's own key. Print the member, which is what a reader
 		// pastes, rather than the entry, which is not.
 		out += '  no top-level ${json_string(h.key)} yet; add this member:\n'
-		out += '  ${json_string(h.key)}: { ${json_string(server_id)}: ${entry_text(h)} }\n'
+		out += '  ${json_string(h.key)}: { ${json_string(server_id)}: ${entry_text(h, ...serve_args)} }\n'
 	}
 	return out
 }
@@ -237,17 +251,19 @@ fn server_exe_for(raw string, recorded string, windows bool) string {
 	return raw
 }
 
-fn server_args() []string {
-	return ['mcp', 'serve']
+fn server_args(serve_args ...string) []string {
+	mut args := ['mcp', 'serve']
+	args << serve_args
+	return args
 }
 
 // write_entry puts the entry into the client's file. An error says why it was
 // not written, and the file is then exactly as it was. An entry that is already
 // there is not an error.
-fn write_entry(h Harness, path string, project bool) ! {
+fn write_entry(h Harness, path string, project bool, serve_args ...string) ! {
 	// The key goes through the JSON writer like any other, so it cannot end up
 	// as a bare word in the file.
-	entry := json_string(server_id) + ': ' + entry_text(h)
+	entry := json_string(server_id) + ': ' + entry_text(h, ...serve_args)
 	// The key is quoted rather than pasted, so a client whose name needs it gets
 	// it quoted. `entry` already carries the quoted server name.
 	skeleton := '{\n  ' + json_string(h.key) + ': {\n    ' + entry + '\n  }\n}\n'
@@ -292,7 +308,7 @@ fn write_entry(h Harness, path string, project bool) ! {
 		// printing it here saves them assembling that by hand.
 		return error('${path} is not plain JSON (for example, comments or trailing commas); it was not rewritten.\n' +
 			'  Add this member by hand. If ${json_string(h.key)} already exists, merge ${json_string(server_id)} into it instead of adding a second key:\n' +
-			'  ${json_string(h.key)}: { ${json_string(server_id)}: ${entry_text(h)} }')
+			'  ${json_string(h.key)}: { ${json_string(server_id)}: ${entry_text(h, ...serve_args)} }')
 	}
 	mut point := Insertion{}
 	mut addition := entry
@@ -457,8 +473,8 @@ fn has_top_level_key(text string, key string) bool {
 	return key in root
 }
 
-fn entry_text(h Harness) string {
-	return h.entry(server_exe(), server_args())
+fn entry_text(h Harness, serve_args ...string) string {
+	return h.entry(server_exe(), server_args(...serve_args))
 }
 
 // is_plain_json reports whether the text is strict JSON, which is what decides

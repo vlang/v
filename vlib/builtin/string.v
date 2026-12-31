@@ -1574,6 +1574,13 @@ pub fn (s string) substr(start int, _end int) string {
 			s.substr_panic(start, end)
 		}
 	}
+	$if checked_unsafe ? {
+		// The length may be torn: anchor the copied range in the allocation.
+		if end > start {
+			cu_checked_index(s.str, i64(start), 1)
+			cu_checked_index(s.str, i64(end - 1), 1)
+		}
+	}
 	len := end - start
 	if len == s.len {
 		return s.clone()
@@ -1604,6 +1611,13 @@ fn (s string) substr_borrowed(start int, _end int) string {
 			s.substr_panic(start, end)
 		}
 	}
+	$if checked_unsafe ? {
+		// The length may be torn: anchor the borrowed view in the allocation.
+		if end > start {
+			cu_checked_index(s.str, i64(start), 1)
+			cu_checked_index(s.str, i64(end - 1), 1)
+		}
+	}
 	return string{
 		str:    unsafe { s.str + start }
 		len:    end - start
@@ -1616,12 +1630,10 @@ fn (s string) substr_borrowed(start int, _end int) string {
 pub fn (s string) substr_unsafe(start int, _end int) string {
 	end := if _end == 2147483647 { s.len } else { _end } // max_int
 	len := end - start
-	if len == s.len {
-		return s
-	}
 	return string{
-		str: unsafe { s.str + start }
-		len: len
+		str:    unsafe { s.str + start }
+		len:    len
+		is_lit: s.is_lit
 	}
 }
 
@@ -1645,6 +1657,13 @@ pub fn (s string) substr_with_check(start int, _end int) !string {
 	if start > end || start > s.len || end > s.len || start < 0 || end < 0 {
 		return error('substr(' + impl_i64_to_string(start) + ', ' + impl_i64_to_string(end) +
 			') out of bounds (len=' + impl_i64_to_string(s.len) + ')')
+	}
+	$if checked_unsafe ? {
+		// The length may be torn: anchor the copied range in the allocation.
+		if end > start {
+			cu_checked_index(s.str, i64(start), 1)
+			cu_checked_index(s.str, i64(end - 1), 1)
+		}
 	}
 	len := end - start
 	if len == s.len {
@@ -2654,7 +2673,7 @@ pub fn (s string) str() string {
 @[markused]
 fn (s string) at(idx int) u8 {
 	$if !no_bounds_checking {
-		if idx < 0 || idx >= s.len {
+		if _unlikely_(idx < 0 || idx >= s.len) {
 			panic_n2('string index out of range(idx,s.len):', idx, s.len)
 		}
 	}
@@ -2670,7 +2689,7 @@ fn (s string) at(idx int) u8 {
 @[markused]
 fn (s string) at_i64(idx i64) u8 {
 	$if !no_bounds_checking {
-		if idx < 0 || idx >= i64(s.len) {
+		if _unlikely_(idx < 0 || idx >= i64(s.len)) {
 			panic_n2('string index out of range(idx,s.len):', idx, s.len)
 		}
 	}
@@ -2686,7 +2705,7 @@ fn (s string) at_i64(idx i64) u8 {
 @[markused]
 fn (s string) at_u64(idx u64) u8 {
 	$if !no_bounds_checking {
-		if idx >= u64(s.len) {
+		if _unlikely_(idx >= u64(s.len)) {
 			panic('string index out of range(idx,s.len): ' + idx.str() + ', ' +
 				impl_i64_to_string(s.len))
 		}
@@ -3767,17 +3786,18 @@ pub fn (s string) wrap(config WrapConfig) string {
 	}
 	mut sb := strings.new_builder(s.len)
 	sb.write_string(words[0])
-	mut space_left := config.width - words[0].len
+	mut space_left := config.width - words[0].len_utf8()
 	for i in 1 .. words.len {
 		word := words[i]
-		if word.len + 1 > space_left {
+		word_len := word.len_utf8()
+		if word_len + 1 > space_left {
 			sb.write_string(config.end)
 			sb.write_string(word)
-			space_left = config.width - word.len
+			space_left = config.width - word_len
 		} else {
 			sb.write_string(' ')
 			sb.write_string(word)
-			space_left -= 1 + word.len
+			space_left -= 1 + word_len
 		}
 	}
 	return sb.str()

@@ -1,20 +1,9 @@
 module graphql
 
-import regex
-
-// LineRegExp regex pattern to match line breaks
-const line_reg_exp = r'/\r\n|[\n\r]/g'
-
 struct SourceLocation {
 pub:
 	line   i64 = 1
 	column i64 = 1
-}
-
-fn compile_and_get_rex(source string) ![]string {
-	mut re := regex.regex_opt(graphql.line_reg_exp)!
-
-	return re.find_all_str(source)
 }
 
 // getLocation takes a Source and a UTF-8 character offset,
@@ -22,17 +11,27 @@ fn compile_and_get_rex(source string) ![]string {
 pub fn get_location(source Source, position int) !SourceLocation {
 	mut last_line_start := 0
 	mut line := 1
+	body := source.body
+	mut i := 0
 
-	for i, matched in compile_and_get_rex(source.body)! {
-		//     // invariant @match.index is int
-		// println('>>>>>>> MATCHED LENGTH ${matched.len} (${matched})')
-
-		if i >= position {
-			break
+	// Scan line terminators (`\r\n`, `\n`, `\r`) to find the last line start
+	// before `position`. V's `regex` engine does not reliably match all three
+	// alternates, so the byte offsets are computed directly.
+	for i < body.len && i < position {
+		if body[i] == `\r` {
+			if i + 1 < position && i + 1 < body.len && body[i + 1] == `\n` {
+				i += 2
+			} else {
+				i++
+			}
+		} else if body[i] == `\n` {
+			i++
+		} else {
+			i++
+			continue
 		}
-
-		last_line_start = i + matched.len
-		line += 1
+		last_line_start = i
+		line++
 	}
 
 	return SourceLocation{

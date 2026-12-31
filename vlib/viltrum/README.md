@@ -5,8 +5,9 @@ handlers are plain functions that take the request context, and middleware is a 
 functions. There are no attribute routes, no methods found by reflection, no struct to embed and
 no compile-time templates.
 
-It brings its own engine: HTTP/1.1, HTTP/2 (TLS and h2c), HTTP/3, WebSocket and TLS 1.3 are
-written here, not wrapped. It runs one epoll worker per CPU and does not allocate per request.
+It brings its own engine: HTTP/1.1, HTTP/2 (TLS and h2c), HTTP/3 and WebSocket are written here,
+not wrapped. TLS over TCP is mbedtls, which ships with V, or viltrum's own TLS 1.3 when asked for.
+It runs one epoll worker per CPU and does not allocate per request.
 Strings a handler gets are views into the connection's buffer, so `.clone()` what you keep past
 the handler. Serving needs Linux; on macOS and Windows the module builds and its unit tests run.
 

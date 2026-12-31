@@ -839,6 +839,32 @@ fn (mut t SplitHeaderTransport) close() ! {
 	t.conn.close()!
 }
 
+fn test_server_rejects_unmasked_client_frames() ! {
+	for opcode in [u8(0x81), 0x89] {
+		mut client, mut sender := header_test_pair(true)!
+		defer { sender.close() or {} }
+		sender.write(header_test_frame('hi'.bytes(), false, opcode))!
+		if _ := client.read_next_message() {
+			assert false, 'unmasked client frame was delivered'
+		}
+		assert client.get_state() == .closed
+		header_test_assert_close_code(mut sender, true, 1002)!
+	}
+}
+
+fn test_server_rejects_unmasked_frame_before_reading_extended_length() ! {
+	// A valid 64-bit length that exceeds the range of a 32-bit int.
+	header := frame_length_header(u64(max_i32) + 1, false)
+	for n in [2, header.len] {
+		mut ws, mut peer := header_test_pair(true)!
+		defer { peer.close() or {} }
+		peer.set_read_timeout(2 * time.second)
+		assert peer.write(header[..n])! == n
+		ws.listen()!
+		header_test_assert_close_code(mut peer, true, 1002)!
+	}
+}
+
 fn test_header_reads_with_split_and_coalesced_frames() ! {
 	lengths := [0, 1, 124, 125, 126, 127, 255, 256, 65535, 65536, 0, 1]!
 	mut expected := [][]u8{cap: lengths.len}
@@ -1354,7 +1380,7 @@ fn test_parse_client_handshake_rejects_colon_less_header() {
 		assert false, 'server must reject a colon-less header line'
 	}
 	// a well-formed handshake still parses
-	good := 'GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n'
+	good := 'GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'
 	_, _ := s.parse_client_handshake(good, mut c) or {
 		assert false, 'server must accept a well-formed handshake: ${err}'
 		return
@@ -1392,7 +1418,7 @@ fn test_handshake_preserves_colons_in_values() ! {
 	mut c := Client{}
 	key := 'dGhlIHNhbXBsZSBub25jZQ=='
 	challenge := create_key_challenge_response(key)!
-	request := 'GET / HTTP/1.1\r\nHost: localhost:8080\r\nX-URL: https://example.com:443/path\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\n\r\n'
+	request := 'GET / HTTP/1.1\r\nHost: localhost:8080\r\nX-URL: https://example.com:443/path\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n'
 	_, client := s.parse_client_handshake(request, mut c)!
 	assert client.client_key == key
 	mut ws := Client{}
@@ -1453,7 +1479,7 @@ fn test_read_handshake_str_reads_requests_longer_than_1_kib() ! {
 		lines << 'X-Padding-${i}: ${line_value}\r\n'
 	}
 	padding := lines.join('')
-	request := 'GET /?token=abc HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n${padding}\r\n'
+	request := 'GET /?token=abc HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n${padding}\r\n'
 	assert request.len > 2048
 	payload := fixture_bytes('hello')
 	mut wire := request.bytes()
@@ -1760,4 +1786,125 @@ fn test_tls_client_reset_initializes_reconnect_context() ! {
 	client.reset_state()!
 	assert !isnil(client.ssl_conn)
 	assert client.ssl_conn != previous
+}
+
+fn check_listener_close_code(code int, expected int) ! {
+	for is_server in [false, true] {
+		mut ws, mut peer := header_test_pair(is_server)!
+		defer { peer.close() or {} }
+		peer.set_read_timeout(2 * time.second)
+		events := lifecycle_events(mut ws)
+		payload := [u8(code >> 8), u8(code), `b`, `y`, `e`]
+		peer.write(header_test_frame(payload, is_server, 0x88))!
+		ws.listen() or {
+			assert expected == 1002
+			assert err.msg() == 'invalid close code: ${code}'
+		}
+		event := lifecycle_event(events)!
+		assert event.code == expected, 'code ${code}, server ${is_server}'
+		if expected == code {
+			assert event.reason == 'bye'
+		}
+		header_test_assert_close_code(mut peer, is_server, expected)!
+	}
+}
+
+fn test_listener_preserves_registered_and_application_close_codes() ! {
+	for code in [1014, 3000, 4999] {
+		check_listener_close_code(code, code)!
+	}
+}
+
+fn test_listener_rejects_reserved_and_unassigned_close_codes() ! {
+	for code in [500, 2500, 1004, 1005, 1006, 1015, 1016, 2999, 5000] {
+		check_listener_close_code(code, 1002)!
+	}
+}
+
+fn test_listener_route_matches_path_and_preserves_query() ! {
+	for route in ['', '/chat', '/other'] {
+		mut s := new_server(.ip, 0, route)
+		mut c, mut sender := handshake_test_pair()!
+		defer {
+			c.shutdown_socket() or {}
+			sender.close() or {}
+		}
+		sender.set_read_timeout(2 * time.second)
+		request := 'GET /chat?room=1 HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'
+		handshake_test_write(mut sender, request.bytes())!
+		if response, client := s.handle_server_handshake(mut c) {
+			assert route != '/other'
+			assert response.starts_with('HTTP/1.1 101 ')
+			assert client.resource_name == '/chat?room=1'
+		} else {
+			assert route == '/other'
+			assert err.code() == 404
+			assert sender.read_line().trim_space() == 'HTTP/1.1 404 Not Found'
+		}
+	}
+}
+
+fn test_accept_backoff_is_bounded() {
+	mut delay := time.Duration(0)
+	for ms in [5, 10, 20, 40, 80, 160, 200, 200] {
+		delay = accept_backoff(delay)
+		assert delay == ms * time.millisecond
+	}
+}
+
+fn test_handshake_requires_each_header() ! {
+	mut s := new_server(.ip, 0, '')
+	mut c, mut sender := handshake_test_pair()!
+	defer {
+		c.shutdown_socket() or {}
+		sender.close() or {}
+	}
+	sender.set_read_timeout(2 * time.second)
+	headers := 'Upgrade: websocket\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+	request := 'GET / HTTP/1.1\r\nHost: x\r\nSec-WebSocket-Version: 13\r\n${headers}\r\n'
+	handshake_test_write(mut sender, request.bytes())!
+	if _, _ := s.handle_server_handshake(mut c) {
+		assert false, 'missing Sec-WebSocket-Key'
+	} else {
+		assert err.code() == 4
+	}
+	mut buf := []u8{len: 1}
+	if _ := sender.read(mut buf) {
+		assert false, 'expected the rejected connection to close'
+	} else {
+		assert err is io.Eof
+	}
+	mut ws := Client{}
+	response := 'HTTP/1.1 101 Switching Protocols\r\n${headers}\r\n'
+	if _ := ws.check_handshake_response(response, 'key') {
+		assert false, 'missing Sec-WebSocket-Accept'
+	} else {
+		assert err.code() == 8
+	}
+}
+
+fn test_listener_requires_websocket_version_13() ! {
+	for version in ['', 'Sec-WebSocket-Version: 8\r\n'] {
+		mut s := new_server(.ip, 0, '')
+		mut c, mut sender := handshake_test_pair()!
+		defer {
+			c.shutdown_socket() or {}
+			sender.close() or {}
+		}
+		sender.set_read_timeout(2 * time.second)
+		request := 'GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n${version}\r\n'
+		handshake_test_write(mut sender, request.bytes())!
+		if _, _ := s.handle_server_handshake(mut c) {
+			assert false, 'expected version negotiation to fail'
+		} else {
+			if version == '' {
+				assert err.code() == 400
+				assert sender.read_line().trim_space() == 'HTTP/1.1 400 Bad Request'
+			} else {
+				assert err.code() == 426
+				assert sender.read_line().trim_space() == 'HTTP/1.1 426 Upgrade Required'
+				assert sender.read_line().trim_space() == 'Sec-WebSocket-Version: 13'
+			}
+		}
+	}
 }

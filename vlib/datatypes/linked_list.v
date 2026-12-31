@@ -7,6 +7,8 @@ mut:
 	next &ListNode[T] = unsafe { nil }
 }
 
+// With -gc none, ownership and autofree cannot reclaim the nodes and elements.
+// The compiler warns about this when adding elements.
 @[heap]
 pub struct LinkedList[T] {
 mut:
@@ -60,6 +62,9 @@ pub fn (list &LinkedList[T]) index(idx int) !T {
 
 // push adds an element to the end of the linked list
 pub fn (mut list LinkedList[T]) push(item T) {
+	$if ownership ?&& !gcboehm ?&& !vgc ?&& !prealloc {
+		$compile_warn('datatypes.LinkedList nodes and elements are not released automatically with -gc none')
+	}
 	created := &ListNode[T]{
 		data: item
 	}
@@ -75,6 +80,9 @@ pub fn (mut list LinkedList[T]) push(item T) {
 
 // push adds an array of elements to the end of the linked list
 pub fn (mut list LinkedList[T]) push_many(elements []T) {
+	$if ownership ?&& !gcboehm ?&& !vgc ?&& !prealloc {
+		$compile_warn('datatypes.LinkedList nodes and elements are not released automatically with -gc none')
+	}
 	for v in elements {
 		list.push(v)
 	}
@@ -122,6 +130,9 @@ pub fn (mut list LinkedList[T]) shift() !T {
 
 // insert adds an element to the linked list at the given index
 pub fn (mut list LinkedList[T]) insert(idx int, item T) ! {
+	$if ownership ?&& !gcboehm ?&& !vgc ?&& !prealloc {
+		$compile_warn('datatypes.LinkedList nodes and elements are not released automatically with -gc none')
+	}
 	if idx < 0 || idx > list.len {
 		return error('Index ${idx} out of bounds [0..${list.len}]')
 	}
@@ -158,6 +169,9 @@ pub fn (mut list LinkedList[T]) insert(idx int, item T) ! {
 
 // prepend adds an element to the beginning of the linked list (equivalent to insert(0, item))
 pub fn (mut list LinkedList[T]) prepend(item T) {
+	$if ownership ?&& !gcboehm ?&& !vgc ?&& !prealloc {
+		$compile_warn('datatypes.LinkedList nodes and elements are not released automatically with -gc none')
+	}
 	list.insert(0, item) or {}
 }
 

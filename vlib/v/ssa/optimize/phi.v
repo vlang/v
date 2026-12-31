@@ -510,14 +510,8 @@ fn thread_boolean_join(mut m ssa.Module, block int) bool {
 		|| phi.operands.len != 2 * m.blocks[block].preds.len {
 		return false
 	}
-	// Changing incoming edges would also require updating successor phis.
-	for target in br.operands[1..] {
-		if target == block { return false }
-		for id in m.blocks[target].instrs {
-			if m.values[id].kind == .instruction && m.instrs[m.values[id].index].op == .phi {
-				return false
-			}
-		}
+	if br.operands[1] == block || br.operands[2] == block || br.operands[1] == br.operands[2] {
+		return false
 	}
 	for i := 0; i < phi.operands.len; i += 2 {
 		pred := int(phi.operands[i + 1])
@@ -533,6 +527,42 @@ fn thread_boolean_join(mut m ssa.Module, block int) bool {
 			|| (term.operands[1] != block && term.operands[2] != block) {
 			return false
 		}
+	}
+	// Each new edge must carry the value the successor received from the
+	// join. Validate both successors before changing any instructions.
+	mut updates := map[ssa.ValueID][]ssa.ValueID{}
+	for target in br.operands[1..] {
+		for id in m.blocks[target].instrs {
+			if m.values[id].kind != .instruction { continue }
+			next := m.instrs[m.values[id].index]
+			if next.op != .phi { continue }
+			// Limit the expansion to binary joins.
+			if phi.operands.len != 4 { return false }
+			mut incoming := -1
+			for j := 1; j < next.operands.len; j += 2 {
+				if next.operands[j] == block { incoming = j - 1 }
+			}
+			if incoming < 0 { return false }
+			mut ops := next.operands.clone()
+			for j := 0; j < phi.operands.len; j += 2 {
+				pred := phi.operands[j + 1]
+				end := m.blocks[pred].instrs.last()
+				term := m.instrs[m.values[end].index]
+				if term.op == .br {
+					value := m.values[phi.operands[j]]
+					if br.operands[if value.name == '1' { 1 } else { 2 }] != target { continue }
+					// Two paths from the same predecessor can supply different values.
+					if term.operands[1] == target || term.operands[2] == target { return false }
+				}
+				ops << next.operands[incoming]
+				ops << pred
+			}
+			updates[id] = ops
+		}
+	}
+	// prune_phi_operands drops the old edge after the CFG is rebuilt.
+	for id, ops in updates {
+		m.rewrite_instruction(id, .phi, ops)
 	}
 	for i := 0; i < phi.operands.len; i += 2 {
 		value := phi.operands[i]

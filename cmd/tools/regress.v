@@ -61,21 +61,55 @@ fn main() {
 			panic('can not compile ${oldvexe}')
 		}
 	}
-	os.exec(['git', 'checkout', 'master'])
-	os.exec(['git', 'bisect', 'reset'])
-	os.exec(['git', 'checkout', '${context.new_commit}'])
-	os.exec(['git', 'bisect', 'start'])
-	os.exec(['git', 'bisect', 'new'])
-	os.exec(['git', 'checkout', '${context.old_commit}'])
-	os.exec(['git', 'bisect', 'old'])
-	println(term.colorize(term.bright_yellow, term.header('', '-')))
-	execute('git bisect run ${os.quoted_path(oldvexe)} --bisect -c "${context.command}"')
-	println(term.colorize(term.bright_yellow, term.header('', '-')))
-	os.exec(['git', 'bisect', 'reset'])
-	os.exec(['git', 'checkout', 'master'])
+	if run_bisect(context) != 0 {
+		exit(1)
+	}
+}
+
+fn run_bisect(context Context) int {
+	start := bisect_start_path() or {
+		eprintln(err)
+		return 1
+	}
+	if os.exists(start) {
+		eprintln('A git bisect session is already active')
+		return 1
+	}
+	// Starting here lets Git restore the original branch or detached HEAD on reset.
+	if os.system_args(['git', 'bisect', 'start', '--term-new=new', '--term-old=old']) != 0 {
+		return 1
+	}
+	mut status := os.system_args(['git', 'bisect', 'new', context.new_commit])
+	if status == 0 {
+		status = os.system_args(['git', 'bisect', 'old', context.old_commit])
+	}
+	if status == 0 {
+		println(term.colorize(term.bright_yellow, term.header('', '-')))
+		status = os.system_args(['git', 'bisect', 'run', oldvexe, '--bisect', '-c', context.command])
+		println(term.colorize(term.bright_yellow, term.header('', '-')))
+	}
+	if os.system_args(['git', 'bisect', 'reset']) != 0 {
+		return 1
+	}
+	return status
 }
 
 fn execute(cmd string) int {
 	eprintln('### ${cmd}')
 	return os.system_args(os.split_args(cmd) or { panic(err) })
+}
+
+fn bisect_start_path() !string {
+	git := os.find_abs_path_of_executable('git')!
+	mut child := os.new_process(git)
+	child.set_args(['rev-parse', '--git-path', 'BISECT_START'])
+	child.set_redirect_stdio()
+	child.run()
+	defer { child.close() }
+	// rev-parse writes one path to stdout. Drain trace diagnostics separately.
+	diagnostics := child.stderr_slurp()
+	path := child.stdout_slurp().trim_right('\r\n')
+	child.wait()
+	if child.code != 0 || path == '' { return error(diagnostics) }
+	return path
 }

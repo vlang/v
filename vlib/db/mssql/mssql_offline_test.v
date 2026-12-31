@@ -68,6 +68,31 @@ fn test_indicator_is_null_32_matches_narrow_sqllen_write() {
 	assert !indicator_is_null_32(i64(0x0000_0001_0000_0000))
 }
 
+fn test_prepared_stmt_rejects_exec_after_close() {
+	// A zero handle never reaches ODBC: the closed check runs first.
+	mut stmt := PreparedStmt{}
+	stmt.close()
+	stmt.close() // idempotent
+	if _ := stmt.exec([]) {
+		assert false, 'exec after close must fail'
+	} else {
+		assert err.msg() == 'mssql: prepared statement is closed'
+	}
+}
+
+fn test_prepared_stmt_validates_parameter_count() {
+	// The count is fixed by SQLNumParams at prepare time; a mismatch would
+	// otherwise reuse stale bindings from an earlier execution.
+	mut stmt := PreparedStmt{
+		param_count: 2
+	}
+	if _ := stmt.exec(['one']) {
+		assert false, 'a parameter count mismatch must fail'
+	} else {
+		assert err.msg() == 'mssql: prepared statement expects 2 parameter(s), got 1'
+	}
+}
+
 fn test_reserve_param_indicators_keeps_addresses_stable() {
 	// ODBC retains every indicator address handed to SQLBindParameter until
 	// SQLExecute, so exec preallocates all storage before the first bind.
@@ -195,4 +220,65 @@ fn test_mssql_unsigned_max_values_fit_generated_schema() {
 		assert false, 'u64 max must bind as a value, not NULL'
 	}
 	assert mssql_type_from_v(orm.type_idx['u64'])! == 'NUMERIC(20,0)'
+}
+
+fn test_config_formats_port_for_driver() {
+	assert Config{
+		driver: 'ODBC Driver 18 for SQL Server'
+		server: 'localhost'
+		port:   1444
+	}.get_conn_str() == 'Driver={ODBC Driver 18 for SQL Server};Server=localhost,1444'
+	assert Config{
+		driver: 'odbc driver 17 for sql server'
+		server: 'tcp:example'
+		port:   1445
+	}.get_conn_str() == 'Driver={odbc driver 17 for sql server};Server=tcp:example,1445'
+	assert Config{
+		driver: 'SQL Server'
+		server: 'localhost,1450'
+		port:   1444
+	}.get_conn_str() == 'Driver={SQL Server};Server=localhost,1450'
+	assert Config{
+		driver: 'FreeTDS'
+		server: 'localhost'
+		port:   1444
+	}.get_conn_str() == 'Driver=FreeTDS;Server=localhost;Port=1444'
+}
+
+fn test_failed_connect_releases_handles() {
+	mut conn := Connection{}
+	defer { conn.close() }
+	empty := Connection{}
+	for _ in 0 .. 2 {
+		if _ := conn.connect('Driver={V Test Nonexistent ODBC Driver 37520}') {
+			assert false, 'a missing driver should fail'
+		} else {
+			assert err.msg().contains('SQLDriverConnect()'), err.msg()
+		}
+		assert conn.hdbc == empty.hdbc
+		assert conn.henv == empty.henv
+	}
+}
+
+fn test_create_statements_keep_quoted_semicolons() {
+	fields := [
+		orm.TableField{
+			name:  'id'
+			typ:   typeof[int]().idx
+			attrs: [VAttribute{ name: 'primary' }]
+		},
+		orm.TableField{
+			name:  'note'
+			typ:   typeof[string]().idx
+			attrs: [
+				VAttribute{ name: 'sql', has_arg: true, arg: 'a;b', kind: .string },
+				VAttribute{ name: 'default', has_arg: true, arg: '`x; y`', kind: .string },
+				VAttribute{ name: 'index' },
+			]
+		},
+	]
+	statements := create_statements(orm.Table{ name: 'notes' }, fields)!
+	assert statements == [
+		'IF NOT EXISTS (SELECT * FROM sysobjects WHERE name=\'notes\' and xtype=\'U\') CREATE TABLE "notes" ("id" INT NOT NULL, "a;b" NVARCHAR(450) DEFAULT \'x; y\' NOT NULL, PRIMARY KEY("id"));',
+	]
 }

@@ -143,3 +143,17 @@ fn test_windows_race_build_never_probes_bundled_tcc_implicitly() {
 		c_compiler_explicit: true
 	})
 }
+
+fn test_race_options_source_matches_only_the_builtin_hook() {
+	hook := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'race_options.c')
+	assert v_is_race_options_source(hook, hook)
+	assert !v_is_race_options_source(hook, '')
+	assert !v_is_race_options_source(os.join_path(@VEXEROOT, 'race_options.c'), hook)
+	mut stats := CObjectCacheStats{
+		race_hook_source: hook
+	}
+	flags := ['-include', hook]
+	assert prepare_c_flags_for_link(flags, [], [], [], '', '', false, '', [], pref.host_target(),
+		'v_race_nonexistent_compiler', false, '', mut stats)! == flags
+	assert stats.requests == 0
+}

@@ -457,42 +457,53 @@ pub fn encode_auto[T]() MiddlewareOptions[T] {
 	}
 }
 
-// decode_gzip decodes the body of a gzip'ed HTTP request.
+fn (mut ctx Context) set_decoded_body(data []u8) bool {
+	ctx.req.data = data.bytestr()
+	if ctx.req.method in methods_with_form {
+		form, files := parse_form_from_request(ctx.req) or {
+			ctx.request_error('Failed to parse form data: ${err.msg()}')
+			return false
+		}
+		ctx.form = form
+		ctx.files = files
+		ctx.pending_json_form = false
+	}
+	return true
+}
+
+// decode_gzip decodes request bodies marked with gzip or x-gzip, ignoring case,
+// and parses the decoded form fields and files.
 // Register this middleware before you do anything with the request body!
 // Usage example: app.use(veb.decode_gzip[Context]())
 pub fn decode_gzip[T]() MiddlewareOptions[T] {
 	return MiddlewareOptions[T]{
 		handler: fn [T](mut ctx T) bool {
-			if encoding := ctx.req.header.get(.content_encoding) {
-				if encoding == 'gzip' {
-					decompressed := gzip.decompress(ctx.req.data.bytes()) or {
-						ctx.request_error('invalid gzip encoding')
-						return false
-					}
-					ctx.req.data = decompressed.bytestr()
-				}
+			if request_content_encoding(ctx.req) !in ['gzip', 'x-gzip'] {
+				return true
 			}
-			return true
+			decompressed := gzip.decompress(ctx.req.data.bytes()) or {
+				ctx.request_error('invalid gzip encoding')
+				return false
+			}
+			return ctx.set_decoded_body(decompressed)
 		}
 	}
 }
 
-// decode_zstd decodes the body of a zstd-compressed HTTP request.
+// decode_zstd decodes a zstd-compressed request and parses its form fields and files.
 // Register this middleware before you do anything with the request body!
 // Usage example: app.use(veb.decode_zstd[Context]())
 pub fn decode_zstd[T]() MiddlewareOptions[T] {
 	return MiddlewareOptions[T]{
 		handler: fn [T](mut ctx T) bool {
-			if encoding := ctx.req.header.get(.content_encoding) {
-				if encoding == 'zstd' {
-					decompressed := zstd.decompress(ctx.req.data.bytes()) or {
-						ctx.request_error('invalid zstd encoding')
-						return false
-					}
-					ctx.req.data = decompressed.bytestr()
-				}
+			if request_content_encoding(ctx.req) != 'zstd' {
+				return true
 			}
-			return true
+			decompressed := zstd.decompress(ctx.req.data.bytes()) or {
+				ctx.request_error('invalid zstd encoding')
+				return false
+			}
+			return ctx.set_decoded_body(decompressed)
 		}
 	}
 }
@@ -514,6 +525,7 @@ pub:
 	// Compared case-insensitively with `Access-Control-Request-Headers`.
 	allowed_headers []string
 	// allowed HTTP methods for a cross-origin request; `Access-Control-Allow-Methods`
+	// An empty list skips method validation and omits Access-Control-Allow-Methods.
 	allowed_methods []http.Method
 	// indicate if clients are able to access other headers than the "CORS-safelisted"
 	// response headers; `Access-Control-Expose-Headers`
@@ -523,7 +535,29 @@ pub:
 	max_age ?int
 }
 
-// set_headers adds the CORS headers on the response
+fn add_cors_vary(mut ctx Context) {
+	mut has_origin := false
+	mut has_headers := false
+	for value in ctx.res.header.values(.vary) {
+		for field in value.split(',') {
+			match field.trim_space().to_lower() {
+				'*' { return }
+				'origin' { has_origin = true }
+				'access-control-request-headers' { has_headers = true }
+				else {}
+			}
+		}
+	}
+	if !has_origin && !has_headers {
+		ctx.res.header.add(.vary, 'Origin, Access-Control-Request-Headers')
+	} else if !has_origin {
+		ctx.res.header.add(.vary, 'Origin')
+	} else if !has_headers {
+		ctx.res.header.add(.vary, 'Access-Control-Request-Headers')
+	}
+}
+
+// set_headers adds CORS response headers and preserves existing Vary fields.
 pub fn (options &CorsOptions) set_headers(mut ctx Context) {
 	// A browser will reject a CORS request when the Access-Control-Allow-Origin header
 	// is not present. By not setting the CORS headers when an invalid origin is supplied
@@ -534,7 +568,7 @@ pub fn (options &CorsOptions) set_headers(mut ctx Context) {
 	}
 
 	ctx.set_header(.access_control_allow_origin, origin)
-	ctx.set_header(.vary, 'Origin, Access-Control-Request-Headers')
+	add_cors_vary(mut ctx)
 
 	// dont' set the value of `Access-Control-Allow-Credentials` to 'false', but
 	// omit the header if the value is `false`
@@ -568,6 +602,7 @@ pub fn (options &CorsOptions) set_headers(mut ctx Context) {
 // headers. If a cross-origin request is invalid this method will send a response
 // using `ctx`.
 // Header allow-lists apply to names advertised in `Access-Control-Request-Headers`.
+// The CORS response preserves existing Vary fields.
 pub fn (options &CorsOptions) validate_request(mut ctx Context) bool {
 	origin := ctx.req.header.get(.origin) or { return true }
 	if options.origins != ['*'] && origin !in options.origins {
@@ -581,14 +616,14 @@ pub fn (options &CorsOptions) validate_request(mut ctx Context) bool {
 	}
 
 	ctx.set_header(.access_control_allow_origin, origin)
-	ctx.set_header(.vary, 'Origin, Access-Control-Request-Headers')
+	add_cors_vary(mut ctx)
 
 	if options.allow_credentials {
 		ctx.set_header(.access_control_allow_credentials, 'true')
 	}
 
 	// validate request method
-	if ctx.req.method !in options.allowed_methods {
+	if options.allowed_methods.len > 0 && ctx.req.method !in options.allowed_methods {
 		ctx.res.set_status(.method_not_allowed)
 		ctx.text('${ctx.req.method} requests are not allowed')
 

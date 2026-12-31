@@ -44,6 +44,17 @@ void GC_free(void *);
  * process-heap block. Keep the callback argument rooted until the worker starts. */
 #define v_sync_alloc_thread_context(size) GC_malloc_uncollectable(size)
 #define v_sync_free_thread_context(context) GC_free(context)
+#elif defined(CUSTOM_DEFINE_vgc) || defined(V_VGC_NATIVE)
+/* vgc registers the thread before it runs, and scans the context, which holds the callback
+ * argument. Both are defined in vlib/builtin/vgc_d_vgc.c.v. */
+void *vgc_create_thread(void *, void *, void *, void *, void *, void *);
+void *vgc_root_alloc(void *);
+void vgc_root_free(void *);
+#define v_sync_create_thread(security, stack_size, start, arg, flags, id) \
+	((HANDLE)vgc_create_thread((void *)(security), (void *)(size_t)(stack_size), (void *)(start), \
+		(void *)(arg), (void *)(size_t)(flags), (void *)(id)))
+#define v_sync_alloc_thread_context(size) vgc_root_alloc((void *)(size_t)(size))
+#define v_sync_free_thread_context(context) vgc_root_free(context)
 #else
 #define v_sync_create_thread CreateThread
 #define v_sync_alloc_thread_context(size) HeapAlloc(GetProcessHeap(), 0, size)
@@ -86,6 +97,16 @@ V_SYNC_THREAD_SCOPE int v_sync_thread_create_detached_with_stack(void *start, vo
 #include <stdlib.h>
 #endif
 
+#if defined(CUSTOM_DEFINE_vgc) || defined(V_VGC_NATIVE)
+/* vgc registers the thread before it runs, and keeps arg reachable until then. Defined in
+ * vlib/builtin/vgc_d_vgc.c.v. */
+int vgc_pthread_create(void *, void *, void *, void *);
+#define v_sync_create_pthread(thread, attr, start, arg) \
+	vgc_pthread_create((void *)(thread), (void *)(attr), (void *)(start), (void *)(arg))
+#else
+#define v_sync_create_pthread pthread_create
+#endif
+
 V_SYNC_THREAD_SCOPE int v_sync_thread_create_detached_with_stack(void *start, void *arg, size_t stack_size) {
 	pthread_attr_t attr;
 	int rc = pthread_attr_init(&attr);
@@ -100,7 +121,7 @@ V_SYNC_THREAD_SCOPE int v_sync_thread_create_detached_with_stack(void *start, vo
 	}
 	if (rc == 0) {
 		pthread_t thread;
-		rc = pthread_create(&thread, &attr, (void *(*)(void *))start, arg);
+		rc = v_sync_create_pthread(&thread, &attr, (void *(*)(void *))start, arg);
 	}
 	if (pthread_attr_destroy(&attr) != 0) {
 		abort();

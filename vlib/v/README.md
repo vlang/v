@@ -89,10 +89,13 @@ entry point for selected tests and run suite hooks. SSA callers can select these
 Native tests retain runtime formatting helpers only when reachable tests or hooks need them.
 Generated enum stringification resolves directly to the enum's formatter.
 
-V3 does not yet have a full JavaScript backend. For now, `*_test.js.v` files are skipped on
-all operating systems, including `v test` and `v test-self`, direct `v`/`v run` commands,
-and explicit `-b js` invocations. The limited JavaScript compatibility generator remains
-available for non-test programs. JavaScript test sources are retained for future backend support.
+V3 has a JavaScript backend (`-b js`) that walks the flat AST and emits
+functions over ints, floats, bools and strings with synthesized JSDoc blocks
+(off under `-prod` or `-d no_jsdoc`), plus a TypeScript backend (`-b ts`,
+`typescript` alias) adding explicit type annotations. `*_test.js.v` files are
+selected for `-b js` and skipped for other backends. Generics, sum types,
+interfaces, methods and C interop are not supported yet; unsupported
+constructs emit `undefined` with a `js:`/`ts:` warning.
 
 The `v fmt` command uses `v.parser` and `v.gen.v`. Formatter-mode parsing retains comments,
 compile-time branches, inline assembly, SQL bodies, and literal prefixes so they round-trip

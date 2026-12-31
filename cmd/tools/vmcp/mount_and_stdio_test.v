@@ -149,7 +149,7 @@ fn test_help_resource_template_topics_can_be_read_over_stdio() {
 	}
 	requests += '{"jsonrpc":"2.0","id":99,"method":"resources/read","params":{"uri":"v://help/../../outside"}}\n'
 	for read_only in [false, true] {
-		mut output := run_help_resource_requests(root, requests, read_only)!
+		mut output := run_help_resource_requests(root, requests, read_only, []string{})!
 		mut listed := []string{}
 		mut cursors := []string{}
 		mut cursor := ''
@@ -187,7 +187,7 @@ fn test_help_resource_template_topics_can_be_read_over_stdio() {
 			cursors << cursor
 			output = run_help_resource_requests(root,
 				'{"jsonrpc":"2.0","id":2,"method":"resources/list","params":{"cursor":${json.encode(cursor)}}}\n',
-				read_only)!
+				read_only, []string{})!
 		}
 		for topic in topics {
 			assert 'v://help/${topic}' in listed, listed.str()
@@ -198,12 +198,152 @@ fn test_help_resource_template_topics_can_be_read_over_stdio() {
 	}
 }
 
-fn run_help_resource_requests(root string, requests string, read_only bool) !string {
+fn test_selected_resources_expose_only_the_selection() {
+	root := os.join_path(os.vtmp_dir(), 'mcp selected resources review ${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	extra := ['--resource', 'v://version', '--resource', 'v://help/test']
+	requests := '{"jsonrpc":"2.0","id":2,"method":"resources/templates/list"}\n' +
+		'{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"v://version"}}\n' +
+		'{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"v://help/test"}}\n' +
+		'{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"v://help/fmt"}}\n'
+	output := run_help_resource_requests(root, requests, false, extra)!
+	mut received := []int{}
+	for line in output.trim_space().split_into_lines() {
+		response := json.decode[map[string]json.Any](line, strict: true)!
+		id := response['id']!.int()
+		received << id
+		if id == 5 {
+			assert 'error' in response, line
+			continue
+		}
+		result := response['result']!.as_map()
+		if id == 2 {
+			templates := result['resourceTemplates']!.as_array()
+			assert templates.any(it.as_map()['uriTemplate']!.str() == 'v://help/{topic}'), line
+		} else if id == 3 {
+			contents := result['contents']!.as_array()
+			assert contents.len == 1, line
+			assert contents[0].as_map()['text']!.str().len > 0, line
+		} else if id == 4 {
+			contents := result['contents']!.as_array()
+			assert contents.len == 1, line
+			assert contents[0].as_map()['uri']!.str() == 'v://help/test', line
+		}
+	}
+	for id in [2, 3, 4, 5] {
+		assert id in received, output
+	}
+	listed := list_all_resource_uris(root, extra)!
+	assert 'v://version' in listed, listed.str()
+	assert 'v://help/test' in listed, listed.str()
+	assert 'v://help/fmt' !in listed, listed.str()
+}
+
+fn test_no_resources_leaves_only_skill_resources() {
+	root := os.join_path(os.vtmp_dir(), 'mcp no resources review ${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	extra := ['--no-resources']
+	requests := '{"jsonrpc":"2.0","id":2,"method":"resources/templates/list"}\n' +
+		'{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"v://help/test"}}\n'
+	output := run_help_resource_requests(root, requests, false, extra)!
+	mut received := []int{}
+	for line in output.trim_space().split_into_lines() {
+		response := json.decode[map[string]json.Any](line, strict: true)!
+		id := response['id']!.int()
+		received << id
+		if id == 3 {
+			assert 'error' in response, line
+			continue
+		}
+		if id == 2 {
+			templates := response['result']!.as_map()['resourceTemplates']!.as_array()
+			assert !templates.any(it.as_map()['uriTemplate']!.str() == 'v://help/{topic}'), line
+		}
+	}
+	for id in [2, 3] {
+		assert id in received, output
+	}
+	listed := list_all_resource_uris(root, extra)!
+	for uri in listed {
+		assert !uri.starts_with('v://'), '${uri} was listed with --no-resources: ${listed.str()}'
+	}
+	assert listed.any(it.starts_with('skill://')), 'no skill resource was listed: ' + listed.str()
+}
+
+fn test_project_docs_are_listed_and_read() {
+	root := os.join_path(os.vtmp_dir(), 'mcp project docs review ${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'docs', 'sub'))!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'README.md'), '# readme')!
+	os.write_file(os.join_path(root, 'docs', 'a.md'), '# A')!
+	os.write_file(os.join_path(root, 'docs', 'sub', 'b.md'), '# B')!
+	os.write_file(os.join_path(root, 'docs', '.hidden.md'), '# hidden')!
+	extra := ['--docs', 'docs/**/*.md']
+	requests := '{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"v://project/docs/a.md"}}\n' +
+		'{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"v://project/README.md"}}\n' +
+		'{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"v://project/docs/../../outside.md"}}\n'
+	output := run_help_resource_requests(root, requests, false, extra)!
+	mut received := []int{}
+	for line in output.trim_space().split_into_lines() {
+		response := json.decode[map[string]json.Any](line, strict: true)!
+		id := response['id']!.int()
+		received << id
+		if id == 2 {
+			contents := response['result']!.as_map()['contents']!.as_array()
+			assert contents.len == 1, line
+			assert contents[0].as_map()['uri']!.str() == 'v://project/docs/a.md', line
+			assert contents[0].as_map()['text']!.str() == '# A', line
+		} else if id != 1 {
+			assert 'error' in response, line
+		}
+	}
+	for id in [2, 3, 4] {
+		assert id in received, output
+	}
+	listed := list_all_resource_uris(root, extra)!
+	mut project := listed.filter(it.starts_with('v://project/'))
+	project.sort()
+	assert project == ['v://project/docs/a.md', 'v://project/docs/sub/b.md'], project.str()
+}
+
+fn test_help_template_absent_when_no_help_topic_is_exposed() {
+	root := os.join_path(os.vtmp_dir(), 'mcp no help template review ${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	output := run_help_resource_requests(root,
+		'{"jsonrpc":"2.0","id":2,"method":"resources/templates/list"}\n', false,
+		['--resource', 'v://version'])!
+	mut received := false
+	for line in output.trim_space().split_into_lines() {
+		response := json.decode[map[string]json.Any](line, strict: true)!
+		if response['id']!.int() != 2 {
+			continue
+		}
+		received = true
+		templates := response['result']!.as_map()['resourceTemplates']!.as_array()
+		assert !templates.any(it.as_map()['uriTemplate']!.str() == 'v://help/{topic}'), line
+	}
+	assert received, output
+}
+
+fn run_help_resource_requests(root string, requests string, read_only bool,
+	extra_args []string) !string {
 	input := os.join_path(root, 'requests.jsonl')
 	os.write_file(input, '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"${mcp.protocol_version}","capabilities":{},"clientInfo":{"name":"help-resource-test","version":"1"}}}\n' +
 		'{"jsonrpc":"2.0","method":"notifications/initialized"}\n' + requests)!
 	mut args := [stdio_review_probe, '--root', root]
 	if read_only { args << '--read-only' }
+	args << extra_args
 	mut process := os.new_process(os.executable())
 	process.set_args(args)
 	process.set_redirect_stdio_merged()
@@ -215,4 +355,36 @@ fn run_help_resource_requests(root string, requests string, read_only bool) !str
 	process.close()
 	assert code == 0, output
 	return output
+}
+
+// list_all_resource_uris runs `resources/list` page by page and returns every
+// listed resource URI.
+fn list_all_resource_uris(root string, extra_args []string) ![]string {
+	mut listed := []string{}
+	mut cursors := []string{}
+	mut cursor := ''
+	for {
+		params := if cursor == '' { '' } else { ',"params":{"cursor":${json.encode(cursor)}}' }
+		output := run_help_resource_requests(root,
+			'{"jsonrpc":"2.0","id":2,"method":"resources/list"${params}}\n', false, extra_args)!
+		mut next := ''
+		for line in output.trim_space().split_into_lines() {
+			response := json.decode[map[string]json.Any](line, strict: true)!
+			if response['id']!.int() != 2 {
+				continue
+			}
+			result := response['result']!.as_map()
+			for resource in result['resources']!.as_array() {
+				listed << resource.as_map()['uri']!.str()
+			}
+			next = if value := result['nextCursor'] { value.str() } else { '' }
+		}
+		if next == '' {
+			break
+		}
+		assert next !in cursors, 'resource pagination repeated cursor ${next}'
+		cursors << next
+		cursor = next
+	}
+	return listed
 }

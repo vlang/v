@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 struct SpawnArgsFixture {
 	name   string
@@ -7,8 +7,7 @@ struct SpawnArgsFixture {
 }
 
 fn spawn_args_gen_c(cases []SpawnArgsFixture) string {
-	dir := os.join_path(os.vtmp_dir(), 'v_spawn_args_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
+	dir := testdir.create('v_spawn_args') or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	mut imports := []string{cap: cases.len}
 	mut calls := []string{cap: cases.len}

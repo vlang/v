@@ -332,7 +332,7 @@ fn test_line_directives_are_recorded_only_when_enabled() {
 	}
 }
 
-fn test_lifetimes_are_not_scanned_without_ownership() {
+fn test_lifetimes_report_missing_ownership() {
 	source := "fn borrow['a](value &'a int) &'a int { return value }"
 	for defines in [[]string{}, ['unrelated_define']] {
 		for mode in [Mode.normal, .scan_comments, .skip_interpolation] {
@@ -343,10 +343,13 @@ fn test_lifetimes_are_not_scanned_without_ownership() {
 			lexer.init(file, source)
 			for {
 				tok := lexer.scan()
-				assert tok != .lifetime, lexer.lit
 				if tok == .eof {
 					break
 				}
+			}
+			assert lexer.diagnostics.len == 3
+			for diagnostic in lexer.diagnostics {
+				assert diagnostic.message == 'explicit lifetimes require `-ownership`'
 			}
 		}
 	}

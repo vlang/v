@@ -440,3 +440,17 @@ fn test_reserved_keys_kept_inside_groups() {
 	new_logger(rh).info('m', sattr('msg', 'spoof'))
 	assert !rcap.text().contains('spoof'), rcap.text()
 }
+
+fn test_handlers_use_record_time() ! {
+	mut json_out := &Capture{}
+	mut text_out := &Capture{}
+	record := Record{ time: time.fixed_zone('UTC+05:30', 19_800).unix_to_local(946684800)!, level: .info, msg: 'event' }
+	opts := HandlerOptions{ time_format: .tf_ss }
+	j := new_json_handler(io.Writer(json_out), opts)
+	t := new_text_handler(io.Writer(text_out), opts)
+	j.handle(context.background(), record.clone())!
+	t.handle(context.background(), record)!
+	assert json_out.text().contains('"time":"2000-01-01 00:00:00"')
+	assert text_out.text().starts_with('2000-01-01 00:00:00')
+	assert record.timestamp(true) == record.time.local()
+}

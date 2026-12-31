@@ -31,7 +31,9 @@ fn (mut t VSchannelH2Transport) read(mut buf []u8) !int {
 	}
 	n := C.vschannel_read(t.ctx, &char(buf.data), buf.len)
 	if n < 0 {
-		return error('http: vschannel_read failed')
+		// No timeout report here: this read has always returned the plain
+		// message for a timeout, and H2Conn's handling of it is left as it was.
+		return vschannel_read_error(C.vschannel_last_error(t.ctx), false)
 	}
 	return n
 }

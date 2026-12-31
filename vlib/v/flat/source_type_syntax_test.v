@@ -622,6 +622,15 @@ fn test_source_type_syntax_fixed_array_codec_metadata() {
 	assert source_type_syntax(source_type_id('SystemError')).system_error_suffix()
 }
 
+fn test_source_type_syntax_fixed_array_length_balances_nested_brackets() {
+	syntax := source_type_syntax(source_type_id('[64 - sizeof([4]u64) % 64]u8'))
+	assert syntax.fixed_array_query_length() == source_type_id('64 - sizeof([4]u64) % 64')
+	assert syntax.first_bracket_raw_inner() == source_type_id('64 - sizeof([4]u64) % 64')
+	assert syntax.first_bracket_length() == source_type_id('64 - sizeof([4]u64) % 64')
+	assert syntax.first_bracket_prefix() == source_type_id('[64 - sizeof([4]u64) % 64]')
+	assert syntax.first_bracket_base() == source_type_id('u8')
+}
+
 fn test_source_type_syntax_legacy_mut_character_set_trim() {
 	assert source_type_syntax(source_type_id('mut Thing')).mut_chars_base() == source_type_id('Thing')
 	assert source_type_syntax(source_type_id('tuple')).mut_chars_base() == source_type_id('ple')

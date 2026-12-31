@@ -88,6 +88,10 @@ pub const posix_preamble_headers = ['dirent.h', 'dlfcn.h', 'fcntl.h', 'netdb.h',
 	'sys/types.h', 'sys/utsname.h', 'sys/un.h', 'sys/uio.h', 'sys/wait.h', 'termios.h', 'unistd.h',
 	'utime.h']
 
+// wasi_optional_headers are the headers of posix_preamble_headers that WASI
+// sysroots may not have. Preview 1 has none of them, preview 2 added netdb.h.
+const wasi_optional_headers = ['netdb.h', 'sys/wait.h', 'termios.h']
+
 // apple_preamble_headers are the Apple headers the generated C always includes.
 pub const apple_preamble_headers = ['mach/mach.h', 'mach/mach_vm.h', 'CommonCrypto/CommonDigest.h',
 	'mach/mach_time.h', 'mach-o/dyld.h']
@@ -1097,11 +1101,15 @@ mut:
 	enum_value_exprs               map[string]string
 	enum_values_from_c             map[string]bool // C names of members valued from C (`a = C.FOO`); 0 in enum_vals
 	enum_modules                   map[u32]string
+	shared_defer_depth             int
+	shared_defer_tmp               string
+	shared_defer_used              bool
 	defers                         []flat.NodeId
 	defer_cleanup_stack            []flat.NodeId // already emitted by the active cleanup path
 	scope_defer_starts             []int
 	fn_defers                      []flat.NodeId
 	fn_defer_counts                map[int]string
+	assert_defer_stmts             map[int]flat.NodeId
 	defer_err_owners               map[int]string    // defer body -> owner of the `err` it uses, see note_defer_err
 	fn_defer_err_decls             map[int]bool      // `err` declarations that a `defer(fn)` uses
 	renamed_err_by_owner           map[string]string // exact scope binding owner -> C name of an `err` that would hide a deferred one
@@ -1383,7 +1391,8 @@ mut:
 	comptime_for_iteration_depth   int
 	cur_return_drops               []types.OwnershipDropEntry
 	pending_return_scope_drops     []types.OwnershipDropEntry
-	expected_expr_type             types.Type = cgen_void_type
+	expected_expr_type             types.Type  = cgen_void_type
+	expected_expr_node             flat.NodeId = flat.empty_node
 	expected_enum                  u32
 	known_expr_type_id             int        = -1
 	known_expr_type                types.Type = cgen_void_type
@@ -5785,6 +5794,16 @@ fn (mut g FlatGen) gen_vinit() {
 	}
 	g.writeln('}')
 	g.writeln('')
+	// Live images share the host runtime. Initialize their own closure sizes
+	// and state without re-running process or application startup on reload.
+	if 'sharedlive' in g.compile_defines && g.needs_closure_runtime_state() {
+		g.writeln('${g.exported_symbol_attribute()}void v_live_init_shared_lib(void) {')
+		mut closure_consts := []bool{len: g.const_runtime_inits.len}
+		mut closure_globals := []bool{len: g.runtime_inits.len}
+		g.emit_runtime_inits_for_module(g.tc.closure_runtime_name('closure'), mut closure_consts,
+			mut closure_globals)
+		g.writeln('}')
+	}
 	if '_vinit' in g.print_fn_names {
 		println(g.sb.after(fn_start_pos))
 	}
@@ -6743,8 +6762,13 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 				f := g.a.child_node(node_ref, i)
 				if f.children_count > 0 {
 					mut resolving := map[string]bool{}
-					if enum_val := g.enum_field_expr_value_with_enum(g.a.child(f, 0), cur_module, enum_decl_source_type_id(node, cur_module), mut field_values, field_exprs, mut resolving) {
-						val = int(enum_val)
+					expr_id := g.a.child(f, 0)
+					if enum_val := g.enum_field_expr_value_with_enum(expr_id, cur_module, enum_decl_source_type_id(node, cur_module), mut field_values, field_exprs, mut resolving) {
+						val = if is_flag || is_backed_enum {
+							int(enum_val)
+						} else {
+							int(g.enum_int_storage_value(expr_id, enum_val))
+						}
 						value_from_c = false
 					} else {
 						value_from_c = true
@@ -15215,12 +15239,15 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
 	}
 	semantic_expected := unalias_type(expected)
 	old_expected := g.expected_expr_type
+	old_expected_node := g.expected_expr_node
 	old_expected_enum := g.expected_enum
 	defer {
 		g.expected_expr_type = old_expected
+		g.expected_expr_node = old_expected_node
 		g.expected_enum = old_expected_enum
 	}
 	g.expected_expr_type = expected
+	g.expected_expr_node = id
 	if expected is types.Enum {
 		g.expected_enum = expected.name_id
 	}
@@ -15478,7 +15505,15 @@ fn (mut g FlatGen) gen_untyped_float_expr_as_f32(id flat.NodeId, node &flat.Node
 			if !g.is_untyped_float_literal_expr(child_id) {
 				return false
 			}
-			g.write(if node.kind == .prefix { g.op_str(node.op) } else { '(' })
+			if node.kind == .prefix {
+				g.write(g.op_str(node.op))
+				child := g.a.nodes[int(child_id)]
+				if child.kind == .prefix && child.op == node.op {
+					g.write(' ')
+				}
+			} else {
+				g.write('(')
+			}
 			g.gen_expr_with_expected_type(child_id, expected)
 			if node.kind == .paren {
 				g.write(')')
@@ -15903,7 +15938,7 @@ fn (mut g FlatGen) sum_cast_actual_type(id flat.NodeId) types.Type {
 					return scope_type
 				}
 			}
-			if const_type := g.const_ident_type(node.value) {
+			if const_type := g.const_ident_type(node) {
 				if const_type !is types.Void && const_type !is types.Unknown {
 					return const_type
 				}
@@ -16649,13 +16684,14 @@ fn (mut g FlatGen) optional_none_type(id flat.NodeId) types.Type {
 	return types.Type(types.OptionType{})
 }
 
-// array_index_info supports array index info handling for c.
+// Array values can have several layers of aliases. Pointer indexing
+// unwraps just one pointee alias, as in the checker's index_receiver_type.
 fn array_index_info(t types.Type) (bool, bool, types.Array) {
 	if t is types.Array {
 		return true, false, t
 	}
 	if t is types.Alias {
-		base := *t.base_type
+		base := unalias_type(t.base_type)
 		if base is types.Array {
 			return true, false, base
 		}
@@ -16763,28 +16799,52 @@ fn (g &FlatGen) is_const_alias_name(name string) bool {
 	return g.const_primary_name(name) != name
 }
 
-// const_ref_name supports const ref name handling for FlatGen.
+// const_ref_name_in_module returns the constant that the bare `name` names in `file`, a file
+// of `module_name`: one of that module, of builtin or, in a V script, of `os`. It is never one
+// of another module.
+fn (g &FlatGen) const_ref_name_in_module(name string, module_name string, file string) string {
+	qname := g.const_storage_name(module_name, name)
+	if qname in g.const_vals {
+		return qname
+	}
+	if name in g.const_vals {
+		mod := g.const_modules[name] or { '' }
+		if mod.len == 0 || mod == module_name || mod == 'builtin' || (module_name in ['', 'main',
+			'builtin'] && mod in ['', 'main', 'builtin']) {
+			return g.const_primary_name(name)
+		}
+	}
+	if key := g.tc.vsh_os_const_key_in_file(name, file) {
+		if key in g.const_vals {
+			return key
+		}
+	}
+	return ''
+}
+
+// const_ref_name_for_ident returns the constant that an identifier names. The module that
+// the identifier was written in decides: a field default, a constant initializer or a generic
+// body can be generated while another module is current.
+fn (g &FlatGen) const_ref_name_for_ident(node &flat.Node) string {
+	name := node.value
+	if name.contains('.') || name.contains('__') {
+		return g.const_ref_name(name)
+	}
+	if !g.is_const_short_name(name) {
+		return ''
+	}
+	file := g.tc.source_file_at(node.pos) or {
+		return g.const_ref_name_in_module(name, g.tc.cur_module, g.tc.cur_file)
+	}
+	return g.const_ref_name_in_module(name, g.tc.module_of_file(file), file)
+}
+
+// const_ref_name returns the constant that `name` names in the current module.
 fn (g &FlatGen) const_ref_name(name string) string {
 	if !name.contains('.') {
-		cur_qname := g.const_storage_name(g.tc.cur_module, name)
-		if cur_qname in g.const_vals {
-			return cur_qname
-		}
-		if name in g.const_vals {
-			mod := g.const_modules[name] or { '' }
-			if mod.len == 0 || mod == g.tc.cur_module || mod == 'builtin' || (g.tc.cur_module in [
-				'',
-				'main',
-				'builtin',
-			] && mod in ['', 'main', 'builtin']) {
-				return g.const_primary_name(name)
-			}
-		}
-		if !name.contains('__') {
-			if unique := g.unique_const_ref_name(name) {
-				return unique
-			}
-			return ''
+		const_name := g.const_ref_name_in_module(name, g.tc.cur_module, g.tc.cur_file)
+		if const_name.len > 0 || !name.contains('__') {
+			return const_name
 		}
 	}
 	if name in g.const_vals {
@@ -16823,6 +16883,24 @@ fn (g &FlatGen) const_ref_name(name string) string {
 		return resolved
 	}
 	return ''
+}
+
+// is_const_short_name reports whether a constant of any module has the short name `name`.
+fn (g &FlatGen) is_const_short_name(name string) bool {
+	if isnil(g.const_short_index) || !g.const_short_index.built {
+		return true
+	}
+	return name in g.const_short_index.entries || name in g.const_vals
+}
+
+// fixed_array_len_const_name returns the constant that a bare name in the text of an array
+// length names. The text does not say in which module it was written.
+fn (g &FlatGen) fixed_array_len_const_name(name string) string {
+	const_name := g.const_ref_name(name)
+	if const_name.len > 0 || name.contains('.') || name.contains('__') {
+		return const_name
+	}
+	return g.unique_const_ref_name(name) or { '' }
 }
 
 fn (g &FlatGen) unique_const_ref_name(short_name string) ?string {
@@ -16904,7 +16982,7 @@ fn (g &FlatGen) const_ref_name_from_node(node &flat.Node) string {
 		return g.const_ref_name_from_node(g.a.node(g.a.child(node, 0)))
 	}
 	if node.kind == .ident {
-		return g.const_ref_name(node.value)
+		return g.const_ref_name_for_ident(node)
 	}
 	if node.kind == .selector && node.children_count > 0 {
 		base := g.a.node(g.a.child(node, 0))
@@ -16946,35 +17024,11 @@ fn (g &FlatGen) build_unique_const_ref_names() map[string]string {
 	return unique_index
 }
 
-fn (g &FlatGen) const_ref_name_fast_for_collect(name string, unique_index map[string]string) string {
-	if name.contains('.') || name.contains('__') {
-		return g.const_ref_name(name)
-	}
-	cur_qname := g.const_storage_name(g.tc.cur_module, name)
-	if cur_qname in g.const_vals {
-		return cur_qname
-	}
-	if name in g.const_vals {
-		mod := g.const_modules[name] or { '' }
-		if mod.len == 0 || mod == g.tc.cur_module || mod == 'builtin' || (g.tc.cur_module in [
-			'',
-			'main',
-			'builtin',
-		] && mod in ['', 'main', 'builtin']) {
-			return g.const_primary_name(name)
-		}
-	}
-	if unique := unique_index[name] {
-		return unique
-	}
-	return ''
-}
-
-// cgen_name_may_be_const_ref is false when const_ref_name_fast_for_collect
-// cannot resolve `name`, or a selector member `name`, to any const: every const
-// it can return is named `name` in its last component, and such short names are
-// either bare const keys or keys of the unique short-name index (which has every
-// short name of a qualified const, ambiguous ones included).
+// cgen_name_may_be_const_ref is false when const_ref_name cannot resolve `name`, or a
+// selector member `name`, to any const: every const it can return is named `name` in its
+// last component, and such short names are either bare const keys or keys of the unique
+// short-name index (which has every short name of a qualified const, ambiguous ones
+// included).
 @[inline]
 fn cgen_name_may_be_const_ref(name string, unique_index map[string]string, const_vals map[string]flat.NodeId) bool {
 	if name.contains('.') || name.contains('__') {
@@ -16998,7 +17052,7 @@ fn (g &FlatGen) const_ref_name_from_node_cached_for_collect(node flat.Node, uniq
 		if cached := cache[cache_key] {
 			return cached
 		}
-		const_name := g.const_ref_name_fast_for_collect(node.value, unique_index)
+		const_name := g.const_ref_name(node.value)
 		cache[cache_key] = const_name
 		return const_name
 	}
@@ -17024,7 +17078,7 @@ fn (g &FlatGen) const_ref_name_from_node_cached_for_collect(node flat.Node, uniq
 		resolved_base := g.selector_base_module_for_member(base.value, node.value) or {
 			base.value
 		}
-		const_name := g.const_ref_name_fast_for_collect('${resolved_base}.${node.value}', unique_index)
+		const_name := g.const_ref_name('${resolved_base}.${node.value}')
 		cache[cache_key] = const_name
 		return const_name
 	}
@@ -17909,7 +17963,7 @@ fn (mut g FlatGen) const_expr_to_string(id flat.NodeId, seen []string) string {
 				// are constant expressions, so repeating the rhs in the clamp
 				// is side-effect free (statement expressions are not valid in
 				// static initializers).
-				// Use the checked result width, including u32 for untyped literals.
+				// Use the checked result width, which follows `int` for untyped literals.
 				ut, bits := g.unsigned_shift_type_parts(g.usable_expr_type(id))
 				'((u64)(${rhs}) >= ${bits} ? (${ut})0 : (${ut})((${ut})(${lhs}) >> (${rhs})))'
 			} else {
@@ -18142,8 +18196,10 @@ fn (g &FlatGen) const_ident_c_name(name string) string {
 	} else {
 		'${mod}.${name}'
 	}
-	if qualified in g.tc.fn_ret_types {
+	if qualified in g.tc.fn_ret_types || (g.tc.autofree_mode && qualified.starts_with('main.')
+		&& qualified.all_after('main.') in g.tc.fn_ret_types) {
 		// V distinguishes value and call lookup; C needs distinct storage symbols.
+		// In -autofree mode main's functions can be keyed by their bare name.
 		return '_const_${g.cname(qualified)}'
 	}
 	if name.contains('.') {
@@ -18197,6 +18253,13 @@ fn (mut g FlatGen) fixed_array_len_raw(raw_len string, fallback int) string {
 	if v := g.tc.const_int_value(raw_len, []string{}) {
 		return v.str()
 	}
+	// A type spelling inside sizeof is V syntax, not C: translate it before the
+	// digit-leading shortcut below hands the raw text to the C compiler.
+	if raw_len.contains('sizeof') {
+		if expr := g.fixed_array_len_c_expr(raw_len) {
+			return expr
+		}
+	}
 	clean_len := raw_len.replace('_', '')
 	if clean_len.len > 0 && clean_len[0] >= `0` && clean_len[0] <= `9` {
 		return clean_len
@@ -18204,7 +18267,7 @@ fn (mut g FlatGen) fixed_array_len_raw(raw_len string, fallback int) string {
 	if expr := g.fixed_array_len_c_expr(raw_len) {
 		return expr
 	}
-	const_name := g.const_ref_name(raw_len)
+	const_name := g.fixed_array_len_const_name(raw_len)
 	if const_name.len > 0 {
 		expr := g.const_expr_to_string(g.const_vals[const_name], []string{})
 		if trimmed_space(expr).len > 0 {
@@ -18225,6 +18288,17 @@ fn (mut g FlatGen) fixed_array_len_c_expr(raw_len string) ?string {
 	mut i := 0
 	for i < clean.len {
 		ch := clean[i]
+		// Keep separators out of C numeric literals without removing underscores
+		// from constant and type names in the same expression.
+		if ch >= `0` && ch <= `9` {
+			for i < clean.len && fixed_array_len_ident_char(clean[i]) {
+				if clean[i] != `_` {
+					out.write_u8(clean[i])
+				}
+				i++
+			}
+			continue
+		}
 		if fixed_array_len_ident_start(ch) {
 			start := i
 			i++
@@ -18246,7 +18320,7 @@ fn (mut g FlatGen) fixed_array_len_c_expr(raw_len string) ?string {
 					continue
 				}
 			}
-			const_name := g.const_ref_name(ident)
+			const_name := g.fixed_array_len_const_name(ident)
 			if const_name.len > 0 {
 				expr := g.const_expr_to_string(g.const_vals[const_name], []string{})
 				if trimmed_space(expr).len > 0 {
@@ -18939,7 +19013,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			const_name := if current_const_name.len > 0 {
 				current_const_name
 			} else if !is_local && global_name.len == 0 {
-				g.const_ref_name(ident_value)
+				g.const_ref_name_for_ident(node)
 			} else {
 				''
 			}
@@ -19720,6 +19794,12 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 					g.gen_expr(child_id)
 				}
 				g.write(')')
+			} else if node.op in [.inc, .dec] && child.kind == .prefix && child.op == .mul {
+				// An interface field selector is lowered to a dereferenced
+				// conditional lvalue; parenthesize it before the postfix operator.
+				g.write('(')
+				g.gen_expr(child_id)
+				g.write(')')
 			} else {
 				g.gen_expr(child_id)
 			}
@@ -19730,6 +19810,12 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 				return
 			}
 			if node.value == '__v_transferred_sum_value' && g.gen_sum_local_acquisition_expr(node) {
+				return
+			}
+			if node.value in ['_likely_', '_unlikely_'] && node.children_count == 1 {
+				g.write('${node.value}(')
+				g.gen_expr(g.a.child(node, 0))
+				g.write(')')
 				return
 			}
 			g.write('(')
@@ -19751,9 +19837,26 @@ fn (mut g FlatGen) skip_forwarded_propagation_cleanup() {
 	_ = g.take_propagation_ownership_drops()
 	start := g.sb.len
 	line_start := g.line_start
-	g.gen_fn_exit_lock_leaves_and_defers()
+	g.gen_fn_exit_lock_leaves_and_defers(false)
 	g.sb.go_back_to(start)
 	g.line_start = line_start
+}
+
+// selector_import_module returns the module that `alias` names in the selector `node` through
+// the imports of the file that the selector was written in. A function of another file can emit
+// it: the default of a struct field is emitted where the struct is created.
+fn (g &FlatGen) selector_import_module(node &flat.Node, alias string) ?string {
+	if node.pos.is_valid() {
+		context := g.fixed_storage_ref_file_context(int(node.pos.id))
+		if context.known {
+			return g.import_alias_module_for_file(alias, context.file)
+		}
+	}
+	// C generation no longer walks the checker's file scope. Each generator
+	// does retain the exact source file for its active function, however.
+	return g.import_alias_module_for_file(alias, g.cur_fn_source_file) or {
+		return g.import_alias_module_for_file(alias, g.tc.cur_file)
+	}
 }
 
 fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
@@ -19835,12 +19938,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			if base.kind == .ident && base.value != 'C' {
 				is_lexical_local := g.selector_base_is_local_value(base.value)
 				if !is_lexical_local {
-					// C generation no longer walks the checker's file scope. Each generator
-					// does retain the exact source file for its active function, however.
-					source_file := g.cur_fn_source_file
-					imported_selector_module = g.import_alias_module_for_file(base.value, source_file) or {
-						g.import_alias_module_for_file(base.value, g.tc.cur_file) or { '' }
-					}
+					imported_selector_module = g.selector_import_module(node, base.value) or { '' }
 				}
 			}
 			mut enum_selector_qbase := if base.kind == .ident && base.value != 'C' && !base_is_local {
@@ -19868,7 +19966,8 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			if enum_selector_qbase == 0 && base.kind == .selector && base.children_count > 0 && base.value.len > 0 && base.value[0] >= `A` && base.value[0] <= `Z` {
 				base_base := g.a.child_node(&base, 0)
 				if base_base.kind == .ident && base_base.value != 'C' && base_base.value.len > 0 && base_base.value[0] >= `a` && base_base.value[0] <= `z` && !g.selector_base_is_value(base_base.value) {
-					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${base_base.value}.${base.value}')) or {
+					module_name := g.selector_import_module(base, base_base.value) or { base_base.value }
+					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${module_name}.${base.value}')) or {
 						u32(0)
 					}
 				}
@@ -20185,6 +20284,23 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 					g.write('.')
 				}
 				g.write(g.cname(embedded.name))
+			} else if embedded_path := g.promoted_embedded_struct_path_for_selector(base_type0,
+				node.value) {
+				needs_paren := base.kind !in [.ident, .selector]
+				if needs_paren {
+					g.write('(')
+				}
+				g.gen_expr(base_id)
+				if needs_paren {
+					g.write(')')
+				}
+				mut is_ptr := node.op == .arrow || base_type0 is types.Pointer
+				for embedded in embedded_path {
+					op := if is_ptr { '->' } else { '.' }
+					g.write('${op}${g.cname(embedded.name)}')
+					is_ptr = embedded.typ is types.Pointer
+						|| unalias_type(embedded.typ) is types.Pointer
+				}
 			} else {
 				needs_paren := base.kind !in [.ident, .selector]
 				if needs_paren {
@@ -21809,6 +21925,10 @@ fn char_escape_codepoint(s string) ?int {
 	if s.len == 2 && s[1] in [`\``, `$`, `@`, `{`, `}`] {
 		return int(s[1])
 	}
+	// C character constants above 127 can sign-extend on signed-char targets.
+	if s.len > 2 && s[1] >= `0` && s[1] <= `7` {
+		return c_char_literal_byte_value(s)
+	}
 	if s.starts_with('\\x') && s.len > 2 {
 		return parse_hex_codepoint(s[2..])
 	}
@@ -22013,6 +22133,21 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('#define V_NOINLINE __attribute__((noinline))')
 	g.writeln('#else')
 	g.writeln('#define V_NOINLINE')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	// Branch prediction hints for `_likely_()` / `_unlikely_()` and cold error/bounds paths.
+	g.writeln('#if !defined(_likely_)')
+	g.writeln('#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)')
+	g.writeln('#define _likely_(x) __builtin_expect(!!(x), 1)')
+	g.writeln('#else')
+	g.writeln('#define _likely_(x) (x)')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	g.writeln('#if !defined(_unlikely_)')
+	g.writeln('#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)')
+	g.writeln('#define _unlikely_(x) __builtin_expect(!!(x), 0)')
+	g.writeln('#else')
+	g.writeln('#define _unlikely_(x) (x)')
 	g.writeln('#endif')
 	g.writeln('#endif')
 	// The profiler keeps its existing TinyCC fallback; capable compilers use TLS.
@@ -22470,6 +22605,14 @@ fn (mut g FlatGen) system_libc_headers() {
 	g.tinyc_glibc_native_attributes()
 	for header in ['assert.h', 'ctype.h', 'errno.h', 'float.h', 'inttypes.h', 'limits.h', 'math.h',
 		'setjmp.h', 'signal.h', 'stdbool.h', 'stddef.h', 'stdint.h', 'time.h'] {
+		if header == 'setjmp.h' {
+			// wasi-libc rejects the header without wasm exception handling. The code
+			// that jumps, `recover()` and the test harness, includes it by itself.
+			g.writeln('#if !defined(__wasi__) || defined(__wasm_exception_handling__)')
+			g.writeln('#include <setjmp.h>')
+			g.writeln('#endif')
+			continue
+		}
 		g.writeln('#include <${header}>')
 	}
 	// Minimal cross sysroots may omit wchar.h. V3 does not require its declarations,
@@ -22522,11 +22665,19 @@ fn (mut g FlatGen) system_libc_headers() {
 	g.writeln('#endif')
 	g.writeln('#else')
 	for header in posix_preamble_headers {
+		if header in wasi_optional_headers {
+			g.writeln('#if !defined(__wasi__)')
+			g.writeln('#include <${header}>')
+			g.writeln('#elif __has_include(<${header}>)')
+			g.writeln('#include <${header}>')
+			g.writeln('#endif')
+			continue
+		}
 		g.writeln('#include <${header}>')
 	}
-	// The header is unavailable on iOS, Solaris, and Emscripten.
+	// The header is unavailable on iOS, Solaris, Emscripten, and WASI.
 	if g.target.os != 'ios' {
-		g.writeln('#if !defined(__sun) && !defined(__EMSCRIPTEN__)')
+		g.writeln('#if !defined(__sun) && !defined(__EMSCRIPTEN__) && !defined(__wasi__)')
 		g.writeln('#include <sys/ptrace.h>')
 		g.writeln('#endif')
 	}
@@ -22712,7 +22863,7 @@ fn (mut g FlatGen) system_libc_preamble() {
 	g.writeln('\tcontext->start = start; context->arg = arg; context->result = NULL;')
 	g.writeln('\tresult.context = context;')
 	g.writeln('\tresult.handle = ${g.windows_spawn_create_fn()}(NULL, __v_thread_stack_size, __v_windows_thread_start, context, 0, NULL);')
-	g.writeln('\tif (!result.handle) { DWORD error = GetLastError(); free(context); if (cleanup) cleanup(arg); fprintf(stderr, "V thread creation failed: %lu\\n", (unsigned long)error); abort(); }')
+	g.writeln('\tif (!result.handle) { DWORD error = GetLastError(); __v_thread_free(context); if (cleanup) cleanup(arg); fprintf(stderr, "V thread creation failed: %lu\\n", (unsigned long)error); abort(); }')
 	g.writeln('\treturn result;')
 	g.writeln('}')
 	g.writeln('static void* __v_thread_join(__v_thread thread) {')
@@ -22747,20 +22898,32 @@ fn (mut g FlatGen) system_libc_preamble() {
 	g.writeln('#endif')
 }
 
-// windows_spawn_create_fn names the call that creates a Windows spawn thread. Under Boehm
+// windows_spawn_create_fn names the call that creates a Windows spawn thread. Under vgc it is
+// vgc's own function, which registers the thread before it starts to run. Under Boehm
 // it is GC_CreateThread, which registers the thread with the collector; a thread from plain
 // CreateThread is unknown to it and aborts the next collection. This unit does not include
 // gc.h, so gc.h's own CreateThread redirect never applies here.
 fn (g &FlatGen) windows_spawn_create_fn() string {
-	if 'gcboehm' in g.compile_defines && g.target.os == 'windows' {
-		return 'GC_CreateThread'
+	if g.target.os == 'windows' {
+		if 'gcboehm' in g.compile_defines {
+			return 'GC_CreateThread'
+		}
+		if g.uses_vgc_threads() {
+			// The macro that thread_allocation_helpers defines.
+			return '__v_vgc_create_thread'
+		}
 	}
 	return 'CreateThread'
 }
 
+// uses_vgc_threads reports whether vgc's functions that start threads are part of the program.
+fn (g &FlatGen) uses_vgc_threads() bool {
+	return 'vgc' in g.compile_defines && g.has_builtins && !g.no_builtin
+}
+
 // thread_allocation_helpers emits allocator helpers for spawn argument/result
-// wrappers. Under Boehm these wrappers must be scanned GC roots until the worker
-// is joined; libc malloc memory is invisible to the collector.
+// wrappers. Under Boehm and vgc these wrappers must be scanned GC roots until the
+// worker is joined; libc malloc memory is invisible to the collector.
 fn (mut g FlatGen) thread_allocation_helpers() {
 	// portable_native_runtime_helpers embeds the boehm helpers as `static` definitions in
 	// object-file and cross C output. Declare them here with that linkage, before the first
@@ -22799,9 +22962,28 @@ fn (mut g FlatGen) thread_allocation_helpers() {
 		g.writeln('#define dlopen v_gc_dlopen')
 		g.inlined_c_active_macros['dlopen'] = true
 	}
+	if g.uses_vgc_threads() {
+		// Defined in vlib/builtin/vgc_d_vgc.c.v. They take pointers for the sizes and flags,
+		// because this can come before every typedef of V and of windows.h. The names of the
+		// Windows macro's parameters are the ones of CreateThread.
+		g.writeln('void* vgc_root_alloc(void* size);')
+		g.writeln('void vgc_root_free(void* ptr);')
+		if g.target.os == 'windows' {
+			g.writeln('void* vgc_create_thread(void* security, void* stack_size, void* start, void* arg, void* flags, void* id);')
+			g.writeln('#define __v_vgc_create_thread(security, stack_size, start, arg, flags, id) ((HANDLE)vgc_create_thread((void*)(security), (void*)(size_t)(stack_size), (void*)(start), (void*)(arg), (void*)(size_t)(flags), (void*)(id)))')
+		} else {
+			g.writeln('int vgc_pthread_create(void* thread, void* attr, void* start, void* arg);')
+			g.writeln('#define pthread_create vgc_pthread_create')
+			g.inlined_c_active_macros['pthread_create'] = true
+		}
+	}
 	g.writeln('static void* __v_thread_alloc(size_t size) {')
 	g.writeln('#if defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)')
 	g.writeln('\tvoid* p = v_gc_malloc_uncollectable(size);')
+	if g.uses_vgc_threads() {
+		g.writeln('#elif defined(CUSTOM_DEFINE_vgc)')
+		g.writeln('\tvoid* p = vgc_root_alloc((void*)size);')
+	}
 	g.writeln('#else')
 	g.writeln('\tvoid* p = malloc(size);')
 	g.writeln('#endif')
@@ -22811,6 +22993,10 @@ fn (mut g FlatGen) thread_allocation_helpers() {
 	g.writeln('static void __v_thread_free(void* ptr) {')
 	g.writeln('#if defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)')
 	g.writeln('\tv_gc_free(ptr);')
+	if g.uses_vgc_threads() {
+		g.writeln('#elif defined(CUSTOM_DEFINE_vgc)')
+		g.writeln('\tvgc_root_free(ptr);')
+	}
 	g.writeln('#else')
 	g.writeln('\tfree(ptr);')
 	g.writeln('#endif')
@@ -23580,7 +23766,7 @@ fn (mut g FlatGen) headerless_thread_runtime() {
 	g.writeln('\tcontext->start = start; context->arg = arg; context->result = NULL;')
 	g.writeln('\tresult.context = context;')
 	g.writeln('\tresult.handle = ${g.windows_spawn_create_fn()}(NULL, __v_thread_stack_size, __v_windows_thread_start, context, 0, NULL);')
-	g.writeln('\tif (!result.handle) { DWORD error = GetLastError(); free(context); if (cleanup) cleanup(arg); fprintf(stderr, "V thread creation failed: %lu\\n", (unsigned long)error); abort(); }')
+	g.writeln('\tif (!result.handle) { DWORD error = GetLastError(); __v_thread_free(context); if (cleanup) cleanup(arg); fprintf(stderr, "V thread creation failed: %lu\\n", (unsigned long)error); abort(); }')
 	g.writeln('\treturn result;')
 	g.writeln('}')
 	g.writeln('static void* __v_thread_join(__v_thread thread) {')
@@ -25591,6 +25777,13 @@ fn (mut g FlatGen) libc_compat_decls() {
 		g.writeln('static inline u32 v_runtime_gettid(void) {')
 		g.writeln('\treturn (u32)syscall(SYS_gettid);')
 		g.writeln('}')
+		g.writeln('#elif defined(__wasi__)')
+		// WASI has no thread ids. The address of a thread-local is one: it stays
+		// the same for a thread, and no two running threads share it.
+		g.writeln('static inline u32 v_runtime_gettid(void) {')
+		g.writeln('\tstatic _Thread_local char id;')
+		g.writeln('\treturn (u32)(uintptr_t)&id;')
+		g.writeln('}')
 		g.writeln('#endif')
 		g.writeln('')
 	}
@@ -25861,15 +26054,12 @@ fn (g &FlatGen) uses_msvcrt_float_printf() bool {
 		&& (g.ccompiler == 'tinyc' || g.ccompiler.to_lower().contains('tcc'))
 }
 
-// float_exact_snprintf_helpers replace the C library's finite `%.*e`/`%.*g` where it is
-// not correctly rounded, so that e and g interpolation print the same text as with glibc:
-// the exact decimal value of the double, rounded half to even. Like strconv's
-// exact_float_decimal_digits, they multiply the binary significand by powers of two or
-// five in base-1e9 limbs; every finite double has at most 767 significant digits.
-const float_exact_snprintf_helpers = '
-static int v_f64_exact_digits(double x, char* digits, int* exponent) {
-	union { double f; u64 u; } bits;
-	bits.f = x;
+// float_exact_digits_helper produces the exact decimal significand and exponent. Like
+// strconv's exact_float_decimal_digits, it multiplies the binary significand by powers
+// of two or five in base-1e9 limbs; every finite double has at most 767 significant digits.
+const float_exact_digits_helper = '
+static inline int v_f64_exact_digits(double x, char* digits, int* exponent) {
+	union { double f; u64 u; } bits = {x};
 	int biased = (int)((bits.u >> 52) & 0x7ff);
 	u64 mantissa = bits.u & 0x000fffffffffffffULL;
 	int binary = -1074;
@@ -25905,6 +26095,11 @@ static int v_f64_exact_digits(double x, char* digits, int* exponent) {
 	*exponent = n - 1 + (binary < 0 ? binary : 0);
 	return n;
 }
+'
+
+// float_exact_snprintf_helpers replace the C library's finite `%.*e`/`%.*g` where it is
+// not correctly rounded, using the exact decimal value rounded half to even.
+const float_exact_snprintf_helpers = '
 static inline void v_f64_exact_put(char* out, size_t size, int* len, char c) {
 	if ((size_t)*len + 1 < size) out[*len] = c;
 	++*len;
@@ -26164,6 +26359,7 @@ fn (mut g FlatGen) builtin_abi_decls() {
 		g.writeln('static inline string v_chan_str(chan ch, string elem) { if (ch == NULL) return string__plus(string__plus(v_c_lit("chan ", 5), elem), v_c_lit("(nil)", 5)); string out = string__plus(string__plus(v_c_lit("chan ", 5), elem), v_c_lit("{\\n    cap: ", 11)); out = string__plus(out, int__str(ch->cap)); out = string__plus(out, ch->closed != 0 ? v_c_lit(", closed: true\\n}", 16) : v_c_lit(", closed: false\\n}", 17)); return out; }')
 	}
 	if g.target.os != 'vinix' {
+		g.write(float_exact_digits_helper)
 		if g.can_use_fixed_float_buffer() {
 			g.writeln('static inline string v_f64_fixed_buf(double x, int precision, u8* out);')
 		}
@@ -26176,12 +26372,9 @@ fn (mut g FlatGen) builtin_abi_decls() {
 		if g.can_use_fixed_float_buffer() {
 			g.writeln('\tif (precision <= 126) { u8 buf[438]; string s = v_f64_fixed_buf(x, precision, buf); u8* out = malloc_noscan(s.len + 1); memcpy(out, s.str, (size_t)s.len + 1); return (string){.str = out, .len = s.len, .is_lit = 0}; }')
 		}
-		g.writeln('\tint clamped_precision = precision > 35 ? 35 : precision;')
-		g.writeln('\tdouble rounder = 0.5 * pow(10.0, -clamped_precision);')
-		// Round only when the shortest digits go past the precision; see fixed_float_buffer_helper.
+		// Keep shortest digits when they fit, otherwise round the exact value.
 		g.writeln('\tstring decimal = f64__str(fabs(x));')
-		g.writeln('\tif (v_float_fraction_digits(decimal) > precision) decimal = f64__str(fabs(x) + rounder);')
-		g.writeln('\tu8 digits[32];')
+		g.writeln('\tu8 digits[800];')
 		g.writeln('\tint digit_count = 0;')
 		g.writeln('\tint decimal_pos = -1;')
 		g.writeln('\tint exponent = 0;')
@@ -26206,6 +26399,23 @@ fn (mut g FlatGen) builtin_abi_decls() {
 		g.writeln('\t}')
 		g.writeln('\tif (decimal_pos < 0) decimal_pos = digit_count;')
 		g.writeln('\tdecimal_pos += exponent_sign * exponent;')
+		g.writeln('\tif (v_float_fraction_digits(decimal) > precision) {')
+		g.writeln('\t\tdigit_count = v_f64_exact_digits(x, (char*)digits, &exponent); decimal_pos = exponent + 1;')
+		g.writeln('\t\tint keep = decimal_pos + precision;')
+		g.writeln('\t\tif (keep < digit_count) {')
+		g.writeln("\t\t\tint round_up = keep >= 0 && digits[keep] >= '5';")
+		g.writeln('\t\t\tif (keep <= 0) {')
+		g.writeln("\t\t\t\tdigits[0] = round_up ? '1' : '0'; digit_count = 1; decimal_pos = round_up ? 1 - precision : 1;")
+		g.writeln('\t\t\t} else {')
+		g.writeln('\t\t\t\tdigit_count = keep;')
+		g.writeln('\t\t\t\tif (round_up) {')
+		g.writeln('\t\t\t\t\tint i = keep - 1;')
+		g.writeln("\t\t\t\t\twhile (i >= 0 && digits[i] == '9') digits[i--] = '0';")
+		g.writeln("\t\t\t\t\tif (i >= 0) ++digits[i]; else { digits[0] = '1'; ++decimal_pos; }")
+		g.writeln('\t\t\t\t}')
+		g.writeln('\t\t\t}')
+		g.writeln('\t\t}')
+		g.writeln('\t}')
 		g.writeln('\tint whole_digits = decimal_pos > 0 ? decimal_pos : 1;')
 		g.writeln('\tint negative = signbit(x) != 0;')
 		g.writeln('\tint out_len = negative + whole_digits + (precision > 0 ? precision + 1 : 0);')
@@ -26321,8 +26531,8 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('static inline bool __v_array_contains_string(Array a, string val) { return __v_array_index_string(a, val) >= 0; }')
 	g.writeln('static inline int __v_array_last_index_raw(Array a, const void* val) { for (int i = a.len - 1; i >= 0; i--) if (memcmp((u8*)a.data + (size_t)i * (size_t)a.element_size, val, (size_t)a.element_size) == 0) return i; return -1; }')
 	g.writeln('static inline bool __v_array_eq_raw(Array a, Array b, int elem_size) { return a.len == b.len && (a.len == 0 || memcmp(a.data, b.data, (size_t)a.len * elem_size) == 0); }')
-	g.writeln('static inline bool __v_array_eq_string(Array a, Array b) { if (a.len != b.len) return false; string* ad = (string*)a.data; string* bd = (string*)b.data; for (int i = 0; i < a.len; i++) if (ad[i].len != bd[i].len || (ad[i].len > 0 && memcmp(ad[i].str, bd[i].str, ad[i].len) != 0)) return false; return true; }')
-	g.writeln('static inline bool __v_array_eq_array(Array a, Array b, int depth) { if (a.len != b.len || a.element_size != b.element_size) return false; if (depth <= 1 || a.element_size != sizeof(Array)) { if (a.element_size == sizeof(string)) return __v_array_eq_string(a, b); return __v_array_eq_raw(a, b, a.element_size); } Array* ad = (Array*)a.data; Array* bd = (Array*)b.data; for (int i = 0; i < a.len; i++) { if (!__v_array_eq_array(ad[i], bd[i], depth - 1)) return false; } return true; }')
+	g.writeln('static inline bool __v_array_eq_string(Array a, Array b) { if (_unlikely_(a.len != b.len)) return false; string* ad = (string*)a.data; string* bd = (string*)b.data; for (int i = 0; i < a.len; i++) if (ad[i].len != bd[i].len || (ad[i].len > 0 && memcmp(ad[i].str, bd[i].str, ad[i].len) != 0)) return false; return true; }')
+	g.writeln('static inline bool __v_array_eq_array(Array a, Array b, int depth) { if (_unlikely_(a.len != b.len || a.element_size != b.element_size)) return false; if (depth <= 1 || a.element_size != sizeof(Array)) { if (a.element_size == sizeof(string)) return __v_array_eq_string(a, b); return __v_array_eq_raw(a, b, a.element_size); } Array* ad = (Array*)a.data; Array* bd = (Array*)b.data; for (int i = 0; i < a.len; i++) { if (!__v_array_eq_array(ad[i], bd[i], depth - 1)) return false; } return true; }')
 	g.writeln('void* map__get(map* m, void* key, void* zero);')
 	g.writeln('bool map__exists(map* m, void* key);')
 	g.map_equality_fallback_decls()
@@ -29293,6 +29503,24 @@ fn (g &FlatGen) const_refs_other_const(val_id flat.NodeId) bool {
 	return false
 }
 
+// Only direct function designators are valid here. A callback returned by a
+// call or loaded from another variable still needs runtime initialization.
+fn (g &FlatGen) is_static_callback_table(node flat.Node) bool {
+	if node.kind == .postfix && node.op == .not && node.children_count == 1 {
+		return g.is_static_callback_table(g.a.child_node(&node, 0))
+	}
+	if node.kind != .array_literal || node.children_count == 0 {
+		return false
+	}
+	for i in 0 .. node.children_count {
+		elem := g.a.child_node(&node, i)
+		if elem.kind != .ident || g.fn_value_type_for_ident(elem.value) == none {
+			return false
+		}
+	}
+	return true
+}
+
 fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 	old_module := g.tc.cur_module
 	old_file := g.tc.cur_file
@@ -29337,8 +29565,9 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 	} else {
 		g.tc.c_type(v_type)
 	}
+	is_callback_ptr := ct.starts_with('fn_ptr:') && fn_ptr_decl_pointer_depth(v_type) > 0
 	if ct.starts_with('fn_ptr:') {
-		ct = g.resolve_fn_ptr_type(ct)
+		ct = g.value_c_type(v_type)
 	}
 	qname := g.const_ident_c_name(name)
 	linkage_attr := g.object_file_variable_linkage()
@@ -29406,6 +29635,9 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 		g.expr_to_string_with_expected_type(val_id, types.Type(types.Array{
 			elem_type: elem_type
 		}))
+	} else if is_callback_ptr {
+		// Preserve the address of a callback slot instead of loading its value.
+		g.expr_to_string_with_expected_type(val_id, v_type)
 	} else if g.is_const_expr(val_id) {
 		g.const_expr_to_string(val_id, []string{})
 	} else if val_node.kind == .struct_init && v_type is types.Struct
@@ -29447,8 +29679,26 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 	}
 	if fixed := array_fixed_type(unalias_type(v_type)) {
 		elem_type := unalias_type(fixed.elem_type)
-		if elem_type is types.ArrayFixed || elem_type is types.Array {
+		if elem_type is types.FnType {
+			is_static_const = g.is_static_callback_table(val_node)
+		} else if elem_type is types.ArrayFixed || elem_type is types.Array {
 			is_static_const = false
+		}
+	}
+	if is_callback_ptr && val_node.kind == .prefix
+		&& val_node.op == .amp {
+		slot := g.a.child_node(&val_node, 0)
+		if slot.kind == .index && slot.children_count == 2
+			&& g.a.child_node(slot, 1).kind == .int_literal {
+			table := g.const_ref_name_from_node(g.a.child_node(slot, 0))
+			if table_id := g.const_vals[table] {
+				if array_fixed_type(unalias_type(g.const_value_type(table, table_id))) != none {
+					// The address is constant even if the table is populated at startup.
+					g.writeln('${linkage_attr}const ${ct} const ${qname} = ${expr_str};')
+					g.tc.cur_module = old_module
+					return
+				}
+			}
 		}
 	}
 	if !is_static_const {
@@ -29691,6 +29941,17 @@ fn (mut g FlatGen) write_fixed_array_initializer(mut builder strings.Builder, va
 		if g.write_fixed_array_value_initializer(mut builder, val_id, fixed) {
 			return true
 		}
+	}
+	if node.kind == .prefix && node.op == .mul && node.children_count == 1
+		&& g.a.child_node(&node, 0).kind == .ident {
+		// C cannot initialize an array with `*x`, the value of a `for mut x` variable.
+		len_text := trimmed_space(g.fixed_array_len_value(fixed))
+		if !cgen_decimal_text(len_text) {
+			return false
+		}
+		g.write_fixed_array_value_initializer_from_text(mut builder, '(${g.expr_to_string(val_id)})',
+			fixed)
+		return true
 	}
 	if node.kind == .postfix && node.children_count > 0 {
 		return g.write_fixed_array_initializer(mut builder, g.a.child(&node, 0), fixed)
@@ -30217,7 +30478,7 @@ fn (mut g FlatGen) is_const_expr_inner(id flat.NodeId, mut visiting map[int]bool
 			// A param or local is never a compile-time constant, even when a const
 			// with the same name exists in this or another module.
 			!g.ident_is_local_binding(node.value)
-				&& g.const_ref_is_static(node.value, mut visiting)
+				&& g.const_ref_is_static(g.const_ref_name_from_node(node), mut visiting)
 		}
 		.selector {
 			const_name := g.const_ref_name_from_node(node)
@@ -30290,8 +30551,7 @@ fn (mut g FlatGen) cast_target_is_interface(target_type_id u32) bool {
 	return cgen_unalias_type(g.tc.parse_type(target_type_id)) is types.Interface
 }
 
-fn (mut g FlatGen) const_ref_is_static(name string, mut visiting map[int]bool) bool {
-	const_name := g.const_ref_name(name)
+fn (mut g FlatGen) const_ref_is_static(const_name string, mut visiting map[int]bool) bool {
 	if const_name.len == 0 {
 		return false
 	}
@@ -30580,7 +30840,12 @@ fn (mut g FlatGen) gen_prefix_op_operand(op flat.Op, child_id flat.NodeId) {
 	if op == .amp && g.gen_string_index_address(child_id) {
 		return
 	}
+	child := g.a.nodes[int(child_id)]
 	g.write(g.op_str(op))
+	// Avoid merging - -x into --x (decrement) and + +x into ++x (increment).
+	if op in [.minus, .plus] && child.kind == .prefix && child.op == op {
+		g.write(' ')
+	}
 	if op == .minus {
 		if literal := g.negated_long_long_literal(child_id) {
 			g.write(numeric_literal_c_text(&literal))
@@ -30588,7 +30853,6 @@ fn (mut g FlatGen) gen_prefix_op_operand(op flat.Op, child_id flat.NodeId) {
 			return
 		}
 	}
-	child := g.a.nodes[int(child_id)]
 	needs_paren := child.kind in [.infix, .in_expr]
 	if needs_paren {
 		g.write('(')

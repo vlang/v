@@ -10,7 +10,8 @@ If no PACKAGEs, the packages listed in the `v.mod` file are installed instead.
 Options:
   --vpm        [Default] Install from vpm
   --git        Install from git repository url
-  --hg         Install from mercurial repository url
+  --hg         Install from a Mercurial repository URL. Reinstalls preserve
+               uncommitted changes, shelves and unpublished commits, even with --force.
   --help, -h   Prints the help menu
   --once       Only install the package if it was not previously installed
   --locked     Fail rather than resolve a dependency differently from the

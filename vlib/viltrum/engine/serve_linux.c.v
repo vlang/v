@@ -46,29 +46,59 @@ fn (mut cc ConnCount) release() {
 // serve runs one epoll worker per CPU, each with its own SO_REUSEPORT listener, and
 // blocks until SIGINT/SIGTERM or opts.stop asks it to stop.
 pub fn serve(addr string, r &router.Router, opts Options) ! {
-	serve_listeners([Listener{
+	serve_workers([Listener{
 		addr: addr
-	}], r, opts)!
+	}], r, opts, unsafe { nil })!
 }
 
 // serve_listeners is serve for several addresses at once, cleartext or TLS: every
 // worker listens on all of them. Certificates are loaded before any socket opens,
 // so a bad path fails here rather than in the workers.
+// tls_record_path names where TLS 1.3 records get sealed, for the startup line. It
+// reads /sys/module/tls because a container cannot autoload the module, so its absence
+// at startup means the kernel will not take the records (RFC: mbedtls carries them).
+fn tls_record_path(own bool) string {
+	if own {
+		return 'tls records: own stack'
+	}
+	if no_ktls_env() {
+		return 'tls records: mbedtls (kTLS off by VILTRUM_NO_KTLS)'
+	}
+	if os.exists('/sys/module/tls') {
+		return 'tls records: kernel (kTLS)'
+	}
+	return 'tls records: mbedtls (tls kernel module not loaded)'
+}
+
 pub fn serve_listeners(listeners []Listener, r &router.Router, opts Options) ! {
 	if listeners.len == 0 {
 		return error('viltrum: no listeners')
 	}
-	mut tls := false
+	mut ops := unsafe { &TlsOps(nil) }
+	mut own := false
 	for ln in listeners {
 		if t := ln.tls {
-			if !tls {
+			if isnil(ops) {
 				tls_init()!
-				tls = true
+				ops = new_tls_ops()
 			}
+			own = own || t.own_stack
 			mut probe := new_tls_server(t, false, ln.http2)!
 			probe.free()
 		}
 	}
+	if !isnil(ops) {
+		// one startup line naming where TLS records are made, so a run can tell kernel
+		// (kTLS) from mbedtls software records without a packet capture
+		eprintln('[viltrum] ${tls_record_path(own)}')
+	}
+	serve_workers(listeners, r, opts, ops)!
+}
+
+// serve_workers runs the workers. tls is the table of the TLS and HTTP/3 code (tls_ops_linux.c.v),
+// nil when no listener has a certificate: only serve_listeners passes one, so an app that
+// calls serve alone does not link that code.
+fn serve_workers(listeners []Listener, r &router.Router, opts Options, tls &TlsOps) ! {
 	n := worker_count(opts.workers)
 	mut stop := if isnil(opts.stop) { new_stop() } else { opts.stop }
 	mut lns := listeners.clone()
@@ -109,16 +139,16 @@ pub fn serve_listeners(listeners []Listener, r &router.Router, opts Options) ! {
 		return err
 	}
 	mut threads := []thread{}
-	// one worker per CPU of the mask: worker i stays on the i-th, its cache and its
-	// connections with it. With fewer workers the scheduler places them.
+	// one worker per CPU of the mask: while it is busy (Pin) worker i stays on the i-th, its
+	// cache and its connections with it. With fewer workers the scheduler places them.
 	mask := affinity()
 	pin := opts.pin_workers && env_int('VILTRUM_PIN', 1) != 0 && mask_cpus(mask) == n
 	for i in 1 .. n {
 		cpu := if pin { nth_cpu(mask, i) } else { -1 }
-		threads << spawn run_worker(i, cpu, lfds[i], lns, r, opts, hub, mut stop, mut count)
+		threads << spawn run_worker(i, cpu, lfds[i], lns, r, opts, tls, hub, mut stop, mut count)
 	}
 	cpu0 := if pin { nth_cpu(mask, 0) } else { -1 }
-	run_worker(0, cpu0, lfds[0], lns, r, opts, hub, mut stop, mut count)
+	run_worker(0, cpu0, lfds[0], lns, r, opts, tls, hub, mut stop, mut count)
 	if pin {
 		set_affinity(mask) // worker 0 ran on the caller's thread: give it its CPUs back
 	}
@@ -169,11 +199,28 @@ fn set_affinity(mask []u64) {
 	}
 }
 
-// pin_cpu keeps the calling thread on one CPU; a refusal (seccomp) leaves it unpinned.
-fn pin_cpu(cpu int) {
+// pin_cpu puts the calling thread on one CPU; a refusal (seccomp) leaves it unpinned.
+fn pin_cpu(cpu int) Pin {
 	mut one := []u64{len: 16}
 	one[cpu / 64] = u64(1) << (cpu % 64)
+	all := affinity()
 	set_affinity(one)
+	return Pin{
+		own: one
+		all: all
+		on:  true
+	}
+}
+
+// follow puts the calling thread where p.on says. A thread whose mask is no longer the one
+// p gave it was moved from outside (taskset -p): it stays there, and p lets go for good.
+fn (mut p Pin) follow() {
+	last := if p.on { p.all } else { p.own }
+	if affinity() != last {
+		p.own = []u64{} // cold: once in a worker's life
+		return
+	}
+	set_affinity(if p.on { p.own } else { p.all })
 }
 
 // env_int reads a numeric VILTRUM_* knob, def when unset or not a number.

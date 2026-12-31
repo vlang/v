@@ -249,7 +249,9 @@ fn encode_server_name_extension(hostname string) ![]u8 {
 
 // parse_server_name_extension_client validates RFC 6066's ServerNameList
 // framing and reports whether it contains a host_name entry. Unknown name
-// types remain structurally parseable and are ignored by this v1 server.
+// types remain structurally parseable and are ignored by this v1 server. A name
+// type given twice breaks RFC 6066 section 3 in an otherwise well-formed list, and
+// carries the QUIC code of an illegal_parameter alert (RFC 9846 section 6).
 fn parse_server_name_extension_client(data []u8) !bool {
 	if data.len < 2 {
 		return error('quic: server_name (client) truncated: missing ServerNameList length')
@@ -271,14 +273,15 @@ fn parse_server_name_extension_client(data []u8) !bool {
 		name_type := data[cursor]
 		name_len := int((u32(data[cursor + 1]) << 8) | u32(data[cursor + 2]))
 		cursor += 3
-		if name_len == 0 {
+		// Only a host_name must not be empty; a name of another type is not read here.
+		if name_len == 0 && name_type == 0 {
 			return error('quic: server_name (client) name must not be empty')
 		}
 		if cursor + name_len > data.len {
 			return error('quic: server_name (client) name declares ${name_len} bytes exceeding the remaining list')
 		}
 		if seen_types[name_type] {
-			return error('quic: server_name (client) contains duplicate name type ${name_type}')
+			return handshake_error(.illegal_parameter, 'quic: server_name (client) contains duplicate name type ${name_type}')
 		}
 		seen_types[name_type] = true
 		if name_type == 0 {
@@ -674,8 +677,8 @@ pub:
 
 // parse_client_hello parses a ClientHello handshake message BODY. Validates
 // only what has no caller-dependent state: legacy_version, the
-// cipher_suites/legacy_compression_methods vector shapes, and
-// legacy_session_id -- RFC 9001 §8.4: "A server SHOULD treat the receipt of
+// cipher_suites/legacy_compression_methods vector shapes, the extension list
+// (no type twice), supported_versions, and legacy_session_id -- RFC 9001 §8.4: "A server SHOULD treat the receipt of
 // a TLS ClientHello with a non-empty legacy_session_id field as a
 // connection error of type PROTOCOL_VIOLATION" (this file's own
 // build_client_hello doc comment already states the identical requirement
@@ -686,24 +689,34 @@ pub:
 // cross-checks, and rejecting the four server-only transport parameters a
 // client must never send) is the caller's job -- the same division of
 // labor process_encrypted_extensions already uses for EncryptedExtensions.
+//
+// It also refuses a ClientHello that does not offer TLS 1.3 with a protocol_version
+// alert: one with no supported_versions extension (RFC 9846 Appendix E.2: this server
+// supports only TLS 1.3) and one whose list lacks 0x0304 (the alert RFC 9846 §6 defines
+// as a version that is "recognized but not supported"), as it does for a legacy_version
+// other than 0x0303 (§4.2.2). That check comes before the session ID and compression
+// rules, which hold for TLS 1.3 only; a compression list other than [0] is an
+// illegal_parameter alert.
 pub fn parse_client_hello(body []u8) !ParsedClientHello {
 	if body.len < 2 + 32 + 1 {
 		return error('quic: truncated ClientHello: need at least 35 bytes for the fixed prefix, have ${body.len}')
 	}
 	if body[0] != 0x03 || body[1] != 0x03 {
-		return error('quic: ClientHello legacy_version must be 0x0303, got 0x${body[0]:02x}${body[1]:02x}')
+		return handshake_error(.protocol_version, 'quic: ClientHello legacy_version must be 0x0303, got 0x${body[0]:02x}${body[1]:02x}')
 	}
 	random := body[2..34].clone()
 	mut cursor := 34
 	session_id_len := int(body[cursor])
 	cursor += 1
-	if session_id_len != 0 {
-		return error_with_code('quic: ClientHello legacy_session_id must be empty (RFC 9001 §8.4)', int(quic_error_protocol_violation))
-	}
-
-	if body.len < cursor + 2 {
+	// The rules for the session ID, the compression list and the extensions hold for
+	// TLS 1.3 only, so they are applied once supported_versions is known, below: a
+	// well-formed ClientHello that does not offer TLS 1.3 is refused for its version
+	// first. A fault in the vector shapes or the extension list (a repeated extension
+	// type, a bad length) is found while reading them, before supported_versions.
+	if body.len < cursor + session_id_len + 2 {
 		return error('quic: truncated ClientHello after legacy_session_id')
 	}
+	cursor += session_id_len
 	suites_len := int((u32(body[cursor]) << 8) | u32(body[cursor + 1]))
 	cursor += 2
 	if suites_len == 0 || suites_len % 2 != 0 {
@@ -728,25 +741,46 @@ pub fn parse_client_hello(body []u8) !ParsedClientHello {
 	if body.len < cursor + compression_len {
 		return error('quic: truncated ClientHello legacy_compression_methods')
 	}
-	// RFC 8446 §4.1.2: "For every TLS 1.3 ClientHello, this vector MUST
+	// RFC 9846 §4.2.2: "For every TLS 1.3 ClientHello, this list MUST
 	// contain exactly one byte, set to zero" -- the offering side's mirror
 	// of parse_server_hello's fixed single-byte legacy_compression_method
 	// check (a server only ever selects, never offers, one, so that side
 	// has no vector wrapper at all).
-	if compression_len != 1 || body[cursor] != 0 {
-		return error('quic: ClientHello legacy_compression_methods must be exactly [0], got ${compression_len} bytes')
-	}
+	compression_is_null := compression_len == 1 && body[cursor] == 0
 	cursor += compression_len
 
-	if body.len < cursor + 2 {
-		return error('quic: truncated ClientHello: missing extensions length')
+	// A TLS 1.2 ClientHello may end here, with no extension block at all.
+	mut extensions := []TlsExtension{}
+	if body.len != cursor {
+		if body.len < cursor + 2 {
+			return error('quic: truncated ClientHello: missing extensions length')
+		}
+		extensions_len := int((u32(body[cursor]) << 8) | u32(body[cursor + 1]))
+		cursor += 2
+		if cursor + extensions_len != body.len {
+			return error('quic: ClientHello extensions length ${extensions_len} does not match remaining body ${body.len - cursor}')
+		}
+		extensions = parse_extension_list(body[cursor..])!
 	}
-	extensions_len := int((u32(body[cursor]) << 8) | u32(body[cursor + 1]))
-	cursor += 2
-	if cursor + extensions_len != body.len {
-		return error('quic: ClientHello extensions length ${extensions_len} does not match remaining body ${body.len - cursor}')
+
+	// A legacy_version other than 0x0303 is refused above (RFC 9846 §4.2.2). Here a
+	// ClientHello with no supported_versions extension (Appendix E.2: the server supports
+	// only TLS 1.3) or with one that lacks 0x0304 (§6, "recognized but not supported")
+	// gets a protocol_version alert.
+	versions_ext := find_extension(extensions, ext_supported_versions) or {
+		return handshake_error(.protocol_version, 'quic: ClientHello did not offer TLS 1.3: it has no supported_versions extension')
 	}
-	extensions := parse_extension_list(body[cursor..])!
+	offered_versions := parse_supported_versions_from_client(versions_ext.data)!
+	if tls_version_1_3 !in offered_versions {
+		return handshake_error(.protocol_version, 'quic: ClientHello did not offer TLS 1.3')
+	}
+	if session_id_len != 0 {
+		return error_with_code('quic: ClientHello legacy_session_id must be empty (RFC 9001 §8.4)', int(quic_error_protocol_violation))
+	}
+	// RFC 9846 §4.2.2: for a TLS 1.3 ClientHello this list is exactly one byte, zero.
+	if !compression_is_null {
+		return handshake_error(.illegal_parameter, 'quic: ClientHello legacy_compression_methods must be exactly [0]')
+	}
 
 	return ParsedClientHello{
 		random:        random

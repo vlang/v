@@ -1953,10 +1953,22 @@ pub fn (mut tc TypeChecker) check_semantics_opt(want_parallel bool) bool {
 			return false
 		}
 	}
+	// The node indexes are not trusted after the check, so find these before it.
+	incomplete_maps := tc.maps_with_missing_values()
+	defer {
+		if tc.errors.len == error_count {
+			tc.report_unvisited_map_missing_values(incomplete_maps)
+		}
+	}
 	// Semantic workers and their generic-body forks inherit this completed scan.
 	// A negative answer must not rescan the program in every disposable fork.
 	tc.comptime_methods_loop_exists()
 	tc.timing_profile('  [ttime]   ck preflights    ${f64(pfsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
+	$if ownership ? {
+		if tc.autofree_mode && tc.errors.len == error_count {
+			tc.ownership_settle_return_summaries(want_parallel && !checker_serial_only())
+		}
+	}
 	if !want_parallel || checker_serial_only() {
 		if tc.scope_parallel_check_workers {
 			tc.check_semantics_scoped_serial()
@@ -2036,6 +2048,7 @@ fn (mut tc TypeChecker) finish_semantic_checks(final_file string, final_module s
 // bodies. It is used by the function-level incremental compiler after it has
 // proven that every top-level declaration is unchanged.
 pub fn (mut tc TypeChecker) check_semantics_selected(selected map[string]bool) {
+	error_count := tc.errors.len
 	tc.resolution_type_mode = false
 	tc.check_duplicate_fn_declarations()
 	tc.check_export_attrs()
@@ -2049,7 +2062,20 @@ pub fn (mut tc TypeChecker) check_semantics_selected(selected map[string]bool) {
 			selected_items << item
 		}
 	}
+	// The other bodies are unchanged since their check, so search only the selected ones.
+	mut incomplete_maps := []i32{}
+	for item in selected_items {
+		for id in item.range_lo .. item.fn_idx {
+			node := tc.a.node(flat.NodeId(id))
+			if node.kind == .map_init && tc.map_keys_with_missing_values(*node).len > 0 {
+				incomplete_maps << id
+			}
+		}
+	}
 	tc.check_fn_items_serial(selected_items)
+	if tc.errors.len == error_count {
+		tc.report_unvisited_map_missing_values(incomplete_maps)
+	}
 	tc.node_indexes_trusted = false
 	tc.resolution_type_mode = true
 }
@@ -3807,6 +3833,7 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 			|| tc.is_container_layout_error(err.msg)
 			|| tc.is_container_type_error(err.msg)
 			|| is_concrete_ownership_error(err)
+			|| is_concrete_index_type_error(err)
 			|| is_concrete_index_move_error(err) {
 			kept << err
 		} else if is_unsafe_call_diagnostic(err)
@@ -3959,6 +3986,18 @@ fn (tc &TypeChecker) is_concrete_ordering_error(err TypeError, fn_idx int) bool 
 fn is_concrete_ownership_error(err TypeError) bool {
 	return err.msg.contains('requires ownership destruction but has no `clone()` method')
 		&& !err.msg.contains('`voidptr`')
+}
+
+// is_concrete_index_type_error keeps the index diagnostic deferred while the
+// generic receiver could still have been a map.
+fn is_concrete_index_type_error(err TypeError) bool {
+	if err.kind != .cannot_index || err.msg.contains('`voidptr`') || err.msg.contains('`unknown`') {
+		return false
+	}
+	return err.msg.starts_with('invalid key: expected `')
+		|| err.msg.ends_with(' does not support indexing')
+		|| err.msg.starts_with('non-integer string index `')
+		|| (err.msg.starts_with('non-integer index `') && err.msg.contains('(array type `['))
 }
 
 // is_concrete_index_move_error reports whether `err` is a use of a collection
@@ -4775,6 +4814,7 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 		tc.check_generic_fn_body(node, fn_idx, generic_params)
 	}
 	if !fast_valid_build {
+		tc.check_overflow_attribute(flat.NodeId(fn_idx), node)
 		if has_body {
 			tc.check_noreturn_fn_semantics(flat.NodeId(fn_idx), node, module_name)
 			tc.check_unreachable_after_noreturn_call(node)
@@ -4788,7 +4828,7 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 			}
 			tc.check_fn_bare_generic_fntype_params(node)
 		}
-		is_disabled_stub := node.value in tc.a.disabled_fns
+		is_disabled_stub := tc.is_disabled_fn(node.value)
 		// A terminal propagation whose payload still contains a generic placeholder
 		// and return control flow guarded by a generic `$if` are lowered against the
 		// concrete specialization. Keep those narrow deferrals without suppressing
@@ -5566,7 +5606,7 @@ fn (tc &TypeChecker) fn_body_read_names(node flat.Node, candidate_names map[stri
 
 fn (mut tc TypeChecker) record_unused_fn_params(node flat.Node) {
 	if tc.node_is_from_translated_file(node) || node.op == .arrow
-		|| node.value in tc.a.disabled_fns
+		|| tc.is_disabled_fn(node.value)
 		|| (is_regular_v_test_file(tc.cur_file) && is_v_test_fn_name(node.value)) {
 		return
 	}
@@ -6425,6 +6465,30 @@ fn (mut tc TypeChecker) clone_parallel_worker_node_caches(items []CheckWorkItem)
 				tc.expr_type_values[idx] = tc.cached_check_type_promotion(tc.expr_type_values[idx], mut cache, true, false) or {
 					tc.promote_check_type(*tc.expr_type_values[idx])
 				}
+			}
+		}
+	}
+}
+
+// adopt_transform_fork_errors appends the errors that `fork`, the checker of a transform
+// worker or scoped batch, recorded, copied out of its arena, in the order it recorded them.
+// An error already recorded with the same message at the same place is skipped. The node of
+// an error at or after `base_nodes`, which the worker made, moves by `node_shift`.
+pub fn (mut tc TypeChecker) adopt_transform_fork_errors(fork &TypeChecker, base_nodes int, node_shift int) {
+	if voidptr(fork) == voidptr(tc) {
+		return
+	}
+	for err in fork.errors {
+		if tc.errors.any(it.msg == err.msg && it.pos == err.pos) {
+			continue
+		}
+		copied := clone_parallel_type_error(err)
+		tc.errors << TypeError{
+			...copied
+			node: if int(err.node) >= base_nodes {
+				flat.NodeId(int(err.node) + node_shift)
+			} else {
+				err.node
 			}
 		}
 	}

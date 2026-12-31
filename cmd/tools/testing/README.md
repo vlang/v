@@ -49,3 +49,10 @@ keep their existing settings. So do `-stats` sessions, where the compiler launch
 Resume records replace the previous record only after the new contents are complete.
 On Windows, saving retries temporary sharing errors for about half a second. A refused
 replacement preserves the previous record and reports a failed test.
+
+`-seed <u64|random>` fixes the seed of a session; `VTEST_SEED` is the fallback, and the
+option wins when both are given. `random` or `0` draws one seed for the whole session.
+The runner exports `VTEST_SEED` to every test process, so a fuzz test repeats its input,
+and keeps a drawn seed in `VTEST_RESUME_DIR`, so retries and resumed runs reuse it. A
+failure and a `-stats` session print `seed: <n> (rerun with -seed <n>)`. Without a seed,
+nothing is exported and nothing is drawn.

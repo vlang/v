@@ -60,6 +60,9 @@ const return_buffer_home = 56
 // An adjacent arithmetic instruction or comparison extends this operand.
 const extended_operand_home = 57
 
+// A local whose address may be replaced by the key's existing spill.
+const lookup_key_home = 58
+
 // A float value's home is d8-d15, recorded above the integer register numbers.
 const float_home_base = 64
 
@@ -485,6 +488,22 @@ fn (mut g Gen) regalloc_mark_crossing(index int) {
 	}
 }
 
+// A lookup borrows its key only for the duration of the call. Only the
+// key qualifies since map__get may return the fallback pointer.
+fn (g &Gen) lookup_key_local(ids []ssa.ValueID, i int) bool {
+	if i + 2 >= ids.len { return false }
+	local := ids[i]
+	v := g.m.values[ids[i + 2]]
+	if v.kind != .instruction { return false }
+	call := g.m.instrs[v.index]
+	if call.op != .call || call.operands.len < 3 || call.operands[2] != local {
+		return false
+	}
+	ref := g.m.values[call.operands[0]]
+	return ref.kind == .func_ref && ref.name in ['map__get', 'map__get_check', 'map__get_key_check',
+		'map__exists', 'v_map_find']
+}
+
 // regalloc_function assigns registers for one function and returns how many
 // callee-saved pairs its prologue must save. The per-value and per-block tables
 // are arrays reused across functions: this runs once per function of the
@@ -583,6 +602,12 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 				g.ra_value_block[int(val_id) - g.slot_value_base] = bi
 				g.regalloc_add_interval(val_id, pos)
 				g.ra_list[g.ra_list.len - 1].folded_home = folded_copy_home
+			} else if instr.op == .alloca && instr.operands.len == 0
+				&& g.lookup_key_local(g.m.blocks[blk_id].instrs, vi) {
+				// SSA use lists are released before emission. Count references during
+				// the normal operand scan without allocating a register for the address.
+				g.regalloc_add_interval(val_id, pos)
+				g.ra_list[g.ra_list.len - 1].folded_home = lookup_key_home
 			} else if g.regalloc_eligible(val_id, instr) {
 				g.ra_value_block[int(val_id) - g.slot_value_base] = bi
 				g.regalloc_add_interval(val_id, pos)
@@ -626,6 +651,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		} else {
 			g.ra_block_last[bi] + 1
 		}
+		g.ra_incoming_end[bi] = entry_prefix
 		for val_id in g.m.blocks[blk_id].instrs {
 			val := g.m.values[val_id]
 			if val.kind == .instruction {
@@ -802,20 +828,25 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		last_read := 2 * iv.end + int(iv.crosses)
 		range_clobber_free := !starts_at_clobber && (clobber == g.ra_clobbers.len || last_read <= g.ra_clobbers[clobber])
 		if range_clobber_free || iv.clobber_free {
+			// After a clobber, any parameter still needed must already have
+			// a separate home. Only use the defining block's limit for local
+			// intervals, since a widened interval may cover another path.
+			bi := g.ra_value_block[iv.value - g.slot_value_base]
+			released := !iv.crosses && iv.start >= g.ra_incoming_end[bi]
+			first_arg := if released { 1 } else { first_free_arg }
 			// A direct call reads scalar arguments in ABI order. Place the
 			// last use in its destination if no earlier argument can overwrite it.
 			if !iv.crosses && clobber < g.ra_clobbers.len && last_read == g.ra_clobbers[clobber] {
-				bi := g.ra_value_block[iv.value - g.slot_value_base]
 				ids := g.m.blocks[func.blocks[bi]].instrs
 				call := g.m.instrs[g.m.values[ids[iv.end - g.ra_block_first[bi]]].index]
 				arg := g.scalar_call_register(call, iv.value)
 				// x0 is reserved between calls. An incoming parameter can
 				// still own it until the last instruction before the call.
-				if arg == 0 && (!retained_x0 || iv.start + 1 == iv.end) {
+				if arg == 0 && (!retained_x0 || released || iv.start + 1 == iv.end) {
 					g.regalloc_assign_home(iv.value, 1, 0)
 					continue
 				}
-				if arg >= first_free_arg && busy_until[11 - arg] <= iv.start {
+				if arg >= first_arg && busy_until[11 - arg] <= iv.start {
 					g.regalloc_assign_home(iv.value, arg + 1, 0)
 					busy_until[11 - arg] = iv.end
 					continue
@@ -825,7 +856,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			for i in 0 .. busy_until.len {
 				// x7 down to x1, encoded as 8 down to 2. A last use at
 				// a call can overlap an earlier argument register write.
-				if i >= 4 && (!range_clobber_free || 11 - i < first_free_arg || (clobber < g.ra_clobbers.len
+				if i >= 4 && (!range_clobber_free || 11 - i < first_arg || (clobber < g.ra_clobbers.len
 					&& 2 * iv.end == g.ra_clobbers[clobber])) {
 					break
 				}
@@ -1285,8 +1316,10 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 				arg := g.m.values[operand]
 				if arg.kind == .argument && arg.index >= 0 && arg.index < g.param_uses.len {
 					g.param_uses[arg.index].count++
-					// Initial stores may share the prologue spill with a local.
-					if instr.op == .store && i == 0 {
+					// A field cannot share the parameter spill like a whole
+					// local can. Read the incoming register directly if still live.
+					if instr.op == .store && i == 0 && instr.operands.len == 2
+						&& !g.is_local_field(instr.operands[1]) {
 						g.param_uses[arg.index].stored = true
 					}
 					if !incoming_live || instr.op == .phi || g.param_uses[arg.index].stored {
@@ -1297,6 +1330,7 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			continue
 		}
 		g.ra_list[index].uses++
+		if g.ra_list[index].folded_home == lookup_key_home { continue }
 		address_use := (instr.op == .load && i == 0) || (instr.op == .store && i == 1
 			&& instr.operands[0] != operand_id)
 		if address_use && !incoming_live { g.ra_list[index].after_clobber = true }
@@ -1414,6 +1448,7 @@ fn (mut g Gen) ensure_regalloc_tables(func &ssa.Function) {
 		new_len := arm64_max_int(func.blocks.len, arm64_max_int(16, g.ra_block_first.len * 2))
 		g.ra_block_first = []int{len: new_len}
 		g.ra_block_last = []int{len: new_len}
+		g.ra_incoming_end = []int{len: new_len}
 		g.ra_clobber_start = []int{len: new_len + 1}
 		g.ra_pred_start = []int{len: new_len + 1}
 		g.ra_live_stamp = []int{len: new_len}

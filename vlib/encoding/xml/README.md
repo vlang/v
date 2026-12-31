@@ -22,6 +22,7 @@ There are three different ways to parse an XML Document:
 1. Pass the entire XML document as a string to `XMLDocument.from_string`.
 2. Specify a file path to `XMLDocument.from_file`.
 3. Use a source that implements `io.Reader` and pass it to `XMLDocument.from_reader`.
+   A reader can return parts of a tag or declaration across multiple reads.
 
 ```v
 import encoding.xml
@@ -74,7 +75,10 @@ Check the `get_element...` methods defined on the XMLDocument struct.
 Parsing decodes predefined entities, decimal and hexadecimal character references, and
 entities declared in the document's internal DTD in text and attribute values. Unknown entities
 and references to invalid XML characters produce an error. Numeric references to whitespace
-are preserved, including at the edges of text nodes. CDATA is left unchanged.
+are preserved, including at the edges of text nodes. CDATA sections must start with
+`<![CDATA[`. The parser preserves their contents, including leading and trailing whitespace.
+Internal DTD entity values also decode decimal and hexadecimal character references.
+The expansion limit counts the decoded UTF-8 bytes each time the entity is used.
 Literal formatting whitespace is trimmed at element boundaries. Comments and CDATA split
 text fragments without removing separator whitespace inside the same text run.
 

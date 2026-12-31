@@ -47,19 +47,18 @@ fn main() {
 	println('ok')
 }
 ") or { panic(err) }
-	output := os.join_path(root, 'output.c')
+	program := os.join_path(root, 'probe')
 	flags := ['-nocache', '-gc', 'none', '-enable-globals']
-	generated := cmdexec.run(@VEXE, [...flags, '-o', output, source])
-	assert generated.exit_code == 0, generated.output
-	code := os.read_file(output) or { panic(err) }
+	result := cmdexec.run(@VEXE, [...flags, '-b', 'c', '-o', program, 'run', source])
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space().ends_with('\nok') || result.output.trim_space() == 'ok', result.output
+	code := os.read_file(program + '.c') or { panic(err) }
 	assert !code.contains('const u8 tables__unused_table['), code
 	assert code.contains('const u8 tables__retained_table['), code
 	assert code.contains('tables__used_table['), code
 	assert code.contains('tables__initializer_table['), code
 	assert code.contains('tables__side_effect_only = tables__seed();'), code
-	result := cmdexec.run(@VEXE, [...flags, 'run', source])
-	assert result.exit_code == 0, result.output
-	assert result.output.trim_space().ends_with('\nok') || result.output.trim_space() == 'ok', result.output
+	output := os.join_path(root, 'output.c')
 	retained := cmdexec.run(@VEXE, [...flags, '-no-skip-unused', '-o', output, source])
 	assert retained.exit_code == 0, retained.output
 	all_code := os.read_file(output) or { panic(err) }
@@ -89,7 +88,6 @@ int read_native_table(void) { return tables__native_table[1]; }
 	compiled := cmdexec.run(cc, ['-c', native_source, '-o', native_object])
 	assert compiled.exit_code == 0, compiled.output
 	source := os.join_path(root, 'main.c.v')
-	output := os.join_path(root, 'output.c')
 	for mode in ['directive', '-cflags', '-ldflags'] {
 		directive := if mode == 'directive' { '#flag @DIR/native.c\n' } else { '' }
 		os.write_file(source, 'module main
@@ -104,11 +102,10 @@ fn main() {
 ') or { panic(err) }
 		mut flags := ['-nocache', '-gc', 'none', '-cc', cc, '-no-retry-compilation']
 		if mode != 'directive' { flags << [mode, '"${native_object}"'] }
-		generated := cmdexec.run(@VEXE, [...flags, '-o', output, source])
-		assert generated.exit_code == 0, '${mode}: ${generated.output}'
-		code := os.read_file(output) or { panic(err) }
-		assert code.contains('const i32 tables__native_table['), '${mode}: missing native-only constant'
-		result := cmdexec.run(@VEXE, [...flags, 'run', source])
+		program := os.join_path(root, 'probe_${mode}')
+		result := cmdexec.run(@VEXE, [...flags, '-b', 'c', '-o', program, 'run', source])
 		assert result.exit_code == 0, '${mode}: ${result.output}'
+		code := os.read_file(program + '.c') or { panic(err) }
+		assert code.contains('const i32 tables__native_table['), '${mode}: missing native-only constant'
 	}
 }

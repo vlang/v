@@ -4243,6 +4243,15 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
 	top_space_head, top_space_tail, top_space_valid := source_type_syntax_top_space(raw)
 	tuple_like := raw.starts_with('(') && raw.ends_with(')')
 	first_close := raw.index_u8(`]`)
+	// first_bracket_end is the close that matches the first `[` when the text is
+	// balanced. The fixed array length can contain nested brackets, as in
+	// `[64 - sizeof([4]u64) % 64]u8`, so the first `]` is not always the end.
+	// Unbalanced text keeps the legacy first-`]` behavior.
+	first_bracket_end := if bracket >= 0 && bracket_end < raw.len {
+		bracket_end
+	} else {
+		first_close
+	}
 	mut top_level_dot := -1
 	mut top_dot_depth := 0
 	for i, c in raw {
@@ -4517,8 +4526,8 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
 		function_space_prefix:              raw.starts_with('fn ')
 		spaced:                             spaced
 		first_bracket_closed:               first_close > 0
-		first_bracket_base:                 if first_close > 0 {
-			source_type_syntax_child_range_id(id, raw, first_close + 1, raw.len)
+		first_bracket_base:                 if first_bracket_end > 0 {
+			source_type_syntax_child_range_id(id, raw, first_bracket_end + 1, raw.len)
 		} else {
 			u32(0)
 		}
@@ -4573,8 +4582,8 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
 		} else {
 			false
 		}
-		first_bracket_prefix:               if first_close > 0 {
-			source_type_syntax_child_range_id(id, raw, 0, first_close + 1)
+		first_bracket_prefix:               if first_bracket_end > 0 {
+			source_type_syntax_child_range_id(id, raw, 0, first_bracket_end + 1)
 		} else {
 			u32(0)
 		}
@@ -4597,6 +4606,8 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
 		legacy_parameter_mut_type:          legacy_parameter_mut_type
 		first_bracket_length:               if bracket < 0 && first_close < 0 {
 			clean_id
+		} else if bracket >= 0 && first_bracket_end > bracket {
+			source_type_syntax_child_id(id, raw, source_type_query_trim(raw[bracket + 1..first_bracket_end]))
 		} else {
 			source_type_syntax_child_id(id, raw, source_type_query_trim(raw.all_after('[').all_before(']')))
 		}
@@ -4637,8 +4648,8 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
 		} else {
 			source_type_syntax_child_id(id, raw, raw.replace('fn (', 'fn('))
 		}
-		first_bracket_raw_inner:            if bracket >= 0 && first_close > bracket {
-			source_type_syntax_child_range_id(id, raw, bracket + 1, first_close)
+		first_bracket_raw_inner:            if bracket >= 0 && first_bracket_end > bracket {
+			source_type_syntax_child_range_id(id, raw, bracket + 1, first_bracket_end)
 		} else {
 			u32(0)
 		}
@@ -4699,8 +4710,8 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
 		c_fixed_typedef_length:             c_fixed_typedef_length
 		c_fixed_typedef_valid:              c_fixed_typedef_valid
 		fixed_array_query_length:           if raw.starts_with('[') {
-			if first_close > 1 {
-				source_type_syntax_child_range_id(id, raw, 1, first_close)
+			if first_bracket_end > 1 {
+				source_type_syntax_child_range_id(id, raw, 1, first_bracket_end)
 			} else {
 				u32(0)
 			}

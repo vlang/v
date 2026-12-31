@@ -497,9 +497,70 @@ struct EncoderMapKey[K] {
 	key  K
 }
 
+fn lexical_string_less(a string, b string) bool {
+	return a < b
+}
+
+fn lexical_map_key_less[K](a EncoderMapKey[K], b EncoderMapKey[K]) bool {
+	return a.name < b.name
+}
+
+fn sift_down_lexical[T](mut items []T, start int, end int, less fn (a T, b T) bool) {
+	mut root := start
+	for {
+		mut child := 2 * root + 1
+		if child > end {
+			break
+		}
+		if child + 1 <= end && less(items[child], items[child + 1]) {
+			child++
+		}
+		if !less(items[root], items[child]) {
+			break
+		}
+		tmp := items[root]
+		items[root] = items[child]
+		items[child] = tmp
+		root = child
+	}
+}
+
+// sort_lexical sorts unique keys in place. V's `.sort` allocates a temporary
+// array of the same size; map keys are unique, so a stable sort is unnecessary.
+fn sort_lexical[T](mut items []T, less fn (a T, b T) bool) {
+	n := items.len
+	for start := n / 2 - 1; start >= 0; start-- {
+		sift_down_lexical[T](mut items, start, n - 1, less)
+	}
+	for end := n - 1; end > 0; end-- {
+		tmp := items[0]
+		items[0] = items[end]
+		items[end] = tmp
+		sift_down_lexical[T](mut items, 0, end - 1, less)
+	}
+}
+
+fn (mut encoder Encoder) encode_map_entry[K, T](val map[K]T, name string, key K) bool {
+	$if T is $option {
+		// `or` would unwrap the payload and discard a present none-valued entry.
+		encoder.encode_key(name)
+		encoder.write_key_separator()
+		encoder.encode_value[T](val[key])
+		return true
+	} $else {
+		item := val[key] or { return false }
+		encoder.encode_key(name)
+		encoder.write_key_separator()
+		encoder.encode_value[T](item)
+		return true
+	}
+}
+
 @[manualfree]
 fn (mut encoder Encoder) encode_map[K, T](val map[K]T) {
-	source_keys := val.keys()
+	// `val.keys()` is the only safe public way to snapshot the map's keys under
+	// `@[manualfree]`: direct map iteration clones string keys without freeing them.
+	mut source_keys := val.keys()
 	defer {
 		// Map string keys are cloned; release their text before the array storage.
 		$if K.unaliased_typ is string {
@@ -510,42 +571,46 @@ fn (mut encoder Encoder) encode_map[K, T](val map[K]T) {
 		raw_source_keys := unsafe { &array(&source_keys) }
 		unsafe { raw_source_keys.free() }
 	}
-	mut keys := []EncoderMapKey[K]{cap: val.len}
-	defer {
-		$if K.unaliased_typ is string {
-			// Names borrow the owned source keys.
-		} $else {
+	encoder.output << `{`
+	encoder.open_items(val.len, false)
+	$if K.unaliased_typ is string {
+		// String keys are already the converted object names, so sort the cloned
+		// keys in place: no second entry array and no formatted name copies.
+		sort_lexical[string](mut source_keys, lexical_string_less)
+		mut written := 0
+		for name in source_keys {
+			if written > 0 {
+				encoder.separate_items(false)
+			}
+			if encoder.encode_map_entry(val, name, name) {
+				written++
+			}
+		}
+	} $else {
+		mut keys := []EncoderMapKey[K]{cap: val.len}
+		defer {
 			for i in 0 .. keys.len {
 				unsafe { keys[i].name.free() }
 			}
+			raw_keys := unsafe { &array(&keys) }
+			unsafe { raw_keys.free() }
 		}
-		// Entries borrow source keys; only the nonstring names are released above.
-		raw_keys := unsafe { &array(&keys) }
-		unsafe { raw_keys.free() }
-	}
-	for i in 0 .. source_keys.len {
-		key := &source_keys[i]
-		keys << EncoderMapKey[K]{
-			name: '${*key}'
-			key:  *key
+		for key in source_keys {
+			keys << EncoderMapKey[K]{
+				name: '${key}'
+				key:  key
+			}
 		}
-	}
-	// Compare the converted object names: integer keys also sort lexically.
-	keys.sort(a.name < b.name)
-	encoder.output << `{`
-	encoder.open_items(val.len, false)
-	for i, entry in keys {
-		if i > 0 {
-			encoder.separate_items(false)
-		}
-		encoder.encode_key(entry.name)
-		encoder.write_key_separator()
-		$if T is $option {
-			// `or` would unwrap the payload and discard a present none-valued entry.
-			encoder.encode_value[T](val[entry.key])
-		} $else {
-			item := val[entry.key] or { continue }
-			encoder.encode_value[T](item)
+		// Compare the converted object names: integer keys also sort lexically.
+		sort_lexical[EncoderMapKey[K]](mut keys, lexical_map_key_less[K])
+		mut written := 0
+		for entry in keys {
+			if written > 0 {
+				encoder.separate_items(false)
+			}
+			if encoder.encode_map_entry(val, entry.name, entry.key) {
+				written++
+			}
 		}
 	}
 	encoder.close_items(val.len, false)
@@ -602,17 +667,23 @@ fn (mut encoder Encoder) encode_sumtype[T](val &T) {
 						encoder.encode_sumtype_time_variant(time.Time(val), 'Time')
 					}
 				} $else $if variant.typ is $struct {
-					if T.name in ['x.json2.Any', 'json2.Any', 'Any'] {
+					// A struct variant with its own `to_json` or `json_str` is written
+					// through it, like a direct value or an array element.
+					$if variant.typ is JsonEncoder || variant.typ is Encodable {
 						variant_value := val
 						encoder.encode_value(variant_value)
-					} else {
-						// A struct alias variant is tagged with the struct's name, like in the
-						// removed module (`Foo` for `type Alias = Foo`).
-						encoder.encode_sumtype_struct_variant(val,
-							sumtype_variant_name(typeof(variant.typ.unaliased_typ).name))
+					} $else {
+						if T.name in ['x.json2.Any', 'json2.Any', 'Any'] {
+							variant_value := val
+							encoder.encode_value(variant_value)
+						} else {
+							// A struct alias variant is tagged with the struct's name, like in the
+							// removed module (`Foo` for `type Alias = Foo`).
+							encoder.encode_sumtype_struct_variant(val,
+								sumtype_variant_name(typeof(variant.typ.unaliased_typ).name))
+						}
 					}
-				} $else $if variant.typ is $map {
-					encoder.encode_value(val)
+					''
 				} $else $if variant.typ is $array_dynamic {
 					if T.name in ['x.json2.Any', 'json2.Any', 'Any'] {
 						variant_value := val
@@ -646,6 +717,10 @@ fn (mut encoder Encoder) encode_sumtype_option_payload[P](payload P) {
 		encoder.encode_null()
 	} $else $if P.unaliased_typ is time.Time {
 		encoder.encode_sumtype_time_variant(time.Time(payload), 'Time')
+	} $else $if P is JsonEncoder || P is Encodable {
+		// Like a struct variant, a set option payload with its own `to_json` or
+		// `json_str` is written through it instead of with a `_type`.
+		encoder.encode_value(payload)
 	} $else $if P.unaliased_typ is $struct {
 		encoder.encode_sumtype_struct_variant(payload, struct_variant_tag[P]())
 	} $else $if P is $array_dynamic {
@@ -1097,14 +1172,16 @@ fn (mut encoder Encoder) encode_struct_field[F](val F, field_info EncoderFieldIn
 @[unsafe]
 fn (mut encoder Encoder) encode_struct_with_embeds[T](val T) {
 	encoder.output << `{`
-	is_first := encoder.encode_embedded_struct_fields[T](val, true, [], [], '')
+	mut used_keys := []string{}
+	is_first := encoder.encode_embedded_struct_fields[T](val, true, mut used_keys, [], '')
 	encoder.close_object(!is_first)
 }
 
 @[unsafe]
 fn (mut encoder Encoder) encode_sumtype_struct_variant_with_embeds[T](val T, variant_name string) {
 	encoder.output << `{`
-	mut is_first := encoder.encode_embedded_struct_fields[T](val, true, [], [], '')
+	mut used_keys := []string{}
+	mut is_first := encoder.encode_embedded_struct_fields[T](val, true, mut used_keys, [], '')
 	is_first = encoder.encode_object_key(is_first, '_type')
 	encoder.encode_string(variant_name)
 	encoder.close_object(!is_first)
@@ -1143,10 +1220,9 @@ fn (mut encoder Encoder) encode_plain_struct_fields[T](val T, was_first bool) bo
 }
 
 @[unsafe]
-fn (mut encoder Encoder) encode_embedded_struct_fields[T](val T, was_first bool, old_used_keys []string, reserved_keys []string, prefix string) bool {
+fn (mut encoder Encoder) encode_embedded_struct_fields[T](val T, was_first bool, mut used_keys []string, reserved_keys []string, prefix string) bool {
 	field_info_cache := encoder.cached_field_infos[T]()
 	mut is_first := was_first
-	mut used_keys := old_used_keys.clone()
 	mut i := 0
 
 	$for field in T.fields {
@@ -1167,11 +1243,11 @@ fn (mut encoder Encoder) encode_embedded_struct_fields[T](val T, was_first bool,
 				shared field_value := unsafe { val.$(field.name) }
 				rlock field_value {
 					is_first = encoder.encode_embedded_struct_fields(field_value, is_first,
-						used_keys, child_reserved_keys, new_prefix)
+						mut used_keys, child_reserved_keys, new_prefix)
 				}
 			} $else {
 				is_first = encoder.encode_embedded_struct_fields(val.$(field.name), is_first,
-					used_keys, child_reserved_keys, new_prefix)
+					mut used_keys, child_reserved_keys, new_prefix)
 			}
 		} $else {
 			if !field.attributes.any(it.name == 'skip') {

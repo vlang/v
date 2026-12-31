@@ -422,6 +422,24 @@ fn test_main_function_is_prefixed_when_declared_c_function_owns_name() {
 	assert g.fn_c_name_in_module('database', 'get_value') == 'database__get_value'
 }
 
+fn test_main_function_has_a_reserved_name_when_libc_owns_name() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut g := FlatGen.new()
+	g.a = &a
+	g.tc = &tc
+	for name in ['poll', 'time', 'recv', 'unlink', 'dup', 'nice', 'pause', 'alarm'] {
+		// A name that main does not declare can be a function of another module.
+		assert g.main_runtime_shadow_fn_c_name('main', name) == none
+		g.fn_decl_ret_types[fn_decl_module_key('main', name)] = types.Type(types.int_)
+
+		assert g.fn_c_name_in_module('main', name) == '__internal_symbol_libc_${name}'
+		assert g.main_runtime_shadow_fn_c_name('main', name) or { '' } == '__internal_symbol_libc_${name}'
+		assert g.main_runtime_shadow_fn_c_name('main', 'main.${name}') or { '' } == '__internal_symbol_libc_${name}'
+		assert g.fn_c_name_in_module('database', name) == 'database__${name}'
+	}
+}
+
 fn test_main_function_is_prefixed_when_objective_c_owns_id_name() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
@@ -1072,8 +1090,8 @@ fn test_specialized_generic_abi_name_does_not_classify_array_receivers() {
 	g.a = &a
 	g.tc = &tc
 	assert g.name_uses_specialized_generic_abi('pick[int]')
-	assert !g.name_uses_specialized_generic_abi('cli.[]Flag.get_int')
-	assert !g.name_uses_specialized_generic_abi('[]Flag.get_int')
+	assert !g.name_uses_specialized_generic_abi('flag.[]CommandOption.get_int')
+	assert !g.name_uses_specialized_generic_abi('[]CommandOption.get_int')
 }
 
 // test_scratch_lookup_caches_keep_batch_entries_out_of_the_generator covers the

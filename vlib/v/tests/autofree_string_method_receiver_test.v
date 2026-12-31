@@ -82,6 +82,14 @@ fn main() {
 	}
 	eprintln('END utf8')
 	assert width == 140
+	eprintln('BEGIN compare')
+	mut order := 0
+	for _ in 0 .. 2 {
+		order += line[2..].compare('m')
+		order += line.to_upper().compare('M')
+	}
+	eprintln('END compare')
+	assert order == -4
 	println('ok')
 }
 "
@@ -104,7 +112,7 @@ fn test_autofree_string_method_receiver() {
 			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', 'run', source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['slice', 'call', 'chain', 'runes', 'interpolated', 'utf8'] {
+		for name in ['slice', 'call', 'chain', 'runes', 'interpolated', 'utf8', 'compare'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan')).len

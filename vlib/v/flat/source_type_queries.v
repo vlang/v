@@ -96,7 +96,8 @@ fn source_type_spelling_query(text string, shape SourceTypeShape) SourceTypeQuer
 	if text.contains('Arc[') || text.contains('Arc_') { query.set(.map_arc_key) }
 	if text.contains('typeof(__expr_') { query.set(.inferred_witness) }
 	if text.starts_with('__vf_thread_') { query.set(.c_thread_prefix) }
-	if text.starts_with('JS.') { query.set(.js_prefix) }
+	// TS. is the TypeScript spelling of the same interop namespace.
+	if text.starts_with('JS.') || text.starts_with('TS.') { query.set(.js_prefix) }
 	if text.starts_with('&?&') { query.set(.pointer_option_ref) }
 	if text.starts_with('[]shared ') { query.set(.shared_array) }
 	if text.starts_with('AnonStruct_') { query.set(.anon_struct_prefix) }

@@ -1,6 +1,15 @@
 module veb
 
+import io.fs
 import os
+
+// StaticFSFile is a static file served from an `io.fs` filesystem instead of
+// the local disk. `path` is the slash-separated file path inside `filesystem`.
+pub struct StaticFSFile {
+pub:
+	filesystem fs.FS
+	path       string
+}
 
 pub interface StaticApp {
 mut:
@@ -16,10 +25,27 @@ mut:
 	enable_markdown_negotiation   bool
 }
 
+// An application implementing the original StaticApp directly has disk routes only.
+interface StaticFSApp {
+mut:
+	static_fs_files map[string]StaticFSFile
+}
+
+fn static_fs_routes[A](app &A) map[string]StaticFSFile {
+	$if A is StaticFSApp {
+		return app.static_fs_files
+	} $else {
+		return map[string]StaticFSFile{}
+	}
+}
+
 // StaticHandler provides methods to handle static files in your veb App
 pub struct StaticHandler {
 pub mut:
-	static_files      map[string]string
+	static_files map[string]string
+	// static_fs_files maps a URL path to a file served from an `io.fs`
+	// filesystem, registered by the `*_static_fs` methods.
+	static_fs_files   map[string]StaticFSFile
 	static_mime_types map[string]string
 	static_hosts      map[string]string
 	static_prefixes   []string
@@ -53,9 +79,9 @@ pub mut:
 }
 
 // scan_static_directory recursively scans `directory_path` and returns an error if
-// no valid MIME type can be found
+// the directory cannot be listed or no valid MIME type can be found
 fn (mut sh StaticHandler) scan_static_directory(directory_path string, mount_path string, host string) ! {
-	files := os.ls(directory_path) or { panic(err) }
+	files := os.ls(directory_path)!
 	if files.len > 0 {
 		for file in files {
 			full_path := os.join_path(directory_path, file)
@@ -64,6 +90,30 @@ fn (mut sh StaticHandler) scan_static_directory(directory_path string, mount_pat
 			} else if file.contains('.') && !file.starts_with('.') && !file.ends_with('.') {
 				sh.host_serve_static(host, mount_path.trim_right('/') + '/' + file, full_path)!
 			}
+		}
+	}
+}
+
+// scan_static_fs registers every regular file of `filesystem` under
+// `mount_path`, skipping dotfiles like `scan_static_directory` does.
+fn (mut sh StaticHandler) scan_static_fs(filesystem fs.FS, mount_path string, host string) ! {
+	mut files := []string{}
+	mut files_ref := &files
+	fs.walk_dir(filesystem, '.', fn [mut files_ref] (path string, entry os.WalkDirEntry) os.WalkDirAction {
+		if err := entry.err {
+			eprintln('[veb] static filesystem: ${err.msg()}')
+			return .proceed
+		}
+		if !entry.is_dir {
+			files_ref << path
+		}
+		return .proceed
+	})!
+	for file in files {
+		name := file.all_after_last('/')
+		if name.contains('.') && !name.starts_with('.') && !name.ends_with('.') {
+			sh.host_serve_static_fs(host, mount_path.trim_right('/') + '/' + file, filesystem,
+				file)!
 		}
 	}
 }
@@ -102,6 +152,29 @@ pub fn (mut sh StaticHandler) host_handle_static(host string, directory_path str
 	return true
 }
 
+// handle_static_fs is used to mark an `io.fs` filesystem as one that contains
+// only static resources (css files, images etc).
+// If `root` is set the mount path for the filesystem will be in '/'.
+// A filesystem has no directory name to derive a mount path from, so a
+// non-root mount needs an explicit path through `mount_static_fs_at`.
+// Usage:
+// ```v
+// const assets = $embed_dir('web/dist')
+// app.handle_static_fs(assets, true)
+// ```
+pub fn (mut sh StaticHandler) handle_static_fs(filesystem fs.FS, root bool) !bool {
+	return sh.host_handle_static_fs('', filesystem, root)!
+}
+
+// host_handle_static_fs is handle_static_fs for one host.
+pub fn (mut sh StaticHandler) host_handle_static_fs(host string, filesystem fs.FS, root bool) !bool {
+	if !root {
+		return error('a filesystem has no directory name to mount under; pass root=true to mount at `/`, or use mount_static_fs_at to choose a mount path')
+	}
+	sh.scan_static_fs(filesystem, '', host)!
+	return true
+}
+
 // mount_static_folder_at - makes all static files in `directory_path` and inside it, available at http://server/mount_path
 // For example: suppose you have called .mount_static_folder_at('/var/share/myassets', '/assets'),
 // and you have a file /var/share/myassets/main.css .
@@ -128,6 +201,24 @@ pub fn (mut sh StaticHandler) host_mount_static_folder_at(host string, directory
 	return true
 }
 
+// mount_static_fs_at makes all files in `filesystem` available at
+// http://server/mount_path. It is mount_static_folder_at for an `io.fs`
+// filesystem: for example, with a file `main.css` at its root, that file is
+// available at URL http://server/mount_path/main.css.
+pub fn (mut sh StaticHandler) mount_static_fs_at(filesystem fs.FS, mount_path string) !bool {
+	return sh.host_mount_static_fs_at('', filesystem, mount_path)!
+}
+
+// host_mount_static_fs_at is mount_static_fs_at for one host.
+pub fn (mut sh StaticHandler) host_mount_static_fs_at(host string, filesystem fs.FS, mount_path string) !bool {
+	if mount_path == '' || mount_path[0] != `/` {
+		return error('invalid mount path! The path should start with `/`')
+	}
+	trim_mount_path := mount_path.trim_left('/').trim_right('/')
+	sh.scan_static_fs(filesystem, '/${trim_mount_path}', host)!
+	return true
+}
+
 // Serves a file static
 // `url` is the access path on the site, `file_path` is the real path to the file, `mime_type` is the file type
 pub fn (mut sh StaticHandler) serve_static(url string, file_path string) ! {
@@ -144,9 +235,46 @@ pub fn (mut sh StaticHandler) host_serve_static(host string, url string, file_pa
 	if ext !in sh.static_mime_types && ext !in mime_types {
 		return error('unknown MIME type for file extension "${ext}". You can register your MIME type in `app.static_mime_types`')
 	}
+	sh.static_fs_files.delete(url)
 	sh.static_files[url] = file_path
 	sh.static_hosts[url] = host
 	sh.register_static_prefix(url)
+}
+
+// serve_static_fs serves the file `path` of `filesystem` at `url`. It is
+// serve_static for an `io.fs` filesystem: `url` is the access path on the
+// site, `path` is the path inside `filesystem`.
+pub fn (mut sh StaticHandler) serve_static_fs(url string, filesystem fs.FS, path string) ! {
+	sh.host_serve_static_fs('', url, filesystem, path)!
+}
+
+// host_serve_static_fs is serve_static_fs for one host.
+pub fn (mut sh StaticHandler) host_serve_static_fs(host string, url string, filesystem fs.FS, path string) ! {
+	ext := os.file_ext(path).to_lower()
+
+	// Rudimentary guard against adding files not in mime_types.
+	if ext !in sh.static_mime_types && ext !in mime_types {
+		return error('unknown MIME type for file extension "${ext}". You can register your MIME type in `app.static_mime_types`')
+	}
+	sh.static_files.delete(url)
+	sh.static_fs_files[url] = StaticFSFile{
+		filesystem: filesystem
+		path:       path
+	}
+	sh.static_hosts[url] = host
+	sh.register_static_prefix(url)
+}
+
+// has_static_file reports whether `url` maps to a static file, from disk or
+// from an `io.fs` filesystem.
+fn (sh &StaticHandler) has_static_file(url string) bool {
+	if sh.static_files[url] != '' {
+		return true
+	}
+	if _ := sh.static_fs_files[url] {
+		return true
+	}
+	return false
 }
 
 fn static_prefix_for_url(url string) string {
@@ -186,6 +314,7 @@ fn app_static_handler[A](app &A) StaticHandler {
 	}
 	return StaticHandler{
 		static_files:      map[string]string{}
+		static_fs_files:   map[string]StaticFSFile{}
 		static_mime_types: map[string]string{}
 		static_hosts:      map[string]string{}
 		static_prefixes:   []string{}

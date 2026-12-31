@@ -1204,7 +1204,7 @@ fn check(m map[string]Item, items []Item) {
 	assert n >= 0
 	assert n == 0
 }',
-		[]string{}, ['symbolic loop expansion', 'n >= 0', 'n == 0'])!
+		[]string{}, ['n >= 0', 'n == 0'])!
 	expect('struct Item { mut: n int }
 fn check(mut items []Item) {
 	if items.len == 0 { return }
@@ -1735,9 +1735,10 @@ fn zero(mut p P) int { p.x = 0 return 1 }
 	mut a := [1, 2, 3]
 	a[p.x] = zero(mut p)
 	assert a.len == 3
+	assert a[0] == 1
 	assert a[1] == 1
 }',
-		['a.len == 3'], ['a[p.x]', 'a[1] == 1'])!
+		['a[p.x]', 'a.len == 3', 'a[0] == 1'], ['a[1] == 1'])!
 	expect('${declarations}fn half(n int) int { return 100 / n }
 fn check(n int, d int) {
 	mut p := P{ x: 5 }
@@ -2065,7 +2066,7 @@ fn check(xs []Sum) {
 	assert n == 1
 	assert r != 3
 }',
-		['n == 1'], ['symbolic loop expansion', 'r != 3'])!
+		['n == 1'], ['r != 3'])!
 }
 
 fn test_value_branches_change_arrays_and_run_defers() ! {
@@ -2327,13 +2328,14 @@ fn check(b P) {
 }
 
 fn test_literals_spread_other_values() ! {
+	// An unconstrained array can already have the maximum length.
 	expect('fn check(a []int) {
 	b := [...a, 3]
 	k := 1
 	assert k == 1
 	assert b.len == 1
 }',
-		['k == 1'], ['b.len == 1'])!
+		['k == 1'], ['sequence length is in range: [...a, 3]', 'b.len == 1'])!
 	expect('struct Opts { a int b int }
 type Alias = Opts
 fn check(o Opts) {

@@ -4385,13 +4385,16 @@ fn (mut e Eval) zero_value_for_disabled_return_type(return_type_id u32, module_n
 }
 
 fn (e &Eval) is_disabled_fn_name_in_module(module_name string, fn_name string) bool {
-	if fn_name in e.a.disabled_fns {
-		return true
+	if module_name.len > 0 && module_name !in ['main', 'builtin'] {
+		if '${module_name}.${fn_name}' in e.a.disabled_fns {
+			return true
+		}
+		if module_name in e.functions && fn_name in e.functions[module_name] {
+			// A function of the module itself, not the disabled one of `main`.
+			return false
+		}
 	}
-	if !fn_name.contains('.') && module_name.len > 0 && module_name !in ['main', 'builtin'] {
-		return '${module_name}.${fn_name}' in e.a.disabled_fns
-	}
-	return false
+	return fn_name in e.a.disabled_fns
 }
 
 fn (e &Eval) call_result_value(result CallResult) Value {
@@ -6102,6 +6105,14 @@ fn (mut e Eval) maybe_call_builtin(module_name string, fn_name string, args []Va
 				return MaybeValue{
 					found: true
 					value: Value(e.display_string(args[0] or { void_value() })!)
+				}
+			}
+			'string__clone', 'string__clone_static' {
+				// Ownership transforms insert a clone around string reads; in the
+				// compile-time evaluator values are immutable, so return it as is.
+				return MaybeValue{
+					found: true
+					value: args[0] or { Value('') }
 				}
 			}
 			'panic' {

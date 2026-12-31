@@ -59,13 +59,19 @@ fn test_struct_with_leading_empty_member_compiles_with_gcc_and_clang() {
 	}
 	source := os.join_path(test_dir, 'main.v')
 	os.write_file(source, empty_embed_zero_init_source)!
+	mut names := []string{}
+	mut builds := []thread os.Result{}
 	for name in ['gcc', 'clang'] {
 		compiler := os.find_abs_path_of_executable(name) or { continue }
 		binary := os.join_path(test_dir, name)
-		compiled := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', compiler, '-o', binary,
+		names << name
+		builds << spawn cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', compiler, '-o', binary,
 			source])
+	}
+	for i, compiled in builds.wait() {
+		name := names[i]
 		assert compiled.exit_code == 0, '${name}: ${compiled.output}'
-		executed := cmdexec.run(binary, [])
+		executed := cmdexec.run(os.join_path(test_dir, name), [])
 		assert executed.exit_code == 0, executed.output
 		assert executed.output == '2\n0 8 0 0 6\n', executed.output
 	}
@@ -83,9 +89,15 @@ fn test_struct_with_leading_empty_member_cpp_and_msvc_output() {
 	source := os.join_path(test_dir, 'main.v')
 	os.write_file(source, empty_embed_zero_init_source)!
 
-	// C++ output keeps the empty initializer, which value-initializes every member.
 	cpp_c := os.join_path(test_dir, 'cpp.c')
-	cpp := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', 'g++', '-o', cpp_c, source])
+	cpp_job := spawn cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', 'g++', '-o', cpp_c,
+		source])
+	msvc_c := os.join_path(test_dir, 'msvc.c')
+	msvc := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-os', 'windows', '-cc', 'msvc', '-o',
+		msvc_c, source])
+	cpp := cpp_job.wait()
+
+	// C++ output keeps the empty initializer, which value-initializes every member.
 	assert cpp.exit_code == 0, cpp.output
 	cpp_out := os.read_file(cpp_c)!
 	for want in ['main__S s = (main__S){};', 'main__W w = (main__W){};',
@@ -99,9 +111,6 @@ fn test_struct_with_leading_empty_member_cpp_and_msvc_output() {
 	// MSVC pads empty structs (E_STRUCT_DECL), so the leading slot is a real
 	// byte: the MSVC compatibility pass turns `{}` into `{0}`, which sets the
 	// pad and zero-initializes the remaining fields.
-	msvc_c := os.join_path(test_dir, 'msvc.c')
-	msvc := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-os', 'windows', '-cc', 'msvc', '-o',
-		msvc_c, source])
 	assert msvc.exit_code == 0, msvc.output
 	msvc_out := os.read_file(msvc_c)!
 	assert msvc_out.contains('#if defined(__TINYC__) || defined(_MSC_VER)\n#define E_STRUCT_DECL unsigned char _dummy_pad'), 'MSVC output does not pad empty structs'

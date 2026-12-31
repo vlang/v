@@ -17,12 +17,13 @@ const ws_held_max = 64 * 1024 * 1024
 // ws_open takes the connection over after the upgrade response; the Ctx still holds
 // the upgrade request for on_open.
 fn (mut w Worker) ws_open(mut c Conn) {
+	c.go_live()
 	c.ws = w.ctx.ws
-	c.ws_proto = w.ctx.ws_proto
-	c.ws_data = nil
+	c.ws_proto = i16(w.ctx.ws_proto)
+	c.data = nil
 	c.ws_frag = 0
 	c.ws_closing = false
-	c.ws_code = 1006 // until a Close says otherwise
+	c.live.ws_code = 1006 // until a Close says otherwise
 	c.reading = false
 	if !isnil(c.ws.on_open) {
 		mut s := w.ws_lend(mut c)
@@ -71,7 +72,7 @@ pub fn (mut w Worker) ws_process(mut c Conn) {
 				n = n << 8 | u64(unsafe { p[i] })
 			}
 		}
-		room := u64(c.ws.max_message) - u64(if op == 0 { c.ws_msg.len } else { 0 })
+		room := u64(c.ws.max_message) - u64(if op == 0 { c.live.ws_msg.len } else { 0 })
 		if !control && n > room {
 			w.ws_fail(mut c, 1009, 'message too big')
 			break
@@ -98,8 +99,8 @@ pub fn (mut w Worker) ws_process(mut c Conn) {
 					}
 					c.ws_frag = op
 					unsafe {
-						c.ws_msg.len = 0
-						c.ws_msg.push_many(data, int(n)) // cold: fragmented messages only
+						c.live.ws_msg.len = 0
+						c.live.ws_msg.push_many(data, int(n)) // cold: fragmented messages only
 					}
 					w.ws_held += int(n)
 				}
@@ -113,15 +114,15 @@ pub fn (mut w Worker) ws_process(mut c Conn) {
 					w.ws_fail(mut c, 1013, 'try again later')
 					break
 				}
-				unsafe { c.ws_msg.push_many(data, int(n)) } // cold: fragmented messages only
+				unsafe { c.live.ws_msg.push_many(data, int(n)) } // cold: fragmented messages only
 				w.ws_held += int(n)
 				if fin {
 					kind := c.ws_frag
 					c.ws_frag = 0
-					w.ws_deliver(mut c, kind, http1.view(c.ws_msg, 0, c.ws_msg.len))
-					w.ws_held -= c.ws_msg.len
+					w.ws_deliver(mut c, kind, http1.view(c.live.ws_msg, 0, c.live.ws_msg.len))
+					w.ws_held -= c.live.ws_msg.len
 					unsafe {
-						c.ws_msg.len = 0
+						c.live.ws_msg.len = 0
 					}
 				}
 			}
@@ -186,7 +187,7 @@ fn (mut w Worker) ws_peer_close(mut c Conn, data &u8, n int) {
 		http1.ws_close_frame(mut c.wbuf, if n >= 2 { code } else { 0 }, '')
 		c.ws_closing = true
 	}
-	c.ws_code = code
+	c.live.ws_code = code
 	c.close_after = true
 }
 
@@ -196,7 +197,7 @@ fn (mut w Worker) ws_fail(mut c Conn, code int, reason string) {
 		http1.ws_close_frame(mut c.wbuf, code, reason)
 		c.ws_closing = true
 	}
-	c.ws_code = code
+	c.live.ws_code = code
 	c.close_after = true
 }
 
@@ -210,24 +211,25 @@ pub fn (mut w Worker) ws_end(mut c Conn) {
 	c.ws_closing = true
 	if !isnil(h.on_close) {
 		mut s := w.ws_lend(mut c)
-		h.on_close(mut s, c.ws_code)
+		h.on_close(mut s, c.live.ws_code)
 		w.ws_take(mut c)
 	}
-	for c.subs.len > 0 {
-		w.leave_topic(mut c, 0, mut c.subs, c.subs.len - 1)
+	for c.live.subs.len > 0 {
+		w.leave_topic(mut c, 0, mut c.live.subs, c.live.subs.len - 1)
 	}
 	c.ws = unsafe { nil }
-	c.ws_data = nil
+	c.data = nil
 }
 
 // ws_lend points the worker's Ws at c for one callback.
 fn (mut w Worker) ws_lend(mut c Conn) &http1.Ws {
+	w.ctx.stat_turn++ // the callback may change a file
 	mut s := &w.ws
 	s.out = c.wbuf
-	s.data = c.ws_data
+	s.data = c.data
 	s.closing = c.ws_closing
 	s.h = c.ws
-	s.proto = c.ws_proto
+	s.proto = int(c.ws_proto)
 	s.me = http1.WsId{
 		worker: s.worker
 		fd:     c.fd
@@ -240,13 +242,13 @@ fn (mut w Worker) ws_lend(mut c Conn) &http1.Ws {
 // client's Close, under the read timeout.
 fn (mut w Worker) ws_take(mut c Conn) {
 	c.wbuf = w.ws.out
-	c.ws_data = w.ws.data
+	c.data = w.ws.data
 	if w.ws.closing && !c.ws_closing {
 		c.ws_closing = true
-		c.ws_code = 1000
+		c.live.ws_code = 1000
 	}
 	if w.ws.subs.len > 0 || w.ws.posts.len > 0 {
-		w.apply_topics(mut c, 0, mut c.subs, mut w.ws.subs, mut w.ws.posts, c.ws_closing)
+		w.apply_topics(mut c, 0, mut c.live.subs, mut w.ws.subs, mut w.ws.posts, c.ws_closing)
 	}
 }
 
@@ -332,20 +334,17 @@ fn (mut w Worker) leave_topic(mut c Conn, id u32, mut mine []&Topic, k int) {
 }
 
 // deliver writes one posted message to the connections it is for on this worker
-// and lists those in touched for the event loop to flush. conns is indexed by fd.
-pub fn (mut w Worker) deliver(p &http1.WsPost, mut conns []&Conn, mut touched []&Conn) {
+// and lists those in touched for the event loop to flush.
+pub fn (mut w Worker) deliver(p &http1.WsPost, conns &FdTable, mut touched []&Conn) {
 	if p.topic.len == 0 {
-		if p.to.fd < 0 || p.to.fd >= conns.len || isnil(conns[p.to.fd]) {
-			return
-		}
-		mut c := conns[p.to.fd]
-		if c.fd != p.to.fd || c.gen != p.to.gen {
+		mut c := conns.get(p.to.fd)
+		if isnil(c) || c.gen != p.to.gen {
 			return
 		}
 		if p.op == http1.stream_data {
 			if !isnil(c.h2) {
 				w.h2_st_push(mut c, p.stream, p, mut touched)
-			} else if !isnil(c.st) && c.st_serial == p.stream {
+			} else if !isnil(c.st) && c.live.st_serial == p.stream {
 				w.st_push(mut c, p, mut touched)
 			}
 		} else if !isnil(c.ws) {

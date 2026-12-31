@@ -108,6 +108,34 @@ fn test_openapi_handler_descriptions_follow_mounts_and_index_aliases() {
 	}
 }
 
+struct MethodInputsApp {}
+
+@['/rename'; put; patch; delete; head; options; trace]
+fn (app &MethodInputsApp) rename(mut ctx DescribedApiContext, name string) Result {
+	return ctx.text(name)
+}
+
+fn test_openapi_handler_parameters_follow_method_binding() {
+	app := &MethodInputsApp{}
+	mut doc := new_openapi()!
+	doc.add_app[MethodInputsApp, DescribedApiContext](app)!
+	for method in ['put', 'patch'] {
+		op := description_operation(doc, '/rename', method)
+		assert op['parameters']!.as_array().len == 0
+		content := op['requestBody']!.as_map()['content']!.as_map()
+		schema := content['application/json']!.as_map()['schema']!.as_map()
+		assert schema['properties']!.as_map()['name']!.as_map()['type']!.str() == 'string'
+	}
+	for method in ['delete', 'head', 'options', 'trace'] {
+		op := description_operation(doc, '/rename', method)
+		assert 'requestBody' !in op
+		params := op['parameters']!.as_array()
+		assert params.len == 1
+		assert params[0].as_map()['name']!.str() == 'name'
+		assert params[0].as_map()['in']!.str() == 'query'
+	}
+}
+
 fn test_openapi_explicit_description_overrides_one_operation() {
 	app := described_api()!
 	mut doc := new_openapi(title: 'Description overrides')!
@@ -700,4 +728,39 @@ fn test_openapi_rejects_multiple_shared_metadata_methods() {
 	if _ := doc.add_app[DeclarativeMultipleMetadataController, DeclarativeTagContext](app) {
 		assert false, 'multiple shared metadata methods must be rejected'
 	}
+}
+
+struct HostApiApp {}
+
+@['/info'; host: 'a.test']
+fn (app &HostApiApp) info_a(mut ctx DescribedApiContext) Result {
+	return ctx.text('a')
+}
+
+@['/info'; host: 'b.test']
+fn (app &HostApiApp) info_b(mut ctx DescribedApiContext) Result {
+	return ctx.text('b')
+}
+
+struct DuplicateHostApiApp {}
+
+@['/info'; host: 'b.test']
+fn (app &DuplicateHostApiApp) repeated(mut ctx DescribedApiContext) Result {
+	return ctx.text('duplicate')
+}
+
+fn test_openapi_distinguishes_hosts_on_the_same_path() ! {
+	app := &HostApiApp{}
+	mut doc := new_openapi(title: 'Hosts')!
+	doc.add_app[HostApiApp, DescribedApiContext](app)!
+	raw := json2.decode[json2.Any](doc.json(false)!)!
+	op := raw.as_map()['paths']!.as_map()['/info']!.as_map()['get']!.as_map()
+	assert op['x-veb-host']!.str() == 'a.test'
+	assert op['summary']!.str() == 'info_a'
+	assert op['x-veb-additional-hosts']!.as_array().map(it.str()) == ['b.test']
+	doc.add_app[DuplicateHostApiApp, DescribedApiContext](&DuplicateHostApiApp{}) or {
+		assert err.msg() == 'duplicate OpenAPI operation: GET /info'
+		return
+	}
+	assert false, 'same-host duplicates must fail'
 }

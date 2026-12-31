@@ -40,3 +40,28 @@ fn main() { assert value() == 42; println("ok") }
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'ok', run.output
 }
+
+fn test_live_function_creating_a_closure_initializes_shared_lib_consts() {
+	root := os.join_path(os.vtmp_dir(), 'live closure consts_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, '@[live]
+fn tick(x int) int {
+	f := fn [x] () int {
+		return x + 1
+	}
+	return f()
+}
+
+fn main() {
+	println(tick(1))
+}
+')!
+	program := os.join_path(root, 'program' + $if windows { '.exe' } $else { '' })
+	build := cmdexec.run(@VEXE, ['-nocolor', '-live', '-o', program, source])
+	assert build.exit_code == 0, build.output
+	run := os.exec([program])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '2', run.output
+}

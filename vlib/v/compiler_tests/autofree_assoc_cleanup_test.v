@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 const autofree_assoc_source = r"struct Inner {
@@ -288,15 +287,14 @@ fn test_autofree_releases_replaced_fields_of_moved_struct_update_bases() {
 		extra_args << ['-cflags', '-fsanitize=address -g']
 	}
 	modes := [['-no-parallel'], []string{}]
-	mut commands := [][]string{}
+	mut jobs := []thread os.Result{}
 	for i, mode in modes {
 		output := os.join_path(root, 'program_${i}')
-		commands << [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, '-o', output, 'run', source]
+		jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
+			'-autofree', '-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', ...mode,
+			...extra_args, '-o', output, 'run', source])
 	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 2)
+	results := jobs.wait()
 	for i, out in results {
 		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
@@ -305,13 +303,13 @@ fn test_autofree_releases_replaced_fields_of_moved_struct_update_bases() {
 			'returned':    3
 			'smartcast':   3
 			'call':        3
-			'same':        2
-			'swapped':     2
+			'same':        3
+			'swapped':     4
 			'aliased':     3
 			'kept':        2
 			'cloned':      3
 			'ordered':     4
-			'conditional': 2
+			'conditional': 3
 			'borrowed':    3
 			'manual':      3
 			'array':       5
@@ -319,6 +317,12 @@ fn test_autofree_releases_replaced_fields_of_moved_struct_update_bases() {
 			assert out.output.contains('BEGIN ${region}\n'), out.output
 			assert out.output.contains('END ${region}\n'), out.output
 			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
+			if region in ['same', 'swapped', 'conditional'] {
+				// The replacements clone the borrowed strings. The originals and
+				// every clone must each be released once.
+				allocs := trace.count('malloc_noscan ') + trace.count('_v_malloc ')
+				assert allocs == expected, '${mode} ${region}: ${out.output}'
+			}
 			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'
 		}
 	}

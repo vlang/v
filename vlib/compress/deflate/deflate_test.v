@@ -1529,3 +1529,278 @@ fn test_decompress_with_callback_and_consumed() {
 		raw.free()
 	}
 }
+
+fn test_compress_raw_into_reuses_buffer_without_allocations() {
+	data := repeated_input('reusable raw output buffer ', 200)
+	defer {
+		// The compressor only borrows this input during each call.
+		unsafe { data.free() }
+	}
+	mut c := new_compressor(6)!
+	mut out := []u8{}
+	// Warm up the match finder tables and the caller's output capacity.
+	c.compress_raw_into(data, mut out)!
+	c.compress_raw_into(data, mut out)!
+	before := u64(gc_heap_usage().total_bytes)
+	for _ in 0 .. 100 {
+		c.compress_raw_into(data, mut out)!
+	}
+	allocated := u64(gc_heap_usage().total_bytes) - before
+	assert allocated == 0, 'compress_raw_into allocated ${allocated} bytes after warm-up'
+	decoded := decompress_raw_with_consumed(out)!
+	assert decoded.decoded == data
+	assert decoded.consumed == out.len
+	unsafe {
+		decoded.decoded.free()
+		out.free()
+	}
+}
+
+fn test_compress_zlib_into_reuses_buffer_without_allocations() {
+	data := repeated_input('reusable zlib output buffer ', 200)
+	defer {
+		// The compressor only borrows this input during each call.
+		unsafe { data.free() }
+	}
+	mut c := new_compressor(6)!
+	mut out := []u8{}
+	// Warm up the match finder tables and the caller's output capacity.
+	c.compress_zlib_into(data, mut out)!
+	c.compress_zlib_into(data, mut out)!
+	before := u64(gc_heap_usage().total_bytes)
+	for _ in 0 .. 100 {
+		c.compress_zlib_into(data, mut out)!
+	}
+	allocated := u64(gc_heap_usage().total_bytes) - before
+	assert allocated == 0, 'compress_zlib_into allocated ${allocated} bytes after warm-up'
+	decoded := decompress(out)!
+	assert decoded == data
+	unsafe {
+		decoded.free()
+		out.free()
+	}
+}
+
+fn test_compress_gzip_into_reuses_buffer_without_allocations() {
+	data := repeated_input('reusable gzip output buffer ', 200)
+	defer {
+		// The compressor only borrows this input during each call.
+		unsafe { data.free() }
+	}
+	mut c := new_compressor(6)!
+	mut out := []u8{}
+	// Warm up the match finder tables and the caller's output capacity.
+	c.compress_gzip_into(data, mut out)!
+	c.compress_gzip_into(data, mut out)!
+	before := u64(gc_heap_usage().total_bytes)
+	for _ in 0 .. 100 {
+		c.compress_gzip_into(data, mut out)!
+	}
+	allocated := u64(gc_heap_usage().total_bytes) - before
+	assert allocated == 0, 'compress_gzip_into allocated ${allocated} bytes after warm-up'
+	decoded := decompress_gzip(out)!
+	assert decoded == data
+	unsafe {
+		decoded.free()
+		out.free()
+	}
+}
+
+fn test_compress_into_roundtrips_varied_sizes_with_reused_buffers() {
+	inputs := [
+		[]u8{},
+		[u8(0x41)],
+		repeated_input('abc', 100),
+		incompressible(4096),
+		repeated_input('the quick brown fox ', 1000),
+	]!
+	mut c := new_compressor(6)!
+	mut out := []u8{}
+	for data in inputs {
+		defer {
+			// Each input is owned by this iteration.
+			unsafe { data.free() }
+		}
+		c.compress_zlib_into(data, mut out)!
+		zlib_decoded := decompress(out)!
+		assert zlib_decoded == data
+		unsafe { zlib_decoded.free() }
+
+		c.compress_gzip_into(data, mut out)!
+		gzip_decoded := decompress_gzip(out)!
+		assert gzip_decoded == data
+		unsafe { gzip_decoded.free() }
+
+		c.compress_raw_into(data, mut out)!
+		raw := decompress_raw_with_consumed(out)!
+		assert raw.decoded == data
+		assert raw.consumed == out.len
+		unsafe { raw.decoded.free() }
+	}
+	unsafe { out.free() }
+}
+
+fn test_compress_into_shrinking_input_has_no_stale_bytes() {
+	big := repeated_input('a much larger body ', 300)
+	small := literal_bytes('short body')
+	mut c := new_compressor(6)!
+	mut out := []u8{len: 256, init: u8(0xaa)}
+	c.compress_gzip_into(big, mut out)!
+	large_len := out.len
+	capacity := out.cap
+	c.compress_gzip_into(small, mut out)!
+	assert out.len < large_len
+	assert out.cap >= capacity
+	expected := compress(small, format: .gzip, level: 6)!
+	assert out == expected
+	assert binary.little_endian_u32_at(out, out.len - 4) == u32(small.len)
+	assert binary.little_endian_u32_at(out, out.len - 8) == crc32.sum(small)
+	decoded := decompress_gzip(out)!
+	assert decoded == small
+	unsafe {
+		decoded.free()
+		expected.free()
+	}
+
+	c.compress_zlib_into(big, mut out)!
+	zlib_large_len := out.len
+	zlib_capacity := out.cap
+	c.compress_zlib_into(small, mut out)!
+	assert out.len < zlib_large_len
+	assert out.cap >= zlib_capacity
+	zlib_expected := compress(small, format: .zlib, level: 6)!
+	assert out == zlib_expected
+	zlib_decoded := decompress(out)!
+	assert zlib_decoded == small
+	unsafe {
+		zlib_decoded.free()
+		zlib_expected.free()
+		big.free()
+		out.free()
+	}
+}
+
+fn test_compress_into_levels_match_one_shot() {
+	data := repeated_input('level and trailer check ', 200)
+	defer {
+		// The compressor only borrows this input during each call.
+		unsafe { data.free() }
+	}
+	expected_xfl := [u8(0), 4, 0, 0, 0, 0, 0, 0, 0, 2]
+	for level in [0, 1, 6, 9] {
+		mut c := new_compressor(level)!
+
+		mut gz_out := []u8{}
+		c.compress_gzip_into(data, mut gz_out)!
+		gz_expected := compress(data, format: .gzip, level: level)!
+		assert gz_out == gz_expected
+		assert gz_out[8] == expected_xfl[level]
+		assert binary.little_endian_u32_at(gz_out, gz_out.len - 8) == crc32.sum(data)
+		assert binary.little_endian_u32_at(gz_out, gz_out.len - 4) == u32(data.len)
+		gz_decoded := decompress_gzip(gz_out)!
+		assert gz_decoded == data
+
+		mut zlib_out := []u8{}
+		c.compress_zlib_into(data, mut zlib_out)!
+		zlib_expected := compress(data, format: .zlib, level: level)!
+		assert zlib_out == zlib_expected
+		zlib_decoded := decompress(zlib_out)!
+		assert zlib_decoded == data
+
+		mut raw_out := []u8{}
+		c.compress_raw_into(data, mut raw_out)!
+		raw_expected := compress(data, format: .raw_deflate, level: level)!
+		assert raw_out == raw_expected
+		raw_decoded := decompress_raw_with_consumed(raw_out)!
+		assert raw_decoded.decoded == data
+		assert raw_decoded.consumed == raw_out.len
+		unsafe {
+			raw_decoded.decoded.free()
+			raw_expected.free()
+			raw_out.free()
+			zlib_decoded.free()
+			zlib_expected.free()
+			zlib_out.free()
+			gz_decoded.free()
+			gz_expected.free()
+			gz_out.free()
+		}
+	}
+}
+
+fn test_compressor_releases_input_view() {
+	data := repeated_input('release input', 100)
+	defer {
+		// The compressor only borrows this input during each call.
+		unsafe { data.free() }
+	}
+	mut c := new_compressor(6)!
+	mut out := []u8{}
+	raw := c.compress_raw(data)!
+	assert c.input.len == 0
+	unsafe { raw.free() }
+	c.compress_raw_into(data, mut out)!
+	assert c.input.len == 0
+	c.compress_zlib_into(data, mut out)!
+	assert c.input.len == 0
+	c.compress_gzip_into(data, mut out)!
+	assert c.input.len == 0
+	unsafe { out.free() }
+}
+
+fn test_compress_into_rejects_overlapping_buffers() {
+	mut buf := repeated_input('overlap check', 20)
+	snapshot := buf.clone()
+	defer {
+		unsafe {
+			buf.free()
+			snapshot.free()
+		}
+	}
+	mut c := new_compressor(6)!
+	overlap_msg := 'deflate: input and output buffers must not overlap'
+
+	mut raw_rejected := false
+	c.compress_raw_into(buf, mut buf) or {
+		assert err.msg() == overlap_msg
+		raw_rejected = true
+	}
+	assert raw_rejected, 'compress_raw_into must reject overlapping buffers'
+	assert buf == snapshot
+
+	mut zlib_rejected := false
+	c.compress_zlib_into(buf, mut buf) or {
+		assert err.msg() == overlap_msg
+		zlib_rejected = true
+	}
+	assert zlib_rejected, 'compress_zlib_into must reject overlapping buffers'
+	assert buf == snapshot
+
+	mut gzip_rejected := false
+	c.compress_gzip_into(buf, mut buf) or {
+		assert err.msg() == overlap_msg
+		gzip_rejected = true
+	}
+	assert gzip_rejected, 'compress_gzip_into must reject overlapping buffers'
+	assert buf == snapshot
+}
+
+fn test_compress_into_rejects_partially_overlapping_buffers() {
+	mut backing := repeated_input('partial overlap check', 32)
+	snapshot := backing.clone()
+	defer {
+		unsafe {
+			backing.free()
+			snapshot.free()
+		}
+	}
+	mut c := new_compressor(6)!
+	mut out := unsafe { backing[backing.len / 2..] }
+	mut rejected := false
+	c.compress_gzip_into(backing, mut out) or {
+		assert err.msg() == 'deflate: input and output buffers must not overlap'
+		rejected = true
+	}
+	assert rejected, 'compress_gzip_into must reject a partially overlapping slice'
+	assert backing == snapshot
+}

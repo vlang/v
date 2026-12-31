@@ -17,6 +17,14 @@ fn (tc &TypeChecker) concrete_value_error_is_reliable(err TypeError, fn_idx int)
 		if err.msg.starts_with('`') && err.msg.ends_with('` must be initialized') {
 			return node.kind in [.ident, .selector]
 		}
+		if err.msg.contains('`voidptr`') {
+			return false
+		}
+		// Shift diagnostics point directly at the invalid operand.
+		if err.msg.starts_with('invalid operation: shift on type `')
+			|| err.msg.starts_with('cannot shift non-integer type `') {
+			return tc.concrete_value_is_reliable(err.node, fn_idx, 0)
+		}
 		parent_id := tc.direct_parent_id(err.node)
 		if !tc.valid_node_id(parent_id) {
 			return false
@@ -26,9 +34,6 @@ fn (tc &TypeChecker) concrete_value_error_is_reliable(err TypeError, fn_idx int)
 			// An inferred declaration supplies no element-type context. Other
 			// uses of [] can acquire that context only after generic lowering.
 			return node.kind == .array_literal && parent.kind == .decl_assign
-		}
-		if err.msg.contains('`voidptr`') {
-			return false
 		}
 		if err.msg.starts_with('cannot assign to `')
 			|| err.msg.starts_with('invalid right operand:') {

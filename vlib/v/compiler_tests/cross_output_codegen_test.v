@@ -146,15 +146,16 @@ fn main() {
 fn test_naked_function_with_comptime_arms_has_no_nested_c_blocks() {
 	// Clang rejects every non-asm statement in a naked function, including the
 	// braces of a block around the asm of a `$if` arm.
-	native_c := cross_generate_with('-os macos -arch arm64 -gc none', 'naked_arms',
-		naked_comptime_arms_source)
-	native_body := function_body(native_c, 'i32 naked_value(void) {')
+	snapshots := cross_generate_variants('naked_arms', naked_comptime_arms_source, [
+		'-os macos -arch arm64 -gc none',
+		'-no-retry-compilation -cross -os macos -arch amd64 -gc none',
+		'-no-retry-compilation -cross -os macos -arch arm64 -gc none',
+	])
+	native_body := function_body(snapshots[0], 'i32 naked_value(void) {')
 	assert native_body.contains('mov w0, #42'), native_body
 	assert !native_body.contains('%eax'), native_body
 	assert !native_body.contains('{') && !native_body.contains('}'), native_body
-	for arch in ['amd64', 'arm64'] {
-		c_code := cross_generate_with('-no-retry-compilation -cross -os macos -arch ${arch} -gc none',
-			'naked_cross_arms_${arch}', naked_comptime_arms_source)
+	for c_code in snapshots[1..] {
 		body := function_body(c_code, 'i32 naked_value(void) {')
 		assert body.contains('#if defined(__V_amd64)'), body
 		assert body.contains('mov w0, #42'), body
@@ -185,10 +186,10 @@ fn test_cross_output_generates_the_macos_vlibc_runtime() {
 	// nor emitted without a preprocessor condition.
 	source := 'module main\n\nimport os\nimport time\n\nfn main() {\n\tprintln(os.getpid() > 0 && time.ticks() > 0)\n}\n'
 	for arch in ['amd64', 'arm64'] {
-		for mode in ['-d vlibc', '-d syscalls'] {
-			c_code := cross_generate_with('-no-retry-compilation -cross -os macos -arch ${arch} ${mode}',
-				'macos_runtime_${arch}', source)
-			assert c_code.contains('#if defined(__V_amd64)'), '${arch} ${mode}'
+		flags := '-no-retry-compilation -cross -os macos -arch ${arch}'
+		variants := ['${flags} -d vlibc', '${flags} -d syscalls']
+		for i, c_code in cross_generate_variants('macos_runtime_${arch}', source, variants) {
+			assert c_code.contains('#if defined(__V_amd64)'), variants[i]
 		}
 	}
 }
@@ -198,7 +199,8 @@ fn test_cross_output_refuses_macos_arm64_freestanding() {
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'm.v')
-	os.write_file(src, "fn main() {\n\tprintln('bare')\n}\n")!
+	source := "fn main() {\n\tprintln('bare')\n}\n"
+	os.write_file(src, source)!
 	out := os.join_path(dir, 'out.c')
 	// macos_bare's standalone runtime has no arm64 version of its startup.
 	for extra in [[]string{}, ['-shared']] {
@@ -210,12 +212,10 @@ fn test_cross_output_refuses_macos_arm64_freestanding() {
 		assert !os.exists(out), '${extra}'
 	}
 	// The refusal covers neither the C source of the target itself nor amd64.
-	for flags in [['-os', 'macos', '-arch', 'arm64'], ['-cross', '-os', 'macos', '-arch', 'amd64']] {
-		accepted := os.exec([vexe, '-no-retry-compilation', ...flags, '-freestanding', '-o', out,
-			src])
-		assert accepted.exit_code == 0, '${flags}: ${accepted.output}'
-		assert os.exists(out), '${flags}'
-		os.rm(out)!
+	variants := ['-no-retry-compilation -os macos -arch arm64 -freestanding',
+		'-no-retry-compilation -cross -os macos -arch amd64 -freestanding']
+	for i, c_code in cross_generate_variants('macos_bare', source, variants) {
+		assert c_code.len > 0, variants[i]
 	}
 }
 
@@ -235,10 +235,14 @@ fn test_native_macos_arm64_freestanding_builds_with_the_c_backend() {
 	ran := os.exec([binary])
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.trim_space() == "{'bare': 3}"
-	for args in [['-shared', '-o', os.join_path(dir, 'm.dylib')], ['-o', os.join_path(dir, 'm.o')],
-		['-check']] {
-		result := os.exec([...command, ...args, src])
-		assert result.exit_code == 0, '${args}: ${result.output}'
+	variants := [['-shared', '-o', os.join_path(dir, 'shared.dylib')],
+		['-o', os.join_path(dir, 'm.o')], ['-check']]
+	mut jobs := []thread os.Result{}
+	for args in variants {
+		jobs << spawn os.exec([...command, ...args, src])
+	}
+	for i, result in jobs.wait() {
+		assert result.exit_code == 0, '${variants[i]}: ${result.output}'
 	}
 }
 

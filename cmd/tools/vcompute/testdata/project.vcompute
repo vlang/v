@@ -1,0 +1,13 @@
+version = 1
+
+[[program]]
+name = "vector_add"
+source = "vector_add.slang"
+entries = ["main"]
+targets = ["spirv"]
+
+[[program]]
+name = "blit"
+source = "blit.wgsl"
+entries = ["main"]
+targets = ["wgsl", "spirv"]

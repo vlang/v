@@ -47,8 +47,10 @@ void v_thread_signal_stack_leave(void* alt_stack) {
 	stack_t ss;
 	memset(&ss, 0, sizeof(ss));
 	ss.ss_flags = SS_DISABLE;
+	// Darwin validates ss_size even when disabling the alternate stack.
+	ss.ss_size = (size_t)((uintptr_t*)alt_stack)[3];
 	if (sigaltstack(&ss, NULL) == 0) {
-		munmap(alt_stack, (size_t)((uintptr_t*)alt_stack)[3]);
+		munmap(alt_stack, ss.ss_size);
 	}
 #else
 	(void)alt_stack;

@@ -1,5 +1,7 @@
 module io
 
+import os
+
 // BufferedReader provides a buffered interface for a reader.
 pub struct BufferedReader {
 mut:
@@ -73,94 +75,40 @@ pub fn (r &BufferedReader) buffered() int {
 	return r.len - r.offset
 }
 
-// read fufills the Reader interface.
+// read returns buffered data or propagates the underlying read error.
 pub fn (mut r BufferedReader) read(mut buf []u8) !int {
 	r.can_unread_byte = false
 	if buf.len == 0 {
 		return 0
 	}
 
-	if r.end_of_stream {
-		if r.offset < r.len {
-			return r.copy_unread(mut buf)
-		}
-		return Eof{}
-	}
-
-	// read data out of the buffer if we dont have any
 	if r.needs_fill() {
-		if !r.fill_buffer() {
-			// end of stream
-			return Eof{}
-		}
+		r.fill_buffer()!
 	}
 	return r.copy_unread(mut buf)
 }
 
-// fill buffer but keep unread data
-fn (mut r BufferedReader) fill_buffer_keep_unread() ! {
-	if r.end_of_stream {
-		return Eof{}
-	}
-
-	// shift unread bytes to front
-	r.len = r.len - r.offset
-	for i := 0; i < r.len; i++ {
-		r.buf[i] = r.buf[r.offset + i]
-	}
-	r.offset = 0
-
-	for r.len < r.buf.len {
-		read := r.reader.read(mut r.buf[r.len..]) or {
-			r.end_of_stream = true
-			return Eof{}
-		}
-
-		if read == 0 {
-			r.fails++
-			if r.fails >= r.mfails {
-				r.end_of_stream = true
-				return Eof{}
-			}
-		} else {
-			r.fails = 0
-			r.len += read
-		}
-	}
-}
-
-// peek reads n bytes without advancing the cursor.
-// returns Eof if reached the end of the stream.
-// returns an error if n < 0.
-// returns an array with less than n bytes if n > capacity.
+// peek returns up to n bytes without advancing the cursor.
+// It returns fewer bytes at EOF or when n exceeds the buffer capacity.
+// Other read errors propagate and leave any buffered bytes available.
 pub fn (mut r BufferedReader) peek(n int) ![]u8 {
 	r.can_unread_byte = false
 	if n < 0 {
 		return error('cannot peek a negative number of bytes')
 	}
-
-	if r.needs_fill() { // has no unread bytes
-		if r.end_of_stream {
-			return Eof{}
+	if r.needs_fill() {
+		r.fill_buffer()!
+	}
+	for r.buffered() < n && r.buffered() < r.buf.len {
+		r.fill_buffer() or {
+			if err is Eof {
+				break
+			}
+			return err
 		}
-
-		if !r.fill_buffer() {
-			return Eof{}
-		}
 	}
-
-	// enough data in buffer
-	if n <= r.len - r.offset {
-		return r.buf[r.offset..r.offset + n].clone()
-	}
-
-	r.fill_buffer_keep_unread() or { return r.buf[r.offset..r.len].clone() }
-
-	// asking for more bytes than buffer contains after refill
-	if n > r.len {
-		return r.buf[r.offset..r.len].clone()
-	}
-	return r.buf[r.offset..r.offset + n].clone()
+	count := if n < r.buffered() { n } else { r.buffered() }
+	return r.buf[r.offset..r.offset + count].clone()
 }
 
 // free deallocates the memory for a buffered reader's internal buffer.
@@ -171,35 +119,35 @@ pub fn (mut r BufferedReader) free() {
 	}
 }
 
-// fill_buffer attempts to refill the internal buffer
-// and returns whether it got any data.
-fn (mut r BufferedReader) fill_buffer() bool {
+// fill_buffer keeps unread bytes and appends one nonempty read.
+fn (mut r BufferedReader) fill_buffer() ! {
 	if r.end_of_stream {
-		// we know we have already reached the end of stream
-		// so return early
-		return false
+		return Eof{}
+	}
+	if r.offset > 0 {
+		r.len = copy_bytes(mut r.buf, r.buf[r.offset..r.len])
+		r.offset = 0
 	}
 	for {
-		r.offset = 0
-		r.len = 0
-		r.len = r.reader.read(mut r.buf) or {
-			// end of stream was reached
-			r.end_of_stream = true
-			return false
+		n := r.reader.read(mut r.buf[r.len..]) or {
+			if err is Eof || err is os.Eof {
+				r.end_of_stream = true
+				return Eof{}
+			}
+			return err
 		}
-		if r.len > 0 {
+		validate_reader_count(n, r.buf.len - r.len)!
+		if n > 0 {
 			r.fails = 0
-			return true
+			r.len += n
+			return
 		}
 		r.fails++
 		if r.fails >= r.mfails {
-			// When reading 0 bytes several times in a row, assume the stream has ended.
-			// This prevents infinite loops ¯\_(ツ)_/¯ ...
 			r.end_of_stream = true
-			return false
+			return Eof{}
 		}
 	}
-	return false
 }
 
 // needs_fill returns whether the buffer needs refilling.
@@ -228,12 +176,9 @@ pub fn (mut r BufferedReader) read_line(config BufferedReadLineConfig) !string {
 	mut line := []u8{}
 	for {
 		if r.needs_fill() {
-			// go fetch some new data
-			if !r.fill_buffer() {
-				// We are at the end of the stream
-				if line.len == 0 {
-					// we had nothing so return nothing
-					return Eof{}
+			r.fill_buffer() or {
+				if err !is Eof || line.len == 0 {
+					return err
 				}
 				if config.max_len > 0 && line.len > config.max_len {
 					return ReadLineLimitError{}

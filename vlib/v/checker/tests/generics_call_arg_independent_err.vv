@@ -1,0 +1,18 @@
+struct Item {
+	attrs map[string]string
+}
+
+fn show[T](v T) string {
+	return '${v}'
+}
+
+// Only the first statement is wrong for every `T`.
+fn first[T](x T) string {
+	a := 1
+	b := show(a[0])
+	return b + show(x.attrs['k'])
+}
+
+fn main() {
+	println(first(Item{}))
+}

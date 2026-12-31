@@ -35,3 +35,9 @@ two bytes encoding `é` count as two bytes, not one character.
 
 `count` panics if its result exceeds the maximum `int`. `join`, `repeat`, and `replace`
 panic if their result length exceeds that limit, before allocating the result.
+
+## Reader positions
+
+`bytes.Reader` owns a copy of the input. Its `seek`, `read_from`, `read_byte`,
+`peek`, `bytes` and `close` methods follow the
+[in-memory reader contracts](../io/README.md#in-memory-readers).

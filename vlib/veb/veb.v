@@ -60,6 +60,19 @@ fn route_path_words(path string) []string {
 	return path.split('/').filter(it != '')
 }
 
+// Split before decoding when a slash belongs to a parameter. The decoded
+// path is already suitable for all other requests, including literal %252F.
+fn request_route_words(url &urllib.URL) []string {
+	if !url.raw_path.contains('%2F') && !url.raw_path.contains('%2f') {
+		return route_path_words(url.path)
+	}
+	mut words := route_path_words(url.escaped_path())
+	for i, word in words {
+		words[i] = urllib.path_unescape(word) or { return route_path_words(url.path) }
+	}
+	return words
+}
+
 // Parse and assemble route metadata once, outside controller specializations.
 fn insert_route_metadata(mut routes map[string]Route, name string, attrs []string, parameter_names []string, parameter_kinds []ParamKind, handler RouteHandler) ! {
 	http_methods, route_path, host := parse_attrs(name, attrs) or {
@@ -159,6 +172,8 @@ struct SslRequestParams {
 // render_request dispatches one request without starting a listener and returns
 // the completed base context. Read the response from `ctx.res`; fields added to
 // the application's context type are only available inside its handlers.
+// HTTP and TLS treat leading double slashes as path data. Encoded slashes stay
+// within their route parameter until the router has split the path.
 // Static file responses retain `return_type` and `return_file`, as on the server.
 // X must embed veb.Context. Context, route, and controller configuration errors
 // are returned to the caller.
@@ -409,24 +424,25 @@ fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams, takeover
 	}
 
 	page_gen_start := time.ticks()
-	mut url := urllib.parse(req.url) or {
+	mut url := urllib.parse_request_uri(req.url) or {
 		eprintln('[veb] error parsing path "${req.url}": ${err}')
 		return none
 	}
 	query := parse_query_from_url(url)
-	form, files := parse_form_from_request(req) or {
+	form, files, pending_json := parse_initial_form(req) or {
 		eprintln('[veb] error parsing form: ${err.msg()}')
 		return none
 	}
 	host_with_port := req.header.get(.host) or { '' }
 	host := request_host_name(host_with_port)
 	mut ctx := &Context{
-		req:            req
-		page_gen_start: page_gen_start
-		query:          query
-		form:           form
-		files:          files
-		tls_takeover:   takeover
+		req:               req
+		page_gen_start:    page_gen_start
+		query:             query
+		form:              form
+		files:             files
+		pending_json_form: pending_json
+		tls_takeover:      takeover
 	}
 	ctx.client_wants_to_close = request_has_connection_close(req)
 	mut user_context := X{
@@ -565,11 +581,11 @@ fn handle_route[A, X](mut app A, mut user_context X, url urllib.URL, host string
 			// Both pointers retain the types used by this controller's route table.
 			app := unsafe { &A(app_ptr) }
 			mut user_context := unsafe { &X(context_ptr) }
-			sh := static_handler_config(app.static_files, app.static_mime_types,
-				app.static_hosts, app.static_prefixes, app.enable_static_gzip,
-				app.enable_static_zstd, app.enable_static_compression,
-				app.static_compression_max_size, app.static_compression_mime_types,
-				app.enable_markdown_negotiation)
+			sh := static_handler_config(app.static_files, static_fs_routes(app),
+				app.static_mime_types, app.static_hosts, app.static_prefixes,
+				app.enable_static_gzip, app.enable_static_zstd,
+				app.enable_static_compression, app.static_compression_max_size,
+				app.static_compression_mime_types, app.enable_markdown_negotiation)
 			return serve_static_route[X](sh, mut user_context, url, host)
 		}
 	}
@@ -592,8 +608,8 @@ fn handle_route[A, X](mut app A, mut user_context X, url urllib.URL, host string
 // Keep static serving reachable only when an app actually implements StaticApp.
 fn serve_static_route[X](sh StaticHandler, mut user_context X, url urllib.URL, host string) bool {
 	is_root_path := url.path.len == 0 || url.path == '/'
-	if is_root_path && !sh.enable_markdown_negotiation && sh.static_files['/'] == ''
-		&& sh.static_files['/index.html'] == '' && sh.static_files['/index.htm'] == '' {
+	if is_root_path && !sh.enable_markdown_negotiation && !sh.has_static_file('/')
+		&& !sh.has_static_file('/index.html') && !sh.has_static_file('/index.htm') {
 		return false
 	}
 	return serve_if_static[X](sh, mut user_context, url, host)
@@ -689,7 +705,7 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 		unsafe { prealloc_scope_checkpoint(c'veb before route match') }
 	}
 
-	if matched := select_route(routes, url.path, host, user_context.Context.req.method) {
+	if matched := select_route(routes, url, host, user_context.Context.req.method) {
 		route = matched.route
 		if dispatch.global_handlers != nil {
 			if !validate_middleware[X](mut user_context, get_handlers_for_method(route.middlewares,
@@ -697,6 +713,10 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 				middleware_has_sent_response = true
 				return
 			}
+		}
+		if user_context.Context.pending_json_form {
+			user_context.request_error('Failed to parse form data: JSON body is still encoded')
+			return
 		}
 		mut args := matched.params
 		if matched.from_data {
@@ -752,7 +772,7 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 	// discover the right method; a path nothing claims stays a 404.
 	// `not_found` is deliberately left false, so after-middleware such as
 	// compression still runs over the response this function sends.
-	if mismatch := select_route_ignoring_method(routes, url.path, host) {
+	if mismatch := select_route_ignoring_method(routes, url, host) {
 		user_context.method_not_allowed(allowed_methods_for_route(routes, mismatch, url.path, host))
 		return
 	}
@@ -889,8 +909,8 @@ fn route_param_error(name string, kind ParamKind, value string) string {
 	}
 }
 
-fn select_route(routes &map[string]Route, path string, host string, method http.Method) ?RouteMatch {
-	is_root := path.len == 0 || path == '/'
+fn select_route(routes &map[string]Route, url &urllib.URL, host string, method http.Method) ?RouteMatch {
+	is_root := url.path.len == 0 || url.path == '/'
 	if is_root {
 		if index_route := (*routes)['index'] {
 			if method in index_route.methods && (index_route.host == '' || index_route.host == host)
@@ -899,7 +919,7 @@ fn select_route(routes &map[string]Route, path string, host string, method http.
 			}
 		}
 	}
-	url_words := route_path_words(path)
+	url_words := request_route_words(url)
 	mut variadic_match := RouteMatch{}
 	for name, route in *routes {
 		if method !in route.methods || (route.host != '' && route.host != host) {
@@ -945,8 +965,8 @@ fn route_path_matches(url_words []string, route_words []string) bool {
 // only on the path where select_route already failed, so it costs nothing on a
 // request that a handler answers, and it prefers an exact route over a variadic
 // one so the `Allow` header names the route the caller most likely meant.
-fn select_route_ignoring_method(routes &map[string]Route, path string, host string) ?RouteMatch {
-	is_root := path.len == 0 || path == '/'
+fn select_route_ignoring_method(routes &map[string]Route, url &urllib.URL, host string) ?RouteMatch {
+	is_root := url.path.len == 0 || url.path == '/'
 	if is_root {
 		if index_route := (*routes)['index'] {
 			if (index_route.host == '' || index_route.host == host)
@@ -955,7 +975,7 @@ fn select_route_ignoring_method(routes &map[string]Route, path string, host stri
 			}
 		}
 	}
-	url_words := route_path_words(path)
+	url_words := request_route_words(url)
 	mut variadic_match := RouteMatch{}
 	for name, route in *routes {
 		if route.host != '' && route.host != host {
@@ -1090,10 +1110,13 @@ fn route_matches(url_words []string, route_words []string) ?[]string {
 
 // StaticFileResolution is the static file and mime type a request path maps
 // to. resolve_static_file computes it without serving anything, so callers
-// can peek whether a request targets a static file.
+// can peek whether a request targets a static file. `fs_file` is set instead
+// of `file_path` when the file comes from an `io.fs` filesystem.
 struct StaticFileResolution {
+mut:
 	file_path string
 	mime_type string
+	fs_file   ?StaticFSFile
 }
 
 // resolve_static_file maps a request path to the static file and mime type
@@ -1102,9 +1125,8 @@ fn resolve_static_file(static_handler StaticHandler, accept_header string, path 
 	// TODO: handle url parameters properly - for now, ignore them
 	mut asked_path := path
 	if !static_handler.enable_markdown_negotiation && asked_path == '/'
-		&& static_handler.static_files['/'] == ''
-		&& static_handler.static_files['/index.html'] == ''
-		&& static_handler.static_files['/index.htm'] == '' {
+		&& !static_handler.has_static_file('/') && !static_handler.has_static_file('/index.html')
+		&& !static_handler.has_static_file('/index.htm') {
 		return none
 	}
 	if !static_handler.enable_markdown_negotiation
@@ -1123,7 +1145,7 @@ fn resolve_static_file(static_handler StaticHandler, accept_header string, path 
 			]
 
 			for variant in markdown_variants {
-				if static_handler.static_files[variant] != '' {
+				if static_handler.has_static_file(variant) {
 					asked_path = variant
 					break
 				}
@@ -1131,8 +1153,8 @@ fn resolve_static_file(static_handler StaticHandler, accept_header string, path 
 		}
 	}
 
-	base_path := os.base(asked_path)
-	if !base_path.contains('.') && !asked_path.ends_with('/') {
+	// A directory name can contain dots, as in /docs/v1.2.
+	if !asked_path.ends_with('/') && !static_handler.has_static_file(asked_path) {
 		asked_path += '/'
 	}
 
@@ -1140,36 +1162,47 @@ fn resolve_static_file(static_handler StaticHandler, accept_header string, path 
 		// Check for markdown index first if Accept header requests it and feature is enabled
 		if static_handler.enable_markdown_negotiation {
 			if accept_header.contains('text/markdown')
-				&& static_handler.static_files[asked_path + 'index.html.md'] != '' {
+				&& static_handler.has_static_file(asked_path + 'index.html.md') {
 				asked_path += 'index.html.md'
-			} else if static_handler.static_files[asked_path + 'index.html'] != '' {
+			} else if static_handler.has_static_file(asked_path + 'index.html') {
 				asked_path += 'index.html'
-			} else if static_handler.static_files[asked_path + 'index.htm'] != '' {
+			} else if static_handler.has_static_file(asked_path + 'index.htm') {
 				asked_path += 'index.htm'
 			}
-		} else if static_handler.static_files[asked_path + 'index.html'] != '' {
+		} else if static_handler.has_static_file(asked_path + 'index.html') {
 			asked_path += 'index.html'
-		} else if static_handler.static_files[asked_path + 'index.htm'] != '' {
+		} else if static_handler.has_static_file(asked_path + 'index.htm') {
 			asked_path += 'index.htm'
 		}
 	}
-	static_file := static_handler.static_files[asked_path] or { return none }
+	mut resolution := StaticFileResolution{}
+	mut source_path := ''
+	if static_file := static_handler.static_files[asked_path] {
+		if static_file == '' {
+			return none
+		}
+		resolution.file_path = static_file
+		source_path = static_file
+	} else if fs_file := static_handler.static_fs_files[asked_path] {
+		resolution.fs_file = fs_file
+		source_path = fs_file.path
+	} else {
+		return none
+	}
 
 	// StaticHandler ensures that the mime type exists on either the App or in veb
-	ext := os.file_ext(static_file).to_lower()
+	ext := os.file_ext(source_path).to_lower()
 	mut mime_type := static_handler.static_mime_types[ext] or { mime_types[ext] }
 
 	static_host := static_handler.static_hosts[asked_path] or { '' }
-	if static_file == '' || mime_type == '' {
+	if mime_type == '' {
 		return none
 	}
 	if static_host != '' && static_host != host {
 		return none
 	}
-	return StaticFileResolution{
-		file_path: static_file
-		mime_type: mime_type
-	}
+	resolution.mime_type = mime_type
+	return resolution
 }
 
 // app_serves_static_file reports whether the main app maps a static file for
@@ -1179,10 +1212,11 @@ fn resolve_static_file(static_handler StaticHandler, accept_header string, path 
 // consulting it first would hide them.
 fn app_serves_static_file[A](app &A, accept_header string, path string, host string) bool {
 	$if A is StaticApp {
-		sh := static_handler_config(app.static_files, app.static_mime_types,
-			app.static_hosts, app.static_prefixes, app.enable_static_gzip, app.enable_static_zstd,
-			app.enable_static_compression, app.static_compression_max_size,
-			app.static_compression_mime_types, app.enable_markdown_negotiation)
+		sh := static_handler_config(app.static_files, static_fs_routes(app),
+			app.static_mime_types, app.static_hosts, app.static_prefixes,
+			app.enable_static_gzip, app.enable_static_zstd, app.enable_static_compression,
+			app.static_compression_max_size, app.static_compression_mime_types,
+			app.enable_markdown_negotiation)
 		if resolve_static_file(sh, accept_header, path, host) != none {
 			return true
 		}
@@ -1212,6 +1246,10 @@ fn serve_if_static[X](app StaticHandler, mut user_context X, url urllib.URL, hos
 			1048576 // Default: 1MB
 		}, app.static_compression_mime_types)
 
+	if fs_file := resolved.fs_file {
+		user_context.send_fs_file(resolved.mime_type, fs_file.filesystem, fs_file.path)
+		return true
+	}
 	user_context.send_file(resolved.mime_type, resolved.file_path)
 	return true
 }
@@ -1235,9 +1273,10 @@ fn (sh StaticHandler) may_contain_static_path(path string) bool {
 	return false
 }
 
-fn static_handler_config(static_files map[string]string, static_mime_types map[string]string, static_hosts map[string]string, static_prefixes []string, enable_static_gzip bool, enable_static_zstd bool, enable_static_compression bool, static_compression_max_size int, static_compression_mime_types []string, enable_markdown_negotiation bool) StaticHandler {
+fn static_handler_config(static_files map[string]string, static_fs_files map[string]StaticFSFile, static_mime_types map[string]string, static_hosts map[string]string, static_prefixes []string, enable_static_gzip bool, enable_static_zstd bool, enable_static_compression bool, static_compression_max_size int, static_compression_mime_types []string, enable_markdown_negotiation bool) StaticHandler {
 	return StaticHandler{
 		static_files:                  static_files
+		static_fs_files:               static_fs_files
 		static_mime_types:             static_mime_types
 		static_hosts:                  static_hosts
 		static_prefixes:               static_prefixes

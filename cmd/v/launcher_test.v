@@ -198,6 +198,14 @@ fn test_tools_that_consume_prefix_compiler_options_receive_them() {
 		'test-self',
 		'vlib',
 	]) == ['-no-memory-limit', '-silent', 'test-self', 'vlib']
+	// The backend still reaches the test session at runtime; only the tool
+	// binary itself always builds native.
+	assert external_tool_runtime_args('test', ['-b', 'js'], ['test', 'f_test.js.v']) == [
+		'-b',
+		'js',
+		'test',
+		'f_test.js.v',
+	]
 	assert external_tool_runtime_args('fmt', prefix, ['fmt', '-verify', 'file.v']) == [
 		'fmt',
 		'-verify',
@@ -252,7 +260,7 @@ fn test_retry_runtime_args_preserve_a_command_named_retry() {
 }
 
 fn test_tools_that_own_their_name_receive_only_their_arguments() {
-	for name in ['cover', 'diff', 'download', 'gret', 'repeat', 'time', 'timeout'] {
+	for name in ['cover', 'diff', 'download', 'gret', 'profile', 'repeat', 'time', 'timeout'] {
 		assert external_tool_runtime_args(name, []string{}, [name, '--version']) == ['--version'], name
 	}
 }

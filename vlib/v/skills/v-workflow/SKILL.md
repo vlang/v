@@ -29,7 +29,7 @@ v -prod run main.v      # correct: -prod is a compiler option
 v run main.v -prod      # wrong: main.v receives -prod as an argument
 ```
 
-`VFLAGS` sets options for every invocation, which is how CI pins a C compiler:
+CI uses `VFLAGS` to pin a C compiler for builds.
 
 ```bash
 export VFLAGS='-cc gcc'
@@ -58,6 +58,9 @@ fails with *"project must include a `main` module or be a shared library"*:
 v -check -shared vlib/v/skills/
 ```
 
+For stdin, `v fmt -verify` exits 1 and `v fmt -c` exits 2 when formatting would change the input.
+`v fmt -l` lists stdin when it needs formatting and exits successfully.
+
 **Validation**: `v fmt -verify` and `v -check` are the two that gate everything
 else. Run them on every file you touched before reporting the change done. A
 green test run does not imply a formatted file, and a formatted file does not
@@ -79,6 +82,8 @@ non-zero code as a plain failure. See [v-verify](../v-verify/SKILL.md).
 | Does it pass? | `v -stats test dir/` |
 | Are the contracts proved? | `v verify file.v` |
 | Only some tests | `VTEST_ONLY='pattern' v test file_test.v` |
+| Only affected tests | `v test --changed[=base] dir/` |
+| Reuse passed tests | `v test --cache[=dir] dir/` |
 | Does the V repo pass its fmt and vet gate? | `v -silent test-cleancode` |
 | Anything suspicious? | `v vet -W file.v` |
 | What does this symbol resolve to? | `v where Symbol` |

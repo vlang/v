@@ -19,6 +19,7 @@ v install <module>   # install a package
 v update             # update the installed packages
 v outdated           # which installed packages have a newer version
 v audit              # which installed packages match a security advisory
+v attest <module>    # sign an installed module's content hash
 v list               # what is installed
 v remove <module>    # remove a package
 v show <module>      # information about a package
@@ -91,7 +92,8 @@ prefer a declared member over an installed copy of the same module name.
 
 `v remove <module>` refuses two cases rather than guessing: a module outside the
 modules directory, and one that was not installed by vpm. For a linked module the
-answer is `v unlink` first.
+answer is `v unlink` first. If a package is missing, `v remove` continues with
+the remaining packages and exits with status 1.
 
 ## Linking a local module
 

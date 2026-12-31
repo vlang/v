@@ -22,6 +22,9 @@ Three layers of API are available:
 * `Value` sumtype — dynamic representation for round-tripping unknown
   payloads or inspecting tagged data.
 
+`decode_from[T]` accepts both `io.Eof` and the `os.Eof` returned by files as the end of input.
+Other read errors propagate to the caller.
+
 Defaults follow RFC 8949 *preferred serialisation* (§4.2.2): floats
 shrink to the shortest IEEE 754 width that preserves their value, and
 every length argument uses the shortest encoding. Set
@@ -31,6 +34,7 @@ hash/signature stability (§4.2.1, deterministic encoding). Set
 bytes (e.g. `bytestr()`) — the streaming `pack_text` trusts its input
 for performance, but `encode[T]` will then refuse to emit non-UTF-8
 text strings the strict-by-default decoder would reject on the way back.
+This check also applies to `Text` nodes in a `Value` tree, including canonical map keys.
 
 ## Usage
 
@@ -62,8 +66,14 @@ fn main() {
 }
 ```
 
-Optional fields (`?T`) encode as CBOR `null` when set to `none`. Enums
-encode as their underlying integer.
+Optional values (`?T`) encode as CBOR `null` when set to `none`, and as their
+payload otherwise; this applies to struct fields, array elements and map values.
+Nil pointers and nil functions also encode as `null`. Enums encode as their
+underlying integer.
+
+Encoding a value of an unsupported type returns an error that names the type.
+Unsupported types include sum types other than `Value`, interfaces, and non-nil
+pointers and functions.
 
 Embedded structs encode as nested maps under their type names, preserving the
 existing CBOR wire format. Decoding also accepts their promoted fields in the

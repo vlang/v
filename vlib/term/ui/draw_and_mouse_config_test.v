@@ -312,7 +312,12 @@ fn test_rgb2ansi_returns_the_palette_index_of_an_exact_match() {
 
 fn test_rgb2ansi_approximates_when_no_palette_entry_matches() {
 	assert rgb2ansi(1, 2, 3) == 16
-	assert rgb2ansi(0, 128, 0) == 34
+	assert rgb2ansi(0, 128, 0) == 28
+	assert rgb2ansi(90, 0, 0) == 52
+	assert rgb2ansi(0, 0, 47) == 16
+	assert rgb2ansi(0, 0, 48) == 17
+	assert rgb2ansi(115, 0, 0) == 52
+	assert rgb2ansi(116, 0, 0) == 88
 	assert rgb2ansi(95, 135, 175) == 67
 }
 
@@ -320,6 +325,14 @@ fn test_rgb2ansi_maps_greys_onto_the_greyscale_ramp() {
 	assert rgb2ansi(128, 128, 128) == 244
 	assert rgb2ansi(95, 95, 95) == 59
 	assert rgb2ansi(16, 16, 16) == 233
+}
+
+fn test_rgb2ansi_clamps_near_white_greys_to_the_greyscale_ramp() {
+	for level in 240 .. 255 {
+		idx := rgb2ansi(level, level, level)
+		assert idx >= 232 && idx <= 255, 'grey ${level} mapped to ${idx}'
+	}
+	assert rgb2ansi(254, 254, 254) == 255
 }
 
 fn test_rgb2basic_ansi_picks_the_nearest_of_the_first_eight_colours() {

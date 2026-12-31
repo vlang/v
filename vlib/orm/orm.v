@@ -162,6 +162,18 @@ pub enum SQLDialect {
 	vsql // https://github.com/elliotchance/vsql
 }
 
+// PreloadConfig describes a to-one relationship loaded through a LEFT JOIN in
+// the same SELECT, instead of a second query.
+pub struct PreloadConfig {
+pub mut:
+	field       string   // relationship field on the parent struct
+	table       Table    // related table
+	lookup_col  string   // parent column holding the related key
+	primary_col string   // related column the lookup points to
+	fields      []string // related columns, in row order
+	types       []int    // V type indexes of `fields`
+}
+
 fn (kind OperationKind) to_str() string {
 	str := match kind {
 		// While most SQL databases support "!=" for not equal, "<>" is the standard
@@ -292,7 +304,8 @@ pub mut:
 	fields          []string
 	select_exprs    []string
 	types           []int
-	joins           []JoinConfig // JOIN clauses for this query
+	joins           []JoinConfig    // JOIN clauses for this query
+	preloads        []PreloadConfig // to-one relationships joined into this query
 }
 
 struct TenantFilterState {
@@ -1216,7 +1229,11 @@ pub fn orm_select_gen_with_dialect(sql_dialect SQLDialect, cfg SelectConfig, q s
 				field
 			}
 			if select_expr == field {
-				str += '${q}${field}${q}'
+				if cfg.preloads.len > 0 {
+					str += '${q}${cfg.table.name}${q}.${q}${field}${q}'
+				} else {
+					str += '${q}${field}${q}'
+				}
 			} else if select_expr.contains(table_qualified_field_separator) {
 				str += gen_qualified_field(select_expr, q)
 			} else {
@@ -1224,6 +1241,16 @@ pub fn orm_select_gen_with_dialect(sql_dialect SQLDialect, cfg SelectConfig, q s
 			}
 			if i < cfg.fields.len - 1 {
 				str += ', '
+			}
+		}
+		mut has_column := cfg.fields.len > 0
+		for preload in cfg.preloads {
+			for field in preload.fields {
+				if has_column {
+					str += ', '
+				}
+				has_column = true
+				str += '${q}${preload.table.name}${q}.${q}${field}${q}'
 			}
 		}
 	}
@@ -1236,6 +1263,14 @@ pub fn orm_select_gen_with_dialect(sql_dialect SQLDialect, cfg SelectConfig, q s
 		str += ' ${join.kind.to_str()} ${q}${join.table.name}${q}'
 		str += ' ON ${q}${left_table}${q}.${q}${join.on_left_col}${q}'
 		str += ' = ${q}${join.table.name}${q}.${q}${join.on_right_col}${q}'
+	}
+	for preload in cfg.preloads {
+		if cfg.joins.any(it.table.name == preload.table.name) {
+			continue
+		}
+		str += ' LEFT JOIN ${q}${preload.table.name}${q}'
+		str += ' ON ${q}${cfg.table.name}${q}.${q}${preload.lookup_col}${q}'
+		str += ' = ${q}${preload.table.name}${q}.${q}${preload.primary_col}${q}'
 	}
 
 	mut c := PlaceholderCounter{
@@ -1251,14 +1286,20 @@ pub fn orm_select_gen_with_dialect(sql_dialect SQLDialect, cfg SelectConfig, q s
 				eprintln('> orm_select_gen: field[${i}] = ${field}')
 			}
 		}
-		str += gen_where_clause(where, q, qm, num, mut c)
+		str += gen_where_clause(qualified_where_fields(cfg, where), q, qm, num, mut c)
 	}
 
 	// Note: do not order, if the user did not want it explicitly,
 	// ordering is *slow*, especially if there are no indexes!
 	if cfg.has_order {
 		str += ' ORDER BY '
-		str += gen_qualified_field(cfg.order, q) + ' '
+		order_field := if cfg.preloads.len > 0
+			&& !cfg.order.contains(table_qualified_field_separator) {
+			table_qualified_field(cfg.table.name, cfg.order)
+		} else {
+			cfg.order
+		}
+		str += gen_qualified_field(order_field, q) + ' '
 		str += cfg.order_type.to_str()
 	}
 
@@ -1305,6 +1346,13 @@ pub fn orm_select_gen_with_dialect(sql_dialect SQLDialect, cfg SelectConfig, q s
 			str += ' LIMIT ${limit_qm}'
 		}
 		if cfg.has_offset {
+			if !cfg.has_limit {
+				if sql_dialect == .sqlite {
+					str += ' LIMIT -1'
+				} else if sql_dialect == .mysql {
+					str += ' LIMIT 18446744073709551615'
+				}
+			}
 			str += ' OFFSET ${offset_qm}'
 		}
 	}
@@ -1330,6 +1378,21 @@ fn table_qualified_field(table_name string, column_name string) string {
 	return '${table_name}${table_qualified_field_separator}${column_name}'
 }
 
+// qualified_where_fields qualifies unqualified parent columns when a preload
+// join could make them ambiguous.
+fn qualified_where_fields(cfg SelectConfig, where QueryData) QueryData {
+	if cfg.preloads.len == 0 {
+		return where
+	}
+	mut qualified := where
+	qualified.fields = where.fields.map(if it.contains(table_qualified_field_separator) {
+		it
+	} else {
+		table_qualified_field(cfg.table.name, it)
+	})
+	return qualified
+}
+
 fn gen_where_clause(where QueryData, q string, qm string, num bool, mut c PlaceholderCounter) string {
 	mut str := ''
 	mut data_idx := 0
@@ -1340,32 +1403,39 @@ fn gen_where_clause(where QueryData, q string, qm string, num bool, mut c Placeh
 		if current_pre_par > 0 {
 			str += ' ( '.repeat(current_pre_par)
 		}
-		str += gen_qualified_field(field, q) + ' ${where.kinds[i].to_str()}'
-		if !where.kinds[i].is_unary() {
-			expand_array := where.kinds[i] in [.in, .not_in]!
-			array_len := if expand_array && where.data.len > data_idx {
-				primitive_array_len(where.data[data_idx])
-			} else {
-				-1
-			}
-			if array_len >= 0 {
-				mut tmp := []string{len: array_len}
-				for j in 0 .. array_len {
-					tmp[j] = '${qm}'
+		expand_array := where.kinds[i] in [.in, .not_in]!
+		array_len := if expand_array && where.data.len > data_idx {
+			primitive_array_len(where.data[data_idx])
+		} else {
+			-1
+		}
+		if expand_array && array_len == 0 {
+			// An empty IN list matches no rows; an empty NOT IN list matches
+			// every row. `IN ()` is a syntax error on most engines.
+			str += if where.kinds[i] == .not_in { '1 = 1' } else { '1 = 0' }
+			data_idx++
+		} else {
+			str += gen_qualified_field(field, q) + ' ${where.kinds[i].to_str()}'
+			if !where.kinds[i].is_unary() {
+				if array_len >= 0 {
+					mut tmp := []string{len: array_len}
+					for j in 0 .. array_len {
+						tmp[j] = '${qm}'
+						if num {
+							tmp[j] += '${c.position}'
+							c.position++
+						}
+					}
+					str += ' (${tmp.join(', ')})'
+				} else {
+					str += ' ${qm}'
 					if num {
-						tmp[j] += '${c.position}'
+						str += '${c.position}'
 						c.position++
 					}
 				}
-				str += ' (${tmp.join(', ')})'
-			} else {
-				str += ' ${qm}'
-				if num {
-					str += '${c.position}'
-					c.position++
-				}
+				data_idx++
 			}
-			data_idx++
 		}
 		if current_post_par > 0 {
 			str += ' ) '.repeat(current_post_par)
@@ -1446,6 +1516,15 @@ fn sql_comment_literal(comment string) string {
 // orm_table_gen generates the SQL that creates `table` for the given dialect.
 pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults bool, def_unique_len int, fields []TableField, sql_from_v fn (int) !string,
 	alternative bool) !string {
+	statements := orm_table_statements(sql_dialect, table, q, defaults, def_unique_len, fields,
+		sql_from_v, alternative)!
+	return statements.join('\n')
+}
+
+// orm_table_statements generates the CREATE TABLE statement followed by any
+// comments and indexes. Each statement includes its terminating semicolon.
+pub fn orm_table_statements(sql_dialect SQLDialect, table Table, q string, defaults bool, def_unique_len int, fields []TableField, sql_from_v fn (int) !string,
+	alternative bool) ![]string {
 	// vsql has no `IF NOT EXISTS`: its driver looks the table up before creating it.
 	mut str := if sql_dialect == .vsql {
 		'CREATE TABLE ${q}${table.name}${q} ('
@@ -1576,7 +1655,7 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 					nullable = true
 					if attr.arg == '' {
 						if field.name.ends_with('_id') {
-							references_table = field.name.trim_right('_id')
+							references_table = field.name.trim_string_right('_id')
 							references_field = 'id'
 						} else {
 							return error("references attribute can only be implicit if the field name ends with '_id'")
@@ -1694,31 +1773,31 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 	if sql_dialect == .mysql && table_comment != '' {
 		str += ' COMMENT = ${sql_comment_literal(table_comment)}'
 	}
-	str += ';'
+	mut statements := [str + ';']
 
 	if sql_dialect in [.pg, .h2] {
 		quote := '"'
 		if table_comment != '' {
-			str += '\nCOMMENT ON TABLE ${quote}${table.name}${quote} IS ${sql_comment_literal(table_comment)};'
+			statements << 'COMMENT ON TABLE ${quote}${table.name}${quote} IS ${sql_comment_literal(table_comment)};'
 		}
 		for f, c in field_comments {
-			str += '\nCOMMENT ON COLUMN ${quote}${table.name}${quote}.${quote}${f}${quote} IS ${sql_comment_literal(c)};'
+			statements << 'COMMENT ON COLUMN ${quote}${table.name}${quote}.${quote}${f}${quote} IS ${sql_comment_literal(c)};'
 		}
 	}
 	if sql_dialect in [.pg, .sqlite, .h2] && index_fields.len > 0 {
 		quote := '"'
-		str += '\nCREATE INDEX ${quote}idx_${table.name}${quote} ON ${quote}${table.name}${quote} (${quote}'
-		str += index_fields.join('","')
-		str += '${quote});'
+		mut index := 'CREATE INDEX IF NOT EXISTS ${quote}idx_${table.name}${quote} ON ${quote}${table.name}${quote} (${quote}'
+		index += index_fields.join('","')
+		statements << index + '${quote});'
 	}
 	$if trace_orm_create ? {
-		eprintln('> orm_create table: ${table.name} | query: ${str}')
+		eprintln('> orm_create table: ${table.name} | query: ${statements.join('\n')}')
 	}
 	$if trace_orm ? {
-		eprintln('> orm: ${str}')
+		eprintln('> orm: ${statements.join('\n')}')
 	}
 
-	return str
+	return statements
 }
 
 // Get's the sql field type

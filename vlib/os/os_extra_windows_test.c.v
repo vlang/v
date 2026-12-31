@@ -27,12 +27,14 @@ fn restore_env_values(saved []SavedEnvValue) {
 	}
 }
 
-fn test_readlink_reports_that_windows_is_unsupported() {
+fn test_readlink_fails_on_a_non_reparse_point() {
+	// '.' is a real directory, not a symbolic link or junction. The Win32 error
+	// is ERROR_NOT_A_REPARSE_POINT (4390).
 	readlink('.') or {
-		assert err.msg() == 'readlink not yet supported on windows'
+		assert err.code() == 4390
 		return
 	}
-	assert false, 'readlink must fail on windows'
+	assert false, 'readlink must fail on a non-link'
 }
 
 fn test_chown_is_not_implemented_on_windows() {

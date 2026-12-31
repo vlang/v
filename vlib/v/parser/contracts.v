@@ -157,14 +157,65 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId, named
 			continue
 		}
 		if tok !in [.number, .string, .char, .key_true, .key_false, .lpar, .rpar, .lsbr, .rsbr,
-			.dot, .dotdot, .key_in, .not_in, .semicolon, .comma, .plus, .minus, .mul, .div, .mod,
-			.amp, .pipe, .xor, .left_shift, .right_shift, .right_shift_unsigned, .eq, .ne, .lt,
-			.le, .gt, .ge, .not, .bit_not, .and, .logical_or] {
+			.dot, .dotdot, .colon, .key_in, .not_in, .semicolon, .comma, .plus, .minus, .mul, .div,
+			.mod, .amp, .pipe, .xor, .left_shift, .right_shift, .right_shift_unsigned, .eq, .ne,
+			.lt, .le, .gt, .ge, .not, .bit_not, .and, .logical_or] {
 			p.record_diagnostic('unsupported `${tok.str()}` in function contract; use pure builtin value expressions', start + look.pos)
 			return false
 		}
 	}
 	return true
+}
+
+fn (mut p Parser) at_fn_contract_message_end(end_token token.Token) bool {
+	return p.tok in [.semicolon, .comma, .eof, .lcbr, .rcbr]
+		|| p.tok == end_token || p.is_fn_contract_keyword()
+}
+
+// parse_fn_contract_message parses the optional `: 'message'` diagnostic suffix
+// after a contract condition and folds it into a constant string literal node.
+fn (mut p Parser) parse_fn_contract_message(end_token token.Token) flat.NodeId {
+	if p.tok != .colon {
+		return flat.empty_node
+	}
+	colon_pos := p.tok_pos
+	p.next()
+	if p.at_fn_contract_message_end(end_token) {
+		p.record_diagnostic('function contract message must follow `:` as a constant string', colon_pos)
+		return flat.empty_node
+	}
+	expr := p.expr(.lowest)
+	if int(expr) < 0 || int(expr) >= p.a.nodes.len {
+		p.record_diagnostic('function contract message must be a constant string expression', colon_pos)
+		for !p.at_fn_contract_message_end(end_token) {
+			p.next()
+		}
+		return flat.empty_node
+	}
+	expr_node := p.a.nodes[int(expr)]
+	if expr_node.kind == .string_literal && expr_node.children_count == 0 {
+		return p.add_node(flat.Node{
+			kind:  .string_literal
+			value: expr_node.value
+			typ:   expr_node.typ
+			flags: expr_node.flags
+			pos:   p.span_to(colon_pos)
+		})
+	}
+	if resolved := p.comptime_node_value(expr) {
+		if comptime_value_is_string(resolved) {
+			return p.add_node(flat.Node{
+				kind:  .string_literal
+				value: comptime_cond_value(resolved)
+				pos:   p.span_to(colon_pos)
+			})
+		}
+	}
+	p.record_diagnostic('function contract message must be a constant string expression', expr_node.pos.offset)
+	for !p.at_fn_contract_message_end(end_token) {
+		p.next()
+	}
+	return flat.empty_node
 }
 
 fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, named_returns []flat.NodeId, ret_type string, end_token token.Token) []flat.NodeId {
@@ -268,11 +319,16 @@ fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, named_returns []fl
 		}
 
 		expr := if p.prefs.is_fmt && !p.prefs.preserve_fn_contracts { original } else { expanded }
+		message := p.parse_fn_contract_message(end_token)
+		mut children := [expr]
+		if int(message) >= 0 {
+			children << message
+		}
 		result << p.add_node(flat.Node{
 			kind:           .fn_contract
 			value:          mode
-			children_start: p.add_child(expr)
-			children_count: 1
+			children_start: p.add_children(children)
+			children_count: flat.child_count(children.len)
 			pos:            p.span_to(start)
 		})
 		if p.tok !in [.semicolon, .comma, .eof] && p.tok != end_token && !p.is_fn_contract_keyword() {
@@ -410,11 +466,15 @@ fn (mut p Parser) lower_fn_contracts(contracts []flat.NodeId, named_returns []fl
 		clause := p.a.nodes[int(id)]
 		if clause.value in ['decreases', 'modifies'] { continue }
 		expr := p.lower_fn_contract_expr(p.a.child(&clause, 0), return_slots)
-		message := p.add_node(flat.Node{
-			kind:  .string_literal
-			value: '${clause.value} contract failed'
-			pos:   clause.pos
-		})
+		message := if clause.children_count == 2 {
+			p.a.child(&clause, 1)
+		} else {
+			p.add_node(flat.Node{
+				kind:  .string_literal
+				value: '${clause.value} contract failed'
+				pos:   clause.pos
+			})
+		}
 		assertion := p.add_node(flat.Node{
 			kind:           .assert_stmt
 			value:          flat.fn_contract_runtime_marker

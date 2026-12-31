@@ -126,7 +126,9 @@ fn (mut p Parser) lower_frame_checks(contracts []flat.NodeId) []flat.NodeId {
 		c := p.a.node(id)
 		if c.value != 'ensures' { continue }
 		expr := p.frame_snapshot(p.a.child(c, 0), mut snapshots, false)
-		checks << p.add_node(flat.Node{ kind: .assert_stmt, children_start: p.add_child(expr), children_count: 1, pos: c.pos })
+		mut children := [expr]
+		if c.children_count == 2 { children << p.a.child(c, 1) }
+		checks << p.add_node(flat.Node{ kind: .assert_stmt, children_start: p.add_children(children), children_count: flat.child_count(children.len), pos: c.pos })
 	}
 	if checks.len > 0 {
 		pos := p.a.node(checks[0]).pos

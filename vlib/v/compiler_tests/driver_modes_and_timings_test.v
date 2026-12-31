@@ -49,7 +49,7 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 	// Literal-only programs bypass the cache. Reuse the argument-forwarding
 	// program for the cold and warm builds so the run checks can reuse it too.
 	run_source := os.join_path(root, 'forward_args.v')
-	os.write_file(run_source, "import os\nfn main() {\n\tprintln('hello timings')\n\tif os.args.len > 1 {\n\t\tprintln(os.args[1..].join('|'))\n\t}\n}\n")!
+	os.write_file(run_source, "fn main() {\n\targs := arguments()\n\tprintln('hello timings')\n\tif args.len > 1 {\n\t\tprintln(args[1..].join('|'))\n\t}\n}\n")!
 	output := run_source.all_before_last('.v')
 
 	// Finish the cold build before reusing its output for the warm build and runs.
@@ -268,7 +268,8 @@ pub fn value() int {
 	return 82
 }
 ')!
-	path_source := os.join_path(root, 'path_order.v')
+	// Omit -o to also check the default executable name for a .c.v source.
+	path_source := os.join_path(root, 'path_order.c.v')
 	os.write_file(path_source, 'module main
 
 import chosen
@@ -277,7 +278,7 @@ fn main() {
 	println(chosen.value())
 }
 ')!
-	path_output := os.join_path(root, 'path_order')
+	path_output := os.join_path(root, $if windows { 'path_order.exe' } $else { 'path_order' })
 	printfn_source := os.join_path(root, 'printfn.v')
 	os.write_file(printfn_source, 'module main
 
@@ -294,21 +295,17 @@ fn main() {
 }
 ')!
 	printfn_output := os.join_path(root, 'printfn.c')
-	main_printfn_output := os.join_path(root, 'printfn_main.c')
 
 	// These uncached builds write separate outputs. Join them before checking results.
 	cross_c_job := spawn run_driver_review_process(v_bin, ['-nocache', '-os', cross_target_os,
 		'-o', cross_c_output, cross_c_source], driver_review_environment())
 	printfn_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-printfn',
-		'main__selected', '-o', printfn_output, printfn_source], driver_review_environment())
-	main_printfn_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-printfn',
-		'main__main', '-o', main_printfn_output, printfn_source], driver_review_environment())
+		'main__selected,main__main', '-o', printfn_output, printfn_source], driver_review_environment())
 	path_compile := run_driver_review_process(v_bin, ['-nocache', '-path',
-		'${second_root}|${first_root}|@vlib', '-o', path_output, path_source],
+		'${second_root}|${first_root}|@vlib', path_source],
 		driver_review_environment())
 	cross_c_compile := cross_c_job.wait()
 	printfn_compile := printfn_job.wait()
-	main_printfn_compile := main_printfn_job.wait()
 
 	assert cross_c_compile.exit_code == 0, cross_c_compile.output
 	assert os.is_file(cross_c_output)
@@ -323,160 +320,123 @@ fn main() {
 	assert cross_c_text.contains(cross_entry_point), cross_entry_point
 
 	assert path_compile.exit_code == 0, path_compile.output
+	assert os.is_file(path_output)
 	path_run := cmdexec.run(path_output, [])
 	assert path_run.exit_code == 0, path_run.output
 	assert path_run.output == '82\n', path_run.output
+	assert !os.exists(os.join_path(root, 'path_order.c'))
 
 	assert printfn_compile.exit_code == 0, printfn_compile.output
-	assert printfn_compile.output.contains('selected('), printfn_compile.output
-	assert !printfn_compile.output.contains('ignored('), printfn_compile.output
+	// main calls both helpers, so check for their definitions.
+	selected_definition := 'selected(void) {'
+	ignored_definition := 'ignored(void) {'
+	assert printfn_compile.output.contains(selected_definition), printfn_compile.output
+	assert !printfn_compile.output.contains(ignored_definition), printfn_compile.output
 	generated_c := os.read_file(printfn_output)!
-	assert generated_c.contains('selected(')
-	assert generated_c.contains('ignored(')
-	assert main_printfn_compile.exit_code == 0, main_printfn_compile.output
+	assert generated_c.contains(selected_definition)
+	assert generated_c.contains(ignored_definition)
 	host_entry_point := $if windows {
 		'int wmain(int argc, wchar_t** argv)'
 	} $else {
 		'int main(int argc, char** argv)'
 	}
-	assert main_printfn_compile.output.contains(host_entry_point), main_printfn_compile.output
+	assert printfn_compile.output.contains(host_entry_point), printfn_compile.output
 
 	js_source := os.join_path(root, 'alias.v')
 	os.write_file(js_source, "fn main() {\n\tprintln('js alias')\n}\n")!
 	js_output := os.join_path(root, 'alias.js')
-	multi_extension_source := os.join_path(root, 'multi_extension.c.v')
-	mut multi_extension_output := os.join_path(root, 'multi_extension')
-	// A default Windows build appends .exe; the multi-extension source
-	// still produces one binary, not a stray .c intermediate.
-	$if windows {
-		multi_extension_output += '.exe'
-	}
-	os.write_file(multi_extension_source, 'fn main() {}\n')!
-	bounds_source := os.join_path(root, 'forced_bounds.v')
-	bounds_output := os.join_path(root, 'forced_bounds')
-	os.write_file(bounds_source, '@[direct_array_access]
+	checks_source := os.join_path(root, 'runtime_checks.v')
+	checks_output := os.join_path(root, 'runtime_checks')
+	os.write_file(checks_source, '@[direct_array_access]
 fn unchecked_at(values []int, index int) int {
 	return values[index]
 }
 
+@[ignore_overflow]
+fn wrapping_add(value u32) u32 {
+	return value + 1
+}
+
+fn checked_add(a i8, b i8) i8 { return a + b }
+fn checked_sub(a i8, b i8) i8 { return a - b }
+fn checked_mul(a i8, b i8) i8 { return a * b }
+
 fn main() {
-	println(unchecked_at([1], 1))
+	match arguments()[1] {
+		"bounds" { println(unchecked_at([1], 1)) }
+		"add" { println(checked_add(i8(127), i8(1))) }
+		"sub" { println(checked_sub(i8(-128), i8(1))) }
+		"mul" { println(checked_mul(i8(64), i8(2))) }
+		"wrap" { println(wrapping_add(u32(0xffffffff))) }
+		else { panic("unknown operation") }
+	}
 }
 ')!
 
 	js_job := spawn run_driver_review_process(v_bin, ['-b', 'js_node', '-o', js_output, js_source],
 		driver_review_environment())
-	multi_extension_job := spawn run_driver_review_process(v_bin,
-		['-nocache', multi_extension_source], driver_review_environment())
-	bounds_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-force-bounds-checking',
-		'-o', bounds_output, bounds_source], driver_review_environment())
+	checks_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-force-bounds-checking',
+		'-check-overflow', '-gc', 'none', '-o', checks_output, checks_source],
+		driver_review_environment())
 	js_compile := js_job.wait()
-	multi_extension_compile := multi_extension_job.wait()
 
 	assert js_compile.exit_code == 0, js_compile.output
 	assert os.is_file(js_output)
 
-	assert multi_extension_compile.exit_code == 0, multi_extension_compile.output
-	assert os.is_file(multi_extension_output)
-	multi_extension_run := cmdexec.run(multi_extension_output, [])
-	assert multi_extension_run.exit_code == 0, multi_extension_run.output
-	assert !os.exists(os.join_path(root, 'multi_extension.c'))
-
-	assert bounds_compile.exit_code == 0, bounds_compile.output
-	bounds_run := cmdexec.run(bounds_output, [])
+	assert checks_compile.exit_code == 0, checks_compile.output
+	// Run each check in a fresh process because the failing operations panic.
+	bounds_run := cmdexec.run(checks_output, ['bounds'])
 	assert bounds_run.exit_code != 0, bounds_run.output
 	assert bounds_run.output.contains('index out of range'), bounds_run.output
 
-	overflow_cases := {
-		'add': 'fn checked(a i8, b i8) i8 { return a + b }\nfn main() { println(checked(i8(127), i8(1))) }\n'
-		'sub': 'fn checked(a i8, b i8) i8 { return a - b }\nfn main() { println(checked(i8(-128), i8(1))) }\n'
-		'mul': 'fn checked(a i8, b i8) i8 { return a * b }\nfn main() { println(checked(i8(64), i8(2))) }\n'
-	}
-	operations := overflow_cases.keys()
-	mut overflow_outputs := []string{}
-	for operation in operations {
-		output := os.join_path(root, 'overflow_${operation}')
-		os.write_file(output + '.v', overflow_cases[operation])!
-		overflow_outputs << output
-	}
-	ignored_overflow_source := os.join_path(root, 'ignored_overflow.v')
-	ignored_overflow_output := os.join_path(root, 'ignored_overflow')
-	os.write_file(ignored_overflow_source, '@[ignore_overflow]
-fn wrapping_add(value u32) u32 {
-	return value + 1
-}
-
-fn main() {
-	println(wrapping_add(u32(0xffffffff)))
-}
-')!
-
-	// The arithmetic probes do not need the GC runtime.
-	mut overflow_jobs := []thread os.Result{}
-	for output in overflow_outputs {
-		overflow_jobs << spawn run_driver_review_process(v_bin, ['-silent', '-nocache',
-			'-check-overflow', '-gc', 'none', '-o', output, output + '.v'], driver_review_environment())
-	}
-	ignored_overflow_compile := run_driver_review_process(v_bin, ['-silent', '-nocache',
-		'-check-overflow', '-gc', 'none', '-o', ignored_overflow_output, ignored_overflow_source],
-		driver_review_environment())
-	overflow_results := overflow_jobs.wait()
-	for i, overflow_compile in overflow_results {
-		operation := operations[i]
-		assert overflow_compile.exit_code == 0, '${operation}: ${overflow_compile.output}'
-		overflow_run := cmdexec.run(overflow_outputs[i], [])
+	for operation in ['add', 'sub', 'mul'] {
+		overflow_run := cmdexec.run(checks_output, [operation])
 		assert overflow_run.exit_code != 0, '${operation}: ${overflow_run.output}'
-		// The checks call the `builtin.overflow` helpers, which panic like V does.
 		assert overflow_run.output.contains('attempt to ${operation} with overflow'), '${operation}: ${overflow_run.output}'
 	}
-	assert ignored_overflow_compile.exit_code == 0, ignored_overflow_compile.output
-	ignored_overflow_run := cmdexec.run(ignored_overflow_output, [])
+	ignored_overflow_run := cmdexec.run(checks_output, ['wrap'])
 	assert ignored_overflow_run.exit_code == 0, ignored_overflow_run.output
 	assert ignored_overflow_run.output.trim_space() == '0', ignored_overflow_run.output
 
+	// Keep the deprecation separate since -W stops at the parser warning before checking calls.
 	warning_source := os.join_path(root, 'warning.v')
 	os.write_file(warning_source, '@[deprecated]\nfn old() {}\n\nfn main() {\n\told()\n}\n')!
 	warning_output := os.join_path(root, 'warning')
 	parser_warning_source := os.join_path(root, 'parser_warning.v')
-	os.write_file(parser_warning_source, 'fn main() {\n\t_ := typeof(1)\n}\n')!
+	os.write_file(parser_warning_source, 'fn main() {\n\t_ := typeof(1)\n}\n\nfn unused() {}\n')!
 	parser_warning_output := os.join_path(root, 'parser_warning')
-	notice_source := os.join_path(root, 'notice.v')
-	os.write_file(notice_source, 'fn unused() {}\n\nfn main() {}\n')!
 	notice_output := os.join_path(root, 'notice')
+	parser_message := 'use e.g. `typeof(expr).name`'
+	notice_message := 'unused function: `unused`'
 
 	// Finish the normal builds before the strict checks reuse their outputs.
 	warning_compile_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-o',
 		warning_output, warning_source], driver_review_environment())
-	parser_warning_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-o',
+	parser_warning := run_driver_review_process(v_bin, ['-silent', '-nocache', '-nocolor', '-o',
 		parser_warning_output, parser_warning_source], driver_review_environment())
-	notice_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-o', notice_output,
-		notice_source], driver_review_environment())
 	warning_compile := warning_compile_job.wait()
-	parser_warning := parser_warning_job.wait()
 	assert warning_compile.exit_code == 0, warning_compile.output
 	assert warning_compile.output.contains('warning:'), warning_compile.output
 	assert parser_warning.exit_code == 0, parser_warning.output
-	assert parser_warning.output.contains('warning:'), parser_warning.output
-	assert notice_compile.exit_code == 0, notice_compile.output
-	assert notice_compile.output.contains('notice:'), notice_compile.output
+	assert parser_warning.output.contains('warning: ${parser_message}'), parser_warning.output
+	assert parser_warning.output.contains('notice: ${notice_message}'), parser_warning.output
 
 	warning_error_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-W', '-o',
 		warning_output, warning_source], driver_review_environment())
 	parser_warning_error_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache',
-		'-W', '-o', parser_warning_output, parser_warning_source], driver_review_environment())
-	notice_error := run_driver_review_process(v_bin, ['-silent', '-nocache', '-N', '-o', notice_output,
-		notice_source], driver_review_environment())
+		'-nocolor', '-W', '-o', parser_warning_output, parser_warning_source], driver_review_environment())
+	notice_error := run_driver_review_process(v_bin, ['-silent', '-nocache', '-nocolor', '-N',
+		'-o', notice_output, parser_warning_source], driver_review_environment())
 	warning_error := warning_error_job.wait()
 	parser_warning_error := parser_warning_error_job.wait()
 	assert warning_error.exit_code != 0, warning_error.output
 	assert warning_error.output.contains('error:'), warning_error.output
 	assert warning_error.output.contains('has been deprecated'), warning_error.output
 	assert parser_warning_error.exit_code != 0, parser_warning_error.output
-	assert parser_warning_error.output.contains('error:'), parser_warning_error.output
-	assert parser_warning_error.output.contains('use e.g. `typeof(expr).name`'), parser_warning_error.output
+	assert parser_warning_error.output.contains('error: ${parser_message}'), parser_warning_error.output
 	assert notice_error.exit_code != 0, notice_error.output
-	assert notice_error.output.contains('error:'), notice_error.output
-	assert notice_error.output.contains('unused function'), notice_error.output
+	assert notice_error.output.contains('warning: ${parser_message}'), notice_error.output
+	assert notice_error.output.contains('error: ${notice_message}'), notice_error.output
 
 	clean_impure_text_source := os.join_path(root, 'clean_impure_text.v')
 	clean_impure_text_output := os.join_path(root, 'clean_impure_text')
@@ -498,8 +458,8 @@ fn main() {
 	os.write_file(import_interop_file,
 		'module impurejs\n\nfn JS.do_work()\n\npub fn call_js() { JS.do_work() }\n')!
 
-	parser_warning_prod_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-prod',
-		'-o', parser_warning_output, parser_warning_source], driver_review_environment())
+	parser_warning_prod_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-nocolor',
+		'-prod', '-o', parser_warning_output, parser_warning_source], driver_review_environment())
 	clean_impure_text_job := spawn run_driver_review_process(v_bin, ['-silent', '-Wimpure-v', '-W',
 		'-o', clean_impure_text_output, clean_impure_text_source], driver_review_environment())
 	directory_impure_job := spawn run_driver_review_process(v_bin, ['-silent', '-Wimpure-v', '-W',
@@ -513,8 +473,7 @@ fn main() {
 	parser_warning_prod := parser_warning_prod_job.wait()
 
 	assert parser_warning_prod.exit_code != 0, parser_warning_prod.output
-	assert parser_warning_prod.output.contains('error:'), parser_warning_prod.output
-	assert parser_warning_prod.output.contains('use e.g. `typeof(expr).name`'), parser_warning_prod.output
+	assert parser_warning_prod.output.contains('error: ${parser_message}'), parser_warning_prod.output
 
 	assert clean_impure_text.exit_code == 0, clean_impure_text.output
 

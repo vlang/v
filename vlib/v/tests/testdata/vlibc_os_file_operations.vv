@@ -1,6 +1,9 @@
 fn check_vlibc_os_files(args []string) ! {
 	assert os.is_main_thread()
 	assert os.getwd() == args[3]
+	$if linux {
+		assert os.hostname()! == args[4]
+	}
 	uts := os.uname()
 	assert uts.sysname != '' && uts.machine != ''
 	path := args[0]

@@ -122,3 +122,19 @@ fn test_transformed_method_keeps_source_and_emitted_parameter_lookup() {
 		assert g.sb.str() == 'int__read(7)'
 	}
 }
+
+fn test_generic_declaration_matches_module_and_receiver() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	tc.fn_generic_params['other.Holder.copy'] = types.generic_param_ids(['T'])
+	tc.fn_generic_params['local.Other.copy'] = types.generic_param_ids(['T'])
+	tc.cur_module = 'local'
+	mut g := FlatGen.new()
+	g.a = &a
+	g.tc = &tc
+	g.cur_fn_name = 'Holder.copy'
+	assert !g.cur_fn_declares_generic_param_name('T')
+	tc.fn_generic_params['local.Holder.copy'] = types.generic_param_ids(['S'])
+	assert !g.cur_fn_declares_generic_param_name('T')
+	assert g.cur_fn_declares_generic_param_name('S')
+}

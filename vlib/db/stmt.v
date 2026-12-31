@@ -46,44 +46,34 @@ fn stmt_entry_key(stmt_id u64, query string) string {
 
 fn (mut slot SlotState) close_entries_for(stmt_id u64) []string {
 	slot.mu.lock()
+	defer { slot.mu.unlock() }
 	mut keys := []string{}
 	for key, entry in slot.entries {
 		if entry.stmt_id == stmt_id {
 			keys << key
 		}
 	}
-	mut closing := []PreparedStmt{cap: keys.len}
+	mut errors := []string{}
 	for key in keys {
 		entry := slot.entries[key] or { continue }
-		closing << entry.prepared
+		mut prepared := entry.prepared
 		slot.entries.delete(key)
-	}
-	slot.mu.unlock()
-	mut errors := []string{}
-	for i in 0 .. closing.len {
-		mut prepared := closing[i]
 		prepared.close() or { errors << err.msg() }
 	}
 	return errors
 }
 
-fn (mut slot SlotState) close_all() {
-	slot.mu.lock()
+// The caller holds slot.mu until the physical driver is closed.
+fn (mut slot SlotState) close_all_locked() {
 	if slot.closed {
-		slot.mu.unlock()
 		return
 	}
 	slot.closed = true
-	mut closing := []PreparedStmt{cap: slot.entries.len}
 	for _, entry in slot.entries {
-		closing << entry.prepared
-	}
-	slot.entries = map[string]&SlotEntry{}
-	slot.mu.unlock()
-	for i in 0 .. closing.len {
-		mut prepared := closing[i]
+		mut prepared := entry.prepared
 		prepared.close() or {}
 	}
+	slot.entries.clear()
 }
 
 // Stmt is a prepared statement shared by a DB's pooled connections.
@@ -185,12 +175,8 @@ fn (mut c Conn) exec_stmt(statement &Stmt, params []string, one bool) ![]DriverR
 	defer { c.state.mu.unlock() }
 	c.ensure_active()!
 	mut slot := c.slot
-	if !isnil(slot) {
-		slot.mu.lock()
-		defer { slot.mu.unlock() }
-		if slot.closed {
-			return error('db: connection is closed')
-		}
+	if !isnil(slot) && slot.closed {
+		return error('db: connection is closed')
 	}
 	statement.mu.lock()
 	mut closed := statement.closed

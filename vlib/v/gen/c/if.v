@@ -60,8 +60,15 @@ fn (mut g FlatGen) gen_if(node flat.Node) {
 			return
 		}
 		if cond.kind != .empty {
+			hint := g.if_cond_branch_hint(cond, cur)
 			g.write('if (')
+			if hint.len > 0 {
+				g.write('${hint}(')
+			}
 			g.gen_expr(cond_id)
+			if hint.len > 0 {
+				g.write(')')
+			}
 			g.writeln(') {')
 		} else {
 			g.writeln('{')
@@ -91,9 +98,12 @@ fn (mut g FlatGen) gen_if(node flat.Node) {
 				g.gen_scope_ownership_drop_count(then_scope_drop_prefix_count)
 				g.gen_scope_ownership_drops()
 			}
-		} else if !cur.skip_ownership_drops() && !then_scope_drops_consumed {
-			// Keep checker cleanup-site indices aligned without emitting unreachable code.
-			g.take_scope_ownership_drop_count(1 + then_scope_drop_prefix_count)
+		} else {
+			g.skip_unreachable_scope_defers(defer_start)
+			if !cur.skip_ownership_drops() && !then_scope_drops_consumed {
+				// Keep checker cleanup-site indices aligned without emitting unreachable code.
+				g.take_scope_ownership_drop_count(1 + then_scope_drop_prefix_count)
+			}
 		}
 		g.trim_defers(defer_start)
 		g.leave_conditional_branch()
@@ -156,8 +166,11 @@ fn (mut g FlatGen) gen_if(node flat.Node) {
 					g.gen_scope_ownership_drop_count(else_scope_drop_prefix_count)
 					g.gen_scope_ownership_drops()
 				}
-			} else if !cur.skip_ownership_drops() && !else_scope_drops_consumed {
-				g.take_scope_ownership_drop_count(1 + else_scope_drop_prefix_count)
+			} else {
+				g.skip_unreachable_scope_defers(else_defer_start)
+				if !cur.skip_ownership_drops() && !else_scope_drops_consumed {
+					g.take_scope_ownership_drop_count(1 + else_scope_drop_prefix_count)
+				}
 			}
 			g.trim_defers(else_defer_start)
 			g.leave_conditional_branch()
@@ -173,6 +186,28 @@ fn (mut g FlatGen) gen_if(node flat.Node) {
 	if chain_end.len > 0 {
 		g.writeln('${chain_end}: {}')
 	}
+}
+
+fn (g &FlatGen) if_cond_branch_hint(cond flat.Node, cur flat.Node) string {
+	if cond.kind == .prefix && cond.op == .not && cond.children_count == 1 {
+		inner := g.a.nodes[int(g.a.child(&cond, 0))]
+		if inner.kind == .selector && inner.value == 'ok' && inner.children_count == 1 {
+			base := g.a.nodes[int(g.a.child(&inner, 0))]
+			if base.kind == .ident && base.value.starts_with('__Oo_') && cur.children_count >= 2
+				&& g.stmt_tail_exits(g.a.child(&cur, 1)) {
+				return '_unlikely_'
+			}
+		}
+		return ''
+	}
+	if cond.kind == .selector && cond.value == 'ok' && cond.children_count == 1 {
+		base := g.a.nodes[int(g.a.child(&cond, 0))]
+		if base.kind == .ident && base.value.starts_with('__Oo_') && cur.children_count > 2
+			&& g.stmt_tail_exits(g.a.child(&cur, 2)) {
+			return '_likely_'
+		}
+	}
+	return ''
 }
 
 fn (g &FlatGen) is_transformed_return_stmt(id flat.NodeId) bool {
@@ -221,6 +256,21 @@ fn (mut g FlatGen) gen_transformed_tail_return_with_scope_drop_count(id flat.Nod
 	g.gen_node(id)
 	g.pending_return_scope_drops = old_pending
 	return true
+}
+
+// skip_unreachable_scope_defers keeps the ownership records in step at the end of a
+// branch that always exits. The checker runs the defers of the branch at the end of its
+// scope and records the cleanup of their nested blocks, so they are generated here and
+// then removed, as no code after the exit can run.
+fn (mut g FlatGen) skip_unreachable_scope_defers(defer_start int) {
+	if defer_start >= g.defers.len {
+		return
+	}
+	start := g.sb.len
+	line_start := g.line_start
+	g.gen_defers_from(defer_start)
+	g.sb.go_back_to(start)
+	g.line_start = line_start
 }
 
 fn (mut g FlatGen) take_scope_ownership_drop_count(count int) []types.OwnershipDropEntry {
@@ -604,7 +654,11 @@ fn (mut g FlatGen) gen_if_expr_block(block &flat.Node, ret_type types.Type) {
 			g.gen_node(child_id)
 		}
 	}
-	g.gen_scope_ownership_drops()
+	// A block that the compiler makes has no drops of its own. Plain -ownership still takes them
+	// here, because its output must not change.
+	if !g.tc.autofree_mode || g.block_consumes_scope_ownership_drops(*block) {
+		g.gen_scope_ownership_drops()
+	}
 	g.leave_conditional_branch()
 }
 

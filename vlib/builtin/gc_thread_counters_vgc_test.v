@@ -16,7 +16,8 @@ struct VgcTestCounts {
 // vgc_test_counts returns the counters of the current thread's cache slot.
 fn vgc_test_counts() (u64, u64) {
 	idx := C.vgc_get_cache_idx()
-	return vgc_heap.caches[idx].live_bytes, vgc_heap.caches[idx].alloc_bytes
+	cache := unsafe { &vgc_heap.caches[idx] }
+	return cache.live_bytes, cache.alloc_bytes
 }
 
 // vgc_test_allocate_in_thread allocates n objects of 1000 bytes without pointers (1024 bytes

@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "name": "linux-amd64",
+  "os": "linux",
+  "family": "unix",
+  "arch": "amd64",
+  "triple": "x86_64-unknown-linux-gnu",
+  "aliases": ["x86_64-linux-gnu"],
+  "data_model": {
+    "pointer": 8,
+    "long": 8,
+    "int": 4,
+    "char_signed": true
+  },
+  "endian": "little",
+  "float_abi": "hard",
+  "libc": "hosted",
+  "threads": true,
+  "object_format": "elf",
+  "entry": "main",
+  "linker_script": "",
+  "platform_dir": "",
+  "backend": "c",
+  "profile": "",
+  "preludes": [],
+  "defines": [],
+  "suffixes": []
+}

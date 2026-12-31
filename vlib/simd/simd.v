@@ -28,6 +28,29 @@ fn abs_f64(x f64) f64 {
 	return math.f64_from_bits(math.f64_bits(x) & 0x7fff_ffff_ffff_ffff)
 }
 
+// scalar_fma_f32 avoids rounding twice on backends without fmaf. Every
+// product of finite f32 values is exact in f64. TwoSum recovers the error
+// of adding z, including when the rounded sum is exactly an f32 midpoint.
+fn scalar_fma_f32(x f32, y f32, z f32) f32 {
+	product := f64(x) * f64(y)
+	sum := product + f64(z)
+	if math.is_inf(sum, 0) || math.is_nan(sum) {
+		return f32(sum)
+	}
+	part := sum - product
+	residual := (product - (sum - part)) + (f64(z) - part)
+	// For an inexact sum, round to odd before narrowing to f32. An odd
+	// significand cannot be an f32 midpoint.
+	bits := math.f64_bits(sum)
+	if bits & 1 == 0 && (residual > 0 || residual < 0) {
+		if (residual > 0) == (sum > 0) {
+			return f32(math.f64_from_bits(bits + 1))
+		}
+		return f32(math.f64_from_bits(bits - 1))
+	}
+	return f32(sum)
+}
+
 // The division helpers wrap min / -1 to min instead of hitting C undefined
 // behavior. Division by zero panics like scalar V division.
 fn div_i8(x i8, y i8) i8 {

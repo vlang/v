@@ -1,6 +1,7 @@
 module cbor
 
 import io
+import os
 
 // Stream I/O wrappers over the standard `io.Reader` / `io.Writer`
 // interfaces. Use these for files, sockets, pipes — anywhere the
@@ -46,14 +47,8 @@ pub fn decode_from[T](mut r io.Reader, opts DecodeOpts) !T {
 			4096
 		}
 		mut slot := []u8{len: slot_len}
-		// Treat io.Eof as the legitimate end of the stream; any other
-		// reader error must propagate so callers don't mistake a
-		// transport failure for a successful (truncated) decode. The
-		// unbounded branch used to delegate to `io.read_all`, which
-		// also swallows non-EOF errors — same loop here keeps the
-		// strict semantic regardless of whether `max_stream_bytes` is set.
 		n := r.read(mut slot) or {
-			if err is io.Eof {
+			if err is io.Eof || err is os.Eof {
 				break
 			}
 			return err

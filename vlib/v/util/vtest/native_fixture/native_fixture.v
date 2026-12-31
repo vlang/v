@@ -88,18 +88,7 @@ pub fn build(backend string, compiler string, output string) {
 pub fn remove_stale_outputs(folder string, prefix string) {
 	names := os.ls(folder) or { return }
 	for name in names {
-		if !name.starts_with(prefix) {
-			continue
-		}
-		rest := name[prefix.len..]
-		if !rest.ends_with(exe_suffix) {
-			continue
-		}
-		digits := rest[..rest.len - exe_suffix.len]
-		pid := digits.int()
-		if pid.str() != digits {
-			continue
-		}
+		pid := pid_in_name(name, prefix, exe_suffix) or { continue }
 		path := os.join_path(folder, name)
 		if os.is_link(path) || !os.is_file(path) {
 			continue
@@ -108,4 +97,41 @@ pub fn remove_stale_outputs(folder string, prefix string) {
 			os.rm(path) or {}
 		}
 	}
+}
+
+// remove_stale_folders removes the folders named `<prefix><pid>` in `folder` whose process has
+// ended, with everything in them. It is `remove_stale_outputs` for a test that keeps its fixture
+// files in a folder named after its own pid. Links (also links to folders), files, other names
+// and folders of processes that may still run are kept. Links inside a removed folder are
+// removed, not followed. What it cannot remove stays, for the next run to try again.
+pub fn remove_stale_folders(folder string, prefix string) {
+	names := os.ls(folder) or { return }
+	for name in names {
+		pid := pid_in_name(name, prefix, '') or { continue }
+		path := os.join_path(folder, name)
+		if os.is_link(path) || !os.is_dir(path) {
+			continue
+		}
+		if process_has_ended(pid) {
+			os.rmdir_all(path) or {}
+		}
+	}
+}
+
+// pid_in_name returns the pid in `name` when it is `<prefix><pid><suffix>` and the pid is
+// written as `int.str()` writes it: no sign, no leading zero, no other characters.
+fn pid_in_name(name string, prefix string, suffix string) ?int {
+	if !name.starts_with(prefix) {
+		return none
+	}
+	rest := name[prefix.len..]
+	if !rest.ends_with(suffix) {
+		return none
+	}
+	digits := rest[..rest.len - suffix.len]
+	pid := digits.int()
+	if pid.str() != digits {
+		return none
+	}
+	return pid
 }

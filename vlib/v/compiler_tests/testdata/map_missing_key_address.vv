@@ -1,0 +1,394 @@
+@[has_globals]
+module main
+
+// Each check keeps the address of a map entry, reuses the stack, and then reads the
+// pointer. `-prod` removes asserts, so a failed check is reported through must().
+struct Entry {
+mut:
+	marker int = 42
+	label  string
+}
+
+struct Pair {
+mut:
+	first  [4]int
+	second map[string]int
+}
+
+struct Holder {
+mut:
+	number &int = unsafe { nil }
+}
+
+type Value = Entry | int | string
+
+interface Named {
+	name() string
+}
+
+struct Cat {}
+
+fn (c Cat) name() string {
+	return 'cat'
+}
+
+struct Failures {
+mut:
+	count int
+}
+
+fn (mut f Failures) must(ok bool, what string) {
+	if !ok {
+		f.count++
+		println('failed: ${what}')
+	}
+}
+
+@[noinline]
+fn reuse_stack() int {
+	mut numbers := [256]int{}
+	for i in 0 .. numbers.len {
+		numbers[i] = i * 3 + 1000
+	}
+	mut sum := 0
+	for number in numbers {
+		sum += number
+	}
+	return sum
+}
+
+@[noinline]
+fn read(number &int) int {
+	reuse_stack()
+	return *number
+}
+
+// The key is built at run time, so it owns its storage.
+fn joined(start string, end string) string {
+	return '${start}${end}'
+}
+
+fn missing_is_default[T](mut f Failures, values map[string]T, expected T, what string) {
+	literal := unsafe { &values['missing'] }
+	computed := unsafe { &values[joined('mis', 'sing')] }
+	reuse_stack()
+	f.must(*literal == expected, '${what}: missing literal key')
+	f.must(*computed == expected, '${what}: missing computed key')
+	f.must('missing' !in values, '${what}: the lookup inserted the key')
+}
+
+fn present_is_entry[T](mut f Failures, mut values map[string]T, replacement T, what string) {
+	literal := unsafe { &values['present'] }
+	computed := unsafe { &values[joined('pre', 'sent')] }
+	reuse_stack()
+	f.must(voidptr(literal) == voidptr(computed), '${what}: two addresses for one entry')
+	unsafe {
+		*computed = replacement
+	}
+	f.must(values['present'] == replacement, '${what}: the pointer is not the entry')
+}
+
+fn check_kinds(mut f Failures) {
+	mut ints := {
+		'present': 7
+	}
+	missing_is_default(mut f, ints, 0, 'int')
+	present_is_entry(mut f, mut ints, 8, 'int')
+	mut strings := {
+		'present': 'a'
+	}
+	missing_is_default(mut f, strings, '', 'string')
+	present_is_entry(mut f, mut strings, 'b', 'string')
+	mut entries := {
+		'present': Entry{
+			marker: 1
+		}
+	}
+	missing_is_default(mut f, entries, Entry{}, 'struct')
+	present_is_entry(mut f, mut entries, Entry{ marker: 2 }, 'struct')
+	mut lists := {
+		'present': [1]
+	}
+	missing_is_default(mut f, lists, []int{}, 'array')
+	present_is_entry(mut f, mut lists, [1, 2], 'array')
+	mut maps := {
+		'present': {
+			'a': 1
+		}
+	}
+	missing_is_default(mut f, maps, map[string]int{}, 'map')
+	present_is_entry(mut f, mut maps, {
+		'b': 2
+	}, 'map')
+	mut sums := {
+		'present': Value(1)
+	}
+	present_is_entry(mut f, mut sums, Value('two'), 'sum type')
+	missing_sum := unsafe { &sums['missing'] }
+	reuse_stack()
+	missing_value := *missing_sum
+	f.must(missing_value is Entry && missing_value.marker == 42, 'sum type: missing key')
+}
+
+fn check_parts(mut f Failures) {
+	mut fixed := {
+		'present': [1, 2, 3]!
+	}
+	missing_fixed := unsafe { &fixed['missing'] }
+	missing_item := unsafe { &fixed['missing'][2] }
+	present_item := unsafe { &fixed['present'][1] }
+	reuse_stack()
+	f.must(unsafe { (*missing_fixed)[0] + (*missing_fixed)[2] } == 0, 'fixed array: missing key')
+	f.must(*missing_item == 0, 'fixed array element: missing key')
+	unsafe {
+		*present_item = 9
+	}
+	f.must(fixed['present'][1] == 9, 'fixed array element: the pointer is not the entry')
+
+	mut pairs := {
+		'present': Pair{}
+	}
+	missing_field := unsafe { &pairs['missing'].first[3] }
+	present_field := unsafe { &pairs['present'].first[3] }
+	mut present_map := unsafe { &pairs['present'].second }
+	reuse_stack()
+	f.must(*missing_field == 0, 'struct field: missing key')
+	unsafe {
+		*present_field = 5
+		(*present_map)['a'] = 6
+	}
+	f.must(pairs['present'].first[3] == 5, 'struct field: the pointer is not the entry')
+	f.must(pairs['present'].second['a'] == 6, 'map field: the pointer is not the entry')
+
+	mut nested := {
+		'outer': {
+			'inner': 1
+		}
+	}
+	missing_outer := unsafe { &nested['missing']['inner'] }
+	missing_inner := unsafe { &nested['outer']['missing'] }
+	present_inner := unsafe { &nested['outer']['inner'] }
+	mut inner := unsafe { &nested['outer'] }
+	reuse_stack()
+	f.must(*missing_outer == 0, 'nested map: missing outer key')
+	f.must(*missing_inner == 0, 'nested map: missing inner key')
+	unsafe {
+		*present_inner = 3
+		(*inner)['added'] = 4
+	}
+	f.must(nested['outer']['inner'] == 3, 'nested map: the pointer is not the entry')
+	f.must(nested['outer']['added'] == 4, 'nested map: the pointer is not the inner map')
+
+	cats := {
+		'present': Named(Cat{})
+	}
+	cat := unsafe { &cats['present'] }
+	no_cat := unsafe { &cats['missing'] }
+	reuse_stack()
+	f.must(cat.name() == 'cat', 'interface: present key')
+	f.must(unsafe { *(&voidptr(no_cat)) == nil }, 'interface: missing key')
+}
+
+fn check_uses(mut f Failures, numbers map[string]int) {
+	f.must(read(unsafe { &numbers['missing'] }) == 0, 'call argument')
+
+	endings := {
+		'missing': 'sing'
+	}
+	inner_lookup := unsafe { &numbers[joined('mis', *(&endings['missing']))] }
+	reuse_stack()
+	f.must(*inner_lookup == 0, 'key that takes the address of another entry')
+	entries := map[string]Entry{}
+	entry := unsafe { &entries[*(&endings['missing'])] }
+	reuse_stack()
+	f.must(entry.marker == 42 && entry.label == '', 'key read through the address of another entry')
+
+	mut holder := Holder{}
+	holder.number = unsafe { &numbers['missing'] }
+	reuse_stack()
+	f.must(*holder.number == 0, 'struct field assignment')
+
+	mut assigned := &int(unsafe { nil })
+	unsafe {
+		assigned = &numbers['missing']
+	}
+	reuse_stack()
+	f.must(*assigned == 0, 'assignment inside an unsafe block')
+
+	mut last := &int(unsafe { nil })
+	for i in 0 .. 3 {
+		last = unsafe { &numbers['missing${i}'] }
+		// A value written through an earlier default must not reach the next lookup.
+		f.must(*last == 0, 'loop: lookup ${i}')
+		unsafe {
+			*last = 100 + i
+		}
+	}
+	reuse_stack()
+	f.must(*last == 102, 'loop: pointer used after the loop')
+
+	for choice in [true, false] {
+		chosen := if choice {
+			unsafe { &numbers['missing'] }
+		} else {
+			unsafe { &numbers['present'] }
+		}
+		reuse_stack()
+		f.must(*chosen == if choice { 0 } else { 7 }, 'if expression: ${choice}')
+	}
+
+	in_closure := fn [numbers] () int {
+		number := unsafe { &numbers['missing'] }
+		reuse_stack()
+		return *number
+	}
+	f.must(in_closure() == 0, 'closure body')
+
+	$for field in Entry.fields {
+		number := unsafe { &numbers[field.name] }
+		reuse_stack()
+		f.must(*number == 0, 'compile-time loop: ${field.name}')
+	}
+
+	or_nil := unsafe { &numbers['missing'] or { nil } }
+	f.must(or_nil == unsafe { nil }, 'or block')
+}
+
+fn new_numbers() map[string]int {
+	return {
+		'present': 7
+	}
+}
+
+fn new_pairs() map[string]Pair {
+	return {
+		'present': Pair{
+			second: {
+				'a': 1
+			}
+		}
+	}
+}
+
+const ages = {
+	'present': 7
+}
+const no_entries = map[string]Entry{}
+
+fn marker(entry &Entry) int {
+	reuse_stack()
+	return entry.marker
+}
+
+// An initializer runs outside the functions of the program.
+const const_call = read(unsafe { &ages['missing'] })
+const const_present = read(unsafe { &ages['present'] })
+const const_list = [read(unsafe { &ages['missing'] }), marker(unsafe { &no_entries['missing'] })]
+const const_text = 'v${marker(unsafe { &no_entries['missing'] })}'
+const const_literal = fn () int {
+	return read(unsafe { &ages['missing'] })
+}
+const const_after_literal = marker(unsafe { &no_entries['missing'] })
+
+__global global_call = read(unsafe { &ages['missing'] })
+__global global_block = unsafe { marker(&no_entries['missing']) }
+__global global_pointer = unsafe { &ages['present'] }
+__global global_or = ages['missing'] or { 4 }
+__global global_text = 'v${marker(unsafe { &no_entries['missing'] })}'
+
+struct Defaults {
+	number int = read(unsafe { &ages['missing'] })
+	marker int = marker(unsafe { &no_entries['missing'] })
+}
+
+fn check_initializers(mut f Failures) {
+	f.must(const_call == 0, 'constant: call')
+	f.must(const_present == 7, 'constant: present key')
+	f.must(const_list == [0, 42], 'constant: list')
+	f.must(const_text == 'v42', 'constant: string')
+	f.must(const_literal() == 0, 'constant: function literal')
+	f.must(const_after_literal == 42, 'constant: after a function literal')
+	f.must(global_call == 0, 'global: call')
+	f.must(global_block == 42, 'global: unsafe block')
+	f.must(*global_pointer == 7, 'global: present key')
+	f.must(global_or == 4, 'global: or block')
+	f.must(global_text == 'v42', 'global: string')
+	defaults := Defaults{}
+	f.must(defaults.number == 0 && defaults.marker == 42, 'field defaults')
+}
+
+// With `-autofree` a map returned by a call is destroyed after the lookup.
+fn check_temporary_maps(mut f Failures) {
+	present := unsafe { &new_numbers()['present'] }
+	missing := unsafe { &new_numbers()['missing'] }
+	present_pair := unsafe { &new_pairs()['present'] }
+	missing_pair := unsafe { &new_pairs()['missing'] }
+	reuse_stack()
+	f.must(*present == 7, 'temporary map: present number')
+	f.must(*missing == 0, 'temporary map: missing number')
+	f.must(present_pair.second['a'] == 1, 'temporary map: present struct')
+	f.must(missing_pair.second.len == 0, 'temporary map: missing struct')
+}
+
+fn check_defer(mut f Failures, numbers map[string]int) {
+	defer {
+		number := unsafe { &numbers['missing'] }
+		reuse_stack()
+		f.must(*number == 0, 'defer')
+	}
+	if numbers.len > 0 {
+		return
+	}
+	reuse_stack()
+}
+
+fn set_key(mut values map[string]int, value int) int {
+	values['k'] = value
+	return 0
+}
+
+// grow adds enough keys to move the map's storage, then changes the entry.
+fn grow(mut values map[string]int) int {
+	for i in 0 .. 1000 {
+		values['key${i}'] = i
+	}
+	values['k'] = 100
+	return 0
+}
+
+// The lookup runs where a plain `m[k]` would, after the operands to its left. C leaves
+// the order of `+` operands to the compiler, so each result is compared with `m[k]`'s.
+fn check_operand_order(mut f Failures) {
+	mut plain_ints := map[string]int{}
+	plain_inserted := set_key(mut plain_ints, 100) + plain_ints['k']
+	mut ints := map[string]int{}
+	inserted := unsafe { set_key(mut ints, 100) + *(&ints['k']) }
+	f.must(inserted == plain_inserted, 'operand order: key inserted on the left')
+	mut plain_grown := {
+		'k': 1
+	}
+	plain_after_growth := grow(mut plain_grown) + plain_grown['k']
+	mut grown := {
+		'k': 1
+	}
+	after_growth := unsafe { grow(mut grown) + *(&grown['k']) }
+	f.must(after_growth == plain_after_growth, 'operand order: map grown on the left')
+}
+
+fn main() {
+	mut f := Failures{}
+	check_operand_order(mut f)
+	numbers := {
+		'present': 7
+	}
+	check_kinds(mut f)
+	check_parts(mut f)
+	check_uses(mut f, numbers)
+	check_initializers(mut f)
+	check_temporary_maps(mut f)
+	check_defer(mut f, numbers)
+	if f.count > 0 {
+		exit(1)
+	}
+	println('ok')
+}

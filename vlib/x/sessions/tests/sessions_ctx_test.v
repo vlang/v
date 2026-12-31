@@ -501,18 +501,35 @@ fn test_get_session_id_prefers_the_context_over_the_cookie() {
 	assert got == 'already-set'
 }
 
-// NOTE: this branch returns the whole cookie value, which is the signed
-// `sid.hmac` pair, not the session id the other two branches return. The value
-// is then used as the store key, so data saved through it is unreachable from a
-// request cookie for the same session.
-fn test_get_session_id_reads_a_response_cookie_verbatim() {
+fn test_get_session_id_verifies_a_response_cookie() {
 	s := new_sessions()
 	sid, signed := sessions.new_session_id(test_secret)
 	mut ctx := Context{}
 	ctx.res.header.add(.set_cookie, 'sid=${signed}')
 	got := s.get_session_id(ctx) or { panic('no session id') }
-	assert got == signed
-	assert got != sid
+	assert got == sid
+}
+
+fn test_get_session_id_rejects_a_tampered_response_cookie() {
+	s := new_sessions()
+	sid, _ := sessions.new_session_id(test_secret)
+	mut ctx := Context{}
+	ctx.res.header.add(.set_cookie, 'sid=${sid}.BOGUS')
+	assert s.get_session_id(ctx) == none
+}
+
+fn test_new_session_id_returns_unique_32_char_hex_ids() {
+	mut seen := map[string]bool{}
+	for i := 0; i < 64; i++ {
+		sid, signed := sessions.new_session_id(test_secret)
+		assert sid.len == 32
+		assert sid.bytes().all((it >= `0` && it <= `9`) || (it >= `a` && it <= `f`))
+		assert signed.starts_with('${sid}.')
+		_, valid := sessions.verify_session_id(signed, test_secret)
+		assert valid
+		assert !seen[sid]
+		seen[sid] = true
+	}
 }
 
 fn test_get_session_id_is_none_without_any_cookie() {
@@ -797,4 +814,25 @@ fn (mut s MinimalStore) destroy(sid string) ! {
 
 fn (mut s MinimalStore) set(sid string, val User) ! {
 	s.data[sid] = val
+}
+
+fn test_logout_expires_the_configured_cookie_scope() ! {
+	mut s := sessions.Sessions[User]{
+		store:          sessions.MemoryStore[User]{}
+		secret:         test_secret
+		cookie_options: sessions.CookieOptions{
+			cookie_name: 'custom_sid'
+			path:        '/accounts'
+			domain:      'example.com'
+			secure:      true
+		}
+	}
+	mut ctx := Context{}
+	s.logout(mut ctx)!
+	cookie := ctx.res.header.get(.set_cookie) or { panic('no Set-Cookie header') }
+	assert cookie.starts_with('custom_sid=;')
+	assert cookie.contains('Path=/accounts')
+	assert cookie.contains('Domain=example.com')
+	assert cookie.contains('Secure')
+	assert cookie.contains('Expires=Thu, 01 Jan 1970 00:00:00 GMT')
 }

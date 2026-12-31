@@ -267,6 +267,7 @@ fn (tc &TypeChecker) const_int_certainly_evaluated(id flat.NodeId) bool {
 					&& tc.enclosing_generic_params_by_node[int(parent)].len == 0
 					&& !tc.a.specialized_fn_nodes[int(parent)]
 					&& !tc.declaration_has_attribute(parent, 'ignore_overflow')
+					&& (tc.declaration_attribute_value(parent, 'overflow') or { '' }) != 'wrap'
 			}
 			.infix, .decl_assign, .assign, .return_stmt {
 				// `&&` and `||` may skip an operand. A `static` local is initialized once, in
@@ -462,14 +463,14 @@ fn (tc &TypeChecker) const_int_named(id flat.NodeId, file string, mut budget Con
 		}
 		key = tc.const_key_for_name(node.value)?
 		// A constant of this module comes before one of `builtin` with the same name.
-		own := tc.qualify_name(node.value)
+		own := tc.qualify_const_name(node.value)
 		if own != key && own in tc.const_types {
 			return none
 		}
 	} else {
 		base := tc.a.child_node(node, 0)
 		if node.children_count != 1 || base.kind != .ident || base.value in tc.global_names
-			|| base.value in tc.const_exprs || tc.qualify_name(base.value) in tc.const_exprs {
+			|| base.value in tc.const_exprs || tc.qualify_const_name(base.value) in tc.const_exprs {
 			return none
 		}
 		owner := tc.file_imports[file_import_key(file, base.value)] or { return none }

@@ -234,7 +234,7 @@ fn check_os_files(root string, exe string) ! {
 	link := os.join_path(dir, 'link')
 	os.symlink(path, link)!
 	run := os.exec(['/bin/sh', '-c', 'umask 0; exec "$@"', 'sh', exe, '--os-files', path, missing,
-		link, os.getwd()])
+		link, os.getwd(), os.hostname()!])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'file operations ok\n', run.output
 	assert os.stat(path)!.mode & 0o777 == 0o666

@@ -80,11 +80,12 @@ pub fn digits(num i64, params DigitParams) []int {
 	if b < 2 {
 		panic_n('digits: Cannot find digits of n with base:', b)
 	}
-	mut n := num
+	// Work on the magnitude as u64: negating i64 min overflows i64.
+	mut n := u64(num)
 	mut sgn := 1
-	if n < 0 {
+	if num < 0 {
 		sgn = -1
-		n = -n
+		n = ~n + 1
 	}
 
 	mut res := []int{}
@@ -93,9 +94,10 @@ pub fn digits(num i64, params DigitParams) []int {
 		res << 0
 		return res
 	}
+	ub := u64(b)
 	for n != 0 {
-		next_n := n / b
-		res << int(n - next_n * b)
+		next_n := n / ub
+		res << int(n - next_n * ub)
 		n = next_n
 	}
 

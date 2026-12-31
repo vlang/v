@@ -13,9 +13,10 @@ const unprivileged_uid = u32(65534)
 const setuid_refused = i32(2)
 
 // missing_rights_error checks what an account without rights must see: pid 1 (init, another
-// account's process) has not ended, and the leftover of an ended run stays in a working folder
-// that this account may not change. It returns what went wrong, or an empty string.
-fn missing_rights_error(leftover string, prefix string) string {
+// account's process) has not ended, and the leftovers of an ended run (a file and a folder) stay
+// in a working folder that this account may not change. It returns what went wrong, or an empty
+// string.
+fn missing_rights_error(leftover string, prefix string, leftover_folder string, folder_prefix string) string {
 	if process_has_ended(1) {
 		return 'pid 1 reads as ended'
 	}
@@ -30,15 +31,25 @@ fn missing_rights_error(leftover string, prefix string) string {
 	if !os.exists(leftover) {
 		return '${leftover} was removed, so this account has the right to'
 	}
+	if leftover_folder !in names {
+		return '${leftover_folder} is not listed'
+	}
+	remove_stale_folders('.', folder_prefix)
+	if !os.is_dir(leftover_folder) {
+		return '${leftover_folder} was removed, so this account has the right to'
+	}
 	return ''
 }
 
 fn test_an_account_without_rights_keeps_what_it_may_not_signal_or_remove() {
 	prefix := 'tool_v_'
 	leftover := '${prefix}${absent_pid}${exe_suffix}'
+	folder_prefix := 'tool_dir_'
+	leftover_folder := '${folder_prefix}${absent_pid}'
 	root := os.join_path(os.vtmp_dir(), 'native_fixture_rights_${os.getpid()}')
 	os.mkdir_all(root)!
 	os.write_file(os.join_path(root, leftover), 'from an ended run')!
+	os.mkdir(os.join_path(root, leftover_folder))!
 	os.chmod(root, 0o555)!
 	// A child runs the checks, so that the folder is unlocked and removed also after a panic.
 	pid := os.fork()
@@ -50,7 +61,7 @@ fn test_an_account_without_rights_keeps_what_it_may_not_signal_or_remove() {
 			eprintln('setuid(${unprivileged_uid}) failed: ${os.last_error()}')
 			C._exit(setuid_refused)
 		}
-		problem := missing_rights_error(leftover, prefix)
+		problem := missing_rights_error(leftover, prefix, leftover_folder, folder_prefix)
 		if problem != '' {
 			eprintln(problem)
 			C._exit(1)

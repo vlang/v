@@ -33,6 +33,11 @@ Under manual memory management, free the returned string separately from the bui
 Allocation follows V's current allocator. A string created by `str()` inside an arena retains
 that arena's lifetime; clone it outside the arena if it must survive the arena's release.
 
+For one-shot use under `-gc none`, `unsafe { builder.str_and_free() }` returns an independent
+copy, releases the owned buffer and resets the builder to zero capacity. Ensure that no live
+views refer to the storage being freed. A borrowed slice leaves its parent's buffer intact.
+The returned string still needs to be freed separately.
+
 ## Other string utilities
 
 `pad_left(s, width, pad)`, `pad_right(s, width, pad)`, and `center(s, width, pad)` extend a
@@ -103,7 +108,8 @@ Self-transfer does nothing, and an empty source leaves both buffers unchanged. U
 `split_after(s, sep)` retains each separator in its preceding piece, including a final empty
 piece after a trailing separator. An empty separator returns `[s]`. `equal_fold(a, b)` folds
 ASCII letters only. `last_index_any(s, chars)` searches bytes and returns a byte index or `-1`;
-use `contains_rune(s, r)` to search for a complete Unicode rune.
+`index_rune(s, r)` and `last_index_rune(s, r)` search for a complete Unicode rune and return
+its byte index or `-1`; use `contains_rune(s, r)` to test for a rune.
 
 `indent(s, prefix, skip_first)` adds `prefix` to each line separated by `\n`.
 When `skip_first` is true, the first line is unchanged. Empty lines are also prefixed,

@@ -9,10 +9,11 @@ const ipv4_success_reply = [u8(5), u8(0), u8(0), addr_type_ipv4, u8(127), u8(0),
 // `chunk` bytes, like a socket that delivers the reply in small pieces.
 struct Socks5TestConnection {
 mut:
-	writes [][]u8
-	reads  []u8
-	chunk  int = 1
-	closed bool
+	writes    [][]u8
+	reads     []u8
+	chunk     int = 1
+	closed    bool
+	fail_read bool
 }
 
 fn (c &Socks5TestConnection) addr() !net.Addr { return error('unused test address') }
@@ -20,6 +21,7 @@ fn (c &Socks5TestConnection) addr() !net.Addr { return error('unused test addres
 fn (c &Socks5TestConnection) peer_addr() !net.Addr { return error('unused test address') }
 
 fn (mut c Socks5TestConnection) read(mut buf []u8) !int {
+	if c.fail_read { return error('read failed') }
 	if c.reads.len == 0 {
 		return 0
 	}
@@ -194,4 +196,35 @@ fn test_socks5_handshake_rejects_an_unknown_reply_address_type() {
 		assert err.msg() == 'unsupported address type 9 in SOCKS5 reply'
 	}
 	assert conn.closed
+}
+
+fn test_socks5_credential_lengths() ! {
+	for pair in [['a'.repeat(256), 'p'], ['u', 'é'.repeat(128)]] {
+		mut conn := new_test_connection(ipv4_success_reply)
+		if _ := handshake(mut conn, 'example.com:80', pair[0], pair[1]) {
+			assert false
+		}
+		assert conn.closed
+		assert conn.writes.len == 0
+	}
+	mut conn := &Socks5TestConnection{ reads: [socks_version5, auth_user_password, u8(1), 0] }
+	conn.reads << ipv4_success_reply
+	handshake(mut conn, 'example.com:80', 'u'.repeat(255), 'p'.repeat(255))!
+	assert conn.writes[1].len == 513
+	assert conn.writes[1][1] == 255 && conn.writes[1][257] == 255
+}
+
+fn test_socks5_closes_failed_negotiations() {
+	mut conn := new_test_connection(ipv4_success_reply)
+	if _ := handshake(mut conn, 'x'.repeat(256) + ':80', '', '') {
+		assert false
+	}
+	assert conn.closed
+	mut broken := &Socks5TestConnection{ fail_read: true }
+	if _ := handshake(mut broken, 'example.com:80', '', '') {
+		assert false
+	} else {
+		assert err.msg() == 'read failed'
+	}
+	assert broken.closed
 }

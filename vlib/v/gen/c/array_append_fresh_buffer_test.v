@@ -24,14 +24,16 @@ fn test_autofree_fresh_array_append_releases_only_the_source_buffers() {
 	}
 	path := os.join_path(root, 'main.c.v')
 	program := os.join_path(root, 'append')
-	c_path := os.join_path(root, 'append.c')
-	compiled := os.exec([@VEXE, '-autofree', '-gc', 'none', '-d', 'track_heap', '-cc', @CCOMPILER,
-		'-nocache', '-o', c_path, path])
-	assert compiled.exit_code == 0, compiled.output
-	run := os.exec([@VEXE, '-autofree', '-gc', 'none', '-d', 'track_heap', '-cc', @CCOMPILER, '-nocache',
-		'-o', program, 'run', path])
+	plain_c := os.join_path(root, 'plain.c')
+	plain_job := spawn os.exec([@VEXE, '-gc', 'none', '-cc', @CCOMPILER, '-nocache', '-o', plain_c,
+		path])
+	// Inspect the C retained from the same run that checks the heap counters.
+	run := os.exec([@VEXE, '-b', 'c', '-autofree', '-gc', 'none', '-d', 'track_heap', '-cc',
+		@CCOMPILER, '-nocache', '-o', program, 'run', path])
+	plain := plain_job.wait()
 	assert run.exit_code == 0, run.output
-	generated := os.read_file(c_path)!
+	assert plain.exit_code == 0, plain.output
+	generated := os.read_file(program + '.c')!
 	for name in ['append_cols', 'append_strings', 'append_ints', 'append_literal', 'append_optional'] {
 		body := fresh_append_body(generated, name)
 		assert body.contains('array__free(&__append_owned_'), '${name}: ${body}'
@@ -43,9 +45,6 @@ fn test_autofree_fresh_array_append_releases_only_the_source_buffers() {
 	assert !shadowed.contains('array__free(&__append_owned_'), shadowed
 	assert !fresh_append_body(generated, 'append_strings').contains('Array_string_free(')
 
-	plain_c := os.join_path(root, 'plain.c')
-	plain := os.exec([@VEXE, '-gc', 'none', '-cc', @CCOMPILER, '-nocache', '-o', plain_c, path])
-	assert plain.exit_code == 0, plain.output
 	plain_code := os.read_file(plain_c)!
 	for name in ['append_cols', 'append_strings', 'append_ints', 'append_literal'] {
 		body := fresh_append_body(plain_code, name)

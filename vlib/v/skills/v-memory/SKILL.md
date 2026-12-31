@@ -68,6 +68,28 @@ compiles its bundled Boehm. For every other target, an explicit `-gc boehm` is
 rejected, and the default prints a warning. Build natively for the target to
 keep the GC.
 
+## Declaring a memory model in `v.mod`
+
+Set `memory` in `v.mod` to state whether a project needs a collector. Valid
+values are `'gc'`, `'none'`, `'nogc'`, `'freestanding'` and `''` (unspecified,
+the default). Unknown values are parse errors.
+
+```v
+import v.vmod
+
+fn main() {
+	manifest := vmod.decode("Module { name: 'app' memory: 'none' }")!
+	assert manifest.memory == 'none'
+}
+```
+
+`v memory [--strict-memory] [dir]` prints the declared model for the root and
+its local dependencies (`unspecified` when missing). In strict mode, a root that
+declares `'none'`, `'nogc'` or `'freestanding'` requires every dependency to
+explicitly declare one of those three models. `'gc'` and `unspecified`
+dependencies fail. A root declaring `'gc'` or leaving `memory` unspecified
+accepts all models.
+
 ## Require an allocator at function boundaries
 
 Use `@[allocator]` for an allocating function and choose an `arena.Allocator` at its entry
@@ -135,7 +157,7 @@ fn main() {
 ```
 
 Strings created with `.to_owned()` or `.clone()`, ordinary string slices, and the
-`Owned` / `Copy` / `Drop` struct markers participate. Literals and primitives are
+`Owned` / `Copy` / `Drop` / `MustConsume` struct markers participate. Literals and primitives are
 unaffected; arbitrary structs, maps and slices are not tracked as owned on their
 own. `doc/ownership.md` is the reference; `references/OWNERSHIP.md` here is the summary.
 

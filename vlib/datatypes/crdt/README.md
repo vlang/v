@@ -299,6 +299,60 @@ b.merge(&a)
 println(b.lookup('doc')) // false
 ```
 
+#### RWORSet[T] (Remove-Wins Observed-Remove Set)
+A remove-wins observed-remove set. Each removal is recorded in a per-element
+version clock, and every addition remembers the removal clock it observed. An
+element is present while at least one addition has observed every removal for
+it: a removal concurrent with an addition wins, while an addition made after
+observing the removal revives the element. `add(elem)` returns a fresh unique
+tag; `add_with_tag(elem, tag)` inserts an explicit tag and ignores empty or
+duplicate tags; `remove(elem)` records a new removal; `lookup`/`contains`,
+`elements`, `len`, `is_empty`, and `add_tags` inspect the state. `merge(other)`
+is commutative, associative, and idempotent, and removal clocks are kept as
+tombstones so stale replicas cannot resurrect removed elements.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_rwor_set_with_id[string]('node_a')
+mut b := crdt.new_rwor_set_with_id[string]('node_b')
+
+a.add('doc')
+b.merge(&a)
+b.remove('doc')
+a.add('doc') // concurrent with b's removal
+a.merge(&b)
+println(a.lookup('doc')) // false: remove wins
+a.add('doc') // causally after the removal
+println(a.lookup('doc')) // true
+```
+
+#### ORMultiset[T] (Observed-Remove Multiset / Counter Set)
+A state-based observed-remove multiset. Every added occurrence gets a unique dot
+in a causal context, so an element can be added multiple times and `count(elem)`
+returns its number of active occurrences. `remove(elem)` decrements the count by
+removing one observed occurrence while keeping its dot in the context, so stale
+merges cannot resurrect it; concurrent additions that the remover did not observe
+survive. Concurrent removes on different replicas can pick the same occurrence, in
+which case the count drops only once after merging. `len()` returns the total number
+of occurrences, `is_empty()`, `dots()` and `elements()` inspect the state,
+`merge(other)` is commutative, associative, and idempotent, and `==` compares the
+causal context and active dots.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_or_multiset_with_id[string]('node_a')
+mut b := crdt.new_or_multiset_with_id[string]('node_b')
+a.add('apple')
+a.add('apple')
+b.merge(&a)
+a.add('apple')
+b.remove('apple')
+a.merge(&b)
+println(a.count('apple')) // 2
+```
+
 #### DeltaORSet[T] (Delta-state Observed-Remove Set)
 A delta-state ORSWOT: the full state is an `ORSWOT[T]` and operations also
 accumulate a compact pending delta. `add(elem)` and `add_with_dot(elem, dot)`
@@ -427,4 +481,29 @@ a.merge(&b)
 println(a.values()) // ['base', 'from_b', 'from_a']
 a.delete_at(0) or { panic(err) }
 println(a.values()) // ['from_b', 'from_a']
+```
+
+#### TextCRDT (Collaborative Text)
+A collaborative text CRDT built on `RGA[rune]`. Positions and lengths are rune
+indices, so edits never split a UTF-8 code point. `insert(index, text)` inserts
+text at a rune position and `delete(index, length)` removes a rune range; both
+error when out of bounds. `to_string()`, `len()`, `is_empty()`, and `id()`
+inspect the text. `merge(other)` is commutative, associative, and idempotent, and
+`==` compares the internal RGA state. Concurrent insertions at the same position
+are ordered deterministically, and deletions keep tombstones so concurrent
+insertions anchored on deleted text remain in place.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_text_crdt_with_id('node_a')
+mut b := crdt.new_text_crdt_with_id('node_b')
+
+a.insert(0, 'hello') or { panic(err) }
+b.merge(&a)
+a.insert(5, '!') or { panic(err) }
+b.delete(0, 1) or { panic(err) }
+
+a.merge(&b)
+println(a.to_string()) // 'ello!'
 ```

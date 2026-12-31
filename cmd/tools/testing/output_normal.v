@@ -78,7 +78,9 @@ fn (r &NormalReporter) report_current_running_and_compiling_status_periodically(
 	}
 }
 
-fn (r &NormalReporter) show_longest(label string, limit int, kind TaskKind) {
+// show_longest prints the slowest units. The time of a batch is reported under its first file,
+// so such a line also tells how many files share the time.
+fn (r &NormalReporter) show_longest(label string, limit int, kind TaskKind, batch_sizes map[string]int) {
 	if limit <= 0 {
 		return
 	}
@@ -110,7 +112,9 @@ fn (r &NormalReporter) show_longest(label string, limit int, kind TaskKind) {
 	tasks.sort(a.duration > b.duration)
 	for tidx, task in tasks {
 		npath := task.path.replace('\\', '/').replace(r.vroot, '')
-		println('  ${tidx + 1:3} | ${task.duration:10s} | ${npath}')
+		size := batch_sizes[task.path]
+		batch := if size > 1 { ' (a batch of ${size} files)' } else { '' }
+		println('  ${tidx + 1:3} | ${task.duration:10s} | ${npath}${batch}')
 		if tidx + 1 >= limit {
 			break
 		}
@@ -118,9 +122,9 @@ fn (r &NormalReporter) show_longest(label string, limit int, kind TaskKind) {
 }
 
 pub fn (r &NormalReporter) session_stop(message string, mut ts TestSession) {
-	r.show_longest('compilation time', show_longest_by_comptime, .comptime)
-	r.show_longest('run time', show_longest_by_runtime, .runtime)
-	r.show_longest('total time', show_longest_by_totaltime, .totaltime)
+	r.show_longest('compilation time', show_longest_by_comptime, .comptime, ts.batch_sizes)
+	r.show_longest('run time', show_longest_by_runtime, .runtime, ts.batch_sizes)
+	r.show_longest('total time', show_longest_by_totaltime, .totaltime, ts.batch_sizes)
 	println('${ts.benchmark.total_message(message)} Comptime: ${r.comptime.microseconds() / 1000} ms. Runtime: ${r.runtime.microseconds() / 1000} ms.')
 }
 

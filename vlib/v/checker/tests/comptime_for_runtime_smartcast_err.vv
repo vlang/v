@@ -1,0 +1,59 @@
+struct Point {
+	z int
+}
+
+type Value = Point | int
+
+struct Config {
+	a int
+}
+
+fn from_name(s string) Value {
+	return s.len
+}
+
+fn after_the_branch[T](_ T, v Value) {
+	$for field in T.fields {
+		if v is Point {
+			println(field.name)
+		}
+		println(v.z)
+	}
+}
+
+fn in_the_other_branch[T](_ T, v Value) {
+	$for field in T.fields {
+		if v is Point {
+			println(field.name)
+		} else {
+			println(v.z)
+		}
+	}
+}
+
+fn after_a_write[T](_ T, v Value) {
+	mut w := v
+	$for field in T.fields {
+		if mut w is Point {
+			println(w.z)
+			w = from_name(field.name)
+			println(w.z)
+		}
+	}
+}
+
+fn unknown_field[T](_ T, v Value) {
+	$for field in T.fields {
+		if v is Point {
+			println(field.name)
+			println(v.y)
+		}
+	}
+}
+
+fn main() {
+	after_the_branch(Config{}, Point{3})
+	in_the_other_branch(Config{}, Point{3})
+	after_a_write(Config{}, Point{3})
+	unknown_field(Config{}, Point{3})
+}

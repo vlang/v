@@ -95,3 +95,20 @@ fn test_generic_fixed_float_interpolation_keeps_conversion_helpers() {
 	assert generic_fixed_float(1.25) == 'value|1.25'
 	assert generic_fixed_float(f32(2.5)) == 'value|2.50'
 }
+
+fn test_fixed_precision_interpolation_rounds_exact_halfway_candidates() {
+	below := 5e-7
+	assert '${below:.6f}|${-below:.6f}' == '0.000000|-0.000000'
+	assert '${0.285:.2f}|${0.125:.2f}|${1.25:.1f}' == '0.28|0.13|1.3'
+	above := math.f64_from_bits(math.f64_bits(below) + 1)
+	assert '${above:.6f}' == '0.000001'
+	assert '${below:10.6f}' == '  0.000000'
+}
+
+fn test_fixed_precision_interpolation_rounds_beyond_buffer_limit() {
+	above := 5e-131
+	below := math.f64_from_bits(math.f64_bits(above) - 1)
+	assert '${above:.130f}' == '0.' + '0'.repeat(129) + '1'
+	assert '${below:.130f}' == '0.' + '0'.repeat(130)
+	assert '${9.999e-128:.127f}' == '0.' + '0'.repeat(126) + '1'
+}

@@ -42,6 +42,10 @@ AST renderings over 400,000 bytes return `ast: null`, the original byte count,
 `truncated: true`, the limit and reduction hints. Incomplete JSON trees are never
 returned; smaller trees keep their normal AST object.
 
+Use `v_stdlib_doc` with a receiver name to select a method, for example
+`strings.Builder.write_string`. The shorter `strings.write_string` query matches
+every documented receiver.
+
 Use `v_doc` to search the language reference without loading all of `v://docs/language`.
 For example, call it with `{"query":"defer"}`, then pass the chosen result's `line`
 as the only argument, as in `{"line":123}`. The line is a one-based heading position
@@ -53,11 +57,22 @@ come first. Each page contains up to five matching sections with excerpts of up
 to 200 characters. Use `offset` to skip matches and `total` to see how many exist.
 The separate `v mcp search` command still searches catalog metadata.
 
-`v_stdlib_doc` module listings accept `limit` (default 100) and `offset` (default 0).
+`v_stdlib_doc` looks for a complete module name such as `net.http` before splitting
+out a member such as `get` in `net.http.get`.
+
+Module listings accept `limit` (default 100) and `offset` (default 0).
 Nonpositive limits use the default; negative offsets start at zero. An offset past
 the last symbol returns an empty page. `symbol_count` remains the total, while
 `returned` and `truncated` describe the page. Queries for a specific member return
-that member in full. `v_files` defaults to 500 entries and caps explicit limits at 2000.
+that member in full. Function and method signatures include parameters, as in
+`fn write_file(path string, text string) !` for `os.write_file`.
+An undocumented member returns a single `found` field set to
+`false` and a hint.
+
+`v_modules` lists immediate project subdirectories containing a `v.mod` or at least
+one non-test `.v` file. The file name need not match the directory name.
+
+`v_files` defaults to 500 entries and caps explicit limits at 2000.
 
 Compiler flags for `v_run`, `v_check` and `v_test_run` are placed before the
 command and target. Program arguments keep their original boundaries, including
@@ -83,19 +98,76 @@ A more specific `label` such as `builder error` still counts in `error_count`.
 It also requests `-json-errors`, which disables automatic retries with the
 compatibility compiler. `v_run` continues to request the text form.
 
+`v_edit_replace` preserves trailing blank lines in `new_text`. For example,
+`"\n"` inserts one blank line and `"// end\n\n"` adds a comment and a blank line.
+
+`v_edit_replace` matches `expected_old` verbatim, including CRLF. Inserted lines
+use the local line ending. Edits and renames preserve untouched line endings.
+
 `v_format` returns parser diagnostics for malformed source and leaves the file
 untouched, including when `write: true` is requested.
 
-`v_rename_symbol` includes named struct initializer and update keys, so renaming a
+`v_rename_symbol` rejects V keywords such as `match` as the new name.
+It includes named struct initializer and update keys, so renaming a
 field also updates values initialized with that field name.
 
-Every installed help text is listed as a readable `v://help/<topic>` resource.
-The `v://help/{topic}` template describes those same registered topics.
+## Resources
+
+`v mcp serve` publishes MCP resources beside its tools. `--resource SPEC`
+(repeatable) selects the built-in ones: `SPEC` is a URI glob where `*` and `?`
+match any characters, including `/`. A bare token without `://` is shorthand
+for `v://help/<token>`. `all` selects every candidate and `none` selects
+nothing.
+
+| URI | What |
+| --- | --- |
+| `v://version` | the workspace compiler’s `v version` output, including its commit |
+| `v://help/<topic>` | a `v help` topic |
+| `v://docs/language` | the language reference, `doc/docs.md` |
+| `v://docs/<stem>` | another `doc/*.md` file, such as `v://docs/upcoming` |
+
+The default is `v://version`, `v://help/*` and `v://docs/language`. The
+`v://docs/<stem>` entries are not in it, so opt in with
+`--resource 'v://docs/*'`. Every installed help text is listed as a readable
+`v://help/<topic>` resource, and the `v://help/{topic}` template describes
+those same registered topics; the template is published only when at least one
+help topic is exposed. `--no-resources` is the same as `--resource none`, and
+combining it with `--resource` is an error.
+
+`--docs SPEC` (repeatable) exposes workspace files as
+`v://project/<relative-path>`. `SPEC` is a workspace-relative file, directory
+or glob (`*`, `?`, `**`). It is opt-in: no workspace documents are exposed by
+default. Wildcards, and a directory (which expands to `dir/**`), skip
+leading-dot files; name one explicitly to serve it. Absolute paths or paths
+containing `..` are rejected.
+
+```sh
+v mcp serve --resource 'v://version'
+v mcp serve --resource 'v://docs/*'
+v mcp serve --docs 'docs/**/*.md'
+v mcp serve --docs docs --docs README.md
+v mcp serve --no-resources
+```
+
+The resource catalog is fixed at startup; file contents are read per request.
+An unmatched `--resource` pattern is a startup error, while an unmatched
+`--docs` spec only warns on stderr.
 
 The skills bundled with the compiler are published through the MCP Skills
-extension: `skills/list` enumerates them, and every skill file is readable as a
-`skill://<name>/<path>` resource. `resources/directory/read` lists a skill
+extension: `skills/list` enumerates them, and every skill file is readable as
+a `skill://<name>/<path>` resource. `resources/directory/read` lists a skill
 directory's direct children.
+
+## Server cards
+
+`v mcp card --public-url https://example.com` prints a discovery card for
+`https://example.com/mcp`. To publish it, pass `--public-url https://example.com`
+to `v mcp serve --http 127.0.0.1:8080`. The base URL may include a path prefix.
+The server serves the public card on `GET /mcp/server-card`.
+
+Use `v mcp card --url https://example.com/mcp` to read a remote server's card.
+The card describes the server and transport. Query the server directly for
+its current capabilities.
 
 ## Serving a directory
 
@@ -141,13 +213,16 @@ client has to be told about it before its tools appear. `v mcp install` does
 that.
 
 ```sh
-v mcp install                   # print the entry for every client already present
-v mcp install opencode          # write it into that client's configuration
-v mcp install --project         # the project-level file rather than the user one
-v mcp install opencode --print  # print it, write nothing
-v mcp uninstall opencode        # remove it again
-v mcp uninstall --all           # remove it from every client that has it
+v mcp install                          # print the entry for every client already present
+v mcp install opencode                 # write it into that client's configuration
+v mcp install --project                # the project-level file rather than the user one
+v mcp install opencode --print         # print it, write nothing
+v mcp install opencode -- --read-only  # register `v mcp serve --read-only`
+v mcp uninstall opencode               # remove it again
+v mcp uninstall --all                  # remove it from every client that has it
 ```
+
+Everything after `--` is passed to the registered `mcp serve` command.
 
 Naming no client writes nothing, which is what makes `--print` the default
 shape rather than a flag to remember.
@@ -168,6 +243,7 @@ scope restrictions and identifies files that the installer will not create.
 | Zed | `<zed>/settings.json` | not handled | `context_servers` |
 | Gemini CLI | `~/.gemini/settings.json` | `.gemini/settings.json` | `mcpServers` |
 | Antigravity | `~/.gemini/config/mcp_config.json` | `.agents/mcp_config.json` | `mcpServers` |
+| AtomCode | `~/.atomcode/mcp.json` | not handled | `mcpServers` |
 
 `<config>` is the platform config directory: `%APPDATA%` on Windows,
 `~/Library/Application Support` on macOS, and `$XDG_CONFIG_HOME` (default
@@ -191,6 +267,10 @@ user-level settings file is handled, so `v mcp install zed --project` says so
 rather than picking a path, and a missing Zed settings file is reported rather
 than created: it holds every other Zed setting too, so it is only ever added to.
 A missing file for any other client is created with the entry in it.
+
+AtomCode has no project file of its own. It reads the `.mcp.json` that
+`v mcp install claude-code --project` writes, once the project is trusted with
+`/mcp trust` in AtomCode, so `v mcp install atomcode` handles only the user file.
 
 ### What it will not do
 

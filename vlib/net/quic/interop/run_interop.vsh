@@ -2,14 +2,15 @@
 
 // run_interop.vsh -- net.quic interop harness runner.
 //
-// Always runs the local half (loopback.v: the client over a real 127.0.0.1
-// UDP socket, no server needed). Then surveys the machine for independent
-// HTTP/3/QUIC peers and reports what each one could cover. Missing peers are
-// skipped, never fetched: this script does no network access and does not
-// require docker.
+// Always runs the local halves: loopback.v (the client over a real
+// 127.0.0.1 UDP socket, no server needed) and server_loopback.v (the
+// QuicListener + accept() server over a real socket, driven by dial()).
+// Then surveys the machine for independent HTTP/3/QUIC peers and reports
+// what each one could cover. Missing peers are skipped, never fetched: this
+// script does no network access and does not require docker.
 //
 // Usage:
-//   ./v run vlib/net/quic/interop/run_interop.vsh           # survey + local part
+//   ./v run vlib/net/quic/interop/run_interop.vsh           # survey + local parts
 //   ./v run vlib/net/quic/interop/run_interop.vsh --list    # survey only
 //   ./v run vlib/net/quic/interop/run_interop.vsh --help
 import net.quic.interop
@@ -175,12 +176,19 @@ fn main() {
 	available := peers.filter(it.available)
 
 	if !list_only {
-		println('\n-- local part (no peer needed) --')
+		println('\n-- local part: client (no peer needed) --')
 		summary := interop.run_loopback_smoke() or {
 			eprintln('FAIL: ${err.msg()}')
 			exit(1)
 		}
 		println('PASS: ${summary}')
+
+		println('\n-- local part: server (QuicListener + accept(), real UDP) --')
+		server_summary := interop.run_server_loopback_smoke() or {
+			eprintln('FAIL: ${err.msg()}')
+			exit(1)
+		}
+		println('PASS: ${server_summary}')
 	}
 
 	println('\n-- independent peer runs --')
@@ -188,13 +196,13 @@ fn main() {
 		println('skipped: no independent HTTP/3/QUIC peer is installed (see README.md)')
 	} else {
 		for p in available {
-			println('skipped: ${p.name} is available but peer orchestration is not wired yet (client-only; see README.md)')
+			println('skipped: ${p.name} is available but peer orchestration is not wired yet (see README.md)')
 		}
 	}
 
 	if list_only {
 		println('\nresult: survey only')
 	} else {
-		println('\nresult: local part passed; ${available.len} peer(s) available, ${peers.len - available.len} skipped')
+		println('\nresult: local parts passed; ${available.len} peer(s) available, ${peers.len - available.len} skipped')
 	}
 }

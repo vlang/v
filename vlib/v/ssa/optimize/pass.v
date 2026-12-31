@@ -77,6 +77,7 @@ pub fn default_pipeline(opts OptimizeOptions) []Pass {
 		passes << Mem2regPass{}
 		passes << SimplifyPhiPass{}
 		passes << CsePass{}
+		passes << BcePass{}
 		passes << MemoryPass{}
 		passes << SimplifyPhi2Pass{}
 	}
@@ -222,6 +223,29 @@ fn (p CsePass) run(mut m ssa.Module, mut _ctx PassContext) {
 	common_subexpression_elimination(mut m, false)
 }
 
+// BcePass eliminates provably redundant array/slice bounds checks using
+// dominator-tree interval and relational facts.
+struct BcePass {}
+
+fn (p BcePass) label() string {
+	return 'bce'
+}
+
+fn (p BcePass) run(mut m ssa.Module, mut _ctx PassContext) {
+	if !module_has_bounds_checks(m) {
+		return
+	}
+	cfg := cfg_data_from_module(m)
+	dom := compute_dominators(mut m, &cfg)
+	if eliminate_bounds_checks(mut m, dom, &cfg) {
+		build_cfg(mut m)
+		remove_unreachable_blocks(mut m)
+		build_cfg(mut m)
+		prune_phi_operands(mut m)
+		dead_code_elimination(mut m)
+	}
+}
+
 // MemoryPass optimizes memory operations on SSA-form locals.
 struct MemoryPass {}
 
@@ -231,7 +255,7 @@ fn (p MemoryPass) label() string {
 
 fn (p MemoryPass) run(mut m ssa.Module, mut _ctx PassContext) {
 	optimize_memory(mut m)
-	if m.target.uses_native_ssa() {
+	if m.target.uses_ssa_backend() {
 		// Forwarding makes repeated loads, and the compares on them, the same.
 		common_subexpression_elimination(mut m, true)
 	}
@@ -250,7 +274,7 @@ fn (p SimplifyPhi2Pass) label() string {
 fn (p SimplifyPhi2Pass) run(mut m ssa.Module, mut _ctx PassContext) {
 	// Promotion and forwarding can expose constant conditions in inlined
 	// code. Remove dead edges before generating the phi copies for them.
-	if !m.target.uses_native_ssa() {
+	if !m.target.uses_ssa_backend() {
 		simplify_phi_nodes(mut m)
 		return
 	}

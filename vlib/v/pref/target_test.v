@@ -394,7 +394,14 @@ fn test_backend_suffixes_win_over_architecture_aliases() {
 	assert is_test_file_for_backend('foo_test.native.v', 'native')
 	assert !is_test_file_for_backend('foo_test.native.v', 'c')
 	assert is_test_file_for_backend('foo_test.c.v', 'c')
-	assert !is_test_file_for_backend('foo_test.js.v', 'js')
+	// V3 has a JavaScript backend, so `_test.js.v` selects `-b js` the way
+	// `_test.c.v` selects `-b c`. `_test.ts.v` likewise selects `-b ts`.
+	assert is_test_file_for_backend('foo_test.js.v', 'js')
+	assert !is_test_file_for_backend('foo_test.js.v', 'c')
+	assert is_test_file_for_backend('foo_test.ts.v', 'ts')
+	assert !is_test_file_for_backend('foo_test.ts.v', 'c')
+	assert !is_test_file_for_backend('foo_test.ts.v', 'js')
+	assert suffix_is_backend_name('ts')
 }
 
 fn test_architecture_suffixes_are_still_c_backend_tests() {

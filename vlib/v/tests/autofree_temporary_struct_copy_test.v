@@ -74,8 +74,10 @@ fn test_temporary_struct_copy_keeps_cleanup_on_both_branches() {
 	for with_data in [false, true] {
 		for n in 0 .. 3 {
 			reset_conditional_counts()
-			expected_copies := if with_data { 1 } else { 0 }
-			assert create_conditional_name(n, with_data) == (n + 1) * (expected_copies + 1)
+			// The temporary receiver borrows `name`, like the same literal as an argument.
+			expected_copies := 0
+			factor := if with_data { 2 } else { 1 }
+			assert create_conditional_name(n, with_data) == (n + 1) * factor
 			assert unsafe { conditional_original_frees } == 1
 			assert unsafe { conditional_clone_calls } == expected_copies
 			assert unsafe { conditional_copy_frees } == expected_copies
@@ -99,8 +101,10 @@ fn read_conditional_source_after_temporary(with_data bool) int {
 fn test_source_remains_live_after_conditional_temporary_is_destroyed() {
 	for with_data in [false, true] {
 		reset_conditional_counts()
-		expected_copies := if with_data { 1 } else { 0 }
-		assert read_conditional_source_after_temporary(with_data) == 3 * (expected_copies + 1)
+		// The temporary receiver borrows `name`, like the same literal as an argument.
+		expected_copies := 0
+		factor := if with_data { 2 } else { 1 }
+		assert read_conditional_source_after_temporary(with_data) == 3 * factor
 		assert unsafe { conditional_original_frees } == 1
 		assert unsafe { conditional_clone_calls } == expected_copies
 		assert unsafe { conditional_copy_frees } == expected_copies

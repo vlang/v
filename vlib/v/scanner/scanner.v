@@ -524,8 +524,11 @@ pub fn (mut s Scanner) scan() token.Token {
 		}
 		return tok
 	} else if c == `'` || c == `"` {
-		if c == `'` && s.scan_lifetimes && !s.lifetime_probe {
+		if c == `'` && !s.lifetime_probe {
 			if end := s.lifetime_name_end() {
+				if !s.scan_lifetimes {
+					s.error_span('explicit lifetimes require `-ownership`', s.pos, end)
+				}
 				s.offset = end
 				s.lit = s.source_lit(s.pos, end)
 				s.insert_semi = true
@@ -734,6 +737,11 @@ pub fn (mut s Scanner) scan() token.Token {
 				s.lit = '#'
 				return .lsbr
 			}
+			// Let the format checker diagnose the flag without consuming the rest of the line.
+			if s.in_str_inter_format {
+				s.lit = '#'
+				return .hash
+			}
 			start := s.offset
 			for s.offset < s.src.len && s.src[s.offset] != `\n` {
 				s.offset++
@@ -850,6 +858,8 @@ fn (s &Scanner) lifetime_name_end() ?int {
 		|| (reference && (mut_parameter || s.lifetime_reference_type(left))) {
 		return end
 	}
+	// Without ownership, only unambiguous declaration contexts should produce lifetime tokens.
+	if !s.scan_lifetimes && !isnil(s.pref) { return none }
 	if s.lifetime_closed_string(generic) { return none }
 	return end
 }
@@ -1479,6 +1489,12 @@ fn (mut s Scanner) check_string_escape(backslash_offset int) {
 		return
 	}
 	digits, message := match escape {
+		`4`...`7` {
+			if s.char_literal_octal_escape_at(backslash_offset, s.src.len) {
+				s.error_span(r'octal escape exceeds the maximum byte value `\377`', backslash_offset, backslash_offset + 4)
+			}
+			return
+		}
 		`x` { 2, r'`\x` used without two following hex digits' }
 		`u` { 4, r'`\u` incomplete 16 bit unicode character value' }
 		`U` { 8, r'`\U` incomplete 32 bit unicode character value' }
@@ -1570,9 +1586,10 @@ fn (mut s Scanner) number() {
 			return
 		}
 	}
+	// For a leading-dot float such as .5, scan() already consumed the dot.
+	mut has_fraction := s.pos < s.offset
 	s.consume_digits(10)
-	mut has_fraction := false
-	if s.offset < s.src.len && s.src[s.offset] == `.` && s.peek_byte(1) != `.` {
+	if !has_fraction && s.offset < s.src.len && s.src[s.offset] == `.` && s.peek_byte(1) != `.` {
 		next := s.peek_byte(1)
 		if (next >= `0` && next <= `9`) || next == `e` || next == `E` {
 			has_fraction = true

@@ -1,0 +1,19 @@
+vlib/v/parser/tests/comptime_if_missing_value_err.vv:2:7: error: `$if` expression needs a value in the selected branch or an `$else` fallback
+    1 | fn main() {
+    2 |     a := $if false {
+      |          ~~~
+    3 |         1
+    4 |     }
+vlib/v/parser/tests/comptime_if_missing_value_err.vv:6:6: error: `$if` expression needs a value in the selected branch or an `$else` fallback
+    4 |     }
+    5 |     println(a)
+    6 |     _ = $if true {}
+      |         ~~~
+    7 |     _ = $if false { 1 } $else {}
+    8 | }
+vlib/v/parser/tests/comptime_if_missing_value_err.vv:7:6: error: `$if` expression needs a value in the selected branch or an `$else` fallback
+    5 |     println(a)
+    6 |     _ = $if true {}
+    7 |     _ = $if false { 1 } $else {}
+      |         ~~~
+    8 | }

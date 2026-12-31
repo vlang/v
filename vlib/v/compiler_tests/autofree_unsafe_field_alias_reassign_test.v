@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 const autofree_unsafe_field_alias_reassign_source = r"struct Op {
@@ -83,12 +82,14 @@ fn test_autofree_reassigning_unsafe_field_alias_keeps_the_field() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_unsafe_field_alias_reassign_source)!
 	modes := [['-no-parallel'], []string{}]
-	results := parallel.amap(modes, fn [root, source] (mode []string) os.Result {
+	mut jobs := []thread os.Result{}
+	for mode in modes {
 		name := if mode.len == 0 { 'parallel' } else { 'serial' }
-		return os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, '-o', os.join_path(root, name), 'run',
-			source])
-	}, workers: 2)
+		jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
+			'-autofree', '-gc', 'none', '-d', 'trace_free', ...mode, '-o', os.join_path(root, name),
+			'run', source])
+	}
+	results := jobs.wait()
 	for i, out in results {
 		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'

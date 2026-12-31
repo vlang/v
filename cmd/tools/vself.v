@@ -50,8 +50,16 @@ fn main() {
 	repeat_count, require_pgo, mut args := extract_self_options(args_[1..], command_index)
 	mut effective_args := effective_self_build_args(args)
 	self_backend := self_build_backend(effective_args)
+	if self_backend == 'gpu' {
+		gpu_self_build(vexe, effective_args, repeat_count, require_pgo) or {
+			eprintln('v self -b gpu: ${err}')
+			exit(1)
+		}
+		return
+	}
 	fastc_self_build := self_backend == 'fastc'
 	arm64_self_build := self_backend == 'arm64'
+	amd64_self_build := self_backend in ['amd64', 'x64', 'x86_64', 'x86-64']
 	c_self_build := self_backend == 'c'
 	if c_self_build && '-prod' in effective_args && self_build_trains_fastc(effective_args) {
 		// Include FastC in the primary compiler so production self-builds can train it for PGO.
@@ -64,6 +72,12 @@ fn main() {
 	}
 	if fastc_self_build {
 		args = normalize_fastc_backend_args(args)
+		effective_args = effective_self_build_args(args)
+	}
+	if amd64_self_build {
+		// The AMD64 runtime runs worker tasks synchronously and does not lower
+		// the channels used by the parallel transform and markused helpers.
+		args << ['-d', 'v3_no_parallel']
 		effective_args = effective_self_build_args(args)
 	}
 	if c_self_build && !has_self_build_configuration_arg(effective_args) {
@@ -172,10 +186,14 @@ fn main() {
 				eprintln('PGO self-build failed; falling back to a regular self-build.')
 			}
 		}
-		if fastc_self_build || arm64_self_build {
+		if fastc_self_build || arm64_self_build || amd64_self_build {
 			// Native self-build failures must retain the backend diagnostic. Retrying
 			// through the portable C bootstrap cannot validate native self-hosting.
-			run_cmd(cmd) or {
+			mut native_args := [vexe, ...compile_args, compilation_source]
+			if amd64_self_build && host_os == 'linux' {
+				native_args = amd64_self_command(native_args)
+			}
+			run_args(native_args) or {
 				eprintln('cannot compile to `${vroot}`: \n${err.msg()}')
 				exit(1)
 			}
@@ -195,6 +213,52 @@ fn main() {
 		return
 	}
 	println('V built successfully as executable "${vexe_name}".')
+}
+
+// The standalone GPU driver only supports a subset of V. Keep the full
+// compiler available and use the last GPU generation for each repeat.
+fn gpu_self_build(compiler string, args []string, count int, pgo bool) ! {
+	$if !macos || !arm64 {
+		return error('requires Metal on arm64 macOS')
+	}
+	if pgo {
+		return error('profile-guided optimization is unavailable')
+	}
+	mut output := 'v_gpu'
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		match arg {
+			'-b', '-backend', '-o', '-output' {
+				i++
+				value := args[i] or { return error('missing value for ${arg}') }
+				if arg in ['-o', '-output'] {
+					output = value
+				}
+			}
+			'-b=gpu', '-backend=gpu', '-nocache', '--no-cache', '-silent' {}
+			else { return error('unsupported option ${arg}') }
+		}
+		i++
+	}
+	if output == '' || output.ends_with('.o') || output == '-' {
+		return error('expected an executable output')
+	}
+	if os.exists(output) && (os.same_file(compiler, output)!
+		|| (os.exists('v') && os.same_file('v', output)!)) {
+		return error('choose a separate output for the standalone compiler')
+	}
+	output = os.abs_path(output)
+	// VFLAGS selected the GPU backend for self. Do not pass that selection
+	// to the host compiler building the bootstrap tool.
+	run_args(['env', 'VFLAGS=', compiler, '-nocache', '-cc', 'clang', 'run', 'cmd/tools/vgpu',
+		'-o', output, 'self'])!
+	for _ in 1 .. count {
+		run_args([output, '-o', output, 'self'])!
+	}
+	if '-silent' !in args {
+		println('Built standalone Metal compiler "${output}" (V subset only).')
+	}
 }
 
 fn self_build_output(args []string) string {
@@ -659,6 +723,19 @@ fn compose_v_cmd(vexe string, args []string, source string) string {
 	}
 	parts << os.quoted_path(source)
 	return parts.join(' ')
+}
+
+// Native AMD64 stack frames can take the recursive transform over Linux's
+// usual 8 MiB stack. Raise only the child's soft limit, up to the hard limit.
+// Pass the compiler and all its arguments positionally, outside the script.
+fn amd64_self_command(args []string) []string {
+	script := r'soft=$(ulimit -Ss)
+hard=$(ulimit -Hs)
+target=65536
+if [ "$hard" != unlimited ] && [ "$hard" -lt "$target" ]; then target=$hard; fi
+if [ "$soft" != unlimited ] && [ "$soft" -lt "$target" ]; then ulimit -Ss "$target" || exit 1; fi
+exec "$@"'
+	return ['/bin/sh', '-c', script, 'vself', ...args]
 }
 
 fn run_cmd(cmd string) ! {

@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_for_in_blank_index_uses_synthetic_c_loop_index() {
-	root := os.join_path(os.vtmp_dir(), 'v_for_blank_index_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_for_blank_index')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'v_for_blank_index_input.v')
 	os.write_file(src, 'fn main() {

@@ -50,6 +50,13 @@ leak:flat__parent_page_table_alloc
 # Goroutines are C memory that it scans, and nothing is reported).
 leak:goroutines_context_alloc
 
+# viltrum keeps the TLS configuration of an https upstream (its CA certificates and
+# random generator) until the process exits, one for each upstream an app declares.
+# The only pointer to it is on the Boehm GC heap, which LeakSanitizer does not scan.
+# The second is a test server's listener, which also runs until the process exits.
+leak:engine__new_client_tls
+leak:engine__raw_tls_upstream
+
 # vlib/text keeps a text system, its decoded Unicode tables, a loaded font and
 # their caches for as long as the program runs (see vlib/text/README.md); the
 # table decoders' scratch is not freed without a GC. Laying out a line still

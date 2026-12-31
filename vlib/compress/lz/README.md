@@ -9,8 +9,9 @@ Supported formats:
 - `lzw`
 - `lz4`
 - `lzss`
-- `lzma`
-- `lzma2`
+- `lzma` (LZMA-like LZ77 stream, not compatible with the LZMA format;
+  use `compress.lzma` for real LZMA)
+- `lzma2` (likewise not compatible with LZMA2; use `compress.lzma` for `.xz`)
 - `lzjb`
 
 Use the generic API when selecting a format dynamically:

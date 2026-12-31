@@ -24,7 +24,7 @@ class GatePathsTests(unittest.TestCase):
 
     def test_manifest_and_callers_are_complete(self):
         gate.validate(list(self.entries.values()))
-        self.assertEqual(len(self.entries), 54)
+        self.assertEqual(len(self.entries), 55)
         self.assertEqual(sum(bool(e.get("inline")) for e in self.entries.values()), 8)
 
     def test_standalone_push_workflows_must_list_literal_non_master_branches(self):
@@ -83,12 +83,9 @@ class GatePathsTests(unittest.TestCase):
                          ["compiler_suite_ci.yml"])
         self.assertNotIn("bootstrap-fallback", workflow)
         self.assertNotIn("VJOBS", workflow)
-        # Without a compiler for -autofree, dozens of tests fail half an hour later. V builds
-        # it again when C headers change, so the packages come before it.
-        self.assertLess(workflow.index("- name: Install native compiler-test dependencies"),
-                        workflow.index("./v -autofree run examples/hello_world.v"))
+        # Without a compiler for -autofree, dozens of tests fail half an hour later.
         self.assertLess(workflow.index("./v -autofree run examples/hello_world.v"),
-                        workflow.index("run: xargs ./v -silent test <"))
+                        workflow.index("- name: Install native compiler-test dependencies"))
         self.assertIn("cancel-in-progress: true\n", workflow)
 
     def test_ownership_only_changes_run_the_tests_that_use_the_mode(self):
@@ -245,7 +242,7 @@ class GatePathsTests(unittest.TestCase):
         runner = "${{ inputs.portability && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}"
         self.assertIn(f"    runs-on: {runner}\n", jobs["preflight"])
         self.assertEqual(self.dependencies(jobs["gen_vc_ci"]), {"preflight", "vprod-linux"})
-        for job in ("linux_ci", "compiler_ci", "docker_ci", "docs_ci"):
+        for job in ("linux_ci", "compiler_ci", "docker_ci", "docs_ci", "bare_runtime_ci"):
             with self.subTest(job=job):
                 self.assertEqual(
                     self.dependencies(jobs[job]), {"preflight", "gen_vc_ci"}

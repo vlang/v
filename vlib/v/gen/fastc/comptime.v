@@ -1913,7 +1913,7 @@ fn (mut g Parser) read_comptime_embed_file() !string {
 		typ := fastc_c_declared_type_name('v.embed_file.EmbedFileData')
 		g.last_expression_type = flat.source_type_id(typ)
 		g.last_expression = []FastcExpressionToken{}
-		return '((${typ}){.path=_S(${fastc_c_string_value(embed_path)}), .apath=_S(${fastc_c_string_value(resolved)}), .len=${os.file_size(resolved)}, .uncompressed=(u8*)${fastc_embed_symbol(resolved)}})'
+		return '((${typ}){.path=_S(${fastc_c_string_value(embed_path)}), .apath=_S(""), .len=${os.file_size(resolved)}, .uncompressed=(u8*)${fastc_embed_symbol(resolved)}})'
 	}
 	content := os.read_file(resolved) or {
 		return g.unsupported('`\$embed_file` cannot read `${resolved}`')

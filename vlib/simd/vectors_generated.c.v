@@ -26,6 +26,12 @@ fn native_div_f32(a &f32, b &f32, out &f32, n int) {
 	C.v_simd_div_f32(a, b, out, n)
 }
 
+fn C.v_simd_fma_f32(const_a &f32, const_b &f32, const_c &f32, out &f32, n int)
+
+fn native_fma_f32(a &f32, b &f32, c &f32, out &f32, n int) {
+	C.v_simd_fma_f32(a, b, c, out, n)
+}
+
 fn C.v_simd_neg_f32(const_a &f32, out &f32, n int)
 
 fn native_neg_f32(a &f32, out &f32, n int) {
@@ -86,6 +92,18 @@ fn native_select_f32(m &i32, a &f32, b &f32, out &f32, n int) {
 	C.v_simd_select_f32(m, a, b, out, n)
 }
 
+fn C.v_simd_load_aligned_f32(const_a &f32, out &f32, n int)
+
+fn native_load_aligned_f32(a &f32, out &f32, n int) {
+	C.v_simd_load_aligned_f32(a, out, n)
+}
+
+fn C.v_simd_store_aligned_f32(out &f32, const_a &f32, n int)
+
+fn native_store_aligned_f32(out &f32, a &f32, n int) {
+	C.v_simd_store_aligned_f32(out, a, n)
+}
+
 fn C.v_simd_add_f64(const_a &f64, const_b &f64, out &f64, n int)
 
 fn native_add_f64(a &f64, b &f64, out &f64, n int) {
@@ -108,6 +126,12 @@ fn C.v_simd_div_f64(const_a &f64, const_b &f64, out &f64, n int)
 
 fn native_div_f64(a &f64, b &f64, out &f64, n int) {
 	C.v_simd_div_f64(a, b, out, n)
+}
+
+fn C.v_simd_fma_f64(const_a &f64, const_b &f64, const_c &f64, out &f64, n int)
+
+fn native_fma_f64(a &f64, b &f64, c &f64, out &f64, n int) {
+	C.v_simd_fma_f64(a, b, c, out, n)
 }
 
 fn C.v_simd_neg_f64(const_a &f64, out &f64, n int)
@@ -168,6 +192,18 @@ fn C.v_simd_select_f64(const_m &i64, const_a &f64, const_b &f64, out &f64, n int
 
 fn native_select_f64(m &i64, a &f64, b &f64, out &f64, n int) {
 	C.v_simd_select_f64(m, a, b, out, n)
+}
+
+fn C.v_simd_load_aligned_f64(const_a &f64, out &f64, n int)
+
+fn native_load_aligned_f64(a &f64, out &f64, n int) {
+	C.v_simd_load_aligned_f64(a, out, n)
+}
+
+fn C.v_simd_store_aligned_f64(out &f64, const_a &f64, n int)
+
+fn native_store_aligned_f64(out &f64, a &f64, n int) {
+	C.v_simd_store_aligned_f64(out, a, n)
 }
 
 fn C.v_simd_add_i8(const_a &i8, const_b &i8, out &i8, n int)
@@ -278,6 +314,18 @@ fn native_select_i8(m &i8, a &i8, b &i8, out &i8, n int) {
 	C.v_simd_select_i8(m, a, b, out, n)
 }
 
+fn C.v_simd_load_aligned_i8(const_a &i8, out &i8, n int)
+
+fn native_load_aligned_i8(a &i8, out &i8, n int) {
+	C.v_simd_load_aligned_i8(a, out, n)
+}
+
+fn C.v_simd_store_aligned_i8(out &i8, const_a &i8, n int)
+
+fn native_store_aligned_i8(out &i8, a &i8, n int) {
+	C.v_simd_store_aligned_i8(out, a, n)
+}
+
 fn C.v_simd_add_i16(const_a &i16, const_b &i16, out &i16, n int)
 
 fn native_add_i16(a &i16, b &i16, out &i16, n int) {
@@ -384,6 +432,18 @@ fn C.v_simd_select_i16(const_m &i16, const_a &i16, const_b &i16, out &i16, n int
 
 fn native_select_i16(m &i16, a &i16, b &i16, out &i16, n int) {
 	C.v_simd_select_i16(m, a, b, out, n)
+}
+
+fn C.v_simd_load_aligned_i16(const_a &i16, out &i16, n int)
+
+fn native_load_aligned_i16(a &i16, out &i16, n int) {
+	C.v_simd_load_aligned_i16(a, out, n)
+}
+
+fn C.v_simd_store_aligned_i16(out &i16, const_a &i16, n int)
+
+fn native_store_aligned_i16(out &i16, a &i16, n int) {
+	C.v_simd_store_aligned_i16(out, a, n)
 }
 
 fn C.v_simd_add_i32(const_a &i32, const_b &i32, out &i32, n int)
@@ -494,6 +554,18 @@ fn native_select_i32(m &i32, a &i32, b &i32, out &i32, n int) {
 	C.v_simd_select_i32(m, a, b, out, n)
 }
 
+fn C.v_simd_load_aligned_i32(const_a &i32, out &i32, n int)
+
+fn native_load_aligned_i32(a &i32, out &i32, n int) {
+	C.v_simd_load_aligned_i32(a, out, n)
+}
+
+fn C.v_simd_store_aligned_i32(out &i32, const_a &i32, n int)
+
+fn native_store_aligned_i32(out &i32, a &i32, n int) {
+	C.v_simd_store_aligned_i32(out, a, n)
+}
+
 fn C.v_simd_add_i64(const_a &i64, const_b &i64, out &i64, n int)
 
 fn native_add_i64(a &i64, b &i64, out &i64, n int) {
@@ -602,6 +674,18 @@ fn native_select_i64(m &i64, a &i64, b &i64, out &i64, n int) {
 	C.v_simd_select_i64(m, a, b, out, n)
 }
 
+fn C.v_simd_load_aligned_i64(const_a &i64, out &i64, n int)
+
+fn native_load_aligned_i64(a &i64, out &i64, n int) {
+	C.v_simd_load_aligned_i64(a, out, n)
+}
+
+fn C.v_simd_store_aligned_i64(out &i64, const_a &i64, n int)
+
+fn native_store_aligned_i64(out &i64, a &i64, n int) {
+	C.v_simd_store_aligned_i64(out, a, n)
+}
+
 fn C.v_simd_add_u8(const_a &u8, const_b &u8, out &u8, n int)
 
 fn native_add_u8(a &u8, b &u8, out &u8, n int) {
@@ -696,6 +780,18 @@ fn C.v_simd_select_u8(const_m &i8, const_a &u8, const_b &u8, out &u8, n int)
 
 fn native_select_u8(m &i8, a &u8, b &u8, out &u8, n int) {
 	C.v_simd_select_u8(m, a, b, out, n)
+}
+
+fn C.v_simd_load_aligned_u8(const_a &u8, out &u8, n int)
+
+fn native_load_aligned_u8(a &u8, out &u8, n int) {
+	C.v_simd_load_aligned_u8(a, out, n)
+}
+
+fn C.v_simd_store_aligned_u8(out &u8, const_a &u8, n int)
+
+fn native_store_aligned_u8(out &u8, a &u8, n int) {
+	C.v_simd_store_aligned_u8(out, a, n)
 }
 
 fn C.v_simd_add_u16(const_a &u16, const_b &u16, out &u16, n int)
@@ -794,6 +890,18 @@ fn native_select_u16(m &i16, a &u16, b &u16, out &u16, n int) {
 	C.v_simd_select_u16(m, a, b, out, n)
 }
 
+fn C.v_simd_load_aligned_u16(const_a &u16, out &u16, n int)
+
+fn native_load_aligned_u16(a &u16, out &u16, n int) {
+	C.v_simd_load_aligned_u16(a, out, n)
+}
+
+fn C.v_simd_store_aligned_u16(out &u16, const_a &u16, n int)
+
+fn native_store_aligned_u16(out &u16, a &u16, n int) {
+	C.v_simd_store_aligned_u16(out, a, n)
+}
+
 fn C.v_simd_add_u32(const_a &u32, const_b &u32, out &u32, n int)
 
 fn native_add_u32(a &u32, b &u32, out &u32, n int) {
@@ -890,6 +998,18 @@ fn native_select_u32(m &i32, a &u32, b &u32, out &u32, n int) {
 	C.v_simd_select_u32(m, a, b, out, n)
 }
 
+fn C.v_simd_load_aligned_u32(const_a &u32, out &u32, n int)
+
+fn native_load_aligned_u32(a &u32, out &u32, n int) {
+	C.v_simd_load_aligned_u32(a, out, n)
+}
+
+fn C.v_simd_store_aligned_u32(out &u32, const_a &u32, n int)
+
+fn native_store_aligned_u32(out &u32, a &u32, n int) {
+	C.v_simd_store_aligned_u32(out, a, n)
+}
+
 fn C.v_simd_add_u64(const_a &u64, const_b &u64, out &u64, n int)
 
 fn native_add_u64(a &u64, b &u64, out &u64, n int) {
@@ -984,6 +1104,18 @@ fn C.v_simd_select_u64(const_m &i64, const_a &u64, const_b &u64, out &u64, n int
 
 fn native_select_u64(m &i64, a &u64, b &u64, out &u64, n int) {
 	C.v_simd_select_u64(m, a, b, out, n)
+}
+
+fn C.v_simd_load_aligned_u64(const_a &u64, out &u64, n int)
+
+fn native_load_aligned_u64(a &u64, out &u64, n int) {
+	C.v_simd_load_aligned_u64(a, out, n)
+}
+
+fn C.v_simd_store_aligned_u64(out &u64, const_a &u64, n int)
+
+fn native_store_aligned_u64(out &u64, a &u64, n int) {
+	C.v_simd_store_aligned_u64(out, a, n)
 }
 
 fn C.v_simd_mask_bitmask_i8(const_m &i8, n int) u64

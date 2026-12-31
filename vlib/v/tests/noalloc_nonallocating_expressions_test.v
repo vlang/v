@@ -23,6 +23,20 @@ fn noalloc_view_len(buf []u8) int {
 @[noalloc: strict]
 fn noalloc_prefix(s string, n int) string { return unsafe { tos(s.str, n) } }
 
+struct NoallocAddr {
+	a u32
+	b u64
+}
+
+@[noalloc]
+fn noalloc_arith_and_addr(arr []u32, s &NoallocAddr, idx u32) &u32 {
+	x := u64(idx) * 2 + 1
+	_ = x
+	p := unsafe { &arr[idx] }
+	_ = p
+	return &s.a
+}
+
 fn test_noalloc_boolean_defaults_and_string_views() {
 	buf := 'GET /users'.bytes()
 	assert noalloc_in_range(5)
@@ -34,4 +48,11 @@ fn test_noalloc_boolean_defaults_and_string_views() {
 	assert span.base == buf.data
 	assert noalloc_view_len(buf) == buf.len
 	assert noalloc_prefix('GET /users', 3) == 'GET'
+	arr := [u32(1), 2, 3]
+	s := NoallocAddr{
+		a: 7
+		b: 0
+	}
+	assert unsafe { *(&arr[1]) } == 2
+	assert noalloc_arith_and_addr(arr, &s, 0) == &s.a
 }

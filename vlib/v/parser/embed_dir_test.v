@@ -47,6 +47,18 @@ fn embedded_fs_root(a &flat.FlatAst, id flat.NodeId) string {
 	return ''
 }
 
+// embedded_fs_field returns the value node of the field `name` of a struct init.
+fn embedded_fs_field(a &flat.FlatAst, id flat.NodeId, name string) ?flat.NodeId {
+	node := a.node(id)
+	for i in 0 .. node.children_count {
+		field := a.child_node(node, i)
+		if field.kind == .field_init && field.value == name && field.children_count > 0 {
+			return a.child(field, 0)
+		}
+	}
+	return none
+}
+
 fn test_embed_dir_expands_a_directory() {
 	p := parse_embed_probe('module main
 fn main() {
@@ -135,4 +147,72 @@ fn main() {
 }
 ')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
+}
+
+fn test_embed_dir_keeps_live_rules_in_development() {
+	p := parse_embed_probe('module main
+fn main() {
+	x := \$embed_dir("testdata/embed_dir_fixture")
+	_ = x
+}
+')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	nodes := embedded_fs_nodes(p.a)
+	include_all := embedded_fs_field(p.a, nodes[0], 'include_all') or {
+		panic('missing include_all')
+	}
+	assert p.a.node(include_all).value == 'false'
+	rules_id := embedded_fs_field(p.a, nodes[0], 'rules') or { panic('missing rules') }
+	rules := p.a.node(rules_id)
+	assert rules.kind == .array_literal
+	assert rules.children_count == 1
+	rule := p.a.child(rules, 0)
+	prefix := embedded_fs_field(p.a, rule, 'prefix') or { panic('missing prefix') }
+	pattern := embedded_fs_field(p.a, rule, 'pattern') or { panic('missing pattern') }
+	assert p.a.node(prefix).value == '.'
+	assert p.a.node(pattern).value == '**'
+}
+
+fn test_embed_files_live_rules_follow_the_patterns() {
+	p := parse_embed_probe('module main
+fn main() {
+	x := \$embed_files("testdata/embed_dir_fixture/**/*.txt")
+	_ = x
+}
+')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	nodes := embedded_fs_nodes(p.a)
+	rules_id := embedded_fs_field(p.a, nodes[0], 'rules') or { panic('missing rules') }
+	rules := p.a.node(rules_id)
+	assert rules.children_count == 1
+	pattern := embedded_fs_field(p.a, p.a.child(rules, 0), 'pattern') or {
+		panic('missing pattern')
+	}
+	assert p.a.node(pattern).value == '**/*.txt'
+}
+
+fn test_prod_embed_dir_strips_paths_and_hashes_files() {
+	mut prefs := pref.new_preferences()
+	prefs.is_prod = true
+	mut p := Parser.new(prefs)
+	_ := p.parse_text(os.join_path(@DIR, 'probe.v'), 'module main
+fn main() {
+	x := \$embed_dir("testdata/embed_dir_fixture")
+	_ = x
+}
+')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	nodes := embedded_fs_nodes(p.a)
+	assert nodes.len == 1
+	aroot := embedded_fs_field(p.a, nodes[0], 'aroot') or { panic('missing aroot') }
+	assert p.a.node(aroot).value == ''
+	assert embedded_fs_field(p.a, nodes[0], 'rules') == none
+	files_id := embedded_fs_field(p.a, nodes[0], 'files') or { panic('missing files') }
+	entry := p.a.child(p.a.node(files_id), 0)
+	hash := embedded_fs_field(p.a, entry, 'hash') or { panic('missing hash') }
+	assert p.a.node(hash).kind == .int_literal
+	assert p.a.node(hash).value != '0'
+	file_id := embedded_fs_field(p.a, entry, 'file') or { panic('missing file') }
+	apath := embedded_fs_field(p.a, file_id, 'apath') or { panic('missing apath') }
+	assert p.a.node(apath).value == ''
 }

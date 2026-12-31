@@ -254,7 +254,7 @@ fn run_in_mode(program string, args []string, work_folder string, merge_output b
 // on top of the environment of this process.
 fn run_in_mode_with_env(program string, args []string, work_folder string, merge_output bool, timeout_ms i64, env map[string]string) os.Result {
 	result, _ := run_in_mode_with_env_timed(program, args, work_folder, merge_output, timeout_ms,
-		env, true)
+		env, true, '')
 	return result
 }
 
@@ -268,10 +268,17 @@ pub fn run_merged_timed(program string, args []string, timeout_ms i64, announce 
 // run_merged_timed_with_env is run_merged_timed for a child that gets the variables of `env`
 // on top of the environment of this process.
 pub fn run_merged_timed_with_env(program string, args []string, timeout_ms i64, env map[string]string, announce bool) (os.Result, bool) {
-	return run_in_mode_with_env_timed(program, args, '', true, timeout_ms, env, announce)
+	return run_in_mode_with_env_timed(program, args, '', true, timeout_ms, env, announce, '')
 }
 
-fn run_in_mode_with_env_timed(program string, args []string, work_folder string, merge_output bool, timeout_ms i64, env map[string]string, announce bool) (os.Result, bool) {
+// run_merged_timed_with_stdin reads the child's stdin from a file, or gives
+// it immediate EOF for an empty path. The caller handles timeout diagnostics.
+pub fn run_merged_timed_with_stdin(program string, args []string, timeout_ms i64, stdin_path string) (os.Result, bool) {
+	return run_in_mode_with_env_timed(program, args, '', true, timeout_ms, map[string]string{},
+		false, stdin_path)
+}
+
+fn run_in_mode_with_env_timed(program string, args []string, work_folder string, merge_output bool, timeout_ms i64, env map[string]string, announce bool, stdin_path string) (os.Result, bool) {
 	executable := resolve_program(program) or {
 		return os.Result{
 			exit_code: 1
@@ -280,12 +287,15 @@ fn run_in_mode_with_env_timed(program string, args []string, work_folder string,
 	}
 	mut process := os.new_process(executable)
 	process.set_args(args)
-	// These capture-only helpers expose no stdin writer. Give the child EOF
-	// instead of an open pipe that nobody will ever write to or close.
-	$if windows {
-		process.set_stdin_path('NUL')
-	} $else {
-		process.set_stdin_path('/dev/null')
+	if stdin_path != '' {
+		process.set_stdin_path(stdin_path)
+	} else {
+		// No stdin writer is exposed. Give the child EOF immediately.
+		$if windows {
+			process.set_stdin_path('NUL')
+		} $else {
+			process.set_stdin_path('/dev/null')
+		}
 	}
 	if work_folder.len > 0 {
 		process.set_work_folder(work_folder)

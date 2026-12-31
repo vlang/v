@@ -78,6 +78,7 @@ it reports the limit and exits with status 1, without running cleanup against ac
 
 Local owned values declared after a `match` keep their lexical cleanup scope, including
 inside loops with `continue` statements.
+A `defer(fn)` block can read scalar locals from its enclosing block at function exit.
 In a C-style `for` loop, body defers and owned locals are cleaned before the update clause.
 An update that exits through `break`, `return`, or error propagation cleans only values still live.
 Map insertion and replacement cleanup preserves the lexical scopes of neighboring locals,
@@ -104,6 +105,11 @@ Interpolation with multiple parts copies their storage. A sole string part can p
 unchanged, and closures retain their captured references.
 Capturing an owned aggregate transfers its root and owned descendants together. Earlier moves
 and active borrows still prevent capture, and the transferred source cannot be reused afterward.
+Capturing a string without an owner, such as an interpolation or a literal, shares it. Nothing
+frees it from then on, so the source, other closures and code that gets it from the closure can
+still use it. With `-gc none` it stays allocated until the program ends. A closure inside another
+closure gets a copy of a captured string instead, so it can outlive a string that belongs to a
+caller. Nothing frees the copy of a string without an owner either.
 Lambdas may capture nested arrays and combine their elements in the same expression.
 Escaped interpolation text stays literal through compile-time reflection and promoted defaults.
 Literal text supplied by reflected attributes or source-location variables follows the same rule.
@@ -169,8 +175,12 @@ The XML parser and entity helpers (`XMLDocument.from_string()`, `xml.escape_text
 The `regex_opt()` compiler and `RE.matches_string()` matcher borrow their input strings.
 `net.urllib.parse()` borrows the URL it parses.
 The paths passed to `os.dir()`, `os.write_file()`, `os.rm()`, `os.mv()` and `os.cp()` are borrowed.
-`http.get()` borrows its URL.
-The `term` styling helpers (`bold`, `format`, colors) borrow the strings they style.
+`http.get()` borrows its URL. `http.new_request()` borrows the URL and data and keeps independent
+copies in the returned request.
+The `term` helpers that build fresh ANSI strings, including `italic`, `format`, bright and
+background colors, and RGB and hex colors, borrow the strings they style.
+`term.colorize()` and `term.ecolorize()` can return the original message when colors are disabled,
+so they take ownership of it.
 Compression backends borrow the byte array they compress or decompress.
 The pure `arrays` helpers (`uniq`, `flatten`, `merge`, `binary_search`) borrow their source
 collections and search targets.
@@ -285,6 +295,10 @@ fn main() {
 	println(s) // ok — s was borrowed, not moved
 }
 ```
+
+In builtin array expressions, `sort(a < b)` and `sorted(a > b)` bind `a` and `b` locally.
+Likewise, `filter(it > 1)` binds `it`. A moved outer variable with the same name stays
+moved after the call.
 
 Builtin array methods `contains()`, `index()`, and `last_index()` borrow the array and
 the search value. The builtin `[]string.join()` borrows the array and the separator.
@@ -431,6 +445,38 @@ from a struct literal is still tracked as an owner and moves when passed by valu
 `Drop` enables destruction with a custom `drop()` method.
 Declared types with these names still follow the usual interface checks.
 
+### MustConsume
+
+`MustConsume` is another marker for a struct's `implements` list in ownership mode, like
+`Owned`: it makes the type owning even when its fields are copyable. A still-owned value of
+such a type must not be dropped implicitly when it leaves scope or is overwritten. Consume it
+first by moving it into another owner, returning it, or passing it to a function or by-value
+method, such as its `drop()` method. A struct cannot use both `Copy` and `MustConsume`.
+
+```v okfmt
+struct Handle implements MustConsume {
+	value string
+}
+
+fn (handle Handle) consume() {
+	println(handle.value)
+}
+
+fn main() {
+	handle := Handle{ value: 'example' }
+	handle.consume()
+}
+```
+
+A value that is only conditionally consumed is still owned on the path where it was not,
+so it is reported as well. The check applies to declared locals and to by-value
+parameters, including value receivers, that the callee owns: a parameter whose type has
+destructor work at function exit, such as an explicit `drop()` method or a field that
+requires one. `mut`, `&` and `shared` parameters alias storage that belongs to the caller
+or to the enclosing function, so they are not checked, and neither is a parameter of a
+type that the callee would not destroy. A `drop()` method's own receiver is not checked
+either, since that method consumes the value by destroying it.
+
 ### Explicit lifetimes
 
 Ownership mode also supports explicit named lifetimes with `'name`. The compiler recognizes
@@ -488,6 +534,17 @@ In an expression such as `enabled && 'a b' in names`, the quoted text is a strin
 Single-quoted string literals (such as `'a'` and `'hello'`) and bitwise XOR (`^`)
 keep their existing spelling. The previous `^name` lifetime spelling is replaced.
 
+When an abstract interface method returns an interface or struct that names a lifetime declared
+by the interface, its result keeps the loans carried by the receiver. For example, a
+`Factory['a]` with a `create() Visitor['a]` method can return a visitor that borrows caller
+data carried by the factory. A forwarding function carries the same loans to its caller.
+A method result can also carry a loan from an argument that names the same lifetime.
+
+An interface box retains references held by its concrete value. Those loans follow the
+box through local bindings, field assignments, and forwarding calls, whether it was
+created by an explicit cast or an implicit interface conversion. The referenced storage
+must outlive the box, and its owner cannot replace the storage while the box uses it.
+
 Multiple immutable borrows are allowed:
 
 ```v okfmt
@@ -514,7 +571,27 @@ fn main() {
 ### Borrow restrictions
 
 A scalar field read through a borrow copies the scalar. A local pointer
-read through a borrow retains a loan on the backing storage.
+read through a borrow retains a loan on the backing storage. A `voidptr` or a function
+value read through a local reference is copied, unless the checker knows that it holds
+a reference to local storage. A typed pointer field such as `&T` cannot be stored directly
+in another field through a local reference.
+
+```v
+struct Slot {
+	cb fn () int = unsafe { nil }
+}
+
+fn main() {
+	slot := Slot{
+		cb: fn () int {
+			return 42
+		}
+	}
+	x := &slot
+	f := x.cb
+	println(f()) // 42
+}
+```
 
 A borrowed variable cannot be moved or reassigned while the borrow is active:
 

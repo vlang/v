@@ -498,51 +498,48 @@ fn main() {
 }'
 	path := os.join_path(dir, 'main.v')
 	os.write_file(path, source)!
-	for jobs in ['1', '3'] {
-		output := os.join_path(dir, 'main_${jobs}.c')
-		// Configure only the child; the surrounding test session keeps its own job count.
-		mut command := os.new_process(@VEXE)
-		command.set_args(['-nocache', '-o', output, path])
-		mut environment := os.environ()
-		environment['VJOBS'] = jobs
-		command.set_environment(environment)
-		command.set_redirect_stdio_merged()
-		command.run()
-		generated_output := command.stdout_slurp()
-		command.wait()
-		code := command.code
-		command.close()
-		assert code == 0, generated_output
-		generated := os.read_file(output)!
+	mut runs := []thread os.Result{}
+	autofree_modes := [false, true]
+	// Use MinGW gcc on Windows, and keep the C generation checks in every job.
+	if !vtest.windows_job_repeats_the_gcc_job() {
+		cc := $if windows { 'gcc' } $else { 'clang' }
+		mut native_flags := [...sum_fixed_pointer_libc_flags(), ...sum_fixed_pointer_signal_flags()]
+		$if linux {
+			if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+				// Clang uses strict aliasing at -O2 without link-time optimization.
+				native_flags << ['-no-prod-options', '-cflags', '-O2']
+			}
+		}
+		os.mkdir_all(sum_fixed_pointer_compiler_dir)!
+		ownership_compiler := vtest.build_ownership_compiler(@VEXE, sum_fixed_pointer_compiler_dir, cc)!
+		for autofree in autofree_modes {
+			compiler := if autofree { ownership_compiler } else { @VEXE }
+			mut args := [compiler, '-nocache', '-prod', '-cc', cc]
+			if autofree { args << ['-gc', 'none', '-autofree'] }
+			program := os.join_path(dir, 'mutation_${autofree}' + $if windows { '.exe' } $else { '' })
+			args << [...native_flags, '-o', program, 'run', path]
+			runs << spawn os.exec(args)
+		}
+	}
+	// The C outputs have distinct paths and can be generated alongside both native builds.
+	job_counts := ['1', '3']
+	outputs := job_counts.map(os.join_path(dir, 'main_${it}.c'))
+	mut builds := []thread os.Result{}
+	for i, jobs in job_counts {
+		builds << spawn cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-o', outputs[i], path],
+			'', {
+				'VJOBS': jobs
+			})
+	}
+	generated_results := builds.wait()
+	run_results := runs.wait()
+	for i, result in generated_results {
+		assert result.exit_code == 0, 'VJOBS=${job_counts[i]}: ${result.output}'
+		generated := os.read_file(outputs[i])!
 		assert generated.contains('void* _ptr__2Node;')
 		assert generated.contains('__attribute__((may_alias))')
 	}
-	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
-	// programs with, so use the MinGW gcc there.
-	if vtest.windows_job_repeats_the_gcc_job() {
-		return
-	}
-	cc := $if windows { 'gcc' } $else { 'clang' }
-	mut native_flags := [...sum_fixed_pointer_libc_flags(), ...sum_fixed_pointer_signal_flags()]
-	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
-			// Clang uses strict aliasing at -O2 without link-time optimization.
-			native_flags << ['-no-prod-options', '-cflags', '-O2']
-		}
-	}
-	os.mkdir_all(sum_fixed_pointer_compiler_dir)!
-	ownership_compiler := vtest.build_ownership_compiler(@VEXE, sum_fixed_pointer_compiler_dir, cc)!
-	mut runs := []thread os.Result{}
-	autofree_modes := [false, true]
-	for autofree in autofree_modes {
-		compiler := if autofree { ownership_compiler } else { @VEXE }
-		mut args := [compiler, '-nocache', '-prod', '-cc', cc]
-		if autofree { args << ['-gc', 'none', '-autofree'] }
-		program := os.join_path(dir, 'mutation_${autofree}' + $if windows { '.exe' } $else { '' })
-		args << [...native_flags, '-o', program, 'run', path]
-		runs << spawn os.exec(args)
-	}
-	for i, result in runs.wait() {
+	for i, result in run_results {
 		autofree := autofree_modes[i]
 		assert result.exit_code == 0, 'autofree=${autofree}: ${result.output}'
 		assert result.output.contains('fixed-array pointer sums ok'), result.output

@@ -9,6 +9,9 @@ V's `time` module, provides utilities for working with time and dates:
 - stop watches for accurately measuring time durations
 - sleeping for a period of time
 
+`Duration.debug()` breaks down the full signed duration range into units. Zero displays as
+`Duration: 0s`.
+
 `time.until(t)` returns `t - time.now()` as a `time.Duration`, complementing
 `time.since(t)`. As with `Time` subtraction, the interval must fit in `Duration`;
 representable intervals are positive for future times and negative for past times.
@@ -83,6 +86,9 @@ println(t.unix())
 
 V's time module also has these parse methods:
 
+For numeric weekdays, `parse_format` accepts 0 through 6 for `d` and 1 through 7 for `c`.
+Other digits return an error. The parser does not check whether the weekday matches the date.
+
 Month and weekday names in `parse_format` may end the input. For example,
 `time.parse_format('May', 'MMMM')!` and `time.parse_format('Jul', 'MMM')!`
 return times in May and July, respectively; weekday tokens also accept a terminal name.
@@ -101,6 +107,9 @@ enforces its actual length.
 `Time.custom_format('YYYY')` pads nonnegative years to at least four digits, so year `100`
 is written as `0100`. For nonnegative years, `YY` writes the final two year digits
 with leading zeros. Negative years retain their existing `YYYY` and `YY` representations.
+
+`Time.custom_format('DDDo')` writes the day of the year as an English ordinal.
+Days ending in 11, 12, or 13 always take `th`, as in `111th`, `212th`, and `313th`.
 
 `parse_format` supports `A` for `AM`/`PM` and `a` for `am`/`pm`. Use these markers with
 an hour from `1` to `12`, for example `time.parse_format('02:30:45PM', 'hh:mm:ssA')!`
@@ -152,6 +161,8 @@ in the same way: the calendar fields stay as written, and `t.zone()` returns a
 fixed zone with that offset (in seconds east of UTC). Inputs ending in `Z`,
 `+00:00` or `-00:00` (or `+0000`, `-0000`, `UT` and `GMT` for `parse_rfc2822`)
 give plain UTC values without a location.
+`parse_iso8601` also accepts hour-only offsets such as `+05` and `-03`. They have the
+same meaning as `+05:00` and `-03:00`. Both `+00` and `-00` denote UTC.
 
 ```v
 import time
@@ -313,3 +324,80 @@ valid after a scoped arena or preallocation scope is released. As elsewhere, an
 explicit IANA-zoned `Time` retains its `Location` and shares that object's lifetime.
 Fallback loaders run outside the registry lock. Use `utc()` for clocks inside a
 loader; recursive local-clock loading is rejected rather than waiting on itself.
+
+## Calendar systems
+
+The Gregorian `Time` type is unchanged. A calendar-aware layer lives next to
+it, modelled on Temporal: a date is stored as a day number since
+1970-01-01, and a calendar only decides how that day is named and how months
+and years are counted.
+
+```v ignore
+import time
+
+d := time.plain_date(time.DateFields{
+	year: 1403
+	month: 1
+	day: 1
+}, .persian)!
+println(d.fields()!.month_code) // M01
+println(d.to_string())          // 2024-03-20[u-ca=persian]
+```
+
+`CalendarKind` uses the CLDR identifiers (`iso8601`, `gregory`, `julian`,
+`buddhist`, `japanese`, `roc`, `persian`, `indian`, `coptic`, `ethiopic`,
+`ethioaa`, `hebrew`, `islamic-civil`, `islamic-tbla`, `islamic-umalqura`,
+`islamic-rgsa`, `chinese`, `dangi`). `calendar_from_id` resolves them.
+
+`DateFields.month_code` is stable across years (`M05L` is a leap month),
+while `month` is the position inside the year. `era` and `era_year` are
+optional, because not every calendar uses eras.
+
+`CalendarKind.in_leap_year` takes a year in that calendar. Buddhist year 2567 and
+Republic of China year 113 both correspond to Gregorian 2024. Julian leap years
+occur every four years, including 1900.
+
+The main types are `PlainDate`, `PlainTime`, `PlainDateTime`, `Instant`,
+`ZonedDateTime`, `CalendarDuration`, `PlainYearMonth` and `PlainMonthDay`.
+`PlainDate`, `PlainDateTime` and `ZonedDateTime` carry a `CalendarKind`;
+`Instant` does not. `ZonedDateTime` pairs an `Instant` with a
+`time.Location` and a calendar.
+
+```v ignore
+z := time.parse_zoned_date_time(
+	'2024-03-20T12:00:00+03:30[Asia/Tehran][u-ca=persian]'
+)!
+println(z.plain_date()!.to_string())
+```
+
+Conversions to and from the existing type are explicit:
+`plain_date_from_time`, `plain_date_time_from_time`,
+`zoned_date_time_from_time`, `instant_from_time`, and the corresponding
+`to_time()` methods.
+
+Calendar arithmetic uses `CalendarDuration` (years, months, weeks, days plus
+exact time units), because a month is not a fixed number of days.
+`PlainDate.add` applies calendar units in the calendar, then days. Time units
+are rejected on a date-only value.
+
+The ISO 8601 / RFC 9557 representation is used by `to_string()` and the
+`parse_*` functions, including `[u-ca=...]` and `[Zone/Name]` annotations.
+
+For ISO dates, `PlainMonthDay.to_json()` writes only `"MM-DD"`. Decoding
+chooses the first valid reference year starting in 1970. For example,
+March 20, 2024 becomes `"03-20"` and decodes with reference year 1970.
+February 29 decodes with reference year 1972. Equality includes the reference
+date, so the decoded value can compare unequal to the original even when
+the month and day match.
+
+`PlainDate` also provides `start_of_month`, `end_of_month`, `start_of_year`,
+`end_of_year`, `start_of_week`, `end_of_week`, `weeks_in_month`,
+`weeks_in_year`, `min`, `max`, `is_same_day`, `is_same_month`, `is_same_year`
+and the projection helpers `to_plain_date_time`, `to_plain_year_month` and
+`to_plain_month_day`. `Location` exposes `transition_at`, `next_transition`,
+`previous_transition`, `offset_bounds` and `possible_instants`.
+
+Locale-aware formatting lives in the `time.locale` submodule, with data for
+`en`, `fa`, `ar`, `he`, `ja`, `zh`, `hi` and `th`, BCP 47 region/script
+handling, `u-ca`, `u-nu` and `u-hc` extensions, `format_to_parts`,
+`format_range`, `week_info` and relative time.

@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_prealloc_stats_i64_atomics_are_defined() {
-	root := os.join_path(os.vtmp_dir(), 'v_prealloc_stats_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_prealloc_stats')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
 	os.write_file(src, "fn main() {\n\tstats := prealloc_stats_snapshot()\n\tassert stats.enabled\n\tprintln('prealloc-stats-ok')\n}\n") or {
@@ -15,10 +14,7 @@ fn test_prealloc_stats_i64_atomics_are_defined() {
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
 
-	c_src := '${bin}.c'
-	generate_c := os.exec([@VEXE, '-prealloc', '-d', 'prealloc_stats', '${src}', '-o', '${c_src}'])
-	assert generate_c.exit_code == 0, generate_c.output
-	generated := os.read_file(c_src) or { panic(err) }
+	generated := os.read_file(bin + '.c')!
 	atomic_decl_pos := generated.index('__atomic_exchange_4(u32* ptr') or { -1 }
 	prealloc_helper_pos := generated.index('static inline int v_prealloc_atomic_store_i32') or {
 		-1

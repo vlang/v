@@ -32,7 +32,7 @@ fn run_environment_matrix() ! {
 			built := os.exec(command)
 			assert built.exit_code == 0, built.output
 			if bare { matrix.assert_standalone_binary(binary)! }
-			mut modes := ['startup', 'mutation', 'arena', 'clear']
+			mut modes := ['startup', 'mutation', 'arena', 'clear', 'spawn']
 			$if linux || amd64 {
 				if bare { modes << 'threads' }
 			}
@@ -40,15 +40,6 @@ fn run_environment_matrix() ! {
 				ran := matrix.run_fixture([launcher, binary, mode])
 				assert ran.exit_code == 0 && ran.output == 'environment ${mode} passed\n', ran.output
 			}
-			// Include the live V store when Process snapshots the child's environment.
-			spawn_binary := os.join_path(work, 'spawn_${bare}_${production}')
-			mut spawn_command := flags.clone()
-			spawn_command << ['-o', spawn_binary, os.join_path(root, 'spawn/main.v')]
-			spawn_built := os.exec(spawn_command)
-			assert spawn_built.exit_code == 0, spawn_built.output
-			if bare { matrix.assert_standalone_binary(spawn_binary)! }
-			spawn_run := matrix.run_fixture([launcher, spawn_binary, 'check'])
-			assert spawn_run.exit_code == 0 && spawn_run.output == 'environment spawn passed\n', spawn_run.output
 
 			$if linux || amd64 {
 				if bare {

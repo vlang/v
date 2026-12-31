@@ -2,8 +2,8 @@ module http1
 
 // The Redis client's request side (Ctx.redis): a command is its bound arguments
 // (bind_str, bind_int, ...), and its reply is read through the same Queried a Postgres
-// query gives. The engine sends commands and frames replies on the worker's event loop
-// beside the Postgres client (engine/pg.v); the design is docs/design/2.x-postgres.md.
+// query gives. viltrum.pg sends commands and frames replies on the worker's event loop,
+// on the same client as Postgres; the design is docs/design/2.x-postgres.md.
 
 const resp_max_depth = 8 // arrays nested deeper are not RESP the client accepts
 const resp_max_line = 64 * 1024 // a type line longer than this is not RESP

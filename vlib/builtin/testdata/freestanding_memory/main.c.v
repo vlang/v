@@ -16,6 +16,12 @@ fn require_memory(condition bool) {
 }
 
 fn main() {
+	args := arguments()
+	if args.len == 2 && args[1] == 'oom' {
+		// Request an invalid size to force allocation failure without exhausting memory.
+		unsafe { malloc(-1) }
+		return
+	}
 	require_memory(C.v_test_memchr() == 0)
 	$if vlibc ? {
 		// The second page is inaccessible: searches must stop at the first match

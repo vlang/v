@@ -688,6 +688,7 @@ fn test_wait_response_accepts_well_formed_fields_and_trailers() {
 		h3_test_field('x-utf8', 'caf\xc3\xa9'),
 	]
 	s.chunks << 'abc'.bytes()
+	s.queued_bytes = 3
 	s.resp_trailers = [h3_test_field('x-checksum', 'ok'), h3_test_field('x-trailer-tab', 'a\tb')]
 	s.ended = true
 	resp := c.wait_response(mut s, H3ClientRequest{})!
@@ -796,4 +797,133 @@ fn test_wait_response_never_propagates_a_non_positive_cast_error_code() {
 		return
 	}
 	assert false, 'expected an error'
+}
+
+fn h3_progress_stream() &H3MuxStream {
+	mut s := new_h3_mux_stream()
+	s.quic_stream_id = u64(0)
+	s.headers_done = true
+	s.resp_headers = [
+		quic.QpackFieldLine{ name: ':status', value: '206' },
+		quic.QpackFieldLine{ name: 'content-length', value: '6' },
+	]
+	s.chunks = ['abc'.bytes(), 'def'.bytes()]
+	s.queued_bytes = 6
+	return s
+}
+
+fn test_h3_copy_limit_keeps_both_progress_callbacks() ! {
+	mut c := new_test_h3_mux_conn_no_driver()
+	mut s := h3_progress_stream()
+	s.ended = true
+	progress := chan string{cap: 4}
+	req := Request{
+		stop_copying_limit: 4
+		on_progress:        fn [progress] (_ &Request, chunk []u8, total u64) ! {
+			progress <- '${chunk.bytestr()}:${total}'
+		}
+		on_progress_body:   fn [progress] (_ &Request, chunk []u8, total u64, expected u64, status int) ! {
+			progress <- '${chunk.bytestr()}:${total}/${expected}:${status}'
+		}
+	}
+	s.progress = req.h3_progress()
+	resp := c.wait_response(mut s, req.to_h3_request(.get, 'example.com', '/', '', new_header()))!
+	assert resp.body.bytestr() == 'abcd'
+	assert resp.body_truncated
+	assert progress.len == 4
+	assert <-progress == 'abc:3'
+	assert <-progress == 'abc:3/6:206'
+	assert <-progress == 'def:6'
+	assert <-progress == 'def:6/6:206'
+	assert c.pending.len == 0
+}
+
+fn assert_h3_cancellation(pending []PendingH3Request, expected u64) {
+	assert pending.len == 1
+	id := pending[0].cancel_id or { panic('expected a stream cancellation') }
+	assert id == expected
+}
+
+fn test_h3_receive_limit_cancels_only_one_stream() ! {
+	mut c := new_test_h3_mux_conn_no_driver()
+	mut s := h3_progress_stream()
+	req := Request{ stop_receiving_limit: 2 }
+	s.progress = req.h3_progress()
+	resp := c.wait_response(mut s, req.to_h3_request(.get, 'example.com', '/', '', new_header()))!
+	assert resp.body.bytestr() == 'abc'
+	assert resp.body_truncated
+	assert s.ended
+	assert_h3_cancellation(c.pending, 0)
+	assert c.can_take_new_request()
+}
+
+fn test_h3_progress_error_cancels_stream() {
+	mut c := new_test_h3_mux_conn_no_driver()
+	mut s := h3_progress_stream()
+	req := Request{
+		on_progress: fn (_ &Request, _ []u8, _ u64) ! {
+			return error_with_code('abort', h3_err_retryable_code)
+		}
+	}
+	s.progress = req.h3_progress()
+	c.wait_response(mut s, req.to_h3_request(.get, 'example.com', '/', '', new_header())) or {
+		assert is_no_need_retry(err)
+		assert err.msg() == 'abort'
+		assert_h3_cancellation(c.pending, 0)
+		assert c.can_take_new_request()
+		return
+	}
+	assert false
+}
+
+fn test_h3_blocked_progress_applies_backpressure_and_receive_limit() ! {
+	for limit in [i64(-1), 1] {
+		mut c := new_test_h3_mux_conn_no_driver()
+		mut s := new_h3_mux_stream()
+		s.quic_stream_id = u64(0)
+		s.headers_done = true
+		s.resp_headers = [h3_test_field(':status', '200')]
+		c.streams[0] = s
+		started := chan bool{cap: 1}
+		release := chan bool{cap: 1}
+		req := Request{
+			stop_copying_limit:   0
+			stop_receiving_limit: limit
+			on_progress:          fn [started, release] (_ &Request, _ []u8, total u64) ! {
+				if total == 1 {
+					started <- true
+					_ := <-release
+				}
+			}
+		}
+		s.progress = req.h3_progress()
+		c.dispatch_h3_event(quic.H3Event{ kind: .response_data, stream_id: u64(0), data: [u8(1)] })
+		t := spawn c.wait_response(mut s, H3ClientRequest{})
+		_ := <-started
+		c.dispatch_h3_event(quic.H3Event{ kind: .response_data, stream_id: u64(0), data: []u8{len: 65536} })
+		paused := s.should_pause_reads()
+		queued := s.chunks.len
+		pending := c.pending.clone()
+		c.dispatch_h3_event(quic.H3Event{ kind: .response_ended, stream_id: u64(0) })
+		release <- true
+		resp := t.wait()!
+		assert resp.body.len == 0
+		assert !s.should_pause_reads()
+		if limit < 0 {
+			assert paused
+			assert queued == 1
+			assert pending.len == 0
+		} else {
+			assert queued == 0
+			assert_h3_cancellation(pending, 0)
+		}
+	}
+}
+
+fn test_h3_positional_wire_literals() {
+	fields := []quic.QpackFieldLine{}
+	req := H3ClientRequest{'GET', 'https', 'example.com', '/', fields, []u8{}}
+	resp := H3ClientResponse{200, fields, []u8{}}
+	assert req.method == 'GET'
+	assert resp.status == 200
 }

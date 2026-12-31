@@ -1,11 +1,21 @@
 import os
 import v.pref
 import v.cmdexec
+import v.util.vtest.native_fixture
 
 const self_selection_dir = os.join_path(os.vtmp_dir(), 'vtest_self_runner_${os.getpid()}')
 const self_selection_tool = os.join_path(self_selection_dir, 'vtest-self.exe')
 
+// The fixtures live in the V root, because `v test-self` takes folders relative to it.
+const self_selection_prefix = 'vtest_self_selection_'
+const self_environment_prefix = 'vtest_self_environment_'
+const self_shards_prefix = 'vtest_self_shards_'
+
 fn testsuite_begin() {
+	// A run that `v test` killed at its time limit never reached its deferred cleanup.
+	for prefix in [self_selection_prefix, self_environment_prefix, self_shards_prefix] {
+		native_fixture.remove_stale_folders(@VEXEROOT, prefix)
+	}
 	os.mkdir_all(self_selection_dir) or { panic(err) }
 	build := cmdexec.run_with_timeout(@VEXE, ['-nocache', '-gc', 'none', '-o', self_selection_tool,
 		os.join_path(@VMODROOT, 'cmd', 'tools', 'vtest-self.v')], 180_000)
@@ -17,7 +27,7 @@ fn testsuite_end() {
 }
 
 fn test_test_self_discovers_host_architecture_files() {
-	root := os.join_path(@VEXEROOT, 'vtest_self_selection_${os.getpid()}')
+	root := os.join_path(@VEXEROOT, '${self_selection_prefix}${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	fixture_dir := os.join_path(root, 'parent.with.dots')
@@ -67,7 +77,7 @@ fn test_test_self_discovers_host_architecture_files() {
 }
 
 fn test_test_self_keeps_environment_flags_out_of_nested_compilers() {
-	root := os.join_path(@VEXEROOT, 'vtest_self_environment_${os.getpid()}')
+	root := os.join_path(@VEXEROOT, '${self_environment_prefix}${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	fixture := os.join_path(root, 'environment_test.v')
@@ -105,7 +115,7 @@ fn test_environment() {
 }
 
 fn test_test_self_shards_keep_the_tests_of_a_folder_together() {
-	root := os.join_path(@VEXEROOT, 'vtest_self_shards_${os.getpid()}')
+	root := os.join_path(@VEXEROOT, '${self_shards_prefix}${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	markers := os.join_path(root, 'markers')

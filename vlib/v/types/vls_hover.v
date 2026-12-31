@@ -1291,7 +1291,7 @@ fn (tc &TypeChecker) vls_const_type(name string) ?Type {
 	if name.contains('.') {
 		return tc.const_types[name] or { return none }
 	}
-	return tc.const_types[tc.qualify_name(name)] or { tc.const_types[name] or { return none } }
+	return tc.const_types[tc.qualify_const_name(name)] or { tc.const_types[name] or { return none } }
 }
 
 fn (tc &TypeChecker) vls_is_global(name string) bool {
@@ -1348,7 +1348,11 @@ fn (tc &TypeChecker) vls_enum_values(decl flat.Node) map[string]string {
 			} else if computed := tc.comptime_static_enum_field_value(expr_id, module_name,
 				decl.source_value_id(), mut values, field_exprs, mut resolving)
 			{
-				value = computed
+				value = if decl.enum_backing_type_id() == 0 {
+					tc.comptime_enum_int_storage_value(expr_id, computed)
+				} else {
+					computed
+				}
 				known = true
 			} else {
 				known = false

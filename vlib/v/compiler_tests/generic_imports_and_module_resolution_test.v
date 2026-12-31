@@ -1,42 +1,14 @@
-import arrays.parallel
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-fn test_generic_struct_literal_with_qualified_type_argument() {
-	root := os.join_path(os.vtmp_dir(), 'v_generic_struct_literal_qualified_type_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(os.join_path(root, 'record')) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'record', 'record.v'), 'module record
-
-pub struct Collection {}
-') or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-
-import record
-
-struct List[T] {
-	items []T
-}
-
-fn collection_list() !List[record.Collection] {
-	return List[record.Collection]{}
-}
-
-fn main() {
-	list := collection_list()!
-	assert list.items.len == 0
-}
-') or { panic(err) }
-	result := os.exec([@VEXE, '-nocache', 'run', root])
+fn test_generic_struct_literal_with_qualified_type_argument() ! {
+	exe := generic_import_executable()!
+	result := os.exec([exe, 'literal'])
 	assert result.exit_code == 0, result.output
 }
 
 fn test_selective_import_generic_argument_resolution() {
-	dir := os.join_path(os.vtmp_dir(), 'v_selective_generic_args_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_selective_generic_args')!
 	defer { os.rmdir_all(dir) or {} }
 	files := {
 		// A generic call resolves its type arguments in the file that writes the call.
@@ -299,8 +271,6 @@ fn main() {
 	}
 }
 
-// This fixture has its own build because its imported T can collide with generic types in TOML.
-//
 // A generic parameter is lexical: inside `fn outer[T]`, the `T` in
 // `inner[T](...)` is the parameter even when the file that writes the call also
 // does `import pkg { T }`. The checker resolves the parameter first, so the
@@ -311,61 +281,15 @@ fn main() {
 // A captured generic function value (`f := add[T]`) must also substitute the
 // caller's type. That path uses a separate generic callee so neither case can
 // supply the other's specialization.
-fn test_generic_parameter_wins_over_same_named_selective_import() {
-	dir := os.join_path(os.vtmp_dir(), 'v_generic_param_shadow_${tempname.unique_token()}')
-	os.mkdir(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	os.mkdir_all(os.join_path(dir, 'pkg')) or { panic(err) }
-	os.write_file(os.join_path(dir, 'v.mod'), 'Module{\n\tname: "generic_param_shadow"\n}\n') or {
-		panic(err)
-	}
-	os.write_file(os.join_path(dir, 'pkg', 't.v'), 'module pkg
-
-pub struct T {
-pub mut:
-	id int
-}
-') or { panic(err) }
-	os.write_file(os.join_path(dir, 'main.v'), 'module main
-
-import pkg { T }
-
-fn inner[X](a X, b X) X {
-	return a + b
-}
-
-fn outer[T](a T, b T) T {
-	return inner[T](a, b)
-}
-
-fn add[X](a X, b X) X {
-	return a + b
-}
-
-fn outer_fn_value[T](a T, b T) T {
-	f := add[T]
-	return f(a, b)
-}
-
-fn main() {
-	println(outer[int](2, 3))
-	println(outer_fn_value[int](4, 5))
-}
-') or { panic(err) }
-	out := os.join_path(dir, 'app')
-	compile := os.exec([@VEXE, '-nocache', '-o', '${out}', dir])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-	run := os.exec([out])
+fn test_generic_parameter_wins_over_same_named_selective_import() ! {
+	exe := generic_import_executable()!
+	run := os.exec([exe, 'shadow'])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '5\n9', run.output
 }
 
 fn test_each_unresolved_module_import_is_reported() {
-	root := os.join_path(os.vtmp_dir(), 'v_missing_import_project_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_missing_import_project')!
 	defer { os.rmdir_all(root) or {} }
 	output := os.join_path(root, 'program')
 	module_name := 'definitely_missing_v_review_module'
@@ -393,10 +317,11 @@ fn helper() {}
 		panic(err)
 	}
 
-	results := parallel.amap(['-no-parallel', '-building-v'], fn [root, output] (flag string) os.Result {
-		return os.exec([@VEXE, '-nocache', flag, '-o', output + flag, root])
-	}, workers: 2)
-	for result in results {
+	mut jobs := []thread os.Result{cap: 2}
+	for flag in ['-no-parallel', '-building-v'] {
+		jobs << spawn os.exec([@VEXE, '-nocache', flag, '-o', output + flag, root])
+	}
+	for result in jobs.wait() {
 		assert result.exit_code != 0, result.output
 		for unresolved in [module_name, empty_module_name] {
 			message := 'cannot import module "${unresolved}" (not found)'
@@ -407,13 +332,21 @@ fn helper() {}
 	}
 }
 
+fn build_import_projects(projects []string, flags ...string) []os.Result {
+	mut jobs := []thread os.Result{cap: projects.len}
+	for project in projects {
+		jobs << spawn os.exec([@VEXE, '-nocache', ...flags, '-o', os.join_path(project, 'program'),
+			os.join_path(project, 'main.v')])
+	}
+	return jobs.wait()
+}
+
 // The virtual `modules/` directory is no longer searched, so an import that it
 // would have satisfied has to report the move instead of a bare "not found".
 // The command has to be runnable as printed, and it may only be printed when the
 // directory really holds a module this build could have used.
 fn test_removed_modules_directory_reports_the_move_it_needs() {
-	root := os.join_path(os.vtmp_dir(), 'v_modules_layout_project_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_modules_layout_project')!
 	defer { os.rmdir_all(root) or {} }
 	hint := 'the virtual `modules/` directory is no longer searched for modules.'
 
@@ -456,10 +389,7 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 	write_modules_layout_main(foreign_app, 'stranger')
 
 	projects := [plain_root, os.join_path(nested_root, 'src'), disabled_root, foreign_app]
-	results := parallel.amap(projects, fn (project string) os.Result {
-		return os.exec([@VEXE, '-nocache', '-o', os.join_path(project, 'program'),
-			os.join_path(project, 'main.v')])
-	}, workers: 4)
+	results := build_import_projects(projects)
 
 	plain := results[0]
 	assert plain.exit_code != 0, plain.output
@@ -513,12 +443,13 @@ fn write_modules_layout_main(root string, import_path string) {
 }
 
 fn test_eager_import_resolution_matches_authoritative_resolution() {
-	root := os.join_path(os.vtmp_dir(), 'v_eager_import_project_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_eager_import_project')!
 	defer { os.rmdir_all(root) or {} }
 	mut expected := map[string]string{}
-	precedence_root := os.join_path(root, 'precedence')
-	local_arrays_dir := os.join_path(precedence_root, 'arrays')
+	// These imports can share one main file. Keep the manifest-based alias and
+	// the two dotted imports without a plain bar in their own projects.
+	shared_root := os.join_path(root, 'shared')
+	local_arrays_dir := os.join_path(shared_root, 'arrays')
 	os.mkdir_all(local_arrays_dir) or { panic(err) }
 	os.write_file(os.join_path(local_arrays_dir, 'arrays.v'), "module arrays
 
@@ -528,21 +459,9 @@ pub fn eager_local_marker() string {
 ") or {
 		panic(err)
 	}
-	os.write_file(os.join_path(precedence_root, 'main.v'), 'module main
 
-import arrays
-
-fn main() {
-	println(arrays.eager_local_marker())
-}
-') or {
-		panic(err)
-	}
-	expected[precedence_root] = 'local arrays'
-
-	string_root := os.join_path(root, 'string_literal')
-	bridge_dir := os.join_path(string_root, 'eager_string_bridge')
-	trap_dir := os.join_path(string_root, 'eager_string_literal_trap')
+	bridge_dir := os.join_path(shared_root, 'eager_string_bridge')
+	trap_dir := os.join_path(shared_root, 'eager_string_literal_trap')
 	os.mkdir_all(bridge_dir) or { panic(err) }
 	os.mkdir_all(trap_dir) or { panic(err) }
 	os.write_file(os.join_path(bridge_dir, 'bridge.v'), "module eager_string_bridge
@@ -559,22 +478,10 @@ this source must never be parsed
 ') or {
 		panic(err)
 	}
-	os.write_file(os.join_path(string_root, 'main.v'), 'module main
 
-import eager_string_bridge
-
-fn main() {
-	println(eager_string_bridge.text)
-}
-') or {
-		panic(err)
-	}
-	expected[string_root] = 'before\nimport eager_string_literal_trap\nafter'
-
-	collision_root := os.join_path(root, 'suffix_collision')
-	plain_bar_dir := os.join_path(collision_root, 'bar')
-	dotted_bar_dir := os.join_path(collision_root, 'foo', 'bar')
-	user_dir := os.join_path(collision_root, 'user')
+	plain_bar_dir := os.join_path(shared_root, 'bar')
+	dotted_bar_dir := os.join_path(shared_root, 'foo', 'bar')
+	user_dir := os.join_path(shared_root, 'user')
 	os.mkdir_all(plain_bar_dir) or { panic(err) }
 	os.mkdir_all(dotted_bar_dir) or { panic(err) }
 	os.mkdir_all(user_dir) or { panic(err) }
@@ -604,19 +511,23 @@ pub fn value() string {
 ') or {
 		panic(err)
 	}
-	os.write_file(os.join_path(collision_root, 'main.v'), 'module main
+	os.write_file(os.join_path(shared_root, 'main.v'), 'module main
 
+import arrays
+import eager_string_bridge
 import bar
 import user
 
 fn main() {
+	println(arrays.eager_local_marker())
+	println(eager_string_bridge.text)
 	println(bar.value())
 	println(user.value())
 }
 ') or {
 		panic(err)
 	}
-	expected[collision_root] = 'plain bar\ndotted bar'
+	expected[shared_root] = 'local arrays\nbefore\nimport eager_string_literal_trap\nafter\nplain bar\ndotted bar'
 
 	alias_root := os.join_path(root, 'module_alias')
 	legacy_dir := os.join_path(alias_root, 'legacy')
@@ -723,10 +634,7 @@ fn main() {
 	expected[dotted_root] = 'a.bar\nb.bar'
 
 	projects := expected.keys()
-	builds := parallel.amap(projects, fn (project string) os.Result {
-		return os.exec([@VEXE, '-nocache', '-building-v', '-o', os.join_path(project, 'program'),
-			os.join_path(project, 'main.v')])
-	}, workers: 4)
+	builds := build_import_projects(projects, '-building-v')
 	for i, project in projects {
 		build := builds[i]
 		assert build.exit_code == 0, build.output
@@ -742,30 +650,91 @@ fn main() {
 // recorded as `bench.Thing` used to be alias-expanded a second time on its way
 // to C and landed on the same-named struct in `x.bench`.
 
-fn alias_shadow_build_and_run(name string, files map[string]string, input string) os.Result {
-	root := os.join_path(os.vtmp_dir(), 'v_alias_shadow_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	for path, content in files {
-		full := os.join_path(root, path)
-		os.mkdir_all(os.dir(full)) or { panic(err) }
-		os.write_file(full, content) or { panic(err) }
+const alias_shadow_root = testdir.create('v_alias_shadow') or { panic(err) }
+
+fn testsuite_end() {
+	os.rmdir_all(alias_shadow_root) or {}
+}
+
+// Build each project on first use, then run each case in its own process.
+fn alias_shadow_build_and_run(name string, files map[string]string, input string, case_name string) os.Result {
+	root := os.join_path(alias_shadow_root, name)
+	exe := os.join_path(root, 'prog' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(exe) {
+		for path, content in files {
+			full := os.join_path(root, path)
+			os.mkdir_all(os.dir(full)) or { panic(err) }
+			os.write_file(full, content) or { panic(err) }
+		}
+		path := os.join_path(root, input)
+		compile := os.exec([@VEXE, '-nocache', path, '-b', 'c', '-o', exe])
+		if compile.exit_code != 0 {
+			return compile
+		}
 	}
-	path := os.join_path(root, input)
-	exe := os.join_path(root, 'prog')
-	compile := os.exec([@VEXE, '-nocache', path, '-b', 'c', '-o', exe])
-	if compile.exit_code != 0 {
-		return compile
+	return os.exec([exe, case_name])
+}
+
+fn run_direct_alias_shadow_case(name string) os.Result {
+	return alias_shadow_build_and_run('direct', {
+		'bench/bench.v':   'module bench
+
+pub struct Thing {
+pub mut:
+	n int
+}
+
+pub type Alias = Thing
+
+pub fn start() Thing {
+	return Thing{n: 1}
+}
+
+pub fn start_ptr() &Thing {
+	return &Thing{n: 5}
+}
+
+pub fn start_alias() Alias {
+	return Alias(Thing{n: 23})
+}
+'
+		'x/bench/bench.v': 'module bench
+
+pub struct Thing {
+pub mut:
+	m int
+}
+
+pub type Alias = Thing
+'
+		'main.v':          "module main
+
+import x.bench
+import bench as jj
+
+fn main() {
+	match arguments()[1] {
+		'value' {
+			b := jj.start()
+			println(b.n)
+		}
+		'pointer' {
+			b := jj.start_ptr()
+			println(b.n)
+		}
+		'alias' {
+			b := jj.start_alias()
+			println(b.n)
+		}
+		else { panic('unknown shadowed import case') }
 	}
-	return os.exec([exe])
+}
+"
+	}, 'main.v', name)
 }
 
 fn test_a_shadowed_module_keeps_its_own_type() {
-	res := alias_shadow_build_and_run('short', {
-		'bench/bench.v':   'module bench\n\npub struct Thing {\npub mut:\n\tn int\n}\n\npub fn start() Thing {\n\treturn Thing{\n\t\tn: 1\n\t}\n}\n'
-		'x/bench/bench.v': 'module bench\n\npub struct Thing {\npub mut:\n\tm int\n}\n'
-		'main.v':          'module main\n\nimport x.bench\nimport bench as jj\n\nfn main() {\n\tb := jj.start()\n\tprintln(b.n)\n}\n'
-	}, 'main.v')
+	res := run_direct_alias_shadow_case('value')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == '1', res.output
 }
@@ -775,11 +744,7 @@ fn test_a_shadowed_module_keeps_its_own_type() {
 // whole-wrapper lookup, neither of which is registered, and the pointer keeps
 // being rebased onto the shadowing module.
 fn test_a_shadowed_module_keeps_its_own_type_through_a_pointer() {
-	res := alias_shadow_build_and_run('ptr', {
-		'bench/bench.v':   'module bench\n\npub struct Thing {\npub mut:\n\tn int\n}\n\npub fn start() &Thing {\n\treturn &Thing{\n\t\tn: 5\n\t}\n}\n'
-		'x/bench/bench.v': 'module bench\n\npub struct Thing {\npub mut:\n\tm int\n}\n'
-		'main.v':          'module main\n\nimport x.bench\nimport bench as jj\n\nfn main() {\n\tb := jj.start()\n\tprintln(b.n)\n}\n'
-	}, 'main.v')
+	res := run_direct_alias_shadow_case('pointer')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == '5', res.output
 }
@@ -787,28 +752,24 @@ fn test_a_shadowed_module_keeps_its_own_type_through_a_pointer() {
 // The module that owns the canonical annotation need not be imported by the
 // current file. A public signature can carry it across a transitive dependency.
 fn test_a_transitive_shadowed_module_keeps_its_own_type() {
-	res := alias_shadow_build_and_run('transitive', {
-		'bench/bench.v':   'module bench\n\npub struct Thing {\npub mut:\n\tn int\n}\n'
-		'bridge/bridge.v': 'module bridge\n\nimport bench\n\npub fn start() bench.Thing {\n\treturn bench.Thing{\n\t\tn: 17\n\t}\n}\n'
-		'x/bench/bench.v': 'module bench\n\npub struct Thing {\npub mut:\n\tm int\n}\n'
-		'main.v':          'module main\n\nimport bridge\nimport x.bench\n\nfn main() {\n\tb := bridge.start()\n\tprintln(b.n)\n\tprintln(bench.Thing{\n\t\tm: 3\n\t}.m)\n}\n'
-	}, 'main.v')
+	res := run_shadowed_import_case('transitive')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space().split('\n').map(it.trim_space()) == ['17', '3'], res.output
 }
 
 fn test_a_shadowed_module_keeps_its_declared_alias() {
-	res := alias_shadow_build_and_run('declared_alias', {
-		'bench/bench.v':   'module bench\n\npub struct Thing {\npub mut:\n\tn int\n}\n\npub type Alias = Thing\n\npub fn start() Alias {\n\treturn Alias(Thing{\n\t\tn: 23\n\t})\n}\n'
-		'x/bench/bench.v': 'module bench\n\npub struct Thing {\npub mut:\n\tm int\n}\n\npub type Alias = Thing\n'
-		'main.v':          'module main\n\nimport x.bench\nimport bench as jj\n\nfn main() {\n\tb := jj.start()\n\tprintln(b.n)\n}\n'
-	}, 'main.v')
+	res := run_direct_alias_shadow_case('alias')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == '23', res.output
 }
 
-fn test_shadowed_imports() {
-	res := alias_shadow_build_and_run('shadowed_imports', {
+fn run_shadowed_import_case(name string) os.Result {
+	// Only bridge imports bench directly. Keep the direct alias cases in their own project.
+	return alias_shadow_build_and_run('shadowed_imports', {
+		'bench/bench.v':   'module bench\n\npub struct Thing {\npub mut:\n\tn int\n}\n'
+		'bridge/bridge.v': 'module bridge\n\nimport bench\n\npub fn start() bench.Thing {\n\treturn bench.Thing{\n\t\tn: 17\n\t}\n}\n'
+		'x/bench/bench.v': 'module bench\n\npub struct Thing {\npub mut:\n\tm int\n}\n'
+		'transitive.v':    'module main\n\nimport bridge\nimport x.bench\n\nfn check_transitive() {\n\tb := bridge.start()\n\tprintln(b.n)\n\tprintln(bench.Thing{\n\t\tm: 3\n\t}.m)\n}\n'
 		'foo/bar/bar.v':   'module bar\n\npub struct Thing {\npub mut:\n\tn int\n}\n\npub fn start() Thing {\n\treturn Thing{\n\t\tn: 42\n\t}\n}\n'
 		'x/foo/foo.v':     'module foo\n\npub fn ping() int {\n\treturn 0\n}\n'
 		'x/foo/bar/bar.v': 'module bar\n\npub struct Thing {\npub mut:\n\tm int\n}\n'
@@ -828,8 +789,25 @@ fn test_shadowed_imports() {
 		// arguments. Re-entering the source parser for `foo.Box[int]` would otherwise
 		// bind `foo` to the colliding `x.foo` import.
 		'generic.v':       'module main\n\nimport x.foo\nimport foo as jj\n\nfn check_generic() {\n\tb := jj.start()\n\tprintln(b.value)\n}\n'
-		'main.v':          'module main\n\nfn main() {\n\tcheck_nested()\n\tcheck_source_cast()\n\tcheck_generic()\n}\n'
-	}, '.')
+		'main.v':          "module main
+
+fn main() {
+	match arguments()[1] {
+		'transitive' { check_transitive() }
+		'nested' {
+			check_nested()
+			check_source_cast()
+			check_generic()
+		}
+		else { panic('unknown shadowed import case') }
+	}
+}
+"
+	}, '.', name)
+}
+
+fn test_shadowed_imports() {
+	res := run_shadowed_import_case('nested')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space().split('\n').map(it.trim_space()) == ['42', '7', '0', '44', '31'], res.output
 }
@@ -974,8 +952,7 @@ fn main() {
 }
 
 fn test_imported_module_fn_short_name_does_not_pollute_builtin_return_type() {
-	root := os.join_path(os.vtmp_dir(), 'v_module_fn_collision_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_module_fn_collision')!
 	defer { os.rmdir_all(root) or {} }
 	main_path := module_fn_collision_write_project(root)
 	out := os.join_path(root, 'v_module_fn_collision_out')
@@ -1032,31 +1009,50 @@ pub fn greeting() string {
 	return importer_dir
 }
 
-fn test_a_module_checked_out_beside_the_project_is_found() {
-	root := os.join_path(os.vtmp_dir(), 'v_sibling_module_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
+// These three cases use the same search path and start at the app root.
+// Build on first use so each test can also run on its own.
+fn sibling_module_executable() !string {
+	root := os.join_path(alias_shadow_root, 'siblings')
+	exe := os.join_path(root, 'app_prog' + $if windows { '.exe' } $else { '' })
+	if os.is_file(exe) {
+		return exe
 	}
-	importer_dir := sibling_module_write_projects(root, 'neighbourlib', 'module main
+	importer_dir := sibling_module_write_projects(root, 'neighbourlib', "module main
 
 import neighbourlib
+import dottedlib.inner
+import modules.bare
+import modules.dotted
 
 fn main() {
-	println(neighbourlib.greeting())
+	match arguments()[1] {
+		'direct' { println(neighbourlib.greeting()) }
+		'submodule' { println(inner.deeper()) }
+		'modules' {
+			println(bare.value())
+			println(dotted.value())
+		}
+		else { panic('unknown fixture') }
+	}
 }
-')
+")
+	write_dotted_sibling(root)
+	write_modules_lookup_files(root)
 	// A module directory that carries the name but holds no sources -- an install that
 	// was removed, or a symlink whose target is gone -- is what the project really has
 	// to get past: it is searched before any neighbour, and finding nothing usable
 	// there is not the end of the search.
 	empty_modules := os.join_path(root, 'emptymodules')
-	os.mkdir_all(os.join_path(empty_modules, 'neighbourlib')) or { panic(err) }
-	exe := os.join_path(root, 'app_prog')
+	os.mkdir_all(os.join_path(empty_modules, 'neighbourlib'))!
 	compile := os.exec([@VEXE, '-nocache', '-path', '${empty_modules}' + '|@vlib|@vmodules',
 		importer_dir, '-b', 'c', '-o', exe])
 	assert compile.exit_code == 0, compile.output
-	res := os.exec([exe])
+	return exe
+}
+
+fn test_a_module_checked_out_beside_the_project_is_found() ! {
+	exe := sibling_module_executable()!
+	res := os.exec([exe, 'direct'])
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'from neighbourlib', res.output
 }
@@ -1064,8 +1060,7 @@ fn main() {
 // The walk goes all the way up, not one level: a file deep inside the project still
 // reaches a module sitting beside the project root.
 fn test_the_walk_reaches_past_more_than_one_level() {
-	root := os.join_path(os.vtmp_dir(), 'v_sibling_module_deep_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_sibling_module_deep')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -1094,19 +1089,13 @@ fn main() {
 	assert res.output.trim_space() == 'from neighbourlib', res.output
 }
 
-// An import written `foo.bar` is the directory `foo/bar`, and the manifest naming the
-// project sits above it in `foo`. Asking only the leaf directory for a manifest finds
-// none, which would make a submodule of a neighbour look like a stranger.
-fn test_a_dotted_submodule_of_a_neighbour_is_found() {
-	root := os.join_path(os.vtmp_dir(), 'v_sibling_module_dotted_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	dependency_dir := os.join_path(root, 'neighbourlib')
+// Keep dottedlib separate from neighbourlib so the direct import cannot
+// resolve the parent of the dotted import.
+fn write_dotted_sibling(root string) {
+	dependency_dir := os.join_path(root, 'dottedlib')
 	submodule_dir := os.join_path(dependency_dir, 'inner')
 	os.mkdir_all(submodule_dir) or { panic(err) }
-	os.write_file(os.join_path(dependency_dir, 'v.mod'), "Module {\n\tname: 'neighbourlib'\n\tversion: '0.0.1'\n}\n") or {
+	os.write_file(os.join_path(dependency_dir, 'v.mod'), "Module {\n\tname: 'dottedlib'\n\tversion: '0.0.1'\n}\n") or {
 		panic(err)
 	}
 	os.write_file(os.join_path(submodule_dir, 'inner.v'), 'module inner
@@ -1115,28 +1104,14 @@ pub fn deeper() string {
 	return "from the submodule"
 }
 ') or { panic(err) }
-
-	importer_dir := os.join_path(root, 'app')
-	os.mkdir_all(importer_dir) or { panic(err) }
-	os.write_file(os.join_path(importer_dir, 'v.mod'), "Module {\n\tname: 'app'\n\tversion: '0.0.1'\n}\n") or {
-		panic(err)
-	}
-	os.write_file(os.join_path(importer_dir, 'main.v'), 'module main
-
-import neighbourlib.inner
-
-fn main() {
-	println(inner.deeper())
 }
-') or { panic(err) }
 
-	empty_modules := os.join_path(root, 'emptymodules')
-	os.mkdir_all(empty_modules) or { panic(err) }
-	exe := os.join_path(root, 'dotted_prog')
-	compile := os.exec([@VEXE, '-nocache', '-path', '${empty_modules}' + '|@vlib|@vmodules',
-		importer_dir, '-b', 'c', '-o', exe])
-	assert compile.exit_code == 0, compile.output
-	res := os.exec([exe])
+// An import written `foo.bar` is the directory `foo/bar`, and the manifest naming the
+// project sits above it in `foo`. Asking only the leaf directory for a manifest finds
+// none, which would make a submodule of a neighbour look like a stranger.
+fn test_a_dotted_submodule_of_a_neighbour_is_found() ! {
+	exe := sibling_module_executable()!
+	res := os.exec([exe, 'submodule'])
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'from the submodule', res.output
 }
@@ -1146,8 +1121,7 @@ fn main() {
 // copy sits, before it reaches what is beside the project, so a source file buried
 // in the project still gets the project's own copy.
 fn test_the_projects_own_modules_beat_a_neighbour_of_the_same_name() {
-	root := os.join_path(os.vtmp_dir(), 'v_sibling_module_own_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_sibling_module_own')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -1204,48 +1178,22 @@ fn main() {
 // it holds is `modules.<name>`, so a file in one looks past it for a bare name --
 // out to the project and its neighbours, as any other file would. The old layout
 // does not survive between the very modules that have to move out of it.
-fn test_a_modules_directory_is_not_a_lookup_root_for_the_files_in_it() {
-	root := os.join_path(os.vtmp_dir(), 'v_modules_not_a_root_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	// A bare import reaches the neighbouring project. Only the dotted name
-	// reaches the module alongside foo in the modules directory.
-	imports := ['bar', 'modules.bar']
-	expected := ['from the neighbour project', 'from the modules directory']
-	mut roots := []string{}
-	for name in imports {
-		dir := os.join_path(root, 'case_${name}')
-		write_modules_lookup_project(dir, name)
-		roots << dir
-	}
-	builds := parallel.amap(roots, fn (dir string) os.Result {
-		empty_modules := os.join_path(dir, 'emptymodules')
-		return os.exec([@VEXE, '-nocache', '-path', '${empty_modules}' + '|@vlib|@vmodules',
-			os.join_path(dir, 'app'), '-b', 'c', '-o', os.join_path(dir, 'modules_root_prog')])
-	})
-	for i, build in builds {
-		assert build.exit_code == 0, build.output
-		run := os.exec([os.join_path(roots[i], 'modules_root_prog')])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == expected[i], '${imports[i]}: ${run.output}'
-	}
+fn test_a_modules_directory_is_not_a_lookup_root_for_the_files_in_it() ! {
+	exe := sibling_module_executable()!
+	run := os.exec([exe, 'modules'])
+	assert run.exit_code == 0, run.output
+	lines := run.output.trim_space().split_into_lines()
+	assert lines.len == 2, run.output
+	assert lines[0] == 'from the neighbour project', 'bar: ${run.output}'
+	assert lines[1] == 'from the modules directory', 'modules.bar: ${run.output}'
 }
 
-fn write_modules_lookup_project(root string, name string) {
+fn write_modules_lookup_files(root string) {
 	project_dir := os.join_path(root, 'app')
-	foo_dir := os.join_path(project_dir, 'modules', 'foo')
 	nested_bar_dir := os.join_path(project_dir, 'modules', 'bar')
 	neighbour_bar_dir := os.join_path(root, 'bar')
-	os.mkdir_all(foo_dir) or { panic(err) }
 	os.mkdir_all(nested_bar_dir) or { panic(err) }
 	os.mkdir_all(neighbour_bar_dir) or { panic(err) }
-	os.write_file(os.join_path(project_dir, 'v.mod'), "Module {\n\tname: 'app'\n\tversion: '0.0.1'\n}\n") or {
-		panic(err)
-	}
-	// Two modules a file in `modules/foo` could mean by `bar`: its neighbour in
-	// that directory, and the project checked out beside the one being built.
 	os.write_file(os.join_path(nested_bar_dir, 'bar.v'), 'module bar
 
 pub fn value() string {
@@ -1261,18 +1209,15 @@ pub fn value() string {
 	return "from the neighbour project"
 }
 ') or { panic(err) }
-	os.write_file(os.join_path(project_dir, 'main.v'), 'module main
-
-import modules.foo
-
-fn main() {
-	println(foo.value())
-}
-') or { panic(err) }
-
-	empty_modules := os.join_path(root, 'emptymodules')
-	os.mkdir_all(empty_modules) or { panic(err) }
-	os.write_file(os.join_path(foo_dir, 'foo.v'), 'module foo
+	// Both importers live under modules/ and call bar.value(). Only the dotted
+	// import should reach the bar alongside them.
+	for label, name in {
+		'bare':   'bar'
+		'dotted': 'modules.bar'
+	} {
+		dir := os.join_path(project_dir, 'modules', label)
+		os.mkdir_all(dir) or { panic(err) }
+		os.write_file(os.join_path(dir, '${label}.v'), 'module ${label}
 
 import ${name}
 
@@ -1280,41 +1225,136 @@ pub fn value() string {
 	return bar.value()
 }
 ') or { panic(err) }
+	}
+}
+
+// Keep these imports in separate files and away from the TOML fixture,
+// where the selectively imported T can collide with TOML's generic types.
+fn generic_import_executable() !string {
+	root := os.join_path(alias_shadow_root, 'generic_imports')
+	exe := os.join_path(root, 'repro' + $if windows { '.exe' } $else { '' })
+	if os.is_file(exe) {
+		return exe
+	}
+	// Keep the qualifiers file-local and use distinct keys so neither field
+	// can supply the other's specialization.
+	files := {
+		'v.mod':             "Module {\n\tname: 'repro'\n}\n"
+		'ext/cache/cache.v': 'module cache\n\npub struct Cache[T] {\npub mut:\n\tval T\n}\n'
+		'ext/ext.v':         'module ext\n\npub struct Cache[T] {\npub mut:\n\tval T\n}\n'
+		'record/record.v':   'module record
+
+pub struct Collection {}
+'
+		'main.v':            "module main
+
+import record
+
+struct List[T] {
+	items []T
+}
+
+fn collection_list() !List[record.Collection] {
+	return List[record.Collection]{}
+}
+
+fn main() {
+	match arguments()[1] {
+		'literal' {
+			list := collection_list()!
+			assert list.items.len == 0
+		}
+		'shadow' { check_shadow() }
+		'fields' { check_fields() }
+		else { panic('unknown fixture') }
+	}
+}
+"
+		'pkg/t.v':           'module pkg
+
+pub struct T {
+pub mut:
+	id int
+}
+'
+		'shadow.v':          'module main
+
+import pkg { T }
+
+fn inner[X](a X, b X) X {
+	return a + b
+}
+
+fn outer[T](a T, b T) T {
+	return inner[T](a, b)
+}
+
+fn add[X](a X, b X) X {
+	return a + b
+}
+
+fn outer_fn_value[T](a T, b T) T {
+	f := add[T]
+	return f(a, b)
+}
+
+fn check_shadow() {
+	println(outer[int](2, 3))
+	println(outer_fn_value[int](4, 5))
+}
+'
+		'dotted.v':          "module main
+
+import ext.cache
+
+struct Key {
+	id u64
+}
+
+struct Holder {
+	l0 cache.Cache[Key]
+}
+
+fn check_fields() {
+	println('ok')
+}
+"
+		'aliased.v':         'module main
+
+import ext as e
+
+struct AliasKey {
+	id u64
+}
+
+struct AliasHolder {
+	l0 e.Cache[AliasKey]
+}
+'
+	}
+	for relative, source in files {
+		path := os.join_path(root, relative)
+		os.mkdir_all(os.dir(path))!
+		os.write_file(path, source)!
+	}
+	compile := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', exe, root])
+	assert compile.exit_code == 0, compile.output
+	assert !compile.output.contains('C compilation failed'), compile.output
+	return exe
 }
 
 // A generic struct field spelled through a dotted submodule or an import alias
 // must still materialize its concrete C specialization when the field is its
 // only use; the qualifier is local to the file, while the declaration is keyed
 // by its full module path (#35422).
-fn test_generic_struct_field_through_dotted_and_aliased_imports() {
-	root := os.join_path(os.vtmp_dir(), 'v_generic_struct_field_import_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	variants := {
-		'submodule': {
-			'ext/cache/cache.v': 'module cache\n\npub struct Cache[T] {\npub mut:\n\tval T\n}\n'
-			'main.v':            "module main\n\nimport ext.cache\n\nstruct Key {\n\tid u64\n}\n\nstruct Holder {\n\tl0 cache.Cache[Key]\n}\n\nfn main() {\n\tprintln('ok')\n}\n"
-		}
-		'aliased':   {
-			'ext/ext.v': 'module ext\n\npub struct Cache[T] {\npub mut:\n\tval T\n}\n'
-			'main.v':    "module main\n\nimport ext as e\n\nstruct Key {\n\tid u64\n}\n\nstruct Holder {\n\tl0 e.Cache[Key]\n}\n\nfn main() {\n\tprintln('ok')\n}\n"
-		}
+fn test_generic_struct_field_through_dotted_and_aliased_imports() ! {
+	exe := generic_import_executable()!
+	generated := os.read_file(exe + '.c')!
+	for specialization in ['ext__cache__Cache_Key', 'ext__Cache_AliasKey'] {
+		assert generated.contains('struct ${specialization} {'), 'missing definition of ${specialization}'
+		assert generated.contains('${specialization} l0;'), 'missing field of type ${specialization}'
 	}
-	for name, files in variants {
-		project := os.join_path(root, name)
-		os.mkdir_all(project)!
-		os.write_file(os.join_path(project, 'v.mod'), "Module {\n\tname: 'repro'\n}\n")!
-		for relative, source in files {
-			path := os.join_path(project, relative)
-			os.mkdir_all(os.dir(path))!
-			os.write_file(path, source)!
-		}
-		exe := os.join_path(project, 'repro')
-		compile := os.exec([@VEXE, '-nocache', '-o', exe, project])
-		assert compile.exit_code == 0, '${name}: ${compile.output}'
-		assert !compile.output.contains('C compilation failed'), '${name}: ${compile.output}'
-		run := os.exec([exe])
-		assert run.exit_code == 0, '${name}: ${run.output}'
-		assert run.output.trim_space() == 'ok', '${name}: ${run.output}'
-	}
+	run := os.exec([exe, 'fields'])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ok', run.output
 }

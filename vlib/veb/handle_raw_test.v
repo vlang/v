@@ -202,6 +202,27 @@ fn test_handle_raw_static_dir_with_trailing_slash_serves_index() {
 	assert resp.body == '<h1>sub</h1>'
 }
 
+fn test_handle_raw_dotted_directory_serves_index_unless_file_matches() {
+	mut app := raw_static_app()
+	dir := os.join_path(raw_test_dir, 'static')
+	app.serve_static('/docs/v1.2/index.html', os.join_path(dir, 'sub', 'index.html')) or {
+		panic(err)
+	}
+	request := 'GET /docs/v1.2 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes()
+	index := http.parse_response(handle_raw[RawApp, RawContext](mut app, request).bytestr()) or {
+		panic(err)
+	}
+	assert index.status_code == 200
+	assert index.body == '<h1>sub</h1>'
+
+	app.serve_static('/docs/v1.2', os.join_path(dir, 'index.html')) or { panic(err) }
+	exact := http.parse_response(handle_raw[RawApp, RawContext](mut app, request).bytestr()) or {
+		panic(err)
+	}
+	assert exact.status_code == 200
+	assert exact.body == '<h1>index</h1>'
+}
+
 fn test_handle_raw_static_head_has_headers_but_no_body() {
 	// A HEAD response carries the GET-equivalent headers, including
 	// Content-Length and validators, but no content (RFC 9110 9.3.2).

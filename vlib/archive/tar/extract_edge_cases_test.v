@@ -303,6 +303,24 @@ fn test_read_chunks_spans_multiple_chunks() {
 	assert reader.data.len == content.len, 'data len ${reader.data.len}'
 }
 
+fn test_long_name_applies_only_to_the_immediately_following_header() {
+	long_name := 'a/very/long/path/that/exceeds/one/hundred/characters/file.txt'
+	// The GNU `L` entry names the zero-size header that immediately follows.
+	// read_data() never runs for that header, so the next short-name entry must
+	// not inherit the long path.
+	archive := tx_archive([
+		tx_header('././@LongLink', `L`, u64(long_name.len)),
+		tx_data(long_name),
+		tx_header('zero_size.txt', `0`, 0),
+		tx_header('second.txt', `0`, 3),
+		tx_data('abc'),
+	])
+	mut reader := &TxReader{}
+	read_tar_bytes(archive, reader)!
+	assert reader.files == [long_name, 'second.txt'], 'files ${reader.files}'
+	assert reader.data.bytestr() == 'abc'
+}
+
 fn test_extract_path_reads_a_nul_terminated_name() {
 	mut u := new_untar(&TxReader{})
 	for i, c in 'dir/file.txt' {

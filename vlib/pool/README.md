@@ -12,7 +12,8 @@ with minimal overhead.
 - **Dynamic Scaling**: Adjusts pool size based on demand
 - **Intelligent Eviction**: Removes stale connections with priority-based cleanup
 - **Statistics Tracking**: Provides detailed pool metrics
-- **Thread Safety**: Fully concurrent-safe implementation
+- **Thread Safety**: Mutex-protected state for concurrent use; call `close()` once other
+  threads finish
 - **Graceful Shutdown**: Clean resource termination
 - **Dynamic Configuration**: Runtime configuration updates
 
@@ -79,7 +80,7 @@ my_pool.close()
 | `min_idle_conns`    | 5                     | Minimum idle connections to maintain |
 | `max_lifetime`      | 1 hour                | Max connection lifetime              |
 | `idle_timeout`      | 30 minutes            | Idle connection timeout              |
-| `get_timeout`       | 5 seconds             | Connection acquisition timeout       |
+| `get_timeout`       | 5 seconds             | Acquisition including retry delays   |
 | `retry_base_delay`  | 1 second              | Base delay for connection retries    |
 | `max_retry_delay`   | 30 seconds            | Maximum retry delay                  |
 | `max_retry_attempts`| 5                     | Maximum connection creation attempts |
@@ -120,7 +121,8 @@ println("Waiting clients: ${stats.waiting_clients}")
 
 ## Implementation Notes
 
-1. **Exponential Backoff**: Connection creation uses exponential backoff with jitter
+1. **Exponential Backoff**: Connection creation retries with deterministic exponential delays
+   capped at `max_retry_delay`
 2. **Priority Eviction**: Four priority levels for connection cleanup:
    - `low`: Routine maintenance
    - `medium`: Connection acquisition failure

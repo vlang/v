@@ -1,8 +1,8 @@
-// wait_linux.h: epoll_wait with a nanosecond timeout. epoll_wait takes whole
-// milliseconds, so the loop rounded the wait for the next deferred response up to
-// the next millisecond: a response due in 0.2 ms went out 1 ms later. epoll_pwait2
-// (Linux 5.11) takes a timespec; where it is missing, or a seccomp profile refuses
-// it, the wait falls back to epoll_wait for good.
+// wait_linux.h: a worker's CPU clock, and epoll_wait with a nanosecond timeout.
+// epoll_wait takes whole milliseconds, so the loop rounded the wait for the next deferred
+// response up to the next millisecond: a response due in 0.2 ms went out 1 ms later.
+// epoll_pwait2 (Linux 5.11) takes a timespec; where it is missing, or a seccomp profile
+// refuses it, the wait falls back to epoll_wait for good.
 #ifndef VILTRUM_WAIT_LINUX_H
 #define VILTRUM_WAIT_LINUX_H
 
@@ -34,6 +34,13 @@ static int viltrum_epoll_wait(int epfd, struct epoll_event *events, int max, int
 		viltrum_pwait2_ok = 0;
 	}
 	return epoll_wait(epfd, events, max, (int)((timeout_ns + 999999) / 1000000));
+}
+
+// viltrum_thread_cpu_ns is the CPU time the calling thread has used, the kernel's included.
+static int64_t viltrum_thread_cpu_ns(void) {
+	struct timespec ts = {0, 0};
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+	return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
 #endif

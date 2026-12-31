@@ -19,8 +19,6 @@ pub const max_channels = 512
 
 // Message is what an application reads from a channel.
 pub struct Message {
-	// present keeps a queued empty message distinct from a closed channel's zero value.
-	present bool
 pub:
 	// is_string distinguishes a text message from a binary one. It is carried
 	// in the SCTP payload protocol identifier, not in the bytes, which is how
@@ -140,6 +138,12 @@ pub fn (e ChannelError) code() int {
 	return int(e.reason) + 10
 }
 
+struct QueuedMessage {
+	message Message
+	// not always message.data.len because SCTP carries an empty message as one byte
+	charged int
+}
+
 // Channel is one data channel.
 pub struct Channel {
 mut:
@@ -148,8 +152,14 @@ mut:
 	state          ChannelState
 	incoming_reset bool
 	outgoing_reset bool
-	// inbound carries messages to the application.
-	inbound chan Message = chan Message{cap: 128}
+	// the SCTP receive window limits how much can be queued here
+	queue      []QueuedMessage
+	queue_head int
+	// Closing gives back the window space of everything still queued, and reading
+	// those messages afterwards must not release it again.
+	released bool
+	// Only a wakeup for recv. A token can outlive the message it was sent for.
+	arrived chan bool = chan bool{cap: 1}
 pub:
 	stream_identifier u16
 	label             string
@@ -212,11 +222,17 @@ mut:
 	// incoming carries channels the peer opened.
 	incoming chan &Channel = chan &Channel{cap: 32}
 
-	closed  bool
+	closed bool
+	// ended means the association is gone. It is separate from closed because
+	// close still has to clean up after that.
+	ended   bool
 	threads []thread
 }
 
 // Manager.new starts routing over an established association.
+//
+// The manager takes over as the sole reader and enables manual receive-window
+// accounting so unread channel data slows down the sender.
 pub fn Manager.new(association &sctp.Association, config Config) &Manager {
 	mut manager := &Manager{
 		association: unsafe { association }
@@ -224,8 +240,27 @@ pub fn Manager.new(association &sctp.Association, config Config) &Manager {
 		log:         config.logger.with_scope('datachannel')
 		next_stream: if config.is_dtls_client { u16(0) } else { u16(1) }
 	}
+	manager.association.enable_manual_release()
 	manager.threads << spawn manager.run()
 	return manager
+}
+
+// check_usable returns an error when no channel can be created any more. The
+// caller must hold the mutex.
+fn (mut m Manager) check_usable() ! {
+	if m.closed {
+		return ChannelError{
+			reason: .closed
+			detail: 'the manager is closed'
+		}
+	}
+	// the routing loop can be late to notice the end, so ended is not enough
+	if m.ended || m.association.state() in [.closed, .aborted] {
+		return ChannelError{
+			reason: .closed
+			detail: 'the SCTP association has ended'
+		}
+	}
 }
 
 // create opens a channel and waits for the peer to acknowledge it.
@@ -233,12 +268,9 @@ pub fn (mut m Manager) create(label string, options ChannelOptions, timeout time
 	channel_type := options.channel_type()!
 
 	m.mu.lock()
-	if m.closed {
+	m.check_usable() or {
 		m.mu.unlock()
-		return ChannelError{
-			reason: .closed
-			detail: 'the manager is closed'
-		}
+		return err
 	}
 	if m.channels.len >= m.config.max_channels {
 		m.mu.unlock()
@@ -281,6 +313,7 @@ pub fn (mut m Manager) create(label string, options ChannelOptions, timeout time
 	// The OPEN always goes out ordered and reliable, whatever the channel will
 	// be: it has to arrive, and it has to arrive before the data that follows.
 	m.association.send(stream, sctp.ppid_dcep, open.marshal()!, true) or {
+		channel.mark_closed()
 		m.forget(stream)
 		return ChannelError{
 			reason: .closed
@@ -306,6 +339,8 @@ pub fn (mut m Manager) create(label string, options ChannelOptions, timeout time
 
 		time.sleep(2 * time.millisecond)
 	}
+	// Data may have overtaken the acknowledgement and still hold window space.
+	channel.mark_closed()
 	m.forget(stream)
 	return ChannelError{
 		reason: .timed_out
@@ -326,12 +361,7 @@ pub fn (mut m Manager) create_negotiated(stream_identifier u16, label string, op
 	defer {
 		m.mu.unlock()
 	}
-	if m.closed {
-		return ChannelError{
-			reason: .closed
-			detail: 'the manager is closed'
-		}
-	}
+	m.check_usable()!
 	if stream_identifier in m.channels {
 		return ChannelError{
 			reason: .wrong_state

@@ -4,15 +4,17 @@
 for an access token.
 
 - `Context{token_url, client_id, client_secret, redirect_uri, token_post_type}`
-  describes the OAuth provider. `get_token(code)` posts the code to
+  describes the OAuth provider. `try_get_token(code)` posts the code to
   `token_url` and returns the response body (usually JSON containing the
-  access token), or an empty string when the request fails.
-- `Request{client_id, client_secret, code, state}` describes an incoming
-  callback request.
+  access token), or an error for transport failures and non-2xx responses.
+  `get_token(code)` returns an empty string on request errors.
+- Both formats send `grant_type=authorization_code` and the configured `redirect_uri`.
+- `Request{client_id, client_secret, code, state}` accepts four positional values.
+  `Context` supplies the grant type and redirect URI when building the token request.
 - `TokenPostType` selects whether the token request is sent as `.form`
   (the default) or `.json`.
 
-```v
+```v norun
 import veb.oauth
 
 fn main() {
@@ -22,7 +24,7 @@ fn main() {
 		client_secret: 'client-secret'
 		redirect_uri:  'http://localhost:8080/callback'
 	}
-	token := ctx.get_token('authorization-code')
-	println(token)
+	token := ctx.try_get_token('authorization-code') or { panic(err) }
+	assert token.len > 0
 }
 ```

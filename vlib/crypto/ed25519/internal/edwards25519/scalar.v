@@ -75,6 +75,14 @@ pub fn (mut s Scalar) multiply(x Scalar, y Scalar) Scalar {
 	return s
 }
 
+// wipe sets s to zero, with writes the C compiler does not drop. Call it on a secret scalar when
+// it is no longer needed: a `mut` scalar that methods are called on can live on the heap, where its
+// value stays after it goes out of scope.
+pub fn (mut s Scalar) wipe() {
+	// unsafe: `s.s` is 32 bytes long.
+	unsafe { subtle.secure_zero_memory(&s.s[0], 32) }
+}
+
 // set sets s = x, and returns s.
 pub fn (mut s Scalar) set(x Scalar) Scalar {
 	s = x
@@ -88,12 +96,12 @@ pub fn (mut s Scalar) set_uniform_bytes(x []u8) !Scalar {
 	if x.len != 64 {
 		return error('edwards25519: invalid set_uniform_bytes input length')
 	}
-	mut wide_bytes := []u8{len: 64}
-	copy(mut wide_bytes, x)
-	// for i, item in x {
-	//	wide_bytes[i] = item
-	//}
-	sc_reduce(mut s.s, mut wide_bytes)
+	// A fixed array keeps this copy of `x` off the heap.
+	mut wide_bytes := [64]u8{}
+	for i in 0 .. 64 {
+		wide_bytes[i] = x[i]
+	}
+	sc_reduce(mut s.s, wide_bytes)
 	return s
 }
 
@@ -154,45 +162,62 @@ pub fn (mut s Scalar) set_bytes_with_clamping(x []u8) !Scalar {
 		return error('edwards25519: invalid set_bytes_with_clamping input length')
 	}
 
-	mut wide_bytes := []u8{len: 64, cap: 64}
-	copy(mut wide_bytes, x)
-	// for i, item in x {
-	//	wide_bytes[i] = item
-	//}
+	// A fixed array keeps this copy of `x` off the heap.
+	mut wide_bytes := [64]u8{}
+	for i in 0 .. 32 {
+		wide_bytes[i] = x[i]
+	}
 	wide_bytes[0] &= 248
 	wide_bytes[31] &= 63
 	wide_bytes[31] |= 64
-	sc_reduce(mut s.s, mut wide_bytes)
+	sc_reduce(mut s.s, wide_bytes)
 	return s
 }
 
 // bytes returns the canonical 32-byte little-endian encoding of s.
 pub fn (mut s Scalar) bytes() []u8 {
 	mut buf := []u8{len: 32}
-	copy(mut buf, s.s[..])
+	// Element by element: slicing `s.s` would leave a heap copy of the secret scalar.
+	for i in 0 .. 32 {
+		buf[i] = s.s[i]
+	}
 	return buf
 }
 
 // equal returns 1 if s and t are equal, and 0 otherwise.
 pub fn (s Scalar) equal(t Scalar) int {
-	return subtle.constant_time_compare(s.s[..], t.s[..])
+	// Element by element and in constant time: slicing `s.s` would leave heap copies of the scalars.
+	mut diff := u8(0)
+	for i in 0 .. 32 {
+		diff |= s.s[i] ^ t.s[i]
+	}
+	return subtle.constant_time_byte_eq(diff, 0)
 }
 
 // sc_mul_add and sc_reduce are ported from the public domain, “ref10”
 // implementation of ed25519 from SUPERCOP.
-fn load3(inp []u8) i64 {
-	mut r := i64(inp[0])
-	r |= i64(inp[1]) * 256 // << 8
-	r |= i64(inp[2]) * 65536 // << 16
-	return r
+
+// load3_32, load4_32, load3_64 and load4_64 read 3 or 4 bytes of `inp` from index `i`,
+// little-endian. They read the fixed array in place, because a slice of a fixed array is a copy on
+// the heap, which would leave a secret scalar behind.
+@[inline]
+fn load3_32(inp [32]u8, i int) i64 {
+	return i64(inp[i]) | i64(inp[i + 1]) * 256 | i64(inp[i + 2]) * 65536
 }
 
-fn load4(inp []u8) i64 {
-	mut r := i64(inp[0])
-	r |= i64(inp[1]) * 256
-	r |= i64(inp[2]) * 65536
-	r |= i64(inp[3]) * 16777216
-	return r
+@[inline]
+fn load4_32(inp [32]u8, i int) i64 {
+	return i64(inp[i]) | i64(inp[i + 1]) * 256 | i64(inp[i + 2]) * 65536 | i64(inp[i + 3]) * 16777216
+}
+
+@[inline]
+fn load3_64(inp [64]u8, i int) i64 {
+	return i64(inp[i]) | i64(inp[i + 1]) * 256 | i64(inp[i + 2]) * 65536
+}
+
+@[inline]
+fn load4_64(inp [64]u8, i int) i64 {
+	return i64(inp[i]) | i64(inp[i + 1]) * 256 | i64(inp[i + 2]) * 65536 | i64(inp[i + 3]) * 16777216
 }
 
 // Input:
@@ -204,42 +229,42 @@ fn load4(inp []u8) i64 {
 //   s[0]+256*s[1]+...+256^31*s[31] = (ab+c) mod l
 //   where l = 2^252 + 27742317777372353535851937790883648493.
 fn sc_mul_add(mut s [32]u8, a [32]u8, b [32]u8, c [32]u8) {
-	a0 := 2097151 & load3(a[..])
-	a1 := 2097151 & (load4(a[2..]) >> 5)
-	a2 := 2097151 & (load3(a[5..]) >> 2)
-	a3 := 2097151 & (load4(a[7..]) >> 7)
-	a4 := 2097151 & (load4(a[10..]) >> 4)
-	a5 := 2097151 & (load3(a[13..]) >> 1)
-	a6 := 2097151 & (load4(a[15..]) >> 6)
-	a7 := 2097151 & (load3(a[18..]) >> 3)
-	a8 := 2097151 & load3(a[21..])
-	a9 := 2097151 & (load4(a[23..]) >> 5)
-	a10 := 2097151 & (load3(a[26..]) >> 2)
-	a11 := (load4(a[28..]) >> 7)
-	b0 := 2097151 & load3(b[..])
-	b1 := 2097151 & (load4(b[2..]) >> 5)
-	b2 := 2097151 & (load3(b[5..]) >> 2)
-	b3 := 2097151 & (load4(b[7..]) >> 7)
-	b4 := 2097151 & (load4(b[10..]) >> 4)
-	b5 := 2097151 & (load3(b[13..]) >> 1)
-	b6 := 2097151 & (load4(b[15..]) >> 6)
-	b7 := 2097151 & (load3(b[18..]) >> 3)
-	b8 := 2097151 & load3(b[21..])
-	b9 := 2097151 & (load4(b[23..]) >> 5)
-	b10 := 2097151 & (load3(b[26..]) >> 2)
-	b11 := (load4(b[28..]) >> 7)
-	c0 := 2097151 & load3(c[..])
-	c1 := 2097151 & (load4(c[2..]) >> 5)
-	c2 := 2097151 & (load3(c[5..]) >> 2)
-	c3 := 2097151 & (load4(c[7..]) >> 7)
-	c4 := 2097151 & (load4(c[10..]) >> 4)
-	c5 := 2097151 & (load3(c[13..]) >> 1)
-	c6 := 2097151 & (load4(c[15..]) >> 6)
-	c7 := 2097151 & (load3(c[18..]) >> 3)
-	c8 := 2097151 & load3(c[21..])
-	c9 := 2097151 & (load4(c[23..]) >> 5)
-	c10 := 2097151 & (load3(c[26..]) >> 2)
-	c11 := (load4(c[28..]) >> 7)
+	a0 := 2097151 & load3_32(a, 0)
+	a1 := 2097151 & (load4_32(a, 2) >> 5)
+	a2 := 2097151 & (load3_32(a, 5) >> 2)
+	a3 := 2097151 & (load4_32(a, 7) >> 7)
+	a4 := 2097151 & (load4_32(a, 10) >> 4)
+	a5 := 2097151 & (load3_32(a, 13) >> 1)
+	a6 := 2097151 & (load4_32(a, 15) >> 6)
+	a7 := 2097151 & (load3_32(a, 18) >> 3)
+	a8 := 2097151 & load3_32(a, 21)
+	a9 := 2097151 & (load4_32(a, 23) >> 5)
+	a10 := 2097151 & (load3_32(a, 26) >> 2)
+	a11 := (load4_32(a, 28) >> 7)
+	b0 := 2097151 & load3_32(b, 0)
+	b1 := 2097151 & (load4_32(b, 2) >> 5)
+	b2 := 2097151 & (load3_32(b, 5) >> 2)
+	b3 := 2097151 & (load4_32(b, 7) >> 7)
+	b4 := 2097151 & (load4_32(b, 10) >> 4)
+	b5 := 2097151 & (load3_32(b, 13) >> 1)
+	b6 := 2097151 & (load4_32(b, 15) >> 6)
+	b7 := 2097151 & (load3_32(b, 18) >> 3)
+	b8 := 2097151 & load3_32(b, 21)
+	b9 := 2097151 & (load4_32(b, 23) >> 5)
+	b10 := 2097151 & (load3_32(b, 26) >> 2)
+	b11 := (load4_32(b, 28) >> 7)
+	c0 := 2097151 & load3_32(c, 0)
+	c1 := 2097151 & (load4_32(c, 2) >> 5)
+	c2 := 2097151 & (load3_32(c, 5) >> 2)
+	c3 := 2097151 & (load4_32(c, 7) >> 7)
+	c4 := 2097151 & (load4_32(c, 10) >> 4)
+	c5 := 2097151 & (load3_32(c, 13) >> 1)
+	c6 := 2097151 & (load4_32(c, 15) >> 6)
+	c7 := 2097151 & (load3_32(c, 18) >> 3)
+	c8 := 2097151 & load3_32(c, 21)
+	c9 := 2097151 & (load4_32(c, 23) >> 5)
+	c10 := 2097151 & (load3_32(c, 26) >> 2)
+	c11 := (load4_32(c, 28) >> 7)
 
 	mut carry := [23]i64{} // original one
 	// mut carry := [23]u64{}
@@ -646,33 +671,31 @@ fn sc_mul_add(mut s [32]u8, a [32]u8, b [32]u8, c [32]u8) {
 // Output:
 //   s[0]+256*s[1]+...+256^31*s[31] = s mod l
 //   where l = 2^252 + 27742317777372353535851937790883648493.
-fn sc_reduce(mut out [32]u8, mut s []u8) {
-	assert out.len == 32
-	assert s.len == 64
-	mut s0 := 2097151 & load3(s[..])
-	mut s1 := 2097151 & (load4(s[2..]) >> 5)
-	mut s2 := 2097151 & (load3(s[5..]) >> 2)
-	mut s3 := 2097151 & (load4(s[7..]) >> 7)
-	mut s4 := 2097151 & (load4(s[10..]) >> 4)
-	mut s5 := 2097151 & (load3(s[13..]) >> 1)
-	mut s6 := 2097151 & (load4(s[15..]) >> 6)
-	mut s7 := 2097151 & (load3(s[18..]) >> 3)
-	mut s8 := 2097151 & load3(s[21..])
-	mut s9 := 2097151 & (load4(s[23..]) >> 5)
-	mut s10 := 2097151 & (load3(s[26..]) >> 2)
-	mut s11 := 2097151 & (load4(s[28..]) >> 7)
-	mut s12 := 2097151 & (load4(s[31..]) >> 4)
-	mut s13 := 2097151 & (load3(s[34..]) >> 1)
-	mut s14 := 2097151 & (load4(s[36..]) >> 6)
-	mut s15 := 2097151 & (load3(s[39..]) >> 3)
-	mut s16 := 2097151 & load3(s[42..])
-	mut s17 := 2097151 & (load4(s[44..]) >> 5)
-	mut s18 := 2097151 & (load3(s[47..]) >> 2)
-	mut s19 := 2097151 & (load4(s[49..]) >> 7)
-	mut s20 := 2097151 & (load4(s[52..]) >> 4)
-	mut s21 := 2097151 & (load3(s[55..]) >> 1)
-	mut s22 := 2097151 & (load4(s[57..]) >> 6)
-	mut s23 := (load4(s[60..]) >> 3)
+fn sc_reduce(mut out [32]u8, s [64]u8) {
+	mut s0 := 2097151 & load3_64(s, 0)
+	mut s1 := 2097151 & (load4_64(s, 2) >> 5)
+	mut s2 := 2097151 & (load3_64(s, 5) >> 2)
+	mut s3 := 2097151 & (load4_64(s, 7) >> 7)
+	mut s4 := 2097151 & (load4_64(s, 10) >> 4)
+	mut s5 := 2097151 & (load3_64(s, 13) >> 1)
+	mut s6 := 2097151 & (load4_64(s, 15) >> 6)
+	mut s7 := 2097151 & (load3_64(s, 18) >> 3)
+	mut s8 := 2097151 & load3_64(s, 21)
+	mut s9 := 2097151 & (load4_64(s, 23) >> 5)
+	mut s10 := 2097151 & (load3_64(s, 26) >> 2)
+	mut s11 := 2097151 & (load4_64(s, 28) >> 7)
+	mut s12 := 2097151 & (load4_64(s, 31) >> 4)
+	mut s13 := 2097151 & (load3_64(s, 34) >> 1)
+	mut s14 := 2097151 & (load4_64(s, 36) >> 6)
+	mut s15 := 2097151 & (load3_64(s, 39) >> 3)
+	mut s16 := 2097151 & load3_64(s, 42)
+	mut s17 := 2097151 & (load4_64(s, 44) >> 5)
+	mut s18 := 2097151 & (load3_64(s, 47) >> 2)
+	mut s19 := 2097151 & (load4_64(s, 49) >> 7)
+	mut s20 := 2097151 & (load4_64(s, 52) >> 4)
+	mut s21 := 2097151 & (load3_64(s, 55) >> 1)
+	mut s22 := 2097151 & (load4_64(s, 57) >> 6)
+	mut s23 := (load4_64(s, 60) >> 3)
 
 	s11 += s23 * 666643
 	s12 += s23 * 470296

@@ -20,7 +20,26 @@ fn read_string(a []string, i int) string {
 	return a[i]
 }
 
+struct SearchItem {
+	value int
+}
+
+fn (a SearchItem) == (b SearchItem) bool {
+	assert a.value >= 0 && b.value >= 0
+	return a.value == b.value
+}
+
+fn search_values(a []SearchItem, x SearchItem) {
+	assert x in a
+	assert a.contains(x)
+	assert a.index(x) == 0
+	assert a.last_index(x) == 2
+}
+
 fn main() {
+	x := SearchItem{7}
+	// No search should compare the middle item.
+	search_values([x, SearchItem{-1}, x], x)
 	mut a := []f64{len: 4, init: 1.5}
 	a[2] = 7.25
 	println(read_value(a, 2))
@@ -56,7 +75,7 @@ fn read_probe_generate(input string, output string, flags []string) {
 		map[string]string{}
 	}
 	compiled := cmdexec.run_in_merged_with_env(compiler, ['-gc', 'none', '-os', 'linux', '-arch',
-		'amd64', '-no-skip-unused', ...flags, '-o', output, input], '', environment)
+		'amd64', ...flags, '-o', output, input], '', environment)
 	if compiled.exit_code != 0 {
 		os.rm(output) or {}
 	}
@@ -100,7 +119,20 @@ fn test_checked_array_read_keeps_the_bounds_check() {
 	assert value.contains('array_get('), value
 }
 
-fn read_probe_run(flags []string, name string) !string {
+fn test_checked_array_search_exits_on_match_and_reads_in_range() {
+	body := read_probe_body(read_probe_c(false)!, 'search_values')
+	assert body.count('break;') == 4, body
+	assert !body.contains('array_get('), body
+	assert body.contains('.data'), body
+}
+
+fn read_probe_run(exe string, environment map[string]string) string {
+	run := cmdexec.run_in_merged_with_env(exe, [], '', environment)
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
+fn test_unchecked_array_read_results_are_unchanged() {
 	os.mkdir_all(unchecked_read_root)!
 	input := os.join_path(unchecked_read_root, 'read_run.v')
 	os.write_file(input, read_probe_source)!
@@ -113,18 +145,17 @@ fn read_probe_run(flags []string, name string) !string {
 	} else {
 		map[string]string{}
 	}
-	exe := os.join_path(unchecked_read_root, 'read_run_${name}.exe')
-	compiled := cmdexec.run_in_merged_with_env(compiler, [...flags, '-o', exe, input],
+	checked_exe := os.join_path(unchecked_read_root, 'read_run_checked.exe')
+	unchecked_exe := os.join_path(unchecked_read_root, 'read_run_unchecked.exe')
+	checked_job := spawn cmdexec.run_in_merged_with_env(compiler, ['-o', checked_exe, input],
 		'', environment)
-	assert compiled.exit_code == 0, compiled.output
-	run := cmdexec.run_in_merged_with_env(exe, [], '', environment)
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
-}
-
-fn test_unchecked_array_read_results_are_unchanged() {
-	checked := read_probe_run([]string{}, 'checked')!
-	unchecked := read_probe_run(['-d', 'no_bounds_checking'], 'unchecked')!
+	unchecked_build := cmdexec.run_in_merged_with_env(compiler, ['-d', 'no_bounds_checking', '-o',
+		unchecked_exe, input], '', environment)
+	checked_build := checked_job.wait()
+	assert checked_build.exit_code == 0, checked_build.output
+	assert unchecked_build.exit_code == 0, unchecked_build.output
+	checked := read_probe_run(checked_exe, environment)
+	unchecked := read_probe_run(unchecked_exe, environment)
 	assert checked == '7.25\ny', checked
 	assert unchecked == checked, '${unchecked} != ${checked}'
 }

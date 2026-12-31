@@ -8,3 +8,5 @@ Current is installed; Upgradable obeys the installed graph's requirements;
 Resolvable solves the complete graph again; Latest ignores project constraints.
 The report reads remote release tags and manifests without changing checkouts
 or v.mod.lock. Other projects retain the branch-based report.
+The branch report skips Git branches that are ahead of their upstream with
+no missing commits.

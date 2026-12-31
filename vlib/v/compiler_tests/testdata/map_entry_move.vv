@@ -1,0 +1,28 @@
+#include "@VEXEROOT/vlib/v/compiler_tests/testdata/autofree_map_interpolation_heap.h"
+
+fn fresh(i int) map[string][]string {
+	return {
+		'k': ['v'.repeat(i + 1)]
+	}
+}
+
+fn main() {
+	mut names := map[string][]string{}
+	names['first'] = ['x'.repeat(2)]
+	names['second'] = ['y'.repeat(3)]
+	moved := names['first']
+	assert moved == ['xx']
+	assert names.len == 2
+	assert names['second'].len == 1
+	assert names['second'][0] == 'yyy'
+	for i in 0 .. 2 {
+		if i > 0 {
+			// Values moved out of a temporary map inside a nested block.
+			extra := fresh(i)['missing']
+			assert extra.len == 0
+			kept := fresh(i)['k']
+			assert kept == ['vv']
+		}
+	}
+	println('ok')
+}

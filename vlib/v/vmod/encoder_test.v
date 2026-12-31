@@ -115,3 +115,21 @@ fn test_encode_preserves_backend() {
 	assert vmod.encode(manifest) == source
 	assert !vmod.encode(vmod.decode("Module { name: 'app' }")!).contains('backend')
 }
+
+fn test_encode_preserves_memory() {
+	defaulted := vmod.decode("Module { name: 'app' dependencies: [] }")!
+	assert !vmod.encode(defaulted).contains('memory')
+	for model in vmod.valid_memory_models {
+		source := "Module {
+	name: 'app'
+	description: ''
+	version: '0.0.1'
+	license: 'MIT'
+	memory: '${model}'
+	dependencies: []
+}"
+		manifest := vmod.decode(source)!
+		assert manifest.memory == model
+		assert vmod.encode(manifest) == source
+	}
+}

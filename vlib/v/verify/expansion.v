@@ -101,13 +101,14 @@ fn (mut g Generator) loop_guard(node &flat.Node, condition_id flat.NodeId, mut s
 }
 
 fn (mut g Generator) expanded_loop_with_post(node &flat.Node, condition_id flat.NodeId, post_id flat.NodeId, body []flat.NodeId, mut state State) ! {
+	loop := ArbitraryLoop{
+		form:      .conditional
+		body:      body
+		condition: condition_id
+		post:      post_id
+	}
 	if g.contains_value_branch(condition_id) {
-		g.arbitrary_loop(node, ArbitraryLoop{
-			form:      .conditional
-			body:      body
-			condition: condition_id
-			post:      post_id
-		}, 'value branches in loop conditions are unsupported', mut state)!
+		g.arbitrary_loop(node, loop, 'value branches in loop conditions are unsupported', mut state)!
 		return
 	}
 	steps := if g.range_steps_left < max_expanded_loop_steps {
@@ -116,14 +117,10 @@ fn (mut g Generator) expanded_loop_with_post(node &flat.Node, condition_id flat.
 		max_expanded_loop_steps
 	}
 	if steps == 0 || g.prefers_arbitrary(body, false) {
-		g.arbitrary_loop(node, ArbitraryLoop{
-			form:      .conditional
-			body:      body
-			condition: condition_id
-			post:      post_id
-		}, 'loop expansion budget exceeded', mut state)!
+		g.arbitrary_loop(node, loop, 'loop expansion budget exceeded', mut state)!
 		return
 	}
+	start := g.checkpoint(state)
 	g.range_steps_left -= steps
 	outer_names := state.bindings.keys()
 	mut exits := []State{}
@@ -170,21 +167,15 @@ fn (mut g Generator) expanded_loop_with_post(node &flat.Node, condition_id flat.
 		}
 	}
 	guard := g.loop_guard(node, condition_id, mut current)!
-	g.obligation(node, 'loop exits within ${steps} iterations: ${g.source_text(g.a.node(condition_id))}',
-		negate(guard.term), current.path)
-	if g.with_context {
-		guard_node := g.a.node(condition_id)
-		if guard_node.kind == .infix && guard_node.op in [.lt, .gt] {
-			left := g.a.child_node(guard_node, 0)
-			right := g.a.child_node(guard_node, 1)
-			if left.kind == .ident && right.kind in [.ident, .int_literal] {
-				op := if guard_node.op == .lt { '<=' } else { '>=' }
-				last := g.obligations.len - 1
-				candidate := "assert ${left.value} ${op} ${g.source_text(right)}, 'invariant'"
-				g.obligations[last] = &Obligation{ ...g.obligations[last], candidate: candidate, edit: g.loop_edit(node, guard_node, body, candidate) }
-			}
-		}
+	arbitrary := g.translates_arbitrary(node, loop, start, g.path_and(current.path, guard.term), mut state)
+	if !arbitrary {
+		g.obligation(node, 'loop exits within ${steps} iterations: ${g.source_text(g.a.node(condition_id))}',
+			negate(guard.term), current.path)
 	}
+	if g.with_context {
+		g.suggest_loop_edit(node, g.a.node(condition_id), body, arbitrary, state)
+	}
+	if arbitrary { return }
 	// The goal above excludes further iterations on this path.
 	exits << State{
 		bindings: current.bindings.clone()
@@ -200,6 +191,44 @@ fn (mut g Generator) expanded_loop_with_post(node &flat.Node, condition_id flat.
 		}
 	}
 	state.path = merged.path
+}
+
+fn (mut g Generator) suggest_loop_edit(node &flat.Node, guard &flat.Node, body []flat.NodeId, arbitrary bool, state State) {
+	if guard.kind != .infix || guard.op !in [.lt, .gt] { return }
+	left := g.a.child_node(guard, 0)
+	right := g.a.child_node(guard, 1)
+	if left.kind != .ident || right.kind !in [.ident, .int_literal] { return }
+	op := if guard.op == .lt { '<=' } else { '>=' }
+	candidate := "assert ${left.value} ${op} ${g.source_text(right)}, 'invariant'"
+	edit := g.loop_edit(node, guard, body, candidate)
+	if arbitrary {
+		// There is no bounded exit goal. Remember the symbolic counter at exit
+		// so a later comparison can suggest the edit until the counter changes.
+		counter := state.bindings[left.value] or { return }
+		if edit.kind == 'loop' && counter.value.term != '' {
+			g.loop_repairs[counter.value.term] = edit
+		}
+		return
+	}
+	last := g.obligations.len - 1
+	g.obligations[last] = &Obligation{ ...g.obligations[last], candidate: candidate, edit: edit }
+}
+
+fn (mut g Generator) suggest_counter_edit(test &flat.Node, state State) {
+	if test.kind != .infix || test.op !in [.eq, .ne, .lt, .le, .gt, .ge] { return }
+	for id in g.a.children_of(test) {
+		operand := g.a.node(id)
+		if operand.kind != .ident { continue }
+		binding := state.bindings[operand.value] or { continue }
+		edit := g.loop_repairs[binding.value.term] or { continue }
+		last := g.obligations.len - 1
+		g.obligations[last] = &Obligation{
+			...g.obligations[last]
+			candidate: edit.replacement.trim_space()
+			edit:      edit
+		}
+		return
+	}
 }
 
 // join_states merges two states with disjoint paths, keeping the outer names.

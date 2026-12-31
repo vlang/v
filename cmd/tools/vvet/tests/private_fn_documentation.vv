@@ -1,0 +1,18 @@
+// vtest vflags: -p
+module sample
+
+// double returns n * 2.
+fn double(n int) int {
+	return n * 2
+}
+
+// half returns n / 2.
+pub fn half(n int) int {
+	return n / 2
+}
+
+// Something unrelated to the function name,
+// on two lines.
+fn third(n int) int {
+	return n / 3
+}

@@ -38,27 +38,44 @@ fn dial_connection(config Config) !&net.TcpConn {
 				last_error = 'TCP connect failed (${connect_code})'
 				continue
 			}
-			remaining := deadline - time.now()
-			if remaining <= 0 {
-				conn.close() or {}
-				return ConnectionError{ message: 'connect timeout' }
-			}
 			if !select_fd_is_supported(socket.handle) {
 				conn.close() or {}
 				last_error = 'socket handle ${socket.handle} cannot be used with select'
 				continue
 			}
-			mut set := C.fd_set{}
-			C.FD_ZERO(&set)
-			C.FD_SET(socket.handle, &set)
-			timeout := C.timeval{
-				tv_sec:  u64(remaining / time.second)
-				tv_usec: u64((remaining % time.second).microseconds())
+			// A signal can interrupt select. Rebuild its arguments against the original deadline.
+			mut ready := 0
+			for {
+				remaining := deadline - time.now()
+				if remaining <= 0 {
+					conn.close() or {}
+					return ConnectionError{ message: 'connect timeout' }
+				}
+				mut set := C.fd_set{}
+				C.FD_ZERO(&set)
+				C.FD_SET(socket.handle, &set)
+				timeout := C.timeval{
+					tv_sec:  u64(remaining / time.second)
+					tv_usec: u64((remaining % time.second).microseconds())
+				}
+				$if windows {
+					// Winsock reports a failed connect in the exception set, not the write set,
+					// as in net.tcp_connect_ready. SO_ERROR below then gives the reason.
+					mut failed := C.fd_set{}
+					C.FD_ZERO(&failed)
+					C.FD_SET(socket.handle, &failed)
+					ready = C.select(socket.handle + 1, nil, &set, &failed, &timeout)
+				} $else {
+					ready = C.select(socket.handle + 1, nil, &set, nil, &timeout)
+				}
+				if ready >= 0 || net.error_code() != net.error_eintr {
+					break
+				}
 			}
-			ready := C.select(socket.handle + 1, nil, &set, nil, &timeout)
 			mut code := i32(0)
 			mut length := u32(sizeof(code))
-			if ready <= 0 || C.getsockopt(socket.handle, C.SOL_SOCKET, C.SO_ERROR, &code, &length) != 0 || code != 0 {
+			// voidptr: Windows declares the option value as `char *`, which clang 23 enforces.
+			if ready <= 0 || C.getsockopt(socket.handle, C.SOL_SOCKET, C.SO_ERROR, voidptr(&code), &length) != 0 || code != 0 {
 				conn.close() or {}
 				last_error = if ready == 0 {
 					'connect timeout'

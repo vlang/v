@@ -56,7 +56,9 @@ inconclusive, never success.
 `--timeout-ms` is a separate watchdog for a stuck process, not a deterministic
 proof budget. It can interrupt a severely delayed run. Counterexample retrieval
 is a separate invocation with the same limits, and a failed retrieval never turns
-a disproof into success. Combined solver output is capped at one MiB.
+a disproof into success. Combined solver output is capped at one MiB. The solver
+process also gets a time limit ten seconds above the watchdog, so it stops by
+itself when the verifier was killed.
 `--jobs` changes how many solver processes run at once, not a query's work
 budget; on an overloaded machine it can still make the `--timeout-ms` watchdog
 fire.

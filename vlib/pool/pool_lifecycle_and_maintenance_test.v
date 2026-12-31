@@ -605,6 +605,88 @@ fn test_close_is_idempotent_and_clears_every_stat() {
 	}
 }
 
+fn test_put_of_an_unmanaged_connection_does_not_decrement_active_count() {
+	mut src := &LifeSource{}
+	mut p := new_connection_pool(life_source(mut src), ConnectionPoolConfig{
+		max_conns:      2
+		min_idle_conns: 0
+		idle_timeout:   time.minute
+		get_timeout:    2 * time.second
+	})!
+	defer {
+		p.close()
+	}
+	first := p.get()!
+	assert p.stats().active_conns == 1
+
+	mut orphan := &LifeConn{
+		id: 'orphan'
+	}
+	if _ := p.put(orphan) {
+		assert false, 'an unmanaged connection was accepted'
+	} else {
+		assert err.msg() == 'Unmanaged connection'
+	}
+	assert orphan.closed == 1
+	assert p.stats().active_conns == 1, 'put of an unmanaged connection changed active_count'
+
+	second := p.get()!
+	assert (second as LifeConn).id != (first as LifeConn).id
+	assert p.stats().active_conns == 2
+	p.put(first)!
+	p.put(second)!
+	assert p.stats().active_conns == 0
+}
+
+fn test_put_does_not_release_the_same_lease_twice() {
+	mut src := &LifeSource{}
+	mut p := small_pool(mut src)!
+	defer {
+		p.close()
+	}
+	first := p.get()!
+	second := p.get()!
+	p.put(first)!
+	if _ := p.put(first) {
+		assert false, 'duplicate return was accepted'
+	} else {
+		assert err.msg() == 'Connection already returned'
+	}
+	assert src.conns[0].resets == 1
+	assert p.stats().active_conns == 1
+	assert p.stats().idle_conns == 1
+	again := p.get()!
+	another := p.get()!
+	assert (again as LifeConn).id != (another as LifeConn).id
+	p.put(again)!
+	p.put(another)!
+	p.put(second)!
+	assert p.stats().active_conns == 0
+}
+
+fn test_get_timeout_removes_waiter_before_connection_is_returned() {
+	mut src := &LifeSource{}
+	mut p := new_connection_pool(life_source(mut src), ConnectionPoolConfig{
+		max_conns:      1
+		min_idle_conns: 0
+		get_timeout:    10 * time.millisecond
+	})!
+	defer {
+		p.close()
+	}
+	first := p.get()!
+	if _ := p.get() {
+		assert false, 'acquired a second lease from an exhausted pool'
+	} else {
+		assert err.msg() == 'Connection acquisition timeout'
+	}
+	assert p.stats().waiting_clients == 0
+	p.put(first)!
+	again := p.get()!
+	assert (again as LifeConn).id == (first as LifeConn).id
+	p.put(again)!
+}
+
 fn test_put_an_unmanaged_connection_errors_and_closes_it() {
 	mut src := &LifeSource{}
 	mut p := small_pool(mut src)!

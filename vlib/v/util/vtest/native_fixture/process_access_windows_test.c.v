@@ -33,6 +33,39 @@ fn test_process_has_ended_keeps_a_running_process_it_may_not_open() {
 	assert !process_has_ended(child.pid)
 }
 
+// hold_open opens a file with a handle that does not share deletion, so nothing can remove the
+// file until the handle is closed. V's own open files may be deleted.
+fn hold_open(path string) voidptr {
+	wide_path := path.to_wide()
+	held := C.CreateFileW(wide_path, u32(C.GENERIC_READ), u32(C.FILE_SHARE_READ | C.FILE_SHARE_WRITE),
+		unsafe { nil }, u32(C.OPEN_EXISTING), u32(C.FILE_ATTRIBUTE_NORMAL), unsafe { nil })
+	open_error := C.GetLastError()
+	// This function owns the wide path used by the Windows API.
+	unsafe { free(wide_path) }
+	assert held != C.INVALID_HANDLE_VALUE, 'CreateFileW: Win32 error ${open_error}'
+	return held
+}
+
+fn test_remove_stale_folders_keeps_a_folder_with_a_file_that_is_held_open() {
+	root := os.join_path(os.vtmp_dir(), 'native_fixture_held_folder_${os.getpid()}')
+	// far above any pid in use, so no process has it
+	folder := os.join_path(root, 'tool_dir_2147483644')
+	os.mkdir_all(folder)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	path := os.join_path(folder, 'file')
+	os.write_file(path, 'from an ended run')!
+	held := hold_open(path)
+	remove_stale_folders(root, 'tool_dir_')
+	kept := os.exists(path)
+	C.CloseHandle(held)
+	assert kept
+	// Once it is closed the same call removes it.
+	remove_stale_folders(root, 'tool_dir_')
+	assert !os.exists(folder)
+}
+
 fn test_remove_stale_outputs_keeps_a_file_that_is_held_open() {
 	root := os.join_path(os.vtmp_dir(), 'native_fixture_held_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -42,14 +75,7 @@ fn test_remove_stale_outputs_keeps_a_file_that_is_held_open() {
 	// far above any pid in use, so no process has it
 	path := os.join_path(root, 'tool_v_2147483644.exe')
 	os.write_file(path, 'from an ended run')!
-	// V's own open files may be deleted. A handle that does not share deletion prevents it.
-	wide_path := path.to_wide()
-	held := C.CreateFileW(wide_path, u32(C.GENERIC_READ), u32(C.FILE_SHARE_READ | C.FILE_SHARE_WRITE),
-		unsafe { nil }, u32(C.OPEN_EXISTING), u32(C.FILE_ATTRIBUTE_NORMAL), unsafe { nil })
-	open_error := C.GetLastError()
-	// This test owns the wide path used by the Windows API.
-	unsafe { free(wide_path) }
-	assert held != C.INVALID_HANDLE_VALUE, 'CreateFileW: Win32 error ${open_error}'
+	held := hold_open(path)
 	remove_stale_outputs(root, 'tool_v_')
 	kept := os.exists(path)
 	C.CloseHandle(held)

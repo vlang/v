@@ -1,0 +1,15 @@
+Show the memory model declared by each module in a local dependency graph.
+
+  v memory [--strict-memory] [directory]
+
+The command reads the root v.mod and any workspace members, including their
+development dependencies. It follows installed, vendored and local dependencies
+without downloading packages. It honors dependency overrides and skips removed
+requirements. Version pins do not change the installed version being examined.
+
+The table shows unspecified for a missing module, an unreadable dependency
+manifest or a missing memory field. A malformed workspace member is an error.
+
+With --strict-memory, a root declaring none, nogc or freestanding requires
+every dependency to declare one of those three models. A root declaring gc
+or leaving its model unspecified accepts all models.

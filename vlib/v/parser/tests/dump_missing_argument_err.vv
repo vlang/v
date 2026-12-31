@@ -1,0 +1,4 @@
+fn main() {
+	dump()
+	println($dump())
+}

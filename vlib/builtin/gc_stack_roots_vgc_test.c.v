@@ -18,8 +18,9 @@ fn vgc_test_check_spill_bounds(_ voidptr, regs voidptr) {
 	}
 	idx := C.vgc_get_cache_idx()
 	vgc_refresh_stack_range_for_sp(idx, uint(regs))
-	assert vgc_heap.caches[idx].stack_lo >= lo
-	assert vgc_heap.caches[idx].stack_hi <= hi
+	cache := unsafe { &vgc_heap.caches[idx] }
+	assert cache.stack_lo >= lo
+	assert cache.stack_hi <= hi
 }
 
 fn test_register_spills_keep_physical_stack_bounds() {

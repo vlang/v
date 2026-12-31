@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_generic_heap_pointer_can_be_stored_safely() {
-	dir := os.join_path(os.vtmp_dir(), 'v_generic_heap_pointer_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_generic_heap_pointer')!
 	defer { os.rmdir_all(dir) or {} }
 	source := os.join_path(dir, 'v_generic_heap_pointer_input.v')
 	os.write_file(source,

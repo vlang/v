@@ -60,9 +60,11 @@ $if !no_gc_threads ? {
 		// source: its amalgamation was generated with
 		// `--enable-thread-local-alloc=no` (see thirdparty/libgc/amalgamation.txt),
 		// so the flag turns TLA back on. The prebuilt
-		// `thirdparty/tcc/lib/libgc.a`/`.dylib` archives are already built with
-		// TLA. `-d no_gc_thread_local_alloc` keeps GC_THREADS but omits this flag
-		// and makes the compiler prefer the source-built bundled libgc path.
+		// `thirdparty/tcc/lib/libgc.a`/`.dylib` archives of Linux and macOS are
+		// already built with TLA; the Windows one, linked only with
+		// `-d dynamic_boehm`, is built without it. `-d no_gc_thread_local_alloc`
+		// keeps GC_THREADS but omits this flag and makes the compiler prefer the
+		// source-built bundled libgc path.
 		// See issues #27486, #27488 and #27553.
 		#flag -DTHREAD_LOCAL_ALLOC=1
 	}
@@ -85,7 +87,17 @@ $if !no_gc_threads ? {
 	}
 }
 
-$if use_bundled_libgc ? {
+// A reloaded Linux library must allocate through the executable's collector.
+// Its own code and globals remain local, including updated function bodies.
+$if linux && livemain ? {
+	#flag -rdynamic
+}
+
+// Windows TinyCC compiles the collector from source. The prebuilt
+// `thirdparty/tcc/lib/libgc.a` was built without NO_WRAP_MARK_SOME, and no `#flag` can
+// change an archive: a thread's first collection hung in `signal()` when a stopped thread
+// held the C heap lock (#31518). `-d dynamic_boehm` alone still links that archive.
+$if (use_bundled_libgc ?&& !(linux && sharedlive ?)) || (windows && tinyc && !dynamic_boehm ?) {
 	#flag -I @VEXEROOT/thirdparty/libgc/include
 	#flag -DALL_INTERIOR_POINTERS=1
 	$if windows && tinyc {
@@ -100,7 +112,11 @@ $if use_bundled_libgc ? {
 	}
 }
 
-$if dynamic_boehm ? {
+$if linux && sharedlive ? {
+	#flag -I @VEXEROOT/thirdparty/libgc/include
+	#flag -DGC_BUILTIN_ATOMIC=1
+	#flag -Wl,-Bsymbolic
+} $else $if dynamic_boehm ? {
 	$if windows {
 		$if tinyc {
 			#flag -I @VEXEROOT/thirdparty/libgc/include
@@ -243,11 +259,8 @@ $if dynamic_boehm ? {
 		#flag -DCONSOLE_LOG=1
 		#flag -luser32
 		$if tinyc {
+			// The collector itself is compiled from source, by the block above.
 			#flag -I @VEXEROOT/thirdparty/libgc/include
-			$if !use_bundled_libgc ? {
-				#flag -DGC_BUILTIN_ATOMIC=1
-				#flag @VEXEROOT/thirdparty/tcc/lib/libgc.a
-			}
 		} $else $if msvc {
 			// Build libatomic_ops
 			#flag @VEXEROOT/thirdparty/libatomic_ops/atomic_ops.o
@@ -354,6 +367,16 @@ pub fn gc_is_enabled() bool {
 pub fn gc_collect() {
 	C.GC_gcollect()
 }
+
+// gc_set_percent sets the allowed growth of the heap as a percentage of the live
+// heap, for the vgc collector (`-gc vgc`). See builtin_notd_gcboehm.c.v.
+// Note that gc_set_percent() is a NOP with the Boehm collector.
+pub fn gc_set_percent(percent int) {}
+
+// gc_set_min_heap sets the minimum collection threshold in bytes, for the vgc
+// collector (`-gc vgc`). See builtin_notd_gcboehm.c.v.
+// Note that gc_set_min_heap() is a NOP with the Boehm collector.
+pub fn gc_set_min_heap(min_heap u64) {}
 
 // gc_enable explicitly enables the GC.
 // Note, that garbage collections are done automatically, when needed in most cases,

@@ -41,13 +41,11 @@ pub fn EventBus.new[T]() &EventBus[T] {
 
 // new[T] create a new eventbus with event type T.
 pub fn new[T]() &EventBus[T] {
-	registry := &Registry[T]{
-		events: []
-	}
-	return &EventBus[T]{registry, &Publisher[T]{registry}, &Subscriber[T]{registry}}
+	return EventBus.new[T]()
 }
 
-// publish publishes an event with provided Params & name.
+// publish invokes each distinct handler and receiver pair in subscription order.
+// Changes to subscriptions during a callback apply to subsequent publications.
 pub fn (eb &EventBus[T]) publish(name T, sender voidptr, args voidptr) {
 	mut publisher := eb.publisher
 	publisher.publish(name, sender, args)
@@ -64,30 +62,27 @@ pub fn (eb &EventBus[T]) has_subscriber(name T) bool {
 	return eb.registry.check_subscriber(name)
 }
 
-const dedup_buffer_len = 20
-
-// publish an event with provided Params & name.
 fn (mut pb Publisher[T]) publish(name T, sender voidptr, args voidptr) {
-	// println('Publisher.publish(name=${name} sender=${sender} args=${args})')
-	invalid := 0
-	mut handled_receivers := unsafe { [dedup_buffer_len]voidptr{init: &invalid} } // handle duplicate bugs TODO fix properly + perf
-	mut j := 0
-	mut found_onces := 0
+	mut pending := []EventHandler[T]{}
+	mut handled := map[voidptr][]EventHandlerFn{}
+	mut has_once := false
 	for event in pb.registry.events {
-		if event.name == name {
-			if event.once {
-				found_onces++
-			}
-			if event.receiver in handled_receivers {
-				continue
-			}
-			event.handler(event.receiver, args, sender)
-			handled_receivers[j] = event.receiver
-			j = (j + 1) % dedup_buffer_len
+		if event.name != name {
+			continue
 		}
+		has_once = has_once || event.once
+		if event.handler in handled[event.receiver] {
+			continue
+		}
+		handled[event.receiver] << event.handler
+		pending << event
 	}
-	if found_onces > 0 {
+	// Retire one-shot subscriptions before a callback can publish again.
+	if has_once {
 		pb.registry.events = pb.registry.events.filter(!(it.name == name && it.once))
+	}
+	for event in pending {
+		event.handler(event.receiver, args, sender)
 	}
 }
 

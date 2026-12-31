@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_const_string_array_membership_compiles_on_c_backend() {
-	dir := os.join_path(os.vtmp_dir(), 'v_const_string_membership_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_const_string_membership')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

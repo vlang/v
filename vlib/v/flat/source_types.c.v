@@ -245,6 +245,10 @@ fn source_type_spelling_flags(text string) (SourceTypeShape, SourceTypeQuery) {
 		`J` {
 			if text.starts_with('JS.') { query.set(.js_prefix) }
 		}
+		`T` {
+			// TS. is the TypeScript spelling of the JS interop namespace.
+			if text.starts_with('TS.') { query.set(.js_prefix) }
+		}
 		else {}
 	}
 	return shape, query

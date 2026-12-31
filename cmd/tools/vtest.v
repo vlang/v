@@ -27,12 +27,25 @@ fn main() {
 	ctx.fail_fast = extract_flag_bool('-fail-fast', mut args_after, testing.fail_fast)
 	ctx.verbose = extract_flag_bool('-v', mut args_after, false)
 	ctx.run_only = extract_flag_string_array('-run-only', mut args_after, testing.test_only_fn)
+	changed, changed_base := extract_flag_optional_value('--changed', mut args_after)
+	cache_requested, cache_dir := extract_flag_optional_value('--cache', mut args_after)
+	cache_refresh := extract_flag_bool('--cache-refresh', mut args_after, false)
+	// A resume or a request to list units needs the complete selection.
+	cache_enabled := (cache_requested || cache_refresh) && os.getenv('VTEST_RESUME_DIR') == ''
+		&& os.getenv_opt('VTEST_LIST_UNITS') == none
 	timeout_text := extract_flag_string_array('-timeout', mut args_after, [''])[0]
 	if timeout_text != '' && (timeout_text.len > 9 || !timeout_text.bytes().all(it.is_digit())) {
 		eprintln('`-timeout` takes a number of seconds, `0` for no limit; got `${timeout_text}`')
 		exit(2)
 	}
 	retry_timeouts := extract_flag_bool('-retry-timeouts', mut args_after, false)
+	seed_text := extract_flag_string_array('-seed', mut args_after, [''])[0]
+	if seed_text != '' {
+		testing.parse_test_seed(seed_text) or {
+			eprintln('`-seed` takes a u64, `random`, or 0; got `${seed_text}`')
+			exit(2)
+		}
+	}
 	os.setenv('VTEST_ONLY_FN', ctx.run_only.join(','), true)
 	if args_after == ['v'] {
 		eprintln('`v test v` has been deprecated.')
@@ -103,9 +116,87 @@ fn main() {
 	// Overlapping arguments (`v test dir dir/sub`) name a file more than once. Run it once:
 	// a batch with the same file twice does not even compile.
 	ts.files = unique_test_files(ts.files)
+	if changed {
+		changed_files := testing.changed_files(changed_base) or {
+			eprintln('--changed: ${err}')
+			ts.discard()
+			exit(1)
+		}
+		if changed_files.len == 0 {
+			eprintln('No files changed; nothing to test.')
+			ts.discard()
+			return
+		}
+		ts.files = testing.filter_changed_files(ts.files, changed_files, ts.vexe, session_args)
+		if ts.files.len == 0 {
+			eprintln('No test files depend on the ${changed_files.len} changed file(s).')
+			ts.discard()
+			return
+		}
+	}
+	mut verdict_cache := testing.VerdictCache{}
+	mut verdict_ctx := testing.VerdictContext{}
+	mut pending_verdicts := []testing.VerdictInput{}
+	if cache_enabled {
+		ts.track_verdicts = true
+		ts.files = vtest.filter_vtest_only(ts.files, fix_slashes: false)
+		dir := if cache_dir != '' {
+			cache_dir
+		} else {
+			os.join_path(os.cache_dir(), 'v', 'test-verdicts')
+		}
+		verdict_cache = testing.new_verdict_cache(dir, cache_refresh)
+		verdict_ctx = testing.new_verdict_context(ts.vexe, session_args)
+		mut selected := []string{}
+		mut cached := 0
+		for file in ts.files {
+			if file in ts.skip_files || os.abs_path(file) in ts.skip_files {
+				selected << file
+				continue
+			}
+			cone := testing.dependency_files(ts.vexe, session_args, file) or {
+				selected << file
+				continue
+			}
+			input := verdict_cache.prepare(verdict_ctx, file, cone) or {
+				eprintln('cache: could not prepare ${file}: ${err}')
+				selected << file
+				continue
+			}
+			if verdict_cache.hit(input) {
+				cached++
+				continue
+			}
+			selected << file
+			pending_verdicts << input
+		}
+		ts.files = selected
+		if cached > 0 {
+			println('cache: ${cached} test file(s) passed from cache')
+		}
+		if ts.files.len == 0 {
+			ts.write_failed_files_list(failed_list)
+			ts.discard()
+			return
+		}
+	}
 	ts.session_start('Testing...')
 	ts.test()
 	ts.session_stop('all V _test.v files')
+	if cache_enabled && !ts.has_failures() {
+		for input in pending_verdicts {
+			if !ts.passed_verdicts[os.real_path(input.test_file)] {
+				continue
+			}
+			verdict_cache.store(verdict_ctx, input) or {
+				eprintln('cache: could not store ${input.test_file}: ${err}')
+			}
+		}
+	}
+	resolved_seed := os.getenv(testing.test_seed_env)
+	if ts.has_failures() && resolved_seed != '' {
+		eprintln(testing.test_seed_message(resolved_seed.u64()))
+	}
 	ts.write_failed_files_list(failed_list)
 	if ts.has_failures() {
 		exit(1)
@@ -191,6 +282,10 @@ fn show_usage() {
 	println('   Note: you can also give many and mixed folder/ file_test.v arguments after `v test` .')
 	println('   v test -timeout 60 folder/ : kill a test that runs longer than 60 seconds, and report it as failed')
 	println('      (the default is ${testing.default_test_timeout_s} seconds; `0` means no limit; VTEST_TIMEOUT sets it too).')
+	println('   v test --changed[=base] folder/ : run only the tests affected by files changed since base (default HEAD).')
+	println('   v test --cache[=dir] folder/ : reuse passing verdicts keyed by the full dependency cone.')
+	println('   v test -seed 42 folder/ : run seeded/randomized tests with seed 42; `random` or 0 draws one')
+	println('      (VTEST_SEED sets it too; a failure prints the seed to repeat it).')
 	println('')
 }
 
@@ -267,8 +362,13 @@ fn (ctx &Context) should_test(path string, backend string) ShouldTestStatus {
 		return ctx.should_test_when_it_contains_matching_fns(path, backend)
 	}
 	if path.ends_with('_test.js.v') {
-		// Node availability does not imply that V3 can compile JavaScript tests.
-		return .skip
+		// JS tests compile under `-b js` and run with node; every other
+		// backend skips them.
+		return if backend == 'js' {
+			ctx.should_test_when_it_contains_matching_fns(path, backend)
+		} else {
+			ShouldTestStatus.skip
+		}
 	}
 	file_name := os.file_name(path)
 	if file_name.ends_with('.v') && file_name.count('.') == 2 {
@@ -348,4 +448,28 @@ fn extract_flag_string_array(flag_name string, mut after []string, flag_default 
 		after.delete(found)
 	}
 	return res
+}
+
+// extract_flag_optional_value removes `flag` or `flag=value` from `after`,
+// returning whether it was present and its value (empty when no value was given).
+fn extract_flag_optional_value(flag_name string, mut after []string) (bool, string) {
+	mut found := false
+	mut value := ''
+	mut i := 0
+	for i < after.len {
+		arg := after[i]
+		if arg == flag_name {
+			found = true
+			after.delete(i)
+			continue
+		}
+		if arg.starts_with(flag_name + '=') {
+			found = true
+			value = arg.all_after('=')
+			after.delete(i)
+			continue
+		}
+		i++
+	}
+	return found, value
 }

@@ -7,7 +7,7 @@ import sync
 // `Living room sensor._http._tcp.local`.
 pub struct Service {
 pub mut:
-	// instance is the human-readable name, for example `Living room sensor`.
+	// instance is the human-readable name, including literal dots and backslashes.
 	instance string
 	// kind is the service type, for example `_http._tcp`.
 	kind string
@@ -82,7 +82,7 @@ fn (mut r Responder) service_snapshot() []Service {
 
 // records returns all records of the service, in DNS-SD order.
 fn (s Service) records() ![]Record {
-	instance_fqdn := '${s.instance}.${s.kind}.local.'
+	instance_fqdn := '${escape_label(s.instance)}.${s.kind}.local.'
 	kind_fqdn := '${s.kind}.local.'
 	host_fqdn := '${s.host}.local.'
 	mut records := []Record{}

@@ -1,0 +1,34 @@
+vlib/v/checker/tests/compound_assign_integer_overflow.vv:3:7: error: value `256` overflows `u8`
+    1 | fn main() {
+    2 |     mut a := u8(1)
+    3 |     a += 256
+      |          ~~~
+    4 |     mut b := u8(1)
+    5 |     b -= 300
+vlib/v/checker/tests/compound_assign_integer_overflow.vv:5:7: error: value `300` overflows `u8`
+    3 |     a += 256
+    4 |     mut b := u8(1)
+    5 |     b -= 300
+      |          ~~~
+    6 |     mut c := i8(1)
+    7 |     c += 200
+vlib/v/checker/tests/compound_assign_integer_overflow.vv:7:7: error: value `200` overflows `i8`
+    5 |     b -= 300
+    6 |     mut c := i8(1)
+    7 |     c += 200
+      |          ~~~
+    8 |     mut d := i16(1)
+    9 |     d *= 40000
+vlib/v/checker/tests/compound_assign_integer_overflow.vv:9:7: error: value `40000` overflows `i16`
+    7 |     c += 200
+    8 |     mut d := i16(1)
+    9 |     d *= 40000
+      |          ~~~~~
+   10 |     // literals that fit the target type, and non-literal operands, are fine
+   11 |     mut e := u8(1)
+vlib/v/checker/tests/compound_assign_integer_overflow.vv:19:7: error: value `-256` overflows `u8`
+   17 |     mut h := u8(1)
+   18 |     h += u8(200)
+   19 |     a += -(256)
+      |          ~~~~~~
+   20 | }

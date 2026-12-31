@@ -2,6 +2,7 @@ module main
 
 import os
 import v.cmdexec
+import v.tempname
 
 // Programs that the V compiler itself needs to build and run with `-b arm64`.
 // Each one must print what the C backend prints.
@@ -25,58 +26,75 @@ fn run_arm64(name string, source string) string {
 	return run.output.trim_space()
 }
 
-// run_arm64_project builds a project of several modules (relative path ->
-// source) with `-b arm64` and returns what it prints.
-fn run_arm64_project(name string, files map[string]string) string {
-	root := os.join_path(os.vtmp_dir(), 'arm64_self_host_${name}_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'v.mod'), '') or { panic(err) }
-	for path, source in files {
-		full := os.join_path(root, path)
-		os.mkdir_all(os.dir(full)) or { panic(err) }
-		os.write_file(full, source) or { panic(err) }
-	}
+const arm64_cases_root = os.join_path(os.vtmp_dir(), 'arm64_self_host_cases_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(arm64_cases_root) or {}
+}
+
+// Build each group on first use and run its cases in separate processes.
+fn run_arm64_case(group string, source string, name string) string {
+	root := os.join_path(arm64_cases_root, group)
 	output := os.join_path(root, 'main')
-	compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, root])
-	assert compiled.exit_code == 0, compiled.output
-	run := cmdexec.run(output, []string{})
+	if !os.is_file(output) {
+		os.mkdir_all(root) or { panic(err) }
+		path := os.join_path(root, 'main.v')
+		os.write_file(path, source) or { panic(err) }
+		compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, path])
+		assert compiled.exit_code == 0, compiled.output
+	}
+	run := cmdexec.run(output, [name])
 	assert run.exit_code == 0, run.output
 	return run.output.trim_space()
 }
 
-fn test_main_parse_does_not_retain_unreachable_json_parser() {
-	$if macos && arm64 {
-		output := run_arm64('json_parse_name_collision', 'import json2
+const arm64_json_source = 'import json2
+
 struct Item { name string }
+
 fn parse() int { return 17 }
-fn main() {
+
+fn parse_name_collision() {
 	println(parse())
 	item := json2.decode[Item](\'{"name":"Ada"}\') or { panic(err) }
 	println(item.name)
 }
-')
+
+struct Payload {
+	content ?json2.Any
+	input map[string]json2.Any
+}
+
+fn mutable_sum() {
+	item := json2.decode[Payload](\'{"input":{"file_path":"parser.c"}}\') or { panic(err) }
+	value := item.input["file_path"] or { panic("missing key") }
+	assert value is string
+	if value is string { println(value) }
+}
+
+fn main() {
+	match arguments()[1] {
+		"parse_name_collision" { parse_name_collision() }
+		"mutable_sum" { mutable_sum() }
+		else { panic("unknown json case") }
+	}
+}
+'
+
+fn run_arm64_json_case(name string) string {
+	return run_arm64_case('json', arm64_json_source, name)
+}
+
+fn test_main_parse_does_not_retain_unreachable_json_parser() {
+	$if macos && arm64 {
+		output := run_arm64_json_case('parse_name_collision')
 		assert output == '17\nAda', output
 	}
 }
 
 fn test_json_dynamic_values_update_mutable_sum_parameters() {
 	$if macos && arm64 {
-		output := run_arm64('json_mutable_sum', 'import json2
-struct Payload {
-	content ?json2.Any
-	input map[string]json2.Any
-}
-fn main() {
-	item := json2.decode[Payload](\'{"input":{"file_path":"parser.c"}}\') or { panic(err) }
-	value := item.input["file_path"] or { panic("missing key") }
-	assert value is string
-	if value is string { println(value) }
-}
-')
+		output := run_arm64_json_case('mutable_sum')
 		assert output == 'parser.c', output
 	}
 }
@@ -174,10 +192,7 @@ fn main() {
 	}
 }
 
-// `x in names` over a constant array of strings compares every element.
-fn test_in_a_constant_string_array() {
-	$if macos && arm64 {
-		output := run_arm64('const_in', "const external_commands = [
+const arm64_array_source = "const external_commands = [
 	'ast',
 	'bin2v',
 	'bug',
@@ -257,18 +272,11 @@ fn check(s string) bool {
 	return s in external_commands
 }
 
-fn main() {
+fn const_in() {
 	println('\${check('')} \${check('ast')} \${check('as')} \${check('zzz')} \${check('vet')} \${external_commands.len}')
 }
-")
-		assert output == 'false true false false true 73', output
-	}
-}
 
-// Functions return fixed arrays and options of fixed arrays by value.
-fn test_fixed_array_returns() {
-	$if macos && arm64 {
-		output := run_arm64('fixed_returns', "fn plain(x string) [3]string {
+fn plain(x string) [3]string {
 	return ['a', x, 'c']!
 }
 
@@ -283,7 +291,7 @@ fn opt_none(f bool) ?[3]string {
 	return ['p', 'q', 'r']!
 }
 
-fn main() {
+fn array_returns() {
 	p := plain('B')
 	println('\${p[0]}\${p[1]}\${p[2]}')
 	o := opt('B') or { ['x', 'x', 'x']! }
@@ -295,17 +303,8 @@ fn main() {
 	}
 	println('')
 }
-")
-		assert output == 'aBc
-aBc
-pqr
-pqr', output
-	}
-}
 
-fn test_fixed_array_option_unwrap() {
-	$if macos && arm64 {
-		output := run_arm64('fixed_option', "enum Kind {
+enum Kind {
 	qualified
 	pointer
 	array
@@ -350,12 +349,108 @@ fn small(kind Kind, parts []u32) ?string {
 	return unsafe { tos(&buffer[0], len) }.clone()
 }
 
-fn main() {
+fn option_unwrap() {
 	println(small(.qualified, [u32(0), 1]) or { 'none' })
 	println(small(.pointer, [u32(2)]) or { 'none' })
 	println(small(.array, [u32(1)]) or { 'none' })
 }
-")
+
+@[noinline]
+fn opt_int(x int) ?[3]int {
+	if x < 0 {
+		return none
+	}
+	return [1, x, 3]!
+}
+
+fn if_guard() {
+	r := opt_int(7)
+	println(r != none)
+	if o := opt_int(5) {
+		println('ok \${o[1]}')
+	} else {
+		println('none')
+	}
+}
+
+const kib = 1024
+
+struct F {
+	cfile voidptr
+	fd    int
+}
+
+fn fill(p &u8, n int) {
+	unsafe { C.memset(p, 0x41, n) }
+}
+
+fn length_expression() {
+	f := F{voidptr(123), 7}
+	mut buffer := [64 * kib]u8{}
+	mut shifted := [(1 << 4) + 2]u16{}
+	fill(&buffer[0], buffer.len)
+	shifted[17] = 9
+	println('\${f.cfile} \${f.fd} \${buffer.len} \${buffer[65535]} \${shifted.len} \${shifted[17]}')
+}
+
+fn big(n int) int {
+	mut a := [20000]int{}
+	a[n] = n
+	if n > 0 {
+		return big(n - 1) + a[n]
+	}
+	return a[0]
+}
+
+fn worker() int {
+	return big(3)
+}
+
+fn large_frames() {
+	t := spawn worker()
+	println(t.wait())
+	println(big(40))
+}
+
+fn main() {
+	match arguments()[1] {
+		'const_in' { const_in() }
+		'array_returns' { array_returns() }
+		'option_unwrap' { option_unwrap() }
+		'if_guard' { if_guard() }
+		'length_expression' { length_expression() }
+		'large_frames' { large_frames() }
+		else { panic('unknown array case') }
+	}
+}
+"
+
+fn run_arm64_array_case(name string) string {
+	return run_arm64_case('arrays', arm64_array_source, name)
+}
+
+// `x in names` over a constant array of strings compares every element.
+fn test_in_a_constant_string_array() {
+	$if macos && arm64 {
+		output := run_arm64_array_case('const_in')
+		assert output == 'false true false false true 73', output
+	}
+}
+
+// Functions return fixed arrays and options of fixed arrays by value.
+fn test_fixed_array_returns() {
+	$if macos && arm64 {
+		output := run_arm64_array_case('array_returns')
+		assert output == 'aBc
+aBc
+pqr
+pqr', output
+	}
+}
+
+fn test_fixed_array_option_unwrap() {
+	$if macos && arm64 {
+		output := run_arm64_array_case('option_unwrap')
 		assert output == 'main.Foo
 &Bar
 []Foo', output
@@ -364,24 +459,7 @@ fn main() {
 
 fn test_fixed_array_if_guard() {
 	$if macos && arm64 {
-		output := run_arm64('fixed_guard', "@[noinline]
-fn opt(x int) ?[3]int {
-	if x < 0 {
-		return none
-	}
-	return [1, x, 3]!
-}
-
-fn main() {
-	r := opt(7)
-	println(r != none)
-	if o := opt(5) {
-		println('ok \${o[1]}')
-	} else {
-		println('none')
-	}
-}
-")
+		output := run_arm64_array_case('if_guard')
 		assert output == 'true
 ok 5', output
 	}
@@ -390,41 +468,7 @@ ok 5', output
 // A value passed to a `&T` parameter is passed by the address of a temporary.
 fn test_rvalue_to_reference_parameter() {
 	$if macos && arm64 {
-		output := run_arm64('rvalue_ref', "struct Iface {
-	name_id u32
-}
-
-struct Ptr {
-	base &Kind
-}
-
-type Kind = Iface | Ptr | int
-
-fn describe(t &Kind) string {
-	return match t {
-		Iface { 'iface \${t.name_id}' }
-		Ptr { 'ptr' }
-		int { 'int \${t}' }
-	}
-}
-
-fn intern(t &Kind) &Kind {
-	return unsafe { t }
-}
-
-fn main() {
-	println(describe(Kind(Iface{
-		name_id: 7
-	})))
-	println(describe(Kind(42)))
-	k := Kind(Ptr{
-		base: intern(Kind(Iface{
-			name_id: 9
-		}))
-	})
-	println(describe(k))
-}
-")
+		output := run_arm64_struct_case('rvalue_ref')
 		assert output == 'iface 7
 int 42
 ptr', output
@@ -435,7 +479,206 @@ ptr', output
 // transformer declares the staging value as `Kind`.
 fn test_implicit_deref_in_typed_declaration() {
 	$if macos && arm64 {
-		output := run_arm64('map_deref', "struct Leaf {
+		output := run_arm64_struct_case('map_deref')
+		assert output == '&leaf 5
+true', output
+	}
+}
+
+const arm64_map_source = "import strings
+
+fn iterate() {
+	mut n := {
+		'k': 1
+		'j': 2
+	}
+	for _, mut v in n {
+		v = v * 10
+	}
+	println(n)
+	mut m := {
+		'a': ['1']
+	}
+	for _, mut values in m {
+		println(values.len)
+		values = ['z']
+	}
+	println(m)
+}
+
+fn own_keys() {
+	mut m := map[string]int{}
+	mut sb := strings.new_builder(16)
+	sb.write_string('changed')
+	m[unsafe { tos(sb.data, sb.len) }] = 3
+	sb.go_back_to(0)
+	sb.write_string('xxxxxxx')
+	println('changed' in m)
+	mut buf := []u8{len: 3, init: `a`}
+	m[unsafe { tos(buf.data, 3) }] = 4
+	buf[0] = `z`
+	println(m)
+}
+
+fn clear_after_delete() {
+	mut m := map[string]int{}
+	m['a'] = 1
+	m['b'] = 2
+	m.delete('a')
+	m.clear()
+	m['c'] = 3
+	m['d'] = 4
+	println('c' in m)
+	println(m)
+	println(m.len)
+}
+
+fn count_found(m map[string]int, n int) int {
+	mut found := 0
+	for _ in 0 .. 20 {
+		for i in 0 .. n {
+			if 'key_\${i}' in m {
+				found++
+			}
+		}
+	}
+	return found
+}
+
+fn concurrent_reads() {
+	mut ok := true
+	for _ in 0 .. 10 {
+		mut m := map[string]int{}
+		for i in 0 .. 2000 {
+			m['key_\${i}'] = i
+		}
+		m.delete('key_0')
+		mut c := m.clone()
+		c['extra'] = 1
+		mut threads := []thread int{}
+		for _ in 0 .. 8 {
+			threads << spawn count_found(c, 2000)
+		}
+		ok = ok && threads.wait().all(it == 1999 * 20)
+	}
+	println(ok)
+}
+
+fn sized_keys() {
+	mut m := map[[3]u64]int{}
+	m[[u64(1234), 100, 0]!] = 7
+	m[[u64(5678), 100, 0]!] = 8
+	m[[u64(1234), 100, 1]!] = 9
+	println('\${m[[u64(1234), 100, 0]!]} \${m[[u64(5678), 100, 0]!]} \${m.len}')
+	println(m[[u64(1234), 100, 1]!])
+	mut texts := map[string]int{}
+	texts['hello'] = 10
+	println(texts['hello'])
+	first := ['hello'.clone()]!
+	second := ['hello'.clone()]!
+	mut string_keys := map[[1]string]int{}
+	string_keys[first] = 11
+	println(string_keys[second])
+}
+
+fn main() {
+	match arguments()[1] {
+		'iterate' { iterate() }
+		'own_keys' { own_keys() }
+		'clear_after_delete' { clear_after_delete() }
+		'concurrent_reads' { concurrent_reads() }
+		'sized_keys' { sized_keys() }
+		else { panic('unknown map case') }
+	}
+}
+"
+
+fn run_arm64_map_case(name string) string {
+	return run_arm64_case('maps', arm64_map_source, name)
+}
+
+// `for k, mut v in m { v = x }` writes the map's own entries.
+fn test_map_iteration_by_reference() {
+	$if macos && arm64 {
+		output := run_arm64_map_case('iterate')
+		assert output == "{'k': 10, 'j': 20}
+1
+{'a': ['z']}", output
+	}
+}
+
+// A new string key is copied into the map, so reusing its buffer keeps the entry.
+fn test_map_owns_string_keys() {
+	$if macos && arm64 {
+		output := run_arm64_map_case('own_keys')
+		assert output == "true
+{'changed': 3, 'aaa': 4}", output
+	}
+}
+
+// `clear()` drops deleted entries, so keys added afterwards are found again.
+fn test_map_clear_after_delete() {
+	$if macos && arm64 {
+		output := run_arm64_map_case('clear_after_delete')
+		assert output == "true
+{'c': 3, 'd': 4}
+2", output
+	}
+}
+
+// A fixed array sized by a constant expression gets its full storage, so filling
+// it does not overwrite the locals next to it.
+fn test_fixed_array_length_expression() {
+	$if macos && arm64 {
+		output := run_arm64_array_case('length_expression')
+		assert output == '7b 7 65536 65 18 9', output
+	}
+}
+
+// Lookups do not write to the map, so threads can read a shared map at once.
+fn test_concurrent_map_reads() {
+	$if macos && arm64 {
+		output := run_arm64_map_case('concurrent_reads')
+		assert output == 'true', output
+	}
+}
+
+const arm64_struct_source = "struct Iface {
+	name_id u32
+}
+
+struct RefPtr {
+	base &RefKind
+}
+
+type RefKind = Iface | RefPtr | int
+
+fn describe_ref(t &RefKind) string {
+	return match t {
+		Iface { 'iface \${t.name_id}' }
+		RefPtr { 'ptr' }
+		int { 'int \${t}' }
+	}
+}
+
+fn intern(t &RefKind) &RefKind {
+	return unsafe { t }
+}
+
+fn rvalue_ref() {
+	println(describe_ref(RefKind(Iface{
+		name_id: 7
+	})))
+	println(describe_ref(RefKind(42)))
+	k := RefKind(RefPtr{
+		base: intern(RefKind(Iface{
+			name_id: 9
+		}))
+	})
+	println(describe_ref(k))
+}
+
+struct Leaf {
 	n int
 }
 
@@ -468,164 +711,15 @@ fn describe(k Kind) string {
 	}
 }
 
-fn main() {
+fn map_deref() {
 	mut m := map[string]Kind{}
 	m['a'] = make_ref()
 	_ = clobber(3)
 	println(describe(m['a'] or { Kind(Leaf{0}) }))
 	println(voidptr((m['a'] or { Kind(Leaf{0}) } as Ptr).base) == voidptr(&leaf))
 }
-")
-		assert output == '&leaf 5
-true', output
-	}
-}
 
-// `for k, mut v in m { v = x }` writes the map's own entries.
-fn test_map_iteration_by_reference() {
-	$if macos && arm64 {
-		output := run_arm64('map_mut_iter', "fn main() {
-	mut n := {
-		'k': 1
-		'j': 2
-	}
-	for _, mut v in n {
-		v = v * 10
-	}
-	println(n)
-	mut m := {
-		'a': ['1']
-	}
-	for _, mut values in m {
-		println(values.len)
-		values = ['z']
-	}
-	println(m)
-}
-")
-		assert output == "{'k': 10, 'j': 20}
-1
-{'a': ['z']}", output
-	}
-}
-
-// A new string key is copied into the map, so reusing its buffer keeps the entry.
-fn test_map_owns_string_keys() {
-	$if macos && arm64 {
-		output := run_arm64('map_string_key_clone', "import strings
-
-fn main() {
-	mut m := map[string]int{}
-	mut sb := strings.new_builder(16)
-	sb.write_string('changed')
-	m[unsafe { tos(sb.data, sb.len) }] = 3
-	sb.go_back_to(0)
-	sb.write_string('xxxxxxx')
-	println('changed' in m)
-	mut buf := []u8{len: 3, init: `a`}
-	m[unsafe { tos(buf.data, 3) }] = 4
-	buf[0] = `z`
-	println(m)
-}
-")
-		assert output == "true
-{'changed': 3, 'aaa': 4}", output
-	}
-}
-
-// `clear()` drops deleted entries, so keys added afterwards are found again.
-fn test_map_clear_after_delete() {
-	$if macos && arm64 {
-		output := run_arm64('map_clear_after_delete', "fn main() {
-	mut m := map[string]int{}
-	m['a'] = 1
-	m['b'] = 2
-	m.delete('a')
-	m.clear()
-	m['c'] = 3
-	m['d'] = 4
-	println('c' in m)
-	println(m)
-	println(m.len)
-}
-")
-		assert output == "true
-{'c': 3, 'd': 4}
-2", output
-	}
-}
-
-// A fixed array sized by a constant expression gets its full storage, so filling
-// it does not overwrite the locals next to it.
-fn test_fixed_array_length_expression() {
-	$if macos && arm64 {
-		output := run_arm64('fixed_array_len_expr', "const kib = 1024
-
-struct F {
-	cfile voidptr
-	fd    int
-}
-
-fn fill(p &u8, n int) {
-	unsafe { C.memset(p, 0x41, n) }
-}
-
-fn main() {
-	f := F{voidptr(123), 7}
-	mut buffer := [64 * kib]u8{}
-	mut shifted := [(1 << 4) + 2]u16{}
-	fill(&buffer[0], buffer.len)
-	shifted[17] = 9
-	println('\${f.cfile} \${f.fd} \${buffer.len} \${buffer[65535]} \${shifted.len} \${shifted[17]}')
-}
-")
-		assert output == '7b 7 65536 65 18 9', output
-	}
-}
-
-// Lookups do not write to the map, so threads can read a shared map at once.
-fn test_concurrent_map_reads() {
-	$if macos && arm64 {
-		output := run_arm64('map_concurrent_reads', "fn count_found(m map[string]int, n int) int {
-	mut found := 0
-	for _ in 0 .. 20 {
-		for i in 0 .. n {
-			if 'key_\${i}' in m {
-				found++
-			}
-		}
-	}
-	return found
-}
-
-fn main() {
-	mut ok := true
-	for _ in 0 .. 10 {
-		mut m := map[string]int{}
-		for i in 0 .. 2000 {
-			m['key_\${i}'] = i
-		}
-		m.delete('key_0')
-		mut c := m.clone()
-		c['extra'] = 1
-		mut threads := []thread int{}
-		for _ in 0 .. 8 {
-			threads << spawn count_found(c, 2000)
-		}
-		ok = ok && threads.wait().all(it == 1999 * 20)
-	}
-	println(ok)
-}
-")
-		assert output == 'true', output
-	}
-}
-
-// An option of an alias is the option of its target, so `return m[k] or { return none }`
-// in a `?ValueID` function returns the value instead of 0.
-fn test_option_of_alias_return() {
-	$if macos && arm64 {
-		output := run_arm64('option_alias_return', "type ValueID = int
+type ValueID = int
 
 struct B {
 	vars map[string]ValueID
@@ -642,7 +736,7 @@ fn (b &B) find_direct(name string) ?ValueID {
 	return b.vars[name] or { return none }
 }
 
-fn main() {
+fn option_alias_return() {
 	b := &B{
 		vars: {
 			't': ValueID(16586)
@@ -653,16 +747,8 @@ fn main() {
 	z := b.find_direct('missing') or { -1 }
 	println('\${x} \${y} \${z}')
 }
-")
-		assert output == '16586 16586 -1', output
-	}
-}
 
-// An embedded empty struct takes a byte of its own, so the fields after it keep
-// their values and a custom error that embeds `Error` reports its message.
-fn test_embedded_empty_struct() {
-	$if macos && arm64 {
-		output := run_arm64('embedded_empty_struct', "struct Empty {}
+struct Empty {}
 
 struct Tight {
 	Empty
@@ -687,7 +773,7 @@ fn fail() ! {
 	}
 }
 
-fn main() {
+fn embedded_empty_struct() {
 	t := Tight{
 		a: 1
 		b: 2
@@ -697,17 +783,8 @@ fn main() {
 	println('\${sizeof(Empty)} \${t.a} \${t.b} \${t.c} \${t.d}')
 	fail() or { println(err.msg()) }
 }
-")
-		assert output == '1 1 2 3 4
-my: custom', output
-	}
-}
 
-// A literal of a generic instance initializes the arrays of the structs it
-// embeds, so pushing into them keeps the pushed elements.
-fn test_generic_instance_embedded_defaults() {
-	$if macos && arm64 {
-		output := run_arm64('generic_embedded_defaults', "struct ChildList {
+struct ChildList {
 mut:
 	children []&int
 	names    map[string]int
@@ -724,7 +801,7 @@ struct GOuter[P] {
 	props P
 }
 
-fn main() {
+fn generic_embedded_defaults() {
 	x := 5
 	mut c := GOuter[int]{}
 	c.children << &x
@@ -735,16 +812,8 @@ fn main() {
 	d.children << &x
 	println('\${*c.children[0]} \${*d.children[0]} \${c.names}')
 }
-")
-		assert output == "5 5 {'k': 2}", output
-	}
-}
 
-// A declaration that shadows an outer name in an inner scope (allowed in the
-// methods of generic structs) leaves the outer binding intact after the scope.
-fn test_shadowed_declarations_end_with_their_scope() {
-	$if macos && arm64 {
-		output := run_arm64('shadowed_scopes', "struct KL[T] {
+struct KL[T] {
 mut:
 	seen []string
 }
@@ -765,25 +834,71 @@ fn (mut l KL[T]) reconcile(items []T) {
 	l.seen << 'b\${index}'
 }
 
-fn main() {
+fn shadowed_scopes() {
 	mut l := KL[string]{}
 	l.reconcile(['a', 'b', 'c'])
 	println(l.seen)
 }
-")
+
+fn main() {
+	match arguments()[1] {
+		'rvalue_ref' { rvalue_ref() }
+		'map_deref' { map_deref() }
+		'option_alias_return' { option_alias_return() }
+		'embedded_empty_struct' { embedded_empty_struct() }
+		'generic_embedded_defaults' { generic_embedded_defaults() }
+		'shadowed_scopes' { shadowed_scopes() }
+		else { panic('unknown struct case') }
+	}
+}
+"
+
+fn run_arm64_struct_case(name string) string {
+	return run_arm64_case('structs', arm64_struct_source, name)
+}
+
+// An option of an alias is the option of its target, so `return m[k] or { return none }`
+// in a `?ValueID` function returns the value instead of 0.
+fn test_option_of_alias_return() {
+	$if macos && arm64 {
+		output := run_arm64_struct_case('option_alias_return')
+		assert output == '16586 16586 -1', output
+	}
+}
+
+// An embedded empty struct takes a byte of its own, so the fields after it keep
+// their values and a custom error that embeds `Error` reports its message.
+fn test_embedded_empty_struct() {
+	$if macos && arm64 {
+		output := run_arm64_struct_case('embedded_empty_struct')
+		assert output == '1 1 2 3 4
+my: custom', output
+	}
+}
+
+// A literal of a generic instance initializes the arrays of the structs it
+// embeds, so pushing into them keeps the pushed elements.
+fn test_generic_instance_embedded_defaults() {
+	$if macos && arm64 {
+		output := run_arm64_struct_case('generic_embedded_defaults')
+		assert output == "5 5 {'k': 2}", output
+	}
+}
+
+// A declaration that shadows an outer name in an inner scope (allowed in the
+// methods of generic structs) leaves the outer binding intact after the scope.
+fn test_shadowed_declarations_end_with_their_scope() {
+	$if macos && arm64 {
+		output := run_arm64_struct_case('shadowed_scopes')
 		assert output == "['a:0', 'b:1', 'c:2', 'b1']", output
 	}
 }
 
-// The 128-bit operations that native_wide_integer_test.v no longer lists as
-// unsupported print what the C backend prints.
-fn test_128_bit_operations_match_c() {
-	$if macos && arm64 {
-		output := run_arm64('wide_ops_match_c', "struct Box {
+const arm64_numeric_source = "struct Box {
 	value u128
 }
 
-fn main() {
+fn wide_ops_match_c() {
 	a := -((i128(0x7fffffffffffffff) << 64) | i128(0x7fffffffffffffff))
 	x := (u128(0x123456789abcdef0) << 64) | u128(0xfedcba9876543210)
 	y := (u128(1) << 64) | u128(0xf)
@@ -812,7 +927,58 @@ fn main() {
 	println(count)
 	println(Box{value: ~y}.value)
 }
-")
+
+fn wide_to_f32() {
+	big := (u128(1) << 64) + (u128(1) << 40) + 1
+	println(f32(big) == f32(18446746272732807168.0))
+	println(f32(-i128(big)) == f32(-18446746272732807168.0))
+}
+
+struct Point {
+	x f32
+	y f32
+	z f32
+}
+
+fn length2(a Point) f32 {
+	return a.x * a.x + a.y * a.y + a.z * a.z
+}
+
+fn mix(a f64, b f32, c int) f64 {
+	return a * f64(b) + f64(c) / 3.0
+}
+
+fn accumulate(n int, total f64) f64 {
+	return if n == 0 { total } else { accumulate(n - 1, total * 1.5 + f64(n)) }
+}
+
+fn float_registers() {
+	mut sum := f32(0)
+	for i in 0 .. 10 {
+		sum += f32(i) * 0.5
+	}
+	println('\${sum} \${length2(Point{1, 2, 3})} \${mix(2.5, 3.0, 7):.4f} \${accumulate(10, 0.25):.3f}')
+}
+
+fn main() {
+	match arguments()[1] {
+		'wide_ops_match_c' { wide_ops_match_c() }
+		'wide_to_f32' { wide_to_f32() }
+		'float_registers' { float_registers() }
+		else { panic('unknown numeric case') }
+	}
+}
+"
+
+fn run_arm64_numeric_case(name string) string {
+	return run_arm64_case('numeric', arm64_numeric_source, name)
+}
+
+// The 128-bit operations that native_wide_integer_test.v no longer lists as
+// unsupported print what the C backend prints.
+fn test_128_bit_operations_match_c() {
+	$if macos && arm64 {
+		output := run_arm64_numeric_case('wide_ops_match_c')
 		assert output == '170141183460469231722463931679029329919
 316084509717671728581528299684233989615
 21173125052858388816905667882345492208
@@ -834,18 +1000,8 @@ fn main() {
 	}
 }
 
-// A function type spelled in a module (`fn () !Elem`) is one code address: a
-// closure passed to such a parameter is not passed as the `!Elem` it returns.
-fn test_function_types_in_module_signatures() {
-	$if macos && arm64 {
-		output := run_arm64_project('module_fn_types', {
-			'main.v':        'import mymod
-
-fn main() {
-	mymod.run_all()!
-}
-'
-			'mymod/mymod.v': "module mymod
+const arm64_module_files = {
+	'mymod/mymod.v':   "module mymod
 
 pub struct Elem {
 pub:
@@ -907,29 +1063,7 @@ pub fn run_all() ! {
 	println('\${n.count} \${n.last.id}')
 }
 "
-		})
-		assert output == '8 e4', output
-	}
-}
-
-// A literal of another module's struct gets the defaults its declaration spells,
-// positional ones too: `bg_color colmod.Color = colmod.Color{0, 0, 0, 0}` keeps
-// alpha 0 rather than Color's own default of 255.
-fn test_positional_field_defaults_across_modules() {
-	$if macos && arm64 {
-		output := run_arm64_project('module_positional_defaults', {
-			'main.v':          "import colmod
-import stymod
-
-fn main() {
-	s := stymod.Style{
-		size:  3
-		color: colmod.Color{1, 2, 3, 255}
-	}
-	println('\${s.bg_color.a} \${s.stroke.a} \${s.color.a} \${stymod.local().bg_color.a}')
-}
-"
-			'colmod/colmod.v': 'module colmod
+	'colmod/colmod.v': 'module colmod
 
 pub struct Color {
 pub:
@@ -939,7 +1073,7 @@ pub:
 	a u8 = 255
 }
 '
-			'stymod/stymod.v': 'module stymod
+	'stymod/stymod.v': 'module stymod
 
 import colmod
 
@@ -957,7 +1091,62 @@ pub fn local() Style {
 	}
 }
 '
-		})
+	'main.v':          "import mymod
+import colmod
+import stymod
+
+fn positional_defaults() {
+	s := stymod.Style{
+		size:  3
+		color: colmod.Color{1, 2, 3, 255}
+	}
+	println('\${s.bg_color.a} \${s.stroke.a} \${s.color.a} \${stymod.local().bg_color.a}')
+}
+
+fn main() {
+	match arguments()[1] {
+		'fn_types' { mymod.run_all()! }
+		'positional_defaults' { positional_defaults() }
+		else { panic('unknown module case') }
+	}
+}
+"
+}
+
+fn run_arm64_module_case(name string) string {
+	root := os.join_path(arm64_cases_root, 'modules')
+	output := os.join_path(root, 'main')
+	if !os.is_file(output) {
+		os.mkdir_all(root) or { panic(err) }
+		os.write_file(os.join_path(root, 'v.mod'), '') or { panic(err) }
+		for path, source in arm64_module_files {
+			full := os.join_path(root, path)
+			os.mkdir_all(os.dir(full)) or { panic(err) }
+			os.write_file(full, source) or { panic(err) }
+		}
+		compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, root])
+		assert compiled.exit_code == 0, compiled.output
+	}
+	run := cmdexec.run(output, [name])
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
+// A function type spelled in a module (`fn () !Elem`) is one code address: a
+// closure passed to such a parameter is not passed as the `!Elem` it returns.
+fn test_function_types_in_module_signatures() {
+	$if macos && arm64 {
+		output := run_arm64_module_case('fn_types')
+		assert output == '8 e4', output
+	}
+}
+
+// A literal of another module's struct gets the defaults its declaration spells,
+// positional ones too: `bg_color colmod.Color = colmod.Color{0, 0, 0, 0}` keeps
+// alpha 0 rather than Color's own default of 255.
+fn test_positional_field_defaults_across_modules() {
+	$if macos && arm64 {
+		output := run_arm64_module_case('positional_defaults')
 		assert output == '0 0 255 0', output
 	}
 }
@@ -965,23 +1154,7 @@ pub fn local() Style {
 // `[3]u64` is as wide as a string, but its bytes are not a string header.
 fn test_map_with_string_sized_keys() {
 	$if macos && arm64 {
-		output := run_arm64('string_sized_keys', "fn main() {
-	mut m := map[[3]u64]int{}
-	m[[u64(1234), 100, 0]!] = 7
-	m[[u64(5678), 100, 0]!] = 8
-	m[[u64(1234), 100, 1]!] = 9
-	println('\${m[[u64(1234), 100, 0]!]} \${m[[u64(5678), 100, 0]!]} \${m.len}')
-	println(m[[u64(1234), 100, 1]!])
-	mut texts := map[string]int{}
-	texts['hello'] = 10
-	println(texts['hello'])
-	first := ['hello'.clone()]!
-	second := ['hello'.clone()]!
-	mut string_keys := map[[1]string]int{}
-	string_keys[first] = 11
-	println(string_keys[second])
-}
-")
+		output := run_arm64_map_case('sized_keys')
 		assert output == '7 8 3\n9\n10\n11', output
 	}
 }
@@ -990,12 +1163,7 @@ fn test_map_with_string_sized_keys() {
 // it lands exactly on that point and rounds down.
 fn test_128_bit_to_f32_rounds_once() {
 	$if macos && arm64 {
-		output := run_arm64('wide_to_f32', 'fn main() {
-	big := (u128(1) << 64) + (u128(1) << 40) + 1
-	println(f32(big) == f32(18446746272732807168.0))
-	println(f32(-i128(big)) == f32(-18446746272732807168.0))
-}
-')
+		output := run_arm64_numeric_case('wide_to_f32')
 		assert output == 'true\ntrue', output
 	}
 }
@@ -1003,25 +1171,7 @@ fn test_128_bit_to_f32_rounds_once() {
 // A frame larger than a page touches each page on the way down.
 fn test_frames_larger_than_a_page() {
 	$if macos && arm64 {
-		output := run_arm64('large_frames', 'fn big(n int) int {
-	mut a := [20000]int{}
-	a[n] = n
-	if n > 0 {
-		return big(n - 1) + a[n]
-	}
-	return a[0]
-}
-
-fn worker() int {
-	return big(3)
-}
-
-fn main() {
-	t := spawn worker()
-	println(t.wait())
-	println(big(40))
-}
-')
+		output := run_arm64_array_case('large_frames')
 		assert output == '6\n820', output
 	}
 }
@@ -1029,32 +1179,7 @@ fn main() {
 // Floats live in d8-d15 and survive calls, recursion and conversions.
 fn test_float_values_in_registers() {
 	$if macos && arm64 {
-		output := run_arm64('float_registers', "struct Point {
-	x f32
-	y f32
-	z f32
-}
-
-fn length2(a Point) f32 {
-	return a.x * a.x + a.y * a.y + a.z * a.z
-}
-
-fn mix(a f64, b f32, c int) f64 {
-	return a * f64(b) + f64(c) / 3.0
-}
-
-fn accumulate(n int, total f64) f64 {
-	return if n == 0 { total } else { accumulate(n - 1, total * 1.5 + f64(n)) }
-}
-
-fn main() {
-	mut sum := f32(0)
-	for i in 0 .. 10 {
-		sum += f32(i) * 0.5
-	}
-	println('\${sum} \${length2(Point{1, 2, 3})} \${mix(2.5, 3.0, 7):.4f} \${accumulate(10, 0.25):.3f}')
-}
-")
+		output := run_arm64_numeric_case('float_registers')
 		assert output == '22.5 14.0 9.8333 941.057', output
 	}
 }

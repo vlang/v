@@ -1,5 +1,25 @@
 [
   {
+    "workflow": "bare_runtime_ci.yml",
+    "shard": "master",
+    "mode": "paths",
+    "patterns": [
+      "vlib/builtin/**",
+      "vlib/os/**",
+      "vlib/sync/**",
+      "vlib/time/**",
+      "vlib/v/compiler_tests/**",
+      "vlib/v/driver/**",
+      "vlib/v/gen/c/**",
+      "vlib/v/pref/**",
+      "vlib/v/tests/**",
+      "cmd/v/**",
+      "ci/bare_runtime_ci.vsh",
+      ".github/workflows/bare_runtime_ci.yml"
+    ],
+    "permissions": "contents: read"
+  },
+  {
     "workflow": "benchmark_footprint_json_decode.yml",
     "shard": "master",
     "mode": "paths",

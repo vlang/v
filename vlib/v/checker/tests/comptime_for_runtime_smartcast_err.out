@@ -1,0 +1,29 @@
+vlib/v/checker/tests/comptime_for_runtime_smartcast_err.vv:20:13: error: field `z` does not exist or have the same type in these sumtype `Value` variants:
+   18 |             println(field.name)
+   19 |         }
+   20 |         println(v.z)
+      |                   ^
+   21 |     }
+   22 | }
+vlib/v/checker/tests/comptime_for_runtime_smartcast_err.vv:29:14: error: field `z` does not exist or have the same type in these sumtype `Value` variants:
+   27 |             println(field.name)
+   28 |         } else {
+   29 |             println(v.z)
+      |                       ^
+   30 |         }
+   31 |     }
+vlib/v/checker/tests/comptime_for_runtime_smartcast_err.vv:40:14: error: field `z` does not exist or have the same type in these sumtype `Value` variants:
+   38 |             println(w.z)
+   39 |             w = from_name(field.name)
+   40 |             println(w.z)
+      |                       ^
+   41 |         }
+   42 |     }
+vlib/v/checker/tests/comptime_for_runtime_smartcast_err.vv:49:14: error: type `Point` has no field named `y`.
+1 possibility: `z`.
+   47 |         if v is Point {
+   48 |             println(field.name)
+   49 |             println(v.y)
+      |                       ^
+   50 |         }
+   51 |     }

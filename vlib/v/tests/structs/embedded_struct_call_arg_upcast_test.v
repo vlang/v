@@ -74,3 +74,14 @@ fn test_second_embedded_struct_call_arg() {
 	}
 	assert upcast_node_name(tagged) == 'second'
 }
+
+struct UpcastOuter {
+	UpcastTag
+	UpcastTagged
+}
+
+fn test_nested_second_embed_call_arg() {
+	outer := &UpcastOuter{UpcastTag{1}, UpcastTagged{UpcastTag{2}, UpcastNode{'nested'}}}
+	assert upcast_node_name(outer) == 'nested'
+	assert upcast_node_value_name(*outer) == 'nested'
+}

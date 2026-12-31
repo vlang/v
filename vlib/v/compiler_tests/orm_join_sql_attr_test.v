@@ -1,27 +1,9 @@
 import maps
 import os
-import v.tempname
-
-fn orm_join_sql_attr_run(name string, src string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	src_path := os.join_path(root, 'main.v')
-	os.write_file(src_path, src) or { panic(err) }
-	bin_path := os.join_path(root, 'program')
-	// Some cases count calls through `__global` variables.
-	compile := os.exec([@VEXE, '-enable-globals', src_path, '-b', 'c', '-o', bin_path])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin_path])
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
-}
+import v.compiler_tests.testdir
 
 fn orm_join_sql_attr_compile(name string, src string) os.Result {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_${name}') or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -38,8 +20,7 @@ fn orm_join_sql_attr_write_project_file(root string, rel string, src string) {
 }
 
 fn orm_join_sql_attr_run_batch(cases map[string]string) {
-	root := os.join_path(os.vtmp_dir(), 'v_orm_sql_attr_batch_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_orm_sql_attr_batch') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	mut imports := []string{cap: cases.len}
 	mut calls := []string{cap: cases.len}
@@ -62,26 +43,35 @@ fn orm_join_sql_attr_run_batch(cases map[string]string) {
 	}
 }
 
-fn orm_join_sql_attr_run_project(name string, files map[string]string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_project_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
+const orm_table_dir = testdir.create('v_orm_tables') or { panic(err) }
+
+fn testsuite_end() {
+	os.rmdir_all(orm_table_dir) or {}
+}
+
+// Build on first use so both tests can run independently.
+fn run_orm_table_case(name string) ! {
+	bin := os.join_path(orm_table_dir, 'program' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		os.write_file(os.join_path(orm_table_dir, 'v.mod'), "Module { name: 'orm_imported_table_resolution' }\n")!
+		for rel, source in orm_table_files() {
+			orm_join_sql_attr_write_project_file(orm_table_dir, rel, source)
+		}
+		compile := os.exec([@VEXE, orm_table_dir, '-b', 'c', '-o', bin])
+		assert compile.exit_code == 0, compile.output
 	}
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: '${name}' }\n") or { panic(err) }
-	for rel, src in files {
-		orm_join_sql_attr_write_project_file(root, rel, src)
-	}
-	bin_path := os.join_path(root, 'program')
-	compile := os.exec([@VEXE, os.join_path(root, 'main.v'), '-b', 'c', '-o', bin_path])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin_path])
+	run := os.exec([bin, name])
 	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
+	assert run.output.trim_space() == '', run.output
 }
 
 fn test_v_orm_update_call_and_cast_values() {
-	out := orm_join_sql_attr_run('orm_update_call_and_cast_values', "import db.sqlite
+	run_orm_table_case('updates')!
+}
+
+const orm_update_source = "module main
+
+import db.sqlite
 import encoding.html
 
 // `Table` intentionally collides with orm.Table. The generic specialization
@@ -173,17 +163,10 @@ fn update_with_selectors_and_casts() {
 	assert cast_rows.len == 1
 	assert cast_rows[0].name == '<Ada>'
 }
-
-fn main() {
-	update_with_function_call()
-	update_with_selectors_and_casts()
-}
-")
-	assert out == ''
-}
+"
 
 fn test_v_static_where_and_join_sql_attribute_regressions() {
-	mut static_cases := {
+	mut runtime_cases := {
 		'orm_limit_zero':            "import db.sqlite
 
 struct LimitUser {
@@ -391,7 +374,7 @@ fn main() {
 	assert invalid_result.exit_code != 0
 	assert invalid_result.output.contains("ORM: left side of the `==` expression must be one of the `InvalidWhereUser`'s fields"), invalid_result.output
 
-	maps.merge_in_place(mut static_cases, {
+	maps.merge_in_place(mut runtime_cases, {
 		'orm_signed_static_where':        "import db.sqlite
 
 struct SignedScoreUser {
@@ -761,7 +744,7 @@ fn main() {
 "
 	})
 
-	static_cases['orm_generic_after_select'] = "import db.sqlite
+	runtime_cases['orm_generic_after_select'] = "import db.sqlite
 
 struct FirstGenericSqlRow[T] {
 	id int @[primary]
@@ -799,7 +782,7 @@ fn main() {
 }
 "
 
-	static_cases['orm_grouped_local_model'] = "import db.sqlite
+	runtime_cases['orm_grouped_local_model'] = "import db.sqlite
 
 struct GroupItem {
 	id int @[primary]
@@ -829,9 +812,7 @@ fn main() {
 }
 "
 
-	orm_join_sql_attr_run_batch(static_cases)
-
-	mut runtime_cases := {
+	maps.merge_in_place(mut runtime_cases, {
 		'orm_dynamic_is_rejects_non_null':   "import db.sqlite
 
 struct DynamicIsUser {
@@ -1182,7 +1163,7 @@ fn main() {
 	assert rows[0].name == 'Ada'
 }
 "
-	}
+	})
 
 	runtime_cases['orm_optional_relation_where'] = 'import db.sqlite
 
@@ -1840,7 +1821,70 @@ fn main() {
 }
 "
 
-	imported_tables_out := orm_join_sql_attr_run_project('orm_imported_table_resolution', {
+	run_orm_table_case('imports')!
+
+	runtime_cases['orm_join_sql_attr'] = "import db.sqlite
+
+struct RenamedDepartment {
+	dept_id int @[primary; sql: 'id']
+	dept_name string
+}
+
+struct RenamedDepartmentUser {
+	user_id int @[primary]
+	user_name string
+	department_id int
+}
+
+fn main() {
+	mut db := sqlite.connect(':memory:') or { panic(err) }
+	defer {
+		db.close() or {}
+	}
+
+	sql db {
+		create table RenamedDepartment
+		create table RenamedDepartmentUser
+	}!
+
+	department := RenamedDepartment{
+		dept_id: 7
+		dept_name: 'Engineering'
+	}
+	user := RenamedDepartmentUser{
+		user_id: 1
+		user_name: 'Alice'
+		department_id: 7
+	}
+
+	sql db {
+		insert department into RenamedDepartment
+		insert user into RenamedDepartmentUser
+	}!
+
+	users := sql db {
+		select from RenamedDepartmentUser
+		join RenamedDepartment on RenamedDepartmentUser.department_id == RenamedDepartment.dept_id
+	}!
+
+	assert users.len == 1
+	assert users[0].user_name == 'Alice'
+
+	reversed_users := sql db {
+		select from RenamedDepartmentUser
+		join RenamedDepartment on RenamedDepartment.dept_id == RenamedDepartmentUser.department_id
+	}!
+
+	assert reversed_users.len == 1
+	assert reversed_users[0].user_name == 'Alice'
+}
+"
+	orm_join_sql_attr_run_batch(runtime_cases)
+}
+
+fn orm_table_files() map[string]string {
+	return {
+		'updates.v':                 orm_update_source
 		'foo/foo.v':                 "module foo
 
 @[table: 'foo_users']
@@ -1964,68 +2008,18 @@ fn check_import_alias_table_resolution() ! {
 }
 
 fn main() {
-	check_qualified_table_attributes()!
-	check_import_alias_table_resolution()!
+	match arguments()[1] {
+		"updates" {
+			update_with_function_call()
+			update_with_selectors_and_casts()
+		}
+		"imports" {
+			check_qualified_table_attributes()!
+			check_import_alias_table_resolution()!
+		}
+		else { panic("unknown ORM table case") }
+	}
 }
 '
-	})
-	assert imported_tables_out == ''
-
-	runtime_cases['orm_join_sql_attr'] = "import db.sqlite
-
-struct RenamedDepartment {
-	dept_id int @[primary; sql: 'id']
-	dept_name string
-}
-
-struct RenamedDepartmentUser {
-	user_id int @[primary]
-	user_name string
-	department_id int
-}
-
-fn main() {
-	mut db := sqlite.connect(':memory:') or { panic(err) }
-	defer {
-		db.close() or {}
 	}
-
-	sql db {
-		create table RenamedDepartment
-		create table RenamedDepartmentUser
-	}!
-
-	department := RenamedDepartment{
-		dept_id: 7
-		dept_name: 'Engineering'
-	}
-	user := RenamedDepartmentUser{
-		user_id: 1
-		user_name: 'Alice'
-		department_id: 7
-	}
-
-	sql db {
-		insert department into RenamedDepartment
-		insert user into RenamedDepartmentUser
-	}!
-
-	users := sql db {
-		select from RenamedDepartmentUser
-		join RenamedDepartment on RenamedDepartmentUser.department_id == RenamedDepartment.dept_id
-	}!
-
-	assert users.len == 1
-	assert users[0].user_name == 'Alice'
-
-	reversed_users := sql db {
-		select from RenamedDepartmentUser
-		join RenamedDepartment on RenamedDepartment.dept_id == RenamedDepartmentUser.department_id
-	}!
-
-	assert reversed_users.len == 1
-	assert reversed_users[0].user_name == 'Alice'
-}
-"
-	orm_join_sql_attr_run_batch(runtime_cases)
 }

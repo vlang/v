@@ -736,3 +736,63 @@ fn test_every_way_of_writing_a_rune_gives_the_same_bytes() {
 		assert [r].string().hex() == expected, 'rune 0x${u32(r):x}'
 	}
 }
+
+fn test_str_and_free() {
+	mut empty := strings.new_builder(0)
+	assert unsafe { empty.str_and_free() } == ''
+	assert empty.len == 0
+	assert empty.cap == 0
+
+	mut cleared := strings.new_builder(32)
+	cleared.write_string('temp')
+	cleared.clear()
+	assert unsafe { cleared.str_and_free() } == ''
+	assert cleared.len == 0
+	assert cleared.cap == 0
+
+	mut sb := strings.new_builder(16)
+	sb.write_string('hello ')
+	sb.write_decimal(42)
+	res := unsafe { sb.str_and_free() }
+	assert res == 'hello 42'
+	assert sb.len == 0
+	assert sb.cap == 0
+	assert sb.data == unsafe { nil }
+	// Builder remains safe to discard or reuse from empty state.
+	sb.write_string('next')
+	assert unsafe { sb.str_and_free() } == 'next'
+
+	mut full := strings.new_builder(3)
+	full.write_string('a\x00b')
+	assert full.len == full.cap
+	assert unsafe { full.str_and_free() } == 'a\x00b'
+	assert full.cap == 0
+
+	// Consuming a borrowed slice leaves its parent's storage intact.
+	mut parent := strings.new_builder(8)
+	parent.write_string('abcdef')
+	mut slice_b := unsafe { parent[1..4] }
+	assert unsafe { slice_b.str_and_free() } == 'bcd'
+	assert unsafe { parent.str_and_free() } == 'abcdef'
+}
+
+fn test_builder_fast_paths_and_self_overlap() {
+	mut b := strings.new_builder(32)
+	b.write_u8(`a`)
+	b.write_byte(`b`)
+	unsafe { b.write_ptr(c'c', 1) }
+	assert b.len == 3
+	b.writeln('de')
+	assert b.str() == 'abcde\n'
+	assert b.str() == ''
+
+	// Overlapping slice write_ptr into unused/existing capacity must remain safe.
+	b.write_string('hello world')
+	unsafe { b.write_ptr(&u8(b.data) + 6, 5) }
+	assert b.str() == 'hello worldworld'
+
+	// Growing writeln past initial capacity.
+	mut small := strings.new_builder(4)
+	small.writeln('0123456789')
+	assert small.str() == '0123456789\n'
+}

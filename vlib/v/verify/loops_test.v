@@ -182,7 +182,7 @@ fn test_range_loop_bindings_are_scoped_in_project_call_resolution() ! {
 
 fn test_symbolic_ranges_and_array_iteration_generation() ! {
 	for bits in [32, 64] {
-		program := generate('symbolic.v', 'fn f(n int) {
+		program := generate('symbolic.v', 'fn f(n int) requires n <= 4 {
 			for _ in 0 .. 60 {}
 			for i in 0 .. n { assert i >= 0 }
 		}', bits)!
@@ -266,9 +266,8 @@ fn test_expanded_loop_control_and_coverage_solver_when_available() ! {
 		post := bounded.obligations.last()
 		assert post.description.starts_with('postcondition')
 		assert check(post, config)!.status == .disproved
-		coverage := bounded.obligations.filter(it.description.starts_with('symbolic loop expansion'))
-		assert coverage.len == 1
-		assert check(coverage[0], config)!.status == .disproved
+		// Nothing limits `n`, so the second loop is not expanded.
+		assert !bounded.obligations.any(it.description.starts_with('symbolic loop expansion'))
 		early_break := generate('loop_break.v', 'fn f(n int) {
 			for _ in 0 .. 63 {}
 			for _ in 0 .. n { break }

@@ -80,10 +80,13 @@ fn test_vschannel_handshake_retry_preserves_request_and_validation() {
 }
 
 fn test_vschannel_retry_does_not_replay_post_send_or_certificate_errors() {
-	for err in [vschannel_request_error(-2146893048), vschannel_handshake_error(-2146893019)] {
+	// SEC_E_INVALID_TOKEN keeps its code; SEC_E_UNTRUSTED_ROOT is a certificate
+	// rejection, reported with the code net.mbedtls uses for one.
+	codes := [-2146893048, net.err_tls_certificate_invalid_code]
+	for i, err in [vschannel_request_error(-2146893048), vschannel_handshake_error(-2146893019)] {
 		vschannel_retry_handshake(&Request{ max_retries: 1 }, 1, .post, '127.0.0.1', '/',
 			'payload', Header{}, err) or {
-			assert err.code() in [-2146893048, -2146893019]
+			assert err.code() == codes[i]
 			continue
 		}
 		assert false, 'a non-handshake invalid token or certificate error must propagate'

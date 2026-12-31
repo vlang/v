@@ -34,7 +34,25 @@ fn next_input_byte(mut reader XMLInput, mut buf []u8) !u8 {
 
 fn (mut reader XMLInput) read(mut buf []u8) !int {
 	if reader.stream != unsafe { nil } {
-		return reader.stream.read(mut buf)
+		// Markup may span several reads. Keep a partial count at EOF so the
+		// caller can report which token was incomplete.
+		mut n := 0
+		for n < buf.len {
+			more := reader.stream.read(mut buf[n..]) or {
+				if n > 0 && (err is io.Eof || err is os.Eof) {
+					break
+				}
+				return err
+			}
+			if more == 0 {
+				break
+			}
+			if more < 0 || more > buf.len - n {
+				return error('Invalid XML reader byte count.')
+			}
+			n += more
+		}
+		return n
 	}
 	if reader.position >= reader.source.len {
 		return io.Eof{}

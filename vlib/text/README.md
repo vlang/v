@@ -47,6 +47,9 @@ from the span-fill structure of `vlib/x/ttf/render_bmp.v` in the V tree.
 `font/stbtt.c.v` keeps its historical name and public API but no longer calls
 stb_truetype.
 
+CID-keyed CFF1 fonts are not yet supported. Loading a face with unreadable
+CFF1 outlines returns an error rather than silently rendering empty glyphs.
+
 ## Memory without a garbage collector
 
 Built with `-gc none`, alone or with `-ownership`, the module releases the

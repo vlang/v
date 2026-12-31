@@ -76,6 +76,10 @@ pub fn encode(manifest Manifest) string {
 	if manifest.value_semantics {
 		b.writeln('\tvalue_semantics: true')
 	}
+	if manifest.memory != '' {
+		b.write_string('\tmemory: ')
+		b.writeln(quote(manifest.memory))
+	}
 	b.write_string('\tdependencies: ')
 	encode_array(mut b, manifest.dependencies)
 	if manifest.catalog.len > 0 {

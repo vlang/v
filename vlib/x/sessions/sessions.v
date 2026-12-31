@@ -1,10 +1,11 @@
 module sessions
 
+import crypto.rand
 import crypto.sha256
 import crypto.hmac
 import encoding.base64
+import encoding.hex
 import net.http
-import rand
 import time
 
 const session_id_length = 32
@@ -12,7 +13,10 @@ const session_id_length = 32
 // new_session_id creates and returns a random session id and its signed version.
 // You can directly use the signed version as a cookie value
 pub fn new_session_id(secret []u8) (string, string) {
-	sid := rand.hex(session_id_length)
+	random := rand.bytes(session_id_length / 2) or {
+		panic('new_session_id: failed to read random bytes: ${err}')
+	}
+	sid := hex.encode(random, hex.EncodeParams{})
 
 	hashed := hmac.new(secret, sid.bytes(), sha256.sum, sha256.block_size)
 
@@ -139,13 +143,18 @@ pub fn (mut s Sessions[T]) destroy[X](mut ctx X) ! {
 	}
 }
 
-// logout destroys the data for the current session and removes the session id Cookie.
+// logout destroys the session and expires its cookie with the configured path and domain.
 pub fn (mut s Sessions[T]) logout[X](mut ctx X) ! {
 	s.destroy(mut ctx)!
 	ctx.set_cookie(http.Cookie{
-		name:    s.cookie_options.cookie_name
-		value:   ''
-		expires: time.unix(0)
+		name:      s.cookie_options.cookie_name
+		value:     ''
+		expires:   time.unix(0)
+		domain:    s.cookie_options.domain
+		path:      s.cookie_options.path
+		secure:    s.cookie_options.secure
+		http_only: s.cookie_options.http_only
+		same_site: s.cookie_options.same_site
 	})
 }
 
@@ -198,7 +207,11 @@ pub fn (s &Sessions[T]) get_session_id[X](ctx X) ?string {
 		// check the Set-Cookie headers on the response for a session id
 		for cookie in ctx.res.cookies() {
 			if cookie.name == s.cookie_options.cookie_name {
-				return cookie.value
+				sid, valid := verify_session_id(cookie.value, s.secret)
+				if valid {
+					return sid
+				}
+				return none
 			}
 		}
 

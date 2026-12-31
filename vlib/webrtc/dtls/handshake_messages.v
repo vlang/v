@@ -214,6 +214,10 @@ fn (mut c Conn) apply_server_message(message HandshakeMessage) !bool {
 			// to record.
 		}
 		ServerHelloDone {
+			if c.remote_certificate == none || !c.key_exchange_verified {
+				return c.reject_handshake(alert_handshake_failure,
+					'the server flight ended without a certificate and a verified key exchange')
+			}
 			return true
 		}
 		else {
@@ -228,12 +232,25 @@ fn (mut c Conn) apply_server_message(message HandshakeMessage) !bool {
 }
 
 // apply_client_message folds one message of the client's flight into our state.
+//
+// The flight is Certificate, ClientKeyExchange, CertificateVerify, Finished
+// (RFC 5246 section 7.3). collect_handshake has already put the messages in
+// message_seq order, so what is checked here is the order the client chose and
+// not the order its datagrams arrived in.
 fn (mut c Conn) apply_client_message(message HandshakeMessage) ! {
 	match message {
 		CertificateMessage {
 			c.accept_peer_certificate(message)!
 		}
 		ClientKeyExchange {
+			if c.remote_certificate == none {
+				return c.reject_handshake(alert_handshake_failure,
+					'the client sent no certificate')
+			}
+			if c.peer_ecdh != none {
+				return c.reject_handshake(alert_unexpected_message,
+					'the client sent a second ClientKeyExchange')
+			}
 			share := parse_peer_point(message.public_key) or {
 				c.send_alert(alert_illegal_parameter)
 				return ConnError{
@@ -242,21 +259,21 @@ fn (mut c Conn) apply_client_message(message HandshakeMessage) ! {
 				}
 			}
 			c.set_peer_share(share)
-			// Derive here, not later: RFC 7627's session hash covers the
-			// handshake up to and including this message, and collect_handshake
-			// has just appended it. Waiting until the ChangeCipherSpec would
-			// hash the CertificateVerify in as well, and the client would have
-			// computed something different.
-			c.derive_secrets()!
+			// RFC 7627's session hash covers the handshake up to and including
+			// this message. Hashing the CertificateVerify in as well would give a
+			// secret the client did not compute.
+			c.derive_secrets(c.transcript_at_client_key_exchange)!
 		}
 		CertificateVerify {
+			if c.peer_ecdh == none || c.certificate_verified {
+				return c.reject_handshake(alert_unexpected_message,
+					'the client sent a CertificateVerify out of order')
+			}
 			c.verify_certificate_verify(message)!
 		}
 		else {
-			return ConnError{
-				reason: .handshake_failure
-				detail: 'unexpected ${message.handshake_type()} from the client'
-			}
+			return c.reject_handshake(alert_unexpected_message,
+				'unexpected ${message.handshake_type()} from the client')
 		}
 	}
 }
@@ -269,8 +286,13 @@ fn (mut c Conn) apply_client_message(message HandshakeMessage) ! {
 // matches one that arrived over a channel the application already trusts. If
 // this check does not happen, nothing authenticates the peer at all.
 fn (mut c Conn) accept_peer_certificate(message CertificateMessage) ! {
+	if c.remote_certificate != none {
+		return c.reject_handshake(alert_unexpected_message, 'the peer sent a second Certificate')
+	}
 	if message.certificates.len == 0 {
-		c.send_alert(alert_bad_certificate)
+		// An empty list is how a client says it has no certificate, and
+		// handshake_failure is the answer RFC 5246 section 7.4.6 gives.
+		c.send_alert(alert_handshake_failure)
 		return ConnError{
 			reason: .bad_certificate
 			detail: 'the peer sent an empty certificate chain'
@@ -350,6 +372,7 @@ fn (mut c Conn) accept_server_key_exchange(message ServerKeyExchange) ! {
 		}
 	}
 	c.set_peer_share(share)
+	c.key_exchange_verified = true
 }
 
 // verify_certificate_verify checks that the peer signed the transcript with the
@@ -376,6 +399,7 @@ fn (mut c Conn) verify_certificate_verify(message CertificateVerify) ! {
 			detail: 'the CertificateVerify did not verify; the peer does not hold the key for its certificate'
 		}
 	}
+	c.certificate_verified = true
 }
 
 // set_peer_share records the peer's key share, in place of any earlier one.
@@ -395,8 +419,9 @@ fn parse_peer_point(point []u8) ?ecdsa.PublicKey {
 	return ecdsa.PublicKey.from_uncompressed_bytes(point, nid: .prime256v1) or { none }
 }
 
-// derive_secrets computes the master secret from the two key shares.
-fn (mut c Conn) derive_secrets() ! {
+// derive_secrets computes the master secret from the two key shares. The
+// transcript is the handshake up to and including the ClientKeyExchange.
+fn (mut c Conn) derive_secrets(transcript []u8) ! {
 	if c.master_secret.len > 0 {
 		return
 	}
@@ -421,7 +446,7 @@ fn (mut c Conn) derive_secrets() ! {
 	c.master_secret = if c.use_extended_master {
 		// RFC 7627: derive from the transcript rather than the randoms, which
 		// stops two connections being made to share a master secret.
-		extended_master_secret(pre_master_secret, c.transcript_hash())
+		extended_master_secret(pre_master_secret, transcript_hash_of(transcript))
 	} else {
 		master_secret(pre_master_secret, client_random, server_random)
 	}
