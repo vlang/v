@@ -160,6 +160,12 @@ build defines. Use explicit input files when other build selectors are needed.
   literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.
 - Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
   `in` and `!in` for arrays of strings, integers or enums.
+  Pass a local dynamic array to a read-only parameter such as `chunks &[][]Item` with
+  `process(chunks)` or `process(&chunks)`. A reference points to the array variable, so
+  appending to the variable before reading the reference exposes the updated array.
+  In `unsafe`, a worker can recover a reference with `&[][]Item(ptr)` from a `voidptr`
+  taken with `voidptr(&chunks)`. Keep the variable alive until the worker has finished.
+  Use `*chunks` to read the array. Direct indexing of a stored pointer requires `unsafe`.
   Internal `array` parameters in `builtin`, `os`, `strconv` and `sync` accept dynamic arrays of
   integers and booleans. They receive a packed copy with `.len`, `.element_size` and
   `.data` (in an `unsafe` block). Changes to the copy do not affect the source array.
@@ -184,6 +190,8 @@ build defines. Use explicit input files when other build selectors are needed.
   Maps with `string`, `int`, `u32` or `u64` keys can hold arrays of maps with those key types
   and integer, boolean or string values or arrays of these, as in
   `map[string][]map[string][]string`.
+  These four key types also support two-dimensional arrays of integers, booleans or
+  strings as values, as in `map[u32][][]u32`.
   An `i32` key can index integer, boolean and string values or an inner map with these
   values and one of the four keys above, as in `map[i32]map[string]string`.
   Two-level maps also accept the four original key types at each level, as in `map[u32]map[u32]int`
@@ -259,7 +267,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Spawned workers inherit the entry thread’s storage.
   The entry point initializes storage before running each module's `fn init()` once,
   with imported modules first. Globals, call-initialized constants and module initializers
-  share a limit of 255 startup slots. A constant initialized with a local struct's defaults,
+  share a limit of 2048 startup slots. A constant initialized with a local struct's defaults,
   such as `const empty_node_value = Node{}`, also uses one slot. The struct can be declared
   later in the module. A second constant such as `const empty_node_ptr = &empty_node_value`
   can reference that storage without another slot. A field of type `&Node` can use the

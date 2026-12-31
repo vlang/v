@@ -422,6 +422,15 @@ GPU uint integer_shift(uint type) {
            type == I16 || type == U16 ? 1 : 0;
 }
 
+// Append replaces the array allocation. A reference points to the slot
+// holding that allocation so that reads always observe the current header.
+GPU void read_array_slot(LOCAL Builder &c) {
+    pop_value(c, 0);
+    emit(c, 0xf9400000); // ldr x0, [x0]
+    emit(c, Push);
+    c.type = array_pointee(c.type);
+}
+
 GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
     uint op = pending.kind;
     if ((op == Contains || op == NotContains) && map_pointer(c.type)) c.type = map_pointee(c.type);
@@ -437,7 +446,8 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
                 c.type = Reference + (c.type - RecordLink);
             }
             emit(c, Push);
-        } else if (map_pointer(c.type)) c.type = map_pointee(c.type);
+        } else if (array_pointer(c.type)) read_array_slot(c);
+        else if (map_pointer(c.type)) c.type = map_pointee(c.type);
         else if (sum_ref(c.type)) c.type = SumBase + sum_id(c.type);
         else return 18;
         return 0;
@@ -2258,6 +2268,17 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (slot >= 0) {
                     // Borrow the local for a call or a conditional output pointer.
                     uint local_type = c.types[slot];
+                    if (array_type(local_type)) {
+                        if (!c.unsafe_depth && (!depth || (ops[depth-1].kind != Invoke &&
+                            ops[depth-1].kind != InvokePointer))) return 21;
+                        c.type = array_address_type(local_type);
+                        if (!c.type) return 18;
+                        local_address(c, uint(slot));
+                        c.i += 2;
+                        emit(c, Push);
+                        operand = false;
+                        continue;
+                    }
                     if (native_record(local_type) && depth &&
                         (ops[depth-1].kind == Invoke || ops[depth-1].kind == InvokePointer)) {
                         load_local(c, uint(slot), 0);
@@ -2593,15 +2614,25 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 int slot = lookup(c, c.i);
                 if (slot < 0) return 9;
                 c.type = c.types[slot];
-                if (c.type == Timespec) {
+                if (array_type(c.type) && depth && (t[c.i+1].kind == ',' || t[c.i+1].kind == ')') &&
+                    (ops[depth-1].kind == Invoke || ops[depth-1].kind == InvokePointer) &&
+                    array_pointer(literal_context(c, ops[depth-1]))) {
+                    c.type = array_address_type(c.type);
+                    if (!c.type) return 18;
+                    local_address(c, uint(slot));
+                } else if (c.type == Timespec) {
                     // Keep literal timespec locals on the stack until a value escapes.
                     local_address(c, uint(slot));
                     c.type = CTimespec;
                 } else load_local(c, uint(slot), 0);
-                // Only borrowed parameters allow direct map indexing.
-                // Stored pointers require an explicit dereference.
-                if (map_pointer(c.type) && t[c.i+1].kind == '[' &&
-                    uint(slot) < c.b.functions[c.function_id].argc) c.type = map_pointee(c.type);
+                // Borrowed parameters allow direct indexing.
+                if (t[c.i+1].kind == '[' && uint(slot) < c.b.functions[c.function_id].argc) {
+                    if (map_pointer(c.type)) c.type = map_pointee(c.type);
+                    else if (array_pointer(c.type)) {
+                        emit(c, 0xf9400000);
+                        c.type = array_pointee(c.type);
+                    }
+                }
                 if (native_record(c.type) && t[c.i+1].kind != '.') native_storage(c, c.type, true);
             } else return 8;
             c.i++;
@@ -2622,6 +2653,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 emit(c, Store | ((c.locals+j) << 10) | j);
             }
             return c.error;
+        }
+        if (array_pointer(c.type) && (k == '.' || k == '[')) {
+            if (k == '[' && !c.unsafe_depth) return 21;
+            read_array_slot(c);
         }
         if (k == '.' && word(c.b, c.i+1, "wait") && (thread_type(c.type) ||
             (array_type(c.type) && thread_type(element_type(c.type))))) {

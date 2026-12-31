@@ -3097,6 +3097,121 @@ fn main() {
 	}
 }
 
+fn test_metal_checker_array_references() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_chunks_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		checker := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'types', 'checker_parallel.v'))!
+		header := 'module main\n' + source_block(checker, 'struct CheckWorkItem {')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'worker')
+		// Keep the original address across append, including for an indirect mut parameter.
+		os.write_file(input, header + '
+fn chunk_cost(chunks &[][]CheckWorkItem, i int) int {
+	chunk := unsafe { chunks[i] }
+	mut cost := 0
+	for item in chunk {
+		cost += item.cost + 1
+	}
+	return cost + chunks.len
+}
+
+fn restored(ptr voidptr, index int) int {
+	chunks := unsafe { &[][]CheckWorkItem(ptr) }
+	return chunk_cost(chunks, index)
+}
+
+fn total(items []CheckWorkItem) int {
+	mut n := 0
+	for item in items { n += item.cost }
+	return n
+}
+
+fn from_items(ptr voidptr) int {
+	items := unsafe { &[]CheckWorkItem(ptr) }
+	return total(*items)
+}
+
+fn borrow(mut items []CheckWorkItem) int {
+	addr := unsafe { voidptr(&items) }
+	items << CheckWorkItem{cost: 11}
+	return from_items(addr)
+}
+
+fn main() {
+	mut chunks := [][]CheckWorkItem{}
+	chunks << [CheckWorkItem{cost: 7}]
+	address := unsafe { voidptr(&chunks) }
+	chunks << [CheckWorkItem{cost: 2}, CheckWorkItem{cost: 3}]
+	println(restored(address, 1))
+	println(chunk_cost(&chunks, 0))
+	println(chunk_cost(chunks, 1))
+	mut items := [CheckWorkItem{cost: 5}]
+	println(borrow(mut items))
+	println(items.len)
+}')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '9\n10\n9\n16\n2'
+		for invalid in [
+			'items := [1] read(&items)',
+			'items := [[1]] read(items)',
+			'items := []CheckWorkItem{} read(items)',
+			'items := [2]int{} read(&items)',
+			'ptr := unsafe { nil } read(&[][]CheckWorkItem(ptr))',
+			'read(unsafe { &[][]CheckWorkItem(1) })',
+			'items := [][]CheckWorkItem{} p := unsafe { &items } println(p[0].len)',
+		] {
+			os.write_file(input, header + 'fn read(chunks &[][]CheckWorkItem) { println(chunks.len) }\nfn main() { ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_type_parameter_classes() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_classes_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'classes')
+		os.write_file(input, "module main
+
+fn classes_for(key u32, options []u32) map[u32][][]u32 {
+	mut classes := map[u32][][]u32{}
+	classes[key] = [options.clone(), [u32(23)]]
+	return classes
+}
+
+fn main() {
+	key := u32(42)
+	classes := classes_for(key, [u32(3), u32(8)])
+	println(classes[key].len)
+	println(classes[key][0][1] == u32(8))
+	println(classes[u32(9)].len)
+	for name, groups in classes {
+		println(name == key)
+		println(groups[1][0] == u32(23))
+	}
+	mut table := map[string]map[int][][]string{}
+	table['a'][1] = [['b']]
+	println(table['a'][1][0][0])
+}")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '2\ntrue\n0\ntrue\ntrue\nb'
+		for invalid in ['[u32(1)]', '[[1]]', '[[[u32(1)]]]'] {
+			os.write_file(input, 'fn main() { mut m := map[u32][][]u32{} m[u32(0)] = ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_checker_register_pressure() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_pressure_${os.getpid()}')
@@ -3253,6 +3368,59 @@ fn main() {
 			os.write_file(input, 'module main\n' + make_key + invalid)!
 			build(input, program + '.o') or { continue }
 			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_large_startup_frame() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_large_startup_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		mut lines := ['module main', 'const first = resolve()']
+		// Place a forward dependency across the old slot limit. Check both
+		// sides of the page boundary and the largest scaled load offset.
+		for count in [255, 256, 257, 2048] {
+			for i in lines.len - 1 .. count - 1 {
+				lines << "const item_${i} = identity('${i}')"
+			}
+			os.write_file(input, lines.join('\n') + "
+const last = finish()
+fn resolve() string {
+	println('resolve')
+	return last
+}
+fn finish() string {
+	println('finish')
+	return 'ready'
+}
+fn identity(value string) string { return value }
+fn main() {
+	println(first)
+	println(item_1)
+	println(item_${count-2})
+	println(last)
+}")!
+			build(input, program)!
+			run := os.exec([program])
+			assert run.exit_code == 0, run.output
+			assert run.output.trim_space() == 'finish\nresolve\nready\n1\n${count - 2}\nready'
+		}
+		for extra, expected in {
+			'const last = resolve()':                                  'cyclic constant initializer'
+			"const last = identity('ok')\nconst overflow = resolve()": 'compiler capacity exceeded'
+		} {
+			os.write_file(input, lines.join('\n') + '\n' + extra + '
+fn resolve() string { return last }
+fn identity(value string) string { return value }
+fn main() { println(first) }')!
+			build(input, program + '.o') or {
+				assert err.msg().contains(expected), err.msg()
+				continue
+			}
+			assert false, 'expected ${expected}'
 		}
 	}
 }
