@@ -17220,6 +17220,10 @@ fn (mut tc TypeChecker) ownership_mark_array_literal_local_clone(elem_id flat.No
 	if kind != .ident && (!in_loop || kind !in [.selector, .index]) {
 		return false
 	}
+	// A string range (`s[1..3]`) is a new string, which moves into the literal.
+	if tc.ownership_expr_is_owned_string_range(clean_id) {
+		return false
+	}
 	mut st := tc.ownership_state()
 	if !in_loop && tc.ownership_expr_ident_name(clean_id) !in st.owned_vars {
 		return false
