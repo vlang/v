@@ -464,7 +464,8 @@ enum ValueType {
     FixedRecordBase = 48 * ArrayUnit, FixedSumBase = FixedRecordBase + 16 * ArrayUnit,
     StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedUnit = 1 << 17,
-    FixedBase = ArrayUnit + Reference + FixedUnit, MatrixBase = FixedBase + 11 * FixedUnit,
+    MatrixBase = ArrayUnit + Reference + SumBase, FixedBase = ArrayUnit + Reference + FixedUnit,
+    FixedTags = 12, FixedEnd = FixedBase + FixedTags * FixedUnit,
     FixedSumRefBase = FixedSumBase + 16 * ArrayUnit, FixedRecordRefBase = FixedSumRefBase + 16 * ArrayUnit,
     Opaque = FixedRecordRefBase + 16 * ArrayUnit, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, VoidptrPointer, StringPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
     // V pointers carry declaration IDs. Named C pointers carry token indices.
@@ -483,14 +484,11 @@ GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
 // A named byte array keeps its declaration id for method lookup while
 // using ordinary array slots for elements, length and iteration.
 GPU bool named_bytes(uint type) { return type >= ByteArrayBase && type < ByteArrayBase + 65536; }
-// Fixed scalar arrays follow the 65536 possible record reference arrays.
-// Keep length minus one in the low 17 bits and leave the next array rank untouched.
-static_assert(Record + SumBase <= Reference && FixedBase >= ArrayUnit + Reference + SumBase &&
-              MatrixBase + FixedUnit <= 2 * ArrayUnit, "array type overlap");
-
-// The last fixed-array tag packs a scalar tag, six column bits and
-// five row bits. Indexing the outer array recovers an ordinary fixed row.
-GPU bool matrix_type(uint type) { return type >= MatrixBase && type < MatrixBase + FixedUnit; }
+// Pack matrices in the gap after record reference arrays. Each scalar
+// tag needs six column bits and five row bits. Flat arrays use 17 length bits.
+static_assert(MatrixBase + (FixedTags << 11) <= FixedBase && FixedEnd <= 2 * ArrayUnit,
+              "array type overlap");
+GPU bool matrix_type(uint type) { return type >= MatrixBase && type < MatrixBase + (FixedTags << 11); }
 
 // Fixed records, sums and their references use 12 length bits and a 16-bit declaration id.
 GPU bool fixed_records(uint type) { return type >= FixedRecordBase && type < FixedSumBase; }
@@ -501,7 +499,7 @@ GPU uint fixed_length(uint type) {
     if (type >= FixedRecordBase && type < Opaque) return ((type >> 16) & 4095) + 1;
     if (matrix_type(type)) return (type & 31) + 1;
     // Store length minus one below the element tag.
-    return type >= FixedBase && type < MatrixBase ? (type & (FixedUnit-1)) + 1 : 0;
+    return type >= FixedBase && type < FixedEnd ? (type & (FixedUnit-1)) + 1 : 0;
 }
 
 GPU uint fixed_tag(uint type) {
@@ -516,6 +514,7 @@ GPU uint fixed_tag(uint type) {
         case U32: return 8 * FixedUnit;
         case Bool: return 9 * FixedUnit;
         case I8: return 10 * FixedUnit;
+        case F64: return 11 * FixedUnit;
         default: return 0;
     }
 }
@@ -543,6 +542,7 @@ GPU uint element_type(uint type) {
             case 8: return U32;
             case 9: return Bool;
             case 10: return I8;
+            case 11: return F64;
             default: return Int;
         }
     }
@@ -850,7 +850,7 @@ GPU uint fixed_element(Input b, LOCAL uint &i, uint file) {
     if (word(b, i, "thread")) return ThreadBase;
     if (word(b, i, "voidptr")) return OpaqueSlot;
     if (word(b, i, "string")) return Str;
-    uint scalar = integer_type(b, i);
+    uint scalar = numeric_type(b, i);
     if (scalar || b.tokens[i].kind != Name) return scalar;
     uint id = named_decl(b, i, file);
     if (id == ~0u) return Void;
@@ -1467,6 +1467,8 @@ GPU_NOINLINE uint field_default(Input b, uint i, uint type) {
     if (signed_type(type) || unsigned_type(type)) {
         if (b.tokens[i].kind == Name) {
             if (b.tokens[i+1].kind == '.' && b.tokens[i+2].kind == Name) i += 2;
+            if (b.tokens[i+1].kind == '(' && b.tokens[i+2].kind == RuneLit &&
+                b.tokens[i+3].kind == ')' && integer_type(b, i) == type) return i+4;
             if (!integer_alias(type) || b.tokens[i+1].kind != '(') return i+1;
             // Alias literal defaults, including a qualified cast like flat.NodeId(-1).
             i += 2;
@@ -1958,9 +1960,9 @@ GPU_NOINLINE void resolve_constants(Input b) {
     }
 }
 
-// Metal has no native double. Keep the decimal as an exact ratio of two
-// unsigned words and round the binary significand once, directly to its
-// destination precision. This range contains only normal values and zero.
+// Metal has no native double. Keep the decimal as an exact ratio and
+// round once to the destination precision. Only normal values and zero
+// occur in the supported range.
 GPU_NOINLINE uint float_bits(Input b, uint i, uint type, LOCAL ulong &bits) {
     Token t = b.tokens[i];
     ulong n = 0, d = 1;
@@ -1995,7 +1997,32 @@ GPU_NOINLINE uint float_bits(Input b, uint i, uint type, LOCAL ulong &bits) {
     bits = 0;
     if (!n) return 0;
     while (scale < 0 && n % 10 == 0) { n /= 10; scale++; }
-    if (scale < -19 || scale > 19) return 22;
+    if (scale < -36 || scale > 19) return 22;
+    uint width = type == F32 ? 23 : 52;
+    int bias = type == F32 ? 127 : 1023;
+    if (scale < -19) {
+        // The denominator exceeds u64. Split the remainder at 10^18 so
+        // both parts can double without overflow. The ratio starts below 1.
+        const ulong base = 1000000000000000000ul;
+        ulong hi = n / base, lo = n % base;
+        for (; scale < -18; scale++) d *= 10;
+        // Generate the leading bit, fraction and one rounding bit.
+        for (uint j = 0; j <= width+1; ) {
+            lo += lo;
+            hi += hi;
+            if (lo >= base) { lo -= base; hi++; }
+            bool bit = hi >= d;
+            if (bit) hi -= d;
+            if (!j) {
+                bias--;
+                if (!bit) continue;
+                bits = ulong(bias);
+            } else if (j <= width) bits = (bits << 1) | ulong(bit);
+            else if (bit && (hi || lo || (bits & 1))) bits++;
+            j++;
+        }
+        return 0;
+    }
     for (; scale < 0; scale++) d *= 10;
     for (; scale > 0; scale--) {
         if (n > ~0ul / 10) return 22;
@@ -2003,8 +2030,6 @@ GPU_NOINLINE uint float_bits(Input b, uint i, uint type, LOCAL ulong &bits) {
     }
     // Normalize n/d to [1,2) and subtract the implicit leading bit.
     // Compare n with d-n to avoid overflow when doubling a remainder.
-    uint width = type == F32 ? 23 : 52;
-    int bias = type == F32 ? 127 : 1023;
     if (n >= d) {
         while (n - d >= d) { d += d; bias++; }
         n -= d;
@@ -3118,8 +3143,8 @@ GPU void index_program(Input b) {
                             if (t[i].kind == ']') depth--;
                         }
                         if (t[i+1].kind == '!') {
-                            // A leading integer cast fixes the width of a literal table.
-                            uint element = integer_type(b, f.body+1);
+                            // A leading numeric cast fixes the width of a literal table.
+                            uint element = numeric_type(b, f.body+1);
                             if (element != Int && !fixed_tag(element)) return fail(b, f.body+1, 18);
                             uint count = 0, at = f.body+1;
                             while (at < i) {
@@ -3133,16 +3158,17 @@ GPU void index_program(Input b) {
                         }
                     } else if (t[i].kind == '[') {
                         // The expression pass checks named string constants and literal ranges.
-                        uint element = t[i+1].kind == Number || t[i+1].kind == '-' ? Int :
-                                       t[i+1].kind == RuneLit ? Rune : Str;
+                        uint first = t[i+1].kind == '-' ? t[i+2].kind : t[i+1].kind;
+                        uint element = first == FloatLit ? F64 : first == Number ? Int :
+                                       first == RuneLit ? Rune : Str;
                         f.result = ArrayUnit + element;
                         uint count = 0;
                         do {
                             if (++count > 4095) return fail(b, i, 11);
                             i++;
-                            if (element == Int) {
+                            if (element == Int || element == F64) {
                                 if (t[i].kind == '-') i++;
-                                if (t[i].kind != Number) return fail(b, i, 18);
+                                if (t[i].kind != first) return fail(b, i, 18);
                                 uint end = numeric_end(b, i);
                                 if (!end) return fail(b, i, 18);
                                 i = end-1;

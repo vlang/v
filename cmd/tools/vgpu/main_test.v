@@ -1,5 +1,6 @@
 module main
 
+import math
 import os
 
 fn test_batch_file_boundaries() ! {
@@ -173,7 +174,7 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'println(i64(-9223372036854775809))':                                         'integer literal out of range'
 			'println(1e+)':                                                               'unsupported floating-point literal'
 			'println(1.2__3)':                                                            'unsupported floating-point literal'
-			'println(1e-20)':                                                             'unsupported floating-point literal'
+			'println(1e-37)':                                                             'unsupported floating-point literal'
 			'println(18446744073709551616.0)':                                            'unsupported floating-point literal'
 			'println(1.5 % 1.0)':                                                         'type mismatch'
 			'println(f64(true))':                                                         'type mismatch'
@@ -4007,6 +4008,61 @@ fn main() {
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space().split_into_lines() == ['-1250000000', '-1250000', '-1250',
 			'-1.25', '30.0', '3.5', '1.5', '9223372036854775807', '12', '-1250', '3600.0', '120.0']
+	}
+}
+
+fn test_metal_decimal_rounding_table() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_rounding_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'rounding')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'strconv', 'format.v'))!
+		start := src.index('const dec_round = [') or { return error('missing dec_round') }
+		end := src.index_after(']!', start) or { return error('missing end of dec_round') }
+		os.write_file(input, 'module main\n' + source_block(src, 'pub enum Align_text {')! +
+			source_block(src, 'pub struct BF_param {')! + src[start..end + 2] + '
+const halves = [-0.5, 0.5]!
+union FloatBits {
+	value f64
+	bits u64
+}
+fn repr_bits(x f64) u64 {
+	v := FloatBits{value: x}
+	return unsafe { v.bits }
+}
+fn main() {
+	println(dec_round.len)
+	for i in 0 .. dec_round.len {
+		println(repr_bits(dec_round[i]))
+	}
+	mut table := [2]f64{}
+	table[0] = 1e-36
+	table[1] = 0.12345678901234567891
+	println(repr_bits(table[0]))
+	println(repr_bits(table[1]))
+	mut pair := [2][2]f64{}
+	pair[1][0] = dec_round[19]
+	println(repr_bits(pair[1][0]))
+	println(halves[0] == -dec_round[0])
+	println(int(BF_param{}.pad_ch))
+}')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		// Compare raw bits so formatting cannot hide a one-bit rounding error.
+		lines := run.output.trim_space().split_into_lines()
+		assert lines.len == 42
+		assert lines[0] == '36'
+		for i in 1 .. 37 {
+			assert lines[i].u64() == math.f64_bits('5e-${i}'.f64())
+		}
+		assert lines[37].u64() == math.f64_bits(1e-36)
+		assert lines[38].u64() == math.f64_bits(0.12345678901234567891)
+		assert lines[39].u64() == math.f64_bits(5e-20)
+		assert lines[40] == 'true'
+		assert lines[41] == '32'
 	}
 }
 

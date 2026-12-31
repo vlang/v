@@ -144,7 +144,8 @@ build defines. Use explicit input files when other build selectors are needed.
   and either kind of count on the right. Signed right shifts extend the sign bit.
 - `f32` and `f64` support casts, unary minus, `+`, `-`, `*`, `/` and comparisons.
   The GPU rounds decimal literals such as `0.5` and `1.25e-2` to the nearest binary value.
-  The digits before scaling and the scaled numerator and denominator must fit in `u64`.
+  The significand and any scaled numerator must fit in `u64`. The denominator can be
+  a power of ten up to `10^36`, including for the rounding table in `strconv`.
   The compiler reports `unsupported floating-point literal` for malformed or larger values.
   Generated arm64 code performs the arithmetic. Native C float arguments and results are
   unsupported.
@@ -206,12 +207,13 @@ build defines. Use explicit input files when other build selectors are needed.
   entries in insertion order. Updating an existing key preserves its position.
 - Literal constants and arithmetic on numeric constants, including forward references
   and imported constants. Integer constants can use `<<` with either kind of shift count.
-  Constant arrays accept integer expressions starting with a literal, rune or string literals and
-  local or imported string constants. Add `!` after the closing bracket for fixed literal arrays.
+  Constant arrays accept integer expressions starting with a literal, `f64`, rune or string
+  literals and local or imported string constants. Add `!` after the closing bracket for
+  fixed literal arrays.
   The driver sets no user defines. A call like `$d('limit', 200)` uses its integer literal
   default in constants and other expressions, including casts and arithmetic.
-  Fixed arrays of rune literals use integer elements. An initial integer cast sets the element
-  width, as in `[u8(65), 66]!` for bytes.
+  Fixed arrays of rune literals use integer elements. An initial numeric cast sets the element
+  type, as in `[u8(65), 66]!` for bytes or `[f64(0.5), 0.05]!` for doubles.
   A constant array starting with a struct literal, function call, enum member or
   imported constant takes its element type from the first value and runs once during startup.
   Constant maps accept string literal keys and values of one kind
@@ -288,8 +290,8 @@ build defines. Use explicit input files when other build selectors are needed.
   address such as `&m.mutex` directly to a C function taking `voidptr` or the matching typed
   pointer. Initialize and destroy each object through pthreads. Direct field reads and writes
   are unsupported. The `@[trusted]` attribute on C declarations preserves argument checks.
-- Fixed arrays of `int`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`, `bool`, `string`, `voidptr`
-  and `thread` accept decimal lengths from 1 to 131072. A length may also name a
+- Fixed arrays of `int`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`, `f64`, `bool`, `string`,
+  `voidptr` and `thread` accept decimal lengths from 1 to 131072. A length may also name a
   local or exported imported constant, as in `[sha256.size]u8`. Define the constant with
   a decimal literal or a left shift such as `const shard_count = 1 << shard_bits`. The shift
   count can be a literal or a literal constant in the defining module. Either constant can
@@ -300,7 +302,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Use `unsafe { [4096]voidptr{} }` for null pointers.
   Use `[3]int{}` to zero-initialize an array or `[-1, -1, -1]!` for a literal of up to
   4095 elements. Slicing produces a dynamic array.
-  Two-dimensional fixed arrays of the listed integers, booleans and strings support up to
+  Two-dimensional fixed arrays of the listed numbers, booleans and strings support up to
   32 rows and 64 columns. Use `[16][8]u64{}` for zeroes or
   `[16][8]u64{init: [8]u64{init: ~u64(0)}}` for all ones. The initializer runs once per element.
   Each row has separate storage. Assign individual elements with `a[row][column] = value`.
@@ -327,6 +329,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Writing a narrower member preserves the other bytes. Use `unsafe` to read union fields.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
+  Integer fields can use a rune literal cast to their declared type as the default.
   Dynamic array fields accept nonempty array literals such as `line_offsets []i32 = [i32(0)]`.
   Each instance gets its own array.
   Mutable unsigned integer fields also accept `&=` to clear bits using a mask.
