@@ -3194,14 +3194,7 @@ fn (t &Transformer) is_import_alias_ident(id NodeId) bool {
 	// retain an expression type for the identifier, but their binding table still
 	// records the value type.
 	if t.raw_var_type(node.value) != 0 { return false }
-	if typ := t.tc.expr_type(id) {
-		name_id := t.semantic_type_name(typ)
-
-		if is_known_type(name_id) && name_id != flat.source_type_void {
-			return false
-		}
-	}
-	return true
+	return !t.ident_has_value_type(id)
 }
 
 fn (t &Transformer) static_assoc_type_candidates(type_id u32) []u32 {

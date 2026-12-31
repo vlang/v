@@ -982,3 +982,226 @@ fn main() {
 		assert result.output.contains(part), '${part}: ${result.output}'
 	}
 }
+
+// A local variable, a parameter or a receiver can have the last name of the module in a file that
+// does not import another module of that name. It comes before the functions of the module.
+fn test_a_local_value_comes_before_the_own_module_of_its_name() ! {
+	directory := testdir.create('own_name_values')!
+	defer { os.rmdir_all(directory) or {} }
+	for path, source in {
+		'v.mod':                "Module { name: 'probe' }"
+		'lib/zone/zone.v':      'module zone\n\npub const limit = 5\n'
+		'lib/app/zone/far.v':   'module zone\n\nimport lib.zone\n\npub fn far() int {\n\treturn zone.limit\n}\n'
+		'lib/app/zone/zone.v':  'module zone
+
+// Each of them also is a field, a method or a method of a builtin type below.
+pub fn direct(n int) int {
+	return -1
+}
+
+pub fn option(n int) ?int {
+	return -1
+}
+
+pub fn result(n int) !int {
+	return -1
+}
+
+pub fn many(n ...int) int {
+	return -1
+}
+
+pub fn method(n int) int {
+	return -1
+}
+
+pub fn generic[T](value T) string {
+	return "-"
+}
+
+pub fn first() int {
+	return -1
+}
+
+pub fn last() int {
+	return -1
+}
+
+pub fn contains(n int) bool {
+	return false
+}
+
+pub fn index[T](n T) int {
+	return -1
+}
+
+pub fn to_upper() string {
+	return "-"
+}
+
+pub fn keys() []string {
+	return ["-"]
+}
+
+pub fn wait() int {
+	return -1
+}
+
+pub const total = -1
+'
+		'lib/app/zone/local.v': "module zone
+
+fn double(n int) int {
+	return n * 2
+}
+
+fn maybe(n int) ?int {
+	return n * 3
+}
+
+fn attempt(n int) !int {
+	return n * 4
+}
+
+fn amount(n ...int) int {
+	return n.len
+}
+
+pub struct State {
+pub mut:
+	direct fn (int) int    = double
+	option fn (int) ?int   = maybe
+	result fn (int) !int   = attempt
+	many   fn (...int) int = amount
+	total  int             = 7
+}
+
+fn (s State) method(n int) int {
+	return s.total + n
+}
+
+fn (s State) generic[T](value T) string {
+	return '\${T.name}\${value}'
+}
+
+fn (zone State) receiver() string {
+	return '\${zone.direct(3)} \${zone.method(1)} \${zone.generic(4)} \${zone.total}'
+}
+
+fn parameter(zone State) string {
+	return '\${zone.direct(3)} \${zone.option(3) or { 0 }} \${zone.result(3) or { 0 }} \${zone.many(1, 2)} \${zone.method(1)} \${zone.generic(4)} \${zone.total}'
+}
+
+fn reference(zone &State) string {
+	return '\${zone.direct(3)} \${zone.many()} \${zone.method(1)}'
+}
+
+fn changed(mut zone State) string {
+	zone.total++
+	return '\${zone.direct(zone.total)} \${zone.method(1)}'
+}
+
+fn list(zone []int) string {
+	return '\${zone.first()} \${zone.last()} \${zone.contains(2)}'
+}
+
+fn texts(zone []string) string {
+	return zone.first() + zone.last()
+}
+
+fn fixed(zone [2]int) string {
+	return '\${zone.index(8)}'
+}
+
+fn state() ?State {
+	return State{}
+}
+
+fn task() int {
+	zone := spawn double(4)
+	return zone.wait()
+}
+
+fn others() string {
+	mut out := []string{}
+	{
+		zone := State{}
+		out << zone.direct(1).str()
+	}
+	for zone in [State{}] {
+		out << zone.direct(2).str()
+	}
+	if zone := state() {
+		out << zone.direct(3).str()
+	}
+	{
+		zone := State{}
+		captured := fn [zone] () int {
+			return zone.direct(4)
+		}
+		out << captured().str()
+		out << (spawn zone.direct(5)).wait().str()
+	}
+	passed := fn (zone State) int {
+		return zone.direct(6)
+	}
+	out << passed(State{}).str()
+	out << [State{}].map(|zone| zone.direct(7)).str()
+	{
+		zone := {
+			'k': 1
+		}
+		names := zone.keys()
+		out << names
+	}
+	{
+		zone := 'ab'
+		out << zone.to_upper()
+	}
+	out << task().str()
+	// Here the name is the module again.
+	out << '\${zone.direct(1)} \${zone.first()} \${zone.total}'
+	return out.join(' ')
+}
+
+pub fn all() []string {
+	mut value := State{}
+	return [State{}.receiver(), parameter(State{}), reference(&State{}), changed(mut value),
+		list([4, 2, 3]), texts(['a', 'b']), fixed([9, 8]!), others()]
+}
+"
+		'main.v':               'module main
+
+import lib.app.zone
+
+fn main() {
+	for line in zone.all() {
+		println(line)
+	}
+	println(zone.far())
+}
+'
+	} {
+		file := os.join_path(directory, path.replace('/', os.path_separator))
+		os.mkdir_all(os.dir(file))!
+		os.write_file(file, source)!
+	}
+	for flags in [['-nocache'], []string{}, []string{}] {
+		mut arguments := [@VEXE, '-w', '-gc', 'none']
+		arguments << flags
+		arguments << ['run', os.join_path(directory, 'main.v')]
+		result := os.exec(arguments)
+		assert result.exit_code == 0, '${flags}: ${result.output}'
+		assert result.output.trim_space().split_into_lines() == [
+			'6 8 int4 7',
+			'6 9 12 2 8 int4 7',
+			'6 0 8',
+			'16 9',
+			'4 3 true',
+			'ab',
+			'1',
+			'2 4 6 8 10 12 [14] k AB 8 -1 -1 -1',
+			'5',
+		], '${flags}: ${result.output}'
+	}
+}

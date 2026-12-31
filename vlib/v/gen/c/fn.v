@@ -16592,6 +16592,8 @@ fn (g &FlatGen) target_module_call_name(target string, node flat.Node) ?string {
 		if fn_node.kind == .selector && fn_node.children_count > 0 {
 			original_base := g.a.child_node(fn_node, 0)
 			if original_base.kind == .ident && g.selector_base_is_value(original_base.value) {
+				// A local value can have the last name of the own module.
+				if g.selector_base_is_local_value(original_base.value) { return none }
 				source_file := g.a.source_files[fn_node.pos.id] or { return none }
 				lexical_module := g.tc.file_imports[source_file.name + '\n' + original_base.value] or {
 					return none
