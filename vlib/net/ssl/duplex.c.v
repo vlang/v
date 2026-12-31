@@ -12,6 +12,8 @@ $if use_openssl ? {
 } $else {
 	fn C.mbedtls_ssl_is_handshake_over(voidptr) int
 	fn C.mbedtls_ssl_close_notify(voidptr) int
+	fn C.mbedtls_ssl_get_max_out_record_payload(voidptr) int
+	fn C.v_mbedtls_ssl_out_left(ssl &C.mbedtls_ssl_context) int
 }
 
 // DuplexConn allows one reader and one writer to share an established TLS connection.
@@ -25,9 +27,18 @@ mut:
 	closed   bool
 	failed   bool
 	eof      bool
-	reserved bool
-	blocked  time.StopWatch
+	retry    DuplexRetry
 	released chan bool
+	// queued is the plaintext size of a record that Mbed TLS has accepted
+	// from write but not reported as sent yet.
+	queued int
+}
+
+// DuplexRetry is the TLS call that must be repeated before other writes.
+enum DuplexRetry {
+	none
+	read
+	write
 }
 
 // new_duplex_conn takes exclusive access to conn on success, after the TLS handshake.
@@ -94,7 +105,7 @@ fn (mut d DuplexConn) step(buf &u8, len int, writing bool) !(DuplexStep, int) {
 	} $else {
 		ssl := &d.conn.ssl
 		n := if writing {
-			C.mbedtls_ssl_write(ssl, buf, len)
+			d.mbedtls_write(buf, len)
 		} else {
 			C.mbedtls_ssl_read(ssl, buf, len)
 		}
@@ -112,12 +123,44 @@ fn (mut d DuplexConn) step(buf &u8, len int, writing bool) !(DuplexStep, int) {
 	}
 }
 
+$if !use_openssl ? {
+	// mbedtls_write is mbedtls_ssl_write, made safe for reads between retries.
+	// A read can flush the output buffer: refusing a TLS 1.2 renegotiation sends an
+	// alert through it. mbedtls_ssl_write only sees whether that buffer is empty.
+	// It would encrypt a flushed record again, or take an unsent alert for its own record.
+	fn (mut d DuplexConn) mbedtls_write(buf &u8, len int) int {
+		ssl := &d.conn.ssl
+		if d.queued == 0 {
+			if C.v_mbedtls_ssl_out_left(ssl) > 0 {
+				// With output pending, an empty write only flushes.
+				n := C.mbedtls_ssl_write(ssl, buf, 0)
+				if n < 0 {
+					return n
+				}
+			}
+			n := C.mbedtls_ssl_write(ssl, buf, len)
+			if n <= 0 && C.v_mbedtls_ssl_out_left(ssl) > 0 {
+				d.queued = math.min(len, C.mbedtls_ssl_get_max_out_record_payload(ssl))
+			}
+			return n
+		}
+		if C.v_mbedtls_ssl_out_left(ssl) > 0 {
+			n := C.mbedtls_ssl_write(ssl, buf, len)
+			if n <= 0 && (C.v_mbedtls_ssl_out_left(ssl) > 0
+				|| n !in [C.MBEDTLS_ERR_SSL_WANT_READ, C.MBEDTLS_ERR_SSL_WANT_WRITE,
+					C.MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET]) {
+				return n
+			}
+		}
+		n := d.queued
+		d.queued = 0
+		return n
+	}
+}
+
 // Bound socket waits so close can drain even borrowed sockets, and a reader
 // rechecks TLS buffers if a writer consumed incoming protocol records.
 const duplex_poll = 20 * time.millisecond
-
-// Both peers may be waiting to flush a record before either can read.
-const duplex_contention_timeout = time.second
 
 fn (mut d DuplexConn) transfer(buf &u8, len int, writing bool) !int {
 	sw := time.new_stopwatch()
@@ -125,7 +168,7 @@ fn (mut d DuplexConn) transfer(buf &u8, len int, writing bool) !int {
 	mut reserved := false
 	defer {
 		if reserved {
-			d.reserved = false
+			d.retry = .none
 			d.released.close()
 		}
 		d.mu.unlock()
@@ -152,21 +195,15 @@ fn (mut d DuplexConn) transfer(buf &u8, len int, writing bool) !int {
 		if !writing && !d.conn.read_deadline.is_zero() && d.conn.read_deadline.unix() != 0 {
 			wait = math.min(wait, d.conn.read_deadline - time.now())
 		}
-		if d.reserved && !reserved {
-			// Interleaving another TLS call can violate the pending retry.
-			// Bound contention even when socket deadlines are disabled.
-			if d.blocked.start == 0 {
-				d.blocked.start()
-			}
-			wait = math.min(wait, duplex_contention_timeout - d.blocked.elapsed())
-		}
 		if wait <= 0 {
-			if writing || d.reserved {
+			if writing || reserved {
 				d.failed = true
 			}
 			return error_with_code('TLS operation timed out', net.err_timed_out_code)
 		}
-		if d.reserved && !reserved {
+		// A read may run between the attempts of a pending write, so that a peer
+		// which does not read yet cannot stop this side from receiving.
+		if !reserved && (d.retry == .read || (writing && d.retry == .write)) {
 			released := d.released
 			d.mu.unlock()
 			select {
@@ -189,7 +226,7 @@ fn (mut d DuplexConn) transfer(buf &u8, len int, writing bool) !int {
 			return err
 		}
 		if reserved && (step == .done || (!writing && step == .read)) {
-			d.reserved = false
+			d.retry = .none
 			reserved = false
 			d.released.close()
 		}
@@ -212,11 +249,11 @@ fn (mut d DuplexConn) transfer(buf &u8, len int, writing bool) !int {
 			}
 			.ticket { continue }
 			.read, .write {
-				// An idle read yields to writes. A pending write or a read
-				// flushing protocol data must finish its retry first.
-				if (writing || step == .write) && !reserved {
-					d.reserved = true
-					d.blocked = time.StopWatch{}
+				// An idle read yields to writes. A pending write, or a read
+				// flushing protocol data, must finish before a new write starts.
+				// During a pending write, its retry is what flushes the output.
+				if (writing || step == .write) && d.retry == .none {
+					d.retry = if writing { .write } else { .read }
 					reserved = true
 					d.released = chan bool{}
 				}
@@ -254,7 +291,7 @@ pub fn (mut d DuplexConn) close() ! {
 	defer { d.mu.unlock() }
 	if d.closed { return }
 	d.closed = true
-	if !d.failed && !d.reserved {
+	if !d.failed && d.retry == .none {
 		$if use_openssl ? {
 			C.ERR_clear_error()
 			C.SSL_shutdown(d.conn.ssl)

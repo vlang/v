@@ -221,17 +221,21 @@ fn test_duplex_rejects_unfinished_write() ! {
 	// Leave the peer idle until the raw TLS write stalls mid-record.
 	client.set_write_timeout(time.second)
 	data := []u8{len: 16 * 1024 * 1024}
-	client.write(data) or {
-		assert err.code() == net.err_timed_out_code
-		assert client.last_write_sent == -1
-		ssl.new_duplex_conn(mut client) or {
-			assert err.msg().contains('write')
-			return
+	for _ in 0 .. 30 {
+		client.write(data) or {
+			assert err.code() == net.err_timed_out_code
+			if client.last_write_sent >= 0 {
+				// A slow machine can time out between records, before the socket is full.
+				continue
+			}
+			ssl.new_duplex_conn(mut client) or {
+				assert err.msg().contains('write')
+				return
+			}
+			assert false, 'accepted an unfinished TLS write'
 		}
-		assert false, 'accepted an unfinished TLS write'
-		return
 	}
-	assert false, 'expected a write timeout'
+	assert false, 'expected a write timeout in the middle of a record'
 }
 
 fn test_duplex_accepts_completed_write() ! {
@@ -299,7 +303,7 @@ fn test_duplex_bidirectional_backpressure_without_socket_timeouts() ! {
 			result := <-results {
 				outcomes << result
 			}
-			5 * time.second {
+			30 * time.second {
 				break
 			}
 		}
@@ -311,9 +315,71 @@ fn test_duplex_bidirectional_backpressure_without_socket_timeouts() ! {
 	ra.wait()
 	rb.wait()
 	assert outcomes.len == 4, 'stalled duplex operations: ${outcomes}'
-	if outcomes.all(it == 'ok') {
-		return
+	assert outcomes.all(it == 'ok'), outcomes.str()
+}
+
+fn test_duplex_survives_a_peer_that_pauses_reading() ! {
+	mut listener, mut client, mut server := duplex_pair()!
+	defer { listener.shutdown() or {} }
+	client.set_read_timeout(net.infinite_timeout)
+	client.set_write_timeout(net.infinite_timeout)
+	server.set_read_timeout(net.infinite_timeout)
+	mut a := ssl.new_duplex_conn(mut client)!
+	mut b := ssl.new_duplex_conn(mut server)!
+	defer {
+		a.close() or {}
+		b.close() or {}
 	}
-	assert outcomes.any(it.contains('timed out')), outcomes.str()
-	assert outcomes.all(it.contains('timed out') || it.contains('failed')), outcomes.str()
+	data := []u8{len: 16 * 1024 * 1024, init: u8(index)}
+	results := chan string{cap: 2}
+	started := chan bool{}
+	reader := spawn duplex_read(mut a, started)
+	_ := <-started
+	writer := spawn duplex_backpressure_write(mut a, data, results)
+	// The peer is busy, but data it sends must still arrive before it reads.
+	time.sleep(2 * time.second)
+	b.write('p'.bytes())!
+	early := reader.wait()!
+	assert early == 'p'
+	assert results.len == 0, 'the write did not stall'
+	duplex_backpressure_read(mut b, data, results)
+	outcomes := [<-results, <-results]
+	writer.wait()
+	assert outcomes == ['ok', 'ok']
+	b.write('q'.bytes())!
+	mut buf := []u8{len: 1}
+	assert a.read(mut buf)! == 1
+	assert buf[0] == `q`
+}
+
+fn test_duplex_idle_read_timeout_during_stalled_write_is_recoverable() ! {
+	mut listener, mut client, mut server := duplex_pair()!
+	defer { listener.shutdown() or {} }
+	client.set_read_timeout(100 * time.millisecond)
+	client.set_write_timeout(net.infinite_timeout)
+	server.set_read_timeout(net.infinite_timeout)
+	mut a := ssl.new_duplex_conn(mut client)!
+	mut b := ssl.new_duplex_conn(mut server)!
+	defer {
+		a.close() or {}
+		b.close() or {}
+	}
+	data := []u8{len: 16 * 1024 * 1024, init: u8(index)}
+	results := chan string{cap: 2}
+	writer := spawn duplex_backpressure_write(mut a, data, results)
+	time.sleep(150 * time.millisecond)
+	mut buf := []u8{len: 1}
+	for _ in 0 .. 3 {
+		mut code := 0
+		a.read(mut buf) or { code = err.code() }
+		assert code == net.err_timed_out_code
+	}
+	assert results.len == 0, 'the write did not stall'
+	b.write('r'.bytes())!
+	assert a.read(mut buf)! == 1
+	assert buf[0] == `r`
+	duplex_backpressure_read(mut b, data, results)
+	outcomes := [<-results, <-results]
+	writer.wait()
+	assert outcomes == ['ok', 'ok']
 }

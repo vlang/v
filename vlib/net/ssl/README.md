@@ -42,16 +42,24 @@ closes a borrowed socket. If construction fails, the caller retains the connecti
 One thread can call `d.read(mut buf)!` while another calls `d.write(data)!`. Keep each
 buffer valid and exclusive until its call returns. The adapter serializes TLS operations,
 checks for buffered data before waiting, and releases its mutex during socket waits.
-An idle read allows writes to proceed. A pending TLS retry may need exclusive access.
-If it blocks the opposite direction for one second, the adapter fails both operations,
-even with socket timeouts disabled. This prevents two peers with full send buffers from
-waiting indefinitely for each other. A shorter timeout while waiting for that retry
-also fails the connection.
+An idle read allows writes to proceed, and a write that waits for a slow peer allows reads
+to proceed. A peer can stop reading for any length of time: only the write timeout ends the
+write. Two peers that both have full send buffers make progress as soon as either one reads.
+
+Sometimes a read must send protocol data itself, for example an alert. If the socket is full
+at that point, a new write waits until the read has sent it. Only the timeouts limit
+that wait.
+
+With OpenSSL, the connection fails with an error if the peer requests a TLS 1.3 key update
+and then sends another handshake message while the same record of a write is still stalled.
 
 - A peer's `close_notify` produces `io.Eof`. Transport EOF without the alert produces
   a truncation error. Fatal errors stop further I/O in both directions.
-- An idle read timeout allows a later read. A timeout while flushing protocol data
-  or writing is terminal. Timeout errors carry `net.err_timed_out_code`.
+- After the peer's `close_notify`, writes fail too, including a write in progress. TLS 1.3
+  half-closed connections are not supported.
+- An idle read timeout allows a later read, also while a write is stalled. A timeout while
+  a read flushes protocol data, or while writing, is terminal. Timeout errors
+  carry `net.err_timed_out_code`.
 - A successful write returns the full length. Failed writes report uncertain delivery.
   Replaying the buffer can duplicate data at the peer.
 - Call `d.close()!` even after errors. It can cancel outstanding operations and is
