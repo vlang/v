@@ -3311,6 +3311,43 @@ fn main() {
 	}
 }
 
+fn test_metal_length_interpolation_and_byte_hex() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_lengths_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'lengths')
+		os.write_file(input, r"module main
+
+fn describe(name string, data []u8) string {
+	return '${name.len}:${name}:${data.len}:'.bytes().hex()
+}
+
+fn main() {
+	println(describe('é', []u8{}))
+	println(describe('', '123456789012'.bytes()))
+	println([u8(0), 15, 16, 175, 255].hex())
+	println([]u8{}.hex().len)
+	values := [1, 2, 3]
+	mut counts := map[string]int{}
+	counts['one'] = 1
+	println('length=${values.len},keys=${counts.len}')
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '323ac3a93a303a\n303a3a31323a\n000f10afff\n0\nlength=3,keys=1\n'
+		for invalid in [r"n := 1 println('${n.len}')", r"s := 'a' println('${s.len()}')",
+			'println([1].hex())', 'println([u8(1)].hex(1))'] {
+			os.write_file(input, 'fn main() { ${invalid} }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_interpolation_preserves_later_declarations() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_nested_quotes_${os.getpid()}')
@@ -5845,6 +5882,82 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'false\nfalse\ntrue'
+	}
+}
+
+fn test_metal_mutable_reference_receiver() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_ref_receiver_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'receiver')
+		os.write_file(input, "module main
+
+struct Counter {
+mut:
+	n int
+	label string
+}
+
+fn create() &Counter {
+	return &Counter{n: 3, label: 'value'}
+}
+
+fn advance(mut item Counter, delta int) {
+	item.n = item.n + delta
+}
+
+fn (mut c Counter) step(delta int) !int {
+	before := c
+	advance(mut c, delta)
+	if delta < 0 {
+		return error('negative')
+	}
+	return before.n
+}
+
+fn (mut c Counter) nested(alias &Counter) int {
+	c.label = 'shared'
+	c.step(4) or { return -1 }
+	return alias.n
+}
+
+fn (mut c Counter) reset() {
+	c = Counter{n: 10, label: 'reset'}
+}
+
+fn main() {
+	mut p := create()
+	alias := p
+	saved := *p
+	println(p.nested(alias))
+	println(alias.label)
+	println(saved.n)
+	println(saved.label)
+	println(p.step(5) or { -1 })
+	println(alias.n)
+	println(p.step(-1) or { 0 })
+	println(alias.n)
+	alias.reset()
+	println(p.n)
+	println(alias.label)
+	mut ordinary := Counter{n: 2}
+	old := ordinary
+	println(ordinary.step(5) or { -1 })
+	println(ordinary.n)
+	println(old.n)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '7\nshared\n3\nvalue\n7\n12\n0\n11\n10\nreset\n2\n7\n2\n'
+		os.write_file(input, 'struct Counter { mut: n int }
+fn (mut c Counter) reset() { c.n = 0 }
+fn main() { p := Counter{} p.reset() }')!
+		build(input, program) or { return }
+		assert false, 'accepted immutable value receiver'
 	}
 }
 

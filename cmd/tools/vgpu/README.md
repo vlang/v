@@ -154,7 +154,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   A string constant can join literal fragments with `+` across lines. The GPU emits one
   string for the whole constant, including when it appears in a braced interpolation.
   Braced interpolation accepts string constants such as `${module_name.flag}`, local
-  strings (including parameters) and `${err.msg()}`. For example,
+  strings (including parameters) and `${err.msg()}`. Use `${name.len}` for the decimal byte
+  length of a local string or `${items.len}` for the element count of a local array or map.
   `'${module_name}/${name}'` combines the runtime parts in a single allocation. The scanner
   recognizes nested quotes and braces inside interpolation so skipped branches cannot hide
   later declarations.
@@ -201,6 +202,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
 - String comparisons, `.len`, `.starts_with()`, indexing and slicing. String indices count
   UTF-8 bytes. Indexing and iteration yield `u8` values. Slices copy their bytes.
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
+  On a `[]u8` array, `.hex()` produces two lowercase hexadecimal digits per byte, including
+  `00` for a zero byte.
   Use `.trim_space()` to remove surrounding ASCII whitespace. The methods `.contains()`,
   `.all_before()`, `.all_after()` and `.all_after_first()` accept a single ASCII byte as a literal.
   Concatenate strings with `+`. The `.replace()` method accepts a one- or two-byte ASCII search
@@ -457,8 +460,11 @@ It assumes no optional build defines. Use explicit files for other build selecto
   reference. Initializing promoted fields such as `Unknown{reason: 'missing'}` creates a
   fresh payload. Supplying `UnknownDataRef: p` preserves `p` and excludes promoted fields.
   Methods accept value, read-only reference and mutable receivers.
-  Call mutable methods on mutable variables. A struct marked `@[noinit]` can only be
-  constructed in its defining module.
+  To call a mutable method on a struct value, declare the variable with `mut`. With a
+  reference such as `p := &Item{}`, calling `p.reset()` updates the shared record even if
+  the binding is immutable. Other references see the changes, while a value copied with
+  `saved := *p` keeps its previous fields. A struct marked `@[noinit]` can only be constructed
+  in its defining module.
   Use `&Type{...}` to create a record reference. Dynamic arrays such as
   `[]&module_name.Item` can store these references. Use `[]voidptr` for opaque pointers.
   Structs can carry `@[heap]`.
