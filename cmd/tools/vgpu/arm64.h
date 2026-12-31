@@ -2159,7 +2159,6 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (word(c.b, c.i, "voidptr") && t[c.i+1].kind == '(') {
-                if (!c.unsafe_depth) return 21;
                 ops[depth++] = Operator{CastValue, Opaque, 0};
                 c.i += 2;
                 continue;
@@ -2559,7 +2558,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             c.i += 4;
             if (call_statement && !depth) return c.error;
             if (!result) return 18;
-            c.type = result + (many ? ArrayUnit : 0);
+            c.type = many ? ArrayUnit + (result == Opaque ? OpaqueSlot : result) : result;
             emit(c, Push);
             continue;
         }
@@ -3247,6 +3246,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (dest >= Opaque) {
                 if (dest == Opaque) {
+                    if (!c.unsafe_depth && !record_ref(c.type)) return 21;
                     if (!pointer_type(c.type)) return 18;
                 } else if (c.type != Nil && !(dest >= TimespecPointer && c.type == Opaque)) return 18;
                 c.type = dest;
@@ -4271,6 +4271,12 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 if (err) return err;
                 continue;
             }
+        }
+        if (!writable && op == '=' && word(c.b, name, "_")) {
+            c.i++;
+            uint err = value_expression(c);
+            if (err) return err;
+            continue;
         }
         if (slot < 0 && !writable && (op == '=' || op == '[')) {
             uint err = global_assignment(c, name);

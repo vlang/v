@@ -184,6 +184,7 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'fn C.time(&C.time_t) i64 fn main() { C.time(1) }':                           'invalid call arguments'
 			'fn C.a(&i32) fn main() { mut a := 0 C.a(&a) }':                              'invalid call arguments'
 			'fn f(n &int) { *n = 1 } fn main() {}':                                       'call requires an unsafe block'
+			'fn f(n &int) voidptr { return voidptr(n) } fn main() {}':                    'call requires an unsafe block'
 			'println(i16(-32769))':                                                       'integer literal out of range'
 			'println(i16(32768))':                                                        'integer literal out of range'
 			'println(u16(65536))':                                                        'integer literal out of range'
@@ -4468,6 +4469,53 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '42\n79800\n0\n100\n200\n300\n123\n456\ntrue'
+	}
+}
+
+fn test_metal_worker_pointer_results() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_thread_ptr_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'workers.v')
+		program := os.join_path(dir, 'workers')
+		os.write_file(input, 'module main
+
+struct Marker { n int }
+
+fn forward(p voidptr) voidptr { return p }
+fn empty() voidptr { return unsafe { nil } }
+fn announce() voidptr {
+	println(42)
+	return unsafe { nil }
+}
+
+fn join(threads []thread voidptr) {
+	_ = threads.wait()
+}
+
+fn main() {
+	a := &Marker{n: 1}
+	p := voidptr(a)
+	mut threads := []thread voidptr{cap: 2}
+	threads << spawn forward(p)
+	threads << spawn empty()
+	results := threads.wait()
+	println(results.len)
+	println(results[0] == p)
+	println(isnil(results[1]))
+	single := spawn forward(p)
+	println(single.wait() == p)
+	mut remaining := []thread voidptr{}
+	remaining << spawn announce()
+	join(remaining)
+	println(43)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '2\ntrue\ntrue\ntrue\n42\n43'
 	}
 }
 

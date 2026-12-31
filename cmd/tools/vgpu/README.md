@@ -69,6 +69,9 @@ build defines. Use explicit input files when other build selectors are needed.
   cannot be variadic, generic, unsafe or fallible. Call `.wait()` once on a thread handle
   or on an array of handles to collect results in launch order. A standalone `spawn`
   statement detaches the worker. Workers share the startup frame and referenced storage.
+  A struct reference can be passed as `voidptr(args)` without an unsafe block.
+  Workers returning `voidptr` can be joined individually or as `[]thread voidptr`. Use
+  `_ = threads.wait()` to wait for all workers and discard their return values.
 - `chan int{}` creates an unbuffered channel. A positive `cap` in `chan Job{cap: n}` creates
   a bounded FIFO. Send with `jobs <- job` and receive with `job := <-jobs`. The generated
   program uses libdispatch semaphores for blocking and synchronization. Channel payloads

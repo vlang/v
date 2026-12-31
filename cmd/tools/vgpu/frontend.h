@@ -536,6 +536,9 @@ GPU bool thread_type(uint t) { return t >= ThreadBase && t < ChannelBase; }
 GPU bool channel_type(uint t) { return t >= ChannelBase && t < MapBase; }
 GPU uint handle_type(uint base, uint payload) {
     if (!payload) return base == ThreadBase ? base : Void;
+    // A voidptr result fits the pthread return slot, but its type id
+    // doesn't fit in the low 16 bits of the thread handle.
+    if (base == ThreadBase && payload == Opaque) return ThreadBase + OpaqueSlot;
     bool array = array_type(payload);
     if (array) {
         if (fixed_length(payload)) return Void;
@@ -552,6 +555,7 @@ GPU uint handle_type(uint base, uint payload) {
 }
 
 GPU uint handle_payload(uint t) {
+    if (t == ThreadBase + OpaqueSlot) return Opaque;
     if (t >= NestedChannelBase && t < NestedChannelBase + 256)
         return ChannelBase + (t - NestedChannelBase);
     uint value = t - (thread_type(t) ? ThreadBase : ChannelBase);
