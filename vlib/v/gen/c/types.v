@@ -2112,6 +2112,10 @@ fn (mut g FlatGen) emit_optional_typedef(opt_name string, val_type string) bool 
 			inner_val_type := flat.source_type_name(inner_val_type_source_id)
 
 			g.emit_optional_typedef(val_type, inner_val_type)
+			// A deferred inner wrapper cannot yet be stored by value.
+			if val_type !in g.emitted_optional_types {
+				return false
+			}
 		}
 	}
 	g.write_optional_typedef(opt_name, val_type)

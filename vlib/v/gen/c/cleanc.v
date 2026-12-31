@@ -5715,8 +5715,20 @@ fn (mut g FlatGen) write_type_declaration_block(fn_code string, const_code strin
 	// wrappers deferred until a body worker supplied their signature.
 	mut pending := []string{}
 	for name, payload_id in g.needed_optional_types.ids {
-		if name !in g.emitted_optional_types
-			&& flat.source_type_name(payload_id).starts_with('_fn_ptr_') {
+		if name in g.emitted_optional_types {
+			continue
+		}
+		// Retry only callback chains. Other payloads may have been skipped
+		// intentionally, for example unused generic specializations.
+		mut payload := flat.source_type_name(payload_id)
+		for is_wrapped_c_type(payload) {
+			inner := g.needed_optional_types.get(payload) or { break }
+			if inner.len >= payload.len {
+				break
+			}
+			payload = inner
+		}
+		if payload.starts_with('_fn_ptr_') {
 			pending << name
 		}
 	}
