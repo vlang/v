@@ -2696,6 +2696,20 @@ fn main() {
 }
 ```
 
+Near an `f32` midpoint, a typed integer constant can round directly or through
+`f64`. Use an explicit `f64` cast to select the two-step conversion.
+
+```v compile
+module main
+
+fn main() {
+	x := f64(f32(i64(2305843146652647425)))
+	assert x == 2305843009213693952.0 || x == 2305843284091600896.0
+	y := f32(f64(i64(2305843146652647425)))
+	assert f64(y) == 2305843009213693952.0
+}
+```
+
 For a direct comparison with a large hexadecimal literal, the stored integer's
 width affects how C compares a negative value. Use a fixed-width variable when
 the comparison should behave the same on both targets. A built-in `pop()` in

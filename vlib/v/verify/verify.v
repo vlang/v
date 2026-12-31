@@ -135,6 +135,9 @@ struct Value {
 	typ             Scalar
 	is_literal      bool
 	literal_integer i64
+	// A typed integer expression that C can fold before conversion to f32.
+	// It still follows typed integer arithmetic, unlike an untyped literal.
+	typed_integer_constant bool
 	// An assert temporary has already rounded this operand to f32.
 	captured_f32 bool
 	// The type that a comparison literal takes beside unstored f64 arithmetic.

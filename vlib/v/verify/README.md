@@ -58,7 +58,10 @@ In explicit casts such as `f64(0xffffffffffffffff)`, the verifier converts the
 positive integer literal at its full magnitude up to the maximum `u64` value.
 An integer can land just above or below the midpoint between two `f32` values.
 Rounding to `f64` first can turn that into a tie, so the verifier considers
-both paths for large integer literals converted to `f32`.
+both paths for large integer literals and typed integer constant expressions
+converted to `f32`. For example, `f32(i64(2305843146652647425))` can round
+to either neighboring value. An integer read from a local variable rounds
+directly. An explicit intermediate `f64` cast selects the two-step conversion.
 
 For bare hexadecimal, octal or binary literals above `2147483647`, the verifier
 models C conversions in direct comparisons with integer variables and

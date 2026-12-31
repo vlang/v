@@ -208,6 +208,64 @@ fn test_large_integer_to_f32_allows_both_native_rounding_paths() ! {
 	assert appended.map(it.status) == [Status.proved, .proved, .proved, .disproved], appended.str()
 }
 
+fn test_typed_integer_constants_can_round_through_f64_before_f32() ! {
+	config := width_solver() or { return }
+	// One above an f32 midpoint. Rounding through f64 first loses that unit.
+	source := 'fn folded() {
+		x := f64(f32(i64(2305843146652647425)))
+		assert x == 2305843009213693952.0 || x == 2305843284091600896.0
+		assert x == 2305843009213693952.0
+		assert x == 2305843284091600896.0
+	}
+	fn stored() {
+		n := i64(2305843146652647425)
+		assert f64(f32(n)) == 2305843284091600896.0
+		assert f64(f32(f64(n))) == 2305843009213693952.0
+		assert f32(n) == f32(i64(2305843146652647425))
+		assert f64(f32(i64(2305843146652647424) + (i64(1) << u8(0)))) == 2305843284091600896.0
+	}'
+	for bits in [32, 64] {
+		results := width_results(source, bits, config)!
+		checks := results.filter(it.obligation.description.starts_with('assertion:'))
+		assert checks.map(it.status) == [Status.proved, .disproved, .disproved, .proved, .proved,
+			.disproved, .proved], checks.str()
+		casts := results.filter(it.obligation.description.starts_with('cast to i64'))
+		assert casts.len == 5 && casts.all(it.status == .proved), casts.str()
+	}
+}
+
+fn test_folded_integer_rounding_in_arithmetic_and_implicit_conversions() ! {
+	config := width_solver() or { return }
+	source := 'const large = i64(2305843146652647425)
+	fn folded() {
+		assert f64(f32(-large)) == -2305843284091600896.0
+		assert f64(f32(i64(2305843146652647424) + 1)) == 2305843284091600896.0
+		assert f64(f32(i64(2305843146652647424) + i64(+u8(1)))) == 2305843284091600896.0
+		assert f64(f32(i64(2305843146652647424) + i64(sizeof(u8)))) == 2305843284091600896.0
+		assert f64(f32(i64(2305843146652647424) + i64(2 > 1))) == 2305843284091600896.0
+		assert f64(f32(i64(2305843146652647424) + i64(1.0))) == 2305843284091600896.0
+		assert f64(f32(i64(2305843146652647424) + (i64(1) << 0))) == 2305843284091600896.0
+		assert f64(f32(u64(0x8000008000000001))) == 9223373136366403584.0
+		assert f64(f32(0) + u64(9223372586610589697)) == 9223373136366403584.0
+		assert f64(i64(2305843146652647425) + f32(0)) == 2305843284091600896.0
+	}'
+	for bits in [32, 64] {
+		program := generate_partial('integer_widths.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 10
+		for obligation in program.obligations {
+			result := check(obligation, config)!
+			desc := obligation.description
+			expected := if desc.starts_with('assertion:') {
+				Status.disproved
+			} else {
+				Status.proved
+			}
+			assert result.status == expected, '${bits}: ${desc}: ${result.detail}'
+		}
+	}
+}
+
 fn test_negating_a_wide_literal_does_not_bound_the_float_by_int() ! {
 	config := width_solver() or { return }
 	results := width_results('fn negative() {

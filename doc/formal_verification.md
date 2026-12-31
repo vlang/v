@@ -2869,6 +2869,9 @@ through `18446744073709551615`, even on a 32-bit target. Parentheses and unary `
 preserve that magnitude. For example, `f64(0xffffffffffffffff)` rounds to
 `18446744073709551616.0`. For large integers near an `f32` rounding boundary,
 the verifier allows both direct rounding and rounding through `f64` first.
+This also applies when the C compiler can fold a typed integer expression, as in
+`f32(i64(2305843146652647424) + 1)` or `f32(0) + i64(2305843146652647425)`.
+Storing the integer in a local variable before conversion uses direct rounding.
 A negated literal with an uncertain integer type can give an unknown floating-point value.
 
 In a function body, a direct comparison of an integer variable or a built-in `a.pop()` result
