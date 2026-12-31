@@ -729,7 +729,7 @@ pub fn (t Time) utc_string() string {
 }
 
 // http_header_string returns a date string in the format used in HTTP headers, as defined in RFC 2616.
-// e.g. "Sun, 06 Nov 1994 08:49:37 GMT"
+// e.g. "Sun, 06 Nov 1994 08:49:37 GMT". Local times are converted to GMT.
 @[manualfree]
 pub fn (t Time) http_header_string() string {
 	mut buf := []u8{cap: 29}
@@ -752,7 +752,7 @@ pub fn (t Time) write_http_header(dst &u8, dst_len int) ! {
 	if dst_len < http_date_len {
 		return error('time.write_http_header: dst_len must be >= 29')
 	}
-	if t.location() != none {
+	if t.is_local || t.location() != none {
 		t.local_to_utc().write_http_header(dst, dst_len)!
 		return
 	}
