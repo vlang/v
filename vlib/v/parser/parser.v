@@ -6382,13 +6382,14 @@ fn (mut p Parser) parse_comptime_cond() string {
 			needs_space = comptime_cond_fmt_needs_space(prev_tok_str, tok_str, needs_space,
 				and_starts_type, prev_and_starts_type)
 		}
-		if cond.len > 0 && needs_space && !prev_unary {
+		repeated_sign := tok_str == prev_tok_str && tok_str in ['+', '-']
+		if cond.len > 0 && needs_space && (!prev_unary || repeated_sign) {
 			cond.write_string(' ')
 		}
 		cond.write_string(tok_str)
 		prev_unary = tok_str == '~' || (tok_str in ['-', '+']
 			&& prev_tok_str in ['', '(', '==', '!=', '>', '<', '>=', '<=', '+', '-', '*', '/',
-				'%', '|', '^', '&', '<<', '>>'])
+				'%', '**', '|', '^', '&', '<<', '>>', '>>>'])
 		prev_tok_str = tok_str
 		prev_and_starts_type = and_starts_type
 		p.next()
@@ -6619,7 +6620,7 @@ fn (p &Parser) comptime_cond_token_text() string {
 	if tok == .and {
 		return '&&'
 	}
-	if tok in [.plus, .minus, .mul, .div, .mod, .pipe, .xor, .bit_not] {
+	if tok in [.plus, .minus, .mul, .div, .mod, .power, .pipe, .xor, .bit_not] {
 		return tok.str()
 	}
 	if tok == .amp {

@@ -105,6 +105,11 @@ fn test_formatter_preserves_comptime_arithmetic_operators() {
 	assert vfmt('comptime_arithmetic', source) == source
 }
 
+fn test_formatter_preserves_comptime_power_and_nested_signs() {
+	source := 'const size = 5\n\nfn main() {\n\t\$if size ** 2 == 25 && size == - -5 {\n\t\tprintln(size)\n\t}\n}\n'
+	assert vfmt('comptime_power_signs', source) == source
+}
+
 fn test_formatter_keeps_binary_ampersands_after_array_literals() {
 	// `v fmt` wrote `assert a == []&&b{} == []`: the `&&` after the `]` was read as the
 	// reference prefix of an element type.
