@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // Under `-d no_main` the entry `main` is emitted as the ordinary symbol
 // `main__main`. A function calling it must use that name and see a prototype;
@@ -7,8 +7,7 @@ import v.tempname
 // forward-declared, so the C compiler saw an implicit declaration of `main`
 // emitted before its definition.
 fn test_no_main_renamed_main_is_declared_and_called_by_symbol() {
-	root := os.join_path(os.vtmp_dir(), 'v_no_main_renamed_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_no_main_renamed')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'v_no_main_prog.v')
 	out_c := os.join_path(root, 'v_no_main_prog.c')

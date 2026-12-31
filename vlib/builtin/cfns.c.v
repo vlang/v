@@ -156,6 +156,7 @@ fn C.fileno(&C.FILE) i32
 
 fn C.fread(ptr voidptr, item_size uint, items uint, stream &C.FILE) uint
 
+@[noescape: 'const_ptr']
 @[markused]
 fn C.fwrite(const_ptr voidptr, item_size uint, items uint, stream &C.FILE) uint
 

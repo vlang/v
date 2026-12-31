@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const config_module = '@[has_globals]
 module config
@@ -46,8 +46,7 @@ fn translate_program(main_source string, module_source string) os.Result {
 
 // translate_project writes the files of a program, `path: source`, and translates it to C.
 fn translate_project(files map[string]string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v_imported_constant_${tempname.unique_token()}')
-	os.mkdir_all(dir) or { panic(err) }
+	dir := testdir.create('v_imported_constant') or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}

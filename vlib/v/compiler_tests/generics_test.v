@@ -1,10 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn new_generics_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v_generics_fixtures_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create('v_generics_fixtures') or { panic(err) }
 }
 
 fn write_generics_project_file(root string, rel string, src string) {

@@ -1,5 +1,4 @@
 // vtest ownership
-import arrays.parallel
 import os
 
 const autofree_array_replacement_source = r"@[has_globals]
@@ -433,7 +432,11 @@ fn run_array_replacement_command(args []string) os.Result {
 }
 
 fn run_array_replacement_commands(commands [][]string) []os.Result {
-	return parallel.amap(commands, run_array_replacement_command, workers: 2)
+	mut jobs := []thread os.Result{cap: commands.len}
+	for command in commands {
+		jobs << spawn run_array_replacement_command(command)
+	}
+	return jobs.wait()
 }
 
 fn test_autofree_releases_replaced_array_elements() {

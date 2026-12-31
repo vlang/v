@@ -180,6 +180,7 @@ const auto_complete_flags = [
 	'-arch',
 	'-assert',
 	'-show-timings',
+	'-timings-json',
 	'-show-instructions',
 	'-show-asserts',
 	'-check-syntax',

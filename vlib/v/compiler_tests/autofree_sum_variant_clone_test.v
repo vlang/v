@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const autofree_sum_variant_clone_source = r"
 struct Val {
@@ -183,8 +183,7 @@ fn run_sum_clone_commands(commands [][]string) []os.Result {
 }
 
 fn test_autofree_clones_promoted_sum_variants() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_sum_clone_${tempname.unique_token()}')
-	os.mkdir_all(root)!
+	root := testdir.create('autofree_sum_clone')!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_sum_variant_clone_source)!
@@ -204,8 +203,7 @@ fn test_autofree_clones_promoted_sum_variants() {
 }
 
 fn test_autofree_rejects_uncloneable_borrowed_sum_copies() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_sum_uncloneable_${tempname.unique_token()}')
-	os.mkdir_all(root)!
+	root := testdir.create('autofree_sum_uncloneable')!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_sum_uncloneable_source)!

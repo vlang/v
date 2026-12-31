@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 struct FlagEnumReceiverRejection {
 	name     string
@@ -49,8 +49,7 @@ fn flag_enum_mut_receiver_run_good(dir string, name string, source string) strin
 }
 
 fn test_flag_enum_set_clear_require_mutable_receiver() {
-	dir := os.join_path(os.vtmp_dir(), 'v_flag_enum_mut_receiver_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_flag_enum_mut_receiver')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

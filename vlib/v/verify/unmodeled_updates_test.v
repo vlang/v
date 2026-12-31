@@ -108,7 +108,7 @@ fn test_array_views() ! {
 	assert v[0] == t
 	assert a.len >= 4
 }',
-		'assertion', config)! == [Status.proved, .disproved, .proved]
+		'assertion', config)! == [Status.proved, .proved, .proved]
 	assert goal_statuses('fn C.poke(voidptr)
 fn check(a []int) {
 	if a.len < 3 { return }

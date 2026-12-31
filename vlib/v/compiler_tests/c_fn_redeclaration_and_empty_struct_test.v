@@ -1,11 +1,5 @@
 import os
-import v.tempname
-
-fn c_fn_redecl_fixture_dir(name string) !string {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root)!
-	return root
-}
+import v.compiler_tests.testdir
 
 fn write_c_fn_redecl_project(root string, files map[string]string) ! {
 	for relative_path, source in files {
@@ -16,7 +10,7 @@ fn write_c_fn_redecl_project(root string, files map[string]string) ! {
 }
 
 fn test_v_c_fn_redeclarations_and_empty_struct_defaults() {
-	root := c_fn_redecl_fixture_dir('c_fn_conflict')!
+	root := testdir.create('v_c_fn_conflict')!
 	defer { os.rmdir_all(root) or {} }
 	write_c_fn_redecl_project(root, {
 		'v.mod':       "Module { name: 'c_fn_conflict' }\n"
@@ -43,7 +37,7 @@ fn test_v_c_fn_redeclarations_and_empty_struct_defaults() {
 		'fn C.fcntl(fd int, cmd int, arg int) int\n\nfn main() {\n\targ := 0\n\t_ = C.fcntl(-1, 0, arg)\n\tcheck_empty()\n}\n'
 	}
 
-	compatible_root := c_fn_redecl_fixture_dir('c_fn_compatible')!
+	compatible_root := testdir.create('v_c_fn_compatible')!
 	defer { os.rmdir_all(compatible_root) or {} }
 	write_c_fn_redecl_project(compatible_root, {
 		'v.mod':       "Module { name: 'c_fn_compatible' }\n"

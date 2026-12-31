@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const flag_sets = [[]string{}, ['-no-parallel']]
 
@@ -20,7 +20,7 @@ fn restore_env(name string, old ?string) {
 }
 
 fn run_project(name string, files map[string]string, flags []string) os.Result {
-	root := os.join_path(os.vtmp_dir(), 'v_disabled_fn_${name}_${tempname.unique_token()}')
+	root := testdir.create('v_disabled_fn_${name}') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	write_project(root, files)
 	mut args := [@VEXE]
@@ -29,7 +29,7 @@ fn run_project(name string, files map[string]string, flags []string) os.Result {
 	return os.exec(args)
 }
 
-const disabled_fn_root = os.join_path(os.vtmp_dir(), 'v_disabled_fn_shared_${tempname.unique_token()}')
+const disabled_fn_root = testdir.create('v_disabled_fn_shared') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(disabled_fn_root) or {}
@@ -237,7 +237,7 @@ fn main() {
 }
 '
 	}
-	root := os.join_path(os.vtmp_dir(), 'v_disabled_fn_cached_${tempname.unique_token()}')
+	root := testdir.create('v_disabled_fn_cached')!
 	old_modules := os.getenv_opt('VMODULES')
 	old_cache := os.getenv_opt('VCACHE')
 	defer {
@@ -307,8 +307,8 @@ fn main() {
 }
 "
 	}
-	for flags in flag_sets {
-		res := run_project('local_value', files, flags)
+	for mode, flags in flag_sets {
+		res := run_project('local_value_${mode}', files, flags)
 		assert res.exit_code == 0, '${flags}: ${res.output}'
 		// A notice about the shadowed `calc` comes first.
 		assert res.output.trim_space().ends_with('\ncallback\n41\nlocal'), '${flags}: ${res.output}'

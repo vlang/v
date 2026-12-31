@@ -1109,6 +1109,7 @@ mut:
 	scope_defer_starts             []int
 	fn_defers                      []flat.NodeId
 	fn_defer_counts                map[int]string
+	assert_defer_stmts             map[int]flat.NodeId
 	defer_err_owners               map[int]string    // defer body -> owner of the `err` it uses, see note_defer_err
 	fn_defer_err_decls             map[int]bool      // `err` declarations that a `defer(fn)` uses
 	renamed_err_by_owner           map[string]string // exact scope binding owner -> C name of an `err` that would hide a deferred one
@@ -6761,8 +6762,13 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 				f := g.a.child_node(node_ref, i)
 				if f.children_count > 0 {
 					mut resolving := map[string]bool{}
-					if enum_val := g.enum_field_expr_value_with_enum(g.a.child(f, 0), cur_module, enum_decl_source_type_id(node, cur_module), mut field_values, field_exprs, mut resolving) {
-						val = int(enum_val)
+					expr_id := g.a.child(f, 0)
+					if enum_val := g.enum_field_expr_value_with_enum(expr_id, cur_module, enum_decl_source_type_id(node, cur_module), mut field_values, field_exprs, mut resolving) {
+						val = if is_flag || is_backed_enum {
+							int(enum_val)
+						} else {
+							int(g.enum_int_storage_value(expr_id, enum_val))
+						}
 						value_from_c = false
 					} else {
 						value_from_c = true
@@ -16678,13 +16684,14 @@ fn (mut g FlatGen) optional_none_type(id flat.NodeId) types.Type {
 	return types.Type(types.OptionType{})
 }
 
-// array_index_info supports array index info handling for c.
+// Array values can have several layers of aliases. Pointer indexing
+// unwraps just one pointee alias, as in the checker's index_receiver_type.
 fn array_index_info(t types.Type) (bool, bool, types.Array) {
 	if t is types.Array {
 		return true, false, t
 	}
 	if t is types.Alias {
-		base := *t.base_type
+		base := unalias_type(t.base_type)
 		if base is types.Array {
 			return true, false, base
 		}
@@ -19792,6 +19799,12 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 			if node.value == '__v_transferred_sum_value' && g.gen_sum_local_acquisition_expr(node) {
 				return
 			}
+			if node.value in ['_likely_', '_unlikely_'] && node.children_count == 1 {
+				g.write('${node.value}(')
+				g.gen_expr(g.a.child(node, 0))
+				g.write(')')
+				return
+			}
 			g.write('(')
 			g.gen_expr(g.a.child(node, 0))
 			if node.value == ownership_propagation_sync_expr_value {
@@ -19811,7 +19824,7 @@ fn (mut g FlatGen) skip_forwarded_propagation_cleanup() {
 	_ = g.take_propagation_ownership_drops()
 	start := g.sb.len
 	line_start := g.line_start
-	g.gen_fn_exit_lock_leaves_and_defers()
+	g.gen_fn_exit_lock_leaves_and_defers(false)
 	g.sb.go_back_to(start)
 	g.line_start = line_start
 }
@@ -22117,6 +22130,21 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('#define V_NOINLINE __attribute__((noinline))')
 	g.writeln('#else')
 	g.writeln('#define V_NOINLINE')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	// Branch prediction hints for `_likely_()` / `_unlikely_()` and cold error/bounds paths.
+	g.writeln('#if !defined(_likely_)')
+	g.writeln('#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)')
+	g.writeln('#define _likely_(x) __builtin_expect(!!(x), 1)')
+	g.writeln('#else')
+	g.writeln('#define _likely_(x) (x)')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	g.writeln('#if !defined(_unlikely_)')
+	g.writeln('#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)')
+	g.writeln('#define _unlikely_(x) __builtin_expect(!!(x), 0)')
+	g.writeln('#else')
+	g.writeln('#define _unlikely_(x) (x)')
 	g.writeln('#endif')
 	g.writeln('#endif')
 	// The profiler keeps its existing TinyCC fallback; capable compilers use TLS.
@@ -26500,8 +26528,8 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('static inline bool __v_array_contains_string(Array a, string val) { return __v_array_index_string(a, val) >= 0; }')
 	g.writeln('static inline int __v_array_last_index_raw(Array a, const void* val) { for (int i = a.len - 1; i >= 0; i--) if (memcmp((u8*)a.data + (size_t)i * (size_t)a.element_size, val, (size_t)a.element_size) == 0) return i; return -1; }')
 	g.writeln('static inline bool __v_array_eq_raw(Array a, Array b, int elem_size) { return a.len == b.len && (a.len == 0 || memcmp(a.data, b.data, (size_t)a.len * elem_size) == 0); }')
-	g.writeln('static inline bool __v_array_eq_string(Array a, Array b) { if (a.len != b.len) return false; string* ad = (string*)a.data; string* bd = (string*)b.data; for (int i = 0; i < a.len; i++) if (ad[i].len != bd[i].len || (ad[i].len > 0 && memcmp(ad[i].str, bd[i].str, ad[i].len) != 0)) return false; return true; }')
-	g.writeln('static inline bool __v_array_eq_array(Array a, Array b, int depth) { if (a.len != b.len || a.element_size != b.element_size) return false; if (depth <= 1 || a.element_size != sizeof(Array)) { if (a.element_size == sizeof(string)) return __v_array_eq_string(a, b); return __v_array_eq_raw(a, b, a.element_size); } Array* ad = (Array*)a.data; Array* bd = (Array*)b.data; for (int i = 0; i < a.len; i++) { if (!__v_array_eq_array(ad[i], bd[i], depth - 1)) return false; } return true; }')
+	g.writeln('static inline bool __v_array_eq_string(Array a, Array b) { if (_unlikely_(a.len != b.len)) return false; string* ad = (string*)a.data; string* bd = (string*)b.data; for (int i = 0; i < a.len; i++) if (ad[i].len != bd[i].len || (ad[i].len > 0 && memcmp(ad[i].str, bd[i].str, ad[i].len) != 0)) return false; return true; }')
+	g.writeln('static inline bool __v_array_eq_array(Array a, Array b, int depth) { if (_unlikely_(a.len != b.len || a.element_size != b.element_size)) return false; if (depth <= 1 || a.element_size != sizeof(Array)) { if (a.element_size == sizeof(string)) return __v_array_eq_string(a, b); return __v_array_eq_raw(a, b, a.element_size); } Array* ad = (Array*)a.data; Array* bd = (Array*)b.data; for (int i = 0; i < a.len; i++) { if (!__v_array_eq_array(ad[i], bd[i], depth - 1)) return false; } return true; }')
 	g.writeln('void* map__get(map* m, void* key, void* zero);')
 	g.writeln('bool map__exists(map* m, void* key);')
 	g.map_equality_fallback_decls()
@@ -29870,6 +29898,17 @@ fn (mut g FlatGen) write_fixed_array_initializer(mut builder strings.Builder, va
 		if g.write_fixed_array_value_initializer(mut builder, val_id, fixed) {
 			return true
 		}
+	}
+	if node.kind == .prefix && node.op == .mul && node.children_count == 1
+		&& g.a.child_node(&node, 0).kind == .ident {
+		// C cannot initialize an array with `*x`, the value of a `for mut x` variable.
+		len_text := trimmed_space(g.fixed_array_len_value(fixed))
+		if !cgen_decimal_text(len_text) {
+			return false
+		}
+		g.write_fixed_array_value_initializer_from_text(mut builder, '(${g.expr_to_string(val_id)})',
+			fixed)
+		return true
 	}
 	if node.kind == .postfix && node.children_count > 0 {
 		return g.write_fixed_array_initializer(mut builder, g.a.child(&node, 0), fixed)

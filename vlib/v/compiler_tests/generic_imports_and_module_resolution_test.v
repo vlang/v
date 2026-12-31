@@ -1,6 +1,5 @@
-import arrays.parallel
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_generic_struct_literal_with_qualified_type_argument() ! {
 	exe := generic_import_executable()!
@@ -9,8 +8,7 @@ fn test_generic_struct_literal_with_qualified_type_argument() ! {
 }
 
 fn test_selective_import_generic_argument_resolution() {
-	dir := os.join_path(os.vtmp_dir(), 'v_selective_generic_args_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_selective_generic_args')!
 	defer { os.rmdir_all(dir) or {} }
 	files := {
 		// A generic call resolves its type arguments in the file that writes the call.
@@ -291,8 +289,7 @@ fn test_generic_parameter_wins_over_same_named_selective_import() ! {
 }
 
 fn test_each_unresolved_module_import_is_reported() {
-	root := os.join_path(os.vtmp_dir(), 'v_missing_import_project_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_missing_import_project')!
 	defer { os.rmdir_all(root) or {} }
 	output := os.join_path(root, 'program')
 	module_name := 'definitely_missing_v_review_module'
@@ -320,10 +317,11 @@ fn helper() {}
 		panic(err)
 	}
 
-	results := parallel.amap(['-no-parallel', '-building-v'], fn [root, output] (flag string) os.Result {
-		return os.exec([@VEXE, '-nocache', flag, '-o', output + flag, root])
-	}, workers: 2)
-	for result in results {
+	mut jobs := []thread os.Result{cap: 2}
+	for flag in ['-no-parallel', '-building-v'] {
+		jobs << spawn os.exec([@VEXE, '-nocache', flag, '-o', output + flag, root])
+	}
+	for result in jobs.wait() {
 		assert result.exit_code != 0, result.output
 		for unresolved in [module_name, empty_module_name] {
 			message := 'cannot import module "${unresolved}" (not found)'
@@ -334,13 +332,21 @@ fn helper() {}
 	}
 }
 
+fn build_import_projects(projects []string, flags ...string) []os.Result {
+	mut jobs := []thread os.Result{cap: projects.len}
+	for project in projects {
+		jobs << spawn os.exec([@VEXE, '-nocache', ...flags, '-o', os.join_path(project, 'program'),
+			os.join_path(project, 'main.v')])
+	}
+	return jobs.wait()
+}
+
 // The virtual `modules/` directory is no longer searched, so an import that it
 // would have satisfied has to report the move instead of a bare "not found".
 // The command has to be runnable as printed, and it may only be printed when the
 // directory really holds a module this build could have used.
 fn test_removed_modules_directory_reports_the_move_it_needs() {
-	root := os.join_path(os.vtmp_dir(), 'v_modules_layout_project_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_modules_layout_project')!
 	defer { os.rmdir_all(root) or {} }
 	hint := 'the virtual `modules/` directory is no longer searched for modules.'
 
@@ -383,10 +389,7 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 	write_modules_layout_main(foreign_app, 'stranger')
 
 	projects := [plain_root, os.join_path(nested_root, 'src'), disabled_root, foreign_app]
-	results := parallel.amap(projects, fn (project string) os.Result {
-		return os.exec([@VEXE, '-nocache', '-o', os.join_path(project, 'program'),
-			os.join_path(project, 'main.v')])
-	}, workers: 4)
+	results := build_import_projects(projects)
 
 	plain := results[0]
 	assert plain.exit_code != 0, plain.output
@@ -440,8 +443,7 @@ fn write_modules_layout_main(root string, import_path string) {
 }
 
 fn test_eager_import_resolution_matches_authoritative_resolution() {
-	root := os.join_path(os.vtmp_dir(), 'v_eager_import_project_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_eager_import_project')!
 	defer { os.rmdir_all(root) or {} }
 	mut expected := map[string]string{}
 	// These imports can share one main file. Keep the manifest-based alias and
@@ -632,10 +634,7 @@ fn main() {
 	expected[dotted_root] = 'a.bar\nb.bar'
 
 	projects := expected.keys()
-	builds := parallel.amap(projects, fn (project string) os.Result {
-		return os.exec([@VEXE, '-nocache', '-building-v', '-o', os.join_path(project, 'program'),
-			os.join_path(project, 'main.v')])
-	}, workers: 4)
+	builds := build_import_projects(projects, '-building-v')
 	for i, project in projects {
 		build := builds[i]
 		assert build.exit_code == 0, build.output
@@ -651,7 +650,7 @@ fn main() {
 // recorded as `bench.Thing` used to be alias-expanded a second time on its way
 // to C and landed on the same-named struct in `x.bench`.
 
-const alias_shadow_root = os.join_path(os.vtmp_dir(), 'v_alias_shadow_${tempname.unique_token()}')
+const alias_shadow_root = testdir.create('v_alias_shadow') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(alias_shadow_root) or {}
@@ -953,8 +952,7 @@ fn main() {
 }
 
 fn test_imported_module_fn_short_name_does_not_pollute_builtin_return_type() {
-	root := os.join_path(os.vtmp_dir(), 'v_module_fn_collision_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_module_fn_collision')!
 	defer { os.rmdir_all(root) or {} }
 	main_path := module_fn_collision_write_project(root)
 	out := os.join_path(root, 'v_module_fn_collision_out')
@@ -1062,8 +1060,7 @@ fn test_a_module_checked_out_beside_the_project_is_found() ! {
 // The walk goes all the way up, not one level: a file deep inside the project still
 // reaches a module sitting beside the project root.
 fn test_the_walk_reaches_past_more_than_one_level() {
-	root := os.join_path(os.vtmp_dir(), 'v_sibling_module_deep_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_sibling_module_deep')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -1124,8 +1121,7 @@ fn test_a_dotted_submodule_of_a_neighbour_is_found() ! {
 // copy sits, before it reaches what is beside the project, so a source file buried
 // in the project still gets the project's own copy.
 fn test_the_projects_own_modules_beat_a_neighbour_of_the_same_name() {
-	root := os.join_path(os.vtmp_dir(), 'v_sibling_module_own_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_sibling_module_own')!
 	defer {
 		os.rmdir_all(root) or {}
 	}

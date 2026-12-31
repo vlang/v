@@ -2247,6 +2247,14 @@ fn (mut g FlatGen) direct_call_name_uncached(name string) string {
 			return legacy_c_name
 		}
 	}
+	// The default of a field of a main struct is a function of main, which is also called where a
+	// generic function of another module creates the struct.
+	if (g.tc.autofree_mode || g.target.os == 'vinix') && name.starts_with('__anon_fn_') {
+		candidate := g.qualified_fn_name_in_module_c('main', name)
+		if g.c_fn_symbol_exists(candidate) {
+			return candidate
+		}
+	}
 	// Comptime-expanded calls in a library module can name a method of a
 	// main-module type without the `main.` qualifier (e.g. `Name.from_json_string`).
 	// Under -autofree its definition is `main__Name_from_json_string`.
@@ -7870,7 +7878,7 @@ fn (mut g FlatGen) gen_defers() {
 fn (mut g FlatGen) gen_all_defers() {
 	was_contract_return := g.in_contract_return_cleanup
 	g.in_contract_return_cleanup = g.cur_fn_ret is types.Void
-	g.gen_all_defers_range(0, g.defers.len)
+	g.gen_all_defers_range(0, g.defers.len, false)
 	g.in_contract_return_cleanup = was_contract_return
 }
 
@@ -7882,7 +7890,7 @@ fn (mut g FlatGen) begin_defer_cleanup(id flat.NodeId) bool {
 	return true
 }
 
-fn (mut g FlatGen) gen_all_defers_range(start int, end int) {
+fn (mut g FlatGen) gen_all_defers_range(start int, end int, assert_failure bool) {
 	cleanup_start := g.defer_cleanup_stack.len
 	defer {
 		g.defer_cleanup_stack.trim(cleanup_start)
@@ -7910,7 +7918,15 @@ fn (mut g FlatGen) gen_all_defers_range(start int, end int) {
 			}
 			continue
 		}
-		defer_node := g.a.nodes[int(g.defers[defer_index - 1])]
+		// Assertion cleanup uses the declaration position even if lowering rebuilt
+		// the block. Ordinary exits keep the original block ordering.
+		body := g.defers[defer_index - 1]
+		position_id := if assert_failure {
+			g.assert_defer_stmts[int(body)] or { body }
+		} else {
+			body
+		}
+		defer_node := g.a.nodes[int(position_id)]
 		fn_defer_node := g.a.nodes[int(g.fn_defers[fn_defer_index - 1])]
 		if defer_node.pos.id == fn_defer_node.pos.id
 			&& defer_node.pos.offset > fn_defer_node.pos.offset {

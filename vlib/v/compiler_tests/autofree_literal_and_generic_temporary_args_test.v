@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const argument_modes = [['-no-parallel'], []string{}]
 
@@ -34,7 +34,7 @@ fn test_autofree_releases_fresh_literal_arguments() {
 	}
 }
 
-const argument_trace_root = os.join_path(os.vtmp_dir(), 'autofree_argument_traces_${tempname.unique_token()}')
+const argument_trace_root = testdir.create('autofree_argument_traces') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(argument_trace_root) or {}
@@ -44,7 +44,6 @@ fn testsuite_end() {
 fn run_argument_trace_case(name string) ![]os.Result {
 	source := os.join_path(argument_trace_root, 'main.v')
 	if !os.is_file(source) {
-		os.mkdir_all(argument_trace_root)!
 		os.write_file(source, autofree_generic_temporary_arg_source + autofree_print_fresh_arg_source + '
 fn main() {
 	match arguments()[1] {

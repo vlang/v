@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_each_module_resolves_a_bare_import_to_its_own_child() ! {
-	directory := os.join_path(os.vtmp_dir(), 'nested_imports_${tempname.unique_token()}')
-	os.mkdir_all(directory)!
+	directory := testdir.create('nested_imports')!
 	defer { os.rmdir_all(directory) or {} }
 	os.write_file(os.join_path(directory, 'v.mod'), "Module { name: 'probe' }")!
 	for name, value in {

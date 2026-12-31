@@ -1,40 +1,30 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn option_arg_dir() string {
-	return os.join_path(os.vtmp_dir(), 'v_option_arg_${tempname.unique_token()}')
+	return testdir.create('v_option_arg') or { panic(err) }
 }
 
 fn option_arg_binary(dir string) string {
-	// Retained C files use the binary basename in the shared V temp directory.
-	return os.join_path(dir, os.file_name(dir)) + $if windows { '.exe' } $else { '' }
+	return os.join_path(dir, 'app' + $if windows { '.exe' } $else { '' })
 }
 
 fn option_arg_compile(input string, bin string) {
-	compile := os.exec([@VEXE, '-b', 'c', '-o', bin, '-keepc', input])
-	tmp := os.vtmp_dir()
-	prefix := os.file_name(bin) + '.'
-	retained := (os.ls(tmp) or { panic(err) }).filter(it.starts_with(prefix) && it.ends_with('.tmp.c'))
-	defer {
-		for filename in retained {
-			os.rm(os.join_path(tmp, filename)) or {}
-		}
-	}
+	// Explicit -b c keeps the generated C beside the executable.
+	compile := os.exec([@VEXE, '-b', 'c', '-o', bin, input])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
-	assert retained.len == 1, 'expected one retained C file for ${bin}, got ${retained}'
-	os.mv(os.join_path(tmp, retained[0]), bin + '.kept.c') or { panic(err) }
+	assert os.is_file(bin + '.c'), bin
 }
 
 fn option_arg_compile_and_run(name string, source string) (string, string) {
 	dir := option_arg_dir()
-	os.mkdir(dir) or { panic(err) }
 	bin := option_arg_binary(dir)
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	option_arg_compile(src, bin)
-	c_source := os.read_file(bin + '.kept.c') or { panic(err) }
+	c_source := os.read_file(bin + '.c') or { panic(err) }
 	run := os.exec([bin])
 	assert run.exit_code == 0, run.output
 	return run.output.trim_space(), c_source
@@ -59,7 +49,7 @@ fn option_arg_build_batch(dir string, bin string) {
 	mut calls := []string{cap: cases.len}
 	for case in cases {
 		module_dir := os.join_path(dir, case.name)
-		os.mkdir_all(module_dir) or { panic(err) }
+		os.mkdir(module_dir) or { panic(err) }
 		imports << 'import ${case.name}'
 		calls << "\t\t'${case.name}' { ${case.name}.exercise() }"
 		source := 'module ${case.name}\n\n' + case.source
@@ -75,7 +65,7 @@ fn option_arg_build_batch(dir string, bin string) {
 fn option_arg_run_batch(cases []OptionArgFixture) string {
 	bin := option_arg_binary(option_arg_batch_dir)
 	// Either test can build the shared program first.
-	if !os.is_file(bin + '.kept.c') {
+	if !os.is_file(bin) {
 		option_arg_build_batch(option_arg_batch_dir, bin)
 	}
 	for case in cases {
@@ -83,7 +73,7 @@ fn option_arg_run_batch(cases []OptionArgFixture) string {
 		assert run.exit_code == 0, '${case.name}: ${run.output}'
 		assert run.output.trim_space() == case.expected, '${case.name}: expected `${case.expected}` in\n${run.output}'
 	}
-	return os.read_file(bin + '.kept.c') or { panic(err) }
+	return os.read_file(bin + '.c') or { panic(err) }
 }
 
 fn option_arg_c_case(generated string, name string) string {
@@ -95,8 +85,7 @@ fn option_arg_c_case(generated string, name string) string {
 }
 
 fn option_arg_generated_c(name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v_option_arg_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
+	dir := option_arg_dir()
 	defer {
 		os.rmdir_all(dir) or {}
 	}

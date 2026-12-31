@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn c_variadic_call_lines(generated string, names []string) []string {
 	mut lines := []string{}
@@ -14,7 +14,7 @@ fn c_variadic_call_lines(generated string, names []string) []string {
 	return lines
 }
 
-const c_variadic_root = os.join_path(os.vtmp_dir(), 'v_c_variadic_${tempname.unique_token()}')
+const c_variadic_root = testdir.create('v_c_variadic') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(c_variadic_root) or {}
@@ -26,7 +26,6 @@ fn c_variadic_binary() !string {
 	if os.is_file(bin) {
 		return bin
 	}
-	os.mkdir_all(c_variadic_root)!
 	src := os.join_path(c_variadic_root, 'v_c_variadic.v')
 	os.write_file(src, "module main
 

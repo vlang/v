@@ -2426,13 +2426,25 @@ fn (t &Transformer) or_err_is_fresh(body_id flat.NodeId) bool {
 	call := t.first_child_node(or_node)
 	if call.kind != .call || call.children_count == 0 { return false }
 	callee := t.a.child_node(call, 0)
-	// A function value can be any function.
-	if callee.kind == .ident && t.var_type(callee.value) != 0 { return false }
+	// A function value can be any function of its type.
+	if callee.kind == .ident && t.var_type(callee.value) != 0 {
+		return t.tc.ownership_fn_value_returns_fresh_errors(t.tc.parse_type(t.var_type(callee.value)))
+	}
 	if !(callee.kind == .ident && t.fresh_error_fns[callee.pos.id][callee.value])
-		&& !t.tc.ownership_call_returns_fresh_errors(t.first_child(or_node)) {
+		&& !t.tc.ownership_call_returns_fresh_errors(t.first_child(or_node))
+		&& !t.generic_call_returns_fresh_errors(t.first_child(or_node)) {
 		return false
 	}
 	return true
+}
+
+// generic_call_returns_fresh_errors is ownership_call_returns_fresh_errors for a call of a
+// generic function, which the checker does not resolve to a declaration.
+fn (t &Transformer) generic_call_returns_fresh_errors(call flat.NodeId) bool {
+	if !t.generic_fn_decls_ready { return false }
+	spec := t.generic_call_spec_cache[int(call)] or { return false }
+	decl := t.generic_fn_decls_cache[spec.decl_key] or { return false }
+	return t.tc.ownership_decl_returns_fresh_errors(int(decl.id))
 }
 
 // A path-specific cleanup runs before any earlier defer, which could still
@@ -2575,6 +2587,18 @@ fn (t &Transformer) or_err_reads_only(id flat.NodeId, printed bool) bool {
 			}
 			return true
 		}
+		.selector_assign {
+			// `x.err = err` can store a copy.
+			copies := node.op == .assign && node.children_count == 2 && t.or_err_is_copied(t.a.child(&node, 1))
+			for i in 0 .. node.children_count {
+				if !t.or_err_reads_only(t.a.child(&node, i), copies && i == 1) { return false }
+			}
+			return true
+		}
+		.field_init {
+			// `Failure{ err: err }` can store a copy.
+			return t.or_err_reads_only(t.a.child(&node, 0), t.or_err_is_copied(t.a.child(&node, 0)))
+		}
 		.infix {
 			// `errors << err` can append a copy.
 			copies := node.op == .left_shift && t.or_append_copies_err(node)
@@ -2606,6 +2630,16 @@ fn (t &Transformer) or_append_copies_err(node flat.Node) bool {
 	elem := *list.elem_type
 	return elem is types.Interface && t.borrowed_projection_clone_required(err_id, elem.source_type_id())
 		&& t.tc.ownership_default_clone_missing_method(elem) == none
+}
+
+// or_err_is_copied reports whether the value `err_id` of a field is `err`, and the field gets a
+// copy of it. If a type of error can't be copied, the field takes the error itself.
+fn (t &Transformer) or_err_is_copied(err_id flat.NodeId) bool {
+	err_node := t.a.node(err_id)
+	if err_node.kind != .ident || err_node.value != 'err' { return false }
+	typ := t.tc.resolve_type(err_id)
+	return typ is types.Interface && t.borrowed_projection_clone_required(err_id, typ.source_type_id())
+		&& t.tc.ownership_default_clone_missing_method(typ) == none
 }
 
 // or_err_is_borrowed_arg reports whether argument `i` of the call is `err`, and the called

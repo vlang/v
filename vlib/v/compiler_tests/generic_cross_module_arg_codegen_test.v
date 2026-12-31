@@ -1,7 +1,7 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-const generic_cross_root = os.join_path(os.vtmp_dir(), 'v_generic_cross_${tempname.unique_token()}')
+const generic_cross_root = testdir.create('v_generic_cross') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(generic_cross_root) or {}

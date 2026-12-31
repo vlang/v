@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const autofree_modes = [['-no-parallel'], []string{}]
 
@@ -186,7 +186,7 @@ fn main() {
 	assert bad.output.contains('has no `clone()` method'), bad.output
 }
 
-const autofree_cleanup_root = os.join_path(os.vtmp_dir(), 'autofree_cleanup_cases_${tempname.unique_token()}')
+const autofree_cleanup_root = testdir.create('autofree_cleanup_cases') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(autofree_cleanup_root) or {}
@@ -195,7 +195,6 @@ fn testsuite_end() {
 fn run_autofree_cleanup_case(case_name string) ![]os.Result {
 	source := os.join_path(autofree_cleanup_root, 'main.v')
 	if !os.is_file(source) {
-		os.mkdir_all(autofree_cleanup_root)!
 		cases := autofree_fn_literal_cleanup_source + autofree_array_append_branch_source +
 			autofree_filter_result_source + autofree_filter_elements_source
 		os.write_file(source, cases)!
@@ -622,8 +621,8 @@ fn test_autofree_preserves_literal_cleanup_identity() {
 			'string':          1
 			'retainedcapture': 2
 			'early':           3
-			'error':           3
-			'namederror':      3
+			'error':           4
+			'namederror':      4
 			'loops':           6
 			'nested':          3
 			'borrowed':        2

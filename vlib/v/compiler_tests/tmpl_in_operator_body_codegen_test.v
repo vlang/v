@@ -1,13 +1,12 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // An operator overload body may use the `$tmpl()` compile-time function. Its custom body
 // loop must run the same `.veb_template` expansion as normal function/block parsing;
 // otherwise the placeholder leaks past the parser (no later phase lowers it) and the
 // overload fails to compile.
 fn test_operator_body_lowers_veb_template() {
-	root := os.join_path(os.vtmp_dir(), 'v_tmpl_operator_body_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_tmpl_operator_body')!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'optmpl' }\n") or { panic(err) }
 	os.write_file(os.join_path(root, 'row.txt'), 'sum=@{b.n}') or { panic(err) }
