@@ -134,8 +134,7 @@ pub fn extract_xml_tag(body string, tag string) string {
 	return decode_xml_entities(body[rest_off..end])
 }
 
-// decode_xml_entities decodes the five predefined XML entities. We don't try
-// to handle arbitrary `&#nn;` sequences because S3 only ever uses these five.
+// decode_xml_entities decodes named XML entities and numeric character references.
 pub fn decode_xml_entities(s string) string {
 	if !s.contains('&') {
 		return s
@@ -147,6 +146,13 @@ pub fn decode_xml_entities(s string) string {
 			out << s[i]
 			i++
 			continue
+		}
+		if i + 1 < s.len && s[i + 1] == `#` {
+			if code, next := xml_character_reference(s, i + 2) {
+				out << code.str().bytes()
+				i = next
+				continue
+			}
 		}
 		matched := match true {
 			s.len - i >= 5 && s[i..i + 5] == '&amp;' {
@@ -185,6 +191,33 @@ pub fn decode_xml_entities(s string) string {
 		}
 	}
 	return out.bytestr()
+}
+
+// xml_character_reference reads the digits after &# and returns the position after the semicolon.
+fn xml_character_reference(s string, start int) ?(rune, int) {
+	hex := start < s.len && s[start] == `x`
+	base := if hex { 16 } else { 10 }
+	mut pos := if hex { start + 1 } else { start }
+	mut value := 0
+	for pos < s.len && s[pos] != `;` {
+		c := s[pos]
+		if c.is_digit() {
+			value = value * base + int(c - `0`)
+		} else if hex && c.is_hex_digit() {
+			value = value * base + int((c | 32) - `a`) + 10
+		} else {
+			return none
+		}
+		if value > 0x10ffff {
+			return none
+		}
+		pos++
+	}
+	if pos == s.len || (value < 0x20 && value !in [9, 10, 13])
+		|| (value >= 0xd800 && value <= 0xdfff) || value in [0xfffe, 0xffff] {
+		return none
+	}
+	return rune(value), pos + 1
 }
 
 fn fallback_code_for(status int) string {
