@@ -56,6 +56,12 @@ The verifier tracks those two precisions separately.
 
 In explicit casts such as `f64(0xffffffffffffffff)`, the verifier converts the
 positive integer literal at its full magnitude up to the maximum `u64` value.
+For a negated literal, the integer type determines whether negation wraps
+before the float conversion. For example, `f64(-(0xffffffff))` is
+`-4294967295.0`, while `f64(-(+0xffffffff))` and `f64(-0xffffffffffffffff)`
+both give `1.0`. The verifier leaves the sign of `f64(-9223372036854775808)`
+unknown because the C compiler determines the type of that decimal literal.
+
 An integer can land just above or below the midpoint between two `f32` values.
 Rounding to `f64` first can turn that into a tie, so the verifier considers
 both paths for large integer literals and typed integer constant expressions

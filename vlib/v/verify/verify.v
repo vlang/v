@@ -214,6 +214,7 @@ mut:
 	file            string
 	source          string
 	node_files      map[int]string
+	translated      map[string]bool
 	sources         map[string]string
 	modules         map[string]string
 	c_builtins      map[string]map[string]bool

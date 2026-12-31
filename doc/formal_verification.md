@@ -2872,10 +2872,22 @@ the verifier allows both direct rounding and rounding through `f64` first.
 This also applies when the C compiler can fold a typed integer expression, as in
 `f32(i64(2305843146652647424) + 1)` or `f32(0) + i64(2305843146652647425)`.
 Storing the integer in a local variable before conversion uses direct rounding.
-A negated literal with an uncertain integer type can give an unknown floating-point value.
+
+In an explicit float cast, negation happens at the integer operand's width before rounding.
+For magnitudes from `2147483648` through `9223372036854775807`, the C backend uses signed
+64-bit negation on a literal. Parentheses preserve this rule. For example, `f64(-(0xffffffff))`
+is `-4294967295.0`. An intervening unary `+` keeps the unsigned 32-bit type of `0xffffffff`,
+so `f64(-(+0xffffffff))` is `1.0`. Constants declared in `@[translated]` files also retain
+the C unsigned type for nondecimal literals in the unsigned 32-bit range above `2147483647`.
+
+For magnitudes from `9223372036854775808` through `18446744073709551615`, negation wraps
+at 64 bits. For example, `f64(-0xffffffffffffffff)` is `1.0`. The decimal spelling
+`9223372036854775808` is an exception. Its C type depends on the compiler, so its negation
+can give an unknown floating-point value. An intervening unary `+` can also make a decimal
+magnitude from `2147483648` through `4294967295` ambiguous.
 
 In a function body, a direct comparison of an integer variable or a built-in `a.pop()` result
-with such a bare literal also works when the literal exceeds that type's maximum.
+with a bare hexadecimal, octal or binary literal also works when it exceeds that type's maximum.
 The verifier follows the C conversion to `u32`, `i64` or `u64` according to the literal's
 value. For example, a local holding `i32(-1)` compares equal to `0xffffffff`. A local
 holding `i64(-1)` compares less than the same literal. The result for an `int` depends on

@@ -2696,6 +2696,20 @@ fn main() {
 }
 ```
 
+Negation happens before float conversion. Parentheses around `0xffffffff`
+keep the signed negation. An intervening unary `+` lets it wrap at 32 bits.
+Negating `0xffffffffffffffff` wraps at 64 bits.
+
+```v compile
+module main
+
+fn main() {
+	assert f64(-(0xffffffff)) == -4294967295.0
+	assert f64(-(+0xffffffff)) == 1.0
+	assert f64(-0xffffffffffffffff) == 1.0
+}
+```
+
 Near an `f32` midpoint, a typed integer constant can round directly or through
 `f64`. Use an explicit `f64` cast to select the two-step conversion.
 

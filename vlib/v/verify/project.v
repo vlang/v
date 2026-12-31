@@ -251,6 +251,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	mut levels := map[string]string{}
 	mut covered := map[string]bool{}
 	mut unsupported_files := map[string]string{}
+	mut translated_files := map[string]bool{}
 	mut unsupported_modules := map[string]string{}
 	// Declarations inside a top-level `$if` are verified whichever branch the
 	// target selects, like the declarations of a target-specific file family.
@@ -309,6 +310,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 					replay_modules[file] = node.value
 				}
 				for attr in attributes[int(child)] {
+					if attribute_name(attr) == 'translated' { translated_files[file] = true }
 					if attribute_name(attr) != 'verify' { continue }
 					level := attr.all_after(':').trim_space().trim("'").trim('"')
 					if module_name in levels && levels[module_name] != level {
@@ -379,6 +381,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 		a:              a
 		word_bits:      word_bits
 		node_files:     node_files
+		translated:     translated_files
 		sources:        source_texts
 		modules:        modules
 	}

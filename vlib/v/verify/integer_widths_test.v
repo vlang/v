@@ -277,6 +277,85 @@ fn test_negating_a_wide_literal_does_not_bound_the_float_by_int() ! {
 	]
 }
 
+fn test_negated_wide_literals_use_the_c_operand_width_before_float_conversion() ! {
+	config := width_solver() or { return }
+	source := 'fn negative() {
+		assert f64(-2147483648) == -2147483648.0
+		assert f64(-((0xffff_ffff))) == -4294967295.0
+		assert f64(+(-0o37777777777)) == -4294967295.0
+		assert f64(f32(-0xffffffff)) == -4294967296.0
+		assert f64(-0x7fff_ffff_ffff_ffff) == -9223372036854775808.0
+		assert f64(-(+0xffffffff)) == 1.0
+		assert f64(-0x8000000000000000) == 9223372036854775808.0
+		assert f64(-(0xffff_ffff_ffff_ffff)) == 1.0
+		assert f64(-18446744073709551615) == 1.0
+	}
+	fn wrong_signed() { assert f64(-0xffffffff) == 1.0 }
+	fn wrong_unsigned() { assert f64(-0xffffffffffffffff) < 0.0 }'
+	for bits in [32, 64] {
+		results := width_results(source, bits, config)!
+		assert results.len == 11
+		for result in results {
+			expected := if result.obligation.function_name == 'negative' {
+				Status.proved
+			} else {
+				Status.disproved
+			}
+			assert result.status == expected, '${bits}: ${result.obligation.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_negative_float_cast_keeps_rounding_and_unsuffixed_decimal_uncertainty() ! {
+	config := width_solver() or { return }
+	source := 'fn negative() {
+		x := f64(f32(-2305843146652647425))
+		assert x == -2305843009213693952.0 || x == -2305843284091600896.0
+		assert x == -2305843009213693952.0
+		assert x == -2305843284091600896.0
+	}
+	fn unsuffixed_negative() { assert f64(-9223372036854775808) < 0.0 }
+	fn unsuffixed_positive() { assert f64(-9223372036854775808) > 0.0 }
+	fn inner_plus() { assert f64(-(+4294967295)) < 0.0 }'
+	for bits in [32, 64] {
+		checks := width_results(source, bits, config)!.filter(it.obligation.description.starts_with('assertion:'))
+		assert checks.map(it.status) == [Status.proved, .disproved, .disproved, .disproved, .disproved,
+			.disproved], checks.str()
+	}
+}
+
+fn test_negated_float_literal_uses_the_constant_declaration_file() ! {
+	config := width_solver() or { return }
+	sources := [
+		SourceFile{
+			file:        'translated.v'
+			module_name: 'main'
+			source:      '@[translated]
+module main
+const wrapped = f64(-0xffffffff)
+const decimal = f64(-4294967295)'
+		},
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			source:      'module main
+fn main() {
+	assert wrapped == 1.0
+	assert decimal == -4294967295.0
+	assert f64(-0xffffffff) == -4294967295.0
+	assert wrapped == f64(-0xffffffff)
+}'
+		},
+	]
+	for bits in [32, 64] {
+		program := generate_sources(sources, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut statuses := []Status{}
+		for goal in program.obligations { statuses << check(goal, config)!.status }
+		assert statuses == [Status.proved, .proved, .proved, .disproved], statuses.str()
+	}
+}
+
 fn test_promoted_narrow_values_beside_hoisted_branches_require_storage() {
 	cases := [
 		'fn f(value u8, flag bool) bool { return (value | u8(0)) < if flag { u8(1) } else { u8(2) } }',

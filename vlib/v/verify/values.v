@@ -137,17 +137,43 @@ fn (g &Generator) is_c_call(id flat.NodeId) bool {
 	return owner.kind == .ident && owner.value == 'C'
 }
 
-// A positive literal can be wider than the target's signed int. Convert its
-// magnitude directly, before literal_value would replace it with an unknown int.
+// A literal can be wider than the target's signed int. Apply its sign at
+// the C operand width before literal_value would replace it with an unknown int.
 fn (g &Generator) wide_float_operand(id flat.NodeId) ?Value {
 	mut child := g.a.node(g.unparenthesized(id))
-	for child.kind == .prefix && child.op == .plus && child.children_count == 1 {
+	mut negative := false
+	mut inner_plus := false
+	for child.kind == .prefix && child.op in [.plus, .minus] && child.children_count == 1 {
+		if child.op == .minus {
+			if negative { return none }
+			negative = true
+		} else if negative {
+			inner_plus = true
+		}
 		child = g.a.node(g.unparenthesized(g.a.child(child, 0)))
 	}
 	if child.kind != .int_literal { return none }
 	magnitude := g.cast_magnitude(child) or { return none }
 	if magnitude <= 2147483647 { return none }
-	return g.wide_value(magnitude, .unsigned64)
+	if !negative { return g.wide_value(magnitude, .unsigned64) }
+	// cast_magnitude rejects decimal literals with leading zeros.
+	nondecimal := child.value.starts_with('0')
+	mut typ := Scalar.signed64
+	if magnitude > g.maximum(.signed64) {
+		// C gets an unsigned literal except for decimal 2^63, which the
+		// backend leaves unsuffixed and whose type depends on the compiler.
+		if !nondecimal && magnitude == u64(1) << 63 { return none }
+		typ = .unsigned64
+	} else if magnitude <= g.maximum(.unsigned) {
+		// The backend adds LL through parentheses, but not through unary +.
+		// A constant from a translated file also keeps C's unsigned type.
+		if inner_plus && !nondecimal { return none }
+		if nondecimal && (inner_plus || g.translated[g.node_source_file(child)]) {
+			typ = .unsigned
+		}
+	}
+	value := g.wide_value(magnitude, typ)?
+	return Value{ ...value, term: '(bvneg ${value.term})' }
 }
 
 fn (g &Generator) cast_magnitude(literal &flat.Node) !u64 {
