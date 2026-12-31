@@ -3747,6 +3747,10 @@ fn fastc_emit_struct_declaration(mut scan scanner.Scanner, is_union bool, attrib
 }
 
 fn fastc_fixed_array_field_declaration(field_type u32, field_name string) ?string {
+	if flat.source_type_query(field_type).has(.c_pointer_suffix) {
+		// A pointer to a fixed array (`&[4]int`) is a plain pointer value, not raw storage.
+		return none
+	}
 	mut element_type := field_type
 	mut dimensions := []string{}
 	for {

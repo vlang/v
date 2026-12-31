@@ -363,13 +363,13 @@ fn (g &Parser) fixed_array_uses_raw_storage(tokens []FastcExpressionToken) bool 
 			&& tokens[0].lit !in g.locals {
 			return fastc_global_key(g.imports[tokens[0].lit], tokens[2].lit) in g.globals
 		}
-		// A field typed by an alias of a fixed array (`m Mat` with `type Mat = [16]f32`) is
-		// stored as the fixed-array struct.
-		if !g.has_fixed_array_alias() {
-			return true
-		}
 		if owner_type := g.infer_expression_type(tokens[..tokens.len - 2]) {
 			if field := g.struct_field_metadata(owner_type, tokens.last().lit) {
+				if flat.source_type_query(field.typ).has(.c_pointer_suffix) {
+					return false
+				}
+				// A field typed by an alias of a fixed array (`m Mat` with
+				// `type Mat = [16]f32`) is stored as the fixed-array struct.
 				if !flat.source_type_query(field.typ).has(.c_fixed_array_prefix)
 					&& g.declared_kinds[g.semantic_type_key(field.typ)] == .alias_ {
 					return false

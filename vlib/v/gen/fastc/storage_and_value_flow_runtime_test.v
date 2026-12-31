@@ -941,6 +941,7 @@ fn fastc_value_flow_program() !string {
 		'parallel_fixed_array':            fastc_value_flow_parallel_fixed_array
 		'parallel_fixed_array_containers': fastc_value_flow_parallel_fixed_array_containers
 		'parallel_fixed_array_globals':    fastc_value_flow_parallel_fixed_array_globals
+		'pointer_fixed_array_field':       fastc_value_flow_pointer_fixed_array_field
 		'type_test_flow':                  fastc_value_flow_type_test_flow
 	}
 	mut dispatch := 'module main
@@ -1793,5 +1794,39 @@ fn test_fastc_parallel_assignment_fixed_array_globals() {
 	$if macos || linux {
 		output := run_fastc_value_flow_case('parallel_fixed_array_globals')!
 		assert output.trim_space() == 'parallel fixed array globals ok', output
+	}
+}
+
+// A pointer to a fixed array in a struct field is a plain pointer value, not raw C array storage.
+const fastc_value_flow_pointer_fixed_array_field = r'module main
+
+struct PointerHolder {
+mut:
+	p &[4]int = unsafe { nil }
+}
+
+fn check_pointer_fixed_array_field() {
+	x := [9, 8, 7, 6]!
+	y := [3, 2, 1, 0]!
+	mut a := unsafe { PointerHolder{ p: &x } }
+	mut b := unsafe { PointerHolder{ p: &y } }
+	assert unsafe { (*a.p)[0] } == 9
+	a.p, b.p = b.p, a.p
+	assert unsafe { (*a.p)[0] } == 3
+	assert unsafe { (*b.p)[0] } == 9
+	assert unsafe { a.p[1] } == 2
+	assert !isnil(a.p)
+	a.p = unsafe { &x }
+	assert unsafe { (*a.p)[3] } == 6
+	b.p = unsafe { nil }
+	assert isnil(b.p)
+	println("pointer fixed array field ok")
+}
+'
+
+fn test_fastc_pointer_fixed_array_struct_field_swap() {
+	$if macos || linux {
+		output := run_fastc_value_flow_case('pointer_fixed_array_field')!
+		assert output.trim_space() == 'pointer fixed array field ok', output
 	}
 }
