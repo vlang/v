@@ -283,7 +283,8 @@ the whole target. `v_affected` lists a similar selection without running it.
 `cache: true` passes `--cache` to reuse passing verdicts from the user cache
 directory (never the workspace); `cache_refresh: true` also passes
 `--cache-refresh` to discard matching verdicts first. `seed` passes `-seed` to
-pin random inputs (`u64`, `random` or `0`), as `VTEST_SEED` does.
+choose a test seed: a `u64` fixes it, while `random` or `0` draws one for the
+session (`VTEST_SEED` is the fallback).
 
 ### `v_doctor`
 

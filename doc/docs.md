@@ -7918,13 +7918,23 @@ v test --cache=/tmp/vtests dir/
 v test --cache-refresh dir/   # discard matching entries and run again
 ```
 
-The key includes the compiler path and version, flags, test source, imported V
-sources and the V file names in their directories. Any missing input or invalid
-record causes the test to run again. A successful run saves a verdict only if
-the inputs still match and the test ran successfully. The runner bypasses
+The key includes the compiler path and version, flags, seed, test source,
+imported V sources and the V file names in their directories. Any missing input
+or invalid record causes the test to run again. A successful run saves a verdict
+only if the inputs still match and the test ran successfully. The runner bypasses
 the verdict cache when resuming a session with `VTEST_RESUME_DIR` or listing
 units with `VTEST_LIST_UNITS`. For tests that read other files or external services,
 use `--cache-refresh` or change `VTEST_CACHE_SALT` when those inputs change.
+
+To pin or draw the seed for seeded/randomized tests, pass `-seed`:
+
+```sh
+v test -seed 42 dir/      # fixed seed
+v test -seed random dir/  # draw one seed for the session (0 does the same)
+```
+
+`VTEST_SEED` sets the seed when `-seed` is absent; a failure prints the seed
+needed to repeat it.
 
 You can put additional test data, including .v source files in a folder, named
 `testdata`, right next to your _test.v files. V's test framework will *ignore*

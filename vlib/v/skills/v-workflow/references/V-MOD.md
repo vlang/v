@@ -146,9 +146,9 @@ The V source tree is itself a `v.mod` project, named `V`. Working inside it mean
 
 - `v install` for a tool the repo does not vendor
 - `./v -g -keepc -o ./vnew cmd/v` after touching `vlib/v/` or `cmd/v/`, then use `./vnew`
-- `./v -check` for library code needs `-shared`
+- `./vnew -check` for library code needs `-shared`
 
-The last point catches people: `v -check vlib/v/skills/` fails with *"project must
+The last point catches people: `./vnew -check vlib/v/skills/` fails with *"project must
 include a `main` module or be a shared library"* because the target is a library.
 Add `-shared`.
 

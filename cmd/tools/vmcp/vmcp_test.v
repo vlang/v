@@ -3053,9 +3053,25 @@ fn test_test_run_forwards_cache_and_seed() {
 		'{"path": "seeded", "cache": true, "cache_refresh": true, "seed": "42"}')
 	flat := replace_all(answer, '\t', '')
 	assert field(flat, 'exit_code') == '0', answer
-	for flag in ['-seed', '--cache', '--cache-refresh'] {
-		assert flat.contains(flag), '${flag} missing from ${answer}'
+	command := json.decode[map[string]json.Any](answer)!['command']!.str()
+	assert command.contains('"-silent" "test" "-seed" "42" "--cache" "--cache-refresh"'), command
+	assert command.ends_with(os.quoted_path(ws.resolve('seeded')!)), command
+}
+
+// v_test_run must declare the cache and seed arguments in its input schema so
+// MCP clients can discover what TOOLS.md documents.
+fn test_test_run_declares_cache_and_seed_in_input_schema() {
+	for spec in tool_specs() {
+		if spec.tool.name != 'v_test_run' {
+			continue
+		}
+		schema := json.decode[SchemaArguments](spec.tool.input_schema, strict: true)!
+		for name in ['cache', 'cache_refresh', 'seed'] {
+			assert name in schema.properties, 'v_test_run omits `${name}` from input_schema'
+		}
+		return
 	}
+	assert false, 'v_test_run is missing from the tool catalogue'
 }
 
 // verify_spec returns the catalogue entry for `v_verify`.
