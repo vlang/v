@@ -16880,21 +16880,24 @@ fn (t &Transformer) autofree_index_has_custom_drop(typ types.Type) bool {
 
 // autofree_field_assign_drops_previous reports whether `id`, the assignment of a `typ` to the
 // field `lhs_id`, releases the previous value. That needs a struct whose own destructor is its
-// only one, such as a struct with a `free` method, or a value that holds an error (see
-// ownership_note_error_field_assign).
+// only one, such as a struct with a `free` method, an array or map of such structs, or a value
+// that holds an error (see ownership_note_error_field_assign).
 // The value leaks instead when something may share its storage (see
 // ownership_prepare_field_drops), in a destructor, and for a type that is converted to an
 // interface, which shares the storage of the converted value.
 fn (t &Transformer) autofree_field_assign_drops_previous(id NodeId, lhs_id NodeId, typ types.Type) bool {
 	$if ownership ? {
-		if !t.tc.ownership_field_assign_drops_previous(id, typ) { return false }
-		value := types.unalias_type(typ)
+		dropped := types.ownership_field_drop_type(typ)
+		if !t.tc.ownership_field_assign_drops_previous(id, dropped) { return false }
+		value := types.unalias_type(dropped)
 		if t.cur_fn_name.ends_with('.free') || t.cur_fn_name.ends_with('.drop') || t.type_is_boxed(typ) {
 			return false
 		}
 		if value is types.Struct {
 			drops := t.tc.ownership_drop_methods_for_type(typ)
-			if value.source_type_id() in drops && drops.len > 1 { return false }
+			if value.source_type_id() in drops && (drops.len > 1 || t.type_is_boxed(dropped)) {
+				return false
+			}
 		}
 		mut base_id := lhs_id
 		for t.valid_node_id(base_id) {
