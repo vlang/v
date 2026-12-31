@@ -34,6 +34,20 @@ fn test_mark_and_drop_response_headers_with_repeated_and_explicit_values() {
 	assert !ctx.middleware_header_snapshot.taken
 }
 
+fn test_encoded_static_response_keeps_existing_vary_fields() {
+	mut ctx := context_helpers_new_ctx()
+	ctx.req.method = .get
+	ctx.res.header.set(.vary, 'Origin, Access-Control-Request-Headers')
+	ctx.send_fs_encoded('text/plain', [u8(1)], 'gzip')
+	assert ctx.res.header.values(.vary) == ['Origin, Access-Control-Request-Headers', 'Accept-Encoding']
+
+	mut star := context_helpers_new_ctx()
+	star.req.method = .head
+	star.res.header.set(.vary, '*')
+	star.send_fs_encoded('text/plain', [u8(1)], 'gzip')
+	assert star.res.header.values(.vary) == ['*']
+}
+
 fn test_context_file_matches_extensions_case_insensitively() ! {
 	for ext in ['.CSS', '.CsS'] {
 		path := os.join_path(os.vtmp_dir(), 'veb_style_${os.getpid()}${ext}')
