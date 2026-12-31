@@ -334,7 +334,7 @@ GPU LITERAL const char *runtime_symbol(uint j) {
 }
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CMutex,
+    Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CMutex, Rune,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase,
     EnumBase = 1 << 20, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
@@ -447,7 +447,7 @@ GPU bool unsigned_type(uint type) {
 }
 GPU bool signed_type(uint type) {
     type = underlying_integer(type);
-    return type == Int || type == I32 || type == Wide || type == I8 || type == I16;
+    return type == Int || type == I32 || type == Wide || type == I8 || type == I16 || type == Rune;
 }
 GPU bool is_wide(uint type) {
     type = underlying_integer(type);
@@ -605,6 +605,7 @@ GPU_NOINLINE uint native_field(Input b, uint type, uint name, LOCAL uint &offset
 }
 
 GPU uint numeric_type(Input b, uint i) {
+    if (word(b, i, "rune")) return Rune;
     if (word(b, i, "f32")) return F32;
     if (word(b, i, "f64")) return F64;
     return integer_type(b, i);
@@ -908,6 +909,7 @@ GPU uint field_default(Input b, uint i, uint type) {
         return b.tokens[i].kind == FloatLit ? i+1 : 0;
     }
     if (type == Str && b.tokens[i].kind == StringLit) return i+1;
+    if (type == Rune && b.tokens[i].kind == RuneLit) return i+1;
     if (type == Int && b.tokens[i].kind == Name) return i+1;
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
     if (signed_type(type) || unsigned_type(type)) {
@@ -2107,7 +2109,8 @@ GPU void index_program(Input b) {
                         }
                     } else if (t[i].kind == '[') {
                         // The expression pass checks named string constants and literal ranges.
-                        uint element = t[i+1].kind == Number || t[i+1].kind == '-' ? Int : Str;
+                        uint element = t[i+1].kind == Number || t[i+1].kind == '-' ? Int :
+                                       t[i+1].kind == RuneLit ? Rune : Str;
                         f.result = ArrayUnit + element;
                         uint count = 0;
                         do {
@@ -2119,6 +2122,8 @@ GPU void index_program(Input b) {
                                 uint end = numeric_end(b, i);
                                 if (!end) return fail(b, i, 18);
                                 i = end-1;
+                            } else if (element == Rune) {
+                                if (t[i].kind != RuneLit) return fail(b, i, 18);
                             } else if (t[i].kind == Name) {
                                 if (t[i+1].kind == '.' && t[i+2].kind == Name) i += 2;
                             } else if (t[i].kind != StringLit) return fail(b, i, 18);
@@ -2137,7 +2142,7 @@ GPU void index_program(Input b) {
                         if (!end) return fail(b, i, 18);
                         b.code[f.base] = 0;
                         b.code[f.base+1] = i;
-                        b.code[f.base+2] = Int;
+                        b.code[f.base+2] = t[i].kind == RuneLit && end == i+1 ? Rune : Int;
                         i = end-1;
                     }
                     f.end = ++i;

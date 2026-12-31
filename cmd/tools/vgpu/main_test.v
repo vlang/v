@@ -1475,6 +1475,63 @@ fn main() {
 	}
 }
 
+fn test_metal_unicode_runes() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_runes_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'strings', 'strings.v'))!
+		builder := os.read_file(os.join_path(@VMODROOT, 'vlib', 'strings', 'builder.c.v'))!
+		source := 'module main\n' + source_block(src, 'pub fn find_between_pair_rune(')! +
+			source_block(builder, '@[params]\npub struct IndentParam {')! + r"
+const star = `🌟`
+const letters = [`a`, `é`, `文`, `🙂`]
+fn pass(value rune) rune { return value }
+fn main() {
+	text := 'aé界🌍'
+	rs := text.runes()
+	println(text.len)
+	println(rs.len)
+	println(rs[3])
+	println(rs[1..3].string())
+	println(rs.string())
+	println(pass(star).str())
+	println(int(`界`))
+	println(rune(0x1f680))
+	println(letters.string())
+	println(''.runes().len)
+	println([]rune{}.string().len)
+	println(find_between_pair_rune('A「é「中」🌍」B', `「`, `」`))
+	println('é'[0..1].runes().string())
+	println(rune(0xd800).str())
+	println(rune(0x110000).str())
+	params := IndentParam{}
+	println([params.block_start, params.indent_char, params.block_end].string())
+	println(params.indent_count)
+	custom := IndentParam{block_start: `界`}
+	println(custom.block_start)
+	println(rune(0).str())
+	println(rs[rune(2)])
+}"
+		input := os.join_path(dir, 'runes.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, source)!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space().split_into_lines() == ['10', '4', '🌍', 'é界',
+			'aé界🌍', '🌟', '30028', '🚀', 'aé文🙂', '0', '0', 'é「中」🌍', '�',
+			'�', '�', '{ }', '4', '界', '�', '界']
+		for invalid in ['`ab`', '`éa`', r'`\q`', '`' + [u8(0xed), 0xa0, 0x80].bytestr() + '`',
+			'[1, 2].string()'] {
+			os.write_file(input, 'fn main() { println(${invalid}) }')!
+			mut rejected := false
+			build(input, program + '.o') or { rejected = true }
+			assert rejected, invalid
+		}
+	}
+}
+
 fn test_metal_string_bytes_and_os_helpers() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_bytes_${os.getpid()}')

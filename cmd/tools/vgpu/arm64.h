@@ -182,7 +182,7 @@ GPU_NOINLINE void set_key(LOCAL Builder &c, uint key) {
 
 GPU bool index_type(uint type) {
     type = underlying_integer(type);
-    return type == Int || type == I32;
+    return type == Int || type == I32 || type == Rune;
 }
 
 GPU bool narrow_type(uint type) {
@@ -196,7 +196,7 @@ GPU void narrow_integer(LOCAL Builder &c, uint type) {
     if (type == U8) emit(c, 0x12001c00);
     if (type == I8) emit(c, 0x93401c00); // sxtb x0, w0
     if (type == I16) emit(c, 0x93403c00); // sxth x0, w0
-    if (type == I32) emit(c, 0x93407c00); // sxtw x0, w0
+    if (type == I32 || type == Rune) emit(c, 0x93407c00); // sxtw x0, w0
     if (type == U16) emit(c, 0x53003c00); // uxth w0, w0
 }
 
@@ -366,8 +366,8 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         c.type = Bool;
     } else if (op == Contains || op == NotContains) {
         uint needle = pending.target;
-        // ASCII rune literals use Int slots, including in literal arrays.
-        bool rune_list = needle == U8 && c.type == ArrayUnit + Int;
+        // Byte membership also accepts lists of rune literals.
+        bool rune_list = needle == U8 && (c.type == ArrayUnit + Int || c.type == ArrayUnit + Rune);
         if (map_type(c.type) ? underlying_integer(needle) != map_key(c.type) :
             !array_type(c.type) || (!rune_list && element_type(c.type) != needle)) return 18;
         pop_value(c, 1);
@@ -407,8 +407,8 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         bool compare = precedence(op) == 3;
         pending.target = underlying_integer(pending.target);
         c.type = underlying_integer(c.type);
-        if (compare && ((narrow_type(pending.target) && c.type == Int) ||
-                        (pending.target == Int && narrow_type(c.type)))) {
+        if (compare && ((narrow_type(pending.target) && (c.type == Int || c.type == Rune)) ||
+                        ((pending.target == Int || pending.target == Rune) && narrow_type(c.type)))) {
             // Narrow operands already fit in a signed int.
             pending.target = c.type = Int;
         }
@@ -510,6 +510,30 @@ GPU uint escaped_byte(uint ch) {
         case '\\': case '\'': case '"': case '`': case '$': return ch;
         default: return 256;
     }
+}
+
+// A rune literal contains exactly one Unicode scalar or one supported escape.
+GPU uint rune_literal(Input b, Token token) {
+    uint p = token.start+1, end = token.end-1;
+    uint first = b.src[p++];
+    if (first == '\\') {
+        if (p+1 != end) return ~0u;
+        uint ch = escaped_byte(b.src[p]);
+        return ch < 128 ? ch : ~0u;
+    }
+    if (first < 128) return p == end ? first : ~0u;
+    if (first < 0xc2 || first > 0xf4) return ~0u;
+    uint more = first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
+    if (p+more != end) return ~0u;
+    uint value = first & (63u >> more);
+    while (p < end) {
+        uint next = b.src[p++];
+        if ((next & 0xc0) != 0x80) return ~0u;
+        value = (value << 6) | (next & 63);
+    }
+    if ((more == 2 && value < 0x800) || (more == 3 && value < 0x10000) ||
+        (value >= 0xd800 && value <= 0xdfff) || value > 0x10ffff) return ~0u;
+    return value;
 }
 
 GPU uint single_byte(Input b, Token s) {
@@ -665,7 +689,7 @@ GPU_NOINLINE uint pack_array(LOCAL Builder &c) {
     if (!array_type(c.type) || fixed_length(c.type)) return 10;
     uint elem = underlying_integer(element_type(c.type));
     if (!signed_type(elem) && !unsigned_type(elem) && elem != Bool) return 10;
-    uint shift = is_wide(elem) ? 3 : elem == I32 || elem == U32 ? 2 :
+    uint shift = is_wide(elem) ? 3 : elem == I32 || elem == U32 || elem == Rune ? 2 :
                  elem == I16 || elem == U16 ? 1 : 0;
     // Keep the original array on the expression stack across malloc.
     emit(c, 0xf94003e0); // ldr x0, [sp]
@@ -691,6 +715,145 @@ GPU_NOINLINE uint pack_array(LOCAL Builder &c) {
 GPU void load_u32(LOCAL Builder &c, uint value) {
     emit(c, 0x52800000 | ((value & 65535) << 5));
     if (value >> 16) emit(c, 0x72a00000 | ((value >> 16) << 5));
+}
+
+// These instruction sequences have only internal branches and no relocations.
+// Reserve the complete block before copying it from device constant memory.
+GPU_NOINLINE void emit_block(LOCAL Builder &c, LITERAL const uint *code, uint count) {
+    if (count > c.limit - c.pc) {
+        c.error = 11;
+        return;
+    }
+    for (uint i = 0; i < count; i++) c.b.code[c.pc+i] = code[i];
+    c.pc += count;
+}
+
+LITERAL uint DecodeRunes[] = {
+    0xd2800002, // mov x2, #0
+    0x38401423, // Lnext: ldrb w3, [x1], #1
+    0x34000563, // cbz w3, Ldone
+    0x7102007f, // cmp w3, #128
+    0x540004c3, // b.lo Lstore
+    0x7103087f, // cmp w3, #194
+    0x54000463, // b.lo Lbad
+    0xaa0103e4, // mov x4, x1
+    0x7103807f, // cmp w3, #224
+    0x540000a2, // b.hs Lthree
+    0x12001063, // and w3, w3, #31
+    0x52800025, // mov w5, #1
+    0x52801006, // mov w6, #128
+    0x1400000c, // b Ltrail
+    0x7103c07f, // Lthree: cmp w3, #240
+    0x540000a2, // b.hs Lfour
+    0x12000c63, // and w3, w3, #15
+    0x52800045, // mov w5, #2
+    0x52810006, // mov w6, #2048
+    0x14000006, // b Ltrail
+    0x7103d47f, // Lfour: cmp w3, #245
+    0x54000282, // b.hs Lbad
+    0x12000863, // and w3, w3, #7
+    0x52800065, // mov w5, #3
+    0x52a00026, // mov w6, #65536
+    0x38401487, // Ltrail: ldrb w7, [x4], #1
+    0x510200e7, // sub w7, w7, #128
+    0x710100ff, // cmp w7, #64
+    0x540001a2, // b.hs Lbad
+    0x2a0318e3, // orr w3, w7, w3, lsl #6
+    0x710004a5, // subs w5, w5, #1
+    0x54ffff41, // b.ne Ltrail
+    0x6b06007f, // cmp w3, w6
+    0x54000103, // b.lo Lbad
+    0x530b7c67, // lsr w7, w3, #11
+    0x71006cff, // cmp w7, #27
+    0x540000a0, // b.eq Lbad
+    0x7144407f, // cmp w3, #0x110000
+    0x54000062, // b.hs Lbad
+    0xaa0403e1, // mov x1, x4
+    0x14000002, // b Lstore
+    0x529fffa3, // Lbad: mov w3, #0xfffd
+    0x91000442, // Lstore: add x2, x2, #1
+    0xf8227803, // str x3, [x0, x2, lsl #3]
+    0x17ffffd5, // b Lnext
+    0xf9000002, // Ldone: str x2, [x0]
+};
+
+// Allocate one slot per input byte plus the length. Only advance x1 past
+// continuation bytes after validating the whole scalar. A malformed lead
+// consumes one byte and produces U+FFFD, as in builtin.utf8_decode_rune.
+GPU_NOINLINE void decode_runes(LOCAL Builder &c) {
+    emit(c, Push);
+    library_call(c, CallStrlen);
+    emit(c, 0x91000400); // add x0, x0, #1
+    emit(c, 0xd37df000); // lsl x0, x0, #3
+    library_call(c, CallMalloc);
+    emit(c, Pop | 1);
+    emit_block(c, DecodeRunes, sizeof(DecodeRunes) / sizeof(uint));
+    c.type = ArrayUnit + Rune;
+}
+
+LITERAL uint EncodeRunes[] = {
+    0xaa0003e3, // mov x3, x0
+    0xb4000462, // cbz x2, Ldone
+    0xb8408424, // Lnext: ldr w4, [x1], #8
+    0x34000244, // cbz w4, Lbad
+    0x7102009f, // cmp w4, #128
+    0x54000383, // b.lo Llast
+    0x7120009f, // cmp w4, #2048
+    0x540002a3, // b.lo Ltwo
+    0x530b7c85, // lsr w5, w4, #11
+    0x71006cbf, // cmp w5, #27
+    0x54000160, // b.eq Lbad
+    0x7144409f, // cmp w4, #0x110000
+    0x54000122, // b.hs Lbad
+    0x7140409f, // cmp w4, #65536
+    0x54000103, // b.lo Lthree
+    0x53127c85, // lsr w5, w4, #18
+    0x321c0ca5, // orr w5, w5, #240
+    0x38001465, // strb w5, [x3], #1
+    0x530c4485, // ubfx w5, w4, #12, #6
+    0x321900a5, // orr w5, w5, #128
+    0x14000004, // b Lmiddle
+    0x529fffa4, // Lbad: mov w4, #0xfffd
+    0x530c7c85, // Lthree: lsr w5, w4, #12
+    0x321b08a5, // orr w5, w5, #224
+    0x38001465, // Lmiddle: strb w5, [x3], #1
+    0x53062c85, // ubfx w5, w4, #6, #6
+    0x321900a5, // orr w5, w5, #128
+    0x14000003, // b Ltail
+    0x53067c85, // Ltwo: lsr w5, w4, #6
+    0x321a04a5, // orr w5, w5, #192
+    0x38001465, // Ltail: strb w5, [x3], #1
+    0x12001484, // and w4, w4, #63
+    0x32190084, // orr w4, w4, #128
+    0x38001464, // Llast: strb w4, [x3], #1
+    0xf1000442, // subs x2, x2, #1
+    0x54fffbe1, // b.ne Lnext
+    0x3900007f, // Ldone: strb wzr, [x3]
+};
+
+// Encode a single stack slot or the payload of a rune array. Reserve four
+// bytes per rune plus a terminator. Embedded NUL cannot be represented by
+// the backend's strings, so use the replacement character there as well.
+GPU_NOINLINE void encode_runes(LOCAL Builder &c) {
+    bool single = c.type == Rune;
+    emit(c, Push);
+    if (single) emit(c, 0x528000a0); // mov w0, #5
+    else {
+        emit(c, 0xf9400000); // ldr x0, [x0]
+        emit(c, 0xd37ef400); // lsl x0, x0, #2
+        emit(c, 0x91000400); // add x0, x0, #1
+    }
+    library_call(c, CallMalloc);
+    if (single) {
+        emit(c, 0x910003e1); // mov x1, sp
+        emit(c, 0xd2800022); // mov x2, #1
+    } else {
+        emit(c, Pop | 1);
+        emit(c, 0xf8408422); // ldr x2, [x1], #8
+    }
+    emit_block(c, EncodeRunes, sizeof(EncodeRunes) / sizeof(uint));
+    if (single) emit(c, 0x910043ff); // add sp, sp, #16
+    c.type = Str;
 }
 
 GPU void allocate_fixed(LOCAL Builder &c, uint type) {
@@ -876,7 +1039,7 @@ GPU_NOINLINE uint stack_arguments(LOCAL Builder &c, Function f, uint count) {
             uint type = param_type(c.b, f, j);
             if (type == Bool || type == U8 || type == I8) shift = 0;
             else if (type == I16 || type == U16) shift = 1;
-            else if (type == Int || type == I32 || type == U32) shift = 2;
+            else if (type == Int || type == I32 || type == U32 || type == Rune) shift = 2;
         }
         uint size = 1u << shift;
         bytes = (bytes + size - 1) & ~(size - 1);
@@ -1735,13 +1898,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.type = Nil;
                 c.i += 3;
             } else if (k == RuneLit) {
-                Token r = t[c.i];
-                uint ch = c.b.src[r.start+1];
-                if (ch == '\\' && r.end - r.start == 4) ch = escaped_byte(c.b.src[r.start+2]);
-                else if (r.end - r.start != 3) return 15;
-                if (ch > 127) return 15;
-                emit(c, 0x52800000 | (ch << 5));
-                c.type = (depth ? literal_context(c, ops[depth-1]) : expected) == U8 ? U8 : Int;
+                uint ch = rune_literal(c.b, t[c.i]);
+                if (ch == ~0u) return 15;
+                uint context = depth ? literal_context(c, ops[depth-1]) : expected;
+                if (context == U8 && ch > 255) return 17;
+                load_u32(c, ch);
+                c.type = context == U8 || context == Int ? context : Rune;
             } else if (word(c.b, c.i, "map")) {
                 c.type = read_type(c.b, c.i, false, c.file);
                 if (!map_type(c.type) || t[c.i].kind != '{' || t[c.i+1].kind != '}') return 18;
@@ -2091,6 +2253,17 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             c.i += 2;
             continue;
         }
+        if (k == '.' && t[c.i+2].kind == '(' && t[c.i+3].kind == ')' &&
+            ((c.type == Str && word(c.b, c.i+1, "runes")) ||
+             (c.type == ArrayUnit + Rune && word(c.b, c.i+1, "string")) ||
+             (c.type == Rune && word(c.b, c.i+1, "str")))) {
+            pop_value(c, 0);
+            if (c.type == Str) decode_runes(c);
+            else encode_runes(c);
+            emit(c, Push);
+            c.i += 4;
+            continue;
+        }
         // Array storage is immutable. Appends always construct a new value.
         if (k == '.' && word(c.b, c.i+1, "clone") && t[c.i+2].kind == '(' &&
             t[c.i+3].kind == ')' && array_type(c.type)) {
@@ -2356,7 +2529,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.type = array.target + ArrayUnit;
                 if (t[c.i+1].kind == '!') {
                     uint tag = fixed_tag(array.target);
-                    if (array.target != Int && !tag) return 18;
+                    // Keep fixed rune literal lists in their existing integer slots.
+                    if (array.target != Int && array.target != Rune && !tag) return 18;
                     c.type = FixedBase + tag + array.commas - 1;
                     c.i++;
                 }
@@ -2573,7 +2747,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 emit(c, 0x9e380000 | (c.type == F64 ? 1u << 22 : 0) |
                         (unsigned_type(dest) ? 1u << 16 : 0)); // fcvtzs or fcvtzu
             } else if (enum_type(c.type) && is_wide(dest)) narrow_integer(c, I32);
-            if (narrow_type(dest) || underlying_integer(dest) == I32) narrow_integer(c, dest);
+            if (narrow_type(dest) || dest == Rune || underlying_integer(dest) == I32) narrow_integer(c, dest);
             else if (underlying_integer(dest) == U32) emit(c, 0x2a0003e0); // mov w0, w0
             emit(c, Push);
             c.type = dest;
@@ -2759,6 +2933,7 @@ GPU uint println_call(LOCAL Builder &c) {
     c.i++;
     uint err = word(c.b, c.i, "match") ? match_value(c, Void) : expression(c, false);
     if (err) return err;
+    if (c.type == Rune) encode_runes(c);
     if (c.type == Str || c.type == Bool) {
         if (c.type == Bool) {
             emit(c, 0x340000c0); // cbz w0, false
@@ -3599,7 +3774,7 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
         uint next = field_default(c.b, c.i, type);
         if (next != c.i && (float_type(type) || (callback_type(type) && !nil_literal(c.b, c.i+1)) ||
             factory_end(c.b, c.i+1) || c.b.tokens[c.i+1].kind == '&' ||
-            (type == Int && next > c.i+3))) {
+            (type == Rune && c.b.tokens[c.i+1].kind == RuneLit) || (type == Int && next > c.i+3))) {
             c.i++;
             uint err = expression(c, false, false, 1, type);
             if (err) return err;

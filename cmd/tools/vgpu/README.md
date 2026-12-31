@@ -93,7 +93,10 @@ build defines. Use explicit input files when other build selectors are needed.
   including any `?` or `!` marker. Guards, propagation and `or` work as for direct calls.
   Check nullable callbacks against `unsafe { nil }` before calling them.
 - `int`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `uint`, `u64`, `bool`, strings and
-  ASCII runes.
+  Unicode `rune` values. String indexing and iteration use bytes. Use `s.runes()` to decode UTF-8
+  into `[]rune`, `rs.string()` to encode a rune array and `r.str()` to encode a single rune.
+  Invalid UTF-8 consumes one byte per replacement character. Encoding replaces invalid scalars
+  and U+0000 with U+FFFD because strings are NUL-terminated.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
   Raw strings such as `r'abc'` preserve newlines, backslashes and dollar signs literally.
   `@VEXEROOT` yields the directory used to resolve `vlib` at compile time. The bootstrap tool
@@ -142,10 +145,11 @@ build defines. Use explicit input files when other build selectors are needed.
   entries in insertion order. Updating an existing key preserves its position.
 - Literal constants and arithmetic on numeric constants, including forward references
   and imported constants. Integer constants can use `<<` with a literal shift count.
-  Constant arrays accept integer expressions starting with a literal, string literals and
+  Constant arrays accept integer expressions starting with a literal, rune or string literals and
   local or imported string constants. Add `!` after the closing bracket for fixed literal arrays.
   The driver sets no user defines, so `const limit = $d('limit', 200)` uses the integer literal.
-  An initial integer cast sets the element width, including for fixed arrays of ASCII runes.
+  Fixed arrays of rune literals use integer elements. An initial integer cast sets the element
+  width, as in `[u8(65), 66]!` for bytes.
   A constant array starting with a function call, enum member or
   imported constant takes its element type from the first value and runs once during startup.
   Constant maps accept string literal keys and values of one kind
@@ -211,7 +215,7 @@ build defines. Use explicit input files when other build selectors are needed.
   address to native code. Fixed `i32` arrays use four bytes per element, so a mutable
   `[2]i32{}` can receive two descriptors from `C.pipe(&fds[0])`.
 - Structs with named field initialization, field access, assignment to `mut:` fields
-  on mutable locals or arguments, and integer, string, boolean or nil defaults.
+  on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
   Struct literals must supply each field marked `@[required]`. In a `.c.v` file a reference
   field can default to `nil`. In other files use `unsafe { nil }`.
   Floating-point fields accept decimal literals, including negative values. Callback fields
