@@ -2047,7 +2047,10 @@ pub fn prepare_selfhost_transform(a &flat.FlatAst, tc &types.TypeChecker, enable
 
 fn (mut t Transformer) replace_prepared_type_checker(tc &types.TypeChecker) {
 	type_indexes := t.tc.runtime_type_indexes.clone()
+	prepared_tc := t.tc
 	t.tc = unsafe { tc }
+	// The preparation read the function bodies, which it can do only before they are lowered.
+	t.tc.adopt_fresh_errors_from(prepared_tc)
 	t.tc.runtime_type_indexes = type_indexes
 	// The replacement can have different declarations at the same cardinality.
 	t.build_generic_alias_name_index()
