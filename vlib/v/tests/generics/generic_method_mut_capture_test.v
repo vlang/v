@@ -342,3 +342,25 @@ fn test_write_through_a_pointer_to_an_option_capture() {
 	}
 	f()
 }
+
+struct CaptureHolder[T] {
+	value T
+}
+
+fn (h CaptureHolder[T]) describe_both[U](value U) string {
+	return '${T.name},${U.name}:${value}'
+}
+
+fn test_option_capture_as_argument_of_a_generic_receiver() {
+	mut n := ?int(3)
+	h := CaptureHolder[string]{'a'}
+	f := fn [mut n, h] () {
+		assert h.describe_both(n) == 'string,?int:Option(3)'
+		if n != none {
+			assert h.describe_both(n) == 'string,int:3'
+			n = none
+			assert h.describe_both(n) == 'string,?int:Option(none)'
+		}
+	}
+	f()
+}

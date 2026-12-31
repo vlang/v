@@ -2904,7 +2904,7 @@ fn (t &Transformer) subtree_ends_option_unwrap(id NodeId, sc SmartcastContext) b
 			lhs := t.node_value(t.multi_assign_lhs_id(node, i))
 			if lhs.kind == .ident && lhs.value == sc.expr_name
 				&& (lhs_count > 1 || node.children_count != 2
-				|| !t.option_payload_assignment_keeps_unwrap(sc, t.child(&node, 1))) {
+					|| !t.option_payload_assignment_keeps_unwrap(sc, t.child(&node, 1))) {
 				return true
 			}
 		}

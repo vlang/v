@@ -6864,29 +6864,6 @@ fn (mut t Transformer) raw_generic_call_return_type(id NodeId, node Node) u32 {
 	return ret_type
 }
 
-// A mutable capture is read through a synthetic storage pointer. Keep the
-// method's inferred arguments before lowering replaces the value with that
-// pointer, since the later specialization scan no longer has the local scope.
-fn (t &Transformer) generic_method_has_storage_arg(node Node) bool {
-	if t.pointer_value_rvalues.len == 0 || !t.call_is_selector_form(node) { return false }
-	for i in 1 .. node.children_count {
-		if t.expr_reads_pointer_value(t.child(node, i)) { return true }
-	}
-	return false
-}
-
-// expr_reads_pointer_value reports whether `id` is a value read through a synthetic
-// storage pointer, or an array literal holding one.
-fn (t &Transformer) expr_reads_pointer_value(id NodeId) bool {
-	node := t.node_value(t.unwrap_parens(id))
-	if node.kind == .ident { return !node.is_mut && t.pointer_value_rvalues[node.value] }
-	if node.kind != .array_literal { return false }
-	for i in 0 .. node.children_count {
-		if t.expr_reads_pointer_value(t.child(&node, i)) { return true }
-	}
-	return false
-}
-
 fn (mut t Transformer) concrete_generic_call_param_types(id NodeId, node Node) ?[]types.Type {
 	if t.skip_generics || !is_call(node) || isnil(t.tc) {
 		return none
@@ -6918,8 +6895,7 @@ fn (mut t Transformer) concrete_generic_call_param_types(id NodeId, node Node) ?
 		decl_key: decl_key
 		args:     flat.TypeTextList{ ids: args.clone() }
 	}
-	if !t.call_has_source_generic_args(node)
-		&& (t.generic_args_contain_alias(args, t.cur_module) || t.generic_method_has_storage_arg(node)) {
+	if !t.call_has_source_generic_args(node) && t.generic_args_contain_alias(args, t.cur_module) {
 		t.set_node_call_type_args(int(id), args)
 	}
 	params := t.generic_fn_param_names(decl.node, decl.module)
@@ -10718,15 +10694,6 @@ fn (t &Transformer) generic_qualified_alias_name(name_id u32, module_name string
 
 fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 	node := t.checked_node(id) or { return 0 }
-	// The checker records a captured value's source type on the identifier.
-	// Looking up the enclosing parentheses instead can expose its storage.
-	if node.kind == .paren && node.children_count == 1 && t.pointer_value_rvalues.len > 0 {
-		inner_id := t.unwrap_parens(id)
-		inner := t.node_value(inner_id)
-		if inner.kind == .ident && t.pointer_value_rvalues[inner.value] {
-			return t.generic_call_arg_type_for_inference(inner_id)
-		}
-	}
 	if view_type := mut_optional_arg_view_type(node) {
 		// The `&?&T` built for a `mut a ?T` parameter: `T` is the payload's type.
 		return view_type
