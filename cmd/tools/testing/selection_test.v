@@ -120,6 +120,49 @@ fn test_cone_cache_remembers_a_failed_cone() {
 	assert false, 'a cached failed cone must not become a pass'
 }
 
+fn test_cone_worker_count_is_bounded() {
+	assert cone_worker_count(0, 4) == 0
+	assert cone_worker_count(1, 4) == 1
+	assert cone_worker_count(6, 2) == 2
+	assert cone_worker_count(6, 0) == 4
+	assert cone_worker_count(3, 8) == 3
+}
+
+fn test_cone_cache_prefetch_populates_all_files() {
+	root := os.join_path(os.vtmp_dir(), 'vtest_prefetch_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	dep := os.join_path(root, 'dep.v')
+	os.write_file(dep, 'module dep\n')!
+	a := os.join_path(root, 'a_test.v')
+	b := os.join_path(root, 'b_test.v')
+	os.write_file(a, 'import dep\n')!
+	os.write_file(b, 'import dep\n')!
+	// The real compiler path exercises the parallel channel/worker path.
+	mut cache := new_cone_cache(@VEXE, [])
+	cache.prefetch([a, b], 2)
+	assert cache.cone_for(a)!.any(path_key(it) == path_key(dep))
+	assert cache.cone_for(b)!.any(path_key(it) == path_key(dep))
+	// Second call must reuse cached cones, not recompute them.
+	cone := fn [root, a, b] (file string) ![]string {
+		name := if file == a { 'called_a' } else { 'called_b' }
+		os.write_file(os.join_path(root, name), '1')!
+		return [file]
+	}
+	mut counted := ConeCache{ cone_fn: cone }
+	counted.prefetch([a, b], 1)
+	assert os.is_file(os.join_path(root, 'called_a'))
+	assert os.is_file(os.join_path(root, 'called_b'))
+	os.rm(os.join_path(root, 'called_a'))!
+	os.rm(os.join_path(root, 'called_b'))!
+	counted.prefetch([a, b], 1)
+	assert !os.exists(os.join_path(root, 'called_a'))
+	assert !os.exists(os.join_path(root, 'called_b'))
+}
+
 // `--changed` and `--cache` together must select affected tests and then reuse
 // their passing verdicts on the next run.
 fn test_changed_and_cache_select_and_reuse_verdicts() {

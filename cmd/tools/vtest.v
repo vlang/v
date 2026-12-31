@@ -117,8 +117,20 @@ fn main() {
 	// a batch with the same file twice does not even compile.
 	ts.files = unique_test_files(ts.files)
 	// `--changed` and `--cache` both need the same dependency cone per test
-	// file, so compute and cache it once for the whole session.
+	// file, so compute and cache it once for the whole session. Prefetch the
+	// cones in parallel, bounded by VJOBS, before the selection stages.
 	mut cones := testing.new_cone_cache(ts.vexe, session_args)
+	if changed || cache_enabled {
+		mut cone_targets := []string{}
+		for file in ts.files {
+			if file in ts.skip_files || os.abs_path(file) in ts.skip_files {
+				continue
+			}
+			cone_targets << file
+		}
+		cones.prefetch(cone_targets, testing.cone_worker_count(cone_targets.len,
+			os.getenv('VJOBS').int()))
+	}
 	if changed {
 		changed_files := testing.changed_files(changed_base) or {
 			eprintln('--changed: ${err}')

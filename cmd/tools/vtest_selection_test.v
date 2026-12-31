@@ -331,14 +331,17 @@ fn test_changed_and_cache_compute_each_cone_once() {
 	saved_vexe := os.getenv('VEXE')
 	saved_log := os.getenv_opt('VTEST_CONE_LOG') or { '' }
 	saved_real := os.getenv_opt('VTEST_REAL_VEXE') or { '' }
+	saved_vjobs := os.getenv('VJOBS')
 	defer {
 		os.setenv('VEXE', saved_vexe, true)
 		os.setenv('VTEST_CONE_LOG', saved_log, true)
 		os.setenv('VTEST_REAL_VEXE', saved_real, true)
+		os.setenv('VJOBS', saved_vjobs, true)
 	}
 	os.setenv('VEXE', stub, true)
 	os.setenv('VTEST_CONE_LOG', log, true)
 	os.setenv('VTEST_REAL_VEXE', @VEXE, true)
+	os.setenv('VJOBS', '2', true)
 	cache_dir := os.join_path(selection_root, 'cone verdicts')
 	result := run_selection(['test', '--changed', '--cache=${cache_dir}', 'cone'])
 	assert result.exit_code == 0, result.output

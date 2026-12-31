@@ -122,17 +122,94 @@ pub fn (mut c ConeCache) cone_for(file string) ![]string {
 	}
 	files := if isnil(c.cone_fn) {
 		dependency_files(c.vexe, c.vargs, file) or {
-			c.cones[key] = ConeResult{ err: err.msg() }
+			c.put(file, ConeResult{ err: err.msg() })
 			return error(err.msg())
 		}
 	} else {
 		c.cone_fn(file) or {
-			c.cones[key] = ConeResult{ err: err.msg() }
+			c.put(file, ConeResult{ err: err.msg() })
 			return error(err.msg())
 		}
 	}
-	c.cones[key] = ConeResult{ files: files }
+	c.put(file, ConeResult{ files: files })
 	return files
+}
+
+// put stores a cone or its error under `file`'s normalized key.
+pub fn (mut c ConeCache) put(file string, result ConeResult) {
+	c.cones[path_key(file)] = result
+}
+
+// cone_worker_count bounds parallel cone computation by `pending` and `vjobs`
+// (`0` uses a conservative default so a session does not spawn a compiler
+// process for every CPU while other workers are already running).
+pub fn cone_worker_count(pending int, vjobs int) int {
+	if pending < 2 {
+		return pending
+	}
+	limit := if vjobs > 0 { vjobs } else { 4 }
+	if limit < pending {
+		return limit
+	}
+	return pending
+}
+
+struct ConeWork {
+	file   string
+	result ConeResult
+}
+
+// cone_worker drains `jobs` and returns its own result slice. Each worker owns
+// its slice, and only the caller merges them into the ConeCache.
+fn cone_worker(jobs chan string, vexe string, vargs []string) []ConeWork {
+	mut out := []ConeWork{}
+	for {
+		file := <-jobs or { break }
+		result := if files := dependency_files(vexe, vargs, file) {
+			ConeResult{ files: files }
+		} else {
+			ConeResult{ err: err.msg() }
+		}
+		out << ConeWork{
+			file:   file
+			result: result
+		}
+	}
+	return out
+}
+
+// prefetch computes the cones of `files` with up to `workers` parallel compiler
+// processes and stores them in the cache. Already cached cones are kept. A
+// failed cone is cached too: selection stays fail-open while verdict reuse
+// stays fail-closed.
+pub fn (mut c ConeCache) prefetch(files []string, workers int) {
+	mut pending := []string{}
+	for file in files {
+		if path_key(file) !in c.cones {
+			pending << file
+		}
+	}
+	nworkers := cone_worker_count(pending.len, workers)
+	if nworkers < 2 || isnil(c.cone_fn) {
+		for file in pending {
+			c.cone_for(file) or {}
+		}
+		return
+	}
+	jobs := chan string{cap: pending.len}
+	for file in pending {
+		jobs <- file
+	}
+	jobs.close()
+	mut threads := []thread []ConeWork{cap: nworkers}
+	for _ in 0 .. nworkers {
+		threads << spawn cone_worker(jobs, c.vexe, c.vargs)
+	}
+	for results in threads.wait() {
+		for item in results {
+			c.put(item.file, item.result)
+		}
+	}
 }
 
 // filter_changed keeps tests whose dependency cone, or the test file itself,
