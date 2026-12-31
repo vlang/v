@@ -193,6 +193,23 @@ fn test_round_rejects_nanosecond_overflow() ! {
 	}
 }
 
+fn test_round_rejects_step_and_result_overflow() ! {
+	for sign in [i64(-1), 1] {
+		d := CalendarDuration{ nanoseconds: sign * max_i64 }
+		mode := if sign > 0 { RoundingMode.ceil } else { RoundingMode.floor }
+		if _ := d.round(RoundOptions{ smallest_unit: .hour, rounding_mode: mode }, none) {
+			assert false, 'the rounded duration is out of range'
+		}
+		truncated := d.round(RoundOptions{ smallest_unit: .hour, rounding_mode: .trunc }, none)!
+		assert truncated.days == sign * 106751
+		assert truncated.hours == sign * 23
+	}
+	d := CalendarDuration{ hours: 1 }
+	if _ := d.round(RoundOptions{ smallest_unit: .hour, increment: 3000000 }, none) {
+		assert false, 'the rounding step is out of range'
+	}
+}
+
 fn test_round_clock_fields() {
 	hour_opts := RoundOptions{
 		smallest_unit: .hour

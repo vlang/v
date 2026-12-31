@@ -55,20 +55,36 @@ fn exact_duration_parts(d CalendarDuration) (i64, i64) {
 // round_signed_nanoseconds rounds a signed nanosecond count. Directed modes
 // and ties are applied to the magnitude and the sign is restored, so ceil and
 // floor keep their mathematical meaning for negative durations.
-fn round_signed_nanoseconds(value i64, unit TimeUnit, increment int, mode RoundingMode) i64 {
-	if value >= 0 {
-		return round_nanoseconds(value, unit, increment, mode)
+fn round_signed_nanoseconds(value i64, unit TimeUnit, increment int, mode RoundingMode) !i64 {
+	scale := time_unit_nanoseconds(unit)
+	count := i64(if increment < 1 { 1 } else { increment })
+	if count > max_i64 / scale {
+		return calendar_error(.out_of_range, 'rounding step does not fit in i64 nanoseconds')
 	}
-	magnitude_mode := match mode {
-		.half_expand { RoundingMode.half_expand }
-		.half_trunc { RoundingMode.half_trunc }
-		.half_even { RoundingMode.half_even }
-		.ceil { RoundingMode.floor }
-		.floor { RoundingMode.ceil }
-		.trunc { RoundingMode.trunc }
-		.expand { RoundingMode.expand }
+	step := scale * count
+	magnitude := if value < 0 { -value } else { value }
+	q := magnitude / step
+	r := magnitude % step
+	if r == 0 {
+		return value
 	}
-	return -round_nanoseconds(-value, unit, increment, magnitude_mode)
+	magnitude_mode := if value >= 0 {
+		mode
+	} else {
+		match mode {
+			.ceil { RoundingMode.floor }
+			.floor { RoundingMode.ceil }
+			else { mode }
+		}
+	}
+	mut rounded := magnitude - r
+	if round_towards_upper_multiple(magnitude, q, r, step, magnitude_mode) {
+		if rounded > max_i64 - step {
+			return calendar_error(.out_of_range, 'rounded duration does not fit in i64 nanoseconds')
+		}
+		rounded += step
+	}
+	return if value < 0 { -rounded } else { rounded }
 }
 
 // round rounds the days and clock fields to opts.smallest_unit times
@@ -107,7 +123,7 @@ pub fn (d CalendarDuration) round(opts RoundOptions, relative_to ?PlainDate) !Ca
 		}
 		total += part
 	}
-	rounded := round_signed_nanoseconds(total, opts.smallest_unit, opts.increment, opts.rounding_mode)
+	rounded := round_signed_nanoseconds(total, opts.smallest_unit, opts.increment, opts.rounding_mode)!
 	clock := calendar_duration_from_nanoseconds(rounded)
 	return CalendarDuration{
 		years:        d.years
