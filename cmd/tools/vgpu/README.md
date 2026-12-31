@@ -217,6 +217,8 @@ build defines. Use explicit input files when other build selectors are needed.
   strings as values, as in `map[u32][][]u32`.
   An `i32` key can index integer, boolean and string values or an inner map with these
   values and one of the four keys above, as in `map[i32]map[string]string`.
+  An `i64` key can index integer, boolean, string and struct values, as in
+  `map[i64]FastcTypeMemoEntry`. Lookups use all 64 bits of the signed key.
   Two-level maps also accept the four original key types at each level, as in `map[u32]map[u32]int`
   or `map[string]map[u64]string`. A write like `ids[outer][inner] = value` creates a missing
   inner map before evaluating the inner key. Reads leave the outer map unchanged.

@@ -449,10 +449,10 @@ enum ValueType {
     MapBase = 1 << 21, MapChannelBase = 256, MapArrayFlag = 1 << 16,
     MapRecordFlag = 1 << 17, MapEnumFlag = 1 << 18, MapKeyUnit = 1 << 19,
     MapSpan = 4 * MapKeyUnit, NestedMapBase = MapBase + MapSpan,
-    // The unused scalar slots after channel values can encode i32 keys
+    // The unused scalar slots after channel values encode i32 and i64 keys
     // without reducing the declaration id space for records and enums.
     I32Map = MapBase + MapChannelBase + 256, I32NestedMap = I32Map + 256,
-    I32MapEnd = I32NestedMap + 4 * 256,
+    I64Map = I32NestedMap + 4 * 256, I64MapEnd = I64Map + 256,
     // The unused array-of-scalar slots hold an inner map key, one array
     // bit for its value, and the low eight bits for the scalar type.
     MapListBase = MapArrayFlag + 256, MapListEnd = MapListBase + 4 * 512,
@@ -678,7 +678,7 @@ GPU uint handle_payload(uint t) {
     return (value & 0x40000 ? ArrayUnit : 0) + base + (value & 65535);
 }
 
-static_assert(I32MapEnd - MapBase <= MapRefFlag &&
+static_assert(I64MapEnd - MapBase <= MapRefFlag &&
               MapRowsBase + 256 <= MapArrayFlag + MapRefFlag, "map type overlap");
 
 // Four key kinds share a value layout. The low 16 bits hold the scalar
@@ -686,9 +686,13 @@ static_assert(I32MapEnd - MapBase <= MapRefFlag &&
 // Each outer key kind reserves a full MapSpan for its inner map, so
 // indexing once recovers exactly the corresponding single-level type.
 GPU uint map_key(Input b, uint type) {
-    if (type >= I32Map && type < I32MapEnd) return I32;
-    // Alias keys keep the declaration id for iteration and method lookup.
-    if (type >= AliasKeyMap) return b.functions[type & 65535].result;
+    if (type >= I32Map && type < I64MapEnd) return type < I64Map ? I32 : Wide;
+    // AliasPairMap normally indexes an IntegerAlias or AliasPair. A struct
+    // id in the same range identifies map[i64]Struct without an extra slot.
+    if (type >= AliasKeyMap) {
+        GLOBAL Function &decl = b.functions[type & 65535];
+        return decl.kind == StructDecl ? Wide : decl.result;
+    }
     // Reference maps have no array or nested-map flags. Each group
     // uses just two key bits above the declaration id.
     uint key = type >= SumRefMap ? ((type - SumRefMap) >> 16) & 3 :
@@ -712,7 +716,8 @@ GPU bool map_type(uint type) { return type >= MapBase && type < AliasBase; }
 GPU bool record_ref_map(uint type) { return type >= RecordRefMap && type < AliasMap; }
 GPU_NOINLINE uint map_value(Input b, uint type) {
     if (!map_type(type)) return Void;
-    if (type >= I32Map && type < I32MapEnd) {
+    if (type >= I32Map && type < I64MapEnd) {
+        if (type >= I64Map) return type - I64Map;
         if (type < I32NestedMap) return type - I32Map;
         return MapBase + ((type - I32NestedMap) >> 8) * MapKeyUnit + (type & 255);
     }
@@ -1140,6 +1145,19 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
             i = at+1;
             return base + value + rank * ArrayUnit;
         }
+        if (key == 4 && b.tokens[i+3].kind == ']' && word(b, i+2, "i64")) {
+            uint name = i+4;
+            if (b.tokens[name].kind != Name) { i = start; return Void; }
+            uint value = scalar_argument(b, name);
+            if (value && !float_type(value)) {
+                i = name+1;
+                return rank * ArrayUnit + I64Map + value;
+            }
+            uint id = named_decl(b, name, file);
+            if (id == ~0u || b.functions[id].kind != StructDecl) { i = start; return Void; }
+            i = name+1;
+            return rank * ArrayUnit + AliasPairMap + id;
+        }
         if (key == 4) {
             uint type = alias_key_map(b, i, file);
             if (!type) { i = start; return Void; }
@@ -1405,9 +1423,9 @@ GPU_NOINLINE uint record_field_type(Input b, Function f, LOCAL uint &i) {
                 if (!key) key = scalar_argument(b, i+2);
                 key = underlying_integer(key);
                 if (!value) value = scalar_argument(b, i+4);
-                if (key == I32 && value && !float_type(value)) {
+                if ((key == I32 || key == Wide) && value && !float_type(value)) {
                     i += 5;
-                    return I32Map + value;
+                    return (key == I32 ? I32Map : I64Map) + value;
                 }
                 if (!value || float_type(value) || (key != Str && key != Int &&
                     key != U32 && key != U64)) return Void;
