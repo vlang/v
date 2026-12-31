@@ -228,6 +228,59 @@ Pass `headers: 'param:Header, ...'` to annotate parameters with
 `x-mcp-header` (SEP-2243), so the MCP runtime mirrors the argument into
 the `Mcp-Param-{Header}` header.
 
+Set `task_support: 'optional'` (or `'required'`) on `@[McpTool(...)]` to
+advertise MCP Tasks support (SEP-2663); a handler can then return
+`mcp.RunAsTask{}` (usually via `ctx.run_as_task()`) to run as a task.
+Handler parameters whose V type is optional (`?T`) are advertised as
+optional in the input schema and get a zero value when omitted.
+
+### Exposing viltrum controller methods as tools
+
+A viltrum controller method whose first parameter is `mut ctx viltrum.Ctx`
+can be marked with `@[McpTool(...)]` and registered the same way:
+
+```v ignore
+@[McpTool('Fetch a user by id', name: 'get_user')]
+pub fn (mut ctrl Controller) user(mut ctx viltrum.Ctx, id string) {
+	ctx.json(User{id: id})
+}
+
+viltrum.register_mcp_tools[Controller, viltrum.Ctx](mut server, ctrl)!
+```
+
+The method is invoked directly (middleware does not run); a response with
+status >= 400 is reported as `isError`. The same `headers`, `task_support`
+and optional-parameter rules as for veb apply.
+
+### Exposing jsonrpc methods as tools
+
+Every method registered on a `jsonrpc.Router` can be exposed at once:
+
+```v ignore
+mut router := jsonrpc.new_router()
+router.register_method('add', add_handler)
+jsonrpc.register_mcp_tools(mut server, router, '')!
+```
+
+The original handler runs with a synthetic request whose `params` are the
+tool arguments; its response is captured into the tool result. Pass a
+non-empty `task_support` (`'optional'`/`'required'`) to advertise task
+support. Input schema defaults to a generic object; register tools manually
+with `mcp.Server.add_tool` when a precise schema is needed.
+
+### Exposing a grpc procedure as a tool
+
+Because gRPC messages are protobuf-encoded, a single procedure is exposed
+with base64-encoded request/reply messages:
+
+```v ignore
+grpc.register_mcp_tool(mut server, mut svc, '/svc/Method', 'method', 'description', '', '')!
+```
+
+The tool takes an `input` string (base64-encoded request message) and
+returns the base64-encoded reply. Callers needing typed JSON can register
+tools manually with `mcp.Server.add_tool` and their own converters.
+
 ## Cancellation, progress and logs
 
 Tool/resource/prompt handlers receive a `Context`. When the client supplies a
