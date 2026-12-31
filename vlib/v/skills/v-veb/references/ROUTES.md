@@ -73,6 +73,11 @@ pub fn (mut app App) user(mut ctx Context, id string) veb.Result {
 `x-mcp-header` annotation in the generated input schema, so the MCP runtime
 mirrors the argument into the `Mcp-Param-{Header}` header (SEP-2243).
 
+`task_support: 'optional'` (or `'required'`) advertises MCP Tasks support;
+a handler can then return `mcp.RunAsTask{}` (usually via `ctx.run_as_task()`)
+to run as a task. Handler parameters whose V type is optional (`?T`) are
+advertised as optional in the input schema and get a zero value when omitted.
+
 Register every marked handler before serving MCP:
 
 ```v ignore
