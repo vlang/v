@@ -314,7 +314,7 @@ fn (mut tf TTF_File) read_glyph_with_depth(index u16, depth int) Glyph {
 
 	if tmp_glyph.number_of_contours == -1 {
 		// dprintln("read_compound_glyph")
-		tf.read_compound_glyph(mut tmp_glyph, depth)
+		tf.read_compound_glyph_with_depth(mut tmp_glyph, depth)
 	} else {
 		// dprintln("read_simple_glyph")
 		tf.read_simple_glyph(mut tmp_glyph)
@@ -445,7 +445,11 @@ fn (c &Component) transform(point Point) (f32, f32) {
 	return c.matrix[0] * x + c.matrix[2] * y + c.matrix[4], c.matrix[1] * x + c.matrix[3] * y + c.matrix[5]
 }
 
-fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph, depth int) {
+fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph) {
+	tf.read_compound_glyph_with_depth(mut in_glyph, 0)
+}
+
+fn (mut tf TTF_File) read_compound_glyph_with_depth(mut in_glyph Glyph, depth int) {
 	if depth >= max_glyph_depth {
 		in_glyph.valid_glyph = false
 		return
@@ -489,6 +493,7 @@ fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph, depth int) {
 				if component.dest_point_index >= in_glyph.points.len
 					|| component.src_point_index >= simple_glyph.points.len {
 					tf.pos = old_pos
+					in_glyph.valid_glyph = true
 					return
 				}
 				dest := in_glyph.points[component.dest_point_index]
@@ -584,12 +589,34 @@ fn (mut tf TTF_File) get_fixed() f32 {
 }
 
 fn (mut tf TTF_File) get_string(length int) string {
+	if tf.pos >= tf.buf.len || length <= 0 {
+		if length > 0 {
+			tf.pos = tf.buf.len
+		}
+		return ''
+	}
+	available := tf.buf.len - int(tf.pos)
+	if length > available {
+		tf.pos = tf.buf.len
+		return ''
+	}
 	tmp_pos := u64(tf.pos)
 	tf.pos += u32(length)
 	return unsafe { tos(&u8(u64(tf.buf.data) + tmp_pos), length) }
 }
 
 fn (mut tf TTF_File) get_unicode_string(length int) string {
+	if tf.pos >= tf.buf.len || length <= 0 {
+		if length > 0 {
+			tf.pos = tf.buf.len
+		}
+		return ''
+	}
+	available := tf.buf.len - int(tf.pos)
+	if length > available {
+		tf.pos = tf.buf.len
+		return ''
+	}
 	start := tf.pos
 	tf.pos += u32(length)
 	return utf16.decode_be(tf.buf[start..tf.pos]) or { '' }
