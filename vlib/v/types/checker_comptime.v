@@ -2479,7 +2479,17 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.sizeof_expr { tc.check_sizeof_expr_node(id, node) }
 		.in_expr { tc.check_in_expr(id, node) }
 		.dump_expr { tc.check_dump_expr(node) }
-		.assert_stmt { tc.check_assert_stmt(node) }
+		.assert_stmt {
+			tc.check_assert_stmt(node)
+			$if ownership ? {
+				if tc.is_test && !tc.ownership_effects_disabled()
+					&& !tc.declaration_has_attribute(flat.NodeId(tc.fn_context.node_id), 'assert_continues')
+					&& !tc.removes_asserts_of(tc.ownership_drop_source_file()) {
+					// A failed test assertion emits its own copy of the active defers.
+					tc.ownership_record_assert_failure()
+				}
+			}
+		}
 		.array_init {
 			tc.check_array_init_node(id, node)
 			$if ownership ? {

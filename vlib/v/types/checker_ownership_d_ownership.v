@@ -281,6 +281,7 @@ struct OwnershipState {
 mut:
 	// defer_lexical_scopes lists the scopes around each registered `defer`, innermost first.
 	defer_lexical_scopes map[int][]OwnershipLexicalScope
+	defer_cleanup_stack  []flat.NodeId
 	// Completed before lowering and shared read-only by code generation forks.
 	temporary_summaries       map[int]OwnershipTemporarySummary
 	temporary_generic_results map[u64]bool
@@ -326,8 +327,8 @@ mut:
 	// prescan_return_slots has the owned return slots that the prescan found, while
 	// ownership_settle_return_summaries runs, and settled_return_fns the functions whose
 	// return summaries it completed. Both are read-only, and shared by all forks.
-	prescan_return_slots             map[string][]int
-	settled_return_fns               map[string]bool
+	prescan_return_slots map[string][]int
+	settled_return_fns   map[string]bool
 	// rechecked_return_descs has the owned parts that the last pass of
 	// ownership_settle_return_summaries finds, while recheck_return_descs is set.
 	recheck_return_descs             bool
@@ -2243,65 +2244,117 @@ fn (mut tc TypeChecker) ownership_run_scope_defers() {
 	if tc.ownership_checks_suppressed() {
 		return
 	}
-	mut defer_stmts := []flat.NodeId{}
-	{
-		mut st := tc.ownership_state()
-		if st.scope_frames.len == 0 {
-			return
-		}
-		scope_idx := st.scope_frames.len - 1
-		defer_stmts = st.scope_frames[scope_idx].defer_stmts.clone()
-		st.scope_frames[scope_idx].defer_stmts = []flat.NodeId{}
+	mut st := tc.ownership_state()
+	if st.scope_frames.len == 0 {
+		return
 	}
+	defer_stmts := st.scope_frames.last().defer_stmts.clone()
+	cleanup_start := st.defer_cleanup_stack.len
 	for i := defer_stmts.len; i > 0; i-- {
 		defer_id := defer_stmts[i - 1]
 		if !tc.valid_node_id(defer_id) {
 			continue
 		}
-		defer_node := tc.a.nodes[int(defer_id)]
-		tc.ownership_check_defer_body_at_exit(defer_id, defer_node)
+		st.defer_cleanup_stack << defer_id
+		tc.ownership_check_defer_body_at_exit(defer_id, tc.a.nodes[int(defer_id)])
 	}
+	st.defer_cleanup_stack.trim(cleanup_start)
 }
 
 // ownership_live_drop_entries_after_return_defers checks the defers that run at a return
 // and returns the drops that are still live after them. The defers run before those
 // drops, so a local that a defer moves (`conn.s = saved`) is not dropped there too.
 fn (mut tc TypeChecker) ownership_live_drop_entries_after_return_defers() []OwnershipDropEntry {
-	if tc.ownership_checks_suppressed() {
+	if tc.ownership_checks_suppressed() || tc.ownership_state().cur_fn.len == 0 {
 		return tc.ownership_live_drop_entries()
 	}
-	st := tc.ownership_state()
-	cur_fn := st.cur_fn
-	if cur_fn.len == 0 {
-		return tc.ownership_live_drop_entries()
-	}
-	mut defer_stmts := []flat.NodeId{}
-	for scope_idx := st.scope_frames.len; scope_idx > 0; scope_idx-- {
-		scope := st.scope_frames[scope_idx - 1]
-		if scope.cur_fn != cur_fn {
-			continue
-		}
-		for i := scope.defer_stmts.len; i > 0; i-- {
-			defer_stmts << scope.defer_stmts[i - 1]
-		}
-	}
-	if defer_stmts.len == 0 {
+	frame := tc.ownership_check_exit_defers(false) or {
 		tc.ownership_check_return_thread_borrows()
 		return tc.ownership_live_drop_entries()
-	}
-	frame := tc.ownership_snapshot_frame()
-	for defer_id in defer_stmts {
-		if !tc.valid_node_id(defer_id) {
-			continue
-		}
-		defer_node := tc.a.nodes[int(defer_id)]
-		tc.ownership_check_defer_body_at_exit(defer_id, defer_node)
 	}
 	// A defer can join the thread before the borrowed local goes out of scope.
 	tc.ownership_check_return_thread_borrows()
 	entries := tc.ownership_live_drop_entries()
 	tc.ownership_restore_frame(frame)
 	return entries
+}
+
+// The failure branch runs its defers before dropping the remaining owners. Record
+// this synthetic scope after the defer bodies, once for each emitted copy of the assert.
+fn (mut tc TypeChecker) ownership_record_assert_failure() {
+	frame := tc.ownership_check_exit_defers(true)
+	defer {
+		if saved := frame {
+			tc.ownership_restore_frame(saved)
+		}
+	}
+	mut st := tc.ownership_state()
+	if st.cur_fn.len == 0 || tc.comptime_for_body_depth > 0 {
+		return
+	}
+	entries := tc.ownership_collect_live_drops(false)
+	st.own_drop_records()
+	index := st.drop_scope_counts[st.cur_fn] or { 0 }
+	st.drop_scope_counts[st.cur_fn] = index + 1
+	if entries.len > 0 {
+		st.drop_at_scope_exit['${st.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${index}'] = entries
+		tc.ownership_note_drop_types(st.cur_fn, entries)
+	}
+}
+
+// Record cleanup for this exit and let the caller restore the continuing path.
+fn (mut tc TypeChecker) ownership_check_exit_defers(assert_failure bool) ?OwnershipFrame {
+	mut st := tc.ownership_state()
+	cur_fn := st.cur_fn
+	if cur_fn.len == 0 {
+		return none
+	}
+	mut defer_stmts := []flat.NodeId{}
+	mut fn_defers := []flat.NodeId{}
+	for scope_idx := st.scope_frames.len; scope_idx > 0; scope_idx-- {
+		scope := st.scope_frames[scope_idx - 1]
+		if scope.cur_fn != cur_fn {
+			continue
+		}
+		for i := scope.defer_stmts.len; i > 0; i-- {
+			// Like cgen, a nested assertion runs only defers still pending on this exit.
+			defer_id := scope.defer_stmts[i - 1]
+			if defer_id in st.defer_cleanup_stack || !tc.valid_node_id(defer_id) {
+				continue
+			}
+			if assert_failure && tc.a.nodes[int(defer_id)].value == 'function' {
+				fn_defers << defer_id
+			} else {
+				defer_stmts << defer_id
+			}
+		}
+	}
+	if defer_stmts.len == 0 && fn_defers.len == 0 {
+		return none
+	}
+	frame := tc.ownership_snapshot_frame()
+	cleanup_start := st.defer_cleanup_stack.len
+	// Merge the two reverse declaration orders like FlatGen.gen_all_defers_range.
+	mut i := 0
+	mut j := 0
+	for i < defer_stmts.len || j < fn_defers.len {
+		mut take_block := j == fn_defers.len
+		if !take_block && i < defer_stmts.len {
+			block_pos := tc.a.nodes[int(defer_stmts[i])].pos
+			fn_pos := tc.a.nodes[int(fn_defers[j])].pos
+			take_block = block_pos.id == fn_pos.id && block_pos.offset > fn_pos.offset
+		}
+		defer_id := if take_block { defer_stmts[i] } else { fn_defers[j] }
+		if take_block {
+			i++
+		} else {
+			j++
+		}
+		st.defer_cleanup_stack << defer_id
+		tc.ownership_check_defer_body_at_exit(defer_id, tc.a.nodes[int(defer_id)])
+	}
+	st.defer_cleanup_stack.trim(cleanup_start)
+	return frame
 }
 
 fn (mut tc TypeChecker) ownership_pop_scope() {
@@ -3772,6 +3825,10 @@ fn (mut tc TypeChecker) ownership_check_must_consume_replacement(name string, rh
 }
 
 fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
+	return tc.ownership_collect_live_drops(true)
+}
+
+fn (mut tc TypeChecker) ownership_collect_live_drops(check_consumption bool) []OwnershipDropEntry {
 	st := tc.ownership_state()
 	mut candidates := []OwnershipDropCandidate{}
 	for name, pos in st.owned_vars {
@@ -3785,7 +3842,9 @@ fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
 	candidates.sort(a.pos > b.pos)
 	mut entries := []OwnershipDropEntry{}
 	for candidate in candidates {
-		tc.ownership_check_must_consume_local(candidate.name, tc.ownership_decl_frame_index(candidate.name) >= 0)
+		if check_consumption {
+			tc.ownership_check_must_consume_local(candidate.name, tc.ownership_decl_frame_index(candidate.name) >= 0)
+		}
 		if entry := tc.ownership_live_drop_entry(candidate.name) {
 			entries << entry
 		}
@@ -16791,7 +16850,8 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	}
 	lhs_owned := tc.ownership_type_is_owned(lhs_type)
 	if rhs_name.len > 0 {
-		if returned_value_is_scalar_copy(lhs_type) {
+		if returned_value_is_scalar_copy(lhs_type)
+			|| tc.ownership_copies_unloaned_address(rhs_id, rhs_name, lhs_type) {
 			// A read of a scalar copies its value even when the source is borrowed.
 			st.owned_vars.delete(lhs_name)
 			st.owned_var_types.delete(lhs_name)
@@ -29076,6 +29136,55 @@ fn (mut tc TypeChecker) ownership_reject_global_move(name string, pos flat.NodeI
 		action := if is_call { 'move into function' } else { 'move to' }
 		tc.record_error(.assignment_mismatch, 'cannot move owned global `${name}` of type `${tname}`; attempted ${action} `${target}`', pos)
 	}
+}
+
+// max_loan_storage_names bounds the storage names that one loan lookup follows.
+const max_loan_storage_names = 32
+
+// ownership_copies_unloaned_address reports whether reading `source_id`, named `name`, copies a `voidptr` or a
+// function value that holds no loan. Such a value owns nothing, so a borrow of the storage
+// around it does not matter. `x.data` with `x := &o.inner` can still hold the loan of
+// `o.inner.data`, so the lookup follows local references back to the storage they name.
+// A typed pointer is never exempt, even as the source of a `voidptr` target: its pointee can
+// be released with the borrowed storage.
+fn (tc &TypeChecker) ownership_copies_unloaned_address(source_id flat.NodeId, name string, target_type Type) bool {
+	// `name` ignores casts, so `voidptr(x.p)` must be judged by the type of `x.p`.
+	mut storage_id := source_id
+	for tc.valid_node_id(storage_id) {
+		node := tc.a.node(storage_id)
+		if node.kind !in [.paren, .expr_stmt, .cast_expr] || node.children_count == 0 {
+			break
+		}
+		storage_id = tc.a.child(node, 0)
+	}
+	for typ in [target_type, tc.resolve_type(storage_id)] {
+		value_type := unalias_type(typ)
+		if value_type !is FnType && !is_voidptr_type(value_type) {
+			return false
+		}
+	}
+	st := tc.ownership_state()
+	mut names := [name]
+	for i := 0; i < names.len; i++ {
+		// A reference to a part of itself, as in a list walk, has no last storage name.
+		if i == max_loan_storage_names {
+			return false
+		}
+		for source, borrows in st.borrowed_vars {
+			for borrow in borrows {
+				if borrow.borrower == names[i] {
+					return false
+				}
+				if ownership_storage_key_is_descendant(names[i], borrow.borrower) {
+					next := source + names[i][borrow.borrower.len..]
+					if next !in names {
+						names << next
+					}
+				}
+			}
+		}
+	}
+	return true
 }
 
 fn (mut tc TypeChecker) ownership_borrowed_alias_source(name string, mutable_only bool) ?string {
