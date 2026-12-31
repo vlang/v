@@ -617,6 +617,155 @@ fn main() {
 	}
 }
 
+fn test_metal_struct_arithmetic_methods() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_arithmetic_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, 'module main
+struct Scalar { n int }
+fn (a Scalar) + (b Scalar) Scalar { return Scalar{n: a.n + b.n} }
+fn (a Scalar) - (b Scalar) Scalar { return Scalar{n: a.n - b.n} }
+fn (a Scalar) * (b Scalar) Scalar { return Scalar{n: a.n * b.n} }
+fn (a Scalar) / (b Scalar) Scalar { return Scalar{n: a.n / b.n} }
+fn (a Scalar) % (b Scalar) Scalar { return Scalar{n: a.n % b.n} }
+fn main() {
+	a := Scalar{n: 19}
+	b := Scalar{n: 4}
+	c := a - b * b + a / b
+	d := a % b
+	println(c.n)
+	println(d.n)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '7\n3'
+		for decl in ['+ (b Scalar) bool { return false }', '* (b int) Scalar { return a }'] {
+			os.write_file(input, 'struct Scalar { n int } fn (a Scalar) ${decl} fn main() {}')!
+			build(input, program + '.o') or {
+				assert err.msg().contains('unsupported signature'), err.msg()
+				continue
+			}
+			assert false, 'accepted ${decl}'
+		}
+	}
+}
+
+fn test_metal_native_float_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_native_float_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'roots'))!
+		defer { os.rmdir_all(dir) or {} }
+		sqrt := os.read_file(os.join_path(@VMODROOT, 'vlib', 'math', 'sqrt.c.v'))!
+		os.write_file(os.join_path(dir, 'roots', 'sqrt.c.v'), sqrt.replace_once('module math',
+			'module roots'))!
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, 'module main
+import roots
+#flag -lm
+@[noalloc; nosuspend]
+fn C.ldexp(x f64, exp i32) f64
+fn C.fma(f64, f64, f64) f64
+fn main() {
+	println(roots.sqrt(81.0) == 9.0)
+	println(roots.sqrtf(f32(25.0)) == f32(5.0))
+	println(C.ldexp(1.5, 3) == 12.0)
+	println(C.fma(3.0, 4.0, 2.0) == 14.0)
+}')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\ntrue\ntrue'
+		for params in ['f64, ...int', 'f32, int, int, int, int, int, int, int, int',
+			'int, int, int, int, int, int, int, int, f64'] {
+			os.write_file(input, 'fn C.bad(${params}) f64 fn main() {}')!
+			build(input, program + '.o') or {
+				assert err.msg().contains('unsupported signature'), err.msg()
+				continue
+			}
+			assert false, 'accepted ${params}'
+		}
+	}
+}
+
+fn test_metal_math_tables_and_generic_operators() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_math_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		// The portable bit counters read tables with u8 indices and use typed shifts.
+		os.write_file(input, "module main
+import math.bits
+fn main() {
+	println(bits.leading_zeros_8(u8(1)))
+	println(bits.ones_count_64(u64(7)))
+	println(bits.ones_count_64(max_u64))
+	mut a := [3, 5, 7]
+	a[u8(1)] = 9
+	println(a[u16(1)])
+	println(a[i8(-1)] or { 12 })
+	println(a[max_u64] or { 13 })
+	println('abc'[u32(1)..u64(3)])
+}")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '7\n3\n64\n9\n12\n13\nbc'
+		// A generic record can be used without specializing its operator methods.
+		saturating := os.read_file(os.join_path(@VMODROOT, 'vlib', 'math', 'saturating.v'))!
+		os.write_file(input, saturating.replace_once('module math', 'module main') +
+			'\nfn main() { println(Saturating[int]{value: 42}.value) }')!
+		build(input, program)!
+		value := os.exec([program])
+		assert value.exit_code == 0 && value.output.trim_space() == '42', value.output
+	}
+}
+
+fn test_metal_imported_callbacks_and_initializers_are_reachable() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_reach_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'dep'))!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		dep := os.join_path(dir, 'dep', 'lib.c.v')
+		os.write_file(dep, "module dep
+fn init() { println('init') }
+fn C.not_in_libsystem() int
+fn C.abs(x i32) i32
+fn unused() int { return C.not_in_libsystem() }
+pub fn answer(n int) int { return int(C.abs(i32(n))) }
+pub fn broken(n int) int { return absent(n) }
+")!
+		source := 'module main
+import dep
+type Callback = fn (int) int
+fn apply(cb Callback) int { return cb(-42) }
+fn main() { println(apply(dep.answer)) }
+'
+		os.write_file(input, source)!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0 && run.output.trim_space() == 'init\n42', run.output
+		// The same invalid body must be diagnosed when used, including by address.
+		for call in ['apply(dep.broken)', 'dep.broken(1)'] {
+			os.write_file(input, source.replace('apply(dep.answer)', call))!
+			build(input, program + '.o') or {
+				assert err.msg().contains('unknown name'), err.msg()
+				continue
+			}
+			assert false, 'missed error in ${call}'
+		}
+	}
+}
+
 fn test_metal_import_after_16_mib() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_late_import_${os.getpid()}')

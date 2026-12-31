@@ -133,18 +133,19 @@ GPU void write_startup(Input b, uint count) {
     text[pc] = 0xd65f03c0;
 }
 
-// An explicit method call may have several same-named candidates until
-// the body worker knows its receiver. Keep only instances reached by emitted
-// calls, including nested generic calls. The name table is now free scratch.
-GPU_NOINLINE void select_instances(Input b) {
+// Main-module bodies and startup code are roots. Follow emitted references
+// to imported bodies and generic instances using the former name table.
+GPU_NOINLINE void select_functions(Input b) {
     uint n = b.state->count;
     GLOBAL uint *work = b.object;
     if (n > b.state->object_bytes/4) return fail(b, 0, 11);
     uint top = 0;
     for (uint i = 0; i < n; i++) {
         GLOBAL Function &f = b.functions[i];
-        f.offset = 0;
-        if (!f.specialization && f.words) work[top++] = i;
+        bool root = !f.specialization && (!file_module(b, f.file) ||
+                    f.kind == StartupDecl || f.kind == ModuleInit);
+        f.offset = uint(root);
+        if (root && f.words) work[top++] = i;
     }
     while (top) {
         Function f = b.functions[work[--top]];
@@ -155,18 +156,28 @@ GPU_NOINLINE void select_instances(Input b) {
                 j += b.code[f.base+j+1] & 0x3ffffff;
                 continue;
             }
-            if ((op & 0xfc000000) != Call) continue;
-            uint id = op - Call;
+            uint id;
+            if ((op & 0xfc000000) == Call) id = op - Call;
+            else if ((op & 0xffff0000) == AddressLow) id = op & 65535;
+            else continue;
             if (id >= n) return fail(b, f.body, 9);
             GLOBAL Function &target = b.functions[id];
-            if (!target.specialization || target.offset) continue;
+            if (target.offset) continue;
             target.offset = 1;
             work[top++] = id;
         }
     }
+    // Imported C declarations can refer to unavailable compiler intrinsics.
+    // Keep symbol numbers contiguous after dropping unreferenced declarations.
+    uint symbol = BuiltinSymbols;
     for (uint i = 0; i < n; i++) {
         GLOBAL Function &f = b.functions[i];
-        if (f.specialization && !f.offset) f.words = f.error = f.reloc_count = 0;
+        if (!f.offset) {
+            f.words = f.error = f.reloc_count = 0;
+            f.external = 0;
+        } else if (f.external >= BuiltinSymbols && f.kind != AtomicPointerOp) {
+            f.external = ushort(symbol++);
+        }
     }
 }
 

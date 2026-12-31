@@ -435,7 +435,7 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "pthread_mutex_init";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, StringAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, WorkerCreate, WorkerFree, ProcRusage, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair, ReferenceAlias, RecordAlias };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, StringAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, WorkerCreate, WorkerFree, ProcRusage, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair, ReferenceAlias, RecordAlias, FloatBinding };
 GPU bool static_owner(uint kind) { return kind == StructDecl || kind == EnumDecl; }
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl || kind == RecordAlias; }
 enum ValueType {
@@ -787,6 +787,17 @@ GPU uint table_size(Input b) {
 // A module scope is an import token index anywhere in the 32 MiB input.
 // Keep both method namespaces above all module IDs, independent of array ranks.
 enum { MethodScope = 1 << 25, StaticScope = MethodScope + SumBase };
+
+GPU LITERAL const char *arithmetic_method(uint op) {
+    switch (op) {
+        case '+': return "+";
+        case '-': return "-";
+        case '*': return "*";
+        case '/': return "/";
+        case '%': return "%";
+        default: return nullptr;
+    }
+}
 
 GPU uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const char *method = nullptr) {
     uint hash = external ? ~0u : mod;
@@ -1230,6 +1241,10 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         }
     }
     uint type = external ? underlying_integer(integer_type(b, i)) : numeric_type(b, i);
+    if (external && !type && !rank && !map) {
+        if (word(b, i, "f32")) type = F32;
+        else if (word(b, i, "f64")) type = F64;
+    }
     if (type) {
         i++;
         return (map ? MapBase + flags + type : type) + rank * ArrayUnit;
@@ -2840,9 +2855,9 @@ GPU void index_program(Input b) {
             if (signal_binding && (!word(b, i, "fn") || !word(b, i+1, "C") || t[i+2].kind != '.' ||
                 !word(b, i+3, "v_signal_with_handler_cast"))) return fail(b, i, 3);
             if (t[i].kind == '#' && word(b, i+1, "flag")) {
-                // Darwin provides pthreads in libSystem. Include directories
+                // Darwin provides pthreads and libm in libSystem. Include directories
                 // are unnecessary for prebuilt native objects.
-                if (directive(b, i, "#flag -lpthread") ||
+                if (directive(b, i, "#flag -lpthread") || directive(b, i, "#flag -lm") ||
                     directive(b, i, "#flag -I @VEXEROOT/thirdparty/stdatomic/nix") ||
                     directive(b, i, "#flag darwin -I @VEXEROOT/thirdparty/tcc/include") ||
                     directive(b, i, "#flag darwin -I@VEXEROOT/thirdparty/legacy/include/LegacySupport")) continue;
@@ -2957,7 +2972,7 @@ GPU void index_program(Input b) {
                     // Optimization hints do not change the subset's checked accesses.
                     else if (!word(b, attr, "direct_array_access") && !word(b, attr, "manualfree") && !word(b, attr, "noalloc") &&
                              !word(b, attr, "inline") && !word(b, attr, "noinline") &&
-                             !word(b, attr, "no_profile") && !word(b, attr, "no_trace") &&
+                             !word(b, attr, "no_profile") && !word(b, attr, "no_trace") && !word(b, attr, "nosuspend") &&
                              !word(b, attr, "ignore_overflow") && !word(b, attr, "markused")) return fail(b, attr, 2);
                     attr++;
                     if (t[attr].kind == ']') break;
@@ -3154,7 +3169,10 @@ GPU void index_program(Input b) {
                             !same(b, decl.name+2, i+2) || (width == 5 && !same(b, decl.name+4, i+4)))
                             return fail(b, i, 3);
                         i += width+1;
-                        if (t[i].kind != ')' || t[i+1].kind != Name) return fail(b, i, 3);
+                        // Generic operator methods use the same deferred body as named methods.
+                        uint op = t[i+1].kind;
+                        if (t[i].kind != ')' || (op != Name && op != Eq && op != '<' &&
+                            !arithmetic_method(op))) return fail(b, i, 3);
                         i += 2;
                         uint err = template_function(b, i);
                         if (err) return fail(b, i, err);
@@ -3186,7 +3204,8 @@ GPU void index_program(Input b) {
                     scope = StaticScope + b.object[owner]-1;
                     i += 2;
                 }
-                bool overload = f.kind == Method && (t[i].kind == Eq || t[i].kind == '<' || t[i].kind == '-');
+                bool overload = f.kind == Method &&
+                                (t[i].kind == Eq || t[i].kind == '<' || arithmetic_method(t[i].kind));
                 if (!overload && t[i].kind != Name) return fail(b, i, 3);
                 bool typed_global = storage && t[i+1].kind != '=';
                 if (!f.external && (f.kind == Plain || f.kind == Method) && t[i+1].kind == '[') {
@@ -3541,6 +3560,7 @@ GPU void index_program(Input b) {
                         else if (!f.external || !f.argc || t[i].kind != '.') return fail(b, i, 3);
                         if (f.external && f.kind != WorkerCreate && f.argc && t[i].kind == '.' && t[i+1].kind == '.' &&
                             t[i+2].kind == '.' && (word(b, i+3, "int") || word(b, i+3, "voidptr"))) {
+                            if (f.kind == FloatBinding) return fail(b, i, 3);
                             f.kind = Variadic;
                             if (word(b, i+3, "voidptr")) f.attributes |= PointerVarargs;
                             i += 4;
@@ -3564,6 +3584,11 @@ GPU void index_program(Input b) {
                             return fail(b, i, 3);
                     }
                     if (!type) return fail(b, i, 3);
+                    if (f.external && float_type(type)) {
+                        if (f.kind != Plain && f.kind != FloatBinding) return fail(b, i, 3);
+                        f.kind = FloatBinding;
+                    }
+                    if (f.kind == FloatBinding && f.argc >= 8) return fail(b, i, 3);
                     f.argc++;
                     if (t[i].kind == ')') break;
                     if (t[i].kind != ',') return fail(b, i, 3);
@@ -3591,9 +3616,11 @@ GPU void index_program(Input b) {
                 } else f.result = signature_type(b, i, f);
                 if (overload) {
                     uint owner = scope - MethodScope;
-                    bool valid_result = t[f.name].kind == '-' ?
-                        signed_type(f.result) || unsigned_type(f.result) : f.result == Bool;
                     Function receiver = b.functions[owner];
+                    uint op = t[f.name].kind;
+                    bool valid_result = arithmetic_method(op) ? f.result == receiver.result : f.result == Bool;
+                    // Subtraction may also yield an integer difference such as time.Duration.
+                    if (op == '-' && (signed_type(f.result) || unsigned_type(f.result))) valid_result = true;
                     bool sum_eq = receiver.kind == SumDecl && t[f.name].kind == Eq && t[f.name-3].kind != '&';
                     if ((!sum_eq && receiver.kind != StructDecl) || f.argc != 2 || f.mut_args ||
                         f.specialization || f.attributes || f.second || error_kind(f) || !valid_result ||
