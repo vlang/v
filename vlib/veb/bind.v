@@ -150,8 +150,20 @@ fn validate_bound_value[T](res T) ! {
 					return error('field "${field.name}" is not a valid email address')
 				}
 			}
-		} $else $if field.typ is int {
-			value := res.$(field.name)
+		} $else $if field.typ in [u8, u16, u32, u64, uint, usize] {
+			value := u64(res.$(field.name))
+			if min := bind_int_attr(field.attrs, 'min') {
+				if min > 0 && value < u64(min) {
+					return error('field "${field.name}" is smaller than ${min}')
+				}
+			}
+			if max := bind_int_attr(field.attrs, 'max') {
+				if max < 0 || value > u64(max) {
+					return error('field "${field.name}" is larger than ${max}')
+				}
+			}
+		} $else $if field.typ in [i8, i16, int, i32, i64, isize] {
+			value := i64(res.$(field.name))
 			if min := bind_int_attr(field.attrs, 'min') {
 				if value < min {
 					return error('field "${field.name}" is smaller than ${min}')
