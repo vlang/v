@@ -440,12 +440,18 @@ enum ValueType {
     MapBase = 1 << 21, MapChannelBase = 256, MapArrayFlag = 1 << 16,
     MapRecordFlag = 1 << 17, MapEnumFlag = 1 << 18, MapKeyUnit = 1 << 19,
     MapSpan = 4 * MapKeyUnit, NestedMapBase = MapBase + MapSpan,
+    // The unused scalar slots after channel values can encode i32 keys
+    // without reducing the declaration id space for records and enums.
+    I32Map = MapBase + MapChannelBase + 256, I32NestedMap = I32Map + 256,
+    I32MapEnd = I32NestedMap + 4 * 256,
     SumRefMap = NestedMapBase + 4 * MapSpan, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasKeyMap = AliasMap + 4 * SumBase,
     // Scalar map values never use CStr. Reuse that tag for the key's own alias.
     SameAliasMap = AliasKeyMap + (CStr - Int) * SumBase,
-    AliasBase = AliasKeyMap + U64 * SumBase,
-    Record = AliasBase + (U64 + 1) * SumBase, Reference = Record + SumBase, ArrayUnit = 1 << 24,
+    // Reuse the previously empty slot before the first integer alias.
+    AliasIntArrayMap = AliasKeyMap + U64 * SumBase,
+    AliasBase = AliasIntArrayMap + SumBase,
+    Record = AliasBase + U64 * SumBase, Reference = Record + SumBase, ArrayUnit = 1 << 24,
     FixedRecordBase = 48 * ArrayUnit, FixedSumBase = FixedRecordBase + 16 * ArrayUnit,
     StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedUnit = 1 << 17,
@@ -571,7 +577,7 @@ GPU bool enum_type(uint type) { return type >= EnumBase && type < EnumBase + 655
 // An alias retains its receiver id in the low 16 bits. Arithmetic can
 // recover the scalar width without reading the declaration table.
 GPU bool integer_alias(uint type) { return type >= AliasBase && type < Record; }
-GPU uint underlying_integer(uint type) { return integer_alias(type) ? (type - AliasBase) >> 16 : type; }
+GPU uint underlying_integer(uint type) { return integer_alias(type) ? Int + ((type - AliasBase) >> 16) : type; }
 GPU bool float_type(uint type) { return type == F32 || type == F64; }
 GPU bool unsigned_type(uint type) {
     type = underlying_integer(type);
@@ -625,6 +631,7 @@ GPU uint handle_payload(uint t) {
 // Each outer key kind reserves a full MapSpan for its inner map, so
 // indexing once recovers exactly the corresponding single-level type.
 GPU uint map_key(Input b, uint type) {
+    if (type >= I32Map && type < I32MapEnd) return I32;
     // Alias keys keep the declaration id for iteration and method lookup.
     if (type >= AliasKeyMap) return b.functions[type & 65535].result;
     // Reference maps have no array or nested-map flags. Each group
@@ -641,7 +648,12 @@ GPU uint map_pointee(uint type) { return MapBase + (type - MapPointer); }
 GPU bool map_type(uint type) { return type >= MapBase && type < AliasBase; }
 GPU uint map_value(Input b, uint type) {
     if (!map_type(type)) return Void;
+    if (type >= I32Map && type < I32MapEnd) {
+        if (type < I32NestedMap) return type - I32Map;
+        return MapBase + ((type - I32NestedMap) >> 8) * MapKeyUnit + (type & 255);
+    }
     if (type >= AliasKeyMap) {
+        if (type >= AliasIntArrayMap) return ArrayUnit + Int;
         if (type >= SameAliasMap && type < SameAliasMap + SumBase) return map_key(b, type);
         return Int + ((type - AliasKeyMap) >> 16);
     }
@@ -931,6 +943,10 @@ GPU_NOINLINE uint alias_key_map(Input b, LOCAL uint &i, uint file) {
     uint name = i+2;
     uint id = named_decl(b, name, file);
     if (id == ~0u || b.functions[id].kind != IntegerAlias || b.tokens[name+1].kind != ']') return Void;
+    if (b.tokens[name+2].kind == '[' && b.tokens[name+3].kind == ']' && word(b, name+4, "int")) {
+        i = name+5;
+        return AliasIntArrayMap + id;
+    }
     uint value = scalar_argument(b, name+2);
     if (!value) {
         uint other = name+2;
@@ -985,6 +1001,19 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     uint flags = 0;
     if (map) {
         uint key = b.tokens[i+3].kind == ']' ? map_key_tag(b, i+2) : 4;
+        if (key == 4 && b.tokens[i+3].kind == ']' && word(b, i+2, "i32")) {
+            uint base = I32Map, at = i+4;
+            if (word(b, at, "map") && b.tokens[at+1].kind == '[' && b.tokens[at+3].kind == ']') {
+                uint inner = map_key_tag(b, at+2);
+                if (inner == 4) return Void;
+                base = I32NestedMap + (inner << 8);
+                at += 4;
+            }
+            uint value = scalar_argument(b, at);
+            if (!value || float_type(value)) return Void;
+            i = at+1;
+            return base + value + rank * ArrayUnit;
+        }
         if (key == 4) {
             uint type = alias_key_map(b, i, file);
             if (!type) { i = start; return Void; }
@@ -1214,6 +1243,10 @@ GPU_NOINLINE uint record_field_type(Input b, Function f, LOCAL uint &i) {
             if (key || value) {
                 if (!key) key = scalar_argument(b, i+2);
                 if (!value) value = scalar_argument(b, i+4);
+                if (key == I32 && value && !float_type(value)) {
+                    i += 5;
+                    return I32Map + value;
+                }
                 if (!value || float_type(value) || (key != Str && key != Int &&
                     key != U32 && key != U64)) return Void;
                 i += 5;
@@ -1559,7 +1592,7 @@ GPU_NOINLINE void declare_types(Input b) {
             f.file = file;
             if (i > first && word(b, i-1, "pub")) f.modifiers |= Exported;
             f.result = sum ? SumBase + st.count : bytes ? ByteArrayBase + st.count :
-                       integer ? AliasBase + (integer << 16) + st.count : signature ? Void :
+                       integer ? AliasBase + ((integer - Int) << 16) + st.count : signature ? Void :
                        (iface ? InterfaceBase : enumeration ? EnumBase : Record) + st.count;
             if (dimension) {
                 f.kind = ConstantDecl;

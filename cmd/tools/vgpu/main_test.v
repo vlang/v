@@ -4921,6 +4921,67 @@ fn main() {
 	}
 }
 
+fn test_metal_ssa_builder_maps() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_builder_maps_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'maps')
+		os.write_file(input, "module main
+type TypeID = int
+fn (id TypeID) number() int { return int(id) }
+struct Builder {
+mut:
+	const_imports map[i32]map[string]string
+	struct_embeds map[TypeID][]int
+}
+fn main() {
+	mut b := Builder{}
+	id := i32(-2)
+	b.const_imports[id]['alias'] = 'real'
+	b.const_imports[id]['name'] = 'value'
+	println(b.const_imports[id]['alias'] or { 'missing' })
+	println(b.const_imports[id]['unknown'] or { 'missing' })
+	println(b.const_imports.len)
+	for key, entries in b.const_imports {
+		println(key)
+		println(entries.len)
+	}
+	mut ids := map[i32]string{}
+	ids[id] = 'first'
+	println(ids[id])
+	ids.delete(id)
+	println(ids.len)
+	mut table := map[i32]map[u64]int{}
+	table[id][u64(4)] = 5
+	println(table[id][u64(4)])
+	typ := TypeID(3)
+	b.struct_embeds[typ] = [1, 3, 5]
+	println(b.struct_embeds[typ][2])
+	for key, fields in b.struct_embeds {
+		println(key.number())
+		println(fields.len)
+	}
+	println(b.struct_embeds[TypeID(4)].len)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'real\nmissing\n1\n-2\n2\nfirst\n0\n5\n5\n3\n3\n0'
+		for invalid in [
+			'mut m := map[i32]int{} m[u32(1)] = 1',
+			"mut m := map[i32]map[string]string{} m[i32(1)][3] = 'bad'",
+			"mut m := map[TypeID][]int{} m[TypeID(0)] = ['bad']",
+		] {
+			os.write_file(input, 'type TypeID = int\nfn main() { ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_integer_alias_map_keys() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_alias_keys_${os.getpid()}')
