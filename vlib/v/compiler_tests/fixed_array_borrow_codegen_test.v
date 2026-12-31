@@ -183,7 +183,7 @@ fn main() {
  println("OK")
 }
 ')!
-	source, binary := build_fixed_array_borrow_fixture(root, [])!
+	source, binary, _ := build_fixed_array_borrow_fixture(root, [])!
 	run_fixed_array_borrow_fixture(binary)
 	for name in ['through_local', 'read_local'] {
 		body := fixed_array_borrow_body(source, name)
