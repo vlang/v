@@ -36,6 +36,13 @@ fn insert_local(item Item) {
 	assert local.name == 'nnnnn' && local.parts[0] == 'ppppp'
 }
 
+fn insert_fallback(item Item, candidate ?Item) {
+	mut items := []Item{}
+	items.insert(0, candidate or { item })
+	items.prepend(candidate or { item })
+	assert items[0].name == 'nnn' && items[1].parts[0] == 'ppp'
+}
+
 fn insert_branch(item Item, first bool) {
 	mut items := []Item{}
 	other := new_item(4)
@@ -93,6 +100,7 @@ fn main() {
 	eprintln('BEGIN branch')
 	insert_branch(item, true)
 	insert_branch(item, false)
+	insert_fallback(item, none)
 	eprintln('END branch')
 	eprintln('BEGIN containers')
 	insert_containers(item.parts, names)

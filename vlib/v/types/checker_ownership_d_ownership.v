@@ -19039,6 +19039,13 @@ fn (mut tc TypeChecker) ownership_autofree_copy_inserted_variable(id flat.NodeId
 		return
 	}
 	node := tc.a.nodes[int(clean_id)]
+	if node.kind == .or_expr {
+		if node.children_count > 1 && node.value !in ['!', '?'] {
+			fallback := tc.a.child(&node, 1)
+			tc.ownership_autofree_copy_inserted_variable(tc.branch_tail_expr_id(fallback))
+		}
+		return
+	}
 	if node.kind in [.if_expr, .match_stmt] {
 		for i in 1 .. node.children_count {
 			branch_id := tc.a.child(&node, i)
