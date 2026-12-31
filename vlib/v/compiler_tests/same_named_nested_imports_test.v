@@ -834,9 +834,14 @@ fn empty[T]() string {
 	return T.name
 }
 
-// These have the names of functions and of a method of `lib.zone`.
+struct Pair[T] {
+	value T
+	other zone.Shared
+}
+
+// These have the names of functions of `lib.zone`.
 pub fn calls() string {
-	return '\${zone.Level.high == .high} \${zone.Level.high in [.low, .high]} \${match zone.Level.high { .low { 1 } .high { 2 } }} \${zone.Level.high.str()} \${zone.doubled(1)} \${zone.doubled[int](2)} \${zone.empty[zone.Level]()} \${[1, 2].map(zone.doubled(it))} \${(zone.made() or { zone.Shared{ n: 3 } }).n}'
+	return '\${zone.Level.high == .high} \${zone.Level.high in [.low, .high]} \${match zone.Level.high { .low { 1 } .high { 2 } }} \${zone.Level.high.str()} \${zone.doubled(1)} \${zone.doubled[int](2)} \${zone.empty[zone.Level]()} \${[1, 2].map(zone.doubled(it))} \${(zone.made() or { zone.Shared{ n: 3 } }).n} \${zone.Pair[zone.Shared]{}.other.n}'
 }
 
 fn parameter(zone Shared) int {
@@ -878,7 +883,7 @@ pub fn all() []string {
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space().split_into_lines() == [
 		"shared7|level71|list1|box4|lib.app.zone.Shared|lib.app.zone.Shared|[]lib.app.zone.Level|7|true|7|7|{'a': [high]} 7 7|w7|7|8 [5, 2, 2, 3, 7]",
-		"true true 2 high int1 int2 lib.app.zone.Level ['int1', 'int2'] 7",
+		"true true 2 high int1 int2 lib.app.zone.Level ['int1', 'int2'] 7 7",
 		'5',
 	], result.output
 }

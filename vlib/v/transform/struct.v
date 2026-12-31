@@ -778,6 +778,16 @@ fn (mut t Transformer) qualify_struct_default_names() {
 	}
 }
 
+// shared_imports_of_file returns the modules that `file` imports under names that mean other
+// modules in other files.
+fn (t &Transformer) shared_imports_of_file(file string) map[string]string {
+	mut imports := map[string]string{}
+	for name, _ in t.a.shared_import_names {
+		imports[name] = t.file_import_module(file, name) or { continue }
+	}
+	return imports
+}
+
 // name_module_of_default_in_full writes `module_name` for `name`, the name of the module that
 // declares the struct, in the field default `id`. An import can give that name to another module
 // in the file of the default or in one that creates the struct.

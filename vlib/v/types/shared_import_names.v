@@ -105,6 +105,9 @@ fn top_level_declarations(a &flat.FlatAst, node &flat.Node, mut inactive []bool)
 		child := a.node(id)
 		if child.kind == .comptime_if && inactive.len == 0 {
 			inactive = TypeChecker.new(a).inactive_top_level_comptime_nodes()
+			if inactive.len == 0 {
+				inactive = []bool{len: a.nodes.len}
+			}
 		}
 		if child.kind in [.comptime_if, .block] {
 			ids << top_level_declarations(a, child, mut inactive)
@@ -136,6 +139,9 @@ fn type_with_full_module_names(type_id u32, names map[string]string, mut known m
 // type_with_full_modules returns the type `type_id` with the full path of the modules of `names`:
 // in the array lengths, and `with_types` also in the names of types.
 pub fn type_with_full_modules(type_id u32, names map[string]string, with_types bool) u32 {
+	if names.len == 0 {
+		return type_id
+	}
 	text := flat.source_type_name(type_id)
 	mut full := ''
 	mut done := 0
