@@ -169,6 +169,10 @@ relative time.
 
 `CalendarDuration` has `round`, `total`, `balance` and `compare`, all of
 which take an optional `relative_to` date when calendar units are involved.
+`CalendarDuration.round` returns an out-of-range error if the magnitude of the
+day and clock total, the rounding step or the rounded result exceeds
+`max_i64` nanoseconds.
+
 `DateInterval`, `TimeInterval` and `DateTimeInterval` provide `contains`,
 `overlaps`, `intersect`, `union` and `duration`.
 
