@@ -7,6 +7,9 @@ opt-in, HTTP/2 — over plain TCP or with TLS termination.
 For building web applications on top of it, see [`veb`](../../veb), which has its
 own server and router.
 
+`http.fetch` appends `params` to any existing query, including a single flag such as `?a`.
+It escapes their keys and values, so pass them unescaped.
+
 ## Response and handler helpers
 
 `http.redirect(url, code)` returns an empty redirect response with a `Location` header.
@@ -114,18 +117,46 @@ resp := http.fetch(
 HTTPS requests use HTTP/1.1 by default. Set `enable_http2: true` in
 `http.fetch` or a `http.Request` to opt in to HTTP/2 when the server supports it.
 
+Use `Request.do_with_body` to send a file or another `io.Reader` over HTTP/1.1 without
+buffering the whole request body. Pass the exact byte length for `Content-Length`, or `-1`
+to use chunked transfer encoding until EOF. The caller closes the reader. Streaming requests
+use a fresh connection and return redirect responses to the caller without replaying the body.
+Leave `Request.data`, `Content-Length`, `Transfer-Encoding`, and `Expect` unset for this method.
+
+```v
+import net.http
+import os
+
+path := 'backup.tar'
+mut file := os.open(path)!
+defer { file.close() }
+req := http.Request{
+	url:    'https://example.com/backups'
+	method: .put
+}
+response := req.do_with_body(mut file, i64(os.file_size(path)))!
+println(response.status_code)
+```
+
 Cookies given in `cookies` of `http.fetch`, or added with `Request.add_cookie`, are sent in
 one `Cookie` header as `name=value` pairs. A value goes through `sanitize_cookie_value`. A
 cookie whose name is empty or contains `;`, `=`, a space, a control character or a non-ASCII
 byte is not sent. `Request.cookie_header_value` returns the header value that is sent.
 
-A positive `stop_copying_limit` caps the stored HTTP/1.1 or HTTP/2 response body in bytes,
+A positive `stop_copying_limit` caps the stored HTTP/1.1, HTTP/2 or HTTP/3 response body in bytes,
 independently of response headers and network read boundaries. HTTP/1.1 preserves the full body
 for nonpositive limits. Chunked HTTP/1.1 responses count body bytes after removing chunk framing.
 HTTP/1.1 still applies `Content-Encoding` decompression, and caps the resulting body at the limit.
 If the bounded compressed prefix cannot be decompressed, it retains the encoded prefix, as with
 ordinary response parsing. The client still reads the full response and invokes progress callbacks,
 so streaming downloads can keep a bounded preview without losing data in the callbacks.
+
+With `-d http3` and `enable_http3: true`, both progress callbacks receive each DATA chunk.
+As on HTTP/2, a zero copy limit keeps only the callbacks. A nonnegative
+`stop_receiving_limit` stops after the chunk that reaches the limit, so the final chunk can
+cross the threshold. Reaching it or returning a callback error cancels only that stream.
+The receive limit applies even while a callback is running. If callbacks fall behind, the
+client pauses reads on that stream until the queued data drains.
 
 Decoded response bodies are limited to 16 MiB total across `Content-Encoding` layers by default.
 Set `FetchConfig.max_total_decompressed_bytes` to a larger positive value for larger bodies; a
@@ -294,15 +325,17 @@ fn client_ip(req http.Request) string {
 `event`, `data` and `retry` fields, then call `encode()` for a string or
 `encode_into(mut builder)` to append to a `strings.Builder`. Each event ends with a blank
 line. Data normalizes CRLF and CR line endings to LF and emits a `data:` field per line;
-CR and LF are removed from `id` and `event`. Empty fields and zero `retry` are omitted,
+CR and LF are removed from `id` and `event`. Empty fields and nonpositive `retry` are omitted,
 so an empty event encodes as a single LF and does not dispatch a browser message.
 
 ## Content type detection
 
 `http.detect_content_type(bytes)` recognizes common image, audio, video, document and archive
 signatures. It examines at most 512 bytes, plus up to three bytes to finish a UTF-8 sequence
-crossing that boundary. Text without a recognized document signature returns
-`text/plain; charset=utf-8`; other unknown content returns `application/octet-stream`.
+crossing that boundary. A leading UTF-16 byte order mark takes precedence over MPEG frame
+detection. The result is `text/plain; charset=utf-16le` for `FF FE` or
+`text/plain; charset=utf-16be` for `FE FF`. Other text without a recognized document signature
+returns `text/plain; charset=utf-8`. Unknown binary content returns `application/octet-stream`.
 Use sniffing only when no explicit content type is available. In particular, serving sniffed
 HTML from your application origin permits that content to run scripts.
 
@@ -338,11 +371,17 @@ the response URL's directory. `Max-Age` takes precedence over `Expires`, expired
 excluded, and `Secure` cookies are returned only for HTTPS. Header generation validates names
 and sanitizes and quotes values using the same rules as `Request.cookie_header_value()`.
 
+## Parsing HTTP text
+
+`parse_response` reads status lines ending in LF or CRLF.
+`parse_request_str` decodes chunked transfer framing before returning the request body.
+
 ## Cookies, headers and multipart
 
 Header value validation also works in `-check-overflow` builds: permitted TAB bytes are kept.
 
 `Request.add_cookie`/`Request.cookie` and `Response.cookies` handle cookies.
+`Response.cookies` trims whitespace around the equals sign in cookie and attribute pairs.
 `Response.cookies` reads `Max-Age` as a decimal integer: a positive number of seconds is
 stored in `Cookie.max_age`, zero or a negative number as `-1` (delete now). Any other value
 remains in `Cookie.unparsed`, which holds only the attributes that were not read.
@@ -372,6 +411,9 @@ Uploaded file names are untrusted input. `http.safe_filename(name)` returns the 
 component, treating both `/` and `\` as separators, and returns an error for an empty
 component, `.`, `..`, or a component containing NUL. Check the returned name against your
 destination directory and platform's file naming rules before writing the upload.
+
+When reading textual responses such as those printed by `curl -i`, `http.parse_response`
+accepts `HTTP/2` and `HTTP/3` status lines and reports versions `2.0` and `3.0` respectively.
 
 A `Header` holds at most `http.max_headers` (50) fields. `add_custom` and `set_custom`
 return an `http.HeaderLimitError` for a field that does not fit, and so do

@@ -25,6 +25,7 @@ mut:
 	header_len int // Length, how many bytes of header was found
 	// Quirks
 	is_left_of_assign bool = true // indicates if the scanner is on the *left* side of an assignment
+	brackets          []u8 // the `[` and `{` of values that are still open, innermost last
 }
 
 // State is a read-only copy of the scanner's internal state.
@@ -226,21 +227,25 @@ pub fn (mut s Scanner) scan() !token.Token {
 				return s.new_token(.hash, hash, hash.len + 1)
 			}
 			`{` {
+				s.open_bracket(`{`)
 				util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 					'identified left curly bracket "${ascii}" (${ascii.len})')
 				return s.new_token(.lcbr, ascii, ascii.len)
 			}
 			`}` {
+				s.close_bracket(`{`)
 				util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 					'identified right curly bracket "${ascii}" (${ascii.len})')
 				return s.new_token(.rcbr, ascii, ascii.len)
 			}
 			`[` {
+				s.open_bracket(`[`)
 				util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 					'identified left square bracket "${ascii}" (${ascii.len})')
 				return s.new_token(.lsbr, ascii, ascii.len)
 			}
 			`]` {
+				s.close_bracket(`[`)
 				util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 					'identified right square bracket "${ascii}" (${ascii.len})')
 				return s.new_token(.rsbr, ascii, ascii.len)
@@ -251,6 +256,8 @@ pub fn (mut s Scanner) scan() !token.Token {
 				return s.new_token(.colon, ascii, ascii.len)
 			}
 			`,` {
+				// The next key of an inline table follows, or the next value of an array
+				s.is_left_of_assign = s.brackets.len > 0 && s.brackets.last() == `{`
 				util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 					'identified comma "${ascii}" (${ascii.len})')
 				return s.new_token(.comma, ascii, ascii.len)
@@ -274,6 +281,7 @@ pub fn (mut s Scanner) scan() !token.Token {
 @[unsafe]
 pub fn (mut s Scanner) free() {
 	s.text.free()
+	s.brackets.free()
 }
 
 // remaining returns how many characters remain in the text input.
@@ -351,6 +359,8 @@ pub fn (mut s Scanner) reset() {
 	s.col = 0
 	s.line_nr = 1
 	s.header_len = 0
+	s.brackets.clear()
+	s.is_left_of_assign = true
 }
 
 // new_token returns a new `token.Token`.
@@ -392,7 +402,28 @@ fn (mut s Scanner) ignore_line() !string {
 fn (mut s Scanner) inc_line_number() {
 	s.col = 0
 	s.line_nr++
-	s.is_left_of_assign = true
+	// A line break inside of an array does not start a new key/value pair.
+	if s.brackets.len == 0 {
+		s.is_left_of_assign = true
+	}
+}
+
+// open_bracket enters the array or inline table that starts with `bracket`.
+// The brackets of table headers are left of any assignment, and are not values.
+fn (mut s Scanner) open_bracket(bracket u8) {
+	if s.is_left_of_assign {
+		return
+	}
+	s.brackets << bracket
+	s.is_left_of_assign = bracket == `{`
+}
+
+// close_bracket leaves the array or inline table that started with `bracket`.
+fn (mut s Scanner) close_bracket(bracket u8) {
+	if s.brackets.len > 0 && s.brackets.last() == bracket {
+		s.brackets.delete_last()
+		s.is_left_of_assign = false
+	}
 }
 
 // extract_key parses and returns a TOML key as a string.
@@ -632,21 +663,6 @@ fn (mut s Scanner) extract_number() !string {
 	s.col++
 	for s.pos < s.text.len {
 		c = s.at()
-		// Adjust scanner position to floating point numbers
-		mut float_precision := 0
-		if c == `.` {
-			mut i := 1
-			for c_ := u8(s.peek(i)); c_ != end_of_text && c_ != `\n`; c_ = u8(s.peek(i)) {
-				if !c_.is_digit() && c_ != `,` {
-					float_precision = 0
-					break
-				}
-				float_precision++
-				i++
-			}
-		}
-		s.pos += float_precision
-		s.col += float_precision
 		// Handle signed exponent notation. I.e.: 3e2, 3E2, 3e-2, 3E+2, 3e0, 3.1e2, 3.1E2, -1E-1
 		if c in [`e`, `E`] && s.peek(1) in [`+`, `-`] && u8(s.peek(2)).is_digit() {
 			s.pos += 2

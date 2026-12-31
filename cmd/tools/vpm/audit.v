@@ -33,6 +33,8 @@ pub mut:
 	matches []AdvisoryMatch
 	// missing lists explicitly requested modules that are not installed.
 	missing []string
+	// unchecked lists installed modules whose version could not be determined.
+	unchecked []string
 }
 
 // exit_code returns the status `v audit` exits with: 1 when at least one
@@ -144,7 +146,10 @@ fn audit_modules(vmodules_path string, names []string, advisories []Advisory) Au
 			report.missing << requested_name
 			continue
 		}
-		version := installed_version(path) or { continue }
+		version := installed_version(path) or {
+			report.unchecked << module_name
+			continue
+		}
 		report.checked << '${module_name}@${version}'
 		for advisory in advisories {
 			if !advisory_applies_to(advisory, module_name) {
@@ -162,9 +167,12 @@ fn audit_modules(vmodules_path string, names []string, advisories []Advisory) Au
 	return report
 }
 
-// format_audit_report renders one line per match and a count summary.
+// format_audit_report lists unchecked modules, matches and the count summary.
 fn format_audit_report(report AuditReport) string {
 	mut lines := []string{}
+	for name in report.unchecked {
+		lines << 'Could not check `${name}` because its version is unknown.'
+	}
 	for m in report.matches {
 		lines << '${pad_right(m.module, 20)} ${pad_right(m.version, 12)} ${pad_right(m.advisory.id, 14)} ${pad_right(m.advisory.severity, 9)} ${m.advisory.summary}'
 	}
@@ -191,9 +199,11 @@ fn vpm_audit(query []string) {
 	for name in report.missing {
 		vpm_error('failed to find `${name}` in `${fmt_mod_path(settings.vmodules_path)}`.')
 	}
+	if report.missing.len == 0 || report.unchecked.len > 0 {
+		println(format_audit_report(report))
+	}
 	if report.missing.len > 0 {
 		exit(1)
 	}
-	println(format_audit_report(report))
 	exit(report.exit_code())
 }

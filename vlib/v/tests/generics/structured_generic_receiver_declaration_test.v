@@ -303,3 +303,49 @@ fn test_map_receiver_pattern_binds_nested_value_type() {
 		'default': 0
 	})['inner'] == 7
 }
+
+fn (_e ReceiverPatternExpect[[]T]) array_names[U](_u U) string {
+	return '${typeof[T]().name}/${typeof[U]().name}'
+}
+
+fn (_e ReceiverPatternExpect[map[K]V]) map_names[U](_u U) string {
+	return '${typeof[K]().name}/${typeof[V]().name}/${typeof[U]().name}'
+}
+
+fn (_b MixedReceiverPatternBox[T, []U]) mixed_names[V](_v V) string {
+	return '${typeof[T]().name}/${typeof[U]().name}/${typeof[V]().name}'
+}
+
+// A full list repeats the arguments of the receiver, not its parameters.
+fn full_lists_in_generic_fn[T](value T) []string {
+	array := ReceiverPatternExpect[[]T]{
+		value: [value]
+	}
+	table := ReceiverPatternExpect[map[string]T]{}
+	mixed := MixedReceiverPatternBox[T, []string]{
+		direct: value
+	}
+	return [
+		array.array_names[[]T, bool](true),
+		array.array_names[bool](true),
+		table.map_names[map[string]T, bool](true),
+		table.map_names[bool](true),
+		mixed.mixed_names[T, []string, bool](true),
+		mixed.mixed_names[bool](true),
+	]
+}
+
+fn test_full_list_of_type_arguments_of_structured_receiver() {
+	array := ReceiverPatternExpect[[]int]{
+		value: [1]
+	}
+	assert array.array_names[[]int, bool](true) == 'int/bool'
+	names := full_lists_in_generic_fn(1)
+	assert names[0..2] == ['int/bool', 'int/bool']
+	assert names[2..4] == ['string/int/bool', 'string/int/bool']
+	assert names[4..] == ['int/string/bool', 'int/string/bool']
+	other_names := full_lists_in_generic_fn('s')
+	assert other_names[0..2] == ['string/bool', 'string/bool']
+	assert other_names[2..4] == ['string/string/bool', 'string/string/bool']
+	assert other_names[4..] == ['string/string/bool', 'string/string/bool']
+}

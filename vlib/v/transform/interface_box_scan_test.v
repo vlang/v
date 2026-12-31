@@ -151,3 +151,43 @@ fn test_interface_array_spread_classification_and_box_scan() {
 		assert t.interface_boxed_types.keys().all(it in expected_keys)
 	}
 }
+
+// test_a_call_boxed_into_an_interface_marks_every_implementer_only_in_a_generic_function
+// verifies that a call result boxed into an interface, a form whose type no declaration
+// names, marks the interface as boxing every implementer only inside a function declared
+// with type parameters, also inside a closure there. In a function without them, only the
+// call's own type is marked.
+fn test_a_call_boxed_into_an_interface_marks_every_implementer_only_in_a_generic_function() {
+	for case in 0 .. 4 {
+		generic := case % 2 == 1
+		in_closure := case >= 2
+		mut a := flat.FlatAst.new()
+		callee := a.add_val(.ident, 'make_source')
+		call := interface_box_scan_node(mut a, .call, '', '', [callee])
+		mut body := interface_box_scan_node(mut a, .block, '', '', [call])
+		if in_closure {
+			closure := interface_box_scan_node(mut a, .fn_literal, '', '', [body])
+			body = interface_box_scan_node(mut a, .block, '', '', [closure])
+		}
+		decl := interface_box_scan_node(mut a, .fn_decl, 'use_source', '', [body])
+		if generic {
+			a.nodes[int(decl)].set_generic_params(['T'])
+		}
+		mut tc := types.TypeChecker.new(&a)
+		tc.interface_names[flat.source_type_id('Reader')] = true
+		tc.register_synth_type(call, types.Type(types.Struct{ name_id: flat.source_type_id('Source') }))
+		mut t := new_transformer(mut a, &tc, map[string]bool{})
+		t.cur_module = 'main'
+
+		t.collect_interface_boxed_value(call, types.Type(types.Interface{
+			name_id: flat.source_type_id('Reader')
+		}))
+
+		every := t.interface_boxed_types[interface_boxed_type_key(flat.source_type_id('Reader'),
+			flat.source_type_generic)]
+		assert every == generic, 'generic function: ${generic}, in a closure: ${in_closure}'
+		if !generic {
+			assert t.interface_boxed_types[interface_boxed_type_key(flat.source_type_id('Reader'), flat.source_type_id('Source'))]
+		}
+	}
+}

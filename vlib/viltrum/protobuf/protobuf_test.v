@@ -1,5 +1,7 @@
 module protobuf
 
+import math
+
 // Byte strings are the examples of protobuf's encoding guide
 // (https://protobuf.dev/programming-guides/encoding/).
 
@@ -201,6 +203,22 @@ fn test_strings_are_views() {
 	assert decode(b, mut t)
 	assert t.b == 'hi'
 	assert voidptr(t.b.str) == voidptr(&b[2])
+}
+
+struct NegZero {
+	d f64 @[pb: 1]
+	f f32 @[pb: 2]
+}
+
+// proto3 omits +0.0 but keeps -0.0: its sign is a value of its own.
+fn test_negative_zero_floats_are_encoded() {
+	assert enc(NegZero{ d: math.copysign(0.0, -1.0) }) == [u8(0x09), 0, 0, 0, 0, 0, 0, 0, 0x80]
+	assert enc(NegZero{ f: f32(math.copysign(0.0, -1.0)) }) == [u8(0x15), 0, 0, 0, 0x80]
+	assert enc(NegZero{}) == []u8{}
+	assert enc(NegZero{ d: 0.0, f: 0.0 }) == []u8{}
+	mut got := NegZero{}
+	assert decode([u8(0x09), 0, 0, 0, 0, 0, 0, 0, 0x80], mut got)
+	assert math.signbit(got.d)
 }
 
 fn test_scalars_allocate_nothing() {

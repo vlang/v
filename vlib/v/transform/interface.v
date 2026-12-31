@@ -270,7 +270,8 @@ fn (mut t Transformer) transform_ierror_struct_literal_for_type(id NodeId, node 
 // heap copy; it is only safe when the source is guaranteed to outlive the box
 // (mut/reference call arguments, global initializers).
 fn (mut t Transformer) transform_interface_value_for_type(id NodeId, target_type_id u32, share_source bool) ?NodeId {
-	return t.transform_interface_value_for_type_scoped(id, target_type_id, share_source, false)
+	return t.transform_interface_value_for_type_scoped(id, target_type_id, share_source,
+		t.call_scoped_iface_arg == id)
 }
 
 // transform_interface_value_for_type_scoped is transform_interface_value_for_type for
@@ -909,6 +910,16 @@ fn (mut t Transformer) null_safe_interface_pointer_field(source NodeId, value No
 	return t.make_typed_if(cond, then_block, else_block, field_type_id)
 }
 
+// alias_box_methods_are_dispatched reports whether the methods of `iface_id` can be called on a
+// box tagged as `alias_id`. The methods that `type IntBox = Box[int]` inherits from `Box[T]` are
+// only dispatched for boxes tagged as `Box[int]`, so such an alias needs all methods of its own.
+fn (t &Transformer) alias_box_methods_are_dispatched(alias_id u32, iface_id u32) bool {
+	if !source_type_syntax(t.normalize_type_alias(alias_id)).generic_app_valid() { return true }
+	methods := t.tc.interface_abstract_method_names(iface_id)
+	alias_name := source_type_name(alias_id)
+	return methods.len > 0 && methods.all('${alias_name}.${it}' in t.tc.fn_param_types)
+}
+
 // make_interface_literal_from_expr converts make interface literal from expr data for transform.
 fn (mut t Transformer) make_interface_literal_from_expr(id NodeId, iface_name_id u32, share_source bool) ?NodeId {
 	fields := t.interface_runtime_field_list(iface_name_id)
@@ -946,6 +957,14 @@ fn (mut t Transformer) make_interface_literal_from_expr(id NodeId, iface_name_id
 					|| (raw_parsed is types.Pointer && raw_parsed.base_type is types.Alias) {
 					source_type = raw_type
 				}
+			}
+		} else {
+			// A call result, a field or an element has no variable to ask.
+			declared_type := t.raw_checker_node_type(source_id)
+			if t.is_type_alias_name(t.trim_pointer_type(declared_type))
+				&& t.normalize_type_alias(declared_type) == source_type
+				&& t.alias_box_methods_are_dispatched(t.trim_pointer_type(declared_type), iface_name_id) {
+				source_type = declared_type
 			}
 		}
 	}

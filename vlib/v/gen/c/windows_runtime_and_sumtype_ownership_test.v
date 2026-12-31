@@ -1012,6 +1012,9 @@ fn main() { implicit_aligned()
 	os.write_file(mock_source, '${allocator_test_mock_runtime(declarations)}
 ${allocator_test_c_function(generated, 'u8* v_malloc(i64 n) {')}
 ${allocator_test_c_function(generated, 'void* memdup(void* src, i64 sz) {')}
+#define vcalloc_noscan vcalloc
+${allocator_test_c_function(generated, 'u8* malloc_noscan(i64 n) {')}
+${allocator_test_c_function(generated, 'void* memdup_noscan(void* src, i64 sz) {')}
 ${allocator_test_c_function(generated, 'void free_impl(void* ptr, bool use_prealloc) {')}
 ${allocator_test_c_function(generated, 'void v_free(void* ptr) {')}
 ${allocator_test_c_function(generated, 'static inline void* v_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')}

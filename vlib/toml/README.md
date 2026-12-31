@@ -105,10 +105,16 @@ fn main() {
 as TOML. A field maps to the key of the same name; `@[toml: <name>]` changes the key
 and `@[skip]` ignores the field. Fields missing from the document keep their default
 values. A `from_toml(toml.Any)` or `to_toml() string` method on `T` replaces the
-generic conversion.
+generic conversion. Both `toml.decode[T](text)` and `doc.decode[T]()` call `from_toml`.
+A field tagged `@[toml: 'app.name']` reads the literal key `"app.name"`. To query a nested
+key by path, use `doc.value('app.name')`.
 
 Partial tables preserve the existing defaults inside a present optional struct.
 When that optional field is `none`, a table initializes it from the struct's own defaults.
+
+When encoding a struct, `time.Time` fields become UTC date-times with nanosecond precision.
+Empty `toml.Date`, `toml.Time` and `toml.DateTime` fields are omitted. Empty array elements
+and map values of these types are omitted too, so later array elements move to lower indices.
 
 TOML has no struct embedding, so the fields of an embedded struct are read from and
 written to the same table as the fields of the embedding struct. When decoding, a
@@ -164,7 +170,12 @@ as argument to the `value()` function.
 
 Keys in map entries are denoted by `.` and array entries
 uses `[<int>]`. Quoted keys are also supported by using
-the delimiters `"` or `'`.
+the delimiters `"` or `'`. Brackets inside quotes are part of the key.
+For example, `doc.value('"list[0]"')` looks up the literal key `list[0]`,
+while `doc.value('list[0]')` selects the first item in `list`.
+For nested arrays, `data[1][0]` and `data[1].[0]` both select the first item in the second array.
+Indices must be non-negative decimal integers. Invalid or out-of-range indices return
+`toml.null` from `value` and an error from `value_opt`.
 
 `doc.value('table.array[0].a."b.c"')`
 

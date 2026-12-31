@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_nested_struct_array_default_keeps_optional_wrapper() {
-	dir := os.join_path(os.vtmp_dir(), 'v_nested_optional_default_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_nested_optional_default')!
 	defer { os.rmdir_all(dir) or {} }
 	source := os.join_path(dir, 'v_nested_optional_default_input.v')
 	os.write_file(source,

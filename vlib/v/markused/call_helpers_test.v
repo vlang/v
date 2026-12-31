@@ -603,13 +603,16 @@ fn test_call_search_distinguishes_leaf_index_and_nested_call() {
 	nested := call_helper_node(mut a, flat.Node{ kind: .selector, value: 'field' }, [
 		call,
 	])
+	literal := call_helper_node(mut a, flat.Node{ kind: .struct_init, value: 'Hold' }, [])
 	c := CallCollector{ a: &a }
-	assert !c.expr_contains_call_or_index(ident)
+	assert !c.receiver_expr_has_edges(ident)
 	assert !c.expr_contains_call(ident)
-	assert c.expr_contains_call_or_index(index)
+	assert c.receiver_expr_has_edges(index)
 	assert !c.expr_contains_call(index)
-	assert c.expr_contains_call_or_index(nested)
+	assert c.receiver_expr_has_edges(nested)
 	assert c.expr_contains_call(nested)
+	assert c.receiver_expr_has_edges(literal)
+	assert !c.expr_contains_call(literal)
 }
 
 fn test_closure_runtime_import_marks_syntax_need() {

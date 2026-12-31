@@ -1,0 +1,628 @@
+# vgpu
+
+Experimental standalone V compiler for Apple Silicon with Metal, inspired by
+[gpucc](https://github.com/kklemon/gpucc). It accepts a small subset of V.
+The standalone compiler can rebuild itself. The full `cmd/v` compiler is still outside
+this subset. The Metal tests compile individual launcher functions from `cmd/v`,
+including the code that builds compiler options, selects shared compiler arguments,
+removes environment variables, checks POSIX tool-cache permissions and splits process-guard
+options. They also compile selected environment, path and memory mapping helpers from
+`vlib/os` using the checked-in V declarations and function bodies.
+
+Build the driver with Clang for the Objective-C Metal bridge. Run these commands from the
+repository root on an arm64 Mac with the command line tools installed.
+
+```sh
+./vnew -cc clang -o /tmp/vgpu cmd/tools/vgpu
+/tmp/vgpu -o /tmp/hello.o examples/hello_world.v
+/tmp/vgpu -o /tmp/hello examples/hello_world.v
+/tmp/hello
+./vnew -cc clang cmd/tools/vgpu/main_test.v
+```
+
+The input can be a single script, a file with `fn main()`, or a directory containing one
+`main` module. The bootstrap tool uses V's filename filters for directory inputs. An output name
+ending in `.o` requests the raw arm64 Mach-O object. Other names request a linked executable.
+
+For the optional compiler that translates V device functions to Metal, see the
+[V kernel experiment](vkernels/README.md). Its supported V subset differs from this one.
+
+## GPU self-builds
+
+From the repository root on an arm64 Mac, run
+
+```sh
+./vnew self -b gpu -o /tmp/v_gpu x2
+/tmp/v_gpu self -o /tmp/v_gpu_next
+/tmp/v_gpu_next -o /tmp/hello examples/hello_world.v
+/tmp/hello
+```
+
+The first command uses the regular V compiler to bootstrap the host tool and Clang to build
+the native support object for Metal, file I/O and linking. Metal compiles
+`standalone/driver.c.v` and its diagnostics module to an arm64 Mach-O object.
+The linker combines these two objects, embedding a copy of the native support object
+and the device sources for reuse. When `xcrun` can find both `metal` and `metallib`, the
+bootstrap also precompiles and embeds the Metal library. The standalone compiler loads
+that library directly. If it is absent or incompatible with the device, Metal compiles
+the embedded source. A self-build reuses the library only for identical kernel sources.
+After editing kernels, repeat the initial bootstrap to create a new precompiled library.
+Both drivers reuse the Metal command queue, compute pipelines and shared buffers across
+import passes. Each buffer grows independently as files arrive. The standalone driver writes
+the object directly from shared storage, excluding linker spans and spare capacity.
+The `x2` option runs the newly linked compiler for the second build.
+
+Each subsequent `self` uses the V driver and Metal kernels from the working tree.
+The system linker links the fresh GPU-generated driver object with the embedded native
+support and packages the same kernels for compiling programs outside the repository.
+A failed compilation or link leaves the previous standalone executable intact.
+These generations need the SDK and linker but can run without the bootstrap V compiler.
+Repeat the initial bootstrap after changes to `metal.m` or `standalone/runtime.m`.
+
+With no `-o`, both self commands write `v_gpu` in the repository root and leave `v` alone.
+Use `/tmp/v_gpu self -o /tmp/driver.o` to inspect the GPU-generated driver without linking.
+Both directory readers skip JS, TS and WASM files. The standalone reader groups ordinary V
+files before `.c.v` files. It selects macOS, Darwin and Unix sources over matching `_default`
+files and skips tests, `_d_` files, other operating systems and common incompatible architectures.
+It assumes no optional build defines. Use explicit files for other build selectors.
+
+## Supported subset
+
+- Functions with up to 32 named parameters including the receiver, mutable arguments,
+  and up to eight results. Forward calls and recursion work. Value-returning functions need
+  a top-level return. Bind multiple results with a matching declaration, e.g. `a, b := pair()!`.
+- `spawn work(arg)` launches a named V function on a Darwin pthread. The target can take
+  immutable parameters and return either no result or one ordinary value. Spawned functions
+  cannot be variadic, generic, unsafe or fallible. Call `.wait()` once on a thread handle
+  or on an array of handles to collect results in launch order. A standalone `spawn`
+  statement detaches the worker. Workers share the startup frame and referenced storage.
+  A struct or sum reference can be passed as `voidptr(args)` without an unsafe block.
+  A worker can return a map with `string`, `int`, `u32` or `u64` keys and integer, string or boolean
+  values. For example, waiting on a `thread map[string]bool` returns a `map[string]bool`.
+  Workers returning `voidptr` can be joined individually or as `[]thread voidptr`. Use
+  `_ = threads.wait()` to wait for all workers and discard their return values.
+- `chan int{}` creates an unbuffered channel. A positive `cap` in `chan Job{cap: n}` creates
+  a bounded FIFO. Send with `jobs <- job` and receive with `job := <-jobs`. The generated
+  program uses libdispatch semaphores for blocking and synchronization. Channel payloads
+  and thread results support integers, strings, booleans, enums, structs, struct references
+  and one-dimensional arrays of these types except enums. A channel can carry a reply
+  channel of integers, strings or booleans, as in `chan chan bool`. Channel closing and
+  `select` are unsupported. An array initializer such as `[]thread int{cap: n}` evaluates the
+  capacity hint but still copies the array on append.
+- A final variadic parameter such as `dirs ...string` receives an array. Pass individual
+  arguments, omit the tail or supply a single array with `...parts`. A `...voidptr` tail accepts
+  pointers and can be forwarded as `[]voidptr`.
+- Generic structs accept one or two explicit scalar arguments, such as `Box[int]` or
+  `Pair[string, int]`. Fields can use a parameter directly, in an array (`[]T`), or in
+  a map (`map[K]V`) with a supported key and value. Each combination has its own type and
+  constructor. Imports can include unused methods on generic structs, generic factories
+  returning these structs, generic functions with inline callback parameters and two-parameter
+  generic functions. The compiler checks their delimiters but cannot compile calls to those
+  declarations yet.
+- Single-parameter generic functions and methods accept explicit scalar type arguments,
+  for example `first[int](values)`. Signatures can use `T`, `[]T` or `map[int]T` with an integer,
+  boolean or string type. The map key can also be `string`, `u32` or `u64`.
+  Functions can constrain the parameter to a named sum type, as in `[T Numeric]`
+  or `[T strconv.Numeric]`. The compiler checks explicit and forwarded scalar arguments
+  against the declared variants, including `f32` and `f64`.
+  Calls inside a generic can forward `[T]`. Integer specializations support
+  `T(n)`, `T{}` and `sizeof(T)`. Type inference and calls with `&T` are unsupported.
+  In a specialization, `$if T is u64` tests the concrete scalar type. Forwarding a type
+  argument preserves its name for `${T.name}` in strings, including `uint` and `u64`.
+  Instances share the declaration's instruction space and count toward the declaration limit.
+- Method-only interfaces such as `v.backend.Backend` accept structs and struct references
+  with matching methods. Convert explicitly with `Backend(value)`, or supply the value
+  where an interface is expected, including array elements, arguments, fields and returns.
+  Dispatch uses a receiver and method addresses in declaration order. Each interface can
+  declare up to 255 methods with immutable parameters and zero or one result, including
+  `!` and `?` returns. Methods after `mut:` require a writable local receiver and can be
+  implemented by mutable or read-only methods. Methods marked `@[unsafe]` require an unsafe
+  block. Interface fields and embedding are unsupported.
+- Named V functions as values, including callback parameters and struct fields.
+  Named callback types such as `type Handler = fn (string) bool` work across modules. Callbacks
+  accept immutable arguments and return zero or one value. Their signatures must match,
+  including any `?` or `!` marker. Guards, propagation and `or` work as for direct calls.
+  Check nullable callbacks against `unsafe { nil }` before calling them.
+- `int`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `uint`, `u64`, `bool`, strings and
+  Unicode `rune` values. String indexing and iteration use bytes. Use `s.bytes()` to copy the
+  bytes into a new `[]u8` or `s.runes()` to decode UTF-8 into `[]rune`. Use `rs.string()` to
+  encode a rune array and `r.str()` to encode a single rune.
+  Invalid UTF-8 consumes one byte per replacement character. Encoding replaces invalid scalars
+  and U+0000 with U+FFFD because strings are NUL-terminated.
+  Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
+  String literals also accept two-digit hexadecimal byte escapes such as `\x01`.
+  The byte `\x00` is unsupported because strings are NUL-terminated.
+  Raw strings such as `r'abc'` preserve newlines, backslashes and dollar signs literally.
+  `@VEXEROOT` yields the directory used to resolve `vlib` at compile time. The bootstrap tool
+  uses its V repository root. The standalone compiler uses its working directory.
+  Append a literal suffix as in `@VEXEROOT + '/vlib/time/tzdata/zoneinfo.zip'`.
+  `$embed_file('text.txt').to_string()` embeds a text file in a constant or expression.
+  Literal paths resolve from the declaring file's directory or start with `@VEXEROOT/`.
+  File contents preserve dollar signs, backslashes and newlines. Embedded files count toward
+  the 32 MiB input limit. NUL bytes, path interpolation and path escapes are unsupported.
+  A string constant can join literal fragments with `+` across lines. The GPU emits one
+  string for the whole constant, including when it appears in a braced interpolation.
+  Braced interpolation accepts string constants such as `${module_name.flag}` and local
+  strings, including parameters. An expression such as `'${module_name}/${name}'` combines
+  the runtime parts in a single allocation. The scanner recognizes nested quotes and
+  braces inside interpolation so skipped branches cannot hide later declarations.
+  This does not enable arbitrary expressions in emitted interpolations.
+  Decimal, octal and hexadecimal integers default to signed 64-bit `int` on Darwin arm64.
+  Use underscores between digits in any of these bases, as in `1_000_000`, `0o7_55` or
+  `0x7f80_0000`.
+  Use a cast such as `i32(-2147483648)`, `u32(0o700)` or `u8(0xff)` for other widths or
+  signedness. The types `i64`, `uint`, `u64` and legacy `isize` also use 64 bits.
+  Byte, 16-bit and `i32` arithmetic wrap at the selected width.
+  Mixed `int` and `i32` operations widen to `int`.
+  Mixed `u32` and `u64` operations widen to `u64`.
+  Arithmetic, bitwise `&`, `|`, `^` and `~`, comparisons, `!`, short-circuit `&&` and `||` work.
+  Use `|=` for bit masks. Shifts `<<` and `>>` accept local integer counts, including
+  `mask << (id - first)` and `hash >> (64 - bits)`. Negative runtime counts and counts
+  at least as large as the left operand's width yield zero. Signed right shifts extend the
+  sign bit. Literal counts and same-module integer literal constants must be in range.
+- `f32` and `f64` support casts, unary minus, `+`, `-`, `*`, `/` and comparisons.
+  The GPU rounds decimal literals such as `0.5` and `1.25e-2` to the nearest binary value.
+  The significand and any scaled numerator must fit in `u64`. The denominator can be
+  a power of ten up to `10^36`, including for the rounding table in `strconv`.
+  The compiler reports `unsupported floating-point literal` for malformed or larger values.
+  Generated arm64 code performs the arithmetic. Native C float arguments and results are
+  unsupported.
+- Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
+  `if` expressions in assignments and returns. Loops support conditions, integer ranges,
+  and array or string iteration with an optional index, including `break` and `continue`.
+- String comparisons, `.len`, `.starts_with()`, indexing and slicing. String indices count
+  UTF-8 bytes. Indexing and iteration yield `u8` values. Slices copy their bytes.
+  Strings are NUL-terminated and cannot contain embedded NUL bytes.
+  Concatenate strings with `+`. The `.replace()` method accepts a one- or two-byte ASCII search
+  literal and a single-byte ASCII replacement, as in `name.replace('__', '.')`.
+  A constant initializer can append literal suffixes to a local or imported string constant,
+  as in `shared_object_cache + '.shared'`. It can also replace bytes before appending
+  literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.
+- Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
+  `in` and `!in` for arrays of strings, integers or enums.
+  Pass a local dynamic array to a read-only parameter such as `chunks &[][]Item` with
+  `process(chunks)` or `process(&chunks)`. A reference points to the array variable, so
+  appending to the variable before reading the reference exposes the updated array.
+  In `unsafe`, a worker can recover a reference with `&[][]Item(ptr)` from a `voidptr`
+  taken with `voidptr(&chunks)`. Keep the variable alive until the worker has finished.
+  Use `*chunks` to read the array. Direct indexing of a stored pointer requires `unsafe`.
+  Internal `array` parameters in `builtin`, `os`, `strconv` and `sync` accept dynamic arrays of
+  integers and booleans. They receive a packed copy with `.len`, `.element_size` and
+  `.data` (in an `unsafe` block). Changes to the copy do not affect the source array.
+  Maps accept `string`, `int`, `u32` or `u64` keys and support lookup, assignment, length,
+  membership and deletion by key. `.keys()` returns an independent array in insertion order.
+  Mutable dynamic arrays support bounds-checked element assignment, so the keys can be
+  sorted in place. Values can be integers, booleans, strings, enums, structs
+  or dynamic arrays of these types. A map can also store channels of integers, booleans
+  or strings, as in `map[u64]chan bool`. Read-only map arguments accept `&map[K]V`.
+  Single-level maps with these four key types can store arrays of struct references, as in
+  `map[u64][]&Entry`. Outside `unsafe`, use an `if` guard or an `or` fallback for these lookups.
+  A struct field can store a read-only map reference with an `unsafe { nil }` default.
+  Check it with `isnil(g.used_fns)` before indexing through `(*g.used_fns)[name]`.
+  Use `[]&map[string]bool{}` to collect read-only references to several maps. Inside
+  `unsafe`, `&t.used_fns` borrows the current map allocation from a mutable field.
+  Updating entries is visible through the reference. Replacing the field leaves existing
+  references pointing to the previous allocation.
+  A single-level map with integer, boolean, string or `[]int` values can use an integer alias
+  as its key, as in `map[flat.NodeId]string`. The key and value can use the same integer
+  alias or different ones, as in `map[flat.NodeId]ValueID`. Lookup and iteration preserve
+  each alias for method calls. Integer alias keys also accept enum and struct values,
+  as in `map[TypeId]AllocationLayout` and `map[flat.NodeId]PreflightOptionLayer`.
+  Use `g.entries.delete(id)` to remove a key from a mutable map field.
+  Use `.clear()` to remove all entries from a mutable local map or map field.
+  A map's `.clone()` copies the entries in insertion order. Nested arrays and maps still
+  share storage. Use `for _, mut values in result { values = values.clone() }` on a
+  mutable local map to copy each array as well. The key remains read-only.
+  Maps with `string`, `int`, `u32` or `u64` keys can hold arrays of maps with those key types
+  and integer, boolean or string values or arrays of these, as in
+  `map[string][]map[string][]string`.
+  These four key types also support two-dimensional arrays of integers, booleans or
+  strings as values, as in `map[u32][][]u32`.
+  An `i32` key can index integer, boolean and string values or an inner map with these
+  values and one of the four keys above, as in `map[i32]map[string]string`.
+  An `i64` key can index integers, booleans, strings, structs and references to structs,
+  as in `map[i64]FastcTypeMemoEntry` and `map[i64]&RuntimeDirectoryStream`.
+  Values can also be arrays of integers, booleans or strings, as in `map[i64][]u8`.
+  Lookups use all 64 bits of the signed key.
+  Two-level maps also accept the four original key types at each level, as in `map[u32]map[u32]int`
+  or `map[string]map[u64]string`. A write like `ids[outer][inner] = value` creates a missing
+  inner map before evaluating the inner key. Reads leave the outer map unchanged.
+  For nested maps of struct references, such as `map[string]map[string]&Field`, assign a
+  complete inner map. Use an `if` guard or an `or` fallback at each lookup outside `unsafe`.
+  Missing keys yield the struct defaults or an empty
+  collection for struct or collection values. A single-expression fallback
+  such as `counts[key] or { 42 }` runs only when the key is absent.
+  Use a guard like `if item := items[key] { ... }` or an `or` block when looking up a sum
+  value, a reference to a sum or a reference to a struct. The guard checks key presence
+  even when the stored value is zero. A loop like `for key, value in items { ... }` visits
+  entries in insertion order. Updating an existing key preserves its position.
+- Literal constants and arithmetic on numeric constants, including forward references
+  and imported constants. For `<<` in an integer constant, use a literal count or a
+  same-module integer literal constant.
+  Constant arrays accept integer expressions starting with a literal, `f64`, rune or string
+  literals and local or imported string constants. Add `!` after the closing bracket for
+  fixed literal arrays.
+  The driver sets no user defines. A call like `$d('limit', 200)` uses its integer literal
+  default in constants and other expressions, including casts and arithmetic.
+  Fixed arrays of rune literals use integer elements. An initial numeric cast sets the element
+  type, as in `[u8(65), 66]!` for bytes or `[f64(0.5), 0.05]!` for doubles.
+  A constant array starting with a struct literal, function call, enum member or
+  imported constant takes its element type from the first value and runs once during startup.
+  A string literal can initialize a byte array, as in `const digits = '0123456789'.bytes()`.
+  Constant maps accept either string literals or nonnegative integer literals as keys.
+  Each map has one key type and values of one kind
+  (strings, nonnegative integers, booleans, members of one enum or nonempty arrays of strings).
+  The entry point builds these maps and
+  references such as `const settings = &Settings{}` once.
+  A constant may call a local or imported function returning one ordinary value.
+  Arguments can be string literals, array literals or calls with no arguments, as in
+  `make_key('builtin', 'map.set')`, `mask([flat.id_a, flat.id_b])` or `name_set(util.names())`.
+  A string result can be compared with a string literal using `==` or `!=`.
+  The generated entry point evaluates these calls once before `main`, ordering dependencies
+  through direct calls. The dependency check includes calls in conditional branches.
+  Indirect calls are checked at runtime.
+  String aliases such as `type BFact = string` retain their identity in method calls and
+  sum types. Construct a variant with `BFact('darwin')` and convert it back with `string(fact)`.
+  Integer aliases such as `type Duration = i64` support methods. The compiler uses the
+  declared alias for method lookup and the underlying integer width for arithmetic.
+  Pointers to integer aliases retain their declared type across modules. Pass a mutable
+  local's address directly to a call. Inside `unsafe`, cast a `voidptr` to an alias pointer,
+  dereference it or index it for reads and writes. Raw pointer indexing uses the underlying
+  integer width and has no bounds check. Use `sizeof(NodeId)` for a local integer alias.
+  Named byte arrays such as `type Builder = []u8` support conversion from `[]u8`,
+  array operations and methods, including mutable receivers.
+  Dynamic arrays have no spare capacity. A standalone `if a.len < a.cap` branch is
+  unreachable, including the hinted capacity and slice guard in `strings.Builder`.
+  The compiler omits that branch and emits the ordinary append path.
+  Enums count from zero unless a member specifies an integer literal or a local integer
+  constant initialized with a literal. The next member continues from that value.
+  Enum members may also use supported Darwin constants, including `C._IOFBF`, `C._IOLBF`
+  and `C._IONBF` for file buffering.
+  Enum fields accept defaults such as `status State = .ready`. Enums can have methods
+  and a byte backing type, as in `enum Kind as u8 { first last }`.
+  The members of an `@[flag]` enum have successive power-of-two values (up to 32 bits).
+  Combine members of the same flag enum with `|`, as in `props: .integer | .unsigned`.
+  The builtin `ChanState` enum supports `.success`, `.not_ready` and `.closed`, including
+  comparisons, field defaults and exhaustive matches.
+- Sum types with up to 32 distinct variants support integers, floats, booleans, strings,
+  enums, structs and arrays. The integer variants `int`, `isize`, `i64`, `uint` and `u64`
+  have distinct tags even when their storage widths match.
+  Wrap values explicitly with `Value(item)` or pass a variant where a
+  sum is expected in an argument, return, assignment or field. Each box contains a tag
+  and one payload slot. An immutable `&Value` borrows the box.
+  Test a variant with `is` or `!is`. A failed `as` cast traps at runtime.
+  For an immutable local, `if x is Leaf && x.value > 0` narrows `x` in the right operand
+  and the true branch.
+- A `match` statement or single-expression arms in a value-producing `match` evaluate the
+  subject once. Use variant types for sums and `.member` for enums of up to 256 members.
+  Separate alternatives with commas. Cover every case or finish with `else`. A single
+  variant arm narrows an immutable local to its payload for the duration of that arm.
+- Files marked `@[has_globals]` can declare storage such as `__global words = [16]u64{}`.
+  They can also initialize globals with a zero-argument function call.
+  Typed declarations such as `__global count int` and `__global path [4096]u8` start at
+  zero. Typed pointer globals such as `__global flags &u64` start at nil.
+  A typed struct global uses the struct's field defaults. Typed dynamic arrays can use
+  a matching empty literal, such as `__global ids []u32 = []u32{}`. Assign integers, booleans,
+  structs, struct references, dynamic arrays and callbacks directly, and write individual
+  fixed array elements with bounds checks. Globals initialized with integer, boolean or string
+  literals, such as `__global width = 64` or `__global spelling = 'i64'`, also allow reassignment.
+  Globals initialized with a call or a fixed array literal stay read-only.
+  Spawned workers inherit the entry thread’s storage.
+  The entry point initializes storage before running each module's `fn init()` once,
+  with imported modules first. Globals, call-initialized constants and module initializers
+  share a limit of 2048 startup slots. A constant initialized with a local struct literal
+  uses one slot. It can supply named fields, as in `const small = Primitive{size: 8}`, or
+  use the defaults, as in `const empty_node_value = Node{}`. The struct can be declared
+  later in the module. A second constant such as `const empty_node_ptr = &empty_node_value`
+  can reference that storage without another slot. A field of type `&Node` can use the
+  pointer constant as its default in the same module. A constant initialized directly with
+  `&Node{}` creates one shared instance and uses one startup slot.
+  A struct constant can borrow a named sum constant in the same module, including one
+  declared later. Fields initialized with `&builtin_u8_type` share that constant's box.
+  For Darwin mutexes, mark `__global lock C.pthread_mutex_t = C.PTHREAD_MUTEX_INITIALIZER`
+  with `@[cinit]`. The generated startup code allocates the storage once and calls
+  `pthread_mutex_init` with default attributes before module initialization.
+  Borrow `&lock` for C calls taking `voidptr` or `&C.pthread_mutex_t`. Mutexes cannot be copied.
+- The Darwin worker bindings in `v.workers` use an opaque `C.pthread_t` handle and
+  `C.v_pthread_create_with_stack`. Link the prebuilt `vlib/v/pthread_helper.o` object.
+  Pass a mutable handle by address, a `uint` stack size, a `fn (voidptr) voidptr`
+  callback and its argument. The callback shares V startup storage. Keep the argument
+  alive until `C.pthread_join` completes.
+- Darwin struct fields of type `C.pthread_mutex_t`, `C.pthread_rwlock_t`, `C.pthread_cond_t`,
+  `C.pthread_rwlockattr_t` and `C.pthread_condattr_t` have separate opaque storage. Pass a field
+  address such as `&m.mutex` directly to a C function taking `voidptr` or the matching typed
+  pointer. Initialize and destroy each object through pthreads. Direct field reads and writes
+  are unsupported. The `@[trusted]` attribute on C declarations preserves argument checks.
+- Fixed arrays of `int`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`, `f64`, `bool`, `string`,
+  `voidptr` and `thread` accept decimal lengths from 1 to 131072. A length may also name a
+  local or exported imported constant, as in `[sha256.size]u8`. Define the constant with
+  a decimal literal or a left shift such as `const shard_count = 1 << shard_bits`. The shift
+  count can be a literal or a literal constant in the defining module. Either constant can
+  appear later, even in a different file.
+  Mutable locals and arguments support checked element assignments. A local integer alias
+  such as `type Cc = u8` uses its underlying element type in a fixed array.
+  String elements start empty.
+  Use `unsafe { [4096]voidptr{} }` for null pointers.
+  Use `[3]int{}` to zero-initialize an array or `[-1, -1, -1]!` for a literal of up to
+  4095 elements. Slicing produces a dynamic array.
+  Two-dimensional fixed arrays of the listed numbers, booleans and strings support up to
+  32 rows and 64 columns. Use `[16][8]u64{}` for zeroes or
+  `[16][8]u64{init: [8]u64{init: ~u64(0)}}` for all ones. The initializer runs once per element.
+  Each row has separate storage. Assign individual elements with `a[row][column] = value`.
+  Both indices are bounds checked. Whole-row assignment is unsupported.
+  For fixed `u64` arrays, `unsafe { voidptr(&words[0]) }` passes a bounds-checked element
+  address to native code. Fixed `i32` arrays use four bytes per element, so a mutable
+  `[2]i32{}` can receive two descriptors from `C.pipe(&fds[0])`.
+- Fixed arrays of sum types support lengths from 1 to 4096. Each slot in a struct field
+  such as `values [4096]types.Type` starts without an active variant. Initialize a local array
+  with an expression such as `[2]types.Type{init: types.Type(types.Void{})}` outside `unsafe`.
+  Indexed writes to mutable fixed array fields check bounds.
+- Fixed arrays of dynamic arrays of structs or sum types support 1 to 1024 rows, as in
+  `params [128][]types.Type`. Each row starts empty. Assign a whole row with
+  `cache.params[slot] = params` and read elements with `cache.params[slot][i]`.
+- Fixed arrays of references to sum types or structs support lengths from 1 to 4096.
+  A field such as `values [512]&Type` starts with nil slots. Initialize local arrays
+  with an expression such as `[2]&Type{init: &value}` or use `unsafe { [2]&Type{} }`
+  for nil slots. Check for nil before using an unfilled slot.
+- Fixed arrays of structs support lengths from 1 to 4096.
+  Each slot holds a separately constructed record. A struct marked `@[aligned: 64]`
+  starts on a 64-byte boundary, including when used as an array element. Alignment
+  must be a power of two from 1 to 4096. Use `unsafe { &slots[i] }` to obtain the
+  address of an element. Pass a direct `u64` field address such as `&counter.slots[i].value`
+  to a function taking `&u64`. Element storage is noncontiguous.
+- A `union` can contain integer, boolean, rune, floating-point and `voidptr` fields.
+  Members overlap in one zeroed eight-byte slot. A literal can set one member.
+  Writing a narrower member preserves the other bytes. Use `unsafe` to read union fields.
+- Structs with named field initialization, field access, assignment to `mut:` fields
+  on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
+  A direct alias of a local or imported struct, such as
+  `type FastcCodesignShim = machosign.CodesignShim`, shares the struct's fields and defaults.
+  Use explicit conversions in either direction. Each type can define its own methods.
+  Integer fields can use a rune literal cast to their declared type as the default.
+  Dynamic array fields accept nonempty array literals such as `line_offsets []i32 = [i32(0)]`.
+  Each instance gets its own array.
+  Mutable unsigned integer fields also accept `&=` to clear bits using a mask.
+  Structs support up to 4096 fields. Only the first 64 can be marked `@[required]`.
+  Struct literals must supply each required field. In a `.c.v` file,
+  record and sum type references, typed pointers and `voidptr` fields can default to `nil`.
+  In other files use `unsafe { nil }`. V fields can store `&string` and `&voidptr` as distinct
+  pointer types. A sum type field can default to a constant of the same type declared in
+  the same module, including a conversion such as `const empty = types.Type(types.void_)`.
+  A sum type field can also default to a variant literal such as `VoidValue{}` or an
+  explicit conversion such as `Type(Void{})` or `Type(void_)`.
+  A reference field such as `return_type &types.Type = types.empty_type` can use an exported
+  constant that takes the address of a named sum conversion. References to the same constant
+  share a single startup slot for its value.
+  Integer fields accept local or imported constants of the same type as defaults,
+  including aliases such as `expected_expr_node flat.NodeId = flat.empty_node`.
+  An integer alias field can also use a literal converted to that alias, as in
+  `lhs_id flat.NodeId = flat.NodeId(-1)`.
+  Floating-point fields accept decimal literals, including negative values. Callback fields
+  accept local or imported functions with matching signatures as defaults.
+  Field defaults may call a zero-argument function in the same or an imported module.
+  A reference default such as `memo &Memo = &Memo{}` allocates a new record per instance.
+  An `int` default can also multiply integer literals.
+  A struct may embed one leading local struct. Its fields support initialization and read
+  access through the outer struct. Use the embedded name to call its methods, for example
+  `info.FileMode.bitmask()`.
+  A leading reference alias such as `type UnknownDataRef = &UnknownData` can be embedded
+  with a named constant default initialized by `&UnknownData{}`. Empty literals share that
+  reference. Initializing promoted fields such as `Unknown{reason: 'missing'}` creates a
+  fresh payload. Supplying `UnknownDataRef: p` preserves `p` and excludes promoted fields.
+  Methods accept value, read-only reference and mutable receivers.
+  Call mutable methods on mutable variables. A struct marked `@[noinit]` can only be
+  constructed in its defining module.
+  Use `&Type{...}` to create a record reference. Dynamic arrays such as
+  `[]&module_name.Item` can store these references. Use `[]voidptr` for opaque pointers.
+  Structs can carry `@[heap]`.
+- Inside `unsafe`, a struct reference allows direct assignment to mutable `&T` and
+  `voidptr` fields. Take the address of a mutable `&T` field with `&node.next` to
+  obtain a `&&T` for a struct `T`. Read or replace the stored reference with `*link`
+  or `*link = node`. Use `&(*link).next` to advance along a list. These links can
+  round-trip through `voidptr(link)` and `&&T(ptr)`.
+- An `IError` field can default to `none`. Test it with `is none` or `!is none`.
+  The empty error returns an empty message and code zero.
+- A `C.atomic_uintptr_t` struct field starts at zero. Use the declarations of
+  `C.atomic_load_ptr` and `C.atomic_store_ptr` from `sync.stdatomic` and pass
+  `&voidptr(&ch.field)` as the first argument, where `ch` is a struct reference.
+  The compiler emits ARM64 `ldar` and `stlr` instructions. Stores require a mutable field.
+  Plain field access and compare-and-exchange operations are unsupported.
+- Calls to functions and methods marked `@[unsafe]` require an explicit `unsafe` block.
+  The block can contain statements or a single expression. Bounds checks remain active,
+  including in functions marked `@[direct_array_access]`. The `@[ignore_overflow]` attribute
+  leaves wrapping integer arithmetic unchanged.
+- In files with a module declaration, `$if` and `$else` can select imports and declarations.
+  They also select constant initializers, statements and single expressions.
+  The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `solaris`, `amd64`,
+  `i386`, `prod`, `test`, `native`, `js`, `wasm`, `prealloc`, `freestanding`, `syscalls` and
+  optional defines are false. The same applies to `tinyc` and `freebsd`.
+  Conditions can use parentheses, `!`, `&&` and `||`. An attribute such as
+  `@[if race ? || vrace ?]` can combine optional defines with `||` or `&&`.
+  The compiler checks the arguments of disabled calls and omits their evaluation.
+  These attributes support functions with immutable arguments and immutable methods
+  without explicit arguments. Both must have no return value.
+  The compiler accepts `no_profile` and `no_trace` and emits no profiling or tracing hooks.
+- Call non-generic static methods on structs and enums, as in `Time.new(t)`,
+  `time.Time.new(t)` or `Token.from_string_tinyv(name)`.
+  Static methods have a separate scope from module functions and instance methods.
+- Struct values with a declared equality method like `fn (a Pair) == (b Pair) bool`
+  use it for both `==` and `!=`. Sum types also support a declared equality method.
+  Without one, nonempty flat structs of integers, enums, booleans and strings compare by
+  field value, including after dereferencing a struct reference.
+  A declared `<` method on a struct supplies all four ordering comparisons.
+  A binary `-` method can return an integer or integer alias such as `time.Duration`.
+  The compiler accepts `@[deprecated_after: '...']` and `@[json: '...']` metadata without
+  emitting deprecation warnings or generating serialization code.
+- Optional integers (`?int`, `?i64`, `?u32`, `?u64`), strings, enums and sums such as `?types.Type`
+  support guards, comparison to `none` and single-expression `or` fallbacks.
+  A present zero or empty string passes the guard. Unwrapping an optional integer alias
+  such as `?ValueID` preserves the alias and its methods. Optional arrays of scalars, enums,
+  structs or sum types, like `?[]types.Type`, distinguish a present empty array from `none`.
+- Options and results with `none`, `error(message)`, `error_with_code(message, code)`
+  and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
+  A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.
+  Its public `.msg()` and `.code()` methods override the empty message and zero code.
+  Single values, array indexing and string indexing accept single-expression `or` fallbacks.
+  A result fallback can inspect `err`.
+  Use `if value := call() { ... }` to bind an option or result on success.
+  The `else` arm of a result guard can inspect `err`. Optional error and struct fields
+  and locals support `?IError(none)` or `?Item(none)`, comparison with `none`, guards
+  and `or` fallbacks.
+- `println` with integer, floating-point, boolean or string values. Float formatting uses
+  Darwin `printf` and can differ from the standard compiler in precision and exponent notation.
+- Simple imports such as `import lib.maths` with calls to public functions like
+  `maths.product()`. The host looks under the program directory, then `vlib` (relative to
+  the working directory for the standalone compiler). Imported files must declare the
+  module named by the final path component. An alias such as `import lib.maths as numbers`
+  changes the qualifier in that file to `numbers` and preserves the module identity.
+  A selective import such as `import lib.maths { product, Entry }` also makes those public
+  functions and types available without a qualifier in the importing file. Constants still
+  need a module qualifier. The compiler checks unused selections for visibility and duplicates.
+- A directive such as `#flag darwin @VEXEROOT/vlib/os/execute_capture_nix.o` adds a prebuilt
+  object to the link. A path ending in `.a` selects a prebuilt static archive such as
+  FastC's Darwin `libtcc.a`. A direct `#flag @VEXEROOT/vlib/sync/thread_helper.o` applies on
+  all targets. The device selects `darwin` and `macos` flags and returns path spans alongside
+  the Mach-O object. The bootstrap resolves paths under the V source root. The standalone
+  compiler uses the current directory, as for `vlib`. Raw `.o` output omits these dependencies.
+  Direct `#flag @VMODROOT/...` dependencies accept `.o`, `.a` and `.c` paths. A C source path
+  selects the adjacent prebuilt object, e.g. `run_signals_nix.c` selects `run_signals_nix.o`.
+  A quoted `#insert "@VEXEROOT/path/name.h"` requires `path/name.o` to export the functions
+  declared in V, except for the native cache binding below. The device only reads the path.
+  The Unix stdatomic and Darwin TCC include paths have no effect on prebuilt inputs.
+  The Darwin constants `C.memory_order_relaxed`, `C.memory_order_acquire` and
+  `C.memory_order_release` are available as `i32` values.
+  Linking requires the objects and archives to exist. The compiler does not build C sources.
+- Explicit `fn C.name(...)` declarations accept named or unnamed parameters.
+  C calls support up to 16 arguments including an optional `...int` or `...voidptr` tail.
+  Darwin arm64 passes the first eight fixed arguments in registers. Additional fixed arguments
+  use naturally aligned stack slots. Variadic arguments use eight-byte stack slots.
+  Arguments and results may be integers, booleans or opaque pointers (`&C.Name`, `voidptr`,
+  `&int`, `&i32`, `&u32`, `&u8`, `&u16`, `&&u16`, `&u64`, `&i64`, `&char`, `&voidptr`).
+  Native functions returning `int` or `i32` use the 32-bit C ABI. Use `i64` for signed 64-bit
+  native results.
+  Pass C literals such as `c'abc'` to `&char` parameters.
+  In an `unsafe` block, `&char(s.str)` borrows a V string's bytes and
+  `cstring_to_vstring(ptr)` copies a non-null C string into new storage.
+  Append C string pointers to `[]&char{}` and terminate the vector with `&char(unsafe { nil })`.
+  Its `.data` supplies a native `&&char` argument.
+  V declarations of `struct C.Name` may have `@[typedef]`, scalar or pointer fields, named
+  callback fields and fixed arrays of integers or `char`. The compiler accepts `<dirent.h>`
+  and `<sys/uio.h>` with explicit V declarations such as `C.writev` and `&C.iovec`.
+  It also accepts `<CommonCrypto/CommonDigest.h>` with a V declaration for `C.CC_SHA256`.
+  In an `unsafe` block, `&u8(ptr)` converts a `voidptr` to a byte pointer and `p + n`
+  advances a byte pointer by an `int` offset.
+  The runtime's empty `@[typedef]` declarations for `C.host_t` and `C.task_t` represent
+  32-bit unsigned Mach port names. Other C records outside the Darwin time layouts below
+  remain opaque and support only pointers.
+  The target skips the Linux-only `<sys/timerfd.h>` include and accepts the time module's
+  LegacySupport include path without opening any headers.
+  The caller must declare the correct ABI. The target defines the Darwin error numbers
+  `C.EPERM`, `C.ENOENT`, `C.EACCES`, `C.EEXIST` and `C.ENOTDIR`, plus the `C.FIONREAD`
+  request for `C.ioctl`. A C call can borrow a mutable local `int` as a `voidptr` using `&n`.
+  It also defines `C.STDIN_FILENO`, `C.STDOUT_FILENO` and `C.STDERR_FILENO`.
+  Repeated declarations share a symbol when their signatures agree. In C declarations,
+  `charptr` is equivalent to `&char`, and by-value `int` and `i32` use the same signed
+  32-bit slot. If both result spellings occur, the shared declaration uses `i32`.
+  Pointer parameters such as `&int` and `&i32` remain distinct. If one compatible declaration
+  includes `@[noreturn]`, the shared declaration retains it.
+  The target recognizes the diagnostics server's `<errno.h>`, `<signal.h>`, `<sys/file.h>`,
+  `<sys/wait.h>` and `<unistd.h>` directives without reading the headers.
+  The evaluator can use `<stdio.h>` with Darwin's `C.SEEK_SET`, `C.SEEK_CUR` and `C.SEEK_END`.
+  Its file operations also recognize `C.EBADF`, `C.EIO`, `C.EAGAIN` and `C.ENOMEM`.
+- Darwin's `C.proc_pid_rusage` can write to a mutable local of the `V3RusageInfo` type in
+  `v.bench`. Use a literal or a same-module integer constant for flavor 0 or 4. The native
+  output starts with a 16-byte UUID followed by up to 35 unsigned 64-bit counters.
+  A successful call replaces the local and preserves counters beyond the requested prefix.
+  A failed call leaves the local unchanged.
+- Borrow a mutable `int` or `i32` local for a matching output parameter with `&n`.
+  The pointer must stay within the lifetime of the local. The Darwin `os.wait4` wrapper
+  uses an `if` expression to select a local `&i32` or a typed nil pointer. In an `unsafe`
+  block, `*status = value` writes the pointee's declared width and `&C.rusage(ptr)`
+  converts a `voidptr` to a named C pointer.
+- The Darwin `term.termios` wrappers can pass `&C.termios(state)` as the last argument to
+  `C.tcgetattr` and `C.tcsetattr` in an `unsafe` block. The compiler checks the V `Termios`
+  fields and converts the 20 control characters between V array slots and inline Darwin bytes.
+  A successful read replaces the mutable local. A failed read leaves it unchanged.
+  The target defines `C.TCSANOW`, `C.ECHO` and `C.ICANON`.
+- Darwin `C.timespec{}` and `C.timespec{seconds, nanoseconds}` locals occupy two adjacent
+  64-bit slots. Read `.tv_sec` and `.tv_nsec`, assign a new value, or pass the address to
+  `C.nanosleep`. The target recognizes `<time.h>`, `C.EINTR` and `type C.time_t = i64`.
+  A literal zero can supply a null pointer for a named C pointer argument as in `C.time(0)`.
+  Mutable timespec fields support assignment, `+=`, `-=`, `++` and `--`.
+- The Darwin target also knows the layouts of `C.tm`, `C.timeval` and
+  `C.mach_timebase_info_data_t`. Their V declarations must match the field names, order and
+  widths in `vlib/time`. Named initializers zero omitted fields. V functions can pass and return
+  these records and `C.timespec` by value. C functions take pointers to the records.
+  Use `&local` for a borrowed record and `voidptr(&seconds)` for the `i64` input to
+  `C.gmtime_r` or `C.localtime_r`. The target defines `C.CLOCK_REALTIME` and
+  `C.CLOCK_MONOTONIC`. A constant can call a zero-argument C function at startup.
+- Darwin mapping calls use explicit V declarations. The target recognizes the
+  `<sys/mman.h>` directive, signed 64-bit `C.ptrdiff_t`, `C.MS_SYNC`, `C.PROT_READ`,
+  `C.PROT_WRITE`, `C.MAP_SHARED`, `C.MAP_PRIVATE`, `C.MAP_ANON` and `C.MAP_FAILED`.
+- The Darwin signal binding recognizes the exact `v_signal_with_handler_cast` directive
+  in `vlib/os/signal.c.v` and its V declaration. The GPU emits a native `signal` call for
+  `fn (Signal)` callbacks. Cast a returned handler back to its declared callback type after
+  checking `C.SIG_ERR`. Signal callbacks must follow POSIX signal safety rules.
+  The target supports `C.SIG_BLOCK`, `C.EINVAL`, thread-local `C.errno`, signal masks via
+  `&u32` and `#flag -lpthread` through libSystem. Call statements can discard errors with
+  `or {}`. Other C macro definitions remain unsupported.
+- For the driver's `native_object_cache.h` insert and matching V declaration of
+  `C.v_native_object_cache_publish`, the GPU emits a Darwin `link` call. Publication returns
+  zero on success and the system error number on failure, preserving an existing destination.
+- The GPU emits a zero-timeout Darwin `poll` call for the `@DIR/fd_poll.h` directive with
+  `C.v_os_fd_poll_revents` and for `@VMODROOT/vlib/v/cmdexec/cmdexec_poll.h` with
+  `C.v_cmdexec_poll_revents`. The cmdexec binding also accepts the evaluator's `@VEXEROOT`
+  prefix. Both spellings keep the separate `cmdexec_wait.o` link dependency.
+  The target defines `C.POLLIN`, `C.POLLERR`,
+  `C.POLLHUP` and `C.POLLNVAL`, plus `C.O_CREAT`, `C.O_RDONLY`, `C.O_RDWR`, `C.LOCK_EX`
+  and `C.LOCK_NB`. The compiler never opens or preprocesses C headers.
+
+For the file lock helper, build the adapter from the repository root before linking.
+
+```sh
+xcrun clang -arch arm64 -mmacosx-version-min=11.0 -I. -c cmd/tools/vgpu/standalone/filelock.c \
+  -o vlib/os/filelock/filelock_helpers.o
+```
+
+The compiler still lacks general support for generics, compile-time constructs, interfaces,
+complex constant expressions and the standard library. Syntax and type checks are partial.
+The native subset uses its own internal calling convention and process-lifetime storage.
+Dynamic arrays and structs use pointer-sized slots. Appending copies the array.
+Comparing two struct references checks field values for nonempty structs containing only
+integer, boolean and enum fields. Other struct references compare by address.
+Maps use a linear search. Out-of-bounds array or string access without a fallback traps.
+
+The limits are 32 MiB of padded input, 65536 declarations, 64 locals per function including
+parameters and loop temporaries, 32 nested statement blocks and 64 expression operators.
+The text section must fit the signed arm64 branch range of 128 MiB. Device compilation
+errors stop the build. There is no fallback to the standard compiler.
+
+## Execution
+
+The V driver reads files and passes the bytes and offsets to Metal. The Objective-C bridge
+submits five ordered dispatches in one command buffer. It caches the queue and pipelines
+per calling thread. The bootstrap tool retains buffers up to 16 MiB each.
+Each import round and the final result require one host wait.
+
+1. One worker per file tokenizes its byte range, selects active declarations and identifies
+   types and integer aliases in temporary code storage. Embedded files have no tokens.
+2. The index pass reserves type identities in file order and indexes signatures and body
+   spans. Independent startup types resolve in parallel before ordered constant resolution.
+   Explicit generic calls reserve one body worker per declaration and concrete type.
+   The device uses the object buffer for its name table and returns up to 64 distinct missing
+   import paths as source spans per round. The host appends the files and resubmits.
+3. One worker per function parses statements, resolves locals and calls, and emits arm64
+   instructions. Each embedded file gets a worker to emit its literal and address.
+   The expression parser uses an explicit operator stack.
+4. After generic reachability selection, workers compute text and relocation offsets for
+   contiguous ranges. One worker combines their counts in order. Workers apply their range
+   offsets before a single writer orders startup calls and writes Mach-O metadata.
+5. One worker per function resolves calls and callback addresses and writes instructions
+   and relocations directly into the object. The host receives the final object or a diagnostic.
+
+The host writes the object and invokes Apple's `ld` with libSystem when linking is requested.
+No host compiler processes the input program. The device algorithms in `frontend.h`,
+`arm64.h` and `macho.h` use a shared pointer and buffer layout. Metal address spaces and
+entry points live in the two `.metal` files. A future CUDA implementation needs its own
+dispatch bridge, address space definitions and kernels calling the same device routines.
+The target architecture and object format are independent of the compute API.

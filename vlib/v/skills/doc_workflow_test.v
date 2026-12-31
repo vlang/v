@@ -76,3 +76,158 @@ pub fn on_windows() {}
 	}
 	assert page.contains('<p class="admonition-title">Title</p>')
 }
+
+fn test_check_md_heading_anchors() {
+	root := os.join_path(os.vtmp_dir(), 'doc_anchors_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	path := os.join_path(root, 'anchors.md')
+	os.write_file(path, '## Usage
+## Usage
+## Usage-1
+## Usage
+## See [the docs](https://vlang.io) and [more](guide_(v).md)
+## Literal `[x](y)`
+## Double ``[x](y)``
+## Mixed ``a`[x](y)`` [z](url)
+
+[a](#usage) [b](#usage-1) [c](#usage-1-1) [d](#usage-2)
+[e](#see-the-docs-and-more) [f](#literal-xy)
+[g](#double-xy) [h](#mixed-axy-z)
+')!
+	doc_workflow_run('check-md', path)
+	os.write_file(path, '## Usage\n## Usage\n\n[missing](#usage-2)\n')!
+	missing := doc_workflow_exec(['check-md', path])
+	assert missing.exit_code != 0 && missing.output.contains('no link target found'), missing.output
+}
+
+fn check_md_fences(markdown string) string {
+	root := os.join_path(os.vtmp_dir(), 'doc_fences_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	path := os.join_path(root, 'fences.md')
+	os.write_file(path, markdown) or { panic(err) }
+	return doc_workflow_run('check-md', path)
+}
+
+fn test_check_md_fence_length() {
+	out := check_md_fences('````markdown
+```v
+assert false
+```
+[inside](#missing)
+````text
+[still inside](#missing)
+`````
+````v oksyntax
+assert true
+````
+')
+	assert out.contains('Ex.: 1 |') && out.contains('OKs: 1 |'), out
+}
+
+fn test_check_md_exact_fence_language() {
+	out := check_md_fences('```vue title=example
+<template/>
+```
+```vim
+set number
+```
+```v ignore
+...
+```
+')
+	assert out.contains('Ex.: 1 |'), out
+}
+
+fn test_check_md_only_counts_requested_format_checks() {
+	out := check_md_fences('```v badsyntax
+fn {
+```
+```v play
+x:=1
+```
+```v play-test
+x:=1
+```
+```v mod
+x:=1
+```
+')
+	assert out.contains('OKs: 1 |') && out.contains('Fmt errors: 0'), out
+	assert !out.contains('VAUTOFIX'), out
+}
+
+fn test_missdoc_verify_requires_existing_paths() {
+	root := os.join_path(os.vtmp_dir(), 'missdoc_verify_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	missing := os.join_path(root, 'missing')
+	for flag in ['--verify', '-verify'] {
+		doc_workflow_run('missdoc', flag, root)
+		res := doc_workflow_exec(['missdoc', flag, root, missing])
+		assert res.exit_code == 1 && res.output.contains(missing), res.output
+	}
+	os.write_file(os.join_path(root, '-diff'), 'pub fn literal() {}')!
+	literal := cmdexec.run_in_merged_with_env(@VEXE, ['-no-prod-options', 'missdoc', '--', '-diff'], root, {})
+	assert literal.exit_code == 0 && literal.output.contains('pub fn literal()'), literal.output
+}
+
+fn test_missdoc_private_only_skips_exact_main() {
+	path := os.join_path(os.vtmp_dir(), 'missdoc_private_${os.getpid()}.v')
+	os.write_file(path, 'fn main() {}\nfn main_loop() {}\nfn mainly() {}\n')!
+	defer { os.rm(path) or {} }
+	out := doc_workflow_run('missdoc', '--private', path)
+	assert out.contains('fn main_loop()') && out.contains('fn mainly()'), out
+	assert !out.contains('fn main()'), out
+}
+
+fn test_missdoc_diff_checks_new_signatures_even_when_totals_drop() {
+	root := os.join_path(os.vtmp_dir(), 'missdoc_diff_${os.getpid()}')
+	old := os.join_path(root, 'old')
+	new := os.join_path(root, 'new')
+	os.mkdir_all(old)!
+	os.mkdir_all(new)!
+	defer { os.rmdir_all(root) or {} }
+	source := 'pub fn same() {}\npub fn one() {}\n'
+	os.write_file(os.join_path(old, 'a.v'), source)!
+	os.write_file(os.join_path(new, 'a.v'), 'pub fn same() {}\n')!
+	for flag in ['--diff', '-diff'] {
+		doc_workflow_run('missdoc', flag, old, new)
+	}
+	os.write_file(os.join_path(new, 'a.v'), 'pub fn same() {}\n// one is documented.\npub fn one() {}\npub fn two() {}\n')!
+	for extra in ['', 'pub fn three() {}\n'] {
+		os.write_file(os.join_path(old, 'a.v'), source + extra)!
+		for flag in ['--diff', '-diff'] {
+			res := doc_workflow_exec(['missdoc', flag, old, new])
+			assert res.exit_code == 1 && res.output.contains('pub fn two()'), res.output
+			assert !res.output.contains('pub fn same()'), res.output
+		}
+	}
+}
+
+fn test_vdoc_markdown_contents() ! {
+	root := os.join_path(os.vtmp_dir(), 'doc_contents_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'sample.v'), 'module sample
+
+pub struct File {}
+pub struct Process {}
+
+pub fn (f File) read() {}
+pub fn (p Process) read() {}
+pub fn (f File) read_all() {}
+pub fn fileread() {}
+pub fn contents() {}
+')!
+	md := doc_workflow_run('doc', '-f', 'md', '-o', '-', root)
+	assert md.contains('## File.read\n') && md.contains('## Process.read\n'), md
+	assert md.contains('- [File](#file)'), md
+	assert md.contains('- [fileread](#fileread)'), md
+	assert md.contains('- [File.read](#fileread-1)'), md
+	assert md.contains('- [File.read_all](#fileread_all)'), md
+	assert md.contains('- [Process.read](#processread)'), md
+	assert md.contains('- [contents](#contents-1)'), md
+	assert md.contains('[[Return to contents]](#contents)'), md
+}

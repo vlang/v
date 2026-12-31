@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 const autofree_fresh_map_owner_source = r"fn mk() map[string]string {
@@ -178,9 +177,11 @@ const map_owner_compiler = [@VEXE, '-no-retry-compilation', '-no-memory-limit', 
 	'-gc', 'none']
 
 fn run_map_owner_commands(commands [][]string) []os.Result {
-	return parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
+	mut jobs := []thread os.Result{cap: commands.len}
+	for command in commands {
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 // Under -autofree, a map local set from a call that returns a new map (a map literal or a
@@ -224,35 +225,32 @@ fn test_autofree_keeps_reassigned_map_returns_borrowed() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_reassigned_map_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
 	// Check the summary both before and after the callee bodies are checked.
 	caller_source := autofree_reassigned_map_source.all_before('fn inserted(')
 	callees := autofree_reassigned_map_source[caller_source.len..]
-	for program in [autofree_reassigned_map_source, callees + caller_source] {
+	mut commands := [][]string{}
+	mut c_files := []string{}
+	for order, program in [autofree_reassigned_map_source, callees + caller_source] {
+		source := os.join_path(root, 'main_${order}.v')
 		os.write_file(source, program)!
-		mut commands := [][]string{}
-		mut c_files := []string{}
 		for i, mode in map_owner_modes {
-			c_file := os.join_path(root, 'generated_${i}.c')
-			c_files << c_file
-			output := os.join_path(root, 'program_${i}')
-			generate := [...map_owner_compiler, ...mode, '-o', c_file, source]
-			run := [...map_owner_compiler, ...mode, '-o', output, 'run', source]
-			commands << generate
-			commands << run
+			output := os.join_path(root, 'program_${order}_${i}')
+			// Explicit -b c retains the C used to build the program beside it.
+			c_files << output + '.c'
+			args := [...map_owner_compiler, ...mode, '-b', 'c', '-o', output, 'run', source]
+			commands << args
 		}
-		results := run_map_owner_commands(commands)
-		for i, mode in map_owner_modes {
-			gen := results[2 * i]
-			assert gen.exit_code == 0, '${mode}: ${gen.output}'
-			c_code := os.read_file(c_files[i])!
-			caller := c_code.all_after('main__use_reassigned(map* src) {').all_before('\n}\n')
-			for name in ['a', 'b', 'c', 'd', 'e', 'f'] {
-				assert !caller.contains('map__free(&(${name}))'), '${mode}: ${caller}'
-			}
-			out := results[2 * i + 1]
-			assert out.exit_code == 0, '${mode}: ${out.output}'
-			assert out.output.contains('ok'), '${mode}: ${out.output}'
+	}
+	for i, out in run_map_owner_commands(commands) {
+		mode := map_owner_modes[i % map_owner_modes.len]
+		assert out.exit_code == 0, '${mode}: ${out.output}'
+		assert out.output.contains('ok'), '${mode}: ${out.output}'
+		c_code := os.read_file(c_files[i])!
+		signature := 'main__use_reassigned(map* src) {'
+		assert c_code.contains(signature), '${mode}: missing ${signature}'
+		caller := c_code.all_after(signature).all_before('\n}\n')
+		for name in ['a', 'b', 'c', 'd', 'e', 'f'] {
+			assert !caller.contains('map__free(&(${name}))'), '${mode}: ${caller}'
 		}
 	}
 }
@@ -285,12 +283,31 @@ fn test_map_clone_through_double_pointer_is_rejected() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, "fn count(pp &&map[string]int) int {\n\tc := pp.clone()\n\treturn c.len\n}\n\nfn main() {\n\tm := {\n\t\t'a': 1\n\t}\n\tp := &m\n\tprintln(count(&p))\n}\n")!
+	os.write_file(source, "fn count_clone(pp &&map[string]int) int {
+	c := pp.clone()
+	return c.len
+}
+
+fn count_move(mut pp &&map[string]int) int {
+	c := pp.move()
+	return c.len
+}
+
+fn main() {
+	m := {
+		'a': 1
+	}
+	p := &m
+	println(count_clone(&p))
+	mut other := {
+		'a': 1
+	}
+	mut q := &other
+	println(count_move(mut &q))
+}
+")!
 	out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-check', source])
 	assert out.exit_code != 0, out.output
 	assert out.output.contains('cannot clone a map through `&&map[string]int`: dereference it first'), out.output
-	os.write_file(source, "fn count(mut pp &&map[string]int) int {\n\tc := pp.move()\n\treturn c.len\n}\n\nfn main() {\n\tmut m := {\n\t\t'a': 1\n\t}\n\tmut p := &m\n\tprintln(count(mut &p))\n}\n")!
-	moved := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-check', source])
-	assert moved.exit_code != 0, moved.output
-	assert moved.output.contains('cannot move a map through `&&map[string]int`: dereference it first'), moved.output
+	assert out.output.contains('cannot move a map through `&&map[string]int`: dereference it first'), out.output
 }

@@ -46,8 +46,8 @@ pub mut:
 	// needs it because the members are parallel optionals, and only the reader
 	// can enforce that exactly one of them is set.
 	oneof_members []string
-	// name is the V field name: the schema's name in snake_case, with a keyword
-	// collision suffixed.
+	// name is the V field name in snake_case, with a suffix for collisions
+	// with keywords or generated methods.
 	name string
 	// proto_name is the field's name as the schema spells it, for the doc comment
 	// and for diagnostics.
@@ -230,7 +230,7 @@ pub fn (idx &TypeIndex) v_name_of(qualified string) string {
 // resolve_files resolves `files` as one schema, and returns the result to emit.
 //
 // `module_name` is the V module name the generated file should declare. An empty
-// string means derive it from the first file's package.
+// string means derive it from the first input schema's package.
 pub fn resolve_files(files []File, module_name string) !ResolvedFile {
 	mut res := ResolvedFile{
 		module: module_name
@@ -238,7 +238,11 @@ pub fn resolve_files(files []File, module_name string) !ResolvedFile {
 	mut idx := new_index()
 	// Everything is indexed before anything is resolved, so a field can refer to
 	// a type declared further down its own file.
-	for f in files {
+	mut primary := 0
+	for i, f in files {
+		if f.primary_input {
+			primary = i
+		}
 		collect_index(mut idx, f)
 	}
 	// Then every claim on a plain name is counted, so a name two declarations
@@ -252,14 +256,13 @@ pub fn resolve_files(files []File, module_name string) !ResolvedFile {
 	check_type_names(mut res)
 	mark_recursive_fields(mut res)
 	check_function_names(mut res)
+	check_constant_names(mut res)
 	if res.module == '' && files.len > 0 {
-		res.module = default_module_name(files[0])
+		res.module = default_module_name(files[primary])
 	}
-	// The package is what a gRPC path is built from, and it is a property of the
-	// schema rather than of the V module name: `google.rpc.Status` gives the
-	// path `/google.rpc.Status/Method`, whatever the module is called.
+	// Individual services carry their own packages for gRPC paths.
 	if files.len > 0 {
-		res.package = files[0].package
+		res.package = files[primary].package
 	}
 	// Messages are emitted in name order rather than declaration order, so two
 	// runs over the same schema produce byte-identical output and a diff of the
@@ -372,6 +375,7 @@ fn resolve_file(mut res ResolvedFile, idx &TypeIndex, f File) {
 // declaration already claims that V name.
 fn resolve_service(mut res ResolvedFile, idx &TypeIndex, package string, s Service) Service {
 	mut out := s
+	out.package = package
 	for i, r in s.rpcs {
 		req := resolve_type_name(idx, package, r.request_type) or {
 			res.errors << 'pbgen: ${s.name}.${r.name} refers to unknown request type `${r.request_type}`'
@@ -418,6 +422,12 @@ fn resolve_enum(mut res ResolvedFile, idx &TypeIndex, qualified string, e EnumDe
 	mut by_name := map[string]string{}
 	mut by_number := map[int]string{}
 	for i, v in e.values {
+		if e.reserved_ranges.any(it.contains(v.number)) {
+			res.errors << 'pbgen: ${qualified}.${v.name} uses enum number ${v.number}, which the schema reserves'
+		}
+		if v.name in e.reserved_names {
+			res.errors << 'pbgen: ${qualified}.${v.name} uses a name the schema reserves'
+		}
 		name := safe_field_name(snake_case(v.name))
 		if name in by_name {
 			res.errors << 'pbgen: enum `${qualified}` values `${by_name[name]}` and `${v.name}` would both be declared as `${name}`'
@@ -466,9 +476,14 @@ fn resolve_message(mut res ResolvedFile, idx &TypeIndex, parent_qualified string
 		if f.name in reserved_names {
 			res.errors << 'pbgen: ${qualified}.${f.name} uses a name the schema reserves'
 		}
-		r := resolve_field(mut res, idx, qualified, f)
+		mut r := resolve_field(mut res, idx, qualified, f)
 		if r.v_type == '' {
 			continue
+		}
+		// Every message has these methods. Escape fields before checking for
+		// collisions so a schema that also declares encode_ is still rejected.
+		if r.name in ['encode', 'encode_with'] {
+			r.name += '_'
 		}
 		check_packed_option(mut res, qualified, r)
 		out.fields << r
@@ -543,6 +558,10 @@ fn check_field_declarations(mut res ResolvedFile, qualified string, fields []Res
 			res.errors << 'pbgen: ${qualified}.${f.proto_name} has field number ${f.number}, which is outside the legal range ${protobuf.min_field_number} to ${protobuf.max_field_number}'
 			continue
 		}
+		if f.number >= 19000 && f.number <= 19999 {
+			res.errors << 'pbgen: ${qualified}.${f.proto_name} uses field number ${f.number} in the range 19000 to 19999 reserved for the protobuf implementation'
+			continue
+		}
 		if f.number in by_number {
 			res.errors << 'pbgen: ${qualified}.${f.proto_name} uses field number ${f.number}, which field `${by_number[f.number]}` already uses'
 			continue
@@ -589,6 +608,15 @@ fn check_type_names(mut res ResolvedFile) {
 			res.errors << 'pbgen: enum `${en.proto_name}` and ${seen[en.v_name]} would both be declared as the type `${en.v_name}`'
 		}
 		seen[en.v_name] = 'enum `${en.proto_name}`'
+	}
+	// Service interfaces share the same module as the generated codec types.
+	for svc in res.services {
+		v_name := safe_type_name(svc.name)
+		qualified := if svc.package == '' { svc.name } else { '${svc.package}.${svc.name}' }
+		if v_name in seen {
+			res.errors << 'pbgen: service `${qualified}` and ${seen[v_name]} would both be declared as the type `${v_name}`'
+		}
+		seen[v_name] = 'service `${qualified}`'
 	}
 }
 
@@ -678,6 +706,42 @@ fn check_function_names(mut res ResolvedFile) {
 			}
 			owner[name] = m.qualified
 			owner_type[name] = m.v_name
+		}
+	}
+}
+
+// check_constant_names reports two services or rpcs that would generate the same
+// path constant.
+//
+// The constants are snake_case, so names that stay distinct as V types can still
+// meet there: services `API` and `Api` both want `api_service_path`.
+fn check_constant_names(mut res ResolvedFile) {
+	// owner maps a constant name to the declaration that wants it, and path_type
+	// a service path constant to that service's V type. Two services of one V type
+	// are already reported by check_type_names, so they are not reported again.
+	mut owner := map[string]string{}
+	mut path_type := map[string]string{}
+	for svc in res.services {
+		v_name := safe_type_name(svc.name)
+		qualified := if svc.package == '' { svc.name } else { '${svc.package}.${svc.name}' }
+		path_const := service_path_const_name(svc.name)
+		if path_const in owner {
+			if path_type[path_const] != v_name {
+				res.errors << 'pbgen: service `${qualified}` and ${owner[path_const]} would both generate the constant `${path_const}`. Rename one of them in the schema.'
+			}
+			// The method constants share the service prefix, so they would only
+			// repeat the same clash.
+			continue
+		}
+		owner[path_const] = 'service `${qualified}`'
+		path_type[path_const] = v_name
+		for r in svc.rpcs {
+			method_const := method_path_const_name(svc.name, r.name)
+			if method_const in owner {
+				res.errors << 'pbgen: rpc `${qualified}.${r.name}` and ${owner[method_const]} would both generate the constant `${method_const}`. Rename one of them in the schema.'
+				continue
+			}
+			owner[method_const] = 'rpc `${qualified}.${r.name}`'
 		}
 	}
 }
@@ -895,12 +959,7 @@ pub fn resolve_type_name(idx &TypeIndex, parent_qualified string, name string) ?
 		}
 		// A dotted name is resolved against the innermost scope that contains
 		// it, so `google.rpc.Status` is found from inside any message.
-		mut parts := parent_qualified.split('.')
-		// Drop the message itself: a field's type name is resolved from the
-		// scope containing the message, not from the message.
-		if parts.len > 0 && idx.messages[parent_qualified] {
-			parts = parts[..parts.len - 1]
-		}
+		parts := parent_qualified.split('.')
 		for i := parts.len; i >= 0; i-- {
 			prefix := if i == 0 { '' } else { parts[..i].join('.') + '.' }
 			candidate := prefix + name

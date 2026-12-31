@@ -344,6 +344,19 @@ fn test_incremental_decoder_large_chunks() {
 	}
 }
 
+fn test_incremental_decoder_requires_identifier_even_without_payload() ! {
+	mut valid := StreamDecoder{}
+	valid.write(encode_stream([]u8{}))!
+	valid.close()!
+
+	mut missing := StreamDecoder{}
+	missing.close() or {
+		assert err.msg().contains('before identifier')
+		return
+	}
+	assert false
+}
+
 fn test_incremental_decoder_read_drains_output() {
 	// A first read() call should return all decoded bytes; a second call on a
 	// closed decoder with no remaining output should return io.Eof.

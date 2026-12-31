@@ -1,0 +1,7 @@
+fn main() {
+	x := 1
+	match x {
+		== { println(1) }
+		else { println(2) }
+	}
+}

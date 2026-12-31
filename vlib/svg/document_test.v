@@ -64,6 +64,19 @@ fn test_cascade_specificity_per_property() {
 	assert style2.get('stroke-width') == '2'
 }
 
+fn test_gradient_stop_percentages() ! {
+	doc := parse_svg('<svg><linearGradient id="g">
+		<stop offset="0%" stop-color="red"/>
+		<stop offset="0.25"/>
+		<stop offset="50%" stop-color="lime"/>
+		<stop offset="100%" stop-color="blue"/>
+		<stop offset="125%"/>
+	</linearGradient></svg>')!
+	g := gradient_from_element(&doc.root.children[0])!
+	assert g.stops.map(it.offset) == [0.0, 0.25, 0.5, 1.0, 1.0]
+	assert gradient_color(g, 0.5) == rgb(0, 255, 0)
+}
+
 fn test_gradient_midpoint_is_interpolated() {
 	mut g := Gradient{}
 	g.stops << Stop{ offset: 0, color: rgb(255, 0, 0) }
@@ -92,4 +105,38 @@ fn test_group_clip_and_dash_are_inherited() {
 fn test_escape() {
 	assert escape_attr('a&b"c') == 'a&amp;b&quot;c'
 	assert escape_text('<x>') == '&lt;x&gt;'
+}
+
+fn test_compound_and_descendant_selectors() ! {
+	doc := parse_svg('<svg><style>g .a.b {fill:red} rect .a {fill:blue}</style><g class="outer"><g><rect id="logo" class="a b"/></g></g></svg>')!
+	r := doc.root.find('logo') or { return error('missing rect') }
+	assert selector_matches(r, 'svg .outer rect#logo.a.b')
+	assert selector_matches(r, 'g\tg rect')
+	assert !selector_matches(r, 'rect .a')
+	assert !selector_matches(r, 'g g g rect')
+	assert !selector_matches(r, '.a.c')
+	assert cascade_style(r, doc.css).get('fill') == 'red'
+	ids, classes, types := specificity('g.outer rect#logo.a.b')
+	assert [ids, classes, types] == [1, 3, 2]
+	mut group := elem('g')
+	group.add(elem('rect'))
+	group.set_attr('class', 'blue')
+	assert selector_matches(&group.children[0], '.blue rect')
+	group.remove_attr('class')
+	assert !selector_matches(&group.children[0], '.blue rect')
+}
+
+fn test_reused_subtree_has_distinct_ancestors() {
+	mut left := elem('g')
+	mut right := elem('g')
+	left.set_attr('id', 'left')
+	right.set_attr('id', 'right')
+	mut group := elem('g')
+	group.add(elem('rect'))
+	left.add(group)
+	right.add(group)
+	assert selector_matches(&left.children[0].children[0], '#left rect')
+	assert !selector_matches(&left.children[0].children[0], '#right rect')
+	assert selector_matches(&right.children[0].children[0], '#right rect')
+	assert !selector_matches(&group.children[0], '#right rect')
 }

@@ -1,6 +1,8 @@
 import os
+import v.cmdexec
 import v.tempname
 
+const executable_cleanup_root = os.join_path(os.vtmp_dir(), 'v_executable_cleanup_${tempname.unique_token()}')
 const executable_cleanup_entry_point = $if windows {
 	'int wmain(int argc, wchar_t** argv) {'
 } $else {
@@ -9,23 +11,26 @@ const executable_cleanup_entry_point = $if windows {
 
 fn executable_cleanup_compile_and_run(root string, name string, suffix string,
 	source string) (os.Result, string) {
-	generated_c := executable_cleanup_generate_c(root, name, suffix, '', source)
 	source_path := os.join_path(root, '${name}${suffix}')
 	output_path := os.join_path(root, name)
-	compile :=
-		os.exec([@VEXE, '-nocache', '-o', output_path, source_path])
+	os.write_file(source_path, source) or { panic(err) }
+	// Inspect the C used for this executable and isolate it from concurrent test runs.
+	compile := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-keepc', '-o', output_path,
+		source_path], '', {
+		'VTMP': root
+	})
 	assert compile.exit_code == 0, compile.output
+	retained := (os.ls(root) or { panic(err) }).filter(it.starts_with('${name}.') && it.ends_with('.tmp.c'))
+	assert retained.len == 1, '${name}: expected one retained C file, got ${retained}'
+	generated_c := os.read_file(os.join_path(root, retained[0])) or { panic(err) }
 	return os.exec([output_path]), generated_c
 }
 
-fn executable_cleanup_generate_c(root string, name string, suffix string,
-	flags string, source string) string {
+fn executable_cleanup_generate_no_main_c(root string, name string, suffix string, source string) string {
 	source_path := os.join_path(root, '${name}${suffix}')
 	c_path := os.join_path(root, '${name}.c')
 	os.write_file(source_path, source) or { panic(err) }
-	generate :=
-		os.exec([@VEXE, '-nocache', ...(os.split_args(flags) or { panic(err) }), '-o', c_path,
-			source_path])
+	generate := os.exec([@VEXE, '-nocache', '-d', 'no_main', '-o', c_path, source_path])
 	assert generate.exit_code == 0, generate.output
 	return os.read_file(c_path) or { panic(err) }
 }
@@ -37,12 +42,13 @@ fn assert_cleanup_registered_after_init(c_code string) {
 	assert cleanup_index > init_index, c_code
 }
 
+fn testsuite_end() {
+	os.rmdir_all(executable_cleanup_root) or {}
+}
+
 fn test_executable_mains_invoke_module_cleanup() {
-	root := os.join_path(os.vtmp_dir(), 'v_executable_cleanup_${tempname.unique_token()}')
+	root := executable_cleanup_root
 	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
 
 	main_run, main_c := executable_cleanup_compile_and_run(root, 'user_main', '.v', "fn init() {
 	println('init')
@@ -189,8 +195,8 @@ pub fn start_wide() i64 {
 	assert direct_wide_body.contains('_vno_main_init_caller();'), direct_export_c
 	assert !direct_export_c.contains('main__start_wide'), direct_export_c
 
-	explicit_main_no_main_c := executable_cleanup_generate_c(root, 'explicit_main_no_main',
-		'.v', '-d no_main', "fn main() {
+	explicit_main_no_main_c := executable_cleanup_generate_no_main_c(root, 'explicit_main_no_main',
+		'.v', "fn main() {
 	println('not called')
 }
 ")
@@ -198,8 +204,8 @@ pub fn start_wide() i64 {
 	assert !explicit_main_no_main_c.contains('void main(void) {'), explicit_main_no_main_c
 	assert explicit_main_no_main_c.contains('main__main'), explicit_main_no_main_c
 
-	top_level_no_main_c := executable_cleanup_generate_c(root, 'top_level_no_main', '.vsh',
-		'-d no_main', "println('not called')
+	top_level_no_main_c := executable_cleanup_generate_no_main_c(root, 'top_level_no_main', '.vsh',
+		"println('not called')
 ")
 	assert !top_level_no_main_c.contains(executable_cleanup_entry_point), top_level_no_main_c
 }

@@ -106,7 +106,7 @@ Rendering fidelity is reported rather than silently approximated.
 | Area | Status |
 | --- | --- |
 | Shapes, paths, transforms, viewBox | Complete |
-| CSS subset (type/class/id selectors, cascade) | Common cases supported |
+| CSS subset (compound type/class/id selectors, descendants, cascade) | Common cases supported |
 | `defs`, `use`, gradients, patterns, markers | Parsed and resolved |
 | Fill rules, strokes, dashes, opacity, clips, masks | Supported |
 | Linear/radial gradients with spread methods | Supported |

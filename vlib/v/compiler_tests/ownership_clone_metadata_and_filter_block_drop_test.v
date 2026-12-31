@@ -607,7 +607,83 @@ fn main() {
 	assert run.output.trim_space().split_into_lines() == ['bag', 'nested'], run.output
 }
 
-fn test_copyable_optional_can_be_read_and_assigned_repeatedly() {
+const ownership_optional_root = os.join_path(os.vtmp_dir(), 'ownership_optional_${tempname.unique_token()}')
+
+fn testsuite_begin() {
+	os.mkdir(ownership_optional_root) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(ownership_optional_root) or {}
+}
+
+const ownership_optional_source = "struct Cursor {
+mut:
+	previous ?rune
+}
+
+fn (mut cursor Cursor) replace(value ?rune) ?rune {
+	old := cursor.previous
+	cursor.previous = value
+	return old
+}
+
+struct Holder {
+mut:
+	value ?[]u8
+	separator_value ?[]u8
+}
+
+fn (mut holder Holder) set(value ?[]u8) {
+	if bytes := value {
+		holder.value = bytes.clone()
+	} else {
+		holder.value = none
+	}
+}
+
+fn (mut holder Holder) separator(separator ?[]u8) {
+	if sep := separator {
+		holder.separator_value = sep.clone()
+	} else {
+		holder.separator_value = none
+	}
+}
+
+fn main() {
+	match arguments()[1] {
+		'cursor' {
+			mut cursor := Cursor{previous: rune(`a`)}
+			first := cursor.previous
+			assert first? == `a`
+			assert cursor.previous? == `a`
+			assert cursor.replace(rune(`b`))? == `a`
+			assert cursor.previous? == `b`
+			println('ok')
+		}
+		'array' {
+			mut holder := Holder{}
+			holder.set([u8(4), 2])
+			assert holder.value? == [u8(4), 2]
+			holder.separator([u8(5), 3])
+			assert holder.separator_value? == [u8(5), 3]
+			println('ok')
+		}
+		else { panic('unknown optional case') }
+	}
+}
+"
+
+// Share the serial build, but run each optional case in its own process.
+fn run_ownership_optional(name string) !os.Result {
+	binary := os.join_path(ownership_optional_root, 'program' + $if windows { '.exe' } $else { '' })
+	env := {
+		'VFLAGS':               ''
+		'VTOOLS_CACHE_VERBOSE': ''
+	}
+	if os.is_file(binary) {
+		return cmdexec.run_in_merged_with_env(binary, [name], '', env)
+	}
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
 	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
@@ -616,43 +692,20 @@ fn test_copyable_optional_can_be_read_and_assigned_repeatedly() {
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_ownership_optional_copy_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'v3_ownership_optional_copy_input.v')
-	os.write_file(source,
-		"struct Cursor {\nmut:\n\tprevious ?rune\n}\n\nfn (mut cursor Cursor) replace(value ?rune) ?rune {\n\told := cursor.previous\n\tcursor.previous = value\n\treturn old\n}\n\nfn main() {\n\tmut cursor := Cursor{previous: rune(`a`)}\n\tfirst := cursor.previous\n\tassert first? == `a`\n\tassert cursor.previous? == `a`\n\tassert cursor.replace(rune(`b`))? == `a`\n\tassert cursor.previous? == `b`\n\tprintln('ok')\n}\n") or {
-		panic(err)
-	}
-	out := cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-d', 'ownership', '-no-parallel',
-		'run', source], '', {
-		'VFLAGS':               ''
-		'VTOOLS_CACHE_VERBOSE': ''
-	})
+	source := os.join_path(ownership_optional_root, 'main.v')
+	os.write_file(source, ownership_optional_source)!
+	return cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-d', 'ownership', '-no-parallel',
+		'-o', binary, 'run', source, name], '', env)
+}
+
+fn test_copyable_optional_can_be_read_and_assigned_repeatedly() {
+	out := run_ownership_optional('cursor')!
 	assert out.exit_code == 0, out.output
 	assert out.output.trim_space() == 'ok', out.output
 }
 
 fn test_owned_optional_array_overwrite_wraps_cloned_payload() {
-	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v_src := os.join_path(os.dir(@FILE), '../v.v')
-	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
-		os.real_path(shared)
-	} else {
-		@VEXE
-	}
-	root := os.join_path(os.vtmp_dir(), 'v_optional_array_overwrite_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'v_optional_array_overwrite_input.v')
-	os.write_file(source,
-		"struct Holder {\nmut:\n\tvalue ?[]u8\n\tseparator_value ?[]u8\n}\n\nfn (mut holder Holder) set(value ?[]u8) {\n\tif bytes := value {\n\t\tholder.value = bytes.clone()\n\t} else {\n\t\tholder.value = none\n\t}\n}\n\nfn (mut holder Holder) separator(separator ?[]u8) {\n\tif sep := separator {\n\t\tholder.separator_value = sep.clone()\n\t} else {\n\t\tholder.separator_value = none\n\t}\n}\n\nfn main() {\n\tmut holder := Holder{}\n\tholder.set([u8(4), 2])\n\tassert holder.value? == [u8(4), 2]\n\tholder.separator([u8(5), 3])\n\tassert holder.separator_value? == [u8(5), 3]\n\tprintln('ok')\n}\n")!
-	out := cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-d', 'ownership', '-no-parallel',
-		'run', source], '', {
-		'VFLAGS':               ''
-		'VTOOLS_CACHE_VERBOSE': ''
-	})
+	out := run_ownership_optional('array')!
 	assert out.exit_code == 0, out.output
 	assert out.output.trim_space() == 'ok', out.output
 }
@@ -683,13 +736,15 @@ fn test_ownership_filter_branch_keeps_block_cleanup_after_the_loop() {
 	os.write_file(source, ownership_filter_block_drop_source)!
 	modes := [['-no-parallel'], []string{}]
 	mut jobs := []thread os.Result{}
+	mut labels := []string{}
 	for i, mode in modes {
+		labels << mode.str()
 		output := os.join_path(root, 'program_${i}')
 		jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-ownership', '-gc',
 			'none', ...mode, '-o', output, 'run', source])
 	}
 	for i, out in jobs.wait() {
-		mode := modes[i]
+		mode := labels[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert !out.output.contains('double string.free()'), '${mode}: ${out.output}'
 		assert out.output.trim_space() == '11', '${mode}: ${out.output}'

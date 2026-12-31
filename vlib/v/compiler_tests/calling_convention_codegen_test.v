@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn calling_convention_typedef_name(code string, convention string) string {
 	prefix := if convention == '' {
@@ -13,8 +13,7 @@ fn calling_convention_typedef_name(code string, convention string) string {
 }
 
 fn test_calling_conventions_reach_callback_types_and_function_declarators() {
-	root := os.join_path(os.vtmp_dir(), 'calling_convention_${tempname.unique_token()}')
-	os.mkdir_all(root)!
+	root := testdir.create('calling_convention')!
 	defer { os.rmdir_all(root) or {} }
 	fixture := os.join_path(@VEXEROOT, 'vlib/v/compiler_tests/testdata/calling_conventions.vv')
 	output := os.join_path(root, 'callbacks.c')

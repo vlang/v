@@ -44,7 +44,8 @@ pub fn new[T]() &EventBus[T] {
 	return EventBus.new[T]()
 }
 
-// publish publishes an event with provided Params & name.
+// publish invokes each distinct handler and receiver pair in subscription order.
+// Changes to subscriptions during a callback apply to subsequent publications.
 pub fn (eb &EventBus[T]) publish(name T, sender voidptr, args voidptr) {
 	mut publisher := eb.publisher
 	publisher.publish(name, sender, args)
@@ -61,24 +62,27 @@ pub fn (eb &EventBus[T]) has_subscriber(name T) bool {
 	return eb.registry.check_subscriber(name)
 }
 
-// publish an event with provided Params & name.
 fn (mut pb Publisher[T]) publish(name T, sender voidptr, args voidptr) {
-	mut handled_receivers := map[voidptr]bool{}
-	mut found_onces := 0
+	mut pending := []EventHandler[T]{}
+	mut handled := map[voidptr][]EventHandlerFn{}
+	mut has_once := false
 	for event in pb.registry.events {
-		if event.name == name {
-			if event.once {
-				found_onces++
-			}
-			if handled_receivers[event.receiver] {
-				continue
-			}
-			event.handler(event.receiver, args, sender)
-			handled_receivers[event.receiver] = true
+		if event.name != name {
+			continue
 		}
+		has_once = has_once || event.once
+		if event.handler in handled[event.receiver] {
+			continue
+		}
+		handled[event.receiver] << event.handler
+		pending << event
 	}
-	if found_onces > 0 {
+	// Retire one-shot subscriptions before a callback can publish again.
+	if has_once {
 		pb.registry.events = pb.registry.events.filter(!(it.name == name && it.once))
+	}
+	for event in pending {
+		event.handler(event.receiver, args, sender)
 	}
 }
 

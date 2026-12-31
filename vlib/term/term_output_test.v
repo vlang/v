@@ -265,12 +265,9 @@ fn test_strip_ansi_leaves_an_unterminated_osc_nothing_to_emit() {
 	assert strip_ansi('\x1b]0;12abc') == ''
 }
 
-// NOTE: `\x1b(B` is a complete charset selection escape, but strip_ansi only
-// consumes the ESC and the `(`, so the following byte survives. printable_len
-// skips all three bytes, so the two disagree on this input.
-fn test_strip_ansi_keeps_the_byte_after_an_unrecognised_escape() {
-	assert strip_ansi('\x1b(Babc') == 'Babc'
-	assert strip_ansi('\x1bXabc') == 'abc'
+fn test_strip_ansi_consumes_charset_selection_and_keeps_unknown_escape_payload() {
+	assert strip_ansi('\x1b(Babc') == 'abc'
+	assert strip_ansi('\x1bZabc') == 'abc'
 }
 
 fn test_strip_ansi_leaves_plain_text_alone() {
@@ -481,5 +478,59 @@ fn test_utf8_len_separates_every_class_of_lead_byte() {
 		} else {
 			assert len >= 4, 'four byte lead ${b}'
 		}
+	}
+}
+
+fn test_unicode_dividers_fill_the_terminal() {
+	cols, _ := get_terminal_size()
+	assert h_divider('─') == '─'.repeat(cols)
+	assert printable_len(header_left('世界', '─')) == cols
+	assert printable_len(header('Überschrift', '─')) == cols
+}
+
+fn test_headers_measure_visible_text() {
+	cols, _ := get_terminal_size()
+	assert printable_len(header('Überschrift äöü', '=')) == cols
+	assert strip_ansi(header(green('ok'), '=')) == header('ok', '=')
+	assert printable_len(header_left('世界', '=')) == cols
+}
+
+fn test_header_fits_narrow_terminals_and_clips_complete_graphemes() {
+	assert header_columns('test', '=', 2, false) == 'te'
+	assert header_columns('test', '=', 3, false) == 'tes'
+	assert header_columns('世界', '=', 3, false) == '世 '
+	assert header_columns(green('世界'), '=', 6, false) == '= ' + green('世') + ' ='
+	assert header_columns('n\u0303abc', '─', 5, false) == '─ n\u0303 ─'
+	assert divider_columns('界', 5) == '界界 '
+	assert divider_columns('─=', 3) == '─=─'
+}
+
+fn test_terminal_dimensions_use_independent_defaults() {
+	$if !windows && !js {
+		cols, rows := terminal_dimensions(0, 0)
+		assert cols == 80
+		assert rows == 25
+		narrow, default_rows := terminal_dimensions(3, 0)
+		assert narrow == 3
+		assert default_rows == 25
+		default_cols, tall := terminal_dimensions(0, 50)
+		assert default_cols == 80
+		assert tall == 50
+	}
+}
+
+fn test_strip_ansi_parameters_and_intermediate_bytes() {
+	assert strip_ansi('\x1b[38:2::255:0:0mred\x1b[0m') == 'red'
+	assert strip_ansi('a\x1b[>4mb\x1b[1 qc') == 'abc'
+	assert strip_ansi('\x1b(B\x1b[mplain') == 'plain'
+	assert strip_ansi('π\x1b%Gλ') == 'πλ'
+}
+
+fn test_strip_ansi_removes_control_strings() {
+	for intro in ['P', 'X', '^', '_'] {
+		text := 'a\x1b${intro}Gi=1;AAAA\x07more\x1b\\b'
+		assert strip_ansi(text) == 'ab'
+		assert printable_len(text) == 2
+		assert strip_ansi('a\x1b${intro}unfinished') == 'a'
 	}
 }

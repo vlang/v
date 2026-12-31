@@ -12,6 +12,7 @@ import v.astjson
 import v.gen.v as vfmt
 import v.parser
 import v.pref
+import v.token
 
 // spec_edit_replace declares `v_edit_replace`.
 fn spec_edit_replace() ToolSpec {
@@ -65,7 +66,7 @@ fn tool_edit_replace(ws &Workspace, arguments string) string {
 			return error_json('could not read `${ws.relative(path)}`: ${err.msg()}')
 		}
 	}
-	lines := contents.split_into_lines()
+	lines := lines_with_endings(contents)
 	if start_line > lines.len + 1 {
 		return error_json('`start_line` ${start_line} is past the end of the file, which has ${lines.len}
 lines')
@@ -82,29 +83,26 @@ lines')
 	// An insert drops nothing: `drop_to` sits just before `start_line`, which keeps
 	// the line that is already there.
 	drop_to := if inserting { start_line - 1 } else { end_line }
-	if !inserting && slice_text(lines, start_line, end_line) != expected {
+	last := if drop_to > lines.len { lines.len } else { drop_to }
+	actual := lines[start_line - 1..last].join('')
+	if actual != expected {
 		return object(text_pair('error', 'the file does not match `expected_old`'),
-			text_pair('expected', expected), text_pair('actual', slice_text(lines,
-				start_line, end_line)), text_pair('path', ws.relative(path)))
+			text_pair('expected', expected), text_pair('actual', actual), text_pair('path', ws.relative(path)))
 	}
-	mut out := []string{}
-	for i, line in lines {
-		if i + 1 == start_line && new_text != '' {
-			for inserted in new_text.trim_right('\n').split_into_lines() {
-				out << inserted
-			}
+	mut replacement := ''
+	if new_text != '' {
+		// Use the nearest line ending for new lines. Leave every other byte alone.
+		eol := edit_line_ending(lines, start_line - 1)
+		replacement = new_text.split_into_lines().join(eol)
+		unterminated := lines.len > 0 && !has_line_ending(lines.last())
+		if start_line > lines.len && unterminated {
+			replacement = eol + replacement
 		}
-		if i + 1 < start_line || i + 1 > drop_to {
-			out << line
-		}
-	}
-	if new_text != '' && start_line > lines.len {
-		// Appending past the last line has no line to insert before.
-		for inserted in new_text.trim_right('\n').split_into_lines() {
-			out << inserted
+		if last < lines.len || !unterminated || has_line_ending(new_text) {
+			replacement += eol
 		}
 	}
-	result := join_lines(out)
+	result := lines[..start_line - 1].join('') + replacement + lines[last..].join('')
 	if !os.is_file(path) && !args.boolean('create_dirs', false) {
 		return error_json('`${ws.relative(path)}` does not exist; pass `create_dirs` to create it')
 	}
@@ -116,27 +114,37 @@ lines')
 		text_pair('end_line', end_line.str()))
 }
 
-// join_lines renders a line array back into file text, keeping the final newline
-// a source file conventionally has.
-pub fn join_lines(lines []string) string {
-	if lines.len == 0 {
-		return ''
+// lines_with_endings keeps each terminator attached for verbatim edits.
+fn lines_with_endings(text string) []string {
+	mut lines := []string{}
+	mut start := 0
+	for i, c in text {
+		if c == `\n` || (c == `\r` && (i + 1 == text.len || text[i + 1] != `\n`)) {
+			lines << text[start..i + 1]
+			start = i + 1
+		}
 	}
-	return lines.join('\n') + '\n'
+	if start < text.len {
+		lines << text[start..]
+	}
+	return lines
 }
 
-// slice_text returns the text of lines `start_line` to `end_line`, inclusive,
-// including each line's newline.
-fn slice_text(lines []string, start_line int, end_line int) string {
-	if start_line > lines.len {
-		return ''
+fn has_line_ending(text string) bool {
+	return text.ends_with('\n') || text.ends_with('\r')
+}
+
+fn edit_line_ending(lines []string, index int) string {
+	mut i := if index < lines.len { index } else { lines.len - 1 }
+	for ; i >= 0; i-- {
+		if lines[i].ends_with('\r\n') {
+			return '\r\n'
+		}
+		if has_line_ending(lines[i]) {
+			return lines[i][lines[i].len - 1..]
+		}
 	}
-	last := if end_line > lines.len { lines.len } else { end_line }
-	mut out := []string{}
-	for i in start_line - 1 .. last {
-		out << lines[i] + '\n'
-	}
-	return out.join('')
+	return '\n'
 }
 
 // spec_rename_symbol declares `v_rename_symbol`.
@@ -219,7 +227,7 @@ fn is_identifier(name string) bool {
 			return false
 		}
 	}
-	return true
+	return !token.Token.from_string_tinyv(name).is_keyword()
 }
 
 // spec_format declares `v_format`.

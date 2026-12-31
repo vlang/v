@@ -526,3 +526,48 @@ fn test_autofree_or_fresh_error_callee() {
 		}
 	}
 }
+
+const compiler_build_source = "struct Runner {
+	k int
+}
+
+fn (r Runner) run(i int) !int {
+	return error('m ' + i.str() + r.k.str())
+}
+
+fn handle_method_error(i int) int {
+	return Runner{i}.run(i) or {
+		println(err.msg())
+		1
+	}
+}
+
+fn main() {
+	println(handle_method_error(2))
+}
+"
+
+// A compiler build prepares the transform on a fork of the checker. The answers that this fork
+// collects about the errors of a function must reach the checker that the workers use.
+fn test_autofree_or_fresh_error_callee_in_a_compiler_build() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_or_fresh_error_compiler_build_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, compiler_build_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		for flags in [[]string{}, ['-building-v']] {
+			c_file := os.join_path(root, 'main.c')
+			mut args := [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+				'-gc', 'none']
+			args << flags
+			args << ['-o', c_file, source]
+			out := os.exec(args)
+			assert out.exit_code == 0, '${jobs} ${flags}: ${out.output}'
+			c_code := os.read_file(c_file) or { panic(err) }
+			body := c_code.all_after_last('main__handle_method_error(i64 i) {').all_before('\n}')
+			assert body.contains('._object_is_boxed = false'), '${jobs} ${flags}: ${body}'
+		}
+	}
+}

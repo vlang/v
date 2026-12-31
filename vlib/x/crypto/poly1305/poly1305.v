@@ -69,6 +69,14 @@ pub fn create_tag(mut out []u8, msg []u8, key []u8) ! {
 		return error('poly1305: bad out tag_size')
 	}
 	mut po := new(key)!
+	defer {
+		$if !autofree {
+			unsafe {
+				po.free()
+				free(po)
+			}
+		}
+	}
 	po.update(msg)
 	po.finish(mut out)
 }
@@ -78,10 +86,22 @@ pub fn create_tag(mut out []u8, msg []u8, key []u8) ! {
 // It returns `true` if two tags is matching, `false` otherwise.
 pub fn verify_tag(tag []u8, msg []u8, key []u8) bool {
 	mut po := new(key) or { panic(err) }
+	defer {
+		$if !autofree {
+			unsafe {
+				po.free()
+				free(po)
+			}
+		}
+	}
 	mut out := []u8{len: tag_size}
 	po.update(msg)
 	po.finish(mut out)
-	return subtle.constant_time_compare(tag, out) == 1
+	// a slice, since with `-ownership` the call would take over `out`
+	matches := subtle.constant_time_compare(tag, unsafe { out[..] }) == 1
+	// when `tag` is wrong, `out` is what a forger needs
+	subtle.secure_zero(mut out)
+	return matches
 }
 
 // new creates a new Poly1305 mac instance from 32 bytes of key provided.
@@ -117,9 +137,11 @@ pub fn new(key []u8) !&Poly1305 {
 	return ctx
 }
 
-// free releases the resources held by the Poly1305 instance. Do not use `po` after it.
+// free wipes the Poly1305 instance and releases the resources it holds. Do not use `po` after it.
+// A plain copy (`*po`) shares the buffer of `po`, so do not use it either; `clone` does not.
 @[unsafe]
 pub fn (mut po Poly1305) free() {
+	po.reset()
 	po.buffer.free()
 }
 
@@ -146,13 +168,27 @@ pub fn (mut po Poly1305) update(msg []u8) {
 pub fn (po Poly1305) verify(tag []u8) bool {
 	assert tag.len == tag_size
 	// we work on copy of current instance
-	mut ctx := po
+	// a clone has its own buffer, so releasing it leaves the buffer of `po` alone
+	mut ctx := po.clone()
+	defer {
+		$if autofree {
+			ctx.reset()
+		} $else {
+			unsafe {
+				ctx.free()
+				free(ctx)
+			}
+		}
+	}
 	mut out := []u8{len: tag_size}
 	if ctx.leftover > 0 {
 		poly1305_blocks(mut ctx, ctx.buffer[..ctx.leftover])
 	}
 	finalize(mut out, mut ctx.h, ctx.s)
-	return subtle.constant_time_compare(tag[..], out) == 1
+	matches := subtle.constant_time_compare(tag[..], unsafe { out[..] }) == 1
+	// when `tag` is wrong, `out` is what a forger needs
+	subtle.secure_zero(mut out)
+	return matches
 }
 
 // finish finalizes the message authentication code calculation and stores the result into out.
@@ -204,7 +240,7 @@ fn poly1305_update_block(mut po Poly1305, msg []u8) {
 	// handle leftover
 	if po.leftover > 0 {
 		want := math.min(block_size - po.leftover, msglen)
-		block := msg[idx..idx + want]
+		block := unsafe { msg[idx..idx + want] } // a view: `-autofree` would copy the message
 		_ := copy(mut po.buffer[po.leftover..], block)
 
 		msglen -= want
@@ -234,13 +270,14 @@ fn poly1305_update_block(mut po Poly1305, msg []u8) {
 // reset zeroes the Poly1305 mac instance and puts it in an unusable state.
 // You should reinit the instance with the new key instead to make it usable again.
 fn (mut po Poly1305) reset() {
-	po.r = unsigned.uint128_zero
-	po.s = unsigned.uint128_zero
-	po.h = uint192_zero
-	po.leftover = 0
+	// unsafe: each call covers one field of `po`.
 	unsafe {
-		po.buffer.reset()
+		subtle.secure_zero_memory(&po.r, int(sizeof(po.r)))
+		subtle.secure_zero_memory(&po.s, int(sizeof(po.s)))
+		subtle.secure_zero_memory(&po.h, int(sizeof(po.h)))
 	}
+	subtle.secure_zero(mut po.buffer)
+	po.leftover = 0
 	// We set the done flag to true to prevent accidental calls
 	// to update or finish methods on the instance.
 	po.done = true
@@ -282,7 +319,7 @@ fn poly1305_blocks(mut po Poly1305, msg []u8) {
 		if msglen >= block_size {
 			// Read the 16 bytes msg block as a little-endian number
 			// and stored into the 128 bits of Uint128
-			block := msg[idx..idx + block_size]
+			block := unsafe { msg[idx..idx + block_size] } // a view, not a copy
 			m := unsigned.Uint128{
 				lo: binary.little_endian_u64(block[0..8])
 				hi: binary.little_endian_u64(block[8..16])

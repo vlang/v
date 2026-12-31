@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_map_receiver_method_is_rooted_by_markused() {
-	dir := os.join_path(os.vtmp_dir(), 'v_map_receiver_method_markused_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_map_receiver_method_markused')!
 	defer { os.rmdir_all(dir) or {} }
 	bin := os.join_path(dir, 'v_map_receiver_method_markused_input')
 	src := bin + '.v'

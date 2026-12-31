@@ -1,6 +1,7 @@
 module main
 
 import os
+import crypto.sha256
 import arrays
 import net.urllib
 import encoding.base64
@@ -54,48 +55,94 @@ fn (vd &VDoc) render_search_index(out Output) {
 	js_search_index.writeln('];\n')
 	js_search_data.writeln('];\n')
 	final := js_search_index.str() + js_search_data.str()
+	if out.file_name != '' {
+		vd.copy_theme_assets(out, final)
+		return
+	}
 	out_file_path := os.join_path(out.path, 'search_index.js')
 	println('Generating search_index.js of ${final.len:8} bytes in `${out_file_path} ...')
 	os.write_file(out_file_path, final) or { panic(err) }
 }
 
 fn (mut vd VDoc) render_static_html(out Output) {
+	if out.file_name == '' && !vd.cfg.inline_assets && !vd.cfg.html_no_assets && !vd.cfg.html_only_contents {
+		vd.copy_theme_assets(out, '')
+	}
 	vd.assets = {
-		'doc_css':       vd.get_resource(css_js_assets[0], out)
-		'normalize_css': vd.get_resource(css_js_assets[1], out)
-		'doc_js':        vd.get_resource(css_js_assets[2], out)
-		'dark_mode_js':  vd.get_resource(css_js_assets[3], out)
-		'light_icon':    vd.get_resource('light.svg', out)
-		'dark_icon':     vd.get_resource('dark.svg', out)
-		'menu_icon':     vd.get_resource('menu.svg', out)
-		'arrow_icon':    vd.get_resource('arrow.svg', out)
+		'doc_css':       vd.get_resource(css_js_assets[0])
+		'normalize_css': vd.get_resource(css_js_assets[1])
+		'doc_js':        vd.get_resource(css_js_assets[2])
+		'dark_mode_js':  vd.get_resource(css_js_assets[3])
+		'light_icon':    vd.get_resource('light.svg')
+		'dark_icon':     vd.get_resource('dark.svg')
+		'menu_icon':     vd.get_resource('menu.svg')
+		'arrow_icon':    vd.get_resource('arrow.svg')
 	}
 }
 
-fn (vd &VDoc) get_resource(name string, out Output) string {
-	cfg := vd.cfg
-	path := os.join_path(cfg.theme_dir, name)
-	mut res := os.read_file(path) or { panic('vdoc: could not read ${path}') }
-	/*
-	if minify {
-		if name.ends_with('.js') {
-			res = js_compress(res)
-		} else {
-			res = res.split_into_lines().map(it.trim_space()).join('')
+// Only refresh files whose contents still match the last copy made by vdoc.
+// Output can be the source directory, where these names may belong to the user.
+fn (vd &VDoc) copy_theme_assets(out Output, search_index string) {
+	manifest := os.join_path(out.path, '.vdoc-assets')
+	header := 'vdoc theme assets v1\n'
+	previous := if !os.is_link(manifest) && os.is_file(manifest) {
+		os.read_file(manifest) or { '' }
+	} else {
+		''
+	}
+	can_record := !os.is_link(manifest) && (!os.exists(manifest) || previous.starts_with(header))
+	mut current := header
+	mut names := []string{}
+	if !vd.cfg.inline_assets && !vd.cfg.html_no_assets && !vd.cfg.html_only_contents {
+		names << css_js_assets
+	}
+	if search_index != '' {
+		names << 'search_index.js'
+	}
+	// An inline export leaves the last generated external assets in place.
+	for line in previous.split_into_lines() {
+		key := line.all_before(' ')
+		if key !in names && (key in css_js_assets || key == 'search_index.js') {
+			current += line + '\n'
 		}
 	}
-	*/
-	// TODO: Make SVG inline for now
-	if cfg.inline_assets || path.ends_with('.svg') {
-		return if name.ends_with('.css') { vd.embed_fonts(res) } else { res }
-	} else {
-		output_path := os.join_path(out.path, name)
-		if !os.exists(output_path) {
-			println('Copying ${res.len:8} bytes from `${path}` to `${output_path}` ...')
-			os.write_file(output_path, res) or { panic(err) }
+	for name in names {
+		target := os.join_path(out.path, name)
+		if os.is_link(target) || (os.exists(target) && !os.is_file(target)) {
+			continue
 		}
+		path := os.join_path(vd.cfg.theme_dir, name)
+		content := if name == 'search_index.js' {
+			search_index
+		} else {
+			os.read_file(path) or { panic('vdoc: could not read ${path}') }
+		}
+		mut needs_copy := true
+		if os.exists(target) {
+			existing := os.read_file(target) or { continue }
+			if !can_record || !previous.contains('\n${name} ${sha256.hexhash(existing)}\n') {
+				continue
+			}
+			needs_copy = existing != content
+		}
+		if needs_copy {
+			println('Copying ${content.len:8} bytes from `${path}` to `${target}` ...')
+			os.write_file(target, content) or { panic(err) }
+		}
+		current += '${name} ${sha256.hexhash(content)}\n'
+	}
+	if can_record && current != previous {
+		os.write_file(manifest, current) or { panic(err) }
+	}
+}
+
+fn (vd &VDoc) get_resource(name string) string {
+	if !vd.cfg.inline_assets && !name.ends_with('.svg') {
 		return name
 	}
+	path := os.join_path(vd.cfg.theme_dir, name)
+	res := os.read_file(path) or { panic('vdoc: could not read ${path}') }
+	return if name.ends_with('.css') { vd.embed_fonts(res) } else { res }
 }
 
 // theme_fonts returns the names of the files in the optional `fonts` folder of the theme.
@@ -126,8 +173,14 @@ fn (vd &VDoc) copy_fonts(out Output) {
 		return
 	}
 	target := os.join_path(out.path, 'fonts')
+	if out.file_name != '' && (os.is_link(target) || (os.exists(target) && !os.is_dir(target))) {
+		return
+	}
 	os.mkdir_all(target) or { panic(err) }
 	for font in fonts {
+		if out.file_name != '' && (os.exists(os.join_path(target, font)) || os.is_link(os.join_path(target, font))) {
+			continue
+		}
 		os.cp(os.join_path(vd.cfg.theme_dir, 'fonts', font), os.join_path(target, font)) or {
 			panic(err)
 		}
@@ -147,7 +200,7 @@ fn (mut vd VDoc) collect_search_index(out Output) {
 		}
 		vd.search_module_data << SearchModuleResult{
 			description: trim_doc_node_description(mod, comments)
-			link:        vd.get_file_name(mod, out)
+			link:        urllib.path_escape(vd.get_file_name(mod, out)).replace(':', '%3A')
 		}
 		for _, dn in doc.contents {
 			vd.create_search_results(mod, dn, out)
@@ -183,7 +236,7 @@ fn (mut vd VDoc) create_search_results(mod string, dn doc.DocNode, out Output) {
 		}
 		description: dn_description
 		badge:       mod
-		link:        vd.get_file_name(mod, out) + '#' + get_node_id(dn)
+		link:        urllib.path_escape(vd.get_file_name(mod, out)).replace(':', '%3A') + '#' + get_node_id(dn)
 	}
 	for child in dn.children {
 		vd.create_search_results(mod, child, out)
@@ -508,7 +561,7 @@ fn get_repo_file_link(repo_url string, repo_branch string, file_name string) str
 	url.path = url.path.trim_right('/') + match url.host {
 		'github.com' { '/blob/${repo_branch}/${file_name}' }
 		'gitlab.com' { '/-/blob/${repo_branch}/${file_name}' }
-		'git.sir.ht' { '/tree/${repo_branch}/${file_name}' }
+		'git.sr.ht' { '/tree/${repo_branch}/item/${file_name}' }
 		else { '' }
 	}
 
@@ -993,14 +1046,7 @@ fn markdown_line_starts_new_block(line string) bool {
 	if markdown_indent_width(line) >= 4 {
 		return true
 	}
-	return markdown_line_is_list_item(trimmed)
-}
-
-fn markdown_line_is_list_item(line string) bool {
-	if line.len > 1 && line[1] == ` ` && line[0] in [`-`, `*`, `+`] {
-		return true
-	}
-	return line.len > 2 && line[2] == ` ` && line[1] == `.` && line[0].is_digit()
+	return doc.markdown_line_is_list_item(trimmed)
 }
 
 fn markdown_line_is_horizontal_rule(line string) bool {
@@ -1061,10 +1107,7 @@ fn blockquote_payload_starts_new_block(payload string) bool {
 		|| payload.starts_with('|') {
 		return true
 	}
-	if payload.len > 1 && payload[1] == ` ` && payload[0] in [`-`, `*`, `+`] {
-		return true
-	}
-	if payload.len > 2 && payload[2] == ` ` && payload[1] == `.` && payload[0].is_digit() {
+	if doc.markdown_line_is_list_item(payload) {
 		return true
 	}
 	if !payload.starts_with('#') {
@@ -1168,7 +1211,7 @@ const toc_deprecated_badge = '<span class="toc-badge">deprecated</span>'
 fn deprecation_of(dn doc.DocNode) ?string {
 	for tag in dn.tags {
 		// One attribute group can have several attributes, like `@[inline; deprecated]`.
-		for attribute in split_attributes(tag.trim_string_left('@[').trim_string_right(']')) {
+		for attribute in doc.split_attributes(tag.trim_string_left('@[').trim_string_right(']')) {
 			// `@[deprecated_after: 'date']` only comes with `@[deprecated]`.
 			if attribute.all_before(':').trim_space() == 'deprecated' {
 				return if attribute.contains(':') {
@@ -1185,28 +1228,6 @@ fn deprecation_of(dn doc.DocNode) ?string {
 		}
 	}
 	return none
-}
-
-// split_attributes splits the attributes of an attribute group, like `inline; deprecated: 'use x'`,
-// at the semicolons that are not in a string, like the one of `deprecated: 'use x; or y'`.
-fn split_attributes(group string) []string {
-	mut result := []string{}
-	mut quote := u8(0)
-	mut start := 0
-	for i, c in group {
-		if quote != 0 {
-			if c == quote {
-				quote = 0
-			}
-		} else if c in [`'`, `"`] {
-			quote = c
-		} else if c == `;` {
-			result << group[start..i]
-			start = i + 1
-		}
-	}
-	result << group[start..]
-	return result
 }
 
 // toc_title returns the tooltip of an entry of the table of contents, with the message of its

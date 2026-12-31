@@ -200,7 +200,7 @@ fn (mut t Transformer) lower_autofree_struct_operator(id NodeId, node Node) ?Nod
 	free_left := t.autofree_struct_operand_is_fresh(left)
 	free_right := t.autofree_struct_operand_is_fresh(right)
 	if !free_left && !free_right { return none }
-	info := t.struct_operator_call_info_for_operand(typ.source_type_id(), node.op, false) or { return none }
+	info := t.struct_operator_call_info(typ.source_type_id(), node.op) or { return none }
 	params := t.tc.fn_param_types[info.name] or { return none }
 	if params.len != 2 { return none }
 	for i, param in params {

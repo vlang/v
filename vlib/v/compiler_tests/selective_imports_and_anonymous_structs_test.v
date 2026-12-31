@@ -8,9 +8,9 @@ fn selective_import_write_file(root string, rel string, src string) {
 	os.write_file(path, src) or { panic(err) }
 }
 
-fn selective_import_write_project_with_extra(name string, main_src string, extra_files map[string]string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_selective_import_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+const selective_import_dir = os.join_path(os.vtmp_dir(), 'v_selective_import_${tempname.unique_token()}')
+
+fn selective_import_write_project_with_extra(root string, main_src string, extra_files map[string]string) {
 	selective_import_write_file(root, 'v.mod', "Module { name: 'selective_import_test' }\n")
 	selective_import_write_file(root, 'mymodules/main_functions.v', 'module mymodules
 
@@ -32,7 +32,6 @@ pub fn sub_xy(x int, y int) int {
 	for rel, src in extra_files {
 		selective_import_write_file(root, rel, src)
 	}
-	return root
 }
 
 fn selective_import_compile(root string, bin string) os.Result {
@@ -47,19 +46,25 @@ struct SelectiveImportCase {
 	expected string
 }
 
-fn selective_import_compile_batch(name string, cases []SelectiveImportCase, extra_files map[string]string) string {
-	mut files := extra_files.clone()
-	mut calls := []string{cap: cases.len}
-	for case in cases {
-		entry := 'case_${case.name}'
-		files['${case.name}.v'] = case.source.replace_once('\nfn main() {', '\nfn ${entry}() {')
-		calls << "\t\t'${case.name}' { ${entry}() }"
-	}
-	root := selective_import_write_project_with_extra(name, "module main\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n", files)
-	defer { os.rmdir_all(root) or {} }
+// Compile each project once, but run only the selected group's cases.
+fn selective_import_compile_batch(name string, group string, groups map[string][]SelectiveImportCase, extra_files map[string]string) string {
+	root := os.join_path(selective_import_dir, name)
 	bin := os.join_path(root, 'out')
-	compile := selective_import_compile(root, bin)
-	assert compile.exit_code == 0, '${name}: ${compile.output}'
+	if !os.is_file(bin) {
+		mut files := extra_files.clone()
+		mut calls := []string{}
+		for _, cases in groups {
+			for case in cases {
+				entry := 'case_${case.name}'
+				files['${case.name}.v'] = case.source.replace_once('\nfn main() {', '\nfn ${entry}() {')
+				calls << "\t\t'${case.name}' { ${entry}() }"
+			}
+		}
+		selective_import_write_project_with_extra(root, "module main\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n", files)
+		compile := selective_import_compile(root, bin)
+		assert compile.exit_code == 0, '${name}: ${compile.output}'
+	}
+	cases := groups[group] or { panic('unknown selective import group: ${group}') }
 	for case in cases {
 		run := os.exec([bin, case.name])
 		assert run.exit_code == 0, '${case.name}: ${run.output}'
@@ -77,7 +82,8 @@ fn selective_import_c_case(generated string, name string) string {
 }
 
 fn selective_import_compile_bad(name string, main_src string, extra_files map[string]string) string {
-	root := selective_import_write_project_with_extra(name, main_src, extra_files)
+	root := os.join_path(selective_import_dir, name)
+	selective_import_write_project_with_extra(root, main_src, extra_files)
 	defer { os.rmdir_all(root) or {} }
 	bin := os.join_path(root, 'out')
 	compile := selective_import_compile(root, bin)
@@ -152,8 +158,8 @@ pub:
 	}
 }
 
-fn test_selective_import_function_calls_and_values() {
-	generated := selective_import_compile_batch('function_calls_and_values', [
+fn selective_import_call_cases() []SelectiveImportCase {
+	return [
 		SelectiveImportCase{'positive', 'module main
 
 import mymodules { add_xy }
@@ -190,18 +196,11 @@ fn main() {
 	println(int_str(add_xy(4, 5)))
 }
 ', '9'},
-	], {
-		'logger/logger.v': 'module logger
-
-pub fn sum(values ...int) int {
-	mut total := 0
-	for value in values {
-		total += value
-	}
-	return total
+	]
 }
-'
-	})
+
+fn test_selective_import_function_calls_and_values() {
+	generated := selective_import_functions('function_calls_and_values')
 	positive := selective_import_c_case(generated, 'positive')
 	assert positive.contains('mymodules__add_xy(2, 3)'), positive
 	assert positive.contains('submodule__sub_xy(10, 7)'), positive
@@ -220,8 +219,10 @@ pub fn sum(values ...int) int {
 	assert !generated.contains('mm__add_xy'), generated
 }
 
-fn test_selective_import_module_homonyms() {
-	generated := selective_import_compile_batch('module_homonyms', [
+fn selective_import_functions(group string) string {
+	mut groups := map[string][]SelectiveImportCase{}
+	groups['function_calls_and_values'] = selective_import_call_cases()
+	groups['module_homonyms'] = [
 		SelectiveImportCase{'json2_decode', 'module main
 
 import json2
@@ -292,7 +293,18 @@ fn main() {
 	println(err.str())
 }
 ', 'local'},
-	], {
+	]
+	return selective_import_compile_batch('functions', group, groups, {
+		'logger/logger.v': 'module logger
+
+pub fn sum(values ...int) int {
+	mut total := 0
+	for value in values {
+		total += value
+	}
+	return total
+}
+'
 		'json2/decode.v':  'module json2
 
 pub struct DecoderOptions {}
@@ -374,6 +386,10 @@ pub fn (err Error) str() string {
 }
 '
 	})
+}
+
+fn test_selective_import_module_homonyms() {
+	generated := selective_import_functions('module_homonyms')
 
 	assert generated.contains('json2__decode'), generated
 
@@ -395,8 +411,9 @@ pub fn (err Error) str() string {
 	assert !generated.contains('string foo__Error__msg(Error err)'), generated
 }
 
-fn test_selective_import_generic_file_scope() {
-	generated := selective_import_compile_batch('generic_file_scope', [
+fn selective_import_types(group string) string {
+	mut groups := map[string][]SelectiveImportCase{}
+	groups['generic_file_scope'] = [
 		SelectiveImportCase{'generic_clone_selective_import', 'module main
 
 import worker
@@ -453,8 +470,10 @@ fn main() {
 	println(int_str(b.combine(b.thing)))
 }
 ', '7'},
-	], {
-		'worker/worker.v':     'module worker
+	]
+	groups['type_collisions_and_enum_from'] = selective_import_collision_cases()
+	mut extra := {
+		'worker/worker.v':   'module worker
 
 import mymodules { add_xy }
 import other
@@ -464,25 +483,25 @@ pub fn use_add[T](marker T, x int, y int) int {
 	return add_xy(x, y)
 }
 '
-		'other/other.v':       'module other
+		'other/other.v':     'module other
 
 pub fn add_xy(x int, y int) int {
 	return x * 100 + y
 }
 '
-		'util/util.v':         'module util
+		'util/util.v':       'module util
 
 pub fn id[T](x T) T {
 	return x
 }
 '
-		'other/identity.v':    'module other
+		'other/identity.v':  'module other
 
 pub fn id[T](x T) T {
 	return x
 }
 '
-		'worker/callback.v':   'module worker
+		'worker/callback.v': 'module worker
 
 import mymodules { add_xy }
 import other
@@ -496,7 +515,7 @@ pub fn use_add_cb[T](marker T, x int, y int) int {
 	return takes(add_xy, x, y)
 }
 '
-		'worker/point.v':      'module worker
+		'worker/point.v':    'module worker
 
 import geometry { Point }
 import pixels
@@ -513,35 +532,21 @@ pub fn take_point[T](p Point, x T) int {
 	return p.x + 4
 }
 '
-		'geometry/geometry.v': 'module geometry
-
-pub struct Point {
-pub:
-	x int
-}
-'
-		'pixels/pixels.v':     'module pixels
-
-pub struct Point {
-pub:
-	x int
-}
-'
-		'types/types.v':       'module types
+		'types/types.v':     'module types
 
 pub struct Thing {
 pub:
 	v int
 }
 '
-		'other/thing.v':       'module other
+		'other/thing.v':     'module other
 
 pub struct Thing {
 pub:
 	v int
 }
 '
-		'box/box.v':           'module box
+		'box/box.v':         'module box
 
 import types { Thing }
 
@@ -551,7 +556,7 @@ pub:
 	value T
 }
 '
-		'method_box/box.v':    'module method_box
+		'method_box/box.v':  'module method_box
 
 import types { Thing }
 
@@ -565,7 +570,24 @@ pub fn (b Box[T]) combine(thing Thing) int {
 	return b.value + thing.v
 }
 '
-	})
+		'colors/colors.v':   'module colors
+
+pub enum Color {
+	red
+	blue
+}
+
+pub type Hue = Color
+'
+	}
+	for path, source in selective_import_type_collision_modules() {
+		extra[path] = source
+	}
+	return selective_import_compile_batch('types', group, groups, extra)
+}
+
+fn test_selective_import_generic_file_scope() {
+	generated := selective_import_types('generic_file_scope')
 
 	assert generated.contains('mymodules__add_xy(x, y)'), generated
 	assert !generated.contains('other__add_xy(x, y)'), generated
@@ -764,18 +786,8 @@ fn main() {
 		&& it.contains('.geometry.Mode` as `pixels.Mode` in argument 1 to `takes_pixel`')), output
 }
 
-fn test_selective_import_type_collisions_and_enum_from() {
-	mut extra := selective_import_type_collision_modules()
-	extra['colors/colors.v'] = 'module colors
-
-pub enum Color {
-	red
-	blue
-}
-
-pub type Hue = Color
-'
-	generated := selective_import_compile_batch('type_collisions_and_enum_from', [
+fn selective_import_collision_cases() []SelectiveImportCase {
+	return [
 		SelectiveImportCase{'struct_collision', 'module main
 
 import geometry { Point }
@@ -867,7 +879,11 @@ fn main() {
 	println(int_str(int(m)))
 }
 ', '3'},
-	], extra)
+	]
+}
+
+fn test_selective_import_type_collisions_and_enum_from() {
+	generated := selective_import_types('type_collisions_and_enum_from')
 	point := selective_import_c_case(generated, 'struct_collision')
 	assert point.contains('geometry__Point p ='), point
 	assert !point.contains('pixels__Point p ='), point
@@ -902,27 +918,8 @@ fn main() {
 //	error: struct `cli.AnonStruct__..._command_x2e_v_2` was declared as private to
 //	module `cli`, so it can not be used inside module `main`
 //
-// `cli.Command.defaults` is such a field on a public struct, which is what broke
-// `v quest`.
+// The same field is now `flag.Command.defaults`, used by `v quest`.
 const vexe = @VEXE
-
-// compiles reports whether `main_source` builds against a local module holding
-// `mod_source`, returning the compiler output so a failure names the error rather
-// than just the exit code.
-fn compiles(name string, mod_source string, main_source string) (bool, string) {
-	dir := os.join_path(os.vtmp_dir(), 'v_anon_struct_${name}_${os.getpid()}')
-	os.rmdir_all(dir) or {}
-	os.mkdir_all(os.join_path(dir, 'holder')) or { panic(err) }
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	os.write_file(os.join_path(dir, 'holder', 'holder.v'), mod_source) or { panic(err) }
-	src := os.join_path(dir, 'm.v')
-	os.write_file(src, main_source) or { panic(err) }
-	out := os.join_path(dir, 'm.exe')
-	res := os.exec([vexe, '-o', '${out}', '${src}'])
-	return res.exit_code == 0, res.output
-}
 
 // naming_generated_types_is_rejected builds `mod_source` once to read back the names
 // the compiler made up for its anonymous fields, then tries to name each of them from
@@ -947,28 +944,34 @@ fn naming_generated_types_is_rejected(mod_source string, reader_source string) (
 	}
 	text := os.read_file(c_out) or { return 0, ['the generated C could not be read'] }
 	mut names := []string{}
-	mut rest := text
+	mut pos := 0
 	for {
-		at := rest.index('holder__AnonStruct_') or { break }
-		rest = rest[at + 'holder__'.len..].clone()
-		mut end := 0
-		for end < rest.len && (rest[end].is_alnum() || rest[end] == `_`) {
-			end++
+		at := text.index_after('holder__AnonStruct_', pos) or { break }
+		start := at + 'holder__'.len
+		pos = start
+		for pos < text.len && (text[pos].is_alnum() || text[pos] == `_`) {
+			pos++
 		}
-		candidate := 'holder.' + rest[..end].clone()
+		candidate := 'holder.' + text[start..pos]
 		if candidate !in names {
 			names << candidate
 		}
-		rest = rest[end..].clone()
 	}
+	if names.len == 0 {
+		return 0, []string{}
+	}
+	// Try every generated name in one build. Each must have its own privacy error.
+	mut lines := ['module main', '', 'import holder', '', 'fn main() {']
+	for i, generated in names {
+		lines << '\ts${i} := ${generated}{}'
+		lines << '\tprintln(s${i})'
+	}
+	lines << '}'
+	os.write_file(src, lines.join('\n') + '\n') or { panic(err) }
+	res := os.exec([vexe, '-nocolor', '-o', os.join_path(dir, 'm.exe'), src])
 	mut accepted := []string{}
-	exe := os.join_path(dir, 'm.exe')
 	for generated in names {
-		attempt := 'module main\n\nimport holder\n\nfn main() {\n\ts := ' + generated +
-			'{}\n\tprintln(s)\n}\n'
-		os.write_file(src, attempt) or { panic(err) }
-		res := os.exec([vexe, '-o', exe, '${src}'])
-		if res.exit_code == 0 || !res.output.contains('declared as private to module `holder`') {
+		if res.exit_code != 1 || !res.output.contains('`${generated}` was declared as private to module `holder`') {
 			accepted << '${generated}: ${res.output}'
 		}
 	}
@@ -1000,60 +1003,173 @@ pub mut:
 }
 '
 
-fn test_anonymous_struct_field_of_a_public_struct_is_initializable() {
-	ok, output := compiles('public', holder_module, 'module main
+const anonymous_struct_dir = os.join_path(os.vtmp_dir(), 'v_anon_struct_${tempname.unique_token()}')
 
-import holder
+fn testsuite_end() {
+	os.rmdir_all(selective_import_dir) or {}
+	os.rmdir_all(anonymous_struct_dir) or {}
+}
 
-fn main() {
-	v := holder.Visible{
-		x:   1
-		cfg: struct {
-			on: true
-		}
-	}
-	println(v.cfg.on)
+// Compile the valid cross-module literals on first use and run each in its own process.
+fn check_anonymous_struct_case(name string, expected string) {
+	bin := os.join_path(anonymous_struct_dir, 'm.exe')
+	if !os.is_file(bin) {
+		selective_import_write_file(anonymous_struct_dir, 'holder/holder.v', holder_module + '
+pub fn consume(s struct {
+	x int
+}) int {
+	return s.x
+}
+
+pub fn consume_multiple(n int, s struct {
+	x, y int
+}, label string) int {
+	return n + s.x + s.y + label.len
 }
 ')
-	assert ok, output
-	assert !output.contains('declared as private'), output
-}
-
-// The exemption is for anonymous structs only: a named struct without `pub` stays
-// private to the module that declares it.
-fn test_a_named_private_struct_is_still_rejected() {
-	ok, output := compiles('private', holder_module, 'module main
+		selective_import_write_file(anonymous_struct_dir, 'm.v', 'module main
 
 import holder
 
 fn main() {
+	match arguments()[1] {
+		"field" {
+			v := holder.Visible{
+				x:   1
+				cfg: struct {
+					on: true
+				}
+			}
+			println(v.cfg.on)
+		}
+		"parameter" {
+			println(holder.consume(struct {
+				x: 42
+			}))
+		}
+		"multiple" {
+			println(holder.consume_multiple(1, struct {
+				x: 2
+				y: 3
+			}, "ok"))
+		}
+		else { panic("unknown anonymous struct case") }
+	}
+}
+')
+		build := os.exec([vexe, '-o', bin, os.join_path(anonymous_struct_dir, 'm.v')])
+		assert build.exit_code == 0, build.output
+		assert !build.output.contains('declared as private'), build.output
+	}
+	run := os.exec([bin, name])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == expected, run.output
+}
+
+fn test_anonymous_struct_field_of_a_public_struct_is_initializable() {
+	check_anonymous_struct_case('field', 'true')
+}
+
+// Compile on first use and keep the diagnostics alongside this suite's fixtures.
+fn anonymous_struct_rejections() string {
+	dir := os.join_path(anonymous_struct_dir, 'rejections')
+	log := os.join_path(dir, 'errors.txt')
+	if output := os.read_file(log) {
+		return output
+	}
+	selective_import_write_file(dir, 'holder/holder.v', holder_module + '
+pub fn consume(s AnonStruct_Secret) int {
+	return s.x
+}
+
+pub struct Settings {
+pub:
+	cfg struct {
+		secret int
+	pub:
+		on bool
+	}
+}
+')
+	selective_import_write_file(dir, 'hidden.v', 'module main
+
+import holder
+
+fn case_hidden() {
 	h := holder.Hidden{
 		x: 1
 	}
 	println(h.x)
 }
 ')
-	assert !ok, 'a private struct of another module was accepted'
-	assert output.contains('declared as private to module `holder`'), output
-}
-
-// The exemption belongs to declarations the compiler synthesized, not to a name
-// that looks like one. Nothing stops a module from declaring `AnonStruct_Secret`
-// itself, and such a declaration is as private as it was written.
-fn test_a_private_struct_named_like_a_synthesized_one_is_still_rejected() {
-	ok, output := compiles('named_like_anon', holder_module, 'module main
+	selective_import_write_file(dir, 'named_like_anon.v', 'module main
 
 import holder
 
-fn main() {
+fn case_named_like_anon() {
 	s := holder.AnonStruct_Secret{
 		x: 1
 	}
 	println(s.x)
 }
 ')
-	assert !ok, 'a private struct of another module was accepted'
-	assert output.contains('declared as private to module `holder`'), output
+	selective_import_write_file(dir, 'adopt_private.v', 'module main
+
+import holder
+
+fn case_adopt_private() {
+	println(holder.consume(struct {
+		x: 42
+	}))
+}
+')
+	selective_import_write_file(dir, 'private_anon_field.v', 'module main
+
+import holder
+
+fn case_private_anon_field() {
+	v := holder.Settings{
+		cfg: struct {
+			secret: 42
+			on: true
+		}
+	}
+	println(v.cfg.on)
+}
+')
+	selective_import_write_file(dir, 'main.v', 'module main
+
+fn main() {
+	case_hidden()
+	case_named_like_anon()
+	case_adopt_private()
+	case_private_anon_field()
+}
+')
+	res := os.exec([vexe, '-nocolor', '-o', os.join_path(dir, 'm.exe'), dir])
+	assert res.exit_code == 1, res.output
+	os.write_file(log, res.output) or { panic(err) }
+	return res.output
+}
+
+// Both the direct use and the literal passed to consume mention holder.AnonStruct_Secret.
+fn assert_anonymous_struct_rejected(location string, message string) {
+	output := anonymous_struct_rejections()
+	errors := output.split_into_lines().filter(it.contains('${location}: error: '))
+	assert errors.any(it.contains(message)), '${location}: expected ${message} in\n${output}'
+}
+
+// The exemption is for anonymous structs only: a named struct without `pub` stays
+// private to the module that declares it.
+fn test_a_named_private_struct_is_still_rejected() {
+	assert_anonymous_struct_rejected('hidden.v:6:7', 'declared as private to module `holder`')
+}
+
+// The exemption belongs to declarations the compiler synthesized, not to a name
+// that looks like one. Nothing stops a module from declaring `AnonStruct_Secret`
+// itself, and such a declaration is as private as it was written.
+fn test_a_private_struct_named_like_a_synthesized_one_is_still_rejected() {
+	assert_anonymous_struct_rejected('named_like_anon.v:6:7', 'declared as private to module `holder`')
 }
 
 // The exemption belongs to the literal, not to the declaration. Publishing the
@@ -1106,101 +1222,19 @@ fn main() {
 // have named - and the privacy check was then skipped because the literal's own
 // generated name is a contextual one.
 fn test_a_literal_cannot_stand_in_for_a_private_type_named_like_a_synthesized_one() {
-	ok, output := compiles('adopt_private', 'module holder
-
-// Named the way the compiler names what it synthesizes, but an ordinary private type.
-struct AnonStruct_Secret {
-pub mut:
-	x int
-}
-
-pub fn consume(s AnonStruct_Secret) int {
-	return s.x
-}
-', 'module main
-
-import holder
-
-fn main() {
-	println(holder.consume(struct {
-		x: 42
-	}))
-}
-')
-	assert !ok, "a literal stood in for another module's private type"
-	assert output.contains('holder.AnonStruct_Secret'), output
+	assert_anonymous_struct_rejected('adopt_private.v:6:25', 'holder.AnonStruct_Secret')
 }
 
 // The genuine case still has to work: a parameter whose type really is an anonymous
 // struct the parser synthesized takes a literal from another module.
 fn test_a_literal_still_fills_a_genuinely_anonymous_parameter() {
-	ok, output := compiles('adopt_anon', 'module holder
-
-pub fn consume(s struct {
-	x int
-}) int {
-	return s.x
-}
-', 'module main
-
-import holder
-
-fn main() {
-	println(holder.consume(struct {
-		x: 42
-	}))
-}
-')
-	assert ok, output
+	check_anonymous_struct_case('parameter', '42')
 }
 
 fn test_anonymous_parameter_fields_are_available_among_other_parameters() {
-	ok, output := compiles('adopt_anon_multiple', 'module holder
-
-pub fn consume(n int, s struct {
-	x, y int
-}, label string) int {
-	return n + s.x + s.y + label.len
-}
-', 'module main
-
-import holder
-
-fn main() {
-	println(holder.consume(1, struct {
-		x: 2
-		y: 3
-	}, "ok"))
-}
-')
-	assert ok, output
+	check_anonymous_struct_case('multiple', '8')
 }
 
 fn test_a_literal_still_cannot_set_a_private_anonymous_struct_field() {
-	ok, output := compiles('private_anon_field', 'module holder
-
-pub struct Visible {
-pub:
-	cfg struct {
-		secret int
-	pub:
-		on bool
-	}
-}
-', 'module main
-
-import holder
-
-fn main() {
-	v := holder.Visible{
-		cfg: struct {
-			secret: 42
-			on: true
-		}
-	}
-	println(v.cfg.on)
-}
-')
-	assert !ok, 'a private anonymous field of another module was accepted'
-	assert output.contains('cannot access private field `secret` of an anonymous struct'), output
+	assert_anonymous_struct_rejected('private_anon_field.v:8:4', 'cannot access private field `secret` of an anonymous struct')
 }

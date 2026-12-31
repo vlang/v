@@ -45,6 +45,8 @@ fn C.mysql_thread_end()
 fn C.mysql_real_connect(mysql &C.MYSQL, host &char, user &char, passwd &char, db &char, port u32, unix_socket &char,
 	client_flag ConnectionFlag) &C.MYSQL
 
+fn C.v_mysql_in_transaction(conn &C.MYSQL) int
+
 // C.mysql_query executes the SQL statement pointed to by the null-terminated string `stmt_str`.
 fn C.mysql_query(mysql &C.MYSQL, const_q charptr) i32
 

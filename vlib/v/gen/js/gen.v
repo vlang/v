@@ -78,6 +78,9 @@ mut:
 	emitted  map[string]bool
 	done     map[string]bool
 	has_main bool
+	// Only emit storage referenced by reachable functions.
+	globals      map[string]flat.NodeId
+	used_globals map[string]flat.NodeId
 	// Main-module global callbacks backed by hoisted function declarations.
 	exported_globals map[string]ExportedGlobal
 	// for_temp numbers generated temporaries (`__for_it0`, `__match1`, …).
@@ -86,6 +89,9 @@ mut:
 	// functions. Imported modules sort before the main module (best-effort
 	// dependency order), like the C path's `_vinit`.
 	init_calls []string
+	// source_tests has the candidate keys of the `test_*` functions that a
+	// source file in a named module declares.
+	source_tests map[string]bool
 pub mut:
 	// enable_doc gates JSDoc emission. The driver sets it after `Gen.new`:
 	// off under `-prod` or `-d no_jsdoc`, mirroring the V1 default.
@@ -102,8 +108,9 @@ pub mut:
 	// for `-b ts`.
 	is_typescript bool
 	// is_test switches the entrypoint from `main()` to calling every reached
-	// main-module `test_*` function. The driver sets it for test commands;
-	// a throwing assert then fails the run with a nonzero exit.
+	// `test_*` function of the main module, or of the source file when that
+	// one is in a named module. The driver sets it for test commands; a
+	// throwing assert then fails the run with a nonzero exit.
 	is_test bool
 	// sourcemap, when true, emits a `.map` file next to the output and a
 	// `//# sourceMappingURL=` comment, mapping generated lines back to the
@@ -176,6 +183,7 @@ pub fn (mut g Gen) gen() {
 		g.emit_struct_interfaces()
 	}
 	g.emit_enums()
+	g.emit_globals()
 	g.emit_exported_globals()
 	for name in g.init_calls {
 		g.writeln('${name}();')
@@ -183,8 +191,10 @@ pub fn (mut g Gen) gen() {
 	if g.is_test {
 		for idx in reached {
 			node := g.a.nodes[idx]
-			if g.cand_module(idx) == '' && node.value.starts_with('test_') {
-				name := g.fn_js_name('', node.value)
+			mod := g.cand_module(idx)
+			if (mod == '' && node.value.starts_with('test_'))
+				|| g.source_tests[fn_key(mod, node.value)] {
+				name := g.fn_js_name(mod, node.value)
 				g.writeln('${name}();')
 			}
 		}
@@ -392,12 +402,15 @@ fn split_type_name(tname string) (string, string) {
 }
 
 fn (mut g Gen) collect_candidates() {
+	source_path := if g.is_test { os.real_path(g.source_file) } else { '' }
+	mut in_source_file := false
 	mut cur_module := ''
 	for i in 0 .. g.a.nodes.len {
 		node := g.a.nodes[i]
 		match node.kind {
 			.file {
 				cur_module = ''
+				in_source_file = g.is_test && os.real_path(node.value) == source_path
 			}
 			.module_decl {
 				cur_module = node.value
@@ -408,6 +421,12 @@ fn (mut g Gen) collect_candidates() {
 			.global_decl {
 				if norm_mod_key(cur_module) == '' {
 					g.collect_exported_global(i, node)
+				}
+				for id in g.a.children_of(&node) {
+					field := g.a.node(id)
+					if field.kind == .field_decl {
+						g.globals[fn_key(norm_mod_key(cur_module), field.value)] = id
+					}
 				}
 			}
 			.fn_decl {
@@ -421,6 +440,10 @@ fn (mut g Gen) collect_candidates() {
 				if key !in g.candidates {
 					g.candidates[key] = i
 					g.cand_order << key
+				}
+				if in_source_file && norm_mod_key(cur_module) != ''
+					&& node.value.starts_with('test_') {
+					g.source_tests[key] = true
 				}
 			}
 			.struct_decl {
@@ -499,13 +522,64 @@ fn (mut g Gen) collect_exported_global(idx int, node flat.Node) {
 			if init.kind != .ident {
 				continue
 			}
-			alias := if attr.contains(':') { attr.all_after(':').trim_space().trim('\'"') } else { field.value }
+			alias := if attr.contains(':') {
+				attr.all_after(':').trim_space().trim('\'"')
+			} else {
+				field.value
+			}
 			g.exported_globals[field.value] = ExportedGlobal{
 				alias:   alias
 				fn_name: g.fn_js_name('', init.value)
 				line:    g.source_line(field.pos)
 			}
 		}
+	}
+}
+
+fn (mut g Gen) ident_name(name string) string {
+	if g.cur_module == '' && name in g.exported_globals {
+		return '\$global.${name}'
+	}
+	return g.register_global(g.cur_module, name) or { js_name(name) }
+}
+
+fn (mut g Gen) register_global(module_ string, name string) ?string {
+	id := g.globals[fn_key(module_, name)] or { return none }
+	// Avoid strict-mode restrictions and preserve the built-in undefined value.
+	storage := if module_ == '' && name in ['arguments', 'eval', 'undefined'] {
+		'${name}\$'
+	} else {
+		g.fn_js_name(module_, js_name(name))
+	}
+	g.used_globals[storage] = id
+	return storage
+}
+
+fn (mut g Gen) selector_global(base &flat.Node, name string) ?string {
+	if g.globals.len == 0 {
+		return none
+	}
+	mod := g.tc.imported_module_for_ident(base) or { return none }
+	return g.register_global(mod, name)
+}
+
+// Declare storage before any module init runs, including globals first
+// referenced by an assignment in init itself.
+fn (mut g Gen) emit_globals() {
+	for name, id in g.used_globals {
+		field := g.a.node(id)
+		g.current_src_line = g.source_line(field.pos)
+		typ := flat.source_type_name(field.typ)
+		value := if field.children_count > 0 {
+			g.gen_expr(g.a.child(field, 0))
+		} else if typ == 'rune' {
+			'0'
+		} else if typ.starts_with('&') || typ.ends_with('ptr') {
+			'null'
+		} else {
+			g.zero_value_of(typ, 0)
+		}
+		g.writeln('${g.decl_keyword(false)} ${name} = ${value};')
 	}
 }
 
@@ -543,7 +617,7 @@ fn (mut g Gen) reachable() []int {
 	mut reached := map[string]bool{}
 	mut work := []string{}
 	for key in g.cand_order {
-		if key.starts_with('::') {
+		if key.starts_with('::') || g.source_tests[key] {
 			reached[key] = true
 			work << key
 			continue
@@ -636,7 +710,7 @@ fn (mut g Gen) is_intercepted_call(name string, cur_mod string) bool {
 			return false
 		}
 	}
-	if name in ['new_map', 'map__set', 'map__get', 'array_get', 'array_set'] {
+	if name in ['new_map', 'map__set', 'map__get', 'array_get', 'array_set', 'array_push'] {
 		return true
 	}
 	typepart, method, ok := split_qualified_name(name)
@@ -681,6 +755,13 @@ fn (g &Gen) resolve_ident_call(name string, cur_mod string) ?string {
 	k2 := fn_key('', name)
 	if k2 in g.candidates {
 		return k2
+	}
+	// Lowered calls to methods from imported modules arrive as mod.Type.method.
+	if name.contains('.') {
+		receiver := name.all_before_last('.')
+		if receiver.contains('.') {
+			return g.resolve_struct_method(receiver, name.all_after_last('.'), cur_mod)
+		}
 	}
 	for key in g.cand_order {
 		if key.ends_with('::${name}') && !key.all_after('::').contains('.') {
@@ -948,13 +1029,17 @@ fn (mut g Gen) assign_str(node &flat.Node, declare bool) string {
 		g.warn('unsupported assignment target: ${target.kind}')
 		return 'undefined = undefined'
 	}
+	value := g.gen_expr(g.a.child(node, node.children_count - 1))
+	name := if declare { js_name(target.value) } else { g.ident_name(target.value) }
+	return g.named_assignment(node, name, value, declare)
+}
+
+fn (mut g Gen) named_assignment(node &flat.Node, name string, value string, declare bool) string {
 	op := assign_op(node.op)
 	if op == '' {
 		g.warn('unsupported assignment operator: ${node.op}')
 		return 'undefined = undefined'
 	}
-	value := g.gen_expr(g.a.child(node, node.children_count - 1))
-	name := js_name(target.value)
 	if node.op == .div_assign && g.tc.resolve_type(g.a.child(node, 0)).is_integer() {
 		return '${name} = ${integer_quotient(name, value)}'
 	}
@@ -1075,7 +1160,12 @@ fn (mut g Gen) gen_selector_assign(node flat.Node) string {
 		g.warn('unsupported selector assignment target: ${target.kind}')
 		return 'undefined = undefined'
 	}
-	base := g.gen_expr(g.a.child(target, 0))
+	base_id := g.a.child(target, 0)
+	if name := g.selector_global(g.a.node(base_id), target.value) {
+		value := g.gen_expr(g.a.child(&node, node.children_count - 1))
+		return g.named_assignment(&node, name, value, false)
+	}
+	base := g.gen_expr(base_id)
 	value := g.gen_expr(g.a.child(&node, node.children_count - 1))
 	return '${base}.${js_name(target.value)} = ${value}'
 }
@@ -1435,7 +1525,7 @@ fn (mut g Gen) gen_expr(id flat.NodeId) string {
 			return 'undefined'
 		}
 		.ident {
-			return js_name(node.value)
+			return g.ident_name(node.value)
 		}
 		.infix {
 			return g.gen_infix(id, node)
@@ -1473,6 +1563,9 @@ fn (mut g Gen) gen_expr(id flat.NodeId) string {
 			}
 			base_id := g.a.child(&node, 0)
 			base_node := g.a.nodes[int(base_id)]
+			if storage := g.selector_global(&base_node, node.value) {
+				return storage
+			}
 			if base_node.kind == .ident && base_node.value in g.modules {
 				g.mark_enum_use_in(base_node.value, node.value)
 				return '${js_name(base_node.value)}__${js_name(node.value)}'
@@ -1602,12 +1695,12 @@ fn (mut g Gen) gen_call(node flat.Node) string {
 			return "'undefined'"
 		}
 		if key := g.resolve_ident_call(callee.value, g.cur_module) {
-			if g.fn_js_name(key.all_before('::'), callee.value) in g.emitted {
+			name := g.fn_js_name(key.all_before('::'), key.all_after('::'))
+			if name in g.emitted {
 				mut args := []string{}
 				for i in 1 .. node.children_count {
 					args << g.gen_expr(g.a.child(&node, i))
 				}
-				name := g.fn_js_name(key.all_before('::'), callee.value)
 				return '${name}(${args.join(', ')})'
 			}
 		}
@@ -1624,8 +1717,12 @@ fn (mut g Gen) gen_call(node flat.Node) string {
 // print_call keeps V's distinction between writing a value and writing a line.
 fn print_call(name string, value string) string {
 	return match name {
-		'print' { '(typeof process !== "undefined" && process.stdout ? process.stdout.write(String(${value})) : console.log(${value}))' }
-		'eprint' { '(typeof process !== "undefined" && process.stderr ? process.stderr.write(String(${value})) : console.error(${value}))' }
+		'print' {
+			'(typeof process !== "undefined" && process.stdout ? process.stdout.write(String(${value})) : console.log(${value}))'
+		}
+		'eprint' {
+			'(typeof process !== "undefined" && process.stderr ? process.stderr.write(String(${value})) : console.error(${value}))'
+		}
 		'eprintln' { 'console.error(${value})' }
 		else { 'console.log(${value})' }
 	}
@@ -1755,6 +1852,14 @@ fn (mut g Gen) builtin_qualified_call(node flat.Node, name string) ?string {
 	if name == 'array__clone' && node.children_count == 2 {
 		return '${g.gen_expr(g.a.child(&node, 1))}.slice()'
 	}
+	// The transformer lowers an array literal to an empty array and one push
+	// for each element, and `a << x` to a push.
+	if empty := g.empty_array_call(node, name) {
+		return empty
+	}
+	if name == 'array_push' && node.children_count == 3 {
+		return '${g.gen_expr(g.a.child(&node, 1))}.push(${g.gen_expr(g.a.child(&node, 2))})'
+	}
 	if name == 'array_get' {
 		if node.children_count < 3 {
 			return none
@@ -1807,6 +1912,29 @@ fn (mut g Gen) builtin_qualified_call(node flat.Node, name string) ?string {
 		return 'String(${g.gen_expr(g.a.child(&node, 1))})'
 	}
 	return none
+}
+
+// empty_array_call returns the array for a call of an array allocator with a
+// length of 0. The capacity has no meaning in JavaScript, but its expression
+// can have side effects, so it is still evaluated.
+fn (mut g Gen) empty_array_call(node flat.Node, name string) ?string {
+	len_idx := match name {
+		'array_new' { 2 }
+		'__new_array', '__new_array_noscan', '__new_array_aligned' { 1 }
+		else { return none }
+	}
+	if node.children_count <= len_idx + 1 {
+		return none
+	}
+	len_node := g.a.child_node(&node, len_idx)
+	if len_node.kind != .int_literal || len_node.value != '0' {
+		return none
+	}
+	cap_id := g.a.child(&node, len_idx + 1)
+	if g.a.node(cap_id).kind in [.int_literal, .ident] {
+		return '[]'
+	}
+	return '(${g.gen_expr(cap_id)}, [])'
 }
 
 // builtin_qualified_method applies the builtin method table with an explicit
@@ -2157,8 +2285,12 @@ fn (mut g Gen) struct_default(tname string, depth int) string {
 // gen_struct_init renders `Type{...}` as an object literal, filling omitted
 // fields with their zero values from the struct registry.
 fn (mut g Gen) gen_struct_init(node flat.Node) string {
-	fields := g.resolve_struct(node.value, g.cur_module) or {
-		g.warn('unsupported struct init: ${node.value}')
+	if node.source_value_id() in g.tc.interface_names {
+		g.warn('unsupported interface initializer: ${node.value_text()}')
+		return 'undefined'
+	}
+	fields := g.resolve_struct(node.value_text(), g.cur_module) or {
+		g.warn('unsupported struct init: ${node.value_text()}')
 		return '{}'
 	}
 	mut provided := map[string]string{}

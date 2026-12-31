@@ -11,19 +11,9 @@ struct UdpSocket {
 	// TODO(emily): replace with option again
 	// when i figure out how to coerce it properly
 mut:
-	has_r bool
-	r     Addr
-}
-
-pub struct UdpConn {
-pub mut:
-	sock UdpSocket
-mut:
-	write_deadline time.Time
-	read_deadline  time.Time
-	read_timeout   time.Duration
-	write_timeout  time.Duration
-	is_blocking    bool = true
+	is_open bool
+	has_r   bool
+	r       Addr
 }
 
 @[_pack: '1']
@@ -38,7 +28,7 @@ struct Ipv6MulticastRequest {
 	interface_index u32
 }
 
-pub fn dial_udp(raddr string) !&UdpConn {
+fn dial_udp_conn(raddr string) !UdpConn {
 	addrs := resolve_addrs_fuzzy(raddr, .udp)!
 
 	for addr in addrs {
@@ -46,7 +36,7 @@ pub fn dial_udp(raddr string) !&UdpConn {
 		// bind to any port (or file) (we dont care in this
 		// case because we only care about the remote)
 		if sock := new_udp_socket_for_remote(addr) {
-			mut conn := &UdpConn{
+			mut conn := UdpConn{
 				sock:          sock
 				read_timeout:  udp_default_read_timeout
 				write_timeout: udp_default_write_timeout
@@ -202,6 +192,7 @@ pub fn (c &UdpConn) str() string {
 	return 'UdpConn'
 }
 
+// close shuts down and closes the UDP socket.
 pub fn (mut c UdpConn) close() ! {
 	return c.sock.close()
 }
@@ -315,13 +306,13 @@ pub fn (mut c UdpConn) set_multicast_interface(iface_addr string) ! {
 	}
 }
 
-pub fn listen_udp(laddr string) !&UdpConn {
+fn listen_udp_conn(laddr string) !UdpConn {
 	addrs := resolve_addrs_fuzzy(laddr, .udp)!
 	// TODO(emily):
 	// here we are binding to the first address
 	// and that is probably not ideal
 	addr := addrs[0]
-	mut conn := &UdpConn{
+	mut conn := UdpConn{
 		sock:          new_udp_socket(addr)!
 		read_timeout:  udp_default_read_timeout
 		write_timeout: udp_default_write_timeout
@@ -332,13 +323,20 @@ pub fn listen_udp(laddr string) !&UdpConn {
 	return conn
 }
 
-fn new_udp_socket(local_addr Addr) !&UdpSocket {
+fn new_udp_socket(local_addr Addr) !UdpSocket {
 	family := local_addr.family()
 
 	sockfd := new_socket_handle(family, .udp, 0)!
-	mut s := &UdpSocket{
-		handle: sockfd
-		l:      local_addr
+	mut bound := false
+	defer {
+		if !bound {
+			close(sockfd) or {}
+		}
+	}
+	mut s := UdpSocket{
+		is_open: true
+		handle:  sockfd
+		l:       local_addr
 	}
 
 	s.set_option_bool(.reuse_addr, true)!
@@ -353,10 +351,11 @@ fn new_udp_socket(local_addr Addr) !&UdpSocket {
 
 	// cast to the correct type
 	socket_error(C.bind(s.handle, voidptr(&local_addr), local_addr.len()))!
+	bound = true
 	return s
 }
 
-fn new_udp_socket_for_remote(raddr Addr) !&UdpSocket {
+fn new_udp_socket_for_remote(raddr Addr) !UdpSocket {
 	// Invent a sutible local address for this remote addr
 	// Appease compiler
 	mut addr := Addr{
@@ -487,10 +486,13 @@ pub fn (mut s UdpSocket) set_dualstack(on bool) ! {
 	s.set_option_int(C.IPPROTO_IPV6, int(SocketOption.ipv6_only), x)!
 }
 
-// close shuts down and closes the socket for communication.
+// close releases the socket and invalidates its handle before it can be reused.
 pub fn (mut s UdpSocket) close() ! {
-	shutdown(s.handle)
-	return close(s.handle)
+	handle := s.handle
+	s.is_open = false
+	s.Socket = Socket{ handle: -1 }
+	shutdown(handle)
+	return close(handle)
 }
 
 // select waits for no more than `timeout` for the IO operation, defined by `test`, to be available.

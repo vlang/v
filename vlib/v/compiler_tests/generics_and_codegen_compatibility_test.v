@@ -42,7 +42,7 @@ import os
 import rand
 import veb
 
-pub struct Context {
+pub struct UserContext {
 	veb.Context
 }
 
@@ -52,13 +52,13 @@ pub struct SomeData {
 	id string
 }
 
-fn (mut ctx Context) handle_ok[T](payload T) veb.Result {
+fn (mut ctx UserContext) handle_ok[T](payload T) veb.Result {
 	ctx.res.set_status(.ok)
 	return ctx.json(payload)
 }
 
 @["/some_data"; get]
-pub fn (mut app App) some_data(mut ctx Context) veb.Result {
+pub fn (mut app App) some_data(mut ctx UserContext) veb.Result {
 	return ctx.handle_ok(SomeData{ id: rand.hex(16) })
 }
 
@@ -70,36 +70,36 @@ pub struct ResponseData {
 }
 
 @["/some_data"; get]
-pub fn (mut app ResponseApp) some_data(mut ctx Context) veb.Result {
+pub fn (mut app ResponseApp) some_data(mut ctx UserContext) veb.Result {
 	return ctx.handle_ok(ResponseData{ id: rand.hex(16) })
 }
 
-fn main() {
+fn check_generic_context() {
 	// Compile the complete router while keeping the test run free of listeners.
 	if os.args.contains("--serve") {
 		mut app := App{}
-		veb.run[App, Context](mut app, 8080)
+		veb.run[App, UserContext](mut app, 8080)
 		return
 	}
 
-	mut ctx := Context{}
+	mut ctx := UserContext{}
 	ctx.res.set_status(.bad_request)
 	ctx.handle_ok(ResponseData{ id: "payload" })
 	assert ctx.res.status_code == 200
 	assert ctx.res.body == \'{"id":"payload"}\'
 	assert (ctx.res.header.get(.content_type) or { "" }) == "application/json"
 
-	mut explicit_ctx := Context{}
+	mut explicit_ctx := UserContext{}
 	explicit_ctx.handle_ok[ResponseData](ResponseData{ id: "explicit" })
 	assert explicit_ctx.res.status_code == 200
 	assert explicit_ctx.res.body == \'{"id":"explicit"}\'
 
-	mut text_ctx := Context{}
+	mut text_ctx := UserContext{}
 	text_ctx.handle_ok("hello")
 	assert text_ctx.res.status_code == 200
 	assert text_ctx.res.body == \'"hello"\'
 
-	mut route_ctx := Context{}
+	mut route_ctx := UserContext{}
 	mut app := ResponseApp{}
 	app.some_data(mut route_ctx)
 	assert route_ctx.res.status_code == 200
@@ -110,19 +110,8 @@ fn main() {
 '
 
 fn test_veb_generic_user_context_method_with_router_and_response() {
-	root := os.join_path(os.vtmp_dir(), 'veb_generic_context_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'veb_generic_context' }\n")!
-	os.write_file(source, veb_generic_context_source)!
-	program := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
-	compile := os.exec([@VEXE, '-nocache', '-o', program, source])
-	assert compile.exit_code == 0, compile.output
-	assert os.is_file(program), compile.output
-	result := os.exec([program])
+	program := veb_runtime_program()!
+	result := os.exec([program, '--context'])
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == 'ok', result.output
 }
@@ -148,12 +137,10 @@ fn main() {
 }
 '
 
-fn veb_run_at_project(name string, source string) !string {
-	root := os.join_path(os.vtmp_dir(), 'veb_run_at_${name}_${os.getpid()}')
+fn write_veb_run_at_project(root string, source string) ! {
 	os.mkdir_all(root)!
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'veb_run_at_regression' }\n")!
 	os.write_file(os.join_path(root, 'main.v'), source)!
-	return root
 }
 
 fn test_veb_run_at_rejects_invalid_generic_arguments() {
@@ -162,8 +149,9 @@ fn test_veb_run_at_rejects_invalid_generic_arguments() {
 	veb.run_at[Program, Context, int](mut p, port: 8080)!
 	veb.run_at[int, Context](mut p, port: 8080)!'
 	source := veb_run_at_source.replace('veb.run_at(mut p, port: 8080)!', invalid_calls)
-	root := veb_run_at_project('invalid_generic_args', source)!
+	root := os.join_path(os.vtmp_dir(), 'veb_run_at_invalid_generic_args_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
+	write_veb_run_at_project(root, source)!
 	aliased_calls := invalid_calls.replace('veb.', 'web.')
 	os.write_file(os.join_path(root, 'aliased.v'), 'module main
 
@@ -214,10 +202,23 @@ fn check_body_only_type() {
 	}
 }
 
-fn test_veb_run_at_response_and_generic_inference() {
+const veb_runtime_root = os.join_path(os.vtmp_dir(), 'veb_runtime_${tempname.unique_token()}')
+
+// Share the veb build, but keep each app's context and router specializations distinct.
+fn veb_runtime_program() !string {
+	root := veb_runtime_root
+	program := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	if os.is_file(program) {
+		return program
+	}
+
 	source := veb_run_at_source.replace('import veb', 'import veb\nimport net.http\nimport os')
 		.replace('veb.run_at(mut p, port: 8080)!', '
-	// Compile the valid-port call with result propagation. The test runs without arguments.
+	if os.args.contains("--context") {
+		check_generic_context()
+		return
+	}
+	// Compile the valid-port call with result propagation without starting a listener.
 	if os.args.contains("--serve") {
 		veb.run_at[Program, Context](mut p, port: 8080)!
 		return
@@ -235,8 +236,8 @@ fn test_veb_run_at_response_and_generic_inference() {
 		return
 	}
 	panic("expected an invalid port error")')
-	root := veb_run_at_project('response', source)!
-	defer { os.rmdir_all(root) or {} }
+	write_veb_run_at_project(root, source)!
+	os.write_file(os.join_path(root, 'context.v'), veb_generic_context_source)!
 	os.write_file(os.join_path(root, 'inference.v'), 'module main
 
 import arrays
@@ -270,94 +271,43 @@ fn check_generic_inference() {
 	println("inference ok")
 }
 ')!
-	program := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
 	compile := os.exec([@VEXE, '-nocache', '-o', program, root])
 	assert compile.exit_code == 0, compile.output
 	assert os.is_file(program), compile.output
+	return program
+}
+
+fn test_veb_run_at_response_and_generic_inference() {
+	program := veb_runtime_program()!
 	result := os.exec([program])
 	assert result.exit_code == 0, result.output
 	assert result.output.split_into_lines() == ['inference ok', 'response ok'], result.output
 }
 
 // These probes isolate patterns from #28694 without installing gui or vglyph.
-// Each subprocess explicitly selects the new compiler, so fallback cannot mask
-// a generated-C failure.
-fn run_issue_28694_probe(name string, source string, files map[string]string) {
-	temp_dir := os.join_path(os.temp_dir(), 'v_issue_28694_${name}_${os.getpid()}')
-	os.rmdir_all(temp_dir) or {}
-	os.mkdir_all(temp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(temp_dir) or {}
-	}
-	os.write_file(os.join_path(temp_dir, 'v.mod'), "Module { name: 'issue_28694' }\n") or {
-		panic(err)
-	}
-	for relative_path, contents in files {
-		path := os.join_path(temp_dir, relative_path)
-		os.mkdir_all(os.dir(path)) or { panic(err) }
-		os.write_file(path, contents) or { panic(err) }
-	}
-	source_path := os.join_path(temp_dir, 'main.c.v')
-	output_path := os.join_path(temp_dir, if os.user_os() == 'windows' {
-		'probe.exe'
-	} else {
-		'probe'
-	})
-	os.write_file(source_path, source) or { panic(err) }
-	build := os.exec([@VEXE, '-nocache', '-o', output_path, source_path])
-	assert build.exit_code == 0, '${name}: ${build.output}'
-	run := os.exec([output_path])
-	assert run.exit_code == 0, '${name}: ${run.output}'
-}
+const issue_28694_source = 'import net.urllib
+import tables
 
-fn test_issue_28694_urllib_result_bool() {
-	run_issue_28694_probe('urllib', "import net.urllib
+#include "@VMODROOT/callbacks.h"
 
-fn main() {
-	mut url := urllib.parse('https://example.com/a%20b') or { panic(err) }
-	assert url.path == '/a b'
-	ok := url.set_path('/next%2Fpath') or { panic(err) }
+fn check_urllib() {
+	mut url := urllib.parse(\'https://example.com/a%20b\') or { panic(err) }
+	assert url.path == \'/a b\'
+	ok := url.set_path(\'/next%2Fpath\') or { panic(err) }
 	assert ok
-	assert url.path == '/next/path'
-	if _ := url.set_path('/bad%ZZ') {
-		assert false, 'invalid escaping must return an error'
+	assert url.path == \'/next/path\'
+	if _ := url.set_path(\'/bad%ZZ\') {
+		assert false, \'invalid escaping must return an error\'
 	} else {
 		assert err.msg().len > 0
 	}
 }
-", map[string]string{})
-}
 
-fn test_issue_28694_imported_fixed_array_constant() {
-	run_issue_28694_probe('constant', 'import tables
-
-fn main() {
+fn check_constant() {
 	for i in 0 .. 256 {
 		assert tables.lookup(u8(i)) == u8(255 - i)
 	}
 }
-', {
-		'tables/tables.v': 'module tables
-
-const gamma_table = make_gamma_table()
-
-fn make_gamma_table() [256]u8 {
-	mut table := [256]u8{}
-	for i in 0 .. table.len {
-		table[i] = u8(255 - i)
-	}
-	return table
-}
-
-pub fn lookup(value u8) u8 {
-	return gamma_table[value]
-}
-'
-	})
-}
-
-fn test_issue_28694_forwarded_c_callbacks() {
-	run_issue_28694_probe('callbacks', '#include "@VMODROOT/callbacks.h"
 
 // C `int` is `i32` in V; V `int` is 64-bit on 64-bit targets.
 @[typedef]
@@ -407,7 +357,7 @@ fn make_callbacks(on_marked_text fn (&char, i32, voidptr),
 	}
 }
 
-fn main() {
+fn check_callbacks() {
 	callbacks := make_callbacks(marked_text, insert_text, clause)
 	mut state := CallbackState{}
 	C.gui_invoke_callbacks(&callbacks, &state)
@@ -418,8 +368,35 @@ fn main() {
 	assert state.clause_end == 9
 	assert state.clause_style == -11
 }
-', {
-		'callbacks.h': '#ifndef ISSUE_28694_CALLBACKS_H
+
+fn main() {
+	match arguments()[1] {
+		\'urllib\' { check_urllib() }
+		\'constant\' { check_constant() }
+		\'callbacks\' { check_callbacks() }
+		else { panic(\'unknown #28694 probe\') }
+	}
+}
+'
+
+const issue_28694_tables = 'module tables
+
+const gamma_table = make_gamma_table()
+
+fn make_gamma_table() [256]u8 {
+	mut table := [256]u8{}
+	for i in 0 .. table.len {
+		table[i] = u8(255 - i)
+	}
+	return table
+}
+
+pub fn lookup(value u8) u8 {
+	return gamma_table[value]
+}
+'
+
+const issue_28694_header = '#ifndef ISSUE_28694_CALLBACKS_H
 #define ISSUE_28694_CALLBACKS_H
 
 typedef struct GuiCallbacks {
@@ -436,7 +413,37 @@ static void gui_invoke_callbacks(const GuiCallbacks *callbacks, void *user_data)
 
 #endif
 '
-	})
+
+const issue_28694_root = os.join_path(os.vtmp_dir(), 'v_issue_28694_${tempname.unique_token()}')
+
+// Compile on first use and run each probe in a separate process.
+fn run_issue_28694_probe(name string) ! {
+	root := issue_28694_root
+	output_path := os.join_path(root, 'probe' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(output_path) {
+		os.mkdir_all(os.join_path(root, 'tables'))!
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'issue_28694' }\n")!
+		os.write_file(os.join_path(root, 'tables', 'tables.v'), issue_28694_tables)!
+		os.write_file(os.join_path(root, 'callbacks.h'), issue_28694_header)!
+		source_path := os.join_path(root, 'main.c.v')
+		os.write_file(source_path, issue_28694_source)!
+		build := os.exec([@VEXE, '-nocache', '-o', output_path, source_path])
+		assert build.exit_code == 0, '${name}: ${build.output}'
+	}
+	run := os.exec([output_path, name])
+	assert run.exit_code == 0, '${name}: ${run.output}'
+}
+
+fn test_issue_28694_urllib_result_bool() {
+	run_issue_28694_probe('urllib')!
+}
+
+fn test_issue_28694_imported_fixed_array_constant() {
+	run_issue_28694_probe('constant')!
+}
+
+fn test_issue_28694_forwarded_c_callbacks() {
+	run_issue_28694_probe('callbacks')!
 }
 
 fn pr_27962_write_source(root string, name string, source string) string {
@@ -626,25 +633,10 @@ fn test_math_big_mont_even_mask_bits_receiver_codegen() {
 	assert generated.contains('big__Integer__mask_bits'), generated
 }
 
-fn aoc_compat_run(name string, source string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_aoc_compat_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	bin := os.join_path(root, 'v_aoc_compat_${name}')
-	src := bin + '.v'
-	os.write_file(src, source) or { panic(err) }
-	compile := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', bin, '${src}'])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
-}
+const aoc_compat_source = "import arrays
+import math
 
-fn test_nested_map_mutations_write_back_to_outer_map() {
-	out := aoc_compat_run('nested_map_mutations', "fn main() {
+fn nested_map_mutations() {
 	mut values := map[string]map[string]int{}
 	values['group'] = map[string]int{}
 	values['group']['item']++
@@ -653,13 +645,6 @@ fn test_nested_map_mutations_write_back_to_outer_map() {
 	values['group'].delete('item')
 	println(('item' in values['group']).str())
 }
-")
-	assert out == '3\nfalse'
-}
-
-fn test_aoc_array_dsl_and_fixed_array_iteration() {
-	out := aoc_compat_run('array_dsl_fixed_array', "import arrays
-import math
 
 const offsets = [
 	[0, 1]!,
@@ -668,7 +653,7 @@ const offsets = [
 	[-1, 0]!,
 ]
 
-fn main() {
+fn array_dsl_fixed_array() ! {
 	mut offset_total := 0
 	for offset in offsets {
 		offset_total += offset[0] + offset[1]
@@ -690,12 +675,8 @@ fn main() {
 	power := int(math.pow(10, 3 / 2 + 1))
 	println(int_str(offset_total) + ',' + int_str(total) + ',' + int_str(power))
 }
-")
-	assert out == 'true\ntrue\n2\n0,5,100'
-}
 
-fn test_generic_fn_value_return_preserves_interface_dispatch() {
-	out := aoc_compat_run('generic_interface_fold', 'interface Counter {
+interface Counter {
 	value int
 	add(int) Counter
 }
@@ -718,7 +699,7 @@ fn fold[T, R](items []T, initial R, operation fn (R, T) R) R {
 	return value
 }
 
-fn main() {
+fn generic_interface_fold() {
 	initial := Counter(Number{
 		value: 1
 	})
@@ -727,17 +708,13 @@ fn main() {
 	})
 	println(int_str(result.value))
 }
-')
-	assert out == '6'
-}
 
-fn test_attached_positional_struct_init_and_string_helpers() {
-	out := aoc_compat_run('parser_string_helpers', "struct Point {
+struct Point {
 	x int
 	y int
 }
 
-fn main() {
+fn parser_string_helpers() {
 	if Point{2, 3}.x == 2 {
 		rows := [['abc']]
 		println(int_str(rows.first().first().len))
@@ -745,6 +722,58 @@ fn main() {
 		println(int_str('banana'.count('an')))
 	}
 }
-")
+
+fn main() {
+	match arguments()[1] {
+		'nested_map_mutations' { nested_map_mutations() }
+		'array_dsl_fixed_array' { array_dsl_fixed_array()! }
+		'generic_interface_fold' { generic_interface_fold() }
+		'parser_string_helpers' { parser_string_helpers() }
+		else { panic('unknown compatibility case') }
+	}
+}
+"
+
+const aoc_compat_root = os.join_path(os.vtmp_dir(), 'v_aoc_compat_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(veb_runtime_root) or {}
+	os.rmdir_all(issue_28694_root) or {}
+	os.rmdir_all(aoc_compat_root) or {}
+}
+
+// Build on first use so each test can also run on its own.
+fn aoc_compat_run(name string) string {
+	bin := os.join_path(aoc_compat_root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		os.mkdir_all(aoc_compat_root) or { panic(err) }
+		src := os.join_path(aoc_compat_root, 'main.v')
+		os.write_file(src, aoc_compat_source) or { panic(err) }
+		compile := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', bin, src])
+		assert compile.exit_code == 0, compile.output
+		assert !compile.output.contains('C compilation failed'), compile.output
+	}
+	run := os.exec([bin, name])
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
+fn test_nested_map_mutations_write_back_to_outer_map() {
+	out := aoc_compat_run('nested_map_mutations')
+	assert out == '3\nfalse'
+}
+
+fn test_aoc_array_dsl_and_fixed_array_iteration() {
+	out := aoc_compat_run('array_dsl_fixed_array')
+	assert out == 'true\ntrue\n2\n0,5,100'
+}
+
+fn test_generic_fn_value_return_preserves_interface_dispatch() {
+	out := aoc_compat_run('generic_interface_fold')
+	assert out == '6'
+}
+
+fn test_attached_positional_struct_init_and_string_helpers() {
+	out := aoc_compat_run('parser_string_helpers')
 	assert out == '3\ntrue\n2'
 }

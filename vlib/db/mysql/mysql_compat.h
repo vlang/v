@@ -47,3 +47,7 @@ typedef bool v_mysql_bool;
 #else
 typedef my_bool v_mysql_bool;
 #endif
+
+static inline int v_mysql_in_transaction(MYSQL *conn) {
+	return (conn->server_status & SERVER_STATUS_IN_TRANS) != 0;
+}

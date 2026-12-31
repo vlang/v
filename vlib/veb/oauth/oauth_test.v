@@ -1,6 +1,9 @@
 module oauth
 
+import io
 import net
+import net.http
+import json2 as json
 import os
 
 fn test_context_posts_a_form_by_default() {
@@ -40,6 +43,14 @@ fn test_context_keeps_the_provider_credentials_it_is_given() {
 	assert Context{}.token_url == ''
 }
 
+fn test_request_accepts_four_positional_fields() {
+	req := Request{'id', 'secret', 'code', 'state'}
+	assert req.client_id == 'id'
+	assert req.client_secret == 'secret'
+	assert req.code == 'code'
+	assert req.state == 'state'
+}
+
 fn test_request_keeps_the_authorization_code_it_is_given() {
 	req := Request{
 		client_id:     'client-id'
@@ -73,13 +84,19 @@ fn run_token_probe(post_type string) ! {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	addr := listener.addr()!
 	port := addr.port()!
-	spawn fn [mut listener] () {
+	spawn fn [mut listener, post_type] () {
 		mut conn := listener.accept() or { return }
 		defer {
 			conn.close() or {}
 		}
-		mut req := []u8{len: 4096}
-		_ := conn.read(mut req) or { 0 }
+		mut reader := io.new_buffered_reader(reader: conn)
+		defer { reader.free() }
+		req := http.parse_request(mut reader) or { panic(err) }
+		if post_type == 'json' {
+			fields := json.decode[map[string]string](req.data) or { panic(err) }
+			assert fields['grant_type'] == 'authorization_code'
+			assert fields['redirect_uri'] == 'http://127.0.0.1/callback'
+		}
 		response := 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${expected_body.len}\r\nConnection: close\r\n\r\n${expected_body}'
 		conn.write_string(response) or {}
 	}()
@@ -136,5 +153,41 @@ fn test_try_get_token_propagates_request_errors() {
 			continue
 		}
 		assert false, '${post_type}: expected try_get_token to return an error'
+	}
+}
+
+fn test_token_endpoint_http_errors() ! {
+	for post_type in [TokenPostType.form, TokenPostType.json] {
+		for status in [302, 400, 500] {
+			mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+			defer { listener.close() or {} }
+			port := listener.addr()!.port()!
+			spawn fn [mut listener, status] () {
+				for _ in 0 .. 2 {
+					mut conn := listener.accept() or { return }
+					mut reader := io.new_buffered_reader(reader: conn)
+					req := http.parse_request(mut reader) or { panic(err) }
+					reader.free()
+					if req.url == '/login' {
+						conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nlogin') or { return }
+					} else {
+						location := if status == 302 { 'Location: /login\r\n' } else { '' }
+						conn.write_string('HTTP/1.1 ${status} Error\r\n${location}Content-Length: ${secret_probe.len}\r\nConnection: close\r\n\r\n${secret_probe}') or { return }
+					}
+					conn.close() or {}
+				}
+			}()
+			ctx := Context{
+				token_url:       'http://127.0.0.1:${port}/token'
+				token_post_type: post_type
+			}
+			assert ctx.get_token('bad') == ''
+			ctx.try_get_token('bad') or {
+				assert err.msg().contains(status.str())
+				assert !err.msg().contains(secret_probe)
+				continue
+			}
+			assert false, 'expected HTTP ${status} to fail for ${post_type}'
+		}
 	}
 }

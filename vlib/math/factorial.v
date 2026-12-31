@@ -14,27 +14,28 @@ pub fn factorial(n f64) f64 {
 	return gamma(n + 1.0)
 }
 
-// log_factorial calculates the log-factorial of the provided value.
+// log_factorial returns the natural logarithm of n! for nonnegative integers.
+// Fractional inputs use log_gamma(n + 1). Negative inputs return -max_f64.
 pub fn log_factorial(n f64) f64 {
-	// For a large positive argument (n < 0) return max_f64
 	if n < 0 {
 		return -max_f64
 	}
-	// If n < N then return ln(n!).
-	if n != f64(i64(n)) {
+	// From 2^58, log_gamma computes x * (log(x) - 1) without forming
+	// x * log(x), which can overflow before the subtraction.
+	if n >= f64(u64(1) << 58) || n != trunc(n) {
 		return log_gamma(n + 1)
 	} else if n < log_factorials_table.len {
 		return log_factorials_table[int(n)]
 	}
 	// Otherwise return asymptotic expansion of ln(n!).
-	return log_factorial_asymptotic_expansion(int(n))
+	return log_factorial_asymptotic_expansion(n)
 }
 
-fn log_factorial_asymptotic_expansion(n int) f64 {
+fn log_factorial_asymptotic_expansion(n f64) f64 {
 	m := 6
 	mut term := []f64{}
-	xx := f64((n + 1) * (n + 1))
-	mut xj := f64(n + 1)
+	mut xj := n + 1
+	xx := xj * xj
 	log_fact := log_sqrt_2pi - xj + (xj - 0.5) * log(xj)
 	mut i := 0
 	for i = 0; i < m; i++ {

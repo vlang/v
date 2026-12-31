@@ -6,6 +6,7 @@ import os
 import arrays
 import document as doc
 import encoding.utf8
+import json2
 import x.markdown
 import term
 
@@ -141,6 +142,65 @@ fn test_a_page_links_to_each_module_once() {
 	pager := main_page.all_after('<nav class="doc-pager"').all_before('</nav>')
 	assert pager.contains('href="./alib.html"') && pager.contains('href="./zlib.html"'), pager
 	assert !pager.contains('main.html'), pager
+}
+
+fn test_single_module_html_refreshes_only_unmodified_theme_assets() {
+	dir := os.join_path(tpath, 'theme_refresh')
+	defer { os.rmdir_all(dir) or {} }
+	src := os.join_path(dir, 'src')
+	out := os.join_path(dir, 'out')
+	theme := os.join_path(dir, 'theme')
+	os.mkdir_all(src)!
+	os.mkdir_all(out)!
+	os.write_file(os.join_path(src, 'a.v'), '// A module.\nmodule a\n')!
+	os.cp_all(default_theme, theme, false)!
+	os.write_file(os.join_path(out, 'normalize.css'), 'user stylesheet')!
+	os.exec_opt([vdoc_exe, 'doc', '-f', 'html', '-o', out, src])!
+	os.write_file(os.join_path(out, 'dark-mode.js'), 'local edits')!
+	for name in css_js_assets {
+		os.write_file(os.join_path(theme, name), '/* new ${name} */')!
+	}
+	os.exec_opt([vdoc_exe, 'doc', '-f', 'html', '-theme-dir', theme, '-o', out, src])!
+	assert os.read_file(os.join_path(out, 'doc.css'))! == '/* new doc.css */'
+	assert os.read_file(os.join_path(out, 'doc.js'))! == '/* new doc.js */'
+	assert os.read_file(os.join_path(out, 'normalize.css'))! == 'user stylesheet'
+	assert os.read_file(os.join_path(out, 'dark-mode.js'))! == 'local edits'
+}
+
+fn test_single_module_output_file_keeps_its_name_and_parent() {
+	dir := os.join_path(tpath, 'named_output')
+	defer { os.rmdir_all(dir) or {} }
+	src := os.join_path(dir, 'src')
+	os.mkdir_all(src)!
+	os.write_file(os.join_path(src, 'a.v'), '// A module.\nmodule a\n\npub fn run() {}\n')!
+	out := os.join_path(dir, 'nested')
+	page := os.join_path(out, 'custom.html')
+	os.exec_opt([vdoc_exe, 'doc', '-o', page, src])!
+	assert os.is_file(page)
+	assert os.is_file(os.join_path(out, 'doc.css'))
+	index := os.read_file(os.join_path(out, 'search_index.js'))!
+	assert index.contains('custom.html#run'), index
+	assert !os.exists(os.join_path(out, 'a.html'))
+	os.exec_opt([vdoc_exe, 'doc', '-inline-assets', '-o', page, src])!
+	theme := os.join_path(dir, 'theme')
+	os.cp_all(default_theme, theme, false)!
+	os.write_file(os.join_path(theme, 'doc.css'), '/* refreshed */')!
+	os.exec_opt([vdoc_exe, 'doc', '-theme-dir', theme, '-o', page, src])!
+	assert os.read_file(os.join_path(out, 'doc.css'))! == '/* refreshed */'
+	for name in ['search_index.js', 'favicon.ico', 'fonts/OFL.txt'] {
+		os.write_file(os.join_path(out, name), 'unrelated')!
+	}
+	os.write_file(page, 'old page')!
+	os.exec_opt([vdoc_exe, 'doc', '-f', 'html', '-o', page, src])!
+	assert os.read_file(page)!.contains('id="run"')
+	for name in ['search_index.js', 'favicon.ico', 'fonts/OFL.txt'] {
+		assert os.read_file(os.join_path(out, name))! == 'unrelated'
+	}
+	// An existing directory keeps its meaning even with a format extension.
+	folder := os.join_path(dir, 'docs.md')
+	os.mkdir_all(folder)!
+	os.exec_opt([vdoc_exe, 'doc', '-o', folder, src])!
+	assert os.is_file(os.join_path(folder, 'a.md'))
 }
 
 fn test_the_fonts_are_in_the_output() {
@@ -614,6 +674,20 @@ fn test_html_highlight_attribute_arguments_and_enum_values() {
 	assert html_highlight('.closed') == '<span class="token enum_value">.</span><span class="token enum_value">closed</span>'
 }
 
+fn test_readme_frontmatter_preserves_colons_in_values() {
+	dir := os.join_path(tpath, 'frontmatter')
+	os.mkdir(dir)!
+	os.write_file(os.join_path(dir, 'README.md'), '---\ntitle: V: a guide\nignored\nauthor: Sam\n---\nBody\n')!
+	vd := VDoc{
+		cfg: Config{}
+	}
+	readme := vd.get_readme(dir)
+	assert readme.frontmatter['title'] == 'V: a guide'
+	assert readme.frontmatter['author'] == 'Sam'
+	assert readme.frontmatter.len == 2
+	assert readme.content == 'Body\n'
+}
+
 fn test_get_readme_md_src() {
 	// a special testcase for `src` dir get_readme
 	// https://github.com/vlang/v/issues/24232
@@ -775,6 +849,25 @@ fn test_resolve_relative_markdown_link_keeps_absolute_urls() {
 	assert resolve_relative_markdown_link(base, 'https://vlang.io') == 'https://vlang.io'
 	assert resolve_relative_markdown_link(base, '/rooted/path') == '/rooted/path'
 	assert resolve_relative_markdown_link(base, '#local') == '#local'
+}
+
+fn test_markdown_distinguishes_methods_with_the_same_name() {
+	dir := os.join_path(tpath, 'method_headings')
+	os.mkdir(dir)!
+	os.write_file(os.join_path(dir, 'methods.v'), 'module method_headings
+
+pub struct First {}
+pub struct Second {}
+
+pub fn (f First) read() {}
+pub fn (s Second) read() {}
+')!
+	res := os.exec_opt([vdoc_exe, 'doc', '-f', 'md', '-o', '-', dir])!
+	assert res.output.contains('## First.read')
+	assert res.output.contains('## Second.read')
+	assert res.output.contains('[First.read](#firstread)')
+	assert res.output.contains('[Second.read](#secondread)')
+	assert !res.output.contains('## read')
 }
 
 fn test_markdown_renderer_resolves_relative_links() ! {
@@ -1023,6 +1116,23 @@ fn test_markdown_renderer_supports_github_flavored_markdown() {
 	// A link whose text is a URL keeps its destination, and is not nested in another link.
 	assert render_doc_markdown(prepare_markdown_for_html('[https://vlang.io](https://docs.vlang.io)'), mut
 		renderer) == '<p><a href="https://docs.vlang.io">https://vlang.io</a></p>'
+}
+
+fn test_doc_multi_stdout_includes_every_module() {
+	root := os.join_path(tpath, 'multi_stdout')
+	for name in ['alpha', 'beta'] {
+		dir := os.join_path(root, name)
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, '${name}.v'), 'module ${name}\n\npub fn ${name}_fn() {}\n')!
+	}
+	text := os.exec_opt([vdoc_exe, 'doc', '-m', '-f', 'text', '-o', '-', root])!
+	assert text.output.count('fn alpha_fn()') == 1
+	assert text.output.count('fn beta_fn()') == 1
+	json := os.exec_opt([vdoc_exe, 'doc', '-m', '-f', 'json', '-o', 'stdout', root])!
+	modules := json2.decode[[]json2.Any](json.output)!
+	assert modules.len == 2
+	assert modules[0].str().contains('alpha_fn')
+	assert modules[1].str().contains('beta_fn')
 }
 
 fn test_doc_multi_skips_modules_without_valid_files_for_platform() {
@@ -1490,4 +1600,19 @@ fn test_the_platform_selector_hides_the_comments_and_the_examples_of_other_decla
 
 fn test_readme_plaintext_preserves_unformatted_terminal_output() {
 	assert readme_plaintext('# Title\n\nA [link](https://vlang.io), **bold**, and `code`.\n\n```v\nfn main() {}\n```') == 'Title\nA link, bold, and code.\nfn main() {}'
+}
+
+fn test_ignore_rules_match_whole_components() {
+	rules := IgnoreRules{
+		patterns: {
+			'src/a': ['old', 'foo*', 'net/http', '*.gen.v']
+		}
+	}
+	for file in ['old', 'foo', 'foobar', 'net/http', 'x/net/http', 'abc.gen.v'] {
+		assert rules.is_ignored('src/a/' + file), file
+	}
+	for file in ['src/ab/old', 'src/a2/old', 'src/a/badfoo', 'src/a/net/http2', 'src/a/internet/http'] {
+		assert !rules.is_ignored(file), file
+	}
+	assert parse_arguments(['..']).input_path == '..'
 }

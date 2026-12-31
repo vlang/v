@@ -153,7 +153,7 @@ fn test_auto_str_for_optional_opaque_c_typedef_ptr_field() {
 		conn: unsafe { &C.PGconn(malloc(1)) }
 	}
 	assert dump('${db}') == 'OptionalDB{
-    conn: &Option(C.PGconn{})
+    conn: Option(&C.PGconn{})
 }'
 }
 

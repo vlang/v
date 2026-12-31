@@ -115,22 +115,22 @@ fn main() {
 	assert Cache__static__State{value: 7}.value == 7
 }
 ')!
-	output := os.join_path(root, 'program.c')
-	generated := cmdexec.run(@VEXE, ['-nocache', '-b', 'c', '-gc', 'none', '-o', output, source])
-	assert generated.exit_code == 0, generated.output
-	c_source := os.read_file(output)!
+	flags := ['-nocache', '-b', 'c', '-gc', 'none']
+	// Serial collection registers each signature before the next declaration
+	// reads its own: a source name must not take the static method's alias.
+	serial := spawn cmdexec.run(@VEXE, [...flags, '-no-parallel', '-o', os.join_path(root, 'serial'),
+		'run', source])
+	// Declarations, calls and static function values must agree with each other,
+	// including source identifiers that spell the generated static separator.
+	program := os.join_path(root, 'program')
+	result := cmdexec.run(@VEXE, [...flags, '-o', program, 'run', source])
+	serial_result := serial.wait()
+	assert result.exit_code == 0, result.output
+	assert serial_result.exit_code == 0, serial_result.output
+	c_source := os.read_file(program + '.c')!
 	for symbol in ['AppContainer__static__on_init', 'any__Loader__static__array_on_bool',
 		'int__static__tag', 'bool__static__tag'] {
 		assert c_source.contains(' ${symbol}('), symbol
 		assert c_source.count('${symbol}(') >= 2, symbol
 	}
-	// Declarations, calls and static function values must agree with each other,
-	// including source identifiers that spell the generated static separator.
-	result := cmdexec.run(@VEXE, ['-nocache', '-b', 'c', '-gc', 'none', 'run', source])
-	assert result.exit_code == 0, result.output
-	// Serial collection registers each signature before the next declaration
-	// reads its own: a source name must not take the static method's alias.
-	serial := cmdexec.run(@VEXE, ['-nocache', '-no-parallel', '-b', 'c', '-gc', 'none', 'run',
-		source])
-	assert serial.exit_code == 0, serial.output
 }

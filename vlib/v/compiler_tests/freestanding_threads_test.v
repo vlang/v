@@ -6,21 +6,34 @@ import time
 
 fn test_freestanding_v_spawn_wait_results_detach_and_context_deadline() ! {
 	$if (linux || macos) && (amd64 || arm64) {
-		work := os.join_path(os.vtmp_dir(), 'freestanding_v_threads_${os.getpid()}')
-		os.mkdir_all(work)!
-		defer { os.rmdir_all(work) or {} }
-		source := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'testdata', 'freestanding_threads', 'main.v')
-		for role in ['debug', 'prod'] {
-			program := os.join_path(work, role)
-			mut command := [@VEXE, '-freestanding', '-gc', 'none', '-enable-globals']
-			if role == 'prod' { command << '-prod' }
-			command << ['-o', program, source]
-			compiled := os.exec(command)
-			assert compiled.exit_code == 0, '${role}: ${compiled.output}'
-			code, output := run_freestanding_thread_probe(program, [])
-			assert code == 0, '${role}: ${output}'
-			assert output.trim_space() == 'freestanding V threads passed'
+		check_freestanding_threads('freestanding_v_threads', 'main.v',
+			'freestanding V threads passed')!
+	}
+}
+
+fn check_freestanding_threads(work_name string, fixture string, expected string) ! {
+	work := os.join_path(os.vtmp_dir(), '${work_name}_${os.getpid()}')
+	os.mkdir_all(work)!
+	defer { os.rmdir_all(work) or {} }
+	source := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'testdata', 'freestanding_threads', fixture)
+	roles := ['debug', 'prod']
+	programs := roles.map(os.join_path(work, it))
+	mut jobs := []thread os.Result{}
+	for i, role in roles {
+		mut command := [@VEXE, '-freestanding', '-gc', 'none', '-enable-globals']
+		if role == 'prod' {
+			command << '-prod'
 		}
+		command << ['-o', programs[i], source]
+		jobs << spawn os.exec(command)
+	}
+	// Finish both builds before running the time-sensitive probes one at a time.
+	for i, compiled in jobs.wait() {
+		role := roles[i]
+		assert compiled.exit_code == 0, '${role}: ${compiled.output}'
+		code, output := run_freestanding_thread_probe(programs[i], [])
+		assert code == 0, '${role}: ${output}'
+		assert output.trim_space() == expected, '${role}: ${output}'
 	}
 }
 
@@ -41,60 +54,21 @@ fn run_freestanding_thread_probe(program string, args []string) (int, string) {
 
 fn test_freestanding_detached_teardown_blocks_signal_handlers() ! {
 	$if linux && (amd64 || arm64) {
-		work := os.join_path(os.vtmp_dir(), 'freestanding_thread_signals_${os.getpid()}')
-		os.mkdir_all(work)!
-		defer { os.rmdir_all(work) or {} }
-		source := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'testdata', 'freestanding_threads', 'signals.c.v')
-		for role in ['debug', 'prod'] {
-			program := os.join_path(work, role)
-			mut command := [@VEXE, '-freestanding', '-gc', 'none', '-enable-globals']
-			if role == 'prod' { command << '-prod' }
-			command << ['-o', program, source]
-			compiled := os.exec(command)
-			assert compiled.exit_code == 0, compiled.output
-			code, output := run_freestanding_thread_probe(program, [])
-			assert code == 0, '${role}: ${output}'
-			assert output.trim_space() == 'freestanding thread signal teardown passed'
-		}
+		check_freestanding_threads('freestanding_thread_signals', 'signals.c.v',
+			'freestanding thread signal teardown passed')!
 	}
 }
 
 fn test_freestanding_basic_v_spawn_wait_results_and_detach() ! {
 	$if (linux || macos) && (amd64 || arm64) {
-		work := os.join_path(os.vtmp_dir(), 'freestanding_basic_threads_${os.getpid()}')
-		os.mkdir_all(work)!
-		defer { os.rmdir_all(work) or {} }
-		source := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'testdata', 'freestanding_threads', 'basic.v')
-		for role in ['debug', 'prod'] {
-			program := os.join_path(work, role)
-			mut command := [@VEXE, '-freestanding', '-gc', 'none', '-enable-globals']
-			if role == 'prod' { command << '-prod' }
-			command << ['-o', program, source]
-			compiled := os.exec(command)
-			assert compiled.exit_code == 0, compiled.output
-			code, output := run_freestanding_thread_probe(program, [])
-			assert code == 0, '${role}: ${output}'
-			assert output.trim_space() == 'freestanding basic V threads passed'
-		}
+		check_freestanding_threads('freestanding_basic_threads', 'basic.v',
+			'freestanding basic V threads passed')!
 	}
 }
 
 fn test_freestanding_sync_native_thread_helper_and_waitgroup() ! {
 	$if (linux || macos) && (amd64 || arm64) {
-		work := os.join_path(os.vtmp_dir(), 'freestanding_sync_threads_${os.getpid()}')
-		os.mkdir_all(work)!
-		defer { os.rmdir_all(work) or {} }
-		source := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'testdata', 'freestanding_threads', 'sync_helper.c.v')
-		for role in ['debug', 'prod'] {
-			program := os.join_path(work, role)
-			mut command := [@VEXE, '-freestanding', '-gc', 'none', '-enable-globals']
-			if role == 'prod' { command << '-prod' }
-			command << ['-o', program, source]
-			compiled := os.exec(command)
-			assert compiled.exit_code == 0, compiled.output
-			code, output := run_freestanding_thread_probe(program, [])
-			assert code == 0, '${role}: ${output}'
-			assert output.trim_space() == 'freestanding sync thread helper passed'
-		}
+		check_freestanding_threads('freestanding_sync_threads', 'sync_helper.c.v',
+			'freestanding sync thread helper passed')!
 	}
 }
