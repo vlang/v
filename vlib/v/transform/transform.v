@@ -14675,7 +14675,7 @@ fn (mut t Transformer) dump_value_string(expr NodeId, typ_id u32) NodeId {
 
 fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
 	if node.children_count == 0 { return t.make_empty() }
-	child_id := t.first_child(node)
+	child_id := t.unwrap_parens(t.first_child(node))
 	mut typ := t.node_type(child_id)
 	mut has_active_smartcast := false
 	dump_smartcasts := t.smartcasts_for_expr(child_id)
@@ -14765,6 +14765,13 @@ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
 	} else {
 		t.transform_expr(child_id)
 	}
+	if child_node.kind == .dump_expr {
+		// The inner dump already read a variable through the pointer that stores it.
+		inner_type := t.node_type(child)
+		if is_known_type(inner_type) {
+			typ = inner_type
+		}
+	}
 	if dump_mut_param {
 		child = t.make_prefix(.mul, child)
 		t.annotate(child, typ)
@@ -14799,6 +14806,24 @@ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
 		t.pending_stmts << t.make_expr_stmt(t.make_call('eprintln', [message]))
 	}
 	return t.make_ident(temp_name)
+}
+
+// dumped_value_type returns the type `T` of `id`, a `dump(x)` of a mutable capture or parameter `x`
+// that is stored as a `&T`. For a `for mut` variable the checker takes `dump(x)` as a `&T` too.
+fn (t &Transformer) dumped_value_type(id NodeId) ?u32 {
+	mut value_id := id
+	for {
+		node := t.checked_node(value_id) or { return none }
+		if node.kind !in [.paren, .dump_expr] || node.children_count != 1 { break }
+		value_id = t.first_child(node)
+	}
+	if value_id == id || isnil(t.tc) { return none }
+	value_type := t.pointer_value_expr_type(value_id) or { return none }
+	checked := t.tc.expr_type(id) or { return none }
+	if t.normalize_type_alias(checked.source_type_id()) != t.normalize_type_alias(value_type) {
+		return none
+	}
+	return value_type
 }
 
 fn (t &Transformer) dump_expr_display_text(source string, child Node) string {
@@ -19519,13 +19544,34 @@ fn (mut t Transformer) pointer_storage_expr_for_value_target(id NodeId, target_t
 		// typed context loads it, so its identifier lowering makes the load.
 		return none
 	}
+	if t.is_fn_pointer_type_name(t.normalize_type_alias(target_type_id)) {
+		// C generation takes the storage pointer for the function pointer itself.
+		return none
+	}
 	storage_type := t.var_type(source.value_text())
 	if !is_pointer_type(storage_type)
 		|| t.normalize_type_alias(raw_base(storage_type)) != t.normalize_type_alias(target_type_id) {
 		return none
 	}
 	value := t.make_ident_typed(source.value_text(), storage_type)
+	if t.is_optional_type_name(t.normalize_type_alias(target_type_id)) {
+		// C generation would take the pointer for a payload and wrap it in another option.
+		return t.make_deref(value, target_type_id)
+	}
 	return value
+}
+
+// load_pointer_storage returns the value of the type `target_type_id` that `value` stands for
+// when it is the storage pointer kept by pointer_storage_expr_for_value_target, whose context
+// loads it. Other values are returned as they are.
+fn (mut t Transformer) load_pointer_storage(value NodeId, target_type_id u32) NodeId {
+	node := t.checked_node(value) or { return value }
+	if node.kind != .ident || !t.pointer_value_rvalues[node.value_text()] || !is_pointer_type(node.typ)
+		|| t.is_pointer_like_type_name(t.normalize_type_alias(target_type_id))
+		|| t.normalize_type_alias(raw_base(node.typ)) != t.normalize_type_alias(target_type_id) {
+		return value
+	}
+	return t.make_deref(value, target_type_id)
 }
 
 fn (mut t Transformer) transform_array_value_for_type(id NodeId, target_type_id u32) ?NodeId {
@@ -31361,8 +31407,19 @@ fn (t &Transformer) array_literal_pointer_value_elem_type(node Node) ?u32 {
 	return none
 }
 
+// parsed_mutable_value_type returns the type of the value of the mutable variable `id`, an
+// element of a generic call's argument, in a tree that was not lowered, or 0. There `id` still
+// has the type of the pointer that stores the variable, which only the checker tells apart.
+fn (t &Transformer) parsed_mutable_value_type(id NodeId) u32 {
+	if !t.scans_parsed_tree || isnil(t.tc) { return 0 }
+	return t.tc.smartcast_call_operand_type_name(t.unwrap_parens(id))
+}
+
 fn (t &Transformer) array_literal_child_value_type(id NodeId) u32 {
+	parsed_type := t.parsed_mutable_value_type(id)
+	if parsed_type != 0 { return parsed_type }
 	if typ := t.pointer_value_expr_type(id) { return typ }
+	if typ := t.dumped_value_type(id) { return typ }
 	return t.node_type(id)
 }
 
