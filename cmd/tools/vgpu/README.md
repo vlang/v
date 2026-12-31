@@ -168,7 +168,8 @@ build defines. Use explicit input files when other build selectors are needed.
   and imported constants. Integer constants can use `<<` with either kind of shift count.
   Constant arrays accept integer expressions starting with a literal, rune or string literals and
   local or imported string constants. Add `!` after the closing bracket for fixed literal arrays.
-  The driver sets no user defines, so `const limit = $d('limit', 200)` uses the integer literal.
+  The driver sets no user defines. A call like `$d('limit', 200)` uses its integer literal
+  default in constants and other expressions, including casts and arithmetic.
   Fixed arrays of rune literals use integer elements. An initial integer cast sets the element
   width, as in `[u8(65), 66]!` for bytes.
   A constant array starting with a function call, enum member or

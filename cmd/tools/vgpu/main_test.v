@@ -2092,6 +2092,29 @@ fn main() {
 	}
 }
 
+fn test_metal_integer_define_defaults_in_expressions() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_defaults_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_lines(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'cleanc.v'))!
+		decl := src.filter(it.starts_with('const cgen_chunk_arena_keep_bytes ='))
+		assert decl.len == 1
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, 'module main\n' + decl[0] + r"
+fn main() {
+	println(cgen_chunk_arena_keep_bytes)
+	println(2 + $d('width', 3) * $d('height', 4))
+}
+")!
+		program := os.join_path(dir, 'defaults')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '1048576\n14'
+	}
+}
+
 fn test_metal_embeds_text_relative_to_its_declaring_file() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_embed_${os.getpid()}')

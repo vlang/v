@@ -222,11 +222,11 @@ GPU bool has_globals(Input b, uint i) {
 
 // Select file-scope declarations before building the type and import indexes.
 // Compact only this file's tokens, preserving byte positions for diagnostics.
-// Function bodies keep their original tokens for statement/expression parsing.
+// Body workers handle statement and expression branches after numeric defaults.
 GPU void lex(Input b, uint begin, uint end) {
     if (!tokenize(b, begin, end)) return;
     if (has_globals(b, begin)) begin += 4;
-    if (!word(b, begin, "module")) return;
+    bool has_module = word(b, begin, "module");
     GLOBAL Token *t = b.tokens;
     uint close[32], resume[32];
     uint i = begin, out = begin, braces = 0, depth = 0;
@@ -235,7 +235,16 @@ GPU void lex(Input b, uint begin, uint end) {
             i = resume[--depth];
             continue;
         }
-        if (!braces && t[i].kind == '$' && word(b, i+1, "if") &&
+        // The driver supplies no user defines. Keep the default token's
+        // source span and let the ordinary expression parser handle casts.
+        if (t[i].kind == '$' && word(b, i+1, "d") && t[i+2].kind == '(' &&
+            t[i+3].kind == StringLit && t[i+4].kind == ',' &&
+            t[i+5].kind == Number && t[i+6].kind == ')') {
+            t[out++] = t[i+5];
+            i += 7;
+            continue;
+        }
+        if (has_module && !braces && t[i].kind == '$' && word(b, i+1, "if") &&
             out > begin && t[out-1].kind != '=' && !word(b, out-1, "else")) {
             uint last = 0, next = 0;
             if (depth == 32 || select_branch(b, i, last, next)) {
@@ -2561,15 +2570,7 @@ GPU void index_program(Input b) {
                 i += f.specialization ? 5 : typed_global ? 1 : 2;
                 if (f.kind == ConstantDecl) {
                     uint close = 0, resume = 0;
-                    if (t[i].kind == '$' && word(b, i+1, "d")) {
-                        // There are no user defines, so use the numeric default.
-                        if (t[i+2].kind != '(' || t[i+3].kind != StringLit ||
-                            t[i+4].kind != ',' || t[i+5].kind != Number || t[i+6].kind != ')')
-                            return fail(b, i, 18);
-                        i += 5;
-                        close = i+1;
-                        resume = close+1;
-                    } else if (t[i].kind == '$' && !word(b, i+1, "embed_file")) {
+                    if (t[i].kind == '$' && !word(b, i+1, "embed_file")) {
                         uint err = select_branch(b, i, close, resume);
                         if (err || !close) return fail(b, i, err ? err : 18);
                     }
