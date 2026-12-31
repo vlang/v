@@ -10,8 +10,37 @@ import v.flat
 fn (mut tc TypeChecker) ownership_prepare_swaps() {
 	tc.ownership.owned_swaps = map[int]bool{}
 	tc.ownership.sliced_array_frees = map[int]bool{}
-	if !tc.autofree_mode { return }
 	for i, node in tc.a.nodes {
+		// Folded from ownership_prepare_temporaries: collect concrete return
+		// types of generic calls while the source bodies are intact. This runs
+		// unconditionally (not only under -autofree), as before.
+		if node.kind == .call {
+			id := flat.NodeId(i)
+			if name := tc.resolved_call_name(id) {
+				if tc.fn_generic_params[name].len > 0 {
+					if decl := tc.visible_mutation_fn_decl(name, '') {
+						if result := tc.cached_expr_type(id) {
+							typ := result.source_type_id()
+							if typ != 0 && !tc.type_text_has_generic_placeholder(typ)
+								&& tc.ownership_type_requires_destruction(result) {
+								mut skip := false
+								if summary := tc.ownership.temporary_summaries[decl.idx] {
+									if summary.result_type == typ { skip = true }
+								}
+								if !skip {
+									key := ownership_temporary_generic_result_key(flat.NodeId(decl.idx), typ)
+									if key !in tc.ownership.temporary_generic_results {
+										independent, _ := tc.ownership_return_storage(flat.NodeId(decl.idx), typ, []flat.NodeId{})
+										tc.ownership.temporary_generic_results[key] = independent
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		if !tc.autofree_mode { continue }
 		if node.kind == .call {
 			tc.ownership_prepare_array_free(flat.NodeId(i), node)
 			continue
