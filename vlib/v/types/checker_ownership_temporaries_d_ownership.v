@@ -1226,6 +1226,16 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 				}
 			}
 		}
+		// An error value, such as `return MyError{}`, has no payload.
+		if typ is ResultType && node.kind == .struct_init {
+			error_type := unalias_type(tc.resolve_type(id))
+			payload_type := unalias_type(tc.parse_type(flat.source_type_syntax(expected).raw_base()))
+			if error_type is Struct && error_type.source_type_id() in tc.ierror_impl_names()
+				&& payload_type !is Interface && payload_type !is SumType
+				&& error_type.source_type_id() != payload_type.source_type_id() {
+				return true
+			}
+		}
 		if node.kind == .struct_init && flat.source_type_shape(node.source_value_id()).has(.optional)
 			&& !node.pos.is_valid() {
 			mut success := false
