@@ -761,6 +761,7 @@ fn (t &Transformer) fixed_array_storage_arg_borrows(name string, call Node, para
 	explicit_address := arg.kind == .prefix && arg.op == .amp
 	param_type := types.unalias_type(params[index])
 	copied := param_type is types.ArrayFixed || param_type is types.Struct
+		|| param_type is types.String
 		|| escape_type_is_scalar_value(param_type)
 	if (!explicit_address && !arg.is_mut && copied) || t.fixed_array_call_param_borrows(name, call, index) {
 		return true
@@ -938,7 +939,13 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, st
 		}
 		return true
 	}
-	if node.kind == .prefix && node.op == .amp { return false }
+	if node.kind == .prefix && node.op == .amp {
+		// `&Node{ size: p.size }` is the address of a new struct. It holds the parameter only if a
+		// field does.
+		if node.children_count != 1 || t.a.child_node(node, 0).kind != .struct_init {
+			return false
+		}
+	}
 	for i in 0 .. node.children_count {
 		writes_storage := i == 0 && ((node.kind in [.assign, .selector_assign, .index_assign])
 			|| (node.kind == .postfix && node.op in [.inc, .dec]))
