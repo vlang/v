@@ -351,8 +351,43 @@ fn (mut app App) read_file_repl(path string) bool {
 	return ok
 }
 
+// split_dot_words splits a dot command at its spaces. A word that starts with a single or a
+// double quote goes on to the matching quote and keeps both. A doubled quote inside of it does
+// not end it. A quote without a match, or with more text right behind the match, is plain text.
+fn split_dot_words(cmd string) []string {
+	mut words := []string{}
+	mut i := 0
+	for i < cmd.len {
+		if cmd[i] == ` ` {
+			i++
+			continue
+		}
+		quoted := if cmd[i] in [`'`, `"`] { quoted_name_len(cmd[i..]) } else { 0 }
+		mut end := i + quoted
+		if quoted == 0 || (end < cmd.len && cmd[end] != ` `) {
+			end = cmd.index_after(' ', i) or { cmd.len }
+		}
+		words << cmd[i..end]
+		i = end
+	}
+	return words
+}
+
+// unquote_dot_word returns the text of a word that split_dot_words read between quotes.
+fn unquote_dot_word(word string) string {
+	if word[0] !in [`'`, `"`] || quoted_name_len(word) != word.len {
+		return word
+	}
+	quote := word[..1]
+	return word[1..word.len - 1].replace(quote + quote, quote)
+}
+
 fn (mut app App) dot_cmd(cmd string) bool {
-	parts := cmd.split(' ').filter(it != '')
+	// `words` keep the quotes, which a table name needs in SQL.
+	words := split_dot_words(cmd)
+	parts := words.map(unquote_dot_word(it))
+	// The text after the name of the command, for commands that use it as typed.
+	rest := cmd[parts[0].len..].trim_space()
 	match parts[0] {
 		'.help' {
 			println(help_text)
@@ -410,7 +445,7 @@ fn (mut app App) dot_cmd(cmd string) bool {
 				'insert' {
 					app.mode = .insert
 					if parts.len > 2 {
-						app.insert_table = parts[2]
+						app.insert_table = words[2]
 					}
 				}
 				'quote' {
@@ -535,15 +570,14 @@ fn (mut app App) dot_cmd(cmd string) bool {
 				eprintln('Usage: .explain <sql statement>')
 				return false
 			}
-			stmt := parts[1..].join(' ')
-			return app.run_explain(stmt)
+			return app.run_explain(rest)
 		}
 		'.import' {
 			if parts.len < 3 {
 				eprintln('Usage: .import <file> <table>')
 				return false
 			}
-			return app.import_csv(parts[1], parts[2])
+			return app.import_csv(parts[1], words[2])
 		}
 		'.export' {
 			if parts.len < 2 {
@@ -740,11 +774,7 @@ fn (mut app App) dot_cmd(cmd string) bool {
 			println('      trace: ${trace_disp}')
 		}
 		'.print' {
-			if parts.len < 2 {
-				println('')
-			} else {
-				println(parts[1..].join(' '))
-			}
+			println(rest)
 		}
 		'.prompt' {
 			if parts.len < 2 {
@@ -806,11 +836,10 @@ fn (mut app App) dot_cmd(cmd string) bool {
 				eprintln('Usage: ${parts[0]} <command>')
 				return false
 			}
-			shell_cmd := parts[1..].join(' ')
 			result := os.exec(if os.user_os() == 'windows' {
-				['cmd.exe', '/d', '/s', '/c', shell_cmd]
+				['cmd.exe', '/d', '/s', '/c', rest]
 			} else {
-				['sh', '-c', shell_cmd]
+				['sh', '-c', rest]
 			})
 			if result.output.len > 0 {
 				print(result.output)

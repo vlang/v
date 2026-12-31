@@ -105,6 +105,7 @@ is closed, so the source bytes need not outlive the call.
 
 A dot command passed on the command line exits with status 1 on error.
 In interactive mode, the prompt remains available after a failed dot command.
+Quote file names with spaces in dot commands, as in `.open "my data.db"`.
 
 V includes a built-in SQLite CLI as a replacement for `sqlite3`:
 
