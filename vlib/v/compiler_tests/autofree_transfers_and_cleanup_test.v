@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn run_autofree_modes(root string, source string, modes [][]string, flags []string, args ...string) []os.Result {
 	mut jobs := []thread os.Result{cap: modes.len}
@@ -112,7 +112,7 @@ fn check_array_pop() {
 }
 '
 
-const autofree_transfer_root = os.join_path(os.vtmp_dir(), 'autofree_transfer_cases_${tempname.unique_token()}')
+const autofree_transfer_root = testdir.create('autofree_transfer_cases') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(autofree_transfer_root) or {}
@@ -121,7 +121,6 @@ fn testsuite_end() {
 fn run_autofree_transfer_case(name string, modes [][]string) ![]os.Result {
 	source := os.join_path(autofree_transfer_root, 'main.v')
 	if !os.is_file(source) {
-		os.mkdir_all(autofree_transfer_root)!
 		cases := autofree_array_pop_source + autofree_outer_scope_string_copy_source +
 			autofree_owned_aggregate_source
 		os.write_file(source, cases + '
@@ -490,8 +489,7 @@ fn main() {
 "
 
 fn test_autofree_releases_a_string_whose_bytes_are_returned() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_string_bytes_return_${tempname.unique_token()}')
-	os.mkdir_all(root)!
+	root := testdir.create('autofree_string_bytes_return')!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_string_bytes_return_source)!
