@@ -445,7 +445,8 @@ pub fn node_payload_at(id u32) &NodePayload {
 }
 
 // node_flag_distinct marks a nominal numeric type declaration.
-pub const node_flag_distinct = u8(4)
+// Keep it separate from node_flag_deprecated, which also applies to type aliases.
+pub const node_flag_distinct = u8(8)
 // node_flag_skip_ownership_drops marks a block/if/for/fn node whose scope must
 // not consume ownership drops (see Node.skip_ownership_drops()).
 pub const node_flag_skip_ownership_drops = u8(1)
@@ -503,7 +504,7 @@ pub const node_flag_variadic_call = u8(128)
 // node_flag_deprecated marks a declaration carrying `@[deprecated]` (see
 // Node.is_deprecated()). The bit is free on declaration kinds such as
 // `fn_decl`, whose other flags are skip_ownership_drops and static_type_method.
-pub const node_flag_deprecated = u8(8)
+pub const node_flag_deprecated = u8(4)
 
 // top_level_scope_block is the value of a `{ ... }` block written at file level.
 // The parser also stores a compile-time-selected top-level branch as a block, but

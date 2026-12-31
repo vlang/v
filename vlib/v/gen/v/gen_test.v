@@ -3323,3 +3323,8 @@ fn test_formatter_preserves_comptime_block() {
 '
 	assert vfmt('comptime_block', source) == source
 }
+
+fn test_deprecated_type_alias_preserves_distinctness() {
+	source := '@[deprecated]\ntype Alias = int\n\ntype Count = distinct int\n'
+	assert vfmt('deprecated_type_alias', source) == source
+}
