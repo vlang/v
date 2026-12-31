@@ -335,6 +335,34 @@ fn main() {
 }
 ```
 
+`Type.attributes` lists the attributes of a declaration. A type alias without attributes of
+its own uses those of its target, following alias chains to the first declaration that has any.
+
+```v
+@['target']
+struct Target {}
+
+type Inherited = Target
+type Chained = Inherited
+
+@['own']
+type Own = Target
+
+fn attribute_names[T]() []string {
+	mut names := []string{}
+	$for attr in T.attributes {
+		names << attr.name
+	}
+	return names
+}
+
+fn main() {
+	assert attribute_names[Inherited]() == ['target']
+	assert attribute_names[Chained]() == ['target']
+	assert attribute_names[Own]() == ['own']
+}
+```
+
 Use `item.$(field.name)` inside a field loop. A generic receiver does not make an
 undeclared name in `$(...)` valid.
 

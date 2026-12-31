@@ -105,6 +105,35 @@ fn (mut t Transformer) preserve_guard_binding_mutability(guard Node, decls []Nod
 	}
 }
 
+// finish_guard_binding completes the declarations `decls` of the variables of an `if` guard.
+fn (mut t Transformer) finish_guard_binding(if_node Node, mut decls []NodeId) {
+	t.preserve_guard_binding_mutability(if_node, decls)
+	if isnil(t.tc) { return }
+	t.append_guard_part_clones(t.child(if_node, 0), mut decls)
+}
+
+// append_guard_part_clones gives the variable of a guard its own copy of the parts that the block
+// replaces and frees after `id`, the guard or a statement of the block. Something else still has
+// these parts (see ownership_copy_changed_guard).
+fn (mut t Transformer) append_guard_part_clones(id NodeId, mut stmts []NodeId) {
+	for part in t.tc.ownership_guard_copied_parts(id) {
+		names := part.split('.')
+		mut selector := t.make_ident(names[0])
+		for field in names[1..] {
+			typ := t.lookup_struct_field_type(t.trim_pointer_type(t.node_type(selector)), field) or {
+				u32(0)
+			}
+			selector = t.make_selector(selector, field, typ)
+		}
+		outer_pending := t.take_pending()
+		target := t.transform_expr(selector)
+		cloned := t.make_compiler_default_borrowed_clone_value(target, t.node_type(target), true)
+		t.drain_pending(mut stmts)
+		t.pending_stmts = outer_pending
+		stmts << t.make_assign_without_ownership_drop(target, cloned)
+	}
+}
+
 // mut_optional_param_payload_ref returns `a.value` when `rhs_id` is a `mut a ?T` parameter
 // whose body reads it as `?T` (mut_optional_view_param): the reference to the caller's
 // payload. A `mut` guard binding of it refers to the caller's payload, as in V 0.5.2, where
@@ -451,7 +480,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
 
 	then_id := t.child(node, 1)
 	mut then_children := []NodeId{}
-	t.preserve_guard_binding_mutability(node, value_decls)
+	t.finish_guard_binding(node, mut value_decls)
 	then_children << value_decls
 	then_children << blank_drops
 	then_children << t.guard_branch_stmts(then_id, guard_assignment_tail(tail, binding_names))
@@ -503,7 +532,7 @@ fn (mut t Transformer) expand_channel_receive_if_guard(node Node, lhs_name strin
 	if lhs_name != '_' {
 		then_children << t.make_guard_value_decls(lhs_name, t.make_ident(val_name), info.value_type)
 	}
-	t.preserve_guard_binding_mutability(node, then_children)
+	t.finish_guard_binding(node, mut then_children)
 	then_children << t.guard_branch_stmts(then_id, guard_assignment_tail(tail, [lhs_name]))
 	then_invalidated := t.reset_guard_smartcasts(smartcasts)
 	t.restore_var_types(saved_var_types)
@@ -672,9 +701,10 @@ fn (mut t Transformer) expand_map_index_if_guard(node Node, lhs_name string, inf
 	// never read, so skip the value dereference. If the value type is unresolved, the
 	// dereference would emit an invalid `void __discard = *(void*)ptr`.
 	if lhs_name != '_' {
-		then_children << t.make_guard_value_decls(lhs_name, value_expr, guard_value_type)
+		value := t.clone_map_guard_value(node, value_expr, guard_value_type, mut then_children)
+		then_children << t.make_guard_value_decls(lhs_name, value, guard_value_type)
 	}
-	t.preserve_guard_binding_mutability(node, then_children)
+	t.finish_guard_binding(node, mut then_children)
 	then_children << t.guard_branch_stmts(then_id, guard_assignment_tail(tail, [lhs_name]))
 	then_block := t.make_block_prefix_scope_drops(then_children)
 	then_invalidated := t.reset_guard_smartcasts(smartcasts)
@@ -693,6 +723,22 @@ fn (mut t Transformer) expand_map_index_if_guard(node Node, lhs_name string, inf
 	expanded << prelude
 	expanded << t.make_if(found_cond, then_block, else_block)
 	return expanded
+}
+
+// clone_map_guard_value copies the value that the guard `if mut v := m[k] {` reads if its block
+// changes `v` (see ownership_copy_changed_guard). The map still owns the original value.
+fn (mut t Transformer) clone_map_guard_value(if_node Node, value NodeId, typ u32, mut result []NodeId) NodeId {
+	guard := t.child_value(if_node, 0)
+	if guard.kind != .decl_assign || guard.children_count != 2 {
+		return value
+	}
+	source_id := t.child(guard, 1)
+	if !t.borrowed_projection_clone_required(source_id, typ) {
+		return value
+	}
+	cloned := t.make_borrowed_read_clone(source_id, value, typ)
+	t.drain_pending(mut result)
+	return cloned
 }
 
 fn (mut t Transformer) transform_map_index_if_guard_else_block(else_id NodeId, ptr_name string, value_type_id u32, tail GuardReturnTail) NodeId {
@@ -761,7 +807,7 @@ fn (mut t Transformer) expand_array_index_if_guard(node Node, lhs_name string, i
 	source_id := t.child(t.child_value(node, 0), 1)
 	value_expr = t.clone_found_value(source_id, value_expr, guard_value_type, mut then_children)
 	then_children << t.make_guard_value_decls(lhs_name, value_expr, guard_value_type)
-	t.preserve_guard_binding_mutability(node, then_children)
+	t.finish_guard_binding(node, mut then_children)
 	then_children << t.guard_branch_stmts(then_id, guard_assignment_tail(tail, [lhs_name]))
 	then_invalidated := t.reset_guard_smartcasts(smartcasts)
 	t.restore_var_types(saved_var_types)
@@ -1916,7 +1962,7 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node Node, target_name stri
 	if value_decls.len == 0 && lhs.value != '_' && value_type != flat.source_type_void {
 		value_decls << t.make_guard_value_decls(lhs.value, t.make_named_selector(tmp_name, 'value', value_type), value_type)
 	}
-	t.preserve_guard_binding_mutability(if_node, value_decls)
+	t.finish_guard_binding(if_node, mut value_decls)
 	then_block0 := t.if_value_branch_block(t.child(if_node, 1), target_name, target_type_id)
 	mut then_children := []NodeId{cap: int(t.a.nodes[then_block0].children_count) +
 		value_decls.len + blank_drops.len}
@@ -1970,9 +2016,10 @@ fn (mut t Transformer) build_map_index_if_value_guard_chain(if_node Node, lhs_na
 	mut then_children := []NodeId{}
 	if lhs_name != '_' {
 		ptr_value := t.make_prefix(.mul, t.make_cast(pointer_to(info.value_type), t.make_ident(ptr_name), pointer_to(info.value_type)))
-		then_children << t.make_guard_value_decls(lhs_name, ptr_value, info.value_type)
+		value := t.clone_map_guard_value(if_node, ptr_value, info.value_type, mut then_children)
+		then_children << t.make_guard_value_decls(lhs_name, value, info.value_type)
 	}
-	t.preserve_guard_binding_mutability(if_node, then_children)
+	t.finish_guard_binding(if_node, mut then_children)
 	then_block0 := t.if_value_branch_block(t.child(if_node, 1), target_name, target_type_id)
 	then_children << t.a.children_of(&t.a.nodes[then_block0])
 	then_block := t.make_block_prefix_scope_drops(then_children)
@@ -2025,7 +2072,7 @@ fn (mut t Transformer) build_array_index_if_value_guard_chain(if_node Node, lhs_
 		opt_name = t.new_temp('arr_opt')
 		opt_decl = t.make_decl_assign_typed(opt_name, t.make_index(array_expr, t.make_ident(index_name), info.value_type), info.value_type)
 	}
-	t.preserve_guard_binding_mutability(if_node, then_children)
+	t.finish_guard_binding(if_node, mut then_children)
 	then_block0 := t.if_value_branch_block(t.child(if_node, 1), target_name, target_type_id)
 	then_children << t.a.children_of(&t.a.nodes[then_block0])
 	then_block := t.make_block_prefix_scope_drops(then_children)
@@ -2806,9 +2853,22 @@ fn (t &Transformer) option_none_cmp_info(cond Node) ?IsExprInfo {
 		opt_id = rhs_id
 	}
 	if opt_id < 0 { return none }
+	opt := t.node_value(opt_id)
+	if opt.kind == .prefix && opt.op == .mul && opt.children_count == 1 {
+		// An already lowered comparison reads a captured `o` as `*o`.
+		storage_id := t.first_child(opt)
+		if t.is_option_value_storage(storage_id) { opt_id = storage_id }
+	}
 	ek := t.expr_key(opt_id)
 	if ek.len == 0 { return none }
-	mut expr_type := t.original_expr_type(opt_id)
+	if sc := t.find_smartcast(ek) {
+		// Testing an unwrapped option again must not select its payload twice.
+		if sc.sum_type_name == option_unwrap_marker_id
+			&& !t.is_optional_type_name(t.normalize_type_alias(sc.variant_name)) {
+			return none
+		}
+	}
+	mut expr_type := t.option_storage_value_type(opt_id, t.original_expr_type(opt_id))
 	if !t.is_optional_type_name(expr_type) {
 		if sc := t.find_smartcast(ek) {
 			expr_type = t.smartcast_target_type(sc)
@@ -2829,6 +2889,105 @@ fn (t &Transformer) option_none_cmp_info(cond Node) ?IsExprInfo {
 		variant_name:  base_id
 		sum_type_name: t.var_type_text_id(option_unwrap_marker)
 	}
+}
+
+// is_option_value_storage reports whether `id` names a `?T` variable kept behind a synthetic
+// `&?T`: a mutable capture or a local moved to the heap.
+fn (t &Transformer) is_option_value_storage(id NodeId) bool {
+	node := t.node_value(t.unwrap_parens(id))
+	return node.kind == .ident && t.pointer_value_rvalues[node.value]
+		&& has_shape(t.var_type(node.value), .pointer_option)
+}
+
+// option_storage_value_type returns the `?T` of a variable that is_option_value_storage
+// accepts and that can be narrowed, and `type_id` for every other expression. A variable whose
+// address is taken can change through that address, so it keeps its option type throughout.
+fn (t &Transformer) option_storage_value_type(id NodeId, type_id u32) u32 {
+	if !has_shape(type_id, .pointer_option) || !t.is_option_value_storage(id) { return type_id }
+	name := t.node_value(t.unwrap_parens(id)).value
+	if t.heaped_amp_locals[name] || t.aliased_option_captures[name] { return type_id }
+	return t.trim_pointer_type(type_id)
+}
+
+// collect_aliased_captures records the captures whose address the body `id` of a closure
+// takes, with `&name` or as a `mut name` argument. Nested closures have their own copies.
+fn (t &Transformer) collect_aliased_captures(id NodeId, captures []string, mut aliased map[string]bool) {
+	node := t.checked_node(id) or { return }
+	if node.kind == .fn_literal { return }
+	if node.kind == .ident {
+		if node.is_mut && node.value in captures { aliased[node.value] = true }
+		return
+	}
+	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
+		operand := t.node_value(t.unwrap_parens(t.first_child(&node)))
+		if operand.kind == .ident && operand.value in captures { aliased[operand.value] = true }
+	}
+	for i in 0 .. node.children_count {
+		t.collect_aliased_captures(t.child(&node, i), captures, mut aliased)
+	}
+}
+
+// end_option_unwraps_written_in ends the unwraps of option captures that the loop `id` can
+// replace with another option: a later iteration then starts without the narrowing.
+fn (mut t Transformer) end_option_unwraps_written_in(id NodeId) {
+	for sc in t.smartcast_stack.clone() {
+		if sc.sum_type_name == option_unwrap_marker_id && t.is_option_storage_name(sc.expr_name)
+			&& t.subtree_ends_option_unwrap(id, sc) {
+			t.invalidate_smartcast_key(sc.expr_name)
+		}
+	}
+}
+
+fn (t &Transformer) is_option_storage_name(name string) bool {
+	return t.pointer_value_rvalues[name] && has_shape(t.var_type(name), .pointer_option)
+}
+
+fn (t &Transformer) subtree_ends_option_unwrap(id NodeId, sc SmartcastContext) bool {
+	node := t.checked_node(id) or { return false }
+	if node.kind == .fn_literal { return false }
+	if node.kind == .assign && node.op == .assign {
+		lhs_count := t.multi_assign_lhs_count(node)
+		for i in 0 .. lhs_count {
+			lhs := t.node_value(t.multi_assign_lhs_id(node, i))
+			if lhs.kind == .ident && lhs.value == sc.expr_name
+				&& (lhs_count > 1 || node.children_count != 2
+					|| !t.option_payload_assignment_keeps_unwrap(sc, t.child(&node, 1))) {
+				return true
+			}
+		}
+	}
+	for i in 0 .. node.children_count {
+		if t.subtree_ends_option_unwrap(t.child(&node, i), sc) { return true }
+	}
+	return false
+}
+
+// invalidate_multi_assigned_options ends the unwraps of option captures among the targets of
+// a multiple assignment, which can store any option.
+fn (mut t Transformer) invalidate_multi_assigned_options(node Node) {
+	if t.smartcast_stack.len == 0 { return }
+	for i in 0 .. t.multi_assign_lhs_count(node) {
+		lhs_id := t.multi_assign_lhs_id(node, i)
+		if t.is_option_value_storage(lhs_id) { t.invalidate_smartcast_for_lvalue(lhs_id) }
+	}
+}
+
+// transform_defer_without_option_unwraps lowers a `defer`, whose body runs after later
+// writes to the option captures that are unwrapped at the `defer` itself.
+fn (mut t Transformer) transform_defer_without_option_unwraps(id NodeId, node Node) []NodeId {
+	mut kept := []SmartcastContext{cap: t.smartcast_stack.len}
+	for sc in t.smartcast_stack {
+		if sc.sum_type_name != option_unwrap_marker_id || !t.is_option_storage_name(sc.expr_name) {
+			kept << sc
+		}
+	}
+	if kept.len == t.smartcast_stack.len { return t.transform_defer_stmt(id, node) }
+	saved := t.save_guard_smartcasts()
+	t.clear_node_type_memo()
+	t.smartcast_stack = kept
+	result := t.transform_defer_stmt(id, node)
+	t.reset_guard_smartcasts(saved)
+	return result
 }
 
 // extract_else_branch_smartcasts returns smartcast contexts that apply to the

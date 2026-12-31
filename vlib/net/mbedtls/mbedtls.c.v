@@ -20,6 +20,14 @@ $if prod && opt_size ? {
 	#flag -Os
 }
 
+// V compiles these C sources without -flto, so by default the linker keeps every object
+// whole. With a section for each function and variable, it can drop the unused ones.
+$if linux && prod {
+	#flag -ffunction-sections
+	#flag -fdata-sections
+	#flag -Wl,--gc-sections
+}
+
 #flag @VEXEROOT/thirdparty/mbedtls/library/aes.o
 #flag @VEXEROOT/thirdparty/mbedtls/library/aesce.o
 #flag @VEXEROOT/thirdparty/mbedtls/library/aesni.o

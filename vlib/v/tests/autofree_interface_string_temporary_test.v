@@ -85,6 +85,17 @@ fn use_added(value Named) {
 	assert text == 'a ttt'
 }
 
+fn (n Number) bytes() []u8 {
+	return []u8{len: n.n, init: u8(65)}
+}
+
+fn use_mixed(value Named, n Number) {
+	text := n.bytes().bytestr() + value.name()
+	assert text == 'AAAttt'
+	reverse := value.name() + n.bytes().bytestr()
+	assert reverse == 'tttAAA'
+}
+
 fn use_interpolated(value Named) {
 	text := '<\${value.name()}|\${value.name()}>'
 	assert text == '<ttt|ttt>'
@@ -133,6 +144,9 @@ fn main() {
 	eprintln('BEGIN added')
 	use_added(text)
 	eprintln('END added')
+	eprintln('BEGIN mixed')
+	use_mixed(text, Number{3})
+	eprintln('END mixed')
 	eprintln('BEGIN interpolated')
 	use_interpolated(text)
 	eprintln('END interpolated')
@@ -169,7 +183,7 @@ fn test_autofree_interface_string_temporary() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['argument', 'length', 'compared', 'added', 'interpolated', 'stored',
+		for name in ['argument', 'length', 'compared', 'added', 'mixed', 'interpolated', 'stored',
 			'error_message', 'own_error'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')

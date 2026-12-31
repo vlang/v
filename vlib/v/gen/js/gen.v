@@ -710,7 +710,7 @@ fn (mut g Gen) is_intercepted_call(name string, cur_mod string) bool {
 			return false
 		}
 	}
-	if name in ['new_map', 'map__set', 'map__get', 'array_get', 'array_set'] {
+	if name in ['new_map', 'map__set', 'map__get', 'array_get', 'array_set', 'array_push'] {
 		return true
 	}
 	typepart, method, ok := split_qualified_name(name)
@@ -1852,6 +1852,14 @@ fn (mut g Gen) builtin_qualified_call(node flat.Node, name string) ?string {
 	if name == 'array__clone' && node.children_count == 2 {
 		return '${g.gen_expr(g.a.child(&node, 1))}.slice()'
 	}
+	// The transformer lowers an array literal to an empty array and one push
+	// for each element, and `a << x` to a push.
+	if empty := g.empty_array_call(node, name) {
+		return empty
+	}
+	if name == 'array_push' && node.children_count == 3 {
+		return '${g.gen_expr(g.a.child(&node, 1))}.push(${g.gen_expr(g.a.child(&node, 2))})'
+	}
 	if name == 'array_get' {
 		if node.children_count < 3 {
 			return none
@@ -1904,6 +1912,29 @@ fn (mut g Gen) builtin_qualified_call(node flat.Node, name string) ?string {
 		return 'String(${g.gen_expr(g.a.child(&node, 1))})'
 	}
 	return none
+}
+
+// empty_array_call returns the array for a call of an array allocator with a
+// length of 0. The capacity has no meaning in JavaScript, but its expression
+// can have side effects, so it is still evaluated.
+fn (mut g Gen) empty_array_call(node flat.Node, name string) ?string {
+	len_idx := match name {
+		'array_new' { 2 }
+		'__new_array', '__new_array_noscan', '__new_array_aligned' { 1 }
+		else { return none }
+	}
+	if node.children_count <= len_idx + 1 {
+		return none
+	}
+	len_node := g.a.child_node(&node, len_idx)
+	if len_node.kind != .int_literal || len_node.value != '0' {
+		return none
+	}
+	cap_id := g.a.child(&node, len_idx + 1)
+	if g.a.node(cap_id).kind in [.int_literal, .ident] {
+		return '[]'
+	}
+	return '(${g.gen_expr(cap_id)}, [])'
 }
 
 // builtin_qualified_method applies the builtin method table with an explicit

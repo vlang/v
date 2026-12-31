@@ -1195,9 +1195,7 @@ fn (t &Transformer) raw_const_type_name_for_expr(id NodeId) ?u32 {
 	if node.kind == .ident && (t.raw_var_type(node.value) != 0 || t.ident_compiles_to_global_symbol(node.value)) {
 		return none
 	}
-	name := t.expr_key(id)
-	if name.len == 0 { return none }
-	key := t.const_type_key_in_context(name, t.cur_module, t.cur_file) or { return none }
+	key := t.const_key_for_expr(id, t.cur_module, t.cur_file) or { return none }
 	typ := t.tc.const_types[key] or { return none }
 	return t.semantic_type_name(typ)
 }
@@ -3076,7 +3074,7 @@ fn (t &Transformer) static_assoc_ident_is_value(id NodeId) bool {
 	if !isnil(t.tc) && const_name in t.tc.const_types { return true }
 	if t.is_import_alias_ident(id) { return false }
 	return t.imported_global_name(name) != none
-		|| t.const_type_key_in_context(name, t.cur_module, t.cur_file) != none
+		|| t.const_key_for_ident(t.a.node(id), t.cur_module, t.cur_file) != none
 }
 
 // static_fn_value_name returns the static type method that a `Type.method` or
@@ -4165,6 +4163,20 @@ fn (t &Transformer) call_arg_iface_box_is_call_scoped(arg_node Node, param_type_
 		return false
 	}
 	return t.iface_header_call_param_borrows(call_name, call, param_idx)
+}
+
+// receiver_iface_box_is_call_scoped reports whether the receiver of `method_name` can be
+// boxed in an interface header that lives only for the call. Dispatching a method that the
+// interface declares hands only the concrete object to the method. A method with a body
+// (`fn (i &Iface) m()`) may keep the header, and a spawned call may outlive the frame.
+fn (t &Transformer) receiver_iface_box_is_call_scoped(method_name string, receiver_param_type u32) bool {
+	if t.in_spawn_expr || isnil(t.tc) || !is_pointer_type(receiver_param_type) { return false }
+	iface_name_id := t.resolve_interface_type_name(receiver_param_type)
+	if iface_name_id == 0 || method_name in t.call_param_types_decl_index { return false }
+	_ := t.tc.interface_method_signature_key(iface_name_id, method_name.all_after_last('.')) or {
+		return false
+	}
+	return true
 }
 
 // call_arg_is_undeclared_c_identifier reports whether the argument is `C.<name>`,
@@ -5323,15 +5335,7 @@ fn (mut t Transformer) transform_const_array_arg_for_param(arg_id NodeId, param_
 fn (t &Transformer) const_expr_for_arg(arg_id NodeId) ?NodeId {
 	if isnil(t.tc) || arg_id < 0 { return none }
 	node := t.node_value(arg_id)
-	if node.kind == .ident {
-		if t.var_type(node.value) != 0 { return none }
-		if qualifies_names(t.cur_module) {
-			if expr_id := t.const_expr_for_name('${t.cur_module}.${node.value}') {
-				return expr_id
-			}
-		}
-		return t.const_expr_for_name(node.value)
-	}
+	if node.kind == .ident { return t.const_expr_for_ident(arg_id) }
 	if is_selector(node) && !t.selector_const_base_is_value(node) {
 		base := t.first_child_node(node)
 		return t.const_expr_for_name_in_context('${base.value}.${node.value}', t.cur_module, t.cur_file)
@@ -8719,9 +8723,9 @@ fn (mut t Transformer) build_sum_str_chain(base NodeId, tag NodeId, sum_name_id 
 	mut then_stmts := t.take_pending_since(pending_start)
 	then_stmts << t.make_expr_stmt(value_text)
 	cond := t.make_infix(.eq, tag, t.make_int_literal(t.sum_type_index(sum_name_id, variant_comparison_type_id)))
-	then_block := t.make_block(then_stmts)
+	then_block := t.make_block_skip_scope_drops(then_stmts)
 	else_expr := t.build_sum_str_chain(base, tag, sum_name_id, sum_display, variants_ids.clone(), idx + 1)
-	else_block := t.make_block([t.make_expr_stmt(else_expr)])
+	else_block := t.make_block_skip_scope_drops([t.make_expr_stmt(else_expr)])
 	return t.make_typed_if(cond, then_block, else_block, flat.source_type_string)
 }
 
@@ -11646,7 +11650,7 @@ fn (mut t Transformer) mark_fixed_array_element_drops(typ_id u32, seen_ids []u32
 		t.mark_fixed_array_element_drops(value_type, visited)
 		return
 	}
-	method := if t.tc.autofree_mode { 'free' } else { 'drop' }
+	method := t.tc.destructor_method_name()
 	if signature := t.tc.concrete_method_signature_key(clean, method) {
 		t.mark_fn_used_name(signature)
 		return
@@ -12947,6 +12951,24 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 		t.selector_type_cache.generation++
 	}
 	t.fn_body_locals_in_scope = true
+	// The closure owns copies of its captures: writes in its body leave the narrowing of the
+	// enclosing variables in force.
+	mut outer_aliased_captures := t.aliased_option_captures.clone()
+	mut aliased_captures := map[string]bool{}
+	mut option_captures := []string{}
+	for capture_name in capture_names {
+		if has_shape(capture_types[capture_name] or { 0 }, .pointer_option) {
+			option_captures << capture_name
+		}
+	}
+	if option_captures.len > 0 {
+		for body_id in body_ids {
+			t.collect_aliased_captures(body_id, option_captures, mut aliased_captures)
+		}
+	}
+	t.aliased_option_captures = aliased_captures.move()
+	outer_smartcasts := t.save_guard_smartcasts()
+	mut outer_smartcast_events := t.smartcast_invalidation_event_ids.clone()
 	outer_entry := t.begin_fn_entry()
 	mut new_body := []NodeId{}
 	if capture_is_ref_param.len == 0 && capture_mut_pointer_params.len == 0 {
@@ -12968,6 +12990,9 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 		}
 		new_body << t.transform_stmts(lifted_body[synthetic_decl_count..])
 	}
+	t.aliased_option_captures = outer_aliased_captures.move()
+	t.reset_guard_smartcasts(outer_smartcasts)
+	t.smartcast_invalidation_event_ids = outer_smartcast_events.move()
 	entry_decls := t.end_fn_entry(outer_entry)
 	t.pending_stmts = outer_pending
 	t.fn_body_locals_in_scope = outer_locals_in_scope
@@ -16330,13 +16355,22 @@ fn (t &Transformer) raw_selector_field_type(id NodeId) ?u32 {
 		// The declaration's spelling names types through the owner's module, so
 		// another module would rebind a bare `[]Row` to its own (or a first-wins) `Row`.
 		// A struct declared in `main` has no module prefix, so it maps to `main`.
+		// Inside the owner's module, an import-relative `b.Face` can still name a
+		// sibling module `b` instead of the imported `a.b`, so use the canonical type
+		// there too. `shared` and `atomic` are only kept in the raw spelling.
 		owner_module := if is_dotted_type(owner_type_id) {
 			owner_syntax.qualifier()
 		} else {
 			source_type_id('main')
 		}
 		cur_module := if t.cur_module.len > 0 { t.cur_module } else { 'main' }
-		if owner_module != source_type_id(cur_module) { return canonical_id }
+		if owner_module != source_type_id(cur_module)
+			|| (canonical_id != raw_type_id
+				&& source_type_syntax(t.trim_pointer_type(canonical_id)).unqualified() == source_type_syntax(t.trim_pointer_type(raw_type_id)).unqualified()
+				&& !source_type_name(raw_type_id).contains('shared ')
+				&& !source_type_name(raw_type_id).contains('atomic ')) {
+			return canonical_id
+		}
 	}
 	return raw_type_id
 }
@@ -16402,8 +16436,13 @@ fn (t &Transformer) resolved_call_uses_receiver_type(base_id NodeId, receiver_ty
 // by-value receiver that the checker marked as a copy of borrowed storage (for example
 // `h.r.m()` through `h &Holder`) is cloned, because the callee owns and drops it.
 fn (mut t Transformer) receiver_base_for_resolved_method(base_id NodeId, method_name string, params []types.Type, receiver_param_type u32) NodeId {
+	outer_scoped_arg := t.call_scoped_iface_arg
+	if t.receiver_iface_box_is_call_scoped(method_name, receiver_param_type) {
+		t.call_scoped_iface_arg = base_id
+	}
 	base := t.receiver_base_for_resolved_method_value(base_id, method_name, params,
 		receiver_param_type)
+	t.call_scoped_iface_arg = outer_scoped_arg
 	if receiver_param_type == u32(0) || source_type_shape(receiver_param_type).has(.pointer) {
 		return base
 	}

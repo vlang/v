@@ -10934,7 +10934,25 @@ numeric value to be known to V; they are omitted for enums containing C-derived 
 
 #### <h4 id="comptime-attrs">.attributes</h4>
 
-You can read [Struct](#structs) attributes.
+You can read the attributes of functions, structs, enums, interfaces, sum types, and
+[type aliases](#type-aliases). An alias without attributes of its own has the attributes of
+its target. For an alias of another alias, the first declaration with attributes is used:
+
+```v
+@[deprecated: 'use Point']
+struct Pair {}
+
+type Coordinates = Pair
+
+fn main() {
+	$for attr in Coordinates.attributes {
+		println('${attr.name}: ${attr.arg}')
+	}
+}
+
+// Output:
+// deprecated: use Point
+```
 
 A nested `$for attr in field.attributes` iterates only the current field's attributes.
 Generic calls inside an attribute `$if` branch are instantiated only for matching attributes.

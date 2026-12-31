@@ -368,14 +368,12 @@ enum FloatLookup {
 	qualified
 	bare_alias
 	snapshot
-	snapshot_alias
 }
 
 fn (lookup FloatLookup) initializer(a &flat.FlatAst, init flat.NodeId) FloatLookup {
 	if lookup == .ordinary || int(init) < 0 || int(init) >= a.nodes.len { return .ordinary }
-	if lookup in [.snapshot, .snapshot_alias] {
-		return if a.node(init).kind == .ident { .snapshot_alias } else { .snapshot }
-	}
+	// Transform types an order snapshot. It resolves each name in the module that wrote it.
+	if lookup == .snapshot { return .snapshot }
 	return if a.node(init).kind == .ident { .bare_alias } else { .qualified }
 }
 
@@ -396,16 +394,7 @@ fn (g &Generator) inferred_float_storage(a &flat.FlatAst, id flat.NodeId, scope 
 		.ident {
 			context := state or { return .opaque }
 			file := g.node_source_file(node)
-			mut owner := if lookup in [.qualified, .snapshot] { g.modules[file] } else { scope }
-			// When typing an order snapshot, transform can also resolve a bare
-			// alias target by a unique suffix (const_type_key_in_context).
-			if lookup == .snapshot_alias && node.value !in g.module_constants[scope] {
-				if node.value in g.selective_imports[scope] { return .opaque }
-				owner = g.modules[file]
-				for other, constants in g.module_constants {
-					if other != owner && node.value in constants { return .opaque }
-				}
-			}
+			owner := if lookup in [.qualified, .snapshot] { g.modules[file] } else { scope }
 			if node.value in context.bindings || node.value in g.selective_imports[owner] {
 				return .opaque
 			}

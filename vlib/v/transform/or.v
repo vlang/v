@@ -2426,13 +2426,25 @@ fn (t &Transformer) or_err_is_fresh(body_id flat.NodeId) bool {
 	call := t.first_child_node(or_node)
 	if call.kind != .call || call.children_count == 0 { return false }
 	callee := t.a.child_node(call, 0)
-	// A function value can be any function.
-	if callee.kind == .ident && t.var_type(callee.value) != 0 { return false }
+	// A function value can be any function of its type.
+	if callee.kind == .ident && t.var_type(callee.value) != 0 {
+		return t.tc.ownership_fn_value_returns_fresh_errors(t.tc.parse_type(t.var_type(callee.value)))
+	}
 	if !(callee.kind == .ident && t.fresh_error_fns[callee.pos.id][callee.value])
-		&& !t.tc.ownership_call_returns_fresh_errors(t.first_child(or_node)) {
+		&& !t.tc.ownership_call_returns_fresh_errors(t.first_child(or_node))
+		&& !t.generic_call_returns_fresh_errors(t.first_child(or_node)) {
 		return false
 	}
 	return true
+}
+
+// generic_call_returns_fresh_errors is ownership_call_returns_fresh_errors for a call of a
+// generic function, which the checker does not resolve to a declaration.
+fn (t &Transformer) generic_call_returns_fresh_errors(call flat.NodeId) bool {
+	if !t.generic_fn_decls_ready { return false }
+	spec := t.generic_call_spec_cache[int(call)] or { return false }
+	decl := t.generic_fn_decls_cache[spec.decl_key] or { return false }
+	return t.tc.ownership_decl_returns_fresh_errors(int(decl.id))
 }
 
 // A path-specific cleanup runs before any earlier defer, which could still

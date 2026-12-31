@@ -4,6 +4,15 @@
 so you can listen on a port, connect to remote TCP/UDP services, and
 communicate with them.
 
+With `-ownership`, use `net.listen_tcp_owned` to close a listening socket when its owner
+leaves scope. The returned `net.OwnedTcpListener` supports `addr()`, `accept()`
+and an optional early `close()`. Close each accepted connection separately.
+The pointer returned by `net.listen_tcp` still requires an explicit `close()`.
+
+Use this owned handle with `-ownership` only. Under `-autofree`, even together with
+`-ownership`, moves are not checked, so the owner must not be copied: a copy keeps pointing
+to the listener after another owner frees it.
+
 `dial_tcp_with_deadline` shares one deadline across TCP connection attempts.
 Synchronous host name resolution may still take longer than the deadline.
 
@@ -49,6 +58,15 @@ are nonblocking and waits yield to the coroutine scheduler, so sibling coroutine
 On Linux, `net` waits park the coroutine on the goroutine runtime's epoll poller; other
 platforms and `net.unix` keep polling in 1 ms coroutine slices.
 
+With `-ownership`, `net.dial_tcp_owned(address)!` returns an `OwnedTcpConn` that uses `drop`
+for scope cleanup. Call `close()!` to release the connection explicitly and handle
+close errors. After close, `read`, `write` and `write_string` return an error.
+Repeated closes are harmless. The pointer returned by `net.dial_tcp` still requires explicit close.
+
+Use this owned handle with `-ownership` only. Under `-autofree`, even together with
+`-ownership`, moves are not checked, so the owner must not be copied: a copy keeps pointing
+to the connection after another owner frees it, and using it is not reported as an error.
+
 Networking APIs support `-autofree`. Invalid-port and timeout results own their error values,
 while preserving the messages and codes of the corresponding `net.err_*` constants.
 
@@ -58,6 +76,14 @@ refused connection, `err_connect_timed_out.code()` for a connection timeout, and
 retain the native socket diagnostics in their messages. When several resolved addresses fail,
 the returned code describes the last attempt. Address resolution and local bind errors retain
 their existing error codes. Read timeouts use `err_timed_out_code`, including mbedTLS reads.
+
+`listen_udp` and `dial_udp` return `!&UdpConn` in every build. The caller must close the socket.
+
+For automatic cleanup, migrate to `listen_udp_owned` or `dial_udp_owned` under `-ownership`
+without `-autofree`. These constructors return an `OwnedUdpConn`. Assignment moves ownership.
+The `addr`, `read`, `write` and `write_to` methods borrow the connection. Repeated `close()`
+calls are harmless. The owned API is unavailable with `-autofree`, even alongside `-ownership`,
+because moves are not checked there and a copied owner can close a reused socket descriptor.
 
 UDP multicast example:
 

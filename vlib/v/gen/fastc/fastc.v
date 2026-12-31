@@ -1138,8 +1138,9 @@ mut:
 }
 
 struct FastcRenderedExpression {
-	source string
-	typ    u32
+	source             string
+	typ                u32
+	is_raw_fixed_array bool
 }
 
 // FastcComparisonMemoEntry is a memoized comparison render. The key holds the
