@@ -1,5 +1,6 @@
 module main
 
+import math
 import os
 
 fn test_batch_file_boundaries() ! {
@@ -173,21 +174,28 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'println(i64(-9223372036854775809))':                                         'integer literal out of range'
 			'println(1e+)':                                                               'unsupported floating-point literal'
 			'println(1.2__3)':                                                            'unsupported floating-point literal'
-			'println(1e-20)':                                                             'unsupported floating-point literal'
+			'println(1e-37)':                                                             'unsupported floating-point literal'
 			'println(18446744073709551616.0)':                                            'unsupported floating-point literal'
 			'println(1.5 % 1.0)':                                                         'type mismatch'
 			'println(f64(true))':                                                         'type mismatch'
 			'type Millis = i64 fn main() { println(Millis(1).missing()) }':               'unknown name'
 			'println(i32(2147483648))':                                                   'integer literal out of range'
 			'println(i32(-2147483649))':                                                  'integer literal out of range'
+			'@[typedef] struct C.host_t { n u64 } fn main() {}':                          'unsupported signature'
+			'struct C.task_t {} fn main() {}':                                            'unsupported signature'
 			'type C.time_t = u32 fn main() {}':                                           'unsupported signature'
 			'fn C.time(&C.time_t) i64 fn main() { C.time(1) }':                           'invalid call arguments'
 			'fn C.a(&i32) fn main() { mut a := 0 C.a(&a) }':                              'invalid call arguments'
 			'fn f(n &int) { *n = 1 } fn main() {}':                                       'call requires an unsafe block'
+			'fn f(p voidptr) &u8 { return &u8(p) } fn main() {}':                         'call requires an unsafe block'
+			'fn f(p &u8) &u8 { return p + 1 } fn main() {}':                              'call requires an unsafe block'
+			'fn f(n &int) voidptr { return voidptr(n) } fn main() {}':                    'call requires an unsafe block'
 			'println(i16(-32769))':                                                       'integer literal out of range'
 			'println(i16(32768))':                                                        'integer literal out of range'
 			'println(u16(65536))':                                                        'integer literal out of range'
 			'fn C.a(&C.Foo) i32 fn C.a(&C.Bar) i32 fn main() {}':                         'duplicate function'
+			'fn C.a(&int) int fn C.a(&i32) i32 fn main() {}':                             'duplicate function'
+			'fn C.a(int) int fn C.a(u32) i32 fn main() {}':                               'duplicate function'
 			'fn C.a(i32) i32 fn C.a(i32) i64 fn main() {}':                               'duplicate function'
 			'fn C.a(i32, v ...int) fn C.a(i32, v ...voidptr) fn main() {}':               'duplicate function'
 			'fn C.a(voidptr) fn main() { n := 0 C.a(&n) }':                               'invalid call arguments'
@@ -304,9 +312,27 @@ fn test_metal_self_rebuilds_from_source() ! {
 		path_run := os.exec([os.join_path(root_dir, 'path_program')])
 		assert path_run.exit_code == 0, path_run.output
 		assert path_run.output.trim_space() == os.join_path(os.real_path(root_dir), 'vlib')
+		os.write_file('payload.txt', r'@VEXEROOT $unused \n')!
+		os.write_file(os.join_path(root_dir, 'embed.v'), r"println($embed_file('@VEXEROOT/payload.txt').to_string())")!
+		embed := os.exec([second, '-o', 'embedded', os.join_path(root_dir, 'embed.v')])
+		assert embed.exit_code == 0, embed.output
+		os.rm('payload.txt')!
+		assert os.exec(['./embedded']).output.trim_space() == r'@VEXEROOT $unused \n'
+		missing_embed := os.exec([second, '-o', 'embedded.o', os.join_path(root_dir, 'embed.v')])
+		assert missing_embed.exit_code != 0
+		assert missing_embed.output.contains('cannot load embedded file'), missing_embed.output
 		// Compare standalone selection against the regular V directory filter.
 		os.mkdir('platform')!
-		os.write_file('platform/main.v', 'module main\nfn main() { println(target() + fallback()) }')!
+		// A small import fits the initial buffers. Cross a page boundary
+		// with the next module, then reuse the grown buffers for the leaf.
+		os.mkdir('platform/outer')!
+		os.mkdir('platform/inner')!
+		os.mkdir('platform/leaf')!
+		os.write_file('platform/leaf/value.v', 'module leaf\npub fn value() int { return 3 }')!
+		os.write_file('platform/inner/value.v', 'module inner\nimport leaf\n//' + 'x'.repeat(16384) +
+			'\npub fn value() int { return leaf.value() }')!
+		os.write_file('platform/outer/value.v', 'module outer\nimport inner\npub fn value() int { return inner.value() }')!
+		os.write_file('platform/main.v', 'module main\nimport outer\nfn main() { println(target() + fallback() + outer.value()) }')!
 		os.write_file('platform/target_darwin.c.v', 'module main\nfn target() int { return 1 }')!
 		os.write_file('platform/fallback_default.v', 'module main\nfn fallback() int { return 2 }')!
 		for file in ['target_default.v', 'target_linux.c.v', 'target_freebsd.v', 'target_amd64.v',
@@ -463,6 +489,91 @@ fn main() {
 	}
 }
 
+fn test_metal_selective_imports_are_file_local() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_selective_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'lib', 'maths'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.mkdir(os.join_path(dir, 'after'))!
+		os.mkdir(os.join_path(dir, 'wrapper'))!
+		os.write_file(os.join_path(dir, 'lib', 'maths', 'calc.v'), 'module maths
+
+pub struct Entry {
+pub:
+	value int
+}
+
+pub enum Kind {
+	low
+	high
+}
+
+pub type Count = i32
+pub fn add(x int) int { return x + 3 }
+pub fn twice(x int) int { return x * 2 }
+pub fn identity[T](x T) T { return x }
+pub const base = 5
+fn hidden() int { return 0 }
+')!
+		os.write_file(os.join_path(dir, 'after', 'after.v'), 'module after
+fn init() { println(11) }
+pub fn result() int { return 4 }
+')!
+		os.write_file(os.join_path(dir, 'wrapper', 'wrapper.v'), 'module wrapper
+import lib.maths { add, twice, Entry, Kind, Count, identity, }
+import after
+fn init() { println(12) }
+fn value(e Entry) int { return e.value }
+pub fn total() int {
+	item := Entry{value: twice(add(maths.base))}
+	println(Kind.high == maths.Kind.high)
+	println(identity[int](19))
+	println(int(Count(9)))
+	return value(item) + after.result()
+}
+')!
+		file := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(file, 'module main
+import wrapper { total }
+import lib.maths { add }
+fn main() {
+	println(total())
+	println(maths.twice(add(1)))
+}
+')!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '11\n12\ntrue\n19\n9\n20\n8'
+		os.write_file(os.join_path(dir, 'other.v'), 'module main\nfn other() int { return add(0) }')!
+		mut rejected := false
+		build(dir, program + '.o') or {
+			assert err.msg().contains('unknown name'), err.msg()
+			rejected = true
+		}
+		assert rejected
+		for source, diagnostic in {
+			'import lib.maths { hidden }':                                       'unknown name'
+			'import lib.maths { missing }':                                      'unknown name'
+			'import lib.maths { base }':                                         'unknown name'
+			'import lib.maths { add, add }':                                     'duplicate function'
+			'import lib.maths { add }\nfn add() {}':                             'duplicate function'
+			'import lib.maths { }':                                              'invalid module or function declaration'
+			'import lib.maths { add twice }':                                    'invalid module or function declaration'
+			'import lib.maths { add':                                            'invalid module or function declaration'
+			'import lib.maths { add }\nimport after\nfn bad() { after.add(1) }': 'unknown name'
+		} {
+			os.write_file(file, 'module main\n${source}\nfn main() {}')!
+			build(file, program + '.o') or {
+				assert err.msg().contains(diagnostic), '${source} gave ${err}'
+				continue
+			}
+			assert false, 'accepted ${source}'
+		}
+	}
+}
+
 // Exercise compiler code as checked in, including its original signatures and bodies.
 fn launcher_function(file string, name string) !string {
 	return source_block(os.read_file(os.join_path(@VMODROOT, 'cmd', 'v', file))!, 'fn ${name}(')
@@ -587,6 +698,12 @@ fn main() ! {
 			"fn C.atoi(&char) int fn main() { println(C.atoi('123')) }",
 			"fn C.atoi(&char) int fn main() { s := '123' println(C.atoi(&char(s.str))) }",
 			r'fn main() { $if (macos && arm64 { println(1) } }',
+			'module main\n#flag @VEXEROOT/../bad.o\nfn main() {}',
+			'module main\n#flag @VEXEROOT/input.c\nfn main() {}',
+			'module main\n#flag @VEXEROOT/input.o -flag\nfn main() {}',
+			'fn consume(p &i64) {} fn wrong(p &u64) { consume(p) } fn main() {}',
+			'const C.memory_order_relaxed u32 fn main() {}',
+			'const C.unknown_memory_order i32 fn main() {}',
 			'module main\n#flag darwin @VEXEROOT/../bad.o\nfn main() {}',
 			'module main\n#flag darwin @VEXEROOT/input.c\nfn main() {}',
 			'module main\n#flag darwin @VEXEROOT/input.o -flag\nfn main() {}',
@@ -614,6 +731,7 @@ fn main() ! {
 			'struct Item {} fn main() { x := ?Item(none) y := x or { 1 } }',
 			'struct Item {} fn main() { x := ?Item(none) println(x.value) }',
 			'fn main() { ch := chan bool{} ch <- 2 }',
+			'fn main() { mut m := map[u64]chan bool{} m[u64(9)] = chan int{} }',
 			'fn main() { ch := chan int{cap: false} }',
 			'fn main() { n := 1 println(<-n) }',
 			'fn worker() {} fn main() { job := spawn worker() println(job.wait()) }',
@@ -649,6 +767,13 @@ fn main() ! {
 			'interface Task { run() } fn f(t Task) { t.missing() } fn main() {}',
 			'interface Task { run() } fn main() { x := Task(3) }',
 			'interface Task { run() } fn f(t Task) { t.run(1) } fn main() {}',
+			'interface Task { mut: run() } fn f(t Task) { t.run() } fn main() {}',
+			'interface Task { mut: @[unsafe] run() } fn f(mut t Task) { t.run() } fn main() {}',
+			'interface Task { mut: run() } struct Work {} @[unsafe] fn (mut w Work) run() {} fn main() { mut t := Task(Work{}) }',
+			'interface Task { mut: run() mut: next() } fn main() {}',
+			'interface Task { mut: } fn main() {}',
+			'interface Task { @[unsafe] } fn main() {}',
+			'interface Task { mut: run(n int) } struct Work {} fn (mut w Work) run(mut n int) {} fn main() { mut t := Task(Work{}) }',
 			"const values = {'a': ['x'], 'b': [2]} fn main() {}",
 			"const values = {'a': ['x'], 'b': 'x'} fn main() {}",
 			'module main\n#flag @VMODROOT/../bad.c\nfn main() {}',
@@ -664,6 +789,14 @@ fn main() ! {
 			'fn bad(buffer array) {} fn main() {}',
 			'fn main() { println(1__234) }',
 			'fn main() { println(123_) }',
+			'fn main() { println(u64(0x_1)) }',
+			'fn main() { println(u64(0x1__2)) }',
+			'fn main() { println(u64(0x1_)) }',
+			'fn main() { println(u64(0o_1)) }',
+			'fn main() { println(u64(0o7__5)) }',
+			'fn main() { println(u64(0o7_)) }',
+			'fn main() { println(u64(0o7_8)) }',
+			'fn main() { println(u64(0x1_0000_0000_0000_0000)) }',
 			'struct C.timespec { tv_sec i32 tv_nsec int } fn main() {}',
 			'struct C.tm { tm_sec i32 } fn main() {}',
 			'struct C.timeval { tv_sec i64 tv_usec i64 } fn main() {}',
@@ -676,15 +809,41 @@ fn main() ! {
 			'fn main() { t := C.timespec{0} }',
 			'fn main() { t := C.timespec{0, true} }',
 			'@[if race ?] fn bad() int { return 1 } fn main() {}',
+			'@[if race ? || vrace] fn bad() {} fn main() {}',
+			'@[if race ? ||] fn bad() {} fn main() {}',
 			'fn C.bad(fd i32, n ...int) fn main() { C.bad(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17) }',
 			'struct C.Bad { a [0]char } fn main() {}',
 			'struct C.Bad { a [2]string } fn main() {}',
 			'fn C.use(&&char) fn main() { a := []&char{} C.use(a) }',
 			'fn C.first() &C.File fn main() { println(C.first().len) }',
 			'fn init(n int) {} fn main() {}',
+			'struct Box[T] { x T } fn main() { b := Box{ x: 1 } }',
+			'struct Box[T] { x T } fn main() { b := Box[int, int]{ x: 1 } }',
+			'struct Box[T] { x T } fn main() { b := Box[Missing]{} }',
+			'struct Box[T] { x T } fn main() { b := Box[int]{ x: true } }',
+			'struct Box[T] { x T } fn f(x Box[int]) {} fn main() { f(Box[bool]{}) }',
+			'struct Pair[T, T] {} fn main() {}',
+			'struct Box[T] { x T } fn (b Box[T]) get() T { return b.x } fn main() { b := Box[int]{} println(b.get()) }',
+			'fn f[K, V]() {} fn main() { f[int, int]() }',
+			'struct Box[T] {} fn make_box[T]() Box[T] { return Box[T]{} } fn main() { b := make_box[int]() }',
+			'struct Box[T] { x []T ] fn main() {}',
+			'const bits = 32 fn main() { println(u32(1) << bits) }',
+			'const bits = 1 fn main() { bits := 2 println(1 << bits) }',
 			'fn id[T](x T) T { return x } fn main() { println(id[int](true)) }',
 			'fn id[T](x T) T { return x } fn main() { println(id(1)) }',
 			'fn id[T](x T) T { return x } fn main() { println(id[Missing](1)) }',
+			'type Amount = uint | int fn read[T Amount](x T) T { return x } fn main() { println(read[u64](u64(1))) }',
+			'type Amount = u64 | int fn read[T Amount](x T) T { return x } fn main() { println(read[uint](uint(1))) }',
+			'type Amount = int | i64 fn read[T Amount](x T) T { return x } fn main() { println(read[isize](isize(1))) }',
+			'type Amount = f32 | f64 fn read[T Amount](x T) T { return x } fn main() { println(read[int](1)) }',
+			"type Amount = int | f32 fn read[T Amount](x T) T { return x } fn call[T](x T) T { return read[T](x) } fn main() { println(call[string]('text')) }",
+			'fn unused[T Missing](x T) T { return x } fn main() {}',
+			'struct Amount {} fn unused[T Amount](x T) T { return x } fn main() {}',
+			'type Amount = isize | isize fn main() {}',
+			'type Amount = uint | uint fn main() {}',
+			'type Amount = int | i64 fn main() { x := Amount(isize(1)) }',
+			'type Amount = int | f64 fn main() { x := Amount(f32(1.0)) }',
+			'type Amount = uint | int fn main() { x := Amount(u64(1)) }',
 			'fn bad[T](x T) T { return false } fn main() { println(bad[int](1)) }',
 			'fn bad[T](x T) T { return missing() } fn main() { println(bad[int](1)) }',
 			'enum Bad { x = C.unknown } fn main() {}',
@@ -694,15 +853,43 @@ fn main() ! {
 			'fn main() { println(u32(1) << 32) }',
 			'fn main() { println(u64(1) << 64) }',
 			'fn C.test(&i32) fn main() { mut a := u64(0) C.test(&a) }',
+			'fn bad(pt ...voidptr) {} fn main() { bad(...[1, 2]) }',
+			"fn bad(pt ...voidptr) {} fn main() { bad('unexpected') }",
 			'fn C.test(&i32) fn main() { a := [2]i32{} C.test(&a[0]) }',
 			'fn init() {} fn main() { init() }',
 			'fn main() { a := [2]u8{} p := unsafe { voidptr(&a[0]) } }',
 			'fn main() { a := [2]u64{} p := &a[0] }',
 			'fn main() { p := unsafe { voidptr(1) } }',
 			'__global a = [2]u64{} fn main() {}',
-			'@[has_globals] module main __global a [32769]u8 fn main() {}',
+			'@[has_globals] module main __global a [131073]u8 fn main() {}',
+			'@[aligned: 0] struct Bad {} fn main() {}',
+			'@[aligned: 12] struct Bad {} fn main() {}',
+			'@[aligned: 8192] struct Bad {} fn main() {}',
+			'@[aligned: 32] fn main() {}',
+			'struct Loop { slots [1]Loop } fn main() {}',
+			'union Empty {} fn main() {}',
+			'union Bad { text string } fn main() {}',
+			'union Bad { x u8 = 1 } fn main() {}',
+			'union Bad { x int x u32 } fn main() {}',
+			'union Bad { x bool y u64 } fn main() { v := Bad{x: true, y: u64(1)} }',
+			'union Bits { x u8 } fn main() { mut b := Bits{} b.x = u8(1) }',
+			'union Bits { mut: x u8 } fn main() { b := Bits{} b.x = u8(1) }',
+			'union Bits { x u8 } fn main() { b := Bits{x: true} }',
+			'union Bits { x u8 } fn main() { b := Bits{} println(b.y) }',
+			r'fn bad[T]() { $if T is Unknown { println(1) } } fn main() { bad[int]() }',
+			r'fn bad[T]() { $if U is int { println(1) } } fn main() { bad[int]() }',
+			'struct Bad { ptr &u32 = nil } fn main() {}',
+			'struct Bad { ptr voidptr = nil } fn main() {}',
+			'struct Item {} fn main() { a := [4097]Item{} }',
+			'struct Item {} struct Other {} fn main() { mut a := [2]Item{} a[1] = Other{} }',
+			'struct Item {} fn main() { a := [2]Item{} p := &a[0] }',
+			'const bits = 18 const count = 1 << bits fn main() { a := [count]int{} }',
+			'const count = 3 << 16 fn main() { a := [count]int{} }',
+			'const bits = 33 fn main() { println(u32(1) >> (32 - bits)) }',
+			'const bits = 0 fn main() { println(u64(1) >> (64 - bits)) }',
+			'struct Item { n int } fn main() { a := [2]Item{} p := unsafe { &a[0].n } }',
 			'const n = 0 fn main() { a := [n]int{} }',
-			'const n = 32769 fn main() { a := [n]int{} }',
+			'const n = 131073 fn main() { a := [n]int{} }',
 			'fn main() { a := [missing]u8{} }',
 			'fn main() { a := i8(-129) }',
 			'fn main() { a := i8(128) }',
@@ -712,6 +899,8 @@ fn main() ! {
 			'const a = [1, 2] fn main() { a[0] = 1 }',
 			"fn C.open(s &char, flags i32, mode ...int) i32 fn main() { C.open(c'.', 0, true) }",
 			'fn C.ioctl(fd i32, request u64, args ...voidptr) i32 fn main() { C.ioctl(0, u64(1), 42) }',
+			'fn C.atomic_load_ptr(voidptr) int fn main() {}',
+			'fn C.atomic_store_ptr(voidptr, int) fn main() {}',
 			'@[typedef] struct VRecord {} fn main() {}',
 			'struct C.Opaque { x int } fn main() { value := C.Opaque{} }',
 			'struct C.Opaque { x int } fn C.first() &C.Opaque fn main() { println(C.first().x) }',
@@ -735,9 +924,12 @@ fn test_metal_required_fields_and_c_pointer_defaults() ! {
 		assert signature.len == 1
 		input := os.join_path(dir, 'main.c.v')
 		program := os.join_path(dir, 'required')
+		channels := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'channels.c.v'))!
+		subscription := source_block(channels, 'struct Subscription')!
 		// Exercise required fields on both sides of the 32-field boundary.
 		padding := []string{len: 31, init: 'padding${index} int'}.join('\n')
-		decl := 'module main\n' + signature[0] + '\n' + source_block(src, 'struct ZoneinfoLoaderNode')! + '
+		decl := 'module main\n' + signature[0] + '\n' + source_block(src, 'struct ZoneinfoLoaderNode')! + subscription + '
+struct Semaphore {}
 struct Pair {
 	node ZoneinfoLoaderNode @[required]
 	${padding}
@@ -752,12 +944,15 @@ fn main() {
 	pair := Pair{value: 3, node: ZoneinfoLoaderNode{loader: load}}
 	println(pair.value)
 	println(pair.node.next == unsafe { nil })
+	sub := Subscription{}
+	println(sub.state == unsafe { nil })
+	println(sub.prev == unsafe { nil })
 }
 ')!
 		build(input, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '3\ntrue'
+		assert run.output.trim_space() == '3\ntrue\ntrue\ntrue'
 		for expr in ['ZoneinfoLoaderNode{}', 'Pair{value: 3}',
 			'Pair{node: ZoneinfoLoaderNode{loader: load}}', 'Pair{value: 3, node: ZoneinfoLoaderNode{}}'] {
 			os.write_file(input, decl + 'fn main() { x := ${expr} }')!
@@ -768,6 +963,312 @@ fn main() {
 		os.write_file(plain, 'struct Node { next &Node = nil } fn main() {}')!
 		build(plain, program) or { return }
 		assert false, 'accepted bare nil outside a .c.v file'
+	}
+}
+
+fn test_metal_builtin_channel_state() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_chanstate_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'states')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'channels.c.v'))!
+		mut wrappers := 'module main\n'
+		for name in ['try_push', 'try_push_priv', 'pop', 'try_pop', 'try_pop_priv'] {
+			wrappers += source_block(src, 'fn (mut ch Channel) ${name}(')!
+		}
+		// Keep the real wrappers and control the transaction results in the two helpers.
+		os.write_file(input, wrappers + '
+struct Channel {
+mut:
+	state ChanState = .not_ready
+}
+
+fn (mut ch Channel) try_push_impl(src voidptr, no_block bool) ChanState {
+	if no_block { return ch.state }
+	return .closed
+}
+fn (mut ch Channel) try_pop_impl(dest voidptr, no_block bool) ChanState {
+	if no_block { return ch.state }
+	return .success
+}
+fn maybe(block bool) ?ChanState {
+	if block { return none }
+	return ChanState.success
+}
+fn code(state ChanState) int {
+	return match state {
+		.success { 10 }
+		.not_ready { 20 }
+		.closed { 30 }
+	}
+}
+fn main() {
+	mut ch := Channel{}
+	println(int(ChanState.success))
+	println(int(ChanState.not_ready))
+	println(int(ChanState.closed))
+	println(code(.success))
+	println(code(ch.try_push(unsafe { nil })))
+	ch.state = .closed
+	println(code(ch.try_pop(unsafe { nil })))
+	println(ch.pop(unsafe { nil }))
+	println(ch.state == ChanState.closed)
+	println((maybe(true) or { ChanState.closed }) == .closed)
+	queue := chan ChanState{cap: 1}
+	queue <- ChanState.not_ready
+	result := <-queue
+	println(result == .not_ready)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		// Use the host V compiler's builtin ordinals as the reference.
+		assert run.output.trim_space().split_into_lines() == [
+			int(ChanState.success).str(),
+			int(ChanState.not_ready).str(),
+			int(ChanState.closed).str(),
+			'10',
+			'20',
+			'30',
+			'true',
+			'true',
+			'true',
+			'true',
+		]
+		for source in [
+			'fn main() { v := ChanState.missing }',
+			'fn f() ChanState { return .missing } fn main() {}',
+			'fn f() ChanState { return 0 } fn main() {}',
+			'enum Other { closed } fn f() ChanState { return Other.closed } fn main() {}',
+			'fn main() { match ChanState.closed { .success {} .closed {} } }',
+			'fn main() { match ChanState.closed { .closed {} .closed {} else {} } }',
+			'fn main() { s := ChanState.closed s.missing() }',
+		] {
+			os.write_file(input, source)!
+			build(input, program) or { continue }
+			assert false, 'unexpectedly accepted ${source}'
+		}
+	}
+}
+
+fn test_metal_integer_constant_field_defaults() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_waiter_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'waiter')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'channels.c.v'))!
+		scanning := src.split_into_lines().filter(it.starts_with('const select_state_scanning ='))
+		assert scanning.len == 1
+		os.write_file(input, 'module main\n' + scanning[0] + '\n' +
+			source_block(src, 'struct SelectWaiter')! + '
+struct Semaphore {}
+struct Bounds {
+	low i16 = lower
+	high u64 = upper
+}
+const lower = i16(-42)
+const upper = u64(4294967297)
+fn main() {
+	waiter := &SelectWaiter{}
+	println(waiter.state)
+	println(waiter.state == select_state_scanning)
+	bounds := Bounds{}
+	println(bounds.low)
+	println(bounds.high)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '4294967295\ntrue\n-42\n4294967297'
+		for decl in ['const x = i32(-1)', 'const x = u64(1)', 'fn x() u32 { return u32(1) }', ''] {
+			os.write_file(input, '${decl}\nstruct Bad { value u32 = x } fn main() {}')!
+			build(input, program) or { continue }
+			assert false, 'unexpectedly accepted ${decl}'
+		}
+	}
+}
+
+fn test_metal_subscription_links() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_links_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'queue')
+		channels := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'channels.c.v'))!
+		decl := 'module main\n' + source_block(channels, 'struct Subscription')! +
+			source_block(channels, 'fn append_subscription(')!
+		os.write_file(input, decl + '
+struct Semaphore {}
+struct Queue {
+mut:
+	head &Subscription = nil
+}
+fn main() {
+	queue := &Queue{}
+	first := &Subscription{index: u32(1)}
+	second := &Subscription{index: u32(2)}
+	third := &Subscription{index: u32(3)}
+	unsafe {
+		append_subscription(&queue.head, first)
+		append_subscription(&queue.head, second)
+		append_subscription(&queue.head, third)
+		println(queue.head.index)
+		println(queue.head.nxt.index)
+		println(queue.head.nxt.nxt.index)
+		println(third.nxt == nil)
+		println(first.prev == voidptr(&queue.head))
+		println(second.prev == voidptr(&first.nxt))
+		link := &&Subscription(second.prev)
+		println((*link).index)
+		*link = third
+		println(first.nxt.index)
+	}
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '1\n2\n3\ntrue\ntrue\ntrue\n2\n3'
+		for body in [
+			'p := &node.nxt',
+			'unsafe { p := &&Subscription(1) }',
+			'unsafe { p := &&Subscription(node) }',
+			'unsafe { p := &node.nxt accept_other(p) }',
+			'unsafe { x := &Frozen{} p := &x.head }',
+			'unsafe { x := &Frozen{} x.head = node }',
+			'node.nxt = node',
+			'unsafe { p := &node.index }',
+			'unsafe { p := &node.prev }',
+			'unsafe { p := &node.nxt *p = &Semaphore{} }',
+			'unsafe { p := &node.nxt *p = p }',
+			'unsafe { value := Subscription{} p := &value.nxt }',
+			'unsafe { p := &node.nxt append_subscription(p, &Semaphore{}) }',
+			'unsafe { p := &node.nxt println(*p == 1) }',
+			'p := unsafe { &node.nxt } *p = node',
+			'p := unsafe { &node.nxt } v := *p',
+		] {
+			os.write_file(input, decl + '
+struct Semaphore {}
+struct Frozen { head &Subscription = nil }
+fn accept_other(p &&Semaphore) {}
+fn main() { node := &Subscription{} ${body} }
+')!
+			build(input, program) or { continue }
+			assert false, 'unexpectedly accepted ${body}'
+		}
+	}
+}
+
+fn test_metal_channel_atomic_slots() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_atomic_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'channel')
+		lib := os.join_path(@VMODROOT, 'vlib', 'sync')
+		channels := os.read_file(os.join_path(lib, 'channels.c.v'))!
+		atomics := os.read_file(os.join_path(lib, 'stdatomic', '1.declarations.c.v'))!
+		signatures := atomics.split_into_lines().filter(it.starts_with('fn C.atomic_load_ptr(')
+			|| it.starts_with('fn C.atomic_store_ptr('))
+		assert signatures.len == 2
+		decl := 'module main\n@[noalloc]\n' + signatures.join('\n@[noalloc]\n') + '\n' +
+			source_block(channels, 'struct Subscription')! +
+			source_block(channels, 'fn append_subscription(')! +
+			'@[typedef]\npub struct C.atomic_uintptr_t {}\n' + source_block(channels, 'pub struct Channel {')!
+		os.write_file(input, decl + '
+struct Semaphore {}
+struct SpinLock {}
+fn main() {
+	ch := &Channel{write_sub_mtx: &SpinLock{}, read_sub_mtx: &SpinLock{}}
+	node := &Subscription{index: u32(5)}
+	println(ch.close_err is none)
+	println(ch.close_err !is none)
+	println(ch.close_err.msg().len)
+	println(ch.close_err.code())
+	unsafe {
+		append_subscription(&ch.read_subscriber, node)
+		println(ch.read_subscriber.index)
+		println(C.atomic_load_ptr(&voidptr(&ch.read_adr)) == nil)
+		C.atomic_store_ptr(&voidptr(&ch.read_adr), voidptr(node))
+		println(C.atomic_load_ptr(&voidptr(&ch.read_adr)) == voidptr(node))
+		println(C.atomic_load_ptr(&voidptr(&ch.write_adr)) == nil)
+		C.atomic_store_ptr(&voidptr(&ch.read_adr), nil)
+		println(C.atomic_load_ptr(&voidptr(&ch.read_adr)) == nil)
+	}
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nfalse\n0\n0\n5\ntrue\ntrue\ntrue\ntrue'
+		for body in [
+			'v := ch.read_adr',
+			'ch.read_adr = nil',
+			'C.atomic_load_ptr(&voidptr(&ch.cap))',
+			'C.atomic_store_ptr(&voidptr(&ch.write_adr), 3)',
+			'C.atomic_store_ptr(&voidptr(&ch.read_subscriber), nil)',
+			'C.atomic_load_ptr(nil)',
+			'x := &Frozen{} C.atomic_store_ptr(&voidptr(&x.p), nil)',
+		] {
+			os.write_file(input, decl + '
+struct Semaphore {}
+struct SpinLock {}
+struct Frozen { p C.atomic_uintptr_t }
+fn main() {
+	ch := &Channel{write_sub_mtx: &SpinLock{}, read_sub_mtx: &SpinLock{}}
+	unsafe { ${body} }
+}
+')!
+			build(input, program) or { continue }
+			assert false, 'unexpectedly accepted ${body}'
+		}
+	}
+}
+
+fn test_metal_disabled_channel_hooks() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_hooks_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'hooks')
+		channels := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'channels.c.v'))!
+		mut source := 'module main\n'
+		for name in ['sync', 'release', 'acquire'] {
+			source += source_block(channels, '@[if race ? || vrace ?]\nfn race_${name}_on(')!
+		}
+		os.write_file(input, source + '
+@[if debug ? && trace ?]
+fn log_values(a int, b voidptr) { unavailable() }
+fn address() voidptr {
+	println(9)
+	return unsafe { nil }
+}
+fn main() {
+	race_sync_on(address())
+	race_release_on(address())
+	race_acquire_on(address())
+	log_values(1, address())
+	println(42)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '42'
+		for args in ['1', '', 'unsafe { nil }, 2'] {
+			os.write_file(input, source + 'fn main() { race_sync_on(${args}) }')!
+			build(input, program) or { continue }
+			assert false, 'unexpectedly accepted race_sync_on(${args})'
+		}
 	}
 }
 
@@ -1209,6 +1710,101 @@ fn main() {
 	}
 }
 
+fn test_metal_scalar_unions_and_type_predicates() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_unions_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		tls := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'tls.v'))!
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, tls.replace_once('module sync', 'module main') + r"
+fn describe[T]() string {
+	$if T is uint {
+		return 'native ${T.name}'
+	} $else $if T is u64 {
+		return 'fixed ${T.name}'
+	} $else {
+		return 'other ${T.name}'
+	}
+}
+fn forward[T]() string {
+	return describe[T]()
+}
+fn exercise() ! {
+	unsafe {
+		mut f := DataConversion{f_u64: u64(0x1122334455667788)}
+		original := f
+		f.f_u8 = u8(255)
+		println(f.f_i8)
+		println(f.f_u16)
+		println(f.f_u64 == u64(0x11223344556677ff))
+		println(original.f_u64 == u64(0x1122334455667788))
+		f.f_i16 = i16(-2)
+		println(f.f_i16)
+		println(f.f_u32 == u32(0x5566fffe))
+		f.f_f32 = f32(1.5)
+		println(f.f_u32 == u32(0x3fc00000))
+		f.f_f64 = 2.5
+		println(f.f_u64 == u64(0x4004000000000000))
+	}
+	p := convert_t_to_voidptr[i16](i16(-7))!
+	println(convert_voidptr_to_t[i16](p)!)
+	q := convert_t_to_voidptr[u64](u64(12345678901))!
+	println(convert_voidptr_to_t[u64](q)!)
+}
+fn main() {
+	exercise() or {}
+	println(forward[uint]())
+	println(forward[u64]())
+	println(forward[rune]())
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['-1', '30719', 'true', 'true', '-2',
+			'true', 'true', 'true', '-7', '12345678901', 'native uint', 'fixed u64', 'other rune']
+	}
+}
+
+fn test_metal_aligned_record_arrays() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_aligned_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'sharded_counter.v'))!
+		declarations := src.all_after('import sync.stdatomic').all_before('// add atomically')
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, 'module main\n' + declarations + "
+fn thread_id() u64 { return u64(1) }
+fn address(p &u64) u64 { return unsafe { u64(voidptr(p)) } }
+fn main() {
+	c := ShardedCounter{}
+	println(shard_index())
+	ptr := address(&c.shards[shard_index()].value)
+	println(ptr & u64(63))
+	mut slots := c.shards
+	println(slots.len)
+	mut previous := u64(0)
+	for i in 0 .. slots.len {
+		addr := unsafe { u64(voidptr(&slots[i])) }
+		if (addr & u64(63)) != 0 || addr == previous { println('bad address') }
+		previous = addr
+	}
+	slots[2] = Shard{value: u64(42)}
+	println(slots[2].value)
+	println(slots[3].value)
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '39\n0\n64\n42\n0'
+	}
+}
+
 fn test_metal_fixed_array_rows_and_bit_masks() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_rows_${os.getpid()}')
@@ -1446,7 +2042,8 @@ fn test_metal_conditional_declarations() ! {
 		program := os.join_path(dir, 'conditional')
 		os.write_file(input, r"module main
 $if windows { import missing }
-$if !optional_build ? {
+$if js || wasm { import missing_backend }
+$if !js && !wasm && !optional_build ? {
 	$if arm64 {
 		struct Node {
 			child &Node = unsafe { nil }
@@ -1472,6 +2069,40 @@ fn main() {
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == 'true\ntrue\ntrue\ntrue\n2'
+	}
+}
+
+fn test_metal_interpolation_preserves_later_declarations() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_nested_quotes_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'forward')
+		// The quote in parser.v's trim call used to hide a later type declaration.
+		os.write_file(input, 'module main
+struct Parser {
+	translated_sizeof_shared &TranslatedSizeofShared = unsafe { nil }
+}
+\$if windows {
+	fn description(p string) string {
+		return \'string `\${p.trim(\'"\')}`\'
+	}
+	fn nested(s string) string {
+		return \'\${s + \'\${s.trim(r\'}\')}\' /* } /* \' */ */}\'
+	}
+} \$else {
+	struct TranslatedSizeofShared { value int }
+}
+fn main() {
+	p := Parser{translated_sizeof_shared: &TranslatedSizeofShared{value: 42}}
+	println(p.translated_sizeof_shared.value)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '42'
 	}
 }
 
@@ -1529,6 +2160,116 @@ fn main() {
 			build(input, program + '.o') or { rejected = true }
 			assert rejected, invalid
 		}
+	}
+}
+
+fn test_metal_integer_define_defaults_in_expressions() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_defaults_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_lines(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'cleanc.v'))!
+		decl := src.filter(it.starts_with('const cgen_chunk_arena_keep_bytes ='))
+		assert decl.len == 1
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, 'module main\n' + decl[0] + r"
+fn main() {
+	println(cgen_chunk_arena_keep_bytes)
+	println(2 + $d('width', 3) * $d('height', 4))
+}
+")!
+		program := os.join_path(dir, 'defaults')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '1048576\n14'
+	}
+}
+
+fn test_metal_embeds_text_relative_to_its_declaring_file() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_embed_${os.getpid()}')
+		assets := os.join_path(dir, 'assets')
+		os.mkdir_all(assets)!
+		defer { os.rmdir_all(dir) or {} }
+		gen := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c')
+		header := 'manual_stdlib_c_headers.h'
+		declaration := os.read_file(os.join_path(gen, 'cleanc.v'))!.split_into_lines()
+			.filter(it.starts_with('const manual_c_headers_source ='))
+		assert declaration.len == 1
+		payload := os.join_path(assets, header)
+		os.cp(os.join_path(gen, header), payload)!
+		os.write_file(os.join_path(assets, 'assets.v'), 'module assets\n' + declaration[0] +
+			'\npub fn data() string { return manual_c_headers_source }')!
+		os.write_file(os.join_path(dir, 'empty'), '')!
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, r"module main
+import assets
+const empty = $embed_file('empty').to_string()
+fn main() {
+	println(empty.len)
+	println(assets.data())
+	println($embed_file('@VEXEROOT/v.mod').to_string())
+}")!
+		program := os.join_path(dir, 'program')
+		build(input, program)!
+		expected := '0\n' + os.read_file(payload)! + '\n' + os.read_file(os.join_path(@VMODROOT, 'v.mod'))! + '\n'
+		os.rm(payload)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == expected
+		os.write_file(input, r"println($embed_file('bad.txt').to_string())")!
+		bad := os.join_path(dir, 'bad.txt')
+		os.write_file(bad, 'a\x00b')!
+		mut failed := false
+		build(input, program + '.o') or {
+			assert err.msg().contains('unsupported string literal'), err.msg()
+			failed = true
+		}
+		assert failed
+		os.write_file(bad, 'safe')!
+		build(input, bad) or {
+			assert err.msg().contains('input and output must be different'), err.msg()
+			assert os.read_file(bad)! == 'safe'
+			return
+		}
+		assert false, 'embedded files are compiler inputs'
+	}
+}
+
+fn test_metal_folds_string_constants_across_literals() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_literals_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'parts'))!
+		defer { os.rmdir_all(dir) or {} }
+		parts := os.join_path(dir, 'parts', 'parts.v')
+		os.write_file(parts, r"module parts
+pub const tag = 'ab' +
+	'' + r'$' + '\t' + 'cd'
+")!
+		file := os.join_path(dir, 'main.v')
+		os.write_file(file, r"module main
+import parts
+const text = '[${parts.tag}' + '] ${parts.tag}!' + ''
+fn main() {
+	println(parts.tag)
+	println(text)
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(file, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'ab\$\tcd\n[ab\$\tcd] ab\$\tcd!'
+		// Only a single literal payload should reach the object writer.
+		obj := program + '.o'
+		build(file, obj)!
+		folded := os.read_bytes(obj)!
+		os.write_file(parts, r"module parts
+pub const tag = 'ab\$\tcd'
+")!
+		build(file, obj)!
+		assert os.read_bytes(obj)! == folded
 	}
 }
 
@@ -1675,6 +2416,208 @@ fn main() {
 	}
 }
 
+fn test_metal_source_type_layout_defaults() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_layout_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'flat', 'source_type_syntax.c.v'))!
+		constants := src.split_into_lines().filter(it.starts_with('const source_type_syntax_empty_layout =')
+			|| it.starts_with('const source_type_syntax_zero_layout ='))
+		assert constants.len == 2
+		input := os.join_path(dir, 'main.c.v')
+		globals := src.split_into_lines().filter(it.starts_with('__global g_source_type_syntax_empty ')
+			|| it.starts_with('__global g_source_type_syntax_entries '))
+		assert globals.len == 2
+		os.write_file(input, '@[has_globals]\nmodule main\n' + globals.join('\n') + '\n' +
+			source_block(src, 'pub struct SourceTypeSyntax {')! +
+			source_block(src, 'struct SourceTypeSyntaxLayout {')! + constants.join('\n') + '
+fn main() {
+	println(g_source_type_syntax_empty == unsafe { nil })
+	println(g_source_type_syntax_entries == unsafe { nil })
+	first := SourceTypeSyntax{}
+	second := SourceTypeSyntax{}
+	println(first.layout.scalar_present.len)
+	println(first.layout.scalar_count)
+	unsafe {
+		println(voidptr(first.layout) == voidptr(second.layout))
+		println(voidptr(first.layout) == voidptr(source_type_syntax_zero_layout))
+	}
+}
+')!
+		program := os.join_path(dir, 'layout')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\n2\n0\ntrue\ntrue'
+		os.write_file(input, 'module main
+@[heap]
+struct PkgconfigConditions {
+	keys [64]u64
+}
+const pkgconfig_conditions = &PkgconfigConditions{}
+const forward_ref = &default_value
+const default_value = PkgconfigConditions{}
+struct Holder {
+	ptr &PkgconfigConditions = pkgconfig_conditions
+}
+fn main() {
+	a := Holder{}
+	b := Holder{}
+	println(pkgconfig_conditions.keys.len)
+	println(forward_ref.keys.len)
+	unsafe {
+		println(voidptr(a.ptr) == voidptr(b.ptr))
+		println(voidptr(a.ptr) != voidptr(forward_ref))
+	}
+}
+')!
+		build(input, program)!
+		refs := os.exec([program])
+		assert refs.exit_code == 0, refs.output
+		assert refs.output.trim_space() == '64\n64\ntrue\ntrue'
+		for invalid in [
+			'const ptr = &unknown',
+			'const ptr = &Item{} const bad = &ptr',
+			'const ptr = &Other{} struct Wrong { p &Item = ptr }',
+			'const ptr = &Required{} struct Required { id int @[required] }',
+			'const n = 5 const ptr = &n',
+			'__global item Item const ptr = &item',
+			'const ptr = &item const item = Item{} struct Wrong { p &Other = ptr }',
+			'const item = Item{} struct Wrong { p &Item = item }',
+			'struct Wrong { p &Item = missing }',
+		] {
+			os.write_file(input, '@[has_globals]\nmodule main\nstruct Item {} struct Other {}\n' +
+				invalid + '\nfn main() {}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_forward_array_dimensions() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_dimensions_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v', 'flat')
+		syntax := os.read_file(os.join_path(lib, 'source_type_syntax.c.v'))!
+		types := os.read_file(os.join_path(lib, 'source_types.c.v'))!
+		pages := syntax.split_into_lines().filter(it.starts_with('__global g_source_type_syntax_pages '))
+		size := types.split_into_lines().filter(it.starts_with('const source_type_chunk_count ='))
+		assert pages.len == 1
+		assert size.len == 1
+		use := '@[has_globals]\nmodule main\n' + pages[0] + '
+struct Bucket {
+	slots [bucket_size]u8
+}
+fn main() {
+	b := Bucket{}
+	println(b.slots.len)
+	println(g_source_type_syntax_pages.len)
+	println(g_source_type_syntax_pages[16383] == unsafe { nil })
+}
+'
+		defs := 'module main\n' + size[0] + '
+const bucket_size = 1 << bits
+const bits = 5
+'
+		first := os.join_path(dir, 'a.c.v')
+		second := os.join_path(dir, 'b.c.v')
+		program := os.join_path(dir, 'pages')
+		for forward in [true, false] {
+			os.write_file(first, if forward { use } else { defs })!
+			os.write_file(second, if forward { defs } else { use })!
+			build(dir, program)!
+			run := os.exec([program])
+			assert run.exit_code == 0, run.output
+			assert run.output.trim_space() == '32\n16384\ntrue'
+		}
+		os.write_file(first, use)!
+		for invalid in [defs + 'const bits = 6', defs.replace('bits = 5', 'bits = 18'),
+			defs.replace('bits = 5', 'bits = 5 + 1')] {
+			os.write_file(second, invalid)!
+			build(dir, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		flags := types.split_into_lines().filter(it.starts_with('__global g_source_type_flags '))
+		assert flags.len == 1
+		os.write_file(first, '@[has_globals]\nmodule main\n' + flags[0] + '
+fn main() {
+	println(g_source_type_flags == unsafe { nil })
+	mut words := [2]u64{}
+	unsafe {
+		g_source_type_flags = &words[1]
+		println(g_source_type_flags == &words[1])
+		println(g_source_type_flags != &words[0])
+		g_source_type_flags = nil
+	}
+	println(g_source_type_flags == unsafe { nil })
+}
+')!
+		build(first, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\ntrue\ntrue'
+		os.write_file(first, '@[has_globals]\nmodule main\n' + flags[0] +
+			'\nfn wrong(p &u32) { g_source_type_flags = p } fn main() {}')!
+		build(first, program + '.o') or { return }
+		assert false, 'accepted &u32 for &u64 global'
+	}
+}
+
+fn test_metal_source_type_composition_slots() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_slots_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'flat', 'source_type_composition.c.v'))!
+		table := src.split_into_lines().filter(it.starts_with('const source_type_composition_slots =')
+			|| it.starts_with('__global g_source_type_compositions '))
+		assert table.len == 2
+		recent := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'flat', 'source_types.c.v'))!
+		entries := recent.split_into_lines().filter(it.starts_with('const source_type_recent_slots =')
+			|| it.starts_with('__global g_source_type_recent_entries '))
+		assert entries.len == 2
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, '@[has_globals]\nmodule main\n' + table.join('\n') + '\n' +
+			entries.join('\n') + '
+const bits = 17
+const count = 1 << bits
+const middle = 3 << 14
+struct Marker { id int }
+fn main() {
+	println(g_source_type_compositions.len)
+	println(g_source_type_compositions[65535] == unsafe { nil })
+	marker := &Marker{id: 7}
+	ptr := unsafe { voidptr(marker) }
+	g_source_type_compositions[65535] = ptr
+	println(g_source_type_compositions[65535] == ptr)
+	println(g_source_type_compositions[0] == unsafe { nil })
+	g_source_type_recent_entries[131071] = ptr
+	println(g_source_type_recent_entries[131071] == ptr)
+	println(g_source_type_recent_entries[65535] == unsafe { nil })
+	mut words := [count]i32{}
+	words[131071] = i32(-7)
+	println(words[131071])
+	println(words[131070])
+	mixed := [65537]u16{}
+	println(mixed.len)
+	values := [middle]int{init: 17}
+	println(values[49151])
+	mut bytes := [32769]u8{}
+	bytes[32768] = 123
+	println(bytes[32768])
+}
+')!
+		program := os.join_path(dir, 'slots')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '65536\ntrue\ntrue\ntrue\ntrue\ntrue\n-7\n0\n65537\n17\n123'
+	}
+}
+
 fn test_metal_recent_cache_storage() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_recent_${os.getpid()}')
@@ -1803,8 +2746,32 @@ fn main() {
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'a/b/c/\na\\b\\c\nabc123\nA:b:c:\nok\na-b\ntrue'
 		for invalid in ["'s' + 2", "'s'.replace('', 'x')", "'s'.replace('s', 'xx')",
-			"5.replace('s', 'x')"] {
+			"'s'.replace('abc', 'x')", "5.replace('s', 'x')"] {
 			os.write_file(input, 'module main\nfn main() { println(${invalid}) }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		src := os.read_lines(os.join_path(lib, 'v', 'util', 'testsession', 'testsession.v'))!
+		cache := src.filter(it.starts_with('const shared_object_cache = ') || it.starts_with('pub const shared_object_cache_pointer = '))
+		assert cache.len == 2
+		os.write_file(input, "module main
+import os
+${cache.join('\n')}
+const output = os.wd_at_startup + '/' + 'logs'
+fn main() {
+	println(shared_object_cache_pointer)
+	println(output)
+}")!
+		build(dir, program)!
+		joined := os.exec([program])
+		assert joined.exit_code == 0, joined.output
+		assert joined.output.trim_space().split_into_lines() == [
+			'v3_thirdparty_objs.shared',
+			'a\\b\\c/logs',
+		]
+		for invalid in ["const a = 1 const b = a + 'x'", "const a = b + 'x' const b = a + 'y'",
+			"const b = missing + 'x'"] {
+			os.write_file(input, 'module main\n${invalid}\nfn main() { println(b) }')!
 			build(input, program + '.o') or { continue }
 			assert false, 'accepted ${invalid}'
 		}
@@ -1864,6 +2831,134 @@ fn main() {
 	}
 }
 
+fn test_metal_darwin_pthread_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_pthreads_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'locks.c.v')
+		program := os.join_path(dir, 'locks')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'sync_darwin.c.v'))!
+		start := src.index('@[trusted]') or { return error('missing pthread declarations') }
+		end := src.index('// new_mutex creates') or { return error('missing new_mutex') }
+		header := 'module main\n' + src[start..end]
+		os.write_file(input, header + '
+fn (mut m Mutex) try_once() bool {
+	if C.pthread_mutex_init(&m.mutex, unsafe { nil }) != 0 { return false }
+	if C.pthread_mutex_lock(&m.mutex) != 0 { return false }
+	busy := C.pthread_mutex_trylock(&m.mutex) != 0
+	if C.pthread_mutex_unlock(&m.mutex) != 0 { return false }
+	return busy && C.pthread_mutex_destroy(&m.mutex) == 0
+}
+fn main() {
+	mut m := Mutex{}
+	println(m.try_once())
+	rw := &RwMutex{}
+	a := RwMutexAttr{}
+	println(C.pthread_rwlockattr_init(&a.attr))
+	println(C.pthread_rwlock_init(&rw.mutex, &a.attr))
+	println(C.pthread_rwlockattr_destroy(&a.attr))
+	println(C.pthread_rwlock_rdlock(&rw.mutex))
+	println(C.pthread_rwlock_unlock(&rw.mutex))
+	println(C.pthread_rwlock_destroy(&rw.mutex))
+	sem := &Semaphore{}
+	attr := CondAttr{}
+	println(C.pthread_mutex_init(&sem.mtx, unsafe { nil }))
+	println(C.pthread_condattr_init(&attr.attr))
+	println(C.pthread_cond_init(&sem.cond, &attr.attr))
+	println(C.pthread_condattr_destroy(&attr.attr))
+	println(C.pthread_cond_signal(&sem.cond))
+	println(C.pthread_cond_destroy(&sem.cond))
+	println(C.pthread_mutex_destroy(&sem.mtx))
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true' + '\n0'.repeat(13)
+		typed := '@[noalloc; trusted] fn C.take(&C.pthread_mutex_t)\n'
+		os.write_file(input, header + typed + 'fn main() { m := Mutex{} C.take(&m.mutex) }')!
+		build(input, program + '.o')!
+		for invalid in [
+			'fn main() { m := Mutex{} value := m.mutex }',
+			'fn main() { m := Mutex{} ptr := &m.mutex }',
+			'fn main() { m := RwMutex{} C.take(&m.mutex) }',
+			'fn main() { m := Mutex{} C.take(m.mutex) }',
+			'struct Bad { lock C.pthread_mutex_t = 0 } fn main() {}',
+			'struct Bad { mut: lock C.pthread_cond_t } fn main() { mut b := Bad{} b.lock = 1 }',
+			'@[trusted] fn main() {}',
+		] {
+			os.write_file(input, header + typed + invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_sync_link_inputs() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_sync_inputs_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'sync', 'stdatomic'))!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'sync')
+		for name in ['tls_notd_ownership.v', 'tls_default.c.v', 'stdatomic/1.declarations.c.v'] {
+			os.cp(os.join_path(lib, name), os.join_path(dir, 'sync', name))!
+		}
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, 'module main
+import sync
+import sync.stdatomic
+fn forward(p &i64) &i64 { return p }
+fn main() {}
+')!
+		mut batch := load_sources(input)!
+		compile(mut batch)!
+		assert batch.objects == [os.join_path(lib, 'thread_helper.o'),
+			os.join_path(@VMODROOT, 'thirdparty', 'stdatomic', 'nix', 'atomic.o')]
+		// Exercise the constant values without linking the external atomic helpers.
+		os.write_file(input, 'module main
+pub const C.memory_order_relaxed i32
+pub const C.memory_order_acquire i32
+pub const C.memory_order_release i32
+fn order(value i32) i32 { return value }
+fn main() {
+	println(order(C.memory_order_relaxed))
+	println(order(C.memory_order_acquire))
+	println(order(C.memory_order_release))
+}
+')!
+		program := os.join_path(dir, 'orders')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n2\n3'
+	}
+}
+
+fn test_metal_deferred_generic_callback() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_task_group_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'tasks.v')
+		output := os.join_path(dir, 'tasks.o')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'taskgroup.c.v'))!
+		header := 'module main\n' + source_block(src, 'pub struct TaskGroup[T]')! +
+			source_block(src, 'pub fn with_task_group[T]')!
+		os.write_file(input, header + 'fn main() {}')!
+		build(input, output)!
+		for invalid in [
+			header + 'fn main() { with_task_group[int]() }',
+			header.replace('mut TaskGroup[T]', 'mut TaskGroup[T)') + 'fn main() {}',
+			header.replace('group.cancel()', 'group.cancel(]') + 'fn main() {}',
+		] {
+			os.write_file(input, invalid)!
+			build(input, output) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_module_init_and_native_mutex() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_mutex_${os.getpid()}')
@@ -1908,6 +3003,652 @@ fn main() {
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == 'trace\ninit\ntrue\ntrue'
+	}
+}
+
+fn test_metal_flat_node_constant() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_flat_node_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'token'))!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v')
+		flat := os.read_file(os.join_path(lib, 'flat', 'flat.v'))!
+		token := os.read_file(os.join_path(lib, 'token', 'position.v'))!
+		os.write_file(os.join_path(dir, 'token', 'pos.v'), 'module token\n' +
+			source_block(token, 'pub struct Pos {')!)!
+		decl := flat.split_into_lines().filter(it.starts_with('const empty_node_value ='))
+		assert decl.len == 1
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, 'module main\nimport token\n' + decl[0] + '\n' +
+			source_block(flat, 'pub enum NodeKind as u8 {')! +
+			source_block(flat, 'pub enum Op as u8 {')! + source_block(flat, 'pub struct Node {')! + "
+fn main() {
+	mut n := empty_node_value
+	n.value = 'local'
+	println(n.value)
+	println(empty_node_value.value.len)
+	println(empty_node_value.pos.id)
+	println(empty_node_value.kind == .empty)
+	println(empty_node_value.op == .none)
+}
+")!
+		program := os.join_path(dir, 'node')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'local\n0\n0\ntrue\ntrue'
+		for invalid in [
+			'const x = Unknown{}',
+			'struct Item { id int @[required] } const x = Item{}',
+			'enum Kind { one } const x = Kind{}',
+		] {
+			os.write_file(input, invalid + '\nfn main() {}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_large_struct_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_large_record_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'large')
+		mut fields := ''
+		for i in 0 .. 4096 {
+			fields += 'field_${i} int' + if i == 63 { ' @[required]\n' } else { '\n' }
+		}
+		header := 'struct Large {\nmut:\n' + fields + '}\n'
+		os.write_file(input, header + '
+fn main() {
+	mut item := Large{field_63: 63, field_64: 64, field_128: 128, field_254: 254, field_4095: 7}
+	original := item
+	item.field_254 = 255
+	item.field_4095 = 9
+	println(item.field_63)
+	println(item.field_64)
+	println(item.field_128)
+	println(original.field_254)
+	println(item.field_254)
+	println(original.field_4095)
+	println(item.field_4095)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '63\n64\n128\n254\n255\n7\n9'
+		for invalid in [
+			header + 'fn main() { item := Large{field_95: 1} }',
+			header.replace('field_64 int', 'field_64 int @[required]') + 'fn main() {}',
+			header.replace('field_4095 int', 'field_4095 int\nextra int') + 'fn main() {}',
+		] {
+			os.write_file(input, invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted invalid large struct'
+		}
+	}
+}
+
+fn test_metal_flat_payload_storage() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_flat_payload_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v', 'flat')
+		flat := os.read_file(os.join_path(lib, 'flat.v'))!
+		lists := os.read_file(os.join_path(lib, 'type_text_list.v'))!
+		globals := flat.split_into_lines().filter(it.starts_with('__global g_canonical_comptime_payload ')
+			|| it.starts_with('__global g_empty_source_type_ids ')
+			|| it.starts_with('__global g_empty_payload_texts '))
+		assert globals.len == 3
+		input := os.join_path(dir, 'main.v')
+		header := '@[has_globals]\nmodule main\n'
+		os.write_file(input, header + globals.join('\n') + '\n' +
+			source_block(flat, 'pub struct NodePayload {')! +
+			source_block(flat, 'pub struct LifetimeSyntax {')! +
+			source_block(lists, 'pub struct TypeTextList {')! +
+			source_block(flat, 'struct WideTextProbe {')! + "
+fn main() {
+	probe := WideTextProbe{}
+	println(probe.ptrs == unsafe { nil })
+	println(probe.vals == unsafe { nil })
+	println(g_canonical_comptime_payload.generic_constraints.ids.len)
+	println(g_empty_source_type_ids.len)
+	println(g_empty_payload_texts.len)
+	g_canonical_comptime_payload = NodePayload{integer_range: 'updated'}
+	println(g_canonical_comptime_payload.integer_range)
+	g_empty_source_type_ids = [u32(123)]
+	println(g_empty_source_type_ids[0])
+}
+")!
+		program := os.join_path(dir, 'payload')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\n0\n0\n0\nupdated\n123'
+		os.mkdir(os.join_path(dir, 'lib'))!
+		os.write_file(os.join_path(dir, 'lib', 'item.v'), 'module lib\n@[noinit]\npub struct Item {}')!
+		for invalid in [
+			'import lib\n__global item lib.Item',
+			'fn use(p &voidptr) {} fn wrong(p &u64) { use(p) }',
+			'fn use(p &string) {} fn wrong(p &voidptr) { use(p) }',
+			'__global ids []u32 = []int{}',
+			'__global ids []u32 = []u32{len: 2}',
+			'struct Item { id int @[required] } __global item Item',
+		] {
+			os.write_file(input, header + invalid + '\nfn main() {}')!
+			build(input, program + '.o') or {
+				if invalid.starts_with('import lib') {
+					assert err.msg().contains('main.v:4:15:'), err.msg()
+				}
+				continue
+			}
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_builtin_type_constants() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_universe_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'universe')
+		types := os.join_path(@VMODROOT, 'vlib', 'v', 'types')
+		src := os.read_file(os.join_path(types, 'type.v'))!
+		universe := os.read_file(os.join_path(types, 'universe.v'))!
+		// Compile the actual platform setters and all builtin constants with just
+		// the Type variants they use. Several fields borrow later declarations.
+		start := universe.index('__global platform_int_c_type') or { return error('missing platform globals') }
+		end := universe.index('// is_builtin_type_name') or { return error('missing end of builtin types') }
+		variants := ['Void', 'String', 'Char', 'Rune', 'ISize', 'USize', 'Nil', 'None', 'Primitive',
+			'Pointer']
+		mut header := '@[has_globals]\nmodule main\n@[flag]\n' + source_block(src, 'pub enum Properties {')!
+		for name in variants {
+			header += source_block(src, 'pub struct ${name} {')!
+		}
+		header += 'type Type = ' + variants.join(' | ') + '\n' +
+			src.split_into_lines().filter(it.starts_with('pub const empty_type = ')).join('\n') + '\n'
+		os.write_file(input, header + universe[start..end] + '
+const another = Pointer{base_type: &builtin_u8_type}
+__global delta = -5
+
+fn main() {
+	println(platform_int_c_spelling())
+	println(platform_int_bits())
+	set_platform_int_bits(32)
+	println(platform_int_c_spelling())
+	println(platform_int_bits())
+	set_portable_platform_int()
+	println(platform_int_c_spelling())
+	set_platform_int_bits(64)
+	println(platform_int_c_spelling())
+	println(platform_int_bits())
+	println(delta)
+	delta = 3
+	println(delta)
+	println(int(u128_.size))
+	println(int(u8_.props))
+	println(u8_.props == (Properties.integer | .unsigned))
+	println(int(f32_.size))
+	println(voidptr(another.base_type) == voidptr(byteptr_.base_type))
+	println(voidptr(voidptr_.base_type) == voidptr(empty_type))
+	println(voidptr(voidptr_.base_type) != voidptr(charptr_.base_type))
+	value := *byteptr_.base_type
+	if value is Primitive {
+		println(int(value.size))
+	}
+}')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'i64\n64\ni32\n32\n__v_int\ni64\n64\n-5\n3\n128\n12\ntrue\n32\ntrue\ntrue\ntrue\n8'
+		for invalid in [
+			"__global width = 64 fn main() { width = 'i64' }",
+			"__global spelling = 'i64' fn main() { spelling = 32 }",
+			"const spelling = 'i64' fn main() { spelling = 'i32' }",
+			'__global enabled = false fn main() { enabled = 1 }',
+			'__global enabled = read() fn read() bool { return true } fn main() { enabled = false }',
+			'__global width = read() fn read() int { return 64 } fn main() { width = 32 }',
+			'struct Data { size u16 } const item = Data{size: 65536} fn main() {}',
+			'struct Data { size u16 } const item = Data{size: -1} fn main() {}',
+			'struct Data { size u16 } const item = Data{other: 1} fn main() {}',
+			'struct Data { size u16 @[required] } const item = Data{} fn main() {}',
+			'enum Kind { a b } fn main() { x := Kind.a | .b }',
+			'@[flag] enum Kind { a b } enum Other { c } fn main() { x := Kind.a | Other.c }',
+			'struct Data { ptr &int } const x = 5 const item = Data{ptr: &x} fn main() {}',
+		] {
+			os.write_file(input, '@[has_globals]\nmodule main\n' + invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_type_payload_references() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_payloads_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'payloads')
+		types := os.join_path(@VMODROOT, 'vlib', 'v', 'types')
+		src := os.read_file(os.join_path(types, 'type.v'))!
+		interner := os.read_file(os.join_path(types, 'type_interner.v'))!
+		// Keep the forward declarations and both equality methods from the compiler.
+		unknown := source_block(src, 'pub struct Unknown {')! +
+			source_block(src, 'pub fn (a Unknown) ==')! +
+			src.split_into_lines().filter(it.starts_with('const empty_unknown_data = ')
+				|| it.starts_with('pub type UnknownDataRef = ')).join('\n') + '\n' +
+			source_block(src, 'pub struct UnknownData {')!
+		header := 'module main\n' + unknown +
+			'fn reason(ref UnknownDataRef) string { return ref.reason }\n@[flag]\n' +
+			source_block(src, 'pub enum Properties {')! +
+			source_block(src, 'pub struct Primitive {')! +
+			source_block(src, 'pub struct Struct {')! +
+			source_block(src, 'pub struct Void {')! +
+			'type Type = Void | Unknown | Primitive | Struct\n' +
+			source_block(src, 'pub fn (a Type) ==')! +
+			source_block(interner, 'pub fn semantic_types_equal(')!
+		// The reduced nested comparison ignores placeholder to distinguish sum dispatch
+		// from the field-by-field comparison used by Unknown.
+		os.write_file(input, header + "
+fn semantic_types_equal_nested(a &Type, b &Type) bool {
+	if a is Unknown {
+		if b is Unknown {
+			return a.reason == b.reason && a.generic == b.generic
+		}
+		return false
+	}
+	return b is Void
+}
+
+fn main() {
+	a := Unknown{}
+	b := Unknown{reason: 'first', placeholder: 7, generic: true}
+	c := Unknown{reason: 'second'}
+	d := Unknown{}
+	p := &UnknownData{reason: 'given'}
+	e := Unknown{UnknownDataRef: p}
+	println(voidptr(a.UnknownDataRef) == voidptr(d.UnknownDataRef))
+	println(voidptr(a.UnknownDataRef) != voidptr(b.UnknownDataRef))
+	println(a.reason.len)
+	println(b.reason)
+	println(b.placeholder == u32(7))
+	println(b.generic)
+	println(c.reason)
+	println(c.generic)
+	println(reason(e.UnknownDataRef))
+	println(voidptr(p) == voidptr(e.UnknownDataRef))
+
+	prefix := 'fir'
+	f := Unknown{reason: prefix + 'st', placeholder: 7, generic: true}
+	println(a == d)
+	println(b == f)
+	println(b != c)
+	println(b == Unknown{reason: 'first', placeholder: 7})
+	println(b == Unknown{reason: 'first', placeholder: 8, generic: true})
+	println(b == Unknown{reason: 'other', placeholder: 7, generic: true})
+
+	left := Type(b)
+	right := Type(Unknown{reason: 'first', placeholder: 9, generic: true})
+	println(left == right)
+	println(left != right)
+	println(left != Type(Void{}))
+	println(Type(Void{}) == Type(Void{}))
+	println(Type(Struct{name_id: 4}) != Type(Struct{name_id: 5}))
+}")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\n0\nfirst\ntrue\ntrue\nsecond\nfalse\ngiven\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue'
+		for invalid in [
+			'type Bad = &Missing fn main() {}',
+			'type Bad = &Other type Other = &Bad fn main() {}',
+			'struct Bad { UnknownDataRef = nil } fn main() {}',
+			'struct Other {} const wrong = &Other{} struct Bad { UnknownDataRef = wrong } fn main() {}',
+			'fn main() { x := Unknown{UnknownDataRef: empty_unknown_data, generic: true} }',
+			'fn main() { x := Unknown{generic: true, UnknownDataRef: empty_unknown_data} }',
+			'fn main() { x := Unknown{UnknownDataRef: unsafe { nil }} }',
+			'struct Other {} type Both = Unknown | Other fn (a Both) == (b Other) bool { return true } fn main() {}',
+			'struct Other {} type Both = Unknown | Other fn (a Both) == (b Both) int { return 1 } fn main() {}',
+		] {
+			os.write_file(input, 'module main\n' + unknown + invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_checker_array_references() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_chunks_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		checker := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'types', 'checker_parallel.v'))!
+		header := 'module main\n' + source_block(checker, 'struct CheckWorkItem {')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'worker')
+		// Keep the original address across append, including for an indirect mut parameter.
+		os.write_file(input, header + '
+fn chunk_cost(chunks &[][]CheckWorkItem, i int) int {
+	chunk := unsafe { chunks[i] }
+	mut cost := 0
+	for item in chunk {
+		cost += item.cost + 1
+	}
+	return cost + chunks.len
+}
+
+fn restored(ptr voidptr, index int) int {
+	chunks := unsafe { &[][]CheckWorkItem(ptr) }
+	return chunk_cost(chunks, index)
+}
+
+fn total(items []CheckWorkItem) int {
+	mut n := 0
+	for item in items { n += item.cost }
+	return n
+}
+
+fn from_items(ptr voidptr) int {
+	items := unsafe { &[]CheckWorkItem(ptr) }
+	return total(*items)
+}
+
+fn borrow(mut items []CheckWorkItem) int {
+	addr := unsafe { voidptr(&items) }
+	items << CheckWorkItem{cost: 11}
+	return from_items(addr)
+}
+
+fn main() {
+	mut chunks := [][]CheckWorkItem{}
+	chunks << [CheckWorkItem{cost: 7}]
+	address := unsafe { voidptr(&chunks) }
+	chunks << [CheckWorkItem{cost: 2}, CheckWorkItem{cost: 3}]
+	println(restored(address, 1))
+	println(chunk_cost(&chunks, 0))
+	println(chunk_cost(chunks, 1))
+	mut items := [CheckWorkItem{cost: 5}]
+	println(borrow(mut items))
+	println(items.len)
+}')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '9\n10\n9\n16\n2'
+		for invalid in [
+			'items := [1] read(&items)',
+			'items := [[1]] read(items)',
+			'items := []CheckWorkItem{} read(items)',
+			'items := [2]int{} read(&items)',
+			'ptr := unsafe { nil } read(&[][]CheckWorkItem(ptr))',
+			'read(unsafe { &[][]CheckWorkItem(1) })',
+			'items := [][]CheckWorkItem{} p := unsafe { &items } println(p[0].len)',
+		] {
+			os.write_file(input, header + 'fn read(chunks &[][]CheckWorkItem) { println(chunks.len) }\nfn main() { ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_type_parameter_classes() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_classes_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'classes')
+		os.write_file(input, "module main
+
+fn classes_for(key u32, options []u32) map[u32][][]u32 {
+	mut classes := map[u32][][]u32{}
+	classes[key] = [options.clone(), [u32(23)]]
+	return classes
+}
+
+fn main() {
+	key := u32(42)
+	classes := classes_for(key, [u32(3), u32(8)])
+	println(classes[key].len)
+	println(classes[key][0][1] == u32(8))
+	println(classes[u32(9)].len)
+	for name, groups in classes {
+		println(name == key)
+		println(groups[1][0] == u32(23))
+	}
+	mut table := map[string]map[int][][]string{}
+	table['a'][1] = [['b']]
+	println(table['a'][1][0][0])
+}")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '2\ntrue\n0\ntrue\ntrue\nb'
+		for invalid in ['[u32(1)]', '[[1]]', '[[[u32(1)]]]'] {
+			os.write_file(input, 'fn main() { mut m := map[u32][][]u32{} m[u32(0)] = ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_checker_register_pressure() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_pressure_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		types := os.join_path(@VMODROOT, 'vlib', 'v', 'types')
+		pressure := os.read_file(os.join_path(types, 'checker_asm_raw_pressure.v'))!
+		clobbers := os.read_file(os.join_path(types, 'checker_asm_raw_clobbers.v'))!
+		sets := pressure.find_between('const inline_asm_raw_pressure_sets = [', '\n]')
+		gp := clobbers.find_between('const inline_asm_raw_gp_registers = [', ']!')
+		assert sets != '' && gp != ''
+		header := 'module main\n' + source_block(pressure, 'struct InlineAsmRawRegisterSet {')! +
+			source_block(pressure, 'struct InlineAsmRawPressureOperand {')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'pressure')
+		os.write_file(input, header + "
+const inline_asm_raw_pressure_sets = [${sets}
+]
+const inline_asm_raw_gp_registers = [${gp}]!
+fn show(value InlineAsmRawPressureOperand) {
+	if value.literal == none { println('absent') }
+	if n := value.literal {
+		if n == u64(0) { println('zero') }
+	}
+	number := value.literal or { u64(3) }
+	if number == u64(3) { println('fallback') }
+	if number == u64(1) << 63 { println('high') }
+}
+fn main() {
+	for item in inline_asm_raw_pressure_sets {
+		println(item.registers.len)
+	}
+	println(inline_asm_raw_pressure_sets[2].registers[14])
+	show(InlineAsmRawPressureOperand{})
+	show(InlineAsmRawPressureOperand{literal: u64(0)})
+	show(InlineAsmRawPressureOperand{literal: u64(1) << 63})
+}")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '4\n7\n15\nr15\nabsent\nfallback\nzero\nhigh'
+		for invalid in ['[InlineAsmRawRegisterSet{}, InlineAsmRawPressureOperand{}]',
+			'[InlineAsmRawPressureOperand{literal: true}]'] {
+			os.write_file(input, header + 'const bad = ${invalid}\nfn main() { println(bad.len) }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_checker_startup_calls() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_call_cmp_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'env'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'env', 'env.v'), "module env
+pub fn getenv(name string) string {
+	println(name)
+	return ''
+}
+")!
+		checker := os.read_lines(os.join_path(@VMODROOT, 'vlib', 'v', 'types', 'checker.v'))!
+		conditions := checker.filter(it.starts_with('const overlay_range_enabled = '))
+		assert conditions.len == 1
+		os.mkdir_all(os.join_path(dir, 'util'))!
+		os.write_file(os.join_path(dir, 'util', 'names.v'), "module util
+pub fn x86_asm_register_names() []string { return ['eax', 'ebx'] }")!
+		assembly := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'types', 'checker_asm.v'))!
+		registers := assembly.split_into_lines().filter(it.starts_with('const inline_asm_x86_registers = '))
+		assert registers.len == 1
+		name_set := source_block(assembly, 'fn inline_asm_name_set(')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'enabled')
+		os.write_file(input, 'module main\nimport env as os\nimport util\n' + name_set + registers[0] + '\n' + conditions[0] + "
+const changed = local() != 'yes'
+fn local() string { return 'yes' }
+fn enabled() bool { return overlay_range_enabled }
+fn main() {
+	println(enabled())
+	println(enabled())
+	println(changed)
+	println(inline_asm_x86_registers['eax'])
+	println(inline_asm_x86_registers['missing'])
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'V3_NO_OVERLAY_RANGE\ntrue\ntrue\nfalse\ntrue\nfalse'
+		for invalid in ["number() == ''", "number() != '1'", "missing() == ''", 'number(number())',
+			'consume(number())', 'consume(missing())'] {
+			os.write_file(input, 'module main\nconst bad = ${invalid}\nfn number() int { return 1 }\nfn consume(text string) string { return text }\nfn main() { println(bad) }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_constant_calls_and_string_interpolation() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_constant_calls_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'helper'))!
+		defer { os.rmdir_all(dir) or {} }
+		gen := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c')
+		keys := os.read_lines(os.join_path(gen, 'fn.v'))!.filter(it.starts_with('const builtin_map_set_fn_key = '))
+		assert keys.len == 1
+		make_key := source_block(os.read_file(os.join_path(gen, 'cleanc.v'))!, 'fn fn_decl_module_key(')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'calls')
+		os.write_file(os.join_path(dir, 'helper', 'helper.v'), r"module helper
+pub fn combine(a string, b string, c string) string {
+	println('combine')
+	return '${a}${b}::${c}!'
+}
+pub fn blank() string { return '' }
+")!
+		os.write_file(input, 'module main\nimport helper\n' + keys[0] + '\n' + make_key + r"
+const triple = helper.combine('A', 'B', 'C')
+const blank = helper.blank()
+const prefix = 'pre' + 'fix'
+fn decorate(a string, b string) string {
+	t := '${a}${b}'
+	return '${prefix} <${t}> ${b}\x2f${a}'
+}
+fn simple(v string) string { return '${v}' }
+fn main() {
+	println(builtin_map_set_fn_key.len)
+	println(builtin_map_set_fn_key[7])
+	println(builtin_map_set_fn_key == 'builtin\x01map.set')
+	println(triple)
+	println(triple)
+	println(blank.len)
+	println(decorate('hé', ''))
+	println(helper.combine('1', simple('2'), decorate('a', 'b')))
+	mut part := 'left'
+	println('a${part}b')
+	part = 'right'
+	println('${part}${part}')
+	println(r'\x01')
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['combine', '15', '1', 'true', 'AB::C!',
+			'AB::C!', '0', 'prefix <hé> /hé', 'combine', '12::prefix <ab> b/a!', 'aleftb',
+			'rightright', r'\x01']
+		for invalid in [
+			"const key = fn_decl_module_key('a', 'b', 'c')\nfn main() {}",
+			"const key = fn_decl_module_key('a',)\nfn main() {}",
+			r"fn main() { println('\x00') }",
+			r"fn main() { println('\xg1') }",
+			r"fn main() { println('\x1') }",
+			r"fn main() { n := 1 println('${n}') }",
+		] {
+			os.write_file(input, 'module main\n' + make_key + invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_large_startup_frame() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_large_startup_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		mut lines := ['module main', 'const first = resolve()']
+		// Place a forward dependency across the old slot limit. Check both
+		// sides of the page boundary and the largest scaled load offset.
+		for count in [255, 256, 257, 2048] {
+			for i in lines.len - 1 .. count - 1 {
+				lines << "const item_${i} = identity('${i}')"
+			}
+			os.write_file(input, lines.join('\n') + "
+const last = finish()
+fn resolve() string {
+	println('resolve')
+	return last
+}
+fn finish() string {
+	println('finish')
+	return 'ready'
+}
+fn identity(value string) string { return value }
+fn main() {
+	println(first)
+	println(item_1)
+	println(item_${count-2})
+	println(last)
+}")!
+			build(input, program)!
+			run := os.exec([program])
+			assert run.exit_code == 0, run.output
+			assert run.output.trim_space() == 'finish\nresolve\nready\n1\n${count - 2}\nready'
+		}
+		for extra, expected in {
+			'const last = resolve()':                                  'cyclic constant initializer'
+			"const last = identity('ok')\nconst overflow = resolve()": 'compiler capacity exceeded'
+		} {
+			os.write_file(input, lines.join('\n') + '\n' + extra + '
+fn resolve() string { return last }
+fn identity(value string) string { return value }
+fn main() { println(first) }')!
+			build(input, program + '.o') or {
+				assert err.msg().contains(expected), err.msg()
+				continue
+			}
+			assert false, 'expected ${expected}'
+		}
 	}
 }
 
@@ -1977,6 +3718,14 @@ fn show(base string, dirs ...string) {
 fn relay(parts ...string) {
 	show('relay', ...parts)
 }
+fn count(label string, pt ...voidptr) int {
+	println(label)
+	if pt.len > 0 { println(pt[0] == unsafe { nil }) }
+	return pt.len
+}
+fn pointers(pt ...voidptr) int {
+	return count('relay', ...pt)
+}
 fn sum(numbers ...int) int {
 	mut total := 0
 	for n in numbers { total += n }
@@ -1997,11 +3746,15 @@ fn main() {
 	a := Item{}
 	println(a.size())
 	println(a.size(1,2,3))
+	println(pointers())
+	p := voidptr(&Item{})
+	println(pointers(p, p))
+	println(count('direct', unsafe { nil }))
 }")!
 		build(input, program)!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
-		assert result.output.trim_space() == 'one\ntwo\nsub\npath\nrelay\nv\nsrc\nrelay\n0\n45\n30\n0\n3'
+		assert result.output.trim_space() == 'one\ntwo\nsub\npath\nrelay\nv\nsrc\nrelay\n0\n45\n30\n0\n3\nrelay\n0\nrelay\nfalse\n2\ndirect\ntrue\n1'
 	}
 }
 
@@ -2190,6 +3943,98 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 	}
 }
 
+fn test_metal_integer_alias_pointers() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_alias_ptr_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'ids'))!
+		defer { os.rmdir_all(dir) or {} }
+		flat := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'flat', 'flat.v'))!
+		decl := flat.split_into_lines().filter(it.starts_with('pub type NodeId ='))
+		assert decl.len == 1
+		os.write_file(os.join_path(dir, 'ids', 'ids.v'), 'module ids\n' + decl[0] + '
+
+pub fn (id NodeId) value() int {
+	return int(id)
+}
+
+pub fn copy_parent_page(data voidptr) &NodeId {
+	unsafe {
+		return &NodeId(data)
+	}
+}
+')!
+		input := os.join_path(dir, 'main.c.v')
+		os.write_file(input, 'module main
+import ids
+fn C.calloc(u64, u64) voidptr
+fn C.free(voidptr)
+type ByteId = i8
+type ShortId = u16
+type WideId = i64
+struct Pages {
+	ptr &ids.NodeId = unsafe { nil }
+}
+fn at(p &ids.NodeId, idx int) ids.NodeId {
+	unsafe { return p[idx] }
+}
+fn index() int { return 1 }
+fn write_byte(p &ByteId) {
+	unsafe { *p = ByteId(-99) }
+}
+fn main() {
+	mut x := ByteId(1)
+	write_byte(&x)
+	println(int(x))
+	data := C.calloc(u64(2), u64(8))
+	p := ids.copy_parent_page(data)
+	pages := Pages{ptr: p}
+	unsafe {
+		p[index()] = ids.NodeId(123)
+		*p = ids.NodeId(-123)
+		println((*p).value())
+		println(at(pages.ptr, 1).value())
+		b := &ByteId(data)
+		b[1] = ByteId(99)
+		*b = ByteId(-1)
+		println(int(*b))
+		println(int(b[1]))
+		s := &ShortId(data)
+		s[1] = ShortId(65000)
+		*s = ShortId(3)
+		println(int(s[1]))
+		w := &WideId(data)
+		w[1] = WideId(1) << 36
+		*w = WideId(-1)
+		println(i64(w[1]))
+		C.free(data)
+	}
+	println(int(sizeof(ShortId)))
+}
+')!
+		program := os.join_path(dir, 'alias')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '-99\n-123\n123\n-1\n99\n65000\n68719476736\n2'
+		header := 'module main\nimport ids\ntype OtherId = i32\nfn take(p &ids.NodeId) {}\n'
+		for invalid in [
+			'fn wrong(p &OtherId) { take(p) }',
+			'fn wrong(p &i32) { take(p) }',
+			'fn wrong(p &ids.NodeId) { v := *p }',
+			'fn wrong(p &ids.NodeId) { v := p[0] }',
+			'fn wrong(p &ids.NodeId) { p[0] = ids.NodeId(1) }',
+			'fn wrong(p &ids.NodeId) { unsafe { v := p[..1] } }',
+			'fn wrong(p &ids.NodeId) { unsafe { p[0] = true } }',
+			'fn wrong(p voidptr) { q := &ids.NodeId(p) }',
+			'fn wrong(p []&ids.NodeId) {}',
+		] {
+			os.write_file(input, header + invalid + '\nfn main() {}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_duration_alias_methods() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_duration_${os.getpid()}')
@@ -2230,6 +4075,61 @@ fn main() {
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space().split_into_lines() == ['-1250000000', '-1250000', '-1250',
 			'-1.25', '30.0', '3.5', '1.5', '9223372036854775807', '12', '-1250', '3600.0', '120.0']
+	}
+}
+
+fn test_metal_decimal_rounding_table() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_rounding_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'rounding')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'strconv', 'format.v'))!
+		start := src.index('const dec_round = [') or { return error('missing dec_round') }
+		end := src.index_after(']!', start) or { return error('missing end of dec_round') }
+		os.write_file(input, 'module main\n' + source_block(src, 'pub enum Align_text {')! +
+			source_block(src, 'pub struct BF_param {')! + src[start..end + 2] + '
+const halves = [-0.5, 0.5]!
+union FloatBits {
+	value f64
+	bits u64
+}
+fn repr_bits(x f64) u64 {
+	v := FloatBits{value: x}
+	return unsafe { v.bits }
+}
+fn main() {
+	println(dec_round.len)
+	for i in 0 .. dec_round.len {
+		println(repr_bits(dec_round[i]))
+	}
+	mut table := [2]f64{}
+	table[0] = 1e-36
+	table[1] = 0.12345678901234567891
+	println(repr_bits(table[0]))
+	println(repr_bits(table[1]))
+	mut pair := [2][2]f64{}
+	pair[1][0] = dec_round[19]
+	println(repr_bits(pair[1][0]))
+	println(halves[0] == -dec_round[0])
+	println(int(BF_param{}.pad_ch))
+}')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		// Compare raw bits so formatting cannot hide a one-bit rounding error.
+		lines := run.output.trim_space().split_into_lines()
+		assert lines.len == 42
+		assert lines[0] == '36'
+		for i in 1 .. 37 {
+			assert lines[i].u64() == math.f64_bits('5e-${i}'.f64())
+		}
+		assert lines[37].u64() == math.f64_bits(1e-36)
+		assert lines[38].u64() == math.f64_bits(0.12345678901234567891)
+		assert lines[39].u64() == math.f64_bits(5e-20)
+		assert lines[40] == 'true'
+		assert lines[41] == '32'
 	}
 }
 
@@ -2543,6 +4443,76 @@ fn main() {
 	}
 }
 
+fn test_metal_boolean_global_initializers() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_colors_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'ansi', 'ansi.v'))!
+		body := source_block(src, '__global colors_enabled = ')!
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, '@[has_globals]\nmodule main\n' + body + '
+__global previous = false
+fn main() {
+	println(previous)
+	previous = colors_enabled
+	set_colors_enabled(false)
+	println(colors_enabled)
+	set_colors_enabled(previous)
+	println(colors_enabled)
+}
+')!
+		program := os.join_path(dir, 'program')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'false\nfalse\ntrue'
+	}
+}
+
+fn test_metal_mutable_interface_methods() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_mutable_interface_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'hash'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.cp(os.join_path(@VMODROOT, 'vlib', 'hash', 'hash.v'), os.join_path(dir, 'hash', 'hash.v'))!
+		os.write_file(os.join_path(dir, 'main.v'), 'module main
+import hash
+struct Buffer {
+mut:
+	n int
+}
+fn (b &Buffer) sum(bytes []u8) []u8 { return bytes }
+fn (b &Buffer) size() int { return b.n }
+fn (b &Buffer) block_size() int { return 8 }
+@[unsafe]
+fn (mut b Buffer) free() { b.n = -1 }
+fn (mut b Buffer) reset() { b.n = 0 }
+fn (mut b Buffer) write(bytes []u8) !int {
+	b.n = b.n + bytes.len
+	return b.n
+}
+fn use(mut h hash.Hash) {
+	println(h.write([u8(5), 7]) or { -2 })
+	println(h.size())
+	h.reset()
+}
+fn main() {
+	mut h := hash.Hash(Buffer{})
+	use(mut h)
+	println(h.size())
+	unsafe { h.free() }
+	println(h.size())
+}
+')!
+		program := os.join_path(dir, 'calls')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '2\n2\n0\n-1'
+	}
+}
+
 fn test_metal_stacked_interface_receiver() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_dispatch_stack_${os.getpid()}')
@@ -2623,6 +4593,13 @@ fn test_metal_type_variants_and_smart_casts() ! {
 		types += source_block(source, 'pub fn (t &Type) is_pointer() bool {')!
 		types += source_block(source, 'pub fn (t &Type) is_string() bool {')!
 		os.write_file(os.join_path(dir, 'types', 'types.v'), types + "
+pub const void_ = Void{}
+pub const string_ = String{}
+pub const empty_type = &builtin_void_type
+pub const same_type = &builtin_void_type
+const builtin_void_type = Type(void_)
+pub struct Context { pub: typ Type = builtin_void_type }
+
 pub fn width(s string) int {
 	return s.len
 }
@@ -2640,9 +4617,16 @@ pub fn category(t Type) string {
 	}
 }
 ")!
-		os.write_file(os.join_path(dir, 'main.v'), "module main
-import types
-
+		gen := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'cleanc.v'))!
+		void_decl := gen.split_into_lines().filter(it.starts_with('const cgen_void_type = '))
+		assert void_decl.len == 1
+		queries := source_block(gen, 'struct BodyFieldTypeQuery {')! +
+			source_block(gen, 'struct BodyValueCTypeQuery {')!
+		os.write_file(os.join_path(dir, 'main.v'), 'module main\nimport types\n' + queries +
+			void_decl[0] + "
+struct DefaultText { typ types.Type = text_type }
+struct Prep { return_type &types.Type = types.empty_type }
+const text_type = types.Type(types.string_)
 const names = [types.width('abc'), types.width('x')]
 
 type Item = Leaf | int | string
@@ -2713,13 +4697,42 @@ fn main() {
 	refs['hit'] = &text
 	println(cached(&refs, 'hit'))
 	println(cached(&refs, 'miss'))
+	mut query := BodyFieldTypeQuery{}
+	println(query.canonical == unsafe { nil })
+	query.canonical = &text
+	println(query.canonical != unsafe { nil })
+	query.canonical = unsafe { nil }
+	println(query.canonical == unsafe { nil })
+	first := BodyValueCTypeQuery{}
+	println(first.typ is types.Void)
+	other := DefaultText{}
+	println(other.typ is types.String)
+	a := Prep{}
+	b := Prep{}
+	println(a.return_type == b.return_type)
+	println(a.return_type == types.same_type)
+	typ := *a.return_type
+	println(typ is types.Void)
+	ctx := types.Context{}
+	println(ctx.typ is types.Void)
 }
 ")!
 		program := os.join_path(dir, 'sums')
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '4\n42\n4\ntrue\n42\n3\nother\nonce\nleaf\n12\n5\nhigh\nvoid\n1\ntrue\ntrue\ntrue\nfalse'
+		assert run.output.trim_space() == '4\n42\n4\ntrue\n42\n3\nother\nonce\nleaf\n12\n5\nhigh\nvoid\n1\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue'
+		for invalid in [
+			'struct Bad { value &types.Type = nil }',
+			'struct Bad { value &types.Type = types.builtin_void_type }',
+			'struct Bad { value &types.Type = types.void_ }',
+			'struct Bad { value types.Type = wrong }\nconst wrong = 1',
+			'struct Bad { value types.Type = wrong }\nconst wrong = types.Type(wrong)',
+		] {
+			os.write_file(os.join_path(dir, 'main.v'), 'module main\nimport types\n${invalid}\nfn main() {}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
 	}
 }
 
@@ -2784,6 +4797,572 @@ fn main() {
 	}
 }
 
+fn test_metal_optional_integer_aliases() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_optional_id_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'ids')
+		ssa := os.join_path(@VMODROOT, 'vlib', 'v', 'ssa')
+		ids := os.read_lines(os.join_path(ssa, 'ssa.v'))!.filter(it.starts_with('pub type ValueID ='))
+		assert ids.len == 1
+		bounds := os.read_file(os.join_path(ssa, 'bounds_check.v'))!
+		header := source_block(bounds, 'struct IndexHeader {')!
+		os.write_file(input, 'module main\n' + ids[0] + '\n' + header + '
+fn (v ValueID) number() int { return int(v) }
+fn length(id ?ValueID) int {
+	if present := id { return present.number() }
+	return -1
+}
+type Label = u32
+fn fallback(id ?Label) u32 {
+	value := id or { Label(9) }
+	return u32(value)
+}
+fn main() {
+	mut h := IndexHeader{}
+	println(length(h.length))
+	h.length = ValueID(0)
+	println(h.length != none)
+	println(length(h.length))
+	h.length = none
+	println(h.length == none)
+	println(length(ValueID(-3)))
+	println(length(?ValueID(ValueID(7))))
+	println(fallback(Label(0)))
+	println(fallback(none))
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '-1\ntrue\n0\ntrue\n-3\n7\n0\n9'
+	}
+}
+
+fn test_metal_optional_array_parameters_and_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_optional_array_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'types'))!
+		os.mkdir_all(os.join_path(dir, 'flat'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat\npub struct Node {}\n')!
+		os.write_file(os.join_path(dir, 'types', 'types.v'), 'module types
+pub type Type = int | string
+pub struct Field { pub: name string }
+')!
+		gen := os.read_lines(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'fn.v'))!
+		sig := gen.filter(it.starts_with('fn (mut g FlatGen) gen_call_args_for_callee('))
+		assert sig.len == 1
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'params')
+		os.write_file(input, "module main
+import types
+import flat
+struct FlatGen {
+mut:
+	count int
+	fields ?[]types.Field
+}
+${sig[0]}
+	if args := callee_fn_value_params {
+		g.count = args.len
+		if args.len > 0 { println(args[0] is string) }
+	} else { g.count = -1 }
+}
+enum Kind { first last }
+fn first(items ?[]Kind) bool {
+	if values := items { return values[0] == Kind.first }
+	return false
+}
+fn size(items ?[]int) int {
+	values := items or { [1,2,3] }
+	return values.len
+}
+fn main() {
+	mut g := FlatGen{}
+	node := &flat.Node{}
+	g.gen_call_args_for_callee('a', node, 0, 'b', none)
+	println(g.count)
+	mut args := []types.Type{}
+	g.gen_call_args_for_callee('a', node, 0, 'b', args)
+	println(g.count)
+	args << types.Type('value')
+	g.gen_call_args_for_callee('a', node, 0, 'b', args)
+	println(g.count)
+	println(g.fields == none)
+	g.fields = [types.Field{name:'field'}]
+	if fields := g.fields { println(fields[0].name) }
+	g.fields = none
+	println(g.fields == none)
+	println(size(none))
+	println(size([]int{}))
+	println(size([2]))
+	println(first([Kind.first]))
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '-1\n0\ntrue\n1\ntrue\nfield\ntrue\n3\n0\n1\ntrue'
+		for invalid in ["?[]int(['wrong'])", '?[]int(1)', '?[]int(none).len', '?[]?int([1])'] {
+			os.write_file(input, 'fn main() { x := ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_optional_sum_parameters_and_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_optional_sum_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'types'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'types', 'types.v'), 'module types\npub type Type = int | string\n')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'optional')
+		os.write_file(input, "module main
+import types
+struct Context {
+mut:
+	owner ?types.Type
+}
+fn name_of(owner ?types.Type) string {
+	if typ := owner {
+		if typ is int { return 'number' }
+		return 'text'
+	}
+	return 'absent'
+}
+fn unwrap(owner ?types.Type) types.Type {
+	return owner or { types.Type('default') }
+}
+fn main() {
+	mut ctx := Context{}
+	println(ctx.owner == none)
+	println(name_of(ctx.owner))
+	zero := types.Type(0)
+	ctx.owner = zero
+	println(name_of(ctx.owner))
+	println(name_of(none))
+	println(name_of(types.Type('v')))
+	println(name_of(?types.Type(zero)))
+	println(unwrap(ctx.owner) is int)
+	println(unwrap(none) is string)
+	ctx.owner = none
+	println(ctx.owner == none)
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nabsent\nnumber\nabsent\ntext\nnumber\ntrue\ntrue\ntrue'
+		os.write_file(input, 'module main\nimport types\nfn main() { x := ?types.Type(true) println(x == none) }')!
+		build(dir, program + '.o') or { return }
+		assert false, 'accepted an unrelated optional sum payload'
+	}
+}
+
+fn test_metal_checker_sum_defaults() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_checker_defaults_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v', 'types')
+		fields := os.read_lines(os.join_path(lib, 'checker.v'))!.filter(it.trim_space().starts_with('sel_decl_memo_type '))
+		dsl := os.read_lines(os.join_path(lib, 'checker_generic_constraints.v'))!.filter(it.trim_space().starts_with('dsl_elem ') && it.contains('Type(void_)'))
+		assert fields.len == 1
+		assert dsl.len == 1
+		header := 'module main
+struct Void { dummy_ u8 }
+struct Number { n int }
+type Type = Void | Number
+const void_ = Void{}
+struct Memo {
+' + fields[0] + '\n' + dsl[0] + '
+	value Type = Type(Number{n: 42})
+	valid bool = true
+}
+'
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'memo')
+		os.write_file(input, header + '
+fn main() {
+	m := Memo{}
+	println(m.sel_decl_memo_type is Void)
+	println(m.dsl_elem is Void)
+	v := m.value
+	if v is Number { println(v.n) }
+	println(m.valid)
+}')!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\n42\ntrue'
+		for invalid in ['Type(1)', 'Type(Void{}', 'Type(true)', 'Type(Void{}, Void{})'] {
+			os.write_file(input, header +
+				'struct Bad { value Type = ${invalid} }\nfn main() { b := Bad{} println(b.value is Void) }')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_preflight_map_reset() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_preflight_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'flat'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat\npub type NodeId = i32\n')!
+		checker := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'types', 'checker.v'))!
+		header := 'module main\nimport flat\n' +
+			source_block(checker, 'struct PreflightOptionLayer {')! + '
+struct Context {
+mut:
+	preflight_option_layers map[flat.NodeId]PreflightOptionLayer
+}
+fn reset(mut ctx Context) {
+	ctx.preflight_option_layers.clear()
+}
+'
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'reset')
+		os.write_file(input, header + "
+fn main() {
+	mut ctx := Context{}
+	id := flat.NodeId(1)
+	ctx.preflight_option_layers[id] = PreflightOptionLayer{
+		keys: ['value']
+		restores_smartcasts: true
+	}
+	mut saved := ctx.preflight_option_layers.clone()
+	reset(mut ctx)
+	println(ctx.preflight_option_layers.len)
+	println(ctx.preflight_option_layers[id].keys.len)
+	println(saved[id].keys[0])
+	println(saved[id].restores_smartcasts)
+	saved.clear()
+	saved.clear()
+	println(saved.len)
+	saved[id] = PreflightOptionLayer{keys: ['new']}
+	println(saved[id].keys[0])
+	println(saved.len)
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n0\nvalue\ntrue\n0\nnew\n1'
+		for invalid in [
+			'ctx := Context{}\nctx.preflight_option_layers.clear()',
+			'mut ctx := Context{}\nctx.preflight_option_layers.clear(1)',
+			'm := map[flat.NodeId]PreflightOptionLayer{}\nm.clear()',
+			'mut m := map[flat.NodeId]PreflightOptionLayer{}\nm[1] = Context{}',
+		] {
+			os.write_file(input, header + '\nfn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_checker_map_snapshots() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_map_snapshots_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v', 'types')
+		checker := os.read_file(os.join_path(lib, 'checker.v'))!
+		comptime := os.read_file(os.join_path(lib, 'checker_comptime.v'))!
+		header := 'module main\n' +
+			source_block(comptime, 'fn clone_pointer_binding_value_keys(')! +
+			source_block(checker, 'fn clone_pointer_alias_goto_states(')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'states')
+		os.write_file(input, header + "
+fn main() {
+	mut state := map[string][]string{}
+	println(state.clone().len)
+	state['a'] = ['first', 'last']
+	state['b'] = ['next']
+	mut states := map[string][]map[string][]string{}
+	states['jump'] = [state]
+	saved := clone_pointer_alias_goto_states(states)
+	state['a'] = ['other']
+	println(saved['jump'][0]['a'][0])
+	println(saved['missing'].len)
+	println(saved.len)
+	mut nums := map[u32][]map[int]bool{}
+	mut flags := map[int]bool{}
+	flags[3] = true
+	nums[1] = [flags]
+	println(nums[1][0][3])
+	mut values := map[string]int{}
+	values['a'] = 3
+	values['b'] = 4
+	mut copied := values.clone()
+	for k, mut v in copied {
+		v += 1
+		if k == 'a' { continue }
+		v += 10
+	}
+	copied.delete('a')
+	copied['c'] = 7
+	println(values['a'])
+	println(values['b'])
+	for k, v in copied {
+		println(k)
+		println(v)
+	}
+}
+")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\nfirst\n0\n1\ntrue\n3\n4\nb\n15\nc\n7'
+		for invalid in [
+			'm := map[int]int{}\nfor _, mut v in m { v = 1 }',
+			'mut m := map[int]int{}\nfor _, v in m { v = 1 }',
+			'mut m := map[int]int{}\nfor k, mut v in m { k = 2 }',
+			'mut m := map[int]int{}\nfor _, mut v in m { v = false }',
+			'mut m := map[int][]map[int]bool{}\nm[1] = [map[int][]bool{}]',
+			'mut m := map[int][]map[int]bool{}\nm[1] = [map[string]bool{}]',
+			'mut m := map[int][]map[int]bool{}\nm[1] = map[int]bool{}',
+		] {
+			os.write_file(input, 'fn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_checker_reference_arrays() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_cache_refs_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'types'))!
+		defer { os.rmdir_all(dir) or {} }
+		checker := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'types', 'checker.v'))!
+		lines := checker.split_into_lines()
+		sizes := lines.filter(it.starts_with('const type_cache_recent_slots ='))
+		fields := lines.filter(it.trim_space().starts_with('parse_value_recent_values '))
+		assert sizes.len == 1
+		assert fields.len == 1
+		os.write_file(os.join_path(dir, 'types', 'types.v'), 'module types
+pub struct Item { pub: n int }
+pub type Type = Item | int
+pub type Other = Item | string
+type Private = Item | bool
+')!
+		header := 'module main
+import types
+' + sizes[0] + '
+struct Cache {
+mut:
+' + fields[0].replace('&Type', '&types.Type') + '
+	items [2]&types.Item
+}
+'
+		program := os.join_path(dir, 'cache')
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, header + '
+fn get(values [type_cache_recent_slots]&types.Type, i int) &types.Type {
+	return values[i]
+}
+fn main() {
+	mut c := Cache{}
+	println(c.parse_value_recent_values.len)
+	println(isnil(c.parse_value_recent_values[0]))
+	println(isnil(c.items[0]))
+	v := types.Type(types.Item{n: 42})
+	c.parse_value_recent_values[type_cache_recent_slots - 1] = &v
+	entry := get(c.parse_value_recent_values, type_cache_recent_slots - 1)
+	if entry is types.Item { println(entry.n) }
+	c.items[1] = &types.Item{n: 7}
+	println(c.items[1].n)
+	local := [2]&types.Type{init: &v}
+	println(local[0] is types.Item)
+	empty := unsafe { [4096]&types.Type{} }
+	println(isnil(empty[4095]))
+}')!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '512\ntrue\ntrue\n42\n7\ntrue\ntrue'
+		for invalid in [
+			'a := [2]&types.Type{}',
+			'a := [2]&types.Item{}',
+			'a := unsafe { [4097]&types.Type{} }',
+			'a := unsafe { [2]&types.Private{} }',
+			'a := unsafe { [2]&int{} }',
+			'mut c := Cache{}\nv := types.Other(types.Item{})\nc.parse_value_recent_values[1] = &v',
+			'mut c := Cache{}\nc.parse_value_recent_values[0] = 1',
+			'c := Cache{}\nc.items[0] = &types.Item{}',
+		] {
+			os.write_file(input, header + '\nfn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_checker_layout_map() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_layout_map_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v', 'types')
+		layout := os.read_file(os.join_path(lib, 'allocation_layout.v'))!
+		ids := os.read_lines(os.join_path(lib, 'type_interner.v'))!.filter(it.starts_with('pub type TypeId ='))
+		assert ids.len == 1
+		header := 'module main\n' + ids[0] + '\n' +
+			source_block(layout, '@[flag]\npub enum AllocationLayout {')! + '
+enum Other { aligned }
+struct Cache {
+mut:
+	allocation_layouts map[TypeId]AllocationLayout
+}
+fn lookup(m &map[TypeId]AllocationLayout, id TypeId) AllocationLayout {
+	if cached := m[id] { return cached }
+	return .scanned
+}
+'
+		program := os.join_path(dir, 'layout')
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, header + '
+fn main() {
+	mut c := Cache{allocation_layouts: map[TypeId]AllocationLayout{}}
+	id := TypeId(7)
+	println(lookup(c.allocation_layouts, id) == .scanned)
+	c.allocation_layouts[id] = .aligned
+	println(lookup(c.allocation_layouts, id) == .aligned)
+	for k, value in c.allocation_layouts {
+		println(k == id)
+		println(value == AllocationLayout.aligned)
+	}
+}')!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\ntrue\ntrue'
+		for invalid in [
+			'mut c := Cache{}\nc.allocation_layouts[TypeId(1)] = Other.aligned',
+			'm := map[TypeId]Other{}\nprintln(lookup(m, TypeId(1)) == .aligned)',
+		] {
+			os.write_file(input, header + '\nfn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_fixed_sum_array_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_fixed_sums_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'types'))!
+		defer { os.rmdir_all(dir) or {} }
+		gen := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'cleanc.v'))!
+		cache := source_block(gen, 'struct FixedArrayTypeSeen {')!
+		os.write_file(os.join_path(dir, 'types', 'types.v'), 'module types
+pub struct Void { dummy_ u8 }
+pub struct Value { pub: n int }
+pub type Type = Void | Value | int
+type Private = Void | Value
+')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'cache')
+		header := 'module main\nimport types\n' + cache
+		os.write_file(input, header + "
+fn store(typ &types.Type, name string, mut seen FixedArrayTypeSeen) {
+	slot := seen.values.len - 1
+	seen.values[slot] = *typ
+	seen.modules[slot] = name
+	seen.seen[slot] = true
+}
+fn read(typ types.Type) int {
+	if typ is types.Value { return typ.n }
+	return -1
+}
+fn main() {
+	mut seen := FixedArrayTypeSeen{}
+	println(seen.values.len)
+	empty := seen.values[0]
+	println(empty is types.Void)
+	match empty {
+		types.Void, types.Value { println('set') }
+		else { println('empty') }
+	}
+	println(read(seen.values[4095]))
+	value := types.Type(types.Value{n: 42})
+	store(&value, 'v', mut seen)
+	println(read(seen.values[4095]))
+	println(read(seen.values[0]))
+	println(seen.modules[4095])
+	println(seen.seen[4095])
+	mut local := [2]types.Type{init: types.Type(types.Void{})}
+	local[1] = types.Value{n: 7}
+	println(read(local[1]))
+	println(read(local[0]))
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '4096\nfalse\nempty\n-1\n42\n-1\nv\ntrue\n7\n-1'
+		for invalid in [
+			'a := [2]types.Type{}',
+			'a := unsafe { [4097]types.Type{} }',
+			'a := unsafe { [2]types.Private{} }',
+			'mut a := FixedArrayTypeSeen{}\na.values[0] = true',
+			'a := FixedArrayTypeSeen{}\na.seen[0] = true',
+		] {
+			os.write_file(input, header + '\nfn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+		transform := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'transform', 'transform.v'))!
+		recent := source_block(transform, 'struct CallParamTypesRecentCache {')!
+		rows := 'module main\nimport types\n' + recent
+		os.write_file(input, rows + '
+fn read(typ types.Type) int {
+	if typ is types.Value { return typ.n }
+	return -1
+}
+fn main() {
+	mut cache := CallParamTypesRecentCache{}
+	println(cache.params.len)
+	println(cache.params[0].len)
+	slot := cache.params.len - 1
+	mut params := []types.Type{}
+	params << types.Type(types.Value{n: 42})
+	cache.params[slot] = params
+	println(cache.params[slot].len)
+	println(read(cache.params[slot][0]))
+	println(cache.params[0].len)
+	cache.params[slot] = []types.Type{}
+	println(cache.params[slot].len)
+	mut rows := [1024][]types.Value{}
+	mut values := []types.Value{}
+	values << types.Value{n: 9}
+	rows[1023] = values
+	println(rows[0].len)
+	println(rows[1023][0].n)
+}
+')!
+		build(dir, program)!
+		check := os.exec([program])
+		assert check.exit_code == 0, check.output
+		assert check.output.trim_space().split_into_lines() == ['128', '0', '1', '42', '0', '0',
+			'0', '9']
+		for invalid in [
+			'a := [1025][]types.Value{}',
+			'a := [2][]types.Private{}',
+			'mut c := CallParamTypesRecentCache{} c.params[0] = []types.Value{}',
+			'c := CallParamTypesRecentCache{} c.params[0] = []types.Type{}',
+		] {
+			os.write_file(input, rows + '\nfn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_flat_ids_and_probe_storage() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_flat_${os.getpid()}')
@@ -2793,9 +5372,14 @@ fn test_metal_flat_ids_and_probe_storage() ! {
 		start := flat.index('pub type NodeId =') or { return error('missing NodeId') }
 		end := flat.index('const parent_page_size') or { return error('missing empty_node') }
 		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat\n' + flat[start..end] +
-			source_block(flat, 'pub struct TextProbeCache {')!)!
+			source_block(flat, 'pub struct TextProbeCache {')! + '\npub const count = 42\nconst hidden = 12\n')!
 		os.write_file(os.join_path(dir, 'main.v'), "module main
 import flat
+
+struct Context {
+	expected_expr_node flat.NodeId = flat.empty_node
+	n int = flat.count
+}
 
 fn advance(id flat.NodeId) flat.NodeId {
 	return flat.NodeId(int(id) + 1)
@@ -2806,6 +5390,9 @@ fn main() {
 	println(cache.values[4095].len)
 	check_storage()
 	println(int(flat.empty_node))
+	ctx := Context{}
+	println(int(ctx.expected_expr_node))
+	println(ctx.n)
 	mut nodes := []flat.NodeId{}
 	nodes << advance(flat.empty_node)
 	println(int(nodes[0]))
@@ -2840,7 +5427,12 @@ fn check_storage() {
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '0\n0\ntrue\ncached\n65535\n0\n-1\n0\n0\n4294967295'
+		assert run.output.trim_space() == '0\n0\ntrue\ncached\n65535\n0\n-1\n-1\n42\n0\n0\n4294967295'
+		for invalid in ['flat.hidden', 'flat.empty_node', 'missing.count'] {
+			os.write_file(os.join_path(dir, 'main.v'), 'module main\nimport flat\nstruct Context { n int = ${invalid} }\nfn main() { ctx := Context{} println(ctx.n) }')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled int default ${invalid}'
+		}
 	}
 }
 
@@ -2858,6 +5450,11 @@ fn C.alarm(seconds u32) u32
 struct Job {
 	value int
 	done chan int
+}
+
+struct Registry {
+mut:
+	waiters map[u64]chan bool
 }
 
 __global tasks [2]thread
@@ -2905,8 +5502,12 @@ fn main() {
 	println(<-done)
 	requests := chan chan bool{}
 	reply := chan bool{cap: 1}
+	mut registry := Registry{}
+	id := u64(9)
+	registry.waiters[id] = reply
+	stored := registry.waiters[id]
 	worker := spawn respond(requests)
-	requests <- reply
+	requests <- stored
 	println(<-reply)
 	worker.wait()
 }
@@ -2916,6 +5517,53 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '42\n79800\n0\n100\n200\n300\n123\n456\ntrue'
+	}
+}
+
+fn test_metal_worker_pointer_results() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_thread_ptr_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'workers.v')
+		program := os.join_path(dir, 'workers')
+		os.write_file(input, 'module main
+
+struct Marker { n int }
+
+fn forward(p voidptr) voidptr { return p }
+fn empty() voidptr { return unsafe { nil } }
+fn announce() voidptr {
+	println(42)
+	return unsafe { nil }
+}
+
+fn join(threads []thread voidptr) {
+	_ = threads.wait()
+}
+
+fn main() {
+	a := &Marker{n: 1}
+	p := voidptr(a)
+	mut threads := []thread voidptr{cap: 2}
+	threads << spawn forward(p)
+	threads << spawn empty()
+	results := threads.wait()
+	println(results.len)
+	println(results[0] == p)
+	println(isnil(results[1]))
+	single := spawn forward(p)
+	println(single.wait() == p)
+	mut remaining := []thread voidptr{}
+	remaining << spawn announce()
+	join(remaining)
+	println(43)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '2\ntrue\ntrue\ntrue\n42\n43'
 	}
 }
 
@@ -3177,6 +5825,89 @@ fn main() {
 	}
 }
 
+fn test_metal_static_enum_methods() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_static_enum_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'token'))!
+		defer { os.rmdir_all(dir) or {} }
+		source := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'token', 'token.v'))!
+		os.write_file(os.join_path(dir, 'token', 'token.v'), 'module token\n' +
+			source_block(source, 'pub enum Token {')! + "
+pub fn Token.classify(name string) Token {
+	if name == 'fn' { return .key_fn }
+	return .name
+}
+fn Token.hidden() Token { return .amp }
+pub fn classify(name string) Token { return Token.classify(name) }
+")!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'tokens')
+		header := 'module main\nimport token\nfn main() {\n'
+		os.write_file(input, header + "
+	println(token.Token.classify('fn') == token.Token.key_fn)
+	println(token.classify('ident') == token.Token.name)
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue'
+		for call in ['token.Token.hidden()', 'token.Token.name()', 'token.Token.classify(1)'] {
+			os.write_file(input, header + 'println(${call} == token.Token.name)\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${call}'
+		}
+	}
+}
+
+fn test_metal_token_file_array_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_token_file_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'layout'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'layout', 'layout.v'), 'module layout
+pub const size = 1 << bits
+const bits = 5
+const hidden = 4
+')!
+		position := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'token', 'position.v'))!
+		header := 'module main
+import layout as sha256
+const bits = 2
+struct LineDirective {}
+'
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'file')
+		os.write_file(input, header + source_block(position, 'pub struct File {')! +
+			source_block(position, 'pub fn (f &File) line_count() int {')! + '
+fn main() {
+	a := File{}
+	b := File{line_offsets: [i32(0), i32(7)]}
+	println(a.line_count())
+	println(a.line_offsets[0])
+	println(b.line_count())
+	println(b.line_offsets[1])
+	println(a.source_digest.len)
+	digest := [sha256.size]u8{}
+	println(digest.len)
+	matrix := [bits][sha256.size]int{}
+	println(matrix.len)
+	println(matrix[0].len)
+}
+')!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '1\n0\n2\n7\n32\n32\n2\n32'
+		for field in ['[sha256.hidden]u8', '[sha256.unknown]u8', '[unknown.size]u8', '[]i32 = [true]',
+			'[]i32 = [i32(0), false]', '[]int = [1, 2'] {
+			os.write_file(input, header +
+				'struct Bad { data ${field} }\nfn main() { b := Bad{} println(b.data.len) }')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${field}'
+		}
+	}
+}
+
 fn test_metal_file_reference_map_iteration() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_file_refs_${os.getpid()}')
@@ -3237,6 +5968,384 @@ fn main() {
 	}
 }
 
+fn test_metal_ssa_builder_maps() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_builder_maps_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'maps')
+		os.write_file(input, "module main
+type TypeID = int
+fn (id TypeID) number() int { return int(id) }
+struct Builder {
+mut:
+	const_imports map[i32]map[string]string
+	struct_embeds map[TypeID][]int
+}
+fn main() {
+	mut b := Builder{}
+	id := i32(-2)
+	b.const_imports[id]['alias'] = 'real'
+	b.const_imports[id]['name'] = 'value'
+	println(b.const_imports[id]['alias'] or { 'missing' })
+	println(b.const_imports[id]['unknown'] or { 'missing' })
+	println(b.const_imports.len)
+	for key, entries in b.const_imports {
+		println(key)
+		println(entries.len)
+	}
+	mut ids := map[i32]string{}
+	ids[id] = 'first'
+	println(ids[id])
+	ids.delete(id)
+	println(ids.len)
+	mut table := map[i32]map[u64]int{}
+	table[id][u64(4)] = 5
+	println(table[id][u64(4)])
+	typ := TypeID(3)
+	b.struct_embeds[typ] = [1, 3, 5]
+	println(b.struct_embeds[typ][2])
+	for key, fields in b.struct_embeds {
+		println(key.number())
+		println(fields.len)
+	}
+	println(b.struct_embeds[TypeID(4)].len)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'real\nmissing\n1\n-2\n2\nfirst\n0\n5\n5\n3\n3\n0'
+		for invalid in [
+			'mut m := map[i32]int{} m[u32(1)] = 1',
+			"mut m := map[i32]map[string]string{} m[i32(1)][3] = 'bad'",
+			"mut m := map[TypeID][]int{} m[TypeID(0)] = ['bad']",
+		] {
+			os.write_file(input, 'type TypeID = int\nfn main() { ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_integer_alias_field_defaults() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_alias_defaults_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'flat'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat
+pub struct Node {}
+pub type NodeId = i32
+pub fn (id NodeId) number() int { return int(id) }
+type Hidden = i32
+')!
+		channel := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'ssa', 'native_channel.v'))!
+		header := 'module main\nimport flat\ntype Index = i32\n' +
+			source_block(channel, 'struct NativeSelectCase {')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'defaults')
+		os.write_file(input, header + '
+struct Defaults {
+	first Index = Index(-2147483648)
+	last Index = Index(7)
+}
+fn main() {
+	branch := NativeSelectCase{body_start: 3}
+	println(branch.lhs_id.number())
+	println(branch.body_start)
+	d := Defaults{}
+	println(d.first)
+	println(d.last)
+}')!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '-1\n3\n-2147483648\n7'
+		for invalid in ['flat.Hidden(1)', 'flat.Unknown(1)', 'Index(1)', 'flat.NodeId(2147483648)',
+			'flat.NodeId(-2147483649)', 'flat.NodeId(1, 2)'] {
+			os.write_file(input, header +
+				'struct Bad { id flat.NodeId = ${invalid} }\nfn main() { b := Bad{} println(b.id) }')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_integer_alias_map_keys() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_alias_keys_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'flat'))!
+		defer { os.rmdir_all(dir) or {} }
+		flat := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'flat', 'flat.v'))!
+		start := flat.index('pub type NodeId =') or { return error('missing NodeId') }
+		end := flat.index('const parent_page_size') or { return error('missing empty_node') }
+		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat\n' + flat[start..end] +
+			'\npub fn (id NodeId) number() int { return int(id) }\npub fn (id TextId) text_number() u32 { return u32(id) }\ntype Hidden = i32\n')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'keys')
+		header := 'module main
+import flat
+
+struct FlatGen {
+mut:
+	cabi_int_out_args map[flat.NodeId]string
+	public_predicates map[flat.NodeId]flat.NodeId
+	defer_active_slots map[flat.NodeId]ValueID
+}
+type ValueID = int
+fn (id ValueID) slot() int { return int(id) + 1 }
+fn active(slots &map[flat.NodeId]ValueID, id flat.NodeId) ValueID {
+	return slots[id]
+}
+'
+		os.write_file(input, header + "
+type Tag = u64
+fn (tag Tag) number() u64 { return u64(tag) }
+fn lookup(args &map[flat.NodeId]string, id flat.NodeId) string {
+	if sub := args[id] { return sub }
+	return 'missing'
+}
+fn main() {
+	mut g := FlatGen{cabi_int_out_args: map[flat.NodeId]string{}}
+	id := flat.empty_node
+	g.cabi_int_out_args[id] = 'old'
+	g.cabi_int_out_args[-1] = 'new'
+	g.cabi_int_out_args[flat.NodeId(7)] = 'seven'
+	println(id in g.cabi_int_out_args)
+	println(g.cabi_int_out_args[-1])
+	println(lookup(g.cabi_int_out_args, id))
+	for key, val in g.cabi_int_out_args {
+		println(key.number())
+		println(val)
+	}
+	g.cabi_int_out_args.delete(id)
+	g.cabi_int_out_args.delete(id)
+	println(lookup(g.cabi_int_out_args, id))
+	println(g.cabi_int_out_args.len)
+	println(id !in g.cabi_int_out_args)
+	g.public_predicates[id] = flat.NodeId(7)
+	next := g.public_predicates[id]
+	println(next.number())
+	for key, value in g.public_predicates {
+		println(key.number())
+		println(value.number())
+	}
+	g.defer_active_slots = map[flat.NodeId]ValueID{}
+	g.defer_active_slots[id] = ValueID(41)
+	mut texts := map[flat.NodeId]flat.TextId{}
+	texts[id] = flat.TextId(9)
+	for key, value in texts {
+		println(key.number())
+		println(value.text_number())
+	}
+	slot_id := active(g.defer_active_slots, id)
+	println(slot_id.slot())
+	for key, slot in g.defer_active_slots {
+		println(key.number())
+		println(slot.slot())
+	}
+	mut tags := map[Tag]bool{}
+	tags[4294967297] = true
+	tags[1] = false
+	println(tags[Tag(4294967297)])
+	println(tags[Tag(1)])
+	tags.delete(Tag(1))
+	for k, _ in tags {
+		println(k.number())
+	}
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nnew\nnew\n-1\nnew\n7\nseven\nmissing\n1\ntrue\n7\n-1\n7\n-1\n9\n42\n-1\n42\ntrue\nfalse\n4294967297'
+		for invalid in [
+			"mut g := FlatGen{}\ng.cabi_int_out_args['wrong'] = 'value'",
+			"mut g := FlatGen{}\ng.cabi_int_out_args.delete('wrong')",
+			'g := FlatGen{}\ng.cabi_int_out_args.delete(flat.empty_node)',
+			'm := map[flat.NodeId]flat.TextId{}\nprintln(active(m, flat.empty_node))',
+			'm := map[flat.NodeId]flat.Hidden{}\nprintln(m.len)',
+			'm := map[flat.NodeId]flat.Missing{}\nprintln(m.len)',
+			'm := map[flat.NodeId]FlatGen{}\nprintln(active(m, flat.empty_node))',
+			'm := map[flat.Hidden]string{}\nprintln(m.len)',
+			'm := map[flat.Missing]string{}\nprintln(m.len)',
+			'm := map[FlatGen]string{}\nprintln(m.len)',
+			'mut m := map[flat.TextId]bool{}\nm[-1] = true',
+		] {
+			os.write_file(input, header + '\nfn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_stored_map_references() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_map_ref_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		gen := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c')
+		fields := os.read_lines(os.join_path(gen, 'cleanc.v'))!.filter(it.trim_space().starts_with('used_fns ') && it.contains('&map[string]bool'))
+		assert fields.len == 1
+		method := source_block(os.read_file(os.join_path(gen, 'fn.v'))!, 'fn (g &FlatGen) used_fn_contains(name string) bool {')!
+		header := 'module main\nstruct FlatGen {\nmut:\n' + fields[0] + '\n}\n' + method
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'lookup')
+		os.write_file(input, header + "
+fn size(m &map[string]bool) int { return m.len }
+fn main() {
+	mut g := FlatGen{}
+	println(isnil(g.used_fns))
+	println(g.used_fn_contains('v'))
+	mut names := map[string]bool{}
+	names['v'] = true
+	g.used_fns = &names
+	println(isnil(g.used_fns))
+	println(g.used_fn_contains('v'))
+	println(g.used_fn_contains('missing'))
+	println('v' in g.used_fns)
+	println(size(g.used_fns))
+	for k, _ in g.used_fns {
+		println(k)
+	}
+	g.used_fns = unsafe { nil }
+	println(isnil(g.used_fns))
+}")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nfalse\nfalse\ntrue\nfalse\ntrue\n1\nv\ntrue'
+		for invalid in ["println(g.used_fns['v'])", 'm := map[int]bool{}\ng.used_fns = &m',
+			'println(isnil(42))'] {
+			os.write_file(input, header + '\nfn main() { mut g := FlatGen{}\n${invalid}\n}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+		transform := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'transform', 'transform.v'))!
+		maps := transform.split_into_lines().filter(it.trim_space().all_before(' ') in [
+			'used_fns',
+			'used_fns_parent',
+			'used_fns_root',
+		] && it.contains('map[string]bool'))
+		assert maps.len == 3
+		lookup := source_block(transform, 'fn (t &Transformer) used_fn_maps()')!
+		os.write_file(input, 'module main\nstruct Transformer {\nmut:\n' + maps.join('\n') + '\n}\n' + lookup + "
+fn main() {
+	mut t := Transformer{}
+	t.used_fns['local'] = true
+	println(t.used_fn_maps().len)
+	mut parent := map[string]bool{}
+	parent['parent'] = true
+	mut root := map[string]bool{}
+	root['root'] = true
+	t.used_fns_parent = &parent
+	t.used_fns_root = &root
+	maps := t.used_fn_maps()
+	println(maps.len)
+	println('local' in maps[0])
+	println('parent' in maps[1])
+	println('root' in maps[2])
+	parent['next'] = true
+	for names in maps {
+		println(names.len)
+	}
+}
+")!
+		build(input, program)!
+		check := os.exec([program])
+		assert check.exit_code == 0, check.output
+		assert check.output.trim_space().split_into_lines() == ['1', '3', 'true', 'true', 'true',
+			'1', '2', '1']
+		for invalid in ['maps << &other', 'maps << names', 'maps << &t.used_fns'] {
+			os.write_file(input, 'struct TMaps { mut: used_fns map[string]bool }
+fn main() {
+	mut maps := []&map[string]bool{}
+	other := map[int]bool{}
+	names := map[string]bool{}
+	t := TMaps{}
+	${invalid}
+}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpected map reference ${invalid}'
+		}
+	}
+}
+
+fn test_metal_nested_map_writes_and_missing_keys() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_nested_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'nested')
+		gen := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'cleanc.v'))!
+		early := source_block(gen, '@[heap]\nstruct EarlyInterfaceImpls {')!
+		padding := []string{len: 64, init: 'pad_${index} int'}.join('\n')
+		os.write_file(input, 'module main\n' + early + "
+struct Cache {
+mut:
+	${padding}
+	entries map[string]map[u64]string
+}
+fn lookup(ids map[u32]map[u32]int, outer u32, inner u32) int {
+	if row := ids[outer] {
+		return row[inner] or { -2 }
+	}
+	return -1
+}
+fn trace(label string, count int) int {
+	println(label)
+	println(count)
+	return 1
+}
+fn main() {
+	mut early := EarlyInterfaceImpls{}
+	println(early.type_ids[2][9])
+	println(early.type_ids.len)
+	early.type_ids[2][9] = 0
+	early.type_ids[2][10] = 7
+	early.type_ids[2][10] = 11
+	early.type_ids[3][10] = 13
+	println(early.type_ids.len)
+	println(early.type_ids[2].len)
+	println(lookup(early.type_ids, u32(2), u32(9)))
+	println(lookup(early.type_ids, u32(2), u32(10)))
+	println(lookup(early.type_ids, u32(3), u32(10)))
+	println(lookup(early.type_ids, u32(3), u32(8)))
+	println(lookup(early.type_ids, u32(4), u32(10)))
+	mut cache := Cache{}
+	cache.entries['a'][1] = 'one'
+	cache.entries['a'][4294967297] = 'wide'
+	println(cache.entries['a'][1])
+	println(cache.entries['a'][4294967297])
+	mut reverse := map[u64]map[int]int{}
+	reverse[4294967297][-1] = 99
+	reverse[1][-1] = 42
+	println(reverse[4294967297][-1])
+	println(reverse[1][-1])
+	mut m := map[int]map[int]int{}
+	m[trace('outer', m.len)][trace('inner', m.len)] = trace('value', m.len)
+	println(m[1][1])
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n0\n2\n2\n0\n11\n13\n-2\n-1\none\nwide\n99\n42\nouter\n0\ninner\n1\nvalue\n1\n1'
+		for invalid in [
+			"m[1]['wrong'] = 2",
+			'm[1][u64(1)] = 2',
+			'm[1] = map[string]int{}',
+			'm[1][1] = true',
+			'm[1][1][1] = 2',
+		] {
+			os.write_file(input, 'fn main() { mut m := map[int]map[u32]int{}\n${invalid}\n}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_nested_maps_and_integral_keys() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_keys_${os.getpid()}')
@@ -3293,6 +6402,115 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '5\ntrue\ntrue\nfalse\ntrue\nfalse\n1\n0\n9\n11\nfalse\n5\nupdated\nsecond\n2'
+	}
+}
+
+fn test_metal_linker_page_range() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_page_range_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'pages')
+		arm64 := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'arm64')
+		src := os.read_file(os.join_path(arm64, 'linker_darwin.c.v'))!
+		bindings := src.split_into_lines().filter(it.starts_with('#include ') || it.starts_with('fn C.CC_SHA256('))
+		assert bindings.len == 2
+		hash := source_block(src, 'fn sha256_hash_native_range(')!
+		// Leave the first digest untouched and hash the final partial page ("abc").
+		os.write_file(input, 'module main\n' + bindings.join('\n') + '\n' + hash + "
+const cs_page_size_arm64 = 16384
+const cs_hash_size = 32
+fn main() {
+	data := '${'x'.repeat(16384)}abc'
+	mut words := [8]u64{}
+	unsafe {
+		println(sha256_hash_native_range(data.str, voidptr(&words[0]), 1, 2, cs_page_size_arm64 + 3))
+	}
+	for word in words { println(word) }
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['true', '0', '0', '0', '0',
+			'16919744041952114874', '2531777658719584577', '11275350552829035440',
+			'12471875784098648244']
+	}
+}
+
+fn test_metal_linker_and_toolcache_c_declarations() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_linker_decls_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'files')
+		cache := os.read_lines(os.join_path(@VMODROOT, 'cmd', 'v', 'toolcache_nix.c.v'))!
+		linker := os.read_lines(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'arm64', 'linker.v'))!
+		modern := cache.filter(it.starts_with('fn C.open(') || it.starts_with('fn C.close('))
+		legacy := linker.filter(it.starts_with('fn C.open(') || it.starts_with('fn C.close('))
+		assert modern.len == 2 && legacy.len == 2
+		for declarations in [modern.join('\n') + '\n' + legacy.join('\n'),
+			legacy.join('\n') + '\n' + modern.join('\n')] {
+			os.write_file(input, 'module main\n' + declarations + "
+fn main() {
+	fd := C.open(c'.', i32(0))
+	println(fd >= 0)
+	println(C.close(fd))
+	println(C.close(-1))
+}
+")!
+			build(input, program)!
+			run := os.exec([program])
+			assert run.exit_code == 0, run.output
+			assert run.output.trim_space() == 'true\n0\n-1'
+		}
+	}
+}
+
+fn test_metal_simd_intrinsic_table() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_intrinsics_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'ops'))!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'intrinsics')
+		gen := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'arm64', 'gen.v'))!
+		decl := source_block(gen, 'enum SimdIntrinsicOp {')!
+		table := source_block(gen, 'const simd_intrinsics = {')!
+		lookup := source_block(gen, 'fn simd_intrinsic_op(')!
+		os.write_file(input, 'module main\n' + decl + table + lookup + "
+fn main() {
+	println(simd_intrinsics.len)
+	println(simd_intrinsics['simd.add_native'] == .vadd)
+	println(simd_intrinsics['simd.F32x4.div'] == .vdiv)
+	println(simd_intrinsic_op('simd.sqrt_native') or { SimdIntrinsicOp.vadd } == .vsqrt)
+	println(simd_intrinsic_op('simd__F32x4__mul') or { SimdIntrinsicOp.vadd } == .vmul)
+	println(simd_intrinsic_op('simd__other') or { SimdIntrinsicOp.vdiv } == .vdiv)
+	println('aaaaa'.replace('aa', 'b'))
+	println('xabababa'.replace('ab', '-'))
+	println(''.replace('ab', 'c').len)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '14\ntrue\ntrue\ntrue\ntrue\ntrue\nbba\nx---a\n0'
+
+		os.write_file(os.join_path(dir, 'ops', 'ops.v'), 'module ops\npub ' + decl)!
+		header := 'module main\nimport ops\n' + decl
+		os.write_file(input, header + "const names = {'a': ops.SimdIntrinsicOp.vadd, 'b': ops.SimdIntrinsicOp.vsub}
+fn main() { println(names['b'] == ops.SimdIntrinsicOp.vsub) }")!
+		build(dir, program)!
+		imported := os.exec([program])
+		assert imported.exit_code == 0, imported.output
+		assert imported.output.trim_space() == 'true'
+		for invalid in ['SimdIntrinsicOp.vsub', 'ops.SimdIntrinsicOp.missing', '1'] {
+			os.write_file(input, header + "const names = {'a': ops.SimdIntrinsicOp.vadd, 'b': ${invalid}}\nfn main() {}")!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled enum map value ${invalid}'
+		}
 	}
 }
 
@@ -3420,6 +6638,297 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '70\n2678400\n32\n1\n-1\n-2\n0\n-4294967297\n4294967298\n-42\ntrue'
+	}
+}
+
+fn test_metal_maps_of_record_reference_arrays() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_map_refs_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'closures')
+		root := os.join_path(@VMODROOT, 'vlib', 'v', 'transform')
+		mono := os.read_file(os.join_path(root, 'monomorphize.v'))!
+		src := os.read_file(os.join_path(root, 'transform.v'))!
+		field := src.split_into_lines().filter(it.trim_space().starts_with('specialization_main_type_closures '))
+		assert field.len == 1
+		os.write_file(input, 'module main\n' + source_block(mono, 'struct SpecializationMainTypeClosure {')! +
+			'struct Transformer {\nmut:\n' + field[0] + "
+}
+fn main() {
+	mut t := Transformer{}
+	key := u64(4294967297)
+	mut entries := t.specialization_main_type_closures[key] or { []&SpecializationMainTypeClosure{} }
+	args := [u32(7), u32(11)]
+	mut flags := map[u32]bool{}
+	flags[u32(11)] = true
+	entries << &SpecializationMainTypeClosure{args: args.clone(), types_in_scope: flags.clone()}
+	t.specialization_main_type_closures[key] = entries
+	cached := t.specialization_main_type_closures[key] or { []&SpecializationMainTypeClosure{} }
+	println(cached.len)
+	for entry in cached {
+		println(entry.args[1])
+		println(entry.types_in_scope[u32(11)])
+	}
+	missing := t.specialization_main_type_closures[u64(1)] or { []&SpecializationMainTypeClosure{} }
+	println(missing.len)
+	mut by_name := map[string][]&SpecializationMainTypeClosure{}
+	by_name['found'] = cached
+	if arr := by_name['found'] { println(arr[0].args[0]) }
+	mut by_index := map[int][]&SpecializationMainTypeClosure{}
+	by_index[3] = cached
+	if items := by_index[3] { println(items.len) }
+	mut by_id := map[u32][]&SpecializationMainTypeClosure{}
+	by_id[u32(4)] = cached
+	if list := by_id[u32(4)] { println(list.len) }
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['1', '11', 'true', '0', '7', '1',
+			'1']
+		for bad in ["a := m['missing']", "m['a'] = []&Other{}", "m['a'] = []Item{}"] {
+			os.write_file(input, 'struct Item {} struct Other {} fn main() { mut m := map[string][]&Item{} ' + bad + ' }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpected map access ${bad}'
+		}
+	}
+}
+
+fn test_metal_optional_u32_parameters() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_optional_u32_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'options')
+		// Keep the transformer's real signature and isolate its two optional arguments.
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'transform', 'expr.v'))!
+		method := source_block(src, 'fn (mut t Transformer) transform_pointer_value_struct_eq(')!
+		os.write_file(input, 'module main
+struct Node {}
+type NodeId = int
+struct Transformer {}
+struct Pair {
+	left ?u32
+	right ?u32
+}
+
+' + method.all_before('{') + '{
+	if lhs_pointer == none && rhs_pointer == none { return none }
+	if lhs_pointer != none { return lhs_id }
+	return rhs_id
+}
+
+fn read(value ?u32) u32 {
+	if n := value { return n }
+	return u32(7)
+}
+
+fn main() {
+	mut t := Transformer{}
+	pair := Pair{left: 0, right: u32(4294967295)}
+	println(read(pair.left))
+	println(read(pair.right))
+	println(read(none))
+	println(read(0))
+	mut x := ?u32(4294967295)
+	println(x or { u32(12) })
+	println(x != none)
+	x = none
+	println(x == none)
+	println(x or { u32(12) })
+	x = u32(0)
+	println(read(x))
+	left := t.transform_pointer_value_struct_eq(Node{}, NodeId(1), NodeId(2), x, none) or { NodeId(0) }
+	println(int(left))
+	right := t.transform_pointer_value_struct_eq(Node{}, NodeId(1), NodeId(2), none, pair.right) or { NodeId(0) }
+	println(int(right))
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['0', '4294967295', '7', '0', '4294967295',
+			'true', 'true', '12', '0', '1', '2']
+		for value in ['4294967296', '-1', 'true', 'u64(1)', 'i32(1)'] {
+			os.write_file(input, 'fn main() { x := ?u32(${value}) }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpected ?u32 payload ${value}'
+		}
+	}
+}
+
+fn test_metal_darwin_process_usage() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_rusage_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'usage')
+		bench := os.join_path(@VMODROOT, 'vlib', 'v', 'bench')
+		memory := os.read_file(os.join_path(bench, 'limit_memory_darwin.c.v'))!
+		count := os.read_file(os.join_path(bench, 'instructions_darwin.c.v'))!
+		types := os.read_file(os.join_path(bench, 'bench.v'))!
+		// Exercise the real helpers with only getpid and the RSS fallback supplied locally.
+		header := 'module main\nfn C.getpid() i32\n' +
+			memory.all_after('import os').all_before('fn current_limit_memory')
+		source := header + source_block(types, 'struct LimitMemory {')! +
+			source_block(memory, 'fn current_limit_memory(')! + count.all_after('import os')
+		os.write_file(input, source.replace('os.getpid()', 'int(C.getpid())') + '
+fn current_rss_kb() i64 { return i64(0) }
+fn main() {
+	m := current_limit_memory()
+	println(m.metric)
+	println(m.kb > 0)
+	n := current_instruction_count() or { u64(0) }
+	println(n > 0)
+	mut usage := V3RusageInfo{}
+	old := usage
+	println(C.proc_pid_rusage(int(C.getpid()), rusage_info_v4, &usage))
+	println(usage.ri_uuid.len)
+	println(usage.ri_phys_footprint > 0)
+	println(usage.ri_instructions > 0)
+	println(usage.ri_cycles > 0)
+	println(old.ri_phys_footprint == 0)
+	saved := usage
+	println(C.proc_pid_rusage(int(C.getpid()), 0, &usage))
+	println(usage.ri_uuid[0] == saved.ri_uuid[0])
+	println(usage.ri_uuid[15] == saved.ri_uuid[15])
+	println(usage.ri_instructions == saved.ri_instructions)
+	println(usage.ri_user_time >= saved.ri_user_time)
+	prev := usage.ri_phys_footprint
+	println(C.proc_pid_rusage(-1, 0, &usage))
+	println(usage.ri_phys_footprint == prev)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['physical footprint', 'true', 'true',
+			'0', '16', 'true', 'true', 'true', 'true', '0', 'true', 'true', 'true', 'true', '-1',
+			'true']
+		for bad in [
+			'fn main() { u := V3RusageInfo{} C.proc_pid_rusage(1, 0, &u) }',
+			'fn main() { mut u := V3RusageInfo{} C.proc_pid_rusage(1, 5, &u) }',
+			'fn main() { mut u := V3RusageInfo{} f := 0 C.proc_pid_rusage(1, f, &u) }',
+			'fn main() { mut u := V3RusageInfo{} C.proc_pid_rusage(1, 0 + 4, &u) }',
+			'fn main() { mut u := V3RusageInfo{} C.proc_pid_rusage(1, 0, u) }',
+			'fn main() { mut u := 0 C.proc_pid_rusage(1, 0, &u) }',
+			'fn main() { mut u := V3RusageInfo{} C.proc_pid_rusage(1, 0, &u, 1) }',
+			'fn main() { C.proc_pid_rusage(1, 0, unsafe { nil }) }',
+			"fn main() { mut u := V3RusageInfo{} C.proc_pid_rusage('pid', 0, &u) }",
+			'fn C.other(int, int, &V3RusageInfo) int fn main() {}',
+		] {
+			os.write_file(input, header + bad)!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpected success for ${bad}'
+		}
+		for from, to in {
+			'[16]u8':                    '[15]u8'
+			'ri_phys_footprint     u64': 'ri_phys_footprint     u32'
+			'pid int':                   'pid u64'
+			'flavor int':                'flavor bool'
+			'Info) int':                 'Info) u64'
+		} {
+			assert header.contains(from)
+			os.write_file(input, header.replace_once(from, to) + 'fn main() {}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted incompatible declaration with ${to}'
+		}
+	}
+}
+
+fn test_metal_repeated_noreturn_declarations() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_noreturn_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'exit')
+		diag := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'diagserver', 'diagserver_nix.c.v'))!
+		includes := source_block(diag, r'$if !v3_headerless_bootstrap ?')!
+		plain := 'fn C._Exit(code int)\n'
+		marked := '@[noreturn]\nfn C._Exit(status i32)\n'
+		for decl in [plain + marked, marked + plain] {
+			os.write_file(input, 'module main\n' + includes + decl + 'fn main() { C._Exit(42) }')!
+			build(input, program)!
+			run := os.exec([program])
+			assert run.exit_code == 42, run.output
+		}
+		for bad in ['@[noreturn] fn C._Exit(u64)', '@[unsafe] fn C._Exit(int)'] {
+			os.write_file(input, plain + bad + '\nfn main() {}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpected success for ${bad}'
+		}
+	}
+}
+
+fn test_metal_darwin_termios() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_termios_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'termios'))!
+		defer { os.rmdir_all(dir) or {} }
+		name := 'termios_darwin.c.v'
+		binding := os.join_path(dir, 'termios', name)
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'term', 'termios', name))!
+		os.write_file(binding, src)!
+		// Use a private pseudo-terminal. Never change the test runner's terminal.
+		input := os.join_path(dir, 'main.c.v')
+		os.write_file(input, 'module main
+import termios
+
+fn C.openpty(master &i32, slave &i32, name voidptr, attr voidptr, size voidptr) i32
+
+fn main() {
+	mut master := i32(-1)
+	mut slave := i32(-1)
+	unsafe {
+		if C.openpty(&master, &slave, nil, nil, nil) != 0 { return }
+	}
+	mut state := termios.Termios{}
+	println(termios.tcgetattr(int(slave), mut state))
+	old := state
+	println(state.c_cc.len)
+	println(int(state.c_lflag & termios.flag(8)))
+	state.disable_echo()
+	println(int(old.c_lflag & termios.flag(8)))
+	println(int(state.c_lflag & termios.flag(8)))
+	mut chars := [20]u8{}
+	chars[0] = u8(7)
+	chars[19] = u8(253)
+	state.c_cc = chars
+	println(termios.set_state(int(slave), state))
+	mut readback := termios.Termios{}
+	println(termios.tcgetattr(int(slave), mut readback))
+	println(readback.c_lflag == state.c_lflag)
+	println(readback.c_cc[0])
+	println(readback.c_cc[19])
+	println(int(readback.c_ispeed) > 0)
+	println(readback.c_ispeed == state.c_ispeed)
+	println(readback.c_ospeed == state.c_ospeed)
+	println(termios.tcgetattr(-1, mut readback))
+	println(readback.c_lflag == state.c_lflag)
+}')!
+		program := os.join_path(dir, 'terminal')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n20\n8\n8\n0\n0\n0\ntrue\n7\n253\ntrue\ntrue\ntrue\n-1\ntrue'
+
+		// A same-named V record with a different layout cannot be borrowed.
+		os.write_file(input, 'module main
+import termios
+fn main() {
+	mut state := termios.Termios{}
+	println(termios.tcgetattr(-1, mut state))
+}')!
+		os.write_file(binding, src.replace_once('const cclen = 20', 'const cclen = 19'))!
+		mut rejected := false
+		build(dir, program + '.o') or { rejected = true }
+		assert rejected
 	}
 }
 
@@ -3886,6 +7395,228 @@ fn main() ! {
 	}
 }
 
+fn test_metal_darwin_mach_ports() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_ports_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		runtime := os.read_file(os.join_path(@VMODROOT, 'vlib', 'runtime', 'free_memory_impl_darwin.c.v'))!
+		start := runtime.index('@[typedef]') or { return error('missing Mach types') }
+		end := runtime.index('fn C.v_runtime_free_memory_darwin(') or { return error('missing memory helper') }
+		src := 'module main\n' + runtime[start..end] + '
+fn main() {
+	host := C.mach_host_self()
+	task := C.mach_task_self()
+	println(host != u32(0))
+	println(task != u32(0))
+	println(C.mach_port_deallocate(task, host))
+}
+'
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'ports')
+		os.write_file(input, src)!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\n0'
+	}
+}
+
+fn test_metal_vectored_output_binding() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_uio_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		output := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'output_nix.c.v'))!
+		writev := output.split_into_lines().filter(it.starts_with('fn C.writev('))
+		assert writev.len == 1
+		// C.iovec stays opaque. Pass the two Darwin slots through a typed pointer.
+		src := 'module main
+#include <sys/uio.h>
+' + source_block(output, 'struct C.iovec {')! + writev[0] + "
+struct Span {
+	base &char
+	len u64
+}
+fn main() {
+	data := 'hello'
+	span := &Span{base: unsafe { &char(data.str) }, len: u64(5)}
+	ptr := unsafe { &C.iovec(voidptr(span)) }
+	println(C.writev(1, ptr, 1))
+}
+"
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'writev')
+		os.write_file(input, src)!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'hello5'
+	}
+}
+
+fn test_metal_generic_records() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_records_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'sync'))!
+		defer { os.rmdir_all(dir) or {} }
+		for file in ['concurrent_map.v', 'once_lock.v'] {
+			os.cp(os.join_path(@VMODROOT, 'vlib', 'sync', file), os.join_path(dir, 'sync', file))!
+		}
+		os.write_file(os.join_path(dir, 'sync', 'pairs.v'), 'module sync
+pub fn test_count() int { return concurrent_map_shards }
+pub struct Pair[K, V] {
+pub:
+	key K
+pub mut:
+	value V
+}
+')!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import sync
+struct Box[T] {
+	values []T
+}
+struct Table[K, V] {
+mut:
+	items map[K]V
+}
+fn take(p sync.Pair[string, int]) int { return p.value }
+fn main() {
+	mut a := sync.Pair[string, int]{ key: 'hello', value: 41 }
+	b := sync.Pair[int, string]{ key: 5, value: 'ok' }
+	a.value = 42
+	println(a.key)
+	println(take(a))
+	println(b.key)
+	println(b.value)
+	mut t := Table[string, int]{}
+	t.items['v'] = 7
+	println(t.items['v'])
+	box := Box[int]{ values: [3, 5] }
+	println(box.values[0])
+	println(sync.test_count())
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'hello\n42\n5\nok\n7\n3\n32'
+	}
+}
+
+fn test_metal_numeric_sum_constraints() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_numeric_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'numbers'))!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'strconv', 'format_thousands.v'))!
+		start := src.index(r'$if fastc_backend ?') or { return error('missing Numeric declaration') }
+		end := src.index('// is_all_digits') or { return error('missing end of Numeric') }
+		os.write_file(os.join_path(dir, 'numbers', 'numbers.v'), 'module numbers\n' +
+			src[start..end] + 'pub fn identity[T Numeric](value T) T { return value }\n')!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import numbers
+
+fn forward[T numbers.Numeric](value T) T {
+	return numbers.identity[T](value)
+}
+
+type Key = int
+
+fn kind(n numbers.Numeric) string {
+	return match n {
+		isize { 'isize' }
+		int { 'int' }
+		i8 { 'i8' }
+		i16 { 'i16' }
+		i32 { 'i32' }
+		i64 { 'i64' }
+		u8 { 'u8' }
+		u16 { 'u16' }
+		u32 { 'u32' }
+		u64 { 'u64' }
+		uint { 'uint' }
+		f32 { 'f32' }
+		f64 { 'f64' }
+	}
+}
+
+fn main() {
+	a := forward[isize](isize(-4294967297))
+	b := forward[uint](uint(4294967297))
+	println(a)
+	println(b)
+	println(kind(a))
+	println(kind(int(1)))
+	println(kind(i8(1)))
+	println(kind(i16(1)))
+	println(kind(i32(1)))
+	println(kind(i64(1)))
+	println(kind(u8(1)))
+	println(kind(u16(1)))
+	println(kind(u32(1)))
+	println(kind(u64(1)))
+	println(kind(b))
+	println(kind(forward[f32](f32(1.25))))
+	println(kind(forward[f64](2.5)))
+	println(kind(a + isize(1)))
+	println(kind(b + uint(1)))
+	x := numbers.Numeric(b)
+	y := numbers.Numeric(a)
+	println(x is uint)
+	println(x is u64)
+	println(y is isize)
+	println(y is i64)
+	println(x as uint)
+	println(y as isize)
+	a1 := [2]uint{}
+	println(kind(a1[0]))
+	println(a1.len)
+	mut table := map[Key]uint{}
+	table[Key(1)] = b
+	println(kind(table[Key(1)]))
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['-4294967297', '4294967297', 'isize',
+			'int', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'uint', 'f32', 'f64',
+			'isize', 'uint', 'true', 'false', 'true', 'false', '4294967297', '-4294967297', 'uint',
+			'2', 'uint']
+	}
+}
+
+fn test_metal_grouped_integer_constants() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_grouped_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'strconv', 'atof.c.v'))!
+		constants := src.split_into_lines().filter(it.starts_with('pub const single_'))
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, 'module main\n' + constants.join('\n') + '
+fn main() {
+	println(single_plus_zero)
+	println(single_minus_zero)
+	println(single_plus_infinity)
+	println(single_minus_infinity)
+	println(uint(0xffff_ffff_ffff_ffff))
+	println(0o7_55)
+}
+')!
+		program := os.join_path(dir, 'program')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['0', '2147483648', '2139095040',
+			'4286578688', '18446744073709551615', '493']
+	}
+}
+
 fn test_metal_explicit_generic_calls() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_generics_${os.getpid()}')
@@ -3929,6 +7660,65 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '1\n3\n1\n4\nok\n42\n24691357802\n2\n8\n-1\n0'
+	}
+}
+
+fn test_metal_generic_map_keys() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_generic_keys_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		source := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'ssa', 'ir_text.v'))!
+		header := 'module main\n' +
+			source_block(source, 'fn sorted_int_keys[T](table map[int]T) []int {')! +
+			source_block(source, 'fn str_less(a string, b string) bool {')! +
+			source_block(source, 'fn sorted_string_keys[T](table map[string]T) []string {')! + '
+fn identity[T](table map[string]T) map[string]T { return table }
+'
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'keys')
+		os.write_file(input, header + "
+fn main() {
+	mut nums := map[int]string{}
+	println(sorted_int_keys[string](nums).len)
+	nums[8] = 'first'
+	nums[2] = 'second'
+	nums[8] = 'updated'
+	saved := nums.keys()
+	sorted := sorted_int_keys[string](nums)
+	nums.delete(8)
+	println(saved.len)
+	println(saved[0])
+	println(sorted[0])
+	println(sorted[1])
+	println(nums.keys()[0])
+	mut names := map[string]int{}
+	names['foo'] = 42
+	names['bar'] = 7
+	table := identity[int](names)
+	keys := sorted_string_keys[int](table)
+	mut copy := keys.clone()
+	copy[0] = 'changed'
+	println(keys[0])
+	println(copy[0])
+	println(table[keys[1]])
+}
+")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n2\n8\n2\n8\n2\nbar\nchanged\n42'
+		for invalid in [
+			'm := map[int]string{}\nprintln(sorted_int_keys[int](m).len)',
+			'm := map[string]int{}\nprintln(sorted_int_keys[int](m).len)',
+			'm := map[int]string{}\nprintln(m.keys(1).len)',
+			'm := map[int]string{}\nkeys := m.keys()\nkeys[0] = 1',
+			"m := map[int]string{}\nmut keys := m.keys()\nkeys[0] = 'wrong'",
+		] {
+			os.write_file(input, header + '\nfn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
 	}
 }
 
