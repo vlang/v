@@ -158,7 +158,10 @@ build defines. Use explicit input files when other build selectors are needed.
   or strings, as in `map[u64]chan bool`. Read-only map arguments accept `&map[K]V`.
   A struct field can store a read-only map reference with an `unsafe { nil }` default.
   Check it with `isnil(g.used_fns)` before indexing through `(*g.used_fns)[name]`.
-  Two-level maps can use any supported key type at each level, as in `map[u32]map[u32]int`
+  A single-level map with integer, boolean or string values can also use an integer alias
+  as its key, as in `map[flat.NodeId]string`. Iteration preserves the alias for method calls.
+  Use `g.entries.delete(id)` to remove a key from a mutable map field.
+  Two-level maps accept the four built-in key types at each level, as in `map[u32]map[u32]int`
   or `map[string]map[u64]string`. A write like `ids[outer][inner] = value` creates a missing
   inner map before evaluating the inner key. Reads leave the outer map unchanged.
   Missing keys yield the struct defaults or an empty

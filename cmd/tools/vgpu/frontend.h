@@ -387,8 +387,9 @@ enum ValueType {
     MapRecordFlag = 1 << 17, MapEnumFlag = 1 << 18, MapKeyUnit = 1 << 19,
     MapSpan = 4 * MapKeyUnit, NestedMapBase = MapBase + MapSpan,
     SumRefMap = NestedMapBase + 4 * MapSpan, RecordRefMap = SumRefMap + 4 * SumBase,
-    AliasMap = RecordRefMap + 4 * SumBase, AliasBase = AliasMap + 4 * SumBase,
-    Record = AliasBase + (U64 + 1) * SumBase, Reference = 14 << 20, ArrayUnit = 1 << 24,
+    AliasMap = RecordRefMap + 4 * SumBase, AliasKeyMap = AliasMap + 4 * SumBase,
+    AliasBase = AliasKeyMap + U64 * SumBase,
+    Record = AliasBase + (U64 + 1) * SumBase, Reference = Record + SumBase, ArrayUnit = 1 << 24,
     FixedRecordBase = 48 * ArrayUnit, StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedUnit = 1 << 17,
     FixedBase = ArrayUnit + Reference + FixedUnit, MatrixBase = FixedBase + 11 * FixedUnit,
@@ -547,7 +548,9 @@ GPU uint handle_payload(uint t) {
 // type or declaration id. The next three bits describe the value shape.
 // Each outer key kind reserves a full MapSpan for its inner map, so
 // indexing once recovers exactly the corresponding single-level type.
-GPU uint map_key(uint type) {
+GPU uint map_key(Input b, uint type) {
+    // Alias keys keep the declaration id for iteration and method lookup.
+    if (type >= AliasKeyMap) return b.functions[type & 65535].result;
     // Reference maps have no array or nested-map flags. Each group
     // uses just two key bits above the declaration id.
     uint key = type >= SumRefMap ? ((type - SumRefMap) >> 16) & 3 :
@@ -562,6 +565,7 @@ GPU uint map_pointee(uint type) { return MapBase + (type - MapPointer); }
 GPU bool map_type(uint type) { return type >= MapBase && type < AliasBase; }
 GPU uint map_value(Input b, uint type) {
     if (!map_type(type)) return Void;
+    if (type >= AliasKeyMap) return Int + ((type - AliasKeyMap) >> 16);
     if (type >= AliasMap) return b.functions[type & 65535].result;
     if (type >= RecordRefMap) return Reference + (type - RecordRefMap) % SumBase;
     if (type >= SumRefMap) return SumRef + sum_id(type);
@@ -816,6 +820,30 @@ GPU uint concrete_record(Input b, Function decl, LOCAL uint &name) {
     return id;
 }
 
+// One 16-bit declaration id and a scalar value tag fit in the map type.
+// Preserve the key identity without allocating a type table per map use.
+GPU_NOINLINE uint alias_key_map(Input b, LOCAL uint &i, uint file) {
+    uint name = i+2, mod = file_module(b, file);
+    bool qualified = b.tokens[name+1].kind == '.';
+    if (qualified) {
+        mod = qualifier_module(b, file, name);
+        if (!mod) return Void;
+        name += 2;
+    }
+    if (b.tokens[name].kind != Name || b.tokens[name+1].kind != ']') return Void;
+    uint slot = visible_slot(b, file, name, mod, qualified);
+    if (slot == table_size(b) || !b.object[slot]) return Void;
+    uint id = b.object[slot]-1;
+    if (id >= b.state->count) return Void;
+    Function key = b.functions[id];
+    if (key.kind != IntegerAlias || (file_module(b, key.file) != file_module(b, file) &&
+        !is_exported(key))) return Void;
+    uint value = scalar_argument(b, name+2);
+    if (value < Int || value > U64) return Void;
+    i = name+3;
+    return AliasKeyMap + ((value - Int) << 16) + id;
+}
+
 GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     uint marker = b.tokens[i].kind;
     if (!external && callback_type(marker)) {
@@ -851,11 +879,15 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         return rank*ArrayUnit + FixedBase + fixed_tag(elem) + rows - 1;
     }
     bool map = !external && word(b, i, "map") && b.tokens[i+1].kind == '[' &&
-               b.tokens[i+2].kind == Name && b.tokens[i+3].kind == ']';
+               b.tokens[i+2].kind == Name;
     uint flags = 0;
     if (map) {
-        uint key = map_key_tag(b, i+2);
-        if (key == 4) { i = start; return Void; }
+        uint key = b.tokens[i+3].kind == ']' ? map_key_tag(b, i+2) : 4;
+        if (key == 4) {
+            uint type = alias_key_map(b, i, file);
+            if (!type) { i = start; return Void; }
+            return type + rank * ArrayUnit;
+        }
         flags = key * MapKeyUnit;
         i += 4;
         if (word(b, i, "chan")) {

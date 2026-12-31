@@ -4524,6 +4524,74 @@ fn main() {
 	}
 }
 
+fn test_metal_integer_alias_map_keys() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_alias_keys_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'flat'))!
+		defer { os.rmdir_all(dir) or {} }
+		flat := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'flat', 'flat.v'))!
+		start := flat.index('pub type NodeId =') or { return error('missing NodeId') }
+		end := flat.index('const parent_page_size') or { return error('missing empty_node') }
+		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat\n' + flat[start..end] +
+			'\npub fn (id NodeId) number() int { return int(id) }\ntype Hidden = i32\n')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'keys')
+		header := 'module main\nimport flat\nstruct FlatGen {\nmut:\n cabi_int_out_args map[flat.NodeId]string\n}\n'
+		os.write_file(input, header + "
+type Tag = u64
+fn (tag Tag) number() u64 { return u64(tag) }
+fn lookup(args &map[flat.NodeId]string, id flat.NodeId) string {
+	if sub := args[id] { return sub }
+	return 'missing'
+}
+fn main() {
+	mut g := FlatGen{cabi_int_out_args: map[flat.NodeId]string{}}
+	id := flat.empty_node
+	g.cabi_int_out_args[id] = 'old'
+	g.cabi_int_out_args[-1] = 'new'
+	g.cabi_int_out_args[flat.NodeId(7)] = 'seven'
+	println(id in g.cabi_int_out_args)
+	println(g.cabi_int_out_args[-1])
+	println(lookup(g.cabi_int_out_args, id))
+	for key, val in g.cabi_int_out_args {
+		println(key.number())
+		println(val)
+	}
+	g.cabi_int_out_args.delete(id)
+	g.cabi_int_out_args.delete(id)
+	println(lookup(g.cabi_int_out_args, id))
+	println(g.cabi_int_out_args.len)
+	println(id !in g.cabi_int_out_args)
+	mut tags := map[Tag]bool{}
+	tags[4294967297] = true
+	tags[1] = false
+	println(tags[Tag(4294967297)])
+	println(tags[Tag(1)])
+	tags.delete(Tag(1))
+	for k, _ in tags {
+		println(k.number())
+	}
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nnew\nnew\n-1\nnew\n7\nseven\nmissing\n1\ntrue\ntrue\nfalse\n4294967297'
+		for invalid in [
+			"mut g := FlatGen{}\ng.cabi_int_out_args['wrong'] = 'value'",
+			"mut g := FlatGen{}\ng.cabi_int_out_args.delete('wrong')",
+			'g := FlatGen{}\ng.cabi_int_out_args.delete(flat.empty_node)',
+			'm := map[flat.Hidden]string{}\nprintln(m.len)',
+			'm := map[flat.Missing]string{}\nprintln(m.len)',
+			'm := map[FlatGen]string{}\nprintln(m.len)',
+			'mut m := map[flat.TextId]bool{}\nm[-1] = true',
+		] {
+			os.write_file(input, header + '\nfn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_stored_map_references() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_map_ref_${os.getpid()}')
