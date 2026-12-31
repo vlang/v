@@ -174,3 +174,10 @@ srv.listen_and_serve()!
   nominal time, and a handler that answers first wins.
 * **No server reflection or channel multiplexing API.** Connections are pooled
   by `net.http`, but there is no `Channel` type to hand out.
+
+## Unary MCP tools
+
+Use `grpc.register_mcp_tool` to expose a unary procedure on an MCP server.
+Pass the protobuf request bytes as a base64 string in the `input` argument.
+The tool rejects malformed base64 before calling the service and returns the
+base64-encoded reply as text. Zero replies or multiple replies produce a tool error.
