@@ -1788,17 +1788,20 @@ GPU_NOINLINE bool rusage_layout(Input b, uint ref) {
 enum { MaxFields = 4096, EmbeddedOffset = MaxFields, UnionOffset = 2 * MaxFields, RequiredFieldBits = 64 };
 // Positional literals index fields by ordinal instead of a name token.
 enum { PositionalField = 1u << 31 };
-GPU_NOINLINE uint direct_field(Input b, Function f, Token name, LOCAL uint &offset, bool writing) {
+GPU_NOINLINE uint direct_field(Input b, Function f, Token name, LOCAL uint &offset, bool writing,
+                               bool public_only = false) {
     uint i = f.body;
-    bool writable = false;
+    bool writable = false, visible = false;
     for (offset = 0; i < f.end; offset++) {
+        uint section = i;
         writable = field_section(b, i, writable);
+        if (public_only && section != i) visible = word(b, section, "pub");
         uint key = i;
         if (offset || !(f.attributes & EmbedsRecord)) i++;
         uint value = record_field_type(b, f, i);
         i = after_field(b, field_default(b, i, value));
         if (name.kind == PositionalField ? name.start == offset : same_name(b, name, key))
-            return writing && !writable ? Void : value;
+            return (writing && !writable) || (public_only && !visible) ? Void : value;
     }
     return Void;
 }

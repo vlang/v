@@ -95,8 +95,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `select` are unsupported. An array initializer such as `[]thread int{cap: n}` evaluates the
   capacity hint but still copies the array on append.
 - A direct function or method call can omit a final by-value `@[params]` struct argument.
-  The compiler uses the same defaults as an empty struct literal. Required fields still
-  need an explicit argument.
+  Pass named fields directly, as in `os.mkdir(path, mode: 0o700)`. The compiler applies
+  struct defaults, checks required fields and rejects duplicates. This shorthand supports
+  the first 64 fields of structs without embedded records. Imported fields must be public.
 - A final variadic parameter such as `dirs ...string` receives an array. Pass individual
   arguments, omit the tail or supply a single array with `...parts`. A `...voidptr` tail accepts
   pointers and can be forwarded as `[]voidptr`.
@@ -162,8 +163,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
   string for the whole constant, including when it appears in a braced interpolation.
   Braced interpolation accepts string constants such as `${module_name.flag}`, local
   strings and integers (including parameters) and `${err.msg()}`. Local integers use decimal
-  notation. A zero-argument function returning a string or integer can also appear in
-  braces, as in `${label()}` or `${helper.id()}`. This excludes optional and fallible calls.
+  notation. Calls such as `${label()}`, `${os.dir(path)}` and `${format(name, n)}` can pass up to
+  16 local variables or parameters by value. Each argument must match its declared type.
+  Optional and fallible calls are unsupported. Use `.hex()` on a byte array or a call that
+  returns one, as in `${data.hex()}` or `${encode(text).hex()}`.
   A direct struct field can supply a value, as in `${manifest.backend}`. A `[]string` local,
   constant or field can use `.join()` with a literal separator, as in `${backends.join(', ')}`.
   A local string can use `.replace()` with the same literal arguments as outside
@@ -233,6 +236,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.
 - Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
   `in` and `!in` for arrays of strings, integers or enums.
+  At the end of a block, `return []` uses the declared dynamic array return type.
   Array predicates such as `args.any(it == '-o')` and `names.all(it.len > 0)` evaluate the
   receiver once and the boolean expression once per element in order. The innermost predicate
   binds `it`. For an empty array, `.any()` returns false and `.all()` returns true.
@@ -546,6 +550,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   A block can also call functions and methods that return no value. For example,
   `save() or { remove(tmp) or {} return err }` discards the cleanup error and returns the
   original error. A nested `or` block has its own `err` while handling a failed result.
+  For a call returning `!` or `?` without a value, the block can end in a guarded return
+  such as `save() or { if strict { return err } }`. A false condition resumes after the call.
   Only the failure path runs the block. Result fallbacks can inspect `err`, for example
   `read() or { eprintln(err.msg()) return err }` in a function returning a result.
   Use `if value := call() { ... }` to bind an option or result on success.
