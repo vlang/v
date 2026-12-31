@@ -280,10 +280,12 @@ build defines. Use explicit input files when other build selectors are needed.
   The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `solaris`, `amd64`,
   `i386`, `prod`, `test`, `native`, `js`, `wasm`, `prealloc`, `freestanding`, `syscalls` and
   optional defines are false.
-  Conditions can use parentheses, `!`, `&&` and `||`. The compiler omits calls marked
-  `@[if flag ?]` for functions and immutable methods without explicit arguments or
-  return values. It accepts the
-  `no_profile` and `no_trace` attributes. This target emits no profiling or tracing hooks.
+  Conditions can use parentheses, `!`, `&&` and `||`. An attribute such as
+  `@[if race ? || vrace ?]` can combine optional defines with `||` or `&&`.
+  The compiler checks the arguments of disabled calls and omits their evaluation.
+  These attributes support functions with immutable arguments and immutable methods
+  without explicit arguments. Both must have no return value.
+  The compiler accepts `no_profile` and `no_trace` and emits no profiling or tracing hooks.
 - Call non-generic static struct methods with `Time.new(t)` or `time.Time.new(t)`.
   Static methods have a separate scope from module functions and instance methods.
 - Struct values with a declared equality method like `fn (a Pair) == (b Pair) bool`

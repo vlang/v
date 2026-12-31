@@ -1613,6 +1613,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                              uint result_count = 1, uint expected = Void, bool borrow_arm = false) {
     GLOBAL Token *t = c.b.tokens;
     uint first = c.i, locals = c.locals;
+    uint start_pc = c.pc, start_relocs = c.reloc_count;
     Operator ops[64];
     uint depth = 0;
     bool operand = true;
@@ -2920,6 +2921,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     n = f.argc;
                 }
                 if (n < f.argc || (n != f.argc && f.kind != Variadic)) return 10;
+                if (f.attributes & Disabled) {
+                    // Disabled calls are statements. Check argument types as usual,
+                    // then discard their code, including any nested calls.
+                    if (!call_statement || depth || call.kind != Invoke) return 18;
+                    c.pc = start_pc;
+                    c.reloc_count = start_relocs;
+                    c.i++;
+                    return c.error;
+                }
                 if (call.kind == SpawnInvoke) {
                     bool detached = call_statement && !depth && t[c.i+1].kind != '.';
                     uint err = spawn_call(c, call.target, detached);

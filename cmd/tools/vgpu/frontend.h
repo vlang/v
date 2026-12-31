@@ -2076,9 +2076,13 @@ GPU void index_program(Input b) {
                     if (word(b, attr, "unsafe")) f.attributes |= RequiresUnsafe;
                     else if (word(b, attr, "noreturn")) f.attributes |= NoReturn;
                     else if (word(b, attr, "if") && t[attr+1].kind == Name && t[attr+2].kind == '?') {
-                        // Optional defines are off in this target, just as in $if.
+                        // With no optional defines, every term in this list is false.
                         f.attributes |= Disabled;
                         attr += 2;
+                        while (t[attr+1].kind == Or || t[attr+1].kind == And) {
+                            if (t[attr+2].kind != Name || t[attr+3].kind != '?') return fail(b, attr+2, 3);
+                            attr += 3;
+                        }
                     }
                     else if ((word(b, attr, "deprecated") || word(b, attr, "deprecated_after") ||
                               word(b, attr, "noescape")) && t[attr+1].kind == ':' &&
@@ -2598,7 +2602,7 @@ GPU void index_program(Input b) {
                 }
                 if ((f.attributes & NoReturn) && f.result) return fail(b, i, 3);
                 if (f.attributes & Disabled) {
-                    bool plain = f.kind == Plain && !f.external && !f.argc && !word(b, f.name, "main");
+                    bool plain = f.kind == Plain && !f.external && !f.mut_args && !word(b, f.name, "main");
                     bool method = f.kind == Method && f.argc == 1 && !f.mut_args;
                     if ((!plain && !method) || f.result || error_kind(f) ||
                         f.specialization || f.attributes != Disabled) return fail(b, f.name, 3);

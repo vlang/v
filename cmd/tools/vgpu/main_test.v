@@ -682,6 +682,8 @@ fn main() ! {
 			'fn main() { t := C.timespec{0} }',
 			'fn main() { t := C.timespec{0, true} }',
 			'@[if race ?] fn bad() int { return 1 } fn main() {}',
+			'@[if race ? || vrace] fn bad() {} fn main() {}',
+			'@[if race ? ||] fn bad() {} fn main() {}',
 			'fn C.bad(fd i32, n ...int) fn main() { C.bad(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17) }',
 			'struct C.Bad { a [0]char } fn main() {}',
 			'struct C.Bad { a [2]string } fn main() {}',
@@ -958,6 +960,45 @@ fn main() {
 ')!
 			build(input, program) or { continue }
 			assert false, 'unexpectedly accepted ${body}'
+		}
+	}
+}
+
+fn test_metal_disabled_channel_hooks() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_hooks_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'hooks')
+		channels := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'channels.c.v'))!
+		mut source := 'module main\n'
+		for name in ['sync', 'release', 'acquire'] {
+			source += source_block(channels, '@[if race ? || vrace ?]\nfn race_${name}_on(')!
+		}
+		os.write_file(input, source + '
+@[if debug ? && trace ?]
+fn log_values(a int, b voidptr) { unavailable() }
+fn address() voidptr {
+	println(9)
+	return unsafe { nil }
+}
+fn main() {
+	race_sync_on(address())
+	race_release_on(address())
+	race_acquire_on(address())
+	log_values(1, address())
+	println(42)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '42'
+		for args in ['1', '', 'unsafe { nil }, 2'] {
+			os.write_file(input, source + 'fn main() { race_sync_on(${args}) }')!
+			build(input, program) or { continue }
+			assert false, 'unexpectedly accepted race_sync_on(${args})'
 		}
 	}
 }
