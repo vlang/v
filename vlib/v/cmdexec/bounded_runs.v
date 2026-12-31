@@ -82,7 +82,7 @@ fn note_cancellation(reason int) bool {
 // the process ends here, with 128 + `reason`, without running exit handlers.
 pub fn cancel_bounded_runs(reason int) {
 	if note_cancellation(reason) {
-		C._exit(i32(128 + bounded_runs_cancelled()))
+		bounded_runs_exit(128 + bounded_runs_cancelled())
 	}
 }
 
@@ -96,8 +96,7 @@ pub fn bounded_runs_cancelled() int {
 // when the work was finished first: the thread that finished it sees the flag, or the signal
 // has ended the process, and this thread has nothing to do.
 pub fn begin_cancelled_exit() bool {
-	mut expected := bounded_runs_working
-	return C.atomic_compare_exchange_strong_u64(voidptr(&cmdexec_bounded_runs_end), &expected,
+	return stdatomic.compare_and_swap_u64(&cmdexec_bounded_runs_end, bounded_runs_working,
 		bounded_runs_cancelling)
 }
 
@@ -123,8 +122,7 @@ pub fn end_cancelled_bounded_runs(limit time.Duration) bool {
 // later ends the process by itself (see cancel_bounded_runs). When another thread is already
 // ending the tool as cancelled, this does not return.
 pub fn finish_bounded_runs() int {
-	mut expected := bounded_runs_working
-	if !C.atomic_compare_exchange_strong_u64(voidptr(&cmdexec_bounded_runs_end), &expected,
+	if !stdatomic.compare_and_swap_u64(&cmdexec_bounded_runs_end, bounded_runs_working,
 		bounded_runs_finished) {
 		for stdatomic.load_u64(&cmdexec_bounded_runs_end) == bounded_runs_cancelling {
 			time.sleep(10 * time.millisecond)

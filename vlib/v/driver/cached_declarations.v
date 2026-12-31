@@ -133,8 +133,8 @@ const cached_function_name_patterns = ['*.after_call_hook', '*.arg*', '*.attrs',
 	'*.callstack', '*.callstack_push', '*.callstack_restore', '*.clone', '*.free', '*.json', '*.len',
 	'*__param_*', '*_aligned', '*_break', '*_callback', '*_calls', '*_clone', '*_continue', '*_ctx',
 	'*_free', '*_hash', '*_idx', '*_key_*', '*_map_key', '*_object', '*_source', '*_str',
-	'*_thread_args', '*_value_*', '*data', '*defined', '*nil', '.arg*', 'arg*', 'main*',
-	'map_clone_int_*', 'map_eq_int_*', 'map_hash_int_*', 'ptr_*', 'v3_multi_*', 'vpc_*_*']
+	'*_thread_args', '*_value_*', '*data', '*nil', '.arg*', 'arg*', 'main*', 'map_clone_int_*',
+	'map_eq_int_*', 'map_hash_int_*', 'ptr_*', 'v3_multi_*', 'vpc_*_*']
 
 // module_lifecycle_function_names are the functions that a program calls for each
 // of its modules that has them, without a call in its source.
