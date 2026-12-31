@@ -7,7 +7,8 @@ fn test_glyph_atlas() ! {
 	b := atlas.insert(GlyphKey{ codepoint: 66, size: 12 }, 4, 4)!
 	assert a.x == 0 && a.y == 0
 	assert b.x == 5 && b.y == 0
-	assert atlas.insert(GlyphKey{ codepoint: 65, size: 12 }, 4, 4)! == a
+	repeat := atlas.insert(GlyphKey{ codepoint: 65, size: 12 }, 4, 4)!
+	assert repeat == a
 	assert atlas.rect(GlyphKey{ codepoint: 66, size: 12 }) or {
 		assert false
 		GlyphRect{}
