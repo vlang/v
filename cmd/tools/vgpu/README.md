@@ -81,7 +81,8 @@ build defines. Use explicit input files when other build selectors are needed.
   `select` are unsupported. An array initializer such as `[]thread int{cap: n}` evaluates the
   capacity hint but still copies the array on append.
 - A final variadic parameter such as `dirs ...string` receives an array. Pass individual
-  arguments, omit the tail or supply a single array with `...parts`.
+  arguments, omit the tail or supply a single array with `...parts`. A `...voidptr` tail accepts
+  pointers and can be forwarded as `[]voidptr`.
 - Generic structs accept one or two explicit scalar arguments, such as `Box[int]` or
   `Pair[string, int]`. Fields can use a parameter directly, in an array (`[]T`), or in
   a map (`map[K]V`) with a supported key and value. Each combination has its own type and
@@ -92,6 +93,9 @@ build defines. Use explicit input files when other build selectors are needed.
 - Single-parameter generic functions and methods accept explicit scalar type arguments,
   for example `first[int](values)`. Signatures can use `T`, `[]T` or `map[int]T` with an integer,
   boolean or string type. The map key can also be `string`, `u32` or `u64`.
+  Functions can constrain the parameter to a named sum type, as in `[T Numeric]`
+  or `[T strconv.Numeric]`. The compiler checks explicit and forwarded scalar arguments
+  against the declared variants, including `f32` and `f64`.
   Calls inside a generic can forward `[T]`. Integer specializations support
   `T(n)`, `T{}` and `sizeof(T)`. Type inference and calls with `&T` are unsupported.
   In a specialization, `$if T is u64` tests the concrete scalar type. Forwarding a type
@@ -132,10 +136,12 @@ build defines. Use explicit input files when other build selectors are needed.
   braces inside interpolation so skipped branches cannot hide later declarations.
   This does not enable arbitrary expressions in emitted interpolations.
   Decimal, octal and hexadecimal integers default to signed 64-bit `int` on Darwin arm64.
-  Decimal literals may use underscores between digits, as in `1_000_000`.
+  Use underscores between digits in any of these bases, as in `1_000_000`, `0o7_55` or
+  `0x7f80_0000`.
   Use a cast such as `i32(-2147483648)`, `u32(0o700)` or `u8(0xff)` for other widths or
-  signedness. The types `i64`, `uint` and `u64` also use 64 bits. Byte, 16-bit and `i32`
-  arithmetic wrap at the selected width. Mixed `int` and `i32` operations widen to `int`.
+  signedness. The types `i64`, `uint`, `u64` and legacy `isize` also use 64 bits.
+  Byte, 16-bit and `i32` arithmetic wrap at the selected width.
+  Mixed `int` and `i32` operations widen to `int`.
   Mixed `u32` and `u64` operations widen to `u64`.
   Arithmetic, bitwise `&`, `|`, `^` and `~`, comparisons, `!`, short-circuit `&&` and `||` work.
   Use `|=` for bit masks. Shifts `<<` and `>>` take a count below the 32- or 64-bit width.
@@ -248,8 +254,10 @@ build defines. Use explicit input files when other build selectors are needed.
   Combine members of the same flag enum with `|`, as in `props: .integer | .unsigned`.
   The builtin `ChanState` enum supports `.success`, `.not_ready` and `.closed`, including
   comparisons, field defaults and exhaustive matches.
-- Sum types with up to 32 distinct variants support integers, booleans, strings, enums,
-  structs and arrays. Wrap values explicitly with `Value(item)` or pass a variant where a
+- Sum types with up to 32 distinct variants support integers, floats, booleans, strings,
+  enums, structs and arrays. The integer variants `int`, `isize`, `i64`, `uint` and `u64`
+  have distinct tags even when their storage widths match.
+  Wrap values explicitly with `Value(item)` or pass a variant where a
   sum is expected in an argument, return, assignment or field. Each box contains a tag
   and one payload slot. An immutable `&Value` borrows the box.
   Test a variant with `is` or `!is`. A failed `as` cast traps at runtime.

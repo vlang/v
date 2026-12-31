@@ -505,7 +505,7 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         if (op == Not ? c.type != Bool : !signed_type(c.type)) return 18;
         pop_value(c, 0);
         emit(c, op == Not ? 0x52000000 : is_wide(c.type) ? 0xcb0003e0 : 0x4b0003e0);
-        c.type = underlying_integer(c.type);
+        if (integer_alias(c.type)) c.type = underlying_integer(c.type);
         narrow_integer(c, c.type);
     } else if (optional_payload(c.b.functions, pending.target) || optional_payload(c.b.functions, c.type)) {
         if ((op != Eq && op != Ne) || (pending.target != NoneValue && c.type != NoneValue))
@@ -590,6 +590,7 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         if (err) return err;
     } else {
         bool compare = precedence(op) == 3;
+        uint left = pending.target;
         pending.target = underlying_integer(pending.target);
         c.type = underlying_integer(c.type);
         if (compare && ((narrow_type(pending.target) && (c.type == Int || c.type == Rune)) ||
@@ -645,6 +646,7 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
             }
         }
         narrow_integer(c, c.type);
+        if (!compare && (left == ISize || left == USize)) c.type = left;
     }
     emit(c, Push);
     return c.error;
@@ -1656,13 +1658,6 @@ GPU_NOINLINE void channel_io(LOCAL Builder &c, bool send) {
     if (!c.error) c.b.code[buffered] |= ((send ? c.pc : release) - buffered) << 5;
     if (!send) emit(c, 0xf94007e0);
     emit(c, 0x910043ff);
-}
-
-GPU uint sum_tag(Input b, uint type, uint variant) {
-    Function f = b.functions[sum_id(type)];
-    for (uint j = 0; j < f.argc; j++)
-        if (b.code[f.base+j] == variant) return j;
-    return 32;
 }
 
 // Both values and immutable borrows use one pointer to a tag and payload.
@@ -2736,7 +2731,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             c.i += 4;
             if (call_statement && !depth) return c.error;
             if (!result) return 18;
-            c.type = many ? ArrayUnit + (result == Opaque ? OpaqueSlot : result) : result;
+            c.type = many ? array_of(result) : result;
             emit(c, Push);
             continue;
         }
@@ -3375,7 +3370,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             uint param = param_type(c.b, f, call.commas);
             if (call.kind == Spread) {
                 if (k != ')') return 10;
-                param += ArrayUnit;
+                param = array_of(param);
             }
             if (param == RawArray && c.type != RawArray) {
                 uint err = pack_array(c);
@@ -3450,7 +3445,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i++;
                 continue;
             }
-            if (dest == U64 && c.type == Opaque) {
+            if ((dest == U64 || dest == USize) && c.type == Opaque) {
                 c.type = dest;
                 c.i++;
                 continue;
@@ -4767,7 +4762,7 @@ GPU void compile_body(Input b, uint id) {
         if (f.error != NeedEmbed) f.pos = b.tokens[f.name].start;
         return;
     }
-    uint name = f.name + (f.specialization ? 5 : 2);
+    uint name = parameter_start(b, f);
     if (f.kind == Method) {
         uint receiver = f.name - 2;
         c.types[0] = read_type(b, receiver, false, f.file);
@@ -4784,7 +4779,7 @@ GPU void compile_body(Input b, uint id) {
         uint next = name + (packed ? 4 : 1);
         uint type = signature_type(b, next, f);
         if (type == RefParam) { f.error = 18; f.pos = b.tokens[name].start; return; }
-        if (packed) type += ArrayUnit;
+        if (packed) type = array_of(type);
         c.types[c.locals] = type;
         c.names[c.locals++] = name;
         name = next + 1;

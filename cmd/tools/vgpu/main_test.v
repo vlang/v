@@ -782,6 +782,14 @@ fn main() ! {
 			'fn bad(buffer array) {} fn main() {}',
 			'fn main() { println(1__234) }',
 			'fn main() { println(123_) }',
+			'fn main() { println(u64(0x_1)) }',
+			'fn main() { println(u64(0x1__2)) }',
+			'fn main() { println(u64(0x1_)) }',
+			'fn main() { println(u64(0o_1)) }',
+			'fn main() { println(u64(0o7__5)) }',
+			'fn main() { println(u64(0o7_)) }',
+			'fn main() { println(u64(0o7_8)) }',
+			'fn main() { println(u64(0x1_0000_0000_0000_0000)) }',
 			'struct C.timespec { tv_sec i32 tv_nsec int } fn main() {}',
 			'struct C.tm { tm_sec i32 } fn main() {}',
 			'struct C.timeval { tv_sec i64 tv_usec i64 } fn main() {}',
@@ -817,6 +825,18 @@ fn main() ! {
 			'fn id[T](x T) T { return x } fn main() { println(id[int](true)) }',
 			'fn id[T](x T) T { return x } fn main() { println(id(1)) }',
 			'fn id[T](x T) T { return x } fn main() { println(id[Missing](1)) }',
+			'type Amount = uint | int fn read[T Amount](x T) T { return x } fn main() { println(read[u64](u64(1))) }',
+			'type Amount = u64 | int fn read[T Amount](x T) T { return x } fn main() { println(read[uint](uint(1))) }',
+			'type Amount = int | i64 fn read[T Amount](x T) T { return x } fn main() { println(read[isize](isize(1))) }',
+			'type Amount = f32 | f64 fn read[T Amount](x T) T { return x } fn main() { println(read[int](1)) }',
+			"type Amount = int | f32 fn read[T Amount](x T) T { return x } fn call[T](x T) T { return read[T](x) } fn main() { println(call[string]('text')) }",
+			'fn unused[T Missing](x T) T { return x } fn main() {}',
+			'struct Amount {} fn unused[T Amount](x T) T { return x } fn main() {}',
+			'type Amount = isize | isize fn main() {}',
+			'type Amount = uint | uint fn main() {}',
+			'type Amount = int | i64 fn main() { x := Amount(isize(1)) }',
+			'type Amount = int | f64 fn main() { x := Amount(f32(1.0)) }',
+			'type Amount = uint | int fn main() { x := Amount(u64(1)) }',
 			'fn bad[T](x T) T { return false } fn main() { println(bad[int](1)) }',
 			'fn bad[T](x T) T { return missing() } fn main() { println(bad[int](1)) }',
 			'enum Bad { x = C.unknown } fn main() {}',
@@ -826,6 +846,8 @@ fn main() ! {
 			'fn main() { println(u32(1) << 32) }',
 			'fn main() { println(u64(1) << 64) }',
 			'fn C.test(&i32) fn main() { mut a := u64(0) C.test(&a) }',
+			'fn bad(pt ...voidptr) {} fn main() { bad(...[1, 2]) }',
+			"fn bad(pt ...voidptr) {} fn main() { bad('unexpected') }",
 			'fn C.test(&i32) fn main() { a := [2]i32{} C.test(&a[0]) }',
 			'fn init() {} fn main() { init() }',
 			'fn main() { a := [2]u8{} p := unsafe { voidptr(&a[0]) } }',
@@ -3663,6 +3685,14 @@ fn show(base string, dirs ...string) {
 fn relay(parts ...string) {
 	show('relay', ...parts)
 }
+fn count(label string, pt ...voidptr) int {
+	println(label)
+	if pt.len > 0 { println(pt[0] == unsafe { nil }) }
+	return pt.len
+}
+fn pointers(pt ...voidptr) int {
+	return count('relay', ...pt)
+}
 fn sum(numbers ...int) int {
 	mut total := 0
 	for n in numbers { total += n }
@@ -3683,11 +3713,15 @@ fn main() {
 	a := Item{}
 	println(a.size())
 	println(a.size(1,2,3))
+	println(pointers())
+	p := voidptr(&Item{})
+	println(pointers(p, p))
+	println(count('direct', unsafe { nil }))
 }")!
 		build(input, program)!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
-		assert result.output.trim_space() == 'one\ntwo\nsub\npath\nrelay\nv\nsrc\nrelay\n0\n45\n30\n0\n3'
+		assert result.output.trim_space() == 'one\ntwo\nsub\npath\nrelay\nv\nsrc\nrelay\n0\n45\n30\n0\n3\nrelay\n0\nrelay\nfalse\n2\ndirect\ntrue\n1'
 	}
 }
 
@@ -7050,6 +7084,117 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'hello\n42\n5\nok\n7\n3\n32'
+	}
+}
+
+fn test_metal_numeric_sum_constraints() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_numeric_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'numbers'))!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'strconv', 'format_thousands.v'))!
+		start := src.index(r'$if fastc_backend ?') or { return error('missing Numeric declaration') }
+		end := src.index('// is_all_digits') or { return error('missing end of Numeric') }
+		os.write_file(os.join_path(dir, 'numbers', 'numbers.v'), 'module numbers\n' +
+			src[start..end] + 'pub fn identity[T Numeric](value T) T { return value }\n')!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import numbers
+
+fn forward[T numbers.Numeric](value T) T {
+	return numbers.identity[T](value)
+}
+
+type Key = int
+
+fn kind(n numbers.Numeric) string {
+	return match n {
+		isize { 'isize' }
+		int { 'int' }
+		i8 { 'i8' }
+		i16 { 'i16' }
+		i32 { 'i32' }
+		i64 { 'i64' }
+		u8 { 'u8' }
+		u16 { 'u16' }
+		u32 { 'u32' }
+		u64 { 'u64' }
+		uint { 'uint' }
+		f32 { 'f32' }
+		f64 { 'f64' }
+	}
+}
+
+fn main() {
+	a := forward[isize](isize(-4294967297))
+	b := forward[uint](uint(4294967297))
+	println(a)
+	println(b)
+	println(kind(a))
+	println(kind(int(1)))
+	println(kind(i8(1)))
+	println(kind(i16(1)))
+	println(kind(i32(1)))
+	println(kind(i64(1)))
+	println(kind(u8(1)))
+	println(kind(u16(1)))
+	println(kind(u32(1)))
+	println(kind(u64(1)))
+	println(kind(b))
+	println(kind(forward[f32](f32(1.25))))
+	println(kind(forward[f64](2.5)))
+	println(kind(a + isize(1)))
+	println(kind(b + uint(1)))
+	x := numbers.Numeric(b)
+	y := numbers.Numeric(a)
+	println(x is uint)
+	println(x is u64)
+	println(y is isize)
+	println(y is i64)
+	println(x as uint)
+	println(y as isize)
+	a1 := [2]uint{}
+	println(kind(a1[0]))
+	println(a1.len)
+	mut table := map[Key]uint{}
+	table[Key(1)] = b
+	println(kind(table[Key(1)]))
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['-4294967297', '4294967297', 'isize',
+			'int', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'uint', 'f32', 'f64',
+			'isize', 'uint', 'true', 'false', 'true', 'false', '4294967297', '-4294967297', 'uint',
+			'2', 'uint']
+	}
+}
+
+fn test_metal_grouped_integer_constants() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_grouped_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'strconv', 'atof.c.v'))!
+		constants := src.split_into_lines().filter(it.starts_with('pub const single_'))
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, 'module main\n' + constants.join('\n') + '
+fn main() {
+	println(single_plus_zero)
+	println(single_minus_zero)
+	println(single_plus_infinity)
+	println(single_minus_infinity)
+	println(uint(0xffff_ffff_ffff_ffff))
+	println(0o7_55)
+}
+')!
+		program := os.join_path(dir, 'program')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['0', '2147483648', '2139095040',
+			'4286578688', '18446744073709551615', '493']
 	}
 }
 
