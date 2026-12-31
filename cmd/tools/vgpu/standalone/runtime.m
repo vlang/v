@@ -142,6 +142,17 @@ int vg_import(unsigned index, unsigned field) {
 int vg_load_module(unsigned start, unsigned length, unsigned module_id) {
     @autoreleasepool {
         if (!module_id || start >= source.length || length > source.length-start) return 0;
+        // Mirror the bootstrap reader's zero-length builtin case import.
+        if (!length && module_id == source.length + 1) {
+            offsets.length -= 4;
+            if (!append_file(@"vlib/builtin/rune_map.v") ||
+                !append_file(@"cmd/tools/vgpu/builtin/case.v")) return 0;
+            unsigned end = (unsigned)source.length;
+            [offsets appendBytes:&end length:4];
+            [modules appendBytes:&module_id length:4];
+            [modules appendBytes:&module_id length:4];
+            return (int)paths.count;
+        }
         NSString *name = [[NSString alloc] initWithBytes:(const char *)source.bytes + start
                                                   length:length encoding:NSASCIIStringEncoding];
         NSCharacterSet *invalid = [[NSCharacterSet characterSetWithCharactersInString:

@@ -44,7 +44,15 @@ kernel void layout_object(ARGS, uint group [[threads_per_threadgroup]]) {
             if (part.failed) {
                 Function f = functions[part.failed-1];
                 if (f.error == NeedEmbed) request_embed(INPUT, f.pos);
-                else {
+                else if (f.error == NeedCase) {
+                    // A zero-length import requests the two builtin case sources.
+                    // The first file will start with 'module builtin'.
+                    object[0] = f.pos;
+                    object[1] = 0;
+                    object[2] = files[state->file_count] + 1;
+                    state->entry = 1;
+                    state->error = 16;
+                } else {
                     state->error = f.error;
                     state->pos = f.pos;
                 }

@@ -139,6 +139,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Unicode `rune` values. String indexing and iteration use bytes. Use `s.bytes()` to copy the
   bytes into a new `[]u8` or `s.runes()` to decode UTF-8 into `[]rune`. Use `rs.string()` to
   encode a rune array and `r.str()` to encode a single rune.
+  Strings and runes support `.to_lower()` and `.to_upper()` using V's single-rune Unicode
+  mappings. When needed, the GPU requests `vlib/builtin/rune_map.v` and
+  `cmd/tools/vgpu/builtin/case.v` together. These files must be available under the bootstrap
+  tool's V repository root or the standalone compiler's working directory.
   Invalid UTF-8 consumes one byte per replacement character. Encoding replaces invalid scalars
   and U+0000 with U+FFFD because strings are NUL-terminated.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.

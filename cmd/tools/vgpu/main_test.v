@@ -1483,6 +1483,71 @@ fn main() {
 	}
 }
 
+fn test_metal_unicode_case_conversion() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_case_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'case')
+		obj := os.join_path(dir, 'case.o')
+		os.write_file(input, r"module main
+
+fn main() {
+	text := 'aZßΔǅẞ猫𐐨🙂'
+	println(text.to_upper())
+	println(text.to_lower())
+	println(text)
+	println(' AuF '.trim_space().to_lower() in ['auf', 'aus'])
+	println(''.to_upper().len)
+	println('İ'.to_lower() + 'ı'.to_upper())
+	println(`ǅ`.to_lower())
+	println(`ǆ`.to_upper())
+	println('Abcd'.to_lower().to_upper())
+}
+")!
+		mut batch := load_sources(input)!
+		object := compile(mut batch)!
+		assert batch.paths.len == 3
+		assert batch.paths[1].ends_with('rune_map.v')
+		assert batch.paths[2].ends_with('case.v')
+		os.write_file_array(obj, object)!
+		link_object(obj, program, [])!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'AZßΔǄẞ猫𐐀🙂\nazßδǆß猫𐐨🙂\naZßΔǅẞ猫𐐨🙂\ntrue\n0\niI\nǆ\nǄ\nABCD\n'
+		for invalid in ["'a'.to_lower(1)", "`a`.to_upper('x')", "['a'].to_lower()"] {
+			os.write_file(input, 'fn main() { println(${invalid}) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		os.mkdir(os.join_path(dir, 'os'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), "module os
+pub fn getenv(name string) string {
+	if name == 'VTOOLS_NO_CACHE' { return ' YeS ' }
+	return 'oFF'
+}
+")!
+		disabled := launcher_function('toolcache.v', 'tool_cache_is_disabled')!
+		verbose := launcher_function('toolcache.v', 'tool_cache_is_verbose')!
+		os.write_file(input, "module main
+import os
+const tool_cache_disable_env = 'VTOOLS_NO_CACHE'
+const tool_cache_verbose_env = 'VTOOLS_CACHE_VERBOSE'
+${disabled}
+${verbose}
+fn main() {
+	println(tool_cache_is_disabled())
+	println(tool_cache_is_verbose())
+}
+")!
+		build(input, program)!
+		check := os.exec([program])
+		assert check.exit_code == 0, check.output
+		assert check.output == 'true\nfalse\n'
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
