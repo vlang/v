@@ -15144,7 +15144,13 @@ fn (mut t Transformer) mark_detached_spawn_drop_type(typ types.Type, mut seen ma
 				t.mark_detached_spawn_drop_type(*t.tc.parse_type(raw_base(typ.source_type_id())), mut seen)
 				return
 			}
-			methods := if t.tc.autofree_mode { ['free', 'drop'] } else { ['drop'] }
+			// Under -autofree both spellings are rooted: a type that documents
+			// its destructor with the Drop marker's drop() must still be
+			// destroyed when free() is preferred.
+			mut methods := [t.tc.destructor_method_name()]
+			if t.tc.autofree_mode {
+				methods << 'drop'
+			}
 			module_name := t.tc.struct_module_for_type(typ.source_type_id())
 			for method in methods {
 				if has_shape(typ.source_type_id(), .bracketed) {
