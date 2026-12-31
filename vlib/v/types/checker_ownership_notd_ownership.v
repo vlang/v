@@ -212,6 +212,11 @@ pub fn (tc &TypeChecker) ownership_expr_is_borrowed_projection(_ flat.NodeId) bo
 	return false
 }
 
+// ownership_guard_copied_parts reports no copies when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_guard_copied_parts(_ flat.NodeId) []string {
+	return []
+}
+
 // ownership_copies_own_clone_receiver_fields reports no implicit copies when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_copies_own_clone_receiver_fields(_ int, _ flat.NodeId, _ Type) bool {
 	return false

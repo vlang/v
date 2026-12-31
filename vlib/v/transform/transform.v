@@ -14186,8 +14186,14 @@ fn (mut t Transformer) transform_labeled_multi_init_loop(label string, block_id 
 }
 
 // transform_stmt transforms transform stmt data for transform.
-@[direct_array_access]
 pub fn (mut t Transformer) transform_stmt(id NodeId) []NodeId {
+	mut stmts := t.transform_plain_stmt(id)
+	if !isnil(t.tc) && t.tc.autofree_enabled() { t.append_guard_part_clones(id, mut stmts) }
+	return stmts
+}
+
+@[direct_array_access]
+fn (mut t Transformer) transform_plain_stmt(id NodeId) []NodeId {
 	if id < 0 { return [id] }
 	node := t.node_value(id)
 	if t.autolock_depth == 0 && t.shared_map_autolock_possible() {

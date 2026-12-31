@@ -987,9 +987,10 @@ fn (mut t Transformer) build_return_map_index_if_guard_chain(if_node Node, ret_t
 	mut then_children := []NodeId{}
 	if lhs.value != '_' {
 		ptr_value := t.make_prefix(.mul, t.make_cast(pointer_to(info.value_type), t.make_ident(ptr_name), pointer_to(info.value_type)))
-		then_children << t.make_guard_value_decls(lhs.value, ptr_value, info.value_type)
+		value := t.clone_map_guard_value(if_node, ptr_value, info.value_type, mut then_children)
+		then_children << t.make_guard_value_decls(lhs.value, value, info.value_type)
 	}
-	t.preserve_guard_binding_mutability(if_node, then_children)
+	t.finish_guard_binding(if_node, mut then_children)
 	then_id := t.child(if_node, 1)
 	then_block0 := t.return_block_from_branch(then_id, ret_typ_id, extra_return_vals, source_return_id)
 	then_children << t.a.children_of(&t.a.nodes[then_block0])
