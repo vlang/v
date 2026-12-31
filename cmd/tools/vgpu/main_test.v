@@ -4483,6 +4483,81 @@ fn main() {
 	}
 }
 
+fn test_metal_nested_map_writes_and_missing_keys() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_nested_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'nested')
+		gen := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'cleanc.v'))!
+		early := source_block(gen, '@[heap]\nstruct EarlyInterfaceImpls {')!
+		padding := []string{len: 64, init: 'pad_${index} int'}.join('\n')
+		os.write_file(input, 'module main\n' + early + "
+struct Cache {
+mut:
+	${padding}
+	entries map[string]map[u64]string
+}
+fn lookup(ids map[u32]map[u32]int, outer u32, inner u32) int {
+	if row := ids[outer] {
+		return row[inner] or { -2 }
+	}
+	return -1
+}
+fn trace(label string, count int) int {
+	println(label)
+	println(count)
+	return 1
+}
+fn main() {
+	mut early := EarlyInterfaceImpls{}
+	println(early.type_ids[2][9])
+	println(early.type_ids.len)
+	early.type_ids[2][9] = 0
+	early.type_ids[2][10] = 7
+	early.type_ids[2][10] = 11
+	early.type_ids[3][10] = 13
+	println(early.type_ids.len)
+	println(early.type_ids[2].len)
+	println(lookup(early.type_ids, u32(2), u32(9)))
+	println(lookup(early.type_ids, u32(2), u32(10)))
+	println(lookup(early.type_ids, u32(3), u32(10)))
+	println(lookup(early.type_ids, u32(3), u32(8)))
+	println(lookup(early.type_ids, u32(4), u32(10)))
+	mut cache := Cache{}
+	cache.entries['a'][1] = 'one'
+	cache.entries['a'][4294967297] = 'wide'
+	println(cache.entries['a'][1])
+	println(cache.entries['a'][4294967297])
+	mut reverse := map[u64]map[int]int{}
+	reverse[4294967297][-1] = 99
+	reverse[1][-1] = 42
+	println(reverse[4294967297][-1])
+	println(reverse[1][-1])
+	mut m := map[int]map[int]int{}
+	m[trace('outer', m.len)][trace('inner', m.len)] = trace('value', m.len)
+	println(m[1][1])
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n0\n2\n2\n0\n11\n13\n-2\n-1\none\nwide\n99\n42\nouter\n0\ninner\n1\nvalue\n1\n1'
+		for invalid in [
+			"m[1]['wrong'] = 2",
+			'm[1][u64(1)] = 2',
+			'm[1] = map[string]int{}',
+			'm[1][1] = true',
+			'm[1][1][1] = 2',
+		] {
+			os.write_file(input, 'fn main() { mut m := map[int]map[u32]int{}\n${invalid}\n}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_nested_maps_and_integral_keys() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_keys_${os.getpid()}')

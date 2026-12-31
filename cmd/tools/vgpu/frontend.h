@@ -382,11 +382,13 @@ enum ValueType {
     OptionalEnum = HandlerBase + SumBase,
     // Types are indexed before main, so a source enum cannot occupy the
     // last of the 65536 declaration ids. Use it for builtin.ChanState.
-    EnumBase = 1 << 20, ChanState = EnumBase + 65535, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, MapChannelBase = 256, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
-    MapRecordFlag = 1 << 18, MapEnumFlag = 1 << 19, MapKeyUnit = 1 << 20,
-    SumRefMap = MapBase + 4 * MapKeyUnit, RecordRefMap = SumRefMap + 4 * SumBase,
+    EnumBase = 1 << 20, ChanState = EnumBase + 65535, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000,
+    MapBase = 1 << 21, MapChannelBase = 256, MapArrayFlag = 1 << 16,
+    MapRecordFlag = 1 << 17, MapEnumFlag = 1 << 18, MapKeyUnit = 1 << 19,
+    MapSpan = 4 * MapKeyUnit, NestedMapBase = MapBase + MapSpan,
+    SumRefMap = NestedMapBase + 4 * MapSpan, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasBase = AliasMap + 4 * SumBase,
-    Record = AliasBase + (U64 + 1) * SumBase, Reference = 1 << 23, ArrayUnit = 1 << 24,
+    Record = AliasBase + (U64 + 1) * SumBase, Reference = 14 << 20, ArrayUnit = 1 << 24,
     FixedRecordBase = 48 * ArrayUnit, StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedUnit = 1 << 17,
     FixedBase = ArrayUnit + Reference + FixedUnit, MatrixBase = FixedBase + 11 * FixedUnit,
@@ -407,7 +409,7 @@ GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
 GPU bool named_bytes(uint type) { return type >= ByteArrayBase && type < ByteArrayBase + 65536; }
 // Fixed scalar arrays follow the 65536 possible record reference arrays.
 // Keep length minus one in the low 17 bits and leave the next array rank untouched.
-static_assert(FixedBase >= ArrayUnit + Reference + SumBase &&
+static_assert(Record + SumBase <= Reference && FixedBase >= ArrayUnit + Reference + SumBase &&
               MatrixBase + FixedUnit <= 2 * ArrayUnit, "array type overlap");
 
 // The last fixed-array tag packs a scalar tag, six column bits and
@@ -541,11 +543,14 @@ GPU uint handle_payload(uint t) {
 }
 
 // Four key kinds share a value layout. The low 16 bits hold the scalar
-// type or declaration id. The next four bits describe the value shape.
+// type or declaration id. The next three bits describe the value shape.
+// Each outer key kind reserves a full MapSpan for its inner map, so
+// indexing once recovers exactly the corresponding single-level type.
 GPU uint map_key(uint type) {
     // Reference maps have no array or nested-map flags. Each group
     // uses just two key bits above the declaration id.
-    uint key = type >= SumRefMap ? ((type - SumRefMap) >> 16) & 3 : (type - MapBase) / MapKeyUnit;
+    uint key = type >= SumRefMap ? ((type - SumRefMap) >> 16) & 3 :
+               type >= NestedMapBase ? (type - NestedMapBase) / MapSpan : (type - MapBase) / MapKeyUnit;
     return key == 0 ? Str : key == 1 ? Int : key == 2 ? U32 : U64;
 }
 
@@ -555,8 +560,8 @@ GPU uint map_value(Input b, uint type) {
     if (type >= AliasMap) return b.functions[type & 65535].result;
     if (type >= RecordRefMap) return Reference + (type - RecordRefMap) % SumBase;
     if (type >= SumRefMap) return SumRef + sum_id(type);
+    if (type >= NestedMapBase) return MapBase + (type - NestedMapBase) % MapSpan;
     uint value = (type - MapBase) % MapKeyUnit;
-    if (value & NestedMapFlag) return MapBase + (value & ~NestedMapFlag);
     // Only scalar values use this range without a record, array or enum flag.
     if (value >= MapChannelBase && value < MapChannelBase + 256)
         return ChannelBase + (value - MapChannelBase);
@@ -695,9 +700,12 @@ GPU uint fixed_element(Input b, uint i, uint file) {
     return alias.kind == IntegerAlias ? underlying_integer(alias.result) : Void;
 }
 
-GPU bool string_map(Input b, uint i) {
-    return word(b, i, "map") && b.tokens[i+1].kind == '[' &&
-           word(b, i+2, "string") && b.tokens[i+3].kind == ']';
+GPU uint map_key_tag(Input b, uint i) {
+    if (word(b, i, "string")) return 0;
+    if (word(b, i, "int")) return 1;
+    if (word(b, i, "u32")) return 2;
+    if (word(b, i, "u64")) return 3;
+    return 4;
 }
 
 GPU uint decimal_size(Input b, Token n) {
@@ -841,10 +849,9 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
                b.tokens[i+2].kind == Name && b.tokens[i+3].kind == ']';
     uint flags = 0;
     if (map) {
-        if (word(b, i+2, "int")) flags = MapKeyUnit;
-        else if (word(b, i+2, "u32")) flags = 2 * MapKeyUnit;
-        else if (word(b, i+2, "u64")) flags = 3 * MapKeyUnit;
-        else if (!word(b, i+2, "string")) return Void;
+        uint key = map_key_tag(b, i+2);
+        if (key == 4) { i = start; return Void; }
+        flags = key * MapKeyUnit;
         i += 4;
         if (word(b, i, "chan")) {
             uint payload = scalar_argument(b, i+1);
@@ -852,8 +859,11 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
             i += 2;
             return MapBase + flags + MapChannelBase + payload + rank * ArrayUnit;
         }
-        if (string_map(b, i)) {
-            flags |= NestedMapFlag;
+        if (word(b, i, "map") && b.tokens[i+1].kind == '[' &&
+            b.tokens[i+2].kind == Name && b.tokens[i+3].kind == ']') {
+            uint inner = map_key_tag(b, i+2);
+            if (inner == 4) { i = start; return Void; }
+            flags = (key + 1) * MapSpan + inner * MapKeyUnit;
             i += 4;
         }
         if (b.tokens[i].kind == '[' && b.tokens[i+1].kind == ']') {
@@ -880,7 +890,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (word(b, i, "i64")) { i++; return OptionalWide; }
         if (word(b, i, "string")) { i++; return OptionalString; }
     } else if (map && reference) {
-        if (flags % MapKeyUnit) { i = start; return Void; }
+        if (flags >= MapSpan || flags % MapKeyUnit) { i = start; return Void; }
         i++;
     } else if (rank && reference) {
         // Dynamic arrays store record references in ordinary pointer-sized slots.
@@ -969,7 +979,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         else { i = start; return Void; }
     }
     if (map) {
-        if (integer_alias(type) && flags % MapKeyUnit) type = underlying_integer(type);
+        if (integer_alias(type) && (flags >= MapSpan || flags % MapKeyUnit)) type = underlying_integer(type);
         if (sum_ref(type) || record_ref(type) || integer_alias(type)) {
             i++;
             uint group = integer_alias(type) ? AliasMap + (type & 65535) :

@@ -156,8 +156,10 @@ build defines. Use explicit input files when other build selectors are needed.
   membership and deletion by key. Values can be integers, booleans, strings, enums, structs
   or dynamic arrays of these types. A map can also store channels of integers, booleans
   or strings, as in `map[u64]chan bool`. Read-only map arguments accept `&map[K]V`.
-  The value can also be a string-keyed map of these types,
-  as in `map[u32]map[string]bool`. Missing keys yield the struct defaults or an empty
+  Two-level maps can use any supported key type at each level, as in `map[u32]map[u32]int`
+  or `map[string]map[u64]string`. A write like `ids[outer][inner] = value` creates a missing
+  inner map before evaluating the inner key. Reads leave the outer map unchanged.
+  Missing keys yield the struct defaults or an empty
   collection for struct or collection values. A single-expression fallback
   such as `counts[key] or { 42 }` runs only when the key is absent.
   Use a guard like `if item := items[key] { ... }` or an `or` block when looking up a sum

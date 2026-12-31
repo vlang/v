@@ -169,13 +169,9 @@ GPU void delete_key(LOCAL Builder &c, uint slot) {
     emit(c, 0xf9000460); // str x0, [x3, #8]
 }
 
-GPU_NOINLINE void set_key(LOCAL Builder &c, uint key) {
-    // [sp] holds the key. Save the value while looking it up.
-    emit(c, Push);
-    emit(c, 0xf9400be0);
-    emit(c, 0xf9400fe1); // map saved alongside the key
-    find_key(c, key);
-    emit(c, 0xb50001c1); // cbnz x1, update
+// Insert at the tail link in x2. The value and key/map pair are saved
+// on the stack. Return the new node in x1, just like a successful find.
+GPU void insert_key(LOCAL Builder &c) {
     emit(c, Push | 2);
     emit(c, 0x52800300); // mov w0, #24
     library_call(c, CallMalloc);
@@ -190,9 +186,38 @@ GPU_NOINLINE void set_key(LOCAL Builder &c, uint key) {
     emit(c, 0xf9400be2);
     emit(c, 0xf9000002); // node.key = key
     emit(c, 0xaa0003e1);
+}
+
+GPU_NOINLINE void set_key(LOCAL Builder &c, uint key) {
+    // [sp] holds the key. Save the value while looking it up.
+    emit(c, Push);
+    emit(c, 0xf9400be0);
+    emit(c, 0xf9400fe1); // map saved alongside the key
+    find_key(c, key);
+    uint found = c.pc;
+    emit(c, 0xb5000001); // cbnz x1, update
+    insert_key(c);
+    if (!c.error) c.b.code[found] |= (c.pc - found) << 5;
     emit(c, Pop); // update: value
     emit(c, 0xf9000420);
     emit(c, 0x910043ff);
+}
+
+// A chained write materializes a missing inner map before evaluating
+// its key. Reuse the outer key/map pair for the inner assignment.
+GPU void nested_map_slot(LOCAL Builder &c, uint key) {
+    find_key(c, key);
+    uint found = c.pc;
+    emit(c, 0xb5000001); // cbnz x1, found
+    emit(c, Push | 2);
+    empty_map(c);
+    emit(c, Pop | 2);
+    emit(c, Push);
+    insert_key(c);
+    emit(c, Pop);
+    emit(c, 0xf9000420); // node.value = inner map
+    if (!c.error) c.b.code[found] |= (c.pc - found) << 5;
+    emit(c, 0xf90007e0); // str x0, [sp, #8]
 }
 
 GPU bool index_type(uint type) {
@@ -3509,12 +3534,26 @@ GPU_NOINLINE uint map_assignment(LOCAL Builder &c, uint slot, uint type, uint fi
     c.i++;
     uint err = expression(c, false, false, 1, map_key(type));
     if (err) return err;
-    if (underlying_integer(c.type) != map_key(type) || t[c.i].kind != ']' || t[c.i+1].kind != '=') return 13;
-    c.i += 2;
+    if (underlying_integer(c.type) != map_key(type) || t[c.i].kind != ']') return 13;
+    c.i++;
     emit(c, Push);
     load_local(c, slot, 1);
-    if (field < 64) emit(c, 0xf9400021 | (field << 10));
+    if (field < MaxFields) emit(c, 0xf9400021 | (field << 10));
     emit(c, 0xf90007e1); // str x1, [sp, #8]
+    if (t[c.i].kind == '[') {
+        uint inner = map_value(c.b, type);
+        if (!map_type(inner)) return 13;
+        nested_map_slot(c, map_key(type));
+        type = inner;
+        c.i++;
+        err = expression(c, false, false, 1, map_key(type));
+        if (err) return err;
+        if (underlying_integer(c.type) != map_key(type) || t[c.i].kind != ']') return 13;
+        c.i++;
+        emit(c, 0xf90003e0); // str x0, [sp]
+    }
+    if (t[c.i].kind != '=') return 13;
+    c.i++;
     err = value_expression(c, map_value(c.b, type));
     if (err) return err;
     if (!assignable(c.b, map_value(c.b, type), c.type)) return 18;
@@ -4122,7 +4161,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         }
         if (op == '[' && slot >= 0 && map_type(c.types[slot])) {
             if (writable || !c.writable[slot]) return 13;
-            uint err = map_assignment(c, slot, c.types[slot], 64);
+            uint err = map_assignment(c, slot, c.types[slot], MaxFields);
             if (err) return err;
             continue;
         }
