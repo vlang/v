@@ -457,3 +457,116 @@ fn test_check_md_uses_vexe_from_environment() ! {
 	assert res.exit_code == 0, res.output
 	assert os.exists(marker), 'check-md did not use VEXE from the environment'
 }
+
+fn test_check_md_indented_fences() {
+	md_dir := os.join_path(os.vtmp_dir(), 'vcheck_indented_fences_${os.getpid()}')
+	os.rmdir_all(md_dir) or {}
+	os.mkdir_all(md_dir)!
+	defer {
+		os.rmdir_all(md_dir) or {}
+	}
+
+	// Indented fenced V block inside a list item must be checked (issue #38752).
+	bad_path := os.join_path(md_dir, 'bad_list.md')
+	write_text_file(bad_path, '1. First step:\n\n   ```v\n   this is not V code\n   ```\n')!
+	bad_res := os.exec([...check_md_args, bad_path])
+	assert bad_res.exit_code != 0, bad_res.output
+	assert bad_res.output.contains('bad_list.md:3:1:'), bad_res.output
+	assert bad_res.output.contains('example failed to compile'), bad_res.output
+	assert bad_res.output.contains('Ex.: 1'), bad_res.output
+
+	// Relative indentation inside an indented fence is preserved for vfmt checks.
+	fmt_path := os.join_path(md_dir, 'bad_fmt.md')
+	write_text_file(fmt_path, '1. Step:\n\n   ```v okfmt\n   fn main() {\n       println(1)\n   }\n   ```\n')!
+	fmt_res := os.exec([...check_md_args, fmt_path])
+	assert fmt_res.exit_code != 0, fmt_res.output
+	assert fmt_res.output.contains('example is not formatted'), fmt_res.output
+
+	// 1-3 leading spaces, tabs, blank lines, and longer closing fences all pass.
+	good_path := os.join_path(md_dir, 'good.md')
+	write_text_file(good_path, [
+		' - One space:',
+		' ```v',
+		' fn main() {',
+		" \tprintln('one')",
+		' }',
+		' ```',
+		'',
+		'- Two spaces:',
+		'',
+		'  ```v',
+		'  fn main() {',
+		'  \tx := 2',
+		'',
+		'  \tprintln(x)',
+		'  }',
+		'  ````',
+		'',
+		'1. Three spaces with inner backticks:',
+		'',
+		'   ````v',
+		'   fn main() {',
+		"   \ts := '",
+		'   ```',
+		"   '",
+		'   \t_ = s',
+		'   }',
+		'   ````',
+		'',
+		'   ```v',
+		'   fn main() {',
+		"   \ts := '",
+		'    ```',
+		"   '",
+		'   \t_ = s',
+		'   }',
+		'   ```',
+		'',
+		'   ```sh',
+		'   # not a heading',
+		'   ```',
+		'',
+		'   ```v okfmt',
+		'   x := 1',
+		'   ```',
+		'',
+	].join('\n'))!
+	good_res := os.exec([...check_md_args, good_path])
+	assert good_res.exit_code == 0, good_res.output
+	assert good_res.output.contains('Checked .md files: 1 | Ex.: 5 |'), good_res.output
+
+	// A 4-space indented block, tab-indented line, or inline code span is not a fence.
+	not_fence_path := os.join_path(md_dir, 'not_fence.md')
+	write_text_file(not_fence_path, [
+		'Literal indented markdown:',
+		'',
+		'    ```v',
+		'    this is not V code',
+		'    ```',
+		'',
+		'\t```v',
+		'\tthis is not V code',
+		'\t```',
+		'',
+		'```v```',
+		'',
+	].join('\n'))!
+	not_fence_res := os.exec([...check_md_args, not_fence_path])
+	assert not_fence_res.exit_code == 0, not_fence_res.output
+	assert not_fence_res.output.contains('Checked .md files: 1 | Ex.: 0 |'), not_fence_res.output
+}
+
+fn test_check_md_autofix_preserves_fence_indent() {
+	md_dir := os.join_path(os.vtmp_dir(), 'vcheck_autofix_indent_${os.getpid()}')
+	os.rmdir_all(md_dir) or {}
+	os.mkdir_all(md_dir)!
+	defer {
+		os.rmdir_all(md_dir) or {}
+	}
+	md_path := os.join_path(md_dir, 'fix_indent.md')
+	write_text_file(md_path, '1. Step:\n\n   ```v okfmt\n   fn main() {\n   \tx:=1+2\n\n   \tprintln(x)\n   }\n   ```\n')!
+	res := os.exec([...check_md_args, '-fix', md_path])
+	assert res.exit_code == 0, res.output
+	expected := '1. Step:\n\n   ```v okfmt\n   fn main() {\n   \tx := 1 + 2\n\n   \tprintln(x)\n   }\n   ```\n'
+	assert os.read_file(md_path)! == expected
+}

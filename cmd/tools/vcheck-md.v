@@ -363,6 +363,7 @@ mut:
 	command string
 	sline   int
 	eline   int
+	indent  int
 }
 
 enum MDFileParserState {
@@ -375,13 +376,14 @@ struct MDFile {
 	path                   string
 	skip_line_length_check bool
 mut:
-	idx       int
-	nfiles    int
-	lines     []string
-	examples  []VCodeExample
-	current   VCodeExample
-	state     MDFileParserState = .markdown
-	fence_len int
+	idx          int
+	nfiles       int
+	lines        []string
+	examples     []VCodeExample
+	current      VCodeExample
+	state        MDFileParserState = .markdown
+	fence_len    int
+	fence_indent int
 
 	oks      int
 	warnings int
@@ -462,17 +464,34 @@ fn (mut f MDFile) check() CheckResult {
 	}
 }
 
+fn strip_leading_spaces(line string, max_spaces int) string {
+	mut stripped := 0
+	for stripped < max_spaces && stripped < line.len && line[stripped] == ` ` {
+		stripped++
+	}
+	return line[stripped..]
+}
+
 fn (mut f MDFile) parse_line(lnumber int, line string) {
+	mut indent := 0
+	for indent < line.len && line[indent] == ` ` {
+		indent++
+	}
 	mut ticks := 0
-	for ticks < line.len && line[ticks] == `\`` {
+	for indent + ticks < line.len && line[indent + ticks] == `\`` {
 		ticks++
 	}
 	if f.state == .markdown {
-		if ticks < 3 {
+		// CommonMark fenced code blocks allow up to 3 leading spaces.
+		if indent > 3 || ticks < 3 {
+			return
+		}
+		info := line[indent + ticks..].trim_space()
+		if info.contains('`') {
 			return
 		}
 		f.fence_len = ticks
-		info := line[ticks..].trim_space()
+		f.fence_indent = indent
 		fields := info.fields()
 		if fields.len == 0 || fields[0] != 'v' {
 			f.state = .codeblock
@@ -488,18 +507,21 @@ fn (mut f MDFile) parse_line(lnumber int, line string) {
 		f.current = VCodeExample{
 			sline:   lnumber
 			command: command
+			indent:  indent
 		}
 		return
 	}
-	if ticks >= f.fence_len && line[ticks..].trim_space() == '' {
+	if indent <= 3 && ticks >= f.fence_len && line[indent + ticks..].trim_space() == '' {
 		if f.state == .vexample {
 			f.current.eline = lnumber
 			f.examples << f.current
 			f.current = VCodeExample{}
 		}
 		f.state = .markdown
+		f.fence_len = 0
+		f.fence_indent = 0
 	} else if f.state == .vexample {
-		f.current.text << line
+		f.current.text << strip_leading_spaces(line, f.fence_indent)
 	}
 }
 
@@ -1059,6 +1081,10 @@ fn (mut f MDFile) autofix_example(e &VCodeExample, vfile string) ! {
 	}
 	replacement := if formatted_content_lines.len == 0 {
 		''
+	} else if e.indent > 0 {
+		prefix := ' '.repeat(e.indent)
+		formatted_content_lines.map(if it == '' { '' } else { prefix + it }).join(newline.clone()) +
+			newline
 	} else {
 		formatted_content_lines.join(newline) + newline
 	}
@@ -1074,6 +1100,8 @@ fn (mut f MDFile) update_examples(contents string) ! {
 	f.examples = []
 	f.current = VCodeExample{}
 	f.state = .markdown
+	f.fence_len = 0
+	f.fence_indent = 0
 	for j, line in f.lines {
 		f.parse_line(j, line)
 	}
