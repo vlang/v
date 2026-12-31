@@ -19087,6 +19087,11 @@ fn (tc &TypeChecker) ownership_struct_decl_node(struct_name_id u32) ?flat.Node {
 fn (mut tc TypeChecker) ownership_mark_sum_literal_payload(target_name string, payload flat.NodeId, pos flat.NodeId, clear_unowned bool) {
 	if tc.autofree_mode {
 		literal := tc.ownership_innermost_sum_payload(payload) or { payload }
+		// The caller still owns a by-value parameter, so a field or an element gets a copy.
+		if target_name.contains_any('.[') && tc.ownership_expr_is_value_param(literal)
+			&& tc.ownership_clone_autofree_aggregate_alias(literal, tc.resolve_type(literal), true) {
+			return
+		}
 		tc.ownership_mark_aggregate_literal_storage(target_name, literal, pos, clear_unowned)
 	}
 }
