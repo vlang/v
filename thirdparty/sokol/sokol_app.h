@@ -3330,6 +3330,12 @@ typedef struct {
 
 #define _SAPP_WIN32_WAKE_MSG (WM_APP + 1)
 
+// Workers can call sapp_wake() even while _sapp is being cleared. Keep the
+// published window and its pending message outside that state.
+static SRWLOCK _sapp_win32_wake_lock = SRWLOCK_INIT;
+static HWND _sapp_win32_wake_hwnd;
+static bool _sapp_win32_wake_pending;
+
 typedef struct {
   HWND hwnd;
   HMONITOR hmonitor;
@@ -3345,8 +3351,6 @@ typedef struct {
   bool is_win10_or_greater;
   bool in_create_window;
   bool iconified;
-  volatile LONG wake_ready;
-  volatile LONG wake_pending;
   // Deadline callback for deadline-based idle polling (sapp_set_frame_deadline_cb).
   double (*frame_deadline_cb)(void);
   _sapp_win32_dpi_t dpi;
@@ -10578,8 +10582,8 @@ _SOKOL_PRIVATE bool _sapp_win32_frame(bool from_winproc) {
     presented = true;
 #endif
   }
-  _sapp.present_requested = false;
 #endif
+  _sapp.present_requested = false;
   if (!from_winproc) {
     if (IsIconic(_sapp.win32.hwnd) && !_sapp.win32.frame_deadline_cb) {
       Sleep((DWORD)(16 * _sapp.swap_interval));
@@ -10631,7 +10635,9 @@ _SOKOL_PRIVATE LRESULT CALLBACK _sapp_win32_wndproc(HWND hWnd, UINT uMsg,
       _sapp.present_requested = true;
       break;
     case _SAPP_WIN32_WAKE_MSG:
-      InterlockedExchange(&_sapp.win32.wake_pending, 0);
+      AcquireSRWLockExclusive(&_sapp_win32_wake_lock);
+      _sapp_win32_wake_pending = false;
+      ReleaseSRWLockExclusive(&_sapp_win32_wake_lock);
       return 0;
     case WM_SIZE: {
       const bool iconified = wParam == SIZE_MINIMIZED;
@@ -10899,7 +10905,9 @@ _SOKOL_PRIVATE void _sapp_win32_create_window(void) {
       GetModuleHandle(NULL), // hInstance
       NULL);                 // lParam
   _sapp.win32.in_create_window = false;
-  InterlockedExchange(&_sapp.win32.wake_ready, 1);
+  AcquireSRWLockExclusive(&_sapp_win32_wake_lock);
+  _sapp_win32_wake_hwnd = _sapp.win32.hwnd;
+  ReleaseSRWLockExclusive(&_sapp_win32_wake_lock);
   _sapp.win32.dc = GetDC(_sapp.win32.hwnd);
   _sapp.win32.hmonitor =
       MonitorFromWindow(_sapp.win32.hwnd, MONITOR_DEFAULTTONULL);
@@ -10920,7 +10928,11 @@ _SOKOL_PRIVATE void _sapp_win32_create_window(void) {
 }
 
 _SOKOL_PRIVATE void _sapp_win32_destroy_window(void) {
-  InterlockedExchange(&_sapp.win32.wake_ready, 0);
+  // Drain any in-flight post before destroying the window outside the lock.
+  AcquireSRWLockExclusive(&_sapp_win32_wake_lock);
+  _sapp_win32_wake_hwnd = NULL;
+  _sapp_win32_wake_pending = false;
+  ReleaseSRWLockExclusive(&_sapp_win32_wake_lock);
   DestroyWindow(_sapp.win32.hwnd);
   _sapp.win32.hwnd = 0;
   UnregisterClassW(L"SOKOLAPP", GetModuleHandleW(NULL));
@@ -11245,8 +11257,6 @@ _SOKOL_PRIVATE bool _sapp_win32_is_win10_or_greater(void) {
 
 _SOKOL_PRIVATE void _sapp_win32_run(const sapp_desc *desc) {
   _sapp_init_state(desc);
-  _sapp.win32.wake_ready = 0;
-  _sapp.win32.wake_pending = 0;
   _sapp.win32.frame_deadline_cb = 0;
   _sapp_win32_init_console();
   _sapp.win32.is_win10_or_greater = _sapp_win32_is_win10_or_greater();
@@ -11353,7 +11363,6 @@ _SOKOL_PRIVATE void _sapp_win32_run(const sapp_desc *desc) {
   _sapp_vk_discard();
 #endif
   _sapp_win32_destroy_window();
-  _sapp.win32.wake_pending = 0;
   _sapp.win32.frame_deadline_cb = 0;
   _sapp_win32_destroy_icons();
   _sapp_win32_restore_console();
@@ -17511,20 +17520,12 @@ SOKOL_API_IMPL void sapp_wake(void) {
     (void)write(wr, &b, 1);
   }
 #elif defined(_SAPP_WIN32)
-  if (InterlockedCompareExchange(&_sapp.win32.wake_ready, 0, 0) == 0) {
-    return;
+  AcquireSRWLockExclusive(&_sapp_win32_wake_lock);
+  if (_sapp_win32_wake_hwnd && !_sapp_win32_wake_pending) {
+    _sapp_win32_wake_pending =
+        PostMessageW(_sapp_win32_wake_hwnd, _SAPP_WIN32_WAKE_MSG, 0, 0) != 0;
   }
-  const HWND hwnd = _sapp.win32.hwnd;
-  if (!hwnd) {
-    return;
-  }
-  // Coalesce concurrent wakes so bursts never flood the Win32 message queue.
-  // _sapp_win32_wndproc clears wake_pending before the next frame runs.
-  if (InterlockedExchange(&_sapp.win32.wake_pending, 1) == 0) {
-    if (!PostMessageW(hwnd, _SAPP_WIN32_WAKE_MSG, 0, 0)) {
-      InterlockedExchange(&_sapp.win32.wake_pending, 0);
-    }
-  }
+  ReleaseSRWLockExclusive(&_sapp_win32_wake_lock);
 #else
   (void)0;
 #endif
