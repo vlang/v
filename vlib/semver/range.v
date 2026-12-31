@@ -4,6 +4,7 @@ module semver
 // `||` is matched without its surrounding spaces, because the grammar allows
 // either side of it to be empty; each set is trimmed where it is read.
 const comparator_sep = ' '
+const whitespace = ' \t\n\v\f\r'
 const comparator_set_sep = '||'
 const hyphen_range_sep = ' - '
 const x_range_symbols = 'Xx*'
@@ -112,12 +113,9 @@ fn parse_comparator_set(input string) !ComparatorSet {
 		}
 	}
 
-	raw_comparators := input.split(comparator_sep)
+	raw_comparators := split_comparators(input)
 	mut comparators := []Comparator{}
 	for raw_comp in raw_comparators {
-		if raw_comp.len == 0 {
-			continue
-		}
 		// Checked for every operand, not only for the ones that go on to be
 		// expanded: `>2.1.` reaches the plain comparator path, and without this it
 		// is answered instead of refused.
@@ -143,6 +141,31 @@ fn parse_comparator_set(input string) !ComparatorSet {
 		comparators << c
 	}
 	return ComparatorSet{comparators}
+}
+
+// split_comparators splits one comparator set at any whitespace. An operator
+// standing on its own is joined with the operand after it, so `>= 1.2.0` reads
+// as `>=1.2.0` and a tab or newline between comparators still separates them.
+fn split_comparators(input string) []string {
+	raw := input.split_any(whitespace).filter(it.len > 0)
+	mut comparators := []string{}
+	mut i := 0
+	for i < raw.len {
+		token := raw[i]
+		if is_standalone_operator(token) && i + 1 < raw.len
+			&& raw[i + 1][0] !in [`<`, `>`, `=`, `~`, `^`] {
+			comparators << token + raw[i + 1]
+			i += 2
+			continue
+		}
+		comparators << token
+		i++
+	}
+	return comparators
+}
+
+fn is_standalone_operator(token string) bool {
+	return token in ['>', '>=', '<', '<=', '=', '~', '^']
 }
 
 fn parse_comparator(input string) ?Comparator {

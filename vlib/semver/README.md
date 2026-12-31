@@ -57,10 +57,11 @@ starts at `1.2.0` and does not admit `1.2.0-beta.1`.
 Malformed comparator sets return a descriptive parse error when range expansion fails.
 
 Each whitespace-separated operand in a comparator set is evaluated and intersected with the
-others. Partial versions and wildcards describe a series: `1.2` and `1.2.x` cover all stable
-versions from `1.2.0` up to `1.3.0`. Operators apply to those series, so `>=1.2` includes
-`1.2.0`, `<=1.2` includes `1.2.9`, and `>1.2` starts at `1.3.0`. A wildcard major with `=`,
-`>=`, or `<=` accepts every stable version; `<*` and `>*` accept none.
+others. Any white space separates operands, and an operator may be separated from its version by
+white space, as in `>= 1.2.0 < 2.0.0`. Partial versions and wildcards describe a series: `1.2` and
+`1.2.x` cover all stable versions from `1.2.0` up to `1.3.0`. Operators apply to those series, so
+`>=1.2` includes `1.2.0`, `<=1.2` includes `1.2.9`, and `>1.2` starts at `1.3.0`. A wildcard major
+with `=`, `>=`, or `<=` accepts every stable version; `<*` and `>*` accept none.
 
 A hyphen range such as `1.2.3 - 2.0.0` consists of exactly two complete or partial versions and
 cannot be combined with other comparators, except as one side of `||`. Anything else at either
