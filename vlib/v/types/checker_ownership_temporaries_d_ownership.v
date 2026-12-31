@@ -1628,6 +1628,11 @@ pub fn (tc &TypeChecker) ownership_fresh_array_buffer(id flat.NodeId, allow_call
 		}
 		.call {
 			if node.children_count == 0 { return false }
+			// The builtin `map()` and `filter()` always allocate the array.
+			if allow_calls && (tc.ownership_array_map_call_is_fresh(id)
+				|| tc.ownership_array_filter_call_is_fresh(id)) {
+				return true
+			}
 			name := tc.resolved_call_name(id) or { return false }
 			if (name == 'array.clone' || name in ownership_new_array_string_methods)
 				&& tc.ownership_fn_declared_in_builtin(name) {
@@ -3274,6 +3279,11 @@ pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, spec Owners
 			return tc.ownership_value_has_independent_storage(id, tc.resolve_type(id).source_type_id(), []flat.NodeId{}, 0)
 		}
 		if node.kind == .call {
+			// The new array of `names.map(it.id())` or `names.filter(it != '')`.
+			if tc.ownership_array_map_call_is_fresh(source)
+				|| tc.ownership_array_filter_call_is_fresh(source) {
+				return true
+			}
 			if spec.name != '' && spec.call == source {
 				// A generic result needs the same whole-result proof as a receiver.
 				return tc.ownership_temporary_call_is_fresh(source, spec)
