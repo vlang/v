@@ -6445,6 +6445,101 @@ fn main() {
 	}
 }
 
+fn test_metal_eval_directory_stream_map() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_streams_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'streams')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'eval', 'runtime_dirs.v'))!
+		header := 'module main
+struct ReferenceValue {
+	address i64
+}
+' + source_block(src, '@[heap]\nstruct RuntimeDirectoryStream {')!
+		// The keys have identical low words. Keep an alias-keyed map in the same program.
+		os.write_file(input, header + 'struct Eval {
+mut:
+	runtime_os_dirs map[i64]&RuntimeDirectoryStream
+}
+type DirectoryId = i64
+fn main() {
+	mut e := Eval{}
+	low := i64(-1)
+	high := i64(4294967295)
+	e.runtime_os_dirs[low] = &RuntimeDirectoryStream{handle: ReferenceValue{address: low}}
+	e.runtime_os_dirs[high] = &RuntimeDirectoryStream{handle: ReferenceValue{address: high}}
+	if stream := e.runtime_os_dirs[low] { println(stream.handle.address) }
+	missing := e.runtime_os_dirs[i64(0)] or { &RuntimeDirectoryStream{} }
+	println(missing.handle.address)
+	for key, stream in e.runtime_os_dirs {
+		println(key)
+		println(stream.handle.address)
+	}
+	mut ids := map[DirectoryId]int{}
+	ids[DirectoryId(3)] = 42
+	println(ids[DirectoryId(3)])
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '-1\n0\n-1\n-1\n4294967295\n4294967295\n42'
+		for invalid in ['m[u64(1)] = &RuntimeDirectoryStream{}', 'm[i64(1)] = &ReferenceValue{}',
+			'println(m[i64(1)].handle.address)'] {
+			os.write_file(input, header + 'fn main() { mut m := map[i64]&RuntimeDirectoryStream{}\n${invalid}\n}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_eval_memory_pages() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_pages_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'pages')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'eval', 'native_memory.v'))!
+		os.write_file(input, 'module main
+const memory_page_size = 4096
+struct MemoryObject {
+	size i64
+}
+' + source_block(src, '@[heap]\nstruct MemoryAllocation {')! +
+			source_block(src, 'struct MemoryStringView {')! +
+			source_block(src, 'fn memory_byte(')! + 'fn main() {
+	mut pages := map[i64][]u8{}
+	mut objects := map[i64][]i64{}
+	high := i64(4294967296)
+	pages[i64(0)] = [u8(5), 6]
+	pages[high] = [u8(8), 9]
+	objects[high] = [i64(-3), high]
+	allocation := &MemoryAllocation{pages: pages object_pages: objects}
+	println(memory_byte(allocation, i64(0)))
+	println(memory_byte(allocation, high * memory_page_size + 1))
+	println(memory_byte(allocation, i64(4096)))
+	for id, offsets in allocation.object_pages {
+		println(id)
+		println(offsets[0])
+		println(offsets[1])
+	}
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '5\n9\n0\n4294967296\n-3\n4294967296'
+		for invalid in ['m[i64(0)] = [i64(1)]', 'm[i64(0)] = u8(1)', 'm[u64(0)] = [u8(1)]'] {
+			os.write_file(input, 'fn main() { mut m := map[i64][]u8{}\n${invalid}\n}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_ssa_builder_maps() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_builder_maps_${os.getpid()}')
