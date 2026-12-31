@@ -11778,6 +11778,17 @@ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_id
 	return clone_id
 }
 
+// checked_array_literal_type returns the type that the checker has recorded for the array literal
+// `id`, or 0. The place of the literal can give it, as in `shapes []Shape = [Circle{}]`, and the
+// elements of a clone do not tell it. A type that depends on a type parameter is left out.
+fn (t &Transformer) checked_array_literal_type(id NodeId) u32 {
+	if isnil(t.tc) || id < 0 { return 0 }
+	typ := t.tc.expr_type_reference(id) or { return 0 }
+	type_id := t.tc.type_name(typ)
+	if !is_array_type(type_id) || t.generic_arg_is_unresolved(type_id) { return 0 }
+	return type_id
+}
+
 fn (mut t Transformer) clone_specialized_comptime_new_marker(node Node, target_id u32) NodeId {
 	type_expr := t.a.add_node(Node{
 		kind:         .ident
@@ -12313,6 +12324,9 @@ fn (mut t Transformer) clone_generic_node_from(source_id NodeId, node Node, args
 				specialized_signature_storage_type_name(parsed)
 			}
 		}
+	}
+	if node.kind == .array_literal && cloned_typ == 0 {
+		cloned_typ = t.checked_array_literal_type(source_id)
 	}
 	if node.kind == .or_expr && children.len > 0 {
 		source_type := t.node_type(children[0])

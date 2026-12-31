@@ -972,7 +972,11 @@ fn (mut t Transformer) append_array_literal_spread(out_name string, spread_id No
 
 fn (t &Transformer) array_literal_checker_alias_type(id NodeId) ?u32 {
 	if isnil(t.tc) || id < 0 { return none }
-	typ := t.tc.expr_type(id) or { t.tc.resolve_type(id) }
+	typ := t.tc.expr_type(id) or {
+		// A clone has the checked type of its source (see checked_array_literal_type).
+		if is_array_type(t.a.nodes[id].typ) { return none }
+		t.tc.resolve_type(id)
+	}
 	name_id := typ.source_type_id()
 	if !is_array_type(name_id) { return none }
 	elem := raw_base(name_id)
@@ -1107,8 +1111,9 @@ fn (mut t Transformer) transform_array_literal_for_type(id NodeId, node Node, ta
 	checker_array_type := t.normalize_type_alias(t.raw_checker_node_type(id))
 	checker_array_shape := source_type_shape(checker_array_type)
 	array_type := (
-		if is_array_type(target_array_type)
-			&& t.is_sum_type_name(raw_base(target_array_type)) {
+		if is_array_type(target_array_type) && (t.is_sum_type_name(raw_base(target_array_type))
+			|| t.resolve_interface_type_name(raw_base(target_array_type)) != 0) {
+			// The elements are converted, whatever type the first one has.
 			target_array_type
 		} else if target_array_type == transform_identity_voidptr_array && checker_array_shape.has(.array_type)
 			&& checker_array_type != transform_identity_voidptr_array {

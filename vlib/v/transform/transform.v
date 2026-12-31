@@ -6138,6 +6138,7 @@ fn (t &Transformer) fork_worker_with_caches(ast &flat.FlatAst, wtc &types.TypeCh
 	// shared backing array); the master marks each worker's chunk items when it
 	// merges the worker.
 	w.transformed_fns = []bool{}
+	w.global_temp_counter = t.global_temp_counter
 	w.temp_counter = 0
 	w.cur_file = ''
 	w.cur_module = ''

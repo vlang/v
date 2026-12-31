@@ -694,3 +694,138 @@ fn test_a_default_of_a_sum_type_field_keeps_its_variant_and_contents() {
 	assert group_holder_texts(by_name['a'] or { panic('no value') }) == group_texts
 	assert group_holder_texts(GroupHolder{}) == group_texts
 }
+
+const wanted_square = Square{
+	side: 9
+}
+
+type Shapes = []Shape
+
+struct ShapeList {
+	items []Shape = [Circle{}]
+}
+
+@[params]
+struct ShapeParams {
+	items []Shape
+}
+
+fn shape_names(shapes []Shape) string {
+	return shapes.map(it.name()).join(', ')
+}
+
+fn param_names(params ShapeParams) string {
+	return shape_names(params.items)
+}
+
+fn no_shapes() ?[]Shape {
+	return none
+}
+
+struct ShapeError {
+	Error
+}
+
+fn (e ShapeError) msg() string {
+	return 'shape error'
+}
+
+struct ListHolder {
+	literal   []Shape = [Circle{}]
+	with_side []Shape = [Square{
+		side: 2
+	}]
+	cast_last []Shape            = [Circle{}, Shape(Square{})]
+	constant  []Shape            = [Circle{}, wanted_square]
+	mixed     []Shape            = [Circle{}, Square{}]
+	nested    [][]Shape          = [[Circle{}], [Square{}, Circle{}]]
+	fixed     [1][]Shape         = [[Circle{}]]!
+	optional  ?[]Shape           = [Circle{}]
+	by_name   map[string][]Shape = {
+		'a': [Circle{}]
+	}
+	by_if     []Shape = if wanted == 3 { [Circle{}] } else { [Square{}] }
+	by_match  []Shape = match wanted {
+		3 { [Circle{}] }
+		else { [Square{}] }
+	}
+	by_or     []Shape   = no_shapes() or { [Circle{}] }
+	alias     Shapes    = [Circle{}]
+	list      ShapeList = ShapeList{
+		items: [Square{}]
+	}
+	lists     []ShapeList   = [ShapeList{}]
+	errors    []IError      = [ShapeError{}]
+	make      fn () []Shape = fn () []Shape {
+		return [Circle{}]
+	}
+	names     string          = param_names(items: [Circle{}])
+	floats    []f64           = [1, 2]
+	bytes     []u8            = [1, 2]
+	numbers   []Number        = [1.5, 2]
+	groups    []Group         = [true, new_main_part()]
+	rows      [][]f64         = [[1, 2]]
+	empty     []Part          = []
+	empty_map map[string]Part = {}
+	options   []?int          = [?int(1), none]
+}
+
+fn list_holder_texts(holder ListHolder) []string {
+	optional := holder.optional or { []Shape{} }
+	named := holder.by_name['a'] or { []Shape{} }
+	return [
+		shape_names(holder.literal),
+		shape_names(holder.with_side),
+		shape_names(holder.cast_last),
+		shape_names(holder.constant),
+		shape_names(holder.mixed),
+		holder.nested.map(shape_names(it)).join('; '),
+		shape_names(holder.fixed[0]),
+		shape_names(optional),
+		shape_names(named),
+		shape_names(holder.by_if),
+		shape_names(holder.by_match),
+		shape_names(holder.by_or),
+		shape_names(holder.alias),
+		shape_names(holder.list.items),
+		shape_names(holder.lists[0].items),
+		holder.errors[0].msg(),
+		shape_names(holder.make()),
+		holder.names,
+		'${holder.floats} ${holder.bytes} ${holder.numbers} ${holder.rows}',
+		'${group_text(holder.groups[0])} ${group_text(holder.groups[1])}',
+		'${holder.empty.len} ${holder.empty_map.len} ${holder.options}',
+	]
+}
+
+const list_texts = [
+	'circle 4',
+	'square 2',
+	'circle 4, square 3',
+	'circle 4, square 9',
+	'circle 4, square 3',
+	'circle 4; square 3, circle 4',
+	'circle 4',
+	'circle 4',
+	'circle 4',
+	'circle 4',
+	'circle 4',
+	'circle 4',
+	'circle 4',
+	'square 3',
+	'circle 4',
+	'shape error',
+	'circle 4',
+	'circle 4',
+	'[1.0, 2.0] [1, 2] [1.5, 2.0] [[1.0, 2.0]]',
+	'bool true part 31',
+	'0 0 [Option(1), Option(none)]',
+]
+
+fn test_an_array_literal_in_a_default_keeps_the_element_type_of_its_place() {
+	assert list_holder_texts(ListHolder{}) == list_texts
+	assert list_holder_texts(selecting_mod.zero[ListHolder]()) == list_texts
+	assert list_holder_texts(selecting_mod.filled[ListHolder]()[1]) == list_texts
+	assert list_holder_texts(selecting_mod.missing[ListHolder]()[1]) == list_texts
+	assert list_holder_texts(ListHolder{}) == list_texts
+}
