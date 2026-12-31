@@ -2405,22 +2405,25 @@ SOKOL_APP_API_DECL void sapp_request_quit(void);
 /* cancel a pending quit (when SAPP_EVENTTYPE_QUIT_REQUESTED has been received)
  */
 SOKOL_APP_API_DECL void sapp_cancel_quit(void);
-/* X11 (EGL or GLX) only: when enabled, a frame whose callback did not call
-   sapp_request_present() is not presented. Returns false where the backend
-   cannot honor it, which leaves the mode off. */
+/* X11 (EGL or GLX) and Win32 (D3D11 or GL) only: when enabled, a frame whose
+   callback did not call sapp_request_present() is not presented. Returns false
+   where the backend cannot honor it, which leaves the mode off. */
+#if defined(_WIN32) && !defined(SOKOL_WGPU) && !defined(SOKOL_VULKAN)
+#define SAPP_WIN32_PRESENT_ON_DEMAND 1
+#endif
 SOKOL_APP_API_DECL bool sapp_set_present_on_demand(bool enabled);
-/* X11 only: present the frame drawn by the current frame callback */
+/* X11 and Win32 only: present the frame drawn by the current frame callback */
 SOKOL_APP_API_DECL void sapp_request_present(void);
-/* X11 only: deadline-based idle polling. Registering a callback switches the
-   event loop from pacing itself at the swap interval to sleeping until the
-   earliest of: the callback's returned deadline (seconds from now, negative
-   when nothing is scheduled), an X event, or a call to sapp_wake(). The
-   callback runs on the frame thread just before the loop sleeps, so it may
-   read shared state without taking the app's own locks. */
+/* X11 and Win32 only: deadline-based idle polling. Registering a callback
+   switches the event loop from pacing itself at the swap interval to sleeping
+   until the earliest of: the callback's returned deadline (seconds from now,
+   negative when nothing is scheduled), a platform event, or a call to
+   sapp_wake(). The callback runs on the frame thread just before the loop
+   sleeps, so it may read shared state without taking the app's own locks. */
 SOKOL_APP_API_DECL void sapp_set_frame_deadline_cb(double (*cb)(void));
-/* X11 only: interrupt the event loop's current sleep from any thread. Safe to
-   call before the loop starts and after it ends; a request arriving while the
-   loop is awake is folded into the next frame. */
+/* X11 and Win32 only: interrupt the event loop's current sleep from any
+   thread. Safe to call before the loop starts and after it ends; a request
+   arriving while the loop is awake is folded into the next frame. */
 SOKOL_APP_API_DECL void sapp_wake(void);
 /* initiate a "hard quit" (quit application without sending
  * SAPP_EVENTTYPE_QUIT_REQUESTED) */
@@ -3325,6 +3328,8 @@ typedef struct {
   float mouse_scale;
 } _sapp_win32_dpi_t;
 
+#define _SAPP_WIN32_WAKE_MSG (WM_APP + 1)
+
 typedef struct {
   HWND hwnd;
   HMONITOR hmonitor;
@@ -3340,6 +3345,10 @@ typedef struct {
   bool is_win10_or_greater;
   bool in_create_window;
   bool iconified;
+  volatile LONG wake_ready;
+  volatile LONG wake_pending;
+  // Deadline callback for deadline-based idle polling (sapp_set_frame_deadline_cb).
+  double (*frame_deadline_cb)(void);
   _sapp_win32_dpi_t dpi;
   struct {
     struct {
@@ -10544,26 +10553,39 @@ _SOKOL_PRIVATE void _sapp_win32_timing_measure(void) {
 #endif
 }
 
-_SOKOL_PRIVATE void _sapp_win32_frame(bool from_winproc) {
+_SOKOL_PRIVATE bool _sapp_win32_frame(bool from_winproc) {
+  bool presented = false;
 #if defined(SOKOL_WGPU)
   _sapp_wgpu_frame();
+  presented = true;
 #elif defined(SOKOL_VULKAN)
   _sapp_vk_frame();
+  presented = true;
 #else
+  const bool was_first_frame = _sapp.first_frame;
   _sapp_frame();
-#endif
+  if (was_first_frame) {
+    _sapp.present_requested = true;
+  }
+  if (!_sapp.present_on_demand || _sapp.present_requested) {
 #if defined(SOKOL_D3D11)
-  bool do_not_wait = from_winproc;
-  _sapp_d3d11_present(do_not_wait);
+    bool do_not_wait = from_winproc;
+    _sapp_d3d11_present(do_not_wait);
+    presented = true;
 #endif
 #if defined(SOKOL_GLCORE)
-  _sapp_wgl_swap_buffers();
+    _sapp_wgl_swap_buffers();
+    presented = true;
+#endif
+  }
+  _sapp.present_requested = false;
 #endif
   if (!from_winproc) {
-    if (IsIconic(_sapp.win32.hwnd)) {
+    if (IsIconic(_sapp.win32.hwnd) && !_sapp.win32.frame_deadline_cb) {
       Sleep((DWORD)(16 * _sapp.swap_interval));
     }
   }
+  return presented;
 }
 
 _SOKOL_PRIVATE LRESULT CALLBACK _sapp_win32_wndproc(HWND hWnd, UINT uMsg,
@@ -10605,8 +10627,17 @@ _SOKOL_PRIVATE LRESULT CALLBACK _sapp_win32_wndproc(HWND hWnd, UINT uMsg,
       break;
     case WM_ERASEBKGND:
       return 1;
+    case WM_PAINT:
+      _sapp.present_requested = true;
+      break;
+    case _SAPP_WIN32_WAKE_MSG:
+      InterlockedExchange(&_sapp.win32.wake_pending, 0);
+      return 0;
     case WM_SIZE: {
       const bool iconified = wParam == SIZE_MINIMIZED;
+      if (!iconified) {
+        _sapp.present_requested = true;
+      }
       if (iconified != _sapp.win32.iconified) {
         _sapp.win32.iconified = iconified;
         if (iconified) {
@@ -10635,6 +10666,7 @@ _SOKOL_PRIVATE LRESULT CALLBACK _sapp_win32_wndproc(HWND hWnd, UINT uMsg,
          is used.
       */
       _sapp_win32_dpi_changed(hWnd, (LPRECT)lParam);
+      _sapp.present_requested = true;
       break;
     }
     case WM_LBUTTONDOWN:
@@ -10805,6 +10837,7 @@ _SOKOL_PRIVATE LRESULT CALLBACK _sapp_win32_wndproc(HWND hWnd, UINT uMsg,
     case WM_DISPLAYCHANGE:
       // refresh rate might have changed
       _sapp_timing_reset(&_sapp.timing);
+      _sapp.present_requested = true;
       break;
 
     default:
@@ -10866,6 +10899,7 @@ _SOKOL_PRIVATE void _sapp_win32_create_window(void) {
       GetModuleHandle(NULL), // hInstance
       NULL);                 // lParam
   _sapp.win32.in_create_window = false;
+  InterlockedExchange(&_sapp.win32.wake_ready, 1);
   _sapp.win32.dc = GetDC(_sapp.win32.hwnd);
   _sapp.win32.hmonitor =
       MonitorFromWindow(_sapp.win32.hwnd, MONITOR_DEFAULTTONULL);
@@ -10886,6 +10920,7 @@ _SOKOL_PRIVATE void _sapp_win32_create_window(void) {
 }
 
 _SOKOL_PRIVATE void _sapp_win32_destroy_window(void) {
+  InterlockedExchange(&_sapp.win32.wake_ready, 0);
   DestroyWindow(_sapp.win32.hwnd);
   _sapp.win32.hwnd = 0;
   UnregisterClassW(L"SOKOLAPP", GetModuleHandleW(NULL));
@@ -11210,6 +11245,9 @@ _SOKOL_PRIVATE bool _sapp_win32_is_win10_or_greater(void) {
 
 _SOKOL_PRIVATE void _sapp_win32_run(const sapp_desc *desc) {
   _sapp_init_state(desc);
+  _sapp.win32.wake_ready = 0;
+  _sapp.win32.wake_pending = 0;
+  _sapp.win32.frame_deadline_cb = 0;
   _sapp_win32_init_console();
   _sapp.win32.is_win10_or_greater = _sapp_win32_is_win10_or_greater();
   _sapp_win32_init_keytable();
@@ -11246,7 +11284,7 @@ _SOKOL_PRIVATE void _sapp_win32_run(const sapp_desc *desc) {
         DispatchMessageW(&msg);
       }
     }
-    _sapp_win32_frame(false);
+    const bool presented = _sapp_win32_frame(false);
     // check for window resized, this cannot happen in WM_SIZE as it explodes
     // memory usage NOTE: when Vulkan is active, _sapp_win32_update_dimensions()
     // will never return true, instead the resize-event is fixed by the
@@ -11258,6 +11296,7 @@ _SOKOL_PRIVATE void _sapp_win32_run(const sapp_desc *desc) {
       _sapp_wgpu_swapchain_size_changed();
 #endif
       _sapp_win32_app_event(SAPP_EVENTTYPE_RESIZED);
+      _sapp.present_requested = true;
     }
     /* check if the window monitor has changed, need to reset timing because
        the new monitor might have a different refresh rate
@@ -11270,6 +11309,35 @@ _SOKOL_PRIVATE void _sapp_win32_run(const sapp_desc *desc) {
     }
     // update mouse-lock state
     _sapp_win32_update_mouse_lock();
+    if (!(done || _sapp.quit_ordered || _sapp.quit_requested) &&
+        !_sapp.present_requested &&
+        (_sapp.win32.frame_deadline_cb ||
+         (_sapp.present_on_demand && !presented)) &&
+        !PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE)) {
+      DWORD wait_ms = 0;
+      bool should_wait = false;
+      if (_sapp.win32.frame_deadline_cb) {
+        const double s = _sapp.win32.frame_deadline_cb();
+        if (s < 0.0) {
+          wait_ms = INFINITE;
+          should_wait = true;
+        } else if (s > 0.0) {
+          const double ms = s * 1000.0;
+          const double max_ms = (double)(INFINITE - 1);
+          wait_ms = (ms >= max_ms) ? (INFINITE - 1) : (DWORD)ms;
+          should_wait = (wait_ms > 0);
+        }
+      } else {
+        const DWORD frame_ms = (DWORD)((1000.0 / 60.0) * _sapp.swap_interval);
+        if (frame_ms > 0) {
+          wait_ms = frame_ms;
+          should_wait = true;
+        }
+      }
+      if (should_wait && !PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE)) {
+        MsgWaitForMultipleObjects(0, NULL, FALSE, wait_ms, QS_ALLINPUT);
+      }
+    }
   }
   _sapp_call_cleanup();
 
@@ -11285,6 +11353,8 @@ _SOKOL_PRIVATE void _sapp_win32_run(const sapp_desc *desc) {
   _sapp_vk_discard();
 #endif
   _sapp_win32_destroy_window();
+  _sapp.win32.wake_pending = 0;
+  _sapp.win32.frame_deadline_cb = 0;
   _sapp_win32_destroy_icons();
   _sapp_win32_restore_console();
   _sapp_win32_free_raw_input_data();
@@ -17405,7 +17475,7 @@ SOKOL_API_IMPL void sapp_request_quit(void) { _sapp.quit_requested = true; }
 SOKOL_API_IMPL void sapp_cancel_quit(void) { _sapp.quit_requested = false; }
 
 SOKOL_API_IMPL bool sapp_set_present_on_demand(bool enabled) {
-#if defined(_SAPP_LINUX) && defined(_SAPP_X11) && !defined(SOKOL_WGPU) && !defined(SOKOL_VULKAN)
+#if ((defined(_SAPP_LINUX) && defined(_SAPP_X11)) || defined(_SAPP_WIN32)) && !defined(SOKOL_WGPU) && !defined(SOKOL_VULKAN)
   _sapp.present_on_demand = enabled;
   return true;
 #else
@@ -17416,13 +17486,15 @@ SOKOL_API_IMPL bool sapp_set_present_on_demand(bool enabled) {
 
 SOKOL_API_IMPL void sapp_request_present(void) { _sapp.present_requested = true; }
 
-/* X11 only: deadline-based idle polling support. The callback runs on the
-   frame thread right before the loop sleeps, so it may read state without
-   taking application locks; its negative return means "sleep until an X event
-   or a sapp_wake()". */
+/* X11 and Win32 only: deadline-based idle polling support. The callback runs
+   on the frame thread right before the loop sleeps, so it may read state
+   without taking application locks; its negative return means "sleep until a
+   platform event or a sapp_wake()". */
 SOKOL_API_IMPL void sapp_set_frame_deadline_cb(double (*cb)(void)) {
 #if defined(_SAPP_LINUX) && defined(_SAPP_X11)
   _sapp.x11.frame_deadline_cb = cb;
+#elif defined(_SAPP_WIN32)
+  _sapp.win32.frame_deadline_cb = cb;
 #else
   (void)cb;
 #endif
@@ -17437,6 +17509,21 @@ SOKOL_API_IMPL void sapp_wake(void) {
     // requests queued as it can hold, which is still one wake more than it
     // needs to interrupt its sleep.
     (void)write(wr, &b, 1);
+  }
+#elif defined(_SAPP_WIN32)
+  if (InterlockedCompareExchange(&_sapp.win32.wake_ready, 0, 0) == 0) {
+    return;
+  }
+  const HWND hwnd = _sapp.win32.hwnd;
+  if (!hwnd) {
+    return;
+  }
+  // Coalesce concurrent wakes so bursts never flood the Win32 message queue.
+  // _sapp_win32_wndproc clears wake_pending before the next frame runs.
+  if (InterlockedExchange(&_sapp.win32.wake_pending, 1) == 0) {
+    if (!PostMessageW(hwnd, _SAPP_WIN32_WAKE_MSG, 0, 0)) {
+      InterlockedExchange(&_sapp.win32.wake_pending, 0);
+    }
   }
 #else
   (void)0;
