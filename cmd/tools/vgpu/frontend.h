@@ -353,7 +353,10 @@ enum ValueType {
     FixedRecordBase = 48 * ArrayUnit, StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (10 << 16),
     FixedUnit = 1 << 15, MatrixBase = FixedBase + 11 * FixedUnit,
-    Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, NamedPointer
+    Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
+    // A &&T carries the declaration id of T. Keep this range separate
+    // from named C pointers, whose payloads are token indices.
+    RecordLink, NamedPointer = RecordLink + SumBase
 };
 
 GPU bool interface_type(uint type) { return type >= InterfaceBase && type < ThreadBase; }
@@ -443,6 +446,7 @@ GPU uint optional_payload(uint type) {
 GPU bool callback_type(uint type) { return type >= CallbackBase && type < HandlerBase; }
 // Native handler results carry their signature but require an explicit cast before use.
 GPU bool handler_type(uint type) { return type >= HandlerBase && type < OptionalEnum; }
+GPU bool record_link(uint type) { return type >= RecordLink && type < NamedPointer; }
 GPU bool record_ref(uint type) { return type >= Reference && type < ArrayUnit; }
 GPU bool pointer_type(uint type) {
     return type == CStr || callback_type(type) || handler_type(type) || type == SignalError ||
@@ -817,7 +821,8 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         i += 2;
         return ArrayUnit + CStr;
     }
-    bool reference = b.tokens[i].kind == '&';
+    bool link = !external && !rank && !map && b.tokens[i].kind == And;
+    bool reference = b.tokens[i].kind == '&' || link;
     bool optional = !external && !rank && !map && b.tokens[i].kind == '?';
     if (optional) {
         i++;
@@ -838,6 +843,8 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     } else if (!rank && !map && b.tokens[i].kind == And && word(b, i+1, "u16")) {
         i += 2;
         return U16PointerPointer;
+    } else if (link) {
+        i++;
     } else if (reference) {
         if (word(b, i+1, "int")) { i += 2; return IntPointer; }
         if (word(b, i+1, "u32")) { i += 2; return U32Pointer; }
@@ -888,7 +895,9 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
                 if (index == b.state->capacity) { i = start; return Void; }
                 f = b.functions[index];
             }
-            if (f.kind == InterfaceDecl && !reference && (!qualified || is_exported(f)))
+            if (link) {
+                if (f.kind == StructDecl && (!qualified || is_exported(f))) type = RecordLink + index;
+            } else if (f.kind == InterfaceDecl && !reference && (!qualified || is_exported(f)))
                 type = f.result;
             else if (f.kind == SumDecl && (!qualified || is_exported(f)))
                 type = (reference ? SumRef : SumBase) + index;

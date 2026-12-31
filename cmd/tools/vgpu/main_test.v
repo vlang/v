@@ -821,6 +821,78 @@ fn main() {
 	}
 }
 
+fn test_metal_subscription_links() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_links_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'queue')
+		channels := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'channels.c.v'))!
+		decl := 'module main\n' + source_block(channels, 'struct Subscription')! +
+			source_block(channels, 'fn append_subscription(')!
+		os.write_file(input, decl + '
+struct Semaphore {}
+struct Queue {
+mut:
+	head &Subscription = nil
+}
+fn main() {
+	queue := &Queue{}
+	first := &Subscription{index: u32(1)}
+	second := &Subscription{index: u32(2)}
+	third := &Subscription{index: u32(3)}
+	unsafe {
+		append_subscription(&queue.head, first)
+		append_subscription(&queue.head, second)
+		append_subscription(&queue.head, third)
+		println(queue.head.index)
+		println(queue.head.nxt.index)
+		println(queue.head.nxt.nxt.index)
+		println(third.nxt == nil)
+		println(first.prev == voidptr(&queue.head))
+		println(second.prev == voidptr(&first.nxt))
+		link := &&Subscription(second.prev)
+		println((*link).index)
+		*link = third
+		println(first.nxt.index)
+	}
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '1\n2\n3\ntrue\ntrue\ntrue\n2\n3'
+		for body in [
+			'p := &node.nxt',
+			'unsafe { p := &&Subscription(1) }',
+			'unsafe { p := &&Subscription(node) }',
+			'unsafe { p := &node.nxt accept_other(p) }',
+			'unsafe { x := &Frozen{} p := &x.head }',
+			'unsafe { x := &Frozen{} x.head = node }',
+			'node.nxt = node',
+			'unsafe { p := &node.index }',
+			'unsafe { p := &node.prev }',
+			'unsafe { p := &node.nxt *p = &Semaphore{} }',
+			'unsafe { p := &node.nxt *p = p }',
+			'unsafe { value := Subscription{} p := &value.nxt }',
+			'unsafe { p := &node.nxt append_subscription(p, &Semaphore{}) }',
+			'unsafe { p := &node.nxt println(*p == 1) }',
+			'p := unsafe { &node.nxt } *p = node',
+			'p := unsafe { &node.nxt } v := *p',
+		] {
+			os.write_file(input, decl + '
+struct Semaphore {}
+struct Frozen { head &Subscription = nil }
+fn accept_other(p &&Semaphore) {}
+fn main() { node := &Subscription{} ${body} }
+')!
+			build(input, program) or { continue }
+			assert false, 'unexpectedly accepted ${body}'
+		}
+	}
+}
+
 fn test_metal_cross_module_records_and_methods() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_records_${os.getpid()}')

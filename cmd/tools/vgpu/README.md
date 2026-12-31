@@ -256,9 +256,14 @@ build defines. Use explicit input files when other build selectors are needed.
   Methods accept value, read-only reference and mutable receivers.
   Call mutable methods on mutable variables. A struct marked `@[noinit]` can only be
   constructed in its defining module.
-  Use `&Type{...}` to create a read-only record reference. Dynamic arrays such as
+  Use `&Type{...}` to create a record reference. Dynamic arrays such as
   `[]&module_name.Item` can store these references. Use `[]voidptr` for opaque pointers.
   Structs can carry `@[heap]`.
+- Inside `unsafe`, a struct reference allows direct assignment to mutable `&T` and
+  `voidptr` fields. Take the address of a mutable `&T` field with `&node.next` to
+  obtain a `&&T` for a struct `T`. Read or replace the stored reference with `*link`
+  or `*link = node`. Use `&(*link).next` to advance along a list. These links can
+  round-trip through `voidptr(link)` and `&&T(ptr)`.
 - Calls to functions and methods marked `@[unsafe]` require an explicit `unsafe` block.
   The block can contain statements or a single expression. Bounds checks remain active,
   including in functions marked `@[direct_array_access]`. The `@[ignore_overflow]` attribute
