@@ -4509,7 +4509,8 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
         uint type = record_field_type(c.b, f, c.i);
         uint next = field_default(c.b, c.i, type);
         if (next != c.i && (float_type(type) || (callback_type(type) && !nil_literal(c.b, c.i+1)) ||
-            factory_end(c.b, c.i+1) || c.b.tokens[c.i+1].kind == '&' || c.b.tokens[c.i+1].kind == '[' ||
+            (sum_value(type) && c.b.tokens[next-1].kind == ')') || factory_end(c.b, c.i+1) ||
+            c.b.tokens[c.i+1].kind == '&' || c.b.tokens[c.i+1].kind == '[' ||
             (type == Rune && c.b.tokens[c.i+1].kind == RuneLit) || (type == Int &&
             c.b.tokens[c.i+1].kind != Name && next > c.i+3))) {
             c.i++;

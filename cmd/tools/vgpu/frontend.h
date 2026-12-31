@@ -1405,7 +1405,12 @@ GPU_NOINLINE uint field_default(Input b, uint i, uint type) {
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
     if (sum_ref(type) && b.tokens[i].kind == Name)
         return b.tokens[i+1].kind == '.' && b.tokens[i+2].kind == Name ? i+3 : i+1;
-    if ((record_ref(type) || sum_value(type)) && b.tokens[i].kind == Name) return i+1;
+    if (sum_value(type) && b.tokens[i].kind == Name) {
+        uint open = b.tokens[i+1].kind == '.' && b.tokens[i+2].kind == Name ? i+3 : i+1;
+        if (b.tokens[open].kind == '(') return template_group(b, open) ? 0 : open;
+        return i+1;
+    }
+    if (record_ref(type) && b.tokens[i].kind == Name) return i+1;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if ((optional_payload(b.functions, type) || type == ErrorValue) && word(b, i, "none")) return i+1;
     if (callback_type(type) && b.tokens[i].kind == Name)

@@ -4333,6 +4333,51 @@ fn main() {
 	}
 }
 
+fn test_metal_checker_sum_defaults() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_checker_defaults_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v', 'types')
+		fields := os.read_lines(os.join_path(lib, 'checker.v'))!.filter(it.trim_space().starts_with('sel_decl_memo_type '))
+		dsl := os.read_lines(os.join_path(lib, 'checker_generic_constraints.v'))!.filter(it.trim_space().starts_with('dsl_elem ') && it.contains('Type(void_)'))
+		assert fields.len == 1
+		assert dsl.len == 1
+		header := 'module main
+struct Void { dummy_ u8 }
+struct Number { n int }
+type Type = Void | Number
+const void_ = Void{}
+struct Memo {
+' + fields[0] + '\n' + dsl[0] + '
+	value Type = Type(Number{n: 42})
+	valid bool = true
+}
+'
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'memo')
+		os.write_file(input, header + '
+fn main() {
+	m := Memo{}
+	println(m.sel_decl_memo_type is Void)
+	println(m.dsl_elem is Void)
+	v := m.value
+	if v is Number { println(v.n) }
+	println(m.valid)
+}')!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\n42\ntrue'
+		for invalid in ['Type(1)', 'Type(Void{}', 'Type(true)', 'Type(Void{}, Void{})'] {
+			os.write_file(input, header +
+				'struct Bad { value Type = ${invalid} }\nfn main() { b := Bad{} println(b.value is Void) }')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_preflight_map_reset() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_preflight_${os.getpid()}')
