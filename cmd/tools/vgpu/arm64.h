@@ -1927,8 +1927,10 @@ GPU uint begin_instance(LOCAL Builder &c, LOCAL Operator *ops, LOCAL uint &depth
     GLOBAL Token *t = c.b.tokens;
     emit(c, Push);
     c.i += 2;
+    bool positional = t[c.i].kind != '}' && (t[c.i].kind != Name || t[c.i+1].kind != ':');
     if (!native_record(c.type)) {
         Function decl = c.b.functions[record_origin(c.b, record_id(c.type))];
+        if (positional && (decl.kind != StructDecl || !decl.argc || (decl.attributes & EmbedsRecord))) return 18;
         if (decl.mut_args || decl.offset) {
             if (t[c.i].kind == '}') return 18;
             if (depth >= 63) return 11;
@@ -1942,8 +1944,10 @@ GPU uint begin_instance(LOCAL Builder &c, LOCAL Operator *ops, LOCAL uint &depth
     if (t[c.i].kind == '}') {
         c.i++;
         operand = false;
+    } else if (positional) {
+        if (native_record(c.type)) return 18;
+        ops[depth++] = Operator{Instance, c.type, PositionalField};
     } else {
-        if (t[c.i].kind != Name || t[c.i+1].kind != ':') return 18;
         ops[depth++] = Operator{Instance, c.type, c.i};
         c.i += 2;
     }
@@ -3428,6 +3432,16 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (offset != ~0u) emit(c, 0xf9000001 | (offset << 10));
             if (k == ',') c.i++;
+            if (instance.commas & PositionalField) {
+                uint count = c.b.functions[record_origin(c.b, record_id(instance.target))].argc;
+                if (offset+1 < count) {
+                    if (k != ',' || t[c.i].kind == '}') return 18;
+                    instance.commas++;
+                    operand = true;
+                    continue;
+                }
+                if (t[c.i].kind != '}') return 18;
+            }
             if (t[c.i].kind == '}') {
                 c.type = instance.target;
                 depth = below;
@@ -3491,8 +3505,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (t[c.i+1].kind == '!') {
                     uint tag = fixed_tag(array.target);
                     // Keep fixed rune literal lists in their existing integer slots.
-                    if (array.target != Int && array.target != Rune && !tag) return 18;
-                    c.type = FixedBase + tag + array.commas - 1;
+                    if (array.target >= Record && array.target < Reference)
+                        c.type = FixedRecordBase + ((array.commas-1) << 16) + record_id(array.target);
+                    else {
+                        if (array.target != Int && array.target != Rune && !tag) return 18;
+                        c.type = FixedBase + tag + array.commas - 1;
+                    }
                     c.i++;
                 }
                 emit(c, Push);
