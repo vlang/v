@@ -6526,6 +6526,111 @@ fn main() {
 	}
 }
 
+fn test_metal_darwin_process_usage() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_rusage_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'usage')
+		bench := os.join_path(@VMODROOT, 'vlib', 'v', 'bench')
+		memory := os.read_file(os.join_path(bench, 'limit_memory_darwin.c.v'))!
+		count := os.read_file(os.join_path(bench, 'instructions_darwin.c.v'))!
+		types := os.read_file(os.join_path(bench, 'bench.v'))!
+		// Exercise the real helpers with only getpid and the RSS fallback supplied locally.
+		header := 'module main\nfn C.getpid() i32\n' +
+			memory.all_after('import os').all_before('fn current_limit_memory')
+		source := header + source_block(types, 'struct LimitMemory {')! +
+			source_block(memory, 'fn current_limit_memory(')! + count.all_after('import os')
+		os.write_file(input, source.replace('os.getpid()', 'int(C.getpid())') + '
+fn current_rss_kb() i64 { return i64(0) }
+fn main() {
+	m := current_limit_memory()
+	println(m.metric)
+	println(m.kb > 0)
+	n := current_instruction_count() or { u64(0) }
+	println(n > 0)
+	mut usage := V3RusageInfo{}
+	old := usage
+	println(C.proc_pid_rusage(int(C.getpid()), rusage_info_v4, &usage))
+	println(usage.ri_uuid.len)
+	println(usage.ri_phys_footprint > 0)
+	println(usage.ri_instructions > 0)
+	println(usage.ri_cycles > 0)
+	println(old.ri_phys_footprint == 0)
+	saved := usage
+	println(C.proc_pid_rusage(int(C.getpid()), 0, &usage))
+	println(usage.ri_uuid[0] == saved.ri_uuid[0])
+	println(usage.ri_uuid[15] == saved.ri_uuid[15])
+	println(usage.ri_instructions == saved.ri_instructions)
+	println(usage.ri_user_time >= saved.ri_user_time)
+	prev := usage.ri_phys_footprint
+	println(C.proc_pid_rusage(-1, 0, &usage))
+	println(usage.ri_phys_footprint == prev)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['physical footprint', 'true', 'true',
+			'0', '16', 'true', 'true', 'true', 'true', '0', 'true', 'true', 'true', 'true', '-1',
+			'true']
+		for bad in [
+			'fn main() { u := V3RusageInfo{} C.proc_pid_rusage(1, 0, &u) }',
+			'fn main() { mut u := V3RusageInfo{} C.proc_pid_rusage(1, 5, &u) }',
+			'fn main() { mut u := V3RusageInfo{} f := 0 C.proc_pid_rusage(1, f, &u) }',
+			'fn main() { mut u := V3RusageInfo{} C.proc_pid_rusage(1, 0 + 4, &u) }',
+			'fn main() { mut u := V3RusageInfo{} C.proc_pid_rusage(1, 0, u) }',
+			'fn main() { mut u := 0 C.proc_pid_rusage(1, 0, &u) }',
+			'fn main() { mut u := V3RusageInfo{} C.proc_pid_rusage(1, 0, &u, 1) }',
+			'fn main() { C.proc_pid_rusage(1, 0, unsafe { nil }) }',
+			"fn main() { mut u := V3RusageInfo{} C.proc_pid_rusage('pid', 0, &u) }",
+			'fn C.other(int, int, &V3RusageInfo) int fn main() {}',
+		] {
+			os.write_file(input, header + bad)!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpected success for ${bad}'
+		}
+		for from, to in {
+			'[16]u8':                    '[15]u8'
+			'ri_phys_footprint     u64': 'ri_phys_footprint     u32'
+			'pid int':                   'pid u64'
+			'flavor int':                'flavor bool'
+			'Info) int':                 'Info) u64'
+		} {
+			assert header.contains(from)
+			os.write_file(input, header.replace_once(from, to) + 'fn main() {}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted incompatible declaration with ${to}'
+		}
+	}
+}
+
+fn test_metal_repeated_noreturn_declarations() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_noreturn_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'exit')
+		diag := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'diagserver', 'diagserver_nix.c.v'))!
+		includes := source_block(diag, r'$if !v3_headerless_bootstrap ?')!
+		plain := 'fn C._Exit(code int)\n'
+		marked := '@[noreturn]\nfn C._Exit(status i32)\n'
+		for decl in [plain + marked, marked + plain] {
+			os.write_file(input, 'module main\n' + includes + decl + 'fn main() { C._Exit(42) }')!
+			build(input, program)!
+			run := os.exec([program])
+			assert run.exit_code == 42, run.output
+		}
+		for bad in ['@[noreturn] fn C._Exit(u64)', '@[unsafe] fn C._Exit(int)'] {
+			os.write_file(input, plain + bad + '\nfn main() {}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpected success for ${bad}'
+		}
+	}
+}
+
 fn test_metal_darwin_termios() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_termios_${os.getpid()}')

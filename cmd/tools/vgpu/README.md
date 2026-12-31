@@ -482,7 +482,15 @@ build defines. Use explicit input files when other build selectors are needed.
   Repeated declarations share a symbol when their signatures agree. In C declarations,
   `charptr` is equivalent to `&char`, and by-value `int` and `i32` use the same signed
   32-bit slot. If both result spellings occur, the shared declaration uses `i32`.
-  Pointer parameters such as `&int` and `&i32` remain distinct.
+  Pointer parameters such as `&int` and `&i32` remain distinct. If one compatible declaration
+  includes `@[noreturn]`, the shared declaration retains it.
+  The target recognizes the diagnostics server's `<errno.h>`, `<signal.h>`, `<sys/file.h>`,
+  `<sys/wait.h>` and `<unistd.h>` directives without reading the headers.
+- Darwin's `C.proc_pid_rusage` can write to a mutable local of the `V3RusageInfo` type in
+  `v.bench`. Use a literal or a same-module integer constant for flavor 0 or 4. The native
+  output starts with a 16-byte UUID followed by up to 35 unsigned 64-bit counters.
+  A successful call replaces the local and preserves counters beyond the requested prefix.
+  A failed call leaves the local unchanged.
 - Borrow a mutable `int` or `i32` local for a matching output parameter with `&n`.
   The pointer must stay within the lifetime of the local. The Darwin `os.wait4` wrapper
   uses an `if` expression to select a local `&i32` or a typed nil pointer. In an `unsafe`

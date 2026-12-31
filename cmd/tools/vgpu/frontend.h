@@ -428,7 +428,7 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "pthread_mutex_init";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair, ReferenceAlias };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, ProcRusage, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair, ReferenceAlias };
 GPU bool static_owner(uint kind) { return kind == StructDecl || kind == EnumDecl; }
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl; }
 enum ValueType {
@@ -1548,6 +1548,7 @@ GPU uint parameter_start(Input b, Function f) {
 }
 
 GPU_NOINLINE uint param_type(Input b, Function f, uint index) {
+    if (f.kind == ProcRusage && index == 2) return f.body;
     if (f.kind == Variadic && index >= f.argc)
         return f.attributes & PointerVarargs ? Opaque : Int;
     if ((f.attributes & PackedArgs) && index >= f.argc) index = f.argc - 1;
@@ -1577,7 +1578,8 @@ GPU bool same_c_type(Input b, uint a, uint z) {
 GPU uint c_slot_type(uint type) { return type == Int ? I32 : type; }
 
 GPU_NOINLINE bool same_c_signature(Input b, Function a, Function z) {
-    if (a.kind != z.kind || a.attributes != z.attributes || a.argc != z.argc ||
+    // A declaration may omit noreturn without changing the native calling convention.
+    if (a.kind != z.kind || ((a.attributes ^ z.attributes) & ~NoReturn) || a.argc != z.argc ||
         !same_c_type(b, c_slot_type(a.result), c_slot_type(z.result))) return false;
     for (uint j = 0; j < a.argc; j++)
         if (!same_c_type(b, c_slot_type(param_type(b, a, j)),
@@ -1616,6 +1618,25 @@ GPU bool field_section(Input b, LOCAL uint &i, bool writable) {
     if (i == section || b.tokens[section].kind != ':') return writable;
     i = section+1;
     return mut;
+}
+
+// Darwin writes an inline UUID followed by 35 counters for flavor 4.
+// Validate the V declaration after indexing, including forward declarations.
+GPU_NOINLINE bool rusage_layout(Input b, uint ref) {
+    Function f = b.functions[record_id(ref)];
+    if (f.kind != StructDecl || f.argc != 36 || f.attributes || !word(b, f.name, "V3RusageInfo"))
+        return false;
+    uint i = f.body;
+    for (uint j = 0; j < f.argc; j++) {
+        field_section(b, i, false);
+        if (i >= f.end || b.tokens[i].kind != Name) return false;
+        if (!j && !word(b, i, "ri_uuid")) return false;
+        i++;
+        uint field = read_type(b, i, false, f.file);
+        if (j ? field != U64 : fixed_length(field) != 16 || element_type(field) != U8)
+            return false;
+    }
+    return i == f.end;
 }
 
 // The first slot of an embedding record holds the embedded value. The
@@ -2605,7 +2626,7 @@ GPU void index_program(Input b) {
     index_imports(b, selections);
     if (st.error) return;
     uint initializers = 0, templates = 0, embeddings = 0;
-    uint signal_id = 0;
+    uint signal_id = 0, rusage_id = 0;
     uint next_symbol = BuiltinSymbols; // fixed symbols in layout_macho
     for (uint slot = 0; slot < table_size(b); slot++) b.object[slot] = 0;
     declare_types(b);
@@ -2652,7 +2673,8 @@ GPU void index_program(Input b) {
             // No preprocessing or header lookup is needed.
             if (t[i].kind == '#' && directive(b, i, "#include <CommonCrypto/CommonDigest.h>")) continue;
             if (t[i].kind == '#' && word(b, i+1, "include") && t[i+2].kind == '<' &&
-                (word(b, i+3, "dirent") || word(b, i+3, "time")) &&
+                (word(b, i+3, "dirent") || word(b, i+3, "time") || word(b, i+3, "errno") ||
+                 word(b, i+3, "signal") || word(b, i+3, "unistd")) &&
                 t[i+4].kind == '.' && word(b, i+5, "h") &&
                 t[i+6].kind == '>') {
                 i += 7;
@@ -2660,7 +2682,8 @@ GPU void index_program(Input b) {
             }
             if (t[i].kind == '#' && word(b, i+1, "include") && t[i+2].kind == '<' &&
                 word(b, i+3, "sys") && t[i+4].kind == '/' &&
-                (word(b, i+5, "mman") || word(b, i+5, "uio")) &&
+                (word(b, i+5, "mman") || word(b, i+5, "uio") ||
+                 word(b, i+5, "file") || word(b, i+5, "wait")) &&
                 t[i+6].kind == '.' && word(b, i+7, "h") && t[i+8].kind == '>') {
                 i += 9;
                 continue;
@@ -3278,6 +3301,17 @@ GPU void index_program(Input b) {
                         f.mut_args |= 1u << f.argc;
                         i++;
                     }
+                    // Only this binding can borrow a V record with an inline native UUID.
+                    uint arg = i + uint(t[i].kind == Name);
+                    if (f.external && f.argc == 2 && t[arg].kind == '&' &&
+                        word(b, arg+1, "V3RusageInfo") && word(b, f.name, "proc_pid_rusage")) {
+                        i = arg;
+                        f.body = read_type(b, i, false, file);
+                        if (!record_ref(f.body) || t[i].kind != ')') return fail(b, i, 3);
+                        f.kind = ProcRusage;
+                        f.argc++;
+                        break;
+                    }
                     uint type = f.external ? read_type(b, i, true, file) : Void;
                     if (!type) {
                         if (t[i].kind == Name) i++;
@@ -3349,6 +3383,12 @@ GPU void index_program(Input b) {
                         f.specialization || f.attributes != Disabled) return fail(b, f.name, 3);
                 }
                 if (f.external) {
+                    if (f.kind == ProcRusage) {
+                        if (f.attributes || c_slot_type(f.result) != I32 ||
+                            c_slot_type(param_type(b, f, 0)) != I32 || c_slot_type(param_type(b, f, 1)) != I32)
+                            return fail(b, f.name, 3);
+                        if (!previous) rusage_id = id+1;
+                    }
                     if (signal_binding && (f.kind != SignalBinding || f.argc != 2 || f.result != Opaque ||
                         param_type(b, f, 0) != I32 || !callback_type(param_type(b, f, 1))))
                         return fail(b, f.name, 3);
@@ -3374,6 +3414,7 @@ GPU void index_program(Input b) {
                     }
                     if (previous) {
                         if (!same_c_signature(b, b.functions[previous-1], f)) return fail(b, f.name, 4);
+                        b.functions[previous-1].attributes |= f.attributes & NoReturn;
                         // Prefer the explicit width regardless of declaration order.
                         if (f.result == I32) b.functions[previous-1].result = I32;
                         next_symbol--;
@@ -3442,6 +3483,8 @@ GPU void index_program(Input b) {
         validate_selections(b);
         if (st.error) return;
     }
+    if (rusage_id && !rusage_layout(b, b.functions[rusage_id-1].body))
+        return fail(b, b.functions[rusage_id-1].name, 3);
     // A named callback can be declared after the binding, in another file.
     if (signal_id) {
         GLOBAL Function &f = b.functions[signal_id-1];

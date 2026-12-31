@@ -1918,6 +1918,62 @@ GPU_NOINLINE uint termios_call(LOCAL Builder &c, Operator call, uint slot) {
     return c.error;
 }
 
+// Only flavors 0 and 4 have a supported output layout. Materialize the
+// checked constant directly so the native write cannot exceed the scratch area.
+GPU_NOINLINE uint rusage_call(LOCAL Builder &c, Operator call) {
+    GLOBAL Token *t = c.b.tokens;
+    Function f = c.b.functions[call.target];
+    ulong flavor = 0;
+    if (call.kind != Invoke || lookup(c, c.i) >= 0 ||
+        !shift_literal(c.b, c.file, c.i, flavor) || (flavor != 0 && flavor != 4) ||
+        t[c.i+1].kind != ',' || t[c.i+2].kind != '&' || t[c.i+3].kind != Name ||
+        t[c.i+4].kind != ')') return 10;
+    int slot = lookup(c, c.i+3);
+    if (slot < 0 || c.types[slot] != Record + record_id(f.body)) return 10;
+    if (!c.writable[slot]) return 13;
+    pop_value(c, 0);
+    emit(c, 0x52800001 | (uint(flavor) << 5)); // mov w1, #flavor
+    emit(c, 0xd104c3ff); // sub sp, sp, #304 (16 + 35*8, rounded up)
+    emit(c, 0x910003e2); // mov x2, sp
+    // Flavor 0 leaves the later counters untouched.
+    if (!flavor) {
+        load_local(c, uint(slot), 3);
+        emit(c, 0x910043e4); // add x4, sp, #16
+        emit(c, 0xd2800465); // mov x5, #35
+        emit(c, 0xf8408c66); // ldr x6, [x3, #8]!
+        emit(c, 0xf8008486); // str x6, [x4], #8
+        emit(c, 0xf10004a5); // subs x5, x5, #1
+        emit(c, 0x54ffffa1); // b.ne copy
+    }
+    emit_call(c, call.target);
+    uint failed = c.pc;
+    emit(c, 0x35000000); // cbnz w0, failed
+    // A fresh record keeps earlier copies intact. Expand the inline UUID
+    // into V array slots, skipping the length at offset zero.
+    emit_call(c, record_id(f.body));
+    emit(c, 0xf9400003); // ldr x3, [x0]
+    emit(c, 0x910003e4); // mov x4, sp
+    emit(c, 0xd2800205); // mov x5, #16
+    emit(c, 0x38401486); // ldrb w6, [x4], #1
+    emit(c, 0xf8008c66); // str x6, [x3, #8]!
+    emit(c, 0xf10004a5); // subs x5, x5, #1
+    emit(c, 0x54ffffa1); // b.ne uuid
+    emit(c, 0xaa0003e3); // mov x3, x0
+    emit(c, 0xd2800465); // mov x5, #35
+    emit(c, 0xf8408486); // ldr x6, [x4], #8
+    emit(c, 0xf8008c66); // str x6, [x3, #8]!
+    emit(c, 0xf10004a5); // subs x5, x5, #1
+    emit(c, 0x54ffffa1); // b.ne counters
+    store_local(c, uint(slot));
+    emit(c, 0x52800000); // mov w0, #0
+    if (!c.error) c.b.code[failed] |= (c.pc - failed) << 5;
+    emit(c, 0x9104c3ff); // add sp, sp, #304
+    narrow_integer(c, I32);
+    c.type = f.result;
+    c.i += 5;
+    return c.error;
+}
+
 // Infer a literal width only where the enclosing operation consumes that type.
 // Comparisons use int so that an upper bound such as 256 stays representable.
 GPU_NOINLINE uint literal_context(LOCAL Builder &c, Operator op) {
@@ -1992,6 +2048,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         operand = false;
                         continue;
                     }
+                }
+                if (target.kind == ProcRusage && call.commas == 1) {
+                    uint err = rusage_call(c, call);
+                    if (err) return err;
+                    depth--;
+                    if (!depth && call_statement) return c.error;
+                    emit(c, Push);
+                    operand = false;
+                    continue;
                 }
                 if (target.kind == AtomicPointerOp && !call.commas) {
                     // &voidptr(&ch.field) addresses the slot, not its contents.
