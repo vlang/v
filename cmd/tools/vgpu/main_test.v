@@ -4851,7 +4851,15 @@ fn test_metal_integer_alias_map_keys() ! {
 			'\npub fn (id NodeId) number() int { return int(id) }\ntype Hidden = i32\n')!
 		input := os.join_path(dir, 'main.v')
 		program := os.join_path(dir, 'keys')
-		header := 'module main\nimport flat\nstruct FlatGen {\nmut:\n cabi_int_out_args map[flat.NodeId]string\n}\n'
+		header := 'module main
+import flat
+
+struct FlatGen {
+mut:
+	cabi_int_out_args map[flat.NodeId]string
+	public_predicates map[flat.NodeId]flat.NodeId
+}
+'
 		os.write_file(input, header + "
 type Tag = u64
 fn (tag Tag) number() u64 { return u64(tag) }
@@ -4877,6 +4885,13 @@ fn main() {
 	println(lookup(g.cabi_int_out_args, id))
 	println(g.cabi_int_out_args.len)
 	println(id !in g.cabi_int_out_args)
+	g.public_predicates[id] = flat.NodeId(7)
+	next := g.public_predicates[id]
+	println(next.number())
+	for key, value in g.public_predicates {
+		println(key.number())
+		println(value.number())
+	}
 	mut tags := map[Tag]bool{}
 	tags[4294967297] = true
 	tags[1] = false
@@ -4890,11 +4905,12 @@ fn main() {
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'true\nnew\nnew\n-1\nnew\n7\nseven\nmissing\n1\ntrue\ntrue\nfalse\n4294967297'
+		assert run.output.trim_space() == 'true\nnew\nnew\n-1\nnew\n7\nseven\nmissing\n1\ntrue\n7\n-1\n7\ntrue\nfalse\n4294967297'
 		for invalid in [
 			"mut g := FlatGen{}\ng.cabi_int_out_args['wrong'] = 'value'",
 			"mut g := FlatGen{}\ng.cabi_int_out_args.delete('wrong')",
 			'g := FlatGen{}\ng.cabi_int_out_args.delete(flat.empty_node)',
+			'm := map[flat.NodeId]flat.TextId{}\nprintln(m.len)',
 			'm := map[flat.Hidden]string{}\nprintln(m.len)',
 			'm := map[flat.Missing]string{}\nprintln(m.len)',
 			'm := map[FlatGen]string{}\nprintln(m.len)',

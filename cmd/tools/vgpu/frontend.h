@@ -390,6 +390,8 @@ enum ValueType {
     MapSpan = 4 * MapKeyUnit, NestedMapBase = MapBase + MapSpan,
     SumRefMap = NestedMapBase + 4 * MapSpan, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasKeyMap = AliasMap + 4 * SumBase,
+    // Scalar map values never use CStr. Reuse that tag for the key's own alias.
+    SameAliasMap = AliasKeyMap + (CStr - Int) * SumBase,
     AliasBase = AliasKeyMap + U64 * SumBase,
     Record = AliasBase + (U64 + 1) * SumBase, Reference = Record + SumBase, ArrayUnit = 1 << 24,
     FixedRecordBase = 48 * ArrayUnit, FixedSumBase = FixedRecordBase + 16 * ArrayUnit,
@@ -585,7 +587,10 @@ GPU uint map_pointee(uint type) { return MapBase + (type - MapPointer); }
 GPU bool map_type(uint type) { return type >= MapBase && type < AliasBase; }
 GPU uint map_value(Input b, uint type) {
     if (!map_type(type)) return Void;
-    if (type >= AliasKeyMap) return Int + ((type - AliasKeyMap) >> 16);
+    if (type >= AliasKeyMap) {
+        if (type >= SameAliasMap && type < SameAliasMap + SumBase) return map_key(b, type);
+        return Int + ((type - AliasKeyMap) >> 16);
+    }
     if (type >= AliasMap) return b.functions[type & 65535].result;
     if (type >= RecordRefMap) return Reference + (type - RecordRefMap) % SumBase;
     if (type >= SumRefMap) return SumRef + sum_id(type);
@@ -872,7 +877,13 @@ GPU_NOINLINE uint alias_key_map(Input b, LOCAL uint &i, uint file) {
     uint id = named_decl(b, name, file);
     if (id == ~0u || b.functions[id].kind != IntegerAlias || b.tokens[name+1].kind != ']') return Void;
     uint value = scalar_argument(b, name+2);
-    if (value < Int || value > U64) return Void;
+    if (!value) {
+        uint other = name+2;
+        if (named_decl(b, other, file) != id) return Void;
+        i = other+1;
+        return SameAliasMap + id;
+    }
+    if (value < Int || value > U64 || value == CStr) return Void;
     i = name+3;
     return AliasKeyMap + ((value - Int) << 16) + id;
 }
