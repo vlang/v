@@ -65,7 +65,8 @@ committed range, the index, the working tree and untracked files. A test file
 whose cone cannot be computed is kept, never silently skipped.
 
 `v test --cache[=dir] folder` reuses a passing verdict for the same compiler,
-flags, test and imported V sources. `--cache-refresh` discards the matching
+flags, test, imported V sources and test-execution environment switches
+(batching, timeouts, retries, CI mode). `--cache-refresh` discards the matching
 entries before running the tests. Only successful runs with unchanged inputs
 are stored.
 

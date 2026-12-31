@@ -30,6 +30,32 @@ fn test_verdict_key_is_deterministic_and_order_independent() {
 	assert verdict_key(ctx, a, [a, b])! != k1
 }
 
+fn test_verdict_key_includes_execution_environment() {
+	root := temp_root('verdict_env')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	a := os.join_path(root, 'a.v')
+	os.write_file(a, 'const a = 1\n')!
+	ctx := VerdictContext{
+		vexe:    'v'
+		version: 'test'
+	}
+	before := verdict_key(ctx, a, [a])!
+	for name in verdict_env_names {
+		old := os.getenv_opt(name) or { '' }
+		os.setenv(name, '1', true)
+		changed := verdict_key(ctx, a, [a])!
+		if old == '' {
+			os.unsetenv(name)
+		} else {
+			os.setenv(name, old, true)
+		}
+		assert changed != before, '${name} is missing from the verdict key'
+	}
+	assert verdict_key(ctx, a, [a])! == before
+}
+
 fn test_verdict_key_detects_a_new_source_file_in_a_cone_dir() {
 	root := temp_root('verdict_listing')
 	defer {

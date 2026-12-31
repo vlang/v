@@ -101,6 +101,28 @@ pub fn (c &VerdictCache) store(ctx VerdictContext, input VerdictInput) ! {
 	replace_record(tmp, os.join_path(c.dir, '${key}.verdict'))!
 }
 
+// verdict_env_names lists environment variables that can change how a test is
+// built, batched, timed out or run. They are folded into every verdict key so
+// changing one cannot reuse a pass from a different execution environment.
+// Variables already folded in separately (VFLAGS, VTEST_ONLY_FN, VTEST_SEED,
+// VTEST_CACHE_SALT) are deliberately not repeated here.
+const verdict_env_names = [
+	'CI'
+	'GITHUB_ACTIONS'
+	'VTEST_BATCH_MEMORY_LIMIT'
+	'VTEST_BATCH_SIZE'
+	'VTEST_FAIL_FAST'
+	'VTEST_FAIL_FLAKY'
+	'VTEST_MAX_COMPILATION_RETRIES'
+	'VTEST_MODULE_BATCH_SIZE'
+	'VTEST_NO_BATCH'
+	'VTEST_NOCACHE'
+	'VTEST_NO_SHARED_V3'
+	'VTEST_RETRY_TIMEOUT'
+	'VTEST_RUN_TIMEOUT'
+	'VTEST_TIMEOUT'
+]
+
 // verdict_key hashes everything that can change the outcome of one test file:
 // compiler identity, flags, environment switches, the test source, every file
 // in its dependency cone, and the source listing of each cone directory (so a
@@ -119,6 +141,9 @@ fn verdict_key(ctx VerdictContext, test_file string, cone []string) !string {
 		lines << 'seed ${seed}'
 	}
 	lines << 'salt ${os.getenv('VTEST_CACHE_SALT')}'
+	for name in verdict_env_names {
+		lines << 'env ${name}=${os.getenv(name)}'
+	}
 	test_abs := os.abs_path(test_file)
 	lines << 'test ${path_key(test_abs)} ${file_digest(test_abs)!}'
 	mut deps := cone.clone()

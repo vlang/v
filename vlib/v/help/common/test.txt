@@ -46,7 +46,8 @@ nothing is run. Example:
       v test --changed vlib/
 
 `--cache` reuses passing results for unchanged V sources, compiler path,
-compiler version and flags. `--cache=DIR` picks a directory instead of
+compiler version, flags and test-execution environment switches (batching,
+timeouts, retries, CI mode). `--cache=DIR` picks a directory instead of
 `v/test-verdicts` under the user cache directory. `--cache-refresh` removes
 matching results before the run and stores fresh passes. Change
 VTEST_CACHE_SALT when a test depends on other inputs that changed.
