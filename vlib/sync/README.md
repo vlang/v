@@ -184,6 +184,45 @@ park's permit, so another unpark may permit the next park even before the worker
 Each thread's permits and waits are independent. Keep a Parker scoped to the workers
 using it: permits for exited threads are not automatically removed.
 
+With `-ownership`, `sync.new_owned_parker()` releases the mutex, both registries and the Parker
+allocation when its owner leaves scope. The raw `new_parker()` constructor remains unmanaged.
+
+For cross-thread use, wrap the owner in `sync.arc.Arc` and pass a clone to each worker.
+Plain ownership rejects passing a mutable Parker directly to `spawn`. A `shared OwnedParker`
+parameter borrows the caller's owner. Join all workers before the owner leaves scope.
+Avoid holding a shared lock across `park()` if the waking thread needs the same lock.
+
+Borrow the Parker separately in each thread. The first `get()` borrows the owner and the
+second borrows the Parker, whose mutex
+protects the permits and waiters. Return the worker's handle through `wait()` so the caller
+can release it explicitly after joining. The last handle releases the owner on scope exit.
+
+Run this example with `-ownership -gc none`, with or without `-autofree`.
+
+```v okfmt
+import sync
+import sync.arc
+
+fn worker(owner arc.Arc[sync.OwnedParker], ready chan u64) arc.Arc[sync.OwnedParker] {
+	mut p := owner.get().get()
+	ready <- sync.thread_id()
+	p.park()
+	return owner
+}
+
+fn main() {
+	owner := arc.new(sync.new_owned_parker())
+	ready := chan u64{cap: 1}
+	t := spawn worker(owner.clone(), ready)
+	tid := <-ready
+	mut p := owner.get().get()
+	p.unpark(tid)
+	mut returned := t.wait()
+	returned.drop()
+	assert owner.strong_count() == 1
+}
+```
+
 ## OnceLock and LazyLock
 
 `new_once_lock[T]()` creates an initially empty cell. `set(value)` stores the first value

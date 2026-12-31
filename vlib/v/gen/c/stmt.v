@@ -944,7 +944,7 @@ fn (mut g FlatGen) gen_return_cleanup() {
 		g.in_contract_return_cleanup = was_contract_return
 	}
 	g.gen_return_loop_control_copybacks()
-	g.gen_fn_exit_lock_leaves_and_defers()
+	g.gen_fn_exit_lock_leaves_and_defers(false)
 	g.gen_profile_fn_exit()
 	g.gen_current_return_ownership_drops()
 	// Defers and drops can still read a loop value that refers to a loop temporary.
@@ -954,14 +954,14 @@ fn (mut g FlatGen) gen_return_cleanup() {
 // gen_fn_exit_lock_leaves_and_defers emits what leaving the function from inside its
 // `lock`/`rlock` blocks needs: each active lock is released after the defers declared
 // inside it, then the remaining defers run.
-fn (mut g FlatGen) gen_fn_exit_lock_leaves_and_defers() {
+fn (mut g FlatGen) gen_fn_exit_lock_leaves_and_defers(assert_failure bool) {
 	mut defer_end := g.defers.len
 	mut i := g.active_locks.len - 1
 	for i >= 0 {
 		defer_end = g.gen_lock_scope_cleanup(g.active_locks[i], defer_end)
 		i--
 	}
-	g.gen_all_defers_range(0, defer_end)
+	g.gen_all_defers_range(0, defer_end, assert_failure)
 }
 
 fn (mut g FlatGen) gen_return_cleanup_with_result(tmp string) {
@@ -1565,7 +1565,7 @@ fn compare_ownership_source_type_ids(a &u32, b &u32) int {
 }
 
 fn (g &FlatGen) ownership_destructor_method_name() string {
-	return if g.tc.autofree_mode { 'free' } else { 'drop' }
+	return g.tc.destructor_method_name()
 }
 
 // Strict scope cleanup only invokes explicitly declared Drop implementations.
@@ -3928,6 +3928,9 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				if g.cur_fn_panic_owner && node.value != flat.fn_contract_runtime_marker {
 					g.gen_block_defer_panic_frame(body_id)
 				}
+				if g.test_files.len > 0 && node.value == '' {
+					g.assert_defer_stmts[int(body_id)] = id
+				}
 				g.defers << body_id
 			}
 		}
@@ -4070,7 +4073,8 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 					// like a `return` does, or a later test that locks them blocks forever.
 					was_contract_return := g.in_contract_return_cleanup
 					g.in_contract_return_cleanup = false
-					g.gen_fn_exit_lock_leaves_and_defers()
+					g.gen_fn_exit_lock_leaves_and_defers(true)
+					g.gen_scope_ownership_drops()
 					g.in_contract_return_cleanup = was_contract_return
 					g.writeln('extern void __v_test_fail_transfer(void);')
 					g.writeln('__v_test_fail_transfer();')

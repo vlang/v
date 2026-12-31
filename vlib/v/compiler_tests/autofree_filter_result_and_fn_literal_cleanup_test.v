@@ -621,8 +621,8 @@ fn test_autofree_preserves_literal_cleanup_identity() {
 			'string':          1
 			'retainedcapture': 2
 			'early':           3
-			'error':           3
-			'namederror':      3
+			'error':           4
+			'namederror':      4
 			'loops':           6
 			'nested':          3
 			'borrowed':        2

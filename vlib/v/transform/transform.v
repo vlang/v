@@ -15145,7 +15145,13 @@ fn (mut t Transformer) mark_detached_spawn_drop_type(typ types.Type, mut seen ma
 				t.mark_detached_spawn_drop_type(*t.tc.parse_type(raw_base(typ.source_type_id())), mut seen)
 				return
 			}
-			methods := if t.tc.autofree_mode { ['free', 'drop'] } else { ['drop'] }
+			// Under -autofree both spellings are rooted: a type that documents
+			// its destructor with the Drop marker's drop() must still be
+			// destroyed when free() is preferred.
+			mut methods := [t.tc.destructor_method_name()]
+			if t.tc.autofree_mode {
+				methods << 'drop'
+			}
 			module_name := t.tc.struct_module_for_type(typ.source_type_id())
 			for method in methods {
 				if has_shape(typ.source_type_id(), .bracketed) {
@@ -22751,6 +22757,9 @@ fn (mut t Transformer) build_source_parent_index() {
 				}
 			}
 		}
+		if collect_fresh_errors && node.kind in [.fn_literal, .lambda_expr, .cast_expr] {
+			t.tc.ownership_collect_fresh_errors(NodeId(parent_id))
+		}
 		if node.kind == .fn_decl && node.pos.is_valid() {
 			fn_offsets[node.pos.id] << node.pos.offset
 			if !isnil(t.tc) && t.tc.autofree_mode && source_type_name(node.typ).starts_with('!')
@@ -24688,7 +24697,7 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 	new_lhs := if t.is_value_match_or_if_operand(lhs_id) {
 		t.transform_value_operand(lhs_id)
 	} else if preserve_pointer_values && t.infix_operand_is_language_pointer(lhs_id) {
-		t.transform_expr_preserving_pointer_value(lhs_id)
+		t.transform_pointer_comparison_operand(lhs_id)
 	} else {
 		t.transform_expr(lhs_id)
 	}
@@ -24701,7 +24710,7 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 	} else if t.is_value_match_or_if_operand(rhs_id) {
 		t.transform_value_operand(rhs_id)
 	} else if preserve_pointer_values && t.infix_operand_is_language_pointer(rhs_id) {
-		t.transform_expr_preserving_pointer_value(rhs_id)
+		t.transform_pointer_comparison_operand(rhs_id)
 	} else {
 		t.transform_expr(rhs_id)
 	}
@@ -25153,7 +25162,8 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, source_node Node) No
 						{
 							// A struct literal with some borrowed fields owns only its new fields.
 							partial
-						} else if t.tc.ownership_call_literal_borrows_elements(recv_id, t.tc.resolve_type(recv_id)) {
+						} else if t.tc.ownership_call_literal_borrows_elements(recv_id, t.tc.resolve_type(recv_id))
+							|| t.is_fixed_array_slice(recv_id) {
 							// An array literal of borrowed elements owns only its storage.
 							t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(recv_id),
 								autofree_arg_types[0], true, mut autofree_arg_drops)
@@ -25244,6 +25254,7 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, source_node Node) No
 					t.materialize_autofree_projection_borrow(arg_id, mut autofree_arg_drops) or {
 						t.materialize_autofree_partial_struct_arg(arg_id, autofree_arg_types[i], mut autofree_arg_drops) or {
 							shallow := t.tc.ownership_call_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
+								|| t.is_fixed_array_slice(arg_id)
 							t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(arg_id), autofree_arg_types[i], shallow, mut autofree_arg_drops)
 						}
 					}
@@ -28882,6 +28893,25 @@ fn (mut t Transformer) transform_expr_preserving_pointer_value(id NodeId) NodeId
 		t.mut_param_values[node.value_text()] = true
 	}
 	return transformed
+}
+
+// transform_pointer_comparison_operand transforms an equality operand while
+// preserving language-level pointer values (`&T`). Storage-backed pointer
+// variables (`for mut x in []&T`, `mut p &T`, closure-captured or heap-promoted
+// `&T`, whose C storage is `T**`) still dereference their slot once (`*x`).
+fn (mut t Transformer) transform_pointer_comparison_operand(id NodeId) NodeId {
+	node := t.checked_node(id) or { return t.transform_expr(id) }
+	if node.kind == .ident
+		&& (t.pointer_value_rvalues[node.value_text()] || t.mut_param_values[node.value_text()]) {
+		storage_type := t.comptime_normalize_type_alias_chain(t.var_type(node.value_text()))
+		if has_shape(storage_type, .pointer_chain) {
+			value := t.transform_expr_preserving_pointer_value(id)
+			deref := t.make_prefix(.mul, value)
+			t.annotate(deref, t.trim_pointer_type(storage_type))
+			return deref
+		}
+	}
+	return t.transform_expr_preserving_pointer_value(id)
 }
 
 // transform_array_literal transforms transform array literal data for transform.

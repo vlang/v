@@ -281,12 +281,15 @@ struct OwnershipState {
 mut:
 	// defer_lexical_scopes lists the scopes around each registered `defer`, innermost first.
 	defer_lexical_scopes map[int][]OwnershipLexicalScope
+	defer_cleanup_stack  []flat.NodeId
 	// Completed before lowering and shared read-only by code generation forks.
 	temporary_summaries       map[int]OwnershipTemporarySummary
 	temporary_generic_results map[u64]bool
 	temporaries_ready         bool
 	buffer_proof              bool // see OwnershipParameterProof.buffer_borrowed
 	fresh_error_decls         map[int]bool
+	fresh_error_deps          map[int][]OwnershipErrorSource
+	fresh_error_values        []OwnershipFnValue
 	fresh_errors_ready        bool
 	drop_frees_own_fields     map[u32]bool
 	owned_vars                map[string]flat.NodeId
@@ -326,6 +329,10 @@ mut:
 	// return summaries it completed. Both are read-only, and shared by all forks.
 	prescan_return_slots             map[string][]int
 	settled_return_fns               map[string]bool
+	// rechecked_return_descs has the owned parts that the last pass of
+	// ownership_settle_return_summaries finds, while recheck_return_descs is set.
+	recheck_return_descs             bool
+	rechecked_return_descs           map[string][]OwnershipReturnDescendant
 	ownership_fn_return_fn_values    map[string]string
 	ownership_fn_literal_ret_types   map[string]Type
 	ownership_fn_literal_param_types map[string][]Type
@@ -787,6 +794,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		ownership_fns:                    src.ownership_fns
 		prescan_return_slots:             src.prescan_return_slots
 		settled_return_fns:               src.settled_return_fns
+		recheck_return_descs:             src.recheck_return_descs
 		fresh_array_returns:              src.fresh_array_returns
 		fresh_string_returns:             src.fresh_string_returns
 		unsafe_view_returns:              src.unsafe_view_returns
@@ -2236,65 +2244,117 @@ fn (mut tc TypeChecker) ownership_run_scope_defers() {
 	if tc.ownership_checks_suppressed() {
 		return
 	}
-	mut defer_stmts := []flat.NodeId{}
-	{
-		mut st := tc.ownership_state()
-		if st.scope_frames.len == 0 {
-			return
-		}
-		scope_idx := st.scope_frames.len - 1
-		defer_stmts = st.scope_frames[scope_idx].defer_stmts.clone()
-		st.scope_frames[scope_idx].defer_stmts = []flat.NodeId{}
+	mut st := tc.ownership_state()
+	if st.scope_frames.len == 0 {
+		return
 	}
+	defer_stmts := st.scope_frames.last().defer_stmts.clone()
+	cleanup_start := st.defer_cleanup_stack.len
 	for i := defer_stmts.len; i > 0; i-- {
 		defer_id := defer_stmts[i - 1]
 		if !tc.valid_node_id(defer_id) {
 			continue
 		}
-		defer_node := tc.a.nodes[int(defer_id)]
-		tc.ownership_check_defer_body_at_exit(defer_id, defer_node)
+		st.defer_cleanup_stack << defer_id
+		tc.ownership_check_defer_body_at_exit(defer_id, tc.a.nodes[int(defer_id)])
 	}
+	st.defer_cleanup_stack.trim(cleanup_start)
 }
 
 // ownership_live_drop_entries_after_return_defers checks the defers that run at a return
 // and returns the drops that are still live after them. The defers run before those
 // drops, so a local that a defer moves (`conn.s = saved`) is not dropped there too.
 fn (mut tc TypeChecker) ownership_live_drop_entries_after_return_defers() []OwnershipDropEntry {
-	if tc.ownership_checks_suppressed() {
+	if tc.ownership_checks_suppressed() || tc.ownership_state().cur_fn.len == 0 {
 		return tc.ownership_live_drop_entries()
 	}
-	st := tc.ownership_state()
-	cur_fn := st.cur_fn
-	if cur_fn.len == 0 {
-		return tc.ownership_live_drop_entries()
-	}
-	mut defer_stmts := []flat.NodeId{}
-	for scope_idx := st.scope_frames.len; scope_idx > 0; scope_idx-- {
-		scope := st.scope_frames[scope_idx - 1]
-		if scope.cur_fn != cur_fn {
-			continue
-		}
-		for i := scope.defer_stmts.len; i > 0; i-- {
-			defer_stmts << scope.defer_stmts[i - 1]
-		}
-	}
-	if defer_stmts.len == 0 {
+	frame := tc.ownership_check_exit_defers(false) or {
 		tc.ownership_check_return_thread_borrows()
 		return tc.ownership_live_drop_entries()
-	}
-	frame := tc.ownership_snapshot_frame()
-	for defer_id in defer_stmts {
-		if !tc.valid_node_id(defer_id) {
-			continue
-		}
-		defer_node := tc.a.nodes[int(defer_id)]
-		tc.ownership_check_defer_body_at_exit(defer_id, defer_node)
 	}
 	// A defer can join the thread before the borrowed local goes out of scope.
 	tc.ownership_check_return_thread_borrows()
 	entries := tc.ownership_live_drop_entries()
 	tc.ownership_restore_frame(frame)
 	return entries
+}
+
+// The failure branch runs its defers before dropping the remaining owners. Record
+// this synthetic scope after the defer bodies, once for each emitted copy of the assert.
+fn (mut tc TypeChecker) ownership_record_assert_failure() {
+	frame := tc.ownership_check_exit_defers(true)
+	defer {
+		if saved := frame {
+			tc.ownership_restore_frame(saved)
+		}
+	}
+	mut st := tc.ownership_state()
+	if st.cur_fn.len == 0 || tc.comptime_for_body_depth > 0 {
+		return
+	}
+	entries := tc.ownership_collect_live_drops(false)
+	st.own_drop_records()
+	index := st.drop_scope_counts[st.cur_fn] or { 0 }
+	st.drop_scope_counts[st.cur_fn] = index + 1
+	if entries.len > 0 {
+		st.drop_at_scope_exit['${st.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${index}'] = entries
+		tc.ownership_note_drop_types(st.cur_fn, entries)
+	}
+}
+
+// Record cleanup for this exit and let the caller restore the continuing path.
+fn (mut tc TypeChecker) ownership_check_exit_defers(assert_failure bool) ?OwnershipFrame {
+	mut st := tc.ownership_state()
+	cur_fn := st.cur_fn
+	if cur_fn.len == 0 {
+		return none
+	}
+	mut defer_stmts := []flat.NodeId{}
+	mut fn_defers := []flat.NodeId{}
+	for scope_idx := st.scope_frames.len; scope_idx > 0; scope_idx-- {
+		scope := st.scope_frames[scope_idx - 1]
+		if scope.cur_fn != cur_fn {
+			continue
+		}
+		for i := scope.defer_stmts.len; i > 0; i-- {
+			// Like cgen, a nested assertion runs only defers still pending on this exit.
+			defer_id := scope.defer_stmts[i - 1]
+			if defer_id in st.defer_cleanup_stack || !tc.valid_node_id(defer_id) {
+				continue
+			}
+			if assert_failure && tc.a.nodes[int(defer_id)].value == 'function' {
+				fn_defers << defer_id
+			} else {
+				defer_stmts << defer_id
+			}
+		}
+	}
+	if defer_stmts.len == 0 && fn_defers.len == 0 {
+		return none
+	}
+	frame := tc.ownership_snapshot_frame()
+	cleanup_start := st.defer_cleanup_stack.len
+	// Merge the two reverse declaration orders like FlatGen.gen_all_defers_range.
+	mut i := 0
+	mut j := 0
+	for i < defer_stmts.len || j < fn_defers.len {
+		mut take_block := j == fn_defers.len
+		if !take_block && i < defer_stmts.len {
+			block_pos := tc.a.nodes[int(defer_stmts[i])].pos
+			fn_pos := tc.a.nodes[int(fn_defers[j])].pos
+			take_block = block_pos.id == fn_pos.id && block_pos.offset > fn_pos.offset
+		}
+		defer_id := if take_block { defer_stmts[i] } else { fn_defers[j] }
+		if take_block {
+			i++
+		} else {
+			j++
+		}
+		st.defer_cleanup_stack << defer_id
+		tc.ownership_check_defer_body_at_exit(defer_id, tc.a.nodes[int(defer_id)])
+	}
+	st.defer_cleanup_stack.trim(cleanup_start)
+	return frame
 }
 
 fn (mut tc TypeChecker) ownership_pop_scope() {
@@ -2476,6 +2536,10 @@ fn (mut tc TypeChecker) ownership_live_drop_entry(name string) ?OwnershipDropEnt
 // their previous cleanup: callers do not yet give every by-value aggregate argument,
 // such as a receiver read through a pointer or a `mut` parameter, its own storage.
 fn (mut tc TypeChecker) ownership_live_drop_entry_in_scope(name string, declared_local bool) ?OwnershipDropEntry {
+	// A shared parameter aliases the caller's storage. Only the declaring scope drops it.
+	if !declared_local && name in tc.fn_context.shared_owners {
+		return none
+	}
 	// Captures belong to the closure context across invocations. Locals of the
 	// invocation still need their usual cleanup, even in a capturing literal.
 	if tc.ownership_mode && !tc.autofree_mode && tc.ownership_name_is_closure_capture(name) {
@@ -3761,6 +3825,10 @@ fn (mut tc TypeChecker) ownership_check_must_consume_replacement(name string, rh
 }
 
 fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
+	return tc.ownership_collect_live_drops(true)
+}
+
+fn (mut tc TypeChecker) ownership_collect_live_drops(check_consumption bool) []OwnershipDropEntry {
 	st := tc.ownership_state()
 	mut candidates := []OwnershipDropCandidate{}
 	for name, pos in st.owned_vars {
@@ -3774,7 +3842,9 @@ fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
 	candidates.sort(a.pos > b.pos)
 	mut entries := []OwnershipDropEntry{}
 	for candidate in candidates {
-		tc.ownership_check_must_consume_local(candidate.name, tc.ownership_decl_frame_index(candidate.name) >= 0)
+		if check_consumption {
+			tc.ownership_check_must_consume_local(candidate.name, tc.ownership_decl_frame_index(candidate.name) >= 0)
+		}
 		if entry := tc.ownership_live_drop_entry(candidate.name) {
 			entries << entry
 		}
@@ -5468,6 +5538,7 @@ fn (mut tc TypeChecker) ownership_settle_return_summaries(parallel bool) {
 	mut st := tc.ownership_state()
 	st.own_summaries()
 	st.prescan_return_slots = ownership_clone_int_lists(st.ownership_fn_return_slots)
+	prescan_descs := ownership_clone_return_descs(st.ownership_fn_return_descs)
 	mut callers := [][]int{len: items.len}
 	mut pending := []int{len: items.len, init: index}
 	max_rounds := ownership_prescan_max_rounds(items.len)
@@ -5501,6 +5572,9 @@ fn (mut tc TypeChecker) ownership_settle_return_summaries(parallel bool) {
 			}
 		}
 	}
+	if tc.autofree_mode {
+		tc.ownership_drop_stale_return_descs(items, names, prescan_descs, parallel)
+	}
 	st = tc.ownership_state()
 	st.prescan_return_slots = map[string][]int{}
 	for name in names {
@@ -5509,6 +5583,55 @@ fn (mut tc TypeChecker) ownership_settle_return_summaries(parallel bool) {
 	tc.resolution_type_mode = saved_resolution_mode
 	tc.cur_file = saved_file
 	tc.cur_module = saved_module
+}
+
+// ownership_drop_stale_return_descs removes the owned parts of results that the rounds found too
+// early. A body that is checked before the function it calls does not know yet that it owns the
+// array of `mut list, n := f()`, so `list << value` gives it only an owned element. A later round
+// adds the whole array but keeps that element, and then a caller cannot free the whole result.
+// Each pass checks these functions again, with the summaries of all the others, and only removes
+// the parts that the check does not find again, so it ends.
+fn (mut tc TypeChecker) ownership_drop_stale_return_descs(items []CheckWorkItem, names []string, prescan_descs map[string][]OwnershipReturnDescendant, parallel bool) {
+	mut st := tc.ownership_state()
+	for {
+		mut stale_items := []CheckWorkItem{}
+		mut stale_names := []string{}
+		for i, name in names {
+			slots := st.ownership_fn_return_slots[name] or { continue }
+			descs := st.ownership_fn_return_descs[name] or { continue }
+			before := prescan_descs[name] or { []OwnershipReturnDescendant{} }
+			if descs.any(it.slot_idx in slots && it !in before) {
+				stale_items << items[i]
+				stale_names << name
+			}
+		}
+		if stale_items.len == 0 { break }
+		st.rechecked_return_descs = map[string][]OwnershipReturnDescendant{}
+		st.recheck_return_descs = true
+		tc.ownership_settle_round(stale_items, parallel)
+		st = tc.ownership_state()
+		st.recheck_return_descs = false
+		mut removed := false
+		for name in stale_names {
+			slots := st.ownership_fn_return_slots[name] or { continue }
+			descs := st.ownership_fn_return_descs[name] or { continue }
+			before := prescan_descs[name] or { []OwnershipReturnDescendant{} }
+			found := st.rechecked_return_descs[name] or { []OwnershipReturnDescendant{} }
+			mut kept := []OwnershipReturnDescendant{}
+			for desc in descs {
+				if desc.slot_idx !in slots || desc in before
+					|| found.any(it.slot_idx == desc.slot_idx && it.suffix == desc.suffix) {
+					kept << desc
+				}
+			}
+			if kept.len < descs.len {
+				st.ownership_fn_return_descs[name] = kept
+				removed = true
+			}
+		}
+		if !removed { break }
+	}
+	st.rechecked_return_descs = map[string][]OwnershipReturnDescendant{}
 }
 
 // ownership_fn_can_return_owner is false for a function whose result owns no storage.
@@ -5620,6 +5743,7 @@ fn (mut tc TypeChecker) ownership_settle_round(items []CheckWorkItem, parallel b
 		ownership_merge_bool_map(mut dst.ownership_fns, src.ownership_fns)
 		ownership_merge_int_lists(mut dst.ownership_fn_return_slots, src.ownership_fn_return_slots)
 		ownership_merge_return_descs(mut dst.ownership_fn_return_descs, src.ownership_fn_return_descs)
+		ownership_merge_return_descs(mut dst.rechecked_return_descs, src.rechecked_return_descs)
 		check_worker_scope_free(arg.scope)
 	}
 	check_worker_scope_free(setup_scope)
@@ -5695,7 +5819,9 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 			continue
 		}
 		tc.ownership_prescan_returns_in(fn_name, child_id, param_names, mut owned_locals, mut local_types)
-		if tc.ownership_stmt_definitely_exits_statement_sequence(child_id) {
+		// A `goto` can still reach a label after a statement that returns.
+		if tc.ownership_stmt_definitely_exits_statement_sequence(child_id)
+			&& !tc.ownership_label_follows(&fn_node, i) {
 			break
 		}
 	}
@@ -9267,7 +9393,8 @@ fn (mut tc TypeChecker) ownership_prescan_returns_in_sequence(fn_name string, no
 	for i in start .. node.children_count {
 		stmt_id := tc.a.child(&node, i)
 		tc.ownership_prescan_returns_in(fn_name, stmt_id, param_names, mut owned_locals, mut local_types)
-		if tc.ownership_stmt_definitely_exits_statement_sequence(stmt_id) {
+		if tc.ownership_stmt_definitely_exits_statement_sequence(stmt_id)
+			&& !tc.ownership_label_follows(&node, i) {
 			return
 		}
 	}
@@ -11015,6 +11142,15 @@ fn (mut tc TypeChecker) ownership_add_fn_return_descendant(fn_name string, slot_
 	// that the prescan found to be owned as a whole.
 	if st.returns_borrowed_view(fn_name) || st.settled_return_fns[fn_name]
 		|| slot_idx in (st.prescan_return_slots[fn_name] or { []int{} }) {
+		return
+	}
+	if st.recheck_return_descs {
+		mut found := st.rechecked_return_descs[fn_name] or { []OwnershipReturnDescendant{} }
+		found << OwnershipReturnDescendant{
+			slot_idx: slot_idx
+			suffix:   suffix
+		}
+		st.rechecked_return_descs[fn_name] = found
 		return
 	}
 	for desc in st.ownership_fn_return_descs[fn_name] or { []OwnershipReturnDescendant{} } {
@@ -13573,7 +13709,19 @@ fn (tc &TypeChecker) ownership_expr_may_consume_array_element_method(expr_id fla
 		&& fn_node.value in ['first', 'last', 'pop', 'pop_left']
 }
 
+// ownership_label_reached_by_goto reports a label that a `goto` of the current function can reach
+// although the statements before the label always leave the function.
+fn (tc &TypeChecker) ownership_label_reached_by_goto(id flat.NodeId) bool {
+	return tc.has_goto_nodes && tc.autofree_mode && tc.ownership != unsafe { nil }
+		&& !tc.ownership.path_active && tc.valid_node_id(id)
+		&& tc.a.node(id).kind == .label_stmt
+		&& tc.subtree_contains_kind(flat.NodeId(tc.cur_fn_node_id), .goto_stmt)
+}
+
 fn (mut tc TypeChecker) ownership_after_stmt_node(id flat.NodeId) {
+	if tc.ownership_label_reached_by_goto(id) {
+		tc.ownership_state().path_active = true
+	}
 	if tc.ownership_checks_suppressed() || !tc.valid_node_id(id) {
 		return
 	}
@@ -18998,6 +19146,11 @@ fn (tc &TypeChecker) ownership_struct_decl_node(struct_name_id u32) ?flat.Node {
 fn (mut tc TypeChecker) ownership_mark_sum_literal_payload(target_name string, payload flat.NodeId, pos flat.NodeId, clear_unowned bool) {
 	if tc.autofree_mode {
 		literal := tc.ownership_innermost_sum_payload(payload) or { payload }
+		// The caller still owns a by-value parameter, so a field or an element gets a copy.
+		if target_name.contains_any('.[') && tc.ownership_expr_is_value_param(literal)
+			&& tc.ownership_clone_autofree_aggregate_alias(literal, tc.resolve_type(literal), true) {
+			return
+		}
 		tc.ownership_mark_aggregate_literal_storage(target_name, literal, pos, clear_unowned)
 	}
 }
@@ -24377,6 +24530,11 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(fn_name string) bool 
 	}
 	if tc.autofree_mode && fn_name in ['IError.str', 'builtin.IError.str']
 		&& tc.ownership_fn_declared_in_builtin('IError.str') {
+		return true
+	}
+	// `[]u8.bytestr` copies the bytes into a new buffer, which `tos` wraps.
+	if tc.autofree_mode && fn_name in ['array.bytestr', '[]u8.bytestr', 'Array_u8__bytestr']
+		&& tc.ownership_fn_declared_in_builtin('[]u8.bytestr') {
 		return true
 	}
 	name := tc.fn_ownership_names[fn_name] or { fn_name }

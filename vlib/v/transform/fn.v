@@ -11646,7 +11646,7 @@ fn (mut t Transformer) mark_fixed_array_element_drops(typ_id u32, seen_ids []u32
 		t.mark_fixed_array_element_drops(value_type, visited)
 		return
 	}
-	method := if t.tc.autofree_mode { 'free' } else { 'drop' }
+	method := t.tc.destructor_method_name()
 	if signature := t.tc.concrete_method_signature_key(clean, method) {
 		t.mark_fn_used_name(signature)
 		return
