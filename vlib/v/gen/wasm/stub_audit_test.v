@@ -740,8 +740,8 @@ fn main() {
 	println("[\${1.5:e}]")
 }
 '
-			native:  '[1.5]\n'
-			refuses: 'ssa: unknown function `f64.str`'
+			native:  '[1.500000e+00]\n'
+			refuses: 'ssa: unknown function `v_f64_exp`'
 		},
 		StubCase{
 			tag:     'interp_float_general'

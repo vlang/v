@@ -1,25 +1,32 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-fn gmb_write_file(root string, rel string, source string) {
-	path := os.join_path(root, rel)
+const gmb_root = testdir.create('v_generic_main_collision') or { panic(err) }
+
+fn testsuite_end() {
+	os.rmdir_all(gmb_root) or {}
+}
+
+fn gmb_write_file(rel string, source string) {
+	path := os.join_path(gmb_root, rel)
 	os.mkdir_all(os.dir(path)) or { panic(err) }
 	os.write_file(path, source) or { panic(err) }
 }
 
-fn gmb_run_project(name string, files map[string]string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: '${name}' }\n") or { panic(err) }
-	for rel, source in files {
-		gmb_write_file(root, rel, source)
+// Build both name collisions on first use, including when selecting just one case.
+fn gmb_run_project(name string) string {
+	bin := os.join_path(gmb_root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		gmb_write_file('v.mod', "Module { name: 'generic_main_base_collision' }\n")
+		gmb_write_file('other/other.v', gmb_other)
+		gmb_write_file('mid/mid.v', gmb_box)
+		gmb_write_file('mid/receiver.v', gmb_receiver)
+		gmb_write_file('main.v', gmb_main)
+		compile := os.exec([@VEXE, os.join_path(gmb_root, 'main.v'), '-b', 'c', '-o', bin])
+		assert compile.exit_code == 0, compile.output
+		assert !compile.output.contains('C compilation failed'), compile.output
 	}
-	bin := os.join_path(root, 'app')
-	compile := os.exec([@VEXE, os.join_path(root, 'main.v'), '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-	run := os.exec([bin])
+	run := os.exec([bin, name])
 	assert run.exit_code == 0, run.output
 	return run.output.trim_space()
 }
@@ -34,11 +41,7 @@ fn gmb_run_project(name string, files map[string]string) string {
 // top-level argument; the collision only surfaces once the bare base flows through a nested
 // composite in the clone.)
 fn test_generic_arg_locks_colliding_main_generic_base() {
-	out := gmb_run_project('generic_main_base_collision', {
-		'other/other.v': 'module other\n\npub struct Cont[T] {\npub mut:\n\tinner T\n}\n'
-		'mid/mid.v':     'module mid\n\nimport other\n\npub struct Box[T] {\npub mut:\n\tx T\n}\n\npub fn boxify[T](v T) T {\n\tc := other.Cont[T]{\n\t\tinner: v\n\t}\n\treturn c.inner\n}\n'
-		'main.v':        "module main\n\nimport mid\n\nstruct Box[T] {\npub:\n\tv T\n}\n\nfn main() {\n\tb := Box[string]{\n\t\tv: 'hi'\n\t}\n\tgot := mid.boxify(b)\n\tprintln(got.v)\n}\n"
-	})
+	out := gmb_run_project('box')
 	assert out == 'hi'
 }
 
@@ -48,9 +51,88 @@ fn test_generic_arg_locks_colliding_main_generic_base() {
 // still carrying `main.Connection`'s default-field initializer, and receiver signatures can split
 // between `QueryBuilder_Connection` and `QueryBuilder_mid__Connection` in generated C.
 fn test_generic_receiver_keeps_colliding_main_struct_type() {
-	out := gmb_run_project('generic_main_struct_collision', {
-		'mid/mid.v': 'module mid\n\npub struct Connection {}\n\npub struct QueryBuilder[T] {}\n\npub fn new_query[T]() &QueryBuilder[T] {\n\treturn &QueryBuilder[T]{}\n}\n\npub fn (qb_ &QueryBuilder[T]) map() T {\n\tmut qb := unsafe { qb_ }\n\t_ = qb\n\treturn T{}\n}\n'
-		'main.v':    'module main\n\nimport mid\n\nenum ResourceKind {\n\tconnection\n}\n\nstruct Connection {\n\tkind ResourceKind = .connection\n}\n\nfn main() {\n\tqb := mid.new_query[Connection]()\n\tgot := qb.map()\n\tprintln(got.kind)\n}\n'
-	})
+	out := gmb_run_project('receiver')
 	assert out == 'connection'
 }
+
+const gmb_other = 'module other
+
+pub struct Cont[T] {
+pub mut:
+	inner T
+}
+'
+
+const gmb_box = 'module mid
+
+import other
+
+pub struct Box[T] {
+pub mut:
+	x T
+}
+
+pub fn boxify[T](v T) T {
+	c := other.Cont[T]{
+		inner: v
+	}
+	return c.inner
+}
+'
+
+const gmb_receiver = 'module mid
+
+pub struct Connection {}
+
+pub struct QueryBuilder[T] {}
+
+pub fn new_query[T]() &QueryBuilder[T] {
+	return &QueryBuilder[T]{}
+}
+
+pub fn (qb_ &QueryBuilder[T]) map() T {
+	mut qb := unsafe { qb_ }
+	_ = qb
+	return T{}
+}
+'
+
+const gmb_main = "module main
+
+import mid
+
+struct Box[T] {
+pub:
+	v T
+}
+
+fn check_box() {
+	b := Box[string]{
+		v: 'hi'
+	}
+	got := mid.boxify(b)
+	println(got.v)
+}
+
+enum ResourceKind {
+	connection
+}
+
+struct Connection {
+	kind ResourceKind = .connection
+}
+
+fn check_receiver() {
+	qb := mid.new_query[Connection]()
+	got := qb.map()
+	println(got.kind)
+}
+
+fn main() {
+	match arguments()[1] {
+		'box' { check_box() }
+		'receiver' { check_receiver() }
+		else { panic('unknown collision case') }
+	}
+}
+"

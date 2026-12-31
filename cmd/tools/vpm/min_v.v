@@ -13,11 +13,15 @@ pub:
 	module_name string
 	installed   string
 	required    string
+	malformed   bool
 }
 
 // msg explains what happened, so the user reads it at install time rather than
 // discovering the mismatch as a compile error inside someone else's module.
 pub fn (e MinVersionError) msg() string {
+	if e.malformed {
+		return 'module `${e.module_name}` has a malformed `min_v` value `${e.required}`; expected a full semantic version such as `1.2.3`.'
+	}
 	return 'module `${e.module_name}` requires V ${e.required} or newer, but this compiler is ${e.installed}.'
 }
 
@@ -37,7 +41,8 @@ pub fn min_v_violation(manifest vmod.Manifest, module_name string) ?MinVersionEr
 		return MinVersionError{
 			module_name: module_name
 			installed:   version.v_version
-			required:    required[0]
+			required:    required[0].trim_space()
+			malformed:   true
 		}
 	}
 	running := semver.from(version.v_version) or { return none }

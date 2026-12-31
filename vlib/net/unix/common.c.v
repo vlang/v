@@ -105,6 +105,20 @@ $if is_coroutine ? {
 	}
 }
 
+// select_timeval splits `timeout` into the seconds and microseconds C.select takes,
+// or returns none for `infinite_timeout`, which select passes as a null pointer.
+fn select_timeval(timeout time.Duration) ?C.timeval {
+	if timeout == infinite_timeout {
+		return none
+	}
+	seconds := timeout / time.second
+	microseconds := time.Duration(timeout - (seconds * time.second)).microseconds()
+	return C.timeval{
+		tv_sec:  u64(seconds)
+		tv_usec: u64(microseconds)
+	}
+}
+
 // select_poll_once makes a single select call, blocking up to `timeout`
 // (indefinitely when timeout is infinite_timeout).
 fn select_poll_once(handle int, test Select, timeout time.Duration) !bool {
@@ -122,19 +136,13 @@ fn select_poll_once(handle int, test Select, timeout time.Duration) !bool {
 	C.FD_SET(handle, &set)
 
 	mut tt := C.timeval{}
-	mut timeval_timeout := &tt
-
 	// infinite timeout is signaled by passing null as the timeout to
 	// select.
-	if timeout == infinite_timeout {
-		timeval_timeout = &C.timeval(nil)
-	} else {
-		seconds := timeout / time.second
-		microseconds := time.Duration(timeout - (seconds * time.second)).microseconds()
-		tt = C.timeval{
-			tv_sec:  u64(seconds)
-			tv_usec: u64(microseconds)
-		}
+	mut timeval_timeout := &C.timeval(nil)
+	if t := select_timeval(timeout) {
+		tt = t
+		// Borrow only after the assignment: ownership rejects assigning to a borrowed variable.
+		timeval_timeout = &tt
 	}
 
 	match test {

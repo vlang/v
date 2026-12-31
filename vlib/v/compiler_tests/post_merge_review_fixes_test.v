@@ -218,7 +218,7 @@ fn run_good_module_batch_with_main_files(v_bin string, name string, cases []Revi
 		write_project_file(root, '${module_name}/${case.name}.v', source.replace_once('\nfn main()',
 			'\npub fn exercise()'))
 	}
-	write_project_file(root, 'main.v', "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n")
+	write_project_file(root, 'main.v', "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n")
 	return run_good_fixture_cases(v_bin, name, root, cases)
 }
 
@@ -233,7 +233,7 @@ fn run_good_main_batch(v_bin string, name string, cases []ReviewRuntimeCase, mai
 		write_project_file(root, '${case.name}.v', case.source.replace_once('fn main() {',
 			'fn ${case.name}() {'))
 	}
-	write_project_file(root, 'main.v', "module main\n\nimport os\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n")
+	write_project_file(root, 'main.v', "module main\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n")
 	return run_good_fixture_cases(v_bin, name, root, cases, ...flags)
 }
 

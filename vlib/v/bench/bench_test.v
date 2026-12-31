@@ -224,3 +224,91 @@ fn test_memory_limit_exit_skips_concurrent_process_cleanup() {
 		assert !error_output.contains(memory_limit_exit_cleanup_marker), error_output
 	}
 }
+
+fn test_accounted_and_unaccounted_time_exclude_nested_measured_steps() {
+	mut b := new()
+	b.set_quiet()
+	b.disable_memory_limit()
+	b.step_parts([
+		StepPart{
+			name:    'parse'
+			time_us: 100_000
+		},
+		StepPart{
+			name:    'check'
+			time_us: 300_000
+		},
+	])
+	// Nested inside `check`, so it must not reduce unaccounted time twice.
+	b.step_measured('ownership', 50_000)
+	assert b.accounted_time_us() == 400_000
+	assert b.unaccounted_time_us(550_000) == 150_000
+	assert b.unaccounted_time_us(300_000) == 0
+}
+
+fn test_cache_ratios_and_perf_alarms() {
+	mut b := new()
+	b.set_quiet()
+	b.disable_memory_limit()
+	b.step_parts([
+		StepPart{
+			name:    'parse'
+			time_us: 500_000
+		},
+	])
+	b.metric('type parse cache hits', 20, 'lookups')
+	b.metric('type parse cache misses', 180, 'lookups')
+	b.metric('C object cache requests', 25, 'objects')
+	b.metric('C object cache direct', 5, 'objects')
+	b.metric('C object content-key hits', 0, 'objects')
+	b.metric('C object manifest hits', 0, 'objects')
+	b.metric('C object cache misses', 20, 'objects')
+
+	ratios := b.cache_ratios()
+	assert ratios.len == 2
+	assert ratios[0].name == 'type_parse_cache'
+	assert ratios[0].hits == 20
+	assert ratios[0].misses == 180
+	assert ratios[1].name == 'c_object_cache'
+	assert ratios[1].hits == 0
+	assert ratios[1].misses == 20
+
+	// Total wall 2000ms with 500ms accounted => 1500ms unexplained (> 1000ms and > 25% of 2000ms).
+	alarms := b.perf_alarms(2_000_000)
+	assert alarms.len == 3
+	assert alarms[0].code == 'stage_unexplained'
+	assert alarms[1].code == 'c_obj_cache_bypass'
+	assert alarms[2].code == 'low_type_cache_hit_ratio'
+
+	warn := b.perf_warn_line_at(2_000_000)
+	assert warn == 'perf warning (2000ms): stage_unexplained, c_obj_cache_bypass, low_type_cache_hit_ratio', warn
+
+	json_line := b.telemetry_json_at(2_000_000)
+	assert json_line.contains('"schema":1'), json_line
+	assert json_line.contains('"wall_ms":2000.00'), json_line
+	assert json_line.contains('"accounted_ms":500.00'), json_line
+	assert json_line.contains('"unaccounted_ms":1500.00'), json_line
+	assert json_line.contains('"code":"stage_unexplained"'), json_line
+	assert json_line.contains('"code":"c_obj_cache_bypass"'), json_line
+	assert json_line.contains('"code":"low_type_cache_hit_ratio"'), json_line
+}
+
+fn test_perf_alarms_stay_clean_when_healthy() {
+	mut b := new()
+	b.set_quiet()
+	b.disable_memory_limit()
+	b.step_parts([
+		StepPart{
+			name:    'cgen'
+			time_us: 900_000
+		},
+	])
+	b.metric('type parse cache hits', 180, 'lookups')
+	b.metric('type parse cache misses', 20, 'lookups')
+	b.metric('C object cache requests', 30, 'objects')
+	b.metric('C object cache direct', 5, 'objects')
+	b.metric('C object content-key hits', 25, 'objects')
+	b.metric('C object manifest hits', 0, 'objects')
+	assert b.perf_alarms(1_000_000).len == 0
+	assert b.perf_warn_line_at(1_000_000) == ''
+}

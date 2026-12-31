@@ -375,7 +375,9 @@ assertion. These candidates are unproved. Check them before using them.
 
 `v verify --agent --repair fixed.v current.v` tries to close solver-confirmed proof holes
 by removing their labels. It can insert a leading loop invariant for a single increment or
-decrement toward a simple bound. A countdown to zero can get a decreasing measure.
+decrement toward a simple bound. For example, after `for i < n { i++ }`, an unproved
+`assert i == n` can prompt the suggestion `assert i <= n, 'invariant'` even when the
+verifier checked one arbitrary iteration. A countdown to zero can get a decreasing measure.
 These loop assertions execute at runtime. The verifier checks the entire edited file again
 and writes a new copy only after type checking and all proofs succeed. Review the copy
 before replacing your source. Keep the output outside the module to avoid duplicate
@@ -731,17 +733,81 @@ not be negative; `[N]T{init: v}` fills a fixed array. The elements are unknown w
 follows the same rules. Fixed arrays support element updates and
 copies of the same shape.
 
-`a << x` appends one element, and `a << b` every element of an array `b`. The new length is
-exact. The contents stay known when `b` has at most 16 elements and a known length; otherwise
-the elements of `a` become unknown. When the types do not decide whether `x` is one element or
-an array of them, as for the result of a generic call, the function is skipped.
+For a scalar array, `a << x` appends one scalar and `a << b` appends every element of
+an array `b` of the same type as `a`. The verifier tracks the new length and keeps the
+contents when `b` has a known length of at most 16 elements.
+For `mut rows := [[1], [2]]`, both `rows << [3, 4]` and `rows << []int{}` add one row.
+The same rule applies to a cloned slice of a fixed array of rows.
 
-V evaluates the right side of `a[i] = f(mut a)` and `a << f(mut a)` before it stores, so the
-index is checked against the length after the call. C leaves the order of other operands open:
-in `p.x + f(mut p)`, `a[f(mut a)]` or `g(p.x, f(mut p))` one compiler reads `p.x` before the
-call and another one after it. Such an operand has an unknown value when a call in another
-operand can change it. A check of such an operand must hold in both orders: `10 / p.x + f(mut
-p)` has to prove that `p.x` is not zero before the call and for any value after it. The
+For arrays of sum types, a matching array variant takes precedence. With
+`type Flag = []bool | bool`, appending `[true, false]` to `[]Flag` adds one element.
+With `type Item = []int | bool`, the same literal adds two elements to `[]Item`.
+An explicitly typed `[]Flag{}` adds zero elements to `[]Flag`, since the source
+already has the destination's element type.
+The verifier recognizes these cases for sums of builtins and their dynamic arrays,
+including after cloning a slice of `[1]Flag[false]` or `[1]Flag{init: false}`.
+The verifier uses the declaring file's imports for both `items.Item` and a bare `Item`
+introduced by `import items { Item }`. If a top-level `$if` selects the type declaration,
+controls a selective import or gives one import name different targets, the verifier
+allows both lengths. It also allows both when a variant is an alias.
+
+With `interface Entry {}` and `mut a := []Entry{}`, the literal in
+`a << [true, false]` takes its element type from `a` and adds two entries.
+Given `flags := [true, false]`, `a << flags` adds the array as a single entry,
+and `a << ...flags` adds its two elements. Even `a << []bool{}` adds one entry.
+These append counts also apply to `[]View` for `type View = Entry`, and to
+`flags := Flags([true, false])` for `type Flags = []bool`. A named matrix such as
+`rows := [[true], [false]]` contributes one entry in `a << rows`.
+The verifier counts the elements inside a literal too. For example,
+`a << [...flags, false]` adds three entries. Both `a = flags` and
+`a = [true, false]` replace the contents of `a` with two entries.
+When assigning literals to several arrays at once, each array keeps its own
+element type. This also applies to arrays of sums. For `type Flag = []bool | bool`
+and `mut b := []Flag{}`, `b = [true, false]` sets the length to two, and a
+subsequent `b << [true, false]` increases it to three.
+
+The verifier also tracks these lengths after cloning a slice of a fixed array of
+`Entry`. It leaves the stored values unknown. When a type alias, a conditional
+declaration or a generic function makes the append count uncertain, the verifier
+allows either count.
+
+For a local dynamic array, the C backend saves the index in `a[p.x] = f(mut p)` before
+calling `f`. The verifier uses that index for a direct call with simple arguments, so
+changing `p.x` in the call does not redirect the write. The same rule applies to
+compound integer updates, including bitwise operations, shifts, division and remainder.
+For `f32` and `f64` elements, `+=`, `-=`, `*=` and `/=` also use the saved index.
+The verifier still checks the shift count or divisor returned by the call.
+For `[]string`, both `=` and `+=` use the saved index. String contents remain unknown,
+so the verifier can still report that the result of concatenation might be too large.
+For dynamic arrays of structs, plain assignment uses the saved index for bounds checks.
+This also applies when the element type is an alias of a struct.
+The verifier tracks the length but leaves the written element's fields unknown.
+When replacing a row of a dynamic array such as `[][]int` or `[][2]int`, the verifier
+checks the original index against the outer length. This also applies to `[]Row` when
+`Row` is an alias of a dynamic or fixed array. The new row's contents are unknown.
+For an outer array selected by `if` or `match`, the verifier checks the saved index
+against the length of the chosen array. One branch can use a typed initializer
+such as `[][]int{len: 2}` and another an inferred literal such as `[[1], [2]]`.
+When writing directly to a fixed outer array, the call can run first. This applies
+to both `[a, b]!` and explicitly typed literals such as `[2]int[1, 2]`.
+Slicing a fixed array of rows produces a dynamic array. For example, after
+`mut rows := source[1..].clone()`, the verifier checks the saved index against
+`rows.len`, which is one less than `source.len`.
+In `a[i] = f(mut a)`, the saved index must still fit the array after the call.
+Similarly, `a << f(mut a)` appends to the array left by `f`.
+
+For a local, unshared `[]int`, the verifier follows the order of built-in
+`pop()` calls in stores such as `a[a.pop()] = a.pop()`. The first call supplies
+the index and the second supplies the value. The store checks the index against
+the length left by both calls. With `+=`, `-=` or `*=`, the operation also
+checks and reads the old element before evaluating the right operand.
+
+C leaves the order of other operands open. In `p.x + f(mut p)` or `g(p.x, f(mut p))`,
+one compiler can read `p.x` before the call and another after it. Similarly, the read
+in `a[f(mut a)]` can use the length from either side of the call. An operand has an
+unknown value when a call in another operand can change it. A check of such an operand
+must hold in both orders. In `10 / p.x + f(mut p)`, the verifier must prove that `p.x`
+is nonzero before the call and for any value after it. The
 precondition of `needs(p.x)` in `needs(p.x) + f(mut p)` is checked for both too. When such an
 operand can leave the function, or its checks differ after the call, the goal `value does not
 depend on the evaluation order` is reported, which is never proved: evaluate the operands in
@@ -835,9 +901,10 @@ value can be a number, a string, a struct or an opaque value. A `match` over an 
 gives an unknown value for a subject outside the members, which a cast can produce.
 
 The verifier tracks lengths and contents across branches, loop iterations and deferred blocks.
-Two names of one array, as after `mut b := unsafe { a }`, can both be mutable. From then on
-every direct write in the function counts as a write by unseen code: it keeps array lengths,
-unless it can change one, and forgets the elements of every array and string. String byte writes
+Two names of one array, as after `mut b := unsafe { a }`, can both be mutable. When the verifier
+cannot identify the affected cells, it treats a direct write as a write by unseen code.
+It keeps array lengths unless the write can change them and forgets the elements of exposed
+arrays and strings. String byte writes
 such as `s.str[i] = b` in `unsafe` forget the bytes too. Array mutation inside value branches is
 skipped; a string variable can get a new value there.
 
@@ -846,21 +913,254 @@ dynamic array. For scalar elements and bounds without side effects, the verifier
 `part[i]` to the value of `a[lo + i]` at the time of the copy. Later writes to either array
 leave the other unchanged. The bounds and index can be symbolic.
 
-A dynamic array slice can share storage with its source. For such a slice stored in a local,
-the verifier tracks its length and treats its elements as unknown. A loop that iterates the
-slice directly can also track its elements. Allocation and capacity management are outside
-the proof.
+For a named dynamic array of scalars, the verifier relates `part[i]` to `a[lo + i]`
+at the time of slicing. The bounds and index can be symbolic. Use side-effect-free
+bounds and put the slice directly on the right of `:=`.
+
+Outside `unsafe`, V copies the selected elements if either binding is mutable.
+For example, after `mut a := [1, 2, 3]` and `part := a[1..]`, setting `a[1] = 9`
+leaves `part[0] == 2`. A write to `mut part := a[1..]` likewise leaves `a` unchanged.
+The verifier also tracks built-in copies such as `a[1..].clone()` and `part.clone()`.
+When slicing a copy again, a read uses the values at the time of the second slice,
+including any intervening writes.
+
+Two immutable bindings can share storage. For example, `tail := part[1..]` can
+share `part`'s buffer. In the example above, both use the copy, so writing to
+`a[2]` leaves `tail[0] == 3`. The verifier keeps these values across an indexed
+write or append to a separate local scalar array when it can identify both buffers
+and the operands have no side effects. The index and the stored or appended value
+can use built-in integer arithmetic. For example, with `i := 1`, both
+`a[i + 1] = tail[0] + 5` and `a << tail[0] + 2` leave `tail[0] == 3`.
+
+Parentheses or `unsafe` around the slice expression can leave the buffer shared.
+For example, given `mut a := [1, 2, 3]` and either `part := (a[1..])` or
+`part := unsafe { a[1..] }`, setting `a[1] = 9` makes `part[0] == 9` and leaves
+`part[1] == 3`. A clone taken before the write still contains `2` and `3`.
+The verifier follows direct indexed writes with side-effect-free operands while
+it can identify the source array and the slice's offset. This also works for
+nested slices and for branches that preserve the same relationship.
+
+Inside an `unsafe` block, a direct slice declaration also shares the buffer.
+For a mutable view such as `mut part := unsafe { a[1..] }`, the verifier follows
+indexed writes in both directions while it can identify the same local buffer
+and the exact source of the view. Given `mut a := [1, 2, 3]`, `part[0] += 5`
+sets `a[1]` to `7`, and then `a[2] = 9` sets `part[1]` to `9`. The verifier
+checks each index against the length of the array being indexed.
+
+An append can move the source to a new buffer. A plain array literal starts
+full. With `mut a := [1, 2, 3]` and `part := (a[1..])`, appending `a << 4`
+before setting `a[1] = 9` leaves `part[0] == 2`. With
+`mut a := []int{len: 3, cap: 4, init: 2}`, the same append fits exactly, so
+the write also sets `part[0]` to `9`.
+
+The verifier tracks unused slots for local scalar arrays initialized with a
+plain literal or literal sizes. It accounts for single elements and small
+known batches with side-effect-free operands. When sharing becomes uncertain,
+the verifier keeps the slice's length and treats its elements as unknown.
+
+The built-in `a.pop()` leaves a saved slice intact. When a managed local array
+has outstanding slices, the runtime detaches the shortened array. For example,
+after `mut a := [1, 2, 3]`, `part := (a[1..])` and `a.pop()`, setting `a[1] = 8`
+and appending `9` leave `part[0] == 2` and `part[1] == 3`. The verifier requires
+known storage and an intact array header to track this separation.
+
+For a local scalar array with an independent header, a direct assignment to
+`a.offset`, `a.flags` or `a.cap` preserves known elements of the array and its
+views when the right-hand side has no side effects. For example, after
+`unsafe { a.offset = 0 }` on an array literal, `a.pop_left()` still returns
+the original first element. Changing `a.offset` or `a.flags` can prevent the
+verifier from tracking whether a later write reaches a view. Assigning to
+`a.data` or `a.element_size` makes the element values unknown. Assigning to
+`a.cap` discards the known spare capacity. The verifier leaves the new capacity
+after growth and the result of reading `a.cap` unknown.
+
+If a pointer holds the address of a local scalar array's header, a direct
+assignment to `offset`, `flags` or `cap` with a side-effect-free right-hand
+side still preserves that array's length. The verifier can use this length
+to check a subsequent index or pop. It can lose track of the elements and
+of the length after a call that might resize the array.
+
+Reassigning a local array to a fresh literal, an initializer such as
+`[]int{len: 2, init: 5}` or a built-in clone also leaves a saved slice on
+the old buffer. The verifier tracks these replacements when the operands
+have no side effects. If just one branch replaces the array or calls `pop()`,
+later indexed writes reach the slice only on the path that kept the original
+buffer. For example, after `part := (a[1..])` on `[1, 2, 3]`, executing
+`if flag { a.pop() }` followed by `a[1] = 9` gives `part[0] == 2` when
+`flag` is true and `part[0] == 9` otherwise.
+
+The verifier also tracks writes made inside the branches. A saved slice
+keeps any writes made before its branch detached the array. A view taken
+after the branches rejoin shares the selected buffer, so an indexed write
+reaches that view on either path. If both paths then execute a built-in
+`pop()`, the shortened array separates from all these views. This requires
+known managed buffers on both paths and an intact header.
+
+A local declaration or reassignment such as `a = [...part, 6]` copies the
+current elements of `part` into a new buffer and puts `6` at index `part.len`.
+Even `a = [...a]` leaves existing slices on the old buffer. The verifier
+tracks one leading spread of a named dynamic array of integers or Booleans,
+including a saved slice. The remaining items can be plain literals or local
+variables of the element type. The source and destination must have matching
+element types. If an inferred element type could hide a custom array method
+on an alias such as `[]Score`, the verifier leaves the spread abstract.
+For a symbolic length, it checks that the extra items fit within the range
+of `int`.
 
 The built-in methods `a.first()` and `a.last()` require a nonempty array. The verifier
 checks this at each call on a modeled array. For tracked scalar elements, it reads
-`a[0]` or `a[a.len - 1]` from the current array. The same limits apply as for indexing.
+the stored value at index zero or `a.len - 1`, even if the array has a custom getter.
 Each read from a string array gives a fresh string.
 
-The verifier tracks the elements of fixed and dynamic floating-point array literals.
-For example, `[1, 0.25]` stores two `f64` values. In `[0.1, f32(1)]`, the decimal rounds
-to `f32` on storage. An explicit `f64` element makes the array `[]f64` even when another
-element is `f32`. If the verifier cannot determine the precision or the elements can
-interact through side effects, it keeps the length and leaves the values unknown.
+The built-in `a.pop()` also checks that the array is nonempty, even when you
+discard its result. For a mutable local array of integers, Booleans or floating-point
+values, the verifier reads the old last element, reduces the length by one and keeps
+the remaining elements. For a string array, it tracks the shorter length and returns
+a fresh string. It leaves the effects of a call on a potentially shared array header
+or an array of records abstract.
+
+The built-in `a.pop_left()` checks for a nonempty array even when you discard
+the result. On a mutable local array of tracked scalars, it returns the first
+element and shortens the array by one. For example, after
+`mut a := [3, 7, 11]` and `x := a.pop_left()`, the verifier proves `x == 3`,
+`a.len == 2` and `a[0] == 7`. If only one branch removes the first element,
+the verifier can track which element comes first when both branches keep
+the same underlying data.
+
+A live slice saved before `pop_left()` keeps its original start and length.
+For example, save `part := (a[..])` before removing `3` above. Then `a[0] = 9`
+changes `part[1]` to `9` and leaves `part[0] == 3`. The verifier follows these
+writes while it can identify the shared buffer and the offsets. Removing the
+first element reduces length and capacity together, so the same number of
+appended elements will still fit.
+
+For a writable view such as `mut part := unsafe { a[..] }`, the verifier
+tracks direct indexed writes in both directions while the buffer and offsets
+are known. Starting with `mut a := [3, 7, 11]`, save this view and call
+`a.pop_left()`. Now `part[1] = 9` sets `a[0]` to `9`. Calling `part.pop_left()`
+removes `3` from the view alone. Both arrays now start at `9` and have length
+two. If the array header itself may be shared, the verifier keeps the
+call's effects abstract.
+
+Calling `a.pop()` at this point returns `11` and leaves `a` with just `9`.
+The shortened array has its own buffer, so `part[0] = 6` leaves `a[0] == 9`.
+The same separation occurs if you call `pop()` on the writable slice.
+The verifier tracks this when a live slice identifies the shared managed
+buffer. Copying an array header alone does not establish that separation.
+
+Even if the verifier loses track of the buffer, it can still follow the
+length of each independent local array. Both `pop()` and `pop_left()` shorten
+only the receiver and return the removed element when its value is known.
+After a write through a possible alias, the verifier keeps the lengths but
+treats any elements that might have changed as unknown.
+
+For `type Values = []int`, the verifier tracks a fresh array created with
+`Values{}`, `Values([])`, `Values{len: 2, init: 7}` or `Values([1, 2])`. In the last case,
+the built-in `pop()` returns `2` and leaves `[1]`. An alias can define or inherit
+its own `pop()`, so the verifier checks which method runs before applying this rule.
+
+For a nonempty list of numeric literals, a direct array alias supplies the element
+type even when the name is qualified or imported. With `type Bytes = []u8`,
+`main.Bytes([1, 255])` stores two bytes. With `type Samples = []f32`,
+`main.Samples([16777217.0])` stores the rounded value `16777216.0`.
+The C backend can retain the original width of the literal through a second
+alias, with extra parentheses around the list, or with a `callconv` attribute.
+For types in `main`, V can also find this attribute on a same-named type in an
+imported module. The verifier leaves element values unknown when the widths differ.
+For a fresh local numeric array alias, each successful built-in `pop()` still
+reduces the length by one. For example, given `type More = Bytes` and
+`mut a := More([1, 255])`, the verifier proves `a.len == 1` after `x := a.pop()`.
+It knows that `x` is a `u8` and leaves its exact value unknown.
+
+For an array alias parameter or a local initialized with a fresh alias constructor,
+the verifier can use a method's single unconditional return. The method must take
+no arguments beyond the receiver and return an `int` literal, a `bool` literal or
+the receiver's `len` as an `int`. For example, `fn (mut a Values) pop() int { return 9 }`
+returns `9` even on an empty `Values` and leaves its length and elements unchanged.
+This also works for an inherited method. A closer override takes precedence.
+If the body also modifies the receiver, the verifier leaves the result and
+the new receiver value unknown.
+
+For a direct local alias of a scalar array, the declaration determines how
+the C backend handles indexed reads and writes. With `mut a := Values([1, 2])`,
+`a[i]`, `a[i] = x` and `a[i] += x` use the underlying array and its bounds checks.
+With `mut a := Values{len: 2, init: 7}`, reads can call `Values.[]` and writes can
+call `Values.[]=`. Reassigning `a` does not change this choice.
+
+For a local declared with a named initializer or a parameter of type `Values`,
+a custom getter receives the key without a built-in bounds check. For example, with
+`fn (a Values) [] (i int) int { return i }`, the verifier can prove
+`a[6] == 6` even when `a` is empty. The verifier evaluates the key once.
+For an `int` key, it can use a single unconditional return of the key,
+the receiver's `len` or an `int` or `bool` literal. With a more complex body
+or uncertain dispatch, the verifier leaves the result unknown or skips
+unsupported calls, including getters that return buffers. If a call can resize
+the array, its length becomes unknown. A copy made before the call keeps its
+own length when only the original header can change.
+
+For a plain assignment `a[i] = x` that calls a custom setter on a named
+initializer or a `mut` alias parameter, the key need not be in bounds.
+The verifier checks both arguments. For example, `a[6] = values.pop()` still
+requires a nonempty `values`, even when the setter ignores both arguments.
+
+When `Values` defines both operators, a compound assignment such as `a[i] += x`
+can use the getter result as the left operand and pass the sum to the setter.
+The verifier supports an `int` key and value when the getter simply returns the
+key, the receiver's length or an `int` literal. It evaluates the key and right
+operand once each, without requiring the key to be in bounds. Even an empty
+setter requires the sum to fit in `int`.
+
+In `a[a.pop()] += a.pop()`, the C backend saves the key before the second
+call to `pop()`. The verifier checks the second call against the shortened
+array. For a one-element array, the first pop succeeds and the second fails.
+The verifier still checks for order dependence when the right operand can
+run earlier, as with an `if` expression. The getter itself can read the
+receiver's length before or after a call on the right.
+
+For both forms of assignment, a known empty setter preserves the array's
+length, elements and shared views after the arguments have run. If the alias
+defines a getter, subsequent indexed reads still call it.
+For other custom setters, including those on arrays of a local element type,
+the verifier leaves the resulting length and contents unknown and forgets
+the contents of shared views. If dispatch is uncertain, the verifier checks
+the possible built-in store for a plain assignment without assuming its bounds
+hold for subsequent statements. It skips compound assignments when it cannot
+resolve a possible custom getter.
+
+Casting an existing array can share storage with the original. Use a direct,
+unqualified alias for `Values{}`. The verifier leaves elements unknown when a
+qualified or chained initializer may omit the element size. A bare `[]` inside a cast
+gets its element type from the alias. For example, with `type More = Values`,
+`mut a := More([])` followed by `a << 7` establishes `a[0] == 7`.
+
+In a literal assigned or appended to an array of empty interfaces, each spread uses
+the source length when V evaluates it. If `nums` starts with two integers,
+`[...nums, nums.pop()]` contributes three entries. Starting from the same two
+integers, `[nums.pop(), ...nums]` contributes two. Store the result of `pop()` in
+a separate statement when an assertion also reads the array's length.
+
+For `interface Entry {}` and `type Items = []Entry`, `mut a := Items{}` starts
+empty. Appending `[]bool{}` adds one entry, while appending another `Items` array
+adds its length. The declared destination affects how V infers a literal's type.
+For `mut a := []Entry{}`, `a << [true, false]` adds two entries. For `mut a := Items{}`
+or a mutable `Items` parameter, the same append adds one entry holding the whole
+Boolean array. The verifier also counts one entry for a nonempty list of integer,
+float or ordinary string literals of one kind. To add two entries to `Items`, write
+`a << [Entry(true), Entry(false)]`. The count can remain unknown in generic code
+or when an alias in another module makes the element type ambiguous.
+
+Printing `a.len` with a built-in print function preserves the facts about `a`,
+including when `a` is a mutable array parameter.
+
+In a fixed array literal `[N]T[...]`, the verifier converts each scalar to `T` on storage.
+For example, `[1]f32[16777217.0]` stores `16777216.0`, and incrementing the element of
+`[1]u8[255]` triggers an overflow check.
+
+For inferred floating-point array literals, `[1, 0.25]` stores two `f64` values.
+In `[0.1, f32(1)]`, the decimal rounds to `f32` on storage. An explicit `f64` element
+makes the array `[]f64` even when another element is `f32`. If the verifier cannot
+determine the precision or the elements can interact through side effects, it keeps
+the length and leaves the values unknown.
 
 For integer, Boolean and floating-point arrays, the verifier checks `x in values`,
 `x !in values` and `values.contains(x)`. It tracks the first match with `values.index(x)`
@@ -1168,9 +1468,9 @@ result are unknown, since its buffer can be shared.
 In `for i, x in a[lo..hi]`, V evaluates the slice once. The verifier checks the bounds,
 which must not write memory. The index starts at zero, and `x` corresponds to `a[lo + i]`
 using the original value of `lo`. A fixed array slice copies its elements, so writes to the
-source leave the loop values unchanged. A dynamic array slice shares its buffer. If the
-body might write shared memory, the verifier keeps the length and treats the elements as
-unknown.
+source leave the loop values unchanged. A dynamic slice used directly in the loop can
+share its buffer. If the body might write shared memory, the verifier keeps the length
+and treats the elements as unknown.
 
 `for k, v in m` over an unmodeled map binds a key and a value of unknown
 contents in every iteration, for an unknown number of entries; when the body can write memory,
@@ -1391,6 +1691,24 @@ contract clauses evaluate their expressions directly. Some promoted narrow expre
 with conditional values are skipped because their temporary-storage boundaries are ambiguous.
 Use explicitly typed local variables to establish the intended width in these cases.
 
+In `assert a.len == a.pop()`, V captures the length before the call.
+In `assert a.len == [a.pop()][0]`, V builds the dynamic array literal first,
+so the verifier compares the shortened length with the popped value.
+For example, the second assertion succeeds when `a` starts as `[0]`.
+The verifier also follows this order when reading the literal with `first()`,
+`last()` or `.len`.
+
+In `assert a.len == [a.pop()][a.pop()]`, the C backend captures the length
+between the two calls. With `mut a := [8, 0, 2]`, the first pop
+builds `[2]` and leaves two elements in `a`. V saves that length, then pops
+the index `0`. The assertion succeeds and `a` contains just `8`. The verifier
+checks each pop against the length at that call and the index against the literal.
+
+Both `assert a.len == [1][a.pop()]` and `assert a.len == [1]int[a.pop()][0]`
+use the original length. For an explicitly typed fixed `int` array, the verifier
+follows this order with a single built-in pop from a local `[]int`, integer
+literals for the other elements and an integer literal index.
+
 The message of `assert condition, message` runs only when the assertion fails. Its goals, such
 as the bounds of an index in it, are checked for that case, and its effects do not reach the
 code after the assertion.
@@ -1432,8 +1750,10 @@ rune literals such as `` `a` `` and the escapes `\n`, `\t`, `\r`, `\0`, `\x1b`, 
 accepted as patterns and in expressions. Comma-separated literals are supported. The subject is
 evaluated once and only the chosen arm's effects and obligations are reachable. A match value must
 give a number, a `bool`, a string, a struct or an opaque value in every arm. The verifier rejects
-patterns with calls, aggregate patterns, and matches with more than 512 arms. An array that an arm
-gives is an opaque value afterwards. Unsupported syntax in any arm still skips the function.
+patterns with calls, aggregate patterns, and matches with more than 512 arms.
+When every possible result is a dynamic array of rows, the verifier tracks the outer length.
+Other array results remain opaque unless a loop consumes them directly.
+Unsupported syntax in any arm still skips the function.
 
 A `match` over a string compares it with string literals and constants, as `==` does, and needs
 a final `else` arm.
@@ -1830,7 +2150,7 @@ has the fields of `items[hi - 1]` at the time of the call. Searches and loops
 use the reversed order. A user-defined `reverse` can change the length or
 return different elements.
 
-For a named dynamic array of structs, the verifier can resolve a custom
+For a dynamic array of structs, the verifier can resolve a custom
 `clone()` or `reverse()` from the element type. It uses the declared result
 type. If the method returns a dynamic array, the result has its own unknown
 nonnegative length. A guard such as `if part.len > 0` justifies `part[0]`
@@ -1844,6 +2164,206 @@ while `[Draft{1}, Entry{2}]` has type `[]Draft`. A leading spread supplies
 the element type even when it contributes no elements. An explicit fixed
 array type takes precedence. Fixed array slices and built-in copies keep
 the element type. If the type is ambiguous, the call can remain unknown.
+
+The same rules apply to a call directly on a literal or its slice. For
+example, `[Entry{1}, Draft{2}].reverse()` uses the method on `[]Entry`,
+while `[...[]Draft{}, Entry{2}].clone()` uses the method on `[]Draft`.
+The empty spread determines the element type before any elements are copied.
+
+In a chain such as `items.reverse().clone()`, the return type of
+`reverse()` selects the next method. Built-in copies preserve the element
+type. If a custom `reverse()` on `[]Draft` returns `[]Entry`, the next call
+uses `clone()` on `[]Entry`. Check the final result's length before reading
+an element when a custom method can change the length.
+
+A call can also start the chain. If `drafts()` returns `[]Draft`,
+`drafts().clone()` uses the custom method on `[]Draft`. The verifier
+uses the declared return type of a known function or method, even when
+it cannot prove how many elements the call returns.
+
+When a local struct literal stores an array in a dynamic array field,
+the verifier tracks the initializer's length by field path. For example,
+`book.left.ids` and `book.right.ids` can have different lengths even
+when both inner structs have the same type. An immutable local can keep
+these lengths across calls that receive it by value. Passing its address
+can invalidate them. Shared elements can change even when the length stays
+the same.
+
+Copying a local struct by value preserves the known lengths of its array
+fields. For example, if `page.ids` has two elements, then after
+`book := Book{left: page}` and `saved := book.left`, the verifier can
+prove that `saved.ids.len == 2`. Replacing `page.ids` later leaves the
+lengths in `book` and `saved` unchanged.
+
+A copy of a struct parameter can also use a length that is unknown on
+entry. For example, after `saved := src`, a guard on `src.ids.len > 0`
+can prove that `saved.ids.last()` is safe. The guard can also precede
+the copy if nothing changes the source in between.
+
+After `mut dst := src`, a guard such as `src.ids.len > 0 && src.ids[0] == 1`
+can protect a write to `dst.ids[0]`. Assigning a scalar literal or local
+variable to an element preserves the lengths of both arrays. The verifier
+discards earlier element values because the two arrays can share storage.
+The same length tracking applies when the assigned value comes from
+another array field. For example, `dst.ids[0] = src.ids[i]` checks
+both indices. A read of `src.ids.len` or a built-in scalar read such
+as `src.ids.last()` also preserves the destination length. The latter
+still requires a nonempty source.
+
+In `page.ids[take(mut other)]`, the verifier can use the saved length
+of a local scalar array field when the direct call cannot replace it.
+For example, if `take` returns a `u8`, a length of 256 covers every
+possible index. The call can still change elements through a shared
+array. Passing `mut page` or `&page` can also change the length, making
+the order of evaluation matter.
+
+The same check applies to writes such as `page.ids[take(mut other)] = 9`.
+When the call cannot replace `page.ids`, later reads can still use its
+length. In `dst.ids[0] = page.ids[take(mut other)]`, the verifier checks
+whether the call can resize the source and destination separately.
+
+In `dst.ids[0] = clear(mut src)`, a direct call that only
+clears another local's array leaves the length of `dst.ids` unchanged.
+The verifier can use that length to check the write and later reads.
+Passing `mut dst` instead can empty the destination before the write.
+
+For a scalar array field write, the C backend saves the destination
+index before evaluating the right side. In
+`dst.ids[dst.ids.len - src.ids.len] = clear(mut src)`, the verifier
+uses the original length of `src.ids` in the index. If the lengths
+start at two and one, the write uses index one even when the call
+empties `src.ids`. The saved index must still fit the destination
+after the call.
+
+In `dst := Page{ids: src.ids}`, the verifier uses the current length of
+`src.ids` for `dst.ids`. A guard on `src.ids.len` can prove that
+`dst.ids.first()` is safe. Replacing `src.ids` later leaves the copied
+length unchanged. A write to a shared element can affect both arrays.
+
+A mutable local can also keep these lengths across a direct function
+call with simple arguments that leave the struct unexposed. For example,
+after `mut page := Page{ids: ids}`, a call to `touch(mut ids)` can
+change the elements that `page.ids` shares with `ids`. The length of
+`page.ids` stays the same.
+
+Passing `page.ids.len` to an `int` parameter by value also preserves
+the known length. For example, after `mut page := Page{ids: [1, 2]}`
+and `println(page.ids.len)`, the verifier can prove that `page.ids[1]`
+is in bounds. Printing `page.ids[0]` also preserves the length. The verifier
+checks the index before the call. For scalar elements passed by value,
+the index can use built-in integer arithmetic on literals, local integers
+and array lengths. For example, after `println(page.ids[page.ids.len - 1])`,
+the verifier still knows that `page.ids` has two elements. A call inside
+the index or a `mut page` argument can invalidate the length.
+
+Passing the scalar result of a built-in `first()` or `last()` by value
+also preserves the length. For example, `println(page.ids.first())`
+checks that the array is nonempty and leaves its length available for
+`println(page.ids.last())`. This works with nested fields such as
+`book.page.ids`. A custom method can change its receiver.
+
+A call to `inspect(page)` with a parameter declared as `page Page`
+also preserves the length. The callee receives its own copy of the
+array header, even when the caller declared `mut page`. A write to a
+shared element can still reach the caller. Passing `mut page` or taking
+its address can invalidate the length.
+
+Slicing a dynamic array field of an immutable local preserves the
+field's known length. For example, if `book.left.ids` has three elements,
+`tail := book.left.ids[1..].clone()` gives `tail` two elements and
+`book.left.ids.last()` remains safe. A slice can share elements with its
+source, so a write through another name can still change their values.
+
+The initializer can also be a slice. After checking
+`0 <= i && i <= items.len`, the field in `box := Box{ items: items[i..] }`
+has length `items.len - i`. The elements can still be shared with `items`.
+
+An omitted dynamic array field starts empty unless it has a declared
+default. If `Book` declares `left Page` without an initializer, `Book{}`
+uses the array defaults from `Page` for `left`. Supplying `left` explicitly
+leaves the defaults of an omitted `right Page` unchanged.
+
+The verifier counts ordinary list elements and adds the length of each
+spread. For example, `[0, ...[1, 2]]` has three elements.
+The spread can also use a fixed array literal, a constant declared with
+one in the same module, or an array initializer with a constant length.
+`[]int{len: 3}` contributes three elements and `[]int{cap: 3}` contributes
+none. A spread of unknown length contributes at least zero elements.
+For example, `[0, ...load_ids(), ...[1, 2]]` has at least three elements.
+This lower bound applies to field defaults and explicit initializers.
+The exact length still depends on what `load_ids()` returns.
+
+In a local struct literal, `p := Page{ids: [...ids]}` copies the current
+length of the local array or parameter `ids`. A later append to `ids`
+leaves `p.ids.len` unchanged. The verifier can also add lengths from several
+spreads, including nested lists. For `[7, ...ids, 8]`, a guard such as
+`ids.len < 100` lets it prove that the length is `ids.len + 2`.
+If an initializer can change the source or the sum might overflow, only
+the lower bound is guaranteed.
+
+A struct literal alongside a spread contributes one element. For example,
+if `Entry` has a single integer field and `xs.len < 100`, the verifier can
+prove that `Page{items: [...xs, Entry{7}]}` has `xs.len + 1` items.
+If an entry calls a function or has a default that can run code, the
+verifier may only know the minimum length.
+
+A spread can also use an array initializer. For example,
+`p := Page{ids: [...ids, ...[]int{len: n}]}` gives `p.ids.len == ids.len + n`
+when the length is valid and the sum fits. A capacity-only initializer such
+as `[]int{cap: n}` adds no elements. The verifier still checks the capacity.
+
+When a local struct literal initializes several fields, the verifier can keep
+each array length if the initializers cannot change the inputs of other fields.
+For example, in `Page{ids: [...xs], spare: []int{len: n}}`, the two lengths
+are `xs.len` and `n`. The verifier still checks that `n` is valid. A call
+that might clear `xs` in another field can make the copied length unknown.
+
+The source can also be a dynamic array field. For example,
+`p := Page{ids: [...source.ids]}` copies the current length of `source.ids`.
+A guard on `source.ids.len` can then prove that `p.ids.first()` is safe.
+This also works for nested fields such as `book.page.ids`. Replacing the
+source field later leaves the copy's length unchanged.
+
+A checked slice such as `...ids[lo..hi]` contributes `hi - lo` elements.
+For example, with `0 <= start && start < ids.len`, the field in
+`p := Page{ids: [...ids[start..]]}` has a first element. The verifier
+checks the slice bounds even when another spread has an unknown length.
+
+Parentheses around a spread operand preserve its length. For example,
+`[...(ids), ...([7, ...(more)])]` contributes one element plus the lengths
+of `ids` and `more`. If nested lists exceed the verifier's depth limit,
+it keeps a lower bound and discards the incomplete sum.
+
+An explicit field initializer replaces the default, even if it is empty.
+A default such as `items []Item = [Item{1}, Item{2}]` can leave another
+field's length known. If `Item` has only an integer field and `ids` is a
+mutable array with two elements, `p := Page{ids: ids}` still gives
+`p.ids.len == 2`. Calls in the list or in an omitted field of `Item`
+can change shared data.
+The built-in `box.items.first()` and `box.items.last()` check that the
+field is nonempty. A guard such as `if box.items.len > 0` can prove this
+even when the length is unknown.
+
+The same check applies to temporary records, as in `page().ids.last()`.
+If `page` consists of `return Page{ids: [...[7, 8], ...[9, 10]!]}`, the
+verifier counts four elements. It follows nested literals, known field
+defaults and spreads of array initializers such as `...[]int{len: 6}`.
+On 64-bit targets, a length such as `2 * 3` also works. On 32-bit targets,
+the usual restriction on literal-only arithmetic still applies.
+A field initialized with `[7, ...ids]` is nonempty even when `ids` is empty.
+For `[...ids]`, save the result in a local and guard the read.
+Calling `page()` again can return a different array.
+
+The declared field type determines which method runs. For example,
+a custom `first()` on `[]Draft` can handle an empty array. A field of
+type `[]Entry` still needs a nonempty check for its built-in `first()`.
+Likewise, a method on `type Numbers = []int` leaves the built-in methods
+on `[]int` unchanged.
+
+For a dynamic array field such as `box.items`, the declared element
+type selects the copy method. Built-in copies keep the field's length
+at the time of the call. A custom method can return an empty array
+even when the field is nonempty, so check the copy's own length.
 
 For an immutable local initialized with an array of structs, the verifier
 can use the element type even when it cannot save the fields. For example,
@@ -1862,8 +2382,12 @@ is at most 16 and the operands have no unmodeled effects.
 A spread or built-in copy can also use a slice of a literal, a previous
 copy or another slice. For example, `items[1..][..2].clone()` copies the
 second and third elements. The verifier checks the first range against
-`items.len` and the second against the remaining length. Slicing a named
-dynamic array preserves its element type for custom copy methods.
+`items.len` and the second against the remaining length.
+
+A slice of a fixed array uses the dynamic array's copy methods. For example,
+if `items` has type `[3]Draft`, then `items[1..].clone()` calls the same
+method on `[]Draft` as saving the slice in a local and cloning it. A custom
+`clone()` can return an empty array even when the slice has two elements.
 
 A spread known to be empty counts as zero towards this limit. For example,
 `joined := [a, ...items[i..i], b]` keeps the fields of `a` and `b` even
@@ -1934,7 +2458,7 @@ independently and expands value-returning calls with the actual receiver and arg
 A function can expand up to 64 calls across methods, fallible calls, generic specializations,
 interface consumers, functions with reference parameters and workers without contracts,
 including nested calls. Further expansion skips that function.
-Calls to methods with `mut` receivers are not expanded; the receiver gets a fresh value.
+Calls to struct methods with `mut` receivers give the receiver a fresh value.
 Pointer and static receivers, recursion and contracts on methods remain unsupported.
 
 ### Scalar generics and interfaces
@@ -2306,10 +2830,18 @@ magnitudes from `2147483648` through `4294967295` are ambiguous because of compi
 unsigned typing. These restrictions do not restrict values held in named `int` variables.
 Explicit `int(...)` and `u32(...)` casts of literal atoms establish the target width and
 generate a range-check obligation; they can express values excluded by the untyped-literal
-rules. A hexadecimal, octal or binary literal above `2147483647` is accepted as one operand of
-an arithmetic, bitwise or comparison operator, as in `word & 0x8080808080808080`, and in `mask
-&= 0xffffffff`. It takes the type of the other operand, which must be able to hold it. See
-Microsoft's [C4146 explanation][msvc-literals] for the unsigned literal behavior.
+rules. A hexadecimal, octal or binary literal above `2147483647` can take the other operand's
+integer type when it fits. This applies to arithmetic, bitwise operations and comparisons,
+including `word & 0x8080808080808080` and `mask &= 0xffffffff`.
+
+In a function body, a direct comparison of an integer variable or a built-in `a.pop()` result
+with such a bare literal also works when the literal exceeds that type's maximum.
+The verifier follows the C conversion to `u32`, `i64` or `u64` according to the literal's
+value. For example, a local holding `i32(-1)` compares equal to `0xffffffff`. A local
+holding `i64(-1)` compares less than the same literal. The result for an `int` depends on
+the target width. See Microsoft's [C4146 explanation][msvc-literals] for unsigned literals.
+When comparing an `f64` variable or `a.pop()` result with such a literal through `0xffffffff`,
+the conversion to `f64` is exact. The verifier evaluates the pop once in either operand order.
 
 On a 64-bit target, untyped literal-only `+`, `-`, and `*` require operands and results that
 fit a signed 32-bit integer. Negating a composed literal expression has the same restriction.

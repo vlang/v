@@ -424,13 +424,14 @@ pub fn (u_ Uint256) str() string {
 }
 
 // uint256_from_dec_str creates a new `unsigned.Uint256` from the given string if possible
-// The `_` character is allowed as a separator.
+// At least one decimal digit is required. Underscores are allowed as separators.
 // It returns an error for a value that does not fit in 256 bits.
 pub fn uint256_from_dec_str(value string) !Uint256 {
+	mut saw_digit := false
 	mut res := uint256_zero
 	underscore := `_`
 
-	for b_ in value {
+	for i, b_ in value {
 		b := b_ - `0`
 		if b > 9 {
 			// allow _ as a separator in decimal strings
@@ -438,7 +439,7 @@ pub fn uint256_from_dec_str(value string) !Uint256 {
 				continue
 			}
 
-			return error('invalid character "${b}"')
+			return error('invalid character "${value[i..].limit(4).runes()[0]}"')
 		}
 
 		hi, r := mul_256(res, uint256_from_64(10))
@@ -449,7 +450,11 @@ pub fn uint256_from_dec_str(value string) !Uint256 {
 		if carry != 0 {
 			return error('invalid length')
 		}
+		saw_digit = true
 		res = r2
+	}
+	if !saw_digit {
+		return error('expected a decimal digit')
 	}
 	return res
 }

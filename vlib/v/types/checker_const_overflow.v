@@ -267,6 +267,7 @@ fn (tc &TypeChecker) const_int_certainly_evaluated(id flat.NodeId) bool {
 					&& tc.enclosing_generic_params_by_node[int(parent)].len == 0
 					&& !tc.a.specialized_fn_nodes[int(parent)]
 					&& !tc.declaration_has_attribute(parent, 'ignore_overflow')
+					&& (tc.declaration_attribute_value(parent, 'overflow') or { '' }) != 'wrap'
 			}
 			.infix, .decl_assign, .assign, .return_stmt {
 				// `&&` and `||` may skip an operand. A `static` local is initialized once, in

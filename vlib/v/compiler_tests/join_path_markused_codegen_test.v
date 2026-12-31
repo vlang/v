@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_join_path_lowering_roots_join_path_single() {
-	root := os.join_path(os.vtmp_dir(), 'v_join_path_markused_input_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_join_path_markused_input')!
 	defer {
 		os.rmdir_all(root) or {}
 	}

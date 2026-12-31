@@ -48,18 +48,11 @@ fn test_extension_and_directory_are_preserved() {
 	assert font.get_path_variant('x.ttf', .mono) == 'xMono.ttf'
 }
 
-// NOTE: the `.bold` arm at vlib/os/font/font.v:196 tests `fpath.ends_with('-Regular')`,
-// where `fpath` is the *directory* half of the path and always ends in a
-// separator (or is empty), so that branch can never fire. The `.italic` arm at
-// :212 and the `.mono` arm at :223 both test `file` correctly. The result is
-// that a `-Regular` stem only gets its `-Bold` replacement by accident - it does
-// not - and falls through to the generic `-bold` suffix. Current behaviour is
-// asserted here; correcting it is a behaviour change and was left alone.
-fn test_regular_stem_is_replaced_for_italic_and_mono_but_not_bold() {
+fn test_regular_stem_is_replaced_for_all_variants() {
 	assert font.get_path_variant(sans_regular, .italic) == 'C:\\Windows\\Fonts\\NotoSans-Italic.ttf'
 	assert font.get_path_variant(sans_regular, .mono) == 'C:\\Windows\\Fonts\\NotoSansMono-Regular.ttf'
-	assert font.get_path_variant(sans_regular, .bold) == 'C:\\Windows\\Fonts\\NotoSans-Regular-bold.ttf'
-	assert font.get_path_variant('/usr/share/fonts/LiberationSans-Regular.ttf', .bold) == '/usr/share/fonts/LiberationSans-Regular-bold.ttf'
+	assert font.get_path_variant(sans_regular, .bold) == 'C:\\Windows\\Fonts\\NotoSans-Bold.ttf'
+	assert font.get_path_variant('/usr/share/fonts/LiberationSans-Regular.ttf', .bold) == '/usr/share/fonts/LiberationSans-Bold.ttf'
 }
 
 // NOTE: `Arial` is matched through `flower` (the lowercased stem), so the family

@@ -16,12 +16,7 @@ fn init() {
 // pulled from the environment (`S3_*`, `AWS_*`, `CELLAR_ADDON_*`, …); for
 // explicit credentials, callers should use `s3.fetch` directly.
 fn http_fetch_handler(config http.FetchConfig) !http.Response {
-	resp := fetch(config.url,
-		method:       config.method
-		body:         config.data.bytes()
-		credentials:  Credentials.from_env()
-		content_type: config.header.get(.content_type) or { '' }
-	)!
+	resp := fetch(config.url, http_fetch_options(config))!
 	mut header := http.new_header()
 	for k, v in resp.headers {
 		header.add_custom(k, v) or {}
@@ -47,5 +42,15 @@ fn http_method_to_string(m http.Method) string {
 		.delete { 'DELETE' }
 		.head { 'HEAD' }
 		else { 'GET' }
+	}
+}
+
+fn http_fetch_options(config http.FetchConfig) FetchOptions {
+	return FetchOptions{
+		method:       config.method
+		range:        config.header.get(.range) or { '' }
+		body:         config.data.bytes()
+		credentials:  Credentials.from_env()
+		content_type: config.header.get(.content_type) or { '' }
 	}
 }

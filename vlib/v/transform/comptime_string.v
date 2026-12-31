@@ -30,6 +30,8 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
 				if value := t.comptime_scalar_locals[node.value] { return value }
 			}
 			if allow_locals && t.var_type(node.value) != 0 { return none }
+			// `mod` in `mod.repeat(2)` is not a constant that another file declares.
+			if t.selector_base_names_import(id) { return none }
 			return t.comptime_scalar_named_const(node.value, depth, module_name, file)
 		}
 		.paren {

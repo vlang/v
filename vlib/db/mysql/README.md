@@ -3,6 +3,9 @@
 The db.mysql module can be used to develop software that connects to the popular open source
 MySQL or MariaDB database servers.
 
+`change_user` returns true on success. Buffered queries propagate errors while reading results.
+`exec_one` reports `db: query returned no rows` for a successful statement without a result set.
+
 ### Local setup of a development server
 
 To run the mysql module tests, or if you want to just experiment, you can use the following
@@ -157,6 +160,11 @@ db.exec_none("load data local infile '/tmp/users.csv' into table users fields te
 The server has to allow it as well (`local_infile=ON`).
 
 ## Transaction
+
+`db.begin()!` keeps the session isolation level or a pending setting from
+`db.set_transaction_level()`. To override isolation for one transaction, use
+`db.begin(transaction_level: .repeatable_read)!`. Calling `begin` during an active
+transaction returns an error so the existing work can still be rolled back.
 
 ```v oksyntax
 import db.mysql

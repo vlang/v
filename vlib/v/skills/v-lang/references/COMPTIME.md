@@ -28,6 +28,48 @@ import inside one is safe.
 | `$pkgconfig` | query pkg-config |
 | `$typeof`, `$sizeof`, `$isreftype`, `$__offsetof`, `$dump` | aliases of `typeof`, `sizeof`, `isreftype`, `__offsetof`, `dump`; prefer those |
 
+The name in a `$d` or `$env` expression must be a string literal.
+
+```v failcompile nofmt
+fn main() {
+	println($env(5))
+}
+```
+
+```v failcompile nofmt
+fn main() {
+	println($d(5, 5))
+}
+```
+
+Pass a name and a default value to `$d`. Omitting the default is an error.
+
+```v failcompile nofmt
+fn main() {
+	println($d('size'))
+}
+```
+
+Both `dump` and `$dump` require an expression.
+
+```v failcompile nofmt
+fn main() {
+	dump()
+}
+```
+
+For a V struct, `__offsetof` requires an existing field.
+
+```v failcompile
+struct Record {
+	value int
+}
+
+fn main() {
+	println(__offsetof(Record, missing))
+}
+```
+
 ## Execute ordinary V functions
 
 Prefix a call with `$` when its result must be computed during compilation: `$sum_to(10)` is the
@@ -152,6 +194,20 @@ fn main() {
 `windows`, `linux`, `macos`, `freebsd`, `openbsd`, `netbsd`, `dragonfly`, `android`,
 `ios`, `js`, `wasm32`, `tinyc`, `gc_boehm`, `gcc`, `clang`, `msvc`, `tcc`,
 `debug`, `prod`, and their negations with `!`.
+
+A type name on the right of `$if T is ...` must resolve even inside a generic function.
+
+```v failcompile
+fn check[T](value T) {
+	$if T is MissingType {
+		println(value)
+	}
+}
+
+fn main() {
+	check(1)
+}
+```
 
 ## Struct type checks
 
@@ -279,6 +335,55 @@ fn main() {
 }
 ```
 
+`Type.attributes` lists the attributes of a declaration. A type alias without attributes of
+its own uses those of its target, following alias chains to the first declaration that has any.
+
+```v
+@['target']
+struct Target {}
+
+type Inherited = Target
+type Chained = Inherited
+
+@['own']
+type Own = Target
+
+fn attribute_names[T]() []string {
+	mut names := []string{}
+	$for attr in T.attributes {
+		names << attr.name
+	}
+	return names
+}
+
+fn main() {
+	assert attribute_names[Inherited]() == ['target']
+	assert attribute_names[Chained]() == ['target']
+	assert attribute_names[Own]() == ['own']
+}
+```
+
+Use `item.$(field.name)` inside a field loop. A generic receiver does not make an
+undeclared name in `$(...)` valid.
+
+```v failcompile
+struct Item {
+mut:
+	value int
+}
+
+fn clear_fields[T](item T) {
+	mut copy := item
+	$for field in T.fields {
+		copy.$(fieldname) = 0
+	}
+}
+
+fn main() {
+	clear_fields(Item{})
+}
+```
+
 A field whose type is a sum type can list its variants. Narrow the field type
 with `$if field.typ is $sumtype` first:
 
@@ -305,24 +410,35 @@ fn main() {
 ## $embed_file
 
 `$embed_file` returns an `EmbedFileData`, not a string: call `.to_string()` or
-`.to_bytes()` for the contents. With `-prod` the bytes are inlined into the binary.
-Without it, the program reads the file from disk when the contents are first
-asked for, so a development build fails at run time if the file has moved. This
-bites people who test one build and ship the other.
+`.to_bytes()` for the contents. A typical hosted
+development build reads the file from disk on first use. Builds with `-prod`
+embed the bytes. Android and `wasm32` builds embed them even without `-prod`.
 
-```v ignore
-const help = $embed_file('help.txt')
+`$embed_dir` and `$embed_files` follow the same rules and return an
+`EmbeddedFS`, a read-only filesystem that implements the `io.fs` interfaces.
+Names starting with `.` or `_` are skipped unless `all` is passed.
+The file list is fixed at build time. In builds that read from disk, `.live()`
+rescans the directory on each use. When the bytes are embedded, including on
+`wasm32`, `.live()` returns the same static filesystem.
+
+```v
+import io.fs
+import v.embed_file
+
+const file = $embed_file('@VEXEROOT/vlib/v/embed_file/tests/embed_dir/a.txt')
+const assets = $embed_dir('@VEXEROOT/vlib/v/embed_file/tests/embed_dir')
+const texts = $embed_files('@VEXEROOT/vlib/v/embed_file/tests/embed_dir/**/*.txt')
 
 fn main() {
-	println(help.to_string())
+	assert file.to_string() == 'alpha\n'
+	assert fs.read_file(assets.live(), 'a.txt')! == file.to_bytes()
+	assert fs.read_file(texts.live(), 'a.txt')! == file.to_bytes()
+	$if wasm32 || android || prod {
+		assert assets.live() is embed_file.EmbeddedFS
+		assert texts.live() is embed_file.EmbeddedFS
+	}
 }
 ```
-
-`$embed_dir('assets')` and `$embed_files('assets/**/*.png')` return an
-`EmbeddedFS`, a read-only filesystem that implements the `io.fs` interfaces.
-Names starting with `.` or `_` are skipped unless `all` is passed, and `-prod`
-carries the bytes just like `$embed_file`. The file list is fixed at build time;
-in a development build the contents are still read from disk.
 
 ## Verification
 

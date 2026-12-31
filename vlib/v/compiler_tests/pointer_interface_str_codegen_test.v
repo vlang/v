@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_pointer_stringification_runtime_fixtures() {
-	root := os.join_path(os.vtmp_dir(), 'v_pointer_interface_str_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_pointer_interface_str')!
 	defer { os.rmdir_all(root) or {} }
 	src_path := os.join_path(root, 'v_source.v')
 	bin_path := os.join_path(root, 'v_bin')

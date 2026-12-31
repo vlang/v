@@ -4,6 +4,7 @@ fn test_btree_ownership_diagnostic() {
 	message := 'warning: datatypes.BTree and BTreeSet nodes, keys and values are not released automatically'
 	for code in [
 		'import datatypes; mut t := datatypes.new_btree[int, int](); t.set(1, 2)',
+		'import datatypes; mut t := datatypes.new_btree_with_page_size[int, int](512)!; t.set(1, 2)',
 		'import datatypes; mut s := datatypes.new_btree_set[int](); s.add(7)',
 	] {
 		managed := os.exec([@VEXE, '-ownership', '-gc', 'none', '-check', '-e', code])

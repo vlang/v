@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 const autofree_zpad_interpolation_source = 'fn use_zpad() {
@@ -46,12 +45,14 @@ fn test_autofree_frees_zero_padded_interpolation_results_and_temps() {
 		extra_args << ['-cflags', '-fsanitize=address -g']
 	}
 	modes := [['-no-parallel'], []string{}]
-	results := parallel.amap(modes, fn [root, source, extra_args] (mode []string) os.Result {
+	mut jobs := []thread os.Result{}
+	for mode in modes {
 		name := if mode.len == 0 { 'parallel' } else { 'serial' }
-		return os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, '-o', os.join_path(root, name),
-			'run', source])
-	}, workers: 2)
+		jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
+			'-autofree', '-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, '-o',
+			os.join_path(root, name), 'run', source])
+	}
+	results := jobs.wait()
 	for i, out in results {
 		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'

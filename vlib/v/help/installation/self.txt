@@ -4,6 +4,7 @@ Usage:
   v self
   v self -prod
   v self -b fastc
+  v self -b gpu -o v_gpu x2
   v -b arm64 self
   v -b arm64 self x2
 
@@ -25,6 +26,9 @@ Options:
   `-prod` cannot be combined with `-b fastc`.
   FastC replacement builds (`xN` without `-o`) reject options that the standalone compiler
   cannot preserve across every generation.
+  On Apple Silicon, `-b gpu` builds the experimental standalone Metal compiler as `v_gpu`.
+  It supports a subset of V and can rebuild its own driver. It cannot build the full CLI.
+  Run `./v_gpu self` from the repository root. See cmd/tools/vgpu/README.md for limits.
   On macOS ARM64, `-b arm64` builds the full CLI with the native ARM64 backend.
   A C-only compiler automatically delegates this build to the full compiler.
   On Linux AMD64, `-b amd64` builds the full CLI with the native AMD64 backend.

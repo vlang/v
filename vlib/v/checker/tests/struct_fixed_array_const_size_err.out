@@ -1,0 +1,14 @@
+vlib/v/checker/tests/struct_fixed_array_const_size_err.vv:5:5: error: only integer types are allowed
+    3 |
+    4 | struct Aa {
+    5 |     x [size]int
+      |        ~~~~
+    6 |     y [size2][size]int
+    7 | }
+vlib/v/checker/tests/struct_fixed_array_const_size_err.vv:6:12: error: only integer types are allowed
+    4 | struct Aa {
+    5 |     x [size]int
+    6 |     y [size2][size]int
+      |               ~~~~
+    7 | }
+    8 |

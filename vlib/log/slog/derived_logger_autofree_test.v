@@ -48,3 +48,13 @@ fn test_wrapping_handlers_compile_and_log_with_autofree() {
 	assert out.contains('"msg":"kept2","req":"r1","g":{"n":2}}'), out
 	assert !out.contains('skipped'), out
 }
+
+fn test_reusing_inherited_attributes_with_autofree() {
+	mut cap := &AutofreeCapture{}
+	l := new_logger(new_json_handler(io.Writer(cap), HandlerOptions{}))
+	child := l.with(str_attr('req', 'r1')).with_group('sub').with(int_attr('n', 2))
+	child.warn('first')
+	child.warn('second')
+	out := cap.buf.bytestr()
+	assert out.count('"req":"r1","sub":{"n":2}') == 2, out
+}

@@ -28,6 +28,30 @@ pub mut:
 	names []string
 }
 
+// NullableDriver optionally supplies SQL NULL metadata for plain and parameterized queries.
+pub interface NullableDriver {
+mut:
+	exec_nullable(query string, params []string) ![]NullableRow
+}
+
+// NullableRow pairs a legacy row with SQL NULL flags. Missing flags mean non-NULL.
+pub struct NullableRow {
+	DriverRow
+pub:
+	nulls []bool
+}
+
+// is_null reports whether the driver marked a column as SQL NULL.
+pub fn (row NullableRow) is_null(index int) bool {
+	return index >= 0 && index < row.vals.len && index < row.nulls.len && row.nulls[index]
+}
+
+// val_opt returns none for SQL NULL or a missing column, preserving empty strings.
+pub fn (row NullableRow) val_opt(index int) ?string {
+	if index < 0 || index >= row.vals.len || row.is_null(index) { return none }
+	return row.vals[index]
+}
+
 // val returns the value at `index`.
 pub fn (row DriverRow) val(index int) string {
 	return row.vals[index]
@@ -192,6 +216,41 @@ fn (mut driver SqliteDriver) exec_param_many(query string, params []string) ![]D
 	return sqlite_rows_to_rows(driver.conn.exec_param_many(query, params)!)
 }
 
+fn (mut driver SqliteDriver) exec_nullable(query string, params []string) ![]NullableRow {
+	rows := if params.len == 0 {
+		driver.conn.exec(query)!
+	} else {
+		driver.conn.exec_param_many(query, params)!
+	}
+	mut result := []NullableRow{cap: rows.len}
+	for row in rows {
+		result << nullable_from_flags(sqlite_row_to_row(row), row)
+	}
+	return result
+}
+
+fn nullable_from_flags[T](row DriverRow, source T) NullableRow {
+	mut nulls := []bool{}
+	for i in 0 .. row.vals.len {
+		if source.is_null(i) {
+			if nulls.len == 0 { nulls = []bool{len: row.vals.len} }
+			nulls[i] = true
+		}
+	}
+	return NullableRow{ DriverRow: row, nulls: nulls }
+}
+
+fn nullable_from_options(row DriverRow, vals []?string) NullableRow {
+	mut nulls := []bool{}
+	for i, value in vals {
+		if value == none {
+			if nulls.len == 0 { nulls = []bool{len: vals.len} }
+			nulls[i] = true
+		}
+	}
+	return NullableRow{ DriverRow: row, nulls: nulls }
+}
+
 fn (mut driver SqliteDriver) validate() !bool {
 	return driver.conn.validate()!
 }
@@ -351,6 +410,31 @@ $if db_mysql ? {
 
 	fn (mut driver MysqlDriver) exec_param_many(query string, params []string) ![]DriverRow {
 		return mysql_row_set_to_rows(driver.conn.exec_param_many_result(query, params)!)
+	}
+
+	fn (mut driver MysqlDriver) exec_nullable(query string, params []string) ![]NullableRow {
+		if params.len == 0 {
+			mut stream := driver.conn.query_stream(query)!
+			defer { stream.close() }
+			return mysql_nullable_rows(mut stream)
+		}
+		mut stmt := driver.conn.prepare_stream(query)!
+		defer { stmt.close() }
+		stmt.execute(params)!
+		return mysql_nullable_rows(mut stmt)
+	}
+
+	fn mysql_nullable_rows[T](mut stream T) ![]NullableRow {
+		names := stream.fields().map(it.name)
+		mut rows := []NullableRow{}
+		for {
+			batch := stream.next_batch(256)!
+			if batch.len == 0 { break }
+			for row in batch {
+				rows << nullable_from_options(DriverRow{row.values(), names.clone()}, row.vals)
+			}
+		}
+		return rows
 	}
 
 	fn (mut driver MysqlDriver) validate() !bool {
@@ -522,6 +606,15 @@ $if db_pg ? {
 		return pg_result_to_rows(driver.conn.exec_param_many_result(query, params)!)
 	}
 
+	fn (mut driver PgDriver) exec_nullable(query string, params []string) ![]NullableRow {
+		result := if params.len == 0 {
+			driver.conn.exec_result(query)!
+		} else {
+			driver.conn.exec_param_many_result(query, params)!
+		}
+		return result.rows.map(nullable_from_options(pg_row_to_row(it, result.names), it.vals))
+	}
+
 	fn (mut driver PgDriver) validate() !bool {
 		return driver.conn.validate()!
 	}
@@ -648,6 +741,12 @@ $if db_mssql ? {
 
 	fn (mut driver MssqlDriver) exec_param_many(_ string, _ []string) ![]DriverRow {
 		return error('db: mssql driver does not support exec_param_many')
+	}
+
+	fn (mut driver MssqlDriver) exec_nullable(query string, params []string) ![]NullableRow {
+		if params.len > 0 { return error('db: mssql driver does not support exec_param_many') }
+		result := driver.conn.query(query)!
+		return result.rows.map(nullable_from_flags(mssql_row_to_row(it, result.names), it))
 	}
 
 	fn (mut driver MssqlDriver) validate() !bool {

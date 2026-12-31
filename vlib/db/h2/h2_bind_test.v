@@ -1,6 +1,8 @@
 // vtest build: !musl? && !self_ubuntu_musl_ci? // needs a JDK's jni.h
 module h2
 
+import orm
+
 fn test_h2_bind_preserves_string_params() {
 	mut params := []string{}
 	mut nulls := []bool{}
@@ -69,4 +71,28 @@ fn test_h2_execute_uses_correct_overload() {
 		return
 	}
 	assert false, 'expected closed connection error'
+}
+
+fn test_create_statements_keep_quoted_semicolons() {
+	fields := [
+		orm.TableField{
+			name:  'id'
+			typ:   typeof[int]().idx
+			attrs: [VAttribute{ name: 'primary' }]
+		},
+		orm.TableField{
+			name:  'note'
+			typ:   typeof[string]().idx
+			attrs: [
+				VAttribute{ name: 'sql', has_arg: true, arg: 'a;b', kind: .string },
+				VAttribute{ name: 'default', has_arg: true, arg: '`x; y`', kind: .string },
+				VAttribute{ name: 'index' },
+			]
+		},
+	]
+	statements := create_statements(orm.Table{ name: 'notes' }, fields)!
+	assert statements == [
+		'CREATE TABLE IF NOT EXISTS "notes" ("id" BIGINT NOT NULL, "a;b" VARCHAR DEFAULT \'x; y\' NOT NULL, PRIMARY KEY("id"));',
+		'CREATE INDEX IF NOT EXISTS "idx_notes" ON "notes" ("a;b");',
+	]
 }

@@ -1,13 +1,12 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_libbacktrace_callback_codegen_matches_header() {
 	$if !linux && !macos {
 		return
 	}
 	vroot := @VEXEROOT
-	temp_dir := os.join_path(os.vtmp_dir(), 'v_libbacktrace_callback_${tempname.unique_token()}')
-	os.mkdir(temp_dir)!
+	temp_dir := testdir.create('v_libbacktrace_callback')!
 	defer {
 		os.rmdir_all(temp_dir) or {}
 	}

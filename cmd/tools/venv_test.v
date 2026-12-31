@@ -123,3 +123,26 @@ fn test_env_quoted_values_round_trip_quotes_and_control_characters() {
 	assert one.exit_code == 0, one.output
 	assert one.output == flags + '\n'
 }
+
+fn test_env_cc_default_and_override() {
+	previous := os.getenv_opt('CC')
+	defer {
+		if old := previous { os.setenv('CC', old, true) } else { os.unsetenv('CC') }
+	}
+	os.unsetenv('CC')
+	for expected in ['cc', 'clang'] {
+		if expected != 'cc' {
+			os.setenv('CC', expected, true)
+		}
+		one := os.exec([@VEXE, ...env_args, 'CC'])
+		assert one.exit_code == 0, one.output
+		assert one.output.trim_space() == expected
+		text := os.exec([@VEXE, ...env_args])
+		assert text.exit_code == 0, text.output
+		assert 'CC="${expected}"' in text.output.split_into_lines()
+		all := os.exec([@VEXE, ...env_args, '-json'])
+		assert all.exit_code == 0, all.output
+		reported := json2.decode[map[string]string](all.output)!
+		assert reported['CC'] == expected
+	}
+}

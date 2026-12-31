@@ -75,6 +75,18 @@ fn test_reads_listing_and_info() ! {
 	assert info.contains('"size":11')
 }
 
+fn test_file_uri_authority() ! {
+	local := path_from_uri('file:///srv/a%20b.txt')!
+	assert path_from_uri('file://localhost/srv/a%20b.txt')! == local
+	assert path_from_uri('file://LOCALHOST/srv/a%20b.txt')! == local
+	assert path_from_uri('file:///localhost/srv/a.txt')! == os.join_path(os.path_separator, 'localhost', 'srv', 'a.txt')
+	for uri in ['file://remote/srv/a.txt', 'file://localhost.example/a', 'file://localhost'] {
+		if path := path_from_uri(uri) {
+			assert false, 'unexpected path ${path} for ${uri}'
+		}
+	}
+}
+
 fn test_binary_and_text_resources() ! {
 	root := os.real_path(os.join_path(@DIR, 'testdata', 'files'))
 	text_path := os.join_path(root, 'text.txt')
@@ -154,11 +166,11 @@ fn test_symlink_escape_rejected() ! {
 		rejected = true
 	}
 	assert rejected, 'symlink escape should be rejected'
-	fs.call_tool('read_file', '{"path":"link.txt"}') or {
+	if _ := fs.call_tool('read_file', '{"path":"link.txt"}') {
+		assert false, 'reading through an escaping symlink should fail'
+	} else {
 		assert err.msg().contains('symlink')
-		return
 	}
-	assert false, 'reading through an escaping symlink should fail'
 
 	// With follow_symlinks the link target may be read.
 	mut permissive := new(Config{ root: root, follow_symlinks: true })!
@@ -166,8 +178,16 @@ fn test_symlink_escape_rejected() ! {
 	assert os.real_path(allowed) == os.real_path(outside)
 
 	// Escaping entries are not advertised as resources.
-	uris := fs.resources().map(it.uri)
+	assert file_uri(link) !in fs.resources().map(it.uri)
+	inside := os.join_path(root, 'inside.txt')
+	os.write_file(inside, 'inside')!
+	alias := os.join_path(root, 'alias.txt')
+	os.symlink(inside, alias)!
+	uris := permissive.resources().map(it.uri)
 	assert file_uri(link) !in uris
+	assert file_uri(alias) in uris
+	read := permissive.read_resource(file_uri(alias))!
+	assert read.contents[0].text == 'inside'
 }
 
 fn test_read_only_gates_write_tools() ! {
@@ -188,8 +208,11 @@ fn test_read_only_gates_write_tools() ! {
 	assert 'move_file' !in ro_names
 
 	mut writable := new(Config{ root: root, read_only: false })!
-	rw_names := writable.tools().map(it.name)
+	rw_tools := writable.tools()
+	rw_names := rw_tools.map(it.name)
 	assert 'write_file' in rw_names
+	write := rw_tools[rw_names.index('write_file')]
+	assert write.annotations.destructive_hint or { false }
 	assert 'edit_file' in rw_names
 	assert 'create_directory' in rw_names
 	assert 'move_file' in rw_names

@@ -378,3 +378,12 @@ fn test_id_dylib_is_not_a_dependency() {
 	assert f.dylibs.len == 0
 	assert f.id_dylib == '/usr/lib/libSystem.B.dylib'
 }
+
+fn test_lazy_dylib_is_a_dependency() ! {
+	mut image := single_command_image(0x20, 40)
+	set_u32(mut image, 40, 24)
+	put_name(mut image, 56, 'lazy.dylib', 16)
+	f := parse_bytes(image)!
+	assert f.dylibs == ['lazy.dylib']
+	assert f.id_dylib == ''
+}

@@ -205,3 +205,28 @@ fn test_installed_modules_keep_their_priority_over_an_inner_checkout() {
 		'mylib/wt/copy/tests/use.v': ['installed root', 'installed greet']
 	})
 }
+
+fn test_missing_cli_suggests_install_only_for_the_extracted_module() {
+	root := project_workspace('cli')
+	defer { os.rmdir_all(root) or {} }
+	write_project_files(root, {
+		'v.mod':  "Module { name: 'demo' }\n"
+		'main.v': 'module main\nimport cli\nfn main() { println(cli.who()) }\n'
+	})
+	env := {
+		'VMODULES': os.join_path(root, 'installed')
+		'VFLAGS':   ''
+	}
+	args := ['-nocache', '-check', 'main.v']
+	missing := cmdexec.run_in_merged_with_env(@VEXE, args, root, env)
+	assert missing.exit_code != 0
+	assert missing.output.contains('cannot import module "cli" (not found)'), missing.output
+	assert missing.output.contains('v install cli'), missing.output
+
+	write_project_files(root, {
+		'installed/cli/cli.v': module_source('cli', 'installed')
+	})
+	installed := cmdexec.run_in_merged_with_env(@VEXE, args, root, env)
+	assert installed.exit_code == 0, installed.output
+	assert !installed.output.contains('v install cli'), installed.output
+}

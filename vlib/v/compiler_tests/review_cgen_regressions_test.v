@@ -67,7 +67,7 @@ fn review_cgen_run_batch(name string, cases []ReviewCgenCase, files map[string]s
 		}
 		review_cgen_write_project_file(root, '${module_name}/${case.name}.v', source.replace_once('\nfn main()', '\npub fn exercise()'))
 	}
-	review_cgen_write_project_file(root, 'main.v', "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n")
+	review_cgen_write_project_file(root, 'main.v', "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n")
 	return review_cgen_run_cases(root, name, cases)
 }
 
@@ -736,4 +736,71 @@ fn make_holder() Holder {
 	diagnostics := result.output.split_into_lines()
 	assert diagnostics.any(it.contains('return_value.v:') && it.contains('cannot use `&a.Foo` as type `b.Foo` in return argument')), 'return_value: ' + result.output
 	assert diagnostics.any(it.contains('field_value.v:') && it.contains('cannot assign to field `item`: expected `b.Foo`, not `&a.Foo`')), 'field_value: ' + result.output
+}
+
+fn test_nested_import_alias_field_does_not_collide_with_sibling_module() {
+	output := review_cgen_run_good_project('nested_import_alias_field_collision', {
+		'v.mod':   'Module { name: "nested_import_alias_field_collision" }\n'
+		'a/b/b.v': 'module b
+
+pub struct Face {
+pub:
+	val int
+}
+
+pub fn (f Face) hi() string {
+	return "a.b \${f.val}"
+}
+'
+		'b/b.v':   'module b
+
+pub struct Face {
+pub:
+	other string
+}
+
+pub fn (f Face) hi() string {
+	return "b \${f.other}"
+}
+'
+		'a/a.v':   'module a
+
+import a.b
+
+pub struct Holder {
+pub:
+	face &b.Face = unsafe { nil }
+	opt  ?b.Face
+}
+
+pub fn read_val(h Holder) int {
+	return if h.face != unsafe { nil } { h.face.val } else { 0 }
+}
+
+pub fn call_method(h Holder) string {
+	return h.face.hi()
+}
+
+pub fn print_option(h Holder) {
+	println(h.opt)
+}
+'
+		'main.v':  'module main
+
+import a
+import a.b as ab
+import b
+
+fn main() {
+	other := b.Face{ other: "sibling" }
+	face := ab.Face{ val: 66 }
+	holder := a.Holder{ face: &face, opt: ab.Face{ val: 6 } }
+	println(other.hi())
+	println(a.read_val(holder))
+	println(a.call_method(holder))
+	a.print_option(holder)
+}
+'
+	}, '')
+	assert output == 'b sibling\n66\na.b 66\nOption(a.b.Face{\n    val: 6\n})', output
 }

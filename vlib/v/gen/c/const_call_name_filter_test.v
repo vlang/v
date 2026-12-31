@@ -79,8 +79,11 @@ fn test_const_call_name_filter_preserves_function_constants_and_local_shadowing(
 	g.const_vals['library.callback'] = target
 	g.const_modules['library.callback'] = 'library'
 	g.precompute_const_short_index()
-	assert g.call_target_name(alias) == 'target'
 	assert g.call_target_name(selector) == 'target'
+	// The bare name is the constant only in the code of its own module.
+	assert g.call_target_name(alias) == 'callback'
+	tc.cur_module = 'library'
+	assert g.call_target_name(alias) == 'target'
 	// A same-spelled function declaration wins over a module constant.
 	tc.fn_ret_types['callback'] = types.Type(types.int_)
 	assert g.call_target_name(alias) == 'callback'

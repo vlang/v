@@ -85,17 +85,41 @@ pub fn decode(data []u8) !common.Image {
 	}
 }
 
-// decode_animation sniffs the buffer and dispatches to a format decoder
-// that can produce a multi-frame animation. The viewer uses this for
-// animated GIFs; other formats fall back to the static decode() path.
+// decode_animation returns coalesced frames, TIFF pages, or a single static image.
 pub fn decode_animation(data []u8) !common.Animation {
 	match sniff(data) {
-		'gif' {
-			return gif.decode_animation(data)
+		'gif' { return gif.decode_animation(data) }
+		'png' { return png.decode_animation(data) }
+		'tiff' { return tiff.decode_pages(data) }
+		'webp' {
+			// Only extended WebP with the VP8X animation flag has animation frames.
+			if data.len > 20 && data[12] == `V` && data[13] == `P` && data[14] == `8` && data[15] == `X` && data[20] & 0x02 != 0 {
+				mut anim := webp.decode_animation(data)!
+				mut frames := []common.Frame{cap: anim.frames.len}
+				for frame in anim.frames {
+					frames << common.Frame{
+						image:    common.Image{
+							width:  frame.width
+							height: frame.height
+							rgba:   frame.rgba
+						}
+						delay_ms: frame.duration_ms
+						disposal: int(frame.dispose_bg)
+					}
+				}
+				// The new frames own the RGBA buffers. Release only the WebP frame array.
+				unsafe { anim.frames.free() }
+				return common.Animation{
+					frames:     frames
+					loop_count: anim.loop_count
+				}
+			}
 		}
-		else {
-			return error('decoder: no animation support for this format')
-		}
+		else {}
+	}
+	return common.Animation{
+		frames:     [common.Frame{ image: decode(data)! }]
+		loop_count: 1
 	}
 }
 

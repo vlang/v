@@ -16,6 +16,11 @@ A module to provide eventing capabilities using pub/sub.
 2. `clear_all()` - clear all subscribers
 3. `has_subscriber(name T)` - check if a subscriber to an event exists
 
+Each publication calls distinct handler and receiver pairs once, in subscription order.
+Different handlers registered without a receiver each get the event. One-shot subscriptions
+are removed before callbacks run, so publishing the same event from a callback does not
+invoke them again. Subscription changes made by callbacks apply to later publications.
+
 **Subscriber:**
 
 1. `subscribe(name T, handler EventHandlerFn)` - subscribe to an event

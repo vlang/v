@@ -61,6 +61,7 @@ Key Architectural Features and Optimizations:
 
 module pcre
 
+import encoding.utf8
 import strconv
 import strings
 
@@ -79,6 +80,7 @@ enum InstType as u8 {
 	class             // Match a character class (e.g., [a-z] or \d).
 	split             // Branch execution: target_x (primary), target_y (backtrack).
 	jmp               // Unconditional jump to target_x.
+	repeat_tail       // Extend a terminal greedy loop's saved match and repeat its atom.
 	save              // Save current string position into a capture group index.
 	assert_start      // Assert current position is start of string.
 	assert_end        // Assert current position is end of string.
@@ -259,13 +261,17 @@ fn set_bitmap(mut bitmap [4]u32, r rune) {
 *
 ******************************************************************************/
 
-// compile transforms a regex pattern string into a Regex object.
+// compile transforms a UTF-8 regex pattern into a Regex object.
+// Embedded NUL characters are literal. Unsupported group syntax is an error.
 pub fn compile(pattern string) !Regex {
+	if !utf8.validate_str(pattern) {
+		return error('Invalid UTF-8 in pattern')
+	}
 	mut group_map := map[string]int{}
 	initial_flags := Flags{false, false, false}
 
 	// Phase 1: AST Parsing
-	nodes, _, final_group_count := parse_nodes(pattern, 0, `\0`, 0, initial_flags, mut group_map)!
+	nodes, _, final_group_count := parse_nodes(pattern, 0, false, 0, initial_flags, mut group_map)!
 
 	root := Node{
 		typ:   .group
@@ -406,6 +412,15 @@ fn (mut c Compiler) optimize() []Inst {
 			inst.target_x = idx_map[inst.target_x] or { inst.target_x }
 			inst.target_y = idx_map[inst.target_y] or { inst.target_y }
 		}
+	}
+	// A greedy single-rune loop immediately before .match never needs a shorter
+	// match. Its split saves one exit frame, and the atom leaves captures intact.
+	end := new_prog.len - 1
+	if end >= 3 && new_prog[end].typ == .match && new_prog[end - 1].typ == .jmp
+		&& new_prog[end - 1].target_x == end - 3 && new_prog[end - 2].typ in [.char, .any, .class]
+		&& new_prog[end - 3].typ == .split && new_prog[end - 3].target_x == end - 2
+		&& new_prog[end - 3].target_y == end {
+		new_prog[end - 1] = Inst{ typ: .repeat_tail, target_x: end - 2 }
 	}
 	return new_prog
 }
@@ -713,8 +728,15 @@ fn read_class_atom(pattern string, pos int, mut class Node) !(rune, int, bool) {
 	}
 }
 
+fn repetition_count(digits string) !int {
+	n := strconv.parse_uint(digits, 10, int(sizeof(int)) * 8 - 1) or {
+		return error('Invalid quantifier')
+	}
+	return int(n)
+}
+
 // parse_nodes implements a recursive descent parser to construct the AST from the pattern string.
-fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_start int, passed_flags Flags, mut group_map map[string]int) !([]Node, int, int) {
+fn parse_nodes(pattern string, pos_start int, in_group bool, group_counter_start int, passed_flags Flags, mut group_map map[string]int) !([]Node, int, int) {
 	mut pos := pos_start
 	mut group_counter := group_counter_start
 	mut current_flags := passed_flags
@@ -723,7 +745,7 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 
 	for pos < pattern.len {
 		chr, char_len := read_rune_at(pattern.str, pattern.len, pos)
-		if chr == terminator {
+		if in_group && chr == `)` {
 			pos += char_len
 			if alternatives.len > 0 {
 				alternatives << current_sequence
@@ -798,7 +820,7 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 						if pos < pattern.len && pattern[pos] == `:` {
 							cap = false
 							pos++
-							sub, new_p, new_c := parse_nodes(pattern, pos, `)`, group_counter,
+							sub, new_p, new_c := parse_nodes(pattern, pos, true, group_counter,
 								scoped_flags, mut group_map)!
 							pos = new_p
 							group_counter = new_c
@@ -807,12 +829,12 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 								nodes:               sub
 								group_capture_index: -1
 							}
-						} else {
+						} else if pos < pattern.len && pattern[pos] == `)` {
 							current_flags = scoped_flags
-							if pos < pattern.len && pattern[pos] == `)` {
-								pos++
-							}
+							pos++
 							continue
+						} else {
+							return error('Invalid inline flags')
 						}
 					} else if pos < pattern.len && pattern[pos] == `:` {
 						cap = false
@@ -834,6 +856,8 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 						idx = group_counter
 						group_map[name] = idx
 						pos = end + 1
+					} else {
+						return error('Unsupported group syntax')
 					}
 				}
 				if parsed_nodes.len == 0 {
@@ -843,7 +867,7 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 						}
 						group_counter++
 					}
-					sub, new_p, new_c := parse_nodes(pattern, pos, `)`, group_counter,
+					sub, new_p, new_c := parse_nodes(pattern, pos, true, group_counter,
 						current_flags, mut group_map)!
 					pos = new_p
 					group_counter = new_c
@@ -886,6 +910,9 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 							class.char_set << c
 							class.char_set << `-`
 							continue
+						}
+						if ec < c {
+							return error('Invalid character class range')
 						}
 						for r := c; r <= ec; r++ {
 							class.char_set << r
@@ -1026,13 +1053,18 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 							return error('Unclosed quantifier')
 						}
 						parts := pattern[pos + 1..end].split(',')
-						min := parts[0].int()
-						max := if parts.len > 1 {
-							if parts[1] == '' { -1 } else { parts[1].int() }
-						} else {
-							min
+						if parts.len > 2 || (parts[0] == '' && (parts.len == 1 || parts[1] == '')) {
+							return error('Invalid quantifier')
 						}
-						if min < 0 || (max != -1 && max < min) {
+						min := if parts[0] == '' { 0 } else { repetition_count(parts[0])! }
+						max := if parts.len == 1 {
+							min
+						} else if parts[1] == '' {
+							-1
+						} else {
+							repetition_count(parts[1])!
+						}
+						if max != -1 && max < min {
 							return error('Invalid quantifier range {${min},${max}}')
 						}
 						q = Quantifier{min, max, true}
@@ -1051,7 +1083,7 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 		current_sequence << parsed_nodes
 	}
 
-	if terminator == `)` {
+	if in_group {
 		return error('Missing closing parenthesis')
 	}
 	if alternatives.len > 0 {
@@ -1242,6 +1274,9 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) !(Match, bool)
 					}
 					if inst_ptr.dot_all || str_ptr[sp] != `\n` {
 						_, cl := read_rune_at(str_ptr, str_len, sp)
+						if cl == 0 {
+							goto backtrack
+						}
 						sp += cl
 						inst_ptr++
 					} else {
@@ -1274,6 +1309,11 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) !(Match, bool)
 					stack_ptr += frame_size
 					// Jump to primary target (convert index to pointer)
 					// FIX: Use pointer indexing instead of addition to avoid type mismatch
+					inst_ptr = &prog_start[inst_ptr.target_x]
+				}
+				.repeat_tail {
+					// The preceding split pushed [captures..., saved_sp, saved_pc].
+					stack_data[stack_ptr - 2] = sp
 					inst_ptr = &prog_start[inst_ptr.target_x]
 				}
 				.jmp {
@@ -1472,7 +1512,8 @@ fn (r &Regex) find_all_internal(text string, fail_on_overflow bool) ![]Match {
 	return matches
 }
 
-// replace finds the first match and replaces it using repl. Supports $1, $2 backreferences.
+// replace replaces the first match using repl. $0 expands to the whole match,
+// $1 through $9 to captured groups, and missing groups to an empty string.
 pub fn (r &Regex) replace(text string, repl string) string {
 	res := r.find(text) or { return text }
 	mut sb := strings.new_builder(text.len + repl.len)
@@ -1482,9 +1523,8 @@ pub fn (r &Regex) replace(text string, repl string) string {
 		if repl[i] == `$` && i + 1 < repl.len {
 			next_char := repl[i + 1]
 			if next_char >= `0` && next_char <= `9` {
-				d := next_char - `0` - 1
-				if d >= 0 && d < res.groups.len {
-					sb.write_string(res.groups[d])
+				if value := res.get(int(next_char - `0`)) {
+					sb.write_string(value)
 				}
 				i += 2
 				continue

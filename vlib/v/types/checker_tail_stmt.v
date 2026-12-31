@@ -2523,6 +2523,10 @@ fn (mut tc TypeChecker) check_match_condition_type(subject_type Type, cond_id fl
 	if clean_subject is OptionType {
 		return
 	}
+	if cond.kind in [.int_literal, .prefix, .paren] && type_is_unsigned_integer(clean_subject)
+		&& !tc.node_is_in_translated_file(cond_id) {
+		tc.check_unsigned_literal_range(cond_id, subject_type)
+	}
 	// Qualified enum values are names, so the expression-condition pass skips
 	// them. Validate their selector before accepting a compatible enum type.
 	if clean_subject is Enum && cond.kind == .selector
@@ -4675,6 +4679,54 @@ fn (mut tc TypeChecker) nocopy_fresh_initializer(id flat.NodeId) bool {
 	return tc.a.node(tc.unwrap_paren_expr_id(tc.a.child(ret, 0))).kind == .struct_init
 }
 
+// check_channel_init_fields validates a `chan T{cap: ...}` initializer. Only
+// `cap` is accepted, and its value must be a non-negative integer.
+fn (mut tc TypeChecker) check_channel_init_fields(node flat.Node) {
+	for field_id in tc.a.children_of(&node) {
+		field := tc.a.node(field_id)
+		if field.kind != .field_init {
+			continue
+		}
+		if field.value != 'cap' {
+			tc.record_value_error(.unknown_field, 'wrong field `${field.value}`, expecting `cap`', field_id)
+			continue
+		}
+		if field.children_count == 0 {
+			tc.check_node(field_id)
+			continue
+		}
+		value_id := tc.a.child(field, 0)
+		tc.check_node_with_expected_context(value_id, builtin_int_type)
+		value := tc.resolve_expr(value_id, builtin_int_type)
+		typ := unalias_type(tc.mut_param_expr_base(value_id, value) or { value })
+		if !typ.is_integer() {
+			if typ !is Unknown && !tc.type_contains_open_generic_placeholder(typ) {
+				tc.record_error(.assignment_mismatch, 'channel cap must be an integer', value_id)
+			}
+			continue
+		}
+		if type_is_unsigned_integer(typ) || tc.cast_null_expr_has_runtime_ident(value_id) {
+			continue
+		}
+		cap_value := tc.const_int_expr(value_id, tc.cur_module, []string{}) or { continue }
+		if cap_value >= 0 {
+			continue
+		}
+		// The signed evaluator preserves division but ignores integer cast widths.
+		// Require a lossless conversion before trusting a cast expression.
+		if !tc.attribute_schema_int_default_is_faithful(value_id, tc.cur_module, []) {
+			mut budget := ConstIntBudget{
+				left: const_int_max_work
+			}
+			checked := tc.const_int_sure(value_id, true, tc.cur_file, true, mut budget) or { continue }
+			if budget.found || checked.value >= 0 {
+				continue
+			}
+		}
+		tc.record_error(.assignment_mismatch, 'channel cap can not be negative', value_id)
+	}
+}
+
 // check_struct_init validates check struct init state for types.
 fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 	if flat.source_type_syntax(node.source_value_id()).named_variant() && !tc.check_named_variant_init(id, node) {
@@ -4697,6 +4749,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		if flat.source_type_syntax(elem_id).named_type() && !tc.type_name_known(elem_id) {
 			tc.record_unknown_decl_type_id(elem_id, id)
 		}
+		tc.check_channel_init_fields(node)
 		tc.remember_expr_type(id, tc.parse_type(node.source_value_id()))
 		return
 	}
@@ -4960,7 +5013,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		// (or left as a bare `struct` when its field types cannot be inferred), which the
 		// checker then resolves to whichever anonymous type the context expects.
 		// The literal names nothing of its own, so there is no declaration whose privacy
-		// it could violate - `cli.Command.defaults` is initialized exactly this way from
+		// it could violate - `flag.Command.defaults` is initialized exactly this way from
 		// another module. Naming an anonymous declaration outright is a different thing
 		// and stays subject to the check, as does a type a user happened to call
 		// `AnonStruct_...`: neither is a name the parser made up for a literal.
@@ -6880,7 +6933,7 @@ fn (mut tc TypeChecker) infer_generic_struct_init_param_texts(node flat.Node, ba
 		if field_type_text == 0 {
 			field_type_text = field_type.source_type_id()
 		}
-		actual := tc.resolve_type(value_id)
+		actual := tc.mutable_value_type(value_id, tc.resolve_type(value_id))
 		tc.infer_generic_type_text_from_type(field_type_text, actual, params, mut inferred)
 	}
 	return inferred
@@ -7622,7 +7675,14 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		if deprecation := tc.deprecated_symbols['${module_name}.${node.value}'] {
 			tc.record_deprecation(id, 'const', deprecation, tc.node_value_diagnostic_pos(id))
 		}
-		tc.register_selector_fn_value(id, node)
+		if !tc.register_selector_fn_value(id, node) && tc.ident_may_be_type_id(base.source_value_id())
+			&& !tc.has_active_import(base.value) {
+			alias_id := tc.qualify_type_name(base.source_value_id())
+			if tc.type_aliases.contains(alias_id) && unalias_type(tc.parse_type(alias_id)) is FnType {
+				tc.record_value_error(.unknown_fn, 'unknown method: `${base.value}.${node.value}`', id)
+				return
+			}
+		}
 		if typ := tc.enum_selector_type(&node) {
 			tc.register_synth_type(id, typ)
 		}
@@ -8139,11 +8199,31 @@ fn (mut tc TypeChecker) check_generic_fn_struct_init_type_args(node flat.Node) {
 	}
 }
 
-// unsupported_struct_map_key returns the struct key of the first map in `typ`
-// that uses one, looking through containers and into the substituted fields of
-// generic struct instances: `Set[S]` stores `map[S]u8` without spelling it.
-// Struct keys are not supported, and C code generation would hash and compare
-// only the first bytes of such a key.
+// unsupported_map_key_type returns the first map key type in `key` that the
+// generated map implementation cannot hash and compare: struct, dynamic array
+// and map keys. Fixed arrays of supported element types remain valid keys.
+pub fn unsupported_map_key_type(key Type) ?Type {
+	clean := *unalias_type(&key)
+	match clean {
+		Struct {
+			if clean.source_type_id() != comptime_source_type_any {
+				return clean
+			}
+		}
+		Array, Map {
+			return clean
+		}
+		ArrayFixed {
+			return unsupported_map_key_type(clean.elem_type)
+		}
+		else {}
+	}
+	return none
+}
+
+// unsupported_struct_map_key returns the unsupported key of the first map in
+// `typ`, looking through containers and into the substituted fields of generic
+// struct instances: `Set[S]` stores `map[S]u8` without spelling it.
 fn (tc &TypeChecker) unsupported_struct_map_key(typ Type, mut seen []u32, depth int) ?Type {
 	if depth > 16 {
 		return none
@@ -8151,9 +8231,8 @@ fn (tc &TypeChecker) unsupported_struct_map_key(typ Type, mut seen []u32, depth 
 	clean := unalias_type(typ)
 	match clean {
 		Map {
-			key := unalias_type(clean.key_type)
-			if key is Struct && clean.key_type.source_type_id() != comptime_source_type_any {
-				return *clean.key_type
+			if key := unsupported_map_key_type(clean.key_type) {
+				return key
 			}
 			return tc.unsupported_struct_map_key(clean.value_type, mut seen, depth + 1)
 		}
@@ -8527,13 +8606,8 @@ fn (tc &TypeChecker) selector_type(_id flat.NodeId, node flat.Node) ?Type {
 			return typ
 		}
 	}
-	if node.value in ['message', '_object'] && is_builtin_ierror_name(clean.source_type_id()) {
-		if node.value == 'message' {
-			return builtin_string_type
-		}
-		if node.value == '_object' {
-			return *tc.parse_type(flat.source_type_voidptr)
-		}
+	if node.value == '_object' && is_builtin_ierror_name(clean.source_type_id()) {
+		return *tc.parse_type(flat.source_type_voidptr)
 	}
 	if clean is SumType {
 		if typ := tc.sum_shared_field_type(clean, node.value) {
@@ -9717,6 +9791,17 @@ fn (tc &TypeChecker) ident_is_module_selector_base(id flat.NodeId) bool {
 	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == current_id
 }
 
+// selector_base_names_import reports whether the ident names an imported module, as `os` in
+// `os.args`, even when another file of the module declares a function or constant of that name.
+fn (tc &TypeChecker) selector_base_names_import(id flat.NodeId) bool {
+	name := tc.a.node(id).value
+	if !tc.has_explicit_import(name) || tc.ident_resolves_to_value(name) {
+		return false
+	}
+	parent_id := tc.direct_parent_id(id)
+	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == id
+}
+
 fn (tc &TypeChecker) ident_uses_forbidden_closure_capture(name string) bool {
 	if !tc.fn_context.closure_forbidden_captures[name]
 		|| tc.fn_context.closure_scope == unsafe { nil } {
@@ -10414,8 +10499,9 @@ fn (tc &TypeChecker) selector_fn_value_key(node flat.Node) ?string {
 	}
 	if base.kind == .selector && base.children_count > 0 {
 		if inner := tc.child_of_kind(base, 0, .ident) {
-			if tc.ident_resolves_to_value(inner.value) || inner.value in tc.const_types
-				|| tc.qualify_const_name(inner.value) in tc.const_types {
+			if tc.ident_resolves_to_value(inner.value) || (!tc.has_explicit_import(inner.value)
+				&& (inner.value in tc.const_types
+					|| tc.qualify_const_name(inner.value) in tc.const_types)) {
 				return none
 			}
 			mod_name := tc.resolve_import_alias(inner.value) or { inner.value }
@@ -12436,6 +12522,12 @@ fn (tc &TypeChecker) const_int_cast_text_value(text string, module_name string, 
 }
 
 fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
+	mut resolving := map[string]bool{}
+	return tc.const_int_enum_selector_value_resolving(text, mut resolving)
+}
+
+// const_int_enum_selector_value_resolving evaluates only the enum fields that the value needs.
+fn (tc &TypeChecker) const_int_enum_selector_value_resolving(text string, mut resolving map[string]bool) ?int {
 	expr := trimmed_space(text)
 	dot := expr.last_index_u8(`.`)
 	if dot <= 0 || dot >= expr.len - 1 {
@@ -12443,7 +12535,7 @@ fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
 	}
 	enum_name_id := tc.resolve_enum_name(flat.source_type_id(trimmed_space(expr[..dot]))) or { return none }
 	field := tc.enum_field_name(enum_name_id, trimmed_space(expr[dot + 1..])) or { return none }
-	for item in tc.comptime_static_enum_decl_value_cases(enum_name_id) {
+	for item in tc.comptime_static_enum_decl_value_cases_resolving(enum_name_id, field, mut resolving) {
 		if item.name == field && item.has_value {
 			if item.value_from_c {
 				return none
@@ -12458,6 +12550,14 @@ fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
 		}
 	}
 	return none
+}
+
+// ident_is_no_const_of_its_module reports that only constants of other modules have the bare
+// name of an identifier. It cannot name them: it is a local, or it is not defined.
+fn (tc &TypeChecker) ident_is_no_const_of_its_module(node &flat.Node, module_name string) bool {
+	return node.value in tc.const_suffixes && !node.value.contains('.')
+		&& tc.const_key_in_module(node.value, module_name) == none
+		&& tc.const_key_for_ident(node) == none
 }
 
 // const_int_expr supports const int expr handling for TypeChecker.
@@ -12476,6 +12576,9 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			return match_char_literal_value(node.value)
 		}
 		.ident {
+			if tc.ident_is_no_const_of_its_module(node, module_name) {
+				return none
+			}
 			return tc.const_int_value_in_module(node.value, module_name, seen)
 		}
 		.paren {
@@ -12505,8 +12608,7 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			return tc.const_int_enum_selector_value(node.value)
 		}
 		.selector {
-			return tc.const_int_value_in_module(tc.source_text_for_node(id), module_name,
-				seen)
+			return tc.const_int_value_in_module(tc.expr_key(id), module_name, seen)
 		}
 		.sizeof_expr {
 			return tc.const_sizeof_type_value(node.source_value_id())
@@ -12704,6 +12806,9 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 			}
 		}
 		.ident {
+			if tc.ident_is_no_const_of_its_module(node, module_name) {
+				return none
+			}
 			if v := tc.const_uint_value_in_module(node.value, module_name, seen) {
 				return v
 			}
@@ -12741,8 +12846,7 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 			}
 		}
 		.selector {
-			if v := tc.const_uint_value_in_module(tc.source_text_for_node(id), module_name,
-				seen) {
+			if v := tc.const_uint_value_in_module(tc.expr_key(id), module_name, seen) {
 				return v
 			}
 		}
@@ -20869,6 +20973,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 					return typ
 				}
 			}
+			// The module in `mod.name` has no type, even if a function or constant is named `mod`.
+			if tc.selector_base_names_import(id) {
+				return unknown_type_quoting('unknown identifier', name)
+			}
 			qname_id := tc.qualify_type_name(name_id)
 			if qname_id != name_id {
 				if typ := tc.file_scope.lookup_id(qname_id) {
@@ -21348,11 +21456,6 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			if node.op == .right_shift_unsigned {
 				if tc.node_is_in_translated_file(id) {
 					return unsigned_shift_result_type(tc.translated_promoted_shift_type(lt))
-				}
-				// Untyped integer literals retain the language's 32-bit default. An
-				// explicit `int(...)` uses the target-width `int` instead.
-				if tc.integer_literal_source(lhs_id) != none {
-					return builtin_u32_type
 				}
 				return unsigned_shift_result_type(lt)
 			}
@@ -22470,18 +22573,20 @@ fn (tc &TypeChecker) c_generic_struct_fixed_array_arg_name(arg_id u32) ?string {
 	if !flat.source_type_shape(clean_id).has(.leading_bracket) {
 		return none
 	}
-	typ := tc.parse_type(clean_id)
-	match typ {
-		ArrayFixed {
-			len_text := if typ.len_expr.len > 0 { typ.len_expr } else { typ.len.str() }
-			len_name := naming.type_name_part(len_text)
-			elem_name := naming.type_name_part(tc.c_type(typ.elem_type))
-			return '${elem_name}_${len_name}'
-		}
-		else {
-			return none
-		}
+	syntax := flat.source_type_syntax(clean_id)
+	if !syntax.first_bracket_closed() || syntax.first_bracket_length() == 0 {
+		return none
 	}
+	// Specializations carry canonical type arguments. Resolving a bare element
+	// in the current worker's module can capture a same-named local declaration.
+	elem := tc.parse_canonical_type_cached(syntax.first_bracket_base())
+	length := flat.source_type_syntax(syntax.first_bracket_length())
+	len_text := if length.decimal() {
+		length.decimal_value().str()
+	} else {
+		flat.source_type_name(syntax.first_bracket_length())
+	}
+	return '${naming.type_name_part(tc.c_type(elem))}_${naming.type_name_part(len_text)}'
 }
 
 fn (tc &TypeChecker) fixed_array_elem_c_type(t &Type) string {

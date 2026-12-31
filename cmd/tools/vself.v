@@ -50,6 +50,13 @@ fn main() {
 	repeat_count, require_pgo, mut args := extract_self_options(args_[1..], command_index)
 	mut effective_args := effective_self_build_args(args)
 	self_backend := self_build_backend(effective_args)
+	if self_backend == 'gpu' {
+		gpu_self_build(vexe, effective_args, repeat_count, require_pgo) or {
+			eprintln('v self -b gpu: ${err}')
+			exit(1)
+		}
+		return
+	}
 	fastc_self_build := self_backend == 'fastc'
 	arm64_self_build := self_backend == 'arm64'
 	amd64_self_build := self_backend in ['amd64', 'x64', 'x86_64', 'x86-64']
@@ -206,6 +213,52 @@ fn main() {
 		return
 	}
 	println('V built successfully as executable "${vexe_name}".')
+}
+
+// The standalone GPU driver only supports a subset of V. Keep the full
+// compiler available and use the last GPU generation for each repeat.
+fn gpu_self_build(compiler string, args []string, count int, pgo bool) ! {
+	$if !macos || !arm64 {
+		return error('requires Metal on arm64 macOS')
+	}
+	if pgo {
+		return error('profile-guided optimization is unavailable')
+	}
+	mut output := 'v_gpu'
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		match arg {
+			'-b', '-backend', '-o', '-output' {
+				i++
+				value := args[i] or { return error('missing value for ${arg}') }
+				if arg in ['-o', '-output'] {
+					output = value
+				}
+			}
+			'-b=gpu', '-backend=gpu', '-nocache', '--no-cache', '-silent' {}
+			else { return error('unsupported option ${arg}') }
+		}
+		i++
+	}
+	if output == '' || output.ends_with('.o') || output == '-' {
+		return error('expected an executable output')
+	}
+	if os.exists(output) && (os.same_file(compiler, output)!
+		|| (os.exists('v') && os.same_file('v', output)!)) {
+		return error('choose a separate output for the standalone compiler')
+	}
+	output = os.abs_path(output)
+	// VFLAGS selected the GPU backend for self. Do not pass that selection
+	// to the host compiler building the bootstrap tool.
+	run_args(['env', 'VFLAGS=', compiler, '-nocache', '-cc', 'clang', 'run', 'cmd/tools/vgpu',
+		'-o', output, 'self'])!
+	for _ in 1 .. count {
+		run_args([output, '-o', output, 'self'])!
+	}
+	if '-silent' !in args {
+		println('Built standalone Metal compiler "${output}" (V subset only).')
+	}
 }
 
 fn self_build_output(args []string) string {

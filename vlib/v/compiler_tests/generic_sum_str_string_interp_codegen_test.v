@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_generic_sum_str_is_used_for_string_interpolation() {
-	root := os.join_path(os.vtmp_dir(), 'v_generic_sum_str_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_generic_sum_str')!
 	defer { os.rmdir_all(root) or {} }
 	bin := os.join_path(root, 'v_generic_sum_str_input')
 	src := bin + '.v'
@@ -46,8 +45,7 @@ fn main() {
 }
 
 fn test_monomorphization_synthesizes_late_auto_str_helpers() {
-	root := os.join_path(os.vtmp_dir(), 'v_late_auto_str_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_late_auto_str')!
 	defer { os.rmdir_all(root) or {} }
 	vlib_dir := os.dir(os.dir(os.dir(@FILE)))
 	src := os.join_path(vlib_dir, 'toml', 'tests', 'encode_and_decode_test.v')

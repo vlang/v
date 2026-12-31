@@ -95,7 +95,7 @@ fn (mut tw Writer) write_all(data []u8) ! {
 }
 
 // tar_split_name splits `name` into ustar name and prefix fields. The reader
-// accepts at most 100 bytes of name and 131 bytes of prefix, so a split must
+// accepts at most 100 bytes of name and 155 bytes of prefix, so a split must
 // satisfy both; anything longer is rejected.
 fn tar_split_name(name string) !([]u8, []u8) {
 	if name == '' {
@@ -116,7 +116,7 @@ fn tar_split_name(name string) !([]u8, []u8) {
 		}
 		prefix_len := i
 		suffix_len := name_bytes.len - i - 1
-		if prefix_len >= 1 && prefix_len <= 131 && suffix_len >= 1 && suffix_len <= 100 {
+		if prefix_len >= 1 && prefix_len <= 155 && suffix_len >= 1 && suffix_len <= 100 {
 			return name_bytes[i + 1..].clone(), name_bytes[..i].clone()
 		}
 	}

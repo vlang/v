@@ -1,8 +1,8 @@
 import arrays.parallel
-import json2
 import os
 import v.cmdexec
 import v.tempname
+import v.compiler_tests.unbound_method_fixture
 
 fn test_production_if_conditions_keep_required_conditional_groups() {
 	root := os.join_path(os.temp_dir(), 'if_conditional_group_${os.getpid()}')
@@ -71,6 +71,8 @@ const diagnostic_v_src = os.join_path(diagnostic_v_dir, 'v.v')
 const wasm_compiler_dir = os.join_path(os.vtmp_dir(), 'v_wasm_compiler_${tempname.unique_token()}')
 
 fn testsuite_end() {
+	os.rmdir_all(match_tail_dir) or {}
+	os.rmdir_all(option_result_dir) or {}
 	os.rmdir_all(wasm_compiler_dir) or {}
 }
 
@@ -171,35 +173,24 @@ fn test_wasm_unsupported_map_helpers_report_errors() {
 	}
 }
 
-// Three things a match branch and a rune literal have to be read correctly for.
-//
-// A rune names its code point in hex, in 16- or 32-bit unicode, or in octal. The
-// duplicate-case check read only the letter after the backslash, so a line separator
-// and a form feed written as unicode escapes both came out as the letter `u`, and a
-// match over them was rejected as handling the same case twice.
-//
-// A match returned as several values can hand the whole tuple over in one branch --
-// a call that returns it -- and list the parts in another. Only the listing form was
-// recognised, so the mixture was reported as returning the type of the last element.
+const match_tail_dir = os.join_path(os.vtmp_dir(), 'v_match_tail_${tempname.unique_token()}')
 
-fn match_tail_build_and_run(root string, source string) os.Result {
-	main_v := os.join_path(root, 'main.v')
-	os.write_file(main_v, source) or { panic(err) }
-	exe := os.join_path(root, 'prog')
-	compile := os.exec([@VEXE, '-nocache', main_v, '-b', 'c', '-o', exe])
-	if compile.exit_code != 0 {
-		return compile
+// Compile on first use so either match test can run on its own.
+fn run_match_tail_case(name string) os.Result {
+	exe := os.join_path(match_tail_dir, 'prog' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(exe) {
+		os.mkdir_all(match_tail_dir) or { panic(err) }
+		main_v := os.join_path(match_tail_dir, 'main.v')
+		os.write_file(main_v, match_tail_source) or { panic(err) }
+		compile := os.exec([@VEXE, '-nocache', main_v, '-b', 'c', '-o', exe])
+		if compile.exit_code != 0 {
+			return compile
+		}
 	}
-	return os.exec([exe])
+	return os.exec([exe, name])
 }
 
-fn test_runes_spelled_as_escapes_are_distinct_match_cases() {
-	root := os.join_path(os.vtmp_dir(), 'v_rune_escape_cases_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	res := match_tail_build_and_run(root, r'const soft_break = `\u2028`
+const match_tail_source = r'const soft_break = `\u2028`
 const page_break = `\u000c`
 const column_break = `\u000b`
 const wide = `\U0001F600`
@@ -217,7 +208,7 @@ fn classify(ch rune) string {
 	}
 }
 
-fn main() {
+fn runes() {
 	println(classify(`\t`))
 	println(classify(soft_break))
 	println(classify(page_break))
@@ -229,19 +220,8 @@ fn main() {
 	println(int(octal))
 	println(int(`\e`))
 }
-')
-	assert res.exit_code == 0, res.output
-	assert res.output.trim_space().split('\n').map(it.trim_space()) == ['tab', 'br', 'page', 'column',
-		'wide', 'octal', '8232', '128512', '65', '27'], res.output
-}
 
-fn test_a_match_returning_a_tuple_may_mix_a_call_with_a_listed_pair() {
-	root := os.join_path(os.vtmp_dir(), 'v_tuple_match_tail_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	res := match_tail_build_and_run(root, 'fn stepped(a int, b f64) (int, f64) {
+fn stepped(a int, b f64) (int, f64) {
 	return a + 1, b + 1.0
 }
 
@@ -252,7 +232,7 @@ fn pick(kind int, a int, b f64) (int, f64) {
 	}
 }
 
-fn main() {
+fn tuples() {
 	x, y := pick(1, 3, 4.0)
 	println(x)
 	println(y)
@@ -260,7 +240,32 @@ fn main() {
 	println(p)
 	println(q)
 }
-')
+
+fn main() {
+	match arguments()[1] {
+		"runes" { runes() }
+		"tuples" { tuples() }
+		else { panic("unknown match case") }
+	}
+}
+'
+
+// A rune names its code point in hex, in 16- or 32-bit unicode, or in octal. The
+// duplicate-case check read only the letter after the backslash, so a line separator
+// and a form feed written as unicode escapes both came out as the letter `u`, and a
+// match over them was rejected as handling the same case twice.
+fn test_runes_spelled_as_escapes_are_distinct_match_cases() {
+	res := run_match_tail_case('runes')
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space().split('\n').map(it.trim_space()) == ['tab', 'br', 'page', 'column',
+		'wide', 'octal', '8232', '128512', '65', '27'], res.output
+}
+
+// A match returned as several values can hand the whole tuple over in one branch --
+// a call that returns it -- and list the parts in another. Only the listing form was
+// recognised, so the mixture was reported as returning the type of the last element.
+fn test_a_match_returning_a_tuple_may_mix_a_call_with_a_listed_pair() {
+	res := run_match_tail_case('tuples')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space().split('\n').map(it.trim_space()) == ['4', '5.0', '3', '4.0'], res.output
 }
@@ -272,7 +277,7 @@ fn main() {
 // passed `v -check` and then failed in the C compiler, where no `err` exists.
 const prelude = "module main
 
-import os
+// Both calls fail, but only the Result binds err in the handler.
 
 fn fails() !int {
 	return error('x')
@@ -288,14 +293,6 @@ struct Case {
 	top  string // top-level code before main
 	body string // the body of main; «err» marks the use that is checked
 	ok   bool   // whether `err` is defined at the marked use
-}
-
-struct ErrScopeDiagnostic {
-	file     string
-	line     int
-	col      int
-	severity string
-	message  string
 }
 
 const undefined_err_messages = ['undefined ident: `err`', 'undefined variable: `err`']
@@ -314,17 +311,17 @@ const cases = [
 	Case{'after_or', '', 'x := fails() or { 0 }\n\tprintln(x)\n\tprintln(«err»)', false},
 	Case{'after_nested_or', '', 'x := fails() or {\n\t\ty := fails() or { 1 }\n\t\ty\n\t}\n\tprintln(x)\n\tprintln(«err»)', false},
 	Case{'guard_then', '', 'if x := fails() {\n\t\tprintln(«err»)\n\t\tprintln(x)\n\t}', false},
-	Case{'guard_else_if', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if os.args.len > 5 {\n\t\tprintln(«err»)\n\t}', false},
-	Case{'guard_else_after_else_if', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if os.args.len > 5 {\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
-	Case{'plain_if_else', '', 'if os.args.len > 0 {\n\t\tprintln(1)\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
-	Case{'match_branch', '', 'match os.args.len {\n\t\t0 { println(«err») }\n\t\telse {}\n\t}', false},
+	Case{'guard_else_if', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if arguments().len > 5 {\n\t\tprintln(«err»)\n\t}', false},
+	Case{'guard_else_after_else_if', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if arguments().len > 5 {\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
+	Case{'plain_if_else', '', 'if arguments().len > 0 {\n\t\tprintln(1)\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
+	Case{'match_branch', '', 'match arguments().len {\n\t\t0 { println(«err») }\n\t\telse {}\n\t}', false},
 	Case{'interpolation', '', "if x := fails() {\n\t\tprintln(x)\n\t} else {\n\t}\n\tprintln('error: \${«err»}')", false},
 	// inside the blocks that name the error
 	Case{'or_block', '', 'x := fails() or {\n\t\tprintln(«err»)\n\t\t0\n\t}\n\tprintln(x)', true},
-	Case{'or_nested_block', '', 'x := fails() or {\n\t\tif os.args.len > 0 {\n\t\t\tprintln(«err»)\n\t\t}\n\t\t0\n\t}\n\tprintln(x)', true},
+	Case{'or_nested_block', '', 'x := fails() or {\n\t\tif arguments().len > 0 {\n\t\t\tprintln(«err»)\n\t\t}\n\t\t0\n\t}\n\tprintln(x)', true},
 	Case{'or_closure_capture', '', 'x := fails() or {\n\t\tf := fn [err] () {\n\t\t\tprintln(«err»)\n\t\t}\n\t\tf()\n\t\t0\n\t}\n\tprintln(x)', true},
 	Case{'guard_else', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else {\n\t\tprintln(«err»)\n\t}', true},
-	Case{'guard_else_nested', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else {\n\t\tif os.args.len > 0 {\n\t\t\tprintln(«err»)\n\t\t}\n\t}', true},
+	Case{'guard_else_nested', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else {\n\t\tif arguments().len > 0 {\n\t\t\tprintln(«err»)\n\t\t}\n\t}', true},
 	Case{'second_guard_else', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if y := maybe() {\n\t\tprintln(y)\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
 	Case{'option_guard_else', '', 'if x := maybe() {\n\t\tprintln(x)\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
 	Case{'option_or', '', 'x := maybe() or {\n\t\tprintln(«err»)\n\t\t0\n\t}\n\tprintln(x)', false},
@@ -408,26 +405,29 @@ fn run_err_scope_batch(name string, batch []Case) os.Result {
 	os.write_file(main_path, 'module main\n\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n') or {
 		panic(err)
 	}
-	return check_err_scope_source(main_path, '-json-errors')
+	// A batch can exceed the default limit of 20 errors.
+	return check_err_scope_source(main_path, '-message-limit', '1000')
+}
+
+// Group errors by fixture, retaining the line, column and first line of the message.
+fn err_scope_errors(output string) map[string][]string {
+	mut errors := map[string][]string{}
+	for line in output.split_into_lines() {
+		location, message := line.split_once(': error: ') or { continue }
+		position := os.file_name(location)
+		errors[position.all_before(':')] << position.all_after(':') + ': ' + message
+	}
+	return errors
 }
 
 // wrong_in_batch reports a wrong exit code, any error when `expected_exit` is 0, and otherwise each case of
-// `batch` without its expected error. Other errors are not reported. `result` has JSON diagnostics.
+// `batch` without its expected error. Other errors are not reported.
 fn wrong_in_batch(batch []Case, result os.Result, expected_exit int) []string {
 	mut wrong := []string{}
 	if result.exit_code != expected_exit {
 		wrong << 'exit code: expected ${expected_exit}, got ${result.exit_code}\n${result.output}'
 	}
-	mut errors := map[string][]ErrScopeDiagnostic{}
-	for line in result.output.split_into_lines() {
-		if !line.starts_with('{') {
-			continue
-		}
-		diagnostic := json2.decode[ErrScopeDiagnostic](line) or { panic(err) }
-		if diagnostic.severity == 'error' {
-			errors[os.file_name(diagnostic.file)] << diagnostic
-		}
-	}
+	errors := err_scope_errors(result.output)
 	if expected_exit == 0 {
 		wrong << errors.keys().map('${it}: expected no errors, got: ${errors[it]}')
 		return wrong
@@ -436,7 +436,7 @@ fn wrong_in_batch(batch []Case, result os.Result, expected_exit int) []string {
 		line, col := marked_position(c)
 		expected := expected_err_messages(c)
 		found := errors['err_scope_${c.name}.v']
-		if !found.any(it.line == line && it.col == col && it.message.all_before('\n') in expected) {
+		if !expected.any('${line}:${col}: ${it}' in found) {
 			wrong << '${c.name}: expected one of ${expected} at ${line}:${col}, got: ${found}'
 		}
 	}
@@ -446,7 +446,7 @@ fn wrong_in_batch(batch []Case, result os.Result, expected_exit int) []string {
 // wrong_in_program reports an accepted case that fails or prints an error, and a rejected case without its
 // expected error. Other errors of a rejected case are not reported.
 fn wrong_in_program(c Case, result os.Result) []string {
-	errors := result.output.split_into_lines().filter(it.contains(': error: '))
+	errors := err_scope_errors(result.output)
 	if c.ok {
 		if result.exit_code != 0 || errors.len > 0 {
 			return ['${c.name}: expected a successful check\n${result.output}']
@@ -455,7 +455,7 @@ fn wrong_in_program(c Case, result os.Result) []string {
 	}
 	line, col := marked_position(c)
 	expected := expected_err_messages(c)
-	if errors.any(it.all_after('main.v:${line}:${col}: error: ') in expected) {
+	if expected.any('${line}:${col}: ${it}' in errors['main.v']) {
 		return []
 	}
 	return ['${c.name}: expected one of ${expected} at ${line}:${col}, got: ${errors}']
@@ -491,25 +491,19 @@ fn wrong_names(wrong []string) []string {
 	return wrong.map(it.all_before(':'))
 }
 
-// json_diagnostic returns a line of `-json-errors` output about the file `name`.
-fn json_diagnostic(name string, line int, col int, severity string, message string) string {
-	return '{"file":"/tmp/${name}","line":${line},"col":${col},"severity":"${severity}","message":"${message}"}'
-}
-
 fn test_wrong_batch_diagnostics_are_noticed() {
 	rejected := cases.filter(it.name in ['after_guard', 'option_or'])
-	plain := json_diagnostic('err_scope_after_guard.v', 19, 10, 'error', plain_err_message)
-	option := json_diagnostic('err_scope_option_or.v', 16, 11, 'error', option_err_message +
-		'\\nmore details')
-	right := ['a line that is not JSON', plain, option].join('\n')
+	plain := '/tmp/err_scope_after_guard.v:19:10: error: ${plain_err_message}'
+	option := '/tmp/err_scope_option_or.v:16:11: error: ${option_err_message}\nmore details'
+	right := ['unrelated output', plain, option].join('\n')
 	assert wrong_in_batch(rejected, os.Result{1, right}, 1) == []
 	assert wrong_names(wrong_in_batch(rejected, os.Result{0, right}, 1)) == ['exit code']
 	wrong_lines := [
-		json_diagnostic('err_scope_option_or.v', 17, 11, 'error', option_err_message),
-		json_diagnostic('err_scope_option_or.v', 16, 12, 'error', option_err_message),
-		json_diagnostic('err_scope_option_or.v', 16, 11, 'warning', option_err_message),
-		json_diagnostic('err_scope_option_or.v', 16, 11, 'error', plain_err_message),
-		json_diagnostic('main.v', 16, 11, 'error', option_err_message),
+		option.replace('16:11', '17:11'),
+		option.replace('16:11', '16:12'),
+		option.replace('error:', 'warning:'),
+		option.replace(option_err_message, plain_err_message),
+		option.replace('err_scope_option_or.v', 'main.v'),
 	]
 	assert wrong_lines.filter(wrong_names(wrong_in_batch(rejected, os.Result{1, plain + '\n' + it}, 1)) != [
 		'option_or',
@@ -521,7 +515,7 @@ fn test_wrong_batch_diagnostics_are_noticed() {
 	assert wrong_names(wrong_in_batch(rejected, os.Result{1, ''}, 1)) == ['after_guard', 'option_or']
 
 	accepted := cases.filter(it.name in ['or_block', 'guard_else'])
-	warning := json_diagnostic('err_scope_or_block.v', 15, 11, 'warning', 'unused')
+	warning := '/tmp/err_scope_or_block.v:15:11: warning: unused'
 	assert wrong_in_batch(accepted, os.Result{0, warning}, 0) == []
 	assert wrong_names(wrong_in_batch(accepted, os.Result{0, right}, 0)) == [
 		'err_scope_after_guard.v',
@@ -576,19 +570,23 @@ fn test_custom_flags_check_each_program_by_itself() {
 	assert wrong_names(one_by_one) == ['after_guard', 'or_block', 'option_or']
 }
 
-// build_program compiles `source` as `main.v` to check instantiated generic function bodies.
-fn build_program(name string, source string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v_err_scope_build_${name}_${os.getpid()}')
-	os.mkdir_all(dir) or { panic(err) }
-	defer {
-		os.rmdir_all(dir) or {}
+const option_result_dir = os.join_path(os.vtmp_dir(), 'v_option_result_${tempname.unique_token()}')
+
+// Compile on first use so either test can run independently.
+fn run_option_result_case(name string) !os.Result {
+	exe := os.join_path(option_result_dir, 'main' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(exe) {
+		os.mkdir_all(option_result_dir)!
+		src := os.join_path(option_result_dir, 'main.v')
+		os.write_file(src, option_result_source)!
+		compile := os.exec([@VEXE, '-nocache', '-gc', 'none', '-nocolor', '-o', exe, src])
+		assert compile.exit_code == 0, compile.output
+		assert !compile.output.contains(': error: '), compile.output
 	}
-	os.write_file(os.join_path(dir, 'main.v'), source) or { panic(err) }
-	return os.exec([@VEXE, '-nocache', '-gc', 'none', '-nocolor', '-o', os.join_path(dir, 'main'),
-		os.join_path(dir, 'main.v')])
+	return os.exec([exe, name])
 }
 
-const generic_or_block = "module main
+const option_result_source = "module main
 
 import io
 
@@ -620,17 +618,45 @@ fn (mut app App) handle[T](mut reader T) {
 	}
 }
 
-fn main() {
+fn check_generic_or() {
 	mut app := App{}
 	mut r := Reader{}
 	app.handle(mut r)
+	println(app.id)
+}
+
+fn maybe(present bool) ?int {
+	if present { return 7 }
+	return none
+}
+fn check_options() {
+	assert maybe(false) == none
+	assert none == maybe(false)
+	assert maybe(true) != none
+	assert none != maybe(true)
+	assert maybe(false) == (none)
+	assert (none) != maybe(true)
+	value := maybe(true)
+	if value != none {
+		assert value != none
+		assert value != (none)
+	}
+	println('ok')
+}
+
+fn main() {
+	match arguments()[1] {
+		'generic_or' { check_generic_or() }
+		'options' { check_options() }
+		else { panic('unknown option or result case') }
+	}
 }
 "
 
 fn test_err_in_the_or_block_of_an_instance_of_a_generic_function() {
-	result := build_program('generic_or', generic_or_block)
+	result := run_option_result_case('generic_or')!
 	assert result.exit_code == 0, result.output
-	assert !result.output.contains(': error: '), result.output
+	assert result.output.trim_space() == 'x', result.output
 }
 
 struct UnwrappedNoneCase {
@@ -703,30 +729,9 @@ fn check_unwrapped_none_individually(dir string, statements []string) ! {
 }
 
 fn test_wrapped_options_still_compare_with_none() {
-	dir := os.join_path(os.vtmp_dir(), 'wrapped_none_${tempname.unique_token()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	path := os.join_path(dir, 'main.v')
-	os.write_file(path, 'fn maybe(present bool) ?int {
-	if present { return 7 }
-	return none
-}
-fn main() {
-	assert maybe(false) == none
-	assert none == maybe(false)
-	assert maybe(true) != none
-	assert none != maybe(true)
-	assert maybe(false) == (none)
-	assert (none) != maybe(true)
-	value := maybe(true)
-	if value != none {
-		assert value != none
-		assert value != (none)
-	}
-}
-')!
-	result := cmdexec.run(@VEXE, ['-gc', 'none', '-nocache', 'run', path])
+	result := run_option_result_case('options')!
 	assert result.exit_code == 0, result.output
+	assert result.output.trim_space() == 'ok', result.output
 }
 
 fn test_generic_reflection_compile_error_has_position_without_unknown_function() {
@@ -827,15 +832,7 @@ fn test_unbound_reflected_values_enforce_privacy_and_mut_arguments() {
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(root, 'main.v')
 	c_path := os.join_path(root, 'main.c')
-	os.write_file(os.join_path(root, 'sample', 'sample.v'), 'module sample
-pub struct App {
-pub mut:
- base int
-}
-pub fn (app &App) one(x int) int { return app.base + x }
-pub fn (mut app App) add(x int) int { app.base += x; return app.base }
-fn (app &App) secret(x int) int { return app.base - x }
-')!
+	os.write_file(os.join_path(root, 'sample', 'sample.v'), unbound_method_fixture.sample)!
 	os.write_file(source_path, 'import sample
 fn reflected[T](app &T) int {
  mut result := 0
@@ -854,85 +851,13 @@ fn main() { app := sample.App{}; println(reflected[sample.App](&app)) }
 	assert private_result.output.contains('method `sample.App.secret` is private'), private_result.output
 
 	check_direct_unbound_values_require_mut(root, source_path, c_path)!
-	mut commands := [][]string{}
-	for body in [
-		'import sample
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   f := T.\$method
-   _ = f(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'import sample
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   _ = (T.\$method)(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'import sample
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   fs := [T.\$method]
-   _ = fs[0](&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'import sample
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   fs := {"add": T.\$method}
-   _ = (fs["add"] or { panic("missing") })(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'import sample
-struct Holder[T] {
- @[required]
- f fn (mut T, int) int
-}
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   holder := Holder[T]{f: T.\$method}
-   _ = holder.f(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-	] {
-		invocations := if body.contains('_ = f(') {
-			[body, body.replace('_ = f(', '_ = (f)(')]
-		} else if body.contains('_ = fs[0](') {
-			[body, body.replace('_ = fs[0](', '_ = (fs[0])(')]
-		} else if body.contains('_ = holder.f(') {
-			[body, body.replace('_ = holder.f(', '_ = (holder.f)(')]
-		} else {
-			[body]
-		}
-		for invocation in invocations {
-			path := os.join_path(root, 'missing_mut_${commands.len}.v')
-			output := os.join_path(root, 'missing_mut_${commands.len}.c')
-			os.write_file(path, invocation + '\n')!
-			commands << [@VEXE, '-no-retry-compilation', '-nocache', '-o', output, path]
-		}
-	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
-	for i, missing_mut in results {
-		assert missing_mut.exit_code != 0, '${commands[i].last()}: ${missing_mut.output}'
-		assert missing_mut.output.contains('is `mut`, so use'), missing_mut.output
-	}
+
+	failures := unbound_method_fixture.missing_mut_failures(root, [
+		'-no-retry-compilation',
+		'-nocache',
+	])!
+	assert failures.len == 0, failures.join('\n')
+
 	os.write_file(source_path, 'import sample
 struct Holder[T] {
  @[required]

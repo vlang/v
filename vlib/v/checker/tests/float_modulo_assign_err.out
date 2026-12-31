@@ -1,0 +1,27 @@
+vlib/v/checker/tests/float_modulo_assign_err.vv:5:2: error: float modulo not allowed, use math.fmod() instead
+    3 | fn main() {
+    4 |     mut a := 1.5
+    5 |     a %= 1.0
+      |     ^
+    6 |     mut b := f32(2)
+    7 |     b %= 1
+vlib/v/checker/tests/float_modulo_assign_err.vv:7:2: error: float modulo not allowed, use math.fmod() instead
+    5 |     a %= 1.0
+    6 |     mut b := f32(2)
+    7 |     b %= 1
+      |     ^
+    8 |     mut c := 3
+    9 |     c %= 1.5
+vlib/v/checker/tests/float_modulo_assign_err.vv:9:7: error: cannot assign to `c`: expected `int`, not `float literal`
+    7 |     b %= 1
+    8 |     mut c := 3
+    9 |     c %= 1.5
+      |          ~~~
+   10 |     mut d := Ratio(4)
+   11 |     d %= Ratio(2)
+vlib/v/checker/tests/float_modulo_assign_err.vv:11:2: error: float modulo not allowed, use math.fmod() instead
+    9 |     c %= 1.5
+   10 |     mut d := Ratio(4)
+   11 |     d %= Ratio(2)
+      |     ^
+   12 | }

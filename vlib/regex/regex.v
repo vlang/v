@@ -326,8 +326,11 @@ pub mut:
 	log_func FnLog = simple_log // log function, can be customized by the user
 	query    string // query string
 mut:
-	literal_only bool   // true when prog is a pure sequence of ASCII literal characters
-	literal      string // exact bytes to match when literal_only is true
+	custom_group_max        bool
+	custom_group_max_nested bool
+	pattern_anchors         int    // ^ and $ from the current pattern, separate from caller flags
+	literal_only            bool   // true when prog is a pure sequence of ASCII literal characters
+	literal                 string // exact bytes to match when literal_only is true
 }
 
 // Reset RE object
@@ -406,7 +409,7 @@ const bsls_validator_array = [
 
 // these chars are escape if preceded by a \
 const bsls_escape_list = [`\\`, `|`, `.`, `:`, `*`, `+`, `-`, `{`, `}`, `[`, `]`, `(`, `)`, `?`,
-	`^`, `!`]
+	`^`, `$`, `!`]
 
 enum BSLS_parse_state {
 	start
@@ -553,67 +556,38 @@ enum CharClass_parse_state {
 	finish
 }
 
-fn (re &RE) get_char_class(pc int) string {
-	buf := []u8{len: (re.cc.len)}
-	mut buf_ptr := unsafe { &u8(&buf) }
+// Tokens store UTF-8 bytes packed in a rune, not Unicode code points.
+fn write_query_char(mut out strings.Builder, ch rune, in_class bool) {
+	if (in_class && ch in [`-`, `]`, `^`, `\\`]) || (!in_class && ch in bsls_escape_list) {
+		out.write_u8(`\\`)
+	}
+	for shift := 24; shift > 0; shift -= 8 {
+		b := u8(u32(ch) >> shift)
+		if b != 0 {
+			out.write_u8(b)
+		}
+	}
+	out.write_u8(u8(ch))
+}
 
+fn (re &RE) get_char_class(pc int) string {
+	mut out := strings.new_builder(16)
 	mut cc_i := re.prog[pc].cc_index
-	mut i := 0
-	mut tmp := 0
 	for cc_i >= 0 && cc_i < re.cc.len && re.cc[cc_i].cc_type != cc_end {
-		if re.cc[cc_i].cc_type == cc_bsls {
-			unsafe {
-				buf_ptr[i] = `\\`
-				i++
-				buf_ptr[i] = u8(re.cc[cc_i].ch0)
-				i++
-			}
-		} else if re.cc[cc_i].ch0 == re.cc[cc_i].ch1 {
-			tmp = 3
-			for tmp >= 0 {
-				x := u8((re.cc[cc_i].ch0 >> (tmp * 8)) & 0xFF)
-				if x != 0 {
-					unsafe {
-						buf_ptr[i] = x
-						i++
-					}
-				}
-				tmp--
-			}
+		entry := re.cc[cc_i]
+		if entry.cc_type == cc_bsls {
+			out.write_u8(`\\`)
+			out.write_u8(u8(entry.ch0))
 		} else {
-			tmp = 3
-			for tmp >= 0 {
-				x := u8((re.cc[cc_i].ch0 >> (tmp * 8)) & 0xFF)
-				if x != 0 {
-					unsafe {
-						buf_ptr[i] = x
-						i++
-					}
-				}
-				tmp--
-			}
-			unsafe {
-				buf_ptr[i] = `-`
-				i++
-			}
-			tmp = 3
-			for tmp >= 0 {
-				x := u8((re.cc[cc_i].ch1 >> (tmp * 8)) & 0xFF)
-				if x != 0 {
-					unsafe {
-						buf_ptr[i] = x
-						i++
-					}
-				}
-				tmp--
+			write_query_char(mut out, entry.ch0, true)
+			if entry.cc_type == cc_int {
+				out.write_u8(`-`)
+				write_query_char(mut out, entry.ch1, true)
 			}
 		}
 		cc_i++
 	}
-	unsafe {
-		buf_ptr[i] = u8(0)
-	}
-	return unsafe { tos_clone(buf_ptr) }
+	return out.str()
 }
 
 @[direct_array_access]
@@ -727,29 +701,25 @@ fn (mut re RE) parse_char_class(in_txt string, in_i int) (int, int, u32) {
 		// println("CC #${i:3d} ch: ${ch:c}")
 
 		// negation
-		if status == .start && ch == `^` {
+		if i == in_i && ch == `^` {
 			cc_type = u32(ist_char_class_neg)
 			i += char_len
 			continue
 		}
 
-		// A leading or trailing minus is a literal, rather than a range separator.
-		//
-		// And so is a minus that follows a *completed* range. In `[a-z-0-9]` the
-		// second `-` has no single character to start a range from - `a-z` is a
-		// range, not a char - so taking it as a separator makes the range-end
-		// branch below overwrite `cc[tmp_index-1]` with an empty interval:
-		// `a-z` becomes `a..0`, and the class silently stops matching the letters
-		// it is made of.
-		//
-		// The condition reads the entry this class has written so far, bounded by
-		// `res_index` so it can never see the previous class's entries. Real PCRE2
-		// and Python both treat this minus as a literal.
+		// A closing bracket before the first member would make an empty class.
+		if status == .start && ch == `]` {
+			return err_syntax_error, 0, u32(0)
+		}
+
+		// A leading or trailing minus is literal. A shorthand class or completed
+		// range cannot start another range either. Keep the minus literal in
+		// `[\d-z]` and `[a-z-0-9]` so the next range cannot overwrite that entry.
 		if ch == `-` && (status == .start
 			|| (status == .in_char && i + char_len < in_txt.len
 				&& in_txt[i + char_len] == `]`)
 			|| (status == .in_char && tmp_index > res_index
-				&& re.cc[tmp_index - 1].cc_type == cc_int)) {
+				&& re.cc[tmp_index - 1].cc_type in [cc_int, cc_bsls])) {
 			re.cc[tmp_index].cc_type = cc_char
 			re.cc[tmp_index].ch0 = char_tmp
 			re.cc[tmp_index].ch1 = char_tmp
@@ -819,10 +789,27 @@ fn (mut re RE) parse_char_class(in_txt string, in_i int) (int, int, u32) {
 
 		// check range end
 		if status == .separator && ch != `]` && ch != `-` {
+			mut endpoint := char_tmp
+			i += char_len
+			if ch == `\\` {
+				if i >= in_txt.len {
+					return err_syntax_error, 0, u32(0)
+				}
+				escaped, length := re.get_char(in_txt, i)
+				for validator in bsls_validator_array {
+					if escaped == validator.ch {
+						return err_syntax_error, 0, u32(0)
+					}
+				}
+				endpoint = escaped
+				i += length
+			}
+			if endpoint < re.cc[tmp_index - 1].ch0 {
+				return err_syntax_error, 0, u32(0)
+			}
 			status = .in_char
 			re.cc[tmp_index - 1].cc_type = cc_int
-			re.cc[tmp_index - 1].ch1 = char_tmp
-			i += char_len
+			re.cc[tmp_index - 1].ch1 = endpoint
 			continue
 		}
 
@@ -875,8 +862,8 @@ fn (re &RE) parse_quantifier(in_txt string, in_i int) (int, int, int, bool) {
 		}
 		// println("${ch:c} status: ${status}")
 
-		// exit on no compatible char with {} quantifier
-		if utf8util_char_len(ch) != 1 {
+		// After the closing brace, only check for an optional `?`.
+		if status != .gredy_parse && utf8util_char_len(ch) != 1 {
 			return err_syntax_error, i, 0, false
 		}
 
@@ -1065,8 +1052,8 @@ fn (re &RE) parse_groups(in_txt string, in_i int) (int, bool, bool, string, int)
 			return 0, true, false, name, i
 		}
 
-		// error on name group
-		if status == .p_in_name {
+		// Once (?P starts a named group, only a complete <name> is valid.
+		if status in [.p_status, .p_start, .p_in_name] {
 			return -2, true, false, name, i
 		}
 
@@ -1080,11 +1067,52 @@ fn (re &RE) parse_groups(in_txt string, in_i int) (int, bool, bool, string, int)
 
 const quntifier_chars = [rune(`+`), `*`, `?`, `{`]
 
+// prepare_compile clears the previous program, including partially compiled tokens.
+fn (mut re RE) prepare_compile(size int) {
+	if re.prog.len <= size {
+		// Remember overrides even when a later capacity matches the custom limit.
+		previous_limit := (re.prog.len - 1) >> 1
+		if re.group_max != previous_limit {
+			re.custom_group_max = true
+		} else if !re.custom_group_max {
+			re.group_max = size >> 1
+		}
+		if re.group_max_nested != previous_limit {
+			re.custom_group_max_nested = true
+		} else if !re.custom_group_max_nested {
+			re.group_max_nested = size >> 1
+		}
+		re.prog = []Token{len: size + 1}
+	} else if re.query.len > 0 {
+		for i in 0 .. int_min(re.prog.len, re.query.len + 1) {
+			re.prog[i] = Token{}
+		}
+	}
+	if re.cc.len < size {
+		re.cc = []CharClass{len: size}
+	}
+	if re.group_stack.len < re.group_max_nested || re.group_data.len < re.group_max_nested {
+		re.group_stack = []int{len: re.group_max_nested, init: -1}
+		re.group_data = []int{len: re.group_max_nested, init: -1}
+	}
+	re.prog_len = 0
+	re.cc_index = 0
+	re.group_count = 0
+	re.groups.clear()
+	re.group_map.clear()
+	re.group_csave.clear()
+	re.state_list.clear()
+	re.pattern_anchors = 0
+	re.literal_only = false
+	re.literal = ''
+}
+
 //
 // main compiler
 //
 // compile return (return code, index) where index is the index of the error in the query string if return code is an error code
 fn (mut re RE) impl_compile(in_txt string) (int, int) {
+	re.prepare_compile(in_txt.len)
 	mut i := 0 // input string index
 	mut pc := 0 // program counter
 
@@ -1113,26 +1141,24 @@ fn (mut re RE) impl_compile(in_txt string) (int, int) {
 		// check special cases: $ ^
 		//
 		if char_len == 1 && i == 0 && u8(char_tmp) == `^` {
-			re.flag |= f_ms
+			re.pattern_anchors |= f_ms
 			i = i + char_len
 			continue
 		}
 		if char_len == 1 && i == (in_txt.len - 1) && u8(char_tmp) == `$` {
-			re.flag |= f_me
+			re.pattern_anchors |= f_me
 			i = i + char_len
 			continue
 		}
 
 		// ist_group_start
 		if char_len == 1 && pc >= 0 && u8(char_tmp) == `(` {
-			// check max groups allowed
-			if group_count > re.group_max {
-				return err_groups_overflow, i + 1
-			}
 			group_stack_index++
-
-			// check max nested groups allowed
-			if group_stack_index > re.group_max_nested {
+			// More open groups than pairs that can fit cannot be balanced.
+			if group_stack_index >= in_txt.len >> 1 {
+				return err_group_not_balanced, i + 1
+			}
+			if group_stack_index >= re.group_max_nested {
 				return err_groups_max_nested, i + 1
 			}
 
@@ -1164,6 +1190,9 @@ fn (mut re RE) impl_compile(in_txt string) (int, int) {
 				}
 			}
 
+			if group_count >= re.group_max {
+				return err_groups_overflow, i + 1
+			}
 			group_stack_txt_index[group_stack_index] = i
 			group_stack[group_stack_index] = pc
 
@@ -1366,30 +1395,17 @@ fn (mut re RE) impl_compile(in_txt string) (int, int) {
 					pc = pc + 1
 					continue
 				}
-				// hex char
-				// this code can mange up to \x for 32 bit
-				// at the present time only 8/16 bit are used
+				// Each pair of hex digits emits one byte, including leading zeroes.
 				else if bsls_index == -2 {
-					mut value := hex_res
-					mut value_list := []u32{cap: 4}
-					mut count := 0
-					for value > 0 {
-						value_list << value & 0xFF
-						value = value >> 8
-						count++
-					}
-
-					count--
-					for count >= 0 {
+					byte_count := (tmp - 2) / 2
+					for remaining := byte_count - 1; remaining >= 0; remaining-- {
 						re.prog[pc].ist = ist_simple_char
-						re.prog[pc].ch = value_list[count]
-						re.prog[pc].ch_len = u8(char_len)
+						re.prog[pc].ch = (hex_res >> (remaining * 8)) & 0xff
+						re.prog[pc].ch_len = 1
 						re.prog[pc].rep_min = 1
 						re.prog[pc].rep_max = 1
-						re.prog[pc].flag = 1 // state a byte char
-						// println("char: ${char_tmp:c}")
-						pc = pc + 1
-						count--
+						re.prog[pc].flag = 1
+						pc++
 					}
 					i = i + tmp
 					continue
@@ -1798,11 +1814,11 @@ pub fn (re &RE) get_code() string {
 	return res.str()
 }
 
-// get_query return a string with a reconstruction of the query starting from the regex program code
+// get_query reconstructs the pattern from the compiled program, escaping literal metacharacters.
 pub fn (re &RE) get_query() string {
 	mut res := strings.new_builder(re.query.len * 2)
 
-	if (re.flag & f_ms) != 0 {
+	if ((re.flag | re.pattern_anchors) & f_ms) != 0 {
 		res.write_string('^')
 	}
 
@@ -1873,10 +1889,7 @@ pub fn (re &RE) get_query() string {
 		// char alone
 		if ch == ist_simple_char {
 			if tk.flag == 0 {
-				if u8(ch) in bsls_escape_list {
-					res.write_string('\\')
-				}
-				res.write_string('${tk.ch:c}')
+				write_query_char(mut res, tk.ch, false)
 			} else {
 				res.write_string('\\x${tk.ch:02x}')
 			}
@@ -1903,7 +1916,7 @@ pub fn (re &RE) get_query() string {
 		}
 		i++
 	}
-	if (re.flag & f_me) != 0 {
+	if ((re.flag | re.pattern_anchors) & f_me) != 0 {
 		res.write_string('$')
 	}
 

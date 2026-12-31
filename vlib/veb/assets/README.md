@@ -3,6 +3,9 @@
 The asset manager for veb. You can use this asset manager to minify CSS and JavaScript files,
 combine them into a single file and to make sure the asset you're using exists.
 
+When two include names share a minified file, refreshing one keeps the old file available
+until the last name using it is refreshed.
+
 ## Usage
 
 Add `AssetManager` to your App struct to use the asset manager.
@@ -51,6 +54,7 @@ Will generate
 
 To add an asset use the `add` method. You must specify the path of the asset and what its
 include name will be: the name that you will use in templates.
+Adding the same type and include name again replaces that entry in its original bundle position.
 
 **Example:**
 
@@ -62,7 +66,8 @@ app.am.add(.css, 'css/main.css', 'main.css')
 ### Minify and Combine assets
 
 If you want to minify each asset you must set the `minify` field and specify the cache
-folder. Each assest you add is minifed and outputted in `cache_dir`.
+folder. Each asset is minified and written to `cache_dir`. The JavaScript minifier keeps line
+breaks between statements and preserves whitespace inside multiline template literals.
 
 **Example:**
 

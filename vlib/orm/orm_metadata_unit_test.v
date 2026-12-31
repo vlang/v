@@ -562,6 +562,21 @@ fn test_parse_query_conditions_and_or_shorthand() {
 	assert where.is_and == [true, false]
 }
 
+struct InvoiceConditionModel {
+	invoice_no int @[sql: 'INVOICE_NO']
+}
+
+fn test_parse_query_conditions_accepts_column_names_starting_with_in() {
+	meta := struct_meta[InvoiceConditionModel]()
+	table := table_from_struct_meta('InvoiceConditionModel', meta, [])
+	mut where := QueryData{}
+	parse_query_conditions('INVOICE_NO = ?', [Primitive(5)], meta, meta.map(sql_field_name(it)),
+		table, 'test', mut where)!
+	assert where.fields == ['INVOICE_NO']
+	assert where.kinds == [OperationKind.eq]
+	assert where.data == [Primitive(5)]
+}
+
 fn test_prepare_query_fills_fields_exprs_and_types() {
 	meta := struct_meta[MetaModel]()
 	table := table_from_struct_meta('MetaModel', meta, [])

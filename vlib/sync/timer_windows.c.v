@@ -18,7 +18,7 @@ fn timer_thread_entry(args_ptr voidptr) u32 {
 	return 0
 }
 
-fn start_timer(duration time.Duration, output chan time.Time, stop chan chan bool, done chan bool) {
+fn start_timer(duration time.Duration, output chan time.Time, stop chan bool, done chan bool) {
 	args := new_timer_thread_args(duration, output, stop, done)
 	result := C.v_sync_thread_create_detached(voidptr(timer_thread_entry), voidptr(args))
 	if result != 0 {

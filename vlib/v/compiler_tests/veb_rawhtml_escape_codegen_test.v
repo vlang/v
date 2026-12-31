@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // A `$veb.html()` template interpolation is rendered by `veb.filter_html`, which emits a
 // trusted `veb.RawHtml` value verbatim but HTML-escapes everything else. A user-defined
@@ -8,8 +8,7 @@ import v.tempname
 // arg must therefore stay the caller's own alias rather than merging into veb's `RawHtml`
 // specialization.
 fn test_filter_html_only_trusts_veb_rawhtml() {
-	root := os.join_path(os.vtmp_dir(), 'v_rawhtml_escape_${tempname.unique_token()}_project')
-	os.mkdir(root)!
+	root := testdir.create('v_rawhtml_escape_project')!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'rawesc' }\n") or { panic(err) }
 	source := "module main\n\nimport veb\n\ntype RawHtml = string\n\nfn main() {\n\ttrusted := veb.RawHtml('<b>ok</b>')\n\tuntrusted := RawHtml('<script>x</script>')\n\tplain := '<i>p</i>'\n\tprintln(veb.filter_html(trusted))\n\tprintln(veb.filter_html(untrusted))\n\tprintln(veb.filter_html(plain))\n}\n"

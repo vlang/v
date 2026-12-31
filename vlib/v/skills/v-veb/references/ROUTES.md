@@ -52,6 +52,45 @@ A method plus a path, for the cases where the default path is wrong:
 pub fn (mut app App) upload(mut ctx Context) veb.Result { ... }
 ```
 
+## Exposing a route as an MCP tool
+
+`@[McpTool(...)]` marks a route handler as an MCP tool. The route keeps
+serving HTTP; `veb.register_mcp_tools` additionally exposes it as a tool on
+an `mcp.Server`. The tool name defaults to the handler name, the description
+to the positional value, and the input schema to one required property per
+non-context handler parameter. Only handlers returning `veb.Result` or
+`!veb.Result` are registered; a marked handler with another return type is a
+registration error.
+
+```v ignore
+@['/users/:id'; get; McpTool('Fetch a user by id', name: 'get_user')]
+pub fn (mut app App) user(mut ctx Context, id string) veb.Result {
+	return ctx.json(User{id: id})
+}
+```
+
+Register every marked handler before serving MCP:
+
+```v ignore
+mut server := mcp.new_server(name: 'shop', version: '1.0.0')
+veb.register_mcp_tools[App, Context](mut server, app)!
+```
+
+Supply each required argument by name with the JSON type shown in the schema.
+For example, the `id` above is a string.
+
+```v
+import mcp
+
+fn fetch_user(mut client mcp.Client) !mcp.ToolResult {
+	return client.call_tool('get_user', '{"id":"42"}')
+}
+```
+
+The tool handler is invoked directly with a zero-value context and the
+`tools/call` arguments bound by parameter name, so veb middleware does not
+run. A handler response with status >= 400 is reported as `isError`.
+
 ## The handler signature
 
 ```v ignore

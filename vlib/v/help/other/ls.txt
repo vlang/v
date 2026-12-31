@@ -22,3 +22,7 @@ Options:
   -h, --help           Show this updater's help text. To show the help text for
                        the language server's, pass the `--ls` flag before it.
   --version            output version information and exit
+
+Use --install -p PATH to install a local executable in a new or existing VLS directory.
+Release updates select the host architecture and keep the installed binary during downloads.
+A failed source update stops before compilation. --check prints the path as stored.
