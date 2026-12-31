@@ -409,7 +409,7 @@ pub fn (r Record) srv_target() !string {
 }
 
 // txt_entries decodes TXT key/value pairs. Entries without `=` map to an
-// empty string.
+// empty string. Strings with an empty key are ignored (RFC 6763, section 6.4).
 pub fn (r Record) txt_entries() !map[string]string {
 	if r.rtype != rtype_txt {
 		return error('mdns: record is not a TXT')
@@ -428,7 +428,10 @@ pub fn (r Record) txt_entries() !map[string]string {
 			continue
 		}
 		eq := text.index_u8(`=`)
-		if eq >= 0 {
+		if eq == 0 {
+			continue
+		}
+		if eq > 0 {
 			entries[text[..eq]] = text[eq + 1..]
 		} else {
 			entries[text] = ''
