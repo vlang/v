@@ -24692,7 +24692,8 @@ fn (mut tc TypeChecker) ownership_mark_from_return_param(lhs_name string, call_i
 		}
 		if tc.ownership_type_requires_destruction(return_type)
 			&& (tc.ownership_drop_target_for_type_name(return_type.source_type_id()) == none
-				|| tc.ownership_custom_drops_have_clone(return_type))
+				|| tc.ownership_custom_drops_have_clone(return_type)
+				|| tc.ownership_option_payload_has_clone(return_type))
 			&& tc.ownership_borrowed_copy_missing_clone(call_id, return_type) == none {
 			tc.ownership_state().borrowed_projection_actions[int(call_id)] = .clone_value
 			tc.ownership_mark_owned(lhs_name, return_type, pos)
@@ -27939,6 +27940,18 @@ pub fn (tc &TypeChecker) ownership_expr_is_owned_string_range(id flat.NodeId) bo
 	return node.kind == .index && node.value == 'range'
 		&& unalias_type(tc.resolve_type(clean_id)) is String
 		&& !tc.ownership_string_range_is_borrowed(clean_id)
+}
+
+// ownership_option_payload_has_clone is ownership_custom_drops_have_clone for the payload of an
+// option or a result. A string payload has its own copy rules.
+fn (tc &TypeChecker) ownership_option_payload_has_clone(typ Type) bool {
+	clean := unalias_type(typ)
+	payload := match clean {
+		OptionType { clean.base_type }
+		ResultType { clean.base_type }
+		else { return false }
+	}
+	return tc.ownership_custom_drops_have_clone(payload)
 }
 
 // ownership_custom_drops_have_clone reports whether every user-defined destructor that a
