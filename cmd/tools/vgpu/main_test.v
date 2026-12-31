@@ -1209,6 +1209,57 @@ fn main() {
 	}
 }
 
+fn test_metal_fixed_array_rows_and_bit_masks() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_rows_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'strings', 'levenshtein_pairs.v'))!
+		step := source_block(src, 'fn lev_pair_step(')!
+		os.write_file(input, 'module main\n' + step + '
+const rows = 16
+const lanes = 8
+fn set(mut a [rows][lanes]u64, v u64) { a[3][2] = v }
+fn get(a [16][8]u64, i int, j int) u64 { return a[i][j] }
+fn main() {
+	mut pos := [16][8]u64{init: [8]u64{init: ~u64(0)}}
+	mut neg := [rows][lanes]u64{}
+	p, m, plus, minus := lev_pair_step(pos[3][2], neg[3][2], u64(1), u64(0), u64(0))
+	set(mut pos, p)
+	neg[3][2] = m
+	println(get(pos, 3, 2))
+	println(neg[3][2])
+	println(plus)
+	println(minus)
+	println(pos[2][2])
+	println(neg[2][2])
+	println(i32(-8) >> 1)
+	mut a := [32][64]i32{init: [64]i32{init: -1}}
+	a[31][63] = 23
+	println(a.len)
+	println(a[31].len)
+	println(a[31][63])
+	println(a[31][62])
+	println(a[30][63])
+	println(~u8(1))
+}')!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '18446744073709551614\n1\n1\n1\n18446744073709551615\n0\n-4\n32\n64\n23\n-1\n-1\n254'
+		for invalid in ['a := [33][1]int{}', 'a := [1][65]int{}', 'a := [1][0]int{}',
+			'a := [2][3]int{init: [2]int{}}', 'a := [2][3]int{} a[0][1] = 1',
+			'mut a := [2][3]int{} a[0][1] = true', 'a := [2]int{init: true}', 'println(~true)',
+			'println(u64(1) >> 64)', 'println(i32(1) >> 32)'] {
+			os.write_file(input, 'fn main() { ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_pipe_and_fixed_i32_arrays() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_pipe_${os.getpid()}')

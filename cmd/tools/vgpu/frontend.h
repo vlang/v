@@ -34,7 +34,7 @@ struct Input {
 
 enum Kind {
     Eof = 0, Name = 256, Number, FloatLit, StringLit, RuneLit, Bad, Declare, Eq, Ne, Le, Ge,
-    Inc, Dec, AddAssign, SubAssign, OrAssign, And, Or, Append, Arrow
+    Inc, Dec, AddAssign, SubAssign, OrAssign, And, Or, Append, ShiftRight, Arrow
 };
 
 GPU bool digit(uint c) { return c >= '0' && c <= '9'; }
@@ -113,6 +113,7 @@ GPU bool tokenize(Input b, uint begin, uint end) {
         else if (c == '|' && s[p] == '|') { p++; k = Or; }
         else if (c == '<' && s[p] == '-') { p++; k = Arrow; }
         else if (c == '<' && s[p] == '<') { p++; k = Append; }
+        else if (c == '>' && s[p] == '>') { p++; k = ShiftRight; }
         else if (s[p] == '=') {
             switch (c) {
                 case ':': k = Declare; break;
@@ -343,7 +344,7 @@ enum ValueType {
     Record = AliasBase + (U64 + 1) * SumBase, Reference = 1 << 23, ArrayUnit = 1 << 24,
     StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (10 << 16),
-    FixedUnit = 1 << 15,
+    FixedUnit = 1 << 15, MatrixBase = FixedBase + 11 * FixedUnit,
     Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, NamedPointer
 };
 
@@ -359,11 +360,16 @@ GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
 GPU bool named_bytes(uint type) { return type >= ByteArrayBase && type < ByteArrayBase + 65536; }
 // Fixed arrays fit between the optional enum and enum array ranges.
 static_assert(FixedBase >= ArrayUnit + OptionalEnum + SumBase &&
-              FixedBase + 11 * FixedUnit <= ArrayUnit + EnumBase, "array type overlap");
+              MatrixBase + FixedUnit <= ArrayUnit + EnumBase, "array type overlap");
+
+// The last fixed-array tag packs a scalar tag, six column bits and
+// five row bits. Indexing the outer array recovers an ordinary fixed row.
+GPU bool matrix_type(uint type) { return type >= MatrixBase && type < MatrixBase + FixedUnit; }
 
 GPU uint fixed_length(uint type) {
+    if (matrix_type(type)) return (type & 31) + 1;
     // Store length minus one below the element tag.
-    return type >= FixedBase && type < FixedBase + 11 * FixedUnit ? (type & (FixedUnit-1)) + 1 : 0;
+    return type >= FixedBase && type < MatrixBase ? (type & (FixedUnit-1)) + 1 : 0;
 }
 
 GPU uint fixed_tag(uint type) {
@@ -387,6 +393,8 @@ GPU bool fixed_i32(uint type) {
 }
 
 GPU uint element_type(uint type) {
+    if (matrix_type(type))
+        return FixedBase + ((type - MatrixBase) >> 11) * FixedUnit + ((type >> 5) & 63);
     if (type == ArrayUnit + OpaqueSlot) return Opaque;
     if (fixed_length(type)) {
         switch ((type - FixedBase) / FixedUnit) {
@@ -615,6 +623,27 @@ GPU bool string_map(Input b, uint i) {
            word(b, i+2, "string") && b.tokens[i+3].kind == ']';
 }
 
+GPU uint fixed_dimension(Input b, uint i, uint file) {
+    Token n = b.tokens[i+1];
+    if (n.kind == Name) {
+        // Array dimensions must be available while signatures are indexed.
+        uint slot = function_slot(b, i+1, file_module(b, file), false);
+        if (slot == table_size(b) || !b.object[slot]) return 0;
+        Function size = b.functions[b.object[slot]-1];
+        if (size.kind != ConstantDecl || size.end != size.body+1 ||
+            b.tokens[size.body].kind != Number) return 0;
+        n = b.tokens[size.body];
+    }
+    if (n.kind != Number) return 0;
+    uint count = 0;
+    for (uint p = n.start; p < n.end; p++) {
+        if (!digit(b.src[p])) return 0;
+        count = count * 10 + b.src[p] - '0';
+        if (count > FixedUnit) return 0;
+    }
+    return count;
+}
+
 GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     uint marker = b.tokens[i].kind;
     if (!external && callback_type(marker)) {
@@ -628,27 +657,22 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     }
     if (!external && b.tokens[i].kind == '[' && b.tokens[i+2].kind == ']' &&
         (b.tokens[i+1].kind == Number || b.tokens[i+1].kind == Name)) {
-        uint elem = fixed_element(b, i+3);
-        if (elem != Int && !fixed_tag(elem)) { i = start; return Void; }
-        Token n = b.tokens[i+1];
-        if (n.kind == Name) {
-            // Array dimensions must be available while signatures are indexed.
-            uint slot = function_slot(b, i+1, file_module(b, file), false);
-            if (slot == table_size(b) || !b.object[slot]) { i = start; return Void; }
-            Function size = b.functions[b.object[slot]-1];
-            if (size.kind != ConstantDecl || size.end != size.body+1 ||
-                b.tokens[size.body].kind != Number) { i = start; return Void; }
-            n = b.tokens[size.body];
+        uint rows = fixed_dimension(b, i, file);
+        bool matrix = b.tokens[i+3].kind == '[';
+        uint elem = fixed_element(b, i + (matrix ? 6 : 3));
+        if (!rows || rank == 32 || (elem != Int && !fixed_tag(elem))) { i = start; return Void; }
+        if (matrix) {
+            uint cols = b.tokens[i+5].kind == ']' ? fixed_dimension(b, i+3, file) : 0;
+            if (!cols || cols > 64 || rows > 32 || elem == OpaqueSlot || elem == ThreadBase) {
+                i = start;
+                return Void;
+            }
+            i += 7;
+            return rank*ArrayUnit + MatrixBase + (fixed_tag(elem) / FixedUnit << 11) +
+                   ((cols-1) << 5) + rows-1;
         }
-        uint count = 0;
-        for (uint p = n.start; p < n.end; p++) {
-            if (!digit(b.src[p])) { i = start; return Void; }
-            count = count * 10 + b.src[p] - '0';
-            if (count > FixedUnit) { i = start; return Void; }
-        }
-        if (!count || rank == 32) { i = start; return Void; }
         i += 4;
-        return rank*ArrayUnit + FixedBase + fixed_tag(elem) + count - 1;
+        return rank*ArrayUnit + FixedBase + fixed_tag(elem) + rows - 1;
     }
     bool map = !external && word(b, i, "map") && b.tokens[i+1].kind == '[' &&
                b.tokens[i+2].kind == Name && b.tokens[i+3].kind == ']';

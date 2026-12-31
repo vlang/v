@@ -106,8 +106,9 @@ build defines. Use explicit input files when other build selectors are needed.
   signedness. The types `i64`, `uint` and `u64` also use 64 bits. Byte, 16-bit and `i32`
   arithmetic wrap at the selected width. Mixed `int` and `i32` operations widen to `int`.
   Mixed `u32` and `u64` operations widen to `u64`.
-  Arithmetic, bitwise `&`, `|` and `^`, comparisons, `!`, short-circuit `&&` and `||` are supported.
-  Use `|=` for bit masks and `<<` with a literal shift count below the 32- or 64-bit width.
+  Arithmetic, bitwise `&`, `|`, `^` and `~`, comparisons, `!`, short-circuit `&&` and `||` work.
+  Use `|=` for bit masks. Shifts `<<` and `>>` take a literal count below the 32- or 64-bit width.
+  Signed right shifts extend the sign bit.
 - `f32` and `f64` support casts, unary minus, `+`, `-`, `*`, `/` and comparisons.
   The GPU rounds decimal literals such as `0.5` and `1.25e-2` to the nearest binary value.
   The digits before scaling and the scaled numerator and denominator must fit in `u64`.
@@ -201,6 +202,11 @@ build defines. Use explicit input files when other build selectors are needed.
   Use `unsafe { [4096]voidptr{} }` for null pointers.
   Use `[3]int{}` to zero-initialize an array or `[-1, -1, -1]!` for a literal of up to
   4095 elements. Slicing produces a dynamic array.
+  Two-dimensional fixed arrays of the listed integers, booleans and strings support up to
+  32 rows and 64 columns. Use `[16][8]u64{}` for zeroes or
+  `[16][8]u64{init: [8]u64{init: ~u64(0)}}` for all ones. The initializer runs once per element.
+  Each row has separate storage. Assign individual elements with `a[row][column] = value`.
+  Both indices are bounds checked. Whole-row assignment is unsupported.
   For fixed `u64` arrays, `unsafe { voidptr(&words[0]) }` passes a bounds-checked element
   address to native code. Fixed `i32` arrays use four bytes per element, so a mutable
   `[2]i32{}` can receive two descriptors from `C.pipe(&fds[0])`.

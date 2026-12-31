@@ -67,14 +67,14 @@ GPU void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, DerefSum, Receive, Capacity, Group, Selected, UnsafeExpr, TakeAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, RequiredFields, Instance, CastValue, Contains, NotContains };
+enum { Negate = 512, Not, Complement, DerefSum, Receive, Capacity, FillArray, Group, Selected, UnsafeExpr, TakeAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, RequiredFields, Instance, CastValue, Contains, NotContains };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
         case And: return 2;
         case Contains: case NotContains: case Eq: case Ne: case '<': case '>': case Le: case Ge: return 3;
         case '+': case '-': case '|': case '^': return 4;
-        case '*': case '/': case '%': case '&': case Append: return 5;
+        case '*': case '/': case '%': case '&': case Append: case ShiftRight: return 5;
         default: return 0;
     }
 }
@@ -320,6 +320,11 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
     if (op == Negate && float_type(c.type)) {
         pop_value(c, 0);
         emit(c, c.type == F64 ? 0xd2410000 : 0x52010000); // flip the IEEE sign bit
+    } else if (op == Complement) {
+        if (!unsigned_type(c.type) && !signed_type(c.type)) return 18;
+        pop_value(c, 0);
+        emit(c, is_wide(c.type) ? 0xaa2003e0 : 0x2a2003e0); // mvn x0 or w0
+        narrow_integer(c, c.type);
     } else if (op == Negate || op == Not) {
         if (op == Not ? c.type != Bool : !signed_type(c.type)) return 18;
         pop_value(c, 0);
@@ -688,15 +693,43 @@ GPU void load_u32(LOCAL Builder &c, uint value) {
     if (value >> 16) emit(c, 0x72a00000 | ((value >> 16) << 5));
 }
 
-// Fixed arrays share the count-prefixed layout. Zero their slots at runtime
-// so the instruction budget is independent of the declared length.
-GPU void zero_array(LOCAL Builder &c, uint type) {
+GPU void allocate_fixed(LOCAL Builder &c, uint type) {
     uint count = fixed_length(type);
-    bool words = fixed_i32(type);
-    load_u32(c, 8 + count * (words ? 4 : 8));
+    load_u32(c, 8 + count * (fixed_i32(type) ? 4 : 8));
     library_call(c, CallMalloc);
     emit(c, 0x52800001 | (count << 5));
     emit(c, 0xf9000001);
+}
+
+// Preserve the array and cursor across calls in the initializer. Execute
+// the expression once per slot so each nested constructor owns its row.
+GPU uint begin_fill(LOCAL Builder &c, uint type) {
+    allocate_fixed(c, type);
+    emit(c, 0xa9bf7fe0); // stp x0, xzr, [sp, #-16]!
+    return c.pc;
+}
+
+GPU void end_fill(LOCAL Builder &c, uint type, uint loop) {
+    emit(c, 0xa9400be1); // ldp x1, x2, [sp]
+    emit(c, 0x91002023); // add x3, x1, #8
+    emit(c, fixed_i32(type) ? 0xb8227860 : 0xf8227860); // str w0 or x0, [x3, x2, lsl #2 or #3]
+    emit(c, 0x91000442); // add x2, x2, #1
+    emit(c, 0xf90007e2); // str x2, [sp, #8]
+    emit(c, 0xf9400023); // ldr x3, [x1]
+    emit(c, 0xeb03005f); // cmp x2, x3
+    if (c.pc - loop > (1u << 18)) c.error = 11;
+    emit(c, 0x54000003 | (((loop - c.pc) & 0x7ffff) << 5)); // b.lo loop
+    emit(c, Pop);
+}
+
+GPU_NOINLINE void zero_array(LOCAL Builder &c, uint type) {
+    uint loop = 0, outer = type;
+    if (matrix_type(type)) {
+        loop = begin_fill(c, type);
+        type = element_type(type);
+    }
+    allocate_fixed(c, type);
+    bool words = fixed_i32(type);
     bool strings = element_type(type) == Str;
     if (strings) {
         emit(c, 0xaa0003e2); // save array in x2
@@ -708,6 +741,7 @@ GPU void zero_array(LOCAL Builder &c, uint type) {
     emit(c, 0x71000421); // subs w1, w1, #1
     emit(c, 0x54ffffc1); // b.ne loop
     if (strings) emit(c, 0xaa0203e0);
+    if (matrix_type(outer)) end_fill(c, outer, loop);
 }
 
 GPU void copy_elements(LOCAL Builder &c, uint src, bool words = false) {
@@ -1257,6 +1291,7 @@ GPU uint begin_instance(LOCAL Builder &c, LOCAL Operator *ops, LOCAL uint &depth
 // Infer a literal width only where the enclosing operation consumes that type.
 // Comparisons use int so that an upper bound such as 256 stays representable.
 GPU uint literal_context(LOCAL Builder &c, Operator op) {
+    if (op.kind == FillArray) return element_type(op.target);
     if (op.kind == Invoke || op.kind == SpawnInvoke || op.kind == InvokePointer)
         return param_type(c.b, c.b.functions[op.target], op.commas);
     if (op.kind == Instance) {
@@ -1448,12 +1483,20 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (k == '[') {
-                if (t[c.i+1].kind == ']' || ((t[c.i+1].kind == Number || t[c.i+1].kind == Name) &&
-                    t[c.i+2].kind == ']' && t[c.i+4].kind == '{' &&
-                    (word(c.b, c.i+3, "int") || fixed_tag(fixed_element(c.b, c.i+3))))) {
+                uint scalar = c.i+3;
+                bool fixed = (t[c.i+1].kind == Number || t[c.i+1].kind == Name) && t[c.i+2].kind == ']';
+                if (fixed && t[scalar].kind == '[' && t[scalar+2].kind == ']') scalar += 3;
+                if (t[c.i+1].kind == ']' || (fixed && t[scalar].kind == Name && t[scalar+1].kind == '{' &&
+                    (word(c.b, scalar, "int") || fixed_tag(fixed_element(c.b, scalar))))) {
                     c.type = read_type(c.b, c.i, false, c.file);
                     if (!array_type(c.type) || t[c.i].kind != '{') return 18;
                     if (fixed_length(c.type) && element_type(c.type) == Opaque && !c.unsafe_depth) return 21;
+                    if (fixed_length(c.type) && word(c.b, c.i+1, "init") && t[c.i+2].kind == ':') {
+                        if (matrix_type(c.type) && t[c.i+3].kind != '[') return 18;
+                        ops[depth++] = Operator{FillArray, c.type, begin_fill(c, c.type)};
+                        c.i += 3;
+                        continue;
+                    }
                     if (!fixed_length(c.type) && word(c.b, c.i+1, "cap") && t[c.i+2].kind == ':') {
                         ops[depth++] = Operator{Capacity, c.type, 0};
                         c.i += 3;
@@ -1476,8 +1519,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 }
                 continue;
             }
-            if (k == '-' || k == '(' || k == '!' || k == '*') {
-                ops[depth++] = Operator{uint(k == '-' ? Negate : k == '!' ? Not : k == '*' ? DerefSum : Group), 0, 0};
+            if (k == '-' || k == '(' || k == '!' || k == '~' || k == '*') {
+                ops[depth++] = Operator{uint(k == '-' ? Negate : k == '!' ? Not : k == '~' ? Complement : k == '*' ? DerefSum : Group), 0, 0};
                 c.i++;
                 continue;
             }
@@ -1749,6 +1792,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     hint = underlying_integer(context);
                     if (hint == I8 || hint == I32 || hint == Wide || (hint == U8 && !negative) ||
                         (hint == U32 && !negative && op.kind == Instance && native_record(op.target))) type = context;
+                    if (!negative && op.kind == FillArray && unsigned_type(hint)) type = context;
                     if (!negative && op.kind == Index && map_type(op.target) &&
                         unsigned_type(map_key(op.target))) type = map_key(op.target);
                     uint left = underlying_integer(op.target);
@@ -2153,7 +2197,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         while (depth) {
             uint op = ops[depth-1].kind;
             if (op == TakeAddress) return 18;
-            if (op == Capacity) break;
+            if (op == Capacity || op == FillArray) break;
             if (op == Receive) {
                 if (!channel_type(c.type)) return 18;
                 depth--;
@@ -2166,12 +2210,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 op == InvokePointer || op == Spread || op == Index || op == Prefix ||
                 op == ArrayLiteral || op == Fallback || op == ErrorFallback ||
                 op == MakeError || op == Instance || op == CastValue) break;
-            if (op != Negate && op != Not && op != DerefSum && precedence(op) < prec) break;
+            if (op != Negate && op != Not && op != Complement && op != DerefSum && precedence(op) < prec) break;
             uint err = reduce_op(c, ops[--depth]);
             if (err) return err;
         }
-        if (k == Append) {
-            // In an expression, << shifts an integer by a literal count.
+        if (k == Append || k == ShiftRight) {
+            // Shift by a literal count. Signed right shifts extend the sign bit.
             uint bits = is_wide(c.type) ? 64 : 32;
             uint type = underlying_integer(c.type);
             if ((type != U32 && type != U64 && type != Int && type != I32 && type != Wide) ||
@@ -2180,8 +2224,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (parse_integer(c.b, c.i+1, Int, false, amount) || amount >= bits) return 18;
             pop_value(c, 0);
             uint n = uint(amount);
-            emit(c, (bits == 64 ? 0xd3400000 : 0x53000000) |
-                    (((bits-n) % bits) << 16) | ((bits-1-n) << 10)); // lsl
+            uint inst = bits == 64 ? 0xd3400000 : 0x53000000;
+            if (k == ShiftRight) {
+                if (signed_type(type)) inst &= ~0x40000000u; // sbfm instead of ubfm
+                emit(c, inst | (n << 16) | ((bits-1) << 10));
+            } else emit(c, inst | (((bits-n) % bits) << 16) | ((bits-1-n) << 10)); // lsl
             if (type == I32) narrow_integer(c, I32);
             emit(c, Push);
             c.i += 2;
@@ -2199,6 +2246,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             ops[depth++] = Operator{k, c.type, patch};
             operand = true;
+        } else if (k == '}' && depth && ops[depth-1].kind == FillArray) {
+            Operator fill = ops[--depth];
+            if (!assignable(c.b, element_type(fill.target), c.type)) return 18;
+            pop_value(c, 0);
+            c.type = fill.target;
+            end_fill(c, c.type, fill.commas);
+            emit(c, Push);
         } else if (k == '}' && depth && ops[depth-1].kind == Capacity) {
             if (!index_type(c.type)) return 18;
             pop_value(c, 0);
@@ -2808,13 +2862,12 @@ GPU bool typed_storage(Function f) {
 // while computing the value, including calls on the right hand side.
 GPU_NOINLINE uint storage_assignment(LOCAL Builder &c, uint dest, bool indexed, uint startup) {
     uint type = dest;
-    if (indexed) {
+    while (indexed) {
         emit(c, Push);
         c.i++;
         uint err = expression(c, false);
         if (err) return err;
-        if (!index_type(c.type) || c.b.tokens[c.i].kind != ']' ||
-            c.b.tokens[c.i+1].kind != '=') return 13;
+        if (!index_type(c.type) || c.b.tokens[c.i].kind != ']') return 13;
         c.i++;
         emit(c, Pop | 1);
         emit(c, 0xf9400022); // ldr x2, [x1]
@@ -2822,8 +2875,15 @@ GPU_NOINLINE uint storage_assignment(LOCAL Builder &c, uint dest, bool indexed, 
         emit(c, 0x54000043); // b.lo in_bounds
         emit(c, 0xd4200020);
         emit(c, fixed_i32(type) ? 0x8b000820 : 0x8b000c20); // add x0, x1, x0, lsl #2 or #3
-        emit(c, Push);
+        dest = type;
         type = element_type(type);
+        if (!fixed_length(type)) {
+            if (c.b.tokens[c.i].kind != '=') return 13;
+            emit(c, Push);
+            break;
+        }
+        if (c.b.tokens[c.i].kind != '[') return 13;
+        emit(c, 0xf9400400); // ldr x0, [x0, #8] (row)
     }
     c.i++;
     uint err = value_expression(c, type);
