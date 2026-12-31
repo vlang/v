@@ -67,6 +67,10 @@ pub fn validate_job_metadata_v2(meta JobMetadataV2) ! {
 
 	mut buffer_sizes := map[string]u64{}
 	for buffer in meta.buffers {
+		if buffer.size > u64(max_int) {
+			return error('job metadata ${meta.name}: buffer ${buffer.name} size ${buffer.size} ' +
+				'exceeds the host addressable range')
+		}
 		buffer_sizes[buffer.name] = buffer.size
 	}
 	mut stream_buffers := map[string]bool{}

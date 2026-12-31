@@ -31,9 +31,10 @@ pub fn (d JobDeviceV2) supports(cap JobCapability) bool {
 }
 
 // run validates and executes a v2 job synchronously, returning buffers and
-// textures. For non-blocking execution use `run_async`.
+// textures. `resolver` may be `none` when no pass requests host feedback;
+// for non-blocking execution use `run_async`.
 pub fn (mut d JobDeviceV2) run(meta JobMetadataV2, inputs map[string][]u8,
-	resolver Resolver) !JobResultV2 {
+	resolver ?Resolver) !JobResultV2 {
 	future := d.run_async(meta, inputs, resolver)!
 	return future.wait()
 }
@@ -41,8 +42,9 @@ pub fn (mut d JobDeviceV2) run(meta JobMetadataV2, inputs map[string][]u8,
 // run_async starts a validated v2 job on a worker and returns a JobFuture
 // immediately, without blocking the host thread. Callers can wait on the
 // whole job with `future.wait()` or on individual passes with fences.
+// `resolver` may be `none` when no pass requests host feedback.
 pub fn (mut d JobDeviceV2) run_async(meta JobMetadataV2, inputs map[string][]u8,
-	resolver Resolver) !JobFuture {
+	resolver ?Resolver) !JobFuture {
 	validate_job_metadata_v2(meta)!
 	order := topological_pass_order(meta)!
 	future := new_job_future(meta.passes)
@@ -51,7 +53,7 @@ pub fn (mut d JobDeviceV2) run_async(meta JobMetadataV2, inputs map[string][]u8,
 }
 
 fn run_v2_worker(backend JobBackendV2, meta JobMetadataV2, order []int,
-	inputs map[string][]u8, resolver Resolver, future &JobFuture) {
+	inputs map[string][]u8, resolver ?Resolver, future &JobFuture) {
 	mut fut := *future
 	res := allocate_v2_resources(backend, meta, inputs) or {
 		fut.fail(err.msg())
@@ -60,7 +62,7 @@ fn run_v2_worker(backend JobBackendV2, meta JobMetadataV2, order []int,
 	defer {
 		release_v2_resources(backend, meta, res)
 	}
-	result := execute_v2_passes(backend, meta, order, res, resolver, future) or {
+	result := execute_v2_passes(backend, meta, order, res, resolver, map[string]int{}, future) or {
 		fut.fail(err.msg())
 		return
 	}
@@ -79,7 +81,6 @@ pub fn (mut d JobDeviceV2) begin_session(meta JobMetadataV2) !&JobSession {
 		order:     order
 		resources: res
 		frame:     0
-		fences:    map[string]bool{}
 	}
 }
 
@@ -88,29 +89,31 @@ pub fn (mut d JobDeviceV2) begin_session(meta JobMetadataV2) !&JobSession {
 // job's passes asynchronously. Metadata is not re-validated and allocations
 // are reused.
 pub fn (mut d JobDeviceV2) submit_frame(mut session JobSession, frame FrameInput,
-	resolver Resolver) !JobFuture {
+	resolver ?Resolver) !JobFuture {
 	future := new_job_future(session.meta.passes)
 	upload_frame(d.backend, mut session, frame) or {
 		future.fail(err.msg())
 		return *future
 	}
+	mut ring_offsets := map[string]int{}
 	for stream in session.meta.streams {
 		offset := slot_offset(session.frame, stream.ring_slots, stream.stride)
 		d.backend.set_ring_offset(stream.buffer, offset) or {
 			future.fail(err.msg())
 			return *future
 		}
+		ring_offsets[stream.buffer] = offset
 	}
 	session.frame++
 	go run_v2_session_worker(d.backend, session.meta, session.order, session.resources,
-		resolver, future)
+		resolver, ring_offsets, future)
 	return *future
 }
 
 fn run_v2_session_worker(backend JobBackendV2, meta JobMetadataV2, order []int,
-	res V2Resources, resolver Resolver, future &JobFuture) {
+	res V2Resources, resolver ?Resolver, ring_offsets map[string]int, future &JobFuture) {
 	mut fut := *future
-	result := execute_v2_passes(backend, meta, order, res, resolver, future) or {
+	result := execute_v2_passes(backend, meta, order, res, resolver, ring_offsets, future) or {
 		fut.fail(err.msg())
 		return
 	}

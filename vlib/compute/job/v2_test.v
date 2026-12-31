@@ -305,6 +305,35 @@ fn (mut b FailSecondPassBackend) launch_pass(job_id int, pass_index int,
 	return b.SoftwareJobBackendV2.launch_pass(job_id, pass_index, bindings, threads)
 }
 
+// test_nil_resolver_and_oversized_buffer check defensive validation of
+// host feedback and host-addressable buffer sizes.
+fn test_nil_resolver_and_oversized_buffer() ! {
+	mut backend := new_software_job_backend_v2()
+	mut device := new_job_device_v2(backend)
+	meta := JobMetadataV2{
+		schema_version: job_metadata_v2_schema_version
+		name:           'nil_resolver'
+		buffers:        [BufferSpec{ name: 'state', size: 4, usage: .storage }]
+		passes:         [PassDescV2{
+			name:                  'work'
+			entry:                 'work'
+			bindings:              [BindingDesc{ buffer: 'state', offset: 0, size: 4, access: 'readWrite' }]
+			required_capabilities: ['host_feedback']
+			threads:               [1]
+		}]
+	}
+	fut := device.run_async(meta, map[string][]u8{}, none)!
+	if _ := fut.wait() {
+		assert false, 'expected nil resolver to fail cleanly'
+	}
+	mut huge := meta
+	huge.passes[0].required_capabilities = []
+	huge.buffers[0].size = u64(max_int) + 1
+	if _ := device.run_async(huge, map[string][]u8{}, NullResolver{}) {
+		assert false, 'expected oversized buffer to be rejected'
+	}
+}
+
 // test_graph_topology covers Phase F DAG ordering, readiness frontier,
 // cycle detection and backend fence enforcement.
 fn test_graph_topology() ! {

@@ -73,13 +73,6 @@ pub fn (m JobMetadataV2) ready_after(finished []bool) []int {
 	return ready
 }
 
-// FutureOutcome holds the result or error text of an asynchronous job.
-pub struct FutureOutcome {
-pub mut:
-	result JobResultV2
-	err    string
-}
-
 // JobFence is a synchronization point for one pass of a job.
 pub struct JobFence {
 pub mut:
@@ -129,6 +122,7 @@ pub fn (f JobFuture) is_ready() bool {
 }
 
 // wait blocks until the job completes and returns its buffers and textures.
+// Calling wait consumes the completion token; call it once per future.
 pub fn (f JobFuture) wait() !JobResultV2 {
 	_ := <-f.state.done
 	if f.state.err != '' {
@@ -267,13 +261,12 @@ fn read_v2_results(backend JobBackendV2, meta JobMetadataV2, res V2Resources) !J
 // execute_v2_passes runs passes in DAG order, including resource binding,
 // backend fences, and host feedback (single or batched).
 fn execute_v2_passes(backend JobBackendV2, meta JobMetadataV2, order []int,
-	res V2Resources, resolver Resolver, future &JobFuture) !JobResultV2 {
+	res V2Resources, resolver ?Resolver, ring_offsets map[string]int,
+	future &JobFuture) !JobResultV2 {
 	mut b := backend
 	mut fut := *future
-	mut finished := []bool{len: meta.passes.len}
 	for i in order {
 		pass := meta.passes[i]
-		fut.fences[i].name = pass.name
 		for dep in pass.depends_on {
 			b.wait_fence(dep) or {
 				return error('job ${meta.name}: fence ${dep} failed: ${err.msg()}')
@@ -311,19 +304,18 @@ fn execute_v2_passes(backend JobBackendV2, meta JobMetadataV2, order []int,
 						prefetch:     pass.prefetch
 						needed_after: pass.name
 					}
-					apply_v2_input(backend, meta, res, request, resolver)!
+					apply_v2_input(backend, meta, res, request, resolver, ring_offsets)!
 				}
 			}
 		}
 		b.set_fence(pass.name)!
-		finished[i] = true
 		fut.fences[i].done <- true
 	}
 	return read_v2_results(backend, meta, res)!
 }
 
 fn apply_v2_input(backend JobBackendV2, meta JobMetadataV2, res V2Resources,
-	request HostRequestV2, resolver Resolver) ! {
+	request HostRequestV2, resolver ?Resolver, ring_offsets map[string]int) ! {
 	mut b := backend
 	input := resolve_v2_request(resolver, request)!
 	for name, data in input.buffers {
@@ -346,7 +338,8 @@ fn apply_v2_input(backend JobBackendV2, meta JobMetadataV2, res V2Resources,
 	}
 	for item in input.prefetch {
 		if item.name in res.buffer_ids {
-			b.write_buffer(res.buffer_ids[item.name], item.offset, item.data)!
+			offset := ring_offsets[item.name] + item.offset
+			b.write_buffer(res.buffer_ids[item.name], offset, item.data)!
 		} else if item.name in res.texture_ids {
 			b.write_texture(res.texture_ids[item.name], item.offset, item.data)!
 		} else {
@@ -363,14 +356,15 @@ fn (m JobMetadataV2) uniform_names() []string {
 	return names
 }
 
-fn resolve_v2_request(resolver Resolver, request HostRequestV2) !JobInputV2 {
-	if resolver is BatchResolver {
-		return resolver.resolve_batch([request])!
+fn resolve_v2_request(resolver ?Resolver, request HostRequestV2) !JobInputV2 {
+	r := resolver or { return error('job: host feedback request ${request.kind} requires a resolver') }
+	if r is BatchResolver {
+		return r.resolve_batch([request])!
 	}
-	if resolver is ResolverV2 {
-		return resolver.resolve_with_hint(request)!
+	if r is ResolverV2 {
+		return r.resolve_with_hint(request)!
 	}
-	input := resolver.resolve(request.kind, request.payload)!
+	input := r.resolve(request.kind, request.payload)!
 	return JobInputV2{
 		buffers: input.buffers
 	}

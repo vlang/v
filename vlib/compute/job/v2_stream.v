@@ -26,7 +26,6 @@ pub mut:
 	order     []int
 	resources V2Resources
 	frame     int
-	fences    map[string]bool
 }
 
 // stream_for returns the streaming declaration for `buffer`, if any.
