@@ -158,6 +158,10 @@ pub fn (mut a Association) recv(timeout time.Duration) !Message {
 	// The backlog is given its place in the queue before the queue is read.
 	// A message that had to wait is the next one collected rather than the last.
 	a.drain_held()
+	if ended := a.end_error() {
+		// what arrived before the end is still delivered
+		return a.try_recv() or { ended }
+	}
 	select {
 		message := <-a.delivered {
 			if message.event == .data && message.data.len == 0 {
@@ -178,6 +182,9 @@ pub fn (mut a Association) recv(timeout time.Duration) !Message {
 			return message
 		}
 		timeout {
+			if ended := a.end_error() {
+				return a.try_recv() or { ended }
+			}
 			return AssociationError{
 				reason: .timed_out
 				detail: 'no message within ${timeout.milliseconds()}ms'
@@ -187,6 +194,26 @@ pub fn (mut a Association) recv(timeout time.Duration) !Message {
 	return AssociationError{
 		reason: .closed
 		detail: 'the association is closed'
+	}
+}
+
+// end_error returns why the association has ended or none while it has not.
+// The peer can end it without close being called on this side.
+fn (mut a Association) end_error() ?AssociationError {
+	a.mu.lock()
+	defer {
+		a.mu.unlock()
+	}
+	if a.state != .aborted && !a.torn_down {
+		return none
+	}
+	return AssociationError{
+		reason: if a.state == .aborted {
+			AssociationErrorReason.aborted
+		} else {
+			AssociationErrorReason.closed
+		}
+		detail: if a.abort_reason != '' { a.abort_reason } else { 'the association has ended' }
 	}
 }
 

@@ -56,7 +56,7 @@ pub fn build(major int, minor int, patch int) Version {
 	return Version{major, minor, patch, '', ''}
 }
 
-// increment returns a `Version` structure with incremented values.
+// increment increases the selected component and clears prerelease and build metadata.
 pub fn (ver Version) increment(typ Increment) Version {
 	return increment_version(ver, typ)
 }
@@ -105,14 +105,11 @@ pub fn (ver Version) str() string {
 }
 
 // * Utilities.
+
 // coerce converts the `input` version to a `Version` struct.
-// coerce will strip any contents *after* the parsed version string:
-/*
-Example:
-import semver
-v := semver.coerce('1.3-RC1-b2') or { semver.Version{} }
-assert v.satisfies('>1.0 <2.0') == true // 1.3.0
-*/
+// Missing minor and patch components are filled with zero. Any contents after
+// the patch component are dropped except prerelease and build metadata, which are kept.
+// Example: assert semver.coerce('1.3-RC1-b2')!.str() == '1.3.0-RC1-b2'
 pub fn coerce(input string) !Version {
 	return coerce_version(input)
 }

@@ -244,12 +244,7 @@ fn (qb_ &QueryBuilder[T]) v_sql_where_primitive(field string, kind OperationKind
 
 fn (qb_ &QueryBuilder[T]) v_sql_where_condition(condition string, params []Primitive) &QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
-	old_where := clone_query_data(qb.where)
-	if qb.where.fields.len > 0 {
-		qb.where.is_and << true
-	}
-	qb.parse_conditions(condition, normalize_primitive_arguments(params)) or {
-		qb.where = old_where
+	qb.append_conditions(condition, params, true) or {
 		qb.builder_error = err.msg()
 		return qb
 	}
@@ -259,13 +254,8 @@ fn (qb_ &QueryBuilder[T]) v_sql_where_condition(condition string, params []Primi
 
 fn (qb_ &QueryBuilder[T]) v_sql_qualified_where_condition(condition string, params []Primitive) &QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
-	old_where := clone_query_data(qb.where)
-	if qb.where.fields.len > 0 {
-		qb.where.is_and << true
-	}
 	start := qb.where.fields.len
-	qb.parse_conditions(condition, normalize_primitive_arguments(params)) or {
-		qb.where = old_where
+	qb.append_conditions(condition, params, true) or {
 		qb.builder_error = err.msg()
 		return qb
 	}
@@ -438,9 +428,15 @@ fn (qb_ &QueryBuilder[T]) v_sql_distinct() &QueryBuilder[T] {
 fn (qb_ &QueryBuilder[T]) v_sql_limit(limit int) &QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
 	if limit >= 0 {
-		qb.config.has_limit = true
-		qb.data.data << Primitive(limit)
-		qb.data.types << type_idx['int']
+		// LIMIT precedes OFFSET in the binding list regardless of call order.
+		end := qb.data.data.len - int(qb.config.has_offset)
+		if qb.config.has_limit {
+			qb.data.data[end - 1] = Primitive(limit)
+		} else {
+			qb.data.data.insert(end, Primitive(limit))
+			qb.data.types << type_idx['int']
+			qb.config.has_limit = true
+		}
 	} else {
 		qb.builder_error = '${@FN}(): `limit` should be a non-negative integer'
 	}
@@ -450,9 +446,13 @@ fn (qb_ &QueryBuilder[T]) v_sql_limit(limit int) &QueryBuilder[T] {
 fn (qb_ &QueryBuilder[T]) v_sql_offset(offset int) &QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
 	if offset >= 0 {
-		qb.config.has_offset = true
-		qb.data.data << Primitive(offset)
-		qb.data.types << type_idx['int']
+		if qb.config.has_offset {
+			qb.data.data[qb.data.data.len - 1] = Primitive(offset)
+		} else {
+			qb.data.data << Primitive(offset)
+			qb.data.types << type_idx['int']
+			qb.config.has_offset = true
+		}
 	} else {
 		qb.builder_error = '${@FN}(): `offset` should be a non-negative integer'
 	}
@@ -519,17 +519,29 @@ fn (qb_ &QueryBuilder[T]) v_sql_table_attrs(attrs []VAttribute) &QueryBuilder[T]
 	return qb
 }
 
-// where create a `where` clause, it will `AND` with previous `where` clause.
+// SQL gives AND higher precedence than OR. Group an operand only if an OR
+// between its fields is not already enclosed by parentheses.
+fn group_where_disjunction(mut where QueryData, first int, last int) {
+	for i in first .. last {
+		if !where.is_and[i] && !where.parentheses.any(it[0] <= i && i < it[1]) {
+			where.parentheses << [first, last]
+			return
+		}
+	}
+}
+
+// where combines the previous filter and the supplied condition with `AND`.
 // valid token in the `condition` include: `field's names`, `operator`, `(`, `)`, `?`, `AND`, `OR`, `||`, `&&`,
 // valid `operator` incldue: `=`, `!=`, `<>`, `>=`, `<=`, `>`, `<`, `LIKE`, `ILIKE`, `IS NULL`, `IS NOT NULL`, `IN`, `NOT IN`
 // example: `where('(a > ? AND b <= ?) OR (c <> ? AND (x = ? OR y = ?))', a, b, c, x, y)`
 pub fn (qb_ &QueryBuilder[T]) where(condition string, params ...Primitive) !&QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
-	if qb.where.fields.len > 0 {
-		// skip first field
-		qb.where.is_and << true // and
+	offset := qb.where.fields.len
+	qb.append_conditions(condition, params, true)!
+	if offset > 0 && qb.where.fields.len > offset {
+		group_where_disjunction(mut qb.where, 0, offset - 1)
+		group_where_disjunction(mut qb.where, offset, qb.where.fields.len - 1)
 	}
-	qb.parse_conditions(condition, normalize_primitive_arguments(params))!
 	qb.config.has_where = true
 	return qb
 }
@@ -537,11 +549,7 @@ pub fn (qb_ &QueryBuilder[T]) where(condition string, params ...Primitive) !&Que
 // or_where create a `where` clause, it will `OR` with previous `where` clause.
 pub fn (qb_ &QueryBuilder[T]) or_where(condition string, params ...Primitive) !&QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
-	if qb.where.fields.len > 0 {
-		// skip first field
-		qb.where.is_and << false // or
-	}
-	qb.parse_conditions(condition, normalize_primitive_arguments(params))!
+	qb.append_conditions(condition, params, false)!
 	qb.config.has_where = true
 	return qb
 }
@@ -616,6 +624,7 @@ enum ParserState {
 	field
 	op
 	qm
+	complete
 }
 
 struct MyTextScanner {
@@ -646,7 +655,7 @@ fn (mut ss MyTextScanner) next_tok() string {
 	}
 	if ss.remaining() >= 2 {
 		two_chars := ss.input[ss.pos..ss.pos + 2]
-		if two_chars in ['>=', '<=', '<>', '!=', '||', '&&', 'IN'] {
+		if two_chars in ['>=', '<=', '<>', '!=', '||', '&&'] {
 			ss.pos += 2
 			return two_chars
 		}
@@ -673,6 +682,26 @@ fn (mut ss MyTextScanner) next_tok() string {
 		}
 	}
 	return ret
+}
+
+// The parser only appends. Roll back a failed clause and its leading connector.
+fn (mut qb QueryBuilder[T]) append_conditions(condition string, params []Primitive, is_and bool) ! {
+	fields := qb.where.fields.len
+	data := qb.where.data.len
+	kinds := qb.where.kinds.len
+	connectors := qb.where.is_and.len
+	groups := qb.where.parentheses.len
+	if fields > 0 {
+		qb.where.is_and << is_and
+	}
+	qb.parse_conditions(condition, normalize_primitive_arguments(params)) or {
+		qb.where.fields.trim(fields)
+		qb.where.data.trim(data)
+		qb.where.kinds.trim(kinds)
+		qb.where.is_and.trim(connectors)
+		qb.where.parentheses.trim(groups)
+		return err
+	}
 }
 
 // parse_conditions update `qb` by parsing the `conds` string
@@ -710,6 +739,9 @@ fn parse_query_conditions(conds string, params []Primitive, meta []TableField, v
 	mut is_first_field := true
 	for s.remaining() > 0 {
 		tok = s.next_tok()
+		if tok == '' {
+			break
+		}
 		match state {
 			.field {
 				// only support valid field names
@@ -720,11 +752,7 @@ fn parse_query_conditions(conds string, params []Primitive, meta []TableField, v
 				} else if tok == '(' {
 					paren_stack << where.fields.len
 				} else if tok == ')' {
-					if paren_stack.len == 0 {
-						parse_error('${caller}: unexpected `)`', s.last_tok_start, conds)!
-					}
-					start_pos := paren_stack.pop()
-					where.parentheses << [start_pos, where.fields.len - 1]
+					parse_error('${caller}: unexpected `)`', s.last_tok_start, conds)!
 				} else {
 					parse_error("${caller}: table `${table}` has no field's name: `${tok}`",
 						s.last_tok_start, conds)!
@@ -778,32 +806,18 @@ fn parse_query_conditions(conds string, params []Primitive, meta []TableField, v
 					}
 				}
 
-				if current_op in [.is_null, .is_not_null]! {
-					where.fields << current_field
-					where.kinds << current_op
-					if is_first_field {
-						is_first_field = false
-					} else {
-						// skip first field
-						where.is_and << current_is_and
-					}
-				}
-				state = .qm
+				state = if current_op in [.is_null, .is_not_null] { .complete } else { .qm }
 			}
 			.qm {
-				if tok == '?' {
-					// finish an expr, update `qb`
-					where.fields << current_field
-					where.data << params[i]
-					where.kinds << current_op
-					if is_first_field {
-						is_first_field = false
-					} else {
-						// skip first field
-						where.is_and << current_is_and
-					}
-					i++
-				} else if tok == ')' {
+				if tok != '?' {
+					parse_error('${caller}(): expected `?`', s.last_tok_start, conds)!
+				}
+				where.data << params[i]
+				i++
+				state = .complete
+			}
+			.complete {
+				if tok == ')' {
 					if paren_stack.len == 0 {
 						parse_error('${caller}: unexpected `)`', s.last_tok_start, conds)!
 					}
@@ -825,8 +839,23 @@ fn parse_query_conditions(conds string, params []Primitive, meta []TableField, v
 					parse_error('${caller}(): unexpected `${tok}`, maybe `AND`,`OR`',
 						s.last_tok_start, conds)!
 				}
+				continue
 			}
 		}
+		if state == .complete {
+			where.fields << current_field
+			where.kinds << current_op
+			if !is_first_field {
+				where.is_and << current_is_and
+			}
+			is_first_field = false
+		}
+	}
+	if paren_stack.len > 0 {
+		parse_error('${caller}(): missing `)`', conds.len, conds)!
+	}
+	if state != .complete {
+		parse_error('${caller}(): incomplete condition', conds.len, conds)!
 	}
 }
 
@@ -843,30 +872,20 @@ pub fn (qb_ &QueryBuilder[T]) order(order_type OrderType, field string) !&QueryB
 	return qb
 }
 
-// limit create a `limit` clause
+// limit sets or replaces the maximum number of rows to return.
 pub fn (qb_ &QueryBuilder[T]) limit(limit int) !&QueryBuilder[T] {
-	mut qb := unsafe { qb_ }
-	if limit > 0 {
-		qb.config.has_limit = true
-		qb.data.data << Primitive(limit)
-		qb.data.types << type_idx['int']
-	} else {
+	if limit <= 0 {
 		return error('${@FN}(): `limit` should be a positive integer')
 	}
-	return qb
+	return qb_.v_sql_limit(limit)
 }
 
-// offset create a `offset` clause
+// offset sets or replaces the number of rows to skip.
 pub fn (qb_ &QueryBuilder[T]) offset(offset int) !&QueryBuilder[T] {
-	mut qb := unsafe { qb_ }
-	if offset >= 0 {
-		qb.config.has_offset = true
-		qb.data.data << Primitive(offset)
-		qb.data.types << type_idx['int']
-	} else {
+	if offset < 0 {
 		return error('${@FN}(): `offset` should be a integer > 0')
 	}
-	return qb
+	return qb_.v_sql_offset(offset)
 }
 
 // select create a `select` clause
@@ -1537,7 +1556,14 @@ fn (qb &QueryBuilder[T]) validate_aggregate_field(kind AggregateKind, field stri
 }
 
 fn (qb &QueryBuilder[T]) build_aggregate_config(kind AggregateKind, field string) !SelectConfig {
+	if qb.config.has_distinct && kind != .count {
+		return error('${@FN}(): aggregate `${kind.to_str()}` with `distinct()` is not supported; use `count()` or `distinct()!.query()`')
+	}
 	mut cfg := qb.config
+	// A scalar aggregate returns one row. Pagination would apply to that row.
+	cfg.has_order = false
+	cfg.has_limit = false
+	cfg.has_offset = false
 	cfg.aggregate_kind = kind
 	cfg.aggregate_field = ''
 	cfg.fields = []
@@ -1554,7 +1580,14 @@ fn (qb &QueryBuilder[T]) build_aggregate_config(kind AggregateKind, field string
 		field
 	}
 	cfg.fields = [field]
-	cfg.types = [if kind == .avg { type_idx['f64'] } else { meta_field.typ }]
+	mut result_type := meta_field.typ
+	if kind == .avg || (kind == .sum && result_type == type_idx['f32']) {
+		result_type = type_idx['f64']
+	} else if kind == .sum && result_type in [type_idx['i8'], type_idx['i16'], type_idx['u8'],
+		type_idx['u16'], type_idx['u32']] {
+		result_type = type_idx['i64']
+	}
+	cfg.types = [result_type]
 	return cfg
 }
 
@@ -1652,7 +1685,7 @@ pub fn (qb_ &QueryBuilder[T]) query() ![]T {
 	return result
 }
 
-// count start a count query and return result
+// count returns the number of matching rows.
 pub fn (qb_ &QueryBuilder[T]) count() !int {
 	mut qb := unsafe { qb_ }
 	defer {
@@ -1672,8 +1705,23 @@ pub fn (qb_ &QueryBuilder[T]) count() !int {
 		} else {
 			return error('orm: full-SQL plan requires a PlanConnection (connection does not support select_plan)')
 		}
+	} else if qb.config.has_distinct {
+		mut distinct_config := qb.config
+		// count() ignores ordering and pagination, like the non-distinct path.
+		distinct_config.has_order = false
+		distinct_config.has_limit = false
+		distinct_config.has_offset = false
+		mut distinct_plan := sql_query_from_select(distinct_config, qb.where, QueryData{})
+		distinct_plan.count_rows = true
+		if qb.conn is PlanConnection {
+			mut pc := qb.conn as PlanConnection
+			result = pc.select_plan(count_config, distinct_plan)!
+		} else {
+			rows := qb.conn.select(distinct_config, QueryData{}, qb.where)!
+			result = [[Primitive(rows.len)]]
+		}
 	} else {
-		result = qb.conn.select(count_config, qb.data, qb.where)!
+		result = qb.conn.select(count_config, QueryData{}, qb.where)!
 	}
 
 	if result.len == 0 || result[0].len == 0 {
@@ -1697,7 +1745,7 @@ pub fn (qb_ &QueryBuilder[T]) sum(field string) !AggregateValue {
 	qb.prepare()!
 	qb.validate_aggregate_field(.sum, field)!
 	cfg := qb.build_aggregate_config(.sum, field)!
-	result := qb.conn.select(cfg, qb.data, qb.where)!
+	result := qb.conn.select(cfg, QueryData{}, qb.where)!
 	if result.len == 0 || result[0].len == 0 {
 		return AggregateValue{}
 	}
@@ -1713,7 +1761,7 @@ pub fn (qb_ &QueryBuilder[T]) min(field string) !AggregateValue {
 	qb.prepare()!
 	qb.validate_aggregate_field(.min, field)!
 	cfg := qb.build_aggregate_config(.min, field)!
-	result := qb.conn.select(cfg, qb.data, qb.where)!
+	result := qb.conn.select(cfg, QueryData{}, qb.where)!
 	if result.len == 0 || result[0].len == 0 {
 		return AggregateValue{}
 	}
@@ -1729,7 +1777,7 @@ pub fn (qb_ &QueryBuilder[T]) max(field string) !AggregateValue {
 	qb.prepare()!
 	qb.validate_aggregate_field(.max, field)!
 	cfg := qb.build_aggregate_config(.max, field)!
-	result := qb.conn.select(cfg, qb.data, qb.where)!
+	result := qb.conn.select(cfg, QueryData{}, qb.where)!
 	if result.len == 0 || result[0].len == 0 {
 		return AggregateValue{}
 	}
@@ -1745,7 +1793,7 @@ pub fn (qb_ &QueryBuilder[T]) avg(field string) !AggregateValue {
 	qb.prepare()!
 	qb.validate_aggregate_field(.avg, field)!
 	cfg := qb.build_aggregate_config(.avg, field)!
-	result := qb.conn.select(cfg, qb.data, qb.where)!
+	result := qb.conn.select(cfg, QueryData{}, qb.where)!
 	if result.len == 0 || result[0].len == 0 {
 		return AggregateValue{}
 	}
@@ -1780,10 +1828,8 @@ fn (qb_ &QueryBuilder[T]) v_sql_insert_many_and_last_id(values []T) !int {
 	return qb.inserted_last_id(key)
 }
 
-// inserted_last_id returns the id for `sql db { insert ... }`. When the primary
-// key is serial (or missing), `inserted_primary_value` has already read it from
-// `last_id()`, so that value is reused instead of asking the connection again:
-// pooled connections like `db.pg.DB` hand the stashed id out only once.
+// inserted_last_id reuses the resolved serial key for `sql db { insert ... }`.
+// It may be supplied explicitly or read from the driver before inserting children.
 fn (qb &QueryBuilder[T]) inserted_last_id(key Primitive) int {
 	if primary := find_save_primary_field_name(qb.meta) {
 		if !primary_field_is_serial(qb.meta, primary) {
@@ -2159,10 +2205,16 @@ fn primary_value_from_row(meta []TableField, fields []string, row []Primitive) ?
 fn (qb &QueryBuilder[T]) inserted_primary_value(value T, data QueryData) Primitive {
 	mut conn := qb.conn
 	primary := find_save_primary_field_name(qb.meta) or { return Primitive(conn.last_id()) }
-	if primary_field_is_serial(qb.meta, primary) {
-		return Primitive(conn.last_id())
-	}
 	index := data.fields.index(primary)
+	if primary_field_is_serial(qb.meta, primary) {
+		// Consume the per-insert ID once even on pooled drivers such as db.pg.DB.
+		// Only use it when the INSERT omitted the serial key.
+		id := conn.last_id()
+		if index >= 0 && index < data.data.len && !should_skip_insert_auto_field(data.data[index]) {
+			return data.data[index]
+		}
+		return Primitive(id)
+	}
 	if index >= 0 && index < data.data.len {
 		return data.data[index]
 	}

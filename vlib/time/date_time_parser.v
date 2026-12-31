@@ -273,10 +273,16 @@ fn (mut p DateTimeParser) parse() !Time {
 				}
 			}
 			'd' {
-				p.must_be_int(1) or { return err }
+				weekday := p.must_be_int(1) or { return err }
+				if weekday > 6 {
+					return error_invalid_time(0, 'weekday must be between 0 and 6')
+				}
 			}
 			'c' {
-				p.must_be_int(1) or { return err }
+				weekday := p.must_be_int(1) or { return err }
+				if weekday < 1 || weekday > 7 {
+					return error_invalid_time(0, 'weekday must be between 1 and 7')
+				}
 			}
 			'dd' {
 				p.must_be_valid_two_letter_week_day() or { return err }
@@ -411,7 +417,7 @@ fn (mut p DateTimeParser) parse() !Time {
 	if month_ == 2 {
 		feb_days_in_year := if is_leap_year(year_) { 29 } else { 28 }
 		if day_in_month > feb_days_in_year {
-			return error_invalid_time(0, 'February has only 28 days in the given year')
+			return error_invalid_time(0, 'February has only ${feb_days_in_year} days in the given year')
 		}
 	} else if day_in_month == 31 && month_ != 0 && month_ !in [1, 3, 5, 7, 8, 10, 12] {
 		month_name := Time{

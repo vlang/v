@@ -40,7 +40,7 @@ pub fn module_path(ws &Workspace, name string) ?string {
 	// The project itself wins over an installed module of the same name, so a
 	// project that vendors a module documents its own copy.
 	for dir in candidates.reverse() {
-		if os.is_dir(dir) && (os.ls(dir) or { [] }).len > 0 {
+		if os.is_dir(dir) && module_files(dir).any(os.is_file(it)) {
 			return dir
 		}
 	}
@@ -118,7 +118,8 @@ pub struct SymbolDoc {
 pub:
 	// name is the symbol as a caller writes it, for example `Builder` or
 	// `read_file`.
-	name string
+	name     string
+	receiver string
 	// kind is what the symbol declares: `fn`, `struct`, and so on.
 	kind string
 	// signature is the declaration's own rendering, good enough to check a call
@@ -138,21 +139,46 @@ pub:
 pub fn symbol_docs(ws &Workspace, dir string) []SymbolDoc {
 	mut out := []SymbolDoc{}
 	for file in module_files(dir) {
+		lines := os.read_lines(file) or { continue }
 		for decl in astquery.declarations(astquery.parse(file)) {
-			if decl.doc == '' || !is_exported(file, decl) {
+			mut doc := decl.doc
+			if doc == '' && decl.kind == .method {
+				doc = method_doc_above_attributes(file, decl.line)
+			}
+			if doc == '' || !is_exported(file, decl) {
 				continue
 			}
 			out << SymbolDoc{
 				name:      decl.name
+				receiver:  decl.receiver
 				kind:      decl.kind.str()
-				signature: signature_of(decl)
+				signature: signature_of(decl, lines)
 				file:      ws.relative(decl.file)
 				line:      decl.line
-				doc:       decl.doc
+				doc:       doc
 			}
 		}
 	}
 	return out
+}
+
+// method_doc_above_attributes handles methods such as Builder.write_string,
+// where an inline attribute separates the comment from the declaration.
+fn method_doc_above_attributes(file string, line int) string {
+	lines := os.read_lines(file) or { return '' }
+	mut i := line - 2
+	if i < 0 || i >= lines.len {
+		return ''
+	}
+	for i >= 0 && lines[i].trim_space().starts_with('@[') {
+		i--
+	}
+	mut comments := []string{}
+	for i >= 0 && lines[i].trim_space().starts_with('//') {
+		comments.prepend(strip_comment_marker(lines[i].trim_space()))
+		i--
+	}
+	return comments.join('\n')
 }
 
 // is_exported reports whether `decl` is `pub`.
@@ -181,13 +207,45 @@ fn is_exported(file string, decl astquery.Declaration) bool {
 	return false
 }
 
+// function_header keeps the source spelling of generics, parameters and return types.
+// Stop at the body even for a one-line declaration.
+fn function_header(decl astquery.Declaration, lines []string) ?string {
+	if decl.line < 1 || decl.line > lines.len {
+		return none
+	}
+	mut parts := []string{}
+	// The declaration position can end at the name. Follow nested function
+	// types across lines, stopping at the end of a bodyless declaration too.
+	mut depth := 0
+	for line in lines[decl.line - 1..] {
+		code := line.all_before('//')
+		part := code.all_before('{').trim_space()
+		if part != '' {
+			parts << part
+		}
+		depth += part.count('(') - part.count(')')
+		if code.contains('{') || depth <= 0 {
+			break
+		}
+	}
+	mut header := parts.join(' ').all_after('fn ').trim_space()
+	if header.starts_with('(') {
+		header = header.all_after(')').trim_space()
+	}
+	if !header.contains('(') || !header.contains(')') {
+		return none
+	}
+	return header.replace('( ', '(').replace(' )', ')')
+}
+
 // signature_of renders a declaration the way a caller would write it.
-fn signature_of(decl astquery.Declaration) string {
+fn signature_of(decl astquery.Declaration, lines []string) string {
 	prefix := decl.kind.str()
 	return match decl.kind.str() {
 		'fn', 'method' {
 			receiver := if decl.receiver == '' { '' } else { '${decl.receiver}.' }
-			'fn ${receiver}${decl.name}() ${decl.type_name}'.trim_space()
+			header := function_header(decl, lines) or { '${decl.name}() ${decl.type_name}'.trim_space() }
+			'fn ${receiver}${header}'
 		}
 		'field', 'enum_value' {
 			'${prefix} ${decl.name} ${decl.type_name}'.trim_space()
@@ -213,14 +271,24 @@ fn stdlib_doc_json(ws &Workspace, symbol string, limit int, offset int) string {
 	trimmed := symbol.trim_space()
 	mut name := trimmed
 	mut member := ''
-	// `strings.Builder` splits at the last dot, so a nested type name survives.
+	// Prefer a complete module name such as `net.http` over a member of `net`.
 	dot := name.last_index('.') or { -1 }
-	if dot > 0 {
+	if dot > 0 && module_path(ws, name) == none {
 		member = name[dot + 1..]
 		name = name[..dot]
 	}
 	dir := module_path(ws, name) or {
-		return error_json('`${name}` is not a module this V installation can import')
+		// Only try a receiver when the longer module name did not resolve.
+		receiver_dot := name.last_index('.') or {
+			return error_json('`${name}` is not a module this V installation can import')
+		}
+		parent := name[..receiver_dot]
+		path := module_path(ws, parent) or {
+			return error_json('`${name}` is not a module this V installation can import')
+		}
+		member = '${name[receiver_dot + 1..]}.${member}'
+		name = parent
+		path
 	}
 	files := module_files(dir)
 	mut w := astjson.Writer{}
@@ -231,11 +299,11 @@ fn stdlib_doc_json(ws &Workspace, symbol string, limit int, offset int) string {
 	w.string(name)
 	w.key('module_path')
 	w.string(ws.relative(dir))
-	w.key('found')
-	w.boolean(true)
 	w.key('module_doc')
 	w.string(module_doc(files))
 	if member == '' {
+		w.key('found')
+		w.boolean(true)
 		docs := symbol_docs(ws, dir)
 		mut start := if offset < 0 { 0 } else { offset }
 		if start > docs.len {
@@ -269,13 +337,13 @@ fn stdlib_doc_json(ws &Workspace, symbol string, limit int, offset int) string {
 	// receiver-qualified form, so `Builder.write` finds `Builder.write`.
 	mut matches := []SymbolDoc{}
 	for doc in symbol_docs(ws, dir) {
-		if doc.name == member {
+		if doc.name == member || (doc.receiver != '' && '${doc.receiver}.${doc.name}' == member) {
 			matches << doc
 		}
 	}
+	w.key('found')
+	w.boolean(matches.len > 0)
 	if matches.len == 0 {
-		w.key('found')
-		w.boolean(false)
 		w.key('hint')
 		w.string("`${member}` is not documented in `${name}`; call it without a member to list the module's documented symbols")
 		w.end_object()

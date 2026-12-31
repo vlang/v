@@ -1,0 +1,8 @@
+fn main() {
+	_ = []int{len: 'x'}
+	_ = []int{cap: 'x'}
+	_ = []int{len: 2.5}
+	_ = []int{len: true}
+	text := ?string('x')
+	_ = []int{cap: text or { 'x' }}
+}

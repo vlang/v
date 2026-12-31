@@ -14,9 +14,12 @@ mut:
 	conn        &net.TcpConn = unsafe { nil }
 	transaction u16
 	timeout     time.Duration
+	reconnect   bool
+	closed      bool
 }
 
 // new_tcp_client connects to a Modbus TCP server at address (`host:port`).
+// After a transport or framing error the next request reconnects without retrying the failed request.
 pub fn new_tcp_client(address string, unit_id u8) !&TcpClient {
 	mut conn := net.dial_tcp(address)!
 	conn.set_read_timeout(default_timeout)
@@ -31,11 +34,16 @@ pub fn new_tcp_client(address string, unit_id u8) !&TcpClient {
 // set_timeout sets the socket read timeout.
 pub fn (mut c TcpClient) set_timeout(timeout time.Duration) {
 	c.timeout = timeout
-	c.conn.set_read_timeout(timeout)
+	if !c.closed && !c.reconnect { c.conn.set_read_timeout(timeout) }
 }
 
 // close releases the connection.
 pub fn (mut c TcpClient) close() ! {
+	if c.closed { return }
+	c.closed = true
+	if c.reconnect {
+		return
+	}
 	c.conn.close()!
 }
 
@@ -56,8 +64,24 @@ fn read_exact(mut conn net.Connection, n int) ![]u8 {
 // request sends one PDU and returns the response PDU without its function
 // code, turning exception responses into errors.
 fn (mut c TcpClient) request(pdu []u8) ![]u8 {
+	if c.closed { return error('modbus: client is closed') }
 	validate_request_pdu(pdu)!
+	if c.reconnect {
+		c.conn = net.dial_tcp(c.address)!
+		c.conn.set_read_timeout(c.timeout)
+		c.reconnect = false
+	}
 	c.transaction = if c.transaction == 0xffff { u16(1) } else { c.transaction + 1 }
+	body := c.exchange(pdu) or {
+		// A late response or a partial frame cannot be reused by a subsequent request.
+		c.conn.close() or {}
+		c.reconnect = true
+		return err
+	}
+	return response_data(pdu, body)
+}
+
+fn (mut c TcpClient) exchange(pdu []u8) ![]u8 {
 	transaction := c.transaction
 	c.conn.write(build_mbap(transaction, c.unit_id, pdu))!
 	header := read_exact(mut c.conn, 7)!
@@ -71,8 +95,7 @@ fn (mut c TcpClient) request(pdu []u8) ![]u8 {
 	if mbap.unit != c.unit_id {
 		return error('modbus: response unit id does not match')
 	}
-	body := read_exact(mut c.conn, int(mbap.length) - 1)!
-	return response_data(pdu, body)
+	return read_exact(mut c.conn, int(mbap.length) - 1)
 }
 
 // read_coils reads count coils starting at address (function 1).

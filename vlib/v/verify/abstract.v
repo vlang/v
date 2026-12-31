@@ -19,6 +19,8 @@ struct Signature {
 	result      string
 	ambiguous   bool
 	module_name string
+	// A matching declaration in user code must not inherit builtin effects.
+	builtin_print bool
 	// Declarations of one C function that disagree on the result type leave
 	// the result opaque.
 	result_unknown bool
@@ -59,6 +61,7 @@ fn merge_signature(name string, previous Signature, current Signature) Signature
 	}
 	return Signature{
 		...previous
+		builtin_print:  previous.builtin_print && current.builtin_print
 		has_requires:   previous.has_requires || current.has_requires
 		parameters:     parameters
 		result_unknown: previous.result_unknown || current.result_unknown
@@ -116,8 +119,12 @@ fn collect_signatures(a &flat.FlatAst, modules map[string]string, unqualified bo
 			mut signature := function_signature(a, node) or { Signature{ ambiguous: true } }
 			signature = Signature{
 				...signature
-				module_name: module_name
-				decl:        if unqualified { flat.empty_node } else { id }
+				module_name:   module_name
+				decl:          if unqualified { flat.empty_node } else { id }
+				builtin_print: unqualified && module_name == 'builtin'
+					&& name in ['print', 'println', 'eprint', 'eprintln']
+					&& signature.parameters.len == 1 && !signature.parameters[0].is_mut
+					&& signature.parameters[0].typ == 'string' && signature.result in ['', 'void']
 			}
 			if previous := signatures[name] {
 				signatures[name] = merge_signature(name, previous, signature)
@@ -288,12 +295,41 @@ fn (mut g Generator) share_local(node &flat.Node, name string) ! {
 	g.shares_locals = true
 }
 
+// A direct metadata assignment with a stable right-hand side cannot resize
+// the local array, even if another value holds its address.
+fn (g &Generator) array_metadata_owner(node &flat.Node, state State) string {
+	if node.op != .assign || node.children_count != 2 || g.inline_exit.active || g.in_induction {
+		return ''
+	}
+	field := g.a.child_node(node, 0)
+	if field.kind != .selector || field.children_count != 1
+		|| field.value !in ['offset', 'flags', 'cap'] {
+		return ''
+	}
+	owner := g.a.child_node(field, 0)
+	if owner.kind != .ident || owner.children_count != 0 || owner.value in g.entry_bindings
+		|| g.smart_cast_roots[owner.value] {
+		return ''
+	}
+	binding := state.bindings[owner.value] or { return '' }
+	array := binding.value
+	if !binding.is_mut || array.typ != .array || array.fixed_length >= 0 || array.pointer
+		|| array.element_type == .opaque || !g.is_stable_operand(g.a.child(node, 1), state) {
+		return ''
+	}
+	return owner.value
+}
+
 // writes_local_memory reports whether a statement itself writes a local that
 // another value can share memory with.
 fn (g &Generator) writes_local_memory(node &flat.Node, state State) bool {
 	mut targets := []flat.NodeId{}
 	match node.kind {
-		.index_assign, .selector_assign, .asm_stmt { return true }
+		.index_assign, .asm_stmt { return true }
+		.selector_assign {
+			owner := g.array_metadata_owner(node, state)
+			return owner == '' || g.escaped_header(owner)
+		}
 		.assign, .decl_assign {
 			for index, child in g.a.children_of(node) {
 				if index % 2 == 0 || node.value != '' { targets << child }
@@ -330,10 +366,81 @@ fn (g &Generator) is_shared_view(binding Binding) bool {
 		&& binding.value.fixed_length < 0
 }
 
-// refresh_shared gives fresh contents to every string and every array view,
-// after a direct write to a local whose memory they can share. Lengths are
-// copies, which the write cannot change.
+// A local reassignment replaces the header without writing the old buffer.
+// Require a new allocation and side-effect-free operands, including any
+// bounds in the receiver of a built-in clone.
+fn (g &Generator) replacement_array_term(node &flat.Node, state State) string {
+	if node.op != .assign || node.children_count != 2 || node.value != '' || g.inline_exit.active {
+		return ''
+	}
+	target := g.a.child_node(node, 0)
+	if target.kind != .ident || target.children_count != 0 || g.escaped_header(target.value)
+		|| g.smart_cast_roots[target.value] {
+		return ''
+	}
+	binding := state.bindings[target.value] or { return '' }
+	array := binding.value
+	if !binding.is_mut || array.typ != .array || array.fixed_length >= 0 || array.element_type == .opaque
+		|| array.term == '' || g.array_buffers[array.term] != array.term || g.escaped_terms[array.term] {
+		return ''
+	}
+	id := g.unwrap_value(g.a.child(node, 1))
+	if g.has_index(id) && g.is_method_name('[]') { return '' }
+	source := g.a.node(id)
+	if source.kind == .array_literal && g.scalar_spread_source(node, state) != none {
+		return array.term
+	}
+	if source.kind == .array_literal && g.a.children_of(source).all(!g.a.node(it).is_mut
+		&& !g.is_spread(it) && g.is_stable_operand(it, state)) {
+		return array.term
+	}
+	if source.kind == .array_init && g.stable_field_array(source, state) { return array.term }
+	if !g.is_array_copy_call(source) { return '' }
+	callee_id := g.a.child(source, 0)
+	callee := g.a.node(callee_id)
+	if callee.value != 'clone' || int(callee_id) in g.method_targets
+		|| g.conditional_functions.keys().any(it.ends_with('.clone')) {
+		return ''
+	}
+	receiver := g.a.child(callee, 0)
+	if !g.is_stable_operand(receiver, state)
+		|| (g.array_copy_override(g.a.node(receiver), 'clone', state) or { unresolved_type }) != '' {
+		return ''
+	}
+	return array.term
+}
+
+// Identify the array after a local replacement, scalar store or append.
+fn (g &Generator) written_array_term(node &flat.Node, state State) string {
+	if g.aliases_memory || g.array_buffers.len == 0
+		|| (g.unsafe_depth > 0 && node.kind != .index_assign) {
+		return ''
+	}
+	if node.kind == .assign { return g.replacement_array_term(node, state) }
+	if node.kind == .expr_stmt && node.children_count == 1 {
+		expr := g.a.child_node(node, 0)
+		if !is_append(expr) || !g.is_stable_operand(g.a.child(expr, 1), state) { return '' }
+	} else if !g.is_scalar_write(node, state) {
+		return ''
+	}
+	target := g.a.child_node(node, 0)
+	owner := g.a.child_node(target, 0)
+	if owner.kind != .ident || owner.children_count != 0 { return '' }
+	binding := state.bindings[owner.value] or { return '' }
+	if !binding.is_mut || binding.value.typ != .array || binding.value.element_type == .opaque {
+		return ''
+	}
+	return binding.value.term
+}
+
+// Calls and loop effects can reach any shared buffer.
 fn (mut g Generator) refresh_shared(node &flat.Node, mut state State) ! {
+	g.refresh_after_write(node, '', '', mut state)!
+}
+
+// Give fresh contents to strings and arrays that can share the written
+// memory. Lengths are copies, which the write cannot change.
+fn (mut g Generator) refresh_after_write(node &flat.Node, previous string, updated string, mut state State) ! {
 	if g.aliases_memory && !g.refreshes_memory {
 		g.refreshes_memory = true
 		g.writes_scalar = g.is_scalar_write(node, state)
@@ -359,8 +466,29 @@ fn (mut g Generator) refresh_shared(node &flat.Node, mut state State) ! {
 		value := binding.value
 		if value.typ == .text || (value.typ == .array && g.escaped_terms[value.term])
 			|| g.is_shared_view(binding) {
+			before, after := g.array_write_for_view(value.term, previous, updated)
+			written := g.array_buffers[after]
+			if g.view_is_disjoint(value.term, written) { continue }
+			// The caller's original array cannot share an allocation made
+			// in this function, even if the parameters alias one another.
+			if written != '' && value.typ == .array && !binding.is_mut {
+				if entry := g.entry_bindings[name] {
+					if entry.value.term == value.term { continue }
+				}
+			}
 			fresh := g.loop_sequence('${name} after write', value, false, mut state)
 			if g.escaped_terms[value.term] { g.escaped_terms[fresh.term] = true }
+			// A matching buffer alone is insufficient: an append can detach
+			// the owner. Only a direct store into the exact source of a
+			// live slice transfers its captured offset to the new contents.
+			if before != '' && !g.escaped_terms[updated] && g.is_shared_view(binding)
+				&& ((written != '' && g.array_buffers[value.term] == written)
+					|| (before in g.array_choices && after in g.array_choices)) {
+				if source, start := g.updated_view(value.term, before, after) {
+					g.inherit_array_buffer(fresh.term, source)
+					g.record_slice(fresh.term, source, start, value.length, g.array_copies[value.term].is_slice)
+				}
+			}
 			state.bindings[name] = Binding{
 				...binding
 				value: Value{
@@ -964,6 +1092,8 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	// Only the call's own effects trust `builtin`; its arguments were done.
 	saved_builtin := g.unseen_builtin
 	g.unseen_builtin = trusts_strings(name, signature)
+		|| (signature.builtin_print && !g.hidden_functions[name] && name !in g.file_selections[g.file]
+			&& argument_ids.len == 1 && g.is_array_length_argument(argument_ids[0], state))
 	g.havoc_written(node, changed, keep_length, receives_opaque, writes_references, mut state) or {
 		g.unseen_builtin = saved_builtin
 		return err
@@ -1107,6 +1237,61 @@ fn (g &Generator) alias_method(alias string, method string) string {
 		key = next
 	}
 	return ''
+}
+
+// A method on an array alias can override even a mutating builtin without
+// touching the receiver. Only use a single unconditional return that needs
+// no calls or assumptions about the elements. A getter's key is already evaluated.
+fn (g &Generator) simple_array_method(target string, method string, binding Binding, key Value) ?Value {
+	array := binding.value
+	if binding.array_alias_decl == .none || array.typ != .array || array.fixed_length >= 0
+		|| array.alias_name == '' || g.inline_exit.active || g.in_induction
+		|| g.unambiguous_array_type(array.alias_name) == ''
+		|| g.alias_method(array.alias_name, method) != target || target in g.abstract_targets
+		|| g.hidden_functions[target] || g.conditional_functions[target] {
+		return none
+	}
+	function := g.functions[target] or { return none }
+	count := if method == '[]' { 2 } else { 1 }
+	if function.node != g.signatures[target].decl || function.parameters.len != count
+		|| function.body.len != 1 || function.generic_names.len != 0 || function.template_name != '' {
+		return none
+	}
+	decl := g.a.node(function.node)
+	parent := g.a.parent(function.node)
+	if parent == flat.empty_node || g.a.node(parent).kind != .file || decl.children_count != count + 1 {
+		return none
+	}
+	param := function.parameters[0]
+	receiver := g.a.node(param.node)
+	if receiver.op != .dot || param.typ != .array || param.alias_name != target.all_before_last('.')
+		|| (param.is_mut && !binding.is_mut) {
+		return none
+	}
+	ret := g.a.node(function.body[0])
+	if ret.kind != .return_stmt || ret.children_count != 1 { return none }
+	expr := g.a.child_node(ret, 0)
+	if decl.typ_text() == 'bool' && expr.kind == .bool_literal && expr.value in ['true', 'false'] {
+		return Value{ typ: .boolean, term: expr.value }
+	}
+	if decl.typ_text() != 'int' { return none }
+	if method == '[]' && expr.kind == .ident && expr.children_count == 0
+		&& expr.value != '_' && expr.value == function.parameters[1].name
+		&& key.typ == .integer && g.actual_type(key) == .integer {
+		return g.stored_value(key)
+	}
+	if expr.kind == .selector && expr.value == 'len' && expr.children_count == 1 {
+		owner := g.a.child_node(expr, 0)
+		if owner.kind == .ident && owner.children_count == 0 && receiver.value != '_'
+			&& owner.value == receiver.value && array.length != '' {
+			return Value{ typ: .integer, term: array.length }
+		}
+		return none
+	}
+	negative := expr.kind == .prefix && expr.op == .minus && expr.children_count == 1
+	literal := if negative { g.a.child_node(expr, 0) } else { expr }
+	if literal.kind != .int_literal { return none }
+	return g.stored_value(g.integer_literal(literal, negative) or { return none })
 }
 
 // range_alias reports whether an alias, or an alias it names, has an integer
@@ -1289,6 +1474,56 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 	return if type_name == '' { '' } else { '${type_name}.${method}' }
 }
 
+// An alias of []T can have its own methods without changing those of a
+// field declared as []T. A method on []Entry applies only to that element type.
+fn (g &Generator) builtin_field_endpoint(method string, type_name string) bool {
+	if method !in ['first', 'last'] || !container_text(type_name).starts_with('[]') {
+		return false
+	}
+	if !g.array_overrides_method(method) { return true }
+	target := g.array_method_target(element_type_name(type_name), method) or { return false }
+	return target == ''
+}
+
+// Reading a scalar from a local's array field cannot change another field.
+// Keep the snapshot across the call and a simple local declaration or discard.
+fn (g &Generator) reads_field_endpoint(node &flat.Node, state State) bool {
+	if node.kind in [.assign, .decl_assign] && node.children_count == 2 {
+		lhs := g.a.child_node(node, 0)
+		if lhs.kind != .ident || (node.kind == .assign && lhs.value != '_')
+			|| g.snapshot_roots[lhs.value] || g.escaped[lhs.value] {
+			return false
+		}
+		call := g.a.child_node(node, 1)
+		return call.kind == .call && g.reads_field_endpoint(call, state)
+	}
+	return g.scalar_field_endpoint_type(node, state) != none
+}
+
+// Only built-in first and last on a plain local field path copy a scalar
+// without calling user code. An override can change the receiver.
+fn (g &Generator) scalar_field_endpoint_type(node &flat.Node, state State) ?string {
+	if node.kind != .call || node.children_count != 1 { return none }
+	id := g.a.child(node, 0)
+	callee := g.a.node(id)
+	if callee.kind != .selector || callee.children_count != 1 || int(id) in g.method_targets
+		|| callee.value !in ['first', 'last']
+		|| g.conditional_functions.keys().any(it.ends_with('.${callee.value}')) {
+		return none
+	}
+	receiver := g.a.child(callee, 0)
+	if g.field_key(receiver) == none { return none }
+	root := g.cache_root(receiver) or { return none }
+	if root !in state.bindings || g.smart_cast_roots[root] { return none }
+	field := g.opaque_operand(receiver, state) or { return none }
+	text := container_text(field.type_name)
+	if !text.starts_with('[]') || text[2..] !in snapshot_element_names
+		|| !g.builtin_field_endpoint(callee.value, field.type_name) {
+		return none
+	}
+	return text[2..]
+}
+
 // abstract_method_call resolves `receiver.method(...)` by the receiver's type and
 // translates it as an abstract call.
 fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, local string, method string, restricted bool, named bool, mut state State) !Value {
@@ -1340,8 +1575,17 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 	capture := method == 'reverse' && copy_target == '' && local != '' && !receiver.is_mut
 	// Peek at a local receiver so a `mut` receiver is not evaluated twice.
 	mut peeked := true
+	mut field_endpoint := false
 	mut value := if opaque := g.opaque_operand(receiver_id, state) {
-		opaque
+		// Built-in reverse copies the field's current length. First and
+		// last need the same snapshot to check that the field is nonempty.
+		field_call := receiver.kind == .selector && !named && node.children_count == 1
+		field_endpoint = field_call && g.builtin_field_endpoint(method, opaque.type_name)
+		if field_endpoint || (field_call && method == 'reverse' && copy_target == '') {
+			g.snapshot(receiver_id, state) or { opaque }
+		} else {
+			opaque
+		}
 	} else if receiver.kind == .ident && receiver.children_count == 0
 		&& receiver.value in state.bindings {
 		state.bindings[receiver.value].value
@@ -1355,6 +1599,11 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		before := g.order_mark(active, state)
 		evaluated := if capture {
 			g.array_copy_receiver(receiver_id, local, mut state)!
+		} else if copy_target != '' && copy_target != unresolved_type
+			&& g.is_spread_receiver(receiver) {
+			// A spread needs a temporary owner to retain its array shape.
+			// The custom method determines the result independently.
+			g.array_copy_receiver(receiver_id, '@receiver', mut state)!
 		} else {
 			g.expression(receiver_id, mut state)!
 		}
@@ -1369,6 +1618,14 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 			state.path = before.path
 		}
 		evaluated
+	}
+	// A field on a call result or struct literal has no local snapshot.
+	// Resolve the method from the evaluated field before checking its length.
+	if !peeked && receiver.kind == .selector && value.typ == .opaque && !named
+		&& node.children_count == 1 && g.builtin_field_endpoint(method, value.type_name) {
+		field_endpoint = true
+		length := g.temporary_array_field_length(receiver_id, state) or { '' }
+		value = g.array_field_snapshot(receiver, value.type_name, length) or { value }
 	}
 	if receiver.kind == .cast_expr && value.alias_name == '' && value.enum_name == ''
 		&& (value.typ.is_scalar() || value.typ.is_float()) {
@@ -1396,12 +1653,17 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 	if value.type_name in [array_flags_type, 'ArrayFlags'] && value.typ == .opaque
 		&& method in ['has', 'all', 'is_empty', 'set', 'clear', 'toggle']
 		&& !g.a.children_of(node)[1..].any(g.can_change(it) || g.can_panic(it)) {
-		// The flags of an array header are not modeled.
-		return if method in ['has', 'all', 'is_empty'] {
-			g.fresh_scalar(g.source_text(node), .boolean)
-		} else {
-			Value{ typ: .void }
+		if method in ['has', 'all', 'is_empty'] {
+			return g.fresh_scalar(g.source_text(node), .boolean)
 		}
+		// Clearing .managed can prevent pop from detaching the buffer.
+		if root := g.address_root(receiver_id) {
+			g.forget_array_buffer(state.bindings[root].value.term)
+		} else {
+			g.array_buffers.clear()
+			g.array_choices.clear()
+		}
+		return Value{ typ: .void }
 	}
 	if method in ['filter', 'any', 'all', 'count', 'map'] && node.children_count == 2
 		&& value.alias_name == '' && (value.typ == .array
@@ -1428,11 +1690,22 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		}
 		target = copy_target
 	}
-	if !named && node.children_count == 1 && value.typ == .array
-		&& target in ['array.first', 'array.last'] {
+	array_call := !named && node.children_count == 1 && value.typ == .array
+	endpoint := array_call && target in ['array.first', 'array.last']
+	pop := array_call && target in ['array.pop', 'array.pop_left'] && g.builtin_array_pop(value, method)
+	if endpoint || pop {
 		nonempty := '(bvugt ${value.length} ${g.zero_term(.integer)})'
 		g.safety(node, 'array is not empty', nonempty, mut state)
 		state.path = g.path_and(state.path, nonempty)
+	}
+	// Unknown element copies or shared headers still need the abstract call.
+	if pop {
+		if result_type := g.local_pop_type(receiver, value, state) {
+			g.check_local_effect(node)!
+			return g.pop_element(node, receiver.value, value, result_type, method == 'pop_left', mut state)
+		}
+	}
+	if endpoint {
 		index := if method == 'first' {
 			g.zero_term(.integer)
 		} else {
@@ -1451,7 +1724,14 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		// Without builtin signatures the element copy can still have effects,
 		// but first and last do not receive the address of the array header.
 		if target !in g.signatures && g.receiver_owner(element_type_name(value.type_name), '') in g.structs
-			&& !g.array_overrides_method(method) && !g.alias_defines_method(method) {
+			&& (field_endpoint || (!g.array_overrides_method(method) && !g.alias_defines_method(method))) {
+			if field_endpoint && !g.in_contract && !g.declares_checked_types() {
+				// Copying an element can affect shared data, but does not
+				// pass the enclosing record to an unknown method.
+				g.escape_value(value, state)
+				g.unseen_effect(node, true, mut state)!
+				return g.read_element(node, value, index)
+			}
 			return g.unknown_method_call(node, receiver_id, value, method, start, mut state)
 		}
 	}
@@ -1540,6 +1820,12 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 	// the method is entered; an abstract call would not.
 	if value.alias_name != '' && g.range_alias(value.alias_name) {
 		return g.failure(callee, 'methods of range-typed aliases are unsupported here')
+	}
+	if array_call && peeked && value.alias_name != '' && receiver.kind == .ident
+		&& receiver.children_count == 0 {
+		if result := g.simple_array_method(target, method, state.bindings[receiver.value], Value{}) {
+			return result
+		}
 	}
 	mut argument_ids := [receiver_id]
 	argument_ids << g.a.children_of(node)[1..]
@@ -1851,21 +2137,64 @@ fn (g &Generator) is_interface_method(name string) bool {
 			&& g.a.node(g.signatures[name].decl).kind == .interface_field)
 }
 
-// Resolve clone and reverse on a named dynamic array of structs. An empty
-// target denotes the builtin. If the layout does not identify the declared
-// element type, keep the call unknown rather than assuming a copy.
-fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state State) ?string {
-	if g.alias_defines_method(method) { return none }
-	if !g.array_overrides_method(method) { return '' }
-	// Slicing a dynamic array preserves its declared element type. Resolve
-	// the method without evaluating the bounds or exposing the source.
+fn (g &Generator) is_spread_receiver(receiver &flat.Node) bool {
 	if is_plain_slice(receiver) {
-		return g.array_copy_override(g.a.child_node(receiver, 0), method, state)
+		return g.is_spread_receiver(g.a.child_node(receiver, 0))
+	}
+	if g.is_array_copy_call(receiver) {
+		callee := g.a.child_node(receiver, 0)
+		return g.is_spread_receiver(g.a.child_node(callee, 0))
+	}
+	return receiver.kind == .array_literal && g.a.children_of(receiver).any(g.is_spread(it))
+}
+
+// Slices and spreads take the element type of their source, including
+// fixed arrays. Resolve it without evaluating the receiver or its bounds.
+fn (g &Generator) array_copy_element(receiver &flat.Node, allow_fixed bool, state State) ?string {
+	if is_plain_slice(receiver) {
+		return g.array_copy_element(g.a.child_node(receiver, 0), true, state)
+	}
+	if receiver.kind == .selector && receiver.children_count == 1 && !receiver.is_mut {
+		field := g.forwarded_field(receiver, state) or { return none }
+		if !container_text(field.type_name).starts_with('[]') { return none }
+		return element_type_name(field.type_name)
+	}
+	if receiver.kind == .call && receiver.children_count > 0 {
+		// Inspect only the declaration. Evaluating arguments here would
+		// repeat their effects when translating the receiver.
+		callee_id := g.a.child(receiver, 0)
+		callee := g.a.node(callee_id)
+		if callee.kind == .ident && callee.children_count == 0 && callee.value !in state.bindings {
+			return g.array_result_element(callee.value)
+		}
+		if target := g.method_targets[int(callee_id)] {
+			return g.array_result_element(target)
+		}
+		if !g.is_array_copy_call(receiver) || g.alias_defines_method(callee.value) { return none }
+		element := g.array_copy_element(g.a.child_node(callee, 0), false, state) or { return none }
+		target := g.array_method_target(element, callee.value) or { return none }
+		if target == '' { return element }
+		return g.array_result_element(target)
+	}
+	if allow_fixed && g.is_fixed_literal(receiver) {
+		return g.record_literal_element(g.a.child_node(receiver, 0))
+	}
+	if receiver.kind == .array_init && (allow_fixed || receiver.typ_text().starts_with('[]')) {
+		return g.type_key_at(receiver, element_type_name(receiver.typ_text()))
+	}
+	if receiver.kind == .array_literal && (allow_fixed || receiver.typ == 0) {
+		if receiver.typ == 0 && receiver.children_count > 0 {
+			first := g.a.child(receiver, 0)
+			if g.is_spread(first) {
+				return g.array_copy_element(g.a.child_node(g.a.node(first), 0), true, state)
+			}
+		}
+		return g.record_literal_element(receiver)
 	}
 	if receiver.kind != .ident || receiver.children_count != 0 { return none }
 	binding := state.bindings[receiver.value] or { return none }
 	array := binding.value
-	if array.typ != .array || array.fixed_length >= 0 || array.alias_name != '' {
+	if array.typ != .array || (!allow_fixed && array.fixed_length >= 0) || array.alias_name != '' {
 		return none
 	}
 	mut element := element_type_name(array.type_name)
@@ -1883,15 +2212,44 @@ fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state 
 			return none
 		}
 	}
-	layout := g.receiver_owner(element, '')
-	if element.starts_with('&') || layout !in g.structs || layout in g.interfaces { return none }
+	return element
+}
+
+fn (g &Generator) array_result_element(target string) ?string {
+	signature := g.signatures[target] or { return none }
+	if signature.decl == flat.empty_node || signature.ambiguous || signature.result_unknown
+		|| !signature.result.starts_with('[]') {
+		return none
+	}
+	decl := g.a.node(signature.decl)
+	if decl.generic_params().len > 0 { return none }
+	return g.type_key_at(decl, signature.result[2..])
+}
+
+// Resolve clone and reverse on dynamic arrays of structs. An empty target
+// denotes the builtin. An ambiguous declared element type stays unknown.
+fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state State) ?string {
+	if g.alias_defines_method(method) { return none }
+	if !g.array_overrides_method(method) { return '' }
+	element := g.array_copy_element(receiver, false, state) or { return none }
+	return g.array_method_target(element, method)
+}
+
+fn (g &Generator) array_method_target(element string, method string) ?string {
+	if method !in ['first', 'last', 'pop', 'pop_left'] || element !in builtin_type_names {
+		if !g.is_struct_array_element(element) { return none }
+	}
 	mut target := ''
 	for name, signature in g.signatures {
 		if !name.ends_with('.${method}') || signature.parameters.len == 0 { continue }
 		typ := signature.parameters[0].typ.trim_left('&')
 		if !typ.starts_with('[]') { continue }
 		if signature.decl == flat.empty_node || typ.contains(unresolved_type) { return none }
-		owner := g.type_key_at(g.a.node(signature.decl), typ[2..])
+		owner := if typ[2..] in builtin_type_names {
+			typ[2..]
+		} else {
+			g.type_key_at(g.a.node(signature.decl), typ[2..])
+		}
 		if owner == unresolved_type { return none }
 		if owner != element { continue }
 		if target != '' { return none }
@@ -1900,8 +2258,7 @@ fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state 
 	return target
 }
 
-// A literal loses the declared element alias. A user method on []T or
-// [N]T can take precedence over the builtin method.
+// A user method on []T or [N]T can take precedence over the builtin method.
 fn (g &Generator) array_overrides_method(method string) bool {
 	for name, signature in g.signatures {
 		if name.ends_with('.${method}') && signature.parameters.len > 0
@@ -2095,36 +2452,40 @@ fn (g &Generator) forwarded_opaque(id flat.NodeId, state State) ?Value {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return none }
 	node := g.a.node(id)
 	if node.kind == .selector && node.children_count == 1 {
-		// `s.field` of an opaque type, read from a local struct or reference,
-		// or any field of another unmodeled value that is itself unmodeled.
-		owner := g.record_path(g.a.child(node, 0), state) or {
-			unmodeled := g.opaque_operand(g.a.child(node, 0), state) or { return none }
-			field := g.opaque_field(unmodeled, node.value) or { return none }
-			if field.typ != .opaque { return none }
-			return Value{
-				typ:       .opaque
-				type_name: field.type_name
-				pointer:   field.pointer
-				pointee:   field.pointee
-			}
-		}
-		layout := if owner.interface_name != '' { owner.interface_name } else { owner.record_name }
-		field := g.structs[layout][node.value] or { return none }
-		if field.typ != .opaque { return none }
-		return Value{
-			typ:       .opaque
-			type_name: if field.type_text == '' {
-				''
-			} else {
-				g.type_name_in(field.module_name, field.type_text)
-			}
-			pointer:   is_pointer_type(field.type_text)
-			pointee:   scalar_pointee(field.type_text)
-		}
+		return g.forwarded_field(node, state)
 	}
 	if node.kind != .ident || node.children_count != 0 || node.is_mut { return none }
 	binding := state.bindings[node.value] or { return none }
 	return if binding.value.typ == .opaque { binding.value } else { none }
+}
+
+fn (g &Generator) forwarded_field(node &flat.Node, state State) ?Value {
+	// `s.field` of an opaque type, read from a local struct or reference,
+	// or any field of another unmodeled value that is itself unmodeled.
+	owner := g.record_path(g.a.child(node, 0), state) or {
+		unmodeled := g.opaque_operand(g.a.child(node, 0), state) or { return none }
+		field := g.opaque_field(unmodeled, node.value) or { return none }
+		if field.typ != .opaque { return none }
+		return Value{
+			typ:       .opaque
+			type_name: field.type_name
+			pointer:   field.pointer
+			pointee:   field.pointee
+		}
+	}
+	layout := if owner.interface_name != '' { owner.interface_name } else { owner.record_name }
+	field := g.structs[layout][node.value] or { return none }
+	if field.typ != .opaque { return none }
+	return Value{
+		typ:       .opaque
+		type_name: if field.type_text == '' {
+			''
+		} else {
+			g.type_name_in(field.module_name, field.type_text)
+		}
+		pointer:   is_pointer_type(field.type_text)
+		pointee:   scalar_pointee(field.type_text)
+	}
 }
 
 // record_path reads a struct value through locals, references and nested
@@ -2276,14 +2637,16 @@ fn (mut g Generator) escape_operand_roots(node &flat.Node, state State) {
 fn (g &Generator) is_scalar_write(node &flat.Node, state State) bool {
 	if node.kind != .index_assign || node.children_count != 2 { return false }
 	target := g.a.child_node(node, 0)
-	if target.kind != .index || target.children_count != 2 || g.can_change(g.a.child(node, 1))
-		|| g.can_change(g.a.child(target, 1)) {
+	if target.kind != .index || target.children_count != 2
+		|| !g.is_stable_operand(g.a.child(node, 1), state)
+		|| !g.is_stable_operand(g.a.child(target, 1), state) {
 		return false
 	}
 	owner := g.a.child_node(target, 0)
 	if owner.kind != .ident || owner.children_count != 0 { return false }
 	binding := state.bindings[owner.value] or { return false }
 	return binding.value.typ == .array && binding.value.element_type != .opaque
+		&& g.array_index_method(binding, '[]=') == ''
 }
 
 // escaped_header reports whether the address of a whole array local, which
@@ -2399,21 +2762,33 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 			}
 		}
 	}
+	// An exposed header still needs fresh contents. Preserve only the length
+	// of the assignment target without changing which aliases share a term.
+	metadata_owner := if g.refreshes_memory && node.kind == .selector_assign {
+		g.array_metadata_owner(node, state)
+	} else {
+		''
+	}
 	mut done := map[string]bool{}
 	for variable in changed {
 		if done[variable] { continue }
 		previous := state.bindings[variable] or { continue }
-		fresh := if keep[variable] && previous.value.typ in [.array, .text] {
+		fresh := if (keep[variable] || variable == metadata_owner) && previous.value.typ in [
+			.array,
+			.text,
+		] {
 			g.loop_sequence('${variable} after call', previous.value, false, mut state)
 		} else {
 			g.havoc_value(variable, previous.value, mut state)
 		}
-		// An immutable copy of a dynamic array shares its buffer.
+		// Copies share a buffer, but have independent headers. A call
+		// that can resize one of them may also detach its buffer.
 		mut sharing := [variable]
 		if previous.value.typ == .array && previous.value.fixed_length < 0 {
 			for other, binding in state.bindings {
 				if other != variable && binding.value.typ == .array
 					&& binding.value.term == previous.value.term {
+					if (!keep[variable] || !keep[other]) && other in changed { continue }
 					sharing << other
 				}
 			}
@@ -2423,18 +2798,19 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 			// The refreshed value still shares its memory.
 			if g.escaped_terms[before.value.term] { g.escaped_terms[fresh.term] = true }
 			state.bindings[name] = Binding{
-				is_mut: before.is_mut
-				value:  Value{
+				is_mut:           before.is_mut
+				array_alias_decl: before.array_alias_decl
+				value:            Value{
 					...before.value
-					term:   fresh.term
-					length: if fresh.length != '' { fresh.length } else { before.value.length }
+					term: fresh.term
 				}
 			}
 			done[name] = true
 		}
 		state.bindings[variable] = Binding{
-			is_mut: previous.is_mut
-			value:  fresh
+			is_mut:           previous.is_mut
+			value:            fresh
+			array_alias_decl: previous.array_alias_decl
 		}
 	}
 	// The callee can write a local that a string or an array view shares.
@@ -2579,6 +2955,19 @@ fn (g &Generator) contains_closure(id flat.NodeId) bool {
 // Free functions such as `vmemcpy` and C prototypes write raw memory.
 fn trusts_strings(name string, signature Signature) bool {
 	return signature.module_name == 'builtin' && name.contains('.') && !name.starts_with('C.')
+}
+
+// Printing a built-in array length converts a copied int. Other arguments
+// can invoke a user-defined str method with access to the caller's memory.
+fn (g &Generator) is_array_length_argument(id flat.NodeId, state State) bool {
+	arg := g.a.node(id)
+	if arg.kind != .selector || arg.value != 'len' || arg.children_count != 1 || arg.is_mut {
+		return false
+	}
+	owner := g.a.child_node(arg, 0)
+	if owner.kind != .ident || owner.children_count != 0 { return false }
+	binding := state.bindings[owner.value] or { return false }
+	return binding.value.typ == .array
 }
 
 // copies_receiver reports whether an abstract call is a method of `builtin`

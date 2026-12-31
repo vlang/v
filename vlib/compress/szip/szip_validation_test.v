@@ -98,6 +98,25 @@ fn test_extraction_rejects_non_relative_names_and_existing_links() {
 	}
 }
 
+fn test_zip_folder_round_trips_posix_colons() {
+	archive := os.join_path(validation_fixture_root, 'times.zip')
+	destination := os.join_path(validation_fixture_root, 'times_out')
+	os.mkdir(destination)!
+	$if windows {
+		validation_archive(archive, '12:30.txt', .no_compression)
+		if _ := szip.extract_zip_to_dir(archive, destination) {
+			assert false, 'Windows must reject filenames containing colons'
+		}
+	} $else {
+		source := os.join_path(validation_fixture_root, 'times')
+		os.mkdir_all(os.join_path(source, 'day:one'))!
+		os.write_file(os.join_path(source, 'day:one', '12:30.txt'), 'lunch')!
+		szip.zip_folder(source, archive)!
+		assert szip.extract_zip_to_dir(archive, destination)!
+		assert os.read_file(os.join_path(destination, 'day:one', '12:30.txt'))! == 'lunch'
+	}
+}
+
 fn test_archive_helpers_report_filesystem_errors() {
 	path := os.join_path(validation_fixture_root, 'io.zip')
 	validation_archive(path, 'blocked/entry.txt', .no_compression)

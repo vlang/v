@@ -11,6 +11,7 @@ pub const valtype_i32 = u8(0x7f)
 pub const valtype_i64 = u8(0x7e)
 pub const valtype_f32 = u8(0x7d)
 pub const valtype_f64 = u8(0x7c)
+pub const valtype_v128 = u8(0x7b)
 
 // Export kinds.
 pub const export_func = u8(0x00)

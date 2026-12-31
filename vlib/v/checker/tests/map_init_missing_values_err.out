@@ -1,0 +1,21 @@
+vlib/v/checker/tests/map_init_missing_values_err.vv:7:8: error: expected `:` after map key
+    5 | fn main() {
+    6 |     ages := {
+    7 |         'ana'
+      |              ^
+    8 |         'eva'
+    9 |     }
+vlib/v/checker/tests/map_init_missing_values_err.vv:8:8: error: expected `:` after map key
+    6 |     ages := {
+    7 |         'ana'
+    8 |         'eva'
+      |              ^
+    9 |     }
+   10 |     config := Config{
+vlib/v/checker/tests/map_init_missing_values_err.vv:12:9: error: expected `:` after map key
+   10 |     config := Config{
+   11 |         names: {
+   12 |             'ana'
+      |                  ^
+   13 |         }
+   14 |     }

@@ -65,7 +65,7 @@ fn test_int_literal_casts_keep_target_and_fixed_width_overflow_checks() {
 	assert beyond_u64.errors.any(it.msg == 'value `18446744073709551616` overflows `int`')
 }
 
-fn test_int_literal_cast_overflow_warnings_follow_the_target_width() {
+fn test_int_literal_cast_overflow_errors_follow_the_target_width() {
 	saved_bits := platform_int_bits()
 	defer {
 		set_platform_int_bits(saved_bits)
@@ -79,9 +79,9 @@ fn test_int_literal_cast_overflow_warnings_follow_the_target_width() {
 		}
 		for literal in literals {
 			result := check_integer_cast_platform_source('fn main() { _ = int(${literal}) }')
-			assert result.errors.len == 0, '${bits}: ${literal}: ${result.errors}'
-			assert result.warnings.len == 1, '${bits}: ${literal}: ${result.warnings}'
-			assert result.warnings[0].msg == 'value `${literal}` overflows `int`, this will be considered hard error soon'
+			assert result.errors.len == 1, '${bits}: ${literal}: ${result.errors}'
+			assert result.errors[0].msg == 'value `${literal}` overflows `int`', '${bits}: ${literal}: ${result.errors}'
+			assert result.warnings.len == 0, '${bits}: ${literal}: ${result.warnings}'
 		}
 	}
 }
@@ -103,5 +103,17 @@ fn main() { _ = ${typ}(1) << ${bits} }')
 module main
 fn main() { _ = int(1) << 32 }')
 		assert translated.errors.any(it.msg.contains('maximum: 31 bits')), translated.errors.str()
+	}
+}
+
+fn test_unsigned_assignment_and_match_literal_bounds() {
+	for statement in ['a = 255', 'match a { 0, 255 {} else {} }'] {
+		result := check_integer_cast_platform_source('fn main() { mut a := u8(1)\n${statement}\nprintln(a) }')
+		assert result.errors.len == 0, result.errors.str()
+	}
+	for statement in ['a = 256', 'a = (2_56)', 'match a { 0, 256 {} else {} }'] {
+		result := check_integer_cast_platform_source('fn main() { mut a := u8(1)\n${statement}\nprintln(a) }')
+		assert result.errors.len == 1, '${statement}: ${result.errors}'
+		assert result.errors[0].msg == 'value `256` overflows `u8`'
 	}
 }

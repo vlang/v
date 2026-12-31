@@ -117,11 +117,14 @@ struct FnInfo {
 
 struct Collector {
 mut:
-	module_name string
-	fns         []FnInfo
-	consts      []ConstIr
-	imports     []string
-	edges       []EdgeIr
+	module_name  string = 'main'
+	fns          []FnInfo
+	consts       []ConstIr
+	initializers map[string]NodeIr
+	imports      []string
+	import_paths map[string]string
+	edges        []EdgeIr
+	references   []EdgeIr
 }
 
 fn main() {
@@ -238,9 +241,23 @@ fn collect(a &flat.FlatAst, id flat.NodeId, mut c Collector) {
 		}
 		.import_decl {
 			path := node.value_text()
+			// The parser stores the local name (explicit alias or final path segment).
+			c.import_paths[node.typ_text()] = path
 			if path !in c.imports {
 				c.imports << path
 			}
+		}
+		.struct_decl {
+			caller := '${c.module_name}.${node.value_text()}'
+			c.initializers[caller] = NodeIr{ id: caller, kind: 'struct', reachable: true, line: pos_line(a, node.pos) }
+			for field in a.children_of(node) {
+				if a.node(field).kind == .field_decl {
+					for init in a.children_of(a.node(field)) {
+						collect_calls(a, init, caller, mut c)
+					}
+				}
+			}
+			return
 		}
 		.const_decl {
 			collect_consts(a, id, mut c)
@@ -271,6 +288,11 @@ fn collect_consts(a &flat.FlatAst, id flat.NodeId, mut c Collector) {
 			name:  name
 			value: value
 		}
+		caller := '${c.module_name}.${name}'
+		c.initializers[caller] = NodeIr{ id: caller, kind: 'const', reachable: true, line: pos_line(a, node.pos) }
+		for kid in kids {
+			collect_calls(a, kid, caller, mut c)
+		}
 	}
 }
 
@@ -294,24 +316,35 @@ fn collect_fn(a &flat.FlatAst, node &flat.Node, mut c Collector) {
 		ret:    node.typ_text()
 	}
 	for child in a.children_of(node) {
-		collect_calls(a, child, fn_id, mut c.edges)
+		collect_calls(a, child, fn_id, mut c)
 	}
 }
 
-// collect_calls walks one function body and adds an edge for every call node.
-fn collect_calls(a &flat.FlatAst, id flat.NodeId, caller string, mut edges []EdgeIr) {
+// collect_calls records calls and possible function values in a body or initializer.
+fn collect_calls(a &flat.FlatAst, id flat.NodeId, caller string, mut c Collector) {
+	collect_expr(a, id, caller, false, mut c)
+}
+
+fn collect_expr(a &flat.FlatAst, id flat.NodeId, caller string, direct_callee bool, mut c Collector) {
 	node := a.node(id)
 	if node.kind == .call {
-		edges << EdgeIr{
+		c.edges << EdgeIr{
 			caller:       caller
 			callee:       callee_name(a, id)
 			resolution:   'unresolved'
 			line:         pos_line(a, node.pos)
 			arg_literals: call_arg_literals(a, id)
 		}
+	} else if !direct_callee && node.kind in [.ident, .selector] {
+		// A callback can be declared later in the file. Resolve it after collection.
+		c.references << EdgeIr{
+			caller: caller
+			callee: callee_target_name(a, id)
+			line:   pos_line(a, node.pos)
+		}
 	}
-	for child in a.children_of(node) {
-		collect_calls(a, child, caller, mut edges)
+	for i, child in a.children_of(node) {
+		collect_expr(a, child, caller, node.kind == .call && i == 0, mut c)
 	}
 }
 
@@ -489,18 +522,24 @@ fn compare_nodes(x &NodeIr, y &NodeIr) int {
 fn build_ir(path string, content string, target_fn string, c Collector, check CheckIr) !AgentIr {
 	module_name := if c.module_name == '' { 'main' } else { c.module_name }
 	mut local := map[string]string{}
+	mut methods := map[string][]string{}
 	for f in c.fns {
 		local[f.id] = f.id
-		short := f.id.all_after_last('.')
-		if short !in local {
-			local[short] = f.id
+		// Strip only the module name so Item.show never claims a bare show().
+		name := f.id.all_after_first('.')
+		local[name] = f.id
+		if name.contains('.') {
+			methods[name.all_after_last('.')] << f.id
 		}
 	}
-	mut imports := map[string]bool{}
-	for imp in c.imports {
-		imports[imp] = true
-	}
 	mut edges := c.edges.clone()
+	for reference in c.references {
+		if reference.callee in local || (reference.callee.contains('.')
+			&& reference.callee.all_before('.') !in c.import_paths
+			&& reference.callee.all_after_last('.') in methods) {
+			edges << reference
+		}
+	}
 	for i in 0 .. edges.len {
 		if local_id := local[edges[i].callee] {
 			edges[i].resolution = 'local'
@@ -508,18 +547,37 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 		} else if edges[i].callee in builtin_callees {
 			edges[i].resolution = 'external'
 		} else if edges[i].callee.contains('.')
-			&& edges[i].callee.all_before_last('.') in imports {
+			&& edges[i].callee.all_before_last('.') in c.import_paths {
 			edges[i].resolution = 'external'
+		} else if edges[i].callee.contains('.') {
+			// Without receiver type information, keep every plausible local method.
+			candidates := methods[edges[i].callee.all_after_last('.')] or { continue }
+			edges[i].resolution = 'local'
+			edges[i].callee = candidates[0]
+			for candidate in candidates[1..] {
+				edges << EdgeIr{
+					...edges[i]
+					callee: candidate
+				}
+			}
 		}
 	}
 	edges.sort_with_compare(compare_edges)
 	mut roots := []string{}
+	mut node_map := map[string]NodeIr{}
+	// Constants and struct field defaults remain in the residual source.
+	for edge in edges {
+		if edge.caller in c.initializers && edge.caller !in node_map {
+			roots << edge.caller
+			node_map[edge.caller] = c.initializers[edge.caller]
+		}
+	}
 	target_id := if target_fn == '' {
 		''
 	} else {
 		wanted := if target_fn.contains('.') { target_fn } else { '${module_name}.${target_fn}' }
-		if wanted in local {
-			wanted
+		if id := local[wanted] {
+			id
 		} else if target_fn in local {
 			local[target_fn] or { target_fn }
 		} else {
@@ -570,7 +628,6 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 			}
 		}
 	}
-	mut node_map := map[string]NodeIr{}
 	for f in c.fns {
 		node_map[f.id] = NodeIr{
 			id:        f.id
@@ -596,18 +653,19 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 	}
 	mut nodes := node_map.values()
 	nodes.sort_with_compare(compare_nodes)
-	mut import_list := []ImportIr{}
-	for imp in c.imports {
-		mut used := false
-		for ext in external_ids.keys() {
-			if ext.starts_with(imp + '.') && ext in reachable {
-				used = true
-				break
+	mut used_imports := map[string]bool{}
+	for ext, _ in external_ids {
+		if ext in reachable && ext.contains('.') {
+			if imp := c.import_paths[ext.all_before('.')] {
+				used_imports[imp] = true
 			}
 		}
+	}
+	mut import_list := []ImportIr{}
+	for imp in c.imports {
 		import_list << ImportIr{
 			path: imp
-			used: used
+			used: imp in used_imports
 		}
 	}
 	import_list.sort(a.path < b.path)
@@ -627,7 +685,7 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 			path:   path
 			module: module_name
 			sha256: sha256.hexhash(content)
-			lines:  content.count('\n') + 1
+			lines:  content.count('\n') + int(content != '' && !content.ends_with('\n'))
 		}
 		target:    TargetIr{
 			fn:     target_id

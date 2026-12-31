@@ -1,6 +1,6 @@
 // vtest ownership
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const arc_codegen_vexe = @VEXE
 const arc_codegen_tests_dir = os.dir(@FILE)
@@ -22,8 +22,7 @@ fn arc_codegen_compiler(root string) string {
 }
 
 fn test_arc_clone_shares_payload_and_drops_it_once() {
-	root := os.join_path(os.vtmp_dir(), 'v_arc_codegen_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_arc_codegen')!
 	defer {
 		os.rmdir_all(root) or {}
 	}

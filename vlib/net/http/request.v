@@ -5,6 +5,7 @@ module http
 
 import io
 import net
+import net.http.chunked
 import net.urllib
 import rand
 import strings
@@ -64,6 +65,7 @@ mut:
 	cookies map[string]string
 	// ReverseProxy preserves the upstream representation and its encoding headers.
 	raw_response_body bool
+	body_stream       &RequestBodyStream = unsafe { nil }
 pub mut:
 	version    Version = .v1_1
 	method     Method  = .get
@@ -105,7 +107,7 @@ pub mut:
 	allow_redirect           bool = true // whether to allow redirect
 	max_retries              int  = 5    // outer attempt limit, including the initial attempt; 0 makes one attempt without retrying
 	enable_http2             bool // opt in to HTTP/2 for HTTPS: advertise ALPN `h2, http/1.1` and use HTTP/2 if selected. HTTP/1.1 is the default. Ignored for plain http://. Progress callbacks and receive limits work on HTTP/2; on_progress fires per DATA frame payload.
-	enable_http3             bool // when true and the URL is https, use HTTP/3 (QUIC over UDP) for this request instead of the TCP-based HTTP/1.1/2 path. **Requires building with `-d http3`**: the QUIC/TLS/QPACK stack is compiled only on demand so ordinary net.http and veb builds do not pay its compile-time cost -- without the flag, an enable_http3 request fails fast with a "not compiled in" error. Opt-in only (default false) and, unlike enable_http2, never automatically probed: UDP has no fast-fail signal the way a closed TCP port does, so there is no automatic fallback to HTTP/1.1/2 if the h3 attempt fails or times out -- that decision is the caller's. Ignored for plain http://. req.cert/req.cert_key (mutual TLS) are not supported by this v1 HTTP/3 client; setting either alongside enable_http3 fails the request immediately rather than silently ignoring them. req.validate is also not honorable yet: net.quic's client TLS stack has no skip-verification mode at all (v1 limitation, unlike the h1/h2 ssl.SSLConn path), so certificate validation is always enforced regardless of this flag. **req.verify is optional for HTTP/3**: when it is empty, net.quic uses the OS CA trust store; if the OS has no trust store, the request fails unless the application installed the opt-in `net.mbedtls.fallback` bundle. An explicitly configured but empty CA file is rejected. on_progress / on_progress_body / stop_copying_limit / stop_receiving_limit are not honored on the HTTP/3 path (see H3ClientRequest's own scope note).
+	enable_http3             bool // when true and the URL is https, use HTTP/3 (QUIC over UDP) for this request instead of the TCP-based HTTP/1.1/2 path. **Requires building with `-d http3`**: the QUIC/TLS/QPACK stack is compiled only on demand so ordinary net.http and veb builds do not pay its compile-time cost -- without the flag, an enable_http3 request fails fast with a "not compiled in" error. Opt-in only (default false) and, unlike enable_http2, never automatically probed: UDP has no fast-fail signal the way a closed TCP port does, so there is no automatic fallback to HTTP/1.1/2 if the h3 attempt fails or times out -- that decision is the caller's. Ignored for plain http://. req.cert/req.cert_key (mutual TLS) are not supported by this v1 HTTP/3 client; setting either alongside enable_http3 fails the request immediately rather than silently ignoring them. req.validate is also not honorable yet: net.quic's client TLS stack has no skip-verification mode at all (v1 limitation, unlike the h1/h2 ssl.SSLConn path), so certificate validation is always enforced regardless of this flag. **req.verify is optional for HTTP/3**: when it is empty, net.quic uses the OS CA trust store; if the OS has no trust store, the request fails unless the application installed the opt-in `net.mbedtls.fallback` bundle. An explicitly configured but empty CA file is rejected. Progress callbacks and receive limits apply per DATA chunk on HTTP/3.
 	disable_connection_reuse bool // opt out of the shared connection pool: open a fresh connection for this request, send `Connection: close`, and close the connection after the response (the pre-pooling behavior)
 	// callbacks to allow custom reporting code to run, while the request is running, and to implement streaming
 	on_redirect      RequestRedirectFn     = nil
@@ -549,7 +551,7 @@ fn (req &Request) build_request_headers_opts(method Method, host_name string, po
 		sb.write_string(ua)
 		sb.write_string('\r\n')
 	}
-	if method != .trace && !header.contains(.content_length) {
+	if req.body_stream == nil && method != .trace && !header.contains(.content_length) {
 		// Write Content-Length: 0 even if there's no content, since some APIs
 		// stop working without this header.
 		sb.write_string('Content-Length: ')
@@ -609,6 +611,9 @@ fn (req &Request) http_do(host string, method Method, path string, data string, 
 	client.set_write_timeout(req.write_timeout)
 	// TODO: this really needs to be exposed somehow
 	client.write(s.bytes())!
+	if req.body_stream != nil {
+		req.write_streamed_body(mut client)!
+	}
 	$if trace_http_request ? {
 		eprint('> ')
 		eprint(s)
@@ -1546,12 +1551,16 @@ fn parse_request_line_fast(line string) !(Method, string, Version) {
 
 const headers_body_boundary = '\r\n\r\n'
 
-// parse_request_str parses a raw HTTP request string into a Request object.
+// parse_request_str parses a raw HTTP request and decodes chunked transfer framing.
 pub fn parse_request_str(s string) !Request {
 	mut request := parse_request_head_str(s)!
 	body_pos := s.index_(headers_body_boundary)
 	if body_pos != -1 {
-		request.data = s[body_pos + headers_body_boundary.len..]
+		mut body := s[body_pos + headers_body_boundary.len..]
+		if has_header_token(request.header.get(.transfer_encoding) or { '' }, 'chunked') {
+			body = chunked.decode(body)!
+		}
+		request.data = body
 	}
 	return request
 }
@@ -1690,13 +1699,8 @@ fn multipart_form_body(form map[string]string, files map[string][]FileData) (str
 	return sb.str(), rboundary
 }
 
-struct LineSegmentIndexes {
-mut:
-	start int
-	end   int
-}
-
 // parse_multipart_form parses an http request body, given a boundary string.
+// Quoted field names and filenames may contain semicolons and escaped quotes.
 // For more details about multipart forms, see:
 // - https://datatracker.ietf.org/doc/html/rfc2183
 // - https://datatracker.ietf.org/doc/html/rfc2388
@@ -1716,7 +1720,6 @@ pub fn parse_multipart_form(body string, boundary string) (map[string]string, ma
 	field_start += boundary.len
 	// Only CRLF `--` boundary ends a part; the bare boundary text may occur inside one.
 	delimiter := '\r\n--' + boundary
-	mut line_segments := []LineSegmentIndexes{cap: 100}
 	for {
 		if field_start > body.len - boundary.len {
 			break
@@ -1725,59 +1728,50 @@ pub fn parse_multipart_form(body string, boundary string) (map[string]string, ma
 		if delimiter_start == -1 {
 			break
 		}
-		field_end := delimiter_start + 4
-		line_segments.clear()
-		mut line_idx, mut line_start := 0, field_start
-		for cidx := field_start; cidx < field_end; cidx++ {
-			if line_idx >= 6 {
-				// no need to scan further
+		part_start := field_start
+		// the data of a part ends before the CRLF of the next delimiter
+		data_end := delimiter_start
+		field_start = delimiter_start + delimiter.len
+		// The headers of a part can come in any order, and all but Content-Disposition are
+		// optional. They start after the boundary line, and end with an empty line.
+		mut disposition_value := ''
+		// a part without a Content-Type is text/plain, see RFC 7578, section 4.4
+		mut content_type := 'text/plain'
+		mut data_start := -1
+		mut line_start := body.index_after_('\n', part_start) + 1
+		for line_start > 0 && line_start <= data_end {
+			line_end := body.index_after_('\n', line_start)
+			if line_end == -1 || line_end > data_end {
 				break
 			}
-			if body[cidx] == `\n` {
-				line_segments << LineSegmentIndexes{line_start, cidx}
-				line_start = cidx + 1
-				line_idx++
+			line := body[line_start..line_end]
+			line_start = line_end + 1
+			// the line that ends the headers should be empty, but accept one with only spaces
+			if line.trim_space() == '' {
+				data_start = line_start
+				break
+			}
+			colon := line.index_u8(`:`)
+			if colon == -1 {
+				continue
+			}
+			match line[..colon].trim_space().to_lower() {
+				'content-disposition' { disposition_value = line[colon + 1..] }
+				'content-type' { content_type = line[colon + 1..].trim_space() }
+				else {}
 			}
 		}
-		line_segments << LineSegmentIndexes{line_start, field_end}
-		field_start = field_end + boundary.len
-		if line_segments.len < 2 {
+		if data_start == -1 {
 			continue
 		}
-		line1 := body#[line_segments[1].start..line_segments[1].end]
-		line2 := if line_segments.len == 2 {
-			''
-		} else {
-			body#[line_segments[2].start..line_segments[2].end]
-		}
-		disposition := parse_disposition(line1.trim_space())
+		// when Content-Disposition is repeated, the last one wins
+		disposition := parse_disposition(disposition_value.trim_space())
 		// Grab everything between the double quotes
 		name := disposition['name'] or { continue }
+		data := body[data_start..data_end]
 		// Parse files
 		// TODO: handle `filename*`, see https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Disposition
 		if filename := disposition['filename'] {
-			// reject early broken content
-			if line_segments.len < 5 {
-				continue
-			}
-			// reject early non Content-Type headers
-			if !line2.to_lower().starts_with('content-type:') {
-				continue
-			}
-			content_type := line2.split_nth(':', 2)[1].trim_space()
-			// line1: Content-Disposition: form-data; name="upfile"; filename="photo123.jpg"
-			// line2: Content-Type: image/jpeg
-			// line3:
-			// line4: DATA
-			// ...
-			// lineX: --
-			data_end := field_end - 4 // each multipart field ends with \r\n--
-			if data_end < line_segments[4].start {
-				continue
-			}
-			data := body[line_segments[4].start..data_end]
-			// dump(data.limit(20).bytes())
-			// dump(data.len)
 			if name !in files {
 				files[name] = []FileData{}
 			}
@@ -1788,14 +1782,7 @@ pub fn parse_multipart_form(body string, boundary string) (map[string]string, ma
 			}
 			continue
 		}
-		if line_segments.len < 4 {
-			continue
-		}
-		data_end := field_end - 4
-		if data_end < line_segments[3].start {
-			continue
-		}
-		form[name] = body[line_segments[3].start..data_end]
+		form[name] = data
 	}
 	// dump(form)
 	return form, files
@@ -1806,14 +1793,29 @@ pub fn parse_multipart_form(body string, boundary string) (map[string]string, ma
 // Example: assert parse_disposition('Content-Disposition: form-data; name="a"; filename="b"') == {'name': 'a', 'filename': 'b'}
 fn parse_disposition(line string) map[string]string {
 	mut data := map[string]string{}
-	for word in line.split(';') {
-		kv := word.split_nth('=', 2)
-		if kv.len != 2 {
-			continue
+	mut start := 0
+	mut quoted := false
+	for i := 0; i <= line.len; i++ {
+		if i < line.len {
+			if quoted && line[i] == `\\` {
+				i++
+				continue
+			}
+			if line[i] == `"` { quoted = !quoted }
+			if quoted || line[i] != `;` { continue }
 		}
-		key, value := kv[0].to_lower().trim_left(' \t'), kv[1]
-		if value.starts_with('"') && value.ends_with('"') {
-			data[key] = value[1..value.len - 1]
+		word := line[start..i]
+		start = i + 1
+		eq := word.index('=') or { continue }
+		key := word[..eq].trim_space().to_lower()
+		value := word[eq + 1..].trim_space()
+		if value.len >= 2 && value[0] == `"` && value[value.len - 1] == `"` {
+			mut decoded := strings.new_builder(value.len - 2)
+			for j := 1; j < value.len - 1; j++ {
+				if value[j] == `\\` && j + 1 < value.len - 1 { j++ }
+				decoded.write_u8(value[j])
+			}
+			data[key] = decoded.str()
 		} else {
 			data[key] = value
 		}

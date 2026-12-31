@@ -246,8 +246,9 @@ pub:
 	// max_request_body_size independently bounds buffered request payload bytes.
 	// Set it to 0 only for trusted deployments that intentionally allow unlimited
 	// in-memory request bodies.
-	max_request_body_size int = default_max_request_body_size
-	timeout_in_seconds    int = 30
+	max_request_body_size int  = default_max_request_body_size
+	timeout_in_seconds    int  = 30
+	show_startup_message  bool = true
 	// handler is the classic contract: it builds and returns a full HttpResponse.
 	// Set exactly ONE of `handler` or `append_handler`.
 	handler   fn (HttpRequest) !HttpResponse = nil

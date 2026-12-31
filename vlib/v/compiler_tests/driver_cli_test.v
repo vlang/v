@@ -61,10 +61,8 @@ fn test_driver_n_hides_notices() {
 	// as in V1, so `-n` keeps it.)
 	os.write_file(source, r'module main
 
-import os
-
 fn show(notice_only int) {
-	println(os.args[1..].join("|"))
+	println(arguments()[1..].join("|"))
 }
 
 fn main() {
@@ -181,9 +179,33 @@ fn ignored() {
 	leaf()
 }
 
+struct Number {
+	value int
+}
+
+fn (left Number) plus(right Number) Number {
+	return Number{
+		value: left.value + right.value + 1
+	}
+}
+
+fn (left Number) + (right Number) Number {
+	return Number{
+		value: left.value + right.value
+	}
+}
+
 fn main() {
 	ignored()
 	selected()
+	left := Number{
+		value: 20
+	}
+	right := Number{
+		value: 22
+	}
+	println(left.plus(right).value)
+	println((left + right).value)
 }
 ')!
 	selective_binary := os.join_path(root, 'profile_selective')
@@ -208,8 +230,9 @@ pub fn profiled_answer() int {
 	// object (aae3f51f7d).
 	no_main_build := spawn cmdexec.run(v_bin, ['-silent', '-gc', 'none', '-d', 'no_segfault_handler',
 		'-d', 'no_main', '-profile', no_main_profile, '-o', no_main_c, no_main_source])
-	selective_build := spawn cmdexec.run(v_bin, ['-silent', '-profile-fns', 'main__selected',
-		'-profile-no-inline', '-profile', selective_profile, '-o', selective_binary, selective_source])
+	selective_build := spawn cmdexec.run(v_bin, ['-silent', '-profile-fns',
+		'main__selected,main__Number__plus__operator', '-profile-no-inline', '-profile',
+		selective_profile, '-o', selective_binary, selective_source])
 	shared_build := spawn cmdexec.run(v_bin, ['-silent', '-shared', '-profile', shared_profile,
 		'-o', shared_c, no_main_source])
 	synthetic_main_build := spawn cmdexec.run(v_bin, ['-silent', '-profile', no_main_profile, '-o',
@@ -272,46 +295,11 @@ fn main() {
 ')!
 	user_profile_binary := os.join_path(root, 'user_profile')
 	user_profile_output_path := os.join_path(root, 'user_profile.txt')
-	operator_profile_source := os.join_path(root, 'operator_profile.v')
-	os.write_file(operator_profile_source, 'module main
-
-struct Number {
-	value int
-}
-
-fn (left Number) plus(right Number) Number {
-	return Number{
-		value: left.value + right.value + 1
-	}
-}
-
-fn (left Number) + (right Number) Number {
-	return Number{
-		value: left.value + right.value
-	}
-}
-
-fn main() {
-	left := Number{
-		value: 20
-	}
-	right := Number{
-		value: 22
-	}
-	println(left.plus(right).value)
-	println((left + right).value)
-}
-')!
-	operator_profile_binary := os.join_path(root, 'operator_profile')
-	operator_profile_output_path := os.join_path(root, 'operator_profile.txt')
 	stdout_binary := os.join_path(root, 'profile_stdout')
 	reset_binary := os.join_path(root, 'profile_reset')
 	reset_profile := os.join_path(root, 'profile_reset.txt')
 	user_profile_build := spawn cmdexec.run(v_bin, ['-silent', '-profile', user_profile_output_path,
 		'-o', user_profile_binary, user_profile_source])
-	operator_profile_build := spawn cmdexec.run(v_bin, ['-silent', '-profile-fns',
-		'main__Number__plus__operator', '-profile', operator_profile_output_path, '-o',
-		operator_profile_binary, operator_profile_source])
 	// With no output path, the following source remains the compiler input and
 	// the V1 `-prof` alias writes its report to stdout.
 	stdout_build := spawn cmdexec.run(v_bin, ['-silent', '-prof', '-o', stdout_binary, api_source])
@@ -325,7 +313,6 @@ fn main() {
 	}
 	reset_compile := reset_build.wait()
 	user_profile_compile := user_profile_build.wait()
-	operator_profile_compile := operator_profile_build.wait()
 	stdout_compile := stdout_build.wait()
 
 	assert user_profile_compile.exit_code == 0, user_profile_compile.output
@@ -334,15 +321,6 @@ fn main() {
 	assert user_profile_run.output.trim_space() == '42', user_profile_run.output
 	user_profile_output := os.read_file(user_profile_output_path)!
 	assert v_profile_counter(user_profile_output, 'profile__answer') == 1, user_profile_output
-
-	assert operator_profile_compile.exit_code == 0, operator_profile_compile.output
-	operator_profile_run := cmdexec.run(operator_profile_binary, [])
-	assert operator_profile_run.exit_code == 0, operator_profile_run.output
-	assert operator_profile_run.output.trim_space() == '43\n42', operator_profile_run.output
-	operator_profile_output := os.read_file(operator_profile_output_path)!
-	assert v_profile_counter(operator_profile_output, 'main__Number__plus__operator') == 1, operator_profile_output
-
-	assert v_profile_counter(operator_profile_output, 'main__Number__plus') == -1, operator_profile_output
 
 	assert stdout_compile.exit_code == 0, stdout_compile.output
 	stdout_run := cmdexec.run(stdout_binary, [])
@@ -384,6 +362,7 @@ fn main() {
 	assert selective_compile.exit_code == 0, selective_compile.output
 	selective_run := cmdexec.run(selective_binary, [])
 	assert selective_run.exit_code == 0, selective_run.output
+	assert selective_run.output.trim_space() == 'leaf\nleaf\nleaf\ninline\n43\n42', selective_run.output
 	selective_output := os.read_file(selective_profile)!
 	assert v_profile_counter(selective_output, 'main__main') == -1, selective_output
 	assert v_profile_counter(selective_output, 'main__ignored') == -1, selective_output
@@ -391,6 +370,8 @@ fn main() {
 	assert v_profile_counter(selective_output, 'main__leaf') == 2, selective_output
 	assert v_profile_counter(selective_output, 'main__inline_fn') == -1, selective_output
 	assert v_profile_counter(selective_output, 'builtin__println') == 3, selective_output
+	assert v_profile_counter(selective_output, 'main__Number__plus__operator') == 1, selective_output
+	assert v_profile_counter(selective_output, 'main__Number__plus') == -1, selective_output
 }
 
 fn test_driver_only_monomorphizes_when_generics_are_used() {
@@ -549,23 +530,19 @@ fn test_standard_v_excludes_ownership_checker() {
 		os.rmdir_all(root) or {}
 	}
 	v_bin := build_driver_cli_v3()
-	source := os.join_path(root, 'main.v')
+	source := os.join_path(root, 'main.c.v')
+	// C.stat must be available from the C preamble without importing os.
 	os.write_file(source, "fn main() {
+	_ := C.stat{}
 	println('no ownership')
 }
 ")!
 	output := os.join_path(root, 'no_ownership')
-	c_stat_source := os.join_path(root, 'c_stat.v')
-	os.write_file(c_stat_source, 'fn main() {\n\t_ := C.stat{}\n}\n')!
-	c_stat_output := os.join_path(root, 'c_stat')
-	c_stat_build := spawn cmdexec.run(v_bin, ['-o', c_stat_output, c_stat_source])
-	compile := cmdexec.run(v_bin, ['-o', output, source])
-	c_stat_compile := c_stat_build.wait()
+	compile := cmdexec.run(v_bin, ['-nocache', '-o', output, source])
 	assert compile.exit_code == 0, compile.output
 	run := cmdexec.run(output, [])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'no ownership\n'
-	assert c_stat_compile.exit_code == 0, c_stat_compile.output
 	assert_driver_cli_failure(v_bin, ['-ownership', source], 'ownership support is not compiled into this v3 executable')
 	assert_driver_cli_failure(v_bin, ['-d', 'ownership', source], 'ownership support is not compiled into this v3 executable')
 	assert_driver_cli_failure(v_bin, ['-downership', source], 'ownership support is not compiled into this v3 executable')
@@ -699,27 +676,25 @@ fn test_driver_ldflags_are_appended_to_the_link_command() {
 	os.mkdir_all(library_dir) or { panic(err) }
 	environment_library_dir := os.join_path(root, 'env libs')
 	os.mkdir_all(environment_library_dir) or { panic(err) }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'module main
-
-fn main() {
-	println(73)
-}
-') or { panic(err) }
+	// Literal output keeps the uncached links small but bypasses the executable cache.
+	link_source := os.join_path(root, 'link.v')
+	os.write_file(link_source, "fn main() { println('73') }\n")!
+	run_source := os.join_path(root, 'main.v')
+	os.write_file(run_source, 'fn main() { println(73) }\n')!
 	output := os.join_path(root, 'ldflags_program')
 	mut environment := os.environ()
 	environment['LDFLAGS'] = '-L "${environment_library_dir}"'
 	missing_output := os.join_path(root, 'ldflags_missing_library')
 	missing_build := spawn cmdexec.run(v_bin, ['-silent', '-nocache', '-ldflags',
-		'-lv_missing_link_library', '-o', missing_output, source])
+		'-lv_missing_link_library', '-o', missing_output, link_source])
 	build := spawn run_driver_with_environment(v_bin, ['-silent', '-showcc', '-nocache', '-ldflags',
-		'-L "${library_dir}"', '-o', output, source], environment)
+		'-L "${library_dir}"', '-o', output, link_source], environment)
 
 	// A cached `run` (no `-o`) links through its own path on macOS, so the flags
 	// have to reach that link command and its executable cache key as well.
-	warm_run := cmdexec.run(v_bin, ['-silent', 'run', source])
+	warm_run := cmdexec.run(v_bin, ['-silent', 'run', run_source])
 	cached_missing := cmdexec.run(v_bin, ['-silent', '-ldflags', '-lv_missing_link_library', 'run',
-		source])
+		run_source])
 	missing := missing_build.wait()
 	compile := build.wait()
 	assert compile.exit_code == 0, compile.output

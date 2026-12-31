@@ -133,10 +133,13 @@ pub fn (row Row) values() []string {
 
 // connect attempts to establish a connection to a MySQL server.
 pub fn connect(config Config) !DB {
+	username := config.connection_user()!
 	mut db := DB{
 		conn: C.mysql_init(0)
 	}
-	username := config.connection_user()!
+	if isnil(db.conn) {
+		return error('db.mysql: mysql_init failed')
+	}
 
 	if config.ssl_mode != .unset {
 		ssl_mode := int(config.ssl_mode)
@@ -167,12 +170,13 @@ pub fn connect(config Config) !DB {
 		config.dbname.str, config.port, 0, connection_flag)
 
 	if isnil(connection) {
-		db.throw_mysql_error()!
+		// Copy the error while the failed connection handle is still valid.
+		message := get_error_msg(db.conn)
+		code := get_errno(db.conn)
+		C.mysql_close(db.conn)
+		return error_with_code(message, code)
 	}
 
-	// Sets `db.conn` after checking for `null`
-	// because `throw_mysql_error` can't extract an error from a `null` connection,
-	// and `panic` will be with an empty message.
 	db.conn = connection
 	db.state = &ConnectionState{
 		conn: connection
@@ -209,8 +213,7 @@ pub fn (db &DB) query(q string) !Result {
 		throw_mysql_error_for_conn(guard.conn)!
 	}
 
-	result := C.mysql_store_result(guard.conn)
-	return Result{result}
+	return buffered_result(guard.conn)
 }
 
 // use_result discards a pending unbuffered result after a low-level query.
@@ -245,8 +248,7 @@ pub fn (mut db DB) real_query(q string) !Result {
 		throw_mysql_error_for_conn(guard.conn)!
 	}
 
-	result := C.mysql_store_result(guard.conn)
-	return Result{result}
+	return buffered_result(guard.conn)
 }
 
 // more_results reports whether more result sets are available from the most
@@ -298,11 +300,16 @@ pub fn (db &DB) store_result() !Result {
 	defer {
 		guard.release()
 	}
-	c_result := C.mysql_store_result(guard.conn)
-	if isnil(c_result) && get_errno(guard.conn) != 0 {
-		throw_mysql_error_for_conn(guard.conn)!
+	return buffered_result(guard.conn)
+}
+
+// The caller holds the connection guard through the error check.
+fn buffered_result(conn &C.MYSQL) !Result {
+	result := C.mysql_store_result(conn)
+	if isnil(result) && get_errno(conn) != 0 {
+		throw_mysql_error_for_conn(conn)!
 	}
-	return Result{c_result}
+	return Result{result}
 }
 
 // exec_multi executes a multi-statement `query` against the server and
@@ -359,26 +366,21 @@ pub fn (mut db DB) select_db(dbname string) !bool {
 	return true
 }
 
-// change_user changes the mysql user for the connection.
-// Passing an empty string for the `dbname` parameter, resultsg in only changing
-// the user and not changing the default database for the connection.
+// change_user returns true when the user change succeeds and an error on failure.
 pub fn (mut db DB) change_user(username string, password string, dbname string) !bool {
 	mut guard := db.acquire_connection_guard()!
 	defer {
 		guard.release()
 	}
-	mut result := true
-
-	if dbname != '' {
-		result = C.mysql_change_user(guard.conn, username.str, password.str, dbname.str)
+	failed := if dbname != '' {
+		C.mysql_change_user(guard.conn, username.str, password.str, dbname.str)
 	} else {
-		result = C.mysql_change_user(guard.conn, username.str, password.str, 0)
+		C.mysql_change_user(guard.conn, username.str, password.str, 0)
 	}
-	if !result {
+	if failed {
 		throw_mysql_error_for_conn(guard.conn)!
 	}
-
-	return result
+	return true
 }
 
 // affected_rows returns the number of rows changed, deleted,
@@ -420,22 +422,38 @@ pub fn (db &DB) commit() ! {
 
 @[params]
 pub struct MySQLTransactionParam {
-	transaction_level MySQLTransactionLevel = .repeatable_read
+pub:
+	transaction_level ?MySQLTransactionLevel
 }
 
-// begin begins a new transaction.
+// begin starts a transaction using the session isolation level unless explicitly overridden.
 pub fn (db &DB) begin(param MySQLTransactionParam) ! {
-	db.check_connection_is_established()!
-	db.set_transaction_level(param.transaction_level)!
-	result := db.exec_none('START TRANSACTION')
-	if result != 0 {
-		db.throw_mysql_error()!
+	mut guard := db.acquire_connection_guard()!
+	defer {
+		guard.release()
+	}
+	// START TRANSACTION implicitly commits any active transaction.
+	if C.v_mysql_in_transaction(guard.conn) != 0 {
+		return error('db.mysql: a transaction is already active')
+	}
+	if level := param.transaction_level {
+		set_transaction_level_for_conn(guard.conn, level)!
+	}
+	if C.mysql_query(guard.conn, c'START TRANSACTION') != 0 {
+		throw_mysql_error_for_conn(guard.conn)!
 	}
 }
 
-// set_transaction_level set level for the transaction
+// set_transaction_level sets the isolation level for the next transaction.
 pub fn (db &DB) set_transaction_level(level MySQLTransactionLevel) ! {
-	db.check_connection_is_established()!
+	mut guard := db.acquire_connection_guard()!
+	defer {
+		guard.release()
+	}
+	set_transaction_level_for_conn(guard.conn, level)!
+}
+
+fn set_transaction_level_for_conn(conn &C.MYSQL, level MySQLTransactionLevel) ! {
 	mut sql_stmt := 'SET TRANSACTION ISOLATION LEVEL '
 	match level {
 		.read_uncommitted { sql_stmt += 'READ UNCOMMITTED' }
@@ -444,9 +462,8 @@ pub fn (db &DB) set_transaction_level(level MySQLTransactionLevel) ! {
 		.serializable { sql_stmt += 'SERIALIZABLE' }
 	}
 
-	result := db.exec_none(sql_stmt)
-	if result != 0 {
-		db.throw_mysql_error()!
+	if C.mysql_query(conn, charptr(sql_stmt.str)) != 0 {
+		throw_mysql_error_for_conn(conn)!
 	}
 }
 
@@ -736,18 +753,17 @@ pub fn (db &DB) exec(query string) ![]Row {
 		throw_mysql_error_for_conn(guard.conn)!
 	}
 
-	result := C.mysql_store_result(guard.conn)
-	if result == nil {
+	rows_result := buffered_result(guard.conn)!
+	if isnil(rows_result.result) {
 		return []Row{}
 	}
-	rows_result := Result{result}
 	defer {
 		unsafe { rows_result.free() }
 	}
 	return rows_result.rows()
 }
 
-// exec_one executes the `query` on the given `db`, and returns either the first row from the result, if the query was successful, or an error
+// exec_one returns the first row, or an error if the statement returns no rows.
 pub fn (db &DB) exec_one(query string) !Row {
 	mut guard := db.acquire_connection_guard()!
 	defer {
@@ -757,12 +773,11 @@ pub fn (db &DB) exec_one(query string) !Row {
 		throw_mysql_error_for_conn(guard.conn)!
 	}
 
-	result := C.mysql_store_result(guard.conn)
-
-	if result == nil {
-		throw_mysql_error_for_conn(guard.conn)!
+	rows_result := buffered_result(guard.conn)!
+	result := rows_result.result
+	if isnil(result) {
+		return error('db: query returned no rows')
 	}
-	rows_result := Result{result}
 	defer {
 		unsafe { rows_result.free() }
 	}

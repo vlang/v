@@ -1,0 +1,14 @@
+vlib/v/checker/tests/map_init_missing_values_in_unselected_comptime_branch_err.vv:4:9: error: expected `:` after map key
+    2 |     $if int is string {
+    3 |         ages := {
+    4 |             'ana'
+      |                  ^
+    5 |             'eva'
+    6 |         }
+vlib/v/checker/tests/map_init_missing_values_in_unselected_comptime_branch_err.vv:5:9: error: expected `:` after map key
+    3 |         ages := {
+    4 |             'ana'
+    5 |             'eva'
+      |                  ^
+    6 |         }
+    7 |         println(ages)

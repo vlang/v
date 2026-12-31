@@ -1,0 +1,118 @@
+// https://github.com/vlang/v/issues/38942
+// Only `in`, `index()` and `sort()` use the operators `==` and `<` below, and no expression names
+// them. The operators that these two use have no other use in this program.
+struct Items {
+	list []int
+}
+
+fn (items Items) [] (i int) int {
+	return items.list[i]
+}
+
+struct Holder {
+	items Items
+}
+
+fn (a Holder) == (b Holder) bool {
+	return a.items[0] == b.items[0]
+}
+
+struct Cells {
+	list []int
+}
+
+fn (cells Cells) [] (i int) int {
+	return cells.list[i]
+}
+
+struct Row {
+	cells Cells
+}
+
+fn (a Row) < (b Row) bool {
+	return a.cells[0] < b.cells[0]
+}
+
+struct Slots {
+mut:
+	list []int
+}
+
+fn (slots Slots) [] (i int) int {
+	return slots.list[i]
+}
+
+fn (mut slots Slots) []= (i int, value int) {
+	slots.list[i] = value
+}
+
+struct Bank {
+	slots Slots
+}
+
+fn (a Bank) == (b Bank) bool {
+	mut left := Slots{a.slots.list.clone()}
+	left[0] += 2
+	left[1] = 7
+	return left.list == [b.slots.list[0] + 2, 7]
+}
+
+struct Price {
+	cents int
+}
+
+fn (a Price) + (b Price) Price {
+	return Price{a.cents + b.cents}
+}
+
+fn (a Price) - (b Price) Price {
+	return Price{a.cents - b.cents}
+}
+
+fn (a Price) * (b Price) Price {
+	return Price{a.cents * b.cents}
+}
+
+struct Order {
+	price Price
+	extra Price
+}
+
+struct Total {
+mut:
+	price Price
+}
+
+fn scale(mut price Price, factor Price) {
+	price *= factor
+}
+
+fn (order Order) scaled_total() int {
+	mut prices := [order.price]
+	prices[0] += order.extra
+	mut total := Total{prices[0]}
+	total.price -= Price{1}
+	mut scaled := total.price
+	scale(mut scaled, Price{10})
+	return scaled.cents
+}
+
+fn (a Order) == (b Order) bool {
+	return a.scaled_total() == b.scaled_total()
+}
+
+fn main() {
+	holder := Holder{Items{[1, 2]}}
+	println(holder in [Holder{Items{[3]}}, Holder{Items{[1, 3]}}])
+	println(holder in [Holder{Items{[3]}}])
+	println([Holder{Items{[3]}}, Holder{Items{[1, 4]}}].index(holder))
+	mut rows := [Row{Cells{[3]}}, Row{Cells{[1]}}, Row{Cells{[2]}}]
+	rows.sort()
+	println(rows.map(it.cells.list))
+	bank := Bank{Slots{[1, 2]}}
+	println(bank in [Bank{Slots{[1, 3]}}])
+	println(bank in [Bank{Slots{[2, 2]}}])
+	order := Order{Price{1}, Price{2}}
+	println(order in [Order{Price{9}, Price{1}}, Order{Price{2}, Price{1}}])
+	println(order in [Order{Price{9}, Price{1}}])
+}

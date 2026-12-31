@@ -248,9 +248,7 @@ mut:
 	// reserved/grease, or genuinely unknown -- RFC 9114 §6.2/§6.2.3/§9 all
 	// require these to be silently tolerated, never treated as an error).
 	// Bytes arriving on one of these are never read again (the "abort or
-	// discard" §6.2 MAY is satisfied by simply not reading further, since
-	// this module has no STOP_SENDING API yet -- documented follow-up, see
-	// PROGRESS.md).
+	// discard" §6.2 MAY is satisfied by simply not reading further).
 	ignored_peer_streams map[u64]bool
 
 	qpack_encoder QpackEncoder
@@ -670,6 +668,13 @@ pub fn (mut h H3Conn) send_response_data(stream_id u64, data []u8, fin bool) ! {
 // Request-stream response dispatch
 // -----------------------------------------------------------------------
 
+// set_request_read_paused suspends or resumes reads on one request stream.
+// While paused, polling still drives other streams and connection timers.
+pub fn (mut h H3Conn) set_request_read_paused(stream_id u64, paused bool) {
+	mut decoder := h.request_decoders[stream_id] or { return }
+	decoder.paused = paused
+}
+
 // dispatch_request_stream_frames reads any new bytes on `stream_id` and
 // takes every item its H3RequestStreamReader can give from them. DATA
 // payload is handed on as it arrives, one response_data event per
@@ -688,6 +693,7 @@ pub fn (mut h H3Conn) send_response_data(stream_id u64, data []u8, fin bool) ! {
 // returned as a connection error of type H3_FRAME_UNEXPECTED.
 fn (mut h H3Conn) dispatch_request_stream_frames(stream_id u64, mut result H3PollResult) ! {
 	mut decoder := h.request_decoders[stream_id] or { return }
+	if decoder.paused { return }
 	new_bytes := h.qc.read_stream(stream_id)!
 	if new_bytes.len > 0 {
 		decoder.push(new_bytes)
@@ -970,7 +976,9 @@ fn (mut h H3Conn) finalize_request_stream_if_done(stream_id u64, mut result H3Po
 			// FIN can arrive before earlier STREAM data. Wait for reassembly
 			// before deciding whether the final HTTP/3 frame is complete.
 			stream := h.qc.streams.get(stream_id) or { return }
-			if stream.recv.state == .size_known {
+			// A QPACK retry can reach here while reads are paused and
+			// reassembled bytes have yet to reach the frame decoder.
+			if stream.recv.state == .size_known || stream.recv.reassembler.data().len > 0 {
 				return
 			}
 			decoder := h.request_decoders[stream_id] or { return }
@@ -1013,12 +1021,31 @@ fn (mut h H3Conn) finalize_request_stream_if_done(stream_id u64, mut result H3Po
 	}
 }
 
-// fail_request_stream marks `stream_id` dead (no further frames on it are
-// ever processed again -- this module has no per-stream RST_STREAM/
-// STOP_SENDING send API yet, see PROGRESS.md's documented follow-up),
-// discards any blocked section still queued for it, and reports the
-// failure as a request-scoped event.
+// cancel_request stops receiving a response without closing other streams.
+// Completion can race with cancellation on the requester's thread.
+pub fn (mut h H3Conn) cancel_request(stream_id u64) ! {
+	if stream_id !in h.request_streams { return }
+	h.qc.stop_sending(stream_id, H3ErrorCode.request_cancelled.code())!
+	// RFC 9204 section 2.2.2.2 also covers unread field sections.
+	if h.own_qpack_max_table_capacity > 0 {
+		if dec_id := h.own_qpack_decoder_stream_id {
+			h.qc.write_stream(dec_id, encode_qpack_stream_cancellation(stream_id), false)!
+		}
+	}
+	h.retire_request(stream_id)
+}
+
 fn (mut h H3Conn) fail_request_stream(stream_id u64, error_code u64, reason string, mut result H3PollResult) {
+	h.retire_request(stream_id)
+	result.events << H3Event{
+		kind:       .request_error
+		stream_id:  stream_id
+		error_code: error_code
+		reason:     reason
+	}
+}
+
+fn (mut h H3Conn) retire_request(stream_id u64) {
 	h.dead_request_streams[stream_id] = true
 	mut kept := []BlockedFieldSection{}
 	for section in h.blocked_sections {
@@ -1027,20 +1054,13 @@ fn (mut h H3Conn) fail_request_stream(stream_id u64, error_code u64, reason stri
 		}
 	}
 	h.blocked_sections = kept
-	result.events << H3Event{
-		kind:       .request_error
-		stream_id:  stream_id
-		error_code: error_code
-		reason:     reason
-	}
 	// request_streams/request_decoders would otherwise grow with the total
 	// number of requests ever opened on a long-lived pooled connection, not
 	// the number currently in flight -- see the identical pruning (and this
 	// same reasoning) in finalize_request_stream_if_done's success path.
 	// dead_request_streams itself is NOT deleted here (unlike these two):
 	// the peer may still legally send more STREAM frames for `stream_id`
-	// after this call (this module has no per-stream RST_STREAM/
-	// STOP_SENDING send API yet, see this function's own doc comment), and
+	// after this call (even after sending STOP_SENDING), and
 	// drain_known_peer_streams/retry_blocked_sections/finalize_request_
 	// stream_if_done all rely on membership here to keep ignoring those --
 	// deleting it now would let a same-poll-cycle re-entry into

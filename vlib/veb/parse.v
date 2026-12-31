@@ -68,6 +68,10 @@ fn parse_attrs(name string, attrs []string) !([]http.Method, string, string) {
 			x.delete(i)
 			continue
 		}
+		if attribute_name == 'McpTool' || attribute_name.starts_with('McpTool_') {
+			x.delete(i)
+			continue
+		}
 		if attr.starts_with('host:') {
 			host = attr.all_after('host:').trim_space().trim('\'"')
 			x.delete(i)
@@ -110,18 +114,51 @@ pub:
 	data         string
 }
 
+fn request_content_encoding(request &http.Request) string {
+	encoding := request.header.get(.content_encoding) or { return '' }
+	if request.header.values(.content_encoding).len != 1 {
+		return ''
+	}
+	return encoding.trim(' \t').to_lower()
+}
+
+fn multipart_boundary(ct []string) !string {
+	boundaries := ct[1..].filter(it.len >= boundary_start.len
+		&& it[..boundary_start.len].to_lower() == boundary_start)
+	if boundaries.len == 0 {
+		return error('missing form-data boundary')
+	}
+	if boundaries.len > 1 {
+		return error('detected more than one form-data boundary')
+	}
+	return boundaries[0][boundary_start.len..]
+}
+
+// Leave encoded bodies to the registered decoder. JSON still requires an
+// object before the handler runs, even when the route has no decoder.
+fn parse_initial_form(request http.Request) !(map[string]string, map[string][]http.FileData, bool) {
+	if request.method in methods_with_form
+		&& request_content_encoding(request) in ['gzip', 'x-gzip', 'zstd'] {
+		content_type := request.header.get(.content_type) or { '' }
+		media_type := content_type.all_before(';').trim(' \t').to_lower()
+		if media_type == 'multipart/form-data' {
+			multipart_boundary(content_type.split(';').map(it.trim_left(' \t')))!
+		}
+		return map[string]string{}, map[string][]http.FileData{}, media_type == json_media_type
+	}
+	form, files := parse_form_from_request(request)!
+	return form, files, false
+}
+
 // TODO: fix windows files? (CLRF) issues, maybe it is in the `net` module
 fn parse_form_from_request(request http.Request) !(map[string]string, map[string][]http.FileData) {
 	if request.method !in [http.Method.post, .put, .patch] {
 		return map[string]string{}, map[string][]http.FileData{}
 	}
 	ct := request.header.get(.content_type) or { '' }.split(';').map(it.trim_left(' \t'))
-	if 'multipart/form-data' in ct {
-		boundaries := ct.filter(it.starts_with(boundary_start))
-		if boundaries.len != 1 {
-			return error('detected more that one form-data boundary')
-		}
-		boundary := boundaries[0].all_after(boundary_start)
+	media_type := ct[0].trim(' \t').to_lower()
+	if media_type == 'multipart/form-data' {
+		boundary := multipart_boundary(ct)!
 		if boundary.len > 0 && boundary[0] == `"` {
 			// quotes are send by our http.post_multipart_form/2:
 			return http.parse_multipart_form(request.data, boundary.trim('"'))
@@ -129,7 +166,7 @@ fn parse_form_from_request(request http.Request) !(map[string]string, map[string
 		// Firefox and other browsers, do not use quotes around the boundary:
 		return http.parse_multipart_form(request.data, boundary)
 	}
-	if ct[0].trim(' \t').to_lower() == json_media_type {
+	if media_type == json_media_type {
 		return parse_json_form(request.data)
 	}
 	return http.parse_form(request.data), map[string][]http.FileData{}

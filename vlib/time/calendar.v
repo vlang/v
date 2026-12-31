@@ -54,7 +54,7 @@ pub fn (m MonthCode) str() string {
 
 // parse_month_code reads a CLDR month code.
 pub fn parse_month_code(s string) !MonthCode {
-	if s.len < 3 || s.len > 4 || s[0] != `M` {
+	if s.len < 3 || s.len > 4 || s[0] != `M` || !s[1].is_digit() || !s[2].is_digit() {
 		return error('invalid month code: "${s}"')
 	}
 	n := s[1..3].int()
@@ -360,7 +360,11 @@ pub fn (k CalendarKind) days_in_year(year int) int {
 // in_leap_year reports whether a year has an extra day or month.
 pub fn (k CalendarKind) in_leap_year(year int) bool {
 	return match k {
-		.iso8601, .gregory, .julian, .buddhist, .roc, .japanese { is_leap_year(year) }
+		.iso8601, .gregory, .japanese { is_leap_year(year) }
+		.julian { julian_days_in_month(year, 2) == 29 }
+		// Reduce by the Gregorian cycle before shifting to avoid integer overflow.
+		.buddhist { is_leap_year(year % 400 - 543) }
+		.roc { is_leap_year(year % 400 + 1911) }
 		.persian {
 			r := jal_cal(year, true) or { return false }
 			r.leap == 0

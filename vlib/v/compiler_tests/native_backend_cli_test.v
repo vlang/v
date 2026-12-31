@@ -311,8 +311,10 @@ fn test_native_backend_spelling_in_program_arguments_and_option_values() {
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == program_args.join(' '), result.output
 	}
+	check_source := os.join_path(root, 'check.v')
+	os.write_file(check_source, 'fn main() {}\n')!
 	for value in ['-native', '-b=native', '-backend=native', '-b native'] {
-		result := run_native_backend_cli(['-silent', '-cflags', value, '-check', source],
+		result := run_native_backend_cli(['-silent', '-cflags', value, '-check', check_source],
 			root, '')
 		assert result.exit_code == 0, result.output
 		assert !result.output.contains('has been replaced'), result.output

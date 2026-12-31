@@ -7,8 +7,9 @@ import os
 // marked `@[markused]`, is used although no V code names it; a function passed
 // as a value is used when the code passing it is, and a function called only
 // by an unused one is not reported.
+// Pair the cases with unused declarations and keep the notice-free cases together.
 const build_parity_programs = {
-	'mixed':         "module main
+	'mixed_and_dead_callback': "module main
 
 const limit = 3
 
@@ -40,44 +41,6 @@ pub fn public_helper() int {
 	return 7
 }
 
-fn main() {
-	println(helper())
-}
-"
-	'kept_only':     "module main
-
-@[export: 'exported_helper']
-fn exported_helper() int {
-	return 5
-}
-
-@[markused]
-fn kept_helper() int {
-	return 6
-}
-
-fn main() {
-	println('hi')
-}
-"
-	'callbacks':     "module main
-
-type Visit = fn (name string) string
-
-fn shout(name string) string {
-	return name.to_upper()
-}
-
-fn visit_all(names []string, visit Visit) []string {
-	return names.map(visit(it))
-}
-
-fn main() {
-	println(visit_all(['a'], shout))
-}
-"
-	'dead_callback': "module main
-
 type Visit = fn (name string) string
 
 fn shout(name string) string {
@@ -93,9 +56,37 @@ fn unused_setup() {
 }
 
 fn main() {
+	println(helper())
 	register(fn (name string) string {
 		return name
 	})
+}
+"
+	'kept_and_live_callback':  "module main
+
+@[export: 'exported_helper']
+fn exported_helper() int {
+	return 5
+}
+
+@[markused]
+fn kept_helper() int {
+	return 6
+}
+
+type Visit = fn (name string) string
+
+fn shout(name string) string {
+	return name.to_upper()
+}
+
+fn visit_all(names []string, visit Visit) []string {
+	return names.map(visit(it))
+}
+
+fn main() {
+	println('hi')
+	println(visit_all(['a'], shout))
 }
 "
 }
@@ -109,12 +100,28 @@ fn write_program(name string, source string) string {
 	return path
 }
 
-fn check_output(name string, source string) os.Result {
-	path := write_program(name, source)
-	defer {
-		os.rmdir_all(os.dir(path)) or {}
+struct WarningCheck {
+	name  string
+	files map[string]string
+mut:
+	result ?os.Result
+}
+
+// Check each project on first use so either test in a pair can run alone.
+fn (mut check WarningCheck) run() !os.Result {
+	if result := check.result {
+		return result
 	}
-	return os.exec([@VEXE, '-check', '-nocolor', path])
+	root := os.join_path(os.vtmp_dir(), 'v_check_warnings_${check.name}_${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	for file, source in check.files {
+		path := os.join_path(root, file)
+		os.mkdir_all(os.dir(path))!
+		os.write_file(path, source)!
+	}
+	result := os.exec([@VEXE, '-check', '-nocolor', '-message-limit', '-1', root])
+	check.result = result
+	return result
 }
 
 // check_and_build_notices returns the notices of a check and of a build of the same program.
@@ -123,9 +130,11 @@ fn check_and_build_notices(name string, source string) ([]string, []string) {
 	defer {
 		os.rmdir_all(os.dir(path)) or {}
 	}
-	check_task := spawn os.exec([@VEXE, '-check', '-nocolor', path])
+	// Compare all notices even when VFLAGS limits the number of diagnostics.
+	args := [@VEXE, '-nocolor', '-message-limit', '-1']
+	check_task := spawn os.exec([...args, '-check', path])
 	exe := path.all_before_last('.v')
-	build := os.exec([@VEXE, '-nocache', '-gc', 'none', '-nocolor', '-o', exe, path])
+	build := os.exec([...args, '-nocache', '-gc', 'none', '-o', exe, path])
 	check := check_task.wait()
 	assert check.exit_code == 0, check.output
 	assert build.exit_code == 0, build.output
@@ -150,9 +159,10 @@ fn notice_lines(output string) []string {
 	return lines
 }
 
-// An editor needs warnings and unused-declaration notices from error-free programs too.
-fn test_check_reports_warnings_and_notices_without_errors() {
-	res := check_output('clean', 'module main
+const clean_warning_check = &WarningCheck{
+	name:  'clean'
+	files: {
+		'main.v':            'module main
 
 const limit = 3
 
@@ -163,8 +173,40 @@ fn helper() int {
 fn main() {
 	unused := 1
 	println(2)
+	print_peer()
 }
-')
+'
+		'v.mod':             'Module { name: "notice_probe" }'
+		'support/support.v': 'module support
+
+pub fn echo(probe_threshold int) int {
+	return probe_threshold
+}
+'
+		'constants.v':       'module main
+
+import support
+
+const probe_threshold = 1
+const used_in_peer = 2
+
+fn print_peer() {
+	println(support.echo(read_peer()))
+}
+'
+		'peer.v':            'module main
+
+fn read_peer() int {
+	return used_in_peer
+}
+'
+	}
+}
+
+// An editor needs warnings and unused-declaration notices from error-free programs too.
+fn test_check_reports_warnings_and_notices_without_errors() ! {
+	mut check := clean_warning_check
+	res := check.run()!
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('warning: unused variable: `unused`'), res.output
 	assert res.output.contains('notice: unused constant: `limit`'), res.output
@@ -172,41 +214,62 @@ fn main() {
 }
 
 fn test_check_counts_private_constant_references_in_the_declaring_module_only() ! {
-	root := os.join_path(os.vtmp_dir(), 'private_constant_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'helper'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "notice_probe" }')!
-	os.write_file(os.join_path(root, 'helper', 'helper.v'), 'module helper
-
-pub fn echo(probe_threshold int) int {
-	return probe_threshold
-}
-')!
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-
-import helper
-
-const probe_threshold = 1
-const used_in_peer = 2
-
-fn main() {
-	println(helper.echo(read_peer()))
-}
-')!
-	os.write_file(os.join_path(root, 'peer.v'), 'module main
-
-fn read_peer() int {
-	return used_in_peer
-}
-')!
-	res := os.exec([@VEXE, '-check', '-nocolor', root])
+	mut check := clean_warning_check
+	res := check.run()!
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('notice: unused constant: `probe_threshold`'), res.output
 	assert !res.output.contains('notice: unused constant: `used_in_peer`'), res.output
 }
 
-fn test_check_prints_warnings_next_to_errors() {
-	res := check_output('failing', "module main\n\nfn main() {\n\tunused := 1\n\tbad := 'a' + 1\n\tprintln(bad)\n}\n")
+const failing_warning_check = &WarningCheck{
+	name:  'failing'
+	files: {
+		'main.v':  'module main\n\nfn main() {\n\tcheck_infix()\n\tcheck_calls()\n}\n'
+		'infix.v': "module main
+
+fn check_infix() {
+	unused := 1
+	bad := 'a' + 1
+	println(bad)
+}
+"
+		'calls.v': 'module main
+
+const limit = 3
+
+fn helper() int {
+	return 1
+}
+
+fn called_badly(x int) int {
+	return x
+}
+
+fn passed_to_unknown() {}
+
+fn check_calls() {
+	y := called_badly(1, 2)
+	println(y)
+	println(missing(passed_to_unknown))
+}
+'
+	}
+}
+
+fn check_failing_warnings(name string) !os.Result {
+	mut check := failing_warning_check
+	// With only the first error visible, each case needs its own check.
+	if os.getenv('VFLAGS').contains('-Wfatal-errors') {
+		source := check.files['${name}.v']
+		path := write_program(name, source + '\nfn main() { check_${name}() }\n')
+		defer { os.rmdir_all(os.dir(path)) or {} }
+		return os.exec([@VEXE, '-check', '-nocolor', '-message-limit', '-1', path])
+	}
+	return check.run()
+}
+
+fn test_check_prints_warnings_next_to_errors() ! {
+	res := check_failing_warnings('infix')!
 	assert res.exit_code == 1, res.output
 	assert res.output.contains('warning: unused variable: `unused`'), res.output
 	assert res.output.contains('error: infix expr'), res.output
@@ -223,8 +286,8 @@ fn test_check_reports_the_unused_declarations_a_build_reports() {
 // fixed, the unused declarations among them. With errors, only what nothing
 // names is reported: a call the checker could not resolve still names its
 // function, which may be used after all.
-fn test_check_reports_unused_private_declarations_next_to_errors() {
-	res := check_output('unused_failing', 'module main\n\nconst limit = 3\n\nfn helper() int {\n\treturn 1\n}\n\nfn called_badly(x int) int {\n\treturn x\n}\n\nfn passed_to_unknown() {}\n\nfn main() {\n\ty := called_badly(1, 2)\n\tprintln(y)\n\tprintln(missing(passed_to_unknown))\n}\n')
+fn test_check_reports_unused_private_declarations_next_to_errors() ! {
+	res := check_failing_warnings('calls')!
 	assert res.exit_code == 1, res.output
 	assert res.output.contains('error: expected 1 argument, but got 2'), res.output
 	assert res.output.contains('notice: unused constant: `limit`'), res.output

@@ -96,13 +96,26 @@ pub fn (dt PlainDateTime) to_json() string {
 	return json_quote(dt.to_string())
 }
 
-// to_json returns a JSON string of the RFC 9557 form.
+// to_json returns YYYY-MM for ISO or the annotated reference date for other calendars.
 pub fn (ym PlainYearMonth) to_json() string {
+	if ym.calendar != .iso8601 {
+		return PlainDate{
+			iso_days: ym.reference
+			calendar: ym.calendar
+		}.to_json()
+	}
 	return json_quote(ym.to_string())
 }
 
-// to_json returns a JSON string of the RFC 9557 form.
+// to_json returns MM-DD for ISO or the annotated reference date for other calendars.
+// ISO omits the reference year, so a round trip can change equality.
 pub fn (md PlainMonthDay) to_json() string {
+	if md.calendar != .iso8601 {
+		return PlainDate{
+			iso_days: md.reference
+			calendar: md.calendar
+		}.to_json()
+	}
 	return json_quote(md.to_string())
 }
 
@@ -138,23 +151,27 @@ pub fn plain_date_time_from_json_string(s string) !PlainDateTime {
 
 // plain_year_month_from_json_string reads a JSON string produced by to_json.
 pub fn plain_year_month_from_json_string(s string) !PlainYearMonth {
-	ext := parse_iso_extended(json_unquote(s)!)!
-	days := i64(days_from_civil(ext.date.year, ext.date.month, ext.date.day))
-	date := plain_date_from_iso_days(days, calendar_or_default(ext.calendar))!
-	return plain_year_month(DateFields{
-		...(date.fields()!)
-		day: 1
-	}, date.calendar)
+	value := json_unquote(s)!
+	iso := value.trim_string_right('[u-ca=iso8601]')
+	if (iso.len == 7 && iso[4] == `-`) || (iso.len == 10 && iso[7] == `-`
+		&& iso[0] in [`+`, `-`]) {
+		ext := parse_iso_extended(iso + '-01')!
+		return plain_year_month(ext.date, .iso8601)
+	}
+	return (parse_plain_date(value)!).to_plain_year_month()
 }
 
 // plain_month_day_from_json_string reads a JSON string produced by to_json.
+// Compact ISO values use the first valid reference year starting in 1970.
 pub fn plain_month_day_from_json_string(s string) !PlainMonthDay {
-	ext := parse_iso_extended(json_unquote(s)!)!
-	days := i64(days_from_civil(ext.date.year, ext.date.month, ext.date.day))
-	date := plain_date_from_iso_days(days, calendar_or_default(ext.calendar))!
-	return plain_month_day(DateFields{
-		...(date.fields()!)
-	}, date.calendar)
+	value := json_unquote(s)!
+	iso := value.trim_string_right('[u-ca=iso8601]')
+	if iso.len == 5 && iso[2] == `-` {
+		// A zero year lets plain_month_day choose a valid reference year.
+		ext := parse_iso_extended('0000-' + iso)!
+		return plain_month_day(ext.date, .iso8601)
+	}
+	return (parse_plain_date(value)!).to_plain_month_day()
 }
 
 // instant_from_json_string reads a JSON string produced by to_json.

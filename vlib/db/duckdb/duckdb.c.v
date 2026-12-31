@@ -98,6 +98,12 @@ struct SQLError {
 	code int
 }
 
+// Multi-statement sql blocks copy DB, so keep the last sequence with the connection.
+struct InsertState {
+mut:
+	last_seq string
+}
+
 // DB is a connection to a DuckDB database. Use `connect`/`open` to create one
 // and `close` to release it. A DB value can be passed to V's `sql` statements
 // because it implements `orm.Connection` and `orm.TransactionalConnection`.
@@ -108,8 +114,7 @@ pub struct DB {
 pub mut:
 	is_open bool
 mut:
-	// name of the sequence backing the most recent serial primary key insert
-	last_seq string
+	insert_state &InsertState = &InsertState{}
 }
 
 // str returns a text representation of the DB handle.

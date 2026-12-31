@@ -775,3 +775,24 @@ fn test_str_and_free() {
 	assert unsafe { slice_b.str_and_free() } == 'bcd'
 	assert unsafe { parent.str_and_free() } == 'abcdef'
 }
+
+fn test_builder_fast_paths_and_self_overlap() {
+	mut b := strings.new_builder(32)
+	b.write_u8(`a`)
+	b.write_byte(`b`)
+	unsafe { b.write_ptr(c'c', 1) }
+	assert b.len == 3
+	b.writeln('de')
+	assert b.str() == 'abcde\n'
+	assert b.str() == ''
+
+	// Overlapping slice write_ptr into unused/existing capacity must remain safe.
+	b.write_string('hello world')
+	unsafe { b.write_ptr(&u8(b.data) + 6, 5) }
+	assert b.str() == 'hello worldworld'
+
+	// Growing writeln past initial capacity.
+	mut small := strings.new_builder(4)
+	small.writeln('0123456789')
+	assert small.str() == '0123456789\n'
+}

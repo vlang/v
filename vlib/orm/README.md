@@ -6,6 +6,11 @@ regardless of the DB driver you decide to use.
 Driver authors using the shared SQL generators can target SQLite, PostgreSQL, MySQL, SQL Server
 (T-SQL), H2 and [vsql](https://github.com/elliotchance/vsql) connections with the built-in ORM
 dialect helpers.
+
+For an offset without a limit, use `orm.orm_select_gen_with_dialect` with `.sqlite` or `.mysql`.
+It inserts `LIMIT -1` for SQLite or `LIMIT 18446744073709551615` for MySQL before `OFFSET`.
+The inserted limit needs no bind parameter.
+
 For `.vsql`, use `orm.orm_select_gen_with_dialect`, which spells a limit and an offset as
 `OFFSET n ROWS FETCH FIRST n ROWS ONLY`, and number the placeholders (`num: true`).
 `orm.orm_table_gen` then leaves out `IF NOT EXISTS` and indexes, which vsql does not have,
@@ -34,6 +39,13 @@ rows := sql db {
 }!
 ```
 
+`orm.sql_query_from_select` converts a legacy `SelectConfig` to a plan, preserving explicit
+joins and aggregate projections. A count selects `COUNT(*)` directly. Other aggregates apply
+to `aggregate_field` using the renderer's identifier quotes.
+
+When converting legacy filters, `orm.sql_expr_from_data` preserves parentheses and applies
+`AND` before `OR`. Null checks consume no bind values. Integer `NOT IN` lists retain negation.
+
 Supported: `IN`/`NOT IN` and `EXISTS` subqueries, scalar subqueries, `count` over
 plans with these constructs, no-arg functions in `ORDER BY` (e.g. `random()`),
 nested `LIMIT`/`OFFSET`, `GROUP BY`, `HAVING`, `UNION`/`UNION ALL`/`INTERSECT`/`EXCEPT`,
@@ -43,6 +55,15 @@ interface; `db.sqlite`, `db.pg` and `db.mysql` do so. For MySQL and MariaDB, `ra
 is written as `RAND()`, and an `IN`/`NOT IN` subquery with `LIMIT` or `OFFSET` is wrapped
 in a derived table, since they reject `LIMIT` there. The plan types live in
 `vlib/orm/sqlplan.v`, the renderer in `vlib/orm/sqlrender.v`.
+
+When converting a `SelectConfig` with preloads, `sql_query_from_select` qualifies bare
+`ORDER BY` columns with the base table. It leaves qualified names and function calls intact.
+
+For compound queries, the outer plan’s `ORDER BY`, `LIMIT` and `OFFSET` apply to the combined
+result after all set operations. Ordering and pagination on a right-hand query apply only to
+that query before combining rows. MySQL and MariaDB use parentheses around such queries
+so they can return multiple columns with the same name. For SQLite, an offset without a limit
+renders as `LIMIT -1 OFFSET ?` so only the offset needs a bind parameter.
 
 With a current tenant and global tenant filtering enabled, these drivers apply the filter
 to a copy of each single-table plan. They reject joins, set operations, CTEs and subqueries
@@ -144,8 +165,10 @@ struct Foo {
 
 - `[fkey: 'parent_id']` sets foreign key for an field which holds an array
 - `[references]` or `[references: 'tablename']` or `[references: 'tablename(field_id)']`
+  Without an argument, only the final `_id` is removed, so `paid_id` references `paid(id)`.
 - `[comment: 'field_comment']` set comment
-- `[index]` creates index
+- `[index]` creates an index. SQLite, PostgreSQL and H2 use `CREATE INDEX IF NOT EXISTS`
+  so you can repeat table creation without recreating the index.
 
 For example, an audit field can be supplied when inserting a row:
 
@@ -386,8 +409,9 @@ sql db {
 ```
 
 If the `id` field is marked as `sql: serial` and `primary`, the insert expression
-returns the database ID of the newly added object. Getting an ID of a newly
-added DB row is often useful.
+returns the database ID of the newly added object. When you supply a nonzero
+serial primary key, the ORM uses that value for both the insert result and the
+foreign keys of child rows. With a zero or omitted key, it uses the generated ID.
 
 When inserting, `[sql: serial]` fields, and fields with a `[default: 'raw_sql']`
 attribute, are not sent to the database when the value being sent is the default
@@ -767,6 +791,9 @@ For a full-record update without spelling out each `set(...)` clause, use `orm.s
 
 9. Query aggregate values​​:
 
+For `sum`, the query builder requests `i64` results for `i8`, `i16`, `u8`, `u16` and `u32` fields.
+It requests `f64` for `f32` fields. Minimum and maximum values retain the field type.
+
 ```v ignore
 	total_age := qb.sum('age')!
 	average_score := qb.avg('score')!
@@ -779,6 +806,9 @@ For a full-record update without spelling out each `set(...)` clause, use `orm.s
 	assert first_name.as_string()? == 'Alice'
 	assert latest_created_at.as_time()? == created_at
 ```
+
+Query builder aggregates use all matching rows. They keep filters and joins and ignore
+`order`, `limit`, and `offset`.
 
 `sum`, `avg`, `min`, and `max` return an `AggregateValue`. Use
 `as_int()`, `as_f64()`, `as_string()`, or `as_time()` to unwrap the typed
@@ -819,12 +849,22 @@ The API includes a built-in parser to handle intricate `WHERE` clause conditions
 
 Note the use of placeholders `?`.
 The conditional expressions support logical operators including `AND`, `OR`, `||`, and `&&`.
+Both `where` and `or_where` reject incomplete comparisons, trailing logical operators and
+unbalanced parentheses. A failed call leaves earlier filters unchanged.
+Each `where` call combines the entire previous filter with the new condition using `AND`.
+An `or_where` call uses `OR`. For example, chaining `where('age < ? OR age > ?', 18, 65)`
+and `where('status = ?', 1)` applies the status check to both age groups.
+
 Named arrays can also be passed directly for `IN` clauses:
 
 ```v ignore
 	user_ids := ['1', '2']
 	users := qb.where('id IN ?', user_ids)!.query()!
 ```
+
+Call `limit` and `offset` in either order. Each call replaces the previous value of that
+clause. For example, `qb.offset(20)!.limit(10)!.limit(5)!.query()!` skips 20 rows and
+returns at most 5.
 
 ## Explicit relationships in the Function Call API
 
@@ -865,3 +905,10 @@ how many parent rows there are. Key sets larger than 500 are split into chunks,
 so a collection across N parents runs ceil(N/500) queries instead of N. This
 API still only controls which relationships load; it never adds joins or
 related-entity predicates.
+
+### Generating table statements
+
+`orm.orm_table_statements` accepts the same arguments as `orm.orm_table_gen` and returns
+one complete SQL statement per array element, including the terminating semicolon.
+Use it to execute table creation, comments and indexes separately when quoted strings
+can contain semicolons.

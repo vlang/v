@@ -1,6 +1,5 @@
-import arrays.parallel
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const autofree_sum_variant_clone_source = r"
 struct Val {
@@ -155,28 +154,36 @@ struct Sub {
 
 type Data = Sub | bool
 
-fn copy_borrowed(value &SOURCE_TYPE) Data {
+fn copy_borrowed_sub(value &Sub) Data {
+	return *value
+}
+
+fn copy_borrowed_data(value &Data) Data {
 	return *value
 }
 
 fn main() {
-	value := INITIALIZER
-	copied := copy_borrowed(&value)
-	_ = copied
+	sub := Sub{plan: PlanImpl{}}
+	copied_sub := copy_borrowed_sub(&sub)
+	_ = copied_sub
+	data := Data(Sub{plan: PlanImpl{}})
+	copied_data := copy_borrowed_data(&data)
+	_ = copied_data
 }
 "
 
 const sum_clone_modes = [['-no-parallel'], []string{}]
 
 fn run_sum_clone_commands(commands [][]string) []os.Result {
-	return parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
+	mut jobs := []thread os.Result{cap: commands.len}
+	for command in commands {
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 fn test_autofree_clones_promoted_sum_variants() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_sum_clone_${tempname.unique_token()}')
-	os.mkdir_all(root)!
+	root := testdir.create('autofree_sum_clone')!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_sum_variant_clone_source)!
@@ -196,31 +203,23 @@ fn test_autofree_clones_promoted_sum_variants() {
 }
 
 fn test_autofree_rejects_uncloneable_borrowed_sum_copies() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_sum_uncloneable_${tempname.unique_token()}')
-	os.mkdir_all(root)!
+	root := testdir.create('autofree_sum_uncloneable')!
 	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_sum_uncloneable_source)!
 	mut commands := [][]string{}
-	mut types := []string{}
-	for typ in ['Sub', 'Data'] {
-		initializer := if typ == 'Sub' {
-			'Sub{plan: PlanImpl{}}'
-		} else {
-			'Data(Sub{plan: PlanImpl{}})'
-		}
-		fixture := autofree_sum_uncloneable_source.replace('SOURCE_TYPE', typ).replace('INITIALIZER', initializer)
-		source := os.join_path(root, '${typ}.v')
-		os.write_file(source, fixture)!
-		for i, mode in sum_clone_modes {
-			output := os.join_path(root, '${typ}_${i}.c')
-			commands << [@VEXE, '-nocache', '-nocolor', '-autofree', '-gc', 'none', ...mode, '-o',
-				output, source]
-			types << typ
-		}
+	for i, mode in sum_clone_modes {
+		output := os.join_path(root, 'program_${i}.c')
+		commands << [@VEXE, '-nocache', '-nocolor', '-autofree', '-gc', 'none', ...mode, '-o',
+			output, source]
 	}
+	reason := 'requires ownership destruction but has no compatible `clone()` method'
 	for i, out in run_sum_clone_commands(commands) {
-		typ := types[i]
 		assert out.exit_code != 0, '${commands[i]}: ${out.output}'
-		assert out.output.contains('cannot copy borrowed `${typ}` value'), '${commands[i]}: ${out.output}'
-		assert out.output.contains('requires ownership destruction but has no compatible `clone()` method'), '${commands[i]}: ${out.output}'
+		lines := out.output.split_into_lines()
+		for typ in ['Sub', 'Data'] {
+			expected := 'cannot copy borrowed `${typ}` value'
+			assert lines.any(it.contains(expected) && it.contains(reason)), 'missing diagnostic for ${typ} in ${commands[i]}: ${out.output}'
+		}
 	}
 }

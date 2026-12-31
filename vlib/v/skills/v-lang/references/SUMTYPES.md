@@ -21,6 +21,23 @@ enum Status {
 type Node = int | string | []int
 ```
 
+## Fixed arrays of sum types
+
+When assigning a literal to a fixed array of sum types, you can supply the
+variant values directly. Here the same element holds an array and then a Boolean.
+
+```v
+type Item = []int | bool
+
+fn main() {
+	mut items := [Item(false)]!
+	items = [[1, 2]]!
+	assert (items[0] as []int) == [1, 2]
+	items = [true]!
+	assert items[0] as bool
+}
+```
+
 ## match is an expression
 
 Every branch produces a value, so `match` can be returned directly. Inside each

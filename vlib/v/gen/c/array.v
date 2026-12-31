@@ -487,11 +487,9 @@ fn (mut g FlatGen) gen_fixed_array_data_arg(id flat.NodeId, arr types.ArrayFixed
 					continue
 				}
 			}
-			if types.is_custom_integer(arr.elem_type) {
-				g.gen_expr_with_expected_type(child_id, arr.elem_type)
-			} else {
-				g.gen_expr(child_id)
-			}
+			// The copy source must already contain the destination's element
+			// representation, including the tag and payload of each sum value.
+			g.gen_expr_with_expected_type(child_id, arr.elem_type)
 		}
 		g.write('}')
 		return
@@ -571,8 +569,13 @@ fn (g &FlatGen) fixed_array_literal_needs_runtime_copy(node flat.Node, elem_fixe
 // gen_cabi_fixed_array_data_arg materializes fixed arrays whose V element storage
 // differs from the declared C ABI. In particular, V `int` is i64 while `int` in a
 // `fn C.` fixed-array parameter is the platform C int.
-fn (mut g FlatGen) gen_cabi_fixed_array_data_arg(id flat.NodeId, arr types.ArrayFixed) bool {
+fn (mut g FlatGen) gen_cabi_fixed_array_data_arg(id flat.NodeId, arr types.ArrayFixed, callee_name string) bool {
 	c_elem := g.c_extern_interop_type_name(arr.elem_type) or { return false }
+	// V export wrappers keep the V fixed-array typedef. Only a scalar int
+	// converts at that boundary, so let the normal array path pass V storage.
+	if c_elem == 'int' && callee_name.trim_string_left('C.') in g.main_export_owners {
+		return false
+	}
 	if c_elem == g.value_c_type(arr.elem_type) {
 		return false
 	}
@@ -780,14 +783,18 @@ fn (mut g FlatGen) gen_slice_expr(node flat.Node, base_id flat.NodeId, base_type
 	has_start := start_node.kind != .empty
 	has_end := node.children_count > 2
 	base_str := g.expr_to_string(base_id)
+	// A range keeps the outer alias, even through a pointer. Select the
+	// slice helper using the underlying type without changing index semantics.
 	base_unptr := types.unwrap_pointer(base_type)
-	base_is_string := base_unptr is types.String
-	base_value_str := if base_type is types.Pointer && base_is_string {
+	slice_type := unalias_type(base_unptr)
+	base_is_string := slice_type is types.String
+	is_array := slice_type is types.Array
+	is_ptr := base_type is types.Pointer
+	base_value_str := if is_ptr && base_is_string {
 		'*(${base_str})'
 	} else {
 		base_str
 	}
-	is_array, is_ptr, _ := array_index_info(base_type)
 	is_fixed_array, fixed_is_ptr, fixed := fixed_array_index_info(base_type)
 	start_str := if has_start { g.expr_to_string(g.a.child(&node, 1)) } else { '0' }
 	end_str := if has_end {

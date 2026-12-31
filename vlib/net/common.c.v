@@ -54,7 +54,8 @@ pub fn shutdown(handle int, config ShutdownConfig) int {
 			}
 			err := i32(0) // SO_ERROR is a C `int`; use i32 storage so &err is int* and sizeof is 4
 			len := sizeof(err)
-			xyz := C.getsockopt(handle, C.SOL_SOCKET, C.SO_ERROR, &err, &len)
+			// voidptr: Windows declares the option value as `char *`, which clang 23 enforces.
+			xyz := C.getsockopt(handle, C.SOL_SOCKET, C.SO_ERROR, voidptr(&err), &len)
 			if xyz == 0 && err == 0 {
 				return 0
 			}
@@ -99,7 +100,8 @@ pub fn close(handle int) ! {
 			write_result := select_deadline(handle, .write, time.now().add(connect_timeout))!
 			err := i32(0) // SO_ERROR is a C `int`; use i32 storage so &err is int* and sizeof is 4
 			len := sizeof(err)
-			xyz := C.getsockopt(handle, C.SOL_SOCKET, C.SO_ERROR, &err, &len)
+			// voidptr: Windows declares the option value as `char *`, which clang 23 enforces.
+			xyz := C.getsockopt(handle, C.SOL_SOCKET, C.SO_ERROR, voidptr(&err), &len)
 			if xyz == 0 && err == 0 {
 				return
 			}

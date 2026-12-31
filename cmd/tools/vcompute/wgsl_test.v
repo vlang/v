@@ -77,3 +77,11 @@ fn c() {}'
 	assert parse_wgsl_workgroup_size(source, 'b') == []u32{}
 	assert parse_wgsl_workgroup_size(source, 'c') == []u32{}
 }
+
+fn test_wgsl_nested_array_element_types() {
+	source := '@group(0) @binding(0) var<storage, read> m: array<array<f32, 4>, 8>;'
+	resources := parse_wgsl_bindings(source)!
+	assert resources[0].element_type == 'array<f32, 4>'
+	assert wgsl_element_type('array<array<vec4<u32>, 2>>') == 'array<vec4<u32>, 2>'
+	assert wgsl_element_type('array<array<u32, (1 << 2)>, 8>') == 'array<u32, (1 << 2)>'
+}

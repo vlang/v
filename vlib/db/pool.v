@@ -71,10 +71,14 @@ struct PoolWaiter {
 pub struct Pool {
 	factory DriverFactory
 mut:
-	mu                  &sync.Mutex = sync.new_mutex()
-	idle                []PoolSlot
-	waiters             []&PoolWaiter
-	open_count          int
+	mu         &sync.Mutex = sync.new_mutex()
+	idle       []PoolSlot
+	waiters    []&PoolWaiter
+	open_count int
+	// Includes reserved opens and detached slots until driver.close returns.
+	live_count          int
+	drained             chan bool
+	close_err           IError = none
 	next_slot_id        u64
 	next_stmt_id        u64
 	max_open            int
@@ -149,18 +153,18 @@ fn pool_validate_slot(slot PoolSlot) bool {
 	return driver.validate() or { false }
 }
 
-fn pool_close_slot(slot PoolSlot) {
+fn (mut p Pool) close_slot(slot PoolSlot) {
 	mut state := slot.state
 	if !isnil(state) {
 		state.mu.lock()
 		defer { state.mu.unlock() }
-		pool_close_slot_locked(slot)
+		p.close_slot_locked(slot)
 		return
 	}
-	pool_close_slot_locked(slot)
+	p.close_slot_locked(slot)
 }
 
-fn pool_close_slot_locked(slot PoolSlot) {
+fn (mut p Pool) close_slot_locked(slot PoolSlot) {
 	// Prepared statements belong to the physical connection, so release them
 	// before the driver closes it.
 	if !isnil(slot.state) {
@@ -168,7 +172,13 @@ fn pool_close_slot_locked(slot PoolSlot) {
 		state.close_all_locked()
 	}
 	mut driver := slot.driver
-	driver.close() or {}
+	driver.close() or {
+		p.mu.lock()
+		if p.close_err is none {
+			p.close_err = err
+		}
+		p.mu.unlock()
+	}
 }
 
 // new_stmt_id returns a process-unique id for a pooled statement.
@@ -219,13 +229,14 @@ fn check_context(mut ctx context.Context) ! {
 }
 
 fn (mut p Pool) discard(slot PoolSlot) {
-	pool_close_slot(slot)
+	p.close_slot(slot)
 	p.note_discard()
 }
 
 fn (mut p Pool) note_discard() {
 	p.mu.lock()
 	p.open_count--
+	p.finish_closing(1)
 	p.wake_waiters()
 	p.mu.unlock()
 }
@@ -270,7 +281,7 @@ pub fn (mut p Pool) acquire_ctx(mut ctx context.Context) !&Conn {
 		expired := p.take_expired_idle()
 		if expired.len > 0 {
 			p.mu.unlock()
-			for slot in expired { pool_close_slot(slot) }
+			p.close_detached(expired)
 			continue
 		}
 		if p.idle.len > 0 {
@@ -305,24 +316,19 @@ pub fn (mut p Pool) acquire_ctx(mut ctx context.Context) !&Conn {
 		}
 		if p.max_open == 0 || p.open_count < p.max_open {
 			p.open_count++
+			p.live_count++
 			p.next_slot_id++
 			slot_id := p.next_slot_id
 			p.mu.unlock()
 			connect_watch := time.new_stopwatch()
 			driver := p.factory.connect() or {
 				p.record_connect(connect_watch)
-				p.mu.lock()
-				p.open_count--
-				p.wake_waiters()
-				p.mu.unlock()
+				p.note_discard()
 				return err
 			}
 			p.record_connect(connect_watch)
 			if isnil(driver) {
-				p.mu.lock()
-				p.open_count--
-				p.wake_waiters()
-				p.mu.unlock()
+				p.note_discard()
 				return error('db: driver factory returned a nil connection')
 			}
 			slot := PoolSlot{
@@ -490,7 +496,7 @@ fn (mut p Pool) return_slot(slot PoolSlot) {
 	p.mu.lock()
 	expired := p.take_expired_idle()
 	defer {
-		for expired_slot in expired { pool_close_slot(expired_slot) }
+		p.close_detached(expired)
 	}
 	if p.closed || pool_slot_expired(slot, p.max_lifetime)
 		|| pool_slot_idle_expired(slot, p.max_idle_time)
@@ -541,19 +547,62 @@ fn (mut p Pool) abandon(waiter &PoolWaiter) {
 // close stops acquisition, wakes waiting callers, and closes idle connections.
 // Checked-out connections close when released; close is idempotent.
 pub fn (mut p Pool) close() {
-	p.mu.lock()
-	if p.closed {
-		p.mu.unlock()
-		return
+	p.close_detached(p.begin_close())
+}
+
+// close_ctx stops acquisition and waits for physical closes, including borrowed
+// connections. It returns the first driver close error recorded by the pool.
+// Cancellation stops only this wait. The pool stays closed.
+pub fn (mut p Pool) close_ctx(mut ctx context.Context) ! {
+	slots := p.begin_close()
+	if slots.len > 0 {
+		spawn p.close_detached(slots)
 	}
+	check_context(mut ctx)!
+	done := ctx.done()
+	select {
+		_ := <-p.drained {
+			p.mu.lock()
+			close_err := p.close_err
+			p.mu.unlock()
+			if close_err !is none {
+				return close_err
+			}
+		}
+		_ := <-done {
+			check_context(mut ctx)!
+		}
+	}
+}
+
+fn (mut p Pool) begin_close() []PoolSlot {
+	p.mu.lock()
+	defer { p.mu.unlock() }
+	if p.closed { return []PoolSlot{} }
 	p.closed = true
 	slots := p.idle.clone()
 	p.open_count -= slots.len
 	p.idle = []PoolSlot{}
 	for waiter in p.waiters { waiter.ch.close() }
 	p.waiters = []&PoolWaiter{}
+	p.finish_closing(0)
+	return slots
+}
+
+// finish_closing runs under mu. Only the transition to a closed, empty pool signals.
+fn (mut p Pool) finish_closing(count int) {
+	p.live_count -= count
+	if p.closed && p.live_count == 0 {
+		p.drained.close()
+	}
+}
+
+fn (mut p Pool) close_detached(slots []PoolSlot) {
+	if slots.len == 0 { return }
+	for slot in slots { p.close_slot(slot) }
+	p.mu.lock()
+	p.finish_closing(slots.len)
 	p.mu.unlock()
-	for slot in slots { pool_close_slot(slot) }
 }
 
 // stats returns a consistent snapshot of the pool's counters.
@@ -584,7 +633,7 @@ pub fn (mut p Pool) set_max_open(n int) {
 	}
 	p.wake_waiters()
 	p.mu.unlock()
-	for slot in excess { pool_close_slot(slot) }
+	p.close_detached(excess)
 }
 
 // set_max_idle changes the idle connection limit; zero retains no idle connections.
@@ -597,7 +646,7 @@ pub fn (mut p Pool) set_max_idle(n int) {
 		p.open_count--
 	}
 	p.mu.unlock()
-	for slot in excess { pool_close_slot(slot) }
+	p.close_detached(excess)
 }
 
 // set_max_lifetime changes connection lifetime; nonpositive values disable expiration.
@@ -607,7 +656,7 @@ pub fn (mut p Pool) set_max_lifetime(d time.Duration) {
 	p.max_lifetime = d
 	expired := p.take_expired_idle()
 	p.mu.unlock()
-	for slot in expired { pool_close_slot(slot) }
+	p.close_detached(expired)
 }
 
 // set_max_idle_time changes how long a connection may stay idle before it is
@@ -618,5 +667,5 @@ pub fn (mut p Pool) set_max_idle_time(d time.Duration) {
 	p.max_idle_time = d
 	expired := p.take_expired_idle()
 	p.mu.unlock()
-	for slot in expired { pool_close_slot(slot) }
+	p.close_detached(expired)
 }

@@ -96,7 +96,7 @@ fn inline_function_cost(m &ssa.Module, fi int) (int, string) {
 		|| func.name in m.noinline_fns {
 		return -1, 'not inlinable'
 	}
-	hinted := m.target.uses_native_ssa() && func.name in m.inline_fns
+	hinted := m.target.uses_ssa_backend() && func.name in m.inline_fns
 	struct_limit := if hinted { 2 * native_inline_struct_limit } else { native_inline_struct_limit }
 	struct_result := func.typ != 0 && !is_inline_scalar(m, func.typ) && m.type_store.types[func.typ].kind != .void_t
 	if struct_result && (!m.target.uses_native_ssa() || m.type_store.types[func.typ].kind != .struct_t
@@ -106,7 +106,7 @@ fn inline_function_cost(m &ssa.Module, fi int) (int, string) {
 	mut returned := false
 	budget := if hinted {
 		native_hinted_budget
-	} else if m.target.uses_native_ssa() {
+	} else if m.target.uses_ssa_backend() {
 		native_inline_budget
 	} else {
 		inline_budget
@@ -199,8 +199,14 @@ fn inline_calls_in(mut m ssa.Module, caller int, costs []int) {
 				at++
 				continue
 			}
-			tiny := m.target.uses_native_ssa() && costs[callee] <= native_inline_tiny_cost
+			tiny := m.target.uses_ssa_backend() && costs[callee] <= native_inline_tiny_cost
 			if callee == caller || costs[callee] < 0 {
+				at++
+				continue
+			}
+			if (m.overflow_fns[m.funcs[caller].name] or { ssa.OverflowPolicy.default_ }) != (m.overflow_fns[m.funcs[callee].name] or {
+				ssa.OverflowPolicy.default_
+			}) {
 				at++
 				continue
 			}
@@ -244,7 +250,7 @@ fn inline_arguments_match(m &ssa.Module, call_id ssa.ValueID, callee int) bool {
 		if arg.typ == target { continue }
 		// Both native ABIs pass typed pointers and void pointers alike.
 		// Preserve the formal pointee type inside the cloned body.
-		if !m.target.uses_native_ssa() || arg.typ <= 0 || target <= 0
+		if !m.target.uses_ssa_backend() || arg.typ <= 0 || target <= 0
 			|| m.type_store.types[arg.typ].kind != .ptr_t || m.type_store.types[target].kind != .ptr_t {
 			return false
 		}

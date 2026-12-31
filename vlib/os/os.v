@@ -86,6 +86,9 @@ pub fn cp_all(src string, dst string, overwrite bool) ! {
 		} else {
 			dest_path
 		}
+		if exists(adjusted_path) && same_file(source_path, adjusted_path)! {
+			return error('cp_all: source and destination are the same file')
+		}
 		if exists(adjusted_path) {
 			if overwrite {
 				rm(adjusted_path)!
@@ -157,6 +160,7 @@ pub fn mv_by_cp(source string, target string, opts MvParams) ! {
 
 // mv moves `source` into an existing directory or renames it to `target`.
 // If renaming fails, mv falls back to copying and removing the source.
+// A directory is copied under its original name inside an existing target directory.
 pub fn mv(source string, target string, opts MvParams) ! {
 	if !opts.overwrite && exists(target) {
 		return error('target path already exist')
@@ -166,7 +170,17 @@ pub fn mv(source string, target string, opts MvParams) ! {
 	} else {
 		target
 	}
-	rename(source, destination) or { mv_by_cp(source, target, opts)! }
+	rename(source, destination) or {
+		// cp_all appends the source name for files only.
+		if is_dir(source) {
+			if is_link(destination) {
+				return err
+			}
+			mv_by_cp(source, destination, opts)!
+		} else {
+			mv_by_cp(source, target, opts)!
+		}
+	}
 }
 
 // read_lines reads the file in `path` into an array of lines.
@@ -183,14 +197,20 @@ pub fn read_lines(path string) ![]string {
 fn read_lines_from_open_file(mut file File) ![]string {
 	mut buf := []u8{len: read_lines_chunk_size}
 	mut lines := []string{}
+	// `lines` is only appended to until it is returned.
+	set_noslices(mut lines)
 	mut line := strings.new_builder(read_lines_chunk_size)
 	mut pending_cr := false
 	for {
 		nread := file.read(mut buf) or {
-			if err is Eof {
+			// Free the boxed error on EOF. Other errors pass to the caller.
+			at_end := err is Eof
+			if at_end {
+				unsafe { err.free() }
 				break
 			}
 			unsafe {
+				buf.free()
 				line.free()
 				lines.free()
 			}
@@ -225,12 +245,17 @@ fn read_lines_from_open_file(mut file File) ![]string {
 	if line.len > 0 {
 		lines << line.str()
 	}
-	unsafe { line.free() }
+	unsafe {
+		buf.free()
+		line.free()
+	}
+	// The caller may slice `lines`.
+	clear_noslices(mut lines)
 	return lines
 }
 
 // write_lines writes the given array of `lines` to `path`.
-// The lines are separated by `\n` .
+// The lines are separated by `\n`. Errors include failures to flush buffered output.
 pub fn write_lines(path string, lines []string) ! {
 	mut f := create(path)!
 	defer {
@@ -238,6 +263,9 @@ pub fn write_lines(path string, lines []string) ! {
 	}
 	for line in lines {
 		f.writeln(line)!
+	}
+	$if !js && !freestanding && !syscalls {
+		f.close_after_write()!
 	}
 }
 
@@ -656,6 +684,38 @@ pub fn user_os() string {
 	return 'unknown'
 }
 
+fn parse_wmic_user_names(output string) []string {
+	mut users := []string{}
+	mut first_row := true
+	for line in output.split_into_lines() {
+		name := line.trim_space()
+		if name == '' {
+			continue
+		}
+		if first_row {
+			first_row = false
+			if name == 'Name' {
+				continue
+			}
+		}
+		users << name
+	}
+	return users
+}
+
+fn parse_passwd_user_names(lines []string) []string {
+	mut users := []string{cap: lines.len}
+	for line in lines {
+		trimmed := line.trim_space()
+		if trimmed == '' || trimmed.starts_with('#') {
+			continue
+		}
+		end_name := trimmed.index(':') or { trimmed.len }
+		users << trimmed[0..end_name]
+	}
+	return users
+}
+
 // user_names returns an array containing the names of all users on the system.
 pub fn user_names() ![]string {
 	$if windows {
@@ -663,18 +723,9 @@ pub fn user_names() ![]string {
 		if result.exit_code != 0 {
 			return error('Failed to get user names. Exited with code ${result.exit_code}: ${result.output}')
 		}
-		mut users := result.output.split_into_lines()
-		// windows command prints an empty line at the end of output
-		users.delete(users.len - 1)
-		return users
+		return parse_wmic_user_names(result.output)
 	} $else {
-		lines := read_lines('/etc/passwd')!
-		mut users := []string{cap: lines.len}
-		for line in lines {
-			end_name := line.index(':') or { line.len }
-			users << line[0..end_name]
-		}
-		return users
+		return parse_passwd_user_names(read_lines('/etc/passwd')!)
 	}
 }
 
@@ -706,7 +757,7 @@ pub fn expand_tilde_to_home(path string) string {
 }
 
 // write_file writes `text` data to a file with the given `path`.
-// If `path` already exists, it will be overwritten.
+// If `path` already exists, it will be overwritten. A write or close error may leave a partial file.
 pub fn write_file(path string, text string) ! {
 	$if freestanding || syscalls {
 		// The synchronous write borrows the immutable string buffer.
@@ -727,6 +778,9 @@ pub fn write_file(path string, text string) ! {
 				f.close()
 			}
 			unsafe { f.write_full_buffer(text.str, uint(text.len))! }
+			$if !js {
+				f.close_after_write()!
+			}
 		}
 	}
 }
@@ -806,8 +860,8 @@ pub fn find_abs_path_of_executable(exe_name string) !string {
 
 // exists_in_system_path returns `true` if `prog` exists in the system's PATH.
 pub fn exists_in_system_path(prog string) bool {
-	find_abs_path_of_executable(prog) or { return false }
-	return true
+	path := find_abs_path_of_executable(prog) or { return false }
+	return is_file(path) && is_executable(path)
 }
 
 // is_file returns a `bool` indicating whether the given `path` is a file.
@@ -1033,30 +1087,48 @@ pub:
 // For listing only one level deep, see: `os.ls`
 pub fn walk_ext(path string, ext string, opts WalkParams) []string {
 	mut res := []string{}
+	// `res` is only appended to until it is returned.
+	set_noslices(mut res)
 	$if windows && !js {
 		walk_ext_windows(path, ext, mut res, opts)
 	} $else {
 		impl_walk_ext(path, ext, mut res, opts)
 	}
+	// The caller may slice `res`.
+	clear_noslices(mut res)
 	return res
 }
 
+@[manualfree]
 fn impl_walk_ext(path string, ext string, mut out []string, opts WalkParams) {
 	if !is_dir(path) {
 		return
 	}
-	mut files := ls(path) or { return }
-	separator := if path.ends_with(path_separator) { '' } else { path_separator }
-	for file in files {
-		if !opts.hidden && file.starts_with('.') {
+	mut files := ls(path) or {
+		// The directory is skipped, so nothing else owns the error.
+		unsafe { err.free() }
+		return
+	}
+	// `prefix` is always a new string, and `files[i]` is read in place: a local for
+	// either would be cloned by `-autofree`, and not freed in a `@[manualfree]` function.
+	prefix := if path.ends_with(path_separator) { path.clone() } else { path + path_separator }
+	for i in 0 .. files.len {
+		if !opts.hidden && files[i].starts_with('.') {
 			continue
 		}
-		p := path + separator + file
+		p := prefix + files[i]
 		if is_dir(p) && !is_link(p) {
 			impl_walk_ext(p, ext, mut out, opts)
-		} else if file.ends_with(ext) {
+		} else if files[i].ends_with(ext) {
+			// `out` owns `p` from here on.
 			out << p
+			continue
 		}
+		unsafe { p.free() }
+	}
+	unsafe {
+		prefix.free()
+		files.free()
 	}
 }
 

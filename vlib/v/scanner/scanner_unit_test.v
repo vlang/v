@@ -31,7 +31,7 @@ fn scan_source(source string, mode Mode) ([]token.Token, []string, []Diagnostic)
 
 fn test_number_literal_forms() {
 	for source in ['0xff', '0xFF_FF', '0b1010_1010', '0o7_7', '1_000', '1_000.5', '1.5e-3', '1e+10',
-		'42', '3.14', '.5'] {
+		'42', '3.14', '.5', '.5e-3'] {
 		tokens, lits, diagnostics := scan_source(source, .normal)
 		assert tokens == [token.Token.number, .semicolon, .eof], source
 		assert lits[0] == source, source
@@ -52,6 +52,7 @@ fn test_number_literal_errors() {
 		'1__2':  'separator `_` is only valid between digits in a numeric literal'
 		'1e':    'exponent has no digits'
 		'1.2.3': 'too many decimal points in number'
+		'.1.2':  'too many decimal points in number'
 		'1e2.3': 'exponential part should be integer'
 		'1abc+': 'this number has unsuitable digit `a`'
 	}
@@ -89,6 +90,10 @@ fn test_string_escape_sequences_are_accepted() {
 		r"'\@'",
 		r"'\?'",
 		r"'\x41'",
+		r"'\377'",
+		r"'\77'",
+		r"'\\777'",
+		r"r'\777'",
 		r"'\u0041'",
 		r"'\U00000041'",
 		r"'\n'",

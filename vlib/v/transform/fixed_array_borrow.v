@@ -558,6 +558,9 @@ fn (t &Transformer) fixed_array_arg_hands_param_storage(arg_id NodeId, param str
 	mut cur := t.fixed_array_unwrap_arg(arg_id)
 	if arg.kind == .prefix && arg.op == .amp && arg.children_count == 1 {
 		cur = t.fixed_array_unwrap_arg(t.first_child(arg))
+		// &p exposes the pointer value itself. A borrowing callee can still
+		// copy that value elsewhere, even through another wrapper.
+		if t.a.node(cur).kind == .ident { return false }
 	}
 	for {
 		node := t.a.node(cur)
@@ -763,20 +766,39 @@ fn (t &Transformer) fixed_array_storage_arg_borrows(name string, call Node, para
 		return true
 	}
 	dependency := t.fixed_array_call_param_ref(name, call, index) or { return false }
+	// A direct source pointer is read by the byte copy, never retained.
+	if index == 1 && arg.kind == .ident && !arg.is_mut && name in ['vmemcpy', 'vmemmove']
+		&& t.first_child_node(call).kind == .ident {
+		if decl := t.call_param_types_decl_index[name] {
+			if decl.module == 'builtin' { return true }
+		}
+	}
 	dependencies << dependency
 	return true
 }
 
-// A local bound to p.items[i] or &p.items[i] can keep the caller's storage
-// on the stack if every use just reads a scalar field of the element.
+// Track a direct pointer field or an element of the parameter's fixed array
+// only when every use of the local is a builtin scalar operation.
 fn (mut t Transformer) record_fixed_array_element_local(node Node, param string) bool {
-	if node.children_count != 2 || node.is_mut || node.value != '' || isnil(t.borrow_param_mentions) {
+	if node.children_count != 2 || node.value != '' || isnil(t.borrow_param_mentions) {
 		return false
 	}
 	lhs := t.a.node(t.first_child(node))
-	if lhs.kind != .ident || lhs.is_mut || lhs.value in ['', '_', param] { return false }
+	if lhs.kind != .ident || lhs.value in ['', '_', param] { return false }
 	rhs := t.child(node, 1)
 	arg := t.a.node(rhs)
+	// Copying p.worker (also inside unsafe { ... }) reads a pointer value.
+	// Taking &p.worker or &p.items[i] instead refers to inline storage.
+	field_id := t.fixed_array_unwrap_arg(rhs)
+	field := t.a.node(field_id)
+	if field.kind == .selector && field.children_count == 1 {
+		base := t.a.node(t.first_child(field))
+		if base.kind != .ident || base.value != param { return false }
+		typ := t.fixed_array_borrow_type(field_id) or { return false }
+		if typ !is types.Pointer { return false }
+		return t.track_fixed_array_local(lhs.value, t.first_child(node))
+	}
+	if node.is_mut || lhs.is_mut { return false }
 	element := if arg.kind == .prefix && arg.op == .amp && arg.children_count == 1 {
 		t.first_child(arg)
 	} else {
@@ -802,9 +824,13 @@ fn (mut t Transformer) record_fixed_array_element_local(node Node, param string)
 			return true
 		}
 	}
+	return t.track_fixed_array_local(lhs.value, t.first_child(node))
+}
+
+fn (mut t Transformer) track_fixed_array_local(name string, binding NodeId) bool {
 	mut memo := t.borrow_param_mentions
-	if lhs.value in memo.element_locals { return false }
-	memo.element_locals[lhs.value] = t.first_child(node)
+	if name in memo.element_locals { return false }
+	memo.element_locals[name] = binding
 	return true
 }
 
@@ -829,6 +855,7 @@ fn (t &Transformer) fixed_array_element_reads(id NodeId, numeric_return bool, al
 				typ := t.fixed_array_borrow_type(child_id) or { return false }
 				if !autofree_receiver_builtin_scalar(typ) { return false }
 				if node.kind == .return_stmt && numeric_return { continue }
+				if node.kind == .postfix && node.op in [.inc, .dec] { continue }
 				if node.kind != .infix || node.children_count != 2
 					|| node.op !in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor, .left_shift,
 						.right_shift, .right_shift_unsigned, .eq, .ne, .lt, .le, .gt, .ge,

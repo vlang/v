@@ -170,6 +170,9 @@ fn handle(req fasthttp.HttpRequest, mut out []u8, ws voidptr, mut ctl fasthttp.R
 
 ## Configuration
 
+Set `show_startup_message` to `false` to suppress the listening address printed at startup.
+The default is `true`.
+
 `ServerConfig` fields: `family` (`.ip` / `.ip6`), `port`,
 `max_request_buffer_size` (bounds the request head; an oversized head gets `431`),
 `max_request_body_size` (defaults to 64 MiB; set to `0` only to allow unlimited buffered

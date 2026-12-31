@@ -240,6 +240,12 @@ fn test_parser_rejects_invalid_entity_references() {
 	}
 }
 
+fn test_cdata_requires_opening_bracket() {
+	assert parse_error('<r><![CDATAhello]]></r>') == 'Expected "[" after "<![CDATA".'
+	assert parse_error('<r><![CDATA]]></r>') == 'Expected "[" after "<![CDATA".'
+	assert children_of('<r><![CDATA[ hi ]]></r>')! == [XMLNodeContents(XMLCData{ text: ' hi ' })]
+}
+
 fn test_parser_preserves_cdata_and_decodes_separate_text_runs() {
 	doc := XMLDocument.from_string('<r>a&amp;<!--c-->b&lt;<![CDATA[&amp;]]>c&gt;</r>')!
 	assert doc.root.children == [XMLNodeContents('a&'), XMLComment{ text: 'c' }, 'b<',
@@ -1225,4 +1231,111 @@ fn test_querying() ! {
 	assert i_tags[0].attributes['attr'] == 'value9'
 	assert i_tags[0].children.len == 1
 	assert i_tags[0].children[0] as string == 'Text6'
+}
+
+fn test_dtd_entity_character_references() ! {
+	source := '<!DOCTYPE r [<!ENTITY c "&#169; &#x22;">]><r a="&c;">&c;</r>'
+	doc, _ := XMLDocument.from_string_with_consumed(source, max_entity_expansion_bytes: 8)!
+	assert doc.root.attributes['a'] == '© "'
+	assert doc.root.children[0] as string == '© "'
+	assert XMLDocument.from_string(doc.str())!.root.children[0] as string == '© "'
+	if _, _ := XMLDocument.from_string_with_consumed(source, max_entity_expansion_bytes: 7) {
+		assert false, 'expected decoded entity bytes to count toward the expansion limit'
+	}
+	if _ := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY c "&#0;">]><r/>') {
+		assert false, 'invalid character reference in an unused declaration'
+	}
+}
+
+fn test_entity_literal_boundaries() ! {
+	for space in [' ', '\t', '\r', '\n'] {
+		doc := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY a${space}"\'x>y\'"><!ENTITY b "">]><r k="&a;!&b;"/>')!
+		assert doc.root.attributes['k'] == "'x>y'!"
+	}
+	assert parse_error('<!DOCTYPE r [<!ENTITY a "a" extra>]><r/>') != 'parsed without an error'
+}
+
+fn test_hyphenated_dtd_element_names() ! {
+	assert parse_error('<!DOCTYPE r [<!ELEMENT -bad (#PCDATA)>]><r/>').contains('hyphen')
+	doc := XMLDocument.from_string('<!DOCTYPE my-root [<!ELEMENT my-root (my-child)><!ELEMENT my-child\r(#PCDATA)>]><my-root><my-child/></my-root>')!
+	doc.validate()!
+}
+
+fn test_attribute_spacing_after_equals() ! {
+	assert attributes_of('<r a = "a" b=\t\'b\' c=\r\n " c "/>')! == {
+		'a': 'a'
+		'b': 'b'
+		'c': ' c '
+	}
+	assert parse_error('<r a=  />') != 'parsed without an error'
+	assert parse_error('<r a= = "v"/>').contains('Duplicate')
+}
+
+fn test_end_tag_xml_whitespace() ! {
+	source := '<root><a>ok</a \t></root\r\n>'
+	doc := XMLDocument.from_string(source)!
+	mut r := io.new_buffered_reader(reader: io.new_string_reader(source), cap: 1)
+	assert XMLDocument.from_reader(mut r)!.root == doc.root
+	for bad in ['<r></r x>', '<r></rx>', '<r></r '] {
+		assert parse_error(bad) != 'parsed without an error'
+	}
+}
+
+fn test_element_children_ignore_declaration_spacing() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE r [<!ELEMENT r ( a ,\t b )>]><r><a/><b/></r>')!
+	doc.validate()!
+	XMLDocument.from_string(doc.str())!.validate()!
+}
+
+fn test_predefined_entity_declarations_validate() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY apos "&#39;"><!ENTITY quot "&#34;"><!ENTITY gt "&#62;">]><r>&apos;</r>')!
+	doc.validate()!
+	bad := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY apos "other">]><r/>')!
+	if _ := bad.validate() {
+		assert false
+	}
+}
+
+fn test_first_entity_declaration_wins() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY x "first"><!ENTITY x "second">]><r a="&x;">&x;</r>')!
+	assert doc.root.attributes['a'] == 'first'
+	assert doc.root.children[0] as string == 'first'
+	validated := doc.validate()!
+	assert XMLDocument.from_string(validated.str())!.root == doc.root
+}
+
+fn test_double_escaped_predefined_entities() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY amp "&#38;#38;"><!ENTITY lt "&#38;#60;">]><r a="&amp;&lt;">&lt;&amp;</r>')!
+	doc.validate()!
+	assert doc.root.attributes['a'] == '&<'
+	assert doc.root.children[0] as string == '<&'
+	assert XMLDocument.from_string(doc.str())!.root == doc.root
+}
+
+fn test_dtd_content_models() ! {
+	for model in ['ANY', '(a,b*)', '(a|b)+', '(#PCDATA|a|b)*', '(a?,b?)'] {
+		doc := XMLDocument.from_string('<!DOCTYPE r [<!ELEMENT r ${model}><!ELEMENT b EMPTY>]><r><a/><b/></r>')!
+		doc.validate()!
+		assert doc.str().contains(model.replace(',', ', '))
+		XMLDocument.from_string(doc.str())!.validate()!
+	}
+	for model in ['EMPTY', '(a|c)+', '(ANY)'] {
+		doc := XMLDocument.from_string('<!DOCTYPE r [<!ELEMENT r ${model}>]><r><b/></r>')!
+		if _ := doc.validate() {
+			assert false
+		}
+	}
+}
+
+fn test_dtd_skips_unmodeled_declarations() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE r [<!-- ] " --><!ATTLIST r id CDATA ">"><!NOTATION fmt SYSTEM "a>b"><!ENTITY e "ok">]><r id="1">&e;</r>')!
+	assert doc.root.attributes['id'] == '1'
+	assert doc.root.children[0] as string == 'ok'
+}
+
+fn test_unicode_dtd_element_names() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE straße [<!ELEMENT straße (猫)><!ELEMENT 猫 (#PCDATA)>]><straße><猫>x</猫></straße>')!
+	assert doc.root.name == 'straße'
+	doc.validate()!
+	assert parse_error('<!DOCTYPE r [<!ELEMENT 猫! EMPTY>]><r/>').contains('Invalid character')
 }
