@@ -13115,6 +13115,18 @@ STATIC struct hblk *GC_allochblk_nth(size_t lb_adjusted, int kind,
 #  define AVOID_SPLIT_REMAPPED 2
 #endif
 
+#ifndef NO_BLACK_LISTING
+/*
+ * __v_ patch: set by `GC_alloc_large()` (with the allocator lock held) once
+ * both a collection and a heap expansion have failed to provide a block that
+ * is not black-listed.  `BL_LIMIT` is an average over the entire heap, thus
+ * a new heap section can have no suitable part if the black-listed blocks
+ * cluster there.  A block kept alive by a false reference is better than
+ * more collections, more heap growth and, finally, an abort.
+ */
+STATIC GC_bool GC_accept_black_listed = FALSE;
+#endif
+
 GC_INNER struct hblk *
 GC_allochblk(size_t lb_adjusted, int kind,
              unsigned flags /* `IGNORE_OFF_PAGE` or 0 */, size_t align_m1)
@@ -13393,6 +13405,11 @@ retry:
       /* Restore `hhdr` to point at free block. */
       hhdr = HDR(prev);
       continue;
+    }
+
+    if (GC_accept_black_listed) { /*< __v_ patch, see its definition */
+      last_hbp = hbp + divHBLKSZ(align_ofs);
+      break;
     }
 
     if (size_needed > BL_LIMIT && size_avail - size_needed > BL_LIMIT) {
@@ -18687,7 +18704,14 @@ GC_alloc_large(size_t lb_adjusted, int kind, unsigned flags, size_t align_m1)
       ABORT("Too many retries in GC_alloc_large");
     if (UNLIKELY(!GC_collect_or_expand(n_blocks, flags, retry_cnt > 0)))
       return NULL;
+#ifndef NO_BLACK_LISTING
+    /* __v_ patch: the heap has been collected and expanded by now. */
+    GC_accept_black_listed = retry_cnt >= 2;
+#endif
     h = GC_allochblk(lb_adjusted, kind, flags, align_m1);
+#ifndef NO_BLACK_LISTING
+    GC_accept_black_listed = FALSE;
+#endif
   }
 
   GC_bytes_allocd += lb_adjusted;
