@@ -204,7 +204,7 @@ build defines. Use explicit input files when other build selectors are needed.
   default in constants and other expressions, including casts and arithmetic.
   Fixed arrays of rune literals use integer elements. An initial integer cast sets the element
   width, as in `[u8(65), 66]!` for bytes.
-  A constant array starting with a function call, enum member or
+  A constant array starting with a struct literal, function call, enum member or
   imported constant takes its element type from the first value and runs once during startup.
   Constant maps accept string literal keys and values of one kind
   (strings, nonnegative integers, booleans, members of one enum or nonempty arrays of strings).
@@ -379,11 +379,11 @@ build defines. Use explicit input files when other build selectors are needed.
   A binary `-` method can return an integer or integer alias such as `time.Duration`.
   The compiler accepts `@[deprecated_after: '...']` and `@[json: '...']` metadata without
   emitting deprecation warnings or generating serialization code.
-- Optional integers (`?int`, `?i64`), strings, enums and sums such as `?types.Type` support guards,
-  comparison to `none` and single-expression `or` fallbacks. A present zero or empty string
-  passes the guard. Unwrapping an optional integer alias such as `?ValueID` preserves
-  the alias and its methods. Optional arrays of scalars, enums, structs or sum types, like
-  `?[]types.Type`, distinguish a present empty array from `none`.
+- Optional integers (`?int`, `?i64`, `?u64`), strings, enums and sums such as `?types.Type`
+  support guards, comparison to `none` and single-expression `or` fallbacks.
+  A present zero or empty string passes the guard. Unwrapping an optional integer alias
+  such as `?ValueID` preserves the alias and its methods. Optional arrays of scalars, enums,
+  structs or sum types, like `?[]types.Type`, distinguish a present empty array from `none`.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
   A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.

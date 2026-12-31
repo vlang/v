@@ -3097,6 +3097,56 @@ fn main() {
 	}
 }
 
+fn test_metal_checker_register_pressure() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_pressure_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		types := os.join_path(@VMODROOT, 'vlib', 'v', 'types')
+		pressure := os.read_file(os.join_path(types, 'checker_asm_raw_pressure.v'))!
+		clobbers := os.read_file(os.join_path(types, 'checker_asm_raw_clobbers.v'))!
+		sets := pressure.find_between('const inline_asm_raw_pressure_sets = [', '\n]')
+		gp := clobbers.find_between('const inline_asm_raw_gp_registers = [', ']!')
+		assert sets != '' && gp != ''
+		header := 'module main\n' + source_block(pressure, 'struct InlineAsmRawRegisterSet {')! +
+			source_block(pressure, 'struct InlineAsmRawPressureOperand {')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'pressure')
+		os.write_file(input, header + "
+const inline_asm_raw_pressure_sets = [${sets}
+]
+const inline_asm_raw_gp_registers = [${gp}]!
+fn show(value InlineAsmRawPressureOperand) {
+	if value.literal == none { println('absent') }
+	if n := value.literal {
+		if n == u64(0) { println('zero') }
+	}
+	number := value.literal or { u64(3) }
+	if number == u64(3) { println('fallback') }
+	if number == u64(1) << 63 { println('high') }
+}
+fn main() {
+	for item in inline_asm_raw_pressure_sets {
+		println(item.registers.len)
+	}
+	println(inline_asm_raw_pressure_sets[2].registers[14])
+	show(InlineAsmRawPressureOperand{})
+	show(InlineAsmRawPressureOperand{literal: u64(0)})
+	show(InlineAsmRawPressureOperand{literal: u64(1) << 63})
+}")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '4\n7\n15\nr15\nabsent\nfallback\nzero\nhigh'
+		for invalid in ['[InlineAsmRawRegisterSet{}, InlineAsmRawPressureOperand{}]',
+			'[InlineAsmRawPressureOperand{literal: true}]'] {
+			os.write_file(input, header + 'const bad = ${invalid}\nfn main() { println(bad.len) }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_checker_startup_calls() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_call_cmp_${os.getpid()}')

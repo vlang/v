@@ -430,7 +430,7 @@ GPU bool static_owner(uint kind) { return kind == StructDecl || kind == EnumDecl
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl; }
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, Rune, AtomicSlot,
-    CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr,
+    CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr, OptionalU64,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase, OptionalSum = OptionalEnum + SumBase,
     OptionalArray = OptionalSum + SumBase, OptionalRecordArray = OptionalArray + 2 * SumBase,
@@ -547,7 +547,8 @@ GPU bool optional_enum(uint type) { return type >= OptionalEnum && type < Option
 GPU bool optional_sum(uint type) { return type >= OptionalSum && type < OptionalSum + SumBase; }
 GPU bool optional_alias(uint type) { return type >= OptionalAlias && type < OptionalAlias + SumBase; }
 GPU bool boxed_optional(uint type) {
-    return type == OptionalInt || type == OptionalWide || optional_enum(type) || optional_alias(type);
+    return type == OptionalInt || type == OptionalWide || type == OptionalU64 ||
+           optional_enum(type) || optional_alias(type);
 }
 // All optional values use a null pointer for none.
 GPU_NOINLINE uint optional_payload(GLOBAL Function *decls, uint type) {
@@ -565,6 +566,7 @@ GPU_NOINLINE uint optional_payload(GLOBAL Function *decls, uint type) {
     }
     if (type == OptionalInt) return Int;
     if (type == OptionalWide) return Wide;
+    if (type == OptionalU64) return U64;
     if (type == OptionalString) return Str;
     if (type == OptionalError) return ErrorValue;
     return Void;
@@ -1115,6 +1117,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (word(b, i, "IError")) { i++; return OptionalError; }
         if (word(b, i, "int")) { i++; return OptionalInt; }
         if (word(b, i, "i64")) { i++; return OptionalWide; }
+        if (word(b, i, "u64")) { i++; return OptionalU64; }
         if (word(b, i, "string")) { i++; return OptionalString; }
     } else if (map && reference) {
         if (flags >= MapSpan || flags % MapKeyUnit) { i = start; return Void; }
@@ -3043,7 +3046,7 @@ GPU void index_program(Input b) {
                             if (t[i].kind == ',') i++;
                         } while (t[i].kind != '}');
                     } else if (t[i].kind == '[' && t[i+1].kind == Name &&
-                               (t[i+2].kind == '(' || t[i+2].kind == '.')) {
+                               (t[i+2].kind == '(' || t[i+2].kind == '.' || t[i+2].kind == '{')) {
                         // Resolve named elements after all imports and signatures.
                         // The body worker checks the entire array.
                         if (initializers == 255) return fail(b, i, 11);
@@ -3349,6 +3352,11 @@ GPU void index_program(Input b) {
             if (slot == table_size(b) || !b.object[slot]) return fail(b, name, 9);
             Function target = b.functions[b.object[slot]-1];
             if (imported && !is_exported(target)) return fail(b, name, 9);
+            if (array && t[name+1].kind == '{') {
+                if (target.kind != StructDecl) return fail(b, name, 18);
+                f.result = ArrayUnit + target.result;
+                continue;
+            }
             if (array && t[name+1].kind != '(') {
                 if (target.kind != EnumDecl && target.kind != ConstantDecl && target.kind != StartupDecl)
                     return fail(b, name, 18);
