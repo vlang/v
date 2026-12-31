@@ -185,6 +185,36 @@ fn (mut t Transformer) lower_autofree_projection_comparison(id NodeId, node Node
 	return t.finish_autofree_call_args(t.transform_expr(comparison), t.node_type(id), drops)
 }
 
+// lower_autofree_string_plus_operands releases fresh `f()!` / `f()?` operands of a
+// string concatenation. The unwrap lowers to a staging temporary that otherwise
+// has no owner, while the concatenation itself allocates a new string.
+fn (mut t Transformer) lower_autofree_string_plus_operands(id NodeId, node Node) ?NodeId {
+	if t.cur_fn_manualfree || t.in_spawn_expr || node.op != .plus || node.children_count != 2
+		|| isnil(t.tc) || !t.tc.autofree_mode || t.tc.resolve_type(id) !is types.String {
+		return none
+	}
+	mut children := []NodeId{cap: node.children_count}
+	mut drops := []NodeId{}
+	mut changed := false
+	for i in 0 .. node.children_count {
+		operand := t.child(node, i)
+		clean := t.unwrap_parens(operand)
+		op_node := t.node_value(clean)
+		if op_node.kind == .or_expr && op_node.value in ['!', '?'] && op_node.children_count > 0
+			&& t.tc.resolve_type(operand) is types.String
+			&& t.tc.ownership_unwrapped_fresh_string(operand) {
+			children << t.materialize_autofree_call_arg(t.transform_expr(operand),
+				flat.source_type_string, mut drops)
+			changed = true
+		} else {
+			children << operand
+		}
+	}
+	if !changed { return none }
+	concat := t.copy_node_with_children(node, children)
+	return t.finish_autofree_call_args(t.transform_expr(concat), flat.source_type_string, drops)
+}
+
 // lower_autofree_struct_operator frees the temporary operands of a struct operator, such as
 // `a * b` in `a * b + c`. The operator must be proven to only read both operands.
 fn (mut t Transformer) lower_autofree_struct_operator(id NodeId, node Node) ?NodeId {

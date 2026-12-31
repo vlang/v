@@ -183,7 +183,6 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 				&& !t.autofree_arg_converts_to_sum(arg_type, param_type))
 			|| !t.tc.ownership_type_requires_destruction(arg_type)
 			|| (!t.tc.ownership_fresh_argument(arg, t.autofree_generic_return_spec(arg, false))
-				&& !t.is_fixed_array_slice(arg)
 				&& !t.tc.ownership_call_literal_borrows_elements(arg, arg_type)
 				&& t.autofree_temporary_projection_root(arg) == none
 				&& t.tc.ownership_struct_literal_fresh_fields(arg).len == 0
@@ -351,15 +350,29 @@ fn (mut t Transformer) temporary_parameter_borrows(id flat.NodeId, name string, 
 	return t.tc.ownership_parameter_borrows_temporary(name, index, typ, template)
 }
 
-// is_fixed_array_slice reports `fixed[a..b]` of a fixed array. It has its own buffer, but the
-// elements still belong to the fixed array.
-fn (mut t Transformer) is_fixed_array_slice(id NodeId) bool {
-	node := t.node_value(t.unwrap_parens(id))
-	if node.kind != .index || node.value != 'range' || node.children_count == 0 { return false }
-	base := t.a.child(&node, 0)
-	if types.unalias_type(t.tc.resolve_type(base)) is types.ArrayFixed { return true }
-	// A constant array literal can have the storage of a fixed array too.
-	return t.const_array_literal_storage_type_name_for_expr(base) != none
+// prepare_autofree_string_range_base extracts a fresh call result that a string
+// slice reads from, so both the slice and its source are released after the call.
+// The returned drop must be emitted after the slice's own drop.
+fn (mut t Transformer) prepare_autofree_string_range_base(id NodeId) ?(NodeId, NodeId) {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree { return none }
+	clean := t.unwrap_parens(id)
+	node := t.node_value(clean)
+	if node.kind != .index || node.value != 'range' || node.op == .gated_index
+		|| node.children_count < 2 || !index_node_is_range(t.a, node)
+		|| t.tc.resolve_type(clean) !is types.String {
+		return none
+	}
+	base_id := t.a.child(&node, 0)
+	if !t.autofree_operand_is_fresh(base_id) { return none }
+	base_name := t.new_temp('autofree_range_base')
+	t.pending_stmts << t.make_decl_assign_typed(base_name, t.transform_expr(base_id),
+		flat.source_type_string)
+	base := t.make_ident_typed(base_name, flat.source_type_string)
+	mut children := [base]
+	for i in 1 .. node.children_count {
+		children << t.a.child(&node, i)
+	}
+	return t.copy_node_with_children(node, children), t.make_call_stmt('drop_owned', [base])
 }
 
 fn (mut t Transformer) materialize_autofree_call_arg(value NodeId, typ u32, mut drops []NodeId) NodeId {
