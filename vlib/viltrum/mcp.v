@@ -28,6 +28,8 @@ pub:
 
 type McpArgument = McpNumber | []json2.Any | bool | json2.Null | map[string]json2.Any | string
 
+type McpRequired = bool | int | string
+
 struct McpNumber {
 mut:
 	raw string
@@ -38,6 +40,7 @@ fn (mut n McpNumber) from_json_number(raw string) ! {
 }
 
 // register_mcp_tools exposes annotated controller methods and propagates handler errors.
+// Optional strings must come last and may follow at most one required tool argument.
 pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 	$for method in A.methods {
 		$for attr in method.attributes {
@@ -79,15 +82,25 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 					}
 				}
 				schema.write_string('},"required":[')
-				mut first_req := true
+				mut required_count := 0
+				mut has_optional := false
 				$for param in method.params {
 					$if param.typ !is $pointer {
-						param_optional := typeof(param.typ).name.starts_with('?')
-						if !param_optional {
-							if !first_req {
+						$if param.typ is ?string {
+							if required_count > 1 {
+								return error('method `${method.name}` supports at most one required argument before optional strings')
+							}
+							has_optional = true
+						} $else $if param.typ is $option {
+							return error('method `${method.name}` supports only ?string optional arguments')
+						} $else {
+							if has_optional {
+								return error('optional arguments of method `${method.name}` must come last')
+							}
+							if required_count > 0 {
 								schema.write_string(',')
 							}
-							first_req = false
+							required_count++
 							schema.write_string('"')
 							schema.write_string(param.name)
 							schema.write_string('"')
@@ -116,29 +129,26 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 					}
 				}
 				handler := fn [app] [A, X](mcp_ctx mcp.Context, arguments string) !mcp.ToolResult {
-					mut args := []string{}
+					mut args := []McpRequired{}
+					mut optional := []?string{}
 					parsed := json2.decode_standard[map[string]McpArgument](arguments) or {
 						return error('invalid tool arguments')
 					}
 					$for param in method.params {
 						$if param.typ !is $pointer {
-							param_optional := typeof(param.typ).name.starts_with('?')
-							value := parsed[param.name] or {
-								if param_optional {
-									McpArgument(json2.Null{})
+							$if param.typ is ?string {
+								if value := parsed[param.name] {
+									if value !is string {
+										return error('expected string argument `${param.name}`')
+									}
+									optional << ?string(value)
 								} else {
+									optional << ?string(none)
+								}
+							} $else {
+								value := parsed[param.name] or {
 									return error('missing required argument `${param.name}`')
 								}
-							}
-							if value is json2.Null && param_optional && param.name !in parsed {
-								$if param.typ is int {
-									args << '0'
-								} $else $if param.typ is bool {
-									args << 'false'
-								} $else {
-									args << ''
-								}
-							} else {
 								$if param.typ is int {
 									if value !is McpNumber {
 										return error('expected integer argument `${param.name}`')
@@ -149,12 +159,12 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 									if number < min_int || number > max_int {
 										return error('argument `${param.name}` is out of range')
 									}
-									args << number.str()
+									args << int(number)
 								} $else $if param.typ is bool {
 									if value !is bool {
 										return error('expected boolean argument `${param.name}`')
 									}
-									args << value.str()
+									args << value
 								} $else {
 									if value !is string {
 										return error('expected string argument `${param.name}`')
@@ -166,7 +176,12 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 					}
 					mut vctx := X{}
 					vctx.capture = true
-					$if method.args.len > 1 || (method.args.len == 1 && method.args[0].typ !is $pointer) {
+					// Spread options from typed storage so omitted arguments stay none.
+					$if method.args.len > 1 && method.args[1].typ is ?string {
+						app.$method(mut vctx, ...optional)!
+					} $else $if method.args.len > 2 && method.args[2].typ is ?string {
+						app.$method(mut vctx, args[0], ...optional)!
+					} $else $if method.args.len > 1 {
 						app.$method(mut vctx, ...args)!
 					} $else {
 						app.$method(mut vctx)!

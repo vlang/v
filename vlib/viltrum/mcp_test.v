@@ -105,3 +105,64 @@ fn test_viltrum_mcp_reports_handler_errors_and_rejects_overflow() {
 		assert !invalid.contains('received'), invalid
 	}
 }
+
+@[McpTool('optional')]
+fn (app McpTestController) optional(mut ctx Ctx, value ?string) ! {
+	ctx.text(200, 'received [${value or { 'absent' }}]')
+}
+
+@[McpTool('mixed')]
+fn (app McpTestController) mixed(mut ctx Ctx, count int, value ?string) ! {
+	ctx.text(200, '${count} [${value or { 'absent' }}]')
+}
+
+@[McpTool('pair')]
+fn (app McpTestController) pair(mut ctx Ctx, first ?string, second ?string) ! {
+	ctx.text(200, '[${first or { 'absent' }}] [${second or { 'absent' }}]')
+}
+
+@[McpTool('required')]
+fn (app McpTestController) required(mut ctx Ctx, label string, count int, flag bool) ! {
+	ctx.text(200, '${label} ${count} ${flag}')
+}
+
+fn test_viltrum_mcp_distinguishes_missing_and_empty_strings() {
+	mut server := mcp.new_server(name: 'viltrum-test', version: '0')
+	app := &McpTestController{}
+	register_mcp_tools[McpTestController, Ctx](mut server, app)!
+	sid := mcp_initialize(mut server)!
+	mcp_notify_initialized(mut server, sid)
+	missing := mcp_tools_call(mut server, sid, 'optional', '{}')
+	assert missing.contains('received [absent]'), missing
+	empty := mcp_tools_call(mut server, sid, 'optional', '{"value":""}')
+	assert empty.contains('received []'), empty
+	present := mcp_tools_call(mut server, sid, 'optional', '{"value":"hello"}')
+	assert present.contains('received [hello]'), present
+	omitted := mcp_tools_call(mut server, sid, 'mixed', '{"count":42}')
+	assert omitted.contains('42 [absent]'), omitted
+	supplied := mcp_tools_call(mut server, sid, 'mixed', '{"count":42,"value":""}')
+	assert supplied.contains('42 []'), supplied
+	pair := mcp_tools_call(mut server, sid, 'pair', '{"second":"hello"}')
+	assert pair.contains('[absent] [hello]'), pair
+	required := mcp_tools_call(mut server, sid, 'required', '{"label":"test","count":7,"flag":true}')
+	assert required.contains('test 7 true'), required
+	invalid := mcp_tools_call(mut server, sid, 'optional', '{"value":null}')
+	assert invalid.contains('"isError":true'), invalid
+}
+
+struct McpUnsupportedController {}
+
+@[McpTool('unsupported')]
+fn (app McpUnsupportedController) unsupported(mut ctx Ctx, a string, b string, c ?string) ! {
+	ctx.text(200, a + b + (c or { '' }))
+}
+
+fn test_viltrum_mcp_rejects_unsupported_optional_layout_at_registration() {
+	mut server := mcp.new_server(name: 'viltrum-test', version: '0')
+	app := &McpUnsupportedController{}
+	register_mcp_tools[McpUnsupportedController, Ctx](mut server, app) or {
+		assert err.msg().contains('at most one required argument')
+		return
+	}
+	assert false, 'expected registration to reject the unsupported layout'
+}

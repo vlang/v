@@ -122,4 +122,7 @@ Use `viltrum.register_mcp_tools[Controller, viltrum.Ctx]` to expose controller m
 annotated with `@[viltrum.McpTool('description')]` on an MCP server. These methods take
 `mut ctx viltrum.Ctx` first and return `!`. Tool calls invoke them directly, bypassing
 HTTP routing and middleware. The adapter rejects integers outside the V `int` range.
+Optional parameters must be trailing `?string` values with at most one required tool
+argument before them. Registration rejects other optional parameter layouts.
+Omitting a `?string` argument passes `none`. Supplying `""` passes an empty string.
 A returned error or an HTTP status of 400 or higher signals an MCP tool error.
