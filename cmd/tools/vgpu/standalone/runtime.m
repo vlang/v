@@ -11,6 +11,8 @@ static NSData *device_source;
 static NSMutableArray<NSString *> *paths;
 static unsigned sizes[7], threads[5], state[8];
 static const char *passes[5];
+// One invocation compiles one program, with repeated dispatches as imports arrive.
+static VGPUContext context;
 
 static NSData *section(const char *name) {
     unsigned long length = 0;
@@ -141,7 +143,10 @@ void vg_buffer(unsigned i, unsigned bytes) { if (i < 7) sizes[i] = bytes; }
 void vg_state(unsigned i, unsigned value) { if (i < 8) state[i] = value; }
 int vg_result(unsigned i) { return i < 8 ? (int)state[i] : 0; }
 void vg_pass(unsigned i, const char *name, unsigned count) {
-    if (i < 5) { passes[i] = name; threads[i] = count; }
+    if (i >= 5) return;
+    if (passes[i] != name) context.queue = nil;
+    passes[i] = name;
+    threads[i] = count;
 }
 
 // A self build compiles with the same device sources it will embed. This
@@ -164,21 +169,31 @@ int vg_execute(int rebuild) {
     @autoreleasepool {
         if (!device_source) device_source = rebuild ? read_device_source() : section("__vgpu_source");
         if (!device_source) return 0;
-        NSString *shader = [[NSString alloc] initWithData:device_source encoding:NSUTF8StringEncoding];
-        if (!shader || sizes[0] != source.length || sizes[1] != offsets.length + modules.length ||
+        if (sizes[0] != source.length || sizes[1] != offsets.length + modules.length ||
             sizes[2] != sizeof state || sizes[6] != state[6]) {
             vg_message("invalid compiler image or buffer configuration");
             return 0;
         }
         for (unsigned i = 0; i < 5; i++) if (!passes[i] || !threads[i]) return 0;
-        object = [NSMutableData dataWithLength:sizes[6]];
         char message[4096];
+        if (!context.queue) {
+            NSString *shader = [[NSString alloc] initWithData:device_source encoding:NSUTF8StringEncoding];
+            if (!shader) {
+                vg_message("invalid compiler image");
+                return 0;
+            }
+            if (!vgpu_prepare(&context, shader, passes, message)) {
+                vg_message(message);
+                return 0;
+            }
+        }
+        object = [NSMutableData dataWithLength:sizes[6]];
         NSMutableData *files = [offsets mutableCopy];
         [files appendData:modules];
         memset(state, 0, 4 * sizeof(unsigned));
         // Standalone imports and linker inputs resolve from the working tree.
         NSString *root = NSFileManager.defaultManager.currentDirectoryPath;
-        if (!vgpu_submit(shader.UTF8String, passes, root.UTF8String, source.bytes, files.bytes, sizes,
+        if (!vgpu_submit(&context, root.UTF8String, source.bytes, files.bytes, sizes,
                          threads, state, object.mutableBytes, message)) {
             vg_message(message);
             return 0;

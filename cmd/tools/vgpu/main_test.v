@@ -306,7 +306,12 @@ fn test_metal_self_rebuilds_from_source() ! {
 		assert path_run.output.trim_space() == os.join_path(os.real_path(root_dir), 'vlib')
 		// Compare standalone selection against the regular V directory filter.
 		os.mkdir('platform')!
-		os.write_file('platform/main.v', 'module main\nfn main() { println(target() + fallback()) }')!
+		// Grow the input twice while reusing the standalone Metal pipelines.
+		os.mkdir('platform/outer')!
+		os.mkdir('platform/inner')!
+		os.write_file('platform/inner/value.v', 'module inner\npub fn value() int { return 3 }')!
+		os.write_file('platform/outer/value.v', 'module outer\nimport inner\npub fn value() int { return inner.value() }')!
+		os.write_file('platform/main.v', 'module main\nimport outer\nfn main() { println(target() + fallback() + outer.value()) }')!
 		os.write_file('platform/target_darwin.c.v', 'module main\nfn target() int { return 1 }')!
 		os.write_file('platform/fallback_default.v', 'module main\nfn fallback() int { return 2 }')!
 		for file in ['target_default.v', 'target_linux.c.v', 'target_freebsd.v', 'target_amd64.v',
