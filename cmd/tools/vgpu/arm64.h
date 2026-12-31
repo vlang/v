@@ -126,7 +126,7 @@ GPU_NOINLINE void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, StringArgument, ArrayAny, ArrayAll, ArrayLiteral, Fallback, ErrorFallback, FallbackPrint, FallbackDiagnostic, FallbackExit, FallbackReturn, MakeError, RequiredFields, NamedFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
+enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, StringArgument, ArrayAny, ArrayAll, ArrayFilter, SpreadArray, SpreadWords, ArrayLiteral, Fallback, ErrorFallback, FallbackPrint, FallbackDiagnostic, FallbackExit, FallbackReturn, MakeError, RequiredFields, NamedFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -2083,6 +2083,40 @@ GPU_NOINLINE uint change_case(LOCAL Builder &c, bool lower) {
     return NeedCase;
 }
 
+// Map pointers use a reserved array rank instead of an inline element tag.
+GPU uint collected_array(uint elem) {
+    return map_pointer(elem) ? MapPointerList + (elem - MapPointer) : array_of(elem);
+}
+
+GPU bool array_literal(uint kind) {
+    return kind >= SpreadArray && kind <= ArrayLiteral;
+}
+
+// Stack from bottom to top: the spread array, then each trailing element.
+// Allocate once and copy the prefix before popping the suffix in reverse.
+GPU_NOINLINE void spread_array(LOCAL Builder &c, uint count, bool words) {
+    emit(c, 0xd2800001 | (count << 9)); // mov x1, #count * 16
+    emit(c, 0xf8616be2); // ldr x2, [sp, x1]
+    emit(c, 0xf9400040); // ldr x0, [x2]
+    emit(c, 0x91000000 | (count << 10)); // add x0, x0, #count
+    emit(c, 0x91000400); // add x0, x0, #1
+    emit(c, 0xd37df000); // lsl x0, x0, #3
+    emit(c, Push | 2);
+    library_call(c, CallMalloc);
+    emit(c, Pop | 2);
+    emit(c, 0xf9400044); // ldr x4, [x2]
+    emit(c, 0x91000081 | (count << 10)); // add x1, x4, #count
+    emit(c, 0xf9000001); // str x1, [x0]
+    emit(c, 0xaa0003e3); // mov x3, x0
+    copy_elements(c, 2, words);
+    while (count && !c.error) {
+        emit(c, Pop | 1);
+        emit(c, 0xf9000061 | (count << 10)); // str x1, [x3, #count * 8]
+        count--;
+    }
+    emit(c, 0x910043ff); // drop the spread source
+}
+
 // x0 holds the right operand and x2 the destination array. An indexed
 // destination keeps its slot address below these operands for writeback.
 GPU_NOINLINE void append_array(LOCAL Builder &c, uint dest) {
@@ -2843,7 +2877,7 @@ GPU_NOINLINE uint literal_context(LOCAL Builder &c, Operator op) {
         uint offset = 0;
         return field_type(c.b, op.target, op.commas, offset);
     }
-    if (op.kind == Fallback || op.kind == ErrorFallback || op.kind == ArrayLiteral ||
+    if (op.kind == Fallback || op.kind == ErrorFallback || array_literal(op.kind) ||
         precedence(op.kind) > 3) return op.target;
     return Void;
 }
@@ -2970,7 +3004,7 @@ GPU_NOINLINE bool convert_sequence(LOCAL Builder &c) {
 
 // Keep the running result below the cursor and remaining length so calls
 // and nested predicates can use the ordinary expression stack.
-GPU_NOINLINE uint begin_predicate(LOCAL Builder &c, bool all) {
+GPU_NOINLINE uint begin_predicate(LOCAL Builder &c, uint kind) {
     uint slot = c.locals++;
     c.names[slot] = c.i; // the method dot represents the implicit 'it'
     c.types[slot] = element_type(c.type);
@@ -2979,7 +3013,16 @@ GPU_NOINLINE uint begin_predicate(LOCAL Builder &c, bool all) {
     emit(c, 0xf9400001); // ldr x1, [x0]
     emit(c, 0x91002002); // add x2, x0, #8
     emit(c, 0xd10083ff); // sub sp, sp, #32
-    emit(c, all ? 0x52800020 : 0x52800000);
+    if (kind == ArrayFilter) {
+        // Reserve one slot per input plus the length. The predicate may
+        // have side effects, so never run it a second time to size the result.
+        emit(c, 0xa90007e2); // stp x2, x1, [sp]
+        emit(c, 0x91000420); // add x0, x1, #1
+        emit(c, 0xd37df000); // lsl x0, x0, #3
+        library_call(c, CallMalloc);
+        emit(c, 0xf900001f); // str xzr, [x0]
+        emit(c, 0xa94007e2); // ldp x2, x1, [sp]
+    } else emit(c, kind == ArrayAll ? 0x52800020 : 0x52800000);
     emit(c, 0xf9000be0); // loop: str x0, [sp, #16]
     uint done = c.pc;
     emit(c, 0xb4000001); // cbz x1, done
@@ -2996,9 +3039,23 @@ GPU_NOINLINE uint finish_predicate(LOCAL Builder &c, Operator op) {
     c.locals = op.commas;
     pop_value(c, 0);
     emit(c, 0xf9400be1); // ldr x1, [sp, #16]
-    emit(c, op.kind == ArrayAll ? 0x0a000020 : 0x2a000020); // and/orr w0, w1, w0
-    emit(c, 0xa94007e2); // ldp x2, x1, [sp]
-    emit(c, Branch | ((op.target-1 - c.pc) & 0x3ffffff));
+    uint loop = op.target;
+    if (op.kind == ArrayFilter) {
+        // x1 still points to the result. Copy the saved 'it' into the next
+        // eight-byte slot, including sign-extended fixed i32 elements.
+        emit(c, 0x340000c0); // cbz w0, skip
+        emit(c, 0xf9400022); // ldr x2, [x1]
+        emit(c, Load | (op.commas << 10) | 3);
+        emit(c, 0x91000442); // add x2, x2, #1
+        emit(c, 0xf8227823); // str x3, [x1, x2, lsl #3]
+        emit(c, 0xf9000022); // str x2, [x1]
+        c.type = collected_array(c.types[op.commas]);
+    } else {
+        emit(c, op.kind == ArrayAll ? 0x0a000020 : 0x2a000020); // and/orr w0, w1, w0
+        loop--; // store the new boolean before testing the remaining length
+    }
+    emit(c, 0xa94007e2); // skip: ldp x2, x1, [sp]
+    emit(c, Branch | ((loop - c.pc) & 0x3ffffff));
     if (c.error || c.pc - op.target >= (1u << 18)) return 11;
     c.b.code[op.target] |= (c.pc - op.target) << 5;
     emit(c, 0x910043ff); // done: drop cursor, leaving the result on the stack
@@ -3328,6 +3385,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     else make_array(c, 0);
                     emit(c, Push);
                     operand = false;
+                } else if (t[c.i+1].kind == '.' && t[c.i+2].kind == '.' && t[c.i+3].kind == '.') {
+                    ops[depth++] = Operator{SpreadArray, Void, 0};
+                    c.i += 4;
                 } else {
                     uint hint = depth && (ops[depth-1].kind == Contains || ops[depth-1].kind == NotContains)
                         && enum_type(ops[depth-1].target) ? ops[depth-1].target : Void;
@@ -3711,7 +3771,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 else if (op.kind == Instance) {
                     uint offset = 0;
                     type = field_type(c.b, op.target, op.commas, offset);
-                } else if (op.kind != Eq && op.kind != Ne && op.kind != '|' && op.kind != ArrayLiteral &&
+                } else if (op.kind != Eq && op.kind != Ne && op.kind != '|' && !array_literal(op.kind) &&
                            op.kind != Fallback && op.kind != ErrorFallback && op.kind != FallbackReturn && op.kind != IfThen && op.kind != IfElse &&
                            op.kind != CastValue) return 18;
                 if (optional_enum(type)) type = optional_payload(c.b.functions, type);
@@ -3899,12 +3959,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             read_array_slot(c);
         }
         if (k == '.' && array_type(c.type) && t[c.i+2].kind == '(') {
-            bool all = word(c.b, c.i+1, "all");
-            if (all || word(c.b, c.i+1, "any")) {
+            uint kind = word(c.b, c.i+1, "all") ? ArrayAll : word(c.b, c.i+1, "any") ? ArrayAny :
+                        word(c.b, c.i+1, "filter") ? ArrayFilter : 0;
+            if (kind) {
                 if (depth == 64 || c.locals == 64) return 11;
                 uint slot = c.locals;
-                uint done = begin_predicate(c, all);
-                ops[depth++] = Operator{uint(all ? ArrayAll : ArrayAny), done, slot};
+                uint done = begin_predicate(c, kind);
+                ops[depth++] = Operator{kind, done, slot};
                 c.i += 3;
                 operand = true;
                 continue;
@@ -4262,7 +4323,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (op == Group || op == IsNil || op == Selected || op == UnsafeExpr || op == Invoke || op == SpawnInvoke ||
                 op == InvokePointer || op == Spread || op == Index || op == StringArgument ||
-                op == ArrayAny || op == ArrayAll || op == ArrayLiteral || (op >= Fallback && op <= FallbackReturn) ||
+                (op >= ArrayAny && op <= ArrayLiteral) || (op >= Fallback && op <= FallbackReturn) ||
                 op == MakeError || op == Instance || op == CastValue) break;
             if (op != Negate && op != Not && op != Complement && op != Deref && precedence(op) < prec) break;
             uint err = reduce_op(c, ops[--depth]);
@@ -4551,15 +4612,23 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             uint err = finish_fallback(c, ops[--depth], statement);
             if (err) return err;
             if (!c.type && !depth) { c.i++; return c.error; }
-        } else if (depth && ops[depth-1].kind == ArrayLiteral &&
+        } else if (depth && array_literal(ops[depth-1].kind) &&
                    (k == ',' || k == ']' || array_line_break(c.b, c.i))) {
             LOCAL Operator &array = ops[depth-1];
-            if (c.type == Opaque) c.type = OpaqueSlot;
-            if (c.type >= 32 * ArrayUnit || !c.type) return 18;
-            if (interface_type(array.target) && box_interface(c, array.target, true)) return 18;
-            if (array.target && array.target != c.type) return 18;
-            array.target = c.type;
-            if (++array.commas > 4095) return 11;
+            bool spread = array.kind != ArrayLiteral;
+            if (spread && !array.target) {
+                if (!array_type(c.type)) return 18;
+                if (fixed_i32(c.type)) array.kind = SpreadWords;
+                array.target = element_type(c.type);
+                if (array.target == Opaque) array.target = OpaqueSlot;
+            } else {
+                if (c.type == Opaque) c.type = OpaqueSlot;
+                if (c.type >= 32 * ArrayUnit || !c.type) return 18;
+                if (interface_type(array.target) && box_interface(c, array.target, true)) return 18;
+                if (array.target && array.target != c.type) return 18;
+                array.target = c.type;
+                if (++array.commas > 4095) return 11;
+            }
             if (k != ',' && k != ']') {
                 operand = true;
                 continue; // the current token starts the next element
@@ -4567,8 +4636,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (k == ',' && t[c.i+1].kind != ']') operand = true;
             else {
                 if (k == ',') c.i++;
-                make_array(c, array.commas, array.target == I32 && t[c.i+1].kind == '!');
-                c.type = array.target + ArrayUnit;
+                if (spread) {
+                    if (t[c.i+1].kind == '!') return 18;
+                    spread_array(c, array.commas, array.kind == SpreadWords);
+                } else make_array(c, array.commas, array.target == I32 && t[c.i+1].kind == '!');
+                c.type = collected_array(array.target);
                 if (t[c.i+1].kind == '!') {
                     uint tag = fixed_tag(array.target);
                     // Keep fixed rune literal lists in their existing integer slots.
@@ -4856,7 +4928,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             else if (underlying_integer(dest) == U32) emit(c, 0x2a0003e0); // mov w0, w0
             emit(c, Push);
             c.type = dest;
-        } else if (k == ')' && depth && (ops[depth-1].kind == ArrayAny || ops[depth-1].kind == ArrayAll)) {
+        } else if (k == ')' && depth && ops[depth-1].kind >= ArrayAny && ops[depth-1].kind <= ArrayFilter) {
             uint err = finish_predicate(c, ops[--depth]);
             if (err) return err;
         } else if (k == ')' && depth && ops[depth-1].kind == StringArgument) {

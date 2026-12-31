@@ -240,10 +240,14 @@ It assumes no optional build defines. Use explicit files for other build selecto
   literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.
 - Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
   `in` and `!in` for arrays of strings, integers or enums.
+  A leading spread such as `[...build_args, '-d', 'v_cached_tool']` copies a dynamic or fixed
+  array into a new dynamic array, followed by any extra elements of the same type.
   At the end of a block, `return []` uses the declared dynamic array return type.
   Array predicates such as `args.any(it == '-o')` and `names.all(it.len > 0)` evaluate the
   receiver once and the boolean expression once per element in order. The innermost predicate
   binds `it`. For an empty array, `.any()` returns false and `.all()` returns true.
+  Use `names.filter(it.ends_with('.v'))` to keep matching elements in their original order.
+  Filtering a dynamic or fixed array returns a new dynamic array, empty if nothing matches.
   Pass a local dynamic array to a read-only parameter such as `chunks &[][]Item` with
   `process(chunks)` or `process(&chunks)`. A reference points to the array variable, so
   appending to the variable before reading the reference exposes the updated array.
