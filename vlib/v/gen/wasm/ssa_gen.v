@@ -4,6 +4,9 @@ import os
 import v.flat
 import v.ssa
 
+const br_table_min_cases = 4
+const br_table_max_span = 256
+
 // SSAGen lowers SSA to a WebAssembly binary with WASI output support.
 // A dispatch loop represents arbitrary SSA control flow without requiring a
 // reducible graph. Each invocation owns its locals and linear-memory frame.
@@ -13,6 +16,7 @@ mut:
 	m           &ssa.Module = unsafe { nil }
 	mod         &Module     = unsafe { nil }
 	configured  bool
+	simd128     bool
 	exports     map[string]string
 	imports     map[string]WasmImport
 	init_fns    []string
@@ -73,6 +77,12 @@ pub fn (mut g SSAGen) declare_imports(imports []WasmImport) {
 // names that lower directly to single WebAssembly MVP unary instructions.
 pub fn (mut g SSAGen) declare_bits_intrinsics(intrinsics map[string]u8) {
 	g.bits_intrinsics = intrinsics.clone()
+}
+
+// set_simd128 toggles opt-in SIMD128 (0xfd) target feature support.
+// Default is false to preserve baseline WebAssembly MVP compatibility.
+pub fn (mut g SSAGen) set_simd128(enabled bool) {
+	g.simd128 = enabled
 }
 
 // gen emits only functions reachable from the selected SSA entry points.
@@ -1072,20 +1082,183 @@ fn (mut g SSAGen) emit_instruction(id int) ! {
 			g.cur.end()
 		}
 		.switch_ {
-			for oi := 2; oi + 1 < ops.len; oi += 2 {
-				g.value(ops[0])!
-				g.value_as(ops[oi], g.m.values[ops[0]].typ)!
-				g.cur.raw(if g.wtype(g.m.values[ops[0]].typ) == .i64 { u8(0x51) } else { u8(0x46) })
-				g.cur.if_void()
-				g.edge(instr.block, ops[oi + 1], 2)!
-				g.cur.end()
-			}
-			g.edge(instr.block, ops[1], 1)!
+			g.emit_switch(instr)!
 		}
 		.unreachable { g.cur.raw(0x00) }
 		.fence {}
 		else { return error('wasm: unsupported SSA opcode `${instr.op}`') }
 	}
+}
+
+struct BrTableCase {
+	value  i64
+	target int
+}
+
+fn parse_switch_case_key(s_ string) ?i64 {
+	mut s := s_.replace('_', '')
+	if s.len == 0 {
+		return none
+	}
+	neg := s.starts_with('-')
+	if neg {
+		s = s[1..]
+		if s.len == 0 {
+			return none
+		}
+	}
+	mut val := u64(0)
+	if s.starts_with('0x') || s.starts_with('0X') {
+		val = s[2..].parse_uint(16, 64) or { return none }
+	} else if s.starts_with('0o') || s.starts_with('0O') {
+		val = s[2..].parse_uint(8, 64) or { return none }
+	} else if s.starts_with('0b') || s.starts_with('0B') {
+		val = s[2..].parse_uint(2, 64) or { return none }
+	} else {
+		val = s.parse_uint(10, 64) or { return none }
+	}
+	if neg {
+		if val > u64(0x8000_0000_0000_0000) {
+			return none
+		}
+		return i64(0 - val)
+	}
+	if val > u64(0x7fff_ffff_ffff_ffff) {
+		return none
+	}
+	return i64(val)
+}
+
+fn (mut g SSAGen) try_emit_br_table(instr ssa.Instruction) !bool {
+	ops := instr.operands
+	n_cases := (ops.len - 2) / 2
+	if n_cases < br_table_min_cases {
+		return false
+	}
+	cond_typ := g.m.values[ops[0]].typ
+	cond_w := g.wtype(cond_typ)
+	if cond_w !in [.i32, .i64] {
+		return false
+	}
+	default_blk := int(ops[1])
+	mut cases := []BrTableCase{cap: n_cases}
+	mut seen := map[i64]bool{}
+	mut min_val := i64(0)
+	mut max_val := i64(0)
+	for oi := 2; oi + 1 < ops.len; oi += 2 {
+		kv := g.m.values[ops[oi]]
+		if kv.kind != .constant {
+			return false
+		}
+		key := parse_switch_case_key(kv.name) or { return false }
+		if key in seen {
+			continue
+		}
+		seen[key] = true
+		if cases.len == 0 {
+			min_val = key
+			max_val = key
+		} else {
+			if key < min_val {
+				min_val = key
+			}
+			if key > max_val {
+				max_val = key
+			}
+		}
+		cases << BrTableCase{
+			value:  key
+			target: int(ops[oi + 1])
+		}
+	}
+	if cases.len < br_table_min_cases {
+		return false
+	}
+	if cond_w == .i32 && (min_val < i64(-2147483648) || max_val > i64(2147483647)) {
+		return false
+	}
+	range_diff := u64(max_val) - u64(min_val)
+	if range_diff >= u64(br_table_max_span) {
+		return false
+	}
+	span := int(range_diff) + 1
+	if cases.len * 2 < span {
+		return false
+	}
+	mut unique_targets := []int{}
+	mut target_label := map[int]int{}
+	for c in cases {
+		if c.target == default_blk || c.target in target_label {
+			continue
+		}
+		target_label[c.target] = unique_targets.len
+		unique_targets << c.target
+	}
+	default_label := unique_targets.len
+	if default_label == 0 {
+		g.edge(instr.block, default_blk, 1)!
+		return true
+	}
+	mut labels := []int{len: span, init: default_label}
+	for c in cases {
+		idx := int(u64(c.value) - u64(min_val))
+		labels[idx] = target_label[c.target] or { default_label }
+	}
+	// For i64 selectors, guard against upper-32-bit values wrapping into [0, span)
+	// after i32.wrap_i64. For i32, subtraction mod 2^32 is bijective so out-of-range
+	// values always produce unsigned indices >= span and hit default_label.
+	mut idx_local := -1
+	if cond_w == .i64 {
+		idx_local = g.temp(.i64)
+		g.value(ops[0])!
+		if min_val != 0 {
+			g.cur.i64_const(min_val)
+			g.cur.raw(0x7d) // i64.sub
+		}
+		g.cur.local_tee(idx_local)
+		g.cur.i64_const(i64(span))
+		g.cur.raw(0x56) // i64.ge_u
+		g.cur.if_void()
+		g.edge(instr.block, default_blk, 2)!
+		g.cur.end()
+	}
+	for _ in 0 .. default_label + 1 {
+		g.cur.block_void()
+	}
+	if cond_w == .i64 {
+		g.cur.local_get(idx_local)
+		g.cur.raw(0xa7) // i32.wrap_i64
+	} else {
+		g.value(ops[0])!
+		if min_val != 0 {
+			g.cur.i32_const(min_val)
+			g.cur.raw(0x6b) // i32.sub
+		}
+	}
+	g.cur.br_table(labels, default_label)
+	for i in 0 .. default_label {
+		g.cur.end()
+		g.edge(instr.block, unique_targets[i], default_label - i + 1)!
+	}
+	g.cur.end()
+	g.edge(instr.block, default_blk, 1)!
+	return true
+}
+
+fn (mut g SSAGen) emit_switch(instr ssa.Instruction) ! {
+	if g.try_emit_br_table(instr)! {
+		return
+	}
+	ops := instr.operands
+	for oi := 2; oi + 1 < ops.len; oi += 2 {
+		g.value(ops[0])!
+		g.value_as(ops[oi], g.m.values[ops[0]].typ)!
+		g.cur.raw(if g.wtype(g.m.values[ops[0]].typ) == .i64 { u8(0x51) } else { u8(0x46) })
+		g.cur.if_void()
+		g.edge(instr.block, ops[oi + 1], 2)!
+		g.cur.end()
+	}
+	g.edge(instr.block, ops[1], 1)!
 }
 
 fn (g &SSAGen) function_name(value ssa.Value) string {
