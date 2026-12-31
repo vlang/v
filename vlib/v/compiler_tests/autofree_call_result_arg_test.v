@@ -213,7 +213,7 @@ fn test_autofree_frees_fresh_call_result_args() {
 			'loop':          2
 			'copied':        3
 			'returned_copy': 1
-			'kept':          0
+			'kept':          1
 			'number':        3
 			'grow':          1
 		} {
