@@ -19,6 +19,8 @@ import strings
 // `x-mcp-header` annotation in the generated input schema, so the MCP runtime
 // mirrors the argument into the `Mcp-Param-{Header}` header (SEP-2243).
 //
+// `task_support` advertises MCP Tasks support: '', 'forbidden', 'optional' or 'required'.
+//
 // ```v
 // @['/users/:id'; get; McpTool('Fetch a user by id', name: 'get_user')]
 // pub fn (mut app App) user(mut ctx Context, id string) veb.Result {
@@ -37,6 +39,7 @@ pub:
 	destructive_hint bool   = false
 	idempotent_hint  bool   = false
 	open_world_hint  bool   = false
+	task_support     string = ''
 	// headers maps a handler parameter name to an HTTP header name, written as
 	// comma-separated `param:Header` pairs (e.g. "region:Region, priority:Priority").
 	// The generated input schema annotates the corresponding property with
@@ -113,13 +116,16 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 					mut first_req := true
 					$for param in method.params {
 						$if param.typ !is $pointer {
-							if !first_req {
-								schema.write_string(',')
+							param_optional := typeof(param.typ).name.starts_with('?')
+							if !param_optional {
+								if !first_req {
+									schema.write_string(',')
+								}
+								first_req = false
+								schema.write_string('"')
+								schema.write_string(param.name)
+								schema.write_string('"')
 							}
-							first_req = false
-							schema.write_string('"')
-							schema.write_string(param.name)
-							schema.write_string('"')
 						}
 					}
 					schema.write_string(']}')
@@ -134,6 +140,7 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 						title:        attr.title
 						description:  tool_description
 						input_schema: schema.str()
+						execution:    mcp.ToolExecution{ task_support: attr.task_support }
 						annotations:  mcp.ToolAnnotations{
 							title:            attr.title
 							read_only_hint:   if attr.read_only_hint { true } else { none }
@@ -149,30 +156,46 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 						}
 						$for param in method.params {
 							$if param.typ !is $pointer {
+								param_optional := typeof(param.typ).name.starts_with('?')
 								value := parsed[param.name] or {
-									return error('missing required argument `${param.name}`')
+									if param_optional {
+										McpArgument(json2.Null{})
+									} else {
+										return error('missing required argument `${param.name}`')
+									}
 								}
-								$if param.typ is int {
-									if value !is McpNumber {
-										return error('expected integer argument `${param.name}`')
+								// If an optional argument is missing, append a zero placeholder.
+								if value is json2.Null && param_optional && param.name !in parsed {
+									$if param.typ is int {
+										args << '0'
+									} $else $if param.typ is bool {
+										args << 'false'
+									} $else {
+										args << ''
 									}
-									number := json2.decode_standard[i64](value.raw) or {
-										return error('expected integer argument `${param.name}`')
+								} else {
+									$if param.typ is int {
+										if value !is McpNumber {
+											return error('expected integer argument `${param.name}`')
+										}
+										number := json2.decode_standard[i64](value.raw) or {
+											return error('expected integer argument `${param.name}`')
+										}
+										if number < min_int || number > max_int {
+											return error('argument `${param.name}` is out of range')
+										}
+										args << number.str()
+									} $else $if param.typ is bool {
+										if value !is bool {
+											return error('expected boolean argument `${param.name}`')
+										}
+										args << value.str()
+									} $else {
+										if value !is string {
+											return error('expected string argument `${param.name}`')
+										}
+										args << value
 									}
-									if number < min_int || number > max_int {
-										return error('argument `${param.name}` is out of range')
-									}
-									args << number.str()
-								} $else $if param.typ is bool {
-									if value !is bool {
-										return error('expected boolean argument `${param.name}`')
-									}
-									args << value.str()
-								} $else {
-									if value !is string {
-										return error('expected string argument `${param.name}`')
-									}
-									args << value
 								}
 							}
 						}
@@ -186,10 +209,18 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 						} $else $if method.return_type is !Result {
 							$if method.args.len > 1 || (method.args.len == 1 && method.args[0].typ !is $pointer) {
 								app.$method(mut veb_ctx, ...args) or {
+									if err is mcp.RunAsTask {
+										return err
+									}
 									veb_ctx.error_with(err)
 								}
 							} $else {
-								app.$method(mut veb_ctx) or { veb_ctx.error_with(err) }
+								app.$method(mut veb_ctx) or {
+									if err is mcp.RunAsTask {
+										return err
+									}
+									veb_ctx.error_with(err)
+								}
 							}
 						}
 						mut result := mcp.tool_text_result(veb_ctx.res.body)
