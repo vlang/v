@@ -2,7 +2,6 @@ module jsonrpc
 
 import io
 import mcp
-import strings
 
 struct JsonrpcDummyRw {
 mut:
@@ -22,8 +21,8 @@ fn (mut d JsonrpcDummyRw) write(buf []u8) !int {
 //
 // The original JSON-RPC handler is invoked with a synthetic request whose
 // `params` are the tool arguments (as a raw JSON value), and its response is
-// captured into the tool result. No input schema is inferred; callers that need
-// one can register tools manually with mcp.Server.add_tool.
+// captured into the tool result. RPC errors set is_error. For a custom input
+// schema, register tools manually with mcp.Server.add_tool.
 pub fn register_mcp_tools(mut server mcp.Server, router &Router, task_support string) ! {
 	for method_name, h in router.methods {
 		tool := mcp.Tool{
@@ -33,30 +32,26 @@ pub fn register_mcp_tools(mut server mcp.Server, router &Router, task_support st
 			execution:    mcp.ToolExecution{ task_support: task_support }
 		}
 		handler := fn [method_name, h] (ctx mcp.Context, arguments string) !mcp.ToolResult {
-			mut sb := strings.new_builder(4096)
-			mut dummy := JsonrpcDummyRw{}
-			mut srv := Server{ handler: unsafe { nil }, stream: &dummy }
-			mut rw := ResponseWriter{
-				writer:   &dummy
-				sb:       sb
-				server:   &srv
-				req_id:   '1'
-				is_batch: true
-			}
+			mut dummy := &JsonrpcDummyRw{}
+			srv := new_server(handler: h, stream: dummy)
+			mut rw := srv.writer()
+			rw.req_id = '1'
 			req := Request{
 				method: method_name
 				params: if arguments.len > 0 { arguments } else { 'null' }
 				id:     '1'
 			}
 			h(&req, mut rw)
-			mut body := rw.sb.str()
-			if body.ends_with(', ') {
-				body = body[..body.len - 2]
-			}
+			body := dummy.data.bytestr()
 			if body.len == 0 {
-				body = 'null'
+				return error('JSON-RPC method returned no response')
 			}
-			return mcp.tool_text_result(body)
+			response := decode_response(body)!
+			result := mcp.tool_text_result(body)
+			return mcp.ToolResult{
+				...result
+				is_error: response.error.code != 0
+			}
 		}
 		server.add_tool(tool, handler)!
 	}
