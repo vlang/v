@@ -416,11 +416,11 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // V strings so a V argument cannot accidentally cross the C boundary.
 // Array depth occupies the high byte. Struct identity is the declaration
 // index, so equal spellings in different modules remain distinct.
-enum { BuiltinSymbols = 14 };
+enum { JoinSymbol = 8, BuiltinSymbols = 14 };
 GPU LITERAL const char *runtime_symbol(uint j) {
     switch (j) {
         case 7: return "pthread_create";
-        case 8: return "pthread_join";
+        case JoinSymbol: return "pthread_join";
         case 9: return "pthread_detach";
         case 10: return "dispatch_semaphore_create";
         case 11: return "dispatch_semaphore_wait";
@@ -428,13 +428,14 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "pthread_mutex_init";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, ProcRusage, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair, ReferenceAlias };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, StringAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, WorkerCreate, WorkerFree, ProcRusage, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair, ReferenceAlias };
 GPU bool static_owner(uint kind) { return kind == StructDecl || kind == EnumDecl; }
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl; }
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, Rune, AtomicSlot,
-    CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr, OptionalU64, OptionalU32, ISize, USize,
-    SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
+    CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr, OptionalU64, OptionalU32, ISize, USize, Pthread,
+    SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18,
+    StringAliasBase = CallbackBase + SumBase, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase, OptionalSum = OptionalEnum + SumBase,
     OptionalArray = OptionalSum + SumBase, OptionalRecordArray = OptionalArray + 2 * SumBase,
     OptionalEnumArray = OptionalRecordArray + SumBase, OptionalAlias = OptionalEnumArray + SumBase,
@@ -454,8 +455,9 @@ enum ValueType {
     // A second array dimension needs only the scalar element tag.
     MapRowsBase = MapListEnd,
     // The upper half of each scalar and scalar-array range is unused.
-    // Together they hold 16-bit record ids for maps of reference arrays.
-    MapRefListFlag = 1 << 15,
+    // Store the record id for []&T here, or &T inside a nested map.
+    // The array bit carries the high bit of the id in both forms.
+    MapRefFlag = 1 << 15,
     SumRefMap = NestedMapBase + 4 * MapSpan, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasKeyMap = AliasMap + 4 * SumBase,
     // Scalar map values never use CStr. Reuse that tag for alias keys with named values.
@@ -479,7 +481,7 @@ enum ValueType {
     FixedSumRefBase = FixedSumBase + 16 * ArrayUnit, FixedRecordRefBase = FixedSumRefBase + 16 * ArrayUnit,
     Opaque = FixedRecordRefBase + 16 * ArrayUnit, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, VoidptrPointer, StringPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
     // V pointers carry declaration IDs. Named C pointers carry token indices.
-    AliasPointer, RecordLink = AliasPointer + SumBase, MapPointer = RecordLink + SumBase,
+    PthreadPointer, AliasPointer, RecordLink = AliasPointer + SumBase, MapPointer = RecordLink + SumBase,
     ArrayPointer = MapPointer + (AliasBase - MapBase),
     NamedPointer = ArrayPointer + 32u * ArrayUnit
 };
@@ -600,7 +602,8 @@ GPU_NOINLINE uint optional_payload(GLOBAL Function *decls, uint type) {
     if (type == OptionalError) return ErrorValue;
     return Void;
 }
-GPU bool callback_type(uint type) { return type >= CallbackBase && type < HandlerBase; }
+GPU bool callback_type(uint type) { return type >= CallbackBase && type < StringAliasBase; }
+GPU bool string_alias(uint type) { return type >= StringAliasBase && type < StringAliasBase + SumBase; }
 // Native handler results carry their signature but require an explicit cast before use.
 GPU bool handler_type(uint type) { return type >= HandlerBase && type < OptionalEnum; }
 GPU bool alias_pointer(uint type) { return type >= AliasPointer && type < RecordLink; }
@@ -671,8 +674,8 @@ GPU uint handle_payload(uint t) {
     return (value & 0x40000 ? ArrayUnit : 0) + base + (value & 65535);
 }
 
-static_assert(I32MapEnd - MapBase <= MapRefListFlag &&
-              MapRowsBase + 256 <= MapArrayFlag + MapRefListFlag, "map type overlap");
+static_assert(I32MapEnd - MapBase <= MapRefFlag &&
+              MapRowsBase + 256 <= MapArrayFlag + MapRefFlag, "map type overlap");
 
 // Four key kinds share a value layout. The low 16 bits hold the scalar
 // type or declaration id. The next three bits describe the value shape.
@@ -702,6 +705,7 @@ GPU uint array_address_type(uint type) {
         ? ArrayPointer + (type - ArrayUnit) : Void;
 }
 GPU bool map_type(uint type) { return type >= MapBase && type < AliasBase; }
+GPU bool record_ref_map(uint type) { return type >= RecordRefMap && type < AliasMap; }
 GPU_NOINLINE uint map_value(Input b, uint type) {
     if (!map_type(type)) return Void;
     if (type >= I32Map && type < I32MapEnd) {
@@ -720,12 +724,14 @@ GPU_NOINLINE uint map_value(Input b, uint type) {
     if (type >= AliasMap) return b.functions[type & 65535].result;
     if (type >= RecordRefMap) return Reference + (type - RecordRefMap) % SumBase;
     if (type >= SumRefMap) return SumRef + sum_id(type);
-    if (type >= NestedMapBase) return MapBase + (type - NestedMapBase) % MapSpan;
     uint value = (type - MapBase) % MapKeyUnit;
-    if (value < MapRecordFlag && (value & MapRefListFlag)) {
-        uint id = ((value & MapArrayFlag) >> 1) | (value & (MapRefListFlag - 1));
+    if (value < MapRecordFlag && (value & MapRefFlag)) {
+        uint id = ((value & MapArrayFlag) >> 1) | (value & (MapRefFlag - 1));
+        if (type >= NestedMapBase)
+            return RecordRefMap + ((type - NestedMapBase) % MapSpan / MapKeyUnit) * SumBase + id;
         return ArrayUnit + Reference + id;
     }
+    if (type >= NestedMapBase) return MapBase + (type - NestedMapBase) % MapSpan;
     if (value >= MapListBase && value < MapListEnd) {
         uint inner = value - MapListBase;
         return ArrayUnit + MapBase + (inner >> 9) * MapKeyUnit +
@@ -1063,7 +1069,7 @@ GPU_NOINLINE uint alias_key_map(Input b, LOCAL uint &i, uint file, bool reserve 
 
 GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     uint marker = b.tokens[i].kind;
-    if (!external && callback_type(marker)) {
+    if (callback_type(marker)) {
         i = b.functions[marker - CallbackBase].end;
         return marker;
     }
@@ -1193,7 +1199,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (word(b, i, "u32")) { i++; return OptionalU32; }
         if (word(b, i, "string")) { i++; return OptionalString; }
     } else if (map && reference) {
-        if (flags >= MapSpan) { i = start; return Void; }
+        if (flags >= MapSpan && (flags & MapArrayFlag)) { i = start; return Void; }
         i++;
     } else if (rank && reference) {
         // Dynamic arrays store record references in ordinary pointer-sized slots.
@@ -1221,15 +1227,17 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         // Only the V declaration names the pointee. Never inspect its C layout.
         if (word(b, i+1, "C") && b.tokens[i+2].kind == '.' && b.tokens[i+3].kind == Name) {
             i += 4;
+            if (word(b, i-1, "pthread_t")) return PthreadPointer;
             uint record = native_record_type(b, i-1);
             if (record) return TimespecPointer + (record - CTimespec);
             return NamedPointer + (i-1);
         }
         if (external || b.tokens[i+1].kind != Name) return Void;
         i++;
-    } else if (!rank && !map && word(b, i, "C") && b.tokens[i+1].kind == '.' && mach_port_type(b, i+2)) {
+    } else if (!rank && !map && word(b, i, "C") && b.tokens[i+1].kind == '.' &&
+               (mach_port_type(b, i+2) || word(b, i+2, "pthread_t"))) {
         i += 3;
-        return U32;
+        return word(b, i-1, "pthread_t") ? Pthread : U32;
     } else if (word(b, i, "C") && b.tokens[i+1].kind == '.' && word(b, i+2, "time_t")) {
         i += 3;
         return rank * ArrayUnit + (map ? MapBase + flags : 0) + Wide;
@@ -1272,7 +1280,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
                 type = (reference ? SumRef : SumBase) + index;
             else if (f.kind == Signature && (!qualified || is_exported(f)) && !reference)
                 type = CallbackBase + index;
-            else if ((record_decl(f.kind) || f.kind == IntegerAlias ||
+            else if ((record_decl(f.kind) || f.kind == IntegerAlias || f.kind == StringAlias ||
                       f.kind == ByteArrayAlias || f.kind == ReferenceAlias || f.kind == EnumDecl) &&
                 (!qualified || is_exported(f))) {
                 if (reference && f.kind == IntegerAlias && !rank && !map) type = AliasPointer + index;
@@ -1289,12 +1297,12 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         else { i = start; return Void; }
     }
     if (map) {
-        if (reference && (flags & MapArrayFlag)) {
+        if (reference && (flags >= MapSpan || (flags & MapArrayFlag))) {
             if (!record_ref(type)) { i = start; return Void; }
             i++;
             uint id = record_id(type);
-            uint value = MapRefListFlag | ((id & MapRefListFlag) << 1) | (id & (MapRefListFlag - 1));
-            return rank * ArrayUnit + MapBase + (flags - MapArrayFlag) + value;
+            uint value = MapRefFlag | ((id & MapRefFlag) << 1) | (id & (MapRefFlag - 1));
+            return rank * ArrayUnit + MapBase + (flags & ~MapArrayFlag) + value;
         }
         if (integer_alias(type) && (flags >= MapSpan || flags % MapKeyUnit)) type = underlying_integer(type);
         if (sum_ref(type) || record_ref(type) || integer_alias(type)) {
@@ -1621,9 +1629,15 @@ GPU_NOINLINE bool same_c_signature(Input b, Function a, Function z) {
     // A declaration may omit noreturn without changing the native calling convention.
     if (a.kind != z.kind || ((a.attributes ^ z.attributes) & ~NoReturn) || a.argc != z.argc ||
         !same_c_type(b, c_slot_type(a.result), c_slot_type(z.result))) return false;
-    for (uint j = 0; j < a.argc; j++)
-        if (!same_c_type(b, c_slot_type(param_type(b, a, j)),
-                         c_slot_type(param_type(b, z, j)))) return false;
+    for (uint j = 0; j < a.argc; j++) {
+        // Both worker callbacks were checked against the same native prototype.
+        if (a.kind == WorkerCreate && j == 2) continue;
+        uint x = c_slot_type(param_type(b, a, j)), y = c_slot_type(param_type(b, z, j));
+        // builtin uses voidptr for Darwin's opaque thread handle.
+        if (!j && word(b, a.name, "pthread_join") &&
+            ((x == Pthread && y == Opaque) || (x == Opaque && y == Pthread))) continue;
+        if (!same_c_type(b, x, y)) return false;
+    }
     return true;
 }
 
@@ -1631,6 +1645,7 @@ GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
     expected = underlying_integer(expected);
     actual = underlying_integer(actual);
     if (expected == actual || (expected == Int && actual == I32)) return true;
+    if ((expected == Str && string_alias(actual)) || (actual == Str && string_alias(expected))) return true;
     if (sum_ref(expected) && sum_value(actual)) return sum_id(expected) == sum_id(actual);
     uint payload = optional_payload(b.functions, expected);
     if (payload) return actual == NoneValue || actual == payload;
@@ -1786,7 +1801,8 @@ GPU_NOINLINE void declare_types(Input b) {
             uint integer = definition ? underlying_integer(integer_type(b, i+3)) : Void;
             bool sum = definition && sum_definition(b, i+3);
             bool reference = definition && t[i+3].kind == '&' && t[i+4].kind == Name;
-            bool alias = sum || signature || bytes || integer || reference;
+            bool text = definition && word(b, i+3, "string");
+            bool alias = sum || signature || bytes || integer || reference || text;
             if (integer) aliases++;
             bool enumeration = word(b, i, "enum");
             bool iface = word(b, i, "interface") && t[i+2].kind == '{';
@@ -1803,7 +1819,8 @@ GPU_NOINLINE void declare_types(Input b) {
             if (b.object[slot]) return fail(b, i+1, 4);
             if (enumeration && EnumBase + st.count == ChanState) return fail(b, i+1, 11);
             Function f = {};
-            f.kind = sum ? SumDecl : signature ? Signature : bytes ? ByteArrayAlias : alias ? IntegerAlias :
+            f.kind = sum ? SumDecl : signature ? Signature : bytes ? ByteArrayAlias :
+                     text ? StringAlias : alias ? IntegerAlias :
                      iface ? InterfaceDecl : enumeration ? EnumDecl : overlay ? UnionDecl : StructDecl;
             if (width) {
                 if (width == 5 && same(b, i+3, i+5)) return fail(b, i+5, 3);
@@ -1815,6 +1832,7 @@ GPU_NOINLINE void declare_types(Input b) {
             if (i > first && word(b, i-1, "pub")) f.modifiers |= Exported;
             uint alias_slot = integer > Int ? integer - Wide + 1 : 0;
             f.result = sum ? SumBase + st.count : bytes ? ByteArrayBase + st.count :
+                       text ? StringAliasBase + st.count :
                        integer ? AliasBase + (alias_slot << 16) + st.count : signature ? Void :
                        (iface ? InterfaceBase : enumeration ? EnumBase : Record) + st.count;
             if (reference) {
@@ -2666,7 +2684,7 @@ GPU void index_program(Input b) {
     index_imports(b, selections);
     if (st.error) return;
     uint initializers = 0, templates = 0, embeddings = 0;
-    uint signal_id = 0, rusage_id = 0;
+    uint signal_id = 0, rusage_id = 0, worker_id = 0, free_id = 0;
     uint next_symbol = BuiltinSymbols; // fixed symbols in layout_macho
     for (uint slot = 0; slot < table_size(b); slot++) b.object[slot] = 0;
     declare_types(b);
@@ -2743,6 +2761,7 @@ GPU void index_program(Input b) {
                     !word(b, i+3, "v_native_object_cache_publish")) return fail(b, i, 3);
             }
             bool include = t[i].kind == '#' && word(b, i+1, "include");
+            if (include && directive(b, i, "#include \"@VMODROOT/vlib/v/pthread_helper.h\"")) continue;
             bool cmdexec_poll = include && word(b, i+2, "\"@VMODROOT/vlib/v/cmdexec/cmdexec_poll.h\"");
             bool poll_binding = cmdexec_poll || (include && word(b, i+2, "\"@DIR/fd_poll.h\""));
             if (poll_binding) {
@@ -2843,7 +2862,8 @@ GPU void index_program(Input b) {
                 // C records remain opaque unless the target defines a layout.
                 i += 3;
                 if (t[i].kind != Name || t[i+1].kind != '{') return fail(b, i, 3);
-                if (mach_port_type(b, i) && (!is_typedef || t[i+2].kind != '}')) return fail(b, i, 3);
+                if ((mach_port_type(b, i) || word(b, i, "pthread_t")) &&
+                    (!is_typedef || t[i+2].kind != '}')) return fail(b, i, 3);
                 uint record = native_record_type(b, i);
                 i += 2;
                 if (record) {
@@ -2907,7 +2927,7 @@ GPU void index_program(Input b) {
                         uint at = i;
                         uint type = read_type(b, i, false, file);
                         if (!signed_type(type) && !unsigned_type(type) && !float_type(type) &&
-                            type != Bool && type != Str && !enum_type(type) && !array_type(type) &&
+                            type != Bool && type != Str && !string_alias(type) && !enum_type(type) && !array_type(type) &&
                             !(type >= Record && type < Reference)) return fail(b, at, 18);
                         if (decl.argc == 32) return fail(b, at, 11);
                         for (uint j = 0; j < decl.argc; j++)
@@ -2927,7 +2947,7 @@ GPU void index_program(Input b) {
                     Function alias = b.functions[b.object[slot]-1];
                     if (alias.kind != ReferenceAlias || alias.name != i+1) return fail(b, i, 3);
                     i = alias.end;
-                } else if (integer_type(b, i+3)) i += 4;
+                } else if (integer_type(b, i+3) || word(b, i+3, "string")) i += 4;
                 else if (t[i+3].kind == '[' && t[i+4].kind == ']' && word(b, i+5, "u8")) i += 6;
                 else return fail(b, i, 3);
                 continue;
@@ -3006,7 +3026,7 @@ GPU void index_program(Input b) {
                     uint type = read_type(b, i, false, file);
                     if (enum_type(type) && type != ChanState) scope = ArrayUnit + (type - EnumBase);
                     else if (sum_value(type)) scope = ArrayUnit + sum_id(type);
-                    else if (integer_alias(type)) scope = ArrayUnit + (type & 65535);
+                    else if (integer_alias(type) || string_alias(type)) scope = ArrayUnit + (type & 65535);
                     else if (named_bytes(type)) scope = ArrayUnit + (type - ByteArrayBase);
                     else if (type >= Record && type < Reference) scope = ArrayUnit + (type - Record);
                     else return fail(b, i, 3);
@@ -3016,6 +3036,7 @@ GPU void index_program(Input b) {
                 }
                 if (f.kind == Plain && word(b, i, "C") && t[i+1].kind == '.') {
                     if (signal_binding) f.kind = SignalBinding;
+                    else if (word(b, i+2, "v_pthread_create_with_stack")) f.kind = WorkerCreate;
                     if (next_symbol > 65535) return fail(b, i, 11);
                     f.external = ushort(next_symbol++);
                     i += 2;
@@ -3356,7 +3377,7 @@ GPU void index_program(Input b) {
                     if (!type) {
                         if (t[i].kind == Name) i++;
                         else if (!f.external || !f.argc || t[i].kind != '.') return fail(b, i, 3);
-                        if (f.external && f.argc && t[i].kind == '.' && t[i+1].kind == '.' &&
+                        if (f.external && f.kind != WorkerCreate && f.argc && t[i].kind == '.' && t[i+1].kind == '.' &&
                             t[i+2].kind == '.' && (word(b, i+3, "int") || word(b, i+3, "voidptr"))) {
                             f.kind = Variadic;
                             if (word(b, i+3, "voidptr")) f.attributes |= PointerVarargs;
@@ -3371,7 +3392,8 @@ GPU void index_program(Input b) {
                         }
                         bool map_ref = t[i].kind == '&' && word(b, i+1, "map");
                         if (map_ref && (f.mut_args & (1u << f.argc))) return fail(b, i, 3);
-                        type = f.external || f.specialization || word(b, i, "array") || map_ref ?
+                        bool worker_callback = f.kind == WorkerCreate && f.argc == 2;
+                        type = (f.external && !worker_callback) || f.specialization || word(b, i, "array") || map_ref ?
                             signature_type(b, i, f) : declared_type(b, i, file);
                         if (type == RawArray && ((f.mut_args & (1u << f.argc)) ||
                             (f.attributes & PackedArgs))) return fail(b, i, 3);
@@ -3423,6 +3445,23 @@ GPU void index_program(Input b) {
                         f.specialization || f.attributes != Disabled) return fail(b, f.name, 3);
                 }
                 if (f.external) {
+                    if (word(b, f.name, "v_pthread_zero") &&
+                        (f.argc || f.result != Pthread)) return fail(b, f.name, 3);
+                    if (word(b, f.name, "v_pthread_is_current") &&
+                        (f.argc != 1 || param_type(b, f, 0) != Pthread ||
+                         c_slot_type(f.result) != I32)) return fail(b, f.name, 3);
+                    if (f.kind == WorkerCreate) {
+                        if (f.attributes || f.argc != 4 || c_slot_type(f.result) != I32 ||
+                            param_type(b, f, 0) != PthreadPointer || param_type(b, f, 1) != U64 ||
+                            param_type(b, f, 3) != Opaque) return fail(b, f.name, 3);
+                        uint callback = param_type(b, f, 2);
+                        if (!callback_type(callback)) return fail(b, f.name, 3);
+                        Function sig = b.functions[callback - CallbackBase];
+                        if (sig.argc != 1 || sig.result != Opaque || error_kind(sig) ||
+                            param_type(b, sig, 0) != Opaque) return fail(b, f.name, 3);
+                        if (!previous) worker_id = id+1;
+                    }
+                    if (!previous && word(b, f.name, "free")) free_id = id+1;
                     if (f.kind == ProcRusage) {
                         if (f.attributes || c_slot_type(f.result) != I32 ||
                             c_slot_type(param_type(b, f, 0)) != I32 || c_slot_type(param_type(b, f, 1)) != I32)
@@ -3522,6 +3561,19 @@ GPU void index_program(Input b) {
     if (selections) {
         validate_selections(b);
         if (st.error) return;
+    }
+    // The worker entry releases its argument block. Reuse C.free when
+    // declared and otherwise reserve a linker symbol just for this program.
+    if (worker_id) {
+        if (!free_id) {
+            if (st.count == st.capacity || next_symbol > 65535) return fail(b, 0, 11);
+            Function release = {};
+            release.kind = WorkerFree;
+            release.external = ushort(next_symbol);
+            b.functions[st.count++] = release;
+            free_id = st.count;
+        }
+        b.functions[worker_id-1].body = free_id-1;
     }
     if (rusage_id && !rusage_layout(b, b.functions[rusage_id-1].body))
         return fail(b, b.functions[rusage_id-1].name, 3);

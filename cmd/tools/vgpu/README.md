@@ -213,6 +213,8 @@ build defines. Use explicit input files when other build selectors are needed.
   Two-level maps also accept the four original key types at each level, as in `map[u32]map[u32]int`
   or `map[string]map[u64]string`. A write like `ids[outer][inner] = value` creates a missing
   inner map before evaluating the inner key. Reads leave the outer map unchanged.
+  For nested maps of struct references, such as `map[string]map[string]&Field`, assign a
+  complete inner map. Use an `if` guard or an `or` fallback at each lookup outside `unsafe`.
   Missing keys yield the struct defaults or an empty
   collection for struct or collection values. A single-expression fallback
   such as `counts[key] or { 42 }` runs only when the key is absent.
@@ -242,6 +244,8 @@ build defines. Use explicit input files when other build selectors are needed.
   The generated entry point evaluates these calls once before `main`, ordering dependencies
   through direct calls. The dependency check includes calls in conditional branches.
   Indirect calls are checked at runtime.
+  String aliases such as `type BFact = string` retain their identity in method calls and
+  sum types. Construct a variant with `BFact('darwin')` and convert it back with `string(fact)`.
   Integer aliases such as `type Duration = i64` support methods. The compiler uses the
   declared alias for method lookup and the underlying integer width for arithmetic.
   Pointers to integer aliases retain their declared type across modules. Pass a mutable
@@ -302,6 +306,11 @@ build defines. Use explicit input files when other build selectors are needed.
   with `@[cinit]`. The generated startup code allocates the storage once and calls
   `pthread_mutex_init` with default attributes before module initialization.
   Borrow `&lock` for C calls taking `voidptr` or `&C.pthread_mutex_t`. Mutexes cannot be copied.
+- The Darwin worker bindings in `v.workers` use an opaque `C.pthread_t` handle and
+  `C.v_pthread_create_with_stack`. Link the prebuilt `vlib/v/pthread_helper.o` object.
+  Pass a mutable handle by address, a `uint` stack size, a `fn (voidptr) voidptr`
+  callback and its argument. The callback shares V startup storage. Keep the argument
+  alive until `C.pthread_join` completes.
 - Darwin struct fields of type `C.pthread_mutex_t`, `C.pthread_rwlock_t`, `C.pthread_cond_t`,
   `C.pthread_rwlockattr_t` and `C.pthread_condattr_t` have separate opaque storage. Pass a field
   address such as `&m.mutex` directly to a C function taking `voidptr` or the matching typed

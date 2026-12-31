@@ -493,6 +493,11 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         else return 18;
         return 0;
     }
+    if ((op == '+' || precedence(op) == 3) &&
+        (pending.target == Str || string_alias(pending.target)) && (c.type == Str || string_alias(c.type))) {
+        if (pending.target != Str && c.type != Str && pending.target != c.type) return 18;
+        pending.target = c.type = Str;
+    }
     if (op == Negate && float_type(c.type)) {
         pop_value(c, 0);
         emit(c, c.type == F64 ? 0xd2410000 : 0x52010000); // flip the IEEE sign bit
@@ -1409,6 +1414,52 @@ GPU_NOINLINE uint stack_arguments(LOCAL Builder &c, Function f, uint count) {
     return bytes;
 }
 
+// Darwin starts a worker with only x0. Pass the callback, argument and
+// shared V startup frame together. On success only the new thread owns them.
+GPU_NOINLINE void create_worker(LOCAL Builder &c, uint fn) {
+    uint release = c.b.functions[fn].body;
+    // A callback supplied through a V parameter can still be nil.
+    emit(c, 0xb5000062); // cbnz x2, allocate
+    emit(c, 0x528002c0); // mov w0, #EINVAL
+    uint invalid = c.pc;
+    emit(c, Branch);
+    emit(c, 0xa9bf07e0); // stp x0, x1, [sp, #-16]!
+    emit(c, 0xa9bf0fe2); // stp x2, x3, [sp, #-16]!
+    emit(c, 0xd2800300); // mov x0, #24
+    library_call(c, CallMalloc);
+    uint nomem = c.pc;
+    emit(c, 0xb4000000); // cbz x0, nomem
+    emit(c, 0xa8c10fe2); // ldp x2, x3, [sp], #16
+    emit(c, 0xa9000c02); // stp x2, x3, [x0]
+    emit(c, 0xf900081c); // str x28, [x0, #16]
+    emit(c, 0xaa0003e3); // mov x3, x0
+    emit(c, 0xa94007e0); // ldp x0, x1, [sp]
+    emit(c, 0xf90003e3); // str x3, [sp]
+    emit(c, 0x10000042); // adr x2, entry
+    emit(c, Branch | 10);
+    emit(c, 0xa9bf7bfc); // entry: stp x28, x30, [sp, #-16]!
+    emit(c, 0xf940081c); // ldr x28, [x0, #16]
+    emit(c, 0xa9400410); // ldp x16, x1, [x0]
+    emit(c, 0xa9bf07f0); // stp x16, x1, [sp, #-16]!
+    emit_call(c, release);
+    emit(c, 0xa8c103f0); // ldp x16, x0, [sp], #16
+    emit(c, 0xd63f0200); // blr x16
+    emit(c, 0xa8c17bfc); // ldp x28, x30, [sp], #16
+    emit(c, 0xd65f03c0); // ret
+    emit_call(c, fn);
+    emit(c, 0x34000100); // cbz w0, done
+    emit(c, 0xb9000be0); // str w0, [sp, #8]
+    emit(c, 0xf94003e0); // ldr x0, [sp]
+    emit_call(c, release);
+    emit(c, 0xb9400be0); // ldr w0, [sp, #8]
+    emit(c, Branch | 3);
+    if (!c.error) c.b.code[nomem] |= (c.pc - nomem) << 5;
+    emit(c, 0x910043ff); // nomem: add sp, sp, #16
+    emit(c, 0x52800180); // mov w0, #ENOMEM
+    emit(c, 0x910043ff); // done: add sp, sp, #16
+    if (!c.error) c.b.code[invalid] |= c.pc - invalid;
+}
+
 // The internal calling convention reserves x0..x7 for results and x8 for
 // the optional error. Propagation unwinds directly from the current frame.
 GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint &depth,
@@ -1439,6 +1490,8 @@ GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint 
         emit(c, 0xf9400000); // ldr x0, [x0]
         if (sig.argc > 16) emit(c, 0xf90003e0 | offset);
         emit(c, 0xd63f0200); // blr x16
+    } else if (c.b.functions[fn].kind == WorkerCreate) {
+        create_worker(c, fn);
     } else if (c.b.functions[fn].kind == AtomicPointerOp) {
         // Sequentially consistent pointer loads/stores on Darwin arm64.
         emit(c, count == 1 ? 0xc8dffc00 : 0xc89ffc01); // ldar x0, [x0] / stlr x1, [x0]
@@ -1754,7 +1807,7 @@ GPU void unwrap_optional(LOCAL Builder &c) {
 
 GPU_NOINLINE uint default_sum(LOCAL Builder &c, uint type) {
     c.type = c.b.code[c.b.functions[sum_id(type)].base];
-    if (c.type == Str) {
+    if (c.type == Str || string_alias(c.type)) {
         emit(c, Literal);
         emit(c, Branch | 2);
         emit(c, 0);
@@ -2377,6 +2430,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i += 3;
                 continue;
             }
+            if (word(c.b, c.i, "string") && t[c.i+1].kind == '(') {
+                ops[depth++] = Operator{CastValue, Str, 1};
+                c.i += 2;
+                continue;
+            }
             if (word(c.b, c.i, "cstring_to_vstring") && t[c.i+1].kind == '(') {
                 if (!c.unsafe_depth) return 21;
                 ops[depth++] = Operator{CastValue, Str, 0};
@@ -2430,6 +2488,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     }
                     bool native_arg = depth && ops[depth-1].kind == Invoke &&
                                       c.b.functions[ops[depth-1].target].external;
+                    bool worker = local_type == Pthread && native_arg && !ops[depth-1].commas &&
+                                  c.b.functions[ops[depth-1].target].kind == WorkerCreate;
+                    if (worker && !c.writable[slot]) return 13;
                     bool mask = local_type == U32 && native_arg;
                     bool clock = local_type == Timespec && native_arg;
                     if (mask && !c.writable[slot]) {
@@ -2439,13 +2500,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                             !word(c.b, name, "sigprocmask")) return 10;
                     }
                     bool alias = integer_alias(local_type);
-                    if (!mask && !clock && (!c.writable[slot] || (!alias && local_type != Int && local_type != I32)))
+                    if (!worker && !mask && !clock && (!c.writable[slot] || (!alias && local_type != Int && local_type != I32)))
                         return 10;
                     bool argument = depth && (ops[depth-1].kind == Invoke ||
                                                ops[depth-1].kind == InvokePointer);
                     if (!argument && !(borrow_arm && !depth && t[c.i+2].kind == '}')) return 18;
                     local_address(c, uint(slot));
-                    c.type = clock ? TimespecPointer : mask ? U32Pointer :
+                    c.type = worker ? PthreadPointer : clock ? TimespecPointer : mask ? U32Pointer :
                              alias ? AliasPointer + (local_type & 65535) :
                              local_type == Int ? IntPointer : I32Pointer;
                     c.i += 2;
@@ -2614,7 +2675,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (!depth && expected == OptionalU32 && !negative) type = U32;
                 if (depth) {
                     Operator op = ops[depth-1];
-                    if (op.kind == CastValue && !float_type(op.target) && op.target != Opaque && !sum_value(op.target) &&
+                    if (op.kind == CastValue && op.target != Str && !string_alias(op.target) &&
+                        !float_type(op.target) && op.target != Opaque && !sum_value(op.target) &&
                         !interface_type(op.target) && !optional_payload(c.b.functions, op.target) && !named_bytes(op.target) &&
                         (!negative || signed_type(op.target) || op.target == U8))
                         type = op.target;
@@ -2706,7 +2768,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     continue;
                 }
                 if (c.b.functions[fn].kind == SumDecl || c.b.functions[fn].kind == InterfaceDecl ||
-                    c.b.functions[fn].kind == IntegerAlias ||
+                    c.b.functions[fn].kind == IntegerAlias || c.b.functions[fn].kind == StringAlias ||
                     c.b.functions[fn].kind == ByteArrayAlias) {
                     if (t[c.i+1].kind != '(') return 18;
                     ops[depth++] = Operator{CastValue, c.type, 0};
@@ -2885,8 +2947,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             c.i += 2;
             continue;
         }
+        if (string_alias(c.type) && (k == '[' || (k == '.' && t[c.i+2].kind != '('))) c.type = Str;
         if (k == '.' && t[c.i+1].kind == Name && ((c.type >= Record && c.type < ArrayUnit) ||
-            sum_type(c.type) || enum_type(c.type) || integer_alias(c.type) || interface_type(c.type) ||
+            sum_type(c.type) || enum_type(c.type) || integer_alias(c.type) || string_alias(c.type) || interface_type(c.type) ||
             (named_bytes(c.type) && t[c.i+2].kind == '(' && !word(c.b, c.i+1, "clone")))) {
             uint fn = c.b.state->capacity;
             if (interface_type(c.type)) {
@@ -2901,7 +2964,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             } else if (t[c.i+2].kind == '(' || generic_call(c.b, c.i+1)) {
                 if (c.type == ChanState) return 9;
                 uint owner = enum_type(c.type) ? c.type - EnumBase : sum_type(c.type) ? sum_id(c.type) :
-                             integer_alias(c.type) ? c.type & 65535 :
+                             (integer_alias(c.type) || string_alias(c.type)) ? c.type & 65535 :
                              named_bytes(c.type) ? c.type - ByteArrayBase : record_id(c.type);
                 uint slot = function_slot(c.b, c.i+1, ArrayUnit + owner, false);
                 if (slot != table_size(c.b) && c.b.object[slot]) fn = c.b.object[slot]-1;
@@ -2947,7 +3010,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 emit(c, Push);
                 continue;
             }
-            if (integer_alias(c.type) || named_bytes(c.type) || sum_type(c.type) || enum_type(c.type)) return 9;
+            if (integer_alias(c.type) || string_alias(c.type) || named_bytes(c.type) || sum_type(c.type) || enum_type(c.type)) return 9;
             if ((c.b.functions[record_id(c.type)].attributes & EmbedsError) &&
                 t[c.i+2].kind == '(' && t[c.i+3].kind == ')' &&
                 (word(c.b, c.i+1, "msg") || word(c.b, c.i+1, "code"))) {
@@ -3367,7 +3430,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (depth == 1 && c.guard == 1 && t[c.i+1].kind == '{') {
                     c.guard = '['; // find_key leaves a nonzero slot in x1 on success
                 } else if (sum_type(c.type) || record_ref(c.type) ||
-                           (!c.unsafe_depth && c.type >= ArrayUnit + Reference && c.type < MatrixBase)) return 18;
+                           (!c.unsafe_depth && (record_ref_map(c.type) ||
+                            (c.type >= ArrayUnit + Reference && c.type < MatrixBase)))) return 18;
                 else if (c.type == Str || map_type(c.type) || c.type >= Record) {
                     uint found = c.pc;
                     emit(c, 0xb5000001); // cbnz x1, found
@@ -3464,7 +3528,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (map_pointer(param) && c.type == map_pointee(param)) c.type = param;
             if (box_value(c, param, true)) return 18;
+            if (f.kind == WorkerCreate && (call.commas == 0 || call.commas == 2) && c.type == Nil) return 10;
             bool native_arg = f.external && ((param == I32 && c.type == Int) ||
+                (f.external == JoinSymbol && !call.commas && ((param == Opaque && c.type == Pthread) ||
+                                                    (param == Pthread && c.type == Opaque))) ||
                 (param == Opaque && (c.type == IntPointer || c.type == I32Pointer || c.type == U8Pointer)));
             if (!native_arg && !assignable(c.b, param, c.type))
                 return c.type == Bool && f.argc ? 14 : 10;
@@ -3542,6 +3609,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     if (!pointer_type(c.type)) return 18;
                 } else if (c.type != Nil && !(c.type == Opaque &&
                            (dest == U8Pointer || dest >= TimespecPointer))) return 18;
+                c.type = dest;
+                c.i++;
+                continue;
+            }
+            if (string_alias(dest) || (dest == Str && ops[depth].commas)) {
+                if (c.type != Str && !string_alias(c.type)) return 18;
                 c.type = dest;
                 c.i++;
                 continue;
@@ -3777,7 +3850,7 @@ GPU uint println_call(LOCAL Builder &c) {
     uint err = word(c.b, c.i, "match") ? match_value(c, Void) : expression(c, false);
     if (err) return err;
     if (c.type == Rune) encode_runes(c);
-    if (c.type == Str || c.type == Bool) {
+    if (c.type == Str || string_alias(c.type) || c.type == Bool) {
         if (c.type == Bool) {
             emit(c, 0x340000c0); // cbz w0, false
             emit(c, Literal);
@@ -3971,7 +4044,7 @@ GPU_NOINLINE uint map_assignment(LOCAL Builder &c, uint slot, uint type, uint fi
     emit(c, 0xf90007e1); // str x1, [sp, #8]
     if (t[c.i].kind == '[') {
         uint inner = map_value(c.b, type);
-        if (!map_type(inner)) return 13;
+        if (!map_type(inner) || (record_ref_map(inner) && !c.unsafe_depth)) return 13;
         nested_map_slot(c, key);
         type = inner;
         c.i++;
@@ -4762,7 +4835,7 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
         } else if (next != c.i && type == Str) {
             uint err = string_literal(c, c.b.tokens[c.i+1]);
             if (err) return err;
-        } else if (type == Str) {
+        } else if (type == Str || string_alias(type)) {
             emit(c, Literal);
             emit(c, Branch | 2);
             emit(c, 0);
@@ -4825,7 +4898,7 @@ GPU void save_argument(LOCAL Builder &c, uint count, uint index) {
 GPU void compile_body(Input b, uint id) {
     GLOBAL Function &f = b.functions[id];
     if (f.kind == RecordTemplate || f.kind == FunctionTemplate || f.kind == AliasPair || f.kind == ReferenceAlias ||
-        f.specialization == TypeParam || f.kind == LinkInput || f.kind == IntegerAlias || f.kind == ByteArrayAlias ||
+        f.specialization == TypeParam || f.kind == LinkInput || f.kind == IntegerAlias || f.kind == StringAlias || f.kind == ByteArrayAlias ||
         f.kind == EnumDecl || f.kind == SumDecl || f.kind == InterfaceDecl ||
         f.kind == InterfaceMethod || f.kind == Signature)
         return;

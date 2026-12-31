@@ -1658,6 +1658,119 @@ fn main() {
 	}
 }
 
+fn test_metal_string_alias_sum_variants() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_string_alias_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'build_constraint', 'ast.v'))!
+		header := src.replace('module build_constraint', 'module main')
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'variants')
+		os.write_file(input, header + "
+fn accept(text string) string { return text }
+fn (name BFact) text() string { return accept(name) }
+fn (name BDefine) text() string { return string(name) }
+fn show(node BUnary) {
+	if node is BFact {
+		println(node.text())
+		println(node.len)
+	}
+	if node is BDefine {
+		println(node.text())
+		println(node == 'debug')
+	}
+}
+fn main() {
+	fact := BFact('darwin')
+	define := BDefine('debug')
+	show(BUnary(fact))
+	show(BUnary(define))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['darwin', '6', 'debug', 'true']
+		for invalid in ["v := BUnary('debug')", 'v := BFact(42)', 'v := BDefine(true)', 'v := string(1)',
+			'v := BFact(unsafe { nil })'] {
+			os.write_file(input, header + '\nfn main() { ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_darwin_worker_threads() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_workers_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v')
+		workers := os.read_file(os.join_path(lib, 'workers', 'thread_nix.c.v'))!
+		header := '@[has_globals]\n' + workers.replace('module workers', 'module main')
+		input := os.join_path(dir, 'main.c.v')
+		obj := os.join_path(dir, 'main.o')
+		support := os.join_path(dir, 'pthread_helper.o')
+		native := os.exec(['xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-c',
+			os.join_path(lib, 'pthread_helper.c'), '-o', support])
+		assert native.exit_code == 0, native.output
+		program := os.join_path(dir, 'worker')
+		body := '
+__global value int
+fn run_worker(arg voidptr) voidptr {
+	name_worker_thread()
+	items := unsafe { &[]int(arg) }
+	value = value + unsafe { items[0] }
+	return arg
+}
+fn main() {
+	value = 37
+	items := [5]
+	ptr := unsafe { voidptr(&items) }
+	thread_id, rc := worker_thread_create(uint(4194304), run_worker, ptr)
+	println(rc)
+	if rc == 0 {
+		println(worker_thread_is_current(thread_id))
+		println(worker_thread_join(thread_id))
+		println(value)
+	}
+	tiny, failure := worker_thread_create(uint(1), run_worker, ptr)
+	println(failure != 0)
+	if failure == 0 { worker_thread_join(tiny) }
+	missing, invalid := worker_thread_create(uint(4194304), unsafe { nil }, ptr)
+	println(invalid != 0)
+}
+'
+		// Exercise both a standalone module and the declarations shared with builtin.
+		for declarations in ['', 'fn C.free(voidptr)\nfn C.pthread_join(voidptr, voidptr) i32\n'] {
+			os.write_file(input, header + '\n' + declarations + body)!
+			data, objects := compile_input(input, obj)!
+			assert objects == [os.join_path(lib, 'pthread_helper.o')]
+			os.write_file_array(obj, data)!
+			link_object(obj, program, [support])!
+			run := os.exec([program])
+			assert run.exit_code == 0, run.output
+			assert run.output.trim_space().split_into_lines() == ['0', 'false', '0', '42', 'true',
+				'true']
+		}
+		for invalid in [
+			header.replace('stack_size uint', 'stack_size u32'),
+			header.replace('worker &C.pthread_t', 'worker voidptr'),
+			header.replace('fn (voidptr) voidptr', 'fn (int) voidptr'),
+			header.replace('fn (voidptr) voidptr', 'fn (voidptr) !voidptr'),
+			header.replace('struct C.pthread_t {}', 'struct C.pthread_t { n int }'),
+			header.replace('mut thread_id :=', 'thread_id :='),
+			header.replace('&thread_id, stack_size', 'unsafe { nil }, stack_size'),
+			header.replace('stack_size, start_routine, arg', 'stack_size, unsafe { nil }, arg'),
+		] {
+			os.write_file(input, invalid + body)!
+			build(input, obj) or { continue }
+			assert false, 'accepted invalid pthread binding or call'
+		}
+	}
+}
+
 fn test_metal_cmdexec_poll_and_wait_bindings() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_cmdexec_${os.getpid()}')
@@ -6267,6 +6380,51 @@ fn main() {
 }')!
 			build(input, program + '.o') or { continue }
 			assert false, 'unexpected map reference ${invalid}'
+		}
+	}
+}
+
+fn test_metal_nested_maps_of_struct_references() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_nested_refs_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'fastc', 'decl.v'))!
+		header := 'module main\nstruct FastcStructField { name string }\n' +
+			source_block(src, 'struct FastcFieldDefaultsResult {')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'lookup')
+		os.write_file(input, header + "
+fn main() {
+	mut table := map[string]map[string]&FastcStructField{}
+	entry := &FastcStructField{name: 'name'}
+	mut items := map[string]&FastcStructField{}
+	items['field'] = entry
+	table['Type'] = items
+	result := FastcFieldDefaultsResult{lookup: table}
+	if fields := result.lookup['Type'] {
+		if field := fields['field'] { println(field.name) }
+	}
+	mut ids := map[u64]map[u32]&FastcStructField{}
+	mut row := map[u32]&FastcStructField{}
+	row[u32(5)] = entry
+	ids[u64(4294967297)] = row
+	if found := ids[u64(4294967297)] {
+		if value := found[u32(5)] { println(value.name) }
+	}
+	println(u64(1) in ids)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['name', 'name', 'false']
+		for invalid in ["row := table['missing']", "table['outer']['inner'] = &FastcStructField{}",
+			"table['outer'] = map[string]FastcStructField{}",
+			"table['outer'] = map[int]&FastcStructField{}"] {
+			os.write_file(input, header + '\nfn main() { mut table := map[string]map[string]&FastcStructField{}\n${invalid}\n}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
 		}
 	}
 }
