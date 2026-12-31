@@ -11278,12 +11278,23 @@ fn (mut tc TypeChecker) ownership_prescan_return_is_owned(fn_name string, id fla
 			&& (tc.ownership_autofree_returns_string_param_copy(fn_name, param_idx, clean_id, param_type)
 				|| tc.ownership_autofree_returns_mixed_param_copy(fn_name, param_idx, clean_id, param_type))
 	}
-	// A field or an element of a parameter, and `*p`, are copied by the return.
+	// A field or an element of a parameter, and `*p`, are copied by the return. An element of a
+	// slice is not: it still belongs to the array. A returned range of a string is a new string.
+	is_new_string := node.kind == .index && node.value == 'range' && unalias_type(typ) is String
 	mut base := clean_id
-	for tc.valid_node_id(base) && (tc.a.node(base).kind in [.selector, .index, .paren]
-		|| (tc.a.node(base).kind == .prefix && tc.a.node(base).op == .mul))
-		&& tc.a.node(base).children_count > 0 {
-		base = tc.a.child(tc.a.node(base), 0)
+	for tc.valid_node_id(base) && tc.a.node(base).children_count > 0 {
+		part := tc.a.node(base)
+		is_copied := match part.kind {
+			.paren { true }
+			.selector { part.value.len > 0 }
+			.index { is_new_string || part.value != 'range' }
+			.prefix { part.op == .mul }
+			else { false }
+		}
+		if !is_copied {
+			return false
+		}
+		base = tc.a.child(part, 0)
 	}
 	return base != clean_id && tc.valid_node_id(base) && tc.a.node(base).kind == .ident
 		&& tc.a.node(base).value in param_names

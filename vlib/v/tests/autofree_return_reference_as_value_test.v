@@ -588,6 +588,13 @@ fn pick_item(p &Item, box Box, first bool) !Item {
 	return same(box.item)
 }
 
+fn pick_part(p &string, list []string, first bool) !string {
+	if first {
+		return p
+	}
+	return list[0..1][0]
+}
+
 fn new_item(n int) Item {
 	return Item{
 		name: 'a'.repeat(n)
@@ -599,15 +606,19 @@ fn check(n int) ! {
 	text := 'a'.repeat(n)
 	item := new_item(n)
 	box := Box{new_item(n + 1)}
+	list := ['b'.repeat(n), 'c'.repeat(n)]
 	for first in [true, false] {
 		value := pick_string(&text, first)!
 		other := 'x'.repeat(n)
 		assert value == 'a'.repeat(n) && other == 'x'.repeat(n)
 		len := pick_item(&item, box, first)!.name.len
 		assert len == if first { n } else { n + 1 }
+		part := pick_part(&text, list, first)!
+		assert part == if first { 'a'.repeat(n) } else { 'b'.repeat(n) }
 		churn := ['y'.repeat(n + 1), 'z'.repeat(n + 1)]
 		assert churn[0] != churn[1]
 	}
+	assert list == ['b'.repeat(n), 'c'.repeat(n)]
 	assert text == 'a'.repeat(n)
 	assert item == new_item(n)
 	assert box.item == new_item(n + 1)
