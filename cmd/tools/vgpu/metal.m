@@ -1,52 +1,77 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
-// The bridge owns Metal resources only. All compiler state stays in GPU buffers
-// across dispatches, including the object layout and the first error location.
-typedef struct {
+// Each synchronous caller owns its queue and scratch buffers. Keep one
+// shader per thread so unrelated builds never race on shared storage.
+@interface VGPUContext : NSObject {
+@public
+    NSString *source, *passes[5];
     id<MTLCommandQueue> queue;
     id<MTLComputePipelineState> pipelines[5];
     id<MTLBuffer> buffers[7];
-} VGPUContext;
+}
+@end
+@implementation VGPUContext
+@end
 
-static int vgpu_prepare(VGPUContext *ctx, NSString *shader, const char *const *names, char *message) {
-    @autoreleasepool {
-        id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
-        if (!gpu) {
-            snprintf(message, 4096, "no Metal device");
-            return 0;
-        }
-        NSError *error = nil;
-        id<MTLLibrary> lib = [gpu newLibraryWithSource:shader options:nil error:&error];
-        if (!lib) {
-            snprintf(message, 4096, "Metal shader: %s", error.localizedDescription.UTF8String);
-            return 0;
-        }
-        for (unsigned i = 0; i < 5; i++) {
-            id<MTLFunction> fn = [lib newFunctionWithName:@(names[i])];
-            id<MTLComputePipelineState> pipeline =
-                fn ? [gpu newComputePipelineStateWithFunction:fn error:&error] : nil;
-            if (!pipeline) {
-                snprintf(message, 4096, "Metal pipeline %s: %s", names[i],
-                         error ? error.localizedDescription.UTF8String : "unavailable");
-                return 0;
-            }
-            ctx->pipelines[i] = pipeline;
-        }
-        ctx->queue = [gpu newCommandQueue];
-        if (!ctx->queue) {
-            snprintf(message, 4096, "cannot create Metal command queue");
-            return 0;
-        }
-        return 1;
+static VGPUContext *vgpu_context(NSString *shader, NSData *library, const char *const *names,
+                                 char *message) {
+    NSMutableDictionary *cache = NSThread.currentThread.threadDictionary;
+    NSString *key = @"vlang.vgpu.context";
+    VGPUContext *ctx = cache[key];
+    if (ctx && [ctx->source isEqualToString:shader]) {
+        BOOL same = YES;
+        for (unsigned i = 0; i < 5; i++)
+            if (![ctx->passes[i] isEqualToString:@(names[i])]) same = NO;
+        if (same) return ctx;
     }
+    id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
+    if (!gpu) {
+        snprintf(message, 4096, "no Metal device");
+        return nil;
+    }
+    NSError *error = nil;
+    id<MTLLibrary> lib = nil;
+    if (library.length) {
+        dispatch_data_t data = dispatch_data_create(library.bytes, library.length, NULL,
+                                                    DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+        lib = [gpu newLibraryWithData:data error:&error];
+    }
+    // Older SDKs and Command Line Tools installations may lack the offline compiler.
+    if (!lib) lib = [gpu newLibraryWithSource:shader options:nil error:&error];
+    if (!lib) {
+        snprintf(message, 4096, "Metal shader: %s", error.localizedDescription.UTF8String);
+        return nil;
+    }
+    ctx = [VGPUContext new];
+    ctx->source = shader;
+    ctx->queue = [gpu newCommandQueue];
+    if (!ctx->queue) {
+        snprintf(message, 4096, "cannot allocate Metal queue");
+        return nil;
+    }
+    for (unsigned i = 0; i < 5; i++) {
+        ctx->passes[i] = @(names[i]);
+        id<MTLFunction> fn = [lib newFunctionWithName:ctx->passes[i]];
+        ctx->pipelines[i] = fn ? [gpu newComputePipelineStateWithFunction:fn error:&error] : nil;
+        if (!ctx->pipelines[i]) {
+            snprintf(message, 4096, "Metal pipeline %s: %s", names[i],
+                     error ? error.localizedDescription.UTF8String : "unavailable");
+            return nil;
+        }
+    }
+    cache[key] = ctx;
+    return ctx;
 }
 
-static int vgpu_submit(VGPUContext *ctx, const char *root, const unsigned char *source,
+// The bridge owns Metal resources only. All compiler state stays in GPU buffers
+// across dispatches, including the object layout and the first error location.
+static int vgpu_submit(void *handle, const char *root, const unsigned char *source,
                        const unsigned *files, const unsigned *sizes,
                        const unsigned *threads, unsigned *result,
                        char *message) {
     @autoreleasepool {
+        VGPUContext *ctx = (__bridge VGPUContext *)handle;
         id<MTLDevice> gpu = ctx->queue.device;
         // Append the NUL-terminated compiler root after the last file sentinel.
         // It is input metadata, outside all lexed spans and source diagnostics.
@@ -86,8 +111,11 @@ static int vgpu_submit(VGPUContext *ctx, const char *root, const unsigned char *
             }
             [encoder setComputePipelineState:pipeline];
             for (int j = 0; j < 7; j++) [encoder setBuffer:buffers[j] offset:0 atIndex:j];
-            NSUInteger width = MIN(threads[i], pipeline.threadExecutionWidth);
-            [encoder dispatchThreads:MTLSizeMake(threads[i], 1, 1)
+            // Indexing and layout share scratch data within a single group.
+            NSUInteger count = threads[i];
+            if (i == 1 || i == 3) count = MIN(count, MIN(32u, pipeline.maxTotalThreadsPerThreadgroup));
+            NSUInteger width = (i == 1 || i == 3) ? count : MIN(count, pipeline.threadExecutionWidth);
+            [encoder dispatchThreads:MTLSizeMake(count, 1, 1)
                threadsPerThreadgroup:MTLSizeMake(width, 1, 1)];
             [encoder endEncoding];
         }
@@ -98,8 +126,8 @@ static int vgpu_submit(VGPUContext *ctx, const char *root, const unsigned char *
             return 0;
         }
         memcpy(result, state, sizes[2]);
-        if (!result[0]) {
-            size_t length = result[2] + (size_t)result[1] * 8;
+        if (!result[0] || result[0] == 16) {
+            size_t length = result[0] == 16 ? (size_t)result[7] * 12 : result[2] + (size_t)result[1] * 8;
             if (length > sizes[6]) {
                 snprintf(message, 4096, "invalid object and link input size");
                 return 0;
@@ -109,28 +137,23 @@ static int vgpu_submit(VGPUContext *ctx, const char *root, const unsigned char *
     }
 }
 
-// The bootstrap driver owns one context per compilation, including all
-// import retries. Clear its strong references before releasing the storage.
-static void vgpu_close(VGPUContext *ctx) {
-    *ctx = (VGPUContext){};
-    free(ctx);
+// Keep the queue and small buffers between invocations on the same thread.
+// Standalone programs retain the context through the final zero-copy write.
+static void vgpu_close(void *handle) {
+    VGPUContext *ctx = (__bridge_transfer VGPUContext *)handle;
+    for (int i = 0; i < 7; i++)
+        if (ctx->buffers[i].length > 16 * 1024 * 1024) ctx->buffers[i] = nil;
 }
 
-static VGPUContext *vgpu_start(const char *shader, char *message) {
+static void *vgpu_start(const char *shader, char *message) {
     const char *names[] = {"lex_files", "index_functions", "compile_functions",
                            "layout_object", "write_object"};
     @autoreleasepool {
-        VGPUContext *ctx = calloc(1, sizeof *ctx);
-        if (!ctx) {
-            snprintf(message, 4096, "cannot allocate Metal context");
-            return NULL;
-        }
-        if (vgpu_prepare(ctx, @(shader), names, message)) return ctx;
-        vgpu_close(ctx);
-        return NULL;
+        return (__bridge_retained void *)vgpu_context(@(shader), nil, names, message);
     }
 }
 
-static const unsigned char *vgpu_output(const VGPUContext *ctx) {
+static const unsigned char *vgpu_output(void *handle) {
+    VGPUContext *ctx = (__bridge VGPUContext *)handle;
     return ctx->buffers[6].contents;
 }

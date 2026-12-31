@@ -118,20 +118,12 @@ mut:
 }
 
 fn compile(mut batch Batch) ![]u8 {
-	$if macos && arm64 {
-		return compile_metal(mut batch)
-	} $else {
-		return error('vgpu requires Metal on arm64 macOS')
-	}
-}
-
-fn compile_program(mut batch Batch, context voidptr) ![]u8 {
-	mut job := dispatch(batch, context)!
+	mut job := dispatch(batch)!
 	for job.state[0] == 16 || job.state[0] == need_embed {
 		// The device supplies the literal path span and a stable input tag.
-		start := job.state[1]
-		name := batch.bytes[start..start + job.state[2]].bytestr()
 		if job.state[0] == need_embed {
+			start := job.state[1]
+			name := batch.bytes[start..start + job.state[2]].bytestr()
 			mut file := 0
 			for batch.offsets[file + 1] <= start {
 				file++
@@ -145,22 +137,38 @@ fn compile_program(mut batch Batch, context voidptr) ![]u8 {
 				return batch.diagnostic(need_embed, start)
 			}
 			batch.append_file(path, job.state[3])!
-			job = dispatch(batch, context)!
+			job = dispatch(batch)!
 			continue
 		}
-		if !name.bytes().all(it.is_alnum() || it == `_` || it == `.`) {
-			return batch.diagnostic(16, start)
+		// The GPU returns a batch of source spans and module identities.
+		count := int(job.state[7])
+		if count == 0 || count > job.object.len / 12 {
+			return error('invalid import list returned by GPU')
 		}
-		path := name.replace('.', os.path_separator)
-		mut dir := os.join_path(os.dir(batch.paths[0]), path)
-		if !os.is_dir(dir) {
-			dir = os.join_path(@VMODROOT, 'vlib', path)
+		source_size := batch.bytes.len
+		for i in 0 .. count {
+			pos := i * 12
+			start := binary.little_endian_u32_at(job.object, pos)
+			length := binary.little_endian_u32_at(job.object, pos + 4)
+			id := binary.little_endian_u32_at(job.object, pos + 8)
+			if id == 0 || id >= source_size || start >= source_size || length > source_size - start {
+				return error('invalid import span returned by GPU')
+			}
+			name := batch.bytes[start..start + length].bytestr()
+			if !name.bytes().all(it.is_alnum() || it == `_` || it == `.`) {
+				return batch.diagnostic(16, start)
+			}
+			path := name.replace('.', os.path_separator)
+			mut dir := os.join_path(os.dir(batch.paths[0]), path)
+			if !os.is_dir(dir) {
+				dir = os.join_path(@VMODROOT, 'vlib', path)
+			}
+			if !os.is_dir(dir) {
+				return batch.diagnostic(16, start)
+			}
+			batch.append_sources(dir, id)!
 		}
-		if !os.is_dir(dir) {
-			return batch.diagnostic(16, start)
-		}
-		batch.append_sources(dir, job.state[3])!
-		job = dispatch(batch, context)!
+		job = dispatch(batch)!
 	}
 	if job.state[0] != 0 {
 		return batch.diagnostic(job.state[0], job.state[1])
@@ -193,7 +201,7 @@ fn compile_program(mut batch Batch, context voidptr) ![]u8 {
 	return job.object[..int(job.state[2])]
 }
 
-fn dispatch(batch Batch, context voidptr) !Dispatch {
+fn dispatch(batch Batch) !Dispatch {
 	n := u32(batch.bytes.len)
 	// A token per byte, eight instruction slots per byte, plus space for
 	// Mach-O headers, relocations and the symbol table.
@@ -211,7 +219,7 @@ fn dispatch(batch Batch, context voidptr) !Dispatch {
 	if sizes[Buffer.object] > 256 * 1024 * 1024 {
 		sizes[Buffer.object] = 256 * 1024 * 1024
 	}
-	threads := [u32(batch.paths.len), 1, capacity, 1, capacity]!
+	threads := [u32(batch.paths.len), 32, capacity, 32, capacity]!
 	mut job := Dispatch{
 		sizes:   sizes
 		threads: threads
@@ -220,7 +228,7 @@ fn dispatch(batch Batch, context voidptr) !Dispatch {
 	job.state[5] = capacity
 	job.state[6] = sizes[Buffer.object]
 	$if macos && arm64 {
-		dispatch_metal(context, batch, mut job)!
+		dispatch_metal(batch, mut job)!
 	} $else {
 		return error('vgpu requires Metal on arm64 macOS')
 	}
