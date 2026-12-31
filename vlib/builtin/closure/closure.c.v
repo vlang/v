@@ -469,7 +469,8 @@ fn new_closure_lifetime_state_no_lock() &ClosureLifetimeState {
 		g_closure.free_lifetime_states = state.next_free
 	} else {
 		unsafe {
-			state = &ClosureLifetimeState(malloc(int(sizeof(ClosureLifetimeState))))
+			// The assignment below frees the arrays of the old value with -autofree.
+			state = &ClosureLifetimeState(vcalloc(int(sizeof(ClosureLifetimeState))))
 		}
 		g_closure.lifetime_state_allocs++
 	}
