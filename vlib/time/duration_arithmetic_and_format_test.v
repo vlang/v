@@ -290,6 +290,16 @@ fn parse_result(input string) string {
 	return d.nanoseconds().str()
 }
 
+fn test_calendar_duration_fraction_precision() ! {
+	assert time.parse_calendar_duration('PT0.123456789S')!.time_part() == 123456789 * time.nanosecond
+	assert time.parse_calendar_duration('PT0,1S')!.time_part() == 100 * time.millisecond
+	for value in ['PT0.1234567891S', 'PT0,1234567891S', 'PT0.12345678901234567890123S'] {
+		if _ := time.parse_calendar_duration(value) {
+			assert false, value
+		}
+	}
+}
+
 fn test_parse_duration_accepted() {
 	for input, nanoseconds in accepted {
 		assert parse_result(input) == nanoseconds.str(), 'input: `${input}`'
