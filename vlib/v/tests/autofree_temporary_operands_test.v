@@ -1,7 +1,8 @@
 import os
 
 // With -autofree, a new string or array that is only an operand of a comparison or `in`,
-// the subject of a `match`, or that is only indexed, is freed after that operation.
+// the subject of a `match`, or that is only indexed, is freed after that operation. The same
+// applies if the subject of a `match` is an element or a field of a new value.
 const autofree_temporary_operands_source = "module main
 
 struct Item {
@@ -26,6 +27,28 @@ fn matched(n int) int {
 fn matched_value(n int) int {
 	return match 'x\${n}' {
 		'x3' { 7 }
+		else { 9 }
+	}
+}
+
+fn checked_items(n int) ![]Item {
+	if n < 0 {
+		return error('negative')
+	}
+	return items(n)
+}
+
+fn matched_part(n int) string {
+	match items(n)[1].name {
+		'b3' { return 'three' }
+		'b4' { return 'four' }
+		else { return 'other' }
+	}
+}
+
+fn matched_part_value(n int) !int {
+	return match checked_items(n)![0].name {
+		'a3' { 7 }
 		else { 9 }
 	}
 }
@@ -87,6 +110,37 @@ fn main() {
 		}
 	}
 	eprintln('END subject')
+	eprintln('BEGIN subject_part')
+	for _ in 0 .. 2 {
+		a := 'x \${n}'
+		mut hits := 0
+		match a.fields()[1] {
+			'3' { hits++ }
+			else {}
+		}
+		match items(n)[0].name {
+			'a1', 'a2' { hits += 10 }
+			'a3' { hits++ }
+			else { hits += 20 }
+		}
+		k := match (a.fields()[0]) {
+			'y' { 1 }
+			else { 5 }
+		}
+		assert hits == 2 && k == 5
+		assert matched_part(3) == 'three' && matched_part(4) == 'four' && matched_part(5) == 'other'
+		value := matched_part_value(3) or { 0 }
+		other := matched_part_value(4) or { 0 }
+		assert value == 7 && other == 9
+		for i in 0 .. 5 {
+			match items(i)[0].name {
+				'a1' { continue }
+				'a3' { break }
+				else {}
+			}
+		}
+	}
+	eprintln('END subject_part')
 	eprintln('BEGIN element')
 	for _ in 0 .. 2 {
 		a := 'x \${n}'
@@ -142,7 +196,8 @@ fn test_autofree_temporary_operands() {
 			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', 'run', source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['compare', 'chained', 'membership', 'subject', 'element', 'length', 'number'] {
+		for name in ['compare', 'chained', 'membership', 'subject', 'subject_part', 'element',
+			'length', 'number'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan')).len

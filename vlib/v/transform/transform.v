@@ -32247,7 +32247,8 @@ fn (mut t Transformer) lower_one_match(node Node) NodeId {
 
 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
 		.char_literal]
-	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
+	subject_is_fresh := needs_temp && t.match_subject_is_fresh(match_expr_id)
+	mut subject_drop := flat.empty_node
 
 	mut actual_expr_id := match_expr_id
 	mut prefix_id := flat.empty_node
@@ -32261,6 +32262,9 @@ fn (mut t Transformer) lower_one_match(node Node) NodeId {
 			&& t.is_optional_type_name(match_type) {
 			match_type = t.qualified_optional_base(match_type)
 			t.transform_expr_for_type(match_expr_id, match_type)
+		} else if projection := t.materialize_match_subject_projection(match_expr_id, subject_is_fresh) {
+			subject_drop = projection.owner
+			projection.value
 		} else {
 			t.transform_expr(match_expr_id)
 		}
@@ -32275,6 +32279,7 @@ fn (mut t Transformer) lower_one_match(node Node) NodeId {
 		prefix_id = t.add_binary(tmp_ident, transformed_match_expr, Node{ kind: .decl_assign, typ: match_type })
 		actual_expr_id = t.a.add_val(.ident, tmp_name)
 		t.annotate(actual_expr_id, match_type)
+		if subject_is_fresh { subject_drop = actual_expr_id }
 	}
 
 	mut branches := []NodeId{}
@@ -32319,8 +32324,9 @@ struct MatchTarget {
 	name          string
 	typ           u32
 	source_return NodeId
-	// The type of a subject temporary that each branch frees before its body, or 0.
-	subject_drop      u32
+	// The temporary that each branch frees before its body: the subject, or the value that
+	// the subject is a part of.
+	subject_drop      NodeId = flat.empty_node
 	extra_return_vals []NodeId
 }
 
@@ -32356,8 +32362,8 @@ fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branch
 	for _ in 0 .. pushed {
 		t.pop_smartcast()
 	}
-	if target.subject_drop != 0 {
-		body = t.make_match_subject_drop_block(subject, body)
+	if t.valid_node_id(target.subject_drop) {
+		body = t.make_match_subject_drop_block(target.subject_drop, body)
 	}
 	if is_else { return body }
 
@@ -32373,8 +32379,8 @@ fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branch
 		// The checker requires exhaustive value matches. Trap invalid native values.
 		message := t.make_string_literal('match: no branch for the value')
 		tail = t.make_block([t.make_expr_stmt(t.make_call('panic', [message]))])
-	} else if target.subject_drop != 0 {
-		tail = t.make_match_subject_drop_block(subject, flat.empty_node)
+	} else if t.valid_node_id(target.subject_drop) {
+		tail = t.make_match_subject_drop_block(target.subject_drop, flat.empty_node)
 	}
 	result := t.make_if(cond, body, tail)
 	if prelude.len == 0 { return result }
@@ -32382,18 +32388,37 @@ fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branch
 	return t.make_block(prelude)
 }
 
-// match_subject_drop_type returns the type of a subject such as `f()`, a new string that
-// only the conditions of the match read. No branch can name it.
-fn (mut t Transformer) match_subject_drop_type(subject NodeId) u32 {
-	if isnil(t.tc) || !t.tc.autofree_mode || t.tc.resolve_type(subject) !is types.String
-		|| !t.autofree_operand_is_fresh(subject) {
-		return 0
-	}
-	return flat.source_type_string
+// match_subject_is_fresh reports a subject such as `f()`, a new string that only the
+// conditions of the match read. No branch can name it.
+fn (mut t Transformer) match_subject_is_fresh(subject NodeId) bool {
+	return !isnil(t.tc) && t.tc.autofree_mode && t.tc.resolve_type(subject) is types.String
+		&& t.autofree_operand_is_fresh(subject)
 }
 
-fn (mut t Transformer) make_match_subject_drop_block(subject NodeId, body NodeId) NodeId {
-	drop := t.make_call_stmt('drop_owned', [subject])
+struct MatchSubjectProjection {
+	value NodeId
+	owner NodeId
+}
+
+// materialize_match_subject_projection stores the owner of a string subject such as `f()[1]`
+// or `f().name`. The conditions borrow the string, so the owner is freed after them.
+fn (mut t Transformer) materialize_match_subject_projection(subject NodeId, is_fresh bool) ?MatchSubjectProjection {
+	// The temporary of a fresh subject owns its string, so it has no other owner to free.
+	if is_fresh || isnil(t.tc) || t.tc.resolve_type(subject) !is types.String { return none }
+	root := t.autofree_temporary_projection_root(subject) or { return none }
+	typ := t.tc.resolve_type(root).source_type_id()
+	// Each branch of the match frees the owner, so the list of drops is not used.
+	mut drops := []NodeId{}
+	owner := t.materialize_autofree_call_arg(t.transform_expr(root), typ, mut drops)
+	value := t.transform_expr(t.replace_autofree_projection_root(subject, root, owner))
+	return MatchSubjectProjection{
+		value: value
+		owner: owner
+	}
+}
+
+fn (mut t Transformer) make_match_subject_drop_block(owner NodeId, body NodeId) NodeId {
+	drop := t.make_call_stmt('drop_owned', [owner])
 	mut ids := [drop]
 	if t.valid_node_id(body) { ids << body }
 	block := t.make_block(ids)
@@ -32471,7 +32496,8 @@ fn (mut t Transformer) build_match_value_stmts(node Node, target_name string, ta
 	match_expr := t.node_value(match_expr_id)
 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
 		.char_literal]
-	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
+	subject_is_fresh := needs_temp && t.match_subject_is_fresh(match_expr_id)
+	mut subject_drop := flat.empty_node
 
 	mut actual_expr_id := match_expr_id
 	mut result := []NodeId{}
@@ -32482,6 +32508,9 @@ fn (mut t Transformer) build_match_value_stmts(node Node, target_name string, ta
 			&& t.is_optional_type_name(match_type) {
 			match_type = t.qualified_optional_base(match_type)
 			t.transform_expr_for_type(match_expr_id, match_type)
+		} else if projection := t.materialize_match_subject_projection(match_expr_id, subject_is_fresh) {
+			subject_drop = projection.owner
+			projection.value
 		} else {
 			t.transform_expr(match_expr_id)
 		}
@@ -32494,6 +32523,7 @@ fn (mut t Transformer) build_match_value_stmts(node Node, target_name string, ta
 		result << t.make_decl_assign_typed(tmp_name, transformed_match_expr, match_type)
 		actual_expr_id = t.a.add_val(.ident, tmp_name)
 		t.annotate(actual_expr_id, match_type)
+		if subject_is_fresh { subject_drop = actual_expr_id }
 	}
 
 	mut branches := []NodeId{}
