@@ -7,6 +7,7 @@ const comparator_sep = ' '
 const comparator_set_sep = '||'
 const hyphen_range_sep = ' - '
 const x_range_symbols = 'Xx*'
+const range_operators = ['>=', '<=', '>', '<', '=', '~', '^']
 
 enum Operator {
 	gt
@@ -112,12 +113,8 @@ fn parse_comparator_set(input string) !ComparatorSet {
 		}
 	}
 
-	raw_comparators := input.split(comparator_sep)
 	mut comparators := []Comparator{}
-	for raw_comp in raw_comparators {
-		if raw_comp.len == 0 {
-			continue
-		}
+	for raw_comp in split_operands(input) {
 		// Checked for every operand, not only for the ones that go on to be
 		// expanded: `>2.1.` reaches the plain comparator path, and without this it
 		// is answered instead of refused.
@@ -143,6 +140,21 @@ fn parse_comparator_set(input string) !ComparatorSet {
 		comparators << c
 	}
 	return ComparatorSet{comparators}
+}
+
+// split_operands splits an arm at its whitespace. An operator can be separated from its
+// version, as in `>= 1.2.3`, which node-semver reads as `>=1.2.3`.
+fn split_operands(input string) []string {
+	mut operands := []string{}
+	for field in input.fields() {
+		if operands.len > 0 && operands.last() in range_operators
+			&& field[0] !in [`>`, `<`, `=`, `~`, `^`] {
+			operands[operands.len - 1] += field
+		} else {
+			operands << field
+		}
+	}
+	return operands
 }
 
 fn parse_comparator(input string) ?Comparator {
