@@ -2147,7 +2147,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 	// the existing conservative memdup path.
 	mut vgc_ptrmap := ''
 	mut vgc_ptr_words := 0
-	if 'vgc' in g.compile_defines && !is_union_init && !is_sum_literal
+	if g.uses_gc(.vgc) && !is_union_init && !is_sum_literal
 		&& interface_fixed_fields.len == 0 && clean_init_type is types.Struct {
 		vgc_ptrmap, vgc_ptr_words = g.vgc_struct_ptrmap_expr(lookup_name, name)
 	}

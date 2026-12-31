@@ -934,7 +934,7 @@ fn (g &FlatGen) has_closure_module() bool {
 }
 
 fn (g &FlatGen) needs_gc_runtime_init() bool {
-	return 'gcboehm' in g.compile_defines || 'vgc' in g.compile_defines
+	return g.uses_gc(.boehm) || g.uses_gc(.vgc)
 }
 
 fn (g &FlatGen) runtime_init_is_needed() bool {
@@ -1002,7 +1002,7 @@ fn (mut g FlatGen) gen_shared_runtime_callers() {
 		g.writeln('__attribute__((constructor))')
 	}
 	g.writeln('void _vinit_caller(void) {')
-	if 'gcboehm' in g.compile_defines {
+	if g.uses_gc(.boehm) {
 		// A private collector's marker threads cannot outlive the shared image.
 		// An initialized host collector keeps its existing configuration.
 		g.writeln('#if (defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)) && defined(GC_THREADS)')
