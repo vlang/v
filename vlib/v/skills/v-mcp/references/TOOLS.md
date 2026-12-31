@@ -233,8 +233,9 @@ needs an explicit `path`.
 ```
 
 Run this before `v_test_run` to avoid the full suite after every small change, or
-pass `changed` to `v_test_run` to select and run in one call. The CLI equivalent
-of that selection is `v test --changed[=base]`.
+pass `changed` to `v_test_run` to select and run in one call. `v_affected` follows
+the local import graph; `v test --changed[=base]` uses the compiler's own
+dependency cone. Add `--cache` to reuse passing verdicts across runs.
 
 ### `v_verify`
 
@@ -267,7 +268,8 @@ Run the tests of a file or directory and report what passed, what failed and wha
 the failures said.
 
 ```json
-{"path": "src", "only": "parser", "changed": "HEAD~1"}
+{"path": "src", "only": "parser", "changed": "HEAD~1",
+ "cache": true, "cache_refresh": true, "seed": "42"}
 ```
 
 `only` is what `VTEST_ONLY` takes: comma-separated fragments, and a test file
@@ -276,7 +278,12 @@ not test functions. The run is always silent, whatever `silent` says.
 
 `changed` runs only the tests affected by files changed since a Git ref, as
 `v test --changed[=base]` does: an empty string uses HEAD, and omitting it runs
-the whole target. `v_affected` lists the same selection without running it.
+the whole target. `v_affected` lists a similar selection without running it.
+
+`cache: true` passes `--cache` to reuse passing verdicts from the user cache
+directory (never the workspace); `cache_refresh: true` also passes
+`--cache-refresh` to discard matching verdicts first. `seed` passes `-seed` to
+pin random inputs (`u64`, `random` or `0`), as `VTEST_SEED` does.
 
 ### `v_doctor`
 

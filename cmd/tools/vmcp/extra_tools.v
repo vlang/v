@@ -15,7 +15,7 @@ const brief_char_limit = 40000
 
 fn spec_build() ToolSpec {
 	return read_only_spec('v_build',
-		'Full-codegen build of a file or directory. Catches backend and linker failures that v_check misses. The binary goes to a temp dir, never the project.',
+		'Full-codegen build of a file or directory. Catches backend and linker failures that v_check misses. Binary goes to a temp dir.',
 		input_schema(['path'], {
 			'path':            SchemaProperty{
 				kind:        'string'
@@ -259,7 +259,7 @@ fn tool_repo_brief(ws &Workspace, arguments string) string {
 
 fn spec_affected() ToolSpec {
 	return read_only_spec('v_affected',
-		'List the test files a change can reach through local imports, including the tests of each reached module. Without `path`, uses the git worktree (staged, unstaged and untracked files). Only modules under the project root are followed.',
+		'List test files a change can reach through local imports. Without `path`, uses the git worktree (staged, unstaged and untracked files). Only modules under the project root are followed.',
 		input_schema([], {
 			'path': SchemaProperty{
 				kind:        'string'

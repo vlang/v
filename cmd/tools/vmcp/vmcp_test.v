@@ -127,7 +127,8 @@ fn test_card_for_builds_a_valid_server_card() {
 }
 
 fn test_card_for_rejects_invalid_public_urls() {
-	for url in ['https://', 'http://:80', 'https://someone@example.com', 'https://example.com/?k=v', 'https://example.com/#top'] {
+	for url in ['https://', 'http://:80', 'https://someone@example.com', 'https://example.com/?k=v',
+		'https://example.com/#top'] {
 		if _ := card_for(url) {
 			assert false, url
 		}
@@ -1454,6 +1455,11 @@ fn test_instructions_describe_the_working_order() {
 	assert text.contains('expected_old'), 'the instructions must name the guard'
 	assert text.contains(ws.root), 'the instructions must name the workspace'
 	assert text.contains('read-only'), 'the instructions must report the mode'
+	assert text.contains('cache: true'), 'the instructions must teach verdict reuse'
+	if ws.is_v_checkout {
+		assert text.contains('-g -keepc -o ./vnew cmd/v'), 'the instructions must teach the vnew build'
+		assert !text.contains('./v self'), 'the instructions must not teach overwriting ./v'
+	}
 }
 
 struct WireTool {
@@ -2918,6 +2924,34 @@ fn test_test_run_changed_runs_only_affected_tests() {
 	answer := call_tool_on(ws, 'v_test_run', '{"path": "changed", "changed": ""}')
 	flat := replace_all(answer, '\t', '')
 	assert field(flat, 'exit_code') == '0', answer
+}
+
+// test_run_arguments places compiler options before `test` and runner options
+// after it, and preserves the difference between an omitted and empty `changed`.
+fn test_test_run_arguments_order_cache_and_seed() {
+	mut got := test_run_arguments(['-cc', 'tcc'], 'src', false, '', false, false, '')
+	assert got == ['-cc', 'tcc', '-silent', 'test', 'src'], '${got}'
+	got = test_run_arguments([], 'src', true, '', true, false, '42')
+	assert got == ['-silent', 'test', '-seed', '42', '--changed', '--cache', 'src'], '${got}'
+	got = test_run_arguments([], 'src', true, 'HEAD~1', false, true, 'random')
+	assert got == ['-silent', 'test', '-seed', 'random', '--changed=HEAD~1', '--cache',
+		'--cache-refresh', 'src'], '${got}'
+}
+
+// `v_test_run` forwards cache and seed options to the test runner.
+fn test_test_run_forwards_cache_and_seed() {
+	root := probe_root() or { panic(err) }
+	os.mkdir_all(os.join_path(root, 'seeded'))!
+	os.write_file(os.join_path(root, 'seeded', 'one_test.v'),
+		'module seeded\n\nfn test_one() {\n\tassert true\n}\n')!
+	ws := new_workspace(@VEXEROOT, root, false)
+	answer := call_tool_on(ws, 'v_test_run',
+		'{"path": "seeded", "cache": true, "cache_refresh": true, "seed": "42"}')
+	flat := replace_all(answer, '\t', '')
+	assert field(flat, 'exit_code') == '0', answer
+	for flag in ['-seed', '--cache', '--cache-refresh'] {
+		assert flat.contains(flag), '${flag} missing from ${answer}'
+	}
 }
 
 // verify_spec returns the catalogue entry for `v_verify`.

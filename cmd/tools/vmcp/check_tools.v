@@ -10,9 +10,8 @@ import v.astjson
 // spec_check declares `v_check`.
 fn spec_check() ToolSpec {
 	return read_only_spec('v_check',
-		'Type-check V code and return the compiler diagnostics as records with file,
-span, kind, message and details. Points at one file or one directory. It compiles
-nothing and writes nothing.',
+		'Type-check V code and return diagnostics as records with file, span,
+kind, message and details. Compiles nothing and writes nothing.',
 		input_schema(['path'], {
 			'path':            SchemaProperty{
 				kind:        'string'
@@ -106,21 +105,32 @@ fn count_by_kind(items []Diagnostic, kind string) int {
 // spec_test_run declares `v_test_run`.
 fn spec_test_run() ToolSpec {
 	return read_only_spec('v_test_run',
-		'Run the V tests of a file or directory and report what passed, what failed
-and what the failures said. Takes the same filters as `v test`, for example a
-`VTEST_ONLY` pattern through `env`.',
+		'Run V tests of a file or directory and report passes and failures. Supports
+`--changed`, `--cache` and `-seed`.',
 		input_schema([], {
 			'path':            SchemaProperty{
 				kind:        'string'
-				description: 'The test file or directory. Defaults\nto the project root.'
+				description: 'Test file or directory; defaults to the project root.'
 			}
 			'only':            SchemaProperty{
 				kind:        'string'
-				description: 'Run test files whose path contains any comma-separated fragment, as VTEST_ONLY does.'
+				description: 'Comma-separated path fragments, as VTEST_ONLY does.'
 			}
 			'changed':         SchemaProperty{
 				kind:        'string'
-				description: 'Run only tests affected by files changed since this Git ref; an empty string uses HEAD. Omit to run everything.'
+				description: 'Git ref for `--changed`; empty uses HEAD.'
+			}
+			'cache':           SchemaProperty{
+				kind:        'boolean'
+				description: 'Reuse passing verdicts (`--cache`).'
+			}
+			'cache_refresh':   SchemaProperty{
+				kind:        'boolean'
+				description: 'Clear matching verdicts first.'
+			}
+			'seed':            SchemaProperty{
+				kind:        'string'
+				description: 'Fixed test seed (`-seed`).'
 			}
 			'silent':          SchemaProperty{
 				kind:        'boolean'
@@ -137,17 +147,35 @@ and what the failures said. Takes the same filters as `v test`, for example a
 		}), tool_test_run)
 }
 
+// test_run_arguments builds the `v` argument list for `v_test_run`. Compiler
+// flags go before `test`; `-seed` and the other runner flags follow it.
+fn test_run_arguments(flags []string, path string, has_changed bool,
+	changed string, cache bool, cache_refresh bool, seed string) []string {
+	mut argv := flags.clone()
+	argv << ['-silent', 'test']
+	if seed != '' {
+		argv << ['-seed', seed]
+	}
+	if has_changed {
+		argv << if changed == '' { '--changed' } else { '--changed=${changed}' }
+	}
+	if cache || cache_refresh {
+		argv << '--cache'
+	}
+	if cache_refresh {
+		argv << '--cache-refresh'
+	}
+	argv << path
+	return argv
+}
+
 // tool_test_run answers `v_test_run`.
 fn tool_test_run(ws &Workspace, arguments string) string {
 	args := decode_args(arguments)
 	path := ws.resolve_or_root(args.text('path', '')) or { return error_json(err.msg()) }
-	mut compiler_args := args.list('flags')
-	compiler_args << ['-silent', 'test']
-	if args.has('changed') {
-		base := args.text('changed', '')
-		compiler_args << if base == '' { '--changed' } else { '--changed=${base}' }
-	}
-	compiler_args << path
+	compiler_args := test_run_arguments(args.list('flags'), path, args.has('changed'),
+		args.text('changed', ''), args.boolean('cache', false),
+		args.boolean('cache_refresh', false), args.text('seed', ''))
 	// `VTEST_ONLY` is read by the test runner itself, not by the compiler, so it
 	// has to reach the child through the environment.
 	//

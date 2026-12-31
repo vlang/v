@@ -36,6 +36,9 @@ builtin.
 | Only some functions | `VTEST_ONLY_FN='test_login' v test dir/` |
 | Only affected tests | `v test --changed[=base] dir/` |
 | Reuse passed tests | `v test --cache[=dir] dir/` |
+| Changed, cached only | `v test --changed --cache dir/` |
+| Re-run cached tests | `v test --cache-refresh dir/` |
+| Fix random seed | `v test -seed 42 dir/` |
 | Hide passing tests | `v -silent test dir/` |
 | Timings | `v -stats test dir/` |
 | Line coverage | `v -no-skip-unused -coverage vcov/ test dir/` then `v cover vcov/` |
@@ -192,6 +195,22 @@ real imports. A test whose dependency cone cannot be computed is kept rather
 than skipped, and with nothing changed, nothing runs.
 
 It runs the compiler named by `VEXE` when that is set, and `v` from `PATH` otherwise.
+
+To skip tests that already passed, add `--cache` (or `--cache[=dir]` to pick a
+verdict directory). Only passing runs are stored, keyed by the compiler path and
+version, flags, seed and the full dependency cone of each test file; a failure
+always re-runs. Combine it with `--changed` to rebuild and re-run only what a
+change can reach:
+
+```bash
+v test --changed --cache dir/      # affected tests, skipping unchanged passes
+v test --cache-refresh dir/        # discard matching verdicts before running
+v test -seed 42 dir/               # pin random inputs (VTEST_SEED is the fallback)
+```
+
+Set `VTEST_CACHE_SALT` when a test depends on inputs outside its V sources.
+The test builds also share a V3 module cache in `VTMP`, so unchanged modules are
+compiled once per session.
 
 See `references/TROUBLESHOOTING.md` for other causes of tests not running.
 

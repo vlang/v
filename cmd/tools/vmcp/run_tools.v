@@ -20,17 +20,16 @@ const run_output_limit = 400
 // spec_run declares `v_run`.
 fn spec_run() ToolSpec {
 	return read_only_spec('v_run',
-		'Run a V program: a file, a directory or a module name, with the same
-arguments `v run` takes. Returns the exit code and the program output. Writes
-whatever the program itself writes; it does not edit the project.',
+		'Run a V file, directory or module with `v run` arguments. Returns the exit
+code and program output; writes only what the program writes.',
 		input_schema(['target'], {
 			'target':          SchemaProperty{
 				kind:        'string'
-				description: 'A .v file, a directory or a module\nname.'
+				description: 'A .v file, directory or module\nname.'
 			}
 			'args':            SchemaProperty{
 				kind:        'array'
-				description: 'Arguments\npassed to the program after the target.'
+				description: 'Program\narguments after the target.'
 			}
 			'flags':           SchemaProperty{
 				kind:        'array'

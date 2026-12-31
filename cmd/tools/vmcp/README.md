@@ -74,6 +74,11 @@ one non-test `.v` file. The file name need not match the directory name.
 
 `v_files` defaults to 500 entries and caps explicit limits at 2000.
 
+`v_test_run` accepts `cache`, `cache_refresh` and `seed` for the recent
+`v test --cache`, `--cache-refresh` and `-seed` options. Verdicts live in the
+user cache directory, never the workspace; `seed` pins random inputs. Combining
+`changed` with `cache` rebuilds and re-runs only what a change can reach.
+
 Compiler flags for `v_run`, `v_check` and `v_test_run` are placed before the
 command and target. Program arguments keep their original boundaries, including
 spaces, empty strings and shell punctuation; they are passed directly to the child.

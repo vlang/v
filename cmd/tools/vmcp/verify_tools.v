@@ -21,7 +21,7 @@ safety. Needs Z3 or cvc5.',
 			}
 			'only':            SchemaProperty{
 				kind:        'string'
-				description: 'Exact name of one function; includes its proof dependencies.'
+				description: 'Exact function name; includes proof dependencies.'
 			}
 			'equivalent':      SchemaProperty{
 				kind:        'string'
@@ -29,15 +29,15 @@ safety. Needs Z3 or cvc5.',
 			}
 			'against':         SchemaProperty{
 				kind:        'string'
-				description: 'Compare the selected scalar function with the same name in a previous workspace file.'
+				description: 'Compare `only` with a previous workspace file.'
 			}
 			'infer_contracts': SchemaProperty{
 				kind:        'boolean'
-				description: 'Preview contract edits for the selected scalar function in a structured report.'
+				description: 'Preview contract edits in the structured report.'
 			}
 			'require':         SchemaProperty{
 				kind:        'string'
-				description: 'Comma-separated verification guarantees, such as no_io,no_alloc.'
+				description: 'Comma-separated guarantees, e.g. no_io,no_alloc.'
 			}
 			'agent':           SchemaProperty{
 				kind:        'boolean'

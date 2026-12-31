@@ -145,7 +145,7 @@ v install
 The V source tree is itself a `v.mod` project, named `V`. Working inside it means:
 
 - `v install` for a tool the repo does not vendor
-- `./v self` after touching `vlib/v/` or `cmd/v/`
+- `./v -g -keepc -o ./vnew cmd/v` after touching `vlib/v/` or `cmd/v/`, then use `./vnew`
 - `./v -check` for library code needs `-shared`
 
 The last point catches people: `v -check vlib/v/skills/` fails with *"project must
