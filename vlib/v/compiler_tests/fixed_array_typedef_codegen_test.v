@@ -528,3 +528,40 @@ pub fn (c Carrier) total() int {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '124\n10\n2', run.output
 }
+
+fn test_const_callback_table_slot_addresses() ! {
+	root := testdir.create('v_const_callback_table')!
+	defer { os.rmdir_all(root) or {} }
+	src := os.join_path(root, 'main.v')
+	os.write_file(src, "module main
+
+const vt = [hi, bye]!
+const vtptr = &vt[0]
+const second = &vt[1]
+const dynamic_table = [make_callback()]!
+const dynamic_slot = &dynamic_table[0]
+
+fn make_callback() fn () {
+	println('init')
+	return hi
+}
+
+fn hi() { println('hi') }
+fn bye() { println('bye') }
+
+fn main() {
+	vtptr[0]()
+	second[0]()
+	dynamic_slot[0]()
+}
+")!
+	bin := os.join_path(root, 'probe')
+	result := os.exec([@VEXE, '-nocache', '-b', 'c', '-keepc', '-o', bin, 'run', src])
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space().replace('\r', '') == 'init\nhi\nbye\nhi', result.output
+	code := os.read_file(bin + '.c')!
+	assert code.contains('const _fn_ptr_void_args_void main__vt[2] = {hi, bye};')
+	assert code.contains('const _fn_ptr_void_args_void* const main__vtptr = &main__vt[0];')
+	assert code.contains('main__second = &main__vt[1];')
+	assert !code.contains('memmove(main__vt,')
+}

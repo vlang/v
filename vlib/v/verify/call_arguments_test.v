@@ -132,8 +132,8 @@ fn args(flag bool) {
 			},
 		], 64)!
 		assert program.skipped.len == 0, program.skipped.str()
-		expected := if shadow { Status.disproved } else { Status.proved }
-		assert argument_statuses(program, 'args', config)! == [.proved, .proved, expected]
+		// The caller's `derived` is not the one that `copied` names.
+		assert argument_statuses(program, 'args', config)! == [.proved, .proved, .proved]
 	}
 }
 

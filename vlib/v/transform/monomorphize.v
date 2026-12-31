@@ -1420,7 +1420,7 @@ fn (t &Transformer) type_erased_generic_template_candidate_key(candidate string,
 fn (mut t Transformer) generic_fn_decl_needs_erasure_scan(node Node, module_name string) bool {
 	if generic_params_have_runtime_type_param(node.generic_params())
 		|| t.type_text_has_generic_placeholder(node.typ, module_name)
-		|| t.node_payload_has_generic_placeholder(node, module_name) {
+		|| t.fn_decl_name_has_generic_placeholder(node, module_name) {
 		return true
 	}
 	for i in 0 .. node.children_count {
@@ -12019,7 +12019,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
 		}
 		if node.children_count != 2 { return false }
 		if !types.is_builtin_type_name_id(expected) {
-			if _ := t.struct_operator_call_info_any(expected, node.op) { return false }
+			if _ := t.struct_operator_call_info(expected, node.op) { return false }
 		}
 		for i in 0 .. node.children_count {
 			operand_name_id := t.node_type(t.child(node, i))
@@ -12028,7 +12028,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
 			// which can differ from the enclosing return type.
 			if operand_type is types.Pointer || operand_type is types.Struct { return false }
 			if !types.is_builtin_type_name_id(operand_name_id) {
-				if _ := t.struct_operator_call_info_any(operand_name_id, node.op) {
+				if _ := t.struct_operator_call_info(operand_name_id, node.op) {
 					return false
 				}
 			}
@@ -14077,7 +14077,7 @@ fn (mut t Transformer) fn_decl_has_unresolved_generics(node Node, module_name st
 	if t.fn_decl_receiver_is_open_generic(node, module_name) { return true }
 	if t.skip_generics { return false }
 	if t.type_text_has_generic_placeholder(node.typ, module_name)
-		|| t.node_payload_has_generic_placeholder(node, module_name) {
+		|| t.fn_decl_name_has_generic_placeholder(node, module_name) {
 		return true
 	}
 	for i in 0 .. node.children_count {
@@ -14130,9 +14130,14 @@ fn generic_param_is_lifetime(param string) bool {
 	return trimmed_transform_text(param).starts_with('^')
 }
 
-fn (mut t Transformer) node_payload_has_generic_placeholder(node Node, module_name string) bool {
+// fn_decl_name_has_generic_placeholder looks for open types in the name of a declaration. Only the
+// receiver of a name such as `Box[T].get` is a type: a function can also be called `generic`.
+fn (mut t Transformer) fn_decl_name_has_generic_placeholder(node Node, module_name string) bool {
 	if node.value.len > 0 {
-		if t.type_text_has_generic_placeholder_bytes(node.value, module_name) { return true }
+		if node.value.index_u8(`[`) >= 0
+			&& t.type_text_has_generic_placeholder_bytes(node.value, module_name) {
+			return true
+		}
 	} else if t.type_text_has_generic_placeholder(node.source_value, module_name) {
 		return true
 	}

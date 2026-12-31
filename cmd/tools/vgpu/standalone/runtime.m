@@ -6,11 +6,14 @@
 #import <mach-o/ldsyms.h>
 #import <sys/stat.h>
 
-static NSMutableData *source, *offsets, *modules, *object;
-static NSData *device_source;
+static NSMutableData *source, *offsets, *modules;
+static NSData *device_source, *device_library;
+static NSString *shader_source;
 static NSMutableArray<NSString *> *paths;
 static unsigned sizes[7], threads[5], state[8];
 static const char *passes[5];
+// One invocation compiles one program, with repeated dispatches as imports arrive.
+static VGPUContext *context;
 
 static NSData *section(const char *name) {
     unsigned long length = 0;
@@ -118,6 +121,11 @@ int vg_load_file(const char *input) {
     }
 }
 
+int vg_import(unsigned index, unsigned field) {
+    if (index >= state[7] || field >= 3 || !context || index >= context->buffers[6].length / 12) return 0;
+    return ((const unsigned *)context->buffers[6].contents)[index*3 + field];
+}
+
 int vg_load_module(unsigned start, unsigned length, unsigned module_id) {
     @autoreleasepool {
         if (!module_id || start >= source.length || length > source.length-start) return 0;
@@ -135,13 +143,41 @@ int vg_load_module(unsigned start, unsigned length, unsigned module_id) {
     }
 }
 
+int vg_load_embed(unsigned start, unsigned length, unsigned tag) {
+    @autoreleasepool {
+        if (start >= source.length || length > source.length-start) return 0;
+        NSString *name = [[NSString alloc] initWithBytes:(const char *)source.bytes + start
+                                                  length:length encoding:NSUTF8StringEncoding];
+        if (!name.length || name.isAbsolutePath) return 0;
+        const unsigned *starts = offsets.bytes;
+        NSUInteger file = 0;
+        while (file+1 < paths.count && starts[file+1] <= start) file++;
+        NSString *prefix = @"@VEXEROOT/";
+        NSString *path = [name hasPrefix:prefix]
+            ? [NSFileManager.defaultManager.currentDirectoryPath
+                stringByAppendingPathComponent:[name substringFromIndex:prefix.length]]
+            : [paths[file].stringByDeletingLastPathComponent stringByAppendingPathComponent:name];
+        struct stat info;
+        if (stat(path.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode)) return 0;
+        offsets.length -= 4;
+        if (!append_file(path)) return 0;
+        [modules appendBytes:&tag length:4];
+        unsigned end = (unsigned)source.length;
+        [offsets appendBytes:&end length:4];
+        return (int)paths.count;
+    }
+}
+
 int vg_load_arg(int i) { return i > 0 && i < vg_argc() ? vg_load_file((*_NSGetArgv())[i]) : 0; }
 int vg_source_size(void) { return (int)source.length; }
 void vg_buffer(unsigned i, unsigned bytes) { if (i < 7) sizes[i] = bytes; }
 void vg_state(unsigned i, unsigned value) { if (i < 8) state[i] = value; }
 int vg_result(unsigned i) { return i < 8 ? (int)state[i] : 0; }
 void vg_pass(unsigned i, const char *name, unsigned count) {
-    if (i < 5) { passes[i] = name; threads[i] = count; }
+    if (i >= 5) return;
+    if (passes[i] != name) context = nil;
+    passes[i] = name;
+    threads[i] = count;
 }
 
 // A self build compiles with the same device sources it will embed. This
@@ -162,24 +198,35 @@ static NSData *read_device_source(void) {
 
 int vg_execute(int rebuild) {
     @autoreleasepool {
-        if (!device_source) device_source = rebuild ? read_device_source() : section("__vgpu_source");
-        if (!device_source) return 0;
-        NSString *shader = [[NSString alloc] initWithData:device_source encoding:NSUTF8StringEncoding];
-        if (!shader || sizes[0] != source.length || sizes[1] != offsets.length + modules.length ||
+        if (!device_source) {
+            NSData *embedded = section("__vgpu_source");
+            device_source = rebuild ? read_device_source() : embedded;
+            if (!device_source) return 0;
+            // A self build must compile edited kernels and never carry stale IR.
+            if ([device_source isEqualToData:embedded]) device_library = section("__vgpu_library");
+            shader_source = [[NSString alloc] initWithData:device_source encoding:NSUTF8StringEncoding];
+        }
+        if (!shader_source || sizes[0] != source.length || sizes[1] != offsets.length + modules.length ||
             sizes[2] != sizeof state || sizes[6] != state[6]) {
             vg_message("invalid compiler image or buffer configuration");
             return 0;
         }
         for (unsigned i = 0; i < 5; i++) if (!passes[i] || !threads[i]) return 0;
-        object = [NSMutableData dataWithLength:sizes[6]];
         char message[4096];
+        if (!context) {
+            context = vgpu_context(shader_source, device_library, passes, message);
+            if (!context) {
+                vg_message(message);
+                return 0;
+            }
+        }
         NSMutableData *files = [offsets mutableCopy];
         [files appendData:modules];
         memset(state, 0, 4 * sizeof(unsigned));
         // Standalone imports and linker inputs resolve from the working tree.
         NSString *root = NSFileManager.defaultManager.currentDirectoryPath;
-        if (!vgpu_submit(shader.UTF8String, passes, root.UTF8String, source.bytes, files.bytes, sizes,
-                         threads, state, object.mutableBytes, message)) {
+        if (!vgpu_submit((__bridge void *)context, root.UTF8String, source.bytes, files.bytes, sizes,
+                         threads, state, message)) {
             vg_message(message);
             return 0;
         }
@@ -202,7 +249,7 @@ void vg_report(unsigned pos, const char *message) {
 
 // Use the system linker directly. The compiler never needs a V executable
 // or Clang to run another self build.
-static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild, NSArray *inputs) {
+static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild, NSArray *inputs, NSData *object) {
     NSString *obj = [dir stringByAppendingPathComponent:@"main.o"];
     if (![object writeToFile:obj atomically:NO]) return NO;
     NSTask *sdk = [NSTask new];
@@ -227,6 +274,11 @@ static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild, NSArray *
         [args addObjectsFromArray:@[rt, @"-framework", @"Foundation", @"-framework", @"Metal",
             @"-sectcreate", @"__DATA", @"__vgpu_runtime", rt,
             @"-sectcreate", @"__DATA", @"__vgpu_source", shader]];
+        if (device_library.length) {
+            NSString *library = [dir stringByAppendingPathComponent:@"compiler.metallib"];
+            if (![device_library writeToFile:library atomically:NO]) return NO;
+            [args addObjectsFromArray:@[@"-sectcreate", @"__DATA", @"__vgpu_library", library]];
+        }
     }
     NSTask *ld = [NSTask new];
     ld.launchPath = @"/usr/bin/xcrun";
@@ -238,7 +290,9 @@ static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild, NSArray *
 
 int vg_finish(int index, int rebuild) {
     @autoreleasepool {
-        if (index < 0 || index >= vg_argc() || !state[2] || state[2] > object.length) return 1;
+        id<MTLBuffer> buffer = context->buffers[6];
+        if (index < 0 || index >= vg_argc() || state[0] || !state[2] ||
+            state[2] > sizes[6] || sizes[6] > buffer.length) return 1;
         NSString *path = index ? @((*_NSGetArgv())[index]) : @"v_gpu";
         NSString *output = path.stringByStandardizingPath;
         NSFileManager *fs = NSFileManager.defaultManager;
@@ -246,8 +300,8 @@ int vg_finish(int index, int rebuild) {
         // The device resolved target selectors and validated relative paths.
         // As with vlib imports, the standalone driver uses the current V tree.
         NSMutableOrderedSet *inputs = [NSMutableOrderedSet orderedSet];
-        if (state[1] > (object.length - state[2]) / 8) return 1;
-        const unsigned *spans = (const unsigned *)((const char *)object.bytes + state[2]);
+        if (state[1] > (sizes[6] - state[2]) / 8) return 1;
+        const unsigned *spans = (const unsigned *)((const char *)buffer.contents + state[2]);
         for (unsigned i = 0; i < state[1]; i++) {
             unsigned start = spans[2*i], end = spans[2*i+1];
             if (start >= end || end > source.length) return 1;
@@ -269,7 +323,9 @@ int vg_finish(int index, int rebuild) {
                 }
             }
         }
-        object.length = state[2];
+        // The context owns the shared storage through this final synchronous
+        // write. Exclude linker spans and any spare capacity from the file.
+        NSData *object = [NSData dataWithBytesNoCopy:buffer.contents length:state[2] freeWhenDone:NO];
         if ([output hasSuffix:@".o"]) return [object writeToFile:output atomically:YES] ? 0 : 1;
         // Stage on the destination volume so even an in-place self rebuild
         // can atomically install the executable after a successful link.
@@ -280,7 +336,7 @@ int vg_finish(int index, int rebuild) {
             return 1;
         }
         NSString *binary = [dir stringByAppendingPathComponent:@"program"];
-        BOOL ok = link_object(dir, binary, rebuild, inputs.array) &&
+        BOOL ok = link_object(dir, binary, rebuild, inputs.array, object) &&
                   rename(binary.fileSystemRepresentation, output.fileSystemRepresentation) == 0;
         [fs removeItemAtPath:dir error:NULL];
         if (!ok) vg_message("link failed");

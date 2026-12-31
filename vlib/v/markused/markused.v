@@ -1974,6 +1974,7 @@ fn mark_used_with_test_files_impl(a &flat.FlatAst, tc &types.TypeChecker, test_f
 	}
 	if collector.detect_generics && !uses_generics {
 		uses_generics = collector.emitted_type_declarations_use_generics()
+			|| collector.comparison_operators_use_generics(fn_decl_lists)
 	}
 	if trace_markused {
 		eprintln('total_callees:')
@@ -5613,6 +5614,45 @@ fn (c &CallCollector) emitted_type_declarations_use_generics() bool {
 				}
 			}
 			else {}
+		}
+	}
+	return false
+}
+
+// comparison_operators_use_generics reports whether an overloaded `==` or `<` reaches generic code.
+// The lowering also calls these operators where the source does not name them: for `in`, `contains`,
+// `sort` and the comparison of a value that contains the type. It marks them as used itself, but
+// their generic calls need the monomorphization that this pass decides.
+// `fn_decl_lists` has every declaration of a name: `V.==` of an imported module does not hide the
+// one of `main`.
+fn (c &CallCollector) comparison_operators_use_generics(fn_decl_lists map[string][]FnDeclInfo) bool {
+	mut seen := map[int]bool{}
+	mut pending := []FnDeclInfo{}
+	for name, infos in fn_decl_lists {
+		if !name.ends_with('.==') && !name.ends_with('.<') { continue }
+		for info in infos {
+			if seen[int(info.node_id)] { continue }
+			seen[int(info.node_id)] = true
+			// The use of a concrete type of a generic receiver counts on its own.
+			if c.a.node(info.node_id).value.contains('[') { continue }
+			pending << info
+		}
+	}
+	for pending.len > 0 {
+		info := pending.pop()
+		node := c.a.node(info.node_id)
+		if node.generic_params().len > 0 { continue }
+		body := c.collect_body_with_generic_detection(node, info.module, c.imports(info.import_context), true)
+		if body.uses_generics { return true }
+		mut callees := c.tc.direct_dependencies(int(info.node_id))
+		callees << body.calls
+		for callee in callees {
+			last_info := c.fn_decls[callee] or { continue }
+			callee_info := markused_alias_decl_info(callee, last_info, info.module, fn_decl_lists)
+			if !seen[int(callee_info.node_id)] {
+				seen[int(callee_info.node_id)] = true
+				pending << callee_info
+			}
 		}
 	}
 	return false

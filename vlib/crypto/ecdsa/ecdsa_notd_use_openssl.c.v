@@ -59,6 +59,13 @@ module ecdsa
 
 #flag -I@VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include/everest/kremlib
 
+// Let the linker drop the unused functions, like net.mbedtls does.
+$if linux && prod {
+	#flag -ffunction-sections
+	#flag -fdata-sections
+	#flag -Wl,--gc-sections
+}
+
 #flag @VEXEROOT/thirdparty/mbedtls/library/aes.o
 
 #flag @VEXEROOT/thirdparty/mbedtls/library/aesce.o
