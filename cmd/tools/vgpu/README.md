@@ -184,6 +184,8 @@ build defines. Use explicit input files when other build selectors are needed.
   sorted in place. Values can be integers, booleans, strings, enums, structs
   or dynamic arrays of these types. A map can also store channels of integers, booleans
   or strings, as in `map[u64]chan bool`. Read-only map arguments accept `&map[K]V`.
+  Single-level maps with these four key types can store arrays of struct references, as in
+  `map[u64][]&Entry`. Outside `unsafe`, use an `if` guard or an `or` fallback for these lookups.
   A struct field can store a read-only map reference with an `unsafe { nil }` default.
   Check it with `isnil(g.used_fns)` before indexing through `(*g.used_fns)[name]`.
   A single-level map with integer, boolean, string or `[]int` values can use an integer alias

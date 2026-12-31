@@ -453,6 +453,9 @@ enum ValueType {
     MapListBase = MapArrayFlag + 256, MapListEnd = MapListBase + 4 * 512,
     // A second array dimension needs only the scalar element tag.
     MapRowsBase = MapListEnd,
+    // The upper half of each scalar and scalar-array range is unused.
+    // Together they hold 16-bit record ids for maps of reference arrays.
+    MapRefListFlag = 1 << 15,
     SumRefMap = NestedMapBase + 4 * MapSpan, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasKeyMap = AliasMap + 4 * SumBase,
     // Scalar map values never use CStr. Reuse that tag for alias keys with named values.
@@ -657,6 +660,9 @@ GPU uint handle_payload(uint t) {
     return (value & 0x40000 ? ArrayUnit : 0) + base + (value & 65535);
 }
 
+static_assert(I32MapEnd - MapBase <= MapRefListFlag &&
+              MapRowsBase + 256 <= MapArrayFlag + MapRefListFlag, "map type overlap");
+
 // Four key kinds share a value layout. The low 16 bits hold the scalar
 // type or declaration id. The next three bits describe the value shape.
 // Each outer key kind reserves a full MapSpan for its inner map, so
@@ -705,6 +711,10 @@ GPU_NOINLINE uint map_value(Input b, uint type) {
     if (type >= SumRefMap) return SumRef + sum_id(type);
     if (type >= NestedMapBase) return MapBase + (type - NestedMapBase) % MapSpan;
     uint value = (type - MapBase) % MapKeyUnit;
+    if (value < MapRecordFlag && (value & MapRefListFlag)) {
+        uint id = ((value & MapArrayFlag) >> 1) | (value & (MapRefListFlag - 1));
+        return ArrayUnit + Reference + id;
+    }
     if (value >= MapListBase && value < MapListEnd) {
         uint inner = value - MapListBase;
         return ArrayUnit + MapBase + (inner >> 9) * MapKeyUnit +
@@ -1162,7 +1172,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (word(b, i, "u32")) { i++; return OptionalU32; }
         if (word(b, i, "string")) { i++; return OptionalString; }
     } else if (map && reference) {
-        if (flags >= MapSpan || flags % MapKeyUnit) { i = start; return Void; }
+        if (flags >= MapSpan) { i = start; return Void; }
         i++;
     } else if (rank && reference) {
         // Dynamic arrays store record references in ordinary pointer-sized slots.
@@ -1258,6 +1268,13 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         else { i = start; return Void; }
     }
     if (map) {
+        if (reference && (flags & MapArrayFlag)) {
+            if (!record_ref(type)) { i = start; return Void; }
+            i++;
+            uint id = record_id(type);
+            uint value = MapRefListFlag | ((id & MapRefListFlag) << 1) | (id & (MapRefListFlag - 1));
+            return rank * ArrayUnit + MapBase + (flags - MapArrayFlag) + value;
+        }
         if (integer_alias(type) && (flags >= MapSpan || flags % MapKeyUnit)) type = underlying_integer(type);
         if (sum_ref(type) || record_ref(type) || integer_alias(type)) {
             i++;

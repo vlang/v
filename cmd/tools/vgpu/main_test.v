@@ -6526,6 +6526,62 @@ fn main() {
 	}
 }
 
+fn test_metal_maps_of_record_reference_arrays() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_map_refs_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'closures')
+		root := os.join_path(@VMODROOT, 'vlib', 'v', 'transform')
+		mono := os.read_file(os.join_path(root, 'monomorphize.v'))!
+		src := os.read_file(os.join_path(root, 'transform.v'))!
+		field := src.split_into_lines().filter(it.trim_space().starts_with('specialization_main_type_closures '))
+		assert field.len == 1
+		os.write_file(input, 'module main\n' + source_block(mono, 'struct SpecializationMainTypeClosure {')! +
+			'struct Transformer {\nmut:\n' + field[0] + "
+}
+fn main() {
+	mut t := Transformer{}
+	key := u64(4294967297)
+	mut entries := t.specialization_main_type_closures[key] or { []&SpecializationMainTypeClosure{} }
+	args := [u32(7), u32(11)]
+	mut flags := map[u32]bool{}
+	flags[u32(11)] = true
+	entries << &SpecializationMainTypeClosure{args: args.clone(), types_in_scope: flags.clone()}
+	t.specialization_main_type_closures[key] = entries
+	cached := t.specialization_main_type_closures[key] or { []&SpecializationMainTypeClosure{} }
+	println(cached.len)
+	for entry in cached {
+		println(entry.args[1])
+		println(entry.types_in_scope[u32(11)])
+	}
+	missing := t.specialization_main_type_closures[u64(1)] or { []&SpecializationMainTypeClosure{} }
+	println(missing.len)
+	mut by_name := map[string][]&SpecializationMainTypeClosure{}
+	by_name['found'] = cached
+	if arr := by_name['found'] { println(arr[0].args[0]) }
+	mut by_index := map[int][]&SpecializationMainTypeClosure{}
+	by_index[3] = cached
+	if items := by_index[3] { println(items.len) }
+	mut by_id := map[u32][]&SpecializationMainTypeClosure{}
+	by_id[u32(4)] = cached
+	if list := by_id[u32(4)] { println(list.len) }
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['1', '11', 'true', '0', '7', '1',
+			'1']
+		for bad in ["a := m['missing']", "m['a'] = []&Other{}", "m['a'] = []Item{}"] {
+			os.write_file(input, 'struct Item {} struct Other {} fn main() { mut m := map[string][]&Item{} ' + bad + ' }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpected map access ${bad}'
+		}
+	}
+}
+
 fn test_metal_optional_u32_parameters() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_optional_u32_${os.getpid()}')
