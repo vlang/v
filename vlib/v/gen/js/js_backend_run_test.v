@@ -286,6 +286,16 @@ fn test_js_backend_index_compound_assignment_evaluates_operands_once() ! {
 	assert run.output.trim_space().split_into_lines() == ['index', 'value', '15']
 }
 
+fn test_js_backend_index_integer_division_truncates_once() ! {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('index_div')!
+	defer { os.rmdir_all(root) or {} }
+	source := "fn idx() int { println('index') return 0 }\nfn rhs() int { println('value') return -2 }\nfn main() {\n mut a := [7]\n a[idx()] /= rhs()\n println(a[0])\n}\n"
+	run := js_run_program(root, 'divide.v', source, [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['index', 'value', '-3']
+}
+
 fn test_js_backend_preserves_packed_integer_arrays() {
 	os.find_abs_path_of_executable('node') or { return }
 	root := js_new_fixture_root('packed')!
