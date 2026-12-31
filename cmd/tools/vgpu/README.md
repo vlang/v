@@ -192,6 +192,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   and array or string iteration with an optional index, including `break` and `continue`.
   Three-clause loops such as `for i := 0; i < args.len; i++ { ... }` declare a mutable
   `int` counter. The final clause can increment or decrement that counter with `++` or `--`.
+- Join a `[]string` with a string separator, as in `roots.join('|')`. Joining an empty array
+  produces an empty string. Use `files.sort()` on a mutable `[]string` variable to sort it
+  in place in ascending byte order.
 - Array and string indices and slice bounds accept signed and unsigned integers.
   Bounds checks use the full index width and reject negative indices. For example, handle
   a missing element with `items[i] or { return false }` in a function returning `bool`.
