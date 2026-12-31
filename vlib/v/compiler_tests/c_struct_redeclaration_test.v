@@ -1,14 +1,8 @@
 import os
-import v.tempname
-
-fn c_struct_redecl_fixture_dir(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
-}
+import v.compiler_tests.testdir
 
 fn c_struct_redecl_compile_project(name string, files map[string]string) os.Result {
-	root := c_struct_redecl_fixture_dir('${name}_project')
+	root := testdir.create('v_${name}_project') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	for rel, src in files {
 		path := os.join_path(root, rel)

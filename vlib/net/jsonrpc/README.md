@@ -130,3 +130,7 @@ with `jsonrpc.method_not_found` error
 Both `jsonrpc.Client` and `jsonrpc.Server` support `jsonrpc.Interceptors` - the collection of 
 on event handlers. There is an implementation of all supported interceptors called 
 `jsonrpc.LoggingInterceptor`.
+
+Use `server.is_interceptor_enabled[jsonrpc.RequestInterceptor]()` to check whether the server
+has any request callbacks. Use the callback type for the event you want to check.
+An unregistered or unsupported type returns `false`.

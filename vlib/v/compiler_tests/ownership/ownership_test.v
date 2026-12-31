@@ -4208,6 +4208,26 @@ fn main() {
 
 fn test_ownership_accepts_scoped_borrow_and_return_programs() {
 	check_ownership_module_acceptances('scoped_borrow_and_return_acceptances', [
+		OwnershipModuleCase{'function_defer_inner_scalar', '
+fn identity[T](value T) T {
+	return value
+}
+
+fn main() {
+	mut x := 0
+	{
+		a := identity(1)
+		defer(fn) {
+			x = a
+		}
+	}
+	{
+		other := 2
+		assert other == 2
+	}
+	assert x == 0
+}
+'},
 		OwnershipModuleCase{'function_defer_return_branch_does_not_leak', "
 fn main() {
 	cond := false
@@ -7810,6 +7830,75 @@ fn main() {
 	assert run.output.trim_space() == "['absabsabs', 'modmodmod']", run.output
 }
 
+fn test_autofree_interface_str_borrows_header() {
+	name := 'autofree_interface_str_header'
+	result := run_autofree_check(ownership_compiler, name, "
+interface Shape {
+	str() string
+}
+
+struct Square {
+	side int
+}
+
+fn (s Square) str() string {
+	return if s.side == 2 { 'square' } else { 'other' }
+}
+
+fn describe(shape Shape) string {
+	n := shape.str()
+	return n
+}
+
+fn main() {
+	println(describe(Square{2}))
+}
+")
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c'))!
+	body := generated_fn_body(generated, 'main__describe(Shape shape) {')
+	assert !body.contains('memdup('), body
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'square', run.output
+}
+
+fn test_autofree_keeps_fresh_row_buffers() {
+	name := 'autofree_fresh_row_buffers'
+	result := run_autofree_check(ownership_compiler, name, '
+fn fresh_rows(n int) {
+	mut rows := [][]rune{len: 2, init: []rune{cap: n + index}}
+	assert rows[0].cap == n
+	assert rows[1].cap == n + 1
+	rows[0] << rune(65)
+	assert rows[0].len == 1
+	assert rows[1].len == 0
+	assert rows[0].data != rows[1].data
+}
+
+fn copied_rows(n int) {
+	source := [n, 2]
+	mut copies := [][]int{len: 2, init: source}
+	copies[0][0] = 7
+	assert copies[1][0] == 1
+	assert source[0] == n
+}
+
+fn main() {
+	fresh_rows(8)
+	copied_rows(1)
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c'))!
+	body := generated_fn_body(generated, 'main__fresh_rows(i64 n) {')
+	assert !body.contains('array__clone('), body
+	entry := generated_fn_body(generated, 'main__copied_rows(i64 n) {')
+	assert entry.count('array__clone(') == 1, entry
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+}
+
 fn test_autofree_frees_locals_read_for_their_length() {
 	v_bin := ownership_compiler
 	name := 'autofree_local_length_reads'
@@ -8321,6 +8410,10 @@ import net.http
 
 fn main() {
 	url := "https://example.com".to_owned()
+	body := "hello".to_owned()
+	req := http.new_request(.post, url, body)
+	assert req.url == url
+	assert req.data == body
 	_ := http.get(url) or { http.Response{} }
 	assert url.len > 0
 }
@@ -8334,6 +8427,15 @@ fn main() {
 	assert text.len == 3
 	formatted := term.format(text, "\\x1b[1m", "\\x1b[0m")
 	assert text.len == 3
+	assert term.italic(text).len > text.len
+	assert term.strikethrough(text).len > text.len
+	assert term.bg_red(text).len > text.len
+	assert term.bright_blue(text).len > text.len
+	assert term.bright_bg_green(text).len > text.len
+	assert term.rgb(1, 2, 3, text).len > text.len
+	assert term.bg_hex(255, text).len > text.len
+	assert term.highlight_command(text).len > text.len
+	assert text == "one"
 	assert styled.len >= text.len
 	assert formatted.len >= text.len
 }

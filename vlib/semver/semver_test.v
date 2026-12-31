@@ -57,6 +57,7 @@ const coerce_to_test = [
 	TestCoerce{'1.2', '1.2.0'},
 	TestCoerce{'1', '1.0.0'},
 	TestCoerce{'1-alpha', '1.0.0-alpha'},
+	TestCoerce{'1.3-RC1-b2', '1.3.0-RC1-b2'},
 	TestCoerce{'1+meta', '1.0.0+meta'},
 	TestCoerce{'1-alpha+meta', '1.0.0-alpha+meta'},
 ]

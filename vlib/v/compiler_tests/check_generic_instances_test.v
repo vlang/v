@@ -62,8 +62,7 @@ fn main() {
 
 fn test_required_fields_in_empty_generic_struct_literals() {
 	mut checks := generic_literal_checks
-	zero_source := required_field_program.replace('return T{}', 'return $zero(T)')
-	zero := spawn compile_generic_program('explicit_generic_zero', zero_source, ['run'])
+	zero := spawn run_generic_literal_case('explicit_zero')
 	results := checks.get()
 	valid := zero.wait()
 	for result in results {
@@ -175,9 +174,9 @@ fn test_specialized_struct_spreads_reject_invalid_overrides_and_sources() {
 	}
 }
 
-fn test_specialized_struct_literals_preserve_defaults_spreads_and_options() {
-	result := compile_generic_program('struct_literal_values', '
-struct Config {
+// Keep the defaults and option checks on a different type from the explicit zero case.
+const literal_values_program = '
+struct ValueConfig {
 	name string @[required]
 	count int = 42
 }
@@ -198,22 +197,19 @@ fn present_default[T]() ?T {
 	return $zero(T)
 }
 
-fn main() {
-	base := config[Config]("name")
+fn check_values() {
+	base := config[ValueConfig]("name")
 	assert base.count == 42
 	updated := with_count(base, 9)
 	assert updated.name == base.name
 	assert updated.count == 9
 	assert optional[User]() == none
-	present := present_default[Config]() or { panic("missing value") }
+	present := present_default[ValueConfig]() or { panic("missing value") }
 	assert present.count == 42
 }
-', ['run'])
-	assert result.exit_code == 0, result.output
-}
+'
 
-fn test_specialized_literals_in_comptime_for_and_callback_iteration() {
-	valid := '
+const literal_callback_program = '
 struct Item { count int }
 fn make[T]() T {
 	\u0024for field in T.fields { return T{count: 3} }
@@ -225,9 +221,52 @@ fn sum[T](items []T) int {
 	for item in get() { total += item.count }
 	return total
 }
-fn main() { assert sum([make[Item]()]) == 3 }
+fn check_callback() { assert sum([make[Item]()]) == 3 }
 '
-	run := spawn compile_generic_program('deferred_literal_callback', valid, ['run'])
+
+const generic_literal_dir = os.join_path(os.vtmp_dir(), 'v_generic_literal_values_${os.getpid()}')
+
+const generic_literal_bin = os.join_path(generic_literal_dir, 'program' + $if windows { '.exe' } $else { '' })
+
+// Build on first use and run each case in its own process.
+const generic_literal_build = sync.new_lazy_lock[os.Result](fn () os.Result {
+	os.mkdir_all(generic_literal_dir) or { panic(err) }
+	path := os.join_path(generic_literal_dir, 'main.v')
+	zero := required_field_program.replace('return T{}', 'return $zero(T)').replace_once('fn main()', 'fn check_zero()')
+	source := generic_prelude + zero + literal_values_program + literal_callback_program + '
+fn main() {
+	match arguments()[1] {
+		"explicit_zero" { check_zero() }
+		"values" { check_values() }
+		"callback" { check_callback() }
+		else { panic("unknown generic literal case") }
+	}
+}
+'
+	os.write_file(path, source) or { panic(err) }
+	return os.exec([@VEXE, '-nocolor', '-o', generic_literal_bin, path])
+})
+
+fn testsuite_end() {
+	os.rmdir_all(generic_literal_dir) or {}
+}
+
+fn run_generic_literal_case(name string) os.Result {
+	mut build := generic_literal_build
+	result := build.get()
+	if result.exit_code != 0 {
+		return result
+	}
+	return os.exec([generic_literal_bin, name])
+}
+
+fn test_specialized_struct_literals_preserve_defaults_spreads_and_options() {
+	result := run_generic_literal_case('values')
+	assert result.exit_code == 0, result.output
+}
+
+fn test_specialized_literals_in_comptime_for_and_callback_iteration() {
+	run := spawn run_generic_literal_case('callback')
 	invalid := '
 struct Item { count int }
 fn make[T]() T {
@@ -381,25 +420,40 @@ const invalid_method_programs = {
 	'smartcast_method_param':    "struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label[U](u U) string {\n\treturn u.name + b.v.str()\n}\n\ntype Sum = Box[int] | string\n\nfn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { s.label(1) }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
 }
 
-fn check_generic_methods(group string, programs map[string]string) os.Result {
+fn check_generic_methods(group string, programs map[string]string, flags ...string) os.Result {
 	dir := os.join_path(os.vtmp_dir(), 'v_generic_method_${group}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	write_concrete_instance_fixtures(dir, programs, 'fn main() {\n}\n')
-	return os.exec([@VEXE, '-nocolor', '-check', dir])
+	return os.exec([@VEXE, '-nocolor', '-check', ...flags, dir])
 }
 
 const invalid_method_check = sync.new_lazy_lock[os.Result](fn () os.Result {
-	return check_generic_methods('errors', invalid_method_programs)
+	// Each receiver must request its own label specialization. Sharing Box[int]
+	// would let one successful narrowing hide a missed instance in another file.
+	mut sources := invalid_method_programs.clone()
+	for i, name in smartcast_receiver_bodies.keys() {
+		body := box_with_label + smartcast_receiver_bodies[name]
+		sources[name] = body.replace_each(['Box', 'Box${i}', 'Sum', 'Sum${i}', 'Holder', 'Holder${i}',
+			'f(', 'f${i}('])
+	}
+	return check_generic_methods('errors', sources, '-message-limit', '100')
 })
 
-fn assert_generic_method_error(file string, expected string) {
+fn generic_method_errors() os.Result {
 	mut check := invalid_method_check
 	res := check.get()
 	assert res.exit_code == 1, res.output
-	assert error_lines(res.output, file) == [expected], res.output
-	files := invalid_method_programs.keys().map(it + '.v')
+	mut names := invalid_method_programs.keys()
+	names << smartcast_receiver_bodies.keys()
+	files := names.map(it + '.v')
 	assert error_lines(res.output) == error_lines(res.output, ...files), res.output
+	return res
+}
+
+fn assert_generic_method_error(file string, expected string) {
+	res := generic_method_errors()
+	assert error_lines(res.output, file) == [expected], res.output
 }
 
 // Assigning through the immutable receiver of a method of a generic struct is
@@ -515,40 +569,28 @@ struct Holder {
 
 '
 
+const smartcast_receiver_bodies = {
+	'match_arm':     "fn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { s.label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+	'mut_match_arm': "fn f(mut s Sum) string {\n\treturn match mut s {\n\t\tBox[int] { s.label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tmut s := Sum('a')\n\tprintln(f(mut s))\n}\n"
+	'if_is':         "fn f(s Sum) string {\n\tif s is Box[int] {\n\t\treturn s.label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+	'field':         "fn f(h Holder) string {\n\treturn match h.s {\n\t\tBox[int] { h.s.label() }\n\t\tstring { h.s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Holder{ s: Sum('a') }))\n}\n"
+	'paren':         "fn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { (s).label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+	'nested_paren':  "fn f(h Holder) string {\n\tif h.s is Box[int] {\n\t\treturn ((h.s)).label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Holder{ s: Sum('a') }))\n}\n"
+	'none_guard':    "fn f(b ?Box[int]) string {\n\tif b != none {\n\t\treturn b.label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(none))\n}\n"
+	// The narrowing after a guard that returns, and that of a captured value,
+	// are not found from the enclosing blocks: the checker records them.
+	'not_is_guard':  "fn f(s Sum) string {\n\tif s !is Box[int] {\n\t\treturn ''\n\t}\n\treturn s.label()\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+	'closure':       "fn f(s Sum) string {\n\tif s is Box[int] {\n\t\tg := fn [s] () string {\n\t\t\treturn s.label()\n\t\t}\n\t\treturn g()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+}
+
 // A check monomorphizes the tree as it was parsed. There a smartcast receiver is
 // still the sum type or the option, which the method of the variant does not
 // belong to: only what the checker narrowed it to tells which instance it asks for.
 fn test_an_instance_asked_for_by_a_smartcast_receiver_is_reported() {
-	bodies := {
-		'match_arm':     "fn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { s.label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
-		'mut_match_arm': "fn f(mut s Sum) string {\n\treturn match mut s {\n\t\tBox[int] { s.label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tmut s := Sum('a')\n\tprintln(f(mut s))\n}\n"
-		'if_is':         "fn f(s Sum) string {\n\tif s is Box[int] {\n\t\treturn s.label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
-		'field':         "fn f(h Holder) string {\n\treturn match h.s {\n\t\tBox[int] { h.s.label() }\n\t\tstring { h.s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Holder{ s: Sum('a') }))\n}\n"
-		'paren':         "fn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { (s).label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
-		'nested_paren':  "fn f(h Holder) string {\n\tif h.s is Box[int] {\n\t\treturn ((h.s)).label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Holder{ s: Sum('a') }))\n}\n"
-		'none_guard':    "fn f(b ?Box[int]) string {\n\tif b != none {\n\t\treturn b.label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(none))\n}\n"
-		// The narrowing after a guard that returns, and that of a captured value,
-		// are not found from the enclosing blocks: the checker records them.
-		'not_is_guard':  "fn f(s Sum) string {\n\tif s !is Box[int] {\n\t\treturn ''\n\t}\n\treturn s.label()\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
-		'closure':       "fn f(s Sum) string {\n\tif s is Box[int] {\n\t\tg := fn [s] () string {\n\t\t\treturn s.label()\n\t\t}\n\t\treturn g()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
-	}
-	dir := os.join_path(os.vtmp_dir(), 'v_smartcast_receivers_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	// Each receiver must request its own label specialization. Sharing Box[int]
-	// would let one successful narrowing hide a missed instance in another file.
-	mut sources := map[string]string{}
-	for i, name in bodies.keys() {
-		sources[name] = (box_with_label + bodies[name]).replace_each(['Box', 'Box${i}', 'Sum',
-			'Sum${i}', 'Holder', 'Holder${i}', 'f(', 'f${i}('])
-	}
-	write_concrete_instance_fixtures(dir, sources, 'fn main() {\n}\n')
-	res := os.exec([@VEXE, '-nocolor', '-check', '-message-limit', '100', dir])
-	assert res.exit_code == 1, res.output
-	for name, _ in bodies {
+	res := generic_method_errors()
+	for name, _ in smartcast_receiver_bodies {
 		assert error_lines(res.output, '${name}.v') == ['15:13: `int` has no property `name`'], '${name}: ${res.output}'
 	}
-	assert error_lines(res.output).len == bodies.len, res.output
 }
 
 fn test_a_method_with_its_own_parameter_on_a_smartcast_receiver_is_reported() {

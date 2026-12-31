@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_inferred_generic_const_return_has_concrete_global_type() {
-	dir := os.join_path(os.vtmp_dir(), 'v_generic_const_global_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_generic_const_global')!
 	defer { os.rmdir_all(dir) or {} }
 	source := os.join_path(dir, 'v_generic_const_global_input.v')
 	os.write_file(source,

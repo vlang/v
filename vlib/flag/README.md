@@ -98,7 +98,8 @@ specify with special field attributes. The matching is done in the following way
   * Fields with the attribute `@[only: n]` will only match if the short flag `-n` is provided.
   * Fields with the attribute `@[long: my_name]` will match the flag `--my-name`.
 2. Match a field's short identifier, if specified.
-  * Short identifiers are specified using `@[short: n]`
+  * Use `@[short: n]` for a single-character alias. If the alias is too long,
+    `to_struct` reports the invalid alias and the field that declares it.
   * To map a field *solely* to a short flag use `@[only: n]`
   * Short flags that repeats is mapped to fields via the attribute `@[repeats]`
 

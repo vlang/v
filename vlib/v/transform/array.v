@@ -568,7 +568,7 @@ fn (mut t Transformer) lower_array_init_to_runtime(id NodeId, node Node) NodeId 
 	mut assign_value := init_expr
 	clean_elem_type := t.normalize_type_alias(elem_type)
 	clean_elem_type_shape := source_type_shape(clean_elem_type)
-	if clean_elem_type_shape.has(.array_type) {
+	if clean_elem_type_shape.has(.array_type) && !t.array_init_has_independent_row(init_expr_id, init_expr) {
 		if !t.expr_can_take_address(assign_value) {
 			value_name := t.new_temp('arr_init_val')
 			loop_body << t.make_decl_assign_typed(value_name, assign_value, clean_elem_type)
@@ -588,6 +588,19 @@ fn (mut t Transformer) lower_array_init_to_runtime(id NodeId, node Node) NodeId 
 	result := t.make_ident(tmp_name)
 	t.annotate(result, array_of(elem_type))
 	return result
+}
+
+// The fill loop evaluates its initializer once per row. A constructor or a
+// clone already inserted for a borrowed source supplies independent storage.
+fn (t &Transformer) array_init_has_independent_row(source NodeId, value NodeId) bool {
+	if source < 0 || isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree {
+		return false
+	}
+	if t.a.node(source).kind == .array_init { return true }
+	expr := t.a.node(t.unwrap_parens(value))
+	if !is_call(expr) || expr.children_count == 0 { return false }
+	callee := t.first_child_node(expr)
+	return callee.kind == .ident && callee.value in ['array__clone', 'array__clone_to_depth']
 }
 
 // enum_nonzero_default_value is the default value of an enum, its first member, like the
@@ -762,7 +775,10 @@ fn (mut t Transformer) transform_owned_array_literal_element_from_source(elem_id
 	}
 	// Index substitution creates nodes without the checker's ownership decisions.
 	// Consult the original initializer while cloning the substituted runtime value.
-	return t.clone_borrowed_storage_projection(source_id, value, elem_type_id)
+	// The elements, not the array's own type, decide `T` when a generic call that takes
+	// the array is inferred again, so they must be values.
+	return t.clone_borrowed_storage_projection(source_id, t.load_pointer_storage(value, elem_type_id),
+		elem_type_id)
 }
 
 fn (mut t Transformer) owned_reference_for_type(id NodeId, typ u32) ?NodeId {
@@ -796,8 +812,25 @@ fn (mut t Transformer) lower_array_literal_to_runtime(id NodeId, node Node) Node
 	if !is_array_type(array_type) { return id }
 	elem_type := raw_base(array_type)
 	if t.array_literal_can_emit_direct(node) { return id }
+	return t.build_runtime_array_literal(node, array_type, elem_type)
+}
+
+fn (mut t Transformer) build_runtime_array_literal(node Node, array_type u32, elem_type u32) NodeId {
 	tmp_name := t.new_temp(arr_lit_temp_prefix)
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, t.make_array_new_call(elem_type, t.make_int_literal(0), t.make_int_literal(node.children_count)), array_type)
+	// Propagation can leave the literal partially filled. Use the same cleanup
+	// order as struct field copies, including when the two literals nest.
+	copy_start := t.partial_field_copies.len
+	track := !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+		&& t.fixed_array_literal_needs_ordered_temps(node)
+	if track {
+		t.partial_field_copies << PartialFieldCopy{
+			fn_name:      t.cur_fn_name
+			name:         tmp_name
+			typ:          array_type
+			array_buffer: true
+		}
+	}
 	for i in 0 .. node.children_count {
 		elem_id := t.child(node, i)
 		elem := t.node_value(elem_id)
@@ -808,11 +841,25 @@ fn (mut t Transformer) lower_array_literal_to_runtime(id NodeId, node Node) Node
 		value_name := t.new_temp(arr_val_temp_prefix)
 		value := t.transform_array_literal_element_isolated(elem_id, elem_type)
 		t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type)
+		// An earlier local is still cleaned up by its own propagation snapshot.
+		// Only independent temporaries need a separate element drop.
+		if track && i + 1 < node.children_count
+			&& (t.borrowed_projection_clone_required(elem_id, elem_type)
+				|| t.tc.ownership_fresh_argument(elem_id, t.autofree_generic_return_spec(elem_id, false))) {
+			t.partial_field_copies << PartialFieldCopy{
+				fn_name: t.cur_fn_name
+				name:    value_name
+				typ:     elem_type
+			}
+		}
 		call := t.make_call_typed('array_push', [
 			t.make_prefix(.amp, t.make_ident(tmp_name)),
 			t.make_prefix(.amp, t.make_ident(value_name)),
 		], flat.source_type_void)
 		t.pending_stmts << t.make_expr_stmt(call)
+	}
+	if track {
+		t.partial_field_copies.trim(copy_start)
 	}
 	return t.make_ident_typed(tmp_name, array_type)
 }
@@ -1090,25 +1137,7 @@ fn (mut t Transformer) transform_array_literal_for_type(id NodeId, node Node, ta
 		}
 		return t.make_array_literal_typed(values, array_type)
 	}
-	tmp_name := t.new_temp(arr_lit_temp_prefix)
-	t.pending_stmts << t.make_decl_assign_typed(tmp_name, t.make_array_new_call(elem_type, t.make_int_literal(0), t.make_int_literal(node.children_count)), array_type)
-	for i in 0 .. node.children_count {
-		elem_id := t.child(node, i)
-		elem := t.node_value(elem_id)
-		if elem.kind == .prefix && elem.value == '...' && elem.children_count > 0 {
-			t.append_array_literal_spread(tmp_name, t.first_child(elem), array_type, elem_type)
-			continue
-		}
-		value_name := t.new_temp(arr_val_temp_prefix)
-		value := t.transform_array_literal_element_isolated(elem_id, elem_type)
-		t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type)
-		call := t.make_call_typed('array_push', [
-			t.make_prefix(.amp, t.make_ident(tmp_name)),
-			t.make_prefix(.amp, t.make_ident(value_name)),
-		], flat.source_type_void)
-		t.pending_stmts << t.make_expr_stmt(call)
-	}
-	return t.make_ident_typed(tmp_name, array_type)
+	return t.build_runtime_array_literal(node, array_type, elem_type)
 }
 
 fn (mut t Transformer) transform_fixed_array_literal_for_type(_id NodeId, node Node, target_type_id u32) ?NodeId {
@@ -1127,7 +1156,8 @@ fn (mut t Transformer) transform_fixed_array_literal_for_type(_id NodeId, node N
 		elem_id := t.child(node, i)
 		outer := t.begin_isolated_pending()
 		transformed := t.transform_expr_for_type(elem_id, elem_type)
-		value := t.clone_borrowed_storage_projection(elem_id, transformed, elem_type)
+		value := t.clone_borrowed_storage_projection(elem_id, t.load_pointer_storage(transformed, elem_type),
+			elem_type)
 		t.end_isolated_pending(outer)
 		if ordered_temps {
 			tmp_name := t.new_temp('fixed_arr_val')
@@ -1801,19 +1831,44 @@ fn (mut t Transformer) try_lower_optional_array_append_stmt(_node Node, lhs_id N
 
 fn (mut t Transformer) clone_borrowed_array_append_value(source_id NodeId, value NodeId, elem_type_id u32) NodeId {
 	if !t.array_append_clones_borrowed_value(source_id, elem_type_id) { return value }
-	return t.make_borrowed_read_clone(source_id, value, elem_type_id, true)
+	return t.make_borrowed_read_clone(source_id, value, elem_type_id)
+}
+
+// borrowed_read_clone_type returns the type of the copy of `value` that a target of type
+// `typ_id` needs. `x.err = m` converts the struct `m` to an `IError` after the copy, so the
+// copy has the type of the struct.
+fn (t &Transformer) borrowed_read_clone_type(source_id NodeId, value NodeId, typ_id u32) u32 {
+	if isnil(t.tc)
+		|| t.trimmed_alias_type(typ_id) !in [transform_identity_ierror,
+			transform_identity_builtin_ierror] {
+		return typ_id
+	}
+	source_type_id := t.node_type(source_id)
+	struct_type_id := t.trim_pointer_type(source_type_id)
+	if types.unalias_type(t.tc.parse_type(struct_type_id)) is types.Struct
+		&& t.node_type(value) == source_type_id {
+		return struct_type_id
+	}
+	return typ_id
 }
 
 // make_borrowed_read_clone clones `value`, which `source_id` reads. A read that
 // copy_generic_string_params marked, or an argument that a call stores, shares string literals
 // instead of copying them.
-fn (mut t Transformer) make_borrowed_read_clone(source_id NodeId, value NodeId, typ_id u32, allow_method bool) NodeId {
+fn (mut t Transformer) make_borrowed_read_clone(source_id NodeId, value NodeId, typ_id u32) NodeId {
+	clone_type_id := t.borrowed_read_clone_type(source_id, value, typ_id)
+	if clone_type_id != typ_id && !t.compiler_default_clone_type_needs_work(clone_type_id) {
+		return value
+	}
+	// The type's own `clone()` can't copy its receiver by calling itself.
+	in_own_clone := t.cur_fn_name.ends_with('.clone') && !isnil(t.tc)
+		&& t.tc.ownership_copies_own_clone_receiver_fields(t.cur_fn_decl_idx, source_id, t.tc.parse_type(clone_type_id))
 	old_shares_literals := t.clone_shares_literals
 	t.clone_shares_literals = !isnil(t.tc) && t.tc.generated_read_shares_literals(source_id)
 	cloned := if hit := t.map_lookup_hit(value) {
-		t.clone_map_lookup_hit(value, typ_id, hit, allow_method)
+		t.clone_map_lookup_hit(value, clone_type_id, hit, !in_own_clone)
 	} else {
-		t.make_compiler_default_borrowed_clone_value(value, typ_id, allow_method)
+		t.make_compiler_default_borrowed_clone_value(value, clone_type_id, !in_own_clone)
 	}
 	t.clone_shares_literals = old_shares_literals
 	return cloned
@@ -1892,7 +1947,7 @@ fn (mut t Transformer) clone_borrowed_projection(source_id NodeId, value NodeId,
 	// Passing a value of an embedding type where the embedded type is expected
 	// is an implicit upcast at the C boundary. Project to the embedded field
 	// first, or the clone reads the derived struct as the embedded one.
-	mut value_id := value
+	mut value_id := t.load_pointer_storage(value, typ_id)
 	source_type_id := t.node_type(source_id)
 	if t.trim_pointer_type(source_type_id) != t.trim_pointer_type(typ_id) {
 		if projected := t.embedded_receiver_base_for_type(value_id, source_type_id, typ_id) {
@@ -1905,10 +1960,7 @@ fn (mut t Transformer) clone_borrowed_projection(source_id NodeId, value NodeId,
 			return cloned
 		}
 	}
-	// The type's own `clone()` can't copy its receiver by calling itself.
-	in_own_clone := t.cur_fn_name.ends_with('.clone')
-		&& t.tc.ownership_copies_own_clone_receiver_fields(t.cur_fn_decl_idx, source_id, t.tc.parse_type(typ_id))
-	return t.make_borrowed_read_clone(source_id, value_id, typ_id, !in_own_clone)
+	return t.make_borrowed_read_clone(source_id, value_id, typ_id)
 }
 
 // A fixed-array slice already receives an independent clone at this boundary.
@@ -1960,7 +2012,18 @@ fn (mut t Transformer) clone_borrowed_storage_projection(source_id NodeId, value
 		return t.clone_owned_array_storage_value_with_pointer_borrow(value, typ_id,
 			t.array_storage_source_is_mut_param(source_id), true)
 	}
-	return t.clone_owned_array_storage_value(value, typ_id, t.array_storage_source_is_mut_param(source_id))
+	copy_value := t.array_storage_source_is_mut_param(source_id)
+		|| t.autofree_copies_borrowed_storage(source_id, typ_id)
+	return t.clone_owned_array_storage_value(value, typ_id, copy_value)
+}
+
+// autofree_copies_borrowed_storage reports whether autofree must copy a borrowed element that
+// the checker marked, such as `old` in `if old := m[1] { m[2] = old }`. A copy of only the slice
+// views would share its buffer. A type without a compatible clone keeps sharing it.
+fn (t &Transformer) autofree_copies_borrowed_storage(source_id NodeId, typ_id u32) bool {
+	return !isnil(t.tc) && t.tc.autofree_mode && t.tc.ownership_expr_clones_borrowed_storage(source_id)
+		&& !is_pointer_type(t.comptime_normalize_type_alias_chain(typ_id))
+		&& t.tc.ownership_default_clone_missing_method(t.tc.parse_type(typ_id)) == none
 }
 
 // Mutable array parameters also borrow through option/result and sum wrappers,
@@ -2443,7 +2506,7 @@ fn (mut t Transformer) clone_borrowed_assignment_value(source_id NodeId, value N
 		|| !t.compiler_default_clone_type_needs_work(typ_id) {
 		return cloned
 	}
-	return t.make_borrowed_read_clone(source_id, value, typ_id, true)
+	return t.make_borrowed_read_clone(source_id, value, typ_id)
 }
 
 // clean_array_append_lhs_type transforms clean array append lhs type data for transform.
@@ -2707,7 +2770,7 @@ fn (mut t Transformer) pushed_local_copy(value_id NodeId, elem_type_id u32) Node
 	copy_name := t.new_temp(arr_val_temp_prefix)
 	t.set_var_type(copy_name, elem_type_id)
 	t.pending_stmts << t.make_decl_assign_typed(copy_name, t.make_borrowed_read_clone(address_id, source,
-		elem_type_id, true), elem_type_id)
+		elem_type_id), elem_type_id)
 	return t.make_prefix(.amp, t.make_ident_typed(copy_name, elem_type_id))
 }
 

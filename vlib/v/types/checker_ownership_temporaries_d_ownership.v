@@ -1175,8 +1175,13 @@ fn (tc &TypeChecker) ownership_result_payload_is_unknown(typ u32) bool {
 // return proof is generic. The checker marks a borrowed value to be cloned in the
 // template, but an instance can lose that mark and return the borrowed value itself.
 fn (tc &TypeChecker) ownership_proof_is_in_generic_body(visiting []flat.NodeId) bool {
-	if visiting.len == 0 { return false }
-	for param in tc.infer_decl_generic_param_ids(*tc.a.node(visiting.last())) {
+	return visiting.len > 0 && tc.ownership_decl_is_generic(*tc.a.node(visiting.last()))
+}
+
+// ownership_decl_is_generic reports a generic function or a method of a generic type. An instance
+// of it can return a borrowed value that the body of another function copies.
+fn (tc &TypeChecker) ownership_decl_is_generic(decl flat.Node) bool {
+	for param in tc.infer_decl_generic_param_ids(decl) {
 		// A lifetime parameter makes no instances.
 		if !flat.source_type_name(param).starts_with('^') { return true }
 	}
@@ -1287,7 +1292,7 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 	}
 	if !tc.ownership_type_requires_destruction(typ) { return true }
 	// typ is the payload of an option or result.
-	if node.kind in [.ident, .selector, .index] && tc.ownership_expr_is_borrowed_projection(id)
+	if node.kind in [.ident, .selector, .index, .as_expr] && tc.ownership_expr_is_borrowed_projection(id)
 		&& tc.ownership_copy_can_be_dropped(typ) && !tc.ownership_proof_is_in_generic_body(visiting) {
 		return true
 	}
@@ -1824,6 +1829,24 @@ fn (tc &TypeChecker) ownership_param_struct_comparison_reads(node flat.Node, i i
 	index := if node.op in [.gt, .le] { 1 - i } else { i }
 	return tc.ownership_parameter_borrow('${typ.name()}.${op}', index, typ, flat.empty_node,
 		walk.deeper())
+}
+
+// ownership_error_method_returns_copy reports whether `err.msg()` or `err.str()` returns a string
+// that does not use the storage of the error. This applies only if it is true for each type of error.
+pub fn (tc &TypeChecker) ownership_error_method_returns_copy(method string) bool {
+	if method == 'str' { return tc.ownership_fn_returns_fresh_string('IError.str') }
+	if !tc.autofree_mode || tc.ownership == unsafe { nil } { return false }
+	impls := tc.ierror_impl_names()
+	for impl in impls {
+		name := tc.concrete_method_signature_key(impl, method) or { return false }
+		if name in tc.ownership.ownership_fns || tc.ownership.fresh_string_returns[name] {
+			continue
+		}
+		decl := tc.visible_mutation_fn_decl(name, '') or { return false }
+		proof := tc.ownership.temporary_summaries[decl.idx] or { return false }
+		if !proof.independent_result { return false }
+	}
+	return impls.len > 0
 }
 
 // ownership_interface_parameter_borrow reports whether the method `name` of an

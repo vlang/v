@@ -1,11 +1,10 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // Keep the exact separators inside the source. Formatting a declaration
 // would move the comment or collapse the space between && and the lifetime.
 fn test_logical_and_and_double_references_with_ownership() {
-	root := os.join_path(os.vtmp_dir(), 'logical_and_lifetimes_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('logical_and_lifetimes')!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
 	os.write_file(path, "fn deref['a](p &&'a int) int {

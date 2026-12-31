@@ -56,6 +56,9 @@ is written as `RAND()`, and an `IN`/`NOT IN` subquery with `LIMIT` or `OFFSET` i
 in a derived table, since they reject `LIMIT` there. The plan types live in
 `vlib/orm/sqlplan.v`, the renderer in `vlib/orm/sqlrender.v`.
 
+When converting a `SelectConfig` with preloads, `sql_query_from_select` qualifies bare
+`ORDER BY` columns with the base table. It leaves qualified names and function calls intact.
+
 For compound queries, the outer plan’s `ORDER BY`, `LIMIT` and `OFFSET` apply to the combined
 result after all set operations. Ordering and pagination on a right-hand query apply only to
 that query before combining rows. MySQL and MariaDB use parentheses around such queries

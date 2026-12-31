@@ -235,28 +235,58 @@ struct LocalShadowCase {
 	expected []string
 }
 
-fn local_shadow_check_batch(cases []LocalShadowCase) {
-	root := local_shadow_fixture_dir('runtime')
-	defer { os.rmdir_all(root) or {} }
-	mut imports := []string{cap: cases.len}
-	mut calls := []string{cap: cases.len}
-	for case in cases {
+const runtime_names_dir = local_shadow_fixture_dir('runtime')
+
+fn testsuite_end() {
+	os.rmdir_all(runtime_names_dir) or {}
+}
+
+// Either test can build the program first. Keep its C for the imported constant checks.
+fn runtime_names_binary() !string {
+	root := runtime_names_dir
+	exe := os.join_path(root, 'prog') + $if windows { '.exe' } $else { '' }
+	if os.is_file(exe) {
+		return exe
+	}
+	mut imports := ['import strconv']
+	mut calls := ["\t\t'builtin_const' { check_builtin_const() }"]
+	for case in local_shadow_cases {
 		dir := os.join_path(root, case.name)
-		os.mkdir(dir) or { panic(err) }
+		os.mkdir_all(dir)!
 		imports << 'import ${case.name}'
 		calls << "\t\t'${case.name}' { ${case.name}.exercise() }"
 		source := 'module ${case.name}\n\n' + case.source
 		os.write_file(os.join_path(dir, 'case.v'), source.replace_once('\nfn main()',
-			'\npub fn exercise()')) or { panic(err) }
+			'\npub fn exercise()'))!
 	}
 	main_v := os.join_path(root, 'main.v')
-	os.write_file(main_v, "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
-		panic(err)
+	os.write_file(main_v, "module main
+
+${imports.join('\n')}
+
+fn check_builtin_const() {
+	n, err := strconv.common_parse_uint2('18446744073709551615', 10, 64)
+	assert err == 0
+	assert n == max_u64
+	println('ok')
+}
+
+fn main() {
+	match arguments()[1] {
+${calls.join('\n')}
+		else { panic('unknown fixture') }
 	}
-	exe := os.join_path(root, 'prog')
+}
+")!
 	compile := os.exec([@VEXE, '-nocache', main_v, '-b', 'c', '-o', exe])
 	assert compile.exit_code == 0, compile.output
-	for case in cases {
+	assert !compile.output.contains('C compilation failed'), compile.output
+	return exe
+}
+
+fn test_local_runtime_names() {
+	exe := runtime_names_binary()!
+	for case in local_shadow_cases {
 		run := os.exec([exe, case.name])
 		assert run.exit_code == 0, '${case.name}: ${run.output}'
 		lines := run.output.trim_space().split('\n').map(it.trim_space())
@@ -264,9 +294,8 @@ fn local_shadow_check_batch(cases []LocalShadowCase) {
 	}
 }
 
-fn test_local_runtime_names() {
-	local_shadow_check_batch([
-		LocalShadowCase{'slice_parameter', 'struct Arg {
+const local_shadow_cases = [
+	LocalShadowCase{'slice_parameter', 'struct Arg {
 	values []int
 	cols   int
 }
@@ -280,11 +309,11 @@ fn main() {
 	println(slice_of(a))
 }
 ', ['[1, 2]']},
-		// Wherever such a local is introduced, the name it is declared under has to be the
-		// name the body will go on using. An if guard, an if guard over several values, a
-		// multi-return declaration and a smartcast each introduce one, and each of them once
-		// wrote the declaration through the plain name while the body read the renamed one.
-		LocalShadowCase{'bindings', 'struct Box {
+	// Wherever such a local is introduced, the name it is declared under has to be the
+	// name the body will go on using. An if guard, an if guard over several values, a
+	// multi-return declaration and a smartcast each introduce one, and each of them once
+	// wrote the declaration through the plain name while the body read the renamed one.
+	LocalShadowCase{'bindings', 'struct Box {
 	n int
 }
 
@@ -335,10 +364,10 @@ fn main() {
 	println(from_smartcast(Shape(Box{ n: 9 })))
 }
 ', ['5', '7', '3', '9']},
-		// A deferred closure reads the local through a slot declared at the top of the
-		// function, and that slot is the local: it has to carry the same name every read of
-		// it uses, or the reads inside the closure name something that was never declared.
-		LocalShadowCase{'deferred_binding', 'fn with_defer() {
+	// A deferred closure reads the local through a slot declared at the top of the
+	// function, and that slot is the local: it has to carry the same name every read of
+	// it uses, or the reads inside the closure name something that was never declared.
+	LocalShadowCase{'deferred_binding', 'fn with_defer() {
 	array := 1
 	defer(fn) {
 		println(array)
@@ -350,12 +379,12 @@ fn main() {
 	with_defer()
 }
 ', ['body', '1']},
-		// The renamed name is taken out of the namespace reserved for generated symbols
-		// rather than built by adding a suffix. A suffix would bring a function that has both
-		// `array` and a name spelled like the renamed one under a single name: as parameters
-		// that is two parameters called the same thing, and as locals the outer one quietly
-		// becomes the inner one.
-		LocalShadowCase{'name_collision', 'struct Arg {
+	// The renamed name is taken out of the namespace reserved for generated symbols
+	// rather than built by adding a suffix. A suffix would bring a function that has both
+	// `array` and a name spelled like the renamed one under a single name: as parameters
+	// that is two parameters called the same thing, and as locals the outer one quietly
+	// becomes the inner one.
+	LocalShadowCase{'name_collision', 'struct Arg {
 	values []int
 }
 
@@ -374,10 +403,10 @@ fn main() {
 	println(both_locals())
 }
 ', ['10', '11']},
-		// A mutable parameter already holds an address, so taking one of it is the parameter
-		// itself, and passing it on is written as the parameter's own name. That name is the
-		// renamed one, the same as every other read of it.
-		LocalShadowCase{'mut_parameter', 'struct Box {
+	// A mutable parameter already holds an address, so taking one of it is the parameter
+	// itself, and passing it on is written as the parameter's own name. That name is the
+	// renamed one, the same as every other read of it.
+	LocalShadowCase{'mut_parameter', 'struct Box {
 mut:
 	n int
 }
@@ -427,10 +456,10 @@ fn main() {
 	println(b.n)
 }
 ', ['[1, 2, 3]', '1', '2', '6']},
-		// A shared local is passed as its wrapper storage, including when it is forwarded
-		// as a shared argument or used as a shared receiver. That storage keeps the same
-		// renamed identifier as the declaration when the source name shadows a C type.
-		LocalShadowCase{'shared_local', 'struct State {
+	// A shared local is passed as its wrapper storage, including when it is forwarded
+	// as a shared argument or used as a shared receiver. That storage keeps the same
+	// renamed identifier as the declaration when the source name shadows a C type.
+	LocalShadowCase{'shared_local', 'struct State {
 mut:
 	n int
 }
@@ -462,8 +491,7 @@ fn main() {
 	println(forward_local_receiver())
 }
 ', ['9', '11']},
-	])
-}
+]
 
 // Main-module object wrappers declare their parameters through the normal function
 // parameter path. Their call into the object-local implementation must use the same
@@ -491,41 +519,22 @@ fn main() {
 }
 
 fn test_builtin_const_ref_from_imported_module_is_qualified() {
-	dir := os.join_path(os.vtmp_dir(), 'v_builtin_const_imported_${tempname.unique_token()}')
-	os.mkdir(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	bin := os.join_path(dir, 'v_builtin_const_imported_input')
-	src := bin + '.v'
-	os.write_file(src, "import strconv
-
-fn main() {
-	n, err := strconv.common_parse_uint2('18446744073709551615', 10, 64)
-	assert err == 0
-	assert n == max_u64
-	println('ok')
-}
-") or {
-		panic(err)
-	}
-
-	// This test inspects the imported implementation in the monolithic C output.
-	compile := os.exec([@VEXE, '-nocache', src, '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-
-	run := os.exec([bin])
+	bin := runtime_names_binary()!
+	run := os.exec([bin, 'builtin_const'])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'ok'
 
-	c_code := os.read_file(bin + '.c') or { panic(err) }
+	c_code := os.read_file(bin + '.c')!
 	assert c_code.contains('#define builtin__max_u64'), c_code
-	assert c_code.contains('= (u64)(builtin__max_u64);'), c_code
-	assert c_code.contains('= (u64)((u64)(base));'), c_code
-	assert c_code.contains('v_panic(_S("division by zero"))'), c_code
+	// Only the imported parser should satisfy these checks in the shared C output.
+	definitions := c_code.split_into_lines().filter(it.contains(' strconv__common_parse_uint2(') && it.ends_with(') {'))
+	assert definitions.len == 1, definitions.str()
+	body := c_code.all_after(definitions[0]).all_before('\n}')
+	assert body.contains('= (u64)(builtin__max_u64);'), body
+	assert body.contains('= (u64)((u64)(base));'), body
+	assert body.contains('v_panic(_S("division by zero"))'), body
 	// `if bit_size == 64 { max_u64 } else { ... }` is a scalar select, emitted as a conditional.
-	assert c_code.contains('? builtin__max_u64 :'), c_code
+	assert body.contains('? builtin__max_u64 :'), body
 	assert !c_code.contains('(max_u64 /'), c_code
 	assert !c_code.contains('= max_u64;'), c_code
 }

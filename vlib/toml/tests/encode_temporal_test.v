@@ -36,3 +36,37 @@ fn test_encode_native_time_as_datetime() {
 	assert doc.value('stamp').datetime().datetime == '1970-01-01T00:00:00Z'
 	assert doc.value('history[0]').datetime().datetime == '1970-01-01T00:00:00.123456789Z'
 }
+
+struct TemporalCollections {
+	days    []toml.Date
+	stamps  []toml.DateTime
+	weeks   [][]toml.Date
+	by_name map[string]toml.Time
+}
+
+fn test_omit_empty_temporal_values_in_collections() {
+	first := toml.Date{'2000-01-01'}
+	last := toml.Date{'2000-01-03'}
+	noon := toml.Time{'12:00:00'}
+	text := toml.encode(TemporalCollections{
+		days:    [first, toml.Date{}, last]
+		stamps:  [toml.DateTime{}]
+		weeks:   [[toml.Date{}, last], [toml.Date{}]]
+		by_name: {
+			'noon':  noon
+			'empty': toml.Time{}
+		}
+	})
+	assert toml.decode[TemporalCollections](text)! == TemporalCollections{
+		days:    [first, last]
+		stamps:  []
+		weeks:   [[last], []]
+		by_name: {
+			'noon': noon
+		}
+	}
+	doc := toml.parse_text(text)!
+	assert doc.value('days[1]').date() == last
+	assert doc.value('days[2]') == toml.null
+	assert doc.value('by_name.empty') == toml.null
+}

@@ -368,7 +368,12 @@ platform may use for that condition. Checking the error is also what avoids the 
 `os.rename(src, dst)` uses the exact destination path and replaces an existing file,
 including on Windows. It supersedes `os.replace_file`. Renaming a file onto a directory
 fails. On POSIX a directory can replace an empty directory. Use `os.mv(src, dst)` to move
-a file into a directory or across volumes. On Windows a cross-volume rename returns
+a file or directory into a directory or across volumes. If a rename fails, the copy fallback
+keeps the source directory name. Moving `pkg` into an existing `into` directory merges its
+contents into `into/pkg` if that directory exists. It refuses to merge through a symbolic
+link at `into/pkg`.
+
+On Windows a cross-volume rename returns
 `ERROR_NOT_SAME_DEVICE` (17), which `os.is_exist` also recognizes as `EEXIST`.
 
 In default builds, `os.rename` and `os.rename_dir` include the system error description in

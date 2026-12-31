@@ -459,6 +459,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.next_symbol = g.version.next_symbol
 	if g.with_context {
 		g.source_facts.clear()
+		g.loop_repairs.clear()
 		g.conjunctions.clear()
 	}
 	g.range_steps_left = max_range_steps
@@ -492,6 +493,9 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.jump_scopes = []JumpScope{}
 	g.array_ranges = map[string]ArrayRange{}
 	g.array_copies = map[string]ArrayCopy{}
+	g.array_buffers.clear()
+	g.array_spare.clear()
+	g.array_choices.clear()
 	g.array_searches.clear()
 	g.record_arrays.clear()
 	g.array_cells.clear()
@@ -519,8 +523,17 @@ fn (mut g Generator) check_body(function Function) ! {
 		moves := value.typ == .reference && g.is_reassigned(node, parameter.name)
 			&& !g.declares_checked_types()
 		state.bindings[parameter.name] = Binding{
-			value:  if moves { g.pointer_value(value, state) or { value } } else { value }
-			is_mut: parameter.is_mut || moves
+			value:            if moves {
+				g.pointer_value(value, state) or { value }
+			} else {
+				value
+			}
+			is_mut:           parameter.is_mut || moves
+			array_alias_decl: if parameter.typ == .array && parameter.alias_name != '' {
+				.parameter
+			} else {
+				.none
+			}
 		}
 	}
 	g.entry_bindings = state.bindings.clone()
@@ -941,6 +954,9 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 					unresolved_type
 				}) == '' {
 				receiver := g.a.child_node(callee, 0)
+				if source := g.scalar_slice_source(receiver, state) {
+					return g.array_view(receiver, source.value, '', true, mut state)
+				}
 				capture := local != '' && !receiver.is_mut
 				value := if capture {
 					g.array_copy_receiver(g.a.child(callee, 0), local, mut state)!
@@ -958,7 +974,7 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 						}
 						if '${local} ${value.term}' in g.record_arrays { return value }
 					}
-					return Value{ ...value, term: g.array_term(value.element_type, value.term) }
+					return Value{ ...value, term: g.copied_array_term(value, true) }
 				}
 				if value.typ == .opaque && container_kind(value.type_name) in ['array', 'map']
 					&& !value.pointer {

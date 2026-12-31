@@ -1,15 +1,17 @@
-import arrays.parallel
 import os
 
 const autofree_modes = [['-no-parallel'], []string{}]
 
 fn run_autofree_modes(source string, define string, extra_args []string) []os.Result {
-	return parallel.amap(autofree_modes, fn [source, define, extra_args] (mode []string) os.Result {
+	mut jobs := []thread os.Result{}
+	for mode in autofree_modes {
 		name := if mode.len == 0 { 'parallel' } else { 'serial' }
 		output := os.join_path(os.dir(source), name)
-		return os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', define, ...mode, ...extra_args, '-o', output, 'run', source])
-	}, workers: 2)
+		jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
+			'-autofree', '-gc', 'none', '-d', define, ...mode, ...extra_args, '-o', output, 'run',
+			source])
+	}
+	return jobs.wait()
 }
 
 const autofree_if_return_cloned_locals_source = r"fn own(s string) string {

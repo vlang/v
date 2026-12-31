@@ -412,8 +412,11 @@ pub:
 	y int
 }
 
-// get_cell read a single cel nd return a string
+// get_cell returns the cell value or default_cell for out-of-bounds coordinates.
 pub fn (mut cr RandomAccessReader) get_cell(cfg GetCellConfig) !string {
+	if cfg.x < 0 || cfg.y < 0 {
+		return cr.default_cell
+	}
 	if cfg.y < cr.csv_map.len && cfg.x < (cr.csv_map[cfg.y].len - 1) {
 		mut start := cr.csv_map[cfg.y][cfg.x]
 		mut end := cr.csv_map[cfg.y][cfg.x + 1]
@@ -496,9 +499,10 @@ pub fn (mut cr RandomAccessReader) get_cell(cfg GetCellConfig) !string {
 
 pub type CellValue = f32 | int | string
 
-// get_cellt read a single cell and return a sum type CellValue
+// get_cellt returns the cell converted to its column type, or the raw string without a header.
+// Out-of-bounds coordinates read default_cell, which is converted if the column has a type.
 pub fn (mut cr RandomAccessReader) get_cellt(cfg GetCellConfig) !CellValue {
-	if cr.header_row >= 0 && cfg.x < cr.header_list.len {
+	if cr.header_row >= 0 && cfg.x >= 0 && cfg.x < cr.header_list.len {
 		h := cr.header_list[cfg.x]
 		res := cr.get_cell(cfg)!
 		match h.htype {
@@ -527,11 +531,41 @@ pub:
 	header_row int // row where to inspect the header
 }
 
-// build_header_dict infers column types from the first row after the header.
-// Columns with empty samples default to strings.
+fn infer_column_type(sample string) ColumType {
+	mut digits := false
+	mut decimal := false
+	mut exponent := false
+	for i, c in sample {
+		match c {
+			`0`...`9` { digits = true }
+			`+`, `-` {
+				if i != 0 && sample[i - 1] !in [`e`, `E`] { return .string }
+			}
+			`.` {
+				if decimal || exponent { return .string }
+				decimal = true
+			}
+			`e`, `E` {
+				if exponent || !digits { return .string }
+				exponent = true
+				digits = false
+			}
+			else { return .string }
+		}
+	}
+	if !digits { return .string }
+	return if decimal || exponent { ColumType.f32 } else { ColumType.int }
+}
+
+// build_header_dict replaces the previous header and infers column types
+// from the first row after the new header.
+// Only complete signed or unsigned decimal numbers, optionally with an exponent,
+// are inferred as numeric. Empty samples and dates remain strings.
 pub fn (mut cr RandomAccessReader) build_header_dict(cfg GetHeaderConf) ! {
 	if cr.csv_map.len > 0 && cfg.header_row >= 0 && cfg.header_row < cr.csv_map.len {
 		cr.header_row = cfg.header_row
+		cr.header_list = []HeaderItem{}
+		cr.header_map = map[string]int{}
 		for col in 0 .. (cr.csv_map[cfg.header_row].len - 1) {
 			// fill the base struct
 			label := cr.get_cell(x: col, y: cfg.header_row)!
@@ -541,45 +575,9 @@ pub fn (mut cr RandomAccessReader) build_header_dict(cfg GetHeaderConf) ! {
 				htype:  .string
 			}
 
-			// try to infer the type if we haev at least one more row
 			if cfg.header_row + 1 < cr.csv_map.len {
-				x := cr.get_cell(x: col, y: cfg.header_row + 1)!.trim_space().to_lower()
-				mut sign_c := int(0)
-				mut int_c := int(0)
-				mut float_c := int(0)
-				mut alpha_c := int(0)
-				mut htype := ColumType.string
-				// raw extimation fo the type
-				for c in x {
-					if c in [`+`, `-`] {
-						sign_c++
-						continue
-					}
-					if c >= `0` && c <= `9` {
-						int_c++
-						continue
-					}
-					if c == `.` {
-						float_c++
-						continue
-					}
-					if c in [`e`, `E`] && (float_c > 0 || int_c > 0) {
-						float_c++
-						continue
-					}
-					alpha_c++
-					break
-				}
-
-				// if no alpha_c can be and int or a float
-				if alpha_c == 0 && int_c > 0 {
-					if float_c > 0 {
-						htype = .f32
-					} else {
-						htype = .int
-					}
-				}
-				h.htype = htype
+				sample := cr.get_cell(x: col, y: cfg.header_row + 1)!
+				h.htype = infer_column_type(sample.trim_space())
 			}
 
 			cr.header_list << h

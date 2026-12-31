@@ -1557,7 +1557,7 @@ pub fn value() int {
 		cc_builds << spawn cmdexec.run(v_bin, ['-prod', '-showcc', '-cc', false_exe, '-o',
 			os.join_path(root, 'false_cc'), source])
 	}
-	project_build := spawn cmdexec.run_in(v_bin, [project], work_dir)
+	project_build := spawn cmdexec.run_in(v_bin, ['-nocache', project], work_dir)
 
 	// Check invalid options while the independent project and compiler probes build.
 	assert_driver_cli_failure(v_bin, ['--bogus'], 'unknown option `--bogus`')

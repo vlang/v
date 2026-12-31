@@ -6933,7 +6933,7 @@ fn (mut tc TypeChecker) infer_generic_struct_init_param_texts(node flat.Node, ba
 		if field_type_text == 0 {
 			field_type_text = field_type.source_type_id()
 		}
-		actual := tc.resolve_type(value_id)
+		actual := tc.mutable_value_type(value_id, tc.resolve_type(value_id))
 		tc.infer_generic_type_text_from_type(field_type_text, actual, params, mut inferred)
 	}
 	return inferred
@@ -8606,13 +8606,8 @@ fn (tc &TypeChecker) selector_type(_id flat.NodeId, node flat.Node) ?Type {
 			return typ
 		}
 	}
-	if node.value in ['message', '_object'] && is_builtin_ierror_name(clean.source_type_id()) {
-		if node.value == 'message' {
-			return builtin_string_type
-		}
-		if node.value == '_object' {
-			return *tc.parse_type(flat.source_type_voidptr)
-		}
+	if node.value == '_object' && is_builtin_ierror_name(clean.source_type_id()) {
+		return *tc.parse_type(flat.source_type_voidptr)
 	}
 	if clean is SumType {
 		if typ := tc.sum_shared_field_type(clean, node.value) {
@@ -9796,6 +9791,17 @@ fn (tc &TypeChecker) ident_is_module_selector_base(id flat.NodeId) bool {
 	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == current_id
 }
 
+// selector_base_names_import reports whether the ident names an imported module, as `os` in
+// `os.args`, even when another file of the module declares a function or constant of that name.
+fn (tc &TypeChecker) selector_base_names_import(id flat.NodeId) bool {
+	name := tc.a.node(id).value
+	if !tc.has_explicit_import(name) || tc.ident_resolves_to_value(name) {
+		return false
+	}
+	parent_id := tc.direct_parent_id(id)
+	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == id
+}
+
 fn (tc &TypeChecker) ident_uses_forbidden_closure_capture(name string) bool {
 	if !tc.fn_context.closure_forbidden_captures[name]
 		|| tc.fn_context.closure_scope == unsafe { nil } {
@@ -10493,8 +10499,9 @@ fn (tc &TypeChecker) selector_fn_value_key(node flat.Node) ?string {
 	}
 	if base.kind == .selector && base.children_count > 0 {
 		if inner := tc.child_of_kind(base, 0, .ident) {
-			if tc.ident_resolves_to_value(inner.value) || inner.value in tc.const_types
-				|| tc.qualify_const_name(inner.value) in tc.const_types {
+			if tc.ident_resolves_to_value(inner.value) || (!tc.has_explicit_import(inner.value)
+				&& (inner.value in tc.const_types
+					|| tc.qualify_const_name(inner.value) in tc.const_types)) {
 				return none
 			}
 			mod_name := tc.resolve_import_alias(inner.value) or { inner.value }
@@ -12515,6 +12522,12 @@ fn (tc &TypeChecker) const_int_cast_text_value(text string, module_name string, 
 }
 
 fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
+	mut resolving := map[string]bool{}
+	return tc.const_int_enum_selector_value_resolving(text, mut resolving)
+}
+
+// const_int_enum_selector_value_resolving evaluates only the enum fields that the value needs.
+fn (tc &TypeChecker) const_int_enum_selector_value_resolving(text string, mut resolving map[string]bool) ?int {
 	expr := trimmed_space(text)
 	dot := expr.last_index_u8(`.`)
 	if dot <= 0 || dot >= expr.len - 1 {
@@ -12522,7 +12535,7 @@ fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
 	}
 	enum_name_id := tc.resolve_enum_name(flat.source_type_id(trimmed_space(expr[..dot]))) or { return none }
 	field := tc.enum_field_name(enum_name_id, trimmed_space(expr[dot + 1..])) or { return none }
-	for item in tc.comptime_static_enum_decl_value_cases(enum_name_id) {
+	for item in tc.comptime_static_enum_decl_value_cases_resolving(enum_name_id, field, mut resolving) {
 		if item.name == field && item.has_value {
 			if item.value_from_c {
 				return none
@@ -12584,8 +12597,7 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			return tc.const_int_enum_selector_value(node.value)
 		}
 		.selector {
-			return tc.const_int_value_in_module(tc.source_text_for_node(id), module_name,
-				seen)
+			return tc.const_int_value_in_module(tc.expr_key(id), module_name, seen)
 		}
 		.sizeof_expr {
 			return tc.const_sizeof_type_value(node.source_value_id())
@@ -12820,8 +12832,7 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 			}
 		}
 		.selector {
-			if v := tc.const_uint_value_in_module(tc.source_text_for_node(id), module_name,
-				seen) {
+			if v := tc.const_uint_value_in_module(tc.expr_key(id), module_name, seen) {
 				return v
 			}
 		}
@@ -20948,6 +20959,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 					return typ
 				}
 			}
+			// The module in `mod.name` has no type, even if a function or constant is named `mod`.
+			if tc.selector_base_names_import(id) {
+				return unknown_type_quoting('unknown identifier', name)
+			}
 			qname_id := tc.qualify_type_name(name_id)
 			if qname_id != name_id {
 				if typ := tc.file_scope.lookup_id(qname_id) {
@@ -22544,18 +22559,20 @@ fn (tc &TypeChecker) c_generic_struct_fixed_array_arg_name(arg_id u32) ?string {
 	if !flat.source_type_shape(clean_id).has(.leading_bracket) {
 		return none
 	}
-	typ := tc.parse_type(clean_id)
-	match typ {
-		ArrayFixed {
-			len_text := if typ.len_expr.len > 0 { typ.len_expr } else { typ.len.str() }
-			len_name := naming.type_name_part(len_text)
-			elem_name := naming.type_name_part(tc.c_type(typ.elem_type))
-			return '${elem_name}_${len_name}'
-		}
-		else {
-			return none
-		}
+	syntax := flat.source_type_syntax(clean_id)
+	if !syntax.first_bracket_closed() || syntax.first_bracket_length() == 0 {
+		return none
 	}
+	// Specializations carry canonical type arguments. Resolving a bare element
+	// in the current worker's module can capture a same-named local declaration.
+	elem := tc.parse_canonical_type_cached(syntax.first_bracket_base())
+	length := flat.source_type_syntax(syntax.first_bracket_length())
+	len_text := if length.decimal() {
+		length.decimal_value().str()
+	} else {
+		flat.source_type_name(syntax.first_bracket_length())
+	}
+	return '${naming.type_name_part(tc.c_type(elem))}_${naming.type_name_part(len_text)}'
 }
 
 fn (tc &TypeChecker) fixed_array_elem_c_type(t &Type) string {

@@ -1,13 +1,7 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-fn veb_ctx_test_dir(name string) !string {
-	root := os.join_path(os.vtmp_dir(), 'v_veb_ctx_${name}_${tempname.unique_token()}')
-	os.mkdir(root)!
-	return root
-}
-
-const veb_ctx_calls_root = os.join_path(os.vtmp_dir(), 'v_veb_ctx_calls_${tempname.unique_token()}')
+const veb_ctx_calls_root = testdir.create('v_veb_ctx_calls') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(veb_ctx_calls_root) or {}
@@ -20,7 +14,6 @@ fn veb_ctx_calls_program() !string {
 	if os.is_file(bin) {
 		return bin
 	}
-	os.mkdir_all(root)!
 	os.write_file(os.join_path(root, 'forwarded.v'), veb_forwarded_source)!
 	os.write_file(os.join_path(root, 'renamed.v'), veb_renamed_source)!
 	os.write_file(os.join_path(root, 'reflected.v'), veb_reflected_source)!
@@ -125,7 +118,7 @@ fn test_veb_explicit_ctx_named_like_runtime_type_is_forwarded() {
 // Handlers with unnamed parameters still receive an implicit ctx. An
 // imported Context that aliases string is also an ordinary route parameter.
 fn test_veb_implicit_ctx_with_unnamed_and_alias_route_params() {
-	root := veb_ctx_test_dir('route_params')!
+	root := testdir.create('v_veb_ctx_route_params')!
 	defer { os.rmdir_all(root) or {} }
 	os.mkdir(os.join_path(root, 'other'))!
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'vebimportedctx' }\n") or {
@@ -192,7 +185,7 @@ fn main() {
 // route its receiver to the embedded framework field just because both types
 // share the short name `Context`.
 fn test_veb_program_context_hook_keeps_complete_receiver() {
-	root := veb_ctx_test_dir('complete_receiver')!
+	root := testdir.create('v_veb_ctx_complete_receiver')!
 	defer { os.rmdir_all(root) or {} }
 	src := '
 import veb
@@ -351,7 +344,7 @@ fn test_veb_reflected_context_arguments() {
 // Reflected routes receive the context type they declare. The promoted
 // generic json method on the custom route receives the embedded veb.Context.
 fn test_veb_reflected_calls_use_the_declared_context_receiver() {
-	root := veb_ctx_test_dir('context_receivers')!
+	root := testdir.create('v_veb_ctx_context_receivers')!
 	defer { os.rmdir_all(root) or {} }
 	src := '
 import veb

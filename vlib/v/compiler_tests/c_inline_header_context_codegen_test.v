@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn inline_header_write_file(root string, rel string, src string) {
 	path := os.join_path(root, rel)
@@ -36,8 +36,7 @@ fn include_occurrences_are_under_guard(c_code string, include_text string, guard
 }
 
 fn test_nested_local_header_text_stays_under_parent_preprocessor_context() {
-	root := os.join_path(os.vtmp_dir(), 'v3_inline_header_context_project_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v3_inline_header_context_project')!
 	defer { os.rmdir_all(root) or {} }
 	inline_header_write_file(root, 'v.mod', "Module { name: 'inline_header_context' }\n")
 	inline_header_write_file(root, 'main.v', 'module main

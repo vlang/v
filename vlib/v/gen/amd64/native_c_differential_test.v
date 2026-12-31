@@ -50,6 +50,41 @@ fn differential_case(name string, source string) {
 	}
 }
 
+fn test_native_void_closure_as_result_callback_matches_c() {
+	differential_case('void_result_callback', r'module main
+type Action = fn (x int) !
+struct Target {
+mut:
+	hits int
+}
+type Update = fn (mut t Target) !
+fn run(action Action) ! {
+	action(7)!
+}
+fn change(mut t Target, update Update) ! {
+	update(mut t)!
+}
+fn main() {
+	run(fn (x int) {
+		println(x)
+	}) or { println("unexpected error") }
+	mut t := Target{}
+	change(mut t, fn (mut obj Target) {
+		obj.hits = 9
+	}) or { println("unexpected error") }
+	println(t.hits)
+	step := 7
+	change(mut t, fn [step] (mut obj Target) {
+		obj.hits += step
+	}) or { println("unexpected error") }
+	println(t.hits)
+	run(fn (x int) ! {
+		return error("expected")
+	}) or { println(err.msg()) }
+}
+')
+}
+
 fn test_native_integer_arithmetic_matches_c() {
 	differential_case('ints', r'module main
 fn main() {
@@ -112,6 +147,15 @@ fn main() {
 	println(s == "hello world")
 	println(s[6])
 	println("abc" < "abd")
+	mut out := ""
+	for i in 0 .. 4 {
+		out += match i {
+			0 { "a" }
+			1 { "b" }
+			2 { "c" }
+		}
+	}
+	println(out)
 }
 ')
 }
@@ -207,6 +251,49 @@ fn main() {
 ')
 }
 
+fn test_native_buffered_channels_and_atomics_match_c() {
+	differential_case('channels', r'module main
+
+import sync.stdatomic
+
+fn send(ch chan int) {
+	for i in 0 .. 100 {
+		ch <- i
+	}
+	ch.close()
+}
+
+fn main() {
+	ch := chan int{cap: 2}
+	ch <- 10
+	ch <- 20
+	ch.close()
+	println(<-ch)
+	println(<-ch)
+	println(ch.closed)
+	messages := chan string{cap: 1}
+	messages <- "hello"
+	println(messages.len)
+	println(<-messages)
+	messages.close()
+	values := chan int{cap: 4}
+	t := spawn send(values)
+	mut sum := 0
+	for _ in 0 .. 100 {
+		sum += <-values
+	}
+	t.wait()
+	println(sum)
+	mut n := u32(3)
+	println(stdatomic.fetch_add_u32(&n, 7))
+	println(stdatomic.fetch_sub_u32(&n, 2))
+	println(stdatomic.compare_and_swap_u32(&n, 8, 1))
+	println(stdatomic.swap_u32(&n, 2))
+	println(stdatomic.load_u32(&n))
+}
+')
+}
+
 fn test_native_exit_code_matches_c() {
 	differential_case('exit_code', r'module main
 fn main() {
@@ -241,6 +328,37 @@ fn collect[A](app &A, wanted string) []int {
 fn main() {
 	println(collect(&App{}, "tags"))
 	println(collect(&App{}, "handler"))
+}
+')
+}
+
+fn test_native_bulk_append_and_builder_ownership_match_c() {
+	differential_case('slice_append', r'module main
+import strings
+fn main() {
+	mut backing := "abcdef".bytes()
+	// Keep spare capacity inside the borrowed view.
+	mut view := unsafe { backing[1..5] }
+	unsafe { view.len = 2 }
+	view << [u8(88), u8(89)]
+	println(backing.bytestr())
+	println(view.bytestr())
+
+	mut buf := strings.Builder(unsafe { backing[1..5] })
+	buf.write_string("")
+	backing[1] = u8(90)
+	println(buf.str())
+	buf.write_string("XY")
+	println(backing.bytestr())
+	println(buf.bytestr())
+
+	mut owned := strings.new_builder(8)
+	owned.write_string("abc")
+	// Check the header cleared by the explicit release.
+	unsafe { owned.free() }
+	println(owned.len)
+	println(owned.cap)
+	println(owned.data == unsafe { nil })
 }
 ')
 }

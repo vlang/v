@@ -1,5 +1,6 @@
 module xml
 
+import encoding.utf8
 import io
 import os
 import strings
@@ -27,12 +28,6 @@ const data_chars = 'DATA'.bytes()
 
 const byte_order_marking_first = u8(0xEF)
 const byte_order_marking_bytes = [u8(0xBB), 0xBF]
-
-struct TextSpan {
-mut:
-	start int
-	end   int
-}
 
 fn parse_attributes(attribute_contents string) !map[string]string {
 	mut input := XMLInput{}
@@ -308,30 +303,27 @@ fn parse_element(contents string) !(DTDElement, string) {
 	if element_contents.starts_with('-') {
 		return error('Element name cannot start with a hyphen.')
 	}
-	mut name_span := TextSpan{}
-
-	for ch in element_contents {
-		match ch {
-			` `, `\t`, `\n`, `\r` {
-				break
-			}
-			// Valid characters in an entity name are:
-			// 1. Lowercase alphabet - a-z
-			// 2. Uppercase alphabet - A-Z
-			// 3. Numbers - 0-9
-			// 4. Underscore - _
-			// 5. Colon - :
-			// 6. Period or hyphen
-			`a`...`z`, `A`...`Z`, `0`...`9`, `_`, `:`, `.`, `-` {
-				name_span.end++
-			}
-			else {
-				return error('Invalid character in element name: "${ch}"')
-			}
-		}
+	end_of_name := element_contents.index_any(' \t\n\r')
+	name := if end_of_name < 0 { element_contents } else { element_contents[..end_of_name] }
+	if !utf8.validate_str(name) {
+		return error('Invalid UTF-8 in element name.')
 	}
-
-	name := element_contents[name_span.start..name_span.end].trim_left(' \t\n')
+	// XML 1.0 NameStartChar and the additional non-ASCII NameChar ranges.
+	for i, ch in name.runes_iterator() {
+		match ch {
+			`a`...`z`, `A`...`Z`, `0`...`9`, `_`, `:`, `.`, `-`,
+			0xc0...0xd6, 0xd8...0xf6, 0xf8...0x2ff, 0x370...0x37d, 0x37f...0x1fff,
+			0x200c...0x200d, 0x2070...0x218f, 0x2c00...0x2fef, 0x3001...0xd7ff,
+			0xf900...0xfdcf, 0xfdf0...0xfffd, 0x10000...0xeffff {
+				continue
+			}
+			0xb7, 0x300...0x36f, 0x203f...0x2040 {
+				if i > 0 { continue }
+			}
+			else {}
+		}
+		return error('Invalid character in element name: "${ch}"')
+	}
 	if name == '' {
 		return error('Element is missing name.')
 	}
@@ -1063,6 +1055,7 @@ fn read_tag_contents(first_char u8, mut reader XMLInput) !string {
 }
 
 // XMLDocument.from_string parses an XML document and decodes entities in text and attributes.
+// DTD element declarations support Unicode names.
 pub fn XMLDocument.from_string(raw_contents string) !XMLDocument {
 	document, _ := XMLDocument.from_string_with_consumed(raw_contents, XMLStringOptions{})!
 	return document

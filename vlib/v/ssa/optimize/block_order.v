@@ -9,7 +9,7 @@ import v.ssa
 // whatever blocks the builder happened to create in between. Unreachable
 // blocks keep their relative order at the end.
 fn order_blocks_rpo(mut m ssa.Module) {
-	if !m.target.uses_native_ssa() {
+	if !m.target.uses_ssa_backend() {
 		return
 	}
 	mut state := map[int]u8{}

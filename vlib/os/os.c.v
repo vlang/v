@@ -505,10 +505,25 @@ pub fn cp(src string, dst string, config CopyParams) ! {
 				C.close(fp_from)
 				return error_with_code('cp: failed to read from ${src}', int(count))
 			}
-			if C.write(fp_to, &buf[0], count) < 0 {
-				C.close(fp_to)
-				C.close(fp_from)
-				return error_with_code('cp: failed to write to ${w_dst}', int(-1))
+			mut written := 0
+			for written < count {
+				C.errno = 0
+				n := int(C.write(fp_to, &buf[written], count - written))
+				if n < 0 {
+					cerror := int(C.errno)
+					if cerror == C.EINTR {
+						continue
+					}
+					C.close(fp_to)
+					C.close(fp_from)
+					return error_with_code('cp: failed to write to ${w_dst}', cerror)
+				}
+				if n == 0 {
+					C.close(fp_to)
+					C.close(fp_from)
+					return error_with_code('cp: failed to write to ${w_dst}', int(-1))
+				}
+				written += n
 			}
 		}
 		from_attr := stat(src)!
@@ -2110,4 +2125,17 @@ pub:
 	total     u64
 	available u64
 	used      u64
+}
+
+// set_noslices lets `a` free each buffer that it outgrows. Only use it while nothing
+// else refers to the buffer of `a`, and call clear_noslices after.
+fn set_noslices(mut a []string) {
+	// The callers only append to `a` before they return it.
+	unsafe { a.flags.set(.noslices) }
+}
+
+// clear_noslices undoes set_noslices, so that slices of a returned `a` stay valid.
+fn clear_noslices(mut a []string) {
+	// `.noslices` is the only flag that changes back.
+	unsafe { a.flags.clear(.noslices) }
 }

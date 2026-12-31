@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const veb_html_app_source = 'module main
 
@@ -12,12 +12,6 @@ pub struct Context {
 pub struct App {}
 '
 
-fn veb_html_codegen_test_dir() !string {
-	root := os.join_path(os.vtmp_dir(), 'v_veb_html_${tempname.unique_token()}_project')
-	os.mkdir(root)!
-	return root
-}
-
 fn veb_html_compile(root string, handlers string) !os.Result {
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'veb_html_fixture' }\n")!
 	source := os.join_path(root, 'main.v')
@@ -26,7 +20,7 @@ fn veb_html_compile(root string, handlers string) !os.Result {
 }
 
 fn test_veb_html_calls_without_arguments_use_handler_templates() {
-	root := veb_html_codegen_test_dir()!
+	root := testdir.create('v_veb_html_handler_templates')!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'index.html'), 'HELLO_TMPL')!
 	// The show template depends on its handler's parameter.
@@ -54,7 +48,7 @@ fn main() {
 }
 
 fn test_veb_html_dynamic_path_is_rejected_not_handler_template() {
-	root := veb_html_codegen_test_dir()!
+	root := testdir.create('v_veb_html_dynamic_path')!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'index.html'), 'HANDLER_TEMPLATE')!
 	compile := veb_html_compile(root, '
@@ -74,7 +68,7 @@ fn main() {
 }
 
 fn test_veb_html_requires_call_syntax() {
-	root := veb_html_codegen_test_dir()!
+	root := testdir.create('v_veb_html_bare_call')!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'index.html'), 'HELLO_TMPL')!
 	compile := veb_html_compile(root, '

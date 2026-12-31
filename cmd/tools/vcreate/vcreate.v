@@ -151,22 +151,24 @@ fn init_project(cmd Command) ! {
 		template: get_template(cmd)
 	}
 	dir_name := check_name(os.file_name(os.getwd()))
-	if !os.exists('v.mod') {
-		mod_dir_has_hyphens := dir_name.contains('-')
-		c.name = if mod_dir_has_hyphens { dir_name.replace('-', '_') } else { dir_name }
-		c.prompt(cmd.args)
-		c.write_vmod()
-		if mod_dir_has_hyphens {
-			println('The directory name `${dir_name}` is invalid as a module name. The module name in `v.mod` was set to `${c.name}`')
-		}
-	} else {
-		// v.mod already exists (e.g. second `v init` run): reuse its name,
-		// so the summary message and .gitignore do not end up with an empty name.
+	has_manifest := os.exists('v.mod')
+	if has_manifest {
 		if mod := vmod.from_file('v.mod') {
 			c.name = mod.name
 		}
-		if c.name == '' {
-			c.name = dir_name.replace('-', '_')
+	}
+	if c.name == '' {
+		c.name = dir_name.replace('-', '_')
+		if c.template == .lib && !valid_library_name(c.name) {
+			cerror('invalid library module name `${c.name}`')
+			exit(1)
+		}
+	}
+	if !has_manifest {
+		c.prompt(cmd.args)
+		c.write_vmod()
+		if dir_name.contains('-') {
+			println('The directory name `${dir_name}` is invalid as a module name. The module name in `v.mod` was set to `${c.name}`')
 		}
 	}
 	println('Initialising ...')
@@ -430,6 +432,9 @@ fn (mut c Create) create_files_and_directories() {
 		}
 	}
 	for file in c.files {
+		if !c.new_dir && (os.exists(file.path) || os.is_link(file.path)) {
+			continue
+		}
 		os.mkdir_all(os.dir(file.path)) or { panic(err) }
 		os.write_file(file.path, file.content) or { panic(err) }
 	}

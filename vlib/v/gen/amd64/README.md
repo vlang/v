@@ -6,6 +6,8 @@ programs such as `cmd/v`. AMD64 uses linear scan to reuse callee-saved registers
 become dead. Use `-show-regalloc-stats` to see how many values received registers.
 The backend is experimental and currently uses no garbage collector.
 Debug builds include native backtrace helpers.
+The AMD64 backend rejects `lock` and `rlock` blocks because it cannot synchronize shared values.
+Use the C backend for programs that require these blocks.
 
 On Linux AMD64, you can test two generations without replacing your current compiler.
 
@@ -15,8 +17,8 @@ On Linux AMD64, you can test two generations without replacing your current comp
 ./v-stage2 -b native run examples/hello_world.v
 ```
 
-AMD64 self-builds use serial transform and reachability analysis because the native backend
-does not yet support the channels used by the parallel helpers. Recursive compiler passes can
+Linux AMD64 uses the `sync` runtime for buffered channels and emits native atomic operations.
+AMD64 self-builds still use serial transform and reachability analysis. Recursive passes can
 exceed an 8 MiB stack. On Linux, `v self` with the AMD64 backend raises the child compiler's
 soft stack limit to 64 MiB when needed, up to the hard limit. It preserves a larger stack.
 Native failures are reported directly without retrying through the C bootstrap.
@@ -35,6 +37,12 @@ Without an explicit `-o file.o` output, these targets are rejected.
 
 Single-file programs that only print string literals use the shared native SSA reduced runtime.
 Debug, profiling, and object builds retain the ordinary runtime.
+
+When appending a string with `+= match`, the final matching arm contributes its value
+even without an explicit `else`. An unmatched input appends an empty string.
+
+A callback without a return value can infer `T` as `void` for a parameter of type `fn () T`.
+The inferred call uses the same specialization as an explicit `[void]` call.
 
 Concrete generic sum types retain their variant tags and payload layouts, including recursive
 pointer variants such as `Tree[T] = Empty | &Node[T]`. The binary search tree regression exercises

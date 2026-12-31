@@ -285,6 +285,17 @@ fn test_formatter_preserves_multiline_call_struct_arguments() {
 		FormatOptions{}) == inline_named
 }
 
+fn test_formatter_keeps_named_map_argument_call_inline() {
+	// A map literal written as a named argument's value is expanded by the
+	// formatter itself, so the first pass must already produce the layout the
+	// second pass keeps: the break inside the map must not expand the call.
+	source := '@[params]\nstruct Options {\n\theaders bool\n\twidths map[int]int\n}\n\nfn render(n int, opts Options) {}\n\nfn main() {\n\trender(1, headers: false, widths: {0: 1, 1: 2, 2: 2})\n}\n'
+	expected := '@[params]\nstruct Options {\n\theaders bool\n\twidths  map[int]int\n}\n\nfn render(n int, opts Options) {}\n\nfn main() {\n\trender(1, headers: false, widths: {\n\t\t0: 1\n\t\t1: 2\n\t\t2: 2\n\t})\n}\n'
+	out := vfmt('named_map_argument_call', source)
+	assert out == expected, out
+	assert vfmt('named_map_argument_call_twice', out) == out
+}
+
 fn test_formatter_keeps_generic_anonymous_return_layout() {
 	source := 'comptime fn values[T]() type {\n\treturn struct {\n\t\titems []T\n\t}\n}\n'
 	out := vfmt('anon_struct_return', source)
@@ -3201,6 +3212,17 @@ fn test_formatter_keeps_comptime_string_expression_sources() {
 	assert out.contains("\$for part in 'a,b;c'.split_any(',;') {")
 	assert out.contains("path[1..].starts_with('users')"), out
 	assert vfmt('comptime_string_sources_twice', out) == out
+}
+
+fn test_formatter_keeps_comptime_for_sources() {
+	source := "fn main() {\n \$for a in ['a', 'b'] { println(a) }\n \$for b in (Point).fields { println(b) }\n \$for c in Box[map[string]int].fields { println(c) }\n \$for d in Box[[3]int].fields { println(d) }\n \$for e in Pair[[]int, map[string][]int].methods { println(e) }\n}\n"
+	out := vfmt('comptime_for_sources', source)
+	assert out.contains("\$for a in ['a', 'b'] {"), out
+	assert out.contains('\$for b in Point.fields {'), out
+	assert out.contains('\$for c in Box[map[string]int].fields {'), out
+	assert out.contains('\$for d in Box[[3]int].fields {'), out
+	assert out.contains('\$for e in Pair[[]int, map[string][]int].methods {'), out
+	assert vfmt('comptime_for_sources_twice', out) == out
 }
 
 // format_text must produce byte-identical output to the file path, or a

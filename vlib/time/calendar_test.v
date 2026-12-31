@@ -57,6 +57,22 @@ fn test_buddhist_and_roc() {
 	check_roundtrip(.roc, -20_000, 20_000)!
 }
 
+fn test_julian_leap_years() {
+	assert CalendarKind.julian.in_leap_year(1900)
+	assert !CalendarKind.julian.in_leap_year(1901)
+	assert !CalendarKind.gregory.in_leap_year(1900)
+}
+
+fn test_buddhist_leap_years() {
+	assert CalendarKind.buddhist.in_leap_year(2567)
+	assert !CalendarKind.buddhist.in_leap_year(2568)
+}
+
+fn test_roc_leap_years() {
+	assert CalendarKind.roc.in_leap_year(113)
+	assert !CalendarKind.roc.in_leap_year(112)
+}
+
 fn test_japanese_eras() {
 	reiwa := CalendarKind.japanese.to_date(i64(days_from_civil(2024, 1, 1)))!
 	assert (reiwa.era or { '' }) == 'reiwa'

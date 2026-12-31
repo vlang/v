@@ -138,6 +138,24 @@ fn last_name() {
 	c_util.dbg(4)
 }
 '
+	'a/tools/tools.v': 'module tools
+@[if disabled_fn_flag ?]
+pub fn trace() {}
+'
+	'b/tools/tools.v': "module tools
+@[export: 'b_tools_trace']
+pub fn trace() i64 { return 2 }
+"
+	'same_export.v':   'module main
+import a.tools as a_tools
+import b.tools as b_tools
+fn C.b_tools_trace() i64
+fn same_name_export() {
+	a_tools.trace()
+	println(b_tools.trace())
+	println(C.b_tools_trace())
+}
+'
 	'comptime_for.v':  "module main
 
 struct Point {
@@ -168,6 +186,7 @@ fn main() {
 	match arguments()[1] {
 		"same_name" { same_name() }
 		"last_name" { last_name() }
+		"same_name_export" { same_name_export() }
 		"comptime_for" { comptime_for() }
 		else { panic("unknown disabled function case") }
 	}
@@ -297,29 +316,8 @@ fn main() {
 }
 
 fn test_disabled_fn_preserves_export_in_another_module_with_the_same_last_name() {
-	files := {
-		'v.mod':         "Module { name: 'proj' }\n"
-		'a/util/util.v': 'module util
-@[if disabled_fn_flag ?]
-pub fn dbg() {}
-'
-		'b/util/util.v': "module util
-@[export: 'b_util_dbg']
-pub fn dbg() i64 { return 2 }
-"
-		'main.v':        'module main
-import a.util as a_util
-import b.util as b_util
-fn C.b_util_dbg() i64
-fn main() {
-	a_util.dbg()
-	println(b_util.dbg())
-	println(C.b_util_dbg())
-}
-'
-	}
-	for flags in flag_sets {
-		res := run_project('same_name_export', files, flags)
+	for mode, flags in flag_sets {
+		res := run_disabled_fn_case('same_name_export', mode)
 		assert res.exit_code == 0, '${flags}: ${res.output}'
 		assert res.output.trim_space().split_into_lines() == ['2', '2'], '${flags}: ${res.output}'
 	}

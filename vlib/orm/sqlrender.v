@@ -134,9 +134,13 @@ fn render_expr(dialect SQLDialect, q string, num bool, qm string, mut c RowRende
 	return '1 = 1'
 }
 
-// render_order_expr spells an ORDER BY function for the dialect: MySQL and MariaDB
-// have no `random()`, only `RAND()`.
-fn render_order_expr(dialect SQLDialect, expr string) string {
+// render_order_expr spells an ORDER BY expression for the dialect and quote
+// character: MySQL and MariaDB have no `random()`, only `RAND()`.
+fn render_order_expr(dialect SQLDialect, q string, item SqlOrderItem) string {
+	if item.column != '' {
+		return render_qname(item.column, q)
+	}
+	expr := item.expr
 	if dialect == .mysql && expr.to_lower() == 'random()' {
 		return 'RAND()'
 	}
@@ -300,7 +304,7 @@ fn render_query_inner(dialect SQLDialect, q string, num bool, qm string, mut c R
 	if query.order_by.len > 0 {
 		mut parts := []string{cap: query.order_by.len}
 		for item in query.order_by {
-			parts << '${render_order_expr(dialect, item.expr)}${if item.desc { ' DESC' } else { '' }}'
+			parts << '${render_order_expr(dialect, q, item)}${if item.desc { ' DESC' } else { '' }}'
 		}
 		out += ' ORDER BY ${parts.join(', ')}'
 	}

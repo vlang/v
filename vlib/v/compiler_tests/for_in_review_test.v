@@ -1,10 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn for_in_review_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v_for_in_review_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create('v_for_in_review') or { panic(err) }
 }
 
 fn for_in_review_run_good(name string, src string) string {

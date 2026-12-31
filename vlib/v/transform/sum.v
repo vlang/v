@@ -1974,12 +1974,12 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 	resolved_sum_source_id_6, variants := t.concrete_sum_name_and_variants(target_sum_id)
 	if variants.len == 0 { return t.transform_expr(expr_id) }
 	detach_array_payload := storage_boundary && !t.borrowed_projection_clone_required(expr_id, target_sum_id)
-	if storage := t.sum_storage_value(expr_id, resolved_sum_source_id_6, variants) {
-		return storage
-	}
 	expr := t.node_value(expr_id)
 	if expr.kind == .paren && expr.children_count == 1 {
 		return t.wrap_sum_value_with_storage(t.first_child(expr), target_sum_id, storage_boundary)
+	}
+	if storage := t.sum_storage_value(expr_id, resolved_sum_source_id_6, variants) {
+		return storage
 	}
 	constructor_type := match expr.kind {
 		.cast_expr, .struct_init { t.normalize_type_alias(expr.source_value_id()) }

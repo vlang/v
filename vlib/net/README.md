@@ -16,8 +16,8 @@ POSIX network waits backed by select reject descriptors at or above `FD_SETSIZE`
 
 On Windows, processes started by the program do not inherit the sockets that `net`, `net.unix`,
 `picoev` and `fasthttp` open, nor the ones they accept, so a closed port is free again even while
-such a process is running. TLS client connections that the TLS library opens itself are still
-inherited. `net.new_socket_handle` opens a bare socket with the same property.
+such a process is running. This includes the TLS connections that `net.mbedtls`, `net.openssl` and
+`net.http` open. `net.new_socket_handle` opens a bare socket with the same property.
 
 A deadline set with `set_read_deadline`, `set_write_deadline` or `set_accept_deadline` takes
 precedence over the matching timeout for as long as it is set: a UDP read with a 400 ms deadline
@@ -120,7 +120,45 @@ Keychain integration is follow-up work.
 computing its masked `network()`, `broadcast()`, and `size()`. `contains('192.168.1.2')`
 checks membership and returns false for malformed queries. Prefixes range from 0 to 32.
 `parse_ip` and `format_ip` convert between dotted IPv4 addresses and `u32` values. Parsing
-rejects invalid octets, leading zeroes, and numeric overflow. IPv6 CIDR is unsupported.
+rejects invalid octets, leading zeroes, and numeric overflow.
+
+These helpers work on whole blocks. Every block that they return is a valid CIDR block, and
+the lists are in address order:
+
+- `block.subnets(26)!` splits a block into equal subnets with the given prefix length.
+- `outer.exclude(inner)!` returns the blocks that remain after removing `inner` from `outer`:
+  one for each bit between the two prefix lengths.
+- `summarize(blocks)` returns the smallest list of blocks that covers the same addresses.
+
+```v
+import net
+
+fn main() {
+	outer := net.parse_cidr('192.168.0.0/24')!
+	assert outer.subnets(26)!.len == 4
+	rest := outer.exclude(net.parse_cidr('192.168.0.64/26')!)!
+	assert rest.map('${it.network()}/${it.prefix}') == ['192.168.0.0/26', '192.168.0.128/25']
+	merged := net.summarize(outer.subnets(26)!)
+	assert merged.len == 1 && merged[0].prefix == 24
+}
+```
+
+## IPv6 subnets
+
+`parse_cidr6('2001:db8::1/32')!` creates an `IP6Net` for prefixes from 0 to 128. It keeps only
+the network address, which `network()` returns in the RFC 5952 form. `contains('2001:db8::2')`
+returns false for malformed queries. `size()!` returns a `u128`, and an error for a `/0` block,
+because 2^128 does not fit. `subnets`, `exclude` and `summarize` support only IPv4.
+
+## Special-purpose addresses
+
+`is_special_purpose(ip)` reports whether an IPv4 or IPv6 address is in a range of the IANA
+special-purpose address registries (private, loopback, link-local, documentation, shared,
+benchmarking, translation, reserved and other ranges), or is a multicast address. The doc
+comment of the function lists all the ranges. It returns false for malformed input, so use
+`is_ip` first when that matters. An IPv4-mapped address like `::ffff:8.8.8.8` is always special.
+
+## Address resolution
 
 `resolve_ipaddrs` rejects an empty address with an error. Use `:port` for the IPv4 or IPv6
 wildcard address, according to the selected address family.

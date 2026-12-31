@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_in_fixed_enum_literal_uses_left_operand_context() {
-	dir := os.join_path(os.vtmp_dir(), 'v_fixed_enum_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_fixed_enum')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

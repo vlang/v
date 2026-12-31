@@ -185,6 +185,8 @@ after every child has finished, so one slow sibling delays the error.
 
 ## Sharing state needs a lock
 
+The `-b amd64` backend rejects `lock` and `rlock` blocks. Use the C backend for these blocks.
+
 V's own model is a `shared` value. For a shared struct, every access goes
 through `lock` (read and write) or `rlock` (read only), and the compiler rejects
 an access outside one. A shared map locks each single operation by itself, like

@@ -143,7 +143,10 @@ fn vpm_registry(query []string) {
 				)
 				exit(1)
 			}
-			registry := load_registry()
+			registry := load_registry() or {
+				vpm_error(err.msg())
+				exit(1)
+			}
 			println('Serving ${registry.modules.len} module(s) on port ${port}')
 			mut srv := &http.Server{
 				addr:                 ':${port}'
