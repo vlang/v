@@ -155,10 +155,10 @@ build defines. Use explicit input files when other build selectors are needed.
   Mixed `int` and `i32` operations widen to `int`.
   Mixed `u32` and `u64` operations widen to `u64`.
   Arithmetic, bitwise `&`, `|`, `^` and `~`, comparisons, `!`, short-circuit `&&` and `||` work.
-  Use `|=` for bit masks. Shifts `<<` and `>>` take a count below the 32- or 64-bit width.
-  Use an integer literal or a constant in the same module defined by an integer literal.
-  A parenthesized difference such as `hash >> (64 - bits)` accepts a literal on the left
-  and either kind of count on the right. Signed right shifts extend the sign bit.
+  Use `|=` for bit masks. Shifts `<<` and `>>` accept local integer counts, including
+  `mask << (id - first)` and `hash >> (64 - bits)`. Negative runtime counts and counts
+  at least as large as the left operand's width yield zero. Signed right shifts extend the
+  sign bit. Literal counts and same-module integer literal constants must be in range.
 - `f32` and `f64` support casts, unary minus, `+`, `-`, `*`, `/` and comparisons.
   The GPU rounds decimal literals such as `0.5` and `1.25e-2` to the nearest binary value.
   The significand and any scaled numerator must fit in `u64`. The denominator can be
@@ -249,8 +249,8 @@ build defines. Use explicit input files when other build selectors are needed.
   The entry point builds these maps and
   references such as `const settings = &Settings{}` once.
   A constant may call a local or imported function returning one ordinary value.
-  Arguments can be string literals or calls with no arguments, as in
-  `make_key('builtin', 'map.set')` or `name_set(util.names())`.
+  Arguments can be string literals, array literals or calls with no arguments, as in
+  `make_key('builtin', 'map.set')`, `mask([flat.id_a, flat.id_b])` or `name_set(util.names())`.
   A string result can be compared with a string literal using `==` or `!=`.
   The generated entry point evaluates these calls once before `main`, ordering dependencies
   through direct calls. The dependency check includes calls in conditional branches.

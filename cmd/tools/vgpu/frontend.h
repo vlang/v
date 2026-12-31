@@ -1513,7 +1513,8 @@ GPU bool startup_call(Input b, uint i, bool storage) {
     if (t[i].kind != Name) return false;
     if (!storage && t[i+1].kind == '.' && t[i+2].kind == Name) i += 2;
     if (t[i+1].kind != '(') return false;
-    return t[i+2].kind == ')' || (!storage && (t[i+2].kind == StringLit || factory_end(b, i+2)));
+    return t[i+2].kind == ')' || (!storage &&
+           (t[i+2].kind == StringLit || t[i+2].kind == '[' || factory_end(b, i+2)));
 }
 
 GPU bool required_field(Input b, uint i) {
@@ -3314,7 +3315,11 @@ GPU void index_program(Input b) {
                         // The expression worker checks arity, visibility and types.
                         while (t[i].kind != ')') {
                             if (t[i].kind == StringLit) i++;
-                            else {
+                            else if (t[i].kind == '[') {
+                                // Commas inside the literal belong to the array.
+                                uint err = template_group(b, i);
+                                if (err) return fail(b, i, err);
+                            } else {
                                 uint end = factory_end(b, i);
                                 if (!end) return fail(b, i, 3);
                                 i = end;
