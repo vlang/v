@@ -448,22 +448,25 @@ fn resolve_pattern(data LocaleData, opts DateTimeFormatOptions) !string {
 	return date_pattern + time_pattern
 }
 
-// format_plain_date formats a calendar date at midnight.
+// format_plain_date formats a calendar date at midnight. The day is written in the
+// calendar of the format, whatever calendar `d` uses.
 pub fn (f DateTimeFormat) format_plain_date(d time.PlainDate) !string {
-	return f.format_fields(d.fields()!, 0, 0, 0, 0, 0)
+	return f.format_fields(d.with_calendar(f.calendar).fields()!, 0, 0, 0, 0, 0)
 }
 
-// format_plain_date_time formats a calendar date and wall-clock time.
+// format_plain_date_time formats a calendar date and wall-clock time in the calendar
+// of the format.
 pub fn (f DateTimeFormat) format_plain_date_time(dt time.PlainDateTime) !string {
-	fields := dt.fields()!
+	fields := dt.date.with_calendar(f.calendar).fields()!
 	return f.format_fields(fields, dt.time.hour(), dt.time.minute(), dt.time.second(),
 		dt.time.nanosecond(), 0)
 }
 
-// format_zoned_date_time formats a zoned date-time in its own calendar and zone.
+// format_zoned_date_time formats a zoned date-time in its own zone and in the calendar
+// of the format.
 pub fn (f DateTimeFormat) format_zoned_date_time(z time.ZonedDateTime) !string {
 	pdt := z.plain_date_time()!
-	fields := pdt.fields()!
+	fields := pdt.date.with_calendar(f.calendar).fields()!
 	return f.format_fields(fields, pdt.time.hour(), pdt.time.minute(), pdt.time.second(),
 		pdt.time.nanosecond(), z.offset_seconds()!)
 }
