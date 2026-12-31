@@ -217,6 +217,31 @@ fn test_overlapping_arguments_run_each_file_once() {
 	assert !res.output.contains('multiple input paths'), res.output
 }
 
+fn test_folder_named_test() {
+	// Only the first `test` is the command. The folder counts as the last argument and
+	// in front of others.
+	root := os.join_path(tpath, 'folder_named_test')
+	for folder in ['test', 'other'] {
+		os.mkdir_all(os.join_path(root, folder))!
+		os.write_file(os.join_path(root, folder, '${folder}_dir_test.v'),
+			'fn test_ok() { assert true }\n')!
+	}
+	old_dir := os.getwd()
+	os.chdir(root)!
+	defer {
+		os.chdir(old_dir) or {}
+	}
+	last := os.exec([vexe, 'test', 'test'])
+	assert last.exit_code == 0, last.output
+	assert last.output.contains('1 passed, 1 total'), last.output
+	first := os.exec([vexe, 'test', 'test', 'other'])
+	assert first.exit_code == 0, first.output
+	assert first.output.contains('2 passed, 2 total'), first.output
+	usage := os.exec([vexe, 'test'])
+	assert usage.exit_code == 0, usage.output
+	assert usage.output.contains('Usage:'), usage.output
+}
+
 fn test_with_several_test_files() {
 	old_no_batch := os.getenv_opt('VTEST_NO_BATCH')
 	defer {

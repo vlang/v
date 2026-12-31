@@ -16,13 +16,14 @@ mut:
 
 fn main() {
 	args := os.args.clone()
-	if os.args.last() == 'test' {
+	args_to_executable := args[1..]
+	args_before := cmdline.options_before(args_to_executable, ['test'])
+	// Only the first `test` is the command, a later one can name a folder.
+	mut args_after := args_to_executable#[args_before.len + 1..].clone()
+	if args_after.len == 0 {
 		show_usage()
 		return
 	}
-	args_to_executable := args[1..]
-	args_before := cmdline.options_before(args_to_executable, ['test'])
-	mut args_after := cmdline.options_after(args_to_executable, ['test'])
 	mut ctx := Context{}
 	ctx.fail_fast = extract_flag_bool('-fail-fast', mut args_after, testing.fail_fast)
 	ctx.verbose = extract_flag_bool('-v', mut args_after, false)
