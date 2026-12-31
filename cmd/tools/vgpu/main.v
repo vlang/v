@@ -37,7 +37,8 @@ fn load_sources(path string) !Batch {
 fn (mut batch Batch) append_sources(path string, module_id u32) ! {
 	mut paths := [path]
 	if os.is_dir(path) {
-		paths = pref.get_v_files_from_dir(path, [], 'macos')
+		// Match the standalone reader when the directory includes WASM sources.
+		paths = pref.get_v_files_from_dir(path, [], 'macos').filter(!it.ends_with('.wasm.v'))
 	}
 	if paths.len == 0 {
 		return error('no V sources in ${path}')

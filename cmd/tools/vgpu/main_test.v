@@ -12,6 +12,7 @@ fn test_batch_file_boundaries() ! {
 	os.write_file(os.join_path(dir, 'main.v'), 'module main\nfn main() {}')!
 	os.write_file(os.join_path(dir, 'empty.v'), '')!
 	os.write_file(os.join_path(dir, 'skip_test.v'), 'ignored')!
+	os.write_file(os.join_path(dir, 'skip.wasm.v'), 'ignored')!
 	os.write_file(os.join_path(dir, 'skip_windows.c.v'), 'ignored')!
 	batch := load_sources(dir)!
 	assert batch.paths.len == 2
@@ -344,7 +345,7 @@ fn test_metal_self_rebuilds_from_source() ! {
 		os.write_file('platform/target_darwin.c.v', 'module main\nfn target() int { return 1 }')!
 		os.write_file('platform/fallback_default.v', 'module main\nfn fallback() int { return 2 }')!
 		for file in ['target_default.v', 'target_linux.c.v', 'target_freebsd.v', 'target_amd64.v',
-			'optional_d_linux.v', 'fallback_windows.c.v'] {
+			'optional_d_linux.v', 'fallback_windows.c.v', 'other.wasm.v'] {
 			os.write_file('platform/${file}', 'must be excluded')!
 		}
 		selected := os.exec([second, '-o', 'platform.o', 'platform'])
@@ -599,6 +600,35 @@ fn main() {
 			}
 			assert false, 'private and indirectly imported functions must stay out of scope'
 		}
+	}
+}
+
+fn test_metal_import_after_16_mib() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_late_import_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'items'))!
+		defer { os.rmdir_all(dir) or {} }
+		// Token indices start at the file's byte offset. Place the importing
+		// file past the former method scope boundary, as in cmd/v.
+		os.write_file(os.join_path(dir, 'a.v'), 'module main\n//' + ' '.repeat(1 << 24))!
+		os.write_file(os.join_path(dir, 'items', 'item.v'), 'module items
+pub struct Item { pub: value int }
+pub fn (item Item) get() int { return item.value }
+pub fn create() Item { return Item{value: 42} }
+')!
+		os.write_file(os.join_path(dir, 'z.v'), 'module main
+import items
+struct Box { item items.Item }
+fn main() {
+	box := Box{item: items.create()}
+	println(box.item.get())
+}
+')!
+		program := os.join_path(dir, 'late')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '42'
 	}
 }
 
@@ -1997,6 +2027,18 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '0\n0\ntrue\ntrue\n-1'
+		eval_src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'eval', 'runtime_process.c.v'))!
+		eval_start := eval_src.index('$if windows') or { return error('missing evaluator bindings') }
+		eval_end := eval_src.index('// These are the same') or { return error('missing evaluator helper') }
+		os.write_file(input, 'module main\n' + eval_src[eval_start..eval_end] +
+			'\nfn main() { println(C.v_cmdexec_poll_revents(-1, i16(C.POLLIN))) }')!
+		eval_data, eval_objects := compile_input(input, obj)!
+		assert eval_objects == objects
+		os.write_file_array(obj, eval_data)!
+		link_object(obj, program, [support])!
+		eval_run := os.exec([program])
+		assert eval_run.exit_code == 0, eval_run.output
+		assert eval_run.output.trim_space() == '0'
 		for invalid in [header.replace('fd int', 'fd i32'),
 			header.replace('v_cmdexec_poll_revents', 'v_os_fd_poll_revents'),
 			header.replace('cmdexec_wait.o', '../cmdexec_wait.o')] {
@@ -2330,6 +2372,32 @@ fn main() {
 	}
 }
 
+fn test_metal_eval_file_constants() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_file_constants_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'constants')
+		os.write_file(input, 'module main
+#include <errno.h>
+#include <stdio.h>
+fn main() {
+	println(i64(C.EBADF))
+	println(i64(C.EIO))
+	println(i64(C.EAGAIN))
+	println(i64(C.ENOMEM))
+	println(i64(C.SEEK_SET))
+	println(i64(C.SEEK_CUR))
+	println(i64(C.SEEK_END))
+}')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '9\n5\n35\n12\n0\n1\n2'
+	}
+}
+
 fn test_metal_conditional_declarations() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_declarations_${os.getpid()}')
@@ -2400,6 +2468,50 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '42'
+	}
+}
+
+fn test_metal_big_radix_constants() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_radix_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'radix')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'math', 'big', 'integer.v'))!
+		constants := source_block(src, 'const digit_array = ')!
+		os.write_file(input, 'module main\n' + constants + "
+const encoded = 'é'.bytes()
+const names = {0: 'zero', 0x10: 'hex'}
+fn main() {
+	println(digit_array.len)
+	println(digit_array[0])
+	println(digit_array[35])
+	println(radix_options.len)
+	println(radix_options[2])
+	println(radix_options[36])
+	println(radix_options[37] or { -1 })
+	println(names[16])
+	println(encoded.len)
+	println(encoded[0])
+	println(encoded[1])
+	println(''.bytes().len)
+	text := 'ab'
+	mut copied := text.bytes()
+	copied[0] = u8(99)
+	println(copied[0])
+	println(text.bytes()[0])
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '36\n48\n122\n35\n59\n11\n-1\nhex\n2\n195\n169\n0\n99\n97'
+		for invalid in ["{1: 2, 'a': 3}", "{'a': 1, 2: 3}", '{1: true, 2: 3}', "'x'.bytes(1)"] {
+			os.write_file(input, 'const bad = ${invalid}\nfn main() {}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
 	}
 }
 
@@ -5355,6 +5467,8 @@ const void_ = Void{}
 struct Memo {
 ' + fields[0] + '\n' + dsl[0] + '
 	value Type = Type(Number{n: 42})
+	implicit Type = Number{n: 17}
+	empty Type = Void{}
 	valid bool = true
 }
 '
@@ -5367,15 +5481,19 @@ fn main() {
 	println(m.dsl_elem is Void)
 	v := m.value
 	if v is Number { println(v.n) }
+	item := m.implicit
+	if item is Number { println(item.n) }
+	println(m.empty is Void)
 	println(m.valid)
 }')!
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'true\ntrue\n42\ntrue'
-		for invalid in ['Type(1)', 'Type(Void{}', 'Type(true)', 'Type(Void{}, Void{})'] {
+		assert run.output.trim_space() == 'true\ntrue\n42\n17\ntrue\ntrue'
+		for invalid in ['Type(1)', 'Type(Void{}', 'Type(true)', 'Type(Void{}, Void{})', 'Other{}',
+			'Void{', 'Number{n: true}'] {
 			os.write_file(input, header +
-				'struct Bad { value Type = ${invalid} }\nfn main() { b := Bad{} println(b.value is Void) }')!
+				'struct Other {}\nstruct Bad { value Type = ${invalid} }\nfn main() { b := Bad{} println(b.value is Void) }')!
 			build(dir, program + '.o') or { continue }
 			assert false, 'unexpectedly compiled ${invalid}'
 		}
