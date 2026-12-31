@@ -1832,6 +1832,57 @@ fn main() { println(choose()) }")!
 	}
 }
 
+fn test_metal_guarded_return_in_void_fallback() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_guarded_return_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'guarded')
+		os.write_file(input, r"module main
+
+fn action(fail bool) ! {
+	if fail { return error('failed') }
+}
+
+fn explain(fail bool, report bool) []string {
+	action(fail) or {
+		if report {
+			return [err.msg()]
+		}
+	}
+	return []
+}
+
+fn stop(report bool) {
+	action(true) or {
+		if report { return }
+	}
+	println('continue')
+}
+
+fn main() {
+	println(explain(false, true).len)
+	println(explain(true, false).len)
+	println(explain(true, true)[0])
+	stop(true)
+	stop(false)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '0\n0\nfailed\ncontinue\n'
+		for invalid in ['if true { return false }', 'if 1 { return 1 }', 'if true { return [] }'] {
+			os.write_file(input, "fn action() ! { return error('failed') }
+fn check() int { action() or { ${invalid} } return 0 }
+fn main() { println(check()) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_cleanup_calls_in_or_blocks() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_cleanup_${os.getpid()}')
@@ -5486,6 +5537,184 @@ fn main() { println(first) }')!
 				continue
 			}
 			assert false, 'expected ${expected}'
+		}
+	}
+}
+
+fn test_metal_interpolates_calls_with_local_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_interpolated_calls_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'calls')
+		os.write_file(input, r"module main
+
+fn trace(n int) int {
+	println(n)
+	return -n
+}
+
+fn label(s string, n int) string {
+	return '${s}.${n}'
+}
+
+fn bytes_of(s string) []u8 {
+	return s.bytes()
+}
+
+fn main() {
+	name := 'é'
+	first := 1
+	second := 2
+	data := [u8(0), 15, 128, 255]
+	println('a${trace(first)}b${trace(second)}c')
+	println('${label( name, second )}:${label(name,first).len}')
+	println('${data.hex()}:${bytes_of(name).hex()}')
+	empty := ''
+	println('[${bytes_of(empty).hex()}]')
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '1\n2\na-1b-2c\né.2:4\n000f80ff:c3a9\n[]\n'
+		os.mkdir(os.join_path(dir, 'os'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), "module os
+pub fn dir(path string) string { return path.all_before('/') }
+pub fn mkdir_all(path string) ! { return error('denied') }
+fn hidden(path string) string { return path }
+")!
+		os.write_file(input, r"module main
+import os
+
+fn problems(candidate string) []string {
+	os.mkdir_all(os.dir(candidate)) or {
+		return ['cannot create `${os.dir(candidate)}`: ${err.msg()}']
+	}
+	return []
+}
+
+fn main() {
+	println(problems('cache/tool')[0])
+}
+")!
+		build(input, program)!
+		failure := os.exec([program])
+		assert failure.exit_code == 0, failure.output
+		assert failure.output == 'cannot create `cache`: denied\n'
+		for invalid in ['os.hidden(s)', 'os.mkdir_all(s)', 'os.dir(n)', 'os.dir(missing)',
+			'os.dir(s, s)', 'os.dir(s).hex()', 'data.hex(n)', 'change(data)'] {
+			os.write_file(input, "module main
+import os
+fn change(mut x []u8) int { return x.len }
+fn main() {
+	s := 'path'
+	n := 1
+	data := s.bytes()
+	println('\${${invalid}}')
+}
+")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_named_params_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_named_params_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'named')
+		os.write_file(input, r"module main
+
+@[params]
+struct Options {
+	mode u32 = 0o777
+	title string = 'default'
+	quiet bool
+}
+
+@[params]
+struct Required {
+	count int @[required]
+}
+
+struct Printer {
+	id int
+}
+
+fn show(prefix string, opts Options) string {
+	if opts.quiet { return prefix }
+	return '${prefix}:${opts.title}:${opts.mode}'
+}
+
+fn (p Printer) add(opts Required) int {
+	return p.id + opts.count
+}
+
+fn main() {
+	p := Printer{id: 2}
+	println(show('empty'))
+	println(show('cache', mode: 0o700))
+	println(show('outer', title: show('inner', quiet: true), mode: 3))
+	println(p.add(count: 5))
+	println(p.add(count: p.add(count: 6)))
+	println(show('explicit', Options{title: 'x'}))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'empty:default:511\ncache:default:448\nouter:inner:3\n7\n10\nexplicit:x:511\n'
+
+		os.mkdir(os.join_path(dir, 'os'))!
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'os.v'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), 'module os\n' +
+			source_block(src, '@[params]\npub struct MkdirParams {')! + '
+pub fn is_dir(path string) bool { return false }
+pub fn dir(path string) string { return path }
+pub fn mkdir_all(path string, params MkdirParams) ! {}
+pub fn mkdir(path string, params MkdirParams) ! { println(params.mode) }
+@[params]
+pub struct Private {
+	hidden int
+}
+pub fn read(opts Private) int { return opts.hidden }
+')!
+		check := launcher_function('toolcache.v', 'tool_cache_candidate_problems')!
+		os.write_file(input, "module main
+import os
+fn prepare_default_tool_cache_root(path string) []string { return [] }
+fn directory_is_writable(path string) bool { return true }
+fn tool_cache_root_problem(path string) string { return '' }
+${check}
+fn main() {
+	println(tool_cache_candidate_problems('cache', false).len)
+}
+")!
+		build(input, program)!
+		cache := os.exec([program])
+		assert cache.exit_code == 0, cache.output
+		assert cache.output == '448\n0\n'
+
+		for invalid in ['os.read(hidden: 1)', 'with_options(a: 1, a: 2)', 'with_options(b: 1)',
+			'with_options(a: true)', 'with_options(other: 1)', 'plain(n: 1)', 'with_options(a: 1, 2)'] {
+			os.write_file(input, "module main
+import os
+@[params]
+struct Options {
+	a int @[required]
+	b int
+}
+fn with_options(o Options) int { return o.a }
+fn plain(n int) int { return n }
+fn main() { println(${invalid}) }
+")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
 		}
 	}
 }
