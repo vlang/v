@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_prealloc_stats_i64_atomics_are_defined() {
-	root := os.join_path(os.vtmp_dir(), 'v_prealloc_stats_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_prealloc_stats')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
 	os.write_file(src, "fn main() {\n\tstats := prealloc_stats_snapshot()\n\tassert stats.enabled\n\tprintln('prealloc-stats-ok')\n}\n") or {
