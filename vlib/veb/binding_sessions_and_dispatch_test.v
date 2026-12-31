@@ -1522,3 +1522,28 @@ fn test_root_controller_preserves_a_leading_encoded_slash() {
 		assert ctx.res.body == value
 	}
 }
+
+fn test_binding_bounds_for_integer_widths() {
+	validate_bound_value(BoundIntegerInput{ quantity: 10, delta: 0, small: 0 })!
+	validate_bound_value(BoundIntegerInput{ quantity: 1, wide: 4294967295, extra: 4294967295 })!
+	for input in [
+		BoundIntegerInput{ quantity: 1, wide: 4294967296 },
+		BoundIntegerInput{ quantity: 1, extra: 4294967296 },
+		BoundIntegerInput{ quantity: 5000 },
+		BoundIntegerInput{ quantity: 1, delta: -3 },
+		BoundIntegerInput{ quantity: 1, small: 11 },
+		BoundIntegerInput{ quantity: 1, count: u64(1) << 63 },
+	] {
+		validate_bound_value(input) or { continue }
+		assert false, input.str()
+	}
+}
+
+struct BoundIntegerInput {
+	quantity u32 @[min: 1; max: 10]
+	delta    i64 @[min: 0]
+	small    u8  @[max: 10]
+	count    u64 @[max: 100]
+	wide     u64 @[max: 4294967295]
+	extra    i64 @[max: 4294967295]
+}
