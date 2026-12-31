@@ -13440,7 +13440,7 @@ function, for example:
 
 **Example of C function redeclaration**
 ```v oksyntax
-fn C.name_of_the_C_function(param1 int, const_param2 &char, param3 f32) f64
+fn C.name_of_the_C_function(param1 i32, const_param2 &char, param3 f32) f64
 ```
 ... and then later, you will be able to call the same way you would V function:
 ```v oksyntax
