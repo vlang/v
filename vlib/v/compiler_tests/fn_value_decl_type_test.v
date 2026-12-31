@@ -1,8 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn fn_value_new_fixture_dir() string {
-	return os.join_path(os.vtmp_dir(), 'v_fn_value_${tempname.unique_token()}')
+	return testdir.create('v_fn_value') or { panic(err) }
 }
 
 fn fn_value_write_project_file(root string, rel string, src string) {

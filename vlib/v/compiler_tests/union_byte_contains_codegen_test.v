@@ -1,10 +1,9 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // test_union_aliasing_and_byte_array_contains_codegen validates this v3 regression case.
 fn test_union_aliasing_and_byte_array_contains_codegen() {
-	dir := os.join_path(os.vtmp_dir(), 'v_union_byte_contains_codegen_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_union_byte_contains_codegen')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

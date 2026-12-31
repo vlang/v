@@ -2190,6 +2190,22 @@ println(nums[..4]) // [0, 10, 20, 30]
 println(nums[1..]) // [10, 20, 30, 40]
 ```
 
+Slicing a dynamic array keeps its declared alias, even through a chain of aliases.
+You can slice the result again using either ordinary or negative indexes.
+
+```v
+type Numbers = []int
+type Scores = Numbers
+
+fn main() {
+	scores := Scores([2, 4, 6, 8])
+	tail := scores[1..]
+	assert typeof(tail).name == 'Scores'
+	assert tail[..2][0] == 4
+	assert tail#[-1..][0] == 8
+}
+```
+
 In V slices are arrays themselves (they are not distinct types). As a result
 all array operations may be performed on them. E.g. they can be pushed onto an
 array of the same type:
@@ -5420,6 +5436,9 @@ The enum type can be any integer type, but can be omitted, if it is `int`: `enum
 An enum backed by `u64` can use unsigned constant expressions such as `u64(1) << 63`.
 When a struct field expects an enum, its value can use the short `.field` form, including
 inside parentheses in a collapsed struct call argument.
+
+A `u32` value of a member without a declared type is converted to the 32-bit `int` that stores it:
+`~u32(0)` gives -1, and it duplicates a member with the value -1.
 
 An unqualified enum name or alias in a struct field's default resolves in the struct's module.
 An importing module's same-named enum does not change that default, including in fixed arrays.

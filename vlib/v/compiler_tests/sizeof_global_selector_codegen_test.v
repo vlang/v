@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn sizeof_global_write_file(root string, rel string, src string) {
 	path := os.join_path(root, rel)
@@ -67,8 +67,7 @@ fn main() {
 }
 
 fn test_sizeof_selector_qualifies_global_without_rewriting_locals_or_types() {
-	root := os.join_path(os.vtmp_dir(), 'v_sizeof_global_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_sizeof_global')!
 	defer { os.rmdir_all(root) or {} }
 	sizeof_global_write_project(root)
 	c_path := os.join_path(root, 'out.c')

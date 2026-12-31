@@ -229,6 +229,94 @@ fn test_an_answer_may_not_leave_the_roles_undetermined() {
 	}
 }
 
+// still_unlocked fails the test when the connection's mutex was left held.
+fn still_unlocked(mut pc PeerConnection) SignalingState {
+	result := chan SignalingState{cap: 1}
+	spawn fn (mut pc PeerConnection, result chan SignalingState) {
+		result <- pc.signaling_state()
+	}(mut pc, result)
+	select {
+		state := <-result {
+			return state
+		}
+		5 * time.second {
+			assert false, 'the connection was left locked'
+		}
+	}
+	return .stable
+}
+
+fn with_short_ice_pwd(text string) string {
+	mut lines := text.split('\r\n')
+	for mut line in lines {
+		if line.starts_with('a=ice-pwd:') {
+			line = 'a=ice-pwd:short'
+		}
+	}
+	return lines.join('\r\n')
+}
+
+fn test_refused_answer_leaves_the_connection_usable() {
+	mut caller := PeerConnection.new(logger: quiet_logger())!
+	mut callee := PeerConnection.new(logger: quiet_logger())!
+	caller.create_data_channel('chat')!
+	offer := caller.create_offer()!
+	caller.set_local_description(offer)!
+	callee.set_remote_description(offer)!
+	answer := callee.create_answer()!
+	callee.set_local_description(answer)!
+
+	section := answer.sdp[answer.sdp.index('m=') or { panic('the answer has no sections') }..]
+	for broken in [
+		answer.sdp + section,
+		answer.sdp.replace('a=setup:active', 'a=setup:actpass'),
+		answer.sdp.replace('a=setup:active\r\n', ''),
+		with_short_ice_pwd(answer.sdp),
+	] {
+		assert broken != answer.sdp
+		if _ := caller.set_remote_description(SessionDescription{ typ: .answer, sdp: broken }) {
+			assert false, 'the answer should be refused'
+		} else {
+			assert err is PeerError && err.reason == .bad_description, err.msg()
+		}
+		assert still_unlocked(mut caller) == .have_local_offer
+		assert caller.current_remote_description() == none
+	}
+
+	caller.set_remote_description(answer)!
+	for line in caller.local_candidates() {
+		callee.add_ice_candidate(line) or {}
+	}
+	for line in callee.local_candidates() {
+		caller.add_ice_candidate(line) or {}
+	}
+	caller.wait_connected(30 * time.second)!
+	callee.wait_connected(30 * time.second)!
+	caller.close()
+	callee.close()
+}
+
+fn test_refused_offer_leaves_the_connection_usable() {
+	mut caller := PeerConnection.new()!
+	mut callee := PeerConnection.new()!
+	caller.create_data_channel('chat')!
+	offer := caller.create_offer()!
+	if _ := callee.set_remote_description(SessionDescription{
+		typ: .offer
+		sdp: with_short_ice_pwd(offer.sdp)
+	})
+	{
+		assert false, 'the offer should be refused'
+	} else {
+		assert err is PeerError && err.reason == .bad_description
+	}
+	assert still_unlocked(mut callee) == .stable
+	callee.set_remote_description(offer)!
+	assert callee.signaling_state() == .have_remote_offer
+	caller.close()
+	callee.close()
+}
+
 fn test_an_answer_cannot_be_applied_without_an_offer() {
 	mut pc := PeerConnection.new()!
 	defer {

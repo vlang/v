@@ -211,6 +211,94 @@ fn main() {
 	assert !plain_uses_generics
 }
 
+fn test_generic_usage_detection_counts_loops_that_transform_unrolls() {
+	declarations := 'module main
+struct Command {}
+struct Amount {
+	n int
+}
+enum Color {
+	red
+}
+struct Holder {
+	callback fn () = fn () {
+		$for method in Command.methods {
+			Command{}.$method()
+		}
+	}
+}
+struct Outer {
+	Holder
+}
+struct Box[T] {
+	value T
+}
+struct Sized {
+	size int = Box{value: 4}.value
+}
+fn show[T](value T) {
+	println(value)
+}
+fn (c Command) run() {
+	show(1)
+}
+fn (a Amount) str() string {
+	show(1)
+	return "amount"
+}
+fn unused() {
+	$for method in Command.methods {
+		Command{}.$method()
+	}
+}
+'
+	methods_loop := '$for method in Command.methods {
+		Command{}.$method()
+	}'
+	bodies := {
+		'methods':          methods_loop
+		'fields':           '$for field in Amount.fields {
+		println(field.name)
+	}'
+		'values':           '$for value in Color.values {
+		println(value.name)
+	}'
+		'default':          'holder := Holder{}
+	holder.callback()'
+		'embedded_default': 'outer := Outer{}
+	outer.callback()'
+		'receiver_default': 'Holder{}.callback()'
+		'paren_default':    '(Holder{}.callback)()'
+		'array_of_default': 'holders := []Holder{len: 1}
+	holders[0].callback()'
+		'array_receiver':   '[]Holder{len: 1}.clone()[0].callback()'
+		'inferred_default': 'println(Sized{}.size)'
+	}
+	for name, body in bodies {
+		a, tc := checked_entry_source('reflected_generic_call_${name}', declarations +
+			'fn main() {\n\t' + body + '\n}\n')
+		_, uses_generics := mark_used_with_generic_usage(a, tc)
+		assert uses_generics, name
+	}
+	for name in ['methods', 'default'] {
+		script, script_tc := checked_entry_source('script_reflected_generic_call_${name}',
+			declarations + bodies[name] + '\n')
+		_, script_uses_generics := mark_used_with_generic_usage(script, script_tc)
+		assert script_uses_generics, name
+	}
+	for name, body in {
+		'plain':            'println("plain")'
+		'provided_default': 'holder := Holder{callback: unsafe { nil }}
+	println(isnil(holder.callback))'
+	} {
+		plain, plain_tc := checked_entry_source('unreached_reflected_generic_call_${name}',
+			declarations + 'fn main() {\n\t' + body + '\n}\n')
+		plain_used, plain_uses_generics := mark_used_with_generic_usage(plain, plain_tc)
+		assert !plain_uses_generics, name
+		assert !plain_used['Command.run'], name
+	}
+}
+
 fn test_index_overload_compound_assignment_keeps_operator_methods() {
 	a, tc := checked_entry_source('index_overload', 'module main
 struct Bag {

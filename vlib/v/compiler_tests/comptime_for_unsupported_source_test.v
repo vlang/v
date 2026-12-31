@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const unsupported_source_error = '`\$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string'
 
@@ -12,8 +12,7 @@ fn translate_program(source string) os.Result {
 
 // translate_project writes the files of a program, `path: source`, and translates it to C.
 fn translate_project(files map[string]string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v_comptime_for_source_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
+	dir := testdir.create('v_comptime_for_source') or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}

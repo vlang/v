@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 import v.cmdexec
 
@@ -11,9 +10,11 @@ const callback_invocations = [CallbackInvocation{'', ['-check']}, CallbackInvoca
 	CallbackInvocation{'process', ['-check']}, CallbackInvocation{'process', []}]
 
 fn pointer_callback_results(name string, files map[string]string, invocations []CallbackInvocation) []os.Result {
-	return parallel.amap(invocations, fn [name, files] (invocation CallbackInvocation) os.Result {
-		return pointer_callback_program_in_mode(name, files, invocation.flags, invocation.mode)
-	}, workers: 4)
+	mut jobs := []thread os.Result{cap: invocations.len}
+	for invocation in invocations {
+		jobs << spawn pointer_callback_program_in_mode(name, files, invocation.flags, invocation.mode)
+	}
+	return jobs.wait()
 }
 
 fn pointer_callback_program_in_mode(name string, files map[string]string, flags []string, mode string) os.Result {

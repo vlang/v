@@ -339,9 +339,12 @@ fn (mut g Generator) join_values(node &flat.Node, condition string, left_value V
 		g.escape_value(left, state)
 		g.escape_value(right, state)
 		g.escaped_terms[joined.term] = true
+		// A typed array and a literal can agree on rows without a shared type name.
+		name := if left.type_name == right.type_name { left.type_name } else { '' }
 		return Value{
 			...joined
-			type_name: if left.type_name == right.type_name { left.type_name } else { '' }
+			type_name:     name
+			inferred_rows: name == '' && g.is_dynamic_row_array(left) && g.is_dynamic_row_array(right)
 		}
 	}
 	if left.typ == .record && left.record_name == right.record_name && left.interface_name == ''

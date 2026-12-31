@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // The map header no longer carries a `len` field -- the count lives in
 // `data->count` -- so C generation has to rewrite every `.len` on a map. It
@@ -53,9 +53,7 @@ fn test_len_through_a_recursive_map_alias() {
 }
 
 fn test_map_clone_entry_exception_preserves_alias_diagnostics() {
-	root := os.join_path(os.temp_dir(), 'v_map_clone_alias_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(root) or { panic(err) }
+	root := testdir.create('v_map_clone_alias') or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -314,12 +312,6 @@ fn check_map_clone_alias_batch(root string, header string, cases map[string]stri
 // an array built by `map` out of an immutable struct's field was reported as aliasing
 // that field and writing to it was rejected.
 
-fn fresh_builtin_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v_fresh_builtin_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
-}
-
 fn fresh_builtin_write_case(root string, name string, source string) {
 	dir := os.join_path(root, name)
 	os.mkdir(dir) or { panic(err) }
@@ -496,7 +488,7 @@ fn main() {
 ', ['[1, 2, 3]', '9', '9', '9']},
 ]
 
-const collection_root = os.join_path(os.vtmp_dir(), 'v_collection_${tempname.unique_token()}')
+const collection_root = testdir.create('v_collection') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(collection_root) or {}
@@ -510,7 +502,6 @@ fn collection_program() !string {
 	if os.is_file(exe) {
 		return exe
 	}
-	os.mkdir_all(root)!
 	mut imports := []string{cap: collection_copy_cases.len}
 	mut calls := []string{cap: collection_copy_cases.len}
 	for case in collection_copy_cases {
@@ -661,7 +652,7 @@ fn main() {
 }
 ', '\trows[0].cells[0] = 9'},
 	]
-	root := fresh_builtin_fixture_dir()
+	root := testdir.create('v_fresh_builtin') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	mut imports := []string{cap: cases.len}
 	for case in cases {
@@ -686,8 +677,7 @@ fn main() {
 }
 
 fn test_heap_map_nested_struct_assignment_in_mut_receiver() {
-	root := os.join_path(os.vtmp_dir(), 'heap_map_nested_assignment_${os.getpid()}')
-	os.mkdir_all(root)!
+	root := testdir.create('heap_map_nested_assignment')!
 	previous_cache := os.getenv_opt('V3CACHE')
 	defer {
 		if previous := previous_cache {
@@ -751,8 +741,7 @@ fn check_heap_map_assignment(result os.Result, output string) {
 }
 
 fn test_pointer_map_index_is_preserved_in_multi_return_lvalue() {
-	root := os.join_path(os.vtmp_dir(), 'v_pointer_map_lvalue_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_pointer_map_lvalue')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'v_pointer_map_lvalue.v')
 	bin := os.join_path(root, 'v_pointer_map_lvalue_program')
@@ -866,10 +855,10 @@ const fallback_reason = 'external C inputs cannot be assigned to cache units'
 const marker_reason = 'native C inputs that an earlier build with these arguments found after parsing'
 
 fn build_native_input_fixture(name string, source string, expected string, flags []string) (string, string) {
-	root := os.join_path(os.vtmp_dir(), 'native_input_marker_${name}_${os.getpid()}')
-	scratch := os.join_path(root, 'vtmp')
-	os.mkdir_all(scratch) or { panic(err) }
+	root := testdir.create('native_input_marker_${name}') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
+	scratch := os.join_path(root, 'vtmp')
+	os.mkdir(scratch) or { panic(err) }
 	main := os.join_path(root, 'main.v')
 	output := os.join_path(root, 'program')
 	os.write_file(main, source) or { panic(err) }
@@ -922,8 +911,7 @@ fn test_incremental_cache_synthesizes_recursive_struct_equality() {
 	$if !macos {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'incremental_recursive_struct_equality_${os.getpid()}')
-	os.mkdir_all(root)!
+	root := testdir.create('incremental_recursive_struct_equality')!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
 	source := 'module main

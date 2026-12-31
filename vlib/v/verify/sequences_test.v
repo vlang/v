@@ -813,6 +813,52 @@ pub fn zero() f64 {
 	}
 }
 
+fn test_fixed_array_literals_use_the_declared_storage_type() ! {
+	config := sequence_solver() or { return }
+	source := 'type Reading = f32
+fn stored() {
+	a := [3]f32[16777217.0, 16777217, -16777217.0]
+	assert f64(a[0]) == 16777216.0
+	assert f64(a[1]) == 16777216.0
+	assert f64(a[2]) == -16777216.0
+	b := [1]Reading[16777217.0]
+	part := b[..]
+	assert f64(part[0]) == 16777216.0
+	c := [1]f64[16777217]
+	assert c[0] == 16777217.0
+}
+fn unrounded() {
+	a := [1]f32[f64(16777217.0)]
+	assert f64(a[0]) == 16777217.0
+}
+fn large() {
+	a := [1]f64[0xffffffffffffffff]
+	assert a[0] < 1.0e19
+}
+fn narrow() {
+	mut a := [1]u8[255]
+	a[0]++
+	assert int(a[0]) == 256
+}'
+	for bits in [32, 64] {
+		program := generate_partial('fixed_storage.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 8
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['large assertion', 'narrow addition does not overflow', 'narrow assertion',
+			'unrounded assertion']
+	}
+}
+
 fn test_local_struct_array_reads() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Point {
@@ -5864,6 +5910,1559 @@ pub fn bounds(a [4]int, i int) { assert a[i] in a }'
 		}
 		failures.sort()
 		assert failures == ['absent', 'bounds', 'changed', 'outside', 'present']
+	}
+}
+
+fn test_saved_dynamic_array_slices_keep_checked_elements() ! {
+	config := sequence_solver() or { return }
+	// Proving lo + i < a.len with three symbolic 64-bit bounds can exceed
+	// the default solver budget even when the two element reads agree.
+	symbolic_config := SolverConfig{ ...config, resource_limit: 10_000_000 }
+	source := 'fn symbolic(a []int, lo int, hi int, i int) {
+	if lo < 0 || hi < lo || hi > a.len || i < 0 || i >= hi - lo { return }
+	part := a[lo..hi]
+	assert part[i] == a[lo + i]
+}
+fn popped() {
+	mut a := [1, 2, 3, 4]
+	all := a[..]
+	tail := all[1..]
+	part := tail[1..3]
+	x := a.pop()
+	assert a.len == 3 && all.len == 4
+	assert all[3] == x && part[0] == 3 && part.last() == 4
+	mut dest := [0]
+	dest << part
+	assert dest[1] == 3 && dest[2] == 4
+}
+fn stored() {
+	fixed := [1, 2, 3]!
+	mut a := fixed[..]
+	a[1] = 7
+	part := a[1..]
+	assert part[0] == 7
+}
+fn typed() {
+	a := [false, true, false]
+	b := a[..2]
+	assert !b[0] && b[1]
+	values := [f32(1.5), 2.5]
+	last := values[1..]
+	assert last.first() == 2.5
+}'
+	for bits in [32, 64] {
+		program := generate_partial('views.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 7
+		for goal in program.obligations {
+			result := check(goal, if goal.function_name == 'symbolic' {
+				symbolic_config
+			} else {
+				config
+			})!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_saved_dynamic_array_slices_copy_mutable_storage() ! {
+	config := sequence_solver() or { return }
+	source := 'type Values = []int
+fn mutable_source(mut a []int, i int) {
+	if i < 0 || i >= a.len { return }
+	old := a[i]
+	part := a[i..]
+	a[i] = 7
+	assert part[0] == old
+}
+fn mutable_target() {
+	a := [false, true, false]
+	mut part := a[1..]
+	part[0] = false
+	assert a[1] && !part[0]
+}
+fn both(flag bool) {
+	mut a := Values([1, 2, 3, 4])
+	mut b := a[1..]
+	if flag { b[0] = 8 }
+	c := b[1..]
+	b[1] = 9
+	a[2] = 7
+	assert a[1] == 2
+	assert b[0] == if flag { 8 } else { 2 }
+	assert b[1] == 9 && c[0] == 3
+}
+fn explicit() {
+	mut a := [f32(1.5), 2.5, 3.5]
+	mut b := a[1..].clone()
+	a[1] = 0
+	b[1] = 9
+	assert b[0] == 2.5 && a[2] == 3.5
+}'
+	for bits in [32, 64] {
+		program := generate_partial('copies.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 6
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_saved_dynamic_array_slices_survive_writes_to_other_buffers() ! {
+	config := sequence_solver() or { return }
+	// The unrelated overload must not make builtin integer addition look like a call.
+	source := 'struct Point { x int }
+fn (a Point) + (b Point) Point { return Point{ x: a.x ^ b.x } }
+fn arithmetic(i int) {
+	if i != 0 { return }
+	mut a := [1, 2, 3]
+	b := a[..]
+	c := b[1..]
+	a[i + 1] = c[0] + 6
+	assert c[0] == 2 && a[1] == 8
+	a << (c[0] + 3)
+	assert c[0] == 2 && a[3] == 5
+}
+fn wrapped_clone() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	saved := part.clone()
+	a[1] = 8
+	assert saved[0] == 2
+}
+fn detached() {
+	src := [0, 1, 2, 3]
+	mut a := src[1..]
+	part := unsafe { a[..] }
+	tail := part[1..]
+	last := a.pop()
+	a[1] = 8
+	a << tail[0] + 7
+	assert last == 3 && tail[0] == 2 && tail[1] == 3
+	assert a[0] == 1 && a[1] == 8 && a[2] == 9
+}
+fn nested(flag bool) {
+	mut a := [1, 2, 3, 4]
+	b := a[1..]
+	c := b[1..]
+	if flag { a[2] = 8 } else { a[2] = 9 }
+	a[1] = 7
+	assert b[0] == 2 && c[0] == 3
+}
+fn appended(flag bool) {
+	src := [1, 2, 3]
+	part := src[1..]
+	mut dst := [0]
+	if flag { dst << part } else { dst << 5 }
+	dst[0] = part[0]
+	assert part[0] == 2 && src[2] == 3
+}
+fn cloned() {
+	a := [false, true, false]
+	part := a[1..]
+	mut other := part.clone()
+	other[1] = true
+	assert other[0] && other[1] && !part[1]
+}
+fn stored() {
+	mut a := [1, 2, 3]
+	mut part := a[1..]
+	part[1] = 9
+	saved := part.clone()
+	tail := saved[1..]
+	part[0] = 8
+	assert saved[0] == 2 && tail[0] == 9
+}'
+	for bits in [32, 64] {
+		program := generate_partial('buffers.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 9
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_saved_dynamic_array_slices_follow_direct_stores() ! {
+	config := sequence_solver() or { return }
+	source := 'fn updates() {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	tail := part[1..]
+	old := part[0]
+	saved := part.clone()
+	a[1] += 8
+	a[2] = part[0] + 5
+	assert old == 2 && saved[1] == 3
+	assert part[0] == 10 && tail[0] == 15 && tail[1] == 4
+	a.pop()
+	a[2] = 9
+	assert tail[0] == 15 && tail[1] == 4
+}
+fn copied_source() {
+	src := [1, 2, 3, 4]
+	mut a := src[1..]
+	part := unsafe { a[1..] }
+	a[1] = 7
+	assert part[0] == 7 && part[1] == 4 && src[2] == 3
+}
+fn symbolic(lo int) {
+	if lo < 0 || lo >= 3 { return }
+	mut a := [1, 2, 3, 4]
+	part := (a[lo..])
+	a[lo + 1] = 8
+	assert part[1] == 8
+}
+fn conditional(flag bool) {
+	mut a := [1, 2, 3]
+	part := (a[..])
+	tail := part[1..]
+	if flag { a[1] = 7 } else { a[1] = 8 }
+	assert tail[0] == if flag { 7 } else { 8 }
+	a[2] = 9
+	assert part[2] == 9 && tail[1] == 9
+}'
+	for bits in [32, 64] {
+		program := generate_partial('stores.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 7
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_shared_scalar_slices_follow_writes_in_both_directions() ! {
+	config := sequence_solver() or { return }
+	source := 'fn scoped() {
+	mut a := [1, 2, 3]
+	// Share the buffer instead of making an implicit copy.
+	unsafe {
+		part := a[1..]
+		saved := part.clone()
+		a[1] = 8
+		assert part[0] == 8 && saved[0] == 2
+	}
+}
+fn updates() {
+	mut a := [1, 2, 3, 4, 5]
+	sibling := (a[2..])
+	// The nested slices deliberately share storage with a.
+	mut part := unsafe { a[1..4] }
+	mut tail := unsafe { part[1..] }
+	old := tail[0]
+	tail[0] += 7
+	assert a[2] == 10 && part[1] == 10 && sibling[0] == 10
+	a[3] = 6
+	part[0] = tail[0] + tail[1]
+	assert old == 3 && a[1] == 16 && a[0] == 1 && a[4] == 5
+	assert tail[1] == 6 && part.len == 3 && a.len == 5
+}
+fn symbolic(lo int, i int) {
+	if lo < 0 || lo > 2 || i < 0 || i >= 4 - lo { return }
+	mut a := [u8(1), 2, 3, 4]
+	// Keep a writable view with a symbolic offset.
+	unsafe {
+		mut part := a[lo..]
+		part[i] = 9
+		assert a[lo + i] == 9
+		a[lo + i] = 7
+		assert part[i] == 7
+	}
+}
+fn copied() {
+	mut a := [1, 2, 3, 4]
+	mut b := a[1..]
+	mut part := (b[1..])
+	part[0] = 7
+	assert b[1] == 7
+}'
+	for bits in [32, 64] {
+		program := generate_partial('shared.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 7
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_shared_scalar_slices_require_the_live_source_and_checked_index() ! {
+	config := sequence_solver() or { return }
+	source := 'fn copied() {
+	mut a := [1, 2, 3, 4]
+	mut b := a[1..]
+	mut part := (b[1..])
+	part[0] = 7
+	assert a[2] == 7
+}
+fn replaced() {
+	mut a := [1, 2, 3]
+	// The view stays on the original allocation.
+	mut part := unsafe { a[1..] }
+	a = [4, 5, 6]
+	part[0] = 7
+	assert a[1] == 7
+}
+fn stale() {
+	mut a := [1, 2, 3]
+	mut part := (a[1..])
+	part[0] = 7
+	assert a[1] == 2
+}
+fn past() {
+	mut a := [1, 2, 3]
+	mut part := (a[1..2])
+	part[1] = 7
+}'
+	for bits in [32, 64] {
+		program := generate_partial('shared.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['copied assertion', 'past element index is in bounds', 'replaced assertion',
+			'stale assertion'], failures.str()
+	}
+}
+
+fn test_local_array_metadata_writes_preserve_shared_elements() ! {
+	config := sequence_solver() or { return }
+	source := 'fn offset() {
+	mut a := [3, 7, 11, 13]
+	// Share the elements while retaining separate headers.
+	mut b := unsafe { a[..] }
+	unsafe { a.offset = 0 }
+	assert a[0] == 3 && b[1] == 7
+	a.pop()
+	x := a.pop_left()
+	assert x == 3 && a[0] == 7 && a.len == 2 && b.len == 4
+}
+fn flags() {
+	mut a := [3, 7, 11]
+	saved := (a[1..])
+	// Changing the flags leaves the saved elements intact.
+	unsafe { a.flags = .noshrink }
+	assert saved[0] == 7 && a.pop() == 11
+}
+fn capacity() {
+	mut a := [3, 7, 11]
+	// Only the capacity changes, so the view still reaches the owner.
+	mut b := unsafe { a[1..] }
+	unsafe { a.cap = a.len }
+	assert b[0] == 7
+	b[0] = 9
+	assert a[1] == 9
+}'
+	for bits in [32, 64] {
+		program := generate_partial('metadata.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 5
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_local_array_metadata_writes_keep_effects_and_bounds() ! {
+	config := sequence_solver() or { return }
+	source := 'fn change(mut b []int) int {
+	if b.len > 0 { b[0] = 9 }
+	return 0
+}
+fn effects() {
+	mut a := [3, 7, 11]
+	// Evaluating the new offset can itself write to the buffer.
+	mut b := unsafe { a[..] }
+	unsafe { a.offset = change(mut b) }
+	assert a[0] == 3
+}
+fn bounds() {
+	mut a := [3, 7, 11]
+	saved := (a[..])
+	// Check the right-hand side even when the offset is untracked.
+	unsafe { a.offset = saved[3] }
+}
+fn unmanaged() {
+	mut a := [3, 7, 11]
+	// Clearing the managed flag can prevent pop from detaching.
+	mut b := unsafe { a[..] }
+	unsafe { a.flags = .noshrink }
+	a.pop()
+	b[1] = 9
+	assert a[1] == 7
+}'
+	for bits in [32, 64] {
+		program := generate_partial('metadata_effects.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description}'
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds element index is in bounds: saved[3]',
+			'effects assertion: assert a[0] == 3', 'unmanaged assertion: assert a[1] == 7'], failures.str()
+	}
+}
+
+fn test_array_metadata_preserves_length_when_the_header_address_is_taken() ! {
+	config := sequence_solver() or { return }
+	source := 'fn owner() {
+	mut a := [3, 7, 11, 13]
+	// Keep both a writable view and the address of the header.
+	mut b := unsafe { a[..] }
+	ptr := &a
+	unsafe { a.offset = 0 }
+	assert a.len == 4
+	unsafe { a.flags = .noshrink }
+	_ = a[3]
+	a.pop()
+}
+fn view(lo int) {
+	if lo < 0 || lo >= 4 { return }
+	mut a := [3, 7, 11, 13]
+	// The view has a separate header with a symbolic length.
+	mut b := unsafe { a[lo..] }
+	ptr := &b
+	unsafe { b.cap = b.len }
+	assert b.len == 4 - lo
+	b.pop_left()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('metadata_address.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 2
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 2
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_array_metadata_with_an_exposed_header_checks_resizes_and_bounds() ! {
+	config := sequence_solver() or { return }
+	source := 'fn stale() {
+	mut a := [3, 7, 11, 13]
+	// A pointer to the header observes a subsequent pop.
+	mut b := unsafe { a[..] }
+	ptr := &a
+	unsafe { a.offset = 0 }
+	a.pop()
+	assert ptr.len == 4
+}
+fn empty() {
+	mut a := [3, 7]
+	// Taking the address does not make the view nonempty.
+	mut b := unsafe { a[..0] }
+	ptr := &b
+	unsafe { b.cap = 0 }
+	b.pop_left()
+}
+fn drain(mut a []int) int {
+	if a.len > 0 { a.pop() }
+	return 0
+}
+fn effects() {
+	mut a := [3]
+	// The right-hand side can change the length before the metadata write.
+	mut b := unsafe { a[..] }
+	ptr := &a
+	unsafe { a.offset = drain(mut a) }
+	a.pop()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('metadata_resize.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description}'
+			}
+		}
+		failures.sort()
+		assert failures == ['effects array is not empty: a.pop()',
+			'empty array is not empty: b.pop_left()', 'stale assertion: assert ptr.len == 4'], failures.str()
+	}
+}
+
+fn test_saved_dynamic_array_slices_across_appends() ! {
+	config := sequence_solver() or { return }
+	source := 'fn full() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a[1] = 7
+	a << 4
+	a[1] = 9
+	assert part.len == 2 && part[0] == 7 && a[1] == 9
+}
+fn exact_fill() {
+	mut a := []int{len: 3, cap: 5, init: 2}
+	part := (a[..])
+	tail := part[1..]
+	a << [4, 5]
+	a[1] = 7
+	assert tail[0] == 7 && part[1] == 7
+	a << 6
+	a[1] = 9
+	assert tail[0] == 7 && part[1] == 7 && a[1] == 9
+}
+fn repeated() {
+	mut a := []int{len: 3, cap: 5, init: 2}
+	part := (a[1..])
+	a << 4
+	a[1] = 8
+	assert part[0] == 8
+	a << [5, 6]
+	a[1] = 9
+	assert part[0] == 8 && a.len == 6
+}
+fn conditional(flag bool) {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	if flag { a << [4, 5] }
+	a[1] = 9
+	assert part[0] == if flag { 2 } else { 9 }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('append_views.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 6
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_saved_dynamic_array_slices_do_not_reuse_stale_capacity() ! {
+	config := sequence_solver() or { return }
+	source := 'fn popped() {
+	mut a := [1, 2, 3]
+	a.pop()
+	part := (a[..])
+	a << 4
+	a[1] = 9
+	assert part[1] == 2
+}
+fn changed_cap() {
+	mut a := []int{len: 3, cap: 10, init: 2}
+	part := (a[1..])
+	unsafe { a.cap = 3 }
+	a << 4
+	a[1] = 9
+	assert part[0] == 9
+}
+fn unknown_count(more []int) {
+	if more.len > 2 { return }
+	mut a := []int{len: 3, cap: 4, init: 2}
+	part := (a[1..])
+	a << more
+	a[1] = 9
+	assert part[0] == 9
+}'
+	for bits in [32, 64] {
+		program := generate_partial('unknown_capacity.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			}
+		}
+		failures.sort()
+		assert failures == ['changed_cap assertion', 'popped assertion', 'unknown_count assertion'], failures.str()
+	}
+}
+
+fn test_saved_dynamic_array_slices_survive_replacement() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Point { x int }
+fn (a Point) + (b Point) Point { return Point{ x: a.x ^ b.x } }
+fn replaced() {
+	mut a := [1, 2, 3, 4]
+	first := (a[1..])
+	a[1] = 6
+	a = [first[0], a[1] + 2, 9]
+	second := unsafe { a[1..] }
+	a[1] = 10
+	assert first[0] == 6 && second[0] == 10 && a[0] == 6
+	a = []int{len: 2, init: 5}
+	a << 11
+	assert first[1] == 3 && second[0] == 10 && a[2] == 11
+}
+fn cloned() {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	a = a[1..].clone()
+	a[0] = 7
+	assert part[0] == 2 && a[0] == 7
+	next := (a[..])
+	a = a.clone()
+	a[0] = 8
+	assert next[0] == 7 && part[0] == 2 && a[0] == 8
+}
+fn branch(flag bool) {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	tail := part[1..]
+	if flag { a.pop() }
+	a[1] = 8
+	a[2] = 9
+	assert part[0] == if flag { 2 } else { 8 }
+	assert tail[0] == if flag { 3 } else { 9 }
+	assert tail[1] == 4
+}
+fn conditional_copy(flag bool) {
+	src := [0, 1, 2, 3]
+	mut a := src[1..]
+	part := (a[1..])
+	if !flag { a = [5, 6] }
+	a[1] = 9
+	assert part[0] == if flag { 9 } else { 2 }
+	assert part[1] == 3 && src[2] == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('replacement.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 9
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_scalar_spreads_copy_the_current_elements() ! {
+	config := sequence_solver() or { return }
+	source := 'fn replaced() {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	tail := part[1..]
+	a[1] = 8
+	a = [...part, 6]
+	next := (a[1..])
+	a[1] = 9
+	assert part[0] == 8 && tail[0] == 3 && next[0] == 9
+	assert a.len == 4 && a[0] == 8 && a[1] == 9 && a[3] == 6
+}
+fn independent() {
+	mut a := [false, true]
+	part := (a[..])
+	a = [...a]
+	a[0] = true
+	assert !part[0] && a[0] && a[1]
+}
+fn symbolic(xs []int, lo int, n int) {
+	if lo < 0 || lo >= xs.len || xs.len > 100 { return }
+	part := xs[lo..]
+	mut b := [...part, n, 6]
+	assert b.len == part.len + 2 && b[0] == xs[lo]
+	assert b[part.len] == n && b.last() == 6
+	b[part.len] = 7
+	assert b[0] == xs[lo] && b[part.len] == 7
+}
+fn narrow() {
+	a := [u8(2), 3]
+	x := u8(8)
+	mut b := [...a, x]
+	b[1] = 7
+	assert a[1] == 3 && b[0] == 2 && b[1] == 7 && b[2] == 8
+}'
+	for bits in [32, 64] {
+		program := generate_partial('scalar_spreads.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 7
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_scalar_spreads_check_bounds_and_sharing() ! {
+	config := sequence_solver() or { return }
+	source := 'fn separate() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a = [...part, 7]
+	a[0] = 9
+	assert part[0] == a[0]
+}
+fn empty() {
+	a := []int{}
+	mut b := [...a]
+	b.pop()
+}
+fn past() {
+	a := [2, 3]
+	b := [...a, 4]
+	_ = b[3]
+}
+fn growth(a []int) {
+	b := [...a, 1]
+	assert b.len != a.len
+}
+fn effect() {
+	mut a := [1, 2, 3]
+	b := [...a, a.pop()]
+	assert b.len == 3
+}'
+	expected := {
+		'separate': 'assertion'
+		'empty':    'array is not empty'
+		'past':     'element index is in bounds'
+		'growth':   'sequence length is in range'
+		'effect':   'assertion'
+	}
+	for bits in [32, 64] {
+		program := generate_partial('spread_bounds.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failed := map[string]string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				assert goal.function_name !in failed, goal.description
+				failed[goal.function_name] = goal.description.all_before(':')
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		assert failed == expected
+	}
+}
+
+fn test_scalar_spread_with_custom_array_method() ! {
+	config := sequence_solver() or { return }
+	source := 'type Score = int
+fn (a []Score) first() Score { return Score(9) }
+fn custom() {
+	a := [Score(1)]
+	b := [...a]
+	assert b.first() == Score(1)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_method.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if goal.description.starts_with('assertion') {
+				assert result.status == .disproved, result.detail
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+	}
+}
+
+fn test_saved_dynamic_array_slices_across_branch_writes_and_pop() ! {
+	config := sequence_solver() or { return }
+	source := 'fn mixed(flag bool) {
+	mut a := [1, 2, 3, 4, 5]
+	part := (a[1..])
+	tail := part[1..]
+	if flag {
+		a[1] = 6
+	} else {
+		a[1] = 7
+		a.pop()
+	}
+	a[2] = 8
+	a[3] = 9
+	assert part[0] == if flag { 6 } else { 7 }
+	assert tail[0] == if flag { 8 } else { 3 }
+	assert tail[1] == if flag { 9 } else { 4 }
+	assert part[3] == 5
+}
+fn replaced(flag bool) {
+	src := [0, 1, 2, 3, 4]
+	mut a := src[1..]
+	part := unsafe { a[1..] }
+	if flag { a = a.clone() } else { a[1] = 6 }
+	a[2] = 7
+	assert part[0] == if flag { 2 } else { 6 }
+	assert part[1] == if flag { 3 } else { 7 }
+	assert part[2] == 4 && src[2] == 2
+}
+fn second_pop(flag bool) {
+	mut a := [1, 2, 3, 4]
+	first := (a[1..])
+	if flag { a.pop() }
+	middle := (a[1..])
+	a[1] = 8
+	last := a.pop()
+	next := (a[1..])
+	a[1] = 9
+	assert last == if flag { 3 } else { 4 }
+	assert first[0] == if flag { 2 } else { 8 }
+	assert middle[0] == 8 && next[0] == 9
+}
+fn first_view(flag bool) {
+	mut a := [1, 2, 3]
+	if flag { a = [4, 5, 6] }
+	part := (a[1..])
+	a[1] = 8
+	assert part[0] == 8
+}'
+	for bits in [32, 64] {
+		program := generate_partial('joined.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 11
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_array_alias_store_uses_the_declaration_for_dispatch() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (mut a Scores) []= (i int, value int) {}
+fn main() {
+	mut a := Scores([1, 2, 3])
+	part := (a[1..])
+	a[1] = 9
+	assert a[1] == 9 && part[0] == 9
+	mut b := Scores{len: 3, init: 2}
+	view := (b[1..])
+	mut values := [0, 7]
+	b[1] = values.pop()
+	assert values.len == 1
+	assert b.len == 3 && b[1] == 2 && view[0] == 2
+	a = Scores{len: 3, init: 4}
+	b = Scores([1, 2, 3])
+	a[1] = 8
+	b[1] = 8
+	assert a[1] == 8 && b[1] == 2
+	mut c := Scores([]int{len: 2, init: 4})
+	c[1] = 6
+	assert c[1] == 6
+}'
+	for bits in [32, 64] {
+		program := generate_partial('stores.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 5
+		assert program.obligations.count(it.description.starts_with('array is not empty')) == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_array_alias_store_keeps_custom_effects_and_bounds_checks() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (mut a Scores) []= (i int, value int) {
+	if a.len < 4 { a << value }
+}
+fn direct() {
+	mut a := Scores([1, 2, 3])
+	a[1] = 9
+	assert a.len == 3 && a[1] == 9
+}
+fn wrapped() {
+	mut a := (Scores([1, 2, 3]))
+	part := (a[1..])
+	a[1] = 9
+	assert part[0] == 9
+}
+fn changed() {
+	mut a := Scores{len: 3, init: 2}
+	a[1] = 9
+	assert a.len == 3
+}
+fn past() {
+	mut a := Scores([1, 2, 3])
+	a[3] = 9
+}'
+	for bits in [32, 64] {
+		program := generate_partial('stores.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['changed assertion', 'past element index is in bounds', 'wrapped assertion'], failures.str()
+	}
+}
+
+fn test_array_alias_setter_evaluates_arguments_without_storage_bounds() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (mut a Scores) []= (i int, x int) {}
+fn set(mut a Scores) {
+	n := a.len
+	a[n] = 9
+	assert a.len == n
+}
+fn main() {
+	mut a := Scores{len: 2, init: 7}
+	part := (a[1..])
+	mut keys := [1, 8]
+	mut values := [3, 4]
+	a[keys.pop()] = values.pop()
+	assert keys.len == 1 && values.len == 1
+	assert a.len == 2 && part[0] == 7
+	a[a.pop()] = 5
+	assert a.len == 1
+	a[0] = a.pop()
+	a[-1] = 8
+	assert a.len == 0
+	set(mut a)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('setter.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 5
+		assert program.obligations.count(it.description.starts_with('array is not empty')) == 4
+		assert program.obligations.count(it.description.starts_with('element index')) == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_array_alias_setter_does_not_hide_operand_or_assertion_failures() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (mut a Scores) []= (i int, x int) {
+	if a.len > 0 { a.pop() }
+}
+fn changed() {
+	mut a := Scores{len: 2, init: 7}
+	a[6] = 9
+	assert a.len == 2
+}
+fn key() {
+	mut a := Scores{}
+	mut keys := []int{}
+	a[keys.pop()] = 8
+}
+fn value() {
+	mut a := Scores{}
+	values := [1]
+	a[6] = values[1]
+}
+fn wrapped() {
+	mut a := (Scores([7, 7]))
+	a[6] = 9
+	assert a.len == 2
+}
+fn direct() {
+	mut a := Scores([7, 7])
+	a[6] = 9
+}'
+	for bits in [32, 64] {
+		program := generate_partial('setter.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['changed assertion: assert a.len == 2',
+			'direct element index is in bounds: a[6]', 'key array is not empty: keys.pop()',
+			'value element index is in bounds: values[1]', 'wrapped assertion: assert a.len == 2',
+			'wrapped element index is in bounds: a[6]'], failures.str()
+	}
+}
+
+fn test_array_alias_compound_assignment_dispatch_and_operands() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (a Scores) [] (i int) int { return i }
+fn (mut a Scores) []= (i int, x int) {}
+fn set(mut a Scores) {
+	n := a.len
+	a[8] += 1
+	assert a.len == n
+}
+fn main() {
+	mut a := Scores{len: 2, init: 7}
+	mut keys := [0, 6]
+	mut values := [1, 2]
+	a[keys.pop()] += values.pop()
+	assert keys.len == 1 && values.len == 1
+	assert a.last() == 7 && a[1] == 1
+	a[-1] = 9
+	assert a.len == 2 && a.first() == 7
+	set(mut a)
+	mut b := Scores([7, 7])
+	b[1] += 5
+	assert b.last() == 12
+}'
+	for bits in [32, 64] {
+		program := generate_partial('compound.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 5
+		assert program.obligations.count(it.description.starts_with('addition does not overflow')) == 3
+		assert program.obligations.count(it.description.starts_with('element index')) == 1
+		assert program.obligations.count(it.description == 'array is not empty: keys.pop()') == 1
+		assert program.obligations.count(it.description == 'array is not empty: values.pop()') == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_array_alias_compound_assignment_checks_arithmetic_and_effects() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (a Scores) [] (i int) int { return i }
+fn (mut a Scores) []= (i int, x int) {}
+fn overflow(mut a Scores, i int) {
+	a[i] += 1
+}
+fn value() {
+	mut a := Scores{}
+	mut values := []int{}
+	a[6] += values.pop()
+}
+fn direct() {
+	mut a := Scores([7, 7])
+	a[2] += 3
+}
+type Points = []int
+fn (a Points) [] (i int) int { return a.len }
+fn (mut a Points) []= (i int, x int) {
+	if a.len > 0 { a.pop() }
+}
+fn changed() {
+	mut a := Points{len: 2, init: 7}
+	a[6] += 1
+	assert a.len == 2
+}
+fn key_first(x int) {
+	mut a := Points{len: 2, init: 7}
+	a[a.pop()] *= x
+}
+fn either_order(x int) {
+	mut a := Points{len: 2, init: x}
+	a[6] *= a.pop()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('compound.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('multiplication does not overflow')) == 2
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['changed assertion', 'direct element index is in bounds',
+			'either_order multiplication does not overflow', 'overflow addition does not overflow',
+			'value array is not empty'], failures.str()
+	}
+}
+
+fn test_array_alias_compound_assignment_requires_a_known_pure_getter() ! {
+	source := 'type Scores = []int
+fn (mut a Scores) [] (i int) int {
+	if a.len > 0 { a.pop() }
+	return i
+}
+fn (mut a Scores) []= (i int, x int) {}
+fn changed() {
+	mut a := Scores{len: 2, init: 7}
+	a[1] += 3
+	assert a.len == 2
+}
+fn wrapped() {
+	mut a := (Scores([7, 7]))
+	a[1] += 3
+	assert a.last() == 10
+}'
+	program := generate_partial('compound.v', source, 64)!
+	assert program.skipped.map(it.function_name).sorted() == ['changed', 'wrapped'], program.skipped.str()
+	assert program.obligations.all(!it.description.starts_with('assertion'))
+}
+
+fn test_array_alias_getter_uses_the_declaration_and_evaluates_the_key_once() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (a Scores) [] (i int) int { return i }
+fn check(a Scores) {
+	assert a[6] == 6
+}
+fn main() {
+	mut a := Scores{len: 2, init: 7}
+	mut keys := [0, 4]
+	x := (a)[keys.pop()]
+	assert x == 4 && keys.len == 1
+	assert a.first() == 7 && a.last() == 7
+	last := a.pop()
+	assert last == 7
+	a = Scores([7, 7])
+	assert a[1] == 1
+	check(a)
+	b := Scores([7, 7])
+	assert b[1] == 7
+}'
+	for bits in [32, 64] {
+		program := generate_partial('getter.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 6
+		assert program.obligations.count(it.description.starts_with('element index')) == 1
+		assert program.obligations.count(it.description == 'array is not empty: keys.pop()') == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_array_alias_getters_do_not_assume_storage_bounds_or_contents() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (a Scores) [] (i int) int { return 111 }
+fn (mut a Scores) []= (i int, value int) {}
+fn wrong() {
+	a := Scores{len: 3, init: 2}
+	assert a[1] == 2
+}
+fn outside() {
+	a := Scores{}
+	assert a[6] != 111
+}
+fn after_set() {
+	mut a := Scores{len: 3, init: 2}
+	a[1] = 9
+	assert a[1] == 111
+}
+fn wrapped() {
+	a := (Scores([1, 2]))
+	assert a[6] == 2
+}
+fn past() {
+	a := Scores([1, 2])
+	_ = a[2]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('getter.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 4
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['outside assertion', 'past element index is in bounds', 'wrapped assertion',
+			'wrapped element index is in bounds', 'wrong assertion'], failures.str()
+	}
+}
+
+fn test_array_getters_with_effects_and_aliased_elements() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (mut a Scores) [] (i int) int {
+	if a.len > 0 { a.pop() }
+	return 111
+}
+type Score = int
+fn (a []Score) [] (i int) int { return 111 }
+fn changed() {
+	mut a := Scores{len: 3, init: 2}
+	_ = a[1]
+	assert a.len == 3
+}
+fn copied() {
+	mut a := Scores{len: 3, init: 2}
+	old := a
+	_ = a[1]
+	assert old.len == 3
+	assert old.len == a.len
+}
+fn elements() {
+	a := [Score(1), Score(2)]
+	assert a[1] == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('getter.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 4
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if goal.description.starts_with('assertion') && !goal.description.ends_with('old.len == 3') {
+				assert result.status == .disproved, result.detail
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+	}
+}
+
+fn test_array_getter_with_buffer_result_requires_sharing_analysis() ! {
+	source := 'type Scores = []int
+fn (a Scores) [] (i int) []int { return [i] }
+fn main() {
+	a := Scores{len: 2, init: 7}
+	_ = a[0]
+}'
+	program := generate_partial('getter.v', source, 64)!
+	assert program.skipped.len == 1, program.skipped.str()
+	assert program.skipped[0].function_name == 'main'
+	assert program.skipped[0].reason.contains('cannot be abstracted'), program.skipped[0].reason
+}
+
+fn test_empty_alias_setter_does_not_expose_elements_through_a_custom_getter() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (a Scores) [] (i int) int { return 111 }
+fn (mut a Scores) []= (i int, value int) {}
+fn main() {
+	mut a := Scores{len: 3, init: 2}
+	a[1] = 9
+	if a.len > 1 {
+		assert a[1] == 2
+	}
+}'
+	for bits in [32, 64] {
+		program := generate_partial('getter.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if goal.description.starts_with('assertion') {
+				assert result.status == .disproved, result.detail
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+	}
+}
+
+fn test_array_element_alias_setter_invalidates_slices() ! {
+	config := sequence_solver() or { return }
+	source := 'type Score = int
+fn (mut a []Score) []= (i int, value Score) {}
+fn scores() {
+	mut a := [Score(1), Score(2), Score(3)]
+	part := (a[1..])
+	a[1] = Score(9)
+	assert part[0] == Score(9)
+}
+fn flags() {
+	mut a := [false, false]
+	part := (a[1..])
+	a[1] = true
+	assert part[0]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('setters.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 2
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if goal.function_name == 'scores' && goal.description.starts_with('assertion') {
+				assert result.status == .disproved, result.detail
+			} else {
+				assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+			}
+		}
+	}
+}
+
+fn test_saved_dynamic_array_slices_check_bounds_and_sharing() ! {
+	config := sequence_solver() or { return }
+	source := 'fn wrong() {
+	a := [1, 2, 3]
+	part := a[1..]
+	assert part[0] == 1
+}
+fn past() {
+	a := [1, 2, 3]
+	part := a[1..2]
+	_ = part[1]
+}
+fn shortened() {
+	mut a := [1, 2, 3]
+	part := a[..]
+	a.pop()
+	_ = a[part.len - 1]
+}
+fn changed() {
+	mut a := [1, 2, 3]
+	part := a[1..]
+	a[1] = 9
+	assert part[0] == 2
+}
+fn nested() {
+	mut a := [1, 2, 3]
+	b := a[1..]
+	c := b[1..]
+	a[2] = 9
+	assert c[0] == 9
+}
+fn appended() {
+	mut a := [1, 2, 3]
+	part := a[..]
+	a.pop()
+	a << 4
+	assert part[2] == 3
+}
+fn independent() {
+	mut a := [1, 2, 3]
+	mut part := a[1..]
+	part[0] = 8
+	assert a[1] == 8
+}
+fn wrapped() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a[1] = 9
+	assert part[0] == 2
+}
+fn grew() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a << 4
+	a[1] = 9
+	assert part[0] == 9
+}
+fn spare() {
+	mut a := []int{len: 3, cap: 10, init: 2}
+	part := (a[1..])
+	a << 4
+	a[1] = 9
+	assert part[0] == 2
+}
+type Scores = []int
+fn (mut a Scores) []= (i int, value int) {}
+fn custom_setter() {
+	mut a := Scores{len: 3, init: 2}
+	part := (a[1..])
+	a[1] = 9
+	assert part[0] == 9
+}
+fn conditional_pop(flag bool) {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	old := part[0]
+	if flag { a.pop() }
+	a[1] = 9
+	assert part[0] == old
+}
+fn later_pop(flag bool) {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	if flag { a.pop() }
+	a.pop()
+	a[1] = 9
+	assert part[0] == 9
+}
+fn flags_after_join(flag bool) {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	if flag { a.pop() }
+	unsafe { a.flags.clear(.managed) }
+	a.pop()
+	a[1] = 9
+	assert part[0] == 2
+}
+fn mixed_write(flag bool) {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	if flag { a[1] = 6 } else { a.pop() }
+	a[2] = 9
+	assert part[0] == 6
+}
+fn changing_index(mut a []int) int {
+	if a.len > 1 { a[1] = 8 }
+	return 1
+}
+fn changed_during_copy() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a = a[changing_index(mut a)..].clone()
+	assert part[0] == 2
+}
+fn changed_during_literal() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a = [changing_index(mut a)]
+	assert part[0] == 2
+}
+fn new_view() {
+	mut a := [1, 2, 3]
+	first := (a[..])
+	a.pop()
+	second := (a[..])
+	a[0] = 9
+	assert second[0] == first[0]
+}
+fn unmanaged() {
+	mut a := [1, 2, 3]
+	part := (a[..])
+	old := part[0]
+	unsafe { a.flags.clear(.managed) }
+	a.pop()
+	a[0] = 9
+	assert part[0] == old
+}
+fn assigned_flags() {
+	mut a := [1, 2, 3]
+	unsafe { a.flags = .noshrink }
+	part := (a[..])
+	old := part[0]
+	a.pop()
+	a[0] = 9
+	assert part[0] == old
+}
+fn changed_stride() {
+	mut a := [u8(1), 2, 3, 4]
+	unsafe { a.element_size = 2 }
+	part := (a[1..2])
+	assert part[0] == 2
+}
+fn touch(mut a []int) []int {
+	if a.len > 1 { a[1] = 9 }
+	return [0]
+}
+fn hidden_call() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	old := part[0]
+	mut dst := [0]
+	dst[0] = touch(mut a).len + 0
+	assert part[0] == old
+}
+fn hidden_source() {
+	mut a := [1, 2, 3]
+	b := ((unsafe { a })[..])
+	part := b[1..]
+	old := part[0]
+	a[1] = 9
+	assert part[0] == old
+}
+fn shared_copy() {
+	a := [1, 2, 3]
+	mut b := a[..]
+	part := (b[1..])
+	old := part[0]
+	b[1] = 9
+	assert part[0] == old
+}
+fn rebound() {
+	mut a := [1, 2, 3]
+	b := a[..]
+	part := b[1..]
+	a = unsafe { b }
+	a[1] = 9
+	assert part[0] == 2
+}
+fn shared_block() {
+	mut a := [1, 2, 3]
+	unsafe {
+		part := a[1..]
+		a[1] = 9
+		assert part[0] == 2
+	}
+}
+fn shared_value() {
+	mut a := [1, 2, 3]
+	x := unsafe {
+		part := a[1..]
+		a[1] = 9
+		part[0]
+	}
+	assert x == 2
+}
+fn shared_branch(flag bool) {
+	mut a := [1, 2, 3]
+	x := if flag {
+		unsafe {
+			part := a[1..]
+			a[1] = 9
+			part[0]
+		}
+	} else { 2 }
+	assert x == 2
+}
+fn consume(n int) int { return n }
+fn shared_argument(flag bool) {
+	mut a := [1, 2]
+	_ = consume(unsafe {
+		(if flag {
+			part := a[..]
+			a[0] = 7
+			assert part[0] == 1
+			2
+		} else { 3 }) + 1
+	})
+}'
+	for bits in [32, 64] {
+		program := generate_partial('views.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['assigned_flags assertion', 'changed_during_copy assertion',
+			'changed_during_copy slice bound is not negative',
+			'changed_during_copy slice bounds are in range',
+			'changed_during_copy value does not depend on the evaluation order',
+			'changed_during_copy value does not depend on the evaluation order',
+			'changed_during_literal assertion', 'changed_stride assertion', 'conditional_pop assertion',
+			'custom_setter assertion', 'flags_after_join assertion', 'grew assertion',
+			'hidden_call assertion', 'hidden_source assertion', 'independent assertion',
+			'later_pop assertion', 'mixed_write assertion', 'nested assertion', 'new_view assertion',
+			'past element index is in bounds', 'rebound assertion', 'shared_argument assertion',
+			'shared_block assertion', 'shared_branch assertion', 'shared_copy assertion',
+			'shared_value assertion', 'shortened element index is in bounds', 'spare assertion',
+			'unmanaged assertion', 'wrapped assertion', 'wrong assertion'], failures.str()
 	}
 }
 

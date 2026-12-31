@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // A `$tmpl()` inside an expression-bodied lambda whose template calls a FUNCTION-VALUED lambda
 // parameter — `callbacks.map(|render| $tmpl('row.txt'))` with the template `@{render(row)}` — must
@@ -9,8 +9,7 @@ import v.tempname
 // calls the same-named top-level helper (here returning `TOP:`) instead of the lambda argument, or
 // fails to compile. The guard binding shadows a top-level `render`; the parameter must win.
 fn test_template_iife_captures_function_valued_lambda_parameter() {
-	root := os.join_path(os.vtmp_dir(), 'v_tmpl_lambda_param_callee_capture_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_tmpl_lambda_param_callee_capture')!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'tlc' }\n") or { panic(err) }
 	os.write_file(os.join_path(root, 'row.txt'), '@{render(row)}') or { panic(err) }

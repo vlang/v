@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn qualified_init_write_project_file(root string, rel string, src string) {
 	path := os.join_path(root, rel)
@@ -8,8 +8,7 @@ fn qualified_init_write_project_file(root string, rel string, src string) {
 }
 
 fn test_qualified_positional_struct_init_keeps_later_imported_fn() {
-	dir := os.join_path(os.vtmp_dir(), 'v_qualified_positional_struct_init_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_qualified_positional_struct_init')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

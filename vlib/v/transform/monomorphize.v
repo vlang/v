@@ -10575,6 +10575,8 @@ fn (t &Transformer) generic_arg_expr_type(id NodeId) u32 {
 			}
 			if t.in_monomorphize_scan && t.cloning_generic_fn_depth == 0 && !isnil(t.tc)
 				&& node.children_count > 0 {
+				parsed_type := t.parsed_mutable_value_type(t.first_child(node))
+				if parsed_type != 0 { return array_of(parsed_type) }
 				if checked := t.tc.expr_type(t.first_child(node)) {
 					checked_id := checked.source_type_id()
 					if generic_inference_arg_type_usable(checked_id)
@@ -10621,8 +10623,14 @@ fn (t &Transformer) generic_arg_expr_type(id NodeId) u32 {
 				if right_type != 0 { return right_type }
 			}
 		}
-		.prefix, .paren {
+		.prefix {
 			if node.children_count > 0 { return t.first_child_type(node) }
+		}
+		.paren {
+			if node.children_count > 0 { return t.generic_arg_expr_type(t.first_child(node)) }
+		}
+		.dump_expr {
+			if typ := t.dumped_value_type(id) { return typ }
 		}
 		.index {
 			typ_type := t.node_type(id)
@@ -10689,6 +10697,11 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 	if view_type := mut_optional_arg_view_type(node) {
 		// The `&?&T` built for a `mut a ?T` parameter: `T` is the payload's type.
 		return view_type
+	}
+	if node.kind in [.paren, .dump_expr] && node.children_count == 1 {
+		// Transparent wrappers have the type of their operand. Their own type is read from
+		// the operand's binding, which can be the pointer that stores a mutable variable.
+		return t.generic_call_arg_type_for_inference(t.first_child(node))
 	}
 	if t.scans_parsed_tree && t.cloning_generic_fn_depth == 0 && !isnil(t.tc) {
 		// A tree that was not lowered still has `s` here, where a build has the
@@ -10871,7 +10884,7 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		var_typ := t.var_type(node.value_text())
 
 		raw_var_typ := t.raw_var_type(node.value_text())
-		scoped_var_typ := (if raw_var_typ != 0 {
+		scoped_var_typ := t.pointer_storage_read_type(node.value_text(), if raw_var_typ != 0 {
 			raw_var_typ
 		} else {
 			var_typ
@@ -10888,7 +10901,7 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 				if fn_name_id := fn_value_type_name_from_type(checked) {
 					return t.normalize_type_alias(fn_name_id)
 				}
-				checked_id := checked.source_type_id()
+				checked_id := t.pointer_storage_read_type(node.value_text(), checked.source_type_id())
 				if generic_inference_arg_type_usable(checked_id)
 					&& !t.generic_arg_is_unresolved(t.normalize_type_alias(checked_id)) {
 					return t.generic_inference_argument_type(checked_id, t.node_module_or(int(id),
@@ -10923,6 +10936,20 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		typ = t.generic_arg_expr_type(id)
 	}
 	return typ
+}
+
+// pointer_storage_read_type returns the type that the local `name` reads as when `typ` is the
+// pointer that stores it: a `for mut` binding, a mutable capture, a local moved to the heap or
+// a `mut` interface parameter is a `&T`, but its value is a `T`. Other types, also a `&T` held
+// in such storage, are returned as they are.
+fn (t &Transformer) pointer_storage_read_type(name string, typ u32) u32 {
+	if !is_pointer_type(typ) { return typ }
+	if !t.pointer_value_rvalues[name] && !t.fixed_array_value_rvalues[name]
+		&& !(t.mut_param_values[name] && t.is_interface_type(raw_base(typ))) {
+		return typ
+	}
+	if t.normalize_type_alias(typ) != t.normalize_type_alias(t.var_type(name)) { return typ }
+	return raw_base(typ)
 }
 
 fn generic_inference_arg_type_usable(typ_id u32) bool {
@@ -12827,7 +12854,6 @@ fn (mut t Transformer) seed_cloned_generic_for_in_bindings(node Node, key_id Nod
 		}
 	}
 	if elem == 0 { return }
-	if indexed && node.op == .amp { elem = pointer_to(elem) }
 	t.annotate(item_id, elem)
 	t.set_var_type(t.node_value(item_id).value, elem)
 }

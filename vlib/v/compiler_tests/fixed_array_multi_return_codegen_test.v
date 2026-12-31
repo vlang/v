@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn compact_c_whitespace(s string) string {
 	return s.replace('\t', '').replace(' ', '').replace('\n', '')
@@ -21,8 +21,7 @@ fn has_fixed_array_memmove_source(compact string, name string) bool {
 }
 
 fn test_multi_return_uses_fixed_array_copies_and_dereferences_pointer_values() {
-	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_multi_return_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_fixed_array_multi_return')!
 	defer { os.rmdir_all(root) or {} }
 	bin := os.join_path(root, 'v_fixed_array_multi_return')
 	src := bin + '.v'

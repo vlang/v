@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn ierror_payload_rejection(name string, source string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_ierror_payload_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_ierror_payload_${name}') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
 	os.write_file(src, source) or { panic(err) }
@@ -260,7 +259,7 @@ fn test_ierror_rejects_invalid_payload_uses() {
 	}
 }
 
-const ierror_payload_root = os.join_path(os.vtmp_dir(), 'v_ierror_payload_cases_${tempname.unique_token()}')
+const ierror_payload_root = testdir.create('v_ierror_payload_cases') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(ierror_payload_root) or {}
@@ -273,7 +272,6 @@ fn ierror_payload_binary() !string {
 	if os.is_file(bin) {
 		return bin
 	}
-	os.mkdir_all(root)!
 	os.write_file(os.join_path(root, 'local.v'), local_payload_source)!
 	errmod_dir := os.join_path(root, 'errmod')
 	os.mkdir_all(errmod_dir) or { panic(err) }

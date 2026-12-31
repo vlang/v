@@ -327,6 +327,32 @@ a.add('doc') // causally after the removal
 println(a.lookup('doc')) // true
 ```
 
+#### ORMultiset[T] (Observed-Remove Multiset / Counter Set)
+A state-based observed-remove multiset. Every added occurrence gets a unique dot
+in a causal context, so an element can be added multiple times and `count(elem)`
+returns its number of active occurrences. `remove(elem)` decrements the count by
+removing one observed occurrence while keeping its dot in the context, so stale
+merges cannot resurrect it; concurrent additions that the remover did not observe
+survive. Concurrent removes on different replicas can pick the same occurrence, in
+which case the count drops only once after merging. `len()` returns the total number
+of occurrences, `is_empty()`, `dots()` and `elements()` inspect the state,
+`merge(other)` is commutative, associative, and idempotent, and `==` compares the
+causal context and active dots.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_or_multiset_with_id[string]('node_a')
+mut b := crdt.new_or_multiset_with_id[string]('node_b')
+a.add('apple')
+a.add('apple')
+b.merge(&a)
+a.add('apple')
+b.remove('apple')
+a.merge(&b)
+println(a.count('apple')) // 2
+```
+
 #### DeltaORSet[T] (Delta-state Observed-Remove Set)
 A delta-state ORSWOT: the full state is an `ORSWOT[T]` and operations also
 accumulate a compact pending delta. `add(elem)` and `add_with_dot(elem, dot)`

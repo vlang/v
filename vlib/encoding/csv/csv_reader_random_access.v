@@ -412,8 +412,11 @@ pub:
 	y int
 }
 
-// get_cell read a single cel nd return a string
+// get_cell returns the cell value or default_cell for out-of-bounds coordinates.
 pub fn (mut cr RandomAccessReader) get_cell(cfg GetCellConfig) !string {
+	if cfg.x < 0 || cfg.y < 0 {
+		return cr.default_cell
+	}
 	if cfg.y < cr.csv_map.len && cfg.x < (cr.csv_map[cfg.y].len - 1) {
 		mut start := cr.csv_map[cfg.y][cfg.x]
 		mut end := cr.csv_map[cfg.y][cfg.x + 1]
@@ -496,9 +499,10 @@ pub fn (mut cr RandomAccessReader) get_cell(cfg GetCellConfig) !string {
 
 pub type CellValue = f32 | int | string
 
-// get_cellt read a single cell and return a sum type CellValue
+// get_cellt returns the cell converted to its column type, or the raw string without a header.
+// Out-of-bounds coordinates read default_cell, which is converted if the column has a type.
 pub fn (mut cr RandomAccessReader) get_cellt(cfg GetCellConfig) !CellValue {
-	if cr.header_row >= 0 && cfg.x < cr.header_list.len {
+	if cr.header_row >= 0 && cfg.x >= 0 && cfg.x < cr.header_list.len {
 		h := cr.header_list[cfg.x]
 		res := cr.get_cell(cfg)!
 		match h.htype {

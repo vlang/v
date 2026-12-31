@@ -77,7 +77,8 @@ fn main() {
 ```
 
 Under `-ownership`, scope cleanup for an owned `shared` local acts on the wrapped value.
-This includes embedded destructors, as checked by
+A `shared` parameter borrows that storage. Join all workers before the declaring scope
+exits and runs the destructor. Tests for shared parameters and embedded destructors are in
 `vlib/v/skills/ownership_shared_cleanup_test.v`.
 
 ## Move semantics

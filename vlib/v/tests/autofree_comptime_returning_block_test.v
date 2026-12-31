@@ -79,8 +79,8 @@ fn test_autofree_comptime_returning_block() {
 	}
 }
 
-// A `goto` that jumps past the returning block reaches the last return, which borrows the
-// parameter. So a caller must not free the string that it gets. The label is a statement of the
+// A `goto` that jumps past the returning block reaches the last return, so that return copies the
+// parameter, and a caller can free the string that it gets. The label is a statement of the
 // function in `own`, and is inside a later block in `own_nested`.
 const autofree_goto_past_returning_block_source = "module main
 
@@ -140,6 +140,16 @@ fn lengths_nested(values []Val, skip bool) int {
 	return total
 }
 
+fn lengths_of_locals(values []Val, skip bool) int {
+	mut total := 0
+	for value in values {
+		direct := value.text(skip)
+		nested := value.text_nested(skip)
+		total += direct.len + nested.len
+	}
+	return total
+}
+
 fn main() {
 	values := [Val{'ab '.repeat(2)}, Val{'cd '.repeat(2)}]
 	eprintln('BEGIN direct')
@@ -148,6 +158,10 @@ fn main() {
 	eprintln('BEGIN nested')
 	b := lengths_nested(values, true)
 	eprintln('END nested')
+	eprintln('BEGIN locals')
+	c := lengths_of_locals(values, true)
+	eprintln('END locals')
+	assert c == 24
 	assert a == 12
 	assert b == 12
 	assert lengths(values, false) == 12
@@ -171,8 +185,7 @@ fn test_autofree_goto_past_returning_block_keeps_the_borrowed_string() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['direct', 'nested'] {
-			// Only the loop's copies of the values are allocated and freed.
+		for name in ['direct', 'nested', 'locals'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len

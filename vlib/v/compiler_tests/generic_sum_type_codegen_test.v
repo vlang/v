@@ -1,10 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn generic_sum_type_fixture_dir(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_generic_sum_type_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create('v_generic_sum_type_${name}') or { panic(err) }
 }
 
 // Generic struct instances declared in main use the `main__` C namespace, while

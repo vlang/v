@@ -92,7 +92,7 @@ fn v_segmentation_fault_handler(signal_number i32) {
 @[inline; markused]
 fn v_fixed_index(i int, len int) int {
 	$if !no_bounds_checking {
-		if i < 0 || i >= len {
+		if _unlikely_(i < 0 || i >= len) {
 			panic(v_fixed_index_msg_i64(i64(i), len))
 		}
 	}
@@ -102,7 +102,7 @@ fn v_fixed_index(i int, len int) int {
 @[inline; markused]
 fn v_fixed_index_i64(i i64, len int) int {
 	$if !no_bounds_checking {
-		if i < 0 || i >= i64(len) {
+		if _unlikely_(i < 0 || i >= i64(len)) {
 			panic(v_fixed_index_msg_i64(i, len))
 		}
 	}
@@ -112,7 +112,7 @@ fn v_fixed_index_i64(i i64, len int) int {
 @[inline; markused]
 fn v_fixed_index_u64(i u64, len int) int {
 	$if !no_bounds_checking {
-		if i >= u64(len) {
+		if _unlikely_(i >= u64(len)) {
 			panic(v_fixed_index_msg_u64(i, len))
 		}
 	}
@@ -138,7 +138,7 @@ fn v_fixed_index_ni(i int, len int) int {
 
 @[inline; markused]
 fn v_slice_index_i64(i i64) int {
-	if i < i64(min_int) || i > i64(max_int) {
+	if _unlikely_(i < i64(min_int) || i > i64(max_int)) {
 		panic('slice index out of range for int: ' + i.str())
 	}
 	return int(i)
@@ -146,7 +146,7 @@ fn v_slice_index_i64(i i64) int {
 
 @[inline; markused]
 fn v_slice_index_u64(i u64) int {
-	if i > u64(max_int) {
+	if _unlikely_(i > u64(max_int)) {
 		panic('slice index out of range for int: ' + i.str())
 	}
 	return int(i)

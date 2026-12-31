@@ -163,11 +163,13 @@ struct Value {
 	// methods take the place of the builtin array methods.
 	alias_name string
 	// Narrow C `|`, `&`, `^` and unary `+` are promoted until a storage or cast boundary.
-	promoted     bool
-	element_type Scalar
-	length       string
-	fixed_length int = -1
-	text_parts   int
+	promoted bool
+	// A nested literal can have array elements without a known row type.
+	inferred_rows bool
+	element_type  Scalar
+	length        string
+	fixed_length  int = -1
+	text_parts    int
 }
 
 struct ArrayFieldLength {
@@ -180,6 +182,9 @@ struct Binding {
 	array_epoch   int
 	value         Value
 	is_mut        bool
+	// The declaration determines dispatch even after reassignment. A clone
+	// can retain the source layout while having the plain array type.
+	array_alias_decl ArrayAliasDecl
 }
 
 struct State {
@@ -199,6 +204,7 @@ mut:
 	expected_result string
 	with_context    bool
 	source_facts    map[string]string
+	loop_repairs    map[string]SourceEdit
 	conjunctions    map[string][]string
 	file            string
 	source          string
@@ -232,6 +238,13 @@ mut:
 	aliases map[string]string
 	// The declaration of each alias; its target is resolved in that module.
 	alias_nodes map[string]flat.NodeId
+	// The transformer preserves aliases carrying calling convention metadata.
+	callconv_aliases map[string]bool
+	// Array elements that can hold an entire array as one value. Sums and
+	// empty interfaces keep their declaration, ambiguous types use empty_node.
+	boxed_types map[string]flat.NodeId
+	// Append lowering can compare an interface with an alias by its short name.
+	alias_short_names map[string]bool
 	// Every struct declaration that is not declared twice, by qualified name.
 	struct_nodes map[string]flat.NodeId
 	// The same for unions, whose fields are never read.
@@ -244,6 +257,9 @@ mut:
 	union_nodes       map[string]flat.NodeId
 	// Import aliases of each file, to qualify names such as `time.Time`.
 	file_imports map[string]map[string]string
+	// Type prefixes by module for declarations without a file context.
+	// Missing or conflicting imports resolve to unresolved_type.
+	module_type_imports map[string]map[string]string
 	// Modules reached from main by direct or transitive unconditional imports.
 	main_imports map[string]bool
 	// Locals whose memory an abstract call received, by address or buffer.
@@ -260,9 +276,15 @@ mut:
 	calls_unseen         map[string]bool
 	escapes              map[string]bool
 	// Terms of call results that can share memory with escaped locals.
-	escaped_terms  map[string]bool
-	array_ranges   map[string]ArrayRange
-	array_copies   map[string]ArrayCopy
+	escaped_terms map[string]bool
+	array_ranges  map[string]ArrayRange
+	array_copies  map[string]ArrayCopy
+	// Map array terms to their original allocation. A missing entry can
+	// alias any buffer, even if its current contents have a fresh term.
+	array_buffers map[string]string
+	// Unused slots in a local owner's buffer, when known for this array term.
+	array_spare    map[string]int
+	array_choices  map[string]ArrayChoice
 	array_searches map[string]ArraySearch
 	array_cells    []ArrayCell
 	// Immutable struct array snapshots, keyed by local and original buffer.
@@ -378,8 +400,10 @@ mut:
 	constants        map[string]flat.NodeId
 	constant_scopes  map[string]map[string]flat.NodeId
 	// Names imported as `import m { Foo }`, per importing module: the module
-	// they come from, or '' when two imports give the same name.
+	// they come from, or '' when the selection is ambiguous or conditional.
 	selective_imports map[string]map[string]string
+	// The qualified names selected in each file, or '' for an unresolved selection.
+	file_selections map[string]map[string]string
 	// Constants of every module, for `mod.NAME` of an imported module.
 	module_constants map[string]map[string]flat.NodeId
 	// Numeric types from signature-only builtin files.
@@ -736,18 +760,39 @@ fn (mut g Generator) finish_block(count int, mut state State) ! {
 }
 
 fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
+	if int(id) < 0 || int(id) >= g.a.nodes.len {
+		return error('${g.file}: missing or invalid verification statement')
+	}
+	node := g.a.node(id)
 	before := g.memory_epoch
-	g.translate_statement(id, mut state)!
+	previous := if node.kind in [.index_assign, .expr_stmt] && g.shares_locals && g.array_copies.len > 0 {
+		g.written_array_term(node, state)
+	} else {
+		''
+	}
+	mut store := ArrayStore{}
+	g.translate_statement(id, node, mut state, mut store)!
 	if before != g.memory_epoch && g.mutable_array_roots.len > 0 {
-		g.keep_array_lengths_after_call(g.a.node(id), before, mut state)
+		g.keep_array_lengths_after_call(node, before, mut state)
 	}
 	for name, uses in g.element_names {
-		if uses > 0 && g.a.node(id).kind in [.assign, .postfix] && g.assigns_name(id, name) {
-			g.unseen_effect(g.a.node(id), true, mut state)!
+		if uses > 0 && node.kind in [.assign, .postfix] && g.assigns_name(id, name) {
+			g.unseen_effect(node, true, mut state)!
 		}
 	}
-	if g.shares_locals && g.writes_local_memory(g.a.node(id), state) {
-		g.refresh_shared(g.a.node(id), mut state)!
+	if g.shares_locals && !store.ignored && g.writes_local_memory(node, state) {
+		updated := g.written_array_term(node, state)
+		// Only an append known to fit keeps the old views tied to the owner.
+		in_place := node.kind == .index_assign || updated in g.array_spare
+		g.refresh_after_write(node, if in_place { previous } else { '' }, updated, mut state)!
+		// A mutable alias still invalidates every other exposed value.
+		for saved in store.shared {
+			binding := state.bindings[saved.name]
+			state.bindings[saved.name] = Binding{
+				...binding
+				value: Value{ ...binding.value, term: saved.term }
+			}
+		}
 	}
 }
 
@@ -884,8 +929,7 @@ fn (g &Generator) copies_array_field_scalar(target string, args []flat.NodeId, i
 	if parameter.is_mut { return false }
 	scalar_type := g.array_field_scalar_type(arg, state, true) or { return false }
 	// The built-in print functions convert a copied scalar to a string.
-	return parameter.typ == scalar_type || (signature.module_name == 'builtin'
-		&& parameter.typ == 'string' && target in ['print', 'println', 'eprint', 'eprintln'])
+	return parameter.typ == scalar_type || signature.builtin_print
 }
 
 // A scalar read on the right of a store cannot resize the destination,
@@ -928,11 +972,7 @@ fn (g &Generator) call_preserves_record(target string, args []flat.NodeId, name 
 	return true
 }
 
-fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
-	if int(id) < 0 || int(id) >= g.a.nodes.len {
-		return error('${g.file}: missing or invalid verification statement')
-	}
-	node := g.a.node(id)
+fn (mut g Generator) translate_statement(id flat.NodeId, node &flat.Node, mut state State, mut store ArrayStore) ! {
 	// Only writes and calls change memory, so a guard such as
 	// `if b.buf.len < 1 { return }` and the next statement share an epoch.
 	defer {
@@ -945,7 +985,7 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 			if g.assigns_map_element(node, state) {
 				g.map_assignment(node, mut state)!
 			} else {
-				g.write_element(node, mut state)!
+				g.write_element(node, mut state, mut store)!
 			}
 		}
 		.decl_assign, .assign, .selector_assign {
@@ -960,6 +1000,9 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 				return g.failure(node, 'assertion condition must have type bool')
 			}
 			g.assertion(node, condition.term, state.path)
+			if g.loop_repairs.len > 0 {
+				g.suggest_counter_edit(g.a.child_node(node, 0), state)
+			}
 			if node.children_count == 2 {
 				// The message is only evaluated when the assertion fails, which
 				// ends the program.
@@ -1438,10 +1481,11 @@ fn (mut g Generator) assignment(assignment_id flat.NodeId, mut state State) ! {
 			g.mutable_array_roots[lhs.value] = true
 		}
 		state.bindings[lhs.value] = Binding{
-			array_lengths: array_lengths
-			array_epoch:   array_epoch
-			value:         stored
-			is_mut:        node.is_mut || lhs.is_mut
+			array_lengths:    array_lengths
+			array_epoch:      array_epoch
+			value:            stored
+			is_mut:           node.is_mut || lhs.is_mut
+			array_alias_decl: g.array_alias_declaration(g.a.child_node(node, 1), value)
 		}
 		return
 	}
@@ -1497,7 +1541,10 @@ fn (mut g Generator) assignment(assignment_id flat.NodeId, mut state State) ! {
 		if value.fixed_length < 0 { g.check_array_source(g.a.child(node, 1), value, true, state)! }
 		bounds := previous.value.element_bounds
 		g.check_range_elements(node, bounds, value, 'assigned', bounds, mut state)
-		state.bindings[lhs.value] = Binding{ value: Value{ ...value, element_bounds: bounds }, is_mut: true }
+		state.bindings[lhs.value] = Binding{
+			...previous
+			value: previous.value.reassigned_array(value)
+		}
 		return
 	}
 	if previous.value.typ == .record {
@@ -1599,13 +1646,15 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 		for i in 0 .. count {
 			lhs := g.a.node(children[2 * i])
 			rhs_id := children[2 * i + 1]
-			enum_name := if node.kind == .assign && lhs.kind == .ident {
-				(state.bindings[lhs.value] or { Binding{} }).value.enum_name
+			target := if node.kind == .assign && lhs.kind == .ident {
+				(state.bindings[lhs.value] or { Binding{} }).value
 			} else {
-				''
+				Value{}
 			}
-			values << if enum_name != '' {
-				g.expecting_enum(rhs_id, enum_name, mut state)!
+			values << if target.typ == .array {
+				g.array_assignment_value(rhs_id, target, mut state)!
+			} else if target.enum_name != '' {
+				g.expecting_enum(rhs_id, target.enum_name, mut state)!
 			} else {
 				g.expression(rhs_id, mut state)!
 			}
@@ -1674,7 +1723,10 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 			&& previous.value.element_type == value.element_type
 			&& previous.value.fixed_length == value.fixed_length
 			&& previous.value.element_bounds == '' {
-			state.bindings[lhs.value] = Binding{ value: value, is_mut: true }
+			state.bindings[lhs.value] = Binding{
+				...previous
+				value: previous.value.reassigned_array(value)
+			}
 			continue
 		}
 		if previous.value.typ == .opaque && previous.value.fn_type == '' && value.typ != .opaque {
@@ -1926,6 +1978,7 @@ fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
 }
 
 fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, no State, mut state State) ! {
+	mut joined_array := false
 	// Only names already in the outer scope survive a branch. SSA definitions
 	// keep both branch values independent, including when one branch returns.
 	for name, original in state.bindings.clone() {
@@ -1943,6 +1996,7 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 		} else if left.value.term == right.value.term && left.value.length == right.value.length {
 			left.value
 		} else if original.value.typ in [.array, .text] {
+			if original.value.typ == .array && original.is_mut { joined_array = true }
 			g.merge_sequence(node, condition, left.value, right.value)!
 		} else {
 			Value{
@@ -1963,9 +2017,14 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 			continue
 		}
 		state.bindings[name] = Binding{
-			value:  value
-			is_mut: original.is_mut
+			value:            value
+			is_mut:           original.is_mut
+			array_alias_decl: original.array_alias_decl
 		}
+	}
+	// The first view of a conditional buffer may be taken after this join.
+	if joined_array && g.array_buffers.len > 0 && !g.aliases_memory {
+		g.merge_array_views(condition, yes, no, state)
 	}
 	state.path = g.path_or(yes.path, no.path)
 }
