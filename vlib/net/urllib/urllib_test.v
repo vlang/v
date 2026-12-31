@@ -364,6 +364,26 @@ fn test_parse_empty_and_question_only_relative_urls() ! {
 	assert w.fragment == 'fragment?'
 }
 
+// A URI without `//` after its scheme has no authority, so `str()` does not add an
+// empty one. RFC 8252, section 7.1 recommends this form for the redirect URI of an app.
+fn test_scheme_and_path_without_authority() {
+	uri := 'com.example.app:/oauth2redirect/example-provider'
+	mut u := urllib.parse(uri)!
+	assert u.host == ''
+	assert u.path == '/oauth2redirect/example-provider'
+	assert u.str() == uri
+	u.raw_query = 'code=1'
+	assert u.str() == uri + '?code=1'
+	assert urllib.parse('file:/etc/hosts')!.str() == 'file:/etc/hosts'
+	assert urllib.parse('file:///etc/hosts')!.str() == 'file:///etc/hosts'
+	assert u.parse('../done')!.str() == 'com.example.app:/done'
+	// Without the empty host, `//a` would be read as a host.
+	assert urllib.parse('app:/x/y')!.parse('..//a')!.str() == 'app:////a'
+	// The host is written when it is set later.
+	u.host = 'example.com'
+	assert u.str() == 'com.example.app://example.com/oauth2redirect/example-provider?code=1'
+}
+
 // A URL with a scheme and an empty authority (`file:///c:/x/y`, `http:///x`)
 // must not swallow the authority separator into the path, or `parse` → `str`
 // round trips grow by two slashes each cycle:

@@ -345,6 +345,7 @@ pub mut:
 	opaque      string    // encoded opaque data
 	user        ?Userinfo // username and password information
 	host        string    // host or host:port
+	omit_host   bool      // do not write `//` for an empty host, as in `app:/path`
 	path        string    // path (relative paths may omit leading slash)
 	raw_path    string    // encoded path hint (see escaped_path method)
 	force_query bool      // append a query ('?') even if raw_query is empty
@@ -563,6 +564,9 @@ fn parse_url(rawurl string, via_request bool) !URL {
 		a := parse_authority(authority)!
 		url.user = a.user
 		url.host = a.host
+	} else if url.scheme != '' {
+		// The rest starts with a single slash here, as in `app:/path`: there is no authority.
+		url.omit_host = true
 	}
 	// Set path and, optionally, raw_path.
 	// raw_path is a hint of the encoding of path. We don't want to set it if
@@ -743,6 +747,7 @@ fn valid_optional_port(port string) bool {
 // - if u.scheme is empty, scheme: is omitted.
 // - if u.user is none, userinfo@ is omitted.
 // - if u.host is empty, host/ is omitted.
+// - if u.omit_host is set, u.host is empty and u.user is none, the `//` is omitted.
 // - if u.scheme and u.host are empty and u.user is nil,
 // the entire scheme://userinfo@host/ is omitted.
 // - if u.host is non-empty and u.path begins with a /,
@@ -758,9 +763,12 @@ pub fn (u URL) str() string {
 	if u.opaque != '' {
 		buf.write_string(u.opaque)
 	} else {
+		path := u.escaped_path()
 		userinfo := u.user or { Userinfo{} }
 		if u.scheme != '' || u.host != '' || !userinfo.empty() {
-			if u.host != '' || u.path != '' || !userinfo.empty() {
+			// A path that starts with `//` needs the empty host, or it would be read as one.
+			omit_host := u.omit_host && !path.starts_with('//')
+			if u.host != '' || (u.path != '' && !omit_host) || !userinfo.empty() {
 				buf.write_string('//')
 			}
 			if !userinfo.empty() {
@@ -771,7 +779,6 @@ pub fn (u URL) str() string {
 				buf.write_string(escape(u.host, .encode_host))
 			}
 		}
-		path := u.escaped_path()
 		if path != '' && path[0] != `/` && u.host != '' {
 			buf.write_string('/')
 		}
@@ -1000,6 +1007,7 @@ pub fn (u &URL) resolve_reference(ref &URL) !URL {
 	}
 	// The 'abs_path' or 'rel_path' cases.
 	url.host = u.host
+	url.omit_host = u.omit_host
 	url.user = u.user
 	url.set_path(resolve_path(u.escaped_path(), ref.escaped_path()))!
 	return url
