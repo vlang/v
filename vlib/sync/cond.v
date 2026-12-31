@@ -11,8 +11,8 @@ mut:
 	mutex &Mutex
 	// Internal lock for protecting wait queue access
 	inner_mutex Mutex
-	// Queue of waiting channels
-	waiters []chan bool
+	// Queue of waiting semaphores
+	waiters []&Semaphore
 }
 
 // new_cond creates a condition variable associated with the given mutex.
@@ -32,31 +32,32 @@ pub fn new_cond(m &Mutex) &Cond {
 //     cond.wait()
 // }
 // mutex.unlock()
-@[direct_array_access]
+@[direct_array_access; manualfree]
 pub fn (mut c Cond) wait() {
-	// Create a channel for this waiting operation with capacity 1
-	ch := chan bool{cap: 1}
-	defer {
-		ch.close()
-	}
+	mut waiter := new_semaphore()
 
-	// Add this channel to the waiters queue
+	// Add this waiter to the queue before releasing the external lock
 	c.inner_mutex.lock()
-	c.waiters << ch
+	c.waiters << waiter
 	c.inner_mutex.unlock()
 
 	// Release external lock and suspend
 	c.mutex.unlock()
-	_ := <-ch // Block until signaled
+	waiter.wait()
 
+	// Any waker that removed `waiter` holds `inner_mutex` until `post()` returns.
 	c.inner_mutex.lock()
 	for i := c.waiters.len - 1; i >= 0; i-- {
-		if c.waiters[i] == ch {
+		// Compare by address so pointer equality does not fall back to struct value equality.
+		if voidptr(c.waiters[i]) == voidptr(waiter) {
 			c.waiters.delete(i)
 			break
 		}
 	}
 	c.inner_mutex.unlock()
+	waiter.destroy()
+	unsafe { free(waiter) }
+
 	// Re-acquire external lock before returning
 	c.mutex.lock()
 }
@@ -70,9 +71,7 @@ pub fn (mut c Cond) signal() {
 		// Remove first waiter from queue
 		mut waiter := c.waiters[0]
 		c.waiters.delete(0)
-		if !waiter.closed {
-			waiter <- true // Wake up the thread
-		}
+		waiter.post() // Wake up the thread
 	}
 }
 
@@ -81,12 +80,10 @@ pub fn (mut c Cond) signal() {
 pub fn (mut c Cond) broadcast() {
 	c.inner_mutex.lock()
 	defer { c.inner_mutex.unlock() }
-	// Release all waiting ch
+	// Release all waiting semaphores
 	for i in 0 .. c.waiters.len {
 		mut waiter := c.waiters[i]
-		if !waiter.closed {
-			waiter <- true // Wake up the thread
-		}
+		waiter.post() // Wake up the thread
 	}
 	c.waiters.clear()
 }

@@ -369,6 +369,61 @@ fn test_signal_without_waiters() {
 	assert true, 'Should handle empty signal operations safely'
 }
 
+struct CondPingPongState {
+mut:
+	ready bool
+	done  bool
+	steps int
+}
+
+fn test_cond_concurrent_wait_ping_pong() {
+	mut mutex := sync.new_mutex()
+	mut cond := sync.new_cond(mutex)
+	mut state := &CondPingPongState{}
+	iterations := 200
+	done_ch := chan bool{cap: 1}
+	defer {
+		done_ch.close()
+	}
+
+	worker := spawn fn [mut mutex, mut cond, mut state, iterations, done_ch] () {
+		for _ in 0 .. iterations {
+			mutex.lock()
+			for !state.ready {
+				cond.wait()
+			}
+			state.ready = false
+			state.steps++
+			cond.signal()
+			mutex.unlock()
+		}
+		mutex.lock()
+		state.done = true
+		cond.broadcast()
+		mutex.unlock()
+		done_ch <- true
+	}()
+
+	for _ in 0 .. iterations {
+		mutex.lock()
+		state.ready = true
+		cond.signal()
+		for state.ready && !state.done {
+			cond.wait()
+		}
+		mutex.unlock()
+	}
+	select {
+		_ := <-done_ch {
+		}
+		5 * time.second {
+			assert false, 'concurrent cond.wait ping-pong timed out'
+		}
+	}
+	worker.wait()
+	assert state.steps == iterations
+}
+
 // Note: this is the same test as `vlib/sync/once_test.v`, but
 // it uses an explicit passing of the voidptr parameter in
 // once.do_with_param/2, instead of passing a closure of it
