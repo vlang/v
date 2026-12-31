@@ -14,12 +14,10 @@
 // to the handler it serves without re-parsing the source text.
 module main
 
+import net.http
 import v.astjson
 import v.astquery
 import v.flat
-
-// http_methods are the attribute names that register a route.
-const http_methods = ['get', 'post', 'put', 'delete', 'patch', 'head', 'options']
 
 // Route is one registered web route.
 pub struct Route {
@@ -103,7 +101,8 @@ fn fn_node_index(a &flat.FlatAst, decl astquery.Declaration) ?int {
 
 // is_http_method reports whether an attribute names an HTTP method.
 fn is_http_method(entry string) bool {
-	return entry.to_lower() in http_methods
+	upper := entry.to_upper()
+	return upper == 'GET' || http.method_from_str(upper) != .get
 }
 
 // attributes_by_target maps a declaration's node index to its attribute text.
@@ -133,7 +132,7 @@ fn routes_from_attributes(attributes []string, decl astquery.Declaration) []Rout
 	mut path := ''
 	for entry in attributes {
 		lower := entry.to_lower()
-		if lower in http_methods {
+		if is_http_method(entry) {
 			methods << lower
 			continue
 		}

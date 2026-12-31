@@ -42,6 +42,9 @@ AST renderings over 400,000 bytes return `ast: null`, the original byte count,
 `truncated: true`, the limit and reduction hints. Incomplete JSON trees are never
 returned; smaller trees keep their normal AST object.
 
+`v_veb_routes` lists each explicit HTTP method in attribute order. For example,
+`@['/login'; get; post]` produces two entries with the same path and handler.
+
 Use `v_stdlib_doc` with a receiver name to select a method, for example
 `strings.Builder.write_string`. The shorter `strings.write_string` query matches
 every documented receiver.

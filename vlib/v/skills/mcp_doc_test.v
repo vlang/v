@@ -27,6 +27,22 @@ fn test_mcp_doc_search_and_open() {
 	assert section['text']!.str().starts_with('### Defer\n')
 }
 
+fn test_mcp_veb_route_method_order() ! {
+	dir := os.join_path(os.vtmp_dir(), 'mcp_routes_' + rand.uuid_v4())
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	os.write_file(os.join_path(dir, 'main.v'), 'module main\nimport veb\nstruct App {}\nstruct Context {}\n' +
+		"@['/login'; get; post]\nfn (app &App) login(mut ctx Context) veb.Result { return ctx.text('login') }\n")!
+	response := call_skill_tool('v_veb_routes', '{"path":"main.v"}', dir)!
+	routes := response['routes']!.as_array()
+	assert routes.len == 2
+	assert routes[0].as_map()['method']!.str() == 'get'
+	assert routes[1].as_map()['method']!.str() == 'post'
+	for route in routes {
+		assert route.as_map()['path']!.str() == '/login'
+	}
+}
+
 fn test_mcp_verify_agent_selection() ! {
 	if os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) == none { return }
 	dir := os.join_path(os.vtmp_dir(), 'mcp_verify_' + rand.uuid_v4())

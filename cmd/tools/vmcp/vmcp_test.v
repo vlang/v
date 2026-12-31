@@ -803,11 +803,13 @@ fn test_veb_routes_lists_every_method_of_one_handler() ! {
 	root := probe_root()!
 	path := os.join_path(root, 'main.v')
 	os.write_file(path, 'module main\n\nimport veb\n\nstruct App {}\nstruct Context {}\n\n' +
-		"@['/login'; get; post]\npub fn (app &App) login(mut ctx Context) veb.Result {\n\treturn ctx.text('login')\n}\n")!
+		"@['/login'; get; post; trace]\npub fn (app &App) login(mut ctx Context) veb.Result {\n\treturn ctx.text('login')\n}\n")!
 	routes := veb_routes(path)
-	assert routes.len == 2
+	assert routes.len == 3
 	assert routes[0].method == 'get'
 	assert routes[1].method == 'post'
+	assert routes[2].method == 'trace'
+	assert routes[2].path == '/login'
 	assert routes[0].path == '/login'
 	assert routes[1].path == '/login'
 	assert routes[0].handler == routes[1].handler
