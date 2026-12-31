@@ -120,25 +120,20 @@ fn test_simple() {
 	lcov_content := os.read_file(lcov_file) or { panic(err) }
 	assert lcov_content.contains('SF:${np(os.join_path(vroot, 'cmd/tools/vcover/testdata/simple/simple.v'))}')
 	assert lcov_content.contains('DA:4,1')
-	assert lcov_content.contains('DA:12,0')
+	for line in [12, 14, 17, 18, 19] {
+		assert lcov_content.contains('DA:${line},0')
+	}
 	assert lcov_content.contains('LF:9')
 	assert lcov_content.contains('LH:4')
 	assert lcov_content.contains('end_of_record')
 	assert !hfilter1.output.contains('%'), hfilter1.output
 	houtput1 := hfilter1.output.trim_space().split_into_lines()
-	zeros1 := houtput1.filter(it.starts_with('0 '))
-	nzeros1 := houtput1.filter(!it.starts_with('0 '))
-	assert zeros1.len > 0
-	assert zeros1.any(it.contains('simple.v:12')), zeros1.str()
-	assert zeros1.any(it.contains('simple.v:14')), zeros1.str()
-	assert zeros1.any(it.contains('simple.v:17')), zeros1.str()
-	assert zeros1.any(it.contains('simple.v:18')), zeros1.str()
-	assert zeros1.any(it.contains('simple.v:19')), zeros1.str()
-	assert nzeros1.len > 0
-	assert nzeros1.any(it.contains('simple.v:4')), nzeros1.str()
-	assert nzeros1.any(it.contains('simple.v:6')), nzeros1.str()
-	assert nzeros1.any(it.contains('simple.v:8')), nzeros1.str()
-	assert nzeros1.any(it.contains('simple.v:25')), nzeros1.str()
+	assert houtput1.len == 4, houtput1.str()
+	assert !houtput1.any(it.starts_with('0 ')), houtput1.str()
+	assert houtput1.any(it.contains('simple.v:4')), houtput1.str()
+	assert houtput1.any(it.contains('simple.v:6')), houtput1.str()
+	assert houtput1.any(it.contains('simple.v:8')), houtput1.str()
+	assert houtput1.any(it.contains('simple.v:25')), houtput1.str()
 
 	assert r2.exit_code == 0, r2.str()
 	assert r2.output.trim_space() == '24', r2.str()
@@ -149,21 +144,20 @@ fn test_simple() {
 	assert filter2.output.contains('cmd/tools/vcover/testdata/simple/simple.v')
 	assert filter2.output.trim_space().ends_with('|      6 |      9 |  66.67%'), filter2.output
 	hfilter2 :=
-		execute('${os.quoted_path(vexe)} cover ${os.quoted_path(t2)} --filter testdata/simple -H -P false')
+		execute('${os.quoted_path(vexe)} cover ${os.quoted_path(t2)} --filter testdata/simple --lcov ${os.quoted_path(lcov_file)} -H -P false')
 	assert hfilter2.exit_code == 0, hfilter2.output
 	assert !hfilter2.output.contains('%'), hfilter2.output
 	houtput2 := hfilter2.output.trim_space().split_into_lines()
-	zeros2 := houtput2.filter(it.starts_with('0 '))
-	nzeros2 := houtput2.filter(!it.starts_with('0 '))
-	assert zeros2.len > 0
-	assert zeros2.any(it.contains('simple.v:4')), zeros2.str()
-	assert zeros2.any(it.contains('simple.v:6')), zeros2.str()
-	assert zeros2.any(it.contains('simple.v:8')), zeros2.str()
-	assert nzeros2.len > 0
-	assert nzeros2.any(it.contains('simple.v:17')), nzeros2.str()
-	assert nzeros2.any(it.contains('simple.v:18')), nzeros2.str()
-	assert nzeros2.any(it.contains('simple.v:19')), nzeros2.str()
-	assert nzeros2.any(it.contains('simple.v:25')), nzeros2.str()
+	lcov_content2 := os.read_file(lcov_file) or { panic(err) }
+	for line in [4, 6, 8] {
+		assert lcov_content2.contains('DA:${line},0')
+	}
+	assert houtput2.len == 6, houtput2.str()
+	assert !houtput2.any(it.starts_with('0 ')), houtput2.str()
+	assert houtput2.any(it.contains('simple.v:17')), houtput2.str()
+	assert houtput2.any(it.contains('simple.v:18')), houtput2.str()
+	assert houtput2.any(it.contains('simple.v:19')), houtput2.str()
+	assert houtput2.any(it.contains('simple.v:25')), houtput2.str()
 
 	// Reuse both runs to check that v cover merges coverage across directories.
 	filter3 := execute('${os.quoted_path(vexe)} cover ${os.quoted_path(t1)} ${os.quoted_path(t2)} --filter simple/')

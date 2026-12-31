@@ -120,10 +120,11 @@ pub fn decode(input string) !string {
 	mut bias := initial_bias
 	mut out := []rune{cap: input.len}
 
-	// Everything before the last delimiter is literal, and must be basic.
+	// Everything before the last delimiter is literal, and must be basic. A
+	// delimiter with nothing before it does not count as one (RFC 3492 section 6.2).
 	mut start := 0
 	pos := input.last_index_u8(delimiter)
-	if pos >= 0 {
+	if pos > 0 {
 		for c in input[..pos] {
 			if c >= 0x80 {
 				return error('punycode: non-basic code point in the literal part')

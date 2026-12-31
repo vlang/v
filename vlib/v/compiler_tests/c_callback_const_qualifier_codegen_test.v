@@ -3,9 +3,12 @@ import strings
 import v.cmdexec
 import v.tempname
 
-fn const_cb_write_project(source string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_const_callback_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+fn const_cb_project_dir() string {
+	return os.join_path(os.vtmp_dir(), 'v_const_callback_${tempname.unique_token()}')
+}
+
+fn const_cb_write_project(root string, source string) string {
+	os.mkdir_all(root) or { panic(err) }
 	header := '#ifndef V3_CONST_CALLBACK_NATIVE_H
 #define V3_CONST_CALLBACK_NATIVE_H
 typedef struct native_event {
@@ -32,10 +35,34 @@ typedef struct late_alias_desc {
 	return path
 }
 
-fn test_c_callback_const_qualifier_codegen() {
-	src := const_cb_write_project('module main
+const const_cb_dir = const_cb_project_dir()
+
+fn testsuite_end() {
+	os.rmdir_all(const_cb_dir) or {}
+}
+
+// Build on first use so either test can run alone and inspect the generated C.
+fn const_cb_binary() !string {
+	out := os.join_path(const_cb_dir, 'out' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(out) {
+		src := const_cb_write_project(const_cb_dir, const_cb_source)
+		compile := os.exec([@VEXE, src, '-b', 'c', '-o', out])
+		assert compile.exit_code == 0, compile.output
+	}
+	return out
+}
+
+const const_cb_source = 'module main
 
 #include "@DIR/native_callback.h"
+
+// Event must be declared after the callback that uses it.
+@[typedef]
+struct C.late_alias_desc {
+mut:
+	cb fn (&Event, voidptr) = unsafe { nil }
+	user_data voidptr
+}
 
 @[typedef]
 struct C.native_event {
@@ -43,7 +70,8 @@ struct C.native_event {
 }
 
 type Event = C.native_event
-type ConstNativeCb = fn (const_event &Event, user_data voidptr)
+type DirectEvent = C.native_event
+type ConstNativeCb = fn (const_event &DirectEvent, user_data voidptr)
 
 @[typedef]
 struct C.native_desc {
@@ -81,7 +109,7 @@ fn concrete_event(e &C.native_event, data voidptr) {
 	app.hits += e.value * 100
 }
 
-fn main() {
+fn run_direct_callbacks() {
 	mut app := App{}
 	mut desc := C.native_desc{
 		cb: erased_event
@@ -115,80 +143,19 @@ fn main() {
 	assert !(desc.plain != desc.cb)
 	println(int_str(app.hits))
 }
-')
-	root := os.dir(src)
-	defer { os.rmdir_all(root) or {} }
-	out := os.join_path(root, 'out')
-	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', '${out}'])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([out])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '633'
-	generated := os.read_file(out + '.c') or { panic(err) }
-	assert generated.contains('typedef void (*'), generated
-	assert generated.contains('(const native_event*, void*)'), generated
-	assert generated.contains('(native_event*, void*)'), generated
-	assert generated.contains('erased_event_callback_adapter_'), generated
-	assert generated.contains('concrete_event_callback_adapter_'), generated
-	assert generated.contains('const native_event* arg0, void* arg1'), generated
-	assert generated.contains('erased_event((void*)arg0, arg1);'), generated
-	assert generated.contains('concrete_event((native_event*)arg0, arg1);'), generated
-	assert generated.contains('.cb = erased_event_callback_adapter_'), generated
-	assert generated.contains('desc.cb = erased_event_callback_adapter_'), generated
-	assert generated.contains('concrete.cb = concrete_event_callback_adapter_'), generated
-	assert generated.contains('__internal_symbol_local_alias_desc.cb = concrete_event_callback_adapter_'), generated
-	assert generated.contains('.plain = plain_event'), generated
-	assert !generated.contains('.cb = (_fn_ptr'), generated
-	assert !generated.contains('desc.cb = (_fn_ptr'), generated
-	assert !generated.contains('concrete.cb = concrete_event;'), generated
-	assert !generated.contains('alias_desc.cb = concrete_event;'), generated
-	assert !generated.contains('.plain = plain_event_callback_adapter_'), generated
-}
 
-fn test_generic_heap_and_late_alias_c_callback_codegen() {
-	src := const_cb_write_project('module main
-
-#include "@DIR/native_callback.h"
-
-@[typedef]
-struct C.late_alias_desc {
-mut:
-	cb fn (&Event, voidptr) = unsafe { nil }
-	user_data voidptr
-}
-
-@[typedef]
-struct C.native_event {
-	value int
-}
-
-type Event = C.native_event
-
-@[typedef]
-struct C.native_desc {
-mut:
-	cb fn (const_event &C.native_event, voidptr) = unsafe { nil }
-	plain fn (&C.native_event, voidptr) = unsafe { nil }
-	user_data voidptr
-}
-
-struct App {
-mut:
-	hits int
-}
-
-fn concrete_event(e &C.native_event, data voidptr) {
+fn heap_event(e &C.native_event, data voidptr) {
 	mut app := unsafe { &App(data) }
 	app.hits += e.value
 }
 
-fn plain_event(e &C.native_event, data voidptr) {
+fn heap_plain_event(e &C.native_event, data voidptr) {
 	mut app := unsafe { &App(data) }
 	app.hits += e.value * 10
 }
 
 fn make_desc[T](data T) &C.native_desc {
-	return &C.native_desc{concrete_event, plain_event, voidptr(data)}
+	return &C.native_desc{heap_event, heap_plain_event, voidptr(data)}
 }
 
 fn run_generic_heap_callback() {
@@ -205,7 +172,7 @@ fn late_alias_event(e &C.native_event, data voidptr) {
 	app.hits += e.value
 }
 
-fn main() {
+fn run_heap_and_late_alias_callbacks() {
 	run_generic_heap_callback()
 	mut app := App{}
 	event := C.native_event{value: 11}
@@ -218,22 +185,58 @@ fn main() {
 	desc.cb(&event, desc.user_data)
 	println(int_str(app.hits))
 }
-')
-	root := os.dir(src)
-	defer { os.rmdir_all(root) or {} }
-	out := os.join_path(root, 'out')
-	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', '${out}'])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([out])
+
+fn main() {
+	match arguments()[1] {
+		"direct" { run_direct_callbacks() }
+		"heap" { run_heap_and_late_alias_callbacks() }
+		else { panic("unknown callback case") }
+	}
+}
+'
+
+fn assert_const_cb_adapter(generated string, callback string) {
+	signature := generated.find_between('void ${callback}_callback_adapter_', '\n')
+	assert signature.contains('(const native_event* arg0, void* arg1)'), 'expected const adapter for ${callback}, got ${signature}'
+}
+
+fn test_c_callback_const_qualifier_codegen() {
+	out := const_cb_binary()!
+	run := os.exec([out, 'direct'])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '633'
+	generated := os.read_file(out + '.c') or { panic(err) }
+	assert generated.contains('typedef void (*'), generated
+	assert generated.contains('(const native_event*, void*)'), generated
+	assert generated.contains('(native_event*, void*)'), generated
+	assert_const_cb_adapter(generated, 'erased_event')
+	assert_const_cb_adapter(generated, 'concrete_event')
+	assert generated.contains('erased_event((void*)arg0, arg1);'), generated
+	assert generated.contains('concrete_event((native_event*)arg0, arg1);'), generated
+	assert generated.contains('.cb = erased_event_callback_adapter_'), generated
+	assert generated.contains('desc.cb = erased_event_callback_adapter_'), generated
+	assert generated.contains('concrete.cb = concrete_event_callback_adapter_'), generated
+	assert generated.contains('__internal_symbol_local_alias_desc.cb = concrete_event_callback_adapter_'), generated
+	assert generated.contains('.plain = plain_event'), generated
+	assert !generated.contains('.cb = (_fn_ptr'), generated
+	assert !generated.contains('desc.cb = (_fn_ptr'), generated
+	assert !generated.contains('concrete.cb = concrete_event;'), generated
+	assert !generated.contains('alias_desc.cb = concrete_event;'), generated
+	assert !generated.contains('.plain = plain_event_callback_adapter_'), generated
+}
+
+fn test_generic_heap_and_late_alias_c_callback_codegen() {
+	out := const_cb_binary()!
+	run := os.exec([out, 'heap'])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space().split_into_lines() == ['55', '22'], run.output
 	generated := os.read_file(out + '.c') or { panic(err) }
-	assert generated.contains('concrete_event_callback_adapter_'), generated
-	assert generated.contains('.cb = concrete_event_callback_adapter_'), generated
-	assert !generated.contains('.cb = concrete_event,'), generated
+	assert_const_cb_adapter(generated, 'heap_event')
+	assert_const_cb_adapter(generated, 'late_alias_event')
+	assert generated.contains('heap_event((native_event*)arg0, arg1);'), generated
+	assert generated.contains('.cb = heap_event_callback_adapter_'), generated
+	assert !generated.contains('.cb = heap_event,'), generated
 	assert generated.contains('(const native_event*, void*)'), generated
-	assert generated.split_into_lines().any(it.contains('late_alias_event_callback_adapter_')
-		&& it.contains('(const native_event* arg0, void* arg1)')), generated
 	assert generated.contains('late_alias_event((native_event*)arg0, arg1);'), generated
 	assert generated.contains('.cb = late_alias_event_callback_adapter_'), generated
 	assert generated.contains('desc.cb = late_alias_event_callback_adapter_'), generated
@@ -305,8 +308,8 @@ fn main() {
 	println(int_str(app.hits))
 }
 ')
-	path := const_cb_write_project(src.str())
-	root := os.dir(path)
+	root := const_cb_project_dir()
+	path := const_cb_write_project(root, src.str())
 	defer { os.rmdir_all(root) or {} }
 	out := os.join_path(root, 'out')
 	compile := cmdexec.run_in_merged_with_env(@VEXE, [path, '-b', 'c', '-o', out], '', {

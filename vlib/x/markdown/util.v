@@ -5,6 +5,7 @@ module markdown
 
 import encoding.utf8
 import strings
+import unicode
 
 // unicode_space lists Unicode code points considered whitespace
 // vfmt off
@@ -226,14 +227,17 @@ fn is_alnum(c u8) bool {
 	return is_alpha(c) || is_digit(c)
 }
 
-// heading_id_from_text generates a slug-style id attribute from plain text,
-// matching goldmark's AutoHeadingID output.
+// heading_id_from_text generates a slug-style id attribute from plain text.
 fn heading_id_from_text(text string) string {
 	mut sb := strings.new_builder(text.len)
 	mut prev_dash := true // start true so we trim leading dashes
 	for ch in text.runes() {
 		if ch <= 0x7f && is_alnum(u8(ch)) {
 			sb.write_u8(ascii_lower(u8(ch)))
+			prev_dash = false
+		} else if ch > 0x7f && (unicode.is_letter(ch) || unicode.is_digit(ch)
+			|| (!prev_dash && unicode.is_mark(ch))) {
+			sb.write_rune(unicode.to_lower(ch))
 			prev_dash = false
 		} else if ch == `-` || ch == `_` || ch in unicode_space {
 			if !prev_dash {
@@ -319,6 +323,12 @@ fn leading_spaces(s string) int {
 	return n
 }
 
+fn opens_quote(text string, pos int) bool {
+	before := prev_rune_or_space(text, pos)
+	after := rune_at_or_space(text, pos + 1)
+	return before in [`(`, `[`, `{`] || is_unicode_space(before) || (is_unicode_punct(before) && !is_unicode_space(after) && !is_unicode_punct(after))
+}
+
 // smart_punctuate applies typographic substitutions to s:
 //   -- → en dash, --- → em dash, ... → ellipsis, smart quotes.
 fn smart_punctuate(s string) string {
@@ -345,8 +355,8 @@ fn smart_punctuate(s string) string {
 				continue
 			}
 		} else if c == `'` {
-			// Simple heuristic: opening after space/start, closing otherwise.
-			if j == 0 || is_unicode_space(src[j - 1]) || is_ascii_punct(src[j - 1]) {
+			// Use both adjacent runes so punctuation can precede a closing quote.
+			if opens_quote(s, j) {
 				out.write_string('\u2018') // left single quote
 			} else {
 				out.write_string('\u2019') // right single quote
@@ -354,7 +364,7 @@ fn smart_punctuate(s string) string {
 			j++
 			continue
 		} else if c == `"` {
-			if j == 0 || is_unicode_space(src[j - 1]) || is_ascii_punct(src[j - 1]) {
+			if opens_quote(s, j) {
 				out.write_string('\u201C') // left double quote
 			} else {
 				out.write_string('\u201D') // right double quote

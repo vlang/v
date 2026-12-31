@@ -12,6 +12,7 @@ fn without_result() {}
 
 fn test_void_callback_selects_the_void_branch() {
 	assert invoke[void](without_result)
+	assert invoke(without_result)
 	assert !invoke[int](fn () int {
 		return 42
 	})

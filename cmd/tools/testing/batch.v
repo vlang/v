@@ -673,6 +673,9 @@ fn test_env_cleanup_hook(code string, original string) ?TestEnvCleanupHook {
 	}
 	body_start := start + head.len
 	body_end := code.index_after('\n}', body_start - 1) or { return none }
+	if body_end < body_start {
+		return none
+	}
 	mut lines := []string{}
 	mut in_condition := false
 	mut unsets := 0

@@ -1,37 +1,30 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-fn option_arg_workspace(name string) (string, string) {
-	token := tempname.unique_token()
-	dir := os.join_path(os.vtmp_dir(), 'v_option_arg_${token}')
-	os.mkdir(dir) or { panic(err) }
-	// Retained C files use the binary basename in the shared V temp directory.
-	bin := os.join_path(dir, 'v_${name}_${token}') + $if windows { '.exe' } $else { '' }
-	return dir, bin
+fn option_arg_dir() string {
+	return testdir.create('v_option_arg') or { panic(err) }
 }
 
-fn option_arg_compile(input string, bin string) string {
-	compile := os.exec([@VEXE, '-b', 'c', '-o', bin, '-keepc', input])
-	tmp := os.vtmp_dir()
-	prefix := os.file_name(bin) + '.'
-	retained := (os.ls(tmp) or { panic(err) }).filter(it.starts_with(prefix) && it.ends_with('.tmp.c'))
-	defer {
-		for filename in retained {
-			os.rm(os.join_path(tmp, filename)) or {}
-		}
-	}
+fn option_arg_binary(dir string) string {
+	return os.join_path(dir, 'app' + $if windows { '.exe' } $else { '' })
+}
+
+fn option_arg_compile(input string, bin string) {
+	// Explicit -b c keeps the generated C beside the executable.
+	compile := os.exec([@VEXE, '-b', 'c', '-o', bin, input])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
-	assert retained.len == 1, 'expected one retained C file for ${bin}, got ${retained}'
-	return os.read_file(os.join_path(tmp, retained[0])) or { panic(err) }
+	assert os.is_file(bin + '.c'), bin
 }
 
 fn option_arg_compile_and_run(name string, source string) (string, string) {
-	dir, bin := option_arg_workspace(name)
+	dir := option_arg_dir()
+	bin := option_arg_binary(dir)
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
-	c_source := option_arg_compile(src, bin)
+	option_arg_compile(src, bin)
+	c_source := os.read_file(bin + '.c') or { panic(err) }
 	run := os.exec([bin])
 	assert run.exit_code == 0, run.output
 	return run.output.trim_space(), c_source
@@ -43,9 +36,15 @@ struct OptionArgFixture {
 	expected string
 }
 
-fn option_arg_compile_batch(name string, cases []OptionArgFixture) string {
-	dir, bin := option_arg_workspace(name)
-	defer { os.rmdir_all(dir) or {} }
+const option_arg_batch_dir = option_arg_dir()
+
+fn testsuite_end() {
+	os.rmdir_all(option_arg_batch_dir) or {}
+}
+
+fn option_arg_build_batch(dir string, bin string) {
+	mut cases := optional_cases.clone()
+	cases << ierror_cases
 	mut imports := []string{cap: cases.len}
 	mut calls := []string{cap: cases.len}
 	for case in cases {
@@ -60,13 +59,21 @@ fn option_arg_compile_batch(name string, cases []OptionArgFixture) string {
 	os.write_file(os.join_path(dir, 'main.v'), "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
 		panic(err)
 	}
-	c_source := option_arg_compile(dir, bin)
+	option_arg_compile(dir, bin)
+}
+
+fn option_arg_run_batch(cases []OptionArgFixture) string {
+	bin := option_arg_binary(option_arg_batch_dir)
+	// Either test can build the shared program first.
+	if !os.is_file(bin) {
+		option_arg_build_batch(option_arg_batch_dir, bin)
+	}
 	for case in cases {
 		run := os.exec([bin, case.name])
 		assert run.exit_code == 0, '${case.name}: ${run.output}'
 		assert run.output.trim_space() == case.expected, '${case.name}: expected `${case.expected}` in\n${run.output}'
 	}
-	return c_source
+	return os.read_file(bin + '.c') or { panic(err) }
 }
 
 fn option_arg_c_case(generated string, name string) string {
@@ -78,8 +85,7 @@ fn option_arg_c_case(generated string, name string) string {
 }
 
 fn option_arg_generated_c(name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v_option_arg_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
+	dir := option_arg_dir()
 	defer {
 		os.rmdir_all(dir) or {}
 	}
@@ -92,10 +98,9 @@ fn option_arg_generated_c(name string, source string) string {
 	return os.read_file(c_path) or { panic(err) }
 }
 
-fn test_optional_arguments_and_payloads() {
-	c_code := option_arg_compile_batch('optional_arguments_and_payloads', [
-		OptionArgFixture{'option_arg_codegen_input', "struct Info {\n\tvalue int\n}\n\nfn pass_int(x ?int) int {\n\treturn 1\n}\n\nfn pass_info(x ?Info) int {\n\treturn 1\n}\n\nfn main() {\n\tassert pass_int(3) == 1\n\tassert pass_int(none) == 1\n\tassert pass_info(Info{value: 4}) == 1\n\tassert pass_info(none) == 1\n\tprintln('ok')\n}\n", 'ok'},
-		OptionArgFixture{'optional_literal_expected_wrapper', 'fn take(x ?i64) i64 {
+const optional_cases = [
+	OptionArgFixture{'option_arg_codegen_input', "struct Info {\n\tvalue int\n}\n\nfn pass_int(x ?int) int {\n\treturn 1\n}\n\nfn pass_info(x ?Info) int {\n\treturn 1\n}\n\nfn main() {\n\tassert pass_int(3) == 1\n\tassert pass_int(none) == 1\n\tassert pass_info(Info{value: 4}) == 1\n\tassert pass_info(none) == 1\n\tprintln('ok')\n}\n", 'ok'},
+	OptionArgFixture{'optional_literal_expected_wrapper', 'fn take(x ?i64) i64 {
 	return x or { -1 }
 }
 
@@ -104,7 +109,7 @@ fn main() {
 	println("ok")
 }
 ', 'ok'},
-		OptionArgFixture{'optional_reference_string_interpolation', "fn stringify(value ?int) string {
+	OptionArgFixture{'optional_reference_string_interpolation', "fn stringify(value ?int) string {
 	return '\${&value}'
 }
 
@@ -113,7 +118,7 @@ fn main() {
 	println(stringify(?int(none)))
 }
 ", '&Option(42)\n&Option(&nil)'},
-		OptionArgFixture{'optional_params_field_result_wrapper', 'enum Filter {
+	OptionArgFixture{'optional_params_field_result_wrapper', 'enum Filter {
 	linear
 }
 
@@ -141,11 +146,14 @@ fn main() {
 	println("ok")
 }
 ', 'ok'},
-		OptionArgFixture{'optional_generic_concrete_abi_run', 'fn maybe() ?int {\n\treturn 5\n}\n\nfn maybe_or_none(flag bool) ?int {\n\tif flag {\n\t\treturn 6\n\t}\n\treturn none\n}\n\nfn take[T](x ?T, fallback T) T {\n\treturn x or { fallback }\n}\n\nfn main() {\n\tx := maybe()\n\tassert take[int](maybe(), 0) == 5\n\tassert take[int](x, 0) == 5\n\tassert take[int](maybe_or_none(false), 9) == 9\n\tprintln("ok")\n}\n', 'ok'},
-		OptionArgFixture{'optional_if_expr_codegen_input', "fn none_int() ?int {\n\treturn none\n}\n\nfn some_int() ?int {\n\treturn 7\n}\n\nfn choose(flag bool) ?int {\n\tvalue := if flag {\n\t\tnone_int()\n\t} else {\n\t\tsome_int()\n\t}\n\treturn value\n}\n\nfn main() {\n\tgood := choose(false) or { 0 }\n\tnone_value := choose(true) or { -1 }\n\tassert good == 7\n\tassert none_value == -1\n\tprintln('ok')\n}\n", 'ok'},
-		OptionArgFixture{'nested_local_optional_primitive_typedef_input', "fn main() {\n\txs := [?f32(1.5)]\n\tassert xs.len == 1\n\tprintln('ok')\n}\n", 'ok'},
-		OptionArgFixture{'optional_clone_return_codegen_input', "fn clone_array(src []int) ?[]int {\n\treturn src.clone()\n}\n\nfn clone_array_defer(src []int) ?[]int {\n\tdefer {}\n\treturn src.clone()\n}\n\nfn clone_map(src map[string]int) ?map[string]int {\n\treturn src.clone()\n}\n\nfn clone_map_defer(src map[string]int) ?map[string]int {\n\tdefer {}\n\treturn src.clone()\n}\n\nfn array_sum(values []int) int {\n\tmut total := 0\n\tfor value in values {\n\t\ttotal += value\n\t}\n\treturn total\n}\n\nfn main() {\n\tmut values := []int{}\n\tvalues << 2\n\tvalues << 5\n\tarr := clone_array(values) or { []int{} }\n\tarr_defer := clone_array_defer(values) or { []int{} }\n\tmut lookup := map[string]int{}\n\tlookup['a'] = 3\n\tlookup['b'] = 4\n\tcloned := clone_map(lookup) or { map[string]int{} }\n\tcloned_defer := clone_map_defer(lookup) or { map[string]int{} }\n\tassert array_sum(arr) == 7\n\tassert array_sum(arr_defer) == 7\n\tassert cloned['a'] + cloned['b'] == 7\n\tassert cloned_defer['a'] + cloned_defer['b'] == 7\n\tprintln('ok')\n}\n", 'ok'},
-	])
+	OptionArgFixture{'optional_generic_concrete_abi_run', 'fn maybe() ?int {\n\treturn 5\n}\n\nfn maybe_or_none(flag bool) ?int {\n\tif flag {\n\t\treturn 6\n\t}\n\treturn none\n}\n\nfn take[T](x ?T, fallback T) T {\n\treturn x or { fallback }\n}\n\nfn main() {\n\tx := maybe()\n\tassert take[int](maybe(), 0) == 5\n\tassert take[int](x, 0) == 5\n\tassert take[int](maybe_or_none(false), 9) == 9\n\tprintln("ok")\n}\n', 'ok'},
+	OptionArgFixture{'optional_if_expr_codegen_input', "fn none_int() ?int {\n\treturn none\n}\n\nfn some_int() ?int {\n\treturn 7\n}\n\nfn choose(flag bool) ?int {\n\tvalue := if flag {\n\t\tnone_int()\n\t} else {\n\t\tsome_int()\n\t}\n\treturn value\n}\n\nfn main() {\n\tgood := choose(false) or { 0 }\n\tnone_value := choose(true) or { -1 }\n\tassert good == 7\n\tassert none_value == -1\n\tprintln('ok')\n}\n", 'ok'},
+	OptionArgFixture{'nested_local_optional_primitive_typedef_input', "fn main() {\n\txs := [?f32(1.5)]\n\tassert xs.len == 1\n\tprintln('ok')\n}\n", 'ok'},
+	OptionArgFixture{'optional_clone_return_codegen_input', "fn clone_array(src []int) ?[]int {\n\treturn src.clone()\n}\n\nfn clone_array_defer(src []int) ?[]int {\n\tdefer {}\n\treturn src.clone()\n}\n\nfn clone_map(src map[string]int) ?map[string]int {\n\treturn src.clone()\n}\n\nfn clone_map_defer(src map[string]int) ?map[string]int {\n\tdefer {}\n\treturn src.clone()\n}\n\nfn array_sum(values []int) int {\n\tmut total := 0\n\tfor value in values {\n\t\ttotal += value\n\t}\n\treturn total\n}\n\nfn main() {\n\tmut values := []int{}\n\tvalues << 2\n\tvalues << 5\n\tarr := clone_array(values) or { []int{} }\n\tarr_defer := clone_array_defer(values) or { []int{} }\n\tmut lookup := map[string]int{}\n\tlookup['a'] = 3\n\tlookup['b'] = 4\n\tcloned := clone_map(lookup) or { map[string]int{} }\n\tcloned_defer := clone_map_defer(lookup) or { map[string]int{} }\n\tassert array_sum(arr) == 7\n\tassert array_sum(arr_defer) == 7\n\tassert cloned['a'] + cloned['b'] == 7\n\tassert cloned_defer['a'] + cloned_defer['b'] == 7\n\tprintln('ok')\n}\n", 'ok'},
+]
+
+fn test_optional_arguments_and_payloads() {
+	c_code := option_arg_run_batch(optional_cases)
 	literal := option_arg_c_case(c_code, 'optional_literal_expected_wrapper')
 	assert literal.contains('optional_literal_expected_wrapper__take((__Vo_i64){.ok = true, .value = 1})'), literal
 
@@ -163,10 +171,9 @@ fn main() {
 	assert concrete.contains('${take}(x, 0)'), concrete
 }
 
-fn test_ierror_arguments_and_payloads() {
-	c_code := option_arg_compile_batch('ierror_arguments_and_payloads', [
-		OptionArgFixture{'error_call_argument_expected_ierror', "fn wrap(err IError) string {\n\treturn err.msg()\n}\n\nfn f() !string {\n\treturn wrap(error('x'))\n}\n\nfn main() {\n\ts := f() or { '' }\n\tassert s == 'x'\n\tprintln('ok')\n}\n", 'ok'},
-		OptionArgFixture{'selector_named_error_expected_ierror', "struct Stmt {}
+const ierror_cases = [
+	OptionArgFixture{'error_call_argument_expected_ierror', "fn wrap(err IError) string {\n\treturn err.msg()\n}\n\nfn f() !string {\n\treturn wrap(error('x'))\n}\n\nfn main() {\n\ts := f() or { '' }\n\tassert s == 'x'\n\tprintln('ok')\n}\n", 'ok'},
+	OptionArgFixture{'selector_named_error_expected_ierror', "struct Stmt {}
 
 fn (stmt Stmt) error(code int) IError {
 	return error('stmt:' + int_str(code))
@@ -197,9 +204,12 @@ fn main() {
 	assert false
 }
 ", 'ok'},
-		OptionArgFixture{'ierror_static_method_param_msg', "struct CommandError {\n\tmessage string\n}\n\nfn CommandError.io(ioerr IError) CommandError {\n\treturn CommandError{\n\t\tmessage: ioerr.msg()\n\t}\n}\n\nfn (err CommandError) msg() string {\n\treturn err.message\n}\n\nfn (err CommandError) code() int {\n\treturn 0\n}\n\nfn main() {\n\terr := CommandError.io(error('ok'))\n\tassert err.msg() == 'ok'\n\tprintln('ok')\n}\n", 'ok'},
-		OptionArgFixture{'ierror_as_expr_unbox_payload', "struct InvalidPatternError {\n\tvalid_up_to int\n}\n\nfn (err InvalidPatternError) msg() string {\n\treturn 'invalid'\n}\n\nfn (err InvalidPatternError) code() int {\n\treturn 0\n}\n\nfn fail() !string {\n\treturn InvalidPatternError{\n\t\tvalid_up_to: 3\n\t}\n}\n\nfn main() {\n\tfail() or {\n\t\tperr := err as InvalidPatternError\n\t\tassert perr.valid_up_to == 3\n\t\tprintln('ok')\n\t\treturn\n\t}\n\tpanic('expected error')\n}\n", 'ok'},
-	])
+	OptionArgFixture{'ierror_static_method_param_msg', "struct CommandError {\n\tmessage string\n}\n\nfn CommandError.io(ioerr IError) CommandError {\n\treturn CommandError{\n\t\tmessage: ioerr.msg()\n\t}\n}\n\nfn (err CommandError) msg() string {\n\treturn err.message\n}\n\nfn (err CommandError) code() int {\n\treturn 0\n}\n\nfn main() {\n\terr := CommandError.io(error('ok'))\n\tassert err.msg() == 'ok'\n\tprintln('ok')\n}\n", 'ok'},
+	OptionArgFixture{'ierror_as_expr_unbox_payload', "struct InvalidPatternError {\n\tvalid_up_to int\n}\n\nfn (err InvalidPatternError) msg() string {\n\treturn 'invalid'\n}\n\nfn (err InvalidPatternError) code() int {\n\treturn 0\n}\n\nfn fail() !string {\n\treturn InvalidPatternError{\n\t\tvalid_up_to: 3\n\t}\n}\n\nfn main() {\n\tfail() or {\n\t\tperr := err as InvalidPatternError\n\t\tassert perr.valid_up_to == 3\n\t\tprintln('ok')\n\t\treturn\n\t}\n\tpanic('expected error')\n}\n", 'ok'},
+]
+
+fn test_ierror_arguments_and_payloads() {
+	c_code := option_arg_run_batch(ierror_cases)
 	assert c_code.contains('error_call_argument_expected_ierror__wrap((IError){'), c_code
 	assert !c_code.contains('error_call_argument_expected_ierror__wrap((__Vo_string)'), c_code
 

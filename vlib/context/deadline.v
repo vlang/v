@@ -108,7 +108,7 @@ fn (mut ctx TimerContext) cancel_with_cause(remove_from_parent bool, err IError,
 // parent context name, the deadline time, and the duration remaining.
 pub fn (ctx &TimerContext) str() string {
 	return context_name(ctx.cancel_ctx.context) + '.with_deadline(' + ctx.deadline.str() + ' [' +
-		(time.now() - ctx.deadline).str() + '])'
+		(ctx.deadline - time.now()).str() + '])'
 }
 
 // Duration select uses the channel runtime's cancelable monotonic wait. Account

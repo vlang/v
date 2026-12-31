@@ -1,7 +1,8 @@
 Description: `v reduce file.v` will try to minimise the given source
 code `file.v`, to its smallest version, that still leads to a V compiler
 error. The result of the reduction, will be stored in a file named
-`rpdc.v` in the current folder.
+`rpdc_<name>.v` in the current folder. For example, reducing src/main.v
+writes rpdc_main.v.
 
 Usage: v reduce path/to/file_to_reduce.v [options] [ARGS]
 
@@ -14,7 +15,7 @@ Options:
                             PATH with the path of the folder where it is run
 
   -p, --cp                  if used v reduce will copy the whole folder of the
-                            project
+                            project and preserve the selected file's relative path
 
   -t, --to <int>            sets a timeout for the command, default=0: no
                             timeout

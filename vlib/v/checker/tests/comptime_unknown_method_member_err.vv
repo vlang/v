@@ -1,0 +1,9 @@
+struct Aa {}
+
+fn (a Aa) f() {}
+
+fn main() {
+	$for m in Aa.methods {
+		println(m.foo)
+	}
+}

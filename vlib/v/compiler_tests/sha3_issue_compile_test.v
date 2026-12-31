@@ -1,11 +1,10 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // test_sha3_issue_26961_compile validates that v3 can compile the sha3 benchmark
 // program from https://github.com/vlang/v/issues/26961 .
 fn test_sha3_issue_26961_compile() {
-	root := os.join_path(os.vtmp_dir(), 'v_sha3_issue_26961_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_sha3_issue_26961')!
 	defer {
 		os.rmdir_all(root) or {}
 	}

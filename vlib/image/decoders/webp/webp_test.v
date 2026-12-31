@@ -10,6 +10,7 @@
 
 module webp
 
+import image.decoders.common
 import os
 
 fn golden_path(name string, ext string) string {
@@ -836,16 +837,24 @@ fn test_malformed_vp8_bad_codeword() ! {
 
 const truncated_vp8l_chunk = chunk_bytes('VP8L', [u8(0x2f), 0, 0, 0])
 
-fn test_malformed_vp8x_reserved_bytes() ! {
-	vp8x := chunk_bytes('VP8X', [u8(0), 1, 0, 0, 9, 0, 0, 9, 0, 0]) // reserved byte nonzero
-	vp8l := truncated_vp8l_chunk
-	expect_fail(riff_wrap('WEBP', [vp8x, vp8l]), 'vp8x reserved')!
-}
-
-fn test_malformed_vp8x_reserved_flags() ! {
-	vp8x := chunk_bytes('VP8X', [u8(0xC1), 0, 0, 0, 9, 0, 0, 9, 0, 0]) // reserved flag bits set
-	vp8l := truncated_vp8l_chunk
-	expect_fail(riff_wrap('WEBP', [vp8x, vp8l]), 'vp8x reserved flags')!
+fn test_ignores_vp8x_and_alph_reserved_fields() ! {
+	data := read_golden('lossy_alpha_8', 'webp')!
+	assert data[12..16].bytestr() == 'VP8X'
+	assert data[30..34].bytestr() == 'ALPH'
+	original := decode(data)!
+	for offset, mask in {
+		20: u8(0xc1)
+		21: u8(0xff)
+		22: u8(0xff)
+		23: u8(0xff)
+		38: u8(0xc0)
+	} {
+		mut modified := data.clone()
+		modified[offset] |= mask
+		img := decode(modified)!
+		assert img.width == original.width && img.height == original.height
+		assert img.rgba == original.rgba
+	}
 }
 
 fn test_malformed_alph_without_vp8x() ! {
@@ -981,4 +990,174 @@ fn test_metadata_of_a_truncated_file_is_an_error() ! {
 	data := read_golden('test', 'webp')!
 	decode_metadata(data[..data.len / 2]) or { return }
 	return error('expected an error for a truncated file')
+}
+
+fn test_lossy_alpha_flag_without_alpha_chunk() ! {
+	data := read_golden('lossy_rgb_8', 'webp')!
+	original := decode(data)!
+	header := chunk_bytes('VP8X', vp8x_bytes(0x10, original.width, original.height))
+	extended := riff_wrap('WEBP', [header, data[12..]])
+	img := decode(extended)!
+	assert img.rgba == original.rgba
+	assert img.rgba[3] == 255
+}
+
+// --- regression tests for issues #38704-#38707 -------------------------------
+
+// A prefix code with a single symbol must take no bits, whatever code
+// length is stored for that symbol (#38704).
+fn test_huffman_single_symbol_any_length() ! {
+	mut arena := Arena{}
+	for length, sym in {
+		2: 2
+		8: 8
+	} {
+		mut code_lengths := []int{len: 16}
+		code_lengths[sym] = length
+		tree := new_huffman_tree(mut arena, code_lengths)!
+		assert tree.single == sym, 'single symbol ${sym} with length ${length}: got ${tree.single}'
+		mut br := common.new_bitreader_lsb([u8(0xff), 0xff])
+		got := huff_decode(&tree, mut br)!
+		assert got == sym, 'huff_decode single length ${length}: got ${got} want ${sym}'
+		// No bits may be consumed for a single-symbol code.
+		assert int(br.read_bits(1)!) == 1, 'single-symbol decode consumed bits (length ${length})'
+	}
+	arena.free_all()
+}
+
+// setup_token_partitions must error, not panic, when the partition size
+// table is truncated (#38706).
+fn test_setup_token_partitions_truncated_table() ! {
+	mut d := WebpDecoder{}
+	d.setup_token_partitions([u8(1), 2], 3) or { return }
+	return error('expected error for truncated partition table')
+}
+
+fn test_setup_token_partitions_valid_table() ! {
+	mut d := WebpDecoder{}
+	// Three partition sizes of 1 byte each, then four data bytes.
+	after := [u8(1), 0, 0, 1, 0, 0, 1, 0, 0, 10, 20, 30, 40]
+	parts := d.setup_token_partitions(after, 3)!
+	assert parts.len == 4
+	assert parts[0].data == [u8(10)]
+	assert parts[1].data == [u8(20)]
+	assert parts[2].data == [u8(30)]
+	assert parts[3].data == [u8(40)]
+}
+
+// decode_vp8_residuals must report whether any coefficient was read, so
+// the loop filter can skip inner edges of coefficient-free 16x16
+// macroblocks (#38705).
+fn make_bands_ptr() [][][][]int {
+	mut bands := [][][][]int{len: 4}
+	for t in 0 .. 4 {
+		mut type_bands := [][][]int{len: 17}
+		for b in 0 .. 17 {
+			mut band := [][]int{len: 4}
+			for c in 0 .. 4 {
+				// 11 probas: get_large_value reads p[9 + bit1].
+				band[c] = []int{len: 11, init: 255}
+			}
+			type_bands[b] = band
+		}
+		bands[t] = type_bands
+	}
+	return bands
+}
+
+fn test_decode_vp8_residuals_reports_coefficients() ! {
+	mut d := WebpDecoder{}
+	d.arena.init_scratch(4096)
+	dq := QuantMat{
+		y1:       [1, 1]
+		y2:       [1, 1]
+		uv:       [1, 1]
+		uv_quant: 0
+	}
+	block := MbBlock{
+		segment: 0
+		skip:    0
+		is_i4x4: 0
+		imodes:  []int{}
+		uvmode:  0
+	}
+	mut nz := NzState{
+		mb_x:        0
+		above_nz:    [0]
+		above_nz_dc: [0]
+		left_nz:     0
+		left_nz_dc:  0
+	}
+	// Zero bytes make every first-proba bit 0: each get_coeffs call stops
+	// at its first position, so no coefficient is read.
+	_, has_nz := d.decode_vp8_residuals(mut new_boolean_decoder([u8(0), 0, 0, 0, 0, 0, 0, 0], 0, -1),
+		&block, &dq, make_bands_ptr(), mut nz)!
+	assert !has_nz, 'all-zero residuals must report no coefficients'
+	// 0xff bytes make the first-proba bits 1, so each block decodes at
+	// least one coefficient token.
+	_, has_nz2 := d.decode_vp8_residuals(mut new_boolean_decoder([u8(0xff), 0xff, 0xff, 0xff, 0xff,
+		0xff, 0xff, 0xff], 0, -1),
+		&block, &dq, make_bands_ptr(), mut nz)!
+	assert has_nz2, 'residuals with coefficient tokens must report coefficients'
+}
+
+// A VP8X canvas size that differs from the lossy frame must be rejected
+// (#38707), with or without an ALPH chunk.
+fn test_vp8x_canvas_size_mismatch_lossy() ! {
+	data := read_golden('lossy_rgb_8', 'webp')!
+	original := decode(data)!
+	header := chunk_bytes('VP8X', vp8x_bytes(0x00, original.width + 4, original.height))
+	extended := riff_wrap('WEBP', [header, data[12..]])
+	expect_fail(extended, 'vp8x canvas wider than lossy frame')!
+}
+
+fn test_vp8x_canvas_size_mismatch_lossy_alpha() ! {
+	data := read_golden('lossy_alpha_8', 'webp')!
+	assert data[12..16].bytestr() == 'VP8X'
+	mut modified := data.clone()
+	// VP8X payload starts at byte 20; width-1 is payload bytes 4..6.
+	modified[24] += 4
+	expect_fail(modified, 'vp8x canvas wider than lossy frame with alpha')!
+}
+
+// The lossless frame must match the VP8X canvas in both dimensions too (#38707).
+fn test_vp8x_canvas_size_mismatch_lossless() ! {
+	original := decode(solid_input)!
+	matching := chunk_bytes('VP8X', vp8x_bytes(0x00, 8, 8))
+	img := decode(riff_wrap('WEBP', [matching, solid_vp8l_chunk]))!
+	assert img.width == 8 && img.height == 8
+	assert img.rgba == original.rgba
+	for size in [[12, 8], [4, 8], [8, 12], [8, 4]] {
+		header := chunk_bytes('VP8X', vp8x_bytes(0x00, size[0], size[1]))
+		decode(riff_wrap('WEBP', [header, solid_vp8l_chunk])) or {
+			assert err.msg().contains('does not match VP8L frame'), 'canvas ${size}: ${err}'
+			continue
+		}
+		assert false, 'canvas ${size} must not match an 8x8 lossless frame'
+	}
+}
+
+// check_unfiltered_inner_edges decodes a 32x16 frame without the skip flag whose second
+// 16x16 macroblock has no coefficients. Its inner edges, such as the one at row 8 of
+// column 20, must not be filtered (#38705). The expected values come from libwebp.
+fn check_unfiltered_inner_edges(data []u8) ! {
+	img := decode(data)!
+	assert img.width == 32 && img.height == 16
+	red := []u8{len: 16, init: img.rgba[(index * 32 + 20) * 4]}
+	assert red == [u8(139), 139, 139, 139, 139, 139, 139, 139, 122, 122, 122, 122, 122, 122, 122,
+		122]
+}
+
+fn test_lossy_inner_edges_without_coefficients_normal_filter() ! {
+	check_unfiltered_inner_edges([u8(0x52), 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45,
+		0x42, 0x50, 0x56, 0x50, 0x38, 0x20, 0x17, 0x00, 0x00, 0x00, 0x30, 0x01, 0x00, 0x9d, 0x01,
+		0x2a, 0x20, 0x00, 0x10, 0x00, 0x0f, 0xc0, 0xfe, 0x00, 0x00, 0x0f, 0x9d, 0x00, 0x00, 0xc7,
+		0x58, 0x00, 0x00, 0x00])!
+}
+
+fn test_lossy_inner_edges_without_coefficients_simple_filter() ! {
+	check_unfiltered_inner_edges([u8(0x52), 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45,
+		0x42, 0x50, 0x56, 0x50, 0x38, 0x20, 0x17, 0x00, 0x00, 0x00, 0x32, 0x01, 0x00, 0x9d, 0x01,
+		0x2a, 0x20, 0x00, 0x10, 0x00, 0x1f, 0xc0, 0xfe, 0x00, 0x00, 0x0f, 0x9d, 0x00, 0x00, 0xc7,
+		0x58, 0x00, 0x00, 0x00])!
 }

@@ -268,3 +268,25 @@ fn test_clear_csrf_token_uses_configured_cookie_path() {
 		}
 	}
 }
+
+fn test_csrf_cookie_domain_on_set_and_clear() {
+	for domain in ['', 'example.com'] {
+		config := csrf.CsrfConfig{
+			...*multi_tab_config
+			cookie_domain: domain
+		}
+		mut ctx := veb.Context{}
+		csrf.set_token(mut ctx, &config)
+		csrf_ctx := csrf.CsrfContext{ config: config }
+		csrf_ctx.clear_csrf_token(mut ctx)
+		headers := ctx.res.header.values(.set_cookie)
+		assert headers.len == 4
+		for header in headers {
+			if domain == '' {
+				assert !header.contains('; Domain=')
+			} else {
+				assert 'Domain=example.com' in header.split('; ')
+			}
+		}
+	}
+}

@@ -1,6 +1,5 @@
-import json2
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn fn_nil_run_good(root string, name string, src string) string {
 	good_src := os.join_path(root, 'v_${name}.v')
@@ -20,12 +19,6 @@ struct FnNilRejection {
 	expected string
 }
 
-struct FnNilDiagnostic {
-	file     string
-	severity string
-	message  string
-}
-
 fn fn_nil_check_rejections(root string, cases []FnNilRejection) {
 	project := os.join_path(root, 'rejections')
 	mut imports := []string{cap: cases.len}
@@ -40,19 +33,14 @@ fn fn_nil_check_rejections(root string, cases []FnNilRejection) {
 	os.write_file(os.join_path(project, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n') or {
 		panic(err)
 	}
-	result := os.exec([@VEXE, project, '-json-errors', '-b', 'c', '-o',
-		os.join_path(project, 'program')])
+	result := os.exec([@VEXE, project, '-nocolor', '-b', 'c', '-o', os.join_path(project, 'program')])
 	assert result.exit_code != 0, 'expected compile failure\n${result.output}'
 	assert !result.output.contains('C compilation failed'), result.output
 	mut errors := map[string][]string{}
 	for line in result.output.split_into_lines() {
-		if !line.starts_with('{') {
-			continue
-		}
-		diagnostic := json2.decode[FnNilDiagnostic](line) or { panic(err) }
-		if diagnostic.severity == 'error' {
-			errors[os.file_name(diagnostic.file)] << diagnostic.message
-		}
+		location, message := line.split_once(': error: ') or { continue }
+		file := location.all_before_last(':').all_before_last(':')
+		errors[os.file_name(file)] << message
 	}
 	for case in cases {
 		assert errors['${case.name}.v'].any(it.contains(case.expected)), '${case.name}: missing `${case.expected}` in\n${result.output}'
@@ -60,8 +48,7 @@ fn fn_nil_check_rejections(root string, cases []FnNilRejection) {
 }
 
 fn test_unsafe_nil_contextually_matches_fn_fields() {
-	root := os.join_path(os.vtmp_dir(), 'v_fn_nil_context_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_fn_nil_context')!
 	defer { os.rmdir_all(root) or {} }
 	out := fn_nil_run_good(root, 'fn_nil_fields', 'struct DefaultField {
 mut:

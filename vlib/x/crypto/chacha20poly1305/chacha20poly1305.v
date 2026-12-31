@@ -34,12 +34,13 @@ pub const tag_size = 16
 // It return ciphertext output and authenticated tag appended into it.
 pub fn encrypt(plaintext []u8, key []u8, nonce []u8, ad []u8, opt chacha20.Options) ![]u8 {
 	mut c := new_concrete(key, nonce.len, opt)!
-	res := c.encrypt(plaintext, nonce, ad) or {
-		unsafe { free(c) }
-		return err
+	defer {
+		c.wipe()
+		$if !autofree {
+			unsafe { free(c) }
+		}
 	}
-	unsafe { free(c) }
-	return res
+	return c.encrypt(plaintext, nonce, ad)!
 }
 
 // decrypt does one-shot decryption of given ciphertext with associated key, nonce and additional data.
@@ -47,25 +48,31 @@ pub fn encrypt(plaintext []u8, key []u8, nonce []u8, ad []u8, opt chacha20.Optio
 // for given message, key and additional data.
 pub fn decrypt(ciphertext []u8, key []u8, nonce []u8, ad []u8, opt chacha20.Options) ![]u8 {
 	mut c := new_concrete(key, nonce.len, opt)!
-	res := c.decrypt(ciphertext, nonce, ad) or {
-		unsafe { free(c) }
-		return err
+	defer {
+		c.wipe()
+		$if !autofree {
+			unsafe { free(c) }
+		}
 	}
-	unsafe { free(c) }
-	return res
+	return c.decrypt(ciphertext, nonce, ad)!
 }
 
 // Chacha20Poly1305 represents AEAD algorithm backed by `x.crypto.chacha20` and `x.crypto.poly1305`.
+// Every copy of a Chacha20Poly1305 value has its own copy of the key.
 @[noinit]
-struct Chacha20Poly1305 {
+pub struct Chacha20Poly1305 {
 mut:
-	key   []u8 = []u8{len: key_size}
+	key   [32]u8
 	nsize int
 	opt   chacha20.Options // for XChaCha20 construct
+	// wiped is set by `wipe`, after which `encrypt` and `decrypt` fail
+	wiped bool
 }
 
 // new creates a new Chacha20Poly1305 AEAD instance with given 32 bytes of key
 // and the nonce size in nsize. The nsize should be 8, 12 or 24 length, otherwise it would return error.
+// It copies the key, so the caller can wipe its own afterward. To wipe the copy, call `wipe`:
+// `if mut c is chacha20poly1305.Chacha20Poly1305 { c.wipe() }`.
 pub fn new(key []u8, nsize int, opt chacha20.Options) !&cipher.AEAD {
 	return new_concrete(key, nsize, opt)!
 }
@@ -78,27 +85,38 @@ fn new_concrete(key []u8, nsize int, opt chacha20.Options) !&Chacha20Poly1305 {
 	if nsize != orig_nonce_size && nsize != nonce_size && nsize != x_nonce_size {
 		return error('chacha20poly1305: bad nonce size supplied, its should 8, 12 or 24')
 	}
-	return &Chacha20Poly1305{
-		key:   key
+	mut c := &Chacha20Poly1305{
 		nsize: nsize
 		opt:   opt
 	}
+	for i, b in key {
+		c.key[i] = b
+	}
+	return c
+}
+
+// wipe overwrites the key in `c` with zeros. Afterward `encrypt` and `decrypt` return an error.
+// It does not reach other copies of the value `c`, or what the compiler keeps on the stack.
+pub fn (mut c Chacha20Poly1305) wipe() {
+	c.wiped = true
+	// unsafe: `c.key` is `key_size` bytes inside `c`.
+	unsafe { subtle.secure_zero_memory(&c.key[0], c.key.len) }
 }
 
 // nonce_size returns the size of underlying nonce (in bytes) of AEAD algorithm.
-pub fn (c Chacha20Poly1305) nonce_size() int {
+pub fn (c &Chacha20Poly1305) nonce_size() int {
 	return c.nsize
 }
 
 // overhead returns maximum difference between the lengths of a plaintext to be encrypted and
 // ciphertext's output. In the context of Chacha20Poly1305, `.overhead() == .tag_size`.
-pub fn (c Chacha20Poly1305) overhead() int {
+pub fn (c &Chacha20Poly1305) overhead() int {
 	return tag_size
 }
 
 // encrypt encrypts plaintext, along with nonce and additional data and generates
-// authenticated tag appended into ciphertext's output.
-pub fn (c Chacha20Poly1305) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8 {
+// authenticated tag appended into ciphertext's output. It returns an error after `wipe`.
+pub fn (c &Chacha20Poly1305) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8 {
 	// makes sure if the nonce length is matching with internal nonce size
 	if nonce.len != c.nonce_size() {
 		return error('chacha20poly1305: unmatching nonce size')
@@ -124,7 +142,8 @@ pub fn (c Chacha20Poly1305) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8 {
 // The Poly1305 function is still run on the AAD and the ciphertext, not the plaintext.
 // The calculated mac is bitwise compared to the received mac.
 // The message is authenticated if and only if the tags match, return error if failed to verify.
-pub fn (c Chacha20Poly1305) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]u8 {
+// It also returns an error after `wipe`.
+pub fn (c &Chacha20Poly1305) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]u8 {
 	// Preliminary check
 	if ciphertext.len < tag_size {
 		return error('chacha20poly1305: ciphertext length does not meet minimum required length')
@@ -151,9 +170,13 @@ enum Mode {
 // generic_crypt does generic encryption or decryption based on the mode flag was passed.
 // See AEAD Construction at https://datatracker.ietf.org/doc/html/rfc8439#section-2.8
 @[direct_array_access; inline]
-fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) ![]u8 {
+fn (c &Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) ![]u8 {
+	if c.wiped {
+		return error('chacha20poly1305: the key was wiped')
+	}
 	// Setup some values
-	mut src := unsafe { msg }
+	// a slice, since with `-autofree` a plain copy of `msg` would release the caller's memory here
+	mut src := unsafe { msg[..] }
 	mut mac := []u8{} // used in decryption
 	if mode == .decrypt {
 		src = msg[0..msg.len - c.overhead()]
@@ -168,7 +191,18 @@ fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) 
 			unsafe { otkey.free() }
 		}
 	}
-	mut s := chacha20.new_cipher(c.key, nonce, c.opt)!
+	// unsafe: borrow the key for the call; `new_cipher` does not keep it.
+	mut s := chacha20.new_cipher(unsafe { (&c.key[0]).vbytes(c.key.len) }, nonce, c.opt)!
+	defer {
+		$if autofree {
+			s.wipe()
+		} $else {
+			unsafe {
+				s.free()
+				free(s)
+			}
+		}
+	}
 	s.encrypt(mut otkey, otkey)!
 
 	// destination buffer, with overhead spaces for generated tag without reallocating
@@ -194,8 +228,14 @@ fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) 
 		construct_msg(mut constructed_msg, ad, src)
 	}
 	mut tag := []u8{len: tag_size}
+	defer {
+		// after a failed decryption, this is the tag that a forger needs
+		subtle.secure_zero(mut tag)
+		$if !autofree {
+			unsafe { tag.free() }
+		}
+	}
 	mut po := poly1305.new(otkey)!
-	subtle.secure_zero(mut otkey)
 	po.update(constructed_msg)
 	po.finish(mut tag)
 
@@ -203,11 +243,8 @@ fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) 
 	defer {
 		$if !autofree {
 			unsafe {
-				s.free()
-				free(s)
 				po.free()
 				free(po)
-				tag.free()
 				constructed_msg.free()
 			}
 		}

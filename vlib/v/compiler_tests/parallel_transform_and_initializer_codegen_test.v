@@ -29,9 +29,26 @@ fn main() {
 	println(reflection.get_modules().map(it.name).contains("builtin"))
 }
 ')!
-	generated := os.join_path(root, 'main.c')
-	codegen := cmdexec.run(@VEXE, ['-nocache', '-o', generated, source])
-	assert codegen.exit_code == 0, codegen.output
+	mut modes := [['-b', 'c'], ['-parallel-cc']]
+	$if !windows {
+		modes << [['-cc', 'cc']]
+	}
+	mut builds := []thread os.Result{}
+	mut programs := []string{}
+	for i, mode in modes {
+		program := os.join_path(root, 'main_${i}')
+		programs << program
+		builds << spawn cmdexec.run(@VEXE, ['-nocache', ...mode, '-o', program, source])
+	}
+	for i, built in builds.wait() {
+		mode := modes[i]
+		assert built.exit_code == 0, '${mode}: ${built.output}'
+		ran := cmdexec.run(programs[i] + parallel_transform_exe_suffix, [])
+		assert ran.exit_code == 0, '${mode}: ${ran.output}'
+		assert ran.output.trim_space().split_into_lines() == ['1', '1', '1', '1', 'true'], '${mode}: ${ran.output}'
+	}
+	// Inspect the complete C translation unit retained by the first build.
+	generated := programs[0] + '.c'
 	mut largest := 0
 	mut size := 0
 	mut pieces := 0
@@ -50,21 +67,6 @@ fn main() {
 	assert pieces > 10
 	// The largest registration is one of a type with many methods.
 	assert largest < 200_000, largest.str()
-	mut modes := [[]string{}, ['-parallel-cc']]
-	$if !windows {
-		modes << [['-cc', 'cc']]
-	}
-	for mode in modes {
-		program := os.join_path(root, 'main' + $if windows { '.exe' } $else { '' })
-		mut args := ['-nocache']
-		args << mode
-		args << ['-o', program, source]
-		built := cmdexec.run(@VEXE, args)
-		assert built.exit_code == 0, '${mode}: ${built.output}'
-		ran := cmdexec.run(program, [])
-		assert ran.exit_code == 0, '${mode}: ${ran.output}'
-		assert ran.output.trim_space().split_into_lines() == ['1', '1', '1', '1', 'true'], '${mode}: ${ran.output}'
-	}
 }
 
 // Keep the memo's initialization compact: expanding all 2048 CallInfo defaults
@@ -102,7 +104,31 @@ fn main() {
 }
 
 // os.exec runs an absolute path as written, without adding `.exe`.
-const soa_parallel_exe_suffix = $if windows { '.exe' } $else { '' }
+const parallel_transform_exe_suffix = $if windows { '.exe' } $else { '' }
+
+// Compare C-only builds with each other. An executable build can select different
+// compiler-specific helpers, so give it its own output while the C builds run.
+fn generate_c_for_job_counts(source string, counts []string, build_jobs string, flags []string) string {
+	root := os.dir(source)
+	mut builds := []thread os.Result{}
+	for jobs in counts {
+		output := os.join_path(root, 'main_${jobs}.c')
+		builds << spawn cmdexec.run_in_merged_with_env(@VEXE, [...flags, '-nocache', '-o', output,
+			source], root, {
+			'VJOBS': jobs
+		})
+	}
+	exe := os.join_path(root, 'program' + parallel_transform_exe_suffix)
+	built := cmdexec.run_in_merged_with_env(@VEXE, [...flags, '-nocache', '-o', exe, source],
+		root, {
+			'VJOBS': build_jobs
+		})
+	for i, result in builds.wait() {
+		assert result.exit_code == 0, 'VJOBS=${counts[i]}: ${result.output}'
+	}
+	assert built.exit_code == 0, 'VJOBS=${build_jobs}: ${built.output}'
+	return exe
+}
 
 const soa_parallel_source = "@[soa]
 struct Particle {
@@ -148,14 +174,11 @@ fn test_soa_companion_is_generated_once_for_every_job_count() {
 	}
 	v_file := os.join_path(test_dir, 'main.v')
 	os.write_file(v_file, soa_parallel_source) or { panic(err) }
+	counts := ['1', '2', '4', '8']
+	exe := generate_c_for_job_counts(v_file, counts, '4', [])
 	mut serial_code := ''
-	for jobs in ['1', '2', '4', '8'] {
+	for jobs in counts {
 		c_file := os.join_path(test_dir, 'main_${jobs}.c')
-		generated := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-o', c_file, v_file],
-			test_dir, {
-				'VJOBS': jobs
-			})
-		assert generated.exit_code == 0, 'VJOBS=${jobs}: ${generated.output}'
 		code := os.read_file(c_file) or { panic(err) }
 		assert code.count('typedef struct Particle_SOA {') == 1, 'VJOBS=${jobs}'
 		for definition in ['Particle_SOA Particle_SOA_new(int len, int cap) {',
@@ -170,11 +193,6 @@ fn test_soa_companion_is_generated_once_for_every_job_count() {
 			assert code == serial_code, 'VJOBS=${jobs}: the C differs from VJOBS=1'
 		}
 	}
-	exe := os.join_path(test_dir, 'soa_program${soa_parallel_exe_suffix}')
-	built := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-o', exe, v_file], test_dir, {
-		'VJOBS': '4'
-	})
-	assert built.exit_code == 0, built.output
 	ran := os.exec([exe])
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.trim_space().split_into_lines() == ['5:8:40:p4', '0:0']
@@ -397,14 +415,11 @@ fn test_building_v_parallel_transform_lowers_like_the_serial_one() {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, inplace_transform_program)!
+	counts := ['1', '2', '8']
+	executable := generate_c_for_job_counts(source, counts, '2', ['-building-v'])
 	mut serial := ''
-	for jobs in ['1', '2', '8'] {
+	for jobs in counts {
 		c_file := os.join_path(root, 'main_${jobs}.c')
-		generated := cmdexec.run_in_merged_with_env(@VEXE, ['-building-v', '-nocache', '-o', c_file,
-			source], root, {
-			'VJOBS': jobs
-		})
-		assert generated.exit_code == 0, 'VJOBS=${jobs}: ${generated.output}'
 		code := os.read_file(c_file)!
 		if serial.len == 0 {
 			serial = code
@@ -414,15 +429,6 @@ fn test_building_v_parallel_transform_lowers_like_the_serial_one() {
 			assert false, 'VJOBS=${jobs} generated different C than VJOBS=1: ${first_line_difference(serial, code)}'
 		}
 	}
-	mut executable := os.join_path(root, 'main')
-	$if windows {
-		executable += '.exe'
-	}
-	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-building-v', '-nocache', '-o', executable,
-		source], root, {
-		'VJOBS': '2'
-	})
-	assert compiled.exit_code == 0, compiled.output
 	ran := cmdexec.run_with_timeout(executable, [], 30_000)
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.trim_space().split_into_lines() == ['1 11 1', '2 21 2', '3 31 3', '6']

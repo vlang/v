@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn vsh_mode_executable_path(path string) string {
 	$if windows {
@@ -9,8 +9,7 @@ fn vsh_mode_executable_path(path string) string {
 }
 
 fn run_vsh_script(name string, source string) os.Result {
-	root := os.join_path(os.vtmp_dir(), 'v_vsh_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_vsh_${name}') or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -21,8 +20,7 @@ fn run_vsh_script(name string, source string) os.Result {
 }
 
 fn test_vsh_script_resolves_selective_imports_and_implicit_os() {
-	root := os.join_path(os.vtmp_dir(), 'v_vsh_import_module_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_vsh_import_module')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -120,8 +118,7 @@ callback()
 // (e.g. from a `#!/usr/bin/env -S v -raw-vsh-tmp-prefix tmp` shebang). Without `run`,
 // the executable is kept as `<prefix>.<script name>` and reused, like a `.vsh` script.
 fn test_raw_vsh_tmp_prefix_runs_extensionless_script() {
-	root := os.join_path(os.vtmp_dir(), 'v3 vsh raw prefix ${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v3 vsh raw prefix')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -178,8 +175,7 @@ println(arguments()[1..])
 // Only the extensionless input is a script. Its imported ordinary V files still
 // need to import `os` and qualify its symbols.
 fn test_raw_vsh_imported_v_file_does_not_get_implicit_os_symbols() {
-	root := os.join_path(os.vtmp_dir(), 'v3 vsh ordinary module ${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v3 vsh ordinary module')!
 	defer {
 		os.rmdir_all(root) or {}
 	}

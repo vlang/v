@@ -204,6 +204,9 @@ fn test_env_cleanup_hook_accepts_only_environment_lines() {
 		other := 'import os\n\nfn testsuite_begin() {\n${body}\n}\n'
 		assert test_env_cleanup_hook(test_code_text(other), other) == none, body
 	}
+	// An empty hook has its closing brace immediately after the opening newline.
+	empty_hook := 'import os\n\nfn testsuite_begin() {\n}\n'
+	assert test_env_cleanup_hook(test_code_text(empty_hook), empty_hook) == none
 	// Comments do not count, and the unsets can depend on the variable they reset.
 	commented := "import os\n\nfn testsuite_begin() {\n\t// The CI jobs set it.\n\tos.unsetenv('VFLAGS')\n}\n"
 	commented_hook := test_env_cleanup_hook(test_code_text(commented), commented) or {

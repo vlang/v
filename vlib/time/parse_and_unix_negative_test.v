@@ -343,6 +343,27 @@ fn test_parse_rfc3339_equality_with_offsets() {
 	assert east.local_to_utc() == utc
 }
 
+fn test_parse_iso8601_hour_only_offset() ! {
+	for base in ['2024-06-01T10:10:10', '2024-06-01T10:10:10.123456789'] {
+		for offset in ['+05', '-05', '+23', '-23', '+00', '-00'] {
+			short := time.parse_iso8601(base + offset)!
+			full := time.parse_iso8601(base + offset + ':00')!
+			assert short.unix() == full.unix()
+			assert short.nanosecond == full.nanosecond
+			assert short.hour == full.hour
+			assert short.is_utc() == full.is_utc()
+			if !short.is_utc() {
+				assert short.zone()!.offset == full.zone()!.offset
+			}
+		}
+		for invalid in ['+5', '-24', '+05:', '+0500', '+05junk', '+05+05', '-05+01'] {
+			if _ := time.parse_iso8601(base + invalid) {
+				assert false, base + invalid
+			}
+		}
+	}
+}
+
 fn test_parse_iso8601_keeps_utc_offset() {
 	t := time.parse_iso8601('2024-07-15T18:30:45.123456-05:00')!
 	assert t.format_ss_micro() == '2024-07-15 18:30:45.123456'

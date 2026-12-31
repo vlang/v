@@ -1,10 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn directive_order_fixture_dir(name string) string {
-	root := os.join_path(os.vtmp_dir(), '${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create(name) or { panic(err) }
 }
 
 fn directive_order_write_file(root string, rel string, src string) {

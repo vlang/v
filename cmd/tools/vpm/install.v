@@ -12,7 +12,7 @@ enum InstallResult {
 
 fn vpm_install(query []string) {
 	if settings.is_help {
-		help.print_and_exit('vpm')
+		help.print_and_exit('install')
 	}
 	if settings.is_adopt {
 		vpm_adopt(query)
@@ -192,12 +192,7 @@ fn install_modules(modules []Module, selected_server_url string, mut scope LockS
 		}
 
 		if !m.is_external {
-			increment_module_download_count(m.name, selected_server_url) or {
-				vpm_error('failed to increment the download count for `${m.name}`',
-					details: err.msg()
-				)
-				errors++
-			}
+			report_module_download(m.name, selected_server_url, true)
 		}
 		println('Installed `${m.name}` in ${m.install_path_fmted} .')
 		m.warn_on_normalized_name()
@@ -266,9 +261,16 @@ fn (m Module) install(mut scope LockScope) InstallResult {
 	reason := local_git_changes_reason(m.install_path)
 	if reason != '' {
 		vpm_error('refusing to install `${m.name}`: `${m.install_path_fmted}` has local git work that would be lost (${reason}). Commit and push your changes, or remove the directory manually before retrying.')
-		exit(1)
+		return .failed
 	}
 	if m.is_installed {
+		if (m.vcs or { settings.vcs }) == .hg {
+			hg_reason := local_hg_changes_reason(m.install_path, m.tmp_path)
+			if hg_reason != '' {
+				vpm_error('refusing to install `${m.name}`: `${m.install_path_fmted}` has local Mercurial work that could be lost (${hg_reason}).')
+				return .failed
+			}
+		}
 		mut is_locked_candidate := false
 		if !m.is_resolution_update {
 			if entry := scope.locked_entry(m.requested, m.url) {
@@ -523,6 +525,37 @@ fn local_git_changes_reason(path string) string {
 		return 'unpushed local commits detected'
 	}
 	return ''
+}
+
+// Compare against the staged clone so the check needs no second network request.
+fn local_hg_changes_reason(path string, staged string) string {
+	status := os.exec_opt(['hg', '-R', path, 'status']) or {
+		return 'failed to run `hg status`: ${err.msg()}'
+	}
+	if status.output.trim_space() != '' {
+		return 'uncommitted changes detected'
+	}
+	// Shelves are local to the checkout and do not appear in status or outgoing.
+	shelf_dir := os.join_path(path, '.hg', 'shelved')
+	if os.exists(shelf_dir) {
+		shelves := os.ls(shelf_dir) or { return 'failed to inspect Mercurial shelves: ${err.msg()}' }
+		if shelves.len > 0 {
+			return 'shelved changes detected'
+		}
+	}
+	// Secret changesets are excluded from outgoing even when they are local only.
+	secret := os.exec_opt(['hg', '-R', path, 'log', '-r', 'secret()', '--template', '{node}']) or {
+		return 'failed to check Mercurial phases: ${err.msg()}'
+	}
+	if secret.output.trim_space() != '' {
+		return 'unpushed local commits detected'
+	}
+	outgoing := os.exec(['hg', '-R', path, '--noninteractive', 'outgoing', '--quiet', staged])
+	return match outgoing.exit_code {
+		0 { 'unpushed local commits detected' }
+		1 { '' } // Mercurial reports no outgoing changesets with status 1.
+		else { 'failed to run `hg outgoing`: ${outgoing.output.trim_space()}' }
+	}
 }
 
 fn (m Module) remove() ! {

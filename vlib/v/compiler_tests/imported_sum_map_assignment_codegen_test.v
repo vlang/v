@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_imported_sum_map_assignment_wraps_concrete_struct_value() {
-	root := os.join_path(os.vtmp_dir(), 'v_imported_sum_map_project_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_imported_sum_map_project')!
 	defer { os.rmdir_all(root) or {} }
 	os.mkdir(os.join_path(root, 'store'))!
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'imported_sum_map' }\n") or {
@@ -54,7 +53,7 @@ fn main() {
 	}
 
 	out := os.join_path(root, 'app')
-	compile := os.exec([@VEXE, '-o', out, main_path])
+	compile := os.exec([@VEXE, '-nocache', '-o', out, main_path])
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([out])
 	assert run.exit_code == 0, run.output

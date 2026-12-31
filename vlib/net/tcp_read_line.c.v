@@ -19,7 +19,6 @@ pub fn (mut con TcpConn) get_blocking() bool {
 // set_blocking will change the state of the connection to either blocking,
 // when state is true, or non blocking (false).
 // The default for `net` tcp connections is the blocking mode.
-// Calling .read_line will set the connection to blocking mode.
 // In general, changing the blocking mode after a successful connection may cause unexpected surprises,
 // so this function is not recommended to be called anywhere but for this file.
 pub fn (mut con TcpConn) set_blocking(state bool) ! {
@@ -43,11 +42,8 @@ pub fn (mut con TcpConn) read_line() string {
 // It stops reading, when the result line length exceeds max_line_len.
 @[manualfree]
 pub fn (mut con TcpConn) read_line_max(max_line_len int) string {
-	$if !net_nonblocking_sockets ? {
-		if !con.is_blocking {
-			con.set_blocking(true) or {}
-		}
-	}
+	// Wait for readability in read_line_recv. Changing the socket mode here
+	// could make a concurrent timed Winsock send block past its deadline.
 	mut buf := [max_read]u8{} // where C.recv will store the network data
 	mut res := strings.new_builder(max_read) // The final result, including the ending \n.
 	defer {
@@ -105,10 +101,18 @@ fn (con &TcpConn) read_line_recv(buf &u8, len int, flags int) int {
 		if n < 0 {
 			code := error_code()
 			if con.is_blocking {
-				if code == C.EINTR {
+				if code == error_eintr {
 					continue
 				}
-			} else if code in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
+				$if windows {
+					// A concurrent timed write temporarily makes the socket nonblocking.
+					// On POSIX, EAGAIN here can instead mean SO_RCVTIMEO expired.
+					if code == error_ewouldblock {
+						con.wait_for_read() or { return -1 }
+						continue
+					}
+				}
+			} else if code in [int(error_ewouldblock), int(error_eagain), error_eintr] {
 				con.wait_for_read() or { return -1 }
 				continue
 			}

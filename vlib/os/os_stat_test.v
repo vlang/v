@@ -339,3 +339,48 @@ fn test_local_bin_dir() {
 	d := os.local_bin_dir()
 	assert d.len > 0
 }
+
+fn test_mv_directory_fallback_keeps_source_name() {
+	root := file_meta_root()
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	src := os.join_path(root, 'pkg')
+	target := os.join_path(root, 'into')
+	dst := os.join_path(target, 'pkg')
+	os.mkdir(src)!
+	os.mkdir_all(dst)!
+	// A nonempty destination prevents rename even on the same filesystem.
+	os.write_file(os.join_path(dst, 'old.txt'), 'old')!
+	os.write_file(os.join_path(target, 'data.txt'), 'unrelated')!
+	os.write_file(os.join_path(src, 'data.txt'), 'new')!
+	os.mv(src, target)!
+	assert os.read_file(os.join_path(target, 'data.txt'))! == 'unrelated'
+	assert os.read_file(os.join_path(dst, 'data.txt'))! == 'new'
+	assert os.read_file(os.join_path(dst, 'old.txt'))! == 'old'
+	assert !os.exists(src)
+}
+
+fn test_mv_directory_fallback_does_not_follow_destination_link() {
+	$if windows {
+		return
+	}
+	root := file_meta_root()
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	src := os.join_path(root, 'pkg')
+	target := os.join_path(root, 'into')
+	other := os.join_path(root, 'other')
+	os.mkdir(src)!
+	os.mkdir(target)!
+	os.mkdir(other)!
+	os.write_file(os.join_path(src, 'data.txt'), 'new')!
+	os.symlink(other, os.join_path(target, 'pkg'))!
+	os.mv(src, target) or {
+		assert os.read_file(os.join_path(src, 'data.txt'))! == 'new'
+		assert os.ls(other)!.len == 0
+		return
+	}
+	assert false, 'mv should not merge a directory through a symlink'
+}

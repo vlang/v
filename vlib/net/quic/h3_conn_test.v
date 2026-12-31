@@ -1992,3 +1992,102 @@ fn test_h3_conn_buffers_encoder_instruction_before_own_encoder_stream_opened() {
 	result := h.poll(none, now + 10)!
 	assert result.outgoing.len > 0
 }
+
+fn test_h3_cancel_request_keeps_other_responses_live() {
+	mut c, mut h, keys, now := h3_test_conn()!
+	defer { c.free() }
+	id := h.open_request_stream()!
+	other := h.open_request_stream()!
+	h.poll(none, now)!
+	h.cancel_request(id)!
+	h.cancel_request(id)!
+	assert id !in h.request_decoders
+	assert other in h.request_decoders
+	assert c.app_sent_frames.pending_stop_sending[id] == encode_stop_sending_frame(id, H3ErrorCode.request_cancelled.code())!
+	sent := h.poll(none, now)!
+	assert sent.outgoing.len > 0
+	c.stop_sending(id, H3ErrorCode.request_cancelled.code())!
+	assert c.app_sent_frames.pending_stop_sending.len == 0
+	before := c.conn_bytes_read
+	late := h3_test_request_bytes(mut c, mut h, keys, id, 0, h3_test_data_frame, true, now)!
+	assert late.events.filter(it.kind == .response_data).len == 0
+	assert c.conn_bytes_read == before + u64(h3_test_data_frame.len)
+	assert c.read_stream(id)!.len == 0
+	response := h3_test_request_bytes(mut c, mut h, keys, other, 0, h3_test_status_200_headers_frame(other)!, true, now)!
+	assert response.events.filter(it.kind == .response_headers).len == 1
+}
+
+fn test_cancel_blocked_response_releases_qpack_references() ! {
+	check_cancel_dynamic_headers(false)!
+}
+
+fn test_cancel_unread_response_releases_qpack_references() ! {
+	check_cancel_dynamic_headers(true)!
+}
+
+fn check_cancel_dynamic_headers(paused bool) ! {
+	mut c, mut h, keys, now := h3_test_conn()!
+	defer { c.free() }
+	mut encoder := new_qpack_encoder()
+	cap := encoder.set_capacity(4096, 4096)!
+	id := h.open_request_stream()!
+	encoded := encoder.encode_h3_test_field(id, 'x-blocked', 'later')!
+	frame := server_uni_stream_continuation_frame(1, 0, conn_test_concat_bytes(encode_qpack_encoder_stream_header()!, cap))!
+	packet := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, keys, false)!
+	h.poll(packet.bytes, now)!
+	h.set_request_read_paused(id, paused)
+	h3_test_request_bytes(mut c, mut h, keys, id, 0, encode_headers_frame(encoded.field_section)!, false, now)!
+	assert h.has_blocked_section_for(id) == !paused
+	h.cancel_request(id)!
+	h.cancel_request(id)!
+	assert !h.has_blocked_section_for(id)
+	dec_id := h.own_qpack_decoder_stream_id or { return error('missing decoder stream') }
+	assert c.pending_stream_write[dec_id].data == encode_qpack_stream_cancellation(id)
+}
+
+fn test_unblocked_headers_wait_for_paused_data_before_fin() ! {
+	mut c, mut h, keys, now := h3_test_conn()!
+	defer { c.free() }
+	mut encoder := new_qpack_encoder()
+	cap := encoder.set_capacity(4096, 4096)!
+	id := h.open_request_stream()!
+	encoded := encoder.encode_h3_test_field(id, 'x-blocked', 'later')!
+	prefix := conn_test_concat_bytes(encode_qpack_encoder_stream_header()!, cap)
+	frame := server_uni_stream_continuation_frame(1, 0, prefix)!
+	packet := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, keys, false)!
+	h.poll(packet.bytes, now)!
+	headers := encode_headers_frame(encoded.field_section)!
+	h3_test_request_bytes(mut c, mut h, keys, id, 0, headers, false, now)!
+	assert h.has_blocked_section_for(id)
+	h.set_request_read_paused(id, true)
+	data := encode_data_frame('body'.bytes())!
+	h3_test_request_bytes(mut c, mut h, keys, id, u64(headers.len), data, true, now)!
+	insert := server_uni_stream_continuation_frame(1, u64(prefix.len), encoded.encoder_instructions)!
+	delayed := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), insert, keys, false)!
+	ready := h.poll(delayed.bytes, now)!
+	assert ready.events.map(it.kind) == [H3EventKind.response_headers]
+	h.set_request_read_paused(id, false)
+	resumed := h.poll(none, now)!
+	assert resumed.events.map(it.kind) == [H3EventKind.response_data, .response_ended]
+	assert resumed.events[0].data == 'body'.bytes()
+}
+
+fn test_paused_request_keeps_stream_credit_until_resumed() ! {
+	mut c, mut h, keys, now := h3_test_conn()!
+	defer { c.free() }
+	id := h.open_request_stream()!
+	other := h.open_request_stream()!
+	h.set_request_read_paused(id, true)
+	mut bytes := h3_test_status_200_headers_frame(id)!
+	bytes << encode_data_frame('data'.bytes())!
+	paused := h3_test_request_bytes(mut c, mut h, keys, id, 0, bytes, false, now)!
+	assert !paused.events.any(it.kind == .response_data)
+	active := h3_test_request_bytes(mut c, mut h, keys, other, 0, bytes, false, now)!
+	assert active.events.filter(it.kind == .response_data).len == 1
+	window := c.stream_recv_windows[id] or { return error('missing receive window') }
+	assert window.read == 0
+	h.set_request_read_paused(id, false)
+	resumed := h.poll(none, now)!
+	assert resumed.events.filter(it.kind == .response_data).len == 1
+	assert window.read == u64(bytes.len)
+}

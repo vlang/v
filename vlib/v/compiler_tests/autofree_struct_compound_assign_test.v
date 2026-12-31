@@ -1,16 +1,17 @@
-import arrays.parallel
 import os
 import x
 
 const compound_modes = [['-no-parallel'], []string{}]
 
 fn run_compound_modes(source string, flags []string) []os.Result {
-	return parallel.amap(compound_modes, fn [source, flags] (mode []string) os.Result {
+	mut jobs := []thread os.Result{}
+	for mode in compound_modes {
 		name := if mode.len == 0 { 'parallel' } else { 'serial' }
 		output := os.join_path(os.dir(source), name)
-		return os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', ...flags, ...mode, '-o', output, 'run', source])
-	}, workers: 2)
+		jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
+			'-autofree', '-gc', 'none', ...flags, ...mode, '-o', output, 'run', source])
+	}
+	return jobs.wait()
 }
 
 const autofree_struct_compound_assign_source = r"fn C.big_heap_start()

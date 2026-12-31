@@ -312,7 +312,12 @@ fn test_rgb2ansi_returns_the_palette_index_of_an_exact_match() {
 
 fn test_rgb2ansi_approximates_when_no_palette_entry_matches() {
 	assert rgb2ansi(1, 2, 3) == 16
-	assert rgb2ansi(0, 128, 0) == 34
+	assert rgb2ansi(0, 128, 0) == 28
+	assert rgb2ansi(90, 0, 0) == 52
+	assert rgb2ansi(0, 0, 47) == 16
+	assert rgb2ansi(0, 0, 48) == 17
+	assert rgb2ansi(115, 0, 0) == 52
+	assert rgb2ansi(116, 0, 0) == 88
 	assert rgb2ansi(95, 135, 175) == 67
 }
 

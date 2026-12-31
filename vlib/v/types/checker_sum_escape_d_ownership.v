@@ -592,6 +592,11 @@ fn (mut tc TypeChecker) ownership_sum_borrow_sources_with_aliases(id flat.NodeId
 	mut sources := []string{}
 	if node.kind == .call {
 		for argument in tc.ownership_call_result_source_args(id) {
+			// A generic callee gets a copy of a `for mut` element, not a loan of it.
+			if int(argument) in tc.ownership.autofree_checked_args
+				&& tc.ownership_autofree_reads_pointer_storage(argument) {
+				continue
+			}
 			for source in tc.ownership_sum_borrow_sources_with_aliases(argument, visited, aliases) {
 				if source !in sources { sources << source }
 			}

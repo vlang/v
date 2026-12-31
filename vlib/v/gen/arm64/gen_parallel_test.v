@@ -1,5 +1,6 @@
 module arm64
 
+import encoding.binary
 import v.ssa
 import v.workers
 
@@ -71,6 +72,66 @@ fn test_parallel_generation_matches_sequential_generation() {
 	}
 	for prune_unused in [false, true] {
 		compare_parallel_test_generation(pool, prune_unused)
+	}
+}
+
+fn test_live_slots_follow_names_across_function_reordering() {
+	mut hosts := []string{}
+	for names in [['alpha', 'beta'], ['beta', 'alpha']] {
+		mut m := ssa.Module.new()
+		for name in names {
+			fi := m.new_function(name, ssa.TypeID(0))
+			block := m.add_block(fi, 'entry')
+			m.add_instr(.call, block, ssa.TypeID(0), [m.add_value(.func_ref, ssa.TypeID(0), name, fi)])
+			if fi == 0 {
+				// An unrelated value can appear between instructions.
+				m.add_value(.constant, ssa.TypeID(0), '0', 0)
+			}
+			m.add_instr(.ret, block, ssa.TypeID(0), []ssa.ValueID{})
+		}
+		mut g := Gen.new(m)
+		g.live_image = true
+		g.gen()
+		host, _ := g.live_program(false)!
+		// Body offsets follow text layout, while the ABI and imports must
+		// stay identical across discovery orders.
+		offsets := 'static const unsigned live_offsets[] = {\n' +
+			g.live_entries.map(it.str() + ',').join('\n') + '\n};'
+		assert host.contains(offsets)
+		hosts << host.replace(offsets, '')
+		_, image := g.live_program(true)!
+		header := 68 + 4 * g.live_entries.len
+		assert image.len == header + int(binary.little_endian_u32_at(image, 64))
+		for slot, name in ['alpha', 'beta'] {
+			assert g.m.funcs[g.live_functions[slot]].name == name
+			entry := g.live_entries[slot]
+			assert g.macho.text_data[entry - 12] == u8(0x11 + slot * 32)
+			assert binary.little_endian_u32_at(image, 68 + 4 * slot) == u32(entry)
+			assert binary.little_endian_u32_at(image, header + entry - 12) == 0xd2800011 | (u32(slot) << 5)
+		}
+	}
+	assert hosts[0] == hosts[1]
+}
+
+fn test_parallel_live_images_match_sequential_generation() {
+	mut sequential := Gen.new(parallel_test_module())
+	sequential.live_image = true
+	sequential.gen()
+	host, _ := sequential.live_program(false)!
+	_, image := sequential.live_program(true)!
+	assert sequential.live_entries.len == 301
+	for jobs in [2, 5] {
+		mut pool := workers.new(jobs)
+		mut parallel := Gen.new(parallel_test_module())
+		parallel.live_image = true
+		parallel.gen_parallel(pool)
+		pool.close()
+		parallel_host, _ := parallel.live_program(false)!
+		assert parallel.live_functions == sequential.live_functions
+		assert parallel.live_entries == sequential.live_entries
+		_, parallel_image := parallel.live_program(true)!
+		assert parallel_host == host
+		assert parallel_image == image
 	}
 }
 
@@ -156,4 +217,102 @@ fn test_volatile_registers_at_call_boundaries() {
 	assert g.value_home_reg(arg) == 1
 	assert g.value_home_reg(result) == 1
 	assert g.value_home_reg(preserved) >= first_allocatable_reg
+}
+
+fn test_live_patch_rebuilds_only_the_edited_function() {
+	mut host := Gen.new(parallel_test_module())
+	host.live_image = true
+	host.gen()
+	refs, _ := host.live_program(false)!
+	_, full := host.live_program(true)!
+	mut manifest := []string{}
+	for line in refs.all_after('static const char live_imports[] =').all_before('"";').split_into_lines() {
+		if line.starts_with('"') {
+			manifest << line[1..line.len - 3]
+		}
+	}
+	mut m := parallel_test_module()
+	for mut value in m.values {
+		if value.name == 'only 42' {
+			value.name = 'edited'
+		}
+	}
+	mut pool := workers.new(3)
+	defer {
+		pool.close()
+	}
+	mut patch := Gen.new(m)
+	assert patch.prepare_live(manifest).len == 0
+	patch.gen_parallel(pool)
+	_, image := patch.live_program(true)!
+	assert image[..64] == full[..64]
+	assert image.len < full.len
+	assert patch.live_functions.len == 301
+	// f42 calls f35 and f53. The export f0 must keep its alias as well.
+	assert patch.live_entries.filter(it >= 0).len == 4
+	for name in ['_f35', '_f53', '_f0', '_entry_point'] {
+		assert name in patch.macho.sym_by_name
+		assert patch.macho.symbols[patch.macho.sym_by_name[name]].sect == 1
+	}
+	assert '_f41' !in patch.macho.sym_by_name
+	mut unchanged := Gen.new(parallel_test_module())
+	mut restored := Gen.new(parallel_test_module())
+	restore := restored.prepare_live(manifest)
+	assert restore.len == 68
+	assert restore[..64] == full[..64]
+	assert binary.little_endian_u32_at(restore, 64) == 0
+	assert unchanged.prepare_live(manifest.filter(it != '@restore1')).len == 0
+	unchanged.gen()
+	_, same := unchanged.live_program(true)!
+	assert same[..64] == full[..64]
+	assert unchanged.live_entries.filter(it >= 0).len == 1
+	assert binary.little_endian_u32_at(image, 64) & 1 == 1
+	assert binary.little_endian_u32_at(image, 68) == 1
+	slot42 := int(binary.little_endian_u32_at(image, 72))
+	assert m.funcs[patch.live_functions[slot42]].name == 'f42'
+	assert binary.little_endian_u32_at(image, 76) == u32(patch.live_entries[slot42])
+	assert image.len == 80 + int(binary.little_endian_u32_at(image, 64) - 1)
+	assert binary.little_endian_u32_at(same, 68) == 0
+	// The warm worker must produce the same relocations and dispatch slots,
+	// even after emitting another function in between.
+	mut session := Gen.new(m)
+	session.prepare_live_session(manifest)
+	edited_id := patch.live_functions[slot42]
+	assert session.live_function(edited_id)! == image
+	other := session.live_function(1)!
+	assert other[..64] == image[..64]
+	assert session.live_function(edited_id)! == image
+	mut missing := Gen.new(m)
+	missing.prepare_live_session(manifest.filter(it != '_consume'))
+	if _ := missing.live_function(edited_id) {
+		assert false, 'a patch must not use an unbound import'
+	}
+	// Hosts without sparse support still receive a full table.
+	patch.live_sparse = false
+	_, dense := patch.live_program(true)!
+	assert dense[68 + 4 * patch.live_functions.len..] == image[80..]
+	for slot, fi in patch.live_functions {
+		offset := binary.little_endian_u32_at(dense, 68 + 4 * slot)
+		if m.funcs[fi].name == 'f42' {
+			assert offset == u32(patch.live_entries[slot])
+		} else {
+			assert offset == u32(0xffffffff)
+		}
+	}
+}
+
+fn test_live_patch_with_no_changed_functions_or_exports() {
+	mut m := ssa.Module.new()
+	fi := m.new_function('main', ssa.TypeID(0))
+	block := m.add_block(fi, 'entry')
+	m.add_instr(.ret, block, ssa.TypeID(0), []ssa.ValueID{})
+	mut g := Gen.new(m)
+	g.live_image = true
+	g.live_reuse = [true]
+	g.gen()
+	_, image := g.live_program(true)!
+	assert g.live_entries == [-1]
+	assert binary.little_endian_u32_at(image, 68) == u32(0xffffffff)
+	assert binary.little_endian_u32_at(image, 64) == 16
+	assert image.len == 72 + 16
 }

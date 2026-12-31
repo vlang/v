@@ -45,8 +45,9 @@ mut:
 //
 struct Output {
 mut:
-	path string
-	typ  OutputType = .unset
+	path      string
+	typ       OutputType = .unset
+	file_name string
 }
 
 struct ParallelDoc {
@@ -197,14 +198,28 @@ fn (mut vd VDoc) render_doc(d doc.Doc, out Output) (string, string) {
 	return name, output
 }
 
+// matches_file_extension recognizes explicit output filenames without treating
+// arbitrary dotted directory names as files.
+fn (out Output) matches_file_extension() bool {
+	ext := os.file_ext(out.path)
+	return match out.typ {
+		.html { ext in ['.html', '.htm'] }
+		.markdown { ext in ['.md', '.markdown'] }
+		.json { ext == '.json' }
+		.plaintext { ext in ['.txt', '.text'] }
+		.ansi { ext in ['.txt', '.ansi'] }
+		else { false }
+	}
+}
+
 // get_file_name returns the final file name from a module name
 fn (vd &VDoc) get_file_name(mod string, out Output) string {
-	cfg := vd.cfg
+	if out.file_name != '' {
+		return out.file_name
+	}
 	mut name := mod
 	if mod == 'README' {
 		name = 'index'
-	} else if !cfg.is_multi && !os.is_dir(out.path) {
-		name = os.file_name(out.path)
 	}
 	if name == '' {
 		name = 'index'
@@ -247,14 +262,24 @@ fn (mut vd VDoc) render_parallel(out Output) {
 	worker_threads.wait()
 }
 
-fn (mut vd VDoc) render(out Output) map[string]string {
-	mut docs := map[string]string{}
+fn (mut vd VDoc) render(out Output) string {
+	mut docs := []string{cap: vd.docs.len}
+	mut names := []string{}
 	for doc in vd.docs {
 		name, output := vd.render_doc(doc, out)
-		docs[name] = output.trim_space()
+		if vd.cfg.is_verbose {
+			names << name
+		}
+		docs << output.trim_space()
 	}
-	vd.vprintln('Rendered: ' + docs.keys().str())
-	return docs
+	vd.vprintln('Rendered: ' + names.str())
+	if out.typ == .none {
+		return ''
+	}
+	if vd.cfg.is_multi && out.typ == .json {
+		return '[' + docs.join(',') + ']'
+	}
+	return docs.join('\n\n')
 }
 
 fn (vd &VDoc) get_readme(path string) Readme {
@@ -283,10 +308,8 @@ fn (vd &VDoc) get_readme(path string) Readme {
 			front_matter_lines :=
 				readme_contents#[4..frontmatter_lines_end_idx].trim_space().split_into_lines()
 			for line in front_matter_lines {
-				x := line.split(': ')
-				if x.len == 2 {
-					readme_frontmatter[x[0]] = x[1]
-				}
+				key, value := line.split_once(': ') or { continue }
+				readme_frontmatter[key] = value
 			}
 			readme_contents = readme_contents#[5 + frontmatter_lines_end_idx..]
 		}
@@ -480,13 +503,19 @@ fn (mut vd VDoc) generate_docs_from_file() {
 		if out.typ == .html {
 			vd.render_static_html(out)
 		}
-		outputs := vd.render(out)
-		first := outputs.keys()[0]
-		println(outputs[first])
+		println(vd.render(out))
 	} else {
+		if cfg.output_path != '' && !cfg.is_multi && !os.is_dir(out.path) && out.matches_file_extension() {
+			out.file_name = os.file_name(out.path)
+			out.path = os.dir(out.path)
+		}
 		if !os.exists(out.path) {
 			os.mkdir_all(out.path) or { panic(err) }
 		} else if !os.is_dir(out.path) {
+			if out.file_name != '' {
+				eprintln('vdoc: output parent is not a directory: ${out.path}')
+				exit(1)
+			}
 			out.path = os.real_path('.')
 		}
 		if cfg.is_multi {
@@ -497,13 +526,6 @@ fn (mut vd VDoc) generate_docs_from_file() {
 			}
 			if !os.exists(out.path) {
 				os.mkdir(out.path) or { panic(err) }
-			} else {
-				for fname in css_js_assets {
-					existing_asset_path := os.join_path(out.path, fname)
-					if os.exists(existing_asset_path) {
-						os.rm(existing_asset_path) or { panic(err) }
-					}
-				}
 			}
 		}
 		if out.typ == .html {
@@ -522,6 +544,9 @@ fn (mut vd VDoc) generate_docs_from_file() {
 			for favicon in favicons {
 				favicon_path := os.join_path(favicons_path, favicon)
 				destination_path := os.join_path(out.path, favicon)
+				if out.file_name != '' && (os.exists(destination_path) || os.is_link(destination_path)) {
+					continue
+				}
 				os.cp(favicon_path, destination_path) or { panic(err) }
 			}
 			println('Copied ${favicons.len} icons to `${out.path}` .')

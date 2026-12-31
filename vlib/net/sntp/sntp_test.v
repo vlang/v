@@ -164,3 +164,10 @@ fn test_query_only_accepts_the_configured_endpoint() ! {
 	t.wait()!
 	assert result.stratum == 1
 }
+
+fn test_server_endpoint() {
+	for server in ['::1', '[::1]'] {
+		assert QueryOptions{ server: server, port: 123 }.endpoint() == '[::1]:123'
+	}
+	assert QueryOptions{ server: 'time.example', port: 123 }.endpoint() == 'time.example:123'
+}

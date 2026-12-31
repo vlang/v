@@ -438,14 +438,23 @@ fn test_nested_values_with_distinct_parent_delimiters_remain_valid() ! {
 	}
 }
 
+fn test_string_validation_in_skipped_fields() ! {
+	for input in [r'{"ignored":"\u123X","to":1}', r'{"ignored":"\u123","to":1}'] {
+		if _ := decode[ReuseIncoming](input) {
+			assert false, input
+		}
+	}
+	assert decode[ReuseIncoming](r'{"ignored":"\u123F","to":1}')!.to == 1
+}
+
 const diagnostic_prefixes = ['', '\n', 'previous line\n', 'long previous line '.repeat(4) + '\n']!
 const diagnostic_tabs = ['\t'.repeat(7), '\t'.repeat(8), '\t'.repeat(16), '\t'.repeat(64)]!
 
 fn test_tab_expansion_cannot_make_syntax_error_context_start_negative() {
 	for prefix in diagnostic_prefixes {
 		for tabs in diagnostic_tabs {
-			input := prefix + '"' + tabs
-			mut decoder := Decoder{ json: input, checker_idx: prefix.len }
+			input := prefix + tabs + '"'
+			mut decoder := Decoder{ json: input, checker_idx: prefix.len + tabs.len }
 			mut rejected := false
 			decoder.check_string() or {
 				rejected = true

@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const flag_sets = [[]string{}, ['-no-parallel']]
 
@@ -20,7 +20,7 @@ fn restore_env(name string, old ?string) {
 }
 
 fn run_project(name string, files map[string]string, flags []string) os.Result {
-	root := os.join_path(os.vtmp_dir(), 'v_disabled_fn_${name}_${tempname.unique_token()}')
+	root := testdir.create('v_disabled_fn_${name}') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	write_project(root, files)
 	mut args := [@VEXE]
@@ -29,10 +29,46 @@ fn run_project(name string, files map[string]string, flags []string) os.Result {
 	return os.exec(args)
 }
 
-fn test_disabled_fn_does_not_affect_the_same_name_in_other_modules() {
-	files := {
-		'v.mod':           "Module { name: 'proj' }\n"
-		'first/first.v':   "module first
+const disabled_fn_root = testdir.create('v_disabled_fn_shared') or { panic(err) }
+
+fn testsuite_end() {
+	os.rmdir_all(disabled_fn_root) or {}
+}
+
+// Compile once per flag set, keeping the cases in separate files and processes.
+fn run_disabled_fn_case(name string, mode int) os.Result {
+	flags := flag_sets[mode]
+	root := os.join_path(disabled_fn_root, 'mode_${mode}')
+	bin := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		write_project(root, disabled_fn_files)
+		compile := os.exec([@VEXE, ...flags, '-o', bin, root])
+		assert compile.exit_code == 0, '${flags}: ${compile.output}'
+		assert compile.output.trim_space() == '', '${flags}: ${compile.output}'
+	}
+	return os.exec([bin, name])
+}
+
+const disabled_fn_util = "module util
+
+@[if disabled_fn_flag ?]
+pub fn dbg(n int) {
+	println('dbg must not run')
+}
+
+fn arg() int {
+	println('arg must not run')
+	return 1
+}
+
+pub fn use() {
+	dbg(arg())
+}
+"
+
+const disabled_fn_files = {
+	'v.mod':           "Module { name: 'proj' }\n"
+	'first/first.v':   "module first
 
 @[if disabled_fn_flag ?]
 pub fn cb() {
@@ -49,14 +85,14 @@ pub fn use() {
 	log('first.log must not run')
 }
 "
-		'second/second.v': "module second
+	'second/second.v': "module second
 
 @[export: 'second_cb']
 pub fn cb() i64 {
 	return 2
 }
 "
-		'main.v':          "module main
+	'same_name.v':     "module main
 
 import first
 import second
@@ -67,44 +103,17 @@ fn log(s string) {
 	println(s)
 }
 
-fn main() {
+fn same_name() {
 	first.use()
 	log('main.log runs')
 	println(second.cb())
 	println(C.second_cb())
 }
 "
-	}
-	for flags in flag_sets {
-		res := run_project('same_name', files, flags)
-		assert res.exit_code == 0, '${flags}: ${res.output}'
-		assert res.output.trim_space().split_into_lines() == ['main.log runs', '2', '2'], '${flags}: ${res.output}'
-	}
-}
-
-fn test_disabled_fn_of_modules_sharing_a_last_name() {
-	util := "module util
-
-@[if disabled_fn_flag ?]
-pub fn dbg(n int) {
-	println('dbg must not run')
-}
-
-fn arg() int {
-	println('arg must not run')
-	return 1
-}
-
-pub fn use() {
-	dbg(arg())
-}
-"
-	files := {
-		'v.mod':         "Module { name: 'proj' }\n"
-		'a/util/util.v': util
-		'b/util/util.v': util
-		// Only here is `dbg` a function that runs.
-		'c/util/util.v': "module util
+	'a/util/util.v':   disabled_fn_util
+	'b/util/util.v':   disabled_fn_util
+	// Only here is `dbg` a function that runs.
+	'c/util/util.v':   "module util
 
 pub fn dbg(n int) {
 	println('c dbg \${n}')
@@ -114,13 +123,13 @@ pub fn use() {
 	dbg(1)
 }
 "
-		'main.v':        'module main
+	'last_name.v':     'module main
 
 import a.util as a_util
 import b.util as b_util
 import c.util as c_util
 
-fn main() {
+fn last_name() {
 	a_util.use()
 	b_util.use()
 	c_util.use()
@@ -129,9 +138,73 @@ fn main() {
 	c_util.dbg(4)
 }
 '
+	'a/tools/tools.v': 'module tools
+@[if disabled_fn_flag ?]
+pub fn trace() {}
+'
+	'b/tools/tools.v': "module tools
+@[export: 'b_tools_trace']
+pub fn trace() i64 { return 2 }
+"
+	'same_export.v':   'module main
+import a.tools as a_tools
+import b.tools as b_tools
+fn C.b_tools_trace() i64
+fn same_name_export() {
+	a_tools.trace()
+	println(b_tools.trace())
+	println(C.b_tools_trace())
+}
+'
+	'comptime_for.v':  "module main
+
+struct Point {
+	x int
+	y int
+}
+
+@[if disabled_fn_flag ?]
+fn dbg_point(s string) {
+	println('dbg must not run')
+}
+
+fn arg(s string) string {
+	println('arg must not run')
+	return s
+}
+
+fn comptime_for() {
+	\$for f in Point.fields {
+		dbg_point(arg(f.name))
 	}
-	for flags in flag_sets {
-		res := run_project('last_name', files, flags)
+	println('end')
+}
+"
+	'main.v':          'module main
+
+fn main() {
+	match arguments()[1] {
+		"same_name" { same_name() }
+		"last_name" { last_name() }
+		"same_name_export" { same_name_export() }
+		"comptime_for" { comptime_for() }
+		else { panic("unknown disabled function case") }
+	}
+}
+'
+}
+
+fn test_disabled_fn_does_not_affect_the_same_name_in_other_modules() {
+	for mode, flags in flag_sets {
+		res := run_disabled_fn_case('same_name', mode)
+		assert res.exit_code == 0, '${flags}: ${res.output}'
+		assert res.output.trim_space().split_into_lines() == ['main.log runs', '2', '2'], '${flags}: ${res.output}'
+	}
+}
+
+fn test_disabled_fn_of_modules_sharing_a_last_name() {
+	for mode, flags in flag_sets {
+		res := run_disabled_fn_case('last_name', mode)
 		assert res.exit_code == 0, '${flags}: ${res.output}'
 		assert res.output.trim_space().split_into_lines() == ['c dbg 1', 'c dbg 4'], '${flags}: ${res.output}'
 	}
@@ -164,7 +237,7 @@ fn main() {
 }
 '
 	}
-	root := os.join_path(os.vtmp_dir(), 'v_disabled_fn_cached_${tempname.unique_token()}')
+	root := testdir.create('v_disabled_fn_cached')!
 	old_modules := os.getenv_opt('VMODULES')
 	old_cache := os.getenv_opt('VCACHE')
 	defer {
@@ -185,35 +258,8 @@ fn main() {
 }
 
 fn test_disabled_fn_called_in_a_comptime_for() {
-	files := {
-		'v.mod':  "Module { name: 'proj' }\n"
-		'main.v': "module main
-
-struct Point {
-	x int
-	y int
-}
-
-@[if disabled_fn_flag ?]
-fn dbg(s string) {
-	println('dbg must not run')
-}
-
-fn arg(s string) string {
-	println('arg must not run')
-	return s
-}
-
-fn main() {
-	\$for f in Point.fields {
-		dbg(arg(f.name))
-	}
-	println('end')
-}
-"
-	}
-	for flags in flag_sets {
-		res := run_project('comptime_for', files, flags)
+	for mode, flags in flag_sets {
+		res := run_disabled_fn_case('comptime_for', mode)
 		assert res.exit_code == 0, '${flags}: ${res.output}'
 		assert res.output.trim_space() == 'end', '${flags}: ${res.output}'
 	}
@@ -261,8 +307,8 @@ fn main() {
 }
 "
 	}
-	for flags in flag_sets {
-		res := run_project('local_value', files, flags)
+	for mode, flags in flag_sets {
+		res := run_project('local_value_${mode}', files, flags)
 		assert res.exit_code == 0, '${flags}: ${res.output}'
 		// A notice about the shadowed `calc` comes first.
 		assert res.output.trim_space().ends_with('\ncallback\n41\nlocal'), '${flags}: ${res.output}'
@@ -270,29 +316,8 @@ fn main() {
 }
 
 fn test_disabled_fn_preserves_export_in_another_module_with_the_same_last_name() {
-	files := {
-		'v.mod':         "Module { name: 'proj' }\n"
-		'a/util/util.v': 'module util
-@[if disabled_fn_flag ?]
-pub fn dbg() {}
-'
-		'b/util/util.v': "module util
-@[export: 'b_util_dbg']
-pub fn dbg() i64 { return 2 }
-"
-		'main.v':        'module main
-import a.util as a_util
-import b.util as b_util
-fn C.b_util_dbg() i64
-fn main() {
-	a_util.dbg()
-	println(b_util.dbg())
-	println(C.b_util_dbg())
-}
-'
-	}
-	for flags in flag_sets {
-		res := run_project('same_name_export', files, flags)
+	for mode, flags in flag_sets {
+		res := run_disabled_fn_case('same_name_export', mode)
 		assert res.exit_code == 0, '${flags}: ${res.output}'
 		assert res.output.trim_space().split_into_lines() == ['2', '2'], '${flags}: ${res.output}'
 	}

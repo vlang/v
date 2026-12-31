@@ -240,6 +240,7 @@ mut:
 	chrm               [8]f64
 	has_chrm           bool
 	animation          bool
+	separate_default   bool
 	num_frames         int
 	num_plays          int
 	frames             []PngFrame
@@ -565,16 +566,18 @@ fn (mut d PngDecoder) parse_ihdr(data []u8) ! {
 }
 
 fn (mut d PngDecoder) parse_plte(data []u8) ! {
-	if d.color_type != color_palette {
-		return error('PLTE chunk is only valid for palette color type')
+	if d.color_type in [color_gray, color_gray_alpha] {
+		return error('PLTE chunk is not valid for grayscale images')
 	}
 	if data.len % 3 != 0 {
 		return error('PLTE chunk length must be a multiple of 3')
 	}
-	if data.len < 6 || data.len > 768 {
+	if data.len < 3 || data.len > 768 {
 		return error('PLTE chunk has invalid size: ${data.len}')
 	}
-	d.palette = data.clone()
+	if d.color_type == color_palette {
+		d.palette = data.clone()
+	}
 }
 
 fn (mut d PngDecoder) parse_trns(data []u8) ! {
@@ -628,8 +631,8 @@ fn (mut d PngDecoder) parse_chrm(data []u8) ! {
 		if y <= 0.0 {
 			return error('cHRM y coordinate must be positive')
 		}
-		if x + y >= 1.0 {
-			return error('cHRM x + y must be less than 1')
+		if x + y > 1.0 {
+			return error('cHRM x + y must not exceed 1')
 		}
 		i += 2
 	}
@@ -750,6 +753,9 @@ fn (mut d PngDecoder) parse_animation() ! {
 		return error('acTL num_frames ${d.num_frames} does not match fcTL count ${fctl_indices.len}')
 	}
 
+	// IDAT belongs to frame zero only when its frame control precedes it.
+	d.separate_default = idat_indices[0] < fctl_indices[0]
+
 	// Pre-size the frame list to num_frames so `[]PngFrame` (a slice-bearing
 	// element type) never grows; under `-gc none` growth of a slice-bearing
 	// array leaks the old backing block. `seen` tracks how many frames have
@@ -774,7 +780,7 @@ fn (mut d PngDecoder) parse_animation() ! {
 			if cur_frame >= 1 && cur_frame <= d.num_frames && d.chunks[i].data.len >= 4 {
 				frame_data_len[cur_frame - 1] += d.chunks[i].data.len - 4
 			}
-		} else if ctype == chunk_idat {
+		} else if ctype == chunk_idat && !d.separate_default {
 			frame_data_len[0] += d.chunks[i].data.len
 		}
 	}
@@ -816,7 +822,7 @@ fn (mut d PngDecoder) parse_animation() ! {
 			if current_frame_idx < 0 {
 				return error('fdAT chunk before fcTL')
 			}
-			if seen == 1 {
+			if seen == 1 && !d.separate_default {
 				return error('fdAT is not valid for the first APNG frame')
 			}
 			if !idat_seen {
@@ -827,8 +833,12 @@ fn (mut d PngDecoder) parse_animation() ! {
 			fpos[current_frame_idx] = p + payload.len
 			fdat_seen = true
 		} else if c.ctype == chunk_idat {
-			if seen == 0 {
-				return error('IDAT before fcTL in APNG')
+			if d.separate_default {
+				if seen != 0 {
+					return error('IDAT after fcTL for a separate APNG default image')
+				}
+				idat_seen = true
+				continue
 			}
 			if fdat_seen {
 				return error('IDAT after fdAT in APNG')
@@ -850,13 +860,16 @@ fn (mut d PngDecoder) parse_animation() ! {
 		return error('acTL num_frames ${d.num_frames} does not match fcTL count ${seen}')
 	}
 	first := d.frames[0]
-	if first.data.len == 0 {
-		return error('First APNG frame missing IDAT data')
+	if !d.separate_default {
+		if first.data.len == 0 {
+			return error('First APNG frame missing IDAT data')
+		}
+		if first.width != d.width || first.height != d.height || first.x_offset != 0 || first.y_offset != 0 {
+			return error('First APNG frame must cover the full canvas')
+		}
 	}
-	if first.width != d.width || first.height != d.height || first.x_offset != 0 || first.y_offset != 0 {
-		return error('First APNG frame must cover the full canvas')
-	}
-	for fi in 1 .. d.frames.len {
+	first_fdat := if d.separate_default { 0 } else { 1 }
+	for fi in first_fdat .. d.frames.len {
 		if d.frames[fi].data.len == 0 {
 			return error('APNG frame ${fi} missing fdAT data')
 		}
@@ -1052,6 +1065,8 @@ fn (mut r InfBitReader) read_bits(n int) !u32 {
 
 @[inline]
 fn (mut r InfBitReader) align_byte() {
+	// Return whole bytes prefetched by Huffman decoding before switching to raw reads.
+	r.pos -= r.nbits >> 3
 	r.bits = 0
 	r.nbits = 0
 }
@@ -1958,10 +1973,8 @@ fn (mut d PngDecoder) decode_animation(apply_cc bool, target_gamma f64) ![]commo
 		}
 		img := native_to_image(display, d.width, d.height, ms)
 		unsafe { display.free() }
-		mut delay := 0
-		if frame.delay_den != 0 {
-			delay = int(round_half_even(f64(frame.delay_num) * 1000.0 / f64(frame.delay_den)))
-		}
+		den := if frame.delay_den == 0 { 100 } else { frame.delay_den }
+		delay := int(round_half_even(f64(frame.delay_num) * 1000.0 / f64(den)))
 		out[i] = common.Frame{
 			image:    img
 			delay_ms: delay
@@ -2011,9 +2024,11 @@ fn (mut d PngDecoder) cleanup() {
 	d.free_owned()
 }
 
-// decode_first decodes and returns a single 8-bit RGBA image (the first
-// frame for an APNG), freeing any extra frames it produced.
+// decode_first returns the default image and frees any extra frames.
 fn (mut d PngDecoder) decode_first(apply_cc bool, target_gamma f64) !common.Image {
+	if d.separate_default {
+		d.animation = false
+	}
 	d.init_arena()!
 	mut frames := d.decode_animation(apply_cc, target_gamma)!
 	if frames.len == 0 {
@@ -2027,7 +2042,7 @@ fn (mut d PngDecoder) decode_first(apply_cc bool, target_gamma f64) !common.Imag
 	return img
 }
 
-// decode decodes a PNG (or the first frame of an APNG) into an 8-bit RGBA image.
+// decode returns the default image of a PNG or APNG as 8-bit RGBA.
 pub fn decode(data []u8) !common.Image {
 	mut d := PngDecoder{
 		data: data

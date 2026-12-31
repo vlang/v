@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn enum_from_arity_compile_bad(name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v_enum_from_arity_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
+	dir := testdir.create('v_${name}') or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
@@ -16,64 +15,106 @@ fn enum_from_arity_compile_bad(name string, source string) string {
 	return compile.output
 }
 
-fn enum_from_arity_run_bad(name string, source string, expected string) {
-	output := enum_from_arity_compile_bad(name, source)
-	assert output.contains(expected), output
-}
-
-fn enum_from_arity_run_good(name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v_enum_from_arity_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	bin := os.join_path(dir, 'v_${name}')
-	src := bin + '.v'
-	os.write_file(src, source) or { panic(err) }
-	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
-}
-
 struct EnumFromRuntimeCase {
 	name     string
 	source   string
 	expected string
 }
 
-fn enum_from_arity_run_good_batch(cases []EnumFromRuntimeCase) {
-	dir := os.join_path(os.vtmp_dir(), 'v_enum_from_arity_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
-	defer { os.rmdir_all(dir) or {} }
-	mut imports := []string{cap: cases.len}
-	mut calls := []string{cap: cases.len}
-	for i, case in cases {
+const enum_from_dir = testdir.create('v_enum_from_arity') or { panic(err) }
+
+fn testsuite_end() {
+	os.rmdir_all(enum_from_dir) or {}
+}
+
+// Keep the custom methods in main, with a distinct enum name so its from
+// method cannot shadow the built-in Color.from in the fixture modules.
+fn enum_from_runtime_program() string {
+	dir := enum_from_dir
+	bin := os.join_path(dir, 'program' + $if windows { '.exe' } $else { '' })
+	if os.is_file(bin) {
+		return bin
+	}
+	mut imports := []string{cap: builtin_enum_from_cases.len}
+	mut calls := []string{cap: builtin_enum_from_cases.len + 1}
+	for i, case in builtin_enum_from_cases {
 		module_name := 'fixture_${i}'
 		module_dir := os.join_path(dir, module_name)
-		os.mkdir(module_dir) or { panic(err) }
+		os.mkdir_all(module_dir) or { panic(err) }
 		imports << 'import ${module_name}'
 		calls << "\t\t'${case.name}' { ${module_name}.exercise() }"
 		source := 'module ${module_name}\n\n' + case.source
 		os.write_file(os.join_path(module_dir, '${case.name}.v'), source.replace_once('\nfn main()',
 			'\npub fn exercise()')) or { panic(err) }
 	}
-	os.write_file(os.join_path(dir, 'main.v'), "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
+	os.write_file(os.join_path(dir, 'user.v'), user_enum_from_source) or { panic(err) }
+	calls << "\t\t'user_methods' { check_user_methods() }"
+	os.write_file(os.join_path(dir, 'main.v'), "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
 		panic(err)
 	}
-	bin := os.join_path(dir, 'program')
 	compile := os.exec([@VEXE, dir, '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
-	for case in cases {
-		run := os.exec([bin, case.name])
-		assert run.exit_code == 0, '${case.name}: ${run.output}'
-		assert run.output.trim_space() == case.expected, '${case.name}: expected `${case.expected}` in\n${run.output}'
-	}
+	return bin
 }
 
-fn enum_from_arity_check_errors(name string, source string, missing_arg string, extra_arg string) {
-	output := enum_from_arity_compile_bad(name, source)
+const direct_enum_from = 'struct Foo {}
+
+enum Color {
+	red
+}
+
+fn main() {
+	_ := Color.from()
+	_ := Color.from(0, 1)
+	_ := Color.from(Foo{})
+}
+'
+
+// Direct errors prevent the checker from checking generic instances.
+const generic_enum_from = 'struct Foo {}
+
+enum Color {
+	red
+}
+
+fn parse_missing[T]() {
+	_ := T.from()
+}
+
+fn parse_extra[T](s string) {
+	_ := T.from(s, 1)
+}
+
+fn parse[T]() {
+	_ := T.from(Foo{})
+}
+
+fn main() {
+	parse_missing[Color]()
+	parse_extra[Color]("red")
+	parse[Color]()
+}
+'
+
+struct EnumFromDiagnostics {
+mut:
+	direct  string
+	generic string
+}
+
+const enum_from_diagnostics = &EnumFromDiagnostics{}
+
+// Both tests need these diagnostics, and either can run on its own.
+fn enum_from_errors() &EnumFromDiagnostics {
+	mut errors := enum_from_diagnostics
+	if errors.direct == '' {
+		errors.direct = enum_from_arity_compile_bad('bad_enum_from_direct', direct_enum_from)
+		errors.generic = enum_from_arity_compile_bad('bad_enum_from_generic', generic_enum_from)
+	}
+	return errors
+}
+
+fn enum_from_arity_check_errors(output string, source string, missing_arg string, extra_arg string) {
 	lines := source.split_into_lines()
 	errors := output.split_into_lines().filter(it.contains(': error: '))
 	for count, statement in {
@@ -88,67 +129,17 @@ fn enum_from_arity_check_errors(name string, source string, missing_arg string, 
 }
 
 fn test_enum_from_rejects_wrong_arity() {
-	direct := 'enum Color {
-	red
-}
-
-fn main() {
-	_ := Color.from()
-	_ := Color.from(0, 1)
-}
-'
-	enum_from_arity_check_errors('bad_enum_from_direct_arity', direct, '\t_ := Color.from()',
+	errors := enum_from_errors()
+	enum_from_arity_check_errors(errors.direct, direct_enum_from, '\t_ := Color.from()',
 		'\t_ := Color.from(0, 1)')
-
-	// Check generic instantiations in a program whose direct calls pass checking.
-	generic := 'enum Color {
-	red
-}
-
-fn parse_missing[T]() {
-	_ := T.from()
-}
-
-fn parse_extra[T](s string) {
-	_ := T.from(s, 1)
-}
-
-fn main() {
-	parse_missing[Color]()
-	parse_extra[Color]("red")
-}
-'
-	enum_from_arity_check_errors('bad_enum_from_generic_arity', generic, '\t_ := T.from()',
+	enum_from_arity_check_errors(errors.generic, generic_enum_from, '\t_ := T.from()',
 		'\t_ := T.from(s, 1)')
 }
 
 fn test_enum_from_validates_input_type_and_numeric_error() {
-	enum_from_arity_run_bad('bad_enum_from_struct', 'struct Foo {}
-
-enum Color {
-	red
-}
-
-fn main() {
-	_ := Color.from(Foo{})
-}
-',
-		'cannot use `Foo` as argument 1 to `Color.from`; expected string or integer')
-	enum_from_arity_run_bad('bad_generic_enum_from_struct', 'struct Foo {}
-
-enum Color {
-	red
-}
-
-fn parse[T]() {
-	_ := T.from(Foo{})
-}
-
-fn main() {
-	parse[Color]()
-}
-',
-		'cannot use `Foo` as argument 1 to `T.from`; expected string or integer')
+	input := enum_from_errors()
+	assert input.direct.contains(': error: cannot use `Foo` as argument 1 to `Color.from`; expected string or integer'), input.direct
+	assert input.generic.contains(': error: cannot use `Foo` as argument 1 to `T.from`; expected string or integer'), input.generic
 
 	// These diagnostics are reported when the generic functions are specialized.
 	specialized := 'struct Foo {}
@@ -199,10 +190,18 @@ fn main() {
 	] {
 		assert errors.contains(message), 'expected ${message}\n${output}'
 	}
-	enum_from_arity_run_good_batch([
-		EnumFromRuntimeCase{
-			name:     'numeric_enum_from_ierror'
-			source:   'enum Color {
+	bin := enum_from_runtime_program()
+	for case in builtin_enum_from_cases {
+		run := os.exec([bin, case.name])
+		assert run.exit_code == 0, '${case.name}: ${run.output}'
+		assert run.output.trim_space() == case.expected, '${case.name}: expected `${case.expected}` in\n${run.output}'
+	}
+}
+
+const builtin_enum_from_cases = [
+	EnumFromRuntimeCase{
+		name:     'numeric_enum_from_ierror'
+		source:   'enum Color {
 	red
 	blue
 }
@@ -216,21 +215,21 @@ fn main() {
 	}
 }
 '
-			expected: 'red\ninvalid value'
-		},
-		EnumFromRuntimeCase{
-			name:     'enum_alias_numeric_from'
-			source:   'type Hue = Color\n\nenum Color {\n\tred\n\tblue\n}\n\nfn main() {\n\tvalue := Hue.from(1) or { panic(err) }\n\tprintln(value)\n}\n'
-			expected: 'blue'
-		},
-		EnumFromRuntimeCase{
-			name:     'enum_alias_string_from'
-			source:   'type Hue = Color\n\nenum Color {\n\tred\n\tblue\n}\n\nfn main() {\n\tvalue := Hue.from("blue") or { panic(err) }\n\tprintln(value)\n}\n'
-			expected: 'blue'
-		},
-		EnumFromRuntimeCase{
-			name:     'string_alias_enum_from'
-			source:   'type Name = string
+		expected: 'red\ninvalid value'
+	},
+	EnumFromRuntimeCase{
+		name:     'enum_alias_numeric_from'
+		source:   'type Hue = Color\n\nenum Color {\n\tred\n\tblue\n}\n\nfn main() {\n\tvalue := Hue.from(1) or { panic(err) }\n\tprintln(value)\n}\n'
+		expected: 'blue'
+	},
+	EnumFromRuntimeCase{
+		name:     'enum_alias_string_from'
+		source:   'type Hue = Color\n\nenum Color {\n\tred\n\tblue\n}\n\nfn main() {\n\tvalue := Hue.from("blue") or { panic(err) }\n\tprintln(value)\n}\n'
+		expected: 'blue'
+	},
+	EnumFromRuntimeCase{
+		name:     'string_alias_enum_from'
+		source:   'type Name = string
 
 enum Color {
 	red
@@ -242,11 +241,11 @@ fn main() {
 	println(value)
 }
 '
-			expected: 'blue'
-		},
-		EnumFromRuntimeCase{
-			name:     'generic_string_enum_from'
-			source:   'fn parse[T](s string) !T {
+		expected: 'blue'
+	},
+	EnumFromRuntimeCase{
+		name:     'generic_string_enum_from'
+		source:   'fn parse[T](s string) !T {
 	return T.from(s)
 }
 
@@ -260,11 +259,11 @@ fn main() {
 	println(value)
 }
 '
-			expected: 'blue'
-		},
-		EnumFromRuntimeCase{
-			name:     'generic_enum_from_valid_inputs'
-			source:   'enum Color {
+		expected: 'blue'
+	},
+	EnumFromRuntimeCase{
+		name:     'generic_enum_from_valid_inputs'
+		source:   'enum Color {
 	red
 	blue
 }
@@ -278,11 +277,11 @@ fn main() {
 	println(parse[int](0) or { panic(err) })
 }
 '
-			expected: 'blue\nred'
-		},
-		EnumFromRuntimeCase{
-			name:     'generic_enum_numeric_from'
-			source:   'enum Color {
+		expected: 'blue\nred'
+	},
+	EnumFromRuntimeCase{
+		name:     'generic_enum_numeric_from'
+		source:   'enum Color {
 	red
 	blue
 }
@@ -299,13 +298,11 @@ fn main() {
 	}
 }
 '
-			expected: 'blue\ninvalid value'
-		},
-	])
-}
+		expected: 'blue\ninvalid value'
+	},
+]
 
-fn test_user_enum_from_and_zero_methods_are_preserved() {
-	out := enum_from_arity_run_good('user_enum_from_and_zero_methods', '@[flag]
+const user_enum_from_source = '@[flag]
 enum Mode {
 	read
 	write
@@ -316,7 +313,7 @@ enum BuiltinMode {
 	enabled
 }
 
-enum Color {
+enum CustomColor {
 	red
 	blue
 }
@@ -327,7 +324,7 @@ struct ValueSource {
 	label string
 }
 
-fn Color.from(value int) ?Color {
+fn CustomColor.from(value int) ?CustomColor {
 	println("custom from \${value}")
 	if value == 99 {
 		return .blue
@@ -354,14 +351,19 @@ fn parse[T](value int) ?T {
 	return T.from(value)
 }
 
-fn main() {
-	println(int(Color.from(99) or { panic("none") }))
-	println(int(parse[Color](99) or { panic("none") }))
+fn check_user_methods() {
+	println(int(CustomColor.from(99) or { panic("none") }))
+	println(int(parse[CustomColor](99) or { panic("none") }))
 	println(int(Mode.zero()))
 	println(int(StaticSource.zero()))
 	println(int(ValueSource{label: "value"}.zero()))
 	println(int(BuiltinMode.zero()))
 }
-')
-	assert out == 'custom from 99\n1\ncustom from 99\n1\ncustom enum zero\n1\ncustom static zero\n2\ncustom instance zero value\n1\n0'
+'
+
+fn test_user_enum_from_and_zero_methods_are_preserved() {
+	bin := enum_from_runtime_program()
+	run := os.exec([bin, 'user_methods'])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'custom from 99\n1\ncustom from 99\n1\ncustom enum zero\n1\ncustom static zero\n2\ncustom instance zero value\n1\n0', run.output
 }

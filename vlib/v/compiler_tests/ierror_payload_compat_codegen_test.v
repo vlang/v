@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn ierror_payload_rejection(name string, source string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_ierror_payload_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_ierror_payload_${name}') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
 	os.write_file(src, source) or { panic(err) }
@@ -14,25 +13,23 @@ fn ierror_payload_rejection(name string, source string) string {
 	return compile.output
 }
 
-fn test_ierror_payloads_are_preserved_for_typed_and_void_results() {
-	root := os.join_path(os.vtmp_dir(), 'v_ierror_payload_compat_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'main.v')
-	os.write_file(src, "import os
+// Keep the local error distinct from the selectively imported errmod.CustomError.
+const local_payload_source = "module main
 
-struct CustomError {
+import os
+
+struct LocalCustomError {
 	text string
 }
 
-type AliasError = CustomError
+type AliasError = LocalCustomError
 type AliasChainError = AliasError
 
-fn (err CustomError) msg() string {
+fn (err LocalCustomError) msg() string {
 	return err.text
 }
 
-fn (err CustomError) code() int {
+fn (err LocalCustomError) code() int {
 	return 77
 }
 
@@ -41,19 +38,19 @@ fn os_error() !int {
 }
 
 fn custom_error() !int {
-	return CustomError{
+	return LocalCustomError{
 		text: 'custom payload'
 	}
 }
 
 fn alias_error() !int {
-	return AliasError(CustomError{
+	return AliasError(LocalCustomError{
 		text: 'alias payload'
 	})
 }
 
 fn alias_chain_error() !int {
-	return AliasChainError(AliasError(CustomError{
+	return AliasChainError(AliasError(LocalCustomError{
 		text: 'alias chain payload'
 	}))
 }
@@ -93,7 +90,7 @@ fn builtin_error() ! {
 	return error('builtin void')
 }
 
-fn main() {
+fn check_local_payloads() {
 	mut payloads := 0
 	os_error() or {
 		assert err.msg() == ''
@@ -137,16 +134,11 @@ fn main() {
 	assert payloads == 8
 	println('ok')
 }
-") or {
-		panic(err)
-	}
+"
 
-	bin := os.join_path(root, 'v_ierror_payload_compat_input')
-	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-
-	run := os.exec([bin])
+fn test_ierror_payloads_are_preserved_for_typed_and_void_results() {
+	bin := ierror_payload_binary()!
+	run := os.exec([bin, 'local'])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'ok'
 
@@ -160,8 +152,7 @@ fn main() {
 	}
 }
 
-fn test_ierror_rejects_invalid_payload_uses() {
-	output := ierror_payload_rejection('invalid_payload_uses', "struct CustomError {
+const invalid_payload_source = "struct CustomError {
 	text string
 }
 
@@ -249,8 +240,13 @@ fn main() {
 	fail_match(1) or {}
 	_ := bad_message_only() or { 0 }
 }
-")
-	errors := output.split_into_lines().filter(it.contains(': error: '))
+"
+
+fn test_ierror_rejects_invalid_payload_uses() {
+	output := invalid_payload_diagnostics('local')!
+	// The standalone input is main.v. The shared project keeps these calls in invalid.v.
+	errors := output.split_into_lines().filter(it.contains(': error: ')
+		&& (it.contains('invalid.v:') || it.contains('main.v:')))
 	for expected in [
 		['cannot use', '`CustomError`'],
 		['cannot use', '`IError`'],
@@ -263,10 +259,20 @@ fn main() {
 	}
 }
 
-fn test_imported_ierror_payload_resolution() {
-	root := os.join_path(os.vtmp_dir(), 'v_ierror_payload_imports_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
+const ierror_payload_root = testdir.create('v_ierror_payload_cases') or { panic(err) }
+
+fn testsuite_end() {
+	os.rmdir_all(ierror_payload_root) or {}
+}
+
+// Build on first use so each test can run its own case independently.
+fn ierror_payload_binary() !string {
+	root := ierror_payload_root
+	bin := os.join_path(root, 'app') + $if windows { '.exe' } $else { '' }
+	if os.is_file(bin) {
+		return bin
+	}
+	os.write_file(os.join_path(root, 'local.v'), local_payload_source)!
 	errmod_dir := os.join_path(root, 'errmod')
 	os.mkdir_all(errmod_dir) or { panic(err) }
 	os.write_file(os.join_path(errmod_dir, 'errmod.v'), 'module errmod
@@ -365,7 +371,7 @@ fn fail_with_normal_import() !int {
 	return Error{}
 }
 
-fn main() {
+fn check_imported_payloads() {
 	check_selective_imported_payload()
 
 	payloadmod.builtin_error() or {
@@ -388,16 +394,27 @@ fn main() {
 	assert value.code() == 0
 	println('embedded IError value')
 }
+
+fn main() {
+	match arguments()[1] {
+		'local' { check_local_payloads() }
+		'imported' { check_imported_payloads() }
+		else { panic('unknown payload case') }
+	}
+}
 ") or {
 		panic(err)
 	}
 
-	bin := os.join_path(root, 'app')
 	compile := os.exec([@VEXE, root, '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
+	return bin
+}
 
-	run := os.exec([bin])
+fn test_imported_ierror_payload_resolution() {
+	bin := ierror_payload_binary()!
+	run := os.exec([bin, 'imported'])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space().split_into_lines() == [
 		'ok',
@@ -408,10 +425,26 @@ fn main() {
 	], run.output
 }
 
-fn test_imported_error_embeds_are_not_result_payloads() {
-	root := os.join_path(os.vtmp_dir(), 'v_ierror_payload_imported_embeds_${tempname.unique_token()}')
-	os.mkdir(root)!
+// Share the rejection build unless a diagnostic limit could hide one file's errors.
+fn invalid_payload_diagnostics(group string) !string {
+	flags := os.getenv('VFLAGS')
+	limited := flags.contains('-message-limit') || flags.contains('-Wfatal-errors')
+	if limited && group == 'local' {
+		return ierror_payload_rejection('invalid_payload_uses', invalid_payload_source)
+	}
+	log := os.join_path(ierror_payload_root, 'rejections.txt')
+	if !limited && os.is_file(log) {
+		return os.read_file(log)
+	}
+	root := os.join_path(ierror_payload_root, 'rejections')
+	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	mut local_call := ''
+	if !limited {
+		local_source := invalid_payload_source.replace_once('fn main()', 'fn check_invalid_payloads()')
+		os.write_file(os.join_path(root, 'invalid.v'), local_source)!
+		local_call = 'check_invalid_payloads()'
+	}
 	mod_dir := os.join_path(root, 'fake')
 	os.mkdir_all(mod_dir) or { panic(err) }
 	os.write_file(os.join_path(mod_dir, 'fake.v'), "module fake
@@ -486,6 +519,7 @@ fn ${function}() !int {
 	os.write_file(src, 'import fake
 
 fn main() {
+	${local_call}
 	a := fake.fail_error() or { 0 }
 	b := fake.fail_message_error() or { 0 }
 	_ = a + b
@@ -500,7 +534,15 @@ fn main() {
 	compile := os.exec([@VEXE, root, '-b', 'c', '-nocolor', '-o', bin])
 	assert compile.exit_code != 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
-	errors := compile.output.split_into_lines().filter(it.contains(': error: '))
+	if !limited {
+		os.write_file(log, compile.output)!
+	}
+	return compile.output
+}
+
+fn test_imported_error_embeds_are_not_result_payloads() {
+	output := invalid_payload_diagnostics('imported')!
+	errors := output.split_into_lines().filter(it.contains(': error: '))
 	for typ, file in {
 		'fake.FalseError':        'fake.v'
 		'fake.FalseMessageError': 'fake.v'
@@ -508,7 +550,7 @@ fn main() {
 		'SelectiveMessageError':  'selective_message_error.v'
 	} {
 		assert errors.any(it.contains('${file}:') && it.contains('${typ}`')
-			&& it.contains('in return argument')), 'expected rejection of `${typ}` in ${file}\n${compile.output}'
+			&& it.contains('in return argument')), 'expected rejection of `${typ}` in ${file}\n${output}'
 	}
 }
 

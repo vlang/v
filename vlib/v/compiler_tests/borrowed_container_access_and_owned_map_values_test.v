@@ -1,6 +1,5 @@
 // vtest ownership
 import arrays.parallel
-import json2
 import os
 import v.cmdexec
 import v.tempname
@@ -179,12 +178,6 @@ fn main() {
 
 const addressed_range_rejection_error = 'cannot take an addressed string range from a temporary value'
 
-struct AddressedRangeRejectionDiagnostic {
-	file     string
-	severity string
-	message  string
-}
-
 fn addressed_range_rejection_fixture(expression string) string {
 	return 'type Text = string
 struct Holder { text string }
@@ -262,18 +255,16 @@ fn check_addressed_range_rejections_batched(root string, expressions []string) !
 		imports << 'import ${name} as _'
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
-	// Each fixture can report two errors, so use JSON to avoid the text diagnostic limit.
-	for mode_index, out in check_addressed_range_modes(root, ['-json-errors']) {
+	// Each fixture can report two errors, so the batch can exceed the default limit of 20.
+	for mode_index, out in check_addressed_range_modes(root, ['-nocolor', '-message-limit', '1000']) {
 		mode := addressed_range_modes[mode_index]
 		assert out.exit_code != 0, '${mode}: ${out.output}'
 		mut rejected := map[string]bool{}
 		for line in out.output.split_into_lines() {
-			if !line.starts_with('{') {
-				continue
-			}
-			diagnostic := json2.decode[AddressedRangeRejectionDiagnostic](line)!
-			if diagnostic.severity == 'error' && diagnostic.message.contains(addressed_range_rejection_error) {
-				rejected[os.file_name(diagnostic.file)] = true
+			location, message := line.split_once(': error: ') or { continue }
+			if message.contains(addressed_range_rejection_error) {
+				file := location.all_before_last(':').all_before_last(':')
+				rejected[os.file_name(file)] = true
 			}
 		}
 		for i, expression in expressions {

@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 const clone_value_receiver_source = 'struct Page {
@@ -55,22 +54,18 @@ fn test_autofree_builtin_array_clone_does_not_heap_copy_the_receiver() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, clone_value_receiver_source)!
 	modes := [['-no-parallel'], []string{}]
-	mut commands := [][]string{}
+	mut jobs := []thread os.Result{}
 	mut generated := []string{}
 	for i, mode in modes {
-		flags := ['-no-retry-compilation', '-autofree', '-gc', 'none', ...mode]
-		c_path := os.join_path(root, 'generated_${i}.c')
 		output := os.join_path(root, 'program_${i}')
-		generated << c_path
-		commands << [@VEXE, ...flags, '-o', c_path, source]
-		commands << [@VEXE, ...flags, '-o', output, 'run', source]
+		generated << output + '.c'
+		jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-autofree', '-gc', 'none', ...mode,
+			'-b', 'c', '-o', output, 'run', source])
 	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
-	for i, mode in modes {
-		built := results[2 * i]
-		assert built.exit_code == 0, built.output
+	for i, ran in jobs.wait() {
+		mode := modes[i]
+		assert ran.exit_code == 0, ran.output
+		assert ran.output.contains('clone receiver ok'), ran.output
 		code := os.read_file(generated[i])!
 		headers := code.split_into_lines().filter(!it.starts_with('\t') && it.ends_with(' {'))
 		for name in ['Page_dup', 'nested_copy'] {
@@ -82,8 +77,5 @@ fn test_autofree_builtin_array_clone_does_not_heap_copy_the_receiver() {
 			body := clone_receiver_function_body(code, headers, name)
 			assert body.contains('memdup('), '${mode} ${name}: ${body}'
 		}
-		ran := results[2 * i + 1]
-		assert ran.exit_code == 0, ran.output
-		assert ran.output.contains('clone receiver ok'), ran.output
 	}
 }

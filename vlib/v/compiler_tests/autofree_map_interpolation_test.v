@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 fn test_autofree_map_interpolation_does_not_leak() {
@@ -9,12 +8,14 @@ fn test_autofree_map_interpolation_does_not_leak() {
 	os.cp(os.join_path(@VMODROOT, 'vlib/v/compiler_tests/testdata/autofree_map_interpolation.vv'),
 		source)!
 	modes := [['-no-parallel'], []string{}]
-	results := parallel.amap(modes, fn [root, source] (mode []string) os.Result {
+	mut jobs := []thread os.Result{}
+	for mode in modes {
 		name := if mode.len == 0 { 'parallel' } else { 'serial' }
-		return os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'track_heap', ...mode, '-o', os.join_path(root, name), 'run',
-			source])
-	}, workers: 2)
+		jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
+			'-autofree', '-gc', 'none', '-d', 'track_heap', ...mode, '-o', os.join_path(root, name),
+			'run', source])
+	}
+	results := jobs.wait()
 	for i, out in results {
 		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'

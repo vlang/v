@@ -2,6 +2,11 @@
 #include <sspi.h>
 #include <limits.h>
 
+// The headers bundled with TCC do not define it.
+#ifndef WSA_FLAG_NO_HANDLE_INHERIT
+#define WSA_FLAG_NO_HANDLE_INHERIT 0x80
+#endif
+
 #ifndef WC_ERR_INVALID_CHARS
 #define WC_ERR_INVALID_CHARS 0x00000080
 #endif
@@ -1037,7 +1042,9 @@ static INT connect_to_server(TlsContext *tls_ctx, LPWSTR host, INT port_number) 
 	tv.tv_sec = 60;
 	tv.tv_usec = 0;
 
-	Socket = socket(PF_INET, SOCK_STREAM, 0);
+	// socket() makes inheritable handles: a child process would keep the connection open after
+	// closesocket(), and the server would not see it end. socket() also sets the overlapped flag.
+	Socket = WSASocketW(PF_INET, SOCK_STREAM, 0, NULL, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
 	if(Socket == INVALID_SOCKET) {
 		INT err_code = WSAGetLastError();
 		vschannel_set_last_error(tls_ctx, err_code);

@@ -1,7 +1,7 @@
 // vtest ownership
 import os
 
-const alias_storage_source = r"
+const storage_source = r"
 type Vec3 = [3]f64
 type MaybeName = ?string
 type Callback = fn (int) int
@@ -11,16 +11,14 @@ fn find() MaybeName {
 	return 'x'
 }
 
-fn main() {
+fn check_alias() {
 	v := Vec3([1.0, 2, 3]!)
 	assert v[1] == 2.0
 	name := find() or { 'none' }
 	assert name == 'x'
 	println('ok')
 }
-"
 
-const sum_storage_source = r"
 struct Text {
 	s string
 }
@@ -60,31 +58,52 @@ fn same_name() {
 	assert v.s == 'a'
 }
 
-fn main() {
+fn check_sum() {
 	single()
 	multiple()
 	same_name()
 	println('ok')
 }
+
+fn main() {
+	match arguments()[1] {
+		'alias' { check_alias() }
+		'sum' { check_sum() }
+		else { panic('unknown storage case') }
+	}
+}
 "
 
-fn check_storage_program(name string, code string, mode string) ! {
-	root := os.join_path(os.vtmp_dir(), 'storage_${name}_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, code)!
-	out := os.exec([@VEXE, mode, '-gc', 'none', 'run', source])
+const storage_root = os.join_path(os.vtmp_dir(), 'alias_sum_storage_${os.getpid()}')
+const storage_path = os.join_path(storage_root, 'main.v')
+
+fn testsuite_begin() {
+	os.mkdir(storage_root) or { panic(err) }
+	os.write_file(storage_path, storage_source) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(storage_root) or {}
+}
+
+fn check_storage_program(name string, mode string) {
+	// Build once per mode and run each case in a separate process.
+	bin := os.join_path(storage_root, mode.trim_left('-') + $if windows { '.exe' } $else { '' })
+	out := if os.is_file(bin) {
+		os.exec([bin, name])
+	} else {
+		os.exec([@VEXE, mode, '-gc', 'none', '-o', bin, 'run', storage_path, name])
+	}
 	assert out.exit_code == 0, '${name} ${mode}: ${out.output}'
 	assert out.output.trim_space() == 'ok', out.output
 }
 
 fn test_autofree_alias_storage() {
-	check_storage_program('alias', alias_storage_source, '-autofree')!
+	check_storage_program('alias', '-autofree')
 }
 
 fn test_sum_assignment_storage() {
 	for mode in ['-autofree', '-ownership'] {
-		check_storage_program('sum', sum_storage_source, mode)!
+		check_storage_program('sum', mode)
 	}
 }

@@ -443,6 +443,8 @@ fn test_block1_upload() ! {
 	resp := client.post('/upload', body, ?u16(format_application_octet_stream))!
 	assert resp.code == code_changed
 	assert resp.payload.bytestr().int() == body.len
+	last := resp.block(opt_block1) or { return error('missing final Block1 acknowledgement') }
+	assert last.num == 2 && !last.more && last.szx == 6
 }
 
 fn test_blockwise_roundtrip_echo() ! {
@@ -630,4 +632,388 @@ fn send_invalid_continue(mut socket net.UdpConn) ! {
 	reply.token = request.token
 	body := reply.encode()!
 	socket.write_to(addr, body)!
+}
+
+fn test_server_resets_empty_confirmable_ping() ! {
+	mut ts := start_observe_server()!
+	defer { ts.stop() }
+	mut socket := net.dial_udp(ts.address)!
+	defer { socket.close() or {} }
+	socket.set_read_deadline(time.now().add(time.second))
+	socket.write([u8(0x40), 0, 0x12, 0x34])!
+	mut buf := []u8{len: 16}
+	n, _ := socket.read(mut buf) or {
+		assert false, err.msg()
+		return
+	}
+	assert buf[..n] == [u8(0x70), 0, 0x12, 0x34]
+}
+
+fn test_failed_observe_request_does_not_register_peer() ! {
+	mut server := new_server('127.0.0.1:0', observe_handler)!
+	defer { server.stop() }
+	server.set_observable('/missing')
+	mut req := Message{
+		code:    code_get
+		options: uri_path_options('/missing')
+		token:   [u8(7)]
+	}
+	req.set_option(uint_option(opt_observe, 0))
+	reply := server.process(req, server.local_addr()!)
+	assert reply.code == code_not_found
+	assert reply.option(opt_observe) == none
+	assert server.observer_count('/missing') == 0
+	assert server.notify('/missing', 'test'.bytes(), none)! == 0
+}
+
+fn test_failed_observe_refresh_removes_matching_registration() ! {
+	mut server := new_server('127.0.0.1:0', observe_handler)!
+	defer { server.stop() }
+	server.set_observable('/temp')
+	addr := server.local_addr()!
+	mut req := Message{
+		code:    code_get
+		options: uri_path_options('/temp')
+		token:   [u8(8)]
+	}
+	req.set_option(uint_option(opt_observe, 0))
+	assert server.process(req, addr).code == code_content
+	assert server.observer_count('/temp') == 1
+	server.handler = fn (_ Message, _ net.Addr) Message {
+		mut reply := response(code_not_found, []u8{}, none)
+		reply.set_option(uint_option(opt_observe, 1))
+		return reply
+	}
+	reply := server.process(req, addr)
+	assert reply.option(opt_observe) == none
+	assert server.observer_count('/temp') == 0
+}
+
+fn test_block_errors_remove_only_the_failed_observe_refresh() ! {
+	mut server := new_server('127.0.0.1:0', observe_handler)!
+	defer { server.stop() }
+	server.set_observable('/temp')
+	addr := server.local_addr()!
+	mut req := Message{
+		code:    code_get
+		options: uri_path_options('/temp')
+		token:   [u8(9)]
+	}
+	req.set_option(uint_option(opt_observe, 0))
+	assert server.process(req, addr).code == code_content
+	req.token = [u8(10)]
+	for opt in [Block{ num: 1, szx: 0 }.option(opt_block2), Block{ more: true }.option(opt_block2),
+		Block{ more: true }.option(opt_block1)] {
+		assert server.process(req, addr).code == code_content
+		assert server.observer_count('/temp') == 2
+		mut refresh := req
+		refresh.set_option(opt)
+		reply := server.process(refresh, addr)
+		assert reply.code == code_bad_option
+		assert reply.option(opt_observe) == none
+		assert server.observer_count('/temp') == 1
+	}
+}
+
+fn test_block1_upload_negotiates_smaller_size() ! {
+	mut socket := net.listen_udp('127.0.0.1:0')!
+	mut client := new_client(socket.sock.address()!.str(), timeout: time.second, max_retransmit: 0)!
+	defer {
+		client.close() or {}
+		socket.close() or {}
+	}
+	payload := []u8{len: 81, init: u8(index)}
+	t := spawn acknowledge_smaller_blocks(mut socket)
+	resp := client.request(code_post, '/upload', payload: payload, block_size: 64)!
+	assert resp.code == code_changed
+	received := t.wait()!
+	assert received == payload
+}
+
+fn acknowledge_smaller_blocks(mut socket net.UdpConn) ![]u8 {
+	mut buf := [1500]u8{}
+	mut payload := []u8{}
+	for num in [u32(0), 4, 5] {
+		socket.set_read_deadline(time.now().add(2 * time.second))
+		n, addr := socket.read(mut buf)!
+		req := decode(buf[..n])!
+		block := req.block(opt_block1) or { return error('missing Block1') }
+		assert block.num == num
+		assert block.size() == if num == 0 { 64 } else { 16 }
+		assert block.more == (num != 5)
+		payload << req.payload
+		mut reply := response(if block.more { code_continue } else { code_changed }, []u8{}, none)
+		reply.set_option(Block{ num: num, more: block.more }.option(opt_block1))
+		reply.msg_type = .ack
+		reply.message_id = req.message_id
+		reply.token = req.token
+		socket.write_to(addr, reply.encode()!)!
+	}
+	return payload
+}
+
+fn test_observe_sequence_freshness() {
+	assert newer_notification(0xffffff, 0, time.second)
+	assert !newer_notification(0, 0xffffff, time.second)
+	assert !newer_notification(4, 4, time.second)
+	assert !newer_notification(4, 3, 128 * time.second)
+	assert newer_notification(4, 3, 129 * time.second)
+	assert !newer_notification(0, 0x800000, time.second)
+}
+
+fn test_observe_filters_stale_replies_and_delivers_terminal_response() ! {
+	mut socket := net.listen_udp('127.0.0.1:0')!
+	mut client := new_client(socket.sock.address()!.str(), timeout: time.second)!
+	defer {
+		client.close() or {}
+		socket.close() or {}
+	}
+	events := chan string{cap: 8}
+	t := spawn send_observe_replies(mut socket)
+	mut handle := client.observe('/resource', fn [events] (msg Message) {
+		events <- msg.payload.bytestr()
+	})!
+	t.wait()!
+	for expected in ['11', 'done'] {
+		select {
+			event := <-events {
+				assert event == expected
+			}
+			2 * time.second {
+				assert false, 'missing notification'
+			}
+		}
+	}
+	handle.state.done.wait()
+	assert handle.state.stopped
+	handle.cancel()!
+}
+
+fn send_observe_replies(mut socket net.UdpConn) ! {
+	mut buf := [1500]u8{}
+	n, addr := socket.read(mut buf)!
+	req := decode(buf[..n])!
+	for i, seq in [10, 9, 11, 11, 10, -1] {
+		mut reply := response(code_content, if seq == -1 {
+			'done'.bytes()
+		} else {
+			seq.str().bytes()
+		}, none)
+		reply.msg_type = if i == 0 { .ack } else { .non }
+		reply.token = req.token
+		reply.message_id = req.message_id + u16(i)
+		if seq >= 0 { reply.set_option(uint_option(opt_observe, u32(seq))) }
+		socket.write_to(addr, reply.encode()!)!
+	}
+}
+
+fn test_failed_deregistration_finishes_observation() ! {
+	mut ts := start_observe_server()!
+	mut client := new_client(ts.address, timeout: time.second)!
+	defer {
+		client.close() or {}
+		ts.stop()
+	}
+	handle := client.observe('/temp', fn (_ Message) {})!
+	// An invalid token forces encoding to fail before a datagram can be sent.
+	mut invalid := ObserveHandle{
+		...handle
+		token: []u8{len: 9}
+	}
+	invalid.cancel() or {
+		assert invalid.state.stopped
+		assert invalid.state.conn.sock.address() == none
+		invalid.cancel()!
+		return
+	}
+	assert false
+}
+
+fn test_server_keeps_recent_replies_when_full() ! {
+	mut server := new_server('127.0.0.1:0', handle)!
+	defer { server.stop() }
+	for i in 0 .. 1025 {
+		server.cache_reply(i.str(), [u8(i)])
+	}
+	assert server.seen.len == 1024
+	assert '0' !in server.seen
+	assert '1' in server.seen && '1023' in server.seen && '1024' in server.seen
+}
+
+fn test_server_survives_unencodable_observe_reply() ! {
+	mut server := new_server('127.0.0.1:0', fn (request Message, addr net.Addr) Message {
+		if request.uri_path() == '/bad' {
+			return Message{
+				code:    code_content
+				options: [string_option(1, 'x'.repeat(65805))]
+			}
+		}
+		return handle(request, addr)
+	})!
+	server.set_observable('/bad')
+	address := server.local_addr()!.str()
+	worker := spawn serve_server(mut server)
+	defer {
+		server.stop()
+		worker.wait()
+	}
+	mut socket := net.dial_udp(address)!
+	defer { socket.close() or {} }
+	mut request := Message{
+		msg_type:   .con
+		message_id: 123
+		code:       code_get
+		token:      [u8(7)]
+		options:    uri_path_options('/bad')
+	}
+	request.set_option(uint_option(opt_observe, 0))
+	mut buf := []u8{len: 100}
+	socket.set_read_deadline(time.now().add(time.second))
+	for _ in 0 .. 2 {
+		socket.write(request.encode()!)!
+		n, _ := socket.read(mut buf)!
+		reply := decode(buf[..n])!
+		assert reply.code == code_internal_server_error
+		assert reply.msg_type == .ack && reply.message_id == request.message_id
+		assert reply.token == request.token
+		assert server.observer_count('/bad') == 0
+	}
+	request.message_id++
+	request.options = uri_path_options('/hello')
+	socket.write(request.encode()!)!
+	n, _ := socket.read(mut buf)!
+	assert decode(buf[..n])!.code == code_content
+}
+
+fn test_notification_first_block_and_retry_schedule() ! {
+	mut server := new_server('127.0.0.1:0', observe_handler, block_size: 32)!
+	defer { server.stop() }
+	server.set_observable('/temp')
+	mut socket := net.dial_udp(server.local_addr()!.str())!
+	defer { socket.close() or {} }
+	mut request := Message{
+		code:    code_get
+		token:   [u8(5)]
+		options: uri_path_options('/temp')
+	}
+	request.set_option(uint_option(opt_observe, 0))
+	peer := socket.sock.address()!
+	assert server.process(request, peer).code == code_content
+	payload := large_body()
+	assert server.notify('/temp', payload, none)! == 1
+	socket.set_read_deadline(time.now().add(time.second))
+	mut buf := []u8{len: 256}
+	n, _ := socket.read(mut buf)!
+	msg := decode(buf[..n])!
+	assert msg.payload == payload[..32]
+	block := msg.block(opt_block2) or { panic('expected Block2') }
+	assert block.num == 0 && block.size() == 32 && block.more
+	request.remove_option(opt_observe)
+	request.set_option(Block{ szx: block.szx, num: 1 }.option(opt_block2))
+	next := server.process(request, peer)
+	assert next.payload == payload[32..64]
+	assert next.option(opt_observe) == none
+	assert next.option(opt_etag) == msg.option(opt_etag)
+	for attempt in 0 .. 4 {
+		pending := server.notify_ids[msg.message_id] or { panic('missing retry') }
+		assert pending.retries == attempt
+		server.retry_notifications(pending.due)
+		assert server.notify_ids[msg.message_id].delay == 2 * pending.delay
+		count, _ := socket.read(mut buf)!
+		assert decode(buf[..count])! == msg
+	}
+	server.retry_notifications(server.notify_ids[msg.message_id].due)
+	assert server.notify_ids.len == 0
+	assert server.observer_count('/temp') == 0
+}
+
+fn test_observe_refresh_supersedes_old_notification() ! {
+	mut server := new_server('127.0.0.1:0', fn (_ Message, _ net.Addr) Message {
+		return response(code_content, 'b'.repeat(64).bytes(), none)
+	}, block_size: 32)!
+	defer { server.stop() }
+	server.set_observable('/value')
+	peer := server.local_addr()!
+	mut request := Message{ code: code_get, token: [u8(2)], options: uri_path_options('/value') }
+	request.set_option(uint_option(opt_observe, 0))
+	server.process(request, peer)
+	assert server.notify('/value', 'a'.repeat(64).bytes(), none)! == 1
+	assert server.notify_ids.len == 1
+	assert server.process(request, peer).payload == 'b'.repeat(32).bytes()
+	assert server.notify_ids.len == 0
+	request.remove_option(opt_observe)
+	request.set_option(Block{ num: 1, szx: 1 }.option(opt_block2))
+	assert server.process(request, peer).payload == 'b'.repeat(32).bytes()
+}
+
+fn test_separate_observe_block_response() ! {
+	mut socket := net.listen_udp('127.0.0.1:0')!
+	mut client := new_client(socket.sock.address()!.str(), timeout: time.second)!
+	defer {
+		client.close() or {}
+		socket.close() or {}
+	}
+	events := chan string{cap: 4}
+	t := spawn send_separate_block(mut socket)
+	mut handle := client.observe('/resource', fn [events] (msg Message) {
+		events <- msg.payload.bytestr()
+	})!
+	t.wait()!
+	defer { handle.cancel() or {} }
+	for expected in ['c'.repeat(16) + 'b', 'next'] {
+		select {
+			event := <-events {
+				assert event == expected
+			}
+			2 * time.second {
+				assert false, 'missing notification'
+			}
+		}
+	}
+}
+
+fn send_separate_block(mut socket net.UdpConn) ! {
+	socket.set_read_deadline(time.now().add(3 * time.second))
+	mut buf := [512]u8{}
+	n, peer := socket.read(mut buf)!
+	req := decode(buf[..n])!
+	mut msg := Message{ msg_type: .ack, code: code_content, token: req.token, message_id: req.message_id }
+	msg.set_option(uint_option(opt_observe, 0))
+	socket.write_to(peer, msg.encode()!)!
+	msg.msg_type = .non
+	msg.message_id = 23
+	msg.set_option(uint_option(opt_observe, 1))
+	msg.set_option(Block{ more: true }.option(opt_block2))
+	msg.payload = 'a'.repeat(16).bytes()
+	socket.write_to(peer, msg.encode()!)!
+	count, _ := socket.read(mut buf)!
+	old := decode(buf[..count])!
+	msg.message_id = 26
+	msg.set_option(uint_option(opt_observe, 2))
+	msg.payload = 'c'.repeat(16).bytes()
+	socket.write_to(peer, msg.encode()!)!
+	second, _ := socket.read(mut buf)!
+	follow := decode(buf[..second])!
+	assert old.token != follow.token
+	ack := Message{ msg_type: .ack, message_id: follow.message_id }
+	socket.write_to(peer, ack.encode()!)!
+	msg.remove_option(opt_observe)
+	msg.set_option(Block{ num: 1 }.option(opt_block2))
+	msg.token = old.token
+	msg.payload = 'old'.bytes()
+	msg.message_id = 27
+	socket.write_to(peer, msg.encode()!)!
+	msg.token = follow.token
+	msg.payload = 'b'.bytes()
+	msg.msg_type = .con
+	msg.message_id = 24
+	socket.write_to(peer, msg.encode()!)!
+	size, _ := socket.read(mut buf)!
+	assert decode(buf[..size])!.message_id == 24
+	msg.remove_option(opt_block2)
+	msg.set_option(uint_option(opt_observe, 3))
+	msg.token = req.token
+	msg.message_id = 25
+	msg.payload = 'next'.bytes()
+	socket.write_to(peer, msg.encode()!)!
 }

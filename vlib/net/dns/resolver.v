@@ -46,8 +46,8 @@ pub:
 
 // new_resolver builds a Resolver from the system DNS configuration: the
 // servers and options of /etc/resolv.conf, or on Windows the DNS servers of
-// the network adapters that are up. It returns an error when the system lists
-// no server. `Resolver.servers` sets the servers directly.
+// the network adapters that are up. A readable resolv.conf without nameservers
+// uses 127.0.0.1:53. `Resolver.servers` sets the servers directly.
 pub fn new_resolver() !Resolver {
 	conf := system_config() or {
 		return error('net.dns: no system DNS configuration (${err.msg()}); set Resolver.servers')
@@ -62,7 +62,7 @@ pub fn new_resolver() !Resolver {
 // parse_resolv_conf reads the resolv.conf file at `path`: each `nameserver`
 // becomes a `host:port` server (IPv6 hosts in brackets), and the `timeout:n`
 // and `attempts:n` options set the timeout and the attempts. Names are queried
-// as given. A file that lists no nameserver gives an error.
+// as given. A file that lists no nameserver uses 127.0.0.1:53.
 pub fn parse_resolv_conf(path string) !ResolvConf {
 	content := os.read_file(path)!
 	mut servers := []string{}
@@ -98,7 +98,7 @@ pub fn parse_resolv_conf(path string) !ResolvConf {
 		}
 	}
 	if servers.len == 0 {
-		return error('no nameserver directive in ${path}')
+		servers << '127.0.0.1:53'
 	}
 	return ResolvConf{
 		servers:  servers
@@ -142,7 +142,8 @@ fn format_server(addr string) string {
 // query sends one question for `name` and `t`, and returns the whole response,
 // so that a caller can read the authority and additional sections or tell
 // NXDOMAIN from an empty answer. Each server is tried in order, `attempts`
-// times over; a truncated UDP response is retried over TCP.
+// times over. A truncated UDP response is retried over TCP. SERVFAIL and REFUSED
+// advance to the next server, retaining the last such reply if no server succeeds.
 pub fn (mut r Resolver) query(name string, t RecordType) !Message {
 	if r.servers.len == 0 {
 		return error('net.dns: no servers configured')
@@ -166,6 +167,7 @@ pub fn (mut r Resolver) query(name string, t RecordType) !Message {
 	}
 	query_bytes := encode(q)!
 
+	mut last_reply := ?Message(none)
 	mut last_err := error('net.dns: no attempts made')
 	attempts := if r.attempts < 1 { 1 } else { r.attempts }
 	for _ in 0 .. attempts {
@@ -174,9 +176,14 @@ pub fn (mut r Resolver) query(name string, t RecordType) !Message {
 				last_err = err
 				continue
 			}
+			if result.header.rcode in [.serv_fail, .refused] {
+				last_reply = result
+				continue
+			}
 			return result
 		}
 	}
+	if reply := last_reply { return reply }
 	return last_err
 }
 

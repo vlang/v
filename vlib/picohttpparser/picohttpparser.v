@@ -185,9 +185,12 @@ fn (mut r Request) phr_parse_request(buf_start &u8, buf_end &u8, mut pret Pret) 
 fn (mut r Request) parse_headers(buf_start &u8, buf_end &u8, mut pret Pret) &u8 {
 	mut buf := unsafe { buf_start }
 
-	mut i := 0
-
-	for i = r.num_headers; i < max_headers; i++ {
+	limit := if r.max_headers < 0 || r.max_headers > max_headers {
+		max_headers
+	} else {
+		r.max_headers
+	}
+	for i := r.num_headers; ; i++ {
 		// CHECK_EOF
 		if buf == buf_end {
 			pret.ret = -2
@@ -211,6 +214,14 @@ fn (mut r Request) parse_headers(buf_start &u8, buf_end &u8, mut pret Pret) &u8 
 		} else if *buf == `\n` {
 			unsafe { buf++ }
 			break
+		}
+
+		// The empty line that ends the headers does not consume a slot.
+		if i >= limit {
+			eprintln('Too many headers!')
+			pret.ret = -1
+			pret.err = 'error parsing request: too many headers!'
+			return unsafe { nil }
 		}
 
 		if !(*buf == ` ` || *buf == `\t`) {
@@ -280,14 +291,6 @@ fn (mut r Request) parse_headers(buf_start &u8, buf_end &u8, mut pret Pret) &u8 
 		unsafe {
 			buf += pret.ret
 		}
-	}
-
-	if i == max_headers {
-		// too many headers
-		eprintln('Too many headers!')
-		pret.ret = -1
-		pret.err = 'error parsing request: too many headers!'
-		return unsafe { nil }
 	}
 
 	pret.ret = unsafe { buf - buf_start }

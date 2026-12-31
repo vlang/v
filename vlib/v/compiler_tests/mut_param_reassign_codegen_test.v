@@ -1,28 +1,8 @@
-import json2
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn mut_param_reassign_fixture_dir() string {
-	dir := os.join_path(os.vtmp_dir(), 'v_mut_param_reassign_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
-	return dir
-}
-
-fn mut_param_reassign_run_good_with_c(name string, source string) (string, string) {
-	dir := mut_param_reassign_fixture_dir()
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	bin := os.join_path(dir, 'v_${name}')
-	src := bin + '.v'
-	os.write_file(src, source) or { panic(err) }
-	compile := os.exec([@VEXE, src, '-b', 'c', '-keepc', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-	c_source := os.read_file('${bin}.c') or { panic(err) }
-	return run.output.trim_space(), c_source
+	return testdir.create('v_mut_param_reassign') or { panic(err) }
 }
 
 struct MutParamReassignCase {
@@ -31,25 +11,30 @@ struct MutParamReassignCase {
 	expected string
 }
 
-struct MutParamReassignDiagnostic {
-	file     string
-	severity string
-	message  string
-}
-
 fn mut_param_reassign_write_module(dir string, module_name string, name string, source string) {
 	module_dir := os.join_path(dir, module_name)
-	os.mkdir(module_dir) or { panic(err) }
+	os.mkdir_all(module_dir) or { panic(err) }
 	os.write_file(os.join_path(module_dir, '${name}.v'), 'module ${module_name}\n\n' + source) or {
 		panic(err)
 	}
 }
 
-fn mut_param_reassign_run_good_batch(cases []MutParamReassignCase) {
-	dir := mut_param_reassign_fixture_dir()
-	defer { os.rmdir_all(dir) or {} }
+const mut_param_runtime_dir = mut_param_reassign_fixture_dir()
+
+fn testsuite_end() {
+	os.rmdir_all(mut_param_runtime_dir) or {}
+}
+
+// Build on first use so either runtime test can run independently.
+fn mut_param_runtime_binary() string {
+	dir := mut_param_runtime_dir
+	bin := os.join_path(dir, 'program') + $if windows { '.exe' } $else { '' }
+	if os.is_file(bin) {
+		return bin
+	}
+	cases := mut_param_runtime_cases()
 	mut imports := []string{cap: cases.len}
-	mut calls := []string{cap: cases.len}
+	mut calls := ["\t\t'pointer_slots' { check_pointer_slots() }"]
 	for i, case in cases {
 		module_name := 'fixture_${i}'
 		imports << 'import ${module_name}'
@@ -57,14 +42,19 @@ fn mut_param_reassign_run_good_batch(cases []MutParamReassignCase) {
 		source := case.source.replace_once('\nfn main()', '\npub fn exercise()')
 		mut_param_reassign_write_module(dir, module_name, case.name, source)
 	}
-	os.write_file(os.join_path(dir, 'main.v'), "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
+	os.write_file(os.join_path(dir, 'pointer.v'), mut_param_pointer_source) or { panic(err) }
+	os.write_file(os.join_path(dir, 'main.v'), "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
 		panic(err)
 	}
-	bin := os.join_path(dir, 'program')
 	compile := os.exec([@VEXE, '-b', 'c', '-o', bin, dir])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
-	for case in cases {
+	return bin
+}
+
+fn test_mut_param_reassign_runtime_cases() {
+	bin := mut_param_runtime_binary()
+	for case in mut_param_runtime_cases() {
 		run := os.exec([bin, case.name])
 		assert run.exit_code == 0, '${case.name}: ${run.output}'
 		assert run.output.trim_space() == case.expected, '${case.name}: expected `${case.expected}` in\n${run.output}'
@@ -83,26 +73,22 @@ fn mut_param_reassign_run_bad_batch(cases []MutParamReassignCase) {
 	os.write_file(os.join_path(dir, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n') or {
 		panic(err)
 	}
-	compile := os.exec([@VEXE, '-json-errors', '-b', 'c', '-o', os.join_path(dir, 'program'), dir])
+	compile := os.exec([@VEXE, '-nocolor', '-b', 'c', '-o', os.join_path(dir, 'program'), dir])
 	assert compile.exit_code != 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
 	mut errors := map[string][]string{}
 	for line in compile.output.split_into_lines() {
-		if !line.starts_with('{') {
-			continue
-		}
-		diagnostic := json2.decode[MutParamReassignDiagnostic](line) or { panic(err) }
-		if diagnostic.severity == 'error' {
-			errors[os.file_name(diagnostic.file)] << diagnostic.message
-		}
+		location, message := line.split_once(': error: ') or { continue }
+		file := location.all_before_last(':').all_before_last(':')
+		errors[os.file_name(file)] << message
 	}
 	for case in cases {
 		assert errors['${case.name}.v'].any(it.contains(case.expected)), '${case.name}: expected `${case.expected}` in\n${compile.output}'
 	}
 }
 
-fn test_mut_param_reassign_runtime_cases() {
-	mut_param_reassign_run_good_batch([
+fn mut_param_runtime_cases() []MutParamReassignCase {
+	return [
 		MutParamReassignCase{
 			name:     'mut_array_param_reassign'
 			source:   'fn replace(mut xs []int) {
@@ -426,11 +412,12 @@ fn main() {
 '
 			expected: '9'
 		},
-	])
+	]
 }
 
-fn test_mut_parameter_pointer_slots_and_forwarding_codegen() {
-	out, c_source := mut_param_reassign_run_good_with_c('mut_param_pointer_codegen', 'interface Reader {
+const mut_param_pointer_source = 'module main
+
+interface Reader {
 	read() int
 }
 
@@ -519,7 +506,7 @@ fn decode[T](mut value T, replacement T) {
 	replace(mut value, replacement)
 }
 
-fn main() {
+fn check_pointer_slots() {
 	check_pointer_slot_conversions()
 	mut animal := Animal(Dog{
 		name: "Rex"
@@ -529,8 +516,14 @@ fn main() {
 	}))
 	println(animal)
 }
-')
-	assert out == "62\nAnimal(Cat{\n    name: 'Tom'\n})"
+'
+
+fn test_mut_parameter_pointer_slots_and_forwarding_codegen() {
+	bin := mut_param_runtime_binary()
+	run := os.exec([bin, 'pointer_slots'])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == "62\nAnimal(Cat{\n    name: 'Tom'\n})"
+	c_source := os.read_file(bin + '.c')!
 	assert c_source.contains('i64 read_field(main__Item** item) {'), 'missing main__Item** signature'
 	assert !c_source.contains('i64 read_field(main__Item*** item) {'), 'found over-indirected main__Item*** signature'
 	read_field_c := c_source.all_after('i64 read_field(main__Item** item) {').all_before('\n}')

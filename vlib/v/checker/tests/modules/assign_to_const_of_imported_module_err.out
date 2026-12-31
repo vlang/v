@@ -1,0 +1,49 @@
+vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:10:2: error: cannot modify constant `config.size`
+    8 | 
+    9 | fn main() {
+   10 |     config.size = 3
+      |     ~~~~~~~~~~~
+   11 |     config.sides[0]++
+   12 |     config.sides << 3
+vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:11:2: error: cannot modify constant `config.sides`
+    9 | fn main() {
+   10 |     config.size = 3
+   11 |     config.sides[0]++
+      |     ~~~~~~~~~~~~
+   12 |     config.sides << 3
+   13 |     config.limits.size += 3
+vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:12:2: error: cannot modify constant `config.sides`
+   10 |     config.size = 3
+   11 |     config.sides[0]++
+   12 |     config.sides << 3
+      |     ~~~~~~~~~~~~
+   13 |     config.limits.size += 3
+   14 |     mut n := 0
+vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:13:2: error: cannot modify constant `config.limits`
+   11 |     config.sides[0]++
+   12 |     config.sides << 3
+   13 |     config.limits.size += 3
+      |     ~~~~~~~~~~~~~
+   14 |     mut n := 0
+   15 |     n, config.limits.size = 1, 2
+vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:15:5: error: cannot modify constant `config.limits`
+   13 |     config.limits.size += 3
+   14 |     mut n := 0
+   15 |     n, config.limits.size = 1, 2
+      |        ~~~~~~~~~~~~~
+   16 |     unsafe {
+   17 |         config.limits.sides[0] = 3
+vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:17:3: error: cannot modify constant `config.limits`
+   15 |     n, config.limits.size = 1, 2
+   16 |     unsafe {
+   17 |         config.limits.sides[0] = 3
+      |         ~~~~~~~~~~~~~
+   18 |     }
+   19 |     grow(mut config.limits)
+vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:19:11: error: `config.limits` is immutable, declare it with `mut` to make it mutable
+   17 |         config.limits.sides[0] = 3
+   18 |     }
+   19 |     grow(mut config.limits)
+      |              ~~~~~~~~~~~~~
+   20 |     println(n)
+   21 | }

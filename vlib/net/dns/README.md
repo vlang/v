@@ -27,13 +27,16 @@ fn main() {
 }
 ```
 
+TCP retries share a timeout across connecting, sending the query and reading the reply.
+
 ## Configuration
 
 `new_resolver` reads `/etc/resolv.conf`: its `nameserver` entries, and the `timeout:n` and
 `attempts:n` options. On Windows, except on 32-bit x86, it takes the DNS servers of the network
 adapters that are up, as `GetAdaptersAddresses` lists them, with the default timeout and
-attempts. Names are queried exactly as given. When the system lists no server, `new_resolver`
-returns an error, and the servers are set through `Resolver.servers`.
+attempts. Names are queried exactly as given. If a readable `resolv.conf` lists no nameserver,
+the resolver uses `127.0.0.1:53`. An unreadable file or a Windows adapter configuration with
+no DNS servers still returns an error. Use `Resolver.servers` to specify servers directly.
 
 Queries can also be sent over DNS-over-HTTPS (RFC 8484) by setting `Resolver.transport` to
 `&dns.HttpsTransport{}`. Its `url` field is the DoH endpoint (default

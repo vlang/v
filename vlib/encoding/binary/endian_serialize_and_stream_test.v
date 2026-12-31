@@ -1414,3 +1414,26 @@ fn test_decode_crafted_invalid_lengths() {
 	assert err_zero_map.contains('invalid map length')
 	assert c_zero_map.len == 0
 }
+
+struct NestedRows {
+	rows   [][]int
+	labels map[string][]string
+	bytes  map[int][]u8
+}
+
+fn test_nested_array_roundtrip() {
+	input := NestedRows{ rows: [[1, 2], []int{}, [3]], labels: {
+		'a': ['one', 'two']
+		'b': []string{}
+	}, bytes: {
+		1: [u8(1), 2]
+	} }
+	data := encode_binary(input)!
+	decoded := decode_binary[NestedRows](data)!
+	assert decoded.rows == input.rows
+	assert decoded.labels == input.labels
+	assert decoded.bytes == input.bytes
+	if _ := decode_binary[NestedRows](data[..data.len - 1]) {
+		assert false
+	}
+}

@@ -78,6 +78,9 @@ pub fn emit_codec(res &ResolvedFile) string {
 	e.w('module ${res.module}')
 	e.w('')
 	e.w('import encoding.protobuf')
+	if needs_float_bits(res) {
+		e.w('import math.bits as pb_bits')
+	}
 	e.w('')
 	for en in res.enums {
 		emit_enum(mut e, en)
@@ -89,6 +92,18 @@ pub fn emit_codec(res &ResolvedFile) string {
 		emit_map_functions(mut e, m)
 	}
 	return e.result()
+}
+
+fn needs_float_bits(res &ResolvedFile) bool {
+	for m in res.messages {
+		for f in m.fields {
+			if f.scalar in [.float32, .float64] && (f.kind == .map
+				|| (f.kind == .scalar && !f.is_repeated() && !f.has_explicit_presence())) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // emit_enum writes a V enum for a proto enum.
@@ -287,14 +302,18 @@ fn default_test(f Resolved, value string) string {
 		.text { '${value}.len > 0' }
 		.bytes { '${value}.len > 0' }
 		.enum { 'int(${value}) != 0' }
-		.scalar {
-			match f.scalar {
-				.boolean { value }
-				.float32, .float64 { '${value} != 0.0' }
-				else { '${value} != 0' }
-			}
-		}
+		.scalar { scalar_present(f.scalar, value) }
 		else { 'true' }
+	}
+}
+
+// Only positive zero has the default floating-point bit pattern in proto3.
+fn scalar_present(scalar protobuf.ProtoScalar, value string) string {
+	return match scalar {
+		.boolean { value }
+		.float32 { 'pb_bits.f32_bits(${value}) != 0' }
+		.float64 { 'pb_bits.f64_bits(${value}) != 0' }
+		else { '${value} != 0' }
 	}
 }
 

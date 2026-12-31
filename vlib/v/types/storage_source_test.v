@@ -980,8 +980,9 @@ mut:
 	value &Item
 }
 
-fn store(mut target PointerBox, value &Item) {
+fn store(mut target PointerBox, value &Item) string {
 	target.value = value
+	return value.text
 }
 
 fn main() {
@@ -989,8 +990,7 @@ fn main() {
 	mut box := PointerBox{
 		value: unsafe { nil }
 	}
-	store(mut box, &item)
-	_ = [item].map(it.text)
+	_ = [item].map(store(mut box, &it))
 	_ = box
 }
 ') or { panic(err) }
@@ -1020,4 +1020,321 @@ fn main() {
 	tc.prepare_callback_param_flows(map[string]bool{})
 	a.nodes[store_write] = flat.Node{}
 	assert tc.call_param_storage_source_params(store_call, 0) == [1]
+}
+
+fn test_prepared_param_storage_sources_cover_only_array_map_arguments() {
+	path := os.join_path(os.vtmp_dir(), 'v_prepared_param_storage_scope_${os.getpid()}.v')
+	os.write_file(path, 'module main
+
+struct Item {
+	text string
+}
+
+struct Box {
+mut:
+	value &Item
+}
+
+fn keep_in_arg(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_literal(mut target Box, value Item) string {
+	target.value = &value
+	return value.text
+}
+
+fn keep_in_nested(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_chained(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_receiver(mut target Box, value &Item) []Item {
+	target.value = value
+	return [*value]
+}
+
+fn keep_in_wrapped(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_printed(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_closure(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_second(mut count Item, mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn (mut target Box) keep_in_method(value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_const(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_global(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_field(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+const const_texts = [Item{}].map(fn (x Item) string {
+	mut target := Box{
+		value: unsafe { nil }
+	}
+	return keep_in_const(mut target, &x)
+})
+
+__global global_texts = [Item{}].map(fn (x Item) string {
+	mut target := Box{
+		value: unsafe { nil }
+	}
+	return keep_in_global(mut target, &x)
+})
+
+struct Defaults {
+	texts []string = [Item{}].map(fn (x Item) string {
+		mut target := Box{
+			value: unsafe { nil }
+		}
+		return keep_in_field(mut target, &x)
+	})
+}
+
+fn keep_in_filter(mut target Box, value &Item) bool {
+	target.value = value
+	return true
+}
+
+fn keep_before(mut target Box, value &Item) {
+	target.value = value
+}
+
+fn keep_after(mut target Box, value &Item) {
+	target.value = value
+}
+
+fn main() {
+	item := Item{}
+	mut box := Box{
+		value: unsafe { nil }
+	}
+	keep_before(mut box, &item)
+	_ = [item].map(keep_in_arg(mut box, &it))
+	_ = [item].map(keep_in_arg(mut box, &it))
+	_ = [item].map(keep_in_wrapped(mut box, &it).to_upper())
+	println([item].map(keep_in_printed(mut box, &it)))
+	closure := fn [mut box, item] () []string {
+		return [item].map(keep_in_closure(mut box, &it))
+	}
+	_ = closure()
+	mut count := Item{}
+	_ = [item].map(keep_in_second(mut count, mut box, &it))
+	_ = [item].map(box.keep_in_method(&it))
+	_ = [item].map(fn [mut box] (x Item) string {
+		return keep_in_literal(mut box, x)
+	})
+	_ = [[item]].map(it.map(keep_in_nested(mut box, &it)))
+	_ = [item].map(keep_in_chained(mut box, &it)).map(it.len)
+	_ = keep_in_receiver(mut box, &item).map(it.text)
+	_ = [item].filter(keep_in_filter(mut box, &it))
+	keep_after(mut box, &item)
+}
+') or { panic(err) }
+	defer {
+		os.rm(path) or {}
+	}
+	mut p := parser.Parser.new(pref.new_preferences())
+	mut a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := TypeChecker.new(a)
+	tc.enable_globals = true
+	tc.collect(a)
+	_ = tc.check_semantics_opt(false)
+	assert tc.errors.len == 0, tc.errors.str()
+	tc.prepare_callback_param_flows(map[string]bool{})
+	// Only the `.map()` arguments are lowered with these summaries. Computing one for every
+	// other callee can take exponential time in a group of functions that call each other.
+	mut recorded := map[string]map[int][]int{}
+	for i, node in a.nodes {
+		if node.kind == .fn_decl && i in tc.callback_param_flows.storage_sources {
+			recorded[node.value] = tc.callback_param_flows.storage_sources[i].clone()
+		}
+	}
+	assert recorded == {
+		'keep_in_arg':        {
+			0: [1]
+		}
+		'keep_in_chained':    {
+			0: [1]
+		}
+		'keep_in_closure':    {
+			0: [1]
+		}
+		'keep_in_const':      {
+			0: [1]
+		}
+		'keep_in_field':      {
+			0: [1]
+		}
+		'keep_in_global':     {
+			0: [1]
+		}
+		'keep_in_literal':    {
+			0: [1]
+		}
+		'Box.keep_in_method': {
+			0: [1]
+		}
+		'keep_in_nested':     {
+			0: [1]
+		}
+		'keep_in_printed':    {
+			0: [1]
+		}
+		'keep_in_second':     {
+			0: []int{}
+			1: [2]
+		}
+		'keep_in_wrapped':    {
+			0: [1]
+		}
+	}
+}
+
+// Transform lowers the top-level statements of a script too. Each row has its own callee, in
+// one `.map()` argument, behind a different kind of node.
+fn test_prepared_param_storage_sources_cover_top_level_statements() {
+	rows := {
+		'keep_assigned':     'names := [item].map(keep_assigned(mut box, &it))'
+		'keep_printed':      'println([item].map(keep_printed(mut box, &it)))'
+		'keep_in_if':        'if item.text.len == 0 {\n\tprintln([item].map(keep_in_if(mut box, &it)))\n}'
+		'keep_in_block':     '{\n\tprintln([item].map(keep_in_block(mut box, &it)))\n}'
+		'keep_in_for':       'for _ in 0 .. 1 {\n\tprintln([item].map(keep_in_for(mut box, &it)))\n}'
+		'keep_in_match':     'match item.text {\n\t"" { println([item].map(keep_in_match(mut box, &it))) }\n\telse {}\n}'
+		'keep_in_comptime':  '\$if !foo ? {\n\tprintln([item].map(keep_in_comptime(mut box, &it)))\n}'
+		'keep_in_or':        'println(maybe() or { [item].map(keep_in_or(mut box, &it))[0] })'
+		'keep_in_index':     'println([item].map(keep_in_index(mut box, &it))[0])'
+		'keep_in_defer':     'defer {\n\tprintln([item].map(keep_in_defer(mut box, &it)))\n}'
+		'keep_in_return':    'texts := fn [mut box, item] () []string {\n\treturn [item].map(keep_in_return(mut box, &it))\n}'
+		'keep_as_argument':  'println([item].map(same(keep_as_argument(mut box, &it))))'
+		'keep_in_infix':     'println([item].map(keep_in_infix(mut box, &it) + "x"))'
+		'keep_in_selector':  'println([item].map(keep_in_selector(mut box, &it).len))'
+		'keep_in_array':     'println([item].map([keep_in_array(mut box, &it)]))'
+		'keep_in_struct':    'println([item].map(Item{ text: keep_in_struct(mut box, &it) }))'
+		'keep_in_branch':    'println([item].map(if it.text == "" { keep_in_branch(mut box, &it) } else { "" }))'
+		'keep_in_match_arm': 'println([item].map(match it.text { "" { keep_in_match_arm(mut box, &it) } else { "" } }))'
+		'keep_in_fallback':  'println([item].map(maybe() or { keep_in_fallback(mut box, &it) }))'
+	}
+	mut source := 'module main
+
+struct Item {
+	text string
+}
+
+struct Box {
+mut:
+	value &Item = unsafe { nil }
+}
+
+fn same(text string) string {
+	return text
+}
+
+fn maybe() ?string {
+	return none
+}
+
+fn keep_in_anon(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+struct Outer {
+	inner struct {
+		texts []string = [Item{}].map(fn (x Item) string {
+			mut target := Box{}
+			return keep_in_anon(mut target, &x)
+		})
+	}
+}
+
+fn keep_unmapped(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_unused_function(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn unused_function(mut box Box, item Item) {
+	println([item].map(keep_in_unused_function(mut box, &it)))
+}
+'
+	for name, _ in rows {
+		source += '\nfn ${name}(mut target Box, value &Item) string {\n\ttarget.value = value\n\treturn value.text\n}\n'
+	}
+	source += '\nitem := Item{}\nmut box := Box{}\nprintln(keep_unmapped(mut box, &item))\n'
+	for _, statement in rows {
+		source += '${statement}\n'
+	}
+	path := os.join_path(os.vtmp_dir(), 'v_prepared_top_level_storage_${os.getpid()}.v')
+	os.write_file(path, source) or { panic(err) }
+	defer {
+		os.rm(path) or {}
+	}
+	mut p := parser.Parser.new(pref.new_preferences())
+	mut a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := TypeChecker.new(a)
+	tc.collect(a)
+	_ = tc.check_semantics_opt(false)
+	assert tc.errors.len == 0, tc.errors.str()
+	// No function is used, so only the code outside functions is searched.
+	tc.prepare_callback_param_flows({
+		'no_such_function': true
+	})
+	mut recorded := map[string]map[int][]int{}
+	for i, node in a.nodes {
+		if node.kind == .fn_decl && i in tc.callback_param_flows.storage_sources {
+			recorded[node.value] = tc.callback_param_flows.storage_sources[i].clone()
+		}
+	}
+	mut expected := map[string]map[int][]int{}
+	for name, _ in rows {
+		expected[name] = {
+			0: [1]
+		}
+	}
+	expected['keep_in_anon'] = {
+		0: [1]
+	}
+	// These two are called in a `.map()` argument as well, and have no `mut` parameter.
+	expected['maybe'] = map[int][]int{}
+	expected['same'] = map[int][]int{}
+	assert recorded == expected
 }

@@ -1,6 +1,14 @@
 import os
 
-const shared_locals_vexe = @VEXE
+const shared_locals_root = os.join_path(os.vtmp_dir(), 'shared_array_locals_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.mkdir(shared_locals_root) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(shared_locals_root) or {}
+}
 
 const shared_locals_aliases_module = "module aliases
 
@@ -27,21 +35,19 @@ pub fn make() WrappedNames {
 }
 "
 
-fn shared_locals_run(name string, files map[string]string) string {
-	root := os.join_path(os.vtmp_dir(), 'shared_array_locals_${name}_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	defer {
-		os.rmdir_all(root) or {}
+fn shared_locals_run(project string, files map[string]string, args ...string) !string {
+	root := os.join_path(shared_locals_root, project)
+	bin := os.join_path(root, 'main_bin' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		for rel, source in files {
+			path := os.join_path(root, rel)
+			os.mkdir_all(os.dir(path))!
+			os.write_file(path, source)!
+		}
+		compile := os.exec([@VEXE, '-nocache', '-o', bin, os.join_path(root, 'main.v')])
+		assert compile.exit_code == 0, compile.output
 	}
-	for rel, source in files {
-		path := os.join_path(root, rel)
-		os.mkdir_all(os.dir(path)) or { panic(err) }
-		os.write_file(path, source) or { panic(err) }
-	}
-	bin := os.join_path(root, 'main_bin')
-	compile := os.exec([shared_locals_vexe, '-o', bin, os.join_path(root, 'main.v')])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin])
+	run := os.exec([bin, ...args])
 	assert run.exit_code == 0, run.output
 	return run.output.trim_space()
 }
@@ -97,18 +103,46 @@ fn main() {
 	println(items.len)
 }
 '
-	})
+	})!
 	assert out.split_into_lines() == ['2', '3', '3', '4', '4', '1']
 }
 
 // An element type spelled through an import alias names the same lock wrapper in every
 // function, and the methods that the alias inherits from another alias are called on it.
 fn test_shared_elements_of_an_imported_alias() {
-	out := shared_locals_run('alias', {
-		'aliases/aliases.v': shared_locals_aliases_module
-		'main.v':            'module main
+	out := shared_locals_run('alias_cases', shared_locals_alias_files, 'alias')!
+	assert out.split_into_lines() == ['first', 'mutated', 'mutated', 'first', 'mutated', 'mutated']
+}
+
+// `type WrappedNames = Names` inherits `Names.clone()`. It wins over the array's builtin
+// `clone()` for an index or a dereference too, not only for a variable.
+fn test_methods_inherited_through_another_alias() {
+	out := shared_locals_run('alias_cases', shared_locals_alias_files, 'inherited')!
+	assert out.split_into_lines() == ['first', 'first', 'first', 'first']
+}
+
+// The plain program must trigger the implicit sync import without any shared
+// fields. Only the two alias cases can share this build.
+const shared_locals_alias_files = {
+	'aliases/aliases.v':     shared_locals_aliases_module
+	'inherited/inherited.v': 'module inherited
+
+import aliases
+
+pub fn exercise() {
+	names := aliases.make()
+	p := &names
+	arr := [aliases.make()]
+	println(names.clone()[0].name)
+	println(arr[0].clone()[0].name)
+	println(p.clone()[0].name)
+	println((*p).clone()[0].name)
+}
+'
+	'main.v':                'module main
 
 import aliases as renamed
+import inherited
 
 struct Items {
 mut:
@@ -126,7 +160,7 @@ fn read(items []shared renamed.WrappedNames) string {
 	return ""
 }
 
-fn main() {
+fn shared_elements() {
 	mut items := []shared renamed.WrappedNames{}
 	items << renamed.make()
 	rlock items[0] {
@@ -156,30 +190,13 @@ fn main() {
 		println((holders["primary"]).values.clone()[0].name)
 	}
 }
-'
-	})
-	assert out.split_into_lines() == ['first', 'mutated', 'mutated', 'first', 'mutated', 'mutated']
-}
-
-// `type WrappedNames = Names` inherits `Names.clone()`. It wins over the array's builtin
-// `clone()` for an index or a dereference too, not only for a variable.
-fn test_methods_inherited_through_another_alias() {
-	out := shared_locals_run('inherited', {
-		'aliases/aliases.v': shared_locals_aliases_module
-		'main.v':            'module main
-
-import aliases
 
 fn main() {
-	names := aliases.make()
-	p := &names
-	arr := [aliases.make()]
-	println(names.clone()[0].name)
-	println(arr[0].clone()[0].name)
-	println(p.clone()[0].name)
-	println((*p).clone()[0].name)
+	match arguments()[1] {
+		"alias" { shared_elements() }
+		"inherited" { inherited.exercise() }
+		else { panic("unknown alias case") }
+	}
 }
 '
-	})
-	assert out.split_into_lines() == ['first', 'first', 'first', 'first']
 }

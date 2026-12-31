@@ -84,7 +84,7 @@ fn init_vcs_info() !map[VCS]VCSInfo {
 				// Detached checkouts use an explicit fetch/checkout in update_module.
 				update:   [['pull', '--ff-only', '--recurse-submodules']]
 				path:     '-C'
-				outdated: ['fetch', 'rev-parse @', 'rev-parse @{u}']
+				outdated: ['fetch', 'rev-list -1 HEAD..@{u}']
 			}
 		}
 		VCS.hg:  VCSInfo{

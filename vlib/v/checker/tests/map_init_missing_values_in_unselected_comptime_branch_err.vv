@@ -1,0 +1,11 @@
+fn main() {
+	$if int is string {
+		ages := {
+			'ana'
+			'eva'
+		}
+		println(ages)
+	} $else {
+		println('int')
+	}
+}

@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_direct_filelock_c_helpers_emit_inline_runtime_defs() {
-	root := os.join_path(os.vtmp_dir(), 'v_filelock_helpers_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_filelock_helpers')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'v_filelock_helpers_input.v')
 	os.write_file(src, 'module main
