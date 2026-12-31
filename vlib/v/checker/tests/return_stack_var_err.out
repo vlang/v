@@ -1,7 +1,7 @@
-vlib/v/checker/tests/return_stack_var_err.vv:26:12: error: `s` cannot be returned outside `unsafe` blocks as it might refer to an object stored on stack. Consider declaring `s` mutable.
+vlib/v/checker/tests/return_stack_var_err.vv:26:11: error: `s` is a by-value `for` loop variable, so `&s` refers to the iteration copy and cannot be returned. Iterate by reference and return the element (`for s in &items { ... return s }`), or return `&items[i]` from an index loop.
    24 |     for s in students {
    25 |         if s.name == 'Amy' {
    26 |             return &s
-      |                     ^
+      |                    ~~
    27 |         }
    28 |     }

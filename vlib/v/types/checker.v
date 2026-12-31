@@ -880,28 +880,32 @@ mut:
 	// Cached at node_id assignment: should_diagnose consults this per node,
 	// and deriving it re-parsed the function name on every call.
 	concrete_generic_receiver_specialization bool
-	mut_param_base_types                     map[string]Type
-	mut_param_owners                         map[string]ScopeBindingOwner
-	value_param_owners                       map[string]ScopeBindingOwner
-	mut_local_owners                         map[string]ScopeBindingOwner
-	closure_copy_owners                      map[string]ScopeBindingOwner
-	captured_interface_value_patterns        map[string]bool
-	shared_owners                            map[string][]ScopeBindingOwner
-	shared_array_owners                      map[string][]ScopeBindingOwner
-	locked_shared_names                      map[string]int
-	locked_shared_modes                      map[string][]u8
-	locked_shared_base_names                 map[string]string
-	pointer_binding_value_keys               map[string][]string
-	immutable_reference_aliases              map[string]bool
-	fresh_map_fields                         map[string]FreshMapField
-	unsafe_reference_alias_owners            map[string]bool
-	unsafe_alias_break_states                [][]map[string]bool
-	pointer_alias_break_states               [][]map[string][]string
-	pointer_alias_continue_states            [][]map[string][]string
-	pointer_alias_goto_states                map[string][]map[string][]string
-	pointer_alias_backward_goto_targets      map[string]bool
-	closure_forbidden_captures               map[string]bool
-	local_decl_rhs_by_name                   map[string][]LocalDeclRhs
+	// byvalue_loop_binding_owners holds the exact scope bindings of by-value `for`
+	// loop variables (indices, keys, copies of elements), whose address cannot
+	// outlive the iteration.
+	byvalue_loop_binding_owners         map[string][]ScopeBindingOwner
+	mut_param_base_types                map[string]Type
+	mut_param_owners                    map[string]ScopeBindingOwner
+	value_param_owners                  map[string]ScopeBindingOwner
+	mut_local_owners                    map[string]ScopeBindingOwner
+	closure_copy_owners                 map[string]ScopeBindingOwner
+	captured_interface_value_patterns   map[string]bool
+	shared_owners                       map[string][]ScopeBindingOwner
+	shared_array_owners                 map[string][]ScopeBindingOwner
+	locked_shared_names                 map[string]int
+	locked_shared_modes                 map[string][]u8
+	locked_shared_base_names            map[string]string
+	pointer_binding_value_keys          map[string][]string
+	immutable_reference_aliases         map[string]bool
+	fresh_map_fields                    map[string]FreshMapField
+	unsafe_reference_alias_owners       map[string]bool
+	unsafe_alias_break_states           [][]map[string]bool
+	pointer_alias_break_states          [][]map[string][]string
+	pointer_alias_continue_states       [][]map[string][]string
+	pointer_alias_goto_states           map[string][]map[string][]string
+	pointer_alias_backward_goto_targets map[string]bool
+	closure_forbidden_captures          map[string]bool
+	local_decl_rhs_by_name              map[string][]LocalDeclRhs
 	// prealloc/arena scope epoch lint state
 	scope_alloc_locals               map[string]int // local name -> allocation epoch
 	scope_epoch_stack                []int          // open allocation epochs, innermost last
@@ -945,6 +949,7 @@ fn (mut ctx FunctionCheckContext) reset_for_sibling_check() {
 	ctx.capturing_fn_literal_locals.clear()
 	ctx.capturing_fn_literal_local_owners.clear()
 	ctx.capturing_fn_literal_local_depth.clear()
+	ctx.byvalue_loop_binding_owners.clear()
 	ctx.mut_param_base_types.clear()
 	ctx.mut_param_owners.clear()
 	ctx.value_param_owners.clear()
@@ -1023,6 +1028,7 @@ fn clone_function_check_context(src FunctionCheckContext) FunctionCheckContext {
 		node_id:                                  src.node_id
 		concrete_generic_receiver_specialization: src.concrete_generic_receiver_specialization
 		mut_param_base_types:                     src.mut_param_base_types.clone()
+		byvalue_loop_binding_owners:              clone_scope_binding_owner_map(src.byvalue_loop_binding_owners)
 		mut_param_owners:                         src.mut_param_owners.clone()
 		value_param_owners:                       src.value_param_owners.clone()
 		mut_local_owners:                         src.mut_local_owners.clone()
@@ -11939,7 +11945,7 @@ fn (mut tc TypeChecker) annotate_for_in(_id flat.NodeId, node flat.Node) {
 	has_val := int(val_id) >= 0
 	saved_binding := tc.save_for_in_binding(node.op == .amp, if has_val { val_id } else { key_id })
 	if header == 4 {
-		tc.insert_loop_var(key_id, tc.range_loop_var_type(container_id, tc.a.child(&node, 3)))
+		tc.insert_byvalue_loop_var(key_id, tc.range_loop_var_type(container_id, tc.a.child(&node, 3)))
 		tc.annotate_node(tc.a.child(&node, 3))
 	} else {
 		clean := tc.for_in_iterable_type(container_id)
@@ -11958,7 +11964,7 @@ fn (mut tc TypeChecker) annotate_for_in(_id flat.NodeId, node flat.Node) {
 		} else {
 			container := tc.a.nodes[int(container_id)]
 			if container.kind == .range {
-				tc.insert_loop_var(key_id, tc.range_loop_var_type(tc.a.child(&container, 0), tc.a.child(&container, 1)))
+				tc.insert_byvalue_loop_var(key_id, tc.range_loop_var_type(tc.a.child(&container, 0), tc.a.child(&container, 1)))
 			} else {
 				// Annotation also walks deferred generic branches such as
 				// `$if T is $array { for value in data { ... } }`. The source template's
@@ -12302,9 +12308,9 @@ fn (mut tc TypeChecker) insert_mut_loop_var(id flat.NodeId, typ Type) {
 	tc.insert_mut_loop_var_with_source(id, typ, false)
 }
 
-fn (mut tc TypeChecker) insert_mut_loop_var_with_source(id flat.NodeId, typ Type, source_yields_ref bool) {
+fn (mut tc TypeChecker) insert_mut_loop_var_with_source(id flat.NodeId, typ Type, source_yields_ref bool) ScopeBindingOwner {
 	owner := tc.insert_loop_var(id, typ)
-	v := *(tc.binding_ident(id) or { return })
+	v := *(tc.binding_ident(id) or { return owner })
 	tc.prepare_mut_local_owner_write()
 	tc.fn_context.mut_local_owners[v.value] = owner
 	if typ is Pointer && !source_yields_ref {
@@ -12312,6 +12318,7 @@ fn (mut tc TypeChecker) insert_mut_loop_var_with_source(id flat.NodeId, typ Type
 	} else {
 		tc.fn_context.mut_param_base_types.delete(v.value)
 	}
+	return owner
 }
 
 // mark_reference_element records that the element which the `for mut` variable of `node` holds,
@@ -12333,15 +12340,56 @@ fn (mut tc TypeChecker) mark_reference_element(node &flat.Node, elem_type &Type)
 }
 
 fn (mut tc TypeChecker) insert_for_in_bindings(key_id flat.NodeId, val_id flat.NodeId, key_type Type, elem_type Type, is_mut bool, source_yields_ref bool) {
+	tc.insert_for_in_bindings_with_iteration(key_id, val_id, key_type, elem_type, is_mut,
+		source_yields_ref, false)
+}
+
+// insert_for_in_bindings_with_iteration declares the loop variables of a
+// `for in`. A custom iterator's `next()` returns a fresh value, so even a
+// `mut` binding is a copy of that value, not a reference to the container's
+// element; `mut_binding_is_copy` records that for the returned-address check.
+fn (mut tc TypeChecker) insert_for_in_bindings_with_iteration(key_id flat.NodeId, val_id flat.NodeId, key_type Type, elem_type Type, is_mut bool, source_yields_ref bool, mut_binding_is_copy bool) {
 	if int(val_id) >= 0 {
-		tc.insert_loop_var(key_id, key_type)
+		tc.insert_byvalue_loop_var(key_id, key_type)
 	}
 	binding_id := if int(val_id) >= 0 { val_id } else { key_id }
 	if is_mut {
-		tc.insert_mut_loop_var_with_source(binding_id, elem_type, source_yields_ref)
+		owner := tc.insert_mut_loop_var_with_source(binding_id, elem_type, source_yields_ref)
+		if mut_binding_is_copy {
+			tc.mark_byvalue_loop_binding(binding_id, owner)
+		}
 	} else {
-		tc.insert_loop_var(binding_id, elem_type)
+		tc.insert_byvalue_loop_var(binding_id, elem_type)
 	}
+}
+
+// insert_byvalue_loop_var declares a by-value loop variable and records its
+// exact binding so a returned `&name` can be rejected.
+fn (mut tc TypeChecker) insert_byvalue_loop_var(id flat.NodeId, typ Type) ScopeBindingOwner {
+	owner := tc.insert_loop_var(id, typ)
+	tc.mark_byvalue_loop_binding(id, owner)
+	return owner
+}
+
+// mark_byvalue_loop_binding records the exact scope binding of a by-value `for`
+// loop variable. Returning the address of such a binding returns the address
+// of the iteration's copy, not of the iterated element.
+fn (mut tc TypeChecker) mark_byvalue_loop_binding(id flat.NodeId, owner ScopeBindingOwner) {
+	binding := tc.binding_ident(id) or { return }
+	if binding.value.len == 0 || owner.storage_key().len == 0 {
+		return
+	}
+	add_binding_owner(mut tc.fn_context.byvalue_loop_binding_owners, binding.value, owner)
+}
+
+// current_binding_is_byvalue_loop_var reports whether `name` currently names a
+// by-value `for` loop variable, not a shadowing local.
+fn (tc &TypeChecker) current_binding_is_byvalue_loop_var(name string) bool {
+	if name == '' || tc.cur_scope == unsafe { nil } {
+		return false
+	}
+	owners := tc.fn_context.byvalue_loop_binding_owners[name] or { return false }
+	return tc.current_binding_in(name, owners)
 }
 
 fn for_in_array_element(typ Type) ?Type {

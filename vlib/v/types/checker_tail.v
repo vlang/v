@@ -3483,6 +3483,17 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		}
 		return
 	}
+	// A returned `&loop_var` of a by-value `for` binding refers to the iteration copy,
+	// in every return form (plain, `unsafe { &x }`, `&x.field`, Option/Result, and
+	// multi-return slots). Report it before the type checks that would otherwise accept
+	// the pointer after heap-promoting the copy, which leaked under `-gc none`.
+	for child_id in tc.a.children_of(&node) {
+		loop_var := tc.returned_byvalue_loop_var_address(child_id)
+		if loop_var.len > 0 {
+			tc.record_error_at(.return_mismatch, '`${loop_var}` is a by-value `for` loop variable, so `&${loop_var}` refers to the iteration copy and cannot be returned. Iterate by reference and return the element (`for ${loop_var} in &items { ... return ${loop_var} }`), or return `&items[i]` from an index loop.', child_id, tc.a.node(child_id).pos)
+			return
+		}
+	}
 	if node.children_count == 0 {
 		if type_allows_implicit_return(expected) {
 			$if ownership ? {
@@ -3610,19 +3621,6 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 			return
 		}
 		child := tc.a.node(child_id)
-		if child.kind == .prefix && child.op == .amp && child.children_count > 0
-			&& tc.unsafe_depth == 0 {
-			value_id := tc.a.child(child, 0)
-			value := tc.a.node(value_id)
-			if value.kind == .ident && value.value.len > 0
-				&& tc.cur_scope.lookup_owner_id(value.name_id()) != none
-				&& !tc.ident_is_mutable_lvalue(value.value)
-				&& tc.current_fn_has_for_in_binding(value.value) {
-				tc.check_node(child_id)
-				tc.record_error_at(.return_mismatch, '`${value.value}` cannot be returned outside `unsafe` blocks as it might refer to an object stored on stack. Consider declaring `${value.value}` mutable.', value_id, value.pos)
-				return
-			}
-		}
 		if child.kind == .ident && tc.unsafe_depth == 0 && unalias_type(expected) is Pointer
 			&& child.value in tc.fn_context.mut_param_base_types
 			&& !tc.current_fn_param_is_explicit_mut_pointer(child.value)
@@ -4012,27 +4010,64 @@ fn (tc &TypeChecker) raw_return_match_tail_type(id flat.NodeId) Type {
 	return tc.resolve_type(id)
 }
 
-fn (tc &TypeChecker) current_fn_has_for_in_binding(name string) bool {
-	fn_id := flat.NodeId(tc.fn_context.node_id)
-	if !tc.valid_node_id(fn_id) {
-		return false
+// returned_byvalue_loop_var_address returns the name of the by-value `for` loop
+// variable when `id` is `&name`, `unsafe { &name }`, or `&name.field` of the
+// current iteration's copy. Its address cannot leave the function, even from an
+// `unsafe` block: the next iteration or the return overwrites the copy. The
+// check compares the exact scope binding, so a shadowing local with the same
+// name is not rejected.
+fn (tc &TypeChecker) returned_byvalue_loop_var_address(id flat.NodeId) string {
+	node := tc.checked_node(id) or { return '' }
+	if node.kind == .paren {
+		if node.children_count == 1 {
+			return tc.returned_byvalue_loop_var_address(tc.a.child(node, 0))
+		}
+		return ''
 	}
-	mut stack := []flat.NodeId{}
-	stack << fn_id
-	for stack.len > 0 {
-		id := stack.pop()
-		node := tc.a.node(id)
-		if node.kind == .for_in_stmt {
-			for i in 0 .. int_min(2, node.children_count) {
-				binding := tc.a.child_node(node, i)
-				if binding.kind == .ident && binding.value == name {
-					return true
+	if node.kind == .block {
+		if node.children_count > 0 && (node.value == 'unsafe' || !tc.is_statement_node(id)) {
+			return tc.returned_byvalue_loop_var_address(tc.branch_tail_expr_id(id))
+		}
+		return ''
+	}
+	if node.kind == .if_expr {
+		for i in 1 .. node.children_count {
+			branch_id := tc.a.child(node, i)
+			branch := tc.a.node(branch_id)
+			if branch.kind == .block || branch.kind == .if_expr {
+				found := tc.returned_byvalue_loop_var_address(tc.branch_tail_expr_id(branch_id))
+				if found.len > 0 {
+					return found
 				}
 			}
 		}
-		stack << tc.a.children_of(node)
+		return ''
 	}
-	return false
+	if node.kind == .match_stmt {
+		for i in 1 .. node.children_count {
+			branch_id := tc.a.child(node, i)
+			branch := tc.a.node(branch_id)
+			if branch.kind == .match_branch && branch.children_count > 0 {
+				found := tc.returned_byvalue_loop_var_address(tc.branch_tail_expr_id(branch_id))
+				if found.len > 0 {
+					return found
+				}
+			}
+		}
+		return ''
+	}
+	if node.kind != .prefix || node.op != .amp || node.children_count != 1 {
+		return ''
+	}
+	root_id := tc.lvalue_root_ident(tc.a.child(node, 0)) or { return '' }
+	root := tc.a.node(root_id)
+	if root.kind != .ident || root.value.len == 0 {
+		return ''
+	}
+	if !tc.current_binding_is_byvalue_loop_var(root.value) {
+		return ''
+	}
+	return root.value
 }
 
 fn (tc &TypeChecker) return_value_void_tail(id flat.NodeId) ?flat.NodeId {

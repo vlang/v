@@ -16125,7 +16125,7 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 			tc.check_node(range_end_id)
 		}
 		tc.check_for_in_range_types(container_id, range_end_id)
-		tc.insert_loop_var(key_id, tc.range_loop_var_type(container_id, range_end_id))
+		tc.insert_byvalue_loop_var(key_id, tc.range_loop_var_type(container_id, range_end_id))
 	} else {
 		raw_container_type := unalias_type(unwrap_pointer(tc.resolve_type(container_id)))
 		raw_container_name := tc.resolve_type(container_id).name()
@@ -16144,14 +16144,14 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 		source_yields_ref := tc.for_in_iterable_yields_ref(container_id)
 		yields_ref := node.op == .amp || source_yields_ref
 		if same_low && container_node.kind == .range {
-			tc.insert_loop_var(key_id, builtin_int_type)
+			tc.insert_byvalue_loop_var(key_id, builtin_int_type)
 		} else if same_low {
 			if has_val {
 				tc.record_value_error(.cannot_index, 'for in: cannot index `int`', container_id)
-				tc.insert_loop_var(key_id, builtin_int_type)
-				tc.insert_loop_var(val_id, builtin_void_type)
+				tc.insert_byvalue_loop_var(key_id, builtin_int_type)
+				tc.insert_byvalue_loop_var(val_id, builtin_void_type)
 			} else {
-				tc.insert_loop_var(key_id, builtin_void_type)
+				tc.insert_byvalue_loop_var(key_id, builtin_void_type)
 			}
 		} else if array_elem := for_in_array_element(clean) {
 			tc.check_for_in_mutable_container(node, key_id, val_id, container_id, clean)
@@ -16184,14 +16184,14 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 			if unalias_type(elem_type) is MultiReturn {
 				tc.record_error_at(.cannot_index, 'iterator method `next()` must not return multiple values', container_id, container_node.pos)
 			}
-			tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, elem_type, node.op == .amp, false)
+			tc.insert_for_in_bindings_with_iteration(key_id, val_id, builtin_int_type, elem_type, node.op == .amp, false, node.op == .amp)
 		} else {
 			container := tc.a.nodes[int(container_id)]
 			if container.kind == .range {
 				if same_low || same_high {
-					tc.insert_loop_var(key_id, builtin_int_type)
+					tc.insert_byvalue_loop_var(key_id, builtin_int_type)
 				} else {
-					tc.insert_loop_var(key_id, tc.range_loop_var_type(tc.a.child(&container, 0), tc.a.child(&container, 1)))
+					tc.insert_byvalue_loop_var(key_id, tc.range_loop_var_type(tc.a.child(&container, 0), tc.a.child(&container, 1)))
 				}
 			} else if is_unresolved_name_type(clean) {
 				// The container did not resolve, and neither do the values it holds.
