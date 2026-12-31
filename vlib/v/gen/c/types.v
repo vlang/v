@@ -1896,7 +1896,8 @@ fn (mut g FlatGen) collect_concrete_optional_typedef_type(t types.Type) {
 			g.collect_concrete_optional_typedef_type(t.base_type)
 		}
 		types.FnType {
-			g.resolve_fn_ptr_type(g.fn_ptr_type_key(t))
+			// Reserve the name for optional payloads without marking unused signatures as used.
+			g.register_fn_ptr_type(g.fn_ptr_type_key(t))
 			for parameter in t.params {
 				param := parameter.typ
 				g.collect_concrete_optional_typedef_type(param)
