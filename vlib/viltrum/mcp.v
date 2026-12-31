@@ -37,6 +37,7 @@ fn (mut n McpNumber) from_json_number(raw string) ! {
 	n.raw = raw
 }
 
+// register_mcp_tools exposes annotated controller methods and propagates handler errors.
 pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 	$for method in A.methods {
 		$for attr in method.attributes {
@@ -95,7 +96,11 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 				}
 				schema.write_string(']}')
 				tool_name := if attr.name != '' { attr.name } else { method.name }
-				tool_description := if attr.description != '' { attr.description } else { attr.value }
+				tool_description := if attr.description != '' {
+					attr.description
+				} else {
+					attr.value
+				}
 				tool := mcp.Tool{
 					name:         tool_name
 					title:        attr.title
@@ -141,6 +146,9 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 									number := json2.decode_standard[i64](value.raw) or {
 										return error('expected integer argument `${param.name}`')
 									}
+									if number < min_int || number > max_int {
+										return error('argument `${param.name}` is out of range')
+									}
 									args << number.str()
 								} $else $if param.typ is bool {
 									if value !is bool {
@@ -159,23 +167,15 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 					mut vctx := X{}
 					vctx.capture = true
 					$if method.args.len > 1 || (method.args.len == 1 && method.args[0].typ !is $pointer) {
-						app.$method(mut vctx, ...args) or {
-							if err is mcp.RunAsTask {
-								return err
-							}
-						}
+						app.$method(mut vctx, ...args)!
 					} $else {
-						app.$method(mut vctx) or {
-							if err is mcp.RunAsTask {
-								return err
-							}
-						}
+						app.$method(mut vctx)!
 					}
-					mut result := mcp.tool_text_result(vctx.captured_body().bytestr())
-					if vctx.status >= 400 {
-						result.is_error = true
+					result := mcp.tool_text_result(vctx.captured_body().bytestr())
+					return mcp.ToolResult{
+						...result
+						is_error: vctx.status >= 400
 					}
-					return result
 				}
 				server.add_tool(tool, handler)!
 			}

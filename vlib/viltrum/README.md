@@ -115,3 +115,11 @@ The guides (routing, middleware, streaming, WebSocket, TLS, HTTP/2 and HTTP/3, s
 the Postgres and Redis clients) and the benchmarks live at
 [github.com/Tuntii/viltrum](https://github.com/Tuntii/viltrum), which is where the module is
 developed.
+
+## MCP tools
+
+Use `viltrum.register_mcp_tools[Controller, viltrum.Ctx]` to expose controller methods
+annotated with `@[viltrum.McpTool('description')]` on an MCP server. These methods take
+`mut ctx viltrum.Ctx` first and return `!`. Tool calls invoke them directly, bypassing
+HTTP routing and middleware. The adapter rejects integers outside the V `int` range.
+A returned error or an HTTP status of 400 or higher signals an MCP tool error.
