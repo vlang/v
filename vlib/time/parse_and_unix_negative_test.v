@@ -343,6 +343,22 @@ fn test_parse_rfc3339_equality_with_offsets() {
 	assert east.local_to_utc() == utc
 }
 
+fn test_parse_iso8601_fraction_and_zone_boundaries() ! {
+	for zone in ['Z', '+05:30', '-04:00', '+05'] {
+		full := time.parse_iso8601('2024-01-01T10:00:00.123456789' + zone)!
+		long := time.parse_iso8601('2024-01-01T10:00:00.1234567891' + zone)!
+		assert long.unix() == full.unix()
+		assert long.nanosecond == 123456789
+	}
+	for zone in ['Zjunk', 'ZZ', '+05:30junk', '-03:001', '+05junk'] {
+		for base in ['2024-01-01T10:00:00', '2024-01-01T10:00:00.125'] {
+			if _ := time.parse_iso8601(base + zone) {
+				assert false, base + zone
+			}
+		}
+	}
+}
+
 fn test_parse_iso8601_hour_only_offset() ! {
 	for base in ['2024-06-01T10:10:10', '2024-06-01T10:10:10.123456789'] {
 		for offset in ['+05', '-05', '+23', '-23', '+00', '-00'] {

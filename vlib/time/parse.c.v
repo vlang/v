@@ -780,7 +780,19 @@ fn parse_iso8601_date(s string) !(int, int, int) {
 	return year, month, day
 }
 
-fn parse_iso8601_time(s string) !(int, int, int, int, int, i64, bool) {
+fn parse_iso8601_time(input string) !(int, int, int, int, int, i64, bool) {
+	// The scanner reads at most nine fractional digits before the zone.
+	mut s := input
+	if dot := input.index('.') {
+		start := dot + 10
+		mut end := dot + 1
+		for end < input.len && input[end].is_digit() {
+			end++
+		}
+		if end > start {
+			s = input[..start] + input[end..]
+		}
+	}
 	hour_ := 0
 	minute_ := 0
 	second_ := 0
@@ -817,7 +829,10 @@ fn parse_iso8601_time(s string) !(int, int, int, int, int, i64, bool) {
 		microsecond_ = nanosecond_ / 1000
 	}
 	is_local_time := plus_min_z == `a` && count == 4
-	is_utc := plus_min_z == `Z` && count == 5
+	is_utc := plus_min_z == `Z` && count == 5 && s.index_u8(`Z`) == s.len - 1
+	if count == 7 && (s.index_any('+-') != s.len - 6 || !s[s.len - 1].is_digit()) {
+		return error_invalid_time(11, 'malformed date')
+	}
 	// sscanf also reports six fields for a partial or malformed offset.
 	short_offset := count == 6 && s.len >= 11 && s.index_any('+-') == s.len - 3
 		&& s[s.len - 2].is_digit() && s[s.len - 1].is_digit()
