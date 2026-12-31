@@ -3120,6 +3120,22 @@ fn ownership_scalar_cannot_retain_storage(typ Type) bool {
 	}
 }
 
+// ownership_field_is_plain_number reports a scalar field that can be read out of a
+// temporary before the temporary is freed. A float, an enum and a signed integer are numbers.
+// Only an unsigned integer, such as `usize`, and `isize` can hold the address of the storage.
+fn ownership_field_is_plain_number(typ Type) bool {
+	if ownership_scalar_cannot_retain_storage(typ) { return true }
+	clean := unalias_type(typ)
+	return match clean {
+		Enum { true }
+		Primitive {
+			clean.props.has(.float)
+				|| (clean.props.has(.integer) && !clean.props.has(.unsigned))
+		}
+		else { false }
+	}
+}
+
 // ownership_temporary_call_is_fresh requires a complete, independent result.
 // A fallback must exit or create its own owner.
 pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, spec OwnershipTemporaryCallSpec) bool {
@@ -3915,7 +3931,7 @@ pub fn (mut tc TypeChecker) ownership_temporary_projection_root(id flat.NodeId, 
 			|| tc.ownership_default_clone_missing_method(value_type) != none {
 			return none
 		}
-	} else if !ownership_scalar_cannot_retain_storage(value_type) && !tc.ownership_projection_is_container_length(id) {
+	} else if !ownership_field_is_plain_number(value_type) && !tc.ownership_projection_is_container_length(id) {
 		// Pointer and method-value projections can keep their owner's storage alive.
 		return none
 	}
