@@ -433,7 +433,7 @@ GPU bool static_owner(uint kind) { return kind == StructDecl || kind == EnumDecl
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl; }
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, Rune, AtomicSlot,
-    CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr, OptionalU64, ISize, USize,
+    CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr, OptionalU64, OptionalU32, ISize, USize,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase, OptionalSum = OptionalEnum + SumBase,
     OptionalArray = OptionalSum + SumBase, OptionalRecordArray = OptionalArray + 2 * SumBase,
@@ -561,7 +561,7 @@ GPU bool optional_enum(uint type) { return type >= OptionalEnum && type < Option
 GPU bool optional_sum(uint type) { return type >= OptionalSum && type < OptionalSum + SumBase; }
 GPU bool optional_alias(uint type) { return type >= OptionalAlias && type < OptionalAlias + SumBase; }
 GPU bool boxed_optional(uint type) {
-    return type == OptionalInt || type == OptionalWide || type == OptionalU64 ||
+    return type == OptionalInt || type == OptionalWide || type == OptionalU64 || type == OptionalU32 ||
            optional_enum(type) || optional_alias(type);
 }
 // All optional values use a null pointer for none.
@@ -581,6 +581,7 @@ GPU_NOINLINE uint optional_payload(GLOBAL Function *decls, uint type) {
     if (type == OptionalInt) return Int;
     if (type == OptionalWide) return Wide;
     if (type == OptionalU64) return U64;
+    if (type == OptionalU32) return U32;
     if (type == OptionalString) return Str;
     if (type == OptionalError) return ErrorValue;
     return Void;
@@ -1158,6 +1159,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (word(b, i, "int")) { i++; return OptionalInt; }
         if (word(b, i, "i64")) { i++; return OptionalWide; }
         if (word(b, i, "u64")) { i++; return OptionalU64; }
+        if (word(b, i, "u32")) { i++; return OptionalU32; }
         if (word(b, i, "string")) { i++; return OptionalString; }
     } else if (map && reference) {
         if (flags >= MapSpan || flags % MapKeyUnit) { i = start; return Void; }

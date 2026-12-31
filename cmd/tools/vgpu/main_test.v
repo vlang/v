@@ -6526,6 +6526,70 @@ fn main() {
 	}
 }
 
+fn test_metal_optional_u32_parameters() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_optional_u32_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'options')
+		// Keep the transformer's real signature and isolate its two optional arguments.
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'transform', 'expr.v'))!
+		method := source_block(src, 'fn (mut t Transformer) transform_pointer_value_struct_eq(')!
+		os.write_file(input, 'module main
+struct Node {}
+type NodeId = int
+struct Transformer {}
+struct Pair {
+	left ?u32
+	right ?u32
+}
+
+' + method.all_before('{') + '{
+	if lhs_pointer == none && rhs_pointer == none { return none }
+	if lhs_pointer != none { return lhs_id }
+	return rhs_id
+}
+
+fn read(value ?u32) u32 {
+	if n := value { return n }
+	return u32(7)
+}
+
+fn main() {
+	mut t := Transformer{}
+	pair := Pair{left: 0, right: u32(4294967295)}
+	println(read(pair.left))
+	println(read(pair.right))
+	println(read(none))
+	println(read(0))
+	mut x := ?u32(4294967295)
+	println(x or { u32(12) })
+	println(x != none)
+	x = none
+	println(x == none)
+	println(x or { u32(12) })
+	x = u32(0)
+	println(read(x))
+	left := t.transform_pointer_value_struct_eq(Node{}, NodeId(1), NodeId(2), x, none) or { NodeId(0) }
+	println(int(left))
+	right := t.transform_pointer_value_struct_eq(Node{}, NodeId(1), NodeId(2), none, pair.right) or { NodeId(0) }
+	println(int(right))
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['0', '4294967295', '7', '0', '4294967295',
+			'true', 'true', '12', '0', '1', '2']
+		for value in ['4294967296', '-1', 'true', 'u64(1)', 'i32(1)'] {
+			os.write_file(input, 'fn main() { x := ?u32(${value}) }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpected ?u32 payload ${value}'
+		}
+	}
+}
+
 fn test_metal_darwin_process_usage() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_rusage_${os.getpid()}')

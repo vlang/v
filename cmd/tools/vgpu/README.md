@@ -413,7 +413,7 @@ build defines. Use explicit input files when other build selectors are needed.
   A binary `-` method can return an integer or integer alias such as `time.Duration`.
   The compiler accepts `@[deprecated_after: '...']` and `@[json: '...']` metadata without
   emitting deprecation warnings or generating serialization code.
-- Optional integers (`?int`, `?i64`, `?u64`), strings, enums and sums such as `?types.Type`
+- Optional integers (`?int`, `?i64`, `?u32`, `?u64`), strings, enums and sums such as `?types.Type`
   support guards, comparison to `none` and single-expression `or` fallbacks.
   A present zero or empty string passes the guard. Unwrapping an optional integer alias
   such as `?ValueID` preserves the alias and its methods. Optional arrays of scalars, enums,

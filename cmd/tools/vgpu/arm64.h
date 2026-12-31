@@ -2609,6 +2609,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint hint = underlying_integer(expected);
                 uint type = !depth && (hint == I8 || hint == I16 || hint == I32 || hint == Wide ||
                             (unsigned_type(hint) && !negative)) ? expected : Int;
+                if (!depth && expected == OptionalU32 && !negative) type = U32;
                 if (depth) {
                     Operator op = ops[depth-1];
                     if (op.kind == CastValue && !float_type(op.target) && op.target != Opaque && !sum_value(op.target) &&
@@ -2616,6 +2617,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         (!negative || signed_type(op.target) || op.target == U8))
                         type = op.target;
                     uint context = literal_context(c, op);
+                    if (!negative && (context == OptionalU32 ||
+                        (op.kind == CastValue && op.target == OptionalU32))) type = U32;
                     hint = underlying_integer(context);
                     if (hint == I8 || hint == I32 || hint == Wide || (hint == U8 && !negative) ||
                         ((hint == U16 || hint == U32) && !negative && op.kind == Instance)) type = context;
