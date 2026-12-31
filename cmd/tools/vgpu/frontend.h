@@ -179,6 +179,7 @@ GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL
                 else if (word(b, key, "macos") || word(b, key, "arm64")) enabled = true;
                 else if (!word(b, key, "windows") && !word(b, key, "linux") && !word(b, key, "ios") &&
                          !word(b, key, "solaris") && !word(b, key, "amd64") && !word(b, key, "i386") &&
+                         !word(b, key, "tinyc") && !word(b, key, "freebsd") &&
                          !word(b, key, "test") && !word(b, key, "native") &&
                          !word(b, key, "js") && !word(b, key, "wasm") &&
                          !word(b, key, "freestanding") && !word(b, key, "syscalls") &&
@@ -342,7 +343,8 @@ GPU LITERAL const char *runtime_symbol(uint j) {
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp };
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl; }
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CMutex, Rune, AtomicSlot,
+    Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, Rune, AtomicSlot,
+    CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase,
     // Types are indexed before main, so a source enum cannot occupy the
@@ -355,7 +357,7 @@ enum ValueType {
     FixedRecordBase = 48 * ArrayUnit, StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (10 << 16),
     FixedUnit = 1 << 15, MatrixBase = FixedBase + 11 * FixedUnit,
-    Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
+    Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
     // A &&T carries the declaration id of T. Keep this range separate
     // from named C pointers, whose payloads are token indices.
     RecordLink, NamedPointer = RecordLink + SumBase
@@ -853,6 +855,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (word(b, i+1, "i32")) { i += 2; return I32Pointer; }
         if (word(b, i+1, "u8")) { i += 2; return U8Pointer; }
         if (word(b, i+1, "u64")) { i += 2; return U64Pointer; }
+        if (word(b, i+1, "i64")) { i += 2; return I64Pointer; }
         if (word(b, i+1, "u16")) { i += 2; return U16Pointer; }
         if (word(b, i+1, "char")) { i += 2; return CStr; }
         // Only the V declaration names the pointee. Never inspect its C layout.
@@ -961,11 +964,18 @@ GPU uint record_argument(Input b, Function f, uint i) {
     return Void;
 }
 
-// Darwin atomic_uintptr_t occupies one aligned machine word. Restrict it
-// to record storage so it cannot be passed around as a plain integer.
-GPU bool atomic_slot(Input b, uint i) {
-    return word(b, i, "C") && b.tokens[i+1].kind == '.' && word(b, i+2, "atomic_uintptr_t");
+// Darwin pthread objects are opaque. Only record fields and the existing
+// statically initialized mutex globals provide storage for them.
+GPU_NOINLINE uint pthread_type(Input b, uint name) {
+    if (word(b, name, "pthread_mutex_t")) return CMutex;
+    if (word(b, name, "pthread_cond_t")) return CCond;
+    if (word(b, name, "pthread_rwlock_t")) return CRwLock;
+    if (word(b, name, "pthread_rwlockattr_t")) return CRwLockAttr;
+    if (word(b, name, "pthread_condattr_t")) return CCondAttr;
+    return Void;
 }
+
+GPU bool pthread_slot(uint type) { return type >= CMutex && type <= CCondAttr; }
 
 // Resolve parameters at each field read without rewriting shared template tokens.
 GPU_NOINLINE uint record_field_type(Input b, Function f, LOCAL uint &i) {
@@ -991,7 +1001,10 @@ GPU_NOINLINE uint record_field_type(Input b, Function f, LOCAL uint &i) {
             }
         }
     }
-    if (atomic_slot(b, i)) { i += 3; return AtomicSlot; }
+    if (word(b, i, "C") && b.tokens[i+1].kind == '.') {
+        uint slot = word(b, i+2, "atomic_uintptr_t") ? AtomicSlot : pthread_type(b, i+2);
+        if (slot) { i += 3; return slot; }
+    }
     return read_type(b, i, false, f.file);
 }
 
@@ -1061,6 +1074,7 @@ GPU uint after_field(Input b, uint i) {
 // The indexer, field lookup and constructor must advance over the same tokens.
 GPU uint field_default(Input b, uint i, uint type) {
     if (b.tokens[i].kind != '=') return i;
+    if (pthread_slot(type)) return 0;
     i++;
     uint factory = factory_end(b, i);
     if (factory) return factory;
@@ -1210,7 +1224,7 @@ GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offse
     return Void;
 }
 
-GPU uint field_type(Input b, uint type, uint name, LOCAL uint &offset, bool writing = false) {
+GPU_NOINLINE uint field_type(Input b, uint type, uint name, LOCAL uint &offset, bool writing = false) {
     if (native_record(type)) {
         if (writing && type != CTm && type != CTimespec) return Void;
         return native_field(b, type, name, offset);
@@ -1364,6 +1378,14 @@ GPU_NOINLINE void index_interface(Input b, LOCAL uint &i, uint file, uint mod) {
         b.functions[st.count++] = sig;
     }
     i++;
+}
+
+// Darwin arm64 memory orders used in sync.stdatomic's V declarations.
+GPU_NOINLINE uint memory_order_value(Input b, uint i) {
+    if (word(b, i, "memory_order_relaxed")) return 0;
+    if (word(b, i, "memory_order_acquire")) return 2;
+    if (word(b, i, "memory_order_release")) return 3;
+    return ~0u;
 }
 
 // Darwin ABI values from VlibcErrno in builtin/macos_bare/syscalls.v.
@@ -1669,7 +1691,8 @@ GPU_NOINLINE uint object_flag(Input b, LOCAL uint &i) {
         return 0;
     }
     bool insert = word(b, i+1, "insert");
-    bool module_file = t[target].kind == '@' && word(b, target+1, "VMODROOT");
+    bool direct = t[target].kind == '@';
+    bool module_file = direct && word(b, target+1, "VMODROOT");
     uint start, next;
     if (insert) {
         // Treat the native implementation as an opaque link dependency.
@@ -1684,8 +1707,8 @@ GPU_NOINLINE uint object_flag(Input b, LOCAL uint &i) {
         if (t[next].kind && t[next].start < line) return 2;
         line = t[target].end-1;
     } else {
-        uint at = module_file ? target : target+1;
-        if ((!module_file && (t[target].kind != Name || !word(b, at+1, "VEXEROOT"))) ||
+        uint at = direct ? target : target+1;
+        if ((!direct && t[target].kind != Name) || (!module_file && !word(b, at+1, "VEXEROOT")) ||
             t[at].kind != '@' || t[at+2].kind != '/' || t[at].end != t[at+1].start ||
             t[at+1].end != t[at+2].start) return 2;
         start = t[at+2].end;
@@ -1709,7 +1732,7 @@ GPU_NOINLINE uint object_flag(Input b, LOCAL uint &i) {
         return 2;
     while (t[next].kind && t[next].start < end) next++;
     if (t[next].kind && t[next].start < line) return 2;
-    if (insert || module_file || word(b, target, "darwin") || word(b, target, "macos")) {
+    if (insert || direct || word(b, target, "darwin") || word(b, target, "macos")) {
         if (b.state->count == b.state->capacity) return 11;
         Function input = {};
         input.kind = LinkInput;
@@ -1845,7 +1868,7 @@ GPU_NOINLINE void index_fields(Input b, Function f, uint index, LOCAL uint &i) {
             continue;
         }
         i++;
-        uint type = f.reloc_start || atomic_slot(b, i) ?
+        uint type = f.reloc_start || word(b, i, "C") ?
                     record_field_type(b, f, i) : declared_type(b, i, file);
         if (!type || (fixed_records(type) && element_type(type) == f.result)) return fail(b, i, 3);
         uint next = field_default(b, i, type);
@@ -1887,11 +1910,14 @@ GPU_NOINLINE uint template_group(Input b, LOCAL uint &i) {
     return 0;
 }
 
-// A generic factory returning Box[T] or &Box[T] cannot use the scalar
-// function specializer. Defer it with its record until called.
-GPU bool record_factory(Input b, uint name, uint mod) {
+// Inline callback parameters and factories returning Box[T] or &Box[T]
+// cannot use the scalar specializer. Keep them as uncallable templates.
+GPU bool deferred_signature(Input b, uint name, uint mod) {
     uint i = name+4;
     if (b.tokens[i].kind != '(' || template_group(b, i)) return false;
+    for (uint j = name+5; j+1 < i; j++)
+        if (word(b, j, "fn") && b.tokens[j+1].kind == '(') return true;
+    if (b.tokens[i].kind == '!' || b.tokens[i].kind == '?') i++;
     if (b.tokens[i].kind == '&') i++;
     if (b.tokens[i].kind != Name || type_arguments(b, i) != 3 || !same(b, name+2, i+2)) return false;
     uint slot = function_slot(b, i, mod, false);
@@ -1987,8 +2013,10 @@ GPU void index_program(Input b) {
             if (signal_binding && (!word(b, i, "fn") || !word(b, i+1, "C") || t[i+2].kind != '.' ||
                 !word(b, i+3, "v_signal_with_handler_cast"))) return fail(b, i, 3);
             if (t[i].kind == '#' && word(b, i+1, "flag")) {
-                // Darwin provides pthreads in libSystem.
+                // Darwin provides pthreads in libSystem. Include directories
+                // are unnecessary for prebuilt native objects.
                 if (directive(b, i, "#flag -lpthread") ||
+                    directive(b, i, "#flag -I @VEXEROOT/thirdparty/stdatomic/nix") ||
                     directive(b, i, "#flag darwin -I@VEXEROOT/thirdparty/legacy/include/LegacySupport")) continue;
                 uint err = object_flag(b, i);
                 if (err) return fail(b, i, err);
@@ -2043,7 +2071,7 @@ GPU void index_program(Input b) {
             Function f = {};
             f.base = t[i].start * 8;
             f.file = file;
-            bool flags = false;
+            bool flags = false, trusted = false;
             bool cinit = globals && t[i].kind == '@' && t[i+1].kind == '[' &&
                          word(b, i+2, "cinit") && t[i+3].kind == ']';
             if (cinit) {
@@ -2076,7 +2104,8 @@ GPU void index_program(Input b) {
                     word(b, attr, "typedef") || word(b, attr, "noinit"))
                     break;
                 for (;;) {
-                    if (word(b, attr, "unsafe")) f.attributes |= RequiresUnsafe;
+                    if (word(b, attr, "trusted")) trusted = true;
+                    else if (word(b, attr, "unsafe")) f.attributes |= RequiresUnsafe;
                     else if (word(b, attr, "noreturn")) f.attributes |= NoReturn;
                     else if (word(b, attr, "if") && t[attr+1].kind == Name && t[attr+2].kind == '?') {
                         // With no optional defines, every term in this list is false.
@@ -2117,6 +2146,9 @@ GPU void index_program(Input b) {
                               word(b, i+2, "typedef") && t[i+3].kind == ']';
             if (is_typedef) i += 4;
             if (word(b, i, "pub")) { f.modifiers |= Exported; i++; }
+            // A trusted C declaration still uses the normal ABI and argument checks.
+            if (trusted && !(word(b, i, "fn") && word(b, i+1, "C") && t[i+2].kind == '.'))
+                return fail(b, i, 3);
             if (f.attributes && !word(b, i, "fn")) return fail(b, i, 3);
             if (word(b, i, "struct") && word(b, i+1, "C") && t[i+2].kind == '.') {
                 // C records remain opaque unless the target defines a layout.
@@ -2238,6 +2270,11 @@ GPU void index_program(Input b) {
                 i++;
                 continue;
             }
+            if (word(b, i, "const") && word(b, i+1, "C") && t[i+2].kind == '.') {
+                if (memory_order_value(b, i+3) == ~0u || !word(b, i+4, "i32")) return fail(b, i, 3);
+                i += 5;
+                continue;
+            }
             uint id = st.count;
             bool storage = globals && word(b, i, "__global");
             bool overlay = word(b, i, "union");
@@ -2299,7 +2336,7 @@ GPU void index_program(Input b) {
                 if (!f.external && (f.kind == Plain || f.kind == Method) && t[i+1].kind == '[') {
                     if (word(b, i, "main") || word(b, i, "init")) return fail(b, i, 3);
                     uint width = type_arguments(b, i);
-                    if (f.kind == Plain && (width == 5 || (width == 3 && record_factory(b, i, mod)))) {
+                    if (f.kind == Plain && (width == 5 || (width == 3 && deferred_signature(b, i, mod)))) {
                         if (width == 5 && same(b, i+2, i+4)) return fail(b, i, 3);
                         uint slot = function_slot(b, i, mod, false);
                         if (slot == table_size(b) || st.count == st.capacity) return fail(b, i, 11);

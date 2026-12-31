@@ -83,8 +83,9 @@ build defines. Use explicit input files when other build selectors are needed.
   `Pair[string, int]`. Fields can use a parameter directly, in an array (`[]T`), or in
   a map (`map[K]V`) with a supported key and value. Each combination has its own type and
   constructor. Imports can include unused methods on generic structs, generic factories
-  returning these structs and two-parameter generic functions. The compiler checks their
-  delimiters but cannot compile calls to those declarations yet.
+  returning these structs, generic functions with inline callback parameters and two-parameter
+  generic functions. The compiler checks their delimiters but cannot compile calls to those
+  declarations yet.
 - Single-parameter generic functions and methods accept explicit scalar type arguments,
   for example `first[int](values)`. Signatures can use `T` or `[]T` with an integer, boolean
   or string type. Calls inside a generic can forward `[T]`. Integer specializations support
@@ -215,6 +216,11 @@ build defines. Use explicit input files when other build selectors are needed.
   with `@[cinit]`. The generated startup code allocates the storage once and calls
   `pthread_mutex_init` with default attributes before module initialization.
   Borrow `&lock` for C calls taking `voidptr` or `&C.pthread_mutex_t`. Mutexes cannot be copied.
+- Darwin struct fields of type `C.pthread_mutex_t`, `C.pthread_rwlock_t`, `C.pthread_cond_t`,
+  `C.pthread_rwlockattr_t` and `C.pthread_condattr_t` have separate opaque storage. Pass a field
+  address such as `&m.mutex` directly to a C function taking `voidptr` or the matching typed
+  pointer. Initialize and destroy each object through pthreads. Direct field reads and writes
+  are unsupported. The `@[trusted]` attribute on C declarations preserves argument checks.
 - Fixed arrays of `int`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`, `bool`, `string`, `voidptr`
   and `thread` accept decimal lengths from 1 to 32768. A length may also name an earlier
   constant in the same module defined by a decimal literal or a left shift such as
@@ -283,7 +289,7 @@ build defines. Use explicit input files when other build selectors are needed.
   They also select constant initializers, statements and single expressions.
   The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `solaris`, `amd64`,
   `i386`, `prod`, `test`, `native`, `js`, `wasm`, `prealloc`, `freestanding`, `syscalls` and
-  optional defines are false.
+  optional defines are false. The same applies to `tinyc` and `freebsd`.
   Conditions can use parentheses, `!`, `&&` and `||`. An attribute such as
   `@[if race ? || vrace ?]` can combine optional defines with `||` or `&&`.
   The compiler checks the arguments of disabled calls and omits their evaluation.
@@ -317,21 +323,26 @@ build defines. Use explicit input files when other build selectors are needed.
   module named by the final path component. An alias such as `import lib.maths as numbers`
   changes the qualifier in that file to `numbers` and preserves the module identity.
 - A directive such as `#flag darwin @VEXEROOT/vlib/os/execute_capture_nix.o` adds a prebuilt
-  object to the link. The device selects `darwin` and `macos` and returns path spans alongside
+  object to the link. A direct `#flag @VEXEROOT/vlib/sync/thread_helper.o` applies on all
+  targets. The device selects `darwin` and `macos` flags and returns path spans alongside
   the Mach-O object. The bootstrap resolves paths under the V source root. The standalone
   compiler uses the current directory, as for `vlib`. Raw `.o` output omits these dependencies.
   Direct `#flag @VMODROOT/...` dependencies accept `.o` and `.c` paths. A C source path
   selects the adjacent prebuilt object, e.g. `run_signals_nix.c` selects `run_signals_nix.o`.
   A quoted `#insert "@VEXEROOT/path/name.h"` requires `path/name.o` to export the functions
   declared in V, except for the native cache binding below. The device only reads the path.
+  The include path for the Unix stdatomic helper has no effect on prebuilt objects.
+  The Darwin constants `C.memory_order_relaxed`, `C.memory_order_acquire` and
+  `C.memory_order_release` are available as `i32` values.
   Linking requires the objects to exist. The compiler does not build C sources for them.
 - Explicit `fn C.name(...)` declarations accept named or unnamed parameters.
   C calls support up to 16 arguments including an optional `...int` or `...voidptr` tail.
   Darwin arm64 passes the first eight fixed arguments in registers. Additional fixed arguments
   use naturally aligned stack slots. Variadic arguments use eight-byte stack slots.
   Arguments and results may be integers, booleans or opaque pointers (`&C.Name`, `voidptr`,
-  `&int`, `&i32`, `&u32`, `&u8`, `&u16`, `&&u16`, `&u64`, `&char`). Native functions returning
-  `int` or `i32` use the 32-bit C ABI. Use `i64` for signed 64-bit native results.
+  `&int`, `&i32`, `&u32`, `&u8`, `&u16`, `&&u16`, `&u64`, `&i64`, `&char`).
+  Native functions returning `int` or `i32` use the 32-bit C ABI. Use `i64` for signed 64-bit
+  native results.
   Pass C literals such as `c'abc'` to `&char` parameters.
   In an `unsafe` block, `&char(s.str)` borrows a V string's bytes and
   `cstring_to_vstring(ptr)` copies a non-null C string into new storage.

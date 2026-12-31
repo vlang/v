@@ -596,6 +596,12 @@ fn main() ! {
 			"fn C.atoi(&char) int fn main() { println(C.atoi('123')) }",
 			"fn C.atoi(&char) int fn main() { s := '123' println(C.atoi(&char(s.str))) }",
 			r'fn main() { $if (macos && arm64 { println(1) } }',
+			'module main\n#flag @VEXEROOT/../bad.o\nfn main() {}',
+			'module main\n#flag @VEXEROOT/input.c\nfn main() {}',
+			'module main\n#flag @VEXEROOT/input.o -flag\nfn main() {}',
+			'fn consume(p &i64) {} fn wrong(p &u64) { consume(p) } fn main() {}',
+			'const C.memory_order_relaxed u32 fn main() {}',
+			'const C.unknown_memory_order i32 fn main() {}',
 			'module main\n#flag darwin @VEXEROOT/../bad.o\nfn main() {}',
 			'module main\n#flag darwin @VEXEROOT/input.c\nfn main() {}',
 			'module main\n#flag darwin @VEXEROOT/input.o -flag\nfn main() {}',
@@ -2319,6 +2325,134 @@ fn main() {
 			'fn C.bad(&C.tm) fn wrong() { C.bad(&zoneinfo_loaders_mutex) }'] {
 			os.write_file(input, header + invalid + '\nfn main() {}')!
 			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_darwin_pthread_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_pthreads_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'locks.c.v')
+		program := os.join_path(dir, 'locks')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'sync_darwin.c.v'))!
+		start := src.index('@[trusted]') or { return error('missing pthread declarations') }
+		end := src.index('// new_mutex creates') or { return error('missing new_mutex') }
+		header := 'module main\n' + src[start..end]
+		os.write_file(input, header + '
+fn (mut m Mutex) try_once() bool {
+	if C.pthread_mutex_init(&m.mutex, unsafe { nil }) != 0 { return false }
+	if C.pthread_mutex_lock(&m.mutex) != 0 { return false }
+	busy := C.pthread_mutex_trylock(&m.mutex) != 0
+	if C.pthread_mutex_unlock(&m.mutex) != 0 { return false }
+	return busy && C.pthread_mutex_destroy(&m.mutex) == 0
+}
+fn main() {
+	mut m := Mutex{}
+	println(m.try_once())
+	rw := &RwMutex{}
+	a := RwMutexAttr{}
+	println(C.pthread_rwlockattr_init(&a.attr))
+	println(C.pthread_rwlock_init(&rw.mutex, &a.attr))
+	println(C.pthread_rwlockattr_destroy(&a.attr))
+	println(C.pthread_rwlock_rdlock(&rw.mutex))
+	println(C.pthread_rwlock_unlock(&rw.mutex))
+	println(C.pthread_rwlock_destroy(&rw.mutex))
+	sem := &Semaphore{}
+	attr := CondAttr{}
+	println(C.pthread_mutex_init(&sem.mtx, unsafe { nil }))
+	println(C.pthread_condattr_init(&attr.attr))
+	println(C.pthread_cond_init(&sem.cond, &attr.attr))
+	println(C.pthread_condattr_destroy(&attr.attr))
+	println(C.pthread_cond_signal(&sem.cond))
+	println(C.pthread_cond_destroy(&sem.cond))
+	println(C.pthread_mutex_destroy(&sem.mtx))
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true' + '\n0'.repeat(13)
+		typed := '@[noalloc; trusted] fn C.take(&C.pthread_mutex_t)\n'
+		os.write_file(input, header + typed + 'fn main() { m := Mutex{} C.take(&m.mutex) }')!
+		build(input, program + '.o')!
+		for invalid in [
+			'fn main() { m := Mutex{} value := m.mutex }',
+			'fn main() { m := Mutex{} ptr := &m.mutex }',
+			'fn main() { m := RwMutex{} C.take(&m.mutex) }',
+			'fn main() { m := Mutex{} C.take(m.mutex) }',
+			'struct Bad { lock C.pthread_mutex_t = 0 } fn main() {}',
+			'struct Bad { mut: lock C.pthread_cond_t } fn main() { mut b := Bad{} b.lock = 1 }',
+			'@[trusted] fn main() {}',
+		] {
+			os.write_file(input, header + typed + invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_sync_link_inputs() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_sync_inputs_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'sync', 'stdatomic'))!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'sync')
+		for name in ['tls_notd_ownership.v', 'tls_default.c.v', 'stdatomic/1.declarations.c.v'] {
+			os.cp(os.join_path(lib, name), os.join_path(dir, 'sync', name))!
+		}
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, 'module main
+import sync
+import sync.stdatomic
+fn forward(p &i64) &i64 { return p }
+fn main() {}
+')!
+		mut batch := load_sources(input)!
+		compile(mut batch)!
+		assert batch.objects == [os.join_path(lib, 'thread_helper.o'),
+			os.join_path(@VMODROOT, 'thirdparty', 'stdatomic', 'nix', 'atomic.o')]
+		// Exercise the constant values without linking the external atomic helpers.
+		os.write_file(input, 'module main
+pub const C.memory_order_relaxed i32
+pub const C.memory_order_acquire i32
+pub const C.memory_order_release i32
+fn order(value i32) i32 { return value }
+fn main() {
+	println(order(C.memory_order_relaxed))
+	println(order(C.memory_order_acquire))
+	println(order(C.memory_order_release))
+}
+')!
+		program := os.join_path(dir, 'orders')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n2\n3'
+	}
+}
+
+fn test_metal_deferred_generic_callback() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_task_group_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'tasks.v')
+		output := os.join_path(dir, 'tasks.o')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'taskgroup.c.v'))!
+		header := 'module main\n' + source_block(src, 'pub struct TaskGroup[T]')! +
+			source_block(src, 'pub fn with_task_group[T]')!
+		os.write_file(input, header + 'fn main() {}')!
+		build(input, output)!
+		for invalid in [
+			header + 'fn main() { with_task_group[int]() }',
+			header.replace('mut TaskGroup[T]', 'mut TaskGroup[T)') + 'fn main() {}',
+			header.replace('group.cancel()', 'group.cancel(]') + 'fn main() {}',
+		] {
+			os.write_file(input, invalid)!
+			build(input, output) or { continue }
 			assert false, 'accepted ${invalid}'
 		}
 	}

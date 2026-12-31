@@ -1464,7 +1464,10 @@ GPU uint narrow_sum(LOCAL Builder &c, uint name, uint variant) {
 // V passes a private copy by value in one register. C callees borrow the
 // backing storage directly. Reserve all of struct tm, including tm_zone.
 GPU_NOINLINE void native_storage(LOCAL Builder &c, uint type, bool copy) {
-    uint bytes = type == CTm ? 56 : type == CTimebase ? 8 : 16;
+    // Darwin arm64 pthread storage is eight-byte aligned. The constructor
+    // allocates it once and libSystem initializes it through a borrowed address.
+    uint bytes = type == CMutex ? 64 : type == CCond ? 48 : type == CRwLock ? 200 :
+                 type == CRwLockAttr ? 24 : type == CTm ? 56 : type == CTimebase ? 8 : 16;
     if (copy) emit(c, Push);
     emit(c, 0x52800000 | (bytes << 5));
     library_call(c, CallMalloc);
@@ -1668,6 +1671,24 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     emit(c, Push);
                     operand = false;
                     continue;
+                }
+                if (target.external && call.kind == Invoke && call.commas < target.argc &&
+                    k == '&' && t[c.i+1].kind == Name && t[c.i+2].kind == '.' && t[c.i+3].kind == Name &&
+                    (t[c.i+4].kind == ',' || t[c.i+4].kind == ')')) {
+                    int slot = lookup(c, c.i+1);
+                    uint offset = 0;
+                    uint type = slot < 0 ? Void : field_type(c.b, c.types[slot], c.i+3, offset);
+                    if (pthread_slot(type) && offset < EmbeddedOffset) {
+                        c.type = param_type(c.b, target, call.commas);
+                        if (c.type != Opaque && !(c.type >= NamedPointer &&
+                            pthread_type(c.b, c.type - NamedPointer) == type)) return 10;
+                        load_local(c, uint(slot), 0);
+                        emit(c, 0xf9400000 | (offset << 10)); // ldr x0, [x0, #field]
+                        emit(c, Push);
+                        c.i += 4;
+                        operand = false;
+                        continue;
+                    }
                 }
                 if (target.kind == AtomicPointerOp && !call.commas) {
                     // &voidptr(&ch.field) addresses the slot, not its contents.
@@ -2086,11 +2107,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         emit(c, 0x92800000); // mov x0, #-1
                         c.type = Opaque;
                     } else {
-                        uint code = darwin_constant(c.b, c.i);
+                        uint order = memory_order_value(c.b, c.i);
+                        uint code = order == ~0u ? darwin_constant(c.b, c.i) : order;
                         if (code == ~0u) return 9;
                         emit(c, 0x52800000 | ((code & 0xffff) << 5));
                         if (code >> 16) emit(c, 0x72a00000 | ((code >> 16) << 5));
-                        c.type = Int;
+                        c.type = order == ~0u ? Int : I32;
                     }
                     emit(c, Push);
                     c.i++;
@@ -2499,7 +2521,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             c.type = field_type(c.b, c.type, c.i+1, offset);
             if (!c.type) return 9;
-            if (c.type == AtomicSlot) return 18;
+            if (c.type == AtomicSlot || pthread_slot(c.type)) return 18;
             pop_value(c, 0);
             if (offset == UnionOffset) union_load(c, c.type);
             else {
@@ -3409,7 +3431,7 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
     if (stack) record = CTimespec;
     uint type = field_type(c.b, record, c.i+2, offset, true);
     bool through_ref = record_ref(record);
-    if (!type || type == AtomicSlot || (!through_ref && !c.writable[slot])) return 13;
+    if (!type || type == AtomicSlot || pthread_slot(type) || (!through_ref && !c.writable[slot])) return 13;
     if (through_ref && (!c.unsafe_depth || offset >= EmbeddedOffset ||
         (!record_ref(type) && type != Opaque) || c.b.tokens[c.i+3].kind != '=')) return 13;
     c.i += 3;
@@ -4142,7 +4164,7 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             if (err) return err;
         } else if (map_type(type)) empty_map(c);
         else if (pointer_type(type)) emit(c, 0xd2800000);
-        else if (native_record(type)) native_storage(c, type, false);
+        else if (native_record(type) || pthread_slot(type)) native_storage(c, type, false);
         else if (fixed_length(type)) zero_array(c, type);
         else if (type >= ArrayUnit) make_array(c, 0);
         else if (type >= Record) emit_call(c, type - Record);
