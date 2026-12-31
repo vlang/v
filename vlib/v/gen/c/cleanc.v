@@ -1255,6 +1255,7 @@ mut:
 	struct_decl_short_infos       map[u32]StructDeclInfo
 	decl_attrs                    map[int][]string
 	decl_attrs_by_source_position map[u64][]string
+	fp_contract_modules           map[string]string
 	c_decl_abi_names              map[string]string
 	c_decl_callconvs              map[string]string
 	c_extern_forced_decls         map[string]bool
@@ -2285,6 +2286,7 @@ pub fn FlatGen.new() FlatGen {
 		qualified_struct_c_types_by_suffix: flat.TypeTextListBindings{}
 		decl_attrs:                         map[int][]string{}
 		decl_attrs_by_source_position:      map[u64][]string{}
+		fp_contract_modules:                map[string]string{}
 		c_decl_abi_names:                   map[string]string{}
 		c_decl_callconvs:                   map[string]string{}
 		c_extern_forced_decls:              map[string]bool{}
@@ -6493,6 +6495,15 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 				// its source position, which is also retained by its specializations.
 				if target.pos.is_valid() {
 					g.decl_attrs_by_source_position[flat_fn_source_position_key(target)] = attrs
+				}
+				if target.kind == .module_decl {
+					if value := cgen_decl_attr_arg(attrs, 'fp_contract') {
+						if value in ['off', 'on', 'fast'] {
+							g.fp_contract_modules[target.value] = value
+						} else {
+							g.fp_contract_modules.delete(target.value)
+						}
+					}
 				}
 			}
 			g.index_c_decl_attributes(target_idx, cur_module, attrs)

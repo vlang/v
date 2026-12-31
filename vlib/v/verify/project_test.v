@@ -2,6 +2,13 @@ module verify
 
 import os
 
+fn test_fp_contract_attribute_is_neutral_for_verification() {
+	assert is_neutral_module_attribute('fp_contract: off')
+	assert is_neutral_module_attribute('fp_contract: on')
+	assert is_neutral_function_attribute('fp_contract: off')
+	assert is_neutral_function_attribute('fp_contract: on')
+}
+
 fn test_partial_verification_keeps_unrelated_imports_and_structs() ! {
 	program := generate_partial('mixed.v', 'module mixed
 import os

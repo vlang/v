@@ -1896,7 +1896,9 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 		for attr in p.pending_decl_attrs {
 			key := attr.all_before(':').trim_space()
 			value := attr.all_after(':').trim_space().trim("'").trim('"')
-			if (key == 'verify' && value !in ['stone', 'bronze', 'silver', 'gold', 'platinum']) || (key == 'profile' && value != 'ravenscar') {
+			if (key == 'verify' && value !in ['stone', 'bronze', 'silver', 'gold', 'platinum'])
+				|| (key == 'profile' && value != 'ravenscar')
+				|| (key == 'fp_contract' && value !in ['off', 'on', 'fast']) {
 				p.record_diagnostic('unsupported module ${key} setting `${value}`', p.a.node(id).pos.offset)
 			}
 		}

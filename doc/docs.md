@@ -9677,6 +9677,15 @@ statically known. See [FFI lifetime contracts](ffi_lifetime.md).
 operations, `select`, `lock`, or blocking calls such as `time.sleep` and `sync` waits.
 See [Suspension contracts](nosuspend.md) for conservative checks and foreign function contracts.
 
+`@[fp_contract]` controls floating-point contraction (FMA fusion) for a function or a module.
+It accepts `off` (round `a * b` before adding `c`, preserving strict IEEE-754 semantics even
+under `v -prod`), `on` (contraction within a single expression, as in ISO C), and `fast`
+(contraction across statements). A function-level setting overrides the enclosing module's
+setting. For GCC the C backend emits `__attribute__((optimize("fp-contract=MODE")))`, for Clang
+`#pragma clang fp contract(MODE)`, and for MSVC `#pragma fp_contract(off|on)` inside a
+`#pragma float_control(push)`/`pop` pair. TinyCC does not contract FP operations, so the
+attribute is a no-op there. Other backends do not contract expressions either.
+
 An attribute is a compiler instruction specified inside `[]` right before a
 function/struct/enum declaration and applies only to the following declaration.
 Attributes with arguments support both `name: value` and call-style `name(value)` syntax.
@@ -9849,6 +9858,18 @@ fn inlined_function() {
 // This function's calls will NOT be inlined.
 @[noinline]
 fn function() {
+}
+
+// This function keeps IEEE-754 rounding between `*` and `-` under -prod.
+@[fp_contract: off]
+fn strict_fma(a f64, b f64, c f64) f64 {
+	return a * b - c
+}
+
+// This function allows full FMA contraction regardless of its module's setting.
+@[fp_contract: fast]
+fn fused_fma(a f64, b f64, c f64) f64 {
+	return a * b - c
 }
 
 // This function will NOT return to its callers.

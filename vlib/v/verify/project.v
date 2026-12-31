@@ -1258,7 +1258,7 @@ fn attribute_name(attr string) string {
 // at their uses, so `has_globals` alone does not affect global-free functions.
 fn is_neutral_module_attribute(attr string) bool {
 	return attribute_name(attr) in ['verify', 'profile', 'has_globals', 'generated', 'manualfree',
-		'deprecated', 'deprecated_after']
+		'deprecated', 'deprecated_after', 'fp_contract']
 }
 
 // is_neutral_function_attribute reports whether a function attribute leaves the
@@ -1270,7 +1270,8 @@ fn is_neutral_module_attribute(attr string) bool {
 fn is_neutral_function_attribute(attr string) bool {
 	return attr.starts_with('if ') || attribute_name(attr) in ['inline', 'noinline',
 		'direct_array_access', 'ignore_overflow', 'manualfree', 'markused', 'unsafe', 'must_use',
-		'deprecated', 'deprecated_after', 'no_profile', 'no_trace', 'reused', 'noreturn', 'export']
+		'deprecated', 'deprecated_after', 'no_profile', 'no_trace', 'reused', 'noreturn', 'export',
+		'fp_contract']
 }
 
 // directive_changes_v_semantics reports whether a `#` directive can change the C
