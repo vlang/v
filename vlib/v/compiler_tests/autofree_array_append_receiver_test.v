@@ -202,7 +202,13 @@ fn test_autofree_array_append_copies_borrowed_receiver_fields() {
 			'append_from_optional_array', 'append_after_sibling_shadow', 'append_from_owned_local'] {
 			body := autofree_array_append_receiver_body(code, name)
 			assert body.contains('array_push('), '${context} ${name}: ${body}'
-			assert body.count('string__clone(') == expected_clones, '${context} ${name}: ${body}'
+			// The function also returns a copy of the array, since it frees `holder`.
+			extra_clones := if fixture.autofree && name == 'append_from_optional_array' {
+				1
+			} else {
+				0
+			}
+			assert body.count('string__clone(') == expected_clones + extra_clones, '${context} ${name}: ${body}'
 		}
 		// A field of an owned local is copied, also when the local is named like a
 		// parameter: the local still frees the field when it goes out of scope.

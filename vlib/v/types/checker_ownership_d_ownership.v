@@ -21236,10 +21236,11 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 			return true
 		}
 		// The function frees the whole local after the branches, also in the branches that do
-		// not yield its field, so `return if c { b.f } else { x }` gives a copy of the field.
+		// not yield its field, so `return if c { b.f } else { x }` gives a copy of the field. So does
+		// `return b.f or { x }`.
 		if tc.autofree_mode && node.kind == .selector
 			&& name.all_before('.') in tc.ownership_state().owned_vars
-			&& tc.ownership_value_is_in_branch(id)
+			&& (tc.ownership_value_is_in_branch(id) || tc.ownership_value_is_or_source(id))
 			&& !tc.ownership_projection_reads_through_pointer(id)
 			&& tc.ownership_projection_has_implicit_drops(id)
 			&& tc.ownership_autofree_clone_branch_name(expr_id, id, source_type) {
@@ -21417,6 +21418,43 @@ fn (tc &TypeChecker) ownership_type_has_uncloned_drop(typ Type) bool {
 	}
 	mut drop_seen := map[u32]bool{}
 	return tc.ownership_type_drop_without_clone(typ, mut drop_seen) != none
+}
+
+// ownership_clone_returned_or_projection copies the value of `return (b.f or { x }).g` if the
+// function frees the local `b`.
+fn (mut tc TypeChecker) ownership_clone_returned_or_projection(id flat.NodeId) {
+	if !tc.autofree_mode || tc.ownership_cur_fn_is_manualfree() { return }
+	clean_id := tc.ownership_unwrap_expr(id)
+	mut cur := clean_id
+	for tc.valid_node_id(cur) && tc.a.node(cur).kind == .selector
+		&& tc.a.node(cur).children_count > 0 {
+		cur = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(cur), 0))
+	}
+	if cur == clean_id || !tc.valid_node_id(cur) || tc.a.node(cur).kind != .or_expr { return }
+	source_id := tc.ownership_unwrap_expr(tc.a.child(tc.a.node(cur), 0))
+	name := tc.ownership_expr_ident_name(source_id)
+	mut st := tc.ownership_state()
+	if !tc.valid_node_id(source_id) || tc.a.node(source_id).kind != .selector
+		|| name.all_before('.') !in st.owned_vars {
+		return
+	}
+	typ := tc.resolve_type(clean_id)
+	if !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_borrowed_copy_missing_clone(clean_id, typ) != none {
+		return
+	}
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	st.mark_fn_return_owned(st.cur_fn)
+	tc.ownership_add_fn_return_slot(st.cur_fn, 0)
+}
+
+// ownership_value_is_or_source is true for `x` in `x or { ... }`.
+fn (tc &TypeChecker) ownership_value_is_or_source(id flat.NodeId) bool {
+	parent_id := tc.direct_parent_id(id)
+	if !tc.valid_node_id(parent_id) { return false }
+	parent := tc.a.node(parent_id)
+	return parent.kind == .or_expr && parent.children_count > 0 && tc.a.child(parent, 0) == id
 }
 
 // ownership_conditional_yields_name reports whether every branch of the `if`, `match` or
@@ -22926,7 +22964,11 @@ fn (mut tc TypeChecker) ownership_move_returned_literal_address_locals(expr_id f
 			tc.ownership_move_returned_literal_address_locals(child_id, pos)
 		}
 		.cast_expr {
-			if node.children_count == 1 && unalias_type(tc.parse_type(node.source_value_id())) is Pointer {
+			if node.children_count != 1 { return }
+			target := unalias_type(tc.parse_type(node.source_value_id()))
+			// `return Sum(Node{ next: &e })` keeps the address like `return Node{ next: &e }`.
+			if target is Pointer || (target is SumType
+				&& unalias_type(tc.resolve_type(tc.a.child(&node, 0))) !is Pointer) {
 				tc.ownership_move_returned_literal_address_locals(tc.a.child(&node, 0), pos)
 			}
 		}
@@ -23067,6 +23109,7 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		}
 		// A direct return of &local records the owner and its descendants below.
 		if name.len == 0 {
+			tc.ownership_clone_returned_or_projection(expr_id)
 			tc.ownership_move_returned_literal_address_locals(expr_id, id)
 		}
 		tc.ownership_mark_return_aggregate_literal_descendants(st.cur_fn, i, '', expr_id, id)
