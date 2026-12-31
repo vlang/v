@@ -599,3 +599,110 @@ shapes.Box[[units.width]int]{    v: ${zeros}}
 		}
 	}
 }
+
+// The default of a field names the modules of the file that declares it, also in a file of the
+// module where `zone` is another module.
+fn test_a_field_default_uses_the_import_of_its_own_file() ! {
+	directory := os.join_path(os.vtmp_dir(), 'own_name_default_${tempname.unique_token()}')
+	defer { os.rmdir_all(directory) or {} }
+	zone := 'module zone
+
+pub const limit = LIMIT
+
+pub enum Level {
+	low  = LIMIT
+	high = LIMIT0
+}
+
+pub struct Shared {
+pub:
+	n int = LIMIT
+}
+
+pub struct Box[T] {
+pub:
+	v T
+}
+
+pub fn Shared.make(n int) Shared {
+	return Shared{
+		n: n * LIMIT
+	}
+}
+
+pub fn number() int {
+	return LIMIT
+}
+'
+	defaults := 'pub struct Defaults {
+pub:
+	limit   int  = zone.limit
+	call    int  = zone.number()
+	made    zone.Shared = zone.Shared.make(2)
+	literal zone.Shared = zone.Shared{}
+	list    []zone.Shared = [zone.Shared{}, zone.Shared.make(3)]
+	many    []zone.Shared = []zone.Shared{len: 1}
+	named   map[string]zone.Shared = {
+		"a": zone.Shared{}
+	}
+	boxed   int = zone.Box[zone.Shared]{}.v.n
+	text    string = zone.Level.high.str()
+	level   int = int(zone.Level.high)
+	row     [zone.limit]int = [zone.limit]int{}
+	matched int = match zone.Level.low {
+		.low { 11 }
+		.high { 12 }
+	}
+}
+'
+	maker := 'pub fn made() Defaults {
+	return Defaults{}
+}
+'
+	importing := 'module zone
+
+import lib.zone
+
+pub fn other() int {
+	return zone.limit
+}
+
+'
+	mut sources := {
+		'v.mod':               "Module { name: 'probe' }"
+		'lib/zone/zone.v':     zone.replace('LIMIT', '5')
+		'lib/app/zone/zone.v': zone.replace('LIMIT', '7')
+		'main.v':              "module main
+
+import lib.app.zone
+
+fn main() {
+	d := zone.made()
+	println('\${d.limit} \${d.call} \${d.made.n} \${d.literal.n} \${d.list.map(it.n)} \${d.many[0].n} \${d.named['a'].n} \${d.boxed} \${d.text} \${d.level} \${d.row.len} \${d.matched} \${zone.other()}')
+}
+"
+	}
+	for limit in [7, 5] {
+		// The defaults are in the file without the import, and then in the one with it.
+		sources['lib/app/zone/plain.v'] = 'module zone\n\n' + if limit == 7 {
+			defaults
+		} else {
+			maker
+		}
+		sources['lib/app/zone/importing.v'] = importing + if limit == 7 { maker } else { defaults }
+		for path, source in sources {
+			file := os.join_path(directory, path.replace('/', os.path_separator))
+			os.mkdir_all(os.dir(file))!
+			os.write_file(file, source)!
+		}
+		n := limit
+		for flags in [['-nocache'], []string{}, []string{}] {
+			mut arguments := [@VEXE, '-gc', 'none']
+			arguments << flags
+			arguments << ['run', os.join_path(directory, 'main.v')]
+			result := os.exec(arguments)
+			assert result.exit_code == 0, '${flags} ${limit}: ${result.output}'
+			assert result.output.trim_space() == '${n} ${n} ${2 * n} ${n} [${n}, ${3 * n}] ${n} ${n} ${n} high ${n}0 ${n} 11 5', '${flags} ${limit}: ${result.output}'
+		}
+	}
+}
