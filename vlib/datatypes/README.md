@@ -31,6 +31,7 @@ println(stack)
 - [x] Trie (prefix tree)
 - [x] Union-find (disjoint set)
 - [x] BTree ordered map and BTreeSet ordered set
+- [x] SkipList ordered map
 - [x] Segment tree (range queries and point updates)
 - [x] Fenwick tree (binary indexed tree)
 - [x] Interval tree (overlapping interval queries)
@@ -233,3 +234,16 @@ references inside them. `next()` returns `none` when the captured entries are ex
 `new_btree_set[T]()` creates an ordered set with `add`, `contains`, `remove`, `len`,
 `is_empty`, `min`, `max`, and inclusive `range(lo, hi)` methods.
 `add` and `remove` report whether membership changed.
+
+## Skip list
+
+`new_skip_list[K, V]()` creates an empty probabilistic ordered map. Keys must
+support consistent equality and `<` with a total order; floating-point NaN keys
+are unsupported. Lookup, insertion and deletion take expected O(log n) time.
+`set(key, value)` inserts or replaces an entry, `get(key)` returns an optional
+value, and `exists(key)` reports membership. `delete(key)` removes an entry and
+reports whether it was present. `len()` and `is_empty()` inspect the size,
+`keys()` returns all keys in ascending order, `values()` returns values in
+ascending key order, and `clear()` removes every entry. Freed nodes are reused
+by later insertions, so repeated deletion and insertion does not grow storage
+without bound.
