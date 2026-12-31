@@ -1154,6 +1154,19 @@ fn test_comptime_attribute_decl_reads_the_first_declaration_from_the_index() {
 	assert module_name == 'second'
 }
 
+fn test_comptime_alias_attribute_decl_stops_at_an_alias_cycle() {
+	mut a := flat.FlatAst.new()
+	a.add_val(.module_decl, 'main')
+	first := a.add_val(.type_decl, 'First')
+	a.add_val(.type_decl, 'Second')
+	mut tc := types.TypeChecker.new(&a)
+	tc.type_aliases.set_id(flat.source_type_id('First'), flat.source_type_id('Second'))
+	tc.type_aliases.set_id(flat.source_type_id('Second'), flat.source_type_id('First'))
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	t.ensure_comptime_method_index()
+	assert t.comptime_alias_attribute_decl(int(first), 'main') == none
+}
+
 fn test_batch_worker_reads_the_comptime_index_of_its_parent() {
 	mut a := flat.FlatAst.new()
 	a.add_val(.module_decl, 'main')
