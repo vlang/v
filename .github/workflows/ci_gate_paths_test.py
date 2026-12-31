@@ -25,7 +25,19 @@ class GatePathsTests(unittest.TestCase):
     def test_manifest_and_callers_are_complete(self):
         gate.validate(list(self.entries.values()))
         self.assertEqual(len(self.entries), 55)
-        self.assertEqual(sum(bool(e.get("inline")) for e in self.entries.values()), 8)
+        self.assertEqual(sum(bool(e.get("inline")) for e in self.entries.values()), 9)
+
+    def test_reusable_workflow_limit_counts_nested_calls(self):
+        called = gate.reusable_workflows(gate.LANE_WORKFLOWS["portability"])
+        self.assertIn("./.github/workflows/ci_master.yml", called)
+        # Only docker_ci.yml calls this one.
+        self.assertIn("./.github/workflows/headerless_darwin_target_ci.yml", called)
+        entries = list(self.entries.values())
+        with patch.object(gate, "MAX_REUSABLE_WORKFLOWS", len(called)):
+            gate.validate(entries)
+        with patch.object(gate, "MAX_REUSABLE_WORKFLOWS", len(called) - 1):
+            with self.assertRaisesRegex(ValueError, "too many unique reusable workflows in ci_master_portability.yml"):
+                gate.validate(entries)
 
     def test_standalone_push_workflows_must_list_literal_non_master_branches(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -637,6 +649,7 @@ exit "$SELECTOR_STATUS"
             "benchmark_footprint_json_decode.yml",
             "benchmark_footprint_json_encode.yml",
             "h2spec.yml",
+            "more_extensive_but_slower_tests_ci.yml",
             "toml_ci.yml",
             "vinix_ci.yml",
             "wasm_backend_ci.yml",

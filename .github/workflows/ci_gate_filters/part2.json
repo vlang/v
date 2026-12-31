@@ -111,13 +111,14 @@
     "patterns": [
       "**.md",
       "**.yml",
-      "!**/more_extensive_but_slower_tests_ci.yml",
+      "!.github/workflows/ci_master.yml",
       "examples/**",
       "cmd/tools/**",
       "vlib/v/gen/fastc/**",
       "vlib/v/fastcdriver/**"
     ],
-    "permissions": "contents: read"
+    "permissions": "contents: read",
+    "inline": true
   },
   {
     "workflow": "multiwindow_musl_exclusion_smoke.yml",
