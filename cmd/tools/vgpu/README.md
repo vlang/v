@@ -94,6 +94,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   channel of integers, strings or booleans, as in `chan chan bool`. Channel closing and
   `select` are unsupported. An array initializer such as `[]thread int{cap: n}` evaluates the
   capacity hint but still copies the array on append.
+- A direct function or method call can omit a final by-value `@[params]` struct argument.
+  The compiler uses the same defaults as an empty struct literal. Required fields still
+  need an explicit argument.
 - A final variadic parameter such as `dirs ...string` receives an array. Pass individual
   arguments, omit the tail or supply a single array with `...parts`. A `...voidptr` tail accepts
   pointers and can be forwarded as `[]voidptr`.
@@ -155,7 +158,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   string for the whole constant, including when it appears in a braced interpolation.
   Braced interpolation accepts string constants such as `${module_name.flag}`, local
   strings and integers (including parameters) and `${err.msg()}`. Local integers use decimal
-  notation. A local string can use `.replace()` with the same literal arguments as outside
+  notation. A zero-argument function returning a string or integer can also appear in
+  braces, as in `${label()}` or `${helper.id()}`. This excludes optional and fallible calls.
+  A local string can use `.replace()` with the same literal arguments as outside
   interpolation, for example `${path.replace('\\', '/')}`. Use `${name.len}` for the decimal byte
   length of a local string or `${items.len}` for the element count of a local array or map.
   `'${module_name}/${name}'` combines the runtime parts in a single allocation. The scanner

@@ -5097,6 +5097,93 @@ fn main() { println(first) }')!
 	}
 }
 
+fn test_metal_default_params_and_interpolated_calls() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_params_${os.getpid()}')
+		lib := os.join_path(dir, 'support')
+		os.mkdir_all(lib)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'options')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'os.v'))!
+		os.write_file(os.join_path(lib, 'support.v'), 'module support\n' +
+			source_block(src, '@[params]\npub struct MkdirParams {')! + "
+pub fn mode(path string, cfg MkdirParams) !int {
+	if path.len == 0 { return error('empty') }
+	return int(cfg.mode)
+}
+pub fn pid() int { return 72 }
+fn hidden() int { return 1 }
+")!
+		os.write_file(input, r"module main
+
+import support
+
+@[params]
+struct Options {
+	mode u32 = 0o777
+	overwrite bool = true
+}
+
+struct Writer {
+	n int
+}
+
+fn defaults(opts Options) int {
+	return int(opts.mode)
+}
+
+fn combine(id int, opts Options) int {
+	if !opts.overwrite {
+		return id
+	}
+	return id + int(opts.mode)
+}
+
+fn (w Writer) mode(opts Options) int {
+	return combine(w.n, opts)
+}
+
+fn label() string {
+	return 'stage'
+}
+
+fn token() int {
+	println('token')
+	return -7
+}
+
+fn main() {
+	println(support.mode(label()) or { -1 })
+	println('tmp.${support.pid()}')
+	w := Writer{n: 2}
+	println(defaults())
+	println(w.mode())
+	println(combine(defaults()))
+	println(combine(9, Options{overwrite: false}))
+	println('${label()}.${token()}.${label()}')
+}
+")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '511\ntmp.72\n511\n513\n1022\n9\ntoken\nstage.-7.stage\n'
+		for invalid in [
+			'struct Opts { n int } fn f(opts Opts) {} fn main() { f() }',
+			'@[params] struct Opts { n int @[required] } fn f(opts Opts) {} fn main() { f() }',
+			'@[params] struct Opts { n int } fn f(n int, opts Opts) {} fn main() { f() }',
+			r"fn f() !int { return 1 } fn main() { println('${f()}') }",
+			r"fn f(n int) int { return n } fn main() { println('${f()}') }",
+			r"import support
+fn main() { println('${support.hidden()}') }",
+		] {
+			os.write_file(input, 'module main\n' + invalid)!
+			build(dir, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_startup_constants() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_startup_${os.getpid()}')
