@@ -21253,12 +21253,12 @@ fn (mut tc TypeChecker) ownership_assoc_copies_reference(base_id flat.NodeId) bo
 	if !tc.valid_node_id(clean_id) { return false }
 	node := tc.a.node(clean_id)
 	base_type := unalias_type(tc.resolve_type(clean_id))
+	// The function returns an argument, which its owner still frees.
 	is_place := (node.kind == .ident && tc.visible_mut_param_binding_owns_name(node.value))
 		|| (node.kind == .selector && tc.ownership_expr_ident_name(clean_id).len > 0)
 		|| (node.kind == .prefix && node.op == .mul)
-		// The function returns an argument, which its owner still frees.
 		|| (node.kind == .call && tc.ownership_multi_return_argument_is_retained(clean_id, 0)
-		&& tc.ownership.ownership_fn_return_params[tc.ownership_call_name(clean_id)].len > 0)
+			&& tc.ownership.ownership_fn_return_params[tc.ownership_call_name(clean_id)].len > 0)
 	typ := if base_type is Pointer {
 		base_type.base_type
 	} else if is_place {
