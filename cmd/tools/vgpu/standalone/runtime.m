@@ -137,6 +137,31 @@ int vg_load_module(unsigned start, unsigned length, unsigned module_id) {
     }
 }
 
+int vg_load_embed(unsigned start, unsigned length, unsigned tag) {
+    @autoreleasepool {
+        if (start >= source.length || length > source.length-start) return 0;
+        NSString *name = [[NSString alloc] initWithBytes:(const char *)source.bytes + start
+                                                  length:length encoding:NSUTF8StringEncoding];
+        if (!name.length || name.isAbsolutePath) return 0;
+        const unsigned *starts = offsets.bytes;
+        NSUInteger file = 0;
+        while (file+1 < paths.count && starts[file+1] <= start) file++;
+        NSString *prefix = @"@VEXEROOT/";
+        NSString *path = [name hasPrefix:prefix]
+            ? [NSFileManager.defaultManager.currentDirectoryPath
+                stringByAppendingPathComponent:[name substringFromIndex:prefix.length]]
+            : [paths[file].stringByDeletingLastPathComponent stringByAppendingPathComponent:name];
+        struct stat info;
+        if (stat(path.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode)) return 0;
+        offsets.length -= 4;
+        if (!append_file(path)) return 0;
+        [modules appendBytes:&tag length:4];
+        unsigned end = (unsigned)source.length;
+        [offsets appendBytes:&end length:4];
+        return (int)paths.count;
+    }
+}
+
 int vg_load_arg(int i) { return i > 0 && i < vg_argc() ? vg_load_file((*_NSGetArgv())[i]) : 0; }
 int vg_source_size(void) { return (int)source.length; }
 void vg_buffer(unsigned i, unsigned bytes) { if (i < 7) sizes[i] = bytes; }

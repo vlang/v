@@ -17,6 +17,7 @@ enum Buffer {
 
 const max_source = 32 * 1024 * 1024
 const max_functions = 65536
+const need_embed = u32(23)
 
 struct Batch {
 mut:
@@ -41,29 +42,29 @@ fn (mut batch Batch) append_sources(path string, module_id u32) ! {
 	if paths.len == 0 {
 		return error('no V sources in ${path}')
 	}
-	if batch.offsets.len > 0 {
-		batch.offsets.pop()
-	}
 	for file in paths {
-		batch.paths << file
-		// The token index fits in 25 bits. Match the standalone reader's file flag.
-		batch.modules << if file.ends_with('.c.v') {
-			module_id | u32(0x80000000)
-		} else {
-			module_id
-		}
-		if os.file_size(file) > max_source {
-			return error('file exceeds GPU input limit: ${file}')
-		}
-		source := os.read_bytes(file)!
-		if batch.bytes.len + source.len + 4 > max_source {
-			return error('GPU input exceeds 32 MiB')
-		}
-		batch.offsets << u32(batch.bytes.len)
-		batch.bytes << source
-		// Pad each file separately so lookahead cannot cross file boundaries.
-		batch.bytes << [u8(0), 0, 0, 0]
+		// The high bit marks a .c.v source, independently of its module.
+		tag := if file.ends_with('.c.v') { module_id | u32(0x80000000) } else { module_id }
+		batch.append_file(file, tag)!
 	}
+}
+
+fn (mut batch Batch) append_file(file string, tag u32) ! {
+	if os.file_size(file) > max_source {
+		return error('file exceeds GPU input limit: ${file}')
+	}
+	source := os.read_bytes(file)!
+	if batch.bytes.len + source.len + 4 > max_source {
+		return error('GPU input exceeds 32 MiB')
+	}
+	batch.paths << file
+	batch.modules << tag
+	if batch.offsets.len == 0 {
+		batch.offsets << 0
+	}
+	batch.bytes << source
+	// Pad each file separately so lookahead cannot cross file boundaries.
+	batch.bytes << [u8(0), 0, 0, 0]
 	batch.offsets << u32(batch.bytes.len)
 }
 
@@ -92,6 +93,7 @@ fn (batch Batch) diagnostic(code u32, pos u32) IError {
 		'cyclic constant initializer',
 		'call requires an unsafe block',
 		'unsupported floating-point literal',
+		'cannot load embedded file',
 	]
 	message := if code < messages.len { messages[code] } else { 'unknown GPU error ${code}' }
 	if pos >= batch.bytes.len {
@@ -125,11 +127,27 @@ fn compile(mut batch Batch) ![]u8 {
 
 fn compile_program(mut batch Batch, context voidptr) ![]u8 {
 	mut job := dispatch(batch, context)!
-	for job.state[0] == 16 {
-		// The device identified the import and returns its source span and
-		// token index. Resolve files relative to the program, then vlib.
+	for job.state[0] == 16 || job.state[0] == need_embed {
+		// The device supplies the literal path span and a stable input tag.
 		start := job.state[1]
 		name := batch.bytes[start..start + job.state[2]].bytestr()
+		if job.state[0] == need_embed {
+			mut file := 0
+			for batch.offsets[file + 1] <= start {
+				file++
+			}
+			path := if name.starts_with('@VEXEROOT/') {
+				os.join_path(@VMODROOT, name.trim_string_left('@VEXEROOT/'))
+			} else {
+				os.join_path(os.dir(batch.paths[file]), name)
+			}
+			if os.is_abs_path(name) || !os.is_file(path) {
+				return batch.diagnostic(need_embed, start)
+			}
+			batch.append_file(path, job.state[3])!
+			job = dispatch(batch, context)!
+			continue
+		}
 		if !name.bytes().all(it.is_alnum() || it == `_` || it == `.`) {
 			return batch.diagnostic(16, start)
 		}
