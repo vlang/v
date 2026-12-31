@@ -1548,6 +1548,73 @@ fn main() {
 	}
 }
 
+fn test_metal_array_predicates() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_predicates_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'predicates')
+		os.write_file(input, r"module main
+fn inspect(n int) bool {
+	println(n)
+	return n == 2
+}
+fn numbers() []int {
+	println('numbers')
+	return [1, 2, 3]
+}
+fn main() {
+	missing := []int{}
+	println(missing.any(inspect(it)))
+	println(missing.all(inspect(it)))
+	println(numbers().any(inspect(it)))
+	println([2, 1, 3].all(inspect(it)))
+	args := ['-o', 'program', '-autofree']
+	println(args.any(it in ['-ownership', '--ownership', '-autofree']))
+	println(!args.any(it == 'none'))
+	println(args.all(it.len > 1 && it != ''))
+	println([1, 2].any(it == 2 && [3, 4].all(it > 1) && it == 2))
+	println('aZ'.bytes().all(it > 64))
+	println([1, 2, 3].any(true))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'false\ntrue\nnumbers\n1\n2\n3\ntrue\n2\n1\n3\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n'
+		for invalid in ['[1].any()', '[1].all(it)', '[1].any(true, false)',
+			'[1].any(it == 1) && it == 1'] {
+			os.write_file(input, 'fn main() { println(${invalid}) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		os.mkdir(os.join_path(dir, 'os'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), 'module os\npub fn abs_path(path string) string { return path }')!
+		check := launcher_function('v.v', 'ownership_bootstrap_can_use_current_compiler')!
+		os.write_file(input, "module main
+import os
+${check}
+fn ownership_compiler_bootstrap_input(args []string, root string) bool { return root == '/v' }
+fn main() {
+	println(ownership_bootstrap_can_use_current_compiler(['-autofree'], '/v'))
+	println(ownership_bootstrap_can_use_current_compiler(['-o', 'tool'], '/v'))
+	candidates := ['one', 'two']
+	defaults := ['two', 'three']
+	for candidate in defaults {
+		if !candidates.any(os.abs_path(it) == os.abs_path(candidate)) {
+			println(candidate)
+		}
+	}
+}
+")!
+		build(input, program)!
+		cache := os.exec([program])
+		assert cache.exit_code == 0, cache.output
+		assert cache.output == 'false\ntrue\nthree\n'
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')

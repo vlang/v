@@ -45,9 +45,15 @@ GPU void epilogue(LOCAL Builder &c) {
     emit(c, 0xd65f03c0); // ret
 }
 
+// A method dot cannot name a user local. It binds 'it' for the
+// duration of an array predicate, including nested expressions.
+GPU bool local_name(Input b, Token name, uint id) {
+    return b.tokens[id].kind == '.' ? token_word(b, name, "it") : same_name(b, name, id);
+}
+
 GPU int lookup(LOCAL Builder &c, uint name) {
     for (uint j = c.locals; j; j--)
-        if (same(c.b, name, c.names[j-1])) return int(j-1);
+        if (local_name(c.b, c.b.tokens[name], c.names[j-1])) return int(j-1);
     return -1;
 }
 
@@ -120,7 +126,7 @@ GPU_NOINLINE void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, StringArgument, ArrayLiteral, Fallback, ErrorFallback, FallbackPrint, FallbackDiagnostic, FallbackExit, FallbackReturn, MakeError, RequiredFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
+enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, StringArgument, ArrayAny, ArrayAll, ArrayLiteral, Fallback, ErrorFallback, FallbackPrint, FallbackDiagnostic, FallbackExit, FallbackReturn, MakeError, RequiredFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -766,7 +772,7 @@ GPU_NOINLINE int expression_local(LOCAL Builder &c, Token name) {
         uint id = c.names[j-1];
         bool hidden = implicit_err && c.types[j-1] == ErrorValue &&
                       (word(b, id, "or") || b.tokens[id].kind == Declare);
-        if (hidden || same_name(b, name, id)) return int(j-1);
+        if (hidden || local_name(b, name, id)) return int(j-1);
     }
     return -1;
 }
@@ -2859,6 +2865,43 @@ GPU_NOINLINE bool convert_sequence(LOCAL Builder &c) {
     return true;
 }
 
+// Keep the running result below the cursor and remaining length so calls
+// and nested predicates can use the ordinary expression stack.
+GPU_NOINLINE uint begin_predicate(LOCAL Builder &c, bool all) {
+    uint slot = c.locals++;
+    c.names[slot] = c.i; // the method dot represents the implicit 'it'
+    c.types[slot] = element_type(c.type);
+    c.writable[slot] = false;
+    pop_value(c, 0);
+    emit(c, 0xf9400001); // ldr x1, [x0]
+    emit(c, 0x91002002); // add x2, x0, #8
+    emit(c, 0xd10083ff); // sub sp, sp, #32
+    emit(c, all ? 0x52800020 : 0x52800000);
+    emit(c, 0xf9000be0); // loop: str x0, [sp, #16]
+    uint done = c.pc;
+    emit(c, 0xb4000001); // cbz x1, done
+    emit(c, fixed_i32(c.type) ? 0xb8804440 : 0xf8408440); // load and advance x2
+    emit(c, 0xd1000421); // sub x1, x1, #1
+    emit(c, 0xa90007e2); // stp x2, x1, [sp]
+    emit(c, Store | (slot << 10));
+    return done;
+}
+
+// As in V's array lowering, evaluate the predicate for every element.
+GPU_NOINLINE uint finish_predicate(LOCAL Builder &c, Operator op) {
+    if (c.type != Bool) return 18;
+    c.locals = op.commas;
+    pop_value(c, 0);
+    emit(c, 0xf9400be1); // ldr x1, [sp, #16]
+    emit(c, op.kind == ArrayAll ? 0x0a000020 : 0x2a000020); // and/orr w0, w1, w0
+    emit(c, 0xa94007e2); // ldp x2, x1, [sp]
+    emit(c, Branch | ((op.target-1 - c.pc) & 0x3ffffff));
+    if (c.error || c.pc - op.target >= (1u << 18)) return 11;
+    c.b.code[op.target] |= (c.pc - op.target) << 5;
+    emit(c, 0x910043ff); // done: drop cursor, leaving the result on the stack
+    return c.error;
+}
+
 // Iterative operator precedence parser. GPU kernels cannot recurse, but
 // generated functions can, including mutually recursive forward references.
 GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_statement = false,
@@ -3730,6 +3773,18 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (k == '[' && !c.unsafe_depth) return 21;
             read_array_slot(c);
         }
+        if (k == '.' && array_type(c.type) && t[c.i+2].kind == '(') {
+            bool all = word(c.b, c.i+1, "all");
+            if (all || word(c.b, c.i+1, "any")) {
+                if (depth == 64 || c.locals == 64) return 11;
+                uint slot = c.locals;
+                uint done = begin_predicate(c, all);
+                ops[depth++] = Operator{uint(all ? ArrayAll : ArrayAny), done, slot};
+                c.i += 3;
+                operand = true;
+                continue;
+            }
+        }
         if (k == '.' && word(c.b, c.i+1, "wait") && (thread_type(c.type) ||
             (array_type(c.type) && thread_type(element_type(c.type))))) {
             if (t[c.i+2].kind != '(' || t[c.i+3].kind != ')') return 10;
@@ -4082,7 +4137,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (op == Group || op == IsNil || op == Selected || op == UnsafeExpr || op == Invoke || op == SpawnInvoke ||
                 op == InvokePointer || op == Spread || op == Index || op == StringArgument ||
-                op == ArrayLiteral || (op >= Fallback && op <= FallbackReturn) ||
+                op == ArrayAny || op == ArrayAll || op == ArrayLiteral || (op >= Fallback && op <= FallbackReturn) ||
                 op == MakeError || op == Instance || op == CastValue) break;
             if (op != Negate && op != Not && op != Complement && op != Deref && precedence(op) < prec) break;
             uint err = reduce_op(c, ops[--depth]);
@@ -4631,6 +4686,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             else if (underlying_integer(dest) == U32) emit(c, 0x2a0003e0); // mov w0, w0
             emit(c, Push);
             c.type = dest;
+        } else if (k == ')' && depth && (ops[depth-1].kind == ArrayAny || ops[depth-1].kind == ArrayAll)) {
+            uint err = finish_predicate(c, ops[--depth]);
+            if (err) return err;
         } else if (k == ')' && depth && ops[depth-1].kind == StringArgument) {
             if (c.type != Str) return 18;
             finish_string_method(c, ops[--depth].target);
