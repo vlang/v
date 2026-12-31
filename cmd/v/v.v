@@ -994,7 +994,7 @@ fn external_tool_compile_args(tool_name string, prefix_args []string) []string {
 	// `-run-only` selects test functions. A tool has none: with the names in its build, `v test`
 	// compiled its runner again for every selection.
 	compile_args = external_tool_args_without_options(compile_args, ['-run-only'])
-	if tool_name in ['vfmt', 'vself', 'vtest'] {
+	if tool_name in ['vfmt', 'vself'] || tool_name in test_session_tools {
 		// Backend/target options describe formatting rules, the replacement
 		// compiler, or test programs. Build the helper for the host C backend.
 		_, native_args := split_tool_backend_args(compile_args)
@@ -1007,6 +1007,12 @@ fn external_tool_compile_args(tool_name string, prefix_args []string) []string {
 	}
 	if tool_name in tools_built_without_coverage {
 		compile_args = external_tool_args_without_coverage(compile_args)
+	}
+	if tool_name in test_session_tools {
+		compile_args = external_tool_args_without_test_target_flags(compile_args)
+		if test_session_tool_c_compiler_needs_gc_none(compile_args) {
+			compile_args << ['-gc', 'none']
+		}
 	}
 	if tool_name in ['vself', 'vup', 'vdoctor', 'vsymlink'] {
 		compile_args = external_tool_args_without_gc(compile_args)
@@ -1162,6 +1168,91 @@ fn external_tool_args_without_gc(args []string) []string {
 		result << arg
 	}
 	return result
+}
+
+// external_tool_args_without_test_target_flags removes the compiler options that describe the
+// programs a test session compiles and runs. The session receives them again as runtime
+// arguments and forwards them to every test build, so they must not describe the runner itself:
+// `-gc none` and sanitizer `-cflags` make a sanitizer report the runner's own allocations, while
+// `-race`, `-prealloc` and the allocator-tracking defines do not build it at all.
+fn external_tool_args_without_test_target_flags(args []string) []string {
+	mut result := []string{cap: args.len}
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		if arg in ['-gc', '-cflags', '-ldflags'] {
+			i += 2
+			continue
+		}
+		if arg.starts_with('-gc=') || arg.starts_with('-cflags=') || arg.starts_with('-ldflags=') {
+			i++
+			continue
+		}
+		if arg in ['-race', '-prealloc', '-musl', '-glibc'] {
+			i++
+			continue
+		}
+		if arg in ['-d', '-define'] && i + 1 < args.len
+			&& arg_uses_test_target_flag(args[i + 1]) {
+			i += 2
+			continue
+		}
+		if arg.starts_with('-d') && arg.len > 2 && arg_uses_test_target_flag(arg[2..]) {
+			i++
+			continue
+		}
+		result << arg
+		i++
+		// Keep the operand of any other option as it is, even when it spells a flag here.
+		if arg in ['-prof', '-profile'] {
+			if i < args.len && profile_option_consumes_value(args, i - 1) {
+				result << args[i]
+				i++
+			}
+		} else if arg == '-cf' || pref.option_may_consume_value(arg) {
+			if i < args.len {
+				result << args[i]
+				i++
+			}
+		}
+	}
+	return result
+}
+
+// arg_uses_test_target_flag reports whether the compiler define selects the allocator or heap
+// tracking of the programs under test. Test sessions get these defines back as runtime options.
+fn arg_uses_test_target_flag(define string) bool {
+	name := define.all_before('=').trim_space()
+	return name in ['prealloc', 'track_heap', 'track_heap_test_stub', 'prealloc_stats',
+		'prealloc_limits', 'prealloc_cleanup', 'vrace']
+}
+
+// test_session_tool_c_compiler_needs_gc_none reports whether the test session runner has to
+// keep the C allocator because its C compiler cannot link the default Boehm collector.
+// `musl-gcc` links `-lgc`, and the musl images that use it as a target toolchain do not install
+// a musl-built libgc. The runner starts on the host, so it can run without a collector.
+fn test_session_tool_c_compiler_needs_gc_none(args []string) bool {
+	mut ccompiler := ''
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		if arg == '-cc' && i + 1 < args.len {
+			ccompiler = args[i + 1]
+			i += 2
+			continue
+		}
+		if arg.starts_with('-cc=') {
+			ccompiler = arg['-cc='.len..]
+			i++
+			continue
+		}
+		if arg in ['-prof', '-profile'] {
+			i += if profile_option_consumes_value(args, i) { 2 } else { 1 }
+			continue
+		}
+		i += if arg == '-cf' || pref.option_may_consume_value(arg) { 2 } else { 1 }
+	}
+	return os.file_name(ccompiler).ends_with('musl-gcc')
 }
 
 // external_tool_args_without_ownership removes the ownership modes from the build of a
