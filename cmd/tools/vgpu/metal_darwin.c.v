@@ -7,7 +7,10 @@ import os
 #flag -fobjc-arc
 #include "@VMODROOT/cmd/tools/vgpu/metal.m"
 
-fn C.vgpu_dispatch(shader &char, root &char, source &u8, files &u32, sizes &u32, threads &u32, result &u32, object &u8, message &char) int
+fn C.vgpu_start(shader &char, message &char) voidptr
+fn C.vgpu_close(ctx voidptr)
+fn C.vgpu_submit(ctx voidptr, root &char, source &u8, files &u32, sizes &u32, threads &u32, result &u32, message &char) int
+fn C.vgpu_output(ctx voidptr) &u8
 
 fn metal_source() string {
 	return $embed_file('bindings.metal').to_string() +
@@ -15,16 +18,33 @@ fn metal_source() string {
 		$embed_file('macho.h').to_string() + $embed_file('dispatch.metal').to_string()
 }
 
-fn dispatch_metal(batch Batch, mut job Dispatch) ! {
+fn compile_metal(mut batch Batch) ![]u8 {
 	shader := metal_source()
+	mut message := [4096]u8{}
+	context := C.vgpu_start(&char(shader.str), &char(&message[0]))
+	if isnil(context) {
+		// The Metal bridge always NUL-terminates this buffer.
+		return error(unsafe { cstring_to_vstring(&char(&message[0])) })
+	}
+	defer { C.vgpu_close(context) }
+	return compile_program(mut batch, context)
+}
+
+fn dispatch_metal(context voidptr, batch Batch, mut job Dispatch) ! {
 	mut message := [4096]u8{}
 	mut files := batch.offsets.clone()
 	files << batch.modules
 	root := @VMODROOT
-	if C.vgpu_dispatch(&char(shader.str), &char(root.str), batch.bytes.data, files.data, &job.sizes[0],
-		&job.threads[0], &job.state[0], job.object.data, &char(&message[0])) == 0 {
+	if C.vgpu_submit(context, &char(root.str), batch.bytes.data, files.data, &job.sizes[0],
+		&job.threads[0], &job.state[0], &char(&message[0])) == 0 {
 		// The Metal bridge always NUL-terminates this buffer.
 		return error(unsafe { cstring_to_vstring(&char(&message[0])) })
+	}
+	if job.state[0] == 0 {
+		// The bridge checked the object and link spans against the logical
+		// buffer size. Copy just those bytes before the context goes away.
+		length := int(job.state[2] + job.state[1] * 8)
+		job.object = unsafe { C.vgpu_output(context).vbytes(length).clone() }
 	}
 }
 
