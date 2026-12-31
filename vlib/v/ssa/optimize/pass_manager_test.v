@@ -135,7 +135,7 @@ fn test_default_pipeline_lists_expected_passes() {
 		eliminate_phis: true
 	}).map(it.label())
 	assert full == ['input', 'inline', '', '', '', 'compute_dominators', 'mem2reg', 'simplify_phi',
-		'cse', 'memory', '', 'eliminate_phi', '', 'final']
+		'cse', 'bce', 'memory', '', 'eliminate_phi', '', 'final']
 	plain := default_pipeline(OptimizeOptions{}).map(it.label())
 	assert plain == ['input', '', '', '', 'final']
 }

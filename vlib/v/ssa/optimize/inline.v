@@ -204,6 +204,12 @@ fn inline_calls_in(mut m ssa.Module, caller int, costs []int) {
 				at++
 				continue
 			}
+			if (m.overflow_fns[m.funcs[caller].name] or { ssa.OverflowPolicy.default_ }) != (m.overflow_fns[m.funcs[callee].name] or {
+				ssa.OverflowPolicy.default_
+			}) {
+				at++
+				continue
+			}
 			if grown > inline_caller_growth_limit && !tiny {
 				if !growth_recorded {
 					m.fallbacks.record('inline', 'caller growth budget', m.funcs[caller].name,

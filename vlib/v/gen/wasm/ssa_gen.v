@@ -4,6 +4,12 @@ import os
 import v.flat
 import v.ssa
 
+const br_table_min_cases = 4
+const br_table_max_span = 256
+const freelist_class_count = 9
+const freelist_max_size = 4096 // 16 << (freelist_class_count - 1)
+const alloc_header_size = 16
+
 // SSAGen lowers SSA to a WebAssembly binary with WASI output support.
 // A dispatch loop represents arbitrary SSA control flow without requiring a
 // reducible graph. Each invocation owns its locals and linear-memory frame.
@@ -13,6 +19,7 @@ mut:
 	m           &ssa.Module = unsafe { nil }
 	mod         &Module     = unsafe { nil }
 	configured  bool
+	simd128     bool
 	exports     map[string]string
 	imports     map[string]WasmImport
 	init_fns    []string
@@ -23,27 +30,31 @@ mut:
 	strings     map[int]int
 	// literal_text_addr holds the address a literal's bytes occupy, keyed by kind
 	// and text, so a repeat of a literal that has already been laid out reuses it.
-	literal_text_addr map[string]int
-	data              []u8
-	stack_global      int
-	heap_global       int
-	stack_bottom      int
-	write_index       int
-	exit_index        int
-	alloc_index       int
-	cur               Code
-	locals            []u8
-	value_local       map[int]int
-	slots             map[int]int
-	phi_snapshots     map[int]int
-	frame_size        int
-	frame_local       int
-	pc_local          int
-	sret_local        int = -1
-	nparams           int
-	cur_ret           ssa.TypeID
-	warnings          []string
-	bits_intrinsics   map[string]u8
+	literal_text_addr   map[string]int
+	data                []u8
+	freelist_addr       int
+	heap_start          int
+	stack_global        int
+	heap_global         int
+	stack_bottom        int
+	write_index         int
+	exit_index          int
+	alloc_index         int
+	free_index          int
+	cur                 Code
+	locals              []u8
+	value_local         map[int]int
+	slots               map[int]int
+	phi_snapshots       map[int]int
+	frame_size          int
+	frame_local         int
+	pc_local            int
+	sret_local          int = -1
+	nparams             int
+	cur_ret             ssa.TypeID
+	cur_overflow_policy ssa.OverflowPolicy
+	warnings            []string
+	bits_intrinsics     map[string]u8
 }
 
 // new creates a WebAssembly generator for an SSA module.
@@ -75,13 +86,21 @@ pub fn (mut g SSAGen) declare_bits_intrinsics(intrinsics map[string]u8) {
 	g.bits_intrinsics = intrinsics.clone()
 }
 
+// set_simd128 toggles opt-in SIMD128 (0xfd) target feature support.
+// Default is false to preserve baseline WebAssembly MVP compatibility.
+pub fn (mut g SSAGen) set_simd128(enabled bool) {
+	g.simd128 = enabled
+}
+
 // gen emits only functions reachable from the selected SSA entry points.
 pub fn (mut g SSAGen) gen() ! {
 	functions := g.reachable_functions()!
 	g.collect_data(functions, g.reachable_values(functions))
+	g.freelist_addr = g.reserve_data(freelist_class_count * 4, 4)
 	mut init := Code{}
 	g.stack_bottom = (data_base + g.data.len + 15) & ~15
 	stack_top := g.stack_bottom + 1024 * 1024
+	g.heap_start = stack_top
 	init.i32_const(stack_top)
 	init.end()
 	g.stack_global = g.mod.add_global(valtype_i32, init.bytes)
@@ -111,7 +130,7 @@ pub fn (mut g SSAGen) gen() ! {
 			}
 		}
 	}
-	mut helper_count := 1
+	mut helper_count := 2
 	mut fd_write := -1
 	if uses_write {
 		write_type := g.mod.add_type([valtype_i32, valtype_i32, valtype_i32, valtype_i32], [valtype_i32])
@@ -133,7 +152,8 @@ pub fn (mut g SSAGen) gen() ! {
 		runtime.emit_write_helper(fd_write)
 		helper_count++
 	}
-	g.alloc_index = g.mod.reserve_func_index(helper_count - 1)
+	g.alloc_index = g.mod.reserve_func_index(helper_count - 2)
+	g.free_index = g.mod.reserve_func_index(helper_count - 1)
 	g.emit_allocator()
 	mut table := []int{}
 	for i, fid in functions {
@@ -150,10 +170,12 @@ pub fn (mut g SSAGen) gen() ! {
 	// Hosts reserve buffers through the same allocator as generated code, so
 	// their storage cannot overlap the stack, literals, or runtime allocations.
 	g.mod.add_export('__v_alloc', export_func, g.alloc_index)
+	g.mod.add_export('__v_free', export_func, g.free_index)
 	mut used_exports := map[string]bool{}
 	used_exports['memory'] = true
 	used_exports['_start'] = true
 	used_exports['__v_alloc'] = true
+	used_exports['__v_free'] = true
 	for fid in functions {
 		f := g.m.funcs[fid]
 		if g.configured && f.name !in g.exports {
@@ -434,6 +456,7 @@ fn (mut g SSAGen) emit_function(fid int) ! {
 	g.frame_local = -1
 	g.pc_local = -1
 	g.cur_ret = f.typ
+	g.cur_overflow_policy = g.m.overflow_fns[f.name] or { ssa.OverflowPolicy.default_ }
 	g.nparams = f.params.len + if g.aggregate(f.typ) { 1 } else { 0 }
 	g.sret_local = if g.aggregate(f.typ) { f.params.len } else { -1 }
 	mut params := []u8{}
@@ -929,6 +952,13 @@ fn (mut g SSAGen) emit_instruction(id int) ! {
 		}
 		.add, .sub, .mul, .sdiv, .srem, .udiv, .urem, .and_, .or_, .xor,
 		.fadd, .fsub, .fmul, .fdiv {
+			if g.cur_overflow_policy == .trap && instr.op in [.add, .sub, .mul] {
+				t := g.m.type_store.types[instr.typ]
+				if t.kind == .int_t && t.width > 1 {
+					g.emit_checked_int_arith(id, instr)!
+					return
+				}
+			}
 			g.value_as(ops[0], instr.typ)!
 			g.value_as(ops[1], instr.typ)!
 			g.cur.raw(ssa_wasm_binary(instr.op, g.wtype(instr.typ))!)
@@ -1072,20 +1102,183 @@ fn (mut g SSAGen) emit_instruction(id int) ! {
 			g.cur.end()
 		}
 		.switch_ {
-			for oi := 2; oi + 1 < ops.len; oi += 2 {
-				g.value(ops[0])!
-				g.value_as(ops[oi], g.m.values[ops[0]].typ)!
-				g.cur.raw(if g.wtype(g.m.values[ops[0]].typ) == .i64 { u8(0x51) } else { u8(0x46) })
-				g.cur.if_void()
-				g.edge(instr.block, ops[oi + 1], 2)!
-				g.cur.end()
-			}
-			g.edge(instr.block, ops[1], 1)!
+			g.emit_switch(instr)!
 		}
 		.unreachable { g.cur.raw(0x00) }
 		.fence {}
 		else { return error('wasm: unsupported SSA opcode `${instr.op}`') }
 	}
+}
+
+struct BrTableCase {
+	value  i64
+	target int
+}
+
+fn parse_switch_case_key(s_ string) ?i64 {
+	mut s := s_.replace('_', '')
+	if s.len == 0 {
+		return none
+	}
+	neg := s.starts_with('-')
+	if neg {
+		s = s[1..]
+		if s.len == 0 {
+			return none
+		}
+	}
+	mut val := u64(0)
+	if s.starts_with('0x') || s.starts_with('0X') {
+		val = s[2..].parse_uint(16, 64) or { return none }
+	} else if s.starts_with('0o') || s.starts_with('0O') {
+		val = s[2..].parse_uint(8, 64) or { return none }
+	} else if s.starts_with('0b') || s.starts_with('0B') {
+		val = s[2..].parse_uint(2, 64) or { return none }
+	} else {
+		val = s.parse_uint(10, 64) or { return none }
+	}
+	if neg {
+		if val > u64(0x8000_0000_0000_0000) {
+			return none
+		}
+		return i64(0 - val)
+	}
+	if val > u64(0x7fff_ffff_ffff_ffff) {
+		return none
+	}
+	return i64(val)
+}
+
+fn (mut g SSAGen) try_emit_br_table(instr ssa.Instruction) !bool {
+	ops := instr.operands
+	n_cases := (ops.len - 2) / 2
+	if n_cases < br_table_min_cases {
+		return false
+	}
+	cond_typ := g.m.values[ops[0]].typ
+	cond_w := g.wtype(cond_typ)
+	if cond_w !in [.i32, .i64] {
+		return false
+	}
+	default_blk := int(ops[1])
+	mut cases := []BrTableCase{cap: n_cases}
+	mut seen := map[i64]bool{}
+	mut min_val := i64(0)
+	mut max_val := i64(0)
+	for oi := 2; oi + 1 < ops.len; oi += 2 {
+		kv := g.m.values[ops[oi]]
+		if kv.kind != .constant {
+			return false
+		}
+		key := parse_switch_case_key(kv.name) or { return false }
+		if key in seen {
+			continue
+		}
+		seen[key] = true
+		if cases.len == 0 {
+			min_val = key
+			max_val = key
+		} else {
+			if key < min_val {
+				min_val = key
+			}
+			if key > max_val {
+				max_val = key
+			}
+		}
+		cases << BrTableCase{
+			value:  key
+			target: int(ops[oi + 1])
+		}
+	}
+	if cases.len < br_table_min_cases {
+		return false
+	}
+	if cond_w == .i32 && (min_val < i64(-2147483648) || max_val > i64(2147483647)) {
+		return false
+	}
+	range_diff := u64(max_val) - u64(min_val)
+	if range_diff >= u64(br_table_max_span) {
+		return false
+	}
+	span := int(range_diff) + 1
+	if cases.len * 2 < span {
+		return false
+	}
+	mut unique_targets := []int{}
+	mut target_label := map[int]int{}
+	for c in cases {
+		if c.target == default_blk || c.target in target_label {
+			continue
+		}
+		target_label[c.target] = unique_targets.len
+		unique_targets << c.target
+	}
+	default_label := unique_targets.len
+	if default_label == 0 {
+		g.edge(instr.block, default_blk, 1)!
+		return true
+	}
+	mut labels := []int{len: span, init: default_label}
+	for c in cases {
+		idx := int(u64(c.value) - u64(min_val))
+		labels[idx] = target_label[c.target] or { default_label }
+	}
+	// For i64 selectors, guard against upper-32-bit values wrapping into [0, span)
+	// after i32.wrap_i64. For i32, subtraction mod 2^32 is bijective so out-of-range
+	// values always produce unsigned indices >= span and hit default_label.
+	mut idx_local := -1
+	if cond_w == .i64 {
+		idx_local = g.temp(.i64)
+		g.value(ops[0])!
+		if min_val != 0 {
+			g.cur.i64_const(min_val)
+			g.cur.raw(0x7d) // i64.sub
+		}
+		g.cur.local_tee(idx_local)
+		g.cur.i64_const(i64(span))
+		g.cur.raw(0x5a) // i64.ge_u
+		g.cur.if_void()
+		g.edge(instr.block, default_blk, 2)!
+		g.cur.end()
+	}
+	for _ in 0 .. default_label + 1 {
+		g.cur.block_void()
+	}
+	if cond_w == .i64 {
+		g.cur.local_get(idx_local)
+		g.cur.raw(0xa7) // i32.wrap_i64
+	} else {
+		g.value(ops[0])!
+		if min_val != 0 {
+			g.cur.i32_const(min_val)
+			g.cur.raw(0x6b) // i32.sub
+		}
+	}
+	g.cur.br_table(labels, default_label)
+	for i in 0 .. default_label {
+		g.cur.end()
+		g.edge(instr.block, unique_targets[i], default_label - i + 1)!
+	}
+	g.cur.end()
+	g.edge(instr.block, default_blk, 1)!
+	return true
+}
+
+fn (mut g SSAGen) emit_switch(instr ssa.Instruction) ! {
+	if g.try_emit_br_table(instr)! {
+		return
+	}
+	ops := instr.operands
+	for oi := 2; oi + 1 < ops.len; oi += 2 {
+		g.value(ops[0])!
+		g.value_as(ops[oi], g.m.values[ops[0]].typ)!
+		g.cur.raw(if g.wtype(g.m.values[ops[0]].typ) == .i64 { u8(0x51) } else { u8(0x46) })
+		g.cur.if_void()
+		g.edge(instr.block, ops[oi + 1], 2)!
+		g.cur.end()
+	}
+	g.edge(instr.block, ops[1], 1)!
 }
 
 fn (g &SSAGen) function_name(value ssa.Value) string {
@@ -1303,7 +1496,10 @@ fn (mut g SSAGen) emit_intrinsic(id int, instr ssa.Instruction, name string) ! {
 			g.cur.call(g.alloc_index)
 			g.result(id)
 		}
-		'free' {}
+		'free' {
+			g.intrinsic_arg(ops[1])!
+			g.cur.call(g.free_index)
+		}
 		'memcpy', 'memmove' {
 			g.intrinsic_arg(ops[1])!
 			g.intrinsic_arg(ops[2])!
@@ -1325,14 +1521,14 @@ fn (mut g SSAGen) emit_intrinsic(id int, instr ssa.Instruction, name string) ! {
 			}
 		}
 		'realloc' {
-			// realloc(ptr, size) as malloc + copy. Sound only because the
-			// bump allocator grows (zeroed) memory first and never frees:
-			// every read lands in-bounds, and a null input skips the copy
-			// (C semantics: realloc(NULL, n) == malloc(n)), leaving the
-			// allocator-zeroed buffer intact.
+			// realloc(ptr, size): allocate new buffer, copy min(old_size, size)
+			// from the block header when ptr != 0, then return old block to the
+			// freelist.
 			ptr_l := g.temp(.i32)
 			size_l := g.temp(.i32)
 			new_l := g.temp(.i32)
+			old_sz_l := g.temp(.i32)
+			copy_l := g.temp(.i32)
 			g.intrinsic_arg(ops[1])!
 			g.cur.local_set(ptr_l)
 			g.intrinsic_arg(ops[2])!
@@ -1342,10 +1538,24 @@ fn (mut g SSAGen) emit_intrinsic(id int, instr ssa.Instruction, name string) ! {
 			g.cur.local_set(new_l)
 			g.cur.local_get(ptr_l)
 			g.cur.if_void()
+			g.cur.local_get(ptr_l)
+			g.cur.i32_const(alloc_header_size)
+			g.cur.raw(0x6b) // i32.sub -> hdr
+			g.cur.i32_load(0) // usable_size
+			g.cur.local_set(old_sz_l)
+			g.cur.local_get(old_sz_l)
+			g.cur.local_get(size_l)
+			g.cur.local_get(old_sz_l)
+			g.cur.local_get(size_l)
+			g.cur.raw(0x49) // i32.lt_u
+			g.cur.raw(0x1b) // select min(old_sz, size)
+			g.cur.local_set(copy_l)
 			g.cur.local_get(new_l)
 			g.cur.local_get(ptr_l)
-			g.cur.local_get(size_l)
+			g.cur.local_get(copy_l)
 			g.memory_copy()
+			g.cur.local_get(ptr_l)
+			g.cur.call(g.free_index)
 			g.cur.end()
 			g.cur.local_get(new_l)
 			g.result(id)
@@ -1474,41 +1684,344 @@ fn (mut g SSAGen) emit_intrinsic(id int, instr ssa.Instruction, name string) ! {
 	}
 }
 
+fn (mut g SSAGen) emit_checked_int_arith(id int, instr ssa.Instruction) ! {
+	ops := instr.operands
+	t := g.m.type_store.types[instr.typ]
+	w := g.wtype(instr.typ)
+	bin_op := ssa_wasm_binary(instr.op, w)!
+	if t.width < 32 {
+		// Operands are already narrowed to <= 16 bits, so the i32 operation
+		// cannot wrap. Compare raw result against narrowed result.
+		raw_l := g.temp(.i32)
+		g.value_as(ops[0], instr.typ)!
+		g.value_as(ops[1], instr.typ)!
+		g.cur.raw(bin_op)
+		g.cur.local_tee(raw_l)
+		g.cur.local_get(raw_l)
+		g.narrow(instr.typ)
+		g.cur.raw(0x47) // i32.ne
+		g.cur.if_void()
+		g.cur.raw(0x00) // unreachable
+		g.cur.end()
+		g.cur.local_get(raw_l)
+		g.result(id)
+		return
+	}
+	a_l := g.temp(w)
+	b_l := g.temp(w)
+	r_l := g.temp(w)
+	g.value_as(ops[0], instr.typ)!
+	g.cur.local_set(a_l)
+	g.value_as(ops[1], instr.typ)!
+	g.cur.local_set(b_l)
+	g.cur.local_get(a_l)
+	g.cur.local_get(b_l)
+	g.cur.raw(bin_op)
+	g.cur.local_set(r_l)
+	if w == .i32 {
+		if t.is_unsigned {
+			match instr.op {
+				.add {
+					g.cur.local_get(r_l)
+					g.cur.local_get(a_l)
+					g.cur.raw(0x49) // i32.lt_u
+				}
+				.sub {
+					g.cur.local_get(a_l)
+					g.cur.local_get(b_l)
+					g.cur.raw(0x49) // i32.lt_u
+				}
+				.mul {
+					g.cur.local_get(a_l)
+					g.cur.raw(0xad) // i64.extend_i32_u
+					g.cur.local_get(b_l)
+					g.cur.raw(0xad) // i64.extend_i32_u
+					g.cur.raw(0x7e) // i64.mul
+					g.cur.i64_const(32)
+					g.cur.raw(0x88) // i64.shr_u
+					g.cur.i64_const(0)
+					g.cur.raw(0x52) // i64.ne
+				}
+				else {
+					return error('wasm: unexpected checked op `${instr.op}`')
+				}
+			}
+		} else {
+			match instr.op {
+				.add {
+					// ((r ^ a) & (r ^ b)) < 0
+					g.cur.local_get(r_l)
+					g.cur.local_get(a_l)
+					g.cur.raw(0x73) // i32.xor
+					g.cur.local_get(r_l)
+					g.cur.local_get(b_l)
+					g.cur.raw(0x73) // i32.xor
+					g.cur.raw(0x71) // i32.and
+					g.cur.i32_const(0)
+					g.cur.raw(0x48) // i32.lt_s
+				}
+				.sub {
+					// ((a ^ b) & (a ^ r)) < 0
+					g.cur.local_get(a_l)
+					g.cur.local_get(b_l)
+					g.cur.raw(0x73) // i32.xor
+					g.cur.local_get(a_l)
+					g.cur.local_get(r_l)
+					g.cur.raw(0x73) // i32.xor
+					g.cur.raw(0x71) // i32.and
+					g.cur.i32_const(0)
+					g.cur.raw(0x48) // i32.lt_s
+				}
+				.mul {
+					p_l := g.temp(.i64)
+					g.cur.local_get(a_l)
+					g.cur.raw(0xac) // i64.extend_i32_s
+					g.cur.local_get(b_l)
+					g.cur.raw(0xac) // i64.extend_i32_s
+					g.cur.raw(0x7e) // i64.mul
+					g.cur.local_tee(p_l)
+					g.cur.local_get(p_l)
+					g.cur.raw(0xa7) // i32.wrap_i64
+					g.cur.raw(0xac) // i64.extend_i32_s
+					g.cur.raw(0x52) // i64.ne
+				}
+				else {
+					return error('wasm: unexpected checked op `${instr.op}`')
+				}
+			}
+		}
+		g.cur.if_void()
+		g.cur.raw(0x00) // unreachable
+		g.cur.end()
+	} else {
+		// w == .i64
+		if t.is_unsigned {
+			match instr.op {
+				.add {
+					g.cur.local_get(r_l)
+					g.cur.local_get(a_l)
+					g.cur.raw(0x54) // i64.lt_u
+					g.cur.if_void()
+					g.cur.raw(0x00)
+					g.cur.end()
+				}
+				.sub {
+					g.cur.local_get(a_l)
+					g.cur.local_get(b_l)
+					g.cur.raw(0x54) // i64.lt_u
+					g.cur.if_void()
+					g.cur.raw(0x00)
+					g.cur.end()
+				}
+				.mul {
+					g.cur.local_get(a_l)
+					g.cur.i64_const(0)
+					g.cur.raw(0x52) // i64.ne
+					g.cur.if_void()
+					g.cur.local_get(r_l)
+					g.cur.local_get(a_l)
+					g.cur.raw(0x80) // i64.div_u
+					g.cur.local_get(b_l)
+					g.cur.raw(0x52) // i64.ne
+					g.cur.if_void()
+					g.cur.raw(0x00)
+					g.cur.end()
+					g.cur.end()
+				}
+				else {
+					return error('wasm: unexpected checked op `${instr.op}`')
+				}
+			}
+		} else {
+			match instr.op {
+				.add {
+					g.cur.local_get(r_l)
+					g.cur.local_get(a_l)
+					g.cur.raw(0x85) // i64.xor
+					g.cur.local_get(r_l)
+					g.cur.local_get(b_l)
+					g.cur.raw(0x85) // i64.xor
+					g.cur.raw(0x83) // i64.and
+					g.cur.i64_const(0)
+					g.cur.raw(0x53) // i64.lt_s
+					g.cur.if_void()
+					g.cur.raw(0x00)
+					g.cur.end()
+				}
+				.sub {
+					g.cur.local_get(a_l)
+					g.cur.local_get(b_l)
+					g.cur.raw(0x85) // i64.xor
+					g.cur.local_get(a_l)
+					g.cur.local_get(r_l)
+					g.cur.raw(0x85) // i64.xor
+					g.cur.raw(0x83) // i64.and
+					g.cur.i64_const(0)
+					g.cur.raw(0x53) // i64.lt_s
+					g.cur.if_void()
+					g.cur.raw(0x00)
+					g.cur.end()
+				}
+				.mul {
+					// If a == -1 and b == min_i64, i64.div_s traps directly.
+					g.cur.local_get(a_l)
+					g.cur.i64_const(0)
+					g.cur.raw(0x52) // i64.ne
+					g.cur.if_void()
+					g.cur.local_get(r_l)
+					g.cur.local_get(a_l)
+					g.cur.raw(0x7f) // i64.div_s
+					g.cur.local_get(b_l)
+					g.cur.raw(0x52) // i64.ne
+					g.cur.if_void()
+					g.cur.raw(0x00)
+					g.cur.end()
+					g.cur.end()
+				}
+				else {
+					return error('wasm: unexpected checked op `${instr.op}`')
+				}
+			}
+		}
+	}
+	g.cur.local_get(r_l)
+	g.result(id)
+}
+
 fn (mut g SSAGen) emit_allocator() {
+	// Segregated power-of-two size-class freelist allocator (16..4096 B, 9 classes)
+	// with a 16-byte header immediately before each returned payload pointer:
+	//   [hdr + 0]  usable_size (i32)
+	//   [hdr + 4]  class_idx   (i32, 0..8 or -1 for oversized blocks)
+	//   [hdr + 8]  next_free   (i32, payload ptr of next free block or 0)
+	//   [hdr + 12] in_use      (i32, 1 when allocated, 0 when free)
 	mut c := Code{}
-	// malloc(size): align the bump pointer, grow memory, and zero the allocation.
-	c.global_get(g.heap_global)
-	c.local_set(1)
-	// Check before adding or rounding: a wrapped size must never allocate a
-	// smaller buffer than the caller requested. Keep room for alignment too.
+	// Locals: 0=size(param), 1=hdr, 2=end, 3=tmp, 4=class_idx, 5=alloc_size, 6=slot, 7=head, 8=req_size
+	// req_size = size == 0 ? 1 : size
+	c.i32_const(1)
 	c.local_get(0)
+	c.local_get(0)
+	c.raw(0x45) // i32.eqz
+	c.raw(0x1b) // select
+	c.local_set(8)
+
+	// Branch on req_size >u freelist_max_size (4096)
+	c.local_get(8)
+	c.i32_const(freelist_max_size)
+	c.raw(0x4b) // i32.gt_u
+	c.if_void()
+	// Oversized block: class_idx = -1, guard wrap before rounding.
+	c.i32_const(-1)
+	c.local_set(4)
+	c.local_get(8)
+	c.i32_const(-48) // 0xffff_ffd0
+	c.raw(0x4b) // i32.gt_u
+	c.if_void()
+	c.raw(0x00) // unreachable
+	c.end()
+	c.local_get(8)
+	c.i32_const(15)
+	c.raw(0x6a) // i32.add
 	c.i32_const(-16)
+	c.raw(0x71) // i32.and
+	c.local_set(5)
+	c.else_()
+	// Small block: tmp = max(req_size, 16); class_idx = 28 - clz(tmp - 1)
+	c.i32_const(16)
+	c.local_get(8)
+	c.local_get(8)
+	c.i32_const(16)
+	c.raw(0x49) // i32.lt_u
+	c.raw(0x1b) // select
+	c.i32_const(1)
+	c.raw(0x6b) // i32.sub
+	c.raw(0x67) // i32.clz
+	c.local_set(3)
+	c.i32_const(28)
+	c.local_get(3)
+	c.raw(0x6b) // i32.sub
+	c.local_set(4)
+	// alloc_size = 16 << class_idx
+	c.i32_const(16)
+	c.local_get(4)
+	c.raw(0x74) // i32.shl
+	c.local_set(5)
+	// slot = freelist_addr + (class_idx << 2)
+	c.i32_const(g.freelist_addr)
+	c.local_get(4)
+	c.i32_const(2)
+	c.raw(0x74) // i32.shl
+	c.raw(0x6a) // i32.add
+	c.local_tee(6)
+	c.i32_load(0)
+	c.local_tee(7)
+	// If freelist head != 0, pop and reuse zeroed block.
+	c.if_void()
+	c.local_get(7)
+	c.i32_const(alloc_header_size)
+	c.raw(0x6b) // i32.sub -> hdr
+	c.local_set(1)
+	// *slot = hdr.next_free
+	c.local_get(6)
 	c.local_get(1)
-	c.raw(0x6b)
-	c.raw(0x4b)
+	c.i32_load(8)
+	c.i32_store(0)
+	// hdr.next_free = 0; hdr.in_use = 1
+	c.local_get(1)
+	c.i32_const(0)
+	c.i32_store(8)
+	c.local_get(1)
+	c.i32_const(1)
+	c.i32_store(12)
+	// Zero reused payload.
+	c.local_get(7)
+	c.i32_const(0)
+	c.local_get(5)
+	c.raw(0xfc)
+	c.raw(0x0b)
+	c.raw(0x00)
+	c.local_get(7)
+	c.ret()
+	c.end()
+	c.end()
+
+	// Bump-allocate fallback: hdr = heap_global, ptr = hdr + 16, end = ptr + alloc_size.
+	c.global_get(g.heap_global)
+	c.local_tee(1)
+	c.i32_const(-16) // 0xffff_fff0
+	c.raw(0x4b) // i32.gt_u
 	c.if_void()
 	c.raw(0x00)
 	c.end()
 	c.local_get(1)
-	c.local_get(0)
-	c.raw(0x6a)
-	c.i32_const(15)
-	c.raw(0x6a)
-	c.i32_const(-16)
-	c.raw(0x71)
-	c.local_set(2)
+	c.i32_const(alloc_header_size)
+	c.raw(0x6a) // i32.add
+	c.local_set(7) // payload ptr
+	// Guard ptr + alloc_size overflow.
+	c.local_get(5)
+	c.i32_const(-1)
+	c.local_get(7)
+	c.raw(0x6b) // i32.sub
+	c.raw(0x4b) // i32.gt_u
+	c.if_void()
+	c.raw(0x00)
+	c.end()
+	c.local_get(7)
+	c.local_get(5)
+	c.raw(0x6a) // i32.add
+	c.local_set(2) // end
 	// ceil(end / 65536), without overflowing near the wasm32 address limit.
 	c.local_get(2)
 	c.i32_const(1)
 	c.raw(0x6b)
 	c.i32_const(16)
-	c.raw(0x76)
+	c.raw(0x76) // i32.shr_u
 	c.i32_const(1)
 	c.raw(0x6a)
-	c.raw(0x3f)
+	c.raw(0x3f) // memory.size
 	c.raw(0x00)
 	c.local_tee(3)
-	c.raw(0x4b)
+	c.raw(0x4b) // i32.gt_u
 	c.if_void()
 	c.local_get(2)
 	c.i32_const(1)
@@ -1519,26 +2032,87 @@ fn (mut g SSAGen) emit_allocator() {
 	c.raw(0x6a)
 	c.local_get(3)
 	c.raw(0x6b)
-	c.raw(0x40)
+	c.raw(0x40) // memory.grow
 	c.raw(0x00)
 	c.i32_const(-1)
-	c.raw(0x46)
+	c.raw(0x46) // i32.eq
 	c.if_void()
 	c.raw(0x00)
 	c.end()
 	c.end()
 	c.local_get(2)
 	c.global_set(g.heap_global)
+	// Write header: usable_size, class_idx, next_free=0, in_use=1.
+	c.local_get(1)
+	c.local_get(5)
+	c.i32_store(0)
+	c.local_get(1)
+	c.local_get(4)
+	c.i32_store(4)
 	c.local_get(1)
 	c.i32_const(0)
-	c.local_get(0)
-	c.raw(0xfc)
-	c.raw(0x0b)
-	c.raw(0x00)
+	c.i32_store(8)
 	c.local_get(1)
+	c.i32_const(1)
+	c.i32_store(12)
+	c.local_get(7)
 	c.end()
 	ti := g.mod.add_type([valtype_i32], [valtype_i32])
-	g.mod.add_func(ti, [valtype_i32, valtype_i32, valtype_i32], c.bytes)
+	g.mod.add_func(ti, [valtype_i32, valtype_i32, valtype_i32, valtype_i32, valtype_i32, valtype_i32,
+		valtype_i32, valtype_i32], c.bytes)
+
+	// free(ptr): safely ignores null, non-heap pointers, double frees, and oversized blocks.
+	// Pushes freed size-class blocks onto the class freelist head.
+	mut fc := Code{}
+	// Locals: 0=ptr(param), 1=hdr, 2=class_idx, 3=slot
+	fc.local_get(0)
+	fc.raw(0x45) // i32.eqz
+	fc.if_void()
+	fc.ret()
+	fc.end()
+	fc.local_get(0)
+	fc.i32_const(g.heap_start + alloc_header_size)
+	fc.raw(0x49) // i32.lt_u
+	fc.if_void()
+	fc.ret()
+	fc.end()
+	fc.local_get(0)
+	fc.i32_const(alloc_header_size)
+	fc.raw(0x6b) // i32.sub -> hdr
+	fc.local_tee(1)
+	fc.i32_load(12) // in_use
+	fc.raw(0x45) // i32.eqz (already freed)
+	fc.if_void()
+	fc.ret()
+	fc.end()
+	fc.local_get(1)
+	fc.i32_const(0)
+	fc.i32_store(12) // in_use = 0
+	fc.local_get(1)
+	fc.i32_load(4) // class_idx
+	fc.local_tee(2)
+	fc.i32_const(freelist_class_count)
+	fc.raw(0x4f) // i32.ge_u (rejects -1 and >= 9)
+	fc.if_void()
+	fc.ret()
+	fc.end()
+	fc.i32_const(g.freelist_addr)
+	fc.local_get(2)
+	fc.i32_const(2)
+	fc.raw(0x74) // i32.shl
+	fc.raw(0x6a) // i32.add
+	fc.local_tee(3) // slot
+	// hdr.next_free = *slot
+	fc.local_get(1)
+	fc.local_get(3)
+	fc.i32_load(0)
+	fc.i32_store(8)
+	// *slot = ptr
+	fc.local_get(0)
+	fc.i32_store(0)
+	fc.end()
+	fti := g.mod.add_type([valtype_i32], [])
+	g.mod.add_func(fti, [valtype_i32, valtype_i32, valtype_i32], fc.bytes)
 }
 
 fn ssa_wasm_binary(op ssa.OpCode, w WType) !u8 {

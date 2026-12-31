@@ -465,6 +465,13 @@ pub enum Linkage {
 	internal
 }
 
+// OverflowPolicy selects integer arithmetic overflow behavior for a function.
+pub enum OverflowPolicy {
+	default_
+	wrap
+	trap
+}
+
 // Function represents function data used by ssa.
 pub struct Function {
 pub mut:
@@ -599,6 +606,8 @@ pub mut:
 	noinline_fns map[string]bool
 	// Explicit inline hints can raise the budget for small accessors.
 	inline_fns map[string]bool
+	// `@[overflow: 'wrap'|'trap']` functions, by SSA function name.
+	overflow_fns map[string]OverflowPolicy
 	// SSA name -> math.bits operation for direct calls with native lowering.
 	arm64_bit_counts map[string]string
 	// Function name -> index, so registering a symbol does not scan funcs.

@@ -12586,6 +12586,14 @@ fn (tc &TypeChecker) const_selector_text(id flat.NodeId, node &flat.Node) string
 	return module_name + text[alias.len..]
 }
 
+// ident_is_no_const_of_its_module reports that only constants of other modules have the bare
+// name of an identifier. It cannot name them: it is a local, or it is not defined.
+fn (tc &TypeChecker) ident_is_no_const_of_its_module(node &flat.Node, module_name string) bool {
+	return node.value in tc.const_suffixes && !node.value.contains('.')
+		&& tc.const_key_in_module(node.value, module_name) == none
+		&& tc.const_key_for_ident(node) == none
+}
+
 // const_int_expr supports const int expr handling for TypeChecker.
 fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []string) ?int {
 	if int(id) < 0 {
@@ -12602,6 +12610,9 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			return match_char_literal_value(node.value)
 		}
 		.ident {
+			if tc.ident_is_no_const_of_its_module(node, module_name) {
+				return none
+			}
 			return tc.const_int_value_in_module(node.value, module_name, seen)
 		}
 		.paren {
@@ -12829,6 +12840,9 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 			}
 		}
 		.ident {
+			if tc.ident_is_no_const_of_its_module(node, module_name) {
+				return none
+			}
 			if v := tc.const_uint_value_in_module(node.value, module_name, seen) {
 				return v
 			}

@@ -4793,6 +4793,7 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 		tc.check_generic_fn_body(node, fn_idx, generic_params)
 	}
 	if !fast_valid_build {
+		tc.check_overflow_attribute(flat.NodeId(fn_idx), node)
 		if has_body {
 			tc.check_noreturn_fn_semantics(flat.NodeId(fn_idx), node, module_name)
 			tc.check_unreachable_after_noreturn_call(node)
