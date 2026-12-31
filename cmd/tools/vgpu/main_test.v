@@ -3097,6 +3097,53 @@ fn main() {
 	}
 }
 
+fn test_metal_checker_startup_calls() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_call_cmp_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'env'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'env', 'env.v'), "module env
+pub fn getenv(name string) string {
+	println(name)
+	return ''
+}
+")!
+		checker := os.read_lines(os.join_path(@VMODROOT, 'vlib', 'v', 'types', 'checker.v'))!
+		conditions := checker.filter(it.starts_with('const overlay_range_enabled = '))
+		assert conditions.len == 1
+		os.mkdir_all(os.join_path(dir, 'util'))!
+		os.write_file(os.join_path(dir, 'util', 'names.v'), "module util
+pub fn x86_asm_register_names() []string { return ['eax', 'ebx'] }")!
+		assembly := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'types', 'checker_asm.v'))!
+		registers := assembly.split_into_lines().filter(it.starts_with('const inline_asm_x86_registers = '))
+		assert registers.len == 1
+		name_set := source_block(assembly, 'fn inline_asm_name_set(')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'enabled')
+		os.write_file(input, 'module main\nimport env as os\nimport util\n' + name_set + registers[0] + '\n' + conditions[0] + "
+const changed = local() != 'yes'
+fn local() string { return 'yes' }
+fn enabled() bool { return overlay_range_enabled }
+fn main() {
+	println(enabled())
+	println(enabled())
+	println(changed)
+	println(inline_asm_x86_registers['eax'])
+	println(inline_asm_x86_registers['missing'])
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'V3_NO_OVERLAY_RANGE\ntrue\ntrue\nfalse\ntrue\nfalse'
+		for invalid in ["number() == ''", "number() != '1'", "missing() == ''", 'number(number())',
+			'consume(number())', 'consume(missing())'] {
+			os.write_file(input, 'module main\nconst bad = ${invalid}\nfn number() int { return 1 }\nfn consume(text string) string { return text }\nfn main() { println(bad) }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_constant_calls_and_string_interpolation() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_constant_calls_${os.getpid()}')

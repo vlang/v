@@ -211,7 +211,9 @@ build defines. Use explicit input files when other build selectors are needed.
   The entry point builds these maps and
   references such as `const settings = &Settings{}` once.
   A constant may call a local or imported function returning one ordinary value.
-  Calls accept zero or more string literal arguments, as in `make_key('builtin', 'map.set')`.
+  Arguments can be string literals or calls with no arguments, as in
+  `make_key('builtin', 'map.set')` or `name_set(util.names())`.
+  A string result can be compared with a string literal using `==` or `!=`.
   The generated entry point evaluates these calls once before `main`, ordering dependencies
   through direct calls. The dependency check includes calls in conditional branches.
   Indirect calls are checked at runtime.

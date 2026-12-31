@@ -1362,12 +1362,22 @@ GPU bool nil_literal(Input b, uint i) {
            word(b, i+2, "nil") && b.tokens[i+3].kind == '}';
 }
 
-// Field defaults may call a zero-argument factory in this or an imported module.
+// A zero-argument factory in this or an imported module.
 GPU uint factory_end(Input b, uint i) {
     GLOBAL Token *t = b.tokens;
     if (t[i].kind != Name) return 0;
     if (t[i+1].kind == '.' && t[i+2].kind == Name) i += 2;
     return t[i+1].kind == '(' && t[i+2].kind == ')' ? i+3 : 0;
+}
+
+// Keep numeric casts in the constant evaluator. Globals only allow local calls
+// with no arguments here.
+GPU bool startup_call(Input b, uint i, bool storage) {
+    GLOBAL Token *t = b.tokens;
+    if (t[i].kind != Name) return false;
+    if (!storage && t[i+1].kind == '.' && t[i+2].kind == Name) i += 2;
+    if (t[i+1].kind != '(') return false;
+    return t[i+2].kind == ')' || (!storage && (t[i+2].kind == StringLit || factory_end(b, i+2)));
 }
 
 GPU bool required_field(Input b, uint i) {
@@ -2963,24 +2973,26 @@ GPU void index_program(Input b) {
                         f.kind = StartupDecl;
                         f.second = uchar(initializers++);
                         i++;
-                    } else if (t[i].kind == Name && (t[i+1].kind == '(' &&
-                               (t[i+2].kind == ')' || (!storage && t[i+2].kind == StringLit)) ||
-                               (!storage && t[i+1].kind == '.' && t[i+2].kind == Name &&
-                                t[i+3].kind == '(' && (t[i+4].kind == StringLit || t[i+4].kind == ')')))) {
+                    } else if (startup_call(b, i, storage)) {
                         // A single-result constant can reuse the tuple offset byte as its slot.
                         if (initializers == 255) return fail(b, i, 11);
                         f.kind = StartupDecl;
                         f.second = uchar(initializers++);
                         i += t[i+1].kind == '.' ? 4 : 2;
-                        // Locate the closing token now. The expression worker checks
-                        // the arity and argument types once the callee is known.
-                        while (t[i].kind == StringLit) {
-                            i++;
+                        // The expression worker checks arity, visibility and types.
+                        while (t[i].kind != ')') {
+                            if (t[i].kind == StringLit) i++;
+                            else {
+                                uint end = factory_end(b, i);
+                                if (!end) return fail(b, i, 3);
+                                i = end;
+                            }
                             if (t[i].kind != ',') break;
-                            i++;
-                            if (t[i].kind != StringLit) return fail(b, i, 3);
+                            if (t[++i].kind == ')') return fail(b, i, 3);
                         }
                         if (t[i].kind != ')') return fail(b, i, 3);
+                        if (!storage && (t[i+1].kind == Eq || t[i+1].kind == Ne) &&
+                            t[i+2].kind == StringLit) i += 2;
                     } else if (!storage && t[i].kind == '&') {
                         if (initializers == 255) return fail(b, i, 11);
                         f.result = read_type(b, i, false, file);
@@ -3347,7 +3359,12 @@ GPU void index_program(Input b) {
             if (target.kind != Plain || target.specialization || !target.result ||
                 error_kind(target) || target.second || target.attributes ||
                 (array && target.result >= 32*ArrayUnit)) return fail(b, name, 18);
-            f.result = target.result + (array ? ArrayUnit : 0);
+            // A comparison stores the boolean result in the startup slot.
+            uint op = t[f.end-2].kind;
+            if (!array && (op == Eq || op == Ne)) {
+                if (target.result != Str) return fail(b, name, 18);
+                f.result = Bool;
+            } else f.result = target.result + (array ? ArrayUnit : 0);
         }
     }
     // The object size slot is free until layout computes the final byte count.
