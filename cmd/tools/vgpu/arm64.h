@@ -1917,7 +1917,7 @@ GPU_NOINLINE uint termios_call(LOCAL Builder &c, Operator call, uint slot) {
 
 // Infer a literal width only where the enclosing operation consumes that type.
 // Comparisons use int so that an upper bound such as 256 stays representable.
-GPU uint literal_context(LOCAL Builder &c, Operator op) {
+GPU_NOINLINE uint literal_context(LOCAL Builder &c, Operator op) {
     if (op.kind == FillArray) return element_type(op.target);
     if (op.kind == Invoke || op.kind == SpawnInvoke || op.kind == InvokePointer)
         return param_type(c.b, c.b.functions[op.target], op.commas);

@@ -523,7 +523,7 @@ GPU bool fixed_i32(uint type) {
     return fixed_length(type) && (type - FixedBase) / FixedUnit == 3;
 }
 
-GPU uint element_type(uint type) {
+GPU_NOINLINE uint element_type(uint type) {
     if (fixed_records(type)) return Record + (type & 65535);
     if (fixed_sums(type)) return SumBase + (type & 65535);
     if (fixed_refs(type)) return (type < FixedRecordRefBase ? SumRef : Reference) + (type & 65535);
@@ -749,7 +749,7 @@ GPU_NOINLINE uint visible_slot(Input b, uint file, uint name, uint mod, bool qua
     return selected ? function_slot(b, name, selected, false) : slot;
 }
 
-GPU uint integer_type(Input b, uint i) {
+GPU_NOINLINE uint integer_type(Input b, uint i) {
     if (word(b, i, "int")) return Int;
     if (word(b, i, "i32")) return I32;
     if (word(b, i, "i64")) return Wide;
