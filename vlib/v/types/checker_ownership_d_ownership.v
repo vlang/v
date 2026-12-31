@@ -1819,12 +1819,13 @@ fn (mut tc TypeChecker) ownership_file_keeps_value_semantics(file string) bool {
 	if tc.autofree_mode || file == '' || tc.compiler_vroot == '' {
 		return false
 	}
+	source := tc.a.cached_header_sources[file] or { file }
 	// Tool helper builds (`v test` builds vtest, a failed C compilation builds
 	// the bug-report sender) are compiler infrastructure, not the program being
 	// compiled. Like vlib modules, their sources keep V's value semantics so a
 	// target's ownership mode cannot break the tools that launch the target.
 	tools_dir := tc.compiler_vroot.replace('\\', '/').trim_right('/') + '/cmd/tools'
-	if tc.a.real_source_path(file).replace('\\', '/').starts_with(tools_dir + '/') {
+	if tc.a.real_source_path(source).replace('\\', '/').starts_with(tools_dir + '/') {
 		return true
 	}
 	// A value-semantics module may be imported from a project directory or a -path root,
@@ -1841,7 +1842,7 @@ fn (mut tc TypeChecker) ownership_file_keeps_value_semantics(file string) bool {
 	}
 	vlib := tc.memo_real_path(tc.compiler_vroot.trim_right('/\\') + '/vlib').replace('\\',
 		'/').trim_right('/')
-	path := tc.a.real_source_path(file).replace('\\', '/')
+	path := tc.a.real_source_path(source).replace('\\', '/')
 	keeps := vlib.len > 0 && path.starts_with(vlib + '/') && !path.starts_with(vlib + '/builtin/')
 	st.library_files[file] = keeps
 	return keeps

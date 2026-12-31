@@ -25661,7 +25661,11 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 	if node.value_text().len > 0 {
 		clean_value_id := t.normalize_type_alias(t.written_type_name(id, node.source_value_id()))
 		// After specialization T{...} can denote scalar or array values.
-		if node.children_count > 0 && (is_numeric_type_name(clean_value_id)
+		// Concrete numeric `int{n}` / `&int{n}` must keep struct-init semantics so
+		// address-of can heap-allocate the literal (regression #36425). Generic
+		// scalar/array inits still need lowering after specialization.
+		if node.children_count > 0 && ((is_numeric_type_name(clean_value_id)
+			&& node.flags & flat.node_flag_deferred_generic_init != 0)
 			|| is_array_type(clean_value_id) || t.is_fixed_array_type(clean_value_id)) {
 			mut values := []NodeId{cap: node.children_count}
 			for i in 0 .. node.children_count {

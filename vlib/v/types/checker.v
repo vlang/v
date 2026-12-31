@@ -2352,6 +2352,10 @@ pub fn (tc &TypeChecker) fork_for_parallel_transform(ast &flat.FlatAst) &TypeChe
 			declarations: tc.visible_mutation_cache
 		}
 	}
+	// Each transform worker needs its own ownership state: the shared one is
+	// mutated during ownership queries (scope frames, suppressed checks), so
+	// sharing it across parallel workers is a data race (#36498).
+	forked.inherit_ownership_codegen_metadata_from(tc)
 	forked.type_cache = new_type_cache_with_base(if tc.type_cache != unsafe { nil } {
 		tc.type_cache.parse_enabled
 	} else {
