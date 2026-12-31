@@ -3905,6 +3905,18 @@ pub fn (mut tc TypeChecker) ownership_finish_fresh_errors() {
 	st.fresh_errors_ready = true
 }
 
+// adopt_fresh_errors_from takes over the answers that `fork`, a transform fork of this checker,
+// collected with ownership_collect_fresh_errors. The maps are shared, because the answers are
+// only read after ownership_finish_fresh_errors, so `fork` must outlive the transform.
+pub fn (mut tc TypeChecker) adopt_fresh_errors_from(fork &TypeChecker) {
+	if isnil(tc.ownership) || !fork.ownership_fresh_errors_ready() { return }
+	// A plain map assignment needs `unsafe`, because both states then use the same storage.
+	unsafe {
+		tc.ownership.fresh_error_decls = fork.ownership.fresh_error_decls
+	}
+	tc.ownership.fresh_errors_ready = true
+}
+
 // ownership_fresh_errors_ready reports whether ownership_finish_fresh_errors was called.
 pub fn (tc &TypeChecker) ownership_fresh_errors_ready() bool {
 	return !isnil(tc.ownership) && tc.ownership.fresh_errors_ready

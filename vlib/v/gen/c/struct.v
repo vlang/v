@@ -5895,10 +5895,11 @@ fn (g &FlatGen) find_struct_decl_preferred_uncached(type_name_id u32) ?StructDec
 	}
 	// A program (`main`) type is bare-keyed (`full_name == short`) in the decl
 	// tables; resolve an explicit `main.X` reference to it, and only to a genuinely
-	// main-module declaration, so it never binds a same-named imported struct.
+	// main-module declaration, so it never binds a same-named imported struct. A struct of
+	// `builtin` has a bare name too.
 	if flat.source_type_query(type_name_id).has(.main_prefix) {
 		if info := g.struct_decl_infos[short_name_id] {
-			if info.node.source_value_id() == short_name_id && info.module in ['', 'main'] {
+			if info.node.source_value_id() == short_name_id && info.module in ['', 'main', 'builtin'] {
 				return info
 			}
 		}

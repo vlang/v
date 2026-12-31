@@ -809,6 +809,16 @@ fn (t &Transformer) comptime_first_decl_named(name string, lookup_name string, l
 	return best
 }
 
+// comptime_decl_named returns the first indexed declaration with the reflection
+// name, or -1. Unlike comptime_first_decl_named, it ignores the current module.
+fn (t &Transformer) comptime_decl_named(name string) int {
+	if !isnil(t.comptime_index_parent) {
+		inherited := t.comptime_index_parent.comptime_decl_named(name)
+		if inherited >= 0 { return inherited }
+	}
+	return t.comptime_decl_first_by_name[name] or { -1 }
+}
+
 fn (t &Transformer) comptime_decl_module(node_id int) string {
 	if !isnil(t.comptime_index_parent) && node_id < t.comptime_index_parent_nodes {
 		return t.comptime_index_parent.comptime_decl_module(node_id)
@@ -1003,11 +1013,44 @@ fn comptime_attribute_piece_named(raw string, name string) bool {
 // registered schema becomes that schema struct; every other piece keeps the
 // legacy `VAttribute` view.
 fn (mut t Transformer) comptime_decl_attribute_instances(source string, loop_id NodeId, schemas []AttributeSchemaInfo) []AttributeMeta {
-	decl_idx, decl_module := t.comptime_attribute_decl(source, loop_id) or {
+	decl_idx, mut decl_module := t.comptime_attribute_decl(source, loop_id) or {
 		return []AttributeMeta{}
 	}
-	data := t.comptime_node_raw_attribute_data(decl_idx)
+	mut data := t.comptime_node_raw_attribute_data(decl_idx)
+	if data.attrs.len == 0 && t.a.nodes[decl_idx].kind == .type_decl {
+		if target_idx, target_module := t.comptime_alias_attribute_decl(decl_idx, decl_module) {
+			decl_module = target_module
+			data = t.comptime_node_raw_attribute_data(target_idx)
+		}
+	}
 	return t.comptime_attribute_instances(data, decl_module, schemas)
+}
+
+// comptime_alias_attribute_decl follows a type alias to the first declaration in
+// its chain that has attributes. The checker qualified each alias target where the
+// alias was declared, so neither the module nor the imports of the loop matter here.
+fn (mut t Transformer) comptime_alias_attribute_decl(alias_idx int, alias_module string) ?(int, string) {
+	if isnil(t.tc) { return none }
+	alias_name := t.a.nodes[alias_idx].value
+	mut alias_id := source_type_id(if qualifies_names(alias_module) {
+		'${alias_module}.${alias_name}'
+	} else {
+		alias_name
+	})
+	mut seen := []u32{}
+	for alias_id !in seen {
+		seen << alias_id
+		alias_id = t.tc.type_aliases.type_id(alias_id) or { return none }
+		name := source_type_name(alias_id).trim_string_left('main.')
+		idx := t.comptime_decl_named(name)
+		if idx < 0 || t.a.nodes[idx].kind !in [.struct_decl, .enum_decl, .interface_decl, .type_decl] {
+			return none
+		}
+		if t.comptime_node_raw_attribute_data(idx).attrs.len > 0 {
+			return idx, t.comptime_decl_module(idx)
+		}
+	}
+	return none
 }
 
 // comptime_attribute_instances materializes declaration, field, and enum-value
