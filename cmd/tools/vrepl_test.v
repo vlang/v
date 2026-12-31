@@ -49,6 +49,11 @@ fn test_shell_cd_invalid_arguments_keep_session_alive() {
 	assert output.contains('continued'), output
 }
 
+fn test_shell_command_text_is_not_changed() {
+	output := repl_shell('!sh echo http://example.com\n!sh echo 99999999999999999999')
+	assert output.split_into_lines() == ['http://example.com', '99999999999999999999'], output
+}
+
 fn test_input_preserves_literal_answer() {
 	answer := r"it's me C:\tmp\name $user ${1 + 2}"
 	output := repl_shell("name := os.input('name: ')\n" + answer + '\nname')

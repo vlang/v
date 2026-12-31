@@ -938,6 +938,12 @@ fn run_repl(workdir string, vrepl_prefix string) int {
 		}
 
 		oline := r.get_one_line(prompt) or { break }
+		// The text of a shell command is not V code, so it goes to the shell as typed.
+		command := oline.trim_space()
+		if command.len > 4 && command[0..3] == '!sh' {
+			run_shell(command[4..])
+			continue
+		}
 		// `oline` stays as typed, for the two-space escape and the echo; the widened line is
 		// what the REPL writes into the program it compiles.
 		line := widen_oversized_literals(remove_comment(oline).trim_space())
@@ -955,11 +961,6 @@ fn run_repl(workdir string, vrepl_prefix string) int {
 		}
 		if r.line == 'help' {
 			repl_help()
-			continue
-		}
-
-		if r.line.len > 4 && r.line[0..3] == '!sh' {
-			run_shell(r.line[4..r.line.len])
 			continue
 		}
 
