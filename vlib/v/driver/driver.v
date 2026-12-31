@@ -13762,6 +13762,7 @@ pub fn run(args []string) {
 			check_casts = true
 			i++
 		} else if args[i] == '-manualfree' {
+			// Conflicting mode flags resolve last-wins (see -help).
 			ownership_mode = false
 			user_defines = user_defines.filter(it.all_before('=').trim_space() != 'autofree')
 			i++
@@ -14477,6 +14478,15 @@ pub fn run(args []string) {
 	}
 	if ownership_mode {
 		record_user_define(mut user_defines, mut compile_values, 'ownership')
+	}
+	// Decision: warn when autofree analysis is requested for a manual-GC program.
+	if ownership_mode && gc_mode == 'none' {
+		eprintln('warning: -autofree with -gc none runs ownership analysis in a manual-GC program')
+	}
+	// Decision: warn when the raw -d autofree define is given without -d ownership,
+	// since target code is selected but lifetime analysis stays disabled.
+	if 'autofree' in user_defines && 'ownership' !in user_defines {
+		eprintln('warning: -d autofree without -d ownership selects target code but disables lifetime analysis; use -autofree')
 	}
 	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'js', 'ts', 'eval']
 		&& backend_source == '' {
