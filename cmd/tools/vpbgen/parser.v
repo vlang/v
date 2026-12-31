@@ -298,9 +298,17 @@ pub fn (mut p Parser) parse_option_name() !string {
 // skip_balanced consumes a bracketed region, nesting included. It is what makes
 // skipping an arbitrary option value possible without understanding it.
 pub fn (mut p Parser) skip_balanced(open string, close string) ! {
+	p.skip_to_closing(open, close)!
+	if p.is_cur(close) {
+		p.advance()
+	}
+}
+
+// skip_to_closing is skip_balanced without the last bracket, which stays the current token.
+fn (mut p Parser) skip_to_closing(open string, close string) ! {
 	p.expect(open)!
 	mut depth := 1
-	for depth > 0 {
+	for {
 		if p.cur.kind == .eof {
 			p.fail('unbalanced `${open}`')
 			return
@@ -309,6 +317,9 @@ pub fn (mut p Parser) skip_balanced(open string, close string) ! {
 			depth++
 		} else if p.is_cur(close) {
 			depth--
+			if depth == 0 {
+				return
+			}
 		}
 		p.advance()
 	}
@@ -477,7 +488,7 @@ pub fn (mut p Parser) parse_map_field(comments []string) !Field {
 	// A map field carries no `packed`: it is a repeated Entry message, which has
 	// a length-delimited element and so has nothing to pack.
 	p.parse_field_options()!
-	p.finish_field(mut f)!
+	f.comments << p.finish_declaration(';')!
 	return f
 }
 
@@ -520,18 +531,21 @@ pub fn (mut p Parser) parse_field(comments []string, oneof_group string) !Field 
 	f.number = p.expect_number('a field number')!
 	f.kind = classify_type(f.type_name)
 	f.packed_option = p.parse_field_options()!
-	p.finish_field(mut f)!
+	f.comments << p.finish_declaration(';')!
 	return f
 }
 
-// Collect comments starting on the semicolon's line before advancing to the
-// next token, which also collects the following declaration's leading comments.
-fn (mut p Parser) finish_field(mut f Field) ! {
-	if p.is_cur(';') {
+// finish_declaration reads the `;` or `}` at the end of a declaration. It returns the comments
+// starting on the same line, which it collects before advancing to the next token, since that
+// also collects the following declaration's leading comments.
+fn (mut p Parser) finish_declaration(last string) ![]string {
+	mut comments := []string{}
+	if p.is_cur(last) {
 		p.scanner.skip_space(true)!
-		f.comments << p.scanner.take_comments()
+		comments = p.scanner.take_comments()
 	}
-	p.expect(';')!
+	p.expect(last)!
+	return comments
 }
 
 // parse_type_name reads a scalar keyword or a possibly-qualified type name. A
@@ -640,7 +654,7 @@ pub fn (mut p Parser) parse_enum(comments []string) !EnumDecl {
 			p.advance()
 			continue
 		}
-		value_comments := p.scanner.take_comments()
+		mut value_comments := p.scanner.take_comments()
 
 		if p.cur.text == 'option' {
 			// `allow_alias` is the one enum option that changes what is legal:
@@ -667,7 +681,7 @@ pub fn (mut p Parser) parse_enum(comments []string) !EnumDecl {
 			number = p.expect_number('an enum value')!
 		}
 		p.parse_field_options()!
-		p.expect(';')!
+		value_comments << p.finish_declaration(';')!
 		e.values << EnumValue{
 			name:     name
 			number:   number
@@ -745,9 +759,12 @@ pub fn (mut p Parser) parse_rpc(comments []string) !Rpc {
 	p.expect(')')!
 	if p.is_cur('{') {
 		// An rpc body holds options, which are not modelled.
-		p.skip_balanced('{', '}')!
+		p.skip_to_closing('{', '}')!
+		if p.is_cur('}') {
+			r.comments << p.finish_declaration('}')!
+		}
 	} else {
-		p.expect(';')!
+		r.comments << p.finish_declaration(';')!
 	}
 	return r
 }

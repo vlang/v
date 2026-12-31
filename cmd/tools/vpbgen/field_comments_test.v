@@ -24,3 +24,40 @@ message Size {
 	assert fields[4].comments == ['absolute']
 	assert fields[5].comments.len == 0
 }
+
+fn test_trailing_comments_stay_with_their_enum_values() {
+	file := parse_text('color.proto', 'syntax = "proto3";
+enum Color {
+  // Red.
+  RED = 0; // the default
+  GREEN = 1 [deprecated = true]; /* old */
+  // Blue.
+  BLUE = 2;
+}
+')!
+	values := file.enums[0].values
+	assert values[0].comments == ['Red.', 'the default']
+	assert values[1].comments == ['old']
+	assert values[2].comments == ['Blue.']
+}
+
+fn test_trailing_comments_stay_with_their_rpcs() {
+	file := parse_text('greeter.proto', 'syntax = "proto3";
+message Text {}
+service Greeter {
+  rpc Hello(Text) returns (Text); // first
+  rpc Wave(Text) returns (Text) {} // second
+  rpc Nod(Text) returns (Text) {
+    // third
+    option deprecated = true;
+  }
+  // Bye.
+  rpc Bye(Text) returns (Text);
+}
+')!
+	rpcs := file.services[0].rpcs
+	assert rpcs[0].comments == ['first']
+	assert rpcs[1].comments == ['second']
+	assert rpcs[2].comments == ['third']
+	assert rpcs[3].comments == ['Bye.']
+}
