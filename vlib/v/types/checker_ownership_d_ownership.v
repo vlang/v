@@ -409,7 +409,8 @@ mut:
 	autofree_sum_results map[int]OwnershipSumResult
 	// literal_sharing_args holds the string locals and parameters that are copied because a call
 	// stores them. The copy shares string literals: a generic callee can return a stored string
-	// and then free its slot, which is safe for a literal but not for a copy of it.
+	// and then free its slot, which is safe for a literal but not for a copy of it. The copy that
+	// `x := storage as T` makes of an interface, or through a pointer, shares them too.
 	literal_sharing_args map[int]bool
 	// shared_string_captures: see ownership_closure_shares_string.
 	shared_string_captures map[int]bool
@@ -16584,6 +16585,12 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		st.owned_var_types.delete(lhs_name)
 		return
 	}
+	if !lhs_name.contains_any('.[') && !tc.ident_is_global_binding(lhs_name)
+		&& tc.ownership_autofree_cast_is_view(rhs_id) {
+		st.owned_vars.delete(lhs_name)
+		st.owned_var_types.delete(lhs_name)
+		return
+	}
 	// A read from retained storage either becomes an independent clone or is rejected.
 	// Never let an uncloneable borrowed read fall through to move bookkeeping.
 	match tc.ownership_borrowed_projection_action(rhs_id, assign_id) {
@@ -17839,6 +17846,16 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 		|| tc.call_is_direct_spawn_child(id) {
 		return
 	}
+	if tc.ownership_call_is_builtin_error_ctor(id, tc.cur_module) {
+		// The error keeps its message, while the local that has it, or the caller that passed
+		// it, frees it. Only `return error(s)` moves the local `s` into the error.
+		if !tc.ownership_expr_is_returned_value(id)
+			|| tc.ownership_expr_ident_name(tc.a.child(&node, 1)) !in tc.ownership_state().owned_vars {
+			tc.ownership_autofree_copy_retained_value(tc.a.child(&node, 1), none)
+		}
+		tc.ownership_autofree_copy_retained_projection(tc.a.child(&node, 1))
+		return
+	}
 	tc.ownership_autofree_copy_field_args(id, node, info)
 	callee := tc.a.child_node(&node, 0)
 	if callee.kind == .selector && callee.children_count > 0
@@ -17853,6 +17870,7 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 					tc.ownership_autofree_copy_pushed_local(value_id)
 				} else {
 					tc.ownership_autofree_copy_retained_value(value_id, none)
+					tc.ownership_autofree_copy_retained_projection(value_id)
 				}
 			}
 			return
@@ -18103,14 +18121,71 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_value(id flat.NodeId, c
 	}
 }
 
-// ownership_autofree_send copies the string parameter that `ch <- s` sends, because the
-// caller still frees it. An owned local moves into the channel.
-fn (mut tc TypeChecker) ownership_autofree_send(id flat.NodeId) {
-	if !tc.autofree_mode || tc.ownership_effects_disabled() || tc.ownership_cur_fn_is_manualfree()
-		|| tc.ownership_expr_ident_name(id) in tc.ownership_state().owned_vars {
+// ownership_autofree_copy_retained_projection copies the string that `id` reads from a field or
+// an element of a local or a parameter, also as the result of a branch or as the only part of an
+// interpolation, which is that string itself. An error, an array or a channel keeps the string,
+// while the local still frees it.
+fn (mut tc TypeChecker) ownership_autofree_copy_retained_projection(id flat.NodeId) {
+	clean_id := tc.ownership_unwrap_expr(tc.call_arg_value(id))
+	if !tc.valid_node_id(clean_id) {
 		return
 	}
-	tc.ownership_autofree_copy_retained_value(id, none)
+	node := tc.a.nodes[int(clean_id)]
+	match node.kind {
+		.if_expr, .match_stmt {
+			for i in 1 .. node.children_count {
+				branch_id := tc.a.child(&node, i)
+				tc.ownership_autofree_copy_retained_projection(if tc.a.node(branch_id).kind == .if_expr {
+					branch_id
+				} else {
+					tc.branch_tail_expr_id(branch_id)
+				})
+			}
+		}
+		.or_expr {
+			if node.children_count > 0 {
+				tc.ownership_autofree_copy_retained_projection(tc.a.child(&node, 0))
+			}
+			if node.children_count > 1 && node.value !in ['!', '?'] {
+				tc.ownership_autofree_copy_retained_projection(tc.branch_tail_expr_id(tc.a.child(&node,
+					1)))
+			}
+		}
+		.string_interp {
+			if node.children_count == 1 {
+				mut part_id := tc.a.child(&node, 0)
+				part := tc.a.node(part_id)
+				if part.kind == .directive && part.value_text() == 'string_interp_format'
+					&& part.children_count > 0 {
+					part_id = tc.a.child(part, 0)
+				}
+				tc.ownership_autofree_copy_retained_value(part_id, none)
+				tc.ownership_autofree_copy_retained_projection(part_id)
+			}
+		}
+		.selector, .index {
+			if (node.kind == .index && node.value == 'range')
+				|| unalias_type(tc.resolve_type(clean_id)) !is String {
+				return
+			}
+			if tc.ownership_autofree_clone_local_read(id) {
+				tc.ownership_state().literal_sharing_args[int(clean_id)] = true
+			}
+		}
+		else {}
+	}
+}
+
+// ownership_autofree_send copies the string parameter, or the field of a local, that `ch <- s`
+// sends, because its owner still frees it. An owned local moves into the channel.
+fn (mut tc TypeChecker) ownership_autofree_send(id flat.NodeId) {
+	if !tc.autofree_mode || tc.ownership_effects_disabled() || tc.ownership_cur_fn_is_manualfree() {
+		return
+	}
+	if tc.ownership_expr_ident_name(id) !in tc.ownership_state().owned_vars {
+		tc.ownership_autofree_copy_retained_value(id, none)
+	}
+	tc.ownership_autofree_copy_retained_projection(id)
 }
 
 // ownership_autofree_copy_pushed_local copies the string local `s` of `a.push_many(&s, 1)`.
@@ -22347,7 +22422,8 @@ fn (mut tc TypeChecker) ownership_autofree_move_returned_call_args(expr_id flat.
 	mut st := tc.ownership_state()
 	for arg_id in tc.ownership_call_result_source_args(expr_id) {
 		arg_name := tc.ownership_expr_ident_name(arg_id)
-		if arg_name.len == 0 || arg_name !in st.owned_vars {
+		if arg_name.len == 0 || arg_name !in st.owned_vars
+			|| tc.ownership_expr_is_borrowed_projection(arg_id) {
 			continue
 		}
 		if !tc.ownership_move_var_result(arg_name, st.cur_fn, pos, true, st.cur_fn, false) {
@@ -26689,6 +26765,14 @@ fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.Nod
 		tc.record_error(.assignment_mismatch, 'cannot copy borrowed `${typ.name()}` value: `${bad_type}` requires ownership destruction but has no compatible `clone()` method; implement `IClone` or use a pointer', pos)
 		action = .reject_copy
 	}
+	if action == .clone_value && tc.ownership_autofree_cast_reads_storage(clean_id)
+		&& !tc.ownership_cast_copies_named_source(tc.a.child(tc.a.node(clean_id), 0)) {
+		// Freeing a string literal does nothing, so a reader that keeps a literal field of
+		// `x := pointer as T` without a copy is safe only as long as `x` shares the literal.
+		// A cast of an owned value always copied it.
+		st.literal_sharing_args[int(id)] = true
+		st.literal_sharing_args[int(clean_id)] = true
+	}
 	st.borrowed_projection_actions[int(id)] = action
 	if clean_id != id {
 		st.borrowed_projection_actions[int(clean_id)] = action
@@ -27545,17 +27629,9 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		flat.empty_node
 	}
 	is_variant_cast := variant_source_id != flat.empty_node
-		&& tc.ownership_expr_ident_name(variant_source_id).len > 0
-		&& unwrap_pointer(tc.resolve_type(variant_source_id)) == tc.resolve_type(variant_source_id)
-	if is_variant_cast {
-		source_name := tc.ownership_expr_ident_name(variant_source_id)
-		if source_name.len > 0 && source_name !in tc.ownership.owned_vars
-			&& unalias_type(tc.resolve_type(variant_source_id)) is Interface {
-			// Casting an interface view to another interface only relabels the shared
-			// heap box: there is no owner to copy or move.
-			return false
-		}
-	}
+		&& (tc.ownership_cast_copies_named_source(variant_source_id)
+			|| (tc.ownership_autofree_cast_reads_storage(clean_id)
+				&& tc.ownership_borrowed_copy_missing_clone(clean_id, tc.ownership_projection_value_type(clean_id)) == none))
 	// A global retains its string until the next assignment. A return or
 	// aggregate that takes ownership must receive its own buffer. A local
 	// shadowing a global still follows the usual move rules.
@@ -27604,6 +27680,57 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		|| tc.ownership_autofree_temporary_projection_copy(clean_id, typ)
 		|| tc.ownership_projection_reads_through_pointer(clean_id)
 		|| tc.ownership_autofree_owned_array_element_read(clean_id, typ)
+}
+
+// ownership_cast_copies_named_source reports whether a cast of the variable, field or element
+// that `source_id` names copies its payload. Casting an interface that the function doesn't own
+// only relabels the shared heap box: there is no owner to copy or move.
+fn (tc &TypeChecker) ownership_cast_copies_named_source(source_id flat.NodeId) bool {
+	name := tc.ownership_expr_ident_name(source_id)
+	typ := tc.resolve_type(source_id)
+	return name.len > 0 && unwrap_pointer(typ) == typ
+		&& (name in tc.ownership.owned_vars || unalias_type(typ) !is Interface)
+}
+
+// ownership_autofree_cast_reads_storage reports whether the value of the cast `source as T` at
+// `id` stays in the storage that `source` reads, so that a local needs its own copy of it to
+// free it. A `@[manualfree]` function would not free the copy.
+fn (tc &TypeChecker) ownership_autofree_cast_reads_storage(id flat.NodeId) bool {
+	if !tc.autofree_mode || !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	return node.kind == .as_expr && node.children_count > 0
+		&& tc.ownership_cast_source_is_storage(tc.a.child(node, 0))
+		&& !tc.ownership_cur_fn_is_manualfree()
+		&& unalias_type(tc.resolve_type(id)) !is Interface
+}
+
+// ownership_autofree_cast_is_view reports whether `x := source as T` only reads the value that
+// `source` keeps, because V can't copy a `T`, such as a struct with a `[]Shape` field. `source`
+// still frees it, so `x` must not.
+fn (tc &TypeChecker) ownership_autofree_cast_is_view(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	return tc.ownership_autofree_cast_reads_storage(clean_id)
+		&& tc.ownership_type_requires_destruction(tc.resolve_type(clean_id))
+		&& !tc.ownership_expr_borrows_storage(clean_id)
+}
+
+// ownership_cast_source_is_storage reports whether the source of a cast `source as T` is a
+// variable, or a part of one, also through a pointer: `p`, `(*p)`, `p.operation` or `list[0]`.
+// It keeps the payload.
+fn (tc &TypeChecker) ownership_cast_source_is_storage(id flat.NodeId) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .ident { return true }
+		if node.children_count == 0 || !(node.kind in [.paren, .selector, .index, .as_expr]
+			|| (node.kind == .prefix && node.op == .mul)) {
+			return false
+		}
+		cur = tc.a.child(node, 0)
+	}
+	return false
 }
 
 // Autofree releases an owned local array together with all of its elements, so a value

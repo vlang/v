@@ -1286,7 +1286,7 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 	}
 	if !tc.ownership_type_requires_destruction(typ) { return true }
 	// typ is the payload of an option or result.
-	if node.kind in [.ident, .selector, .index] && tc.ownership_expr_is_borrowed_projection(id)
+	if node.kind in [.ident, .selector, .index, .as_expr] && tc.ownership_expr_is_borrowed_projection(id)
 		&& tc.ownership_copy_can_be_dropped(typ) && !tc.ownership_proof_is_in_generic_body(visiting) {
 		return true
 	}
