@@ -24357,38 +24357,49 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 // returns an owned value. The dispatch has no body of its own, so it has no
 // summary.
 fn (mut tc TypeChecker) ownership_interface_method_returns_owned(fn_name string) bool {
-	if !tc.autofree_mode || !fn_name.contains('.') || fn_name in tc.ownership_state().ownership_fns {
-		return false
+	names := tc.ownership_interface_method_impls(fn_name)
+	// Rescan the caller when any implementation's summary changes, because an
+	// implementation can be scanned after the caller.
+	for name in names {
+		tc.ownership_record_return_dependency(name)
+	}
+	return tc.ownership_methods_return_owned(names)
+}
+
+// ownership_interface_method_impls gives the method of each implementation of an interface
+// that a call of the interface method `fn_name` can run, or nothing if one of them is unknown.
+fn (tc &TypeChecker) ownership_interface_method_impls(fn_name string) []string {
+	if !tc.autofree_mode || isnil(tc.ownership) || !fn_name.contains('.')
+		|| fn_name in tc.ownership.ownership_fns {
+		return []string{}
 	}
 	iface_id := flat.source_type_id(fn_name.all_before_last('.'))
 	if iface_id !in tc.interface_names {
-		return false
+		return []string{}
 	}
 	impls := if iface_id in [ownership_source_ierror, ownership_source_builtin_ierror] {
 		tc.ierror_impl_names()
 	} else {
 		tc.interface_impl_names(iface_id)
 	}
-	if impls.len == 0 {
-		return false
-	}
 	method := fn_name.all_after_last('.')
-	// Rescan the caller when any implementation's summary changes, because an
-	// implementation can be scanned after the caller.
 	mut names := []string{cap: impls.len}
 	for impl in impls {
-		name := tc.concrete_method_signature_key(impl, method) or { return false }
-		tc.ownership_record_return_dependency(name)
-		names << name
+		names << tc.concrete_method_signature_key(impl, method) or { return []string{} }
 	}
-	st := tc.ownership_state()
-	for name in names {
-		// A method that returns only literals and new strings has nothing of its receiver.
-		if name !in st.ownership_fns && !st.fresh_string_returns[name] {
-			return false
-		}
-	}
-	return true
+	return names
+}
+
+// ownership_interface_method_returns_new_value is ownership_interface_method_returns_owned after
+// the check, when the results of all functions are known.
+pub fn (tc &TypeChecker) ownership_interface_method_returns_new_value(fn_name string) bool {
+	return tc.ownership_methods_return_owned(tc.ownership_interface_method_impls(fn_name))
+}
+
+fn (tc &TypeChecker) ownership_methods_return_owned(names []string) bool {
+	// A method that returns only literals and new strings has nothing of its receiver.
+	return names.len > 0
+		&& names.all(it in tc.ownership.ownership_fns || tc.ownership.fresh_string_returns[it])
 }
 
 fn (mut tc TypeChecker) ownership_mark_from_array_element_method(lhs_name string, node flat.Node, pos flat.NodeId) bool {

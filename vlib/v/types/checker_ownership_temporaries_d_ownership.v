@@ -3207,6 +3207,7 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 			return true
 		}
 		if tc.ownership_call_result_owned_as_local(source, name) { return true }
+		if tc.ownership_checked_fresh_interface_string(source, name) { return true }
 		return (tc.ownership_fn_returns_fresh_owned(name)
 			|| tc.ownership_expr_creates_owned_value(source)
 			|| tc.ownership_fn_returns_fresh_string(name))
@@ -3380,11 +3381,19 @@ fn (tc &TypeChecker) ownership_checked_fresh_string(id flat.NodeId) bool {
 			if tc.resolve_type(id) !is String { return false }
 			name := tc.resolved_call_name(id) or { return false }
 			return tc.ownership_fn_returns_fresh_string(name)
+				|| tc.ownership_checked_fresh_interface_string(id, name)
 		}
 		else {
 			return false
 		}
 	}
+}
+
+// ownership_checked_fresh_interface_string reports a call of the interface method `name`, such as
+// `err.msg()`, if each implementation returns a new string.
+fn (tc &TypeChecker) ownership_checked_fresh_interface_string(id flat.NodeId, name string) bool {
+	return tc.resolve_type(id) is String
+		&& tc.ownership_interface_method_returns_new_value(name)
 }
 
 // ownership_independent_literal checks every field before dropping a literal receiver.

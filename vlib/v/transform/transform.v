@@ -24486,6 +24486,16 @@ fn (mut t Transformer) materialize_value_branch_operand_for_type(id NodeId, targ
 	return value
 }
 
+// An interface call spilled for evaluation order is still a string join part.
+// Keep its initializer visible to the same ownership check as an inline operand.
+fn (t &Transformer) is_interface_string_join_call(id NodeId) bool {
+	if isnil(t.tc) || !t.tc.autofree_mode { return false }
+	call := t.unwrap_parens(id)
+	if t.node_value(call).kind != .call || t.tc.resolve_type(call) !is types.String { return false }
+	name := t.tc.resolved_call_name(call) or { return false }
+	return t.tc.ownership_interface_method_returns_new_value(name)
+}
+
 // transform_infix_expr transforms transform infix expr data for transform.
 fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 	if !isnil(t.tc) && t.tc.autofree_mode {
@@ -24653,7 +24663,9 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 		mut new_lhs := if lhs_is_value_branch {
 			t.materialize_value_branch_operand(infix_lhs_id)
 		} else if rhs_is_value_branch && t.operand_needs_ordering_snapshot(infix_lhs_id) {
-			if literal := t.materialize_comparison_literal(node.op, infix_lhs_id, infix_rhs_id) {
+			if node.op == .plus && lhs_alias_type == 0 && t.is_interface_string_join_call(infix_lhs_id) {
+				t.hoist_string_interp_part(t.transform_expr(infix_lhs_id), false, 0, false)
+			} else if literal := t.materialize_comparison_literal(node.op, infix_lhs_id, infix_rhs_id) {
 				literal
 			} else if node.op in [.eq, .ne]
 				&& t.translated_fixed_array_pointer_lvalue(infix_lhs_id, infix_rhs_id) {
@@ -24685,7 +24697,9 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 			t.materialize_value_branch_operand(infix_rhs_id)
 		} else if lhs_is_value_branch && !t.is_stable_expr_for_reuse(infix_rhs_id)
 			&& !t.is_pure_constant_expr(infix_rhs_id) {
-			if literal := t.materialize_comparison_literal(node.op, infix_rhs_id, infix_lhs_id) {
+			if node.op == .plus && lhs_alias_type == 0 && t.is_interface_string_join_call(infix_rhs_id) {
+				t.hoist_string_interp_part(t.transform_expr(infix_rhs_id), false, 0, false)
+			} else if literal := t.materialize_comparison_literal(node.op, infix_rhs_id, infix_lhs_id) {
 				literal
 			} else if node.op in [.eq, .ne]
 				&& t.translated_fixed_array_pointer_lvalue(infix_rhs_id, infix_lhs_id) {
@@ -26348,7 +26362,8 @@ fn (t &Transformer) string_interp_part_is_fresh_or_value(id NodeId) bool {
 	if t.node_value(call_id).kind != .call { return false }
 	if t.tc.resolve_type(t.unwrap_parens(id)) !is types.String { return false }
 	name := t.tc.resolved_call_name(call_id) or { return false }
-	if !t.tc.ownership_fn_returns_fresh_string(name) && !t.tc.ownership_fn_returns_fresh_owned(name) {
+	if !t.tc.ownership_fn_returns_fresh_string(name) && !t.tc.ownership_fn_returns_fresh_owned(name)
+		&& !t.tc.ownership_interface_method_returns_new_value(name) {
 		return false
 	}
 	if node.value in ['!', '?'] || node.children_count < 2 { return true }
