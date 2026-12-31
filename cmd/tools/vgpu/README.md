@@ -164,11 +164,14 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Braced interpolation accepts string constants such as `${module_name.flag}`, local
   strings and integers (including parameters) and `${err.msg()}`. Local integers use decimal
   notation. Calls such as `${label()}`, `${os.dir(path)}` and `${format(name, n)}` can pass up to
-  16 local variables or parameters by value. Each argument must match its declared type.
-  Optional and fallible calls are unsupported. Use `.hex()` on a byte array or a call that
-  returns one, as in `${data.hex()}` or `${encode(text).hex()}`.
-  A direct struct field can supply a value, as in `${manifest.backend}`. A `[]string` local,
-  constant or field can use `.join()` with a literal separator, as in `${backends.join(', ')}`.
+  16 arguments by value, including the receiver for a method. Chain fields and non-mutating
+  struct methods as in `${time.now().unix()}` and `${item.stamp.label('id=', suffix)}`.
+  Arguments can be locals, parameters, string literals or same-module string constants
+  defined by a single literal. Each argument must match its declared type. Optional and
+  fallible calls are unsupported. Use `.hex()` on a byte array or a call that returns one,
+  as in `${data.hex()}` or `${encode(text).hex()}`.
+  A `[]string` local, constant or field can use `.join()` with a string argument, as in
+  `${backends.join(', ')}` or `${args.join(separator)}`.
   A local string can use `.replace()` with the same literal arguments as outside
   interpolation, for example `${path.replace('\\', '/')}`. Use `${name.len}` for the decimal byte
   length of a local string or `${items.len}` for the element count of a local array or map.
@@ -222,8 +225,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
 - Array and string indices and slice bounds accept signed and unsigned integers.
   Bounds checks use the full index width and reject negative indices. For example, handle
   a missing element with `items[i] or { return false }` in a function returning `bool`.
-- String comparisons, `.len`, `.starts_with()`, indexing and slicing. String indices count
-  UTF-8 bytes. Indexing and iteration yield `u8` values. Slices copy their bytes.
+- String comparisons, `.len`, `.starts_with()`, `.ends_with()`, indexing and slicing.
+  String indices count UTF-8 bytes. Indexing and iteration yield `u8` values.
+  Slices copy their bytes.
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
   On a `[]u8` array, `.hex()` produces two lowercase hexadecimal digits per byte, including
   `00` for a zero byte.
@@ -551,7 +555,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `save() or { remove(tmp) or {} return err }` discards the cleanup error and returns the
   original error. A nested `or` block has its own `err` while handling a failed result.
   For a call returning `!` or `?` without a value, the block can end in a guarded return
-  such as `save() or { if strict { return err } }`. A false condition resumes after the call.
+  such as `save() or { if strict { return err } }`. If the condition is false, execution
+  resumes after the call unless the block has a final unconditional return, as in
+  `save() or { if strict { return err } return }`.
   Only the failure path runs the block. Result fallbacks can inspect `err`, for example
   `read() or { eprintln(err.msg()) return err }` in a function returning a result.
   Use `if value := call() { ... }` to bind an option or result on success.

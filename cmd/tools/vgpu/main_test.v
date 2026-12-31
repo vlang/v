@@ -1615,6 +1615,68 @@ fn main() {
 	}
 }
 
+fn test_metal_string_ends_with() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_ends_with_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'suffix')
+		os.write_file(input, r"module main
+
+fn show(text string, suffix string) {
+	println(text.ends_with(suffix))
+}
+
+fn main() {
+	show('', '')
+	show('abc', '')
+	show('', 'abc')
+	show('ab', 'cab')
+	show('ab', 'ab')
+	show('a猫', '猫')
+	show('file.v.tmp', '.v')
+	show('test.v', 'T.v')
+	println(('abc' + 'de').ends_with('d' + 'e'))
+	println(['a.v', 'b.v'].all(it.ends_with('.v')))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'true\ntrue\nfalse\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\n'
+		for invalid in ["'a'.ends_with()", "'a'.ends_with(2)", "'a'.ends_with('a', 'b')",
+			"['a'].ends_with('a')"] {
+			os.write_file(input, 'fn main() { println(${invalid}) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		os.mkdir(os.join_path(dir, 'os'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), "module os
+pub fn ls(path string) ![]string {
+	if path == 'src/lib' { return ['item.v', 'item_test.v'] }
+	return ['.git', 'lib', 'tests', 'testdata', 'main.v', 'main_test.v', 'a']
+}
+pub fn is_dir(path string) bool { return path == 'src/lib' }
+pub fn join_path(a string, b string) string { return a + '/' + b }
+")!
+		collect := launcher_function('toolcache.v', 'collect_tool_key_sources')!
+		os.write_file(input, "module main
+import os
+${collect}
+fn main() {
+	mut files := []string{}
+	collect_tool_key_sources('src', mut files)
+	println(files.join('|'))
+}
+")!
+		build(input, program)!
+		files := os.exec([program])
+		assert files.exit_code == 0, files.output
+		assert files.output == 'src/lib/item.v|src/main.v|src/a\n'
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
@@ -1854,6 +1916,14 @@ fn explain(fail bool, report bool) []string {
 	return []
 }
 
+fn describe(fail bool, quiet bool) string {
+	action(fail) or {
+		if quiet { return 'quiet' }
+		return err.msg()
+	}
+	return 'ok'
+}
+
 fn stop(report bool) {
 	action(true) or {
 		if report { return }
@@ -1865,6 +1935,9 @@ fn main() {
 	println(explain(false, true).len)
 	println(explain(true, false).len)
 	println(explain(true, true)[0])
+	println(describe(false, false))
+	println(describe(true, true))
+	println(describe(true, false))
 	stop(true)
 	stop(false)
 }
@@ -1872,7 +1945,7 @@ fn main() {
 		build(input, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output == '0\n0\nfailed\ncontinue\n'
+		assert run.output == '0\n0\nfailed\nok\nquiet\nfailed\ncontinue\n'
 		for invalid in ['if true { return false }', 'if 1 { return 1 }', 'if true { return [] }'] {
 			os.write_file(input, "fn action() ! { return error('failed') }
 fn check() int { action() or { ${invalid} } return 0 }
@@ -5537,6 +5610,147 @@ fn main() { println(first) }')!
 				continue
 			}
 			assert false, 'expected ${expected}'
+		}
+	}
+}
+
+fn test_metal_interpolates_method_chains() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_method_interpolation_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'calls')
+		os.write_file(input, r"module main
+
+const sep = '\x1f'
+
+struct Stamp {
+	value int
+}
+
+struct Item {
+	stamp Stamp
+}
+
+fn make(n int) Stamp {
+	println(n)
+	return Stamp{value: n}
+}
+
+fn (s Stamp) next() Stamp {
+	return Stamp{value: s.value + 1}
+}
+
+fn (s Stamp) unix() i64 {
+	return i64(s.value)
+}
+
+fn (s Stamp) label(prefix string, suffix string) string {
+	return '${prefix}${s.value}${suffix}'
+}
+
+fn combine(a string, b string, c string) string {
+	return a + b + c
+}
+
+fn main() {
+	n := 17
+	i := Item{stamp: Stamp{value: n}}
+	end := '!'
+	parts := ['a', 'b']
+	println('t=${make(n).next().unix()}')
+	println('${i.stamp.next().value}:${i.stamp.label('id=', end)}')
+	println('${make(n).label('(', ')').len}')
+	println('${combine('ab', '\x43', r'd$')}')
+	println('${parts.join(sep)}:${parts.join(end)}')
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '17\nt=18\n18:id=17!\n17\n4\nabCd\$\na\x1fb:a!b\n'
+
+		os.mkdir(os.join_path(dir, 'os'))!
+		os.mkdir(os.join_path(dir, 'time'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), "module os
+@[params]
+pub struct MkdirParams {
+pub:
+	mode u32 = 0o777
+}
+pub fn dir(path string) string { return 'parent' }
+pub fn mkdir_all(path string, opts MkdirParams) ! {}
+pub fn cache_dir() string { return '' }
+pub fn home_dir() string { return '' }
+pub fn join_path(a string, b string) string { return a + '/' + b }
+pub fn is_link(path string) bool { return path != 'stale' }
+pub fn is_dir(path string) bool { return true }
+pub fn getpid() int { return 42 }
+pub fn rename(path string, dest string) ! {
+	if path != 'cache' { return error('denied') }
+	println(dest)
+}
+")!
+		os.write_file(os.join_path(dir, 'time', 'time.v'), 'module time
+pub struct Time {
+	unix i64
+}
+pub fn now() Time { return Time{unix: 1234} }
+pub fn (t Time) unix() i64 { return t.unix + 1 }
+fn (t Time) hidden() int { return 1 }
+')!
+		check := launcher_function('toolcache.v', 'prepare_default_tool_cache_root')!
+		os.write_file(input, "module main
+import os
+import time
+fn tool_cache_root_can_stage(path string) bool { return path != 'stale' }
+fn make_tool_cache_root_private(path string) {}
+fn tool_cache_parents_are_trusted(path string) bool { return true }
+fn tool_cache_parent_problems(path string) []string { return [] }
+fn tool_cache_is_verbose() bool { return false }
+${check}
+fn main() {
+	println(prepare_default_tool_cache_root('cache').len)
+	println(prepare_default_tool_cache_root('stale').len)
+	println(prepare_default_tool_cache_root('link')[0])
+}
+")!
+		build(input, program)!
+		cache := os.exec([program])
+		assert cache.exit_code == 0, cache.output
+		assert cache.output == 'cache.untrusted-1235-42\n0\n0\n' +
+			'it is a symbolic link, and it could not be moved aside: denied\n'
+
+		source := r"module main
+import time
+struct Counter {
+mut:
+	n int
+}
+fn (mut c Counter) change() int {
+	c.n = c.n + 1
+	return c.n
+}
+fn (c Counter) read() !int { return c.n }
+fn (c Counter) add(n int) int { return c.n + n }
+fn main() {
+	mut a := Counter{}
+	s := 'x'
+	n := 2
+	parts := ['one', 'two']
+	println('${a.add(n)}')
+}
+"
+		os.write_file(input, source)!
+		build(input, program)!
+		assert os.exec([program]).output == '2\n'
+		for invalid in ['time.now().hidden()', 'time.now().unix', 'time.now().unix(s)',
+			'time.now().missing()', 'a.change()', 'a.read()', "a.add('wrong')", 'a.add()', 'a.add(n, n)',
+			'a.add(n)extra', 'parts.join(n)', r"parts.join('\x00')", r"parts.join('\xzz')"] {
+			os.write_file(input, source.replace('a.add(n)', invalid))!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
 		}
 	}
 }
