@@ -4064,6 +4064,55 @@ fn main() {
 	}
 }
 
+fn test_metal_optional_sum_parameters_and_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_optional_sum_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'types'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'types', 'types.v'), 'module types\npub type Type = int | string\n')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'optional')
+		os.write_file(input, "module main
+import types
+struct Context {
+mut:
+	owner ?types.Type
+}
+fn name_of(owner ?types.Type) string {
+	if typ := owner {
+		if typ is int { return 'number' }
+		return 'text'
+	}
+	return 'absent'
+}
+fn unwrap(owner ?types.Type) types.Type {
+	return owner or { types.Type('default') }
+}
+fn main() {
+	mut ctx := Context{}
+	println(ctx.owner == none)
+	println(name_of(ctx.owner))
+	zero := types.Type(0)
+	ctx.owner = zero
+	println(name_of(ctx.owner))
+	println(name_of(none))
+	println(name_of(types.Type('v')))
+	println(name_of(?types.Type(zero)))
+	println(unwrap(ctx.owner) is int)
+	println(unwrap(none) is string)
+	ctx.owner = none
+	println(ctx.owner == none)
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nabsent\nnumber\nabsent\ntext\nnumber\ntrue\ntrue\ntrue'
+		os.write_file(input, 'module main\nimport types\nfn main() { x := ?types.Type(true) println(x == none) }')!
+		build(dir, program + '.o') or { return }
+		assert false, 'accepted an unrelated optional sum payload'
+	}
+}
+
 fn test_metal_fixed_sum_array_fields() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_fixed_sums_${os.getpid()}')

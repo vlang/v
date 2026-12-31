@@ -1520,6 +1520,9 @@ GPU uint box_value(LOCAL Builder &c, uint dest, bool stacked) {
     }
     if ((dest == OptionalString && c.type == Str) ||
         ((boxed_optional(dest) || dest == OptionalString) && c.type == NoneValue)) c.type = dest;
+    // A sum already has a non-null box, even for a zero payload.
+    if (optional_sum(dest) && c.type != dest && c.type != NoneValue)
+        return box_sum(c, optional_payload(dest), stacked);
     if (interface_type(dest)) return box_interface(c, dest, stacked);
     if (sum_value(dest)) return box_sum(c, dest, stacked);
     return 0;
@@ -3183,7 +3186,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i++;
                 continue;
             }
-            if (boxed_optional(dest) && box_value(c, dest, true)) return 18;
+            if ((boxed_optional(dest) || optional_sum(dest)) && box_value(c, dest, true)) return 18;
             if (named_bytes(dest) || optional_payload(dest)) {
                 if (optional_payload(dest) ? !assignable(c.b, dest, c.type) :
                     c.type != ArrayUnit + U8 && c.type != dest) return 18;

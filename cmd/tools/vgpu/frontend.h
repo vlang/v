@@ -379,7 +379,7 @@ enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, Rune, AtomicSlot,
     CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
-    OptionalEnum = HandlerBase + SumBase,
+    OptionalEnum = HandlerBase + SumBase, OptionalSum = OptionalEnum + SumBase,
     // Types are indexed before main, so a source enum cannot occupy the
     // last of the 65536 declaration ids. Use it for builtin.ChanState.
     EnumBase = 1 << 20, ChanState = EnumBase + 65535, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000,
@@ -474,11 +474,13 @@ GPU uint element_type(uint type) {
     return named_bytes(type) ? U8 : type - ArrayUnit;
 }
 GPU bool optional_enum(uint type) { return type >= OptionalEnum && type < OptionalEnum + SumBase; }
+GPU bool optional_sum(uint type) { return type >= OptionalSum && type < OptionalSum + SumBase; }
 GPU bool boxed_optional(uint type) {
     return type == OptionalInt || type == OptionalWide || optional_enum(type);
 }
 // All optional values use a null pointer for none.
 GPU uint optional_payload(uint type) {
+    if (optional_sum(type)) return SumBase + (type - OptionalSum);
     if (optional_enum(type)) return EnumBase + (type - OptionalEnum);
     if (type == OptionalInt) return Int;
     if (type == OptionalWide) return Wide;
@@ -1024,7 +1026,8 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         } else if (!reference && !qualified && word(b, i, "ChanState")) type = ChanState;
     }
     if (optional) {
-        if (enum_type(type)) type = OptionalEnum + (type - EnumBase);
+        if (sum_value(type)) type = OptionalSum + sum_id(type);
+        else if (enum_type(type)) type = OptionalEnum + (type - EnumBase);
         else if (type >= Record && type < Reference) type = OptionalRecord + (type - Record);
         else { i = start; return Void; }
     }
