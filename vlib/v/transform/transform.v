@@ -25144,7 +25144,8 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, source_node Node) No
 						{
 							// A struct literal with some borrowed fields owns only its new fields.
 							partial
-						} else if t.tc.ownership_call_literal_borrows_elements(recv_id, t.tc.resolve_type(recv_id)) {
+						} else if t.tc.ownership_call_literal_borrows_elements(recv_id, t.tc.resolve_type(recv_id))
+							|| t.is_fixed_array_slice(recv_id) {
 							// An array literal of borrowed elements owns only its storage.
 							t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(recv_id),
 								autofree_arg_types[0], true, mut autofree_arg_drops)
@@ -25235,6 +25236,7 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, source_node Node) No
 					t.materialize_autofree_projection_borrow(arg_id, mut autofree_arg_drops) or {
 						t.materialize_autofree_partial_struct_arg(arg_id, autofree_arg_types[i], mut autofree_arg_drops) or {
 							shallow := t.tc.ownership_call_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
+								|| t.is_fixed_array_slice(arg_id)
 							t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(arg_id), autofree_arg_types[i], shallow, mut autofree_arg_drops)
 						}
 					}
