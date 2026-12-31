@@ -919,6 +919,7 @@ fn check_functions(base ApiSnapshot, cur ApiSnapshot, mut breaking []string, mut
 			}
 		}
 		check_generics('function `${name}`', bf.generics, cf.generics, mut breaking)
+		check_fn_attrs(name, bf.attrs, cf.attrs, mut breaking)
 		if bf.ret != cf.ret {
 			breaking << 'function `${name}` return changed `${bf.ret}` -> `${cf.ret}`'
 		}
@@ -964,6 +965,7 @@ fn check_structs(base ApiSnapshot, cur ApiSnapshot, mut breaking []string, mut o
 		}
 		cs := cur_map[name]
 		check_generics('struct `${name}`', bs.generics, cs.generics, mut breaking)
+		check_struct_attrs(name, bs.attrs, cs.attrs, mut breaking)
 		mut cur_fields := map[string]ApiField{}
 		for f in cs.fields {
 			cur_fields[f.name] = f
@@ -1238,6 +1240,133 @@ fn check_consts(base ApiSnapshot, cur ApiSnapshot, mut breaking []string, mut ok
 			ok << 'added const `${name}`'
 		}
 	}
+}
+
+// check_fn_attrs reports function and method attribute changes that break callers or ABI.
+fn check_fn_attrs(name string, base []string, cur []string, mut breaking []string) {
+	if 'unsafe' !in base && 'unsafe' in cur {
+		breaking << 'function `${name}` became unsafe'
+	}
+	if 'noreturn' in base && 'noreturn' !in cur {
+		breaking << 'function `${name}` lost `noreturn` attribute'
+	}
+	base_cc := callconv_value(base)
+	cur_cc := callconv_value(cur)
+	if base_cc != cur_cc {
+		breaking << 'function `${name}` callconv changed `${base_cc}` -> `${cur_cc}`'
+	}
+}
+
+// check_struct_attrs reports struct attribute changes that break callers or ABI layout.
+fn check_struct_attrs(name string, base []string, cur []string, mut breaking []string) {
+	if 'params' in base && 'params' !in cur {
+		breaking << 'struct `${name}` lost `params` attribute'
+	}
+	if 'noinit' !in base && 'noinit' in cur {
+		breaking << 'struct `${name}` became `noinit`'
+	}
+	if 'nocopy' !in base && 'nocopy' in cur {
+		breaking << 'struct `${name}` became `nocopy`'
+	}
+	if 'heap' in base && 'heap' !in cur {
+		breaking << 'struct `${name}` lost `heap` attribute'
+	}
+	base_has_attr, base_targets := attribute_schema_targets(base)
+	cur_has_attr, cur_targets := attribute_schema_targets(cur)
+	if !base_has_attr && cur_has_attr {
+		breaking << 'struct `${name}` became `attribute` schema'
+	} else if base_has_attr && !cur_has_attr {
+		breaking << 'struct `${name}` lost `attribute` schema'
+	} else if base_has_attr && cur_has_attr {
+		if base_targets.len == 0 && cur_targets.len > 0 {
+			breaking << 'struct `${name}` attribute schema target changed `any` -> `${cur_targets.join(', ')}`'
+		} else if base_targets.len > 0 && cur_targets.len > 0
+			&& !base_targets.all(it in cur_targets) {
+			breaking << 'struct `${name}` attribute schema target changed `${base_targets.join(', ')}` -> `${cur_targets.join(', ')}`'
+		}
+	}
+	base_pack := pack_value(base)
+	cur_pack := pack_value(cur)
+	if base_pack != cur_pack {
+		if base_pack == 'none' && cur_pack == '1' {
+			breaking << 'struct `${name}` became `packed`'
+		} else if base_pack == '1' && cur_pack == 'none' {
+			breaking << 'struct `${name}` lost `packed` attribute'
+		} else {
+			breaking << 'struct `${name}` pack changed `${base_pack}` -> `${cur_pack}`'
+		}
+	}
+	base_align := aligned_value(base)
+	cur_align := aligned_value(cur)
+	if base_align != cur_align {
+		breaking << 'struct `${name}` alignment changed `${base_align}` -> `${cur_align}`'
+	}
+}
+
+// attr_arg returns the argument of the named attribute, `none` if absent,
+// or an empty string when the attribute is present without a `:` value.
+fn attr_arg(attrs []string, name string) ?string {
+	for raw in attrs {
+		attr_name := raw.all_before(':').trim_space()
+		if attr_name != name {
+			continue
+		}
+		if !raw.contains(':') {
+			return ''
+		}
+		return raw.all_after(':').trim_space().trim('\'"')
+	}
+	return none
+}
+
+// attribute_schema_targets reports whether attrs declare an `@[attribute]` schema
+// and returns the sorted, deduplicated target names (empty means any target).
+fn attribute_schema_targets(attrs []string) (bool, []string) {
+	mut has_schema := false
+	mut targets := []string{}
+	for raw in attrs {
+		if raw.all_before(':').trim_space() != 'attribute' {
+			continue
+		}
+		has_schema = true
+		if raw.contains(':') {
+			target := raw.all_after(':').trim_space().trim('\'"')
+			if target.len > 0 && target !in targets {
+				targets << target
+			}
+		}
+	}
+	targets.sort()
+	return has_schema, targets
+}
+
+// pack_value mirrors struct_decl_pack_for_name: '1' for packed/_packed, the
+// non-empty _pack argument, or 'none' when unpacked.
+fn pack_value(attrs []string) string {
+	for raw in attrs {
+		attr := raw.trim_space()
+		attr_name := attr.all_before(':').trim_space()
+		if attr_name in ['packed', '_packed'] {
+			return '1'
+		}
+		if attr_name == '_pack' && attr.contains(':') {
+			value := attr.all_after(':').trim_space().trim('\'"')
+			if value.len > 0 {
+				return value
+			}
+		}
+	}
+	return 'none'
+}
+
+fn callconv_value(attrs []string) string {
+	val := attr_arg(attrs, 'callconv') or { return 'cdecl' }
+	return if val == '' { 'cdecl' } else { val }
+}
+
+fn aligned_value(attrs []string) string {
+	val := attr_arg(attrs, 'aligned') or { return 'none' }
+	return if val == '' { 'default' } else { val }
 }
 
 // has_non_exhaustive reports whether attrs mark an open enum or sum type.
