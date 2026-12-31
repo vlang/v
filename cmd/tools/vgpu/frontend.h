@@ -432,9 +432,9 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "pthread_mutex_init";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, StringAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, WorkerCreate, WorkerFree, ProcRusage, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair, ReferenceAlias };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, StringAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, WorkerCreate, WorkerFree, ProcRusage, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair, ReferenceAlias, RecordAlias };
 GPU bool static_owner(uint kind) { return kind == StructDecl || kind == EnumDecl; }
-GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl; }
+GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl || kind == RecordAlias; }
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, Rune, AtomicSlot,
     CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr, OptionalU64, OptionalU32, ISize, USize, Pthread,
@@ -618,6 +618,11 @@ GPU bool pointer_type(uint type) {
            record_ref(type) || sum_ref(type) || type >= Opaque;
 }
 GPU uint record_id(uint type) { return type - (record_ref(type) ? Reference : Record); }
+// Keep the alias id for signatures and method lookup. Only the original
+// declaration owns the constructor and the field tokens in its module.
+GPU uint record_origin(Input b, uint id) {
+    return b.functions[id].kind == RecordAlias ? b.functions[id].body : id;
+}
 GPU bool enum_type(uint type) { return type >= EnumBase && type < EnumBase + 65536; }
 // An alias retains its receiver id in the low 16 bits. Arithmetic can
 // recover the scalar width without reading the declaration table.
@@ -1742,13 +1747,13 @@ GPU_NOINLINE uint field_type(Input b, uint type, uint name, LOCAL uint &offset, 
         return native_field(b, type, name, offset);
     }
     if (type < Record || type >= ArrayUnit) return Void;
-    Function f = b.functions[record_id(type)];
+    Function f = b.functions[record_origin(b, record_id(type))];
     uint value = direct_field(b, f, name, offset, writing);
     if (value && f.kind == UnionDecl) offset = UnionOffset;
     if (value || writing || !(f.attributes & EmbedsRecord)) return value;
     uint i = f.body;
     uint inner = read_type(b, i, false, f.file);
-    value = direct_field(b, b.functions[record_id(inner)], name, offset, false);
+    value = direct_field(b, b.functions[record_origin(b, record_id(inner))], name, offset, false);
     offset += EmbeddedOffset;
     return value;
 }
@@ -1821,7 +1826,8 @@ GPU_NOINLINE void scan_types(Input b, uint file) {
         bool sum = definition && sum_definition(b, i+3);
         bool reference = definition && t[i+3].kind == '&' && t[i+4].kind == Name;
         bool text = definition && word(b, i+3, "string");
-        bool alias = sum || signature || bytes || integer || reference || text;
+        bool named = definition && !sum && !signature && !integer && !text && t[i+3].kind == Name;
+        bool alias = sum || signature || bytes || integer || reference || text || named;
         bool enumeration = word(b, i, "enum");
         bool iface = word(b, i, "interface") && t[i+2].kind == '{';
         bool overlay = word(b, i, "union") && t[i+2].kind == '{';
@@ -1835,7 +1841,7 @@ GPU_NOINLINE void scan_types(Input b, uint file) {
         b.code[cursor] = i;
         b.code[cursor+1] = dimension ? ConstantDecl : reference ? ReferenceAlias :
             sum ? SumDecl : signature ? Signature : bytes ? ByteArrayAlias :
-            text ? StringAlias : integer ? IntegerAlias : iface ? InterfaceDecl :
+            text ? StringAlias : integer ? IntegerAlias : named ? RecordAlias : iface ? InterfaceDecl :
             enumeration ? EnumDecl : overlay ? UnionDecl : StructDecl;
         b.code[cursor+2] = integer;
         b.code[cursor+3] = width;
@@ -3017,6 +3023,17 @@ GPU void index_program(Input b) {
                     if (alias.kind != ReferenceAlias || alias.name != i+1) return fail(b, i, 3);
                     i = alias.end;
                 } else if (integer_type(b, i+3) || word(b, i+3, "string")) i += 4;
+                else if (t[i+3].kind == Name) {
+                    uint slot = function_slot(b, i+1, mod, false);
+                    if (slot == table_size(b) || !b.object[slot]) return fail(b, i, 3);
+                    GLOBAL Function &alias = b.functions[b.object[slot]-1];
+                    if (alias.kind != RecordAlias || alias.name != i+1) return fail(b, i, 3);
+                    uint name = i+3;
+                    uint id = named_decl(b, name, file);
+                    if (id == ~0u || b.functions[id].kind != StructDecl) return fail(b, i, 3);
+                    alias.body = id;
+                    i = name+1;
+                }
                 else if (t[i+3].kind == '[' && t[i+4].kind == ']' && word(b, i+5, "u8")) i += 6;
                 else return fail(b, i, 3);
                 continue;
@@ -3662,7 +3679,7 @@ GPU void index_program(Input b) {
         Function f = b.functions[j-1];
         uint i = f.body;
         uint inner = read_type(b, i, false, f.file);
-        Function embedded = b.functions[record_id(inner)];
+        Function embedded = b.functions[record_origin(b, record_id(inner))];
         if (embedded.attributes & EmbedsRecord) return fail(b, f.body, 3);
         if (record_ref(inner)) {
             // Promoted initializers construct the same empty payload as the default.

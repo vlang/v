@@ -367,6 +367,9 @@ build defines. Use explicit input files when other build selectors are needed.
   Writing a narrower member preserves the other bytes. Use `unsafe` to read union fields.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
+  A direct alias of a local or imported struct, such as
+  `type FastcCodesignShim = machosign.CodesignShim`, shares the struct's fields and defaults.
+  Use explicit conversions in either direction. Each type can define its own methods.
   Integer fields can use a rune literal cast to their declared type as the default.
   Dynamic array fields accept nonempty array literals such as `line_offsets []i32 = [i32(0)]`.
   Each instance gets its own array.
