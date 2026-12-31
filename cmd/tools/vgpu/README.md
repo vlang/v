@@ -183,16 +183,22 @@ It assumes no optional build defines. Use explicit files for other build selecto
   The compiler accepts `@[noalloc; nosuspend]` on math bindings. Darwin supplies
   `#flag -lm` through libSystem.
 - Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
-  `if` expressions in assignments, returns and call arguments. Both arms must produce
-  the same type. Only the selected arm runs. Loops support conditions, integer ranges,
+  `if` expressions in assignments, returns and call arguments. Only the selected arm runs.
+  A local declaration such as `value := if ok { i++ args[i] } else { continue }` can use
+  statements before the final value and chain `else if` arms. All arms that reach the
+  assignment must produce the same type.
+  Loops support conditions, integer ranges,
   and array or string iteration with an optional index, including `break` and `continue`.
   Three-clause loops such as `for i := 0; i < args.len; i++ { ... }` declare a mutable
   `int` counter. The final clause can increment or decrement that counter with `++` or `--`.
 - Array and string indices and slice bounds accept signed and unsigned integers.
-  Bounds checks use the full index width and reject negative indices.
+  Bounds checks use the full index width and reject negative indices. In a function returning
+  `bool`, handle missing elements with `or { return false }` or `or { return true }`.
 - String comparisons, `.len`, `.starts_with()`, indexing and slicing. String indices count
   UTF-8 bytes. Indexing and iteration yield `u8` values. Slices copy their bytes.
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
+  Use `.trim_space()` to remove surrounding ASCII whitespace. The methods `.contains()`,
+  `.all_before()` and `.all_after_first()` accept a single ASCII byte as a string literal.
   Concatenate strings with `+`. The `.replace()` method accepts a one- or two-byte ASCII search
   literal and a single-byte ASCII replacement, as in `name.replace('__', '.')`.
   A constant initializer can append literal suffixes to a local or imported string constant,

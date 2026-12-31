@@ -139,6 +139,102 @@ fn test_metal_counter_loops() ! {
 	}
 }
 
+fn test_metal_define_arguments_and_value_branches() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_defines_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, r"module main
+
+fn enabled(args []string, name string) bool {
+	for i := 0; i < args.len; i++ {
+		arg := args[i]
+		define := if arg in ['-d', '-define'] {
+			i++
+			args[i] or { return false }
+		} else if arg == '-skip' {
+			if i + 1 < args.len {
+				i++
+			}
+			continue
+		} else if arg == '-end' {
+			break
+		} else if arg.starts_with('-d') {
+			arg[2..]
+		} else {
+			continue
+		}
+		if define.all_before('=').trim_space() == name
+			&& (!define.contains('=') || define.all_after_first('=').len > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+fn from_end(args []string) bool {
+	value := args[1] or { return true }
+	return value == 'yes'
+}
+
+fn choose(first bool, second bool) int {
+	mut amount := if first {
+		if second { 2 } else { 3 }
+	} else {
+		4
+	}
+	mut result := if amount == 2 {
+		amount++
+		amount
+	} else if amount == 3 {
+		return 0
+	} else {
+		amount
+	}
+	result++
+	return result
+}
+
+fn main() {
+	println(choose(true, true))
+	println(choose(true, false))
+	println(choose(false, false))
+	println(enabled(['-skip', '-dno', 'skip', '-d', ' x =two=three'], 'x'))
+	println(enabled(['-dx='], 'x'))
+	println(enabled(['-dx'], 'x'))
+	println(enabled(['-d'], 'x'))
+	println(enabled(['-end', '-dx'], 'x'))
+	println(from_end(['only']))
+	println(from_end(['a', 'no']))
+	println('  a b\t'.trim_space())
+	println('  \n\t'.trim_space().len)
+	println('plain'.all_before('='))
+	println('plain'.all_after_first('='))
+	println('=two=three'.all_after_first('='))
+	println('=two'.all_before('=').len)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '4\n0\n5\ntrue\nfalse\ntrue\nfalse\nfalse\ntrue\nfalse\na b\n0\nplain\nplain\ntwo=three\n0'
+		for invalid in [
+			"fn main() { x := if true { 1 } else if false { 'bad' } else { 2 } println(x) }",
+			'fn main() { x := if true { println(1) } else { 2 } println(x) }',
+			'fn main() { x := if true { 1 } println(x) }',
+			'fn main() { x := if true { y := 1 y } else { y } println(x) }',
+			'fn main() { a := [1] println(a[0] or { return false }) }',
+			"fn main() { println('a'.all_before('ab')) }",
+		] {
+			os.write_file(input, invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_arm64_integer_widths() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_int_${os.getpid()}')
