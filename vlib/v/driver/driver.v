@@ -32693,8 +32693,10 @@ fn own_name_imports_from_file_nodes(a &flat.FlatAst, file_nodes []int) map[strin
 		if module_name.len == 0 || module_name == 'main' {
 			continue
 		}
-		for i in 0 .. file_node.children_count {
-			child := a.child_node(&file_node, i)
+		mut scanned := []i32{}
+		collect_import_scan_children(a, &file_node, mut scanned)
+		for id in scanned {
+			child := a.nodes[id]
 			if child.kind == .import_decl && child.value != module_name
 				&& child.typ_text() == module_name {
 				imports[child.value] = module_name

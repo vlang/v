@@ -2712,16 +2712,10 @@ fn (g &FlatGen) selector_base_module_for_member(name string, member string, sele
 		current := if g.tc.cur_module.len > 0 { g.tc.cur_module } else { 'main' }
 		// As in the checker, an import comes before the own module of the same name. The file
 		// that wrote the selector decides: a function also gets the field defaults that another
-		// file wrote. A file that is not checked can name its own module besides the import.
+		// file wrote.
 		if selector_base_names_module(name, current) {
-			file := g.node_source_file(selector)
-			mod := g.import_alias_module_for_file(name, file) or {
-				own := g.tc.file_modules[file] or { current }
-				if selector_base_names_module(name, own) { own } else { current }
-			}
-			if mod != current
-				&& (g.module_declares(mod, member) || !g.module_declares(current, member)) {
-				return mod
+			if mod := g.import_alias_module_for_file(name, g.node_source_file(selector)) {
+				if mod != current { return mod }
 			}
 		}
 		short := current.all_after_last('.')
@@ -2736,15 +2730,6 @@ fn (g &FlatGen) selector_base_module_for_member(name string, member string, sele
 		}
 	}
 	return g.selector_base_module(name)
-}
-
-// module_declares reports whether `module_name` has a const, global, function or enum `name`.
-fn (g &FlatGen) module_declares(module_name string, name string) bool {
-	constant := g.const_storage_name(module_name, name)
-	symbol := qualify_name_in_module(module_name, name)
-	return constant in g.const_vals || constant in g.tc.const_types || symbol in g.global_types
-		|| symbol in g.tc.fn_ret_types || symbol in g.tc.fn_generic_params
-		|| flat.source_type_id(symbol) in g.tc.enum_names
 }
 
 // selector_base_names_module reports whether `base` is `current`, its last

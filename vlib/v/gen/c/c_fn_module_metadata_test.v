@@ -50,7 +50,7 @@ fn test_selector_base_uses_current_module_identity_before_imports() {
 	assert g.selector_base_module('a.types') or { '' } == 'a.types'
 }
 
-fn test_an_import_of_the_name_of_the_module_is_used_for_the_members_that_it_has() {
+fn test_an_import_of_the_name_of_the_module_is_used_in_the_file_that_has_it() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
 	mut g := FlatGen.new()
@@ -68,26 +68,13 @@ fn test_an_import_of_the_name_of_the_module_is_used_for_the_members_that_it_has(
 	tc.cur_file = 'source.v'
 	tc.file_imports['source.v\nzone'] = 'lib.zone'
 	g.const_vals['lib.zone.both'] = flat.NodeId(1)
-	tc.fn_ret_types['lib.zone.imported'] = types.Type(types.int_)
 	for current in ['zone', 'lib.app.zone'] {
 		tc.cur_module = current
 		g.const_vals['${current}.both'] = flat.NodeId(1)
-		g.const_vals['${current}.own_const'] = flat.NodeId(1)
-		tc.fn_ret_types['${current}.own_fn'] = types.Type(types.int_)
-		tc.enum_names[flat.source_type_id('${current}.OwnEnum')] = true
-		for member in ['both', 'imported', 'unknown'] {
-			assert g.selector_base_module_for_member('zone', member, here) or { '' } == 'lib.zone', '${current} ${member}'
-		}
-		for member in ['own_const', 'own_fn', 'OwnEnum'] {
-			assert g.selector_base_module_for_member('zone', member, here) or { '' } == current, '${current} ${member}'
-		}
-		assert g.current_module_selector_const_name('zone', 'own_const', here) or { '' } == '${current}.own_const'
-		assert g.current_module_selector_const_name('zone', 'both', here) == none
+		assert g.selector_base_module_for_member('zone', 'both', here) or { '' } == 'lib.zone', current
+		assert g.current_module_selector_const_name('zone', 'both', here) == none, current
 		// The file `default.v` does not have the import: `zone` is its own module.
-		tc.file_modules['default.v'] = current
-		for member in ['both', 'own_const', 'own_fn', 'OwnEnum'] {
-			assert g.selector_base_module_for_member('zone', member, copied) or { '' } == current, '${current} ${member}'
-		}
+		assert g.selector_base_module_for_member('zone', 'both', copied) or { '' } == current
 		assert g.current_module_selector_const_name('zone', 'both', copied) or { '' } == '${current}.both'
 	}
 }

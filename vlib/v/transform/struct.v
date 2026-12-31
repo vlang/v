@@ -805,19 +805,36 @@ fn (mut t Transformer) name_module_of_default_in_full(id NodeId, name string, mo
 	if full_args != args {
 		t.set_node_call_type_args(int(id), full_args)
 	}
+	if qualified := t.member_of_named_module(node, name, module_name) {
+		t.set_node(int(id), Node{ kind: .ident, value: qualified, typ: node.typ, pos: node.pos })
+		return
+	}
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
 		child := t.checked_node(child_id) or { continue }
 		if i == 0 && node.kind == .selector && child.kind == .ident && child.value_text() == name {
-			if qualified := t.qualified_default_name(node.value, module_name) {
-				t.set_node(int(id), Node{ kind: .ident, value: qualified, typ: node.typ, pos: node.pos })
-				return
-			}
 			t.set_node_value(int(child_id), module_name)
 			continue
 		}
 		t.name_module_of_default_in_full(child_id, name, module_name)
 	}
+}
+
+// member_of_named_module returns the full name of the constant, global, function or static method
+// that `node` reads through `name`: `zone.limit`, `zone.number` or `zone.State.make`.
+fn (t &Transformer) member_of_named_module(node Node, name string, module_name string) ?string {
+	if node.kind != .selector || node.children_count == 0 { return none }
+	base := t.first_child_node(node)
+	if base.kind == .ident && base.value_text() == name {
+		if qualified := t.qualified_default_name(node.value, module_name) { return qualified }
+		qualified := '${module_name}.${node.value}'
+		return if t.is_known_fn_name(qualified) { qualified } else { none }
+	}
+	if base.kind != .selector || base.children_count == 0 { return none }
+	inner := t.first_child_node(base)
+	if inner.kind != .ident || inner.value_text() != name { return none }
+	method := flat.encode_static_type_method_name('${module_name}.${base.value}', node.value)
+	return if t.is_known_fn_name(method) { method } else { none }
 }
 
 // qualify_default_names qualifies the names in `id`, a part of a field default of `file`,

@@ -3603,7 +3603,7 @@ fn (mut tc TypeChecker) check_is_expr(id flat.NodeId, node flat.Node) {
 	if flat.source_type_shape(pattern_id).has(.dotted) {
 		module_alias := flat.source_type_name(pattern_syntax.first_dot_prefix())
 		if flat.source_type_syntax(pattern_syntax.first_dot_prefix()).lowercase_value_ident()
-			&& !flat.source_type_name(pattern_id).starts_with(tc.cur_module + '.')
+			&& module_alias != tc.cur_module
 			&& tc.current_file_import_path_for_alias(module_alias) == none
 			&& !tc.is_own_module_alias(module_alias) {
 			tc.record_error_at(.unknown_type, 'unknown module `${module_alias}`', id, tc.type_diagnostic_pos(id, module_alias))
@@ -19211,68 +19211,6 @@ fn (tc &TypeChecker) parse_scope_param_type(typ_id u32) Type {
 	return tc.parse_open_generic_struct_type(typ_id) or { return *tc.parse_type(typ_id) }
 }
 
-// fixed_array_of_length returns the type of `[length]elem`, as the current file writes it.
-fn (tc &TypeChecker) fixed_array_of_length(elem &Type, written_length_id u32) Type {
-	length_id := tc.module_length_text_in_file(written_length_id, tc.cur_file)
-	length := flat.source_type_syntax(length_id)
-	return Type(ArrayFixed{
-		elem_type: elem
-		len:       if length.decimal() { length.decimal_value() } else { 0 }
-		len_expr:  if length.decimal() { '' } else { flat.source_type_name(length_id) }
-	})
-}
-
-// module_length_text_in_file returns the fixed array length `length_id`, written in `file`, with
-// the full path of each module that it names by the last part of its path, or by the name of the
-// module of `file`. The text of a type is read again in other files, where that part can name
-// another module or none.
-pub fn (tc &TypeChecker) module_length_text_in_file(length_id u32, file string) u32 {
-	if !flat.source_type_shape(length_id).has(.dotted) {
-		return length_id
-	}
-	info := tc.file_imports_by_file[file] or { return length_id }
-	if isnil(info) {
-		return length_id
-	}
-	text := flat.source_type_name(length_id)
-	mut resolved := ''
-	mut done := 0
-	mut i := 0
-	for i < text.len {
-		start := i
-		for i < text.len && (text[i].is_alnum() || text[i] in [`_`, `.`]) {
-			i++
-		}
-		if i == start {
-			i++
-			continue
-		}
-		alias, name := text[start..i].split_once('.') or { continue }
-		if name.contains('.') && !name[0].is_capital() {
-			// The path of a module. An enum value is `alias.Enum.value`.
-			continue
-		}
-		if tc.a.shared_import_names[alias] {
-			continue
-		}
-		module_name := info.imports[alias] or {
-			tc.resolve_own_module_alias(info, alias) or { continue }
-		}
-		if alias == info.own_module_alias || module_name.ends_with('.' + alias) {
-			resolved += text[done..start] + module_name
-			done = start + alias.len
-		}
-	}
-	return if done == 0 { length_id } else { flat.source_type_id(resolved + text[done..]) }
-}
-
-// const_length_value evaluates the fixed array length `length_id`, written in `file` of the module
-// `module_name`.
-pub fn (tc &TypeChecker) const_length_value(length_id u32, module_name string, file string) ?int {
-	length := flat.source_type_name(tc.module_length_text_in_file(length_id, file))
-	return tc.const_int_value_in_module(length, module_name, []string{})
-}
-
 fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
 	clean_id := trimmed_source_type_id(typ_id)
 	if clean_id == 0 {
@@ -19310,7 +19248,13 @@ fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
 		elem := tc.parse_open_generic_struct_type(syntax.bracket_suffix())?
-		return tc.fixed_array_of_length(tc.intern_type_reference(elem), syntax.bracket_inner())
+		len_id := syntax.bracket_inner()
+		len_syntax := flat.source_type_syntax(len_id)
+		return Type(ArrayFixed{
+			elem_type: tc.intern_type_reference(elem)
+			len:       len_syntax.decimal_value()
+			len_expr:  if len_syntax.decimal() { '' } else { flat.source_type_name(len_id) }
+		})
 	}
 	if !syntax.application_valid() || tc.generic_args_are_concrete(syntax.application_args()) {
 		return none
@@ -19491,11 +19435,21 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 		length_id := trimmed_source_type_id(syntax.last_bracket_span_inner())
 		length := flat.source_type_syntax(length_id)
 		if length.decimal() || flat.source_type_shape(syntax.last_bracket_prefix()).has(.bracketed) {
-			return tc.fixed_array_of_length(tc.parse_type(syntax.last_bracket_prefix()), length_id)
+			return Type(ArrayFixed{
+				elem_type: tc.parse_type(syntax.last_bracket_prefix())
+				len:       if length.decimal() { length.decimal_value() } else { 0 }
+				len_expr:  if length.decimal() { '' } else { flat.source_type_name(length_id) }
+			})
 		}
 	}
 	if shape.has(.leading_bracket) && syntax.first_bracket_closed() {
-		return tc.fixed_array_of_length(tc.parse_type(syntax.first_bracket_base()), syntax.first_bracket_length())
+		length_id := syntax.first_bracket_length()
+		length := flat.source_type_syntax(length_id)
+		return Type(ArrayFixed{
+			elem_type: tc.parse_type(syntax.first_bracket_base())
+			len:       if length.decimal() { length.decimal_value() } else { 0 }
+			len_expr:  if length.decimal() { '' } else { flat.source_type_name(length_id) }
+		})
 	}
 	if syntax.paren_prefix() && syntax.contains_comma() {
 		tuple_types := syntax.raw_tuple_parse_components().map(*tc.parse_type(trimmed_source_type_id(it)))
@@ -19726,7 +19680,13 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 	if shape.has(.bracketed) && !shape.has(.leading_bracket) && syntax.last_bracket_span_valid() {
 		// ArrayFixed renders the outermost dimension last, so recurse through
 		// the final bracket pair, retaining source expressions as expressions.
-		return tc.fixed_array_of_length(tc.parse_type(syntax.last_bracket_prefix()), trimmed_source_type_id(syntax.last_bracket_span_inner()))
+		length_id := trimmed_source_type_id(syntax.last_bracket_span_inner())
+		length := flat.source_type_syntax(length_id)
+		return Type(ArrayFixed{
+			elem_type: tc.parse_type(syntax.last_bracket_prefix())
+			len:       if length.decimal() { length.decimal_value() } else { 0 }
+			len_expr:  if length.decimal() { '' } else { flat.source_type_name(length_id) }
+		})
 	}
 	if qtyp_id != source_id {
 		return make_struct_type(qtyp_id)

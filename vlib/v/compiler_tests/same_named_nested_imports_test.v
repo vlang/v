@@ -34,7 +34,7 @@ fn test_each_module_resolves_a_bare_import_to_its_own_child() ! {
 // calls make the compiler annotate the lowered code again, where the types and the array
 // lengths of a module must not be read through an import of its own name (issue #35936).
 fn test_a_module_is_kept_apart_from_an_imported_module_of_its_name() ! {
-	directory := os.join_path(os.vtmp_dir(), 'own_name_import_${tempname.unique_token()}')
+	directory := testdir.create('own_name_import')!
 	defer { os.rmdir_all(directory) or {} }
 	for path, source in {
 		'v.mod':                    "Module { name: 'probe' }"
@@ -299,7 +299,7 @@ fn main() {
 
 // A module that imports its own name is checked like any other one.
 fn test_a_local_cannot_have_the_name_of_an_import_that_is_the_name_of_the_module() ! {
-	directory := os.join_path(os.vtmp_dir(), 'own_name_local_${tempname.unique_token()}')
+	directory := testdir.create('own_name_local')!
 	defer { os.rmdir_all(directory) or {} }
 	for path, source in {
 		'v.mod':               "Module { name: 'probe' }"
@@ -344,7 +344,7 @@ pub fn next() int {
 // path: the length of an array still names the module that its own file imports, also where the
 // other file uses the type.
 fn test_an_array_length_names_the_import_of_its_own_file() ! {
-	directory := os.join_path(os.vtmp_dir(), 'array_length_imports_${tempname.unique_token()}')
+	directory := testdir.create('array_length_imports')!
 	defer { os.rmdir_all(directory) or {} }
 	user := "
 pub struct Holder {
@@ -448,7 +448,7 @@ pub fn own_width() int {
 // `units` is the full path of a module, and `foreign` imports `lib.units` under the same name.
 // The type of a length keeps the text that the program without `foreign` has.
 fn test_a_full_module_path_stays_the_text_of_an_array_length() ! {
-	directory := os.join_path(os.vtmp_dir(), 'array_length_text_${tempname.unique_token()}')
+	directory := testdir.create('array_length_text')!
 	defer { os.rmdir_all(directory) or {} }
 	units := 'module units
 
@@ -602,7 +602,7 @@ shapes.Box[[units.width]int]{    v: ${zeros}}
 // The default of a field names the modules of the file that declares it, also in a file of the
 // module where `zone` is another module.
 fn test_a_field_default_uses_the_import_of_its_own_file() ! {
-	directory := os.join_path(os.vtmp_dir(), 'own_name_default_${tempname.unique_token()}')
+	directory := testdir.create('own_name_default')!
 	defer { os.rmdir_all(directory) or {} }
 	zone := 'module zone
 
@@ -653,6 +653,13 @@ pub:
 		.high { 12 }
 	}
 }
+
+// Created in `main`, which has other names for both modules.
+pub struct Made {
+pub:
+	x zone.Shared = zone.Shared.make(2)
+	y []zone.Shared = [zone.Shared.make(1)]
+}
 '
 	maker := 'pub fn made() Defaults {
 	return Defaults{}
@@ -673,11 +680,14 @@ pub fn other() int {
 		'lib/app/zone/zone.v': zone.replace('LIMIT', '7')
 		'main.v':              "module main
 
-import lib.app.zone
+import lib.app.zone as inner
+import lib.zone as outer
 
 fn main() {
-	d := zone.made()
-	println('\${d.limit} \${d.call} \${d.made.n} \${d.literal.n} \${d.list.map(it.n)} \${d.many[0].n} \${d.named['a'].n} \${d.boxed} \${d.text} \${d.level} \${d.row.len} \${d.matched} \${zone.other()}')
+	d := inner.made()
+	made := inner.Made{}
+	println('\${made.x.n} \${made.y.map(it.n)} \${outer.limit}')
+	println('\${d.limit} \${d.call} \${d.made.n} \${d.literal.n} \${d.list.map(it.n)} \${d.many[0].n} \${d.named['a'].n} \${d.boxed} \${d.text} \${d.level} \${d.row.len} \${d.matched} \${inner.other()}')
 }
 "
 	}
@@ -701,14 +711,14 @@ fn main() {
 			arguments << ['run', os.join_path(directory, 'main.v')]
 			result := os.exec(arguments)
 			assert result.exit_code == 0, '${flags} ${limit}: ${result.output}'
-			assert result.output.trim_space() == '${n} ${n} ${2 * n} ${n} [${n}, ${3 * n}] ${n} ${n} ${n} high ${n}0 ${n} 11 5', '${flags} ${limit}: ${result.output}'
+			assert result.output.trim_space() == '${2 * n} [${n}] 5\n${n} ${n} ${2 * n} ${n} [${n}, ${3 * n}] ${n} ${n} ${n} high ${n}0 ${n} 11 5', '${flags} ${limit}: ${result.output}'
 		}
 	}
 }
 
 // A file of `lib.app.zone` that does not import `lib.zone` means its own module by `zone`.
 fn test_a_file_without_the_import_can_name_its_own_module() ! {
-	directory := os.join_path(os.vtmp_dir(), 'own_name_without_import_${tempname.unique_token()}')
+	directory := testdir.create('own_name_without_import')!
 	defer { os.rmdir_all(directory) or {} }
 	zone := 'module zone
 
@@ -736,6 +746,19 @@ pub fn Shared.make(n int) Shared {
 	}
 }
 '
+	others := '
+pub fn made() ?Shared {
+	return none
+}
+
+pub fn doubled[T](value T) string {
+	return "other"
+}
+
+pub fn empty[T]() string {
+	return "other"
+}
+'
 	for path, source in {
 		'v.mod':                    "Module { name: 'probe' }"
 		'main.v':                   'module main
@@ -744,10 +767,11 @@ import lib.app.zone
 
 fn main() {
 	println(zone.all().join("|"))
+	println(zone.calls())
 	println(zone.other())
 }
 '
-		'lib/zone/zone.v':          zone.replace('LIMIT', '5')
+		'lib/zone/zone.v':          zone.replace('LIMIT', '5') + others
 		'lib/app/zone/zone.v':      zone.replace('LIMIT', '7')
 		'lib/app/zone/importing.v': 'module zone
 
@@ -794,6 +818,43 @@ fn pick(a zone.Shared, b ...zone.Level) ?zone.Shared {
 	return if b.len > 1 { a } else { none }
 }
 
+pub fn (zone Shared) receiver() int {
+	return zone.n
+}
+
+fn made() ?zone.Shared {
+	return zone.Shared.make(1)
+}
+
+fn doubled[T](value T) string {
+	return '\${T.name}\${value}'
+}
+
+fn empty[T]() string {
+	return T.name
+}
+
+// These have the names of functions and of a method of `lib.zone`.
+pub fn calls() string {
+	return '\${zone.Level.high == .high} \${zone.Level.high in [.low, .high]} \${match zone.Level.high { .low { 1 } .high { 2 } }} \${zone.Level.high.str()} \${zone.doubled(1)} \${zone.doubled[int](2)} \${zone.empty[zone.Level]()} \${[1, 2].map(zone.doubled(it))} \${(zone.made() or { zone.Shared{ n: 3 } }).n}'
+}
+
+fn parameter(zone Shared) int {
+	return zone.n + zone.receiver()
+}
+
+fn locals() []int {
+	mut list := []int{}
+	for zone in [5, 2] {
+		list << zone
+	}
+	list << [1, 2].map(|zone| zone + 1)
+	if zone := made() {
+		list << zone.n
+	}
+	return list
+}
+
 pub fn all() []string {
 	source := zone.Source(zone.Shared{})
 	picked := zone.Pick(zone.pick)
@@ -805,7 +866,7 @@ pub fn all() []string {
 		(source is zone.Shared).str(), (source as zone.Shared).n.str(),
 		(picked(zone.Shared{}, .low, .high) or { zone.Shared{ n: 1 } }).n.str(),
 		'\${holder.levels} \${holder.n} \${holder.box.v.n}', zone.words[0],
-		[zone.limit]zone.Shared{}.len.str()]
+		[zone.limit]zone.Shared{}.len.str(), '\${parameter(zone.Shared{ n: 4 })} \${locals()}']
 }
 "
 	} {
@@ -816,7 +877,103 @@ pub fn all() []string {
 	result := os.exec([@VEXE, '-nocache', '-gc', 'none', 'run', os.join_path(directory, 'main.v')])
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space().split_into_lines() == [
-		"shared7|level71|list1|box4|lib.app.zone.Shared|lib.app.zone.Shared|[]lib.app.zone.Level|7|true|7|7|{'a': [high]} 7 7|w7|7",
+		"shared7|level71|list1|box4|lib.app.zone.Shared|lib.app.zone.Shared|[]lib.app.zone.Level|7|true|7|7|{'a': [high]} 7 7|w7|7|8 [5, 2, 2, 3, 7]",
+		"true true 2 high int1 int2 lib.app.zone.Level ['int1', 'int2'] 7",
 		'5',
 	], result.output
+}
+
+// An import in a `$if` branch gives its name to the module too. Only the branch that the build
+// uses counts.
+fn test_an_array_length_uses_an_import_of_a_compile_time_branch() ! {
+	directory := testdir.create('compile_time_imports')!
+	defer { os.rmdir_all(directory) or {} }
+	mut sources := {
+		'v.mod':  "Module { name: 'probe' }"
+		'main.v': "module main
+
+import other
+import units
+
+struct Mine {
+	x [units.width]int
+}
+
+fn main() {
+	a := other.Held{}
+	println('\${other.length()} \${a.x.len} \${a.y.len} \${Mine{}.x.len} \${units.width}')
+}
+"
+	}
+	for path, width in {
+		'units':       7
+		'lib/units':   5
+		'third/units': 3
+	} {
+		sources['${path}/units.v'] = 'module units\n\npub const width = ${width}\n'
+	}
+	for branches in [
+		'$if !never ? {\n\timport lib.units\n}',
+		'$if never ? {\n\timport third.units\n} $else {\n\timport lib.units\n}',
+		'$if never ? {\n\timport third.units\n} $else $if !never ? {\n\t$if !never ? {\n\t\timport lib.units\n\t}\n}',
+		'$if threads {\n\timport third.units\n} $else {\n\timport lib.units\n}',
+	] {
+		sources['other/other.v'] = 'module other
+
+${branches}
+
+pub struct Held {
+pub:
+	x [units.width]int
+	y [units.width * 2]u8
+}
+
+pub fn length() int {
+	return [units.width]int{}.len
+}
+'
+		for path, source in sources {
+			file := os.join_path(directory, path.replace('/', os.path_separator))
+			os.mkdir_all(os.dir(file))!
+			os.write_file(file, source)!
+		}
+		result := os.exec([@VEXE, '-nocache', '-gc', 'none', 'run', os.join_path(directory, 'main.v')])
+		assert result.exit_code == 0, '${branches}: ${result.output}'
+		assert result.output.trim_space() == '5 5 10 7 7', '${branches}: ${result.output}'
+	}
+}
+
+// The full path of a module in a message does not move or stretch the underline.
+fn test_an_error_in_an_array_length_is_shown_at_the_text_of_the_file() ! {
+	directory := testdir.create('array_length_errors')!
+	defer { os.rmdir_all(directory) or {} }
+	for path, source in {
+		'v.mod':             "Module { name: 'probe' }"
+		'units/units.v':     'module units\n\npub const width = 7\n'
+		'lib/units/units.v': 'module units\n\npub const width = 5\n'
+		'foreign/foreign.v': 'module foreign\n\nimport units\n\npub fn width() int {\n\treturn units.width\n}\n'
+		'main.v':            'module main
+
+import lib.units
+import foreign
+
+fn main() {
+	println(foreign.width())
+	println([units.nope]int{})
+	println([2][units.nope]int{})
+	println([units.width][units.nope]int{})
+}
+'
+	} {
+		file := os.join_path(directory, path.replace('/', os.path_separator))
+		os.mkdir_all(os.dir(file))!
+		os.write_file(file, source)!
+	}
+	result := os.exec([@VEXE, '-nocache', '-check', os.join_path(directory, 'main.v')])
+	assert result.exit_code != 0, result.output
+	for part in ['main.v:8:11: error: non-constant array bound `lib.units.nope`',
+		'\n      |              ~~~~~~~~~~\n', 'main.v:9:20: error:',
+		'\n      |                       ~~~~\n', 'main.v:10:30: error:'] {
+		assert result.output.contains(part), '${part}: ${result.output}'
+	}
 }

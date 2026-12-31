@@ -3748,14 +3748,7 @@ fn (t &Transformer) decl_param_type_in_scope(typ_id u32, module_name string, fil
 		return map_of(key, value)
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
-		elem := t.decl_param_type_in_scope(syntax.raw_base(), module_name, file_name)
-		if file_name != '' && !isnil(t.tc) {
-			length := t.tc.module_length_text_in_file(syntax.bracket_inner(), file_name)
-			if length != syntax.bracket_inner() {
-				return flat.source_type_composition_two(.fixed_array, length, elem)
-			}
-		}
-		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), elem)
+		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), t.decl_param_type_in_scope(syntax.raw_base(), module_name, file_name))
 	}
 	if shape.has(.function_compact) || shape.has(.function_spaced) {
 		if scoped := t.decl_fn_type_in_scope(clean_id, module_name, file_name) { return scoped }
@@ -8547,7 +8540,9 @@ fn (t &Transformer) fixed_array_c_name_len_value(len_type u32) ?int {
 	if syntax.decimal() { return syntax.decimal_value() }
 	if isnil(t.tc) { return none }
 	len_text := source_type_name(len_type)
-	if value := t.const_length_value(len_type) { return value }
+	if value := t.tc.const_int_value_in_module(len_text, t.cur_module, []string{}) {
+		return value
+	}
 	return t.tc.const_int_value(len_text, []string{})
 }
 

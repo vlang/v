@@ -10663,7 +10663,7 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 	if nested_bound_id := nested_fixed_array_bound_id(node.typ) {
 		nested_bound := flat.source_type_name(nested_bound_id)
 		if tc.fixed_array_bound_type_diagnostic(nested_bound, nested_bound_id) == none
-			&& tc.const_length_value(nested_bound_id, tc.cur_module, tc.cur_file) == none
+			&& tc.const_int_value(nested_bound, []string{}) == none
 			&& !fixed_array_bound_is_sizeof(nested_bound) {
 			tc.record_error_at(.assignment_mismatch, 'fixed array size cannot use non-constant value',
 				id, tc.nested_fixed_array_bound_pos(node, nested_bound))
@@ -10680,7 +10680,7 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 					&& flat.source_type_shape(bound_id).has(.dotted) {
 					tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: 0)', id, bound_pos)
 				}
-			} else if fixed_size := tc.const_length_value(bound_id, tc.cur_module, tc.cur_file) {
+			} else if fixed_size := tc.const_int_value(bound, []string{}) {
 				if fixed_size <= 0 {
 					tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: ${fixed_size})', id, bound_pos)
 				}
@@ -10940,8 +10940,9 @@ fn (tc &TypeChecker) nested_fixed_array_bound_pos(node flat.Node, bound string) 
 	if outer_close < 0 || outer_close + 1 >= text.len || text[outer_close + 1] != `[` {
 		return node.pos
 	}
-	highlight := bound.all_after_last('.')
-	highlight_relative := bound.last_index(highlight) or { 0 }
+	written := tc.written_array_bound(text, outer_close + 1, bound)
+	highlight := written.all_after_last('.')
+	highlight_relative := written.last_index(highlight) or { 0 }
 	bound_start := start + outer_close + 2 + highlight_relative
 	return token.new_span(node.pos.id, bound_start, bound_start + highlight.len)
 }
@@ -10953,9 +10954,20 @@ fn (tc &TypeChecker) fixed_array_bound_pos(node flat.Node, bound string) token.P
 	if start < end {
 		bracket := source[start..end].index('[') or { return node.pos }
 		bound_start := start + bracket + 1
-		return token.new_span(node.pos.id, bound_start, bound_start + bound.len)
+		written := tc.written_array_bound(source[start..end], bracket, bound)
+		return token.new_span(node.pos.id, bound_start, bound_start + written.len)
 	}
 	return node.pos
+}
+
+// written_array_bound returns the array bound after the bracket at `open` in `source` as the file
+// writes it, when `bound` can have the full path of a module instead (name_shared_imports_in_full).
+fn (tc &TypeChecker) written_array_bound(source string, open int, bound string) string {
+	if tc.a.shared_import_names.len == 0 || source[open + 1..].starts_with(bound) {
+		return bound
+	}
+	close := find_matching_bracket(source, open)
+	return if close > open { source[open + 1..close] } else { bound }
 }
 
 fn (mut tc TypeChecker) check_array_elements_initialized(id flat.NodeId, node flat.Node) {

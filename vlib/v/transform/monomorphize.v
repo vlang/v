@@ -4095,7 +4095,13 @@ fn (mut t Transformer) collect_generic_struct_spec_from_type(typ_id u32, module_
 	}
 	if !syntax.generic_app_valid() { return }
 	base_id := syntax.generic_app_base()
+	// The file that wrote the arguments gives their modules a name.
+	old_file := t.tc.cur_file
+	if file_name != '' {
+		t.tc.cur_file = file_name
+	}
 	args_source_ids := t.canonical_generic_specialization_args(syntax.generic_app_args())
+	t.tc.cur_file = old_file
 	for arg_source_id in args_source_ids {
 		t.collect_generic_struct_spec_from_type(arg_source_id, module_name, file_name, decls, mut specs)
 	}

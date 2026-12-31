@@ -19926,11 +19926,6 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 				is_lexical_local := g.selector_base_is_local_value(base.value)
 				if !is_lexical_local {
 					imported_selector_module = g.selector_import_module(node, base.value) or { '' }
-					if imported_selector_module.len > 0
-						&& selector_base_names_module(base.value, g.tc.cur_module) {
-						own_or_imported := g.selector_base_module_for_member(base.value, node.value, node)
-						imported_selector_module = own_or_imported or { '' }
-					}
 				}
 			}
 			mut enum_selector_qbase := if base.kind == .ident && base.value != 'C' && !base_is_local {
@@ -19958,13 +19953,8 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			if enum_selector_qbase == 0 && base.kind == .selector && base.children_count > 0 && base.value.len > 0 && base.value[0] >= `A` && base.value[0] <= `Z` {
 				base_base := g.a.child_node(&base, 0)
 				if base_base.kind == .ident && base_base.value != 'C' && base_base.value.len > 0 && base_base.value[0] >= `a` && base_base.value[0] <= `z` && !g.selector_base_is_value(base_base.value) {
-					mut enum_module := g.selector_import_module(base, base_base.value) or { base_base.value }
-					if selector_base_names_module(base_base.value, g.tc.cur_module) {
-						enum_module = g.selector_base_module_for_member(base_base.value, base.value, &base) or {
-							enum_module
-						}
-					}
-					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${enum_module}.${base.value}')) or {
+					module_name := g.selector_import_module(base, base_base.value) or { base_base.value }
+					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${module_name}.${base.value}')) or {
 						u32(0)
 					}
 				}

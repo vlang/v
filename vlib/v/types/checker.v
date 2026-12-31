@@ -4943,6 +4943,7 @@ fn (mut tc TypeChecker) collect_after_index(a &flat.FlatAst) {
 	if !tc.collect_resolution_tail_beside_interface_memo(a) {
 		tc.collect_resolution_tail(a)
 	}
+	tc.register_own_names_as_imports()
 	tc.timing_profile('  [ttime]     ck c resolve   ${f64(ck_c_sw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	if !isnil(tc.visible_mutation_cache) {
 		mut visible_mutation_cache := tc.visible_mutation_cache
@@ -7878,12 +7879,7 @@ fn (tc &TypeChecker) qualify_type_text_impl(typ_id u32, resolution bool, generic
 		return flat.source_type_composition_two(.map, key, value)
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
-		elem := tc.qualify_type_text_impl(syntax.bracket_suffix(), resolution, generic_params)
-		length := tc.module_length_text_in_file(syntax.bracket_inner(), tc.cur_file)
-		if length != syntax.bracket_inner() {
-			return flat.source_type_composition_two(.fixed_array, length, elem)
-		}
-		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), elem)
+		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), tc.qualify_type_text_impl(syntax.bracket_suffix(), resolution, generic_params))
 	}
 	if syntax.tuple_like() && syntax.tuple_contains_comma() {
 		mut parts := []u32{cap: syntax.checker_raw_tuple_components().len}
@@ -9545,6 +9541,15 @@ fn (tc &TypeChecker) resolve_imported_type_text(typ_id u32) u32 {
 				return typ_id
 			}
 			return expanded_id
+		}
+	} else {
+		// A local variable can have the name of the own module, but it has no types.
+		info := unsafe { tc.current_file_import_info() }
+		if !isnil(info) && info.own_module_alias == alias {
+			own_id := flat.source_type_composition_two(.qualified, flat.source_type_id(info.own_module), syntax.first_dot_suffix())
+			if tc.qualify_candidate_type_exists(own_id) {
+				return own_id
+			}
 		}
 	}
 	return typ_id

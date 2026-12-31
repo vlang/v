@@ -15,10 +15,14 @@ pub fn name_shared_imports_in_full(mut a flat.FlatAst) {
 	}
 	mut modules := []string{}
 	mut meanings := map[string]string{}
+	mut declarations := [][]flat.NodeId{cap: file_ids.len}
+	mut inactive := []bool{}
 	a.shared_import_names.clear()
 	for file_id in file_ids {
-		for i in 0 .. a.nodes[file_id].children_count {
-			node := a.child_node(&a.nodes[file_id], i)
+		ids := top_level_declarations(a, a.nodes[file_id], mut inactive)
+		declarations << ids
+		for id in ids {
+			node := a.node(id)
 			if node.kind == .module_decl {
 				modules << node.value
 			} else if node.kind == .import_decl {
@@ -40,12 +44,10 @@ pub fn name_shared_imports_in_full(mut a flat.FlatAst) {
 	if a.shared_import_names.len == 0 {
 		return
 	}
-	for file_id in file_ids {
+	for ids in declarations {
 		mut names := map[string]string{}
-		mut own_name := map[string]string{}
 		mut roots := []flat.NodeId{}
-		for i in 0 .. a.nodes[file_id].children_count {
-			id := a.child(&a.nodes[file_id], i)
+		for id in ids {
 			node := a.node(id)
 			if node.kind == .import_decl {
 				alias := node.typ_text()
@@ -53,19 +55,16 @@ pub fn name_shared_imports_in_full(mut a flat.FlatAst) {
 					names[alias] = node.value
 				}
 			} else if node.kind == .module_decl {
-				// An import comes before the name of the own module.
+				// An import, which comes later, replaces the name of the own module.
 				short := node.value.all_after_last('.')
 				if a.shared_import_names[short] {
-					own_name[short] = node.value
+					names[short] = node.value
 				}
 			} else {
 				roots << id
 			}
 		}
-		for alias, _ in names {
-			own_name.delete(alias)
-		}
-		if names.len == 0 && own_name.len == 0 {
+		if names.len == 0 {
 			continue
 		}
 		mut known := map[u32]u32{}
@@ -76,22 +75,18 @@ pub fn name_shared_imports_in_full(mut a flat.FlatAst) {
 			}
 			node := a.nodes[int(id)]
 			for i in 0 .. node.children_count {
-				child_id := a.child(&node, i)
-				if node.kind == .index && i > 0 {
-					name_own_type_argument_in_full(mut a, child_id, own_name)
-				}
-				roots << child_id
+				roots << a.child(&node, i)
 			}
-			typ := type_with_full_module_names(node.typ, names, own_name, mut known)
+			typ := type_with_full_module_names(node.typ, names, mut known)
 			if typ != node.typ {
 				a.nodes[int(id)].typ = typ
 			}
-			value := type_with_full_module_names(node.source_value, names, own_name, mut known)
+			value := type_with_full_module_names(node.source_value, names, mut known)
 			if value != node.source_value {
 				a.nodes[int(id)].set_source_value_id(value)
 			}
 			args := node.call_type_args()
-			full_args := args.map(type_with_full_module_names(it, names, own_name, mut known))
+			full_args := args.map(type_with_full_module_names(it, names, mut known))
 			if full_args != args {
 				a.nodes[int(id)].set_call_type_args(full_args)
 			}
@@ -99,43 +94,41 @@ pub fn name_shared_imports_in_full(mut a flat.FlatAst) {
 	}
 }
 
-// name_own_type_argument_in_full makes `zone.State` in the brackets of `f[zone.State]()` a type with
-// the full path of the own module of the file.
-fn name_own_type_argument_in_full(mut a flat.FlatAst, id flat.NodeId, own_name map[string]string) {
-	if int(id) < 0 {
-		return
+// top_level_declarations returns the declarations of a file node, also those of the `$if` branches
+// that this build uses. `inactive` is filled for the first `$if` that the parser left undecided.
+fn top_level_declarations(a &flat.FlatAst, node &flat.Node, mut inactive []bool) []flat.NodeId {
+	mut ids := []flat.NodeId{cap: int(node.children_count)}
+	for id in a.children_of(node) {
+		if int(id) < 0 || (inactive.len > 0 && inactive[int(id)]) {
+			continue
+		}
+		child := a.node(id)
+		if child.kind == .comptime_if && inactive.len == 0 {
+			inactive = TypeChecker.new(a).inactive_top_level_comptime_nodes()
+		}
+		if child.kind in [.comptime_if, .block] {
+			ids << top_level_declarations(a, child, mut inactive)
+		} else {
+			ids << id
+		}
 	}
-	node := a.nodes[int(id)]
-	if node.kind != .selector || node.children_count != 1 || node.value.len == 0
-		|| !node.value[0].is_capital() {
-		return
-	}
-	base := a.child_node(&node, 0)
-	if base.kind != .ident {
-		return
-	}
-	module_name := own_name[base.value] or { return }
-	a.nodes[int(id)] = flat.Node{
-		kind:         .ident
-		source_value: flat.source_type_id('${module_name}.${node.value}')
-		pos:          node.pos
-	}
+	return ids
 }
 
 // type_with_full_module_names returns the type `type_id` with the full path of the modules of
-// `names` in the array lengths, and of the own module of the file, `own_name`, everywhere.
-fn type_with_full_module_names(type_id u32, names map[string]string, own_name map[string]string, mut known map[u32]u32) u32 {
+// `names` in the array lengths.
+fn type_with_full_module_names(type_id u32, names map[string]string, mut known map[u32]u32) u32 {
 	if type_id == 0 {
 		return 0
 	}
 	shape := flat.source_type_shape(type_id)
-	if !shape.has(.dotted) || (own_name.len == 0 && !shape.has(.bracketed)) {
+	if !shape.has(.dotted) || !shape.has(.bracketed) {
 		return type_id
 	}
 	if full_id := known[type_id] {
 		return full_id
 	}
-	full_id := type_with_full_modules(type_with_full_modules(type_id, names, false), own_name, true)
+	full_id := type_with_full_modules(type_id, names, false)
 	known[type_id] = full_id
 	return full_id
 }
@@ -166,4 +159,21 @@ pub fn type_with_full_modules(type_id u32, names map[string]string, with_types b
 		done = start + alias.len
 	}
 	return if done == 0 { type_id } else { flat.source_type_id(full + text[done..]) }
+}
+
+// register_own_names_as_imports lets the later stages find the module that a file means by its own
+// last name, when an import of other files has that name too: the file does not have the import.
+fn (mut tc TypeChecker) register_own_names_as_imports() {
+	if tc.a.shared_import_names.len == 0 {
+		return
+	}
+	for file, module_name in tc.file_modules {
+		short := module_name.all_after_last('.')
+		key := file_import_key(file, short)
+		own := '${module_name}.${short}'
+		if tc.a.shared_import_names[short] && key !in tc.file_imports && own !in tc.const_types
+			&& own !in tc.global_names {
+			tc.file_imports[key] = module_name
+		}
+	}
 }
