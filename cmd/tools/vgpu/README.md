@@ -219,7 +219,10 @@ build defines. Use explicit input files when other build selectors are needed.
   with imported modules first. Globals, call-initialized constants and module initializers
   share a limit of 255 startup slots. A constant initialized with a local struct's defaults,
   such as `const empty_node_value = Node{}`, also uses one slot. The struct can be declared
-  later in the module.
+  later in the module. A second constant such as `const empty_node_ptr = &empty_node_value`
+  can reference that storage without another slot. A field of type `&Node` can use the
+  pointer constant as its default in the same module. A constant initialized directly with
+  `&Node{}` creates one shared instance and uses one startup slot.
   For Darwin mutexes, mark `__global lock C.pthread_mutex_t = C.PTHREAD_MUTEX_INITIALIZER`
   with `@[cinit]`. The generated startup code allocates the storage once and calls
   `pthread_mutex_init` with default attributes before module initialization.
@@ -230,7 +233,7 @@ build defines. Use explicit input files when other build selectors are needed.
   pointer. Initialize and destroy each object through pthreads. Direct field reads and writes
   are unsupported. The `@[trusted]` attribute on C declarations preserves argument checks.
 - Fixed arrays of `int`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`, `bool`, `string`, `voidptr`
-  and `thread` accept decimal lengths from 1 to 32768. A length may also name an earlier
+  and `thread` accept decimal lengths from 1 to 131072. A length may also name an earlier
   constant in the same module defined by a decimal literal or a left shift such as
   `const shard_count = 1 << shard_bits`, where the shift count is a literal or a constant
   defined by an integer literal. Mutable locals and arguments

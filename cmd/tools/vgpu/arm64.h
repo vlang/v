@@ -761,9 +761,9 @@ GPU_NOINLINE uint pack_array(LOCAL Builder &c) {
     return c.error;
 }
 
-GPU void load_u32(LOCAL Builder &c, uint value) {
-    emit(c, 0x52800000 | ((value & 65535) << 5));
-    if (value >> 16) emit(c, 0x72a00000 | ((value >> 16) << 5));
+GPU void load_u32(LOCAL Builder &c, uint value, uint reg = 0) {
+    emit(c, 0x52800000 | ((value & 65535) << 5) | reg);
+    if (value >> 16) emit(c, 0x72a00000 | ((value >> 16) << 5) | reg);
 }
 
 // These instruction sequences have only internal branches and no relocations.
@@ -909,7 +909,7 @@ GPU void allocate_fixed(LOCAL Builder &c, uint type) {
     uint count = fixed_length(type);
     load_u32(c, 8 + count * (fixed_i32(type) ? 4 : 8));
     library_call(c, CallMalloc);
-    emit(c, 0x52800001 | (count << 5));
+    load_u32(c, count, 1);
     emit(c, 0xf9000001);
 }
 
@@ -4185,12 +4185,14 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             if (err) return err;
         } else if (next != c.i && type == Bool) {
             emit(c, word(c.b, c.i+1, "true") ? 0x52800020 : 0x52800000);
-        } else if (next != c.i && (signed_type(type) || unsigned_type(type)) &&
-                   c.b.tokens[c.i+1].kind == Name) {
+        } else if (next != c.i && (signed_type(type) || unsigned_type(type) || record_ref(type)) &&
+                   c.b.tokens[c.i+1].kind == Name && !word(c.b, c.i+1, "nil") && !nil_literal(c.b, c.i+1)) {
             uint slot = function_slot(c.b, c.i+1, file_module(c.b, f.file), false);
             if (slot == table_size(c.b) || !c.b.object[slot]) return 9;
             uint id = c.b.object[slot]-1;
-            if (c.b.functions[id].kind != ConstantDecl || c.b.functions[id].result != type) return 18;
+            Function value = c.b.functions[id];
+            if (value.result != type || (value.kind != ConstantDecl &&
+                !(record_ref(type) && value.kind == StartupDecl && word(c.b, value.name-1, "const")))) return 18;
             emit_call(c, id);
         } else if (next != c.i && (signed_type(type) || unsigned_type(type))) {
             c.i++;
@@ -4318,7 +4320,12 @@ GPU void compile_body(Input b, uint id) {
             emit(c, 0x52800021); // initialize: mov w1, #1
             emit(c, 0xf9000781 | slot);
         }
-        if (typed_storage(f)) {
+        if (f.kind == ConstantDecl && b.tokens[f.body].kind == '&') {
+            // Struct constants already return a stable address to their backing storage.
+            emit_call(c, f.reloc_start);
+            c.i = f.end;
+            c.type = f.result;
+        } else if (typed_storage(f)) {
             if (f.result == CMutex) {
                 // Darwin arm64 pthread_mutex_t occupies 64 bytes. Let libSystem
                 // initialize the opaque state once, before any worker can use it.

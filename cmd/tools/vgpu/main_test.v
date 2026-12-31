@@ -730,7 +730,7 @@ fn main() ! {
 			'fn main() { a := [2]u64{} p := &a[0] }',
 			'fn main() { p := unsafe { voidptr(1) } }',
 			'__global a = [2]u64{} fn main() {}',
-			'@[has_globals] module main __global a [32769]u8 fn main() {}',
+			'@[has_globals] module main __global a [131073]u8 fn main() {}',
 			'@[aligned: 0] struct Bad {} fn main() {}',
 			'@[aligned: 12] struct Bad {} fn main() {}',
 			'@[aligned: 8192] struct Bad {} fn main() {}',
@@ -752,13 +752,13 @@ fn main() ! {
 			'struct Item {} fn main() { a := [4097]Item{} }',
 			'struct Item {} struct Other {} fn main() { mut a := [2]Item{} a[1] = Other{} }',
 			'struct Item {} fn main() { a := [2]Item{} p := &a[0] }',
-			'const bits = 16 const count = 1 << bits fn main() { a := [count]int{} }',
-			'const count = 3 << 14 fn main() { a := [count]int{} }',
+			'const bits = 18 const count = 1 << bits fn main() { a := [count]int{} }',
+			'const count = 3 << 16 fn main() { a := [count]int{} }',
 			'const bits = 33 fn main() { println(u32(1) >> (32 - bits)) }',
 			'const bits = 0 fn main() { println(u64(1) >> (64 - bits)) }',
 			'struct Item { n int } fn main() { a := [2]Item{} p := unsafe { &a[0].n } }',
 			'const n = 0 fn main() { a := [n]int{} }',
-			'const n = 32769 fn main() { a := [n]int{} }',
+			'const n = 131073 fn main() { a := [n]int{} }',
 			'fn main() { a := [missing]u8{} }',
 			'fn main() { a := i8(-129) }',
 			'fn main() { a := i8(128) }',
@@ -2138,6 +2138,131 @@ fn main() {
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '0\n0\n0\n45\n\nos: failed to find executable\nread message\nproblem\nfallback'
+	}
+}
+
+fn test_metal_source_type_layout_defaults() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_layout_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'flat', 'source_type_syntax.c.v'))!
+		constants := src.split_into_lines().filter(it.starts_with('const source_type_syntax_empty_layout =')
+			|| it.starts_with('const source_type_syntax_zero_layout ='))
+		assert constants.len == 2
+		input := os.join_path(dir, 'main.c.v')
+		os.write_file(input, 'module main\n' + source_block(src, 'pub struct SourceTypeSyntax {')! +
+			source_block(src, 'struct SourceTypeSyntaxLayout {')! + constants.join('\n') + '
+fn main() {
+	first := SourceTypeSyntax{}
+	second := SourceTypeSyntax{}
+	println(first.layout.scalar_present.len)
+	println(first.layout.scalar_count)
+	unsafe {
+		println(voidptr(first.layout) == voidptr(second.layout))
+		println(voidptr(first.layout) == voidptr(source_type_syntax_zero_layout))
+	}
+}
+')!
+		program := os.join_path(dir, 'layout')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '2\n0\ntrue\ntrue'
+		os.write_file(input, 'module main
+@[heap]
+struct PkgconfigConditions {
+	keys [64]u64
+}
+const pkgconfig_conditions = &PkgconfigConditions{}
+const forward_ref = &default_value
+const default_value = PkgconfigConditions{}
+struct Holder {
+	ptr &PkgconfigConditions = pkgconfig_conditions
+}
+fn main() {
+	a := Holder{}
+	b := Holder{}
+	println(pkgconfig_conditions.keys.len)
+	println(forward_ref.keys.len)
+	unsafe {
+		println(voidptr(a.ptr) == voidptr(b.ptr))
+		println(voidptr(a.ptr) != voidptr(forward_ref))
+	}
+}
+')!
+		build(input, program)!
+		refs := os.exec([program])
+		assert refs.exit_code == 0, refs.output
+		assert refs.output.trim_space() == '64\n64\ntrue\ntrue'
+		for invalid in [
+			'const ptr = &unknown',
+			'const ptr = &Item{} const bad = &ptr',
+			'const ptr = &Other{} struct Wrong { p &Item = ptr }',
+			'const ptr = &Required{} struct Required { id int @[required] }',
+			'const n = 5 const ptr = &n',
+			'__global item Item const ptr = &item',
+			'const ptr = &item const item = Item{} struct Wrong { p &Other = ptr }',
+			'const item = Item{} struct Wrong { p &Item = item }',
+			'struct Wrong { p &Item = missing }',
+		] {
+			os.write_file(input, '@[has_globals]\nmodule main\nstruct Item {} struct Other {}\n' +
+				invalid + '\nfn main() {}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_source_type_composition_slots() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_slots_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'flat', 'source_type_composition.c.v'))!
+		table := src.split_into_lines().filter(it.starts_with('const source_type_composition_slots =')
+			|| it.starts_with('__global g_source_type_compositions '))
+		assert table.len == 2
+		recent := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'flat', 'source_types.c.v'))!
+		entries := recent.split_into_lines().filter(it.starts_with('const source_type_recent_slots =')
+			|| it.starts_with('__global g_source_type_recent_entries '))
+		assert entries.len == 2
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, '@[has_globals]\nmodule main\n' + table.join('\n') + '\n' +
+			entries.join('\n') + '
+const bits = 17
+const count = 1 << bits
+const middle = 3 << 14
+struct Marker { id int }
+fn main() {
+	println(g_source_type_compositions.len)
+	println(g_source_type_compositions[65535] == unsafe { nil })
+	marker := &Marker{id: 7}
+	ptr := unsafe { voidptr(marker) }
+	g_source_type_compositions[65535] = ptr
+	println(g_source_type_compositions[65535] == ptr)
+	println(g_source_type_compositions[0] == unsafe { nil })
+	g_source_type_recent_entries[131071] = ptr
+	println(g_source_type_recent_entries[131071] == ptr)
+	println(g_source_type_recent_entries[65535] == unsafe { nil })
+	mut words := [count]i32{}
+	words[131071] = i32(-7)
+	println(words[131071])
+	println(words[131070])
+	mixed := [65537]u16{}
+	println(mixed.len)
+	values := [middle]int{init: 17}
+	println(values[49151])
+	mut bytes := [32769]u8{}
+	bytes[32768] = 123
+	println(bytes[32768])
+}
+')!
+		program := os.join_path(dir, 'slots')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '65536\ntrue\ntrue\ntrue\ntrue\ntrue\n-7\n0\n65537\n17\n123'
 	}
 }
 
