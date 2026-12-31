@@ -234,7 +234,8 @@ build defines. Use explicit input files when other build selectors are needed.
   even when the stored value is zero. A loop like `for key, value in items { ... }` visits
   entries in insertion order. Updating an existing key preserves its position.
 - Literal constants and arithmetic on numeric constants, including forward references
-  and imported constants. Integer constants can use `<<` with either kind of shift count.
+  and imported constants. For `<<` in an integer constant, use a literal count or a
+  same-module integer literal constant.
   Constant arrays accept integer expressions starting with a literal, `f64`, rune or string
   literals and local or imported string constants. Add `!` after the closing bracket for
   fixed literal arrays.
@@ -472,18 +473,19 @@ build defines. Use explicit input files when other build selectors are needed.
   functions and types available without a qualifier in the importing file. Constants still
   need a module qualifier. The compiler checks unused selections for visibility and duplicates.
 - A directive such as `#flag darwin @VEXEROOT/vlib/os/execute_capture_nix.o` adds a prebuilt
-  object to the link. A direct `#flag @VEXEROOT/vlib/sync/thread_helper.o` applies on all
-  targets. The device selects `darwin` and `macos` flags and returns path spans alongside
+  object to the link. A path ending in `.a` selects a prebuilt static archive such as
+  FastC's Darwin `libtcc.a`. A direct `#flag @VEXEROOT/vlib/sync/thread_helper.o` applies on
+  all targets. The device selects `darwin` and `macos` flags and returns path spans alongside
   the Mach-O object. The bootstrap resolves paths under the V source root. The standalone
   compiler uses the current directory, as for `vlib`. Raw `.o` output omits these dependencies.
-  Direct `#flag @VMODROOT/...` dependencies accept `.o` and `.c` paths. A C source path
+  Direct `#flag @VMODROOT/...` dependencies accept `.o`, `.a` and `.c` paths. A C source path
   selects the adjacent prebuilt object, e.g. `run_signals_nix.c` selects `run_signals_nix.o`.
   A quoted `#insert "@VEXEROOT/path/name.h"` requires `path/name.o` to export the functions
   declared in V, except for the native cache binding below. The device only reads the path.
-  The include path for the Unix stdatomic helper has no effect on prebuilt objects.
+  The Unix stdatomic and Darwin TCC include paths have no effect on prebuilt inputs.
   The Darwin constants `C.memory_order_relaxed`, `C.memory_order_acquire` and
   `C.memory_order_release` are available as `i32` values.
-  Linking requires the objects to exist. The compiler does not build C sources for them.
+  Linking requires the objects and archives to exist. The compiler does not build C sources.
 - Explicit `fn C.name(...)` declarations accept named or unnamed parameters.
   C calls support up to 16 arguments including an optional `...int` or `...voidptr` tail.
   Darwin arm64 passes the first eight fixed arguments in registers. Additional fixed arguments

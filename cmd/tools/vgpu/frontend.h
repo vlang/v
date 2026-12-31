@@ -2315,8 +2315,8 @@ GPU_NOINLINE bool directive(Input b, LOCAL uint &i, LITERAL const char *text) {
     return true;
 }
 
-// Keep the root-relative path as a source span for the host. Both forms
-// require a prebuilt object. Neither accepts free-form linker arguments.
+// Keep the root-relative path as a source span for the host. Accept only
+// prebuilt link inputs, never free-form linker arguments.
 GPU_NOINLINE uint object_flag(Input b, LOCAL uint &i) {
     GLOBAL Token *t = b.tokens;
     uint target = i+2;
@@ -2365,7 +2365,8 @@ GPU_NOINLINE uint object_flag(Input b, LOCAL uint &i) {
     }
     if (end-component < 3 || b.src[end-2] != '.') return 2;
     uint suffix = b.src[end-1];
-    if (insert ? (end != line || suffix != 'h') : (suffix != 'o' && !(module_file && suffix == 'c')))
+    if (insert ? (end != line || suffix != 'h') :
+                 (suffix != 'o' && suffix != 'a' && !(module_file && suffix == 'c')))
         return 2;
     while (t[next].kind && t[next].start < end) next++;
     if (t[next].kind && t[next].start < line) return 2;
@@ -2806,6 +2807,7 @@ GPU void index_program(Input b) {
                 // are unnecessary for prebuilt native objects.
                 if (directive(b, i, "#flag -lpthread") ||
                     directive(b, i, "#flag -I @VEXEROOT/thirdparty/stdatomic/nix") ||
+                    directive(b, i, "#flag darwin -I @VEXEROOT/thirdparty/tcc/include") ||
                     directive(b, i, "#flag darwin -I@VEXEROOT/thirdparty/legacy/include/LegacySupport")) continue;
                 uint err = object_flag(b, i);
                 if (err) return fail(b, i, err);

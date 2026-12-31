@@ -379,6 +379,27 @@ fn main() { println(C.linked_value()) }
 		linked := os.exec([second, '-o', 'flag', 'flag.c.v'])
 		assert linked.exit_code == 0, linked.output
 		assert os.exec(['./flag']).output.trim_space() == '123'
+		// Check FastC's actual conditional dependencies without requiring TCC.
+		fastc := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'fastc')
+		darwin := os.read_file(os.join_path(fastc, 'link_darwin.c.v'))!
+		preamble := darwin.all_after('import strings').all_before('const fastc_tcc_output_exe')
+		os.write_file('fastc.c.v', 'module main\n' + preamble + '\nfn main() {}')!
+		mut inputs := load_sources('fastc.c.v')!
+		compile(mut inputs)!
+		assert inputs.objects == [
+			os.join_path(@VMODROOT, 'thirdparty', 'tcc', 'lib', 'libtcc.a'),
+			os.join_path(fastc, 'libtcc_system_darwin.o'),
+		]
+		archived := os.exec(['xcrun', 'ar', 'rcs', 'fixture.a', 'vlib/os/execute_capture_nix.o'])
+		assert archived.exit_code == 0, archived.output
+		os.write_file('archive.c.v', 'module main
+#flag darwin @VEXEROOT/fixture.a
+fn C.linked_value() int
+fn main() { println(C.linked_value()) }
+')!
+		archive_link := os.exec([second, '-o', 'archive', 'archive.c.v'])
+		assert archive_link.exit_code == 0, archive_link.output
+		assert os.exec(['./archive']).output.trim_space() == '123'
 		os.write_file('module_flag.c.v', 'module main
 #flag @VMODROOT/vlib/os/execute_capture_nix.c
 fn C.linked_value() int
@@ -796,6 +817,8 @@ fn main() ! {
 			'fn consume(p &i64) {} fn wrong(p &u64) { consume(p) } fn main() {}',
 			'const C.memory_order_relaxed u32 fn main() {}',
 			'const C.unknown_memory_order i32 fn main() {}',
+			'module main\n#flag darwin @VEXEROOT/../bad.a\nfn main() {}',
+			'module main\n#flag darwin @VEXEROOT/input.a -flag\nfn main() {}',
 			'module main\n#flag darwin @VEXEROOT/../bad.o\nfn main() {}',
 			'module main\n#flag darwin @VEXEROOT/input.c\nfn main() {}',
 			'module main\n#flag darwin @VEXEROOT/input.o -flag\nfn main() {}',
