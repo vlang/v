@@ -793,3 +793,71 @@ fn test_reference_decoding_preserves_cdata_and_decodes_once() {
 	assert parse(a.str()).get_root().attributes == a.attributes
 	assert tag_open_size(a) == a.str().len - '</a>x'.len
 }
+
+fn test_code_end_tag_edge_cases() {
+	for close_tag in ['</script>', '</SCRIPT>', '</ScRiPt>', '</script \t\n\r\f>'] {
+		body := 'const f = x => x > 1 ? x : 0; const s = "héllo 🌍 > 世界";'
+		doc := parse('<div><script>${body}${close_tag}<p>after</p></div>')
+		script := doc.get_tags(name: 'script')[0]
+		assert script.content == body, close_tag
+		assert doc.get_tags(name: 'p')[0].text() == 'after', close_tag
+	}
+	for body in ['', '>', '/>', '</scri>', '</scrip>', '<script>x', 'a</scriptx>b', 'a</sc\xc3\x80pt>b',
+		'a</script\v>b'] {
+		doc := parse('<script>${body}</script>')
+		script := doc.get_tags(name: 'script')[0]
+		assert script.content == body, body
+		assert script.closed, body
+	}
+	unclosed_gt := parse('<script>>')
+	assert unclosed_gt.get_tags(name: 'script')[0].content == '>'
+	assert !unclosed_gt.get_tags(name: 'script')[0].closed
+	unclosed := parse('<script>a => b; c > d</scrip>')
+	assert unclosed.get_tags(name: 'script')[0].content == 'a => b; c > d</scrip>'
+	assert !unclosed.get_tags(name: 'script')[0].closed
+	for name in ['style', 'title', 'textarea'] {
+		doc := parse('<div><${name}>a > b</${name.to_upper()} \t><p>after</p></div>')
+		tag := doc.get_tags(name: name)[0]
+		assert tag.content == 'a > b'
+		assert tag.closed == (name == 'style')
+		assert doc.get_tags(name: 'p')[0].text() == 'after'
+	}
+	mut custom := Parser{}
+	custom.add_code_tag('café')
+	custom.parse_html('<div><café>a>b</CAFÉ><p>ok</p></div>')
+	custom_dom := custom.get_dom()
+	assert custom_dom.get_tags(name: 'café')[0].content == 'a>b'
+	assert custom_dom.get_tags(name: 'p')[0].text() == 'ok'
+	mut chunked := Parser{}
+	input := '<script>a=>b;</SCRIPT \t><p>end</p>'
+	for boundary in 1 .. input.len {
+		chunked = Parser{}
+		chunked.split_parse(input[..boundary])
+		chunked.split_parse(input[boundary..])
+		dom := chunked.get_dom()
+		assert dom.get_tags(name: 'script')[0].content == 'a=>b;', boundary.str()
+		assert dom.get_tags(name: 'p')[0].text() == 'end', boundary.str()
+	}
+}
+
+fn script_allocation_growth_bytes(count int) uint {
+	page := '<script>' + 'a=>b;'.repeat(count) + '</script>'
+	before := gc_heap_usage().total_bytes
+	doc := parse(page)
+	allocated := gc_heap_usage().total_bytes - before
+	assert doc.get_tags(name: 'script')[0].content.len == count * 5
+	return allocated
+}
+
+fn test_script_with_many_gt_chars_does_not_copy_quadratically() {
+	body := 'a=>b;'.repeat(40_000)
+	doc := parse('<script>${body}</script>')
+	assert doc.get_tags(name: 'script')[0].content == body
+	$if gcboehm ? {
+		_ = parse('<script>a=>b;</script>')
+		small := script_allocation_growth_bytes(256)
+		large := script_allocation_growth_bytes(2048)
+		assert small > 0
+		assert large < small * 16, '${small} -> ${large} allocated bytes'
+	}
+}
