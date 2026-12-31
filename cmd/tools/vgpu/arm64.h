@@ -2743,7 +2743,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             uint offset = 0;
             uint expected = field_type(c.b, instance.target, instance.commas, offset);
             bool required = depth >= 2 && ops[depth-2].kind == RequiredFields;
-            if (required && offset < EmbeddedOffset) {
+            if (required && offset < RequiredFieldBits) {
                 if (offset < 32) ops[depth-2].target &= ~(1u << offset);
                 else ops[depth-2].commas &= ~(1u << (offset-32));
             }
@@ -4287,7 +4287,19 @@ GPU void compile_body(Input b, uint id) {
                 emit(c, 0xd4200020);
                 emit(c, Pop);
             } else if (fixed_length(f.result)) zero_array(c, f.result);
-            else emit(c, 0xd2800000); // zero or nil
+            else if (array_type(f.result)) make_array(c, 0);
+            else if (f.result >= Record && f.result < Reference) {
+                uint constructor_id = f.result - Record;
+                Function decl = b.functions[constructor_id];
+                // Default construction must obey the same rules as an empty literal.
+                if (decl.mut_args || decl.offset || ((decl.attributes & NoInit) &&
+                    file_module(b, decl.file) != file_module(b, f.file))) {
+                    f.error = 18;
+                    f.pos = b.tokens[f.body].start;
+                    return;
+                }
+                emit_call(c, constructor_id);
+            } else emit(c, 0xd2800000); // zero or nil
             c.i = f.end;
             c.type = f.result;
         } else f.error = b.tokens[c.i].kind == '{' ? constant_map(c, f) : expression(c, false);

@@ -357,7 +357,7 @@ enum ValueType {
     FixedRecordBase = 48 * ArrayUnit, StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (10 << 16),
     FixedUnit = 1 << 15, MatrixBase = FixedBase + 11 * FixedUnit,
-    Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
+    Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, VoidptrPointer, StringPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
     // A &&T carries the declaration id of T. Keep this range separate
     // from named C pointers, whose payloads are token indices.
     RecordLink, NamedPointer = RecordLink + SumBase
@@ -858,6 +858,8 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (word(b, i+1, "i64")) { i += 2; return I64Pointer; }
         if (word(b, i+1, "u16")) { i += 2; return U16Pointer; }
         if (word(b, i+1, "char")) { i += 2; return CStr; }
+        if (word(b, i+1, "voidptr")) { i += 2; return VoidptrPointer; }
+        if (!external && word(b, i+1, "string")) { i += 2; return StringPointer; }
         // Only the V declaration names the pointee. Never inspect its C layout.
         if (word(b, i+1, "C") && b.tokens[i+2].kind == '.' && b.tokens[i+3].kind == Name) {
             i += 4;
@@ -1209,7 +1211,9 @@ GPU bool field_section(Input b, LOCAL uint &i, bool writable) {
 // The first slot of an embedding record holds the embedded value. The
 // declaration spells the field name and type with a single identifier.
 // Union members share slot zero but need loads and stores of their own width.
-enum { EmbeddedOffset = 64, UnionOffset = 128 };
+// The field count fits in Function.argc. Keep the offset markers outside
+// both the direct and embedded field ranges.
+enum { MaxFields = 255, EmbeddedOffset = 256, UnionOffset = 512, RequiredFieldBits = 64 };
 GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offset, bool writing) {
     uint i = f.body;
     bool writable = false;
@@ -1852,7 +1856,7 @@ GPU_NOINLINE void index_fields(Input b, Function f, uint index, LOCAL uint &i) {
     uint file = f.file;
     while (t[i].kind != '}') {
         field_section(b, i, false);
-        if (f.argc == 64 || t[i].kind != Name) return fail(b, i, 3);
+        if (f.argc == MaxFields || t[i].kind != Name) return fail(b, i, 3);
         if (f.kind == UnionDecl) {
             for (uint j = f.body; j < i; ) {
                 field_section(b, j, false);
@@ -1878,6 +1882,7 @@ GPU_NOINLINE void index_fields(Input b, Function f, uint index, LOCAL uint &i) {
         if (required_field(b, next)) {
             // Constructors have no mutable arguments. Before layout,
             // these two words hold a bit for each required field.
+            if (f.argc >= RequiredFieldBits) return fail(b, next, 11);
             if (f.argc < 32) f.mut_args |= 1u << f.argc;
             else f.offset |= 1u << (f.argc-32);
         }
@@ -2437,13 +2442,32 @@ GPU void index_program(Input b) {
                     } else if (typed_global) {
                         if (initializers == 255) return fail(b, i, 11);
                         uint type = read_type(b, i, false, file);
-                        if (!fixed_length(type) && !signed_type(type) && !unsigned_type(type) &&
-                            type != Bool && !record_ref(type) && !callback_type(type))
+                        if (array_type(type) && !fixed_length(type)) {
+                            // Typed dynamic arrays currently require a matching empty literal.
+                            if (t[i].kind != '=' || t[i+1].kind != '[') return fail(b, i, 3);
+                            i++;
+                            if (read_type(b, i, false, file) != type ||
+                                t[i].kind != '{' || t[i+1].kind != '}') return fail(b, i, 3);
+                            i += 2;
+                        } else if (!fixed_length(type) && !signed_type(type) && !unsigned_type(type) &&
+                                   type != Bool && !record_ref(type) && !callback_type(type) &&
+                                   !(type >= Record && type < Reference && b.functions[type-Record].kind == StructDecl))
                             return fail(b, f.body, 3);
                         f.result = type;
                         f.kind = StartupDecl;
                         f.second = uchar(initializers++);
                         i--; // common end handling consumes the last type token
+                    } else if (!storage && t[i].kind == Name && t[i+1].kind == '{' && t[i+2].kind == '}') {
+                        // Resolve the reserved type now. Its constructor may appear
+                        // later in the file and runs once in startup order.
+                        if (initializers == 255) return fail(b, i, 11);
+                        uint type = read_type(b, i, false, file);
+                        if (type < Record || type >= Reference || b.functions[type-Record].kind != StructDecl)
+                            return fail(b, f.body, 3);
+                        f.result = type;
+                        f.kind = StartupDecl;
+                        f.second = uchar(initializers++);
+                        i++; // common end handling consumes the closing brace
                     } else if (storage && t[i].kind == '[') {
                         if (initializers == 255) return fail(b, i, 11);
                         f.result = read_type(b, i, false, file);

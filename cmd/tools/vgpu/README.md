@@ -206,12 +206,16 @@ build defines. Use explicit input files when other build selectors are needed.
 - Files marked `@[has_globals]` can declare storage such as `__global words = [16]u64{}`.
   They can also initialize globals with a zero-argument function call.
   Typed declarations such as `__global count int` and `__global path [4096]u8` start at
-  zero. Assign integers, booleans, struct references and callbacks directly, and write
-  individual fixed array elements with bounds checks. Bindings declared with `=` stay
-  read-only. Spawned workers inherit the entry thread’s storage.
+  zero. A typed struct global uses the struct's field defaults. Typed dynamic arrays can use
+  a matching empty literal, such as `__global ids []u32 = []u32{}`. Assign integers, booleans,
+  structs, struct references, dynamic arrays and callbacks directly, and write individual
+  fixed array elements with bounds checks. Inferred globals declared with `=` stay read-only.
+  Spawned workers inherit the entry thread’s storage.
   The entry point initializes storage before running each module's `fn init()` once,
   with imported modules first. Globals, call-initialized constants and module initializers
-  share a limit of 255 startup slots.
+  share a limit of 255 startup slots. A constant initialized with a local struct's defaults,
+  such as `const empty_node_value = Node{}`, also uses one slot. The struct can be declared
+  later in the module.
   For Darwin mutexes, mark `__global lock C.pthread_mutex_t = C.PTHREAD_MUTEX_INITIALIZER`
   with `@[cinit]`. The generated startup code allocates the storage once and calls
   `pthread_mutex_init` with default attributes before module initialization.
@@ -251,9 +255,10 @@ build defines. Use explicit input files when other build selectors are needed.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
   Mutable unsigned integer fields also accept `&=` to clear bits using a mask.
-  Struct literals must supply each field marked `@[required]`. In a `.c.v` file,
+  Structs support up to 255 fields. Only the first 64 can be marked `@[required]`.
+  Struct literals must supply each required field. In a `.c.v` file,
   record references, typed pointers and `voidptr` fields can default to `nil`. In other files
-  use `unsafe { nil }`.
+  use `unsafe { nil }`. V fields can store `&string` and `&voidptr` as distinct pointer types.
   Integer fields accept a constant of the same type from the same module as a default.
   Floating-point fields accept decimal literals, including negative values. Callback fields
   accept local or imported functions with matching signatures as defaults.
@@ -340,7 +345,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Darwin arm64 passes the first eight fixed arguments in registers. Additional fixed arguments
   use naturally aligned stack slots. Variadic arguments use eight-byte stack slots.
   Arguments and results may be integers, booleans or opaque pointers (`&C.Name`, `voidptr`,
-  `&int`, `&i32`, `&u32`, `&u8`, `&u16`, `&&u16`, `&u64`, `&i64`, `&char`).
+  `&int`, `&i32`, `&u32`, `&u8`, `&u16`, `&&u16`, `&u64`, `&i64`, `&char`, `&voidptr`).
   Native functions returning `int` or `i32` use the 32-bit C ABI. Use `i64` for signed 64-bit
   native results.
   Pass C literals such as `c'abc'` to `&char` parameters.

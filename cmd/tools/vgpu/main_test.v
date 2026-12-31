@@ -2505,6 +2505,148 @@ fn main() {
 	}
 }
 
+fn test_metal_flat_node_constant() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_flat_node_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'token'))!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v')
+		flat := os.read_file(os.join_path(lib, 'flat', 'flat.v'))!
+		token := os.read_file(os.join_path(lib, 'token', 'position.v'))!
+		os.write_file(os.join_path(dir, 'token', 'pos.v'), 'module token\n' +
+			source_block(token, 'pub struct Pos {')!)!
+		decl := flat.split_into_lines().filter(it.starts_with('const empty_node_value ='))
+		assert decl.len == 1
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, 'module main\nimport token\n' + decl[0] + '\n' +
+			source_block(flat, 'pub enum NodeKind as u8 {')! +
+			source_block(flat, 'pub enum Op as u8 {')! + source_block(flat, 'pub struct Node {')! + "
+fn main() {
+	mut n := empty_node_value
+	n.value = 'local'
+	println(n.value)
+	println(empty_node_value.value.len)
+	println(empty_node_value.pos.id)
+	println(empty_node_value.kind == .empty)
+	println(empty_node_value.op == .none)
+}
+")!
+		program := os.join_path(dir, 'node')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'local\n0\n0\ntrue\ntrue'
+		for invalid in [
+			'const x = Unknown{}',
+			'struct Item { id int @[required] } const x = Item{}',
+			'enum Kind { one } const x = Kind{}',
+		] {
+			os.write_file(input, invalid + '\nfn main() {}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_large_struct_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_large_record_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'large')
+		mut fields := ''
+		for i in 0 .. 255 {
+			fields += 'field_${i} int' + if i == 63 { ' @[required]\n' } else { '\n' }
+		}
+		header := 'struct Large {\nmut:\n' + fields + '}\n'
+		os.write_file(input, header + '
+fn main() {
+	mut item := Large{field_63: 63, field_64: 64, field_128: 128, field_254: 254}
+	original := item
+	item.field_254 = 255
+	println(item.field_63)
+	println(item.field_64)
+	println(item.field_128)
+	println(original.field_254)
+	println(item.field_254)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '63\n64\n128\n254\n255'
+		for invalid in [
+			header + 'fn main() { item := Large{field_95: 1} }',
+			header.replace('field_64 int', 'field_64 int @[required]') + 'fn main() {}',
+			header.replace('field_254 int', 'field_254 int\nextra int') + 'fn main() {}',
+		] {
+			os.write_file(input, invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted invalid large struct'
+		}
+	}
+}
+
+fn test_metal_flat_payload_storage() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_flat_payload_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v', 'flat')
+		flat := os.read_file(os.join_path(lib, 'flat.v'))!
+		lists := os.read_file(os.join_path(lib, 'type_text_list.v'))!
+		globals := flat.split_into_lines().filter(it.starts_with('__global g_canonical_comptime_payload ')
+			|| it.starts_with('__global g_empty_source_type_ids ')
+			|| it.starts_with('__global g_empty_payload_texts '))
+		assert globals.len == 3
+		input := os.join_path(dir, 'main.v')
+		header := '@[has_globals]\nmodule main\n'
+		os.write_file(input, header + globals.join('\n') + '\n' +
+			source_block(flat, 'pub struct NodePayload {')! +
+			source_block(flat, 'pub struct LifetimeSyntax {')! +
+			source_block(lists, 'pub struct TypeTextList {')! +
+			source_block(flat, 'struct WideTextProbe {')! + "
+fn main() {
+	probe := WideTextProbe{}
+	println(probe.ptrs == unsafe { nil })
+	println(probe.vals == unsafe { nil })
+	println(g_canonical_comptime_payload.generic_constraints.ids.len)
+	println(g_empty_source_type_ids.len)
+	println(g_empty_payload_texts.len)
+	g_canonical_comptime_payload = NodePayload{integer_range: 'updated'}
+	println(g_canonical_comptime_payload.integer_range)
+	g_empty_source_type_ids = [u32(123)]
+	println(g_empty_source_type_ids[0])
+}
+")!
+		program := os.join_path(dir, 'payload')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\n0\n0\n0\nupdated\n123'
+		os.mkdir(os.join_path(dir, 'lib'))!
+		os.write_file(os.join_path(dir, 'lib', 'item.v'), 'module lib\n@[noinit]\npub struct Item {}')!
+		for invalid in [
+			'import lib\n__global item lib.Item',
+			'fn use(p &voidptr) {} fn wrong(p &u64) { use(p) }',
+			'fn use(p &string) {} fn wrong(p &voidptr) { use(p) }',
+			'__global ids []u32 = []int{}',
+			'__global ids []u32 = []u32{len: 2}',
+			'struct Item { id int @[required] } __global item Item',
+		] {
+			os.write_file(input, header + invalid + '\nfn main() {}')!
+			build(input, program + '.o') or {
+				if invalid.starts_with('import lib') {
+					assert err.msg().contains('main.v:4:15:'), err.msg()
+				}
+				continue
+			}
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_startup_constants() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_startup_${os.getpid()}')
