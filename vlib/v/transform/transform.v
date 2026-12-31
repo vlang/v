@@ -5976,6 +5976,7 @@ fn (t &Transformer) ast_base_clone_with_storage(nodes []Node, children []NodeId)
 		synthesized_anon_struct_types: t.a.synthesized_anon_struct_types
 		source_files:                  t.a.source_files
 		cached_header_sources:         t.a.cached_header_sources
+		shared_import_names:           t.a.shared_import_names
 		template_call_sites:           t.a.template_call_sites
 		template_actions:              t.a.template_actions
 		source_buffers:                t.a.source_buffers
@@ -29172,8 +29173,7 @@ fn (t &Transformer) typeof_expr_is_int_literal(id NodeId) bool {
 
 fn typeof_display_resolved_type_text(typ types.Type) string {
 	if typ is types.ArrayFixed {
-		// A leading dot only marks a full path (module_length_text_in_file).
-		len_text := if typ.len_expr.len > 0 { typ.len_expr.trim_left('.') } else { typ.len.str() }
+		len_text := if typ.len_expr.len > 0 { typ.len_expr } else { typ.len.str() }
 		return '[${len_text}]' + typeof_display_type_text(typ.elem_type.name())
 	}
 	return typeof_display_type_text(typ.name())

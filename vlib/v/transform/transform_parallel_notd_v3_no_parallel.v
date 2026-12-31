@@ -3783,6 +3783,7 @@ fn shared_region_view_without_parents(a &flat.FlatAst, nstart int, nend int, cst
 		synthesized_anon_struct_types: a.synthesized_anon_struct_types
 		source_files:                  a.source_files
 		cached_header_sources:         a.cached_header_sources
+		shared_import_names:           a.shared_import_names
 		template_call_sites:           a.template_call_sites
 		template_actions:              a.template_actions
 		source_buffers:                a.source_buffers

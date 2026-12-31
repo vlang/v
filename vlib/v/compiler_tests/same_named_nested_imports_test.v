@@ -445,3 +445,157 @@ pub fn own_width() int {
 		}
 	}
 }
+
+// `units` is the full path of a module, and `foreign` imports `lib.units` under the same name.
+// The type of a length keeps the text that the program without `foreign` has.
+fn test_a_full_module_path_stays_the_text_of_an_array_length() ! {
+	directory := os.join_path(os.vtmp_dir(), 'array_length_text_${tempname.unique_token()}')
+	defer { os.rmdir_all(directory) or {} }
+	units := 'module units
+
+pub const width = WIDTH
+pub const twice = width * 2
+pub const half = width / 2
+pub const small = u8(width)
+pub const rest = -width + 20
+'
+	for path, source in {
+		'v.mod':               "Module { name: 'probe' }"
+		'units/units.v':       units.replace('WIDTH', '7')
+		'lib/units/units.v':   units.replace('WIDTH', '5')
+		'shapes/shapes.v':     'module shapes
+
+import units
+
+struct Held {
+	a [units.width]int
+}
+
+pub struct Pair {
+pub:
+	grid [units.width][units.half]u8
+	more ?[units.width]int
+}
+
+pub struct Box[T] {
+pub:
+	v T
+}
+
+pub type Row = [units.width]int
+pub type Count = fn ([units.width]int) int
+pub type Text = string | [units.width]int
+
+pub const size = units.width + 1
+
+pub fn make() [units.width]int {
+	return Held{}.a
+}
+
+pub fn count(a [units.width]int) int {
+	return a.len
+}
+
+pub fn show(s Text) string {
+	return s.str()
+}
+
+pub fn box[T](v T) Box[T] {
+	return Box[T]{v}
+}
+
+pub fn sized() int {
+	return [size]int{}.len
+}
+'
+		'foreign/foreign.v':   "module foreign
+
+import lib.units
+import shapes
+
+const size = units.width + 1
+
+pub fn texts() string {
+	text := shapes.Text(shapes.make())
+	row := shapes.Row(shapes.make())
+	count := shapes.Count(shapes.count)
+	return '\${shapes.show(text)} \${shapes.show(shapes.make())} \${row} \${count(shapes.make())} \${units.width} \${[size]int{}.len}'
+}
+"
+		'main.v':              "module main
+
+import units
+import shapes
+import foreign
+
+struct Sizes {
+	a [units.twice]u8
+	b [units.half]u8
+	c [units.small]u8
+	d [units.rest]u8
+}
+
+struct Mine {
+	x [units.width]int
+}
+
+fn mine() [units.width]int {
+	return Mine{}.x
+}
+
+fn main() {
+	sizes := Sizes{}
+	println('\${sizes.a.len} \${sizes.b.len} \${sizes.c.len} \${sizes.d.len} \${sizeof(Sizes)}')
+	println(shapes.make())
+	println(foreign.texts())
+	println(shapes.box(mine()).str().replace('\\n', ''))
+	println(shapes.box(shapes.make()).str().replace('\\n', ''))
+	println('\${typeof(shapes.make()).name} \${shapes.sized()}')
+}
+"
+		'only_foreign/main.v': "module main
+
+import shapes
+import lib.units
+
+fn main() {
+	pair := shapes.Pair{}
+	println('\${pair.grid.len} \${pair.grid[0].len} \${pair.more == none} \${shapes.count(shapes.make())}')
+	for i, v in shapes.make() {
+		print('\${i}\${v} ')
+	}
+	println(units.width)
+	println(shapes.make()[..].map(it + 1))
+	mut rows := []shapes.Row{}
+	rows << shapes.make()
+	println(rows)
+}
+"
+	} {
+		file := os.join_path(directory, path.replace('/', os.path_separator))
+		os.mkdir_all(os.dir(file))!
+		os.write_file(file, source)!
+	}
+	zeros := '[0, 0, 0, 0, 0, 0, 0]'
+	for flags in [['-nocache'], []string{}, []string{}] {
+		for program, expected in {
+			'main.v':              '14 3 7 13 37
+${zeros}
+Text(${zeros}) Text(${zeros}) shapes.Row(${zeros}) 7 5 6
+shapes.Box[[units.width]int]{    v: ${zeros}}
+shapes.Box[[units.width]int]{    v: ${zeros}}
+[units.width]int 8'
+			'only_foreign/main.v': '7 3 true 7
+00 10 20 30 40 50 60 5
+[1, 1, 1, 1, 1, 1, 1]
+[shapes.Row(${zeros})]'
+		} {
+			mut arguments := [@VEXE, '-gc', 'none']
+			arguments << flags
+			arguments << ['run', os.join_path(directory, program.replace('/', os.path_separator))]
+			result := os.exec(arguments)
+			assert result.exit_code == 0, '${flags} ${program}: ${result.output}'
+			assert result.output.trim_space().split_into_lines() == expected.split_into_lines(), '${flags} ${program}: ${result.output}'
+		}
+	}
+}
