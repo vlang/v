@@ -4277,7 +4277,7 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             if (err) return err;
         } else if (next != c.i && type == Bool) {
             emit(c, word(c.b, c.i+1, "true") ? 0x52800020 : 0x52800000);
-        } else if (next != c.i && (signed_type(type) || unsigned_type(type) || record_ref(type)) &&
+        } else if (next != c.i && (signed_type(type) || unsigned_type(type) || record_ref(type) || sum_value(type)) &&
                    c.b.tokens[c.i+1].kind == Name && !word(c.b, c.i+1, "nil") && !nil_literal(c.b, c.i+1)) {
             uint slot = function_slot(c.b, c.i+1, file_module(c.b, f.file), false);
             if (slot == table_size(c.b) || !c.b.object[slot]) return 9;

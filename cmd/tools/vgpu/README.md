@@ -275,8 +275,10 @@ build defines. Use explicit input files when other build selectors are needed.
   Mutable unsigned integer fields also accept `&=` to clear bits using a mask.
   Structs support up to 4096 fields. Only the first 64 can be marked `@[required]`.
   Struct literals must supply each required field. In a `.c.v` file,
-  record references, typed pointers and `voidptr` fields can default to `nil`. In other files
-  use `unsafe { nil }`. V fields can store `&string` and `&voidptr` as distinct pointer types.
+  record and sum type references, typed pointers and `voidptr` fields can default to `nil`.
+  In other files use `unsafe { nil }`. V fields can store `&string` and `&voidptr` as distinct
+  pointer types. A sum type field can default to a constant of the same type declared in
+  the same module, including a conversion such as `const empty = types.Type(types.void_)`.
   Integer fields accept a constant of the same type from the same module as a default.
   Floating-point fields accept decimal literals, including negative values. Callback fields
   accept local or imported functions with matching signatures as defaults.

@@ -3860,6 +3860,9 @@ fn test_metal_type_variants_and_smart_casts() ! {
 		types += source_block(source, 'pub fn (t &Type) is_pointer() bool {')!
 		types += source_block(source, 'pub fn (t &Type) is_string() bool {')!
 		os.write_file(os.join_path(dir, 'types', 'types.v'), types + "
+pub const void_ = Void{}
+pub const string_ = String{}
+
 pub fn width(s string) int {
 	return s.len
 }
@@ -3877,9 +3880,15 @@ pub fn category(t Type) string {
 	}
 }
 ")!
-		os.write_file(os.join_path(dir, 'main.v'), "module main
-import types
-
+		gen := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'cleanc.v'))!
+		void_decl := gen.split_into_lines().filter(it.starts_with('const cgen_void_type = '))
+		assert void_decl.len == 1
+		queries := source_block(gen, 'struct BodyFieldTypeQuery {')! +
+			source_block(gen, 'struct BodyValueCTypeQuery {')!
+		os.write_file(os.join_path(dir, 'main.v'), 'module main\nimport types\n' + queries +
+			void_decl[0] + "
+struct DefaultText { typ types.Type = text_type }
+const text_type = types.Type(types.string_)
 const names = [types.width('abc'), types.width('x')]
 
 type Item = Leaf | int | string
@@ -3950,13 +3959,32 @@ fn main() {
 	refs['hit'] = &text
 	println(cached(&refs, 'hit'))
 	println(cached(&refs, 'miss'))
+	mut query := BodyFieldTypeQuery{}
+	println(query.canonical == unsafe { nil })
+	query.canonical = &text
+	println(query.canonical != unsafe { nil })
+	query.canonical = unsafe { nil }
+	println(query.canonical == unsafe { nil })
+	first := BodyValueCTypeQuery{}
+	println(first.typ is types.Void)
+	other := DefaultText{}
+	println(other.typ is types.String)
 }
 ")!
 		program := os.join_path(dir, 'sums')
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '4\n42\n4\ntrue\n42\n3\nother\nonce\nleaf\n12\n5\nhigh\nvoid\n1\ntrue\ntrue\ntrue\nfalse'
+		assert run.output.trim_space() == '4\n42\n4\ntrue\n42\n3\nother\nonce\nleaf\n12\n5\nhigh\nvoid\n1\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue'
+		for invalid in [
+			'struct Bad { value &types.Type = nil }',
+			'struct Bad { value types.Type = wrong }\nconst wrong = 1',
+			'struct Bad { value types.Type = wrong }\nconst wrong = types.Type(wrong)',
+		] {
+			os.write_file(os.join_path(dir, 'main.v'), 'module main\nimport types\n${invalid}\nfn main() {}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
 	}
 }
 

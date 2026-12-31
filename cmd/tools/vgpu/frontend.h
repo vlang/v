@@ -490,7 +490,7 @@ GPU bool record_link(uint type) { return type >= RecordLink && type < NamedPoint
 GPU bool record_ref(uint type) { return type >= Reference && type < ArrayUnit; }
 GPU bool pointer_type(uint type) {
     return type == CStr || callback_type(type) || handler_type(type) || type == SignalError ||
-           record_ref(type) || type >= Opaque;
+           record_ref(type) || sum_ref(type) || type >= Opaque;
 }
 GPU uint record_id(uint type) { return type - (record_ref(type) ? Reference : Record); }
 GPU bool enum_type(uint type) { return type >= EnumBase && type < EnumBase + 65536; }
@@ -1142,9 +1142,9 @@ GPU uint field_default(Input b, uint i, uint type) {
         return b.tokens[i].kind == '{' && b.tokens[i+1].kind == '}' ? i+2 : 0;
     }
     // Bare nil is restricted to .c.v files during indexing.
-    if ((record_ref(type) || type >= Opaque || type == CStr) && word(b, i, "nil")) return i+1;
+    if ((record_ref(type) || sum_ref(type) || type >= Opaque || type == CStr) && word(b, i, "nil")) return i+1;
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
-    if (record_ref(type) && b.tokens[i].kind == Name) return i+1;
+    if ((record_ref(type) || sum_value(type)) && b.tokens[i].kind == Name) return i+1;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if ((optional_payload(type) || type == ErrorValue) && word(b, i, "none")) return i+1;
     if (callback_type(type) && b.tokens[i].kind == Name)
@@ -1239,7 +1239,7 @@ GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
     if (expected == actual || (expected == Int && actual == I32)) return true;
     if (sum_ref(expected) && sum_value(actual)) return sum_id(expected) == sum_id(actual);
     if (optional_payload(expected)) return actual == NoneValue || actual == optional_payload(expected);
-    if (record_ref(expected) || expected == CStr) return actual == Nil;
+    if (record_ref(expected) || sum_ref(expected) || expected == CStr) return actual == Nil;
     if (expected >= Opaque)
         return actual == Nil || same_c_type(b, expected, actual);
     if (!callback_type(expected)) return false;
@@ -1565,6 +1565,15 @@ GPU_NOINLINE void resolve_constants(Input b) {
                 uint target = b.object[slot]-1;
                 Function dep = b.functions[target];
                 if (qualified && !is_exported(dep)) return fail(b, i, 9);
+                // A sum constructor can wrap a named constant from another
+                // module. Resolve its dependency here and check the variant
+                // when the body worker emits the conversion.
+                if (dep.kind == SumDecl && start == f.body && b.tokens[i+1].kind == '(' &&
+                    b.tokens[i+2].kind == Name && (i+4 == f.end ||
+                    (i+6 == f.end && b.tokens[i+3].kind == '.')) && b.tokens[f.end-1].kind == ')') {
+                    type = dep.result;
+                    continue;
+                }
                 if (dep.kind != ConstantDecl && dep.kind != StartupDecl && dep.kind != IntegerAlias)
                     return fail(b, i, 18);
                 if (!dep.result) {
@@ -1574,6 +1583,10 @@ GPU_NOINLINE void resolve_constants(Input b) {
                     b.code[dep.base] = id+1;
                     id = target;
                     break;
+                }
+                if (sum_value(type)) {
+                    if (!word(b, dep.name-1, "const")) return fail(b, i, 18);
+                    continue;
                 }
                 if (!signed_type(dep.result) && !unsigned_type(dep.result) && !float_type(dep.result))
                     return fail(b, i, 18);
