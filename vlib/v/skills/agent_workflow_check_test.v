@@ -47,7 +47,10 @@ fn test_agent_test_cache_and_refresh() {
 	second := os.exec([@VEXE, '-silent', 'test', '--cache=${cache}', src])
 	assert second.exit_code == 0, second.output
 	assert second.output.contains('passed from cache'), second.output
-	refresh := os.exec([@VEXE, '-silent', 'test', '--cache-refresh', src])
+	refresh := os.exec([@VEXE, '-silent', 'test', '--cache=${cache}', '--cache-refresh', src])
 	assert refresh.exit_code == 0, refresh.output
 	assert !refresh.output.contains('passed from cache'), refresh.output
+	reused := os.exec([@VEXE, '-silent', 'test', '--cache=${cache}', src])
+	assert reused.exit_code == 0, reused.output
+	assert reused.output.contains('passed from cache'), reused.output
 }
