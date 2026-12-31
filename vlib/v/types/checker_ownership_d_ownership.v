@@ -23564,6 +23564,19 @@ fn (mut tc TypeChecker) ownership_consume_stored_expr(expr_id flat.NodeId, targe
 	}
 }
 
+// ownership_node_is_in_defer reports a node in the body of a `defer`. Each exit of the
+// function runs the body, but a node of the body has one action for all of the exits.
+fn (tc &TypeChecker) ownership_node_is_in_defer(id flat.NodeId) bool {
+	mut parent := tc.direct_parent_id(id)
+	for tc.valid_node_id(parent) {
+		kind := tc.a.node(parent).kind
+		if kind == .defer_stmt { return true }
+		if kind in [.fn_decl, .fn_literal, .lambda_expr] { return false }
+		parent = tc.direct_parent_id(parent)
+	}
+	return false
+}
+
 // A local owned outside a branch or loop and moved inside it is moved on only some
 // paths, or more than once. The merged state cannot drop a value that only some
 // paths moved (it stays both owned and moved), and a second iteration would hand
@@ -23593,7 +23606,7 @@ fn (mut tc TypeChecker) ownership_clone_autofree_inner_move(id flat.NodeId, name
 	} else {
 		tc.ownership_decl_frame_index(name)
 	}
-	mut owned_outside := false
+	mut owned_outside := tc.ownership_node_is_in_defer(clean_id)
 	for group in st.branch_groups {
 		if group.base.cur_fn != st.cur_fn {
 			continue
