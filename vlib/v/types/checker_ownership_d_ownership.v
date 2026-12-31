@@ -27409,7 +27409,7 @@ fn (mut tc TypeChecker) ownership_copies_stored_parameter(target_name string, id
 	}
 	if !tc.valid_node_id(id) || tc.unsafe_depth > 0 || tc.ownership_cur_fn_is_manualfree()
 		|| (!target_name.contains_any('.[')
-		&& !tc.ownership_autofree_name_outlives_fn(target_name)) {
+			&& !tc.ownership_autofree_name_outlives_fn(target_name)) {
 		return false
 	}
 	if tc.a.node(id).kind == .index && !tc.ownership_expr_is_owned_string_range(id) {
