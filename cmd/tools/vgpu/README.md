@@ -120,7 +120,8 @@ build defines. Use explicit input files when other build selectors are needed.
   Arithmetic, bitwise `&`, `|`, `^` and `~`, comparisons, `!`, short-circuit `&&` and `||` work.
   Use `|=` for bit masks. Shifts `<<` and `>>` take a count below the 32- or 64-bit width.
   Use an integer literal or a constant in the same module defined by an integer literal.
-  Signed right shifts extend the sign bit.
+  A parenthesized difference such as `hash >> (64 - bits)` accepts a literal on the left
+  and either kind of count on the right. Signed right shifts extend the sign bit.
 - `f32` and `f64` support casts, unary minus, `+`, `-`, `*`, `/` and comparisons.
   The GPU rounds decimal literals such as `0.5` and `1.25e-2` to the nearest binary value.
   The digits before scaling and the scaled numerator and denominator must fit in `u64`.
@@ -211,7 +212,9 @@ build defines. Use explicit input files when other build selectors are needed.
   Borrow `&lock` for C calls taking `voidptr` or `&C.pthread_mutex_t`. Mutexes cannot be copied.
 - Fixed arrays of `int`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`, `bool`, `string`, `voidptr`
   and `thread` accept decimal lengths from 1 to 32768. A length may also name an earlier
-  constant in the same module defined by a decimal literal. Mutable locals and arguments
+  constant in the same module defined by a decimal literal or a left shift such as
+  `const shard_count = 1 << shard_bits`, where the shift count is a literal or a constant
+  defined by an integer literal. Mutable locals and arguments
   support checked element assignments. A local integer alias such as `type Cc = u8` uses
   its underlying element type in a fixed array. String elements start empty.
   Use `unsafe { [4096]voidptr{} }` for null pointers.
@@ -225,6 +228,12 @@ build defines. Use explicit input files when other build selectors are needed.
   For fixed `u64` arrays, `unsafe { voidptr(&words[0]) }` passes a bounds-checked element
   address to native code. Fixed `i32` arrays use four bytes per element, so a mutable
   `[2]i32{}` can receive two descriptors from `C.pipe(&fds[0])`.
+- Fixed arrays of structs from the same module support lengths from 1 to 4096.
+  Each slot holds a separately constructed record. A struct marked `@[aligned: 64]`
+  starts on a 64-byte boundary, including when used as an array element. Alignment
+  must be a power of two from 1 to 4096. Use `unsafe { &slots[i] }` to obtain the
+  address of an element. Pass a direct `u64` field address such as `&counter.slots[i].value`
+  to a function taking `&u64`. Element storage is noncontiguous.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
   Mutable unsigned integer fields also accept `&=` to clear bits using a mask.

@@ -886,6 +886,12 @@ GPU void end_fill(LOCAL Builder &c, uint type, uint loop) {
 }
 
 GPU_NOINLINE void zero_array(LOCAL Builder &c, uint type) {
+    if (fixed_records(type)) {
+        uint loop = begin_fill(c, type);
+        emit_call(c, record_id(element_type(type)));
+        end_fill(c, type, loop);
+        return;
+    }
     uint loop = 0, outer = type;
     if (matrix_type(type)) {
         loop = begin_fill(c, type);
@@ -1825,6 +1831,14 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i += 2;
                 continue;
             }
+            if (k == '&' && t[c.i+1].kind == Name && t[c.i+2].kind == '.' &&
+                t[c.i+3].kind == Name && t[c.i+4].kind == '[' && lookup(c, c.i+1) >= 0) {
+                // Keep the borrow pending through the field and checked index.
+                if (!c.unsafe_depth && (!depth || ops[depth-1].kind != Invoke)) return 21;
+                ops[depth++] = Operator{TakeAddress, 1, 0};
+                c.i++;
+                continue;
+            }
             if (k == '&' && t[c.i+1].kind == Name && t[c.i+2].kind == '[' &&
                 t[c.i+2+type_arguments(c.b, c.i+1)].kind != '{') {
                 int slot = lookup(c, c.i+1);
@@ -2501,16 +2515,21 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             uint type = underlying_integer(c.type);
             if (type != U32 && type != U64 && type != Int && type != I32 && type != Wide) return 18;
             uint count = c.i+1;
-            if (t[count].kind == Name) {
-                if (lookup(c, count) >= 0) return 18;
-                uint slot = function_slot(c.b, count, file_module(c.b, c.file), false);
-                if (slot == table_size(c.b) || !c.b.object[slot]) return 18;
-                Function value = c.b.functions[c.b.object[slot]-1];
-                if (value.kind != ConstantDecl || value.end != value.body+1) return 18;
-                count = value.body;
+            ulong amount = 0, from = 0;
+            bool difference = t[count].kind == '(';
+            if (difference) {
+                // High-bit extraction, e.g. hash >> (64 - shard_bits).
+                if (t[count+1].kind != Number || t[count+2].kind != '-' || t[count+4].kind != ')' ||
+                    !shift_literal(c.b, c.file, count+1, from)) return 18;
+                count += 3;
             }
-            ulong amount = 0;
-            if (t[count].kind != Number || parse_integer(c.b, count, Int, false, amount) || amount >= bits) return 18;
+            if ((t[count].kind == Name && lookup(c, count) >= 0) ||
+                !shift_literal(c.b, c.file, count, amount)) return 18;
+            if (difference) {
+                if (from < amount) return 18;
+                amount = from - amount;
+            }
+            if (amount >= bits) return 18;
             pop_value(c, 0);
             uint n = uint(amount);
             uint inst = bits == 64 ? 0xd3400000 : 0x53000000;
@@ -2520,7 +2539,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             } else emit(c, inst | (((bits-n) % bits) << 16) | ((bits-1-n) << 10)); // lsl
             if (type == I32) narrow_integer(c, I32);
             emit(c, Push);
-            c.i += 2;
+            c.i = count + (difference ? 2 : 1);
             continue;
         }
         if (prec) {
@@ -2722,12 +2741,25 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 emit(c, 0xd4200020); // brk #1
             } else emit(c, bytes ? 0x54000062 : 0x54000082); // b.hs fallback
             if (depth && ops[depth-1].kind == TakeAddress) {
-                if (fallback || !fixed_length(ops[depth].target) ||
-                    (!words && element_type(ops[depth].target) != U64)) return 18;
-                depth--;
+                uint array = ops[depth].target;
+                if (fallback || !fixed_length(array)) return 18;
+                bool projected = ops[--depth].target != 0;
                 emit(c, words ? 0x8b010800 : 0x8b010c00);
-                emit(c, 0x91002000); // skip length
-                c.type = words ? I32Pointer : U64Pointer;
+                if (fixed_records(array)) {
+                    emit(c, 0xf9400400); // load the record pointer after the length
+                    c.type = Reference + record_id(element_type(array));
+                    if (t[c.i+1].kind == '.') {
+                        uint offset = 0;
+                        if (field_type(c.b, c.type, c.i+2, offset) != U64 || offset >= EmbeddedOffset) return 18;
+                        if (offset) emit(c, 0x91000000 | (offset << 13)); // add x0, x0, #field
+                        c.type = U64Pointer;
+                        c.i += 2;
+                    } else if (!c.unsafe_depth) return 21;
+                } else {
+                    if (projected || (!words && element_type(array) != U64)) return 18;
+                    emit(c, 0x91002000); // skip length
+                    c.type = words ? I32Pointer : U64Pointer;
+                }
             } else if (bytes) {
                 emit(c, 0x38616800); // ldrb w0, [x0, x1]
                 c.type = U8;
@@ -3886,8 +3918,15 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
 // A struct declaration emits a constructor. Immutable fields occupy
 // register-sized slots in declaration order and start with V defaults.
 GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
-    emit(c, 0x52800000 | (max(f.argc, uchar(1)) << 8));
+    // Darwin malloc provides 16-byte alignment. For larger boundaries
+    // reserve the rounding slack and align the process-lifetime record.
+    uint shift = f.second, slack = shift > 4 ? (1u << shift) - 1 : 0;
+    load_u32(c, max(uint(f.argc), 1u) * 8 + slack);
     library_call(c, CallMalloc);
+    if (slack) {
+        emit(c, 0x91000000 | (slack << 10)); // add x0, x0, #slack
+        emit(c, 0x92400000 | ((64-shift) << 16) | ((63-shift) << 10)); // and x0, x0, #-alignment
+    }
     emit(c, Push);
     for (uint j = 0; j < f.argc; j++) {
         field_section(c.b, c.i, false);

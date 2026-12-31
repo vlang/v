@@ -344,7 +344,7 @@ enum ValueType {
     SumRefMap = MapBase + 4 * MapKeyUnit, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasBase = AliasMap + 4 * SumBase,
     Record = AliasBase + (U64 + 1) * SumBase, Reference = 1 << 23, ArrayUnit = 1 << 24,
-    StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
+    FixedRecordBase = 48 * ArrayUnit, StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (10 << 16),
     FixedUnit = 1 << 15, MatrixBase = FixedBase + 11 * FixedUnit,
     Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, NamedPointer
@@ -368,7 +368,12 @@ static_assert(FixedBase >= ArrayUnit + OptionalEnum + SumBase &&
 // five row bits. Indexing the outer array recovers an ordinary fixed row.
 GPU bool matrix_type(uint type) { return type >= MatrixBase && type < MatrixBase + FixedUnit; }
 
+// Ranks 1..32 are ordinary arrays. The last 16 ranks encode a fixed
+// record array with a 12-bit length minus one and a 16-bit declaration id.
+GPU bool fixed_records(uint type) { return type >= FixedRecordBase && type < Opaque; }
+
 GPU uint fixed_length(uint type) {
+    if (fixed_records(type)) return ((type - FixedRecordBase) >> 16) + 1;
     if (matrix_type(type)) return (type & 31) + 1;
     // Store length minus one below the element tag.
     return type >= FixedBase && type < MatrixBase ? (type & (FixedUnit-1)) + 1 : 0;
@@ -395,6 +400,7 @@ GPU bool fixed_i32(uint type) {
 }
 
 GPU uint element_type(uint type) {
+    if (fixed_records(type)) return Record + (type & 65535);
     if (matrix_type(type))
         return FixedBase + ((type - MatrixBase) >> 11) * FixedUnit + ((type >> 5) & 63);
     if (type == ArrayUnit + OpaqueSlot) return Opaque;
@@ -626,6 +632,7 @@ GPU uint fixed_element(Input b, uint i, uint file) {
     uint slot = function_slot(b, i, file_module(b, file), false);
     if (slot == table_size(b) || !b.object[slot]) return Void;
     Function alias = b.functions[b.object[slot]-1];
+    if (alias.kind == StructDecl) return alias.result;
     return alias.kind == IntegerAlias ? underlying_integer(alias.result) : Void;
 }
 
@@ -634,17 +641,7 @@ GPU bool string_map(Input b, uint i) {
            word(b, i+2, "string") && b.tokens[i+3].kind == ']';
 }
 
-GPU uint fixed_dimension(Input b, uint i, uint file) {
-    Token n = b.tokens[i+1];
-    if (n.kind == Name) {
-        // Array dimensions must be available while signatures are indexed.
-        uint slot = function_slot(b, i+1, file_module(b, file), false);
-        if (slot == table_size(b) || !b.object[slot]) return 0;
-        Function size = b.functions[b.object[slot]-1];
-        if (size.kind != ConstantDecl || size.end != size.body+1 ||
-            b.tokens[size.body].kind != Number) return 0;
-        n = b.tokens[size.body];
-    }
+GPU uint decimal_size(Input b, Token n) {
     if (n.kind != Number) return 0;
     uint count = 0;
     for (uint p = n.start; p < n.end; p++) {
@@ -653,6 +650,38 @@ GPU uint fixed_dimension(Input b, uint i, uint file) {
         if (count > FixedUnit) return 0;
     }
     return count;
+}
+
+GPU_NOINLINE uint parse_integer(Input b, uint i, uint type, bool negative, LOCAL ulong &value);
+
+// A shift count can refer to an integer literal in the same module.
+GPU bool shift_literal(Input b, uint file, uint i, LOCAL ulong &amount) {
+    if (b.tokens[i].kind == Name) {
+        uint slot = function_slot(b, i, file_module(b, file), false);
+        if (slot == table_size(b) || !b.object[slot]) return false;
+        Function bits = b.functions[b.object[slot]-1];
+        if (bits.kind != ConstantDecl || bits.end != bits.body+1) return false;
+        i = bits.body;
+    }
+    return b.tokens[i].kind == Number && !parse_integer(b, i, Int, false, amount);
+}
+
+// Dimensions are needed during signature indexing, before constant bodies
+// run. Accept a literal shifted by a literal or an earlier literal constant.
+GPU uint fixed_dimension(Input b, uint i, uint file) {
+    if (b.tokens[i+1].kind != Name) return decimal_size(b, b.tokens[i+1]);
+    uint mod = file_module(b, file);
+    uint slot = function_slot(b, i+1, mod, false);
+    if (slot == table_size(b) || !b.object[slot]) return 0;
+    Function size = b.functions[b.object[slot]-1];
+    if (size.kind != ConstantDecl) return 0;
+    uint count = decimal_size(b, b.tokens[size.body]);
+    if (size.end == size.body+1) return count;
+    if (size.end != size.body+3 || b.tokens[size.body+1].kind != Append) return 0;
+    ulong amount = 0;
+    if (!shift_literal(b, file, size.body+2, amount) ||
+        amount > 15 || count > (FixedUnit >> uint(amount))) return 0;
+    return count << uint(amount);
 }
 
 // A template and its concrete record declarations form a one-based list.
@@ -713,6 +742,10 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         uint rows = fixed_dimension(b, i, file);
         bool matrix = b.tokens[i+3].kind == '[';
         uint elem = fixed_element(b, i + (matrix ? 6 : 3), file);
+        if (!rank && !matrix && rows && rows <= 4096 && elem >= Record && elem < Reference) {
+            i += 4;
+            return FixedRecordBase + ((rows - 1) << 16) + (elem - Record);
+        }
         if (!rows || rank == 32 || (elem != Int && !fixed_tag(elem))) { i = start; return Void; }
         if (matrix) {
             uint cols = b.tokens[i+5].kind == ']' ? fixed_dimension(b, i+3, file) : 0;
@@ -1744,7 +1777,7 @@ GPU_NOINLINE void index_fields(Input b, Function f, uint index, LOCAL uint &i) {
         if (f.argc == 64 || t[i].kind != Name) return fail(b, i, 3);
         i++;
         uint type = f.reloc_start ? record_field_type(b, f, i) : declared_type(b, i, file);
-        if (!type) return fail(b, i, 3);
+        if (!type || (fixed_records(type) && element_type(type) == f.result)) return fail(b, i, 3);
         uint next = field_default(b, i, type);
         if (!next) return fail(b, i, 3);
         if (record_ref(type) && next == i+2 && word(b, i+1, "nil") &&
@@ -1948,6 +1981,17 @@ GPU void index_program(Input b) {
             }
             while (t[i].kind == '@' && t[i+1].kind == '[') {
                 uint attr = i+2;
+                if (word(b, attr, "aligned")) {
+                    if (t[attr+1].kind != ':' || t[attr+3].kind != ']') return fail(b, attr, 3);
+                    uint alignment = decimal_size(b, t[attr+2]);
+                    i = attr+4;
+                    uint decl = i + uint(word(b, i, "pub"));
+                    if (!alignment || alignment > 4096 || (alignment & (alignment-1)) ||
+                        !word(b, decl, "struct") || word(b, decl+1, "C")) return fail(b, attr, 3);
+                    // Constructors have no second result. Store log2(alignment).
+                    while (alignment > 1) { f.second++; alignment >>= 1; }
+                    break;
+                }
                 if (word(b, attr, "flag") && t[attr+1].kind == ']' &&
                     word(b, attr+2+uint(word(b, attr+2, "pub")), "enum")) {
                     i = attr+2;

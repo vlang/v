@@ -719,6 +719,19 @@ fn main() ! {
 			'fn main() { p := unsafe { voidptr(1) } }',
 			'__global a = [2]u64{} fn main() {}',
 			'@[has_globals] module main __global a [32769]u8 fn main() {}',
+			'@[aligned: 0] struct Bad {} fn main() {}',
+			'@[aligned: 12] struct Bad {} fn main() {}',
+			'@[aligned: 8192] struct Bad {} fn main() {}',
+			'@[aligned: 32] fn main() {}',
+			'struct Loop { slots [1]Loop } fn main() {}',
+			'struct Item {} fn main() { a := [4097]Item{} }',
+			'struct Item {} struct Other {} fn main() { mut a := [2]Item{} a[1] = Other{} }',
+			'struct Item {} fn main() { a := [2]Item{} p := &a[0] }',
+			'const bits = 16 const count = 1 << bits fn main() { a := [count]int{} }',
+			'const count = 3 << 14 fn main() { a := [count]int{} }',
+			'const bits = 33 fn main() { println(u32(1) >> (32 - bits)) }',
+			'const bits = 0 fn main() { println(u64(1) >> (64 - bits)) }',
+			'struct Item { n int } fn main() { a := [2]Item{} p := unsafe { &a[0].n } }',
 			'const n = 0 fn main() { a := [n]int{} }',
 			'const n = 32769 fn main() { a := [n]int{} }',
 			'fn main() { a := [missing]u8{} }',
@@ -1224,6 +1237,43 @@ fn main() {
 			build(input, obj) or { continue }
 			assert false, 'accepted ${invalid}'
 		}
+	}
+}
+
+fn test_metal_aligned_record_arrays() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_aligned_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'sharded_counter.v'))!
+		declarations := src.all_after('import sync.stdatomic').all_before('// add atomically')
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, 'module main\n' + declarations + "
+fn thread_id() u64 { return u64(1) }
+fn address(p &u64) u64 { return unsafe { u64(voidptr(p)) } }
+fn main() {
+	c := ShardedCounter{}
+	println(shard_index())
+	ptr := address(&c.shards[shard_index()].value)
+	println(ptr & u64(63))
+	mut slots := c.shards
+	println(slots.len)
+	mut previous := u64(0)
+	for i in 0 .. slots.len {
+		addr := unsafe { u64(voidptr(&slots[i])) }
+		if (addr & u64(63)) != 0 || addr == previous { println('bad address') }
+		previous = addr
+	}
+	slots[2] = Shard{value: u64(42)}
+	println(slots[2].value)
+	println(slots[3].value)
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '39\n0\n64\n42\n0'
 	}
 }
 
