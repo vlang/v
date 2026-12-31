@@ -1451,6 +1451,98 @@ GPU uint begin_instance(LOCAL Builder &c, LOCAL Operator *ops, LOCAL uint &depth
     return c.error;
 }
 
+// Darwin arm64 stores four 64-bit flags, 20 inline control bytes, four
+// padding bytes and two 64-bit speeds. V stores the control array separately
+// with a length followed by one eight-byte slot per character.
+LITERAL uint UnpackTermios[] = {
+    0xa94013e3, // ldp x3, x4, [sp]
+    0xa9001003, // stp x3, x4, [x0]
+    0xa94113e3, // ldp x3, x4, [sp, #16]
+    0xa9011003, // stp x3, x4, [x0, #16]
+    0xa94393e3, // ldp x3, x4, [sp, #56]
+    0xa9029003, // stp x3, x4, [x0, #40]
+    0xf9401003, // ldr x3, [x0, #32]
+    0x910083e4, // add x4, sp, #32
+    0xd2800285, // mov x5, #20
+    0x38401486, // Lget: ldrb w6, [x4], #1
+    0xf8008c66, // str x6, [x3, #8]!
+    0xf10004a5, // subs x5, x5, #1
+    0x54ffffa1, // b.ne Lget
+};
+
+LITERAL uint PackTermios[] = {
+    0xa9401043, // ldp x3, x4, [x2]
+    0xa90013e3, // stp x3, x4, [sp]
+    0xa9411043, // ldp x3, x4, [x2, #16]
+    0xa90113e3, // stp x3, x4, [sp, #16]
+    0xa9429043, // ldp x3, x4, [x2, #40]
+    0xa90393e3, // stp x3, x4, [sp, #56]
+    0xf9401043, // ldr x3, [x2, #32]
+    0x910083e4, // add x4, sp, #32
+    0xd2800285, // mov x5, #20
+    0xf8408c66, // Lset: ldr x6, [x3, #8]!
+    0x38001486, // strb w6, [x4], #1
+    0xf10004a5, // subs x5, x5, #1
+    0x54ffffa1, // b.ne Lset
+};
+
+GPU_NOINLINE bool termios_layout(Input b, uint type) {
+    if (type < Record || type >= Reference) return false;
+    Function f = b.functions[type - Record];
+    if (f.argc != 7 || !word(b, f.name, "Termios")) return false;
+    uint i = f.body;
+    for (uint j = 0; j < 7; j++) {
+        field_section(b, i, false);
+        if (!word(b, i, j == 0 ? "c_iflag" : j == 1 ? "c_oflag" : j == 2 ? "c_cflag" :
+                       j == 3 ? "c_lflag" : j == 4 ? "c_cc" : j == 5 ? "c_ispeed" : "c_ospeed"))
+            return false;
+        i++;
+        uint field = read_type(b, i, false, f.file);
+        if (j == 4 ? fixed_length(field) != 20 || element_type(field) != U8 :
+                     underlying_integer(field) != U64) return false;
+    }
+    return i == f.end;
+}
+
+// Only borrow a local for the final argument of these two Darwin calls.
+// On a successful read construct a fresh value so aliases keep their old data.
+GPU_NOINLINE uint termios_call(LOCAL Builder &c, Operator call, uint slot) {
+    if (!c.unsafe_depth) return 21;
+    Function f = c.b.functions[call.target];
+    bool get = word(c.b, f.name, "tcgetattr");
+    if ((!get && !word(c.b, f.name, "tcsetattr")) || f.kind != Plain || f.result != I32 ||
+        f.argc != (get ? 2 : 3) || call.commas+1 != f.argc ||
+        param_type(c.b, f, 0) != I32 || (!get && param_type(c.b, f, 1) != I32)) return 10;
+    uint param = param_type(c.b, f, call.commas);
+    if (param < NamedPointer || !word(c.b, param-NamedPointer, "termios") ||
+        !termios_layout(c.b, c.types[slot])) return 10;
+    if (get && !c.writable[slot]) return 13;
+    if (!get) pop_value(c, 1);
+    pop_value(c, 0);
+    emit(c, 0xd10143ff); // sub sp, sp, #80
+    if (get) {
+        emit(c, 0x910003e1); // mov x1, sp
+        emit_call(c, call.target);
+        uint failed = c.pc;
+        emit(c, 0x35000000); // cbnz w0, failed
+        emit_call(c, record_id(c.types[slot]));
+        emit_block(c, UnpackTermios, sizeof(UnpackTermios) / sizeof(uint));
+        store_local(c, slot);
+        emit(c, 0x52800000); // mov w0, #0
+        if (!c.error) c.b.code[failed] |= (c.pc - failed) << 5;
+    } else {
+        load_local(c, slot, 2);
+        emit_block(c, PackTermios, sizeof(PackTermios) / sizeof(uint));
+        emit(c, 0x910003e2); // mov x2, sp
+        emit_call(c, call.target);
+    }
+    emit(c, 0x910143ff); // add sp, sp, #80
+    narrow_integer(c, I32);
+    c.type = I32;
+    c.i += 8;
+    return c.error;
+}
+
 // Infer a literal width only where the enclosing operation consumes that type.
 // Comparisons use int so that an upper bound such as 256 stays representable.
 GPU uint literal_context(LOCAL Builder &c, Operator op) {
@@ -1506,6 +1598,20 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     emit(c, Push);
                     operand = false;
                     continue;
+                }
+                if (target.external && call.kind == Invoke && k == '&' && word(c.b, c.i+1, "C") &&
+                    t[c.i+2].kind == '.' && word(c.b, c.i+3, "termios") && t[c.i+4].kind == '(' &&
+                    t[c.i+5].kind == Name && t[c.i+6].kind == ')' && t[c.i+7].kind == ')') {
+                    int slot = lookup(c, c.i+5);
+                    if (slot >= 0 && c.types[slot] != Opaque) {
+                        uint err = termios_call(c, call, uint(slot));
+                        if (err) return err;
+                        depth--;
+                        if (!depth && call_statement) return c.error;
+                        emit(c, Push);
+                        operand = false;
+                        continue;
+                    }
                 }
                 // The time module spells the borrowed input as voidptr(&seconds).
                 if (target.external && !call.commas && word(c.b, c.i, "voidptr") &&
@@ -1649,8 +1755,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint scalar = c.i+3;
                 bool fixed = (t[c.i+1].kind == Number || t[c.i+1].kind == Name) && t[c.i+2].kind == ']';
                 if (fixed && t[scalar].kind == '[' && t[scalar+2].kind == ']') scalar += 3;
-                if (t[c.i+1].kind == ']' || (fixed && t[scalar].kind == Name && t[scalar+1].kind == '{' &&
-                    (word(c.b, scalar, "int") || fixed_tag(fixed_element(c.b, scalar))))) {
+                if (t[c.i+1].kind == ']' || (fixed && t[scalar].kind == Name && t[scalar+1].kind == '{')) {
                     c.type = read_type(c.b, c.i, false, c.file);
                     if (!array_type(c.type) || t[c.i].kind != '{') return 18;
                     if (fixed_length(c.type) && element_type(c.type) == Opaque && !c.unsafe_depth) return 21;
@@ -3111,7 +3216,9 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
     c.i += 3;
     uint op = c.b.tokens[c.i].kind;
     if (op == '[') return map_type(type) ? map_assignment(c, slot, type, offset) : 13;
-    if (op != '=' && record != CTimespec) return 13;
+    if (op == AndAssign) {
+        if (native_record(record) || !unsigned_type(type)) return 13;
+    } else if (op != '=' && record != CTimespec) return 13;
     c.i++;
     if (op == Inc || op == Dec) emit(c, 0x52800020);
     else {
@@ -3143,6 +3250,10 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
     emit(c, 0xf8227803); // str x3, [x0, x2, lsl #3]
     emit(c, 0x54ffffa1); // b.ne copy
     emit(c, Pop | 1);
+    if (op == AndAssign) {
+        emit(c, 0xf9400002 | (offset << 10)); // ldr x2, [x0, #field]
+        emit(c, 0x8a010041); // and x1, x2, x1
+    }
     emit(c, 0xf9000001 | (offset << 10));
     store_local(c, slot);
     return c.error;
@@ -3600,7 +3711,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         }
         if (t[c.i].kind == Name && t[c.i+1].kind == '.' && t[c.i+2].kind == Name &&
             (t[c.i+3].kind == '=' || t[c.i+3].kind == Inc || t[c.i+3].kind == Dec ||
-             t[c.i+3].kind == AddAssign || t[c.i+3].kind == SubAssign ||
+             t[c.i+3].kind == AddAssign || t[c.i+3].kind == SubAssign || t[c.i+3].kind == AndAssign ||
              (t[c.i+3].kind == '[' && !generic_call(c.b, c.i+2)))) {
             int slot = lookup(c, c.i);
             if (slot < 0) return 9;

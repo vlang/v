@@ -202,7 +202,8 @@ build defines. Use explicit input files when other build selectors are needed.
 - Fixed arrays of `int`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`, `bool`, `string`, `voidptr`
   and `thread` accept decimal lengths from 1 to 32768. A length may also name an earlier
   constant in the same module defined by a decimal literal. Mutable locals and arguments
-  support checked element assignments. String elements start empty.
+  support checked element assignments. A local integer alias such as `type Cc = u8` uses
+  its underlying element type in a fixed array. String elements start empty.
   Use `unsafe { [4096]voidptr{} }` for null pointers.
   Use `[3]int{}` to zero-initialize an array or `[-1, -1, -1]!` for a literal of up to
   4095 elements. Slicing produces a dynamic array.
@@ -216,6 +217,7 @@ build defines. Use explicit input files when other build selectors are needed.
   `[2]i32{}` can receive two descriptors from `C.pipe(&fds[0])`.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
+  Mutable unsigned integer fields also accept `&=` to clear bits using a mask.
   Struct literals must supply each field marked `@[required]`. In a `.c.v` file a reference
   field can default to `nil`. In other files use `unsafe { nil }`.
   Floating-point fields accept decimal literals, including negative values. Callback fields
@@ -307,6 +309,11 @@ build defines. Use explicit input files when other build selectors are needed.
   uses an `if` expression to select a local `&i32` or a typed nil pointer. In an `unsafe`
   block, `*status = value` writes the pointee's declared width and `&C.rusage(ptr)`
   converts a `voidptr` to a named C pointer.
+- The Darwin `term.termios` wrappers can pass `&C.termios(state)` as the last argument to
+  `C.tcgetattr` and `C.tcsetattr` in an `unsafe` block. The compiler checks the V `Termios`
+  fields and converts the 20 control characters between V array slots and inline Darwin bytes.
+  A successful read replaces the mutable local. A failed read leaves it unchanged.
+  The target defines `C.TCSANOW`, `C.ECHO` and `C.ICANON`.
 - Darwin `C.timespec{}` and `C.timespec{seconds, nanoseconds}` locals occupy two adjacent
   64-bit slots. Read `.tv_sec` and `.tv_nsec`, assign a new value, or pass the address to
   `C.nanosleep`. The target recognizes `<time.h>`, `C.EINTR` and `type C.time_t = i64`.

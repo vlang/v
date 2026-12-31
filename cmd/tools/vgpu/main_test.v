@@ -3423,6 +3423,72 @@ fn main() {
 	}
 }
 
+fn test_metal_darwin_termios() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_termios_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'termios'))!
+		defer { os.rmdir_all(dir) or {} }
+		name := 'termios_darwin.c.v'
+		binding := os.join_path(dir, 'termios', name)
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'term', 'termios', name))!
+		os.write_file(binding, src)!
+		// Use a private pseudo-terminal. Never change the test runner's terminal.
+		input := os.join_path(dir, 'main.c.v')
+		os.write_file(input, 'module main
+import termios
+
+fn C.openpty(master &i32, slave &i32, name voidptr, attr voidptr, size voidptr) i32
+
+fn main() {
+	mut master := i32(-1)
+	mut slave := i32(-1)
+	unsafe {
+		if C.openpty(&master, &slave, nil, nil, nil) != 0 { return }
+	}
+	mut state := termios.Termios{}
+	println(termios.tcgetattr(int(slave), mut state))
+	old := state
+	println(state.c_cc.len)
+	println(int(state.c_lflag & termios.flag(8)))
+	state.disable_echo()
+	println(int(old.c_lflag & termios.flag(8)))
+	println(int(state.c_lflag & termios.flag(8)))
+	mut chars := [20]u8{}
+	chars[0] = u8(7)
+	chars[19] = u8(253)
+	state.c_cc = chars
+	println(termios.set_state(int(slave), state))
+	mut readback := termios.Termios{}
+	println(termios.tcgetattr(int(slave), mut readback))
+	println(readback.c_lflag == state.c_lflag)
+	println(readback.c_cc[0])
+	println(readback.c_cc[19])
+	println(int(readback.c_ispeed) > 0)
+	println(readback.c_ispeed == state.c_ispeed)
+	println(readback.c_ospeed == state.c_ospeed)
+	println(termios.tcgetattr(-1, mut readback))
+	println(readback.c_lflag == state.c_lflag)
+}')!
+		program := os.join_path(dir, 'terminal')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n20\n8\n8\n0\n0\n0\ntrue\n7\n253\ntrue\ntrue\ntrue\n-1\ntrue'
+
+		// A same-named V record with a different layout cannot be borrowed.
+		os.write_file(input, 'module main
+import termios
+fn main() {
+	mut state := termios.Termios{}
+	println(termios.tcgetattr(-1, mut state))
+}')!
+		os.write_file(binding, src.replace_once('const cclen = 20', 'const cclen = 19'))!
+		mut rejected := false
+		build(dir, program + '.o') or { rejected = true }
+		assert rejected
+	}
+}
+
 fn test_metal_darwin_timebase_and_deadline() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_deadline_${os.getpid()}')

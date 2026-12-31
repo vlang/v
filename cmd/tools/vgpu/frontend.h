@@ -34,7 +34,7 @@ struct Input {
 
 enum Kind {
     Eof = 0, Name = 256, Number, FloatLit, StringLit, RuneLit, Bad, Declare, Eq, Ne, Le, Ge,
-    Inc, Dec, AddAssign, SubAssign, OrAssign, And, Or, Append, ShiftRight, Arrow
+    Inc, Dec, AddAssign, SubAssign, OrAssign, AndAssign, And, Or, Append, ShiftRight, Arrow
 };
 
 GPU bool digit(uint c) { return c >= '0' && c <= '9'; }
@@ -124,6 +124,7 @@ GPU bool tokenize(Input b, uint begin, uint end) {
                 case '+': k = AddAssign; break;
                 case '-': k = SubAssign; break;
                 case '|': k = OrAssign; break;
+                case '&': k = AndAssign; break;
             }
             if (k != c) p++;
         }
@@ -611,12 +612,17 @@ GPU uint numeric_type(Input b, uint i) {
     return integer_type(b, i);
 }
 
-GPU uint fixed_element(Input b, uint i) {
+GPU uint fixed_element(Input b, uint i, uint file) {
     if (word(b, i, "bool")) return Bool;
     if (word(b, i, "thread")) return ThreadBase;
     if (word(b, i, "voidptr")) return OpaqueSlot;
     if (word(b, i, "string")) return Str;
-    return integer_type(b, i);
+    uint scalar = integer_type(b, i);
+    if (scalar || b.tokens[i].kind != Name) return scalar;
+    uint slot = function_slot(b, i, file_module(b, file), false);
+    if (slot == table_size(b) || !b.object[slot]) return Void;
+    Function alias = b.functions[b.object[slot]-1];
+    return alias.kind == IntegerAlias ? underlying_integer(alias.result) : Void;
 }
 
 GPU bool string_map(Input b, uint i) {
@@ -660,7 +666,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         (b.tokens[i+1].kind == Number || b.tokens[i+1].kind == Name)) {
         uint rows = fixed_dimension(b, i, file);
         bool matrix = b.tokens[i+3].kind == '[';
-        uint elem = fixed_element(b, i + (matrix ? 6 : 3));
+        uint elem = fixed_element(b, i + (matrix ? 6 : 3), file);
         if (!rows || rank == 32 || (elem != Int && !fixed_tag(elem))) { i = start; return Void; }
         if (matrix) {
             uint cols = b.tokens[i+5].kind == ']' ? fixed_dimension(b, i+3, file) : 0;
@@ -1161,6 +1167,9 @@ GPU_NOINLINE uint darwin_constant(Input b, uint i) {
     if (word(b, i, "STDIN_FILENO")) return 0;
     if (word(b, i, "STDOUT_FILENO")) return 1;
     if (word(b, i, "STDERR_FILENO")) return 2;
+    if (word(b, i, "TCSANOW")) return 0;
+    if (word(b, i, "ECHO")) return 8;
+    if (word(b, i, "ICANON")) return 256;
     if (word(b, i, "FIONREAD")) return 0x4004667f;
     if (word(b, i, "POLLIN")) return 1;
     if (word(b, i, "POLLERR")) return 8;
@@ -1780,15 +1789,20 @@ GPU void index_program(Input b) {
                     field_section(b, i, false);
                     if (t[i].kind != Name) return fail(b, i, 3);
                     i++;
-                    if (t[i].kind == '[' && t[i+1].kind == Number && t[i+2].kind == ']') {
+                    if (t[i].kind == '[' && t[i+2].kind == ']') {
                         ulong count = 0;
-                        if (parse_integer(b, i+1, U32, false, count) || !count ||
-                            !(word(b, i+3, "char") || integer_type(b, i+3))) return fail(b, i, 3);
+                        if (t[i+1].kind == Name) count = fixed_dimension(b, i, file);
+                        else if (t[i+1].kind != Number || parse_integer(b, i+1, U32, false, count))
+                            return fail(b, i, 3);
+                        uint elem = fixed_element(b, i+3, file);
+                        if (!count || !(word(b, i+3, "char") || signed_type(elem) || unsigned_type(elem)))
+                            return fail(b, i, 3);
                         i += 4;
                     } else if (!read_type(b, i, true, file)) {
                         if (t[i].kind != Name) return fail(b, i, 3);
                         uint field = read_type(b, i, false, file);
-                        if (!callback_type(field) && !native_record(field)) return fail(b, i, 3);
+                        if (!callback_type(field) && !native_record(field) && !integer_alias(field))
+                            return fail(b, i, 3);
                     }
                 }
                 i++;
