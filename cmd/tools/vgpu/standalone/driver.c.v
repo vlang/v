@@ -17,6 +17,7 @@ fn C.vg_execute(rebuild int) int
 fn C.vg_result(index int) int
 fn C.vg_import(index int, field int) int
 fn C.vg_load_module(start int, length int, module_id int) int
+fn C.vg_load_revision()
 fn C.vg_load_embed(start int, length int, tag int) int
 fn C.vg_finish(index int, rebuild int) int
 fn C.exit(code int)
@@ -43,7 +44,7 @@ fn compile_program(files int, rebuild int) int {
 	C.vg_pass(4, c'write_object', capacity)
 	if C.vg_execute(rebuild) == 0 { return 1 }
 	err := C.vg_result(0)
-	if err == 16 || err == 23 { return err }
+	if err == 16 || err == 23 || err == 24 { return err }
 	if err != 0 {
 		diagnostics.diagnose(err, C.vg_result(1))
 		return 1
@@ -65,6 +66,10 @@ fn run(input int, output int) int {
 	for files > 0 {
 		status := compile_program(files, rebuild)
 		if status == 0 { return C.vg_finish(output, rebuild) }
+		if status == 24 {
+			C.vg_load_revision()
+			continue
+		}
 		if status == 23 {
 			pos := C.vg_result(1)
 			files = C.vg_load_embed(pos, C.vg_result(2), C.vg_result(3))

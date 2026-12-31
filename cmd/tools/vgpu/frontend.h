@@ -191,11 +191,14 @@ GPU bool tokenize(Input b, uint begin, uint end) {
 }
 
 // Keep the comparison loop out of the many keyword sites in the Metal kernels.
-GPU_NOINLINE bool word(Input b, uint i, LITERAL const char *s) {
-    Token t = b.tokens[i];
+GPU bool token_word(Input b, Token t, LITERAL const char *s) {
     for (uint p = t.start; p < t.end; p++, s++)
         if (!*s || *s != b.src[p]) return false;
     return !*s;
+}
+
+GPU_NOINLINE bool word(Input b, uint i, LITERAL const char *s) {
+    return token_word(b, b.tokens[i], s);
 }
 
 GPU uint type_predicate(Input b, uint caller, uint name, LOCAL uint &cursor, LOCAL bool &enabled);
@@ -349,7 +352,7 @@ GPU uint file_tag(Input b, uint file) {
 // Opaque inputs carry the requesting '$' token instead of a module ID.
 // A paired .c.v input points to the earlier .v file instead of a module.
 // Both file indices and token indices fit below bit 29 (32 MiB input cap).
-enum { EmbedTag = 0x40000000u, PairedTag = 0x20000000u, NeedEmbed = 23 };
+enum { EmbedTag = 0x40000000u, PairedTag = 0x20000000u, NeedEmbed = 23, NeedRevision = 24 };
 GPU uint file_module(Input b, uint file) {
     uint tag = file_tag(b, file);
     if (tag & PairedTag) return file_tag(b, tag & (PairedTag-1));
@@ -2629,10 +2632,12 @@ GPU_NOINLINE void specialize_calls(Input b, uint templates) {
     }
 }
 
-// Return the final token of the supported compile-time path expression.
-GPU uint root_path_end(Input b, uint i) {
+// Return the final token of the supported compile-time string expression.
+GPU uint compiler_string_end(Input b, uint i) {
     GLOBAL Token *t = b.tokens;
-    if (t[i].kind != '@' || !word(b, i+1, "VEXEROOT")) return 0;
+    if (t[i].kind != '@') return 0;
+    if (word(b, i+1, "VCURRENTHASH")) return i+1;
+    if (!word(b, i+1, "VEXEROOT")) return 0;
     return t[i+2].kind == '+' && t[i+3].kind == StringLit ? i+3 : i+1;
 }
 
@@ -3442,7 +3447,7 @@ GPU void index_program(Input b) {
                         f.kind = StartupDecl;
                         i += 6;
                     } else if (!storage && t[i].kind == '@') {
-                        uint last = root_path_end(b, i);
+                        uint last = compiler_string_end(b, i);
                         if (!last) return fail(b, i, 18);
                         f.result = Str;
                         i = last;

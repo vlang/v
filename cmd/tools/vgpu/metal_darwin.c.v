@@ -9,7 +9,7 @@ import os
 
 fn C.vgpu_start(shader &char, message &char) voidptr
 fn C.vgpu_close(ctx voidptr)
-fn C.vgpu_submit(ctx voidptr, root &char, source &u8, files &u32, sizes &u32, threads &u32, result &u32, message &char) int
+fn C.vgpu_submit(ctx voidptr, root &char, revision &char, source &u8, files &u32, sizes &u32, threads &u32, result &u32, message &char) int
 fn C.vgpu_output(ctx voidptr) &u8
 
 const compiler_shader = $embed_file('bindings.metal').to_string() +
@@ -28,7 +28,7 @@ fn dispatch_metal(batch Batch, mut job Dispatch) ! {
 	mut files := batch.offsets.clone()
 	files << batch.modules
 	root := @VMODROOT
-	if C.vgpu_submit(context, &char(root.str), batch.bytes.data, files.data, &job.sizes[0],
+	if C.vgpu_submit(context, &char(root.str), &char(batch.revision.str), batch.bytes.data, files.data, &job.sizes[0],
 		&job.threads[0], &job.state[0], &char(&message[0])) == 0 {
 		// The Metal bridge always NUL-terminates this buffer.
 		return error(unsafe { cstring_to_vstring(&char(&message[0])) })

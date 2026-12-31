@@ -145,6 +145,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `@VEXEROOT` yields the directory used to resolve `vlib` at compile time. The bootstrap tool
   uses its V repository root. The standalone compiler uses its working directory.
   Append a literal suffix as in `@VEXEROOT + '/vlib/time/tzdata/zoneinfo.zip'`.
+  `@VCURRENTHASH` gives the first seven characters of the Git commit at that root, or an
+  empty string if unavailable. Use it directly or in a string such as `'V ${@VCURRENTHASH}'`.
   `$embed_file('text.txt').to_string()` embeds a text file in a constant or expression.
   Literal paths resolve from the declaring file's directory or start with `@VEXEROOT/`.
   File contents preserve dollar signs, backslashes and newlines. Embedded files count toward
@@ -184,6 +186,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `if` expressions in assignments, returns and call arguments. Both arms must produce
   the same type. Only the selected arm runs. Loops support conditions, integer ranges,
   and array or string iteration with an optional index, including `break` and `continue`.
+  Three-clause loops such as `for i := 0; i < args.len; i++ { ... }` declare a mutable
+  `int` counter. The final clause can increment or decrement that counter with `++` or `--`.
 - Array and string indices and slice bounds accept signed and unsigned integers.
   Bounds checks use the full index width and reject negative indices.
 - String comparisons, `.len`, `.starts_with()`, indexing and slicing. String indices count
