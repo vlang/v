@@ -219,7 +219,7 @@ fn persian_from_date(f DateFields) !i64 {
 	if f.month < 1 || f.month > 12 {
 		return calendar_error(.invalid_date, 'Persian month out of range: ${f.month}')
 	}
-	r := jal_cal(f.year, true)!
+	r := jal_cal(f.year, false)!
 	max_day := persian_days_in_month(f.year, f.month, r.leap)
 	if f.day < 1 || f.day > max_day {
 		return calendar_error(.invalid_date, 'Persian day out of range: ${f.day}')

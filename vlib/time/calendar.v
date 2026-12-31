@@ -366,7 +366,7 @@ pub fn (k CalendarKind) in_leap_year(year int) bool {
 		.buddhist { is_leap_year(year % 400 - 543) }
 		.roc { is_leap_year(year % 400 + 1911) }
 		.persian {
-			r := jal_cal(year, true) or { return false }
+			r := jal_cal(year, false) or { return false }
 			r.leap == 0
 		}
 		.indian { is_leap_year(year + 78) }
