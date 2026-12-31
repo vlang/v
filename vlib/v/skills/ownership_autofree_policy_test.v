@@ -19,14 +19,20 @@ fn test_ownership_and_autofree_policies() {
 		program := os.join_path(root, 'program_${i}')
 		jobs << spawn os.exec([@VEXE, ...flags, '-o', program, 'run', path])
 	}
-	strict := os.exec([@VEXE, '-ownership', '-check', path])
+	strict := os.exec([@VEXE, '-ownership', '-gc', 'none', '-check', path])
 	results := jobs.wait()
 	assert strict.exit_code != 0
+	assert !strict.output.contains('warning: -autofree'), strict.output
 	assert strict.output.contains('use of moved value: `a`'), strict.output
 	for i, out in results {
 		flags := modes[i]
 		assert out.exit_code == 0, '${flags}: ${out.output}'
-		assert out.output.trim_space().replace('\r\n', '\n') == 'hello\nhello', out.output
+		warning := if '-gc' in flags {
+			'warning: -autofree with -gc none runs ownership analysis in a manual-GC program\n'
+		} else {
+			''
+		}
+		assert out.output.trim_space().replace('\r\n', '\n') == warning + 'hello\nhello', out.output
 	}
 }
 
@@ -50,6 +56,7 @@ fn test_autofree_target_define_alone_does_not_enable_cleanup() {
 	cleanup := os.exec([@VEXE, '-autofree', '-o', enabled, path])
 	define := define_job.wait()
 	assert define.exit_code == 0, define.output
+	assert define.output.contains('warning: -d autofree without -d ownership'), define.output
 	assert cleanup.exit_code == 0, cleanup.output
 	free_call := 'string__free(&__print_fresh_arg_'
 	assert !os.read_file(defined)!.contains(free_call)

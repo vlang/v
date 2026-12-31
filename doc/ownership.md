@@ -8,6 +8,9 @@ Use [`-autofree`](autofree-semantics.md) for the experimental compatibility poli
 of the same checker. It infers cleanup while preserving ordinary V copies where possible.
 The default memory manager remains the GC.
 
+The driver warns when `-autofree` runs with explicit `-gc none`. It also warns when
+`-d autofree` selects target code without enabling ownership analysis.
+
 ## Quick start
 
 ```v okfmt
