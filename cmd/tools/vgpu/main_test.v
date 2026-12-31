@@ -4333,6 +4333,63 @@ fn main() {
 	}
 }
 
+fn test_metal_preflight_map_reset() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_preflight_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'flat'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat\npub type NodeId = i32\n')!
+		checker := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'types', 'checker.v'))!
+		header := 'module main\nimport flat\n' +
+			source_block(checker, 'struct PreflightOptionLayer {')! + '
+struct Context {
+mut:
+	preflight_option_layers map[flat.NodeId]PreflightOptionLayer
+}
+fn reset(mut ctx Context) {
+	ctx.preflight_option_layers.clear()
+}
+'
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'reset')
+		os.write_file(input, header + "
+fn main() {
+	mut ctx := Context{}
+	id := flat.NodeId(1)
+	ctx.preflight_option_layers[id] = PreflightOptionLayer{
+		keys: ['value']
+		restores_smartcasts: true
+	}
+	mut saved := ctx.preflight_option_layers.clone()
+	reset(mut ctx)
+	println(ctx.preflight_option_layers.len)
+	println(ctx.preflight_option_layers[id].keys.len)
+	println(saved[id].keys[0])
+	println(saved[id].restores_smartcasts)
+	saved.clear()
+	saved.clear()
+	println(saved.len)
+	saved[id] = PreflightOptionLayer{keys: ['new']}
+	println(saved[id].keys[0])
+	println(saved.len)
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n0\nvalue\ntrue\n0\nnew\n1'
+		for invalid in [
+			'ctx := Context{}\nctx.preflight_option_layers.clear()',
+			'mut ctx := Context{}\nctx.preflight_option_layers.clear(1)',
+			'm := map[flat.NodeId]PreflightOptionLayer{}\nm.clear()',
+			'mut m := map[flat.NodeId]PreflightOptionLayer{}\nm[1] = Context{}',
+		] {
+			os.write_file(input, header + '\nfn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_checker_map_snapshots() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_map_snapshots_${os.getpid()}')
@@ -5391,7 +5448,7 @@ fn main() {
 			'm := map[flat.NodeId]flat.TextId{}\nprintln(active(m, flat.empty_node))',
 			'm := map[flat.NodeId]flat.Hidden{}\nprintln(m.len)',
 			'm := map[flat.NodeId]flat.Missing{}\nprintln(m.len)',
-			'm := map[flat.NodeId]FlatGen{}\nprintln(m.len)',
+			'm := map[flat.NodeId]FlatGen{}\nprintln(active(m, flat.empty_node))',
 			'm := map[flat.Hidden]string{}\nprintln(m.len)',
 			'm := map[flat.Missing]string{}\nprintln(m.len)',
 			'm := map[FlatGen]string{}\nprintln(m.len)',

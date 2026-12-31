@@ -977,8 +977,9 @@ GPU_NOINLINE uint alias_key_map(Input b, LOCAL uint &i, uint file, bool reserve 
         uint other = name+2;
         if (b.tokens[other].kind != Name) return Void;
         uint val = named_decl(b, other, file);
-        if (val == ~0u || (b.functions[val].kind != IntegerAlias && b.functions[val].kind != EnumDecl))
-            return Void;
+        if (val == ~0u) return Void;
+        uint kind = b.functions[val].kind;
+        if (kind != IntegerAlias && kind != EnumDecl && kind != StructDecl) return Void;
         i = other+1;
         if (val == id) return AliasPairMap + id;
         GLOBAL Function &key = b.functions[id];

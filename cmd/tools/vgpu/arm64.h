@@ -3738,6 +3738,14 @@ GPU_NOINLINE uint global_assignment(LOCAL Builder &c, uint name) {
 GPU_NOINLINE uint map_assignment(LOCAL Builder &c, uint slot, uint type, uint field) {
     GLOBAL Token *t = c.b.tokens;
     bool remove = t[c.i].kind == '.';
+    if (remove && word(c.b, c.i+1, "clear")) {
+        if (t[c.i+3].kind != ')') return 10;
+        load_local(c, slot, 0);
+        if (field < MaxFields) emit(c, 0xf9400000 | (field << 10));
+        emit(c, 0xa9007c1f); // stp xzr, xzr, [x0] (head, count)
+        c.i += 4;
+        return c.error;
+    }
     c.i += remove ? 3 : 1;
     uint key = map_key(c.b, type);
     uint err = expression(c, false, false, 1, key);
@@ -4311,15 +4319,16 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             (t[c.i+3].kind == '=' || t[c.i+3].kind == Inc || t[c.i+3].kind == Dec ||
              t[c.i+3].kind == AddAssign || t[c.i+3].kind == SubAssign || t[c.i+3].kind == AndAssign ||
              (t[c.i+3].kind == '[' && !generic_call(c.b, c.i+2)) ||
-             (t[c.i+3].kind == '.' && word(c.b, c.i+4, "delete") && t[c.i+5].kind == '('))) {
+             (t[c.i+3].kind == '.' && (word(c.b, c.i+4, "delete") ||
+              word(c.b, c.i+4, "clear")) && t[c.i+5].kind == '('))) {
             int slot = lookup(c, c.i);
             if (slot < 0) return 9;
             uint err = field_assignment(c, slot);
             if (err) return err;
             continue;
         }
-        if (t[c.i].kind == Name && t[c.i+1].kind == '.' && word(c.b, c.i+2, "delete") &&
-            t[c.i+3].kind == '(') {
+        if (t[c.i].kind == Name && t[c.i+1].kind == '.' && t[c.i+3].kind == '(' &&
+            (word(c.b, c.i+2, "delete") || word(c.b, c.i+2, "clear"))) {
             int slot = lookup(c, c.i);
             if (slot >= 0 && map_type(c.types[slot])) {
                 if (!c.writable[slot]) return 13;

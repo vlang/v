@@ -174,9 +174,10 @@ build defines. Use explicit input files when other build selectors are needed.
   A single-level map with integer, boolean, string or `[]int` values can use an integer alias
   as its key, as in `map[flat.NodeId]string`. The key and value can use the same integer
   alias or different ones, as in `map[flat.NodeId]ValueID`. Lookup and iteration preserve
-  each alias for method calls. Integer alias keys also accept enum values, as in
-  `map[TypeId]AllocationLayout`.
+  each alias for method calls. Integer alias keys also accept enum and struct values,
+  as in `map[TypeId]AllocationLayout` and `map[flat.NodeId]PreflightOptionLayer`.
   Use `g.entries.delete(id)` to remove a key from a mutable map field.
+  Use `.clear()` to remove all entries from a mutable local map or map field.
   A map's `.clone()` copies the entries in insertion order. Nested arrays and maps still
   share storage. Use `for _, mut values in result { values = values.clone() }` on a
   mutable local map to copy each array as well. The key remains read-only.
