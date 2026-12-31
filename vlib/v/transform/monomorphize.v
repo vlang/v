@@ -2209,7 +2209,7 @@ fn (t &Transformer) unchecked_library_box_nodes() []bool {
 		return []bool{}
 	}
 	if isnil(t.tc) || !t.skip_generics || t.building_v || !t.tc.skips_library_bodies
-		|| t.tc.autofree_enabled() || t.tc.top_level_idx.len == 0
+		|| t.tc.autofree_mode || t.tc.top_level_idx.len == 0
 		|| t.tc.top_level_idx_nodes_len != t.a.nodes.len {
 		return []bool{}
 	}

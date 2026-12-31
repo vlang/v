@@ -138,7 +138,7 @@ fn (mut t Transformer) bytes_iteration_source(loop_id NodeId, node Node, contain
 		$if ownership ? {
 			return none
 		}
-		if isnil(t.tc) || t.tc.autofree_enabled() || t.tc.translated_files[t.cur_file]
+		if isnil(t.tc) || t.tc.autofree_mode || t.tc.translated_files[t.cur_file]
 			|| !t.bytes_loop_has_immutable_parameter(loop_id, source) {
 			return none
 		}

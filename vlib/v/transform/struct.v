@@ -1686,7 +1686,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 	// `n = T{...n, k: 1}` for a `mut n` keeps the fields that it does not set.
 	clone_base := (!is_pointer_type(base_type) || int(id) != t.self_update_assoc_node_id)
 		&& t.borrowed_projection_clone_required(base_id, t.trim_pointer_type(base_type))
-	cleanup_base := clone_base || (!isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+	cleanup_base := clone_base || (!isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree
 		&& (t.tc.ownership_assoc_base_moves_value(base_id) || t.assoc_base_is_new_value(base_id)))
 	// The assignment target itself is the base: its fields can be updated in
 	// place instead of copying the whole struct into a temporary.
@@ -1883,7 +1883,7 @@ fn (mut t Transformer) assoc_base_is_new_value(id NodeId) bool {
 // assoc_replacement_is_new_string is true for a value that reads strings, but keeps none of them:
 // a concatenation, or a call whose result has no part of an argument.
 fn (mut t Transformer) assoc_replacement_is_new_string(id NodeId) bool {
-	if !t.valid_node_id(id) || !t.tc.autofree_enabled() || t.cur_fn_manualfree { return false }
+	if !t.valid_node_id(id) || !t.tc.autofree_mode || t.cur_fn_manualfree { return false }
 	node := t.node_value(id)
 	if (node.kind == .paren && node.children_count == 1)
 		|| (node.kind == .or_expr && node.value in ['!', '?'] && node.children_count > 0) {

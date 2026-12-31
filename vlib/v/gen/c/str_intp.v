@@ -120,7 +120,7 @@ fn (mut g FlatGen) gen_string_join_parts(parts []flat.NodeId, interpolation bool
 }
 
 fn (g &FlatGen) autofree_string_join_parts() bool {
-	return !isnil(g.tc) && g.tc.autofree_enabled() && !g.cur_fn_manualfree
+	return !isnil(g.tc) && g.tc.autofree_mode && !g.cur_fn_manualfree
 }
 
 fn (g &FlatGen) string_join_part_is_owned(id flat.NodeId) bool {
