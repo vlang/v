@@ -1513,7 +1513,8 @@ GPU bool startup_call(Input b, uint i, bool storage) {
     if (t[i].kind != Name) return false;
     if (!storage && t[i+1].kind == '.' && t[i+2].kind == Name) i += 2;
     if (t[i+1].kind != '(') return false;
-    return t[i+2].kind == ')' || (!storage && (t[i+2].kind == StringLit || factory_end(b, i+2)));
+    return t[i+2].kind == ')' || (!storage &&
+           (t[i+2].kind == StringLit || t[i+2].kind == '[' || factory_end(b, i+2)));
 }
 
 GPU bool required_field(Input b, uint i) {
@@ -2314,8 +2315,8 @@ GPU_NOINLINE bool directive(Input b, LOCAL uint &i, LITERAL const char *text) {
     return true;
 }
 
-// Keep the root-relative path as a source span for the host. Both forms
-// require a prebuilt object. Neither accepts free-form linker arguments.
+// Keep the root-relative path as a source span for the host. Accept only
+// prebuilt link inputs, never free-form linker arguments.
 GPU_NOINLINE uint object_flag(Input b, LOCAL uint &i) {
     GLOBAL Token *t = b.tokens;
     uint target = i+2;
@@ -2364,7 +2365,8 @@ GPU_NOINLINE uint object_flag(Input b, LOCAL uint &i) {
     }
     if (end-component < 3 || b.src[end-2] != '.') return 2;
     uint suffix = b.src[end-1];
-    if (insert ? (end != line || suffix != 'h') : (suffix != 'o' && !(module_file && suffix == 'c')))
+    if (insert ? (end != line || suffix != 'h') :
+                 (suffix != 'o' && suffix != 'a' && !(module_file && suffix == 'c')))
         return 2;
     while (t[next].kind && t[next].start < end) next++;
     if (t[next].kind && t[next].start < line) return 2;
@@ -2805,6 +2807,7 @@ GPU void index_program(Input b) {
                 // are unnecessary for prebuilt native objects.
                 if (directive(b, i, "#flag -lpthread") ||
                     directive(b, i, "#flag -I @VEXEROOT/thirdparty/stdatomic/nix") ||
+                    directive(b, i, "#flag darwin -I @VEXEROOT/thirdparty/tcc/include") ||
                     directive(b, i, "#flag darwin -I@VEXEROOT/thirdparty/legacy/include/LegacySupport")) continue;
                 uint err = object_flag(b, i);
                 if (err) return fail(b, i, err);
@@ -3314,7 +3317,11 @@ GPU void index_program(Input b) {
                         // The expression worker checks arity, visibility and types.
                         while (t[i].kind != ')') {
                             if (t[i].kind == StringLit) i++;
-                            else {
+                            else if (t[i].kind == '[') {
+                                // Commas inside the literal belong to the array.
+                                uint err = template_group(b, i);
+                                if (err) return fail(b, i, err);
+                            } else {
                                 uint end = factory_end(b, i);
                                 if (!end) return fail(b, i, 3);
                                 i = end;

@@ -379,6 +379,27 @@ fn main() { println(C.linked_value()) }
 		linked := os.exec([second, '-o', 'flag', 'flag.c.v'])
 		assert linked.exit_code == 0, linked.output
 		assert os.exec(['./flag']).output.trim_space() == '123'
+		// Check FastC's actual conditional dependencies without requiring TCC.
+		fastc := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'fastc')
+		darwin := os.read_file(os.join_path(fastc, 'link_darwin.c.v'))!
+		preamble := darwin.all_after('import strings').all_before('const fastc_tcc_output_exe')
+		os.write_file('fastc.c.v', 'module main\n' + preamble + '\nfn main() {}')!
+		mut inputs := load_sources('fastc.c.v')!
+		compile(mut inputs)!
+		assert inputs.objects == [
+			os.join_path(@VMODROOT, 'thirdparty', 'tcc', 'lib', 'libtcc.a'),
+			os.join_path(fastc, 'libtcc_system_darwin.o'),
+		]
+		archived := os.exec(['xcrun', 'ar', 'rcs', 'fixture.a', 'vlib/os/execute_capture_nix.o'])
+		assert archived.exit_code == 0, archived.output
+		os.write_file('archive.c.v', 'module main
+#flag darwin @VEXEROOT/fixture.a
+fn C.linked_value() int
+fn main() { println(C.linked_value()) }
+')!
+		archive_link := os.exec([second, '-o', 'archive', 'archive.c.v'])
+		assert archive_link.exit_code == 0, archive_link.output
+		assert os.exec(['./archive']).output.trim_space() == '123'
 		os.write_file('module_flag.c.v', 'module main
 #flag @VMODROOT/vlib/os/execute_capture_nix.c
 fn C.linked_value() int
@@ -796,6 +817,8 @@ fn main() ! {
 			'fn consume(p &i64) {} fn wrong(p &u64) { consume(p) } fn main() {}',
 			'const C.memory_order_relaxed u32 fn main() {}',
 			'const C.unknown_memory_order i32 fn main() {}',
+			'module main\n#flag darwin @VEXEROOT/../bad.a\nfn main() {}',
+			'module main\n#flag darwin @VEXEROOT/input.a -flag\nfn main() {}',
 			'module main\n#flag darwin @VEXEROOT/../bad.o\nfn main() {}',
 			'module main\n#flag darwin @VEXEROOT/input.c\nfn main() {}',
 			'module main\n#flag darwin @VEXEROOT/input.o -flag\nfn main() {}',
@@ -920,7 +943,7 @@ fn main() ! {
 			'struct Box[T] {} fn make_box[T]() Box[T] { return Box[T]{} } fn main() { b := make_box[int]() }',
 			'struct Box[T] { x []T ] fn main() {}',
 			'const bits = 32 fn main() { println(u32(1) << bits) }',
-			'const bits = 1 fn main() { bits := 2 println(1 << bits) }',
+			'fn main() { bits := true println(1 << bits) }',
 			'fn id[T](x T) T { return x } fn main() { println(id[int](true)) }',
 			'fn id[T](x T) T { return x } fn main() { println(id(1)) }',
 			'fn id[T](x T) T { return x } fn main() { println(id[Missing](1)) }',
@@ -3760,6 +3783,84 @@ fn main() {
 			build(input, program + '.o') or { continue }
 			assert false, 'unexpectedly compiled ${invalid}'
 		}
+	}
+}
+
+fn test_metal_fastc_primitive_masks() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_masks_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'flat'))!
+		defer { os.rmdir_all(dir) or {} }
+		root := os.join_path(@VMODROOT, 'vlib', 'v')
+		src := os.read_file(os.join_path(root, 'gen', 'fastc', 'primitive_type_masks.v'))!
+		// Assign stable IDs in declaration order without bootstrapping the interner.
+		lines := os.read_lines(os.join_path(root, 'flat', 'source_types.c.v'))!
+		mut ids := ['module flat']
+		for line in lines {
+			if line.starts_with('pub const source_type_') && line.contains(' = source_type_id(') {
+				ids << line.all_before(' = ') + ' = u32(${ids.len})'
+			}
+		}
+		os.write_file(os.join_path(dir, 'flat', 'ids.v'), ids.join('\n'))!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'masks')
+		os.write_file(input, src.replace('module fastc', 'module main').replace('import v.flat',
+			'import flat') + '
+const fastc_type_unsigned_int = u32(30)
+fn main() {
+	println(fastc_scalar_type_mask.contains(flat.source_type_bool))
+	println(fastc_integer_type_mask.contains(flat.source_type_bool))
+	println(fastc_integer_type_mask.contains(fastc_type_unsigned_int))
+	println(fastc_plain_arithmetic_value_type(flat.source_type_f64))
+	println(fastc_plain_arithmetic_value_type(flat.source_type_string))
+	range_mask := fastc_primitive_type_mask([u32(74), u32(11), u32(15)])
+	println(range_mask.contains(u32(74)))
+	println(range_mask.contains(u32(10)))
+	println(range_mask.contains(u32(75)))
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\nfalse'
+		for invalid in ["[1, 'wrong']", "['wrong']", '[1, 2)', '[1, 2], [3]'] {
+			os.write_file(input, 'const bad = first(${invalid})
+fn first(xs []int) int { return xs[0] }
+fn main() { println(bad) }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_runtime_shifts() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_shifts_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'shifts')
+		os.write_file(input, 'module main
+const bits = 1
+fn show(n int) {
+	println(i64(-16) >> n)
+	println(i32(-16) >> n)
+	println(u64(1) << n)
+	println(u32(1) << n)
+}
+fn main() {
+	bits := 2
+	println(1 << bits)
+	show(3)
+	show(32)
+	show(64)
+	show(-1)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '4\n-2\n-2\n8\n8\n-1\n0\n4294967296\n0\n0\n0\n0\n0\n0\n0\n0\n0'
 	}
 }
 

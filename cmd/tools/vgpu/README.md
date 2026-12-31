@@ -155,10 +155,10 @@ build defines. Use explicit input files when other build selectors are needed.
   Mixed `int` and `i32` operations widen to `int`.
   Mixed `u32` and `u64` operations widen to `u64`.
   Arithmetic, bitwise `&`, `|`, `^` and `~`, comparisons, `!`, short-circuit `&&` and `||` work.
-  Use `|=` for bit masks. Shifts `<<` and `>>` take a count below the 32- or 64-bit width.
-  Use an integer literal or a constant in the same module defined by an integer literal.
-  A parenthesized difference such as `hash >> (64 - bits)` accepts a literal on the left
-  and either kind of count on the right. Signed right shifts extend the sign bit.
+  Use `|=` for bit masks. Shifts `<<` and `>>` accept local integer counts, including
+  `mask << (id - first)` and `hash >> (64 - bits)`. Negative runtime counts and counts
+  at least as large as the left operand's width yield zero. Signed right shifts extend the
+  sign bit. Literal counts and same-module integer literal constants must be in range.
 - `f32` and `f64` support casts, unary minus, `+`, `-`, `*`, `/` and comparisons.
   The GPU rounds decimal literals such as `0.5` and `1.25e-2` to the nearest binary value.
   The significand and any scaled numerator must fit in `u64`. The denominator can be
@@ -234,7 +234,8 @@ build defines. Use explicit input files when other build selectors are needed.
   even when the stored value is zero. A loop like `for key, value in items { ... }` visits
   entries in insertion order. Updating an existing key preserves its position.
 - Literal constants and arithmetic on numeric constants, including forward references
-  and imported constants. Integer constants can use `<<` with either kind of shift count.
+  and imported constants. For `<<` in an integer constant, use a literal count or a
+  same-module integer literal constant.
   Constant arrays accept integer expressions starting with a literal, `f64`, rune or string
   literals and local or imported string constants. Add `!` after the closing bracket for
   fixed literal arrays.
@@ -249,8 +250,8 @@ build defines. Use explicit input files when other build selectors are needed.
   The entry point builds these maps and
   references such as `const settings = &Settings{}` once.
   A constant may call a local or imported function returning one ordinary value.
-  Arguments can be string literals or calls with no arguments, as in
-  `make_key('builtin', 'map.set')` or `name_set(util.names())`.
+  Arguments can be string literals, array literals or calls with no arguments, as in
+  `make_key('builtin', 'map.set')`, `mask([flat.id_a, flat.id_b])` or `name_set(util.names())`.
   A string result can be compared with a string literal using `==` or `!=`.
   The generated entry point evaluates these calls once before `main`, ordering dependencies
   through direct calls. The dependency check includes calls in conditional branches.
@@ -472,18 +473,19 @@ build defines. Use explicit input files when other build selectors are needed.
   functions and types available without a qualifier in the importing file. Constants still
   need a module qualifier. The compiler checks unused selections for visibility and duplicates.
 - A directive such as `#flag darwin @VEXEROOT/vlib/os/execute_capture_nix.o` adds a prebuilt
-  object to the link. A direct `#flag @VEXEROOT/vlib/sync/thread_helper.o` applies on all
-  targets. The device selects `darwin` and `macos` flags and returns path spans alongside
+  object to the link. A path ending in `.a` selects a prebuilt static archive such as
+  FastC's Darwin `libtcc.a`. A direct `#flag @VEXEROOT/vlib/sync/thread_helper.o` applies on
+  all targets. The device selects `darwin` and `macos` flags and returns path spans alongside
   the Mach-O object. The bootstrap resolves paths under the V source root. The standalone
   compiler uses the current directory, as for `vlib`. Raw `.o` output omits these dependencies.
-  Direct `#flag @VMODROOT/...` dependencies accept `.o` and `.c` paths. A C source path
+  Direct `#flag @VMODROOT/...` dependencies accept `.o`, `.a` and `.c` paths. A C source path
   selects the adjacent prebuilt object, e.g. `run_signals_nix.c` selects `run_signals_nix.o`.
   A quoted `#insert "@VEXEROOT/path/name.h"` requires `path/name.o` to export the functions
   declared in V, except for the native cache binding below. The device only reads the path.
-  The include path for the Unix stdatomic helper has no effect on prebuilt objects.
+  The Unix stdatomic and Darwin TCC include paths have no effect on prebuilt inputs.
   The Darwin constants `C.memory_order_relaxed`, `C.memory_order_acquire` and
   `C.memory_order_release` are available as `i32` values.
-  Linking requires the objects to exist. The compiler does not build C sources for them.
+  Linking requires the objects and archives to exist. The compiler does not build C sources.
 - Explicit `fn C.name(...)` declarations accept named or unnamed parameters.
   C calls support up to 16 arguments including an optional `...int` or `...voidptr` tail.
   Darwin arm64 passes the first eight fixed arguments in registers. Additional fixed arguments

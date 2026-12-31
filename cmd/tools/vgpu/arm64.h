@@ -498,7 +498,20 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         if (pending.target != Str && c.type != Str && pending.target != c.type) return 18;
         pending.target = c.type = Str;
     }
-    if (op == Negate && float_type(c.type)) {
+    if (op == Append || op == ShiftRight) {
+        if (!signed_type(c.type) && !unsigned_type(c.type)) return 18;
+        pop_value(c, 1);
+        pop_value(c, 0);
+        c.type = pending.target;
+        bool wide = is_wide(c.type);
+        // LSLV, ASRV and LSRV mask the count. V returns zero for negative
+        // counts and counts at least as large as the left operand's width.
+        uint inst = op == Append ? 0x1ac12000 : signed_type(c.type) ? 0x1ac12800 : 0x1ac12400;
+        emit(c, (wide ? 0x80000000u : 0) | inst);
+        emit(c, 0xf100003f | ((wide ? 64u : 32u) << 10)); // cmp x1, #width
+        emit(c, 0x9a9f3000); // csel x0, x0, xzr, lo
+        narrow_integer(c, c.type);
+    } else if (op == Negate && float_type(c.type)) {
         pop_value(c, 0);
         emit(c, c.type == F64 ? 0xd2410000 : 0x52010000); // flip the IEEE sign bit
     } else if (op == Complement) {
@@ -3225,14 +3238,24 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             uint count = c.i+1;
             ulong amount = 0, from = 0;
             bool difference = t[count].kind == '(';
+            // Parse a local count with ordinary precedence, including
+            // (id - first) and (64 - bits). Locals shadow module constants.
+            uint first = count + uint(difference);
+            if (difference && t[first].kind == Number && t[first+1].kind == '-') first += 2;
+            if (t[first].kind == Name && lookup(c, first) >= 0) {
+                if (depth == 64) return 11;
+                ops[depth++] = Operator{k, c.type, 0};
+                operand = true;
+                c.i++;
+                continue;
+            }
             if (difference) {
                 // High-bit extraction, e.g. hash >> (64 - shard_bits).
                 if (t[count+1].kind != Number || t[count+2].kind != '-' || t[count+4].kind != ')' ||
                     !shift_literal(c.b, c.file, count+1, from)) return 18;
                 count += 3;
             }
-            if ((t[count].kind == Name && lookup(c, count) >= 0) ||
-                !shift_literal(c.b, c.file, count, amount)) return 18;
+            if (!shift_literal(c.b, c.file, count, amount)) return 18;
             if (difference) {
                 if (from < amount) return 18;
                 amount = from - amount;
