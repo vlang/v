@@ -198,8 +198,9 @@ It runs the compiler named by `VEXE` when that is set, and `v` from `PATH` other
 
 To skip tests that already passed, add `--cache` (or `--cache[=dir]` to pick a
 verdict directory). Only passing runs are stored, keyed by the compiler path and
-version, flags, seed and the full dependency cone of each test file; a failure
-always re-runs. Combine it with `--changed` to rebuild and re-run only what a
+version, flags, seed, test-execution environment switches and the full
+dependency cone of each test file; a failure always re-runs. Combine it with
+`--changed` to rebuild and re-run only what a
 change can reach:
 
 ```bash
