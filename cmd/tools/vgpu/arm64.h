@@ -3102,6 +3102,41 @@ GPU_NOINLINE uint timespec_local(LOCAL Builder &c, uint name, bool writable, int
     return c.error;
 }
 
+// Dynamic arrays allocate exactly len slots. A spare-capacity guard on the
+// same local is always false, including the short-circuited slice check.
+// The ordinary append path handles growth without exposing native V storage.
+GPU_NOINLINE bool fold_capacity_guard(LOCAL Builder &c, uint end) {
+    GLOBAL Token *t = c.b.tokens;
+    uint i = c.i;
+    bool hinted = word(c.b, i, "_likely_") || word(c.b, i, "_unlikely_");
+    if (hinted && t[i+1].kind == '(') i += 2;
+    if (i+7 >= end || t[i].kind != Name || t[i+1].kind != '.' || !word(c.b, i+2, "len") ||
+        t[i+3].kind != '<' || !same(c.b, i, i+4) || t[i+5].kind != '.' || !word(c.b, i+6, "cap"))
+        return false;
+    int slot = lookup(c, i);
+    if (slot < 0 || !array_type(c.types[slot]) || fixed_length(c.types[slot])) return false;
+    uint name = i;
+    i += 7;
+    if (t[i].kind == And) {
+        if (i+11 >= end || t[i+1].kind != '!' || !same(c.b, name, i+2) ||
+            t[i+3].kind != '.' || !word(c.b, i+4, "flags") || t[i+5].kind != '.' ||
+            !word(c.b, i+6, "has") || t[i+7].kind != '(' || t[i+8].kind != '.' ||
+            !word(c.b, i+9, "is_slice") || t[i+10].kind != ')') return false;
+        i += 11;
+    }
+    if (hinted && t[i++].kind != ')') return false;
+    if (t[i++].kind != '{') return false;
+    uint depth = 1;
+    while (i < end && depth) {
+        if (t[i].kind == '{') depth++;
+        if (t[i].kind == '}') depth--;
+        i++;
+    }
+    if (depth || word(c.b, i, "else")) return false;
+    c.i = i;
+    return true;
+}
+
 GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool noreturn) {
     GLOBAL Token *t = c.b.tokens;
     Block blocks[32];
@@ -3251,6 +3286,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             bool loop = word(c.b, c.i, "for");
             uint start = c.pc;
             c.i++;
+            if (!loop && fold_capacity_guard(c, end)) continue;
             if (loop && t[c.i].kind == Name && (word(c.b, c.i+1, "in") || t[c.i+1].kind == ',')) {
                 Block block = {0, 0, c.locals, true, false, 0};
                 uint err = iteration(c, block);

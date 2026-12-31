@@ -160,6 +160,9 @@ build defines. Use explicit input files when other build selectors are needed.
   declared alias for method lookup and the underlying integer width for arithmetic.
   Named byte arrays such as `type Builder = []u8` support conversion from `[]u8`,
   array operations and methods, including mutable receivers.
+  Dynamic arrays have no spare capacity. A standalone `if a.len < a.cap` branch is
+  unreachable, including the hinted capacity and slice guard in `strings.Builder`.
+  The compiler omits that branch and emits the ordinary append path.
   Enums count from zero unless a member specifies an integer literal or a local integer
   constant initialized with a literal. The next member continues from that value.
   Enum members may also use supported Darwin constants, including `C._IOFBF`, `C._IOLBF`

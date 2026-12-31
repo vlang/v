@@ -1897,6 +1897,36 @@ fn main() {
 	}
 }
 
+fn test_metal_capacity_guard_requires_the_same_dynamic_array() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_capacity_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, 'fn main() {
+	mut a := []u8{cap: 12}
+	if a.len < a.cap { println(1) }
+	a << 42
+	if _unlikely_(a.len < a.cap) { println(2) }
+	println(a[0])
+}')!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '42'
+		// Do not discard a live branch comparing different arrays.
+		os.write_file(input, 'fn main() {
+	a := []u8{}
+	b := [u8(1)]
+	if a.len < b.cap { unknown_name() }
+}')!
+		mut rejected := false
+		build(input, program + '.o') or { rejected = true }
+		assert rejected
+	}
+}
+
 fn test_metal_named_byte_array_methods() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_builder_${os.getpid()}')
