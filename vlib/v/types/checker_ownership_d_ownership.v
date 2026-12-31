@@ -16627,7 +16627,7 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	lhs_owned := tc.ownership_type_is_owned(lhs_type)
 	if rhs_name.len > 0 {
 		if returned_value_is_scalar_copy(lhs_type)
-			|| tc.ownership_copies_unloaned_address(rhs_name, lhs_type) {
+			|| tc.ownership_copies_unloaned_address(rhs_id, rhs_name, lhs_type) {
 			// A read of a scalar copies its value even when the source is borrowed.
 			st.owned_vars.delete(lhs_name)
 			st.owned_var_types.delete(lhs_name)
@@ -28691,15 +28691,27 @@ fn (mut tc TypeChecker) ownership_reject_global_move(name string, pos flat.NodeI
 // max_loan_storage_names bounds the storage names that one loan lookup follows.
 const max_loan_storage_names = 32
 
-// ownership_copies_unloaned_address reports whether reading `name` copies a `voidptr` or a
+// ownership_copies_unloaned_address reports whether reading `source_id`, named `name`, copies a `voidptr` or a
 // function value that holds no loan. Such a value owns nothing, so a borrow of the storage
 // around it does not matter. `x.data` with `x := &o.inner` can still hold the loan of
 // `o.inner.data`, so the lookup follows local references back to the storage they name.
-// A typed pointer is never exempt: its pointee can be released with the borrowed storage.
-fn (tc &TypeChecker) ownership_copies_unloaned_address(name string, typ Type) bool {
-	value_type := unalias_type(typ)
-	if value_type !is FnType && !is_voidptr_type(value_type) {
-		return false
+// A typed pointer is never exempt, even as the source of a `voidptr` target: its pointee can
+// be released with the borrowed storage.
+fn (tc &TypeChecker) ownership_copies_unloaned_address(source_id flat.NodeId, name string, target_type Type) bool {
+	// `name` ignores casts, so `voidptr(x.p)` must be judged by the type of `x.p`.
+	mut storage_id := source_id
+	for tc.valid_node_id(storage_id) {
+		node := tc.a.node(storage_id)
+		if node.kind !in [.paren, .expr_stmt, .cast_expr] || node.children_count == 0 {
+			break
+		}
+		storage_id = tc.a.child(node, 0)
+	}
+	for typ in [target_type, tc.resolve_type(storage_id)] {
+		value_type := unalias_type(typ)
+		if value_type !is FnType && !is_voidptr_type(value_type) {
+			return false
+		}
 	}
 	st := tc.ownership_state()
 	mut names := [name]

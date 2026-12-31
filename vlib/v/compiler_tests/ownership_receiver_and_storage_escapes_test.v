@@ -732,16 +732,24 @@ fn main() {}
 			'because it borrows',
 		]}
 	}
-	cases << OwnedStorageRejection{'struct Buf implements Drop { mut: p &u8 }
+	// The target type does not matter: `drop()` frees the pointee of the source.
+	for target_type, source in {
+		'&u8':     'x.p'
+		'voidptr': 'x.p'
+		'Handle':  'voidptr(x.p)'
+	} {
+		cases << OwnedStorageRejection{'struct Buf implements Drop { mut: p &u8 }
 fn (mut b Buf) drop() { unsafe { free(b.p) } }
-struct Keep { mut: p &u8 = unsafe { nil } }
+type Handle = voidptr
+struct Keep { mut: p ${target_type} = unsafe { nil } }
 fn escaped(mut keep Keep) {
 	b := Buf{p: unsafe { malloc(8) }}
 	x := &b
-	keep.p = x.p
+	keep.p = ${source}
 }
 fn main() { mut keep := Keep{}; escaped(mut keep) }
 ', ['cannot move `x.p` because it borrows `b.p`; attempted move to `keep.p`']}
+	}
 	cases << OwnedStorageRejection{owned_storage_map_source_fixture(true) + 'fn main() { _ = escaped() }\n', [
 		'cannot return a reference to local storage `source`',
 	]}
@@ -952,9 +960,14 @@ fn check_owned_storage_rejections(root string, cases []OwnedStorageRejection) ! 
 		mode := receiver_modes[index]
 		assert result.exit_code != 0, '${mode}: ${result.output}'
 		errors := receiver_errors_by_file(result.output)
+		// Report every accepted case, not only the first one.
+		mut accepted := []string{}
 		for i, case in cases {
 			messages := errors['storage_case_${i}.v']
-			assert case.expected.any(messages.contains(it)), '${mode}: ${case.fixture}\n${result.output}'
+			if !case.expected.any(messages.contains(it)) {
+				accepted << 'case ${i}, expected one of ${case.expected}:\n${case.fixture}'
+			}
 		}
+		assert accepted.len == 0, '${mode}: ${accepted.join('\n')}\n${result.output}'
 	}
 }
