@@ -100,7 +100,7 @@ fn (mut p Parser) parse_value_literal(is_const bool) !ValueNode {
 
 				if p.lexer.token.kind == TokenKind.name {
 					var_name := p.lexer.token.value
-					error('Unexpected variable ${var_name}')
+					return error('Unexpected variable ${var_name}')
 				} else {
 					// println('UNEXPECTED: parse_value_literal (dollar)')
 

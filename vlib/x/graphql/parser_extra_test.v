@@ -94,3 +94,50 @@ fn test_enum_reserved_names_apply_only_to_values() ! {
 		}
 	}
 }
+
+fn test_variable_in_const_value_is_an_error() ! {
+	for source in [
+		'type Q { a(x: Int = \$foo): Int }',
+		'type Q { a(x: [Int] = [\$foo]): Int }',
+		'type Q { a(x: In = { k: \$foo }): Int }',
+		'type Q @dir(x: \$foo) { a: Int }',
+	] {
+		if _ := parse(source, none) {
+			assert false, 'variable should not be allowed in constant value: ${source}'
+		} else {
+			assert err.msg().contains('Unexpected variable')
+			assert err.msg().contains('foo')
+			assert !err.msg().contains('Expected \$')
+		}
+	}
+
+	if _ := parse('query (\$v: Int = \$w) { a(x: \$v) }', none) {
+		assert false, 'variable should not be allowed as variable default value'
+	} else {
+		assert err.msg().contains('Unexpected variable')
+		assert err.msg().contains('w')
+		assert !err.msg().contains('Expected \$')
+	}
+
+	if _ := parse('type Q { a(x: Int = \$): Int }', none) {
+		assert false, 'bare dollar sign should not be allowed in constant value'
+	} else {
+		assert err.msg().contains('Unexpected token')
+	}
+
+	doc := parse('query (\$v: Int) { a(x: \$v, y: [\$v], z: { k: \$v }) @dir(w: \$v) }', none)!
+	op := doc.definitions[0] as OperationDefinitionNode
+	field := op.selection_set.selections[0] as FieldNode
+	args := field.arguments?
+	assert args.len == 3
+	assert args[0].value is VariableNode
+	assert (args[0].value as VariableNode).name.value == 'v'
+	assert args[1].value is ListValueNode
+	assert args[2].value is ObjectValueNode
+	assert field.directives.len == 1
+	assert field.directives[0].name.value == 'dir'
+	dir_args := field.directives[0].arguments?
+	assert dir_args.len == 1
+	assert dir_args[0].value is VariableNode
+	assert (dir_args[0].value as VariableNode).name.value == 'v'
+}
