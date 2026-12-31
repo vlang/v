@@ -4982,6 +4982,49 @@ fn main() {
 	}
 }
 
+fn test_metal_integer_alias_field_defaults() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_alias_defaults_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'flat'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat
+pub struct Node {}
+pub type NodeId = i32
+pub fn (id NodeId) number() int { return int(id) }
+type Hidden = i32
+')!
+		channel := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'ssa', 'native_channel.v'))!
+		header := 'module main\nimport flat\ntype Index = i32\n' +
+			source_block(channel, 'struct NativeSelectCase {')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'defaults')
+		os.write_file(input, header + '
+struct Defaults {
+	first Index = Index(-2147483648)
+	last Index = Index(7)
+}
+fn main() {
+	branch := NativeSelectCase{body_start: 3}
+	println(branch.lhs_id.number())
+	println(branch.body_start)
+	d := Defaults{}
+	println(d.first)
+	println(d.last)
+}')!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '-1\n3\n-2147483648\n7'
+		for invalid in ['flat.Hidden(1)', 'flat.Unknown(1)', 'Index(1)', 'flat.NodeId(2147483648)',
+			'flat.NodeId(-2147483649)', 'flat.NodeId(1, 2)'] {
+			os.write_file(input, header +
+				'struct Bad { id flat.NodeId = ${invalid} }\nfn main() { b := Bad{} println(b.id) }')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_integer_alias_map_keys() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_alias_keys_${os.getpid()}')

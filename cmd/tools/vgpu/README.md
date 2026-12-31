@@ -310,6 +310,8 @@ build defines. Use explicit input files when other build selectors are needed.
   share a single startup slot for its value.
   Integer fields accept local or imported constants of the same type as defaults,
   including aliases such as `expected_expr_node flat.NodeId = flat.empty_node`.
+  An integer alias field can also use a literal converted to that alias, as in
+  `lhs_id flat.NodeId = flat.NodeId(-1)`.
   Floating-point fields accept decimal literals, including negative values. Callback fields
   accept local or imported functions with matching signatures as defaults.
   Field defaults may call a zero-argument function in the same or an imported module.

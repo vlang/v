@@ -4464,6 +4464,12 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             uint err = expression(c, false, false, 1, type);
             if (err) return err;
             if (c.i != next || !assignable(c.b, type, c.type)) return 18;
+        } else if (next != c.i && integer_alias(type) && c.b.tokens[next-1].kind == ')') {
+            uint name = c.i+1;
+            if (named_decl(c.b, name, f.file) != (type & 65535)) return 18;
+            c.i = next-2;
+            uint err = numeric_literal(c, type, c.b.tokens[c.i-1].kind == '-');
+            if (err) return err;
         } else if (next != c.i && enum_type(type)) {
             c.i += 2;
             uint err = enum_member(c, type);
