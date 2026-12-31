@@ -6,6 +6,26 @@ $if ownership ? {
 	import v.pref
 }
 
+fn test_destruction_cache_is_limited_to_checked_bodies() {
+	$if ownership ? {
+		mut a := flat.FlatAst.new()
+		mut tc := TypeChecker.new(&a)
+		tc.ownership = new_ownership_state()
+		typ := Type(OptionType{ base_type: &Type(String{}) })
+		assert tc.ownership_type_requires_destruction(typ)
+		assert tc.ownership.destruction_requirements.len == 0
+		tc.ownership.frames << OwnershipFrame{}
+		assert tc.ownership_type_requires_destruction(String{})
+		assert tc.ownership.destruction_requirements.len == 0
+		assert tc.ownership_type_requires_destruction(typ)
+		assert tc.ownership.destruction_requirements.len == 1
+		worker := tc.fork_for_parallel_transform(&a)
+		assert worker.ownership_type_requires_destruction(typ)
+		assert worker.ownership.destruction_requirements.len == 0
+		assert tc.ownership.destruction_requirements.len == 1
+	}
+}
+
 fn test_ownership_prescan_reports_exhaustion_without_a_source_position() {
 	$if ownership ? {
 		for returns in [false, true] {
