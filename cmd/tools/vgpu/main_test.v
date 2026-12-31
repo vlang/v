@@ -472,6 +472,91 @@ fn main() {
 	}
 }
 
+fn test_metal_selective_imports_are_file_local() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_selective_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'lib', 'maths'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.mkdir(os.join_path(dir, 'after'))!
+		os.mkdir(os.join_path(dir, 'wrapper'))!
+		os.write_file(os.join_path(dir, 'lib', 'maths', 'calc.v'), 'module maths
+
+pub struct Entry {
+pub:
+	value int
+}
+
+pub enum Kind {
+	low
+	high
+}
+
+pub type Count = i32
+pub fn add(x int) int { return x + 3 }
+pub fn twice(x int) int { return x * 2 }
+pub fn identity[T](x T) T { return x }
+pub const base = 5
+fn hidden() int { return 0 }
+')!
+		os.write_file(os.join_path(dir, 'after', 'after.v'), 'module after
+fn init() { println(11) }
+pub fn result() int { return 4 }
+')!
+		os.write_file(os.join_path(dir, 'wrapper', 'wrapper.v'), 'module wrapper
+import lib.maths { add, twice, Entry, Kind, Count, identity, }
+import after
+fn init() { println(12) }
+fn value(e Entry) int { return e.value }
+pub fn total() int {
+	item := Entry{value: twice(add(maths.base))}
+	println(Kind.high == maths.Kind.high)
+	println(identity[int](19))
+	println(int(Count(9)))
+	return value(item) + after.result()
+}
+')!
+		file := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(file, 'module main
+import wrapper { total }
+import lib.maths { add }
+fn main() {
+	println(total())
+	println(maths.twice(add(1)))
+}
+')!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '11\n12\ntrue\n19\n9\n20\n8'
+		os.write_file(os.join_path(dir, 'other.v'), 'module main\nfn other() int { return add(0) }')!
+		mut rejected := false
+		build(dir, program + '.o') or {
+			assert err.msg().contains('unknown name'), err.msg()
+			rejected = true
+		}
+		assert rejected
+		for source, diagnostic in {
+			'import lib.maths { hidden }':                                       'unknown name'
+			'import lib.maths { missing }':                                      'unknown name'
+			'import lib.maths { base }':                                         'unknown name'
+			'import lib.maths { add, add }':                                     'duplicate function'
+			'import lib.maths { add }\nfn add() {}':                             'duplicate function'
+			'import lib.maths { }':                                              'invalid module or function declaration'
+			'import lib.maths { add twice }':                                    'invalid module or function declaration'
+			'import lib.maths { add':                                            'invalid module or function declaration'
+			'import lib.maths { add }\nimport after\nfn bad() { after.add(1) }': 'unknown name'
+		} {
+			os.write_file(file, 'module main\n${source}\nfn main() {}')!
+			build(file, program + '.o') or {
+				assert err.msg().contains(diagnostic), '${source} gave ${err}'
+				continue
+			}
+			assert false, 'accepted ${source}'
+		}
+	}
+}
+
 // Exercise compiler code as checked in, including its original signatures and bodies.
 fn launcher_function(file string, name string) !string {
 	return source_block(os.read_file(os.join_path(@VMODROOT, 'cmd', 'v', file))!, 'fn ${name}(')

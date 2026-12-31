@@ -336,6 +336,9 @@ build defines. Use explicit input files when other build selectors are needed.
   the working directory for the standalone compiler). Imported files must declare the
   module named by the final path component. An alias such as `import lib.maths as numbers`
   changes the qualifier in that file to `numbers` and preserves the module identity.
+  A selective import such as `import lib.maths { product, Entry }` also makes those public
+  functions and types available without a qualifier in the importing file. Constants still
+  need a module qualifier. The compiler checks unused selections for visibility and duplicates.
 - A directive such as `#flag darwin @VEXEROOT/vlib/os/execute_capture_nix.o` adds a prebuilt
   object to the link. A direct `#flag @VEXEROOT/vlib/sync/thread_helper.o` applies on all
   targets. The device selects `darwin` and `macos` flags and returns path spans alongside
@@ -440,10 +443,11 @@ The V driver reads files and passes the bytes and offsets to Metal. The Objectiv
 compiles the compute kernels at runtime and submits five ordered dispatches.
 
 1. One worker per file tokenizes its byte range and selects active declarations.
-2. A single worker reserves type identities, resolves imports and constant dependencies,
+2. A single worker resolves imports and stores module IDs in the unused code space of import
+   tokens. Missing imports request a path by source span. The host appends files and resubmits.
+   Once all imports resolve, the worker reserves type identities, resolves constant dependencies
    and indexes signatures and body spans. It reuses the object buffer for the name table.
    Explicit generic calls reserve one body worker per declaration and concrete type.
-   Missing imports request a path by source span. The host appends the files and resubmits.
 3. One worker per function parses statements, resolves locals and calls, and emits arm64
    instructions. The expression parser uses an explicit operator stack.
 4. A single worker keeps generic instances referenced by emitted calls, computes text and

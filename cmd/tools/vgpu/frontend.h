@@ -308,15 +308,36 @@ GPU uint imported_module(Input b, uint first) {
     return 0;
 }
 
-GPU uint qualifier_module(Input b, uint file, Token qualifier) {
+// Imports never emit instructions. Keep their resolved paths and file-local
+// selections in the unused code range of the corresponding source tokens.
+enum ImportWord { ImportNext, ImportModule, ImportQualifier, ImportSelections };
+GPU GLOBAL uint *import_info(Input b, uint i) {
+    return b.code + b.tokens[i].start * 8;
+}
+
+GPU uint imports_begin(Input b, uint file) {
     uint i = b.files[file];
     if (has_globals(b, i)) i += 4;
-    if (word(b, i, "module")) i += 2;
-    while (word(b, i, "import")) {
-        uint last = import_qualifier(b, import_end(b, i+1));
-        if (same_name(b, qualifier, last)) return imported_module(b, i+1);
-        i = last+1;
+    return word(b, i, "module") ? i+2 : i;
+}
+
+GPU_NOINLINE uint qualifier_module(Input b, uint file, Token qualifier) {
+    for (uint i = imports_begin(b, file); word(b, i, "import"); ) {
+        GLOBAL uint *info = import_info(b, i);
+        if (same_name(b, qualifier, info[ImportQualifier])) return info[ImportModule];
+        i = info[ImportNext];
     }
+    return 0;
+}
+
+GPU uint first_selection(Input b, uint file) {
+    uint i = imports_begin(b, file);
+    return word(b, i, "import") ? import_info(b, i)[ImportSelections] : 0;
+}
+
+GPU_NOINLINE uint selected_module(Input b, uint file, uint name) {
+    for (uint i = first_selection(b, file); i; i = import_info(b, i)[ImportNext])
+        if (same(b, name, i)) return import_info(b, i)[ImportModule];
     return 0;
 }
 
@@ -568,6 +589,14 @@ GPU uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const 
 
 GPU uint function_slot(Input b, uint name, uint mod, bool external) {
     return function_slot(b, b.tokens[name], mod, external);
+}
+
+// A qualified lookup must never fall back to a selection from another module.
+GPU_NOINLINE uint visible_slot(Input b, uint file, uint name, uint mod, bool qualified) {
+    uint slot = function_slot(b, name, mod, false);
+    if (qualified || slot == table_size(b) || b.object[slot]) return slot;
+    uint selected = selected_module(b, file, name);
+    return selected ? function_slot(b, name, selected, false) : slot;
 }
 
 GPU uint integer_type(Input b, uint i) {
@@ -896,7 +925,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
             if (!mod) { i = start; return Void; }
             i += 2;
         }
-        uint slot = function_slot(b, i, mod, false);
+        uint slot = visible_slot(b, file, i, mod, qualified);
         if (slot < table_size(b) && b.object[slot]) {
             uint index = b.object[slot]-1;
             if (index >= b.state->count) { i = start; return Void; }
@@ -1277,7 +1306,7 @@ GPU_NOINLINE void reserve_records(Input b) {
             bool qualified = i >= start+2 && t[i-1].kind == '.';
             uint mod = qualified ? qualifier_module(b, file, i-2) : file_module(b, file);
             if (qualified && !mod) continue;
-            uint slot = function_slot(b, i, mod, false);
+            uint slot = visible_slot(b, file, i, mod, qualified);
             if (slot == table_size(b) || !b.object[slot]) continue;
             GLOBAL Function &decl = b.functions[b.object[slot]-1];
             if (decl.kind != RecordTemplate || type_arguments(b, decl.name) != width ||
@@ -1509,7 +1538,7 @@ GPU_NOINLINE void resolve_constants(Input b) {
                     if (!mod) return fail(b, i, 9);
                     i += 2;
                 }
-                uint slot = function_slot(b, i, mod, false);
+                uint slot = visible_slot(b, f.file, i, mod, qualified);
                 if (slot == table_size(b) || !b.object[slot]) return fail(b, i, 9);
                 uint target = b.object[slot]-1;
                 Function dep = b.functions[target];
@@ -1807,7 +1836,8 @@ GPU_NOINLINE void specialize_calls(Input b, uint templates) {
             uint type = scalar_argument(b, argument);
             if (!type) continue;
             bool qualified = i >= caller.body+2 && t[i-1].kind == '.';
-            uint mod = qualified ? qualifier_module(b, caller.file, i-2) : file_module(b, caller.file);
+            uint mod = qualified ? qualifier_module(b, caller.file, i-2) : selected_module(b, caller.file, i);
+            if (!qualified && !mod) mod = file_module(b, caller.file);
             for (uint p = templates; p; p = b.functions[p-1].pos) {
                 GLOBAL Function &decl = b.functions[p-1];
                 if (!same(b, i, decl.name)) continue;
@@ -1991,18 +2021,11 @@ GPU_NOINLINE void index_record_template(Input b, Function f, uint id, LOCAL uint
     i = end;
 }
 
-// Resolve signatures before launching body workers, including forward calls.
-GPU void index_program(Input b) {
-    bool address_constants = false;
+// Finish file discovery before reserving declarations. A missing import
+// only needs its path span and identity for the host to append more files.
+GPU_NOINLINE void index_imports(Input b, LOCAL bool &selections) {
     GLOBAL Token *t = b.tokens;
     GLOBAL State &st = *b.state;
-    st.entry = st.capacity;
-    uint initializers = 0, templates = 0, embeddings = 0;
-    uint signal_id = 0;
-    uint next_symbol = BuiltinSymbols; // fixed symbols in layout_macho
-    for (uint slot = 0; slot < table_size(b); slot++) b.object[slot] = 0;
-    declare_types(b);
-    if (st.error) return;
     for (uint file = 0; file < st.file_count; file++) {
         uint i = b.files[file];
         bool globals = has_globals(b, i);
@@ -2014,22 +2037,84 @@ GPU void index_program(Input b) {
                 return fail(b, i+1, 2);
             i += 2;
         } else if (mod) return fail(b, i, 2);
+        uint head = i;
         while (word(b, i, "import")) {
+            GLOBAL uint *info = import_info(b, i);
+            if (i == head) info[ImportSelections] = 0;
             uint first = ++i;
             if (t[first].kind != Name) return fail(b, first, 2);
             uint last = import_end(b, first);
             i = import_qualifier(b, last);
             if (t[i].kind != Name || word(b, i, "import") || word(b, i, "fn"))
                 return fail(b, i, 2);
-            i++;
-            if (!imported_module(b, first)) {
+            info[ImportQualifier] = i++;
+            uint imported = imported_module(b, first);
+            if (!imported) {
                 // Request only file I/O from the host. No object is returned
                 // until all dependencies have been loaded and resolved.
                 st.size = t[last].end - t[first].start;
                 st.count = first;
                 return fail(b, first, 16);
             }
+            info[ImportModule] = imported;
+            if (t[i].kind == '{') {
+                selections = true;
+                i++;
+                for (;;) {
+                    if (t[i].kind != Name) return fail(b, i, 2);
+                    if (selected_module(b, file, i)) return fail(b, i, 4);
+                    GLOBAL uint *item = import_info(b, i);
+                    item[ImportModule] = imported;
+                    item[ImportNext] = import_info(b, head)[ImportSelections];
+                    import_info(b, head)[ImportSelections] = i++;
+                    if (t[i].kind != ',') break;
+                    i++;
+                    if (t[i].kind == '}') break;
+                }
+                if (t[i].kind != '}') return fail(b, i, 2);
+                i++;
+            }
+            info[ImportNext] = i;
         }
+    }
+}
+
+// Check even unused selections once declarations in every module are known.
+GPU_NOINLINE void validate_selections(Input b) {
+    for (uint file = 0; file < b.state->file_count; file++) {
+        for (uint i = first_selection(b, file); i; i = import_info(b, i)[ImportNext]) {
+            uint mod = import_info(b, i)[ImportModule];
+            uint slot = function_slot(b, i, mod, false);
+            if (slot == table_size(b) || !b.object[slot]) return fail(b, i, 9);
+            Function f = b.functions[b.object[slot]-1];
+            if (!is_exported(f) || f.kind == ConstantDecl || f.kind == StartupDecl ||
+                f.kind == ModuleInit) return fail(b, i, 9);
+            slot = function_slot(b, i, file_module(b, file), false);
+            if (slot < table_size(b) && b.object[slot]) return fail(b, i, 4);
+        }
+    }
+}
+
+// Resolve signatures before launching body workers, including forward calls.
+GPU void index_program(Input b) {
+    bool address_constants = false;
+    GLOBAL Token *t = b.tokens;
+    GLOBAL State &st = *b.state;
+    st.entry = st.capacity;
+    bool selections = false;
+    index_imports(b, selections);
+    if (st.error) return;
+    uint initializers = 0, templates = 0, embeddings = 0;
+    uint signal_id = 0;
+    uint next_symbol = BuiltinSymbols; // fixed symbols in layout_macho
+    for (uint slot = 0; slot < table_size(b); slot++) b.object[slot] = 0;
+    declare_types(b);
+    if (st.error) return;
+    for (uint file = 0; file < st.file_count; file++) {
+        uint i = imports_begin(b, file);
+        bool globals = has_globals(b, b.files[file]);
+        uint mod = file_module(b, file);
+        while (word(b, i, "import")) i = import_info(b, i)[ImportNext];
         while (t[i].kind) {
             if (t[i].kind == Bad) return fail(b, i, 1);
             bool signal_binding = t[i].kind == '#' && word(b, i+1, "define") &&
@@ -2787,6 +2872,10 @@ GPU void index_program(Input b) {
         }
     }
     if (st.entry == st.capacity) return fail(b, 0, 5);
+    if (selections) {
+        validate_selections(b);
+        if (st.error) return;
+    }
     // A named callback can be declared after the binding, in another file.
     if (signal_id) {
         GLOBAL Function &f = b.functions[signal_id-1];
@@ -2837,7 +2926,8 @@ GPU void index_program(Input b) {
             uint imported = !external && t[name+1].kind == '.' ? qualifier_module(b, f.file, name) : 0;
             if (imported) mod = imported;
             if (external || imported) name += 2;
-            uint slot = function_slot(b, name, mod, external);
+            uint slot = external ? function_slot(b, name, mod, true) :
+                        visible_slot(b, f.file, name, mod, imported != 0);
             if (slot == table_size(b) || !b.object[slot]) return fail(b, name, 9);
             Function target = b.functions[b.object[slot]-1];
             if (imported && !is_exported(target)) return fail(b, name, 9);

@@ -1851,7 +1851,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     c.i += 2;
                 }
                 if (t[c.i].kind != Name || t[c.i+1].kind != '(') return 8;
-                uint slot = function_slot(c.b, c.i, mod, false);
+                uint slot = visible_slot(c.b, c.file, c.i, mod, qualified);
                 if (slot == table_size(c.b) || !c.b.object[slot]) return 9;
                 uint id = c.b.object[slot]-1;
                 Function fn = c.b.functions[id];
@@ -2241,7 +2241,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint err = enum_member(c, type);
                 if (err) return err;
             } else if (k == Name && (qualified || lookup(c, c.i) < 0)) {
-                uint slot = function_slot(c.b, c.i, mod, external);
+                uint slot = external ? function_slot(c.b, c.i, mod, true) :
+                            visible_slot(c.b, c.file, c.i, mod, qualified);
                 if (slot == table_size(c.b) || !c.b.object[slot]) {
                     if (qualified || !word(c.b, c.i, "ChanState") || !qualified_name(c.b, c.i)) return 9;
                     c.i += 2;
@@ -2254,6 +2255,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 }
                 uint fn = concrete_function(c, c.b.object[slot]-1, c.i);
                 if (fn == c.b.state->capacity) return 10;
+                // Selected types obey the same construction and visibility rules.
+                if (!external && file_module(c.b, c.b.functions[fn].file) != file_module(c.b, c.file))
+                    qualified = true;
                 if (qualified && !external && !is_exported(c.b.functions[fn])) return 9;
                 if (c.b.functions[fn].kind == StructDecl && t[c.i+1].kind == '.' &&
                     t[c.i+2].kind == Name && t[c.i+3].kind == '(') {
