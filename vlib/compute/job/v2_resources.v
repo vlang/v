@@ -185,6 +185,7 @@ mut:
 	set_uniform(name string, data []u8) !
 	set_fence(name string) !
 	wait_fence(name string) !
+	set_ring_offset(name string, offset int) !
 }
 
 // byte_size returns the number of bytes one texel of `format` occupies.

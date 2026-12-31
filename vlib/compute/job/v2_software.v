@@ -19,6 +19,7 @@ mut:
 	samplers     map[int]SamplerSpec
 	uniforms     map[string][]u8
 	fences       map[string]bool
+	ring_offsets map[string]int
 	next_texture int
 	next_sampler int
 	// pass_delay_ms is an optional test hook: when positive, launch_pass
@@ -36,6 +37,7 @@ pub fn new_software_job_backend_v2() &SoftwareJobBackendV2 {
 		samplers:           map[int]SamplerSpec{}
 		uniforms:           map[string][]u8{}
 		fences:             map[string]bool{}
+		ring_offsets:       map[string]int{}
 		next_texture:       1
 		next_sampler:       1
 	}
@@ -125,6 +127,15 @@ pub fn (b &SoftwareJobBackendV2) wait_fence(name string) ! {
 	}
 }
 
+// set_ring_offset records the active ring-buffer offset of `name` for the
+// current frame so pass execution reads and writes the same slot as uploads.
+pub fn (mut b SoftwareJobBackendV2) set_ring_offset(name string, offset int) ! {
+	if offset < 0 {
+		return error('job: ring offset for ${name} is negative: ${offset}')
+	}
+	b.ring_offsets[name] = offset
+}
+
 // close drops every host-memory buffer, texture, sampler, uniform and fence.
 pub fn (mut b SoftwareJobBackendV2) close() ! {
 	b.SoftwareJobBackend.close()!
@@ -132,4 +143,5 @@ pub fn (mut b SoftwareJobBackendV2) close() ! {
 	b.samplers.clear()
 	b.uniforms.clear()
 	b.fences.clear()
+	b.ring_offsets.clear()
 }

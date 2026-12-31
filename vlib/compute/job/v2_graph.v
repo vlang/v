@@ -160,7 +160,9 @@ fn (mut f JobFuture) fail(message string) {
 	f.state.err = message
 	f.state.done <- true
 	for fence in f.fences {
-		fence.done <- true
+		// A pass that already completed may have an unread fence token;
+		// blocking here would deadlock the worker on a later failure.
+		fence.done.try_push(true)
 	}
 }
 
@@ -195,6 +197,12 @@ fn allocate_v2_resources(backend JobBackendV2, meta JobMetadataV2,
 		texture_ids: map[string]int{}
 		sampler_ids: map[string]int{}
 	}
+	mut ready := false
+	defer {
+		if !ready {
+			release_v2_resources(backend, meta, res)
+		}
+	}
 	for spec in meta.buffers {
 		res.buffer_ids[spec.name] = b.create_buffer(int(spec.size), spec.usage)!
 	}
@@ -219,6 +227,7 @@ fn allocate_v2_resources(backend JobBackendV2, meta JobMetadataV2,
 			b.write_texture(res.texture_ids[spec.name], 0, inputs[spec.name])!
 		}
 	}
+	ready = true
 	return res
 }
 

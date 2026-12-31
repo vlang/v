@@ -88,6 +88,9 @@ fn test_text_pipeline_end_to_end() ! {
 	}, NullResolver{})!
 	r2 := f2.wait()!
 	assert r2.buffers['color_out'][0] == 72
+	// Each frame's shape pass wrote glyph ids into its own ring slot.
+	assert r2.buffers['glyph_ids'][0] == 65
+	assert r2.buffers['glyph_ids'][4 * 4 * 4] == 65
 	device.end_session(mut session)!
 }
 

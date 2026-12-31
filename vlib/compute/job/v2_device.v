@@ -94,6 +94,13 @@ pub fn (mut d JobDeviceV2) submit_frame(mut session JobSession, frame FrameInput
 		future.fail(err.msg())
 		return *future
 	}
+	for stream in session.meta.streams {
+		offset := slot_offset(session.frame, stream.ring_slots, stream.stride)
+		d.backend.set_ring_offset(stream.buffer, offset) or {
+			future.fail(err.msg())
+			return *future
+		}
+	}
 	session.frame++
 	go run_v2_session_worker(d.backend, session.meta, session.order, session.resources,
 		resolver, future)

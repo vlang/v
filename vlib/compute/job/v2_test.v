@@ -276,6 +276,35 @@ fn (r HintResolver) resolve_with_hint(request HostRequestV2) !JobInputV2 {
 	}
 }
 
+// test_failure_after_completed_fence ensures a later pass failure does not
+// deadlock trying to signal an already-completed pass fence.
+fn test_failure_after_completed_fence() ! {
+	mut backend := &FailSecondPassBackend{
+		SoftwareJobBackendV2: *new_software_job_backend_v2()
+	}
+	mut device := new_job_device_v2(backend)
+	meta := text_dag_metadata('fail_second', 2)
+	fut := device.run_async(meta, map[string][]u8{}, NullResolver{})!
+	if _ := fut.wait() {
+		assert false, 'expected failure from second pass'
+	}
+	// A failure must release every remaining pass fence, not block on
+	// already-completed ones.
+	fut.wait_pass(2)!
+}
+
+struct FailSecondPassBackend {
+	SoftwareJobBackendV2
+}
+
+fn (mut b FailSecondPassBackend) launch_pass(job_id int, pass_index int,
+	bindings []PassBinding, threads []u32) !JobStep {
+	if pass_index == 1 {
+		return JobStep{ kind: .failed, message: 'second pass failed' }
+	}
+	return b.SoftwareJobBackendV2.launch_pass(job_id, pass_index, bindings, threads)
+}
+
 // test_graph_topology covers Phase F DAG ordering, readiness frontier,
 // cycle detection and backend fence enforcement.
 fn test_graph_topology() ! {
