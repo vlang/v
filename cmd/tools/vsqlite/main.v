@@ -351,8 +351,88 @@ fn (mut app App) read_file_repl(path string) bool {
 	return ok
 }
 
+struct DotCmdArg {
+	value string
+	raw   string
+}
+
+// Split a dot command on ASCII whitespace while respecting single and double quotes at token start.
+// Inside double quotes, only \" and \\ are unescaped so Windows paths stay intact.
+fn split_dot_cmd_args(cmd string) ![]DotCmdArg {
+	mut args := []DotCmdArg{}
+	mut cur := []u8{}
+	mut quote := u8(0)
+	mut in_arg := false
+	mut start := 0
+	for i := 0; i < cmd.len; i++ {
+		c := cmd[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			} else if quote == `"` && c == `\\` && i + 1 < cmd.len && cmd[i + 1] in [
+				`"`,
+				`\\`,
+			] {
+				i++
+				cur << cmd[i]
+			} else {
+				cur << c
+			}
+			continue
+		}
+		if c in [` `, `\t`, `\r`, `\n`] {
+			if in_arg {
+				args << DotCmdArg{
+					value: cur.bytestr()
+					raw:   cmd[start..i]
+				}
+				cur.clear()
+				in_arg = false
+			}
+			continue
+		}
+		if !in_arg {
+			in_arg = true
+			start = i
+			if c in [`"`, `'`] {
+				quote = c
+				continue
+			}
+		}
+		cur << c
+	}
+	if quote != 0 {
+		return error('unclosed quote in dot command')
+	}
+	if in_arg {
+		args << DotCmdArg{
+			value: cur.bytestr()
+			raw:   cmd[start..]
+		}
+	}
+	return args
+}
+
 fn (mut app App) dot_cmd(cmd string) bool {
-	parts := cmd.split(' ').filter(it != '')
+	raw_parts := cmd.split_any(' \t\r\n').filter(it != '')
+	if raw_parts.len == 0 {
+		return false
+	}
+	args := if raw_parts[0] in ['.explain', '.print', '.shell', '.system'] {
+		raw_parts.map(DotCmdArg{
+			value: it
+			raw:   it
+		})
+	} else {
+		split_dot_cmd_args(cmd) or {
+			eprintln('Error: ${err}')
+			return false
+		}
+	}
+	if args.len == 0 {
+		return false
+	}
+	parts := args.map(it.value)
 	match parts[0] {
 		'.help' {
 			println(help_text)
@@ -409,8 +489,8 @@ fn (mut app App) dot_cmd(cmd string) bool {
 				}
 				'insert' {
 					app.mode = .insert
-					if parts.len > 2 {
-						app.insert_table = parts[2]
+					if args.len > 2 {
+						app.insert_table = args[2].raw
 					}
 				}
 				'quote' {
@@ -543,7 +623,7 @@ fn (mut app App) dot_cmd(cmd string) bool {
 				eprintln('Usage: .import <file> <table>')
 				return false
 			}
-			return app.import_csv(parts[1], parts[2])
+			return app.import_csv(parts[1], args[2].raw)
 		}
 		'.export' {
 			if parts.len < 2 {
