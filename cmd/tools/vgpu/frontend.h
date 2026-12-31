@@ -353,7 +353,7 @@ GPU uint file_tag(Input b, uint file) {
 // Opaque inputs carry the requesting '$' token instead of a module ID.
 // A paired .c.v input points to the earlier .v file instead of a module.
 // Both file indices and token indices fit below bit 29 (32 MiB input cap).
-enum { EmbedTag = 0x40000000u, PairedTag = 0x20000000u, NeedEmbed = 23, NeedRevision = 24 };
+enum { EmbedTag = 0x40000000u, PairedTag = 0x20000000u, NeedEmbed = 23, NeedRevision = 24, NeedCase = 25 };
 GPU uint file_module(Input b, uint file) {
     uint tag = file_tag(b, file);
     if (tag & PairedTag) return file_tag(b, tag & (PairedTag-1));

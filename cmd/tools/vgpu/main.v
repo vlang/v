@@ -172,6 +172,12 @@ fn compile(mut batch Batch) ![]u8 {
 			start := binary.little_endian_u32_at(job.object, pos)
 			length := binary.little_endian_u32_at(job.object, pos + 4)
 			id := binary.little_endian_u32_at(job.object, pos + 8)
+			// A case conversion requests the builtin table and its V helpers together.
+			if length == 0 && count == 1 && id == source_size + 1 {
+				batch.append_file(os.join_path(@VMODROOT, 'vlib', 'builtin', 'rune_map.v'), id)!
+				batch.append_file(os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu', 'builtin', 'case.v'), id)!
+				continue
+			}
 			if id == 0 || id >= source_size || start >= source_size || length > source_size - start {
 				return error('invalid import span returned by GPU')
 			}

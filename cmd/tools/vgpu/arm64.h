@@ -1959,6 +1959,28 @@ GPU_NOINLINE void trim_space(LOCAL Builder &c) {
     emit(c, Push);
 }
 
+// The implicit module uses its own module name token as its identity.
+// Ordinary module IDs refer to import tokens in earlier files.
+GPU_NOINLINE uint change_case(LOCAL Builder &c, bool lower) {
+    Input b = c.b;
+    for (uint file = b.state->file_count; file > 0; file--) {
+        uint mod = b.files[file-1]+1;
+        if (file_tag(b, file-1) != mod) continue;
+        uint slot = function_slot(b, Token{}, mod, false,
+                                  c.type == Str ? "vgpu_string_case" : "vgpu_rune_case");
+        if (slot == table_size(b) || !b.object[slot]) return 9;
+        uint id = b.object[slot]-1;
+        Function f = b.functions[id];
+        if (f.kind != Plain || f.argc != 2 || f.result != c.type || f.external) return 18;
+        pop_value(c, 0);
+        emit(c, lower ? 0x52800021 : 0x52800001); // mov w1, #lower
+        emit_call(c, id);
+        emit(c, Push);
+        return c.error;
+    }
+    return NeedCase;
+}
+
 // x0 holds the right operand and x2 the destination array. An indexed
 // destination keeps its slot address below these operands for writeback.
 GPU_NOINLINE void append_array(LOCAL Builder &c, uint dest) {
@@ -3928,6 +3950,16 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             emit(c, Push);
             c.i += 7;
             continue;
+        }
+        if (k == '.' && (c.type == Str || c.type == Rune) &&
+            t[c.i+2].kind == '(' && t[c.i+3].kind == ')') {
+            bool lower = word(c.b, c.i+1, "to_lower");
+            if (lower || word(c.b, c.i+1, "to_upper")) {
+                uint err = change_case(c, lower);
+                if (err) return err;
+                c.i += 4;
+                continue;
+            }
         }
         if (k == '.' && c.type == Str && t[c.i+2].kind == '(') {
             if (word(c.b, c.i+1, "trim_space") && t[c.i+3].kind == ')') {
