@@ -18145,10 +18145,36 @@ fn (mut tc TypeChecker) immutable_reference_source(id flat.NodeId, typ Type) ?fl
 	if unalias_type(typ) !is Pointer || !tc.valid_node_id(id) {
 		return none
 	}
-	node := tc.a.node(id)
+	mut seen := map[int]bool{}
+	return tc.immutable_reference_origin(id, mut seen, false)
+}
+
+// immutable_reference_origin finds the immutable storage that an expression reads
+// through a pointer, following stored pointer fields and pointer-returning calls
+// back to where they were initialized. `addressed` is set once the pointer came out
+// of a stored field or call result, where `&immutable_local` establishes its origin.
+fn (mut tc TypeChecker) immutable_reference_origin(id flat.NodeId, mut seen map[int]bool, addressed bool) ?flat.NodeId {
+	if !tc.valid_node_id(id) || seen[int(id)] {
+		return none
+	}
+	seen[int(id)] = true
+	mut node := *(tc.checked_node(id) or { return none })
+	for node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
+		node = *(tc.checked_node(tc.a.child(&node, 0)) or { return none })
+	}
 	if node.kind == .ident && !tc.ident_is_mutable_lvalue(node.value)
 		&& tc.const_key_for_name(node.value) == none {
 		return id
+	}
+	if addressed && node.kind == .prefix && node.op == .amp && node.children_count > 0 {
+		return tc.immutable_reference_origin(tc.a.child(&node, 0), mut seen, false)
+	}
+	if node.kind == .selector && node.children_count > 0 {
+		base_id := tc.a.child(&node, 0)
+		if field_value_id := tc.local_struct_field_value_source(base_id, node.value) {
+			return tc.immutable_reference_origin(field_value_id, mut seen, true)
+		}
+		return none
 	}
 	if node.kind != .call {
 		return none
@@ -18156,7 +18182,170 @@ fn (mut tc TypeChecker) immutable_reference_source(id flat.NodeId, typ Type) ?fl
 	// A pointer-returning constructor may accept borrowed pointer inputs without
 	// returning an alias of them. Inspect the callee's return paths instead of
 	// conservatively tainting every such result.
-	return tc.call_immutable_alias_source(id)
+	if source_id := tc.call_immutable_alias_source(id) {
+		return source_id
+	}
+	return tc.call_returned_stored_pointer_source(id, node, mut seen)
+}
+
+// local_struct_field_value_source returns the initializer expression stored in the
+// struct field `field_name` of the local binding `base_id`, when it is a struct
+// literal and nothing between the literal and this use can rebind the field.
+fn (tc &TypeChecker) local_struct_field_value_source(base_id flat.NodeId, field_name string) ?flat.NodeId {
+	base := tc.unwrap_paren_expr_id(base_id)
+	node := tc.checked_node(base)?
+	if node.kind != .ident || node.value == '' || node.value == '_' || field_name == '' {
+		return none
+	}
+	rhs_id := tc.local_decl_rhs_before(node.value, base) or { return none }
+	field_value_id := tc.struct_literal_field_value_source(rhs_id, field_name) or { return none }
+	if tc.field_rebound_between(node.value, field_name, rhs_id, base) {
+		return none
+	}
+	return field_value_id
+}
+
+// struct_literal_field_value_source returns the value expression of `field_name` in a
+// struct literal, looking through casts and parentheses that wrap the literal.
+fn (tc &TypeChecker) struct_literal_field_value_source(rhs_id flat.NodeId, field_name string) ?flat.NodeId {
+	mut current_id := tc.unwrap_paren_expr_id(rhs_id)
+	mut node := *(tc.checked_node(current_id) or { return none })
+	for node.kind in [.cast_expr, .as_expr] && node.children_count > 0 {
+		current_id = tc.unwrap_paren_expr_id(tc.a.child(&node, 0))
+		node = *(tc.checked_node(current_id) or { return none })
+	}
+	if node.kind !in [.struct_init, .assoc] {
+		return none
+	}
+	for i in 0 .. node.children_count {
+		field := tc.a.child_node(&node, i)
+		if field.kind == .field_init && field.value == field_name && field.children_count > 0 {
+			return tc.a.child(field, 0)
+		}
+	}
+	return none
+}
+
+// field_rebound_between reports whether code between the struct literal `from_id`
+// and the use `to_id` reassigns `name` or `name.field`, or takes their address.
+fn (tc &TypeChecker) field_rebound_between(name string, field string, from_id flat.NodeId, to_id flat.NodeId) bool {
+	fn_id := flat.NodeId(tc.fn_context.node_id)
+	if !tc.valid_node_id(fn_id) || !tc.valid_node_id(from_id) || !tc.valid_node_id(to_id) {
+		return true
+	}
+	from_pos := tc.a.node(from_id).pos
+	to_pos := tc.a.node(to_id).pos
+	if from_pos.id != to_pos.id || from_pos.offset >= to_pos.offset {
+		return true
+	}
+	key := '${name}.${field}'
+	fn_node := tc.a.node(fn_id)
+	mut stack := []flat.NodeId{}
+	for i in 0 .. fn_node.children_count {
+		stack << tc.a.child(fn_node, i)
+	}
+	for stack.len > 0 {
+		current_id := stack.pop()
+		current := tc.a.node(current_id)
+		if current.pos.id == from_pos.id && current.pos.offset > from_pos.offset
+			&& current.pos.offset < to_pos.offset {
+			match current.kind {
+				.assign, .selector_assign, .index_assign {
+					for j := 0; j + 1 < int(current.children_count); j += 2 {
+						lhs_key := tc.expr_key(tc.a.child(current, j))
+						if lhs_key == name || lhs_key == key {
+							return true
+						}
+					}
+				}
+				.prefix {
+					if current.op == .amp && current.children_count > 0 {
+						addressed_key := tc.expr_key(tc.a.child(current, 0))
+						if addressed_key == name || addressed_key == key {
+							return true
+						}
+					}
+				}
+				else {}
+			}
+		}
+		if current.pos.id == from_pos.id && current.pos.offset >= to_pos.offset {
+			continue
+		}
+		for i in 0 .. current.children_count {
+			stack << tc.a.child(current, i)
+		}
+	}
+	return false
+}
+
+// call_returned_stored_pointer_source follows a call that returns a pointer field of
+// one of its arguments back to where the caller stored that field.
+fn (mut tc TypeChecker) call_returned_stored_pointer_source(id flat.NodeId, call flat.Node, mut seen map[int]bool) ?flat.NodeId {
+	info := tc.resolve_call_info(id, call) or { return none }
+	decl_module := tc.fn_type_modules[info.name] or { tc.cur_module }
+	decl := tc.visible_mutation_fn_decl(info.name, decl_module) or { return none }
+	if decl.idx < 0 || decl.idx >= tc.a.nodes.len {
+		return none
+	}
+	fn_node := tc.a.node(flat.NodeId(decl.idx))
+	mut callee := tc.a.child_node(call, 0)
+	if callee.kind == .index && callee.children_count > 0 {
+		callee = tc.a.child_node(callee, 0)
+	}
+	mut args_by_param := map[string]flat.NodeId{}
+	mut call_arg_index := 1 + info.arg_offset
+	mut param_index := 0
+	for i in 0 .. fn_node.children_count {
+		param := tc.child_of_kind(fn_node, i, .param) or { break }
+		if info.has_receiver && param_index == 0 {
+			if callee.kind == .selector && callee.children_count > 0 {
+				args_by_param[param.value] = tc.a.child(callee, 0)
+			}
+		} else if call_arg_index < call.children_count {
+			args_by_param[param.value] = tc.call_arg_value(tc.a.child(call, call_arg_index))
+			call_arg_index++
+		}
+		param_index++
+	}
+	if args_by_param.len == 0 {
+		return none
+	}
+	mut stack := []flat.NodeId{}
+	for i in 0 .. fn_node.children_count {
+		child_id := tc.a.child(fn_node, i)
+		if tc.a.node(child_id).kind != .param {
+			stack << child_id
+		}
+	}
+	for stack.len > 0 {
+		current_id := stack.pop()
+		current := tc.a.node(current_id)
+		if current.kind == .return_stmt {
+			for i in 0 .. current.children_count {
+				selector_id := tc.unwrap_paren_expr_id(tc.a.child(current, i))
+				selector := tc.a.node(selector_id)
+				if selector.kind == .selector && selector.children_count > 0 {
+					base_id := tc.a.child(selector, 0)
+					base := tc.a.node(base_id)
+					if base.kind == .ident && base.value in args_by_param {
+						caller_base := args_by_param[base.value]
+						if field_value_id := tc.local_struct_field_value_source(caller_base, selector.value) {
+							return tc.immutable_reference_origin(field_value_id, mut seen, true)
+						}
+					}
+				}
+			}
+			continue
+		}
+		if current.kind in [.fn_literal, .lambda_expr] {
+			continue
+		}
+		for i in 0 .. current.children_count {
+			stack << tc.a.child(current, i)
+		}
+	}
+	return none
 }
 
 fn (mut tc TypeChecker) record_invalid_decl_assign_lhs(node flat.Node, lhs_id flat.NodeId, rhs_id flat.NodeId) bool {
