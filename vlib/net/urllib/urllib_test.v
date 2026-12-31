@@ -662,3 +662,24 @@ fn test_join_host_port_preserves_host_and_service_spelling() {
 	assert join_host_port('Example.COM', 'http') == 'Example.COM:http'
 	assert join_host_port('::1', 'https') == '[::1]:https'
 }
+
+// The escapes of a fragment stay as they were written: `%26` and `&` differ for a page
+// that reads its fragment as `key=value` pairs.
+fn test_fragment_keeps_its_escapes() {
+	for url in ['https://example.com/cb#title=a%26b&state=1', 'https://example.com/#/files/a%2Fb.txt',
+		"https://example.com/#it's", 'https://example.com/#x%3Fy', '#%C3%A9'] {
+		assert urllib.parse(url)!.str() == url
+	}
+	base := urllib.parse('https://example.com/a')!
+	assert base.parse('#a%26b')!.str() == 'https://example.com/a#a%26b'
+	assert base.parse('b#a%26b')!.parse('')!.str() == 'https://example.com/b#a%26b'
+
+	mut u := urllib.parse('https://example.com/#a%26b')!
+	assert u.fragment == 'a&b'
+	assert u.escaped_fragment() == 'a%26b'
+	// A new fragment replaces the one that was parsed.
+	u.fragment = 'c d'
+	assert u.str() == 'https://example.com/#c%20d'
+	// Bytes that need an escape still get one.
+	assert urllib.parse('https://example.com/#a b')!.str() == 'https://example.com/#a%20b'
+}
