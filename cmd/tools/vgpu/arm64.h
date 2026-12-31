@@ -2478,7 +2478,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (!external && file_module(c.b, c.b.functions[fn].file) != file_module(c.b, c.file))
                     qualified = true;
                 if (qualified && !external && !is_exported(c.b.functions[fn])) return 9;
-                if (c.b.functions[fn].kind == StructDecl && t[c.i+1].kind == '.' &&
+                if (static_owner(c.b.functions[fn].kind) && t[c.i+1].kind == '.' &&
                     t[c.i+2].kind == Name && t[c.i+3].kind == '(') {
                     c.i += 2;
                     uint method = function_slot(c.b, c.i, StaticScope + fn, false);

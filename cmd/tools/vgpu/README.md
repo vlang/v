@@ -356,7 +356,8 @@ build defines. Use explicit input files when other build selectors are needed.
   These attributes support functions with immutable arguments and immutable methods
   without explicit arguments. Both must have no return value.
   The compiler accepts `no_profile` and `no_trace` and emits no profiling or tracing hooks.
-- Call non-generic static struct methods with `Time.new(t)` or `time.Time.new(t)`.
+- Call non-generic static methods on structs and enums, as in `Time.new(t)`,
+  `time.Time.new(t)` or `Token.from_string_tinyv(name)`.
   Static methods have a separate scope from module functions and instance methods.
 - Struct values with a declared equality method like `fn (a Pair) == (b Pair) bool`
   use it for both `==` and `!=`. A declared `<` method supplies all four ordering comparisons.

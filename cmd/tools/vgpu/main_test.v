@@ -4861,6 +4861,40 @@ fn main() {
 	}
 }
 
+fn test_metal_static_enum_methods() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_static_enum_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'token'))!
+		defer { os.rmdir_all(dir) or {} }
+		source := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'token', 'token.v'))!
+		os.write_file(os.join_path(dir, 'token', 'token.v'), 'module token\n' +
+			source_block(source, 'pub enum Token {')! + "
+pub fn Token.classify(name string) Token {
+	if name == 'fn' { return .key_fn }
+	return .name
+}
+fn Token.hidden() Token { return .amp }
+pub fn classify(name string) Token { return Token.classify(name) }
+")!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'tokens')
+		header := 'module main\nimport token\nfn main() {\n'
+		os.write_file(input, header + "
+	println(token.Token.classify('fn') == token.Token.key_fn)
+	println(token.classify('ident') == token.Token.name)
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue'
+		for call in ['token.Token.hidden()', 'token.Token.name()', 'token.Token.classify(1)'] {
+			os.write_file(input, header + 'println(${call} == token.Token.name)\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${call}'
+		}
+	}
+}
+
 fn test_metal_token_file_array_fields() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_token_file_${os.getpid()}')

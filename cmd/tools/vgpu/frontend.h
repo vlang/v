@@ -426,6 +426,7 @@ GPU LITERAL const char *runtime_symbol(uint j) {
     }
 }
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair };
+GPU bool static_owner(uint kind) { return kind == StructDecl || kind == EnumDecl; }
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl; }
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, Rune, AtomicSlot,
@@ -2778,7 +2779,7 @@ GPU void index_program(Input b) {
                 } else if (f.kind == Plain && t[i].kind == Name && t[i+1].kind == '.') {
                     uint owner = function_slot(b, i, mod, false);
                     if (owner == table_size(b) || !b.object[owner] ||
-                        b.functions[b.object[owner]-1].kind != StructDecl) return fail(b, i, 3);
+                        !static_owner(b.functions[b.object[owner]-1].kind)) return fail(b, i, 3);
                     f.kind = StaticMethod;
                     scope = StaticScope + b.object[owner]-1;
                     i += 2;
