@@ -1064,6 +1064,131 @@ fn source_block(source string, header string) !string {
 	return body[..end + 2] + '\n'
 }
 
+fn test_metal_conditional_arguments_and_string_match() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_branches_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'branches')
+		os.write_file(input, r"module main
+fn choose(flag bool, label string, done bool) {
+	if flag && done { println(label) }
+}
+fn mark(n int) int {
+	println(n)
+	return n
+}
+fn add(a int, b int, c int) int { return a + b + c }
+fn id(text string) string {
+	println('subject')
+	return text
+}
+fn classify(text string) int {
+	return match id(text) {
+		'fastc' { 1 }
+		'amd64', 'x64', 'x86_64', 'x86-64' { 2 }
+		'' { 3 }
+		'v\n' { 4 }
+		else { 5 }
+	}
+}
+fn main() {
+	primary := 'primary'
+	vexe := 'backup'
+	choose(true, if primary != '' && primary != vexe { primary } else { vexe }, true)
+	choose(true, if primary == '' { primary } else { vexe }, true)
+	println(add(10, if true { mark(1) } else { mark(2) }, 100))
+	println(add(20, if false { mark(3) } else { if true { mark(4) } else { mark(5) } }, 200))
+	for text in ['x64', 'x86-64', '', 'fastc', 'v\n', 'other'] {
+		println(classify(text))
+	}
+	match vexe {
+		'backup', 'fallback' { println(42) }
+		else { println(0) }
+	}
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'primary\nbackup\n1\n111\n4\n224\nsubject\n2\nsubject\n2\nsubject\n3\nsubject\n1\nsubject\n4\nsubject\n5\n42'
+
+		// Exercise the compiler's own grouped backend names and compile-time branches.
+		os.write_file(input, launcher_function('full_compiler.v', 'full_compiler_is_required')! + "
+fn selected_backend(args []string) string { return args[0] }
+fn compiler_option_requested(args []string, name string) bool { return false }
+fn compiler_define_is_enabled(args []string, name string) bool { return false }
+fn main() { println(full_compiler_is_required(['amd64'])) }
+")!
+		build(input, program)!
+		launcher := os.exec([program])
+		assert launcher.exit_code == 0, launcher.output
+		assert launcher.output.trim_space() == 'false'
+
+		for invalid in [
+			'if 1 { 2 } else { 3 }',
+			'if true { 2 } else { false }',
+			'if true { 2 }',
+			'if true { 2 } else {}',
+		] {
+			os.write_file(input, 'fn use_arg(n int) {} fn main() { use_arg(${invalid}) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		for arms in [
+			"'a' { 1 }",
+			"'a', 'a' { 1 } else { 2 }",
+			r"'a' { 1 } '\x61' { 2 } else { 3 }",
+			"'a' { 1 } else { true }",
+			'1 { 1 } else { 2 }',
+		] {
+			os.write_file(input, "fn main() { println(match 'a' { ${arms} }) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${arms}'
+		}
+	}
+}
+
+fn test_metal_diagnostics_and_exit() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_diagnostics_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'diagnostics')
+		os.write_file(input, "fn choose(code int) int {
+	if code == 0 { return 0 }
+	eprintln('unknown option: %s %d')
+	eprintln(false)
+	eprintln(-42)
+	eprintln(1.5)
+	exit(code)
+}
+fn main() {
+	println('kept')
+	println(choose(7))
+}
+")!
+		build(input, program)!
+		mut child := os.new_process(program)
+		child.set_redirect_stdio()
+		child.run()
+		child.wait()
+		stdout := child.stdout_slurp()
+		stderr := child.stderr_slurp()
+		child.close()
+		assert child.code == 7
+		assert stdout == 'kept\n'
+		assert stderr == 'unknown option: %s %d\nfalse\n-42\n1.5\n'
+		for invalid in ['exit()', 'exit(true)', 'exit(1, 2)', 'eprintln()', 'eprintln(1, 2)'] {
+			os.write_file(input, 'fn main() { ${invalid} }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_compiles_launcher_functions() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_launcher_${os.getpid()}')

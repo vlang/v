@@ -423,7 +423,7 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // V strings so a V argument cannot accidentally cross the C boundary.
 // Array depth occupies the high byte. Struct identity is the declaration
 // index, so equal spellings in different modules remain distinct.
-enum { JoinSymbol = 8, BuiltinSymbols = 14 };
+enum { JoinSymbol = 8, BuiltinSymbols = 16 };
 GPU LITERAL const char *runtime_symbol(uint j) {
     switch (j) {
         case 7: return "pthread_create";
@@ -432,7 +432,9 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         case 10: return "dispatch_semaphore_create";
         case 11: return "dispatch_semaphore_wait";
         case 12: return "dispatch_semaphore_signal";
-        default: return "pthread_mutex_init";
+        case 13: return "pthread_mutex_init";
+        case 14: return "dprintf";
+        default: return "exit";
     }
 }
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, StringAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, WorkerCreate, WorkerFree, ProcRusage, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair, ReferenceAlias, RecordAlias, FloatBinding };
