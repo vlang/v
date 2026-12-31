@@ -80,12 +80,16 @@ GPU_NOINLINE void order_startup(Input b, uint count, GLOBAL uint *order) {
     // Reuse the traversal scratch as a bitset of completed slots. Publish
     // each round together to retain declaration order among ready entries.
     for (uint j = 0; j < stride; j++) seen[j] = 0;
+    // Resume each row at its first unresolved word. Earlier words remain
+    // satisfied, even for a long chain that releases one slot per round.
+    for (uint i = 0; i < count; i++) work[i] = 0;
     for (uint done = 0; done < count;) {
         uint before = done, pending = 0;
         for (uint i = 0; i < count; i++) {
-            if (seen[i/32] & (1u << (i%32))) continue;
-            uint j = 0;
+            uint j = work[i];
+            if (j == stride) continue;
             while (j < stride && !(deps[i*stride+j] & ~seen[j])) j++;
+            work[i] = j;
             if (j != stride) { pending = i; continue; }
             order[done++] = ids[i];
         }
