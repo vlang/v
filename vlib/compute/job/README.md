@@ -67,7 +67,9 @@ The v2 layer is additive on top of the v1 contract: `JobMetadata`,
 - **A — resources:** `TextureSpec`, `SamplerSpec`, `UniformSpec`, and
   `ResourceBinding` are first-class in metadata and in `JobBackendV2`.
   `SoftwareJobBackendV2` stages RGBA8/RGBA32F/R32UINT textures, samplers,
-  uniforms, and pass fences in host memory.
+  uniforms, and pass fences in host memory. The Metal, CUDA, and Vulkan
+  backends implement `JobBackendV2` with explicit "not implemented" stubs
+  for v2 resource staging.
 - **B — async & fences:** `JobDeviceV2.run_async` returns a `JobFuture`
   immediately without blocking the host thread. Callers wait on the whole
   job (`future.wait()`), a pass index (`wait_pass`), or a named fence

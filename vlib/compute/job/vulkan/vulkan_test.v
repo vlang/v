@@ -58,3 +58,22 @@ fn test_real_launch_requires_vulkan() {
 		assert backend.name() == 'vulkan'
 	}
 }
+
+fn test_vulkan_v2_resource_stubs() {
+	backend := new_vulkan_job_backend() or { panic(err) }
+	accept_v2_backend(backend)
+	spec := job.TextureSpec{
+		name:   'atlas'
+		format: .rgba8_unorm
+		width:  4
+		height: 4
+		usage:  'sampled'
+	}
+	if _ := backend.create_texture(spec) {
+		assert false, 'v2 textures should report unimplemented'
+	}
+}
+
+fn accept_v2_backend(b job.JobBackendV2) {
+	_ = b
+}
