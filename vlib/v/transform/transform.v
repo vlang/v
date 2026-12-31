@@ -320,6 +320,7 @@ mut:
 	assert_operand_scan                 bool     // operand_hoists_value_branch ignores autofree argument temps
 	pointer_value_lvalues               map[string]bool
 	pointer_value_rvalues               map[string]bool
+	aliased_option_captures             map[string]bool // option captures whose address their closure takes
 	fixed_array_value_rvalues           map[string]bool
 	addr_lvalue_pointer_locals          map[string]bool
 	orm_initialized_fields              map[string][]string
@@ -14187,7 +14188,7 @@ pub fn (mut t Transformer) transform_stmt(id NodeId) []NodeId {
 	if kind_id == 45 { return t.transform_block_stmt(id, node) }
 	if kind_id == 15 { return t.transform_if_stmt(id, node) }
 	if kind_id == 50 { return [t.lower_one_match(node)] }
-	if kind_id == 52 { return t.transform_defer_stmt(id, node) }
+	if kind_id == 52 { return t.transform_defer_without_option_unwraps(id, node) }
 	if kind_id == 53 { return t.transform_assert_stmt(id, node) }
 	if kind_id == 56 { return t.transform_select_stmt(id, node) }
 	if kind_id == 22 {
@@ -14231,7 +14232,7 @@ pub fn (mut t Transformer) transform_stmt(id NodeId) []NodeId {
 			return [t.lower_one_match(node)]
 		}
 		.defer_stmt {
-			return t.transform_defer_stmt(id, node)
+			return t.transform_defer_without_option_unwraps(id, node)
 		}
 		.assert_stmt {
 			return t.transform_assert_stmt(id, node)
@@ -16469,7 +16470,10 @@ fn (t &Transformer) expr_subtree_references_key(id NodeId, target string) bool {
 fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 	if node.children_count == 0 { return [id] }
 	if expanded := t.try_expand_multi_return_assign(node) { return expanded }
-	if expanded := t.try_expand_plain_multi_assign(node) { return expanded }
+	if expanded := t.try_expand_plain_multi_assign(node) {
+		t.invalidate_multi_assigned_options(node)
+		return expanded
+	}
 	if discarded := t.try_lower_discarded_closure_assign(node) { return discarded }
 	if discarded := t.try_lower_discarded_spawn_assign(node) { return discarded }
 	if discarded := t.try_lower_discarded_owned_call(node) { return discarded }
@@ -19097,7 +19101,11 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 	// A pointer-valued RHS rebinds the local pointer (`p = &other`); only a
 	// value RHS writes through it (`p = value`). Let the regular assignment path
 	// handle pointer rebinding so its lvalue remains `p` instead of `*p`.
-	if !t.pointer_value_assign_rhs_matches(lhs_value_type_raw, lhs_value_type, rhs_type) {
+	// An option variable takes any payload that the checker accepts, such as a u8 for a `?int`.
+	stores_option_payload := t.is_option_value_storage(lhs_id) && is_known_type(rhs_type)
+		&& !is_pointer_type(rhs_type) && rhs_node.kind != .none_expr
+	if !stores_option_payload
+		&& !t.pointer_value_assign_rhs_matches(lhs_value_type_raw, lhs_value_type, rhs_type) {
 		return none
 	}
 	new_lhs := t.make_prefix(.mul, t.make_ident(lhs.value_text()))
@@ -19545,10 +19553,6 @@ fn (mut t Transformer) pointer_storage_expr_for_value_target(id NodeId, target_t
 	if source.value_text() in t.heaped_amp_locals {
 		// A local moved to the heap is read through its pointer wherever it is used; no
 		// typed context loads it, so its identifier lowering makes the load.
-		return none
-	}
-	if t.is_option_value_storage(source_id) {
-		// A `?T` target would wrap the storage pointer as a payload; load the option.
 		return none
 	}
 	if t.is_fn_pointer_type_name(t.normalize_type_alias(target_type_id)) {
@@ -21411,6 +21415,10 @@ fn (mut t Transformer) try_expand_multi_return_assign(node Node) ?[]NodeId {
 	rhs := t.node_value(rhs_id)
 	lhs_ids := t.multi_assign_lhs_ids(node)
 	if t.multi_assign_rhs_count(node) != 1 { return none }
+	if rhs.kind in [.if_expr, .match_stmt] {
+		// Each branch assigns the targets, so none of them is unwrapped there.
+		t.invalidate_multi_assigned_options(node)
+	}
 	if rhs.kind == .if_expr {
 		if expanded := t.expand_multi_return_if_assign(rhs_id, rhs, lhs_ids) { return expanded }
 	}
@@ -21425,6 +21433,7 @@ fn (mut t Transformer) try_expand_multi_return_assign(node Node) ?[]NodeId {
 		new_rhs := t.transform_expr(rhs_id)
 		t.drain_pending(mut result)
 		result << t.make_decl_assign_typed(tmp_name, new_rhs, t.multi_return_type_name(rhs_types))
+		t.invalidate_multi_assigned_options(node)
 		for j, field_type in rhs_types {
 			if j >= lhs_ids.len { continue }
 			lhs_id := lhs_ids[j]
@@ -22823,6 +22832,7 @@ fn (mut t Transformer) transform_lock_stmt(id NodeId, node Node) []NodeId {
 
 // transform_for_stmt transforms transform for stmt data for transform.
 fn (mut t Transformer) transform_for_stmt(id NodeId, node Node) []NodeId {
+	t.end_option_unwraps_written_in(id)
 	heaped_state := t.save_heaped_local_state()
 	defer {
 		t.restore_heaped_local_state(heaped_state)
@@ -22832,6 +22842,7 @@ fn (mut t Transformer) transform_for_stmt(id NodeId, node Node) []NodeId {
 
 // transform_for_in_stmt transforms transform for in stmt data for transform.
 fn (mut t Transformer) transform_for_in_stmt(id NodeId, node Node) []NodeId {
+	t.end_option_unwraps_written_in(id)
 	heaped_state := t.save_heaped_local_state()
 	defer {
 		t.restore_heaped_local_state(heaped_state)
