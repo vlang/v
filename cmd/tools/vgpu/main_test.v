@@ -1361,6 +1361,104 @@ fn main() {
 	}
 }
 
+fn test_metal_or_block_statements() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_or_block_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'fallback')
+		os.write_file(input, r"module main
+
+fn find(ok bool) ?string {
+	if ok { return 'found' }
+	return none
+}
+
+fn read(n int) !int {
+	if n < 0 { return error_with_code('missing', 7) }
+	return n
+}
+
+fn nested(first bool, second bool) string {
+	return find(first) or {
+		find(second) or {
+			eprintln('no source 100%')
+			exit(3 + 4)
+		}
+	}
+}
+
+fn recovered(n int) int {
+	return 50 + read(n) or {
+		eprintln(err.msg())
+		return err.code() + 1
+	}
+}
+
+fn lookup(a []string, i int) string {
+	return a[i] or { return 'absent' }
+}
+
+fn maybe(n int) ?int {
+	return read(n) or { return none }
+}
+
+fn check(ok bool) {
+	value := find(ok) or { return }
+	println(value)
+}
+
+fn action(ok bool) ! {
+	if !ok { return error('bad') }
+}
+
+fn relay(n int) !int {
+	x := read(n) or { return err }
+	return x
+}
+
+fn main() {
+	read(-1) or { println(err.code() + 10) }
+	action(true) or { exit(99) }
+	action(false) or { eprintln('action ${err.msg()}') }
+	println(relay(-1) or { err.code() })
+	println('x=y=z'.all_after('='))
+	println(nested(true, false))
+	println(nested(false, true))
+	println(recovered(0))
+	println(recovered(-1))
+	println(lookup(['first'], 1))
+	println(lookup(['first'], 0))
+	println(maybe(-2) or { 21 })
+	println(maybe(0) or { 22 })
+	check(false)
+	check(true)
+	println(nested(false, false))
+}
+")!
+		build(input, program)!
+		mut child := os.new_process(program)
+		child.set_redirect_stdio()
+		child.run()
+		child.wait()
+		stdout := child.stdout_slurp()
+		stderr := child.stderr_slurp()
+		child.close()
+		assert child.code == 7
+		assert stdout == '17\n7\ny=z\nfound\nfound\n50\n8\nabsent\nfirst\n21\n0\nfound\n'
+		assert stderr == 'action bad\nmissing\nno source 100%\n'
+		for invalid in ['exit(true)', 'return true', 'return', 'eprintln(err.msg())', 'eprintln(1, 2)',
+			'exit(7) 42'] {
+			os.write_file(input, "fn get() !int { return error('missing') }
+fn choose() int { return get() or { ${invalid} } }
+fn main() { println(choose()) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid} in an or expression'
+		}
+	}
+}
+
 fn test_metal_compiles_launcher_functions() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_launcher_${os.getpid()}')

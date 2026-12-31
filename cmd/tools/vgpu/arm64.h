@@ -89,7 +89,7 @@ GPU void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, RequiredFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
+enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, FallbackPrint, FallbackDiagnostic, FallbackExit, FallbackReturn, MakeError, RequiredFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -705,6 +705,20 @@ GPU Token embedded_literal(Input b, uint file) {
     return Token{b.files[file], b.files[file+1]-3, EmbedLit};
 }
 
+// Fallible guards and or blocks store the implicit err under a token that
+// cannot name a local. Respect intervening declarations of the same name.
+GPU_NOINLINE int expression_local(LOCAL Builder &c, Token name) {
+    Input b = c.b;
+    bool implicit_err = token_word(b, name, "err");
+    for (uint j = c.locals; j; j--) {
+        uint id = c.names[j-1];
+        bool hidden = implicit_err && c.types[j-1] == ErrorValue &&
+                      (word(b, id, "or") || b.tokens[id].kind == Declare);
+        if (hidden || same_name(b, name, id)) return int(j-1);
+    }
+    return -1;
+}
+
 // Resolve locals before constants so a shadowed name uses its runtime value.
 GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &value,
                                 LOCAL uint &next, LOCAL uint &end, LOCAL uint &slot_id) {
@@ -721,10 +735,15 @@ GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL To
     uint first = p;
     while (letter(b.src[p]) || digit(b.src[p])) p++;
     Token name = {first, p, Name};
-    for (uint j = c.locals; j; j--) {
-        if (!same_name(b, name, c.names[j-1])) continue;
-        if (b.src[p] != '}' || c.types[j-1] != Str) return 15;
-        slot_id = j-1;
+    int local_id = expression_local(c, name);
+    if (local_id >= 0) {
+        if (c.types[local_id] == ErrorValue) {
+            if (b.src[p] != '.' || b.src[p+1] != 'm' || b.src[p+2] != 's' ||
+                b.src[p+3] != 'g' || b.src[p+4] != '(' || b.src[p+5] != ')') return 15;
+            p += 6;
+        } else if (c.types[local_id] != Str) return 15;
+        if (b.src[p] != '}') return 15;
+        slot_id = local_id;
         return 0;
     }
     bool qualified = b.src[p] == '.';
@@ -849,6 +868,8 @@ GPU bool finish_literal(LOCAL Builder &c, uint branch, uint data, uint shift, bo
     return true;
 }
 
+GPU_NOINLINE void error_property(LOCAL Builder &c, bool message);
+
 // ADR x0, .+8, followed by a branch over a padded NUL-terminated literal.
 // The object pass recognizes this pair and skips data when resolving BLs.
 GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = true, uint end = 0) {
@@ -907,6 +928,7 @@ GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = t
                     pieces++;
                 }
                 load_local(c, slot, 0);
+                if (c.types[slot] == ErrorValue) error_property(c, true);
                 emit(c, Push);
                 pieces++;
                 emit(c, Literal);
@@ -957,6 +979,17 @@ GPU void default_error_property(LOCAL Builder &c, bool message) {
         emit(c, Branch | 2);
         emit(c, 0);
     } else emit(c, 0x52800000);
+}
+
+GPU_NOINLINE void error_property(LOCAL Builder &c, bool message) {
+    // An IError field initialized with none has no method table.
+    emit(c, 0xb5000000 | ((message ? 5 : 3) << 5)); // cbnz x0, present
+    default_error_property(c, message);
+    emit(c, Branch | 5);
+    emit(c, message ? 0xf9400801 : 0xf9400c01); // method or null
+    emit(c, message ? 0xf9400000 : 0xf9400400); // receiver or value
+    emit(c, 0xb4000041); // cbz x1, done
+    emit(c, 0xd63f0020); // blr x1
 }
 
 // An IError holds two values and two optional method addresses. For an
@@ -1674,7 +1707,8 @@ GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint 
             c.i += 3; // Discard both success and failure for a statement with or {}.
             return c.error;
         }
-        if (depth == 64 || !c.b.functions[fn].result || c.b.functions[fn].second) return 19;
+        if (depth == 64 || c.b.functions[fn].second ||
+            (!c.b.functions[fn].result && (!statement || depth))) return 19;
         uint op = kind == '!' ? ErrorFallback : Fallback;
         ops[depth++] = Operator{op, c.b.functions[fn].result, c.pc};
         emit(c, 0xb4000008); // cbz x8, success
@@ -2179,7 +2213,8 @@ GPU_NOINLINE uint rusage_call(LOCAL Builder &c, Operator call) {
 // Comparisons use int so that an upper bound such as 256 stays representable.
 GPU_NOINLINE uint literal_context(LOCAL Builder &c, Operator op) {
     if (op.kind == FillArray) return element_type(op.target);
-    if (op.kind == IfThen || op.kind == IfElse) return op.target;
+    if (op.kind == IfThen || op.kind == IfElse || op.kind == FallbackExit ||
+        op.kind == FallbackReturn) return op.target;
     if (op.kind == Invoke || op.kind == SpawnInvoke || op.kind == InvokePointer)
         return param_type(c.b, c.b.functions[op.target], op.commas);
     if (op.kind == Instance) {
@@ -2189,6 +2224,71 @@ GPU_NOINLINE uint literal_context(LOCAL Builder &c, Operator op) {
     if (op.kind == Fallback || op.kind == ErrorFallback || op.kind == ArrayLiteral ||
         precedence(op.kind) > 3) return op.target;
     return Void;
+}
+
+GPU_NOINLINE uint print_value(LOCAL Builder &c, bool diagnostic);
+
+// Keep the fallback below its statement on the operator stack. Arguments
+// can contain calls and further or blocks without recursing in the kernel.
+GPU_NOINLINE uint fallback_statement(LOCAL Builder &c) {
+    if (word(c.b, c.i, "return")) return FallbackReturn;
+    if (c.b.tokens[c.i+1].kind != '(') return 0;
+    if (word(c.b, c.i, "exit")) return FallbackExit;
+    if (word(c.b, c.i, "eprintln")) return FallbackDiagnostic;
+    if (word(c.b, c.i, "println")) return FallbackPrint;
+    return 0;
+}
+
+// A return leaves the enclosing function, even with pending operands.
+// The ordinary epilogue restores the stack from the frame pointer.
+GPU_NOINLINE uint fallback_return(LOCAL Builder &c) {
+    Function caller = c.b.functions[c.function_id];
+    if (caller.second || (caller.attributes & NoReturn) ||
+        (caller.kind != Plain && caller.kind != Method && caller.kind != StaticMethod &&
+         caller.kind != Variadic && caller.kind != ModuleInit)) return 18;
+    if (c.type == Void) {
+        if (caller.result) return 18;
+        emit(c, 0x52800000);
+    } else {
+        pop_value(c, 0);
+        if (c.fallible == '?' && c.type == NoneValue) {
+            emit(c, 0xd2800028); // mov x8, #1
+            epilogue(c);
+            return c.error;
+        }
+        if (c.type != ArrayUnit + caller.result && c.type != ErrorValue) {
+            uint err = box_value(c, caller.result, false);
+            if (err) return err;
+        }
+        if (!assignable(c.b, caller.result, c.type)) {
+            if (caller.result != ErrorValue && c.fallible != '!') return 18;
+            if (c.type != ErrorValue && box_error(c)) return 18;
+            if (caller.result != ErrorValue) {
+                emit(c, 0xaa0003e8); // mov x8, x0
+                emit(c, 0x52800020);
+                epilogue(c);
+                return c.error;
+            }
+        }
+    }
+    if (c.fallible) emit(c, 0xd2800008);
+    epilogue(c);
+    return c.error;
+}
+
+// On success the payload is already in x0. A terminating failure path
+// needs no replacement value and must not change the type at the join.
+GPU_NOINLINE uint finish_fallback(LOCAL Builder &c, Operator fallback, bool terminal) {
+    if (fallback.kind == ErrorFallback) c.locals--;
+    if (!terminal) {
+        if (!fallback.target || box_value(c, fallback.target, true) || c.type != fallback.target) return 18;
+        pop_value(c, 0);
+    }
+    if (c.error || c.pc - fallback.commas >= (1u << 18)) return 11;
+    c.b.code[fallback.commas] |= (c.pc - fallback.commas) << 5;
+    c.type = fallback.target;
+    if (c.type) emit(c, Push);
+    return c.error;
 }
 
 // Iterative operator precedence parser. GPU kernels cannot recurse, but
@@ -2206,6 +2306,21 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         uint k = t[c.i].kind;
         if (operand) {
             if (depth == 64) return 11;
+            if (depth && k == Name && (ops[depth-1].kind == Fallback ||
+                ops[depth-1].kind == ErrorFallback)) {
+                uint action = fallback_statement(c);
+                if (action) {
+                    uint hint = action == FallbackReturn ? c.b.functions[c.function_id].result :
+                                action == FallbackExit ? Int : Void;
+                    ops[depth++] = Operator{action, hint, 0};
+                    c.i += action == FallbackReturn ? 1 : 2;
+                    if (action == FallbackReturn && t[c.i].kind == '}') {
+                        c.type = Void;
+                        operand = false;
+                    }
+                    continue;
+                }
+            }
             // C literals are legal only in an explicit &char argument position.
             if (depth && (ops[depth-1].kind == Invoke || ops[depth-1].kind == SpawnInvoke ||
                           ops[depth-1].kind == InvokePointer)) {
@@ -2345,13 +2460,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (k == Name && word(c.b, c.i, "err")) {
-                // Fallible guards and or blocks keep the error in a hidden slot.
-                uint j = c.locals;
-                while (j && !word(c.b, c.names[j-1], "or") &&
-                       (t[c.names[j-1]].kind != Declare || c.types[j-1] != ErrorValue) &&
-                       !same(c.b, c.names[j-1], c.i)) j--;
-                if (j && c.types[j-1] == ErrorValue) {
-                    load_local(c, j-1, 0);
+                int slot = expression_local(c, t[c.i]);
+                if (slot >= 0 && c.types[slot] == ErrorValue) {
+                    load_local(c, slot, 0);
                     emit(c, Push);
                     c.type = ErrorValue;
                     c.i++;
@@ -2866,7 +2977,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     uint offset = 0;
                     type = field_type(c.b, op.target, op.commas, offset);
                 } else if (op.kind != Eq && op.kind != Ne && op.kind != '|' && op.kind != ArrayLiteral &&
-                           op.kind != Fallback && op.kind != IfThen && op.kind != IfElse &&
+                           op.kind != Fallback && op.kind != ErrorFallback && op.kind != FallbackReturn && op.kind != IfThen && op.kind != IfElse &&
                            op.kind != CastValue) return 18;
                 if (optional_enum(type)) type = optional_payload(c.b.functions, type);
                 c.i++;
@@ -3071,14 +3182,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             bool message = word(c.b, c.i+1, "msg");
             if (!message && !word(c.b, c.i+1, "code")) return 9;
             pop_value(c, 0);
-            // An IError field initialized with none has no method table.
-            emit(c, 0xb5000000 | ((message ? 5 : 3) << 5)); // cbnz x0, present
-            default_error_property(c, message);
-            emit(c, Branch | 5);
-            emit(c, message ? 0xf9400801 : 0xf9400c01); // method or null
-            emit(c, message ? 0xf9400000 : 0xf9400400); // receiver or value
-            emit(c, 0xb4000041); // cbz x1, done
-            emit(c, 0xd63f0020); // blr x1
+            error_property(c, message);
             emit(c, Push);
             c.type = message ? Str : Int;
             c.i += 4;
@@ -3277,7 +3381,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (t[c.i+3].kind == StringLit && t[c.i+4].kind == ')') {
                 bool contains = word(c.b, c.i+1, "contains");
-                bool after = word(c.b, c.i+1, "all_after_first");
+                bool after = word(c.b, c.i+1, "all_after_first") || word(c.b, c.i+1, "all_after");
                 if (contains || after || word(c.b, c.i+1, "all_before")) {
                     uint delimiter = replacement_bytes(c.b, t[c.i+3], 1);
                     if (!delimiter) return 18;
@@ -3393,7 +3497,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (op == Group || op == IsNil || op == Selected || op == UnsafeExpr || op == Invoke || op == SpawnInvoke ||
                 op == InvokePointer || op == Spread || op == Index || op == Prefix ||
-                op == ArrayLiteral || op == Fallback || op == ErrorFallback ||
+                op == ArrayLiteral || (op >= Fallback && op <= FallbackReturn) ||
                 op == MakeError || op == Instance || op == CastValue) break;
             if (op != Negate && op != Not && op != Complement && op != Deref && precedence(op) < prec) break;
             uint err = reduce_op(c, ops[--depth]);
@@ -3602,16 +3706,41 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.type = ErrorValue;
                 depth--;
             }
-        } else if (k == '}' && depth && (ops[depth-1].kind == Fallback ||
-                   ops[depth-1].kind == ErrorFallback)) {
-            Operator fallback = ops[--depth];
-            if (fallback.kind == ErrorFallback) c.locals--;
-            if (box_value(c, fallback.target, true)) return 18;
-            if (c.type != fallback.target) return 18;
-            pop_value(c, 0);
-            if (c.error || c.pc - fallback.commas >= (1u << 18)) return 11;
-            c.b.code[fallback.commas] |= (c.pc - fallback.commas) << 5;
-            emit(c, Push);
+        } else if (depth && ops[depth-1].kind >= Fallback && ops[depth-1].kind <= FallbackReturn) {
+            uint action = ops[depth-1].kind;
+            bool statement = action >= FallbackPrint;
+            if (statement) {
+                depth--;
+                if (action == FallbackReturn) {
+                    if (k != '}') return 7;
+                    uint err = fallback_return(c);
+                    if (err) return err;
+                } else {
+                    if (k != ')') return 10;
+                    pop_value(c, 0);
+                    if (action == FallbackExit) {
+                        if (c.type != Int) return 10;
+                        library_call(c, CallExit);
+                    } else {
+                        uint err = print_value(c, action == FallbackDiagnostic);
+                        if (err) return err;
+                    }
+                    c.i++;
+                    if (t[c.i].kind == ';') c.i++;
+                    if (action != FallbackExit && t[c.i].kind != '}') {
+                        operand = true;
+                        continue;
+                    }
+                    if (action != FallbackExit && ops[depth-1].target) {
+                        if (!call_statement || depth != 1) return 7;
+                        ops[depth-1].target = Void; // discarded result
+                    }
+                }
+            }
+            if (t[c.i].kind != '}') return 7;
+            uint err = finish_fallback(c, ops[--depth], statement);
+            if (err) return err;
+            if (!c.type) { c.i++; return c.error; }
         } else if (depth && ops[depth-1].kind == ArrayLiteral &&
                    (k == ',' || k == ']' || array_line_break(c.b, c.i))) {
             LOCAL Operator &array = ops[depth-1];
@@ -3753,20 +3882,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 emit(c, words ? 0xb9800800 : 0xf9400400); // ldrsw or ldr at offset 8
                 c.type = element_type(ops[depth].target);
             }
-            if (fallback && word(c.b, c.i+3, "return")) {
-                // The bounds check already branches here on failure. On success
-                // preserve the loaded element and skip the enclosing return.
-                Function caller = c.b.functions[c.function_id];
-                if (caller.result != Bool || caller.second || c.fallible ||
-                    (caller.attributes & NoReturn)) return 18;
-                bool yes = word(c.b, c.i+4, "true");
-                if ((!yes && !word(c.b, c.i+4, "false")) || t[c.i+5].kind != '}') return 7;
-                emit(c, 0x540000a3); // b.lo success
-                emit(c, yes ? 0x52800020 : 0x52800000);
-                epilogue(c);
-                emit(c, Push);
-                c.i += 5;
-            } else if (fallback) {
+            if (fallback) {
                 ops[depth++] = Operator{Fallback, c.type, c.pc};
                 emit(c, 0x54000003); // b.lo success (loads preserve flags)
                 c.i += 2;
@@ -4170,6 +4286,12 @@ GPU uint println_call(LOCAL Builder &c, bool diagnostic) {
     c.i++;
     uint err = word(c.b, c.i, "match") ? match_value(c, Void) : expression(c, false);
     if (err) return err;
+    if (t[c.i].kind != ')') return 7;
+    c.i++;
+    return print_value(c, diagnostic);
+}
+
+GPU_NOINLINE uint print_value(LOCAL Builder &c, bool diagnostic) {
     if (c.type == Rune) encode_runes(c);
     if (c.type == Str || string_alias(c.type) || c.type == Bool) {
         if (c.type == Bool) {
@@ -4186,8 +4308,6 @@ GPU uint println_call(LOCAL Builder &c, bool diagnostic) {
         }
         if (!diagnostic) {
             library_call(c, CallPuts);
-            if (t[c.i].kind != ')') return 7;
-            c.i++;
             return c.error;
         }
         // Never pass the user's string as the format.
@@ -4240,8 +4360,6 @@ GPU uint println_call(LOCAL Builder &c, bool diagnostic) {
     }
     library_call(c, diagnostic ? CallDprintf : CallPrintf);
     emit(c, Pop);
-    if (t[c.i].kind != ')') return 7;
-    c.i++;
     return c.error;
 }
 
