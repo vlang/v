@@ -503,7 +503,7 @@ pub const node_flag_variadic_call = u8(128)
 // node_flag_deprecated marks a declaration carrying `@[deprecated]` (see
 // Node.is_deprecated()). The bit is free on declaration kinds such as
 // `fn_decl`, whose other flags are skip_ownership_drops and static_type_method.
-pub const node_flag_deprecated = u8(4)
+pub const node_flag_deprecated = u8(8)
 
 // top_level_scope_block is the value of a `{ ... }` block written at file level.
 // The parser also stores a compile-time-selected top-level branch as a block, but
