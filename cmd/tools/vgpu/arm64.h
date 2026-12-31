@@ -1209,9 +1209,10 @@ GPU void end_fill(LOCAL Builder &c, uint type, uint loop) {
 }
 
 GPU_NOINLINE void zero_array(LOCAL Builder &c, uint type) {
-    if (fixed_records(type)) {
+    if (fixed_records(type) || fixed_rows(type)) {
         uint loop = begin_fill(c, type);
-        emit_call(c, record_id(element_type(type)));
+        if (fixed_rows(type)) make_array(c, 0);
+        else emit_call(c, record_id(element_type(type)));
         end_fill(c, type, loop);
         return;
     }
@@ -2246,7 +2247,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (k == '[') {
                 uint scalar = dimension_end(c.b, c.i);
-                if (scalar && t[scalar].kind == '[') scalar = dimension_end(c.b, scalar);
+                if (scalar && t[scalar].kind == '[')
+                    scalar = t[scalar+1].kind == ']' ? scalar+2 : dimension_end(c.b, scalar);
                 if (scalar && t[scalar].kind == '&') scalar++;
                 if (scalar && t[scalar].kind == Name && t[scalar+1].kind == '.') scalar += 2;
                 if (t[c.i+1].kind == ']' || (scalar && t[scalar].kind == Name && t[scalar+1].kind == '{')) {

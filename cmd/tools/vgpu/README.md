@@ -326,6 +326,9 @@ build defines. Use explicit input files when other build selectors are needed.
   such as `values [4096]types.Type` starts without an active variant. Initialize a local array
   with an expression such as `[2]types.Type{init: types.Type(types.Void{})}` outside `unsafe`.
   Indexed writes to mutable fixed array fields check bounds.
+- Fixed arrays of dynamic arrays of structs or sum types support 1 to 1024 rows, as in
+  `params [128][]types.Type`. Each row starts empty. Assign a whole row with
+  `cache.params[slot] = params` and read elements with `cache.params[slot][i]`.
 - Fixed arrays of references to sum types or structs support lengths from 1 to 4096.
   A field such as `values [512]&Type` starts with nil slots. Initialize local arrays
   with an expression such as `[2]&Type{init: &value}` or use `unsafe { [2]&Type{} }`

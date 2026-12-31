@@ -5292,6 +5292,50 @@ fn main() {
 			build(dir, program + '.o') or { continue }
 			assert false, 'unexpectedly compiled ${invalid}'
 		}
+		transform := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'transform', 'transform.v'))!
+		recent := source_block(transform, 'struct CallParamTypesRecentCache {')!
+		rows := 'module main\nimport types\n' + recent
+		os.write_file(input, rows + '
+fn read(typ types.Type) int {
+	if typ is types.Value { return typ.n }
+	return -1
+}
+fn main() {
+	mut cache := CallParamTypesRecentCache{}
+	println(cache.params.len)
+	println(cache.params[0].len)
+	slot := cache.params.len - 1
+	mut params := []types.Type{}
+	params << types.Type(types.Value{n: 42})
+	cache.params[slot] = params
+	println(cache.params[slot].len)
+	println(read(cache.params[slot][0]))
+	println(cache.params[0].len)
+	cache.params[slot] = []types.Type{}
+	println(cache.params[slot].len)
+	mut rows := [1024][]types.Value{}
+	mut values := []types.Value{}
+	values << types.Value{n: 9}
+	rows[1023] = values
+	println(rows[0].len)
+	println(rows[1023][0].n)
+}
+')!
+		build(dir, program)!
+		check := os.exec([program])
+		assert check.exit_code == 0, check.output
+		assert check.output.trim_space().split_into_lines() == ['128', '0', '1', '42', '0', '0',
+			'0', '9']
+		for invalid in [
+			'a := [1025][]types.Value{}',
+			'a := [2][]types.Private{}',
+			'mut c := CallParamTypesRecentCache{} c.params[0] = []types.Value{}',
+			'c := CallParamTypesRecentCache{} c.params[0] = []types.Type{}',
+		] {
+			os.write_file(input, rows + '\nfn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
 	}
 }
 

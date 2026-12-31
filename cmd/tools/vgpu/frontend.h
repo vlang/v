@@ -466,6 +466,9 @@ enum ValueType {
     AliasBase = AliasUintMap + SumBase,
     // Integer aliases use one slot for int, then the contiguous Wide through U64 tags.
     Record = AliasBase + (2 + U64 - Wide) * SumBase, Reference = Record + SumBase, ArrayUnit = 1 << 24,
+    // Rank 32 ends below 33 * ArrayUnit. Reserve ten length bits and
+    // a declaration id for fixed arrays of dynamic record or sum arrays.
+    FixedRecordRows = 40 * ArrayUnit, FixedSumRows = FixedRecordRows + 4 * ArrayUnit,
     FixedRecordBase = 48 * ArrayUnit, FixedSumBase = FixedRecordBase + 16 * ArrayUnit,
     StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedUnit = 1 << 17,
@@ -496,12 +499,15 @@ static_assert(MatrixBase + (FixedTags << 11) <= FixedBase && FixedEnd <= 2 * Arr
               "array type overlap");
 GPU bool matrix_type(uint type) { return type >= MatrixBase && type < MatrixBase + (FixedTags << 11); }
 
+GPU bool fixed_rows(uint type) { return type >= FixedRecordRows && type < FixedRecordBase; }
+
 // Fixed records, sums and their references use 12 length bits and a 16-bit declaration id.
 GPU bool fixed_records(uint type) { return type >= FixedRecordBase && type < FixedSumBase; }
 GPU bool fixed_sums(uint type) { return type >= FixedSumBase && type < FixedSumRefBase; }
 GPU bool fixed_refs(uint type) { return type >= FixedSumRefBase && type < Opaque; }
 
 GPU uint fixed_length(uint type) {
+    if (fixed_rows(type)) return ((type >> 16) & 1023) + 1;
     if (type >= FixedRecordBase && type < Opaque) return ((type >> 16) & 4095) + 1;
     if (matrix_type(type)) return (type & 31) + 1;
     // Store length minus one below the element tag.
@@ -534,6 +540,7 @@ GPU bool fixed_i32(uint type) {
 GPU uint array_of(uint type) { return ArrayUnit + (type == Opaque ? OpaqueSlot : type); }
 
 GPU_NOINLINE uint element_type(uint type) {
+    if (fixed_rows(type)) return ArrayUnit + (type < FixedSumRows ? Record : SumBase) + (type & 65535);
     if (fixed_records(type)) return Record + (type & 65535);
     if (fixed_sums(type)) return SumBase + (type & 65535);
     if (fixed_refs(type)) return (type < FixedRecordRefBase ? SumRef : Reference) + (type & 65535);
@@ -1065,6 +1072,16 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     if (after) {
         uint rows = fixed_dimension(b, i, file);
         bool matrix = b.tokens[after].kind == '[';
+        if (matrix && b.tokens[after+1].kind == ']') {
+            uint name = after+2;
+            uint elem = fixed_element(b, name, file);
+            if (rank || !rows || rows > 1024 || (!sum_value(elem) && !(elem >= Record && elem < Reference))) {
+                i = start;
+                return Void;
+            }
+            i = name+1;
+            return (sum_value(elem) ? FixedSumRows : FixedRecordRows) + ((rows-1) << 16) + (elem & 65535);
+        }
         uint name = matrix ? dimension_end(b, after) : after;
         if (!name) { i = start; return Void; }
         bool ref = b.tokens[name].kind == '&';
