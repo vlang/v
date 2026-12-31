@@ -35,7 +35,6 @@ const supported_slangs = [
 	'metal_ios', // Metal on iOS devices (SOKOL_METAL)
 	'metal_sim', // Metal on iOS simulator (SOKOL_METAL)
 	'wgsl', // WebGPU (SOKOL_WGPU)
-	'reflection',
 ]
 const default_slangs = [
 	'glsl410',
@@ -58,19 +57,18 @@ const shdc_urls = {
 	'osx_a64': 'https://github.com/floooh/sokol-tools-bin/raw/${shdc_full_hash}/bin/osx_arm64/sokol-shdc'
 }
 const shdc_version_file = os.join_path(cache_dir, 'sokol-shdc.version')
-const shdc_exe = os.join_path(cache_dir, 'sokol-shdc.exe')
+// Older Linux arm64 launchers cached the x64 binary under the generic name.
+const shdc_exe = os.join_path(cache_dir, $if linux && arm64 {
+	'sokol-shdc-arm64.exe'
+} $else {
+	'sokol-shdc.exe'
+})
 
 struct Options {
 	show_help    bool
 	verbose      bool
 	force_update bool
 	slangs       []string
-}
-
-struct CompileOptions {
-	verbose     bool
-	slangs      []string
-	invoke_path string
 }
 
 fn main() {
@@ -90,21 +88,23 @@ fn main() {
 		force_update: fp.bool('force-update', `u`, false, 'Force update of the sokol-shdc tool.')
 		verbose:      fp.bool('verbose', `v`, false, 'Be verbose about the tools progress.')
 		slangs:       fp.string_multi('slang', `l`,
-			'Shader dialects to generate code for. Default is all.\n                            Available dialects: ${supported_slangs}')
+			'Shader dialects to generate code for. Defaults: ${default_slangs}.\n                            Available dialects: ${supported_slangs}')
 	}
 	if opt.show_help {
 		println(fp.usage())
 		exit(0)
 	}
 
-	ensure_external_tools(opt) or { panic(err) }
-
 	input_paths := fp.finalize() or { panic(err) }
-
 	for path in input_paths {
-		if os.exists(path) {
-			compile_shaders(opt, path) or { panic(err) }
+		if !os.exists(path) {
+			eprintln('${tool_name}: input path "${path}" does not exist')
+			exit(1)
 		}
+	}
+	ensure_external_tools(opt) or { panic(err) }
+	for path in input_paths {
+		compile_shaders(opt, path) or { panic(err) }
 	}
 }
 
@@ -137,21 +137,27 @@ fn validate_shader_file(shader_file string) ! {
 	}
 }
 
-// compile_shaders compiles all `*.glsl` files found in `input_path`
-// to their C header file representatives.
+// compile_shaders compiles a single shader or all .glsl files under a directory.
 fn compile_shaders(opt &Options, input_path string) ! {
-	mut path := os.real_path(input_path)
-	path = path.trim_right('/')
-	if os.is_file(path) {
-		path = os.dir(path)
-	}
-
 	mut shader_files := []string{}
-	collect(path.clone(), mut shader_files)
+	if os.is_file(input_path) {
+		if os.file_ext(input_path) == '.glsl' {
+			// Resolve directory symlinks before handling .., but keep the shader's own name.
+			name := os.file_name(input_path)
+			parent := if name.len == input_path.len {
+				'.'
+			} else {
+				input_path[..input_path.len - name.len]
+			}
+			shader_files << os.join_path(os.real_path(parent), name)
+		}
+	} else {
+		collect(os.real_path(input_path), mut shader_files)
+	}
 
 	if shader_files.len == 0 {
 		if opt.verbose {
-			eprintln('${tool_name} found no shader files to compile for "${path}"')
+			eprintln('${tool_name} found no shader files to compile for "${input_path}"')
 		}
 		return
 	}
@@ -163,24 +169,17 @@ fn compile_shaders(opt &Options, input_path string) ! {
 			eprintln(err)
 			continue
 		}
-		co := CompileOptions{
-			verbose:     opt.verbose
-			slangs:      opt.slangs.clone()
-			invoke_path: path.clone()
-		}
 		// Currently sokol-shdc allows for multiple --input flags
 		// - but it's only the last entry that's actually compiled/used
 		// Given this fact - we can only compile one '.glsl' file to one C '.h' header
-		compile_shader(co, shader_file)!
+		compile_shader(opt, shader_file)!
 	}
 }
 
 // compile_shader compiles `shader_file` to a C header file.
-fn compile_shader(opt CompileOptions, shader_file string) ! {
-	path := opt.invoke_path
-	// The output convention, for now, is to use the name of the .glsl file
-	mut out_file := os.file_name(shader_file.clone()).all_before_last('.') + '.h'
-	out_file = os.join_path(path, out_file)
+fn compile_shader(opt &Options, shader_file string) ! {
+	path := os.dir(shader_file.clone())
+	out_file := shader_file.all_before_last('.') + '.h'
 
 	mut slangs := opt.slangs.clone()
 	if opt.slangs.len == 0 {
@@ -222,7 +221,7 @@ fn collect(path string, mut list []string) {
 			collect(p, mut list)
 		} else if os.exists(p) {
 			if os.file_ext(p) == '.glsl' {
-				list << os.real_path(p)
+				list << p
 			}
 		}
 	}
@@ -235,16 +234,11 @@ fn ensure_external_tools(opt &Options) ! {
 	if !os.exists(cache_dir) {
 		os.mkdir_all(cache_dir)!
 	}
-	if opt.force_update {
-		download_shdc(opt)!
-		return
-	}
-
+	version := (os.read_file(shdc_version_file) or { '' }).trim_space()
 	is_shdc_available := os.is_file(shdc_exe)
 	is_shdc_executable := os.is_executable(shdc_exe)
 	if opt.verbose {
 		eprintln('reading version from ${shdc_version_file} ...')
-		version := os.read_file(shdc_version_file) or { 'unknown' }
 		eprintln('${tool_name} using sokol-shdc version ${version} at "${shdc_exe}"')
 		eprintln('executable: ${is_shdc_executable}')
 		eprintln(' available: ${is_shdc_available}')
@@ -254,7 +248,7 @@ fn ensure_external_tools(opt &Options) ! {
 			eprintln(' file time: ${time.unix_microsecond(os.file_last_mod_unix(shdc_exe), 0)}')
 		}
 	}
-	if is_shdc_available && is_shdc_executable {
+	if !opt.force_update && is_shdc_available && is_shdc_executable && version == shdc_version {
 		return
 	}
 
@@ -264,6 +258,9 @@ fn ensure_external_tools(opt &Options) ! {
 // download_shdc downloads the `sokol-shdc` tool to an OS specific cache directory.
 fn download_shdc(opt &Options) ! {
 	// We want to use the same, runtime, OS type as this tool is invoked on.
+	$if linux && arm64 {
+		return error('sokol-shdc ${shdc_version} has no Linux arm64 download')
+	}
 	mut download_url := shdc_urls[runtime_os] or { '' }
 	$if arm64 && macos {
 		download_url = shdc_urls['osx_a64']
@@ -271,39 +268,21 @@ fn download_shdc(opt &Options) ! {
 	if download_url == '' {
 		return error('${tool_name} failed to download an external dependency "sokol-shdc" for ${runtime_os}.\nThe supported host platforms for shader compilation is ${supported_hosts}')
 	}
-	if opt.verbose {
-		eprintln('> reading version from ${shdc_version_file} ...')
-	}
-	update_to_shdc_version := os.read_file(shdc_version_file) or { shdc_version }
-	if opt.verbose {
-		eprintln('> update_to_shdc_version: ${update_to_shdc_version} | shdc_version: ${shdc_version}')
-	}
-	if opt.verbose {
-		if shdc_version != update_to_shdc_version && os.exists(shdc_exe) {
-			eprintln('${tool_name} updating sokol-shdc to version ${shdc_version} ...')
-		} else {
-			eprintln('${tool_name} installing sokol-shdc version ${update_to_shdc_version} ...')
-		}
-	}
-	if os.exists(shdc_exe) {
-		os.rm(shdc_exe)!
-	}
-
 	mut dtmp_file, dtmp_path := util.temp_file(util.TempFileOptions{ path: os.dir(shdc_exe) })!
 	dtmp_file.close()
+	defer {
+		os.rm(dtmp_path) or {}
+	}
 	if opt.verbose {
 		eprintln('${tool_name} downloading sokol-shdc from ${download_url}')
 	}
 	download_shdc_file(download_url, dtmp_path, opt) or {
-		if os.exists(dtmp_path) {
-			os.rm(dtmp_path)!
-		}
 		return error('${tool_name} failed to download sokol-shdc needed for shader compiling: ${err}')
 	}
 	// Make it executable
 	os.chmod(dtmp_path, 0o775)!
 	// Move downloaded file in place
-	os.mv(dtmp_path, shdc_exe)!
+	os.rename(dtmp_path, shdc_exe)!
 	// Update internal version file
 	os.write_file(shdc_version_file, shdc_version)!
 }

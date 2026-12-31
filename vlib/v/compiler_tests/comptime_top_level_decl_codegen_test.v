@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const comptime_decl_entry_point = $if windows { 'int wmain(' } $else { 'int main(' }
 
@@ -22,8 +22,7 @@ fn comptime_decl_struct_body(c_code string, name string) string {
 }
 
 fn comptime_decl_gen_c(name string, feature bool) string {
-	root := os.join_path(os.vtmp_dir(), 'v_comptime_top_level_decl_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_comptime_top_level_decl_${name}') or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -72,8 +71,7 @@ fn main() {
 }
 
 fn comptime_decl_gen_c_source(name string, source string, flags string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_comptime_top_level_decl_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_comptime_top_level_decl_${name}') or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -88,8 +86,7 @@ fn comptime_decl_gen_c_source(name string, source string, flags string) string {
 }
 
 fn comptime_decl_compile_run_source(name string, source string, flags string) os.Result {
-	root := os.join_path(os.vtmp_dir(), 'v_comptime_top_level_decl_run_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_comptime_top_level_decl_run_${name}') or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}

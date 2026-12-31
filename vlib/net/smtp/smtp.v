@@ -17,11 +17,13 @@ import rand
 const recv_size = 128
 
 enum ReplyCode {
-	ready      = 220
-	close      = 221
-	auth_ok    = 235
-	action_ok  = 250
-	mail_start = 354
+	ready         = 220
+	close         = 221
+	auth_ok       = 235
+	action_ok     = 250
+	will_forward  = 251
+	cannot_verify = 252
+	mail_start    = 354
 }
 
 pub enum BodyType {
@@ -71,6 +73,7 @@ pub mut:
 }
 
 // Mail stores the message headers and MIME payload sent by Client.send.
+// Top-level attachments are included alongside those of the text and HTML variants.
 // `to`, `cc`, and `bcc` are semicolon-separated mailbox lists. Client.send
 // uses all three lists as SMTP envelope recipients, writes non-empty `To` and
 // `Cc` headers, and omits `Bcc` from the message data.
@@ -99,7 +102,7 @@ pub:
 	bytes    []u8
 }
 
-// new_client returns a new SMTP client and connects to it
+// new_client greets the server with the local address literal, repeating EHLO after STARTTLS.
 pub fn new_client(config Config) !&Client {
 	mut c := &Client{
 		Config: config
@@ -135,8 +138,15 @@ pub fn (mut c Client) reconnect() ! {
 		conn.set_write_timeout(c.timeout)
 	}
 	c.conn = conn
+	// Until setup succeeds, reconnect owns cleanup for every failure path.
+	defer {
+		if !c.is_open {
+			c.close_transport() or {}
+		}
+	}
 
 	if c.ssl || c.encrypted {
+		c.encrypted = false
 		c.connect_ssl()!
 	} else {
 		c.reader = io.new_buffered_reader(reader: c.conn)
@@ -150,7 +160,6 @@ pub fn (mut c Client) reconnect() ! {
 	}
 
 	c.send_auth() or {
-		c.close_tcp_conn()
 		return error('Authenticating to server failed')
 	}
 	c.is_open = true
@@ -159,6 +168,7 @@ pub fn (mut c Client) reconnect() ! {
 // send sends an email to every mailbox in config.to, config.cc, and config.bcc.
 // Recipient lists are semicolon-separated; Bcc mailboxes are envelope-only and
 // are not exposed in the message headers.
+// A rejected recipient or DATA command resets the transaction before the next send.
 pub fn (mut c Client) send(config Mail) ! {
 	if !c.is_open {
 		return error('Disconnected from server')
@@ -168,15 +178,19 @@ pub fn (mut c Client) send(config Mail) ! {
 		return error('Sending mailfrom failed: ${err}')
 	}
 	c.send_mailto(config.to) or {
+		c.reset_transaction()
 		return error('Sending mailto (to) failed: ${err}')
 	}
 	c.send_mailto(config.cc) or {
+		c.reset_transaction()
 		return error('Sending mailto (cc) failed: ${err}')
 	}
 	c.send_mailto(config.bcc) or {
+		c.reset_transaction()
 		return error('Sending mailto (bcc) failed: ${err}')
 	}
 	c.send_data() or {
+		c.reset_transaction()
 		return error('Sending mail data failed: ${err}')
 	}
 	mail := Mail{
@@ -189,17 +203,52 @@ pub fn (mut c Client) send(config Mail) ! {
 	}
 }
 
-// quit closes the connection to the server
+fn (mut c Client) reset_transaction() {
+	if !c.is_open {
+		return
+	}
+	c.send_str('RSET\r\n') or { return }
+	c.expect_reply(.action_ok) or { c.disconnect() or {} }
+}
+
+// quit closes the connection even when the server fails to acknowledge QUIT.
+// Calling quit on a disconnected client has no effect.
 pub fn (mut c Client) quit() ! {
-	c.send_str('QUIT\r\n')!
-	c.expect_reply(.close)!
-	if c.encrypted {
-		c.ssl_conn.shutdown()!
-	} else {
-		c.conn.close()!
+	if !c.is_open {
+		return
+	}
+	c.send_str('QUIT\r\n') or {
+		// send_str already releases the connection on a write failure; make
+		// the cleanup explicit so quit never leaves is_open set.
+		c.disconnect() or {}
+		return err
+	}
+	c.expect_reply(.close) or {
+		c.disconnect() or {}
+		return err
+	}
+	c.disconnect()!
+}
+
+fn (mut c Client) disconnect() ! {
+	if !c.is_open {
+		return
 	}
 	c.is_open = false
-	c.encrypted = false
+	c.close_transport()!
+}
+
+fn (mut c Client) close_transport() ! {
+	c.reader = none
+	if c.encrypted {
+		c.encrypted = false
+		// SSLConn.connect borrows the TCP socket, so we still own it.
+		c.ssl_conn.shutdown() or {
+			c.conn.close() or {}
+			return err
+		}
+	}
+	c.conn.close()!
 }
 
 fn (mut c Client) connect_ssl() ! {
@@ -208,24 +257,15 @@ fn (mut c Client) connect_ssl() ! {
 		verify:                 c.verify
 		in_memory_verification: c.in_memory_verification
 	) or {
-		c.close_tcp_conn()
 		return error('Creating TLS connection failed: ${err}')
 	}
 	tls_hostname := normalize_tls_hostname(c.server)
 	c.ssl_conn.connect(mut c.conn, tls_hostname) or {
-		c.close_tcp_conn()
 		return error('Connecting to server using TLS failed: ${err}')
 	}
 
 	c.reader = io.new_buffered_reader(reader: c.ssl_conn)
 	c.encrypted = true
-}
-
-fn (mut c Client) close_tcp_conn() {
-	c.conn.close() or {}
-	c.reader = none
-	c.is_open = false
-	c.encrypted = false
 }
 
 fn normalize_tls_hostname(hostname string) string {
@@ -235,16 +275,25 @@ fn normalize_tls_hostname(hostname string) string {
 	return hostname
 }
 
-// expect_reply checks if the SMTP server replied with the expected reply code
-fn (mut c Client) expect_reply(expected ReplyCode) ! {
+// expect_reply checks the final reply against the codes allowed for this command.
+fn (mut c Client) expect_reply(expected ...ReplyCode) ! {
 	mut str := ''
 	for {
-		str = c.reader or { return error('the Client.reader field is not set') }.read_line()!
-		if str.len < 4 {
+		str = c.reader or {
+			c.disconnect() or {}
+			return error('the Client.reader field is not set')
+		}.read_line() or {
+			c.disconnect() or {}
+			return err
+		}
+		if str.len < 3 || !str[..3].bytes().all(it.is_digit()) {
+			// A line without a 3-digit code is not a usable reply; the connection
+			// cannot be trusted to stay in sync, so release it like a read failure.
+			c.disconnect() or {}
 			return error('Invalid SMTP response: ${str}')
 		}
 
-		if str.runes()[3] == `-` {
+		if str.len > 3 && str[3] == `-` {
 			continue
 		} else {
 			break
@@ -256,13 +305,13 @@ fn (mut c Client) expect_reply(expected ReplyCode) ! {
 		eprint(str)
 	}
 
-	if str.len >= 3 {
-		status := str[..3].int()
-		if unsafe { ReplyCode(status) } != expected {
-			return error('Received unexpected status code ${status}, expecting ${expected}')
-		}
-	} else {
-		return error('Received unexpected SMTP data: ${str}')
+	status := str[..3].int()
+	if status == 421 {
+		// The server is closing the transmission channel.
+		c.disconnect() or {}
+	}
+	if !expected.any(int(it) == status) {
+		return error('Received unexpected status code ${status}, expecting ${expected.map(it.str()).join(' or ')}')
 	}
 }
 
@@ -275,15 +324,23 @@ fn (mut c Client) send_str(s string) ! {
 	}
 
 	if c.encrypted {
-		c.ssl_conn.write(s.bytes())!
+		c.ssl_conn.write(s.bytes()) or {
+			c.disconnect() or {}
+			return err
+		}
 	} else {
-		c.conn.write(s.bytes())!
+		c.conn.write(s.bytes()) or {
+			c.disconnect() or {}
+			return err
+		}
 	}
 }
 
 @[inline]
 fn (mut c Client) send_ehlo() ! {
-	c.send_str('EHLO ${c.server}\r\n')!
+	host, _ := net.split_address(c.conn.addr()!.str())!
+	literal := if host.contains(':') { '[IPv6:${host.all_before('%')}]' } else { '[${host}]' }
+	c.send_str('EHLO ${literal}\r\n')!
 	c.expect_reply(.action_ok)!
 }
 
@@ -292,6 +349,7 @@ fn (mut c Client) send_starttls() ! {
 	c.send_str('STARTTLS\r\n')!
 	c.expect_reply(.ready)!
 	c.connect_ssl()!
+	c.send_ehlo()!
 }
 
 @[inline]
@@ -541,7 +599,7 @@ fn (mut c Client) send_mailto(to string) ! {
 			continue
 		}
 		c.send_str('RCPT TO:<${addr}>\r\n')!
-		c.expect_reply(.action_ok)!
+		c.expect_reply(.action_ok, .will_forward, .cannot_verify)!
 	}
 }
 
@@ -609,10 +667,7 @@ fn (cfg &Mail) message_data() string {
 		encode_rfc2047(cfg.subject)
 	}
 	sb.write_string('Subject: ${subject}\r\n')
-
-	if parts.len > 1 || attachments.len > 0 {
-		sb.write_string('MIME-Version: 1.0\r\n')
-	}
+	sb.write_string('MIME-Version: 1.0\r\n')
 
 	boundary := cfg.mime_boundary()
 	if parts.len > 1 && attachments.len > 0 {
@@ -931,13 +986,14 @@ struct MimePart {
 fn (cfg &Mail) mime_parts() ([]MimePart, []Attachment) {
 	if cfg.text.body != '' || cfg.html.body != '' {
 		mut parts := []MimePart{cap: 2}
-		mut attachments := []Attachment{cap: cfg.text.attachments.len + cfg.html.attachments.len}
+		mut attachments := []Attachment{cap: cfg.attachments.len + cfg.text.attachments.len + cfg.html.attachments.len}
 		if cfg.text.body != '' {
 			parts << MimePart{
 				body_type: .text
 				body:      cfg.text.body
 			}
 		}
+		attachments << cfg.attachments
 		attachments << cfg.text.attachments
 		if cfg.html.body != '' {
 			parts << MimePart{

@@ -167,12 +167,15 @@ pub fn (mut s SSLConn) shutdown() ! {
 				}
 			}
 		}
+	}
+	s.abort()!
+}
 
-		// Always free SSL object first.
-		if s.ssl != nil {
-			C.SSL_free(voidptr(s.ssl))
-			s.ssl = nil
-		}
+// abort releases the TLS context and owned socket without attempting further TLS I/O.
+pub fn (mut s SSLConn) abort() ! {
+	if s.ssl != nil {
+		C.SSL_free(voidptr(s.ssl))
+		s.ssl = nil
 	}
 
 	if s.sslctx != nil {

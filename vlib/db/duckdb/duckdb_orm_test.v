@@ -27,6 +27,20 @@ fn new_duckdb_orm_db() duckdb.DB {
 	return duckdb.connect(':memory:') or { panic(err) }
 }
 
+fn test_duckdb_last_id_after_create_and_insert() ! {
+	mut db := new_duckdb_orm_db()
+	defer {
+		db.close() or { panic(err) }
+	}
+	person := DuckdbPerson{ name: 'Alice' }
+	sql db {
+		create table DuckdbPerson
+		insert person into DuckdbPerson
+	}!
+	assert db.q_int('SELECT id FROM DuckdbPerson')! == 1
+	assert db.last_id() == 1
+}
+
 fn test_duckdb_orm_crud() {
 	mut db := new_duckdb_orm_db()
 	defer {
@@ -275,4 +289,50 @@ fn test_duckdb_orm_low_level_connection() {
 	if name is string {
 		assert name == 'Carol'
 	}
+}
+
+fn test_duckdb_recreated_serial_table_starts_at_one() ! {
+	mut db := new_duckdb_orm_db()
+	defer { db.close() or {} }
+	person := DuckdbPerson{ name: 'A' }
+	for _ in 0 .. 2 {
+		sql db {create table DuckdbPerson}!
+		id := sql db {insert person into DuckdbPerson}!
+		assert id == 1
+		sql db {drop table DuckdbPerson}!
+		assert db.last_id() == 0
+	}
+}
+
+fn test_duckdb_drop_keeps_unrelated_sequence() ! {
+	mut db := new_duckdb_orm_db()
+	defer { db.close() or {} }
+	db.exec('CREATE SEQUENCE seq_plain')!
+	db.exec('CREATE TABLE plain(id INTEGER)')!
+	db.drop(orm.new_table('plain', []))!
+	db.drop(orm.new_table('plain', []))!
+	assert db.q_int("SELECT nextval('seq_plain')")! == 1
+}
+
+fn test_duckdb_drop_keeps_shared_sequence() ! {
+	mut db := new_duckdb_orm_db()
+	defer { db.close() or {} }
+	sql db { create table DuckdbPerson }!
+	db.exec("CREATE TABLE other(id BIGINT DEFAULT nextval('seq_duckdbperson'))")!
+	sql db {drop table DuckdbPerson}!
+	db.exec('INSERT INTO other DEFAULT VALUES')!
+	assert db.q_int('SELECT id FROM other')! == 1
+}
+
+fn test_duckdb_drop_respects_temporary_shadows() ! {
+	mut db := new_duckdb_orm_db()
+	defer { db.close() or {} }
+	sql db {create table DuckdbPerson}!
+	db.exec('CREATE TEMP TABLE duckdbperson (n INT)')!
+	sql db {drop table DuckdbPerson}!
+	assert db.q_int('SELECT count(*) FROM duckdbperson')! == 0
+	db.exec('CREATE TEMP SEQUENCE seq_duckdbperson START 99')!
+	sql db {drop table DuckdbPerson}!
+	assert db.q_int("SELECT nextval('temp.main.seq_duckdbperson')")! == 99
+	assert db.q_int("SELECT count(*) FROM duckdb_sequences() WHERE sequence_name = 'seq_duckdbperson' AND NOT temporary")! == 0
 }

@@ -112,9 +112,10 @@ fn test_vls_check_reports_manifest_and_stale_installations() ! {
 	) + '}')!
 	result := os.exec([vls_test_tool, '--check'])
 	assert result.exit_code == 0, result.output
-	// --check escapes backslashes in the displayed path, including in text mode.
-	displayed_tool_exe := vls_test_tool.replace(r'\', r'\\')
-	assert result.output.contains('installed at: ${displayed_tool_exe}'), result.output
+	assert result.output.contains('installed at: ${vls_test_tool}'), result.output
+	encoded := os.exec([vls_test_tool, '--check', '--json'])
+	message := json2.decode[map[string]string](encoded.output)!
+	assert message['message'] == 'Language server is installed at: ${vls_test_tool}'
 	os.write_file(manifest_path, '{"server_path":' + json2.encode(vls_test_tool + '.missing',
 		escape_unicode: true
 		time_as_unix:   true

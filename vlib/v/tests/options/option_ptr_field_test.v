@@ -30,9 +30,9 @@ fn test_main() {
 	assert '${ship}' == "&Ship{
     GameObject: GameObject{
         name: 'ship'
-        parent: &Option(IGameObject(GameObject{
+        parent: Option(&IGameObject(GameObject{
             name: 'world'
-            parent: &Option(none)
+            parent: Option(none)
         }))
     }
     speed: 0.0

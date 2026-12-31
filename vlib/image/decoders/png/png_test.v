@@ -11,6 +11,7 @@
 module png
 
 import os
+import encoding.binary
 import hash.crc32
 
 fn golden_path(name string, ext string) string {
@@ -222,6 +223,21 @@ fn test_cc_gamma_gray() ! { check_color_corrected('real_gamma_1_0_gray_8')! }
 
 fn test_cc_gamma_rgb() ! { check_color_corrected('real_gamma_2_2_rgb_8')! }
 
+fn test_chrm_primary_on_boundary() ! {
+	mut data := read_golden('real_wide_gamut_rgb_8_cc', 'png')!
+	tag := data.bytestr().index('cHRM') or { return error('missing cHRM') }
+	mut coords := data[tag + 4..tag + 36].clone()
+	// A red primary with z = 0 is valid.
+	binary.big_endian_put_u32(mut coords[8..], 73470)
+	binary.big_endian_put_u32(mut coords[12..], 26530)
+	copy(mut data[tag - 4..tag + 40], make_chunk('cHRM', coords))
+	decode(data)!
+	decode_color_corrected(data, 2.2)!
+	binary.big_endian_put_u32(mut coords[12..], 26531)
+	copy(mut data[tag - 4..tag + 40], make_chunk('cHRM', coords))
+	expect_fail('negative z', data)!
+}
+
 fn test_cc_wide_gamut() ! { check_color_corrected('real_wide_gamut_rgb_8')! }
 
 fn test_cc_apng_gamma() ! { check_color_corrected('apng_gamma_over_rgba_8')! }
@@ -282,6 +298,31 @@ fn expect_fail(name string, data []u8) ! {
 	return error('${name}: expected decode to fail, but it succeeded (${got.width}x${got.height})')
 }
 
+fn test_suggested_palette() ! {
+	for name in ['test_rgb_8', 'test_rgba_8', 'test_gray_8', 'test_gray_alpha_8'] {
+		mut data := read_golden(name, 'png')!
+		// Insert a suggested palette immediately after the signature and IHDR.
+		data.insert(33, make_chunk('PLTE', [u8(255), 0, 0]))
+		if name.starts_with('test_gray') {
+			expect_fail(name, data)!
+		} else {
+			img := decode(data)!
+			assert img.rgba == read_golden(name, 'rgba')!
+		}
+	}
+}
+
+fn test_single_entry_palette() ! {
+	mut data := png_sig()
+	data << make_chunk('IHDR', ihdr_payload(1, 1, 1, 3, 0))
+	data << make_chunk('PLTE', [u8(255), 0, 0])
+	// A zlib stream containing filter byte 0 and palette index 0.
+	data << make_chunk('IDAT', [u8(0x78), 0x9c, 0x63, 0x60, 0, 0, 0, 2, 0, 1])
+	data << make_chunk('IEND', []u8{})
+	img := decode(data)!
+	assert img.rgba == [u8(255), 0, 0, 255]
+}
+
 fn test_malformed_bad_signature() ! {
 	expect_fail('bad_signature', [u8(0), 0, 0, 0, 0, 0, 0, 0])!
 }
@@ -291,6 +332,14 @@ fn test_malformed_truncated_header() ! {
 	data << u8(0x00)
 	data << u8(0x00)
 	expect_fail('truncated_header', data)!
+}
+
+fn test_stored_block_after_dynamic_huffman_block() ! {
+	// A 15-bit lookup for the one-bit end code reads ahead into the stored
+	// block length. The first block emits 0 and the stored block emits 127.
+	stream := [u8(120), 1, 4, 224, 1, 130, 36, 73, 146, 36, 73, 34, 177, 168, 121, 100, 245, 236,
+		221, 255, 159, 11, 144, 0, 1, 0, 254, 255, 127, 0, 129, 0, 128]
+	assert inflate_zlib(stream, 2)! == [u8(0), 127]
 }
 
 fn test_malformed_bad_crc() ! {
@@ -356,4 +405,32 @@ fn test_malformed_dimensions_do_not_overflow_decode_buffers() ! {
 		return
 	}
 	assert false, 'oversized dimensions must return a decode error'
+}
+
+fn test_apng_zero_delay_denominator() ! {
+	mut data := read_golden('apng_two_frames_rgba_8', 'png')!
+	tag := data.bytestr().index('fcTL') or { return error('missing fcTL') }
+	start := tag + 4
+	mut control := data[start..start + 26].clone()
+	// Keep the first frame's numerator of 10 and set its denominator to zero.
+	control[22] = 0
+	control[23] = 0
+	copy(mut data[start - 8..start + 30], make_chunk('fcTL', control))
+	anim := decode_animation(data)!
+	assert anim.frames[0].delay_ms == 100
+	assert anim.frames[1].delay_ms == 200
+}
+
+fn test_apng_separate_default_image() ! {
+	data := read_golden('apng_separate_default', 'png')!
+	img := decode(data)!
+	assert img.rgba[..4] == [u8(255), 0, 0, 255]
+	anim := decode_animation(data)!
+	assert anim.frames.len == 1
+	assert anim.frames[0].image.rgba[..4] == [u8(0), 0, 255, 255]
+	// A separate default must not continue after the first frame control.
+	mut invalid := data.clone()
+	pos := data.bytestr().index('fdAT') or { return error('missing fdAT') }
+	invalid.insert(pos - 4, make_chunk('IDAT', [u8(0)]))
+	expect_fail('split APNG default image', invalid)!
 }

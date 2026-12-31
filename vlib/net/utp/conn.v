@@ -364,8 +364,10 @@ pub fn (mut conn Conn) poll(datagram []u8, now u64) !Output {
 	if conn.phase == .syn_sent && (packet.kind != .state || packet.ack_nr != conn.initial_seq) {
 		return error('utp: client expected a SYN acknowledgement')
 	}
+	// Piggybacked ACKs and receive-window updates do not signal packet loss.
+	can_duplicate := packet.kind == .state && packet.window_size == conn.sender.peer_window
 	ack := conn.sender.acknowledge(packet.ack_nr, packet.selective_ack(),
-		packet.timestamp_difference, now)!
+		packet.timestamp_difference, now, can_duplicate)!
 	if ack.valid {
 		conn.sender.peer_window = packet.window_size
 	}

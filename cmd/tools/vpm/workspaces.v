@@ -132,18 +132,8 @@ pub fn workspace_dependencies(root string) ![]string {
 // workspace_split_dep splits a dependency string into its identity and version
 // suffix, mirroring `lockfile_module_key` without collapsing registries.
 fn workspace_split_dep(dep string) (string, string) {
-	if dep.starts_with('git@') {
-		if dep.count('@') > 1 {
-			ident, version := dep.rsplit_once('@') or { dep, '' }
-			return ident, version
-		}
-		return dep, ''
-	}
-	ident, version := dep.rsplit_once('@') or { dep, '' }
-	if version != '' && version.contains(':') {
-		return '${ident}@${version}', ''
-	}
-	return ident, version
+	ident := lockfile_module_key(dep)
+	return ident, if ident == dep { '' } else { dep[ident.len + 1..] }
 }
 
 // workspace_normalize_dep resolves a relative local dependency against the

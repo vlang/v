@@ -52,6 +52,7 @@ pub fn (c &Client) list(opts ListOptions) !ListResult {
 // rigid structure with no attributes we care about, so a tag scanner beats
 // pulling in the full XML decoder both in code size and predictability
 // against malformed input.
+// The returned prefix excludes nested CommonPrefixes entries.
 pub fn parse_list_response(body string) !ListResult {
 	objects := parse_contents(body)
 	common := parse_common_prefixes(body)
@@ -60,7 +61,7 @@ pub fn parse_list_response(body string) !ListResult {
 	is_truncated := extract_xml_tag(body, 'IsTruncated') == 'true'
 	return ListResult{
 		name:                    extract_xml_tag(body, 'Name')
-		prefix:                  extract_xml_tag(body, 'Prefix')
+		prefix:                  list_prefix(body)
 		delimiter:               extract_xml_tag(body, 'Delimiter')
 		start_after:             extract_xml_tag(body, 'StartAfter')
 		max_keys:                max_keys
@@ -71,6 +72,20 @@ pub fn parse_list_response(body string) !ListResult {
 		objects:                 objects
 		common_prefixes:         common
 	}
+}
+
+// A CommonPrefixes entry also has a Prefix, independent of the requested prefix.
+fn list_prefix(body string) string {
+	mut pos := 0
+	for {
+		start := body.index_after('<CommonPrefixes>', pos) or { break }
+		if body[pos..start].contains('<Prefix>') {
+			return extract_xml_tag(body[pos..start], 'Prefix')
+		}
+		end := body.index_after('</CommonPrefixes>', start) or { return '' }
+		pos = end + '</CommonPrefixes>'.len
+	}
+	return extract_xml_tag(body[pos..], 'Prefix')
 }
 
 fn parse_contents(body string) []ObjectInfo {

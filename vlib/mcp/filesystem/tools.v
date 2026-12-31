@@ -135,7 +135,7 @@ fn write_file_tool() mcp.Tool {
 			'"content":{"type":"string","description":"Full file content."}', ['path', 'content'])
 		annotations:  mcp.ToolAnnotations{
 			read_only_hint:   false
-			destructive_hint: false
+			destructive_hint: true
 			open_world_hint:  false
 		}
 	}

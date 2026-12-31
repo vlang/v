@@ -119,6 +119,10 @@ does not retain or return its receiver's storage. Pointer results, potentially
 address-bearing scalar fields, unresolved function values, and unproven return
 paths keep their existing lifetimes. `@[manualfree]` disables this cleanup.
 
+When an interface declares `str() string`, a synchronous call to that method
+on an interface value needs the interface header only for dispatch. The call
+can use a temporary stack copy without changing ownership of the payload.
+
 A new string passed straight to a call, as in `f(g(x))` or `f(a + b)`, is
 released after the call when the callee only reads that parameter or stores a
 copy of it. A new string is a concatenation, an interpolation of more than one
@@ -149,12 +153,22 @@ borrowed. A new string is released after use, for example after it is cloned
 into a map as a key. A string made over any other pointer, such as a parameter,
 a field or a C string, stays borrowed.
 
+## Nested array initializers
+
+With `-autofree`, an inner array constructor in `init:` allocates a separate buffer for
+each row. The row keeps that buffer directly. An existing array used as the initializer
+is still copied so that changing one row leaves the others unchanged.
+
 ## Cleanup at scope exit
 
 Destructors run in reverse declaration order, at the end of the declaring
 lexical scope. They run on normal exit, `return`, `break`, `continue`, and on
 failed `?`/`!` propagation. A failed propagation destroys only locals that were
 already initialized inside the scope where the failure occurred.
+If a field initializer propagates an error or `none`, V also releases independent
+copies of local strings made for earlier fields of that struct literal.
+If an array element propagates an error or `none`, V releases the partially built
+array buffer. Earlier local variables retain their usual cleanup rules.
 
 An `or` block can release an error on exit when the compiler proves that a function
 in the same file created a fresh error. An empty block, a type or code check, or
@@ -174,6 +188,13 @@ these values are duplicated. Shared fields keep their handle. A borrowed error
 constant, a map, interface, sum type, union, or a custom `free()` needs a
 compatible `clone()` method. The checker considers all possible implementations when the concrete
 error type is unknown.
+
+An assignment to a field that holds an error, such as a field of type `?IError`,
+frees the previous error. This needs proof that every value of the struct is the
+only owner of its error: each store and read of the field in the program copies the
+error, moves it, or only looks at it. A cast, a channel, `unsafe`, or a generic or
+`@[manualfree]` function can share the error. The assignment then leaks the previous
+one instead.
 
 ## Temporary method receivers
 

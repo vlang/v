@@ -1,0 +1,20 @@
+vlib/v/checker/tests/recursive_interface_embed_err.vv:2:2: error: invalid recursive interface embedding of `Ii`
+    1 | interface Ii {
+    2 |     Ii
+      |     ~~
+    3 | }
+    4 |
+vlib/v/checker/tests/recursive_interface_embed_err.vv:10:2: error: invalid recursive interface embedding of `One`
+    8 |
+    9 | interface Two {
+   10 |     One
+      |     ~~~
+   11 | }
+   12 |
+vlib/v/checker/tests/recursive_interface_embed_err.vv:14:2: error: invalid recursive interface embedding of `Loop[T]`
+   12 |
+   13 | interface Loop[T] {
+   14 |     Loop[T]
+      |     ~~~~~~~
+   15 | }
+   16 |

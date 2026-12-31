@@ -13,14 +13,24 @@ commands that answer a question, shrink a failure, or keep a project honest.
 ## Look at code before changing it
 
 ```sh
+v ast -w a.v b.v        # watch both files and refresh their JSON on changes
 v ast -p file.v         # print the AST as JSON; without -p it writes file.json
 v where fn NAME         # where a symbol is declared; also struct, method, enum, const
 v mod why MODULE        # which import chain pulls a module into the build
 ```
 
-`v where` finds declarations only, and searches vlib as well as the project;
+Use `v where regexp 'x[0-9]+'` to match lines starting with `x` followed by digits.
+By default, `v where` searches vlib as well as the project.
 `-mod main` keeps it to the project. Where a symbol is used is answered by the
 `v_references` tool of the MCP server.
+Search for complete names, omitting type parameters for generic functions and methods.
+The `-vis` and `-mut` filters preserve source line numbers.
+Use `v where const limit -vis pub` for public constants or `-vis pri` for private ones.
+Grouped constants inherit the visibility of the group.
+
+Use `-mod net.http` for a nested module. `-dir` searches recursively on its own.
+With both `-dir` and `-mod`, only files directly in the selected folders are searched.
+The default search skips missing installed module directories.
 
 `v mod why` is the one that answers a question people otherwise guess at: nothing
 in `v.mod` records what a build actually reaches, so a dependency can outlive the
@@ -55,6 +65,7 @@ such as `unknown function: nope` needs its text passed in. The reduction lands i
 `rpdc_<file>.v` (`rpdc_bad.v` for `bad.v`) in the current directory. Pair it with
 `v bug`, which opens a prefilled issue, and the report carries a minimal
 reproducer instead of the file you happened to be editing.
+The report uses longer Markdown fences around source or output containing triple backticks.
 
 ## Prove it, don't only test it
 
@@ -106,12 +117,17 @@ v bump --patch          # or --minor / --major; bumps the version in v.mod
 v git-fmt-hook install  # format on commit
 ```
 
+`v bump` preserves LF and CRLF line endings and does not add a missing final newline.
+It clears prerelease and build metadata when incrementing a version. For example,
+`v bump --minor` changes `1.2.3-beta+build` to `1.3.0`.
+
 `v check-md` is worth knowing about specifically: it compiles the V examples in a
 markdown file, which catches a snippet that stopped compiling long after anyone
 looked at the prose. It also runs an example that contains an `assert`, so write
 the result an example shows as an `assert`, and the check keeps it true; mark an
 example that cannot run there with `v norun`. `v missdoc` takes `-p` to include
-private functions and `-t` to include function tags.
+private functions and `-t` to include function tags. The private check skips `main`
+but includes names such as `main_loop`.
 
 ## Embed binary files
 
@@ -125,16 +141,55 @@ reading them from disk at runtime. Without `-w` the source goes to stdout. The
 constants are private, so generate them into the module that uses them. For a
 single file, `$embed_file('assets/logo.png')` does the same at compile time.
 
+For example, `1 logo@2.bin` becomes `asset_1_logo_2_bin`. Choose distinct resource names,
+including the generated `_len` constants, or the tool reports a collision.
+
+```v
+import os
+
+fn main() {
+	dir := os.join_path(os.vtmp_dir(), 'bin2v_example_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	input := os.join_path(dir, '1 logo@2.bin')
+	os.write_file(input, 'ab')!
+	cmd := [@VEXE, '-no-prod-options', 'bin2v', input]
+	result := os.exec(cmd)
+	assert result.exit_code == 0
+	assert result.output.contains('const asset_1_logo_2_bin = ')
+	os.write_file(input + '_len', 'cd')!
+	assert os.exec([...cmd, input + '_len']).exit_code != 0
+}
+```
+
+For an empty `empty.bin`, `v bin2v` generates these two constants.
+
+```v
+const empty_bin_len = 0
+const empty_bin = []u8{}
+
+fn main() {
+	assert empty_bin.len == empty_bin_len
+}
+```
+
 ## Shell integration
 
 ```sh
 v complete setup bash   # print the completion setup script; bash, fish, zsh, powershell
 ```
 
-Load it from the shell's startup file; for bash, add
+Completion suggests tool names such as `time`, `timeout`, `diff` and `skills`.
+The generated scripts quote the V executable path so it can contain spaces.
+To load it from Bash's startup file, add
 `source /dev/stdin <<<"$(v complete setup bash)"` to `~/.bashrc`.
 
 ## Time, repeat, retry
+
+`v repeat -O` shows the current run's output. In a template, `-p arg=a=1,b=2`
+expands `{arg}` to `a=1` and `b=2` and leaves unrelated braces intact.
 
 ```sh
 v time CMD              # how long CMD took, and what it exited with
@@ -143,8 +198,9 @@ v retry CMD             # rerun until it succeeds, for up to 10 retries or 15 mi
 ```
 
 `v retry` is the one to reach for when a flaky network call or a busy port is the
-thing in the way; `-r` and `-t` change its limits. `v time` is the one when the
-question is which of two approaches is actually cheaper.
+thing in the way. The attempt limit (`-r` or `--retries`) must be at least 1.
+Use `-t` to set the timeout. With redirected input, a timeout also stops the
+running command. Use `v time` to compare the cost of two approaches.
 
 ## Compiler upkeep
 
@@ -185,6 +241,10 @@ They report aggregate stages, not the old detailed parser, checker, or generated
 
 ## Other commands worth knowing
 
+`v watch` rebuilds on source deletions and rapid saves within one second.
+After a change it also watches newly imported modules.
+For veb projects, `-o` and `--only-watch` override the default file filter.
+
 ```sh
 v ls                    # install and run the V language server
 v repl                  # the V REPL
@@ -195,6 +255,10 @@ v share file.v          # send a .v file to the V Playground
 v download URL          # fetch a file over http or https
 v symlink               # put v on PATH
 ```
+
+`v download` infers the filename from the URL path, ignoring the query and fragment.
+Use `-r 0` for a single attempt or `-r 1` to retry once. A relative `-t out` selects
+the `out` folder for download, execution and removal. Requested hashes print before execution.
 
 `v download -RD URL` also runs the downloaded file with `v run` and deletes it
 afterwards. That executes remote code, so read the file first.

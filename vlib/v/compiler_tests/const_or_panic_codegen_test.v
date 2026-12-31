@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 struct ConstOrPanicCase {
 	name     string
@@ -8,8 +8,7 @@ struct ConstOrPanicCase {
 }
 
 fn run_v_const_or_panic_programs(cases []ConstOrPanicCase) {
-	root := os.join_path(os.vtmp_dir(), 'v_const_or_panic_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_const_or_panic') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	mut imports := []string{cap: cases.len}
 	mut calls := []string{cap: cases.len}
@@ -22,7 +21,7 @@ fn run_v_const_or_panic_programs(cases []ConstOrPanicCase) {
 		os.write_file(os.join_path(module_dir, 'v_${case.name}.v'), fixture.replace_once('\nfn main()',
 			'\npub fn exercise()')) or { panic(err) }
 	}
-	os.write_file(os.join_path(root, 'main.v'), "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
+	os.write_file(os.join_path(root, 'main.v'), "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
 		panic(err)
 	}
 	bin_path := os.join_path(root, 'program')

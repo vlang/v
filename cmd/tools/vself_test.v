@@ -487,6 +487,27 @@ exit(3)
 	}
 }
 
+fn test_gpu_self_build_keeps_the_host_compiler() {
+	$if windows {
+		return
+	}
+	noop := os.find_abs_path_of_executable('echo') or { return }
+	tool := vself_test_tool()
+	args := ['env', 'VFLAGS=-b gpu', 'VEXE=${noop}', tool, 'self']
+	result := os.exec(args)
+	$if macos && arm64 {
+		assert result.exit_code == 0, result.output
+		assert result.output.contains('run cmd/tools/vgpu -o '), result.output
+		assert result.output.contains('/v_gpu self'), result.output
+		replacement := os.exec([...args, '-o', noop])
+		assert replacement.exit_code != 0
+		assert replacement.output.contains('choose a separate output'), replacement.output
+	} $else {
+		assert result.exit_code != 0
+		assert result.output.contains('requires Metal on arm64 macOS'), result.output
+	}
+}
+
 fn test_arm64_self_build_preserves_native_options_and_full_cli() {
 	$if windows {
 		return

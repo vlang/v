@@ -1,6 +1,7 @@
 module main
 
 import os
+import v.compiler_tests.testdir
 
 const coroutine_program = '
 import coroutines as co
@@ -53,6 +54,15 @@ fn send_to_coroutine(input &goroutines.Chan) {
 }
 
 fn main() {
+	match arguments()[1] {
+		"scheduler" { exercise_scheduler() }
+		"lifetime" { exercise_lifetime() }
+		"sockets" { exercise_sockets() }
+		else { panic("unknown coroutine case") }
+	}
+}
+
+fn exercise_scheduler() {
 	owner := thread_id()
 	done := chan int{cap: 2}
 	go no_args()
@@ -170,7 +180,7 @@ fn worker(done chan Callback, owner u64, value int) {
 	done <- make_callback(value)
 }
 
-fn main() {
+fn exercise_lifetime() {
 	done := chan Callback{cap: 2}
 	go worker(done, v_gettid(), 17)
 	go worker(done, v_gettid(), 42)
@@ -271,7 +281,7 @@ fn udp_reader(mut conn net.UdpConn, started chan bool, done chan string) {
 	done <- buf[..n].bytestr()
 }
 
-fn main() {
+fn exercise_sockets() {
 	gate := chan bool{cap: 1}
 	ready := chan string{cap: 1}
 	server := spawn server_thread(gate, ready)
@@ -388,28 +398,47 @@ fn main() {
 }
 '
 
+const coroutine_dir = testdir.create('native_coroutines') or { panic(err) }
+const coroutine_cc = $if windows { @CCOMPILER } $else { 'cc' }
+
+fn testsuite_end() {
+	os.rmdir_all(coroutine_dir) or {}
+}
+
+// Build on first use so either test can run alone. Each case runs in a fresh process.
+fn coroutine_binary() !string {
+	binary := os.join_path(coroutine_dir, 'coroutines') + $if windows { '.exe' } $else { '' }
+	if os.is_file(binary) {
+		return binary
+	}
+	shared_dir := os.join_path(coroutine_dir, 'shared')
+	os.mkdir_all(shared_dir)!
+	os.write_file(os.join_path(shared_dir, 'main.v'), coroutine_program)!
+	os.write_file(os.join_path(shared_dir, 'lifetime.v'), coroutine_lifetime_program)!
+	os.write_file(os.join_path(shared_dir, 'sockets.v'), coroutine_socket_program)!
+	build := os.exec([@VEXE, '-cc', coroutine_cc, '-use-coroutines', '-o', binary, shared_dir])
+	if build.exit_code != 0 {
+		return error(build.output)
+	}
+	return binary
+}
+
 fn test_detached_go_uses_coroutines_when_thread_local_state_allows_it() ! {
 	$if macos || linux || windows {
-		dir := os.join_path(os.vtmp_dir(), 'native_coroutines_${os.getpid()}')
-		os.mkdir_all(dir)!
-		defer { os.rmdir_all(dir) or {} }
-		program := os.join_path(dir, 'main.v')
-		recover_program := os.join_path(dir, 'recover.v')
-		arena_program := os.join_path(dir, 'arena.v')
-		lifetime_program := os.join_path(dir, 'lifetime.v')
-		os.write_file(program, coroutine_program)!
+		// Recovery and scoped arenas each disable coroutine spawns for the whole program.
+		recover_program := os.join_path(coroutine_dir, 'recover.v')
+		arena_program := os.join_path(coroutine_dir, 'arena.v')
 		os.write_file(recover_program, coroutine_recover_program)!
 		os.write_file(arena_program, coroutine_arena_program)!
-		os.write_file(lifetime_program, coroutine_lifetime_program)!
-		cc := $if windows { @CCOMPILER } $else { 'cc' }
-		args := [@VEXE, '-cc', cc, '-use-coroutines', 'run']
-		main_job := spawn os.exec([...args, program])
+		args := [@VEXE, '-cc', coroutine_cc, '-use-coroutines', 'run']
+		build_job := spawn coroutine_binary()
 		panic_job := spawn os.exec([...args, recover_program])
-		arena_job := spawn os.exec([...args, arena_program])
-		lifetime_run := os.exec([...args, lifetime_program])
-		run := main_job.wait()
+		arena_run := os.exec([...args, arena_program])
 		panic_run := panic_job.wait()
-		arena_run := arena_job.wait()
+		binary := build_job.wait()!
+		main_job := spawn os.exec([binary, 'scheduler'])
+		lifetime_run := os.exec([binary, 'lifetime'])
+		run := main_job.wait()
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'ran no-arg coroutine', run.output
 		assert panic_run.exit_code != 0, panic_run.output
@@ -422,8 +451,7 @@ fn test_detached_go_uses_coroutines_when_thread_local_state_allows_it() ! {
 
 fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
 	$if macos || linux || windows {
-		dir := os.join_path(os.vtmp_dir(), 'native_coroutine_codegen_${os.getpid()}')
-		os.mkdir_all(dir)!
+		dir := testdir.create('native_coroutine_codegen')!
 		defer { os.rmdir_all(dir) or {} }
 		program := os.join_path(dir, 'main.v')
 		generated := os.join_path(dir, 'main.c')
@@ -448,14 +476,8 @@ fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
 
 fn test_coroutine_sockets_do_not_stall_siblings() ! {
 	$if macos || linux || windows {
-		dir := os.join_path(os.vtmp_dir(), 'native_coroutine_sockets_${os.getpid()}')
-		os.mkdir_all(dir)!
-		defer { os.rmdir_all(dir) or {} }
-		program := os.join_path(dir, 'main.v')
-		os.write_file(program, coroutine_socket_program)!
-		cc := $if windows { @CCOMPILER } $else { 'cc' }
-		args := [@VEXE, '-cc', cc, '-use-coroutines', 'run', program]
-		run := os.exec(args)
+		binary := coroutine_binary()!
+		run := os.exec([binary, 'sockets'])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'socket coroutine ok', run.output
 	}

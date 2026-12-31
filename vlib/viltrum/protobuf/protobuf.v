@@ -104,6 +104,15 @@ fn field_value[T](mut out []u8, num int, val T) bool {
 		if int(val) != 0 {
 			_ = record(mut out, num, val)
 		}
+	} $else $if T.unaliased_typ is f32 {
+		// proto3 omits +0.0 but keeps -0.0; `val != 0` drops both.
+		if math.f32_bits(f32(val)) != 0 {
+			_ = record(mut out, num, val)
+		}
+	} $else $if T.unaliased_typ is f64 {
+		if math.f64_bits(f64(val)) != 0 {
+			_ = record(mut out, num, val)
+		}
 	} $else {
 		if val != 0 {
 			_ = record(mut out, num, val)

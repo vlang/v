@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_c_voidptr_parameter_preserves_v1_call_lowering() {
-	root := os.join_path(os.vtmp_dir(), 'v_voidptr_arg_cast_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_voidptr_arg_cast')!
 	defer { os.rmdir_all(root) or {} }
 	header := '#ifndef V3_VOIDPTR_ARG_NATIVE_H
 #define V3_VOIDPTR_ARG_NATIVE_H

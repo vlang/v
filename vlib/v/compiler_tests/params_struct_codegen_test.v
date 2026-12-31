@@ -1,28 +1,63 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-fn params_struct_run_good(name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v_params_struct_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
-	defer {
-		os.rmdir_all(dir) or {}
+const params_struct_root = testdir.create('v_params_struct') or { panic(err) }
+
+fn testsuite_end() {
+	os.rmdir_all(params_struct_root) or {}
+}
+
+// Build on first use so each test can run alone. Separate modules keep the
+// different Config types and make functions local to their original cases.
+fn params_struct_run_good(name string) !string {
+	root := params_struct_root
+	bin := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		for path, source in params_struct_files {
+			file := os.join_path(root, path)
+			os.mkdir_all(os.dir(file))!
+			os.write_file(file, source)!
+		}
+		compile := os.exec([@VEXE, os.join_path(root, 'main.v'), '-b', 'c', '-o', bin])
+		assert compile.exit_code == 0, compile.output
+		assert !compile.output.contains('C compilation failed'), compile.output
 	}
-	bin := os.join_path(dir, 'v_${name}')
-	src := bin + '.v'
-	os.write_file(src, source) or { panic(err) }
-	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed')
-
-	run := os.exec([bin])
-	assert run.exit_code == 0
+	run := os.exec([bin, name])
+	assert run.exit_code == 0, run.output
 	return run.output.trim_space()
 }
 
 // A `@[params]` struct argument can be supplied as trailing `key: value` call args.
 // Regression: the args used to be dropped, generating `make(1, )` (empty arg, trailing comma).
 fn test_direct_params_struct_calls_codegen() {
-	source := '@[params]
+	out := params_struct_run_good('direct')!
+	assert out == '1|10|hi|true\n2|0|yo|false\n3|5|z|true\ntrue\ntrue\ndb|0\ndb|4\nlisten|::1|8787|6'
+}
+
+fn test_non_veb_reflected_calls_synthesize_omitted_trailing_args() {
+	out := params_struct_run_good('reflected')!
+	assert out == 'none\n0'
+}
+
+fn test_params_fields_belong_to_params_struct() {
+	out := params_struct_run_good('field_owner')!
+	assert out == 'entry:node:3', out
+}
+
+fn test_interface_and_fixed_array_fields_in_struct_initializers() {
+	out := params_struct_run_good('initializers')!
+	assert out.split_into_lines() == ['8', 'textbox,label,button', '2|4|9'], out
+}
+
+fn test_collapsed_struct_call_feature_matrix() {
+	out := params_struct_run_good('collapsed')!
+	assert out == 'plain:1:11\nalias:2\nparams:3:fast\nalias-params:4:slow\nalias-params:0:slow\npointer:5:fast\npointer:0:slow\n6\n7\nmethod:8\n30\nplain:9:0'
+}
+
+const params_struct_files = {
+	'direct/case.v':       'module direct
+
+@[params]
 struct Cfg {
 	a int
 	b string
@@ -57,7 +92,7 @@ fn run(prefix string, config Config) string {
 	return "\${prefix}|\${config.host}|\${config.port}|\${config.family}"
 }
 
-fn main() {
+pub fn exercise() {
 	println(make(1, a: 10, b: \'hi\', c: true))
 	println(make(2, b: \'yo\'))
 	println(make(3, Cfg{a: 5, b: \'z\', c: true}))
@@ -74,12 +109,9 @@ fn main() {
 	println(run("listen", host: host, port: 8787, family: choose_family(host) or { 0 }))
 }
 '
-	out := params_struct_run_good('direct_params_struct_calls', source)
-	assert out == '1|10|hi|true\n2|0|yo|false\n3|5|z|true\ntrue\ntrue\ndb|0\ndb|4\nlisten|::1|8787|6'
-}
+	'reflected/case.v':    'module reflected
 
-fn test_non_veb_reflected_calls_synthesize_omitted_trailing_args() {
-	source := '@[params]
+@[params]
 struct Config {
 	count int
 }
@@ -102,38 +134,63 @@ fn invoke[T](value T) {
 	}
 }
 
-fn main() {
+pub fn exercise() {
 	invoke(Value{})
 }
 '
-	out := params_struct_run_good('non_veb_reflected_omitted_args', source)
-	assert out == 'none\n0'
+	'main.v':              "module main
+
+import direct
+import reflected
+import fixture
+import initializers
+import collapsed
+
+struct CliOptions {
+	runtime_profile string
 }
 
-fn test_params_fields_belong_to_params_struct() {
-	dir := os.join_path(os.vtmp_dir(), 'v_params_field_owner_${tempname.unique_token()}')
-	os.mkdir(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	project_dir := os.join_path(dir, 'v_params_field_owner_project')
-	os.mkdir_all(os.join_path(project_dir, 'fixture')) or { panic(err) }
-	os.write_file(os.join_path(project_dir, 'main.v'), "module main\n\nimport fixture\n\nstruct CliOptions {\n\truntime_profile string\n}\n\nfn main() {\n\topts := CliOptions{runtime_profile: 'node'}\n\tctx := &fixture.Context{}\n\tprintln(fixture.compile(ctx, 'entry', runtime_profile: opts.runtime_profile, retries: 3))\n}\n") or {
-		panic(err)
-	}
-	os.write_file(os.join_path(project_dir, 'fixture', 'fixture.v'), "module fixture\n\npub struct Context {\npub:\n\tretries string\nmut:\n\truntime_profile string\n}\n\n@[params]\npub struct Options {\npub:\n\truntime_profile string\n\tretries         int\n}\n\npub fn compile(ctx &Context, path string, options Options) string {\n\t_ = ctx\n\treturn '\${path}:\${options.runtime_profile}:\${options.retries}'\n}\n") or {
-		panic(err)
-	}
-	bin := os.join_path(dir, 'app')
-	compile := os.exec([@VEXE, os.join_path(project_dir, 'main.v'), '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'entry:node:3'
+fn field_owner() {
+	opts := CliOptions{runtime_profile: 'node'}
+	ctx := &fixture.Context{}
+	println(fixture.compile(ctx, 'entry', runtime_profile: opts.runtime_profile, retries: 3))
 }
 
-fn test_interface_and_fixed_array_fields_in_struct_initializers() {
-	source := 'interface Reader {
+fn main() {
+	match arguments()[1] {
+		'direct' { direct.exercise() }
+		'reflected' { reflected.exercise() }
+		'field_owner' { field_owner() }
+		'initializers' { initializers.exercise() }
+		'collapsed' { collapsed.exercise() }
+		else { panic('unknown params case') }
+	}
+}
+"
+	'fixture/fixture.v':   "module fixture
+
+pub struct Context {
+pub:
+	retries string
+mut:
+	runtime_profile string
+}
+
+@[params]
+pub struct Options {
+pub:
+	runtime_profile string
+	retries         int
+}
+
+pub fn compile(ctx &Context, path string, options Options) string {
+	_ = ctx
+	return '\${path}:\${options.runtime_profile}:\${options.retries}'
+}
+"
+	'initializers/case.v': 'module initializers
+
+interface Reader {
 	read(mut buf []u8) !int
 }
 
@@ -218,18 +275,15 @@ fn check_fixed_array_fields() {
 	assert mixed.lights[1][3] == 0
 }
 
-fn main() {
+pub fn exercise() {
 	println(make(reader: Conn{}, cap: 8))
 	println(row(children: [TextBox{}, Label{}, Button{}]))
 	check_fixed_array_fields()
 }
 '
-	out := params_struct_run_good('params_interface_and_fixed_array_fields', source)
-	assert out.split_into_lines() == ['8', 'textbox,label,button', '2|4|9'], out
-}
+	'collapsed/case.v':    'module collapsed
 
-fn test_collapsed_struct_call_feature_matrix() {
-	source := 'enum Mode {
+enum Mode {
 	fast
 	slow
 }
@@ -301,7 +355,7 @@ fn call_with(callback fn (Plain) string) string {
 	return callback(n: 9)
 }
 
-fn main() {
+pub fn exercise() {
 	println(plain(n: 1, embedded: 11))
 	println(alias_plain(n: 2))
 	println(params("params", n: 3, mode: .fast))
@@ -316,6 +370,4 @@ fn main() {
 	println(call_with(plain))
 }
 '
-	out := params_struct_run_good('collapsed_struct_call_feature_matrix', source)
-	assert out == 'plain:1:11\nalias:2\nparams:3:fast\nalias-params:4:slow\nalias-params:0:slow\npointer:5:fast\npointer:0:slow\n6\n7\nmethod:8\n30\nplain:9:0'
 }

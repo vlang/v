@@ -40,3 +40,8 @@ fn main() {
 
 `Poly1305.clone` copies the internal buffer so subsequent updates and finalization of either
 instance do not change the other instance's state.
+
+`Poly1305.finish` and `Poly1305.free` overwrite the key with zeros, and the one-shot functions
+do so before they return. `Poly1305.verify` keeps the key, so call `free` after it. The key that
+you pass in is yours to wipe, with `crypto.subtle.secure_zero`. Values that the compiler keeps on
+the stack or in registers are not wiped.

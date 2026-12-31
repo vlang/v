@@ -68,7 +68,12 @@ pub fn new_container() &Container {
 
 // default_token returns the registration token for `T`.
 fn default_token[T]() string {
-	return typeof[T]().name.all_after_last('.')
+	return type_token(typeof[T]().name)
+}
+
+fn type_token(name string) string {
+	// Keep qualified arguments intact and preserve existing short tokens for plain types.
+	return if name.contains('[') { name } else { name.all_after_last('.') }
 }
 
 // type_name_of returns the readable name of a value, used to derive
@@ -437,7 +442,7 @@ pub fn (mut c Container) inject[T](mut instance T) ! {
 				mut token := injection.token
 				is_optional := token == 'optional'
 				if token == '' || is_optional {
-					token = expected.all_after_last('.')
+					token = type_token(expected)
 				}
 				if is_optional {
 					if _ := c.find_provider(token) {
@@ -454,7 +459,7 @@ pub fn (mut c Container) inject[T](mut instance T) ! {
 				expected := injected_type_name(type_name_of(instance.$(field.name)))!
 				mut token := injection.token
 				if token == '' || token == 'optional' {
-					token = expected.all_after_last('.')
+					token = type_token(expected)
 				}
 				if _ := c.find_provider(token) {
 					ptr := c.resolve_typed(token, expected)!
@@ -512,7 +517,9 @@ pub fn (mut c Container) start() ! {
 
 // dispose calls `on_stop` in reverse creation order and clears the
 // cached instances of this container (scopes only clear their own).
+// If hooks fail, dispose finishes cleanup and returns the first error.
 pub fn (mut c Container) dispose() ! {
+	mut first_err := IError(none)
 	for i := c.creation_order.len - 1; i >= 0; i-- {
 		token := c.creation_order[i]
 		if token in c.instances {
@@ -522,11 +529,18 @@ pub fn (mut c Container) dispose() ! {
 			p := c.find_provider(token) or { continue }
 			if f := p.stop_fn {
 				ptr := c.instances[token] or { continue }
-				f(ptr)!
+				f(ptr) or {
+					if first_err is none {
+						first_err = err
+					}
+				}
 			}
 		}
 	}
 	c.instances.clear()
 	c.creation_order.clear()
 	c.resolution_stack.clear()
+	if first_err !is none {
+		return first_err
+	}
 }

@@ -80,7 +80,7 @@ my_pool.close()
 | `min_idle_conns`    | 5                     | Minimum idle connections to maintain |
 | `max_lifetime`      | 1 hour                | Max connection lifetime              |
 | `idle_timeout`      | 30 minutes            | Idle connection timeout              |
-| `get_timeout`       | 5 seconds             | Connection acquisition timeout       |
+| `get_timeout`       | 5 seconds             | Acquisition including retry delays   |
 | `retry_base_delay`  | 1 second              | Base delay for connection retries    |
 | `max_retry_delay`   | 30 seconds            | Maximum retry delay                  |
 | `max_retry_attempts`| 5                     | Maximum connection creation attempts |

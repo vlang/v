@@ -1,0 +1,13 @@
+vlib/v/checker/tests/option_struct_numeric_cast_err.vv:4:10: error: cannot cast `int literal` to struct
+    2 |
+    3 | fn main() {
+    4 |     println(?Aa(5))
+      |             ~~~~~~
+    5 |     n := 1.5
+    6 |     println(?Aa(n))
+vlib/v/checker/tests/option_struct_numeric_cast_err.vv:6:10: error: cannot cast `f64` to struct
+    4 |     println(?Aa(5))
+    5 |     n := 1.5
+    6 |     println(?Aa(n))
+      |             ~~~~~~
+    7 | }

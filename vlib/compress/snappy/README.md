@@ -8,7 +8,8 @@ compression format.
   rejects a declared output length above the caller's cap before allocating.
 - `encode_stream(data)` and `decode_stream(data)` use the framed stream
   format, while `StreamEncoder` and `StreamDecoder` implement it incrementally
-  as `io` readers and writers.
+  as `io` readers and writers. Even a stream with no payload needs a stream
+  identifier before `StreamDecoder.close()` can succeed.
 - `crc32c(data)` is the checksum used by the stream format.
 
 ```v

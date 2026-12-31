@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn generic_rhs_write_project(root string) string {
 	os.mkdir_all(os.join_path(root, 'gm')) or { panic(err) }
@@ -91,8 +91,7 @@ fn main() {
 }
 
 fn test_generic_rhs_decl_types_specialize_later_generic_calls() {
-	root := os.join_path(os.vtmp_dir(), 'v_generic_rhs_decl_type_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_generic_rhs_decl_type')!
 	defer { os.rmdir_all(root) or {} }
 	main_path := generic_rhs_write_project(root)
 	out := os.join_path(root, 'app')

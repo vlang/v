@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn ierror_result_c_body(c_code string, header string) string {
 	start := c_code.index(header) or { return '' }
@@ -9,8 +9,7 @@ fn ierror_result_c_body(c_code string, header string) string {
 }
 
 fn test_ierror_shaped_result_payload_returns_success_before_error_boxing() {
-	root := os.join_path(os.vtmp_dir(), 'v_ierror_result_payload_success_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_ierror_result_payload_success')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
 	os.write_file(src, "struct MyErr {

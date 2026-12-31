@@ -198,10 +198,38 @@ fn main() {
 }
 ```
 
+### Exposing veb routes as tools
+
+A veb route handler marked with `@[McpTool(...)]` can be registered as a
+tool on the server instead of hand-writing a `Tool` and handler:
+
+```v ignore
+@['/users/:id'; get; veb.McpTool('Fetch a user by id', name: 'get_user')]
+pub fn (mut app App) user(mut ctx Context, id string) veb.Result {
+	return ctx.json(User{id: id})
+}
+
+mut server := mcp.new_server(name: 'shop', version: '1.0.0')
+veb.register_mcp_tools[App, Context](mut server, app)!
+```
+
+The tool name defaults to the handler name, the description to the
+positional value, and the input schema to one required property per
+non-context handler parameter. Pass JSON integers for `int`, booleans for
+`bool`, and strings for string properties. Missing or mistyped arguments
+produce `isError` before the handler runs. An empty string is a valid string.
+The handler is invoked directly with a
+zero-value context and the `tools/call` arguments bound by parameter name,
+so veb middleware does not run; a handler response with status >= 400 is
+reported as `isError`. Only handlers returning `veb.Result` or
+`!veb.Result` are registered.
+
 ## Cancellation, progress and logs
 
 Tool/resource/prompt handlers receive a `Context`. When the client supplies a
 `_meta.progressToken`, the handler can call `ctx.notify_progress(progress, total, message)`.
+Progress must increase within each request. A client can reuse a token after the request
+finishes and start progress from a lower value.
 For long-running work, poll `ctx.is_cancelled()` regularly — when the client
 sends `notifications/cancelled`, the flag flips to `true` until the request
 completes. On stdio the cancellation is applied as soon as it is read, even
@@ -227,6 +255,13 @@ roots := server.list_roots(session_id, 5 * time.second)!
 sampled := server.sample(session_id, mcp.CreateMessageParams{}, 30 * time.second)!
 elicited := server.elicit(session_id, mcp.ElicitParams{}, 60 * time.second)!
 ```
+
+`CreateMessageParams.temperature` changed from `f64` to `?f64`. Set `temperature: 0` to
+send zero or leave it unset to use the client's default. When reading this field, use
+`params.temperature or { 0.0 }` to retain the previous numeric default for an unset value.
+
+Form elicitation always includes `requestedSchema`, with empty `properties` for a
+confirmation without fields. URL elicitation omits the schema.
 
 These block until the client returns the matching JSON-RPC response (or until
 the timeout fires). They are a 2025-11-25 facility; under 2026-07-28 a server
@@ -544,6 +579,16 @@ does a 401 or 403 whatever its body, `listen` included: the error holds the
 `WWW-Authenticate` challenge, and the JSON-RPC error of the body, if any, in
 `rpc_error`. OAuth is not implemented, so pass credentials through
 `ClientConfig.headers`.
+
+If the server returns HTTP 404 for a request carrying `MCP-Session-Id`, the client
+discards the expired session and returns the error without replaying the request.
+The next request or explicit `initialize()` starts a fresh handshake.
+
+The stdio client drains server logs from stderr during large writes, while
+waiting for responses, and during shutdown. If the server exits before sending a
+complete message, the error includes up to the last 4 KiB of stderr.
+The response deadline does not interrupt a blocking write to a server that never
+reads its input.
 
 `client.close()` on a stdio client closes the server's input first and waits up
 to 1 s for it to exit, then sends SIGTERM, and SIGKILL after another second.

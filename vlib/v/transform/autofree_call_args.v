@@ -183,6 +183,7 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 				&& !t.autofree_arg_converts_to_sum(arg_type, param_type))
 			|| !t.tc.ownership_type_requires_destruction(arg_type)
 			|| (!t.tc.ownership_fresh_argument(arg, t.autofree_generic_return_spec(arg, false))
+				&& !t.is_fixed_array_slice(arg)
 				&& !t.tc.ownership_call_literal_borrows_elements(arg, arg_type)
 				&& t.autofree_temporary_projection_root(arg) == none
 				&& t.tc.ownership_struct_literal_fresh_fields(arg).len == 0
@@ -244,17 +245,19 @@ fn (mut t Transformer) autofree_call_receiver_type(id NodeId, call Node, name st
 		|| receiver_type.source_type_id() != value_type.source_type_id()
 		|| !t.tc.ownership_type_requires_destruction(receiver_type)
 		|| t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(receiver_type.source_type_id())), selector.value)
-		|| (!t.tc.ownership_temporary_call_is_fresh(receiver, t.autofree_generic_return_spec(receiver, false))
-			&& !t.autofree_receiver_is_fresh(receiver)
-			&& !t.tc.ownership_call_literal_borrows_elements(receiver, receiver_type)
-			&& !(receiver_node.kind in [.struct_init, .assoc]
-				&& t.tc.ownership_independent_literal(receiver, receiver_type.source_type_id()))
-			&& t.autofree_temporary_projection_root(receiver) == none
+		|| (
+			!t.tc.ownership_temporary_call_is_fresh(receiver, t.autofree_generic_return_spec(receiver, false))
+				&& !t.autofree_receiver_is_fresh(receiver)
+				&& !t.tc.ownership_call_literal_borrows_elements(receiver, receiver_type)
+				&& !(receiver_node.kind in [.struct_init, .assoc]
+					&& t.tc.ownership_independent_literal(receiver, receiver_type.source_type_id()))
+				&& t.autofree_temporary_projection_root(receiver) == none && 
 			// A by-value struct literal can borrow some fields while owning the others.
-			&& (clean_param is types.Pointer || t.tc.ownership_method_returns_receiver(name)
+			(clean_param is types.Pointer || t.tc.ownership_method_returns_receiver(name)
 				|| t.tc.ownership_call_result_source_args(receiver).len > 0
 				|| (t.tc.ownership_struct_literal_fresh_fields(receiver).len == 0
-					&& t.tc.ownership_struct_literal_shallow_fields(receiver).len == 0)))
+					&& t.tc.ownership_struct_literal_shallow_fields(receiver).len == 0))
+		)
 		|| (!(receiver_type is types.String && t.autofree_builtin_split(name))
 			&& !(types.unalias_type(receiver_type) is types.Array && t.autofree_builtin_join(name))
 			&& !t.temporary_parameter_borrows(id, name, 0, param_type)
@@ -346,6 +349,17 @@ fn (mut t Transformer) temporary_parameter_borrows(id flat.NodeId, name string, 
 		return t.tc.ownership_reference_parameter_borrows_temporary(name, index, typ, template)
 	}
 	return t.tc.ownership_parameter_borrows_temporary(name, index, typ, template)
+}
+
+// is_fixed_array_slice reports `fixed[a..b]` of a fixed array. It has its own buffer, but the
+// elements still belong to the fixed array.
+fn (mut t Transformer) is_fixed_array_slice(id NodeId) bool {
+	node := t.node_value(t.unwrap_parens(id))
+	if node.kind != .index || node.value != 'range' || node.children_count == 0 { return false }
+	base := t.a.child(&node, 0)
+	if types.unalias_type(t.tc.resolve_type(base)) is types.ArrayFixed { return true }
+	// A constant array literal can have the storage of a fixed array too.
+	return t.const_array_literal_storage_type_name_for_expr(base) != none
 }
 
 fn (mut t Transformer) materialize_autofree_call_arg(value NodeId, typ u32, mut drops []NodeId) NodeId {

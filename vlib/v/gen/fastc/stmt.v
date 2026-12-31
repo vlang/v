@@ -2523,7 +2523,7 @@ fn (mut g Parser) parse_parallel_assignment(initial_names []string, initial_mut 
 		if item == '' {
 			return g.unsupported('empty parallel assignment')
 		}
-		values << item
+		values << g.parallel_assignment_value(item, g.last_expression_type)
 		value_types << g.last_expression_type
 		value_option_types << if g.last_expression_type in [fastc_type_option, fastc_type_result] {
 			g.option_value_type_for_expression(g.last_expression)
@@ -2574,7 +2574,7 @@ fn (mut g Parser) parse_parallel_assignment(initial_names []string, initial_mut 
 				if name == '_' {
 					continue
 				}
-				g.write_line('${assignment_targets[i].source} = ${temporaries[i]};')
+				g.write_parallel_assignment_target(assignment_targets[i], temporaries[i])
 			}
 		}
 		return
@@ -2851,9 +2851,11 @@ fn (g &Parser) validate_parallel_assignment_targets(names []string) ![]FastcRend
 			global_name := g.globals[global_key] or {
 				return g.unsupported('parallel assignment to unknown name `${name}`')
 			}
+			global_type := g.global_types.value_id(global_key)
 			target = FastcRenderedExpression{
-				source: global_name
-				typ:    g.global_types.value_id(global_key)
+				source:             global_name
+				typ:                global_type
+				is_raw_fixed_array: g.selfhost && fastc_is_fixed_array_value_type(global_type)
 			}
 		}
 		targets << target
@@ -2917,7 +2919,7 @@ fn (mut g Parser) emit_parallel_expression_assignment(targets []FastcRenderedExp
 			}
 			value_type = fastc_type_option
 		}
-		values << value
+		values << g.parallel_assignment_value(value, value_type)
 		value_types << value_type
 		if g.tok != .comma {
 			break
@@ -2939,7 +2941,7 @@ fn (mut g Parser) emit_parallel_expression_assignment(targets []FastcRenderedExp
 		}
 		for i, target in targets {
 			if target.source != '' {
-				g.write_line('${target.source} = ${temporaries[i]};')
+				g.write_parallel_assignment_target(target, temporaries[i])
 			}
 		}
 		return
@@ -2951,6 +2953,34 @@ fn (mut g Parser) emit_parallel_expression_assignment(targets []FastcRenderedExp
 			continue
 		}
 		g.write_line('memcpy(&${target.source}, V_FASTC_MULTI_SOURCE(${temporary}.values[${i}], sizeof(${target.source})), sizeof(${target.source}));')
+	}
+}
+
+// fastc_is_fixed_array_value_type reports whether `typ` is itself a fixed array. Pointers to
+// fixed arrays, dynamic arrays and maps of them, and aliases (stored as the wrapper struct) are not.
+fn fastc_is_fixed_array_value_type(typ u32) bool {
+	query := flat.source_type_query(typ)
+	return query.has(.c_fixed_array_prefix) && !query.has(.c_pointer_suffix)
+}
+
+// parallel_assignment_value returns the value just read in a form that can initialize a
+// temporary: a raw C array (a struct field or a global) is copied into its wrapper struct.
+fn (mut g Parser) parallel_assignment_value(value string, value_type u32) string {
+	if !g.selfhost || !fastc_is_fixed_array_value_type(value_type)
+		|| !g.fixed_array_uses_raw_storage(fastc_strip_paren_tokens(g.last_expression)) {
+		return value
+	}
+	wrapper_type := flat.source_type_name(fastc_normalize_inferred_type(value_type))
+	fastc_collect_referenced_fixed_array_types(wrapper_type, mut g.fixed_array_types)
+	temporary := g.temporary_name('fixed_copy')
+	return '({ ${wrapper_type} ${temporary}; memcpy(${temporary}.data, ${value}, sizeof(${temporary}.data)); ${temporary}; })'
+}
+
+fn (mut g Parser) write_parallel_assignment_target(target FastcRenderedExpression, temporary string) {
+	if target.is_raw_fixed_array {
+		g.write_line('memcpy(${target.source}, ${temporary}.data, sizeof(${target.source}));')
+	} else {
+		g.write_line('${target.source} = ${temporary};')
 	}
 }
 
@@ -2975,8 +3005,10 @@ fn (g &Parser) validate_parallel_expression_assignment_target(source string, tok
 		}
 	}
 	return FastcRenderedExpression{
-		source: source
-		typ:    target_type
+		source:             source
+		typ:                target_type
+		is_raw_fixed_array: g.selfhost && fastc_is_fixed_array_value_type(target_type)
+			&& g.fixed_array_uses_raw_storage(fastc_strip_paren_tokens(tokens))
 	}
 }
 

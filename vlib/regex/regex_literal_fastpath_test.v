@@ -53,7 +53,7 @@ fn test_literal_fastpath_parity() {
 		LiteralCase{'banana', ['ban', 'banana', 'xxbananaxy'], true, 'banana'},
 		LiteralCase{r'\.a\*b\?\(c\)\[\]', ['.a*b?(c)[]', 'x.a*b?(c)[]y', '.a*b?(c)['], true, '.a*b?(c)[]'},
 		LiteralCase{r'\x41\x42\x43', ['ABC', 'xABC', 'AB'], true, 'ABC'},
-		LiteralCase{r'\X0041', ['A', 'xA'], true, 'A'},
+		LiteralCase{r'\X0041', ['A', 'xA', '\x00A'], false, ''},
 		LiteralCase{'a^b', ['a^b', 'a$b', 'a^'], true, 'a^b'},
 		LiteralCase{r'^abc', ['abc', 'xabc', 'abcx', '', 'abc\nabc'], true, 'abc'},
 		LiteralCase{r'abc$', ['abc', 'xabc', 'abcx', 'abc\n', 'abcxabc', 'abc\nabc'], true, 'abc'},
@@ -62,8 +62,8 @@ fn test_literal_fastpath_parity() {
 		LiteralCase{'é', ['', 'é', 'xé', 'café'], false, ''},
 		LiteralCase{'café', ['café', 'xcafé', 'cafe'], false, ''},
 		LiteralCase{'日本語', ['日本語', 'x日本語y'], false, ''},
-		// \x00 emits no program token, so the compiled program is just 'a'.
-		LiteralCase{r'\x00a', ['\x00a', 'a', ''], true, 'a'},
+		// Patterns containing zero bytes use the VM.
+		LiteralCase{r'\x00a', ['\x00a', 'a', ''], false, ''},
 		LiteralCase{r'a{3}', ['aaa', 'xaaay'], false, ''},
 		LiteralCase{r'a+', ['a', 'aaa', ''], false, ''},
 		LiteralCase{r'a*', ['', 'aaa'], false, ''},

@@ -126,7 +126,7 @@ fn test_is_deprecated_attribute_matches_both_deprecation_attributes() {
 fn test_get_repo_file_link_builds_a_per_host_blob_url() {
 	assert get_repo_file_link('https://github.com/vlang/v', 'master', 'vlib/foo.v') == 'https://github.com/vlang/v/blob/master/vlib/foo.v'
 	assert get_repo_file_link('https://gitlab.com/a/b', 'master', 'vlib/foo.v') == 'https://gitlab.com/a/b/-/blob/master/vlib/foo.v'
-	assert get_repo_file_link('https://git.sir.ht/~x/y', 'master', 'vlib/foo.v') == 'https://git.sir.ht/~x/y/tree/master/vlib/foo.v'
+	assert get_repo_file_link('https://git.sr.ht/~x/y', 'master', 'vlib/foo.v') == 'https://git.sr.ht/~x/y/tree/master/item/vlib/foo.v'
 }
 
 fn test_get_repo_file_link_refuses_unknown_hosts_and_missing_files() {
@@ -144,6 +144,7 @@ fn test_get_src_dir_link_points_at_the_directory_of_the_file() {
 }
 
 fn test_get_src_link_adds_the_line_fragment() {
+	assert get_src_link('https://git.sr.ht/~x/y/', 'main', 'a.v', 3) == 'https://git.sr.ht/~x/y/tree/main/item/a.v#L3'
 	assert get_src_link('https://github.com/vlang/v', 'master', 'vlib/foo.v', 42) == 'https://github.com/vlang/v/blob/master/vlib/foo.v#L42'
 	assert get_src_link('not-a-url', 'master', 'vlib/foo.v', 42) == 'not-a-url#L42'
 }
@@ -180,13 +181,16 @@ fn test_is_relative_markdown_link_rejects_absolute_and_external_targets() {
 }
 
 fn test_markdown_line_is_list_item_requires_the_separating_space() {
-	assert markdown_line_is_list_item('- item')
-	assert markdown_line_is_list_item('* item')
-	assert markdown_line_is_list_item('+ item')
-	assert markdown_line_is_list_item('1. item')
-	assert !markdown_line_is_list_item('1.item')
-	assert !markdown_line_is_list_item('-')
-	assert !markdown_line_is_list_item('x - y')
+	assert doc.markdown_line_is_list_item('- item')
+	assert doc.markdown_line_is_list_item('* item')
+	assert doc.markdown_line_is_list_item('+ item')
+	assert doc.markdown_line_is_list_item('1. item')
+	assert doc.markdown_line_is_list_item('10. item')
+	assert !doc.markdown_line_is_list_item('10.item')
+	assert !doc.markdown_line_is_list_item('1234567890. item')
+	assert !doc.markdown_line_is_list_item('1.item')
+	assert !doc.markdown_line_is_list_item('-')
+	assert !doc.markdown_line_is_list_item('x - y')
 }
 
 fn test_markdown_line_is_horizontal_rule_needs_three_equal_characters() {

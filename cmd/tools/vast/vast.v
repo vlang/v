@@ -49,14 +49,13 @@ fn main() {
 		hidden:        ctx.hide_names.keys()
 	}
 	fp.limit_free_args_to_at_least(1)!
-	for vfile in fp.remaining_parameters() {
-		file := absolute_path(vfile)
-		check_file(file)
-		ctx.write_file_or_print(file, check)
-		if ctx.is_watch || ctx.is_compile {
-			ctx.watch_for_changes(file)
-		}
+	files := fp.remaining_parameters().map(absolute_path(it))
+	for file in files { check_file(file) }
+	if ctx.is_watch || ctx.is_compile {
+		ctx.watch_for_changes(files, check)
+		return
 	}
+	for file in files { ctx.write_file_or_print(file, check) }
 }
 
 fn (ctx Context) write_file_or_print(file string, check bool) {
@@ -79,20 +78,22 @@ fn (ctx Context) write_file_or_print(file string, check bool) {
 	}
 }
 
-fn (ctx Context) watch_for_changes(file string) {
+fn (ctx Context) watch_for_changes(files []string, check bool) {
 	println('start watching...')
-	mut timestamp := i64(0)
+	mut timestamps := map[string]i64{}
 	for {
-		new_timestamp := os.file_last_mod_unix(file)
-		if timestamp != new_timestamp {
-			ctx.write_file_or_print(file, false)
-			if ctx.is_compile {
-				compiler := os.getenv_opt('VEXE') or { 'v' }
-				file_name := file[..file.len - os.file_ext(file).len]
-				os.system_args([compiler, '-o', '${file_name + '.c'}', file])
+		for file in files {
+			new_timestamp := os.file_last_mod_unix(file)
+			if file !in timestamps || timestamps[file] != new_timestamp {
+				ctx.write_file_or_print(file, check && file !in timestamps)
+				if ctx.is_compile {
+					compiler := os.getenv_opt('VEXE') or { 'v' }
+					file_name := file[..file.len - os.file_ext(file).len]
+					os.system_args([compiler, '-o', '${file_name + '.c'}', file])
+				}
 			}
+			timestamps[file] = new_timestamp
 		}
-		timestamp = new_timestamp
 		time.sleep(500 * time.millisecond)
 	}
 }

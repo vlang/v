@@ -138,3 +138,16 @@ fn test_nested_struct_field_defaults_compile_and_run() {
 	child.wait()
 	assert child.code == 0, output
 }
+
+fn test_struct_field_rejects_trailing_arithmetic_operators() {
+	for op in ['+', '-', '*', '/', '%', '**'] {
+		mut p := Parser.new(pref.new_preferences())
+		p.parse_text('field.v', 'struct Aa {\n x int ${op}\n}\n')
+		assert p.diagnostics.len == 1, p.diagnostics.str()
+		assert p.diagnostics[0].line == 2
+		assert p.diagnostics[0].message == 'unexpected operator `${op}` in struct field declaration'
+	}
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('defaults.v', 'struct Aa {\n x int = 1 + 2\n y int = -3\n}\n')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+}

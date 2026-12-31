@@ -1,7 +1,7 @@
 module main
 
-import arrays
 import os
+import sync
 
 // A generic function is checked with its type parameters left open, where
 // `x.name` cannot be judged. A check also has to check each concrete instance,
@@ -27,14 +27,24 @@ fn build_program(name string, source string) os.Result {
 	return compile_generic_program(name, source, [])
 }
 
-fn check_and_build_generic_literal(name string, source string) []os.Result {
-	check := spawn check_program(name, source)
-	build := build_program_with_env(name, source, ['V_CHECK_INSTANCES_IN_BUILD=0'])
+// Check and build once on first use. Keep each case in its own file because
+// the literal and spread tests both expect an unknown field named `missing`.
+const generic_literal_checks = sync.new_lazy_lock[[]os.Result](fn () []os.Result {
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_literal_errors_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer { os.rmdir_all(dir) or {} }
+	write_concrete_instance_fixtures(dir, {
+		'required_field': required_field_program
+		'literal_fields': literal_fields_program
+		'spread_fields':  spread_fields_program
+	}, 'fn main() {\n}\n')
+	check := spawn os.exec([@VEXE, '-nocolor', '-check', dir])
+	build := os.exec(['env', 'V_CHECK_INSTANCES_IN_BUILD=0', @VEXE, '-nocolor', '-o',
+		os.join_path(dir, 'main'), dir])
 	return [check.wait(), build]
-}
+})
 
-fn test_required_fields_in_empty_generic_struct_literals() {
-	source := '
+const required_field_program = '
 struct Config {
 	name string @[required]
 	count int = 42
@@ -49,20 +59,22 @@ fn main() {
 	assert make_default[Config]().count == 42
 }
 '
-	zero_source := source.replace('return T{}', 'return $zero(T)')
-	zero := spawn compile_generic_program('explicit_generic_zero', zero_source, ['run'])
-	results := check_and_build_generic_literal('missing_required_generic_field', source)
+
+fn test_required_fields_in_empty_generic_struct_literals() {
+	mut checks := generic_literal_checks
+	zero := spawn run_generic_literal_case('explicit_zero')
+	results := checks.get()
 	valid := zero.wait()
 	for result in results {
 		assert result.exit_code != 0, result.output
-		assert result.output.contains('field `Config.name` must be initialized'), result.output
+		errors := error_lines(result.output, 'required_field.v').join('\n')
+		assert errors.contains('field `Config.name` must be initialized'), result.output
 	}
 	assert valid.exit_code == 0, valid.output
 }
 
-fn test_specialized_struct_literals_check_fields_like_concrete_literals() {
-	source := '
-struct Config {
+const literal_fields_program = '
+struct LiteralConfig {
 	name string @[required]
 	count int = 42
 }
@@ -104,35 +116,38 @@ fn generic_default[T]() T {
 }
 
 fn main() {
-	_ = partial[Config]()
-	_ = typo[Config]()
-	_ = duplicate[Config]()
-	_ = mismatch[Config](1)
-	_ = wrap[Config]()
-	_ = optional[Config]()
+	_ = partial[LiteralConfig]()
+	_ = typo[LiteralConfig]()
+	_ = duplicate[LiteralConfig]()
+	_ = mismatch[LiteralConfig](1)
+	_ = wrap[LiteralConfig]()
+	_ = optional[LiteralConfig]()
 	_ = generic_default[Reference]()
 }
 '
-	for result in check_and_build_generic_literal('struct_literal_parity', source) {
+
+fn test_specialized_struct_literals_check_fields_like_concrete_literals() {
+	mut checks := generic_literal_checks
+	for result in checks.get() {
 		assert result.exit_code != 0, result.output
-		assert result.output.count('field `Config.name` must be initialized') == 3, result.output
-		assert result.output.contains('unknown field `missing`'), result.output
-		assert result.output.contains('field `name` initialized more than once'), result.output
-		assert result.output.contains('cannot assign to field `name`: expected `string`, not `int`'), result.output
-		assert result.output.contains('reference field `Reference.value` must be initialized'), result.output
+		errors := error_lines(result.output, 'literal_fields.v').join('\n')
+		assert errors.count('field `LiteralConfig.name` must be initialized') == 3, result.output
+		assert errors.contains('unknown field `missing`'), result.output
+		assert errors.contains('field `name` initialized more than once'), result.output
+		assert errors.contains('cannot assign to field `name`: expected `string`, not `int`'), result.output
+		assert errors.contains('reference field `Reference.value` must be initialized'), result.output
 	}
 }
 
-fn test_specialized_struct_spreads_reject_invalid_overrides_and_sources() {
-	source := '
-struct Config {
+const spread_fields_program = '
+struct SpreadConfig {
 	name string
 	count int
 }
 struct Wrong {
 	name int
 }
-fn typo[T](base T) T {
+fn spread_typo[T](base T) T {
 	return T{...base, missing: 4}
 }
 fn bad_count[T](base T) T {
@@ -142,22 +157,26 @@ fn bad_base[T](base Wrong) T {
 	return T{...base, count: 3}
 }
 fn main() {
-	_ = typo(Config{})
-	_ = bad_count(Config{})
-	_ = bad_base[Config](Wrong{})
+	_ = spread_typo(SpreadConfig{})
+	_ = bad_count(SpreadConfig{})
+	_ = bad_base[SpreadConfig](Wrong{})
 }
 '
-	for result in check_and_build_generic_literal('generic_spread_errors', source) {
+
+fn test_specialized_struct_spreads_reject_invalid_overrides_and_sources() {
+	mut checks := generic_literal_checks
+	for result in checks.get() {
 		assert result.exit_code != 0, result.output
-		assert result.output.contains('unknown field `missing`'), result.output
-		assert result.output.contains('cannot assign to field `count`: expected `int`, not `string`'), result.output
-		assert result.output.contains('struct `Wrong` is not compatible with struct `Config`'), result.output
+		errors := error_lines(result.output, 'spread_fields.v').join('\n')
+		assert errors.contains('unknown field `missing`'), result.output
+		assert errors.contains('cannot assign to field `count`: expected `int`, not `string`'), result.output
+		assert errors.contains('struct `Wrong` is not compatible with struct `SpreadConfig`'), result.output
 	}
 }
 
-fn test_specialized_struct_literals_preserve_defaults_spreads_and_options() {
-	result := compile_generic_program('struct_literal_values', '
-struct Config {
+// Keep the defaults and option checks on a different type from the explicit zero case.
+const literal_values_program = '
+struct ValueConfig {
 	name string @[required]
 	count int = 42
 }
@@ -178,22 +197,19 @@ fn present_default[T]() ?T {
 	return $zero(T)
 }
 
-fn main() {
-	base := config[Config]("name")
+fn check_values() {
+	base := config[ValueConfig]("name")
 	assert base.count == 42
 	updated := with_count(base, 9)
 	assert updated.name == base.name
 	assert updated.count == 9
 	assert optional[User]() == none
-	present := present_default[Config]() or { panic("missing value") }
+	present := present_default[ValueConfig]() or { panic("missing value") }
 	assert present.count == 42
 }
-', ['run'])
-	assert result.exit_code == 0, result.output
-}
+'
 
-fn test_specialized_literals_in_comptime_for_and_callback_iteration() {
-	valid := '
+const literal_callback_program = '
 struct Item { count int }
 fn make[T]() T {
 	\u0024for field in T.fields { return T{count: 3} }
@@ -205,9 +221,52 @@ fn sum[T](items []T) int {
 	for item in get() { total += item.count }
 	return total
 }
-fn main() { assert sum([make[Item]()]) == 3 }
+fn check_callback() { assert sum([make[Item]()]) == 3 }
 '
-	run := spawn compile_generic_program('deferred_literal_callback', valid, ['run'])
+
+const generic_literal_dir = os.join_path(os.vtmp_dir(), 'v_generic_literal_values_${os.getpid()}')
+
+const generic_literal_bin = os.join_path(generic_literal_dir, 'program' + $if windows { '.exe' } $else { '' })
+
+// Build on first use and run each case in its own process.
+const generic_literal_build = sync.new_lazy_lock[os.Result](fn () os.Result {
+	os.mkdir_all(generic_literal_dir) or { panic(err) }
+	path := os.join_path(generic_literal_dir, 'main.v')
+	zero := required_field_program.replace('return T{}', 'return $zero(T)').replace_once('fn main()', 'fn check_zero()')
+	source := generic_prelude + zero + literal_values_program + literal_callback_program + '
+fn main() {
+	match arguments()[1] {
+		"explicit_zero" { check_zero() }
+		"values" { check_values() }
+		"callback" { check_callback() }
+		else { panic("unknown generic literal case") }
+	}
+}
+'
+	os.write_file(path, source) or { panic(err) }
+	return os.exec([@VEXE, '-nocolor', '-o', generic_literal_bin, path])
+})
+
+fn testsuite_end() {
+	os.rmdir_all(generic_literal_dir) or {}
+}
+
+fn run_generic_literal_case(name string) os.Result {
+	mut build := generic_literal_build
+	result := build.get()
+	if result.exit_code != 0 {
+		return result
+	}
+	return os.exec([generic_literal_bin, name])
+}
+
+fn test_specialized_struct_literals_preserve_defaults_spreads_and_options() {
+	result := run_generic_literal_case('values')
+	assert result.exit_code == 0, result.output
+}
+
+fn test_specialized_literals_in_comptime_for_and_callback_iteration() {
+	run := spawn run_generic_literal_case('callback')
 	invalid := '
 struct Item { count int }
 fn make[T]() T {
@@ -353,56 +412,146 @@ fn test_a_generic_struct_method_without_a_return_is_reported() {
 	assert error_lines(res.output) == ['14:1: missing return at end of function `label`'], res.output
 }
 
+// Use distinct receivers so each test requires its own method instance.
+// Keep the missing return above separate: a declaration error stops instance checking.
+const invalid_method_programs = {
+	'method_immutable_receiver': 'struct SetterBox[T] {\nmut:\n\tv T\n}\n\nfn (b &SetterBox[T]) set(v T) {\n\tb.v = v\n}\n\nfn main() {\n\tmut b := SetterBox[int]{}\n\tb.set(1)\n\tprintln(b.v)\n}\n'
+	'method_arg_count':          'struct ShowBox[T] {\n\tv T\n}\n\nfn (b ShowBox[T]) show(n int, rest []int) {\n\tprintln(n)\n\tprintln(rest.len)\n}\n\nfn call[T](b ShowBox[T]) {\n\tb.show()\n}\n\nfn main() {\n\tcall(ShowBox[int]{ v: 1 })\n}\n'
+	'smartcast_method_param':    "struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label[U](u U) string {\n\treturn u.name + b.v.str()\n}\n\ntype Sum = Box[int] | string\n\nfn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { s.label(1) }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+}
+
+fn check_generic_methods(group string, programs map[string]string, flags ...string) os.Result {
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_method_${group}_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer { os.rmdir_all(dir) or {} }
+	write_concrete_instance_fixtures(dir, programs, 'fn main() {\n}\n')
+	return os.exec([@VEXE, '-nocolor', '-check', ...flags, dir])
+}
+
+const invalid_method_check = sync.new_lazy_lock[os.Result](fn () os.Result {
+	// Each receiver must request its own label specialization. Sharing Box[int]
+	// would let one successful narrowing hide a missed instance in another file.
+	mut sources := invalid_method_programs.clone()
+	for i, name in smartcast_receiver_bodies.keys() {
+		body := box_with_label + smartcast_receiver_bodies[name]
+		sources[name] = body.replace_each(['Box', 'Box${i}', 'Sum', 'Sum${i}', 'Holder', 'Holder${i}',
+			'f(', 'f${i}('])
+	}
+	return check_generic_methods('errors', sources, '-message-limit', '100')
+})
+
+fn generic_method_errors() os.Result {
+	mut check := invalid_method_check
+	res := check.get()
+	assert res.exit_code == 1, res.output
+	mut names := invalid_method_programs.keys()
+	names << smartcast_receiver_bodies.keys()
+	files := names.map(it + '.v')
+	assert error_lines(res.output) == error_lines(res.output, ...files), res.output
+	return res
+}
+
+fn assert_generic_method_error(file string, expected string) {
+	res := generic_method_errors()
+	assert error_lines(res.output, file) == [expected], res.output
+}
+
 // Assigning through the immutable receiver of a method of a generic struct is
 // reported for the instance: the receiver is immutable whatever `T` is.
 fn test_a_generic_struct_method_assigning_through_an_immutable_receiver_is_reported() {
-	res := check_program('method_immutable_receiver', 'struct Box[T] {\nmut:\n\tv T\n}\n\nfn (b &Box[T]) set(v T) {\n\tb.v = v\n}\n\nfn main() {\n\tmut b := Box[int]{}\n\tb.set(1)\n\tprintln(b.v)\n}\n')
-	assert res.exit_code == 1, res.output
-	assert error_lines(res.output) == ['16:2: `b` is immutable, declare it with `mut` to make it mutable'], res.output
+	assert_generic_method_error('method_immutable_receiver.v', '16:2: `b` is immutable, declare it with `mut` to make it mutable')
 }
 
 // Calling a method of a generic struct with fewer arguments than it takes is
 // reported where the generic caller does so: the missing arguments are not
 // zeroes.
 fn test_a_generic_struct_method_called_with_fewer_arguments_is_reported() {
-	res := check_program('method_arg_count', 'struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) show(n int, rest []int) {\n\tprintln(n)\n\tprintln(rest.len)\n}\n\nfn call[T](b Box[T]) {\n\tb.show()\n}\n\nfn main() {\n\tcall(Box[int]{ v: 1 })\n}\n')
-	assert res.exit_code == 1, res.output
-	assert error_lines(res.output) == ['20:4: expected 2 arguments, but got 0'], res.output
+	assert_generic_method_error('method_arg_count.v', '20:4: expected 2 arguments, but got 0')
+}
+
+const valid_method_programs = {
+	'struct_methods':    'struct MethodBox[T] {\nmut:\n\tv T\n}\n\nfn (b &MethodBox[T]) get() T {\n\treturn b.v\n}\n\nfn (mut b MethodBox[T]) set(v T) {\n\tb.v = v\n}\n\nfn (b MethodBox[T]) show(n int, rest []int) int {\n\tif rest.len > 0 {\n\t\treturn n + rest[0]\n\t}\n\treturn n\n}\n\nfn call_show[T](b MethodBox[T]) int {\n\treturn b.show(1, [2])\n}\n\nfn main() {\n\tmut b := MethodBox[int]{\n\t\tv: 3\n\t}\n\tprintln(b.get())\n\tb.set(10)\n\tprintln(b.get())\n\tprintln(call_show(b))\n}\n'
+	'smartcast_variant': "struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label() string {\n\treturn b.v.name\n}\n\ntype Sum = Box[User] | Box[int] | string\n\nfn f(s Sum) string {\n\treturn match s {\n\t\tBox[User] { s.label() }\n\t\tBox[int] { 'int' }\n\t\tstring { s }\n\t}\n}\n\nfn g(s Sum) string {\n\tif s is Box[User] {\n\t\treturn s.label()\n\t}\n\treturn ''\n}\n\nfn h(s Sum) string {\n\tif s !is Box[User] {\n\t\treturn ''\n\t}\n\treturn s.label()\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n\tprintln(g(Sum('a')))\n\tprintln(h(Sum('a')))\n}\n"
+	'member_access':     "fn show[T](x T) string {\n\treturn x.name\n}\n\nfn call[T](x T) string {\n\treturn x.greet()\n}\n\nfn main() {\n\tprintln(show(User{ name: 'a' }))\n\tprintln(call(User{ name: 'b' }))\n}\n"
+}
+
+const valid_method_check = sync.new_lazy_lock[os.Result](fn () os.Result {
+	return check_generic_methods('valid', valid_method_programs)
+})
+
+fn assert_valid_generic_method(name string) {
+	mut check := valid_method_check
+	mut res := check.get()
+	// An error in another file can stop the checker before it reaches this case.
+	if res.exit_code == 1 {
+		others := valid_method_programs.keys().filter(it != name).map(it + '.v')
+		errors := error_lines(res.output)
+		if errors.len > 0 && error_lines(res.output, ...others) == errors {
+			res = check_program(name, valid_method_programs[name])
+		}
+	}
+	assert res.exit_code == 0, res.output
+	assert error_lines(res.output) == [], res.output
 }
 
 // Methods of a generic struct that return, mutate through a `mut` receiver,
 // and are called with the right number of arguments stay valid.
 fn test_valid_generic_struct_methods_stay_valid() {
-	res := check_program('methods_valid', 'struct Box[T] {\nmut:\n\tv T\n}\n\nfn (b &Box[T]) get() T {\n\treturn b.v\n}\n\nfn (mut b Box[T]) set(v T) {\n\tb.v = v\n}\n\nfn (b Box[T]) show(n int, rest []int) int {\n\tif rest.len > 0 {\n\t\treturn n + rest[0]\n\t}\n\treturn n\n}\n\nfn call[T](b Box[T]) int {\n\treturn b.show(1, [2])\n}\n\nfn main() {\n\tmut b := Box[int]{\n\t\tv: 3\n\t}\n\tprintln(b.get())\n\tb.set(10)\n\tprintln(b.get())\n\tprintln(call(b))\n}\n')
-	assert res.exit_code == 0, res.output
-	assert error_lines(res.output) == [], res.output
+	assert_valid_generic_method('struct_methods')
 }
 
 // A generic function or method that ends in a user-defined `@[noreturn]` call
 // does not fall through: no `return` is missing. The builtin `panic`/`exit`
 // and an infinite loop terminate the same way.
 fn test_generic_noreturn_terminated_functions_stay_valid() {
-	source := "@[noreturn]\nfn die() { panic('expected') }\n\nfn fail[T]() T { die() }\n\nstruct NBox[T] {\n\tv T\n}\n\nfn (b NBox[T]) fail() T { die() }\n\nfn panic_fail[T]() T { panic('boom') }\n\nfn exit_fail[T]() T { exit(1) }\n\nfn loop_fail[T]() T { for {} }\n\nfn main() {\n\tif false { _ = fail[int]() }\n\tif false { _ = NBox[int]{}.fail() }\n\tif false { _ = panic_fail[int]() }\n\tif false { _ = exit_fail[int]() }\n\tif false { _ = loop_fail[int]() }\n\tprintln('ok')\n}\n"
-	check := spawn check_program('noreturn_valid_check', source)
-	build := build_program_with_env('noreturn_valid_build', source, [])
-	for res in [check.wait(), build] {
-		assert res.exit_code == 0, res.output
-		assert error_lines(res.output) == [], res.output
-	}
+	assert_valid_instances('noreturn')
 }
+
+const noreturn_program = "@[noreturn]
+fn die() { panic('expected') }
+
+fn fail[T]() T { die() }
+
+struct NBox[T] {
+	v T
+}
+
+fn (b NBox[T]) fail() T { die() }
+
+fn panic_fail[T]() T { panic('boom') }
+
+fn exit_fail[T]() T { exit(1) }
+
+fn loop_fail[T]() T { for {} }
+
+fn main() {
+	if false { _ = fail[int]() }
+	if false { _ = NBox[int]{}.fail() }
+	if false { _ = panic_fail[int]() }
+	if false { _ = exit_fail[int]() }
+	if false { _ = loop_fail[int]() }
+	println('ok')
+}
+"
 
 // Calling a capturing closure through another local bound to it passes no
 // arguments either: the clone counts the captures as parameters for the alias
 // as it does for the original.
 fn test_generic_closure_alias_calls_stay_valid() {
-	source := 'fn apply[T](value T) {\n\tread := fn [value] [T]() { println(value) }\n\talias := read\n\talias()\n\tread()\n}\n\nfn main() {\n\tapply(3)\n}\n'
-	check := spawn check_program('closure_alias_check', source)
-	build := build_program_with_env('closure_alias_build', source, [])
-	for res in [check.wait(), build] {
-		assert res.exit_code == 0, res.output
-		assert error_lines(res.output) == [], res.output
-	}
+	assert_valid_instances('closure_alias')
 }
+
+const closure_alias_program = 'fn apply[T](value T) {
+	read := fn [value] [T]() { println(value) }
+	alias := read
+	alias()
+	read()
+}
+
+fn main() {
+	apply(3)
+}
+'
 
 const box_with_label = 'struct Box[T] {
 	v T
@@ -420,55 +569,42 @@ struct Holder {
 
 '
 
+const smartcast_receiver_bodies = {
+	'match_arm':     "fn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { s.label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+	'mut_match_arm': "fn f(mut s Sum) string {\n\treturn match mut s {\n\t\tBox[int] { s.label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tmut s := Sum('a')\n\tprintln(f(mut s))\n}\n"
+	'if_is':         "fn f(s Sum) string {\n\tif s is Box[int] {\n\t\treturn s.label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+	'field':         "fn f(h Holder) string {\n\treturn match h.s {\n\t\tBox[int] { h.s.label() }\n\t\tstring { h.s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Holder{ s: Sum('a') }))\n}\n"
+	'paren':         "fn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { (s).label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+	'nested_paren':  "fn f(h Holder) string {\n\tif h.s is Box[int] {\n\t\treturn ((h.s)).label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Holder{ s: Sum('a') }))\n}\n"
+	'none_guard':    "fn f(b ?Box[int]) string {\n\tif b != none {\n\t\treturn b.label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(none))\n}\n"
+	// The narrowing after a guard that returns, and that of a captured value,
+	// are not found from the enclosing blocks: the checker records them.
+	'not_is_guard':  "fn f(s Sum) string {\n\tif s !is Box[int] {\n\t\treturn ''\n\t}\n\treturn s.label()\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+	'closure':       "fn f(s Sum) string {\n\tif s is Box[int] {\n\t\tg := fn [s] () string {\n\t\t\treturn s.label()\n\t\t}\n\t\treturn g()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+}
+
 // A check monomorphizes the tree as it was parsed. There a smartcast receiver is
 // still the sum type or the option, which the method of the variant does not
 // belong to: only what the checker narrowed it to tells which instance it asks for.
 fn test_an_instance_asked_for_by_a_smartcast_receiver_is_reported() {
-	bodies := {
-		'match_arm':     "fn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { s.label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
-		'mut_match_arm': "fn f(mut s Sum) string {\n\treturn match mut s {\n\t\tBox[int] { s.label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tmut s := Sum('a')\n\tprintln(f(mut s))\n}\n"
-		'if_is':         "fn f(s Sum) string {\n\tif s is Box[int] {\n\t\treturn s.label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
-		'field':         "fn f(h Holder) string {\n\treturn match h.s {\n\t\tBox[int] { h.s.label() }\n\t\tstring { h.s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Holder{ s: Sum('a') }))\n}\n"
-		'paren':         "fn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { (s).label() }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
-		'nested_paren':  "fn f(h Holder) string {\n\tif h.s is Box[int] {\n\t\treturn ((h.s)).label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Holder{ s: Sum('a') }))\n}\n"
-		'none_guard':    "fn f(b ?Box[int]) string {\n\tif b != none {\n\t\treturn b.label()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(none))\n}\n"
-		// The narrowing after a guard that returns, and that of a captured value,
-		// are not found from the enclosing blocks: the checker records them.
-		'not_is_guard':  "fn f(s Sum) string {\n\tif s !is Box[int] {\n\t\treturn ''\n\t}\n\treturn s.label()\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
-		'closure':       "fn f(s Sum) string {\n\tif s is Box[int] {\n\t\tg := fn [s] () string {\n\t\t\treturn s.label()\n\t\t}\n\t\treturn g()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
-	}
-	// Limit concurrent compilers and report failures in fixture order.
-	for batch in arrays.chunk(bodies.keys(), 3) {
-		mut checks := []thread os.Result{}
-		for name in batch {
-			checks << spawn check_program('smartcast_${name}', box_with_label + bodies[name])
-		}
-		for i, res in checks.wait() {
-			name := batch[i]
-			assert res.exit_code == 1, '${name}: ${res.output}'
-			assert error_lines(res.output) == ['15:13: `int` has no property `name`'], '${name}: ${res.output}'
-		}
+	res := generic_method_errors()
+	for name, _ in smartcast_receiver_bodies {
+		assert error_lines(res.output, '${name}.v') == ['15:13: `int` has no property `name`'], '${name}: ${res.output}'
 	}
 }
 
 fn test_a_method_with_its_own_parameter_on_a_smartcast_receiver_is_reported() {
-	res := check_program('smartcast_method_param', "struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label[U](u U) string {\n\treturn u.name + b.v.str()\n}\n\ntype Sum = Box[int] | string\n\nfn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { s.label(1) }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n")
-	assert res.exit_code == 1, res.output
-	assert error_lines(res.output) == ['15:11: `int` has no property `name`'], res.output
+	assert_generic_method_error('smartcast_method_param.v', '15:11: `int` has no property `name`')
 }
 
 // Only the variant that the arm narrows to is asked for: `Box[int]` has no arm
 // that calls `label` here, and must not be reported.
 fn test_a_smartcast_receiver_asks_only_for_the_variant_of_its_arm() {
-	res := check_program('smartcast_variant', "struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label() string {\n\treturn b.v.name\n}\n\ntype Sum = Box[User] | Box[int] | string\n\nfn f(s Sum) string {\n\treturn match s {\n\t\tBox[User] { s.label() }\n\t\tBox[int] { 'int' }\n\t\tstring { s }\n\t}\n}\n\nfn g(s Sum) string {\n\tif s is Box[User] {\n\t\treturn s.label()\n\t}\n\treturn ''\n}\n\nfn h(s Sum) string {\n\tif s !is Box[User] {\n\t\treturn ''\n\t}\n\treturn s.label()\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n\tprintln(g(Sum('a')))\n\tprintln(h(Sum('a')))\n}\n")
-	assert res.exit_code == 0, res.output
-	assert error_lines(res.output) == [], res.output
+	assert_valid_generic_method('smartcast_variant')
 }
 
 fn test_instances_that_have_what_the_body_uses_stay_valid() {
-	res := check_program('valid', "fn show[T](x T) string {\n\treturn x.name\n}\n\nfn call[T](x T) string {\n\treturn x.greet()\n}\n\nfn main() {\n\tprintln(show(User{ name: 'a' }))\n\tprintln(call(User{ name: 'b' }))\n}\n")
-	assert res.exit_code == 0, res.output
-	assert error_lines(res.output) == [], res.output
+	assert_valid_generic_method('member_access')
 }
 
 // The shadowing is found in the clone of `m`, which has to exist in a check too.
@@ -854,10 +990,20 @@ fn guard[T](a T) {
 	}
 }
 
+fn shift_value[T](a T) T {
+	return a << 1
+}
+
+fn shift_count[T](a T) int {
+	return 1 >> a
+}
+
 fn main() {
 	println(show_misspelled_field(User{ name: 'a' }))
 	println(add(1))
 	guard(User{ name: 'a' })
+	println(shift_value(2.5))
+	println(shift_count(2.5))
 }
 "
 
@@ -985,6 +1131,10 @@ const valid_operator_program = "fn join[T](a T, b T) T {
 	return a + b
 }
 
+fn shift_integer[T](a T) T {
+	return a << 1
+}
+
 fn inc[T](a T) T {
 	\$if T is int {
 		return a + 1
@@ -1071,6 +1221,7 @@ fn (b Box[T]) get() string {
 fn main() {
 	println(join(1, 2))
 	println(join('a', 'b'))
+	println(shift_integer(2))
 	println(inc(1))
 	println(inc('s'))
 
@@ -1735,23 +1886,66 @@ fn write_concrete_instance_fixtures(dir string, sources map[string]string, main_
 	os.write_file(os.join_path(dir, 'main.v'), generic_prelude + main_body) or { panic(err) }
 }
 
-fn test_instances_accept_valid_concrete_types() {
+fn valid_instance_programs() map[string]string {
+	return {
+		'main':          valid_return_program
+		'members':       valid_member_program
+		'operators':     valid_operator_program
+		'arguments':     valid_argument_program
+		'layouts':       valid_layout_program()
+		'noreturn':      noreturn_program
+		'closure_alias': closure_alias_program
+	}
+}
+
+fn check_valid_instances(programs map[string]string) []os.Result {
 	dir := os.join_path(os.vtmp_dir(), 'v_concrete_instance_success_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	// The callback assertions propagate Results from main.
-	write_concrete_instance_fixtures(dir, {
-		'members':   valid_member_program
-		'operators': valid_operator_program
-		'arguments': valid_argument_program
-		'layouts':   valid_layout_program()
-	}, valid_return_program)
+	main_source := programs['main'] or { 'fn main() {\n}\n' }
+	mut sources := programs.clone()
+	sources.delete('main')
+	write_concrete_instance_fixtures(dir, sources, main_source)
 	check := spawn os.exec([@VEXE, '-nocolor', '-check', dir])
 	build := os.exec([@VEXE, '-nocolor', '-o', os.join_path(dir, 'main'), dir])
-	for res in [check.wait(), build] {
+	return [check.wait(), build]
+}
+
+const valid_instance_results = sync.new_lazy_lock[[]os.Result](fn () []os.Result {
+	return check_valid_instances(valid_instance_programs())
+})
+
+fn assert_valid_instances(names ...string) {
+	mut checks := valid_instance_results
+	mut single := []os.Result{}
+	for i, result in checks.get() {
+		mut res := result
+		// Retry only when diagnostics in other fixtures could have stopped this check.
+		if result.exit_code == 1 {
+			mut programs := valid_instance_programs()
+			mut other_files := []string{}
+			for name in programs.keys() {
+				if name !in names {
+					other_files << name + '.v'
+					programs.delete(name)
+				}
+			}
+			errors := error_lines(result.output)
+			if other_files.len > 0 && errors.len > 0 && error_lines(result.output, ...other_files) == errors {
+				if single.len == 0 {
+					single = check_valid_instances(programs)
+				}
+				res = single[i]
+			}
+		}
 		assert res.exit_code == 0, res.output
 		assert error_lines(res.output) == [], res.output
 	}
+}
+
+fn test_instances_accept_valid_concrete_types() {
+	assert_valid_instances('main', 'members', 'operators', 'arguments', 'layouts')
 }
 
 fn run_concrete_instance_rejections(check bool) os.Result {
@@ -1809,10 +2003,12 @@ fn test_instances_reject_invalid_concrete_types() {
 		assert !res.output.contains('C compilation error'), res.output
 
 		expressions := error_lines(res.output, 'instance_expr.v')
-		assert expressions.len == 3, res.output
+		assert expressions.len == 5, res.output
 		assert expressions.any(it.starts_with('11:11: type `User` has no field named `nme`')), res.output
 		assert '15:9: operator `+` cannot concatenate `int` and `string`' in expressions, res.output
 		assert '19:10: expression should either return an Option or a Result' in expressions, res.output
+		assert '25:9: invalid operation: shift on type `f64`' in expressions, res.output
+		assert expressions.any(it.starts_with('29:14: cannot shift non-integer type `f64`')), res.output
 		assert error_lines(res.output, 'wrong_returns.v') == return_errors, res.output
 		assert error_lines(res.output, 'wrong_arguments.v') == call_arg_errors, res.output
 		assert error_lines(res.output, 'map_and_comptime_for.v') == map_errors, res.output

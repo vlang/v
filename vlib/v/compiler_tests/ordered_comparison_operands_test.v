@@ -5,20 +5,22 @@
 // The expected messages are the ones V1 reports for the same code, except for
 // the comparisons marked below that V1 let through to the C compiler.
 import os
-import rand
 import v.cmdexec
+import v.tempname
 
-const ordered_test_dir = os.join_path(os.vtmp_dir(), 'v_ordered_comparison_${rand.ulid()}')
+const ordered_test_dir = os.join_path(os.vtmp_dir(), 'v_ordered_comparison_${tempname.unique_token()}')
 
 const ordered_ops = ['<', '>', '<=', '>=']
+
+const foo_decl = 'struct Foo {
+	x int
+}'
 
 const prelude = "module main
 
 import time
 
-struct Foo {
-	x int
-}
+${foo_decl}
 
 struct Op {
 	x int
@@ -69,7 +71,10 @@ fn epoch() time.Time {
 	return time.unix(0)
 }
 
-struct Predicate {
+${predicate_helpers}
+"
+
+const predicate_helpers = 'struct Predicate {
 	value bool
 }
 
@@ -87,8 +92,7 @@ fn wrap(value bool) Wrapper {
 	return Wrapper{
 		inner: predicate(value)
 	}
-}
-"
+}'
 
 // Operand is one side of a generated comparison: a parameter of type `decl`,
 // or the literal `text` when `decl` is empty. Two operands of the same
@@ -338,19 +342,17 @@ fn run_ordered_comparison_compiler(args []string) os.Result {
 	})
 }
 
-fn unique_temp_path(name string) string {
-	return os.join_path(ordered_test_dir, '${name}_${rand.ulid()}')
-}
-
 fn check_errors(name string, src string) []ErrorAt {
-	path := unique_temp_path(name) + '.v'
+	path := os.join_path(ordered_test_dir, '${name}.v')
 	os.write_file(path, src) or { panic(err) }
 	defer {
 		os.rm(path) or {}
 	}
 	errors := check_file_errors(path)
+	// The matrix reports thousands of errors for the same file.
+	expected_path := os.real_path(path)
 	for err in errors {
-		assert os.real_path(err.file) == os.real_path(path), 'error in another file: ${err}'
+		assert err.file == expected_path || os.real_path(err.file) == expected_path, 'error in another file: ${err}'
 	}
 	return errors
 }
@@ -382,7 +384,7 @@ fn check_file_errors(path string) []ErrorAt {
 }
 
 fn run_good(name string, src string) string {
-	out := unique_temp_path(name)
+	out := os.join_path(ordered_test_dir, name)
 	good_src := out + '.v'
 	os.write_file(good_src, src) or { panic(err) }
 	defer {
@@ -674,7 +676,12 @@ fn test_ordered_comparison_messages_match_v1() {
 
 fn test_ordered_comparisons_are_checked_in_every_context() {
 	// Each line marked `// bad` compares a thread handle with a number.
-	src := prelude + '
+	src := 'module main
+
+${foo_decl}
+
+${predicate_helpers}
+
 fn check_threads(ts []thread int, t thread int, preds []Predicate) {
 	_ := ts.filter(fn (x thread int) bool {
 		return x > 0 // bad
@@ -958,7 +965,8 @@ fn main() {
 }
 
 fn test_sort_comparators_report_each_mismatch_once() {
-	src := prelude + "
+	src := "module main
+
 struct Named {
 	x    int
 	name string
@@ -989,7 +997,7 @@ fn main() {}
 fn test_ordered_comparisons_in_templates() {
 	// The code of a template is checked as part of the function that renders
 	// it, with positions that belong to the template rather than to the V file.
-	dir := unique_temp_path('templates')
+	dir := os.join_path(ordered_test_dir, 'templates')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}

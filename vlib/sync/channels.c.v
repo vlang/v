@@ -879,6 +879,13 @@ fn channel_select_lang(mut channels []&Channel, dir []Direction, mut objrefs []v
 	return channel_select_priv(mut channels, dir, mut objrefs, actual_timeout, closed_pop_mode)
 }
 
+struct SelectWaiter {
+mut:
+	sem   Semaphore
+	state u32 = select_state_scanning
+}
+
+@[manualfree]
 fn channel_select_priv(mut channels []&Channel, dir []Direction, mut objrefs []voidptr, timeout i64, closed_pop_mode SelectClosedPopMode) int {
 	$if debug_channels ? {
 		assert channels.len == dir.len
@@ -894,12 +901,11 @@ fn channel_select_priv(mut channels []&Channel, dir []Direction, mut objrefs []v
 		racedisable()
 	}
 	mut subscr := []Subscription{len: channels.len}
-	mut sem := Semaphore{}
-	sem.init(0)
-	mut select_state := select_state_scanning
+	mut waiter := &SelectWaiter{}
+	waiter.sem.init(0)
 	for i, ch in channels {
-		subscr[i].sem = &sem
-		subscr[i].state = &select_state
+		subscr[i].sem = &waiter.sem
+		subscr[i].state = &waiter.state
 		subscr[i].objref = objrefs[i]
 		subscr[i].index = u32(i)
 		// Another thread can complete this case while the select waits.
@@ -991,29 +997,25 @@ fn channel_select_priv(mut channels []&Channel, dir []Direction, mut objrefs []v
 		if timeout <= 0 {
 			break outer
 		}
-		C.atomic_store_u32(&select_state, select_state_waiting)
-		if select_recheck_after_waiting(mut channels, dir, &select_state) {
+		C.atomic_store_u32(&waiter.state, select_state_waiting)
+		if select_recheck_after_waiting(mut channels, dir, &waiter.state) {
 			continue
 		}
 		mut timed_out := false
 		if timeout != infinite_timeout {
 			remaining := timeout - (sync_mono_now() - start)
-			if remaining <= 0 {
-				C.atomic_store_u32(&select_state, select_state_scanning)
-				break outer
-			}
-			if !sem.timed_wait(remaining) {
-				timed_out = true
-			}
+			// Even an expired deadline must compete with a sender or receiver
+			// that claimed the select during the recheck.
+			timed_out = remaining <= 0 || !waiter.sem.timed_wait(remaining)
 		} else {
-			sem.wait()
+			waiter.sem.wait()
 		}
 		mut expected := select_state_waiting
-		if !C.atomic_compare_exchange_strong_u32(&select_state, &expected, select_state_scanning) {
-			for C.atomic_load_u32(&select_state) == select_state_claimed {
-				sem.wait()
+		if !C.atomic_compare_exchange_strong_u32(&waiter.state, &expected, select_state_scanning) {
+			for C.atomic_load_u32(&waiter.state) == select_state_claimed {
+				waiter.sem.wait()
 			}
-			event_idx = int(C.atomic_load_u32(&select_state))
+			event_idx = int(C.atomic_load_u32(&waiter.state))
 			race_acquire_on(objrefs[event_idx])
 			break outer
 		}
@@ -1039,7 +1041,13 @@ fn channel_select_priv(mut channels []&Channel, dir []Direction, mut objrefs []v
 		}
 		sub_mtx.unlock()
 	}
-	sem.destroy()
+	waiter.sem.destroy()
+	// All subscriptions are unlinked under their locks, so no other thread
+	// can access the waiter or the subscription storage.
+	unsafe {
+		subscr.free()
+		free(waiter)
+	}
 	$if race ? {
 		raceenable()
 		if event_idx >= 0 && dir[event_idx] == .pop && objrefs[event_idx] != nil {

@@ -43,3 +43,22 @@ fn test_symlink_preserves_shared_temporary_files() ! {
 		assert os.read_file(github_path)!.contains(root)
 	}
 }
+
+fn test_symlink_preserves_compiler_at_destination() ! {
+	$if !windows {
+		root := os.join_path(os.vtmp_dir(), 'symlink self ${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		compiler := os.join_path(root, 'v')
+		os.write_file(compiler, 'compiler fixture')!
+		os.chmod(compiler, 0o755)!
+		result := cmdexec.run_in_merged_with_env(os.executable(), ['.'], root, {
+			'VEXE':                compiler
+			'VSYMLINK_TEST_CHILD': '1'
+			'HOME':                root
+		})
+		assert result.exit_code == 0, result.output
+		assert !os.is_link(compiler)
+		assert os.read_file(compiler)! == 'compiler fixture'
+	}
+}

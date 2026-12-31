@@ -1,10 +1,14 @@
 Compile shaders in sokol's annotated GLSL format
 
 Usage:
-  v shader [options] [DIRECTORY / FILE]
+  v shader [options] PATH [PATH]...
 
 Compile shaders in sokol's annotated GLSL format to C headers for use with
 sokol based apps. Sokol based apps include all apps using V's gg module.
+
+Pass a .glsl file to compile only that shader, or a directory to compile all
+.glsl files below it recursively. Each header is written beside its source.
+A missing input path causes the command to exit with status 1 before compilation.
 
 Examples:
   v shader .
@@ -15,9 +19,10 @@ Options:
   -v, --verbose                   Be verbose about the tools progress.
   -u, --force-update              Force update of the sokol-shdc tool.
   -l, --slang <multiple strings>  Shader dialects to generate code for.
-                                  Default is all.
-                                  Available: 'glsl330', 'glsl100',
-                                  'glsl300es', 'hlsl4', 'hlsl5',
-                                  'metal_macos', 'metal_ios', 'metal_sim',
-                                  'wgpu'
-								 
+                                  Defaults: glsl410, glsl300es, hlsl5,
+                                  metal_macos, metal_ios, metal_sim, wgsl.
+                                  Also available: glsl430 and hlsl4.
+
+A missing or outdated sokol-shdc version marker triggers a download.
+A failed download leaves the previous executable in place.
+The pinned release has no Linux arm64 download.

@@ -950,6 +950,18 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
 			g.write('(${name}){.ok = false}')
 			return
 		}
+		// A present generic ?T{} can lower to just the success flag. A map
+		// needs its key operations and element size even before its first insert.
+		if node.children_count == 1 && g.a.child_node(&node, 0).value == 'ok' {
+			if payload := g.optional_struct_init_payload_type(init_type) {
+				if unalias_type(payload) is types.Map {
+					g.write('(${name}){.ok = true, .value = ')
+					g.gen_default_value_for_type(payload)
+					g.write('}')
+					return
+				}
+			}
+		}
 		if g.gen_optional_fixed_array_struct_init(node, name, init_type) {
 			return
 		}
@@ -4046,7 +4058,7 @@ fn (mut g FlatGen) collect_shared_type_names() {
 	old_module := g.tc.cur_module
 	for _, info in g.struct_decl_infos {
 		g.tc.cur_module = info.module
-		if info.node.generic_params().len > 0 || flat.source_type_query(info.node.typ).has(.generic_word) {
+		if info.node.generic_params().len > 0 || struct_decl_is_generic(info.node) {
 			g.collect_generic_shared_type_names(info)
 			continue
 		}
@@ -5048,10 +5060,10 @@ fn (g &FlatGen) struct_init_value_c_type(typ &types.Type) string {
 	clean := unalias_type(types.unwrap_all_pointers(typ))
 	if clean is types.Struct && !flat.source_type_query(clean.source_type_id()).has(.c_prefix) {
 		// A bare (unqualified) struct name that is not itself a registered struct is
-		// the short form of a type reached through a selective import (`import cli
+		// the short form of a type reached through a selective import (`import flag
 		// { Command }`, then `Command{...}`). Resolve it to the declaring module's
 		// qualified name so the C declaration type matches the struct initializer
-		// (`cli__Command`), not a bare `Command`.
+		// (`flag__Command`), not a bare `Command`.
 		if !flat.source_type_shape(clean.source_type_id()).has(.dotted) && clean.source_type_id() !in g.tc.structs {
 			if info := g.find_struct_decl(clean.source_type_id()) {
 				if !flat.source_type_query(info.full_name).has(.c_prefix) && info.full_name != clean.source_type_id() {
@@ -5883,10 +5895,11 @@ fn (g &FlatGen) find_struct_decl_preferred_uncached(type_name_id u32) ?StructDec
 	}
 	// A program (`main`) type is bare-keyed (`full_name == short`) in the decl
 	// tables; resolve an explicit `main.X` reference to it, and only to a genuinely
-	// main-module declaration, so it never binds a same-named imported struct.
+	// main-module declaration, so it never binds a same-named imported struct. A struct of
+	// `builtin` has a bare name too.
 	if flat.source_type_query(type_name_id).has(.main_prefix) {
 		if info := g.struct_decl_infos[short_name_id] {
-			if info.node.source_value_id() == short_name_id && info.module in ['', 'main'] {
+			if info.node.source_value_id() == short_name_id && info.module in ['', 'main', 'builtin'] {
 				return info
 			}
 		}
@@ -8535,13 +8548,19 @@ fn (g &FlatGen) struct_decl_pack_for_name(type_name_id u32) string {
 fn (g &FlatGen) is_generic_struct(name string) bool {
 	name_id := flat.source_type_id(name)
 	if info := g.struct_decl_infos[name_id] {
-		return flat.source_type_id('generic') in flat.source_type_syntax(info.node.typ).plain_comma_parts()
+		return struct_decl_is_generic(info.node)
 	}
 	short_name_id := flat.source_type_syntax(name_id).unqualified()
 	if info := g.struct_decl_short_infos[short_name_id] {
-		return info.full_name == name_id && flat.source_type_id('generic') in flat.source_type_syntax(info.node.typ).plain_comma_parts()
+		return info.full_name == name_id && struct_decl_is_generic(info.node)
 	}
 	return false
+}
+
+// struct_decl_is_generic reads the flag that the parser sets. The word can also be a part of
+// another flag, as in `implements=generics.Counter`.
+fn struct_decl_is_generic(node flat.Node) bool {
+	return flat.source_type_generic in flat.source_type_syntax(node.typ).plain_comma_parts()
 }
 
 fn (mut g FlatGen) soa_companion_decls() {

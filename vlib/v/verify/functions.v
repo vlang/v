@@ -459,6 +459,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.next_symbol = g.version.next_symbol
 	if g.with_context {
 		g.source_facts.clear()
+		g.loop_repairs.clear()
 		g.conjunctions.clear()
 	}
 	g.range_steps_left = max_range_steps
@@ -492,6 +493,9 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.jump_scopes = []JumpScope{}
 	g.array_ranges = map[string]ArrayRange{}
 	g.array_copies = map[string]ArrayCopy{}
+	g.array_buffers.clear()
+	g.array_spare.clear()
+	g.array_choices.clear()
 	g.array_searches.clear()
 	g.record_arrays.clear()
 	g.array_cells.clear()
@@ -500,6 +504,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.read_scope = ''
 	g.it_scope = ''
 	g.snapshot_roots = map[string]bool{}
+	g.mutable_array_roots.clear()
 	g.memory_epoch++
 	g.dependencies = g.function_dependencies(function.name)
 	mut state := State{}
@@ -518,8 +523,17 @@ fn (mut g Generator) check_body(function Function) ! {
 		moves := value.typ == .reference && g.is_reassigned(node, parameter.name)
 			&& !g.declares_checked_types()
 		state.bindings[parameter.name] = Binding{
-			value:  if moves { g.pointer_value(value, state) or { value } } else { value }
-			is_mut: parameter.is_mut || moves
+			value:            if moves {
+				g.pointer_value(value, state) or { value }
+			} else {
+				value
+			}
+			is_mut:           parameter.is_mut || moves
+			array_alias_decl: if parameter.typ == .array && parameter.alias_name != '' {
+				.parameter
+			} else {
+				.none
+			}
 		}
 	}
 	g.entry_bindings = state.bindings.clone()
@@ -878,7 +892,7 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 	// The callee can write unmodeled memory, once the arguments were read, and an
 	// expanded body reuses names of the caller.
 	defer {
-		g.memory_write()
+		if !g.reads_field_endpoint(node, state) { g.memory_write() }
 	}
 	wanted := g.outputs_wanted
 	g.outputs_wanted = 0
@@ -940,6 +954,9 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 					unresolved_type
 				}) == '' {
 				receiver := g.a.child_node(callee, 0)
+				if source := g.scalar_slice_source(receiver, state) {
+					return g.array_view(receiver, source.value, '', true, mut state)
+				}
 				capture := local != '' && !receiver.is_mut
 				value := if capture {
 					g.array_copy_receiver(g.a.child(callee, 0), local, mut state)!
@@ -957,7 +974,7 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 						}
 						if '${local} ${value.term}' in g.record_arrays { return value }
 					}
-					return Value{ ...value, term: g.array_term(value.element_type, value.term) }
+					return Value{ ...value, term: g.copied_array_term(value, true) }
 				}
 				if value.typ == .opaque && container_kind(value.type_name) in ['array', 'map']
 					&& !value.pointer {
@@ -1514,6 +1531,14 @@ fn (g &Generator) callee_summary(summary map[string]bool, target string) bool {
 	return false
 }
 
+// A concrete record passed by value can share array elements, but the
+// callee gets its own copies of the field headers.
+fn (g &Generator) copies_record_argument(argument &flat.Node, parameter Parameter, value Value) bool {
+	return argument.kind == .ident && !argument.is_mut && !parameter.is_mut
+		&& parameter.typ == .record && value.typ == .record
+		&& parameter.record_name == value.record_name && value.record_name !in g.interfaces
+}
+
 // unseen_call_effects applies the effects of a checked callee that lets its
 // arguments escape, as by storing them in an unmodeled field, or that calls
 // unseen code, which can write through any pointer kept by an earlier call.
@@ -1535,6 +1560,10 @@ fn (mut g Generator) unseen_call_effects(node &flat.Node, target string, argumen
 			}
 			root := g.address_root(operand) or { continue }
 			binding := state.bindings[root] or { continue }
+			if binding.array_lengths.len > 0 && parameters.len == argument_ids.len
+				&& g.copies_record_argument(argument, parameters[index], binding.value) {
+				continue
+			}
 			target_name := if binding.value.typ == .reference { binding.value.target } else { root }
 			g.escape_local(target_name, state)
 		}

@@ -6,6 +6,7 @@ import os
 pub enum TokenKind {
 	ident
 	number
+	float_literal
 	str
 	punct
 	eof
@@ -54,7 +55,7 @@ pub fn new_scanner(text string) &Scanner {
 
 // next returns the next token, skipping whitespace and both comment forms.
 pub fn (mut s Scanner) next() !Token {
-	s.skip_space()!
+	s.skip_space(false)!
 	s.start = s.pos
 	// The position is recorded before the token is consumed, so a diagnostic
 	// points at the token's first character rather than the one after it.
@@ -139,25 +140,47 @@ pub fn is_hex_digit(b u8) bool {
 // literal so a negative field number reaches the parser intact and can be
 // diagnosed there rather than here.
 fn (mut s Scanner) scan_number(here Pos) !Token {
-	mut out := []u8{}
-	if s.text[s.pos] == `-` {
-		out << s.advance()
+	if s.peek(0) == `-` {
+		s.advance()
 	}
-	for s.pos < s.text.len {
-		b := s.text[s.pos]
-		if !b.is_digit() && b != `.` && b != `x` && b != `X` && !is_hex_digit(b) && b != `_` {
-			break
+	mut kind := TokenKind.number
+	if s.peek(0) == `0` && s.peek(1) in [`x`, `X`] {
+		s.advance()
+		s.advance()
+		for is_hex_digit(s.peek(0)) {
+			s.advance()
 		}
-		// A `.` only continues the number when a digit follows, so `1.5.2` in a
-		// qualified name still splits into a number and two dots.
-		if b == `.` && !s.peek(1).is_digit() {
-			break
+	} else {
+		for s.peek(0).is_digit() {
+			s.advance()
 		}
-		out << s.advance()
+		if s.peek(0) == `.` && s.peek(1).is_digit() {
+			kind = .float_literal
+			s.advance()
+			for s.peek(0).is_digit() {
+				s.advance()
+			}
+		}
+		if s.peek(0) in [`e`, `E`] {
+			kind = .float_literal
+			s.advance()
+			if s.peek(0) in [`+`, `-`] {
+				s.advance()
+			}
+			if !s.peek(0).is_digit() {
+				return error('expected exponent digits at line ${here.line}')
+			}
+			for s.peek(0).is_digit() {
+				s.advance()
+			}
+			if s.peek(0) in [`e`, `E`] {
+				return error('repeated exponent at line ${here.line}')
+			}
+		}
 	}
 	return Token{
-		kind: .number
-		text: out.bytestr()
+		kind: kind
+		text: s.text[s.start..s.pos]
 		pos:  here
 	}
 }
@@ -217,8 +240,9 @@ fn (mut s Scanner) scan_punct(here Pos) !Token {
 // Comments are collected rather than dropped: they become the doc comments on
 // the generated declarations, which is the difference between generated code
 // that explains itself and a wall of field names.
-fn (mut s Scanner) skip_space() ! {
-	for s.pos < s.text.len {
+fn (mut s Scanner) skip_space(same_line_only bool) ! {
+	start_line := s.line
+	for s.pos < s.text.len && (!same_line_only || s.line == start_line) {
 		b := s.text[s.pos]
 		if b == ` ` || b == `\t` || b == `\r` || b == `\n` {
 			s.advance()

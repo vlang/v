@@ -1,10 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn export_attr_fixture_dir(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_export_attr_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create('v_export_attr_${name}') or { panic(err) }
 }
 
 fn export_attr_write_project(root string, files map[string]string) {

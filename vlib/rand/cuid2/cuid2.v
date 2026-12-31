@@ -68,7 +68,7 @@ pub fn (mut g Cuid2Generator) cuid2() string {
 	if g.session_counter == 0 {
 		// First call, init session counter, fingerprint.
 		g.session_counter = i64(prng.f64() * max_session_count)
-		g.fingerprint = create_fingerprint(mut prng, get_environment_key_string())
+		g.fingerprint = create_fingerprint(mut prng, get_environment_key_string(os.environ()))
 	}
 	g.session_counter = g.session_counter + 1
 	count := strconv.format_int(g.session_counter, 36)
@@ -141,15 +141,6 @@ fn hash(input string) string {
 	return big.integer_from_bytes(hash_digest).radix_str(36)[1..]
 }
 
-fn get_environment_key_string() string {
-	env := os.environ()
-	mut keys := []string{}
-
-	// Discard values of environment variables
-	for _, variable in env {
-		index := variable.index('=') or { variable.len }
-		key := variable[..index]
-		keys << key
-	}
-	return keys.join('')
+fn get_environment_key_string(env map[string]string) string {
+	return env.keys().join('')
 }

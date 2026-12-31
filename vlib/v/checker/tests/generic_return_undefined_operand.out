@@ -1,0 +1,13 @@
+vlib/v/checker/tests/generic_return_undefined_operand.vv:2:13: error: undefined ident: `zz`
+    1 | fn add[T](a T) T {
+    2 |     return a + zz
+      |                ~~
+    3 | }
+    4 |
+vlib/v/checker/tests/generic_return_undefined_operand.vv:6:10: error: undefined ident: `missing`
+    4 |
+    5 | fn subtract[T](a T) T {
+    6 |     return (missing - a) * 2
+      |             ~~~~~~~
+    7 | }
+    8 |

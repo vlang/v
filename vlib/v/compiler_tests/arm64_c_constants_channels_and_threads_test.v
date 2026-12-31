@@ -2,6 +2,7 @@ module main
 
 import os
 import v.cmdexec
+import v.tempname
 
 fn test_arm64_linux_constants_and_c_helpers() ! {
 	$if linux && arm64 {
@@ -62,39 +63,70 @@ fn test_arm64_object_resolves_c_header_constants() ! {
 	}
 }
 
+const arm64_constants_program = '#define POINTER_SENTINEL ((void*)-42)
+#define FLOAT_CONSTANT 3.125
+#define UNSIGNED_CONSTANT 18446744073709551615ULL
+
+fn unused() { println(int(C.UNUSED_MACRO)) }
+fn C.getpid() int
+
+fn check_platform_constants() {
+	println([int(C.F_SETFD), int(C.FD_CLOEXEC), int(C.SIGKILL), int(C.SIGTERM), int(C.SIGSTOP), int(C.BRKINT)])
+	assert C.getpid() > 0
+}
+
+fn check_pointer_constants() {
+	assert voidptr(C.SIG_ERR) == voidptr(-1)
+	assert voidptr(C.SIG_DFL) == voidptr(0)
+	assert voidptr(C.SIG_IGN) == voidptr(1)
+	assert voidptr(C.POINTER_SENTINEL) == voidptr(-42)
+	assert f64(C.FLOAT_CONSTANT) == 3.125
+	assert u64(C.UNSIGNED_CONSTANT) == u64(18446744073709551615)
+	println("pointer and arithmetic constants")
+}
+
+fn main() {
+	match arguments()[1] {
+		"platform" { check_platform_constants() }
+		"pointers" { check_pointer_constants() }
+		else { panic("unknown case") }
+	}
+}
+'
+
+fn run_arm64_constant_case(name string) string {
+	return run_arm64_fixture('constants', 'main.c.v', arm64_constants_program, ['-b', 'arm64'], [name])
+}
+
 fn test_arm64_reports_unresolved_c_constants() {
 	$if macos && arm64 {
-		root := os.join_path(os.vtmp_dir(), 'arm64_c_constants_${os.getpid()}')
+		root := os.join_path(arm64_fixture_root, 'unresolved_constants')
 		os.mkdir_all(root)!
-		defer {
-			os.rmdir_all(root) or {}
-		}
 		source := os.join_path(root, 'main.c.v')
 		output := os.join_path(root, 'main')
-		for name in ['THIS_MACRO_DOES_NOT_EXIST', 'HEADER_DEFINED_MACRO'] {
-			for code in [
-				'fn main() { println(int(C.${name})) }',
-				'const number = int(C.${name})\nfn main() { println(number) }',
-			] {
-				os.write_file(source, code)!
-				result := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, source])
-				assert result.exit_code == 1, result.output
-				assert result.output.count('cannot resolve C constant `C.${name}`') == 1, result.output
-				assert !os.exists(output)
-			}
-		}
-		os.write_file(source, 'fn unused() { println(int(C.UNUSED_MACRO)) }
-fn C.getpid() int
+		// Keep direct uses and const initializers separate so each must report both names.
+		for code in [
+			'fn main() {
+	println(int(C.THIS_MACRO_DOES_NOT_EXIST))
+	println(int(C.HEADER_DEFINED_MACRO))
+}',
+			'const first = int(C.THIS_MACRO_DOES_NOT_EXIST)
+const second = int(C.HEADER_DEFINED_MACRO)
 fn main() {
-    println([int(C.F_SETFD), int(C.FD_CLOEXEC), int(C.SIGKILL), int(C.SIGTERM), int(C.SIGSTOP), int(C.BRKINT)])
-    assert C.getpid() > 0
-}
-')!
-		compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, source])
-		assert compiled.exit_code == 0, compiled.output
-		run := cmdexec.run(output, []string{})
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '[2, 1, 9, 15, 17, 2]', run.output
+	println(first)
+	println(second)
+}',
+		] {
+			os.write_file(source, code)!
+			result := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, source])
+			assert result.exit_code == 1, result.output
+			for name in ['THIS_MACRO_DOES_NOT_EXIST', 'HEADER_DEFINED_MACRO'] {
+				assert result.output.count('cannot resolve C constant `C.${name}`') == 1, 'expected one rejection of `C.${name}` in:\n${code}\n${result.output}'
+			}
+			assert !os.exists(output)
+		}
+		actual := run_arm64_constant_case('platform')
+		assert actual == '[2, 1, 9, 15, 17, 2]', actual
 	}
 }
 
@@ -136,37 +168,26 @@ fn main() {
 
 fn test_arm64_c_pointer_sentinels_and_arithmetic_constants() {
 	$if macos && arm64 {
-		root := os.join_path(os.vtmp_dir(), 'arm64_pointer_constants_${os.getpid()}')
+		actual := run_arm64_constant_case('pointers')
+		assert actual == 'pointer and arithmetic constants', actual
+
+		root := os.join_path(arm64_fixture_root, 'relocated_pointers')
 		os.mkdir_all(root)!
-		defer { os.rmdir_all(root) or {} }
 		source := os.join_path(root, 'main.c.v')
-		output := os.join_path(root, 'main')
-		os.write_file(source, '#define POINTER_SENTINEL ((void*)-42)
-#define FLOAT_CONSTANT 3.125
-#define UNSIGNED_CONSTANT 18446744073709551615ULL
+		os.write_file(source, '#define FUNCTION_POINTER (&puts)
+#define STRING_POINTER "text"
 fn main() {
-	assert voidptr(C.SIG_ERR) == voidptr(-1)
-	assert voidptr(C.SIG_DFL) == voidptr(0)
-	assert voidptr(C.SIG_IGN) == voidptr(1)
-	assert voidptr(C.POINTER_SENTINEL) == voidptr(-42)
-	assert f64(C.FLOAT_CONSTANT) == 3.125
-	assert u64(C.UNSIGNED_CONSTANT) == u64(18446744073709551615)
-	println("pointer and arithmetic constants")
+	println(u64(C.FUNCTION_POINTER))
+	println(u64(C.STRING_POINTER))
 }
 ')!
-		compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, source])
-		assert compiled.exit_code == 0, compiled.output
-		run := cmdexec.run(output, []string{})
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'pointer and arithmetic constants', run.output
-		for address in ['(&puts)', '"text"'] {
-			os.write_file(source, '#define RELOCATED_POINTER ${address}
-fn main() { println(u64(C.RELOCATED_POINTER)) }
-')!
-			unresolved := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, source])
-			assert unresolved.exit_code == 1, unresolved.output
-			assert unresolved.output.contains('cannot resolve C constant `C.RELOCATED_POINTER`'), unresolved.output
+		invalid := os.join_path(root, 'invalid')
+		unresolved := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', invalid, source])
+		assert unresolved.exit_code == 1, unresolved.output
+		for name in ['FUNCTION_POINTER', 'STRING_POINTER'] {
+			assert unresolved.output.count('cannot resolve C constant `C.${name}`') == 1, 'expected one rejection of `C.${name}`\n${unresolved.output}'
 		}
+		assert !os.exists(invalid)
 	}
 }
 
@@ -337,10 +358,7 @@ fn test_a_program_that_imports_v_workers_declares_the_functions_of_its_thread_he
 // Channels and `select` go through vlib/sync on arm64, as they do through C. The
 // program also passes a local function value to a C callback parameter.
 
-const channels_program = "import time
-
-fn C.alarm(u32) u32
-fn C.qsort(voidptr, uint, uint, voidptr)
+const channels_source = "fn C.qsort(voidptr, uint, uint, voidptr)
 
 struct Job {
 	value int
@@ -433,16 +451,16 @@ fn test_payloads() {
 	assert destination == first
 }
 
-fn main() {
+fn check_channels() {
 	C.alarm(20)
 	test_payloads()
 	mut q := &Queue{
 		jobs: chan Job{cap: 8}
 	}
 	done := chan int{cap: 8}
-	mut workers := []thread{}
+	mut threads := []thread{}
 	for _ in 0 .. 3 {
-		workers << spawn work(q, done)
+		threads << spawn work(q, done)
 	}
 	for i in 1 .. 7 {
 		q.jobs <- Job{
@@ -458,7 +476,7 @@ fn main() {
 			stop: true
 		}
 	}
-	workers.wait()
+	threads.wait()
 	println('sum \${sum}')
 
 	rendezvous := chan int{}
@@ -600,26 +618,7 @@ fn main() {
 }
 
 fn test_channels_and_select_work_on_arm64() {
-	$if macos && arm64 {
-		root := os.join_path(os.vtmp_dir(), 'arm64_channels_${os.getpid()}')
-		os.rmdir_all(root) or {}
-		os.mkdir_all(root) or { panic(err) }
-		defer {
-			os.rmdir_all(root) or {}
-		}
-		source := os.join_path(root, 'main.v')
-		os.write_file(source, channels_program) or { panic(err) }
-		for index, flags in [['-b', 'arm64'], ['-prod', '-b', 'arm64']] {
-			output := os.join_path(root, 'main_${index}')
-			mut build := flags.clone()
-			build << ['-w', '-nocache', '-o', output, source]
-			compiled := cmdexec.run(@VEXE, build)
-			assert compiled.exit_code == 0, compiled.output
-			run := cmdexec.run(output, []string{})
-			assert run.exit_code == 0, run.output
-			assert run.output.trim_space() == channels_output
-		}
-	}
+	check_arm64_channel_atomic_case('channels', channels_output)
 }
 
 // Programs built with `-b arm64` must get real atomic operations: the counters
@@ -627,10 +626,7 @@ fn test_channels_and_select_work_on_arm64() {
 // is a load and a store. They run with and without the optimizer, which must keep
 // these operations and must not move memory accesses across them.
 
-const atomics_program = "import sync.stdatomic as _
-
-fn C.alarm(u32) u32
-fn C.v_prealloc_atomic_load_i32(voidptr) int
+const atomics_source = "fn C.v_prealloc_atomic_load_i32(voidptr) int
 fn C.v_prealloc_atomic_add_i32(voidptr, int) int
 fn C.v_prealloc_atomic_store_i32(voidptr, int) int
 fn C.v_prealloc_atomic_cas_i32(voidptr, int, int) int
@@ -681,7 +677,7 @@ fn wait_for_gate(mut s Shared) {
 	C.atomic_store_u32(&s.seen, 1)
 }
 
-fn main() {
+fn check_atomics() {
 	C.alarm(30)
 	mut s := &Shared{}
 	mut counters := []thread{}
@@ -745,24 +741,58 @@ store 2 cas 1 0
 ints 4 77'
 
 fn test_atomic_operations_are_atomic_on_arm64() {
-	$if macos && arm64 {
-		root := os.join_path(os.vtmp_dir(), 'arm64_atomics_${os.getpid()}')
-		os.rmdir_all(root) or {}
+	check_arm64_channel_atomic_case('atomics', atomics_output)
+}
+
+const channel_atomic_program = "import time
+import sync.stdatomic as _
+
+fn C.alarm(u32) u32
+
+${channels_source}
+${atomics_source}
+fn main() {
+	match arguments()[1] {
+		'channels' { check_channels() }
+		'atomics' { check_atomics() }
+		else { panic('unknown case') }
+	}
+}
+"
+
+const arm64_fixture_root = os.join_path(os.vtmp_dir(), 'arm64_fixtures_${tempname.unique_token()}')
+const arm64_threads_flags = ['-b', 'arm64', '-w', '-nocache']
+
+fn testsuite_end() {
+	os.rmdir_all(arm64_fixture_root) or {}
+}
+
+fn run_arm64_threads(group string, source string, flags []string, args ...string) string {
+	return run_arm64_fixture(group, 'main.v', source, flags, args)
+}
+
+// Each group has one source and flag set. Run its cases in separate processes
+// so their threads and alarms cannot interfere.
+fn run_arm64_fixture(group string, filename string, source string, flags []string, args []string) string {
+	root := os.join_path(arm64_fixture_root, group)
+	output := os.join_path(root, 'main')
+	if !os.is_file(output) {
 		os.mkdir_all(root) or { panic(err) }
-		defer {
-			os.rmdir_all(root) or {}
-		}
-		source := os.join_path(root, 'main.v')
-		os.write_file(source, atomics_program) or { panic(err) }
-		for index, flags in [['-b', 'arm64'], ['-prod', '-b', 'arm64']] {
-			output := os.join_path(root, 'main_${index}')
-			mut build := flags.clone()
-			build << ['-w', '-nocache', '-o', output, source]
-			compiled := cmdexec.run(@VEXE, build)
-			assert compiled.exit_code == 0, compiled.output
-			run := cmdexec.run(output, []string{})
-			assert run.exit_code == 0, run.output
-			assert run.output.trim_space() == atomics_output
+		path := os.join_path(root, filename)
+		os.write_file(path, source) or { panic(err) }
+		compiled := cmdexec.run(@VEXE, [...flags, '-o', output, path])
+		assert compiled.exit_code == 0, compiled.output
+	}
+	run := cmdexec.run(output, args)
+	assert run.exit_code == 0, '${group} ${args}: ${run.output}'
+	return run.output.trim_space()
+}
+
+fn check_arm64_channel_atomic_case(name string, expected string) {
+	$if macos && arm64 {
+		for index, flags in [arm64_threads_flags, ['-prod', ...arm64_threads_flags]] {
+			output := run_arm64_threads('channel_atomic_${index}', channel_atomic_program, flags, name)
+			assert output == expected, '${name} ${flags}: ${output}'
 		}
 	}
 }
@@ -770,26 +800,6 @@ fn test_atomic_operations_are_atomic_on_arm64() {
 // A compiler built with `-b arm64` runs its worker pool on real threads. These
 // programs cover what that depends on: the pool itself, allocators that keep their
 // current block per thread, and pointer fields passed to `voidptr` parameters.
-
-fn run_arm64_threads(name string, source string, flags []string) string {
-	root := os.join_path(os.vtmp_dir(), 'arm64_native_threads_${name}_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, source) or { panic(err) }
-	output := os.join_path(root, 'main')
-	mut build := ['-b', 'arm64', '-w', '-nocache']
-	build << flags
-	build << ['-o', output, path]
-	compiled := cmdexec.run(@VEXE, build)
-	assert compiled.exit_code == 0, compiled.output
-	run := cmdexec.run(output, []string{})
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
-}
 
 fn test_thread_array_wait_skips_empty_handles() {
 	$if macos && arm64 {
@@ -803,14 +813,12 @@ fn main() {
 	threads << spawn worker(9)
 	println(threads.wait())
 }
-', ['-gc', 'none'])
+', [...arm64_threads_flags, '-gc', 'none'])
 		assert output == '[0, 7, 0, 9]'
 	}
 }
 
-fn test_worker_pool_runs_on_threads() {
-	$if macos && arm64 {
-		output := run_arm64_threads('pool', "import v.workers
+const arm64_workers_program = "import v.workers
 
 fn C.alarm(u32) u32
 fn C.atomic_fetch_add_u32(voidptr, u32) u32
@@ -826,7 +834,7 @@ fn job(arg voidptr) voidptr {
 	return unsafe { nil }
 }
 
-fn main() {
+fn check_pool() {
 	C.alarm(20)
 	mut pool := workers.new(4)
 	size := pool.size()
@@ -845,7 +853,45 @@ fn main() {
 	pool.close()
 	println('size \${size} count \${s.count}')
 }
-", [])
+
+struct Table {
+mut:
+	ptrs &voidptr = unsafe { nil }
+}
+
+fn address_of(p voidptr) u64 {
+	return u64(p)
+}
+
+fn check_voidptr_field() {
+	mut text := 'x'
+	mut table := Table{
+		ptrs: unsafe { &voidptr(malloc(64)) }
+	}
+	unsafe {
+		table.ptrs[0] = voidptr(text.str)
+	}
+	println(address_of(table.ptrs) == u64(voidptr(table.ptrs)))
+	unsafe { free(table.ptrs) }
+	println('freed')
+}
+
+fn main() {
+	match arguments()[1] {
+		'pool' { check_pool() }
+		'voidptr_field' { check_voidptr_field() }
+		else { panic('unknown case') }
+	}
+}
+"
+
+fn run_arm64_worker_case(name string) string {
+	return run_arm64_threads('workers', arm64_workers_program, arm64_threads_flags, name)
+}
+
+fn test_worker_pool_runs_on_threads() {
+	$if macos && arm64 {
+		output := run_arm64_worker_case('pool')
 		assert output == 'size 4 count 400'
 	}
 }
@@ -884,7 +930,7 @@ fn main() {
 	}
 	println('bad \${bad}')
 }
-", ['-prealloc'])
+", [...arm64_threads_flags, '-prealloc'])
 		assert output == 'bad 0'
 	}
 }
@@ -892,28 +938,7 @@ fn main() {
 // `free(table.ptrs)` releases the table, not its first entry.
 fn test_pointer_to_pointer_field_goes_by_value_to_voidptr() {
 	$if macos && arm64 {
-		output := run_arm64_threads('voidptr_field', "struct Table {
-mut:
-	ptrs &voidptr = unsafe { nil }
-}
-
-fn address_of(p voidptr) u64 {
-	return u64(p)
-}
-
-fn main() {
-	mut text := 'x'
-	mut table := Table{
-		ptrs: unsafe { &voidptr(malloc(64)) }
-	}
-	unsafe {
-		table.ptrs[0] = voidptr(text.str)
-	}
-	println(address_of(table.ptrs) == u64(voidptr(table.ptrs)))
-	unsafe { free(table.ptrs) }
-	println('freed')
-}
-", [])
+		output := run_arm64_worker_case('voidptr_field')
 		assert output == 'true\nfreed'
 	}
 }
