@@ -467,16 +467,23 @@ GPU_NOINLINE uint float_binary(LOCAL Builder &c, Operator pending) {
     return c.error;
 }
 
+// Keep the pointers on the stack. For two strings return the left
+// length in x0 and the right length in x1.
+GPU_NOINLINE void string_lengths(LOCAL Builder &c, bool pair) {
+    emit(c, 0xf94003e0); // ldr x0, [sp]
+    library_call(c, CallStrlen);
+    if (!pair) return;
+    emit(c, Push);
+    emit(c, 0xf94013e0); // ldr x0, [sp, #32]
+    library_call(c, CallStrlen);
+    emit(c, Pop | 1);
+}
+
 // The stack holds either one string for replacement or two for concatenation.
 // Both operations return a fresh NUL-terminated value, leaving the inputs intact.
 GPU_NOINLINE void copy_string(LOCAL Builder &c, uint from = 0, uint to = 0) {
-    emit(c, 0xf94003e0); // ldr x0, [sp]
-    library_call(c, CallStrlen);
+    string_lengths(c, !from);
     if (!from) {
-        emit(c, Push);
-        emit(c, 0xf94013e0); // ldr x0, [sp, #32]
-        library_call(c, CallStrlen);
-        emit(c, Pop | 1);
         emit(c, 0x8b010000); // add x0, x0, x1
     }
     emit(c, 0x91000400); // add x0, x0, #1
@@ -777,6 +784,12 @@ GPU_NOINLINE int expression_local(LOCAL Builder &c, Token name) {
     return -1;
 }
 
+// Interpolated calls use only the by-value V register convention.
+GPU bool interpolation_call(Function f) {
+    return f.argc <= 16 && !f.mut_args && !f.second && !f.external &&
+           !f.attributes && !f.specialization && !error_kind(f);
+}
+
 // Resolve locals before constants so a shadowed name uses its runtime value.
 GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &value,
                                 LOCAL uint &next, LOCAL uint &end, LOCAL uint &slot_id, LOCAL uint &callee) {
@@ -828,8 +841,7 @@ GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL To
     Function f = b.functions[b.object[slot]-1];
     if (qualified && !is_exported(f)) return 9;
     if (call) {
-        if (f.kind != Plain || f.argc > 16 || f.mut_args || f.second || f.external || f.attributes ||
-            f.specialization || error_kind(f)) return 15;
+        if (f.kind != Plain || !interpolation_call(f)) return 15;
         callee = b.object[slot]-1;
         return 0;
     }
@@ -1002,47 +1014,74 @@ GPU uint interpolation_bytes(Input b, LOCAL uint &p, uint end, uint limit) {
 
 GPU_NOINLINE void join_string_array(LOCAL Builder &c);
 
-// Emit the separator without recursively entering string_literal.
-GPU_NOINLINE uint interpolate_join(LOCAL Builder &c, LOCAL uint &p, uint end) {
-    Token sep;
-    if (p >= end || c.b.src[p++] != '(' || !interpolation_literal(c.b, p, end, sep) ||
-        p >= end || c.b.src[p++] != ')') return 15;
-    emit(c, Push);
+// Enter with p on the backslash and leave it on the last escape byte.
+GPU uint string_escape(Input b, LOCAL uint &p, uint end) {
+    if (++p >= end) return 256;
+    if (b.src[p] != 'x') return escaped_byte(b.src[p]);
+    if (p+2 >= end) return 256;
+    uint hi = hex_digit(b.src[p+1]), lo = hex_digit(b.src[p+2]);
+    p += 2;
+    return hi > 15 || lo > 15 ? 256 : hi * 16 + lo;
+}
+
+// Interpolation is a single token. Read a local directly into its argument
+// register or emit a string literal without recursing into string_literal.
+GPU_NOINLINE uint interpolation_argument(LOCAL Builder &c, LOCAL uint &p, uint end, uint type, uint reg) {
+    Input b = c.b;
+    while (p < end && (b.src[p] == ' ' || b.src[p] == '\t')) p++;
+    if (p >= end) return 15;
+    Token literal;
+    if (letter(b.src[p]) && !(b.src[p] == 'r' && (b.src[p+1] == '\'' || b.src[p+1] == '"'))) {
+        uint start = p++;
+        while (p < end && (letter(b.src[p]) || digit(b.src[p]))) p++;
+        Token name = {start, p, Name};
+        int id = expression_local(c, name);
+        while (p < end && (b.src[p] == ' ' || b.src[p] == '\t')) p++;
+        if (id >= 0) {
+            if (c.types[id] != type) return 10;
+            load_local(c, uint(id), reg);
+            return c.error;
+        }
+        uint slot = function_slot(b, name, file_module(b, c.file), false);
+        if (slot == table_size(b) || !b.object[slot]) return 9;
+        Function f = b.functions[b.object[slot]-1];
+        if (f.kind != ConstantDecl || f.result != Str || f.end != f.body+1) return 15;
+        literal = b.tokens[f.body];
+        if (literal.kind != StringLit) return 15;
+    } else if (!interpolation_literal(b, p, end, literal)) return 15;
+    if (type != Str) return 10;
+    // The object writer recognizes the ADR x0 literal marker. Preserve
+    // an earlier argument (or method receiver) while materializing the text.
+    if (reg) emit(c, Push);
     emit(c, Literal);
     uint branch = c.pc, data = 0, shift = 0;
     emit(c, Branch);
-    bool raw = c.b.src[sep.start] == 'r';
-    for (uint i = sep.start + 1 + uint(raw); i < sep.end-1; i++) {
-        uint ch = c.b.src[i];
+    bool raw = b.src[literal.start] == 'r';
+    for (uint i = literal.start+1+uint(raw); i < literal.end-1; i++) {
+        uint ch = b.src[i];
         if (!raw && ch == '$') return 15;
-        if (!raw && ch == '\\') ch = escaped_byte(c.b.src[++i]);
+        if (!raw && ch == '\\') ch = string_escape(b, i, literal.end-1);
         if (!ch || ch > 255) return 15;
         literal_byte(c, ch, data, shift);
     }
     finish_literal(c, branch, data, shift, true);
-    emit(c, Push);
-    join_string_array(c);
+    if (reg) {
+        emit(c, 0xaa0003e0 | reg); // mov xN, x0
+        emit(c, Pop);
+    }
     return c.error;
 }
 
 GPU_NOINLINE void hex_bytes(LOCAL Builder &c);
 
-// Interpolation is one token. A local read only writes its destination
-// register, so arguments can go directly into the V call registers x0..x15.
 GPU_NOINLINE uint interpolation_arguments(LOCAL Builder &c, Function f, LOCAL uint &p, uint end) {
     Input b = c.b;
     p++; // opening parenthesis
-    for (uint j = 0; j < f.argc; j++) {
-        if (j && (p >= end || b.src[p++] != ',')) return 10;
-        while (p < end && (b.src[p] == ' ' || b.src[p] == '\t')) p++;
-        if (p >= end || !letter(b.src[p])) return 15;
-        uint start = p++;
-        while (p < end && (letter(b.src[p]) || digit(b.src[p]))) p++;
-        int id = expression_local(c, Token{start, p, Name});
-        if (id < 0) return 9;
-        if (c.types[id] != param_type(b, f, j)) return 10;
-        load_local(c, uint(id), j);
-        while (p < end && (b.src[p] == ' ' || b.src[p] == '\t')) p++;
+    uint first = f.kind == Method ? 1 : 0;
+    for (uint j = first; j < f.argc; j++) {
+        if (j != first && (p >= end || b.src[p++] != ',')) return 10;
+        uint err = interpolation_argument(c, p, end, param_type(b, f, j), j);
+        if (err) return err;
     }
     if (p >= end || b.src[p++] != ')') return 10;
     return c.error;
@@ -1063,14 +1102,31 @@ GPU_NOINLINE uint interpolate_value(LOCAL Builder &c, uint slot, uint callee, LO
         type = c.types[slot];
         load_local(c, slot, 0);
     }
-    if (type >= Record && type < ArrayUnit && b.src[p] == '.') {
-        Function f = b.functions[record_origin(b, record_id(type))];
-        if (f.kind != StructDecl || ++p >= end || !letter(b.src[p])) return 15;
-        uint start = p, offset = 0;
+    // Keep the receiver in x0 across a chain of fields and method calls.
+    while (type >= Record && type < ArrayUnit && p < end && b.src[p] == '.') {
+        if (++p >= end || !letter(b.src[p])) return 15;
+        uint start = p++, owner = record_id(type);
         while (p < end && (letter(b.src[p]) || digit(b.src[p]))) p++;
-        type = direct_field(b, f, Token{start, p, Name}, offset, false);
-        if (!type || offset >= MaxFields) return 9;
-        emit(c, 0xf9400000 | (offset << 10)); // ldr x0, [x0, #field]
+        Token name = {start, p, Name};
+        if (p < end && b.src[p] == '(') {
+            uint entry = function_slot(b, name, MethodScope + owner, false);
+            if (entry == table_size(b) || !b.object[entry]) return 9;
+            uint id = b.object[entry]-1;
+            Function method = b.functions[id];
+            if (!is_exported(method) && file_module(b, method.file) != file_module(b, c.file)) return 9;
+            if (!interpolation_call(method)) return 15;
+            uint err = interpolation_arguments(c, method, p, end);
+            if (err) return err;
+            emit_call(c, id);
+            type = method.result;
+        } else {
+            Function f = b.functions[record_origin(b, owner)];
+            if (f.kind != StructDecl) return 15;
+            uint offset = 0;
+            type = direct_field(b, f, name, offset, false, file_module(b, f.file) != file_module(b, c.file));
+            if (!type || offset >= MaxFields) return 9;
+            emit(c, 0xf9400000 | (offset << 10)); // ldr x0, [x0, #field]
+        }
     }
     if (b.src[p] == '}') {
         if (type == Str) return c.error;
@@ -1083,8 +1139,13 @@ GPU_NOINLINE uint interpolate_value(LOCAL Builder &c, uint slot, uint callee, LO
     while (p < end && letter(b.src[p])) p++;
     Token property = {start, p, Name};
     if (type == ArrayUnit + Str && token_word(b, property, "join")) {
-        uint err = interpolate_join(c, p, end);
+        if (p >= end || b.src[p++] != '(') return 15;
+        emit(c, Push);
+        uint err = interpolation_argument(c, p, end, Str, 0);
         if (err) return err;
+        if (p >= end || b.src[p++] != ')') return 15;
+        emit(c, Push);
+        join_string_array(c);
     } else if (token_word(b, property, "len")) {
         if (!sequence_length(c, type)) return 15;
         decimal_string(c, false);
@@ -1141,18 +1202,8 @@ GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = t
         uint ch = c.b.src[p];
         if (!ch) return 15;
         if (!raw && ch == '\\') {
-            ch = c.b.src[++p];
-            if (ch == 'x') {
-                if (p+2 >= part.end-1) return 15;
-                uint hi = hex_digit(c.b.src[p+1]), lo = hex_digit(c.b.src[p+2]);
-                if (hi > 15 || lo > 15) return 15;
-                ch = hi * 16 + lo;
-                p += 2;
-                if (!ch) return 15; // strings are NUL-terminated
-            } else {
-                ch = escaped_byte(ch);
-                if (ch > 255) return 15;
-            }
+            ch = string_escape(c.b, p, part.end-1);
+            if (!ch || ch > 255) return 15;
         } else if (!raw && ch == '$') {
             if (!interpolate || resume) return 15;
             uint slot = ~0u, callee = ~0u;
@@ -1525,10 +1576,11 @@ LITERAL uint SplitString[] = {
 };
 
 // Save the method on the operator stack while evaluating its string argument.
-enum { StartsWith = 1, JoinArray, IndexString, Split };
+enum { StartsWith = 1, EndsWith, JoinArray, IndexString, Split };
 GPU_NOINLINE uint string_method(LOCAL Builder &c) {
     if (c.type == Str) {
         if (word(c.b, c.i+1, "starts_with")) return StartsWith;
+        if (word(c.b, c.i+1, "ends_with")) return EndsWith;
         return word(c.b, c.i+1, "split") ? Split : 0;
     }
     if (c.type != ArrayUnit + Str) return 0;
@@ -1553,6 +1605,20 @@ GPU_NOINLINE void finish_string_method(LOCAL Builder &c, uint method) {
     if (method == JoinArray) {
         join_string_array(c);
         c.type = Str;
+        return;
+    }
+    if (method == EndsWith) {
+        string_lengths(c, true);
+        emit(c, 0xeb010002); // subs x2, x0, x1
+        emit(c, Pop | 1);
+        emit(c, Pop);
+        // A longer suffix clears Z. Skip both the offset and the comparison.
+        emit(c, 0x54000083); // b.lo done
+        emit(c, 0x8b020000); // add x0, x0, x2
+        library_call(c, CallStrcmp);
+        emit(c, 0x7100001f); // cmp w0, #0
+        emit(c, 0x1a9f17e0); // done: cset w0, eq
+        c.type = Bool;
         return;
     }
     pop_value(c, 1);
@@ -4451,6 +4517,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         if (c.pc - skip >= (1u << 18)) return 11;
                         c.b.code[skip] |= (c.pc - skip) << 5;
                         c.i++; // closing brace of the guarded return
+                        if (t[c.i].kind == ';') c.i++;
+                        // On a false guard, keep the fallback (and err) in
+                        // scope for the unconditional return that follows.
+                        if (word(c.b, c.i, "return")) {
+                            operand = true;
+                            continue;
+                        }
                     }
                 } else {
                     if (k != ')') return 10;
@@ -4816,12 +4889,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
 }
 
 struct MatchState {
-    uint name, seen[8], miss, done;
+    uint seen[8], miss, done;
     // Each body worker keeps 32 entries. There are at most 256 enum
     // cases in the seen mask and 64 slots in the local frame.
     ushort covered;
     uchar base;
-    bool wildcard, all_returned, arm_returned;
+    bool wildcard, all_returned, arm_returned, narrow;
 };
 
 // Plain string literals have a fixed layout: ADR, branch, padded data.
@@ -4920,8 +4993,9 @@ GPU_NOINLINE uint match_arm(LOCAL Builder &c, LOCAL MatchState &m) {
             emit(c, 0x7100003f | (tag << 10)); // cmp w1, #tag
             m.miss = c.pc;
             emit(c, 0x54000001); // b.ne next
-            if (m.name) {
-                uint err = narrow_sum(c, m.name, variant);
+            if (m.narrow) {
+                // The hidden subject slot names the match token before the variable.
+                uint err = narrow_sum(c, c.names[m.base]+1, variant);
                 if (err) return err;
             }
         } else {
@@ -4950,7 +5024,7 @@ GPU_NOINLINE uint begin_match(LOCAL Builder &c, LOCAL MatchState &m) {
     m.all_returned = true;
     m.base = c.locals;
     int slot = lookup(c, start);
-    if (c.i == start+1 && slot >= 0 && !c.writable[slot]) m.name = start;
+    m.narrow = c.i == start+1 && slot >= 0 && !c.writable[slot];
     // Evaluate even a call or an indexed subject exactly once.
     store_local(c, c.locals);
     c.types[c.locals] = c.type;
@@ -5355,11 +5429,17 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
     return c.error;
 }
 
+// A body worker tracks up to 32 nested blocks. The local count never exceeds
+// 64, and a loop and an else branch cannot occupy the same stack entry.
+enum BlockKind : uchar { RegularBlock, LoopBlock, ElseBlock };
 struct Block {
-    uint start, patch, locals;
-    bool loop, alternative, binding, finished;
+    uint start, patch;
+    uchar locals;
+    BlockKind kind;
+    bool binding, finished;
     uint breaks;
 };
+static_assert(sizeof(Block) == 16 && sizeof(MatchState) == 48, "body worker stack layout");
 
 // Save the bound or sequence once. Both the back edge and continue target
 // the increment, while the first iteration jumps straight to the test.
@@ -5505,7 +5585,7 @@ GPU_NOINLINE uint counter_loop(LOCAL Builder &c, LOCAL Block &block) {
 GPU_NOINLINE uint branch_condition(LOCAL Builder &c, LOCAL Block &block) {
     GLOBAL Token *t = c.b.tokens;
     uint name = c.i;
-    bool bind = !block.loop && t[name].kind == Name && t[name+1].kind == Declare;
+    bool bind = block.kind != LoopBlock && t[name].kind == Name && t[name+1].kind == Declare;
     if (bind) {
         if (c.locals == 64) return 11;
         if (lookup(c, name) >= 0) return 13;
@@ -5729,7 +5809,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         if (word(c.b, c.i, "unsafe") && t[c.i+1].kind == '{') {
             if (depth == 32) return 11;
             // An unconditional scope has no branch to patch or tokens to skip.
-            blocks[depth++] = Block{0, 0, c.locals, false, false, false, false, 0};
+            blocks[depth++] = Block{0, 0, uchar(c.locals), RegularBlock, false, false, 0};
             c.unsafe_depth++;
             selected++;
             c.i += 2;
@@ -5742,7 +5822,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (!close) continue;
             if (depth == 32) return 11;
             // No runtime branch to patch. Resume after the entire $if chain.
-            blocks[depth++] = Block{resume, 0, c.locals, false, false, false, false, 0};
+            blocks[depth++] = Block{resume, 0, uchar(c.locals), RegularBlock, false, false, 0};
             selected++;
             continue;
         }
@@ -5773,9 +5853,9 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             }
             c.locals = block.locals;
             c.i++;
-            if (block.loop) emit(c, Branch | ((block.start - c.pc) & 0x3ffffff));
-            bool alt = !block.loop && !block.alternative && word(c.b, c.i, "else");
-            if (block.binding && (!block.finished || (!alt && !block.alternative))) return 7;
+            if (block.kind == LoopBlock) emit(c, Branch | ((block.start - c.pc) & 0x3ffffff));
+            bool alt = block.kind == RegularBlock && word(c.b, c.i, "else");
+            if (block.binding && (!block.finished || (!alt && block.kind != ElseBlock))) return 7;
             if (alt) {
                 c.i++;
                 // All successful arms jump to the same join. Link their branch
@@ -5786,13 +5866,13 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 c.b.code[block.patch] |= (c.pc - block.patch) << 5;
                 if (word(c.b, c.i, "if")) {
                     c.i++;
-                    Block next = {0, 0, c.locals, false, false, false, false, site};
+                    Block next = {0, 0, uchar(c.locals), RegularBlock, false, false, site};
                     uint err = branch_condition(c, next);
                     if (err) return err;
                     blocks[depth++] = next;
                 } else {
                     c.b.code[site] = Branch;
-                    blocks[depth++] = Block{0, site, c.locals, false, true, false, false, block.breaks};
+                    blocks[depth++] = Block{0, site, uchar(c.locals), ElseBlock, false, false, block.breaks};
                     if (block.start) {
                         emit(c, Store | (c.locals << 10) | 8);
                         c.names[c.locals] = block.start;
@@ -5813,7 +5893,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             }
             uint delta = c.pc - block.patch;
             if (delta >= (1u << 18)) return 11;
-            c.b.code[block.patch] |= block.alternative ? delta : delta << 5;
+            c.b.code[block.patch] |= block.kind == ElseBlock ? delta : delta << 5;
             if (block.binding) {
                 uint slot = c.locals-1;
                 if (!c.types[slot]) return 18;
@@ -5824,7 +5904,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         }
         if (word(c.b, c.i, "continue") || word(c.b, c.i, "break")) {
             uint d = depth;
-            while (d && !blocks[d-1].loop) d--;
+            while (d && blocks[d-1].kind != LoopBlock) d--;
             if (!d) return 7;
             if (blocks[depth-1].binding) blocks[depth-1].finished = true;
             LOCAL Block &loop = blocks[d-1];
@@ -5840,7 +5920,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (depth == 32) return 11;
             uint err = begin_match(c, matches[depth]);
             if (err) return err;
-            blocks[depth++] = Block{0, match_block, 0, false, false, false, false, 0};
+            blocks[depth++] = Block{0, match_block, 0, RegularBlock, false, false, 0};
             continue;
         }
         if (word(c.b, c.i, "if") || word(c.b, c.i, "for")) {
@@ -5851,13 +5931,13 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (!loop && fold_capacity_guard(c, end)) continue;
             if (loop && t[c.i].kind == Name && (t[c.i+1].kind == Declare ||
                 word(c.b, c.i+1, "in") || t[c.i+1].kind == ',')) {
-                Block block = {0, 0, c.locals, true, false, false, false, 0};
+                Block block = {0, 0, uchar(c.locals), LoopBlock, false, false, 0};
                 uint err = t[c.i+1].kind == Declare ? counter_loop(c, block) : iteration(c, block);
                 if (err) return err;
                 blocks[depth++] = block;
                 continue;
             }
-            Block block = {loop ? start : 0, 0, c.locals, loop, false, false, false, 0};
+            Block block = {loop ? start : 0, 0, uchar(c.locals), loop ? LoopBlock : RegularBlock, false, false, 0};
             uint err = branch_condition(c, block);
             if (err) return err;
             c.i++;
@@ -6069,7 +6149,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 c.names[c.locals] = name+1;
                 c.writable[c.locals] = writable;
                 c.types[c.locals++] = Void;
-                Block arm = {0, 0, c.locals, false, false, true, false, 0};
+                Block arm = {0, 0, uchar(c.locals), RegularBlock, true, false, 0};
                 uint err = branch_condition(c, arm);
                 if (err) return err;
                 c.i++;
