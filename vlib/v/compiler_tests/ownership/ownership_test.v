@@ -55,6 +55,63 @@ fn run_ownership_check_with_flags(v_bin string, name string, code string, flags 
 	return os.exec([v_bin, ...flags, '-b', 'c', '-o', '${out}', '${src}'])
 }
 
+fn test_ownership_reflection_field_projection() {
+	name := 'reflection_field_projection'
+	result := run_ownership_check_with_flags(ownership_compiler, name, r'
+import v.reflection
+
+struct Test {
+	m map[int]string @["first"]
+	n ?string        @["second"; "third"]
+}
+
+fn main() {
+	info := reflection.type_of(Test{})
+	field := (info.sym.info as reflection.Struct).fields[0]
+	other := (info.sym.info as reflection.Struct).fields[1]
+	assert field.name == "m"
+	assert field.attrs[0].name == "first"
+	assert other.name == "n"
+	assert other.attrs[1].name == "third"
+	assert (info.sym.info as reflection.Struct).fields[0].name == "m"
+}
+', ['-gc', 'none', '-ownership'])
+	assert result.exit_code == 0, result.output
+	exe := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([exe])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_upstream_reflection_struct_sym() {
+	source := os.join_path(ownership_vlib_dir, 'v', 'tests', 'reflection_sym_test.v')
+	result := os.exec([ownership_compiler, '-gc', 'none', '-ownership', '-run-only', 'test_struct_sym',
+		source])
+	assert result.exit_code == 0, result.output
+}
+
+fn test_ownership_array_equality_assert_scope_cleanup() {
+	root := os.join_path(ownership_work_dir, 'array_equality_assert_scope')
+	os.mkdir_all(root) or { panic(err) }
+	source := os.join_path(root, 'equality_test.v')
+	os.write_file(source, r'
+struct Item {
+	name string
+}
+
+fn test_owned_array_equality() {
+	first := "one".repeat(1)
+	assert [Item{first}] == [Item{"one"}]
+	second := "two".repeat(1)
+	assert [Item{second}]! == [Item{"two"}]!
+	third := "three".repeat(1)
+	assert third == "three"
+}
+') or { panic(err) }
+	result := os.exec([ownership_compiler, '-gc', 'none', '-ownership', '-run-only',
+		'test_owned_array_equality', source])
+	assert result.exit_code == 0, result.output
+}
+
 fn run_autofree_check(v_bin string, name string, code string) os.Result {
 	tmp_dir := os.join_path(ownership_work_dir, name)
 	os.rmdir_all(tmp_dir) or {}

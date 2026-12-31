@@ -28566,7 +28566,27 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		|| tc.ownership_autofree_indexed_sum_copy(clean_id, typ)
 		|| tc.ownership_autofree_temporary_projection_copy(clean_id, typ)
 		|| tc.ownership_projection_reads_through_pointer(clean_id)
+		|| tc.ownership_projection_reads_through_retained_cast(clean_id)
 		|| tc.ownership_autofree_owned_array_element_read(clean_id, typ)
+}
+
+// A projection through a cast of retained sum storage cannot move out of that storage.
+fn (tc &TypeChecker) ownership_projection_reads_through_retained_cast(id flat.NodeId) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.children_count == 0 {
+			return false
+		}
+		if node.kind == .as_expr {
+			return tc.ownership_cast_source_is_storage(tc.a.child(node, 0))
+		}
+		if node.kind !in [.selector, .index, .paren, .expr_stmt] {
+			return false
+		}
+		cur = tc.a.child(node, 0)
+	}
+	return false
 }
 
 // ownership_cast_copies_named_source reports whether a cast of the variable, field or element
