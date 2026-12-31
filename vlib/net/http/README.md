@@ -345,6 +345,7 @@ HTML from your application origin permits that content to run scripts.
 `jar.set_cookies(response_url, response.cookies())`, using the URL that produced the response.
 Use `jar.cookies_header(request_url)` as the next request's `Cookie` header, or
 `jar.cookies(request_url)` to retrieve the matching `Cookie` values.
+Cookies with a longer `Path` come first, as in browsers.
 
 ```v
 import net.http
