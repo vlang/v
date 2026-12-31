@@ -127,7 +127,8 @@ fn test_card_for_builds_a_valid_server_card() {
 }
 
 fn test_card_for_rejects_invalid_public_urls() {
-	for url in ['https://', 'http://:80', 'https://someone@example.com', 'https://example.com/?k=v', 'https://example.com/#top'] {
+	for url in ['https://', 'http://:80', 'https://someone@example.com', 'https://example.com/?k=v',
+		'https://example.com/#top'] {
 		if _ := card_for(url) {
 			assert false, url
 		}
@@ -796,6 +797,21 @@ fn test_veb_routes_reads_a_web_app() {
 	assert answer.contains('/submit'), answer
 	assert answer.contains('"/export.mcptool"'), answer
 	assert answer.contains('"/export.McpTool_name"'), answer
+}
+
+fn test_veb_routes_lists_every_method_of_one_handler() ! {
+	root := probe_root()!
+	path := os.join_path(root, 'main.v')
+	os.write_file(path, 'module main\n\nimport veb\n\nstruct App {}\nstruct Context {}\n\n' +
+		"@['/login'; get; post]\npub fn (app &App) login(mut ctx Context) veb.Result {\n\treturn ctx.text('login')\n}\n")!
+	routes := veb_routes(path)
+	assert routes.len == 2
+	assert routes[0].method == 'get'
+	assert routes[1].method == 'post'
+	assert routes[0].path == '/login'
+	assert routes[1].path == '/login'
+	assert routes[0].handler == routes[1].handler
+	assert routes[0].line == routes[1].line
 }
 
 fn test_veb_routes_ignores_a_plain_main() {

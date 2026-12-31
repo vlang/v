@@ -82,7 +82,7 @@ fn veb_routes(path string) []Route {
 		if !list.any(is_http_method) {
 			continue
 		}
-		out << route_from_attributes(list, decl)
+		out << routes_from_attributes(list, decl)
 	}
 	return out
 }
@@ -126,30 +126,20 @@ fn attributes_by_target(a &flat.FlatAst) map[int][]string {
 	return out
 }
 
-// route_from_attributes turns one attribute list into a route.
-//
-// veb's own rules are followed: the first named method wins, `unsafe` and
-// `key: value` entries configure rather than route, and a handler with no path
-// attribute is served at `/<name>`.
-fn route_from_attributes(attributes []string, decl astquery.Declaration) Route {
-	mut route := Route{
-		method:  ''
-		path:    ''
-		handler: decl.name
-		line:    decl.line
-		column:  decl.column
-	}
+// routes_from_attributes emits one route per method in attribute order.
+// All methods on the declaration share a path, defaulting to `/<name>`.
+fn routes_from_attributes(attributes []string, decl astquery.Declaration) []Route {
+	mut methods := []string{}
+	mut path := ''
 	for entry in attributes {
 		lower := entry.to_lower()
 		if lower in http_methods {
-			if route.method == '' {
-				route.method = lower
-			}
+			methods << lower
 			continue
 		}
 		if entry.starts_with('/') {
-			if route.path == '' {
-				route.path = entry
+			if path == '' {
+				path = entry
 			}
 			continue
 		}
@@ -160,15 +150,22 @@ fn route_from_attributes(attributes []string, decl astquery.Declaration) Route {
 		if lower == 'unsafe' || entry.contains(': ') {
 			continue
 		}
-		if route.path == '' {
-			route.path = '/' + entry
+		if path == '' {
+			path = '/' + entry
 		}
 	}
-	if route.method == '' {
-		route.method = 'get'
+	if path == '' {
+		path = '/' + decl.name.all_after_last('.')
 	}
-	if route.path == '' {
-		route.path = '/' + decl.name.all_after_last('.')
+	mut routes := []Route{cap: methods.len}
+	for method in methods {
+		routes << Route{
+			method:  method
+			path:    path
+			handler: decl.name
+			line:    decl.line
+			column:  decl.column
+		}
 	}
-	return route
+	return routes
 }
