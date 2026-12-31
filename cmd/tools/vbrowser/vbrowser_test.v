@@ -146,3 +146,42 @@ fn test_serves_files_with_coop_and_coep() {
 	assert head.status_code == 200
 	assert head.body == ''
 }
+
+fn test_redirects_a_directory_to_its_path_with_a_slash() {
+	root := new_test_root('redirect')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.mkdir_all(os.join_path(root, 'demo page'))!
+	os.mkdir_all(os.join_path(root, 'empty'))!
+	os.write_file(os.join_path(root, 'index.html'), 'root')!
+	os.write_file(os.join_path(root, 'demo page', 'index.html'), 'demo')!
+	handler := StaticFileHandler{
+		root: root
+	}
+	for url, location in {
+		'/demo%20page':         '/demo%20page/'
+		'/demo%20page?a=1&b=/': '/demo%20page/?a=1&b=/'
+		'//demo%20page':        '/demo%20page/'
+		'/\\demo%20page':       '/demo%20page/'
+	} {
+		for method in [http.Method.get, .head] {
+			resp := handler.handle(http.Request{ method: method, url: url })
+			assert resp.status_code == 301, url
+			assert (resp.header.get(.location) or { '' }) == location, url
+			assert (resp.header.get(.cross_origin_embedder_policy) or { '' }) == 'require-corp'
+		}
+	}
+	for url, body in {
+		'/':                       'root'
+		'/?a=1':                   'root'
+		'/index.html':             'root'
+		'/demo%20page/':           'demo'
+		'/demo%20page/index.html': 'demo'
+	} {
+		resp := handler.handle(http.Request{ url: url })
+		assert resp.status_code == 200, url
+		assert resp.body == body, url
+	}
+	assert handler.handle(http.Request{ url: '/empty' }).status_code == 404
+}
