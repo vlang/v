@@ -1620,7 +1620,15 @@ fn (mut g Gen) gen_expr(id flat.NodeId) string {
 		}
 		.block {
 			// Single-expression blocks (e.g. `unsafe { nil }` nil pointers)
-			// unwrap; anything larger has no expression form in JS.
+			// unwrap; two-statement temp+expression blocks lower to an IIFE.
+			if node.children_count == 2 {
+				first := g.a.child_node(&node, 0)
+				last := g.a.child_node(&node, 1)
+				if first.kind == .decl_assign && last.kind == .expr_stmt
+					&& last.children_count == 1 {
+					return '(function () { ${g.decl_keyword(false)} ${g.assign_str(first, true)}; return ${g.gen_expr(g.a.child(last, 0))}; })()'
+				}
+			}
 			if node.children_count != 1 {
 				g.warn('unsupported block expression')
 				return 'undefined'
