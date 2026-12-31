@@ -118,6 +118,9 @@ pub fn (mut u MultipartUploader) abort() ! {
 // Useful for large generated payloads (test fixtures up to 5 GiB). Uses up
 // to `Client.queue_size` parallel part uploads.
 pub fn (c &Client) upload_bytes_multipart(key string, data []u8, opts PutOptions) ! {
+	if data.len == 0 {
+		return c.put(key, data, opts)
+	}
 	upload_id := c.initiate_multipart(key, opts)!
 	parts := c.run_parallel_parts(key, upload_id, opts, fn [data] (offset i64, want int) ![]u8 {
 		end := if offset + i64(want) > i64(data.len) { i64(data.len) } else { offset + i64(want) }
