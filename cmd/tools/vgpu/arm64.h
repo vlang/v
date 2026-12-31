@@ -1316,7 +1316,7 @@ GPU_NOINLINE void join_strings(LOCAL Builder &c, uint count) {
     emit(c, 0x910000bf); // mov sp, x5
 }
 
-// These instruction sequences have only internal branches and no relocations.
+// Branches stay within each sequence. Callers account for library relocations.
 // Reserve the complete block before copying it from device constant memory.
 GPU_NOINLINE void emit_block(LOCAL Builder &c, LITERAL const uint *code, uint count) {
     if (count > c.limit - c.pc) {
@@ -1381,16 +1381,132 @@ GPU_NOINLINE void join_string_array(LOCAL Builder &c) {
     emit_block(c, JoinCopy, sizeof(JoinCopy) / sizeof(uint));
 }
 
+// Both passes scan the same input and separator on the operand stack.
+// First count the table bytes (x4, including length) and NUL-terminated bytes
+// (x5). After one allocation, x0 holds the table and x5 its trailing storage.
+LITERAL uint SplitString[] = {
+    0xd2800000, // mov x0, #0
+    0xd2800005, // mov x5, #0
+    0xf9400be1, // Lscan: ldr x1, [sp, #16]
+    0xf94003e2, // ldr x2, [sp]
+    0xd2800104, // mov x4, #8
+    0x39400043, // ldrb w3, [x2]
+    0x34000263, // cbz w3, Lrune
+    0xaa0103e6, // Lfield: mov x6, x1
+    0x39400027, // Lnext: ldrb w7, [x1]
+    0x340001c7, // cbz w7, Llast
+    0x6b0300ff, // cmp w7, w3
+    0x54000101, // b.ne Ladvance
+    0xd2800028, // mov x8, #1
+    0x38686847, // Lmatch: ldrb w7, [x2, x8]
+    0x340000e7, // cbz w7, Lfound
+    0x38686829, // ldrb w9, [x1, x8]
+    0x91000508, // add x8, x8, #1
+    0x6b0900ff, // cmp w7, w9
+    0x54ffff60, // b.eq Lmatch
+    0x91000421, // Ladvance: add x1, x1, #1
+    0x17fffff4, // b Lnext
+    0x8b080029, // Lfound: add x9, x1, x8
+    0x1400002a, // b Lpart
+    0xd2800009, // Llast: mov x9, #0
+    0x14000028, // b Lpart
+
+    // Empty delimiter: consume one UTF-8 scalar, or one byte on malformed input.
+    0xaa0103e6, // Lrune: mov x6, x1
+    0x38401427, // ldrb w7, [x1], #1
+    0x340006e7, // cbz w7, Ldone
+    0x510308e8, // sub w8, w7, #0xc2
+    0x7100cd1f, // cmp w8, #0x33
+    0x54000422, // b.hs Lsingle
+    0x39400028, // ldrb w8, [x1]
+    0x710380ff, // cmp w7, #0xe0
+    0x540002a3, // b.lo Ltwo
+    0x54000061, // b.ne LnotE0
+    0x7102811f, // cmp w8, #0xa0
+    0x54000363, // b.lo Lsingle
+    0x7103b4ff, // LnotE0: cmp w7, #0xed
+    0x54000061, // b.ne LnotED
+    0x7102811f, // cmp w8, #0xa0
+    0x540002e2, // b.hs Lsingle
+    0x7103c0ff, // LnotED: cmp w7, #0xf0
+    0x54000143, // b.lo Lthree
+    0x54000061, // b.ne LnotF0
+    0x7102411f, // cmp w8, #0x90
+    0x54000243, // b.lo Lsingle
+    0x7103d0ff, // LnotF0: cmp w7, #0xf4
+    0x54000061, // b.ne Lfour
+    0x7102411f, // cmp w8, #0x90
+    0x540001c2, // b.hs Lsingle
+    0x5280006a, // Lfour: mov w10, #3
+    0x14000004, // b Ltrail
+    0x5280004a, // Lthree: mov w10, #2
+    0x14000002, // b Ltrail
+    0x5280002a, // Ltwo: mov w10, #1
+    0xaa0103e9, // Ltrail: mov x9, x1
+    0x38401528, // Lcheck: ldrb w8, [x9], #1
+    0x51020108, // sub w8, w8, #128
+    0x7101011f, // cmp w8, #64
+    0x54000082, // b.hs Lsingle
+    0x7100054a, // subs w10, w10, #1
+    0x54ffff61, // b.ne Lcheck
+    0xaa0903e1, // mov x1, x9
+    0xaa0103e9, // Lsingle: mov x9, x1
+
+    // [x6, x1) is a field. x9 points past the delimiter, or is zero at EOF.
+    0xcb06002a, // Lpart: sub x10, x1, x6
+    0xb4000140, // cbz x0, Lcount
+    0xf8246805, // str x5, [x0, x4]
+    0xb40000ea, // cbz x10, Lterm
+    0xd2800008, // mov x8, #0
+    0x386868c7, // Lcopy: ldrb w7, [x6, x8]
+    0x382868a7, // strb w7, [x5, x8]
+    0x91000508, // add x8, x8, #1
+    0xeb0a011f, // cmp x8, x10
+    0x54ffff83, // b.lo Lcopy
+    0x382a68bf, // Lterm: strb wzr, [x5, x10]
+    0x91002084, // Lcount: add x4, x4, #8
+    0x8b0a00a5, // add x5, x5, x10
+    0x910004a5, // add x5, x5, #1
+    0xaa0903e1, // mov x1, x9
+    0xb4000061, // cbz x1, Ldone
+    0x35fff6e3, // cbnz w3, Lfield
+    0x17ffffc8, // b Lrune
+
+    // Preserve the pointer table size in the unused half of the separator slot.
+    0xb5000120, // Ldone: cbnz x0, Lreturn
+    0xf90007e4, // str x4, [sp, #8]
+    0x8b050080, // add x0, x4, x5
+    CallMalloc,
+    0xb5000040, // cbnz x0, Lallocated
+    0xd4200020, // brk #1
+    0xf94007e4, // Lallocated: ldr x4, [sp, #8]
+    0x8b040005, // add x5, x0, x4
+    0x17ffffa8, // b Lscan
+    0xd1002084, // Lreturn: sub x4, x4, #8
+    0xd343fc84, // lsr x4, x4, #3
+    0xf9000004, // str x4, [x0]
+    0x910083ff, // add sp, sp, #32
+};
+
 // Save the method on the operator stack while evaluating its string argument.
-enum { StartsWith = 1, JoinArray, IndexString };
+enum { StartsWith = 1, JoinArray, IndexString, Split };
 GPU_NOINLINE uint string_method(LOCAL Builder &c) {
-    if (c.type == Str && word(c.b, c.i+1, "starts_with")) return StartsWith;
+    if (c.type == Str) {
+        if (word(c.b, c.i+1, "starts_with")) return StartsWith;
+        return word(c.b, c.i+1, "split") ? Split : 0;
+    }
     if (c.type != ArrayUnit + Str) return 0;
     if (word(c.b, c.i+1, "join")) return JoinArray;
     return word(c.b, c.i+1, "index") ? IndexString : 0;
 }
 
 GPU_NOINLINE void finish_string_method(LOCAL Builder &c, uint method) {
+    if (method == Split) {
+        c.reloc_count++; // CallMalloc in SplitString
+        emit_block(c, SplitString, sizeof(SplitString) / sizeof(uint));
+        c.type = ArrayUnit + Str;
+        return;
+    }
     if (method == IndexString) {
         pop_value(c, 0);
         pop_value(c, 1);

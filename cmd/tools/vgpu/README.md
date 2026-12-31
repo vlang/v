@@ -206,6 +206,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   or `-1` if there is no match. Use `rows[i] << item` to append one item to a dynamic array
   stored in a mutable array. Appending a matching array adds all its elements. The row index
   is bounds checked.
+- Split a string with a string delimiter, as in `path.split('|')`. Matches do not overlap.
+  Leading, adjacent and trailing delimiters preserve empty fields. An empty delimiter splits
+  the input into individual UTF-8 runes and produces an empty array for an empty input.
 - Join a `[]string` with a string separator, as in `roots.join('|')`. Joining an empty array
   produces an empty string. Use `files.sort()` on a mutable `[]string` variable to sort it
   in place in ascending byte order.
