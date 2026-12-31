@@ -663,6 +663,11 @@ GPU uint integer_type(Input b, uint i) {
 GPU bool native_record(uint type) { return type >= CTimespec && type <= CTimebase; }
 GPU bool native_pointer(uint type) { return type >= TimespecPointer && type <= CTimebasePointer; }
 
+// Darwin Mach port names are passed by value as unsigned 32-bit integers.
+GPU bool mach_port_type(Input b, uint name) {
+    return word(b, name, "host_t") || word(b, name, "task_t");
+}
+
 GPU uint native_record_type(Input b, uint name) {
     if (word(b, name, "timespec")) return CTimespec;
     if (word(b, name, "tm")) return CTm;
@@ -992,6 +997,9 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         }
         if (external || b.tokens[i+1].kind != Name) return Void;
         i++;
+    } else if (!rank && !map && word(b, i, "C") && b.tokens[i+1].kind == '.' && mach_port_type(b, i+2)) {
+        i += 3;
+        return U32;
     } else if (word(b, i, "C") && b.tokens[i+1].kind == '.' && word(b, i+2, "time_t")) {
         i += 3;
         return rank * ArrayUnit + (map ? MapBase + flags : 0) + Wide;
@@ -2430,6 +2438,7 @@ GPU void index_program(Input b) {
                 // C records remain opaque unless the target defines a layout.
                 i += 3;
                 if (t[i].kind != Name || t[i+1].kind != '{') return fail(b, i, 3);
+                if (mach_port_type(b, i) && (!is_typedef || t[i+2].kind != '}')) return fail(b, i, 3);
                 uint record = native_record_type(b, i);
                 i += 2;
                 if (record) {

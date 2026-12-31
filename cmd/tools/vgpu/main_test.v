@@ -180,6 +180,8 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'type Millis = i64 fn main() { println(Millis(1).missing()) }':               'unknown name'
 			'println(i32(2147483648))':                                                   'integer literal out of range'
 			'println(i32(-2147483649))':                                                  'integer literal out of range'
+			'@[typedef] struct C.host_t { n u64 } fn main() {}':                          'unsupported signature'
+			'struct C.task_t {} fn main() {}':                                            'unsupported signature'
 			'type C.time_t = u32 fn main() {}':                                           'unsupported signature'
 			'fn C.time(&C.time_t) i64 fn main() { C.time(1) }':                           'invalid call arguments'
 			'fn C.a(&i32) fn main() { mut a := 0 C.a(&a) }':                              'invalid call arguments'
@@ -5737,6 +5739,33 @@ fn main() ! {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '-1\n-1\n4294967297\n-1\ntrue\n1792\n0\n4294967297\ntrue\nunmapped'
+	}
+}
+
+fn test_metal_darwin_mach_ports() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_ports_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		runtime := os.read_file(os.join_path(@VMODROOT, 'vlib', 'runtime', 'free_memory_impl_darwin.c.v'))!
+		start := runtime.index('@[typedef]') or { return error('missing Mach types') }
+		end := runtime.index('fn C.v_runtime_free_memory_darwin(') or { return error('missing memory helper') }
+		src := 'module main\n' + runtime[start..end] + '
+fn main() {
+	host := C.mach_host_self()
+	task := C.mach_task_self()
+	println(host != u32(0))
+	println(task != u32(0))
+	println(C.mach_port_deallocate(task, host))
+}
+'
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'ports')
+		os.write_file(input, src)!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\n0'
 	}
 }
 
