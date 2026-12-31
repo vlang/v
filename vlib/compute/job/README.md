@@ -58,9 +58,52 @@ schema (all optional, default empty):
 - `profile` — target profile/architecture hint (e.g. `sm_80`, `spirv1.6`).
 - `target` — target format hint (e.g. `spirv`, `wgsl`).
 
+## General-purpose v2 (roadmap phases A–F)
+
+The v2 layer is additive on top of the v1 contract: `JobMetadata`,
+`JobBackend`, `JobDevice`, and schema v1 are unchanged. New code uses
+`JobMetadataV2` (schema version 2), `JobBackendV2`, and `JobDeviceV2`:
+
+- **A — resources:** `TextureSpec`, `SamplerSpec`, `UniformSpec`, and
+  `ResourceBinding` are first-class in metadata and in `JobBackendV2`.
+  `SoftwareJobBackendV2` stages RGBA8/RGBA32F/R32UINT textures, samplers,
+  uniforms, and pass fences in host memory.
+- **B — async & fences:** `JobDeviceV2.run_async` returns a `JobFuture`
+  immediately without blocking the host thread. Callers wait on the whole
+  job (`future.wait()`), a pass index (`wait_pass`), or a named fence
+  (`wait_fence`). Backends see explicit `set_fence`/`wait_fence` calls.
+- **C — streaming:** `StreamSpec` declares ring-buffer slots, stride,
+  and partial updates. `begin_session`/`submit_frame`/`end_session` reuse
+  backend allocations across frames; `BufferSlice` writes only changed
+  ranges, routed through the current ring slot.
+- **D — host feedback:** `HostRequestV2` carries priority, prefetch hints,
+  and the pass that needs the data. `ResolverV2` receives hints per
+  request; `BatchResolver.resolve_batch` handles a prioritized batch of
+  pending requests and can supply speculative `PrefetchEntry` writes.
+- **E — text-rendering templates:** `sdf_generation_metadata`,
+  `sdf_rasterization_metadata`, `GlyphAtlas` (shelf packing, blit,
+  texture/sampler descriptors), and `TextSoftwareBackend` implement the
+  shape -> atlas lookup -> SDF rasterize -> composite pipeline on host
+  memory.
+- **F — topology & ergonomics:** `PassDescV2.depends_on` describes an
+  explicit DAG; `topological_pass_order` and `ready_after` validate and
+  schedule it. `text_pipeline_metadata` composes the four text passes
+  with shared atlas resources and optional streaming.
+
+### CPU / GPU split for text rendering
+
+Shaping and layout stay on the CPU: they produce UTF-8 text, glyph keys,
+and packed atlas rectangles via `GlyphAtlas`. The GPU half consumes the
+atlas texture, sampler, uniform blocks, and shaped glyph IDs: SDF
+generation produces the atlas SDF, rasterization samples it for each
+pixel, and composition blends coverage into the color target. The
+software backend executes the same pass entries on host memory so the
+pipeline can be validated end-to-end without a GPU.
+
 ## Additive
 
 This module is additive. It adds a new `compute.job` submodule and
-leaves the existing `compute` API unchanged. The software job backend
-is a test and tooling aid only; this module does not claim GPU support,
-and no executing backend is provided here.
+leaves the existing `compute` API unchanged. The software job backends
+are test and tooling aids; GPU backends come from the separate
+`compute.job.metal`, `compute.job.cuda`, and `compute.job.vulkan`
+submodules, and hardware paths are not validated here.

@@ -1,0 +1,135 @@
+module job
+
+import time
+
+// SoftwareTexture is one host-memory texture owned by SoftwareJobBackendV2.
+struct SoftwareTexture {
+	data []u8
+	spec TextureSpec
+}
+
+// SoftwareJobBackendV2 extends the host-memory v1 backend with first-class
+// textures, samplers, uniform blocks and pass fences. It performs no GPU work;
+// it stages resources and simulates the pass/fence protocol so v2 pipelines
+// can be tested without a device.
+pub struct SoftwareJobBackendV2 {
+	SoftwareJobBackend
+mut:
+	textures     map[int]SoftwareTexture
+	samplers     map[int]SamplerSpec
+	uniforms     map[string][]u8
+	fences       map[string]bool
+	next_texture int
+	next_sampler int
+	// pass_delay_ms is an optional test hook: when positive, launch_pass
+	// sleeps this long on its first launch of each pass so async tests can
+	// observe that run_async does not block the host thread.
+	pass_delay_ms int
+}
+
+// new_software_job_backend_v2 returns an empty v2 host-memory backend.
+pub fn new_software_job_backend_v2() &SoftwareJobBackendV2 {
+	base := new_software_job_backend()
+	return &SoftwareJobBackendV2{
+		SoftwareJobBackend: *base
+		textures:           map[int]SoftwareTexture{}
+		samplers:           map[int]SamplerSpec{}
+		uniforms:           map[string][]u8{}
+		fences:             map[string]bool{}
+		next_texture:       1
+		next_sampler:       1
+	}
+}
+
+// create_texture allocates zeroed host memory sized from `spec`.
+pub fn (mut b SoftwareJobBackendV2) create_texture(spec TextureSpec) !int {
+	size := spec.byte_size()!
+	id := b.next_texture
+	b.next_texture++
+	b.textures[id] = SoftwareTexture{
+		data: []u8{len: size}
+		spec: spec
+	}
+	return id
+}
+
+// destroy_texture releases the texture with `id`.
+pub fn (mut b SoftwareJobBackendV2) destroy_texture(id int) ! {
+	if id !in b.textures {
+		return error('job: unknown texture id ${id}')
+	}
+	b.textures.delete(id)
+}
+
+fn (b &SoftwareJobBackendV2) texture_at(id int) !SoftwareTexture {
+	return b.textures[id] or { return error('job: unknown texture id ${id}') }
+}
+
+// write_texture copies `data` into the texture at `offset`.
+pub fn (mut b SoftwareJobBackendV2) write_texture(id int, offset int, data []u8) ! {
+	mut tex := b.texture_at(id)!
+	check_job_range('texture write', offset, data.len, tex.data.len)!
+	copy(mut tex.data[offset..offset + data.len], data)
+	b.textures[id] = tex
+}
+
+// read_texture returns a copy of the texture's packed bytes.
+pub fn (b &SoftwareJobBackendV2) read_texture(id int) ![]u8 {
+	tex := b.texture_at(id)!
+	return tex.data.clone()
+}
+
+// create_sampler registers a sampler description and returns its id.
+pub fn (mut b SoftwareJobBackendV2) create_sampler(spec SamplerSpec) !int {
+	id := b.next_sampler
+	b.next_sampler++
+	b.samplers[id] = spec
+	return id
+}
+
+// destroy_sampler releases the sampler with `id`.
+pub fn (mut b SoftwareJobBackendV2) destroy_sampler(id int) ! {
+	if id !in b.samplers {
+		return error('job: unknown sampler id ${id}')
+	}
+	b.samplers.delete(id)
+}
+
+// set_uniform stores one named uniform block.
+pub fn (mut b SoftwareJobBackendV2) set_uniform(name string, data []u8) ! {
+	b.uniforms[name] = data.clone()
+}
+
+// launch_pass forwards to the v1 simulation, optionally sleeping before the
+// first launch of each pass so async tests can observe non-blocking execution.
+pub fn (mut b SoftwareJobBackendV2) launch_pass(job_id int, pass_index int,
+	bindings []PassBinding, threads []u32) !JobStep {
+	if b.pass_delay_ms > 0 {
+		key := '${job_id}:${pass_index}'
+		if key !in b.launched {
+			time.sleep(b.pass_delay_ms * time.millisecond)
+		}
+	}
+	return b.SoftwareJobBackend.launch_pass(job_id, pass_index, bindings, threads)
+}
+
+// set_fence marks `name` as completed so dependent passes may proceed.
+pub fn (mut b SoftwareJobBackendV2) set_fence(name string) ! {
+	b.fences[name] = true
+}
+
+// wait_fence reports an error when a dependency fence has not completed.
+pub fn (b &SoftwareJobBackendV2) wait_fence(name string) ! {
+	if name !in b.fences {
+		return error('job: fence ${name} is not set')
+	}
+}
+
+// close drops every host-memory buffer, texture, sampler, uniform and fence.
+pub fn (mut b SoftwareJobBackendV2) close() ! {
+	b.SoftwareJobBackend.close()!
+	b.textures.clear()
+	b.samplers.clear()
+	b.uniforms.clear()
+	b.fences.clear()
+}

@@ -132,6 +132,16 @@ hint, e.g. `spirv`). All are optional and default to empty.
 `new_software_job_backend()` reports `multi_pass` and `host_feedback` but never
 executes passes or modifies buffer contents.
 
+### General-purpose v2 layer
+
+`JobMetadataV2`, `JobBackendV2`, and `JobDeviceV2` extend the job contract for
+all computational workloads, including latency-sensitive text rendering:
+first-class textures/samplers/uniforms, async `run_async` with pass fences,
+ring-buffer streaming with partial updates, priority/prefetch host feedback,
+SDF/atlas templates with a host-memory text executor, and explicit pass DAGs.
+See `job/README.md` for the phase-by-phase description. Schema v1 and the v1
+API remain unchanged.
+
 ## Limits
 
 This is an early contract, not a complete GPU programming model. The default
