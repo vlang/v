@@ -11968,6 +11968,10 @@ fn (mut t Transformer) mark_implicit_reference_argument_escapes(call_id NodeId, 
 	// local whose address is taken implicitly, so nothing below could be marked.
 	if !t.call_has_local_reference_value_arg(call, local_stack_names) { return }
 	call_name := t.call_name_for_node(call_id, call)
+	// These methods of an array copy the value that they get the address of.
+	if call_name in ['array.insert', 'array.prepend', 'array.try_insert', 'array.try_push'] {
+		return
+	}
 	mut params := t.call_param_types_for_node(call_name, call)
 	mut is_variadic := t.call_is_variadic_for_node(call_name, call)
 	if concrete := t.concrete_generic_call_param_types(call_id, call) {
