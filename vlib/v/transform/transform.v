@@ -9499,14 +9499,17 @@ fn (mut t Transformer) scan_escaping_amp_ptrs(body_ids []NodeId) bool {
 			t.escaping_amp_sources[source.name] = true
 		}
 	}
-	if t.escaping_amp_sources.len == 0 && t.ordinary_escape_precheck && t.ordinary_escape_scan_can_be_skipped(body_ids) {
-		return true
-	}
-	if t.escaping_amp_sources.len == 0 && t.fast_escape_precheck {
-		if t.item_escape_scan_known {
-			if !t.item_escape_scan_needed && !t.escape_scan_may_be_needed(body_ids) { return false }
-		} else if !t.escape_scan_may_be_needed(body_ids) {
-			return false
+	check_ordinary := t.escaping_amp_sources.len == 0 && t.ordinary_escape_precheck
+	check_fast := t.escaping_amp_sources.len == 0 && t.fast_escape_precheck
+	if check_ordinary || check_fast {
+		ordinary_ok, fast_needed := t.escape_precheck(body_ids, check_ordinary, check_fast)
+		if check_ordinary && ordinary_ok { return true }
+		if check_fast {
+			if t.item_escape_scan_known {
+				if !t.item_escape_scan_needed && !fast_needed { return false }
+			} else if !fast_needed {
+				return false
+			}
 		}
 	}
 	previous_call_provenance := t.preserve_call_provenance
@@ -9632,10 +9635,27 @@ fn (t &Transformer) takes_storage_address(node &Node) bool {
 }
 
 fn (mut t Transformer) ordinary_escape_scan_can_be_skipped(body_ids []NodeId) bool {
+	ordinary_ok, _ := t.escape_precheck(body_ids, true, false)
+	return ordinary_ok
+}
+
+struct EscapePrecheckFlags {
+mut:
+	ordinary_ok bool = true
+	fast_needed bool
+}
+
+// escape_precheck computes both conservative escape precheck results in one
+// walk over body_ids, with early exit once every active result is decided.
+// ordinary_ok reports that the ordinary build cannot acquire local address
+// provenance; fast_needed reports that the fast scan cannot be skipped.
+fn (mut t Transformer) escape_precheck(body_ids []NodeId, check_ordinary bool, check_fast bool) (bool, bool) {
+	mut flags := EscapePrecheckFlags{}
 	for id in body_ids {
-		if !t.ordinary_escape_subtree_has_no_address_sources(id) { return false }
+		t.escape_precheck_subtree(id, check_ordinary, check_fast, mut flags)
+		if (!check_ordinary || !flags.ordinary_ok) && (!check_fast || flags.fast_needed) { break }
 	}
-	return true
+	return flags.ordinary_ok, flags.fast_needed
 }
 
 // The full walk starts with empty address-provenance maps. Addresses can enter
@@ -9645,41 +9665,59 @@ fn (mut t Transformer) ordinary_escape_scan_can_be_skipped(body_ids []NodeId) bo
 // their own. This proof deliberately rejects all selectors, reference loops and
 // nested callables, as well as generic calls whose concrete signature can differ.
 @[direct_array_access]
-fn (mut t Transformer) ordinary_escape_subtree_has_no_address_sources(id NodeId) bool {
+fn (mut t Transformer) escape_precheck_subtree(id NodeId, check_ordinary bool, check_fast bool, mut flags EscapePrecheckFlags) {
+	if (!check_ordinary || !flags.ordinary_ok) && (!check_fast || flags.fast_needed) { return }
 	idx := int(id)
-	if idx < 0 || idx >= t.a.nodes.len { return false }
+	if idx < 0 || idx >= t.a.nodes.len {
+		if check_ordinary { flags.ordinary_ok = false }
+		return
+	}
 	// Parameter lookups do not append nodes, so this borrowed header stays valid.
 	node := &t.a.nodes[idx]
-	if node.kind in [.selector, .for_in_stmt, .fn_literal, .lambda_expr, .fn_decl, .spawn_expr]
-		|| t.takes_storage_address(node) {
-		return false
-	}
-	if node.kind == .call {
-		if isnil(t.tc) || node.children_count == 0 { return false }
-		callee := t.first_child_node(node)
-		if callee.kind != .ident || (t.var_type(callee.value_text())) != 0 || t.tc.resolved_call_name(id) == none {
-			return false
-		}
-		name := t.call_name_for_node(id, *node)
-		// The full walk can replace declared parameters with an inferred generic
-		// signature. Reject the same superset used before generic resolution,
-		// without performing specialization or changing source annotations.
-		_ = t.cached_generic_fn_decls()
-		if t.resolved_call_is_generic_fn(name) || t.call_name_can_target_generic(*node) {
-			return false
-		}
-		known_params := t.tc.fn_param_types[name] or { return false }
-		// Use the same declaration/context-aware parameter view as the full walk.
-		params := t.call_param_types_for_node(name, *node)
-		if params.len == 0 && known_params.len > 0 { return false }
-		for param in params {
-			if ordinary_escape_param_may_borrow_local(param, 0) { return false }
+	if check_ordinary && flags.ordinary_ok {
+		if node.kind in [.selector, .for_in_stmt, .fn_literal, .lambda_expr, .fn_decl, .spawn_expr]
+			|| t.takes_storage_address(node) {
+			flags.ordinary_ok = false
+		} else if node.kind == .call && t.ordinary_escape_call_may_borrow_local(id, node) {
+			flags.ordinary_ok = false
 		}
 	}
+	if check_fast && !flags.fast_needed && !is_function_node(node.kind) {
+		if t.takes_storage_address(node) {
+			flags.fast_needed = true
+		} else if is_call(node) && t.escape_call_may_need_scan(id, node) {
+			flags.fast_needed = true
+		}
+	}
+	if is_function_node(node.kind) { return }
+	if (!check_ordinary || !flags.ordinary_ok) && (!check_fast || flags.fast_needed) { return }
 	for i in 0 .. node.children_count {
-		if !t.ordinary_escape_subtree_has_no_address_sources(t.child(node, i)) { return false }
+		t.escape_precheck_subtree(t.child(node, i), check_ordinary, check_fast, mut flags)
 	}
-	return true
+}
+
+fn (mut t Transformer) ordinary_escape_call_may_borrow_local(id NodeId, node &Node) bool {
+	if isnil(t.tc) || node.children_count == 0 { return true }
+	callee := t.first_child_node(node)
+	if callee.kind != .ident || (t.var_type(callee.value_text())) != 0 || t.tc.resolved_call_name(id) == none {
+		return true
+	}
+	name := t.call_name_for_node(id, *node)
+	// The full walk can replace declared parameters with an inferred generic
+	// signature. Reject the same superset used before generic resolution,
+	// without performing specialization or changing source annotations.
+	_ = t.cached_generic_fn_decls()
+	if t.resolved_call_is_generic_fn(name) || t.call_name_can_target_generic(*node) {
+		return true
+	}
+	known_params := t.tc.fn_param_types[name] or { return true }
+	// Use the same declaration/context-aware parameter view as the full walk.
+	params := t.call_param_types_for_node(name, *node)
+	if params.len == 0 && known_params.len > 0 { return true }
+	for param in params {
+		if ordinary_escape_param_may_borrow_local(param, 0) { return true }
+	}
+	return false
 }
 
 fn ordinary_escape_param_may_borrow_local(typ types.Type, depth int) bool {
@@ -9699,13 +9737,6 @@ fn ordinary_escape_param_may_borrow_local(typ types.Type, depth int) bool {
 		}
 		else { false }
 	}
-}
-
-fn (mut t Transformer) escape_scan_may_be_needed(body_ids []NodeId) bool {
-	for id in body_ids {
-		if t.escape_subtree_may_need_scan(id) { return true }
-	}
-	return false
 }
 
 // escape_arg_is_frame_independent reports whether an argument or receiver is
@@ -9833,54 +9864,41 @@ fn (mut t Transformer) escape_call_args_contain_fixed_array(node Node, skip_call
 	return false
 }
 
-@[direct_array_access]
-fn (mut t Transformer) escape_subtree_may_need_scan(id NodeId) bool {
-	idx := int(id)
-	if idx < 0 || idx >= t.a.nodes.len { return false }
-	node := t.a.nodes[idx]
-	if is_function_node(node.kind) { return false }
-	if t.takes_storage_address(&node) { return true }
-	// Void pointers, mutable interface views, and references to inline fixed-array
-	// storage can outlive a local.
-	// Checked direct calls expose their exact signature here; unresolved function-value
-	// calls stay conservative and use the full escape walk.
-	if is_call(node) {
-		// A method whose receiver is a pointer and whose result is not a scalar
-		// can return the receiver's address. Check both with one signature lookup.
-		if isnil(t.tc) { return true }
-		callee := t.first_child_node(node)
-		name := t.tc.resolved_call_name(id) or { return true }
-		params := t.tc.fn_param_types[name] or { return true }
-		if is_selector(callee) && params.len > 0
-			&& types.unalias_type(params[0]) is types.Pointer {
-			mut may_return_receiver_address := true
-			if result_type := t.tc.fn_ret_types[name] {
-				may_return_receiver_address = !escape_type_is_scalar_value(result_type)
-			}
-			if may_return_receiver_address
-				&& !t.escape_arg_is_frame_independent(t.first_child(callee)) {
-				return true
-			}
+// Void pointers, mutable interface views, and references to inline fixed-array
+// storage can outlive a local. Checked direct calls expose their exact signature
+// here; unresolved function-value calls stay conservative and use the full walk.
+fn (mut t Transformer) escape_call_may_need_scan(id NodeId, node &Node) bool {
+	// A method whose receiver is a pointer and whose result is not a scalar
+	// can return the receiver's address. Check both with one signature lookup.
+	if isnil(t.tc) { return true }
+	callee := t.first_child_node(node)
+	name := t.tc.resolved_call_name(id) or { return true }
+	params := t.tc.fn_param_types[name] or { return true }
+	if is_selector(callee) && params.len > 0
+		&& types.unalias_type(params[0]) is types.Pointer {
+		mut may_return_receiver_address := true
+		if result_type := t.tc.fn_ret_types[name] {
+			may_return_receiver_address = !escape_type_is_scalar_value(result_type)
 		}
-		mut has_reference_param := false
-		for param_idx, param in params {
-			if escape_type_is_void_pointer(param) || escape_type_is_interface(param) { return true }
-			if escape_type_is_pointer(fixed_array_reference_param_payload(param)) {
-				has_reference_param = true
-				continue
-			}
-			if param_idx == params.len - 1 && param is types.Array
-				&& t.call_is_variadic_for_node(name, node)
-				&& escape_type_is_pointer(fixed_array_reference_param_payload(param.elem_type)) {
-				has_reference_param = true
-			}
+		if may_return_receiver_address
+			&& !t.escape_arg_is_frame_independent(t.first_child(callee)) {
+			return true
 		}
-		if has_reference_param && t.escape_call_args_contain_fixed_array(node, true) { return true }
 	}
-	for i in 0 .. node.children_count {
-		if t.escape_subtree_may_need_scan(t.child(node, i)) { return true }
+	mut has_reference_param := false
+	for param_idx, param in params {
+		if escape_type_is_void_pointer(param) || escape_type_is_interface(param) { return true }
+		if escape_type_is_pointer(fixed_array_reference_param_payload(param)) {
+			has_reference_param = true
+			continue
+		}
+		if param_idx == params.len - 1 && param is types.Array
+			&& t.call_is_variadic_for_node(name, *node)
+			&& escape_type_is_pointer(fixed_array_reference_param_payload(param.elem_type)) {
+			has_reference_param = true
+		}
 	}
-	return false
+	return has_reference_param && t.escape_call_args_contain_fixed_array(*node, true)
 }
 
 @[direct_array_access]
