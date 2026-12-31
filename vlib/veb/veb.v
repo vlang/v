@@ -469,9 +469,24 @@ fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams, takeover
 	return ctx
 }
 
+fn connection_option(header http.Header) string {
+	mut option := ''
+	for value in header.values(.connection) {
+		for part in value.split(',') {
+			token := part.trim_space()
+			if ascii_eq_ignore_case(token, 'close') {
+				return 'close'
+			}
+			if ascii_eq_ignore_case(token, 'keep-alive') {
+				option = 'keep-alive'
+			}
+		}
+	}
+	return option
+}
+
 fn request_has_connection_close(req http.Request) bool {
-	conn := req.header.get(.connection) or { return false }
-	return ascii_eq_ignore_case(conn, 'close')
+	return connection_option(req.header) == 'close'
 }
 
 fn request_host_name(host_with_port string) string {
@@ -521,21 +536,13 @@ fn should_close_connection(req &http.Request, resp &http.Response, client_wants_
 	if client_wants_to_close {
 		return true
 	}
-	if resp_conn := resp.header.get(.connection) {
-		if ascii_eq_ignore_case(resp_conn, 'close') {
-			return true
-		}
-		if ascii_eq_ignore_case(resp_conn, 'keep-alive') {
-			return false
-		}
+	resp_conn := connection_option(resp.header)
+	if resp_conn != '' {
+		return resp_conn == 'close'
 	}
-	if req_conn := req.header.get(.connection) {
-		if ascii_eq_ignore_case(req_conn, 'close') {
-			return true
-		}
-		if ascii_eq_ignore_case(req_conn, 'keep-alive') {
-			return false
-		}
+	req_conn := connection_option(req.header)
+	if req_conn != '' {
+		return req_conn == 'close'
 	}
 	return req.version != .v1_1
 }

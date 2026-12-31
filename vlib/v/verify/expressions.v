@@ -135,7 +135,8 @@ fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, use
 				match node.op {
 					.plus {
 						if g.width(value.typ) < 32 {
-							return g.define_promoted(g.promoted_term(value), value.typ)
+							result := g.define_promoted(g.promoted_term(value), value.typ)
+							return Value{ ...result, typed_integer_constant: value.typed_integer_constant }
 						}
 						return value
 					}
@@ -160,7 +161,7 @@ fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, use
 						}
 						zero := Value{ term: '(_ bv0 ${g.width(value.typ)})', typ: value.typ }
 						g.arithmetic_safety(node, .minus, zero, value, result, mut state)
-						return result
+						return Value{ ...result, typed_integer_constant: value.typed_integer_constant }
 					}
 					.bit_not {
 						if value.is_literal {
@@ -175,8 +176,9 @@ fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, use
 						}
 						return Value{
 							...result
-							is_literal:      value.is_literal
-							literal_integer: ~value.literal_integer
+							is_literal:             value.is_literal
+							typed_integer_constant: value.typed_integer_constant
+							literal_integer:        ~value.literal_integer
 						}
 					}
 					else {}
@@ -627,8 +629,9 @@ fn (g &Generator) wide_literal(id flat.NodeId, typ Scalar) ?Value {
 fn (g &Generator) wide_value(value u64, typ Scalar) ?Value {
 	if !typ.is_integer() || value > g.maximum(typ) { return none }
 	return Value{
-		term: '(_ bv${value} ${g.width(typ)})'
-		typ:  typ
+		term:                   '(_ bv${value} ${g.width(typ)})'
+		typ:                    typ
+		typed_integer_constant: true
 	}
 }
 
@@ -1245,7 +1248,11 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 		g.define('(${smt_op} ${left_term} ${right_term})', typ)
 	}
 	if typ != .boolean { g.arithmetic_safety(node, op, left, right, result, mut state) }
-	return result
+	return Value{
+		...result
+		typed_integer_constant: typ.is_integer() && left_value.is_integer_constant()
+			&& right_value.is_integer_constant()
+	}
 }
 
 fn (g &Generator) literal_arithmetic_error(node &flat.Node) IError {

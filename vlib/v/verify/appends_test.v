@@ -79,6 +79,259 @@ fn nested(b [][]int) {
 		.proved, .proved, .proved, .proved, .disproved, .proved, .proved, .disproved]
 }
 
+fn test_append_keeps_the_length_of_an_exposed_local_array() ! {
+	config := appends_config() or { return }
+	source := 'fn owner() {
+	mut a := [3, 7]
+	mut b := unsafe { a[..] }
+	ptr := &a
+	a << 11
+	a << [13, 17]
+	assert a.len == 5 && b.len == 2
+	_ = a[4]
+}
+fn view() {
+	mut a := [3, 7, 11]
+	mut b := unsafe { a[1..] }
+	ptr := &b
+	b << 13
+	b.pop_left()
+	assert b.len == 2 && a.len == 3
+}
+fn bulk(n int) {
+	if n < 0 || n > 3 { return }
+	mut a := [3, 7, 11]
+	mut b := unsafe { a[..n] }
+	ptr := &a
+	a << b
+	assert a.len == 3 + n && b.len == n
+}'
+	for bits in [32, 64] {
+		program := generate_partial('exposed_append.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 3
+		assert program.obligations.count(it.description.starts_with('sequence length is in range:')) == 4
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_appending_decimal_literals_uses_the_f32_destination_width() ! {
+	config := appends_config() or { return }
+	source := 'fn exposed() {
+	mut a := [f32(3), 7.0]
+	mut b := unsafe { a[..] }
+	ptr := &a
+	a << [17.0, 19.0]
+	assert a.len == 4 && b.len == 2
+	_ = a[3]
+	_ = a[4]
+}
+fn precision() {
+	mut a := [f32(0)]
+	a << [16777217.0, 0.25]
+	assert a.len == 3 && a[2] == 0.25
+	assert f64(a[1]) == 16777216.0
+	assert f64(a[1]) == 16777217.0
+}'
+	for bits in [32, 64] {
+		program := generate_partial('append_decimals.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 4
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['assertion: assert f64(a[1]) == 16777217.0',
+			'element index is in bounds: a[4]'], failures.str()
+	}
+}
+
+fn test_appending_signed_and_mixed_numeric_literals_uses_the_float_destination_width() ! {
+	config := appends_config() or { return }
+	source := 'fn signed() {
+	mut a := [f32(0)]
+	a << [-16777217.0, (+0.25), (-(-2.5))]
+	assert a.len == 4 && a[2] == 0.25 && a[3] == 2.5
+	assert f64(a[1]) == -16777216.0
+	assert f64(a[1]) == -16777217.0
+}
+fn mixed() {
+	mut a := []f32{}
+	a << [16777217, (-2), -0.5]
+	assert a.len == 3 && a[1] == -2.0 && a[2] == -0.5
+	assert f64(a[0]) == 16777216.0
+	_ = a[3]
+}
+fn wide() {
+	mut a := []f64{}
+	a << [-16777217, (+2), 3]
+	assert a.len == 3 && a[1] == 2.0 && a[2] == 3.0
+	assert a[0] == -16777217.0
+	assert a[0] == -16777216.0
+}'
+	for bits in [32, 64] {
+		program := generate_partial('append_numbers.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 8
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['assertion: assert a[0] == -16777216.0',
+			'assertion: assert f64(a[1]) == -16777217.0', 'element index is in bounds: a[3]'], failures.str()
+	}
+}
+
+fn test_appended_wide_integer_is_not_limited_by_the_verifier_word_size() ! {
+	config := appends_config() or { return }
+	source := 'fn large() {
+	mut a := []f64{}
+	a << [-(0x100000000)]
+	assert a.len == 1
+	assert a[0] >= -2147483648.0
+}'
+	program := generate_partial('append_wide.v', source, 32)!
+	assert program.skipped.len == 0, program.skipped.str()
+	mut statuses := []Status{}
+	for goal in program.obligations.filter(it.description.starts_with('assertion:')) {
+		statuses << check(goal, config)!.status
+	}
+	assert statuses == [Status.proved, .disproved]
+}
+
+fn test_appending_a_parenthesized_array_keeps_its_inferred_width() ! {
+	config := appends_config() or { return }
+	assert append_statuses('fn wrapped() {
+	mut a := [f32(0)]
+	a << ([16777217.0, 0.25])
+	assert f64(a[1]) == 16777216.0
+}', config)! == [Status.disproved]
+}
+
+fn test_exposed_append_invalidates_pointer_reads_and_checks_bounds() ! {
+	config := appends_config() or { return }
+	source := 'fn stale() {
+	mut a := [3, 7]
+	mut b := unsafe { a[..] }
+	ptr := &a
+	before := ptr.len
+	a << 11
+	assert a.len == 3
+	assert ptr.len == before
+}
+fn bounds() {
+	mut a := [3, 7]
+	mut b := unsafe { a[..] }
+	ptr := &a
+	a << a
+	_ = a[4]
+}
+fn short() {
+	mut a := [3, 7]
+	mut b := unsafe { a[..0] }
+	ptr := &b
+	b << 11
+	b.pop()
+	b.pop()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('append_bounds.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description}'
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds element index is in bounds: a[4]',
+			'short array is not empty: b.pop()', 'stale assertion: assert ptr.len == before'], failures.str()
+	}
+}
+
+fn test_bulk_append_can_skip_a_source_with_replaced_data() ! {
+	config := appends_config() or { return }
+	source := 'fn direct() {
+	mut src := [9]
+	unsafe { src.data = nil }
+	mut a := [3, 7]
+	a << src
+	assert a.len == 2 || a.len == 3
+	_ = a[2]
+}
+fn conditional(flag bool) {
+	mut src := [9]
+	if flag { unsafe { src.data = nil } }
+	mut a := [3, 7]
+	mut b := unsafe { a[..] }
+	ptr := &a
+	a << src
+	assert a.len == 3
+}
+fn loop_data(n int) {
+	mut src := [9]
+	for _ in 0 .. n {
+		unsafe { src.data = nil }
+	}
+	if src.len != 1 { return }
+	mut a := [3, 7]
+	a << src
+	assert a.len == 3
+}
+fn grow_empty() {
+	mut src := []int{}
+	unsafe { src.len = 1 }
+	mut a := [3, 7]
+	a << src
+	assert a.len == 3
+}
+fn shorten(mut src []int) {
+	if src.len < 2 { return }
+	unsafe { src.len-- }
+	mut a := []int{}
+	a << src
+	assert a.len == src.len
+}
+fn grow(mut src []int) {
+	if src.len != 0 { return }
+	unsafe { src.len = 1 }
+	mut a := []int{}
+	a << src
+	assert a.len == 1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('append_data.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description}'
+			}
+		}
+		failures.sort()
+		assert failures == ['conditional assertion: assert a.len == 3',
+			'direct element index is in bounds: a[2]', 'grow assertion: assert a.len == 1',
+			'grow_empty assertion: assert a.len == 3', 'loop_data assertion: assert a.len == 3'], failures.str()
+	}
+}
+
 fn test_appending_a_scalar_row_grows_an_inferred_matrix_by_one() ! {
 	config := appends_config() or { return }
 	source := 'fn inferred(row []int) {
@@ -925,6 +1178,62 @@ fn empty() {
 		assert program.obligations.count(it.description.starts_with('assertion:')) == 5
 		for goal in program.obligations {
 			expected := if goal.description.starts_with('assertion:') {
+				Status.disproved
+			} else {
+				Status.proved
+			}
+			assert check(goal, config)!.status == expected, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_byte_alias_pops_use_the_runtime_element_size() ! {
+	config := appends_config() or { return }
+	source := 'module main
+type Bytes = []u8
+type More = Bytes
+fn right() {
+	mut a := More([1, 255])
+	x := a.pop()
+	assert a.len == 1 && x == 255
+}
+fn left() {
+	mut a := main.More(([0x80, 1]))
+	x := a.pop_left()
+	assert a.len == 1 && x == 128
+}
+fn wrong() {
+	mut a := More([1, 255])
+	assert a.pop() == 1
+}
+fn indexed() {
+	mut a := More([1, 255])
+	assert a[1] == 255
+}
+fn exposed() {
+	mut a := More([1, 255])
+	view := a[..]
+	x := a.pop()
+	assert view.len == 2 && x == 255
+}
+fn changed() {
+	mut a := More([255, 1])
+	a[0] = 2
+	assert a.pop_left() == 255
+}
+fn appended() {
+	mut a := More([1, 255])
+	a << u8(2)
+	assert a.pop() == 255
+}'
+	for bits in [32, 64] {
+		program := generate_partial('bytes.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 7
+		for goal in program.obligations {
+			exact := goal.function_name in ['left', 'right']
+				&& comptime_fact('little_endian') == 'true'
+			expected := if !exact && goal.description.starts_with('assertion:') {
 				Status.disproved
 			} else {
 				Status.proved

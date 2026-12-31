@@ -765,11 +765,86 @@ fn (mut t Transformer) qualify_struct_default_names() {
 	for _, info in t.structs {
 		for field in info.fields {
 			node := t.checked_node(field.default_expr) or { continue }
-			if node.kind != .ident && node.children_count == 0 { continue }
 			source_file := t.a.source_files[node.pos.id] or { continue }
+			short := info.module.all_after_last('.')
+			if t.a.shared_import_names[short] {
+				t.name_module_of_default_in_full(field.default_expr, short, t.file_import_module(source_file.name, short) or {
+					info.module
+				})
+			}
+			if node.kind != .ident && node.children_count == 0 { continue }
 			t.qualify_default_names(field.default_expr, info.module, source_file.name, [])
 		}
 	}
+}
+
+// shared_imports_of_file returns the modules that `file` imports under names that mean other
+// modules in other files.
+fn (t &Transformer) shared_imports_of_file(file string) map[string]string {
+	mut imports := map[string]string{}
+	for name, _ in t.a.shared_import_names {
+		imports[name] = t.file_import_module(file, name) or { continue }
+	}
+	return imports
+}
+
+// name_module_of_default_in_full writes `module_name` for `name`, the name of the module that
+// declares the struct, in the field default `id`. An import can give that name to another module
+// in the file of the default or in one that creates the struct.
+fn (mut t Transformer) name_module_of_default_in_full(id NodeId, name string, module_name string) {
+	node := t.checked_node(id) or { return }
+	// A lambda parameter, a loop variable or the variable of an if guard can have the name too.
+	mut declared := t.default_declared_idents(node)
+	if node.children_count > 0 && t.a.node(t.first_child(node)).kind == .decl_assign {
+		declared << t.default_declared_idents(t.a.node(t.first_child(node)))
+	}
+	if declared.any(t.a.node(it).value_text() == name) { return }
+	names := {
+		name: module_name
+	}
+	typ := types.type_with_full_modules(node.typ, names, true)
+	if typ != node.typ {
+		t.set_node_typ(int(id), typ)
+	}
+	value := types.type_with_full_modules(node.source_value, names, true)
+	if value != node.source_value {
+		t.set_node_source_value(int(id), value)
+	}
+	args := node.call_type_args()
+	full_args := args.map(types.type_with_full_modules(it, names, true))
+	if full_args != args {
+		t.set_node_call_type_args(int(id), full_args)
+	}
+	if qualified := t.member_of_named_module(node, name, module_name) {
+		t.set_node(int(id), Node{ kind: .ident, value: qualified, typ: node.typ, pos: node.pos })
+		return
+	}
+	for i in 0 .. node.children_count {
+		child_id := t.child(node, i)
+		child := t.checked_node(child_id) or { continue }
+		if i == 0 && node.kind == .selector && child.kind == .ident && child.value_text() == name {
+			t.set_node_value(int(child_id), module_name)
+			continue
+		}
+		t.name_module_of_default_in_full(child_id, name, module_name)
+	}
+}
+
+// member_of_named_module returns the full name of the constant, global, function or static method
+// that `node` reads through `name`: `zone.limit`, `zone.number` or `zone.State.make`.
+fn (t &Transformer) member_of_named_module(node Node, name string, module_name string) ?string {
+	if node.kind != .selector || node.children_count == 0 { return none }
+	base := t.first_child_node(node)
+	if base.kind == .ident && base.value_text() == name {
+		if qualified := t.qualified_default_name(node.value, module_name) { return qualified }
+		qualified := '${module_name}.${node.value}'
+		return if t.is_known_fn_name(qualified) { qualified } else { none }
+	}
+	if base.kind != .selector || base.children_count == 0 { return none }
+	inner := t.first_child_node(base)
+	if inner.kind != .ident || inner.value_text() != name { return none }
+	method := flat.encode_static_type_method_name('${module_name}.${base.value}', node.value)
+	return if t.is_known_fn_name(method) { method } else { none }
 }
 
 // qualify_default_names qualifies the names in `id`, a part of a field default of `file`,

@@ -134,3 +134,9 @@ on event handlers. There is an implementation of all supported interceptors call
 Use `server.is_interceptor_enabled[jsonrpc.RequestInterceptor]()` to check whether the server
 has any request callbacks. Use the callback type for the event you want to check.
 An unregistered or unsupported type returns `false`.
+
+## MCP tools
+
+`jsonrpc.register_mcp_tools` exposes each registered router method as a tool.
+It passes the tool arguments as JSON-RPC parameters and returns the complete
+response as text. A JSON-RPC error response sets the MCP result's `isError` flag.

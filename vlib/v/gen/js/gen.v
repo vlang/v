@@ -1145,7 +1145,19 @@ fn (mut g Gen) gen_index_assign(node flat.Node) string {
 	base := g.gen_expr(g.a.child(target, 0))
 	index := g.gen_expr(g.a.child(target, 1))
 	value := g.gen_expr(g.a.child(&node, node.children_count - 1))
-	return '${base}[${index}] = ${value}'
+	if node.op == .div_assign && g.tc.resolve_type(g.a.child(&node, 0)).is_integer() {
+		arr := '\$arr${g.for_temp}'
+		idx := '\$idx${g.for_temp}'
+		g.for_temp++
+		lhs := '${arr}[${idx}]'
+		return '${g.decl_keyword(true)} ${arr} = ${base}, ${idx} = ${index}; ${lhs} = ${integer_quotient(lhs, value)}'
+	}
+	op := assign_op(node.op)
+	if op == '' {
+		g.warn('unsupported indexed assignment operator: ${node.op}')
+		return 'undefined = undefined'
+	}
+	return '${base}[${index}] ${op} ${value}'
 }
 
 // gen_selector_assign renders `obj.field = v`, with the selector and the

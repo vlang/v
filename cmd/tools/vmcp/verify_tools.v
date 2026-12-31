@@ -12,52 +12,45 @@ import os
 // spec_verify declares `v_verify`.
 fn spec_verify() ToolSpec {
 	return read_only_spec('v_verify',
-		'Prove `requires`/`ensures` contracts, assertions and scalar arithmetic
-safety. Needs Z3 or cvc5.',
+		'Prove contracts and assertions with z3 or cvc5. Select a function with only.
+Compare with equivalent (function) or against (old file). preserve_contracts needs against.
+require accepts CSV. agent returns JSON.',
 		input_schema(['path'], {
-			'path':            SchemaProperty{
-				kind:        'string'
-				description: 'The .v file or directory.'
+			'path':               SchemaProperty{
+				kind: 'string'
 			}
-			'only':            SchemaProperty{
-				kind:        'string'
-				description: 'Exact function name; includes proof dependencies.'
+			'only':               SchemaProperty{
+				kind: 'string'
 			}
-			'equivalent':      SchemaProperty{
-				kind:        'string'
-				description: 'Scalar reference function to compare `only` with.'
+			'equivalent':         SchemaProperty{
+				kind: 'string'
 			}
-			'against':         SchemaProperty{
-				kind:        'string'
-				description: 'Compare `only` with a previous workspace file.'
+			'against':            SchemaProperty{
+				kind: 'string'
 			}
-			'infer_contracts': SchemaProperty{
-				kind:        'boolean'
-				description: 'Preview contract edits in the structured report.'
+			'preserve_contracts': SchemaProperty{
+				kind: 'boolean'
 			}
-			'require':         SchemaProperty{
-				kind:        'string'
-				description: 'Comma-separated guarantees, e.g. no_io,no_alloc.'
+			'infer_contracts':    SchemaProperty{
+				kind: 'boolean'
 			}
-			'agent':           SchemaProperty{
-				kind:        'boolean'
-				description: 'Return a structured report with unresolved goals.'
+			'require':            SchemaProperty{
+				kind: 'string'
 			}
-			'solver_kind':     SchemaProperty{
-				kind:        'string'
-				description: '`z3` (default) or `cvc5`.'
+			'agent':              SchemaProperty{
+				kind: 'boolean'
 			}
-			'resource_limit':  SchemaProperty{
-				kind:        'integer'
-				description: 'Solver work limit per query.'
+			'solver_kind':        SchemaProperty{
+				kind: 'string'
 			}
-			'timeout_ms':      SchemaProperty{
-				kind:        'integer'
-				description: 'Wall-clock limit per solver call.'
+			'resource_limit':     SchemaProperty{
+				kind: 'integer'
 			}
-			'allow_skips':     SchemaProperty{
-				kind:        'boolean'
-				description: 'Succeed on a checked subset; skips stay visible.'
+			'timeout_ms':         SchemaProperty{
+				kind: 'integer'
+			}
+			'allow_skips':        SchemaProperty{
+				kind: 'boolean'
 			}
 		}), tool_verify)
 }
@@ -89,6 +82,10 @@ fn tool_verify(ws &Workspace, arguments string) string {
 			return error_json('invalid verification requirements')
 		}
 		compiler_args << ['--require', policies]
+	}
+	if args.boolean('preserve_contracts', false) {
+		if !args.has('against') { return error_json('preserve_contracts requires against') }
+		compiler_args << '--preserve-contracts'
 	}
 	infer := args.boolean('infer_contracts', false)
 	if infer { compiler_args << '--infer-contracts' }

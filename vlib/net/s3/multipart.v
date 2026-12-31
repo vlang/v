@@ -118,6 +118,9 @@ pub fn (mut u MultipartUploader) abort() ! {
 // Useful for large generated payloads (test fixtures up to 5 GiB). Uses up
 // to `Client.queue_size` parallel part uploads.
 pub fn (c &Client) upload_bytes_multipart(key string, data []u8, opts PutOptions) ! {
+	if data.len == 0 {
+		return c.put(key, data, opts)
+	}
 	upload_id := c.initiate_multipart(key, opts)!
 	parts := c.run_parallel_parts(key, upload_id, opts, fn [data] (offset i64, want int) ![]u8 {
 		end := if offset + i64(want) > i64(data.len) { i64(data.len) } else { offset + i64(want) }
@@ -133,6 +136,10 @@ pub fn (c &Client) upload_bytes_multipart(key string, data []u8, opts PutOptions
 // `Client.queue_size` concurrent uploads. Peak memory is roughly
 // `queue_size * part_size`.
 pub fn (c &Client) upload_file_multipart(key string, local_path string, size i64, opts PutOptions) ! {
+	part_size := if c.part_size < min_part_size { min_part_size } else { c.part_size }
+	if size > 0 && (size - 1) / part_size >= max_parts {
+		return new_error('TooManyParts', 'Exceeded ${max_parts} parts — increase part_size')
+	}
 	mut f := os.open(local_path) or {
 		return new_error('LocalReadFailed', 'open ${local_path}: ${err.msg()}')
 	}

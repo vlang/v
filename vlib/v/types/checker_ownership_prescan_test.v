@@ -6,6 +6,26 @@ $if ownership ? {
 	import v.pref
 }
 
+fn test_destruction_cache_is_limited_to_checked_bodies() {
+	$if ownership ? {
+		mut a := flat.FlatAst.new()
+		mut tc := TypeChecker.new(&a)
+		tc.ownership = new_ownership_state()
+		typ := Type(OptionType{ base_type: &Type(String{}) })
+		assert tc.ownership_type_requires_destruction(typ)
+		assert tc.ownership.destruction_requirements.len == 0
+		tc.ownership.frames << OwnershipFrame{}
+		assert tc.ownership_type_requires_destruction(String{})
+		assert tc.ownership.destruction_requirements.len == 0
+		assert tc.ownership_type_requires_destruction(typ)
+		assert tc.ownership.destruction_requirements.len == 1
+		worker := tc.fork_for_parallel_transform(&a)
+		assert worker.ownership_type_requires_destruction(typ)
+		assert worker.ownership.destruction_requirements.len == 0
+		assert tc.ownership.destruction_requirements.len == 1
+	}
+}
+
 fn test_ownership_prescan_reports_exhaustion_without_a_source_position() {
 	$if ownership ? {
 		for returns in [false, true] {
@@ -674,5 +694,38 @@ fn make_buf() []u8 {
 			}
 		}
 		assert false
+	}
+}
+
+fn test_autofree_generic_proofs_precede_field_drop_analysis() {
+	$if ownership ? {
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_text('generic_field.v', 'module main
+struct Item {
+	data ?[]u8
+}
+fn (item &Item) free() {}
+struct Holder {
+mut:
+	item Item
+}
+fn empty[T](v T) ?T { return none }
+fn main() {
+	mut holder := Holder{item: Item{data: empty([]u8{})}}
+	holder.item = Item{}
+}
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		mut tc := TypeChecker.new(a)
+		tc.autofree_mode = true
+		tc.collect(a)
+		_ = tc.check_semantics_opt(false)
+		assert tc.errors.len == 0, tc.errors.str()
+		tc.ownership_prepare_temporaries()
+		// The literal owns the result of the inferred generic call. Field-drop
+		// analysis must see its concrete proof before checking the replacement.
+		assert tc.ownership.temporary_generic_results.values().contains(true)
+		assert tc.ownership.field_drop_assigns.len == 1
+		assert tc.ownership.field_drop_types[flat.source_type_id('Item')]
 	}
 }

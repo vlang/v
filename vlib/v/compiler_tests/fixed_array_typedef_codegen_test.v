@@ -439,22 +439,35 @@ pub const max_name_size = 16
 		assert run.output.trim_space() == expected, '${name}: ${run.output}'
 	}
 
-	// A second source file gives the alias another meaning. The real fx module
-	// must not silently supply its length when the stored type cannot choose one.
+	// A second source file gives the alias another meaning. Each length is the one of the import
+	// of its own file, and not of the real fx module.
 	os.mkdir_all(os.join_path(root, 'second')) or { panic(err) }
 	os.write_file(os.join_path(root, 'second', 'second.v'), 'module second
 pub const max_name_size = 128
 ') or { panic(err) }
 	os.write_file(os.join_path(root, 'second_import.v'), 'module main
 import second as fx
-fn second_size() int {
-	return fx.max_name_size
+struct SecondNames {
+	name [fx.max_name_size]char
+	half [fx.max_name_size / 2]char
+}
+fn second_name_size(name [fx.max_name_size]char) int {
+	return name.len
+}
+fn second_sizes() string {
+	names := SecondNames{}
+	return "\${names.half.len} \${names.name.len} \${second_name_size([fx.max_name_size]char{})}"
 }
 ') or { panic(err) }
-	ambiguous_bin := os.join_path(root, 'ambiguous${exe_suffix}')
-	ambiguous := os.exec([@VEXE, '-b', 'c', '-o', ambiguous_bin, root])
-	assert ambiguous.exit_code != 0, ambiguous.output
-	assert ambiguous.output.contains('non-constant array bound `fx.max_name_size`'), ambiguous.output
+	alias_path := os.join_path(root, 'import_alias_const.v')
+	os.write_file(alias_path, files['import_alias_const.v'].replace('	println(name_size(', '	println(second_sizes())
+	println(name_size(')) or { panic(err) }
+	aliases_bin := os.join_path(root, 'aliases${exe_suffix}')
+	aliases := os.exec([@VEXE, '-b', 'c', '-o', aliases_bin, root])
+	assert aliases.exit_code == 0, aliases.output
+	aliases_run := os.exec([aliases_bin, 'import_alias_const'])
+	assert aliases_run.exit_code == 0, aliases_run.output
+	assert aliases_run.output.trim_space().split_into_lines() == ['64 128 128', '256'], aliases_run.output
 }
 
 fn test_struct_field_const_length_used_from_another_module() {

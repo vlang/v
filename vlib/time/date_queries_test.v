@@ -179,6 +179,25 @@ fn test_date_queries_hebrew_leap_month() {
 	assert (md.month_code()!).str() == 'M06'
 }
 
+fn test_month_day_comparison_ignores_the_source_year() ! {
+	first := dq_date(2023, 3, 15, .iso8601)!.to_plain_month_day()!
+	next_year := dq_date(2024, 3, 15, .iso8601)!.to_plain_month_day()!
+	assert first == next_year
+	assert first.compare(next_year) == 0
+	other := dq_date(2023, 3, 15, .gregory)!.to_plain_month_day()!
+	assert !first.equals(other)
+	assert first.compare(other) == next_year.compare(other)
+	assert first.compare(other) != 0
+	dec := dq_date(2023, 12, 31, .iso8601)!.to_plain_month_day()!
+	jan := dq_date(2024, 1, 1, .iso8601)!.to_plain_month_day()!
+	assert dec.compare(jan) == 1
+	assert jan.compare(dec) == -1
+	regular := dq_date(5784, 5, 1, .hebrew)!.to_plain_month_day()!
+	leap := dq_date(5784, 6, 1, .hebrew)!.to_plain_month_day()!
+	assert regular.compare(leap) == -1
+	assert regular != leap
+}
+
 fn test_calendar_metadata_all_kinds() {
 	kinds := dq_all_kinds()
 	assert kinds.len == 18

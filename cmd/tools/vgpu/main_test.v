@@ -2,6 +2,7 @@ module main
 
 import math
 import os
+import v.util.version
 
 fn test_batch_file_boundaries() ! {
 	dir := os.join_path(os.temp_dir(), 'vgpu_batch_${os.getpid()}')
@@ -92,6 +93,145 @@ fn test_metal_grouped_conditions_and_signed_literals() ! {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '1\n-2147483648\n-2147483648\n2147483647'
+	}
+}
+
+fn test_metal_counter_loops() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_counters_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, "fn main() {
+	args := ['-d', 'debug', 'foo', 'bar']
+	for i := 0; i < args.len; i++ {
+		if args[i] == '-d' {
+			i++
+			continue
+		}
+		println(args[i])
+	}
+	for i := args.len - 1; i >= 0; i-- {
+		if i == 1 { break }
+		println(args[i])
+	}
+	mut n := 2
+	for i := 0; i < n; i++ {
+		n--
+		for j := 1; j >= 0; j-- {
+			println(j)
+			if j > 1 { break }
+		}
+	}
+	for i := 0; i < 0; i++ { println('unexpected') }
+}")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'foo\nbar\nbar\nfoo\n1\n0'
+		for invalid in ['for i := 0; i < 2; j++ {}', 'for i := 0; 1; i++ {}',
+			'for i := 0; i < 1; i++ {} println(i)', 'for i := 0; i < 2; i {}'] {
+			os.write_file(input, 'fn main() { ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_define_arguments_and_value_branches() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_defines_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, r"module main
+
+fn enabled(args []string, name string) bool {
+	for i := 0; i < args.len; i++ {
+		arg := args[i]
+		define := if arg in ['-d', '-define'] {
+			i++
+			args[i] or { return false }
+		} else if arg == '-skip' {
+			if i + 1 < args.len {
+				i++
+			}
+			continue
+		} else if arg == '-end' {
+			break
+		} else if arg.starts_with('-d') {
+			arg[2..]
+		} else {
+			continue
+		}
+		if define.all_before('=').trim_space() == name
+			&& (!define.contains('=') || define.all_after_first('=').len > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+fn from_end(args []string) bool {
+	value := args[1] or { return true }
+	return value == 'yes'
+}
+
+fn choose(first bool, second bool) int {
+	mut amount := if first {
+		if second { 2 } else { 3 }
+	} else {
+		4
+	}
+	mut result := if amount == 2 {
+		amount++
+		amount
+	} else if amount == 3 {
+		return 0
+	} else {
+		amount
+	}
+	result++
+	return result
+}
+
+fn main() {
+	println(choose(true, true))
+	println(choose(true, false))
+	println(choose(false, false))
+	println(enabled(['-skip', '-dno', 'skip', '-d', ' x =two=three'], 'x'))
+	println(enabled(['-dx='], 'x'))
+	println(enabled(['-dx'], 'x'))
+	println(enabled(['-d'], 'x'))
+	println(enabled(['-end', '-dx'], 'x'))
+	println(from_end(['only']))
+	println(from_end(['a', 'no']))
+	println('  a b\t'.trim_space())
+	println('  \n\t'.trim_space().len)
+	println('plain'.all_before('='))
+	println('plain'.all_after_first('='))
+	println('=two=three'.all_after_first('='))
+	println('=two'.all_before('=').len)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '4\n0\n5\ntrue\nfalse\ntrue\nfalse\nfalse\ntrue\nfalse\na b\n0\nplain\nplain\ntwo=three\n0'
+		for invalid in [
+			"fn main() { x := if true { 1 } else if false { 'bad' } else { 2 } println(x) }",
+			'fn main() { x := if true { println(1) } else { 2 } println(x) }',
+			'fn main() { x := if true { 1 } println(x) }',
+			'fn main() { x := if true { y := 1 y } else { y } println(x) }',
+			'fn main() { a := [1] println(a[0] or { return false }) }',
+			"fn main() { println('a'.all_before('ab')) }",
+		] {
+			os.write_file(input, invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
 	}
 }
 
@@ -265,6 +405,37 @@ fn main() {
 	}
 }
 
+fn test_metal_compiler_revision() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_revision_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'version.v')
+		program := os.join_path(dir, 'version')
+		os.write_file(input, r"module main
+const v_version = '0.5.3'
+const revision = @VCURRENTHASH
+fn main() {
+	println(@VCURRENTHASH)
+	println('V ${v_version} ${@VCURRENTHASH} [${revision}]')
+	println(r'${@VCURRENTHASH}')
+}
+")!
+		batch := load_sources(input)!
+		assert dispatch(batch)!.state[0] == need_revision
+		build(input, program)!
+		hash := version.githash(@VMODROOT) or { '' }
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '${hash}\nV 0.5.3 ${hash} [${hash}]\n' + r'${@VCURRENTHASH}' + '\n'
+		for invalid in [r"println('${@VCURRENTHASHx}')", 'println(@VCURRENTHASHx)'] {
+			os.write_file(input, invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_self_rebuilds_from_source() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu self ${os.getpid()}')
@@ -315,14 +486,15 @@ fn test_metal_self_rebuilds_from_source() ! {
 		// raw path bytes and run the result from a different directory.
 		root_dir := os.join_path(dir, r'root $tree')
 		os.mkdir(root_dir)!
-		os.write_file(os.join_path(root_dir, 'path.v'), "println(@VEXEROOT + '/vlib')")!
+		os.write_file(os.join_path(root_dir, 'path.v'), r"println(@VEXEROOT + '/vlib')
+println('[${@VCURRENTHASH}]')")!
 		os.chdir(root_dir)!
 		path_build := os.exec([second, '-o', 'path_program', 'path.v'])
 		os.chdir(dir)!
 		assert path_build.exit_code == 0, path_build.output
 		path_run := os.exec([os.join_path(root_dir, 'path_program')])
 		assert path_run.exit_code == 0, path_run.output
-		assert path_run.output.trim_space() == os.join_path(os.real_path(root_dir), 'vlib')
+		assert path_run.output.trim_space() == os.join_path(os.real_path(root_dir), 'vlib') + '\n[]'
 		os.write_file('payload.txt', r'@VEXEROOT $unused \n')!
 		os.write_file(os.join_path(root_dir, 'embed.v'), r"println($embed_file('@VEXEROOT/payload.txt').to_string())")!
 		embed := os.exec([second, '-o', 'embedded', os.join_path(root_dir, 'embed.v')])
@@ -1185,6 +1357,822 @@ fn main() {
 			os.write_file(input, 'fn main() { ${invalid} }')!
 			build(input, program) or { continue }
 			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_interpolates_struct_fields_and_array_joins() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_interpolation_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'diagnostic')
+		source := r"module main
+
+const backends = ['c', 'fastc', 'arm64', 'amd64', 'wasm']
+
+struct Manifest {
+	id int
+	backend string
+	flags []string
+}
+
+fn main() {
+	path := 'v.mod'
+	m := Manifest{17, 'invalid', ['fast', 'safe']}
+	println('${path}: unknown backend `${m.backend}`; expected ${backends.join(', ')}')
+	println('${m.id}: ${m.flags.join(' + ')}')
+	arr := ['a', 'b', 'c']
+	println('${arr.join('')}/${arr.join('猫')}')
+}
+"
+		os.write_file(input, source)!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.split_into_lines() == [
+			'v.mod: unknown backend `invalid`; expected c, fastc, arm64, amd64, wasm',
+			'17: fast + safe',
+			'abc/a猫b猫c',
+		]
+		for invalid in ['m.unknown', "m.id.join('|')", 'backends.join()', 'backends.join(1)',
+			"arr.join('a', 'b')", "arr.join('|')extra"] {
+			os.write_file(input, source.replace("arr.join('猫')", invalid))!
+			build(input, program) or { continue }
+			assert false, 'accepted interpolation of ${invalid}'
+		}
+	}
+}
+
+fn test_metal_project_test_groups() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_groups_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'groups')
+		source := launcher_function('project_backend.v', 'project_test_runs')! + r"
+fn backend_option_given(args []string) bool {
+	return '-b' in args
+}
+
+fn project_backend(path string) string {
+	if path.starts_with('arm/') { return 'arm64' }
+	return ''
+}
+
+fn main() {
+	args := ['-prod', 'test', '-run-only', 'pattern', 'arm/a', 'plain', 'arm/b']
+	for run in project_test_runs(args, 1) {
+		println(run.join('|'))
+	}
+	for run in project_test_runs(['test', 'arm/a', 'arm/b'], 0) {
+		println(run.join('|'))
+	}
+	for run in project_test_runs(['-b', 'js', 'test', 'arm/a'], 2) {
+		println(run.join('|'))
+	}
+}
+"
+		os.write_file(input, source)!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.split_into_lines() == [
+			'-b|arm64|-prod|test|-run-only|pattern|arm/a|arm/b',
+			'-prod|test|-run-only|pattern|plain',
+			'-b|arm64|test|arm/a|arm/b',
+			'-b|js|test|arm/a',
+		]
+		os.write_file(input, r"module main
+
+fn main() {
+	names := ['one', 'two', 'one', '']
+	println(names.index('on' + 'e'))
+	println(names.index(''))
+	println(names.index('missing'))
+	println([]string{}.index('one'))
+	println('two' in names)
+	println('missing' !in names)
+	mut rows := [][]string{}
+	rows << []string{}
+	rows << ['base']
+	rows[0] << 'hi'
+	rows[1] << ['a', 'b']
+	rows[1] << rows[0]
+	println(rows[0].join('/'))
+	println(rows[1].join('/'))
+}
+")!
+		build(input, program)!
+		arrays := os.exec([program])
+		assert arrays.exit_code == 0, arrays.output
+		assert arrays.output == '0\n3\n-1\n-1\ntrue\ntrue\nhi\nbase/a/b/hi\n'
+		for invalid in [
+			"println(['a'].index(1))",
+			"println(['a'].index('a', 'b'))",
+			"rows := [['a']] rows[0] << 'b'",
+			"mut rows := [['a']] rows[0] << 42",
+			"mut names := ['a'] names[0] << 'b'",
+		] {
+			os.write_file(input, 'fn main() { ${invalid} }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_unicode_case_conversion() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_case_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'case')
+		obj := os.join_path(dir, 'case.o')
+		os.write_file(input, r"module main
+
+fn main() {
+	text := 'aZßΔǅẞ猫𐐨🙂'
+	println(text.to_upper())
+	println(text.to_lower())
+	println(text)
+	println(' AuF '.trim_space().to_lower() in ['auf', 'aus'])
+	println(''.to_upper().len)
+	println('İ'.to_lower() + 'ı'.to_upper())
+	println(`ǅ`.to_lower())
+	println(`ǆ`.to_upper())
+	println('Abcd'.to_lower().to_upper())
+}
+")!
+		mut batch := load_sources(input)!
+		object := compile(mut batch)!
+		assert batch.paths.len == 3
+		assert batch.paths[1].ends_with('rune_map.v')
+		assert batch.paths[2].ends_with('case.v')
+		os.write_file_array(obj, object)!
+		link_object(obj, program, [])!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'AZßΔǄẞ猫𐐀🙂\nazßδǆß猫𐐨🙂\naZßΔǅẞ猫𐐨🙂\ntrue\n0\niI\nǆ\nǄ\nABCD\n'
+		for invalid in ["'a'.to_lower(1)", "`a`.to_upper('x')", "['a'].to_lower()"] {
+			os.write_file(input, 'fn main() { println(${invalid}) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		os.mkdir(os.join_path(dir, 'os'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), "module os
+pub fn getenv(name string) string {
+	if name == 'VTOOLS_NO_CACHE' { return ' YeS ' }
+	return 'oFF'
+}
+")!
+		disabled := launcher_function('toolcache.v', 'tool_cache_is_disabled')!
+		verbose := launcher_function('toolcache.v', 'tool_cache_is_verbose')!
+		os.write_file(input, "module main
+import os
+const tool_cache_disable_env = 'VTOOLS_NO_CACHE'
+const tool_cache_verbose_env = 'VTOOLS_CACHE_VERBOSE'
+${disabled}
+${verbose}
+fn main() {
+	println(tool_cache_is_disabled())
+	println(tool_cache_is_verbose())
+}
+")!
+		build(input, program)!
+		check := os.exec([program])
+		assert check.exit_code == 0, check.output
+		assert check.output == 'true\nfalse\n'
+	}
+}
+
+fn test_metal_array_predicates() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_predicates_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'predicates')
+		os.write_file(input, r"module main
+fn inspect(n int) bool {
+	println(n)
+	return n == 2
+}
+fn numbers() []int {
+	println('numbers')
+	return [1, 2, 3]
+}
+fn main() {
+	missing := []int{}
+	println(missing.any(inspect(it)))
+	println(missing.all(inspect(it)))
+	println(numbers().any(inspect(it)))
+	println([2, 1, 3].all(inspect(it)))
+	args := ['-o', 'program', '-autofree']
+	println(args.any(it in ['-ownership', '--ownership', '-autofree']))
+	println(!args.any(it == 'none'))
+	println(args.all(it.len > 1 && it != ''))
+	println([1, 2].any(it == 2 && [3, 4].all(it > 1) && it == 2))
+	println('aZ'.bytes().all(it > 64))
+	println([1, 2, 3].any(true))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'false\ntrue\nnumbers\n1\n2\n3\ntrue\n2\n1\n3\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n'
+		for invalid in ['[1].any()', '[1].all(it)', '[1].any(true, false)',
+			'[1].any(it == 1) && it == 1'] {
+			os.write_file(input, 'fn main() { println(${invalid}) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		os.mkdir(os.join_path(dir, 'os'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), 'module os\npub fn abs_path(path string) string { return path }')!
+		check := launcher_function('v.v', 'ownership_bootstrap_can_use_current_compiler')!
+		os.write_file(input, "module main
+import os
+${check}
+fn ownership_compiler_bootstrap_input(args []string, root string) bool { return root == '/v' }
+fn main() {
+	println(ownership_bootstrap_can_use_current_compiler(['-autofree'], '/v'))
+	println(ownership_bootstrap_can_use_current_compiler(['-o', 'tool'], '/v'))
+	candidates := ['one', 'two']
+	defaults := ['two', 'three']
+	for candidate in defaults {
+		if !candidates.any(os.abs_path(it) == os.abs_path(candidate)) {
+			println(candidate)
+		}
+	}
+}
+")!
+		build(input, program)!
+		cache := os.exec([program])
+		assert cache.exit_code == 0, cache.output
+		assert cache.output == 'false\ntrue\nthree\n'
+	}
+}
+
+fn test_metal_array_filter() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_filter_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'filter')
+		os.write_file(input, r"module main
+
+fn keep(n int) bool {
+	println(n)
+	return n > 1
+}
+
+fn numbers() []int {
+	println('numbers')
+	return [2, 1, 3, 2]
+}
+
+fn main() {
+	empty := []int{}
+	println(empty.filter(keep(it)).len)
+	values := numbers().filter(keep(it))
+	println(values.len)
+	for n in values {
+		println(n)
+	}
+	println(values.filter(it > 3).len)
+	println(values.filter(it == 2).filter(it > 1).len)
+	println(values.filter(it > 1 && [1, 2].any(it == 1) && it == 3)[0])
+	println(['a', 'b', 'a'].filter(it == 'a').join('|'))
+	println('aZ'.bytes().filter(it > 90).hex())
+	fixed := [i32(-7), 0, 4]!
+	mut picked := fixed.filter(it != 0)
+	picked << i32(9)
+	println(picked[0])
+	println(picked[1])
+	println(picked[2])
+	source := [10, 20]
+	mut copied := source.filter(it > 0)
+	copied[0] = 1
+	println(source[0])
+	println(copied[0])
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '0\nnumbers\n2\n1\n3\n2\n3\n2\n3\n2\n0\n2\n3\na|a\n61\n-7\n4\n9\n10\n1\n'
+		for invalid in ['[1].filter().len', '[1].filter(it).len', '[1].filter(true, false).len',
+			'[1].filter(it == 1).len + it'] {
+			os.write_file(input, 'fn main() { println(${invalid}) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+
+		// Observe the actual stamp inputs before hashing.
+		os.mkdir(os.join_path(dir, 'os'))!
+		os.mkdir(os.join_path(dir, 'sha256'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), "module os
+pub fn ls(path string) ![]string {
+	if path == 'absent' { return error('missing') }
+	return ['z.vsh', 'other', 'm.vv', 'a.v', 'dir', 'a.v.tmp']
+}
+pub fn join_path(a string, b string) string { return a + '/' + b }
+pub fn is_dir(path string) bool { return path == 'src/other' || path == 'src/dir' }
+")!
+		os.write_file(os.join_path(dir, 'sha256', 'sha256.v'), 'module sha256\npub fn hexhash(s string) string { return s }')!
+		stamps := launcher_function('toolcache.v', 'dir_stamp')! +
+			launcher_function('toolcache.v', 'module_root_stamp')!
+		os.write_file(input, "module main
+import os
+import sha256
+${stamps}
+fn main() {
+	println(dir_stamp('src'))
+	println(module_root_stamp('src'))
+	println(dir_stamp('absent'))
+	println(module_root_stamp('absent'))
+}
+")!
+		build(input, program)!
+		cache := os.exec([program])
+		assert cache.exit_code == 0, cache.output
+		assert cache.output == 'a.v\nm.vv\nz.vsh\ndir\nother\nmissing\nmissing\n'
+	}
+}
+
+fn test_metal_leading_array_spread() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_array_spread_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'spread')
+		os.write_file(input, r"module main
+
+fn args() []string {
+	println('args')
+	return ['v', 'run']
+}
+
+fn flag(s string) string {
+	println(s)
+	return s
+}
+
+fn main() {
+	build_args := args()
+	cached_args := [...build_args, '-d', 'v_cached_tool']
+	println(cached_args.join(' '))
+	println(build_args.len)
+	mut copied := [...build_args]
+	copied[0] = 'other'
+	println(build_args[0])
+	println(copied[0])
+	println([...args(), flag('one'), flag('two')].join(','))
+	empty := []string{}
+	println([...empty, 'first'].join('!'))
+	filtered := [...cached_args.filter(it.len > 1), 'last']
+	println(filtered.join('|'))
+	numbers := [i32(-1), 2]!
+	mut more := [...numbers, i32(3)]
+	more << i32(4)
+	for n in more {
+		println(n)
+	}
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'args\nv run -d v_cached_tool\n2\nv\nother\nargs\none\ntwo\n' +
+			'v,run,one,two\nfirst\nrun|-d|v_cached_tool|last\n-1\n2\n3\n4\n'
+		for invalid in ['[...1]', "[...items, 'wrong']", '[...items, false]'] {
+			os.write_file(input, 'fn main() { items := [1, 2] println(${invalid}.len) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_string_ends_with() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_ends_with_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'suffix')
+		os.write_file(input, r"module main
+
+fn show(text string, suffix string) {
+	println(text.ends_with(suffix))
+}
+
+fn main() {
+	show('', '')
+	show('abc', '')
+	show('', 'abc')
+	show('ab', 'cab')
+	show('ab', 'ab')
+	show('a猫', '猫')
+	show('file.v.tmp', '.v')
+	show('test.v', 'T.v')
+	println(('abc' + 'de').ends_with('d' + 'e'))
+	println(['a.v', 'b.v'].all(it.ends_with('.v')))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'true\ntrue\nfalse\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\n'
+		for invalid in ["'a'.ends_with()", "'a'.ends_with(2)", "'a'.ends_with('a', 'b')",
+			"['a'].ends_with('a')"] {
+			os.write_file(input, 'fn main() { println(${invalid}) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		os.mkdir(os.join_path(dir, 'os'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), "module os
+pub fn ls(path string) ![]string {
+	if path == 'src/lib' { return ['item.v', 'item_test.v'] }
+	return ['.git', 'lib', 'tests', 'testdata', 'main.v', 'main_test.v', 'a']
+}
+pub fn is_dir(path string) bool { return path == 'src/lib' }
+pub fn join_path(a string, b string) string { return a + '/' + b }
+")!
+		collect := launcher_function('toolcache.v', 'collect_tool_key_sources')!
+		os.write_file(input, "module main
+import os
+${collect}
+fn main() {
+	mut files := []string{}
+	collect_tool_key_sources('src', mut files)
+	println(files.join('|'))
+}
+")!
+		build(input, program)!
+		files := os.exec([program])
+		assert files.exit_code == 0, files.output
+		assert files.output == 'src/lib/item.v|src/main.v|src/a\n'
+	}
+}
+
+fn test_metal_string_split() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'split')
+		os.write_file(input, r"module main
+
+fn show(s string, sep string) {
+	parts := s.split(sep)
+	println(parts.len)
+	println(parts.join('/'))
+}
+
+fn main() {
+	show('', '|')
+	show('a', 'abc')
+	show('|a||b|', '|')
+	show('aaaaa', 'aa')
+	show('a::b:', '::')
+	show('a猫b猫', '猫')
+	show('', '')
+	show('Aα猫🙂', '')
+	println('\xff\xc2a\xe0\x80\x80\xf4\x90\x80\x80'.split('').len)
+	text := 'a::b,c'
+	println(text.split(':' + ':')[1].split(',').join('|'))
+	println(text)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '1\n\n1\na\n5\n/a//b/\n3\n//a\n2\na/b:\n3\na/b/\n0\n\n4\nA/α/猫/🙂\n10\nb|c\na::b,c\n'
+		for invalid in ["'a'.split()", "'a'.split(2)", "'a'.split('a', 'b')", "['a'].split('|')"] {
+			os.write_file(input, 'fn main() { println(${invalid}.len) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		os.mkdir(os.join_path(dir, 'os'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), 'module os\npub fn real_path(path string) string { return path }')!
+		check := launcher_function('shared_test_compiler.v', 'shared_test_compiler_path_is_vlib')!
+		os.write_file(input, "module main
+import os
+${check}
+fn main() {
+	println(shared_test_compiler_path_is_vlib('@vlib|@vmodules', '/lib'))
+	println(shared_test_compiler_path_is_vlib('/lib', '/lib'))
+	println(shared_test_compiler_path_is_vlib('@vmodules|@vlib', '/lib'))
+	println(shared_test_compiler_path_is_vlib('@vlib|', '/lib'))
+	println(shared_test_compiler_path_is_vlib('', '/lib'))
+}
+")!
+		build(input, program)!
+		paths := os.exec([program])
+		assert paths.exit_code == 0, paths.output
+		assert paths.output == 'true\ntrue\nfalse\nfalse\nfalse\n'
+	}
+}
+
+fn test_metal_string_array_join_and_sort() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_string_array_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'string_array')
+		os.write_file(input, "module main
+
+fn glue(s string) string {
+	return s + '|'
+}
+
+fn paths(roots []string, sep string) string {
+	return '@vlib|' + roots.join(glue(sep))
+}
+
+fn order(mut items []string) {
+	items.sort()
+}
+
+fn main() {
+	mut roots := []string{}
+	roots.sort()
+	println(paths(roots, '-'))
+	roots << 'one'
+	roots.sort()
+	println(paths(roots, '-'))
+	roots << ''
+	roots << 'two'
+	println(paths(roots, '-'))
+	println(roots.join(''))
+	println(['', '猫', ''].join('é'))
+	println(['a', 'b'].join(['', ''].join('::')).len)
+	println(roots.len)
+	roots.sort()
+	println(roots.join('|'))
+	mut names := ['zz', 'aa', 'a', 'aa', 'z', '', 'é', '猫', 'aab']
+	order(mut names)
+	println(names.join(','))
+	names.sort()
+	println(names.join(','))
+}
+")!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.split_into_lines() == ['@vlib|', '@vlib|one', '@vlib|one-|-|two',
+			'onetwo', 'é猫é', '4', '3', '|one|two', ',a,aa,aa,aab,z,zz,é,猫',
+			',a,aa,aa,aab,z,zz,é,猫']
+		for invalid in ["a := ['x'] a.sort()", 'mut a := [1] a.sort()', "println(['a'].join(1))",
+			"println([1].join(','))", "println(['a'].join())", "println(['a'].join(',', '.'))"] {
+			os.write_file(input, 'fn main() { ${invalid} }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_or_block_statements() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_or_block_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'fallback')
+		os.write_file(input, r"module main
+
+fn find(ok bool) ?string {
+	if ok { return 'found' }
+	return none
+}
+
+fn read(n int) !int {
+	if n < 0 { return error_with_code('missing', 7) }
+	return n
+}
+
+fn nested(first bool, second bool) string {
+	return find(first) or {
+		find(second) or {
+			eprintln('no source 100%')
+			exit(3 + 4)
+		}
+	}
+}
+
+fn recovered(n int) int {
+	return 50 + read(n) or {
+		eprintln(err.msg())
+		return err.code() + 1
+	}
+}
+
+fn lookup(a []string, i int) string {
+	return a[i] or { return 'absent' }
+}
+
+fn maybe(n int) ?int {
+	return read(n) or { return none }
+}
+
+fn check(ok bool) {
+	value := find(ok) or { return }
+	println(value)
+}
+
+fn action(ok bool) ! {
+	if !ok { return error('bad') }
+}
+
+fn relay(n int) !int {
+	x := read(n) or { return err }
+	return x
+}
+
+fn main() {
+	read(-1) or { println(err.code() + 10) }
+	action(true) or { exit(99) }
+	action(false) or { eprintln('action ${err.msg()}') }
+	println(relay(-1) or { err.code() })
+	println('x=y=z'.all_after('='))
+	println(nested(true, false))
+	println(nested(false, true))
+	println(recovered(0))
+	println(recovered(-1))
+	println(lookup(['first'], 1))
+	println(lookup(['first'], 0))
+	println(maybe(-2) or { 21 })
+	println(maybe(0) or { 22 })
+	check(false)
+	check(true)
+	println(nested(false, false))
+}
+")!
+		build(input, program)!
+		mut child := os.new_process(program)
+		child.set_redirect_stdio()
+		child.run()
+		child.wait()
+		stdout := child.stdout_slurp()
+		stderr := child.stderr_slurp()
+		child.close()
+		assert child.code == 7
+		assert stdout == '17\n7\ny=z\nfound\nfound\n50\n8\nabsent\nfirst\n21\n0\nfound\n'
+		assert stderr == 'action bad\nmissing\nno source 100%\n'
+		for invalid in ['exit(true)', 'return true', 'return', 'eprintln(err.msg())', 'eprintln(1, 2)',
+			'exit(7) 42'] {
+			os.write_file(input, "fn get() !int { return error('missing') }
+fn choose() int { return get() or { ${invalid} } }
+fn main() { println(choose()) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid} in an or expression'
+		}
+	}
+}
+
+fn test_metal_guarded_return_in_void_fallback() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_guarded_return_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'guarded')
+		os.write_file(input, r"module main
+
+fn action(fail bool) ! {
+	if fail { return error('failed') }
+}
+
+fn explain(fail bool, report bool) []string {
+	action(fail) or {
+		if report {
+			return [err.msg()]
+		}
+	}
+	return []
+}
+
+fn describe(fail bool, quiet bool) string {
+	action(fail) or {
+		if quiet { return 'quiet' }
+		return err.msg()
+	}
+	return 'ok'
+}
+
+fn stop(report bool) {
+	action(true) or {
+		if report { return }
+	}
+	println('continue')
+}
+
+fn main() {
+	println(explain(false, true).len)
+	println(explain(true, false).len)
+	println(explain(true, true)[0])
+	println(describe(false, false))
+	println(describe(true, true))
+	println(describe(true, false))
+	stop(true)
+	stop(false)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '0\n0\nfailed\nok\nquiet\nfailed\ncontinue\n'
+		for invalid in ['if true { return false }', 'if 1 { return 1 }', 'if true { return [] }'] {
+			os.write_file(input, "fn action() ! { return error('failed') }
+fn check() int { action() or { ${invalid} } return 0 }
+fn main() { println(check()) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_cleanup_calls_in_or_blocks() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_cleanup_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'cleanup')
+		os.write_file(input, r"module main
+
+struct Stage {
+	path string
+}
+
+fn install(ok bool) ! {
+	if !ok { return error_with_code('install', 17) }
+}
+
+fn remove(path string) ! {
+	println(path)
+	return error('cleanup')
+}
+
+fn (s Stage) close() {
+	println(s.path)
+}
+
+fn publish(ok bool, path string) ! {
+	install(ok) or {
+		remove(path) or {}
+		return error('failed: ${err.msg()}')
+	}
+}
+
+fn number() !int {
+	return error_with_code('number', 8)
+}
+
+fn recover_number() int {
+	return 10 + number() or {
+		remove('retry') or { println(err.msg()) }
+		err.code()
+	}
+}
+
+fn finish() ! {
+	println('done')
+}
+
+fn main() {
+	publish(true, 'skipped') or { println('unexpected') }
+	publish(false, 'staged') or { println(err.msg()) }
+	println(recover_number())
+	s := Stage{path: 'closed'}
+	install(false) or {
+		remove('nested') or {
+			println(err.msg())
+			s.close()
+		}
+		println(err.code())
+		finish() or {}
+	}
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'staged\nfailed: install\nretry\ncleanup\n18\nnested\ncleanup\nclosed\n17\ndone\n'
+		for invalid in ['cleanup() or {}', 'cleanup()', '1 + cleanup() or {}',
+			'println(cleanup() or {})', 'return cleanup() or {}'] {
+			os.write_file(input, "fn cleanup() ! {}
+fn read() !int { return error('missing') }
+fn choose() int { return read() or { ${invalid} } }
+fn main() { println(choose()) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid} as an or value'
 		}
 	}
 }
@@ -2982,6 +3970,90 @@ fn main() {
 	}
 }
 
+fn test_metal_length_interpolation_and_byte_hex() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_lengths_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'lengths')
+		os.write_file(input, r"module main
+
+fn describe(name string, data []u8) string {
+	return '${name.len}:${name}:${data.len}:'.bytes().hex()
+}
+
+fn main() {
+	println(describe('é', []u8{}))
+	println(describe('', '123456789012'.bytes()))
+	println([u8(0), 15, 16, 175, 255].hex())
+	println([]u8{}.hex().len)
+	values := [1, 2, 3]
+	mut counts := map[string]int{}
+	counts['one'] = 1
+	println('length=${values.len},keys=${counts.len}')
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '323ac3a93a303a\n303a3a31323a\n000f10afff\n0\nlength=3,keys=1\n'
+		for invalid in [r"n := 1 println('${n.len}')", r"s := 'a' println('${s.len()}')",
+			'println([1].hex())', 'println([u8(1)].hex(1))'] {
+			os.write_file(input, 'fn main() { ${invalid} }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_interpolate_integers_and_replacements() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_interpolate_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'interpolate')
+		os.write_file(input, r"module main
+
+fn format_path(source_dir string, id int) string {
+	return 'alias=${source_dir.replace('\\', '/')}\nmodule backend\n${id}'
+}
+
+fn main() {
+	path := 'A\\B\\é'
+	println(format_path(path, -2147483648))
+	println(path)
+	n := i64(-9223372036854775807) - 1
+	m := u64(18446744073709551615)
+	b := i8(-128)
+	s := u16(65535)
+	println('${n}:${m}:${b}:${s}')
+	str := 'ababcab'
+	println('${str.replace('ab', '-')}:${str.replace(r'ab', '!')}:${str.len}')
+	zero := 0
+	println('${zero}')
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.split_into_lines() == ['alias=A/B/é', 'module backend', '-2147483648',
+			r'A\B\é', '-9223372036854775808:18446744073709551615:-128:65535', '--c-:!!c!:7', '0']
+		for invalid in [
+			r"println('${s.replace('', 'x')}')",
+			r"println('${s.replace('abc', 'x')}')",
+			r"println('${s.replace('a', 'bc')}')",
+			r"println('${s.replace(s, 'x')}')",
+			r"println('${s.replace('a', 'x').len}')",
+		] {
+			os.write_file(input, "fn main() { s := 'abc' ${invalid} }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_interpolation_preserves_later_declarations() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_nested_quotes_${os.getpid()}')
@@ -4622,7 +5694,7 @@ fn main() {
 			r"fn main() { println('\x00') }",
 			r"fn main() { println('\xg1') }",
 			r"fn main() { println('\x1') }",
-			r"fn main() { n := 1 println('${n}') }",
+			r"fn main() { n := 1 println('${n + 1}') }",
 		] {
 			os.write_file(input, 'module main\n' + make_key + invalid)!
 			build(input, program + '.o') or { continue }
@@ -4680,6 +5752,412 @@ fn main() { println(first) }')!
 				continue
 			}
 			assert false, 'expected ${expected}'
+		}
+	}
+}
+
+fn test_metal_interpolates_method_chains() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_method_interpolation_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'calls')
+		os.write_file(input, r"module main
+
+const sep = '\x1f'
+
+struct Stamp {
+	value int
+}
+
+struct Item {
+	stamp Stamp
+}
+
+fn make(n int) Stamp {
+	println(n)
+	return Stamp{value: n}
+}
+
+fn (s Stamp) next() Stamp {
+	return Stamp{value: s.value + 1}
+}
+
+fn (s Stamp) unix() i64 {
+	return i64(s.value)
+}
+
+fn (s Stamp) label(prefix string, suffix string) string {
+	return '${prefix}${s.value}${suffix}'
+}
+
+fn combine(a string, b string, c string) string {
+	return a + b + c
+}
+
+fn main() {
+	n := 17
+	i := Item{stamp: Stamp{value: n}}
+	end := '!'
+	parts := ['a', 'b']
+	println('t=${make(n).next().unix()}')
+	println('${i.stamp.next().value}:${i.stamp.label('id=', end)}')
+	println('${make(n).label('(', ')').len}')
+	println('${combine('ab', '\x43', r'd$')}')
+	println('${parts.join(sep)}:${parts.join(end)}')
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '17\nt=18\n18:id=17!\n17\n4\nabCd\$\na\x1fb:a!b\n'
+
+		os.mkdir(os.join_path(dir, 'os'))!
+		os.mkdir(os.join_path(dir, 'time'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), "module os
+@[params]
+pub struct MkdirParams {
+pub:
+	mode u32 = 0o777
+}
+pub fn dir(path string) string { return 'parent' }
+pub fn mkdir_all(path string, opts MkdirParams) ! {}
+pub fn cache_dir() string { return '' }
+pub fn home_dir() string { return '' }
+pub fn join_path(a string, b string) string { return a + '/' + b }
+pub fn is_link(path string) bool { return path != 'stale' }
+pub fn is_dir(path string) bool { return true }
+pub fn getpid() int { return 42 }
+pub fn rename(path string, dest string) ! {
+	if path != 'cache' { return error('denied') }
+	println(dest)
+}
+")!
+		os.write_file(os.join_path(dir, 'time', 'time.v'), 'module time
+pub struct Time {
+	unix i64
+}
+pub fn now() Time { return Time{unix: 1234} }
+pub fn (t Time) unix() i64 { return t.unix + 1 }
+fn (t Time) hidden() int { return 1 }
+')!
+		check := launcher_function('toolcache.v', 'prepare_default_tool_cache_root')!
+		os.write_file(input, "module main
+import os
+import time
+fn tool_cache_root_can_stage(path string) bool { return path != 'stale' }
+fn make_tool_cache_root_private(path string) {}
+fn tool_cache_parents_are_trusted(path string) bool { return true }
+fn tool_cache_parent_problems(path string) []string { return [] }
+fn tool_cache_is_verbose() bool { return false }
+${check}
+fn main() {
+	println(prepare_default_tool_cache_root('cache').len)
+	println(prepare_default_tool_cache_root('stale').len)
+	println(prepare_default_tool_cache_root('link')[0])
+}
+")!
+		build(input, program)!
+		cache := os.exec([program])
+		assert cache.exit_code == 0, cache.output
+		assert cache.output == 'cache.untrusted-1235-42\n0\n0\n' +
+			'it is a symbolic link, and it could not be moved aside: denied\n'
+
+		source := r"module main
+import time
+struct Counter {
+mut:
+	n int
+}
+fn (mut c Counter) change() int {
+	c.n = c.n + 1
+	return c.n
+}
+fn (c Counter) read() !int { return c.n }
+fn (c Counter) add(n int) int { return c.n + n }
+fn main() {
+	mut a := Counter{}
+	s := 'x'
+	n := 2
+	parts := ['one', 'two']
+	println('${a.add(n)}')
+}
+"
+		os.write_file(input, source)!
+		build(input, program)!
+		assert os.exec([program]).output == '2\n'
+		for invalid in ['time.now().hidden()', 'time.now().unix', 'time.now().unix(s)',
+			'time.now().missing()', 'a.change()', 'a.read()', "a.add('wrong')", 'a.add()', 'a.add(n, n)',
+			'a.add(n)extra', 'parts.join(n)', r"parts.join('\x00')", r"parts.join('\xzz')"] {
+			os.write_file(input, source.replace('a.add(n)', invalid))!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_interpolates_calls_with_local_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_interpolated_calls_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'calls')
+		os.write_file(input, r"module main
+
+fn trace(n int) int {
+	println(n)
+	return -n
+}
+
+fn label(s string, n int) string {
+	return '${s}.${n}'
+}
+
+fn bytes_of(s string) []u8 {
+	return s.bytes()
+}
+
+fn main() {
+	name := 'é'
+	first := 1
+	second := 2
+	data := [u8(0), 15, 128, 255]
+	println('a${trace(first)}b${trace(second)}c')
+	println('${label( name, second )}:${label(name,first).len}')
+	println('${data.hex()}:${bytes_of(name).hex()}')
+	empty := ''
+	println('[${bytes_of(empty).hex()}]')
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '1\n2\na-1b-2c\né.2:4\n000f80ff:c3a9\n[]\n'
+		os.mkdir(os.join_path(dir, 'os'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), "module os
+pub fn dir(path string) string { return path.all_before('/') }
+pub fn mkdir_all(path string) ! { return error('denied') }
+fn hidden(path string) string { return path }
+")!
+		os.write_file(input, r"module main
+import os
+
+fn problems(candidate string) []string {
+	os.mkdir_all(os.dir(candidate)) or {
+		return ['cannot create `${os.dir(candidate)}`: ${err.msg()}']
+	}
+	return []
+}
+
+fn main() {
+	println(problems('cache/tool')[0])
+}
+")!
+		build(input, program)!
+		failure := os.exec([program])
+		assert failure.exit_code == 0, failure.output
+		assert failure.output == 'cannot create `cache`: denied\n'
+		for invalid in ['os.hidden(s)', 'os.mkdir_all(s)', 'os.dir(n)', 'os.dir(missing)',
+			'os.dir(s, s)', 'os.dir(s).hex()', 'data.hex(n)', 'change(data)'] {
+			os.write_file(input, "module main
+import os
+fn change(mut x []u8) int { return x.len }
+fn main() {
+	s := 'path'
+	n := 1
+	data := s.bytes()
+	println('\${${invalid}}')
+}
+")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_named_params_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_named_params_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'named')
+		os.write_file(input, r"module main
+
+@[params]
+struct Options {
+	mode u32 = 0o777
+	title string = 'default'
+	quiet bool
+}
+
+@[params]
+struct Required {
+	count int @[required]
+}
+
+struct Printer {
+	id int
+}
+
+fn show(prefix string, opts Options) string {
+	if opts.quiet { return prefix }
+	return '${prefix}:${opts.title}:${opts.mode}'
+}
+
+fn (p Printer) add(opts Required) int {
+	return p.id + opts.count
+}
+
+fn main() {
+	p := Printer{id: 2}
+	println(show('empty'))
+	println(show('cache', mode: 0o700))
+	println(show('outer', title: show('inner', quiet: true), mode: 3))
+	println(p.add(count: 5))
+	println(p.add(count: p.add(count: 6)))
+	println(show('explicit', Options{title: 'x'}))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'empty:default:511\ncache:default:448\nouter:inner:3\n7\n10\nexplicit:x:511\n'
+
+		os.mkdir(os.join_path(dir, 'os'))!
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'os.v'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), 'module os\n' +
+			source_block(src, '@[params]\npub struct MkdirParams {')! + '
+pub fn is_dir(path string) bool { return false }
+pub fn dir(path string) string { return path }
+pub fn mkdir_all(path string, params MkdirParams) ! {}
+pub fn mkdir(path string, params MkdirParams) ! { println(params.mode) }
+@[params]
+pub struct Private {
+	hidden int
+}
+pub fn read(opts Private) int { return opts.hidden }
+')!
+		check := launcher_function('toolcache.v', 'tool_cache_candidate_problems')!
+		os.write_file(input, "module main
+import os
+fn prepare_default_tool_cache_root(path string) []string { return [] }
+fn directory_is_writable(path string) bool { return true }
+fn tool_cache_root_problem(path string) string { return '' }
+${check}
+fn main() {
+	println(tool_cache_candidate_problems('cache', false).len)
+}
+")!
+		build(input, program)!
+		cache := os.exec([program])
+		assert cache.exit_code == 0, cache.output
+		assert cache.output == '448\n0\n'
+
+		for invalid in ['os.read(hidden: 1)', 'with_options(a: 1, a: 2)', 'with_options(b: 1)',
+			'with_options(a: true)', 'with_options(other: 1)', 'plain(n: 1)', 'with_options(a: 1, 2)'] {
+			os.write_file(input, "module main
+import os
+@[params]
+struct Options {
+	a int @[required]
+	b int
+}
+fn with_options(o Options) int { return o.a }
+fn plain(n int) int { return n }
+fn main() { println(${invalid}) }
+")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_default_params_and_interpolated_calls() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_params_${os.getpid()}')
+		lib := os.join_path(dir, 'support')
+		os.mkdir_all(lib)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'options')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'os.v'))!
+		os.write_file(os.join_path(lib, 'support.v'), 'module support\n' +
+			source_block(src, '@[params]\npub struct MkdirParams {')! + "
+pub fn mode(path string, cfg MkdirParams) !int {
+	if path.len == 0 { return error('empty') }
+	return int(cfg.mode)
+}
+pub fn pid() int { return 72 }
+fn hidden() int { return 1 }
+")!
+		os.write_file(input, r"module main
+
+import support
+
+@[params]
+struct Options {
+	mode u32 = 0o777
+	overwrite bool = true
+}
+
+struct Writer {
+	n int
+}
+
+fn defaults(opts Options) int {
+	return int(opts.mode)
+}
+
+fn combine(id int, opts Options) int {
+	if !opts.overwrite {
+		return id
+	}
+	return id + int(opts.mode)
+}
+
+fn (w Writer) mode(opts Options) int {
+	return combine(w.n, opts)
+}
+
+fn label() string {
+	return 'stage'
+}
+
+fn token() int {
+	println('token')
+	return -7
+}
+
+fn main() {
+	println(support.mode(label()) or { -1 })
+	println('tmp.${support.pid()}')
+	w := Writer{n: 2}
+	println(defaults())
+	println(w.mode())
+	println(combine(defaults()))
+	println(combine(9, Options{overwrite: false}))
+	println('${label()}.${token()}.${label()}')
+}
+")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '511\ntmp.72\n511\n513\n1022\n9\ntoken\nstage.-7.stage\n'
+		for invalid in [
+			'struct Opts { n int } fn f(opts Opts) {} fn main() { f() }',
+			'@[params] struct Opts { n int @[required] } fn f(opts Opts) {} fn main() { f() }',
+			'@[params] struct Opts { n int } fn f(n int, opts Opts) {} fn main() { f() }',
+			r"fn f() !int { return 1 } fn main() { println('${f()}') }",
+			r"fn f(n int) int { return n } fn main() { println('${f()}') }",
+			r"import support
+fn main() { println('${support.hidden()}') }",
+		] {
+			os.write_file(input, 'module main\n' + invalid)!
+			build(dir, program) or { continue }
+			assert false, 'accepted ${invalid}'
 		}
 	}
 }
@@ -5516,6 +6994,82 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'false\nfalse\ntrue'
+	}
+}
+
+fn test_metal_mutable_reference_receiver() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_ref_receiver_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'receiver')
+		os.write_file(input, "module main
+
+struct Counter {
+mut:
+	n int
+	label string
+}
+
+fn create() &Counter {
+	return &Counter{n: 3, label: 'value'}
+}
+
+fn advance(mut item Counter, delta int) {
+	item.n = item.n + delta
+}
+
+fn (mut c Counter) step(delta int) !int {
+	before := c
+	advance(mut c, delta)
+	if delta < 0 {
+		return error('negative')
+	}
+	return before.n
+}
+
+fn (mut c Counter) nested(alias &Counter) int {
+	c.label = 'shared'
+	c.step(4) or { return -1 }
+	return alias.n
+}
+
+fn (mut c Counter) reset() {
+	c = Counter{n: 10, label: 'reset'}
+}
+
+fn main() {
+	mut p := create()
+	alias := p
+	saved := *p
+	println(p.nested(alias))
+	println(alias.label)
+	println(saved.n)
+	println(saved.label)
+	println(p.step(5) or { -1 })
+	println(alias.n)
+	println(p.step(-1) or { 0 })
+	println(alias.n)
+	alias.reset()
+	println(p.n)
+	println(alias.label)
+	mut ordinary := Counter{n: 2}
+	old := ordinary
+	println(ordinary.step(5) or { -1 })
+	println(ordinary.n)
+	println(old.n)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '7\nshared\n3\nvalue\n7\n12\n0\n11\n10\nreset\n2\n7\n2\n'
+		os.write_file(input, 'struct Counter { mut: n int }
+fn (mut c Counter) reset() { c.n = 0 }
+fn main() { p := Counter{} p.reset() }')!
+		build(input, program) or { return }
+		assert false, 'accepted immutable value receiver'
 	}
 }
 

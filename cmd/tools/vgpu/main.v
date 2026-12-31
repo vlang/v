@@ -3,6 +3,7 @@ module main
 import encoding.binary
 import os
 import v.pref
+import v.util.version
 
 // Bindings shared by the GPU passes, in device argument order.
 enum Buffer {
@@ -18,14 +19,16 @@ enum Buffer {
 const max_source = 32 * 1024 * 1024
 const max_functions = 65536
 const need_embed = u32(23)
+const need_revision = u32(24)
 
 struct Batch {
 mut:
-	paths   []string
-	bytes   []u8
-	offsets []u32
-	modules []u32
-	objects []string
+	paths    []string
+	bytes    []u8
+	offsets  []u32
+	modules  []u32
+	objects  []string
+	revision string = '?' // Unrequested. An empty revision denotes a source archive.
 }
 
 fn load_sources(path string) !Batch {
@@ -131,7 +134,13 @@ mut:
 
 fn compile(mut batch Batch) ![]u8 {
 	mut job := dispatch(batch)!
-	for job.state[0] == 16 || job.state[0] == need_embed {
+	for job.state[0] in [u32(16), need_embed, need_revision] {
+		if job.state[0] == need_revision {
+			hash := version.githash(@VMODROOT) or { '' }
+			batch.revision = if hash.bytes().all(it.is_hex_digit()) { hash } else { '' }
+			job = dispatch(batch)!
+			continue
+		}
 		// The device supplies the literal path span and a stable input tag.
 		if job.state[0] == need_embed {
 			start := job.state[1]
@@ -163,6 +172,12 @@ fn compile(mut batch Batch) ![]u8 {
 			start := binary.little_endian_u32_at(job.object, pos)
 			length := binary.little_endian_u32_at(job.object, pos + 4)
 			id := binary.little_endian_u32_at(job.object, pos + 8)
+			// A case conversion requests the builtin table and its V helpers together.
+			if length == 0 && count == 1 && id == source_size + 1 {
+				batch.append_file(os.join_path(@VMODROOT, 'vlib', 'builtin', 'rune_map.v'), id)!
+				batch.append_file(os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu', 'builtin', 'case.v'), id)!
+				continue
+			}
 			if id == 0 || id >= source_size || start >= source_size || length > source_size - start {
 				return error('invalid import span returned by GPU')
 			}

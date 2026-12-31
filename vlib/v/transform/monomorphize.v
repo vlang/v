@@ -4095,7 +4095,13 @@ fn (mut t Transformer) collect_generic_struct_spec_from_type(typ_id u32, module_
 	}
 	if !syntax.generic_app_valid() { return }
 	base_id := syntax.generic_app_base()
+	// The file that wrote the arguments gives their modules a name.
+	old_file := t.tc.cur_file
+	if file_name != '' {
+		t.tc.cur_file = file_name
+	}
 	args_source_ids := t.canonical_generic_specialization_args(syntax.generic_app_args())
+	t.tc.cur_file = old_file
 	for arg_source_id in args_source_ids {
 		t.collect_generic_struct_spec_from_type(arg_source_id, module_name, file_name, decls, mut specs)
 	}
@@ -5127,6 +5133,8 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	}
 	old_clone_var_types := t.var_types.clone()
 	old_clone_mut_param_values := t.mut_param_values.clone()
+	mut old_clone_pointer_value_rvalues := t.pointer_value_rvalues.move()
+	mut old_clone_fixed_array_value_rvalues := t.fixed_array_value_rvalues.move()
 	// The clone restores the bindings of an outer block at the end of an inner one.
 	undo_was_active := t.var_type_undo_active
 	undo_start := t.var_type_undo_log.len
@@ -5139,6 +5147,11 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	// binds it to `Concrete`, leaving the call-site type and the emitted
 	// specialization in disagreement.
 	t.reset_var_types()
+	// Clear caller/previous-specialization local storage marks too so cloning
+	// cannot mistake a genuine pointer local with the same name for heap storage.
+	t.mut_param_values = map[string]bool{}
+	t.pointer_value_rvalues = map[string]bool{}
+	t.fixed_array_value_rvalues = map[string]bool{}
 	for i in 0 .. decl.node.children_count {
 		param_child := t.a.child_node(&decl.node, i)
 		if int(param_child.kind) != 75 {
@@ -5277,6 +5290,8 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	t.collect_lowered_interface_boxed_types_range(specialization_nodes_start, t.a.nodes.len)
 	t.interface_boxed_types_frozen = was_boxed_types_frozen
 	t.mut_param_values = old_clone_mut_param_values.clone()
+	t.pointer_value_rvalues = old_clone_pointer_value_rvalues.move()
+	t.fixed_array_value_rvalues = old_clone_fixed_array_value_rvalues.move()
 	if check_fixture_semantics && t.tc.errors.len == concrete_error_count {
 		started := t.specialization_profile.start()
 		t.tc.check_concrete_fn_semantics(int(clone_id), decl.file, decl.module)
@@ -5608,6 +5623,8 @@ fn (mut t Transformer) generated_fn_body_call_names_filtered(root NodeId, candid
 	mut saved_vars := unsafe { t.var_types }
 	mut saved_var_indices := t.var_type_indices.move()
 	mut saved_mut_param_values := t.mut_param_values.move()
+	mut saved_pointer_value_rvalues := t.pointer_value_rvalues.move()
+	mut saved_fixed_array_value_rvalues := t.fixed_array_value_rvalues.move()
 	mut saved_fn_value_locals := t.fn_value_locals.move()
 	mut saved_fixed_array_param_values := t.fixed_array_param_values.move()
 	mut saved_interface_var_concrete_types := t.interface_var_concrete_types.move()
@@ -5618,6 +5635,8 @@ fn (mut t Transformer) generated_fn_body_call_names_filtered(root NodeId, candid
 	t.var_types = []VarTypeBinding{}
 	t.var_type_indices = map[string]int{}
 	t.mut_param_values = map[string]bool{}
+	t.pointer_value_rvalues = map[string]bool{}
+	t.fixed_array_value_rvalues = map[string]bool{}
 	t.seed_generated_fn_body_context(root)
 	// The filtered scan only declares or rebinds locals while it walks a body, so its
 	// scopes restore from the undo log. Queued nested specializations can run other
@@ -5634,6 +5653,8 @@ fn (mut t Transformer) generated_fn_body_call_names_filtered(root NodeId, candid
 	t.var_types = unsafe { saved_vars }
 	t.var_type_indices = saved_var_indices.move()
 	t.mut_param_values = saved_mut_param_values.move()
+	t.pointer_value_rvalues = saved_pointer_value_rvalues.move()
+	t.fixed_array_value_rvalues = saved_fixed_array_value_rvalues.move()
 	t.fn_value_locals = saved_fn_value_locals.move()
 	t.fixed_array_param_values = saved_fixed_array_param_values.move()
 	t.interface_var_concrete_types = saved_interface_var_concrete_types.move()
@@ -8665,7 +8686,8 @@ fn (mut t Transformer) unshadowed_generic_call_decl_key(id NodeId, node Node, ca
 			}
 		}
 		base := t.node_value(base_id)
-		if base.kind == .ident && t.ident_is_import_alias(base.value_text()) {
+		if base.kind == .ident && t.ident_is_import_alias(base.value_text())
+			&& !t.ident_has_value_type(base_id) {
 			mod_name := t.import_alias_module(base.value_text())
 			for candidate in ['${mod_name}.${callee.value_text()}',
 				'${base.value_text()}.${callee.value_text()}'] {
@@ -16953,6 +16975,14 @@ fn generic_fn_spec_key(decl_key string, args_ids []u32) GenericFnSpecKey {
 
 fn (t &Transformer) ident_is_import_alias(name string) bool {
 	return !isnil(t.tc) && (name in t.tc.imports || t.has_file_import(t.tc.cur_file, name))
+}
+
+// ident_has_value_type reports whether the checker found a value for the identifier `id`: a local
+// that hides the module of its name.
+fn (t &Transformer) ident_has_value_type(id NodeId) bool {
+	typ := t.tc.expr_type(id) or { return false }
+	name_id := t.semantic_type_name(typ)
+	return is_known_type(name_id) && name_id != flat.source_type_void
 }
 
 fn (t &Transformer) import_alias_module(name string) string {

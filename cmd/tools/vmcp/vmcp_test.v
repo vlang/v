@@ -799,6 +799,48 @@ fn test_veb_routes_reads_a_web_app() {
 	assert answer.contains('"/export.McpTool_name"'), answer
 }
 
+fn test_veb_routes_lists_every_method_of_one_handler() ! {
+	root := probe_root()!
+	path := os.join_path(root, 'main.v')
+	os.write_file(path, 'module main\n\nimport veb\n\nstruct App {}\nstruct Context {}\n\n' +
+		"@['/login'; get; post; trace]\npub fn (app &App) login(mut ctx Context) veb.Result {\n\treturn ctx.text('login')\n}\n")!
+	routes := veb_routes(path)
+	assert routes.len == 3
+	assert routes[0].method == 'get'
+	assert routes[1].method == 'post'
+	assert routes[2].method == 'trace'
+	assert routes[2].path == '/login'
+	assert routes[0].path == '/login'
+	assert routes[1].path == '/login'
+	assert routes[0].handler == 'App.login'
+	assert routes[1].handler == 'App.login'
+	assert routes[2].handler == 'App.login'
+	assert routes[0].line == routes[1].line
+}
+
+fn test_veb_routes_keeps_same_name_handlers_on_different_controllers() {
+	ws := probe_workspace()
+	source := 'module main\n\nimport veb\n\npub struct App {}\n\n' +
+		'pub struct Admin {}\n\n' +
+		'pub struct Context {}\n\n' +
+		"@['/'; get]\npub fn (mut app App) index(mut ctx Context) veb.Result {\n\treturn ctx.text('home')\n}\n\n" +
+		"@['/save'; post]\npub fn (mut admin Admin) index(mut ctx Context) veb.Result {\n\treturn ctx.text('saved')\n}\n\n" +
+		'fn main() {\n\tmut app := &App{}\n\tveb.run[App, Context](mut app, 8080)\n}\n'
+	os.write_file(probe_path('main.v'), source)!
+	answer := call_tool_on(ws, 'v_veb_routes', '{}')
+	data := json.decode[map[string]json.Any](answer)!
+	routes := data['routes']!.as_array()
+	assert routes.len == 2, answer
+	first := routes[0].as_map()
+	assert first['method']!.str() == 'get', answer
+	assert first['path']!.str() == '/', answer
+	assert first['handler']!.str() == 'App.index', answer
+	second := routes[1].as_map()
+	assert second['method']!.str() == 'post', answer
+	assert second['path']!.str() == '/save', answer
+	assert second['handler']!.str() == 'Admin.index', answer
+}
+
 fn test_veb_routes_ignores_a_plain_main() {
 	answer := call_tool('v_veb_routes', '{}')
 	assert answer.contains('"routes"'), answer
@@ -1427,7 +1469,69 @@ fn test_skill_status_reports_the_bundled_catalog() {
 	assert 'bundled_dir' in parsed, answer
 	assert 'project_dir' in parsed, answer
 	assert 'global_dir' in parsed, answer
+	assert 'out_of_date' in parsed, answer
+	assert 'project_out_of_date' in parsed, answer
+	assert 'global_out_of_date' in parsed, answer
 	assert (parsed['skills'] or { []json.Any{} }) is []json.Any, answer
+}
+
+fn test_skill_status_reports_out_of_date_global_skills() {
+	ws := probe_workspace()
+	catalog := skills.catalog(ws.vroot)
+	assert catalog.len > 0, 'expected bundled skills'
+	skill := catalog[0]
+
+	old_home := os.getenv_opt('HOME')
+	old_userprofile := os.getenv_opt('USERPROFILE')
+	fake_home := os.join_path(os.vtmp_dir(), 'v_vmcp_global_skills_${os.getpid()}')
+	os.rmdir_all(fake_home) or {}
+	os.mkdir_all(fake_home)!
+	os.setenv('HOME', fake_home, true)
+	os.setenv('USERPROFILE', fake_home, true)
+	defer {
+		if val := old_home {
+			os.setenv('HOME', val, true)
+		} else {
+			os.unsetenv('HOME')
+		}
+		if val := old_userprofile {
+			os.setenv('USERPROFILE', val, true)
+		} else {
+			os.unsetenv('USERPROFILE')
+		}
+		os.rmdir_all(fake_home) or {}
+	}
+
+	global_dir := skills.target_dir(.home_dir, '')
+	os.mkdir_all(global_dir)!
+	skills.install(skill, global_dir, skills.InstallOptions{})!
+	entry_path := os.join_path(global_dir, skill.name, skills.entry_file)
+	os.write_file(entry_path, os.read_file(entry_path)! + '\n<!-- modified -->\n')!
+
+	answer := skill_status(ws)
+	parsed := json.decode[map[string]json.Any](answer) or {
+		panic('the skill status did not render: ' + answer)
+	}
+	out_of_date := parsed['out_of_date']!.as_array().map(it.str())
+	project_out_of_date := parsed['project_out_of_date']!.as_array().map(it.str())
+	global_out_of_date := parsed['global_out_of_date']!.as_array().map(it.str())
+	assert skill.name in out_of_date, answer
+	assert skill.name in global_out_of_date, answer
+	assert skill.name !in project_out_of_date, answer
+
+	mut found := false
+	for item in parsed['skills']!.as_array() {
+		entry := item.as_map()
+		if entry['name']!.str() != skill.name {
+			continue
+		}
+		found = true
+		assert entry['in_global']!.bool(), answer
+		assert entry['out_of_date']!.bool(), answer
+		assert entry['global_out_of_date']!.bool(), answer
+		assert !entry['project_out_of_date']!.bool(), answer
+	}
+	assert found, 'skill ${skill.name} not found in status: ${answer}'
 }
 
 // replace_all substitutes every occurrence, which is what reading a rendered tab
@@ -3006,6 +3110,8 @@ fn test_v_verify_validates_version_paths_and_requirements() {
 	os.write_file(probe_path('guard.v'), 'module main\nfn f(x int) int { return x }')!
 	missing := call_tool_on(ws, 'v_verify', '{"path":"guard.v","against":"missing_old.v"}')
 	assert missing.contains('workspace file'), missing
+	no_baseline := call_tool_on(ws, 'v_verify', '{"path":"guard.v","preserve_contracts":true}')
+	assert no_baseline.contains('preserve_contracts requires against'), no_baseline
 	invalid := call_tool_on(ws, 'v_verify', '{"path":"guard.v","require":"--repair"}')
 	assert invalid.contains('invalid verification requirements'), invalid
 	if solver_path() == '' { return }

@@ -5,7 +5,8 @@ struct State {
 struct Token {
     uint start, end, kind;
 };
-enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, EmbedsRecord = 32, NoInit = 64, Disabled = 128 };
+// Structs reuse the variadic function bit for @[params].
+enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, ParamsStruct = PointerVarargs, EmbedsRecord = 32, NoInit = 64, Disabled = 128 };
 // AArch64 scaled loads address 4096 words of eight bytes each. Each
 // initializer needs a value and a state word relative to x28.
 enum { MaxStartup = 2048 };
@@ -191,11 +192,14 @@ GPU bool tokenize(Input b, uint begin, uint end) {
 }
 
 // Keep the comparison loop out of the many keyword sites in the Metal kernels.
-GPU_NOINLINE bool word(Input b, uint i, LITERAL const char *s) {
-    Token t = b.tokens[i];
+GPU bool token_word(Input b, Token t, LITERAL const char *s) {
     for (uint p = t.start; p < t.end; p++, s++)
         if (!*s || *s != b.src[p]) return false;
     return !*s;
+}
+
+GPU_NOINLINE bool word(Input b, uint i, LITERAL const char *s) {
+    return token_word(b, b.tokens[i], s);
 }
 
 GPU uint type_predicate(Input b, uint caller, uint name, LOCAL uint &cursor, LOCAL bool &enabled);
@@ -321,7 +325,7 @@ GPU void lex(Input b, uint begin, uint end) {
     for (uint j = 0; j < 4; j++) t[out+j] = Token{end, end, Eof};
 }
 
-GPU bool same_name(Input b, Token a, uint j) {
+GPU_NOINLINE bool same_name(Input b, Token a, uint j) {
     Token z = b.tokens[j];
     if (a.end - a.start != z.end - z.start) return false;
     for (uint p = 0; p < a.end - a.start; p++)
@@ -349,7 +353,7 @@ GPU uint file_tag(Input b, uint file) {
 // Opaque inputs carry the requesting '$' token instead of a module ID.
 // A paired .c.v input points to the earlier .v file instead of a module.
 // Both file indices and token indices fit below bit 29 (32 MiB input cap).
-enum { EmbedTag = 0x40000000u, PairedTag = 0x20000000u, NeedEmbed = 23 };
+enum { EmbedTag = 0x40000000u, PairedTag = 0x20000000u, NeedEmbed = 23, NeedRevision = 24, NeedCase = 25 };
 GPU uint file_module(Input b, uint file) {
     uint tag = file_tag(b, file);
     if (tag & PairedTag) return file_tag(b, tag & (PairedTag-1));
@@ -801,7 +805,8 @@ GPU LITERAL const char *arithmetic_method(uint op) {
     }
 }
 
-GPU uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const char *method = nullptr) {
+// Share the hash and probe loops across identifier and method lookups.
+GPU_NOINLINE uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const char *method = nullptr) {
     uint hash = external ? ~0u : mod;
     if (method) {
         for (uint p = 0; method[p]; p++) hash = (hash ^ method[p]) * 16777619u;
@@ -1783,17 +1788,20 @@ GPU_NOINLINE bool rusage_layout(Input b, uint ref) {
 enum { MaxFields = 4096, EmbeddedOffset = MaxFields, UnionOffset = 2 * MaxFields, RequiredFieldBits = 64 };
 // Positional literals index fields by ordinal instead of a name token.
 enum { PositionalField = 1u << 31 };
-GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offset, bool writing) {
+GPU_NOINLINE uint direct_field(Input b, Function f, Token name, LOCAL uint &offset, bool writing,
+                               bool public_only = false) {
     uint i = f.body;
-    bool writable = false;
+    bool writable = false, visible = false;
     for (offset = 0; i < f.end; offset++) {
+        uint section = i;
         writable = field_section(b, i, writable);
+        if (public_only && section != i) visible = word(b, section, "pub");
         uint key = i;
         if (offset || !(f.attributes & EmbedsRecord)) i++;
         uint value = record_field_type(b, f, i);
         i = after_field(b, field_default(b, i, value));
-        if (name & PositionalField ? (name & ~PositionalField) == offset : same(b, key, name))
-            return writing && !writable ? Void : value;
+        if (name.kind == PositionalField ? name.start == offset : same_name(b, name, key))
+            return (writing && !writable) || (public_only && !visible) ? Void : value;
     }
     return Void;
 }
@@ -1805,12 +1813,13 @@ GPU_NOINLINE uint field_type(Input b, uint type, uint name, LOCAL uint &offset, 
     }
     if (type < Record || type >= ArrayUnit) return Void;
     Function f = b.functions[record_origin(b, record_id(type))];
-    uint value = direct_field(b, f, name, offset, writing);
+    Token field = name & PositionalField ? Token{name & ~PositionalField, 0, PositionalField} : b.tokens[name];
+    uint value = direct_field(b, f, field, offset, writing);
     if (value && f.kind == UnionDecl) offset = UnionOffset;
     if (value || writing || !(f.attributes & EmbedsRecord)) return value;
     uint i = f.body;
     uint inner = read_type(b, i, false, f.file);
-    value = direct_field(b, b.functions[record_origin(b, record_id(inner))], name, offset, false);
+    value = direct_field(b, b.functions[record_origin(b, record_id(inner))], field, offset, false);
     offset += EmbeddedOffset;
     return value;
 }
@@ -2629,10 +2638,12 @@ GPU_NOINLINE void specialize_calls(Input b, uint templates) {
     }
 }
 
-// Return the final token of the supported compile-time path expression.
-GPU uint root_path_end(Input b, uint i) {
+// Return the final token of the supported compile-time string expression.
+GPU uint compiler_string_end(Input b, uint i) {
     GLOBAL Token *t = b.tokens;
-    if (t[i].kind != '@' || !word(b, i+1, "VEXEROOT")) return 0;
+    if (t[i].kind != '@') return 0;
+    if (word(b, i+1, "VCURRENTHASH")) return i+1;
+    if (!word(b, i+1, "VEXEROOT")) return 0;
     return t[i+2].kind == '+' && t[i+3].kind == StringLit ? i+3 : i+1;
 }
 
@@ -3094,10 +3105,14 @@ GPU void index_program(Input b) {
                 }
                 i = attr+1;
             }
+            bool params = false;
             // Struct constructors already allocate process-lifetime heap storage.
             if (t[i].kind == '@' && t[i+1].kind == '[' && t[i+3].kind == ']' &&
                 (word(b, i+2, "params") || word(b, i+2, "heap")) &&
-                word(b, i+4+uint(word(b, i+4, "pub")), "struct")) i += 4;
+                word(b, i+4+uint(word(b, i+4, "pub")), "struct")) {
+                params = word(b, i+2, "params");
+                i += 4;
+            }
             if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "c_extern")) {
                 uint end = i+3;
                 if (t[end].kind == ';' && word(b, end+1, "markused")) end += 2;
@@ -3359,6 +3374,7 @@ GPU void index_program(Input b) {
                 if (slot == table_size(b)) return fail(b, i, 11);
                 if (record_decl(f.kind)) {
                     if (noinit) f.attributes |= NoInit;
+                    if (params) f.attributes |= ParamsStruct;
                     if (!b.object[slot]) return fail(b, i, 3);
                     uint index = b.object[slot]-1;
                     if (b.functions[index].kind == RecordTemplate) {
@@ -3442,7 +3458,7 @@ GPU void index_program(Input b) {
                         f.kind = StartupDecl;
                         i += 6;
                     } else if (!storage && t[i].kind == '@') {
-                        uint last = root_path_end(b, i);
+                        uint last = compiler_string_end(b, i);
                         if (!last) return fail(b, i, 18);
                         f.result = Str;
                         i = last;

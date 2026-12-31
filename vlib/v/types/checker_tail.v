@@ -19293,6 +19293,9 @@ fn (mut tc TypeChecker) array_map_return_elem_type(node flat.Node) Type {
 		}
 	}
 	if elem_type is Void || elem_type is Unknown {
+		if elem_type is Unknown && elem_type.placeholder != 0 {
+			return elem_type
+		}
 		return builtin_void_type
 	}
 	return elem_type

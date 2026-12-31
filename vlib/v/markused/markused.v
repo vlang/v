@@ -103,7 +103,19 @@ pub fn seeded_fn_names() []string {
 	names << map_snapshot_runtime_helpers
 	names << string_method_runtime_helpers
 	names << single_runtime_helpers
-	return names
+	// Dedupe: several seed lists share entries (e.g. map.free / map__free appear in
+	// both ownership_runtime_seeds and map_snapshot_runtime_helpers). Keeping them
+	// once avoids redundant enqueue work; enqueue() would skip them anyway.
+	mut seen := map[string]bool{}
+	mut unique := []string{cap: names.len}
+	for name in names {
+		if name in seen {
+			continue
+		}
+		seen[name] = true
+		unique << name
+	}
+	return unique
 }
 
 // mark_used updates mark used state for markused.
@@ -405,6 +417,9 @@ fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker) MarkusedDecl
 		}
 		if node.kind == .module_decl {
 			cur_module = node.value
+			if cur_import_context < result.import_contexts.len {
+				markused_name_own_module(a, cur_module, mut result.import_contexts[cur_import_context])
+			}
 			continue
 		}
 		if node.kind == .import_decl {
@@ -2580,6 +2595,7 @@ fn enqueue_initializer_calls(a &flat.FlatAst, collector CallCollector, fn_decls 
 			}
 			.module_decl {
 				cur_module = node.value
+				markused_name_own_module(a, cur_module, mut imports)
 			}
 			.import_decl {
 				imports[node.typ_text()] = node.value
@@ -2906,9 +2922,20 @@ fn markused_top_level_file_imports(a &flat.FlatAst, file_node flat.Node) map[str
 		child := a.child_node(&file_node, i)
 		if child.kind == .import_decl {
 			imports[child.typ_text()] = child.value
+		} else if child.kind == .module_decl {
+			markused_name_own_module(a, child.value, mut imports)
 		}
 	}
 	return imports
+}
+
+// markused_name_own_module adds the last name of the module of a file to its imports, when an
+// import of another file has that name too. The own imports of the file replace it.
+fn markused_name_own_module(a &flat.FlatAst, module_name string, mut imports map[string]string) {
+	short := module_name.all_after_last('.')
+	if a.shared_import_names[short] {
+		imports[short] = module_name
+	}
 }
 
 fn markused_is_top_level_stmt(node flat.Node) bool {
@@ -3097,6 +3124,9 @@ fn build_prepared_markused_declarations(a &flat.FlatAst, tc &types.TypeChecker) 
 		}
 		if node.kind == .module_decl {
 			cur_module = node.value
+			if cur_import_context < result.import_contexts.len {
+				markused_name_own_module(a, cur_module, mut result.import_contexts[cur_import_context])
+			}
 			continue
 		}
 		if node.kind == .import_decl {
@@ -4050,6 +4080,9 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 			}
 			.module_decl {
 				cur_module = node.value
+				if imports_owned {
+					markused_name_own_module(a, cur_module, mut imports)
+				}
 			}
 			.import_decl {
 				// Reached bodies only read their file's imports. Clone lazily for
@@ -5602,6 +5635,7 @@ fn (c &CallCollector) emitted_type_declarations_use_generics() bool {
 			}
 			.module_decl {
 				cur_module = node.value
+				markused_name_own_module(c.a, cur_module, mut imports)
 			}
 			.import_decl {
 				imports[node.typ_text()] = node.value

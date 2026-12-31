@@ -1141,6 +1141,64 @@ pub fn declared_module_in_source(content string) string {
 	return ''
 }
 
+// own_name_import_in_source returns the path of the import that takes the name of the
+// module `name` in the source text `content` of one of its files: `lib.zone` for
+// `import lib.zone` and `lib.other` for `import lib.other as zone` in `module zone`. It
+// returns an empty string when there is none. Imports come before every other
+// declaration, so the scan ends at the first one.
+@[direct_array_access]
+pub fn own_name_import_in_source(content string, name string) string {
+	if name.len == 0 || name == 'main' {
+		return ''
+	}
+	mut in_block_comment := false
+	mut line_start := 0
+	for line_start < content.len {
+		mut line_end := line_start
+		for line_end < content.len && content[line_end] != `\n` {
+			line_end++
+		}
+		for line_start < line_end && content[line_start] in [` `, `\t`] {
+			line_start++
+		}
+		// Most lines are only compared: do not copy them.
+		line := unsafe { content.substr_unsafe(line_start, line_end) }
+		line_start = line_end + 1
+		if in_block_comment || line.starts_with('/*') {
+			in_block_comment = !line.contains('*/')
+			continue
+		}
+		if !line.starts_with('import ') && !line.starts_with('import\t') {
+			if own_name_import_scan_ends(line) {
+				break
+			}
+			continue
+		}
+		// trim_space also drops the carriage return of a file with Windows line endings.
+		words := line[7..].trim_space().all_before('//').all_before('/*').all_before('{').fields()
+		if words.len == 0 || words[0] == name {
+			continue
+		}
+		alias := if words.len > 2 && words[1] == 'as' {
+			words[2]
+		} else {
+			words[0].all_after_last('.')
+		}
+		if alias == name {
+			return words[0]
+		}
+	}
+	return ''
+}
+
+// own_name_import_scan_ends reports whether `line` starts a declaration that no import follows.
+fn own_name_import_scan_ends(line string) bool {
+	return line.starts_with('pub ') || line.starts_with('fn ') || line.starts_with('const ')
+		|| line.starts_with('struct ') || line.starts_with('type ') || line.starts_with('enum ')
+		|| line.starts_with('interface ') || line.starts_with('union ')
+		|| line.starts_with('__global')
+}
+
 // vlib_module_path maps an import name to its directory below vlib.
 fn vlib_module_path(mod string) string {
 	return mod.replace('.', os.path_separator)

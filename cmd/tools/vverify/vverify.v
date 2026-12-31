@@ -42,6 +42,7 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	build := fp.string('build', 0, '', 'build a new executable from the checked snapshot after a complete proof run')
 	repair := fp.string('repair', 0, '', 'write a verified copy with proof-hole and loop repairs to a new V file')
 	infer_contracts := fp.bool('infer-contracts', 0, false, 'preview checked contract edits for --only NAME')
+	report.preserve_contracts = fp.bool('preserve-contracts', 0, false, 'check input and result contract compatibility with --against')
 	report.against = fp.string('against', 0, '', 'compare --only NAME with its implementation in a previous source file')
 	report.agent = fp.bool('agent', 0, false, 'return a JSON proof report with unresolved goals and their context')
 	emit_certificate := fp.string('emit-certificate', 0, '', 'write a certificate for finite proofs or bitwise equivalence')
@@ -165,13 +166,14 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	}
 	report.collect_repairs = repair != ''
 	program := verify.generate_selected(project.sources, int(sizeof(int)) * 8,
-		against:         previous
-		infer_contracts: infer_contracts
-		only:            report.only
-		equivalent:      report.equivalent
-		with_context:    report.agent || report.collect_repairs
-		requirements:    report.requirements
-		replay:          report.collect_tests
+		against:            previous
+		preserve_contracts: report.preserve_contracts
+		infer_contracts:    infer_contracts
+		only:               report.only
+		equivalent:         report.equivalent
+		with_context:       report.agent || report.collect_repairs
+		requirements:       report.requirements
+		replay:             report.collect_tests
 	) or {
 		return report.invalid('${err}')
 	}
@@ -324,6 +326,7 @@ struct VerificationReport {
 mut:
 	agent               bool
 	against             string
+	preserve_contracts  bool
 	collect_repairs     bool @[skip]
 	edits               []verify.SourceEdit
 	edits_verified      bool

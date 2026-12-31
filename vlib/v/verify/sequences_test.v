@@ -6405,6 +6405,102 @@ fn effects() {
 	}
 }
 
+fn test_exposed_array_header_keeps_the_written_length() ! {
+	config := sequence_solver() or { return }
+	source := 'fn shorten(n int) {
+	mut a := [3, 7, 11, 13]
+	if n <= 0 || n > a.len { return }
+	mut b := unsafe { a[..] }
+	ptr := &a
+	unsafe { a.len = n }
+	assert a.len == n && b.len == 4
+	_ = a[n - 1]
+	a.pop()
+	assert a.len == n - 1
+}
+fn view() {
+	mut a := [3, 7, 11, 13]
+	mut b := unsafe { a[1..] }
+	ptr := &b
+	unsafe {
+		b.len -= 2
+		b.len++
+		b.len--
+		b.len += 1
+	}
+	assert b.len == 2 && a.len == 4
+	b.pop_left()
+	assert b.len == 1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('header_length.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 4
+		assert program.obligations.count(it.description.starts_with('length is not negative:')) == 5
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 2
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_exposed_array_length_writes_check_the_new_bounds() ! {
+	config := sequence_solver() or { return }
+	source := 'fn shortened() {
+	mut a := [3, 7, 11]
+	mut b := unsafe { a[..] }
+	ptr := &a
+	unsafe { a.len-- }
+	_ = a[2]
+}
+fn empty() {
+	mut a := [3, 7]
+	mut b := unsafe { a[1..] }
+	ptr := &b
+	unsafe { b.len = 0 }
+	b.pop_left()
+}
+fn negative() {
+	mut a := [3, 7]
+	mut b := unsafe { a[..] }
+	ptr := &a
+	unsafe { a.len -= 3 }
+}
+fn stale() {
+	mut a := [3, 7]
+	mut b := unsafe { a[..] }
+	ptr := &a
+	unsafe { a.len = 1 }
+	assert ptr.len == 2
+}
+fn observed() {
+	mut a := [3, 7]
+	ptr := &a
+	before := ptr.len
+	a.pop()
+	assert a.len == 1
+	assert ptr.len == before
+}'
+	for bits in [32, 64] {
+		program := generate_partial('header_bounds.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description}'
+			}
+		}
+		failures.sort()
+		assert failures == ['empty array is not empty: b.pop_left()',
+			'negative length is not negative: a.len -= 3',
+			'observed assertion: assert ptr.len == before', 'shortened element index is in bounds: a[2]',
+			'stale assertion: assert ptr.len == 2'], failures.str()
+	}
+}
+
 fn test_saved_dynamic_array_slices_across_appends() ! {
 	config := sequence_solver() or { return }
 	source := 'fn full() {

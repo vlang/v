@@ -5714,7 +5714,7 @@ fn (mut g FlatGen) write_type_declaration_block(fn_code string, const_code strin
 }
 
 fn (mut g FlatGen) gen_vgc_global_array_roots() {
-	if 'vgc' !in g.compile_defines {
+	if !g.uses_gc(.vgc) {
 		return
 	}
 	g.writeln('void v_vgc_mark_global_arrays(void) {')
@@ -5761,7 +5761,7 @@ fn (mut g FlatGen) gen_vinit() {
 	if needs_gc_init {
 		g.writeln('\tgc_runtime_init();')
 	}
-	if 'gcboehm' in g.compile_defines {
+	if g.uses_gc(.boehm) {
 		g.writeln('#if (defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)) && defined(GC_THREADS)')
 		g.writeln('\tGC_allow_register_threads();')
 		g.writeln('#endif')
@@ -16996,7 +16996,7 @@ fn (g &FlatGen) const_ref_name_from_node(node &flat.Node) string {
 			mut resolved_base := base.value
 			if module_name := g.import_alias_module_for_file(base.value, g.node_source_file(node)) {
 				resolved_base = module_name
-			} else if module_name := g.selector_base_module_for_member(base.value, node.value) {
+			} else if module_name := g.selector_base_module_for_member(base.value, node.value, node) {
 				resolved_base = module_name
 			}
 			return g.const_ref_name('${resolved_base}.${node.value}')
@@ -17071,11 +17071,16 @@ fn (g &FlatGen) const_ref_name_from_node_cached_for_collect(node flat.Node, uniq
 			|| g.current_module_global_type_for_ident(base.value) != none {
 			return ''
 		}
-		cache_key := '${g.tc.cur_file}|${g.tc.cur_module}|selector|${base.value}|${node.value}'
+		file := if selector_base_names_module(base.value, g.tc.cur_module) {
+			g.node_source_file(&node)
+		} else {
+			g.tc.cur_file
+		}
+		cache_key := '${file}|${g.tc.cur_module}|selector|${base.value}|${node.value}'
 		if cached := cache[cache_key] {
 			return cached
 		}
-		resolved_base := g.selector_base_module_for_member(base.value, node.value) or {
+		resolved_base := g.selector_base_module_for_member(base.value, node.value, &node) or {
 			base.value
 		}
 		const_name := g.const_ref_name('${resolved_base}.${node.value}')
@@ -19880,7 +19885,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 						return
 					}
 				}
-				if storage := g.current_module_selector_const_name(base.value, node.value) {
+				if storage := g.current_module_selector_const_name(base.value, node.value, node) {
 					g.write(g.const_ident_c_name(storage))
 					return
 				}
@@ -20143,8 +20148,8 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 				g.write(g.field_c_name(base_type0, node.value))
 			} else if base.kind == .ident && !g.selector_base_is_local_value(base.value)
 				&& g.global_type_for_ident(base.value) == none
-				&& g.selector_base_is_module(base.value, node.value) {
-				mod := g.selector_base_module_for_member(base.value, node.value) or { '' }
+				&& g.selector_base_is_module(base.value, node.value, node) {
+				mod := g.selector_base_module_for_member(base.value, node.value, node) or { '' }
 				short_mod := if mod.contains('.') {
 					mod.all_after_last('.')
 				} else {
@@ -22087,7 +22092,7 @@ fn (g &FlatGen) is_module_qualified_enum(base flat.Node) bool {
 fn (g &FlatGen) allows_coroutine_spawns() bool {
 	return !g.uses_recover && 'is_coroutine' in g.compile_defines
 		&& !g.uses_scoped_arena && 'builtin_arena' !in g.compile_defines
-		&& 'prealloc' !in g.compile_defines
+		&& !g.uses_gc(.prealloc)
 }
 
 fn (mut g FlatGen) preamble() {
@@ -22466,7 +22471,7 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 	}
 	g.portable_windows_runtime_helpers()
 	g.portable_run_signal_helpers(false)
-	if 'gcboehm' in g.compile_defines {
+	if g.uses_gc(.boehm) {
 		gc_source := $embed_file('@VEXEROOT/vlib/builtin/gc_boehm_helpers.c').to_string()
 		gc_header := $embed_file('@VEXEROOT/vlib/builtin/gc_debugger_linux.h').to_string()
 		g.write(gc_source.replace('void* v_', 'static void* v_')
@@ -22905,7 +22910,7 @@ fn (mut g FlatGen) system_libc_preamble() {
 // gc.h, so gc.h's own CreateThread redirect never applies here.
 fn (g &FlatGen) windows_spawn_create_fn() string {
 	if g.target.os == 'windows' {
-		if 'gcboehm' in g.compile_defines {
+		if g.uses_gc(.boehm) {
 			return 'GC_CreateThread'
 		}
 		if g.uses_vgc_threads() {
@@ -22918,7 +22923,7 @@ fn (g &FlatGen) windows_spawn_create_fn() string {
 
 // uses_vgc_threads reports whether vgc's functions that start threads are part of the program.
 fn (g &FlatGen) uses_vgc_threads() bool {
-	return 'vgc' in g.compile_defines && g.has_builtins && !g.no_builtin
+	return g.uses_gc(.vgc) && g.has_builtins && !g.no_builtin
 }
 
 // thread_allocation_helpers emits allocator helpers for spawn argument/result
@@ -22930,7 +22935,7 @@ fn (mut g FlatGen) thread_allocation_helpers() {
 	// call site, and mark them declared so the AST pass below cannot add a conflicting
 	// non-static prototype. That pass is skipped for cache-split objects, which left the
 	// calls below without any declaration.
-	if 'gcboehm' in g.compile_defines && (g.output_cross_c || g.object_file_mode)
+	if g.uses_gc(.boehm) && (g.output_cross_c || g.object_file_mode)
 		&& !g.no_builtin && !g.target_libc_headers {
 		g.writeln('static void* v_gc_malloc_uncollectable(size_t size);')
 		g.writeln('static void v_gc_free(void* ptr);')
@@ -22951,7 +22956,7 @@ fn (mut g FlatGen) thread_allocation_helpers() {
 		g.writeln('#endif')
 	}
 	g.emit_c_runtime_declarations(['GC_MALLOC_UNCOLLECTABLE', 'GC_FREE', 'GC_allow_register_threads'])
-	if 'gcboehm' in g.compile_defines && g.target.os != 'windows' {
+	if g.uses_gc(.boehm) && g.target.os != 'windows' {
 		g.emit_c_runtime_declarations(['v_gc_pthread_create', 'v_gc_pthread_join', 'v_gc_pthread_detach',
 			'v_gc_pthread_sigmask', 'v_gc_pthread_cancel', 'v_gc_pthread_exit', 'v_gc_dlopen'])
 		for name in ['pthread_create', 'pthread_join', 'pthread_detach', 'pthread_sigmask',

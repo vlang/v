@@ -49,7 +49,16 @@ fn (mut g Generator) shift(node &flat.Node, op flat.Op, left Value, right Value,
 	term := '(ite ${in_range} (${operation} ${value.term} ${count_bits}) (_ bv0 ${width}))'
 	typ := if op == .right_shift_unsigned { g.unsigned_type(value.typ) } else { value.typ }
 	result := g.define(term, typ)
-	return Value{ ...result, is_literal: left.is_literal, literal_integer: literal_result }
+	// An explicit cast of the count makes the C backend guard the shift
+	// using temporaries, even if the count is a constant.
+	folded := left.typed_integer_constant && right.is_integer_constant()
+		&& g.a.node(g.unwrap_value(g.a.child(node, 1))).kind != .cast_expr
+	return Value{
+		...result
+		is_literal:             left.is_literal
+		literal_integer:        literal_result
+		typed_integer_constant: folded
+	}
 }
 
 fn (g &Generator) unsigned_type(typ Scalar) Scalar {

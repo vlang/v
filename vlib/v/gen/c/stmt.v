@@ -1604,13 +1604,7 @@ fn (g &FlatGen) ownership_struct_destructor_method(type_name_id u32) string {
 // ownership_free_call releases boxed storage with the allocator used to create it.
 // memdup uses the prealloc arena even for boxes inside detached spawn results.
 fn (g &FlatGen) ownership_free_call(ptr string) string {
-	if 'prealloc' in g.compile_defines {
-		return 'v_free(${ptr});'
-	}
-	if 'vgc' in g.compile_defines {
-		return 'v_free(${ptr});'
-	}
-	if 'gcboehm' in g.compile_defines {
+	if g.uses_gc(.boehm) && !g.uses_gc(.prealloc) && !g.uses_gc(.vgc) {
 		return 'v_gc_free(${ptr});'
 	}
 	return 'v_free(${ptr});'
@@ -8311,7 +8305,7 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type 
 		if node.kind == .selector && node.children_count > 0 {
 			base_node := g.a.child_node(node, 0)
 			if base_node.kind == .ident {
-				if storage := g.current_module_selector_const_name(base_node.value, node.value) {
+				if storage := g.current_module_selector_const_name(base_node.value, node.value, node) {
 					if typ := g.tc.const_types[storage] {
 						if typ !is types.Unknown && typ !is types.Void {
 							return g.tc.intern_type_reference(typ)

@@ -167,3 +167,15 @@ fn test_dotted_instance_is_one_label() ! {
 	assert decoded.answers[0].ptr_target()! == decoded.answers[1].name
 	assert decoded.answers[1].name == decoded.answers[2].name
 }
+
+fn test_txt_entries_ignores_empty_keys() ! {
+	record := Record{
+		rtype: rtype_txt
+		data:  '\x02=x\x03a=b\x04flag\x02c='.bytes()
+	}
+	entries := record.txt_entries()!
+	assert entries.len == 3
+	assert entries['a'] == 'b'
+	assert 'flag' in entries && entries['flag'] == ''
+	assert 'c' in entries && entries['c'] == ''
+}
