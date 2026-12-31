@@ -7,11 +7,11 @@ import v.flat
 // copying them. The same pass prepares the calls of `free()` on arrays. It reads the source bodies
 // and the summaries of the functions that they call, so it runs after
 // ownership_prepare_temporaries has made these, and before lowering.
-fn (mut tc TypeChecker) ownership_prepare_swaps() {
+fn (mut tc TypeChecker) ownership_prepare_swaps(candidates []int) {
 	tc.ownership.owned_swaps = map[int]bool{}
 	tc.ownership.sliced_array_frees = map[int]bool{}
-	if !tc.autofree_mode { return }
-	for i, node in tc.a.nodes {
+	for i in candidates {
+		node := tc.a.nodes[i]
 		if node.kind == .call {
 			tc.ownership_prepare_array_free(flat.NodeId(i), node)
 			continue

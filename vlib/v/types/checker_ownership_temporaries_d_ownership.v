@@ -273,7 +273,13 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 	// A generic declaration can have a concrete return type at a checked call
 	// even when the signature still contains a placeholder. Save these proofs
 	// while the source bodies are intact, rather than inspecting lowered bodies.
+	// Save swap and array-free candidates for the later pass. Field-drop
+	// analysis needs the complete generic proofs before processing them.
+	mut swap_candidates := []int{}
 	for i, node in tc.a.nodes {
+		if tc.autofree_mode && (node.kind == .call || (node.kind == .assign && node.children_count >= 4)) {
+			swap_candidates << i
+		}
 		if node.kind != .call { continue }
 		id := flat.NodeId(i)
 		name := tc.resolved_call_name(id) or { continue }
@@ -327,7 +333,7 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 	tc.ownership_prepare_sum_results()
 	tc.ownership.temporaries_ready = true
 	tc.ownership_prepare_field_drops()
-	tc.ownership_prepare_swaps()
+	tc.ownership_prepare_swaps(swap_candidates)
 }
 
 fn (tc &TypeChecker) ownership_checked_param_is_read(arg OwnershipCheckedArg) bool {
