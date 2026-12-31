@@ -24,12 +24,13 @@ fn (mut d JsonrpcDummyRw) write(buf []u8) !int {
 // `params` are the tool arguments (as a raw JSON value), and its response is
 // captured into the tool result. No input schema is inferred; callers that need
 // one can register tools manually with mcp.Server.add_tool.
-pub fn register_mcp_tools(mut server mcp.Server, router &Router) ! {
+pub fn register_mcp_tools(mut server mcp.Server, router &Router, task_support string) ! {
 	for method_name, h in router.methods {
 		tool := mcp.Tool{
 			name:         method_name
 			description:  'JSON-RPC method ${method_name}'
 			input_schema: '{"type":"object"}'
+			execution:    mcp.ToolExecution{ task_support: task_support }
 		}
 		handler := fn [method_name, h] (ctx mcp.Context, arguments string) !mcp.ToolResult {
 			mut sb := strings.new_builder(4096)
