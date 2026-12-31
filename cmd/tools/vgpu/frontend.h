@@ -1598,7 +1598,7 @@ GPU_NOINLINE uint field_default(Input b, uint i, uint type) {
         return b.tokens[i].kind == FloatLit ? i+1 : 0;
     }
     if (type == Str && b.tokens[i].kind == StringLit) return i+1;
-    if (type == Rune && b.tokens[i].kind == RuneLit) return i+1;
+    if ((type == Rune || type == U8 || type == Int) && b.tokens[i].kind == RuneLit) return i+1;
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
     if (signed_type(type) || unsigned_type(type)) {
         if (b.tokens[i].kind == Name) {
@@ -1955,7 +1955,7 @@ GPU_NOINLINE void declare_types(Input b) {
 
 // Interface methods occupy consecutive signature slots. The declaration
 // points to the first signature and each signature records its dispatch slot.
-GPU_NOINLINE void index_interface(Input b, LOCAL uint &i, uint file, uint mod) {
+GPU_NOINLINE void index_interface(Input b, LOCAL uint &i, uint file, uint mod, LOCAL uint &pending) {
     GLOBAL Token *t = b.tokens;
     GLOBAL State &st = *b.state;
     if (t[i+1].kind != Name || t[i+2].kind != '{') return fail(b, i, 3);
@@ -1964,6 +1964,19 @@ GPU_NOINLINE void index_interface(Input b, LOCAL uint &i, uint file, uint mod) {
     GLOBAL Function &decl = b.functions[b.object[slot]-1];
     decl.body = st.count;
     i += 3;
+    // Save parent IDs in the declaration's unused instruction range.
+    // Their signatures may be declared later, even in another file.
+    decl.base = t[decl.name].start * 8;
+    while (t[i].kind == Name && t[i+1].kind != '(' && t[i+1].kind != ':') {
+        uint parent = named_decl(b, i, file);
+        if (parent == ~0u || b.functions[parent].kind != InterfaceDecl) return fail(b, i, 3);
+        b.code[decl.base + decl.end++] = parent;
+        i++;
+    }
+    if (decl.end) {
+        decl.pos = pending;
+        pending = b.object[slot];
+    }
     bool mutating = false;
     while (t[i].kind != '}') {
         if (st.count == st.capacity || decl.argc == 255) return fail(b, i, 11);
@@ -2014,6 +2027,56 @@ GPU_NOINLINE void index_interface(Input b, LOCAL uint &i, uint file, uint mod) {
         b.functions[st.count++] = sig;
     }
     i++;
+}
+
+// Flatten parents once, keeping each signature's source file for parameter
+// lookup. Shared methods must agree exactly.
+GPU_NOINLINE void resolve_interfaces(Input b, uint pending) {
+    GLOBAL State &st = *b.state;
+    while (pending) {
+        uint deferred = 0;
+        bool progress = false;
+        while (pending) {
+            uint current = pending;
+            GLOBAL Function &decl = b.functions[current-1];
+            pending = decl.pos;
+            uint j = 0;
+            while (j < decl.end && !b.functions[b.code[decl.base+j]].end) j++;
+            if (j < decl.end) {
+                decl.pos = deferred;
+                deferred = current;
+                continue;
+            }
+            uint start = st.count;
+            for (uint k = 0; k <= decl.end; k++) {
+                Function part = b.functions[k == decl.end ? current-1 : b.code[decl.base+k]];
+                for (uint m = 0; m < part.argc; m++) {
+                    Function sig = b.functions[part.body+m];
+                    uint at = start;
+                    while (at < st.count && !same(b, b.functions[at].name, sig.name)) at++;
+                    if (at < st.count) {
+                        Function prior = b.functions[at];
+                        if (prior.argc != sig.argc || prior.mut_args != sig.mut_args ||
+                            prior.result != sig.result || error_kind(prior) != error_kind(sig) ||
+                            prior.attributes != sig.attributes) return fail(b, decl.name, 3);
+                        for (uint a = 1; a < sig.argc; a++)
+                            if (param_type(b, prior, a) != param_type(b, sig, a)) return fail(b, decl.name, 3);
+                        continue;
+                    }
+                    if (st.count == st.capacity || st.count-start == 255) return fail(b, decl.name, 11);
+                    sig.modifiers |= decl.modifiers & Exported;
+                    sig.body = st.count-start+1;
+                    b.functions[st.count++] = sig;
+                }
+            }
+            decl.argc = ushort(st.count-start);
+            decl.body = start;
+            decl.end = 0;
+            progress = true;
+        }
+        if (!progress) return fail(b, b.functions[deferred-1].name, 3); // cycle
+        pending = deferred;
+    }
 }
 
 // Darwin arm64 memory orders used in sync.stdatomic's V declarations.
@@ -2071,6 +2134,14 @@ GPU_NOINLINE uint darwin_constant(Input b, uint i) {
     if (word(b, i, "_IOLBF")) return 1;
     if (word(b, i, "_IONBF")) return 2;
     return ~0u;
+}
+
+// Between literal elements the lexer has already skipped whitespace and comments.
+GPU bool array_line_break(Input b, uint i) {
+    if (b.tokens[i].kind != Name && b.tokens[i].kind != Number) return false;
+    for (uint p = b.tokens[i-1].end; p < b.tokens[i].start; p++)
+        if (b.src[p] == '\n') return true;
+    return false;
 }
 
 // Identify a numeric initializer without consuming the next declaration.
@@ -2822,7 +2893,7 @@ GPU void index_program(Input b) {
     bool selections = false;
     index_imports(b, selections);
     if (st.error) return;
-    uint initializers = 0, templates = 0, embeddings = 0;
+    uint initializers = 0, templates = 0, embeddings = 0, interfaces = 0;
     uint signal_id = 0, rusage_id = 0, worker_id = 0, free_id = 0;
     uint next_symbol = BuiltinSymbols; // fixed symbols in layout_macho
     for (uint slot = 0; slot < table_size(b); slot++) b.object[slot] = 0;
@@ -3045,7 +3116,7 @@ GPU void index_program(Input b) {
             }
             if (is_typedef) return fail(b, i, 3);
             if (word(b, i, "interface")) {
-                index_interface(b, i, file, mod);
+                index_interface(b, i, file, mod, interfaces);
                 if (st.error) return;
                 continue;
             }
@@ -3478,18 +3549,17 @@ GPU void index_program(Input b) {
                             i++;
                         }
                     } else if (t[i].kind == '[') {
-                        // The expression pass checks named string constants and literal ranges.
+                        // Resolve named elements after all scalar constants have their types.
                         uint first = t[i+1].kind == '-' ? t[i+2].kind : t[i+1].kind;
                         uint element = first == FloatLit ? F64 : first == Number ? Int :
                                        first == RuneLit ? Rune : Str;
                         f.result = ArrayUnit + element;
                         uint count = 0;
-                        do {
+                        i++;
+                        for (;;) {
                             if (++count > 4095) return fail(b, i, 11);
-                            i++;
-                            if (element == Int || element == F64) {
-                                if (t[i].kind == '-') i++;
-                                if (t[i].kind != first) return fail(b, i, 18);
+                            if (element == Int || element == F64 ||
+                                (first == Name && t[i].kind != StringLit)) {
                                 uint end = numeric_end(b, i);
                                 if (!end) return fail(b, i, 18);
                                 i = end-1;
@@ -3499,8 +3569,10 @@ GPU void index_program(Input b) {
                                 if (t[i+1].kind == '.' && t[i+2].kind == Name) i += 2;
                             } else if (t[i].kind != StringLit) return fail(b, i, 18);
                             i++;
-                        } while (t[i].kind == ',' && t[i+1].kind != ']');
-                        if (t[i].kind == ',') i++;
+                            if (t[i].kind == ',') i++;
+                            else if (!array_line_break(b, i)) break;
+                            if (t[i].kind == ']') break;
+                        }
                         if (t[i].kind != ']') return fail(b, i, 18);
                         if (t[i+1].kind == '!') {
                             i++;
@@ -3794,6 +3866,10 @@ GPU void index_program(Input b) {
                 embedded.mut_args || embedded.offset) return fail(b, i+1, 18);
         }
     }
+    if (interfaces) {
+        resolve_interfaces(b, interfaces);
+        if (st.error) return;
+    }
     if (templates) {
         specialize_calls(b, templates);
         if (st.error) return;
@@ -3890,6 +3966,14 @@ GPU void finish_index(Input b) {
     if (st.error) return;
     for (uint j = 0; j < st.count; j++) {
         GLOBAL Function &f = b.functions[j];
+        if (f.kind == ConstantDecl && t[f.body].kind == '[' && t[f.body+1].kind == Name) {
+            uint first = f.body+1;
+            uint id = named_decl(b, first, f.file);
+            if (id != ~0u && b.functions[id].result == Int) {
+                uint length = fixed_length(f.result);
+                f.result = length ? FixedBase + length-1 : ArrayUnit + Int;
+            }
+        }
         if (f.kind == ConstantDecl && sum_ref(f.result) && t[f.body].kind == '&') {
             // Share the box across all references, even when the address
             // precedes its target or multiple constants take that address.

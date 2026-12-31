@@ -124,7 +124,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Implementations must match each parameter's mutability. Pass writable locals with `mut`.
   Methods after `mut:` require a writable local receiver and can be
   implemented by mutable or read-only methods. Methods marked `@[unsafe]` require an unsafe
-  block. Interface fields and embedding are unsupported.
+  block. Interfaces can embed other interfaces before their methods, as in `io.ReadCloser`.
+  Shared methods must have matching signatures. The 255-method limit includes inherited
+  methods. Interface fields are unsupported.
 - Named V functions as values, including callback parameters and struct fields.
   Named callback types such as `type Handler = fn (string) bool` work across modules. Callbacks
   accept immutable arguments and return zero or one value. Their signatures must match,
@@ -252,9 +254,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
 - Literal constants and arithmetic on numeric constants, including forward references
   and imported constants. For `<<` in an integer constant, use a literal count or a
   same-module integer literal constant.
-  Constant arrays accept integer expressions starting with a literal, `f64`, rune or string
-  literals and local or imported string constants. Add `!` after the closing bracket for
-  fixed literal arrays.
+  Constant arrays accept integer expressions starting with a literal or local integer
+  constant, `f64`, rune or string literals and local or imported string constants.
+  A newline can separate elements starting with an integer or name, as in the UTF-8
+  property table. Add `!` after the closing bracket for fixed literal arrays.
   The driver sets no user defines. A call like `$d('limit', 200)` uses its integer literal
   default in constants and other expressions, including casts and arithmetic.
   Fixed arrays of rune literals use integer elements. An initial numeric cast sets the element
@@ -396,6 +399,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `type FastcCodesignShim = machosign.CodesignShim`, shares the struct's fields and defaults.
   Use explicit conversions in either direction. Each type can define its own methods.
   Integer fields can use a rune literal cast to their declared type as the default.
+  `int` and `u8` fields also accept rune literals directly. A `u8` default must fit in one byte.
   Dynamic array fields accept nonempty array literals such as `line_offsets []i32 = [i32(0)]`.
   Each instance gets its own array.
   Mutable unsigned integer fields also accept `&=` to clear bits using a mask.
