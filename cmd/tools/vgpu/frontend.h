@@ -380,6 +380,8 @@ enum ValueType {
     CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase, OptionalSum = OptionalEnum + SumBase,
+    OptionalArray = OptionalSum + SumBase, OptionalRecordArray = OptionalArray + 2 * SumBase,
+    OptionalEnumArray = OptionalRecordArray + SumBase,
     // Types are indexed before main, so a source enum cannot occupy the
     // last of the 65536 declaration ids. Use it for builtin.ChanState.
     EnumBase = 1 << 20, ChanState = EnumBase + 65535, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000,
@@ -473,6 +475,7 @@ GPU uint element_type(uint type) {
     }
     return named_bytes(type) ? U8 : type - ArrayUnit;
 }
+static_assert(OptionalEnumArray + SumBase <= EnumBase, "optional array type overlap");
 GPU bool optional_enum(uint type) { return type >= OptionalEnum && type < OptionalEnum + SumBase; }
 GPU bool optional_sum(uint type) { return type >= OptionalSum && type < OptionalSum + SumBase; }
 GPU bool boxed_optional(uint type) {
@@ -480,13 +483,22 @@ GPU bool boxed_optional(uint type) {
 }
 // All optional values use a null pointer for none.
 GPU uint optional_payload(uint type) {
-    if (optional_sum(type)) return SumBase + (type - OptionalSum);
-    if (optional_enum(type)) return EnumBase + (type - OptionalEnum);
+    uint id = type & 65535;
+    switch (type & ~65535u) {
+        case OptionalSum: return SumBase + id;
+        case OptionalEnum: return EnumBase + id;
+        case OptionalRecord: return Record + id;
+        case OptionalArray:
+        case OptionalArray + SumBase: return ArrayUnit + (type - OptionalArray);
+        case OptionalRecordArray: return ArrayUnit + Record + id;
+        case OptionalEnumArray: return ArrayUnit + EnumBase + id;
+        default: break;
+    }
     if (type == OptionalInt) return Int;
     if (type == OptionalWide) return Wide;
     if (type == OptionalString) return Str;
     if (type == OptionalError) return ErrorValue;
-    return type >= OptionalRecord && type < OptionalRecord + 65536 ? Record + (type - OptionalRecord) : Void;
+    return Void;
 }
 GPU bool callback_type(uint type) { return type >= CallbackBase && type < HandlerBase; }
 // Native handler results carry their signature but require an explicit cast before use.
@@ -1052,6 +1064,18 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
 
 GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     uint start = i, j = i;
+    if (!external && b.tokens[i].kind == '?' && b.tokens[i+1].kind == '[' && b.tokens[i+2].kind == ']') {
+        // Dynamic arrays have a non-null length slot even when empty. Keep
+        // that pointer as the payload, reserving null for none.
+        i++;
+        uint array = plain_type(b, i, false, file);
+        uint elem = array - ArrayUnit;
+        if (elem && elem < OptionalRecord) return OptionalArray + elem;
+        if (elem >= Record && elem < Reference) return OptionalRecordArray + record_id(elem);
+        if (enum_type(elem)) return OptionalEnumArray + (elem - EnumBase);
+        i = start;
+        return Void;
+    }
     if (!external && b.tokens[i].kind == '&' && word(b, i+1, "map")) {
         i++;
         uint type = plain_type(b, i, false, file);
@@ -1297,7 +1321,8 @@ GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
     actual = underlying_integer(actual);
     if (expected == actual || (expected == Int && actual == I32)) return true;
     if (sum_ref(expected) && sum_value(actual)) return sum_id(expected) == sum_id(actual);
-    if (optional_payload(expected)) return actual == NoneValue || actual == optional_payload(expected);
+    uint payload = optional_payload(expected);
+    if (payload) return actual == NoneValue || actual == payload;
     if (record_ref(expected) || sum_ref(expected) || expected == CStr) return actual == Nil;
     if (expected >= Opaque)
         return actual == Nil || same_c_type(b, expected, actual);

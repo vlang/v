@@ -4127,6 +4127,78 @@ fn main() {
 	}
 }
 
+fn test_metal_optional_array_parameters_and_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_optional_array_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'types'))!
+		os.mkdir_all(os.join_path(dir, 'flat'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat\npub struct Node {}\n')!
+		os.write_file(os.join_path(dir, 'types', 'types.v'), 'module types
+pub type Type = int | string
+pub struct Field { pub: name string }
+')!
+		gen := os.read_lines(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'fn.v'))!
+		sig := gen.filter(it.starts_with('fn (mut g FlatGen) gen_call_args_for_callee('))
+		assert sig.len == 1
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'params')
+		os.write_file(input, "module main
+import types
+import flat
+struct FlatGen {
+mut:
+	count int
+	fields ?[]types.Field
+}
+${sig[0]}
+	if args := callee_fn_value_params {
+		g.count = args.len
+		if args.len > 0 { println(args[0] is string) }
+	} else { g.count = -1 }
+}
+enum Kind { first last }
+fn first(items ?[]Kind) bool {
+	if values := items { return values[0] == Kind.first }
+	return false
+}
+fn size(items ?[]int) int {
+	values := items or { [1,2,3] }
+	return values.len
+}
+fn main() {
+	mut g := FlatGen{}
+	node := &flat.Node{}
+	g.gen_call_args_for_callee('a', node, 0, 'b', none)
+	println(g.count)
+	mut args := []types.Type{}
+	g.gen_call_args_for_callee('a', node, 0, 'b', args)
+	println(g.count)
+	args << types.Type('value')
+	g.gen_call_args_for_callee('a', node, 0, 'b', args)
+	println(g.count)
+	println(g.fields == none)
+	g.fields = [types.Field{name:'field'}]
+	if fields := g.fields { println(fields[0].name) }
+	g.fields = none
+	println(g.fields == none)
+	println(size(none))
+	println(size([]int{}))
+	println(size([2]))
+	println(first([Kind.first]))
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '-1\n0\ntrue\n1\ntrue\nfield\ntrue\n3\n0\n1\ntrue'
+		for invalid in ["?[]int(['wrong'])", '?[]int(1)', '?[]int(none).len', '?[]?int([1])'] {
+			os.write_file(input, 'fn main() { x := ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_optional_sum_parameters_and_fields() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_optional_sum_${os.getpid()}')
