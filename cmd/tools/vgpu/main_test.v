@@ -3097,6 +3097,101 @@ fn main() {
 	}
 }
 
+fn test_metal_type_payload_references() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_payloads_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'payloads')
+		types := os.join_path(@VMODROOT, 'vlib', 'v', 'types')
+		src := os.read_file(os.join_path(types, 'type.v'))!
+		interner := os.read_file(os.join_path(types, 'type_interner.v'))!
+		// Keep the forward declarations and both equality methods from the compiler.
+		unknown := source_block(src, 'pub struct Unknown {')! +
+			source_block(src, 'pub fn (a Unknown) ==')! +
+			src.split_into_lines().filter(it.starts_with('const empty_unknown_data = ')
+				|| it.starts_with('pub type UnknownDataRef = ')).join('\n') + '\n' +
+			source_block(src, 'pub struct UnknownData {')!
+		header := 'module main\n' + unknown +
+			'fn reason(ref UnknownDataRef) string { return ref.reason }\n@[flag]\n' +
+			source_block(src, 'pub enum Properties {')! +
+			source_block(src, 'pub struct Primitive {')! +
+			source_block(src, 'pub struct Struct {')! +
+			source_block(src, 'pub struct Void {')! +
+			'type Type = Void | Unknown | Primitive | Struct\n' +
+			source_block(src, 'pub fn (a Type) ==')! +
+			source_block(interner, 'pub fn semantic_types_equal(')!
+		// The reduced nested comparison ignores placeholder to distinguish sum dispatch
+		// from the field-by-field comparison used by Unknown.
+		os.write_file(input, header + "
+fn semantic_types_equal_nested(a &Type, b &Type) bool {
+	if a is Unknown {
+		if b is Unknown {
+			return a.reason == b.reason && a.generic == b.generic
+		}
+		return false
+	}
+	return b is Void
+}
+
+fn main() {
+	a := Unknown{}
+	b := Unknown{reason: 'first', placeholder: 7, generic: true}
+	c := Unknown{reason: 'second'}
+	d := Unknown{}
+	p := &UnknownData{reason: 'given'}
+	e := Unknown{UnknownDataRef: p}
+	println(voidptr(a.UnknownDataRef) == voidptr(d.UnknownDataRef))
+	println(voidptr(a.UnknownDataRef) != voidptr(b.UnknownDataRef))
+	println(a.reason.len)
+	println(b.reason)
+	println(b.placeholder == u32(7))
+	println(b.generic)
+	println(c.reason)
+	println(c.generic)
+	println(reason(e.UnknownDataRef))
+	println(voidptr(p) == voidptr(e.UnknownDataRef))
+
+	prefix := 'fir'
+	f := Unknown{reason: prefix + 'st', placeholder: 7, generic: true}
+	println(a == d)
+	println(b == f)
+	println(b != c)
+	println(b == Unknown{reason: 'first', placeholder: 7})
+	println(b == Unknown{reason: 'first', placeholder: 8, generic: true})
+	println(b == Unknown{reason: 'other', placeholder: 7, generic: true})
+
+	left := Type(b)
+	right := Type(Unknown{reason: 'first', placeholder: 9, generic: true})
+	println(left == right)
+	println(left != right)
+	println(left != Type(Void{}))
+	println(Type(Void{}) == Type(Void{}))
+	println(Type(Struct{name_id: 4}) != Type(Struct{name_id: 5}))
+}")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\n0\nfirst\ntrue\ntrue\nsecond\nfalse\ngiven\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue'
+		for invalid in [
+			'type Bad = &Missing fn main() {}',
+			'type Bad = &Other type Other = &Bad fn main() {}',
+			'struct Bad { UnknownDataRef = nil } fn main() {}',
+			'struct Other {} const wrong = &Other{} struct Bad { UnknownDataRef = wrong } fn main() {}',
+			'fn main() { x := Unknown{UnknownDataRef: empty_unknown_data, generic: true} }',
+			'fn main() { x := Unknown{generic: true, UnknownDataRef: empty_unknown_data} }',
+			'fn main() { x := Unknown{UnknownDataRef: unsafe { nil }} }',
+			'struct Other {} type Both = Unknown | Other fn (a Both) == (b Other) bool { return true } fn main() {}',
+			'struct Other {} type Both = Unknown | Other fn (a Both) == (b Both) int { return 1 } fn main() {}',
+		] {
+			os.write_file(input, 'module main\n' + unknown + invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_checker_array_references() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_chunks_${os.getpid()}')

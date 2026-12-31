@@ -69,7 +69,7 @@ build defines. Use explicit input files when other build selectors are needed.
   cannot be variadic, generic, unsafe or fallible. Call `.wait()` once on a thread handle
   or on an array of handles to collect results in launch order. A standalone `spawn`
   statement detaches the worker. Workers share the startup frame and referenced storage.
-  A struct reference can be passed as `voidptr(args)` without an unsafe block.
+  A struct or sum reference can be passed as `voidptr(args)` without an unsafe block.
   Workers returning `voidptr` can be joined individually or as `[]thread voidptr`. Use
   `_ = threads.wait()` to wait for all workers and discard their return values.
 - `chan int{}` creates an unbuffered channel. A positive `cap` in `chan Job{cap: n}` creates
@@ -346,6 +346,10 @@ build defines. Use explicit input files when other build selectors are needed.
   A struct may embed one leading local struct. Its fields support initialization and read
   access through the outer struct. Use the embedded name to call its methods, for example
   `info.FileMode.bitmask()`.
+  A leading reference alias such as `type UnknownDataRef = &UnknownData` can be embedded
+  with a named constant default initialized by `&UnknownData{}`. Empty literals share that
+  reference. Initializing promoted fields such as `Unknown{reason: 'missing'}` creates a
+  fresh payload. Supplying `UnknownDataRef: p` preserves `p` and excludes promoted fields.
   Methods accept value, read-only reference and mutable receivers.
   Call mutable methods on mutable variables. A struct marked `@[noinit]` can only be
   constructed in its defining module.
@@ -383,7 +387,10 @@ build defines. Use explicit input files when other build selectors are needed.
   `time.Time.new(t)` or `Token.from_string_tinyv(name)`.
   Static methods have a separate scope from module functions and instance methods.
 - Struct values with a declared equality method like `fn (a Pair) == (b Pair) bool`
-  use it for both `==` and `!=`. A declared `<` method supplies all four ordering comparisons.
+  use it for both `==` and `!=`. Sum types also support a declared equality method.
+  Without one, nonempty flat structs of integers, enums, booleans and strings compare by
+  field value, including after dereferencing a struct reference.
+  A declared `<` method on a struct supplies all four ordering comparisons.
   A binary `-` method can return an integer or integer alias such as `time.Duration`.
   The compiler accepts `@[deprecated_after: '...']` and `@[json: '...']` metadata without
   emitting deprecation warnings or generating serialization code.

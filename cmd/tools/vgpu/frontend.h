@@ -428,7 +428,7 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "pthread_mutex_init";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair, ReferenceAlias };
 GPU bool static_owner(uint kind) { return kind == StructDecl || kind == EnumDecl; }
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl; }
 enum ValueType {
@@ -1221,7 +1221,8 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
                 type = (reference ? SumRef : SumBase) + index;
             else if (f.kind == Signature && (!qualified || is_exported(f)) && !reference)
                 type = CallbackBase + index;
-            else if ((record_decl(f.kind) || f.kind == IntegerAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl) &&
+            else if ((record_decl(f.kind) || f.kind == IntegerAlias ||
+                      f.kind == ByteArrayAlias || f.kind == ReferenceAlias || f.kind == EnumDecl) &&
                 (!qualified || is_exported(f))) {
                 if (reference && f.kind == IntegerAlias && !rank && !map) type = AliasPointer + index;
                 else if (reference) type = record_decl(f.kind) ? Reference + index : Void;
@@ -1621,7 +1622,7 @@ GPU_NOINLINE uint field_type(Input b, uint type, uint name, LOCAL uint &offset, 
     if (value || writing || !(f.attributes & EmbedsRecord)) return value;
     uint i = f.body;
     uint inner = read_type(b, i, false, f.file);
-    value = direct_field(b, b.functions[inner - Record], name, offset, false);
+    value = direct_field(b, b.functions[record_id(inner)], name, offset, false);
     offset += EmbeddedOffset;
     return value;
 }
@@ -1681,7 +1682,7 @@ GPU uint numeric_end(Input b, uint i);
 // reading signatures, so file order never determines whether a type exists.
 GPU_NOINLINE void declare_types(Input b) {
     bool records = false;
-    uint aliases = 0;
+    uint aliases = 0, references = 0;
     GLOBAL Token *t = b.tokens;
     GLOBAL State &st = *b.state;
     for (uint file = 0; file < st.file_count; file++) {
@@ -1695,7 +1696,8 @@ GPU_NOINLINE void declare_types(Input b) {
             bool signature = definition && word(b, i+3, "fn") && t[i+4].kind == '(';
             uint integer = definition ? integer_type(b, i+3) : Void;
             bool sum = definition && sum_definition(b, i+3);
-            bool alias = sum || signature || bytes || integer;
+            bool reference = definition && t[i+3].kind == '&' && t[i+4].kind == Name;
+            bool alias = sum || signature || bytes || integer || reference;
             if (integer) aliases++;
             bool enumeration = word(b, i, "enum");
             bool iface = word(b, i, "interface") && t[i+2].kind == '{';
@@ -1725,6 +1727,12 @@ GPU_NOINLINE void declare_types(Input b) {
             f.result = sum ? SumBase + st.count : bytes ? ByteArrayBase + st.count :
                        integer ? AliasBase + ((integer - Int) << 16) + st.count : signature ? Void :
                        (iface ? InterfaceBase : enumeration ? EnumBase : Record) + st.count;
+            if (reference) {
+                f.kind = ReferenceAlias;
+                f.result = Void;
+                f.pos = references;
+                references = st.count+1;
+            }
             if (dimension) {
                 f.kind = ConstantDecl;
                 f.result = Void;
@@ -1735,6 +1743,16 @@ GPU_NOINLINE void declare_types(Input b) {
             b.functions[st.count++] = f;
             b.object[slot] = st.count;
         }
+    }
+    // An embedded reference can precede both the alias and its target.
+    for (uint j = references; j; j = b.functions[j-1].pos) {
+        GLOBAL Function &alias = b.functions[j-1];
+        uint i = alias.name+2;
+        uint type = read_type(b, i, false, alias.file);
+        if (!record_ref(type) || b.functions[record_id(type)].kind != StructDecl)
+            return fail(b, alias.name, 3);
+        alias.result = type;
+        alias.end = i;
     }
     if (records || aliases) reserve_instances(b, records);
 }
@@ -2757,6 +2775,12 @@ GPU void index_program(Input b) {
                     if (slot == table_size(b) || !b.object[slot]) return fail(b, i, 3);
                     i += 3;
                     if (!declared_type(b, i, file, b.object[slot])) return fail(b, i, 3);
+                } else if (t[i+3].kind == '&') {
+                    uint slot = function_slot(b, i+1, mod, false);
+                    if (slot == table_size(b) || !b.object[slot]) return fail(b, i, 3);
+                    Function alias = b.functions[b.object[slot]-1];
+                    if (alias.kind != ReferenceAlias || alias.name != i+1) return fail(b, i, 3);
+                    i = alias.end;
                 } else if (integer_type(b, i+3)) i += 4;
                 else if (t[i+3].kind == '[' && t[i+4].kind == ']' && word(b, i+5, "u8")) i += 6;
                 else return fail(b, i, 3);
@@ -2838,7 +2862,7 @@ GPU void index_program(Input b) {
                     else if (sum_value(type)) scope = ArrayUnit + sum_id(type);
                     else if (integer_alias(type)) scope = ArrayUnit + (type & 65535);
                     else if (named_bytes(type)) scope = ArrayUnit + (type - ByteArrayBase);
-                    else if (type >= Record && type < ArrayUnit) scope = ArrayUnit + (type - Record);
+                    else if (type >= Record && type < Reference) scope = ArrayUnit + (type - Record);
                     else return fail(b, i, 3);
                     i++;
                     f.kind = Method;
@@ -2905,10 +2929,15 @@ GPU void index_program(Input b) {
                     f.body = i;
                     f.result = Record + index;
                     if (!overlay && t[i].kind == Name && b.src[t[i].start] >= 'A' && b.src[t[i].start] <= 'Z' &&
-                        (t[i+1].kind == '}' || t[i+1].kind == Name)) {
+                        (t[i+1].kind == '}' || t[i+1].kind == Name || t[i+1].kind == '=')) {
                         uint inner = read_type(b, i, false, file);
-                        if (inner < Record || inner >= Reference || inner == f.result ||
-                            b.functions[inner-Record].kind == UnionDecl)
+                        if (record_ref(inner)) {
+                            // Embed a reference alias with a named constant default.
+                            if (t[i].kind != '=' || t[i+1].kind != Name || word(b, i+1, "nil") ||
+                                factory_end(b, i+1)) return fail(b, i, 3);
+                            i += 2;
+                        } else if (inner < Record || inner >= Reference || inner == f.result ||
+                                   b.functions[inner-Record].kind == UnionDecl)
                             return fail(b, f.body, 3);
                         f.pos = embeddings;
                         embeddings = index+1;
@@ -3198,9 +3227,11 @@ GPU void index_program(Input b) {
                     uint owner = scope - ArrayUnit;
                     bool valid_result = t[f.name].kind == '-' ?
                         signed_type(f.result) || unsigned_type(f.result) : f.result == Bool;
-                    if (b.functions[owner].kind != StructDecl || f.argc != 2 || f.mut_args ||
+                    Function receiver = b.functions[owner];
+                    bool sum_eq = receiver.kind == SumDecl && t[f.name].kind == Eq && t[f.name-3].kind != '&';
+                    if ((!sum_eq && receiver.kind != StructDecl) || f.argc != 2 || f.mut_args ||
                         f.specialization || f.attributes || f.second || error_kind(f) || !valid_result ||
-                        param_type(b, f, 1) != Record + owner) return fail(b, f.name, 3);
+                        param_type(b, f, 1) != receiver.result) return fail(b, f.name, 3);
                 }
                 if ((f.attributes & NoReturn) && f.result) return fail(b, i, 3);
                 if (f.attributes & Disabled) {
@@ -3320,7 +3351,16 @@ GPU void index_program(Input b) {
         Function f = b.functions[j-1];
         uint i = f.body;
         uint inner = read_type(b, i, false, f.file);
-        if (b.functions[inner-Record].attributes & EmbedsRecord) return fail(b, f.body, 3);
+        Function embedded = b.functions[record_id(inner)];
+        if (embedded.attributes & EmbedsRecord) return fail(b, f.body, 3);
+        if (record_ref(inner)) {
+            // Promoted initializers construct the same empty payload as the default.
+            uint slot = function_slot(b, i+1, file_module(b, f.file), false);
+            if (slot == table_size(b) || !b.object[slot]) return fail(b, i+1, 9);
+            Function value = b.functions[b.object[slot]-1];
+            if (value.kind != StartupDecl || value.result != inner || t[value.body].kind != '&' ||
+                embedded.mut_args || embedded.offset) return fail(b, i+1, 18);
+        }
     }
     if (templates) {
         specialize_calls(b, templates);

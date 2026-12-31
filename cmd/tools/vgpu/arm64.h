@@ -86,7 +86,7 @@ GPU void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, RequiredFields, Instance, CastValue, Contains, NotContains, IsNil };
+enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, RequiredFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -315,6 +315,46 @@ GPU_NOINLINE void compare_record_fields(LOCAL Builder &c, Function f) {
     emit(c, 0x54ffff61); // b.ne loop
 }
 
+// Compare plain record values when no user-defined equality method exists.
+// Keep both operands on the stack across strcmp and link the early exits
+// through the unused branch words until the common target is known.
+GPU_NOINLINE uint equal_record_values(LOCAL Builder &c, Function f, uint op) {
+    if ((op != Eq && op != Ne) || !f.argc || f.kind != StructDecl ||
+        (f.attributes & (EmbedsRecord | EmbedsError))) return 18;
+    uint i = f.body, exit = 0;
+    for (uint j = 0; j < f.argc; j++) {
+        field_section(c.b, i, false);
+        i++;
+        uint type = record_field_type(c.b, f, i);
+        if (type != Str && !signed_type(type) && !unsigned_type(type) &&
+            type != Bool && !enum_type(type)) return 18;
+        i = after_field(c.b, field_default(c.b, i, type));
+        if (j) {
+            emit(c, exit);
+            exit = c.pc-1;
+        }
+        emit(c, 0xf9400be0); // ldr x0, [sp, #16]
+        emit(c, 0xf94003e1); // ldr x1, [sp]
+        emit(c, 0xf9400000 | (j << 10));
+        emit(c, 0xf9400021 | (j << 10));
+        if (type == Str) {
+            library_call(c, CallStrcmp);
+            emit(c, 0x7100001f); // cmp w0, #0
+        } else emit(c, 0xeb01001f); // cmp x0, x1
+        if (c.error) return c.error;
+    }
+    while (exit) {
+        uint next = c.b.code[exit];
+        c.b.code[exit] = 0x54000001 | ((c.pc-exit) << 5); // b.ne done
+        exit = next;
+    }
+    emit(c, 0x910083ff); // add sp, sp, #32
+    emit(c, op == Eq ? 0x1a9f17e0 : 0x1a9f07e0);
+    emit(c, Push);
+    c.type = Bool;
+    return c.error;
+}
+
 GPU void emit_call(LOCAL Builder &c, uint fn) {
     if (c.b.functions[fn].external) c.reloc_count++;
     emit(c, Call | fn);
@@ -448,6 +488,7 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
             emit(c, Push);
         } else if (array_pointer(c.type)) read_array_slot(c);
         else if (map_pointer(c.type)) c.type = map_pointee(c.type);
+        else if (record_ref(c.type)) c.type = Record + record_id(c.type);
         else if (sum_ref(c.type)) c.type = SumBase + sum_id(c.type);
         else return 18;
         return 0;
@@ -474,11 +515,14 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         emit(c, 0xeb01001f); // cmp x0, x1
         emit(c, op == Eq ? 0x1a9f17e0 : 0x1a9f07e0);
         c.type = Bool;
-    } else if (pending.target == c.type && c.type >= Record && c.type < Reference) {
+    } else if (pending.target == c.type && ((c.type >= Record && c.type < Reference) ||
+               (sum_value(c.type) && (op == Eq || op == Ne)))) {
         if (op != '-' && precedence(op) != 3) return 18;
-        uint slot = function_slot(c.b, Token{}, ArrayUnit + record_id(c.type), false,
+        uint owner = sum_value(c.type) ? sum_id(c.type) : record_id(c.type);
+        uint slot = function_slot(c.b, Token{}, ArrayUnit + owner, false,
                                   op == '-' ? "-" : op == Eq || op == Ne ? "==" : "<");
-        if (slot == table_size(c.b) || !c.b.object[slot]) return 18;
+        if (slot == table_size(c.b) || !c.b.object[slot])
+            return equal_record_values(c, c.b.functions[owner], op);
         uint fn = c.b.object[slot]-1;
         // a > b and a <= b use b < a. Evaluate both operands before swapping.
         bool swap = op == '>' || op == Le;
@@ -1748,6 +1792,7 @@ GPU void native_store(LOCAL Builder &c, uint field, uint offset) {
     emit(c, (wide ? 0xf9000001 : 0xb9000001) | ((offset / (wide ? 8 : 4)) << 10));
 }
 
+enum { DefaultPayload, FreshPayload, ExplicitPayload };
 GPU uint begin_instance(LOCAL Builder &c, LOCAL Operator *ops, LOCAL uint &depth, LOCAL bool &operand) {
     GLOBAL Token *t = c.b.tokens;
     emit(c, Push);
@@ -1758,6 +1803,10 @@ GPU uint begin_instance(LOCAL Builder &c, LOCAL Operator *ops, LOCAL uint &depth
             if (t[c.i].kind == '}') return 18;
             if (depth >= 63) return 11;
             ops[depth++] = Operator{RequiredFields, decl.mut_args, decl.offset};
+        }
+        if ((decl.attributes & EmbedsRecord) && t[decl.body+1].kind == '=' && t[c.i].kind != '}') {
+            if (depth >= 63) return 11;
+            ops[depth++] = Operator{PayloadFields, DefaultPayload, 0};
         }
     }
     if (t[c.i].kind == '}') {
@@ -2483,7 +2532,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     uint context = literal_context(c, op);
                     hint = underlying_integer(context);
                     if (hint == I8 || hint == I32 || hint == Wide || (hint == U8 && !negative) ||
-                        (hint == U32 && !negative && op.kind == Instance && native_record(op.target))) type = context;
+                        (hint == U32 && !negative && op.kind == Instance)) type = context;
                     if (!negative && op.kind == FillArray && unsigned_type(hint)) type = context;
                     if (op.kind == Index && map_type(op.target)) {
                         uint key = map_key(c.b, op.target);
@@ -2544,7 +2593,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     c.i += 2;
                     continue;
                 }
-                if (c.b.functions[fn].kind == ModuleInit) return 18;
+                if (c.b.functions[fn].kind == ModuleInit || c.b.functions[fn].kind == ReferenceAlias) return 18;
                 c.type = c.b.functions[fn].result;
                 if (record_decl(c.b.functions[fn].kind)) {
                     if (qualified && (c.b.functions[fn].attributes & NoInit)) return 18;
@@ -3072,13 +3121,33 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             LOCAL Operator &instance = ops[depth-1];
             uint offset = 0;
             uint expected = field_type(c.b, instance.target, instance.commas, offset);
-            bool required = depth >= 2 && ops[depth-2].kind == RequiredFields;
+            bool payload = depth >= 2 && ops[depth-2].kind == PayloadFields;
+            uint below = depth-1-uint(payload);
+            bool required = below && ops[below-1].kind == RequiredFields;
             if (required && offset < RequiredFieldBits) {
-                if (offset < 32) ops[depth-2].target &= ~(1u << offset);
-                else ops[depth-2].commas &= ~(1u << (offset-32));
+                if (offset < 32) ops[below-1].target &= ~(1u << offset);
+                else ops[below-1].commas &= ~(1u << (offset-32));
             }
             if (box_value(c, expected, true)) return 18;
             if (!assignable(c.b, expected, c.type)) return 18;
+            if (payload && (!offset || offset >= EmbeddedOffset)) {
+                // Explicit references retain identity. Promoted fields need a
+                // fresh payload so writes never modify the shared default.
+                LOCAL Operator &fields = ops[depth-2];
+                if (!offset) {
+                    if (fields.target != DefaultPayload || c.type == Nil) return 18;
+                    fields.target = ExplicitPayload;
+                } else if (fields.target == ExplicitPayload) return 18;
+                else if (fields.target == DefaultPayload) {
+                    Function outer = c.b.functions[record_id(instance.target)];
+                    uint i = outer.body;
+                    uint inner = read_type(c.b, i, false, outer.file);
+                    emit_call(c, record_id(inner));
+                    emit(c, 0xf9400be1); // ldr x1, [sp, #16] (outer below field value)
+                    emit(c, 0xf9000020); // str x0, [x1]
+                    fields.target = FreshPayload;
+                }
+            }
             pop_value(c, 1);
             emit(c, 0xf94003e0); // ldr x0, [sp]
             if (native_record(instance.target)) {
@@ -3091,7 +3160,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             } else if (offset >= EmbeddedOffset) {
                 emit(c, 0xf9400000); // use the fresh embedded record
                 offset -= EmbeddedOffset;
-            } else if (!offset && (c.b.functions[record_id(instance.target)].attributes & EmbedsRecord)) {
+            } else if (!payload && !offset && (c.b.functions[record_id(instance.target)].attributes & EmbedsRecord)) {
                 // Keep the fresh allocation independent of any supplied value.
                 emit(c, 0xf9400000);
                 uint count = c.b.functions[expected-Record].argc;
@@ -3105,7 +3174,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (k == ',') c.i++;
             if (t[c.i].kind == '}') {
                 c.type = instance.target;
-                depth--;
+                depth = below;
                 if (required) {
                     Operator missing = ops[--depth];
                     if (missing.target || missing.commas) return 18;
@@ -3370,7 +3439,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (dest >= Opaque) {
                 if (dest == Opaque) {
-                    if (!c.unsafe_depth && !record_ref(c.type)) return 21;
+                    if (!c.unsafe_depth && !record_ref(c.type) && !sum_ref(c.type)) return 21;
                     if (!pointer_type(c.type)) return 18;
                 } else if (c.type != Nil && !(c.type == Opaque &&
                            (dest == U8Pointer || dest >= TimespecPointer))) return 18;
@@ -4650,7 +4719,7 @@ GPU void save_argument(LOCAL Builder &c, uint count, uint index) {
 
 GPU void compile_body(Input b, uint id) {
     GLOBAL Function &f = b.functions[id];
-    if (f.kind == RecordTemplate || f.kind == FunctionTemplate || f.kind == AliasPair ||
+    if (f.kind == RecordTemplate || f.kind == FunctionTemplate || f.kind == AliasPair || f.kind == ReferenceAlias ||
         f.specialization == TypeParam || f.kind == LinkInput || f.kind == IntegerAlias || f.kind == ByteArrayAlias ||
         f.kind == EnumDecl || f.kind == SumDecl || f.kind == InterfaceDecl ||
         f.kind == InterfaceMethod || f.kind == Signature)
