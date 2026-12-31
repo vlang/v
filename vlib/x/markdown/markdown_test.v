@@ -1271,3 +1271,131 @@ fn test_table_ends_before_link_definitions() {
 	assert rows.contains('<td>[ref]: not a definition</td>')
 	assert rows.contains('<td><a href="/url">label</a></td>')
 }
+
+fn test_safe_mode_blocks_dangerous_link_and_image_urls() {
+	blocked_links := [
+		'[click](javascript:alert(1))',
+		'[click](JaVaScRiPt:alert(1))',
+		'[click](<  javascript:alert(1)>)',
+		'[click](<\x01javascript:alert(1)>)',
+		'[click](<&#x09;javascript:alert(1)>)',
+		'[click](java&#x73;cript:alert(1))',
+		'[click](&#106;avascript:alert(1))',
+		'[click](java&#x09;script:alert(1))',
+		'[click](java&#x0a;script:alert(1))',
+		'[click](java&#x0d;script:alert(1))',
+		'[click](vbscript:msgbox(1))',
+		'[click](file:///etc/passwd)',
+		'[click](data:text/html,<script>alert(1)</script>)',
+		'[click](data:image/svg+xml,<svg/onload=alert(1)>)',
+		'[click](data:image/svg+xml;base64,PHN2Zz4=)',
+		'[click](data:image/png+xml;base64,AAAA)',
+		'[click](data:image/png)',
+		'[click](<data: image/png;base64,iVBORw0KGgo=>)',
+		'[click]\n\n[click]: javascript:alert(1)',
+	]
+	for src in blocked_links {
+		assert to_html(src) == '<p><a href="">click</a></p>\n', src
+	}
+	assert to_html('[title](javascript:alert(1) "t")') == '<p><a href="" title="t">title</a></p>\n'
+
+	blocked_images := [
+		'![](javascript:alert(1))',
+		'![](vbscript:msgbox(1))',
+		'![](file:///etc/passwd)',
+		'![](data:text/html;base64,PHNjcmlwdD4=)',
+		'![](data:image/svg+xml;base64,PHN2Zz4=)',
+		'![](data:image/svg+xml,<svg>)',
+		'![](data:image/pngx;base64,iVBORw0KGgo=)',
+	]
+	for src in blocked_images {
+		assert to_html(src) == '<p><img src="" alt=""></p>\n', src
+	}
+	assert to_html('![ref]\n\n[ref]: data:image/svg+xml,<svg>') == '<p><img src="" alt="ref"></p>\n'
+
+	blocked_autolinks := [
+		'javascript:alert(1)',
+		'JaVaScRiPt:alert(1)',
+		'vbscript:msgbox(1)',
+		'file:///etc/passwd',
+		'data:text/html,hi',
+		'data:image/svg+xml,hi',
+	]
+	for uri in blocked_autolinks {
+		assert to_html('<${uri}>') == '<p><a href="">${uri}</a></p>\n', uri
+	}
+}
+
+fn test_safe_mode_allows_safe_urls_and_raster_data_images() {
+	safe_urls := [
+		'https://example.com',
+		'http://example.com',
+		'mailto:user@example.com',
+		'ftp://example.com',
+		'tel:12345',
+		'/foo',
+		'#frag',
+		'foo/bar.html',
+		'./a:b',
+		'java%73cript:alert(1)',
+		'data:image/png;base64,iVBORw0KGgo=',
+		'data:image/png,raw',
+		'data:image/gif;base64,R0lGODlh',
+		'data:image/jpeg;base64,/9j/',
+		'data:image/webp;base64,UklGRg==',
+		'data:IMAGE/PNG;base64,iVBORw0KGgo=',
+	]
+	for url in safe_urls {
+		assert to_html('[ok](${url})') == '<p><a href="${url}">ok</a></p>\n', url
+	}
+	for url in [
+		'data:image/png;base64,iVBORw0KGgo=',
+		'data:image/gif;base64,R0lGODlh',
+		'data:image/jpeg;base64,/9j/',
+		'data:image/webp;base64,UklGRg==',
+	] {
+		assert to_html('![img](${url})') == '<p><img src="${url}" alt="img"></p>\n', url
+	}
+	assert to_html('<data:image/png;base64,iVBORw0KGgo=>') == '<p><a href="data:image/png;base64,iVBORw0KGgo=">data:image/png;base64,iVBORw0KGgo=</a></p>\n'
+	assert to_html('<https://example.com>') == '<p><a href="https://example.com">https://example.com</a></p>\n'
+	assert to_html('<user@example.com>') == '<p><a href="mailto:user@example.com">user@example.com</a></p>\n'
+}
+
+fn test_unsafe_mode_preserves_dangerous_urls_verbatim() {
+	opts := Options{
+		renderer_opts: RendererOptions{
+			unsafe_: true
+		}
+	}
+	assert to_html('[click](javascript:alert(1))', opts) == '<p><a href="javascript:alert(1)">click</a></p>\n'
+	assert to_html('<javascript:alert(1)>', opts) == '<p><a href="javascript:alert(1)">javascript:alert(1)</a></p>\n'
+	assert to_html('[click](vbscript:msgbox(1))', opts) == '<p><a href="vbscript:msgbox(1)">click</a></p>\n'
+	assert to_html('[click](file:///etc/passwd)', opts) == '<p><a href="file:///etc/passwd">click</a></p>\n'
+	assert to_html('[click](data:text/html,<script>alert(1)</script>)', opts) == '<p><a href="data:text/html,%3Cscript%3Ealert(1)%3C/script%3E">click</a></p>\n'
+	assert to_html('![alt](data:image/svg+xml,<svg>)', opts) == '<p><img src="data:image/svg+xml,%3Csvg%3E" alt="alt"></p>\n'
+}
+
+fn test_is_dangerous_url_edge_cases() {
+	assert is_dangerous_url('\x00javascript:alert(1)')
+	assert is_dangerous_url('\x7fJaVaScRiPt:alert(1)')
+	assert is_dangerous_url(' \t\n\rjavascript:alert(1)')
+	assert is_dangerous_url('java\t\n\rscript:alert(1)')
+	assert is_dangerous_url('vb\tscript:msgbox(1)')
+	assert is_dangerous_url('fi\nle:///etc/passwd')
+	assert is_dangerous_url('da\rta:text/html,hi')
+	assert !is_dangerous_url('javascriptx:alert(1)')
+	assert !is_dangerous_url('?a=javascript:alert(1)')
+	assert !is_dangerous_url('#javascript:alert(1)')
+	assert !is_dangerous_url('/javascript:alert(1)')
+	assert !is_dangerous_url('data:image/png;charset=utf-8;base64,iVBORw0KGgo=')
+}
+
+fn test_safe_mode_checks_link_resolver_output() {
+	mut r := HTMLRenderer{
+		link_resolver: fn (_ string, url string) string {
+			return url
+		}
+	}
+	assert render('[x](javascript:alert(1))', mut r) == '<p><a href="">x</a></p>\n'
+	assert render('![x](data:image/svg+xml,<svg>)', mut r) == '<p><img src="" alt="x"></p>\n'
+}

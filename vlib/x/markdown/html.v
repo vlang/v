@@ -400,11 +400,82 @@ fn (mut r HTMLRenderer) render_code_span(node &Node) {
 	r.sb.write_string('</code>')
 }
 
+// is_dangerous_url reports whether url uses a scheme that is unsafe in HTML
+// links or images when unsafe_ is false. It blocks javascript:, vbscript:,
+// file:, and data: URLs except safe raster image MIME types (png, gif, jpeg,
+// webp). Leading ASCII whitespace/controls and embedded ASCII tab/CR/LF are
+// ignored when checking the scheme.
+fn is_dangerous_url(url string) bool {
+	mut i := 0
+	for i < url.len && (url[i] <= 0x20 || url[i] == 0x7f) {
+		i++
+	}
+	mut scheme_buf := []u8{cap: 10}
+	mut colon := -1
+	for j := i; j < url.len; j++ {
+		c := url[j]
+		if c == `\t` || c == `\n` || c == `\r` {
+			continue
+		}
+		if c == `:` {
+			colon = j
+			break
+		}
+		if c == `/` || c == `?` || c == `#` {
+			return false
+		}
+		if scheme_buf.len >= 10 {
+			return false
+		}
+		scheme_buf << ascii_lower(c)
+	}
+	if colon < 0 {
+		return false
+	}
+	scheme := scheme_buf.bytestr()
+	if scheme in ['javascript', 'vbscript', 'file'] {
+		return true
+	}
+	if scheme == 'data' {
+		return !is_safe_data_image_url(url[colon + 1..])
+	}
+	return false
+}
+
+// is_safe_data_image_url reports whether the payload after "data:" starts with
+// an allowed raster image MIME type followed by ';' or ','.
+fn is_safe_data_image_url(rest string) bool {
+	mut buf := []u8{cap: 12}
+	for j := 0; j < rest.len && buf.len < 12; j++ {
+		c := rest[j]
+		if c == `\t` || c == `\n` || c == `\r` {
+			continue
+		}
+		buf << ascii_lower(c)
+	}
+	prefix := buf.bytestr()
+	for mime in ['image/png', 'image/gif', 'image/jpeg', 'image/webp'] {
+		if prefix.starts_with(mime) && prefix.len > mime.len
+			&& (prefix[mime.len] == `;` || prefix[mime.len] == `,`) {
+			return true
+		}
+	}
+	return false
+}
+
+fn (r &HTMLRenderer) sanitize_url(url string) string {
+	if !r.opts.renderer_opts.unsafe_ && is_dangerous_url(url) {
+		return ''
+	}
+	return url
+}
+
 fn (mut r HTMLRenderer) render_link(node &Node) {
 	mut dest := node.dest
 	if r.link_resolver != nil {
 		dest = r.link_resolver(r.link_base, dest)
 	}
+	dest = r.sanitize_url(dest)
 	r.sb.write_string('<a href="${html_escape(url_encode(dest))}"')
 	if node.title.len > 0 {
 		r.sb.write_string(' title="${html_escape(node.title)}"')
@@ -420,6 +491,7 @@ fn (mut r HTMLRenderer) render_image(node &Node) {
 	if r.link_resolver != nil {
 		dest = r.link_resolver(r.link_base, dest)
 	}
+	dest = r.sanitize_url(dest)
 	r.sb.write_string('<img src="${html_escape(url_encode(dest))}" alt="${html_escape(alt)}"')
 	if node.title.len > 0 {
 		r.sb.write_string(' title="${html_escape(node.title)}"')
@@ -432,7 +504,8 @@ fn (mut r HTMLRenderer) render_image(node &Node) {
 }
 
 fn (mut r HTMLRenderer) render_autolink(node &Node) {
-	r.sb.write_string('<a href="${html_escape(url_encode(node.dest))}">')
+	dest := r.sanitize_url(node.dest)
+	r.sb.write_string('<a href="${html_escape(url_encode(dest))}">')
 	r.sb.write_string(html_escape(node.literal))
 	r.sb.write_string('</a>')
 }
