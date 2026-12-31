@@ -1,13 +1,30 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-fn test_local_array_const_materialization() {
-	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_const_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	bin := os.join_path(root, 'v_fixed_array_const')
-	src := bin + '.v'
-	os.write_file(src, 'module main
+const array_const_root = testdir.create('v_fixed_array_const') or { panic(err) }
+
+fn testsuite_end() {
+	os.rmdir_all(array_const_root) or {}
+}
+
+// Compile on first use so either case can run independently.
+fn array_const_bin() !string {
+	bin := os.join_path(array_const_root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		write_array_const_modules()!
+		src := os.join_path(array_const_root, 'main.v')
+		os.write_file(src, array_const_source)!
+		compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
+		assert compile.exit_code == 0, compile.output
+	}
+	return bin
+}
+
+const array_const_source = 'module main
+
+import a
+import b
+import pkg as p
 
 struct Item {
 	value int
@@ -44,30 +61,51 @@ fn clone_score() int {
 	return int(xs[0] + cloned[2] + cloned_paren[1])
 }
 
-const vals = [u32(1), 2, 3]
+const dynamic_vals = [u32(1), 2, 3]
 const fixed_only = [u32(4), 5, 6]
 
-fn take(xs []u32) u32 {
+fn take_u32(xs []u32) u32 {
 	return xs[2]
 }
 
 fn indexed_score() u32 {
-	xs := vals
-	return vals[1] + xs[0] + take(vals) + fixed_only[1]
+	xs := dynamic_vals
+	return dynamic_vals[1] + xs[0] + take_u32(dynamic_vals) + fixed_only[1]
 }
 
-fn main() {
+fn check_local() {
 	println(sum_nums().str())
 	println(item_sum().str())
 	println(clone_score().str())
 	println(indexed_score().str())
 }
-') or {
-		panic(err)
+
+fn take(x []int) int {
+	return x[0]
+}
+
+fn take_dynamic(xs []u32) u32 {
+	return xs[2]
+}
+
+fn check_imported() {
+	vals := [10, 20, 30]
+	println((take(vals) + a.pick() + b.pick()).str())
+	println((p.indexed() + take_dynamic(p.values)).str())
+}
+
+fn main() {
+	match arguments()[1] {
+		"local" { check_local() }
+		"imported" { check_imported() }
+		else { panic("unknown array constant case") }
 	}
-	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin])
+}
+'
+
+fn test_local_array_const_materialization() {
+	bin := array_const_bin()!
+	run := os.exec([bin, 'local'])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space().split_into_lines() == ['21', '15', '20', '11'], run.output
 
@@ -96,77 +134,17 @@ fn main() {
 		|| generated.contains('Array main__clone_vals'), generated
 
 	// Assignment and argument passing also require dynamic storage.
-	assert generated.contains('Array main__vals'), generated
-	assert !compact.contains('constu32main__vals[3]'), generated
-	assert !compact.contains('Arrayxs=main__vals;') || generated.contains('Array main__vals'), generated
+	assert generated.contains('Array main__dynamic_vals'), generated
+	assert !compact.contains('constu32main__dynamic_vals[3]'), generated
+	assert !compact.contains('Arrayxs=main__dynamic_vals;') || generated.contains('Array main__dynamic_vals'), generated
 	// Cache-split builds keep inferred array constants dynamic to preserve the module ABI.
 	assert compact.contains('constu32main__fixed_only[3]')
 		|| generated.contains('Array main__fixed_only'), generated
 }
 
 fn test_imported_array_const_storage_uses_module_context() {
-	root := os.join_path(os.vtmp_dir(), 'v_imported_array_const_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	for sub in ['a', 'b', 'pkg'] {
-		os.mkdir(os.join_path(root, sub))!
-	}
-	os.write_file(os.join_path(root, 'a', 'a.v'), 'module a
-
-const vals = [1, 2, 3]
-
-pub fn pick() int {
-	return vals[1]
-}
-') or {
-		panic(err)
-	}
-	os.write_file(os.join_path(root, 'b', 'b.v'), 'module b
-
-const vals = [4, 5, 6]
-
-pub fn pick() int {
-	return vals[1]
-}
-') or {
-		panic(err)
-	}
-	os.write_file(os.join_path(root, 'pkg', 'pkg.v'), 'module pkg
-
-pub const values = [u32(1), 2, 3]
-
-pub fn indexed() u32 {
-	return values[1]
-}
-') or {
-		panic(err)
-	}
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-
-import a
-import b
-import pkg as p
-
-fn take(x []int) int {
-	return x[0]
-}
-
-fn take_dynamic(xs []u32) u32 {
-	return xs[2]
-}
-
-fn main() {
-	vals := [10, 20, 30]
-	println((take(vals) + a.pick() + b.pick()).str())
-	println((p.indexed() + take_dynamic(p.values)).str())
-}
-') or {
-		panic(err)
-	}
-	bin := os.join_path(root, 'app')
-	compile := os.exec([@VEXE, os.join_path(root, 'main.v'), '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin])
+	bin := array_const_bin()!
+	run := os.exec([bin, 'imported'])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '17\n5', run.output
 
@@ -177,4 +155,35 @@ fn main() {
 	assert compact.contains('consti64b__vals[3]') || generated.contains('Array b__vals'), generated
 	assert generated.contains('Array pkg__values'), generated
 	assert !compact.contains('constu32pkg__values[3]'), generated
+}
+
+fn write_array_const_modules() ! {
+	root := array_const_root
+	for sub in ['a', 'b', 'pkg'] {
+		os.mkdir(os.join_path(root, sub))!
+	}
+	os.write_file(os.join_path(root, 'a', 'a.v'), 'module a
+
+const vals = [1, 2, 3]
+
+pub fn pick() int {
+	return vals[1]
+}
+')!
+	os.write_file(os.join_path(root, 'b', 'b.v'), 'module b
+
+const vals = [4, 5, 6]
+
+pub fn pick() int {
+	return vals[1]
+}
+')!
+	os.write_file(os.join_path(root, 'pkg', 'pkg.v'), 'module pkg
+
+pub const values = [u32(1), 2, 3]
+
+pub fn indexed() u32 {
+	return values[1]
+}
+')!
 }

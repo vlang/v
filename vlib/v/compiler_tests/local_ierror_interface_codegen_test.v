@@ -1,11 +1,10 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // `IError` is reserved for the builtin interface. A module that declares its own
 // `IError` is rejected, so its values can never be confused with builtin errors.
 fn test_module_local_ierror_interface_is_rejected() {
-	root := os.join_path(os.vtmp_dir(), 'v_local_ierror_interface_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_local_ierror_interface')!
 	defer { os.rmdir_all(root) or {} }
 	mod_dir := os.join_path(root, 'pkg')
 	os.mkdir_all(mod_dir) or { panic(err) }
@@ -54,8 +53,7 @@ fn main() {
 }
 
 fn test_builtin_ierror_payload_uses_builtin_interface() {
-	root := os.join_path(os.vtmp_dir(), 'v_builtin_ierror_payload_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_builtin_ierror_payload')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
 	os.write_file(src, 'struct BuiltinErr {

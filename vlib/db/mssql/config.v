@@ -66,9 +66,18 @@ pub fn (cfg Config) get_conn_str() string {
 	mut parts := []string{}
 	append_conn_part(mut parts, 'DSN', cfg.dsn)
 	append_conn_part(mut parts, 'Driver', cfg.driver)
-	append_conn_part(mut parts, 'Server', cfg.server)
-	if cfg.port > 0 {
-		parts << 'Port=${cfg.port}'
+	driver := cfg.driver.to_lower()
+	ms_driver := driver == 'sql server' || driver.starts_with('sql server native client')
+		|| (driver.starts_with('odbc driver ') && driver.ends_with(' for sql server'))
+	if ms_driver && cfg.server != '' && cfg.port > 0 {
+		// An explicit port in the server address takes precedence.
+		server := if cfg.server.contains(',') { cfg.server } else { '${cfg.server},${cfg.port}' }
+		append_conn_part(mut parts, 'Server', server)
+	} else {
+		append_conn_part(mut parts, 'Server', cfg.server)
+		if cfg.port > 0 {
+			parts << 'Port=${cfg.port}'
+		}
 	}
 	append_conn_part(mut parts, 'UID', preferred_value(cfg.uid, cfg.user))
 	append_conn_part(mut parts, 'PWD', preferred_value(cfg.pwd, cfg.password))

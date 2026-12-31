@@ -5,22 +5,25 @@ import strings
 
 struct LexicalAttributes {
 mut:
-	current_tag        &Tag = unsafe { nil }
-	open_tag           bool
-	open_code          bool
-	open_string        int
-	open_comment       bool
-	is_attribute       bool
-	pending_attribute  string
-	opened_code_type   string
-	line_count         int
-	outside_tag        bool
-	text_after_tag     bool
-	text_after_comment bool
-	lexeme_builder     strings.Builder = strings.new_builder(100)
-	code_tags          map[string]bool = {
-		'script': true
-		'style':  true
+	current_tag         &Tag = unsafe { nil }
+	open_tag            bool
+	pending_lt          bool
+	open_code           bool
+	open_string         int
+	open_comment        bool
+	open_cdata          bool
+	duplicate_attribute bool
+	pending_attribute   string
+	opened_code_type    string
+	line_count          int
+	text_after_tag      bool
+	text_after_comment  bool
+	lexeme_builder      strings.Builder = strings.new_builder(100)
+	code_tags           map[string]bool = {
+		'script':   true
+		'style':    true
+		'title':    true
+		'textarea': true
 	}
 }
 
@@ -60,28 +63,6 @@ fn (mut parser Parser) print_debug(data string) {
 	}
 }
 
-fn (mut parser Parser) verify_end_comment(remove bool) bool {
-	lexeme := parser.builder_str()
-	last := lexeme[lexeme.len - 1]
-	penultimate := lexeme[lexeme.len - 2]
-	is_end_comment := last == `-` && penultimate == `-`
-	if is_end_comment && remove {
-		parser.lexical_attributes.lexeme_builder.go_back(2)
-	}
-	return is_end_comment
-}
-
-fn blank_string(data string) bool {
-	mut count := 0
-	for chr in data {
-		if chr == 10 || chr == 9 || chr == 32 {
-			count++
-		}
-	}
-	return count == data.len
-}
-
-// init initializes the parser.
 fn (mut parser Parser) init() {
 	if parser.initialized {
 		return
@@ -94,7 +75,6 @@ fn (mut parser Parser) init() {
 	parser.tags = []&Tag{}
 	parser.dom.close_tags['/!document'] = true
 	parser.lexical_attributes.current_tag = &Tag{}
-	parser.lexical_attributes.outside_tag = true
 	parser.initialized = true
 }
 
@@ -104,7 +84,6 @@ fn (mut parser Parser) reset_document() {
 		current_tag:    &Tag{}
 		lexeme_builder: strings.new_builder(100)
 		code_tags:      code_tags
-		outside_tag:    true
 	}
 	parser.initialized = false
 	parser.init()
@@ -128,11 +107,24 @@ fn (mut parser Parser) generate_tag() {
 	parser.lexical_attributes.current_tag = &Tag{}
 }
 
+fn (mut parser Parser) begin_attribute(name string) {
+	parser.lexical_attributes.duplicate_attribute = name in parser.lexical_attributes.current_tag.attributes
+	if !parser.lexical_attributes.duplicate_attribute {
+		parser.lexical_attributes.current_tag.attributes[name] = ''
+	}
+}
+
 fn (mut parser Parser) set_attribute_value(value string) {
 	name := parser.lexical_attributes.current_tag.last_attribute
-	parser.lexical_attributes.current_tag.attributes[name] = value
+	if parser.lexical_attributes.duplicate_attribute {
+		parser.lexical_attributes.current_tag.last_attribute = ''
+		parser.lexical_attributes.pending_attribute = ''
+		return
+	}
+	decoded := decode_references(value)
+	parser.lexical_attributes.current_tag.attributes[name] = decoded
 	if name == 'class' {
-		for class_name in value.split_any('\t\r\n \f') {
+		for class_name in decoded.split_any('\t\r\n \f') {
 			if class_name != '' {
 				parser.lexical_attributes.current_tag.class_set.add(class_name)
 			}
@@ -140,6 +132,35 @@ fn (mut parser Parser) set_attribute_value(value string) {
 	}
 	parser.lexical_attributes.current_tag.last_attribute = ''
 	parser.lexical_attributes.pending_attribute = ''
+}
+
+fn (mut parser Parser) start_tag() {
+	temp_string := parser.builder_str()
+	if parser.lexical_attributes.lexeme_builder.len >= 1 {
+		name := parser.lexical_attributes.current_tag.name
+		if name.starts_with('/') || is_void_element(name) {
+			parser.lexical_attributes.text_after_tag = true
+		} else {
+			if parser.lexical_attributes.current_tag.name == '' {
+				parser.lexical_attributes.current_tag.name = 'text'
+				parser.lexical_attributes.current_tag.is_text_node = true
+			}
+			parser.lexical_attributes.current_tag.content = temp_string // verify later who has this content
+		}
+	}
+	// parser.print_debug(parser.lexical_attributes.current_tag.str())
+	parser.lexical_attributes.lexeme_builder.go_back_to(0)
+	parser.generate_tag()
+	parser.lexical_attributes.open_tag = true
+
+	if parser.lexical_attributes.text_after_tag == true {
+		parser.tags << &Tag{
+			name:         'text'
+			content:      temp_string
+			is_text_node: true
+		}
+		parser.lexical_attributes.text_after_tag = false
+	}
 }
 
 // split_parse parses the HTML fragment
@@ -152,6 +173,14 @@ pub fn (mut parser Parser) split_parse(data string) {
 		parser.dom.source_bytes += data_size
 	}
 	for chr in data {
+		if parser.lexical_attributes.pending_lt {
+			parser.lexical_attributes.pending_lt = false
+			if chr.is_letter() || chr in [`!`, `?`, `/`] {
+				parser.start_tag()
+			} else {
+				parser.lexical_attributes.lexeme_builder.write_u8(`<`)
+			}
+		}
 		is_quote := chr == `"` || chr == `'`
 		string_code := match chr {
 			`"` { 1 }
@@ -165,22 +194,36 @@ pub fn (mut parser Parser) split_parse(data string) {
 				&& parser.lexical_attributes.open_string == string_code {
 				parser.lexical_attributes.open_string = 0
 			} else if chr == `>` { // code tag is finished
-				name_close_tag := '</${parser.lexical_attributes.opened_code_type}>'
-				if parser.builder_str().to_lower().ends_with(name_close_tag) {
+				name := parser.lexical_attributes.opened_code_type
+				body := parser.builder_str()
+				mut end := body.len - 1
+				for end > 0 && body[end - 1] in [` `, `\t`, `\n`, `\r`, `\f`] { end-- }
+				start := end - name.len - 2
+				if start >= 0 && body[start..end].to_lower() == '</${name}' {
 					parser.lexical_attributes.open_code = false
-					// modify lexeme_builder to include script text as content in the next loop
-					parser.lexical_attributes.lexeme_builder.go_back(name_close_tag.len)
-					// the builder now holds exactly the body, since it was reset
-					// when the opening tag closed; keep it as the tag content
-					parser.lexical_attributes.current_tag.content = parser.builder_str()
-					parser.lexical_attributes.current_tag.closed = true
-					parser.lexical_attributes.current_tag.close_type = .new_tag
+					parser.lexical_attributes.current_tag.content = body[..start]
 					parser.lexical_attributes.lexeme_builder.go_back_to(0)
-					parser.generate_tag()
+					if name in ['title', 'textarea'] {
+						parser.generate_tag()
+						parser.lexical_attributes.current_tag.name = '/${name}'
+						parser.dom.close_tags['/${name}'] = true
+					} else {
+						parser.lexical_attributes.current_tag.closed = true
+						parser.lexical_attributes.current_tag.close_type = .new_tag
+						parser.generate_tag()
+					}
 				}
 			}
+		} else if parser.lexical_attributes.open_cdata {
+			if chr == `>` && parser.builder_str().ends_with(']]') {
+				parser.lexical_attributes.lexeme_builder.write_u8(chr)
+				parser.lexical_attributes.current_tag.cdata_end = parser.lexical_attributes.lexeme_builder.len
+				parser.lexical_attributes.open_cdata = false
+			} else {
+				parser.lexical_attributes.lexeme_builder.write_u8(chr)
+			}
 		} else if parser.lexical_attributes.open_comment {
-			if chr == `>` && parser.verify_end_comment(false) {
+			if chr == `>` && (parser.builder_str().ends_with('--') || parser.builder_str().ends_with('--!')) {
 				// parser.print_debug(parser.builder_str() + " >> " + parser.lexical_attributes.line_count.str())
 				parser.lexical_attributes.lexeme_builder.go_back_to(0)
 				parser.lexical_attributes.open_comment = false
@@ -202,7 +245,7 @@ pub fn (mut parser Parser) split_parse(data string) {
 				if parser.lexical_attributes.current_tag.last_attribute != '' {
 					parser.set_attribute_value(temp_lexeme.substr(1, temp_lexeme.len - 1))
 				} else {
-					parser.lexical_attributes.current_tag.attributes[temp_lexeme.to_lower()] = ''
+					parser.begin_attribute(temp_lexeme.to_lower())
 					// parser.print_debug(temp_lexeme)
 				}
 				parser.lexical_attributes.lexeme_builder.go_back_to(0)
@@ -217,26 +260,25 @@ pub fn (mut parser Parser) split_parse(data string) {
 				complete_lexeme := parser.builder_str()
 				parser.lexical_attributes.current_tag.closed = (parser.lexical_attributes.current_tag.last_attribute == '' && complete_lexeme.len > 0
 					&& complete_lexeme[complete_lexeme.len - 1] == `/`)
-				if complete_lexeme.len > 0 && complete_lexeme[0] == `/` {
-					parser.dom.close_tags[complete_lexeme.to_lower()] = true
-				}
-				/*
-				else if complete_lexeme.len > 0 && complete_lexeme[complete_lexeme.len - 1] == 47 { // if end tag like "/>"
-					parser.lexical_attributes.current_tag.closed = true
-				}
-				*/
 				if parser.lexical_attributes.current_tag.name == '' {
-					parser.lexical_attributes.current_tag.name = complete_lexeme.to_lower()
+					parser.lexical_attributes.current_tag.name = complete_lexeme.trim_string_right('/').to_lower()
 					parser.lexical_attributes.current_tag.is_element_node = !complete_lexeme.starts_with('/')
 				} else if parser.lexical_attributes.current_tag.last_attribute != '' {
 					parser.set_attribute_value(complete_lexeme)
 				} else if complete_lexeme != '' && complete_lexeme != '/' {
-					parser.lexical_attributes.current_tag.attributes[complete_lexeme.to_lower()] = ''
+					parser.begin_attribute(complete_lexeme.to_lower())
 				}
 				parser.lexical_attributes.pending_attribute = ''
+				if parser.lexical_attributes.current_tag.name.starts_with('/') {
+					parser.dom.close_tags[parser.lexical_attributes.current_tag.name] = true
+				}
+				if is_void_element(parser.lexical_attributes.current_tag.name) {
+					parser.lexical_attributes.current_tag.closed = true
+					parser.lexical_attributes.current_tag.close_type = .in_name
+				}
 				parser.lexical_attributes.open_tag = false
 				parser.lexical_attributes.lexeme_builder.go_back_to(0) // if tag name is code
-				if parser.lexical_attributes.current_tag.name in parser.lexical_attributes.code_tags {
+				if !parser.lexical_attributes.current_tag.closed && parser.lexical_attributes.current_tag.name in parser.lexical_attributes.code_tags {
 					parser.lexical_attributes.open_code = true
 					parser.lexical_attributes.opened_code_type = parser.lexical_attributes.current_tag.name
 				}
@@ -262,70 +304,36 @@ pub fn (mut parser Parser) split_parse(data string) {
 						parser.lexical_attributes.pending_attribute
 					}
 					if name != '' {
-						parser.lexical_attributes.current_tag.attributes[name] = ''
+						if complete_lexeme != '' { parser.begin_attribute(name) }
 						parser.lexical_attributes.current_tag.last_attribute = name
 					}
 					parser.lexical_attributes.pending_attribute = ''
 				} else if complete_lexeme != '' {
 					name := complete_lexeme.to_lower()
-					parser.lexical_attributes.current_tag.attributes[name] = ''
+					parser.begin_attribute(name)
 					parser.lexical_attributes.pending_attribute = name
 				}
 				parser.lexical_attributes.lexeme_builder.go_back_to(0)
 			}
-			if parser.builder_str() == '!--' {
+			if parser.lexical_attributes.current_tag.name == '' && parser.builder_str() == '![CDATA[' {
+				parser.lexical_attributes.lexeme_builder.go_back_to(0)
+				parser.lexical_attributes.open_tag = false
+				parser.lexical_attributes.open_cdata = true
+				parser.lexical_attributes.lexeme_builder.write_string('<![CDATA[')
+				// Keep leading CDATA on its element just like ordinary leading text.
+				if parser.tags.len > 0 {
+					last := parser.tags.last()
+					if last.is_element_node && !last.closed && last.content == '' {
+						parser.lexical_attributes.current_tag = parser.tags.pop()
+					}
+				}
+			} else if parser.builder_str() == '!--' {
 				parser.lexical_attributes.open_comment = true
 			}
 		} else if chr == `<` {
-			temp_string := parser.builder_str()
-			if parser.lexical_attributes.lexeme_builder.len >= 1 {
-				if parser.lexical_attributes.current_tag.name.len > 1
-					&& parser.lexical_attributes.current_tag.name[0] == 47
-					&& !blank_string(temp_string) {
-					parser.lexical_attributes.text_after_tag = true
-				} else {
-					if parser.lexical_attributes.current_tag.name == '' {
-						parser.lexical_attributes.current_tag.name = 'text'
-						parser.lexical_attributes.current_tag.is_text_node = true
-					}
-					parser.lexical_attributes.current_tag.content = temp_string // verify later who has this content
-				}
-			}
-			// parser.print_debug(parser.lexical_attributes.current_tag.str())
-			parser.lexical_attributes.lexeme_builder.go_back_to(0)
-			parser.generate_tag()
-			parser.lexical_attributes.open_tag = true
-			parser.lexical_attributes.outside_tag = false
-
-			if parser.lexical_attributes.text_after_tag == true {
-				parser.tags << &Tag{
-					name:         'text'
-					content:      temp_string
-					is_text_node: true
-				}
-				parser.lexical_attributes.text_after_tag = false
-			}
+			parser.lexical_attributes.pending_lt = true
 		} else {
 			parser.lexical_attributes.lexeme_builder.write_u8(chr)
-		}
-	}
-
-	// If `data` has not tags but has only text.
-	if parser.lexical_attributes.outside_tag {
-		temp_string := parser.lexical_attributes.lexeme_builder.str()
-
-		if parser.tags.len == 0 {
-			parser.tags << &Tag{
-				name:         'text'
-				content:      temp_string
-				is_text_node: true
-			}
-		} else if parser.tags.len == 1 {
-			mut tag := parser.tags.first()
-
-			if tag.is_text_node {
-				tag.content += temp_string
-			}
 		}
 	}
 }
@@ -366,15 +374,27 @@ pub fn (mut parser Parser) parse_html_checked(data string) ! {
 // finalize flushes pending text and finishes the parsing stage.
 @[inline]
 pub fn (mut parser Parser) finalize() {
+	if parser.lexical_attributes.pending_lt {
+		parser.lexical_attributes.lexeme_builder.write_u8(`<`)
+		parser.lexical_attributes.pending_lt = false
+	}
 	if parser.lexical_attributes.open_code {
+		if parser.lexical_attributes.opened_code_type !in ['title', 'textarea'] {
+			parser.lexical_attributes.current_tag.close_type = .new_tag
+		}
 		parser.lexical_attributes.current_tag.content = parser.builder_str()
 		parser.lexical_attributes.lexeme_builder.go_back_to(0)
 		parser.lexical_attributes.open_code = false
 	}
+	if parser.lexical_attributes.current_tag.cdata_end > 0 && parser.lexical_attributes.current_tag.name == '' {
+		parser.lexical_attributes.current_tag.name = 'text'
+		parser.lexical_attributes.current_tag.is_text_node = true
+	}
 	if !parser.lexical_attributes.open_code && !parser.lexical_attributes.open_tag
 		&& parser.lexical_attributes.lexeme_builder.len > 0 {
 		if parser.lexical_attributes.current_tag.name == ''
-			|| parser.lexical_attributes.current_tag.name[0] == `/` {
+			|| parser.lexical_attributes.current_tag.name[0] == `/`
+			|| is_void_element(parser.lexical_attributes.current_tag.name) {
 			// trailing text after the last tag (or with no tags at all):
 			// it belongs to a new text node. Flush the closing tag first
 			// so construction attaches the text to the surrounding element.

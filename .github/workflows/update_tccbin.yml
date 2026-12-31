@@ -1295,7 +1295,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Start ${{ matrix.id }} VM
-        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360
+        uses: cross-platform-actions/action@db61eca8a6cb4d8310b1822dc596b86eac820d4e
         with:
           operating_system: ${{ matrix.operating_system }}
           version: ${{ matrix.version }}

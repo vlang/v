@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // A template lowered into an IIFE that opens an `@if found := find(items)` guard, references the
 // guard binding in the then branch and the outer `@{item}` in the else branch. The guard binding
@@ -10,8 +10,7 @@ import v.tempname
 // 1fa660cb8d made that a `redefinition` error (the V1 rule), so the shadowing form now has to be
 // rejected by the parser with a diagnostic in the template, never reach C.
 fn test_template_if_guard_var_does_not_shadow_outer_capture_in_else_branch() {
-	root := os.join_path(os.vtmp_dir(), 'v_tmpl_if_guard_else_scope_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_tmpl_if_guard_else_scope')!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'gelse' }\n") or { panic(err) }
 	// Guard-bind `found` to the first element (then branch prints it); the else branch prints the

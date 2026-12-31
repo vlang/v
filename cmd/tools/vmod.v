@@ -83,10 +83,19 @@ fn is_module_dir(dir string) bool {
 fn v_files_in(dir string) ![]string {
 	mut files := []string{}
 	mut pending := [dir]
+	mut visited := map[string]bool{}
 	for pending.len > 0 {
 		current := pending[pending.len - 1]
 		pending.delete(pending.len - 1)
-		for entry in os.ls(current)! {
+		real := os.real_path(current)
+		if real in visited {
+			continue
+		}
+		visited[real] = true
+		mut entries := os.ls(current)!
+		// The stack visits the first lexical alias of each directory first.
+		entries.sort(a > b)
+		for entry in entries {
 			joined := os.join_path_single(current, entry)
 			if os.is_dir(joined) {
 				if joined != dir && is_module_dir(joined) {

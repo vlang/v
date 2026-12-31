@@ -379,3 +379,15 @@ fn test_sys_rng_f64_in_range() {
 		}
 	}
 }
+
+fn test_reseeding_discards_partial_words() {
+	mut r := sys.SysRNG{}
+	r.seed([u32(42)])
+	first := r.u8()
+	second := r.u16()
+	r.seed([u32(1)])
+	_ = r.u8()
+	r.seed([u32(42)])
+	assert r.u8() == first
+	assert r.u16() == second
+}

@@ -17,14 +17,31 @@ fn test_unsigned_right_shift_expr_isize_usize() {
 
 fn test_unsigned_right_shift_expr() {
 	assert i64(-5) >>> 1 == answer_u64
-	assert -5 >>> 1 == answer_u32 // because int literal's size defaults to int's size, without an explicit cast
 	$if new_int ?&& x64 {
+		assert -5 >>> 1 == answer_u64
 		assert int(-5) >>> 1 == answer_u64
 	} $else {
+		assert -5 >>> 1 == answer_u32
 		assert int(-5) >>> 1 == answer_u32
 	}
 	assert i16(-5) >>> 1 == answer_u16
 	assert i8(-5) >>> 1 == answer_u8
+}
+
+const shifted_literal = -1 >>> 60
+
+fn test_unsigned_right_shift_literal_uses_int_width() {
+	count := 60
+	shifted := -1 >>> count
+	assert shifted == (int(-1) >>> count)
+	assert shifted_literal == shifted
+	assert typeof(shifted).name == typeof(int(-1) >>> count).name
+	if sizeof(int) == 8 {
+		assert -1 >>> 60 == 15
+		assert i32(-1) >>> count == 0
+	} else {
+		assert -1 >>> count == 0
+	}
 }
 
 fn test_unsigned_right_shift_assignment() {

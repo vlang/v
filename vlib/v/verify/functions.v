@@ -459,6 +459,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.next_symbol = g.version.next_symbol
 	if g.with_context {
 		g.source_facts.clear()
+		g.loop_repairs.clear()
 		g.conjunctions.clear()
 	}
 	g.range_steps_left = max_range_steps
@@ -474,6 +475,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.uses_floats = false
 	g.uses_reals = false
 	g.constant_values = map[string]Value{}
+	g.text_function_parts.clear()
 	g.text_literals.clear()
 	g.literal_classes.clear()
 	g.mixed_comparisons = 0
@@ -491,13 +493,18 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.jump_scopes = []JumpScope{}
 	g.array_ranges = map[string]ArrayRange{}
 	g.array_copies = map[string]ArrayCopy{}
+	g.array_buffers.clear()
+	g.array_spare.clear()
+	g.array_choices.clear()
 	g.array_searches.clear()
+	g.record_arrays.clear()
 	g.array_cells.clear()
 	g.sequence_bounds = map[string]int{}
 	g.snapshots = map[string]Value{}
 	g.read_scope = ''
 	g.it_scope = ''
 	g.snapshot_roots = map[string]bool{}
+	g.mutable_array_roots.clear()
 	g.memory_epoch++
 	g.dependencies = g.function_dependencies(function.name)
 	mut state := State{}
@@ -516,8 +523,17 @@ fn (mut g Generator) check_body(function Function) ! {
 		moves := value.typ == .reference && g.is_reassigned(node, parameter.name)
 			&& !g.declares_checked_types()
 		state.bindings[parameter.name] = Binding{
-			value:  if moves { g.pointer_value(value, state) or { value } } else { value }
-			is_mut: parameter.is_mut || moves
+			value:            if moves {
+				g.pointer_value(value, state) or { value }
+			} else {
+				value
+			}
+			is_mut:           parameter.is_mut || moves
+			array_alias_decl: if parameter.typ == .array && parameter.alias_name != '' {
+				.parameter
+			} else {
+				.none
+			}
 		}
 	}
 	g.entry_bindings = state.bindings.clone()
@@ -837,13 +853,25 @@ fn (mut g Generator) check_postconditions(return_node &flat.Node, mut post State
 // The type of an option value whose payload type is not recorded.
 const option_type_name = '?'
 
+fn (g &Generator) is_array_copy_call(node &flat.Node) bool {
+	if node.kind != .call || node.children_count != 1 || node.is_mut { return false }
+	callee := g.a.child_node(node, 0)
+	return callee.kind == .selector && callee.value in ['clone', 'reverse'] && callee.children_count == 1
+}
+
 fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
+	return g.call_into(node, '', mut state)
+}
+
+// Pass the destination only to the outer call. Method resolution still
+// decides whether clone() or reverse() is the built-in array operation.
+fn (mut g Generator) call_into(node &flat.Node, local string, mut state State) !Value {
 	if !g.in_contract && node.children_count > 0
 		&& g.a.child_node(node, 0).value == '__v_isreftype' {
 		return g.fresh_scalar(g.source_text(node), .boolean)
 	}
 	mut outputs := []Value{}
-	value := g.call_with_results(node, mut state, false, false, mut outputs)!
+	value := g.translate_call(node, local, mut state, false, false, mut outputs)!
 	if value.present != '' {
 		if g.in_contract || g.constant_stack.len > 0
 			|| value.typ in [.dictionary, .channel, .worker, .reference] || value.interface_name != '' {
@@ -857,10 +885,14 @@ fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 }
 
 fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named bool, worker bool, mut outputs []Value) !Value {
+	return g.translate_call(node, '', mut state, named, worker, mut outputs)
+}
+
+fn (mut g Generator) translate_call(node &flat.Node, local string, mut state State, named bool, worker bool, mut outputs []Value) !Value {
 	// The callee can write unmodeled memory, once the arguments were read, and an
 	// expanded body reuses names of the caller.
 	defer {
-		g.memory_write()
+		if !g.reads_field_endpoint(node, state) { g.memory_write() }
 	}
 	wanted := g.outputs_wanted
 	g.outputs_wanted = 0
@@ -915,34 +947,53 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			}
 		}
 		target = g.method_targets[int(callee_id)] or {
-			if callee.value == 'clone' && node.children_count == 1 && callee.children_count == 1 {
-				value := g.expression(g.a.child(callee, 0), mut state)!
-				if value.typ == .array && value.fixed_length < 0 && !g.alias_defines_method('clone') {
-					// The clone has a buffer of its own: arrays with one term
-					// share their buffer.
-					return Value{
-						...value
-						term: g.array_term(value.element_type, value.term)
+			// Decide before evaluating the receiver. An override goes
+			// through ordinary dispatch and must evaluate it only once.
+			if callee.value == 'clone' && node.children_count == 1 && callee.children_count == 1
+				&& (g.array_copy_override(g.a.child_node(callee, 0), 'clone', state) or {
+					unresolved_type
+				}) == '' {
+				receiver := g.a.child_node(callee, 0)
+				if source := g.scalar_slice_source(receiver, state) {
+					return g.array_view(receiver, source.value, '', true, mut state)
+				}
+				capture := local != '' && !receiver.is_mut
+				value := if capture {
+					g.array_copy_receiver(g.a.child(callee, 0), local, mut state)!
+				} else {
+					g.expression(g.a.child(callee, 0), mut state)!
+				}
+				if value.typ == .array && value.fixed_length < 0 {
+					// A named receiver and its clone have independent buffers.
+					// A temporary snapshot already belongs to the destination.
+					if capture && value.element_type == .opaque {
+						if records := g.local_records(receiver, state) {
+							term := g.array_term(value.element_type, value.term)
+							g.record_arrays['${local} ${term}'] = records
+							return Value{ ...value, term: term }
+						}
+						if '${local} ${value.term}' in g.record_arrays { return value }
 					}
+					return Value{ ...value, term: g.copied_array_term(value, true) }
 				}
 				if value.typ == .opaque && container_kind(value.type_name) in ['array', 'map']
-					&& !value.pointer && !g.alias_defines_method('clone') {
+					&& !value.pointer {
 					return value
 				}
 				// A string clone has the same bytes in a new buffer.
-				if value.typ == .text && !g.alias_defines_method('clone') {
+				if value.typ == .text {
 					return value
 				}
 			}
 			if method := g.abstract_methods[int(callee_id)] {
 				if value := g.flag_enum_zero(node, state) { return value }
 				if !named {
-					return g.abstract_method_call(node, callee, method, worker, false, mut state)
+					return g.abstract_method_call(node, callee, local, method, worker, false, mut state)
 				}
 				g.abstract_outputs = []
 				g.named_wanted = wanted
 				defer { g.named_wanted = 0 }
-				g.abstract_method_call(node, callee, method, worker, true, mut state)!
+				g.abstract_method_call(node, callee, local, method, worker, true, mut state)!
 				outputs << g.abstract_outputs
 				return Value{
 					typ: .void
@@ -950,7 +1001,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			}
 			if value := g.flag_enum_zero(node, state) { return value }
 			if !named && !worker && callee.children_count == 1 {
-				return g.abstract_method_call(node, callee, callee.value, false, false, mut state)
+				return g.abstract_method_call(node, callee, local, callee.value, false, false, mut state)
 			}
 			return g.failure(node, 'unresolved method')
 		}
@@ -1117,6 +1168,16 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			return g.abstract_call_with(node, target, signature, argument_ids, mut state)
 		}
 	}
+	// An earlier argument can round to f32 before it reaches an f64 parameter.
+	mut snapshot_before := 0
+	if argument_ids.len > 1 && function.parameters.any(it.typ == .float64) {
+		for i := argument_ids.len - 1; i > 0; i-- {
+			if g.snapshots_earlier_arguments(argument_ids[i]) {
+				snapshot_before = i
+				break
+			}
+		}
+	}
 	mut argument_bindings := map[string]Binding{}
 	// Copies of the caller's reference targets, by the callee's binding name.
 	mut reference_targets := map[string]string{}
@@ -1163,6 +1224,8 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 		mut value := if unmodeled := g.scalar_argument(parameter, argument_ids[index], state) {
 			unmodeled
+		} else if parameter.typ.is_float() {
+			g.float_initializer(argument_ids[index], parameter.typ, index < snapshot_before, mut state)!
 		} else {
 			g.expecting_enum(argument_ids[index], parameter.enum_name, mut state)!
 		}
@@ -1468,6 +1531,14 @@ fn (g &Generator) callee_summary(summary map[string]bool, target string) bool {
 	return false
 }
 
+// A concrete record passed by value can share array elements, but the
+// callee gets its own copies of the field headers.
+fn (g &Generator) copies_record_argument(argument &flat.Node, parameter Parameter, value Value) bool {
+	return argument.kind == .ident && !argument.is_mut && !parameter.is_mut
+		&& parameter.typ == .record && value.typ == .record
+		&& parameter.record_name == value.record_name && value.record_name !in g.interfaces
+}
+
 // unseen_call_effects applies the effects of a checked callee that lets its
 // arguments escape, as by storing them in an unmodeled field, or that calls
 // unseen code, which can write through any pointer kept by an earlier call.
@@ -1489,6 +1560,10 @@ fn (mut g Generator) unseen_call_effects(node &flat.Node, target string, argumen
 			}
 			root := g.address_root(operand) or { continue }
 			binding := state.bindings[root] or { continue }
+			if binding.array_lengths.len > 0 && parameters.len == argument_ids.len
+				&& g.copies_record_argument(argument, parameters[index], binding.value) {
+				continue
+			}
 			target_name := if binding.value.typ == .reference { binding.value.target } else { root }
 			g.escape_local(target_name, state)
 		}
@@ -1619,6 +1694,24 @@ fn (g &Generator) arguments_fit(function Function, argument_ids []flat.NodeId, s
 		}
 	}
 	return true
+}
+
+// Match the transformer's operand_hoists_value_branch and operand_writes_storage.
+// Calls without mutable arguments do not by themselves force a snapshot.
+fn (g &Generator) snapshots_earlier_arguments(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	match node.kind {
+		.fn_literal, .lambda_expr, .spawn_expr { return false }
+		.if_expr, .match_stmt, .or_expr, .assign, .selector_assign, .index_assign { return true }
+		.call {
+			for i in 1 .. node.children_count {
+				if g.a.child_node(node, i).is_mut { return true }
+			}
+		}
+		else {}
+	}
+	return g.a.children_of(node).any(g.snapshots_earlier_arguments(it))
 }
 
 // scalar_argument returns an unmodeled argument of a scalar parameter, such as

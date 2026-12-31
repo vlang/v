@@ -1,10 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn loop_smartcast_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v_loop_smartcast_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create('v_loop_smartcast') or { panic(err) }
 }
 
 struct LoopSmartcastCase {
@@ -27,7 +25,7 @@ fn loop_smartcast_compile_batch(bin string, cases []LoopSmartcastCase) os.Result
 		os.write_file(os.join_path(module_dir, 'v_${case.name}.v'), fixture.replace_once('\nfn main()',
 			'\npub fn exercise()')) or { panic(err) }
 	}
-	os.write_file(os.join_path(root, 'main.v'), "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
+	os.write_file(os.join_path(root, 'main.v'), "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
 		panic(err)
 	}
 	return os.exec([@VEXE, '-b', 'c', '-nocolor', '-o', bin, root])

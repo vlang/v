@@ -81,8 +81,8 @@ const settings = [
 	},
 	EnvEntry{
 		name:        'CC'
-		description: 'the C compiler, instead of the one V picks'
-		derived:     false
+		description: 'the C compiler setting (defaults to cc before build-specific selection)'
+		derived:     true
 	},
 	EnvEntry{
 		name:        'CFLAGS'
@@ -184,6 +184,9 @@ fn value(entry EnvEntry) string {
 		}
 		'VCACHE' {
 			os.getenv_opt('VCACHE') or { os.join_path(os.vmodules_dir(), '.cache') }
+		}
+		'CC' {
+			os.getenv_opt('CC') or { 'cc' }
 		}
 		'VJOBS' {
 			runtime.nr_jobs().str()

@@ -94,3 +94,12 @@ fn test_apply_timeout() {
 	assert t.c_cc[C.VMIN] == u8(0)
 	assert t.c_cc[C.VTIME] == u8(3)
 }
+
+fn test_discard_input_reports_invalid_descriptor() {
+	mut port := Port{ fd: -1 }
+	port.discard_input() or {
+		assert err.msg().contains('cannot discard input')
+		return
+	}
+	assert false
+}

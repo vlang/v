@@ -112,6 +112,7 @@ mut:
 	// the access-log middleware stamped when the request arrived, so its finish
 	// half can log the latency. Zero means unstamped.
 	access_log_start_ns i64
+	pending_json_form   bool
 pub:
 	// TODO: move this to `handle_request`
 	// time.ticks() from start of veb connection handle.
@@ -474,21 +475,26 @@ fn (ctx &Context) custom_mime_type(ext string) ?string {
 	}
 	if ctx.custom_mime_types_ref != nil {
 		custom_mime_types := unsafe { *ctx.custom_mime_types_ref }
-		return custom_mime_types[ext]
+		return custom_mime_types[ext] or { none }
 	}
 	return none
 }
 
+// file serves file_path using an explicit content type, extension mapping, or content detection.
+// Exact custom mappings take precedence over lowercase custom and built-in mappings.
 pub fn (mut ctx Context) file(file_path string) Result {
 	if !os.exists(file_path) {
 		eprintln('[veb] file "${file_path}" does not exist')
 		return ctx.not_found()
 	}
-	ext := os.file_ext(file_path)
 	mut content_type := ctx.content_type
 	if content_type.len == 0 {
+		ext := os.file_ext(file_path)
+		lower_ext := ext.to_lower()
 		if ct := ctx.custom_mime_type(ext) {
 			content_type = ct
+		} else if ext != lower_ext {
+			content_type = ctx.custom_mime_type(lower_ext) or { mime_types[lower_ext] }
 		} else {
 			content_type = mime_types[ext]
 		}

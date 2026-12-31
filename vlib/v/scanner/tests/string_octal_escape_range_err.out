@@ -1,0 +1,19 @@
+vlib/v/scanner/tests/string_octal_escape_range_err.vv:2:11: error: octal escape exceeds the maximum byte value `\377`
+    1 | fn main() {
+    2 |     println('\777'.bytes())
+      |              ~~~~
+    3 |     println('\400')
+    4 |     println(`\401`)
+vlib/v/scanner/tests/string_octal_escape_range_err.vv:3:11: error: octal escape exceeds the maximum byte value `\377`
+    1 | fn main() {
+    2 |     println('\777'.bytes())
+    3 |     println('\400')
+      |              ~~~~
+    4 |     println(`\401`)
+    5 | }
+vlib/v/scanner/tests/string_octal_escape_range_err.vv:4:11: error: octal escape exceeds the maximum byte value `\377`
+    2 |     println('\777'.bytes())
+    3 |     println('\400')
+    4 |     println(`\401`)
+      |              ~~~~
+    5 | }

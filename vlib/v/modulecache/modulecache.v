@@ -8,6 +8,7 @@ import v.flat
 import v.pref
 import v.scanner
 import v.tempname
+import v.token as vtoken
 import v.types
 import v.util
 import v.util.cache_refresh
@@ -771,8 +772,9 @@ fn source_file_facts(path string) ?SourceFileFacts {
 }
 
 // source_file_facts_kind names the facts in the memo of file hashes; it changes
-// with their encoding (encode_source_fact_names).
-const source_file_facts_kind = 'facts4'
+// with their encoding (encode_source_fact_names), and with the meaning of a fact: the
+// memo outlives the compiler that wrote it.
+const source_file_facts_kind = 'facts5'
 
 fn source_file_facts_uncached(path string) string {
 	source := os.read_file(path) or { return '' }
@@ -9591,22 +9593,58 @@ fn c_string_expr_text(value string) string {
 	return out.str()
 }
 
-// Conservative lexical detection: false positives merely disable caching.
+// source_contains_spec_contracts reports whether `source` declares a `spec fn` or a
+// `spec interface`. It reads the tokens that the parser reads and applies the test of
+// the parser, so comments and strings neither hide a declaration nor look like one.
 // Declaration-only cache headers cannot yet carry inherited contract metadata.
 fn source_contains_spec_contracts(source string) bool {
-	mut offset := 0
-	for offset < source.len {
-		index := source.index_after('spec', offset) or { return false }
-		offset = index + 4
-		if index > 0 && signature_name_char(source[index - 1]) {
+	if !source_may_contain_spec_contracts(source) {
+		return false
+	}
+	// The facts of a file are shared by builds with and without `-ownership`, which read
+	// an expression like `f['a](x)` differently, so a declaration in either reading counts.
+	for defines in [[]string{}, ['ownership']] {
+		prefs := pref.Preferences{
+			user_defines: defines
+		}
+		// `.skip_interpolation` would count the braces of a string inside `${}`, and
+		// could run past the end of the outer string.
+		mut tokens := scanner.new_scanner(&prefs, .normal)
+		tokens.init(&vtoken.File{}, source)
+		mut after_spec := false
+		for {
+			tok := tokens.scan()
+			if tok == .eof {
+				break
+			}
+			if after_spec && tok in [.key_fn, .key_interface] {
+				return true
+			}
+			after_spec = tok == .name && tokens.lit == 'spec'
+		}
+	}
+	return false
+}
+
+// source_may_contain_spec_contracts reports whether the word `spec` occurs in `source`
+// before a comment or a word with the first letter of `fn` or of `interface`. A source
+// without that needs no scan.
+fn source_may_contain_spec_contracts(source string) bool {
+	mut pos := 0
+	for {
+		start := source.index_after('spec', pos) or { return false }
+		pos = start + 4
+		if start > 0 && signature_name_char(source[start - 1]) {
 			continue
 		}
-		if offset >= source.len || signature_name_char(source[offset]) {
-			continue
+		mut next := pos
+		for next < source.len && source[next] in [` `, `\t`, `\r`, `\n`] {
+			next++
 		}
-		next := skip_signature_space_and_comments(source, offset)
-		if next < source.len && (source[next..].starts_with('fn')
-			|| source[next..].starts_with('interface')) {
+		if next >= source.len {
+			return false
+		}
+		if source[next] == `/` || (next > pos && source[next] in [`f`, `i`]) {
 			return true
 		}
 	}

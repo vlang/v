@@ -10,4 +10,5 @@ fn test_response_end_invalid_socket_returns_error() {
 		buf:       unsafe { &payload[0] + 1 }
 	}
 	assert response.end() == -1
+	assert response.pending_bytes() == -1
 }

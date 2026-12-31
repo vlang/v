@@ -12,6 +12,8 @@ struct BuildOptions {
 	wgsl_validator string
 	cache_dir      string
 	use_cache      bool = true
+	// dep_dir is set internally when collecting Slang dependencies.
+	dep_dir string
 }
 
 // BuildSummary reports how many programs were compiled and how many were
@@ -146,7 +148,8 @@ fn build_program(program compute.ProgramSpec, manifest_dir string, out_root stri
 	}
 	program_dir := os.join_path(out_root, program.name)
 	os.mkdir_all(program_dir)!
-	cache_dir := cache_directory(program, source_path, out_root, opts)
+	cache_root := cache_directory(program, source_path, out_root, opts)
+	mut cache_dir := artifact_cache_directory(cache_root, program, source_path)
 	if cache_dir != '' && os.is_dir(cache_dir) {
 		copy_tree(cache_dir, program_dir)!
 		cached_meta_path := os.join_path(program_dir, 'program.vmeta')
@@ -158,7 +161,17 @@ fn build_program(program compute.ProgramSpec, manifest_dir string, out_root stri
 		}
 	}
 	meta := match os.file_ext(program.source) {
-		'.slang' { build_slang_program(program, source_path, program_dir, opts)! }
+		'.slang' {
+			if cache_root != '' {
+				os.mkdir_all(cache_root)!
+			}
+			built := build_slang_program(program, source_path, program_dir, BuildOptions{
+				...opts
+				dep_dir: cache_root
+			})!
+			cache_dir = artifact_cache_directory(cache_root, program, source_path)
+			built
+		}
 		'.wgsl' { build_wgsl_program(program, source_path, program_dir, opts)! }
 		else { return error('unsupported source ${program.source}') }
 	}
@@ -187,7 +200,9 @@ fn cache_directory(program compute.ProgramSpec, source_path string, out_root str
 	}
 	tool := if os.file_ext(program.source) == '.slang' {
 		slangc := resolve_tool(opts.slangc, 'SLANGC', 'slangc', '--slangc') or { '' }
-		if slangc != '' { tool_version(slangc, ['-version']) or { '' } } else { '' }
+		version := if slangc != '' { tool_version(slangc, ['-version']) or { '' } } else { '' }
+		// Relative imports can resolve differently in another project.
+		[version, source_path, os.getwd()].join('\n')
 	} else {
 		naga := resolve_tool(opts.wgsl_validator, 'NAGA', 'naga', '--wgsl-validator') or { '' }
 		if naga != '' { wgsl_validator_version(naga) } else { '' }
@@ -196,6 +211,38 @@ fn cache_directory(program compute.ProgramSpec, source_path string, out_root str
 	key := sha256.hexhash([cache_format_version.str(), program.name, program.source,
 		program.entries.join(','), program.targets.join(','), source_hash, tool].join('\n'))
 	return os.join_path(root, key)
+}
+
+// artifact_cache_directory keys Slang artifacts by every target's compiler
+// dependencies. Missing or incomplete depfiles disable reuse and publication.
+fn artifact_cache_directory(root string, program compute.ProgramSpec, source_path string) string {
+	if root == '' || os.file_ext(program.source) != '.slang' {
+		return root
+	}
+	mut hashes := []string{}
+	for i, _ in program.targets {
+		deps := os.read_file(os.join_path(root, '${i}.d')) or { return '' }
+		hashes << sha256.hexhash(deps)
+		rule := deps.replace('\r\n', '\n').replace('\\\n', ' ').trim_space()
+		separator := rule.index(': ') or { return '' }
+		if separator == 0 || rule.contains('\n') {
+			return ''
+		}
+		mut found_source := false
+		// Preserve escaped spaces while splitting Makefile prerequisites.
+		for word in rule[separator + 2..].replace(r'\ ', '\x00').fields() {
+			path := word.replace('\x00', ' ')
+			if !os.is_file(path) {
+				return ''
+			}
+			found_source = found_source || os.abs_path(path) == os.abs_path(source_path)
+			hashes << sha256.hexhash(os.read_file(path) or { return '' })
+		}
+		if !found_source {
+			return ''
+		}
+	}
+	return os.join_path(root, sha256.hexhash(hashes.join('')))
 }
 
 // copy_tree copies `source` into `target`, keeping files whose content is
@@ -231,16 +278,28 @@ fn build_slang_program(program compute.ProgramSpec, source_path string, program_
 	version := tool_version(slangc, ['-version'])!
 	mut reflections := map[string]string{}
 	mut first_artifacts := map[string]string{}
-	for target in program.targets {
+	for i, target in program.targets {
 		target_dir := os.join_path(program_dir, target)
 		os.mkdir_all(target_dir)!
 		for entry in program.entries {
 			artifact_name := entry + target_extension(target)
 			artifact_path := os.join_path(target_dir, artifact_name)
 			reflection_path := os.join_path(target_dir, entry + '.reflection.json')
-			args := [slangc, source_path, '-entry', entry, '-stage', 'compute', '-target', target,
-				'-o', artifact_path, '-reflection-json', reflection_path]
-			result := os.exec(args)
+			mut args := [slangc, source_path, '-entry', entry, '-stage', 'compute', '-target',
+				target, '-o', artifact_path, '-reflection-json', reflection_path]
+			if opts.dep_dir != '' {
+				depfile := os.join_path(opts.dep_dir, '${i}.d')
+				// An older compiler may not produce a depfile. Never reuse a stale one.
+				os.write_file(depfile, '')!
+				args << ['-depfile', depfile]
+			}
+			mut result := os.exec(args)
+			if result.exit_code != 0 && opts.dep_dir != '' {
+				os.write_file(args.last(), '')!
+				if result.output.contains('-depfile') {
+					result = os.exec(args[..args.len - 2])
+				}
+			}
 			if result.exit_code != 0 {
 				return error('slangc failed for ${program.name} entry ${entry} target ${target} ' +
 					'(exit ${result.exit_code}): ${tool_output(result.output)}')

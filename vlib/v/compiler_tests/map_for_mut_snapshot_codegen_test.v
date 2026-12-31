@@ -1,23 +1,44 @@
 import os
-import v.tempname
 
-fn map_for_mut_run_good(name string, source string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	bin := os.join_path(root, 'v_${name}')
-	src := bin + '.v'
-	os.write_file(src, source) or { panic(err) }
-	compile := os.exec([@VEXE, '-enable-globals', '-b', 'c', '-o', bin, src])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-	run := os.exec([bin])
+const map_for_mut_root = os.join_path(os.vtmp_dir(), 'v_map_for_mut_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.mkdir(map_for_mut_root) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(map_for_mut_root) or {}
+}
+
+// Compile on first use and run each case with fresh global maps.
+fn map_for_mut_run_good(name string) !string {
+	bin := os.join_path(map_for_mut_root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		src := os.join_path(map_for_mut_root, 'main.v')
+		os.write_file(src, map_for_mut_source)!
+		compile := os.exec([@VEXE, '-enable-globals', '-b', 'c', '-o', bin, src])
+		assert compile.exit_code == 0, compile.output
+		assert !compile.output.contains('C compilation failed'), compile.output
+	}
+	run := os.exec([bin, name])
 	assert run.exit_code == 0, run.output
 	return run.output.trim_space()
 }
 
 fn test_mut_map_iteration_preserves_map_updates() {
-	out := map_for_mut_run_good('map_for_mut_updates', 'fn check_snapshot_updates_original_values() {
+	out := map_for_mut_run_good('updates')!
+	assert out == 'ok', out
+}
+
+fn test_mut_map_iteration_copies_back_before_return() {
+	out := map_for_mut_run_good('return_copyback')!
+	assert out.split_into_lines() == ['ok', '7', 'ok'], out
+}
+
+const map_for_mut_source = '__global array_values map[string][2]int
+__global scalar_values map[string]int
+
+fn check_snapshot_updates_original_values() {
 	mut m := map[string]int{}
 	m["a"] = 1
 	m["b"] = 1
@@ -106,7 +127,7 @@ fn check_copyback_before_continue() {
 	assert b[1] == 12
 }
 
-fn main() {
+fn check_updates() {
 	check_snapshot_updates_original_values()
 	check_pointer_slot_replacement()
 	check_delete_current_key()
@@ -115,13 +136,6 @@ fn main() {
 	check_copyback_before_continue()
 	println("ok")
 }
-')
-	assert out == 'ok', out
-}
-
-fn test_mut_map_iteration_copies_back_before_return() {
-	out := map_for_mut_run_good('map_for_mut_return_copyback', '__global array_values map[string][2]int
-__global scalar_values map[string]int
 
 fn update_void() {
 	for _, mut v in array_values {
@@ -201,11 +215,17 @@ fn check_scalar_return_reads_update() {
 	println(int_str(return_int_from_scalar_map()))
 }
 
-fn main() {
+fn check_return_copyback() {
 	check_fixed_array_return_copyback()
 	check_scalar_return_reads_update()
 	check_fixed_array_return_reads_copyback()
 }
-')
-	assert out.split_into_lines() == ['ok', '7', 'ok'], out
+
+fn main() {
+	match arguments()[1] {
+		"updates" { check_updates() }
+		"return_copyback" { check_return_copyback() }
+		else { panic("unknown mutable map case") }
+	}
 }
+'

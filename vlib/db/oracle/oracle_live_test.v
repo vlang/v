@@ -21,6 +21,13 @@ fn live_config() Config {
 	}
 }
 
+fn test_live_fetch_8000_byte_clob() ! {
+	mut conn := open(live_config())!
+	defer { conn.close() }
+	res := conn.exec("SELECT TO_CLOB(RPAD('a', 4000, 'a')) || RPAD('b', 4000, 'b') FROM DUAL", [])!
+	assert res.rows[0].vals[0] == 'a'.repeat(4000) + 'b'.repeat(4000)
+}
+
 fn test_live_exec_and_orm() {
 	mut conn := open(live_config())!
 	defer {
@@ -46,4 +53,18 @@ fn test_live_exec_and_orm() {
 
 	conn.exec('DELETE FROM "v_oracle_users"', [])!
 	conn.drop(orm.new_table('v_oracle_users', [])) or {}
+}
+
+fn test_failed_connection_can_retry() ! {
+	mut conn := Connection{}
+	conn.connect(Config{ user: 'test', dsn: '//127.0.0.1:1/unavailable' }) or {
+		assert !conn.is_connected()
+		assert conn.env == voidptr(0) && conn.err == voidptr(0) && conn.srv == voidptr(0)
+		assert conn.svc == voidptr(0) && conn.usr == voidptr(0)
+		conn.connect(live_config())!
+		defer { conn.close() }
+		assert conn.is_connected()
+		return
+	}
+	assert false
 }

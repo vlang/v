@@ -1,0 +1,7 @@
+vlib/v/checker/tests/comptime_unknown_method_member_err.vv:7:11: error: unknown FunctionData member `foo`
+    5 | fn main() {
+    6 |     $for m in Aa.methods {
+    7 |         println(m.foo)
+      |                 ~~~~~
+    8 |     }
+    9 | }

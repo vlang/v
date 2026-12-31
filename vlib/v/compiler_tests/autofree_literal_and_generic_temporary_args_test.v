@@ -1,15 +1,22 @@
-import arrays.parallel
 import os
+import v.compiler_tests.testdir
 
 const argument_modes = [['-no-parallel'], []string{}]
 
-fn run_argument_modes(source string, flags []string) []os.Result {
-	return parallel.amap(argument_modes, fn [source, flags] (mode []string) os.Result {
+fn run_argument_modes(source string, flags []string, args ...string) []os.Result {
+	mut jobs := []thread os.Result{cap: argument_modes.len}
+	for mode in argument_modes {
 		name := if mode.len == 0 { 'parallel' } else { 'serial' }
-		output := os.join_path(os.dir(source), name)
-		return os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', ...flags, ...mode, '-o',
-			output, 'run', source])
-	}, workers: 2)
+		output := os.join_path(os.dir(source), name + $if windows { '.exe' } $else { '' })
+		command := if args.len > 0 && os.is_file(output) {
+			[output, ...args]
+		} else {
+			[@VEXE, '-nocache', '-autofree', '-gc', 'none', ...flags, ...mode, '-o', output, 'run',
+				source, ...args]
+		}
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 fn test_autofree_releases_fresh_literal_arguments() {
@@ -25,6 +32,30 @@ fn test_autofree_releases_fresh_literal_arguments() {
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert out.output.trim_space() == '15\nPROBE DROP\nok', out.output
 	}
+}
+
+const argument_trace_root = testdir.create('autofree_argument_traces') or { panic(err) }
+
+fn testsuite_end() {
+	os.rmdir_all(argument_trace_root) or {}
+}
+
+// Share the build per compiler mode, keeping each free trace in its own process.
+fn run_argument_trace_case(name string) ![]os.Result {
+	source := os.join_path(argument_trace_root, 'main.v')
+	if !os.is_file(source) {
+		os.write_file(source, autofree_generic_temporary_arg_source + autofree_print_fresh_arg_source + '
+fn main() {
+	match arguments()[1] {
+		"print" { check_print_args() }
+		"generic" { check_generic_args() }
+		else { panic("unknown argument case") }
+	}
+}
+')!
+	}
+	return run_argument_modes(source, ['-no-retry-compilation', '-no-memory-limit', '-b', 'c',
+		'-d', 'trace_free'], name)
 }
 
 const autofree_print_fresh_arg_source = 'struct Box {
@@ -46,7 +77,7 @@ fn ints(n int) {
 	eprint(i32(n))
 }
 
-fn strings(s string, n int) {
+fn print_strings(s string, n int) {
 	println("v \${n}")
 	println(s + "!")
 	eprintln(s.clone())
@@ -69,14 +100,14 @@ fn in_loop(n int) {
 	}
 }
 
-fn main() {
+fn check_print_args() {
 	s := "ab".repeat(2)
 	b := Box{"x".repeat(3)}
 	eprintln("BEGIN ints")
 	ints(12345)
 	eprintln("END ints")
 	eprintln("BEGIN strings")
-	strings(s, 7)
+	print_strings(s, 7)
 	eprintln("END strings")
 	eprintln("BEGIN borrowed")
 	borrowed(s, b)
@@ -97,13 +128,7 @@ fn main() {
 // Printing the parameter leaves it alive. Returning it through id creates a
 // separate string that must be freed after printing.
 fn test_autofree_frees_fresh_print_args() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_print_fresh_arg_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_print_fresh_arg_source)!
-	for i, out in run_argument_modes(source, ['-no-retry-compilation', '-no-memory-limit', '-d',
-		'trace_free']) {
+	for i, out in run_argument_trace_case('print')! {
 		mode := argument_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
@@ -234,7 +259,7 @@ fn callee_callback(sink fn (string) string) {
  value := sink("shadow".clone())
  assert value == "shadow"
 }
-fn main() {
+fn check_generic_args() {
  eprintln("BEGIN nested_call_ordered")
  nested_call_ordered()
  eprintln("END nested_call_ordered")
@@ -290,12 +315,7 @@ fn main() {
 '
 
 fn test_autofree_releases_borrowed_fresh_arguments_after_generic_calls() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_generic_arg_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_generic_temporary_arg_source)!
-	for i, out in run_argument_modes(source, ['-b', 'c', '-d', 'trace_free']) {
+	for i, out in run_argument_trace_case('generic')! {
 		mode := argument_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert out.output.contains('LEFT\nRIGHT\n'), out.output

@@ -26,6 +26,39 @@ fn f(x int) {
 	}
 }
 
+fn test_loop_repairs_follow_the_counter_without_changing_proofs() ! {
+	source := agent_input('fn up(n int) requires n >= 0 {
+	mut i := 0
+	for i < n { i++ }
+	assert i == n
+	i = 0
+	assert i == n
+}
+fn down(n int) requires n >= 0 {
+	mut i := n
+	for i > 0 { i-- }
+	assert 0 == i
+}
+fn larger_step(n int) {
+	mut i := 0
+	for i < n { i += 2 }
+	assert i == n
+}')
+	for bits in [32, 64] {
+		plain := generate_selected([source], bits)!
+		context := generate_selected([source], bits, with_context: true)!
+		assert context.skipped.len == 0, context.skipped.str()
+		assert context.obligations.map(it.query()) == plain.obligations.map(it.query())
+		assert plain.obligations.all(it.edit.kind == '')
+		checks := context.obligations.filter(it.description.starts_with('assertion:'))
+		assert checks.map(it.candidate) == ["assert i <= n, 'invariant'", '',
+			"assert i >= 0, 'decreases'", '']
+		for i, kind in ['loop', '', 'loop', ''] {
+			assert checks[i].edit.kind == kind
+		}
+	}
+}
+
 fn test_inferred_contracts_generate_safety_and_return_goals() ! {
 	for body in ['return x + 1', 'return 10 / x', 'assert x > 0; return x', 'return x / x',
 		'return x + x', 'return x - 1'] {

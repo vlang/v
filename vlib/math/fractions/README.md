@@ -13,6 +13,8 @@ assert f.reduce().str() == '1/2'
 
 `approximate_with_eps(value, eps)` accepts a fraction within the given absolute tolerance.
 With zero tolerance, the fraction must convert back to the original `f64` exactly.
+When continued fractions miss the tolerance, the function tries the exact binary ratio
+if its numerator and denominator fit in `i64`.
 
 ## Generic backends
 

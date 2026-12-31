@@ -21,6 +21,12 @@ Examples:
   Use File.read to select one receiver or read to match methods across receivers.
   An unknown symbol produces an error and a nonzero exit status.
 
+  Markdown headings include the receiver type for methods, such as File.read.
+  The contents list uses lowercase GitHub-style anchors.
+
+  README front matter splits at the first colon followed by a space. Numbered lists
+  may use multiple digits. Grouped enum attributes can put flag in any position.
+
   In HTML output, highlight a block in a doc comment with `::: note`, `::: tip`,
   `::: warning`, `::: info` or `::: danger`. An optional title follows the kind.
   Close the block with `:::` on its own line.
@@ -40,6 +46,7 @@ Options:
                   Note: the format `none` is mostly useful in combination with -check-examples .
   -h, -help       Prints this help text.
   -m              Generate docs for modules listed in that folder.
+                  On stdout, include every module. JSON output is an array in this mode.
   -o              The output file/folder path where to store the docs. Use `-o stdout`
                   or `-o -', to print the output instead of saving it to a file.
   -os             Documents the module for the given platform, instead of the current one,
@@ -56,9 +63,11 @@ Options:
                         in the comments.
 
 For HTML mode:
-  -inline-assets  Embeds the contents of the CSS and JS assets into the
-                  webpage directly.
+  -inline-assets  Embeds the contents of the CSS and JS assets, and of the
+                  fonts, into the webpage directly.
   -theme-dir      The directory for doc theme template
+                  HTML output tracks generated CSS and JS in .vdoc-assets so it can
+                  refresh unchanged copies without replacing edited or untracked files.
 
 The following options are useful for tests, that need stable output.
 They will omit generating text that is prone to changes, due to styling,
@@ -76,3 +85,6 @@ For the text and ansi modes:
   -comments       Includes comments in the output.
 
 Note: set the environment variable `VDOC_SORT` to `false`, to avoid sorting the output.
+
+Pass .. to document the parent directory. Rules in .vdocignore apply within that
+directory tree. A star matches within a filename. Paths match whole components.

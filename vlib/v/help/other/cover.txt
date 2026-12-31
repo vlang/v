@@ -16,7 +16,9 @@ coverage file. Unreadable or invalid .json metadata files fail the run.
 Options:
   -h, --help              Show this help text.
   -P, --percentages       Show coverage percentage per file.
-  -H, --hotspots          Show most frequently executed covered lines.
+  -H, --hotspots          Show lines with at least one hit, highest counts
+                          first. Ties use file path and then line number.
+                          Include test files with -S.
   -F, --functions         Show every function of every file, and whether
                           a run entered it.
   -U, --uncovered         List the functions no run entered, one

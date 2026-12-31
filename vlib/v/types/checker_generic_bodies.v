@@ -183,6 +183,9 @@ fn (mut tc TypeChecker) check_generic_fn_body_visibility(node flat.Node, fn_idx 
 		}
 		if is_visibility_error(err.msg)
 			|| is_generic_return_arity_error(err)
+			|| (err.kind == .unknown_type && tc.valid_node_id(err.node)
+				&& tc.a.node(err.node).kind == .comptime_if
+				&& comptime_cond_has_type_test(tc.a.node(err.node).value))
 			|| (is_concrete_return_error(err) && !type_id_names_any(node.typ, params)
 				&& tc.operand_is_plain(err.node)
 				&& !tc.value_is_type_tested(err.node, fn_idx)
@@ -190,11 +193,46 @@ fn (mut tc TypeChecker) check_generic_fn_body_visibility(node flat.Node, fn_idx 
 				&& !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
 					statements))
 			|| (err.kind == .unknown_ident
-				&& !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
-					statements)) {
+				&& (tc.is_comptime_selector_operand(err.node)
+					|| tc.is_generic_return_operand(err.node, fn_idx, dependent)
+					|| !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
+						statements))) {
 			tc.errors << err
 		}
 	}
+}
+
+// In return a + missing, the type of a cannot supply a declaration for missing.
+// Follow only arithmetic and parentheses so implicit callback scopes stay deferred.
+fn (tc &TypeChecker) is_generic_return_operand(id flat.NodeId, fn_idx int, dependent map[string]bool) bool {
+	node := tc.checked_node(id) or { return false }
+	if node.kind != .ident || node.value in dependent {
+		return false
+	}
+	mut parent_id := tc.direct_parent_id(id)
+	for tc.valid_node_id(parent_id) {
+		parent := tc.a.node(parent_id)
+		if parent.kind == .return_stmt {
+			return !tc.generic_return_in_comptime_scope(parent_id, fn_idx)
+		}
+		if parent.kind != .paren && !(parent.kind == .infix && parent.op in [.plus, .minus, .mul,
+			.div, .mod]) {
+			return false
+		}
+		parent_id = tc.direct_parent_id(parent_id)
+	}
+	return false
+}
+
+// The receiver may depend on T, but a bare name in obj.$(name) must resolve independently.
+fn (tc &TypeChecker) is_comptime_selector_operand(id flat.NodeId) bool {
+	node := tc.checked_node(id) or { return false }
+	if node.kind != .ident {
+		return false
+	}
+	parent := tc.checked_node(tc.direct_parent_id(id)) or { return false }
+	return parent.kind == .selector && parent.value == '\$' && parent.children_count == 2
+		&& tc.a.child(parent, 1) == id
 }
 
 // A return inside a reflected loop or conditional may never be selected.

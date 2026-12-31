@@ -16,7 +16,11 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 		}
 	}
 	if target.is_float() {
-		value := g.size_or_value(operand_id, mut state)!
+		value := if g.a.node(operand_id).kind in [.infix, .paren, .prefix] {
+			g.expression_for_storage(operand_id, target, mut state)!
+		} else {
+			g.size_or_value(operand_id, mut state)!
+		}
 		if value.typ.is_integer() {
 			// C converts an integer to the nearest float, ties to even, under
 			// the default rounding mode.
@@ -335,9 +339,12 @@ fn (mut g Generator) join_values(node &flat.Node, condition string, left_value V
 		g.escape_value(left, state)
 		g.escape_value(right, state)
 		g.escaped_terms[joined.term] = true
+		// A typed array and a literal can agree on rows without a shared type name.
+		name := if left.type_name == right.type_name { left.type_name } else { '' }
 		return Value{
 			...joined
-			type_name: if left.type_name == right.type_name { left.type_name } else { '' }
+			type_name:     name
+			inferred_rows: name == '' && g.is_dynamic_row_array(left) && g.is_dynamic_row_array(right)
 		}
 	}
 	if left.typ == .record && left.record_name == right.record_name && left.interface_name == ''

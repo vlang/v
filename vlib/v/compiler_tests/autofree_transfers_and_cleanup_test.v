@@ -1,15 +1,22 @@
-import arrays.parallel
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-fn run_autofree_modes(root string, source string, modes [][]string, flags []string) []os.Result {
-	return parallel.amap(modes, fn [root, source, flags] (mode []string) os.Result {
+fn run_autofree_modes(root string, source string, modes [][]string, flags []string, args ...string) []os.Result {
+	mut jobs := []thread os.Result{cap: modes.len}
+	for mode in modes {
 		// Both compilers read the same fixture but must write separate executables.
 		name := if '-no-parallel' in mode { 'serial' } else { 'parallel' }
-		output := os.join_path(root, name)
-		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			...flags, ...mode, '-o', output, 'run', source])
-	}, workers: 2)
+		output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
+		// Cases sharing a fixture reuse the executable for this mode only.
+		command := if args.len > 0 && os.is_file(output) {
+			[output, ...args]
+		} else {
+			[@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none', ...flags,
+				...mode, '-o', output, 'run', source, ...args]
+		}
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 const autofree_array_pop_source = 'import strings
@@ -80,7 +87,7 @@ fn pop_into_builder() {
 	unsafe { builder.free() }
 }
 
-fn main() {
+fn check_array_pop() {
 	eprintln("BEGIN temporary")
 	pop_temporary()
 	eprintln("END temporary")
@@ -105,14 +112,34 @@ fn main() {
 }
 '
 
+const autofree_transfer_root = testdir.create('autofree_transfer_cases') or { panic(err) }
+
+fn testsuite_end() {
+	os.rmdir_all(autofree_transfer_root) or {}
+}
+
+fn run_autofree_transfer_case(name string, modes [][]string) ![]os.Result {
+	source := os.join_path(autofree_transfer_root, 'main.v')
+	if !os.is_file(source) {
+		cases := autofree_array_pop_source + autofree_outer_scope_string_copy_source +
+			autofree_owned_aggregate_source
+		os.write_file(source, cases + '
+fn main() {
+	match arguments()[1] {
+		"pop" { check_array_pop() }
+		"copies" { check_outer_copies() }
+		"aggregates" { check_owned_aggregates() }
+		else { panic("unknown transfer case") }
+	}
+}
+')!
+	}
+	return run_autofree_modes(autofree_transfer_root, source, modes, ['-b', 'c', '-d', 'trace_free'], name)
+}
+
 fn test_autofree_array_pop_transfers_the_removed_element() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_array_pop_${tempname.unique_token()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_array_pop_source)!
 	modes := [[]string{}, ['-no-parallel']]
-	for i, result in run_autofree_modes(root, source, modes, ['-b', 'c', '-d', 'trace_free']) {
+	for i, result in run_autofree_transfer_case('pop', modes)! {
 		mode := modes[i]
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 		for region, expected in {
@@ -277,10 +304,7 @@ fn test_autofree_fixed_array_slice_transfers_owned_copy() {
 }
 
 // Each nested-scope owner of an outer string gets its own copy, so the source stays readable.
-const autofree_outer_scope_string_copy_source = "struct Item {
-	name string
-}
-
+const autofree_outer_scope_string_copy_source = "
 fn plain_in_block() {
 	source := 'plain'.clone()
 	{
@@ -326,7 +350,7 @@ fn same_scope_alias() {
 	assert source == 'alias'
 }
 
-fn main() {
+fn check_outer_copies() {
 	eprintln('BEGIN plain')
 	plain_in_block()
 	eprintln('END plain')
@@ -346,13 +370,8 @@ fn main() {
 "
 
 fn test_autofree_copies_outer_strings_into_nested_scope_owners() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_outer_scope_string_copy_${tempname.unique_token()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_outer_scope_string_copy_source)!
 	modes := [[]string{}, ['-no-parallel']]
-	for i, result in run_autofree_modes(root, source, modes, ['-b', 'c', '-d', 'trace_free']) {
+	for i, result in run_autofree_transfer_case('copies', modes)! {
 		mode := modes[i]
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 		// Nested copies are released with their scope; the source is released once.
@@ -470,8 +489,7 @@ fn main() {
 "
 
 fn test_autofree_releases_a_string_whose_bytes_are_returned() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_string_bytes_return_${tempname.unique_token()}')
-	os.mkdir_all(root)!
+	root := testdir.create('autofree_string_bytes_return')!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_string_bytes_return_source)!
@@ -675,7 +693,7 @@ fn reversed(n int) ?(string, Entry) {
 	return (e.cat), e
 }
 
-fn guards() {
+fn struct_guards() {
 	if c, e := reversed(2) {
 		assert c == 'yy' && e.name == 'xx'
 	}
@@ -714,10 +732,10 @@ fn escaping() []string {
 	return out
 }
 
-fn main() {
+fn check_struct_guards() {
 	C.big_heap_start()
 	for _ in 0 .. 3 {
-		guards()
+		struct_guards()
 		assert value_guard() == 2
 	}
 	assert_no_allocations('struct guards')
@@ -746,7 +764,7 @@ fn borrowed(s string) ?(string, string) {
 	return s, 'b'.repeat(2)
 }
 
-fn guards() {
+fn summary_guards() {
 	if s, a := pair(7) {
 		assert s.len == 7
 		assert a.len == 7
@@ -774,43 +792,50 @@ fn guards() {
 	assert src == 'kkk'
 }
 
-fn main() {
+fn check_summary_guards() {
 	C.big_heap_start()
 	for _ in 0 .. 3 {
-		guards()
+		summary_guards()
 	}
 	assert_no_allocations('summary guards')
 }
 "
 
-fn run_autofree_heap_source(name string, source_text string, modes [][]string) {
-	root := os.join_path(os.vtmp_dir(), 'autofree_if_guard_multi_return_${name}_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
+// Both cases use the serial build. Only the struct case runs in parallel mode.
+fn run_autofree_guard_case(name string, modes [][]string) ! {
+	root := os.join_path(autofree_transfer_root, 'guards')
 	source := os.join_path(root, 'main.c.v')
-	os.write_file(source, autofree_if_guard_multi_return_header + source_text) or { panic(err) }
+	if !os.is_file(source) {
+		os.mkdir_all(root)!
+		cases := autofree_if_guard_multi_return_header + autofree_if_guard_multi_return_struct_source +
+			autofree_if_guard_multi_return_summary_source
+		os.write_file(source, cases + '
+fn main() {
+	match arguments()[1] {
+		"struct" { check_struct_guards() }
+		"summary" { check_summary_guards() }
+		else { panic("unknown guard case") }
+	}
+}
+')!
+	}
 	compiler := os.getenv('VTEST_CC')
 	compiler_flags := if compiler == '' { []string{} } else { ['-cc', compiler] }
 	cflags := os.getenv('VTEST_CFLAGS')
 	cflags_args := if cflags == '' { []string{} } else { ['-cflags', cflags] }
 	for i, out in run_autofree_modes(root, source, modes, ['-no-memory-limit', '-d', 'track_heap',
-		...compiler_flags, ...cflags_args]) {
+		...compiler_flags, ...cflags_args], name) {
 		mode := modes[i]
 		assert out.exit_code == 0, '${name} ${mode}: ${out.output}'
 	}
 }
 
 fn test_autofree_releases_if_guard_struct_slots() {
-	run_autofree_heap_source('struct', autofree_if_guard_multi_return_struct_source, [
-		['-no-parallel'],
-		[]string{},
-	])
+	run_autofree_guard_case('struct', [['-no-parallel'], []string{}])!
 }
 
 fn test_autofree_releases_if_guard_slots_owned_by_return_summaries() {
-	run_autofree_heap_source('summary', autofree_if_guard_multi_return_summary_source, [
-		['-no-parallel'],
-	])
+	run_autofree_guard_case('summary', [['-no-parallel']])!
 }
 
 const autofree_owned_aggregate_source = r"struct Box {
@@ -875,7 +900,7 @@ fn borrowed_pointer(n int) {
  }
  assert a.text == 'pp'
 }
-fn main() {
+fn check_owned_aggregates() {
  eprintln('BEGIN directnested')
  direct_nested_alias(2)
  eprintln('END directnested')
@@ -904,13 +929,8 @@ fn main() {
 "
 
 fn test_autofree_drops_owned_aggregate_storage_and_retains_aliases() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_owned_aggregates_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_owned_aggregate_source)!
 	modes := [['-no-parallel'], []string{}]
-	for i, out in run_autofree_modes(root, source, modes, ['-d', 'trace_free']) {
+	for i, out in run_autofree_transfer_case('aggregates', modes)! {
 		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {

@@ -4,6 +4,18 @@
 so you can listen on a port, connect to remote TCP/UDP services, and
 communicate with them.
 
+With `-ownership`, use `net.listen_tcp_owned` to close a listening socket when its owner
+leaves scope. The returned `net.OwnedTcpListener` supports `addr()`, `accept()`
+and an optional early `close()`. Close each accepted connection separately.
+The pointer returned by `net.listen_tcp` still requires an explicit `close()`.
+
+Use this owned handle with `-ownership` only. Under `-autofree`, even together with
+`-ownership`, moves are not checked, so the owner must not be copied: a copy keeps pointing
+to the listener after another owner frees it.
+
+`dial_tcp_with_deadline` shares one deadline across TCP connection attempts.
+Synchronous host name resolution may still take longer than the deadline.
+
 Blocking TCP reads on POSIX sockets use `SO_RCVTIMEO` to enforce the configured
 read timeout directly in `recv`, avoiding a readiness poll before each read.
 `set_read_timeout` updates this socket timeout; `no_timeout` and `infinite_timeout`
@@ -13,8 +25,8 @@ POSIX network waits backed by select reject descriptors at or above `FD_SETSIZE`
 
 On Windows, processes started by the program do not inherit the sockets that `net`, `net.unix`,
 `picoev` and `fasthttp` open, nor the ones they accept, so a closed port is free again even while
-such a process is running. TLS client connections that the TLS library opens itself are still
-inherited. `net.new_socket_handle` opens a bare socket with the same property.
+such a process is running. This includes the TLS connections that `net.mbedtls`, `net.openssl` and
+`net.http` open. `net.new_socket_handle` opens a bare socket with the same property.
 
 A deadline set with `set_read_deadline`, `set_write_deadline` or `set_accept_deadline` takes
 precedence over the matching timeout for as long as it is set: a UDP read with a 400 ms deadline
@@ -28,15 +40,32 @@ the timestamp, including when it has already expired.
 Far-future deadlines, including dates in year 9999, remain finite and retain their full timestamp.
 Waits use bounded intervals internally so the remaining time cannot overflow a duration.
 
-A deadline applies where an operation waits before its system call: the
+TCP `read_line` and `read_line_max` wait for input without changing the socket's blocking mode.
+This lets a concurrent timed write continue to use nonblocking sends on Windows.
+
+TCP writes share a single deadline across partial sends and readiness waits.
+Unless an explicit deadline is set, the write timeout starts when the write begins.
+After a timeout, `last_write_sent` counts the bytes accepted by the local TCP stack.
+A nonzero count means replaying the entire write could duplicate data.
+
+For other operations, a deadline applies where an operation waits before its system call: the
 `wait_for_read`/`wait_for_write`/`wait_for_accept` methods, and in the default build TCP reads and
-accepts and UDP reads. In the default build, writes (TCP, UDP and Unix) and Unix stream reads and
+accepts and UDP reads. In the default build, UDP and Unix writes and Unix stream reads and
 accepts call `send`/`recv`/`accept` first and block there, where no deadline reaches them. Builds
 with `-d net_nonblocking_sockets` or `-use-coroutines` wait first instead, so deadlines apply
 there too. `-use-coroutines` builds enable `net_nonblocking_sockets` from the driver: sockets
 are nonblocking and waits yield to the coroutine scheduler, so sibling coroutines keep running.
 On Linux, `net` waits park the coroutine on the goroutine runtime's epoll poller; other
 platforms and `net.unix` keep polling in 1 ms coroutine slices.
+
+With `-ownership`, `net.dial_tcp_owned(address)!` returns an `OwnedTcpConn` that uses `drop`
+for scope cleanup. Call `close()!` to release the connection explicitly and handle
+close errors. After close, `read`, `write` and `write_string` return an error.
+Repeated closes are harmless. The pointer returned by `net.dial_tcp` still requires explicit close.
+
+Use this owned handle with `-ownership` only. Under `-autofree`, even together with
+`-ownership`, moves are not checked, so the owner must not be copied: a copy keeps pointing
+to the connection after another owner frees it, and using it is not reported as an error.
 
 Networking APIs support `-autofree`. Invalid-port and timeout results own their error values,
 while preserving the messages and codes of the corresponding `net.err_*` constants.
@@ -47,6 +76,14 @@ refused connection, `err_connect_timed_out.code()` for a connection timeout, and
 retain the native socket diagnostics in their messages. When several resolved addresses fail,
 the returned code describes the last attempt. Address resolution and local bind errors retain
 their existing error codes. Read timeouts use `err_timed_out_code`, including mbedTLS reads.
+
+`listen_udp` and `dial_udp` return `!&UdpConn` in every build. The caller must close the socket.
+
+For automatic cleanup, migrate to `listen_udp_owned` or `dial_udp_owned` under `-ownership`
+without `-autofree`. These constructors return an `OwnedUdpConn`. Assignment moves ownership.
+The `addr`, `read`, `write` and `write_to` methods borrow the connection. Repeated `close()`
+calls are harmless. The owned API is unavailable with `-autofree`, even alongside `-ownership`,
+because moves are not checked there and a copied owner can close a reused socket descriptor.
 
 UDP multicast example:
 
@@ -109,7 +146,45 @@ Keychain integration is follow-up work.
 computing its masked `network()`, `broadcast()`, and `size()`. `contains('192.168.1.2')`
 checks membership and returns false for malformed queries. Prefixes range from 0 to 32.
 `parse_ip` and `format_ip` convert between dotted IPv4 addresses and `u32` values. Parsing
-rejects invalid octets, leading zeroes, and numeric overflow. IPv6 CIDR is unsupported.
+rejects invalid octets, leading zeroes, and numeric overflow.
+
+These helpers work on whole blocks. Every block that they return is a valid CIDR block, and
+the lists are in address order:
+
+- `block.subnets(26)!` splits a block into equal subnets with the given prefix length.
+- `outer.exclude(inner)!` returns the blocks that remain after removing `inner` from `outer`:
+  one for each bit between the two prefix lengths.
+- `summarize(blocks)` returns the smallest list of blocks that covers the same addresses.
+
+```v
+import net
+
+fn main() {
+	outer := net.parse_cidr('192.168.0.0/24')!
+	assert outer.subnets(26)!.len == 4
+	rest := outer.exclude(net.parse_cidr('192.168.0.64/26')!)!
+	assert rest.map('${it.network()}/${it.prefix}') == ['192.168.0.0/26', '192.168.0.128/25']
+	merged := net.summarize(outer.subnets(26)!)
+	assert merged.len == 1 && merged[0].prefix == 24
+}
+```
+
+## IPv6 subnets
+
+`parse_cidr6('2001:db8::1/32')!` creates an `IP6Net` for prefixes from 0 to 128. It keeps only
+the network address, which `network()` returns in the RFC 5952 form. `contains('2001:db8::2')`
+returns false for malformed queries. `size()!` returns a `u128`, and an error for a `/0` block,
+because 2^128 does not fit. `subnets`, `exclude` and `summarize` support only IPv4.
+
+## Special-purpose addresses
+
+`is_special_purpose(ip)` reports whether an IPv4 or IPv6 address is in a range of the IANA
+special-purpose address registries (private, loopback, link-local, documentation, shared,
+benchmarking, translation, reserved and other ranges), or is a multicast address. The doc
+comment of the function lists all the ranges. It returns false for malformed input, so use
+`is_ip` first when that matters. An IPv4-mapped address like `::ffff:8.8.8.8` is always special.
+
+## Address resolution
 
 `resolve_ipaddrs` rejects an empty address with an error. Use `:port` for the IPv4 or IPv6
 wildcard address, according to the selected address family.

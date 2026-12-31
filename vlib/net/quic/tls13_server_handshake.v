@@ -210,17 +210,20 @@ fn (h &Tls13ServerHandshake) transcript_hash() []u8 {
 // into a full ClientHello2 round trip is deliberately deferred, the SAME
 // scope choice tls13_handshake.v's own process_server_hello already
 // documents for the client's identical first-HRR gap.
+//
+// A refusal that carries a code keeps it; a plain parse error becomes decode_error. The
+// exit table in tls13_server_handshake_test.v lists each exit with its code.
 fn respond_to_client_hello_internal(msg HandshakeMessage, framed_client_hello []u8, params ServerHandshakeParams, retry ?HelloRetryState) !(&Tls13ServerHandshake, ServerClientHelloReply) {
 	if msg.typ != .client_hello {
 		return handshake_error(.unexpected_message, 'quic: expected ClientHello, got ${msg.typ}')
 	}
 	parsed := parse_client_hello(msg.body) or {
 		// Same convention as every process_* method in tls13_handshake.v:
-		// parse_client_hello carries its own specific QUIC error code (via
-		// error_with_code) for the non-empty-legacy_session_id class of
-		// failure; only a genuine structural parse failure (plain error(),
-		// code 0) should be remapped to the generic decode_error alert
-		// here.
+		// parse_client_hello carries its own error code: a QUIC code for the
+		// non-empty-legacy_session_id class of failure, TLS alert codes (via
+		// handshake_error) for the version and compression refusals; only a
+		// genuine structural parse failure (plain error(), code 0) should be remapped to
+		// the generic decode_error alert here.
 		if err.code() != 0 {
 			return err
 		}
@@ -246,16 +249,6 @@ fn respond_to_client_hello_internal(msg HandshakeMessage, framed_client_hello []
 
 	if cipher_suite_tls_aes_128_gcm_sha256 !in parsed.cipher_suites {
 		return handshake_error(.handshake_failure, 'quic: ClientHello did not offer TLS_AES_128_GCM_SHA256, the only cipher suite this server supports')
-	}
-
-	sv_ext := find_extension(parsed.extensions, ext_supported_versions) or {
-		return handshake_error(.missing_extension, 'quic: ClientHello missing mandatory supported_versions extension')
-	}
-	offered_versions := parse_supported_versions_from_client(sv_ext.data) or {
-		return handshake_error(.decode_error, err.msg())
-	}
-	if tls_version_1_3 !in offered_versions {
-		return handshake_error(.handshake_failure, 'quic: ClientHello did not offer TLS 1.3')
 	}
 
 	sg_ext := find_extension(parsed.extensions, ext_supported_groups) or {
@@ -404,6 +397,9 @@ fn respond_to_client_hello_internal(msg HandshakeMessage, framed_client_hello []
 	mut acknowledge_server_name := false
 	if server_name_ext := find_extension(parsed.extensions, ext_server_name) {
 		acknowledge_server_name = parse_server_name_extension_client(server_name_ext.data) or {
+			if err.code() != 0 {
+				return err
+			}
 			return handshake_error(.decode_error, err.msg())
 		}
 	}
@@ -448,7 +444,7 @@ fn respond_to_client_hello_internal(msg HandshakeMessage, framed_client_hello []
 			unsafe {
 				x25519_private.free()
 			}
-			return handshake_error(.decode_error, 'quic: malformed ClientHello X25519 key_share: ${err.msg()}')
+			return handshake_error(.illegal_parameter, 'quic: malformed ClientHello X25519 key_share: ${err.msg()}')
 		}
 		ephemeral.x25519_private = x25519_private
 	} else {
@@ -468,7 +464,7 @@ fn respond_to_client_hello_internal(msg HandshakeMessage, framed_client_hello []
 			nid: .prime256v1
 		) or {
 			ephemeral.free()
-			return handshake_error(.decode_error, 'quic: malformed ClientHello key_share: ${err.msg()}')
+			return handshake_error(.illegal_parameter, 'quic: malformed ClientHello key_share: ${err.msg()}')
 		}
 		defer {
 			client_public.free()

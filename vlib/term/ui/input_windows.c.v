@@ -5,6 +5,7 @@
 module ui
 
 import os
+import term
 import time
 
 const buf_size = 64
@@ -21,12 +22,17 @@ mut:
 	mouse_down    MouseButton
 }
 
+fn restore_screen_sequence(cfg &Config) string {
+	// Leave the alternate buffer before restoring the cursor on the main screen.
+	screen := if cfg.use_alternate_buffer { '\x1b[2J\x1b[3J\x1b[?1049l' } else { '' }
+	return if cfg.hide_cursor { screen + '\x1b[?25h' } else { screen }
+}
+
 fn restore_terminal_state() {
 	if ctx_ptr != 0 {
-		if ctx_ptr.cfg.use_alternate_buffer {
-			// clear the terminal and set the cursor to the origin
-			print('\x1b[2J\x1b[3J')
-			print('\x1b[?1049l')
+		sequence := restore_screen_sequence(ctx_ptr.cfg)
+		if sequence != '' {
+			print(sequence)
 			flush_stdout()
 		}
 		C.SetConsoleMode(ctx_ptr.stdin_handle, stdin_at_startup)
@@ -35,7 +41,7 @@ fn restore_terminal_state() {
 	os.flush()
 }
 
-// init initializes the context of a windows console given the `cfg`.
+// init initializes the Windows console and records its current window dimensions.
 pub fn init(cfg Config) &Context {
 	mut ctx := &Context{
 		cfg: cfg
@@ -97,7 +103,12 @@ pub fn init(cfg Config) &Context {
 
 	ctx.stdin_handle = stdin_handle
 	ctx.stdout_handle = stdout_handle
+	ctx.init_window_size()
 	return ctx
+}
+
+fn (mut ctx Context) init_window_size() {
+	ctx.window_width, ctx.window_height = term.get_terminal_size()
 }
 
 // run starts the windows console or restarts if it was paused.
@@ -140,6 +151,32 @@ fn key_code_for_char(e C.KEY_EVENT_RECORD) KeyCode {
 	return unsafe { KeyCode(e.uChar.AsciiChar) }
 }
 
+// hwheel_direction maps the high word of dwButtonState for MOUSE_HWHEELED:
+// Microsoft documents a positive value as the wheel rotated to the right, and any
+// other value as rotated to the left.
+fn hwheel_direction(delta i16) Direction {
+	return if delta > 0 {
+		Direction.right
+	} else {
+		Direction.left
+	}
+}
+
+// Windows reports both button presses and releases with zero event flags.
+fn (mut ctx Context) mouse_button_event(state int) (EventType, MouseButton) {
+	if state == 0 {
+		button := ctx.mouse_down
+		ctx.mouse_down = .unknown
+		return EventType.mouse_up, button
+	}
+	ctx.mouse_down = match state {
+		1 { MouseButton.left }
+		2 { MouseButton.right }
+		else { MouseButton.middle }
+	}
+	return EventType.mouse_down, ctx.mouse_down
+}
+
 fn (mut ctx Context) parse_events() {
 	nr_events := u32(0)
 	// Both SDK calls write DWORD values into this 32-bit counter.
@@ -154,6 +191,10 @@ fn (mut ctx Context) parse_events() {
 	if !C.ReadConsoleInput(ctx.stdin_handle, &ctx.read_buf[0], buf_size, unsafe { &C.DWORD(&nr_events) }) {
 		panic('could not read from stdin')
 	}
+	ctx.dispatch_events(nr_events)
+}
+
+fn (mut ctx Context) dispatch_events(nr_events u32) {
 	for i in 0 .. nr_events {
 		// print('E ')
 		match int(ctx.read_buf[i].EventType) {
@@ -209,8 +250,6 @@ fn (mut ctx Context) parse_events() {
 						modifiers: modifiers
 						code:      code
 						ascii:     ascii
-						width:     int(e.dwControlKeyState)
-						height:    int(e.wVirtualKeyCode)
 						utf8:      unsafe { e.uChar.UnicodeChar.str() }
 					}
 					ctx.event(event)
@@ -279,27 +318,16 @@ fn (mut ctx Context) parse_events() {
 					0x0008 { // C.MOUSE_HWHEELED
 						ctx.event(&Event{
 							typ:       .mouse_scroll
-							direction: if i16(e.dwButtonState >> 16) < 0 {
-								Direction.right
-							} else {
-								Direction.left
-							}
+							direction: hwheel_direction(i16(e.dwButtonState >> 16))
 							x:         x
 							y:         y
 							modifiers: modifiers
 						})
 					}
 					0, C.DOUBLE_CLICK {
-						button := match int(e.dwButtonState) {
-							0 { ctx.mouse_down }
-							1 { MouseButton.left }
-							2 { MouseButton.right }
-							else { MouseButton.middle }
-						}
-
-						ctx.mouse_down = button
+						typ, button := ctx.mouse_button_event(int(e.dwButtonState))
 						ctx.event(&Event{
-							typ:       .mouse_down
+							typ:       typ
 							x:         x
 							y:         y
 							button:    button

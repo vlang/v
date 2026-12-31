@@ -48,19 +48,18 @@ pub fn create_kqueue_loop(id int) !&KqueueLoop {
 	return loop
 }
 
-// ev_set sets a new `kevent` with file descriptor `index`.
+// ev_set queues one kevent per requested filter starting at index.
+// A combined read/write registration requires two available entries.
 @[inline]
 pub fn (mut pv Picoev) ev_set(index int, operation int, events int) {
-	mut filter := 0
+	mut pos := index
 	if events & picoev_read != 0 {
-		filter |= C.EVFILT_READ
+		C.EV_SET(&pv.loop.changelist[pos], pv.loop.changed_fds, C.EVFILT_READ, operation, 0, 0, 0)
+		pos++
 	}
 	if events & picoev_write != 0 {
-		filter |= C.EVFILT_WRITE
+		C.EV_SET(&pv.loop.changelist[pos], pv.loop.changed_fds, C.EVFILT_WRITE, operation, 0, 0, 0)
 	}
-	filter = i16(filter)
-
-	C.EV_SET(&pv.loop.changelist[index], pv.loop.changed_fds, filter, operation, 0, 0, 0)
 }
 
 // backend_build uses the lower 8 bits to store the old events and the higher 8
@@ -92,16 +91,17 @@ fn (mut pv Picoev) apply_pending_changes(apply_all bool) int {
 		mut target := pv.file_descriptors[pv.loop.changed_fds]
 		old_events := backend_get_old_events(target.backend)
 		if target.events != old_events {
-			// events have been changed
-			if old_events != 0 {
-				pv.ev_set(total, C.EV_DISABLE, old_events)
-				total++
+			// Each filter changes at most once, so two free entries suffice.
+			removed := old_events & ~int(target.events)
+			added := int(target.events) & ~old_events
+			if removed != 0 {
+				pv.ev_set(total, C.EV_DISABLE, removed)
+				total += if removed == picoev_readwrite { 2 } else { 1 }
 			}
-			if target.events != 0 {
-				pv.ev_set(total, C.EV_ADD | C.EV_ENABLE, int(target.events))
-				total++
+			if added != 0 {
+				pv.ev_set(total, C.EV_ADD | C.EV_ENABLE, added)
+				total += if added == picoev_readwrite { 2 } else { 1 }
 			}
-			// Apply the changes if the total changes exceed the changelist size
 			if total + 1 >= pv.loop.changelist.len {
 				nevents = C.kevent(pv.loop.kq_id, &pv.loop.changelist, total, unsafe { nil }, 0, unsafe { nil })
 				assert nevents == 0

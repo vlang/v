@@ -43,8 +43,8 @@ fn C.SQLFreeStmt(statement_handle C.SQLHSTMT, option C.SQLUSMALLINT) C.SQLRETURN
 
 fn C.SQLMoreResults(statement_handle C.SQLHSTMT) C.SQLRETURN
 
-fn C.SQLBindCol(statement_handle C.SQLHSTMT, column_number C.SQLUSMALLINT, target_type C.SQLSMALLINT, target_value C.SQLPOINTER,
-	buffer_length C.SQLLEN, str_len_or_ind &C.SQLLEN) C.SQLRETURN
+fn C.SQLGetData(statement_handle C.SQLHSTMT, column_number C.SQLUSMALLINT, target_type C.SQLSMALLINT, target_value C.SQLPOINTER,
+	buffer_length C.SQLLEN, str_len_or_ind voidptr) C.SQLRETURN
 
 fn C.SQLDescribeCol(statement_handle C.SQLHSTMT, column_number C.SQLUSMALLINT, column_name &C.SQLCHAR,
 	buffer_length C.SQLSMALLINT, name_length &C.SQLSMALLINT, data_type &C.SQLSMALLINT,
@@ -57,8 +57,5 @@ fn C.SQLFreeHandle(handle_type C.SQLSMALLINT, handle C.SQLHANDLE) C.SQLRETURN
 fn C.SQLNumResultCols(statement_handle C.SQLHSTMT, column_count &C.SQLSMALLINT) C.SQLRETURN
 
 fn C.SQLNumParams(statement_handle C.SQLHSTMT, param_count &C.SQLSMALLINT) C.SQLRETURN
-
-fn C.SQLColAttribute(statement_handle C.SQLHSTMT, column_number C.SQLUSMALLINT, field_identifier C.SQLUSMALLINT,
-	character_attribute C.SQLPOINTER, buffer_length C.SQLSMALLINT, string_length C.SQLSMALLINT, numeric_attribute &C.SQLLEN) C.SQLRETURN
 
 fn C.SQLRowCount(statement_handle C.SQLHSTMT, row_count &C.SQLLEN) C.SQLRETURN

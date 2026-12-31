@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_fn_value_callee_uses_its_own_parameter_types() {
-	root := os.join_path(os.vtmp_dir(), 'v_fn_value_call_param_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_fn_value_call_param')!
 	defer { os.rmdir_all(root) or {} }
 
 	src := os.join_path(root, 'v_fn_value_call_param_input.v')

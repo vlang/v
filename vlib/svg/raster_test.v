@@ -246,6 +246,18 @@ fn test_dense_dashes_on_long_path_are_bounded() {
 	assert img.pix[5 * img.stride + 5 * 4 + 3] > 0
 }
 
+fn test_odd_dash_array_repeats_whole_list() ! {
+	doc := parse_svg('<svg width="70" height="10"><path d="M0 5H70" stroke="black" stroke-width="2" stroke-dasharray="5 3 20"/></svg>')!
+	img := doc.rasterize(RasterOptions{ width: 70, height: 10 })!
+	// 5 3 20 becomes 5 3 20 5 3 20, with a period of 56.
+	for x in [2, 10, 34, 58] {
+		assert img.pix[5 * img.stride + x * 4 + 3] == 255
+	}
+	for x in [6, 30, 50, 62] {
+		assert img.pix[5 * img.stride + x * 4 + 3] == 0
+	}
+}
+
 fn test_regular_dashes_still_gap() {
 	doc := parse_svg('<svg width="40" height="10"><path d="M0 5 L40 5" stroke="red" stroke-width="2" stroke-dasharray="10"/></svg>') or {
 		assert false

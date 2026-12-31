@@ -4394,7 +4394,7 @@ fn new_huffman_tree(mut a Arena, code_lengths []int) !HuffmanTree {
 			nnz++
 		}
 	}
-	if nnz == 1 && code_lengths[nonzero[0]] == 1 {
+	if nnz == 1 {
 		mut counts := [0, 1]
 		mut sorted := [nonzero[0]]
 		a.track(counts)
@@ -4956,7 +4956,6 @@ fn (mut d WebpDecoder) decode_alph(payload []u8, width int, height int) ![]int {
 	method := header & 0x03
 	filter_type := (header >> 2) & 0x03
 	pre_processing := (header >> 4) & 0x03
-	reserved := (header >> 6) & 0x03
 	if method != alpha_no_compression && method != alpha_lossless_compression {
 		return error('Unknown ALPH compression method: ${method}')
 	}
@@ -4965,9 +4964,6 @@ fn (mut d WebpDecoder) decode_alph(payload []u8, width int, height int) ![]int {
 	}
 	if pre_processing > alpha_preprocessed_levels {
 		return error('Unknown ALPH pre-processing: ${pre_processing}')
-	}
-	if reserved != 0 {
-		return error('ALPH reserved bits not zero: ${reserved}')
 	}
 	data := payload[alpha_header_len..]
 	mut alpha := []int{len: width * height}
@@ -5075,13 +5071,8 @@ fn (mut d WebpDecoder) parse_vp8x(payload []u8) ! {
 	if payload.len < vp8x_chunk_size {
 		return error('VP8X chunk too small: ${payload.len} bytes')
 	}
-	flags := int(payload[0])
-	if payload[1] != 0 || payload[2] != 0 || payload[3] != 0 {
-		return error('VP8X reserved bytes must be zero')
-	}
-	if flags & vp8x_reserved_flags != 0 {
-		return error('VP8X reserved flag bits must be zero, got 0x${flags:x}')
-	}
+	// RFC 9649 requires readers to ignore reserved bits and bytes.
+	flags := int(payload[0]) & ~vp8x_reserved_flags
 	d.vp8x_flags = flags
 	d.width = (int(payload[4]) | (int(payload[5]) << 8) | (int(payload[6]) << 16)) + 1
 	d.height = (int(payload[7]) | (int(payload[8]) << 8) | (int(payload[9]) << 16)) + 1
@@ -5129,9 +5120,6 @@ fn (mut d WebpDecoder) detect_layout() ! {
 		d.layout = layout_extended
 		if has_alph && (d.vp8x_flags & vp8x_flag_alpha) == 0 {
 			return error('WEBP VP8X alpha flag not set but ALPH chunk present')
-		}
-		if (d.vp8x_flags & vp8x_flag_alpha) != 0 && fc_eq(image_fourcc, chunk_vp8) && !has_alph {
-			return error('WEBP VP8X alpha flag set but no ALPH chunk present')
 		}
 	} else {
 		if fc_eq(image_fourcc, chunk_vp8) {
@@ -6050,7 +6038,7 @@ fn (mut d WebpDecoder) get_coeffs(mut br BooleanDecoder, prob [][][]int, ctx int
 	return 16
 }
 
-fn (mut d WebpDecoder) decode_vp8_residuals(mut br BooleanDecoder, block &MbBlock, dq &QuantMat, bands_ptr [][][][]int, mut nz NzState) ![]int {
+fn (mut d WebpDecoder) decode_vp8_residuals(mut br BooleanDecoder, block &MbBlock, dq &QuantMat, bands_ptr [][][][]int, mut nz NzState) !([]int, bool) {
 	mut coeffs := d.arena.alloc_scratch(384)!
 	mb_x := nz.mb_x
 	mut above_nz := []int{}
@@ -6064,6 +6052,9 @@ fn (mut d WebpDecoder) decode_vp8_residuals(mut br BooleanDecoder, block &MbBloc
 	mut dst := 0
 	mut first := 0
 	mut nz_dc := 0
+	// has_nz reports whether any coefficient token was read, so the loop
+	// filter can skip inner edges of coefficient-free 16x16 macroblocks.
+	mut has_nz := false
 	mut ac_proba := [][][]int{}
 	if block.is_i4x4 == 0 {
 		mut dc := d.arena.alloc_scratch(16)!
@@ -6071,6 +6062,7 @@ fn (mut d WebpDecoder) decode_vp8_residuals(mut br BooleanDecoder, block &MbBloc
 		nzr := d.get_coeffs(mut br, bands_ptr[1], ctx, dq.y2, 0, mut dc)
 		if nzr > 0 {
 			nz_dc = 1
+			has_nz = true
 		}
 		if nzr > 1 {
 			transform_wht(mut d.arena, dc, mut coeffs)!
@@ -6112,6 +6104,7 @@ fn (mut d WebpDecoder) decode_vp8_residuals(mut br BooleanDecoder, block &MbBloc
 			}
 			if nzr > first {
 				l = 1
+				has_nz = true
 			} else {
 				l = 0
 			}
@@ -6138,6 +6131,7 @@ fn (mut d WebpDecoder) decode_vp8_residuals(mut br BooleanDecoder, block &MbBloc
 				}
 				if nzr > 0 {
 					l = 1
+					has_nz = true
 				} else {
 					l = 0
 				}
@@ -6156,7 +6150,7 @@ fn (mut d WebpDecoder) decode_vp8_residuals(mut br BooleanDecoder, block &MbBloc
 		nz.left_nz_dc = nz_dc
 	}
 	nz.left_nz = out_l_nz
-	return coeffs
+	return coeffs, has_nz
 }
 
 fn check_mode(mb_x int, mb_y int, mode int) int {
@@ -6854,8 +6848,11 @@ fn (mut d WebpDecoder) reconstruct_mb(block &MbBlock, coeffs []int, mut y_plane 
 	}
 }
 
-fn (mut d WebpDecoder) setup_token_partitions(after []u8, num_parts_minus_one int) []BooleanDecoder {
+fn (mut d WebpDecoder) setup_token_partitions(after []u8, num_parts_minus_one int) ![]BooleanDecoder {
 	last := num_parts_minus_one
+	if after.len < last * 3 {
+		return error('Truncated VP8 partition size table: ${after.len} < ${last * 3} bytes')
+	}
 	mut parts := []BooleanDecoder{len: last + 1}
 	d.arena.track(parts)
 	mut pos := last * 3
@@ -6888,7 +6885,7 @@ fn (mut d WebpDecoder) decode_vp8(payload []u8) ![]int {
 	main := d.parse_vp8_main_header(mut dec_br)
 	num_parts_minus_one := main.num_parts_minus_one
 	after := payload[part0_start + part0_len..]
-	mut token_br := d.setup_token_partitions(after, num_parts_minus_one)
+	mut token_br := d.setup_token_partitions(after, num_parts_minus_one)!
 	dec_br.get_bit(0x80) // update_proba (ignored)
 	proba := d.parse_vp8_proba(mut dec_br)!
 
@@ -6979,6 +6976,11 @@ fn (mut d WebpDecoder) decode_vp8(payload []u8) ![]int {
 				skip = block.skip
 			}
 			mut coeffs := d.arena.alloc_scratch(384)!
+			// has_nz is false for a skip-flagged macroblock (no residuals
+			// are read) and otherwise reports whether any coefficient
+			// token was read; inner edges are filtered only in the latter
+			// case, matching libwebp's ParseResiduals skip replacement.
+			mut has_nz := false
 			if skip != 0 {
 				nz.above_nz[mb_x] = 0
 				if block.is_i4x4 == 0 {
@@ -6988,12 +6990,12 @@ fn (mut d WebpDecoder) decode_vp8(payload []u8) ![]int {
 				nz.left_nz = 0
 			} else {
 				dq := dqm[block.segment]
-				coeffs = d.decode_vp8_residuals(mut token_br_y, &block, &dq, bands_ptr, mut nz)!
+				coeffs, has_nz = d.decode_vp8_residuals(mut token_br_y, &block, &dq, bands_ptr, mut nz)!
 			}
 			mut f_info := FilterInfo{}
 			if filter_type > 0 {
 				mut fi := fstrengths[block.segment][block.is_i4x4]
-				if skip == 0 {
+				if has_nz {
 					fi.f_inner |= 1
 				}
 				f_info = fi
@@ -7192,8 +7194,16 @@ fn (mut d WebpDecoder) load_webp() ![]int {
 	if !is_lossless && !is_lossy {
 		return error('WEBP file contains no image chunk')
 	}
+	// With a VP8X chunk, d.width/d.height hold the canvas size; a still
+	// image's frame must match it exactly (libwebp rejects a mismatch).
+	has_vp8x := d.layout == layout_extended
+	canvas_w := d.width
+	canvas_h := d.height
 	if is_lossless {
 		argb := d.decode_vp8l(payload)!
+		if has_vp8x && (d.width != canvas_w || d.height != canvas_h) {
+			return error('WEBP VP8X canvas ${canvas_w}x${canvas_h} does not match VP8L frame ${d.width}x${d.height}')
+		}
 		mut rgba := []int{len: argb.len * 4}
 		d.arena.track(rgba)
 		for i, p in argb {
@@ -7203,6 +7213,12 @@ fn (mut d WebpDecoder) load_webp() ![]int {
 			rgba[i * 4 + 3] = (p >> 24) & 0xff
 		}
 		return rgba
+	}
+	if has_vp8x {
+		fh := d.parse_vp8_frame_header(payload)!
+		if fh.width != canvas_w || fh.height != canvas_h {
+			return error('WEBP VP8X canvas ${canvas_w}x${canvas_h} does not match VP8 frame ${fh.width}x${fh.height}')
+		}
 	}
 	mut rgba := d.decode_vp8(payload)!
 	d.arena.track(rgba)
