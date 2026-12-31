@@ -299,11 +299,12 @@ mut:
 	thread_borrows            map[string][]ThreadHandleBorrow
 	thread_handles            map[string]flat.NodeId
 	ownership_fns             map[string]bool
-	fresh_array_returns       map[string]bool // function and source file -> all returns are fresh arrays/maps
-	prescan_fn_is_manualfree  bool            // the function that the return prescan reads is @[manualfree]
-	fresh_string_returns      map[string]bool // function -> all returns are new strings or literals
-	unsafe_view_returns       map[string]bool // function -> a return gives an `unsafe` view of a parameter
-	unsafe_string_views       map[int]bool    // return operand -> true for a direct view, false for a conditional
+	fresh_array_returns       map[string]bool     // function and source file -> all returns are fresh arrays/maps
+	prescan_fn_is_manualfree  bool                // the function that the return prescan reads is @[manualfree]
+	fresh_string_returns      map[string]bool     // function -> all returns are new strings or literals
+	unsafe_view_returns       map[string]bool     // function -> a return gives an `unsafe` view of a parameter
+	unsafe_string_views       map[int]bool        // return operand -> true for a direct view, false for a conditional
+	unsafe_addresses          map[string][]string // function and pointer local -> locals whose address it can have
 	// option_string_returns holds the functions whose returns are all new strings only when the
 	// `?string` calls count as well, or the calls that the prescan cannot type yet, such as the
 	// method call in `return e.inner()`. Their results are owned by a local that passes
@@ -651,6 +652,7 @@ fn new_ownership_state() &OwnershipState {
 		fresh_string_returns:             map[string]bool{}
 		unsafe_view_returns:              map[string]bool{}
 		unsafe_string_views:              map[int]bool{}
+		unsafe_addresses:                 map[string][]string{}
 		option_string_returns:            map[string]bool{}
 		ownership_fn_params:              map[string]bool{}
 		ownership_fn_returns_param:       map[string][]int{}
@@ -848,6 +850,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		fresh_string_returns:             src.fresh_string_returns
 		unsafe_view_returns:              src.unsafe_view_returns
 		unsafe_string_views:              src.unsafe_string_views
+		unsafe_addresses:                 map[string][]string{}
 		option_string_returns:            src.option_string_returns
 		ownership_fn_params:              src.ownership_fn_params
 		ownership_fn_returns_param:       src.ownership_fn_returns_param
@@ -17500,7 +17503,30 @@ fn (tc &TypeChecker) ownership_map_copies_pointee(lhs_id flat.NodeId, rhs_id fla
 	return tc.ownership_copy_has_independent_storage(value, mut seen)
 }
 
+// ownership_note_unsafe_address records `p := unsafe { &e }` and copies of such a pointer. They
+// are not borrows, because unsafe code can use `e` freely, but `return p` must keep `e`.
+fn (mut tc TypeChecker) ownership_note_unsafe_address(lhs_name string, rhs_id flat.NodeId, lhs_type Type) {
+	if !tc.autofree_mode || unalias_type(lhs_type) !is Pointer { return }
+	value := tc.ownership_unwrap_unsafe_value(rhs_id)
+	mut st := tc.ownership_state()
+	mut owners := []string{}
+	name := tc.ownership_borrowed_name(value)
+	if name.len > 0 {
+		owners << name.all_before('.').all_before('[')
+	} else {
+		owners << st.unsafe_addresses['${st.cur_fn}:${tc.ownership_expr_ident_name(value)}']
+	}
+	if owners.len == 0 { return }
+	key := '${st.cur_fn}:${lhs_name}'
+	for owner in owners {
+		if owner !in st.unsafe_addresses[key] {
+			st.unsafe_addresses[key] << owner
+		}
+	}
+}
+
 fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name string, rhs_id flat.NodeId, lhs_type Type, destination_type Type, assign_id flat.NodeId) {
+	tc.ownership_note_unsafe_address(lhs_name, rhs_id, lhs_type)
 	if source := tc.ownership_borrowed_alias_source(lhs_name, true) {
 		tc.ownership_consume_stored_expr(rhs_id, source, lhs_name, assign_id)
 		return
@@ -23319,6 +23345,28 @@ fn (mut tc TypeChecker) ownership_move_returned_literal_address_locals(expr_id f
 	}
 	node := tc.a.nodes[int(expr_id)]
 	match node.kind {
+		.ident {
+			// `p := unsafe { &e }` and `return p` give the address of `e` too.
+			if unalias_type(tc.resolve_type(expr_id)) !is Pointer { return }
+			mut st := tc.ownership_state()
+			for owner in st.unsafe_addresses['${st.cur_fn}:${node.value}'].clone() {
+				if owner in st.owned_vars
+					&& !(in_sum && tc.ownership_return_slots_share_name(pos, node.value)) {
+					tc.ownership_move_var(owner, st.cur_fn, pos, true, st.cur_fn, false)
+				}
+			}
+		}
+		.block {
+			if node.value == 'unsafe' && node.children_count > 0 {
+				tc.ownership_move_returned_literal_address_locals(tc.a.child(&node, node.children_count - 1), pos,
+					in_sum)
+			}
+		}
+		.expr_stmt {
+			if node.children_count == 1 {
+				tc.ownership_move_returned_literal_address_locals(tc.a.child(&node, 0), pos, in_sum)
+			}
+		}
 		.prefix {
 			if node.op != .amp || node.children_count == 0 {
 				return
@@ -23494,6 +23542,8 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		// A direct return of &local records the owner and its descendants below.
 		if name.len == 0 {
 			tc.ownership_clone_returned_or_projection(expr_id, i)
+		}
+		if name.len == 0 || (tc.autofree_mode && name !in st.owned_vars && name !in st.borrowed_vars) {
 			tc.ownership_move_returned_literal_address_locals(expr_id, id, false)
 		}
 		tc.ownership_mark_return_aggregate_literal_descendants(st.cur_fn, i, '', expr_id, id)
