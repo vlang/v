@@ -919,3 +919,61 @@ fn main() {
 		assert run.output.contains('fn name: no branch for the value'), run.output
 	}
 }
+
+// Unwrapping an option or result of a thread stages an empty handle. It has the
+// size of a handle, not of the main module's struct with the payload's short name.
+fn test_unwrapped_threads_ignore_a_struct_with_the_payload_name() {
+	$if macos && arm64 {
+		output := run_arm64('thread_payload_name', {
+			'parts/parts.v': 'module parts
+
+pub struct World {
+pub:
+	n int
+}
+
+pub fn load(n int) !&World {
+	if n < 0 {
+		return error("negative")
+	}
+	return &World{n}
+}
+'
+			'main.v':        'import parts
+
+struct World {
+	big [600]int
+}
+
+fn start(n int) !thread !&parts.World {
+	if n == 0 {
+		return error("zero")
+	}
+	return spawn parts.load(n)
+}
+
+fn maybe(n int) ?thread !&parts.World {
+	if n == 0 {
+		return none
+	}
+	return spawn parts.load(n)
+}
+
+fn loaded(n int) !int {
+	loader := start(n)!
+	return loader.wait()!.n
+}
+
+fn main() {
+	println(sizeof(World))
+	println(loaded(5)!)
+	println(loaded(0) or { -1 })
+	println(loaded(-1) or { -2 })
+	loader := maybe(6) or { return }
+	println(loader.wait()!.n)
+}
+'
+		}, [])
+		assert output == '2400\n5\n-1\n-2\n6' || output == '4800\n5\n-1\n-2\n6', output
+	}
+}

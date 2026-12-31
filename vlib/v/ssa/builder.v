@@ -20727,6 +20727,11 @@ fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 		return b.build_fixed_array_init(node)
 	}
 	type_shape := flat.source_type_shape(type_id)
+	if type_id == ssa_thread_source_type || type_shape.has(.thread_type) {
+		// Staging locals start as `thread !&mod.T{}`. The zero value is an empty
+		// handle. A layout lookup by short name could find an unrelated `T`.
+		return b.m.get_or_add_const(b.u64_type, '0')
+	}
 	if type_shape.has(.channel_type) && b.target_lowers_atomics() {
 		if channel := b.build_channel_init(node) {
 			return channel
