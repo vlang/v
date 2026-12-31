@@ -1361,6 +1361,65 @@ fn main() {
 	}
 }
 
+fn test_metal_string_array_join_and_sort() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_string_array_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'string_array')
+		os.write_file(input, "module main
+
+fn glue(s string) string {
+	return s + '|'
+}
+
+fn paths(roots []string, sep string) string {
+	return '@vlib|' + roots.join(glue(sep))
+}
+
+fn order(mut items []string) {
+	items.sort()
+}
+
+fn main() {
+	mut roots := []string{}
+	roots.sort()
+	println(paths(roots, '-'))
+	roots << 'one'
+	roots.sort()
+	println(paths(roots, '-'))
+	roots << ''
+	roots << 'two'
+	println(paths(roots, '-'))
+	println(roots.join(''))
+	println(['', '猫', ''].join('é'))
+	println(['a', 'b'].join(['', ''].join('::')).len)
+	println(roots.len)
+	roots.sort()
+	println(roots.join('|'))
+	mut names := ['zz', 'aa', 'a', 'aa', 'z', '', 'é', '猫', 'aab']
+	order(mut names)
+	println(names.join(','))
+	names.sort()
+	println(names.join(','))
+}
+")!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.split_into_lines() == ['@vlib|', '@vlib|one', '@vlib|one-|-|two',
+			'onetwo', 'é猫é', '4', '3', '|one|two', ',a,aa,aa,aab,z,zz,é,猫',
+			',a,aa,aa,aab,z,zz,é,猫']
+		for invalid in ["a := ['x'] a.sort()", 'mut a := [1] a.sort()', "println(['a'].join(1))",
+			"println([1].join(','))", "println(['a'].join())", "println(['a'].join(',', '.'))"] {
+			os.write_file(input, 'fn main() { ${invalid} }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_or_block_statements() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_or_block_${os.getpid()}')

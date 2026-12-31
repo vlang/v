@@ -89,7 +89,7 @@ GPU void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, FallbackPrint, FallbackDiagnostic, FallbackExit, FallbackReturn, MakeError, RequiredFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
+enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, StringArgument, ArrayLiteral, Fallback, ErrorFallback, FallbackPrint, FallbackDiagnostic, FallbackExit, FallbackReturn, MakeError, RequiredFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -1126,6 +1126,135 @@ GPU_NOINLINE void emit_block(LOCAL Builder &c, LITERAL const uint *code, uint co
     for (uint i = 0; i < count; i++) c.b.code[c.pc+i] = code[i];
     c.pc += count;
 }
+
+// The separator and []string receiver stay on the stack across malloc.
+// Count separator bytes once and allocate exactly one NUL-terminated result.
+LITERAL uint JoinSize[] = {
+    0xf9400be1, // ldr x1, [sp, #16]
+    0xf8408422, // ldr x2, [x1], #8
+    0xd2800020, // mov x0, #1
+    0xb4000242, // cbz x2, Lalloc
+    0xf94003e3, // ldr x3, [sp]
+    0xaa0303e4, // mov x4, x3
+    0x38401485, // Lsep_size: ldrb w5, [x4], #1
+    0x35ffffe5, // cbnz w5, Lsep_size
+    0xcb030084, // sub x4, x4, x3
+    0xd1000484, // sub x4, x4, #1
+    0xd1000445, // sub x5, x2, #1
+    0x9b050080, // madd x0, x4, x5, x0
+    0xf8408423, // Lsize: ldr x3, [x1], #8
+    0xaa0303e4, // mov x4, x3
+    0x38401485, // Lscan: ldrb w5, [x4], #1
+    0x35ffffe5, // cbnz w5, Lscan
+    0xcb030084, // sub x4, x4, x3
+    0xd1000484, // sub x4, x4, #1
+    0x8b040000, // add x0, x0, x4
+    0xf1000442, // subs x2, x2, #1
+    0x54ffff01, // b.ne Lsize
+    // Lalloc: call malloc between blocks
+};
+
+LITERAL uint JoinCopy[] = {
+    0xf84107e4, // ldr x4, [sp], #16
+    0xf84107e1, // ldr x1, [sp], #16
+    0xf8408422, // ldr x2, [x1], #8
+    0xaa0003e3, // mov x3, x0
+    0xb40001a2, // cbz x2, Ldone
+    0xf8408425, // Litem: ldr x5, [x1], #8
+    0x384014a6, // Lcopy: ldrb w6, [x5], #1
+    0x34000066, // cbz w6, Lnext
+    0x38001466, // strb w6, [x3], #1
+    0x17fffffd, // b Lcopy
+    0xf1000442, // Lnext: subs x2, x2, #1
+    0x540000c0, // b.eq Ldone
+    0xaa0403e5, // mov x5, x4
+    0x384014a6, // Lsep: ldrb w6, [x5], #1
+    0x34fffee6, // cbz w6, Litem
+    0x38001466, // strb w6, [x3], #1
+    0x17fffffd, // b Lsep
+    0x3900007f, // Ldone: strb wzr, [x3]
+};
+
+// Both methods take one string expression. Keep the receiver type on the
+// operator stack while evaluating the prefix or separator.
+GPU_NOINLINE bool string_method(LOCAL Builder &c) {
+    if (c.type == Str) return word(c.b, c.i+1, "starts_with");
+    return c.type == ArrayUnit + Str && word(c.b, c.i+1, "join");
+}
+
+GPU_NOINLINE void finish_string_method(LOCAL Builder &c, uint receiver) {
+    if (receiver == ArrayUnit + Str) {
+        emit_block(c, JoinSize, sizeof(JoinSize) / sizeof(uint));
+        library_call(c, CallMalloc);
+        emit_block(c, JoinCopy, sizeof(JoinCopy) / sizeof(uint));
+        c.type = Str;
+        return;
+    }
+    pop_value(c, 1);
+    pop_value(c, 0);
+    emit(c, 0x38401422); // ldrb w2, [x1], #1
+    emit(c, 0x34000082); // cbz w2, success
+    emit(c, 0x38401403); // ldrb w3, [x0], #1
+    emit(c, 0x6b03005f); // cmp w2, w3
+    emit(c, 0x54ffff80); // b.eq loop
+    emit(c, 0x7100005f); // cmp w2, #0
+    emit(c, 0x1a9f17e0); // cset w0, eq
+    c.type = Bool;
+}
+
+// In-place heapsort on the string pointers following the array length.
+// Build the max heap from the last parent, then move each maximum to the
+// end. Sift the saved string (x4) down the larger child until it fits.
+// Compare unsigned bytes so prefixes, equal strings and UTF-8 sort as in V.
+LITERAL uint SortStrings[] = {
+    0xf8408401, // ldr x1, [x0], #8
+    0xf100083f, // cmp x1, #2
+    0x54000583, // b.lo Ldone
+    0xd341fc22, // lsr x2, x1, #1
+    0xb40000a2, // Lroot: cbz x2, Lextract
+    0xd1000442, // sub x2, x2, #1
+    0xaa0203e3, // mov x3, x2
+    0xf8637804, // ldr x4, [x0, x3, lsl #3]
+    0x14000007, // b Lsift
+    0xf1000421, // Lextract: subs x1, x1, #1
+    0x54000480, // b.eq Ldone
+    0xf8617804, // ldr x4, [x0, x1, lsl #3]
+    0xf9400005, // ldr x5, [x0]
+    0xf8217805, // str x5, [x0, x1, lsl #3]
+    0xd2800003, // mov x3, #0
+    0x8b030065, // Lsift: add x5, x3, x3
+    0x910004a5, // add x5, x5, #1
+    0xeb0100bf, // cmp x5, x1
+    0x540002e2, // b.hs Lplace
+    0xf8657806, // ldr x6, [x0, x5, lsl #3]
+    0x910004a7, // add x7, x5, #1
+    0xeb0100ff, // cmp x7, x1
+    0x54000162, // b.hs Lcompare
+    0xf8677808, // ldr x8, [x0, x7, lsl #3]
+    0xaa0603e9, // mov x9, x6
+    0xaa0803ea, // mov x10, x8
+    0x3840152b, // Lsiblings: ldrb w11, [x9], #1
+    0x3840154c, // ldrb w12, [x10], #1
+    0x6b0c017f, // cmp w11, w12
+    0x54000041, // b.ne Llarger
+    0x35ffff8b, // cbnz w11, Lsiblings
+    0x9a8530e5, // Llarger: csel x5, x7, x5, lo
+    0x9a863106, // csel x6, x8, x6, lo
+    0xaa0403e9, // Lcompare: mov x9, x4
+    0xaa0603ea, // mov x10, x6
+    0x3840152b, // Lparent: ldrb w11, [x9], #1
+    0x3840154c, // ldrb w12, [x10], #1
+    0x6b0c017f, // cmp w11, w12
+    0x540000a3, // b.lo Lmove
+    0x54000048, // b.hi Lplace
+    0x35ffff6b, // cbnz w11, Lparent
+    0xf8237804, // Lplace: str x4, [x0, x3, lsl #3]
+    0x17ffffda, // b Lroot
+    0xf8237806, // Lmove: str x6, [x0, x3, lsl #3]
+    0xaa0503e3, // mov x3, x5
+    0x17ffffe2, // b Lsift
+    // Ldone
+};
 
 LITERAL uint DecodeRunes[] = {
     0xd2800002, // mov x2, #0
@@ -3391,10 +3520,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 }
             }
         }
-        if (k == '.' && word(c.b, c.i+1, "starts_with") && t[c.i+2].kind == '(') {
+        if (k == '.' && t[c.i+2].kind == '(' && string_method(c)) {
             if (depth == 64) return 11;
-            if (c.type != Str) return 18;
-            ops[depth++] = Operator{Prefix, 0, 0};
+            ops[depth++] = Operator{StringArgument, c.type, 0};
             operand = true;
             c.i += 3;
             continue;
@@ -3496,7 +3624,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (op == Group || op == IsNil || op == Selected || op == UnsafeExpr || op == Invoke || op == SpawnInvoke ||
-                op == InvokePointer || op == Spread || op == Index || op == Prefix ||
+                op == InvokePointer || op == Spread || op == Index || op == StringArgument ||
                 op == ArrayLiteral || (op >= Fallback && op <= FallbackReturn) ||
                 op == MakeError || op == Instance || op == CastValue) break;
             if (op != Negate && op != Not && op != Complement && op != Deref && precedence(op) < prec) break;
@@ -4041,19 +4169,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             else if (underlying_integer(dest) == U32) emit(c, 0x2a0003e0); // mov w0, w0
             emit(c, Push);
             c.type = dest;
-        } else if (k == ')' && depth && ops[depth-1].kind == Prefix) {
+        } else if (k == ')' && depth && ops[depth-1].kind == StringArgument) {
             if (c.type != Str) return 18;
-            depth--;
-            pop_value(c, 1);
-            pop_value(c, 0);
-            emit(c, 0x38401422); // ldrb w2, [x1], #1
-            emit(c, 0x34000082); // cbz w2, success
-            emit(c, 0x38401403); // ldrb w3, [x0], #1
-            emit(c, 0x6b03005f); // cmp w2, w3
-            emit(c, 0x54ffff80); // b.eq loop
-            emit(c, 0x7100005f); // cmp w2, #0
-            emit(c, 0x1a9f17e0); // cset w0, eq
-            c.type = Bool;
+            finish_string_method(c, ops[--depth].target);
             emit(c, Push);
         } else if (k == ')' && depth && ops[depth-1].kind == IsNil) {
             if (!pointer_type(c.type)) return 18;
@@ -4912,6 +5030,28 @@ GPU_NOINLINE uint arm_value(LOCAL Builder &c, LOCAL Block &arm) {
     return 0;
 }
 
+// Handle mutating collection methods without adding more name and type
+// checks to the statement loop. Leave ordinary methods for expression().
+GPU_NOINLINE uint collection_statement(LOCAL Builder &c) {
+    bool sort = word(c.b, c.i+2, "sort");
+    if (!sort && !word(c.b, c.i+2, "delete") && !word(c.b, c.i+2, "clear")) return 0;
+    int slot = lookup(c, c.i);
+    if (slot < 0) return 0;
+    if (sort) {
+        if (c.types[slot] != ArrayUnit + Str) return 0;
+        if (!c.writable[slot]) return 13;
+        if (c.b.tokens[c.i+4].kind != ')') return 10;
+        load_local(c, uint(slot), 0);
+        emit_block(c, SortStrings, sizeof(SortStrings) / sizeof(uint));
+        c.i += 5;
+        return c.error;
+    }
+    if (!map_type(c.types[slot])) return 0;
+    if (!c.writable[slot]) return 13;
+    c.i++;
+    return map_assignment(c, slot, c.types[slot], MaxFields);
+}
+
 GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool noreturn) {
     GLOBAL Token *t = c.b.tokens;
     Block blocks[32];
@@ -5182,16 +5322,11 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (err) return err;
             continue;
         }
-        if (t[c.i].kind == Name && t[c.i+1].kind == '.' && t[c.i+3].kind == '(' &&
-            (word(c.b, c.i+2, "delete") || word(c.b, c.i+2, "clear"))) {
-            int slot = lookup(c, c.i);
-            if (slot >= 0 && map_type(c.types[slot])) {
-                if (!c.writable[slot]) return 13;
-                c.i++;
-                uint err = map_assignment(c, slot, c.types[slot], MaxFields);
-                if (err) return err;
-                continue;
-            }
+        if (t[c.i].kind == Name && t[c.i+1].kind == '.' && t[c.i+3].kind == '(') {
+            uint start = c.i;
+            uint err = collection_statement(c);
+            if (err) return err;
+            if (c.i != start) continue;
         }
         if (t[c.i].kind == Name && (t[c.i+1].kind == Arrow ||
             (qualified_name(c.b, c.i) && t[c.i+3].kind == Arrow))) {
