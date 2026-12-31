@@ -5701,7 +5701,9 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 			continue
 		}
 		tc.ownership_prescan_returns_in(fn_name, child_id, param_names, mut owned_locals, mut local_types)
-		if tc.ownership_stmt_definitely_exits_statement_sequence(child_id) {
+		// A `goto` can still reach a label after a statement that returns.
+		if tc.ownership_stmt_definitely_exits_statement_sequence(child_id)
+			&& !tc.ownership_label_follows(&fn_node, i) {
 			break
 		}
 	}
@@ -9273,7 +9275,8 @@ fn (mut tc TypeChecker) ownership_prescan_returns_in_sequence(fn_name string, no
 	for i in start .. node.children_count {
 		stmt_id := tc.a.child(&node, i)
 		tc.ownership_prescan_returns_in(fn_name, stmt_id, param_names, mut owned_locals, mut local_types)
-		if tc.ownership_stmt_definitely_exits_statement_sequence(stmt_id) {
+		if tc.ownership_stmt_definitely_exits_statement_sequence(stmt_id)
+			&& !tc.ownership_label_follows(&node, i) {
 			return
 		}
 	}
@@ -13579,7 +13582,19 @@ fn (tc &TypeChecker) ownership_expr_may_consume_array_element_method(expr_id fla
 		&& fn_node.value in ['first', 'last', 'pop', 'pop_left']
 }
 
+// ownership_label_reached_by_goto reports a label that a `goto` of the current function can reach
+// although the statements before the label always leave the function.
+fn (tc &TypeChecker) ownership_label_reached_by_goto(id flat.NodeId) bool {
+	return tc.has_goto_nodes && tc.autofree_mode && tc.ownership != unsafe { nil }
+		&& !tc.ownership.path_active && tc.valid_node_id(id)
+		&& tc.a.node(id).kind == .label_stmt
+		&& tc.subtree_contains_kind(flat.NodeId(tc.cur_fn_node_id), .goto_stmt)
+}
+
 fn (mut tc TypeChecker) ownership_after_stmt_node(id flat.NodeId) {
+	if tc.ownership_label_reached_by_goto(id) {
+		tc.ownership_state().path_active = true
+	}
 	if tc.ownership_checks_suppressed() || !tc.valid_node_id(id) {
 		return
 	}
