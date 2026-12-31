@@ -1,14 +1,15 @@
-import arrays.parallel
 import os
 
 const string_modes = [['-no-parallel'], []string{}]
 
 fn run_string_modes(source string, flags []string) []os.Result {
-	return parallel.amap(string_modes, fn [source, flags] (mode []string) os.Result {
+	mut jobs := []thread os.Result{cap: string_modes.len}
+	for mode in string_modes {
 		name := if mode.len == 0 { 'parallel' } else { 'serial' }
 		output := os.join_path(os.dir(source), name)
-		return os.exec([@VEXE, '-nocache', ...flags, ...mode, '-o', output, 'run', source])
-	}, workers: 2)
+		jobs << spawn os.exec([@VEXE, '-nocache', ...flags, ...mode, '-o', output, 'run', source])
+	}
+	return jobs.wait()
 }
 
 fn test_ownership_stdlib_string_calls_preserve_borrowed_arguments() {
@@ -142,10 +143,12 @@ fn main() {
 	}
 	fallback := os.join_path(root, 'fallback.v')
 	os.write_file(fallback, 'fn main() {${fallback_body}}\n')!
-	results := parallel.amap(string_modes, fn [source, fallback] (mode []string) os.Result {
+	mut jobs := []thread os.Result{cap: string_modes.len}
+	for mode in string_modes {
 		path := if mode.len == 0 { source } else { fallback }
-		return string_argument_moves(path, mode)
-	}, workers: 2)
+		jobs << spawn string_argument_moves(path, mode)
+	}
+	results := jobs.wait()
 	check_ownership_string_argument_moves(results[0], string_modes[0], ['fallback'])
 	check_ownership_string_argument_moves(results[1], string_modes[1], if batch {
 		['value', 'fallback']

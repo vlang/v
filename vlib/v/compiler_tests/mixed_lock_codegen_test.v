@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_mixed_read_and_write_lock_modes_codegen() {
-	dir := os.join_path(os.vtmp_dir(), 'v_mixed_lock_modes_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_mixed_lock_modes')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

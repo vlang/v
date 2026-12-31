@@ -1,5 +1,5 @@
-import arrays.parallel
 import os
+import v.compiler_tests.testdir
 
 const autofree_builder_cleanup_source = 'import strings
 
@@ -43,7 +43,7 @@ fn returned() {
 	assert value == "returned"
 }
 
-fn main() {
+fn check_builder_cleanup() {
 	eprintln("BEGIN simple")
 	simple()
 	eprintln("END simple")
@@ -59,35 +59,59 @@ fn main() {
 }
 '
 
+const autofree_string_trace_main = '
+fn main() {
+	match arguments()[1] {
+		"builder" { check_builder_cleanup() }
+		"conditional" { check_conditional_strings() }
+		else { panic("unknown string cleanup case") }
+	}
+}
+'
+
+const autofree_string_trace_root = testdir.create('autofree_string_traces') or { panic(err) }
+
 const builder_modes = [['-no-parallel'], []string{}]
 
-fn run_builder_commands(commands [][]string) []os.Result {
-	return parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
+fn testsuite_end() {
+	os.rmdir_all(autofree_string_trace_root) or {}
 }
 
-fn trace_autofree_modes(source string) []os.Result {
+fn run_builder_commands(commands [][]string) []os.Result {
+	mut jobs := []thread os.Result{cap: commands.len}
+	for command in commands {
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
+}
+
+// Build once per compiler mode and collect each case's free trace in its own process.
+fn trace_autofree_modes(name string) ![]os.Result {
+	source := os.join_path(autofree_string_trace_root, 'main.v')
+	if !os.is_file(source) {
+		os.write_file(source, autofree_builder_cleanup_source + autofree_conditional_string_source +
+			autofree_string_trace_main)!
+	}
 	mut extra_args := []string{}
 	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
 		extra_args << ['-cflags', '-fsanitize=address -g']
 	}
 	mut commands := [][]string{}
 	for i, mode in builder_modes {
-		output := os.join_path(os.dir(source), 'program_${i}')
+		output := os.join_path(autofree_string_trace_root, 'program_${i}' + $if windows { '.exe' } $else { '' })
+		if os.is_file(output) {
+			commands << [output, name]
+			continue
+		}
 		commands << [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, '-o', output, 'run', source]
+			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, '-o', output, 'run', source,
+			name]
 	}
 	return run_builder_commands(commands)
 }
 
 fn test_autofree_releases_builder_and_independent_str_results() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_builder_cleanup_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_builder_cleanup_source)!
-	for i, out in trace_autofree_modes(source) {
+	for i, out in trace_autofree_modes('builder')! {
 		mode := builder_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
@@ -305,7 +329,7 @@ fn use_borrowed_strings(text string, flag bool) {
 	assert mixed == if flag { "borrowed" } else { "literal" }
 }
 
-fn main() {
+fn check_conditional_strings() {
 	eprintln("BEGIN fresh")
 	use_fresh_strings()
 	eprintln("END fresh")
@@ -322,12 +346,7 @@ fn main() {
 '
 
 fn test_autofree_owns_conditional_strings_with_fresh_or_literal_arms() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_conditional_string_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_conditional_string_source)!
-	for i, out in trace_autofree_modes(source) {
+	for i, out in trace_autofree_modes('conditional')! {
 		mode := builder_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		fresh := out.output.all_after('BEGIN fresh\n').all_before('END fresh\n')

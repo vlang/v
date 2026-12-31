@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_shared_array_pointer_receiver_index_and_imported_field_push() {
-	dir := os.join_path(os.vtmp_dir(), 'v_shared_array_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
+	dir := testdir.create('v_shared_array') or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}

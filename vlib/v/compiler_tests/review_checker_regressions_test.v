@@ -1,4 +1,3 @@
-import json2
 import os
 import v.cmdexec
 import v.tempname
@@ -36,12 +35,6 @@ struct ReviewFixture {
 	expected string
 }
 
-struct ReviewDiagnostic {
-	file     string
-	severity string
-	message  string
-}
-
 fn write_review_batch(name string, cases []ReviewFixture, runnable bool) string {
 	root := os.join_path(review_checker_fixture_dir, name)
 	mut imports := []string{cap: cases.len}
@@ -73,20 +66,17 @@ fn write_review_batch(name string, cases []ReviewFixture, runnable bool) string 
 
 fn check_review_rejections(name string, cases []ReviewFixture) {
 	root := write_review_batch(name, cases, false)
-	result := run_review_checker(v_bin, [root, '-json-errors', '-b', 'c', '-o',
-		os.join_path(root, 'program')])
+	// A batch can exceed the default limit of 20 errors.
+	result := run_review_checker(v_bin, [root, '-nocolor', '-message-limit', '1000', '-b', 'c',
+		'-o', os.join_path(root, 'program')])
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('C compilation failed'), result.output
 	project_prefix := os.file_name(root) + '.'
 	mut errors := map[string][]string{}
 	for line in result.output.split_into_lines() {
-		if !line.starts_with('{') {
-			continue
-		}
-		diagnostic := json2.decode[ReviewDiagnostic](line) or { panic(err) }
-		if diagnostic.severity == 'error' {
-			errors[os.file_name(diagnostic.file)] << diagnostic.message.replace(project_prefix, '')
-		}
+		location, message := line.split_once(': error: ') or { continue }
+		file := location.all_before_last(':').all_before_last(':')
+		errors[os.file_name(file)] << message.replace(project_prefix, '')
 	}
 	for case in cases {
 		assert errors['${case.name}.v'].any(it.contains(case.expected)), '${case.name}: expected ${case.expected}\n${result.output}'

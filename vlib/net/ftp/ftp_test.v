@@ -1,6 +1,7 @@
 module ftp
 
 import net
+import io
 import time
 
 // test_get_host_ip_from_dtp_message_rejects_short_field_list checks that a
@@ -150,5 +151,99 @@ fn test_ftp_get() {
 	server := 'ftp.sunet.se:21'
 	run_ftp_get_test(server) or {
 		eprintln('> skipping test_ftp_get: external FTP request to ${server} failed: ${err}')
+	}
+}
+
+fn test_pwd_replies() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	server := spawn fn (mut listener net.TcpListener) ! {
+		mut conn := listener.accept()!
+		defer { conn.close() or {} }
+		conn.set_read_timeout(3 * time.second)
+		conn.write_string('220 ready\r\n')!
+		for reply in ['257 "/a""b" is current directory', '530 Login required', '257 "unfinished'] {
+			assert conn.read_line().trim_space() == 'PWD'
+			conn.write_string('${reply}\r\n')!
+		}
+	}(mut listener)
+	mut client := new()
+	assert client.connect('127.0.0.1:${port}')!
+	defer { client.conn.close() or {} }
+	assert client.pwd()! == '/a"b'
+	for _ in 0 .. 2 {
+		if path := client.pwd() {
+			assert false, 'unexpected path: ${path}'
+		}
+	}
+	server.wait()!
+}
+
+fn serve_transfer(mut listener net.TcpListener, listing bool, start int, finish int) ! {
+	mut conn := listener.accept()!
+	defer { conn.close() or {} }
+	conn.set_read_timeout(3 * time.second)
+	conn.write_string('220 ready\r\n')!
+	mode := if listing { 'TYPE A' } else { 'TYPE I' }
+	assert conn.read_line().trim_space() == mode
+	conn.write_string('200 type set\r\n')!
+	assert conn.read_line().trim_space() == 'PASV'
+	mut passive := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { passive.close() or {} }
+	passive.set_accept_timeout(3 * time.second)
+	port := passive.addr()!.port()!
+	conn.write_string('227 passive (127,0,0,1,${port / 256},${port % 256})\r\n')!
+	mut data := passive.accept()!
+	command := if listing { 'NLST' } else { 'RETR file.bin' }
+	assert conn.read_line().trim_space() == command
+	conn.write_string('${start} transfer\r\n')!
+	if start == 550 {
+		defer { data.close() or {} }
+		data.set_read_timeout(3 * time.second)
+		mut buf := []u8{len: 1}
+		data.read(mut buf) or {
+			assert err is io.Eof
+			return
+		}
+		return error('expected the client to close the denied data connection')
+	}
+	if listing {
+		data.write_string('old.txt\r\n a file: 1 \r\nlast.txt\n')!
+	} else {
+		data.write([u8(0), 10, 255])!
+	}
+	data.close()!
+	conn.write_string('${finish} finished\r\n')!
+}
+
+fn test_passive_transfers() ! {
+	for listing in [true, false] {
+		for replies in [[125, 250], [150, 226], [550, 0], [150, 426]] {
+			start, finish := replies[0], replies[1]
+			mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+			defer { listener.close() or {} }
+			port := listener.addr()!.port()!
+			server := spawn serve_transfer(mut listener, listing, start, finish)
+			mut client := new()
+			assert client.connect('127.0.0.1:${port}')!
+			defer { client.conn.close() or {} }
+			if finish in [0, 426] {
+				if listing {
+					if _ := client.dir() {
+						assert false
+					}
+				} else {
+					if _ := client.get('file.bin') {
+						assert false
+					}
+				}
+			} else if listing {
+				assert client.dir()! == ['old.txt', ' a file: 1 ', 'last.txt']
+			} else {
+				assert client.get('file.bin')! == [u8(0), 10, 255]
+			}
+			server.wait()!
+		}
 	}
 }

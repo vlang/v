@@ -215,6 +215,7 @@ pub fn v_sprintf(str string, pt ...voidptr) string {
 				i++
 				continue
 			}
+			len1 = 0 // A bare dot specifies zero precision.
 			status = .check_type
 			continue
 		}

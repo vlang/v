@@ -191,6 +191,23 @@ fn test_audit_checks_named_modules_and_reports_missing_ones() {
 	assert report.missing == ['author.absent']
 }
 
+fn test_audit_reports_modules_without_a_known_version() {
+	vmodules := os.join_path(audit_test_path, 'vmodules_unknown')
+	path := os.join_path(vmodules, 'foo')
+	os.mkdir_all(path)!
+	os.write_file(os.join_path(path, 'v.mod'), "Module {\n\tname: 'foo'\n}\n")!
+	// An empty checkout has neither an exact tag nor a commit to identify it.
+	audit_git(path, 'init', '-q')
+	for names in [['foo'], []string{}] {
+		report := audit_modules(vmodules, names, []Advisory{})
+		assert report.unchecked == ['foo']
+		assert report.checked.len == 0
+		assert report.missing.len == 0
+		assert report.exit_code() == 0
+		assert format_audit_report(report).contains('Could not check `foo` because its version is unknown.')
+	}
+}
+
 fn test_audit_option_values_are_not_module_queries() {
 	args := ['audit', '--advisories', 'feed.json', 'publisher.pkg']
 	assert parse_vpm_command(args) == 'audit'

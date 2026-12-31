@@ -72,10 +72,8 @@ fn meta_run_shared(name string, expected string) ! {
 		}
 		os.write_file(os.join_path(fixture.root, 'main.v'), "module main
 
-import os
-
 fn main() {
-	match os.args[1] {
+	match arguments()[1] {
 ${cases.join('\n')}
 		else { panic('unknown meta fixture') }
 	}

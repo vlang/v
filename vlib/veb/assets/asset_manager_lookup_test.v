@@ -3,10 +3,10 @@
 // `assets_test.v` drives `add`, `combine`, `include` and `cleanup_cache` through
 // real files. What it never touches directly are the two minifiers — they are
 // only observed as "the combined file has three lines" — and `exists`, which
-// decides whether `add` should replace an entry.
+// checks for a registered include name.
 //
 // `minify_css` and `minify_js` are pure string functions, so their behaviour
-// is asserted exactly. Both trim and join non-empty lines with spaces.
+// is asserted exactly. CSS uses spaces between lines and JavaScript uses newlines.
 import os
 import veb.assets
 
@@ -120,8 +120,8 @@ fn test_minify_css_keeps_a_single_line_as_is() {
 	assert assets.minify_css('\r\n a \r\n b \r\n') == 'a b'
 }
 
-fn test_minify_js_joins_lines_with_a_space() {
-	assert assets.minify_js('var a = 1;\nvar b = 2;\n') == 'var a = 1; var b = 2;'
+fn test_minify_js_keeps_line_breaks() {
+	assert assets.minify_js('var a = 1;\nvar b = 2;\n') == 'var a = 1;\nvar b = 2;'
 	assert assets.minify_js('') == ''
 }
 

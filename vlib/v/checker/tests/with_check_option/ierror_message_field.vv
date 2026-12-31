@@ -1,0 +1,9 @@
+fn fail() ! {
+	return error('test')
+}
+
+fn main() {
+	fail() or {
+		println(err.message)
+	}
+}

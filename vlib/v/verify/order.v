@@ -22,6 +22,7 @@ fn (g &Generator) can_change(id flat.NodeId) bool {
 	if node.kind == .prefix && node.op == .arrow { return true }
 	// An operator overload is a call. The operand types are not known here, so
 	// every operator that some type of the program overloads can be one.
+	if node.kind == .index && node.value == '' && g.overloads['[]'] { return true }
 	if node.kind == .in_expr && g.overloads['=='] { return true }
 	if node.kind == .infix && g.overloads.len > 0 {
 		symbol := operator_symbol(node.op)
@@ -63,7 +64,7 @@ fn (g &Generator) is_known_number(id flat.NodeId, state State) bool {
 				&& state.bindings[node.value].value.enum_name == ''
 		}
 		.index {
-			node.children_count == 2 && node.value == '' && node.op == .none
+			node.children_count == 2 && node.value == '' && node.op == .none && !g.overloads['[]']
 				&& g.a.child_node(node, 0).kind == .ident
 				&& g.a.child_node(node, 0).value in state.bindings
 				&& state.bindings[g.a.child_node(node, 0).value].value.typ == .array
@@ -88,11 +89,21 @@ fn (g &Generator) numbers_overload(op flat.Op) bool {
 		&& it.all_before_last('.') in g.aliases)
 }
 
+// An unrelated overload can make can_change flag integer arithmetic.
+// A numeric operand can still contain a call, as in load().len + 1.
+fn (g &Generator) is_stable_operand(id flat.NodeId, state State) bool {
+	if !g.can_change(id) { return true }
+	node := g.a.node(id)
+	return node.kind in [.infix, .paren] && g.is_known_number(id, state)
+		&& g.a.children_of(node).all(g.is_stable_operand(it, state))
+}
+
 // is_steady_place reports whether evaluating the place `s.rows[i + 1]` runs no code. The
 // types of the locals tell that its operators are the builtin ones.
 fn (g &Generator) is_steady_place(id flat.NodeId, state State) bool {
 	if !g.can_change(id) || g.is_known_number(id, state) { return true }
 	node := g.a.node(id)
+	if node.kind == .index && node.value == '' && g.overloads['[]'] { return false }
 	return node.kind in [.index, .selector, .paren] && node.children_count > 0
 		&& g.a.children_of(node).all(g.is_steady_place(it, state))
 }
@@ -262,7 +273,9 @@ fn (g &Generator) can_panic(id flat.NodeId) bool {
 		.call {
 			if node.children_count == 1 {
 				callee := g.a.child_node(node, 0)
-				if callee.kind == .selector && callee.value in ['first', 'last'] { return true }
+				if callee.kind == .selector && callee.value in ['first', 'last', 'pop', 'pop_left'] {
+					return true
+				}
 			}
 		}
 		.ident, .selector, .paren, .int_literal, .bool_literal, .string_literal,

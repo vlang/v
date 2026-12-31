@@ -1,14 +1,8 @@
 import os
-import v.tempname
-
-fn c_struct_redecl_fixture_dir(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
-}
+import v.compiler_tests.testdir
 
 fn c_struct_redecl_compile_project(name string, files map[string]string) os.Result {
-	root := c_struct_redecl_fixture_dir('${name}_project')
+	root := testdir.create('v_${name}_project') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	for rel, src in files {
 		path := os.join_path(root, rel)
@@ -20,14 +14,18 @@ fn c_struct_redecl_compile_project(name string, files map[string]string) os.Resu
 }
 
 fn test_c_struct_redeclaration_checks_field_signature() {
-	accepted := c_struct_redecl_compile_project('accepted_c_struct_redeclarations', {
-		'main.v':                                         'module main\n\nfn main() {}\n'
+	accepted := c_struct_redecl_compile_project('module_cache_termios_shims', {
+		'v.mod':                                          'Module { name: "cached_termios_shims" }\n'
+		'term/term_cached.vh':                            'module term\n\nstruct C.termios {\n\tc_iflag int\n}\n'
+		'term/termios/termios.vh':                        'module termios\n\nstruct C.termios {\n\tc_iflag uint\n\tc_ispeed uint\n}\n'
+		'main.v':                                         'module main\n\nimport term\nimport term.termios\n\nfn main() {}\n'
 		'good_c_struct_redeclaration.v':                  'module main\n\n@[typedef]\nstruct C.XKeyEvent {\n\tkeycode u32\n\tstate u32\n}\n\nstruct C.XKeyEvent {\n\tkeycode u32\n\tstate u32\n}\n\n@[typedef]\nunion C.XClientMessageData {\nmut:\n\tb [20]u8\n\ts [10]i16\n\tl [5]i64\n}\n\nunion C.XClientMessageData {\nmut:\n\tl [5]i64\n}\n\n@[typedef]\nunion C.XEvent {\nmut:\n\ttype int\n\txkey C.XKeyEvent\n}\n\nunion C.XEvent {\nmut:\n\t@type int\n\txkey C.XKeyEvent\n}\n'
 		'good_c_struct_partial_views.v':                  'module main\n\n@[typedef]\nstruct C.HeaderEvent {\n\ttype int\n\tserial u64\n\tdisplay voidptr\n\twindow u64\n\tatom u64\n\tstate int\n}\n\nstruct C.HeaderEvent {\n\tstate int\n\tatom u64\n}\n\n@[typedef]\nunion C.HeaderUnion {\n\ttype int\n\tclient C.HeaderEvent\n\tpad [24]i64\n}\n\nunion C.HeaderUnion {\n\t@type int\n\tproperty C.HeaderEvent\n}\n'
 		'good_c_struct_alias_field_redeclaration.v':      'module main\n\ntype MyByte = u8\n\nstruct C.Foo {\n\tx MyByte\n}\n\nstruct C.Foo {\n\tx u8\n}\n'
 		'good_c_struct_late_alias_field_redeclaration.v': 'module main\n\nstruct C.LateAlias {\n\tx MyInt\n}\n\ntype MyInt = int\n\nstruct C.LateAlias {\n\tx int\n}\n'
 	})
 	assert accepted.exit_code == 0, accepted.output
+	assert !accepted.output.contains('cannot redeclare C struct `C.termios`'), accepted.output
 	assert !accepted.output.contains('C compilation failed'), accepted.output
 
 	rejected := c_struct_redecl_compile_project('rejected_c_struct_redeclarations', {
@@ -62,13 +60,4 @@ fn test_c_struct_redeclaration_checks_field_signature() {
 	assert !cross_module_bad.output.contains('semantic checking continued after C declaration conflict'), cross_module_bad.output
 
 	assert !cross_module_bad.output.contains('C compilation failed'), cross_module_bad.output
-
-	cached_termios_good := c_struct_redecl_compile_project('module_cache_termios_shims', {
-		'v.mod':                   'Module { name: "cached_termios_shims" }\n'
-		'term/term_cached.vh':     'module term\n\nstruct C.termios {\n\tc_iflag int\n}\n'
-		'term/termios/termios.vh': 'module termios\n\nstruct C.termios {\n\tc_iflag uint\n\tc_ispeed uint\n}\n'
-		'main.v':                  'module main\n\nimport term\nimport term.termios\n\nfn main() {}\n'
-	})
-	assert cached_termios_good.exit_code == 0, cached_termios_good.output
-	assert !cached_termios_good.output.contains('cannot redeclare C struct `C.termios`'), cached_termios_good.output
 }

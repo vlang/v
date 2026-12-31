@@ -10,6 +10,18 @@ import net
 const test_attachment_bytes = [u8(`a`), `t`, `t`, `a`, `c`, `h`, `m`, `e`, `n`, `t`]
 const test_data_bytes = [u8(`d`), `a`, `t`, `a`]
 
+fn test_single_part_message_declares_mime_version() {
+	for kind in [BodyType.text, .html] {
+		mail := Mail{
+			body_type: kind
+			body:      'hello'
+		}
+		headers := mail.message_data().all_before('\r\n\r\n').split('\r\n')
+		assert headers.filter(it == 'MIME-Version: 1.0').len == 1
+		assert 'Content-Transfer-Encoding: base64' in headers
+	}
+}
+
 fn test_mail_message_data_with_attachment_has_valid_multipart_boundaries() {
 	mail := Mail{
 		from:        'sender@example.com'
@@ -617,6 +629,14 @@ fn smtp_recv_send(mut listener net.TcpListener, result chan string) {
 		}
 		if line.starts_with('RCPT TO:') {
 			got << line
+			if line == 'RCPT TO:<b@ex.com>' {
+				conn.write_string('251 User not local; will forward to <new@ex.com>\r\n') or { break }
+				continue
+			}
+			if line == 'RCPT TO:<c@ex.com>' {
+				conn.write_string('252 Cannot VRFY user, but will attempt delivery\r\n') or { break }
+				continue
+			}
 		}
 		conn.write_string('250 OK\r\n') or { break }
 	}
@@ -625,7 +645,8 @@ fn smtp_recv_send(mut listener net.TcpListener, result chan string) {
 
 // send() must turn every recipient class (To, Cc, Bcc) into an envelope RCPT
 // TO, skipping empty ';'-separated entries (no `RCPT TO:<>`) and stripping
-// display names down to the bare mailbox.
+// display names down to the bare mailbox. Forwarded (251) and unverifiable
+// but deliverable (252) recipients are accepted.
 fn test_send_includes_to_cc_and_bcc_in_envelope() ! {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	port := listener.addr()!.port()!
@@ -636,7 +657,7 @@ fn test_send_includes_to_cc_and_bcc_in_envelope() ! {
 	// To: with empty entries and a display name; Cc and Bcc as extra classes.
 	client.send(Mail{
 		from:    'sender@example.com'
-		to:      ' ;;User <a@ex.com> ;   ; b@ex.com; '
+		to:      ' ;;User <a@ex.com> ;   ; b@ex.com; c@ex.com; '
 		cc:      ' ;; "Doe; John" <john@ex.com>; cc@ex.com ; ; '
 		bcc:     ' ;; Bcc Two <bcc@ex.com> ; ; '
 		subject: 'test'
@@ -646,6 +667,7 @@ fn test_send_includes_to_cc_and_bcc_in_envelope() ! {
 	expected := [
 		'RCPT TO:<a@ex.com>',
 		'RCPT TO:<b@ex.com>',
+		'RCPT TO:<c@ex.com>',
 		'RCPT TO:<john@ex.com>',
 		'RCPT TO:<cc@ex.com>',
 		'RCPT TO:<bcc@ex.com>',
@@ -665,7 +687,7 @@ fn smtp_timeout_test_server(mut listener net.TcpListener, done chan bool) {
 	}
 	conn.write_string('220 localhost ESMTP ready\r\n') or { panic(err) }
 	ehlo := conn.read_line().trim_space()
-	assert ehlo.starts_with('EHLO ')
+	assert ehlo == 'EHLO [127.0.0.1]'
 	conn.write_string('250-localhost\r\n250 OK\r\n') or { panic(err) }
 	quit := conn.read_line().trim_space()
 	assert quit == 'QUIT'
@@ -689,4 +711,189 @@ fn test_client_timeout_configures_tcp_conn() ! {
 	client.quit()!
 	assert !client.is_open
 	_ := <-done
+}
+
+fn smtp_drop_connection(mut listener net.TcpListener, reply string) ! {
+	mut conn := listener.accept()!
+	defer {
+		conn.close() or {}
+	}
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('220 localhost ready\r\n')!
+	assert conn.read_line().starts_with('EHLO ')
+	conn.write_string('250 OK\r\n')!
+	assert conn.read_line().trim_space() in ['MAIL FROM:<sender@example.com>', 'QUIT']
+	if reply != '' {
+		conn.write_string(reply)!
+	}
+}
+
+fn test_reconnect_after_connection_loss() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.port()!
+	first := spawn smtp_drop_connection(mut listener, '')
+	mut client := new_client(Config{
+		server:  '127.0.0.1'
+		port:    int(port)
+		timeout: 5 * time.second
+	})!
+	if _ := client.send(Mail{ from: 'sender@example.com', to: 'receiver@example.com' }) {
+		assert false, 'expected a missing MAIL FROM reply'
+	}
+	first.wait()!
+	assert !client.is_open
+	client.quit()!
+	for reply in ['421 Closing connection\r\n', '421\r\n'] {
+		closing := spawn smtp_drop_connection(mut listener, reply)
+		client.reconnect()!
+		if _ := client.send(Mail{ from: 'sender@example.com', to: 'receiver@example.com' }) {
+			assert false, 'expected a 421 error'
+		}
+		closing.wait()!
+		assert !client.is_open
+	}
+	second := spawn smtp_drop_connection(mut listener, '')
+	client.reconnect()!
+	if _ := client.quit() {
+		assert false, 'expected a missing QUIT reply'
+	}
+	second.wait()!
+	assert !client.is_open
+	done := chan bool{}
+	spawn smtp_timeout_test_server(mut listener, done)
+	client.reconnect()!
+	client.quit()!
+	_ := <-done
+}
+
+fn test_connection_loss_after_malformed_reply() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.port()!
+	server := spawn smtp_drop_connection(mut listener, 'garbage\r\n')
+	mut client := new_client(Config{
+		server:  '127.0.0.1'
+		port:    int(port)
+		timeout: 5 * time.second
+	})!
+	if _ := client.send(Mail{ from: 'sender@example.com', to: 'receiver@example.com' }) {
+		assert false, 'expected a malformed MAIL FROM reply'
+	}
+	server.wait()!
+	assert !client.is_open, 'a malformed reply must release the connection'
+	done := chan bool{}
+	spawn smtp_timeout_test_server(mut listener, done)
+	client.reconnect()!
+	client.quit()!
+	_ := <-done
+}
+
+fn test_malformed_continuation_line_is_rejected() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	server := spawn fn (mut listener net.TcpListener) !string {
+		mut conn := listener.accept()!
+		defer { conn.close() or {} }
+		conn.set_read_timeout(5 * time.second)
+		conn.write_string('220 ready\r\n')!
+		assert conn.read_line().starts_with('EHLO ')
+		conn.write_string('250 OK\r\n')!
+		assert conn.read_line().starts_with('MAIL FROM:')
+		conn.write_string('250 OK\r\n')!
+		assert conn.read_line().starts_with('RCPT TO:')
+		conn.write_string('gar-bage\r\n250 ok\r\n')!
+		return conn.read_line()
+	}(mut listener)
+	mut client := new_client(server: '127.0.0.1', port: int(port), timeout: 5 * time.second)!
+	if _ := client.send(Mail{ from: 'a@example.com', to: 'b@example.com' }) {
+		assert false, 'expected a malformed RCPT TO reply'
+	} else {
+		assert err.msg().ends_with('Invalid SMTP response: gar-bage')
+	}
+	assert !client.is_open
+	next_line := server.wait()!
+	assert next_line == '', 'no command may follow a malformed reply'
+}
+
+fn smtp_drop_setup(mut listener net.TcpListener, greet bool) ! {
+	mut conn := listener.accept()!
+	defer {
+		conn.close() or {}
+	}
+	if greet {
+		conn.set_read_timeout(5 * time.second)
+		conn.write_string('220 localhost ready\r\n')!
+		assert conn.read_line().starts_with('EHLO ')
+	}
+}
+
+fn test_reconnect_after_failed_setup() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	mut client := Client{
+		Config: Config{
+			server:  '127.0.0.1'
+			port:    int(listener.addr()!.port()!)
+			timeout: 5 * time.second
+		}
+	}
+	for greet in [false, true] {
+		server := spawn smtp_drop_setup(mut listener, greet)
+		if _ := client.reconnect() {
+			assert false, 'expected a failed SMTP handshake'
+		}
+		server.wait()!
+		assert !client.is_open
+		assert !client.encrypted
+		assert client.reader == none
+	}
+	done := chan bool{}
+	spawn smtp_timeout_test_server(mut listener, done)
+	client.reconnect()!
+	client.quit()!
+	_ := <-done
+}
+
+fn test_rejected_recipient_resets_transaction() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	server := spawn fn (mut listener net.TcpListener) ! {
+		mut conn := listener.accept()!
+		defer { conn.close() or {} }
+		conn.set_read_timeout(5 * time.second)
+		conn.write_string('220 ready\r\n')!
+		assert conn.read_line().starts_with('EHLO ')
+		conn.write_string('250 OK\r\n')!
+		for i in 0 .. 2 {
+			assert conn.read_line().starts_with('MAIL FROM:')
+			conn.write_string('250 OK\r\n')!
+			assert conn.read_line().starts_with('RCPT TO:')
+			conn.write_string('550 denied\r\n')!
+			assert conn.read_line().trim_space() == 'RSET'
+			conn.write_string(if i == 0 { '250 reset\r\n' } else { '500 failed\r\n' })!
+		}
+	}(mut listener)
+	mut client := new_client(server: '127.0.0.1', port: int(port), timeout: 5 * time.second)!
+	for i in 0 .. 2 {
+		if _ := client.send(Mail{ from: 'a@example.com', to: 'b@example.com' }) {
+			assert false
+		} else {
+			assert err.msg().contains('550')
+		}
+		assert client.is_open == (i == 0)
+	}
+	server.wait()!
+}
+
+fn test_top_level_attachments_with_alternative_bodies() {
+	for html in ['', '<p>body</p>'] {
+		mail := Mail{
+			text:        Message{ body: 'body', attachments: [Attachment{ filename: 'text.txt', bytes: test_data_bytes }] }
+			html:        Message{ body: html }
+			attachments: [Attachment{ filename: 'outer.txt', bytes: test_attachment_bytes }]
+		}
+		message := mail.message_data()
+		assert message.count('filename="outer.txt"') == 1
+		assert message.count('filename="text.txt"') == 1
+	}
 }

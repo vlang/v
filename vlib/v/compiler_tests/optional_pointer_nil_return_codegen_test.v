@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_optional_pointer_nil_return_is_success_payload() {
-	dir := os.join_path(os.vtmp_dir(), 'v_optional_pointer_nil_return_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_optional_pointer_nil_return')!
 	defer { os.rmdir_all(dir) or {} }
 	bin := os.join_path(dir, 'v_optional_pointer_nil_return_input')
 	src := bin + '.v'

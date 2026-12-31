@@ -1,0 +1,19 @@
+vlib/v/parser/tests/comptime_d_missing_default_err.vv:2:10: error: `$d` requires a name and a default value
+    1 | fn main() {
+    2 |     println($d('foo'))
+      |             ^
+    3 |     println($d('foo',))
+    4 |     println($d())
+vlib/v/parser/tests/comptime_d_missing_default_err.vv:3:10: error: `$d` requires a name and a default value
+    1 | fn main() {
+    2 |     println($d('foo'))
+    3 |     println($d('foo',))
+      |             ^
+    4 |     println($d())
+    5 | }
+vlib/v/parser/tests/comptime_d_missing_default_err.vv:4:10: error: `$d` requires a name and a default value
+    2 |     println($d('foo'))
+    3 |     println($d('foo',))
+    4 |     println($d())
+      |             ^
+    5 | }

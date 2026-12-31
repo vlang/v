@@ -476,8 +476,9 @@ fn boehm_leak_clean_lifetime_source() string {
 }
 
 // gc_no_interior_pointers_header turns off Boehm's recognition of interior pointers
-// before V calls `GC_INIT()`, like in the bundled Windows tcc libgc, which is built
-// without `ALL_INTERIOR_POINTERS`. Then only the registered displacements keep objects alive.
+// before V calls `GC_INIT()`, like the prebuilt libgc for tcc on Windows (now linked only with
+// `-d dynamic_boehm`), which is built without `ALL_INTERIOR_POINTERS`. Then only the registered
+// displacements keep objects alive.
 fn gc_no_interior_pointers_header() string {
 	return [
 		'#if defined(__GNUC__) || defined(__clang__) || defined(__TINYC__)',

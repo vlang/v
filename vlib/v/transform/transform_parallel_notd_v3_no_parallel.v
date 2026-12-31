@@ -790,6 +790,9 @@ fn (mut t Transformer) fork_shared_pieces(mut pieces []SharedChunkArgs, a &Share
 		wtc := t.tc.fork_for_parallel_transform(view)
 		mut ww := t.fork_worker_accumulator(view, wtc)
 		ww.defer_oor_writes = false
+		// The default of a struct field can have a function literal, which a function without
+		// one lifts where it creates the struct. Two helpers must not give it the same name.
+		ww.global_temp_counter = a.node_starts[idx]
 		pieces[idx].worker = voidptr(ww)
 		a.queue <- idx
 	}
@@ -1616,14 +1619,14 @@ mut:
 @[heap]
 struct MonomorphClaimState {
 mut:
-	mu          &sync.Mutex = unsafe { nil }
-	cond        &sync.Cond  = unsafe { nil }
-	claimed     GenericFnSpecBoolMap
+	mu             &sync.Mutex = unsafe { nil }
+	cond           &sync.Cond  = unsafe { nil }
+	claimed        GenericFnSpecBoolMap
 	type_instances u64
-	limit_reached bool
-	queues      [][]PendingGenericFnSpec
-	queue_costs []i64
-	remaining   int
+	limit_reached  bool
+	queues         [][]PendingGenericFnSpec
+	queue_costs    []i64
+	remaining      int
 }
 
 fn monomorph_scan_thread(arg voidptr) voidptr {
@@ -3001,6 +3004,8 @@ fn promote_scoped_specialization_texts(values map[int]string, scope voidptr) map
 // absorb_scoped_batch publishes one batch's observable state into the helper's
 // result arena before its large scratch arena is released.
 fn (mut t Transformer) absorb_scoped_batch(batch &Transformer, scope voidptr, new_node_start int) {
+	// The next batch must not reuse the names of the function literals that this one has lifted.
+	t.global_temp_counter = int_max(t.global_temp_counter, batch.global_temp_counter)
 	t.call_param_types_recent = unsafe { nil }
 	t.clear_fn_return_name_cache()
 	t.begin_promote_text_window()
@@ -3574,6 +3579,9 @@ fn (mut t Transformer) run_parallel_transform(items []FnWorkItem, base_nodes int
 		wtc.detach_resolved_calls()
 		mut ww := t.fork_worker(wast, wtc)
 		ww.clone_base_nodes = base_nodes
+		// The names of lifted function literals must differ, see fork_shared_pieces. A helper
+		// lifts far fewer of them than the tree has nodes.
+		ww.global_temp_counter = t.global_temp_counter + base_nodes * (ci + 1)
 		transform_workers << voidptr(ww)
 		args << TransformChunkArgs{
 			worker:    voidptr(ww)
@@ -3796,6 +3804,21 @@ fn shared_region_view_without_parents(a &flat.FlatAst, nstart int, nend int, cst
 	return view
 }
 
+// handed_back_items_in_source_order returns the items of each chunk after the
+// first `lowered[ci]`, which its fixed region had no room for, sorted by
+// fn_idx. The chunks are not contiguous ranges of the source, so the sort makes
+// the serial pass after the join lower them in the order a one-job build does.
+fn handed_back_items_in_source_order(chunks [][]FnWorkItem, lowered []int) []FnWorkItem {
+	mut items := []FnWorkItem{}
+	for ci, chunk in chunks {
+		if lowered[ci] < chunk.len {
+			items << chunk[lowered[ci]..]
+		}
+	}
+	items.sort(a.fn_idx < b.fn_idx)
+	return items
+}
+
 // run_parallel_transform_shared is the clone-free variant of the parallel
 // transform: all threads (master included) work directly on the master arrays.
 // Fn subtrees are disjoint node ranges, transform only rewrites nodes inside
@@ -3922,6 +3945,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 		// entry of every copy).
 		mut ww := t.fork_worker_config(view, wtc, false)
 		ww.defer_oor_writes = false
+		ww.global_temp_counter = node_starts[ci + 1] // see fork_shared_pieces
 		args[ci + 1] = SharedChunkArgs{
 			worker:    voidptr(ww)
 			items_ptr: unsafe { voidptr(&chunks[ci + 1]) }
@@ -4025,16 +4049,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 	}
 	// The functions a fixed region had no room for are lowered after the join,
 	// against the growable arrays.
-	mut handed_back := false
-	for ci in 0 .. chunk_count {
-		if args[ci].lowered < chunks[ci].len {
-			t.handed_back_items << chunks[ci][args[ci].lowered..]
-			handed_back = true
-		}
-	}
-	if handed_back {
-		t.handed_back_items.sort(a.fn_idx < b.fn_idx)
-	}
+	t.handed_back_items << handed_back_items_in_source_order(chunks, args.map(it.lowered))
 	if t.retain_worker_results && t.worker_scope != unsafe { nil } {
 		mut master_base_nodes := t.scoped_owned_base_node_ids()
 		for write in t.deferred_base_writes {

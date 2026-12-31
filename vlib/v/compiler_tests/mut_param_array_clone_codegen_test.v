@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_mut_array_param_clone_reassigns_value_array() {
-	dir := os.join_path(os.vtmp_dir(), 'v_mut_param_array_clone_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_mut_param_array_clone')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
@@ -37,8 +36,7 @@ fn main() {
 }
 
 fn test_mut_array_param_assignment_still_rejects_non_array() {
-	dir := os.join_path(os.vtmp_dir(), 'v_mut_param_array_clone_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_mut_param_array_clone')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

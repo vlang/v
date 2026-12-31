@@ -56,3 +56,17 @@ fn test_h2_rejects_integer_above_signed_long_range() ! {
 	}
 	assert false
 }
+
+fn test_h2_in_memory_connections_are_private() ! {
+	mut first := h2.connect(':memory:')!
+	defer { first.close() }
+	first.exec('CREATE TABLE items (id INT)', [])!
+	first.exec('INSERT INTO items VALUES (1)', [])!
+	for path in ['', ':memory:'] {
+		mut other := h2.connect(path)!
+		defer { other.close() }
+		other.exec('CREATE TABLE items (id INT)', [])!
+		assert other.exec('SELECT id FROM items', [])!.vals.len == 0
+	}
+	assert first.exec('SELECT id FROM items', [])!.vals == [['1']]
+}

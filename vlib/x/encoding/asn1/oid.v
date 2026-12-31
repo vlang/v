@@ -32,7 +32,7 @@ pub fn (oid ObjectIdentifier) payload() ![]u8 {
 	return oid.pack_into_bytes()!
 }
 
-// new creates a new ObjectIdentifier type from dots (`.`) separated string.
+// new creates an ObjectIdentifier from dot-separated non-negative integers.
 pub fn ObjectIdentifier.new(s string) !ObjectIdentifier {
 	if s.len < 2 {
 		return error('ObjectIdentifier: bad string oid length')
@@ -52,7 +52,7 @@ pub fn ObjectIdentifier.new(s string) !ObjectIdentifier {
 	return oid
 }
 
-// from_ints creates a new ObjectIdentifier type from arrays of int.
+// from_ints creates an ObjectIdentifier from non-negative integer arcs.
 pub fn ObjectIdentifier.from_ints(src []int) !ObjectIdentifier {
 	// allowed value of first int was 0, 1 or 2,
 	// and when first=2, second int was not limited.
@@ -188,7 +188,7 @@ fn (oid ObjectIdentifier) str() string {
 }
 
 fn (oid ObjectIdentifier) validate() bool {
-	if oid.value.len > max_oid_length {
+	if oid.value.len > max_oid_length || oid.value.any(it < 0) {
 		return false
 	}
 	if oid.value.len < 2 || oid.value[0] > 2 || (oid.value[0] < 2 && oid.value[1] >= 40) {

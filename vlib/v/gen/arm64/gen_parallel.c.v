@@ -36,9 +36,11 @@ struct Arm64GenRange {
 // Arm64GenChunk is what one range of functions produced. Its strings are local
 // to the range, and its symbols use chunk-relative addresses.
 struct Arm64GenChunk {
-	text_words []u32
-	macho      &MachOObject = unsafe { nil }
-	strings    []string
+	live_entries   []int
+	live_functions []int
+	text_words     []u32
+	macho          &MachOObject = unsafe { nil }
+	strings        []string
 }
 
 struct Arm64GenBatch {
@@ -86,6 +88,7 @@ pub fn (mut g Gen) gen_parallel(pool &workers.Pool) {
 	for chunk in batch.chunks {
 		g.merge_gen_chunk(chunk)
 	}
+	if g.live_reuse.len > 0 { g.emit_live_references() }
 	g.export_entries = g.gen_export_entries()
 	g.materialize_text()
 	g.gen_post_pass()
@@ -204,6 +207,9 @@ fn (mut g Gen) free_tables() {
 fn arm64_gen_worker(arg voidptr) voidptr {
 	mut batch := unsafe { &Arm64GenBatch(arg) }
 	mut g := Gen.new(batch.parent.m)
+	g.live_image = batch.parent.live_image
+	g.live_reuse = batch.parent.live_reuse[..]
+	g.live_local = batch.parent.live_local[..]
 	g.freestanding = batch.parent.freestanding
 	g.descriptor_args = batch.parent.descriptor_args
 	g.pool_word_constants = batch.parent.pool_word_constants
@@ -233,9 +239,11 @@ fn arm64_gen_worker(arg voidptr) voidptr {
 			g.gen_func(fi)
 		}
 		batch.chunks[index] = Arm64GenChunk{
-			text_words: g.text_words
-			macho:      g.macho
-			strings:    g.chunk_strings
+			live_entries:   g.live_entries
+			live_functions: g.live_functions
+			text_words:     g.text_words
+			macho:          g.macho
+			strings:        g.chunk_strings
 		}
 	}
 	g.free_tables()
@@ -243,6 +251,10 @@ fn arm64_gen_worker(arg voidptr) voidptr {
 }
 
 fn (mut g Gen) begin_gen_chunk(text_capacity int) {
+	if g.live_image {
+		g.live_entries = []int{}
+		g.live_functions = []int{}
+	}
 	g.macho = MachOObject.new()
 	g.text_words = []u32{cap: text_capacity}
 	g.fn_offsets = map[string]int{}
@@ -289,4 +301,10 @@ fn (mut g Gen) merge_gen_chunk(chunk Arm64GenChunk) {
 			relocation.pcrel)
 	}
 	g.text_words << chunk.text_words
+	if g.live_image {
+		for offset in chunk.live_entries {
+			g.live_entries << text_base + offset
+		}
+		g.live_functions << chunk.live_functions
+	}
 }

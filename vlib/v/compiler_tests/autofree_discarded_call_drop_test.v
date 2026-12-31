@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 const discarded_call_source = "@[has_globals]
@@ -43,10 +42,11 @@ fn test_autofree_discarded_call_results_are_released() ! {
 				'none', ...flags, ...mode, '-o', output, 'run', source]
 		}
 	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
-	for i, out in results {
+	mut jobs := []thread os.Result{cap: commands.len}
+	for command in commands {
+		jobs << spawn os.exec(command)
+	}
+	for i, out in jobs.wait() {
 		assert out.exit_code == 0, '${commands[i]}: ${out.output}'
 		assert out.output.trim_space() == 'ok', '${commands[i]}: ${out.output}'
 	}

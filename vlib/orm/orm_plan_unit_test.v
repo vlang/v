@@ -78,7 +78,8 @@ fn test_sql_query_from_select_converts_legacy_config() {
 	assert q.items[0].field == 'id'
 	assert q.items[1].field == ''
 	assert q.items[1].expr != none
-	assert q.order_by[0].expr == '"id"'
+	assert q.order_by[0].expr == 'id'
+	assert q.order_by[0].column == 'id'
 	assert q.order_by[0].desc
 	assert q.limit == 10
 	assert q.offset == 5
@@ -96,6 +97,7 @@ fn test_sql_query_from_select_converts_legacy_config() {
 		order_type: .asc
 	}, QueryData{}, QueryData{})
 	assert raw_order.order_by[0].expr == 'random()'
+	assert raw_order.order_by[0].column == ''
 	assert !raw_order.order_by[0].desc
 	assert raw_order.limit == -1
 	assert raw_order.offset == -1
@@ -187,8 +189,37 @@ fn test_render_basic_and_edge_expressions() {
 
 	q.where = sql_in_values('id', [])
 	sql, params = render_sql_query(.sqlite, '"', false, '?', 1, q)
-	assert sql == 'SELECT * FROM "t" WHERE "id" IN (NULL)'
+	assert sql == 'SELECT * FROM "t" WHERE 1 = 0'
 	assert params.len == 0
+
+	q.where = sql_not(sql_in_values('id', []))
+	sql, params = render_sql_query(.sqlite, '"', false, '?', 1, q)
+	assert sql == 'SELECT * FROM "t" WHERE NOT (1 = 0)'
+	assert params.len == 0
+}
+
+fn test_sql_expr_from_data_expands_non_int_arrays() {
+	where := QueryData{
+		fields: ['name']
+		data:   [Primitive(['a', 'b'])]
+		kinds:  [.in]
+	}
+	mut q := new_sql_query('t')
+	q.where = sql_expr_from_data(where)
+	sql, params := render_sql_query(.sqlite, '"', false, '?', 1, q)
+	assert sql == 'SELECT * FROM "t" WHERE "name" IN (?, ?)', sql
+	assert params.len == 2
+
+	not_where := QueryData{
+		fields: ['name']
+		data:   [Primitive([Primitive('a'), Primitive('b')])]
+		kinds:  [.not_in]
+	}
+	mut not_q := new_sql_query('t')
+	not_q.where = sql_expr_from_data(not_where)
+	not_sql, not_params := render_sql_query(.sqlite, '"', false, '?', 1, not_q)
+	assert not_sql == 'SELECT * FROM "t" WHERE NOT ("name" IN (?, ?))', not_sql
+	assert not_params.len == 2
 }
 
 fn test_render_expr_without_subquery_falls_back() {
@@ -303,11 +334,29 @@ fn test_render_order_and_vsql_limits() {
 	sql, _ = render_sql_query(.sqlite, '"', false, '?', 1, other)
 	assert sql.ends_with('ORDER BY random()'), sql
 
+	mut mysql := sql_query_from_select(SelectConfig{
+		table:      new_table('users', [])
+		fields:     ['id']
+		has_order:  true
+		order:      'id'
+		order_type: .desc
+	}, QueryData{}, QueryData{})
+	mysql_sql, _ := render_sql_query(.mysql, '`', false, '?', 1, mysql)
+	assert mysql_sql == 'SELECT `id` FROM `users` ORDER BY `id` DESC', mysql_sql
+
 	mut offset_only := new_sql_query('t')
 	offset_only.items = [SqlSelectItem{ field: 'id' }]
 	offset_only.offset = 3
 	sql, params = render_sql_query(.vsql, '"', true, '?', 1, offset_only)
 	assert sql.ends_with('OFFSET ?1 ROWS'), sql
+	assert params.len == 1
+
+	sql, params = render_sql_query(.sqlite, '"', false, '?', 1, offset_only)
+	assert sql.ends_with('LIMIT -1 OFFSET ?'), sql
+	assert params.len == 1
+
+	sql, params = render_sql_query(.mysql, '`', false, '?', 1, offset_only)
+	assert sql.ends_with('LIMIT 18446744073709551615 OFFSET ?'), sql
 	assert params.len == 1
 
 	mut limit_only := new_sql_query('t')
@@ -422,5 +471,120 @@ fn test_apply_tenant_filter_to_plan_rejects_multiple_sources() {
 	with_having_expr.having = sql_exists(new_sql_query_heap('other'))
 	if _ := apply_tenant_filter_to_plan(table, &with_having_expr) {
 		assert false, 'plans with a subquery in HAVING must be rejected'
+	}
+}
+
+fn test_sql_expr_from_data_preserves_filter_groups_and_parameters() {
+	mut data := QueryData{
+		fields: ['a', 'b', 'c', 'd', 'e']
+		kinds:  [.is_null, .eq, .is_not_null, .eq, .eq]
+		is_and: [false, true, false, true]
+		data:   [Primitive(1), Primitive(2), Primitive(3)]
+	}
+	plain := sql_expr_from_data(data)
+	assert plain.kind == .or
+	assert plain.children.len == 3
+	assert plain.children[1].kind == .and
+	data.parentheses = [[0, 1], [0, 3]]
+	mut q := new_sql_query('items')
+	q.where = sql_expr_from_data(data)
+	sql, params := render_sql_query(.sqlite, '"', false, '?', 1, q)
+	assert sql.contains('(((("a" IS NULL OR "b" = ?) AND "c" IS NOT NULL) OR "d" = ?) AND "e" = ?)'), sql
+	assert params == data.data
+}
+
+fn test_sql_expr_from_data_preserves_not_in() {
+	mut q := new_sql_query('items')
+	q.where = sql_expr_from_data(QueryData{
+		fields: ['id']
+		kinds:  [.not_in]
+		data:   [Primitive([1, 2])]
+	})
+	sql, params := render_sql_query(.sqlite, '"', false, '?', 1, q)
+	assert sql.contains('NOT ("id" IN (?, ?))'), sql
+	assert params == [Primitive(1), Primitive(2)]
+}
+
+fn test_sql_query_from_select_preserves_joins_and_aggregates() {
+	where := QueryData{
+		fields: [table_qualified_field('orders', 'id')]
+		kinds:  [.gt]
+		data:   [Primitive(7)]
+	}
+	for kind in [AggregateKind.none, .count, .sum, .avg, .min, .max] {
+		cfg := SelectConfig{
+			table:           new_table('items', [])
+			fields:          ['price']
+			select_exprs:    [table_qualified_field('items', 'price')]
+			aggregate_kind:  kind
+			aggregate_field: table_qualified_field('items', 'price')
+			joins:           [
+				JoinConfig{
+					kind:         .left
+					table:        new_table('orders', [])
+					on_left_col:  'order_id'
+					on_right_col: 'id'
+				},
+				JoinConfig{
+					kind:          .full_outer
+					table:         new_table('customers', [])
+					on_left_table: 'orders'
+					on_left_col:   'customer_id'
+					on_right_col:  'id'
+				},
+			]
+			has_where:       true
+		}
+		plan := sql_query_from_select(cfg, where, QueryData{})
+		assert plan.joins.len == 2
+		assert plan.items.len == 1
+		for quote in ['"', '`'] {
+			sql, params := render_sql_query(.default, quote, true, '?', 1, plan)
+			assert sql == orm_select_gen(cfg, quote, true, '?', 1, where).trim_right(';')
+			assert params == where.data
+		}
+	}
+}
+
+fn test_sql_query_from_select_counts_without_fields() {
+	plan := sql_query_from_select(SelectConfig{
+		table:          new_table('items', [])
+		aggregate_kind: .count
+	}, QueryData{}, QueryData{})
+	sql, params := render_sql_query(.pg, '"', false, '?', 0, plan)
+	assert sql == 'SELECT COUNT(*) FROM "items"'
+	assert params.len == 0
+}
+
+fn test_render_preload_order_by() {
+	mut cfg := SelectConfig{
+		table:      new_table('users', [])
+		fields:     ['id']
+		preloads:   [PreloadConfig{ table: new_table('teams', []) }]
+		has_order:  true
+		order:      'random()'
+		order_type: .desc
+	}
+	random := sql_query_from_select(cfg, QueryData{}, QueryData{})
+	mysql, _ := render_sql_query(.mysql, '`', false, '?', 1, random)
+	assert mysql.ends_with('ORDER BY RAND() DESC'), mysql
+	sqlite, _ := render_sql_query(.sqlite, '"', false, '?', 1, random)
+	assert sqlite.ends_with('ORDER BY random() DESC'), sqlite
+
+	cfg.order = 'lower(name)'
+	expr := sql_query_from_select(cfg, QueryData{}, QueryData{})
+	raw_sql, _ := render_sql_query(.mysql, '`', false, '?', 1, expr)
+	assert raw_sql.ends_with('ORDER BY lower(name) DESC'), raw_sql
+
+	cfg.order = 'id'
+	column := sql_query_from_select(cfg, QueryData{}, QueryData{})
+	column_sql, _ := render_sql_query(.mysql, '`', false, '?', 1, column)
+	assert column_sql.ends_with('ORDER BY `users`.`id` DESC'), column_sql
+
+	for name in [table_qualified_field('teams', 'id'), 'teams.id'] {
+		cfg.order = name
+		qualified := sql_query_from_select(cfg, QueryData{}, QueryData{})
+		sql, _ := render_sql_query(.mysql, '`', false, '?', 1, qualified)
+		assert sql.ends_with('ORDER BY `teams`.`id` DESC'), sql
 	}
 }

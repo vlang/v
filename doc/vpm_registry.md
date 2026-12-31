@@ -132,6 +132,10 @@ Data is stored in `os.getwd()/.vpm-registry`, from `registry_dir()` in
   trailing spaces or trailing dots.
 - `signing.key` — the hex ed25519 seed, read but never served.
 
+The server starts with an empty registry if the registry directory or its index is missing.
+If the registry path is blocked or the index cannot be read or parsed, startup fails and
+the error identifies the index path.
+
 The default port is 9090 (`default_registry_port`). The server binds `:9090`,
 which is every interface, although the message it prints names loopback.
 It serves plain HTTP from the root path and advertises `http://<Host>` in `/config.json`

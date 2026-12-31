@@ -37,12 +37,7 @@ fn (t &Transformer) collection_const_expr_for_ident(id NodeId) ?NodeId {
 	node := t.node_value(id)
 	if node.kind != .ident || node.value.len == 0 { return none }
 	if _ := t.local_binding_before(node.value, id) { return none }
-	if qualifies_names(t.cur_module) {
-		if expr_id := t.const_expr_for_name('${t.cur_module}.${node.value}') {
-			return expr_id
-		}
-	}
-	return t.const_expr_for_name(node.value)
+	return t.const_expr_for_ident_node(node)
 }
 
 // returned_const_map recognizes direct reads of a constant map, including a
@@ -386,6 +381,27 @@ fn (mut t Transformer) map_lookup_hit(value NodeId) ?NodeId {
 	return t.make_infix(.ne, t.make_ident(lookup.ptr_name), missing)
 }
 
+// make_map_lookup_if builds an `if` of a lowered map lookup. The checker recorded no drops for
+// its blocks, because they are not in the source. Without the mark they would take the drops of
+// the block that contains the lookup. Plain -ownership keeps that placement, because this fix
+// must not change its output.
+fn (mut t Transformer) make_map_lookup_if(cond NodeId, then_stmts []NodeId, else_stmts []NodeId) NodeId {
+	marks_blocks := !isnil(t.tc) && t.tc.autofree_enabled()
+	then_block := if marks_blocks {
+		t.make_block_skip_scope_drops(then_stmts)
+	} else {
+		t.make_block(then_stmts)
+	}
+	else_block := if else_stmts.len == 0 {
+		t.make_empty()
+	} else if marks_blocks {
+		t.make_block_skip_scope_drops(else_stmts)
+	} else {
+		t.make_block(else_stmts)
+	}
+	return t.make_if_with_ownership_drop_mode(cond, then_block, else_block, marks_blocks)
+}
+
 // make_map_lookup_value builds a map lookup and appends its setup. Map and struct
 // defaults can allocate, so construct them only for a missing key.
 fn (mut t Transformer) make_map_lookup_value(map_expr NodeId, base_type_id u32, key_name string, value_type_id u32, mut prelude []NodeId) NodeId {
@@ -403,14 +419,12 @@ fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_na
 		pointer_type := pointer_to(t.normalize_type_alias(value_type_id))
 		found := t.make_prefix(.mul, t.cast_to(pointer_type, t.make_ident(ptr_name)))
 		cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-		then_block := t.make_block([t.make_expr_stmt(found)])
 		mut fallback_body := []NodeId{}
 		if fallback_index > 0 {
 			fallback_body << t.make_named_assign('__map_fallback_${fallback_index}', t.make_bool_literal(true))
 		}
 		fallback_body << t.make_expr_stmt(t.zero_value_for_type(value_type_id))
-		else_block := t.make_block(fallback_body)
-		value := t.make_if(cond, then_block, else_block)
+		value := t.make_map_lookup_if(cond, [t.make_expr_stmt(found)], fallback_body)
 		t.annotate(value, value_type_id)
 		// Nested indexing needs an addressable map base. Materializing the lazy
 		// conditional also keeps the checked pointer from escaping its setup.
@@ -579,12 +593,12 @@ fn (mut t Transformer) map_index_inner_map_slot(id NodeId) ?NodeId {
 		t.make_prefix(.amp, t.make_ident(key_name)),
 		t.make_prefix(.amp, t.make_ident(zero_name)),
 	], flat.source_type_voidptr)
-	insert := t.make_block([
+	insert := [
 		t.make_decl_assign_typed(zero_name, t.zero_value_for_type(info.value_type), info.value_type),
 		t.make_named_assign(slot_name, get_and_set),
-	])
+	]
 	missing := t.make_infix(.eq, t.make_ident(slot_name), t.a.add(.nil_literal))
-	stmts << t.make_if(missing, insert, t.make_empty())
+	stmts << t.make_map_lookup_if(missing, insert, [])
 	t.append_owned_map_set_key_cleanup(key_name, cleanup_key, existing_key_name, mut stmts)
 	value_type_id := t.normalize_type_alias(info.value_type)
 	t.pending_stmts << stmts
@@ -619,9 +633,8 @@ fn (mut t Transformer) map_index_inner_map_slot(id NodeId) ?NodeId {
 	missing_stmts << t.make_expr_stmt(reinsert)
 	t.append_owned_map_set_key_cleanup(reinsert_key_name, cleanup_reinsert_key, reinsert_key_existed_name,
 		mut missing_stmts)
-	missing_block := t.make_block(missing_stmts)
-	current_slot := t.make_if(t.make_map_exists_expr(map_expr, info.base_type, lookup_key_name),
-		t.make_block([t.make_expr_stmt(found)]), missing_block)
+	current_slot := t.make_map_lookup_if(t.make_map_exists_expr(map_expr, info.base_type, lookup_key_name),
+		[t.make_expr_stmt(found)], missing_stmts)
 	t.annotate(current_slot, flat.source_type_voidptr)
 	inner := t.make_deref(t.make_cast(pointer_to(value_type_id), current_slot, pointer_to(value_type_id)), value_type_id)
 	return inner
@@ -632,17 +645,22 @@ fn (t &Transformer) const_expr_for_ident(id NodeId) ?NodeId {
 	if id < 0 || isnil(t.tc) { return none }
 	node := t.node_value(id)
 	if node.kind != .ident || node.value.len == 0 || t.var_type(node.value) != 0 { return none }
-	if qualifies_names(t.cur_module) {
-		qname := '${t.cur_module}.${node.value}'
-		if expr_id := t.tc.const_exprs[qname] { return expr_id }
+	return t.const_expr_for_ident_node(node)
+}
+
+// const_expr_for_ident_node returns the initializer of the constant that an identifier names
+// in the module that it was written in, whatever locals are in scope.
+fn (t &Transformer) const_expr_for_ident_node(node &Node) ?NodeId {
+	mut file := t.cur_file
+	mut module_name := t.cur_module
+	if source_file := t.tc.source_file_at(node.pos) {
+		file = source_file
+		module_name = t.tc.module_of_file(file)
 	}
-	if key := t.tc.shadowed_builtin_const_key_in_module(node.value, t.cur_module) {
-		return t.tc.const_exprs[key] or { return none }
+	if qualifies_names(module_name) {
+		if expr_id := t.tc.const_exprs['${module_name}.${node.value}'] { return expr_id }
 	}
-	if expr_id := t.tc.const_exprs[node.value] {
-		if t.tc.bare_const_key_is_visible_in_module(node.value, t.cur_module) { return expr_id }
-	}
-	return none
+	return t.const_expr_for_name_in_context(node.value, module_name, file)
 }
 
 // const_map_source_for_ident picks the container a `const` map identifier should
@@ -1057,7 +1075,7 @@ fn (mut t Transformer) transform_map_or_value(id NodeId, target_type_id u32) Nod
 fn (mut t Transformer) lower_map_or_body_to_stmts(body_id NodeId, target_name string, target_type_id u32, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
-			return [t.make_none_return_stmt_with_err_expr(err_expr)]
+			return t.propagation_return_stmts(t.make_none_return_stmt_with_err_expr(err_expr))
 		}
 		return t.make_propagation_panic_stmts(mode, err_expr, body_id)
 	}
@@ -1782,7 +1800,7 @@ fn (mut t Transformer) insert_map_selector_ancestor(ancestor MapSelectorAncestor
 	t.append_owned_map_set_key_cleanup(insert_key_name, cleanup_insert_key, insert_key_existed_name, mut
 		insert_stmts)
 	missing := t.make_infix(.eq, t.make_ident(slot_name), t.a.add(.nil_literal))
-	result << t.make_if(missing, t.make_block(insert_stmts), t.make_empty())
+	result << t.make_map_lookup_if(missing, insert_stmts, [])
 	value_type_id := t.normalize_type_alias(info.value_type)
 	return t.make_deref(t.make_cast(pointer_to(value_type_id), t.make_ident(slot_name),
 		pointer_to(value_type_id)), value_type_id)

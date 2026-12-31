@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const hello_src = os.join_path(os.dir(@FILE), 'testdata', 'hello.v')
 
@@ -17,8 +17,7 @@ fn has_non_runtime_include(c_code string) bool {
 
 // test_prod_flag_before_input_uses_optimized_c_compile validates this v3 regression case.
 fn test_prod_flag_before_input_uses_optimized_c_compile() {
-	root := os.join_path(os.vtmp_dir(), 'v_prod_hello_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_prod_hello')!
 	defer { os.rmdir_all(root) or {} }
 	out_bin := os.join_path(root, 'v_prod_hello')
 	compile := os.exec([@VEXE, '-prod', '-showcc', '${hello_src}', '-o', out_bin])
@@ -35,8 +34,7 @@ fn test_prod_flag_before_input_uses_optimized_c_compile() {
 
 // test_c99_flag_uses_c99_c_compile_mode validates this v3 regression case.
 fn test_c99_flag_uses_c99_c_compile_mode() {
-	root := os.join_path(os.vtmp_dir(), 'v_c99_hello_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_c99_hello')!
 	defer { os.rmdir_all(root) or {} }
 	out_bin := os.join_path(root, 'v_c99_hello')
 	compile := os.exec([@VEXE, '-prod', '-c99', '-showcc', '${hello_src}', '-o', out_bin])
@@ -56,8 +54,7 @@ fn test_c99_flag_uses_c99_c_compile_mode() {
 // A program that only prints a literal gets a minimal runtime. Builtin's `none__`
 // constant is a heap copy of an empty struct, so `memdup_noscan` must be part of it.
 fn test_strict_c99_hello_world_has_the_pointer_free_copy_helper() {
-	root := os.join_path(os.vtmp_dir(), 'v_strict_c99_hello_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_strict_c99_hello')!
 	defer { os.rmdir_all(root) or {} }
 	out_bin := os.join_path(root, 'v_strict_c99_hello')
 	compile := os.exec([@VEXE, '-prod', '-std=c99', '${hello_src}', '-o', out_bin])
@@ -69,8 +66,7 @@ fn test_strict_c99_hello_world_has_the_pointer_free_copy_helper() {
 
 // test_c99_flag_emits_linux_feature_macros_in_headerless_preamble validates this v3 regression case.
 fn test_c99_flag_emits_linux_feature_macros_in_headerless_preamble() {
-	root := os.join_path(os.vtmp_dir(), 'v_c99_feature_macro_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_c99_feature_macro')!
 	defer { os.rmdir_all(root) or {} }
 	out_c := os.join_path(root, 'v_c99_feature_macro_hello.c')
 	src := os.join_path(root, 'v_c99_feature_macro_hello.v')
@@ -94,8 +90,7 @@ fn test_c99_flag_emits_linux_feature_macros_in_headerless_preamble() {
 
 // test_c99_flag_uses_headerless_stdatomic_fallback validates this v3 regression case.
 fn test_c99_flag_uses_headerless_stdatomic_fallback() {
-	root := os.join_path(os.vtmp_dir(), 'v_c99_stdatomic_swap_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_c99_stdatomic_swap')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'v_c99_stdatomic_swap.v')
 	os.write_file(src,
@@ -116,8 +111,7 @@ fn test_c99_flag_uses_headerless_stdatomic_fallback() {
 // test_c99_flag_system_stdatomic_include_keeps_the_header validates this v3 regression case.
 // An explicit system header stays in the C output and owns its declarations.
 fn test_c99_flag_system_stdatomic_include_keeps_the_header() {
-	root := os.join_path(os.vtmp_dir(), 'v_c99_system_stdatomic_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_c99_system_stdatomic')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'v_c99_system_stdatomic.v')
 	os.write_file(src,

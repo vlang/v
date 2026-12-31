@@ -57,12 +57,15 @@ This token is a simple single character like `a` or `b` etc.
 
 `^` Matches the start of the string.
 
-`$` Matches the end of the string.
+Use `$` at the end of a pattern to match the end of the string.
+Use `\$` to match a literal dollar sign, as in `r'^\d+\$'` for `15$`.
 
 ### Char class (cc)
 
 The character classes match all the chars specified inside. Use square
-brackets `[ ]` to enclose them.
+brackets `[ ]` to enclose them. Escape a literal closing bracket as `\]`,
+including when it is the first member of a class. For example, `[\]a]`
+matches either `]` or `a`. The unescaped forms `[]a]` and `[^]a]` are syntax errors.
 
 The sequence of the chars in the character class, is evaluated with an OR op.
 
@@ -72,12 +75,19 @@ but it doesn't match `C` or `z`.
 Inside a cc, it is possible to specify a "range" of characters, for example
 `[ad-h]` is equivalent to writing `[adefgh]`.
 
+A range can have equal endpoints, but a reversed range such as `[z-a]` is invalid.
+An escaped literal can end a range. For example, `[!-\]]` includes characters
+from `!` through `]`. A shorthand class such as `\d` cannot end a range.
+When rebuilding a pattern, `get_query()` escapes literal metacharacters both inside
+and outside character classes, so `[a\-z]` still matches only `a`, `-` and `z`.
+
 A cc can have different ranges at the same time, for example `[a-zA-Z0-9]`
 matches all the latin lowercase, uppercase and numeric characters.
 
 It is possible to negate the meaning of a cc, using the caret char at the
 start of the cc like this: `[^abc]` . That matches every char that is NOT
-`a` or `b` or `c`.
+`a` or `b` or `c`. Only the first `^` immediately after `[` negates the class.
+A second `^` is literal, so `[^^]` matches any character except `^`.
 
 A cc can contain meta-chars like: `[a-z\d]`, that match all the lowercase
 latin chars `a-z` and all the digits `\d`.
@@ -93,7 +103,8 @@ It is possible to mix all the properties of the char class together.
 > - `\d` numeric chars,
 > - `\a` lower case chars.
 
-A minus immediately after a completed range is also literal. For example,
+A minus immediately after a shorthand class or a completed range is also literal.
+For example, `[\d-z]` matches a digit, a minus, or `z`.
 `[a-z-0-9]` matches lowercase letters, digits, and a minus; the `a-z` range remains intact.
 
 ### Meta-chars
@@ -114,6 +125,7 @@ A meta-char can match different types of characters.
 
 - `\x41`   match a byte of value 0x41, `A` in ascii code
 - `\X414C` match two consecutive bytes of value 0x414c, `AL` in ascii code
+- `\x00` matches one zero byte. `\X0041` matches a zero byte followed by `A`.
 
 ### Quantifier
 
@@ -135,6 +147,8 @@ must be matched.
   for example, `a{,2}` matches `a` and `aa`, but doesn't match `aaa`
 - `{min,max}` matches from min times, to max times, for example
   `a{2,3}` matches `aa` and `aaa`, but doesn't match `a` or `aaaa`
+
+A Unicode character can follow a long quantifier directly. For example, `a{2}é` matches `aaé`.
 
 A long quantifier, may have a `greedy off` flag, that is the `?`
 character after the brackets. `{2,4}?` means to match the minimum
@@ -385,7 +399,8 @@ This regex module supports partially the question mark `?` PCRE syntax for group
 `(?:abcd)` **non capturing group**: the content of the group will not be saved.
 
 `(?P<mygroup>abcdef)` **named group:** the group content is saved and labeled
-as `mygroup`.
+as `mygroup`. The `(?P` prefix requires a nonempty name in angle brackets.
+Both `(?Pabc)` and `(?P<>abc)` return `err_group_qm_notation`.
 
 The label of the groups is saved in the `group_map` of the `RE` struct,
 that is a map from `string` to `int`, where the value is the index in
@@ -474,6 +489,8 @@ for name in re.group_map.keys() {
 ```
 
 Groups that did not participate report bounds `(-1, -1)`, including after a search.
+Before the first match attempt, or for an unknown name or invalid ID, group queries return
+`(-1, -1)` for bounds and an empty string for text.
 An empty capturing group reports equal start and end bounds.
 
 ### Groups query functions
@@ -552,7 +569,11 @@ pub fn new() RE
 
 ### Compiling
 
-After an initializer is used, the regex expression must be compiled with:
+`regex_opt` compiles the supplied pattern. Use `compile_opt` to compile a pattern after
+`new()` or to replace an existing pattern. Storage grows for longer patterns. Recompiling
+clears previous captures, named groups and pattern anchors while keeping caller flags
+and debug settings. Default group limits grow with storage. Overrides of `group_max` and
+`group_max_nested` persist across growths. Unbalanced groups return a compile error.
 
 ```v ignore
 // compile_opt compile RE pattern string, returning an error if the compilation fails
@@ -579,6 +600,11 @@ There are the following find and replace functions:
 
 #### Find functions
 
+Searches start on UTF-8 character boundaries unless `f_bin` enables byte mode.
+If `find_from` starts inside a character, it advances to the next boundary.
+`find` and `find_from` report byte offsets in the original string, including
+the positions saved in `groups` and `group_csave`.
+
 ```v ignore
 // find try to find the first match in the input string
 // return start and end index if found else start is -1
@@ -600,6 +626,11 @@ end do not add empty sections; separators that consume input retain empty sectio
 For example, an empty pattern splits `ab` into `['a', 'b']`.
 
 #### Replace functions
+
+`replace`, `replace_by_fn` and `replace_simple` replace every match reported by
+`find_all`, including empty matches at the end of the string. After an empty match,
+the search advances one character (one byte in binary mode) and keeps that character
+in the result. For example, replacing `\d*` with `#` in `a12b` produces `#a##b#`.
 
 ```v ignore
 // replace return a string where the matches are replaced with the repl_str string,

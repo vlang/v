@@ -1,21 +1,20 @@
 import arrays.parallel
-import json2
 import math
 import os
 import runtime
 import v.cmdexec
 
+enum NoallocBatch {
+	standard
+	generic_rejections
+	standalone
+}
+
 struct NoallocCase {
 	name     string
 	accepted bool
-	isolated bool
+	batch    NoallocBatch
 	source   string
-}
-
-struct NoallocDiagnostic {
-	file     string
-	severity string
-	message  string
 }
 
 fn test_noalloc_contracts_in_build_and_check() {
@@ -26,13 +25,13 @@ fn test_noalloc_contracts_in_build_and_check() {
 		NoallocCase{
 			name:     'atomic_compare_exchange'
 			accepted: true
-			isolated: true
+			batch:    .standalone
 			source:   'import sync.stdatomic\n@[noalloc]\nfn handler(p &u64) bool { return stdatomic.compare_and_swap_u64(p, 0, 1) }\nfn main() { mut v := u64(0); assert handler(&v); assert v == 1 }\n'
 		}
 		NoallocCase{
 			name:     'untrusted_atomic_declaration'
 			accepted: false
-			isolated: true
+			batch:    .standalone
 			source:   '@[noalloc]\nfn C.atomic_compare_exchange_strong_u64(voidptr, voidptr, u64) bool\n\n@[noalloc]\nfn handler(p &u64) bool {\n	mut current := u64(0)\n	return C.atomic_compare_exchange_strong_u64(p, &current, 1)\n}\n\nfn main() {}\n'
 		}
 		NoallocCase{
@@ -312,7 +311,7 @@ fn main() { _ = handler(true, 'value') }
 		NoallocCase{
 			name:     'generic_allocation'
 			accepted: false
-			isolated: true
+			batch:    .generic_rejections
 			source:   'fn stringify[T](n T) string { return n.str() }
 @[noalloc]
 fn handler() int { return stringify[int](3).len }
@@ -383,7 +382,7 @@ fn main() { _ = identity[int](2) }
 		NoallocCase{
 			name:     'generic_root_allocating'
 			accepted: false
-			isolated: true
+			batch:    .generic_rejections
 			source:   '@[noalloc]
 fn stringify[T](value T) string { return value.str() }
 fn main() { _ = stringify[int](2) }
@@ -401,7 +400,7 @@ fn main() {}
 			name:     'foreign_only_invalid'
 			accepted: false
 			source:   '@[noalloc: invalid]
-fn C.external(n int) int
+fn C.external_invalid_mode(n int) int
 fn main() {}
 '
 		}
@@ -551,7 +550,7 @@ fn main() { mut out := []u8{}; handler(mut out, 1) }
 		NoallocCase{
 			name:     'foreign_extra_argument'
 			accepted: false
-			source:   "@[noalloc('strict', 'unexpected')]\nfn C.external(n int) int\nfn main() {}\n"
+			source:   "@[noalloc('strict', 'unexpected')]\nfn C.external_extra_argument(n int) int\nfn main() {}\n"
 		},
 		NoallocCase{
 			name:     'callstyle_strict_buffer'
@@ -576,7 +575,7 @@ fn main() { mut out := []u8{}; handler(mut out, 1) }
 		NoallocCase{
 			name:     'generic_allocation_before_terminal'
 			accepted: false
-			isolated: true
+			batch:    .generic_rejections
 			source:   '@[noalloc]\nfn handler[T](value T) { values := [value]; panic(values.str()) }\nfn main() { if false { handler[int](1) } }\n'
 		},
 		NoallocCase{
@@ -627,12 +626,14 @@ fn main() { mut out := []u8{}; handler(mut out, 1) }
 	modes := ['build', 'check']
 	// Custom flags can change module lookup or limit the diagnostics in a batch.
 	individual_cases := if os.getenv('VFLAGS').trim_space() in ['', '-gc none'] {
-		// Generic diagnostics may need later compiler stages. C declarations share a global name.
-		batched := cases.filter(!it.isolated && !it.source.contains('fn C.'))
+		batched := cases.filter(it.batch == .standard)
 		check_noalloc_acceptance_batch(root, batched.filter(it.accepted), modes, compiler_env)
-		check_noalloc_rejection_batch(root, batched.filter(!it.accepted), modes, compiler_env)
-		batched_names := batched.map(it.name)
-		cases.filter(it.name !in batched_names)
+		check_noalloc_rejection_batch(root, 'rejections', batched.filter(!it.accepted), modes, compiler_env, workers)
+		// Earlier contract errors can prevent specialization of the generic calls.
+		generic_rejections := cases.filter(it.batch == .generic_rejections)
+		check_noalloc_rejection_batch(root, 'generic_rejections', generic_rejections, modes, compiler_env, workers)
+		// Keep the trusted and untrusted atomic declarations in separate programs.
+		cases.filter(it.batch == .standalone)
 	} else {
 		cases
 	}
@@ -669,7 +670,7 @@ fn write_noalloc_batch(project string, cases []NoallocCase) {
 		name := 'case_${case.name}'
 		dir := os.join_path(project, name)
 		os.mkdir_all(dir) or { panic(err) }
-		fixture := if case.accepted {
+		fixture := if case.accepted || case.batch == .generic_rejections {
 			// Keep the original entry point reachable so its calls are generated.
 			imports << 'import ${name}'
 			calls << '\t${name}.exercise()\n'
@@ -703,24 +704,32 @@ fn check_noalloc_acceptance_batch(root string, cases []NoallocCase, modes []stri
 	}
 }
 
-fn check_noalloc_rejection_batch(root string, cases []NoallocCase, modes []string, compiler_env map[string]string) {
-	project := os.join_path(root, 'rejections')
+fn check_noalloc_rejection_batch(root string, name string, cases []NoallocCase, modes []string, compiler_env map[string]string, workers int) {
+	project := os.join_path(root, name)
+	c_path := os.join_path(root, '${name}.c')
 	write_noalloc_batch(project, cases)
-	for mode in modes {
-		result := run_noalloc_fixture(project, os.join_path(root, 'rejections.c'), mode,
-			compiler_env, '-json-errors')
+	// Both modes read the same sources. Only the build writes C.
+	results := parallel.amap(modes, fn [project, c_path, compiler_env] (mode string) os.Result {
+		// Each batch exceeds the default limit of 20 errors.
+		return run_noalloc_fixture(project, c_path, mode, compiler_env, '-nocolor', '-message-limit', '1000')
+	}, workers: workers)
+	for i, mode in modes {
+		result := results[i]
 		assert result.exit_code != 0, '${mode}: ${result.output}'
 		mut diagnostics := map[string][]string{}
 		for line in result.output.split_into_lines() {
-			if !line.starts_with('{') {
-				continue
-			}
-			diagnostic := json2.decode[NoallocDiagnostic](line) or { panic(err) }
-			if diagnostic.severity == 'error' && diagnostic.message.contains('@[noalloc]') {
-				diagnostics[os.file_name(diagnostic.file)] << diagnostic.message
+			location, message := line.split_once(': error: ') or { continue }
+			if message.contains('@[noalloc]') {
+				file := location.all_before_last(':').all_before_last(':')
+				diagnostics[os.file_name(file)] << message
 			}
 		}
 		for case in cases {
+			if case.batch == .generic_rejections {
+				// Specialized functions can lack a source location. Match the owning module.
+				assert result.output.contains('error: @[noalloc] `case_${case.name}.'), '${case.name} ${mode}: ${result.output}'
+				continue
+			}
 			filename := 'case_${case.name}.c.v'
 			assert filename in diagnostics, '${case.name} ${mode}: ${result.output}'
 			if case.name == 'int_to_string' {

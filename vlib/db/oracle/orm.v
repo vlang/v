@@ -12,7 +12,7 @@ pub fn (mut db Connection) select(config orm.SelectConfig, data orm.QueryData, w
 	for v in where_with_tenant.data {
 		append_params(mut params, v)
 	}
-	// The rewritten tail is `OFFSET ... ROWS FETCH FIRST ... ROWS ONLY`, and
+	// The pagination tail is `OFFSET ... ROWS FETCH FIRST ... ROWS ONLY`, and
 	// OCI binds by textual position. Bind the offset value before the limit
 	// value so the positional binds match the statement (e.g. [20, 10] for
 	// limit 10 / offset 20), mirroring the SQL produced by oracle_select_query.
@@ -49,10 +49,26 @@ pub fn (mut db Connection) insert(table orm.Table, data orm.QueryData) ! {
 	for v in converted.data {
 		append_params(mut params, v)
 	}
-	db.exec(query, params)!
-	// Remember which table was inserted into so last_id() resolves that
-	// table's sequence rather than the last-created table's.
+	db.exec(query.trim_string_right(';'), params)!
 	db.last_insert_table = table.name
+	// A retained auto field supplied its own value, so CURRVAL may still
+	// refer to an earlier insert on this session.
+	if converted.auto_fields.len > 0 {
+		db.last_insert_sequence = ''
+		return
+	}
+	db.last_insert_sequence = db.sequences[table.name]
+	// A different connection may have created the table. The original insert
+	// still carries the serial field, before orm_stmt_gen omits its value.
+	if db.last_insert_sequence == '' {
+		for index in data.auto_fields {
+			column := data.fields[index] or { continue }
+			i := table.columns.index(column)
+			field := if i >= 0 && i < table.fields.len { table.fields[i] } else { column }
+			db.last_insert_sequence = serial_sequence_name(table.name, field)
+			break
+		}
+	}
 }
 
 // update is used internally by V's ORM for processing `UPDATE` queries.
@@ -66,7 +82,7 @@ pub fn (mut db Connection) update(table orm.Table, data orm.QueryData, where orm
 	for v in where_with_tenant.data {
 		append_params(mut params, v)
 	}
-	db.exec(query, params)!
+	db.exec(query.trim_string_right(';'), params)!
 }
 
 // delete is used internally by V's ORM for processing `DELETE` queries.
@@ -78,7 +94,7 @@ pub fn (mut db Connection) delete(table orm.Table, where orm.QueryData) ! {
 	for v in where_with_tenant.data {
 		append_params(mut params, v)
 	}
-	db.exec(query, params)!
+	db.exec(query.trim_string_right(';'), params)!
 }
 
 // create is used internally by V's ORM for table creation (DDL). Oracle has no
@@ -101,30 +117,35 @@ pub fn (mut db Connection) create(table orm.Table, fields []orm.TableField) ! {
 		}
 	}
 
-	mut query := orm.orm_table_gen(.default, table, '"', false, 0, fields, oracle_type_from_v, false) or {
-		return err
+	for stmt in create_statements(table, fields, sequence)! {
+		_ = db.exec(stmt, []) or {
+			if !err.msg().contains('ORA-00955') {
+				return err
+			}
+			Result{}
+		}
 	}
-	query = query.replace('CREATE TABLE IF NOT EXISTS ', 'CREATE TABLE ')
+}
+
+// create_statements returns the DDL that creates `table`, one statement per element,
+// without the `;` client terminator that OCI rejects. The serial column, if any,
+// takes its default from `sequence`.
+fn create_statements(table orm.Table, fields []orm.TableField, sequence string) ![]string {
+	mut statements := orm.orm_table_statements(.default, table, '"', false, 0, fields,
+		oracle_type_from_v, false)!
+	mut query := statements[0].replace_once('CREATE TABLE IF NOT EXISTS ', 'CREATE TABLE ')
 	if sequence != '' {
 		for f in fields {
 			if field_is_serial(f) {
-				needle := '"${f.name}" NUMBER'
-				replacement := '"${f.name}" NUMBER DEFAULT "${sequence}".NEXTVAL'
+				needle := '"${field_sql_name(f)}" NUMBER'
+				replacement := '${needle} DEFAULT "${sequence}".NEXTVAL'
 				query = query.replace(needle, replacement)
 				break
 			}
 		}
 	}
-	for stmt in query.split(';') {
-		if stmt.trim_space() != '' {
-			_ = db.exec(stmt.trim_space(), []) or {
-				if !err.msg().contains('ORA-00955') {
-					return err
-				}
-				Result{}
-			}
-		}
-	}
+	statements[0] = query
+	return statements.map(it.trim_string_right(';'))
 }
 
 // drop is used internally by V's ORM for table destroying queries (DDL).
@@ -132,6 +153,10 @@ pub fn (mut db Connection) create(table orm.Table, fields []orm.TableField) ! {
 // other tables stay recorded so last_id() keeps resolving correctly.
 pub fn (mut db Connection) drop(table orm.Table) ! {
 	db.exec('DROP TABLE "${table.name}"', [])!
+	if table.name == db.last_insert_table {
+		db.last_insert_table = ''
+		db.last_insert_sequence = ''
+	}
 	sequence := db.sequences[table.name]
 	if sequence != '' {
 		_ = db.exec('DROP SEQUENCE "${sequence}"', []) or { Result{} }
@@ -182,29 +207,9 @@ pub fn (mut db Connection) orm_release_savepoint(name string) ! {
 	db.release_savepoint(name)!
 }
 
-// oracle_select_query rewrites the `.default` dialect LIMIT/OFFSET tail into
-// the standard syntax Oracle uses (`OFFSET ... ROWS FETCH FIRST ... ROWS ONLY`).
-// Oracle SQL submitted through OCI (OCIStmtPrepare) must not end with a `;`
-// client terminator, so all returned statements omit it.
+// oracle_select_query uses standard pagination and omits the OCI client terminator.
 fn oracle_select_query(config orm.SelectConfig, where orm.QueryData) string {
-	q := orm.orm_select_gen(config, '"', true, ':', 1, where)
-	mut s := q.trim_space()
-	if s.ends_with(';') {
-		s = s[..s.len - 1]
-	}
-	if !config.has_limit {
-		return s
-	}
-	idx := s.index(' LIMIT ') or { return s }
-	base := s[..idx]
-	rest := s[idx + ' LIMIT '.len..]
-	if config.has_offset {
-		parts := rest.split(' OFFSET ')
-		if parts.len == 2 {
-			return '${base} OFFSET ${parts[1]} ROWS FETCH FIRST ${parts[0]} ROWS ONLY'
-		}
-	}
-	return '${base} FETCH FIRST ${rest} ROWS ONLY'
+	return orm.orm_select_gen_with_dialect(.vsql, config, '"', true, ':', 1, where).trim_string_right(';')
 }
 
 fn field_is_serial(f orm.TableField) bool {
@@ -220,6 +225,20 @@ fn field_is_serial(f orm.TableField) bool {
 		}
 	}
 	return false
+}
+
+fn field_sql_name(field orm.TableField) string {
+	for attr in field.attrs {
+		if attr.name == 'sql' && attr.has_arg && attr.kind == .string {
+			out := attr.arg.trim_space()
+			if out.len >= 2 && ((out.starts_with("'") && out.ends_with("'"))
+				|| (out.starts_with('"') && out.ends_with('"'))) {
+				return out[1..out.len - 1].trim_space()
+			}
+			return out
+		}
+	}
+	return field.name
 }
 
 fn serial_sequence_name(table string, field string) string {
@@ -323,6 +342,12 @@ fn append_array[T](mut params []Param, values []T) {
 }
 
 fn primitive_from_text(s string, typ int) orm.Primitive {
+	if typ == typeof[u32]().idx {
+		return orm.Primitive(s.u32())
+	}
+	if typ == typeof[u64]().idx {
+		return orm.Primitive(s.u64())
+	}
 	if typ in orm.nums {
 		return orm.Primitive(s.int())
 	}

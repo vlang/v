@@ -33,7 +33,7 @@ fn increment_version(ver Version, typ Increment) Version {
 		}
 	}
 
-	return Version{major, minor, patch, ver.prerelease, ver.metadata}
+	return build(major, minor, patch)
 }
 
 // has_no_empty_identifier reports whether every dot-separated identifier of a

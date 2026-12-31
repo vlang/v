@@ -340,7 +340,7 @@ fn flatten_closed_contour(xs []int, ys []int, on_curve []bool, s int, e int, tol
 	}
 	mut out := []SPoint{cap: m * 2}
 	out << SPoint{ x: ex[start], y: ey[start] }
-	cur_pt := SPoint{ x: ex[start], y: ey[start] }
+	mut cur_pt := SPoint{ x: ex[start], y: ey[start] }
 	mut cur := start
 	for _ in 0 .. m + 2 {
 		nxt := (cur + 1) % m
@@ -350,12 +350,14 @@ fn flatten_closed_contour(xs []int, ys []int, on_curve []bool, s int, e int, tol
 			}
 			next_pt := SPoint{ x: ex[nxt], y: ey[nxt] }
 			out << next_pt
+			cur_pt = next_pt
 			cur = nxt
 		} else {
 			nxt2 := (cur + 2) % m
 			ctrl_pt := SPoint{ x: ex[nxt], y: ey[nxt] }
 			end_pt := SPoint{ x: ex[nxt2], y: ey[nxt2] }
 			flatten_quad(cur_pt, ctrl_pt, end_pt, tol, 0, mut out)
+			cur_pt = end_pt
 			cur = nxt2
 			if cur == start {
 				break

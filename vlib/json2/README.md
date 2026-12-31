@@ -234,6 +234,8 @@ maps and maps held in `Any`, and to compact, pretty, and appended output.
 
 For standard JSON, `decode`, `decode_standard` and `decode_reuse` require one top-level value.
 Only whitespace may follow it. For example, `null` is valid and `null]` returns a syntax error.
+Inside strings, including object keys, escape control characters U+0000 through U+001F.
+A `\u` escape must contain four hexadecimal digits, even in a field the decoder skips.
 
 `decode_standard[T](text, options)` decodes standard JSON without generating a JSON5
 decoder for `T`. Use it for HTTP APIs, protocol messages and other standard JSON input

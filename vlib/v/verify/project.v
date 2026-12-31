@@ -385,37 +385,54 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	g.conditional_functions = conditional_functions.clone()
 	g.file_imports = imports.clone()
 	g.main_imports = unconditional_main_imports(direct_imports)
-	mut selected_names := map[string]map[string]string{}
 	for raw in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw))
 		module_name := modules[file_node.value]
+		mut prefixes := g.module_type_imports[module_name]
+		for alias, target in imports[file_node.value] {
+			if alias in prefixes && prefixes[alias] != target {
+				prefixes[alias] = unresolved_type
+			} else {
+				prefixes[alias] = target
+			}
+		}
 		mut import_ids := []flat.NodeId{}
 		collect_imports(a, flat.NodeId(raw), mut import_ids)
 		for child in import_ids {
 			import_node := a.node(child)
+			alias := import_alias(import_node)
+			// Different $if branches can import distinct modules as the same
+			// name. The loader leaves that name out of the file's imports.
+			if alias !in imports[file_node.value] && import_node.value !in ['C', 'JS'] {
+				prefixes[alias] = unresolved_type
+			}
 			if import_node.children_count == 0 { continue }
 			mut symbols := g.selective_imports[module_name]
+			// A conditional selection can disappear and expose a local type.
+			imported := if child in a.children_of(file_node) {
+				imports[file_node.value][alias] or { '' }
+			} else {
+				''
+			}
 			for symbol_id in a.children_of(import_node) {
 				symbol := a.node(symbol_id).value_text()
 				if symbol == '' { continue }
-				alias := import_alias(import_node)
-				if imported := imports[file_node.value][alias] {
-					target := qualified_function(imported, symbol)
-					previous := selected_names[file_node.value][symbol] or { target }
-					selected_names[file_node.value][symbol] = if previous == target {
-						target
-					} else {
-						''
-					}
+				target := if imported == '' { '' } else { qualified_function(imported, symbol) }
+				previous := g.file_selections[file_node.value][symbol] or { target }
+				g.file_selections[file_node.value][symbol] = if previous == target {
+					target
+				} else {
+					''
 				}
-				symbols[symbol] = if symbol in symbols && symbols[symbol] != import_node.value {
+				symbols[symbol] = if symbol in symbols && symbols[symbol] != imported {
 					''
 				} else {
-					import_node.value
+					imported
 				}
 			}
 			g.selective_imports[module_name] = symbols
 		}
+		g.module_type_imports[module_name] = prefixes
 	}
 	// A bare name in an imported alias can resolve to a builtin for type
 	// inference. Node IDs from the signature AST cannot be used in g.a.
@@ -476,7 +493,9 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	}
 	for name, _ in g.signatures {
 		symbol := name.all_after_last('.')
-		if symbol != name && symbol in overloadable_operators { g.overloads[symbol] = true }
+		if symbol != name && (symbol in overloadable_operators || symbol in ['[]', '[]=']) {
+			g.overloads[symbol] = true
+		}
 	}
 	for raw in inactive_parser.a.file_node_ids {
 		file_node := inactive_parser.a.node(flat.NodeId(raw))
@@ -590,7 +609,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 		}
 		mut locals := map[string]bool{}
 		collect_local_names(a, id, mut locals)
-		resolve_call_targets(mut a, id, module_name, imports[file], selected_names[file], declarations,
+		resolve_call_targets(mut a, id, module_name, imports[file], g.file_selections[file], declarations,
 			public_functions, locals) or {
 			failures[name] = err.msg()
 			continue

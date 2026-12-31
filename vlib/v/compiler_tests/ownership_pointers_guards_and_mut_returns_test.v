@@ -5,24 +5,15 @@ import v.cmdexec
 import v.tempname
 
 fn test_concrete_pointer_forwarded_to_interface_pointer_is_boxed_once() {
-	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v_src := os.join_path(os.dir(@FILE), '../v.v')
-	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
-		os.real_path(shared)
-	} else {
-		@VEXE
-	}
-	root := os.join_path(os.vtmp_dir(), 'v_interface_pointer_forward_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	project := os.join_path(root, 'v_interface_pointer_forward_project')
-	output := os.join_path(root, 'v_interface_pointer_forward_program')
-	os.mkdir_all(os.join_path(project, 'matcher')) or { panic(err) }
-	os.mkdir_all(os.join_path(project, 'printer')) or { panic(err) }
-	os.write_file(os.join_path(project, 'v.mod'), "Module { name: 'interface_pointer_forward' }\n") or {
-		panic(err)
-	}
+	output := interface_pointer_args_binary()!
+	run := os.exec([output, 'forward'])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'forward ok', run.output
+}
+
+fn write_interface_pointer_forward_fixture(project string) ! {
+	os.mkdir_all(os.join_path(project, 'matcher'))!
+	os.mkdir_all(os.join_path(project, 'printer'))!
 	os.write_file(os.join_path(project, 'matcher', 'matcher.v'), 'module matcher
 
 pub interface Finder {
@@ -33,9 +24,7 @@ pub fn find_iter_at(finder &Finder, n int, found fn (int) bool) ! {
 	value := finder.find_at(n)!
 	_ = found(value)
 }
-') or {
-		panic(err)
-	}
+')!
 	os.write_file(os.join_path(project, 'printer', 'printer.v'), 'module printer
 
 import matcher
@@ -52,30 +41,17 @@ pub fn forward(finder &Concrete, n int) !int {
 	})!
 	return 42
 }
-') or {
-		panic(err)
-	}
-	os.write_file(os.join_path(project, 'main.v'), "module main
+')!
+	os.write_file(os.join_path(project, 'forward.v'), "module main
 
 import printer
 
-fn main() {
+fn check_forward() {
 	finder := &printer.Concrete{}
 	assert printer.forward(finder, 41) or { 0 } == 42
-	println('ok')
+	println('forward ok')
 }
-") or {
-		panic(err)
-	}
-	compile := cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-d', 'ownership', '-nocache',
-		'-no-parallel', '-o', output, os.join_path(project, 'main.v')], '', {
-		'VFLAGS':               ''
-		'VTOOLS_CACHE_VERBOSE': ''
-	})
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([output])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'ok', run.output
+")!
 }
 
 fn test_map_address_fallbacks_and_contextual_enum_branches() {
@@ -229,7 +205,14 @@ fn main() {
 	assert run.exit_code == 0, run.output
 }
 
-fn test_optional_guard_clears_only_moved_source_wrapper() {
+const ownership_moves_dir = os.join_path(os.vtmp_dir(), 'v_ownership_moves_${tempname.unique_token()}')
+
+// Keep the generated C for the reassignment check even when the guard test runs first.
+fn ownership_moves_binary() !string {
+	output := os.join_path(ownership_moves_dir, 'program') + $if windows { '.exe' } $else { '' }
+	if os.is_file(output) {
+		return output
+	}
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
 	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
@@ -238,11 +221,8 @@ fn test_optional_guard_clears_only_moved_source_wrapper() {
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v_optional_guard_move_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'v_optional_guard_move_input.v')
-	output := os.join_path(root, 'v_optional_guard_move_program')
+	os.mkdir_all(ownership_moves_dir)!
+	source := os.join_path(ownership_moves_dir, 'main.v')
 	os.write_file(source, "interface Drop {
 mut:
 \tdrop()
@@ -295,7 +275,7 @@ fn (mut h GenericHolder[T]) clear[T]() {
 \t}
 }
 
-fn main() {
+fn check_guard() {
 \tmut holder := Holder{
 \t\tvalue: [u8(1), 2]
 \t}
@@ -318,21 +298,61 @@ fn main() {
 \t\tassert bytes == [u8(5), 6]
 \t}
 \tassert cursor.calls == 1
-\tprintln('ok')
+\tprintln('guard ok')
 }
-") or {
-		panic(err)
+
+struct Owned implements IClone {
+mut:
+	values []int
+}
+
+struct Extender {}
+
+struct Parser {
+	extender Extender
+}
+
+fn (extender Extender) extend(mut value Owned, mut other Owned) Owned {
+	_ = extender
+	_ = other
+	value.values << 2
+	return value
+}
+
+fn check_reassign() {
+	mut value := Owned{
+		values: [1]
 	}
+	mut other := Owned{}
+	parser := Parser{}
+	value = parser.extender.extend(mut value, mut other)
+	assert value.values == [1, 2]
+	println('reassign ok')
+}
+
+fn main() {
+	match arguments()[1] {
+		'guard' { check_guard() }
+		'reassign' { check_reassign() }
+		else { panic('unknown fixture') }
+	}
+}
+")!
 	compile :=
 		cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-d', 'ownership', '-nocache',
-			'-no-parallel', '-o', output, source], '', {
+			'-no-parallel', source, '-b', 'c', '-keepc', '-o', output], '', {
 			'VFLAGS':               ''
 			'VTOOLS_CACHE_VERBOSE': ''
 		})
 	assert compile.exit_code == 0, compile.output
-	run := os.exec([output])
+	return output
+}
+
+fn test_optional_guard_clears_only_moved_source_wrapper() {
+	output := ownership_moves_binary()!
+	run := os.exec([output, 'guard'])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'ok', run.output
+	assert run.output.trim_space() == 'guard ok', run.output
 }
 
 fn test_ownership_arc_optional_guard_and_borrowed_array_fields() {
@@ -588,62 +608,12 @@ fn main() {
 }
 
 fn test_reassign_from_mut_parameter_return_does_not_drop_aliased_storage() {
-	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v_src := os.join_path(os.dir(@FILE), '../v.v')
-	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
-		os.real_path(shared)
-	} else {
-		@VEXE
-	}
-	root := os.join_path(os.vtmp_dir(), 'v_mut_param_return_reassign_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'v_mut_param_return_reassign_input.v')
-	output := os.join_path(root, 'v_mut_param_return_reassign_program')
-	os.write_file(source, "struct Owned implements IClone {
-mut:
-	values []int
-}
-
-struct Extender {}
-
-struct Parser {
-	extender Extender
-}
-
-fn (extender Extender) extend(mut value Owned, mut other Owned) Owned {
-	_ = extender
-	_ = other
-	value.values << 2
-	return value
-}
-
-fn main() {
-	mut value := Owned{
-		values: [1]
-	}
-	mut other := Owned{}
-	parser := Parser{}
-	value = parser.extender.extend(mut value, mut other)
-	assert value.values == [1, 2]
-	println('ok')
-}
-") or {
-		panic(err)
-	}
-	compile :=
-		cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-d', 'ownership', '-nocache',
-			'-no-parallel', source, '-b', 'c', '-keepc', '-o', output], '', {
-			'VFLAGS':               ''
-			'VTOOLS_CACHE_VERBOSE': ''
-		})
-	assert compile.exit_code == 0, compile.output
+	output := ownership_moves_binary()!
 	c_source := os.read_file(output + '.c') or { panic(err) }
 	assert !c_source.contains('main__Owned __drop_assign'), c_source
-	run := os.exec([output])
+	run := os.exec([output, 'reassign'])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'ok', run.output
+	assert run.output.trim_space() == 'reassign ok', run.output
 }
 
 const interface_pointer_args_vexe = @VEXE
@@ -671,28 +641,38 @@ fn interface_pointer_args_compiler(work_dir string) string {
 	return v_bin
 }
 
-fn test_interface_pointer_arguments_preserve_value_and_storage_types() {
-	work_dir := os.join_path(os.temp_dir(), 'v_interface_pointer_args_${os.getpid()}')
-	os.mkdir_all(work_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(work_dir) or {}
+const interface_pointer_args_dir = os.join_path(os.vtmp_dir(), 'v_interface_pointer_args_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(ownership_moves_dir) or {}
+	os.rmdir_all(interface_pointer_args_dir) or {}
+}
+
+// Build on first use so either pointer test can run independently.
+fn interface_pointer_args_binary() !string {
+	work_dir := interface_pointer_args_dir
+	output := os.join_path(work_dir, 'program') + $if windows { '.exe' } $else { '' }
+	if os.is_file(output) {
+		return output
 	}
+	os.mkdir_all(work_dir)!
 	v_bin := interface_pointer_args_compiler(work_dir)
 
+	write_interface_pointer_forward_fixture(work_dir)!
 	// #28734: a value cast passed to &Iface must not gain an extra address-of.
-	interface_pointer_args_run(v_bin, work_dir, 'value_cast', "interface Widget {
+	os.write_file(os.join_path(work_dir, 'value_cast.v'), "interface ValueWidget {
 	x int
 }
 
-struct Label {
+struct ValueLabel {
 	x int
 }
 
-fn addr(w &Widget) voidptr {
+fn addr(w &ValueWidget) voidptr {
 	return voidptr(w)
 }
 
-fn read_x(w &Widget) int {
+fn read_x(w &ValueWidget) int {
 	return w.x
 }
 
@@ -701,28 +681,28 @@ mut:
 	calls int
 }
 
-fn make_label(mut counter Counter) &Label {
+fn make_label(mut counter Counter) &ValueLabel {
 	counter.calls++
-	return &Label{ x: 42 }
+	return &ValueLabel{ x: 42 }
 }
 
-fn main() {
-	probe := &Label{ x: 42 }
-	assert addr(Widget(probe)) != unsafe { nil }
-	assert read_x(Widget(probe)) == 42
-	assert read_x(&Widget(probe)) == 42
+fn check_value_cast() {
+	probe := &ValueLabel{ x: 42 }
+	assert addr(ValueWidget(probe)) != unsafe { nil }
+	assert read_x(ValueWidget(probe)) == 42
+	assert read_x(&ValueWidget(probe)) == 42
 	assert read_x(probe) == 42
-	value := Widget(probe)
+	value := ValueWidget(probe)
 	assert read_x(value) == 42
 	mut counter := Counter{}
-	assert read_x(Widget(make_label(mut counter))) == 42
+	assert read_x(ValueWidget(make_label(mut counter))) == 42
 	assert counter.calls == 1
 	println('ok')
 }
-")
+")!
 
 	// #28733: the loop binding has &&Widget storage, but reads as &Widget.
-	interface_pointer_args_run(v_bin, work_dir, 'mutable_pointer_loop', "interface Widget {
+	os.write_file(os.join_path(work_dir, 'mutable_pointer_loop.v'), "interface Widget {
 mut:
 	draw()
 }
@@ -753,7 +733,7 @@ fn forward(mut w &Widget, n int) {
 	resize(mut w, n)
 }
 
-fn main() {
+fn check_mutable_pointer_loop() {
 	mut widgets := []&Widget{}
 	mut first := &Label{}
 	mut second := &Label{}
@@ -770,11 +750,11 @@ fn main() {
 	assert second.size == 5
 	println('ok')
 }
-")
+")!
 
 	// Keep module-qualified interface types and struct-field array iteration covered.
-	module_dir := os.join_path(work_dir, 'qualified', 'widgets')
-	os.mkdir_all(module_dir) or { panic(err) }
+	module_dir := os.join_path(work_dir, 'widgets')
+	os.mkdir_all(module_dir)!
 	os.write_file(os.join_path(module_dir, 'widgets.v'), 'module widgets
 
 pub interface Widget {
@@ -818,14 +798,13 @@ pub fn (mut window Window) arrange(n int) {
 		resize(mut child, n)
 	}
 }
-') or {
-		panic(err)
-	}
-	interface_pointer_args_run(v_bin, work_dir, 'qualified', "module main
+')!
+	os.write_file(os.join_path(work_dir, 'v.mod'), "Module { name: 'interface_pointer_arguments' }\n")!
+	os.write_file(os.join_path(work_dir, 'main.v'), "module main
 
 import widgets
 
-fn main() {
+fn check_qualified() {
 	mut label := &widgets.Label{}
 	mut window := widgets.Window{}
 	window.children << label
@@ -840,26 +819,32 @@ fn main() {
 	assert widgets.addr(widgets.Widget(label)) != unsafe { nil }
 	println('ok')
 }
-")
-}
 
-fn interface_pointer_args_run(v_bin string, work_dir string, name string, source string) {
-	project := os.join_path(work_dir, name)
-	os.mkdir_all(project) or { panic(err) }
-	os.write_file(os.join_path(project, 'v.mod'), "Module { name: 'interface_pointer_arguments' }\n") or {
-		panic(err)
+fn main() {
+	match arguments()[1] {
+		'forward' { check_forward() }
+		'value_cast' { check_value_cast() }
+		'mutable_pointer_loop' { check_mutable_pointer_loop() }
+		'qualified' { check_qualified() }
+		else { panic('unknown fixture') }
 	}
-	main_file := os.join_path(project, 'main.v')
-	os.write_file(main_file, source) or { panic(err) }
-	output := os.join_path(project, 'program')
+}
+")!
 	compile := cmdexec.run_in_merged_with_env(v_bin, ['-ownership', '-d', 'ownership', '-nocache',
-		'-no-parallel', '-o', output, main_file], '', {
+		'-no-parallel', '-o', output, work_dir], '', {
 		'VFLAGS': ''
 	})
-	assert compile.exit_code == 0, '${name}: ${compile.output}'
-	run := os.exec([output])
-	assert run.exit_code == 0, '${name}: ${run.output}'
-	assert run.output.trim_space() == 'ok', '${name}: ${run.output}'
+	assert compile.exit_code == 0, compile.output
+	return output
+}
+
+fn test_interface_pointer_arguments_preserve_value_and_storage_types() {
+	output := interface_pointer_args_binary()!
+	for name in ['value_cast', 'mutable_pointer_loop', 'qualified'] {
+		run := os.exec([output, name])
+		assert run.exit_code == 0, '${name}: ${run.output}'
+		assert run.output.trim_space() == 'ok', '${name}: ${run.output}'
+	}
 }
 
 fn test_borrowed_string_iteration_and_mut_interface_pointer_field_call() {

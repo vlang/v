@@ -200,6 +200,48 @@ fn main() {
 	assert run_module_cache_binary(second_output) == 'V3_CACHE_SYNC_OK'
 }
 
+fn test_module_with_the_word_spec_in_a_comment_is_cached() {
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_specification_word_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	write_module_cache_file(root, 'described/described.v', 'module described
+
+// half is described in the spec
+fn half() int {
+	return 21
+}
+
+pub fn value() int {
+	return half() * 2
+}
+')
+	main_file := os.join_path(root, 'main.v')
+	write_module_cache_file(root, 'main.v', 'module main
+
+import described
+
+fn main() {
+	println(described.value())
+}
+')
+	cache_dir := os.join_path(root, 'cache')
+	mut miss_reasons := []string{}
+	for name in ['first', 'second'] {
+		output := os.join_path(root, name)
+		build := os.exec(['env', 'V3CACHE=' + '${cache_dir}', 'V3_CACHE_TRACE=1', v_bin, '-cc',
+			'cc', '-enable-globals', '-o', output, main_file])
+		assert build.exit_code == 0, build.output
+		assert run_module_cache_binary(output) == '42'
+		miss_reasons << build.output.find_between('module cache miss: module=described reason=',
+			'\n').trim_space()
+	}
+	assert miss_reasons == ['header is missing', '']
+}
+
 fn test_warm_cached_module_preserves_runtime_const_dependency_order() {
 	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v_cached_runtime_const_order_${os.getpid()}')

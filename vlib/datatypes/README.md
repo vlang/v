@@ -35,6 +35,7 @@ println(stack)
 - [x] Fenwick tree (binary indexed tree)
 - [x] Interval tree (overlapping interval queries)
 - [x] Rope (balanced text buffer)
+- [x] GapBuffer (cursor-local text buffer)
 - [x] BiMap (bidirectional map)
 - [x] MultiMap (ordered values per key)
 - [x] SlotMap (generational arena)
@@ -191,6 +192,21 @@ the end. `delete(pos, length)` removes bytes and errors when the range is
 outside the buffer. `to_string()` returns the current contents as one string.
 Edits take expected O(log n) time using a balanced tree of string chunks.
 
+## Gap buffer
+
+`new_gap_buffer(initial)` creates a cursor-based text buffer containing a copy
+of `initial` with the cursor at the end. Positions are byte offsets matching V
+string indexing; `len()`, `is_empty()`, and `cursor()` inspect the buffer and
+the cursor position. `move_cursor(pos)` moves the cursor and errors when `pos`
+is outside `[0, len()]`. `insert(text)` inserts at the cursor and advances it;
+`delete(count)` removes bytes after the cursor, while `backspace(count)` removes
+bytes before it and moves the cursor left; both error when the range is out of
+bounds. `to_string()` returns the contents as a contiguous string. Inserting
+k bytes takes amortized O(k) time (O(1) per byte). `delete` and `backspace`
+take O(1) time, cursor moves take O(distance moved), and converting to a
+string takes O(n). Construction and insertion panic if the resulting text
+would exceed `max_int - 64` bytes.
+
 ## Ordered B-trees
 
 `new_btree[K, V]()` creates an ordered map with logarithmic insert, lookup, and delete.
@@ -198,6 +214,15 @@ Keys must have consistent equality and a total order; floating-point NaN keys ar
 `set(key, value)` inserts or replaces an entry, `get(key)` returns an optional value,
 and `delete(key)` reports whether it removed an entry. `len()` and `is_empty()` describe its size.
 `min_key()` and `max_key()` return optional bounds; `keys()` returns all keys in ascending order.
+
+Pages have a fixed payload of 512 bytes by default, enlarged when necessary to fit
+three entries and four child pointers. Use `new_btree_with_page_size[K, V](bytes)!`
+to select a payload size. Sizes below this aligned minimum return an error.
+Leaves store only entries. Internal pages reserve space for child pointers.
+Each page uses the largest odd entry count that fits so it can split around a median.
+The budget excludes node metadata and data referenced by entries, such as string contents.
+The tree retains references according to normal V assignment rules. With `-gc none`,
+nodes and page buffers are not reclaimed automatically.
 
 `range_keys(lo, hi)` and `iterate(lo, hi)` include both bounds.
 `iterate` returns `BTreeIter[BTreeEntry[K, V]]`, with `next()` returning an optional entry.

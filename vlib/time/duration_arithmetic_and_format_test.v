@@ -41,6 +41,9 @@ fn test_negative_duration() {
 }
 
 fn test_duration_debug() {
+	assert time.Duration(0).debug() == 'Duration: 0s'
+	assert time.Duration(min_i64).debug() == 'Duration: - 106751days, 23h, 47m, 16s, 854ms, 775us, 808ns'
+	assert time.Duration(max_i64).debug() == 'Duration: 106751days, 23h, 47m, 16s, 854ms, 775us, 807ns'
 	assert time.Duration(1 * time.nanosecond).debug() == 'Duration: 1ns'
 	assert time.Duration(169 * time.hour + 5 * time.minute + 7 * time.second).debug() == 'Duration: 7days, 1h, 5m, 7s'
 	assert (-time.Duration(169 * time.hour + 5 * time.minute + 7 * time.second)).debug() == 'Duration: - 7days, 1h, 5m, 7s'
@@ -719,8 +722,16 @@ fn test_parse_format_day_31_rejects_explicit_short_months() {
 
 fn test_parse_format_preserves_february_validation() {
 	assert time.parse_format('2024-02-29', 'YYYY-MM-DD')!.day == 29
-	time.parse_format('2023-02-29', 'YYYY-MM-DD') or { return }
-	assert false, 'February 29 needs a leap year'
+	for date, days in {
+		'2023-02-29': 28
+		'2024-02-30': 29
+	} {
+		if _ := time.parse_format(date, 'YYYY-MM-DD') {
+			assert false, '${date} is not a valid date'
+		} else {
+			assert err.msg().contains('February has only ${days} days')
+		}
+	}
 }
 
 fn test_parse_format_terminal_month_names() {

@@ -213,17 +213,13 @@ fn update_module(mut pp pool.PoolProcessor, idx int, _wid int) &UpdateResult {
 		return &UpdateResult{}
 	}
 	update_committed = true
-	if old_revision != '' {
-		if head_revision(install_path) == old_revision {
-			println('Skipped module `${ident}`. Already up to date.')
-		} else {
-			println('Updated module `${ident}`.')
-		}
-	} else {
+	changed := old_revision == '' || head_revision(install_path) != old_revision
+	if changed {
 		println('Updated module `${ident}`.')
+	} else {
+		println('Skipped module `${ident}`. Already up to date.')
 	}
-	// Don't bail if the download count increment has failed.
-	increment_module_download_count(name, '') or { vpm_error(err.msg(), verbose: true) }
+	report_module_download(name, '', changed)
 	ctx := unsafe { &UpdateSession(pp.get_shared_context()) }
 	vpm_log(@FILE_LINE, @FN, 'ident: ${ident}; ctx: ${ctx}')
 	resolve_dependencies(get_manifest(install_path), ctx.idents)
@@ -251,9 +247,11 @@ fn dry_run_update(query []string) ! {
 			fields := line.split('\t')
 			if fields.len == 2 && fields[1] == 'HEAD' { revision = fields[0] }
 		}
-		if revision.len != 40 { return error('origin for `${ident}` has no HEAD revision') }
+		if !is_git_object_id(revision) {
+			return error('origin for `${ident}` has no HEAD revision')
+		}
 		local := head_revision(path)
-		if local.len != 40 { return error('failed to read HEAD for `${ident}`') }
+		if !is_git_object_id(local) { return error('failed to read HEAD for `${ident}`') }
 		if local == revision {
 			println('${ident}: up to date')
 		} else {

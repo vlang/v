@@ -7,6 +7,7 @@
 module slog
 
 import context
+import time
 
 // HandlerRef and ContextRef keep the interface values of a RecordLogger
 // behind a pointer, so derived loggers share them instead of copying an
@@ -124,6 +125,7 @@ pub fn (l &RecordLogger) log_attrs(level Level, msg string, attrs &Attrs) {
 
 fn (l &RecordLogger) send(level Level, msg string, attrs []Attr) {
 	mut r := Record{
+		time:   time.utc()
 		level:  level
 		msg:    msg
 		attrs:  attrs
@@ -151,6 +153,7 @@ pub fn (l &RecordLogger) log_fixed(level Level, msg string, attrs &FixedAttrs) {
 	}
 	f.len = n
 	mut r := Record{
+		time:   time.utc()
 		level:  level
 		msg:    msg
 		attrs:  l.empty
@@ -223,6 +226,7 @@ pub fn (l &RecordLogger) error_context(ctx context.Context, msg string, attrs ..
 
 fn (l &RecordLogger) send_context(ctx context.Context, level Level, msg string, attrs []Attr) {
 	mut r := Record{
+		time:   time.utc()
 		level:  level
 		msg:    msg
 		attrs:  attrs

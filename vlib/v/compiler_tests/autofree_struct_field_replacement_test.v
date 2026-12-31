@@ -1,9 +1,6 @@
-import arrays.parallel
 import os
 
-const autofree_struct_field_replacement_source = r"import os
-
-struct Child {
+const autofree_struct_field_replacement_source = r"struct Child {
 mut:
 	s string
 	a []string
@@ -76,7 +73,7 @@ fn repeated_replace(n int) {
 }
 
 fn main() {
-	n := os.args.len + 5
+	n := arguments().len + 5
 	c := local_replace(n)
 	assert c.s.len == n && c.s[0] == `y`
 	assert c.a.len == 1 && c.a[0].len == n && c.a[0][0] == `b`
@@ -103,10 +100,11 @@ fn test_autofree_struct_field_replacement_frees_previous_values() {
 				'none', '-d', 'trace_free', ...flags, ...mode, '-o', output, 'run', source]
 		}
 	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
-	for i, out in results {
+	mut jobs := []thread os.Result{cap: commands.len}
+	for command in commands {
+		jobs << spawn os.exec(command)
+	}
+	for i, out in jobs.wait() {
 		assert out.exit_code == 0, '${commands[i]}: ${out.output}'
 		assert out.output.contains('\nok\n'), '${commands[i]}: ${out.output}'
 		for region, expected in {

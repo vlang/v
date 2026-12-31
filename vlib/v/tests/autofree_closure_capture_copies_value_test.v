@@ -282,3 +282,31 @@ fn test_manualfree_capture_keeps_the_explicit_transfer() {
 	f := manual_capture(&clones)
 	assert f() == 0
 }
+
+// The state of a lifetime can get memory that was released with data in it. That data is
+// not an older state, so nothing in it may be freed.
+fn test_new_lifetime_ignores_the_old_content_of_its_memory() {
+	mut lifetimes := []closure.Lifetime{}
+	for _ in 0 .. 4 {
+		mut blocks := []voidptr{}
+		for i in 0 .. 400 {
+			size := 48 + (i % 20) * 16
+			block := unsafe { malloc(size) }
+			// Different words: an array whose `data` and `offset` are equal frees nothing.
+			for j in 0 .. size / 8 {
+				unsafe {
+					(&u64(block))[j] = u64(j + 1) << 32
+				}
+			}
+			blocks << block
+		}
+		for block in blocks {
+			unsafe { free(block) }
+		}
+		lifetimes << closure.new_lifetime()
+	}
+	assert lifetimes.len == 4
+	for mut lifetime in lifetimes {
+		lifetime.dispose()!
+	}
+}

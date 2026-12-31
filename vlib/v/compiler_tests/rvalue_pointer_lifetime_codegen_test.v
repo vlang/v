@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_addressed_slice_rvalue_lives_through_clone_call() {
-	dir := os.join_path(os.vtmp_dir(), 'v_rvalue_pointer_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_rvalue_pointer')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

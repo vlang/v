@@ -11,8 +11,37 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 	}
 	left_id := g.a.child(node, 0)
 	right_id := g.a.child(node, 1)
-	if g.contains_value_branch(left_id) || g.contains_value_branch(right_id) {
+	// A getter can change the other operand.
+	if g.contains_value_branch(left_id) || g.contains_value_branch(right_id)
+		|| (g.overloads['[]'] && !g.assertion_operand_constant(left_id)
+			&& !g.assertion_operand_constant(right_id) && g.has_index(id)) {
 		return g.expression(id, mut state)
+	}
+	if !g.assertion_operand_constant(left_id) && g.builds_container(right_id)
+		&& g.can_change(right_id) {
+		if g.in_contract || !g.is_array_length_argument(g.unparenthesized(left_id), state) {
+			return g.expression(id, mut state)
+		}
+		operand := g.a.node(g.unparenthesized(right_id))
+		match g.literal_length_capture(operand, state) {
+			.unknown { return g.expression(id, mut state) }
+			.before_rhs {} // Use the ordinary assertion captures below.
+			.after_rhs {
+				right := g.assertion_operand(right_id, mut state)!
+				left := g.assertion_operand(left_id, mut state)!
+				return g.binary(node, node.op, left, g.stored_value(right), mut state)
+			}
+			.before_index {
+				// The literal is already in a temporary when C snapshots the
+				// length. The pop in the index cannot change that temporary.
+				array := g.expression(g.a.child(operand, 0), mut state)!
+				left := g.assertion_operand(left_id, mut state)!
+				key := g.expression(g.a.child(operand, 1), mut state)!
+				index := g.check_index_value(operand, key, array.length, true, mut state)!
+				right := g.read_element(operand, array, index)
+				return g.binary(node, node.op, left, g.stored_value(right), mut state)
+			}
+		}
 	}
 	left_node := g.a.node(left_id)
 	right_node := g.a.node(right_id)
@@ -22,14 +51,16 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 	}
 	for index, literal in [left_id, right_id] {
 		if !g.is_wide_literal(literal) { continue }
-		// The other operand is captured in its storage type, which is also the
-		// type of the literal.
-		captured := g.stored_value(g.expression(g.a.child(node, 1 - index), mut state)!)
-		value := g.wide_literal(literal, captured.typ) or { break }
+		// Capture once in the operand's storage type before comparison conversions.
+		operand := g.a.child(node, 1 - index)
+		captured := g.stored_value(g.assertion_operand(operand, mut state)!)
+		value, converted := g.wide_operands(node, literal, operand, captured, state) or {
+			g.expression(literal, mut state)!, captured
+		}
 		return if index == 0 {
-			g.binary(node, node.op, value, captured, mut state)
+			g.binary(node, node.op, value, converted, mut state)
 		} else {
-			g.binary(node, node.op, captured, value, mut state)
+			g.binary(node, node.op, converted, value, mut state)
 		}
 	}
 	if (left_node.kind == .enum_val && g.assertion_operand_pure(right_id))
@@ -51,6 +82,69 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 	}
 	if right_capture { right = g.stored_value(right) }
 	return g.binary(node, node.op, left, right, mut state)
+}
+
+enum LengthCapture {
+	unknown
+	before_rhs
+	after_rhs
+	before_index
+}
+
+// Dynamic literal elements with calls run in separate statements before
+// assertion captures. A fixed initializer and the index stay inline.
+fn (g &Generator) literal_length_capture(operand &flat.Node, state State) LengthCapture {
+	mut pop_index := false
+	source := if operand.kind == .index && operand.value == '' && operand.op == .none
+		&& operand.children_count == 2 {
+		key := g.a.child(operand, 1)
+		pop_index = g.is_local_int_pop(g.a.node(g.unparenthesized(key)), state)
+		if !pop_index && !g.is_plain_array_index(key, state) { return .unknown }
+		g.a.child(operand, 0)
+	} else if operand.kind == .selector && operand.value == 'len' && operand.children_count == 1 {
+		g.a.child(operand, 0)
+	} else if operand.kind == .call && operand.children_count == 1 {
+		method := g.a.child_node(operand, 0)
+		if method.kind != .selector || method.children_count != 1
+			|| method.value !in ['first', 'last'] || g.array_overrides_method(method.value) {
+			return .unknown
+		}
+		g.a.child(method, 0)
+	} else {
+		return .unknown
+	}
+	literal := g.a.node(g.unparenthesized(source))
+	if literal.kind != .array_literal || literal.children_count == 0 { return .unknown }
+	// C can evaluate fixed initializer elements in either order. Require
+	// one pop, literal integers for the remaining elements and a literal key.
+	fixed := literal.typ != 0
+	if fixed && (operand.kind != .index || fixed_literal_element(literal) != 'int'
+		|| g.a.child_node(operand, 1).kind != .int_literal) {
+		return .unknown
+	}
+	mut pops := 0
+	for item in g.a.children_of(literal) {
+		child := g.a.node(g.unparenthesized(item))
+		if child.kind == .int_literal { continue }
+		if fixed || pop_index {
+			if !g.is_local_int_pop(child, state) { return .unknown }
+			pops++
+		} else if g.is_local_array_pop(child, state) {
+			pops++
+		} else if !g.is_plain_array_index(item, state) {
+			return .unknown
+		}
+	}
+	if fixed { return if pops == 1 { .before_rhs } else { .unknown } }
+	if pop_index { return if pops == 0 { .before_rhs } else { .before_index } }
+	return if pops > 0 { .after_rhs } else { .unknown }
+}
+
+fn (g &Generator) is_local_int_pop(node &flat.Node, state State) bool {
+	if !g.is_local_array_pop(node, state) { return false }
+	method := g.a.child_node(node, 0)
+	owner := g.a.node(g.unparenthesized(g.a.child(method, 0)))
+	return state.bindings[owner.value].value.element_type == .integer
 }
 
 // A named constant can give an arithmetic expression a different inferred

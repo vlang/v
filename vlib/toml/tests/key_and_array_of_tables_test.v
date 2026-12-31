@@ -47,6 +47,42 @@ fn test_parse_dotted_key() {
 	}
 }
 
+fn test_quoted_brackets_are_part_of_the_key() ! {
+	doc := toml.parse_text('[t]\nlist = [1, 2]\n"list[0]" = 5\n"a.b[1]" = [7, 8]\n"it\'s[0]" = 9')!
+	assert doc.value('t.list[0]').int() == 1
+	assert doc.value('t."list[0]"').int() == 5
+	assert doc.value_opt("t.'a.b[1]'[0]")!.int() == 7
+	table := doc.value('t')
+	assert table.value("'list[0]'").int() == 5
+	assert table.value_opt('"a.b[1]"[1]')!.int() == 8
+	assert table.value('"it\'s[0]"').int() == 9
+	assert table.value('"list[1]"') is toml.Null
+	assert toml.parse_dotted_key('t."a.b[1]"[0]')! == ['t', 'a.b[1]', '[0]']
+}
+
+fn test_bare_key_numeric_suffixes() ! {
+	for key in ['_1', '_01', '_2024', '_1st', '_1_2', '--1', '--123abc', '_1e-2'] {
+		doc := toml.parse_text('${key} = 42')!
+		assert doc.value(key).int() == 42, key
+	}
+	assert toml.parse_text('_1.2 = 3')!.value('_1.2').int() == 3
+	for input in ['_+1 = 1', '_1e+2 = 1', 'value = _1'] {
+		if _ := toml.parse_text(input) {
+			assert false, input
+		}
+	}
+}
+
+fn test_boolean_names_in_tables() ! {
+	for space in ['', ' ', '  ', '\t'] {
+		doc := toml.parse_text('a = { true${space}=false, false${space}=true }\n[[b]]\nfalse${space}=true\ntrue${space}=false')!
+		for table in ['a', 'b[0]'] {
+			assert doc.value_opt('${table}.true')! == toml.Any(false)
+			assert doc.value_opt('${table}.false')! == toml.Any(true)
+		}
+	}
+}
+
 fn test_spaced_keys() {
 	str_value := 'V rocks!'
 
@@ -430,5 +466,5 @@ q = "2"
 ')!
 
 	toml_json := to.json(toml_doc)
-	assert toml_json == '{ "a": [ { "n": "x", "b"c": [ { "p": "1", "d": { "q": "2" } } ] } ] }'
+	assert toml_json == '{ "a": [ { "n": "x", "b\\"c": [ { "p": "1", "d": { "q": "2" } } ] } ] }'
 }

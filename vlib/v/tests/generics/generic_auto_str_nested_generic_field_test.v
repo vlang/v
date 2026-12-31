@@ -326,7 +326,7 @@ fn test_generic_struct_to_string_with_reference_values() {
 	})
 	assert list.array()[0].n == 5
 	assert '${list}' == 'RefList[&ReferencedValue]{
-    node: &Option(RefNode[&ReferencedValue]{
+    node: Option(&RefNode[&ReferencedValue]{
         value: &ReferencedValue{
             n: 5
         }

@@ -1,6 +1,17 @@
 check-md is a tool to check the passed markdown files for correct ```v ```
 code blocks and other style violations like too long lines/links etc...
 
+`v check-md` checks examples when the fence language is exactly `v`.
+A closing fence needs at least as many backticks as the opening fence and no trailing text.
+The `badsyntax`, `play`, `play-test` and `mod` keywords alone do not request formatting checks.
+
+Unreadable input files make the check fail. Line limits count Unicode code points.
+`-fix` preserves the opening fence's line ending in the example and keeps the final newline
+if present.
+
+For heading anchors, `v check-md` uses the visible text of inline links.
+Repeated headings get numeric suffixes, as in `#usage`, `#usage-1` and `#usage-2`.
+
 Usage:
 	v check-md [flags] <...files> - Check the given .md files.
 	v check-md [flags] <...dirs>  - Check *all* files in the given directories.

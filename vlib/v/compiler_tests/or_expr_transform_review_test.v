@@ -1,66 +1,42 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-fn or_review_gen_c(name string, cases map[string]string) string {
+const or_review_root = testdir.create('v_or_review') or { panic(err) }
+
+fn testsuite_end() {
+	os.rmdir_all(or_review_root) or {}
+}
+
+// Build on first use so either test can inspect the executable's generated C on its own.
+fn or_review_build(runtime_cases map[string]OrReviewFixture) !string {
+	bin_path := os.join_path(or_review_root, 'program') + $if windows { '.exe' } $else { '' }
+	if os.is_file(bin_path) {
+		return bin_path
+	}
+	mut cases := or_review_codegen_cases()
+	for fixture, case in runtime_cases {
+		cases[fixture] = case.source
+	}
 	mut fixtures := []string{cap: cases.len}
 	mut calls := []string{cap: cases.len}
 	for fixture, source in cases {
 		fixtures << source.replace_once('fn main()', 'fn ${fixture}()')
-		calls << '${fixture}()'
-	}
-	src := '${fixtures.join('\n')}\nfn main() {\n\t${calls.join('\n\t')}\n}\n'
-	dir := os.join_path(os.vtmp_dir(), 'v_or_review_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	base := os.join_path(dir, 'v_${name}')
-	src_path := base + '.v'
-	os.write_file(src_path, src) or { panic(err) }
-	c_path := base + '.c'
-	// Some fixtures count calls through global variables.
-	compile := os.exec([@VEXE, '-enable-globals', src_path, '-b', 'c', '-o', c_path])
-	assert compile.exit_code == 0, '${name}: compile failed\n${compile.output}'
-	assert os.exists(c_path), '${name}: missing generated C'
-	return os.read_file(c_path) or { panic(err) }
-}
-
-fn or_review_compile_fixture(dir string, name string, src string) string {
-	bin_path := os.join_path(dir, 'v_${name}')
-	src_path := bin_path + '.v'
-	os.write_file(src_path, src) or { panic(err) }
-	compile := os.exec([@VEXE, '-enable-globals', src_path, '-b', 'c', '-o', bin_path])
-	assert compile.exit_code == 0, '${name}: compile failed\n${compile.output}'
-	return bin_path
-}
-
-fn or_review_run_batch(name string, cases map[string]OrReviewFixture) string {
-	dir := os.join_path(os.vtmp_dir(), 'v_or_review_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
-	defer { os.rmdir_all(dir) or {} }
-	mut fixtures := []string{cap: cases.len}
-	mut calls := []string{cap: cases.len}
-	for fixture, case in cases {
-		fixtures << case.source.replace_once('fn main()', 'fn ${fixture}()')
 		calls << "\t\t'${fixture}' { ${fixture}() }"
 	}
-	src := "import os
-
-${fixtures.join('\n')}
+	src := "${fixtures.join('\n')}
 fn main() {
-	match os.args[1] {
+	match arguments()[1] {
 ${calls.join('\n')}
 		else { panic('unknown fixture') }
 	}
 }
 "
-	bin_path := or_review_compile_fixture(dir, name, src)
-	for fixture, case in cases {
-		run := os.exec([bin_path, fixture])
-		assert run.exit_code == 0, '${fixture}: run failed\n${run.output}'
-		assert run.output.trim_space() == case.expected, '${fixture}: unexpected output\n${run.output}'
-	}
-	return os.read_file(bin_path + '.c') or { panic(err) }
+	src_path := os.join_path(or_review_root, 'main.v')
+	os.write_file(src_path, src)!
+	// Some fixtures count calls through global variables.
+	compile := os.exec([@VEXE, '-enable-globals', src_path, '-b', 'c', '-o', bin_path])
+	assert compile.exit_code == 0, compile.output
+	return bin_path
 }
 
 fn or_review_c_body(c_source string, signature_prefix string) string {
@@ -85,8 +61,7 @@ struct OrReviewFixture {
 }
 
 fn or_review_check_rejections(cases map[string]OrReviewFixture) {
-	dir := os.join_path(os.vtmp_dir(), 'v_or_review_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
+	dir := testdir.create('v_or_review') or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	mut imports := []string{cap: cases.len}
 	for name, case in cases {
@@ -115,13 +90,20 @@ fn or_review_check_rejections(cases map[string]OrReviewFixture) {
 	}
 }
 
-fn test_or_review_codegen_fixtures() {
-	c_source := or_review_gen_c('or_review_codegen', {
-		'channel_receive_or_source_once':   '__global calls int\n\nfn next_channel() chan int {\n\tcalls++\n\tch := chan int{}\n\tch.close()\n\treturn ch\n}\n\nfn main() {\n\tx := (<-next_channel()) or {\n\t\tprintln(err.msg())\n\t\t-1\n\t}\n\tprintln(int_str(x))\n}\n'
+fn or_review_codegen_cases() map[string]string {
+	return {
+		'channel_receive_or_source_once':   '__global channel_calls int\n\nfn next_channel() chan int {\n\tchannel_calls++\n\tch := chan int{}\n\tch.close()\n\treturn ch\n}\n\nfn main() {\n\tx := (<-next_channel()) or {\n\t\tprintln(err.msg())\n\t\t-1\n\t}\n\tprintln(int_str(x))\n}\n'
 		'default_free_without_user_method': 'struct H {}\n\nfn main() {\n\tmut h := H{}\n\th.free()\n\tprintln("ok")\n}\n'
 		'backed_enum_map_key_size':         'enum Wide as u64 {\n\ta = 1\n\tb = 2\n}\n\nfn main() {\n\tmut m := map[Wide]int{}\n\tm[.a] = 3\n\tm[.b] = 4\n\tm.delete(.a)\n\tprintln(int_str(m[.b] or { 0 }))\n}\n'
 		'pointer_channel_try_receiver':     'fn push(ch &chan int) bool {\n\treturn ch.try_push(7) == .success\n}\n\nfn pop(ch &chan int, out &int) bool {\n\treturn ch.try_pop(mut *out) == .success\n}\n\nfn main() {\n\tch := chan int{cap: 1}\n\tmut out := 0\n\tprintln(push(&ch))\n\tprintln(pop(&ch, &out))\n\tprintln(int_str(out))\n}\n'
-	})
+	}
+}
+
+fn test_or_review_codegen_fixtures() {
+	bin_path := or_review_build(or_review_runtime_cases())!
+	c_path := bin_path + '.c'
+	assert os.exists(c_path), 'missing generated C'
+	c_source := os.read_file(c_path)!
 	receive_body := or_review_c_body(c_source, 'void channel_receive_or_source_once(')
 	assert receive_body.count('next_channel()') == 1, 'side-effectful channel source was not stabilized'
 	assert receive_body.contains('sync__Channel* __chan_src_'), 'missing channel source temp'
@@ -142,8 +124,8 @@ fn test_or_review_codegen_fixtures() {
 	assert pop_body.contains('sync__Channel__try_pop(*(ch),'), 'try_pop on pointer channel receiver does not dereference the channel handle'
 }
 
-fn test_or_review_runtime_fixtures() {
-	c_source := or_review_run_batch('or_review_runtime', {
+fn or_review_runtime_cases() map[string]OrReviewFixture {
+	return {
 		'array_optional_element_fallback_run':      OrReviewFixture{
 			source:   'fn main() {\n\terr := 7\n\tmut arr := []?int{}\n\tarr << none\n\tarr << 5\n\tmissing := arr[0] or { err }\n\tpresent := arr[1] or { -1 }\n\tprintln(int_str(missing))\n\tprintln(int_str(present))\n}\n'
 			expected: '7\n5'
@@ -238,7 +220,18 @@ fn main() {
 			source:   'struct Box[T] {\n\tvalue T\n}\n\nfn make_map() ?map[string]Box[int] {\n\treturn {"answer": Box[int]{value: 42}}\n}\n\nfn main() {\n\titems := make_map() or { map[string]Box[int]{} }\n\tprintln(int_str(items["answer"].value))\n}\n'
 			expected: '42'
 		}
-	})
+	}
+}
+
+fn test_or_review_runtime_fixtures() {
+	cases := or_review_runtime_cases()
+	bin_path := or_review_build(cases)!
+	for fixture, case in cases {
+		run := os.exec([bin_path, fixture])
+		assert run.exit_code == 0, '${fixture}: run failed\n${run.output}'
+		assert run.output.trim_space() == case.expected, '${fixture}: unexpected output\n${run.output}'
+	}
+	c_source := os.read_file(bin_path + '.c')!
 	array_body := or_review_c_body(c_source, 'void array_optional_element_fallback_run(')
 	assert array_body.contains('__Vo_i64 __arr_opt_'), 'missing loaded optional temp'
 	assert array_body.contains('i64 err = 7;'), 'explicit outer err was not preserved'
