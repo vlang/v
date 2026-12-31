@@ -17389,6 +17389,13 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	if tc.autofree_mode {
 		if sum_payload := tc.ownership_sum_constructor_payload(rhs_id) {
 			payload_name := tc.ownership_expr_ident_name(sum_payload)
+			// `m[k] = Sum(p)`, `a[i] = Sum(p)` and `x.f = Sum(p)` copy a parameter or a part of it,
+			// because the caller still frees it.
+			innermost := tc.ownership_innermost_sum_payload(rhs_id) or { sum_payload }
+			if tc.ownership_copies_stored_parameter(lhs_name, innermost) {
+				tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
+				return
+			}
 			if payload_name.len > 0 && tc.ownership_mark_autofree_local_copy(lhs_name, payload_name,
 				sum_payload, lhs_type, assign_id) {
 				// The sum constructor is lowered from the cast, which takes the copy.
@@ -19737,8 +19744,8 @@ fn (mut tc TypeChecker) ownership_mark_sum_literal_payload(target_name string, p
 	if tc.autofree_mode {
 		literal := tc.ownership_innermost_sum_payload(payload) or { payload }
 		// The caller still owns a by-value parameter, so a field or an element gets a copy.
-		if target_name.contains_any('.[') && tc.ownership_expr_is_value_param(literal)
-			&& tc.ownership_clone_autofree_aggregate_alias(literal, tc.resolve_type(literal), true) {
+		if target_name.contains_any('.[')
+			&& tc.ownership_copies_stored_parameter(target_name, literal) {
 			return
 		}
 		tc.ownership_mark_aggregate_literal_storage(target_name, literal, pos, clear_unowned)
@@ -27999,6 +28006,27 @@ fn (mut tc TypeChecker) ownership_clone_heap_update_base(id flat.NodeId) {
 	mut st := tc.ownership_state()
 	st.borrowed_projection_actions[int(id)] = .clone_value
 	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+}
+
+// ownership_copies_stored_parameter copies the by-value parameter `id`, or its field or element,
+// that is stored in `target_name`: a field, an element or a global.
+fn (mut tc TypeChecker) ownership_copies_stored_parameter(target_name string, id flat.NodeId) bool {
+	if tc.ownership_clone_value_param_field_store(target_name, id) {
+		return true
+	}
+	if !tc.valid_node_id(id) || tc.unsafe_depth > 0 || tc.ownership_cur_fn_is_manualfree()
+		|| (!target_name.contains_any('.[')
+			&& !tc.ownership_autofree_name_outlives_fn(target_name)) {
+		return false
+	}
+	if tc.a.node(id).kind == .index && !tc.ownership_expr_is_owned_string_range(id) {
+		return tc.ownership_autofree_clone_elem_copy(id, tc.ownership_expr_ident_name(id))
+	}
+	if tc.a.node(id).kind == .or_expr {
+		return tc.ownership_autofree_element_clone(id, id) != none
+	}
+	return tc.ownership_expr_is_value_param(id)
+		&& tc.ownership_clone_autofree_aggregate_alias(id, tc.resolve_type(id), true)
 }
 
 // ownership_clone_value_param_field_store makes `x.f = param.g` (or a store in a
