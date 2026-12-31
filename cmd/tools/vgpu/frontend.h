@@ -1168,7 +1168,8 @@ GPU uint field_default(Input b, uint i, uint type) {
     if (type == Rune && b.tokens[i].kind == RuneLit) return i+1;
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
     if (signed_type(type) || unsigned_type(type)) {
-        if (b.tokens[i].kind == Name) return i+1;
+        if (b.tokens[i].kind == Name)
+            return b.tokens[i+1].kind == '.' && b.tokens[i+2].kind == Name ? i+3 : i+1;
         if (!unsigned_type(type) && b.tokens[i].kind == '-') i++;
         if (b.tokens[i].kind == Number) {
             // Literal products such as the default compiler thread stack size.

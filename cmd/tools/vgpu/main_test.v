@@ -4058,9 +4058,14 @@ fn test_metal_flat_ids_and_probe_storage() ! {
 		start := flat.index('pub type NodeId =') or { return error('missing NodeId') }
 		end := flat.index('const parent_page_size') or { return error('missing empty_node') }
 		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat\n' + flat[start..end] +
-			source_block(flat, 'pub struct TextProbeCache {')!)!
+			source_block(flat, 'pub struct TextProbeCache {')! + '\npub const count = 42\nconst hidden = 12\n')!
 		os.write_file(os.join_path(dir, 'main.v'), "module main
 import flat
+
+struct Context {
+	expected_expr_node flat.NodeId = flat.empty_node
+	n int = flat.count
+}
 
 fn advance(id flat.NodeId) flat.NodeId {
 	return flat.NodeId(int(id) + 1)
@@ -4071,6 +4076,9 @@ fn main() {
 	println(cache.values[4095].len)
 	check_storage()
 	println(int(flat.empty_node))
+	ctx := Context{}
+	println(int(ctx.expected_expr_node))
+	println(ctx.n)
 	mut nodes := []flat.NodeId{}
 	nodes << advance(flat.empty_node)
 	println(int(nodes[0]))
@@ -4105,7 +4113,12 @@ fn check_storage() {
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '0\n0\ntrue\ncached\n65535\n0\n-1\n0\n0\n4294967295'
+		assert run.output.trim_space() == '0\n0\ntrue\ncached\n65535\n0\n-1\n-1\n42\n0\n0\n4294967295'
+		for invalid in ['flat.hidden', 'flat.empty_node', 'missing.count'] {
+			os.write_file(os.join_path(dir, 'main.v'), 'module main\nimport flat\nstruct Context { n int = ${invalid} }\nfn main() { ctx := Context{} println(ctx.n) }')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled int default ${invalid}'
+		}
 	}
 }
 

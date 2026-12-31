@@ -281,12 +281,13 @@ build defines. Use explicit input files when other build selectors are needed.
   In other files use `unsafe { nil }`. V fields can store `&string` and `&voidptr` as distinct
   pointer types. A sum type field can default to a constant of the same type declared in
   the same module, including a conversion such as `const empty = types.Type(types.void_)`.
-  Integer fields accept a constant of the same type from the same module as a default.
+  Integer fields accept local or imported constants of the same type as defaults,
+  including aliases such as `expected_expr_node flat.NodeId = flat.empty_node`.
   Floating-point fields accept decimal literals, including negative values. Callback fields
   accept local or imported functions with matching signatures as defaults.
   Field defaults may call a zero-argument function in the same or an imported module.
   A reference default such as `memo &Memo = &Memo{}` allocates a new record per instance.
-  Integer defaults may name a local `int` constant or multiply integer literals.
+  An `int` default can also multiply integer literals.
   A struct may embed one leading local struct. Its fields support initialization and read
   access through the outer struct. Use the embedded name to call its methods, for example
   `info.FileMode.bitmask()`.
