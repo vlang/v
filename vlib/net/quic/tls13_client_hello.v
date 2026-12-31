@@ -6,6 +6,7 @@ const ext_server_name = u16(0)
 const ext_supported_groups = u16(10)
 const ext_signature_algorithms = u16(13)
 const ext_supported_versions = u16(43)
+const ext_pre_shared_key = u16(41)
 const ext_key_share = u16(51)
 // RFC 8446 §4.2.3 -- IANA TLS ExtensionType registry value 50, confirmed
 // directly. Distinct from `signature_algorithms`: when present, THIS
@@ -697,6 +698,9 @@ pub:
 // other than 0x0303 (§4.2.2). That check comes before the session ID and compression
 // rules, which hold for TLS 1.3 only; a compression list other than [0] is an
 // illegal_parameter alert.
+//
+// A pre_shared_key extension anywhere but last is an illegal_parameter alert, checked after the
+// rules above (RFC 9846 §4.3.11).
 pub fn parse_client_hello(body []u8) !ParsedClientHello {
 	if body.len < 2 + 32 + 1 {
 		return error('quic: truncated ClientHello: need at least 35 bytes for the fixed prefix, have ${body.len}')
@@ -780,6 +784,14 @@ pub fn parse_client_hello(body []u8) !ParsedClientHello {
 	// RFC 9846 §4.2.2: for a TLS 1.3 ClientHello this list is exactly one byte, zero.
 	if !compression_is_null {
 		return handshake_error(.illegal_parameter, 'quic: ClientHello legacy_compression_methods must be exactly [0]')
+	}
+
+	// RFC 9846 §4.3.11: pre_shared_key "MUST be the last extension in the ClientHello", and a
+	// server MUST check this and fail the handshake with an illegal_parameter alert.
+	for i, ext in extensions {
+		if ext.typ == ext_pre_shared_key && i != extensions.len - 1 {
+			return handshake_error(.illegal_parameter, 'quic: ClientHello pre_shared_key must be the last extension')
+		}
 	}
 
 	return ParsedClientHello{

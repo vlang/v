@@ -1810,6 +1810,15 @@ fn server_handshake_test_exit_rows() ![]ClientHelloExit {
 	long_extension := [u8(0), 0, 0, 5, 1]
 	// supported_versions that offers TLS 1.2 only.
 	only_tls12 := [u8(0), 43, 0, 3, 2, 3, 3]
+	// pre_shared_key (41) with a 1-byte identity and one 32-byte binder, placed first and before an
+	// unknown extension.
+	psk := server_handshake_test_psk()!
+	unknown := [u8(0xfe), 0, 0, 0]
+	mut psk_first_block := psk.clone()
+	psk_first_block << versions
+	mut psk_middle_block := versions.clone()
+	psk_middle_block << psk
+	psk_middle_block << unknown
 	// supported_versions lists of two and of three versions, none of them TLS 1.3.
 	two_without := [u8(0), 43, 0, 5, 4, 3, 3, 3, 2]
 	three_without := [u8(0), 43, 0, 7, 6, 3, 3, 3, 2, 3, 1]
@@ -1849,6 +1858,8 @@ fn server_handshake_test_exit_rows() ![]ClientHelloExit {
 		ClientHelloExit{'E15', 'a compression list of one other method', body_of(after_of([]u8{}, [u8(1)], good)), illegal},
 		ClientHelloExit{'E15', 'a compression list of two methods', body_of(two_methods), illegal},
 		ClientHelloExit{'E15', 'an empty compression list', body_of(after_of([]u8{}, []u8{}, good)), illegal},
+		ClientHelloExit{'E16', 'pre_shared_key first', body_of(after_of([]u8{}, [u8(0)], server_handshake_test_exit_block(psk_first_block))), illegal},
+		ClientHelloExit{'E16', 'pre_shared_key before another extension', body_of(after_of([]u8{}, [u8(0)], server_handshake_test_exit_block(psk_middle_block))), illegal},
 	]
 	// A session ID of the shortest, a middle and the longest length the vector allows.
 	for length in [1, 16, 32] {
@@ -2145,5 +2156,85 @@ fn test_parse_client_hello_accepts_tls_1_3_among_other_versions() {
 			assert false, 'list ${list}: ${err.msg()}'
 			continue
 		}
+	}
+}
+
+// server_handshake_test_psk is a pre_shared_key extension with one identity and one binder.
+fn server_handshake_test_psk() ![]u8 {
+	mut data := [u8(0), 7, 0, 1, 0x61, 0, 0, 0, 0, 0, 33, 32]
+	data << []u8{len: 32}
+	return encode_extension(u16(41), data)!
+}
+
+fn test_parse_client_hello_accepts_pre_shared_key_as_the_last_extension() {
+	mut block := encode_supported_versions_extension()!
+	block << server_handshake_test_psk()!
+	body := server_handshake_test_exit_body(server_handshake_test_exit_after([]u8{}, [u8(0)],
+		server_handshake_test_exit_block(block)))
+	parsed := parse_client_hello(body)!
+	assert parsed.extensions.len == 2
+	assert parsed.extensions[1].typ == ext_pre_shared_key
+}
+
+fn test_parse_client_hello_reports_the_version_before_the_pre_shared_key_position() {
+	only_tls12 := [u8(0), 43, 0, 3, 2, 3, 3]
+	mut block := server_handshake_test_psk()!
+	block << only_tls12
+	body := server_handshake_test_exit_body(server_handshake_test_exit_after([]u8{}, [u8(0)],
+		server_handshake_test_exit_block(block)))
+	parse_client_hello(body) or {
+		assert err.code() == int(tls_alert_to_quic_error(.protocol_version)), err.msg()
+		return
+	}
+	assert false, 'expected a ClientHello without TLS 1.3 to be refused'
+}
+
+fn test_parse_client_hello_checks_the_pre_shared_key_position_after_the_earlier_rules() ! {
+	psk := server_handshake_test_psk()!
+	mut psk_first := psk.clone()
+	psk_first << encode_supported_versions_extension()!
+	rows := [
+		[u8(1), 2, 3].clone(),
+		[]u8{},
+	]
+	compressions := [[u8(0)], [u8(1)]]
+	wants := ['legacy_session_id', 'legacy_compression_methods']
+	for i, session_id in rows {
+		body := server_handshake_test_exit_body(server_handshake_test_exit_after(session_id,
+			compressions[i], server_handshake_test_exit_block(psk_first)))
+		parse_client_hello(body) or {
+			assert err.msg().contains(wants[i]), 'row ${i}: ${err.msg()}'
+			continue
+		}
+		assert false, 'row ${i}: expected a refusal'
+	}
+}
+
+fn test_parse_client_hello_refuses_pre_shared_key_at_every_position_but_the_last() ! {
+	psk := server_handshake_test_psk()!
+	mut others := [encode_supported_versions_extension()!]
+	for j in 0 .. 15 {
+		others << encode_extension(u16(0xfe00 + j), [u8(j)])!
+	}
+	for position in 0 .. others.len + 1 {
+		mut block := []u8{}
+		for k, other in others {
+			if k == position {
+				block << psk
+			}
+			block << other
+		}
+		if position == others.len {
+			block << psk
+		}
+		body := server_handshake_test_exit_body(server_handshake_test_exit_after([]u8{},
+			[u8(0)], server_handshake_test_exit_block(block)))
+		parsed := parse_client_hello(body) or {
+			assert position != others.len, 'position ${position}: ${err.msg()}'
+			assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter)), 'position ${position}: ${err.msg()}'
+			continue
+		}
+		assert position == others.len, 'position ${position} was accepted'
+		assert parsed.extensions.len == others.len + 1
 	}
 }
