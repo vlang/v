@@ -647,7 +647,7 @@ GPU uint map_key(Input b, uint type) {
 GPU bool map_pointer(uint type) { return type >= MapPointer && type < NamedPointer; }
 GPU uint map_pointee(uint type) { return MapBase + (type - MapPointer); }
 GPU bool map_type(uint type) { return type >= MapBase && type < AliasBase; }
-GPU uint map_value(Input b, uint type) {
+GPU_NOINLINE uint map_value(Input b, uint type) {
     if (!map_type(type)) return Void;
     if (type >= I32Map && type < I32MapEnd) {
         if (type < I32NestedMap) return type - I32Map;
@@ -1411,7 +1411,7 @@ GPU_NOINLINE uint field_default(Input b, uint i, uint type) {
 
 // A generic's parameter name follows the opening bracket. Its template
 // keeps TypeParam in the signature until an explicit call supplies a type.
-GPU uint signature_type(Input b, LOCAL uint &i, Function f) {
+GPU_NOINLINE uint signature_type(Input b, LOCAL uint &i, Function f) {
     if (f.kind == SignalBinding && word(b, i, "SignalHandler"))
         return read_type(b, i, false, f.file);
     if (!f.external && word(b, i, "array")) {
