@@ -334,6 +334,107 @@ fn test_nil_resolver_and_oversized_buffer() ! {
 	}
 }
 
+// test_parallel_dag_waves verifies that independent ready passes run
+// concurrently instead of sequentially.
+fn test_parallel_dag_waves() ! {
+	mut backend := new_software_job_backend_v2()
+	backend.pass_delay_ms = 80
+	mut device := new_job_device_v2(backend)
+	meta := JobMetadataV2{
+		schema_version: job_metadata_v2_schema_version
+		name:           'parallel'
+		buffers:        [BufferSpec{ name: 'out', size: 8, usage: .storage }]
+		passes:         [
+			PassDescV2{
+				name:     'left'
+				entry:    'left'
+				bindings: [BindingDesc{ buffer: 'out', offset: 0, size: 8, access: 'write' }]
+				threads:  [1]
+			},
+			PassDescV2{
+				name:     'right'
+				entry:    'right'
+				bindings: [BindingDesc{ buffer: 'out', offset: 0, size: 8, access: 'write' }]
+				threads:  [1]
+			},
+		]
+	}
+	start := time.now()
+	result := device.run(meta, map[string][]u8{}, none)!
+	elapsed := time.since(start).milliseconds()
+	assert result.buffers['out'].len == 8
+	assert elapsed < 140, 'independent passes ran sequentially (${elapsed} ms)'
+}
+
+// test_batched_feedback_wave verifies that two independent paused passes
+// produce a single priority-ordered resolve_batch call.
+fn test_batched_feedback_wave() ! {
+	mut backend := new_software_job_backend_v2()
+	mut device := new_job_device_v2(backend)
+	paused_pass := fn (name string, priority int, buffer string) PassDescV2 {
+		return PassDescV2{
+			name:                  name
+			entry:                 name
+			bindings:              [BindingDesc{ buffer: buffer, offset: 0, size: 4, access: 'write' }]
+			required_capabilities: ['host_feedback']
+			threads:               [1]
+			priority:              priority
+		}
+	}
+	meta := JobMetadataV2{
+		schema_version: job_metadata_v2_schema_version
+		name:           'wave_feedback'
+		buffers:        [
+			BufferSpec{ name: 'low_buf', size: 4, usage: .storage },
+			BufferSpec{ name: 'high_buf', size: 4, usage: .storage },
+		]
+		passes:         [
+			paused_pass('low', 1, 'low_buf'),
+			paused_pass('high', 3, 'high_buf'),
+		]
+	}
+	resolver := WaveBatchResolver{ state: WaveBatchState{} }
+	result := device.run(meta, map[string][]u8{}, resolver)!
+	assert result.buffers['low_buf'] == [u8(1), 1, 1, 1]
+	assert result.buffers['high_buf'] == [u8(3), 3, 3, 3]
+	rlock resolver.state {
+		assert resolver.state.calls == 1
+		assert resolver.state.kinds == ['feedback', 'feedback']
+		assert resolver.state.priorities == [3, 1]
+	}
+}
+
+struct WaveBatchState {
+mut:
+	calls      int
+	kinds      []string
+	priorities []int
+}
+
+struct WaveBatchResolver {
+	state shared WaveBatchState
+}
+
+fn (r WaveBatchResolver) resolve(kind string, payload []u8) !JobInput {
+	return NullResolver{}.resolve(kind, payload)
+}
+
+fn (r WaveBatchResolver) resolve_batch(requests []HostRequestV2) !JobInputV2 {
+	lock r.state {
+		r.state.calls++
+		for request in requests {
+			r.state.kinds << request.kind
+			r.state.priorities << request.priority
+		}
+	}
+	return JobInputV2{
+		buffers: {
+			'low_buf':  [u8(1), 1, 1, 1]
+			'high_buf': [u8(3), 3, 3, 3]
+		}
+	}
+}
+
 // test_graph_topology covers Phase F DAG ordering, readiness frontier,
 // cycle detection and backend fence enforcement.
 fn test_graph_topology() ! {

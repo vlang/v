@@ -8,23 +8,37 @@ $if !vulkan ? {
 	// enabled.
 	pub struct VulkanJobBackend {
 	mut:
-		device   compute.Device
-		buffers  map[int]compute.Buffer
-		next_id  int
-		jobs     map[int]job.JobMetadata
-		next_job int
-		closed   bool
+		device       compute.Device
+		buffers      map[int]compute.Buffer
+		next_id      int
+		jobs         map[int]job.JobMetadata
+		next_job     int
+		closed       bool
+		textures     map[int]compute.Texture
+		samplers     map[int]compute.Sampler
+		uniforms     map[string][]u8
+		fences       map[string]bool
+		ring_offsets map[string]int
+		next_texture int
+		next_sampler int
 	}
 
 	// new_vulkan_job_backend returns a stub backend whose constructor
 	// succeeds so callers can probe support.
 	pub fn new_vulkan_job_backend() !&VulkanJobBackend {
 		return &VulkanJobBackend{
-			buffers:  map[int]compute.Buffer{}
-			next_id:  1
-			jobs:     map[int]job.JobMetadata{}
-			next_job: 1
-			closed:   false
+			buffers:      map[int]compute.Buffer{}
+			next_id:      1
+			jobs:         map[int]job.JobMetadata{}
+			next_job:     1
+			closed:       false
+			textures:     map[int]compute.Texture{}
+			samplers:     map[int]compute.Sampler{}
+			uniforms:     map[string][]u8{}
+			fences:       map[string]bool{}
+			ring_offsets: map[string]int{}
+			next_texture: 1
+			next_sampler: 1
 		}
 	}
 

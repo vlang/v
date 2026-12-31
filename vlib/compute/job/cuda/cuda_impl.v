@@ -9,22 +9,28 @@ $if cuda ? {
 	// an integer id.
 	pub struct CudaJobBackend {
 	mut:
-		buffers  map[int][]u8
-		next_id  int
-		jobs     map[int]job.JobMetadata
-		next_job int
-		closed   bool
+		buffers      map[int][]u8
+		next_id      int
+		jobs         map[int]job.JobMetadata
+		next_job     int
+		closed       bool
+		uniforms     map[string][]u8
+		fences       map[string]bool
+		ring_offsets map[string]int
 	}
 
 	// new_cuda_job_backend returns an empty CUDA job backend. No device
 	// probe is performed; availability is checked when a pass is launched.
 	pub fn new_cuda_job_backend() !&CudaJobBackend {
 		return &CudaJobBackend{
-			buffers:  map[int][]u8{}
-			next_id:  1
-			jobs:     map[int]job.JobMetadata{}
-			next_job: 1
-			closed:   false
+			buffers:      map[int][]u8{}
+			next_id:      1
+			jobs:         map[int]job.JobMetadata{}
+			next_job:     1
+			closed:       false
+			uniforms:     map[string][]u8{}
+			fences:       map[string]bool{}
+			ring_offsets: map[string]int{}
 		}
 	}
 

@@ -102,16 +102,22 @@ pub fn (mut b SoftwareJobBackendV2) set_uniform(name string, data []u8) ! {
 	b.uniforms[name] = data.clone()
 }
 
-// launch_pass forwards to the v1 simulation, optionally sleeping before the
-// first launch of each pass so async tests can observe non-blocking execution.
-pub fn (mut b SoftwareJobBackendV2) launch_pass(job_id int, pass_index int,
-	bindings []PassBinding, threads []u32) !JobStep {
+// pre_pass runs outside the device lock so independent passes can overlap.
+// When `pass_delay_ms` is positive, it sleeps before the first launch of each
+// pass so async and parallel-DAG tests can observe real overlap.
+pub fn (mut b SoftwareJobBackendV2) pre_pass(pass_index int) ! {
 	if b.pass_delay_ms > 0 {
-		key := '${job_id}:${pass_index}'
+		key := 'parallel:${pass_index}'
 		if key !in b.launched {
+			b.launched[key] = true
 			time.sleep(b.pass_delay_ms * time.millisecond)
 		}
 	}
+}
+
+// launch_pass forwards to the v1 simulation.
+pub fn (mut b SoftwareJobBackendV2) launch_pass(job_id int, pass_index int,
+	bindings []PassBinding, threads []u32) !JobStep {
 	return b.SoftwareJobBackend.launch_pass(job_id, pass_index, bindings, threads)
 }
 

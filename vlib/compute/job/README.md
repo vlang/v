@@ -67,30 +67,35 @@ The v2 layer is additive on top of the v1 contract: `JobMetadata`,
 - **A — resources:** `TextureSpec`, `SamplerSpec`, `UniformSpec`, and
   `ResourceBinding` are first-class in metadata and in `JobBackendV2`.
   `SoftwareJobBackendV2` stages RGBA8/RGBA32F/R32UINT textures, samplers,
-  uniforms, and pass fences in host memory. The Metal, CUDA, and Vulkan
-  backends implement `JobBackendV2` with explicit "not implemented" stubs
-  for v2 resource staging.
+  uniforms, and pass fences in host memory. The Vulkan backend stages
+  textures and samplers via `compute.Device`; Metal and CUDA track v2
+  fences, uniforms and ring offsets but report explicit "not implemented"
+  errors for texture/sampler staging.
 - **B — async & fences:** `JobDeviceV2.run_async` returns a `JobFuture`
   immediately without blocking the host thread. Callers wait on the whole
   job (`future.wait()`), a pass index (`wait_pass`), or a named fence
-  (`wait_fence`). Backends see explicit `set_fence`/`wait_fence` calls.
+  (`wait_fence`). Backends see explicit `set_fence`/`wait_fence` calls and
+  an optional `pre_pass` hook that runs outside the device lock.
 - **C — streaming:** `StreamSpec` declares ring-buffer slots, stride,
   and partial updates. `begin_session`/`submit_frame`/`end_session` reuse
   backend allocations across frames; `BufferSlice` writes only changed
   ranges, routed through the current ring slot.
 - **D — host feedback:** `HostRequestV2` carries priority, prefetch hints,
-  and the pass that needs the data. `ResolverV2` receives hints per
-  request; `BatchResolver.resolve_batch` handles a prioritized batch of
-  pending requests and can supply speculative `PrefetchEntry` writes.
+  and the pass that needs the data. Every dependency wave collects all
+  paused passes' requests into one priority-ordered batch for
+  `BatchResolver.resolve_batch`; `ResolverV2` receives hints per request,
+  and `JobInputV2` can supply speculative `PrefetchEntry` writes.
 - **E — text-rendering templates:** `sdf_generation_metadata`,
   `sdf_rasterization_metadata`, `GlyphAtlas` (shelf packing, blit,
   texture/sampler descriptors), and `TextSoftwareBackend` implement the
   shape -> atlas lookup -> SDF rasterize -> composite pipeline on host
   memory.
 - **F — topology & ergonomics:** `PassDescV2.depends_on` describes an
-  explicit DAG; `topological_pass_order` and `ready_after` validate and
-  schedule it. `text_pipeline_metadata` composes the four text passes
-  with shared atlas resources and optional streaming.
+  explicit DAG; `topological_pass_order` validates it (including cycles),
+  and `ready_after` computes the scheduling frontier. All ready passes in
+  a wave are launched concurrently and synchronized with backend fences
+  before dependents start. `text_pipeline_metadata` composes the four text
+  passes with shared atlas resources and optional streaming.
 
 ### CPU / GPU split for text rendering
 

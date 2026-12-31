@@ -46,13 +46,13 @@ pub fn (mut d JobDeviceV2) run(meta JobMetadataV2, inputs map[string][]u8,
 pub fn (mut d JobDeviceV2) run_async(meta JobMetadataV2, inputs map[string][]u8,
 	resolver ?Resolver) !JobFuture {
 	validate_job_metadata_v2(meta)!
-	order := topological_pass_order(meta)!
+	topological_pass_order(meta)!
 	future := new_job_future(meta.passes)
-	go run_v2_worker(d.backend, meta, order, inputs, resolver, future)
+	go run_v2_worker(d.backend, meta, inputs, resolver, future)
 	return *future
 }
 
-fn run_v2_worker(backend JobBackendV2, meta JobMetadataV2, order []int,
+fn run_v2_worker(backend JobBackendV2, meta JobMetadataV2,
 	inputs map[string][]u8, resolver ?Resolver, future &JobFuture) {
 	mut fut := *future
 	res := allocate_v2_resources(backend, meta, inputs) or {
@@ -62,7 +62,7 @@ fn run_v2_worker(backend JobBackendV2, meta JobMetadataV2, order []int,
 	defer {
 		release_v2_resources(backend, meta, res)
 	}
-	result := execute_v2_passes(backend, meta, order, res, resolver, map[string]int{}, future) or {
+	result := execute_v2_passes(backend, meta, res, resolver, map[string]int{}, future) or {
 		fut.fail(err.msg())
 		return
 	}
@@ -105,15 +105,15 @@ pub fn (mut d JobDeviceV2) submit_frame(mut session JobSession, frame FrameInput
 		ring_offsets[stream.buffer] = offset
 	}
 	session.frame++
-	go run_v2_session_worker(d.backend, session.meta, session.order, session.resources,
+	go run_v2_session_worker(d.backend, session.meta, session.resources,
 		resolver, ring_offsets, future)
 	return *future
 }
 
-fn run_v2_session_worker(backend JobBackendV2, meta JobMetadataV2, order []int,
+fn run_v2_session_worker(backend JobBackendV2, meta JobMetadataV2,
 	res V2Resources, resolver ?Resolver, ring_offsets map[string]int, future &JobFuture) {
 	mut fut := *future
-	result := execute_v2_passes(backend, meta, order, res, resolver, ring_offsets, future) or {
+	result := execute_v2_passes(backend, meta, res, resolver, ring_offsets, future) or {
 		fut.fail(err.msg())
 		return
 	}

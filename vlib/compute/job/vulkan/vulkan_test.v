@@ -60,7 +60,7 @@ fn test_real_launch_requires_vulkan() {
 }
 
 fn test_vulkan_v2_resource_stubs() {
-	backend := new_vulkan_job_backend() or { panic(err) }
+	mut backend := new_vulkan_job_backend() or { panic(err) }
 	accept_v2_backend(backend)
 	spec := job.TextureSpec{
 		name:   'atlas'
@@ -72,6 +72,13 @@ fn test_vulkan_v2_resource_stubs() {
 	if _ := backend.create_texture(spec) {
 		assert false, 'v2 textures should report unimplemented'
 	}
+	backend.set_uniform('params', [u8(1), 2])!
+	backend.set_fence('stage')!
+	backend.wait_fence('stage')!
+	if _ := backend.wait_fence('missing') {
+		assert false, 'unset fence should report an error'
+	}
+	backend.set_ring_offset('buffer', 8)!
 }
 
 fn accept_v2_backend(b job.JobBackendV2) {

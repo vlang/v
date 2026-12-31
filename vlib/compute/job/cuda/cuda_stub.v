@@ -9,21 +9,27 @@ $if !cuda ? {
 	// every mutating operation reports that -d cuda is required.
 	pub struct CudaJobBackend {
 	mut:
-		buffers  map[int][]u8
-		next_id  int
-		jobs     map[int]job.JobMetadata
-		next_job int
-		closed   bool
+		buffers      map[int][]u8
+		next_id      int
+		jobs         map[int]job.JobMetadata
+		next_job     int
+		closed       bool
+		uniforms     map[string][]u8
+		fences       map[string]bool
+		ring_offsets map[string]int
 	}
 
 	// new_cuda_job_backend returns an empty (stub) backend.
 	pub fn new_cuda_job_backend() !&CudaJobBackend {
 		return &CudaJobBackend{
-			buffers:  map[int][]u8{}
-			next_id:  1
-			jobs:     map[int]job.JobMetadata{}
-			next_job: 1
-			closed:   false
+			buffers:      map[int][]u8{}
+			next_id:      1
+			jobs:         map[int]job.JobMetadata{}
+			next_job:     1
+			closed:       false
+			uniforms:     map[string][]u8{}
+			fences:       map[string]bool{}
+			ring_offsets: map[string]int{}
 		}
 	}
 
