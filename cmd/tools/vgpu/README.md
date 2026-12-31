@@ -160,6 +160,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   strings and integers (including parameters) and `${err.msg()}`. Local integers use decimal
   notation. A zero-argument function returning a string or integer can also appear in
   braces, as in `${label()}` or `${helper.id()}`. This excludes optional and fallible calls.
+  A direct struct field can supply a value, as in `${manifest.backend}`. A `[]string` local,
+  constant or field can use `.join()` with a literal separator, as in `${backends.join(', ')}`.
   A local string can use `.replace()` with the same literal arguments as outside
   interpolation, for example `${path.replace('\\', '/')}`. Use `${name.len}` for the decimal byte
   length of a local string or `${items.len}` for the element count of a local array or map.

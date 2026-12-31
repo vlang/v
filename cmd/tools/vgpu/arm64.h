@@ -32,7 +32,7 @@ GPU_NOINLINE void emit(LOCAL Builder &c, uint insn) {
 
 // A value just materialized in w0 can be consumed without a stack round trip.
 // Use this only for expression operands, never across control flow or varargs.
-GPU void pop_value(LOCAL Builder &c, uint reg) {
+GPU_NOINLINE void pop_value(LOCAL Builder &c, uint reg) {
     if (!c.error && c.b.code[c.pc-1] == Push) {
         c.pc--;
         if (reg) emit(c, 0xaa0003e0 | reg); // mov xN, x0
@@ -803,15 +803,21 @@ GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL To
             value = b.tokens[caller.reloc_start];
             return 0;
         }
-        mod = qualifier_module(b, c.file, name);
-        if (!mod || !letter(b.src[++p])) return 9;
-        first = p;
-        while (letter(b.src[p]) || digit(b.src[p])) p++;
-        name = Token{first, p, Name};
+        uint imported = qualifier_module(b, c.file, name);
+        // Without an import, leave the dot for a constant array receiver.
+        qualified = imported != 0;
+        if (qualified) {
+            mod = imported;
+            if (!letter(b.src[++p])) return 9;
+            first = p;
+            while (letter(b.src[p]) || digit(b.src[p])) p++;
+            name = Token{first, p, Name};
+        }
     }
     bool call = b.src[p] == '(' && b.src[p+1] == ')';
     if (call) p += 2;
-    if (b.src[p] != '}') return 15;
+    bool receiver = !call && b.src[p] == '.';
+    if (!receiver && b.src[p] != '}') return 15;
     uint slot = function_slot(b, name, mod, false);
     if (slot == table_size(b) || !b.object[slot]) return 9;
     Function f = b.functions[b.object[slot]-1];
@@ -822,7 +828,13 @@ GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL To
         callee = b.object[slot]-1;
         return 0;
     }
-    if (f.kind != ConstantDecl || f.result != Str) return 15;
+    if (f.kind != ConstantDecl) return 15;
+    if (receiver) {
+        if (f.result != ArrayUnit + Str) return 15;
+        callee = b.object[slot]-1;
+        return 0;
+    }
+    if (f.result != Str) return 15;
     value = b.tokens[f.body];
     if (value.kind == '$') {
         uint file = embedded_file(b, f.body);
@@ -960,23 +972,52 @@ GPU_NOINLINE void decimal_string(LOCAL Builder &c, bool negative_allowed) {
     }
 }
 
-// Interpolation is one token. Delimit each nested literal before using
-// the same byte decoder as the standalone replace method.
-GPU_NOINLINE uint interpolation_bytes(Input b, LOCAL uint &p, uint end, uint limit) {
+// Interpolation is one token. Locate quoted arguments for replace and join.
+GPU_NOINLINE bool interpolation_literal(Input b, LOCAL uint &p, uint end, LOCAL Token &literal) {
     while (p < end && (b.src[p] == ' ' || b.src[p] == '\t')) p++;
     uint start = p;
     bool raw = p < end && b.src[p] == 'r';
     if (raw) p++;
-    if (p >= end || (b.src[p] != '\'' && b.src[p] != '"')) return 0;
+    if (p >= end || (b.src[p] != '\'' && b.src[p] != '"')) return false;
     uint quote = b.src[p++];
     while (p < end && b.src[p] != quote) {
         if (!raw && b.src[p] == '\\') p++;
         p++;
     }
-    if (p >= end) return 0;
-    Token literal = {start, ++p, StringLit};
+    if (p >= end) return false;
+    literal = Token{start, ++p, StringLit};
     while (p < end && (b.src[p] == ' ' || b.src[p] == '\t')) p++;
-    return replacement_bytes(b, literal, limit);
+    return true;
+}
+
+GPU uint interpolation_bytes(Input b, LOCAL uint &p, uint end, uint limit) {
+    Token literal;
+    return interpolation_literal(b, p, end, literal) ? replacement_bytes(b, literal, limit) : 0;
+}
+
+GPU_NOINLINE void join_string_array(LOCAL Builder &c);
+
+// Emit the separator without recursively entering string_literal.
+GPU_NOINLINE uint interpolate_join(LOCAL Builder &c, LOCAL uint &p, uint end) {
+    Token sep;
+    if (p >= end || c.b.src[p++] != '(' || !interpolation_literal(c.b, p, end, sep) ||
+        p >= end || c.b.src[p++] != ')') return 15;
+    emit(c, Push);
+    emit(c, Literal);
+    uint branch = c.pc, data = 0, shift = 0;
+    emit(c, Branch);
+    bool raw = c.b.src[sep.start] == 'r';
+    for (uint i = sep.start + 1 + uint(raw); i < sep.end-1; i++) {
+        uint ch = c.b.src[i];
+        if (!raw && ch == '$') return 15;
+        if (!raw && ch == '\\') ch = escaped_byte(c.b.src[++i]);
+        if (!ch || ch > 255) return 15;
+        literal_byte(c, ch, data, shift);
+    }
+    finish_literal(c, branch, data, shift, true);
+    emit(c, Push);
+    join_string_array(c);
+    return c.error;
 }
 
 GPU_NOINLINE uint interpolate_value(LOCAL Builder &c, uint slot, uint callee, LOCAL uint &p, uint end) {
@@ -989,6 +1030,15 @@ GPU_NOINLINE uint interpolate_value(LOCAL Builder &c, uint slot, uint callee, LO
         type = c.types[slot];
         load_local(c, slot, 0);
     }
+    if (type >= Record && type < ArrayUnit && b.src[p] == '.') {
+        Function f = b.functions[record_origin(b, record_id(type))];
+        if (f.kind != StructDecl || ++p >= end || !letter(b.src[p])) return 15;
+        uint start = p, offset = 0;
+        while (p < end && (letter(b.src[p]) || digit(b.src[p]))) p++;
+        type = direct_field(b, f, Token{start, p, Name}, offset, false);
+        if (!type || offset >= MaxFields) return 9;
+        emit(c, 0xf9400000 | (offset << 10)); // ldr x0, [x0, #field]
+    }
     if (b.src[p] == '}') {
         if (type == Str) return c.error;
         if (type == Rune || integer_alias(type) || (!signed_type(type) && !unsigned_type(type))) return 15;
@@ -999,7 +1049,10 @@ GPU_NOINLINE uint interpolate_value(LOCAL Builder &c, uint slot, uint callee, LO
     uint start = p;
     while (p < end && letter(b.src[p])) p++;
     Token property = {start, p, Name};
-    if (token_word(b, property, "len")) {
+    if (type == ArrayUnit + Str && token_word(b, property, "join")) {
+        uint err = interpolate_join(c, p, end);
+        if (err) return err;
+    } else if (token_word(b, property, "len")) {
         if (!sequence_length(c, type)) return 15;
         decimal_string(c, false);
     } else if (type == ErrorValue && token_word(b, property, "msg")) {
@@ -1322,6 +1375,12 @@ LITERAL uint JoinCopy[] = {
     0x3900007f, // Ldone: strb wzr, [x3]
 };
 
+GPU_NOINLINE void join_string_array(LOCAL Builder &c) {
+    emit_block(c, JoinSize, sizeof(JoinSize) / sizeof(uint));
+    library_call(c, CallMalloc);
+    emit_block(c, JoinCopy, sizeof(JoinCopy) / sizeof(uint));
+}
+
 // Save the method on the operator stack while evaluating its string argument.
 enum { StartsWith = 1, JoinArray, IndexString };
 GPU_NOINLINE uint string_method(LOCAL Builder &c) {
@@ -1340,9 +1399,7 @@ GPU_NOINLINE void finish_string_method(LOCAL Builder &c, uint method) {
         return;
     }
     if (method == JoinArray) {
-        emit_block(c, JoinSize, sizeof(JoinSize) / sizeof(uint));
-        library_call(c, CallMalloc);
-        emit_block(c, JoinCopy, sizeof(JoinCopy) / sizeof(uint));
+        join_string_array(c);
         c.type = Str;
         return;
     }

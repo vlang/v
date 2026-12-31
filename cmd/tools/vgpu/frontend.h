@@ -325,7 +325,7 @@ GPU void lex(Input b, uint begin, uint end) {
     for (uint j = 0; j < 4; j++) t[out+j] = Token{end, end, Eof};
 }
 
-GPU bool same_name(Input b, Token a, uint j) {
+GPU_NOINLINE bool same_name(Input b, Token a, uint j) {
     Token z = b.tokens[j];
     if (a.end - a.start != z.end - z.start) return false;
     for (uint p = 0; p < a.end - a.start; p++)
@@ -805,7 +805,8 @@ GPU LITERAL const char *arithmetic_method(uint op) {
     }
 }
 
-GPU uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const char *method = nullptr) {
+// Share the hash and probe loops across identifier and method lookups.
+GPU_NOINLINE uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const char *method = nullptr) {
     uint hash = external ? ~0u : mod;
     if (method) {
         for (uint p = 0; method[p]; p++) hash = (hash ^ method[p]) * 16777619u;
@@ -1787,7 +1788,7 @@ GPU_NOINLINE bool rusage_layout(Input b, uint ref) {
 enum { MaxFields = 4096, EmbeddedOffset = MaxFields, UnionOffset = 2 * MaxFields, RequiredFieldBits = 64 };
 // Positional literals index fields by ordinal instead of a name token.
 enum { PositionalField = 1u << 31 };
-GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offset, bool writing) {
+GPU_NOINLINE uint direct_field(Input b, Function f, Token name, LOCAL uint &offset, bool writing) {
     uint i = f.body;
     bool writable = false;
     for (offset = 0; i < f.end; offset++) {
@@ -1796,7 +1797,7 @@ GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offse
         if (offset || !(f.attributes & EmbedsRecord)) i++;
         uint value = record_field_type(b, f, i);
         i = after_field(b, field_default(b, i, value));
-        if (name & PositionalField ? (name & ~PositionalField) == offset : same(b, key, name))
+        if (name.kind == PositionalField ? name.start == offset : same_name(b, name, key))
             return writing && !writable ? Void : value;
     }
     return Void;
@@ -1809,12 +1810,13 @@ GPU_NOINLINE uint field_type(Input b, uint type, uint name, LOCAL uint &offset, 
     }
     if (type < Record || type >= ArrayUnit) return Void;
     Function f = b.functions[record_origin(b, record_id(type))];
-    uint value = direct_field(b, f, name, offset, writing);
+    Token field = name & PositionalField ? Token{name & ~PositionalField, 0, PositionalField} : b.tokens[name];
+    uint value = direct_field(b, f, field, offset, writing);
     if (value && f.kind == UnionDecl) offset = UnionOffset;
     if (value || writing || !(f.attributes & EmbedsRecord)) return value;
     uint i = f.body;
     uint inner = read_type(b, i, false, f.file);
-    value = direct_field(b, b.functions[record_origin(b, record_id(inner))], name, offset, false);
+    value = direct_field(b, b.functions[record_origin(b, record_id(inner))], field, offset, false);
     offset += EmbeddedOffset;
     return value;
 }
