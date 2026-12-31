@@ -12880,6 +12880,64 @@ fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_filter_or_map_call(id fl
 	return true
 }
 
+// ownership_fn_only_returns_param reports whether every `return` of the named function gives back
+// its by-value parameter `param_idx`, also as a sum type or through another such function, or an
+// error. A function that can return something else instead does not always return its argument.
+fn (mut tc TypeChecker) ownership_fn_only_returns_param(fn_name string, param_idx int, depth int) bool {
+	if depth > 8 {
+		return false
+	}
+	decl := tc.visible_mutation_fn_decl(fn_name, '') or { return false }
+	fn_node := tc.a.node(flat.NodeId(decl.idx))
+	mut param_name := ''
+	mut idx := 0
+	for i in 0 .. fn_node.children_count {
+		param := tc.child_of_kind(fn_node, i, .param) or { continue }
+		if idx == param_idx && !param.is_mut {
+			param_name = param.value
+		}
+		idx++
+	}
+	if param_name == '' {
+		return false
+	}
+	mut returns := []flat.NodeId{}
+	tc.ownership_collect_returns(fn_node, false, mut returns)
+	mut returns_param := false
+	for value in returns {
+		mut id := tc.ownership_unwrap_expr(value)
+		id = tc.ownership_innermost_sum_payload(id) or { id }
+		if !tc.valid_node_id(id) {
+			return false
+		}
+		node := *tc.a.node(id)
+		if node.kind == .none_expr || tc.ownership_call_is_builtin_error_ctor(id, decl.mod) {
+			continue
+		}
+		mut name := node.value
+		if node.kind == .call {
+			callee := tc.ownership_call_name(id)
+			params := tc.ownership_state().ownership_fn_returns_param[callee]
+			if params.len != 1 || !tc.ownership_fn_only_returns_param(callee, params[0], depth + 1) {
+				return false
+			}
+			arg_id := tc.ownership_call_arg_for_return_param(id, node, params[0]) or { return false }
+			arg := tc.a.node(tc.ownership_unwrap_expr(arg_id))
+			if arg.kind != .ident {
+				return false
+			}
+			name = arg.value
+		} else if node.kind != .ident {
+			return false
+		}
+		if name != param_name || tc.ownership_subtree_rebinds_parameter(flat.NodeId(decl.idx), name) {
+			return false
+		}
+		returns_param = true
+	}
+	return returns_param
+}
+
 fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, node flat.Node, sum_success_only bool, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
 	if tc.ownership_expr_is_to_owned_call(id) {
 		return true
@@ -12972,6 +13030,15 @@ fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, n
 		}
 		if tc.ownership_call_arg_reads_receiver_storage(node, info, arg_id, expected) {
 			continue
+		}
+		// `return keep({'name': name})` gives the literal to the caller, which frees it and its
+		// parts (see ownership_autofree_own_returned_call_literals).
+		if tc.autofree_mode && tc.ownership_state().prescan_return_expr
+			&& param_idx in return_param_idxs && !returns_owned
+			&& tc.a.node(tc.ownership_unwrap_expr(arg_id)).kind in [.array_literal, .array_init,
+				.map_init, .struct_init, .assoc]
+			&& tc.ownership_fn_only_returns_param(info.name, param_idx, 0) {
+			returns_owned = true
 		}
 		if expected !is Void && expected !is Pointer && !tc.ownership_expr_is_borrow(arg_id)
 			&& tc.ownership_prescan_param_aggregate_literal_descendants(info.name, target_param_idx, target_suffix, arg_id, mut owned_locals, mut local_types) {
@@ -23070,6 +23137,7 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 			tc.ownership_move_returned_literal_address_locals(expr_id, id)
 		}
 		tc.ownership_mark_return_aggregate_literal_descendants(st.cur_fn, i, '', expr_id, id)
+		tc.ownership_autofree_own_returned_call_literals(expr_id, id, 0)
 		// A conditional of new strings makes the caller an owner only when every other `return`
 		// of the function gives back a new string too.
 		if tc.autofree_mode && tc.ownership_type_returns_string(tc.fn_context.return_type)
@@ -23279,6 +23347,75 @@ fn (mut tc TypeChecker) ownership_autofree_move_returned_call_args(expr_id flat.
 			tc.ownership_add_fn_return_slot(st.cur_fn, return_slot)
 		}
 	}
+}
+
+// ownership_autofree_own_returned_call_literals makes each literal that a call in the returned value
+// `id` gives back own its parts, such as `{'name': name}` in `return keep({'name': name})`. The
+// caller frees the literal with the result, so each part that a parameter or another value still
+// owns is copied, and a local is moved into it, as in `return {'name': name}`.
+fn (mut tc TypeChecker) ownership_autofree_own_returned_call_literals(id flat.NodeId, pos flat.NodeId, depth int) {
+	if !tc.autofree_mode || depth > 32 {
+		return
+	}
+	mut value_id := tc.ownership_unwrap_expr(id)
+	value_id = tc.ownership_innermost_sum_payload(value_id) or { value_id }
+	if !tc.valid_node_id(value_id) {
+		return
+	}
+	node := *tc.a.node(value_id)
+	if node.kind in [.array_literal, .array_init, .map_init, .struct_init, .assoc, .field_init] {
+		for i in 0 .. node.children_count {
+			tc.ownership_autofree_own_returned_call_literals(tc.a.child(&node, i), pos, depth + 1)
+		}
+		return
+	}
+	if node.kind != .call {
+		return
+	}
+	info := tc.ownership_query_call_info(value_id, node) or { return }
+	call_name := if info.name.len > 0 { info.name } else { tc.ownership_call_name(value_id) }
+	mut params := tc.ownership_state().ownership_fn_returns_param[call_name].clone()
+	for slot in tc.ownership_state().ownership_fn_return_params[call_name] {
+		if slot.param_idx !in params {
+			params << slot.param_idx
+		}
+	}
+	tmp_name := '${tc.ownership_state().cur_fn}__return_literal_${int(value_id)}'
+	for param_idx in params {
+		arg_id := tc.ownership_call_arg_for_return_param_info(node, info, param_idx) or {
+			// The named arguments of `return keep(name: name)` are the fields of a literal.
+			if param_idx == tc.ownership_call_collapsed_struct_decl_param_idx(node, info) {
+				tc.ownership_autofree_own_named_args(node, tmp_name, pos)
+			}
+			continue
+		}
+		literal_id := tc.ownership_unwrap_expr(arg_id)
+		if !tc.valid_node_id(literal_id) {
+			continue
+		}
+		if tc.a.node(literal_id).kind in [.array_literal, .array_init, .map_init, .struct_init,
+			.assoc] {
+			tc.ownership_mark_storage_from_expr(tmp_name, literal_id, tc.resolve_type(literal_id), pos)
+			tc.ownership_clear_temp_storage(tmp_name)
+		}
+		tc.ownership_autofree_own_returned_call_literals(literal_id, pos, depth + 1)
+	}
+}
+
+// ownership_autofree_own_named_args does the same for the named arguments of `call`.
+// ownership_autofree_copy_field_args already copies those that are string locals or parameters.
+fn (mut tc TypeChecker) ownership_autofree_own_named_args(call flat.Node, tmp_name string, pos flat.NodeId) {
+	for i in 1 .. call.children_count {
+		arg_id := tc.a.child(&call, i)
+		field := tc.a.node(arg_id)
+		if field.kind != .field_init || field.children_count == 0
+			|| int(arg_id) in tc.ownership_state().literal_sharing_args {
+			continue
+		}
+		value_id := tc.a.child(field, 0)
+		tc.ownership_mark_storage_from_expr('${tmp_name}.${field.value}', value_id, tc.resolve_type(value_id), pos)
+	}
+	tc.ownership_clear_temp_storage(tmp_name)
 }
 
 fn (mut tc TypeChecker) ownership_record_propagation_drops() {
