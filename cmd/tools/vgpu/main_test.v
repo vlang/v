@@ -3348,6 +3348,53 @@ fn main() {
 	}
 }
 
+fn test_metal_interpolate_integers_and_replacements() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_interpolate_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'interpolate')
+		os.write_file(input, r"module main
+
+fn format_path(source_dir string, id int) string {
+	return 'alias=${source_dir.replace('\\', '/')}\nmodule backend\n${id}'
+}
+
+fn main() {
+	path := 'A\\B\\é'
+	println(format_path(path, -2147483648))
+	println(path)
+	n := i64(-9223372036854775807) - 1
+	m := u64(18446744073709551615)
+	b := i8(-128)
+	s := u16(65535)
+	println('${n}:${m}:${b}:${s}')
+	str := 'ababcab'
+	println('${str.replace('ab', '-')}:${str.replace(r'ab', '!')}:${str.len}')
+	zero := 0
+	println('${zero}')
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.split_into_lines() == ['alias=A/B/é', 'module backend', '-2147483648',
+			r'A\B\é', '-9223372036854775808:18446744073709551615:-128:65535', '--c-:!!c!:7', '0']
+		for invalid in [
+			r"println('${s.replace('', 'x')}')",
+			r"println('${s.replace('abc', 'x')}')",
+			r"println('${s.replace('a', 'bc')}')",
+			r"println('${s.replace(s, 'x')}')",
+			r"println('${s.replace('a', 'x').len}')",
+		] {
+			os.write_file(input, "fn main() { s := 'abc' ${invalid} }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_interpolation_preserves_later_declarations() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_nested_quotes_${os.getpid()}')
@@ -4988,7 +5035,7 @@ fn main() {
 			r"fn main() { println('\x00') }",
 			r"fn main() { println('\xg1') }",
 			r"fn main() { println('\x1') }",
-			r"fn main() { n := 1 println('${n}') }",
+			r"fn main() { n := 1 println('${n + 1}') }",
 		] {
 			os.write_file(input, 'module main\n' + make_key + invalid)!
 			build(input, program + '.o') or { continue }
