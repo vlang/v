@@ -994,7 +994,7 @@ GPU void end_fill(LOCAL Builder &c, uint type, uint loop) {
     emit(c, Pop);
 }
 
-GPU_NOINLINE void zero_array(LOCAL Builder &c, uint type) {
+GPU_NOINLINE void zero_plain_array(LOCAL Builder &c, uint type) {
     if (fixed_records(type)) {
         uint loop = begin_fill(c, type);
         emit_call(c, record_id(element_type(type)));
@@ -1530,11 +1530,22 @@ GPU_NOINLINE uint default_sum(LOCAL Builder &c, uint type) {
         emit(c, Literal);
         emit(c, Branch | 2);
         emit(c, 0);
-    } else if (fixed_length(c.type)) zero_array(c, c.type);
+    } else if (fixed_length(c.type)) zero_plain_array(c, c.type);
     else if (array_type(c.type)) make_array(c, 0);
     else if (c.type >= Record) emit_call(c, c.type - Record);
     else emit(c, 0x52800000);
     return box_sum(c, type, false);
+}
+
+// Construct a separate box for each slot. The loop runs in emitted
+// code, so even a large cache needs only one copy of the constructor.
+GPU void zero_array(LOCAL Builder &c, uint type) {
+    if (!fixed_sums(type)) return zero_plain_array(c, type);
+    uint loop = begin_fill(c, type);
+    uint err = default_sum(c, element_type(type));
+    if (err) { c.error = err; return; }
+    end_fill(c, type, loop);
+    c.type = type;
 }
 
 // Shadow the subject only along the control-flow edge that proved its tag.
@@ -1951,6 +1962,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint scalar = c.i+3;
                 bool fixed = (t[c.i+1].kind == Number || t[c.i+1].kind == Name) && t[c.i+2].kind == ']';
                 if (fixed && t[scalar].kind == '[' && t[scalar+2].kind == ']') scalar += 3;
+                if (fixed && t[scalar].kind == Name && t[scalar+1].kind == '.') scalar += 2;
                 if (t[c.i+1].kind == ']' || (fixed && t[scalar].kind == Name && t[scalar+1].kind == '{')) {
                     c.type = read_type(c.b, c.i, false, c.file);
                     if (!array_type(c.type) || t[c.i].kind != '{') return 18;
@@ -1967,6 +1979,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         continue;
                     }
                     if (t[c.i+1].kind != '}') return 18;
+                    if (fixed_sums(c.type) && !c.unsafe_depth) return 21;
                     c.i += 2;
                     if (fixed_length(c.type)) zero_array(c, c.type);
                     else make_array(c, 0);
@@ -2830,7 +2843,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             operand = true;
         } else if (k == '}' && depth && ops[depth-1].kind == FillArray) {
             Operator fill = ops[--depth];
-            if (!assignable(c.b, element_type(fill.target), c.type)) return 18;
+            uint elem = element_type(fill.target);
+            if (fixed_sums(fill.target) && box_sum(c, elem, true)) return 18;
+            if (!assignable(c.b, elem, c.type)) return 18;
             pop_value(c, 0);
             c.type = fill.target;
             end_fill(c, c.type, fill.commas);
@@ -3601,6 +3616,11 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
         (!record_ref(type) && type != Opaque) || c.b.tokens[c.i+3].kind != '=')) return 13;
     c.i += 3;
     uint op = c.b.tokens[c.i].kind;
+    if (op == '[' && fixed_length(type) && offset < MaxFields) {
+        load_local(c, slot, 0);
+        emit(c, 0xf9400000 | (offset << 10)); // ldr x0, [x0, #field]
+        return storage_assignment(c, type, true, 0);
+    }
     if (op == '[' || op == '.') return map_type(type) ? map_assignment(c, slot, type, offset) : 13;
     if (op == AndAssign) {
         if (native_record(record) || !unsigned_type(type)) return 13;

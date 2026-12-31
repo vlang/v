@@ -390,10 +390,11 @@ enum ValueType {
     AliasMap = RecordRefMap + 4 * SumBase, AliasKeyMap = AliasMap + 4 * SumBase,
     AliasBase = AliasKeyMap + U64 * SumBase,
     Record = AliasBase + (U64 + 1) * SumBase, Reference = Record + SumBase, ArrayUnit = 1 << 24,
-    FixedRecordBase = 48 * ArrayUnit, StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
+    FixedRecordBase = 48 * ArrayUnit, FixedSumBase = FixedRecordBase + 16 * ArrayUnit,
+    StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedUnit = 1 << 17,
     FixedBase = ArrayUnit + Reference + FixedUnit, MatrixBase = FixedBase + 11 * FixedUnit,
-    Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, VoidptrPointer, StringPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
+    Opaque = FixedSumBase + 16 * ArrayUnit, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, VoidptrPointer, StringPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
     // V pointers carry declaration IDs. Named C pointers carry token indices.
     AliasPointer, RecordLink = AliasPointer + SumBase, MapPointer = RecordLink + SumBase,
     NamedPointer = MapPointer + (AliasBase - MapBase)
@@ -418,12 +419,12 @@ static_assert(Record + SumBase <= Reference && FixedBase >= ArrayUnit + Referenc
 // five row bits. Indexing the outer array recovers an ordinary fixed row.
 GPU bool matrix_type(uint type) { return type >= MatrixBase && type < MatrixBase + FixedUnit; }
 
-// Ranks 1..32 are ordinary arrays. The last 16 ranks encode a fixed
-// record array with a 12-bit length minus one and a 16-bit declaration id.
-GPU bool fixed_records(uint type) { return type >= FixedRecordBase && type < Opaque; }
+// Fixed records and sums each use 12 length bits and a 16-bit declaration id.
+GPU bool fixed_records(uint type) { return type >= FixedRecordBase && type < FixedSumBase; }
+GPU bool fixed_sums(uint type) { return type >= FixedSumBase && type < Opaque; }
 
 GPU uint fixed_length(uint type) {
-    if (fixed_records(type)) return ((type - FixedRecordBase) >> 16) + 1;
+    if (type >= FixedRecordBase && type < Opaque) return ((type >> 16) & 4095) + 1;
     if (matrix_type(type)) return (type & 31) + 1;
     // Store length minus one below the element tag.
     return type >= FixedBase && type < MatrixBase ? (type & (FixedUnit-1)) + 1 : 0;
@@ -451,6 +452,7 @@ GPU bool fixed_i32(uint type) {
 
 GPU uint element_type(uint type) {
     if (fixed_records(type)) return Record + (type & 65535);
+    if (fixed_sums(type)) return SumBase + (type & 65535);
     if (matrix_type(type))
         return FixedBase + ((type - MatrixBase) >> 11) * FixedUnit + ((type >> 5) & 63);
     if (type == ArrayUnit + OpaqueSlot) return Opaque;
@@ -695,17 +697,37 @@ GPU uint numeric_type(Input b, uint i) {
     return integer_type(b, i);
 }
 
-GPU uint fixed_element(Input b, uint i, uint file) {
+// Resolve a type name in the declaring file. Leave name on the final
+// identifier so callers can consume both local and qualified spellings.
+GPU_NOINLINE uint named_decl(Input b, LOCAL uint &name, uint file) {
+    uint mod = file_module(b, file);
+    bool qualified = b.tokens[name+1].kind == '.';
+    if (qualified) {
+        mod = qualifier_module(b, file, name);
+        if (!mod) return ~0u;
+        name += 2;
+    }
+    if (b.tokens[name].kind != Name) return ~0u;
+    uint slot = visible_slot(b, file, name, mod, qualified);
+    if (slot == table_size(b) || !b.object[slot]) return ~0u;
+    uint id = b.object[slot]-1;
+    if (id >= b.state->count) return ~0u;
+    Function decl = b.functions[id];
+    if (file_module(b, decl.file) != file_module(b, file) && !is_exported(decl)) return ~0u;
+    return id;
+}
+
+GPU uint fixed_element(Input b, LOCAL uint &i, uint file) {
     if (word(b, i, "bool")) return Bool;
     if (word(b, i, "thread")) return ThreadBase;
     if (word(b, i, "voidptr")) return OpaqueSlot;
     if (word(b, i, "string")) return Str;
     uint scalar = integer_type(b, i);
     if (scalar || b.tokens[i].kind != Name) return scalar;
-    uint slot = function_slot(b, i, file_module(b, file), false);
-    if (slot == table_size(b) || !b.object[slot]) return Void;
-    Function alias = b.functions[b.object[slot]-1];
-    if (alias.kind == StructDecl) return alias.result;
+    uint id = named_decl(b, i, file);
+    if (id == ~0u) return Void;
+    Function alias = b.functions[id];
+    if (alias.kind == StructDecl || alias.kind == SumDecl) return alias.result;
     return alias.kind == IntegerAlias ? underlying_integer(alias.result) : Void;
 }
 
@@ -823,21 +845,9 @@ GPU uint concrete_record(Input b, Function decl, LOCAL uint &name) {
 // One 16-bit declaration id and a scalar value tag fit in the map type.
 // Preserve the key identity without allocating a type table per map use.
 GPU_NOINLINE uint alias_key_map(Input b, LOCAL uint &i, uint file) {
-    uint name = i+2, mod = file_module(b, file);
-    bool qualified = b.tokens[name+1].kind == '.';
-    if (qualified) {
-        mod = qualifier_module(b, file, name);
-        if (!mod) return Void;
-        name += 2;
-    }
-    if (b.tokens[name].kind != Name || b.tokens[name+1].kind != ']') return Void;
-    uint slot = visible_slot(b, file, name, mod, qualified);
-    if (slot == table_size(b) || !b.object[slot]) return Void;
-    uint id = b.object[slot]-1;
-    if (id >= b.state->count) return Void;
-    Function key = b.functions[id];
-    if (key.kind != IntegerAlias || (file_module(b, key.file) != file_module(b, file) &&
-        !is_exported(key))) return Void;
+    uint name = i+2;
+    uint id = named_decl(b, name, file);
+    if (id == ~0u || b.functions[id].kind != IntegerAlias || b.tokens[name+1].kind != ']') return Void;
     uint value = scalar_argument(b, name+2);
     if (value < Int || value > U64) return Void;
     i = name+3;
@@ -859,10 +869,13 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         (b.tokens[i+1].kind == Number || b.tokens[i+1].kind == Name)) {
         uint rows = fixed_dimension(b, i, file);
         bool matrix = b.tokens[i+3].kind == '[';
-        uint elem = fixed_element(b, i + (matrix ? 6 : 3), file);
-        if (!rank && !matrix && rows && rows <= 4096 && elem >= Record && elem < Reference) {
-            i += 4;
-            return FixedRecordBase + ((rows - 1) << 16) + (elem - Record);
+        uint name = i + (matrix ? 6 : 3);
+        uint elem = fixed_element(b, name, file);
+        if (!rank && !matrix && rows && rows <= 4096 &&
+            (sum_value(elem) || (elem >= Record && elem < Reference))) {
+            i = name+1;
+            uint base = sum_value(elem) ? FixedSumBase : FixedRecordBase;
+            return base + ((rows - 1) << 16) + (elem & 65535);
         }
         if (!rows || rank == 32 || (elem != Int && !fixed_tag(elem))) { i = start; return Void; }
         if (matrix) {
@@ -871,11 +884,11 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
                 i = start;
                 return Void;
             }
-            i += 7;
+            i = name+1;
             return rank*ArrayUnit + MatrixBase + (fixed_tag(elem) / FixedUnit << 11) +
                    ((cols-1) << 5) + rows-1;
         }
-        i += 4;
+        i = name+1;
         return rank*ArrayUnit + FixedBase + fixed_tag(elem) + rows - 1;
     }
     bool map = !external && word(b, i, "map") && b.tokens[i+1].kind == '[' &&
@@ -2404,8 +2417,9 @@ GPU void index_program(Input b) {
                         if (t[i+1].kind == Name) count = fixed_dimension(b, i, file);
                         else if (t[i+1].kind != Number || parse_integer(b, i+1, U32, false, count))
                             return fail(b, i, 3);
-                        uint elem = fixed_element(b, i+3, file);
-                        if (!count || !(word(b, i+3, "char") || signed_type(elem) || unsigned_type(elem)))
+                        uint name = i+3;
+                        uint elem = fixed_element(b, name, file);
+                        if (name != i+3 || !count || !(word(b, i+3, "char") || signed_type(elem) || unsigned_type(elem)))
                             return fail(b, i, 3);
                         i += 4;
                     } else if (!read_type(b, i, true, file)) {
@@ -2443,6 +2457,8 @@ GPU void index_program(Input b) {
                     for (;;) {
                         uint at = i;
                         uint type = read_type(b, i, false, file);
+                        // Default construction of a sum cannot recursively initialize another sum array.
+                        if (fixed_sums(type)) return fail(b, at, 18);
                         if (!signed_type(type) && !unsigned_type(type) && type != Bool &&
                             type != Str && !enum_type(type) && !array_type(type) &&
                             !(type >= Record && type < Reference)) return fail(b, at, 18);

@@ -266,7 +266,11 @@ build defines. Use explicit input files when other build selectors are needed.
   For fixed `u64` arrays, `unsafe { voidptr(&words[0]) }` passes a bounds-checked element
   address to native code. Fixed `i32` arrays use four bytes per element, so a mutable
   `[2]i32{}` can receive two descriptors from `C.pipe(&fds[0])`.
-- Fixed arrays of structs from the same module support lengths from 1 to 4096.
+- Fixed arrays of sum types support lengths from 1 to 4096. Each slot in a struct field
+  such as `values [4096]types.Type` starts with the first variant. Initialize a local array
+  with an expression such as `[2]types.Type{init: types.Type(types.Void{})}` outside `unsafe`.
+  Indexed writes to mutable fixed array fields check bounds.
+- Fixed arrays of structs support lengths from 1 to 4096.
   Each slot holds a separately constructed record. A struct marked `@[aligned: 64]`
   starts on a 64-byte boundary, including when used as an array element. Alignment
   must be a power of two from 1 to 4096. Use `unsafe { &slots[i] }` to obtain the

@@ -4049,6 +4049,66 @@ fn main() {
 	}
 }
 
+fn test_metal_fixed_sum_array_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_fixed_sums_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'types'))!
+		defer { os.rmdir_all(dir) or {} }
+		gen := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'cleanc.v'))!
+		cache := source_block(gen, 'struct FixedArrayTypeSeen {')!
+		os.write_file(os.join_path(dir, 'types', 'types.v'), 'module types
+pub struct Void { dummy_ u8 }
+pub struct Value { pub: n int }
+pub type Type = Void | Value
+type Private = Void | Value
+')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'cache')
+		header := 'module main\nimport types\n' + cache
+		os.write_file(input, header + "
+fn store(typ &types.Type, name string, mut seen FixedArrayTypeSeen) {
+	slot := seen.values.len - 1
+	seen.values[slot] = *typ
+	seen.modules[slot] = name
+	seen.seen[slot] = true
+}
+fn read(typ types.Type) int {
+	if typ is types.Value { return typ.n }
+	return -1
+}
+fn main() {
+	mut seen := FixedArrayTypeSeen{}
+	println(seen.values.len)
+	println(read(seen.values[4095]))
+	value := types.Type(types.Value{n: 42})
+	store(&value, 'v', mut seen)
+	println(read(seen.values[4095]))
+	println(read(seen.values[0]))
+	println(seen.modules[4095])
+	println(seen.seen[4095])
+	mut local := [2]types.Type{init: types.Type(types.Void{})}
+	local[1] = types.Value{n: 7}
+	println(read(local[1]))
+	println(read(local[0]))
+}")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '4096\n-1\n42\n-1\nv\ntrue\n7\n-1'
+		for invalid in [
+			'a := [2]types.Type{}',
+			'a := unsafe { [4097]types.Type{} }',
+			'a := unsafe { [2]types.Private{} }',
+			'mut a := FixedArrayTypeSeen{}\na.values[0] = true',
+			'a := FixedArrayTypeSeen{}\na.seen[0] = true',
+		] {
+			os.write_file(input, header + '\nfn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_flat_ids_and_probe_storage() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_flat_${os.getpid()}')
