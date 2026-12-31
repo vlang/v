@@ -14,6 +14,7 @@ static unsigned sizes[7], threads[5], state[8];
 static const char *passes[5];
 // One invocation compiles one program, with repeated dispatches as imports arrive.
 static VGPUContext *context;
+static char revision[8] = "?";
 
 static NSData *section(const char *name) {
     unsigned long length = 0;
@@ -192,6 +193,25 @@ void vg_pass(unsigned i, const char *name, unsigned count) {
     threads[i] = count;
 }
 
+// Only consult Git when the GPU requests @VCURRENTHASH. Restrict lookup
+// to this root so a source archive never inherits a parent repository's HEAD.
+void vg_load_revision(void) {
+    @autoreleasepool {
+        revision[0] = 0;
+        if (![NSFileManager.defaultManager fileExistsAtPath:@".git"]) return;
+        NSTask *git = [NSTask new];
+        git.executableURL = [NSURL fileURLWithPath:@"/usr/bin/git"];
+        git.arguments = @[@"--git-dir=.git", @"rev-parse", @"--verify", @"HEAD"];
+        NSPipe *output = [NSPipe pipe];
+        git.standardOutput = output;
+        git.standardError = NSFileHandle.fileHandleWithNullDevice;
+        if (![git launchAndReturnError:nil]) return;
+        NSData *data = [output.fileHandleForReading readDataToEndOfFile];
+        [git waitUntilExit];
+        if (!git.terminationStatus && data.length >= 7) memcpy(revision, data.bytes, 7);
+    }
+}
+
 // A self build compiles with the same device sources it will embed. This
 // checks kernel edits before replacing a working compiler.
 static NSData *read_device_source(void) {
@@ -237,7 +257,7 @@ int vg_execute(int rebuild) {
         memset(state, 0, 4 * sizeof(unsigned));
         // Standalone imports and linker inputs resolve from the working tree.
         NSString *root = NSFileManager.defaultManager.currentDirectoryPath;
-        if (!vgpu_submit((__bridge void *)context, root.UTF8String, source.bytes, files.bytes, sizes,
+        if (!vgpu_submit((__bridge void *)context, root.UTF8String, revision, source.bytes, files.bytes, sizes,
                          threads, state, message)) {
             vg_message(message);
             return 0;

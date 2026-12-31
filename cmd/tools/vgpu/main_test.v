@@ -2,6 +2,7 @@ module main
 
 import math
 import os
+import v.util.version
 
 fn test_batch_file_boundaries() ! {
 	dir := os.join_path(os.temp_dir(), 'vgpu_batch_${os.getpid()}')
@@ -92,6 +93,49 @@ fn test_metal_grouped_conditions_and_signed_literals() ! {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '1\n-2147483648\n-2147483648\n2147483647'
+	}
+}
+
+fn test_metal_counter_loops() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_counters_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, "fn main() {
+	args := ['-d', 'debug', 'foo', 'bar']
+	for i := 0; i < args.len; i++ {
+		if args[i] == '-d' {
+			i++
+			continue
+		}
+		println(args[i])
+	}
+	for i := args.len - 1; i >= 0; i-- {
+		if i == 1 { break }
+		println(args[i])
+	}
+	mut n := 2
+	for i := 0; i < n; i++ {
+		n--
+		for j := 1; j >= 0; j-- {
+			println(j)
+			if j > 1 { break }
+		}
+	}
+	for i := 0; i < 0; i++ { println('unexpected') }
+}")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'foo\nbar\nbar\nfoo\n1\n0'
+		for invalid in ['for i := 0; i < 2; j++ {}', 'for i := 0; 1; i++ {}',
+			'for i := 0; i < 1; i++ {} println(i)', 'for i := 0; i < 2; i {}'] {
+			os.write_file(input, 'fn main() { ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
 	}
 }
 
@@ -265,6 +309,37 @@ fn main() {
 	}
 }
 
+fn test_metal_compiler_revision() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_revision_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'version.v')
+		program := os.join_path(dir, 'version')
+		os.write_file(input, r"module main
+const v_version = '0.5.3'
+const revision = @VCURRENTHASH
+fn main() {
+	println(@VCURRENTHASH)
+	println('V ${v_version} ${@VCURRENTHASH} [${revision}]')
+	println(r'${@VCURRENTHASH}')
+}
+")!
+		batch := load_sources(input)!
+		assert dispatch(batch)!.state[0] == need_revision
+		build(input, program)!
+		hash := version.githash(@VMODROOT) or { '' }
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '${hash}\nV 0.5.3 ${hash} [${hash}]\n' + r'${@VCURRENTHASH}' + '\n'
+		for invalid in [r"println('${@VCURRENTHASHx}')", 'println(@VCURRENTHASHx)'] {
+			os.write_file(input, invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_self_rebuilds_from_source() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu self ${os.getpid()}')
@@ -315,14 +390,15 @@ fn test_metal_self_rebuilds_from_source() ! {
 		// raw path bytes and run the result from a different directory.
 		root_dir := os.join_path(dir, r'root $tree')
 		os.mkdir(root_dir)!
-		os.write_file(os.join_path(root_dir, 'path.v'), "println(@VEXEROOT + '/vlib')")!
+		os.write_file(os.join_path(root_dir, 'path.v'), r"println(@VEXEROOT + '/vlib')
+println('[${@VCURRENTHASH}]')")!
 		os.chdir(root_dir)!
 		path_build := os.exec([second, '-o', 'path_program', 'path.v'])
 		os.chdir(dir)!
 		assert path_build.exit_code == 0, path_build.output
 		path_run := os.exec([os.join_path(root_dir, 'path_program')])
 		assert path_run.exit_code == 0, path_run.output
-		assert path_run.output.trim_space() == os.join_path(os.real_path(root_dir), 'vlib')
+		assert path_run.output.trim_space() == os.join_path(os.real_path(root_dir), 'vlib') + '\n[]'
 		os.write_file('payload.txt', r'@VEXEROOT $unused \n')!
 		os.write_file(os.join_path(root_dir, 'embed.v'), r"println($embed_file('@VEXEROOT/payload.txt').to_string())")!
 		embed := os.exec([second, '-o', 'embedded', os.join_path(root_dir, 'embed.v')])

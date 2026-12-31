@@ -677,13 +677,24 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
     return c.error;
 }
 
-// Keep the original byte span for the optional suffix. Without a suffix,
-// the single '@' token represents just the verbatim compiler root.
-GPU Token path_literal(Input b, uint first, uint last) {
-    Token value = b.tokens[last];
-    if (value.kind != StringLit) return b.tokens[first];
+// The revision follows the NUL-terminated root outside all lexed spans.
+// Use the same raw byte writer as embedded files, including for an empty hash.
+GPU uint revision_literal(Input b, LOCAL Token &value) {
+    uint p = b.files[b.state->file_count];
+    while (b.src[p]) p++;
+    uint start = ++p;
+    if (b.src[start] == '?') return NeedRevision;
+    while (b.src[p]) p++;
+    value = Token{start, p+1, EmbedLit};
+    return 0;
+}
+
+GPU uint compiler_literal(Input b, uint first, uint last, LOCAL Token &value) {
+    if (word(b, first+1, "VCURRENTHASH")) return revision_literal(b, value);
+    // A single '@' denotes the verbatim root. Keep the span of any suffix.
+    value = b.tokens[last].kind == StringLit ? b.tokens[last] : b.tokens[first];
     value.kind = '@';
-    return value;
+    return 0;
 }
 
 // A file has no opening quote. Use its first padding byte as the closing
@@ -697,7 +708,14 @@ GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL To
                                 LOCAL uint &next, LOCAL uint &end, LOCAL uint &slot_id) {
     Input b = c.b;
     uint mod = file_module(b, c.file);
-    if (b.src[++p] != '{' || !letter(b.src[++p])) return 15;
+    if (b.src[++p] != '{') return 15;
+    if (b.src[++p] == '@') {
+        uint start = ++p;
+        while (letter(b.src[p]) || digit(b.src[p])) p++;
+        if (b.src[p] != '}' || !token_word(b, Token{start, p, Name}, "VCURRENTHASH")) return 15;
+        return revision_literal(b, value);
+    }
+    if (!letter(b.src[p])) return 15;
     uint first = p;
     while (letter(b.src[p]) || digit(b.src[p])) p++;
     Token name = {first, p, Name};
@@ -737,11 +755,9 @@ GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL To
         value = embedded_literal(b, file);
         return 0;
     }
-    if (value.kind == '@') value = path_literal(b, f.body, f.end-1);
-    else {
-        next = f.body+2;
-        end = f.end;
-    }
+    if (value.kind == '@') return compiler_literal(b, f.body, f.end-1, value);
+    next = f.body+2;
+    end = f.end;
     return 0;
 }
 
@@ -2723,9 +2739,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             } else if (k == StringLit || k == '@') {
                 Token literal = t[c.i];
                 if (k == '@') {
-                    uint last = root_path_end(c.b, c.i);
+                    uint last = compiler_string_end(c.b, c.i);
                     if (!last) return 8;
-                    literal = path_literal(c.b, c.i, last);
+                    uint status = compiler_literal(c.b, c.i, last, literal);
+                    if (status) return status;
                     c.i = last;
                 }
                 uint err = string_literal(c, literal);
@@ -4487,6 +4504,42 @@ GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
     return c.error;
 }
 
+// Keep the post clause before the test, as in range iteration. The first
+// entry skips it, while both continue and the back edge update the counter.
+GPU_NOINLINE uint counter_loop(LOCAL Builder &c, LOCAL Block &block) {
+    GLOBAL Token *t = c.b.tokens;
+    uint name = c.i, slot = c.locals;
+    if (slot == 64) return 11;
+    if (lookup(c, name) >= 0) return 13;
+    c.i += 2;
+    uint err = expression(c, false);
+    if (err) return err;
+    if (c.type != Int) return 18;
+    if (t[c.i].kind != ';') return 7;
+    c.i++;
+    c.names[slot] = name;
+    c.types[slot] = Int;
+    c.writable[slot] = true;
+    c.locals++;
+    store_local(c, slot);
+    emit(c, Branch | 4);
+    block.start = c.pc;
+    load_local(c, slot, 0);
+    uint update = c.pc;
+    emit(c, 0x91000400); // add x0, x0, #1
+    store_local(c, slot);
+    if (c.error) return c.error;
+    err = expression(c, true);
+    if (err) return err;
+    if (t[c.i].kind != ';' || !same(c.b, name, c.i+1) ||
+        (t[c.i+2].kind != Inc && t[c.i+2].kind != Dec) || t[c.i+3].kind != '{') return 7;
+    if (t[c.i+2].kind == Dec) c.b.code[update] = 0xd1000400; // sub x0, x0, #1
+    c.i += 4;
+    block.patch = c.pc;
+    emit(c, 0x34000000); // cbz w0, end
+    return c.error;
+}
+
 // Optional errors use a null pointer for none. Fallible calls instead return
 // a separate status in x8, so a successful zero value still enters the arm.
 GPU_NOINLINE uint branch_condition(LOCAL Builder &c, LOCAL Block &block) {
@@ -4766,9 +4819,10 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             uint start = c.pc;
             c.i++;
             if (!loop && fold_capacity_guard(c, end)) continue;
-            if (loop && t[c.i].kind == Name && (word(c.b, c.i+1, "in") || t[c.i+1].kind == ',')) {
+            if (loop && t[c.i].kind == Name && (t[c.i+1].kind == Declare ||
+                word(c.b, c.i+1, "in") || t[c.i+1].kind == ',')) {
                 Block block = {0, 0, c.locals, true, false, 0};
-                uint err = iteration(c, block);
+                uint err = t[c.i+1].kind == Declare ? counter_loop(c, block) : iteration(c, block);
                 if (err) return err;
                 blocks[depth++] = block;
                 continue;
