@@ -1281,7 +1281,9 @@ fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
 // mkdir creates a new directory with the specified path.
 // After `\\?\` Windows takes every name as it is: `\\?\C:\a.` makes `a.`, where `C:\a.` makes `a`,
 // and `..` or a doubled separator between names is an error. A `/` in such a path still counts
-// as `\`.
+// as `\`. A path after `\\?\` or `\\.\` where Windows reports success and makes no directory, such
+// as `\\?\NUL`, is an error with code 123. Where the account may not look at the new directory,
+// the success is taken as it is.
 pub fn mkdir(path string, params MkdirParams) ! {
 	if path == '.' {
 		return
@@ -1303,6 +1305,26 @@ pub fn mkdir(path string, params MkdirParams) ! {
 		error_num := int(C.GetLastError())
 		return error_with_code('mkdir failed for "${apath}", because CreateDirectory returned: ' +
 			get_error_msg(error_num), error_num)
+	}
+	// For a device that holds no directories, such as `\\?\NUL`, CreateDirectory reports success
+	// and makes nothing. Which devices do so depends on the computer and the account.
+	if has_device_prefix(apath) {
+		attributes := C.GetFileAttributesW(w_apath)
+		// Read the code before anything else can change it.
+		look_code := if attributes == u32(C.INVALID_FILE_ATTRIBUTES) {
+			int(C.GetLastError())
+		} else {
+			0
+		}
+		is_directory := attributes != u32(C.INVALID_FILE_ATTRIBUTES)
+			&& attributes & u32(C.FILE_ATTRIBUTE_DIRECTORY) != 0
+		// 5 is ERROR_ACCESS_DENIED: the account may not look at what it made, in a folder that it
+		// may add to and not list. That says nothing about the directory, so the success stands.
+		if !is_directory && look_code != 5 {
+			// 123 is ERROR_INVALID_NAME.
+			return error_with_code('mkdir failed for "${apath}", because CreateDirectory made no directory there',
+				123)
+		}
 	}
 }
 
