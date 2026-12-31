@@ -23,3 +23,33 @@ fn test_alias_array_method() {
 
 	assert arr.contains(1)
 }
+
+struct Named {
+	name string
+}
+
+type NamedArray = []Named
+
+fn double(n int) int {
+	return n * 2
+}
+
+fn last_plus_one(arr IntArray) int {
+	return arr.last() + 1
+}
+
+fn test_alias_array_method_results_have_the_element_type() {
+	mut arr := IntArray([1, 4, 7, 9])
+	assert last_plus_one(arr) == 10
+	assert double(arr.first() + 1) == 4
+	assert double(arr.last() + 1) == 20
+	assert double(arr.pop() + 1) == 20
+	assert double(arr.pop_left() + 1) == 4
+	assert double(arr.reverse()[0] + 1) == 16
+	assert double(arr.repeat(2)[3] + 1) == 16
+	assert double(arr.clone()[0] + 1) == 10
+
+	named := NamedArray([Named{'a'}, Named{'bc'}])
+	assert double(named.first().name.len) == 2
+	assert double(named.last().name.len) == 4
+}
