@@ -4258,7 +4258,8 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 		call_name := tc.ownership_call_name(call_id)
 		if tc.a.node(call_id).kind == .call && tc.ownership_type_requires_destruction(typ)
 			&& (tc.ownership_fn_returns_fresh_string(call_name)
-				|| tc.ownership_fn_returns_fresh_owned(call_name)) {
+				|| tc.ownership_fn_returns_fresh_owned(call_name)
+				|| tc.ownership_owns_option_string_call(call_id, name, true)) {
 			tc.ownership_mark_owned(name, typ, pos)
 			return
 		}
@@ -16669,7 +16670,7 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	// needs no cleanup. rhs_node already looks through parentheses.
 	if tc.autofree_mode && rhs_node.kind != .string_literal && tc.a.node(lhs_id).kind == .ident
 		&& unalias_type(lhs_type) is String && (tc.ownership_expr_is_fresh_string(rhs_id)
-		|| tc.ownership_owns_option_string_call(rhs_id, tc.a.node(lhs_id).value)) {
+		|| tc.ownership_owns_option_string_call(rhs_id, tc.a.node(lhs_id).value, false)) {
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
@@ -19562,15 +19563,16 @@ fn (mut tc TypeChecker) ownership_alias_storage(lhs_name string, rhs_name string
 
 // ownership_owns_option_string_call reports whether the locals that the call `id` is assigned to
 // own its result, when only option_string_returns proves that the result is a new string. If they
-// do not, `lhs_name` is one of the leaked_strings.
-fn (mut tc TypeChecker) ownership_owns_option_string_call(id flat.NodeId, lhs_name string) bool {
+// do not, `lhs_name` is one of the leaked_strings. `is_guard` is set for `if lhs_name := f() {`,
+// which unwraps the option.
+fn (mut tc TypeChecker) ownership_owns_option_string_call(id flat.NodeId, lhs_name string, is_guard bool) bool {
 	clean_id := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(clean_id) || tc.a.node(clean_id).kind != .call { return false }
 	mut st := tc.ownership_state()
 	if st.option_string_returns.len == 0 { return false }
 	prev_option_strings := st.option_strings_owned
 	st.option_strings_owned = true
-	is_fresh := tc.ownership_expr_is_fresh_string(clean_id)
+	is_fresh := tc.ownership_expr_is_fresh_string_in(clean_id, is_guard, map[string]Type{})
 	st.option_strings_owned = prev_option_strings
 	if !is_fresh { return false }
 	if tc.ownership_target_owns_option_strings(clean_id) { return true }
@@ -24597,10 +24599,8 @@ pub fn (tc &TypeChecker) ownership_unwrapped_fresh_string(id flat.NodeId) bool {
 	}
 	if node.value == '!' { return true }
 	if node.children_count < 2 { return false }
-	// An `or` block that returns gives the unwrapped value nothing.
-	block := tc.a.node(tc.a.child(node, 1))
-	if owns_options && block.kind == .block && block.children_count > 0
-		&& tc.a.child_node(block, block.children_count - 1).kind == .return_stmt {
+	// An `or` block that returns, or leaves the loop body, gives the unwrapped value nothing.
+	if owns_options && tc.ownership_stmt_definitely_exits_statement_sequence(tc.a.child(node, 1)) {
 		return true
 	}
 	return tc.ownership_fresh_string_branch(tc.a.child(node, 1))
