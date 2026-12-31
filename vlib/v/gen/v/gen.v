@@ -1075,7 +1075,12 @@ fn (mut g Gen) expr(id flat.NodeId) {
 			}
 		}
 		.string_literal {
-			g.write(g.string_literal_text(n))
+			if n.value == '__v_comptime_zero' && n.children_count == 1 {
+				g.expr(g.a.child(n, 0))
+				g.write('{}')
+			} else {
+				g.write(g.string_literal_text(n))
+			}
 		}
 		.string_interp {
 			g.string_interp(id)
