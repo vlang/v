@@ -1926,6 +1926,12 @@ GPU_NOINLINE void create_worker(LOCAL Builder &c, uint fn) {
     if (!c.error) c.b.code[invalid] |= c.pc - invalid;
 }
 
+// A void call is a statement only at the top level of an or block.
+// Arguments, operators and groups inside the block still require a value.
+GPU bool in_fallback(LOCAL Operator *ops, uint depth) {
+    return depth && (ops[depth-1].kind == Fallback || ops[depth-1].kind == ErrorFallback);
+}
+
 // The internal calling convention reserves x0..x7 for results and x8 for
 // the optional error. Propagation unwinds directly from the current frame.
 GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint &depth,
@@ -2009,12 +2015,14 @@ GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint 
         return c.error;
     }
     if (word(c.b, c.i+1, "or") && c.b.tokens[c.i+2].kind == '{') {
-        if (statement && !depth && c.b.tokens[c.i+3].kind == '}') {
+        bool discard = (statement && !depth) ||
+                       (!c.b.functions[fn].result && in_fallback(ops, depth));
+        if (discard && c.b.tokens[c.i+3].kind == '}') {
             c.i += 3; // Discard both success and failure for a statement with or {}.
             return c.error;
         }
         if (depth == 64 || c.b.functions[fn].second ||
-            (!c.b.functions[fn].result && (!statement || depth))) return 19;
+            (!c.b.functions[fn].result && !discard)) return 19;
         uint op = kind == '!' ? ErrorFallback : Fallback;
         ops[depth++] = Operator{op, c.b.functions[fn].result, c.pc};
         emit(c, 0xb4000008); // cbz x8, success
@@ -2660,8 +2668,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         uint k = t[c.i].kind;
         if (operand) {
             if (depth == 64) return 11;
-            if (depth && k == Name && (ops[depth-1].kind == Fallback ||
-                ops[depth-1].kind == ErrorFallback)) {
+            if (k == Name && in_fallback(ops, depth)) {
                 uint action = fallback_statement(c);
                 if (action) {
                     uint hint = action == FallbackReturn ? c.b.functions[c.function_id].result :
@@ -3433,7 +3440,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     operand = false;
                     continue;
                 }
-                if (!c.type && !(call_statement && !depth)) return 9;
+                if (!c.type && !(call_statement && !depth) && !in_fallback(ops, depth)) return 9;
                 c.i += 2;
                 if (t[c.i].kind != ')') {
                     ops[depth++] = Operator{Invoke, fn, 0};
@@ -3478,8 +3485,25 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 }
             } else return 8;
             c.i++;
-            emit(c, Push);
+            if (c.type) emit(c, Push);
             operand = false;
+            continue;
+        }
+        if (!c.type && in_fallback(ops, depth)) {
+            // A cleanup produces no operand. Resume the surrounding block
+            // or close it if its value can be discarded.
+            if (k == ';') c.i++;
+            if (t[c.i].kind != '}') {
+                operand = true;
+                continue;
+            }
+            Operator outer = ops[--depth];
+            if (outer.target && (!call_statement || depth)) return 7;
+            outer.target = Void;
+            uint err = finish_fallback(c, outer, true);
+            if (err) return err;
+            c.i++;
+            if (!depth) return c.error;
             continue;
         }
         if (tuple) {
@@ -3548,7 +3572,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         if (k == '(' && callback_type(c.type)) {
             uint fn = c.type - CallbackBase;
             Function sig = c.b.functions[fn];
-            if (!sig.result && !(call_statement && !depth)) return 9;
+            if (!sig.result && !(call_statement && !depth) && !in_fallback(ops, depth)) return 9;
             c.i++;
             if (t[c.i].kind != ')') {
                 if (depth == 64) return 11;
@@ -3564,7 +3588,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             c.i++;
             if (call_statement && !depth) return c.error;
             c.type = sig.result;
-            emit(c, Push);
+            if (c.type) emit(c, Push);
             continue;
         }
         if (k == '.' && (native_record(c.type) || native_pointer(c.type))) {
@@ -3605,7 +3629,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (fn != c.b.state->capacity) {
                 Function f = c.b.functions[fn];
                 if (!is_exported(f) && file_module(c.b, f.file) != file_module(c.b, c.file)) return 9;
-                if (!f.result && !(call_statement && !depth)) return 9;
+                if (!f.result && !(call_statement && !depth) && !in_fallback(ops, depth)) return 9;
                 if (f.mut_args & 1) {
                     uint err = mutable_receiver(c, f);
                     if (err) return err;
@@ -3637,7 +3661,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (call_statement && !depth) return c.error;
                 c.type = f.result;
                 if (f.second) tuple = fn+1;
-                emit(c, Push);
+                if (c.type) emit(c, Push);
                 continue;
             }
             if (integer_alias(c.type) || string_alias(c.type) || named_bytes(c.type) || sum_type(c.type) || enum_type(c.type)) return 9;
@@ -4084,7 +4108,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (t[c.i].kind != '}') return 7;
             uint err = finish_fallback(c, ops[--depth], statement);
             if (err) return err;
-            if (!c.type) { c.i++; return c.error; }
+            if (!c.type && !depth) { c.i++; return c.error; }
         } else if (depth && ops[depth-1].kind == ArrayLiteral &&
                    (k == ',' || k == ']' || array_line_break(c.b, c.i))) {
             LOCAL Operator &array = ops[depth-1];
@@ -4306,7 +4330,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (before != depth) { operand = true; continue; }
                 c.type = f.result;
                 if (call_statement && !depth) { c.i++; return c.error; }
-                emit(c, Push);
+                if (c.type) emit(c, Push);
             }
         } else if (k == ')' && depth && ops[depth-1].kind == CastValue) {
             uint dest = ops[--depth].target;
