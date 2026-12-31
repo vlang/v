@@ -19,7 +19,7 @@ fn test_ownership_and_autofree_policies() {
 		program := os.join_path(root, 'program_${i}')
 		jobs << spawn os.exec([@VEXE, ...flags, '-o', program, 'run', path])
 	}
-	strict := os.exec([@VEXE, '-ownership', '-gc', 'none', '-check', path])
+	strict := os.exec([@VEXE, '-v', '-ownership', '-gc', 'none', '-check', path])
 	results := jobs.wait()
 	assert strict.exit_code != 0
 	assert !strict.output.contains('warning: -autofree'), strict.output
@@ -27,13 +27,14 @@ fn test_ownership_and_autofree_policies() {
 	for i, out in results {
 		flags := modes[i]
 		assert out.exit_code == 0, '${flags}: ${out.output}'
-		warning := if '-gc' in flags {
-			'warning: -autofree with -gc none runs ownership analysis in a manual-GC program\n'
-		} else {
-			''
-		}
-		assert out.output.trim_space().replace('\r\n', '\n') == warning + 'hello\nhello', out.output
+		assert out.output.trim_space().replace('\r\n', '\n') == 'hello\nhello', out.output
 	}
+	verbose := os.exec([@VEXE, '-v', '-autofree', '-gc', 'none', '-check', path])
+	assert verbose.exit_code == 0, verbose.output
+	assert verbose.output.contains('warning: -autofree with -gc none'), verbose.output
+	default_gc := os.exec([@VEXE, '-v', '-autofree', '-check', path])
+	assert default_gc.exit_code == 0, default_gc.output
+	assert !default_gc.output.contains('warning: -autofree with -gc none'), default_gc.output
 }
 
 fn test_autofree_target_define_alone_does_not_enable_cleanup() {

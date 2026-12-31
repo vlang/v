@@ -32,8 +32,9 @@ and
 // thing.v                the default
 ```
 
-The driver warns when `-autofree` runs with explicit `-gc none`. It also warns when
-`-d autofree` selects target code without enabling ownership analysis.
+With `-v`, the driver warns when `-autofree` runs with explicit `-gc none`. Without
+`-v`, this combination is silent. The driver always warns when `-d autofree` selects
+target code without enabling ownership analysis.
 
 ## What counts as owned
 

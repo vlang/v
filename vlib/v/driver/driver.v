@@ -14481,7 +14481,7 @@ pub fn run(args []string) {
 	if ownership_mode {
 		record_user_define(mut user_defines, mut compile_values, 'ownership')
 	}
-	if explicit_gc_none && gc_mode == 'none' && 'autofree' in user_defines
+	if verbose && explicit_gc_none && gc_mode == 'none' && 'autofree' in user_defines
 		&& 'ownership' in user_defines {
 		eprintln('warning: -autofree with -gc none runs ownership analysis in a manual-GC program')
 	}
