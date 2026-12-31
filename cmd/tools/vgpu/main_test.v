@@ -4074,7 +4074,7 @@ fn test_metal_fixed_sum_array_fields() ! {
 		os.write_file(os.join_path(dir, 'types', 'types.v'), 'module types
 pub struct Void { dummy_ u8 }
 pub struct Value { pub: n int }
-pub type Type = Void | Value
+pub type Type = Void | Value | int
 type Private = Void | Value
 ')!
 		input := os.join_path(dir, 'main.v')
@@ -4094,6 +4094,12 @@ fn read(typ types.Type) int {
 fn main() {
 	mut seen := FixedArrayTypeSeen{}
 	println(seen.values.len)
+	empty := seen.values[0]
+	println(empty is types.Void)
+	match empty {
+		types.Void, types.Value { println('set') }
+		else { println('empty') }
+	}
 	println(read(seen.values[4095]))
 	value := types.Type(types.Value{n: 42})
 	store(&value, 'v', mut seen)
@@ -4109,7 +4115,7 @@ fn main() {
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '4096\n-1\n42\n-1\nv\ntrue\n7\n-1'
+		assert run.output.trim_space() == '4096\nfalse\nempty\n-1\n42\n-1\nv\ntrue\n7\n-1'
 		for invalid in [
 			'a := [2]types.Type{}',
 			'a := unsafe { [4097]types.Type{} }',

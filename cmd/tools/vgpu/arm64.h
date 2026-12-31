@@ -994,7 +994,7 @@ GPU void end_fill(LOCAL Builder &c, uint type, uint loop) {
     emit(c, Pop);
 }
 
-GPU_NOINLINE void zero_plain_array(LOCAL Builder &c, uint type) {
+GPU_NOINLINE void zero_array(LOCAL Builder &c, uint type) {
     if (fixed_records(type)) {
         uint loop = begin_fill(c, type);
         emit_call(c, record_id(element_type(type)));
@@ -1008,17 +1008,25 @@ GPU_NOINLINE void zero_plain_array(LOCAL Builder &c, uint type) {
     }
     allocate_fixed(c, type);
     bool words = fixed_i32(type);
-    bool strings = element_type(type) == Str;
-    if (strings) {
+    bool sums = fixed_sums(type);
+    bool shared = sums || element_type(type) == Str;
+    if (shared) {
         emit(c, 0xaa0003e2); // save array in x2
-        emit(c, Literal); // all slots share the empty string
-        emit(c, Branch | 2);
+        emit(c, Literal);
+        // Untouched sum slots have no active variant. Share one immutable
+        // box with a tag outside 0..31 until an assignment replaces it.
+        emit(c, Branch | (sums ? 5 : 2));
+        if (sums) {
+            emit(c, 32);
+            emit(c, 0);
+            emit(c, 0);
+        }
         emit(c, 0);
     } else if (words) emit(c, 0x91001002); // index 1 starts at byte 8
-    emit(c, strings ? 0xf8217840 : words ? 0xb821785f : 0xf821781f);
+    emit(c, shared ? 0xf8217840 : words ? 0xb821785f : 0xf821781f);
     emit(c, 0x71000421); // subs w1, w1, #1
     emit(c, 0x54ffffc1); // b.ne loop
-    if (strings) emit(c, 0xaa0203e0);
+    if (shared) emit(c, 0xaa0203e0);
     if (matrix_type(outer)) end_fill(c, outer, loop);
 }
 
@@ -1530,22 +1538,11 @@ GPU_NOINLINE uint default_sum(LOCAL Builder &c, uint type) {
         emit(c, Literal);
         emit(c, Branch | 2);
         emit(c, 0);
-    } else if (fixed_length(c.type)) zero_plain_array(c, c.type);
+    } else if (fixed_length(c.type)) zero_array(c, c.type);
     else if (array_type(c.type)) make_array(c, 0);
     else if (c.type >= Record) emit_call(c, c.type - Record);
     else emit(c, 0x52800000);
     return box_sum(c, type, false);
-}
-
-// Construct a separate box for each slot. The loop runs in emitted
-// code, so even a large cache needs only one copy of the constructor.
-GPU void zero_array(LOCAL Builder &c, uint type) {
-    if (!fixed_sums(type)) return zero_plain_array(c, type);
-    uint loop = begin_fill(c, type);
-    uint err = default_sum(c, element_type(type));
-    if (err) { c.error = err; return; }
-    end_fill(c, type, loop);
-    c.type = type;
 }
 
 // Shadow the subject only along the control-flow edge that proved its tag.
@@ -3315,7 +3312,7 @@ GPU_NOINLINE uint match_arm(LOCAL Builder &c, LOCAL MatchState &m) {
             }
         } else {
             emit(c, 0x52800022); // mov w2, #1
-            emit(c, 0x1ac12042); // lsl w2, w2, w1
+            emit(c, 0x9ac12042); // lsl x2, x2, x1 (tag 32 leaves w2 zero)
             emit(c, 0x52800003 | ((bits & 65535) << 5));
             if (bits >> 16) emit(c, 0x72a00003 | ((bits >> 16) << 5));
             emit(c, 0x6a03005f); // tst w2, w3

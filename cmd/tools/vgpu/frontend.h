@@ -2459,8 +2459,6 @@ GPU void index_program(Input b) {
                     for (;;) {
                         uint at = i;
                         uint type = read_type(b, i, false, file);
-                        // Default construction of a sum cannot recursively initialize another sum array.
-                        if (fixed_sums(type)) return fail(b, at, 18);
                         if (!signed_type(type) && !unsigned_type(type) && type != Bool &&
                             type != Str && !enum_type(type) && !array_type(type) &&
                             !(type >= Record && type < Reference)) return fail(b, at, 18);
