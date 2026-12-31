@@ -51,6 +51,9 @@ pub struct ScopeBindingOwner {
 	name        string
 	name_id     u32
 	storage_key string
+	// is_reference_element is set for a `for mut x in refs` variable whose element is itself a
+	// reference: `&T` is the type of its value, not of the pointer that stores it.
+	is_reference_element bool
 }
 
 // scope_name_bit is the bloom filter bit of a name spelled as text, which the

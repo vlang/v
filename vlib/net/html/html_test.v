@@ -435,3 +435,14 @@ fn test_tag_walkers_skip_cycles_and_revisit_shared_children() {
 	assert root.text() == 'lxrx'
 	assert root.str() == '<root><left>l<leaf>x</leaf></left><right>r<leaf>x</leaf></right></root>'
 }
+
+fn test_end_tag_whitespace_keeps_children() {
+	for space in [' ', '\t', '\n', '\r', '\f', ' \t\n'] {
+		doc := parse('<body><div class="a"><b>x</b></DIV${space}><p>y</p></body>')
+		div := doc.get_tags(name: 'div')[0]
+		assert div.children.len == 1
+		assert div.children[0].name == 'b'
+		assert div.text() == 'x'
+		assert doc.get_tags(name: 'body')[0].children[1].name == 'p'
+	}
+}

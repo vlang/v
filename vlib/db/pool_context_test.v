@@ -230,3 +230,26 @@ fn test_pool_finish_acquire_releases_a_slot_when_context_is_canceled() {
 	assert stats.idle == 1
 	assert stats.in_use == 0
 }
+
+fn test_close_ctx_stops_acquisition_and_can_resume_waiting() {
+	mut database := open_pooled(DriverConfig{ kind: .sqlite, path: ':memory:' }, max_open_conns: 1)
+	mut held := database.acquire()!
+	mut bg := context.background()
+	mut ctx, cancel := context.with_timeout(mut bg, 50 * time.millisecond)
+	defer { cancel() }
+	database.close_ctx(mut ctx) or {
+		assert err.msg().contains('deadline')
+		assert database.stats().in_use == 1
+		if _ := database.acquire() {
+			assert false
+		} else {
+			assert err.msg().contains('closed')
+		}
+		held.close()!
+		database.close_ctx(mut bg)!
+		database.close()!
+		assert database.stats().open_connections == 0
+		return
+	}
+	assert false, 'the checked out connection must keep close_ctx waiting'
+}

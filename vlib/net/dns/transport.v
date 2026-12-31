@@ -42,14 +42,14 @@ pub fn (mut t NetTransport) exchange_udp(server string, query []u8, timeout time
 }
 
 // exchange_tcp sends `query` to `server` over TCP, with the two-byte length
-// prefix of RFC 1035 §4.2.2, and returns the response, whose reads `timeout`
-// bounds together.
+// prefix of RFC 1035 §4.2.2, using one timeout for connection setup,
+// writing the query and reading the response.
 pub fn (mut t NetTransport) exchange_tcp(server string, query []u8, timeout time.Duration) ![]u8 {
 	if query.len > 0xffff {
 		return error('net.dns: query too long for TCP framing')
 	}
 	deadline := time.now().add(timeout)
-	mut conn := net.dial_tcp(server)!
+	mut conn := net.dial_tcp_with_deadline(server, deadline)!
 	defer {
 		conn.close() or {}
 	}

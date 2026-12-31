@@ -77,16 +77,7 @@ pub fn (mut app App) update_cache() {
 	if app.live_mode {
 		// Read from snapshot file
 		if snap := profiler.read_snapshot() {
-			app.cached_frames = snap.frames
-			app.cached_allocs = snap.allocs
-			app.cached_stats = profiler.Statistics{
-				live_bytes:   snap.live_bytes
-				peak_bytes:   snap.peak_bytes
-				total_allocs: snap.total_allocs
-				total_frees:  snap.total_frees
-				leak_count:   count_leaks(snap.allocs)
-				frame_count:  snap.frame_count
-			}
+			app.apply_snapshot(snap)
 			app.status_msg = 'Live: Frame ${snap.frame_count}'
 		} else {
 			app.status_msg = 'Waiting for profiler data at ${profiler.profiler_data_path}...'
@@ -100,6 +91,45 @@ pub fn (mut app App) update_cache() {
 	app.cached_stats = profiler.get_statistics()
 }
 
+fn (mut app App) apply_snapshot(snap profiler.Snapshot) {
+	old_frame := app.selected_frame
+	app.selected_frame = -1
+	if old_frame >= 0 && old_frame < app.cached_frames.len {
+		number := app.cached_frames[old_frame].frame_num
+		for i, item in snap.frames {
+			if item.frame_num == number {
+				app.selected_frame = i
+				break
+			}
+		}
+	}
+
+	// Snapshots contain the tail of the allocation log. Its absolute position
+	// distinguishes allocations even when the same address is reused.
+	old_alloc := app.selected_alloc
+	app.selected_alloc = -1
+	total := app.cached_stats.total_allocs
+	if old_alloc >= 0 && old_alloc < app.cached_allocs.len && total >= u64(app.cached_allocs.len)
+		&& snap.total_allocs >= total && snap.total_allocs >= u64(snap.allocs.len) {
+		position := total - u64(app.cached_allocs.len - old_alloc)
+		start := snap.total_allocs - u64(snap.allocs.len)
+		if position >= start {
+			app.selected_alloc = int(position - start)
+		}
+	}
+	app.cached_frames = snap.frames
+	app.cached_allocs = snap.allocs
+	app.cached_stats = profiler.Statistics{
+		live_bytes:   snap.live_bytes
+		peak_bytes:   snap.peak_bytes
+		total_allocs: snap.total_allocs
+		total_frees:  snap.total_frees
+		leak_count:   count_leaks(snap.allocs)
+		frame_count:  snap.frame_count
+	}
+	app.clear_hidden_selection()
+}
+
 fn count_leaks(allocs []profiler.AllocRecord) int {
 	mut count := 0
 	for alloc in allocs {
@@ -110,47 +140,36 @@ fn count_leaks(allocs []profiler.AllocRecord) int {
 	return count
 }
 
-// get_filtered_allocs returns allocations matching current filter
+fn (app &App) matches_filter(alloc profiler.AllocRecord) bool {
+	if app.search_text != '' && !alloc.file.contains(app.search_text) {
+		return false
+	}
+	return match app.filter_mode {
+		.all { true }
+		.new_not_freed { !alloc.freed }
+		.large { alloc.size >= app.large_threshold }
+		.current_frame {
+			app.selected_frame >= 0 && app.selected_frame < app.cached_frames.len
+				&& alloc.frame == app.cached_frames[app.selected_frame].frame_num
+		}
+	}
+}
+
+// get_filtered_allocs returns allocations matching the current filter.
 pub fn (app &App) get_filtered_allocs() []profiler.AllocRecord {
-	mut result := []profiler.AllocRecord{}
+	return app.cached_allocs.filter(app.matches_filter(it))
+}
 
-	allocs := app.cached_allocs
+// Keep the index in cached_allocs so changing filters cannot select a different record.
+fn (app &App) selection_visible() bool {
+	return app.selected_alloc >= 0 && app.selected_alloc < app.cached_allocs.len
+		&& app.matches_filter(app.cached_allocs[app.selected_alloc])
+}
 
-	for alloc in allocs {
-		match app.filter_mode {
-			.all {
-				result << alloc
-			}
-			.new_not_freed {
-				if !alloc.freed {
-					result << alloc
-				}
-			}
-			.large {
-				if alloc.size >= app.large_threshold {
-					result << alloc
-				}
-			}
-			.current_frame {
-				if app.selected_frame >= 0 && alloc.frame == u64(app.selected_frame) {
-					result << alloc
-				}
-			}
-		}
+fn (mut app App) clear_hidden_selection() {
+	if !app.selection_visible() {
+		app.selected_alloc = -1
 	}
-
-	// Apply search filter if text is present
-	if app.search_text.len > 0 {
-		mut filtered := []profiler.AllocRecord{}
-		for alloc in result {
-			if alloc.file.contains(app.search_text) {
-				filtered << alloc
-			}
-		}
-		return filtered
-	}
-
-	return result
 }
 
 // get_frame_at_x returns the frame index at the given x coordinate in timeline

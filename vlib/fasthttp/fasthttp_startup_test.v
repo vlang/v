@@ -52,3 +52,12 @@ fn test_workers_start_on_a_server_marked_live() ! {
 	assert started.load() == max_thread_pool_size
 	assert saw_stopped.load() == 0
 }
+
+fn test_startup_message_setting() {
+	assert ServerConfig{}.show_startup_message
+	server := new_server(ServerConfig{
+		handler:              startup_probe_handler
+		show_startup_message: false
+	})!
+	assert !server.show_startup_message
+}

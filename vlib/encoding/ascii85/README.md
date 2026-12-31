@@ -10,7 +10,8 @@ of four zero bytes is written as `z`; partial groups use two to four characters.
 and vertical tabs. It rejects invalid characters, a `z` inside a group, trailing
 groups of only one character, and groups whose value exceeds 2^32 - 1, including
 padded partial groups. Adobe `<~` / `~>` delimiters and the `y` space shortcut
-are not supported.
+are not supported. Invalid character errors quote printable ASCII characters
+and show decimal byte values for control characters and non-ASCII bytes.
 
 ```v
 import encoding.ascii85

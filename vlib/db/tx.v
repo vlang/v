@@ -185,7 +185,7 @@ fn (mut c Conn) detach() ?PoolSlot {
 fn (mut c Conn) discard_locked() {
 	slot := c.detach() or { return }
 	mut pool := c.pool
-	pool_close_slot_locked(slot)
+	pool.close_slot_locked(slot)
 	pool.note_discard()
 }
 

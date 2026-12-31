@@ -1,13 +1,12 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // A `recv.field[i]()` call invokes the function value stored at index `i`. The
 // brackets used to be read as explicit generic type arguments, so the checker
 // rejected the index variable as an unknown type and the C backend emitted a call
 // to a nonexistent `Recv__field` method.
 fn test_fn_value_index_calls_and_explicit_generic_calls() {
-	root := os.join_path(os.vtmp_dir(), 'v_fn_index_fixtures_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_fn_index_fixtures')!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'v_fn_index_container_calls.v')
 	os.write_file(source, 'module main

@@ -15,8 +15,9 @@ pub fn (tc &TypeChecker) smartcast_type_name(id flat.NodeId) u32 {
 
 // smartcast_call_operand_type_name returns the source spelling ID of the type that
 // a smartcast narrowed the receiver or argument `id` of a generic call to while
-// the call was checked, or zero when it recorded none (see
-// remember_smartcast_call_operands).
+// the call was checked, or the type of the value of a mutable variable there, or
+// zero when it recorded none (see remember_smartcast_call_operands and
+// remember_mutable_call_operands).
 pub fn (tc &TypeChecker) smartcast_call_operand_type_name(id flat.NodeId) u32 {
 	return tc.smartcast_call_operands[int(id)] or { u32(0) }
 }
@@ -40,6 +41,49 @@ fn (mut tc TypeChecker) remember_smartcast_call_operands(node flat.Node, info Ca
 	}
 	for i in 1 .. node.children_count {
 		tc.remember_smartcast_call_operand(tc.call_arg_value(tc.a.child(&node, i)))
+	}
+}
+
+// remember_mutable_call_operands records the types of the mutable variables passed
+// to the generic call `node` that are stored as a pointer: `x` is an `int` in
+// `for mut x in [1, 2]`, but the parsed tree a check monomorphizes has it as a
+// `&int`, and which of its pointers are storage is only known in its scope.
+fn (mut tc TypeChecker) remember_mutable_call_operands(node flat.Node, info CallInfo) {
+	if tc.fn_context.mut_param_base_types.len == 0 || !isnil(tc.storage_query_probe)
+		|| !isnil(tc.fork_overlay) || tc.comptime_static_depth > 0 {
+		return
+	}
+	for i in 1 .. node.children_count {
+		tc.remember_mutable_call_operand(tc.call_arg_value(tc.a.child(&node, i)), info)
+	}
+}
+
+fn (mut tc TypeChecker) remember_mutable_call_operand(id flat.NodeId, info CallInfo) {
+	operand := tc.unwrap_value_expr_id(id)
+	node := *(tc.checked_node(operand) or { return })
+	if node.kind in [.array_literal, .map_init] {
+		// The type of the container comes from those of its elements. One that is a `dump(x)`
+		// keeps the type of `x` itself.
+		for i in 0 .. node.children_count {
+			child_id := tc.a.child(&node, i)
+			if tc.nonempty_node_of_kind(tc.unwrap_value_expr_id(child_id), .dump_expr) == none {
+				tc.remember_mutable_call_operand(child_id, info)
+			}
+		}
+		return
+	}
+	if node.kind == .dump_expr && node.children_count > 0 {
+		tc.remember_mutable_call_operand(tc.a.child(&node, 0), info)
+		return
+	}
+	if node.kind != .ident || node.value !in tc.fn_context.mut_param_base_types {
+		return
+	}
+	stored := tc.resolve_type(operand)
+	value := tc.mutable_value_type(operand, stored)
+	if stored is Pointer && !semantic_types_equal(stored, value)
+		&& tc.call_may_ask_for_an_instance(info) {
+		tc.smartcast_call_operands[int(operand)] = tc.type_name(value)
 	}
 }
 

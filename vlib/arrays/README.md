@@ -60,3 +60,21 @@ fn main() {
 	assert words == ['fig', 'pear', 'plum', 'apple']
 }
 ```
+
+`stable_sort_in_place(mut array, less)` is a stable in-place sort that allocates no memory. It
+uses the same comparison rules as `stable_sort`. It sorts small runs with insertion sort and
+merges larger runs with binary searches and rotations. The worst case takes O(n log n)
+comparisons and O(n log^2 n) element moves, so it is slower than `stable_sort` and `timsort` on
+large arrays. Use it when the O(n) temporary elements of those sorts must be avoided.
+
+```v
+import arrays
+
+fn main() {
+	mut nums := [3, 1, 2, 1]
+	arrays.stable_sort_in_place(mut nums, fn (a int, b int) bool {
+		return a < b
+	})
+	assert nums == [1, 1, 2, 3]
+}
+```

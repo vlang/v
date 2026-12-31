@@ -76,6 +76,7 @@ pub fn approximate(val f64) Fraction {
 
 // approximate_with_eps returns a Fraction with an absolute error of at most eps at f64 precision.
 // A zero eps requires the fraction to convert back to the input value exactly.
+// If continued fractions miss the tolerance, try the exact binary ratio when it fits.
 pub fn approximate_with_eps(val f64, eps f64) Fraction {
 	if val == 0.0 {
 		return zero
@@ -96,10 +97,6 @@ pub fn approximate_with_eps(val f64, eps f64) Fraction {
 	}
 	mut d := []i64{}
 	mut partial := zero
-	// We must complete the approximation within the maximum number of
-	// itertations allowed. If we can't panic.
-	// Empirically tested: the hardest constant to approximate is the
-	// golden ratio (math.phi) and for f64s, it only needs 38 iterations.
 	for _ in 0 .. max_iterations {
 		// We calculate the reciprocal. That's why the numerator is
 		// always 1.
@@ -113,6 +110,23 @@ pub fn approximate_with_eps(val f64, eps f64) Fraction {
 			return partial
 		}
 		frac -= f64(den)
+		if frac == 0.0 {
+			break
+		}
+	}
+	// Roundoff in the reciprocals can make every convergent miss by one ulp.
+	// Scaling by powers of two is exact for a finite binary floating-point value.
+	mut numerator := val
+	mut denominator := i64(1)
+	for denominator <= max_i64 / 2 {
+		numerator *= 2
+		denominator *= 2
+		if math.abs(numerator) >= f64(max_i64) {
+			break
+		}
+		if numerator == f64(i64(numerator)) {
+			return fraction(i64(numerator), denominator)
+		}
 	}
 	panic("Couldn't converge. Please create an issue on https://github.com/vlang/v")
 }

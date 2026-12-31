@@ -31,16 +31,24 @@ fn bits_opcode_width(op u8) int {
 	}
 }
 
+fn float_unary_opcode_width(op u8) int {
+	return match op {
+		0x8e, 0x91 { 32 } // f32.floor, f32.sqrt
+		0x9b, 0x9c, 0x9d, 0x9e, 0x9f { 64 } // f64.ceil, f64.floor, f64.trunc, f64.nearest, f64.sqrt
+		else { 0 }
+	}
+}
+
 fn bits_intrinsic_signature_ok(m &ssa.Module, f &ssa.Function, op u8) bool {
 	if f.params.len != 1 {
 		return false
 	}
-	if op in [u8(0x91), 0x9f] {
-		width := if op == 0x91 { 32 } else { 64 }
+	float_w := float_unary_opcode_width(op)
+	if float_w != 0 {
 		param := m.type_store.types[m.values[f.params[0]].typ]
 		ret := m.type_store.types[f.typ]
-		return param.kind == .float_t && param.width == width && ret.kind == .float_t
-			&& ret.width == width
+		return param.kind == .float_t && param.width == float_w && ret.kind == .float_t
+			&& ret.width == float_w
 	}
 	expect_w := bits_opcode_width(op)
 	if expect_w == 0 {

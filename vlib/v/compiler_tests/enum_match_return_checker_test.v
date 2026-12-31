@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn enum_match_run_to_c(cases map[string]string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v_enum_match_return_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
+	dir := testdir.create('v_enum_match_return') or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}

@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_optional_index_restores_smartcasts_after_writes() {
-	dir := os.join_path(os.vtmp_dir(), 'v_optional_index_smartcast_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_optional_index_smartcast')!
 	defer { os.rmdir_all(dir) or {} }
 	bin := os.join_path(dir, 'v_optional_index_smartcast_restore_input')
 	src := bin + '.v'

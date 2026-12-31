@@ -2,9 +2,7 @@
 import os
 import v.cmdexec
 
-const autofree_return_value_param_projection_source = 'import os
-
-struct ReturnName {
+const autofree_return_value_param_projection_source = 'struct ReturnName {
 	col string
 }
 
@@ -53,12 +51,13 @@ fn show(t &ReturnTable) ! {
 }
 
 fn main() {
+	n := arguments().len
 	t := &ReturnTable{
 		columns: [ReturnColumn{
-			name: ReturnName{"a".repeat(os.args.len)}
+			name: ReturnName{"a".repeat(n)}
 		}]
 		first:   ReturnColumn{
-			name: ReturnName{"f".repeat(os.args.len)}
+			name: ReturnName{"f".repeat(n)}
 		}
 	}
 	show(t)!

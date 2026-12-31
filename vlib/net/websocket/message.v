@@ -47,9 +47,7 @@ mut:
 	masking_key [4]u8  // all frames from client to server is masked with this key
 }
 
-const invalid_close_codes = [999, 1004, 1005, 1006, 1014, 1015, 1016, 1100, 2000, 2999, 5000, 65536]
-
-// validate_client validates client frame rules from RFC6455
+// validate_frame checks incoming frames, including RFC 6455 masking rules.
 pub fn (mut ws Client) validate_frame(frame &Frame) ! {
 	if frame.rsv1 || frame.rsv2 || frame.rsv3 {
 		ws.close(1002, 'rsv cannot be other than 0, not negotiated')!
@@ -59,6 +57,10 @@ pub fn (mut ws Client) validate_frame(frame &Frame) ! {
 		|| (int(frame.opcode) >= 11 && int(frame.opcode) <= 15) {
 		ws.close(1002, 'use of reserved opcode')!
 		return error('use of reserved opcode')
+	}
+	if ws.is_server && !frame.has_mask {
+		ws.close(1002, 'server got unmasked frame')!
+		return error('server got unmasked frame')
 	}
 	if frame.has_mask && !ws.is_server {
 		// server should never send masked frames
@@ -182,7 +184,7 @@ fn (mut ws Client) validate_utf_8(opcode OPCode, payload []u8) ! {
 // read_next_message reads 1 to n frames to compose a message
 pub fn (mut ws Client) read_next_message() !Message {
 	for {
-		frame := ws.parse_frame_header()!
+		frame := ws.parse_frame_header_with_mask_check(ws.is_server)!
 		ws.validate_frame(&frame)!
 		ws.validate_message_length(&frame)!
 		frame_payload := ws.read_payload(&frame)!
@@ -299,6 +301,10 @@ fn (ws &Client) opcode_from_fragments() OPCode {
 
 // parse_frame_header parses next message by decoding the incoming frames
 pub fn (mut ws Client) parse_frame_header() !Frame {
+	return ws.parse_frame_header_with_mask_check(false)
+}
+
+fn (mut ws Client) parse_frame_header_with_mask_check(require_mask bool) !Frame {
 	mut buffer := [256]u8{}
 	mut bytes_read := 0
 	mut read_until := header_len_offset
@@ -315,6 +321,10 @@ pub fn (mut ws Client) parse_frame_header() !Frame {
 			frame.rsv3 = (buffer[0] & 0x10) == 0x10
 			frame.opcode = unsafe { OPCode(int(buffer[0] & 0x7F)) }
 			frame.has_mask = (buffer[1] & 0x80) == 0x80
+			// Reject unmasked client frames before reading an extended length.
+			if require_mask && !frame.has_mask {
+				ws.validate_frame(&frame)!
+			}
 			frame.payload_len = buffer[1] & 0x7F
 			// if the frame has a mask, set the byte position where the mask ends
 			if frame.has_mask {

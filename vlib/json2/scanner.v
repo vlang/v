@@ -122,8 +122,9 @@ pub fn (t Token) is_eof() bool {
 
 // list of characters commonly used in JSON.
 const char_list = [`{`, `}`, `[`, `]`, `,`, `:`]!
-// list of newlines to check when moving to a new position.
-const newlines = [`\r`, `\n`, `\t`]!
+// list of newlines to check when moving to a new position. A tab is plain
+// whitespace, not a line break, so it is handled like a space.
+const newlines = [`\r`, `\n`]!
 // list of escapable that needs to be escaped inside a JSON string.
 // double quotes and forward slashes are excluded intentionally since
 // they have their own separate checks for it in order to pass the
@@ -229,6 +230,13 @@ fn (mut s Scanner) move_pos_with_newlines() {
 	s.move_pos(false, true)
 }
 
+// advance_one moves past a single byte, leaving any whitespace to `scan`, so a
+// number is never joined with the digits after a line break or a tab.
+fn (mut s Scanner) advance_one() {
+	s.pos++
+	s.col++
+}
+
 fn (mut s Scanner) move_pos(include_space bool, include_newlines bool) {
 	s.pos++
 	if s.pos < s.text.len {
@@ -241,10 +249,10 @@ fn (mut s Scanner) move_pos(include_space bool, include_newlines bool) {
 			for s.pos < s.text.len && s.text[s.pos] in newlines {
 				s.move()
 			}
-		} else if include_space && s.text[s.pos] == ` ` {
+		} else if include_space && (s.text[s.pos] == ` ` || s.text[s.pos] == `\t`) {
 			s.pos++
 			s.col++
-			for s.pos < s.text.len && s.text[s.pos] == ` ` {
+			for s.pos < s.text.len && (s.text[s.pos] == ` ` || s.text[s.pos] == `\t`) {
 				s.move()
 			}
 		}
@@ -358,7 +366,7 @@ fn (mut s Scanner) num_scan() Token {
 		if s.pos + 1 >= s.text.len || !s.text[s.pos + 1].is_digit() {
 			return s.invalid_token()
 		}
-		s.move_pos_with_newlines()
+		s.advance_one()
 	}
 	if s.text[s.pos] == `0` && (s.pos + 1 < s.text.len && s.text[s.pos + 1].is_digit()) {
 		return s.error('leading zeroes in a number are not allowed')
@@ -369,23 +377,23 @@ fn (mut s Scanner) num_scan() Token {
 			is_fl = true
 			dot_index = digits.len - 1
 		}
-		s.move_pos_with_newlines()
+		s.advance_one()
 	}
 	if dot_index + 1 < s.text.len && digits[dot_index + 1..].len == 0 {
 		return s.error('invalid float')
 	}
 	if s.pos < s.text.len && (s.text[s.pos] == `e` || s.text[s.pos] == `E`) {
 		digits << s.text[s.pos]
-		s.move_pos_with_newlines()
+		s.advance_one()
 		if s.pos < s.text.len && s.text[s.pos] in exp_signs {
 			digits << s.text[s.pos]
-			s.move_pos_with_newlines()
+			s.advance_one()
 		}
 		mut exp_digits_count := 0
 		for s.pos < s.text.len && s.text[s.pos].is_digit() {
 			digits << s.text[s.pos]
 			exp_digits_count++
-			s.move_pos_with_newlines()
+			s.advance_one()
 		}
 		if exp_digits_count == 0 {
 			return s.error('invalid exponent')
@@ -413,8 +421,20 @@ pub fn (mut s Scanner) next() !Token {
 // used to set the next token
 @[manualfree]
 fn (mut s Scanner) scan() Token {
-	if s.pos < s.text.len && (s.text[s.pos] == ` ` || s.text[s.pos] in newlines) {
-		s.move()
+	for s.pos < s.text.len {
+		ch := s.text[s.pos]
+		if ch in newlines {
+			s.pos++
+			if ch == `\r` && s.pos < s.text.len && s.text[s.pos] == `\n` {
+				s.pos++
+			}
+			s.line++
+			s.col = 1
+		} else if ch == ` ` || ch == `\t` {
+			s.move()
+		} else {
+			break
+		}
 	}
 	if s.pos >= s.text.len {
 		return s.tokenize([]u8{}, .eof)
@@ -520,7 +540,7 @@ fn (mut s ReaderScanner) skip_whitespace() ! {
 			return
 		}
 		ch := s.ch
-		if ch == ` ` || ch in newlines {
+		if ch == ` ` || ch == `\t` || ch in newlines {
 			_ = s.read_byte()!
 			continue
 		}

@@ -9,6 +9,19 @@ fn C.sqlite3_bind_int(&C.sqlite3_stmt, i32, i32) i32
 fn C.sqlite3_bind_int64(&C.sqlite3_stmt, i32, i64) i32
 fn C.sqlite3_bind_text(&C.sqlite3_stmt, i32, &char, i32, voidptr) i32
 
+fn C.sqlite3_exec(&C.sqlite3, &char, voidptr, voidptr, &&char) i32
+
+// Generated table DDL may include a separate CREATE INDEX statement.
+fn (db &DB) exec_orm_ddl(query string) ! {
+	$if trace_sqlite ? {
+		eprintln('> exec_orm_ddl query: "${query}"')
+	}
+	code := C.sqlite3_exec(db.conn, &char(query.str), 0, 0, 0)
+	if code != sqlite_ok {
+		return db.error_message(code, query)
+	}
+}
+
 // Only for V ORM
 fn (db &DB) init_stmt(query string) (&C.sqlite3_stmt, int) {
 	// println('init_stmt("${query}")')
@@ -123,7 +136,11 @@ pub fn (db &DB) prepare_stmt(query string) !Stmt {
 
 // exec_param_many executes the prepared statement with params and returns all rows.
 // Bindings and the statement are reset afterwards, so it can be executed again.
+// Empty or comment-only SQL returns no rows.
 pub fn (stmt &Stmt) exec_param_many(params []string) ![]Row {
+	if stmt.stmt == nil {
+		return []Row{}
+	}
 	defer {
 		C.sqlite3_reset(stmt.stmt)
 		C.sqlite3_clear_bindings(stmt.stmt)
@@ -149,14 +166,7 @@ pub fn (stmt &Stmt) exec_param_many(params []string) ![]Row {
 		if code == sqlite_done {
 			break
 		}
-		mut row := Row{
-			names: names.clone()
-		}
-		for i in 0 .. nr_cols {
-			text := stmt.get_text(i) or { '' }
-			row.vals << text.clone()
-		}
-		rows << row
+		rows << read_row(stmt.stmt, names)
 	}
 	return rows
 }

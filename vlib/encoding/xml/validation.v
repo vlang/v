@@ -1,22 +1,31 @@
 module xml
 
+// Check membership only. Sequence order and occurrence counts are not enforced.
+fn (model DTDElement) allows_child(name string) bool {
+	for group in model.definition {
+		for part in group.split('|') {
+			if part.trim(' ()\t\r\n?*+') == name { return true }
+		}
+	}
+	return false
+}
+
 fn (node XMLNode) validate(elements map[string]DTDElement) !XMLNode {
 	mut children := []XMLNodeContents{cap: node.children.len}
 
-	valid_elements := elements[node.name].definition
-	mut validate_node_children := node.name in elements
-
-	// Check if the node will match everything
-	if valid_elements.len == 1 && valid_elements[0] == '#PCDATA' {
-		validate_node_children = false
+	model := elements[node.name]
+	if model.keyword == 'EMPTY' && node.children.len > 0 {
+		return error('Element ${node.name} must be empty')
 	}
+	validate_node_children := node.name in elements && model.keyword != 'ANY'
+		&& model.definition != ['#PCDATA']
 
 	for child in node.children {
 		match child {
 			XMLNode {
 				if validate_node_children {
 					name := child.name
-					if name !in valid_elements {
+					if !model.allows_child(name) {
 						return error('Invalid child element ${name} for ${node.name}')
 					}
 				}
@@ -41,14 +50,14 @@ fn (node XMLNode) validate(elements map[string]DTDElement) !XMLNode {
 
 // validate checks the document is well-formed and valid. It returns a new
 // document when validation is successful. Entities are decoded during parsing.
-// Otherwise it returns an error.
+// The first declaration of each entity wins. Predefined entities may be declared with their standard replacement characters.
 pub fn (doc XMLDocument) validate() !XMLDocument {
 	// The document is well-formed because we were able to parse it properly.
 	match doc.doctype.dtd {
 		DocumentTypeDefinition {
 			// Store the element and entity definitions
 			mut elements := map[string]DTDElement{}
-			mut entities := default_entities.clone()
+			mut entities := map[string]string{}
 			mut reverse_entities := default_entities_reverse.clone()
 
 			for item in doc.doctype.dtd.list {
@@ -63,7 +72,10 @@ pub fn (doc XMLDocument) validate() !XMLDocument {
 					DTDEntity {
 						name := item.name
 						if name in entities {
-							return error('Duplicate entity definition for ${name}')
+							continue
+						}
+						if name in default_entities && item.replacement()! != default_entities[name] {
+							return error('Invalid predefined entity definition for ${name}')
 						}
 						entities[name] = item.value
 						reverse_entities[item.value] = name

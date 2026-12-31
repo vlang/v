@@ -40,14 +40,16 @@ fn test_new_builds_a_frame_from_rows() {
 	assert df.width() == 2
 }
 
-fn test_new_trims_the_column_names_it_indexes_by() {
+fn test_new_indexes_original_and_trimmed_column_names() {
 	df := dataframe.new([' a ', 'b'], [
 		['1', '2'],
 	])!
-	// Measured: the index keys are trimmed, but `columns` keeps the original
-	// spelling, so a lookup uses the trimmed name.
 	assert df.column('a')!.values == ['1']
 	assert df.columns == [' a ', 'b']
+	assert df.column(' a ')!.values == ['1']
+	selected := df.select(df.columns)!
+	assert selected.columns == df.columns
+	assert selected.rows == df.rows
 }
 
 fn test_new_copies_the_rows_it_is_given() {
@@ -449,4 +451,21 @@ MSFT,420.25
 	})!
 	assert no_header.columns == ['column_0', 'column_1']
 	assert no_header.cell(1, 'column_1')! == '420.25'
+}
+
+fn test_stable_sort_preserves_ties_and_source_order() {
+	df := dataframe.new(['key', 'id'], [['2', 'a'], ['10', 'b'], ['2.0', 'c'], ['2', 'd']])!
+	assert df.sort_by_f64('key', .desc)!.column('id')!.values == ['b', 'a', 'c', 'd']
+	assert df.sort_by_f64('key', .asc)!.column('id')!.values == ['a', 'c', 'd', 'b']
+	assert df.sort_by('key', .desc)!.column('id')!.values == ['c', 'a', 'd', 'b']
+	assert df.column('id')!.values == ['a', 'b', 'c', 'd']
+	if _ := df.sort_by_f64('id', .asc) {
+		assert false
+	}
+}
+
+fn test_numeric_sort_does_not_cross_nan() {
+	df := dataframe.new(['n'], [['3'], ['2'], ['NaN'], ['1'], ['4']])!
+	assert df.sort_by_f64('n', .asc)!.column('n')!.values == ['2', '3', 'NaN', '1', '4']
+	assert df.sort_by_f64('n', .desc)!.column('n')!.values == ['3', '2', 'NaN', '4', '1']
 }

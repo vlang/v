@@ -9,9 +9,18 @@ To check a `testdata` directory directly, run `v vet path/to/testdata`.
 
 Documentation comments must immediately precede the function or its attributes.
 File headers and comments separated by blank lines do not document a function.
+Only parsed declarations are checked. Function examples inside strings or block comments
+do not need documentation.
+
+On a line of its own, `// vfmt off` suspends whitespace checks until `// vfmt on` or the
+end of the file. Both directives can be indented.
+
+For strings, vet suggests `s == ''` for `s.len <= 0`. It leaves arithmetic expressions
+and comparisons such as `s.len >= 0` alone.
 
 Use `-F` for function-size notices, `-r` for repeated-expression notices, and `-I`
-for possible inlining notices. These options follow `vet`:
+for possible inlining notices. The inlining check recognizes `inline` in grouped and
+stacked attributes. These options follow `vet`:
 
 ```sh
 v vet -F -r -I directory/

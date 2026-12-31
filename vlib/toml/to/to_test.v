@@ -28,3 +28,10 @@ fn test_json_of_containers() {
 		'a': toml.Any(1)
 	})) == '{ "a": 1 }'
 }
+
+fn test_json_document_uses_decoded_values() {
+	doc := toml.parse_text('"a\\"b" = "x\\ny\\\\z"\nn = [0xff, 1_000, +5, inf, -inf, nan]')!
+	encoded := json(doc)
+	assert encoded == json(doc.to_any())
+	assert encoded == '{ "a\\"b": "x\\ny\\\\z", "n": [ 255, 1000, 5, null, null, null ] }'
+}

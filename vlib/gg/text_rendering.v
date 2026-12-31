@@ -43,17 +43,30 @@ pub:
 }
 
 // to_css_string returns a CSS compatible string of the TextCfg `cfg`.
-// For example: `'mono 14px serif'`.
+// For example: `'14px monospace'`.
 pub fn (cfg &TextCfg) to_css_string() string {
 	mut font_style := ''
 	if cfg.bold {
 		font_style += 'bold '
 	}
-	if cfg.mono {
-		font_style += 'mono '
-	}
 	if cfg.italic {
 		font_style += 'italic '
 	}
-	return '${font_style} ${cfg.size}px ${cfg.family}'
+	family := if cfg.mono {
+		'monospace'
+	} else if cfg.family == '' {
+		'sans-serif'
+	} else {
+		cfg.family
+	}
+	return '${font_style}${cfg.size}px ${family}'
+}
+
+fn (cfg &TextCfg) canvas_alignment() (string, string) {
+	baseline := if cfg.vertical_align == .baseline {
+		'alphabetic'
+	} else {
+		cfg.vertical_align.str()
+	}
+	return cfg.align.str(), baseline
 }

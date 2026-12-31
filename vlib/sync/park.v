@@ -12,7 +12,7 @@ pub struct Parker {
 mut:
 	mutex   &Mutex
 	permits map[u64]bool
-	waiters map[u64]chan bool
+	waiters map[u64]&Semaphore
 }
 
 // new_parker creates an empty Parker.
@@ -34,11 +34,16 @@ pub fn (mut p Parker) park() {
 		p.mutex.unlock()
 		return
 	}
-	ch := chan bool{cap: 1}
-	p.waiters[tid] = ch
+	mut waiter := new_semaphore()
+	p.waiters[tid] = waiter
 	p.mutex.unlock()
-	_ := <-ch
-	ch.close()
+	waiter.wait()
+	// The waker may still be inside post. It holds the mutex until post returns.
+	p.mutex.lock()
+	p.mutex.unlock()
+	waiter.destroy()
+	// The waker removed this private semaphore before posting.
+	unsafe { free(waiter) }
 }
 
 // unpark wakes the thread currently parked with the given thread id. If no
@@ -49,10 +54,9 @@ pub fn (mut p Parker) unpark(tid u64) {
 	defer {
 		p.mutex.unlock()
 	}
-	if tid in p.waiters {
-		mut ch := p.waiters[tid]
+	if mut waiter := p.waiters[tid] {
 		p.waiters.delete(tid)
-		ch <- true
+		waiter.post()
 	} else {
 		p.permits[tid] = true
 	}

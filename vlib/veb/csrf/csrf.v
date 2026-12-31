@@ -60,13 +60,14 @@ pub fn (mut ctx CsrfContext) set_csrf_token[T](mut user_context T) string {
 }
 
 // clear_csrf_token expires the CSRF cookie and the cookie holding its token,
-// using the context's configured cookie name and path.
+// using the context's configured cookie name, path and domain.
 pub fn (ctx &CsrfContext) clear_csrf_token[T](mut user_context T) {
 	for name in [ctx.config.cookie_name, token_cookie_name(ctx.config)] {
 		user_context.set_cookie(http.Cookie{
 			name:    name
 			value:   ''
 			path:    ctx.config.cookie_path
+			domain:  ctx.config.cookie_domain
 			max_age: -1
 		})
 	}
@@ -94,8 +95,8 @@ pub fn middleware[T](config CsrfConfig) veb.MiddlewareOptions[T] {
 	}
 }
 
-// set_token returns the csrftoken and sets an encrypted cookie with the hmac of
-// `config.secret` and the csrftoken.
+// set_token returns the CSRF token and sets the token and signature cookies
+// with the configured path and domain.
 // A token that is still valid for the current session is returned unchanged, so
 // rendering another form does not invalidate forms that are already on screen.
 pub fn set_token(mut ctx veb.Context, config &CsrfConfig) string {
@@ -124,6 +125,7 @@ pub fn set_token(mut ctx veb.Context, config &CsrfConfig) string {
 		http_only: true
 		secure:    config.secure
 		path:      config.cookie_path
+		domain:    config.cookie_domain
 		expires:   expire_time
 		max_age:   config.max_age
 	})
@@ -136,6 +138,7 @@ pub fn set_token(mut ctx veb.Context, config &CsrfConfig) string {
 		http_only: true
 		secure:    config.secure
 		path:      config.cookie_path
+		domain:    config.cookie_domain
 		expires:   expire_time
 		max_age:   config.max_age
 	})

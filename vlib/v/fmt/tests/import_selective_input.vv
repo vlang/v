@@ -2,7 +2,7 @@ import math { max,
 	min,
 }
 
-import cli { Command }
+import flag { Command }
 import math.complex { complex, Complex }
 import os {
 	input, user_os, file_ext }

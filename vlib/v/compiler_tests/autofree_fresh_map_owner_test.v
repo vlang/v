@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 const autofree_fresh_map_owner_source = r"fn mk() map[string]string {
@@ -178,9 +177,11 @@ const map_owner_compiler = [@VEXE, '-no-retry-compilation', '-no-memory-limit', 
 	'-gc', 'none']
 
 fn run_map_owner_commands(commands [][]string) []os.Result {
-	return parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
+	mut jobs := []thread os.Result{cap: commands.len}
+	for command in commands {
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 // Under -autofree, a map local set from a call that returns a new map (a map literal or a
@@ -282,12 +283,31 @@ fn test_map_clone_through_double_pointer_is_rejected() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, "fn count(pp &&map[string]int) int {\n\tc := pp.clone()\n\treturn c.len\n}\n\nfn main() {\n\tm := {\n\t\t'a': 1\n\t}\n\tp := &m\n\tprintln(count(&p))\n}\n")!
+	os.write_file(source, "fn count_clone(pp &&map[string]int) int {
+	c := pp.clone()
+	return c.len
+}
+
+fn count_move(mut pp &&map[string]int) int {
+	c := pp.move()
+	return c.len
+}
+
+fn main() {
+	m := {
+		'a': 1
+	}
+	p := &m
+	println(count_clone(&p))
+	mut other := {
+		'a': 1
+	}
+	mut q := &other
+	println(count_move(mut &q))
+}
+")!
 	out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-check', source])
 	assert out.exit_code != 0, out.output
 	assert out.output.contains('cannot clone a map through `&&map[string]int`: dereference it first'), out.output
-	os.write_file(source, "fn count(mut pp &&map[string]int) int {\n\tc := pp.move()\n\treturn c.len\n}\n\nfn main() {\n\tmut m := {\n\t\t'a': 1\n\t}\n\tmut p := &m\n\tprintln(count(mut &p))\n}\n")!
-	moved := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-check', source])
-	assert moved.exit_code != 0, moved.output
-	assert moved.output.contains('cannot move a map through `&&map[string]int`: dereference it first'), moved.output
+	assert out.output.contains('cannot move a map through `&&map[string]int`: dereference it first'), out.output
 }

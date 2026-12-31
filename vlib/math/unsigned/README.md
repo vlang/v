@@ -7,6 +7,8 @@ bitwise operations (`and`, `or_`, `xor`, `not`), shifts, rotations, bit
 counting and conversion to and from decimal strings, without depending on
 `math.big`.
 
+Decimal strings must contain at least one digit and may include underscore separators.
+
 Values are built with `uint128_from_64`, `uint128_new(lo, hi)`,
 `uint128_from_dec_str`, `uint256_from_64`, `uint256_from_128`,
 `uint256_from_dec_str` and `uint256_new`. Low-level helpers with explicit

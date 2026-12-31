@@ -7,8 +7,7 @@ module ui
 struct ExtraContext {
 mut:
 	read_buf []u8
-	// read_all_bytes causes all the raw bytes to be read as one event unit.
-	// This is cruicial for UTF-8 support since Unicode codepoints can span several bytes.
+	// Group text bytes up to the next escape sequence to keep UTF-8 characters together.
 	read_all_bytes bool = true
 }
 
@@ -53,13 +52,13 @@ fn load_title() {
 	flush_stdout()
 }
 
-// run sets up and starts the terminal.
+// run sets up and starts the terminal, returning an error when setup fails.
 pub fn (mut ctx Context) run() ! {
 	if ctx.cfg.use_x11 {
 		ctx.fail('error: x11 backend not implemented yet')
 		exit(1)
 	} else {
-		ctx.termios_setup() or { panic(err) }
+		ctx.termios_setup()!
 		ctx.termios_loop()
 	}
 }

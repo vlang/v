@@ -6,10 +6,14 @@ struct RequiredAllocatorCase {
 	source   string
 }
 
+const required_allocator_root = os.join_path(os.vtmp_dir(), 'required_allocator_${os.getpid()}')
+
+fn testsuite_end() {
+	os.rmdir_all(required_allocator_root) or {}
+}
+
 fn test_required_allocator_contracts_in_check_and_build() {
-	root := os.join_path(os.vtmp_dir(), 'required_allocator_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
+	os.mkdir(required_allocator_root)!
 	cases := [
 		RequiredAllocatorCase{
 			name:     'pure_recursion'
@@ -88,21 +92,46 @@ fn main() { allocator := Allocator{}; _ = allocator.calloc(8) }
 '
 		}
 	]
+	// The global default fixture already enables globals in its own file with @[has_globals].
+	check_required_allocator_group(cases.filter(it.accepted))!
+	check_required_allocator_group(cases.filter(!it.accepted))!
+}
+
+fn check_required_allocator_group(cases []RequiredAllocatorCase) ! {
+	accepted := cases[0].accepted
+	name := if accepted { 'accepted' } else { 'rejected' }
+	dir := os.join_path(required_allocator_root, name)
+	os.mkdir(dir)!
+	// Keep each case reachable and give its diagnostics a distinct source file.
+	mut calls := []string{cap: cases.len}
 	for case in cases {
-		source := os.join_path(root, case.name + '.c.v')
-		os.write_file(source, case.source)!
-		for check in [true, false] {
-			mut args := [@VEXE, '-explicit-alloc', '-gc', 'none']
-			if case.name == 'global_allocating_default' { args << '-enable-globals' }
-			if check { args << '-check' }
-			args << ['-o', os.join_path(root, case.name), source]
-			result := os.exec(args)
-			if case.accepted {
-				assert result.exit_code == 0, '${case.name}, check=${check}: ${result.output}'
-			} else {
-				assert result.exit_code != 0, '${case.name}, check=${check}: unexpectedly accepted'
-				assert result.output.contains('-explicit-alloc:'), '${case.name}, check=${check}: ${result.output}'
-			}
+		source := case.source.replace_once('fn main()', 'fn ${case.name}()')
+		os.write_file(os.join_path(dir, '${case.name}.c.v'), source)!
+		calls << '\t${case.name}()'
+	}
+	os.write_file(os.join_path(dir, 'main.v'), 'fn main() {\n${calls.join('\n')}\n}\n')!
+	mut args := [@VEXE, '-explicit-alloc', '-gc', 'none']
+	if !accepted {
+		// Global initialization can exhaust the default limit on its own.
+		args << ['-nocolor', '-message-limit', '1000']
+	}
+	output := os.join_path(required_allocator_root, '${name}_program')
+	for check in [true, false] {
+		flags := if check { ['-check'] } else { []string{} }
+		result := os.exec([...args, ...flags, '-o', output, dir])
+		if accepted {
+			assert result.exit_code == 0, '${name}, check=${check}: ${result.output}'
+			continue
+		}
+		assert result.exit_code != 0, '${name}, check=${check}: unexpectedly accepted'
+		mut rejected := map[string]bool{}
+		for line in result.output.split_into_lines() {
+			location, _ := line.split_once(': error: -explicit-alloc:') or { continue }
+			file := location.all_before_last(':').all_before_last(':')
+			rejected[os.file_name(file)] = true
+		}
+		for case in cases {
+			assert '${case.name}.c.v' in rejected, '${case.name}, check=${check}: ${result.output}'
 		}
 	}
 }

@@ -25,9 +25,9 @@ struct Options {
 	no_line_numbers bool
 	exclude         []string
 	relative_paths  bool
-mut:
 	verify          bool
 	diff            bool
+mut:
 	additional_args []string
 }
 
@@ -69,8 +69,8 @@ fn (opt &Options) collect_undocumented_functions_in_file(nfile string) []Undocum
 		} else if line_trimmed.starts_with('@[') || line_trimmed.starts_with('[') {
 			tags << collect_tags(line)
 		} else if line.starts_with('pub fn')
-			|| (opt.private && (line.starts_with('fn ') && !(line.starts_with('fn C.')
-				|| line.starts_with('fn main')))) {
+			|| (opt.private && line.starts_with('fn ') && !line.starts_with('fn C.')
+				&& line[3..].all_before('(').trim_space() != 'main') {
 			if comments.len == 0 {
 				clean_line := line.all_before_last(' {')
 				list << UndocumentedFN{
@@ -149,27 +149,16 @@ fn (opt &Options) diff_undocumented_functions_in_paths(path_old string, path_new
 	old := os.real_path(path_old)
 	new := os.real_path(path_new)
 
-	mut old_undocumented_functions := opt.collect_undocumented_functions_in_path(old)
-	mut new_undocumented_functions := opt.collect_undocumented_functions_in_path(new)
-
+	mut signatures := map[string]map[string]bool{}
+	for entry in opt.collect_undocumented_functions_in_path(old) {
+		file := entry.file.trim_string_left(old).trim_string_left(os.path_separator)
+		signatures[file][entry.signature] = true
+	}
 	mut differs := []UndocumentedFN{}
-	if new_undocumented_functions.len > old_undocumented_functions.len {
-		for new_undoc_fn in new_undocumented_functions {
-			new_relative_file :=
-				new_undoc_fn.file.replace(new, '').trim_string_left(os.path_separator)
-			mut found := false
-			for old_undoc_fn in old_undocumented_functions {
-				old_relative_file :=
-					old_undoc_fn.file.replace(old, '').trim_string_left(os.path_separator)
-				if new_relative_file == old_relative_file
-					&& new_undoc_fn.signature == old_undoc_fn.signature {
-					found = true
-					break
-				}
-			}
-			if !found {
-				differs << new_undoc_fn
-			}
+	for entry in opt.collect_undocumented_functions_in_path(new) {
+		file := entry.file.trim_string_left(new).trim_string_left(os.path_separator)
+		if entry.signature !in signatures[file] {
+			differs << entry
 		}
 	}
 	differs.sort_with_compare(sort_undoc_fns)
@@ -222,7 +211,18 @@ fn collect_tags(line string) []string {
 }
 
 fn main() {
-	mut fp := flag.new_flag_parser(os.args[1..]) // skip the "v" command.
+	// Normalize the single-dash aliases before flag interprets them as short flag clusters.
+	mut args := os.args[1..].clone()
+	for i in 1 .. args.len {
+		arg := args[i]
+		if arg == '--' {
+			break
+		}
+		if arg in ['-verify', '-diff'] && args[i - 1] !in ['-e', '--exclude'] {
+			args[i] = '-${arg}'
+		}
+	}
+	mut fp := flag.new_flag_parser(args)
 	fp.application(tool_name)
 	fp.version(tool_version)
 	fp.description(tool_description)
@@ -233,16 +233,16 @@ fn main() {
 		show_help:       fp.bool('help', `h`, false, 'Show this help text.')
 		deprecated:      fp.bool('deprecated', `d`, false,
 			'Include deprecated functions in output.')
-		private:         fp.bool('private', `p`, false, 'Include private functions in output.')
+		private:         fp.bool('private', `p`, false, 'Include private functions except main and C declarations.')
 		js:              fp.bool('js', 0, false, 'Include JavaScript functions in output.')
 		no_line_numbers: fp.bool('no-line-numbers', `n`, false, 'Exclude line numbers in output.')
 		collect_tags:    fp.bool('tags', `t`, false, 'Also print function tags if any is found.')
 		exclude:         fp.string_multi('exclude', `e`, '')
 		relative_paths:  fp.bool('relative-paths', `r`, false, 'Use relative paths in output.')
 		diff:            fp.bool('diff', 0, false,
-			'exit(1) and show difference between two PATH inputs, return 0 otherwise.')
+			'Report newly undocumented functions between two paths and exit 1 if any are found.')
 		verify:          fp.bool('verify', 0, false,
-			'exit(1) if documentation is missing, 0 otherwise.')
+			'Exit 1 for missing documentation or an invalid path.')
 	}
 	opt.additional_args = fp.finalize() or { panic(err) }
 	if opt.show_help {
@@ -253,15 +253,6 @@ fn main() {
 		println(fp.usage())
 		eprintln('Error: ${tool_name} is missing PATH input')
 		exit(1)
-	}
-	// Allow short-long versions to prevent false positive situations, should
-	// the user miss a `-`. E.g.: the `-verify` flag would be ignored and missdoc
-	// will return 0 for success plus a list of any undocumented functions.
-	if '-verify' in opt.additional_args {
-		opt.verify = true
-	}
-	if '-diff' in opt.additional_args {
-		opt.diff = true
 	}
 	if opt.diff {
 		if opt.additional_args.len < 2 {
@@ -285,14 +276,17 @@ fn main() {
 		exit(0)
 	}
 	mut total := 0
-	for path in opt.additional_args {
-		if path in ['@vlib', '@cmd', '@examples'] {
-			rpath := path[1..]
-			total += opt.report_undocumented_functions_in_path(os.join_path(@VEXEROOT, rpath))
-			continue
+	for arg in opt.additional_args {
+		path := if arg in ['@vlib', '@cmd', '@examples'] {
+			os.join_path(@VEXEROOT, arg[1..])
+		} else {
+			arg
 		}
 		if os.is_file(path) || os.is_dir(path) {
 			total += opt.report_undocumented_functions_in_path(path)
+		} else if opt.verify {
+			eprintln('Error: ${tool_name} expected a file or directory: ${path}')
+			exit(1)
 		}
 	}
 	if opt.verify && total > 0 {

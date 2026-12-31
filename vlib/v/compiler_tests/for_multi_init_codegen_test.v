@@ -1,10 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn for_multi_init_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v_for_multi_init_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create('v_for_multi_init') or { panic(err) }
 }
 
 fn for_multi_init_run_bad(name string, source string) string {
@@ -19,23 +17,20 @@ fn for_multi_init_run_bad(name string, source string) string {
 	return result.output
 }
 
-fn for_multi_init_gen_c(name string, source string) string {
-	root := for_multi_init_fixture_dir()
-	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v_for_multi_init_${name}.v')
-	os.write_file(src, source) or { panic(err) }
-	c_path := os.join_path(root, 'v_for_multi_init_${name}.c')
-	result := os.exec([@VEXE, '${src}', '-b', 'c', '-o', c_path])
-	assert result.exit_code == 0, result.output
-	assert os.exists(c_path), result.output
-	return os.read_file(c_path) or { panic(err) }
+const for_loop_root = for_multi_init_fixture_dir()
+
+fn testsuite_end() {
+	os.rmdir_all(for_loop_root) or {}
 }
 
-// The empty-post loop must leave following_iterator as a top-level declaration.
-fn test_c_style_for_runtime_fixtures() {
-	root := for_multi_init_fixture_dir()
-	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v_for_loop_runtime.v')
+// Build on first use so either test can run independently.
+fn for_loop_binary() !string {
+	bin := os.join_path(for_loop_root, 'v_for_loop_runtime') + $if windows { '.exe' } $else { '' }
+	if os.is_file(bin) {
+		return bin
+	}
+	src := os.join_path(for_loop_root, 'v_for_loop_runtime.v')
+	// The empty-post loop must leave following_iterator as a top-level declaration.
 	os.write_file(src, 'struct Iter {
 	label string
 }
@@ -333,15 +328,15 @@ fn main() {
 	check_unsigned_inclusive_for()
 	check_loop_control_flow_and_post_updates()
 }
-') or {
-		panic(err)
-	}
-
-	bin := os.join_path(root, 'v_for_loop_runtime')
-	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
+' + for_loop_lock_source)!
+	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
+	return bin
+}
 
+fn test_c_style_for_runtime_fixtures() {
+	bin := for_loop_binary()!
 	run := os.exec([bin])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space().split_into_lines() == [
@@ -432,22 +427,23 @@ fn main() {
 	}
 }
 
-fn test_c_style_for_post_continue_in_lock_runs_post_after_unlock() {
-	c_source := for_multi_init_gen_c('post_continue_lock_cleanup', 'struct Box {
+// Emit this loop without executing it: a missing unlock could deadlock the post step.
+const for_loop_lock_source = 'struct Box {
 mut:
 	x shared int
 }
 
-fn step(mut b Box, i int, j int) (int, int) {
+fn lock_step(mut b Box, i int, j int) (int, int) {
 	lock b.x {}
 	return i + 1, j + 1
 }
 
-fn main() {
+@[markused]
+fn continue_in_lock() {
 	mut b := Box{}
 	mut i := 0
 	mut j := 0
-	for ; i < 1; i, j = step(mut b, i, j) {
+	for ; i < 1; i, j = lock_step(mut b, i, j) {
 		lock b.x {
 			if i == 0 {
 				continue
@@ -455,7 +451,16 @@ fn main() {
 		}
 	}
 }
-')
+'
+
+fn test_c_style_for_post_continue_in_lock_runs_post_after_unlock() {
+	bin := for_loop_binary()!
+	generated := os.read_file(bin + '.c')!
+	_, definition := generated.split_once(' continue_in_lock(void) {') or {
+		assert false, 'missing generated continue_in_lock function'
+		return
+	}
+	c_source := definition.all_before('\n}')
 	continue_idx := c_source.index('if (i == 0)') or {
 		assert false, c_source
 		return
@@ -467,13 +472,13 @@ fn main() {
 	}
 	continue_branch := continue_tail[..goto_idx]
 	assert continue_branch.contains('sync__RwMutex__unlock'), continue_branch
-	assert !continue_branch.contains('step('), continue_branch
+	assert !continue_branch.contains('lock_step('), continue_branch
 	post_tail := continue_tail[goto_idx..]
 	label_idx := post_tail.index('_continue:') or {
 		assert false, post_tail
 		return
 	}
-	step_idx := post_tail.index('step(') or {
+	step_idx := post_tail.index('lock_step(') or {
 		assert false, post_tail
 		return
 	}

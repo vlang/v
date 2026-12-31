@@ -1,0 +1,17 @@
+interface Ii {
+	Ii
+}
+
+interface One {
+	Two
+}
+
+interface Two {
+	One
+}
+
+interface Loop[T] {
+	Loop[T]
+}
+
+fn main() {}

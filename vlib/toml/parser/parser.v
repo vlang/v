@@ -395,6 +395,17 @@ fn (p &Parser) build_abs_dotted_key(key DottedKey) DottedKey {
 	return key
 }
 
+// Dotted assignments define their parents, while a child header only creates them.
+fn (mut p Parser) register_dotted_parents(path DottedKey) ! {
+	for end in 1 .. path.len + 1 {
+		key := p.build_abs_dotted_key(todo_msvc_astring2dkey(path[..end]))
+		p.check_explicitly_declared(key)!
+		if !p.implicit_declared.has(key) {
+			p.implicit_declared.add(key)
+		}
+	}
+}
+
 // todo_msvc_astring2dkey worksaround a MSVC compile error.
 // TODO: remove.
 fn todo_msvc_astring2dkey(s []string) DottedKey {
@@ -695,35 +706,16 @@ pub fn (mut p Parser) root_table() ! {
 
 					sub_table, key := p.sub_table_key(dotted_key)
 
-					if is_all_tables(p.root_map, dotted_key) {
-						return error(@MOD + '.' + @STRUCT + '.' + @FN +
-							' key `${dotted_key.str()}` is already declared. Unexpected redeclaration at "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
-					}
-
-					absolute_key := p.build_abs_dotted_key(sub_table)
-					if p.explicit_declared.has(absolute_key) {
-						return error(@MOD + '.' + @STRUCT + '.' + @FN +
-							' key `${sub_table}` has already been explicitly declared. Unexpected redeclaration at "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
-					}
-					if p.explicit_declared.has_parent(absolute_key, p.root_map_key) {
-						return error(@MOD + '.' + @STRUCT + '.' + @FN +
-							' key `${dotted_key}` has already been explicitly declared. Unexpected redeclaration at "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
-					}
-
-					// Register implicit declaration
-					mut dotted_key_copy := dotted_key.clone()
-					dotted_key_copy.pop()
-					implicit_keys := todo_msvc_astring2dkey(dotted_key_copy)
-					mut abs_dotted_key := p.build_abs_dotted_key(implicit_keys)
-					if !p.implicit_declared.has(abs_dotted_key) {
-						p.implicit_declared.add(abs_dotted_key)
-					}
+					p.register_dotted_parents(sub_table)!
 
 					// Both views borrow storage owned by the parser.
 					mut parent := unsafe { p.find_table_view()! }
 					mut t := unsafe { p.find_key_table_view(mut parent, sub_table)! }
 					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 						'setting "${key}" = ${val} in table ${ptr_str(t)}')
+					if key.str() in t {
+						return error('key "${key}" is already initialized with a value')
+					}
 					t[key.str()] = val
 				} else {
 					p.ignore_while(space_formatting)!
@@ -786,46 +778,23 @@ pub fn (mut p Parser) root_table() ! {
 						p.check_explicitly_declared_array_of_tables(dotted_key)!
 						p.check(.rsbr)!
 						p.ignore_while(space_formatting)!
-						arr := p.find_array_of_tables()!
-						if val := arr[p.last_aot_index] {
-							if val is map[string]ast.Value {
-								mut m := map[string]ast.Value{}
-								previous_key := p.root_map_key
-								p.check_table_path(dotted_key)!
-								p.root_map_key = dotted_key
-								p.table_contents(mut m)!
-								p.root_map_key = previous_key
-								unsafe {
-									mut mut_val := &val
-									if dotted_key.len == 2 {
-										// [table.key]
-										mut_val[dotted_key[1].str()] = m
-									} else {
-										// [table.key.key.etc]
-										mut dotted_key_copy := dotted_key.clone()
-										dotted_key_copy.delete(0)
-										new_key := todo_msvc_astring2dkey(dotted_key_copy)
-										sub_table, key := p.sub_table_key(new_key)
-										t := p.find_in_table_view(mut mut_val, sub_table)!
-										util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
-											'setting "${key}" = ${val} in table ${ptr_str(t)}')
-										t[new_key.last().str()] = m
-									}
-								}
-							} else {
-								return error(@MOD + '.' + @STRUCT + '.' + @FN +
-									' "${p.last_aot_index}" in array is not a map but `${typeof(val).name}`')
-							}
-						}
+						p.check_table_path(dotted_key)!
+						p.check_explicitly_declared(dotted_key)!
+						p.check_implicitly_declared(dotted_key)!
+						p.explicit_declared.add(dotted_key)
+						previous_key := p.root_map_key
+						p.root_map_key = dotted_key
+						// Reuse the latest array entry, including any previously created children.
+						mut sub := unsafe { p.find_table_view()! }
+						p.table_contents(mut sub)!
+						p.root_map_key = previous_key
 						continue
 					}
 
 					p.check_table_path(dotted_key)!
 
-					if is_all_tables(p.root_map, dotted_key) {
-						return error(@MOD + '.' + @STRUCT + '.' + @FN +
-							' key `${dotted_key.str()}` is already declared. Unexpected redeclaration at "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
-					}
+					p.check_explicitly_declared(dotted_key)!
+					p.check_implicitly_declared(dotted_key)!
 					p.explicit_declared.add(dotted_key)
 
 					p.ignore_while(space_formatting)!
@@ -840,17 +809,7 @@ pub fn (mut p Parser) root_table() ! {
 					key := p.key()!
 					dotted_key := DottedKey([key.text])
 
-					p.check_implicitly_declared(dotted_key) or {
-						p.check_explicitly_declared(dotted_key) or {
-							if p.root_map[key.str()] or { ast.Bool{} } is map[string]ast.Value {
-								// NOTE: Here we "undo" the implicit-explicit special case declaration for:
-								// https://github.com/toml-lang/toml-test/blob/576db852/tests/invalid/table/array-implicit.toml
-								// ... to make the following test pass:
-								// https://github.com/toml-lang/toml-test/blob/229ce2e/tests/valid/table/array-implicit-and-explicit-after.toml
-								p.undo_special_case_01(dotted_key)
-							}
-						}
-					}
+					p.check_implicitly_declared(dotted_key)!
 					// Disallow re-declaring the key
 					p.check_explicitly_declared(dotted_key)!
 					p.explicit_declared.add(dotted_key)
@@ -915,7 +874,7 @@ pub fn (mut p Parser) table_contents(mut tbl map[string]ast.Value) ! {
 					'skipping formatting "${p.tok.kind}" "${p.tok.lit}"')
 				continue
 			}
-			.bare, .quoted, .number, .minus, .underscore {
+			.bare, .boolean, .quoted, .number, .minus, .underscore {
 				// Peek forward as far as we can skipping over space formatting tokens.
 				peek_tok, _ := p.peek_over(1, keys_and_space_formatting)!
 
@@ -924,9 +883,13 @@ pub fn (mut p Parser) table_contents(mut tbl map[string]ast.Value) ! {
 
 					sub_table, key := p.sub_table_key(dotted_key)
 
+					p.register_dotted_parents(sub_table)!
 					mut t := p.find_key_table_view(mut tbl, sub_table)!
 					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 						'setting "${key}" = ${val} in table ${ptr_str(t)}')
+					if key.str() in t {
+						return error('key "${key}" is already initialized with a value')
+					}
 					t[key.str()] = val
 				} else {
 					p.ignore_while(space_formatting)!
@@ -971,7 +934,6 @@ pub fn (mut p Parser) inline_table(mut tbl map[string]ast.Value) ! {
 
 		if previous_token_was_value {
 			p.inline_table_value_separator()!
-			previous_token_was_value = false
 		}
 
 		match p.tok.kind {
@@ -986,6 +948,10 @@ pub fn (mut p Parser) inline_table(mut tbl map[string]ast.Value) ! {
 				continue
 			}
 			.comma {
+				if !previous_token_was_value {
+					return p.inline_table_token_error()
+				}
+				previous_token_was_value = false
 				p.inline_table_comma()!
 				continue
 			}
@@ -993,7 +959,7 @@ pub fn (mut p Parser) inline_table(mut tbl map[string]ast.Value) ! {
 				// '}' bracket
 				return
 			}
-			.bare, .quoted, .number, .minus, .underscore {
+			.bare, .boolean, .quoted, .number, .minus, .underscore {
 				if p.inline_table_key_is_dotted()! {
 					p.inline_dotted_key_value(mut tbl)!
 				} else {
@@ -1052,8 +1018,8 @@ fn (mut p Parser) inline_table_comma() ! {
 // inline_table_key_is_dotted reports whether the key at the current token is a dotted key.
 @[noinline]
 fn (mut p Parser) inline_table_key_is_dotted() !bool {
-	// Peek forward as far as we can skipping over space formatting tokens.
-	peek_tok, _ := p.peek_over(1, space_formatting)!
+	// A bare key like `_1` is several tokens, so skip over the whole key.
+	peek_tok, _ := p.peek_over(1, keys_and_space_formatting)!
 	return peek_tok.kind == .period
 }
 
@@ -1136,8 +1102,8 @@ pub fn (mut p Parser) array_of_tables(mut table map[string]ast.Value) ! {
 
 	// Allow [[ key]]
 	p.ignore_while(space_formatting)!
-	peek_tok, _ := p.peek_over(1, space_formatting)!
-	p.ignore_while(space_formatting)!
+	// A bare key like `_1` is several tokens, so skip over the whole key.
+	peek_tok, _ := p.peek_over(1, keys_and_space_formatting)!
 
 	// [[key.key]] horror
 	if peek_tok.kind == .period {
@@ -1218,6 +1184,7 @@ pub fn (mut p Parser) double_array_of_tables(mut table map[string]ast.Value) ! {
 	p.ignore_while(space_formatting)!
 
 	p.check(.rsbr)!
+	p.peek_for_correct_line_ending_or_fail()!
 	p.expect(.rsbr)!
 
 	p.ignore_while(all_formatting)!
@@ -1307,8 +1274,8 @@ fn (mut p Parser) array_table_contents(target_key DottedKey) !map[string]ast.Val
 				// Allow `[ d.e.f]`
 				p.ignore_while(space_formatting)!
 
-				// Peek forward as far as we can skipping over space formatting tokens.
-				peek_tok, _ = p.peek_over(1, space_formatting)!
+				// A bare key like `_1` is several tokens, so skip over the whole key.
+				peek_tok, _ = p.peek_over(1, keys_and_space_formatting)!
 
 				if peek_tok.kind == .period {
 					// Parse `[d.e.f]`
@@ -1316,7 +1283,10 @@ fn (mut p Parser) array_table_contents(target_key DottedKey) !map[string]ast.Val
 					dotted_key := p.dotted_key()!
 					p.check_table_path(dotted_key)!
 					p.root_map_key = dotted_key
+					p.check_explicitly_declared(dotted_key)!
+					p.check_implicitly_declared(dotted_key)!
 					implicit_allocation_key = dotted_key[target_key.len..]
+					p.allocate_in_table(mut tbl, implicit_allocation_key)!
 					p.ignore_while(space_formatting)!
 					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 						'keys are: dotted `${dotted_key}`, target `${target_key}`, implicit `${implicit_allocation_key}` at "${p.tok.kind}" "${p.tok.lit}"')
@@ -1355,7 +1325,11 @@ fn (mut p Parser) array_table_entry(mut table map[string]ast.Value, context Dott
 		target = p.find_in_table_view(mut target, context)!
 	}
 	if path.len > 0 {
+		p.register_dotted_parents(path)!
 		target = p.find_key_table_view(mut target, path)!
+	}
+	if name in target {
+		return error('key "${name}" is already initialized with a value')
 	}
 	target[name] = value
 }
@@ -1381,11 +1355,9 @@ fn (mut p Parser) array_into(mut arr []ast.Value) ! {
 
 		if previous_token_was_value {
 			p.array_value_separator()!
-			previous_token_was_value = false
-		} else if p.tok.kind == .comma {
-			p.array_leading_comma()!
+		} else {
+			p.ignore_while(all_formatting)!
 		}
-		p.ignore_while(all_formatting)!
 		match p.tok.kind {
 			.boolean, .lcbr, .number, .quoted, .lsbr {
 				arr << ast.Value(ast.Null{})
@@ -1393,6 +1365,10 @@ fn (mut p Parser) array_into(mut arr []ast.Value) ! {
 				previous_token_was_value = true
 			}
 			.comma {
+				if !previous_token_was_value {
+					return p.array_empty_value_error()
+				}
+				previous_token_was_value = false
 				p.array_comma()!
 				continue
 			}
@@ -1424,14 +1400,11 @@ fn (mut p Parser) array_value_separator() ! {
 	}
 }
 
-// array_leading_comma rejects a comma that does not follow a value in an array.
+// array_empty_value_error reports a comma that does not follow a value.
 @[noinline]
-fn (mut p Parser) array_leading_comma() ! {
-	p.ignore_while_peek(space_formatting)!
-	if p.peek_tok.kind == .rsbr {
-		return error(@MOD + '.' + @STRUCT + '.array' +
-			' unexpected empty value in array "${p.tok.kind}" "${p.tok.lit}" at this (excerpt): "...${p.excerpt()}..."')
-	}
+fn (p &Parser) array_empty_value_error() IError {
+	return error(@MOD + '.' + @STRUCT + '.array' +
+		' unexpected empty value in array "${p.tok.kind}" "${p.tok.lit}" at this (excerpt): "...${p.excerpt()}..."')
 }
 
 // array_comma skips a comma value separator in an array.
@@ -1494,25 +1467,13 @@ pub fn (mut p Parser) key() !ast.Key {
 
 	mut key := ast.Key(ast.Null{})
 	if p.tok.kind == .number {
-		if p.peek_tok.kind == .minus {
-			mut lits := p.tok.lit
-			pos := p.tok.pos()
-			for p.peek_tok.kind != .assign && p.peek_tok.kind != .period && p.peek_tok.kind != .rsbr && p.peek_tok.kind !in space_formatting {
-				p.next()!
-				if p.tok.kind in [.bare, .minus, .underscore, .number, .boolean] {
-					lits += p.tok.lit
-					continue
-				}
-				return error(@MOD + '.' + @STRUCT + '.' + @FN +
-					' bare key expected .bare, .minus, .underscore, .number or .boolean but got "${p.tok.kind}"')
-			}
-			return ast.Key(ast.Bare{
-				text: lits
-				pos:  pos
-			})
+		// The scanner reads signs as part of a number, but `+` is not a bare key character.
+		if p.tok.lit.contains_u8(`+`) {
+			return error(@MOD + '.' + @STRUCT + '.' + @FN +
+				' unexpected "+" in bare key "${p.tok.lit}" at this (excerpt): "...${p.excerpt()}..."')
 		}
 		num := p.number()
-		// Handles if key is `1key`
+		// Handles keys like `1key` and `1-2`
 		if p.peek_tok.kind in [.bare, .underscore, .minus] {
 			bare := p.bare()!
 			return bare
@@ -1746,19 +1707,20 @@ pub fn (mut p Parser) number_or_date() !ast.Value {
 	return ast.Value(p.number())
 }
 
-// bare parse and returns an `ast.Bare` type.
+// bare joins adjacent tokens into a bare key without converting numeric suffixes.
 pub fn (mut p Parser) bare() !ast.Bare {
 	mut lits := p.tok.lit
 	pos := p.tok.pos()
 	for p.peek_tok.kind != .assign && p.peek_tok.kind != .period && p.peek_tok.kind != .rsbr
 		&& p.peek_tok.kind !in space_formatting {
 		p.next()!
-		if p.tok.kind == .bare || p.tok.kind == .minus || p.tok.kind == .underscore {
+		if p.tok.kind in [.bare, .minus, .underscore, .boolean]
+			|| (p.tok.kind == .number && !p.tok.lit.contains_any('+.')) {
 			lits += p.tok.lit
 			continue
 		}
 		return error(@MOD + '.' + @STRUCT + '.' + @FN +
-			' bare key expected .bare, .minus, or .underscore but got "${p.tok.kind}"')
+			' bare key expected .bare, .minus, .underscore, .number or .boolean but got "${p.tok.kind}"')
 	}
 	return ast.Bare{
 		text: lits

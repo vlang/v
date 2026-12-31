@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_dynamic_array_data_passes_its_buffer_to_pointer_param() {
-	root := os.join_path(os.vtmp_dir(), 'v3 array data pointer arg ${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v3 array data pointer arg')!
 	defer {
 		os.rmdir_all(root) or {}
 	}

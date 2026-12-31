@@ -1,36 +1,45 @@
 // vtest ownership
 import os
 
-fn check_ownership_fixture(name string, source string, expected_error string) {
-	root := os.join_path(os.vtmp_dir(), 'ownership_returned_clone_${name}_${os.getpid()}')
-	os.rmdir_all(root) or {}
+const returned_clone_root = os.join_path(os.vtmp_dir(), 'ownership_returned_clone_${os.getpid()}')
+const returned_clone_modes = [['-ownership'], ['-ownership', '-no-parallel']]
+
+fn testsuite_begin() {
+	os.mkdir(returned_clone_root) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(returned_clone_root) or {}
+}
+
+fn build_clone_modes(root string, source string, binaries []string) []os.Result {
 	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
 	os.write_file(src, source) or { panic(err) }
-	modes := [['-ownership'], ['-ownership', '-no-parallel']]
-	binaries := [os.join_path(root, 'default.exe'), os.join_path(root, 'serial.exe')]
 	mut builds := []thread os.Result{}
-	for i, flags in modes {
+	for i, flags in returned_clone_modes {
 		builds << spawn os.exec([@VEXE, '-nocache', '-gc', 'none', ...flags, '-o', binaries[i],
 			src])
 	}
 	// Finish both builds before running the memory probe or cleaning up the fixture.
-	for i, compiled in builds.wait() {
-		flags := modes[i]
-		if expected_error != '' {
-			assert compiled.exit_code != 0, '${flags}: expected compilation to fail'
-			assert compiled.output.contains(expected_error), '${flags}: ${compiled.output}'
-			continue
+	return builds.wait()
+}
+
+fn check_returned_clone(name string) {
+	root := os.join_path(returned_clone_root, 'valid')
+	binaries := [os.join_path(root, 'default.exe'), os.join_path(root, 'serial.exe')]
+	if !binaries.all(os.is_file(it)) {
+		for i, compiled in build_clone_modes(root, returned_clone_source, binaries) {
+			assert compiled.exit_code == 0, '${returned_clone_modes[i]}: ${compiled.output}'
 		}
-		assert compiled.exit_code == 0, '${flags}: ${compiled.output}'
-		run := os.exec([binaries[i]])
-		assert run.exit_code == 0, '${flags}: ${run.output}'
+	}
+	for i, binary in binaries {
+		run := os.exec([binary, name])
+		assert run.exit_code == 0, '${name} ${returned_clone_modes[i]}: ${run.output}'
 	}
 }
 
-fn test_ownership_releases_returned_clone_storage_in_both_modes() {
-	source := r"
+const returned_clone_source = r"
 import runtime
 
 fn used_before(n int) bool {
@@ -57,7 +66,7 @@ fn repeated_after(n int) bool {
 	return text.len > 0
 }
 
-fn main() {
+fn check_storage() {
 	used_before(10)
 	used_after(10)
 	repeated_before(10)
@@ -73,8 +82,32 @@ fn main() {
 	growth := if end > start { end - start } else { u64(0) }
 	assert growth < 20 * 1024 * 1024, 'ownership leaked returned clone storage: ${growth} bytes'
 }
+
+fn decimal_end(text string, start int) int {
+	return start + text.len
+}
+
+fn capture(filename string) int {
+	first := decimal_end(filename, 0)
+	return decimal_end(filename, first)
+}
+
+fn check_argument() {
+	source := 'ab'
+	assert capture(source.clone()) == 4
+}
+
+fn main() {
+	match arguments()[1] {
+		'returns' { check_storage() }
+		'clone_arg' { check_argument() }
+		else { panic('unknown returned clone case') }
+	}
+}
 "
-	check_ownership_fixture('returns', source, '')
+
+fn test_ownership_releases_returned_clone_storage_in_both_modes() {
+	check_returned_clone('returns')
 }
 
 fn test_ownership_repeat_result_is_owned_in_both_modes() {
@@ -86,24 +119,15 @@ fn main() {
 	println('${s} ${t}')
 }
 "
-	check_ownership_fixture('repeat_move', source, 'use of moved value: `s`')
+	root := os.join_path(returned_clone_root, 'repeat_move')
+	binaries := [os.join_path(root, 'default.exe'), os.join_path(root, 'serial.exe')]
+	for i, compiled in build_clone_modes(root, source, binaries) {
+		flags := returned_clone_modes[i]
+		assert compiled.exit_code != 0, '${flags}: expected compilation to fail'
+		assert compiled.output.contains('use of moved value: `s`'), '${flags}: ${compiled.output}'
+	}
 }
 
 fn test_ownership_clone_argument_keeps_parameter_borrowed_in_both_modes() {
-	source := r"
-fn decimal_end(text string, start int) int {
-	return start + text.len
-}
-
-fn capture(filename string) int {
-	first := decimal_end(filename, 0)
-	return decimal_end(filename, first)
-}
-
-fn main() {
-	source := 'ab'
-	assert capture(source.clone()) == 4
-}
-"
-	check_ownership_fixture('clone_arg', source, '')
+	check_returned_clone('clone_arg')
 }

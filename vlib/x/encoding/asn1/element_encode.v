@@ -177,7 +177,7 @@ fn encode_with_rule(el Element, rule EncodingRule) ![]u8 {
 	// when this element is Optional without presence flag, by default would
 	// serialize this element into empty bytes otherwise, would serialize underlying element.
 	if el is Optional {
-		return el.encode()!
+		return el.encode_with_rule(rule)!
 	}
 	// otherwise, just serializes as normal
 	el.tag().encode_with_rule(mut dst, rule)!

@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_fixed_array_global_indexing_and_imported_initialization() {
-	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_global_for_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_fixed_array_global_for')!
 	defer { os.rmdir_all(root) or {} }
 	os.mkdir(os.join_path(root, 'm'))!
 	os.write_file(os.join_path(root, 'm', 'm.v'), 'module m

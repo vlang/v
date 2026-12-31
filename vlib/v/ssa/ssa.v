@@ -465,6 +465,13 @@ pub enum Linkage {
 	internal
 }
 
+// OverflowPolicy selects integer arithmetic overflow behavior for a function.
+pub enum OverflowPolicy {
+	default_
+	wrap
+	trap
+}
+
 // Function represents function data used by ssa.
 pub struct Function {
 pub mut:
@@ -520,11 +527,24 @@ pub fn (t TargetData) is_linux() bool {
 	}
 }
 
+// is_wasm reports whether the target is WebAssembly (wasm32).
+@[inline]
+pub fn (t TargetData) is_wasm() bool {
+	return t.arch == 'wasm32' || (t.arch == '' && t.ptr_size == 4)
+}
+
 // uses_native_ssa reports whether the target uses the direct native pipeline.
 // An unspecified target keeps the generic pipeline, even on a native host.
 @[inline]
 pub fn (t TargetData) uses_native_ssa() bool {
 	return t.arch in ['arm64', 'amd64', 'x64'] && t.ptr_size == 8
+}
+
+// uses_ssa_backend reports whether the target uses a direct SSA backend
+// (native 64-bit or wasm32) where target-agnostic SSA optimizations apply.
+@[inline]
+pub fn (t TargetData) uses_ssa_backend() bool {
+	return t.uses_native_ssa() || t.is_wasm()
 }
 
 // is_amd64 reports whether the target architecture is amd64. An empty arch means
@@ -586,6 +606,8 @@ pub mut:
 	noinline_fns map[string]bool
 	// Explicit inline hints can raise the budget for small accessors.
 	inline_fns map[string]bool
+	// `@[overflow: 'wrap'|'trap']` functions, by SSA function name.
+	overflow_fns map[string]OverflowPolicy
 	// SSA name -> math.bits operation for direct calls with native lowering.
 	arm64_bit_counts map[string]string
 	// Function name -> index, so registering a symbol does not scan funcs.

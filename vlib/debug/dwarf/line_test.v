@@ -137,6 +137,72 @@ fn test_line_truncated_header_params() {
 	}
 }
 
+fn test_line_skips_unknown_extended_opcode() {
+	mut b := v4_line_header(68)
+	b << set_address_4000
+	b << v4_line_rows[..3]
+	// A vendor extension whose operand would emit a row if read as an opcode.
+	b << [u8(0), 2, 0x80, 1]
+	b << v4_line_rows[3..]
+	b << end_sequence_bytes
+	b[0] = u8(b.len - 4)
+	table := parse_line_table(b, 8, [], [])!
+	expected := parse_line_table(line_fixture(), 8, [], [])!
+	assert table.rows == expected.rows
+}
+
+fn test_line_rejects_truncated_unknown_extended_opcode() {
+	mut b := v4_line_header(47)
+	b << [u8(0), 2, 0x80]
+	b[0] = u8(b.len - 4)
+	if _ := parse_line_table(b, 8, [], []) {
+		assert false, 'expected missing extension operand'
+	} else {
+		assert err.msg().contains('truncated extended opcode')
+	}
+}
+
+// A v4 unit whose header declares opcode 13 as a standard opcode with the given operand count.
+fn unknown_standard_opcode_unit(operand_count u8, program []u8) []u8 {
+	mut b := v4_line_header(72)
+	// opcode_base and the header length, then the new operand count after the twelve known ones.
+	b[15] = 14
+	b[6]++
+	b.insert(28, operand_count)
+	b << program
+	b[0] = u8(b.len - 4)
+	return b
+}
+
+fn test_line_skips_unknown_standard_opcode_operands() {
+	// Copy, opcode 13 with its operands, copy.
+	for operand_count, operands in [
+		[]u8{},
+		[u8(0x80), 0x01],
+		// An operand may be signed or padded, so only its length matters.
+		[u8(0x01), 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7f],
+	] {
+		mut program := [u8(1), 13]
+		program << operands
+		program << u8(1)
+		table := parse_line_table(unknown_standard_opcode_unit(u8(operand_count), program), 8, [], [])!
+		assert table.files[0].name == 'main.c'
+		assert table.rows.len == 2
+		assert table.rows[0] == table.rows[1]
+		assert table.rows[0].line == 1
+	}
+}
+
+fn test_line_rejects_truncated_unknown_standard_opcode() {
+	for program in [[u8(13)], [u8(13), 0x80]] {
+		if _ := parse_line_table(unknown_standard_opcode_unit(1, program), 8, [], []) {
+			assert false, 'expected missing opcode operand'
+		} else {
+			assert err.msg().contains('truncated standard opcode operand')
+		}
+	}
+}
+
 fn test_line_truncated_extended_leb() {
 	mut b := v4_line_header(46)
 	b << [u8(0), 0x80]

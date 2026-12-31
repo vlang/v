@@ -7,7 +7,9 @@ Examples:
   v where fn main
   v where struct User
   v where method Square.area
+  v where const limit -vis pub
   v where fn pow -mod math
+  v where fn get -mod net.http
   v where interface callable -dir some -dir other
 
 
@@ -21,14 +23,21 @@ symbol_name can be:
   var
   regexp
 
+Search for complete names, omitting type parameters for generic functions and methods.
+The `-vis` and `-mut` filters preserve source line numbers.
+
+Without -mod or -dir, search the project, vlib and installed module directories.
+Missing module directories are skipped during this default search.
+
 Options:
-  -mod  [mod_name]    Restrict to search recursively only within the given
-                      module, if not provided search in entire v scope
-                      (use -mod main to search inside all your project).
-  -dir  [dir_path]    Restrict to search non recursively within the given
-                      folder/s, if not provided, search in entire v scope.
+  -mod  [mod_name]    Search a module recursively. Use dotted names like net.http
+                      for nested modules, or main for the current project.
+  -dir  [dir_path]    Search each given directory recursively. When combined with
+                      -mod, search only files directly in the selected directories
+                      and module.
   -vis  [visibility]  Can be: all, pub, pri (all by default if not provided).
-                      Restrict to search symbols with the given visibility.
+                      Match public (pub) or private (pri) declarations.
+                      Constants inherit visibility from their group, if any.
   -mut  [mutability]  Can be: any, yes, not (any by default if not provided).
                       Restrict to search symbols with the given mutability.
 flags:

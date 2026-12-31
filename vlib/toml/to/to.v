@@ -8,11 +8,11 @@ import json2
 
 type DocOrAny = toml.Any | toml.Doc
 
-// json returns `doa` as a JSON encoded string.
+// json encodes a document or value as JSON, using null for non-finite floats.
 pub fn json(doa DocOrAny) string {
 	match doa {
 		toml.Doc {
-			return doa.ast.table.str()
+			return any_to_json(doa.to_any())
 		}
 		toml.Any {
 			return any_to_json(doa)

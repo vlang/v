@@ -20,7 +20,10 @@ fn (vd &VDoc) gen_markdown(d doc.Doc, with_toc bool) string {
 	if with_toc {
 		hw.writeln('## Contents')
 	}
-	vd.write_markdown_content(d.contents.arr(), mut cw, mut hw, 0, with_toc)
+	mut anchors := {
+		'contents': 1
+	}
+	vd.write_markdown_content(d.contents.arr(), mut cw, mut hw, 0, with_toc, mut anchors)
 	footer_text := gen_footer_text(d, !vd.cfg.no_timestamp)
 	cw.writeln('#### ${footer_text}')
 	return hw.str() + '\n' + cw.str()
@@ -38,12 +41,26 @@ fn write_markdown_declaration(cn doc.DocNode, mut cw strings.Builder) {
 	cw.writeln('```v\n${cn.content}\n```\n')
 }
 
+// GitHub drops punctuation in symbol headings and numbers duplicate anchors in page order.
+fn markdown_symbol_anchor(name string, mut anchors map[string]int) string {
+	base := name.to_lower().bytes().filter(it.is_alnum() || it in [`-`, `_`] || it >= 128).bytestr()
+	mut anchor := base
+	for (anchor in anchors) {
+		anchor = '${base}-${anchors[base]}'
+		anchors[base]++
+	}
+	anchors[anchor] = 1
+	return anchor
+}
+
 fn (vd &VDoc) write_markdown_content(contents []doc.DocNode, mut cw strings.Builder, mut hw strings.Builder,
-	indent int, with_toc bool) {
+	indent int, with_toc bool, mut anchors map[string]int) {
 	for cn in contents {
 		if with_toc && cn.name != '' {
-			hw.writeln(' '.repeat(2 * indent) + '- [${slug(cn.name)}](#${cn.name})')
-			cw.writeln('## ${cn.name}')
+			name := get_node_id(cn)
+			anchor := markdown_symbol_anchor(name, mut anchors)
+			hw.writeln(' '.repeat(2 * indent) + '- [${name}](#${anchor})')
+			cw.writeln('## ${name}')
 		}
 		if cn.content.len > 0 {
 			write_markdown_declaration(cn, mut cw)
@@ -72,9 +89,9 @@ fn (vd &VDoc) write_markdown_content(contents []doc.DocNode, mut cw strings.Buil
 				}
 				cw.writeln('```\n')
 			}
-			cw.writeln(r'[[Return to contents]](#Contents)')
+			cw.writeln(r'[[Return to contents]](#contents)')
 			cw.writeln('')
 		}
-		vd.write_markdown_content(cn.children, mut cw, mut hw, indent + 1, with_toc)
+		vd.write_markdown_content(cn.children, mut cw, mut hw, indent + 1, with_toc, mut anchors)
 	}
 }

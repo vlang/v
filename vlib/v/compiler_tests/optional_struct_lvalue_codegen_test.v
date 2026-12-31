@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_optional_struct_selector_assignment_mutates_payload_storage() {
-	dir := os.join_path(os.vtmp_dir(), 'v_optional_struct_lvalue_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_optional_struct_lvalue')!
 	defer { os.rmdir_all(dir) or {} }
 	bin := os.join_path(dir, 'v_optional_struct_lvalue_input')
 	src := bin + '.v'

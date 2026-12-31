@@ -13,3 +13,7 @@ fn main() {
 	println(rng.u64())
 }
 ```
+
+Calling `seed` discards any remaining buffered bytes from earlier draws.
+
+On JavaScript, `default_rand()` uses WyRand with BigInt arithmetic.

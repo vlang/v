@@ -12,6 +12,10 @@ render and a HW accelerated render.
 
 ## TTF loader
 
+The loader reads format 0 and 1 name records and decodes Unicode names from UTF-16BE.
+Unsupported kerning formats are skipped. Table checksum mismatches are diagnostic
+messages in builds with `-d debug_flag`.
+
 This part of the module do a simple task, load a TTF file and preprocess all the loaded data
 in order to simplify the rendering phase.
 

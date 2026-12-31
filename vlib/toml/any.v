@@ -242,7 +242,7 @@ pub fn (a Any) default_to(value Any) Any {
 // `key` supports a small query syntax scheme:
 // Maps can be queried in "dotted" form e.g. `a.b.c`.
 // quoted keys are supported as `a."b.c"` or `a.'b.c'`.
-// Arrays can be queried with `a[0].b[1].[2]`.
+// Arrays accept consecutive non-negative decimal indices, as in `a[0].b[1][2]`.
 pub fn (m map[string]Any) value(key string) Any {
 	return Any(m).value(key)
 }
@@ -336,16 +336,16 @@ pub fn (a []Any) to_toml() string {
 // `key` supports a small query syntax scheme:
 // Maps can be queried in "dotted" form e.g. `a.b.c`.
 // quoted keys are supported as `a."b.c"` or `a.'b.c'`.
-// Arrays can be queried with `a[0].b[1].[2]`.
+// Arrays accept consecutive non-negative decimal indices, as in `a[0].b[1][2]`.
 pub fn (a Any) value(key string) Any {
-	key_split := parse_dotted_key(key) or { return null }
+	key_split := parse_key_parts(key) or { return null }
 	return a.value_(a, key_split)
 }
 
 // value_opt queries a value from the current element's tree. Returns an error
 // if the key is not valid or there is no value for the key.
 pub fn (a Any) value_opt(key string) !Any {
-	key_split := parse_dotted_key(key) or { return error('invalid dotted key') }
+	key_split := parse_key_parts(key) or { return error('invalid dotted key') }
 	x := a.value_(a, key_split)
 	if x is Null {
 		return error('no value for key')
@@ -354,27 +354,24 @@ pub fn (a Any) value_opt(key string) !Any {
 }
 
 // value_ returns the `Any` value found at `key`.
-fn (a Any) value_(value Any, key []string) Any {
+fn (a Any) value_(value Any, key []KeyPart) Any {
 	if key.len == 0 {
 		return null
 	}
-	mut any_value := null
-	k, index := parse_array_key(key[0])
-	if k == '' {
-		if value is []Any {
-			any_value = value[index] or { return null }
+	name_len, indices := parse_array_key(key[0]) or { return null }
+	mut any_value := value
+	if name_len > 0 || key[0].quoted {
+		if value is map[string]Any {
+			any_value = value[key[0].name[..name_len]] or { return null }
 		} else {
 			return null
 		}
 	}
-	if value is map[string]Any {
-		any_value = value[k] or { return null }
-		if index > -1 {
-			if any_value is []Any {
-				any_value = any_value[index] or { return null }
-			} else {
-				return null
-			}
+	for index in indices {
+		if any_value is []Any {
+			any_value = any_value[index] or { return null }
+		} else {
+			return null
 		}
 	}
 	if key.len <= 1 {
