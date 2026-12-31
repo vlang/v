@@ -371,6 +371,9 @@ pub fn parse_calendar_duration(s string) !CalendarDuration {
 			start := sc.pos
 			mut f := i64(0)
 			for sc.pos < s.len && sc.s[sc.pos] >= `0` && sc.s[sc.pos] <= `9` {
+				if sc.pos - start == 9 {
+					return calendar_error(.invalid_date, 'duration fraction exceeds nanosecond precision')
+				}
 				f = f * 10 + i64(sc.s[sc.pos] - `0`)
 				sc.pos++
 			}
