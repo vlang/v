@@ -32,6 +32,10 @@ and
 // thing.v                the default
 ```
 
+With `-v`, the driver warns when `-autofree` runs with explicit `-gc none`. Without
+`-v`, this combination is silent. The driver always warns when `-d autofree` selects
+target code without enabling ownership analysis.
+
 ## What counts as owned
 
 Use `.to_owned()` or `.clone()` to create an owned string copy. Ordinary string slices

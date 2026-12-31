@@ -13065,6 +13065,7 @@ pub fn run(args []string) {
 	mut retry_compilation := true
 	mut tcc_dylib_no_retry := false
 	mut gc_mode := ''
+	mut explicit_gc_none := false
 	mut no_std := false
 	mut enable_globals_compat := false
 	mut disable_explicit_mutability := false
@@ -13540,6 +13541,7 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] == '-gc' && i + 1 < args.len {
 			gc_mode = args[i + 1]
+			explicit_gc_none = gc_mode == 'none'
 			i += 2
 		} else if args[i] == '-musl' {
 			libc_mode = 'musl'
@@ -13762,6 +13764,7 @@ pub fn run(args []string) {
 			check_casts = true
 			i++
 		} else if args[i] == '-manualfree' {
+			// Conflicting mode flags resolve last-wins (see -help).
 			ownership_mode = false
 			user_defines = user_defines.filter(it.all_before('=').trim_space() != 'autofree')
 			i++
@@ -14477,6 +14480,15 @@ pub fn run(args []string) {
 	}
 	if ownership_mode {
 		record_user_define(mut user_defines, mut compile_values, 'ownership')
+	}
+	if verbose && explicit_gc_none && gc_mode == 'none' && 'autofree' in user_defines
+		&& 'ownership' in user_defines {
+		eprintln('warning: -autofree with -gc none runs ownership analysis in a manual-GC program')
+	}
+	// Decision: warn when the raw -d autofree define is given without -d ownership,
+	// since target code is selected but lifetime analysis stays disabled.
+	if 'autofree' in user_defines && 'ownership' !in user_defines {
+		eprintln('warning: -d autofree without -d ownership selects target code but disables lifetime analysis; use -autofree')
 	}
 	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'js', 'ts', 'eval']
 		&& backend_source == '' {
