@@ -713,6 +713,11 @@ fn repl_digit_of_base(c u8, base int) bool {
 	}
 }
 
+// repl_starts_a_fraction reports whether the digits at `start` follow the dot of a float literal.
+fn repl_starts_a_fraction(line string, start int) bool {
+	return start > 1 && line[start - 1] == `.` && line[start - 2] >= `0` && line[start - 2] <= `9`
+}
+
 // repl_literal_is_negated reports whether the literal at `start` has a minus in front of it.
 fn repl_literal_is_negated(line string, start int) bool {
 	mut k := start - 1
@@ -772,7 +777,8 @@ fn widen_oversized_literals(line string) string {
 			out << line[i..].bytes()
 			break
 		}
-		if !(ch >= `0` && ch <= `9`) || (i > 0 && is_repl_ident_char(line[i - 1])) {
+		if !(ch >= `0` && ch <= `9`) || (i > 0 && is_repl_ident_char(line[i - 1]))
+			|| repl_starts_a_fraction(line, i) {
 			out << ch
 			i++
 			continue
