@@ -537,7 +537,7 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
                (sum_value(c.type) && (op == Eq || op == Ne)))) {
         if (op != '-' && precedence(op) != 3) return 18;
         uint owner = sum_value(c.type) ? sum_id(c.type) : record_id(c.type);
-        uint slot = function_slot(c.b, Token{}, ArrayUnit + owner, false,
+        uint slot = function_slot(c.b, Token{}, MethodScope + owner, false,
                                   op == '-' ? "-" : op == Eq || op == Ne ? "==" : "<");
         if (slot == table_size(c.b) || !c.b.object[slot])
             return equal_record_values(c, c.b.functions[record_origin(c.b, owner)], op);
@@ -946,7 +946,7 @@ GPU_NOINLINE uint box_error(LOCAL Builder &c) {
     emit(c, Pop | 2);
     emit(c, 0xaa0003e1); // mov x1, x0
     for (uint j = 0; j < 2; j++) {
-        uint slot = function_slot(c.b, Token{}, ArrayUnit + owner, false, j ? "code" : "msg");
+        uint slot = function_slot(c.b, Token{}, MethodScope + owner, false, j ? "code" : "msg");
         if (slot == table_size(c.b)) return 11;
         if (c.b.object[slot]) {
             uint fn = c.b.object[slot]-1;
@@ -1118,18 +1118,25 @@ LITERAL uint DecodeRunes[] = {
     0xf9000002, // Ldone: str x2, [x0]
 };
 
-// Allocate one slot per input byte plus the length. Only advance x1 past
-// continuation bytes after validating the whole scalar. A malformed lead
-// consumes one byte and produces U+FFFD, as in builtin.utf8_decode_rune.
-GPU_NOINLINE void decode_runes(LOCAL Builder &c) {
+// Allocate one slot per input byte plus the length. Byte arrays copy each
+// byte verbatim. Rune arrays decode UTF-8 and replace malformed leads.
+GPU_NOINLINE void string_array(LOCAL Builder &c, bool bytes) {
     emit(c, Push);
     library_call(c, CallStrlen);
     emit(c, 0x91000400); // add x0, x0, #1
     emit(c, 0xd37df000); // lsl x0, x0, #3
     library_call(c, CallMalloc);
     emit(c, Pop | 1);
-    emit_block(c, DecodeRunes, sizeof(DecodeRunes) / sizeof(uint));
-    c.type = ArrayUnit + Rune;
+    if (bytes) {
+        emit(c, 0xd2800002); // mov x2, #0
+        emit(c, 0x38401423); // loop: ldrb w3, [x1], #1
+        emit(c, 0x34000083); // cbz w3, done
+        emit(c, 0x91000442); // add x2, x2, #1
+        emit(c, 0xf8227803); // str x3, [x0, x2, lsl #3]
+        emit(c, 0x17fffffc); // b loop
+        emit(c, 0xf9000002); // done: str x2, [x0]
+    } else emit_block(c, DecodeRunes, sizeof(DecodeRunes) / sizeof(uint));
+    c.type = ArrayUnit + (bytes ? U8 : Rune);
 }
 
 LITERAL uint EncodeRunes[] = {
@@ -1765,7 +1772,7 @@ GPU_NOINLINE uint box_interface(LOCAL Builder &c, uint dest, bool stacked) {
     emit(c, 0xaa0003e1); // mov x1, x0
     for (uint j = 0; j < decl.argc; j++) {
         Function sig = c.b.functions[decl.body+j];
-        uint slot = function_slot(c.b, sig.name, ArrayUnit + owner, false);
+        uint slot = function_slot(c.b, sig.name, MethodScope + owner, false);
         if (slot == table_size(c.b) || !c.b.object[slot]) return 18;
         uint id = c.b.object[slot]-1;
         Function method = c.b.functions[id];
@@ -2987,7 +2994,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint owner = enum_type(c.type) ? c.type - EnumBase : sum_type(c.type) ? sum_id(c.type) :
                              (integer_alias(c.type) || string_alias(c.type)) ? c.type & 65535 :
                              named_bytes(c.type) ? c.type - ByteArrayBase : record_id(c.type);
-                uint slot = function_slot(c.b, c.i+1, ArrayUnit + owner, false);
+                uint slot = function_slot(c.b, c.i+1, MethodScope + owner, false);
                 if (slot != table_size(c.b) && c.b.object[slot]) fn = c.b.object[slot]-1;
             }
             if (fn != c.b.state->capacity) {
@@ -3081,11 +3088,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             continue;
         }
         if (k == '.' && t[c.i+2].kind == '(' && t[c.i+3].kind == ')' &&
-            ((c.type == Str && word(c.b, c.i+1, "runes")) ||
+            ((c.type == Str && (word(c.b, c.i+1, "runes") || word(c.b, c.i+1, "bytes"))) ||
              (c.type == ArrayUnit + Rune && word(c.b, c.i+1, "string")) ||
              (c.type == Rune && word(c.b, c.i+1, "str")))) {
             pop_value(c, 0);
-            if (c.type == Str) decode_runes(c);
+            if (c.type == Str) string_array(c, word(c.b, c.i+1, "bytes"));
             else encode_runes(c);
             emit(c, Push);
             c.i += 4;
@@ -4828,7 +4835,8 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
         uint type = record_field_type(c.b, f, c.i);
         uint next = field_default(c.b, c.i, type);
         if (next != c.i && (float_type(type) || (callback_type(type) && !nil_literal(c.b, c.i+1)) ||
-            (sum_value(type) && c.b.tokens[next-1].kind == ')') || factory_end(c.b, c.i+1) ||
+            (sum_value(type) && (c.b.tokens[next-1].kind == ')' || c.b.tokens[next-1].kind == '}')) ||
+            factory_end(c.b, c.i+1) ||
             c.b.tokens[c.i+1].kind == '&' || c.b.tokens[c.i+1].kind == '[' ||
             (type == Rune && c.b.tokens[c.i+1].kind == RuneLit) ||
             (next == c.i+5 && c.b.tokens[c.i+3].kind == RuneLit) || (type == Int &&
@@ -4903,8 +4911,9 @@ GPU_NOINLINE uint constant_map(LOCAL Builder &c, Function f) {
     empty_map(c);
     emit(c, Push);
     c.i++;
+    uint key = map_key(c.b, f.result);
     while (c.i < f.end-1 && !c.error) {
-        uint err = string_literal(c, t[c.i]);
+        uint err = key == Str ? string_literal(c, t[c.i]) : numeric_literal(c, Int, false);
         if (err) return err;
         emit(c, 0xf94003e1); // ldr x1, [sp]
         emit(c, Push);
@@ -4913,7 +4922,7 @@ GPU_NOINLINE uint constant_map(LOCAL Builder &c, Function f) {
         err = expression(c, false, false, 1, map_value(c.b, f.result));
         if (err) return err;
         if (c.type != map_value(c.b, f.result)) return 18;
-        set_key(c, Str);
+        set_key(c, key);
         if (t[c.i].kind == ',') c.i++;
     }
     emit(c, Pop);

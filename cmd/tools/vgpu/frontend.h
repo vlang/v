@@ -478,7 +478,7 @@ enum ValueType {
     // Dynamic rows need ten length bits and a record or sum declaration id.
     FixedRecordRows = 40 * ArrayUnit, FixedSumRows = FixedRecordRows + 4 * ArrayUnit,
     FixedRecordBase = 48 * ArrayUnit, FixedSumBase = FixedRecordBase + 16 * ArrayUnit,
-    StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256, ThreadMapBase = ThreadBase + 256,
+    NestedChannelBase = ChannelBase + 256, ThreadMapBase = ThreadBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedUnit = 1 << 17,
     MatrixBase = ArrayUnit + Reference + SumBase, FixedBase = ArrayUnit + Reference + FixedUnit,
     FixedTags = 13, FixedEnd = FixedBase + FixedTags * FixedUnit,
@@ -781,6 +781,10 @@ GPU uint table_size(Input b) {
     return min(b.state->capacity * 2, b.state->object_bytes / 4);
 }
 
+// A module scope is an import token index anywhere in the 32 MiB input.
+// Keep both method namespaces above all module IDs, independent of array ranks.
+enum { MethodScope = 1 << 25, StaticScope = MethodScope + SumBase };
+
 GPU uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const char *method = nullptr) {
     uint hash = external ? ~0u : mod;
     if (method) {
@@ -795,9 +799,9 @@ GPU uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const 
         Function f = b.functions[entry-1];
         bool matches = external == bool(f.external);
         if (!external && matches) {
-            if (mod >= ArrayUnit) {
+            if (mod >= MethodScope) {
                 bool is_static = mod >= StaticScope;
-                Function owner = b.functions[mod - (is_static ? StaticScope : ArrayUnit)];
+                Function owner = b.functions[mod - (is_static ? StaticScope : MethodScope)];
                 matches = f.kind == (is_static ? StaticMethod : Method) &&
                           file_module(b, owner.file) == file_module(b, f.file) &&
                           same(b, f.name-2, owner.name);
@@ -1561,7 +1565,8 @@ GPU_NOINLINE uint field_default(Input b, uint i, uint type) {
         return b.tokens[i+1].kind == '.' && b.tokens[i+2].kind == Name ? i+3 : i+1;
     if (sum_value(type) && b.tokens[i].kind == Name) {
         uint open = b.tokens[i+1].kind == '.' && b.tokens[i+2].kind == Name ? i+3 : i+1;
-        if (b.tokens[open].kind == '(') return template_group(b, open) ? 0 : open;
+        if (b.tokens[open].kind == '(' || b.tokens[open].kind == '{')
+            return template_group(b, open) ? 0 : open;
         return i+1;
     }
     if (record_ref(type) && b.tokens[i].kind == Name) return i+1;
@@ -2000,7 +2005,14 @@ GPU_NOINLINE uint darwin_constant(Input b, uint i) {
     // The Darwin FIONREAD request is also used in vlib/os/fd.c.v.
     if (word(b, i, "CLOCK_REALTIME")) return 0;
     if (word(b, i, "CLOCK_MONOTONIC")) return 6;
+    if (word(b, i, "SEEK_SET")) return 0;
+    if (word(b, i, "SEEK_CUR")) return 1;
+    if (word(b, i, "SEEK_END")) return 2;
     if (word(b, i, "EINTR")) return 4;
+    if (word(b, i, "EIO")) return 5;
+    if (word(b, i, "EBADF")) return 9;
+    if (word(b, i, "ENOMEM")) return 12;
+    if (word(b, i, "EAGAIN")) return 35;
     if (word(b, i, "EINVAL")) return 22;
     if (word(b, i, "SIG_BLOCK")) return 1;
     if (word(b, i, "STDIN_FILENO")) return 0;
@@ -2827,7 +2839,7 @@ GPU void index_program(Input b) {
             if (t[i].kind == '#' && directive(b, i, "#include <CommonCrypto/CommonDigest.h>")) continue;
             if (t[i].kind == '#' && word(b, i+1, "include") && t[i+2].kind == '<' &&
                 (word(b, i+3, "dirent") || word(b, i+3, "time") || word(b, i+3, "errno") ||
-                 word(b, i+3, "signal") || word(b, i+3, "unistd")) &&
+                 word(b, i+3, "signal") || word(b, i+3, "stdio") || word(b, i+3, "unistd")) &&
                 t[i+4].kind == '.' && word(b, i+5, "h") &&
                 t[i+6].kind == '>') {
                 i += 7;
@@ -2857,7 +2869,9 @@ GPU void index_program(Input b) {
             }
             bool include = t[i].kind == '#' && word(b, i+1, "include");
             if (include && directive(b, i, "#include \"@VMODROOT/vlib/v/pthread_helper.h\"")) continue;
-            bool cmdexec_poll = include && word(b, i+2, "\"@VMODROOT/vlib/v/cmdexec/cmdexec_poll.h\"");
+            bool cmdexec_poll = include &&
+                (word(b, i+2, "\"@VMODROOT/vlib/v/cmdexec/cmdexec_poll.h\"") ||
+                 word(b, i+2, "\"@VEXEROOT/vlib/v/cmdexec/cmdexec_poll.h\""));
             bool poll_binding = cmdexec_poll || (include && word(b, i+2, "\"@DIR/fd_poll.h\""));
             if (poll_binding) {
                 i += 3;
@@ -3130,11 +3144,11 @@ GPU void index_program(Input b) {
                     }
                     if (t[i].kind != Name || t[i+1].kind != ')') return fail(b, i, 3);
                     uint type = read_type(b, i, false, file);
-                    if (enum_type(type) && type != ChanState) scope = ArrayUnit + (type - EnumBase);
-                    else if (sum_value(type)) scope = ArrayUnit + sum_id(type);
-                    else if (integer_alias(type) || string_alias(type)) scope = ArrayUnit + (type & 65535);
-                    else if (named_bytes(type)) scope = ArrayUnit + (type - ByteArrayBase);
-                    else if (type >= Record && type < Reference) scope = ArrayUnit + (type - Record);
+                    if (enum_type(type) && type != ChanState) scope = MethodScope + (type - EnumBase);
+                    else if (sum_value(type)) scope = MethodScope + sum_id(type);
+                    else if (integer_alias(type) || string_alias(type)) scope = MethodScope + (type & 65535);
+                    else if (named_bytes(type)) scope = MethodScope + (type - ByteArrayBase);
+                    else if (type >= Record && type < Reference) scope = MethodScope + (type - Record);
                     else return fail(b, i, 3);
                     i++;
                     f.kind = Method;
@@ -3349,8 +3363,11 @@ GPU void index_program(Input b) {
                     else if (t[i].kind == '{') {
                         f.kind = StartupDecl;
                         i++;
+                        uint key = t[i].kind;
+                        if (key != StringLit && key != Number) return fail(b, i, 18);
+                        uint base = MapBase + (key == Number ? MapKeyUnit : 0);
                         do {
-                            if (t[i].kind != StringLit || t[i+1].kind != ':') return fail(b, i, 18);
+                            if (t[i].kind != key || t[i+1].kind != ':') return fail(b, i, 18);
                             i += 2;
                             uint value = t[i].kind == StringLit ? Str : t[i].kind == Number ? Int :
                                          word(b, i, "true") || word(b, i, "false") ? Bool : Void;
@@ -3362,7 +3379,7 @@ GPU void index_program(Input b) {
                                     if (id == ~0u || b.functions[id].kind != EnumDecl) return fail(b, i, 18);
                                     value = MapEnumFlag + id;
                                 } else {
-                                    value = f.result - MapBase;
+                                    value = f.result - base;
                                     if (value < MapEnumFlag || value >= MapEnumFlag + SumBase) return fail(b, i, 18);
                                     if (t[i+3].kind == '.') i += 2;
                                 }
@@ -3379,8 +3396,8 @@ GPU void index_program(Input b) {
                                 }
                                 if (t[i].kind != ']') return fail(b, i, 18);
                             }
-                            if (!value || (f.result && f.result != MapBase + value)) return fail(b, i, 18);
-                            f.result = MapBase + value;
+                            if (!value || (f.result && f.result != base + value)) return fail(b, i, 18);
+                            f.result = base + value;
                             i++;
                             if (t[i].kind == ',') i++;
                         } while (t[i].kind != '}');
@@ -3439,6 +3456,11 @@ GPU void index_program(Input b) {
                             i++;
                             f.result = FixedBase + fixed_tag(element) + count - 1;
                         }
+                    } else if (t[i].kind == StringLit && t[i+1].kind == '.' &&
+                               word(b, i+2, "bytes") && t[i+3].kind == '(' && t[i+4].kind == ')') {
+                        f.kind = StartupDecl;
+                        f.result = ArrayUnit + U8;
+                        i += 4;
                     } else if (t[i].kind == StringLit) {
                         f.result = Str;
                         while (t[i+1].kind == '+' && t[i+2].kind == StringLit) i += 2;
@@ -3537,7 +3559,7 @@ GPU void index_program(Input b) {
                     i++;
                 } else f.result = signature_type(b, i, f);
                 if (overload) {
-                    uint owner = scope - ArrayUnit;
+                    uint owner = scope - MethodScope;
                     bool valid_result = t[f.name].kind == '-' ?
                         signed_type(f.result) || unsigned_type(f.result) : f.result == Bool;
                     Function receiver = b.functions[owner];

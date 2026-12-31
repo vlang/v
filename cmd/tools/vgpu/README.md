@@ -61,10 +61,10 @@ Repeat the initial bootstrap after changes to `metal.m` or `standalone/runtime.m
 
 With no `-o`, both self commands write `v_gpu` in the repository root and leave `v` alone.
 Use `/tmp/v_gpu self -o /tmp/driver.o` to inspect the GPU-generated driver without linking.
-The standalone reader groups ordinary V files before `.c.v` files. It selects macOS, Darwin
-and Unix sources over matching `_default` files and skips tests, `_d_` files, other operating
-systems, common incompatible architectures and JS, TS and WASM files. It assumes no optional
-build defines. Use explicit input files when other build selectors are needed.
+Both directory readers skip JS, TS and WASM files. The standalone reader groups ordinary V
+files before `.c.v` files. It selects macOS, Darwin and Unix sources over matching `_default`
+files and skips tests, `_d_` files, other operating systems and common incompatible architectures.
+It assumes no optional build defines. Use explicit files for other build selectors.
 
 ## Supported subset
 
@@ -124,8 +124,9 @@ build defines. Use explicit input files when other build selectors are needed.
   including any `?` or `!` marker. Guards, propagation and `or` work as for direct calls.
   Check nullable callbacks against `unsafe { nil }` before calling them.
 - `int`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `uint`, `u64`, `bool`, strings and
-  Unicode `rune` values. String indexing and iteration use bytes. Use `s.runes()` to decode UTF-8
-  into `[]rune`, `rs.string()` to encode a rune array and `r.str()` to encode a single rune.
+  Unicode `rune` values. String indexing and iteration use bytes. Use `s.bytes()` to copy the
+  bytes into a new `[]u8` or `s.runes()` to decode UTF-8 into `[]rune`. Use `rs.string()` to
+  encode a rune array and `r.str()` to encode a single rune.
   Invalid UTF-8 consumes one byte per replacement character. Encoding replaces invalid scalars
   and U+0000 with U+FFFD because strings are NUL-terminated.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
@@ -247,7 +248,9 @@ build defines. Use explicit input files when other build selectors are needed.
   type, as in `[u8(65), 66]!` for bytes or `[f64(0.5), 0.05]!` for doubles.
   A constant array starting with a struct literal, function call, enum member or
   imported constant takes its element type from the first value and runs once during startup.
-  Constant maps accept string literal keys and values of one kind
+  A string literal can initialize a byte array, as in `const digits = '0123456789'.bytes()`.
+  Constant maps accept either string literals or nonnegative integer literals as keys.
+  Each map has one key type and values of one kind
   (strings, nonnegative integers, booleans, members of one enum or nonempty arrays of strings).
   The entry point builds these maps and
   references such as `const settings = &Settings{}` once.
@@ -385,7 +388,8 @@ build defines. Use explicit input files when other build selectors are needed.
   In other files use `unsafe { nil }`. V fields can store `&string` and `&voidptr` as distinct
   pointer types. A sum type field can default to a constant of the same type declared in
   the same module, including a conversion such as `const empty = types.Type(types.void_)`.
-  A sum type field can also use a conversion directly, as in `Type(Void{})` or `Type(void_)`.
+  A sum type field can also default to a variant literal such as `VoidValue{}` or an
+  explicit conversion such as `Type(Void{})` or `Type(void_)`.
   A reference field such as `return_type &types.Type = types.empty_type` can use an exported
   constant that takes the address of a named sum conversion. References to the same constant
   share a single startup slot for its value.
@@ -523,6 +527,8 @@ build defines. Use explicit input files when other build selectors are needed.
   includes `@[noreturn]`, the shared declaration retains it.
   The target recognizes the diagnostics server's `<errno.h>`, `<signal.h>`, `<sys/file.h>`,
   `<sys/wait.h>` and `<unistd.h>` directives without reading the headers.
+  The evaluator can use `<stdio.h>` with Darwin's `C.SEEK_SET`, `C.SEEK_CUR` and `C.SEEK_END`.
+  Its file operations also recognize `C.EBADF`, `C.EIO`, `C.EAGAIN` and `C.ENOMEM`.
 - Darwin's `C.proc_pid_rusage` can write to a mutable local of the `V3RusageInfo` type in
   `v.bench`. Use a literal or a same-module integer constant for flavor 0 or 4. The native
   output starts with a 16-byte UUID followed by up to 35 unsigned 64-bit counters.
@@ -565,7 +571,8 @@ build defines. Use explicit input files when other build selectors are needed.
   zero on success and the system error number on failure, preserving an existing destination.
 - The GPU emits a zero-timeout Darwin `poll` call for the `@DIR/fd_poll.h` directive with
   `C.v_os_fd_poll_revents` and for `@VMODROOT/vlib/v/cmdexec/cmdexec_poll.h` with
-  `C.v_cmdexec_poll_revents`. The latter keeps the separate `cmdexec_wait.o` link dependency.
+  `C.v_cmdexec_poll_revents`. The cmdexec binding also accepts the evaluator's `@VEXEROOT`
+  prefix. Both spellings keep the separate `cmdexec_wait.o` link dependency.
   The target defines `C.POLLIN`, `C.POLLERR`,
   `C.POLLHUP` and `C.POLLNVAL`, plus `C.O_CREAT`, `C.O_RDONLY`, `C.O_RDWR`, `C.LOCK_EX`
   and `C.LOCK_NB`. The compiler never opens or preprocesses C headers.
