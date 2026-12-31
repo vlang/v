@@ -3087,6 +3087,19 @@ fn (mut b Builder) collect_export_fn_shadows() {
 				continue
 			}
 			key := raw.all_before(':').trim_space()
+			if key == 'overflow' && !is_c_decl {
+				mut mode := raw.all_after(':').trim_space()
+				if mode.len >= 2 && ((mode[0] == `'` && mode[mode.len - 1] == `'`)
+					|| (mode[0] == `"` && mode[mode.len - 1] == `"`)) {
+					mode = mode[1..mode.len - 1]
+				}
+				if mode == 'wrap' {
+					b.m.overflow_fns[fn_name] = .wrap
+				} else if mode == 'trap' {
+					b.m.overflow_fns[fn_name] = .trap
+				}
+				continue
+			}
 			if key !in ['export', 'c'] {
 				continue
 			}

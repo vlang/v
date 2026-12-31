@@ -15980,6 +15980,35 @@ fn (tc &TypeChecker) declaration_attribute_value(node_id flat.NodeId, name strin
 	return none
 }
 
+fn (mut tc TypeChecker) check_overflow_attribute(node_id flat.NodeId, node flat.Node) {
+	mut seen := false
+	mut first_mode := ''
+	for raw in tc.declaration_attributes[int(node_id)] {
+		if !attribute_name_is(raw, 'overflow') {
+			continue
+		}
+		if !raw.contains(':') {
+			tc.record_error_at(.assignment_mismatch, "@[overflow] requires a policy value: 'wrap' or 'trap'",
+				node_id, node.pos)
+			return
+		}
+		val_raw := raw.all_after(':').trim_space()
+		mode := attribute_string_unquote(val_raw)
+		if mode !in ['wrap', 'trap'] {
+			tc.record_error_at(.assignment_mismatch, "invalid @[overflow] policy `${mode}`: expected 'wrap' or 'trap'",
+				node_id, node.pos)
+			return
+		}
+		if seen && mode != first_mode {
+			tc.record_error_at(.assignment_mismatch, 'conflicting @[overflow] policies `${first_mode}` and `${mode}` on the same function',
+				node_id, node.pos)
+			return
+		}
+		seen = true
+		first_mode = mode
+	}
+}
+
 fn (tc &TypeChecker) has_synthetic_c_entry_main() bool {
 	return tc.has_c_test_harness_main() || (!tc.has_main_module_fn_main() && tc.has_c_top_level_main())
 }
@@ -19254,6 +19283,7 @@ const builtin_attribute_names = [
 	'only',
 	'optional',
 	'options',
+	'overflow',
 	'packed',
 	'params',
 	'patch',
