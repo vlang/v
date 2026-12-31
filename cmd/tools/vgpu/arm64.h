@@ -1575,13 +1575,99 @@ LITERAL uint SplitString[] = {
     0x910083ff, // add sp, sp, #32
 };
 
+// Count lines in x2 (table bytes including length), then copy them into
+// trailing storage in one allocation. Each line ending supplies at least
+// one byte for a terminator. An unterminated last line uses the input NUL.
+LITERAL uint SplitLines[] = {
+    0xf94003e1, // ldr x1, [sp]
+    0xd2800102, // mov x2, #8
+    0x39400023, // Lline: ldrb w3, [x1]
+    0x34000183, // cbz w3, Lalloc
+    0x91002042, // add x2, x2, #8
+    0x38401423, // Lscan: ldrb w3, [x1], #1
+    0x34000123, // cbz w3, Lalloc
+    0x7100287f, // cmp w3, #10
+    0x54ffff40, // b.eq Lline
+    0x7100347f, // cmp w3, #13
+    0x54ffff61, // b.ne Lscan
+    0x39400023, // ldrb w3, [x1]
+    0x7100287f, // cmp w3, #10
+    0x9a811421, // cinc x1, x1, eq
+    0x17fffff4, // b Lline
+    0xf94003e0, // Lalloc: ldr x0, [sp]
+    0xcb000020, // sub x0, x1, x0
+    0x8b020000, // add x0, x0, x2
+    0xf90007e2, // str x2, [sp, #8]
+    CallMalloc,
+    0xb5000040, // cbnz x0, Lready
+    0xd4200020, // brk #1
+    0xa8c10be1, // Lready: ldp x1, x2, [sp], #16
+    0x8b020003, // add x3, x0, x2
+    0xd343fc44, // lsr x4, x2, #3
+    0xd1000484, // sub x4, x4, #1
+    0xf9000004, // str x4, [x0]
+    0xaa0003e2, // mov x2, x0
+    0x39400024, // Lstart: ldrb w4, [x1]
+    0x340001e4, // cbz w4, Ldone
+    0xf8008c43, // str x3, [x2, #8]!
+    0x38401424, // Lcopy: ldrb w4, [x1], #1
+    0x7100289f, // cmp w4, #10
+    0x54000120, // b.eq Lend
+    0x7100349f, // cmp w4, #13
+    0x54000080, // b.eq Lcr
+    0x38001464, // strb w4, [x3], #1
+    0x35ffff44, // cbnz w4, Lcopy
+    0x14000006, // b Ldone
+    0x39400024, // Lcr: ldrb w4, [x1]
+    0x7100289f, // cmp w4, #10
+    0x9a811421, // cinc x1, x1, eq
+    0x3800147f, // Lend: strb wzr, [x3], #1
+    0x17fffff1, // b Lstart
+};
+
+// Search x0 for x1. Keep the start in x2 (zero on a miss) and the suffix
+// in x3 (the original string on a miss). For last matches, w8 keeps the
+// scan going one byte past the start, including overlapping occurrences.
+LITERAL uint FindSubstring[] = {
+    0xd2800002, // mov x2, #0
+    0xaa0003e3, // mov x3, x0
+    0xaa0003e4, // mov x4, x0
+    0x39400025, // ldrb w5, [x1]
+    0x34000225, // cbz w5, Ldone
+    0x38401486, // Lnext: ldrb w6, [x4], #1
+    0x340001e6, // cbz w6, Ldone
+    0x6b0500df, // cmp w6, w5
+    0x54ffffa1, // b.ne Lnext
+    0xd2800027, // mov x7, #1
+    0x38676826, // Ltail: ldrb w6, [x1, x7]
+    0x340000e6, // cbz w6, Lhit
+    0xd1000489, // sub x9, x4, #1
+    0x38676929, // ldrb w9, [x9, x7]
+    0x910004e7, // add x7, x7, #1
+    0x6b06013f, // cmp w9, w6
+    0x54ffff40, // b.eq Ltail
+    0x17fffff4, // b Lnext
+    0xd1000482, // Lhit: sub x2, x4, #1
+    0x8b070043, // add x3, x2, x7
+    0x35fffe28, // cbnz w8, Lnext
+};
+
+GPU_NOINLINE void copy_slice(LOCAL Builder &c, bool bytes, bool words);
+
 // Save the method on the operator stack while evaluating its string argument.
-enum { StartsWith = 1, EndsWith, JoinArray, IndexString, Split };
+enum { StartsWith = 1, EndsWith, JoinArray, IndexString, Split, StringContains,
+       StringBefore, StringAfter, BeforeLast, AfterLast, StringIndex };
 GPU_NOINLINE uint string_method(LOCAL Builder &c) {
     if (c.type == Str) {
         if (word(c.b, c.i+1, "starts_with")) return StartsWith;
         if (word(c.b, c.i+1, "ends_with")) return EndsWith;
-        return word(c.b, c.i+1, "split") ? Split : 0;
+        if (word(c.b, c.i+1, "split")) return Split;
+        if (word(c.b, c.i+1, "contains")) return StringContains;
+        if (word(c.b, c.i+1, "index")) return StringIndex;
+        if (word(c.b, c.i+1, "all_before")) return StringBefore;
+        if (word(c.b, c.i+1, "all_after") || word(c.b, c.i+1, "all_after_first")) return StringAfter;
+        if (word(c.b, c.i+1, "all_before_last")) return BeforeLast;
+        return word(c.b, c.i+1, "all_after_last") ? AfterLast : 0;
     }
     if (c.type != ArrayUnit + Str) return 0;
     if (word(c.b, c.i+1, "join")) return JoinArray;
@@ -1589,6 +1675,35 @@ GPU_NOINLINE uint string_method(LOCAL Builder &c) {
 }
 
 GPU_NOINLINE void finish_string_method(LOCAL Builder &c, uint method) {
+    if (method >= StringContains) {
+        pop_value(c, 1);
+        pop_value(c, 0);
+        emit(c, method == BeforeLast || method == AfterLast ? 0x52800028 : 0x52800008); // mov w8, #last
+        emit_block(c, FindSubstring, sizeof(FindSubstring) / sizeof(uint));
+        if (method == StringContains || method == StringIndex) {
+            // An empty needle matches at byte zero for contains and index.
+            emit(c, 0x710000bf); // cmp w5, #0
+            emit(c, 0x9a820002); // csel x2, x0, x2, eq
+            if (method == StringIndex) {
+                emit(c, 0xaa0203e1); // mov x1, x2 (presence)
+                emit(c, 0xcb000040); // sub x0, x2, x0
+                c.type = Int;
+            } else {
+                emit(c, 0xf100005f); // cmp x2, #0
+                emit(c, 0x1a9f07e0); // cset w0, ne
+                c.type = Bool;
+            }
+        } else if (method == StringAfter || method == AfterLast) {
+            emit(c, 0xaa0303e0); // mov x0, x3
+        } else {
+            uint miss = c.pc;
+            emit(c, 0xb4000002); // cbz x2, keep entire input
+            emit(c, 0xaa0003e1); // mov x1, x0
+            copy_slice(c, true, false);
+            if (!c.error) c.b.code[miss] |= (c.pc - miss) << 5;
+        }
+        return;
+    }
     if (method == Split) {
         c.reloc_count++; // CallMalloc in SplitString
         emit_block(c, SplitString, sizeof(SplitString) / sizeof(uint));
@@ -4202,26 +4317,42 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
         }
-        if (k == '.' && c.type == Str && t[c.i+2].kind == '(') {
-            if (word(c.b, c.i+1, "trim_space") && t[c.i+3].kind == ')') {
+        if (k == '.' && t[c.i+2].kind == '(' && t[c.i+3].kind == ')') {
+            if (c.type == U8 && word(c.b, c.i+1, "is_digit")) {
+                pop_value(c, 0);
+                emit(c, 0x5100c000); // sub w0, w0, #'0'
+                emit(c, 0x7100281f); // cmp w0, #10
+                emit(c, 0x1a9f27e0); // cset w0, lo
+                emit(c, Push);
+                c.type = Bool;
+                c.i += 4;
+                continue;
+            }
+            if (c.type == Str && word(c.b, c.i+1, "trim_space")) {
                 trim_space(c);
                 c.i += 4;
                 continue;
             }
-            if (t[c.i+3].kind == StringLit && t[c.i+4].kind == ')') {
-                bool contains = word(c.b, c.i+1, "contains");
-                bool after = word(c.b, c.i+1, "all_after_first") || word(c.b, c.i+1, "all_after");
-                if (contains || after || word(c.b, c.i+1, "all_before")) {
-                    uint delimiter = replacement_bytes(c.b, t[c.i+3], 1);
-                    if (!delimiter) return 18;
-                    split_byte(c, delimiter, contains, after);
-                    c.i += 5;
-                    continue;
-                }
+            if (c.type == Str && word(c.b, c.i+1, "split_into_lines")) {
+                c.reloc_count++;
+                emit_block(c, SplitLines, sizeof(SplitLines) / sizeof(uint));
+                emit(c, Push);
+                c.type = ArrayUnit + Str;
+                c.i += 4;
+                continue;
             }
         }
         uint string_op = k == '.' && t[c.i+2].kind == '(' ? string_method(c) : 0;
         if (string_op) {
+            if ((string_op == StringContains || string_op == StringBefore || string_op == StringAfter) &&
+                t[c.i+3].kind == StringLit && t[c.i+4].kind == ')') {
+                uint delimiter = replacement_bytes(c.b, t[c.i+3], 1);
+                if (delimiter) {
+                    split_byte(c, delimiter, string_op == StringContains, string_op == StringAfter);
+                    c.i += 5;
+                    continue;
+                }
+            }
             if (depth == 64) return 11;
             ops[depth++] = Operator{StringArgument, string_op, 0};
             operand = true;
@@ -4933,7 +5064,35 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (err) return err;
         } else if (k == ')' && depth && ops[depth-1].kind == StringArgument) {
             if (c.type != Str) return 18;
-            finish_string_method(c, ops[--depth].target);
+            uint method = ops[--depth].target;
+            finish_string_method(c, method);
+            if (method == StringIndex) {
+                // A zero offset is valid. Use the match pointer in x1 for
+                // guards and or blocks without allocating a boxed integer.
+                if (!depth && c.guard == 1 && t[c.i+1].kind == '{') c.guard = '[';
+                else if (word(c.b, c.i+1, "or") && t[c.i+2].kind == '{') {
+                    ops[depth++] = Operator{Fallback, Int, c.pc};
+                    emit(c, 0xb5000001); // cbnz x1, success
+                    c.i += 3;
+                    operand = true;
+                    continue;
+                } else if (c.fallible == '?' && t[c.i+1].kind == '?') {
+                    c.i++;
+                    emit(c, 0xb50000c1); // cbnz x1, success
+                    emit(c, 0xd2800028); // mov x8, #1
+                    emit(c, 0x52800020); // mov w0, #1
+                    epilogue(c);
+                } else {
+                    emit(c, 0xaa0003e2); // mov x2, x0
+                    emit(c, 0xd2800000); // mov x0, #0 (none)
+                    uint miss = c.pc;
+                    emit(c, 0xb4000001); // cbz x1, done
+                    emit(c, 0xaa0203e0); // mov x0, x2
+                    uint err = box_value(c, OptionalInt, false);
+                    if (err) return err;
+                    c.b.code[miss] |= (c.pc - miss) << 5;
+                }
+            }
             emit(c, Push);
         } else if (k == ')' && depth && ops[depth-1].kind == IsNil) {
             if (!pointer_type(c.type)) return 18;
