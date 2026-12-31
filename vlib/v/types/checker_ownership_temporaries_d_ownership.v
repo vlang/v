@@ -4282,6 +4282,7 @@ fn (mut tc TypeChecker) ownership_local_error_message_is_fresh(message flat.Node
 pub fn (mut tc TypeChecker) ownership_temporary_projection_root(id flat.NodeId, spec OwnershipTemporaryCallSpec) ?flat.NodeId {
 	mut source := id
 	mut has_field := false
+	mut has_fallback := false
 	for tc.valid_node_id(source) {
 		node := tc.a.node(source)
 		if node.kind == .selector && node.children_count == 1 {
@@ -4303,6 +4304,13 @@ pub fn (mut tc TypeChecker) ownership_temporary_projection_root(id flat.NodeId, 
 			source = tc.a.child(node, 0)
 			continue
 		}
+		// An option field of the temporary, such as `(f().field or { ... }).n`.
+		if node.kind == .or_expr && has_field && node.children_count > 0
+			&& tc.a.node(tc.ownership_unwrap_expr(tc.a.child(node, 0))).kind == .selector {
+			has_fallback = true
+			source = tc.a.child(node, 0)
+			continue
+		}
 		break
 	}
 	if !has_field || !tc.ownership_temporary_call_is_fresh(source, spec) {
@@ -4314,6 +4322,8 @@ pub fn (mut tc TypeChecker) ownership_temporary_projection_root(id flat.NodeId, 
 		return none
 	}
 	if tc.ownership_type_requires_destruction(value_type) {
+		// The value can also come from the fallback, which has another owner.
+		if has_fallback { return none }
 		if value_type is Pointer
 			|| tc.ownership_default_clone_missing_method(value_type) != none {
 			return none
