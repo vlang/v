@@ -1561,6 +1561,20 @@ fn test_yaml_collection_properties() ! {
 	assert parse_text('[&x !!seq [a], *x]')!.to_json() == '[["a"],["a"]]'
 }
 
+// A `!!str` tag keeps the text of a plain scalar that looks like another type.
+fn test_string_tag_on_plain_scalars() ! {
+	for text in ['1.10', '007', '1e3', '0x1F', 'true', 'no', 'null', '~', '.inf', '1_000'] {
+		assert parse_text('v: !!str ${text} # c')!.to_json() == '{"v":"${text}"}'
+		assert parse_text('- !!str ${text}\n- 2')!.to_json() == '["${text}",2]'
+		assert parse_text('[!!str ${text}, {a: !!str ${text} }]')!.to_json() == '["${text}",{"a":"${text}"}]'
+		assert parse_text('--- !!str ${text}')!.to_json() == '"${text}"'
+	}
+	doc := parse_text('version: &v !!str 1.10\nsame: *v\nother: !!str &w 2\ntext: !!str 1\n  2')!
+	assert doc.to_json() == '{"version":"1.10","same":"1.10","other":"2","text":"1 2"}'
+	// Other tags do not change the value.
+	assert parse_text('a: !!int 5\nb: !Custom 5')!.to_json() == '{"a":5,"b":5}'
+}
+
 fn test_empty_tagged_anchor_and_alias() ! {
 	assert parse_text('k:\n  &x !!str\nother: *x')!.to_json() == '{"k":"","other":""}'
 }

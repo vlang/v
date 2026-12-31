@@ -7,6 +7,8 @@ Literal (`|`) and folded (`>`) blocks preserve whitespace beyond the content ind
 lines containing only whitespace.
 The parser reads one document, with optional `---` and `...` markers.
 A tag after `---`, including a bare `!`, can precede a root mapping or sequence on the next lines.
+A `!!str` tag keeps an unquoted scalar a string: `version: !!str 1.10` gives `'1.10'`. Other tags
+are accepted and ignored.
 Unquoted `.inf`, `-.inf` and `.nan` are floating-point values. JSON output uses quoted
 YAML spellings for nonfinite numbers.
 Digit separators are allowed in numbers such as `1_000`. A leading underscore, even after

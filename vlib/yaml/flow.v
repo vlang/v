@@ -59,7 +59,7 @@ fn (mut p FlowParser) parse_value(mut owner Parser) !Any {
 		}
 		`"`, `'` { Any(parse_quoted_flow_string(mut p)!) }
 		`*` { owner.resolve_alias(p.parse_reference())! }
-		else { parse_scalar(p.parse_plain_token())! }
+		else { parse_plain_scalar(p.parse_plain_token(), string_tag)! }
 	}
 	return owner.register_anchor(anchor, value)
 }
