@@ -2681,6 +2681,21 @@ These rules do not restrict values held in named `int` variables. An explicit
 `int(...)` or `u32(...)` cast establishes the target width and generates a
 range-check obligation.
 
+To convert a large positive integer literal to a float, cast it directly to
+`f32` or `f64`. The verifier uses the full magnitude and accounts for rounding
+at the destination precision.
+
+```v compile
+module main
+
+fn main() {
+	large := f64(0xffff_ffff_ffff_ffff)
+	assert large == 18446744073709551616.0
+	assert f64((+4294967295)) == 4294967295.0
+	assert f64(f32(0xffffffff)) == 4294967296.0
+}
+```
+
 For a direct comparison with a large hexadecimal literal, the stored integer's
 width affects how C compares a negative value. Use a fixed-width variable when
 the comparison should behave the same on both targets. A built-in `pop()` in

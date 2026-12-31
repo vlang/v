@@ -54,6 +54,12 @@ In a condition or Boolean assignment, arithmetic with a computed constant can
 keep its full `f64` result while a decimal on the other side rounds to `f32`.
 The verifier tracks those two precisions separately.
 
+In explicit casts such as `f64(0xffffffffffffffff)`, the verifier converts the
+positive integer literal at its full magnitude up to the maximum `u64` value.
+An integer can land just above or below the midpoint between two `f32` values.
+Rounding to `f64` first can turn that into a tie, so the verifier considers
+both paths for large integer literals converted to `f32`.
+
 For bare hexadecimal, octal or binary literals above `2147483647`, the verifier
 models C conversions in direct comparisons with integer variables and
 built-in `pop()` results. For example, a stored `i32(-1)` compares equal to

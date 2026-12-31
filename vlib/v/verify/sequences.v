@@ -1033,7 +1033,7 @@ fn (mut g Generator) array_literal_as(node &flat.Node, postfix_fixed bool, local
 			g.fresh_scalar('literal', element)
 		} else if (node.typ != 0 || expected != .opaque) && element.is_float() && value.typ.is_integer() && value.is_literal {
 			// Integer literals can round when stored in a declared float array.
-			g.integer_as_float(value, element)
+			g.integer_literal_as_float(value, element)
 		} else {
 			g.stored_value(g.coerce(node, value, element, false)!)
 		}

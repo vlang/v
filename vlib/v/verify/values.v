@@ -16,14 +16,21 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 		}
 	}
 	if target.is_float() {
+		if wide := g.wide_float_operand(operand_id) {
+			return g.integer_literal_as_float(wide, target)
+		}
 		value := if g.a.node(operand_id).kind in [.infix, .paren, .prefix] {
 			g.expression_for_storage(operand_id, target, mut state)!
 		} else {
 			g.size_or_value(operand_id, mut state)!
 		}
 		if value.typ.is_integer() {
-			// C converts an integer to the nearest float, ties to even, under
-			// the default rounding mode.
+			// A negation can leave an unknown magnitude in a symbolic int.
+			// Its signed range need not contain the actual cast operand.
+			if value.unknown_literal || (!value.is_literal && g.signed_literal_kind(operand_id) == .int_literal) {
+				return g.fresh_scalar(g.source_text(node), target)
+			}
+			if value.is_literal { return g.integer_literal_as_float(value, target) }
 			conversion := if value.typ.is_unsigned() { 'to_fp_unsigned' } else { 'to_fp' }
 			g.uses_floats = true
 			return g.define('((_ ${conversion} ${target.fp_format()}) RNE ${value.term})', target)
@@ -125,7 +132,20 @@ fn (g &Generator) is_c_call(id flat.NodeId) bool {
 	return owner.kind == .ident && owner.value == 'C'
 }
 
-fn (mut g Generator) literal_cast(node &flat.Node, literal &flat.Node, negative bool, target Scalar, mut state State) !Value {
+// A positive literal can be wider than the target's signed int. Convert its
+// magnitude directly, before literal_value would replace it with an unknown int.
+fn (g &Generator) wide_float_operand(id flat.NodeId) ?Value {
+	mut child := g.a.node(g.unparenthesized(id))
+	for child.kind == .prefix && child.op == .plus && child.children_count == 1 {
+		child = g.a.node(g.unparenthesized(g.a.child(child, 0)))
+	}
+	if child.kind != .int_literal { return none }
+	magnitude := g.cast_magnitude(child) or { return none }
+	if magnitude <= 2147483647 { return none }
+	return g.wide_value(magnitude, .unsigned64)
+}
+
+fn (g &Generator) cast_magnitude(literal &flat.Node) !u64 {
 	text := literal.value.replace('_', '').to_lower_ascii()
 	mut base := 10
 	mut digits := text
@@ -142,9 +162,13 @@ fn (mut g Generator) literal_cast(node &flat.Node, literal &flat.Node, negative 
 	if base == 10 && text.len > 1 && text.starts_with('0') {
 		return g.failure(literal, 'leading-zero integer literals are unsupported in verification')
 	}
-	magnitude := strconv.parse_uint(digits, base, 64) or {
+	return strconv.parse_uint(digits, base, 64) or {
 		return g.failure(literal, 'integer literal is outside the supported range')
 	}
+}
+
+fn (mut g Generator) literal_cast(node &flat.Node, literal &flat.Node, negative bool, target Scalar, mut state State) !Value {
+	magnitude := g.cast_magnitude(literal)!
 	width := g.width(target)
 	limit := g.maximum(target)
 	in_range := if target.is_unsigned() {

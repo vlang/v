@@ -613,6 +613,21 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 	return value
 }
 
+// At an f32 midpoint, rounding a large integer through f64 first can give
+// a different result from a direct conversion. TCC and Clang can use either path.
+fn (mut g Generator) integer_literal_as_float(value Value, target Scalar) Value {
+	g.uses_floats = true
+	direct := g.integer_as_float(value, target)
+	exact_limit := i64(1) << 53
+	if target != .float32 || (value.is_literal && value.literal_integer >= -exact_limit
+		&& value.literal_integer <= exact_limit) {
+		return direct
+	}
+	wide := g.integer_as_float(value, .float64)
+	via_f64 := g.fresh_scalar('integer rounds through f64', .boolean)
+	return g.define('(ite ${via_f64.term} ((_ to_fp 8 24) RNE ${wide.term}) ${direct.term})', .float32)
+}
+
 fn (mut g Generator) integer_as_float(value Value, other Scalar) Value {
 	if !value.typ.is_integer() || !other.is_float() { return value }
 	source := g.actual_type(value)

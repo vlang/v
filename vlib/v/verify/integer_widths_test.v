@@ -148,6 +148,77 @@ fn test_wide_comparisons_use_the_c_integer_conversions() ! {
 	}
 }
 
+fn test_float_casts_keep_the_magnitude_of_wide_integer_literals() ! {
+	config := width_solver() or { return }
+	source := 'fn exact() {
+		x := f64(0xffff_ffff_ffff_ffff)
+		assert x == 18446744073709551616.0
+		assert f64((+4294967295)) == 4294967295.0
+		assert f64(0o37777777777) == 4294967295.0
+		assert f64(0b100000000000000000000000000000000) == 4294967296.0
+		assert f64(f32(0xffffffff)) == 4294967296.0
+	}
+	fn wrong() {
+		mut a := []f64{}
+		a << [f64(18446744073709551615), 0.25]
+		assert a[0] < 1.0e19
+	}
+	fn narrow() {
+		x := f32(0xffffffffffffffff)
+		assert f64(x) < 1.0e19
+	}'
+	for bits in [32, 64] {
+		results := width_results(source, bits, config)!
+		assert results.count(it.obligation.description.starts_with('assertion:')) == 7
+		for result in results {
+			goal := result.obligation
+			expected := if goal.function_name in ['wrong', 'narrow']
+				&& goal.description.starts_with('assertion:') {
+				Status.disproved
+			} else {
+				Status.proved
+			}
+			assert result.status == expected, '${bits}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_large_integer_to_f32_allows_both_native_rounding_paths() ! {
+	config := width_solver() or { return }
+	// This integer lies one unit above the midpoint. Rounding to f64 first
+	// loses that unit, leaving a tie that rounds down to the even f32.
+	source := 'fn rounded() {
+		x := f64(f32(9223372586610589697))
+		assert x == 9223372036854775808.0 || x == 9223373136366403584.0
+		assert x == 9223372036854775808.0
+		assert x == 9223373136366403584.0
+	}'
+	for bits in [32, 64] {
+		results := width_results(source, bits, config)!
+		assert results.map(it.status) == [Status.proved, .disproved, .disproved], results.str()
+	}
+	// A bare literal that fits a 64-bit int rounds at the array element's width.
+	appended := width_results('fn append_literal() {
+		mut a := []f32{}
+		a << [2305843146652647425]
+		x := f64(a[0])
+		assert x == 2305843009213693952.0 || x == 2305843284091600896.0
+		assert x == 2305843284091600896.0
+	}', 64, config)!
+	assert appended.map(it.status) == [Status.proved, .proved, .proved, .disproved], appended.str()
+}
+
+fn test_negating_a_wide_literal_does_not_bound_the_float_by_int() ! {
+	config := width_solver() or { return }
+	results := width_results('fn negative() {
+		x := f64(-(0x100000000))
+		assert x >= -2147483648.0
+	}', 32, config)!
+	assert results.filter(it.obligation.description.starts_with('assertion:')).map(it.status) == [
+		Status.disproved,
+	]
+}
+
 fn test_promoted_narrow_values_beside_hoisted_branches_require_storage() {
 	cases := [
 		'fn f(value u8, flag bool) bool { return (value | u8(0)) < if flag { u8(1) } else { u8(2) } }',

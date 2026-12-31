@@ -2864,6 +2864,13 @@ rules. A hexadecimal, octal or binary literal above `2147483647` can take the ot
 integer type when it fits. This applies to arithmetic, bitwise operations and comparisons,
 including `word & 0x8080808080808080` and `mask &= 0xffffffff`.
 
+An explicit `f32` or `f64` cast of a positive integer literal uses its full magnitude
+through `18446744073709551615`, even on a 32-bit target. Parentheses and unary `+`
+preserve that magnitude. For example, `f64(0xffffffffffffffff)` rounds to
+`18446744073709551616.0`. For large integers near an `f32` rounding boundary,
+the verifier allows both direct rounding and rounding through `f64` first.
+A negated literal with an uncertain integer type can give an unknown floating-point value.
+
 In a function body, a direct comparison of an integer variable or a built-in `a.pop()` result
 with such a bare literal also works when the literal exceeds that type's maximum.
 The verifier follows the C conversion to `u32`, `i64` or `u64` according to the literal's
