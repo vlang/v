@@ -20517,12 +20517,27 @@ pub fn (tc &TypeChecker) resolve_type(id flat.NodeId) Type {
 		if tidx >= 0 && tidx < tc.expr_type_set.len && tc.expr_type_set[tidx]
 			&& (!tc.parallel_check_sparse || tc.in_check_range(tidx)) {
 			typ := tc.expr_type_values[tidx]
-			if !type_contains_unknown(typ) {
+			if !type_contains_unknown(typ) && !tc.dense_cache_masked_by_smartcast(id, typ) {
 				return tc.widen_mixed_integer_expr_type(id, typ)
 			}
 		}
 	}
 	return tc.resolve_type_slow(id)
+}
+
+// dense_cache_masked_by_smartcast reports whether an active lexical smartcast narrows
+// `id` to a type other than its recorded dense type, so a post-check resolve must not
+// return the cache.
+fn (tc &TypeChecker) dense_cache_masked_by_smartcast(id flat.NodeId, typ &Type) bool {
+	idx := int(id)
+	if idx < 0 || idx >= tc.a.nodes.len {
+		return false
+	}
+	if tc.a.nodes[idx].kind !in [.ident, .selector, .index] {
+		return false
+	}
+	smart_type := tc.smartcast_type(id) or { return false }
+	return smart_type.source_type_id() != typ.source_type_id()
 }
 
 // resolve_type_reference returns the canonical reference for an expression's resolved type.
@@ -20535,7 +20550,7 @@ pub fn (tc &TypeChecker) resolve_type_reference(id flat.NodeId) &Type {
 		if tidx >= 0 && tidx < tc.expr_type_set.len && tc.expr_type_set[tidx]
 			&& (!tc.parallel_check_sparse || tc.in_check_range(tidx)) {
 			typ := tc.expr_type_values[tidx]
-			if !type_contains_unknown(typ) {
+			if !type_contains_unknown(typ) && !tc.dense_cache_masked_by_smartcast(id, typ) {
 				// Non-arithmetic nodes retain their existing canonical identity.
 				if !mixed_integer_expr_type_can_widen(typ) || tidx >= tc.a.nodes.len
 					|| tc.a.nodes[tidx].kind != .infix {
