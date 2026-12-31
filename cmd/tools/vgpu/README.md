@@ -40,8 +40,9 @@ the native support object for Metal, file I/O and linking. Metal compiles
 `standalone/driver.c.v` and its diagnostics module to an arm64 Mach-O object.
 The linker combines these two objects, embedding a copy of the native support object
 and the device sources for reuse.
-During a standalone compilation, the Metal command queue and compute pipelines are reused
-as imports add files. Each dispatch allocates fresh buffers sized for its inputs.
+Both drivers reuse the Metal command queue, compute pipelines and shared buffers across
+import passes. Each buffer grows independently as files arrive. The standalone driver writes
+the object directly from shared storage, excluding linker spans and spare capacity.
 The `x2` option runs the newly linked compiler for the second build.
 
 Each subsequent `self` uses the V driver and Metal kernels from the working tree.

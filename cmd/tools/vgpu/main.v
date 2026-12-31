@@ -116,7 +116,15 @@ mut:
 }
 
 fn compile(mut batch Batch) ![]u8 {
-	mut job := dispatch(batch)!
+	$if macos && arm64 {
+		return compile_metal(mut batch)
+	} $else {
+		return error('vgpu requires Metal on arm64 macOS')
+	}
+}
+
+fn compile_program(mut batch Batch, context voidptr) ![]u8 {
+	mut job := dispatch(batch, context)!
 	for job.state[0] == 16 {
 		// The device identified the import and returns its source span and
 		// token index. Resolve files relative to the program, then vlib.
@@ -134,7 +142,7 @@ fn compile(mut batch Batch) ![]u8 {
 			return batch.diagnostic(16, start)
 		}
 		batch.append_sources(dir, job.state[3])!
-		job = dispatch(batch)!
+		job = dispatch(batch, context)!
 	}
 	if job.state[0] != 0 {
 		return batch.diagnostic(job.state[0], job.state[1])
@@ -167,7 +175,7 @@ fn compile(mut batch Batch) ![]u8 {
 	return job.object[..int(job.state[2])]
 }
 
-fn dispatch(batch Batch) !Dispatch {
+fn dispatch(batch Batch, context voidptr) !Dispatch {
 	n := u32(batch.bytes.len)
 	// A token per byte, eight instruction slots per byte, plus space for
 	// Mach-O headers, relocations and the symbol table.
@@ -189,13 +197,12 @@ fn dispatch(batch Batch) !Dispatch {
 	mut job := Dispatch{
 		sizes:   sizes
 		threads: threads
-		object:  []u8{len: int(sizes[Buffer.object])}
 	}
 	job.state[4] = u32(batch.paths.len)
 	job.state[5] = capacity
 	job.state[6] = sizes[Buffer.object]
 	$if macos && arm64 {
-		dispatch_metal(batch, mut job)!
+		dispatch_metal(context, batch, mut job)!
 	} $else {
 		return error('vgpu requires Metal on arm64 macOS')
 	}

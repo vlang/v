@@ -306,10 +306,14 @@ fn test_metal_self_rebuilds_from_source() ! {
 		assert path_run.output.trim_space() == os.join_path(os.real_path(root_dir), 'vlib')
 		// Compare standalone selection against the regular V directory filter.
 		os.mkdir('platform')!
-		// Grow the input twice while reusing the standalone Metal pipelines.
+		// A small import fits the initial buffers. Cross a page boundary
+		// with the next module, then reuse the grown buffers for the leaf.
 		os.mkdir('platform/outer')!
 		os.mkdir('platform/inner')!
-		os.write_file('platform/inner/value.v', 'module inner\npub fn value() int { return 3 }')!
+		os.mkdir('platform/leaf')!
+		os.write_file('platform/leaf/value.v', 'module leaf\npub fn value() int { return 3 }')!
+		os.write_file('platform/inner/value.v', 'module inner\nimport leaf\n//' + 'x'.repeat(16384) +
+			'\npub fn value() int { return leaf.value() }')!
 		os.write_file('platform/outer/value.v', 'module outer\nimport inner\npub fn value() int { return inner.value() }')!
 		os.write_file('platform/main.v', 'module main\nimport outer\nfn main() { println(target() + fallback() + outer.value()) }')!
 		os.write_file('platform/target_darwin.c.v', 'module main\nfn target() int { return 1 }')!

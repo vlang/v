@@ -6,7 +6,7 @@
 #import <mach-o/ldsyms.h>
 #import <sys/stat.h>
 
-static NSMutableData *source, *offsets, *modules, *object;
+static NSMutableData *source, *offsets, *modules;
 static NSData *device_source;
 static NSMutableArray<NSString *> *paths;
 static unsigned sizes[7], threads[5], state[8];
@@ -187,14 +187,13 @@ int vg_execute(int rebuild) {
                 return 0;
             }
         }
-        object = [NSMutableData dataWithLength:sizes[6]];
         NSMutableData *files = [offsets mutableCopy];
         [files appendData:modules];
         memset(state, 0, 4 * sizeof(unsigned));
         // Standalone imports and linker inputs resolve from the working tree.
         NSString *root = NSFileManager.defaultManager.currentDirectoryPath;
         if (!vgpu_submit(&context, root.UTF8String, source.bytes, files.bytes, sizes,
-                         threads, state, object.mutableBytes, message)) {
+                         threads, state, message)) {
             vg_message(message);
             return 0;
         }
@@ -217,7 +216,7 @@ void vg_report(unsigned pos, const char *message) {
 
 // Use the system linker directly. The compiler never needs a V executable
 // or Clang to run another self build.
-static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild, NSArray *inputs) {
+static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild, NSArray *inputs, NSData *object) {
     NSString *obj = [dir stringByAppendingPathComponent:@"main.o"];
     if (![object writeToFile:obj atomically:NO]) return NO;
     NSTask *sdk = [NSTask new];
@@ -253,7 +252,9 @@ static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild, NSArray *
 
 int vg_finish(int index, int rebuild) {
     @autoreleasepool {
-        if (index < 0 || index >= vg_argc() || !state[2] || state[2] > object.length) return 1;
+        id<MTLBuffer> buffer = context.buffers[6];
+        if (index < 0 || index >= vg_argc() || state[0] || !state[2] ||
+            state[2] > sizes[6] || sizes[6] > buffer.length) return 1;
         NSString *path = index ? @((*_NSGetArgv())[index]) : @"v_gpu";
         NSString *output = path.stringByStandardizingPath;
         NSFileManager *fs = NSFileManager.defaultManager;
@@ -261,8 +262,8 @@ int vg_finish(int index, int rebuild) {
         // The device resolved target selectors and validated relative paths.
         // As with vlib imports, the standalone driver uses the current V tree.
         NSMutableOrderedSet *inputs = [NSMutableOrderedSet orderedSet];
-        if (state[1] > (object.length - state[2]) / 8) return 1;
-        const unsigned *spans = (const unsigned *)((const char *)object.bytes + state[2]);
+        if (state[1] > (sizes[6] - state[2]) / 8) return 1;
+        const unsigned *spans = (const unsigned *)((const char *)buffer.contents + state[2]);
         for (unsigned i = 0; i < state[1]; i++) {
             unsigned start = spans[2*i], end = spans[2*i+1];
             if (start >= end || end > source.length) return 1;
@@ -284,7 +285,9 @@ int vg_finish(int index, int rebuild) {
                 }
             }
         }
-        object.length = state[2];
+        // The context owns the shared storage through this final synchronous
+        // write. Exclude linker spans and any spare capacity from the file.
+        NSData *object = [NSData dataWithBytesNoCopy:buffer.contents length:state[2] freeWhenDone:NO];
         if ([output hasSuffix:@".o"]) return [object writeToFile:output atomically:YES] ? 0 : 1;
         // Stage on the destination volume so even an in-place self rebuild
         // can atomically install the executable after a successful link.
@@ -295,7 +298,7 @@ int vg_finish(int index, int rebuild) {
             return 1;
         }
         NSString *binary = [dir stringByAppendingPathComponent:@"program"];
-        BOOL ok = link_object(dir, binary, rebuild, inputs.array) &&
+        BOOL ok = link_object(dir, binary, rebuild, inputs.array, object) &&
                   rename(binary.fileSystemRepresentation, output.fileSystemRepresentation) == 0;
         [fs removeItemAtPath:dir error:NULL];
         if (!ok) vg_message("link failed");
