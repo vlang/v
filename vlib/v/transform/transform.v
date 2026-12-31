@@ -25343,6 +25343,14 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, source_node Node) No
 					// transform_call_args groups them into the final struct argument.
 					arg_id
 				} else if t.is_value_match_or_if_operand(arg_id) {
+					// Let the fallible array call lower its final value. Replacing a
+					// branch with a plain local here loses ownership of its cloned result.
+					if is_method && i == node.children_count - 1
+						&& recv_fn.value_text() in ['try_push', 'try_insert'] && is_array_type(callback_base_type)
+						&& !isnil(t.tc) && t.tc.autofree_mode {
+						new_args << arg_id
+						continue
+					}
 					// A branch value takes its type from the first branch, which a generic
 					// specialization does not widen to an interface pointer parameter. Keep
 					// that parameter as the target, so each branch is boxed with its own type.

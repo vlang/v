@@ -84,6 +84,37 @@ fn insert_option(item ?Item) {
 	assert items.len == 1 && items[0].parts[0] == 'ppp'
 }
 
+fn insert_mut_loop() {
+	mut source := [new_item(3)]
+	mut items := []Item{}
+	for mut item in source {
+		items.insert(0, item)
+		items.prepend(item)
+		item = new_item(4)
+	}
+	assert items[0].name == 'nnn' && items[1].parts[0] == 'ppp'
+	assert source[0].name == 'nnnn'
+}
+
+fn try_push_item(item Item) {
+	mut items := []Item{cap: 1}
+	assert items.try_push(item)
+	for _ in 0 .. 3 {
+		assert !items.try_push(item)
+	}
+	other := new_item(4)
+	assert !items.try_push(if items.len == 1 { item } else { other })
+	assert items.len == 1 && items[0].parts[0] == 'ppp'
+}
+
+fn try_insert_item(item Item) {
+	mut items := []Item{cap: 1}
+	assert !items.try_insert(2, item)
+	assert items.try_insert(0, item)
+	assert !items.try_insert(0, item)
+	assert items.len == 1 && items[0].name == 'nnn'
+}
+
 fn main() {
 	item := new_item(3)
 	names := {
@@ -91,6 +122,15 @@ fn main() {
 	}
 	entry := Entry(new_item(6))
 	optional := ?Item(new_item(3))
+	eprintln('BEGIN try_push')
+	try_push_item(item)
+	eprintln('END try_push')
+	eprintln('BEGIN try_insert')
+	try_insert_item(item)
+	eprintln('END try_insert')
+	eprintln('BEGIN loop')
+	insert_mut_loop()
+	eprintln('END loop')
 	eprintln('BEGIN param')
 	insert_param(item)
 	eprintln('END param')
@@ -135,7 +175,8 @@ fn test_autofree_insert_variable() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['param', 'local', 'branch', 'containers', 'sum', 'option'] {
+		for name in ['param', 'local', 'branch', 'containers', 'sum', 'option', 'try_push', 'try_insert',
+			'loop'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len

@@ -19064,9 +19064,9 @@ fn (mut tc TypeChecker) ownership_autofree_copy_inserted_variable(id flat.NodeId
 		|| tc.ident_is_global_binding(source.value) {
 		return
 	}
-	typ := tc.resolve_type(source_id)
-	clean_type := unalias_type(typ)
-	if clean_type is String || clean_type is Pointer || !tc.ownership_type_requires_destruction(typ)
+	// A `for mut` variable reads the element through a pointer to its slot.
+	typ := tc.ownership_projection_value_type(source_id)
+	if !tc.ownership_type_requires_destruction(typ)
 		|| tc.ownership_borrowed_copy_missing_clone(source_id, typ) != none {
 		return
 	}
