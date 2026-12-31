@@ -56,6 +56,20 @@ fn collect_contents(root string, opts Options, needle string) ![]string {
 	return out
 }
 
+// The expected values are the answers of `git check-ignore` for the same patterns.
+fn test_ignore_rules_double_star_before_other_text_stays_in_its_directory() {
+	for pattern in ['/logs/**.log', 'logs/**.log', 'logs/**[g]', 'logs/a**.log', 'logs/*.log'] {
+		rules := parse_ignore(pattern)
+		assert rules.ignored('logs/a.log', false), pattern
+		assert !rules.ignored('logs/old/a.log', false), pattern
+	}
+	deep := parse_ignore('logs/**/*.log\ncache/**\n**/tmp/x')
+	for path in ['logs/a.log', 'logs/old/a.log', 'logs/old/b/a.log', 'cache/a', 'cache/a/b', 'tmp/x',
+		'a/b/tmp/x'] {
+		assert deep.ignored(path, false), path
+	}
+}
+
 fn test_ignore_rules_glob_negation_anchored_dir_only() {
 	rules := parse_ignore('
 		# comment

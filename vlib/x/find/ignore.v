@@ -190,7 +190,9 @@ fn glob_match(pat []rune, txt []rune) bool {
 			}
 			c := pat[pi]
 			if c == `*` {
-				star_deep = pi + 1 < pat.len && pat[pi + 1] == `*`
+				// `**` crosses directories only before a `/` (see above) or at the end of
+				// the pattern. In `logs/**.log` it means the same as `*`.
+				star_deep = pi + 2 == pat.len && pat[pi + 1] == `*`
 				if star_deep {
 					pi += 2
 				} else {
