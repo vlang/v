@@ -91,8 +91,23 @@ pub fn (d CalendarDuration) round(opts RoundOptions, relative_to ?PlainDate) !Ca
 			days:   d.days
 		})!
 	}
-	rounded := round_signed_nanoseconds(d.days * nanos_per_day + i64(d.time_part()),
-		opts.smallest_unit, opts.increment, opts.rounding_mode)
+	// Rounding uses the absolute magnitude, so even the negative limit must fit when negated.
+	values := [d.days, d.hours, d.minutes, d.seconds, d.milliseconds, d.microseconds, d.nanoseconds]!
+	scales := [nanos_per_day, i64(hour), i64(minute), i64(second), i64(millisecond), i64(microsecond),
+		i64(1)]!
+	mut total := i64(0)
+	for i, value in values {
+		scale := scales[i]
+		if value > max_i64 / scale || value < -max_i64 / scale {
+			return calendar_error(.out_of_range, 'duration does not fit in i64 nanoseconds')
+		}
+		part := value * scale
+		if (part > 0 && total > max_i64 - part) || (part < 0 && total < -max_i64 - part) {
+			return calendar_error(.out_of_range, 'duration does not fit in i64 nanoseconds')
+		}
+		total += part
+	}
+	rounded := round_signed_nanoseconds(total, opts.smallest_unit, opts.increment, opts.rounding_mode)
 	clock := calendar_duration_from_nanoseconds(rounded)
 	return CalendarDuration{
 		years:        d.years

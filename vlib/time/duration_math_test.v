@@ -176,6 +176,23 @@ fn test_balance_year_remainder() {
 	assert r.days == 3
 }
 
+fn test_round_rejects_nanosecond_overflow() ! {
+	opts := RoundOptions{ smallest_unit: .hour }
+	for sign in [i64(-1), 1] {
+		valid := CalendarDuration{ days: sign * 106751 }
+		assert valid.round(opts, none)!.days == valid.days
+		for d in [
+			CalendarDuration{ days: sign * 200000, minutes: sign * 40 },
+			CalendarDuration{ days: sign * 106751, hours: sign * 24 },
+			CalendarDuration{ hours: sign * 3000000 },
+		] {
+			if _ := d.round(opts, none) {
+				assert false, 'the nanosecond total is out of range'
+			}
+		}
+	}
+}
+
 fn test_round_clock_fields() {
 	hour_opts := RoundOptions{
 		smallest_unit: .hour
