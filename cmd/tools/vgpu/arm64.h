@@ -9,11 +9,14 @@ enum Insn : uint {
     CallCreate, CallJoin, CallDetach, CallSemaphore, CallWait, CallSignal, CallMutexInit
 };
 
+// A mutable map iteration variable holds the address of the node's value.
+// Keep this in the local slot so leaving the loop also ends the borrow.
+enum { MapValueSlot = 2 };
 struct Builder {
     Input b;
     uint i, pc, limit, error, locals, reloc_count, file;
     uint names[64];
-    bool writable[64];
+    uchar writable[64];
     uint types[64];
     uint type, mut_args;
     uint fallible, unsafe_depth, guard, function_id;
@@ -46,7 +49,8 @@ GPU int lookup(LOCAL Builder &c, uint name) {
 }
 
 GPU bool indirect(LOCAL Builder &c, uint slot) {
-    return slot < 32 && (c.mut_args & (1u << slot));
+    return (slot < 32 && (c.mut_args & (1u << slot))) ||
+           (slot < c.locals && c.writable[slot] == MapValueSlot);
 }
 
 // Union members and raw pointees use native widths. The load opcode's
@@ -150,6 +154,32 @@ GPU_NOINLINE void map_keys(LOCAL Builder &c) {
     emit(c, 0xf8008c43); // str x3, [x2, #8]!
     emit(c, 0xf9400821); // ldr x1, [x1, #16]
     emit(c, 0xb5ffffa1); // cbnz x1, loop
+    emit(c, Push);
+}
+
+// Clone the header and all live nodes in one allocation. Preserve the
+// insertion order and copy each value slot just once, without key lookups.
+GPU_NOINLINE void clone_map(LOCAL Builder &c) {
+    emit(c, 0xf94003e0); // ldr x0, [sp]
+    emit(c, 0xf9400400); // count
+    emit(c, 0x8b000400); // add x0, x0, x0, lsl #1
+    emit(c, 0xd37df000); // 24 bytes per node
+    emit(c, 0x91004000); // plus 16-byte header
+    library_call(c, CallMalloc);
+    emit(c, Pop | 1);
+    emit(c, 0xa9400821); // ldp x1, x2, [x1] (head, count)
+    emit(c, 0xf9000402); // str x2, [x0, #8]
+    emit(c, 0xaa0003e2); // x2 is the incoming link
+    emit(c, 0x91004003); // x3 is the next free node
+    emit(c, 0xb4000101); // cbz x1, done
+    emit(c, 0xf9000043); // loop: str x3, [x2]
+    emit(c, 0xa9401424); // ldp x4, x5, [x1]
+    emit(c, 0xa9001464); // stp x4, x5, [x3]
+    emit(c, 0x91004062); // add x2, x3, #16
+    emit(c, 0x91006063); // add x3, x3, #24
+    emit(c, 0xf9400821); // ldr x1, [x1, #16]
+    emit(c, 0xb5ffff41); // cbnz x1, loop
+    emit(c, 0xf900005f); // done: str xzr, [x2]
     emit(c, Push);
 }
 
@@ -2803,9 +2833,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             continue;
         }
         if (k == '.' && word(c.b, c.i+1, "clone") && t[c.i+2].kind == '(' &&
-            t[c.i+3].kind == ')' && array_type(c.type)) {
-            // Indexed writes must not change the original array.
-            if (!fixed_length(c.type)) {
+            t[c.i+3].kind == ')' && (array_type(c.type) || map_type(c.type))) {
+            if (map_type(c.type)) clone_map(c);
+            else if (!fixed_length(c.type)) {
                 emit(c, Push | 31); // start at zero
                 slice_sequence(c, false, false);
                 emit(c, Push);
@@ -3824,12 +3854,23 @@ struct Block {
 GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
     GLOBAL Token *t = c.b.tokens;
     uint first = c.i++, second = 0;
-    if (t[c.i].kind == ',') { second = ++c.i; c.i++; }
+    bool writable = false;
+    if (t[c.i].kind == ',') {
+        c.i++;
+        writable = word(c.b, c.i, "mut");
+        if (writable) c.i++;
+        if (t[c.i].kind != Name) return 7;
+        second = c.i++;
+    }
     if (!word(c.b, c.i, "in")) return 7;
     uint hidden = c.i++;
     uint err = expression(c, false);
     if (err) return err;
     uint type = map_pointer(c.type) ? map_pointee(c.type) : c.type, base = c.locals;
+    if (writable) {
+        int slot = lookup(c, hidden+1);
+        if (slot < 0 || c.i != hidden+2 || !map_type(c.type) || !c.writable[slot]) return 13;
+    }
     bool range = index_type(type);
     if (base + (range ? 2 : 3) > 64) return 11;
     if (lookup(c, first) >= 0 || (second && (lookup(c, second) >= 0 || same(c.b, first, second))))
@@ -3843,7 +3884,8 @@ GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
         c.types[base+1] = map_value(c.b, type);
         c.names[base+2] = hidden;
         c.types[base+2] = Opaque;
-        c.writable[base] = c.writable[base+1] = c.writable[base+2] = false;
+        c.writable[base] = c.writable[base+2] = false;
+        c.writable[base+1] = writable ? MapValueSlot : 0;
         c.locals += 3;
         emit(c, 0xf9400000); // head
         emit(c, Branch | 2);
@@ -3853,7 +3895,8 @@ GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
         emit(c, 0xb4000000); // cbz x0, end
         // Save the successor before executing the body, including continue.
         for (uint j = 0; j < 3; j++) {
-            emit(c, 0xf9400001 | (j << 10));
+            if (writable && j == 1) emit(c, 0x91002001); // add x1, x0, #8
+            else emit(c, 0xf9400001 | (j << 10));
             emit(c, Store | ((base+j) << 10) | 1);
         }
         return c.error;

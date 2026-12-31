@@ -4333,6 +4333,76 @@ fn main() {
 	}
 }
 
+fn test_metal_checker_map_snapshots() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_map_snapshots_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v', 'types')
+		checker := os.read_file(os.join_path(lib, 'checker.v'))!
+		comptime := os.read_file(os.join_path(lib, 'checker_comptime.v'))!
+		header := 'module main\n' +
+			source_block(comptime, 'fn clone_pointer_binding_value_keys(')! +
+			source_block(checker, 'fn clone_pointer_alias_goto_states(')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'states')
+		os.write_file(input, header + "
+fn main() {
+	mut state := map[string][]string{}
+	println(state.clone().len)
+	state['a'] = ['first', 'last']
+	state['b'] = ['next']
+	mut states := map[string][]map[string][]string{}
+	states['jump'] = [state]
+	saved := clone_pointer_alias_goto_states(states)
+	state['a'] = ['other']
+	println(saved['jump'][0]['a'][0])
+	println(saved['missing'].len)
+	println(saved.len)
+	mut nums := map[u32][]map[int]bool{}
+	mut flags := map[int]bool{}
+	flags[3] = true
+	nums[1] = [flags]
+	println(nums[1][0][3])
+	mut values := map[string]int{}
+	values['a'] = 3
+	values['b'] = 4
+	mut copied := values.clone()
+	for k, mut v in copied {
+		v += 1
+		if k == 'a' { continue }
+		v += 10
+	}
+	copied.delete('a')
+	copied['c'] = 7
+	println(values['a'])
+	println(values['b'])
+	for k, v in copied {
+		println(k)
+		println(v)
+	}
+}
+")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\nfirst\n0\n1\ntrue\n3\n4\nb\n15\nc\n7'
+		for invalid in [
+			'm := map[int]int{}\nfor _, mut v in m { v = 1 }',
+			'mut m := map[int]int{}\nfor _, v in m { v = 1 }',
+			'mut m := map[int]int{}\nfor k, mut v in m { k = 2 }',
+			'mut m := map[int]int{}\nfor _, mut v in m { v = false }',
+			'mut m := map[int][]map[int]bool{}\nm[1] = [map[int][]bool{}]',
+			'mut m := map[int][]map[int]bool{}\nm[1] = [map[string]bool{}]',
+			'mut m := map[int][]map[int]bool{}\nm[1] = map[int]bool{}',
+		] {
+			os.write_file(input, 'fn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_checker_reference_arrays() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_cache_refs_${os.getpid()}')

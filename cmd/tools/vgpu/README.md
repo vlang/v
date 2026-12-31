@@ -177,6 +177,12 @@ build defines. Use explicit input files when other build selectors are needed.
   each alias for method calls. Integer alias keys also accept enum values, as in
   `map[TypeId]AllocationLayout`.
   Use `g.entries.delete(id)` to remove a key from a mutable map field.
+  A map's `.clone()` copies the entries in insertion order. Nested arrays and maps still
+  share storage. Use `for _, mut values in result { values = values.clone() }` on a
+  mutable local map to copy each array as well. The key remains read-only.
+  Maps with `string`, `int`, `u32` or `u64` keys can hold arrays of maps with those key types
+  and integer, boolean or string values or arrays of these, as in
+  `map[string][]map[string][]string`.
   An `i32` key can index integer, boolean and string values or an inner map with these
   values and one of the four keys above, as in `map[i32]map[string]string`.
   Two-level maps also accept the four original key types at each level, as in `map[u32]map[u32]int`

@@ -445,6 +445,9 @@ enum ValueType {
     // without reducing the declaration id space for records and enums.
     I32Map = MapBase + MapChannelBase + 256, I32NestedMap = I32Map + 256,
     I32MapEnd = I32NestedMap + 4 * 256,
+    // The unused array-of-scalar slots hold an inner map key, one array
+    // bit for its value, and the low eight bits for the scalar type.
+    MapListBase = MapArrayFlag + 256, MapListEnd = MapListBase + 4 * 512,
     SumRefMap = NestedMapBase + 4 * MapSpan, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasKeyMap = AliasMap + 4 * SumBase,
     // Scalar map values never use CStr. Reuse that tag for alias keys with named values.
@@ -669,6 +672,11 @@ GPU_NOINLINE uint map_value(Input b, uint type) {
     if (type >= SumRefMap) return SumRef + sum_id(type);
     if (type >= NestedMapBase) return MapBase + (type - NestedMapBase) % MapSpan;
     uint value = (type - MapBase) % MapKeyUnit;
+    if (value >= MapListBase && value < MapListEnd) {
+        uint inner = value - MapListBase;
+        return ArrayUnit + MapBase + (inner >> 9) * MapKeyUnit +
+               (inner & 256 ? MapArrayFlag : 0) + (inner & 255);
+    }
     // Only scalar values use this range without a record, array or enum flag.
     if (value >= MapChannelBase && value < MapChannelBase + 256)
         return ChannelBase + (value - MapChannelBase);
@@ -1066,12 +1074,23 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
             i += 2;
             return MapBase + flags + MapChannelBase + payload + rank * ArrayUnit;
         }
+        bool list = b.tokens[i].kind == '[' && b.tokens[i+1].kind == ']' && word(b, i+2, "map");
+        if (list) i += 2;
         if (word(b, i, "map") && b.tokens[i+1].kind == '[' &&
             b.tokens[i+2].kind == Name && b.tokens[i+3].kind == ']') {
             uint inner = map_key_tag(b, i+2);
             if (inner == 4) { i = start; return Void; }
-            flags = (key + 1) * MapSpan + inner * MapKeyUnit;
             i += 4;
+            if (list) {
+                bool array = b.tokens[i].kind == '[' && b.tokens[i+1].kind == ']';
+                if (array) i += 2;
+                uint value = scalar_argument(b, i);
+                if (!value || float_type(value)) { i = start; return Void; }
+                i++;
+                return rank * ArrayUnit + MapBase + flags + MapListBase + inner * 512 +
+                       (array ? 256 : 0) + value;
+            }
+            flags = (key + 1) * MapSpan + inner * MapKeyUnit;
         }
         if (b.tokens[i].kind == '[' && b.tokens[i+1].kind == ']') {
             flags |= MapArrayFlag;
