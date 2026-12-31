@@ -136,3 +136,14 @@ fn test_month_and_year_lengths() {
 	assert CalendarKind.gregory.in_leap_year(2024)
 	assert !(CalendarKind.gregory.in_leap_year(2023))
 }
+
+fn test_persian_leap_year_and_esfand_length() ! {
+	k := CalendarKind.persian
+	assert !k.in_leap_year(1402)
+	assert k.in_leap_year(1403)
+	if _ := plain_date(DateFields{ year: 1402, month: 12, day: 30 }, k) {
+		assert false, 'Esfand 1402 only has 29 days'
+	}
+	last := plain_date(DateFields{ year: 1403, month: 12, day: 30 }, k)!
+	assert last.fields()!.day == 30
+}
