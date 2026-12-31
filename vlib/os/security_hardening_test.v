@@ -39,6 +39,22 @@ fn test_batch_command_line_rejects_unsafe_script_names() {
 	assert is_batch_file('C:\\tmp\\run.bat')
 	assert is_batch_file('C:\\tmp\\RUN.CMD')
 	assert !is_batch_file('C:\\tmp\\run.exe')
+	// Windows normalizes trailing dots/spaces and `.`/`..` before launching,
+	// so these spellings must also be recognised as batch files (BatBadBut).
+	for variant in [
+		'C:\\tmp\\tool.bat.',
+		'C:\\tmp\\tool.cmd.',
+		'C:\\tmp\\tool.bat ',
+		'C:\\tmp\\tool.cmd ',
+		'C:\\tmp\\tool.bat. .',
+		'C:\\tmp\\tool.cmd. .',
+		'C:\\tmp\\tool.bat/.',
+		'C:\\tmp\\tool.cmd/.',
+		'C:\\tmp\\tool.bat\\.',
+		'C:\\tmp\\tool.cmd\\.',
+	] {
+		assert is_batch_file(variant), 'expected batch file: ${variant}'
+	}
 	for bad in [
 		'C:\\tmp\\a"b.bat',
 		'C:\\tmp\\a^b.bat',
