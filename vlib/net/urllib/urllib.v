@@ -339,22 +339,26 @@ fn escape(s string, mode EncodingMode) string {
 //
 // URL's String method uses the escaped_path method to obtain the path. See the
 // escaped_path method for more details.
+//
+// Similarly, the fragment is stored decoded, and raw_fragment keeps its original
+// encoding when it differs from the default one. See the escaped_fragment method.
 pub struct URL {
 pub mut:
-	scheme      string
-	opaque      string    // encoded opaque data
-	user        ?Userinfo // username and password information
-	host        string    // host or host:port
-	path        string    // path (relative paths may omit leading slash)
-	raw_path    string    // encoded path hint (see escaped_path method)
-	force_query bool      // append a query ('?') even if raw_query is empty
-	raw_query   string    // encoded query values, without '?'
-	fragment    string    // fragment for references, without '#'
+	scheme       string
+	opaque       string    // encoded opaque data
+	user         ?Userinfo // username and password information
+	host         string    // host or host:port
+	path         string    // path (relative paths may omit leading slash)
+	raw_path     string    // encoded path hint (see escaped_path method)
+	force_query  bool      // append a query ('?') even if raw_query is empty
+	raw_query    string    // encoded query values, without '?'
+	fragment     string    // fragment for references, without '#'
+	raw_fragment string    // encoded fragment hint (see escaped_fragment method)
 }
 
 // debug returns a string representation of *ALL* the fields of the given URL
 pub fn (url &URL) debug() string {
-	return 'URL{\n  scheme: ${url.scheme}\n  opaque: ${url.opaque}\n  user: ${url.user}\n  host: ${url.host}\n  path: ${url.path}\n  raw_path: ${url.raw_path}\n  force_query: ${url.force_query}\n  raw_query: ${url.raw_query}\n  fragment: ${url.fragment}\n}'
+	return 'URL{\n  scheme: ${url.scheme}\n  opaque: ${url.opaque}\n  user: ${url.user}\n  host: ${url.host}\n  path: ${url.path}\n  raw_path: ${url.raw_path}\n  force_query: ${url.force_query}\n  raw_query: ${url.raw_query}\n  fragment: ${url.fragment}\n  raw_fragment: ${url.raw_fragment}\n}'
 }
 
 // user returns a Userinfo containing the provided username
@@ -482,10 +486,9 @@ pub fn parse(rawurl string) !URL {
 	if frag == '' {
 		return url
 	}
-	f := unescape(frag, .encode_fragment) or {
+	url.set_fragment(frag) or {
 		return error(error_msg(err_msg_parse + '[${err.msg()}]', u))
 	}
-	url.fragment = f
 	return url
 }
 
@@ -681,6 +684,61 @@ fn raw_path_decodes_to(raw_path string, path string) bool {
 	return decoded == path
 }
 
+// set_fragment sets the fragment and raw_fragment fields of the URL based on
+// the provided escaped fragment f. It maintains the invariant that raw_fragment
+// is only specified when it differs from the default encoding of fragment.
+fn (mut u URL) set_fragment(f string) ! {
+	u.fragment = unescape(f, .encode_fragment)!
+	u.raw_fragment = if f == escape(u.fragment, .encode_fragment) { '' } else { f }
+}
+
+// escaped_fragment returns the escaped form of u.fragment.
+// In general there are multiple possible escaped forms of any fragment.
+// escaped_fragment returns u.raw_fragment when it is a valid escaping of u.fragment.
+// Otherwise escaped_fragment ignores u.raw_fragment and computes an escaped
+// form on its own.
+// The str method uses escaped_fragment to construct its result.
+// In general, code should call escaped_fragment instead of
+// reading u.raw_fragment directly.
+pub fn (u &URL) escaped_fragment() string {
+	if u.raw_fragment != '' && valid_encoded_fragment(u.raw_fragment)
+		&& raw_fragment_decodes_to(u.raw_fragment, u.fragment) {
+		return u.raw_fragment
+	}
+	return escape(u.fragment, .encode_fragment)
+}
+
+// raw_fragment_decodes_to reports whether raw_fragment is a valid escaping of fragment.
+fn raw_fragment_decodes_to(raw_fragment string, fragment string) bool {
+	decoded := unescape(raw_fragment, .encode_fragment) or { return false }
+	return decoded == fragment
+}
+
+// valid_encoded_fragment reports whether s is a valid encoded fragment.
+// It must not contain any bytes that require escaping during fragment encoding.
+fn valid_encoded_fragment(s string) bool {
+	for i in 0 .. s.len {
+		x := s[i]
+		match x {
+			`!`, `$`, `&`, `'`, `(`, `)`, `*`, `+`, `,`, `;`, `=`, `:`, `@` {
+				// ok
+			}
+			`[`, `]` {
+				// ok - not specified in RFC 3986 but left alone by modern browsers
+			}
+			`%` {
+				// ok - percent encoded, will decode
+			}
+			else {
+				if should_escape(s[i], .encode_fragment) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // valid_encoded_path reports whether s is a valid encoded path.
 // It must not contain any bytes that require escaping during path encoding.
 fn valid_encoded_path(s string) bool {
@@ -799,7 +857,7 @@ pub fn (u URL) str() string {
 	}
 	if u.fragment != '' {
 		buf.write_string('#')
-		buf.write_string(escape(u.fragment, .encode_fragment))
+		buf.write_string(u.escaped_fragment())
 	}
 	return buf.str()
 }
@@ -992,6 +1050,7 @@ pub fn (u &URL) resolve_reference(ref &URL) !URL {
 		url.raw_query = u.raw_query
 		if ref.fragment == '' {
 			url.fragment = u.fragment
+			url.raw_fragment = u.raw_fragment
 		}
 	}
 	if ref.path == '' && u.opaque != '' {
