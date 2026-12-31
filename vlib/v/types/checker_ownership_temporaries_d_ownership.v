@@ -1494,7 +1494,10 @@ fn (mut tc TypeChecker) ownership_struct_has_independent_storage(node flat.Node,
 		// The compiler never releases a pointer field itself. Only the explicit `drop()`
 		// of the struct can, so constructing such a handle (e.g. `Arc{inner: &ArcInner{...}}`)
 		// yields an owner by that type's contract.
-		if has_explicit_drop && flat.source_type_shape(field_type).has(.pointer) {
+		// Without one, a drop of the struct frees only its other fields. The checks of these fields
+		// accept only new values, so the pointer cannot refer to their storage.
+		if (has_explicit_drop && flat.source_type_shape(field_type).has(.pointer))
+			|| (!has_explicit_drop && tc.autofree_mode && unalias_type(tc.parse_type(field_type)) is Pointer) {
 			provided[name] = true
 			continue
 		}
@@ -1654,8 +1657,7 @@ pub fn (tc &TypeChecker) ownership_fresh_array_buffer(id flat.NodeId, allow_call
 // the fields of the struct literal `id` that own a new value. The literal can also have a
 // pointer field, which a copy of the argument shares. That pointer is never freed.
 pub fn (mut tc TypeChecker) ownership_call_borrows_literal_fields(id flat.NodeId, name string, index int, typ Type) bool {
-	if !tc.autofree_mode || isnil(tc.ownership)
-		|| tc.ownership_fresh_argument(id, OwnershipTemporaryCallSpec{}) {
+	if !tc.autofree_mode || isnil(tc.ownership) {
 		return false
 	}
 	clean := unalias_type(typ)
@@ -1663,7 +1665,14 @@ pub fn (mut tc TypeChecker) ownership_call_borrows_literal_fields(id flat.NodeId
 		return false
 	}
 	literal := tc.resolve_type(id).source_type_id()
-	for field in tc.ownership_struct_literal_fresh_fields(id) {
+	fields := tc.ownership_struct_literal_fresh_fields(id)
+	// Without a pointer field, a copy of a new literal shares nothing. Then the checks for the
+	// complete argument decide.
+	if tc.ownership_fresh_argument(id, OwnershipTemporaryCallSpec{}) && (fields.len == 0
+		|| !tc.struct_fields_for_type(literal).any(unalias_type(it.typ) is Pointer)) {
+		return false
+	}
+	for field in fields {
 		field_type := tc.struct_field_type_name(literal, field) or { return false }
 		mut seen := map[u32]bool{}
 		if !tc.ownership_copy_has_independent_storage(tc.parse_type(field_type), mut seen) {
@@ -2211,6 +2220,10 @@ fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter s
 		// After `match p { T { .. } }` or `if p is T`, `p.f` is a field of the variant.
 		base = unalias_type(tc.resolve_type(tc.a.child(node, 0)))
 	}
+	if base is Pointer {
+		// `p.ref.f` reads a field of the value that a `&T` field refers to.
+		base = unalias_type(*base.base_type)
+	}
 	if base is Struct {
 		field_type := tc.struct_field_type_name(base.source_type_id(), node.value) or { return none }
 		return *tc.parse_type(field_type)
@@ -2624,6 +2637,23 @@ fn (tc &TypeChecker) ownership_interp_str_reads_value(typ Type, walk OwnershipBo
 	return tc.ownership_parameter_borrow(method, 0, params[0], flat.empty_node, walk.deeper())
 }
 
+// ownership_param_reference_is_shared reports a `&T` field of a by-value struct parameter, such as
+// `p.owner`. A drop of the argument does not free the value that the field refers to, so the
+// function can keep the reference. Only a handwritten `free()` could free it.
+fn (tc &TypeChecker) ownership_param_reference_is_shared(id flat.NodeId, parameter string, param_type Type) bool {
+	if !tc.autofree_mode { return false }
+	mut cur := tc.ownership_unwrap_expr(id)
+	for tc.a.node(cur).kind == .selector && tc.a.node(cur).children_count == 1 {
+		cur = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(cur), 0))
+		base := unalias_type(tc.ownership_param_projection_type(cur, parameter, param_type) or { return false })
+		if base is Pointer { continue }
+		if base !is Struct || tc.ownership_type_has_explicit_drop(base.source_type_id()) {
+			return false
+		}
+	}
+	return tc.a.node(cur).kind == .ident && unalias_type(param_type) is Struct && cur != tc.ownership_unwrap_expr(id)
+}
+
 fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter string, param_type Type, walk OwnershipBorrowWalk) bool {
 	if !tc.ownership_expr_mentions_name(id, parameter) { return true }
 	node := tc.a.node(id)
@@ -2644,6 +2674,10 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 	}
 	if node.kind in [.ident, .selector, .index] {
 		if typ := tc.ownership_param_projection_type(id, parameter, param_type) {
+			if unalias_type(typ) is Pointer
+				&& tc.ownership_param_reference_is_shared(id, parameter, param_type) {
+				return true
+			}
 			if tc.ownership_independent_clone(id, typ) {
 				return true
 			}
