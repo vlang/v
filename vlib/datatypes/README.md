@@ -38,6 +38,7 @@ println(stack)
 - [x] GapBuffer (cursor-local text buffer)
 - [x] BiMap (bidirectional map)
 - [x] MultiMap (ordered values per key)
+- [x] PersistentVector (immutable trie-backed vector)
 - [x] SlotMap (generational arena)
 - [x] Quadtree
 - [x] Bloom filter
@@ -135,6 +136,19 @@ the values (or an empty array if absent), and `contains(key)`,
 when empty; `remove_all(key)` removes the key and returns its values. `clear()`
 resets the map, and `copy()` returns an independent copy of the map and all value
 lists.
+
+## Persistent vector
+
+`new_persistent_vector[T]()` creates an empty immutable vector backed by a
+32-way trie. `push(value)` returns a new vector with `value` appended;
+`set(index, value)!` returns a new vector with one element replaced and errors
+when the index is out of bounds; `pop()!` returns a new vector without the last
+element and errors when empty. `get(index) ?T` returns an optional element,
+`len()` and `is_empty()` inspect the size, and `to_array()` returns a snapshot in
+index order. Unchanged subtrees are shared between versions, so `push`, `set`,
+`get`, and `pop` take O(log n) time and earlier versions remain intact. Nodes are
+heap allocated; with `-gc none`, replaced paths and unreferenced versions are not
+reclaimed automatically.
 
 ## SlotMap
 
