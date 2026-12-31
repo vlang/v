@@ -32567,6 +32567,10 @@ fn (mut t Transformer) instantiate_match_variant_body(id NodeId, subject string,
 	}
 	if !copy { return id }
 	copied := t.a.add_node(node)
+	// The checker recorded the values that a return frees for the source node.
+	if node.kind == .return_stmt {
+		t.mark_transformed_return(copied, t.return_drop_source_id(id, node))
+	}
 	// The checker marked the reads that need an independent copy on the source nodes.
 	if !isnil(t.tc) {
 		t.tc.note_generated_ownership_copy(id, copied)
