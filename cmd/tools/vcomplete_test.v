@@ -275,3 +275,34 @@ fn test_complete_reduce_and_shader_flags() {
 		}
 	})!
 }
+
+fn test_complete_download_repeat_cover_bump_and_where_flags() {
+	run_individual_test(CompleteTestCase{
+		completes: {
+			'v download -':   ['--help', '-h', '--target-folder', '-t', '--output', '-o', '--sha1',
+				'-1', '--sha256', '-2', '--sha3-256', '-3', '--continue', '-c', '--retries', '-r',
+				'--delay', '-d', '--run', '-R', '--delete-after-run', '-D']
+			'v download --o': ['--output']
+			'v repeat -':     ['--help', '-h', '--runs', '-r', '--repeats', '-R', '--series', '-s',
+				'--warmup', '-w', '--no_vexe_reset', '-N', '--newline', '-n', '--silent', '-S',
+				'--output', '-O', '--verbose', '-v', '--max_time', '-m', '--fail_percent', '-f',
+				'--template', '-t', '--parameter', '-p', '--nmins', '-i', '--nmaxs', '-a', '--ignore',
+				'-e']
+			'v repeat --rep': ['--repeats']
+			'v cover -':      ['--help', '-h', '--verbose', '-v', '--hotspots', '-H', '--percentages',
+				'-P', '--lcov', '--functions', '-F', '--uncovered', '-U', '--json', '--fail-under',
+				'--write-tests', '-W', '--dry-run', '-n', '--show_test_files', '-S', '--absolute',
+				'-A', '--filter', '-f']
+			'v cover --f':    ['--fail-under', '--filter', '--functions']
+			'v bump -':       ['--help', '-h', '--patch', '-p', '--minor', '-n', '--major', '-m',
+				'--skip', '-s']
+			'v bump --s':     ['--skip']
+			'v where -':      ['-h', '-help', '--help', '-f', '-v', '-mod', '-dir', '-vis', '-mut']
+			'v where -h':     ['-h', '-help']
+			'v where --':     ['--help']
+			'v where -v':     ['-v', '-vis']
+			'v where -m':     ['-mod', '-mut']
+			'v where -d':     ['-dir']
+		}
+	})!
+}
