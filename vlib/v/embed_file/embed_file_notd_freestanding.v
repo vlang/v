@@ -2,8 +2,11 @@ module embed_file
 
 import os
 
+@[manualfree]
 fn reload_from_file_at_runtime(mut ed EmbedFileData) {
-	mut path := os.resource_abs_path(ed.path)
+	resource_path := os.resource_abs_path(ed.path)
+	defer { unsafe { resource_path.free() } }
+	mut path := resource_path
 	if !os.is_file(path) {
 		path = ed.apath
 		if !os.is_file(path) {
