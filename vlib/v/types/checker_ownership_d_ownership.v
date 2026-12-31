@@ -327,8 +327,8 @@ mut:
 	// prescan_return_slots has the owned return slots that the prescan found, while
 	// ownership_settle_return_summaries runs, and settled_return_fns the functions whose
 	// return summaries it completed. Both are read-only, and shared by all forks.
-	prescan_return_slots             map[string][]int
-	settled_return_fns               map[string]bool
+	prescan_return_slots map[string][]int
+	settled_return_fns   map[string]bool
 	// rechecked_return_descs has the owned parts that the last pass of
 	// ownership_settle_return_summaries finds, while recheck_return_descs is set.
 	recheck_return_descs             bool
