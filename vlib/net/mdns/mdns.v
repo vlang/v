@@ -409,12 +409,15 @@ pub fn (r Record) srv_target() !string {
 }
 
 // txt_entries decodes TXT key/value pairs. Entries without `=` map to an
-// empty string. Strings with an empty key are ignored (RFC 6763, section 6.4).
+// empty string. Strings with an empty key and repeated keys (compared ASCII
+// case-insensitively, keeping the first occurrence) are ignored (RFC 6763,
+// section 6.4).
 pub fn (r Record) txt_entries() !map[string]string {
 	if r.rtype != rtype_txt {
 		return error('mdns: record is not a TXT')
 	}
 	mut entries := map[string]string{}
+	mut seen := map[string]bool{}
 	mut pos := 0
 	for pos < r.data.len {
 		length := int(r.data[pos])
@@ -431,11 +434,13 @@ pub fn (r Record) txt_entries() !map[string]string {
 		if eq == 0 {
 			continue
 		}
-		if eq > 0 {
-			entries[text[..eq]] = text[eq + 1..]
-		} else {
-			entries[text] = ''
+		key := if eq > 0 { text[..eq] } else { text }
+		lower_key := key.to_lower_ascii()
+		if lower_key in seen {
+			continue
 		}
+		seen[lower_key] = true
+		entries[key] = if eq > 0 { text[eq + 1..] } else { '' }
 	}
 	return entries
 }
