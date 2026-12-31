@@ -1691,14 +1691,16 @@ pub mut:
 	// the file's top-level declaration tree. The direct-parent pass records their
 	// sorted node ids so collect_top_level_idx_fast can merge them without
 	// rescanning every gap between parser-recorded declarations.
-	synthetic_top_level_type_ids  []i32
-	expected_expr_id              int  = -1
-	expected_expr_type            Type = builtin_void_type
-	cur_fn_ret_type               Type = builtin_void_type
-	channel_send_or_expr_id       int  = -1
-	smartcasts                    map[string]Type
-	enum_match_narrowings         map[string]EnumMatchNarrowing
-	ownership                     &OwnershipState = unsafe { nil }
+	synthetic_top_level_type_ids []i32
+	expected_expr_id             int  = -1
+	expected_expr_type           Type = builtin_void_type
+	cur_fn_ret_type              Type = builtin_void_type
+	channel_send_or_expr_id      int  = -1
+	smartcasts                   map[string]Type
+	enum_match_narrowings        map[string]EnumMatchNarrowing
+	ownership                    &OwnershipState = unsafe { nil }
+	// ownership_suppressed_checks is not in the ownership state: transform workers share that.
+	ownership_suppressed_checks   int
 	ownership_return_item_by_name map[string]int
 	ownership_return_edges        []u64
 	ownership_return_current_item int = -1
@@ -2171,6 +2173,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		expected_expr_type:                    builtin_void_type
 		smartcasts:                            tc.smartcasts
 		ownership:                             tc.ownership
+		ownership_suppressed_checks:           tc.ownership_suppressed_checks
 		callback_param_flows:                  tc.callback_param_flows
 		selfhost:                              tc.selfhost
 		fn_context:                            new_function_check_context()
