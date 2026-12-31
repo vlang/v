@@ -455,8 +455,9 @@ enum ValueType {
     // A second array dimension needs only the scalar element tag.
     MapRowsBase = MapListEnd,
     // The upper half of each scalar and scalar-array range is unused.
-    // Together they hold 16-bit record ids for maps of reference arrays.
-    MapRefListFlag = 1 << 15,
+    // Store the record id for []&T here, or &T inside a nested map.
+    // The array bit carries the high bit of the id in both forms.
+    MapRefFlag = 1 << 15,
     SumRefMap = NestedMapBase + 4 * MapSpan, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasKeyMap = AliasMap + 4 * SumBase,
     // Scalar map values never use CStr. Reuse that tag for alias keys with named values.
@@ -673,8 +674,8 @@ GPU uint handle_payload(uint t) {
     return (value & 0x40000 ? ArrayUnit : 0) + base + (value & 65535);
 }
 
-static_assert(I32MapEnd - MapBase <= MapRefListFlag &&
-              MapRowsBase + 256 <= MapArrayFlag + MapRefListFlag, "map type overlap");
+static_assert(I32MapEnd - MapBase <= MapRefFlag &&
+              MapRowsBase + 256 <= MapArrayFlag + MapRefFlag, "map type overlap");
 
 // Four key kinds share a value layout. The low 16 bits hold the scalar
 // type or declaration id. The next three bits describe the value shape.
@@ -704,6 +705,7 @@ GPU uint array_address_type(uint type) {
         ? ArrayPointer + (type - ArrayUnit) : Void;
 }
 GPU bool map_type(uint type) { return type >= MapBase && type < AliasBase; }
+GPU bool record_ref_map(uint type) { return type >= RecordRefMap && type < AliasMap; }
 GPU_NOINLINE uint map_value(Input b, uint type) {
     if (!map_type(type)) return Void;
     if (type >= I32Map && type < I32MapEnd) {
@@ -722,12 +724,14 @@ GPU_NOINLINE uint map_value(Input b, uint type) {
     if (type >= AliasMap) return b.functions[type & 65535].result;
     if (type >= RecordRefMap) return Reference + (type - RecordRefMap) % SumBase;
     if (type >= SumRefMap) return SumRef + sum_id(type);
-    if (type >= NestedMapBase) return MapBase + (type - NestedMapBase) % MapSpan;
     uint value = (type - MapBase) % MapKeyUnit;
-    if (value < MapRecordFlag && (value & MapRefListFlag)) {
-        uint id = ((value & MapArrayFlag) >> 1) | (value & (MapRefListFlag - 1));
+    if (value < MapRecordFlag && (value & MapRefFlag)) {
+        uint id = ((value & MapArrayFlag) >> 1) | (value & (MapRefFlag - 1));
+        if (type >= NestedMapBase)
+            return RecordRefMap + ((type - NestedMapBase) % MapSpan / MapKeyUnit) * SumBase + id;
         return ArrayUnit + Reference + id;
     }
+    if (type >= NestedMapBase) return MapBase + (type - NestedMapBase) % MapSpan;
     if (value >= MapListBase && value < MapListEnd) {
         uint inner = value - MapListBase;
         return ArrayUnit + MapBase + (inner >> 9) * MapKeyUnit +
@@ -1195,7 +1199,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (word(b, i, "u32")) { i++; return OptionalU32; }
         if (word(b, i, "string")) { i++; return OptionalString; }
     } else if (map && reference) {
-        if (flags >= MapSpan) { i = start; return Void; }
+        if (flags >= MapSpan && (flags & MapArrayFlag)) { i = start; return Void; }
         i++;
     } else if (rank && reference) {
         // Dynamic arrays store record references in ordinary pointer-sized slots.
@@ -1293,12 +1297,12 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         else { i = start; return Void; }
     }
     if (map) {
-        if (reference && (flags & MapArrayFlag)) {
+        if (reference && (flags >= MapSpan || (flags & MapArrayFlag))) {
             if (!record_ref(type)) { i = start; return Void; }
             i++;
             uint id = record_id(type);
-            uint value = MapRefListFlag | ((id & MapRefListFlag) << 1) | (id & (MapRefListFlag - 1));
-            return rank * ArrayUnit + MapBase + (flags - MapArrayFlag) + value;
+            uint value = MapRefFlag | ((id & MapRefFlag) << 1) | (id & (MapRefFlag - 1));
+            return rank * ArrayUnit + MapBase + (flags & ~MapArrayFlag) + value;
         }
         if (integer_alias(type) && (flags >= MapSpan || flags % MapKeyUnit)) type = underlying_integer(type);
         if (sum_ref(type) || record_ref(type) || integer_alias(type)) {

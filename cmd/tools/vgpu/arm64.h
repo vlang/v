@@ -3430,7 +3430,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (depth == 1 && c.guard == 1 && t[c.i+1].kind == '{') {
                     c.guard = '['; // find_key leaves a nonzero slot in x1 on success
                 } else if (sum_type(c.type) || record_ref(c.type) ||
-                           (!c.unsafe_depth && c.type >= ArrayUnit + Reference && c.type < MatrixBase)) return 18;
+                           (!c.unsafe_depth && (record_ref_map(c.type) ||
+                            (c.type >= ArrayUnit + Reference && c.type < MatrixBase)))) return 18;
                 else if (c.type == Str || map_type(c.type) || c.type >= Record) {
                     uint found = c.pc;
                     emit(c, 0xb5000001); // cbnz x1, found
@@ -4043,7 +4044,7 @@ GPU_NOINLINE uint map_assignment(LOCAL Builder &c, uint slot, uint type, uint fi
     emit(c, 0xf90007e1); // str x1, [sp, #8]
     if (t[c.i].kind == '[') {
         uint inner = map_value(c.b, type);
-        if (!map_type(inner)) return 13;
+        if (!map_type(inner) || (record_ref_map(inner) && !c.unsafe_depth)) return 13;
         nested_map_slot(c, key);
         type = inner;
         c.i++;

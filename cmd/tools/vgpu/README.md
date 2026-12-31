@@ -213,6 +213,8 @@ build defines. Use explicit input files when other build selectors are needed.
   Two-level maps also accept the four original key types at each level, as in `map[u32]map[u32]int`
   or `map[string]map[u64]string`. A write like `ids[outer][inner] = value` creates a missing
   inner map before evaluating the inner key. Reads leave the outer map unchanged.
+  For nested maps of struct references, such as `map[string]map[string]&Field`, assign a
+  complete inner map. Use an `if` guard or an `or` fallback at each lookup outside `unsafe`.
   Missing keys yield the struct defaults or an empty
   collection for struct or collection values. A single-expression fallback
   such as `counts[key] or { 42 }` runs only when the key is absent.

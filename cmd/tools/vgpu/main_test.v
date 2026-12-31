@@ -6384,6 +6384,51 @@ fn main() {
 	}
 }
 
+fn test_metal_nested_maps_of_struct_references() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_nested_refs_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'fastc', 'decl.v'))!
+		header := 'module main\nstruct FastcStructField { name string }\n' +
+			source_block(src, 'struct FastcFieldDefaultsResult {')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'lookup')
+		os.write_file(input, header + "
+fn main() {
+	mut table := map[string]map[string]&FastcStructField{}
+	entry := &FastcStructField{name: 'name'}
+	mut items := map[string]&FastcStructField{}
+	items['field'] = entry
+	table['Type'] = items
+	result := FastcFieldDefaultsResult{lookup: table}
+	if fields := result.lookup['Type'] {
+		if field := fields['field'] { println(field.name) }
+	}
+	mut ids := map[u64]map[u32]&FastcStructField{}
+	mut row := map[u32]&FastcStructField{}
+	row[u32(5)] = entry
+	ids[u64(4294967297)] = row
+	if found := ids[u64(4294967297)] {
+		if value := found[u32(5)] { println(value.name) }
+	}
+	println(u64(1) in ids)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['name', 'name', 'false']
+		for invalid in ["row := table['missing']", "table['outer']['inner'] = &FastcStructField{}",
+			"table['outer'] = map[string]FastcStructField{}",
+			"table['outer'] = map[int]&FastcStructField{}"] {
+			os.write_file(input, header + '\nfn main() { mut table := map[string]map[string]&FastcStructField{}\n${invalid}\n}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_nested_map_writes_and_missing_keys() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_nested_${os.getpid()}')
