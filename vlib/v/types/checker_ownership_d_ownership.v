@@ -327,8 +327,8 @@ mut:
 	// prescan_return_slots has the owned return slots that the prescan found, while
 	// ownership_settle_return_summaries runs, and settled_return_fns the functions whose
 	// return summaries it completed. Both are read-only, and shared by all forks.
-	prescan_return_slots             map[string][]int
-	settled_return_fns               map[string]bool
+	prescan_return_slots map[string][]int
+	settled_return_fns   map[string]bool
 	// rechecked_return_descs has the owned parts that the last pass of
 	// ownership_settle_return_summaries finds, while recheck_return_descs is set.
 	recheck_return_descs             bool
@@ -16839,7 +16839,8 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	}
 	lhs_owned := tc.ownership_type_is_owned(lhs_type)
 	if rhs_name.len > 0 {
-		if returned_value_is_scalar_copy(lhs_type) {
+		if returned_value_is_scalar_copy(lhs_type)
+			|| tc.ownership_copies_unloaned_address(rhs_id, rhs_name, lhs_type) {
 			// A read of a scalar copies its value even when the source is borrowed.
 			st.owned_vars.delete(lhs_name)
 			st.owned_var_types.delete(lhs_name)
@@ -29124,6 +29125,55 @@ fn (mut tc TypeChecker) ownership_reject_global_move(name string, pos flat.NodeI
 		action := if is_call { 'move into function' } else { 'move to' }
 		tc.record_error(.assignment_mismatch, 'cannot move owned global `${name}` of type `${tname}`; attempted ${action} `${target}`', pos)
 	}
+}
+
+// max_loan_storage_names bounds the storage names that one loan lookup follows.
+const max_loan_storage_names = 32
+
+// ownership_copies_unloaned_address reports whether reading `source_id`, named `name`, copies a `voidptr` or a
+// function value that holds no loan. Such a value owns nothing, so a borrow of the storage
+// around it does not matter. `x.data` with `x := &o.inner` can still hold the loan of
+// `o.inner.data`, so the lookup follows local references back to the storage they name.
+// A typed pointer is never exempt, even as the source of a `voidptr` target: its pointee can
+// be released with the borrowed storage.
+fn (tc &TypeChecker) ownership_copies_unloaned_address(source_id flat.NodeId, name string, target_type Type) bool {
+	// `name` ignores casts, so `voidptr(x.p)` must be judged by the type of `x.p`.
+	mut storage_id := source_id
+	for tc.valid_node_id(storage_id) {
+		node := tc.a.node(storage_id)
+		if node.kind !in [.paren, .expr_stmt, .cast_expr] || node.children_count == 0 {
+			break
+		}
+		storage_id = tc.a.child(node, 0)
+	}
+	for typ in [target_type, tc.resolve_type(storage_id)] {
+		value_type := unalias_type(typ)
+		if value_type !is FnType && !is_voidptr_type(value_type) {
+			return false
+		}
+	}
+	st := tc.ownership_state()
+	mut names := [name]
+	for i := 0; i < names.len; i++ {
+		// A reference to a part of itself, as in a list walk, has no last storage name.
+		if i == max_loan_storage_names {
+			return false
+		}
+		for source, borrows in st.borrowed_vars {
+			for borrow in borrows {
+				if borrow.borrower == names[i] {
+					return false
+				}
+				if ownership_storage_key_is_descendant(names[i], borrow.borrower) {
+					next := source + names[i][borrow.borrower.len..]
+					if next !in names {
+						names << next
+					}
+				}
+			}
+		}
+	}
+	return true
 }
 
 fn (mut tc TypeChecker) ownership_borrowed_alias_source(name string, mutable_only bool) ?string {
