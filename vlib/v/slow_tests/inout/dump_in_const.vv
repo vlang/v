@@ -1,0 +1,10 @@
+// `dump()` prints its argument as the value of a constant, too.
+const sum = dump(2 + 2)
+const names = dump(['a', 'b'])
+const next = 1 + dump(sum)
+
+fn main() {
+	println(sum)
+	println(names)
+	println(next)
+}
