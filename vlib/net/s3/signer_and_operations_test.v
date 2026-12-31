@@ -526,6 +526,16 @@ fn test_parse_list_response_basic() {
 	assert r.objects[1].key == 'foo/b.txt'
 }
 
+fn test_list_response_numeric_xml_references() ! {
+	list := parse_list_response('<ListBucketResult><Contents><Key>it&#39;s-&#x1F34E;.txt</Key><ETag>&#34;abc&#34;</ETag></Contents></ListBucketResult>')!
+	assert list.objects[0].key == "it's-🍎.txt"
+	assert list.objects[0].etag == 'abc'
+	assert decode_xml_entities('&amp;#39;&#xA;&#13;') == '&#39;\n\r'
+	for invalid in ['&#;', '&#x;', '&#0;', '&#xD800;', '&#x110000;', '&#12', '&#99999999999999999;'] {
+		assert decode_xml_entities(invalid) == invalid
+	}
+}
+
 fn test_parse_list_response_truncated() {
 	body := '<?xml version="1.0"?><ListBucketResult><Name>b</Name><IsTruncated>true</IsTruncated><NextContinuationToken>opaqueToken==</NextContinuationToken><KeyCount>1</KeyCount><Contents><Key>only.txt</Key><Size>1</Size><ETag>&quot;abc&quot;</ETag></Contents></ListBucketResult>'
 	r := parse_list_response(body) or { panic(err) }
