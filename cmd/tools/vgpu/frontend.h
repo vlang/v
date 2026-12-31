@@ -484,7 +484,7 @@ GPU bool boxed_optional(uint type) {
     return type == OptionalInt || type == OptionalWide || optional_enum(type);
 }
 // All optional values use a null pointer for none.
-GPU uint optional_payload(uint type) {
+GPU_NOINLINE uint optional_payload(uint type) {
     uint id = type & 65535;
     switch (type & ~65535u) {
         case OptionalSum: return SumBase + id;
