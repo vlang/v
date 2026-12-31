@@ -452,7 +452,7 @@ enum ValueType {
     // The unused scalar slots after channel values encode i32 and i64 keys
     // without reducing the declaration id space for records and enums.
     I32Map = MapBase + MapChannelBase + 256, I32NestedMap = I32Map + 256,
-    I64Map = I32NestedMap + 4 * 256, I64MapEnd = I64Map + 256,
+    I64Map = I32NestedMap + 4 * 256, I64ArrayMap = I64Map + 256, I64MapEnd = I64ArrayMap + 256,
     // The unused array-of-scalar slots hold an inner map key, one array
     // bit for its value, and the low eight bits for the scalar type.
     MapListBase = MapArrayFlag + 256, MapListEnd = MapListBase + 4 * 512,
@@ -702,8 +702,8 @@ static_assert(I64MapEnd - MapBase <= MapRefFlag &&
 // indexing once recovers exactly the corresponding single-level type.
 GPU uint map_key(Input b, uint type) {
     if (type >= I32Map && type < I64MapEnd) return type < I64Map ? I32 : Wide;
-    // AliasPairMap normally indexes an IntegerAlias or AliasPair. A struct
-    // id in the same range identifies map[i64]Struct without an extra slot.
+    // Alias key tags normally index an IntegerAlias or AliasPair. A struct
+    // id instead identifies map[i64]Struct or map[i64]&Struct.
     if (type >= AliasKeyMap) {
         GLOBAL Function &decl = b.functions[type & 65535];
         return decl.kind == StructDecl ? Wide : decl.result;
@@ -732,11 +732,15 @@ GPU bool record_ref_map(uint type) { return type >= RecordRefMap && type < Alias
 GPU_NOINLINE uint map_value(Input b, uint type) {
     if (!map_type(type)) return Void;
     if (type >= I32Map && type < I64MapEnd) {
+        if (type >= I64ArrayMap) return ArrayUnit + (type - I64ArrayMap);
         if (type >= I64Map) return type - I64Map;
         if (type < I32NestedMap) return type - I32Map;
         return MapBase + ((type - I32NestedMap) >> 8) * MapKeyUnit + (type & 255);
     }
     if (type >= AliasKeyMap) {
+        // map[Alias]int always indexes an integer alias, never a struct.
+        if (type < AliasKeyMap + SumBase && b.functions[type & 65535].kind == StructDecl)
+            return Reference + (type - AliasKeyMap);
         if (type >= AliasUintMap) return USize;
         if (type >= AliasIntArrayMap) return ArrayUnit + Int;
         if (type >= AliasPairMap && type < AliasPairMap + SumBase) {
@@ -1161,17 +1165,20 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
             return base + value + rank * ArrayUnit;
         }
         if (key == 4 && b.tokens[i+3].kind == ']' && word(b, i+2, "i64")) {
-            uint name = i+4;
+            bool ref = b.tokens[i+4].kind == '&';
+            bool array = b.tokens[i+4].kind == '[' && b.tokens[i+5].kind == ']';
+            uint name = i+4+uint(ref)+2*uint(array);
             if (b.tokens[name].kind != Name) { i = start; return Void; }
-            uint value = scalar_argument(b, name);
+            uint value = ref ? Void : scalar_argument(b, name);
             if (value && !float_type(value)) {
                 i = name+1;
-                return rank * ArrayUnit + I64Map + value;
+                return rank * ArrayUnit + (array ? I64ArrayMap : I64Map) + value;
             }
+            if (array) { i = start; return Void; }
             uint id = named_decl(b, name, file);
             if (id == ~0u || b.functions[id].kind != StructDecl) { i = start; return Void; }
             i = name+1;
-            return rank * ArrayUnit + AliasPairMap + id;
+            return rank * ArrayUnit + (ref ? AliasKeyMap : AliasPairMap) + id;
         }
         if (key == 4) {
             uint type = alias_key_map(b, i, file);
