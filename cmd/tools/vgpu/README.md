@@ -399,7 +399,8 @@ build defines. Use explicit input files when other build selectors are needed.
   Append C string pointers to `[]&char{}` and terminate the vector with `&char(unsafe { nil })`.
   Its `.data` supplies a native `&&char` argument.
   V declarations of `struct C.Name` may have `@[typedef]`, scalar or pointer fields, named
-  callback fields and fixed arrays of integers or `char`. The compiler accepts `<dirent.h>`.
+  callback fields and fixed arrays of integers or `char`. The compiler accepts `<dirent.h>`
+  and `<sys/uio.h>` with explicit V declarations such as `C.writev` and `&C.iovec`.
   C records outside the Darwin time layouts below remain opaque and support only pointers.
   The target skips the Linux-only `<sys/timerfd.h>` include and accepts the time module's
   LegacySupport include path without opening any headers.

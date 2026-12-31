@@ -2309,7 +2309,8 @@ GPU void index_program(Input b) {
                 continue;
             }
             if (t[i].kind == '#' && word(b, i+1, "include") && t[i+2].kind == '<' &&
-                word(b, i+3, "sys") && t[i+4].kind == '/' && word(b, i+5, "mman") &&
+                word(b, i+3, "sys") && t[i+4].kind == '/' &&
+                (word(b, i+5, "mman") || word(b, i+5, "uio")) &&
                 t[i+6].kind == '.' && word(b, i+7, "h") && t[i+8].kind == '>') {
                 i += 9;
                 continue;

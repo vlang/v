@@ -5740,6 +5740,39 @@ fn main() ! {
 	}
 }
 
+fn test_metal_vectored_output_binding() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_uio_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		output := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'output_nix.c.v'))!
+		writev := output.split_into_lines().filter(it.starts_with('fn C.writev('))
+		assert writev.len == 1
+		// C.iovec stays opaque. Pass the two Darwin slots through a typed pointer.
+		src := 'module main
+#include <sys/uio.h>
+' + source_block(output, 'struct C.iovec {')! + writev[0] + "
+struct Span {
+	base &char
+	len u64
+}
+fn main() {
+	data := 'hello'
+	span := &Span{base: unsafe { &char(data.str) }, len: u64(5)}
+	ptr := unsafe { &C.iovec(voidptr(span)) }
+	println(C.writev(1, ptr, 1))
+}
+"
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'writev')
+		os.write_file(input, src)!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'hello5'
+	}
+}
+
 fn test_metal_generic_records() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_records_${os.getpid()}')
