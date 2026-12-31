@@ -1018,8 +1018,8 @@ fn (mut p Parser) inline_table_comma() ! {
 // inline_table_key_is_dotted reports whether the key at the current token is a dotted key.
 @[noinline]
 fn (mut p Parser) inline_table_key_is_dotted() !bool {
-	// Peek forward as far as we can skipping over space formatting tokens.
-	peek_tok, _ := p.peek_over(1, space_formatting)!
+	// A bare key like `_1` is several tokens, so skip over the whole key.
+	peek_tok, _ := p.peek_over(1, keys_and_space_formatting)!
 	return peek_tok.kind == .period
 }
 
@@ -1102,8 +1102,8 @@ pub fn (mut p Parser) array_of_tables(mut table map[string]ast.Value) ! {
 
 	// Allow [[ key]]
 	p.ignore_while(space_formatting)!
-	peek_tok, _ := p.peek_over(1, space_formatting)!
-	p.ignore_while(space_formatting)!
+	// A bare key like `_1` is several tokens, so skip over the whole key.
+	peek_tok, _ := p.peek_over(1, keys_and_space_formatting)!
 
 	// [[key.key]] horror
 	if peek_tok.kind == .period {
@@ -1274,8 +1274,8 @@ fn (mut p Parser) array_table_contents(target_key DottedKey) !map[string]ast.Val
 				// Allow `[ d.e.f]`
 				p.ignore_while(space_formatting)!
 
-				// Peek forward as far as we can skipping over space formatting tokens.
-				peek_tok, _ = p.peek_over(1, space_formatting)!
+				// A bare key like `_1` is several tokens, so skip over the whole key.
+				peek_tok, _ = p.peek_over(1, keys_and_space_formatting)!
 
 				if peek_tok.kind == .period {
 					// Parse `[d.e.f]`
@@ -1467,25 +1467,13 @@ pub fn (mut p Parser) key() !ast.Key {
 
 	mut key := ast.Key(ast.Null{})
 	if p.tok.kind == .number {
-		if p.peek_tok.kind == .minus {
-			mut lits := p.tok.lit
-			pos := p.tok.pos()
-			for p.peek_tok.kind != .assign && p.peek_tok.kind != .period && p.peek_tok.kind != .rsbr && p.peek_tok.kind !in space_formatting {
-				p.next()!
-				if p.tok.kind in [.bare, .minus, .underscore, .number, .boolean] {
-					lits += p.tok.lit
-					continue
-				}
-				return error(@MOD + '.' + @STRUCT + '.' + @FN +
-					' bare key expected .bare, .minus, .underscore, .number or .boolean but got "${p.tok.kind}"')
-			}
-			return ast.Key(ast.Bare{
-				text: lits
-				pos:  pos
-			})
+		// The scanner reads signs as part of a number, but `+` is not a bare key character.
+		if p.tok.lit.contains_u8(`+`) {
+			return error(@MOD + '.' + @STRUCT + '.' + @FN +
+				' unexpected "+" in bare key "${p.tok.lit}" at this (excerpt): "...${p.excerpt()}..."')
 		}
 		num := p.number()
-		// Handles if key is `1key`
+		// Handles keys like `1key` and `1-2`
 		if p.peek_tok.kind in [.bare, .underscore, .minus] {
 			bare := p.bare()!
 			return bare

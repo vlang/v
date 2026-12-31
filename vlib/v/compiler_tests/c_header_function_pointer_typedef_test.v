@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const vexe = @VEXE
 
@@ -9,8 +9,7 @@ const vexe = @VEXE
 // the C compiler rejects the whole build with
 // `typedef redefinition with different types`.
 fn test_included_header_function_pointer_typedef_is_not_redeclared_as_a_struct() {
-	root := os.join_path(os.vtmp_dir(), 'v_c_header_fn_typedef_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_c_header_fn_typedef')!
 	defer {
 		os.rmdir_all(root) or {}
 	}

@@ -1,7 +1,7 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-const pointer_voidptr_dir = os.join_path(os.vtmp_dir(), 'v_pointer_voidptr_${tempname.unique_token()}')
+const pointer_voidptr_dir = testdir.create('v_pointer_voidptr') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(pointer_voidptr_dir) or {}

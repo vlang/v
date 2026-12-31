@@ -62,6 +62,7 @@ const ssa_u128_source_type = flat.source_type_id('u128')
 const ssa_c_wchar_source_type = flat.source_type_id('C.wchar_t')
 const ssa_wchar_character_source_type = flat.source_type_id('wchar.Character')
 const ssa_wchar_c_wchar_source_type = flat.source_type_id('wchar.C.wchar_t')
+const ssa_bare_result_source_type = flat.source_type_id('!')
 const ssa_option_source_type = flat.source_type_id('__v_option')
 const ssa_builtin_array_source_type = flat.source_type_id('builtin.array')
 const ssa_array_flags_source_type = flat.source_type_id('ArrayFlags')
@@ -500,7 +501,7 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 	}
 	// A freestanding program links no libc, so there is no pthread TLS to lower
 	// thread-local variables onto; its single-threaded runtime uses globals.
-	if b.target_lowers_atomics() && !opts.freestanding { b.lower_native_thread_locals() }
+	if b.m.target.arch == 'arm64' && !opts.freestanding { b.lower_native_thread_locals() }
 	if b.m.target.ptr_size == 4 { b.canonicalize_internal_function_refs() }
 	if b.m.target.ptr_size == 8 { b.materialize_native_string_literals() }
 	return b.m
@@ -3074,7 +3075,7 @@ fn (mut b Builder) collect_export_fn_shadows() {
 				b.m.linked_c_externs[node.value_text().trim_string_left('C.')] = true
 				continue
 			}
-			if b.m.target.uses_native_ssa() && !is_c_decl && raw.trim_space() == 'inline' {
+			if b.m.target.uses_ssa_backend() && !is_c_decl && raw.trim_space() == 'inline' {
 				b.m.inline_fns[fn_name] = true
 				continue
 			}
@@ -4980,7 +4981,15 @@ fn (mut b Builder) register_string_builder_stubs() {
 		b.generate_builder_str_body(str_id)
 	}
 	if free_id := b.register_runtime_function('strings.Builder.free', b.void_type, p1) {
-		b.generate_builder_free_body(free_id)
+		if b.m.target.ptr_size == 8 && 'array.free' in b.fn_ids {
+			entry := b.m.add_block(free_id, 'entry')
+			builder := b.func_add_argument(free_id, ptr_builder, 'builder')
+			free_ref := b.m.add_value(.func_ref, b.void_type, 'array.free', b.fn_ids['array.free'])
+			b.block_instr2(.call, entry, b.void_type, free_ref, builder)
+			b.block_instr0(.ret, entry, b.void_type)
+		} else {
+			b.generate_builder_free_body(free_id)
+		}
 	}
 
 	p2 = []TypeID{}
@@ -5032,8 +5041,31 @@ fn (mut b Builder) generate_builder_new_body(func_id int) {
 	b.block_instr1(.ret, entry, b.void_type, builder)
 }
 
-// emit_builder_append emits emit builder append output for ssa.
-fn (mut b Builder) emit_builder_append(func_id int, entry BlockID, builder_ptr ValueID, src_ptr ValueID, add_len ValueID) BlockID {
+// Native slices borrow their backing storage even when the append fits in capacity.
+fn (mut b Builder) branch_for_bulk_append(func_id int, entry BlockID, arr ValueID, cap ValueID, needs_grow ValueID, grow BlockID, copy_block BlockID) {
+	if b.m.target.ptr_size == 4 {
+		b.block_instr3(.br, entry, b.void_type, needs_grow, ValueID(grow), ValueID(copy_block))
+		return
+	}
+	check := b.m.add_block(func_id, 'append_check_slice')
+	detach := b.m.add_block(func_id, 'append_detach')
+	b.block_instr3(.br, entry, b.void_type, needs_grow, ValueID(grow), ValueID(check))
+	flags_ptr := b.block_struct_field_ptr(check, arr, b.array_type, 4)
+	flags := b.block_instr1(.load, check, b.u32_type, flags_ptr)
+	bits := b.block_instr2(.and_, check, b.u32_type, flags, b.m.get_or_add_const(b.u32_type, '64'))
+	is_slice := b.block_instr2(.ne, check, b.i1_type, bits, b.m.get_or_add_const(b.u32_type, '0'))
+	b.block_instr3(.br, check, b.void_type, is_slice, ValueID(detach), ValueID(copy_block))
+	grow_ref := b.m.add_value(.func_ref, b.void_type, '__ssa_array_grow', b.fn_ids['__ssa_array_grow'])
+	b.block_instr3(.call, detach, b.void_type, grow_ref, arr, cap)
+	b.block_instr1(.jmp, detach, b.void_type, ValueID(copy_block))
+}
+
+// Empty writes must leave a borrowed builder attached to its backing array.
+fn (mut b Builder) emit_builder_append(func_id int, start BlockID, builder_ptr ValueID, src_ptr ValueID, add_len ValueID) BlockID {
+	entry := b.m.add_block(func_id, 'builder_append')
+	done := b.m.add_block(func_id, 'builder_append_done')
+	has_bytes := b.block_instr2(.gt, start, b.i1_type, add_len, b.m.get_or_add_const(b.i64_type, '0'))
+	b.block_instr3(.br, start, b.void_type, has_bytes, ValueID(entry), ValueID(done))
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	data_ptr := b.block_struct_field_ptr(entry, builder_ptr, b.array_type, 0)
 	len_ptr := b.block_struct_field_ptr(entry, builder_ptr, b.array_type, 2)
@@ -5047,7 +5079,7 @@ fn (mut b Builder) emit_builder_append(func_id int, entry BlockID, builder_ptr V
 
 	blk_grow := b.m.add_block(func_id, 'builder_append_grow')
 	blk_copy := b.m.add_block(func_id, 'builder_append_copy')
-	b.block_instr3(.br, entry, b.void_type, needs_grow, ValueID(blk_grow), ValueID(blk_copy))
+	b.branch_for_bulk_append(func_id, entry, builder_ptr, cap, needs_grow, blk_grow, blk_copy)
 
 	two := b.m.get_or_add_const(b.i64_type, '2')
 	double_needed := b.block_instr2(.mul, blk_grow, b.i64_type, needed, two)
@@ -5069,7 +5101,8 @@ fn (mut b Builder) emit_builder_append(func_id int, entry BlockID, builder_ptr V
 	memcpy_ref := b.m.add_value(.func_ref, b.void_type, 'memcpy', b.runtime_fn_id('memcpy'))
 	b.block_instr4(.call, blk_copy, ptr_i8, memcpy_ref, dest, src_ptr, add_len)
 	b.block_instr2(.store, blk_copy, b.void_type, needed, len_ptr)
-	return blk_copy
+	b.block_instr1(.jmp, blk_copy, b.void_type, ValueID(done))
+	return done
 }
 
 // generate_builder_write_string_body
@@ -6854,7 +6887,7 @@ fn (mut b Builder) generate_void_return_body(func_id int) {
 // the atomic operations. The other SSA targets keep plain loads and stores, which
 // are only right for a program that runs on one thread.
 fn (b &Builder) target_lowers_atomics() bool {
-	return b.m.target.arch == 'arm64'
+	return b.m.target.arch == 'arm64' || (b.m.target.arch == 'amd64' && b.m.target.os == 'linux')
 }
 
 fn (mut b Builder) generate_atomic_load_body(func_id int, typ TypeID) {
@@ -7245,11 +7278,11 @@ fn (mut b Builder) register_pthread_compat_stubs() {
 		if zero_id := b.register_runtime_c_function('v_pthread_zero', b.u64_type, []TypeID{}) {
 			b.generate_const_body_with_params(zero_id, b.u64_type, '0', []TypeID{})
 		}
-	} else if b.target_lowers_atomics() {
+	} else if b.m.target.arch == 'arm64' {
 		return
 	}
-	// Without atomic and channel instructions the worker pool must run tasks
-	// synchronously. Keep the fallback private when the real helper is linked.
+	// Keep the worker pool serial on targets without native thread-local storage.
+	// Keep the fallback private when the real helper is linked.
 	params := [ptr_i8, b.i64_type, ptr_i8, ptr_i8]
 	name := 'v_pthread_create_with_stack'
 	create_id := if b.use_native_c_sources {
@@ -7257,7 +7290,7 @@ fn (mut b Builder) register_pthread_compat_stubs() {
 	} else {
 		b.register_runtime_c_function(name, b.i32_type, params) or { return }
 	}
-	if b.target_lowers_atomics() {
+	if b.m.target.arch == 'arm64' {
 		b.generate_pthread_create_body(create_id)
 	} else {
 		b.generate_const_body_with_params(create_id, b.i32_type, '11', params)
@@ -9087,8 +9120,7 @@ fn (mut b Builder) generate_array_push_many_body(func_id int) {
 
 	blk_grow := b.m.add_block(func_id, 'array_push_many_grow')
 	blk_copy := b.m.add_block(func_id, 'array_push_many_copy')
-	b.block_instr3(.br, blk_check_cap, b.void_type, needs_grow, ValueID(blk_grow),
-		ValueID(blk_copy))
+	b.branch_for_bulk_append(func_id, blk_check_cap, arr_ptr, cap, needs_grow, blk_grow, blk_copy)
 
 	two := b.m.get_or_add_const(b.i64_type, '2')
 	new_cap_base := b.block_instr2(.mul, blk_grow, b.i64_type, new_len, two)
@@ -10759,6 +10791,10 @@ fn (mut b Builder) build_stmt(id flat.NodeId) {
 			}
 		}
 		.lock_expr {
+			if b.m.target.arch == 'amd64' {
+				b.reject_amd64_lock(node)
+				return
+			}
 			if node.children_count > 0 {
 				body_id := b.a.child(&node, node.children_count - 1)
 				body := b.a.nodes[int(body_id)]
@@ -12560,6 +12596,10 @@ fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 			return b.build_block_expr(node)
 		}
 		.lock_expr {
+			if b.m.target.arch == 'amd64' {
+				b.reject_amd64_lock(node)
+				return b.m.get_or_add_const(b.i64_type, '0')
+			}
 			if node.children_count > 0 {
 				body_id := b.a.child(&node, node.children_count - 1)
 				body := b.a.nodes[int(body_id)]
@@ -14589,6 +14629,18 @@ fn (mut b Builder) build_wide_integer_comparison(node flat.Node) ValueID {
 	low_order := b.block_instr2(low_op, b.cur_block, b.i1_type, lhs_low, rhs_low)
 	tied_order := b.block_instr2(.and_, b.cur_block, b.i1_type, high_equal, low_order)
 	return b.block_instr2(.or_, b.cur_block, b.i1_type, high_order, tied_order)
+}
+
+// AMD64 stores a shared argument as a plain pointer without a lock.
+fn (mut b Builder) reject_amd64_lock(node flat.Node) {
+	// An implicit lock can carry a position only on the shared operand.
+	pos := if !node.pos.is_valid() && node.children_count > 1 {
+		b.a.child_node(&node, 0).pos
+	} else {
+		node.pos
+	}
+	location := if position := b.a.source_position(pos) { '${position}: ' } else { '' }
+	b.m.errors << '${location}error: the V amd64 backend does not support lock or rlock blocks. Use the C backend.'
 }
 
 fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
@@ -18201,6 +18253,63 @@ fn (mut b Builder) coerce_expr_for_type(id flat.NodeId, value ValueID, param_typ
 	return value
 }
 
+// A captured literal installs its code pointer in a closure thunk. Adapt the
+// lifted function before the thunk is created, preserving the capture context.
+fn (mut b Builder) adapt_captured_result_callback(value ValueID, expected TypeID) {
+	if isnil(b.tc) || b.m.values[value].kind != .instruction {
+		return
+	}
+	cast := b.m.instrs[b.m.values[value].index]
+	if cast.op != .bitcast || b.m.values[cast.operands[0]].kind != .instruction {
+		return
+	}
+	create := b.m.instrs[b.m.values[cast.operands[0]].index]
+	if create.op != .call || create.operands.len != 4
+		|| b.m.values[create.operands[0]].name != b.tc.closure_runtime_name('closure.closure_create_with_data') {
+		return
+	}
+	code := create.operands[1]
+	if b.m.values[code].kind != .instruction {
+		return
+	}
+	ptr := b.m.instrs[b.m.values[code].index]
+	if ptr.op == .bitcast && b.m.values[ptr.operands[0]].kind == .func_ref {
+		if adapted := b.void_result_callback(ptr.operands[0], expected) {
+			b.m.rewrite_instruction(code, .bitcast, [adapted])
+		}
+	}
+}
+
+// A void function does not accept the result storage passed to a fn (...) ! callback.
+// Keep the original signature for direct calls and return success through a wrapper.
+fn (mut b Builder) void_result_callback(value ValueID, expected TypeID) ?ValueID {
+	target := b.m.type_store.types[expected]
+	if !b.is_result_type_id(target.ret_type) || b.option_value_type(target.ret_type) != b.void_type {
+		return none
+	}
+	callee := b.m.values[value]
+	actual_id := b.fn_types[callee.name] or { return none }
+	actual := b.m.type_store.types[actual_id]
+	if actual.kind != .func_t || actual.ret_type != b.void_type || actual.params != target.params {
+		return none
+	}
+	caller := b.m.funcs[b.cur_func].name
+	name := '__ssa_void_result_${caller.len}_${caller}_${callee.name}'
+	if id := b.fn_ids[name] {
+		return b.m.add_value(.func_ref, expected, name, id)
+	}
+	id := b.register_synthetic_function(name, target.ret_type, target.params)
+	entry := b.m.add_block(id, 'entry')
+	mut args := [value]
+	for i, typ in target.params {
+		args << b.func_add_argument(id, typ, 'arg${i}')
+	}
+	b.m.add_instr(.call, entry, b.void_type, args)
+	result := b.block_option_value(entry, target.ret_type, true, ValueID(0))
+	b.block_instr1(.ret, entry, b.void_type, result)
+	return b.m.add_value(.func_ref, expected, name, id)
+}
+
 fn (mut b Builder) build_typed_call_arg(id flat.NodeId, param_type TypeID, allow_pointer_slot bool) ValueID {
 	if b.is_sum_type_id(param_type) {
 		if target_name := b.ssa_type_names[param_type] {
@@ -18210,6 +18319,15 @@ fn (mut b Builder) build_typed_call_arg(id flat.NodeId, param_type TypeID, allow
 		}
 	}
 	value := b.build_expr(id)
+	if b.m.target.ptr_size == 8 && b.m.type_store.types[param_type].kind == .func_t {
+		if b.m.values[value].kind == .func_ref {
+			if adapted := b.void_result_callback(value, param_type) {
+				return adapted
+			}
+		} else if b.a.nodes[int(id)].kind == .cast_expr {
+			b.adapt_captured_result_callback(value, param_type)
+		}
+	}
 	value_type := b.value_type(value)
 	if value_type != param_type {
 		owner := if b.is_pointer_type(value_type) { b.deref_type(value) } else { value_type }
@@ -20598,7 +20716,11 @@ fn (mut b Builder) build_storable_field_value(expr_id flat.NodeId, field_type_na
 }
 
 fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
-	type_id := node.source_value_id()
+	// Lifted callbacks can spell a void result literal as just `!`.
+	mut type_id := node.source_value_id()
+	if type_id == ssa_bare_result_source_type {
+		type_id = flat.source_type_composition_one(.result, flat.source_type_void)
+	}
 	// A default-initialized alias of a fixed array is parsed as a struct
 	// literal. Allocate its element storage, not a null scalar pointer.
 	if node.children_count == 0 && b.is_fixed_array_type_name(type_id) {

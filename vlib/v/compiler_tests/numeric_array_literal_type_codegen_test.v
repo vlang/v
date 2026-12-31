@@ -1,13 +1,12 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn numeric_array_literal_compact_c(c_code string) string {
 	return c_code.replace(' ', '').replace('\t', '')
 }
 
 fn test_numeric_array_literals_keep_float_common_type() {
-	root := os.join_path(os.vtmp_dir(), 'v_numeric_array_literal_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_numeric_array_literal')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
 	os.write_file(src, "

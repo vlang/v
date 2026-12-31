@@ -1,10 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn loop_smartcast_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v_loop_smartcast_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create('v_loop_smartcast') or { panic(err) }
 }
 
 struct LoopSmartcastCase {

@@ -1,13 +1,12 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // A `$tmpl(runtime_path)` whose argument is not a compile-time string in a plain string context
 // must be DIAGNOSED, not silently lowered to an empty string. No `.veb_template` node remains for
 // such an unresolved path, so compile_template_file is never called; without an explicit error the
 // code would compile and render '' instead of rejecting the unsupported dynamic path.
 fn test_dynamic_tmpl_path_is_diagnosed() {
-	root := os.join_path(os.vtmp_dir(), 'v_tmpl_dynamic_path_diag_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_tmpl_dynamic_path_diag')!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'tdp' }\n") or { panic(err) }
 	// A real template file exists, so the failure is specifically the dynamic PATH, not a

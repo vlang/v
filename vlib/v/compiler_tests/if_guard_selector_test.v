@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const if_guard_selector_source = "struct Info {
 	name string
@@ -34,8 +34,7 @@ fn main() {
 "
 
 fn test_if_guard_selector_keeps_payload_type() {
-	root := os.join_path(os.vtmp_dir(), 'v_if_guard_selector_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_if_guard_selector')!
 	defer { os.rmdir_all(root) or {} }
 	bin := os.join_path(root, 'app')
 	src := os.join_path(root, 'main.v')

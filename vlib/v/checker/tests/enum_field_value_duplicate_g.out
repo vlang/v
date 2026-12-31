@@ -1,0 +1,40 @@
+vlib/v/checker/tests/enum_field_value_duplicate_g.vv:5:6: error: enum value `-1` already exists
+    3 | enum FromConst {
+    4 |     a = -1
+    5 |     b = invalid
+      |         ~~~~~~~
+    6 | }
+    7 |
+Details: use `@[_allow_multiple_values]` attribute to allow multiple enum values. Use only when it is needed
+vlib/v/checker/tests/enum_field_value_duplicate_g.vv:10:6: error: enum value `-1` already exists
+    8 | enum FromComplement {
+    9 |     a = -1
+   10 |     b = ~u32(0)
+      |         ~~~~~~~
+   11 | }
+   12 |
+Details: use `@[_allow_multiple_values]` attribute to allow multiple enum values. Use only when it is needed
+vlib/v/checker/tests/enum_field_value_duplicate_g.vv:15:6: error: enum value `-1` already exists
+   13 | enum FromCast {
+   14 |     a = -1
+   15 |     b = int(~u32(0))
+      |         ~~~~~~~~~~~~
+   16 | }
+   17 |
+Details: use `@[_allow_multiple_values]` attribute to allow multiple enum values. Use only when it is needed
+vlib/v/checker/tests/enum_field_value_duplicate_g.vv:21:2: error: enum value `0` already exists
+   19 |     a
+   20 |     b = ~u32(0)
+   21 |     c
+      |     ^
+   22 | }
+   23 |
+Details: use `@[_allow_multiple_values]` attribute to allow multiple enum values. Use only when it is needed
+vlib/v/checker/tests/enum_field_value_duplicate_g.vv:26:6: error: enum value `0` already exists
+   24 | enum Wrapped {
+   25 |     a
+   26 |     b = ~u8(0) + 1
+      |         ~~~~~~~~~~
+   27 | }
+   28 |
+Details: use `@[_allow_multiple_values]` attribute to allow multiple enum values. Use only when it is needed

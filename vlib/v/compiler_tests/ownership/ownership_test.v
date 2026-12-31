@@ -7830,6 +7830,75 @@ fn main() {
 	assert run.output.trim_space() == "['absabsabs', 'modmodmod']", run.output
 }
 
+fn test_autofree_interface_str_borrows_header() {
+	name := 'autofree_interface_str_header'
+	result := run_autofree_check(ownership_compiler, name, "
+interface Shape {
+	str() string
+}
+
+struct Square {
+	side int
+}
+
+fn (s Square) str() string {
+	return if s.side == 2 { 'square' } else { 'other' }
+}
+
+fn describe(shape Shape) string {
+	n := shape.str()
+	return n
+}
+
+fn main() {
+	println(describe(Square{2}))
+}
+")
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c'))!
+	body := generated_fn_body(generated, 'main__describe(Shape shape) {')
+	assert !body.contains('memdup('), body
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'square', run.output
+}
+
+fn test_autofree_keeps_fresh_row_buffers() {
+	name := 'autofree_fresh_row_buffers'
+	result := run_autofree_check(ownership_compiler, name, '
+fn fresh_rows(n int) {
+	mut rows := [][]rune{len: 2, init: []rune{cap: n + index}}
+	assert rows[0].cap == n
+	assert rows[1].cap == n + 1
+	rows[0] << rune(65)
+	assert rows[0].len == 1
+	assert rows[1].len == 0
+	assert rows[0].data != rows[1].data
+}
+
+fn copied_rows(n int) {
+	source := [n, 2]
+	mut copies := [][]int{len: 2, init: source}
+	copies[0][0] = 7
+	assert copies[1][0] == 1
+	assert source[0] == n
+}
+
+fn main() {
+	fresh_rows(8)
+	copied_rows(1)
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c'))!
+	body := generated_fn_body(generated, 'main__fresh_rows(i64 n) {')
+	assert !body.contains('array__clone('), body
+	entry := generated_fn_body(generated, 'main__copied_rows(i64 n) {')
+	assert entry.count('array__clone(') == 1, entry
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+}
+
 fn test_autofree_frees_locals_read_for_their_length() {
 	v_bin := ownership_compiler
 	name := 'autofree_local_length_reads'

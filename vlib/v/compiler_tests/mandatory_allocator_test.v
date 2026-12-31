@@ -36,9 +36,8 @@ fn test_mandatory_allocator_contracts_in_build_and_check() {
 fn main() { if sum(5) != 15 { panic("wrong sum") } }
 '
 		},
-		// Check the valid forwarding forms together.
 		MandatoryAllocatorCase{
-			name:     'allocator_forwarding'
+			name:     'allocator_forwarding_and_dead_branches'
 			accepted: true
 			source:   'import arena
 
@@ -116,6 +115,19 @@ fn (w Writer) count(values ...int) int { assert allocator.is_current(); return w
 @[allocator]
 fn variadic_method_forwarding(w Writer) int { return w.count(1, 2) }
 
+// Neither specialization should make the allocator-dependent leaf reachable.
+@[allocator]
+fn dead_leaf() int { return [1].len }
+fn choose[T](value T) int {
+	$if T is int { return 0 } $else { return dead_leaf() }
+}
+fn choose_spawn[T](value T) int {
+	$if T is int { return 0 } $else {
+		task := spawn dead_leaf()
+		return task.wait()
+	}
+}
+
 fn main() {
 	if outer(arena.heap_allocator(), 7) != 2 { panic("wrong count") }
 	if generic_outer[int](arena.heap_allocator(), 7) != 1 { panic("wrong count") }
@@ -128,26 +140,6 @@ fn main() {
 	comptime_field_body_forwarding(arena.heap_allocator())
 	if variadic_forwarding(arena.heap_allocator()) != 1 { panic("wrong count") }
 	if variadic_method_forwarding(arena.heap_allocator(), Writer{base: 1}) != 3 { panic("wrong count") }
-}
-'
-		},
-		// Neither specialization should make the allocator-dependent leaf reachable.
-		MandatoryAllocatorCase{
-			name:     'dead_generic_branches'
-			accepted: true
-			source:   'import arena
-@[allocator]
-fn leaf() int { return [1].len }
-fn choose[T](value T) int {
-	$if T is int { return 0 } $else { return leaf() }
-}
-fn choose_spawn[T](value T) int {
-	$if T is int { return 0 } $else {
-		task := spawn leaf()
-		return task.wait()
-	}
-}
-fn main() {
 	_ = choose[int](1)
 	_ = choose_spawn[int](1)
 }
@@ -333,6 +325,7 @@ fn main() { _ = leaf(arena.heap_allocator()) }
 		},
 		MandatoryAllocatorCase{
 			name:     'annotated_main'
+			batch:    .declarations
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -434,17 +427,25 @@ fn run_allocator_contract(source string, output string, strict bool, check bool,
 
 fn check_allocator_rejections(root string, batch AllocatorBatch, cases []MandatoryAllocatorCase) ! {
 	project := os.join_path(root, batch.str())
+	os.mkdir(project)!
 	strict := cases[0].strict
 	assert cases.all(!it.accepted && it.strict == strict)
 	mut imports := []string{cap: cases.len}
-	for i, case in cases {
-		module_name := 'fixture_${i}'
+	mut entry_point := '\nfn main() {}\n'
+	for case in cases {
+		// The annotated entry point must stay in module main.
+		if case.name == 'annotated_main' {
+			os.write_file(os.join_path(project, '${case.name}.v'), case.source)!
+			entry_point = ''
+			continue
+		}
+		module_name := 'fixture_${imports.len}'
 		dir := os.join_path(project, module_name)
 		os.mkdir_all(dir)!
 		os.write_file(os.join_path(dir, '${case.name}.v'), 'module ${module_name}\n\n' + case.source)!
 		imports << 'import ${module_name} as _'
 	}
-	os.write_file(os.join_path(project, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
+	os.write_file(os.join_path(project, 'main.v'), 'module main\n\n${imports.join('\n')}\n${entry_point}')!
 	for check in [true, false] {
 		result := run_allocator_contract(project, '${project}.c', strict, check, '-nocolor')
 		assert result.exit_code != 0, '${batch}, check=${check}: expected rejection'

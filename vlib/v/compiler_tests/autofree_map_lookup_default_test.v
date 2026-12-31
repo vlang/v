@@ -1,6 +1,6 @@
 // vtest ownership
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_map_struct_lookup_defaults_do_not_leak() {
 	check_lookup('map_lookup_default', [[]string{}, ['-autofree', '-d', 'release_copies']])!
@@ -74,7 +74,7 @@ fn main() {
 	assert declared_where_read
 }
 
-const autofree_lookup_root = os.join_path(os.vtmp_dir(), 'autofree_map_lookup_${tempname.unique_token()}')
+const autofree_lookup_root = testdir.create('autofree_map_lookup') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(autofree_lookup_root) or {}
@@ -84,7 +84,6 @@ fn testsuite_end() {
 fn check_autofree_lookup(fixture string) ! {
 	source := os.join_path(autofree_lookup_root, 'main.c.v')
 	if !os.is_file(source) {
-		os.mkdir_all(autofree_lookup_root)!
 		data := os.join_path(@VMODROOT, 'vlib/v/compiler_tests/testdata')
 		pointer := os.read_file(os.join_path(data, 'map_pointer_fallback.vv'))!
 		entry := os.read_file(os.join_path(data, 'map_entry_move.vv'))!
@@ -103,8 +102,7 @@ fn main() {
 }
 
 fn check_lookup(fixture string, modes [][]string) ! {
-	root := os.join_path(os.vtmp_dir(), '${fixture}_${tempname.unique_token()}')
-	os.mkdir_all(root)!
+	root := testdir.create(fixture)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
 	os.cp(os.join_path(@VMODROOT, 'vlib/v/compiler_tests/testdata/${fixture}.vv'),

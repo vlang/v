@@ -28,18 +28,43 @@ connection, including `read`, `write`, timeout changes, and `close`/`shutdown`. 
 with both the default Mbed TLS backend and OpenSSL (`-d use_openssl`): one thread reading
 while another writes to the same connection is unsupported.
 
-A mutex around individual calls prevents overlapping TLS operations, but a blocking read
-can then prevent a writer from making progress. It does not by itself provide independent
-reader and writer threads. TLS reads can need to write, writes can need to read, and the
-TLS engine may already have buffered data that socket readiness checks cannot see.
-A full duplex adapter must also preserve backend retry rules, enforce deadlines, handle
-fatal errors, and coordinate shutdown before releasing the connection. `net.ssl` currently
-does not provide such a public adapter.
+For independent reader and writer threads, call `d := ssl.new_duplex_conn(mut conn)!`
+after a successful handshake and only if all prior writes completed successfully.
+If a raw write fails or times out, close the connection. The adapter rejects connections with
+uncertain write delivery. A timeout between records can look like a successful shorter write.
 
-Keep a connected `SSLConn` at a stable address: do not copy it after a handshake, because
-backend callbacks can retain pointers into the connection. Stop all users of a connection
-before closing it or releasing its storage. After a failed write, bytes may already have
-reached the peer; blindly replaying the buffer can duplicate application data.
+Set timeouts and read deadlines first. The adapter takes
+exclusive access to the original connection by reference. Keep it at a stable address
+and use only the returned pointer for I/O and cleanup. Keep the accepting listener and
+any borrowed TCP connection alive until the adapter has closed. The TCP owner still
+closes a borrowed socket. If construction fails, the caller retains the connection.
+
+One thread can call `d.read(mut buf)!` while another calls `d.write(data)!`. Keep each
+buffer valid and exclusive until its call returns. The adapter serializes TLS operations,
+checks for buffered data before waiting, and releases its mutex during socket waits.
+An idle read allows writes to proceed, and a write that waits for a slow peer allows reads
+to proceed. A peer can stop reading for any length of time: only the write timeout ends the
+write. Two peers that both have full send buffers make progress as soon as either one reads.
+
+Sometimes a read must send protocol data itself, for example an alert. If the socket is full
+at that point, a new write waits until the read has sent it. Only the timeouts limit
+that wait.
+
+With OpenSSL, the connection fails with an error if the peer requests a TLS 1.3 key update
+and then sends another handshake message while the same record of a write is still stalled.
+
+- A peer's `close_notify` produces `io.Eof`. Transport EOF without the alert produces
+  a truncation error. Fatal errors stop further I/O in both directions.
+- After the peer's `close_notify`, writes fail too, including a write in progress. TLS 1.3
+  half-closed connections are not supported.
+- An idle read timeout allows a later read, also while a write is stalled. A timeout while
+  a read flushes protocol data, or while writing, is terminal. Timeout errors
+  carry `net.err_timed_out_code`.
+- A successful write returns the full length. Failed writes report uncertain delivery.
+  Replaying the buffer can duplicate data at the peer.
+- Call `d.close()!` even after errors. It can cancel outstanding operations and is
+  idempotent. It attempts a nonblocking shutdown alert when safe and releases owned
+  resources without waiting for a reply. Join both threads before releasing their storage.
 
 See the backend documentation on [Mbed TLS thread safety][mbedtls-threads] and
 [OpenSSL thread safety][openssl-threads].

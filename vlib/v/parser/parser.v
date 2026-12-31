@@ -5822,13 +5822,9 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
 	}
 	source_id := p.control_header_expr(.lowest)
 	source := p.a.nodes[int(source_id)]
-	is_string_source := source.kind == .call
 	mut kind := 'fields'
 	mut base_id := p.type_expr_name(source_id)
-	if is_string_source {
-		kind = 'strings'
-		base_id = 0
-	} else if source.kind == .selector && source.children_count == 1 {
+	if source.kind == .selector && source.children_count == 1 {
 		kind = source.value
 		base_id = p.type_expr_name(p.a.child(&source, 0))
 		if kind !in ['methods', 'fields', 'values', 'variants', 'attributes', 'params']
@@ -5837,7 +5833,15 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
 				source.pos.end - kind.len, source.pos.end)
 		}
 	}
-	if !is_string_source {
+	// A source without a name is a call on a string or an expression that `$for` cannot iterate,
+	// such as an array literal. The checker reads its nodes to tell them apart.
+	is_string_source := !p.comptime_for_source_has_name(source_id)
+	if is_string_source {
+		kind = 'strings'
+		base_id = 0
+	} else {
+		// The array types in the name of the source, as in `Box[[]int].fields`, are not values.
+		p.discard_generic_type_array_init_warnings(source.pos)
 		// Metadata headers are stored as spelling IDs; orphan selectors can otherwise
 		// look like unresolved method values to whole-AST runtime helper scans.
 		p.discard_comptime_branch(source_id)
@@ -5870,6 +5874,19 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
 		children_count: flat.child_count(children.len)
 		pos:            p.span_to(dollar_start)
 	})
+}
+
+// comptime_for_source_has_name reports whether a `$for` source starts with the name of a type or
+// a value, as `T.fields`, `field.typ.variants` and `[]int` do.
+fn (p &Parser) comptime_for_source_has_name(id flat.NodeId) bool {
+	mut root_id := id
+	mut root := p.a.node(root_id)
+	for root.kind == .selector && root.children_count == 1 {
+		root_id = p.a.child(root, 0)
+		root = p.a.node(root_id)
+	}
+	// Only the dynamic `value.$(name)` is still a selector here.
+	return root.kind != .selector && p.type_expr_name(root_id) != 0
 }
 
 fn (mut p Parser) parse_top_level_comptime_if() flat.NodeId {
@@ -21109,7 +21126,13 @@ fn (p &Parser) type_expr_name_bytes(id flat.NodeId) string {
 			if node.value_text().len == 0 {
 				return ''
 			}
-			return '[]${p.resolve_local_type_name(node.value_text())}'
+			name := p.resolve_local_type_name(node.value_text())
+			// A fixed array stores its whole type, a dynamic array only the type of its elements.
+			return if node.typ == node.source_value_id() { name } else { '[]${name}' }
+		}
+		.map_init {
+			// A literal without a type, as `{'a': 1}`, has no name.
+			return p.resolve_local_type_name(node.value_text())
 		}
 		.prefix {
 			if node.children_count == 0 {

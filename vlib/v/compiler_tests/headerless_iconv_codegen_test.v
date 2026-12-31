@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // C headers are authoritative since V3 stopped scanning them: the system include
 // is kept, and the V declarations of its functions do not emit C prototypes.
@@ -7,8 +7,7 @@ fn test_iconv_system_include_is_kept_and_its_functions_are_not_redeclared() {
 	$if windows {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v_headerless_iconv_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_headerless_iconv')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'v_headerless_iconv.v')
 	out := os.join_path(root, 'v_headerless_iconv')

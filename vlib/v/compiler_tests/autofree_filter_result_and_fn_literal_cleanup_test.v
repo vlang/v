@@ -1,6 +1,5 @@
-import arrays.parallel
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const autofree_modes = [['-no-parallel'], []string{}]
 
@@ -187,7 +186,7 @@ fn main() {
 	assert bad.output.contains('has no `clone()` method'), bad.output
 }
 
-const autofree_cleanup_root = os.join_path(os.vtmp_dir(), 'autofree_cleanup_cases_${tempname.unique_token()}')
+const autofree_cleanup_root = testdir.create('autofree_cleanup_cases') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(autofree_cleanup_root) or {}
@@ -196,21 +195,24 @@ fn testsuite_end() {
 fn run_autofree_cleanup_case(case_name string) ![]os.Result {
 	source := os.join_path(autofree_cleanup_root, 'main.v')
 	if !os.is_file(source) {
-		os.mkdir_all(autofree_cleanup_root)!
 		cases := autofree_fn_literal_cleanup_source + autofree_array_append_branch_source +
 			autofree_filter_result_source + autofree_filter_elements_source
 		os.write_file(source, cases)!
 	}
 	// Share a build per mode, but keep free traces and clone counters process-local.
-	return parallel.amap(autofree_modes, fn [source, case_name] (mode []string) os.Result {
+	mut jobs := []thread os.Result{cap: autofree_modes.len}
+	for mode in autofree_modes {
 		name := if mode.len > 0 { 'serial' } else { 'parallel' }
 		output := os.join_path(autofree_cleanup_root, name + $if windows { '.exe' } $else { '' })
-		if os.is_file(output) {
-			return os.exec([output, case_name])
+		command := if os.is_file(output) {
+			[output, case_name]
+		} else {
+			[@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none', '-no-memory-limit',
+				'-d', 'trace_free', ...mode, '-o', output, 'run', source, case_name]
 		}
-		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			'-no-memory-limit', '-d', 'trace_free', ...mode, '-o', output, 'run', source, case_name])
-	}, workers: 2)
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 const autofree_array_append_branch_source = '
@@ -619,8 +621,8 @@ fn test_autofree_preserves_literal_cleanup_identity() {
 			'string':          1
 			'retainedcapture': 2
 			'early':           3
-			'error':           3
-			'namederror':      3
+			'error':           4
+			'namederror':      4
 			'loops':           6
 			'nested':          3
 			'borrowed':        2

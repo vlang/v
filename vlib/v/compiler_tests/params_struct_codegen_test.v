@@ -1,7 +1,7 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-const params_struct_root = os.join_path(os.vtmp_dir(), 'v_params_struct_${tempname.unique_token()}')
+const params_struct_root = testdir.create('v_params_struct') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(params_struct_root) or {}

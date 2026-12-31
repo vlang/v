@@ -564,16 +564,19 @@ fn get_option_payload[T](val ?T) T {
 	return val or { T{} }
 }
 
-fn put_encoded_field(mut fields map[string]Any, key string, value Any) {
-	match value {
-		DateTime, Date, Time {
-			if value.str() == '' {
-				return
-			}
-		}
-		else {}
+// is_empty_temporal returns whether `value` is a date or time without text,
+// which has no TOML representation.
+fn is_empty_temporal(value Any) bool {
+	return match value {
+		DateTime, Date, Time { value.str() == '' }
+		else { false }
 	}
-	fields[key] = value
+}
+
+fn put_encoded_field(mut fields map[string]Any, key string, value Any) {
+	if !is_empty_temporal(value) {
+		fields[key] = value
+	}
 }
 
 fn encode_struct[T](typ T) map[string]Any {
@@ -668,13 +671,16 @@ fn to_any[T](value T) Any {
 	} $else $if T is $array {
 		mut arr := []Any{cap: value.len}
 		for v in value {
-			arr << to_any(v)
+			element := to_any(v)
+			if !is_empty_temporal(element) {
+				arr << element
+			}
 		}
 		return arr
 	} $else $if T is $map {
 		mut mmap := map[string]Any{}
 		for key, val in value {
-			mmap['${key}'] = to_any(val)
+			put_encoded_field(mut mmap, '${key}', to_any(val))
 		}
 		return mmap
 	} $else {
@@ -760,7 +766,7 @@ pub fn parse_text(text string) !Doc {
 }
 
 // parse_dotted_key converts `key` string to an array of strings.
-// parse_dotted_key preserves strings delimited by both `"` and `'`.
+// parse_dotted_key preserves strings delimited by both `"` and `'`, including empty ones.
 pub fn parse_dotted_key(key string) ![]string {
 	parts := parse_key_parts(key) or { return error('${@FN}: ${err}') }
 	return parts.map(it.name)
@@ -784,9 +790,8 @@ fn parse_key_parts(key string) ![]KeyPart {
 			}
 			in_string = !in_string
 			if !in_string {
-				if buf != '' && buf != ' ' {
-					out << KeyPart{ name: buf, quoted: true }
-				}
+				// Quoted names are kept as they are: `""` and `" "` are valid TOML keys.
+				out << KeyPart{ name: buf, quoted: true }
 				buf = ''
 				delim = ` `
 			}
@@ -895,7 +900,7 @@ fn (d &Doc) value_(value ast.Value, key []KeyPart) Any {
 	}
 	name_len, indices := parse_array_key(key[0]) or { return null }
 	mut ast_value := value
-	if name_len > 0 {
+	if name_len > 0 || key[0].quoted {
 		if value is map[string]ast.Value {
 			ast_value = value[key[0].name[..name_len]] or { return null }
 		} else {

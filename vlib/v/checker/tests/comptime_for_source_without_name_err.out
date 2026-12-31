@@ -1,0 +1,35 @@
+vlib/v/checker/tests/comptime_for_source_without_name_err.vv:8:15: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
+    6 | 
+    7 | fn main() {
+    8 |     $for name in ['a', 'b'] {
+      |                  ~~~~~~~~~~
+    9 |         println(name)
+   10 |     }
+vlib/v/checker/tests/comptime_for_source_without_name_err.vv:11:15: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
+    9 |         println(name)
+   10 |     }
+   11 |     $for name in 'a b' {
+      |                  ~~~~~
+   12 |         println(name)
+   13 |     }
+vlib/v/checker/tests/comptime_for_source_without_name_err.vv:15:18: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
+   13 |     }
+   14 |     $for field in Point.fields {
+   15 |         $for number in [1, 2] {
+      |                        ~~~~~~
+   16 |             println('${field.name} ${number}')
+   17 |         }
+vlib/v/checker/tests/comptime_for_source_without_name_err.vv:19:15: error: $for expects a type name or variable name to be used here, but names is not a type or variable name
+   17 |         }
+   18 |     }
+   19 |     $for name in names {
+      |                  ~~~~~
+   20 |         println(name)
+   21 |     }
+vlib/v/checker/tests/comptime_for_source_without_name_err.vv:22:17: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
+   20 |         println(name)
+   21 |     }
+   22 |     $for number in 0 .. 3 {
+      |                    ~~~~~~
+   23 |         println(number)
+   24 |     }

@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_imported_sum_map_assignment_wraps_concrete_struct_value() {
-	root := os.join_path(os.vtmp_dir(), 'v_imported_sum_map_project_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_imported_sum_map_project')!
 	defer { os.rmdir_all(root) or {} }
 	os.mkdir(os.join_path(root, 'store'))!
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'imported_sum_map' }\n") or {
