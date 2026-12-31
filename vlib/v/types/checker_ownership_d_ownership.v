@@ -4367,6 +4367,89 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	st.owned_var_types.delete(name)
 }
 
+// ownership_code_frees_element reports whether the code `id` can free the element `source`, such
+// as `x.items[key]`: it assigns to `x`, `x.items` or an element of it, or removes elements.
+fn (tc &TypeChecker) ownership_code_frees_element(id flat.NodeId, source flat.NodeId) bool {
+	if !tc.valid_node_id(id) || tc.a.node(source).kind != .index {
+		return false
+	}
+	container := tc.a.child(tc.a.node(source), 0)
+	node := tc.a.node(id)
+	if node.kind in [.assign, .selector_assign, .index_assign] && node.op == .assign {
+		for i := 0; i < node.children_count; i += 2 {
+			mut target := tc.ownership_unwrap_expr(tc.a.child(node, i))
+			if tc.a.node(target).kind == .index {
+				target = tc.a.child(tc.a.node(target), 0)
+			}
+			if tc.ownership_path_contains(target, container) {
+				return true
+			}
+		}
+	}
+	if node.kind == .call && node.children_count > 0 {
+		callee := tc.a.child_node(node, 0)
+		if callee.kind == .selector && callee.children_count > 0
+			&& callee.value in ['clear', 'delete', 'delete_last', 'delete_many', 'drop', 'free', 'pop', 'pop_left', 'trim']
+			&& tc.ownership_path_contains(tc.a.child(callee, 0), container) {
+			return true
+		}
+		if tc.ownership_call_can_replace_field(id, container) {
+			return true
+		}
+	}
+	return tc.a.children_of(node).any(tc.ownership_code_frees_element(it, source))
+}
+
+// ownership_call_can_replace_field reports whether the call `id` gets the owner of the field
+// `field` as `mut`, such as `x` for `x.items`, and some code replaces a field with this name.
+fn (tc &TypeChecker) ownership_call_can_replace_field(id flat.NodeId, field flat.NodeId) bool {
+	clean_field := tc.ownership_unwrap_expr(field)
+	if tc.a.node(clean_field).kind != .selector
+		|| !tc.ownership.replaced_fields[tc.a.node(clean_field).value] {
+		return false
+	}
+	node := tc.a.node(id)
+	callee := tc.a.child_node(node, 0)
+	if callee.kind == .selector && callee.children_count > 0
+		&& tc.ownership_path_contains(tc.a.child(callee, 0), clean_field) {
+		// The body can come before the check of its calls, so this uses the declared type.
+		receiver := unwrap_pointer(tc.resolve_type(tc.a.child(callee, 0)))
+		if tc.ownership_call_param_is_mut('${receiver.name()}.${callee.value}', 0) {
+			return true
+		}
+	}
+	for i in 1 .. node.children_count {
+		if tc.a.child_node(node, i).is_mut
+			&& tc.ownership_path_contains(tc.a.child(node, i), clean_field) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_path_contains reports whether the path `inner`, such as `x.items`, is the path `outer`
+// or a field of it.
+fn (tc &TypeChecker) ownership_path_contains(outer flat.NodeId, inner flat.NodeId) bool {
+	a := tc.ownership_unwrap_expr(outer)
+	b := tc.ownership_unwrap_expr(inner)
+	if !tc.valid_node_id(a) || !tc.valid_node_id(b) {
+		return false
+	}
+	x := tc.a.node(a)
+	y := tc.a.node(b)
+	if x.kind == .ident && y.kind == .ident {
+		return x.value == y.value
+	}
+	if y.kind !in [.selector, .index] || y.children_count == 0 {
+		return false
+	}
+	if x.kind == .selector && y.kind == .selector && x.value == y.value && x.children_count > 0
+		&& tc.ownership_path_contains(tc.a.child(x, 0), tc.a.child(y, 0)) {
+		return true
+	}
+	return tc.ownership_path_contains(a, tc.a.child(y, 0))
+}
+
 // ownership_copy_changed_guard handles a guard `if mut v := x.field {` with a block that replaces
 // a part of `v`, itself or in a function that gets it as `mut`. That frees the previous part, such
 // as the string of `v.name = s`, but `x.field` still has it. So `v` is a copy, which the block
@@ -4393,8 +4476,7 @@ fn (mut tc TypeChecker) ownership_copy_changed_guard(name string, source_id flat
 	guard := tc.a.node(guard_id)
 	branch_id := tc.direct_parent_id(guard_id)
 	branch := tc.a.node(branch_id)
-	if guard.kind != .decl_assign || guard.children_count != 2 || !tc.a.child_node(guard, 0).is_mut
-		|| branch.kind != .if_expr || branch.children_count < 2
+	if guard.kind != .decl_assign || guard.children_count != 2 || branch.kind != .if_expr || branch.children_count < 2
 		|| !tc.ownership_type_requires_destruction(typ) {
 		return false
 	}
@@ -4403,6 +4485,15 @@ fn (mut tc TypeChecker) ownership_copy_changed_guard(name string, source_id flat
 		return false
 	}
 	body := tc.a.child(branch, 1)
+	// `if v := x.items[key] {` copies the value if the block replaces or removes elements.
+	if tc.ownership_code_frees_element(body, clean_id)
+		&& tc.ownership_autofree_value_can_be_copied(clean_id, typ) {
+		mut st := tc.ownership_state()
+		st.borrowed_projection_actions[int(source_id)] = .clone_value
+		st.borrowed_projection_actions[int(clean_id)] = .clone_value
+		return true
+	}
+	if !tc.a.child_node(guard, 0).is_mut { return false }
 	parts := tc.ownership_replaced_parts([body], name, typ)
 	mut uses := GuardUses{
 		var:     GuardPart{
