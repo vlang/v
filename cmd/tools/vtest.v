@@ -116,6 +116,9 @@ fn main() {
 	// Overlapping arguments (`v test dir dir/sub`) name a file more than once. Run it once:
 	// a batch with the same file twice does not even compile.
 	ts.files = unique_test_files(ts.files)
+	// `--changed` and `--cache` both need the same dependency cone per test
+	// file, so compute and cache it once for the whole session.
+	mut cones := testing.new_cone_cache(ts.vexe, session_args)
 	if changed {
 		changed_files := testing.changed_files(changed_base) or {
 			eprintln('--changed: ${err}')
@@ -127,7 +130,7 @@ fn main() {
 			ts.discard()
 			return
 		}
-		ts.files = testing.filter_changed_files(ts.files, changed_files, ts.vexe, session_args)
+		ts.files = cones.filter_changed(ts.files, changed_files)
 		if ts.files.len == 0 {
 			eprintln('No test files depend on the ${changed_files.len} changed file(s).')
 			ts.discard()
@@ -154,7 +157,7 @@ fn main() {
 				selected << file
 				continue
 			}
-			cone := testing.dependency_files(ts.vexe, session_args, file) or {
+			cone := cones.cone_for(file) or {
 				selected << file
 				continue
 			}

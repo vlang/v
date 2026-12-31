@@ -80,18 +80,92 @@ pub fn dependency_files(vexe string, vargs []string, test_file string) ![]string
 	return files
 }
 
+// ConeLookup supplies the dependency cone of one test file.
+pub interface ConeLookup {
+mut:
+	cone_for(file string) ![]string
+}
+
+struct ConeResult {
+	files []string
+	err   string
+}
+
+// ConeCache computes each test file's dependency cone at most once, so that
+// affected-test selection and verdict caching share one `-print-v-files` call.
+// A failed cone is cached too: selection keeps the test (fail open), while the
+// verdict cache cannot reuse or store a pass for it (fail closed).
+pub struct ConeCache {
+	vexe  string
+	vargs []string
+	// cone_fn overrides dependency_files when injecting cones in tests.
+	cone_fn fn (string) ![]string = unsafe { nil }
+mut:
+	cones map[string]ConeResult
+}
+
+// new_cone_cache returns a cone cache backed by `vexe` and `vargs`.
+pub fn new_cone_cache(vexe string, vargs []string) ConeCache {
+	return ConeCache{
+		vexe:  vexe
+		vargs: vargs
+	}
+}
+
+pub fn (mut c ConeCache) cone_for(file string) ![]string {
+	key := path_key(file)
+	if cached := c.cones[key] {
+		if cached.err != '' {
+			return error(cached.err)
+		}
+		return cached.files
+	}
+	files := if isnil(c.cone_fn) {
+		dependency_files(c.vexe, c.vargs, file) or {
+			c.cones[key] = ConeResult{ err: err.msg() }
+			return error(err.msg())
+		}
+	} else {
+		c.cone_fn(file) or {
+			c.cones[key] = ConeResult{ err: err.msg() }
+			return error(err.msg())
+		}
+	}
+	c.cones[key] = ConeResult{ files: files }
+	return files
+}
+
+// filter_changed keeps tests whose dependency cone, or the test file itself,
+// intersects `changed`, reusing cones already cached.
+pub fn (mut c ConeCache) filter_changed(files []string, changed []string) []string {
+	return filter_changed_files_lookup(files, changed, &c)
+}
+
 // filter_changed_files keeps the test files whose dependency cone, or the test
 // file itself, intersects `changed`. A cone that cannot be computed keeps the
 // test: selection must fail open, never silently skip coverage.
 pub fn filter_changed_files(files []string, changed []string, vexe string, vargs []string) []string {
-	return filter_changed_files_with(files, changed, fn [vexe, vargs] (file string) ![]string {
-		return dependency_files(vexe, vargs, file)
-	})
+	mut cache := new_cone_cache(vexe, vargs)
+	return cache.filter_changed(files, changed)
+}
+
+struct ClosureConeLookup {
+	cone_fn fn (string) ![]string = unsafe { nil }
+}
+
+fn (mut l ClosureConeLookup) cone_for(file string) ![]string {
+	return l.cone_fn(file)
 }
 
 // filter_changed_files_with is filter_changed_files with an injectable cone
 // function, so selection logic is testable without invoking the compiler.
 pub fn filter_changed_files_with(files []string, changed []string, cone fn (string) ![]string) []string {
+	mut lookup := ClosureConeLookup{ cone_fn: cone }
+	return filter_changed_files_lookup(files, changed, &lookup)
+}
+
+fn filter_changed_files_lookup(files []string, changed []string,
+	lookup &ConeLookup) []string {
 	if changed.len == 0 {
 		return files
 	}
@@ -113,7 +187,7 @@ pub fn filter_changed_files_with(files []string, changed []string, cone fn (stri
 			selected << file
 			continue
 		}
-		deps := cone(file) or {
+		deps := lookup.cone_for(file) or {
 			selected << file
 			continue
 		}
