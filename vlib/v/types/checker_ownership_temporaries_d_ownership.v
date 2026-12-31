@@ -330,10 +330,67 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 			tc.ownership.borrowed_projection_actions[id] = .clone_value
 		}
 	}
+	tc.ownership_prepare_heap_literals()
 	tc.ownership_prepare_sum_results()
 	tc.ownership.temporaries_ready = true
 	tc.ownership_prepare_field_drops()
 	tc.ownership_prepare_swaps(swap_candidates)
+}
+
+// ownership_prepare_heap_literals copies the recorded parts of each `&T{...}` that can outlive the
+// locals it reads. A literal that a callee or a local only borrows shares them.
+fn (mut tc TypeChecker) ownership_prepare_heap_literals() {
+	mut kept := map[int]bool{}
+	for id, literal in tc.ownership.heap_literal_parts {
+		if literal !in kept {
+			kept[literal] = !tc.ownership_heap_literal_is_borrowed(flat.NodeId(literal))
+		}
+		if kept[literal] {
+			tc.ownership.borrowed_projection_actions[id] = .clone_value
+		}
+	}
+}
+
+// ownership_heap_literal_is_borrowed is true if the only user of `&T{...}` is a call or a local
+// that does not keep it.
+fn (tc &TypeChecker) ownership_heap_literal_is_borrowed(literal flat.NodeId) bool {
+	typ := tc.resolve_type(literal)
+	mut value_id := tc.direct_parent_id(literal)
+	mut parent_id := tc.direct_parent_id(value_id)
+	for tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .paren {
+		value_id = parent_id
+		parent_id = tc.direct_parent_id(parent_id)
+	}
+	if !tc.valid_node_id(parent_id) { return false }
+	parent := tc.a.node(parent_id)
+	if parent.kind == .decl_assign && parent.children_count == 2 {
+		local := tc.a.child_node(parent, 0)
+		decl := tc.diagnostic_enclosing_fn(parent_id)
+		return local.kind == .ident && tc.valid_node_id(decl)
+			&& tc.ownership_local_reference_does_not_escape(decl, parent_id, local.value, typ, OwnershipBorrowWalk{
+				reference: true
+			})
+	}
+	if parent.kind != .call || parent.children_count < 2 { return false }
+	name := tc.resolved_call_name(parent_id) or { return false }
+	decl := tc.visible_mutation_fn_decl(name, '') or { return false }
+	params := tc.fn_param_types[name] or { return false }
+	// The receiver of a method is its first parameter.
+	mut param_idx := if tc.a.child_node(parent, 0).kind == .selector && name.contains('.')
+		&& tc.fn_has_receiver_param(*tc.a.node(flat.NodeId(decl.idx))) {
+		1
+	} else {
+		0
+	}
+	for i in 1 .. parent.children_count {
+		if tc.a.child(parent, i) == value_id {
+			return param_idx < params.len && unalias_type(params[param_idx]) is Pointer
+				&& tc.ownership_decl_parameter_does_not_escape(flat.NodeId(decl.idx), param_idx,
+					typ, OwnershipBorrowWalk{})
+		}
+		param_idx++
+	}
+	return false
 }
 
 fn (tc &TypeChecker) ownership_checked_param_is_read(arg OwnershipCheckedArg) bool {

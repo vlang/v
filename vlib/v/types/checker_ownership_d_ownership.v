@@ -416,6 +416,9 @@ mut:
 	// and per string in a named argument, the declaration and the index of the parameter that
 	// ownership_prepare_temporaries checks.
 	autofree_checked_args map[int]OwnershipCheckedArg
+	// heap_literal_parts holds the fields of a local that a `&T{...}` literal reads, with the node
+	// of the literal. They are copied if the literal can outlive the local.
+	heap_literal_parts map[int]int
 	// autofree_sum_results records the locals that ownership_prepare_sum_results checks.
 	autofree_sum_results map[int]OwnershipSumResult
 	// literal_sharing_args holds the string locals and parameters that are copied because a call
@@ -672,6 +675,7 @@ fn new_ownership_state() &OwnershipState {
 		borrowed_projection_actions:      map[int]OwnershipBorrowedProjectionAction{}
 		copied_guard_parts:               map[int]string{}
 		autofree_checked_args:            map[int]OwnershipCheckedArg{}
+		heap_literal_parts:               map[int]int{}
 		autofree_sum_results:             map[int]OwnershipSumResult{}
 		literal_sharing_args:             map[int]bool{}
 		shared_string_captures:           map[int]bool{}
@@ -878,6 +882,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		borrowed_projection_actions:      map[int]OwnershipBorrowedProjectionAction{}
 		copied_guard_parts:               map[int]string{}
 		autofree_checked_args:            map[int]OwnershipCheckedArg{}
+		heap_literal_parts:               map[int]int{}
 		autofree_sum_results:             map[int]OwnershipSumResult{}
 		literal_sharing_args:             map[int]bool{}
 		shared_string_captures:           map[int]bool{}
@@ -1188,6 +1193,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.borrowed_projection_actions = src.borrowed_projection_actions.clone()
 	result.copied_guard_parts = src.copied_guard_parts.clone()
 	result.autofree_checked_args = src.autofree_checked_args.clone()
+	result.heap_literal_parts = src.heap_literal_parts.clone()
 	result.autofree_sum_results = src.autofree_sum_results.clone()
 	result.literal_sharing_args = src.literal_sharing_args.clone()
 	result.shared_string_captures = src.shared_string_captures.clone()
@@ -1754,6 +1760,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	}
 	for id, arg in src.autofree_checked_args {
 		dst.autofree_checked_args[id] = arg
+	}
+	for id, literal in src.heap_literal_parts {
+		dst.heap_literal_parts[id] = literal
 	}
 	for id, sum_result in src.autofree_sum_results {
 		dst.autofree_sum_results[id] = sum_result
@@ -21923,6 +21932,10 @@ fn (mut tc TypeChecker) ownership_mark_return_aggregate_literal_descendants(fn_n
 				}
 				explicit_fields[field_name] = true
 				value_id := tc.a.child(&field, 0)
+				if tc.ownership_clone_dereferenced_field_value((init_type as Struct).source_type_id(), field_name, value_id) {
+					marked = true
+					continue
+				}
 				suffix := '${base_suffix}.${field_name}'
 				if tc.ownership_mark_return_aggregate_literal_descendants(fn_name, slot_idx, suffix, value_id, pos)
 					|| tc.ownership_add_return_descendant_from_expr(fn_name, slot_idx, suffix, value_id, pos) {
@@ -28007,6 +28020,24 @@ fn (mut tc TypeChecker) ownership_clone_autofree_outer_scope_string(target_name 
 	return true
 }
 
+// ownership_clone_dereferenced_field_value copies the value of `x` in a literal `T{ field: x }` if
+// `x` is a pointer and `field` is not. V reads the value through the pointer, as `*x` does, but
+// its owner still frees it.
+fn (mut tc TypeChecker) ownership_clone_dereferenced_field_value(type_id u32, field_name string, value_id flat.NodeId) bool {
+	if !tc.autofree_mode || !tc.valid_node_id(value_id) { return false }
+	field_type := tc.struct_field_type(type_id, field_name) or { return false }
+	if unalias_type(field_type) !is Struct
+		|| unalias_type(tc.resolve_type(value_id)) !is Pointer
+		|| !tc.ownership_type_requires_destruction(field_type)
+		|| tc.ownership_borrowed_copy_missing_clone(value_id, field_type) != none {
+		return false
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(value_id)] = .clone_value
+	st.borrowed_projection_actions[int(tc.ownership_unwrap_expr(value_id))] = .clone_value
+	return true
+}
+
 // ownership_clone_heap_literal_param_fields copies each field of a by-value
 // parameter that a `&T{...}` literal takes. The heap value can live on after
 // the call (-autofree does not free it), but the caller still owns and frees
@@ -28024,8 +28055,50 @@ fn (mut tc TypeChecker) ownership_clone_heap_literal_param_fields(id flat.NodeId
 		if field.kind != .field_init || field.children_count == 0 {
 			continue
 		}
-		tc.ownership_clone_value_param_field_store('&.${field.value}', tc.a.child(field, 0))
+		value_id := tc.a.child(field, 0)
+		if tc.ownership_clone_value_param_field_store('&.${field.value}', value_id) { continue }
+		tc.ownership_note_heap_literal_part(id, value_id, false)
 	}
+}
+
+// ownership_note_heap_literal_part records `x.name` in `&T{ name: x.name }`, where `x` is a local
+// that is still freed with its fields. It does the same for the parts of a literal in a field,
+// such as `[x.name]`, where a by-value parameter also counts. ownership_prepare_heap_literals
+// copies them if the literal can outlive the local.
+fn (mut tc TypeChecker) ownership_note_heap_literal_part(literal flat.NodeId, id flat.NodeId, is_nested bool) {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) || tc.unsafe_depth > 0 || tc.ownership_cur_fn_is_manualfree() {
+		return
+	}
+	node := tc.a.nodes[int(clean_id)]
+	if node.kind in [.struct_init, .field_init, .array_literal] {
+		for i in 0 .. node.children_count {
+			tc.ownership_note_heap_literal_part(literal, tc.a.child(&node, i), true)
+		}
+		return
+	}
+	if node.kind == .ident {
+		if !is_nested || !tc.ownership_reads_visible_value_parameter(clean_id) { return }
+	} else if node.kind == .selector {
+		mut root := clean_id
+		for tc.valid_node_id(root) && tc.a.node(root).kind == .selector
+			&& tc.a.node(root).children_count > 0 {
+			root = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(root), 0))
+		}
+		if !tc.valid_node_id(root) || tc.a.node(root).kind != .ident { return }
+		name := tc.a.node(root).value
+		if !tc.name_has_local_binding(name) || tc.ident_is_global_binding(name) { return }
+	} else {
+		return
+	}
+	typ := tc.resolve_type(clean_id)
+	if !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_borrowed_copy_missing_clone(clean_id, typ) != none {
+		return
+	}
+	mut st := tc.ownership_state()
+	st.heap_literal_parts[int(id)] = int(literal)
+	st.heap_literal_parts[int(clean_id)] = int(literal)
 }
 
 // ownership_clone_heap_update_base copies the base of `&T{...p}`, where `p` is a local or a
