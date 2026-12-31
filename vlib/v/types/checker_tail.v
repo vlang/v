@@ -14091,7 +14091,12 @@ fn (tc &TypeChecker) call_value_param_is_mut(call &flat.Node, param_idx int, cal
 	callee_id := tc.a.child(call, 0)
 	raw := tc.a.node(callee_id)
 	if raw.kind == .selector {
-		return tc.selector_fn_value_param_is_mut(raw, param_idx)
+		if tc.selector_fn_value_param_is_mut(raw, param_idx) {
+			return true
+		}
+		// `module.constant(mut x)`
+		fn_type := tc.selector_const_fn_type(raw) or { return false }
+		return fn_param_is_mut(fn_type, param_idx)
 	}
 	callee := tc.unwrap_callee(callee_id)
 	match callee.kind {
@@ -14224,6 +14229,12 @@ fn (tc &TypeChecker) local_fn_param_is_mut(callee &flat.Node, param_idx int, cal
 		raw_type_id := tc.source_fn_alias_type_text_id(param.typ) or { param.typ }
 		modes := fn_diagnostic_parameter_modes_id(raw_type_id)
 		return param_idx < modes.len && modes[param_idx] == 'mut'
+	}
+	if tc.cur_scope.lookup_owner_id(callee.name_id()) == none {
+		// No local has the name, so it can be the one of a constant that holds a function.
+		const_type := tc.const_type_for_name(callee.value) or { return false }
+		fn_type := fn_type_from_type(const_type) or { return false }
+		return fn_param_is_mut(fn_type, param_idx)
 	}
 	return false
 }
