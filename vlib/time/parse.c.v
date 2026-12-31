@@ -830,13 +830,13 @@ fn parse_iso8601_time(input string) !(int, int, int, int, int, i64, bool) {
 	}
 	is_local_time := plus_min_z == `a` && count == 4
 	is_utc := plus_min_z == `Z` && count == 5 && s.index_u8(`Z`) == s.len - 1
-	if count == 7 && (s.index_any('+-') != s.len - 6 || !s[s.len - 1].is_digit()) {
-		return error_invalid_time(11, 'malformed date')
-	}
+	full_offset := count == 7 && s.len >= 6 && s.index_any('+-') == s.len - 6
+		&& s[s.len - 5].is_digit() && s[s.len - 4].is_digit() && s[s.len - 3] == `:`
+		&& s[s.len - 2].is_digit() && s[s.len - 1].is_digit()
 	// sscanf also reports six fields for a partial or malformed offset.
 	short_offset := count == 6 && s.len >= 11 && s.index_any('+-') == s.len - 3
 		&& s[s.len - 2].is_digit() && s[s.len - 1].is_digit()
-	if !(count == 7 || short_offset || is_local_time || is_utc) {
+	if !(full_offset || short_offset || is_local_time || is_utc) {
 		return error_invalid_time(11, 'malformed date')
 	}
 	if plus_min_z != `+` && plus_min_z != `-` && !is_utc && !is_local_time {

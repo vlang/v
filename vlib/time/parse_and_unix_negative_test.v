@@ -350,7 +350,7 @@ fn test_parse_iso8601_fraction_and_zone_boundaries() ! {
 		assert long.unix() == full.unix()
 		assert long.nanosecond == 123456789
 	}
-	for zone in ['Zjunk', 'ZZ', '+05:30junk', '-03:001', '+05junk'] {
+	for zone in ['Zjunk', 'ZZ', '+05:30junk', '-03:001', '+05junk', '+1:234', '+01: 2'] {
 		for base in ['2024-01-01T10:00:00', '2024-01-01T10:00:00.125'] {
 			if _ := time.parse_iso8601(base + zone) {
 				assert false, base + zone
