@@ -174,7 +174,8 @@ build defines. Use explicit input files when other build selectors are needed.
   A single-level map with integer, boolean, string or `[]int` values can use an integer alias
   as its key, as in `map[flat.NodeId]string`. The key and value can use the same integer
   alias or different ones, as in `map[flat.NodeId]ValueID`. Lookup and iteration preserve
-  each alias for method calls.
+  each alias for method calls. Integer alias keys also accept enum values, as in
+  `map[TypeId]AllocationLayout`.
   Use `g.entries.delete(id)` to remove a key from a mutable map field.
   An `i32` key can index integer, boolean and string values or an inner map with these
   values and one of the four keys above, as in `map[i32]map[string]string`.
@@ -288,6 +289,10 @@ build defines. Use explicit input files when other build selectors are needed.
   such as `values [4096]types.Type` starts without an active variant. Initialize a local array
   with an expression such as `[2]types.Type{init: types.Type(types.Void{})}` outside `unsafe`.
   Indexed writes to mutable fixed array fields check bounds.
+- Fixed arrays of references to sum types or structs support lengths from 1 to 4096.
+  A field such as `values [512]&Type` starts with nil slots. Initialize local arrays
+  with an expression such as `[2]&Type{init: &value}` or use `unsafe { [2]&Type{} }`
+  for nil slots. Check for nil before using an unfilled slot.
 - Fixed arrays of structs support lengths from 1 to 4096.
   Each slot holds a separately constructed record. A struct marked `@[aligned: 64]`
   starts on a 64-byte boundary, including when used as an array element. Alignment

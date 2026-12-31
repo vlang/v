@@ -4333,6 +4333,125 @@ fn main() {
 	}
 }
 
+fn test_metal_checker_reference_arrays() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_cache_refs_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'types'))!
+		defer { os.rmdir_all(dir) or {} }
+		checker := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'types', 'checker.v'))!
+		lines := checker.split_into_lines()
+		sizes := lines.filter(it.starts_with('const type_cache_recent_slots ='))
+		fields := lines.filter(it.trim_space().starts_with('parse_value_recent_values '))
+		assert sizes.len == 1
+		assert fields.len == 1
+		os.write_file(os.join_path(dir, 'types', 'types.v'), 'module types
+pub struct Item { pub: n int }
+pub type Type = Item | int
+pub type Other = Item | string
+type Private = Item | bool
+')!
+		header := 'module main
+import types
+' + sizes[0] + '
+struct Cache {
+mut:
+' + fields[0].replace('&Type', '&types.Type') + '
+	items [2]&types.Item
+}
+'
+		program := os.join_path(dir, 'cache')
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, header + '
+fn get(values [type_cache_recent_slots]&types.Type, i int) &types.Type {
+	return values[i]
+}
+fn main() {
+	mut c := Cache{}
+	println(c.parse_value_recent_values.len)
+	println(isnil(c.parse_value_recent_values[0]))
+	println(isnil(c.items[0]))
+	v := types.Type(types.Item{n: 42})
+	c.parse_value_recent_values[type_cache_recent_slots - 1] = &v
+	entry := get(c.parse_value_recent_values, type_cache_recent_slots - 1)
+	if entry is types.Item { println(entry.n) }
+	c.items[1] = &types.Item{n: 7}
+	println(c.items[1].n)
+	local := [2]&types.Type{init: &v}
+	println(local[0] is types.Item)
+	empty := unsafe { [4096]&types.Type{} }
+	println(isnil(empty[4095]))
+}')!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '512\ntrue\ntrue\n42\n7\ntrue\ntrue'
+		for invalid in [
+			'a := [2]&types.Type{}',
+			'a := [2]&types.Item{}',
+			'a := unsafe { [4097]&types.Type{} }',
+			'a := unsafe { [2]&types.Private{} }',
+			'a := unsafe { [2]&int{} }',
+			'mut c := Cache{}\nv := types.Other(types.Item{})\nc.parse_value_recent_values[1] = &v',
+			'mut c := Cache{}\nc.parse_value_recent_values[0] = 1',
+			'c := Cache{}\nc.items[0] = &types.Item{}',
+		] {
+			os.write_file(input, header + '\nfn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
+fn test_metal_checker_layout_map() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_layout_map_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v', 'types')
+		layout := os.read_file(os.join_path(lib, 'allocation_layout.v'))!
+		ids := os.read_lines(os.join_path(lib, 'type_interner.v'))!.filter(it.starts_with('pub type TypeId ='))
+		assert ids.len == 1
+		header := 'module main\n' + ids[0] + '\n' +
+			source_block(layout, '@[flag]\npub enum AllocationLayout {')! + '
+enum Other { aligned }
+struct Cache {
+mut:
+	allocation_layouts map[TypeId]AllocationLayout
+}
+fn lookup(m &map[TypeId]AllocationLayout, id TypeId) AllocationLayout {
+	if cached := m[id] { return cached }
+	return .scanned
+}
+'
+		program := os.join_path(dir, 'layout')
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, header + '
+fn main() {
+	mut c := Cache{allocation_layouts: map[TypeId]AllocationLayout{}}
+	id := TypeId(7)
+	println(lookup(c.allocation_layouts, id) == .scanned)
+	c.allocation_layouts[id] = .aligned
+	println(lookup(c.allocation_layouts, id) == .aligned)
+	for k, value in c.allocation_layouts {
+		println(k == id)
+		println(value == AllocationLayout.aligned)
+	}
+}')!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\ntrue\ntrue'
+		for invalid in [
+			'mut c := Cache{}\nc.allocation_layouts[TypeId(1)] = Other.aligned',
+			'm := map[TypeId]Other{}\nprintln(lookup(m, TypeId(1)) == .aligned)',
+		] {
+			os.write_file(input, header + '\nfn main() {\n${invalid}\n}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_fixed_sum_array_fields() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_fixed_sums_${os.getpid()}')

@@ -2087,6 +2087,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (k == '[') {
                 uint scalar = dimension_end(c.b, c.i);
                 if (scalar && t[scalar].kind == '[') scalar = dimension_end(c.b, scalar);
+                if (scalar && t[scalar].kind == '&') scalar++;
                 if (scalar && t[scalar].kind == Name && t[scalar+1].kind == '.') scalar += 2;
                 if (t[c.i+1].kind == ']' || (scalar && t[scalar].kind == Name && t[scalar+1].kind == '{')) {
                     c.type = read_type(c.b, c.i, false, c.file);
@@ -2104,7 +2105,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         continue;
                     }
                     if (t[c.i+1].kind != '}') return 18;
-                    if (fixed_sums(c.type) && !c.unsafe_depth) return 21;
+                    if ((fixed_sums(c.type) || fixed_refs(c.type)) && !c.unsafe_depth) return 21;
                     c.i += 2;
                     if (fixed_length(c.type)) zero_array(c, c.type);
                     else make_array(c, 0);

@@ -447,7 +447,7 @@ enum ValueType {
     I32MapEnd = I32NestedMap + 4 * 256,
     SumRefMap = NestedMapBase + 4 * MapSpan, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasKeyMap = AliasMap + 4 * SumBase,
-    // Scalar map values never use CStr. Reuse that tag for maps with two aliases.
+    // Scalar map values never use CStr. Reuse that tag for alias keys with named values.
     AliasPairMap = AliasKeyMap + (CStr - Int) * SumBase,
     // Reuse the previously empty slot before the first integer alias.
     AliasIntArrayMap = AliasKeyMap + U64 * SumBase,
@@ -457,7 +457,8 @@ enum ValueType {
     StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedUnit = 1 << 17,
     FixedBase = ArrayUnit + Reference + FixedUnit, MatrixBase = FixedBase + 11 * FixedUnit,
-    Opaque = FixedSumBase + 16 * ArrayUnit, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, VoidptrPointer, StringPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
+    FixedSumRefBase = FixedSumBase + 16 * ArrayUnit, FixedRecordRefBase = FixedSumRefBase + 16 * ArrayUnit,
+    Opaque = FixedRecordRefBase + 16 * ArrayUnit, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, VoidptrPointer, StringPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
     // V pointers carry declaration IDs. Named C pointers carry token indices.
     AliasPointer, RecordLink = AliasPointer + SumBase, MapPointer = RecordLink + SumBase,
     NamedPointer = MapPointer + (AliasBase - MapBase)
@@ -482,9 +483,10 @@ static_assert(Record + SumBase <= Reference && FixedBase >= ArrayUnit + Referenc
 // five row bits. Indexing the outer array recovers an ordinary fixed row.
 GPU bool matrix_type(uint type) { return type >= MatrixBase && type < MatrixBase + FixedUnit; }
 
-// Fixed records and sums each use 12 length bits and a 16-bit declaration id.
+// Fixed records, sums and their references use 12 length bits and a 16-bit declaration id.
 GPU bool fixed_records(uint type) { return type >= FixedRecordBase && type < FixedSumBase; }
-GPU bool fixed_sums(uint type) { return type >= FixedSumBase && type < Opaque; }
+GPU bool fixed_sums(uint type) { return type >= FixedSumBase && type < FixedSumRefBase; }
+GPU bool fixed_refs(uint type) { return type >= FixedSumRefBase && type < Opaque; }
 
 GPU uint fixed_length(uint type) {
     if (type >= FixedRecordBase && type < Opaque) return ((type >> 16) & 4095) + 1;
@@ -516,6 +518,7 @@ GPU bool fixed_i32(uint type) {
 GPU uint element_type(uint type) {
     if (fixed_records(type)) return Record + (type & 65535);
     if (fixed_sums(type)) return SumBase + (type & 65535);
+    if (fixed_refs(type)) return (type < FixedRecordRefBase ? SumRef : Reference) + (type & 65535);
     if (matrix_type(type))
         return FixedBase + ((type - MatrixBase) >> 11) * FixedUnit + ((type >> 5) & 63);
     if (type == ArrayUnit + OpaqueSlot) return Opaque;
@@ -950,7 +953,7 @@ GPU uint concrete_record(Input b, Function decl, LOCAL uint &name) {
     return id;
 }
 
-// The map tag has room for one declaration id. Distinct aliases share a
+// The map tag has room for one declaration id. Distinct named types share a
 // pair declaration with the key type in result and the value type in body.
 // Only the reservation pass extends the per-key list, before body workers run.
 GPU_NOINLINE uint alias_key_map(Input b, LOCAL uint &i, uint file, bool reserve = false) {
@@ -966,7 +969,8 @@ GPU_NOINLINE uint alias_key_map(Input b, LOCAL uint &i, uint file, bool reserve 
         uint other = name+2;
         if (b.tokens[other].kind != Name) return Void;
         uint val = named_decl(b, other, file);
-        if (val == ~0u || b.functions[val].kind != IntegerAlias) return Void;
+        if (val == ~0u || (b.functions[val].kind != IntegerAlias && b.functions[val].kind != EnumDecl))
+            return Void;
         i = other+1;
         if (val == id) return AliasPairMap + id;
         GLOBAL Function &key = b.functions[id];
@@ -1007,14 +1011,17 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         bool matrix = b.tokens[after].kind == '[';
         uint name = matrix ? dimension_end(b, after) : after;
         if (!name) { i = start; return Void; }
+        bool ref = b.tokens[name].kind == '&';
+        if (ref) name++;
         uint elem = fixed_element(b, name, file);
         if (!rank && !matrix && rows && rows <= 4096 &&
             (sum_value(elem) || (elem >= Record && elem < Reference))) {
             i = name+1;
-            uint base = sum_value(elem) ? FixedSumBase : FixedRecordBase;
+            uint base = sum_value(elem) ? (ref ? FixedSumRefBase : FixedSumBase) :
+                        (ref ? FixedRecordRefBase : FixedRecordBase);
             return base + ((rows - 1) << 16) + (elem & 65535);
         }
-        if (!rows || rank == 32 || (elem != Int && !fixed_tag(elem))) { i = start; return Void; }
+        if (ref || !rows || rank == 32 || (elem != Int && !fixed_tag(elem))) { i = start; return Void; }
         if (matrix) {
             uint cols = fixed_dimension(b, after, file);
             if (!cols || cols > 64 || rows > 32 || elem == OpaqueSlot || elem == ThreadBase) {
@@ -1663,7 +1670,7 @@ GPU_NOINLINE void declare_types(Input b) {
             b.object[slot] = st.count;
         }
     }
-    if (records || aliases > 1) reserve_instances(b, records);
+    if (records || aliases) reserve_instances(b, records);
 }
 
 // Interface methods occupy consecutive signature slots. The declaration
