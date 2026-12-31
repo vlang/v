@@ -243,6 +243,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Enum fields accept defaults such as `status State = .ready`. Enums can have methods
   and a byte backing type, as in `enum Kind as u8 { first last }`.
   The members of an `@[flag]` enum have successive power-of-two values (up to 32 bits).
+  Combine members of the same flag enum with `|`, as in `props: .integer | .unsigned`.
   The builtin `ChanState` enum supports `.success`, `.not_ready` and `.closed`, including
   comparisons, field defaults and exhaustive matches.
 - Sum types with up to 32 distinct variants support integers, booleans, strings, enums,
@@ -263,16 +264,21 @@ build defines. Use explicit input files when other build selectors are needed.
   A typed struct global uses the struct's field defaults. Typed dynamic arrays can use
   a matching empty literal, such as `__global ids []u32 = []u32{}`. Assign integers, booleans,
   structs, struct references, dynamic arrays and callbacks directly, and write individual
-  fixed array elements with bounds checks. Inferred globals declared with `=` stay read-only.
+  fixed array elements with bounds checks. Globals initialized with integer or string literals,
+  such as `__global width = 64` or `__global spelling = 'i64'`, also allow reassignment.
+  Globals initialized with a call or a fixed array literal stay read-only.
   Spawned workers inherit the entry thread’s storage.
   The entry point initializes storage before running each module's `fn init()` once,
   with imported modules first. Globals, call-initialized constants and module initializers
-  share a limit of 2048 startup slots. A constant initialized with a local struct's defaults,
-  such as `const empty_node_value = Node{}`, also uses one slot. The struct can be declared
+  share a limit of 2048 startup slots. A constant initialized with a local struct literal
+  uses one slot. It can supply named fields, as in `const small = Primitive{size: 8}`, or
+  use the defaults, as in `const empty_node_value = Node{}`. The struct can be declared
   later in the module. A second constant such as `const empty_node_ptr = &empty_node_value`
   can reference that storage without another slot. A field of type `&Node` can use the
   pointer constant as its default in the same module. A constant initialized directly with
   `&Node{}` creates one shared instance and uses one startup slot.
+  A struct constant can borrow a named sum constant in the same module, including one
+  declared later. Fields initialized with `&builtin_u8_type` share that constant's box.
   For Darwin mutexes, mark `__global lock C.pthread_mutex_t = C.PTHREAD_MUTEX_INITIALIZER`
   with `@[cinit]`. The generated startup code allocates the storage once and calls
   `pthread_mutex_init` with default attributes before module initialization.

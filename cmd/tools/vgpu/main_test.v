@@ -3097,6 +3097,82 @@ fn main() {
 	}
 }
 
+fn test_metal_builtin_type_constants() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_universe_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'universe')
+		types := os.join_path(@VMODROOT, 'vlib', 'v', 'types')
+		src := os.read_file(os.join_path(types, 'type.v'))!
+		universe := os.read_file(os.join_path(types, 'universe.v'))!
+		// Compile the actual platform setters and all builtin constants with just
+		// the Type variants they use. Several fields borrow later declarations.
+		start := universe.index('__global platform_int_c_type') or { return error('missing platform globals') }
+		end := universe.index('// is_builtin_type_name') or { return error('missing end of builtin types') }
+		variants := ['Void', 'String', 'Char', 'Rune', 'ISize', 'USize', 'Nil', 'None', 'Primitive',
+			'Pointer']
+		mut header := '@[has_globals]\nmodule main\n@[flag]\n' + source_block(src, 'pub enum Properties {')!
+		for name in variants {
+			header += source_block(src, 'pub struct ${name} {')!
+		}
+		header += 'type Type = ' + variants.join(' | ') + '\n' +
+			src.split_into_lines().filter(it.starts_with('pub const empty_type = ')).join('\n') + '\n'
+		os.write_file(input, header + universe[start..end] + '
+const another = Pointer{base_type: &builtin_u8_type}
+__global delta = -5
+
+fn main() {
+	println(platform_int_c_spelling())
+	println(platform_int_bits())
+	set_platform_int_bits(32)
+	println(platform_int_c_spelling())
+	println(platform_int_bits())
+	set_portable_platform_int()
+	println(platform_int_c_spelling())
+	set_platform_int_bits(64)
+	println(platform_int_c_spelling())
+	println(platform_int_bits())
+	println(delta)
+	delta = 3
+	println(delta)
+	println(int(u128_.size))
+	println(int(u8_.props))
+	println(u8_.props == (Properties.integer | .unsigned))
+	println(int(f32_.size))
+	println(voidptr(another.base_type) == voidptr(byteptr_.base_type))
+	println(voidptr(voidptr_.base_type) == voidptr(empty_type))
+	println(voidptr(voidptr_.base_type) != voidptr(charptr_.base_type))
+	value := *byteptr_.base_type
+	if value is Primitive {
+		println(int(value.size))
+	}
+}')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'i64\n64\ni32\n32\n__v_int\ni64\n64\n-5\n3\n128\n12\ntrue\n32\ntrue\ntrue\ntrue\n8'
+		for invalid in [
+			"__global width = 64 fn main() { width = 'i64' }",
+			"__global spelling = 'i64' fn main() { spelling = 32 }",
+			"const spelling = 'i64' fn main() { spelling = 'i32' }",
+			'__global width = read() fn read() int { return 64 } fn main() { width = 32 }',
+			'struct Data { size u16 } const item = Data{size: 65536} fn main() {}',
+			'struct Data { size u16 } const item = Data{size: -1} fn main() {}',
+			'struct Data { size u16 } const item = Data{other: 1} fn main() {}',
+			'struct Data { size u16 @[required] } const item = Data{} fn main() {}',
+			'enum Kind { a b } fn main() { x := Kind.a | .b }',
+			'@[flag] enum Kind { a b } enum Other { c } fn main() { x := Kind.a | Other.c }',
+			'struct Data { ptr &int } const x = 5 const item = Data{ptr: &x} fn main() {}',
+		] {
+			os.write_file(input, '@[has_globals]\nmodule main\n' + invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_type_payload_references() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_payloads_${os.getpid()}')

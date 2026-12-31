@@ -2512,6 +2512,15 @@ GPU_NOINLINE void validate_selections(Input b) {
     }
 }
 
+// All addresses of a named sum constant must refer to the same box.
+GPU bool store_sum_constant(Input b, GLOBAL Function &value) {
+    if (value.kind == StartupDecl) return true;
+    if (b.state->size == MaxStartup) return false;
+    value.kind = StartupDecl;
+    value.second = ushort(b.state->size++);
+    return true;
+}
+
 // Resolve signatures before launching body workers, including forward calls.
 GPU void index_program(Input b) {
     bool address_constants = false;
@@ -3002,6 +3011,11 @@ GPU void index_program(Input b) {
                         f.result = type;
                         f.kind = StartupDecl;
                         i--; // common end handling consumes the last type token
+                    } else if (storage && (t[i].kind == StringLit || t[i].kind == Number ||
+                               (t[i].kind == '-' && t[i+1].kind == Number))) {
+                        f.result = t[i].kind == StringLit ? Str : Int;
+                        f.kind = StartupDecl;
+                        if (t[i].kind == '-') i++;
                     } else if (!storage && t[i].kind == '&' && t[i+1].kind == Name && t[i+2].kind != '{') {
                         // The referenced constant owns the startup slot.
                         // Resolve its name after all declarations have been indexed.
@@ -3013,10 +3027,16 @@ GPU void index_program(Input b) {
                         // later in the file and runs once in startup order.
                         uint type = read_type(b, i, false, file);
                         if (type < Record || type >= ArrayUnit || b.functions[record_id(type)].kind != StructDecl ||
-                            t[i].kind != '{' || t[i+1].kind != '}') return fail(b, f.body, 3);
+                            t[i].kind != '{' || (record_ref(type) && t[i+1].kind != '}')) return fail(b, f.body, 3);
                         f.result = type;
                         f.kind = StartupDecl;
-                        i++; // common end handling consumes the closing brace
+                        // Body workers check field names, required fields and values.
+                        if (t[i+1].kind == '}') i++;
+                        else {
+                            uint err = template_group(b, i);
+                            if (err) return fail(b, i, err);
+                            i--; // common end handling consumes the closing brace
+                        }
                     } else if (storage && t[i].kind == '[') {
                         f.result = read_type(b, i, false, file);
                         if (!fixed_length(f.result) || t[i].kind != '{' || t[i+1].kind != '}')
@@ -3440,14 +3460,23 @@ GPU void index_program(Input b) {
             // precedes its target or multiple constants take that address.
             GLOBAL Function &value = b.functions[f.reloc_start];
             if (value.result != SumBase + sum_id(f.result)) return fail(b, f.body, 18);
-            if (value.kind == ConstantDecl) {
-                if (st.size == MaxStartup) return fail(b, f.body, 11);
-                value.kind = StartupDecl;
-                value.second = ushort(st.size++);
-            }
+            if (!store_sum_constant(b, value)) return fail(b, f.body, 11);
             continue;
         }
-        if (f.kind != StartupDecl || f.result) continue;
+        if (f.kind != StartupDecl) continue;
+        if (f.result >= Record && f.result < Reference && t[f.body+1].kind == '{') {
+            // A field can borrow a forward sum constant directly, without a
+            // separate address declaration. Reserve its box before emission.
+            for (uint i = f.body+2; i+2 < f.end; i++) {
+                if (t[i].kind != ':' || t[i+1].kind != '&' || t[i+2].kind != Name) continue;
+                uint slot = function_slot(b, i+2, file_module(b, f.file), false);
+                if (slot == table_size(b) || !b.object[slot]) continue;
+                GLOBAL Function &value = b.functions[b.object[slot]-1];
+                if (value.kind == ConstantDecl && sum_value(value.result) && !store_sum_constant(b, value))
+                    return fail(b, i+2, 11);
+            }
+        }
+        if (f.result) continue;
         uint element = b.functions[b.code[f.base]].result;
         if (!element || element >= 32*ArrayUnit) return fail(b, f.body, 18);
         f.result = ArrayUnit + element;

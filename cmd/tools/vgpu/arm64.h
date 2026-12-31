@@ -609,7 +609,10 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
             c.type = pending.target == Wide || c.type == Wide ? Wide : Int;
         }
         if (enum_type(c.type) || c.type == Bool) {
-            if (op != Eq && op != Ne) return 18;
+            if (op != Eq && op != Ne) {
+                if (op != '|' || c.type == Bool || c.type == ChanState) return 18;
+                if (!c.b.functions[c.type-EnumBase].attributes) return 18; // @[flag]
+            }
         } else if (!uns && !signed_type(c.type) && !(compare && c.type == Str)) return 18;
         pop_value(c, 1);
         pop_value(c, 0);
@@ -2380,6 +2383,21 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     operand = false;
                     continue;
                 }
+                if (depth && ops[depth-1].kind == Instance && t[c.i+1].kind == Name &&
+                    sum_ref(literal_context(c, ops[depth-1]))) {
+                    uint entry = function_slot(c.b, c.i+1, file_module(c.b, c.file), false);
+                    if (entry == table_size(c.b) || !c.b.object[entry]) return 9;
+                    uint id = c.b.object[entry]-1;
+                    Function value = c.b.functions[id];
+                    if (value.kind != StartupDecl || !sum_value(value.result) ||
+                        !word(c.b, value.name-1, "const")) return 18;
+                    c.type = SumRef + sum_id(value.result);
+                    emit_call(c, id);
+                    c.i += 2;
+                    emit(c, Push);
+                    operand = false;
+                    continue;
+                }
                 if (depth && ops[depth-1].kind == Invoke &&
                     c.b.functions[ops[depth-1].target].external && t[c.i+1].kind == Name) {
                     uint entry = function_slot(c.b, c.i+1, file_module(c.b, c.file), false);
@@ -2532,7 +2550,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     uint context = literal_context(c, op);
                     hint = underlying_integer(context);
                     if (hint == I8 || hint == I32 || hint == Wide || (hint == U8 && !negative) ||
-                        (hint == U32 && !negative && op.kind == Instance)) type = context;
+                        ((hint == U16 || hint == U32) && !negative && op.kind == Instance)) type = context;
                     if (!negative && op.kind == FillArray && unsigned_type(hint)) type = context;
                     if (op.kind == Index && map_type(op.target)) {
                         uint key = map_key(c.b, op.target);
@@ -2554,7 +2572,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 else if (op.kind == Instance) {
                     uint offset = 0;
                     type = field_type(c.b, op.target, op.commas, offset);
-                } else if (op.kind != Eq && op.kind != Ne && op.kind != ArrayLiteral &&
+                } else if (op.kind != Eq && op.kind != Ne && op.kind != '|' && op.kind != ArrayLiteral &&
                            op.kind != Fallback && op.kind != CastValue) return 18;
                 if (optional_enum(type)) type = optional_payload(c.b.functions, type);
                 c.i++;
@@ -3771,8 +3789,7 @@ GPU_NOINLINE uint value_expression(LOCAL Builder &c, uint expected = Void) {
     return c.error;
 }
 
-// A typed global has a type directly after its name. Constants and
-// initialized globals have an intervening '=' and remain read-only.
+// A typed global has a type directly after its name and uses default initialization.
 GPU bool typed_storage(Function f) {
     return f.kind == StartupDecl && f.body == f.name+1;
 }
@@ -3831,7 +3848,12 @@ GPU_NOINLINE uint global_assignment(LOCAL Builder &c, uint name) {
     if (slot == table_size(c.b) || !c.b.object[slot]) return 13;
     uint id = c.b.object[slot]-1;
     Function f = c.b.functions[id];
-    if (!typed_storage(f)) return 13;
+    // Literal globals have an inferred type and a writable startup slot.
+    if (!typed_storage(f)) {
+        if (f.kind != StartupDecl || !word(c.b, f.name-1, "__global")) return 13;
+        uint k = c.b.tokens[f.body].kind;
+        if (k != StringLit && k != Number && k != '-') return 13;
+    }
     // Retain the initializer dependency even for a write in another initializer.
     emit_call(c, id);
     bool indexed = c.b.tokens[c.i].kind == '[';
