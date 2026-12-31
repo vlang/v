@@ -257,12 +257,23 @@ pub fn (mut tf TTF_File) get_ttf_widths() ([]int, int, int) {
 	return widths, min_code, max_code
 }
 
+const max_compound_glyph_depth = 64
+
 // read_glyph returns `Glyph` data for the glyph at `index`.
 pub fn (mut tf TTF_File) read_glyph(index u16) Glyph {
+	mut active := []u16{}
+	glyph, _ := tf.read_glyph_at(index, 0, mut active)
+	return glyph
+}
+
+fn (mut tf TTF_File) read_glyph_at(index u16, depth int, mut active []u16) (Glyph, bool) {
+	if index in active || depth > max_compound_glyph_depth {
+		return Glyph{}, false
+	}
 	index_int := int(index) // index.str()
 	if index_int in tf.glyph_cache {
 		// dprintln("Found glyp: ${index}")
-		return tf.glyph_cache[index_int]
+		return tf.glyph_cache[index_int], true
 	}
 	// dprintln("Create glyp: ${index}")
 
@@ -270,7 +281,7 @@ pub fn (mut tf TTF_File) read_glyph(index u16) Glyph {
 	// dprintln("offset: ${offset}")
 	if offset == 0 || offset >= tf.tables['glyf'].offset + tf.tables['glyf'].length {
 		dprintln('No glyph found!')
-		return Glyph{}
+		return Glyph{}, true
 	}
 
 	assert offset >= tf.tables['glyf'].offset
@@ -304,14 +315,19 @@ pub fn (mut tf TTF_File) read_glyph(index u16) Glyph {
 
 	if tmp_glyph.number_of_contours == -1 {
 		// dprintln("read_compound_glyph")
-		tf.read_compound_glyph(mut tmp_glyph)
+		active << index
+		ok := tf.read_compound_glyph_at(mut tmp_glyph, depth + 1, mut active)
+		active.pop()
+		if !ok {
+			return Glyph{}, false
+		}
 	} else {
 		// dprintln("read_simple_glyph")
 		tf.read_simple_glyph(mut tmp_glyph)
 	}
 
 	tf.glyph_cache[index_int] = tmp_glyph
-	return tmp_glyph
+	return tmp_glyph, true
 }
 
 const tfk_on_curve = 1
@@ -436,6 +452,11 @@ fn (c &Component) transform(point Point) (f32, f32) {
 }
 
 fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph) {
+	mut active := []u16{}
+	tf.read_compound_glyph_at(mut in_glyph, 1, mut active)
+}
+
+fn (mut tf TTF_File) read_compound_glyph_at(mut in_glyph Glyph, depth int, mut active []u16) bool {
 	in_glyph.g_type = g_type_complex
 	mut flags := tfkc_more_components
 	for (flags & tfkc_more_components) > 0 {
@@ -469,13 +490,17 @@ fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph) {
 
 		old_pos := tf.pos
 
-		simple_glyph := tf.read_glyph(component.glyph_index)
+		simple_glyph, ok := tf.read_glyph_at(component.glyph_index, depth, mut active)
+		if !ok {
+			tf.pos = old_pos
+			return false
+		}
 		if simple_glyph.valid_glyph {
 			if !xy {
 				if component.dest_point_index >= in_glyph.points.len
 					|| component.src_point_index >= simple_glyph.points.len {
 					tf.pos = old_pos
-					return
+					return true
 				}
 				dest := in_glyph.points[component.dest_point_index]
 				src := simple_glyph.points[component.src_point_index]
@@ -507,6 +532,7 @@ fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph) {
 	}
 	// ok we have a valid glyph
 	in_glyph.valid_glyph = true
+	return true
 }
 
 /******************************************************************************
