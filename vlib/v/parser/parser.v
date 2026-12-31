@@ -6354,6 +6354,7 @@ fn (mut p Parser) parse_comptime_cond() string {
 	mut cond := strings.new_builder(64)
 	mut prev_tok_str := ''
 	mut prev_and_starts_type := false
+	mut prev_unary := false
 	for p.tok != .lcbr && p.tok != .eof {
 		raw_tok_str := p.comptime_cond_token_text()
 		tok_str := if raw_tok_str.starts_with('@') && !p.prefs.is_fmt {
@@ -6381,10 +6382,14 @@ fn (mut p Parser) parse_comptime_cond() string {
 			needs_space = comptime_cond_fmt_needs_space(prev_tok_str, tok_str, needs_space,
 				and_starts_type, prev_and_starts_type)
 		}
-		if cond.len > 0 && needs_space {
+		repeated_sign := tok_str == prev_tok_str && tok_str in ['+', '-']
+		if cond.len > 0 && needs_space && (!prev_unary || repeated_sign) {
 			cond.write_string(' ')
 		}
 		cond.write_string(tok_str)
+		prev_unary = tok_str == '~' || (tok_str in ['-', '+']
+			&& prev_tok_str in ['', '(', '==', '!=', '>', '<', '>=', '<=', '+', '-', '*', '/',
+				'%', '**', '|', '^', '&', '<<', '>>', '>>>'])
 		prev_tok_str = tok_str
 		prev_and_starts_type = and_starts_type
 		p.next()
@@ -6614,6 +6619,9 @@ fn (p &Parser) comptime_cond_token_text() string {
 	}
 	if tok == .and {
 		return '&&'
+	}
+	if tok in [.plus, .minus, .mul, .div, .mod, .power, .pipe, .xor, .bit_not] {
+		return tok.str()
 	}
 	if tok == .amp {
 		return '&'
@@ -14529,7 +14537,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			// type cast: TypeName(expr) or builtin_type(expr)
 			if p.tok == .lpar && local_type_name.len > 0
 				&& ((local_type_name[0] >= `A` && local_type_name[0] <= `Z`)
-					|| (is_builtin_type(name) && !(flat.is_custom_integer_name(name) && p.is_local_binding(name)))
+					|| (is_builtin_type(name) && !p.is_local_binding(name))
 					|| p.is_generated_type_name(name)) {
 				local_type_name = p.canonical_integer_type(local_type_name, name_pos, name_end)
 				p.next() // skip (
@@ -15159,6 +15167,11 @@ fn (mut p Parser) map_init_body(map_type_id u32, map_start int) flat.NodeId {
 	defer {
 		p.pending_children.trim(mark)
 	}
+	// The checker leaves the bodies of generic functions and methods to their instances, and
+	// the bodies of `$for` loops to their iterations. Neither reports an entry without a value.
+	mut is_map := map_type_id != 0 || p.prefs.is_fmt || p.cur_fn_generic_params.len > 0
+		|| p.cur_struct.contains('[') || p.comptime_for_vars.len > 0
+	mut missing_colons := []int{}
 	for p.tok != .rcbr && p.tok != .eof {
 		if p.tok == .semicolon || p.tok == .comma {
 			p.next()
@@ -15167,6 +15180,7 @@ fn (mut p Parser) map_init_body(map_type_id u32, map_start int) flat.NodeId {
 		k := p.expr(.lowest)
 		key := p.a.node(k)
 		if key.kind == .prefix && key.value == '...' {
+			is_map = true
 			p.pending_children << k
 			p.pending_children << p.a.add_node(flat.Node{ kind: .empty })
 			if p.tok == .comma || p.tok == .semicolon {
@@ -15175,7 +15189,17 @@ fn (mut p Parser) map_init_body(map_type_id u32, map_start int) flat.NodeId {
 			continue
 		}
 		if p.tok == .colon {
+			is_map = true
 			p.next()
+		} else if p.current_token_is_newline_semicolon() {
+			// The entry ends with its line, so its value is empty. Without a `:` in any
+			// entry the braces can be another construct written in the wrong place, as in
+			// `items: {`. Only the checker knows that, and it reports the empty value.
+			missing_colons << p.tok_pos
+			p.pending_children << k
+			p.pending_children << p.a.add_node(flat.Node{ kind: .empty })
+			p.next()
+			continue
 		} else {
 			// Leave the value in place so recovery can parse the next entry.
 			p.record_diagnostic_span('expected `:` after map key', p.tok_pos, p.tok_end)
@@ -15187,6 +15211,11 @@ fn (mut p Parser) map_init_body(map_type_id u32, map_start int) flat.NodeId {
 		p.pending_children << v
 		if p.tok == .comma || p.tok == .semicolon {
 			p.next()
+		}
+	}
+	if is_map {
+		for pos in missing_colons {
+			p.record_diagnostic_span('expected `:` after map key', pos, pos + 1)
 		}
 	}
 	p.check(.rcbr)

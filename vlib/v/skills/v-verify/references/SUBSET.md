@@ -178,6 +178,70 @@ fn main() {
 }
 ```
 
+After taking a local array's address, a direct write to `a.len` with a
+side-effect-free right-hand side changes the bounds used for later reads and
+pops. A saved slice keeps its own length.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [3, 7, 11, 13]
+	mut part := unsafe { a[..] }
+	ptr := &a
+	unsafe {
+		a.len = 3
+		a.len--
+	}
+	assert a.len == 2 && part.len == 4
+	_ = a[1]
+	a.pop()
+	assert a.len == 1
+	_ = ptr
+}
+```
+
+With a writable view and a pointer to the local array's header, the verifier
+can still check the length and bounds after appending a scalar and a list
+of literals. The view keeps its original length.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [3, 7]
+	mut part := unsafe { a[..] }
+	ptr := &a
+	a << 11
+	a << [13, 17]
+	assert a.len == 5 && part.len == 2
+	_ = a[4]
+	_ = ptr
+}
+```
+
+When appending integer or decimal literals to a plain `[]f32` or `[]f64`, put
+the list directly after `<<`. Individual literals can have signs or parentheses.
+Check the stored values at the precision of the destination.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [f32(0)]
+	a << [(-16777217.0), 0.25, 16777217]
+	assert a.len == 4
+	assert f64(a[1]) == -16777216.0
+	assert a[2] == 0.25
+	assert f64(a[3]) == 16777216.0
+
+	mut b := []f64{}
+	b << [-16777217, (+2)]
+	assert b.len == 2
+	assert b[0] == -16777217.0 && b[1] == 2.0
+}
+```
+
 To copy a named dynamic integer or Boolean array, put a single spread first
 in a local declaration or reassignment. You can follow it with plain literals
 or local variables of the element type. A spread copies the current elements
@@ -433,9 +497,10 @@ fn main() {
 ```
 
 With a second alias, the literal can keep its original storage width.
-For a fresh local numeric array, the verifier still tracks the shorter length
-after a built-in `pop()`. You can use the result's declared range even when
-its exact value is unknown.
+For a fresh local `[]u8` alias, use bare integer literals from 0 to 255.
+On little-endian hosts the verifier can prove the byte returned by a built-in
+`pop()` or `pop_left()` before a possible write or escape. You can still use
+the shorter length and the result's declared range on other hosts.
 
 ```v compile
 module main
@@ -448,6 +513,11 @@ fn main() {
 	x := a.pop()
 	assert int(x) >= 0 && int(x) <= 255
 	assert a.len == 1
+	$if little_endian {
+		assert x == 255
+		mut b := More([128, 1])
+		assert b.pop_left() == 128
+	}
 	a.pop()
 	assert a.len == 0
 }
@@ -2616,6 +2686,49 @@ computation:
 These rules do not restrict values held in named `int` variables. An explicit
 `int(...)` or `u32(...)` cast establishes the target width and generates a
 range-check obligation.
+
+To convert a large positive integer literal to a float, cast it directly to
+`f32` or `f64`. The verifier uses the full magnitude and accounts for rounding
+at the destination precision.
+
+```v compile
+module main
+
+fn main() {
+	large := f64(0xffff_ffff_ffff_ffff)
+	assert large == 18446744073709551616.0
+	assert f64((+4294967295)) == 4294967295.0
+	assert f64(f32(0xffffffff)) == 4294967296.0
+}
+```
+
+Negation happens before float conversion. Parentheses around `0xffffffff`
+keep the signed negation. An intervening unary `+` lets it wrap at 32 bits.
+Negating `0xffffffffffffffff` wraps at 64 bits.
+
+```v compile
+module main
+
+fn main() {
+	assert f64(-(0xffffffff)) == -4294967295.0
+	assert f64(-(+0xffffffff)) == 1.0
+	assert f64(-0xffffffffffffffff) == 1.0
+}
+```
+
+Near an `f32` midpoint, a typed integer constant can round directly or through
+`f64`. Use an explicit `f64` cast to select the two-step conversion.
+
+```v compile
+module main
+
+fn main() {
+	x := f64(f32(i64(2305843146652647425)))
+	assert x == 2305843009213693952.0 || x == 2305843284091600896.0
+	y := f32(f64(i64(2305843146652647425)))
+	assert f64(y) == 2305843009213693952.0
+}
+```
 
 For a direct comparison with a large hexadecimal literal, the stored integer's
 width affects how C compares a negative value. Use a fixed-width variable when

@@ -10,6 +10,7 @@ import v.scanner
 import v.token
 import v.util
 
+const missing_map_colon_message = 'expected `:` after map key'
 const comptime_source_type_byte = flat.source_type_id('byte')
 const comptime_source_type_void_pointer = flat.source_type_id('&void')
 const comptime_source_type_any = flat.source_type_id('any')
@@ -2440,6 +2441,7 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.return_stmt { tc.check_return(id, node) }
 		.call {
 			tc.check_call(id, node)
+			tc.ownership_note_called_value(id)
 			if tc.errors.len > 0 {
 				tc.mark_unresolved_receiver_call(id, node)
 			}
@@ -2478,7 +2480,17 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.sizeof_expr { tc.check_sizeof_expr_node(id, node) }
 		.in_expr { tc.check_in_expr(id, node) }
 		.dump_expr { tc.check_dump_expr(node) }
-		.assert_stmt { tc.check_assert_stmt(node) }
+		.assert_stmt {
+			tc.check_assert_stmt(node)
+			$if ownership ? {
+				if tc.is_test && !tc.ownership_effects_disabled()
+					&& !tc.declaration_has_attribute(flat.NodeId(tc.fn_context.node_id), 'assert_continues')
+					&& !tc.removes_asserts_of(tc.ownership_drop_source_file()) {
+					// A failed test assertion emits its own copy of the active defers.
+					tc.ownership_record_assert_failure()
+				}
+			}
+		}
 		.array_init {
 			tc.check_array_init_node(id, node)
 			$if ownership ? {
@@ -2686,6 +2698,9 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 			tc.check_ownership_array_spread_clone(id, node)
 		}
 	} else if node.kind == .map_init {
+		if tc.check_map_missing_values(node) {
+			return
+		}
 		map_type := unalias_type(tc.parse_type(node.source_value_id()))
 		if map_type is Map {
 			if fn_type := fn_type_from_type(unalias_type(map_type.value_type)) {
@@ -3272,6 +3287,55 @@ fn (mut tc TypeChecker) check_missing_array_init_interface_type_args(id flat.Nod
 	}
 	name := flat.source_type_name(name_id)
 	tc.record_error_at(.unknown_type, 'generic interface `${name}` must specify type parameter, e.g. ${name}[int]', id, tc.type_diagnostic_pos(id, name))
+}
+
+// check_map_missing_values reports the entries of a map literal that end with the line of
+// their key. The parser leaves their values empty when no entry of the literal has a `:`.
+fn (mut tc TypeChecker) check_map_missing_values(node flat.Node) bool {
+	key_ids := tc.map_keys_with_missing_values(node)
+	for key_id in key_ids {
+		tc.record_error_at(.assignment_mismatch, missing_map_colon_message, key_id, tc.missing_map_colon_pos(key_id))
+	}
+	return key_ids.len > 0
+}
+
+fn (tc &TypeChecker) map_keys_with_missing_values(node flat.Node) []flat.NodeId {
+	mut key_ids := []flat.NodeId{}
+	for i := 0; i + 1 < node.children_count; i += 2 {
+		if tc.a.child_node(&node, i + 1).kind != .empty {
+			continue
+		}
+		key_id := tc.a.child(&node, i)
+		key := tc.a.node(key_id)
+		if key.kind != .prefix || key.value != '...' {
+			key_ids << key_id
+		}
+	}
+	return key_ids
+}
+
+fn (tc &TypeChecker) missing_map_colon_pos(key_id flat.NodeId) token.Pos {
+	pos := tc.a.node(key_id).pos
+	return token.new_span(pos.id, pos.end, pos.end + 1)
+}
+
+// maps_with_missing_values returns the map literals that check_map_missing_values rejects.
+fn (tc &TypeChecker) maps_with_missing_values() []i32 {
+	return tc.preflight_nodes(.map_init).filter(tc.map_keys_with_missing_values(tc.a.nodes[it]).len > 0)
+}
+
+// report_unvisited_map_missing_values reports map literals in code that the check skips or
+// does not diagnose, such as an unselected type `$if` branch or an uncalled function of an
+// imported module. An entry without a value is a syntax error there too.
+fn (mut tc TypeChecker) report_unvisited_map_missing_values(maps []i32) {
+	for id in maps {
+		node := tc.a.nodes[id]
+		file := tc.a.source_files[node.pos.id] or { continue }
+		tc.enter_file(file.name)
+		for key_id in tc.map_keys_with_missing_values(node) {
+			tc.errors << tc.make_type_error_at(.assignment_mismatch, missing_map_colon_message, key_id, tc.missing_map_colon_pos(key_id))
+		}
+	}
 }
 
 fn (mut tc TypeChecker) check_map_none_values(node flat.Node) {

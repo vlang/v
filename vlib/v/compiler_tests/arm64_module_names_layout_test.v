@@ -919,3 +919,100 @@ fn main() {
 		assert run.output.contains('fn name: no branch for the value'), run.output
 	}
 }
+
+// Unwrapping an option or result of a thread stages an empty handle. It has the
+// size of a handle, not of the main module's struct with the payload's short name.
+fn test_unwrapped_threads_ignore_a_struct_with_the_payload_name() {
+	$if macos && arm64 {
+		output := run_arm64('thread_payload_name', {
+			'parts/parts.v': 'module parts
+
+pub struct World {
+pub:
+	n int
+}
+
+pub fn load(n int) !&World {
+	if n < 0 {
+		return error("negative")
+	}
+	return &World{n}
+}
+'
+			'main.v':        'import parts
+
+struct World {
+	big [600]int
+}
+
+fn start(n int) !thread !&parts.World {
+	if n == 0 {
+		return error("zero")
+	}
+	return spawn parts.load(n)
+}
+
+fn maybe(n int) ?thread !&parts.World {
+	if n == 0 {
+		return none
+	}
+	return spawn parts.load(n)
+}
+
+fn loaded(n int) !int {
+	loader := start(n)!
+	return loader.wait()!.n
+}
+
+fn main() {
+	println(sizeof(World))
+	println(loaded(5)!)
+	println(loaded(0) or { -1 })
+	println(loaded(-1) or { -2 })
+	loader := maybe(6) or { return }
+	println(loader.wait()!.n)
+}
+'
+		}, [])
+		assert output == '2400\n5\n-1\n-2\n6' || output == '4800\n5\n-1\n-2\n6', output
+	}
+}
+
+// A quadratic sort would need minutes for the last array.
+fn test_scalar_sorts_order_all_integer_types_and_large_arrays() {
+	$if macos && arm64 {
+		output := run_arm64('scalar_sorts', {
+			'main.v': r'fn check[T](n int, f fn (int) T) {
+	mut a := []T{len: n, init: f(index)}
+	mut counts := map[string]int{}
+	if n < 5000 { for x in a { counts[x.str()]++ } }
+	a.sort()
+	for i in 1 .. n { if a[i] < a[i - 1] { println("BAD ${T.name} ${n} at ${i}") return } }
+	if n < 5000 {
+		for x in a { counts[x.str()]-- }
+		for k, c in counts { if c != 0 { println("LOST ${T.name} ${k}") return } }
+	}
+}
+
+fn main() {
+	for n in [0, 1, 2, 3, 4, 5, 8, 17, 100, 1001] {
+		check[int](n, fn (i int) int { return (i * 7919) % 101 - 50 })
+		check[i8](n, fn (i int) i8 { return i8(i * 37) })
+		check[i16](n, fn (i int) i16 { return i16(i * 7919) })
+		check[i64](n, fn (i int) i64 { return i64(i) * -7_000_000_019 })
+		check[u8](n, fn (i int) u8 { return u8(i * 37) })
+		check[u16](n, fn (i int) u16 { return u16(i * 40503) })
+		check[u32](n, fn (i int) u32 { return u32(i) * u32(2654435761) })
+		check[u64](n, fn (i int) u64 { return u64(i) * u64(11400714819323198485) })
+		check[int](n, fn (i int) int { return i })
+		check[int](n, fn (i int) int { return -i })
+		check[int](n, fn (i int) int { return 5 })
+	}
+	check[u32](300_000, fn (i int) u32 { return u32(i) * u32(2654435761) })
+	println("ok")
+}
+'
+		}, [])
+		assert output == 'ok', output
+	}
+}

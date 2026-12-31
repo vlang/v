@@ -190,8 +190,10 @@ fn input_schema(required []string, properties map[string]SchemaProperty) string 
 		w.begin_object()
 		w.key('type')
 		w.string(property.kind)
-		w.key('description')
-		w.string(property.description)
+		if property.description != '' {
+			w.key('description')
+			w.string(property.description)
+		}
 		if property.kind == 'array' {
 			w.key('items')
 			w.begin_object()

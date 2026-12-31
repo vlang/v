@@ -1,4 +1,5 @@
 The `v.vmod` module reads and writes `v.mod` project metadata.
+`decode` ignores `//` line comments; `encode` does not write them back.
 
 `Manifest.catalog` stores package names mapped to version strings.
 `Manifest.workspaces` stores workspace path strings. Both fields survive

@@ -368,14 +368,12 @@ enum FloatLookup {
 	qualified
 	bare_alias
 	snapshot
-	snapshot_alias
 }
 
 fn (lookup FloatLookup) initializer(a &flat.FlatAst, init flat.NodeId) FloatLookup {
 	if lookup == .ordinary || int(init) < 0 || int(init) >= a.nodes.len { return .ordinary }
-	if lookup in [.snapshot, .snapshot_alias] {
-		return if a.node(init).kind == .ident { .snapshot_alias } else { .snapshot }
-	}
+	// Transform types an order snapshot. It resolves each name in the module that wrote it.
+	if lookup == .snapshot { return .snapshot }
 	return if a.node(init).kind == .ident { .bare_alias } else { .qualified }
 }
 
@@ -396,16 +394,7 @@ fn (g &Generator) inferred_float_storage(a &flat.FlatAst, id flat.NodeId, scope 
 		.ident {
 			context := state or { return .opaque }
 			file := g.node_source_file(node)
-			mut owner := if lookup in [.qualified, .snapshot] { g.modules[file] } else { scope }
-			// When typing an order snapshot, transform can also resolve a bare
-			// alias target by a unique suffix (const_type_key_in_context).
-			if lookup == .snapshot_alias && node.value !in g.module_constants[scope] {
-				if node.value in g.selective_imports[scope] { return .opaque }
-				owner = g.modules[file]
-				for other, constants in g.module_constants {
-					if other != owner && node.value in constants { return .opaque }
-				}
-			}
+			owner := if lookup in [.qualified, .snapshot] { g.modules[file] } else { scope }
 			if node.value in context.bindings || node.value in g.selective_imports[owner] {
 				return .opaque
 			}
@@ -624,9 +613,21 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 	return value
 }
 
-fn (mut g Generator) integer_as_float(value Value, other Scalar) Value {
-	if !value.typ.is_integer() || !other.is_float() { return value }
+fn (mut g Generator) integer_as_float(value Value, target Scalar) Value {
+	if !value.typ.is_integer() || !target.is_float() { return value }
+	g.uses_floats = true
 	source := g.actual_type(value)
 	conversion := if source.is_unsigned() { 'to_fp_unsigned' } else { 'to_fp' }
-	return g.define('((_ ${conversion} ${other.fp_format()}) RNE ${value.term})', other)
+	direct := g.define('((_ ${conversion} ${target.fp_format()}) RNE ${value.term})', target)
+	// TCC can round a constant through f64 first, while Clang rounds directly.
+	// Reading a stored integer does not perform this constant folding.
+	exact_limit := i64(1) << 53
+	if target != .float32 || g.width(source) <= 32 || !value.is_integer_constant()
+		|| (value.is_literal && value.literal_integer >= -exact_limit
+			&& value.literal_integer <= exact_limit) {
+		return direct
+	}
+	wide := g.define('((_ ${conversion} 11 53) RNE ${value.term})', .float64)
+	via_f64 := g.fresh_scalar('integer rounds through f64', .boolean)
+	return g.define('(ite ${via_f64.term} ((_ to_fp 8 24) RNE ${wide.term}) ${direct.term})', .float32)
 }

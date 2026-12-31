@@ -1,0 +1,17 @@
+struct Config {
+	names map[string]int
+}
+
+fn main() {
+	ages := {
+		'ana'
+		'eva'
+	}
+	config := Config{
+		names: {
+			'ana'
+		}
+	}
+	println(ages)
+	println(config)
+}

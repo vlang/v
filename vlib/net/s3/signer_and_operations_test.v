@@ -526,6 +526,16 @@ fn test_parse_list_response_basic() {
 	assert r.objects[1].key == 'foo/b.txt'
 }
 
+fn test_list_response_numeric_xml_references() ! {
+	list := parse_list_response('<ListBucketResult><Contents><Key>it&#39;s-&#x1F34E;.txt</Key><ETag>&#34;abc&#34;</ETag></Contents></ListBucketResult>')!
+	assert list.objects[0].key == "it's-🍎.txt"
+	assert list.objects[0].etag == 'abc'
+	assert decode_xml_entities('&amp;#39;&#xA;&#13;') == '&#39;\n\r'
+	for invalid in ['&#;', '&#x;', '&#0;', '&#xD800;', '&#x110000;', '&#12', '&#99999999999999999;'] {
+		assert decode_xml_entities(invalid) == invalid
+	}
+}
+
 fn test_parse_list_response_truncated() {
 	body := '<?xml version="1.0"?><ListBucketResult><Name>b</Name><IsTruncated>true</IsTruncated><NextContinuationToken>opaqueToken==</NextContinuationToken><KeyCount>1</KeyCount><Contents><Key>only.txt</Key><Size>1</Size><ETag>&quot;abc&quot;</ETag></Contents></ListBucketResult>'
 	r := parse_list_response(body) or { panic(err) }
@@ -555,6 +565,22 @@ fn test_extract_xml_tag_basic() {
 fn test_extract_xml_tag_decodes_entities() {
 	body := '<Message>a &amp; b &lt;tag&gt;</Message>'
 	assert extract_xml_tag(body, 'Message') == 'a & b <tag>'
+}
+
+fn test_multipart_file_checks_part_limit_before_open() {
+	for size in [min_part_size - 1, min_part_size, min_part_size * 2] {
+		client := Client{ part_size: size }
+		effective := if size < min_part_size { min_part_size } else { size }
+		limit := effective * max_parts
+		client.upload_file_multipart('key', '', limit + 1, PutOptions{}) or {
+			assert err.msg().contains('TooManyParts'), err.msg()
+			client.upload_file_multipart('key', '', limit, PutOptions{}) or {
+				assert err.msg().contains('LocalReadFailed'), err.msg()
+				continue
+			}
+		}
+		assert false, 'an empty path cannot be opened'
+	}
 }
 
 fn test_decode_xml_entities() {
@@ -658,6 +684,38 @@ fn test_range_fetch_keeps_the_response_status() ! {
 		assert resp.body.bytestr() == 'ab'
 		server.wait()!
 	}
+}
+
+fn test_empty_multipart_buffer_uses_put() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	server := spawn fn (mut listener net.TcpListener) !string {
+		mut conn := listener.accept()!
+		defer { conn.close() or {} }
+		conn.set_read_timeout(5 * time.second)
+		request := conn.read_line().trim_space()
+		mut content_type := ''
+		for {
+			line := conn.read_line().trim_space()
+			if line == '' { break }
+			if line.to_lower().starts_with('content-type:') {
+				content_type = line.all_after(':').trim_space()
+			}
+		}
+		conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')!
+		assert content_type == 'text/plain'
+		return request
+	}(mut listener)
+	client := new_client(Credentials{
+		access_key_id:     'test'
+		secret_access_key: 'test'
+		endpoint:          'http://127.0.0.1:${port}'
+		bucket:            'bucket'
+	})
+	client.upload_bytes_multipart('empty', []u8{}, content_type: 'text/plain')!
+	request := server.wait()!
+	assert request.starts_with('PUT /bucket/empty ')
 }
 
 fn test_http_bridge_forwards_range() {

@@ -1420,7 +1420,7 @@ fn (t &Transformer) type_erased_generic_template_candidate_key(candidate string,
 fn (mut t Transformer) generic_fn_decl_needs_erasure_scan(node Node, module_name string) bool {
 	if generic_params_have_runtime_type_param(node.generic_params())
 		|| t.type_text_has_generic_placeholder(node.typ, module_name)
-		|| t.node_payload_has_generic_placeholder(node, module_name) {
+		|| t.fn_decl_name_has_generic_placeholder(node, module_name) {
 		return true
 	}
 	for i in 0 .. node.children_count {
@@ -10865,6 +10865,12 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 				return t.canonical_generic_specialization_arg(target_id)
 			}
 		}
+		if t.is_option_value_storage(id) {
+			// No unwrap is in force here, whatever the checker recorded: a write can end the
+			// narrowing in the lowered code only, and the argument is then the whole option.
+			return t.generic_inference_argument_type(t.trim_pointer_type(t.var_type(node.value_text())),
+				t.node_module_or(int(id), t.cur_module))
+		}
 		if t.mut_value_ident_nodes[int(id)] && generic_inference_arg_type_usable(node.typ) {
 			return node.typ
 		}
@@ -11595,7 +11601,7 @@ fn (mut t Transformer) clone_generic_fn_node(node Node, args_ids []u32) NodeId {
 fn (mut t Transformer) clone_generic_root(node Node, args_ids []u32) NodeId {
 	outer_smartcasts := t.generic_typeof_smartcasts
 	t.generic_typeof_smartcasts = []SmartcastContext{}
-	cloned := t.clone_generic_node_from(node, args_ids, true, 0)
+	cloned := t.clone_generic_node_from(flat.empty_node, node, args_ids, true, 0)
 	t.generic_typeof_smartcasts = outer_smartcasts
 	t.note_generic_result_copies(cloned)
 	return cloned
@@ -11748,7 +11754,7 @@ fn generic_clone_opens_scope(kind flat.NodeKind) bool {
 fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_ids []u32, return_context_id u32) NodeId {
 	node := t.checked_node(id) or { return id }
 	scope := t.mark_var_type_scope()
-	clone_id := t.clone_generic_node_from(node, args_ids, false, return_context_id)
+	clone_id := t.clone_generic_node_from(id, node, args_ids, false, return_context_id)
 	if t.var_type_undo_active && generic_clone_opens_scope(node.kind)
 		&& (t.var_types.len != scope.bindings || t.var_type_undo_log.len != scope.undo) {
 		t.restore_var_type_scope(scope)
@@ -11803,6 +11809,17 @@ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_id
 		}
 	}
 	return clone_id
+}
+
+// checked_array_literal_type returns the type that the checker has recorded for the array literal
+// `id`, or 0. The place of the literal can give it, as in `shapes []Shape = [Circle{}]`, and the
+// elements of a clone do not tell it. A type that depends on a type parameter is left out.
+fn (t &Transformer) checked_array_literal_type(id NodeId) u32 {
+	if isnil(t.tc) || id < 0 { return 0 }
+	typ := t.tc.expr_type_reference(id) or { return 0 }
+	type_id := t.tc.type_name(typ)
+	if !is_array_type(type_id) || t.generic_arg_is_unresolved(type_id) { return 0 }
+	return type_id
 }
 
 fn (mut t Transformer) clone_specialized_comptime_new_marker(node Node, target_id u32) NodeId {
@@ -12008,7 +12025,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
 		}
 		if node.children_count != 2 { return false }
 		if !types.is_builtin_type_name_id(expected) {
-			if _ := t.struct_operator_call_info_any(expected, node.op) { return false }
+			if _ := t.struct_operator_call_info(expected, node.op) { return false }
 		}
 		for i in 0 .. node.children_count {
 			operand_name_id := t.node_type(t.child(node, i))
@@ -12017,7 +12034,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
 			// which can differ from the enclosing return type.
 			if operand_type is types.Pointer || operand_type is types.Struct { return false }
 			if !types.is_builtin_type_name_id(operand_name_id) {
-				if _ := t.struct_operator_call_info_any(operand_name_id, node.op) {
+				if _ := t.struct_operator_call_info(operand_name_id, node.op) {
 					return false
 				}
 			}
@@ -12042,7 +12059,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
 }
 
 @[direct_array_access]
-fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_root bool, return_context_id u32) NodeId {
+fn (mut t Transformer) clone_generic_node_from(source_id NodeId, node Node, args_ids []u32, is_root bool, return_context_id u32) NodeId {
 	if node.kind == .string_literal && node.children_count == 1
 		&& node.value_text() in ['__v_comptime_zero', '__v_comptime_new'] {
 		if target_id := t.generic_comptime_type_expr(t.first_child(node), args_ids) {
@@ -12278,6 +12295,8 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 		}
 		array_value := if source_type_syntax(array_locked).main_fragment() {
 			array_locked
+		} else if array_substituted == array_source {
+			t.resolve_substituted_type_text(t.written_type_name(source_id, array_locked))
 		} else {
 			t.resolve_substituted_type_text(array_locked)
 		}
@@ -12338,6 +12357,9 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 				specialized_signature_storage_type_name(parsed)
 			}
 		}
+	}
+	if node.kind == .array_literal && cloned_typ == 0 {
+		cloned_typ = t.checked_array_literal_type(source_id)
 	}
 	if node.kind == .or_expr && children.len > 0 {
 		source_type := t.node_type(children[0])
@@ -14061,7 +14083,7 @@ fn (mut t Transformer) fn_decl_has_unresolved_generics(node Node, module_name st
 	if t.fn_decl_receiver_is_open_generic(node, module_name) { return true }
 	if t.skip_generics { return false }
 	if t.type_text_has_generic_placeholder(node.typ, module_name)
-		|| t.node_payload_has_generic_placeholder(node, module_name) {
+		|| t.fn_decl_name_has_generic_placeholder(node, module_name) {
 		return true
 	}
 	for i in 0 .. node.children_count {
@@ -14114,9 +14136,14 @@ fn generic_param_is_lifetime(param string) bool {
 	return trimmed_transform_text(param).starts_with('^')
 }
 
-fn (mut t Transformer) node_payload_has_generic_placeholder(node Node, module_name string) bool {
+// fn_decl_name_has_generic_placeholder looks for open types in the name of a declaration. Only the
+// receiver of a name such as `Box[T].get` is a type: a function can also be called `generic`.
+fn (mut t Transformer) fn_decl_name_has_generic_placeholder(node Node, module_name string) bool {
 	if node.value.len > 0 {
-		if t.type_text_has_generic_placeholder_bytes(node.value, module_name) { return true }
+		if node.value.index_u8(`[`) >= 0
+			&& t.type_text_has_generic_placeholder_bytes(node.value, module_name) {
+			return true
+		}
 	} else if t.type_text_has_generic_placeholder(node.source_value, module_name) {
 		return true
 	}
@@ -15201,6 +15228,7 @@ fn (t &Transformer) lock_colliding_main_generic_type_text(typ_id u32, module_nam
 		return clean
 	}
 	if shape.has(.dotted) { return clean }
+	if t.locking_default_types { return t.default_type_locks[clean] or { clean } }
 	// Resolve declaration IDs after numeric syntax and recursive type handling finish.
 	main_name := qualified_type(generic_main_module_id, clean)
 	// A main type spelled like a generic parameter (`T`, `P`) collides only

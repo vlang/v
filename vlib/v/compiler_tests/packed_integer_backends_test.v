@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // Exercise the same source and expected output as the C inout regression.
 // Run the native case on each host architecture. Use Node for JS and WASI.
@@ -7,8 +7,7 @@ fn test_packed_integer_backends() {
 	$if !linux && !macos {
 		return
 	}
-	dir := os.join_path(os.vtmp_dir(), 'packed_integer_' + tempname.unique_token())
-	os.mkdir_all(dir)!
+	dir := testdir.create('packed_integer')!
 	defer { os.rmdir_all(dir) or {} }
 	fixture := os.join_path(os.dir(os.dir(@FILE)), 'slow_tests', 'inout', 'packed_integer')
 	source := os.join_path(dir, 'packed.v')

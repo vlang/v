@@ -1652,7 +1652,14 @@ fn (mut g Generator) assign_header(node &flat.Node, lhs &flat.Node, name string,
 		g.aliases_memory = true
 		term := g.fresh_array(value.element_type)
 		g.escaped_terms[term] = true
-		state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, term: term } }
+		state.bindings[name] = Binding{
+			is_mut: true
+			value:  Value{
+				...value
+				term:          term
+				nil_data_when: if lhs.value == 'data' { 'true' } else { value.nil_data_when }
+			}
+		}
 		g.escape_local(name, state)
 		g.unseen_effect(node, true, mut state)!
 	}
@@ -1664,6 +1671,17 @@ fn (mut g Generator) set_length(node &flat.Node, name string, result Value, mut 
 	nonnegative := '(bvsge ${result.term} (_ bv0 ${g.word_bits}))'
 	g.safety(node, 'length is not negative', nonnegative, mut state)
 	state.path = g.path_and(state.path, nonnegative)
+	// Increasing the length of an empty array does not allocate a buffer.
+	zero := g.zero_term(.integer)
+	mut nil_data_when := value.nil_data_when
+	if value.typ == .array && result.term != zero && result.term != value.length
+		&& g.array_spare[value.term] <= 0 {
+		if value.length == zero {
+			nil_data_when = 'true'
+		} else if !value.length.starts_with('(_ bv') {
+			nil_data_when = g.path_or(nil_data_when, '(= ${value.length} ${zero})')
+		}
+	}
 	// Elements behind the old length are any memory.
 	term := g.fresh_array(value.element_type)
 	if g.escaped_terms[value.term] || g.escaped[name] { g.escaped_terms[term] = true }
@@ -1671,8 +1689,9 @@ fn (mut g Generator) set_length(node &flat.Node, name string, result Value, mut 
 		is_mut: true
 		value:  Value{
 			...value
-			term:   term
-			length: result.term
+			term:          term
+			length:        result.term
+			nil_data_when: nil_data_when
 		}
 	}
 }

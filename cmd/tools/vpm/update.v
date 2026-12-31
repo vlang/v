@@ -232,10 +232,22 @@ fn update_module(mut pp pool.PoolProcessor, idx int, _wid int) &UpdateResult {
 fn dry_run_update(query []string) ! {
 	idents := if query.len == 0 { get_installed_modules() } else { query.clone() }
 	mut would_update := 0
+	mut skipped := 0
 	for ident in idents {
 		path := precise_update_path(ident)!
 		vcs := vcs_used_in_dir(path) or { return error('no VCS for `${ident}`') }
-		if vcs != .git { return error('--dry-run is supported only for Git repositories') }
+		if vcs != .git {
+			return error('--dry-run is supported only for Git repositories')
+		}
+		if head_is_detached(path) {
+			name := import_path_of(path)
+			request := detached_project_pin(name, path)
+			if request != '' {
+				println('Skipping module `${name}` pinned at `${request}`.')
+				skipped++
+				continue
+			}
+		}
 		url := checkout_origin_url(path)
 		if url == '' { return error('no origin for `${ident}`') }
 		remote := os.exec(['git', 'ls-remote', '--', url, 'HEAD'])
@@ -259,7 +271,9 @@ fn dry_run_update(query []string) ! {
 			would_update++
 		}
 	}
-	if would_update == 0 { println('All modules are up to date.') }
+	if would_update == 0 && skipped == 0 {
+		println('All modules are up to date.')
+	}
 }
 
 fn precise_update_path(module string) !string {

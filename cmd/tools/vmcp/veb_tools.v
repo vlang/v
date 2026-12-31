@@ -88,11 +88,12 @@ fn veb_routes(path string) []Route {
 // fn_node_index returns the node index of the function declaration `decl`
 // describes, matched on the name the AST gives the function.
 fn fn_node_index(a &flat.FlatAst, decl astquery.Declaration) ?int {
+	target := if decl.receiver != '' { '${decl.receiver}.${decl.name}' } else { decl.name }
 	for index, node in a.nodes {
 		if node.kind != .fn_decl && node.kind != .c_fn_decl {
 			continue
 		}
-		if node.value == decl.name || node.value.all_after_last('.') == decl.name {
+		if node.value == target {
 			return index
 		}
 	}
@@ -161,7 +162,7 @@ fn routes_from_attributes(attributes []string, decl astquery.Declaration) []Rout
 		routes << Route{
 			method:  method
 			path:    path
-			handler: decl.name
+			handler: if decl.receiver != '' { '${decl.receiver}.${decl.name}' } else { decl.name }
 			line:    decl.line
 			column:  decl.column
 		}

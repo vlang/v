@@ -60,6 +60,10 @@ fn (g &Generator) actual_type(value Value) Scalar {
 	return if value.promoted { Scalar.signed32 } else { value.typ }
 }
 
+fn (value Value) is_integer_constant() bool {
+	return value.is_literal || value.typed_integer_constant
+}
+
 fn (g &Generator) resize(term string, source Scalar, target Scalar) string {
 	source_width := g.width(source)
 	target_width := g.width(target)
@@ -72,10 +76,11 @@ fn (g &Generator) resize(term string, source Scalar, target Scalar) string {
 fn (g &Generator) stored_value(value Value) Value {
 	return Value{
 		...value
-		term:         g.resize(value.term, g.actual_type(value), value.typ)
-		is_literal:   false
-		literal_atom: false
-		promoted:     false
+		term:                   g.resize(value.term, g.actual_type(value), value.typ)
+		is_literal:             false
+		typed_integer_constant: false
+		literal_atom:           false
+		promoted:               false
 	}
 }
 

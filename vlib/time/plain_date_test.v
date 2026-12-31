@@ -36,6 +36,28 @@ fn test_plain_date_add_and_until() {
 	assert diff.days == 0
 }
 
+fn test_plain_date_until_balances_months_from_leap_day() ! {
+	start := parse_plain_date('2020-02-29')!
+	end := parse_plain_date('2021-03-29')!
+	diff := start.until(end, .year)!
+	assert diff == CalendarDuration{
+		years:  1
+		months: 1
+	}
+	assert start.add(diff)! == end
+	assert end.until(start, .year)! == diff.negated()
+	before := parse_plain_date('2021-03-28')!
+	shorter := start.until(before, .year)!
+	assert shorter.months == 0
+	assert shorter.days == 28
+	assert start.add(shorter)! == before
+	after := parse_plain_date('2021-03-30')!
+	longer := start.until(after, .year)!
+	assert longer.months == 1
+	assert longer.days == 1
+	assert start.add(longer)! == after
+}
+
 fn test_plain_time_parse_and_format() {
 	t := plain_time(12, 34, 56, 789_000_000)!
 	assert t.hour() == 12

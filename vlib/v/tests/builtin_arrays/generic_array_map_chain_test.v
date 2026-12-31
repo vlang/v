@@ -48,3 +48,12 @@ fn test_generic_array_chain_evaluates_map_once() {
 	assert filter_with_mapping_side_effect([1, 2, 3], mut calls) == ['1', '3']
 	assert calls.len == 3
 }
+
+fn stringify_generic_mapping[T](values []T) []string {
+	return values.map(it).map('${it}')
+}
+
+fn test_generic_array_chained_map_accepts_string_interpolation() {
+	assert stringify_generic_mapping([1, 2]) == ['1', '2']
+	assert stringify_generic_mapping(['a', 'b']) == ['a', 'b']
+}

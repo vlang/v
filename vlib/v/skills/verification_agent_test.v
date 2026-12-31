@@ -203,6 +203,14 @@ fn count(n int)
 	changed := os.exec(compare)
 	assert changed.exit_code == 1 && changed.output.contains('same return value'), changed.output
 	assert changed.output.contains('"counterexample":[{'), changed.output
+	os.write_file(previous, 'module main\nfn pick(x int) int requires x >= 0 ensures result == x { return x }')!
+	os.write_file(source, 'module main\nfn pick(y int) int { return y }')!
+	compat := [...verify, '--only', 'pick', '--against', previous, '--preserve-contracts', source]
+	weaker := os.exec(compat)
+	assert weaker.exit_code == 1 && weaker.output.contains('preserves postconditions'), weaker.output
+	os.write_file(source, 'module main\nfn pick(y int) int ensures result == y { return y }')!
+	compatible := os.exec(compat)
+	assert compatible.exit_code == 0, compatible.output
 }
 
 fn test_verify_edits_check_vlib_candidates_without_changing_the_input() ! {
