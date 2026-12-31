@@ -2098,24 +2098,10 @@ fn (mut g FlatGen) emit_optional_typedef(opt_name string, val_type string) bool 
 	// `fn_ptr:void|i64` once `int` widens to i64). Emit the referenced fn-ptr typedef
 	// now so this wrapper never references an undefined type.
 	if bare_val_type.starts_with('_fn_ptr_') {
-		g.ensure_fn_ptr_typedef_by_name(bare_val_type)
-		// If the typedef is still not registered on this instance (parallel
-		// C-gen may have registered it on a worker whose table never reached
-		// here), do not emit the wrapper: it would reference an undefined
-		// typedef and fail to compile.
-		if bare_val_type !in g.emitted_fn_ptr_typedefs {
-			// Check whether ensure registered it.
-			mut found := false
-			for _, rn in g.fn_ptr_types {
-				if rn == bare_val_type {
-					found = true
-					break
-				}
-			}
-			if !found {
-				g.emitted_optional_types[opt_name] = true
-				return false
-			}
+		// A later batch may still register the signature. Leave this wrapper
+		// pending until its payload typedef is available.
+		if !g.ensure_fn_ptr_typedef_by_name(bare_val_type) {
+			return false
 		}
 	}
 	// An option payload of an option or a result (`?T` of an option alias `T`)
@@ -2281,13 +2267,14 @@ fn (g &FlatGen) is_known_sum_c_type(c_type string) bool {
 // ensure_fn_ptr_typedef_by_name emits the `_fn_ptr_<hash>` typedef registered under
 // `name` when it has not been emitted yet. Used when an emitted type references a
 // fn-ptr typedef that was only registered (name reserved) but never resolved/used.
-fn (mut g FlatGen) ensure_fn_ptr_typedef_by_name(name string) {
+fn (mut g FlatGen) ensure_fn_ptr_typedef_by_name(name string) bool {
 	for encoded, registered_name in g.fn_ptr_types {
 		if registered_name == name {
 			g.emit_fn_ptr_typedef(encoded, name, mut g.emitted_fn_ptr_typedefs)
-			return
+			return g.emitted_fn_ptr_typedefs[encoded]
 		}
 	}
+	return false
 }
 
 // enum_decls supports enum decls handling for FlatGen.
