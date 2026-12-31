@@ -59,7 +59,8 @@ static NSArray *source_files(NSString *path) {
     for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
         if (![name hasSuffix:@".v"] || [name containsString:@"_test."] ||
             [name hasSuffix:@".js.v"] || [name hasSuffix:@".ts.v"] ||
-            [name hasSuffix:@".wasm.v"]) continue;
+            [name hasSuffix:@".wasm.v"] || [name hasSuffix:@".amd64.v"] ||
+            [name hasSuffix:@".arm64.v"] || [name hasSuffix:@".rv64.v"]) continue;
         if (![name containsString:@"_notd_"]) {
             if ([name containsString:@"_d_"]) continue;
             BOOL skip = NO;
@@ -100,8 +101,19 @@ static int load_sources(NSString *path, unsigned module_id) {
         }
     } else if (module_id || !append_file(path)) return 0;
     if (before == paths.count) return 0;
+    // Match Batch.append_sources. Paired .c.v files refer to their plain
+    // sibling, which also supplies the module ID.
+    NSMutableDictionary *portable = [NSMutableDictionary dictionary];
     for (NSUInteger i = before; i < paths.count; i++) {
-        unsigned tag = module_id | ([paths[i] hasSuffix:@".c.v"] ? 0x80000000u : 0);
+        NSString *file = paths[i];
+        unsigned tag = module_id;
+        if ([file hasSuffix:@".c.v"]) {
+            NSString *stem = [file substringToIndex:file.length - 4];
+            NSNumber *index = portable[[stem stringByAppendingString:@".v"]];
+            tag = index ? 0xa0000000u | index.unsignedIntValue : 0x80000000u | module_id;
+        } else {
+            portable[file] = @(i);
+        }
         [modules appendBytes:&tag length:4];
     }
     unsigned end = (unsigned)source.length;

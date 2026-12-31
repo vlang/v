@@ -61,8 +61,13 @@ Repeat the initial bootstrap after changes to `metal.m` or `standalone/runtime.m
 
 With no `-o`, both self commands write `v_gpu` in the repository root and leave `v` alone.
 Use `/tmp/v_gpu self -o /tmp/driver.o` to inspect the GPU-generated driver without linking.
-Both directory readers skip JS, TS and WASM files. The standalone reader groups ordinary V
-files before `.c.v` files. It selects macOS, Darwin and Unix sources over matching `_default`
+Both directory readers skip JS, TS, WASM and architecture-specific assembly variants
+(`.amd64.v`, `.arm64.v`, `.rv64.v`). They still accept `_arm64.v` platform files.
+Both readers group ordinary V files before `.c.v` files. When `name.v` and `name.c.v`
+define the same non-generic free function, Metal uses the portable definition in `name.v`.
+Functions unique to `name.c.v` remain available. Duplicate definitions within one file
+or across unrelated files are errors. The standalone reader handles platform defaults.
+It selects macOS, Darwin and Unix sources over matching `_default`
 files and skips tests, `_d_` files, other operating systems and common incompatible architectures.
 It assumes no optional build defines. Use explicit files for other build selectors.
 
@@ -114,8 +119,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
   with matching methods. Convert explicitly with `Backend(value)`, or supply the value
   where an interface is expected, including array elements, arguments, fields and returns.
   Dispatch uses a receiver and method addresses in declaration order. Each interface can
-  declare up to 255 methods with immutable parameters and zero or one result, including
-  `!` and `?` returns. Methods after `mut:` require a writable local receiver and can be
+  declare up to 255 methods with zero or one result, including `!` and `?` returns.
+  Named parameters can be mutable, as in `run(mut m ssa.Module, mut ctx PassContext)`.
+  Implementations must match each parameter's mutability. Pass writable locals with `mut`.
+  Methods after `mut:` require a writable local receiver and can be
   implemented by mutable or read-only methods. Methods marked `@[unsafe]` require an unsafe
   block. Interface fields and embedding are unsupported.
 - Named V functions as values, including callback parameters and struct fields.
@@ -270,7 +277,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   dereference it or index it for reads and writes. Raw pointer indexing uses the underlying
   integer width and has no bounds check. Use `sizeof(NodeId)` for a local integer alias.
   Named byte arrays such as `type Builder = []u8` support conversion from `[]u8`,
-  array operations and methods, including mutable receivers.
+  array operations and methods, including mutable receivers. References such as
+  `&strings.Builder` retain the named type and can be stored in struct fields.
+  Keep the referenced array variable alive for as long as the reference is used.
   Dynamic arrays have no spare capacity. A standalone `if a.len < a.cap` branch is
   unreachable, including the hinted capacity and slice guard in `strings.Builder`.
   The compiler omits that branch and emits the ordinary append path.
@@ -371,7 +380,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   address of an element. Pass a direct `u64` field address such as `&counter.slots[i].value`
   to a function taking `&u64`. Element storage is noncontiguous.
 - A `union` can contain integer, boolean, rune, floating-point and `voidptr` fields.
-  Members overlap in one zeroed eight-byte slot. A literal can set one member.
+  It can also contain fixed `u8` arrays of one to eight bytes, as in `encoding.binary`.
+  Members overlap in one zeroed eight-byte slot. Array elements occupy consecutive bytes
+  in Darwin arm64 little-endian order. A literal can set one member.
   Writing a narrower member preserves the other bytes. Use `unsafe` to read union fields.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.

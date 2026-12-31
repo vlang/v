@@ -1212,6 +1212,34 @@ GPU void allocate_fixed(LOCAL Builder &c, uint type) {
     emit(c, 0xf9000001);
 }
 
+// A union stores up to eight contiguous bytes. A V array has a length
+// followed by one register-sized slot per byte. Read a value copy into x0.
+GPU_NOINLINE void union_load(LOCAL Builder &c, uint type) {
+    if (!fixed_length(type)) {
+        emit(c, scalar_load(type));
+        return;
+    }
+    emit(c, Push);
+    allocate_fixed(c, type);
+    emit(c, Pop | 1);
+    for (uint j = 0; j < fixed_length(type); j++) {
+        emit(c, 0x39400022 | (j << 10)); // ldrb w2, [x1, #j]
+        emit(c, 0xf9000002 | ((j+1) << 10)); // str x2, [x0, #slot]
+    }
+}
+
+// Store x1 into the union in x0 without changing bytes outside this member.
+GPU_NOINLINE void union_store(LOCAL Builder &c, uint type) {
+    if (!fixed_length(type)) {
+        scalar_store(c, type, 0);
+        return;
+    }
+    for (uint j = 0; j < fixed_length(type); j++) {
+        emit(c, 0xf9400022 | ((j+1) << 10)); // ldr x2, [x1, #slot]
+        emit(c, 0x39000002 | (j << 10)); // strb w2, [x0, #j]
+    }
+}
+
 // Preserve the array and cursor across calls in the initializer. Execute
 // the expression once per slot so each nested constructor owns its row.
 GPU uint begin_fill(LOCAL Builder &c, uint type) {
@@ -1502,7 +1530,7 @@ GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint 
         emit(c, 0xb5000040); // cbnz x0, dispatch
         emit(c, 0xd4200020); // uninitialized interface field
         emit(c, 0xf9400010 | (sig.body << 10)); // ldr x16, [x0, #method]
-        if (sig.mut_args) {
+        if (sig.mut_args & 1) {
             // The receiver slot is at offset zero in the interface box.
             emit(c, 0x36000070); // tbz w16, #0, call
             emit(c, 0xd1000610); // sub x16, x16, #1
@@ -1777,14 +1805,16 @@ GPU_NOINLINE uint box_interface(LOCAL Builder &c, uint dest, bool stacked) {
         uint id = c.b.object[slot]-1;
         Function method = c.b.functions[id];
         if (method.kind != Method || method.argc != sig.argc || method.result != sig.result ||
-            error_kind(method) != error_kind(sig) || method.second || (method.mut_args & ~sig.mut_args) ||
+            error_kind(method) != error_kind(sig) || method.second ||
             method.specialization || (method.attributes & ~sig.attributes)) return 18;
+        // Only the receiver may be read-only where the interface allows mutation.
+        if (method.mut_args != sig.mut_args && method.mut_args != (sig.mut_args & ~1u)) return 18;
         for (uint k = 1; k < sig.argc; k++)
             if (param_type(c.b, sig, k) != param_type(c.b, method, k)) return 18;
         function_address(c, id);
         // A read-only method can implement a mutable signature. Tag its aligned
         // code address so dispatch can pass the value instead of its slot.
-        if (sig.mut_args && !method.mut_args) emit(c, 0x91000400); // add x0, x0, #1
+        if ((sig.mut_args & 1) && !(method.mut_args & 1)) emit(c, 0x91000400); // add x0, x0, #1
         emit(c, 0xf9000020 | (sig.body << 10)); // str x0, [x1, #method]
     }
     emit(c, 0xaa0103e0); // mov x0, x1
@@ -3074,7 +3104,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (!c.type) return 9;
             if (c.type == AtomicSlot || pthread_slot(c.type)) return 18;
             pop_value(c, 0);
-            if (offset == UnionOffset) emit(c, scalar_load(c.type));
+            if (offset == UnionOffset) union_load(c, c.type);
             else {
                 if (offset >= EmbeddedOffset) {
                     emit(c, 0xf9400000); // ldr x0, [x0]
@@ -3354,7 +3384,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 offset = ~0u;
             } else if (offset == UnionOffset) {
                 if (t[c.i + uint(k == ',')].kind != '}') return 18;
-                scalar_store(c, expected, 0);
+                union_store(c, expected);
                 offset = ~0u;
             } else if (offset >= EmbeddedOffset) {
                 emit(c, 0xf9400000); // use the fresh embedded record
@@ -4120,6 +4150,19 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
         (!record_ref(type) && type != Opaque) || c.b.tokens[c.i+3].kind != '=')) return 13;
     c.i += 3;
     uint op = c.b.tokens[c.i].kind;
+    bool byte_index = op == '[' && offset == UnionOffset && fixed_length(type);
+    if (byte_index) {
+        c.i++;
+        uint err = expression(c, false);
+        if (err) return err;
+        if (!index_type(c.type) || c.b.tokens[c.i].kind != ']' || c.b.tokens[c.i+1].kind != '=') return 13;
+        emit(c, 0xf100001f | (fixed_length(type) << 10)); // cmp x0, #length
+        emit(c, 0x54000043); // b.lo in_bounds
+        emit(c, 0xd4200020);
+        emit(c, Push);
+        op = c.b.tokens[++c.i].kind;
+        type = U8;
+    }
     if (op == '[' && fixed_length(type) && offset < MaxFields) {
         load_local(c, slot, 0);
         emit(c, 0xf9400000 | (offset << 10)); // ldr x0, [x0, #field]
@@ -4171,7 +4214,10 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
         emit(c, 0xf9400002 | (offset << 10)); // ldr x2, [x0, #field]
         emit(c, 0x8a010041); // and x1, x2, x1
     }
-    if (overlay) scalar_store(c, type, 0);
+    if (byte_index) {
+        emit(c, Pop | 2);
+        emit(c, 0x38226801); // strb w1, [x0, x2]
+    } else if (overlay) union_store(c, type);
     else emit(c, 0xf9000001 | (offset << 10));
     store_local(c, slot);
     return c.error;
