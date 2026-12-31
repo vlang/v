@@ -428,13 +428,14 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "pthread_mutex_init";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, WorkerCreate, WorkerFree, ProcRusage, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair, ReferenceAlias };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, StringAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, WorkerCreate, WorkerFree, ProcRusage, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair, ReferenceAlias };
 GPU bool static_owner(uint kind) { return kind == StructDecl || kind == EnumDecl; }
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl; }
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, Rune, AtomicSlot,
     CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr, OptionalU64, OptionalU32, ISize, USize, Pthread,
-    SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
+    SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18,
+    StringAliasBase = CallbackBase + SumBase, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase, OptionalSum = OptionalEnum + SumBase,
     OptionalArray = OptionalSum + SumBase, OptionalRecordArray = OptionalArray + 2 * SumBase,
     OptionalEnumArray = OptionalRecordArray + SumBase, OptionalAlias = OptionalEnumArray + SumBase,
@@ -600,7 +601,8 @@ GPU_NOINLINE uint optional_payload(GLOBAL Function *decls, uint type) {
     if (type == OptionalError) return ErrorValue;
     return Void;
 }
-GPU bool callback_type(uint type) { return type >= CallbackBase && type < HandlerBase; }
+GPU bool callback_type(uint type) { return type >= CallbackBase && type < StringAliasBase; }
+GPU bool string_alias(uint type) { return type >= StringAliasBase && type < StringAliasBase + SumBase; }
 // Native handler results carry their signature but require an explicit cast before use.
 GPU bool handler_type(uint type) { return type >= HandlerBase && type < OptionalEnum; }
 GPU bool alias_pointer(uint type) { return type >= AliasPointer && type < RecordLink; }
@@ -1274,7 +1276,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
                 type = (reference ? SumRef : SumBase) + index;
             else if (f.kind == Signature && (!qualified || is_exported(f)) && !reference)
                 type = CallbackBase + index;
-            else if ((record_decl(f.kind) || f.kind == IntegerAlias ||
+            else if ((record_decl(f.kind) || f.kind == IntegerAlias || f.kind == StringAlias ||
                       f.kind == ByteArrayAlias || f.kind == ReferenceAlias || f.kind == EnumDecl) &&
                 (!qualified || is_exported(f))) {
                 if (reference && f.kind == IntegerAlias && !rank && !map) type = AliasPointer + index;
@@ -1639,6 +1641,7 @@ GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
     expected = underlying_integer(expected);
     actual = underlying_integer(actual);
     if (expected == actual || (expected == Int && actual == I32)) return true;
+    if ((expected == Str && string_alias(actual)) || (actual == Str && string_alias(expected))) return true;
     if (sum_ref(expected) && sum_value(actual)) return sum_id(expected) == sum_id(actual);
     uint payload = optional_payload(b.functions, expected);
     if (payload) return actual == NoneValue || actual == payload;
@@ -1794,7 +1797,8 @@ GPU_NOINLINE void declare_types(Input b) {
             uint integer = definition ? underlying_integer(integer_type(b, i+3)) : Void;
             bool sum = definition && sum_definition(b, i+3);
             bool reference = definition && t[i+3].kind == '&' && t[i+4].kind == Name;
-            bool alias = sum || signature || bytes || integer || reference;
+            bool text = definition && word(b, i+3, "string");
+            bool alias = sum || signature || bytes || integer || reference || text;
             if (integer) aliases++;
             bool enumeration = word(b, i, "enum");
             bool iface = word(b, i, "interface") && t[i+2].kind == '{';
@@ -1811,7 +1815,8 @@ GPU_NOINLINE void declare_types(Input b) {
             if (b.object[slot]) return fail(b, i+1, 4);
             if (enumeration && EnumBase + st.count == ChanState) return fail(b, i+1, 11);
             Function f = {};
-            f.kind = sum ? SumDecl : signature ? Signature : bytes ? ByteArrayAlias : alias ? IntegerAlias :
+            f.kind = sum ? SumDecl : signature ? Signature : bytes ? ByteArrayAlias :
+                     text ? StringAlias : alias ? IntegerAlias :
                      iface ? InterfaceDecl : enumeration ? EnumDecl : overlay ? UnionDecl : StructDecl;
             if (width) {
                 if (width == 5 && same(b, i+3, i+5)) return fail(b, i+5, 3);
@@ -1823,6 +1828,7 @@ GPU_NOINLINE void declare_types(Input b) {
             if (i > first && word(b, i-1, "pub")) f.modifiers |= Exported;
             uint alias_slot = integer > Int ? integer - Wide + 1 : 0;
             f.result = sum ? SumBase + st.count : bytes ? ByteArrayBase + st.count :
+                       text ? StringAliasBase + st.count :
                        integer ? AliasBase + (alias_slot << 16) + st.count : signature ? Void :
                        (iface ? InterfaceBase : enumeration ? EnumBase : Record) + st.count;
             if (reference) {
@@ -2917,7 +2923,7 @@ GPU void index_program(Input b) {
                         uint at = i;
                         uint type = read_type(b, i, false, file);
                         if (!signed_type(type) && !unsigned_type(type) && !float_type(type) &&
-                            type != Bool && type != Str && !enum_type(type) && !array_type(type) &&
+                            type != Bool && type != Str && !string_alias(type) && !enum_type(type) && !array_type(type) &&
                             !(type >= Record && type < Reference)) return fail(b, at, 18);
                         if (decl.argc == 32) return fail(b, at, 11);
                         for (uint j = 0; j < decl.argc; j++)
@@ -2937,7 +2943,7 @@ GPU void index_program(Input b) {
                     Function alias = b.functions[b.object[slot]-1];
                     if (alias.kind != ReferenceAlias || alias.name != i+1) return fail(b, i, 3);
                     i = alias.end;
-                } else if (integer_type(b, i+3)) i += 4;
+                } else if (integer_type(b, i+3) || word(b, i+3, "string")) i += 4;
                 else if (t[i+3].kind == '[' && t[i+4].kind == ']' && word(b, i+5, "u8")) i += 6;
                 else return fail(b, i, 3);
                 continue;
@@ -3016,7 +3022,7 @@ GPU void index_program(Input b) {
                     uint type = read_type(b, i, false, file);
                     if (enum_type(type) && type != ChanState) scope = ArrayUnit + (type - EnumBase);
                     else if (sum_value(type)) scope = ArrayUnit + sum_id(type);
-                    else if (integer_alias(type)) scope = ArrayUnit + (type & 65535);
+                    else if (integer_alias(type) || string_alias(type)) scope = ArrayUnit + (type & 65535);
                     else if (named_bytes(type)) scope = ArrayUnit + (type - ByteArrayBase);
                     else if (type >= Record && type < Reference) scope = ArrayUnit + (type - Record);
                     else return fail(b, i, 3);

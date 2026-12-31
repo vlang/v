@@ -1658,6 +1658,49 @@ fn main() {
 	}
 }
 
+fn test_metal_string_alias_sum_variants() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_string_alias_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'build_constraint', 'ast.v'))!
+		header := src.replace('module build_constraint', 'module main')
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'variants')
+		os.write_file(input, header + "
+fn accept(text string) string { return text }
+fn (name BFact) text() string { return accept(name) }
+fn (name BDefine) text() string { return string(name) }
+fn show(node BUnary) {
+	if node is BFact {
+		println(node.text())
+		println(node.len)
+	}
+	if node is BDefine {
+		println(node.text())
+		println(node == 'debug')
+	}
+}
+fn main() {
+	fact := BFact('darwin')
+	define := BDefine('debug')
+	show(BUnary(fact))
+	show(BUnary(define))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['darwin', '6', 'debug', 'true']
+		for invalid in ["v := BUnary('debug')", 'v := BFact(42)', 'v := BDefine(true)', 'v := string(1)',
+			'v := BFact(unsafe { nil })'] {
+			os.write_file(input, header + '\nfn main() { ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_darwin_worker_threads() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_workers_${os.getpid()}')

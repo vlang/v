@@ -242,6 +242,8 @@ build defines. Use explicit input files when other build selectors are needed.
   The generated entry point evaluates these calls once before `main`, ordering dependencies
   through direct calls. The dependency check includes calls in conditional branches.
   Indirect calls are checked at runtime.
+  String aliases such as `type BFact = string` retain their identity in method calls and
+  sum types. Construct a variant with `BFact('darwin')` and convert it back with `string(fact)`.
   Integer aliases such as `type Duration = i64` support methods. The compiler uses the
   declared alias for method lookup and the underlying integer width for arithmetic.
   Pointers to integer aliases retain their declared type across modules. Pass a mutable
