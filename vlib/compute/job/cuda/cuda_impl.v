@@ -17,6 +17,7 @@ $if cuda ? {
 		uniforms     map[string][]u8
 		fences       map[string]bool
 		ring_offsets map[string]int
+		staged       job.StagedResourceStore
 	}
 
 	// new_cuda_job_backend returns an empty CUDA job backend. No device
@@ -31,6 +32,7 @@ $if cuda ? {
 			uniforms:     map[string][]u8{}
 			fences:       map[string]bool{}
 			ring_offsets: map[string]int{}
+			staged:       job.new_staged_resource_store()
 		}
 	}
 
@@ -202,5 +204,9 @@ $if cuda ? {
 		b.buffers.clear()
 		b.jobs.clear()
 		b.closed = true
+		b.staged.close()
+		b.uniforms.clear()
+		b.fences.clear()
+		b.ring_offsets.clear()
 	}
 }

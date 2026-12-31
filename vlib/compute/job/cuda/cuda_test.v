@@ -70,9 +70,21 @@ fn test_cuda_v2_resource_stubs() {
 		height: 4
 		usage:  'sampled'
 	}
-	if _ := backend.create_texture(spec) {
-		assert false, 'v2 textures should report unimplemented'
+	id := backend.create_texture(spec)!
+	backend.write_texture(id, 4, [u8(9), 8, 7, 6])!
+	assert backend.read_texture(id)!.len == 64
+	assert backend.read_texture(id)![4] == 9
+	if _ := backend.write_texture(id, 62, [u8(1), 2, 3, 4]) {
+		assert false, 'out-of-range texture write should fail'
 	}
+	sampler := backend.create_sampler(job.SamplerSpec{
+		name:       'linear'
+		filter:     .linear
+		address:    .clamp_to_edge
+		normalized: true
+	})!
+	backend.destroy_sampler(sampler)!
+	backend.destroy_texture(id)!
 	backend.set_uniform('params', [u8(1), 2])!
 	backend.set_fence('stage')!
 	backend.wait_fence('stage')!

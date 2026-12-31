@@ -17,6 +17,7 @@ $if !macos || !arm64 {
 		uniforms     map[string][]u8
 		fences       map[string]bool
 		ring_offsets map[string]int
+		staged       job.StagedResourceStore
 	}
 
 	// new_metal_job_backend returns an empty (stub) backend.
@@ -30,6 +31,7 @@ $if !macos || !arm64 {
 			uniforms:     map[string][]u8{}
 			fences:       map[string]bool{}
 			ring_offsets: map[string]int{}
+			staged:       job.new_staged_resource_store()
 		}
 	}
 
@@ -84,6 +86,10 @@ $if !macos || !arm64 {
 	}
 
 	pub fn (mut b MetalJobBackend) close() ! {
+		b.staged.close()
+		b.uniforms.clear()
+		b.fences.clear()
+		b.ring_offsets.clear()
 		return error('compute.job.metal: requires Metal on arm64 macOS')
 	}
 }

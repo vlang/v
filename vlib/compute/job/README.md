@@ -68,9 +68,11 @@ The v2 layer is additive on top of the v1 contract: `JobMetadata`,
   `ResourceBinding` are first-class in metadata and in `JobBackendV2`.
   `SoftwareJobBackendV2` stages RGBA8/RGBA32F/R32UINT textures, samplers,
   uniforms, and pass fences in host memory. The Vulkan backend stages
-  textures and samplers via `compute.Device`; Metal and CUDA track v2
-  fences, uniforms and ring offsets but report explicit "not implemented"
-  errors for texture/sampler staging.
+  textures and samplers as Vulkan images via `compute.Device`; Metal and
+  CUDA use `StagedResourceStore` for host-staged texture/sampler objects
+  and track v2 fences, uniforms and ring offsets. Kernel binding of
+  staged textures in Metal/CUDA still requires extending their native
+  bridges and is not claimed here.
 - **B — async & fences:** `JobDeviceV2.run_async` returns a `JobFuture`
   immediately without blocking the host thread. Callers wait on the whole
   job (`future.wait()`), a pass index (`wait_pass`), or a named fence

@@ -2,38 +2,32 @@ module cuda
 
 import compute.job
 
-// Texture and sampler staging is not implemented by the CUDA driver bridge
-// yet. These entry points fail explicitly instead of silently dropping v2
-// resources. Fences, uniforms and ring offsets are tracked in v2_state.v.
+// Texture and sampler objects are staged in host memory via StagedResourceStore
+// so v2 metadata can allocate, upload and read them back on every build.
+// The CUDA bridge does not bind these objects to kernels yet; that requires
+// extending the driver bridge and is deliberately left for platform-validated
+// work.
 
 pub fn (b &CudaJobBackend) create_texture(spec job.TextureSpec) !int {
-	_ = spec
-	return error('compute.job.cuda: v2 textures are not implemented')
+	return b.staged.create_texture(spec)
 }
 
 pub fn (mut b CudaJobBackend) destroy_texture(id int) ! {
-	_ = id
-	return error('compute.job.cuda: v2 textures are not implemented')
+	return b.staged.destroy_texture(id)
 }
 
 pub fn (mut b CudaJobBackend) write_texture(id int, offset int, data []u8) ! {
-	_ = id
-	_ = offset
-	_ = data
-	return error('compute.job.cuda: v2 textures are not implemented')
+	return b.staged.write_texture(id, offset, data)
 }
 
 pub fn (b &CudaJobBackend) read_texture(id int) ![]u8 {
-	_ = id
-	return error('compute.job.cuda: v2 textures are not implemented')
+	return b.staged.read_texture(id)
 }
 
 pub fn (mut b CudaJobBackend) create_sampler(spec job.SamplerSpec) !int {
-	_ = spec
-	return error('compute.job.cuda: v2 samplers are not implemented')
+	return b.staged.create_sampler(spec)
 }
 
 pub fn (mut b CudaJobBackend) destroy_sampler(id int) ! {
-	_ = id
-	return error('compute.job.cuda: v2 samplers are not implemented')
+	return b.staged.destroy_sampler(id)
 }

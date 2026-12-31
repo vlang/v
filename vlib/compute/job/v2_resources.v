@@ -189,6 +189,89 @@ mut:
 	pre_pass(pass_index int) !
 }
 
+// StagedResourceStore holds host-staged textures and samplers for backends
+// whose native kernel bridge does not bind texture objects yet. It lets those
+// backends implement JobBackendV2 resource staging with range-checked uploads
+// and downloads without changing the v1 kernel ABI.
+pub struct StagedResourceStore {
+pub mut:
+	textures     map[int]TextureSpec
+	texture_data map[int][]u8
+	samplers     map[int]SamplerSpec
+	next_texture int
+	next_sampler int
+}
+
+// new_staged_resource_store returns an empty host-staged resource store.
+pub fn new_staged_resource_store() StagedResourceStore {
+	return StagedResourceStore{
+		textures:     map[int]TextureSpec{}
+		texture_data: map[int][]u8{}
+		samplers:     map[int]SamplerSpec{}
+		next_texture: 1
+		next_sampler: 1
+	}
+}
+
+// create_texture allocates zeroed packed texels for `spec`.
+pub fn (mut s StagedResourceStore) create_texture(spec TextureSpec) !int {
+	size := spec.byte_size()!
+	id := s.next_texture
+	s.next_texture++
+	s.textures[id] = spec
+	s.texture_data[id] = []u8{len: size}
+	return id
+}
+
+// destroy_texture releases the texture with `id`.
+pub fn (mut s StagedResourceStore) destroy_texture(id int) ! {
+	if id !in s.textures {
+		return error('job: unknown texture id ${id}')
+	}
+	s.textures.delete(id)
+	s.texture_data.delete(id)
+}
+
+// write_texture copies `data` into the texture at `offset`.
+pub fn (mut s StagedResourceStore) write_texture(id int, offset int, data []u8) ! {
+	mut bytes := s.texture_data[id] or { return error('job: unknown texture id ${id}') }
+	if offset < 0 || data.len < 0 || offset + data.len > bytes.len {
+		return error('job: texture write of ${data.len} bytes at offset ${offset} ' +
+			'exceeds size ${bytes.len}')
+	}
+	copy(mut bytes[offset..offset + data.len], data)
+	s.texture_data[id] = bytes
+}
+
+// read_texture returns a copy of the texture's packed bytes.
+pub fn (s &StagedResourceStore) read_texture(id int) ![]u8 {
+	bytes := s.texture_data[id] or { return error('job: unknown texture id ${id}') }
+	return bytes.clone()
+}
+
+// create_sampler registers a sampler description and returns its id.
+pub fn (mut s StagedResourceStore) create_sampler(spec SamplerSpec) !int {
+	id := s.next_sampler
+	s.next_sampler++
+	s.samplers[id] = spec
+	return id
+}
+
+// destroy_sampler releases the sampler with `id`.
+pub fn (mut s StagedResourceStore) destroy_sampler(id int) ! {
+	if id !in s.samplers {
+		return error('job: unknown sampler id ${id}')
+	}
+	s.samplers.delete(id)
+}
+
+// close drops every staged texture and sampler.
+pub fn (mut s StagedResourceStore) close() {
+	s.textures.clear()
+	s.texture_data.clear()
+	s.samplers.clear()
+}
+
 // byte_size returns the number of bytes one texel of `format` occupies.
 pub fn (f TextureFormat) byte_size() int {
 	return match f {

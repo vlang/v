@@ -17,6 +17,7 @@ $if macos && arm64 {
 		uniforms     map[string][]u8
 		fences       map[string]bool
 		ring_offsets map[string]int
+		staged       job.StagedResourceStore
 	}
 
 	// new_metal_job_backend returns an empty Metal job backend. No device
@@ -31,6 +32,7 @@ $if macos && arm64 {
 			uniforms:     map[string][]u8{}
 			fences:       map[string]bool{}
 			ring_offsets: map[string]int{}
+			staged:       job.new_staged_resource_store()
 		}
 	}
 
@@ -202,5 +204,9 @@ $if macos && arm64 {
 		b.buffers.clear()
 		b.jobs.clear()
 		b.closed = true
+		b.staged.close()
+		b.uniforms.clear()
+		b.fences.clear()
+		b.ring_offsets.clear()
 	}
 }

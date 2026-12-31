@@ -17,6 +17,7 @@ $if !cuda ? {
 		uniforms     map[string][]u8
 		fences       map[string]bool
 		ring_offsets map[string]int
+		staged       job.StagedResourceStore
 	}
 
 	// new_cuda_job_backend returns an empty (stub) backend.
@@ -30,6 +31,7 @@ $if !cuda ? {
 			uniforms:     map[string][]u8{}
 			fences:       map[string]bool{}
 			ring_offsets: map[string]int{}
+			staged:       job.new_staged_resource_store()
 		}
 	}
 
@@ -84,6 +86,10 @@ $if !cuda ? {
 	}
 
 	pub fn (mut b CudaJobBackend) close() ! {
+		b.staged.close()
+		b.uniforms.clear()
+		b.fences.clear()
+		b.ring_offsets.clear()
 		return error('compute.job.cuda: build with -d cuda to enable')
 	}
 }
