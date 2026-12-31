@@ -21343,6 +21343,8 @@ fn (tc &TypeChecker) ownership_conditional_branches_only_borrow(id flat.NodeId, 
 			if name.len == 0 || name == '_' || tc.ownership_branch_declares_name(id, name) {
 				return false
 			}
+			// A branch copies a constant, so the result owns its value on that path.
+			if tc.ownership_expr_reads_const_storage(id) { return false }
 			st := tc.ownership
 			if st == unsafe { nil } {
 				return false
