@@ -9489,6 +9489,57 @@ fn (t &Type) is_meta_type() bool {
 	return t is Struct && t.name_id == flat.source_type_meta
 }
 
+// option_ident_smartcast_type returns the narrowed type for an option identifier
+// only when lexical narrowing or a `key == none` exit guard still holds, so a
+// stale entry in `tc.smartcasts` restored after a branch write cannot be cached.
+fn (tc &TypeChecker) option_ident_smartcast_type(id flat.NodeId, name string) ?Type {
+	smart_type := tc.smartcast_type(id)?
+	mut query_id := id
+	for _ in 0 .. 16 {
+		if tc.lexical_smartcast_type_for_ident(query_id, name) != none
+			|| tc.none_guard_fallthrough_unwraps(query_id, name) {
+			return smart_type
+		}
+		// Inline array DSL lambdas (`xs.map(|x| x + o)`) stop the lexical walk
+		// at `.lambda_expr`; continue from the lambda when it does not shadow `name`.
+		mut cur := query_id
+		mut stepped := false
+		for _ in 0 .. 64 {
+			parent_id := tc.direct_parent_id(cur)
+			if !tc.valid_node_id(parent_id) {
+				break
+			}
+			parent := tc.a.node(parent_id)
+			if parent.kind == .lambda_expr {
+				for i in 0 .. parent.children_count - 1 {
+					if tc.a.child_node(parent, i).value == name {
+						return none
+					}
+				}
+				grand_id := tc.direct_parent_id(parent_id)
+				if tc.valid_node_id(grand_id) && tc.a.node(grand_id).kind == .call
+					&& tc.a.node(grand_id).children_count > 1 {
+					callee := tc.a.child_node(tc.a.node(grand_id), 0)
+					if callee.kind == .selector
+						&& callee.value in ['map', 'filter', 'any', 'all', 'count'] {
+						query_id = parent_id
+						stepped = true
+					}
+				}
+				break
+			}
+			if parent.kind in [.fn_decl, .fn_literal] {
+				break
+			}
+			cur = parent_id
+		}
+		if !stepped {
+			break
+		}
+	}
+	return none
+}
+
 // check_ident validates check ident state for types.
 fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	name := node.value_text()
@@ -9634,7 +9685,14 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 				tc.fn_context.continue_after_unknown_ident = true
 				return
 			}
-			tc.register_synth_type(id, typ)
+			// Keep the narrowed type when an option binding is smartcast so
+			// later cached lookups do not see the wrapped `?T` declared type.
+			resolved_typ := if typ is OptionType {
+				tc.option_ident_smartcast_type(id, name) or { typ }
+			} else {
+				typ
+			}
+			tc.register_synth_type(id, resolved_typ)
 			return
 		}
 	}
@@ -18100,6 +18158,10 @@ fn (tc &TypeChecker) lexical_smartcast_type(id flat.NodeId, key string) ?Type {
 	return tc.lexical_smartcast_type_in_parents(id, key, false)
 }
 
+fn (tc &TypeChecker) lexical_smartcast_type_for_ident(id flat.NodeId, key string) ?Type {
+	return tc.lexical_smartcast_type_in_parents_with_mode(id, key, false, int(id) >= tc.parsed_nodes_len)
+}
+
 // Reject unrelated conditions before resolving their types or allocating bindings.
 // Identifier conditions can refer to a saved boolean expression, so stay conservative.
 fn (tc &TypeChecker) condition_may_smartcast_key(id flat.NodeId, key string) bool {
@@ -18142,8 +18204,13 @@ fn (tc &TypeChecker) condition_may_smartcast_key(id flat.NodeId, key string) boo
 // if/for/match walks repeated the same parent lookups and evaluated outer
 // conditions even when a closer branch already determined the type.
 fn (tc &TypeChecker) lexical_smartcast_type_in_parents(id flat.NodeId, key string, match_only bool) ?Type {
+	return tc.lexical_smartcast_type_in_parents_with_mode(id, key, match_only, false)
+}
+
+fn (tc &TypeChecker) lexical_smartcast_type_in_parents_with_mode(id flat.NodeId, key string, match_only bool, allow_generated bool) ?Type {
 	idx := int(id)
-	if idx < 0 || idx >= tc.parsed_nodes_len || key == '' || !valid_string_data(key) {
+	if idx < 0 || (!allow_generated && idx >= tc.parsed_nodes_len) || key == ''
+		|| !valid_string_data(key) {
 		return none
 	}
 	mut current := id
@@ -18152,7 +18219,7 @@ fn (tc &TypeChecker) lexical_smartcast_type_in_parents(id flat.NodeId, key strin
 	mut depth := 1
 	// Every query resolves its narrowing from the current scope. Only the
 	// parent links are shared across repeated queries and function bodies.
-	use_parent_links := tc.cache_lexical_parents && tc.node_indexes_trusted
+	use_parent_links := !allow_generated && tc.cache_lexical_parents && tc.node_indexes_trusted
 	if use_parent_links {
 		linked_parent, linked_child, linked_depth := tc.lexical_parent_link(id)
 		parent_id = linked_parent

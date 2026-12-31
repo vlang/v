@@ -3745,6 +3745,17 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 	if result_elem_type == 0 {
 		result_elem_type = t.reliable_stringify_type(map_expr_id)
 	}
+	if t.smartcast_stack.len > 0 && map_fn_name.len == 0 && !map_expr_is_fn_value
+		&& !map_callback_allocates_closure && t.is_optional_type_name(result_elem_type) {
+		unwrapped_src := t.unwrap_parens(mapped_source)
+		contexts := t.smartcasts_for_expr(unwrapped_src)
+		if contexts.len > 0 && contexts.any(it.sum_type_name == option_unwrap_marker_id) {
+			smart_target := t.smartcast_target_type(contexts[contexts.len - 1])
+			if decl_type_is_usable(smart_target) && smart_target != flat.source_type_void {
+				result_elem_type = smart_target
+			}
+		}
+	}
 	bound_method_info := t.array_map_bound_method_info(mapped_source_node, elem_name, elem_type, result_elem_type) or { BoundMethodArrayInfo{} }
 	has_bound_method_array := bound_method_info.receiver_type != 0
 	saved_sql_it_name := if map_fn_name.len == 0 && !map_expr_is_fn_value
@@ -3805,7 +3816,10 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 		t.unset_var_type(elem_name)
 	}
 	mapped_type := t.node_type(mapped_expr)
+	plain_option_preserved := t.is_optional_type_name(result_elem_type)
+		&& t.valid_node_id(mapped_expr) && t.is_optional_type_name(t.a.nodes[mapped_expr].typ)
 	if decl_type_is_usable(mapped_type) && mapped_type != flat.source_type_void
+		&& !plain_option_preserved
 		&& (!checker_result_elem_type_is_usable || t.active_specialization_args.ids.len > 0) {
 		result_elem_type = mapped_type
 	}
