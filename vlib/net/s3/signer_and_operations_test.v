@@ -557,6 +557,22 @@ fn test_extract_xml_tag_decodes_entities() {
 	assert extract_xml_tag(body, 'Message') == 'a & b <tag>'
 }
 
+fn test_multipart_file_checks_part_limit_before_open() {
+	for size in [min_part_size - 1, min_part_size, min_part_size * 2] {
+		client := Client{ part_size: size }
+		effective := if size < min_part_size { min_part_size } else { size }
+		limit := effective * max_parts
+		client.upload_file_multipart('key', '', limit + 1, PutOptions{}) or {
+			assert err.msg().contains('TooManyParts'), err.msg()
+			client.upload_file_multipart('key', '', limit, PutOptions{}) or {
+				assert err.msg().contains('LocalReadFailed'), err.msg()
+				continue
+			}
+		}
+		assert false, 'an empty path cannot be opened'
+	}
+}
+
 fn test_decode_xml_entities() {
 	assert decode_xml_entities('&quot;hello&quot;') == '"hello"'
 	assert decode_xml_entities('a &amp; b &lt; c &gt; d &apos;e&apos;') == "a & b < c > d 'e'"
