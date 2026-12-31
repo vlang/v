@@ -124,21 +124,32 @@ fn use_options(options Options, item Item, option ?Item, text string) {
 	assert second == 'ttt'
 }
 
+fn same_plain(item Item) Item {
+	return item
+}
+
+fn use_plain(item Item, f fn (Item) Item) {
+	result := f(item)
+	assert result.name == 'iii'
+}
+
 fn main() {
-	numbers := ['n'.repeat(3)]
+	// V makes a literal of 'n'.repeat(3), which is never freed.
+	size := arguments().len + 2
+	numbers := ['n'.repeat(size)]
 	returned := unrelated(0, numbers)!
 	assert returned[0] == 'nnn'
 	eprintln('BEGIN new')
 	use_new(numbers)
 	eprintln('END new')
 	values := {
-		'k': 'v'.repeat(3)
+		'k': 'v'.repeat(size)
 	}
 	use_same(values)!
 	assert values['k'] == 'vvv'
-	item := Item{'i'.repeat(3)}
-	option := ?Item(Item{'o'.repeat(3)})
-	text := 't'.repeat(3)
+	item := Item{'i'.repeat(size)}
+	option := ?Item(Item{'o'.repeat(size)})
+	text := 't'.repeat(size)
 	eprintln('BEGIN guard')
 	use_guard(item, option)
 	use_guard(item, option)
@@ -147,6 +158,10 @@ fn main() {
 	use_options(Options{same_option, same_text}, item, option, text)
 	use_options(Options{same_option, same_text}, item, option, text)
 	eprintln('END options')
+	eprintln('BEGIN plain')
+	use_plain(item, same_plain)
+	use_plain(item, same_plain)
+	eprintln('END plain')
 	assert item.name == 'iii' && text == 'ttt'
 	if value := option {
 		assert value.name == 'ooo'
@@ -174,7 +189,7 @@ fn test_autofree_function_value_argument_result() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['new', 'guard', 'options'] {
+		for name in ['new', 'guard', 'options', 'plain'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len

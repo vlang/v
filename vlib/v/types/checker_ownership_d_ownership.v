@@ -23562,9 +23562,10 @@ fn (mut tc TypeChecker) ownership_mark_returned_argument(lhs_name string, call_i
 	if tc.ownership_call_declaration(call_id) >= 0 {
 		return false
 	}
-	// The result of a function value is only freed if it is unwrapped.
+	// The result of a function value is only freed if it is unwrapped, or if it is a struct.
 	if call_id != tc.ownership_state().unwrapped_call_id
-		&& !tc.ownership_call_is_guard_value(call_id) {
+		&& !tc.ownership_call_is_guard_value(call_id)
+		&& !tc.ownership_type_is_owned(tc.resolve_type(call_id)) {
 		return false
 	}
 	fn_type := tc.ownership_fn_value_type(&node, map[string]Type{}) or { return false }
