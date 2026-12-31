@@ -100,10 +100,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
 - Generic structs accept one or two explicit scalar arguments, such as `Box[int]` or
   `Pair[string, int]`. Fields can use a parameter directly, in an array (`[]T`), or in
   a map (`map[K]V`) with a supported key and value. Each combination has its own type and
-  constructor. Imports can include unused methods on generic structs, generic factories
-  returning these structs, generic functions with inline callback parameters and two-parameter
-  generic functions. The compiler checks their delimiters but cannot compile calls to those
-  declarations yet.
+  constructor. Imports can include unused methods on generic structs (including arithmetic
+  and comparison operators), generic factories returning these structs, generic functions
+  with inline callback parameters and two-parameter generic functions. The compiler checks
+  their delimiters but cannot compile calls to those declarations yet.
 - Single-parameter generic functions and methods accept explicit scalar type arguments,
   for example `first[int](values)`. Signatures can use `T`, `[]T` or `map[int]T` with an integer,
   boolean or string type. The map key can also be `string`, `u32` or `u64`.
@@ -163,7 +163,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Mixed `int` and `i32` operations widen to `int`.
   Mixed `u32` and `u64` operations widen to `u64`.
   Arithmetic, bitwise `&`, `|`, `^` and `~`, comparisons, `!`, short-circuit `&&` and `||` work.
-  Use `|=` for bit masks. Shifts `<<` and `>>` accept local integer counts, including
+  Use `|=` for bit masks and `max_u64` for the largest unsigned 64-bit integer.
+  Shifts `<<` and `>>` accept integer counts such as `u64(1)` and local expressions such as
   `mask << (id - first)` and `hash >> (64 - bits)`. Negative runtime counts and counts
   at least as large as the left operand's width yield zero. Signed right shifts extend the
   sign bit. Literal counts and same-module integer literal constants must be in range.
@@ -172,11 +173,16 @@ It assumes no optional build defines. Use explicit files for other build selecto
   The significand and any scaled numerator must fit in `u64`. The denominator can be
   a power of ten up to `10^36`, including for the rounding table in `strconv`.
   The compiler reports `unsupported floating-point literal` for malformed or larger values.
-  Generated arm64 code performs the arithmetic. Native C float arguments and results are
-  unsupported.
+  Generated arm64 code performs the arithmetic. Native C calls can return floats.
+  Calls with float arguments support up to eight total arguments and no variadic tail.
+  Integer and floating-point arguments use separate register sequences.
+  The compiler accepts `@[noalloc; nosuspend]` on math bindings. Darwin supplies
+  `#flag -lm` through libSystem.
 - Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
   `if` expressions in assignments and returns. Loops support conditions, integer ranges,
   and array or string iteration with an optional index, including `break` and `continue`.
+- Array and string indices and slice bounds accept signed and unsigned integers.
+  Bounds checks use the full index width and reject negative indices.
 - String comparisons, `.len`, `.starts_with()`, indexing and slicing. String indices count
   UTF-8 bytes. Indexing and iteration yield `u8` values. Slices copy their bytes.
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
@@ -461,7 +467,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Without one, nonempty flat structs of integers, enums, booleans and strings compare by
   field value, including after dereferencing a struct reference.
   A declared `<` method on a struct supplies all four ordering comparisons.
-  A binary `-` method can return an integer or integer alias such as `time.Duration`.
+  Structs can define binary `+`, `-`, `*`, `/` and `%` methods with two operands and a result
+  of the same struct type. A binary `-` method can also return an integer or integer alias
+  such as `time.Duration`.
   The compiler accepts `@[deprecated_after: '...']` and `@[json: '...']` metadata without
   emitting deprecation warnings or generating serialization code.
 - Optional integers (`?int`, `?i64`, `?u32`, `?u64`), strings, enums and sums such as `?types.Type`
@@ -625,9 +633,12 @@ Each import round and the final result require one host wait.
 3. One worker per function parses statements, resolves locals and calls, and emits arm64
    instructions. Each embedded file gets a worker to emit its literal and address.
    The expression parser uses an explicit operator stack.
-4. After generic reachability selection, workers compute text and relocation offsets for
-   contiguous ranges. One worker combines their counts in order. Workers apply their range
-   offsets before a single writer orders startup calls and writes Mach-O metadata.
+4. The GPU follows calls and function addresses from the main module and startup code.
+   It drops unused imported bodies, external symbols and generic instances before reporting
+   body errors. File and signature errors still apply to all imports.
+   Workers compute text and relocation offsets for contiguous ranges. One worker combines
+   their counts in order. Workers apply their range offsets before a single writer orders
+   startup calls and writes Mach-O metadata.
 5. One worker per function resolves calls and callback addresses and writes instructions
    and relocations directly into the object. The host receives the final object or a diagnostic.
 

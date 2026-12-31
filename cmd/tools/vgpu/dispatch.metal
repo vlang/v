@@ -28,8 +28,9 @@ kernel void compile_functions(ARGS) {
 // ordering and Mach-O metadata require a single writer.
 kernel void layout_object(ARGS, uint group [[threads_per_threadgroup]]) {
     threadgroup Layout chunks[32];
-    if (!id && !state->error && state->count && functions[state->count-1].specialization)
-        select_instances(INPUT);
+    if (!id && !state->error && state->count &&
+        (state->file_count > 1 || functions[state->count-1].specialization))
+        select_functions(INPUT);
     threadgroup_barrier(mem_flags::mem_device);
     if (state->error) return;
     uint begin = state->count * id / group, end = state->count * (id+1) / group;
