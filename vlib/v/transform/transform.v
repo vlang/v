@@ -4892,11 +4892,14 @@ fn (mut t Transformer) collect_types() {
 					} else {
 						flat.empty_node
 					}
-					raw_field_typ := (if f.typ != 0 {
+					mut raw_field_typ := (if f.typ != 0 {
 						f.typ
 					} else {
 						f.source_value_id()
 					})
+					if is_generic {
+						raw_field_typ = types.type_with_full_modules(raw_field_typ, t.shared_imports_of_file(cur_file), true)
+					}
 					mut field_typ := t.normalize_field_type(raw_field_typ, owner_type)
 					if is_generic {
 						// This type is read again, with the type arguments, in every file that uses
@@ -5981,6 +5984,7 @@ fn (t &Transformer) ast_base_clone_with_storage(nodes []Node, children []NodeId)
 		synthesized_anon_struct_types: t.a.synthesized_anon_struct_types
 		source_files:                  t.a.source_files
 		cached_header_sources:         t.a.cached_header_sources
+		shared_import_names:           t.a.shared_import_names
 		template_call_sites:           t.a.template_call_sites
 		template_actions:              t.a.template_actions
 		source_buffers:                t.a.source_buffers

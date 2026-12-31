@@ -4095,7 +4095,13 @@ fn (mut t Transformer) collect_generic_struct_spec_from_type(typ_id u32, module_
 	}
 	if !syntax.generic_app_valid() { return }
 	base_id := syntax.generic_app_base()
+	// The file that wrote the arguments gives their modules a name.
+	old_file := t.tc.cur_file
+	if file_name != '' {
+		t.tc.cur_file = file_name
+	}
 	args_source_ids := t.canonical_generic_specialization_args(syntax.generic_app_args())
+	t.tc.cur_file = old_file
 	for arg_source_id in args_source_ids {
 		t.collect_generic_struct_spec_from_type(arg_source_id, module_name, file_name, decls, mut specs)
 	}
@@ -8680,7 +8686,8 @@ fn (mut t Transformer) unshadowed_generic_call_decl_key(id NodeId, node Node, ca
 			}
 		}
 		base := t.node_value(base_id)
-		if base.kind == .ident && t.ident_is_import_alias(base.value_text()) {
+		if base.kind == .ident && t.ident_is_import_alias(base.value_text())
+			&& !t.ident_has_value_type(base_id) {
 			mod_name := t.import_alias_module(base.value_text())
 			for candidate in ['${mod_name}.${callee.value_text()}',
 				'${base.value_text()}.${callee.value_text()}'] {
@@ -16968,6 +16975,14 @@ fn generic_fn_spec_key(decl_key string, args_ids []u32) GenericFnSpecKey {
 
 fn (t &Transformer) ident_is_import_alias(name string) bool {
 	return !isnil(t.tc) && (name in t.tc.imports || t.has_file_import(t.tc.cur_file, name))
+}
+
+// ident_has_value_type reports whether the checker found a value for the identifier `id`: a local
+// that hides the module of its name.
+fn (t &Transformer) ident_has_value_type(id NodeId) bool {
+	typ := t.tc.expr_type(id) or { return false }
+	name_id := t.semantic_type_name(typ)
+	return is_known_type(name_id) && name_id != flat.source_type_void
 }
 
 fn (t &Transformer) import_alias_module(name string) string {

@@ -16996,7 +16996,7 @@ fn (g &FlatGen) const_ref_name_from_node(node &flat.Node) string {
 			mut resolved_base := base.value
 			if module_name := g.import_alias_module_for_file(base.value, g.node_source_file(node)) {
 				resolved_base = module_name
-			} else if module_name := g.selector_base_module_for_member(base.value, node.value) {
+			} else if module_name := g.selector_base_module_for_member(base.value, node.value, node) {
 				resolved_base = module_name
 			}
 			return g.const_ref_name('${resolved_base}.${node.value}')
@@ -17071,11 +17071,16 @@ fn (g &FlatGen) const_ref_name_from_node_cached_for_collect(node flat.Node, uniq
 			|| g.current_module_global_type_for_ident(base.value) != none {
 			return ''
 		}
-		cache_key := '${g.tc.cur_file}|${g.tc.cur_module}|selector|${base.value}|${node.value}'
+		file := if selector_base_names_module(base.value, g.tc.cur_module) {
+			g.node_source_file(&node)
+		} else {
+			g.tc.cur_file
+		}
+		cache_key := '${file}|${g.tc.cur_module}|selector|${base.value}|${node.value}'
 		if cached := cache[cache_key] {
 			return cached
 		}
-		resolved_base := g.selector_base_module_for_member(base.value, node.value) or {
+		resolved_base := g.selector_base_module_for_member(base.value, node.value, &node) or {
 			base.value
 		}
 		const_name := g.const_ref_name('${resolved_base}.${node.value}')
@@ -19880,7 +19885,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 						return
 					}
 				}
-				if storage := g.current_module_selector_const_name(base.value, node.value) {
+				if storage := g.current_module_selector_const_name(base.value, node.value, node) {
 					g.write(g.const_ident_c_name(storage))
 					return
 				}
@@ -20143,8 +20148,8 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 				g.write(g.field_c_name(base_type0, node.value))
 			} else if base.kind == .ident && !g.selector_base_is_local_value(base.value)
 				&& g.global_type_for_ident(base.value) == none
-				&& g.selector_base_is_module(base.value, node.value) {
-				mod := g.selector_base_module_for_member(base.value, node.value) or { '' }
+				&& g.selector_base_is_module(base.value, node.value, node) {
+				mod := g.selector_base_module_for_member(base.value, node.value, node) or { '' }
 				short_mod := if mod.contains('.') {
 					mod.all_after_last('.')
 				} else {

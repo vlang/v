@@ -13,10 +13,10 @@ fn test_foreign_global_does_not_shadow_current_module_qualifier() {
 	g.global_types['other.answer'] = types.Type(types.int_)
 	g.global_modules['answer'] = 'other'
 	g.global_modules['other.answer'] = 'other'
-	assert g.current_module_selector_const_name('answer', 'value') or { '' } == 'answer.value'
+	assert g.current_module_selector_const_name('answer', 'value', &flat.Node{}) or { '' } == 'answer.value'
 	g.global_types['answer.answer'] = types.Type(types.int_)
 	g.global_modules['answer.answer'] = 'answer'
-	assert g.current_module_selector_const_name('answer', 'value') == none
+	assert g.current_module_selector_const_name('answer', 'value', &flat.Node{}) == none
 }
 
 fn test_bare_main_and_builtin_globals_keep_value_precedence_after_foreign_owner() {
@@ -33,7 +33,7 @@ fn test_bare_main_and_builtin_globals_keep_value_precedence_after_foreign_owner(
 		g.global_types['other.${current}'] = types.Type(types.int_)
 		g.global_modules['other.${current}'] = 'other'
 		assert g.current_module_global_type_for_ident(current) != none
-		assert g.current_module_selector_const_name(current, 'value') == none
+		assert g.current_module_selector_const_name(current, 'value', &flat.Node{}) == none
 	}
 }
 

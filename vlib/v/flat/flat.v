@@ -1171,6 +1171,9 @@ pub mut:
 	missing_import_hints map[int]string
 	// resolved_module_dirs maps canonical module identities to their resolved directories.
 	resolved_module_dirs map[string]string
+	// shared_import_names holds the names that mean different modules in the files of the program
+	// (types.name_shared_imports_in_full). An array length only has one that is a full path.
+	shared_import_names map[string]bool
 	// cached_header_sources maps each module cache header parsed in place of a
 	// module's sources to one of those sources, so diagnostics and ownership can
 	// judge a warm header by the code it stands for rather than by where the

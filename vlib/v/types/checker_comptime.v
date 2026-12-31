@@ -10993,8 +10993,9 @@ fn (tc &TypeChecker) nested_fixed_array_bound_pos(node flat.Node, bound string) 
 	if outer_close < 0 || outer_close + 1 >= text.len || text[outer_close + 1] != `[` {
 		return node.pos
 	}
-	highlight := bound.all_after_last('.')
-	highlight_relative := bound.last_index(highlight) or { 0 }
+	written := tc.written_array_bound(text, outer_close + 1, bound)
+	highlight := written.all_after_last('.')
+	highlight_relative := written.last_index(highlight) or { 0 }
 	bound_start := start + outer_close + 2 + highlight_relative
 	return token.new_span(node.pos.id, bound_start, bound_start + highlight.len)
 }
@@ -11006,9 +11007,20 @@ fn (tc &TypeChecker) fixed_array_bound_pos(node flat.Node, bound string) token.P
 	if start < end {
 		bracket := source[start..end].index('[') or { return node.pos }
 		bound_start := start + bracket + 1
-		return token.new_span(node.pos.id, bound_start, bound_start + bound.len)
+		written := tc.written_array_bound(source[start..end], bracket, bound)
+		return token.new_span(node.pos.id, bound_start, bound_start + written.len)
 	}
 	return node.pos
+}
+
+// written_array_bound returns the array bound after the bracket at `open` in `source` as the file
+// writes it, when `bound` can have the full path of a module instead (name_shared_imports_in_full).
+fn (tc &TypeChecker) written_array_bound(source string, open int, bound string) string {
+	if tc.a.shared_import_names.len == 0 || source[open + 1..].starts_with(bound) {
+		return bound
+	}
+	close := find_matching_bracket(source, open)
+	return if close > open { source[open + 1..close] } else { bound }
 }
 
 fn (mut tc TypeChecker) check_array_elements_initialized(id flat.NodeId, node flat.Node) {

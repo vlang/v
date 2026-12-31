@@ -2698,16 +2698,26 @@ fn (g &FlatGen) selector_base_module(name string) ?string {
 	return none
 }
 
-fn (g &FlatGen) selector_base_is_module(name string, member string) bool {
-	if _ := g.selector_base_module_for_member(name, member) {
+fn (g &FlatGen) selector_base_is_module(name string, member string, selector &flat.Node) bool {
+	if _ := g.selector_base_module_for_member(name, member, selector) {
 		return true
 	}
 	return false
 }
 
-fn (g &FlatGen) selector_base_module_for_member(name string, member string) ?string {
+// selector_base_module_for_member returns the module that `name` means before `member` in
+// `selector`, or in the node that was made from it.
+fn (g &FlatGen) selector_base_module_for_member(name string, member string, selector &flat.Node) ?string {
 	if g.tc != unsafe { nil } {
 		current := if g.tc.cur_module.len > 0 { g.tc.cur_module } else { 'main' }
+		// As in the checker, an import comes before the own module of the same name. The file
+		// that wrote the selector decides: a function also gets the field defaults that another
+		// file wrote.
+		if selector_base_names_module(name, current) {
+			if mod := g.import_alias_module_for_file(name, g.node_source_file(selector)) {
+				if mod != current { return mod }
+			}
+		}
 		short := current.all_after_last('.')
 		if name == current || name == short || name == g.const_storage_name(current, short)
 			|| name == '${current}.${short}' {
@@ -2745,7 +2755,7 @@ fn selector_base_names_module(base string, current string) bool {
 	return true
 }
 
-fn (g &FlatGen) current_module_selector_const_name(base string, member string) ?string {
+fn (g &FlatGen) current_module_selector_const_name(base string, member string, selector &flat.Node) ?string {
 	current := if g.tc.cur_module.len > 0 { g.tc.cur_module } else { 'main' }
 	if !selector_base_names_module(base, current) {
 		return none
@@ -2753,7 +2763,7 @@ fn (g &FlatGen) current_module_selector_const_name(base string, member string) ?
 	if g.selector_base_is_local_value(base) || g.current_module_global_type_for_ident(base) != none {
 		return none
 	}
-	mod := g.selector_base_module_for_member(base, member) or { return none }
+	mod := g.selector_base_module_for_member(base, member, selector) or { return none }
 	if mod != current {
 		return none
 	}
@@ -16518,7 +16528,7 @@ fn (g &FlatGen) selector_module_call_name(id flat.NodeId, fn_node flat.Node, nod
 	if g.selector_base_is_local_value(base.value) {
 		return none
 	}
-	mod_name := g.selector_base_module(base.value) or {
+	mod_name := g.selector_base_module_for_member(base.value, fn_node.value, &fn_node) or {
 		if base.value == g.tc.cur_module {
 			base.value
 		} else {
@@ -16582,6 +16592,8 @@ fn (g &FlatGen) target_module_call_name(target string, node flat.Node) ?string {
 		if fn_node.kind == .selector && fn_node.children_count > 0 {
 			original_base := g.a.child_node(fn_node, 0)
 			if original_base.kind == .ident && g.selector_base_is_value(original_base.value) {
+				// A local value can have the last name of the own module.
+				if g.selector_base_is_local_value(original_base.value) { return none }
 				source_file := g.a.source_files[fn_node.pos.id] or { return none }
 				lexical_module := g.tc.file_imports[source_file.name + '\n' + original_base.value] or {
 					return none
@@ -16621,7 +16633,7 @@ fn (g &FlatGen) target_module_call_name(target string, node flat.Node) ?string {
 	} else if static_name in g.tc.fn_generic_params {
 		return none
 	}
-	mod_name := g.selector_base_module(base) or {
+	mod_name := g.selector_base_module_for_member(base, method, &node) or {
 		if base == g.tc.cur_module {
 			base
 		} else {
@@ -18192,7 +18204,9 @@ fn (g &FlatGen) enum_from_selector_base_name(base_id flat.NodeId) ?u32 {
 	if module_node.kind != .ident || g.selector_base_is_value(module_node.value) {
 		return none
 	}
-	module_name := g.selector_base_module(module_node.value) or { return none }
+	module_name := g.selector_base_module_for_member(module_node.value, base.value, &base) or {
+		return none
+	}
 	return g.enum_selector_base_name(flat.source_type_id('${module_name}.${base.value}'))
 }
 
