@@ -153,10 +153,11 @@ It assumes no optional build defines. Use explicit files for other build selecto
   the 32 MiB input limit. NUL bytes, path interpolation and path escapes are unsupported.
   A string constant can join literal fragments with `+` across lines. The GPU emits one
   string for the whole constant, including when it appears in a braced interpolation.
-  Braced interpolation accepts string constants such as `${module_name.flag}` and local
-  strings, including parameters. An expression such as `'${module_name}/${name}'` combines
-  the runtime parts in a single allocation. The scanner recognizes nested quotes and
-  braces inside interpolation so skipped branches cannot hide later declarations.
+  Braced interpolation accepts string constants such as `${module_name.flag}`, local
+  strings (including parameters) and `${err.msg()}`. For example,
+  `'${module_name}/${name}'` combines the runtime parts in a single allocation. The scanner
+  recognizes nested quotes and braces inside interpolation so skipped branches cannot hide
+  later declarations.
   This does not enable arbitrary expressions in emitted interpolations.
   Decimal, octal and hexadecimal integers default to signed 64-bit `int` on Darwin arm64.
   Use underscores between digits in any of these bases, as in `1_000_000`, `0o7_55` or
@@ -192,13 +193,13 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Three-clause loops such as `for i := 0; i < args.len; i++ { ... }` declare a mutable
   `int` counter. The final clause can increment or decrement that counter with `++` or `--`.
 - Array and string indices and slice bounds accept signed and unsigned integers.
-  Bounds checks use the full index width and reject negative indices. In a function returning
-  `bool`, handle missing elements with `or { return false }` or `or { return true }`.
+  Bounds checks use the full index width and reject negative indices. For example, handle
+  a missing element with `items[i] or { return false }` in a function returning `bool`.
 - String comparisons, `.len`, `.starts_with()`, indexing and slicing. String indices count
   UTF-8 bytes. Indexing and iteration yield `u8` values. Slices copy their bytes.
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
   Use `.trim_space()` to remove surrounding ASCII whitespace. The methods `.contains()`,
-  `.all_before()` and `.all_after_first()` accept a single ASCII byte as a string literal.
+  `.all_before()`, `.all_after()` and `.all_after_first()` accept a single ASCII byte as a literal.
   Concatenate strings with `+`. The `.replace()` method accepts a one- or two-byte ASCII search
   literal and a single-byte ASCII replacement, as in `name.replace('__', '.')`.
   A constant initializer can append literal suffixes to a local or imported string constant,
@@ -256,7 +257,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   For nested maps of struct references, such as `map[string]map[string]&Field`, assign a
   complete inner map. Use an `if` guard or an `or` fallback at each lookup outside `unsafe`.
   Missing keys yield the struct defaults or an empty
-  collection for struct or collection values. A single-expression fallback
+  collection for struct or collection values. A fallback
   such as `counts[key] or { 42 }` runs only when the key is absent.
   Use a guard like `if item := items[key] { ... }` or an `or` block when looking up a sum
   value, a reference to a sum or a reference to a struct. The guard checks key presence
@@ -499,7 +500,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   The compiler accepts `@[deprecated_after: '...']` and `@[json: '...']` metadata without
   emitting deprecation warnings or generating serialization code.
 - Optional integers (`?int`, `?i64`, `?u32`, `?u64`), strings, enums and sums such as `?types.Type`
-  support guards, comparison to `none` and single-expression `or` fallbacks.
+  support guards, comparison to `none` and `or` fallbacks.
   A present zero or empty string passes the guard. Unwrapping an optional integer alias
   such as `?ValueID` preserves the alias and its methods. Optional arrays of scalars, enums,
   structs or sum types, like `?[]types.Type`, distinguish a present empty array from `none`.
@@ -507,8 +508,11 @@ It assumes no optional build defines. Use explicit files for other build selecto
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
   A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.
   Its public `.msg()` and `.code()` methods override the empty message and zero code.
-  Single values, array indexing and string indexing accept single-expression `or` fallbacks.
-  A result fallback can inspect `err`.
+  Single values, array indexing and string indexing accept `or` blocks. A block can start with
+  `println` or `eprintln` calls, then supply a replacement expression, return from the enclosing
+  function or call `exit(code)`. A discarded result needs no replacement value.
+  Only the failure path runs the block. Result fallbacks can inspect `err`, for example
+  `read() or { eprintln(err.msg()) return err }` in a function returning a result.
   Use `if value := call() { ... }` to bind an option or result on success.
   The `else` arm of a result guard can inspect `err`. Optional error and struct fields
   and locals support `?IError(none)` or `?Item(none)`, comparison with `none`, guards
