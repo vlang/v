@@ -416,11 +416,11 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // V strings so a V argument cannot accidentally cross the C boundary.
 // Array depth occupies the high byte. Struct identity is the declaration
 // index, so equal spellings in different modules remain distinct.
-enum { BuiltinSymbols = 14 };
+enum { JoinSymbol = 8, BuiltinSymbols = 14 };
 GPU LITERAL const char *runtime_symbol(uint j) {
     switch (j) {
         case 7: return "pthread_create";
-        case 8: return "pthread_join";
+        case JoinSymbol: return "pthread_join";
         case 9: return "pthread_detach";
         case 10: return "dispatch_semaphore_create";
         case 11: return "dispatch_semaphore_wait";
@@ -428,12 +428,12 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "pthread_mutex_init";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, ProcRusage, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair, ReferenceAlias };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, WorkerCreate, WorkerFree, ProcRusage, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText, AliasPair, ReferenceAlias };
 GPU bool static_owner(uint kind) { return kind == StructDecl || kind == EnumDecl; }
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl; }
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, Rune, AtomicSlot,
-    CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr, OptionalU64, OptionalU32, ISize, USize,
+    CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr, OptionalU64, OptionalU32, ISize, USize, Pthread,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase, OptionalSum = OptionalEnum + SumBase,
     OptionalArray = OptionalSum + SumBase, OptionalRecordArray = OptionalArray + 2 * SumBase,
@@ -479,7 +479,7 @@ enum ValueType {
     FixedSumRefBase = FixedSumBase + 16 * ArrayUnit, FixedRecordRefBase = FixedSumRefBase + 16 * ArrayUnit,
     Opaque = FixedRecordRefBase + 16 * ArrayUnit, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, VoidptrPointer, StringPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
     // V pointers carry declaration IDs. Named C pointers carry token indices.
-    AliasPointer, RecordLink = AliasPointer + SumBase, MapPointer = RecordLink + SumBase,
+    PthreadPointer, AliasPointer, RecordLink = AliasPointer + SumBase, MapPointer = RecordLink + SumBase,
     ArrayPointer = MapPointer + (AliasBase - MapBase),
     NamedPointer = ArrayPointer + 32u * ArrayUnit
 };
@@ -1063,7 +1063,7 @@ GPU_NOINLINE uint alias_key_map(Input b, LOCAL uint &i, uint file, bool reserve 
 
 GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     uint marker = b.tokens[i].kind;
-    if (!external && callback_type(marker)) {
+    if (callback_type(marker)) {
         i = b.functions[marker - CallbackBase].end;
         return marker;
     }
@@ -1221,15 +1221,17 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         // Only the V declaration names the pointee. Never inspect its C layout.
         if (word(b, i+1, "C") && b.tokens[i+2].kind == '.' && b.tokens[i+3].kind == Name) {
             i += 4;
+            if (word(b, i-1, "pthread_t")) return PthreadPointer;
             uint record = native_record_type(b, i-1);
             if (record) return TimespecPointer + (record - CTimespec);
             return NamedPointer + (i-1);
         }
         if (external || b.tokens[i+1].kind != Name) return Void;
         i++;
-    } else if (!rank && !map && word(b, i, "C") && b.tokens[i+1].kind == '.' && mach_port_type(b, i+2)) {
+    } else if (!rank && !map && word(b, i, "C") && b.tokens[i+1].kind == '.' &&
+               (mach_port_type(b, i+2) || word(b, i+2, "pthread_t"))) {
         i += 3;
-        return U32;
+        return word(b, i-1, "pthread_t") ? Pthread : U32;
     } else if (word(b, i, "C") && b.tokens[i+1].kind == '.' && word(b, i+2, "time_t")) {
         i += 3;
         return rank * ArrayUnit + (map ? MapBase + flags : 0) + Wide;
@@ -1621,9 +1623,15 @@ GPU_NOINLINE bool same_c_signature(Input b, Function a, Function z) {
     // A declaration may omit noreturn without changing the native calling convention.
     if (a.kind != z.kind || ((a.attributes ^ z.attributes) & ~NoReturn) || a.argc != z.argc ||
         !same_c_type(b, c_slot_type(a.result), c_slot_type(z.result))) return false;
-    for (uint j = 0; j < a.argc; j++)
-        if (!same_c_type(b, c_slot_type(param_type(b, a, j)),
-                         c_slot_type(param_type(b, z, j)))) return false;
+    for (uint j = 0; j < a.argc; j++) {
+        // Both worker callbacks were checked against the same native prototype.
+        if (a.kind == WorkerCreate && j == 2) continue;
+        uint x = c_slot_type(param_type(b, a, j)), y = c_slot_type(param_type(b, z, j));
+        // builtin uses voidptr for Darwin's opaque thread handle.
+        if (!j && word(b, a.name, "pthread_join") &&
+            ((x == Pthread && y == Opaque) || (x == Opaque && y == Pthread))) continue;
+        if (!same_c_type(b, x, y)) return false;
+    }
     return true;
 }
 
@@ -2666,7 +2674,7 @@ GPU void index_program(Input b) {
     index_imports(b, selections);
     if (st.error) return;
     uint initializers = 0, templates = 0, embeddings = 0;
-    uint signal_id = 0, rusage_id = 0;
+    uint signal_id = 0, rusage_id = 0, worker_id = 0, free_id = 0;
     uint next_symbol = BuiltinSymbols; // fixed symbols in layout_macho
     for (uint slot = 0; slot < table_size(b); slot++) b.object[slot] = 0;
     declare_types(b);
@@ -2743,6 +2751,7 @@ GPU void index_program(Input b) {
                     !word(b, i+3, "v_native_object_cache_publish")) return fail(b, i, 3);
             }
             bool include = t[i].kind == '#' && word(b, i+1, "include");
+            if (include && directive(b, i, "#include \"@VMODROOT/vlib/v/pthread_helper.h\"")) continue;
             bool cmdexec_poll = include && word(b, i+2, "\"@VMODROOT/vlib/v/cmdexec/cmdexec_poll.h\"");
             bool poll_binding = cmdexec_poll || (include && word(b, i+2, "\"@DIR/fd_poll.h\""));
             if (poll_binding) {
@@ -2843,7 +2852,8 @@ GPU void index_program(Input b) {
                 // C records remain opaque unless the target defines a layout.
                 i += 3;
                 if (t[i].kind != Name || t[i+1].kind != '{') return fail(b, i, 3);
-                if (mach_port_type(b, i) && (!is_typedef || t[i+2].kind != '}')) return fail(b, i, 3);
+                if ((mach_port_type(b, i) || word(b, i, "pthread_t")) &&
+                    (!is_typedef || t[i+2].kind != '}')) return fail(b, i, 3);
                 uint record = native_record_type(b, i);
                 i += 2;
                 if (record) {
@@ -3016,6 +3026,7 @@ GPU void index_program(Input b) {
                 }
                 if (f.kind == Plain && word(b, i, "C") && t[i+1].kind == '.') {
                     if (signal_binding) f.kind = SignalBinding;
+                    else if (word(b, i+2, "v_pthread_create_with_stack")) f.kind = WorkerCreate;
                     if (next_symbol > 65535) return fail(b, i, 11);
                     f.external = ushort(next_symbol++);
                     i += 2;
@@ -3356,7 +3367,7 @@ GPU void index_program(Input b) {
                     if (!type) {
                         if (t[i].kind == Name) i++;
                         else if (!f.external || !f.argc || t[i].kind != '.') return fail(b, i, 3);
-                        if (f.external && f.argc && t[i].kind == '.' && t[i+1].kind == '.' &&
+                        if (f.external && f.kind != WorkerCreate && f.argc && t[i].kind == '.' && t[i+1].kind == '.' &&
                             t[i+2].kind == '.' && (word(b, i+3, "int") || word(b, i+3, "voidptr"))) {
                             f.kind = Variadic;
                             if (word(b, i+3, "voidptr")) f.attributes |= PointerVarargs;
@@ -3371,7 +3382,8 @@ GPU void index_program(Input b) {
                         }
                         bool map_ref = t[i].kind == '&' && word(b, i+1, "map");
                         if (map_ref && (f.mut_args & (1u << f.argc))) return fail(b, i, 3);
-                        type = f.external || f.specialization || word(b, i, "array") || map_ref ?
+                        bool worker_callback = f.kind == WorkerCreate && f.argc == 2;
+                        type = (f.external && !worker_callback) || f.specialization || word(b, i, "array") || map_ref ?
                             signature_type(b, i, f) : declared_type(b, i, file);
                         if (type == RawArray && ((f.mut_args & (1u << f.argc)) ||
                             (f.attributes & PackedArgs))) return fail(b, i, 3);
@@ -3423,6 +3435,23 @@ GPU void index_program(Input b) {
                         f.specialization || f.attributes != Disabled) return fail(b, f.name, 3);
                 }
                 if (f.external) {
+                    if (word(b, f.name, "v_pthread_zero") &&
+                        (f.argc || f.result != Pthread)) return fail(b, f.name, 3);
+                    if (word(b, f.name, "v_pthread_is_current") &&
+                        (f.argc != 1 || param_type(b, f, 0) != Pthread ||
+                         c_slot_type(f.result) != I32)) return fail(b, f.name, 3);
+                    if (f.kind == WorkerCreate) {
+                        if (f.attributes || f.argc != 4 || c_slot_type(f.result) != I32 ||
+                            param_type(b, f, 0) != PthreadPointer || param_type(b, f, 1) != U64 ||
+                            param_type(b, f, 3) != Opaque) return fail(b, f.name, 3);
+                        uint callback = param_type(b, f, 2);
+                        if (!callback_type(callback)) return fail(b, f.name, 3);
+                        Function sig = b.functions[callback - CallbackBase];
+                        if (sig.argc != 1 || sig.result != Opaque || error_kind(sig) ||
+                            param_type(b, sig, 0) != Opaque) return fail(b, f.name, 3);
+                        if (!previous) worker_id = id+1;
+                    }
+                    if (!previous && word(b, f.name, "free")) free_id = id+1;
                     if (f.kind == ProcRusage) {
                         if (f.attributes || c_slot_type(f.result) != I32 ||
                             c_slot_type(param_type(b, f, 0)) != I32 || c_slot_type(param_type(b, f, 1)) != I32)
@@ -3522,6 +3551,19 @@ GPU void index_program(Input b) {
     if (selections) {
         validate_selections(b);
         if (st.error) return;
+    }
+    // The worker entry releases its argument block. Reuse C.free when
+    // declared and otherwise reserve a linker symbol just for this program.
+    if (worker_id) {
+        if (!free_id) {
+            if (st.count == st.capacity || next_symbol > 65535) return fail(b, 0, 11);
+            Function release = {};
+            release.kind = WorkerFree;
+            release.external = ushort(next_symbol);
+            b.functions[st.count++] = release;
+            free_id = st.count;
+        }
+        b.functions[worker_id-1].body = free_id-1;
     }
     if (rusage_id && !rusage_layout(b, b.functions[rusage_id-1].body))
         return fail(b, b.functions[rusage_id-1].name, 3);

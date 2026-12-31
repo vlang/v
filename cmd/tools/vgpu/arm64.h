@@ -1409,6 +1409,52 @@ GPU_NOINLINE uint stack_arguments(LOCAL Builder &c, Function f, uint count) {
     return bytes;
 }
 
+// Darwin starts a worker with only x0. Pass the callback, argument and
+// shared V startup frame together. On success only the new thread owns them.
+GPU_NOINLINE void create_worker(LOCAL Builder &c, uint fn) {
+    uint release = c.b.functions[fn].body;
+    // A callback supplied through a V parameter can still be nil.
+    emit(c, 0xb5000062); // cbnz x2, allocate
+    emit(c, 0x528002c0); // mov w0, #EINVAL
+    uint invalid = c.pc;
+    emit(c, Branch);
+    emit(c, 0xa9bf07e0); // stp x0, x1, [sp, #-16]!
+    emit(c, 0xa9bf0fe2); // stp x2, x3, [sp, #-16]!
+    emit(c, 0xd2800300); // mov x0, #24
+    library_call(c, CallMalloc);
+    uint nomem = c.pc;
+    emit(c, 0xb4000000); // cbz x0, nomem
+    emit(c, 0xa8c10fe2); // ldp x2, x3, [sp], #16
+    emit(c, 0xa9000c02); // stp x2, x3, [x0]
+    emit(c, 0xf900081c); // str x28, [x0, #16]
+    emit(c, 0xaa0003e3); // mov x3, x0
+    emit(c, 0xa94007e0); // ldp x0, x1, [sp]
+    emit(c, 0xf90003e3); // str x3, [sp]
+    emit(c, 0x10000042); // adr x2, entry
+    emit(c, Branch | 10);
+    emit(c, 0xa9bf7bfc); // entry: stp x28, x30, [sp, #-16]!
+    emit(c, 0xf940081c); // ldr x28, [x0, #16]
+    emit(c, 0xa9400410); // ldp x16, x1, [x0]
+    emit(c, 0xa9bf07f0); // stp x16, x1, [sp, #-16]!
+    emit_call(c, release);
+    emit(c, 0xa8c103f0); // ldp x16, x0, [sp], #16
+    emit(c, 0xd63f0200); // blr x16
+    emit(c, 0xa8c17bfc); // ldp x28, x30, [sp], #16
+    emit(c, 0xd65f03c0); // ret
+    emit_call(c, fn);
+    emit(c, 0x34000100); // cbz w0, done
+    emit(c, 0xb9000be0); // str w0, [sp, #8]
+    emit(c, 0xf94003e0); // ldr x0, [sp]
+    emit_call(c, release);
+    emit(c, 0xb9400be0); // ldr w0, [sp, #8]
+    emit(c, Branch | 3);
+    if (!c.error) c.b.code[nomem] |= (c.pc - nomem) << 5;
+    emit(c, 0x910043ff); // nomem: add sp, sp, #16
+    emit(c, 0x52800180); // mov w0, #ENOMEM
+    emit(c, 0x910043ff); // done: add sp, sp, #16
+    if (!c.error) c.b.code[invalid] |= c.pc - invalid;
+}
+
 // The internal calling convention reserves x0..x7 for results and x8 for
 // the optional error. Propagation unwinds directly from the current frame.
 GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint &depth,
@@ -1439,6 +1485,8 @@ GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint 
         emit(c, 0xf9400000); // ldr x0, [x0]
         if (sig.argc > 16) emit(c, 0xf90003e0 | offset);
         emit(c, 0xd63f0200); // blr x16
+    } else if (c.b.functions[fn].kind == WorkerCreate) {
+        create_worker(c, fn);
     } else if (c.b.functions[fn].kind == AtomicPointerOp) {
         // Sequentially consistent pointer loads/stores on Darwin arm64.
         emit(c, count == 1 ? 0xc8dffc00 : 0xc89ffc01); // ldar x0, [x0] / stlr x1, [x0]
@@ -2430,6 +2478,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     }
                     bool native_arg = depth && ops[depth-1].kind == Invoke &&
                                       c.b.functions[ops[depth-1].target].external;
+                    bool worker = local_type == Pthread && native_arg && !ops[depth-1].commas &&
+                                  c.b.functions[ops[depth-1].target].kind == WorkerCreate;
+                    if (worker && !c.writable[slot]) return 13;
                     bool mask = local_type == U32 && native_arg;
                     bool clock = local_type == Timespec && native_arg;
                     if (mask && !c.writable[slot]) {
@@ -2439,13 +2490,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                             !word(c.b, name, "sigprocmask")) return 10;
                     }
                     bool alias = integer_alias(local_type);
-                    if (!mask && !clock && (!c.writable[slot] || (!alias && local_type != Int && local_type != I32)))
+                    if (!worker && !mask && !clock && (!c.writable[slot] || (!alias && local_type != Int && local_type != I32)))
                         return 10;
                     bool argument = depth && (ops[depth-1].kind == Invoke ||
                                                ops[depth-1].kind == InvokePointer);
                     if (!argument && !(borrow_arm && !depth && t[c.i+2].kind == '}')) return 18;
                     local_address(c, uint(slot));
-                    c.type = clock ? TimespecPointer : mask ? U32Pointer :
+                    c.type = worker ? PthreadPointer : clock ? TimespecPointer : mask ? U32Pointer :
                              alias ? AliasPointer + (local_type & 65535) :
                              local_type == Int ? IntPointer : I32Pointer;
                     c.i += 2;
@@ -3464,7 +3515,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (map_pointer(param) && c.type == map_pointee(param)) c.type = param;
             if (box_value(c, param, true)) return 18;
+            if (f.kind == WorkerCreate && (call.commas == 0 || call.commas == 2) && c.type == Nil) return 10;
             bool native_arg = f.external && ((param == I32 && c.type == Int) ||
+                (f.external == JoinSymbol && !call.commas && ((param == Opaque && c.type == Pthread) ||
+                                                    (param == Pthread && c.type == Opaque))) ||
                 (param == Opaque && (c.type == IntPointer || c.type == I32Pointer || c.type == U8Pointer)));
             if (!native_arg && !assignable(c.b, param, c.type))
                 return c.type == Bool && f.argc ? 14 : 10;

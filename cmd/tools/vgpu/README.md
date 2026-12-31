@@ -302,6 +302,11 @@ build defines. Use explicit input files when other build selectors are needed.
   with `@[cinit]`. The generated startup code allocates the storage once and calls
   `pthread_mutex_init` with default attributes before module initialization.
   Borrow `&lock` for C calls taking `voidptr` or `&C.pthread_mutex_t`. Mutexes cannot be copied.
+- The Darwin worker bindings in `v.workers` use an opaque `C.pthread_t` handle and
+  `C.v_pthread_create_with_stack`. Link the prebuilt `vlib/v/pthread_helper.o` object.
+  Pass a mutable handle by address, a `uint` stack size, a `fn (voidptr) voidptr`
+  callback and its argument. The callback shares V startup storage. Keep the argument
+  alive until `C.pthread_join` completes.
 - Darwin struct fields of type `C.pthread_mutex_t`, `C.pthread_rwlock_t`, `C.pthread_cond_t`,
   `C.pthread_rwlockattr_t` and `C.pthread_condattr_t` have separate opaque storage. Pass a field
   address such as `&m.mutex` directly to a C function taking `voidptr` or the matching typed

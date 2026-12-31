@@ -1658,6 +1658,76 @@ fn main() {
 	}
 }
 
+fn test_metal_darwin_worker_threads() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_workers_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v')
+		workers := os.read_file(os.join_path(lib, 'workers', 'thread_nix.c.v'))!
+		header := '@[has_globals]\n' + workers.replace('module workers', 'module main')
+		input := os.join_path(dir, 'main.c.v')
+		obj := os.join_path(dir, 'main.o')
+		support := os.join_path(dir, 'pthread_helper.o')
+		native := os.exec(['xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-c',
+			os.join_path(lib, 'pthread_helper.c'), '-o', support])
+		assert native.exit_code == 0, native.output
+		program := os.join_path(dir, 'worker')
+		body := '
+__global value int
+fn run_worker(arg voidptr) voidptr {
+	name_worker_thread()
+	items := unsafe { &[]int(arg) }
+	value = value + unsafe { items[0] }
+	return arg
+}
+fn main() {
+	value = 37
+	items := [5]
+	ptr := unsafe { voidptr(&items) }
+	thread_id, rc := worker_thread_create(uint(4194304), run_worker, ptr)
+	println(rc)
+	if rc == 0 {
+		println(worker_thread_is_current(thread_id))
+		println(worker_thread_join(thread_id))
+		println(value)
+	}
+	tiny, failure := worker_thread_create(uint(1), run_worker, ptr)
+	println(failure != 0)
+	if failure == 0 { worker_thread_join(tiny) }
+	missing, invalid := worker_thread_create(uint(4194304), unsafe { nil }, ptr)
+	println(invalid != 0)
+}
+'
+		// Exercise both a standalone module and the declarations shared with builtin.
+		for declarations in ['', 'fn C.free(voidptr)\nfn C.pthread_join(voidptr, voidptr) i32\n'] {
+			os.write_file(input, header + '\n' + declarations + body)!
+			data, objects := compile_input(input, obj)!
+			assert objects == [os.join_path(lib, 'pthread_helper.o')]
+			os.write_file_array(obj, data)!
+			link_object(obj, program, [support])!
+			run := os.exec([program])
+			assert run.exit_code == 0, run.output
+			assert run.output.trim_space().split_into_lines() == ['0', 'false', '0', '42', 'true',
+				'true']
+		}
+		for invalid in [
+			header.replace('stack_size uint', 'stack_size u32'),
+			header.replace('worker &C.pthread_t', 'worker voidptr'),
+			header.replace('fn (voidptr) voidptr', 'fn (int) voidptr'),
+			header.replace('fn (voidptr) voidptr', 'fn (voidptr) !voidptr'),
+			header.replace('struct C.pthread_t {}', 'struct C.pthread_t { n int }'),
+			header.replace('mut thread_id :=', 'thread_id :='),
+			header.replace('&thread_id, stack_size', 'unsafe { nil }, stack_size'),
+			header.replace('stack_size, start_routine, arg', 'stack_size, unsafe { nil }, arg'),
+		] {
+			os.write_file(input, invalid + body)!
+			build(input, obj) or { continue }
+			assert false, 'accepted invalid pthread binding or call'
+		}
+	}
+}
+
 fn test_metal_cmdexec_poll_and_wait_bindings() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_cmdexec_${os.getpid()}')
