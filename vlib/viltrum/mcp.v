@@ -22,6 +22,7 @@ pub:
 	destructive_hint bool   = false
 	idempotent_hint  bool   = false
 	open_world_hint  bool   = false
+	task_support     string = ''
 	headers          string = ''
 }
 
@@ -80,13 +81,16 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 				mut first_req := true
 				$for param in method.params {
 					$if param.typ !is $pointer {
-						if !first_req {
-							schema.write_string(',')
+						param_optional := typeof(param.typ).name.starts_with('?')
+						if !param_optional {
+							if !first_req {
+								schema.write_string(',')
+							}
+							first_req = false
+							schema.write_string('"')
+							schema.write_string(param.name)
+							schema.write_string('"')
 						}
-						first_req = false
-						schema.write_string('"')
-						schema.write_string(param.name)
-						schema.write_string('"')
 					}
 				}
 				schema.write_string(']}')
@@ -97,6 +101,7 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 					title:        attr.title
 					description:  tool_description
 					input_schema: schema.str()
+					execution:    mcp.ToolExecution{ task_support: attr.task_support }
 					annotations:  mcp.ToolAnnotations{
 						title:            attr.title
 						read_only_hint:   if attr.read_only_hint { true } else { none }
@@ -112,36 +117,59 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 					}
 					$for param in method.params {
 						$if param.typ !is $pointer {
+							param_optional := typeof(param.typ).name.starts_with('?')
 							value := parsed[param.name] or {
-								return error('missing required argument `${param.name}`')
+								if param_optional {
+									McpArgument(json2.Null{})
+								} else {
+									return error('missing required argument `${param.name}`')
+								}
 							}
-							$if param.typ is int {
-								if value !is McpNumber {
-									return error('expected integer argument `${param.name}`')
+							if value is json2.Null && param_optional && param.name !in parsed {
+								$if param.typ is int {
+									args << '0'
+								} $else $if param.typ is bool {
+									args << 'false'
+								} $else {
+									args << ''
 								}
-								number := json2.decode_standard[i64](value.raw) or {
-									return error('expected integer argument `${param.name}`')
+							} else {
+								$if param.typ is int {
+									if value !is McpNumber {
+										return error('expected integer argument `${param.name}`')
+									}
+									number := json2.decode_standard[i64](value.raw) or {
+										return error('expected integer argument `${param.name}`')
+									}
+									args << number.str()
+								} $else $if param.typ is bool {
+									if value !is bool {
+										return error('expected boolean argument `${param.name}`')
+									}
+									args << value.str()
+								} $else {
+									if value !is string {
+										return error('expected string argument `${param.name}`')
+									}
+									args << value
 								}
-								args << number.str()
-							} $else $if param.typ is bool {
-								if value !is bool {
-									return error('expected boolean argument `${param.name}`')
-								}
-								args << value.str()
-							} $else {
-								if value !is string {
-									return error('expected string argument `${param.name}`')
-								}
-								args << value
 							}
 						}
 					}
 					mut vctx := X{}
 					vctx.capture = true
 					$if method.args.len > 1 || (method.args.len == 1 && method.args[0].typ !is $pointer) {
-						app.$method(mut vctx, ...args) or {}
+						app.$method(mut vctx, ...args) or {
+							if err is mcp.RunAsTask {
+								return err
+							}
+						}
 					} $else {
-						app.$method(mut vctx) or {}
+						app.$method(mut vctx) or {
+							if err is mcp.RunAsTask {
+								return err
+							}
+						}
 					}
 					mut result := mcp.tool_text_result(vctx.captured_body().bytestr())
 					if vctx.status >= 400 {
