@@ -78,15 +78,21 @@ fn main() {
 	copied := fixed[..]
 	text := 'hello world'
 	word := text[0..5]
-	mut entries := []Entry{cap: 2} @[freed]
+	mut entries := []Entry{cap: 3} @[freed]
 	entry := Entry{
 		base: 1
 	}
-	entries.insert(0, entry)
+	retain(entry)
 	kept := Entry{
 		base: 2
 	} @[freed]
-	entries.insert(0, kept)
+	retain(kept)
+	// `insert` and `prepend` copy the value, so the local stays on the stack.
+	inserted := Entry{
+		base: 3
+	}
+	entries.insert(0, inserted)
+	entries.prepend(inserted)
 	dog := &Dog{
 		name: 'rex'
 	} @[freed]
@@ -106,6 +112,8 @@ fn main() {
 	copy(mut digits[..2], [7, 8]!)
 	println(digits)
 }
+
+fn retain(data voidptr) {}
 
 fn fill(mut values []int) {
 	for i in 0 .. values.len {
