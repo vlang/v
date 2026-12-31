@@ -1196,3 +1196,20 @@ fn test_vup_says_whether_tcc_changed() ! {
 	assert unknown.exit_code == 0, unknown.output
 	assert os.read_file(log)!.contains('v wipe-cache\n')
 }
+
+fn test_vup_exits_when_git_is_missing() ! {
+	$if windows {
+		return
+	}
+	root, home, tool, bin_dir := vup_report_fixture()!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.rm(os.join_path(bin_dir, 'git'))!
+
+	result := run_vup(root, home, tool, bin_dir)!
+	assert result.exit_code == 1, result.output
+	assert result.output.contains("error: Install `git` using your system's package manager"), result.output
+	assert !result.output.contains('Downloading git 32 bit for Windows'), result.output
+	assert !result.output.contains('bitsadmin.exe'), result.output
+}

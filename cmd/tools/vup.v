@@ -646,6 +646,7 @@ fn (app App) install_git() {
 	if os.user_os() != 'windows' {
 		// Probably some kind of *nix, usually need to get using a package manager.
 		eprintln("error: Install `git` using your system's package manager")
+		exit(1)
 	}
 	println('Downloading git 32 bit for Windows, please wait.')
 	// We'll use 32 bit because maybe someone out there is using 32-bit windows
