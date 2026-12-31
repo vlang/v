@@ -798,6 +798,29 @@ fn test_veb_routes_reads_a_web_app() {
 	assert answer.contains('"/export.McpTool_name"'), answer
 }
 
+fn test_veb_routes_keeps_same_name_handlers_on_different_controllers() {
+	ws := probe_workspace()
+	source := 'module main\n\nimport veb\n\npub struct App {}\n\n' +
+		'pub struct Admin {}\n\n' +
+		'pub struct Context {}\n\n' +
+		"@['/'; get]\npub fn (mut app App) index(mut ctx Context) veb.Result {\n\treturn ctx.text('home')\n}\n\n" +
+		"@['/save'; post]\npub fn (mut admin Admin) index(mut ctx Context) veb.Result {\n\treturn ctx.text('saved')\n}\n\n" +
+		'fn main() {\n\tmut app := &App{}\n\tveb.run[App, Context](mut app, 8080)\n}\n'
+	os.write_file(probe_path('main.v'), source)!
+	answer := call_tool_on(ws, 'v_veb_routes', '{}')
+	data := json.decode[map[string]json.Any](answer)!
+	routes := data['routes']!.as_array()
+	assert routes.len == 2, answer
+	first := routes[0].as_map()
+	assert first['method']!.str() == 'get', answer
+	assert first['path']!.str() == '/', answer
+	assert first['handler']!.str() == 'App.index', answer
+	second := routes[1].as_map()
+	assert second['method']!.str() == 'post', answer
+	assert second['path']!.str() == '/save', answer
+	assert second['handler']!.str() == 'Admin.index', answer
+}
+
 fn test_veb_routes_ignores_a_plain_main() {
 	answer := call_tool('v_veb_routes', '{}')
 	assert answer.contains('"routes"'), answer
