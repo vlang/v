@@ -1,23 +1,27 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
+
+const orm_null_text_root = testdir.create('v_orm_null_text') or { panic(err) }
+
+fn testsuite_end() {
+	os.rmdir_all(orm_null_text_root) or {}
+}
 
 fn orm_null_text_gen_c(name string, src string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	src_path := os.join_path(root, 'main.v')
-	os.write_file(src_path, src) or { panic(err) }
+	root := os.join_path(orm_null_text_root, name)
 	c_path := os.join_path(root, 'main.c')
-	result := os.exec([@VEXE, src_path, '-o', c_path])
-	assert result.exit_code == 0, result.output
+	if !os.is_file(c_path) {
+		os.mkdir_all(root) or { panic(err) }
+		src_path := os.join_path(root, 'main.v')
+		os.write_file(src_path, src) or { panic(err) }
+		result := os.exec([@VEXE, src_path, '-o', c_path])
+		assert result.exit_code == 0, result.output
+	}
 	return os.read_file(c_path) or { panic(err) }
 }
 
 fn orm_null_text_compile_project(name string, files map[string]string) (os.Result, string) {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_${name}') or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -41,27 +45,13 @@ fn orm_null_text_gen_c_project(name string, files map[string]string) string {
 }
 
 fn test_orm_null_text_fallback_uses_declared_interned_empty_string() {
-	c_code := orm_null_text_gen_c('orm_null_text_fallback', 'import db.sqlite
-
-struct User {
-	id int
-	name string
-}
-
-fn main() {
-	mut db := sqlite.connect(":memory:") or { panic(err) }
-	rows := sql db {
-		select from User
-	}!
-	_ = rows
-}
-')
-	marker := '.name = _s'
-	marker_idx := c_code.index(marker) or {
+	c_code := orm_sqlite_fallbacks_c()
+	field := '.display_name = '
+	marker_idx := c_code.index(field + '_s') or {
 		assert false, c_code
 		return
 	}
-	after_marker := c_code[marker_idx + '.name = '.len..]
+	after_marker := c_code[marker_idx + field.len..]
 	symbol := after_marker.all_before('}').all_before(',').all_before(';').trim_space()
 	assert symbol.starts_with('_s') && symbol.len > 2 && symbol[2..].bytes().all(it.is_digit()), c_code
 	assert c_code.contains('_SL(${symbol}, "", 0);'), c_code
@@ -108,9 +98,15 @@ fn main() {
 	assert found_stable_db, c_code
 }
 
-fn test_orm_sqlite_unsupported_queries_use_fallback() {
-	c_code := orm_null_text_gen_c('orm_sqlite_fallbacks', 'import db.sqlite
+// Keep the text field distinct from User.name in the bulk insert.
+fn orm_sqlite_fallbacks_c() string {
+	return orm_null_text_gen_c('orm_sqlite_fallbacks', 'import db.sqlite
 import time
+
+struct TextRow {
+	id int
+	display_name string
+}
 
 struct User {
 	id int
@@ -164,12 +160,21 @@ fn create_table_with_unsupported_fields() ! {
 }
 
 fn main() {
+	mut db := sqlite.connect(":memory:") or { panic(err) }
+	rows := sql db {
+		select from TextRow
+	}!
+	_ = rows
 	select_with_unsupported_clauses()!
 	select_with_runtime_limit()!
 	insert_bulk()!
 	create_table_with_unsupported_fields()!
 }
 ')
+}
+
+fn test_orm_sqlite_unsupported_queries_use_fallback() {
+	c_code := orm_sqlite_fallbacks_c()
 	assert !c_code.contains('SELECT "id", "name" FROM "User";'), c_code
 	assert !c_code.contains('SELECT "id", "name" FROM "User" LIMIT'), c_code
 	assert !c_code.contains('INSERT INTO "User"'), c_code

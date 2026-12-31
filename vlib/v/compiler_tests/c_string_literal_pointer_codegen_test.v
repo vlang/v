@@ -1,13 +1,26 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-fn test_c_string_literals_lower_in_pointer_and_scalar_contexts() {
-	root := os.join_path(os.vtmp_dir(), 'v_c_string_literal_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	bin := os.join_path(root, 'v_c_string_literal_input')
-	src := bin + '.v'
-	os.write_file(src, "struct C.NativePointer {
+const c_string_literal_root = testdir.create('v_c_string_literal') or { panic(err) }
+
+fn testsuite_end() {
+	os.rmdir_all(c_string_literal_root) or {}
+}
+
+// Share the successful build across the two runtime tests.
+fn c_string_literal_bin() !string {
+	bin := os.join_path(c_string_literal_root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		src := os.join_path(c_string_literal_root, 'v_c_string_literal_input.v')
+		os.write_file(src, c_string_literal_source)!
+		compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
+		assert compile.exit_code == 0, compile.output
+		assert !compile.output.contains('C compilation failed'), compile.output
+	}
+	return bin
+}
+
+const c_string_literal_source = "struct C.NativePointer {
 	value &u8
 }
 
@@ -23,7 +36,7 @@ fn takes_byte_ptr(b &u8) int {
 	return int(*b)
 }
 
-fn main() {
+fn check_contexts() {
 	C.puts(c'canary')
 	C.puts(c'line 1\nline 2')
 	text := 'ordinary'
@@ -45,10 +58,61 @@ fn main() {
 	C.putchar(c'\\n')
 	println(int_str(C.abs(c'\\xff')))
 }
-")!
+
+fn check_nul() {
+	text := 'ab\\x00cd'
+	bytes := text.bytes()
+	assert text.len == 5
+	assert bytes.len == 5
+	assert bytes[0] == `a`
+	assert bytes[1] == `b`
+	assert bytes[2] == u8(0)
+	assert bytes[3] == `c`
+	assert bytes[4] == `d`
+	println('ok')
+}
+
+fn main() {
+	match arguments()[1] {
+		'contexts' { check_contexts() }
+		'nul' { check_nul() }
+		else { panic('unknown string literal case') }
+	}
+}
+"
+
+const invalid_address_call = "C.puts(&c'bad')"
+const invalid_scalar_call = "C.putchar(c'AB')"
+
+// Share the diagnostics unless compiler flags can suppress the second error.
+fn c_string_literal_errors(call string) !string {
+	flags := os.getenv('VFLAGS')
+	limited := flags.contains('-message-limit') || flags.contains('-Wfatal-errors')
+	log := os.join_path(c_string_literal_root, 'errors.txt')
+	if !limited && os.is_file(log) {
+		return os.read_file(log)
+	}
+	calls := if limited { call } else { '${invalid_address_call}\n\t${invalid_scalar_call}' }
+	bin := os.join_path(c_string_literal_root, 'invalid')
+	src := bin + '.v'
+	os.write_file(src, 'fn C.puts(&char) int
+fn C.putchar(int) int
+
+fn main() {
+	${calls}
+}
+')!
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
+	assert compile.exit_code != 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
+	if !limited {
+		os.write_file(log, compile.output)!
+	}
+	return compile.output
+}
+
+fn test_c_string_literals_lower_in_pointer_and_scalar_contexts() {
+	bin := c_string_literal_bin()!
 	c_code := os.read_file(bin + '.c') or { panic(err) }
 	assert c_code.contains('puts("canary");'), c_code
 	assert c_code.contains('puts("line 1\\nline 2");'), c_code
@@ -62,52 +126,24 @@ fn main() {
 	assert c_code.contains('((u8)*"\\xff")'), c_code
 	assert !c_code.contains('abs(*"\\xff")'), c_code
 	assert !c_code.contains('putchar("\\x41")'), c_code
-	run := os.exec([bin])
+	run := os.exec([bin, 'contexts'])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'canary\nline 1\nline 2\n73\nlocal\n0\nAAA\n255', run.output
 
-	bad_bin := os.join_path(root, 'v_c_string_literal_address_input')
-	bad_src := bad_bin + '.v'
-	os.write_file(bad_src, "fn C.puts(&char) int\n\nfn main() {\n\tC.puts(&c'bad')\n}\n") or {
-		panic(err)
-	}
-	bad_compile := os.exec([@VEXE, bad_src, '-b', 'c', '-o', bad_bin])
-	assert bad_compile.exit_code != 0, bad_compile.output
-	assert bad_compile.output.contains("cannot take the address of 'bad'"), bad_compile.output
-	assert !bad_compile.output.contains('C compilation failed'), bad_compile.output
+	errors := c_string_literal_errors(invalid_address_call)!
+	assert errors.contains("cannot take the address of 'bad'"), errors
 }
 
 fn test_embedded_nul_string_literal_codegen_escapes_c_source() {
-	root := os.join_path(os.vtmp_dir(), 'v_c_string_literal_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	bin := os.join_path(root, 'v_c_string_literal_nul_input')
-	src := bin + '.v'
-	os.write_file(src,
-		"fn main() {\n\ttext := 'ab\\x00cd'\n\tbytes := text.bytes()\n\tassert text.len == 5\n\tassert bytes.len == 5\n\tassert bytes[0] == `a`\n\tassert bytes[1] == `b`\n\tassert bytes[2] == u8(0)\n\tassert bytes[3] == `c`\n\tassert bytes[4] == `d`\n\tprintln('ok')\n}\n") or {
-		panic(err)
-	}
-	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
+	bin := c_string_literal_bin()!
 	c_code := os.read_file(bin + '.c') or { panic(err) }
 	assert c_code.contains('ab\\000cd'), c_code
-	run := os.exec([bin])
+	run := os.exec([bin, 'nul'])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'ok'
 }
 
 fn test_multi_byte_c_literal_is_rejected_in_scalar_context() {
-	root := os.join_path(os.vtmp_dir(), 'v_c_string_literal_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	bad_bin := os.join_path(root, 'v_c_multi_byte_scalar_input')
-	bad_src := bad_bin + '.v'
-	os.write_file(bad_src, "fn C.putchar(int) int\n\nfn main() {\n\tC.putchar(c'AB')\n}\n") or {
-		panic(err)
-	}
-	bad_compile := os.exec([@VEXE, bad_src, '-b', 'c', '-o', bad_bin])
-	assert bad_compile.exit_code != 0, bad_compile.output
-	assert bad_compile.output.contains('cannot use `&u8`'), bad_compile.output
-	assert !bad_compile.output.contains('C compilation failed'), bad_compile.output
+	errors := c_string_literal_errors(invalid_scalar_call)!
+	assert errors.contains('cannot use `&u8` as `int` in argument 1 to `C.putchar`'), errors
 }

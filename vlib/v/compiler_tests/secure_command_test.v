@@ -1,34 +1,28 @@
 import os
-import rand
-import time
 import v.cmdexec
+import v.tempname
 
-const secure_tests_dir = os.dir(@FILE)
-const secure_v_dir = os.dir(secure_tests_dir)
-const secure_vlib_dir = os.dir(secure_v_dir)
-const secure_v_src = os.join_path(secure_v_dir, 'v.v')
-
-// One compiler serves the whole suite; each case used to build its own.
-const secure_v_bin = os.join_path(os.temp_dir(), 'v_secure_command_${os.getpid()}_${rand.ulid()}') + $if windows { '.exe' } $else { '' }
+const secure_test_dir = os.join_path(os.vtmp_dir(), 'v_secure_command_${tempname.unique_token()}')
 
 fn testsuite_begin() {
-	result := cmdexec.run(@VEXE, ['-gc', 'none', '-path', '${secure_vlib_dir}|@vlib|@vmodules',
-		'-o', secure_v_bin, secure_v_src])
-	assert result.exit_code == 0, result.output
+	os.mkdir(secure_test_dir) or { panic(err) }
 }
 
 fn testsuite_end() {
-	os.rm(secure_v_bin) or {}
-}
-
-// What the C compiler gets does not depend on its optimization, which takes most of the time of
-// a build with `-prod`: these builds leave it out with `-no-prod-options`.
-fn build_secure_command_v3() string {
-	return secure_v_bin
+	os.rmdir_all(secure_test_dir) or {}
 }
 
 fn secure_temp_path(name string) string {
-	return os.join_path(os.temp_dir(), 'v_${name}_${os.getpid()}_${rand.ulid()}')
+	return os.join_path(secure_test_dir, name)
+}
+
+// Run the fixtures with the current compiler and a private cache. They use
+// -no-prod-options to exercise -prod without paying for C optimization.
+fn run_secure_compiler(args []string) os.Result {
+	return cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+		'VFLAGS':  ''
+		'V3CACHE': secure_temp_path('cache')
+	})
 }
 
 fn test_run_in_merged_sets_the_child_work_folder() {
@@ -90,7 +84,6 @@ fn test_missing_program_error_identifies_program() {
 }
 
 fn test_split_linker_path_is_not_passed_to_object_compile() {
-	v_bin := build_secure_command_v3()
 	root := secure_temp_path('split_linker_object')
 	lib_dir := os.join_path(root, 'link lib')
 	os.mkdir_all(lib_dir) or { panic(err) }
@@ -110,7 +103,7 @@ fn main() { println(int_str(C.split_link_answer())) }
 		panic(err)
 	}
 	output := os.join_path(root, 'program')
-	compile := cmdexec.run(v_bin, [source, '-prod', '-no-prod-options', '-o', output])
+	compile := run_secure_compiler([source, '-prod', '-no-prod-options', '-o', output])
 	assert compile.exit_code == 0, compile.output
 	run := cmdexec.run(output, []string{})
 	assert run.exit_code == 0, run.output
@@ -120,7 +113,6 @@ fn main() { println(int_str(C.split_link_answer())) }
 // test_source_directives_cannot_inject_shell_commands verifies that #flag and
 // #pkgconfig text is passed as literal argv rather than evaluated by a shell.
 fn test_source_directives_cannot_inject_shell_commands() {
-	v_bin := build_secure_command_v3()
 	marker := secure_temp_path('directive_injection_marker')
 	os.rm(marker) or {}
 	flag_src := secure_temp_path('malicious_flag') + '.v'
@@ -128,7 +120,7 @@ fn test_source_directives_cannot_inject_shell_commands() {
 #flag ; touch ${marker}
 fn main() {}
 ') or { panic(err) }
-	flag_result := cmdexec.run(v_bin, [flag_src, '-prod', '-no-prod-options', '-o',
+	flag_result := run_secure_compiler([flag_src, '-prod', '-no-prod-options', '-o',
 		secure_temp_path('flag_out')])
 	assert flag_result.exit_code != 0, flag_result.output
 	assert !os.exists(marker)
@@ -140,14 +132,13 @@ fn main() {}
 ') or {
 		panic(err)
 	}
-	pkg_result := cmdexec.run(v_bin, [pkg_src, '-prod', '-no-prod-options', '-o',
+	pkg_result := run_secure_compiler([pkg_src, '-prod', '-no-prod-options', '-o',
 		secure_temp_path('pkg_out')])
 	assert pkg_result.exit_code == 0, pkg_result.output
 	assert !os.exists(marker)
 }
 
 fn test_quoted_flag_paths_and_metacharacter_output_paths_are_literal() {
-	v_bin := build_secure_command_v3()
 	root := secure_temp_path('flag path with spaces')
 	include_dir := os.join_path(root, 'include dir')
 	os.mkdir_all(include_dir) or { panic(err) }
@@ -164,7 +155,7 @@ fn main() { println(int_str(C.answer())) }
 		panic(err)
 	}
 	output := os.join_path(root, 'program;not-a-command')
-	compile := cmdexec.run(v_bin, [source, '-prod', '-no-prod-options', '-o', output])
+	compile := run_secure_compiler([source, '-prod', '-no-prod-options', '-o', output])
 	assert compile.exit_code == 0, compile.output
 	run := cmdexec.run(output, []string{})
 	assert run.exit_code == 0, run.output
@@ -172,12 +163,11 @@ fn main() { println(int_str(C.answer())) }
 }
 
 fn test_concurrent_builds_to_same_output_use_private_directories() {
-	v_bin := build_secure_command_v3()
 	source := secure_temp_path('concurrent_build') + '.v'
 	os.write_file(source, "fn main() { println('ok') }\n") or { panic(err) }
 	output := secure_temp_path('concurrent_build_out')
-	first := spawn cmdexec.run(v_bin, [source, '-prod', '-no-prod-options', '-o', output])
-	second := spawn cmdexec.run(v_bin, [source, '-prod', '-no-prod-options', '-o', output])
+	first := spawn run_secure_compiler([source, '-prod', '-no-prod-options', '-o', output])
+	second := spawn run_secure_compiler([source, '-prod', '-no-prod-options', '-o', output])
 	first_result := first.wait()
 	second_result := second.wait()
 	assert first_result.exit_code == 0, first_result.output
@@ -188,7 +178,6 @@ fn test_concurrent_builds_to_same_output_use_private_directories() {
 }
 
 fn test_c_object_cache_tracks_headers_and_publishes_atomically() {
-	v_bin := build_secure_command_v3()
 	root := secure_temp_path('object_cache')
 	os.mkdir_all(root) or { panic(err) }
 	header := os.join_path(root, 'value.h')
@@ -207,8 +196,8 @@ fn main() { println(int_str(C.cached_value())) }
 	}
 	first_out := os.join_path(root, 'first')
 	second_out := os.join_path(root, 'second')
-	first := spawn cmdexec.run(v_bin, [v_source, '-prod', '-no-prod-options', '-o', first_out])
-	second := spawn cmdexec.run(v_bin, [v_source, '-prod', '-no-prod-options', '-o', second_out])
+	first := spawn run_secure_compiler([v_source, '-prod', '-no-prod-options', '-o', first_out])
+	second := spawn run_secure_compiler([v_source, '-prod', '-no-prod-options', '-o', second_out])
 	first_result := first.wait()
 	second_result := second.wait()
 	assert first_result.exit_code == 0, first_result.output
@@ -218,12 +207,13 @@ fn main() { println(int_str(C.cached_value())) }
 
 	os.write_file(header, '#define CACHED_VALUE 9\n') or { panic(err) }
 	third_out := os.join_path(root, 'third')
-	third := cmdexec.run(v_bin, [v_source, '-prod', '-no-prod-options', '-o', third_out])
+	third := run_secure_compiler([v_source, '-prod', '-no-prod-options', '-o', third_out])
 	assert third.exit_code == 0, third.output
 	assert cmdexec.run(third_out, []string{}).output.trim_space() == '9'
 
 	warm_out := os.join_path(root, 'warm')
-	warm := cmdexec.run(v_bin, [v_source, '-prod', '-no-prod-options', '-show-timings', '-o', warm_out])
+	warm := run_secure_compiler([v_source, '-prod', '-no-prod-options', '-show-timings', '-o',
+		warm_out])
 	assert warm.exit_code == 0, warm.output
 	stage_lines := warm.output.split_into_lines().filter(it.starts_with('  C object cache'))
 	assert stage_lines.len == 1, warm.output
@@ -235,7 +225,7 @@ fn main() { println(int_str(C.cached_value())) }
 		os.unsetenv('V3_CACHE_TRACE')
 	}
 	fourth_out := os.join_path(root, 'fourth')
-	fourth := cmdexec.run(v_bin, [v_source, '-prod', '-no-prod-options', '-show-timings', '-o',
+	fourth := run_secure_compiler([v_source, '-prod', '-no-prod-options', '-show-timings', '-o',
 		fourth_out])
 	assert fourth.exit_code == 0, fourth.output
 	assert fourth.output.contains('C object cache hit: key='), fourth.output
@@ -250,11 +240,14 @@ fn main() { println(int_str(C.cached_value())) }
 	assert cmdexec.run(fourth_out, []string{}).output.trim_space() == '9'
 }
 
+// Compiler wrappers bypass the cache before file timestamps matter.
+// Check helper.o specifically since runtime objects also bypass the cache.
+const helper_object_cache_bypass = 'C object cache bypass: key=helper.o reason='
+
 fn test_c_object_cache_bypasses_failed_dependency_scan() {
 	$if windows {
 		return
 	}
-	v_bin := build_secure_command_v3()
 	root := secure_temp_path('object_cache_dependency_fallback')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -289,22 +282,20 @@ fn main() { println(int_str(C.fallback_value())) }
 ') or {
 		panic(err)
 	}
-	// Preprocessing sharing requires source and header metadata to be settled.
-	time.sleep(4 * time.second)
 	os.setenv('V3_CACHE_TRACE', '1', true)
 	first_out := os.join_path(root, 'first')
-	first := cmdexec.run(v_bin, [v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
+	first := run_secure_compiler([v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
 		first_out])
 	assert first.exit_code == 0, first.output
 	assert cmdexec.run(first_out, []string{}).output.trim_space() == '7'
-	assert first.output.contains('C object cache bypass:'), first.output
+	assert first.output.contains(helper_object_cache_bypass), first.output
 	os.write_file(header, '#define FALLBACK_VALUE 9\n') or { panic(err) }
 	second_out := os.join_path(root, 'second')
-	second := cmdexec.run(v_bin, [v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
+	second := run_secure_compiler([v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
 		second_out])
 	assert second.exit_code == 0, second.output
 	assert cmdexec.run(second_out, []string{}).output.trim_space() == '9'
-	assert second.output.contains('C object cache bypass:'), second.output
+	assert second.output.contains(helper_object_cache_bypass), second.output
 }
 
 // A dependency scan that succeeds but emits no `-MT` target marker must not be accepted
@@ -315,7 +306,6 @@ fn test_c_object_cache_falls_back_when_dependency_marker_is_missing() {
 	$if windows {
 		return
 	}
-	v_bin := build_secure_command_v3()
 	root := secure_temp_path('object_cache_missing_marker')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -363,23 +353,21 @@ fn main() { println(int_str(C.marker_value())) }
 ') or {
 		panic(err)
 	}
-	// Preprocessing sharing requires source and header metadata to be settled.
-	time.sleep(4 * time.second)
 	os.setenv('V3_CACHE_TRACE', '1', true)
 	first_out := os.join_path(root, 'first')
-	first := cmdexec.run(v_bin, [v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
+	first := run_secure_compiler([v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
 		first_out])
 	assert first.exit_code == 0, first.output
 	assert cmdexec.run(first_out, []string{}).output.trim_space() == '7'
-	assert first.output.contains('C object cache bypass:'), first.output
+	assert first.output.contains(helper_object_cache_bypass), first.output
 	// The header change must be reflected because the object was never cached.
 	os.write_file(header, '#define MARKER_VALUE 9\n') or { panic(err) }
 	second_out := os.join_path(root, 'second')
-	second := cmdexec.run(v_bin, [v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
+	second := run_secure_compiler([v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
 		second_out])
 	assert second.exit_code == 0, second.output
 	assert cmdexec.run(second_out, []string{}).output.trim_space() == '9'
-	assert second.output.contains('C object cache bypass:'), second.output
+	assert second.output.contains(helper_object_cache_bypass), second.output
 }
 
 // A compiler wrapper can change an input during compilation. Its object stays
@@ -396,8 +384,7 @@ fn check_c_object_cache_input_change(legacy bool) {
 	$if windows {
 		return
 	}
-	v_bin := build_secure_command_v3()
-	root := secure_temp_path('object_cache_input_race')
+	root := secure_temp_path('object_cache_input_race_${legacy}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -456,7 +443,7 @@ fn main() { println(int_str(C.race_value())) }
 	}
 	os.setenv('V3_CACHE_TRACE', '1', true)
 	first_out := os.join_path(root, 'first')
-	first := cmdexec.run(v_bin, [v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
+	first := run_secure_compiler([v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
 		first_out])
 	assert first.exit_code == 0, first.output
 	assert first.output.contains('the C compiler command is outside the native cache contract'), first.output
@@ -464,7 +451,7 @@ fn main() { println(int_str(C.race_value())) }
 	assert os.read_file(compile_log) or { panic(err) } == 'compile\n'
 
 	second_out := os.join_path(root, 'second')
-	second := cmdexec.run(v_bin, [v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
+	second := run_secure_compiler([v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
 		second_out])
 	assert second.exit_code == 0, second.output
 	assert second.output.contains('the C compiler command is outside the native cache contract'), second.output

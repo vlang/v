@@ -34,9 +34,13 @@ const p = e.__v_alloc(1) >>> 0;
 assert.ok(p >= 1048576);
 assert.equal(p % 16, 0);
 const q = e.__v_alloc(0) >>> 0;
-assert.equal(q, p + 16);
-assert.equal(e.__v_alloc(16) >>> 0, q);
-assert.equal(e.__v_alloc(1) >>> 0, q + 16);
+assert.equal(q, p + 32);
+const r = e.__v_alloc(16) >>> 0;
+assert.equal(r, q + 32);
+const s = e.__v_alloc(1) >>> 0;
+assert.equal(s, r + 32);
+e.__v_free(s);
+assert.equal(e.__v_alloc(1) >>> 0, s);
 ')
 }
 

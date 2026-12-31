@@ -62,3 +62,13 @@ fn test_cuid2() {
 	assert ids[2] != ids[4]
 	assert ids[3] != ids[4]
 }
+
+fn test_environment_fingerprint_uses_only_names() {
+	mut env := {
+		'FIRST':  'alpha=beta'
+		'SECOND': 'gamma'
+	}
+	assert get_environment_key_string(env) == 'FIRSTSECOND'
+	env['FIRST'] = 'changed'
+	assert get_environment_key_string(env) == 'FIRSTSECOND'
+}

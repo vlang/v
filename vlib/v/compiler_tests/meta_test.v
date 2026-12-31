@@ -42,10 +42,47 @@ fn meta_build(fixture MetaFixture, flags []string, c_only bool) os.Result {
 	return cmdexec.run_with_timeout(@VEXE, args, 180_000)
 }
 
-fn meta_run(fixture MetaFixture, expected string) {
-	result := cmdexec.run_with_timeout(fixture.output, [], 30_000)
+fn meta_run(fixture MetaFixture, expected string, args ...string) {
+	result := cmdexec.run_with_timeout(fixture.output, args, 30_000)
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == expected, result.output
+}
+
+const meta_runtime_root = os.join_path(os.vtmp_dir(), 'meta_runtime_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(meta_runtime_root) or {}
+}
+
+// These standalone fixtures have distinct declarations and the same build flags.
+// Build on first use and run each entry point in its own process.
+fn meta_run_shared(name string, expected string) ! {
+	fixture := MetaFixture{
+		root:   meta_runtime_root
+		source: meta_runtime_root
+		output: os.join_path(meta_runtime_root, 'program' + $if windows { '.exe' } $else { '' })
+	}
+	if !os.is_file(fixture.output) {
+		os.mkdir_all(fixture.root)!
+		mut cases := []string{}
+		for id in ['numeric', 'bounds', 'generics', 'short_circuit', 'lexical_scope'] {
+			source := os.read_file(os.join_path(@DIR, 'testdata', 'meta', '${id}.vv'))!
+			os.write_file(os.join_path(fixture.root, '${id}.v'), source.replace_once('fn main()', 'fn run_${id}()'))!
+			cases << "\t\t'${id}' { run_${id}() }"
+		}
+		os.write_file(os.join_path(fixture.root, 'main.v'), "module main
+
+fn main() {
+	match arguments()[1] {
+${cases.join('\n')}
+		else { panic('unknown meta fixture') }
+	}
+}
+")!
+		result := meta_build(fixture, ['-nocache'], false)
+		assert result.exit_code == 0, result.output
+	}
+	meta_run(fixture, expected, name)
 }
 
 fn meta_c_contains_function(source string, name string) bool {
@@ -62,29 +99,60 @@ fn meta_c_contains_function(source string, name string) bool {
 	return false
 }
 
-fn meta_assert_error_position(fixture MetaFixture, output string) {
-	source := os.read_file(fixture.source) or { panic(err) }
+fn meta_error_position(path string) string {
+	source := os.read_file(path) or { panic(err) }
 	for i, line in source.split_into_lines() {
 		if line.contains('// meta-error') {
-			assert output.contains('main.v:${i + 1}:'), output
-			return
+			return '${os.file_name(path)}:${i + 1}:'
 		}
 	}
-	assert false, 'fixture has no expected error position: ${fixture.source}'
+	panic('fixture has no expected error position: ${path}')
 }
 
-fn meta_expect_failure(name string, flags []string, message string) {
-	fixture := new_meta_fixture(name) or { panic(err) }
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	mut args := ['-nocache']
-	args << flags
-	result := meta_build(fixture, args, true)
-	assert result.exit_code != 0, '${name} unexpectedly compiled'
-	assert result.output.to_lower().contains(message), result.output
+fn meta_check_errors(fixture MetaFixture, expected map[string]string, flags []string) {
+	defer { os.rmdir_all(fixture.root) or {} }
+	result := meta_build(fixture, ['-nocache', ...flags], true)
+	assert result.exit_code != 0, '${expected.keys()} unexpectedly compiled'
 	assert !result.output.contains('timed out'), result.output
-	meta_assert_error_position(fixture, result.output)
+	lines := result.output.split_into_lines()
+	for path, message in expected {
+		position := meta_error_position(path)
+		assert lines.any(it.contains(position) && it.contains('error:')
+			&& it.all_after('error:').to_lower().contains(message)), 'expected ${message} at ${position}\n${result.output}'
+	}
+}
+
+fn meta_expect_failure(fixture MetaFixture, message string, flags ...string) {
+	meta_check_errors(fixture, {
+		fixture.source: message
+	}, flags)
+}
+
+// Only group errors reported in the same compiler phase. Separate modules
+// keep declarations local and distinct filenames identify each diagnostic.
+fn meta_expect_failure_batch(cases map[string]string, flags ...string) ! {
+	root := os.join_path(os.vtmp_dir(), 'meta_errors_${tempname.unique_token()}')
+	mut expected := map[string]string{}
+	mut imports := []string{}
+	mut calls := []string{}
+	for name, message in cases {
+		mod_name := 'fixture_${name}'
+		os.mkdir_all(os.join_path(root, mod_name))!
+		source := os.read_file(os.join_path(@DIR, 'testdata', 'meta', '${name}.vv'))!
+		path := os.join_path(root, mod_name, '${name}.v')
+		expected[path] = message
+		os.write_file(path, source.replace_once('module main',
+			'module ${mod_name}').replace_once('fn main()', 'pub fn exercise()'))!
+		imports << 'import ${mod_name}'
+		calls << '\t${mod_name}.exercise()'
+	}
+	fixture := MetaFixture{
+		root:   root
+		source: os.join_path(root, 'main.v')
+		output: os.join_path(root, 'program')
+	}
+	os.write_file(fixture.source, 'module main\n\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n')!
+	meta_check_errors(fixture, expected, flags)
 }
 
 fn test_meta_executes_functions_and_materializes_composite_values() {
@@ -107,33 +175,15 @@ fn test_meta_executes_functions_and_materializes_composite_values() {
 }
 
 fn test_meta_integer_and_float_semantics_match_runtime() {
-	fixture := new_meta_fixture('numeric')!
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	result := meta_build(fixture, ['-nocache'], false)
-	assert result.exit_code == 0, result.output
-	meta_run(fixture, 'meta numeric ok')
+	meta_run_shared('numeric', 'meta numeric ok')!
 }
 
 fn test_meta_results_are_available_to_array_and_enum_declarations() {
-	fixture := new_meta_fixture('bounds')!
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	result := meta_build(fixture, ['-nocache'], false)
-	assert result.exit_code == 0, result.output
-	meta_run(fixture, 'meta bounds ok')
+	meta_run_shared('bounds', 'meta bounds ok')!
 }
 
 fn test_meta_executes_generic_functions() {
-	fixture := new_meta_fixture('generics')!
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	result := meta_build(fixture, ['-nocache'], false)
-	assert result.exit_code == 0, result.output
-	meta_run(fixture, 'meta generics ok')
+	meta_run_shared('generics', 'meta generics ok')!
 }
 
 fn test_meta_preserves_runtime_library_generic_specializations() {
@@ -171,13 +221,7 @@ fn test_meta_does_not_execute_program_initialization() {
 }
 
 fn test_meta_constant_selection_preserves_short_circuit_evaluation() {
-	fixture := new_meta_fixture('short_circuit')!
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	result := meta_build(fixture, ['-nocache'], false)
-	assert result.exit_code == 0, result.output
-	meta_run(fixture, 'meta short circuit ok')
+	meta_run_shared('short_circuit', 'meta short circuit ok')!
 }
 
 fn test_meta_evaluates_comptime_attributes_by_default() {
@@ -220,47 +264,42 @@ fn test_meta_import_resolution_and_changed_dependency() {
 }
 
 fn test_meta_rejects_runtime_inputs_and_host_effects() {
-	meta_expect_failure('runtime_input', [], 'value')
-	meta_expect_failure('runtime_shadow', [], 'value')
-	meta_expect_failure('runtime_local_shadow', [], 'value')
-	meta_expect_failure('runtime_loop_input', [], 'value')
-	meta_expect_failure('global_input', ['-enable-globals'], 'global')
-	meta_expect_failure('host_effect', [], 'os.')
+	meta_expect_failure_batch({
+		'runtime_input':        'value'
+		'runtime_shadow':       'value'
+		'runtime_local_shadow': 'value'
+		'runtime_loop_input':   'value'
+	})!
+	meta_expect_failure(new_meta_fixture('global_input')!, 'global', '-enable-globals')
+	meta_expect_failure(new_meta_fixture('host_effect')!, 'os.')
 }
 
 fn test_meta_constant_lookup_respects_lexical_scope() {
-	fixture := new_meta_fixture('lexical_scope')!
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	result := meta_build(fixture, ['-nocache'], false)
-	assert result.exit_code == 0, result.output
-	meta_run(fixture, 'meta lexical scope ok')
+	meta_run_shared('lexical_scope', 'meta lexical scope ok')!
 }
 
 fn test_meta_evaluation_failures_are_source_diagnostics() {
-	meta_expect_failure('panic', [], 'meta panic sentinel')
-	meta_expect_failure('division_zero', [], 'zero')
-	meta_expect_failure('out_of_bounds', [], 'bounds')
+	meta_expect_failure_batch({
+		'panic':         'meta panic sentinel'
+		'division_zero': 'zero'
+		'out_of_bounds': 'bounds'
+	})!
 }
 
 fn test_meta_stops_unbounded_computation() {
-	meta_expect_failure('infinite_loop', ['-meta-limit', '2000'], 'exceeded')
-	meta_expect_failure('infinite_recursion', ['-meta-limit', '2000'], 'exceeded')
+	meta_expect_failure_batch({
+		'infinite_loop':      'exceeded'
+		'infinite_recursion': 'exceeded'
+	}, '-meta-limit', '2000')!
 }
 
 fn test_meta_does_not_bypass_type_or_visibility_checks() {
-	meta_expect_failure('wrong_argument', [], 'string')
-	meta_expect_failure('invalid_branch', [], 'string')
-	meta_expect_failure('invalid_generic', [], 'string')
-	fixture := new_meta_import_fixture('private')!
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	result := meta_build(fixture, ['-nocache'], true)
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('private'), result.output
-	meta_assert_error_position(fixture, result.output)
+	meta_expect_failure_batch({
+		'wrong_argument': 'string'
+		'invalid_branch': 'string'
+	})!
+	meta_expect_failure(new_meta_fixture('invalid_generic')!, 'string')
+	meta_expect_failure(new_meta_import_fixture('private')!, 'is private')
 }
 
 fn test_meta_layout_queries_use_the_compilation_target() {

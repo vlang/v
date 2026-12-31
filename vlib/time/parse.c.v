@@ -515,11 +515,10 @@ pub fn parse_format(s string, format string) !Time {
 	return p.parse()
 }
 
-// parse_iso8601 parses the ISO 8601 time format yyyy-MM-ddTHH:mm:ss.dddddd+dd:dd as local time.
-// Numeric offsets must have hours in 00..23 and minutes in 00..59.
-// The fraction part is difference in milli seconds, and the last part is offset from UTC time.
-// Both can be +/- HH:mm .
-// A `Z`, `+00:00` or `-00:00` suffix returns a UTC time. Any other offset is kept, as in
+// parse_iso8601 parses an ISO 8601 date with an optional time and fractional seconds.
+// Times without a zone are local. Numeric offsets accept ±HH or ±HH:MM,
+// with hours in 00..23 and minutes in 00..59.
+// A `Z` or zero offset returns a UTC time. Any other offset is kept, as in
 // `parse_rfc3339`: the calendar fields stay as written, `zone()` reports the offset,
 // and `unix()` is the absolute instant.
 // See https://en.wikipedia.org/wiki/ISO_8601 .
@@ -819,7 +818,10 @@ fn parse_iso8601_time(s string) !(int, int, int, int, int, i64, bool) {
 	}
 	is_local_time := plus_min_z == `a` && count == 4
 	is_utc := plus_min_z == `Z` && count == 5
-	if !(count == 7 || is_local_time || is_utc) {
+	// sscanf also reports six fields for a partial or malformed offset.
+	short_offset := count == 6 && s.len >= 11 && s.index_any('+-') == s.len - 3
+		&& s[s.len - 2].is_digit() && s[s.len - 1].is_digit()
+	if !(count == 7 || short_offset || is_local_time || is_utc) {
 		return error_invalid_time(11, 'malformed date')
 	}
 	if plus_min_z != `+` && plus_min_z != `-` && !is_utc && !is_local_time {

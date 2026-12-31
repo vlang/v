@@ -62,39 +62,38 @@ pub fn intercept_encoded_response(ints []EncodedResponseInterceptor, resp []u8) 
 	}
 }
 
-// is_interceptor_enabled checks if interceptor of provided type is enabled on `jsonrpc.Server`
+// is_interceptor_enabled reports whether the server has a callback of interceptor type T.
 pub fn (s &Server) is_interceptor_enabled[T]() bool {
-	s.get_interceptor[T]() or { return false }
+	s.interceptors.get_interceptor[T]() or { return false }
 	return true
 }
 
-// get_interceptor tries to find and return interceptor of provided type from `jsonrpc.Interceptors`
+// get_interceptor returns the first registered callback of interceptor type T, or none.
 pub fn (i Interceptors) get_interceptor[T]() ?&T {
-	for inter in i.event {
-		if inter is T {
-			return inter
+	$if T is EventInterceptor {
+		if i.event.len > 0 {
+			return &i.event[0]
 		}
 	}
-	for inter in i.encoded_request {
-		if inter is T {
-			return inter
+	$if T is EncodedRequestInterceptor {
+		if i.encoded_request.len > 0 {
+			return &i.encoded_request[0]
 		}
 	}
-	for inter in i.request {
-		if inter is T {
-			return inter
+	$if T is RequestInterceptor {
+		if i.request.len > 0 {
+			return &i.request[0]
 		}
 	}
-	for inter in i.response {
-		if inter is T {
-			return inter
+	$if T is ResponseInterceptor {
+		if i.response.len > 0 {
+			return &i.response[0]
 		}
 	}
-	for inter in i.encoded_response {
-		if inter is T {
-			return inter
+	$if T is EncodedResponseInterceptor {
+		if i.encoded_response.len > 0 {
+			return &i.encoded_response[0]
 		}
 	}
-
 	return none
 }

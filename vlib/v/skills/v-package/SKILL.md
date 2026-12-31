@@ -92,7 +92,8 @@ prefer a declared member over an installed copy of the same module name.
 
 `v remove <module>` refuses two cases rather than guessing: a module outside the
 modules directory, and one that was not installed by vpm. For a linked module the
-answer is `v unlink` first.
+answer is `v unlink` first. If a package is missing, `v remove` continues with
+the remaining packages and exits with status 1.
 
 ## Linking a local module
 

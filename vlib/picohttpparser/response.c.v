@@ -8,6 +8,7 @@ $if windows {
 	#flag -lws2_32
 } $else {
 	#include <sys/socket.h>
+	#include <errno.h>
 }
 $if windows {
 	#flag -lws2_32
@@ -21,6 +22,9 @@ pub:
 	buf_start &u8 = nil
 pub mut:
 	buf &u8 = nil
+mut:
+	sent    int
+	pending int
 }
 
 @[inline]
@@ -130,12 +134,50 @@ const send_flags = $if windows || macos || ios || freebsd || netbsd || dragonfly
 	int(C.MSG_NOSIGNAL)
 }
 
-@[inline]
+// pending_bytes returns the unsent byte count after end(), zero before sending
+// or after completion, and -1 after a socket error.
+pub fn (r &Response) pending_bytes() int {
+	return r.pending
+}
+
+// end sends the buffered response and returns the cumulative byte count, or -1
+// on failure. On a nonblocking socket, call end again when writable if
+// pending_bytes() is positive. Keep the response buffer unchanged until then.
 pub fn (mut r Response) end() int {
-	n := int(i64(r.buf) - i64(r.buf_start))
-	// use send instead of write for windows compatibility
-	if C.send(r.fd, r.buf_start, n, send_flags) != n {
+	if r.pending < 0 {
 		return -1
 	}
-	return n
+	total := int(i64(r.buf) - i64(r.buf_start))
+	for r.sent < total {
+		// sent is the number of bytes already accepted from this buffer.
+		start := unsafe { r.buf_start + r.sent }
+		n := int(C.send(r.fd, start, uint(total - r.sent), send_flags))
+		if n > 0 {
+			r.sent += n
+			continue
+		}
+		if n < 0 {
+			$if windows {
+				code := C.WSAGetLastError()
+				if code == C.WSAEINTR {
+					continue
+				}
+				if code == C.WSAEWOULDBLOCK {
+					break
+				}
+			} $else {
+				code := C.errno
+				if code == C.EINTR {
+					continue
+				}
+				if code == C.EAGAIN || code == C.EWOULDBLOCK {
+					break
+				}
+			}
+		}
+		r.pending = -1
+		return -1
+	}
+	r.pending = total - r.sent
+	return r.sent
 }

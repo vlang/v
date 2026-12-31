@@ -79,7 +79,9 @@ fn (cb &Clipboard) get_clipboard_lock() bool {
 		if last_error != u32(C.ERROR_ACCESS_DENIED) {
 			return false
 		}
-		time.sleep(cb.retry_delay * time.second)
+		if retries > 0 {
+			time.sleep(cb.retry_delay * time.millisecond)
+		}
 	}
 	C.SetLastError(last_error)
 	return false

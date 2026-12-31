@@ -2,8 +2,7 @@ module help
 
 import os
 
-// Topics whose module uses the cli or flag modules (both support --help),
-// or whose tool handles --help itself.
+// These tools handle --help through flag or their own argument parser.
 const cli_topics = ['new', 'init', 'repeat', 'clean', 'diff', 'quest', 'timeout', 'vlib-docs']
 
 fn hdir(base string) string {

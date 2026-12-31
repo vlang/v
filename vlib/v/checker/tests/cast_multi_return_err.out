@@ -1,0 +1,6 @@
+vlib/v/checker/tests/cast_multi_return_err.vv:6:14: error: cannot use multi-value (int, int) in single-value context
+    4 |
+    5 | fn main() {
+    6 |     println(int(f()))
+      |                 ~~~
+    7 | }

@@ -37,15 +37,17 @@ fn test_all_topics() {
 	topics := topic_paths.map(os.file_name(it).replace('.txt', ''))
 	// The other topic's one-line summary appears in the command list.
 	expected := {
-		'build': ['* `fastc`', 'available on macOS, Linux, and Windows',
+		'attest': ['v attest keygen [-o FILE]', 'v attest MODULE -key FILE [-o FILE]',
+			'v attest verify FILE']
+		'build':  ['* `fastc`', 'available on macOS, Linux, and Windows',
 			'`v -compile-backend fastc self`', 'full compiler when an omitted backend is selected',
 			'See `v help vsh`']
-		'other': ['List, install, update and remove the agent skills']
-		'run':   ['If `v run` created the executable for this run',
+		'other':  ['List, install, update and remove the agent skills']
+		'run':    ['If `v run` created the executable for this run',
 			'If the executable already existed before the command']
-		'up':    ['-skills', 'Refresh the installed agent skills', 'reported but left alone']
-		'vsh':   ['v build script.vsh', '`os` types still need it (`os.File`)']
-		'vvmrc': ['v test, v fmt, v vet, v doc and other tools all use',
+		'up':     ['-skills', 'Refresh the installed agent skills', 'reported but left alone']
+		'vsh':    ['v build script.vsh', '`os` types still need it (`os.File`)']
+		'vvmrc':  ['v test, v fmt, v vet, v doc and other tools all use',
 			'the command stops with an error', 'set V_SKIP_VVMRC=1 to bypass the pin']
 	}
 	for topic in expected.keys() {

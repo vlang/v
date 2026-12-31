@@ -53,6 +53,8 @@ fn main() {
 	eprintln('BEGIN converted')
 	for _ in 0 .. 3 {
 		total += size(Name{'x'.repeat(n)})
+		total += size(Any(Name{'x'.repeat(n)}))
+		total += size(Any('x'.repeat(n)))
 		total += size(new_name(n))
 		total += size('x'.repeat(n))
 		if is_name(Number{ n: 1, unit: 'x'.repeat(n) }) {
@@ -61,9 +63,10 @@ fn main() {
 		total += Name{'y'}.add(new_name(n), 'x'.repeat(n))
 	}
 	eprintln('END converted')
-	assert total == 27
+	assert total == 36
 	name := new_name(n)
 	total += size(name)
+	total += size(Any(name))
 	assert name.text == 'xx'
 	mut st := Store{}
 	for i in 0 .. 3 {

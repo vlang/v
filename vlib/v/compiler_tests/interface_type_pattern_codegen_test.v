@@ -1,13 +1,70 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
+
+const interface_pattern_root = testdir.create('v_interface_type_pattern') or { panic(err) }
+
+fn testsuite_end() {
+	os.rmdir_all(interface_pattern_root) or {}
+}
+
+fn write_interface_pattern_module(name string, source string) ! {
+	dir := os.join_path(interface_pattern_root, name)
+	os.mkdir(dir)!
+	os.write_file(os.join_path(dir, name + '.v'), source)!
+}
+
+// Build on first use so either test can run independently.
+fn interface_pattern_bin() !string {
+	bin := os.join_path(interface_pattern_root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		write_interface_pattern_module('ifacepkg', interface_pattern_ifacepkg)!
+		write_interface_pattern_module('shapes', interface_pattern_shapes)!
+		src := os.join_path(interface_pattern_root, 'main.v')
+		os.write_file(src, interface_pattern_main)!
+		compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
+		assert compile.exit_code == 0, compile.output
+		assert !compile.output.contains('C compilation failed'), compile.output
+	}
+	return bin
+}
 
 fn test_interface_type_patterns_resolve_imported_concrete_types() {
-	root := os.join_path(os.vtmp_dir(), 'v_interface_type_pattern_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	mod_dir := os.join_path(root, 'ifacepkg')
-	os.mkdir(mod_dir)!
-	os.write_file(os.join_path(mod_dir, 'ifacepkg.v'), "module ifacepkg
+	bin := interface_pattern_bin()!
+	c_code := os.read_file('${bin}.c')!
+	is_foo_c := c_code.find_between('bool ifacepkg__is_foo(ifacepkg__Thing x) {', '\n}\n')
+	assert is_foo_c.contains('x._typ =='), c_code
+	assert !c_code.contains('return x._object != NULL;'), c_code
+	assert !c_code.contains('x == Foo'), c_code
+	assert !c_code.contains('x == Bar'), c_code
+	assert !c_code.contains('n.age'), c_code
+	assert !c_code.contains('x.Box'), c_code
+
+	run := os.exec([bin, 'imported'])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'true\nfalse\ntrue\nfalse\ntrue\nfalse\nfoo\nbar\nAda:37\nb:4'
+}
+
+fn test_interface_type_patterns_resolve_aliases_and_embedded_interfaces() {
+	bin := interface_pattern_bin()!
+	c_code := os.read_file('${bin}.c')!
+	is_rect_c := c_code.find_between('bool is_rect(shapes__Shape s) {', '\n}\n')
+	assert is_rect_c.contains('s._typ =='), c_code
+	assert !is_rect_c.contains('return true;'), is_rect_c
+	classify_c := c_code.find_between('string classify(shapes__Shape s) {', '\n}\n')
+	assert classify_c.contains('s._typ =='), c_code
+	assert !classify_c.contains('s == shapes__Rect'), classify_c
+	assert !classify_c.contains('s == sh__Rect'), classify_c
+	classify_embedded_c := c_code.find_between('string classify_embedded(Base base) {', '\n}\n')
+	assert classify_embedded_c.contains('base._typ =='), c_code
+	assert !classify_embedded_c.contains('base == Child'), classify_embedded_c
+	assert !classify_embedded_c.contains('base == main__Child'), classify_embedded_c
+
+	run := os.exec([bin, 'aliases'])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'true\nfalse\nrect\nother\nchild:8\nbase:3', run.output
+}
+
+const interface_pattern_ifacepkg = "module ifacepkg
 
 pub interface Thing {
 	name() string
@@ -50,12 +107,48 @@ pub fn classify(x Thing) string {
 		}
 	}
 }
-") or {
-		panic(err)
-	}
+"
 
-	src := os.join_path(root, 'main.v')
-	os.write_file(src, 'import ifacepkg { Foo }
+const interface_pattern_shapes = 'module shapes
+
+pub interface Shape {
+	area() int
+}
+
+pub struct Rect {
+pub:
+	w int
+}
+
+pub fn (r Rect) area() int {
+	return r.w
+}
+
+pub struct Circle {
+pub:
+	r int
+}
+
+pub fn (c Circle) area() int {
+	return c.r
+}
+
+pub fn make_rect() Shape {
+	return Rect{
+		w: 3
+	}
+}
+
+pub fn make_circle() Shape {
+	return Circle{
+		r: 4
+	}
+}
+'
+
+const interface_pattern_main = 'import ifacepkg { Foo }
+import shapes as sh
+import shapes { Shape }
 
 interface Named {
 	name string
@@ -95,7 +188,7 @@ fn describe_labelled(x Labelled) string {
 	}
 }
 
-fn main() {
+fn check_imported() {
 	foo := ifacepkg.make_foo()
 	bar := ifacepkg.make_bar()
 	println(ifacepkg.is_foo(foo).str())
@@ -115,76 +208,6 @@ fn main() {
 		size: 4
 	}))
 }
-') or {
-		panic(err)
-	}
-
-	bin := os.join_path(root, 'app')
-	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-
-	c_code := os.read_file('${bin}.c') or { '' }
-	assert c_code.contains('._typ =='), c_code
-	assert !c_code.contains('return x._object != NULL;'), c_code
-	assert !c_code.contains('x == Foo'), c_code
-	assert !c_code.contains('x == Bar'), c_code
-	assert !c_code.contains('n.age'), c_code
-	assert !c_code.contains('x.Box'), c_code
-
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'true\nfalse\ntrue\nfalse\ntrue\nfalse\nfoo\nbar\nAda:37\nb:4'
-}
-
-fn test_interface_type_patterns_resolve_aliases_and_embedded_interfaces() {
-	root := os.join_path(os.vtmp_dir(), 'v_interface_type_pattern_alias_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	mod_dir := os.join_path(root, 'shapes')
-	os.mkdir(mod_dir)!
-	os.write_file(os.join_path(mod_dir, 'shapes.v'), 'module shapes
-
-pub interface Shape {
-	area() int
-}
-
-pub struct Rect {
-pub:
-	w int
-}
-
-pub fn (r Rect) area() int {
-	return r.w
-}
-
-pub struct Circle {
-pub:
-	r int
-}
-
-pub fn (c Circle) area() int {
-	return c.r
-}
-
-pub fn make_rect() Shape {
-	return Rect{
-		w: 3
-	}
-}
-
-pub fn make_circle() Shape {
-	return Circle{
-		r: 4
-	}
-}
-') or {
-		panic(err)
-	}
-
-	src := os.join_path(root, 'main.v')
-	os.write_file(src, 'import shapes as sh
-import shapes { Shape }
 
 fn is_rect(s Shape) bool {
 	return s is sh.Rect
@@ -197,7 +220,7 @@ fn classify(s Shape) string {
 	}
 }
 
-fn main() {
+fn check_aliases() {
 	rect := sh.make_rect()
 	circle := sh.make_circle()
 	println(is_rect(rect).str())
@@ -247,29 +270,12 @@ fn classify_embedded(base Base) string {
 		else { "base:" + int_str(base.get()) }
 	}
 }
-') or {
-		panic(err)
+
+fn main() {
+	match arguments()[1] {
+		"imported" { check_imported() }
+		"aliases" { check_aliases() }
+		else { panic("unknown interface pattern case") }
 	}
-
-	bin := os.join_path(root, 'app')
-	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-
-	c_code := os.read_file('${bin}.c')!
-	is_rect_c := c_code.find_between('bool is_rect(shapes__Shape s) {', '\n}\n')
-	assert is_rect_c.contains('s._typ =='), c_code
-	assert !is_rect_c.contains('return true;'), is_rect_c
-	classify_c := c_code.find_between('string classify(shapes__Shape s) {', '\n}\n')
-	assert classify_c.contains('s._typ =='), c_code
-	assert !classify_c.contains('s == shapes__Rect'), classify_c
-	assert !classify_c.contains('s == sh__Rect'), classify_c
-	classify_embedded_c := c_code.find_between('string classify_embedded(Base base) {', '\n}\n')
-	assert classify_embedded_c.contains('base._typ =='), c_code
-	assert !classify_embedded_c.contains('base == Child'), classify_embedded_c
-	assert !classify_embedded_c.contains('base == main__Child'), classify_embedded_c
-
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'true\nfalse\nrect\nother\nchild:8\nbase:3', run.output
 }
+'

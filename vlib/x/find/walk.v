@@ -30,6 +30,7 @@ pub:
 // confined to `root` and guarded against symlink cycles. Paths ignored by
 // `opts.rules` are skipped before any visit or recursion, so ignored
 // directories are never read. Errors from `visit` are returned immediately.
+// Backslashes in POSIX file names are preserved.
 pub fn walk(root string, opts Options, visit fn (Entry) !) ! {
 	if root == '' {
 		return error('find: root must not be empty')
@@ -54,8 +55,11 @@ fn walk_children(base string, root_real string, rel_dir string, depth int, opts 
 	}
 	names.sort()
 	for name in names {
-		if name == '.' || name == '..' || name.contains('/') || name.contains('\\') {
+		if name == '.' || name == '..' || name.contains('/') {
 			continue
+		}
+		$if windows {
+			if name.contains('\\') { continue }
 		}
 		rel := if rel_dir == '' { name } else { '${rel_dir}/${name}' }
 		full := join_rel(base, rel)
@@ -79,7 +83,7 @@ fn walk_children(base string, root_real string, rel_dir string, depth int, opts 
 			st.get_filetype() == .directory
 		}
 		if rules := opts.rules {
-			if rules.ignored(rel, is_dir) {
+			if rules.ignored_relative(rel, is_dir) {
 				continue
 			}
 		}
@@ -145,5 +149,9 @@ fn matches_extensions(rel string, exts []string) bool {
 }
 
 fn join_rel(base string, rel string) string {
-	return os.join_path(base, rel.replace('/', os.path_separator))
+	$if windows {
+		return os.join_path(base, rel.replace('/', os.path_separator))
+	} $else {
+		return base.trim_right('/') + '/' + rel
+	}
 }

@@ -75,9 +75,8 @@ users := sql conn {
 println(users)
 ```
 
-`connect(':memory:')` (or `connect('')`) opens a private in-memory database
-with `DB_CLOSE_DELAY=-1`. Any other path is opened as `jdbc:h2:<path>`, i.e. a
-file-backed database whose name is the supplied path.
+`connect(':memory:')` and `connect('')` each open a private in-memory database
+that is discarded when its connection closes. Other paths use `jdbc:h2:<path>`.
 
 ## Implementation notes
 

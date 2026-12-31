@@ -1,7 +1,7 @@
 module main
 
 import os
-import cli
+import flag
 import net.http
 import net.urllib
 import json2
@@ -47,39 +47,39 @@ fn main() {
 	mut args := []string{}
 	args << os.args[0]
 	args << os.args#[2..]
-	mut app := cli.Command{
+	mut app := flag.Command{
 		name:        'v quest'
 		description: 'A tool to help make V better for everyone, by spending some time each day, on random tasks/missions like:\n * documenting public APIs\n * issue confirmation reviewing and triage\n * testing'
-		execute:     cli.print_help_for_command
+		execute:     flag.print_help_for_command
 		posix_mode:  true
 		defaults:    struct {
 			man: false
 		}
 		commands:    [
-			cli.Command{
+			flag.Command{
 				name:        'document'
 				description: 'Print a random missing doc entry from the V standard library.'
 				execute:     run_document
 			},
-			cli.Command{
+			flag.Command{
 				name:        'confirm'
 				description: 'Open a random vlang/v issue, that is still unconfirmed in your browser.'
 				flags:       issue_flags.clone()
 				execute:     run_confirm
 			},
-			cli.Command{
+			flag.Command{
 				name:        'fix'
 				description: 'Open a random vlang/v issue (but still open) in your browser.'
 				flags:       issue_flags.clone()
 				execute:     run_fix
 			},
-			cli.Command{
+			flag.Command{
 				name:        'implement'
 				description: 'Open a random vlang/v feature request issue in your browser.'
 				flags:       issue_flags.clone()
 				execute:     run_implement
 			},
-			cli.Command{
+			flag.Command{
 				name:        'solve'
 				description: 'Find a random bug reproducible on your OS, print it to stdout and save to bug-<issue_id>.md.'
 				flags:       solve_flags.clone()
@@ -98,20 +98,20 @@ fn main() {
 }
 
 const issue_flags = [
-	cli.Flag{
+	flag.CommandOption{
 		description: 'Print the issue URL without opening a browser.'
 		flag:        .bool
 		name:        'print-only'
 		abbrev:      'p'
 	},
-	cli.Flag{
+	flag.CommandOption{
 		description:   'Start page for issues (default -1: auto). Must be > 0.'
 		flag:          .int
 		name:          'from'
 		abbrev:        'f'
 		default_value: ['-1']
 	},
-	cli.Flag{
+	flag.CommandOption{
 		description:   'End page for issues (default -1: auto). Must be > 0 and >= the from page (see -f).'
 		flag:          .int
 		name:          'to'
@@ -121,28 +121,28 @@ const issue_flags = [
 ]
 
 const solve_flags = [
-	cli.Flag{
+	flag.CommandOption{
 		description:   'Override OS detection (macos, windows, linux).'
 		flag:          .string
 		name:          'os'
 		abbrev:        'o'
 		default_value: ['']
 	},
-	cli.Flag{
+	flag.CommandOption{
 		description:   'Start page for issues (default -1: auto). Must be > 0.'
 		flag:          .int
 		name:          'from'
 		abbrev:        'f'
 		default_value: ['-1']
 	},
-	cli.Flag{
+	flag.CommandOption{
 		description:   'End page for issues (default -1: auto). Must be > 0 and >= the from page (see -f).'
 		flag:          .int
 		name:          'to'
 		abbrev:        't'
 		default_value: ['-1']
 	},
-	cli.Flag{
+	flag.CommandOption{
 		description:   'Output file for the bug report (default: bug-<issue_id>.md).'
 		flag:          .string
 		name:          'output'
@@ -151,26 +151,21 @@ const solve_flags = [
 	},
 ]
 
-fn run_confirm(cmd cli.Command) ! {
+fn run_confirm(cmd flag.Command) ! {
 	run_issue(cmd, confirm_search_query, 'still unconfirmed',
 		'Help us by confirming and triaging this issue:')!
 }
 
-fn run_fix(cmd cli.Command) ! {
+fn run_fix(cmd flag.Command) ! {
 	run_issue(cmd, fix_search_query, 'open', 'Help us by fixing or confirming this issue:')!
 }
 
-fn run_implement(cmd cli.Command) ! {
+fn run_implement(cmd flag.Command) ! {
 	run_issue(cmd, feature_search_query, 'feature request',
 		'Help us by implementing the issue in a PR, or triage it:')!
 }
 
-fn run_solve(cmd cli.Command) ! {
-	// Clean up old bug report files
-	for f in os.glob('bug-*.md') or { []string{} } {
-		os.rm(f) or {}
-	}
-
+fn run_solve(cmd flag.Command) ! {
 	user_os := get_target_os(cmd)
 	os_label := get_os_label(user_os)
 	output_override := cmd.flags.get_string('output') or { '' }
@@ -212,7 +207,7 @@ fn run_solve(cmd cli.Command) ! {
 	eprintln(term.colorize(term.green, '\nBug report saved to: ${output_file}'))
 }
 
-fn get_target_os(cmd cli.Command) string {
+fn get_target_os(cmd flag.Command) string {
 	override := cmd.flags.get_string('os') or { '' }
 	if override != '' {
 		return override.to_lower()
@@ -268,12 +263,12 @@ fn format_bug_report(issue IssueDetails, user_os string) string {
 	return report
 }
 
-fn run_issue(cmd cli.Command, issue_query string, issue_label string, help_label string) ! {
+fn run_issue(cmd flag.Command, issue_query string, issue_label string, help_label string) ! {
 	print_only := cmd.flags.get_bool('print-only') or { false }
 	total := fetch_total_count(issue_query)!
 	max_pages := total_to_max_pages(total)
 	if max_pages == 0 {
-		return error('no unconfirmed issues found')
+		return error('no issues found (${issue_label})')
 	}
 	start_page, end_page := resolve_page_range(cmd, max_pages)!
 	page := start_page + (rand.intn(end_page - start_page + 1) or { 0 })
@@ -288,7 +283,7 @@ fn run_issue(cmd cli.Command, issue_query string, issue_label string, help_label
 	open_uri(issue.html_url)!
 }
 
-fn run_document(_cmd cli.Command) ! {
+fn run_document(_cmd flag.Command) ! {
 	res :=
 		os.exec([@VEXE, 'missdoc', '--exclude', 'vlib/v', '--exclude', '/linux_bare/', '--exclude',
 			'/wasm_bare/', '@vlib'])
@@ -311,7 +306,7 @@ fn fetch_total_count(query string) !int {
 	return resp.total_count
 }
 
-fn resolve_page_range(cmd cli.Command, max_pages int) !(int, int) {
+fn resolve_page_range(cmd flag.Command, max_pages int) !(int, int) {
 	from, from_set := read_page_limit(cmd, 'from', '-f')!
 	to, to_set := read_page_limit(cmd, 'to', '-t')!
 	if from_set && to_set && to < from {
@@ -337,7 +332,7 @@ fn resolve_page_range(cmd cli.Command, max_pages int) !(int, int) {
 	return start_page, end_page
 }
 
-fn read_page_limit(cmd cli.Command, name string, flag_label string) !(int, bool) {
+fn read_page_limit(cmd flag.Command, name string, flag_label string) !(int, bool) {
 	value := cmd.flags.get_int(name)!
 	is_set := flag_is_set(cmd, name)
 	if is_set && value < 0 {
@@ -346,9 +341,9 @@ fn read_page_limit(cmd cli.Command, name string, flag_label string) !(int, bool)
 	return value, is_set
 }
 
-fn flag_is_set(cmd cli.Command, name string) bool {
-	for flag in cmd.flags.get_all_found() {
-		if flag.name == name {
+fn flag_is_set(cmd flag.Command, name string) bool {
+	for opt in cmd.flags.get_all_found() {
+		if opt.name == name {
 			return true
 		}
 	}

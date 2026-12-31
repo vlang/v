@@ -49,6 +49,20 @@ fn test_all_functions_are_reachable_without_a_target() {
 	assert 'println' in ir.reachable
 }
 
+fn test_ir_source_counts_physical_lines() {
+	for content, expected in {
+		'':                               0
+		'\n':                             1
+		'module main\n\n':                2
+		'fn main() {\n\tprintln(1)\n}\n': 3
+		'fn main() {\n\tprintln(1)\n}':   3
+		'fn main() {\r\n}\r\n':           2
+	} {
+		ir := build_ir('main.v', content, '', Collector{}, CheckIr{})!
+		assert ir.source.lines == expected, content
+	}
+}
+
 fn test_ir_is_deterministic() {
 	c := collect_fixture()
 	a := build_ir(fixture, 'source', 'handle', c, CheckIr{}) or { panic(err) }
@@ -182,6 +196,17 @@ fn test_mutate_cases() {
 	} in mutated
 }
 
+fn test_string_constant_seeds_decode_rendered_literals() {
+	path := os.join_path(os.vtmp_dir(), 'vagent_ir_strings_${os.getpid()}.v')
+	os.write_file(path, 'module main\nconst magic = \'open "sesame"\'\nfn check(s string) bool { return s == magic }\n')!
+	defer {
+		os.rm(path) or {}
+	}
+	ir := build_agent_ir(path, 'check', false)!
+	assert constant_seeds(ir, 'string') == ['open "sesame"']
+	assert 'open "sesame"' in merged_values(ir, 'string')
+}
+
 fn test_corpus_from_ir() {
 	ir := typed_ir()
 	ir_path := os.join_path(os.vtmp_dir(), 'vagent_ir_typed_${os.getpid()}.json')
@@ -265,7 +290,7 @@ fn test_stdin_cases_are_compared() {
 }
 
 fn test_verify_drains_large_output_with_stdin() {
-	source := "import os\n\nfn main() {\n\tprint(os.get_line().repeat(262144))\n}\n"
+	source := 'import os\n\nfn main() {\n\tprint(os.get_line().repeat(262144))\n}\n'
 	path := write_program('large_echo.v', source)
 	report := verify_programs(path, path, [TestCase{
 		stdin: 'x\n'

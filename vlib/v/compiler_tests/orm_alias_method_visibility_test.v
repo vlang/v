@@ -472,13 +472,9 @@ fn sql_alias_mutability_and_lock_cases() []SqlAliasQueryCase {
 
 fn test_mut_alias_methods_require_mutable_storage_and_locks_in_sql_values() {
 	mut cases := sql_alias_shared_element_and_captured_array_lock_cases()
-	check_sql_alias_query_batch(cases.filter(it.diagnostic == ''),
-		'shared_element_and_captured_array_locks_accepted', [.both], sql_alias_compile_and_check,
-		sql_alias_public_module)!
-	storage_cases := sql_alias_mutability_and_lock_cases()
-	check_sql_alias_query_batch(storage_cases.filter(it.diagnostic == ''), 'mutability_and_locks_accepted',
-		[.both], sql_alias_compile_and_check, sql_alias_public_module)!
-	cases << storage_cases
+	cases << sql_alias_mutability_and_lock_cases()
+	check_sql_alias_query_batch(cases.filter(it.diagnostic == ''), 'storage_and_locks_accepted',
+		sql_alias_visibility_queries(true), sql_alias_compile_and_check, sql_alias_public_module)!
 	check_sql_alias_query_batch(cases.filter(it.diagnostic != ''), 'storage_and_locks_rejected',
 		sql_alias_visibility_queries(false), sql_alias_compile_and_check, sql_alias_public_module)!
 }
@@ -512,10 +508,8 @@ fn sql_alias_inherited_clone_cases() []SqlAliasCloneCase {
 
 fn test_alias_clone_methods_keep_resolution_and_visibility_in_sql_values() {
 	mut cases := sql_alias_pointer_clone_cases()
-	check_sql_alias_clone_cases(cases, 'pointer_clone', true)!
-	inherited := sql_alias_inherited_clone_cases()
-	check_sql_alias_clone_cases(inherited, 'inherited_clone', true)!
-	cases << inherited
+	cases << sql_alias_inherited_clone_cases()
+	check_sql_alias_clone_cases(cases, 'public_clone', true)!
 	check_sql_alias_clone_cases(cases, 'private_clone', false)!
 }
 

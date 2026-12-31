@@ -128,6 +128,9 @@ fn test_query_builder_aggregates() {
 	qb.insert_many(entries)!
 
 	assert qb.count()! == 2
+	assert qb.order(.desc, 'age')!.limit(1)!.offset(1)!.count()! == 2
+	filtered := qb.where('age > ?', 10)!.offset(1)!.sum('age')!
+	assert filtered.as_int()? == 25
 
 	sum_age := qb.sum('age')!
 	assert sum_age.has_value

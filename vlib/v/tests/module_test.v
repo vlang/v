@@ -6,7 +6,7 @@ import log as l
 import time as t { Time, utc }
 import math
 import crypto.sha512
-import cli { Command }
+import flag { Command }
 
 struct TestAliasInStruct {
 	time Time

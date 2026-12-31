@@ -49,6 +49,7 @@ fn document_from_root(root Element) !Document {
 	}
 	result.css = collect_styles(&result.root)
 	result.sync_root()
+	result.root.connect_descendants()
 	return result
 }
 

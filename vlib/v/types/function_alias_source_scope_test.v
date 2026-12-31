@@ -129,3 +129,29 @@ fn main() {
 	result := os.exec([@VEXE, '-nocache', 'run', root])
 	assert result.exit_code == 0, result.output
 }
+
+fn test_function_alias_static_method_default() {
+	for method in ['', 'fn FnPtr.nop(_ voidptr) {}'] {
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_text('fn_alias.v', 'module main
+type FnPtr = fn (voidptr)
+${method}
+struct Holder {
+    callback FnPtr = FnPtr.nop
+}
+fn main() {
+    _ = Holder{}
+}
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		mut tc := TypeChecker.new(a)
+		tc.collect(a)
+		tc.check_semantics()
+		if method.len == 0 {
+			assert tc.errors.len == 1, tc.errors.str()
+			assert tc.errors[0].msg == 'unknown method: `FnPtr.nop`', tc.errors.str()
+		} else {
+			assert tc.errors.len == 0, tc.errors.str()
+		}
+	}
+}

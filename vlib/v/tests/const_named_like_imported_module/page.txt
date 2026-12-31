@@ -1,0 +1,5 @@
+limit @{store.limit} @{items.limit} @{text.limit}
+call @{store.clear('text')} @{items.contains(2)} @{text.to_upper()}
+@for name in names
+@{name} @{store.clear(name)}
+@end

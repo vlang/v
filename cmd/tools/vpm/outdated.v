@@ -33,9 +33,14 @@ fn pad_right(s string, n int) string {
 // vpm_outdated reports installed versions and project-constrained tag choices.
 fn vpm_outdated() {
 	if print_version_outdated() { return }
-	rows := get_outdated_rows()
-	if rows.len == 0 {
+	installed := get_installed_modules()
+	if installed.len == 0 {
 		println('No modules installed.')
+		return
+	}
+	rows := get_outdated_rows(installed)
+	if rows.len == 0 {
+		println('Modules are up to date.')
 		return
 	}
 	println('Outdated modules:')
@@ -73,14 +78,42 @@ fn get_outdated() []string {
 	return outdated
 }
 
-// get_outdated_rows builds a row for every installed module. Resolvable currently
+// ahead_of_upstream confirms that the tracking ref still matches the remote
+// before omitting an ahead-only branch. Do not fetch into the checkout.
+fn ahead_of_upstream(path string) bool {
+	if !os.exists(os.join_path(path, '.git')) {
+		return false
+	}
+	branches := os.exec(['git', '-C', path, 'for-each-ref',
+		'--format=%(HEAD)%09%(upstream:trackshort)%09%(upstream:remotename)%09%(upstream:remoteref)%09%(upstream)',
+		'refs/heads'])
+	if branches.exit_code != 0 {
+		return false
+	}
+	for line in branches.output.split_into_lines() {
+		fields := line.split('\t')
+		if fields.len != 5 || fields[0] != '*' || fields[1] != '>' {
+			continue
+		}
+		local := os.exec(['git', '-C', path, 'rev-parse', '--verify', fields[4]])
+		if local.exit_code != 0 {
+			return false
+		}
+		remote := os.exec(['git', '-C', path, 'ls-remote', '--refs', '--', fields[2], fields[3]])
+		return remote.exit_code == 0 && remote.output.trim_space() == local.output.trim_space() + '\t' + fields[3]
+	}
+	return false
+}
+
+// get_outdated_rows skips Git branches with only local commits. Resolvable currently
 // uses only the root project constraint; transitive candidate discovery is not wired
 // into reporting yet.
-fn get_outdated_rows() []OutdatedRow {
+fn get_outdated_rows(installed []string) []OutdatedRow {
 	constraints := project_constraints()
 	mut rows := []OutdatedRow{}
-	for name in get_installed_modules() {
+	for name in installed {
 		path := get_path_of_existing_module(name) or { continue }
+		if ahead_of_upstream(path) { continue }
 		rows << outdated_row(name, path, constraints)
 	}
 	return rows
@@ -157,11 +190,8 @@ fn project_constraints() map[string][]string {
 		vpm_error(err.msg())
 		exit(1)
 	} {
-		name := if dep.starts_with('git@') && dep.count('@') == 1 {
-			dep.trim_space()
-		} else {
-			dep.all_before_last('@').trim_space()
-		}
+		ident, _ := split_module_version(dep)
+		name := ident.trim_space()
 		range_str := requirement_version(dep).trim_space()
 		if name != '' {
 			constraints[name] << range_str
@@ -210,12 +240,11 @@ fn is_outdated(path string) bool {
 	// which is where `v update` moves such a checkout. A clone made at a tag has
 	// no such branch, and stays pinned, the same as before.
 	steps := if vcs == .git && head_is_detached(path) {
-		['fetch', 'rev-parse HEAD', 'rev-parse origin/HEAD']
+		['fetch', 'rev-list -1 HEAD..origin/HEAD']
 	} else {
 		args.outdated
 	}
-	mut outputs := []string{}
-	for step in steps {
+	for i, step in steps {
 		cmd := [vcs.str(), args.path, os.quoted_path(path), step].join(' ')
 		vpm_log(@FILE_LINE, @FN, 'cmd: ${cmd}')
 		res := os.exec([vcs.str(), args.path, path, ...(os.split_args(step) or { panic(err) })])
@@ -227,8 +256,10 @@ fn is_outdated(path string) bool {
 			// HG uses only one outdated step. If it has not failed, the module is outdated.
 			return true
 		}
-		outputs << res.output
+		if i == steps.len - 1 {
+			// rev-list prints one upstream commit missing from HEAD, or nothing when ahead.
+			return res.output.trim_space() != ''
+		}
 	}
-	// Compare the current and latest origin commit sha.
-	return outputs[1] != outputs[2]
+	return false
 }

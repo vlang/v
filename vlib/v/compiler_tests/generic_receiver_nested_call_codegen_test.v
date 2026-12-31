@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn generic_receiver_nested_write_project(root string) string {
 	os.mkdir_all(os.join_path(root, 'gr')) or { panic(err) }
@@ -108,8 +108,7 @@ fn main() {
 }
 
 fn test_generic_receiver_nested_calls_use_specialized_receiver_methods() {
-	root := os.join_path(os.vtmp_dir(), 'v_generic_receiver_nested_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_generic_receiver_nested')!
 	defer { os.rmdir_all(root) or {} }
 	main_path := generic_receiver_nested_write_project(root)
 	out := os.join_path(root, 'app')

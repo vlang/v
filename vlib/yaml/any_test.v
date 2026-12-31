@@ -1,5 +1,7 @@
 module yaml
 
+import math
+
 fn test_doc_to_any() ! {
 	doc := parse_text('name: app\nports: [80, 443]\n')!
 	root := doc.to_any()
@@ -50,4 +52,17 @@ fn test_container_to_yaml_methods() {
 		'k': Any('v')
 	}
 	assert m.to_yaml() == '"k": "v"'
+}
+
+fn test_special_float_scalars() ! {
+	doc := parse_text('[.inf, -.Inf, +.INF, .NaN, ".inf"]')!
+	assert math.is_inf(doc.value('[0]').f64(), 1)
+	assert math.is_inf(doc.value('[1]').f64(), -1)
+	assert math.is_inf(doc.value('[2]').f64(), 1)
+	assert math.is_nan(doc.value('[3]').f64())
+	assert doc.value('[4]') is string
+	assert doc.to_json() == '[".inf","-.inf",".inf",".nan",".inf"]'
+	again := parse_text(doc.to_yaml())!
+	assert math.is_nan(again.value('[3]').f64())
+	assert again.value('[4]') is string
 }

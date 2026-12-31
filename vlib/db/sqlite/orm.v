@@ -16,7 +16,7 @@ pub fn (db &DB) select(config orm.SelectConfig, data orm.QueryData, where orm.Qu
 		eprintln('> sqlite.select: where.kinds.len = ${where.kinds.len}')
 	}
 	// 1. Create query and bind necessary data
-	query := orm.orm_select_gen(config, '`', true, '?', 1, where_with_tenant)
+	query := orm.orm_select_gen_with_dialect(.sqlite, config, '`', true, '?', 1, where_with_tenant)
 	$if trace_sqlite ? {
 		eprintln('> select query: "${query}"')
 	}
@@ -122,7 +122,7 @@ pub fn (db &DB) create(table orm.Table, fields []orm.TableField) ! {
 	query := orm.orm_table_gen(.sqlite, table, '`', true, 0, fields, sqlite_type_from_v, false) or {
 		return err
 	}
-	sqlite_stmt_worker(db, query, orm.QueryData{}, orm.QueryData{})!
+	db.exec_orm_ddl(query)!
 }
 
 // drop is used internally by V's ORM for processing table destroying queries (DDL)

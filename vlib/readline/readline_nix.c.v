@@ -16,6 +16,7 @@ import encoding.utf8.east_asian
 // Action defines what actions to be executed.
 enum Action {
 	eof
+	interrupt
 	nothing
 	insert_character
 	commit_line
@@ -101,10 +102,10 @@ pub fn (r Readline) read_char() !int {
 }
 
 // read_line_utf8 blocks execution in a loop and awaits user input
-// characters from a terminal until `EOF` or `Enter` key is encountered
+// characters from a terminal until `EOF`, `Ctrl+C` or `Enter` is encountered
 // in the input stream.
 // read_line_utf8 returns the complete UTF-8 input line as an UTF-32 encoded `[]rune` or
-// an error if the line is empty.
+// an error if the line is empty or Ctrl+C interrupts input.
 // The `prompt` `string` is output as a prefix text for the input capturing.
 // read_line_utf8 is the main method of the `readline` module and `Readline` struct.
 pub fn (mut r Readline) read_line_utf8(prompt string) ![]rune {
@@ -123,20 +124,24 @@ pub fn (mut r Readline) read_line_utf8(prompt string) ![]rune {
 		r.enable_raw_mode()
 	}
 	print(r.prompt)
+	mut action := Action.nothing
 	for {
 		flush_stdout()
 		c := r.read_char() or {
 			r.disable_raw_mode()
 			return err
 		}
-		a := r.analyse(c)
-		if r.execute(a, c) {
+		action = r.analyse(c)
+		if r.execute(action, c) {
 			break
 		}
 	}
 	r.previous_lines[0] = []rune{}
 	r.search_index = 0
 	r.disable_raw_mode()
+	if action == .interrupt {
+		return error('interrupted')
+	}
 	if r.current.len == 0 {
 		return error('empty line')
 	}
@@ -152,10 +157,10 @@ pub fn (mut r Readline) read_line(prompt string) !string {
 }
 
 // read_line_utf8 blocks execution in a loop and awaits user input
-// characters from a terminal until `EOF` or `Enter` key is encountered
+// characters from a terminal until `EOF`, `Ctrl+C` or `Enter` is encountered
 // in the input stream.
 // read_line_utf8 returns the complete UTF-8 input line as an UTF-32 encoded `[]rune` or
-// an error if the line is empty.
+// an error if the line is empty or Ctrl+C interrupts input.
 // The `prompt` `string` is output as a prefix text for the input capturing.
 // read_line_utf8 is the main method of the `readline` module and `Readline` struct.
 // NOTE that this version of `read_line_utf8` is a standalone function without
@@ -182,11 +187,13 @@ fn (mut r Readline) analyse(c int) Action {
 		return Action.insert_character
 	}
 	match u8(c) {
-		`\0`, 0x3, 0x4 {
+		`\0`, 0x4 {
 			return .eof
-		} // NUL, End of Text, End of Transmission
+		} // NUL, End of Transmission
+		0x3 {
+			return .interrupt
+		} // Ctrl+C
 		`\n`, `\r` {
-			r.last_prefix_completion.clear()
 			return .commit_line
 		}
 		`\t` {
@@ -218,7 +225,6 @@ fn (mut r Readline) analyse(c int) Action {
 		} // CTRL + Z, SUB
 		else {
 			if c >= ` ` {
-				r.last_prefix_completion.clear()
 				return Action.insert_character
 			}
 			return Action.nothing
@@ -295,8 +301,13 @@ fn escape_sequence_action(seq string) Action {
 
 // execute executes the corresponding methods on `Readline` based on `a Action` and `c int` arguments.
 fn (mut r Readline) execute(a Action, c int) bool {
+	// Only consecutive Tabs share a prefix and candidate offset.
+	if a != .completion {
+		r.completion_clear()
+	}
 	match a {
 		.eof { return r.eof() }
+		.interrupt { return r.interrupt() }
 		.insert_character { r.insert_character(c) }
 		.commit_line { return r.commit_line() }
 		.delete_left { r.delete_character() }
@@ -325,7 +336,7 @@ fn (mut r Readline) execute(a Action, c int) bool {
 fn get_screen_columns() int {
 	ws := Winsize{}
 	cols := if unsafe { C.ioctl(1, C.TIOCGWINSZ, &ws) } == -1 { 80 } else { int(ws.ws_col) }
-	return cols
+	return if cols > 0 { cols } else { 80 }
 }
 
 // shift_cursor warps the cursor to `xpos` with `yoffset`.
@@ -342,7 +353,8 @@ fn shift_cursor(xpos int, yoffset int) {
 }
 
 // calculate_screen_position returns a position `[x, y]int` based on various terminal attributes.
-fn calculate_screen_position(x_in int, y_in int, screen_columns int, char_count int, inp []int) []int {
+fn calculate_screen_position(x_in int, y_in int, width int, char_count int, inp []int) []int {
+	screen_columns := if width > 0 { width } else { 80 }
 	mut out := inp.clone()
 	mut x := x_in
 	mut y := y_in
@@ -427,6 +439,17 @@ fn (r Readline) display_text() string {
 	return r.highlight_callback(text)
 }
 
+// interrupt discards the unfinished line without recording it in history.
+fn (mut r Readline) interrupt() bool {
+	r.current = []rune{}
+	r.cursor = 0
+	if r.is_tty {
+		r.refresh_line()
+		println('')
+	}
+	return true
+}
+
 // eof ends the line *without* a newline.
 fn (mut r Readline) eof() bool {
 	r.previous_lines.insert(1, r.current)
@@ -459,7 +482,6 @@ fn (mut r Readline) delete_character() {
 	r.cursor--
 	r.current.delete(r.cursor)
 	r.refresh_line()
-	r.completion_clear()
 }
 
 fn (mut r Readline) delete_word_left() {
@@ -468,40 +490,20 @@ fn (mut r Readline) delete_word_left() {
 	}
 
 	orig_cursor := r.cursor
-	if r.cursor >= r.current.len {
-		r.cursor = r.current.len - 1
-	}
-
-	if r.cursor > 0 && r.current[r.cursor] != ` ` && r.current[r.cursor - 1] == ` ` {
+	for r.cursor > 0 && r.current[r.cursor - 1] == ` ` {
 		r.cursor--
 	}
-
-	if r.current[r.cursor] == ` ` {
-		for r.cursor > 0 && r.current[r.cursor] == ` ` {
-			r.cursor--
-		}
-		for r.cursor > 0 && r.current[r.cursor - 1] != ` ` {
-			r.cursor--
-		}
-	} else {
-		for r.cursor > 0 {
-			if r.current[r.cursor - 1] == ` ` {
-				break
-			}
-			r.cursor--
-		}
+	for r.cursor > 0 && r.current[r.cursor - 1] != ` ` {
+		r.cursor--
 	}
-
 	r.current.delete_many(r.cursor, orig_cursor - r.cursor)
 	r.refresh_line()
-	r.completion_clear()
 }
 
 fn (mut r Readline) delete_line() {
 	r.current = []
 	r.cursor = 0
 	r.refresh_line()
-	r.completion_clear()
 }
 
 // suppr_character removes (suppresses) the character in front of the cursor.
@@ -606,7 +608,7 @@ fn (mut r Readline) history_previous() {
 	if r.skip_empty && prev_line == [] {
 		r.history_previous()
 	} else {
-		r.current = prev_line
+		r.current = prev_line.clone()
 		r.cursor = r.current.len
 		r.refresh_line()
 	}
@@ -618,7 +620,7 @@ fn (mut r Readline) history_next() {
 		return
 	}
 	r.search_index--
-	r.current = r.previous_lines[r.search_index]
+	r.current = r.previous_lines[r.search_index].clone()
 	r.cursor = r.current.len
 	r.refresh_line()
 }

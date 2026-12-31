@@ -1,0 +1,28 @@
+vlib/v/checker/tests/comptime_selector_unknown_ident_err.vv:8:7: warning: unused variable: `field`
+    6 | fn f[T](a T) int {
+    7 |     mut r := a
+    8 |     $for field in T.fields {
+      |          ~~~~~
+    9 |         r.$(fieldname) = 1
+   10 |     }
+vlib/v/checker/tests/comptime_selector_unknown_ident_err.vv:9:7: error: undefined ident: `fieldname`
+    7 |     mut r := a
+    8 |     $for field in T.fields {
+    9 |         r.$(fieldname) = 1
+      |             ~~~~~~~~~
+   10 |     }
+   11 |     return 1
+vlib/v/checker/tests/comptime_selector_unknown_ident_err.vv:9:7: error: expected `string` instead of `unknown` (e.g. `field.name`)
+    7 |     mut r := a
+    8 |     $for field in T.fields {
+    9 |         r.$(fieldname) = 1
+      |             ~~~~~~~~~
+   10 |     }
+   11 |     return 1
+vlib/v/checker/tests/comptime_selector_unknown_ident_err.vv:9:7: error: expected selector expression e.g. `$(field.name)`
+    7 |     mut r := a
+    8 |     $for field in T.fields {
+    9 |         r.$(fieldname) = 1
+      |             ~~~~~~~~~
+   10 |     }
+   11 |     return 1

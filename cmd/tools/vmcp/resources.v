@@ -71,11 +71,6 @@ fn docs_root(ws &Workspace) string {
 	return os.join_path(ws.vroot, 'doc')
 }
 
-// version_text is what `v://version` serves.
-fn version_text() string {
-	return os.getenv_opt('V_VERSION') or { 'V ' + server_version }
-}
-
 // parse_resource_selection turns the command line values into a selection.
 //
 // `--resource` repeats; a value without `://` names a help topic. `all` and
@@ -312,7 +307,7 @@ fn register_selected_resources(mut server mcp.Server, ws &Workspace,
 				title:       candidate.title
 				description: candidate.description
 				mime_type:   'text/plain'
-			}, version_resource_handler())!
+			}, version_resource_handler(ws))!
 		} else {
 			register_text_resource(mut server, candidate.uri, candidate.name,
 				candidate.title, candidate.description, candidate.path,
@@ -531,9 +526,17 @@ fn register_skills(mut server mcp.Server, ws &Workspace) ! {
 }
 
 // version_resource_handler serves the compiler version.
-fn version_resource_handler() mcp.ResourceHandler {
-	return fn (_ mcp.Context, _ string) !mcp.ReadResourceResult {
-		return read_resource_result('v://version', 'text/plain', version_text())
+fn version_resource_handler(ws &Workspace) mcp.ResourceHandler {
+	return fn [ws] (_ mcp.Context, _ string) !mcp.ReadResourceResult {
+		run := run_compiler(ws, ['version'])
+		if !run.started() {
+			return error(run.launch_error)
+		}
+		version := compiler_version_value_for(run)
+		if run.exit_code != 0 || version == '' {
+			return error('could not read the V compiler version')
+		}
+		return read_resource_result('v://version', 'text/plain', version)
 	}
 }
 

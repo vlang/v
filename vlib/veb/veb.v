@@ -60,6 +60,19 @@ fn route_path_words(path string) []string {
 	return path.split('/').filter(it != '')
 }
 
+// Split before decoding when a slash belongs to a parameter. The decoded
+// path is already suitable for all other requests, including literal %252F.
+fn request_route_words(url &urllib.URL) []string {
+	if !url.raw_path.contains('%2F') && !url.raw_path.contains('%2f') {
+		return route_path_words(url.path)
+	}
+	mut words := route_path_words(url.escaped_path())
+	for i, word in words {
+		words[i] = urllib.path_unescape(word) or { return route_path_words(url.path) }
+	}
+	return words
+}
+
 // Parse and assemble route metadata once, outside controller specializations.
 fn insert_route_metadata(mut routes map[string]Route, name string, attrs []string, parameter_names []string, parameter_kinds []ParamKind, handler RouteHandler) ! {
 	http_methods, route_path, host := parse_attrs(name, attrs) or {
@@ -159,6 +172,8 @@ struct SslRequestParams {
 // render_request dispatches one request without starting a listener and returns
 // the completed base context. Read the response from `ctx.res`; fields added to
 // the application's context type are only available inside its handlers.
+// HTTP and TLS treat leading double slashes as path data. Encoded slashes stay
+// within their route parameter until the router has split the path.
 // Static file responses retain `return_type` and `return_file`, as on the server.
 // X must embed veb.Context. Context, route, and controller configuration errors
 // are returned to the caller.
@@ -409,24 +424,25 @@ fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams, takeover
 	}
 
 	page_gen_start := time.ticks()
-	mut url := urllib.parse(req.url) or {
+	mut url := urllib.parse_request_uri(req.url) or {
 		eprintln('[veb] error parsing path "${req.url}": ${err}')
 		return none
 	}
 	query := parse_query_from_url(url)
-	form, files := parse_form_from_request(req) or {
+	form, files, pending_json := parse_initial_form(req) or {
 		eprintln('[veb] error parsing form: ${err.msg()}')
 		return none
 	}
 	host_with_port := req.header.get(.host) or { '' }
 	host := request_host_name(host_with_port)
 	mut ctx := &Context{
-		req:            req
-		page_gen_start: page_gen_start
-		query:          query
-		form:           form
-		files:          files
-		tls_takeover:   takeover
+		req:               req
+		page_gen_start:    page_gen_start
+		query:             query
+		form:              form
+		files:             files
+		pending_json_form: pending_json
+		tls_takeover:      takeover
 	}
 	ctx.client_wants_to_close = request_has_connection_close(req)
 	mut user_context := X{
@@ -689,7 +705,7 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 		unsafe { prealloc_scope_checkpoint(c'veb before route match') }
 	}
 
-	if matched := select_route(routes, url.path, host, user_context.Context.req.method) {
+	if matched := select_route(routes, url, host, user_context.Context.req.method) {
 		route = matched.route
 		if dispatch.global_handlers != nil {
 			if !validate_middleware[X](mut user_context, get_handlers_for_method(route.middlewares,
@@ -697,6 +713,10 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 				middleware_has_sent_response = true
 				return
 			}
+		}
+		if user_context.Context.pending_json_form {
+			user_context.request_error('Failed to parse form data: JSON body is still encoded')
+			return
 		}
 		mut args := matched.params
 		if matched.from_data {
@@ -752,7 +772,7 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 	// discover the right method; a path nothing claims stays a 404.
 	// `not_found` is deliberately left false, so after-middleware such as
 	// compression still runs over the response this function sends.
-	if mismatch := select_route_ignoring_method(routes, url.path, host) {
+	if mismatch := select_route_ignoring_method(routes, url, host) {
 		user_context.method_not_allowed(allowed_methods_for_route(routes, mismatch, url.path, host))
 		return
 	}
@@ -889,8 +909,8 @@ fn route_param_error(name string, kind ParamKind, value string) string {
 	}
 }
 
-fn select_route(routes &map[string]Route, path string, host string, method http.Method) ?RouteMatch {
-	is_root := path.len == 0 || path == '/'
+fn select_route(routes &map[string]Route, url &urllib.URL, host string, method http.Method) ?RouteMatch {
+	is_root := url.path.len == 0 || url.path == '/'
 	if is_root {
 		if index_route := (*routes)['index'] {
 			if method in index_route.methods && (index_route.host == '' || index_route.host == host)
@@ -899,7 +919,7 @@ fn select_route(routes &map[string]Route, path string, host string, method http.
 			}
 		}
 	}
-	url_words := route_path_words(path)
+	url_words := request_route_words(url)
 	mut variadic_match := RouteMatch{}
 	for name, route in *routes {
 		if method !in route.methods || (route.host != '' && route.host != host) {
@@ -945,8 +965,8 @@ fn route_path_matches(url_words []string, route_words []string) bool {
 // only on the path where select_route already failed, so it costs nothing on a
 // request that a handler answers, and it prefers an exact route over a variadic
 // one so the `Allow` header names the route the caller most likely meant.
-fn select_route_ignoring_method(routes &map[string]Route, path string, host string) ?RouteMatch {
-	is_root := path.len == 0 || path == '/'
+fn select_route_ignoring_method(routes &map[string]Route, url &urllib.URL, host string) ?RouteMatch {
+	is_root := url.path.len == 0 || url.path == '/'
 	if is_root {
 		if index_route := (*routes)['index'] {
 			if (index_route.host == '' || index_route.host == host)
@@ -955,7 +975,7 @@ fn select_route_ignoring_method(routes &map[string]Route, path string, host stri
 			}
 		}
 	}
-	url_words := route_path_words(path)
+	url_words := request_route_words(url)
 	mut variadic_match := RouteMatch{}
 	for name, route in *routes {
 		if route.host != '' && route.host != host {
@@ -1133,8 +1153,8 @@ fn resolve_static_file(static_handler StaticHandler, accept_header string, path 
 		}
 	}
 
-	base_path := os.base(asked_path)
-	if !base_path.contains('.') && !asked_path.ends_with('/') {
+	// A directory name can contain dots, as in /docs/v1.2.
+	if !asked_path.ends_with('/') && !static_handler.has_static_file(asked_path) {
 		asked_path += '/'
 	}
 

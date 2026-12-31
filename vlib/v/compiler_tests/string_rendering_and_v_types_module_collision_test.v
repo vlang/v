@@ -3,26 +3,67 @@ import os
 import v.cmdexec
 import v.tempname
 
-struct StringFixtureC {
-	source  string
-	headers []string
+struct StringFixtures {
+mut:
+	binaries []string
+	source   string
+	headers  []string
 }
 
-fn (c StringFixtureC) body(name string) string {
+fn (c StringFixtures) body(name string) string {
 	marker := '${name}('
 	for line in c.headers {
 		if line.contains(marker) {
-			return c.source.all_after(line).all_before('\n}')
+			// Slice just this body, without copying the rest of the translation unit.
+			header := c.source.index(line) or { panic('missing header for ${name}') }
+			start := header + line.len
+			end := c.source.index_after('\n}', start) or { panic('unterminated function ${name}') }
+			return c.source[start..end]
 		}
 	}
 	panic('missing generated function ${name}')
 }
 
-fn build_string_fixtures(root string, source string, modes []string) !([]string, StringFixtureC) {
-	mut binaries := []string{cap: modes.len}
-	mut commands := [][]string{cap: modes.len}
+const string_fixtures = &StringFixtures{}
+const string_fixture_root = os.join_path(os.vtmp_dir(), 'string_fixtures_${tempname.unique_token()}')
+const string_fixture_modes = ['', '-prod', '-autofree', '-gc none']
+
+// Keep the slice fixture's original arguments, including the no-argument path
+// that checks evaluation order. Run the byte and builder checks in separate processes.
+fn write_string_fixtures(root string) ! {
+	os.mkdir_all(root)!
+	for name, entry in {
+		'string_bytes_lowering':  'run_bytes'
+		'string_slice_consumers': 'run_slices'
+		'builder_interpolation':  'run_builder'
+	} {
+		source := os.read_file(os.join_path(@DIR, 'testdata', '${name}.vv'))!
+		os.write_file(os.join_path(root, '${name}.v'), source.replace_once('fn main()', 'fn ${entry}()'))!
+	}
+	// The slice fixture defines fixture_args so it can also run standalone.
+	os.write_file(os.join_path(root, 'main.v'), "fn main() {
+	if fixture_args.len == 2 && fixture_args[1] == 'bytes' {
+		run_bytes()
+	} else if fixture_args.len == 2 && fixture_args[1] == 'builder' {
+		run_builder()
+	} else {
+		run_slices()
+	}
+}
+")!
+}
+
+// Tests run sequentially. Build and index the C on first use so each test can run alone.
+fn build_string_fixtures() !&StringFixtures {
+	mut fixtures := string_fixtures
+	if fixtures.binaries.len > 0 {
+		return fixtures
+	}
+	root := string_fixture_root
+	mut binaries := []string{cap: string_fixture_modes.len}
+	mut commands := [][]string{cap: string_fixture_modes.len}
 	mut generated := ''
-	for i, mode in modes {
+	for i, mode in string_fixture_modes {
 		binary := os.join_path(root, 'program_${i}' + $if windows { '.exe' } $else { '' })
 		binaries << binary
 		compiler := if mode == '-prod' && @CCOMPILER in ['tinyc', 'tcc'] {
@@ -38,29 +79,26 @@ fn build_string_fixtures(root string, source string, modes []string) !([]string,
 		} else {
 			args << mode.split(' ')
 		}
-		args << ['-o', binary, source]
+		args << ['-o', binary, root]
 		commands << args
 	}
 	assert generated != '', 'missing default string fixture build'
+	write_string_fixtures(root)!
 	results := parallel.amap(commands, fn (args []string) os.Result {
 		return os.exec(args)
 	}, workers: 4)
 	for i, result in results {
-		assert result.exit_code == 0, '${modes[i]}: ${result.output}'
+		assert result.exit_code == 0, '${string_fixture_modes[i]}: ${result.output}'
 	}
 	c := os.read_file(generated)!
-	headers := c.split_into_lines().filter(it.len > 0 && !it[0].is_space() && it.ends_with(' {'))
-	return binaries, StringFixtureC{ source: c, headers: headers }
+	fixtures.headers = c.split_into_lines().filter(it.len > 0 && !it[0].is_space() && it.ends_with(' {'))
+	fixtures.source = c
+	fixtures.binaries = binaries
+	return fixtures
 }
 
 fn test_string_bytes_lowering_preserves_snapshots_and_effects() {
-	root := os.join_path(os.vtmp_dir(), 'string_bytes_lowering_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.cp(os.join_path(os.dir(@FILE), 'testdata', 'string_bytes_lowering.vv'), source)!
-	modes := ['', '-prod', '-autofree']
-	binaries, c := build_string_fixtures(root, source, modes)!
+	c := build_string_fixtures()!
 	for name in ['byte_sum', 'byte_find', 'byte_control', 'literal_loop', 'small_set', 'large_set',
 		'not_set', 'empty_set', 'contains_set', 'wide_small', 'wide_large'] {
 		body := c.body(name)
@@ -71,22 +109,16 @@ fn test_string_bytes_lowering_preserves_snapshots_and_effects() {
 		'local_alias_loop', 'unsafe_function_loop'] {
 		assert c.body(name).contains('string__bytes('), name
 	}
-	for i, mode in modes {
-		binary := binaries[i]
-		ran := os.exec([binary])
+	for i, mode in string_fixture_modes {
+		binary := c.binaries[i]
+		ran := os.exec([binary, 'bytes'])
 		assert ran.exit_code == 0, '${mode}: ${ran.output}'
 		assert ran.output.trim_space() == 'ok', ran.output
 	}
 }
 
 fn test_immediate_string_slice_consumers() {
-	root := os.join_path(os.vtmp_dir(), 'string_slice_consumers_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.cp(os.join_path(os.dir(@FILE), 'testdata', 'string_slice_consumers.vv'), source)!
-	modes := ['', '-prod', '-autofree', '-gc none']
-	binaries, c := build_string_fixtures(root, source, modes)!
+	c := build_string_fixtures()!
 	for name in ['slice_equal', 'slice_reversed', 'slice_unequal', 'slice_open', 'slice_empty',
 		'slice_unicode', 'emit_range', 'emit_open', 'copy_range', 'discarded_copy', 'ordered_equal',
 		'ordered_write', 'ordered_copy', 'guarded_equal', 'guarded_or', 'snapshot_header'] {
@@ -107,8 +139,8 @@ fn test_immediate_string_slice_consumers() {
 		'propagated_bound', 'custom_builder'] {
 		assert c.body(name).contains('string__substr('), name
 	}
-	for i, mode in modes {
-		binary := binaries[i]
+	for i, mode in string_fixture_modes {
+		binary := c.binaries[i]
 		run_args := if mode == '-autofree' { [binary, 'ownership'] } else { [binary] }
 		ran := os.exec(run_args)
 		assert ran.exit_code == 0 && ran.output.trim_space() == 'ok', '${mode}: ${ran.output}'
@@ -130,6 +162,11 @@ fn test_immediate_string_slice_consumers() {
 	}
 	$if !windows {
 		// Newly selected private consumers must also survive module-cache reuse.
+		root := os.join_path(os.vtmp_dir(), 'string_slice_consumers_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		source := os.join_path(root, 'main.v')
+		os.cp(os.join_path(@DIR, 'testdata', 'string_slice_consumers.vv'), source)!
 		compiler := if @CCOMPILER in ['tinyc', 'tcc'] { 'cc' } else { @CCOMPILER }
 		binary := os.join_path(root, 'cached')
 		for _ in 0 .. 2 {
@@ -143,66 +180,31 @@ fn test_immediate_string_slice_consumers() {
 }
 
 fn test_builder_interpolation_codegen_and_runtime() {
-	dir := os.join_path(os.vtmp_dir(), 'builder_interpolation_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	source := os.join_path(dir, 'main.v')
-	os.cp(os.join_path(@VMODROOT, 'vlib/v/compiler_tests/testdata/builder_interpolation.vv'), source)!
-	binary := os.join_path(dir, 'program')
-	mut commands := [[@VEXE, '-nocache', '-b', 'c', '-o', binary, 'run', source]]
-	for i, flags in [['-gc', 'none'], ['-prod'], ['-autofree']] {
-		mut args := [@VEXE, '-nocache']
-		args << flags
-		$if tinyc {
-			if '-prod' in flags {
-				// TinyCC rejects production builds; retain the production case with GCC.
-				args << ['-cc', 'gcc']
-			}
-		}
-		args << ['-o', os.join_path(dir, 'variant_${i}'), 'run', source]
-		commands << args
-	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
-	for i, result in results {
-		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
+	c := build_string_fixtures()!
+	for i, mode in string_fixture_modes {
+		result := os.exec([c.binaries[i], 'builder'])
+		assert result.exit_code == 0, '${mode}: ${result.output}'
 		assert result.output.trim_space() == 'ok', result.output
 	}
-	code := os.read_file(binary + '.c')!
-	line := code.all_after('void append_line(').all_after('void append_line(').all_before('\n}')
+	line := c.body('append_line')
 	assert line.contains('v_i64_buf('), line
 	assert line.contains('v_builder_parts_alias('), line
 	assert !line.contains('int__str('), line
-	assert code.contains('v_f64_exp_buf(')
-	assert code.contains('v_numeric_pad_buf(')
+	builder := c.body('run_builder')
+	assert builder.contains('v_f64_exp_buf(')
+	assert builder.contains('v_numeric_pad_buf(')
 }
 
-fn test_character_interpolation_with_static_width() {
-	dir := os.join_path(os.vtmp_dir(), 'v_string_interp_char_format_${tempname.unique_token()}')
-	os.mkdir(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	source_file := os.join_path(dir, 'main.v')
-	os.write_file(source_file, "fn main() {
-	println('|\${u8(`f`):1c}|')
-	println('|\${u8(`f`):3c}|')
-	println('|\${u8(`f`):-3c}|')
-}
-") or {
-		panic(err)
-	}
-	bin := os.join_path(dir, 'app')
-	compile := os.exec([@VEXE, '-nocache', source_file, '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '|f|\n|  f|\n|f  |'
-}
+const interpolation_root = os.join_path(os.vtmp_dir(), 'v_interpolation_${tempname.unique_token()}')
 
 // Written as a raw string so the escapes reach the compiler under test as typed.
-const nested_it_program = r"fn main() {
+const interpolation_source = r"fn character_width() {
+	println('|${u8(`f`):1c}|')
+	println('|${u8(`f`):3c}|')
+	println('|${u8(`f`):-3c}|')
+}
+
+fn nested_it() {
 	b := 'B'
 	tags := ['a', 'b']
 	println('1:' + 'p ${tags.map('--\${it}').join(',')}')
@@ -211,7 +213,34 @@ const nested_it_program = r"fn main() {
 	println('4:' + 'p ${tags.filter(it != 'b').map('<\${it}>').join(',')}')
 	println('5:' + 'L ${'a ${b}'}')
 }
+
+fn main() {
+	match arguments()[1] {
+		'width' { character_width() }
+		'nested' { nested_it() }
+		else { panic('unknown interpolation case') }
+	}
+}
 "
+
+// Compile on first use so either test can run alone.
+fn run_interpolation_case(name string) !os.Result {
+	bin := os.join_path(interpolation_root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		os.mkdir(interpolation_root)!
+		source_file := os.join_path(interpolation_root, 'main.v')
+		os.write_file(source_file, interpolation_source)!
+		compile := os.exec([@VEXE, '-nocache', source_file, '-o', bin])
+		assert compile.exit_code == 0, compile.output
+	}
+	return os.exec([bin, name])
+}
+
+fn test_character_interpolation_with_static_width() {
+	run := run_interpolation_case('width')!
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '|f|\n|  f|\n|f  |'
+}
 
 // A `${it}` that reaches the transform still encoded in a string literal's text has
 // no binding to rename: `it` belongs to the enclosing `map`/`filter`, whose lowering
@@ -219,15 +248,7 @@ const nested_it_program = r"fn main() {
 // that no declaration reached, and the generated C failed to build with
 // `use of undeclared identifier 'it'`, which made V fall back to the stable compiler.
 fn test_escaped_it_interpolation_in_map_body_compiles() {
-	dir := os.join_path(os.vtmp_dir(), 'v_nested_escaped_map_it_interp_${tempname.unique_token()}')
-	os.mkdir(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	bin := os.join_path(dir, 'v_nested_escaped_map_it_interp_input')
-	source_file := bin + '.v'
-	os.write_file(source_file, nested_it_program) or { panic(err) }
-	compile := os.exec([@VEXE, '-nocache', source_file, '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin])
+	run := run_interpolation_case('nested')!
 	assert run.exit_code == 0, run.output
 	lines := run.output.trim_space().split_into_lines()
 	assert lines.len == 5, run.output
@@ -241,21 +262,63 @@ fn test_escaped_it_interpolation_in_map_body_compiles() {
 	assert lines[4] == '5:L a B', run.output
 }
 
-fn cfor_render_project(name string, main_src string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: '${name}' }\n") or { panic(err) }
-	os.write_file(os.join_path(root, 'row.html'), '@{render(row)}') or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), main_src) or { panic(err) }
-	bin := os.join_path(root, 'app')
-	// -nocache: both subtests build a project with an anonymous fn returned from get_render;
-	// sharing the module cache across them collides their `anon_fn` symbols in a cached object
-	// (a pre-existing cache quirk unrelated to capture collection).
-	compile := os.exec([@VEXE, os.join_path(root, 'main.v'), '-b', 'c', '-nocache', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-	run := os.exec([bin])
+const cfor_render_root = os.join_path(os.vtmp_dir(), 'v_cfor_render_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(string_fixture_root) or {}
+	os.rmdir_all(interpolation_root) or {}
+	os.rmdir_all(cfor_render_root) or {}
+}
+
+const cfor_render_source = r"module main
+
+fn get_render() fn (string) string {
+	return fn (s string) string {
+		return 'R:' + s
+	}
+}
+
+fn build_single(row string) string {
+	mut result := ''
+	mut i := 0
+	for render := get_render(); i < 1; i++ {
+		result = ('[' + $tmpl('row.html') + ']').replace('\n', '')
+	}
+	return result
+}
+
+fn build_multi(row string) string {
+	mut result := ''
+	for i, render := 0, get_render(); i < 1; i++ {
+		result = ('[' + $tmpl('row.html') + ']').replace('\n', '')
+	}
+	return result
+}
+
+fn main() {
+	match arguments()[1] {
+		'single' { println(build_single('abc')) }
+		'multi' { println(build_multi('abc')) }
+		else { panic('unknown capture case') }
+	}
+}
+"
+
+// Build on first use so either capture test can run independently.
+fn cfor_render_project(variant string) !string {
+	root := cfor_render_root
+	bin := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		os.mkdir(root)!
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'cfor_render' }")!
+		os.write_file(os.join_path(root, 'row.html'), '@{render(row)}')!
+		main_path := os.join_path(root, 'main.v')
+		os.write_file(main_path, cfor_render_source)!
+		compile := os.exec([@VEXE, main_path, '-b', 'c', '-nocache', '-o', bin])
+		assert compile.exit_code == 0, compile.output
+		assert !compile.output.contains('C compilation failed'), compile.output
+	}
+	run := os.exec([bin, variant])
 	assert run.exit_code == 0, run.output
 	return run.output.trim_space()
 }
@@ -268,16 +331,14 @@ fn cfor_render_project(name string, main_src string) string {
 // misclassified as a top-level helper and the generated closure references an undefined
 // `render`.
 fn test_c_style_for_init_binding_is_captured() {
-	src := "module main\n\nfn get_render() fn (string) string {\n\treturn fn (s string) string {\n\t\treturn 'R:' + s\n\t}\n}\n\nfn build(row string) string {\n\tmut result := ''\n\tmut i := 0\n\tfor render := get_render(); i < 1; i++ {\n\t\tresult = ('[' + \$tmpl('row.html') + ']').replace('\\n', '')\n\t}\n\treturn result\n}\n\nfn main() {\n\tprintln(build('abc'))\n}\n"
-	out := cfor_render_project('tmpl_c_style_for_init_capture', src)
+	out := cfor_render_project('single')!
 	assert out == '[R:abc]'
 }
 
 // The same must hold for a multi-init C-style loop (`for i, render := 0, get_render(); ...`),
 // where each `:=` binding is in scope for the body.
 fn test_c_style_for_multi_init_binding_is_captured() {
-	src := "module main\n\nfn get_render() fn (string) string {\n\treturn fn (s string) string {\n\t\treturn 'R:' + s\n\t}\n}\n\nfn build(row string) string {\n\tmut result := ''\n\tfor i, render := 0, get_render(); i < 1; i++ {\n\t\tresult = ('[' + \$tmpl('row.html') + ']').replace('\\n', '')\n\t}\n\treturn result\n}\n\nfn main() {\n\tprintln(build('abc'))\n}\n"
-	out := cfor_render_project('tmpl_c_style_for_multi_init_capture', src)
+	out := cfor_render_project('multi')!
 	assert out == '[R:abc]'
 }
 
@@ -437,33 +498,29 @@ fn test_meta_formatted_strings_enforce_limits_before_allocating() {
 		'"\${value:999999999999999999999999999999999999}"',
 		'"\${amount:.16777217f}"',
 	]
-	mut roots := []string{}
-	mut commands := [][]string{}
-	for expression in expressions {
-		root, source := meta_string_fixture('limits', 'fn render() string {
+	// Keep one source file per expression so each limit error can be checked separately.
+	mut calls := []string{}
+	for i, _ in expressions {
+		calls << 'println(result_${i})'
+	}
+	root, _ := meta_string_fixture('limits', 'fn main() {\n${calls.join('\n')}\n}\n')!
+	defer { os.rmdir_all(root) or {} }
+	for i, expression in expressions {
+		os.write_file(os.join_path(root, 'limit_${i}.v'), 'fn render_${i}() string {
 	value := 1
 	text := "x"
 	amount := 1.0
 	return ${expression}
 }
-const result = $comptime(render())
-fn main() { println(result) }
+const result_${i} = $comptime(render_${i}())
 ')!
-		roots << root
-		commands << ['-o', os.join_path(root, 'program.c'), source]
 	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return cmdexec.run_with_timeout(@VEXE, args, 180_000)
-	}, workers: 4)
-	for root in roots {
-		os.rmdir_all(root)!
-	}
-	for i, result in results {
-		expression := expressions[i]
-		assert result.exit_code != 0, expression
-		assert !result.output.contains('timed out'), result.output
-		assert result.output.contains('16 MiB value limit'), result.output
-		assert result.output.contains('main.v:'), result.output
+	result := cmdexec.run_with_timeout(@VEXE, ['-o', os.join_path(root, 'program.c'), root], 180_000)
+	assert result.exit_code != 0, result.output
+	assert !result.output.contains('timed out'), result.output
+	errors := result.output.split_into_lines().filter(it.contains(': error: '))
+	for i, expression in expressions {
+		assert errors.any(it.contains('limit_${i}.v:') && it.contains('16 MiB value limit')), '${expression}: ${result.output}'
 	}
 }
 

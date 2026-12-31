@@ -1,0 +1,36 @@
+const invalid = ~u32(0)
+
+enum FromConst {
+	a = -1
+	b = invalid
+}
+
+enum FromComplement {
+	a = -1
+	b = ~u32(0)
+}
+
+enum FromCast {
+	a = -1
+	b = int(~u32(0))
+}
+
+enum Implicit {
+	a
+	b = ~u32(0)
+	c
+}
+
+enum Wrapped {
+	a
+	b = ~u8(0) + 1
+}
+
+enum Wide as i64 {
+	a = -1
+	b = invalid
+}
+
+fn main() {
+	println(FromConst.a)
+}

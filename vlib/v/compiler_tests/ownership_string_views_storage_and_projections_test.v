@@ -1,5 +1,4 @@
 import arrays.parallel
-import json2
 import os
 import v.cmdexec
 import v.tempname
@@ -9,12 +8,6 @@ struct OwnershipStringViewRejection {
 	expected                string
 	standalone_declarations ?string
 	unexpected              string
-}
-
-struct OwnershipStringViewDiagnostic {
-	file     string
-	severity string
-	message  string
 }
 
 const ownership_string_view_args = [@VEXE, '-nocache', '-ownership', '-d', 'ownership']
@@ -63,23 +56,22 @@ fn check_ownership_string_view_rejections(root string, declarations string, case
 		calls << '\t${name}()'
 	}
 	os.write_file(main, 'module main\n\n' + declarations + 'fn main() {\n${calls.join('\n')}\n}\n')!
-	// JSON includes every error even when the batch exceeds the text diagnostic limit.
-	out := os.exec([...ownership_string_view_args, ...mode, '-json-errors', '-check', root])
+	// A batch can exceed the default limit of 20 errors.
+	out := os.exec([...ownership_string_view_args, ...mode, '-nocolor', '-message-limit', '1000',
+		'-check', root])
 	assert out.exit_code != 0, '${mode}: ${out.output}'
-	mut diagnostics := []OwnershipStringViewDiagnostic{}
+	mut diagnostics := map[string][]string{}
 	for line in out.output.split_into_lines() {
-		if line.starts_with('{') {
-			diagnostics << json2.decode[OwnershipStringViewDiagnostic](line)!
-		}
+		location, diagnostic := line.split_once(': ') or { continue }
+		file := location.all_before_last(':').all_before_last(':')
+		diagnostics[os.file_name(file)] << diagnostic
 	}
 	for i, case in cases {
 		filename := 'view_case_${i}.v'
 		if case.unexpected != '' {
-			assert !diagnostics.any(os.file_name(it.file) == filename
-				&& it.message.contains(case.unexpected)), '${mode}: ${case.body}\n${out.output}'
+			assert !diagnostics[filename].any(it.contains(case.unexpected)), '${mode}: ${case.body}\n${out.output}'
 		}
-		assert diagnostics.any(it.severity == 'error' && os.file_name(it.file) == filename
-			&& it.message.contains(case.expected)), '${mode}: ${case.body}\n${out.output}'
+		assert diagnostics[filename].any(it.starts_with('error: ') && it.contains(case.expected)), '${mode}: ${case.body}\n${out.output}'
 	}
 }
 

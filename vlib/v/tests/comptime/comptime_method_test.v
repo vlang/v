@@ -405,3 +405,12 @@ fn test_comptime_call_type() {
 	result := reflect_int_call('method_one')
 	assert result == 1
 }
+
+fn test_method_metadata_str() {
+	mut count := 0
+	$for method in Test.methods {
+		assert method.str().contains(method.name)
+		count++
+	}
+	assert count > 0
+}

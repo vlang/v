@@ -120,17 +120,23 @@ fn test_copied_bundled_tcc_builds_a_program_on_macos() {
 	assert !os.exists(broken)
 }
 
-fn windows_tinyc_gc_flags(bundled bool, thread_local bool) []string {
-	mut prefs := pref.new_preferences()
-	prefs.target = pref.target_from('windows', 'amd64') or { panic(err) }
-	prefs.ccompiler = 'tinyc'
-	prefs.user_defines = ['gcboehm']
+fn windows_tinyc_gc_flags(bundled bool, thread_local bool, more_defines ...string) []string {
+	mut defines := more_defines.clone()
 	if bundled {
-		prefs.user_defines << 'use_bundled_libgc'
+		defines << 'use_bundled_libgc'
 	}
 	if !thread_local {
-		prefs.user_defines << 'no_gc_thread_local_alloc'
+		defines << 'no_gc_thread_local_alloc'
 	}
+	return boehm_gc_flags('windows', 'tinyc', defines)
+}
+
+fn boehm_gc_flags(target_os string, compiler string, defines []string) []string {
+	mut prefs := pref.new_preferences()
+	prefs.target = pref.target_from(target_os, 'amd64') or { panic(err) }
+	prefs.ccompiler = compiler
+	prefs.user_defines = ['gcboehm']
+	prefs.user_defines << defines
 	for define in prefs.user_defines {
 		prefs.compile_values[define] = 'true'
 	}
@@ -140,10 +146,46 @@ fn windows_tinyc_gc_flags(bundled bool, thread_local bool) []string {
 	return cgen.cache_directive_flags(a, @VEXEROOT, prefs.target, prefs.compile_values)
 }
 
-fn test_windows_tinyc_collector_source_flags_preserve_the_prebuilt_default() {
+fn test_windows_tinyc_builds_the_collector_from_source_by_default() {
+	// The prebuilt archive lacks NO_WRAP_MARK_SOME, which only a source build can apply (#31518).
 	flags := windows_tinyc_gc_flags(false, true)
-	assert flags.any(it.replace('\\', '/').ends_with('/thirdparty/tcc/lib/libgc.a')), flags.str()
+	assert !flags.any(it.contains('libgc.a')), flags.str()
+	assert flags.any(it.ends_with('gc_tinyc_windows.o')), flags.str()
+	assert flags.any(it == '-DNO_WRAP_MARK_SOME=1'), flags.str()
+	assert flags == windows_tinyc_gc_flags(true, true)
+}
+
+fn test_windows_tinyc_dynamic_boehm_links_the_library_without_a_source_build() {
+	flags := windows_tinyc_gc_flags(false, true, 'dynamic_boehm')
+	assert flags.any(it == '-lgc'), flags.str()
 	assert !flags.any(it.contains('gc_tinyc_windows.o')), flags.str()
+}
+
+fn test_linux_tinyc_keeps_the_prebuilt_collector() {
+	flags := boehm_gc_flags('linux', 'tinyc', [])
+	assert flags.any(it.replace('\\', '/').ends_with('/thirdparty/tcc/lib/libgc.a')), flags.str()
+	assert !flags.any(it.replace('\\', '/').ends_with('/thirdparty/libgc/gc.o')), flags.str()
+}
+
+// Linux `-sharedlive` builds do not compile the bundled collector, even with
+// `use_bundled_libgc` (#36290). Other systems still compile it, and Windows tcc its own.
+fn test_linux_sharedlive_does_not_compile_the_bundled_collector() {
+	for compiler in ['tinyc', 'gcc'] {
+		bundled := boehm_gc_flags('linux', compiler, ['use_bundled_libgc'])
+		assert bundled.any(it.replace('\\', '/').ends_with('/thirdparty/libgc/gc.o')), bundled.str()
+		live := boehm_gc_flags('linux', compiler, ['sharedlive', 'use_bundled_libgc'])
+		assert !live.any(it.replace('\\', '/').ends_with('/thirdparty/libgc/gc.o')), live.str()
+	}
+	for target_os, compiler in {
+		'windows': 'gcc'
+		'macos':   'clang'
+		'freebsd': 'gcc'
+	} {
+		live := boehm_gc_flags(target_os, compiler, ['sharedlive', 'use_bundled_libgc'])
+		assert live.any(it.replace('\\', '/').ends_with('/thirdparty/libgc/gc.o')), '${target_os}: ${live}'
+	}
+	windows := windows_tinyc_gc_flags(true, true, 'sharedlive')
+	assert windows.any(it.ends_with('gc_tinyc_windows.o')), windows.str()
 }
 
 fn windows_target_tinyc() ?string {

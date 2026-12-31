@@ -11,16 +11,18 @@ fn test_generic_short_struct_and_alias_method_compile_without_fallback() {
 		'VJOBS': '1'
 	}
 	fixtures := [
-		'generic_fn_short_syntax_struct_param_test.v',
-		'generic_fn_type_generic_method_test.v',
+		'generic_fn_short_syntax_struct_param',
+		'generic_fn_type_generic_method',
 	]
-	for fixture_name in fixtures {
-		fixture := os.join_path(vlib_dir, 'v/tests/generics', fixture_name)
-		output := os.join_path(root, fixture_name.all_before_last('.'))
-		compile := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-no-parallel', '-o',
-			output, fixture], '', fixture_env)
-		assert compile.exit_code == 0, compile.output
-		run := cmdexec.run_in_merged_with_env(output, [], '', fixture_env)
-		assert run.exit_code == 0, run.output
+	inputs := fixtures.map(os.join_path(vlib_dir, 'v/tests/generics', '${it}_test.v'))
+	output := os.join_path(root, 'generic_compat')
+	compile := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-no-parallel', '-stats',
+		'-skip-running', '-o', output, ...inputs], '', fixture_env)
+	assert compile.exit_code == 0, compile.output
+	run := cmdexec.run_in_merged_with_env(output, [], '', fixture_env)
+	assert run.exit_code == 0, run.output
+	// Each fixture has a test named after the file. Check that both ran.
+	for name in fixtures {
+		assert run.output.contains('test_${name}()'), 'missing ${name}: ${run.output}'
 	}
 }

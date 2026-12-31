@@ -1,0 +1,16 @@
+struct Aa {
+mut:
+	x int
+}
+
+fn f[T](a T) int {
+	mut r := a
+	$for field in T.fields {
+		r.$(fieldname) = 1
+	}
+	return 1
+}
+
+fn main() {
+	println(f(Aa{}))
+}

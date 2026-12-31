@@ -1,13 +1,12 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // A `$tmpl(...)` used as a subexpression must render at its own evaluation position, not
 // be hoisted to the front of the statement. `s.bump()` runs first, so the interpolation
 // reading `s.n` sees the bumped value (`1`), and a template placed before a side effect
 // still renders first (`0`). Hoisting would have rendered every template up front.
 fn test_tmpl_subexpr_preserves_evaluation_order() {
-	root := os.join_path(os.vtmp_dir(), 'v_tmpl_subexpr_order_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_tmpl_subexpr_order')!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'tmplord' }\n") or { panic(err) }
 	os.write_file(os.join_path(root, 'row.txt'), 'n=@{s.n}') or { panic(err) }

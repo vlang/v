@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_generic_lambda_infers_return_from_contextual_parameter() {
-	root := os.join_path(os.vtmp_dir(), 'v_generic_lambda_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_generic_lambda')!
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(root, 'main.v')
 	output_path := os.join_path(root, 'app')

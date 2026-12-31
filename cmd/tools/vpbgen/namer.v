@@ -13,8 +13,7 @@ module main
 //     and V refuses an uppercase letter in a field name. An enum value is
 //     named under the same rule, so `COLOR_RED` becomes `color_red`.
 
-// v_keywords are V's reserved words. A proto field or message named after one
-// of these has to be escaped, or the generated file does not compile.
+// v_keywords mirrors the keyword spellings in vlib/v/token/token.v.
 const v_keywords = [
 	'as',
 	'asm',
@@ -24,6 +23,7 @@ const v_keywords = [
 	'const',
 	'continue',
 	'defer',
+	'dump',
 	'else',
 	'enum',
 	'false',
@@ -36,27 +36,33 @@ const v_keywords = [
 	'in',
 	'interface',
 	'is',
+	'isreftype',
 	'lock',
 	'match',
 	'module',
 	'mut',
+	'nil',
 	'none',
-	'null',
 	'or',
 	'pub',
 	'return',
 	'rlock',
 	'select',
-	'share',
+	'shared',
 	'sizeof',
 	'spawn',
 	'static',
 	'struct',
+	'true',
 	'type',
 	'typeof',
+	'union',
 	'unsafe',
 	'volatile',
 	'__global',
+	'__offsetof',
+	'_likely_',
+	'_unlikely_',
 ]
 
 // is_v_keyword reports whether `name` is a V reserved word.
@@ -214,6 +220,20 @@ pub fn map_encode_fn_name(v_name string, field string) string {
 // map field `field` of message `v_name`.
 pub fn map_entry_read_fn_name(v_name string, field string) string {
 	return 'read_${method_name(v_name)}_map_${field}_entry'
+}
+
+// The path constants of the services are named here for the same reason.
+
+// service_path_const_name returns the constant holding the path of service
+// `service`, e.g. `kv_service_path`.
+pub fn service_path_const_name(service string) string {
+	return '${snake_case(service)}_service_path'
+}
+
+// method_path_const_name returns the constant holding the path of rpc `rpc_name`
+// of service `service`, e.g. `kv_method_get`.
+pub fn method_path_const_name(service string, rpc_name string) string {
+	return '${snake_case(service)}_method_${snake_case(rpc_name)}'
 }
 
 // zero_value returns an expression for the zero value of a V type, in the form

@@ -128,7 +128,10 @@ void* v_gc_realloc(void* ptr, size_t size) {
 void v_gc_free(void* ptr) { GC_FREE(ptr); }
 void v_gc_init(void) { GC_INIT(); }
 void v_gc_register_displacement(size_t offset) { GC_REGISTER_DISPLACEMENT(offset); }
-void v_gc_set_warn_proc(GC_warn_proc cb) { GC_set_warn_proc(cb); }
+// Match FnGC_WarnCB even when older Boehm versions declare the message as char*.
+void v_gc_set_warn_proc(void (*cb)(const char*, size_t)) {
+	GC_set_warn_proc((GC_warn_proc)cb);
+}
 void* v_gc_get_warn_proc(void) { return (void*)GC_get_warn_proc(); }
 void v_gc_set_abort_func(GC_abort_func cb) { GC_set_abort_func(cb); }
 void* v_gc_get_abort_func(void) { return (void*)GC_get_abort_func(); }

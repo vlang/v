@@ -208,3 +208,29 @@ fn test_mail_headerless_multipart_parts_default_to_plain_text() {
 		assert parse(empty)!.text_body == ''
 	}
 }
+
+fn test_mail_preserves_additional_inline_text_parts() {
+	raw := 'Content-Type: multipart/mixed; boundary=b\r\n\r\n' +
+		'--b\r\nContent-Type: text/plain\r\n\r\none\r\n' +
+		'--b\r\nContent-Type: text/html\r\n\r\n<p>one</p>\r\n' +
+		'--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\ndHdv\r\n' +
+		'--b\r\nContent-Type: text/html\r\nContent-Disposition: inline\r\n\r\n<p>two</p>\r\n' +
+		'--b--\r\n'
+	parsed := parse(raw)!
+	assert parsed.text_body == 'one'
+	assert parsed.html_body == '<p>one</p>'
+	assert parsed.attachments.len == 2
+	assert parsed.attachments[0].mime_type == 'text/plain'
+	assert parsed.attachments[0].data.bytestr() == 'two'
+	assert parsed.attachments[1].mime_type == 'text/html'
+	assert parsed.attachments[1].data.bytestr() == '<p>two</p>'
+}
+
+fn test_mail_empty_part_does_not_displace_nonempty_body() {
+	raw := 'Content-Type: multipart/mixed; boundary=b\r\n\r\n' +
+		'--b\r\n\r\n--b\r\n\r\nbody\r\n--b\r\n\r\nfooter\r\n--b--\r\n'
+	parsed := parse(raw)!
+	assert parsed.text_body == 'body'
+	assert parsed.attachments.len == 1
+	assert parsed.attachments[0].data.bytestr() == 'footer'
+}

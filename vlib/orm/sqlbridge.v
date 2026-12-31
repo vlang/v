@@ -164,24 +164,55 @@ pub fn (mut q SqlQuery) join_from(kind SqlJoinKind, from SqlFromItem, on SqlExpr
 }
 
 // sql_query_from_select converts a legacy SelectConfig/QueryData pair into a
-// plan. It is used by drivers that have not yet switched to native plans.
+// plan, preserving explicit joins and aggregate projections.
 pub fn sql_query_from_select(cfg SelectConfig, where QueryData, data QueryData) SqlQuery {
 	mut q := new_sql_query(cfg.table.name)
 	q.distinct = cfg.has_distinct
-	for i, field in cfg.fields {
-		mut item := SqlSelectItem{ field: field }
-		if i < cfg.select_exprs.len && cfg.select_exprs[i] != '' && cfg.select_exprs[i] != field {
-			item.expr = sql_raw(cfg.select_exprs[i])
-			item.field = ''
+	if cfg.aggregate_kind != .none {
+		q.items << SqlSelectItem{ aggregate_kind: cfg.aggregate_kind, field: cfg.aggregate_field }
+	} else {
+		for i, field in cfg.fields {
+			mut item := SqlSelectItem{ field: field }
+			if i < cfg.select_exprs.len && cfg.select_exprs[i] != '' && cfg.select_exprs[i] != field {
+				expr := cfg.select_exprs[i]
+				if expr.contains(table_qualified_field_separator) {
+					item.field = expr
+				} else {
+					item.expr = sql_raw(expr)
+					item.field = ''
+				}
+			}
+			q.items << item
 		}
-		q.items << item
+	}
+	for join in cfg.joins {
+		kind := match join.kind {
+			.inner { SqlJoinKind.inner }
+			.left { SqlJoinKind.left }
+			.right { SqlJoinKind.right }
+			.full_outer { SqlJoinKind.full }
+		}
+		left_table := if join.on_left_table == '' { cfg.table.name } else { join.on_left_table }
+		left := table_qualified_field(left_table, join.on_left_col)
+		right := table_qualified_field(join.table.name, join.on_right_col)
+		q.join_from(kind, SqlFromItem{ table: join.table.name }, sql_field_eq(left, right))
 	}
 	if cfg.has_where {
 		q.where = sql_expr_from_data(where)
 	}
 	if cfg.has_order {
-		expr := if cfg.order.contains('(') { cfg.order } else { render_qname(cfg.order, '"') }
-		q.order_by << SqlOrderItem{ expr: expr, desc: cfg.order_type == .desc }
+		is_function := cfg.order.contains('(')
+		normalized := if !is_function && cfg.preloads.len > 0 && !cfg.order.contains('.')
+			&& !cfg.order.contains(table_qualified_field_separator) {
+			table_qualified_field(cfg.table.name, cfg.order)
+		} else {
+			cfg.order
+		}
+		q.order_by << SqlOrderItem{
+			expr:   normalized
+			desc:   cfg.order_type == .desc
+			column: if is_function { '' } else { normalized }
+		}
 	}
 	// LIMIT/OFFSET values live in data.data after the where params in the
 	// legacy representation.
@@ -205,20 +236,78 @@ fn primitive_int(p Primitive) int {
 	}
 }
 
+// Each parenthesized expression is a disjunction of AND groups.
+struct SqlFilterGroup {
+mut:
+	terms        []SqlExpr
+	alternatives []SqlExpr
+}
+
+fn filter_terms(terms []SqlExpr) SqlExpr {
+	if terms.len == 1 {
+		return terms[0]
+	}
+	return SqlExpr{ kind: .and, children: terms }
+}
+
+fn (mut group SqlFilterGroup) finish() SqlExpr {
+	last := filter_terms(group.terms)
+	if group.alternatives.len == 0 {
+		return last
+	}
+	group.alternatives << last
+	return SqlExpr{ kind: .or, children: group.alternatives }
+}
+
+// sql_values_from_primitive converts any array-shaped Primitive into the value
+// list used by `IN` / `NOT IN`, including empty arrays.
+fn sql_values_from_primitive(value Primitive) ![]Primitive {
+	if primitive_array_len(value) == 0 {
+		return []Primitive{}
+	}
+	return primitive_to_values_list(value)
+}
+
+// sql_expr_from_data converts legacy conditions to a plan with SQL operator precedence.
 pub fn sql_expr_from_data(d QueryData) SqlExpr {
-	mut root := SqlExpr{ kind: .and }
-	for i, field in d.fields {
-		op := if i < d.kinds.len { d.kinds[i] } else { .eq }
-		value := if i < d.data.len { d.data[i] } else { Primitive(Null{}) }
-		pred := if op in [.in, .not_in]! && value is []int {
-			sql_in_values(field, value)
-		} else {
-			sql_predicate(field, op, value)
+	mut starts := []int{len: d.fields.len}
+	mut ends := []int{len: d.fields.len}
+	for span in d.parentheses {
+		if span.len == 2 && span[0] >= 0 && span[0] < span[1] && span[1] < d.fields.len {
+			starts[span[0]]++
+			ends[span[1]]++
 		}
-		root.children << pred
 	}
-	if root.children.len == 1 {
-		return root.children[0]
+	mut parents := []SqlFilterGroup{}
+	mut group := SqlFilterGroup{}
+	mut data_idx := 0
+	for i, field in d.fields {
+		for _ in 0 .. starts[i] {
+			parents << group
+			group = SqlFilterGroup{}
+		}
+		op := if i < d.kinds.len { d.kinds[i] } else { .eq }
+		mut value := Primitive(Null{})
+		if !op.is_unary() && data_idx < d.data.len {
+			value = d.data[data_idx]
+			data_idx++
+		}
+		if op in [.in, .not_in]! && primitive_is_array(value) {
+			values := sql_values_from_primitive(value) or { []Primitive{} }
+			list := sql_in_values(field, values)
+			group.terms << if op == .not_in { sql_not(list) } else { list }
+		} else {
+			group.terms << sql_predicate(field, op, value)
+		}
+		for _ in 0 .. ends[i] {
+			child := group.finish()
+			group = parents.pop()
+			group.terms << child
+		}
+		if i + 1 < d.fields.len && i < d.is_and.len && !d.is_and[i] {
+			group.alternatives << filter_terms(group.terms)
+			group.terms = []
+		}
 	}
-	return root
+	return group.finish()
 }

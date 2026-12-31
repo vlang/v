@@ -1,10 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn new_generics_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v_generics_fixtures_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create('v_generics_fixtures') or { panic(err) }
 }
 
 fn write_generics_project_file(root string, rel string, src string) {
@@ -47,38 +45,46 @@ fn run_selfhost_bad_batch(root string, cases []SelfhostGenericRejection, importe
 	return errors
 }
 
-// run_no_generic_error supports run no generic error handling for v3 tests.
-fn run_no_generic_error(fixture_dir string, name string, src string) {
-	src_file := os.join_path(fixture_dir, 'v_gen_${name}.v')
-	os.write_file(src_file, src) or { panic(err) }
-	bin_file := os.join_path(fixture_dir, 'v_gen_${name}')
-	result := os.exec([@VEXE, src_file, '-b', 'c', '-o', bin_file])
-	assert !result.output.contains('unsupported generic'), '${name}: should not reject generics without -selfhost, got: ${result.output}'
+struct GenericsCodegen {
+mut:
+	source string
 }
 
-fn run_generics_codegen_batch(fixture_dir string, cases map[string]string, main_source string) string {
-	root := os.join_path(fixture_dir, 'codegen_batch')
-	names := cases.keys()
-	mut imports := []string{cap: names.len}
-	mut calls := []string{cap: names.len}
-	for i, name in names {
-		module_name := 'fixture_${i}'
-		imports << 'import ${module_name}'
-		calls << '\t${module_name}.exercise()'
-		fixture := 'module ${module_name}\n\n' + cases[name]
-		write_generics_project_file(root, '${module_name}/v_gen_${name}.v', fixture.replace_once('\nfn main()',
-			'\npub fn exercise()'))
+const generics_codegen = &GenericsCodegen{}
+
+// Generate both groups on first use so either test can run independently.
+fn generics_codegen_source() string {
+	mut fixture := generics_codegen
+	if fixture.source != '' {
+		return fixture.source
 	}
-	main_with_calls := main_source.replace_once('\nfn main() {\n', '\nfn main() {\n${calls.join('\n')}\n')
-	write_generics_project_file(root, 'main.v', 'module main\n\n${imports.join('\n')}\n' + main_with_calls)
+	root := new_generics_fixture_dir()
+	defer { os.rmdir_all(root) or {} }
+	mut imports := []string{}
+	mut calls := []string{}
+	for cases in [allowed_generics_cases(), generics_compile_cases()] {
+		for name, source in cases {
+			module_name := 'fixture_${name}'
+			imports << 'import ${module_name}'
+			calls << '\t${module_name}.exercise()'
+			body := source.replace_once('\nfn main()', '\npub fn exercise()')
+			write_generics_project_file(root, '${module_name}/v_gen_${name}.v', 'module ${module_name}\n\n' + body)
+		}
+	}
+	write_generics_project_file(root, 'main.v', generics_codegen_main(imports, calls))
 	c_file := os.join_path(root, 'program.c')
 	compile := os.exec([@VEXE, '-b', 'c', '-o', c_file, os.join_path(root, 'main.v')])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('unsupported generic'), compile.output
 	assert !compile.output.contains('type checker found'), compile.output
-	c_content := os.read_file(c_file) or { panic(err) }
-	for i, name in names {
-		assert c_content.contains('void fixture_${i}__exercise(void) {'), '${name}: missing generated C function body'
+	fixture.source = os.read_file(c_file) or { panic(err) }
+	return fixture.source
+}
+
+fn check_generics_codegen(cases map[string]string) string {
+	c_content := generics_codegen_source()
+	for name, _ in cases {
+		assert c_content.contains('void fixture_${name}__exercise(void) {'), '${name}: missing generated C function body'
 	}
 	return c_content
 }
@@ -330,9 +336,11 @@ fn main() {}
 
 // test_generics_allowed_without_building_v validates this v3 regression case.
 fn test_generics_allowed_without_building_v() {
-	fixture_dir := new_generics_fixture_dir()
-	defer { os.rmdir_all(fixture_dir) or {} }
-	run_generics_codegen_batch(fixture_dir, {
+	check_generics_codegen(allowed_generics_cases())
+}
+
+fn allowed_generics_cases() map[string]string {
+	return {
 		// generic function — no "unsupported generic" error
 		'allow_generic_fn':        '
 fn id[T](x T) T {
@@ -392,21 +400,27 @@ interface Container[T] {
 }
 fn main() {}
 '
-	}, '\nfn main() {\n}\n')
-
-	// generic type in params/fields/returns
-	run_no_generic_error(fixture_dir, 'allow_generic_type_app', '
-fn takes_box(x Box[int]) {}
-fn main() {}
-')
+		// Generic type applications in parameters, fields and return types.
+		'allow_generic_type_app':  '
+struct Box[T] {
+	value T
+}
+struct Wrapper {
+	inner Box[int]
+}
+fn takes_box(x Box[int]) Box[int] {
+	return x
+}
+fn main() {
+	w := Wrapper{inner: takes_box(Box[int]{value: 7})}
+	_ := w.inner.value
+}
+'
+	}
 }
 
-// test_generics_compile_and_run validates generics compile and run behavior in v3 tests.
-fn test_generics_compile_and_run() {
-	fixture_dir := new_generics_fixture_dir()
-	defer { os.rmdir_all(fixture_dir) or {} }
-
-	c_content := run_generics_codegen_batch(fixture_dir, {
+fn generics_compile_cases() map[string]string {
+	return {
 		// identity function with int and string
 		'run_id_fn':                     '
 fn id[T](x T) T {
@@ -468,7 +482,14 @@ fn main() {
 	println(length([1, 2, 3]))
 }
 '
-	}, '
+	}
+}
+
+fn generics_codegen_main(imports []string, calls []string) string {
+	return 'module main
+
+${imports.join('\n')}
+
 struct A {
 	value int
 }
@@ -478,6 +499,7 @@ struct Box[T] {
 }
 
 fn main() {
+${calls.join('\n')}
 	b := Box[A]{
 		value: A{
 			value: 3
@@ -485,10 +507,17 @@ fn main() {
 	}
 	_ := b
 }
-')
+'
+}
+
+// test_generics_compile_and_run validates generics compile and run behavior in v3 tests.
+fn test_generics_compile_and_run() {
+	c_content := check_generics_codegen(generics_compile_cases())
 	// Keep the one-letter concrete argument in main's namespace.
 	assert c_content.contains('struct main__Box_A'), c_content
 
+	fixture_dir := new_generics_fixture_dir()
+	defer { os.rmdir_all(fixture_dir) or {} }
 	root := os.join_path(fixture_dir, 'runtime_batch')
 	write_generics_project_file(root, 'selector_infer/v_gen_selector_method_arg_infer.v', 'module selector_infer
 
@@ -537,13 +566,12 @@ pub fn exercise() {
 	write_generics_project_file(root, 'main.v', "module main
 
 import arrays { sum }
-import os
 import selector_infer
 import explicit_args
 import array_for_in
 
 fn main() {
-	match os.args[1] {
+	match arguments()[1] {
 		'selector_method_arg_infer' {
 			selector_infer.exercise()
 			return
