@@ -19,6 +19,9 @@ mut:
 	by    map[string]Res
 }
 
+// A constant without a pointer must not keep the fields of the same type from being freed.
+const no_items = Holder{}
+
 fn new_res(n int) Res {
 	return Res{'r'.repeat(n)}
 }
@@ -38,7 +41,7 @@ fn (h &Holder) len() int {
 
 fn run(n int) int {
 	mut h := Holder{}
-	mut len := 0
+	mut len := no_items.items.len
 	mut kept := []Res{}
 	for i in 1 .. 4 {
 		h.set(n + i)
@@ -477,11 +480,49 @@ fn check_list(n int) {
 	}
 }
 
+struct ConstItem {
+mut:
+	err ?IError
+	res Res
+}
+
+struct ConstHolder {
+mut:
+	items []ConstItem
+}
+
+const const_holder = &ConstHolder{ items: [ConstItem{}] }
+
+fn set_const_error(n int) {
+	mut holder := unsafe { const_holder }
+	holder.items[0].err = new_error(n)
+}
+
+fn clear_const_error() {
+	mut holder := unsafe { const_holder }
+	holder.items[0].err = none
+}
+
+fn check_const(n int) {
+	set_const_error(n)
+	for item in const_holder.items {
+		clear_const_error()
+		reuse(n)
+		mut is_read := false
+		if err := item.err {
+			assert err.msg() == 'v'.repeat(n)
+			is_read = true
+		}
+		assert is_read
+	}
+}
+
 fn main() {
 	n := os.args.len + 7
 	check_field(n)
 	check_nested_field(n)
 	check_list(n)
+	check_const(n)
 	println('ok')
 }
 "

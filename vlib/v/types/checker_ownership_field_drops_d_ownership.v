@@ -29,7 +29,7 @@ mut:
 	held         map[u32]u64
 	reached      map[u32]u64
 	noted        map[u32]bool
-	global_names map[string]bool
+	global_names map[string]bool // also has the constants that hold a pointer
 	// generic_names has the names of fields, functions and constants that give access to a
 	// type, and modules the last parts of the names of the modules that declare them.
 	generic_names map[string]u64
@@ -133,7 +133,12 @@ fn (mut tc TypeChecker) ownership_prepare_field_drops() {
 		tc.field_drop_note_name(mut scan, name, tc.field_drop_reached(mut scan, typ))
 	}
 	for name, typ in tc.const_types {
-		tc.field_drop_note_name(mut scan, name, tc.field_drop_reached(mut scan, typ))
+		mask := tc.field_drop_reached(mut scan, typ)
+		tc.field_drop_note_name(mut scan, name, mask)
+		if mask & tc.field_drop_outside(mut scan, typ, 0) != 0 {
+			// `unsafe` code can replace a value through a pointer in a constant.
+			scan.global_names[name.all_after_last('.')] = true
+		}
 	}
 	saved_file := tc.cur_file
 	saved_module := tc.cur_module
@@ -1602,7 +1607,7 @@ fn (mut tc TypeChecker) field_drop_walk_place(mut scan FieldDropScan, id flat.No
 	if scan.closures > 0 && node.kind == .ident {
 		scan.blocked |= held
 	}
-	// Any code can replace a global.
+	// Any code can replace a global, or a value behind a constant pointer.
 	if node.kind in [.ident, .selector] && scan.global_names[node.value]
 		&& (node.kind == .ident || tc.field_drop_type(tc.a.child(node, 0)) is Unknown) {
 		scan.blocked |= tc.field_drop_reached(mut scan, typ)
