@@ -14,6 +14,11 @@ import strings
 // registered. A hint set to `true` is advertised; `false` omits it, so an
 // explicit `false` hint cannot be expressed.
 //
+// `headers` is a comma-separated list of `param:Header` pairs (e.g.
+// "region:Region, priority:Priority"). Each listed parameter gets an
+// `x-mcp-header` annotation in the generated input schema, so the MCP runtime
+// mirrors the argument into the `Mcp-Param-{Header}` header (SEP-2243).
+//
 // ```v
 // @['/users/:id'; get; McpTool('Fetch a user by id', name: 'get_user')]
 // pub fn (mut app App) user(mut ctx Context, id string) veb.Result {
@@ -32,6 +37,13 @@ pub:
 	destructive_hint bool   = false
 	idempotent_hint  bool   = false
 	open_world_hint  bool   = false
+	// headers maps a handler parameter name to an HTTP header name, written as
+	// comma-separated `param:Header` pairs (e.g. "region:Region, priority:Priority").
+	// The generated input schema annotates the corresponding property with
+	// `x-mcp-header`, so the MCP runtime mirrors the argument into the
+	// `Mcp-Param-{Header}` header (SEP-2243). An empty value (the default)
+	// emits no annotations.
+	headers string = ''
 }
 
 // Keep the original number token until binding so large integers never round through f64.
@@ -58,6 +70,16 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 		$if method.return_type is Result || method.return_type is !Result {
 			$for attr in method.attributes {
 				$if attr is McpTool {
+					// Parse the `headers` mapping (comma-separated `param:Header`
+					// pairs) into a lookup table so each property can carry an
+					// `x-mcp-header` annotation when applicable.
+					mut header_map := map[string]string{}
+					for pair in attr.headers.split(',') {
+						parts := pair.trim_space().split(':')
+						if parts.len == 2 {
+							header_map[parts[0].trim_space()] = parts[1].trim_space()
+						}
+					}
 					mut schema := strings.new_builder(128)
 					schema.write_string('{"type":"object","properties":{')
 					mut first := true
@@ -71,14 +93,20 @@ pub fn register_mcp_tools[A, X](mut server mcp.Server, app &A) ! {
 							schema.write_string(param.name)
 							schema.write_string('":')
 							$if param.typ is string {
-								schema.write_string('{"type":"string"}')
+								schema.write_string('{"type":"string"')
 							} $else $if param.typ is int {
-								schema.write_string('{"type":"integer"}')
+								schema.write_string('{"type":"integer"')
 							} $else $if param.typ is bool {
-								schema.write_string('{"type":"boolean"}')
+								schema.write_string('{"type":"boolean"')
 							} $else {
-								schema.write_string('{"type":"string"}')
+								schema.write_string('{"type":"string"')
 							}
+							if h := header_map[param.name] {
+								schema.write_string(',"x-mcp-header":"')
+								schema.write_string(h)
+								schema.write_string('"')
+							}
+							schema.write_string('}')
 						}
 					}
 					schema.write_string('},"required":[')

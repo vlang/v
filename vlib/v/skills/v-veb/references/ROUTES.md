@@ -67,7 +67,11 @@ registration error.
 pub fn (mut app App) user(mut ctx Context, id string) veb.Result {
 	return ctx.json(User{id: id})
 }
-```
+
+`headers` is a comma-separated list of `param:Header` pairs, e.g.
+`headers: 'region:Region, limit:Limit'`. Each listed parameter gets an
+`x-mcp-header` annotation in the generated input schema, so the MCP runtime
+mirrors the argument into the `Mcp-Param-{Header}` header (SEP-2243).
 
 Register every marked handler before serving MCP:
 

@@ -139,6 +139,36 @@ fn test_mcp_tool_rejects_non_result_handler() {
 	assert false, 'register_mcp_tools should have rejected the non-Result handler'
 }
 
+pub struct McpToolHeaderApp {
+}
+
+@['/items/:region'; get; McpTool('Get item', headers: 'region:Region,limit:Limit')]
+pub fn (mut app McpToolHeaderApp) item(mut ctx McpToolTestContext, region string, limit int, query string) Result {
+	return ctx.json({
+		'region': region
+	})
+}
+
+fn test_mcp_tool_x_mcp_header_schema() {
+	mut app := &McpToolHeaderApp{}
+	mut server := mcp.new_server(name: 'veb-mcp-header', version: '0')
+	register_mcp_tools[McpToolHeaderApp, McpToolTestContext](mut server, app)!
+	session_id := mcp_initialize(mut server)!
+	mcp_notify_initialized(mut server, session_id)
+	mut header := mcp_session_header(session_id)
+	response := server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   '{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}'
+		header: header
+	})
+	assert response.status_code == 200, response.body
+	assert response.body.contains('"x-mcp-header":"Region"'), response.body
+	assert response.body.contains('"x-mcp-header":"Limit"'), response.body
+	// query has no header annotation.
+	assert !response.body.contains('"query":{"type":"string","x-mcp-header"'), response.body
+}
+
 // update records dispatch and echoes the values received after argument conversion.
 @['/update/:label/:amount/:active'; post; McpTool('Update')]
 pub fn (mut app McpToolTestApp) update(mut ctx McpToolTestContext, label string, amount int, active bool) !Result {
