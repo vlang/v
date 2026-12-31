@@ -233,6 +233,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.
 - Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
   `in` and `!in` for arrays of strings, integers or enums.
+  Array predicates such as `args.any(it == '-o')` and `names.all(it.len > 0)` evaluate the
+  receiver once and the boolean expression once per element in order. The innermost predicate
+  binds `it`. For an empty array, `.any()` returns false and `.all()` returns true.
   Pass a local dynamic array to a read-only parameter such as `chunks &[][]Item` with
   `process(chunks)` or `process(&chunks)`. A reference points to the array variable, so
   appending to the variable before reading the reference exposes the updated array.
