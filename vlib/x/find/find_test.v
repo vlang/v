@@ -474,3 +474,19 @@ fn test_ignore_glob_match_depth_and_steps_are_bounded() {
 	txt := ('a/'.repeat(60) + 'b').runes()
 	assert !glob_match(pat, txt)
 }
+
+fn test_walk_preserves_literal_backslashes() ! {
+	$if windows {
+		return
+	}
+	root := temp_root('backslash')!
+	defer { os.rmdir(root) or {} }
+	dir := root + '/a\\b'
+	os.mkdir(dir)!
+	defer { os.rmdir(dir) or {} }
+	file := dir + '/c\\d.txt'
+	os.write_file(file, 'ok')!
+	defer { os.rm(file) or {} }
+	rules := parse_ignore('/a/b/')
+	assert collect_paths(root, rules: &rules)! == ['a\\b/c\\d.txt']
+}

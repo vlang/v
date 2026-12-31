@@ -34,7 +34,7 @@ into string blocks for faster execution.
 | **Anchors** | `^`, `$` | Start/End of string (or line with `(?m)`). |
 | | `\b`, `\B` | Word boundary and Non-word boundary. |
 | **Classes** | `[abc]`, `[^abc]` | Character set and Negated character set. |
-| | `[a-z]` | Range of characters. |
+| | `[a-z]` | Character range. Equal endpoints are valid. Reversed ranges are invalid. |
 | | `\w`, `\W` | Word / Non-word (`[a-zA-Z0-9_]`). |
 | | `\d`, `\D` | Digit / Non-digit. |
 | | `\s`, `\S` | Whitespace / Non-whitespace (` \t\n\r\v\f`). |
@@ -42,6 +42,14 @@ into string blocks for faster execution.
 | **Flags** | `(?i)` | Case-insensitive matching. |
 | | `(?m)` | Multiline mode (`^` and `$` match start/end of lines). |
 | | `(?s)` | Dot-all mode (`.` matches newlines). |
+
+Patterns must be valid UTF-8. A NUL byte in a pattern matches a literal NUL.
+Repetitions accept decimal counts in `{m}`, `{m,}`, `{,n}` or `{m,n}` form.
+Escape literal braces as `\{` and `\}`. Malformed counts and unsupported group forms
+such as lookaround cause `compile` to return an error.
+
+The wildcard `.` must consume a character. If the UTF-8 reader returns no
+character at the current position, the wildcard fails there.
 
 ---
 
@@ -95,7 +103,8 @@ fn (r Regex) find_all(text string) []Match
 
 ### `replace`
 Replaces the first match in `text` with `repl`.
-Supports backreferences like `$1`, `$2`.
+In `repl`, `$0` inserts the whole match and `$1` through `$9` insert captured groups.
+A reference to a missing group inserts an empty string.
 ```v ignore
 fn (r Regex) replace(text string, repl string) string
 ```
@@ -103,6 +112,9 @@ fn (r Regex) replace(text string, repl string) string
 ### `max_stack_depth` (configuration field) and checked matching
 Controls the maximum backtracking depth for the VM.
 Each frame saves the position and instruction pointer plus two integers per capture.
+A greedy unbounded repeat of a literal character, dot or character class immediately
+before the match instruction uses one frame for the entire run. For example, `.*`
+and `\w+` can match long lines without pushing a frame per character.
 Unbounded repetitions stop after an empty iteration. The VM reserves extra space for
 their saved positions so they do not reduce the number of available frames.
 Default is `2048`. Increase this value if complex patterns return `none` prematurely due to

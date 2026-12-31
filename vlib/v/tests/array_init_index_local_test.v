@@ -168,3 +168,13 @@ fn test_sizeof_index_in_a_fixed_array_beside_a_local_named_index() {
 	assert fixed[2] == int(sizeof(int))
 	assert index == 'a string'
 }
+
+fn test_array_sizes_from_mutable_loop_variable() {
+	mut sizes := [2]
+	for mut n in sizes {
+		n++
+		values := []int{len: n, cap: n}
+		assert values.len == 3
+		assert values.cap >= 3
+	}
+}

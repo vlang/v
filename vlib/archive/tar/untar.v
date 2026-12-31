@@ -1,13 +1,6 @@
 module tar
 
-// max_long_name_size bounds the GNU long-name (`L`) entry payload. Ustar paths
-// are at most 255 bytes; 4096 bytes leaves room for long absolute paths.
-pub const max_long_name_size = 4096
-
-// max_entry_size bounds the size field of a single tar header. It keeps the
-// remaining-size counter and callback `pending` values safe on 32-bit targets,
-// where a 12-digit octal field would otherwise truncate into a negative `int`.
-pub const max_entry_size = 1 << 30
+import strconv
 
 // Untar uses a reader to parse the contents of a unix tar file.
 // Reuses a fixed array of 512 bytes to parse each TAR block.
@@ -24,6 +17,8 @@ mut:
 
 	long_path &LongPath = unsafe { nil } // not nil to hold a file long_name
 
+	pax         []u8
+	pax_size    ?u64
 	blank_block int = -1 // last no-data block with all-zeros
 }
 
@@ -31,6 +26,8 @@ enum State {
 	header
 	data
 	long_path
+	pax
+	skip
 }
 
 // new_untar builds a untar with a given Reader.
@@ -98,6 +95,17 @@ pub fn (mut u Untar) read_single_block(block []u8) !ReadResult {
 			}
 			u.read_header()!
 		}
+		.skip, .pax {
+			n := u.take_block()
+			if u.state == .pax {
+				u.pax << u.buffer[..n]
+				if u.size == 0 {
+					u.apply_pax()!
+					u.pax.clear()
+				}
+			}
+			if u.size == 0 { u.state = .header }
+		}
 		.data {
 			u.read_data()
 		}
@@ -115,61 +123,55 @@ pub fn (mut u Untar) read_single_block(block []u8) !ReadResult {
 
 fn (mut u Untar) read_header() ! {
 	u.read.long_path = unsafe { nil }
-	entry_size := u.extract_octal(124, 12)
-	if entry_size > max_entry_size {
-		return error('tar: entry size ${entry_size} exceeds the limit ${max_entry_size}')
+	u.size = u.entry_size()!
+	if override_size := u.pax_size {
+		u.size = override_size
+		u.pax_size = none
 	}
-	u.size = entry_size
 	header := u.buffer[156] // pos 0x9c
 	block_header := BlockHeader.from(header) or {
 		u.long_path = unsafe { nil }
+		if u.size > 0 { u.state = .skip }
 		u.read.special = .unknown
 		u.read.path_len = 0
 		u.reader.other_block(mut u.read, 'size:${u.size}')
 		return
 	}
-	// A GNU `L` long-name entry applies only to the immediately following file
-	// header. Discard it when any other header type arrives.
-	if block_header != .file {
+	if block_header !in [.file, .legacy_file, .dir] {
 		u.long_path = unsafe { nil }
 	}
 	match block_header {
-		.dir {
-			if !u.checksum_ok() {
-				return error('Checksum error: directory reading:${u.read}')
-			}
-			u.read.special = .no
-			u.read.set_short_path(u.buffer, true)
-			u.reader.dir_block(mut u.read, u64(u.size))
-			// u.state = .header
+		.extended {
+			if !u.checksum_ok() { return error('Checksum error: extended header') }
+			if u.size > 0 { u.state = .pax }
 		}
-		.file {
+		.dir, .file, .legacy_file {
 			if !u.checksum_ok() {
+				if block_header == .dir {
+					return error('Checksum error: directory reading:${u.read}')
+				}
 				return error('Checksum error file reading:${u.read}')
 			}
 			u.read.special = .no
 			if u.long_path != unsafe { nil } {
 				u.read.set_long_path(u.long_path)
 				u.long_path = unsafe { nil }
-				if u.size > 0 {
-					u.state = .data
-				}
 			} else {
 				u.read.set_short_path(u.buffer, true)
-				if u.size > 0 {
-					u.state = .data
-				}
 			}
-			u.reader.file_block(mut u.read, u64(u.size))
+			if block_header == .dir || (block_header == .legacy_file && u.read.get_path().ends_with('/')) {
+				u.reader.dir_block(mut u.read, u.size)
+			} else {
+				if u.size > 0 { u.state = .data }
+				u.reader.file_block(mut u.read, u.size)
+			}
 		}
 		.long_name {
-			if u.size > max_long_name_size {
-				return error('tar: GNU long name size ${u.size} exceeds the limit ${max_long_name_size}')
-			}
 			u.read.special = .long_name
 			u.reader.other_block(mut u.read, 'size:${u.size}')
 			if u.size > 0 {
 				u.state = .long_path
+				if u.size > max_int { return error('tar: long name too large') }
 				u.long_path = new_long_path(int(u.size))
 			}
 		}
@@ -191,17 +193,54 @@ fn (mut u Untar) read_header() ! {
 	}
 }
 
+fn (mut u Untar) take_block() int {
+	part := if u.size > 512 { 512 } else { int(u.size) }
+	u.size -= u64(part)
+	return part
+}
+
+fn (mut u Untar) entry_size() !u64 {
+	if u.buffer[124] & 0x80 == 0 { return u.extract_octal(124, 12) }
+	if u.buffer[124] != 0x80 || u.buffer[125] != 0 || u.buffer[126] != 0 || u.buffer[127] != 0 {
+		return error('tar: negative or oversized base-256 size')
+	}
+	mut size := u64(0)
+	for i in 128 .. 136 { size = (size << 8) | u64(u.buffer[i]) }
+	return size
+}
+
+// PAX lengths count the decimal prefix, separator, value and final newline in bytes.
+fn (mut u Untar) apply_pax() ! {
+	text := u.pax.bytestr()
+	mut pos := 0
+	for pos < text.len {
+		space := text.index_after(' ', pos) or { return error('tar: invalid PAX length') }
+		length := int(strconv.parse_uint(text[pos..space], 10, 31)!)
+		if length <= space - pos + 2 || length > text.len - pos || text[pos + length - 1] != `\n` {
+			return error('tar: invalid PAX record')
+		}
+		record := text[space + 1..pos + length - 1]
+		if record.starts_with('path=') {
+			path := record[5..]
+			u.long_path = new_long_path(path.len)
+			u.long_path.append(path.bytes())
+		} else if record.starts_with('size=') {
+			u.pax_size = strconv.parse_uint(record[5..], 10, 64)!
+		}
+		pos += length
+	}
+}
+
 // reader_data calls Reader.data_block for implementor to collect data parts as file content
 fn (mut u Untar) read_data() {
 	if u.size > 0 {
-		part := if u.size > 512 { 512 } else { int(u.size) }
-		u.size -= u64(part)
-		pending := if u.size > 0 { int(u.size) } else { 0 }
+		part := u.take_block()
+		pending := if u.size > max_int { max_int } else { int(u.size) }
 		// The consumer runs synchronously before the parser buffer is reused.
 		data_part := unsafe { (&u.buffer[0]).vbytes(part) }
 		u.reader.data_block(mut u.read, data_part, pending)
 	}
-	if u.size == 0 {
+	if u.size <= 0 {
 		u.long_path = unsafe { nil }
 		u.read.long_path = unsafe { nil } // real clear
 		u.state = .header
@@ -210,8 +249,7 @@ fn (mut u Untar) read_data() {
 
 fn (mut u Untar) read_long_path() {
 	if u.size > 0 {
-		part := if u.size > 512 { 512 } else { int(u.size) }
-		u.size -= u64(part)
+		part := u.take_block()
 		// The consumer runs synchronously before the parser buffer is reused.
 		data_part := unsafe { (&u.buffer[0]).vbytes(part) }
 		if u.long_path != unsafe { nil } {
@@ -220,7 +258,7 @@ fn (mut u Untar) read_long_path() {
 			u.reader.other_block(mut u.read, 'data_part:${data_part.len}')
 		}
 	}
-	if u.size == 0 {
+	if u.size <= 0 {
 		u.state = .header
 	}
 }
@@ -286,25 +324,24 @@ fn (mut u Untar) extract_octal(pos int, digits int) u64 {
 @[heap]
 struct LongPath {
 mut:
-	name []u8
+	name     []u8
+	last_pos int
 }
 
-// new_long_path builds a LongPath, growing it as data blocks arrive instead of
-// allocating the attacker-declared header size up front.
+// new_long_path builds a LongPath with a fixed maximum name size
 fn new_long_path(size int) &LongPath {
-	initial := if size < 512 { size } else { 512 }
 	return &LongPath{
-		name: []u8{cap: initial}
+		name: []u8{len: size}
 	}
 }
 
-// append copies a long-name data part, bounded by max_long_name_size.
+// appends copies the data to the
 fn (mut l LongPath) append(data []u8) {
-	if l.name.len + data.len > max_long_name_size {
-		return
-	}
-	for d in data {
-		l.name << d
+	if l.name.len >= l.last_pos + data.len {
+		for i, d in data {
+			l.name[l.last_pos + i] = d
+		}
+		l.last_pos += data.len
 	}
 }
 

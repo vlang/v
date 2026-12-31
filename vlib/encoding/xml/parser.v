@@ -1,5 +1,6 @@
 module xml
 
+import encoding.utf8
 import io
 import os
 import strings
@@ -27,12 +28,6 @@ const data_chars = 'DATA'.bytes()
 
 const byte_order_marking_first = u8(0xEF)
 const byte_order_marking_bytes = [u8(0xBB), 0xBF]
-
-struct TextSpan {
-mut:
-	start int
-	end   int
-}
 
 fn parse_attributes(attribute_contents string) !map[string]string {
 	mut input := XMLInput{}
@@ -90,7 +85,15 @@ fn parse_attributes_with_entities(attribute_contents string, entities map[string
 				return valueless_attribute_error(key, attribute_contents)
 			}
 		}
-		quote_index := position + equals + 1
+		mut quote_index := position + equals + 1
+		for quote_index < attribute_contents.len && attribute_contents[quote_index] in [
+			` `,
+			`\t`,
+			`\r`,
+			`\n`,
+		] {
+			quote_index++
+		}
 		if quote_index == attribute_contents.len {
 			return valueless_attribute_error(key, attribute_contents)
 		}
@@ -190,6 +193,9 @@ fn parse_cdata(mut reader XMLInput) !XMLCData {
 
 	mut state := CDATAParserState.normal
 	mut local_buf := [u8(0)]
+	if next_input_byte(mut reader, mut local_buf)! != `[` {
+		return error('Expected "[" after "<![CDATA".')
+	}
 
 	for {
 		ch := next_input_byte(mut reader, mut local_buf)!
@@ -224,33 +230,69 @@ fn parse_cdata(mut reader XMLInput) !XMLCData {
 		}
 	}
 
-	contents := contents_buf.str().trim_space()
+	contents := contents_buf.str()
 	if !contents.ends_with(']]>') {
 		return error('CDATA section not closed.')
 	}
-	return XMLCData{contents[1..contents.len - 3]}
+	return XMLCData{contents[..contents.len - 3]}
+}
+
+// Keep the declaration intact for serialization. Only numeric references are
+// decoded here, so named references cannot trigger recursive expansion.
+fn decode_entity_value(value string) !string {
+	mut start := value.index('&#') or { return value }
+	mut decoded := strings.new_builder(value.len)
+	mut offset := 0
+	for {
+		decoded.write_string(value[offset..start])
+		end := value.index_after(';', start + 2) or {
+			return error('Unexpected end of string while parsing entity.')
+		}
+		decoded.write_rune(parse_character_reference(value[start + 1..end])!)
+		offset = end + 1
+		start = value.index_after('&#', offset) or { break }
+	}
+	decoded.write_string(value[offset..])
+	return decoded.str()
+}
+
+fn (entity DTDEntity) replacement() !string {
+	value := decode_entity_value(entity.value)!
+	if entity.name in ['amp', 'lt'] && value.starts_with('&#') {
+		return decode_entity_value(value)
+	}
+	return value
 }
 
 fn parse_entity(contents string, max_value_size int) !(DTDEntity, string) {
-	// We find the nearest '>' to the start of the ENTITY
-	entity_end := contents.index('>') or { return error('Entity declaration not closed.') }
-	entity_contents := contents[entity_len..entity_end]
-
-	name := entity_contents.trim_left(' \t\n').all_before(' ')
-	if name == '' {
+	// Only a closing delimiter outside the replacement text ends the declaration.
+	text := contents[entity_len..].trim_left(' \t\r\n')
+	mut end := 0
+	for end < text.len && text[end] !in [` `, `\t`, `\r`, `\n`, `>`] {
+		end++
+	}
+	if end == 0 {
 		return error('Entity is missing name.')
 	}
-	value := entity_contents.all_after_first(name).trim_space().trim('"\'')
-	if value.len == 0 {
+	name := text[..end]
+	if text[end..].trim_left(' \t\r\n').starts_with('>') {
 		return error('Entity is missing value.')
 	}
+	literal, rest := parse_doctype_literal(text[end..]) or {
+		return error('Entity requires a quoted value.')
+	}
+	remaining := rest.trim_left(' \t\r\n')
+	if !remaining.starts_with('>') {
+		return error('Entity declaration not closed.')
+	}
+	value := literal[1..literal.len - 1]
 	if value.len > max_value_size {
 		return error('XML entity "${name}" value exceeds the maximum size of ${max_value_size} bytes.')
 	}
 
 	// TODO: Add support for SYSTEM and PUBLIC entities
 
-	return DTDEntity{name, value}, contents[entity_end + 1..]
+	return DTDEntity{name, value}, remaining[1..]
 }
 
 fn parse_element(contents string) !(DTDElement, string) {
@@ -258,52 +300,53 @@ fn parse_element(contents string) !(DTDElement, string) {
 	element_end := contents.index('>') or { return error('Element declaration not closed.') }
 	element_contents := contents[element_len..element_end].trim_left(' \t\r\n')
 
-	mut name_span := TextSpan{}
-
-	for ch in element_contents {
-		match ch {
-			` `, `\t`, `\n` {
-				break
-			}
-			// Valid characters in an entity name are:
-			// 1. Lowercase alphabet - a-z
-			// 2. Uppercase alphabet - A-Z
-			// 3. Numbers - 0-9
-			// 4. Underscore - _
-			// 5. Colon - :
-			// 6. Period - .
-			`a`...`z`, `A`...`Z`, `0`...`9`, `_`, `:`, `.` {
-				name_span.end++
-			}
-			else {
-				return error('Invalid character in element name: "${ch}"')
-			}
-		}
+	if element_contents.starts_with('-') {
+		return error('Element name cannot start with a hyphen.')
 	}
-
-	name := element_contents[name_span.start..name_span.end].trim_left(' \t\n')
+	end_of_name := element_contents.index_any(' \t\n\r')
+	name := if end_of_name < 0 { element_contents } else { element_contents[..end_of_name] }
+	if !utf8.validate_str(name) {
+		return error('Invalid UTF-8 in element name.')
+	}
+	// XML 1.0 NameStartChar and the additional non-ASCII NameChar ranges.
+	for i, ch in name.runes_iterator() {
+		match ch {
+			`a`...`z`, `A`...`Z`, `0`...`9`, `_`, `:`, `.`, `-`,
+			0xc0...0xd6, 0xd8...0xf6, 0xf8...0x2ff, 0x370...0x37d, 0x37f...0x1fff,
+			0x200c...0x200d, 0x2070...0x218f, 0x2c00...0x2fef, 0x3001...0xd7ff,
+			0xf900...0xfdcf, 0xfdf0...0xfffd, 0x10000...0xeffff {
+				continue
+			}
+			0xb7, 0x300...0x36f, 0x203f...0x2040 {
+				if i > 0 { continue }
+			}
+			else {}
+		}
+		return error('Invalid character in element name: "${ch}"')
+	}
 	if name == '' {
 		return error('Element is missing name.')
 	}
 	definition_string := element_contents.all_after_first(name).trim_space().trim('"\'')
 
-	definition := if definition_string.starts_with('(') {
-		// We have a list of possible children
-
-		// Ensure that both ( and ) are present
-		if !definition_string.ends_with(')') {
-			return error('Element declaration not closed.')
-		}
-
-		definition_string.trim('()').split(',')
-	} else {
-		// Invalid definition
+	if definition_string in ['ANY', 'EMPTY'] {
+		return DTDElement{ name: name, definition: [], keyword: definition_string }, contents[element_end + 1..]
+	}
+	if !definition_string.starts_with('(') {
 		return error('Invalid element definition: ${definition_string}')
 	}
-
-	// TODO: Add support for SYSTEM and PUBLIC entities
-
-	return DTDElement{name, definition}, contents[element_end + 1..]
+	mut end := definition_string.len
+	if definition_string[end - 1] in [`*`, `+`, `?`] {
+		end--
+	}
+	if end < 2 || definition_string[end - 1] != `)` {
+		return error('Element declaration not closed.')
+	}
+	return DTDElement{
+		name:       name
+		definition: definition_string[1..end - 1].split(',').map(it.trim_space())
+		occurrence: definition_string[end..]
+	}, contents[element_end + 1..]
 }
 
 fn parse_doctype_literal(contents string) !(string, string) {
@@ -348,10 +391,20 @@ fn parse_doctype_external_id(contents string) !string {
 	return text
 }
 
+fn starts_dtd_declaration(text string, prefix string) bool {
+	return text.len > prefix.len && text.starts_with(prefix) && text[prefix.len] in [
+		` `,
+		`\t`,
+		`\r`,
+		`\n`,
+	]
+}
+
 fn parse_doctype(mut reader XMLInput) !DocumentType {
 	mut doctype_buffer := strings.new_builder(default_string_builder_cap)
 	mut local_buf := [u8(0)]
 	mut quote := u8(0)
+	mut in_comment := false
 	mut subset_depth := 0
 	mut subset_start := -1
 	mut subset_end := -1
@@ -362,7 +415,15 @@ fn parse_doctype(mut reader XMLInput) !DocumentType {
 			}
 			return err
 		}
-		if quote != 0 {
+		n := doctype_buffer.len
+		if in_comment {
+			if ch == `>` && doctype_buffer[n - 1] == `-` && doctype_buffer[n - 2] == `-` {
+				in_comment = false
+			}
+		} else if quote == 0 && subset_depth > 0 && ch == `-` && n >= 3
+			&& doctype_buffer[n - 3] == `<` && doctype_buffer[n - 2] == `!` && doctype_buffer[n - 1] == `-` {
+			in_comment = true
+		} else if quote != 0 {
 			if ch == quote {
 				quote = 0
 			}
@@ -422,7 +483,27 @@ fn parse_doctype(mut reader XMLInput) !DocumentType {
 	mut items := []DTDListItem{}
 	mut entity_count := 0
 	for list_contents.len > 0 {
-		if list_contents.starts_with('<!ENTITY') {
+		if list_contents.starts_with('<!--') {
+			end := list_contents.index_after('-->', 4) or { return error('Unclosed DTD comment.') }
+			list_contents = list_contents[end + 3..].trim_space()
+		} else if starts_dtd_declaration(list_contents, '<!ATTLIST')
+			|| starts_dtd_declaration(list_contents, '<!NOTATION') {
+			// These declarations have no representation in the document model.
+			mut delimiter := u8(0)
+			mut end := -1
+			for i, b in list_contents {
+				if delimiter != 0 {
+					if b == delimiter { delimiter = 0 }
+				} else if b in [`"`, `'`] {
+					delimiter = b
+				} else if b == `>` {
+					end = i
+					break
+				}
+			}
+			if end < 0 { return error('Unclosed DTD declaration.') }
+			list_contents = list_contents[end + 1..].trim_space()
+		} else if list_contents.starts_with('<!ENTITY') {
 			entity_count++
 			if entity_count > reader.options.max_entity_count {
 				return error('XML DOCTYPE exceeds the maximum entity count of ${reader.options.max_entity_count}.')
@@ -827,23 +908,34 @@ fn read_node_end(name string, mut reader XMLInput) ! {
 		if reader.position > reader.source.len {
 			return error('Invalid XML. Incomplete node end.')
 		}
-		if reader.source[reader.position - 1] != `>`
-			|| reader.source.substr_unsafe(start, reader.position - 1) != name {
+		if reader.source.substr_unsafe(start, reader.position - 1) != name {
 			return error('XML node <${name}> not closed.')
 		}
-		return
+		return finish_node_end(name, reader.source[reader.position - 1], mut reader)
 	}
 	mut buffer := []u8{len: name.len + 1}
 	if reader.read(mut buffer)! != name.len + 1 {
 		return error('Invalid XML. Incomplete node end.')
 	}
-	if buffer[name.len] != `>` {
-		return error('XML node <${name}> not closed.')
-	}
 	for i, byte in name {
 		if buffer[i] != byte {
 			return error('XML node <${name}> not closed.')
 		}
+	}
+	return finish_node_end(name, buffer[name.len], mut reader)
+}
+
+fn finish_node_end(name string, first u8, mut reader XMLInput) ! {
+	if first == `>` {
+		return
+	}
+	mut ch := first
+	mut buf := []u8{len: 1}
+	for (ch in [` `, `\t`, `\r`, `\n`]) {
+		ch = next_input_byte(mut reader, mut buf)!
+	}
+	if ch != `>` {
+		return error('XML node <${name}> not closed.')
 	}
 }
 
@@ -963,6 +1055,7 @@ fn read_tag_contents(first_char u8, mut reader XMLInput) !string {
 }
 
 // XMLDocument.from_string parses an XML document and decodes entities in text and attributes.
+// DTD element declarations support Unicode names.
 pub fn XMLDocument.from_string(raw_contents string) !XMLDocument {
 	document, _ := XMLDocument.from_string_with_consumed(raw_contents, XMLStringOptions{})!
 	return document
@@ -1073,15 +1166,16 @@ fn xml_document_from_input(mut reader XMLInput) !XMLDocument {
 
 	// Borrow the read-only defaults until a DTD entity requires a private map.
 	mut entities := unsafe { default_entities }
-	mut owns_entities := false
+	mut declared := map[string]bool{}
 	if prolog.doctype.dtd is DocumentTypeDefinition {
 		for item in prolog.doctype.dtd.list {
 			if item is DTDEntity {
-				if !owns_entities {
+				if item.name in declared { continue }
+				if declared.len == 0 {
 					entities = default_entities.clone()
-					owns_entities = true
 				}
-				entities[item.name] = item.value
+				declared[item.name] = true
+				entities[item.name] = item.replacement()!
 			}
 		}
 	}

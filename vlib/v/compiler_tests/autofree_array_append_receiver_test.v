@@ -1,5 +1,4 @@
 // vtest ownership
-import arrays.parallel
 import os
 import v.cmdexec
 
@@ -16,42 +15,49 @@ mut:
 	names ?[]string
 }
 
+@[markused]
 fn (label AppendLabel) append_from_value_receiver() []string {
 	mut names := []string{}
 	names << label.name
 	return names
 }
 
+@[markused]
 fn append_from_value_parameter(label AppendLabel) []string {
 	mut names := []string{}
 	names << label.name
 	return names
 }
 
+@[markused]
 fn append_from_nested_parameter(envelope AppendEnvelope) []string {
 	mut names := []string{}
 	names << envelope.label.name
 	return names
 }
 
+@[markused]
 fn append_from_parenthesized_parameter(label AppendLabel) []string {
 	mut names := []string{}
 	names << (label).name
 	return names
 }
 
+@[markused]
 fn append_from_indexed_parameter(labels []AppendLabel) []string {
 	mut names := []string{}
 	names << labels[0].name
 	return names
 }
 
+@[markused]
 fn (label &AppendLabel) append_from_pointer_receiver() []string {
 	mut names := []string{}
 	names << label.name
 	return names
 }
 
+@[markused]
 fn append_from_optional_array(label AppendLabel) ![]string {
 	mut holder := OptionalAppendNames{
 		names: []string{}
@@ -60,6 +66,7 @@ fn append_from_optional_array(label AppendLabel) ![]string {
 	return holder.names or { return error("missing array") }
 }
 
+@[markused]
 fn append_after_sibling_shadow(label AppendLabel, n int) []string {
 	// V rejects shadowing, so the same-named local lives in a function literal scope.
 	shadow_len := fn (n int) int {
@@ -74,6 +81,7 @@ fn append_after_sibling_shadow(label AppendLabel, n int) []string {
 	return names
 }
 
+@[markused]
 fn append_from_owned_local(n int) []string {
 	label := AppendLabel{
 		name: "local".repeat(n)
@@ -83,6 +91,7 @@ fn append_from_owned_local(n int) []string {
 	return names
 }
 
+@[markused]
 fn append_from_shadowed_parameter(label AppendLabel, n int) []string {
 	// V rejects shadowing, so the local named like the parameter lives in a function literal.
 	append_local := fn (n int) []string {
@@ -99,6 +108,7 @@ fn append_from_shadowed_parameter(label AppendLabel, n int) []string {
 	return append_local(n)
 }
 
+@[markused]
 fn append_from_fresh_call(n int) []string {
 	mut names := []string{}
 	names << "fresh".repeat(n)
@@ -167,17 +177,19 @@ fn test_autofree_array_append_copies_borrowed_receiver_fields() {
 			}
 		}
 	}
-	results := parallel.amap(cases, fn [source] (fixture AppendReceiverCase) os.Result {
-		mut args := ['-nocache', '-no-skip-unused', '-gc', 'none', ...fixture.mode]
+	mut jobs := []thread os.Result{cap: cases.len}
+	for fixture in cases {
+		mut args := ['-nocache', '-gc', 'none', ...fixture.mode]
 		if fixture.autofree {
 			args << '-autofree'
 		}
 		args << ['-o', fixture.c_path, source]
-		return cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+		jobs << spawn cmdexec.run_in_merged_with_env(@VEXE, args, '', {
 			'VFLAGS':               ''
 			'VTOOLS_CACHE_VERBOSE': ''
 		})
-	}, workers: 4)
+	}
+	results := jobs.wait()
 	for i, fixture in cases {
 		compiled := results[i]
 		context := 'autofree=${fixture.autofree}, mode=${fixture.mode}'

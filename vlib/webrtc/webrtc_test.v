@@ -4,6 +4,7 @@ import time
 import webrtc.dtls
 import webrtc.logging
 import webrtc.rtp
+import webrtc.sctp
 import webrtc.sdp
 
 // Tests for the peer connection layer.
@@ -226,6 +227,94 @@ fn test_an_answer_may_not_leave_the_roles_undetermined() {
 			assert err.reason == .bad_description
 		}
 	}
+}
+
+// still_unlocked fails the test when the connection's mutex was left held.
+fn still_unlocked(mut pc PeerConnection) SignalingState {
+	result := chan SignalingState{cap: 1}
+	spawn fn (mut pc PeerConnection, result chan SignalingState) {
+		result <- pc.signaling_state()
+	}(mut pc, result)
+	select {
+		state := <-result {
+			return state
+		}
+		5 * time.second {
+			assert false, 'the connection was left locked'
+		}
+	}
+	return .stable
+}
+
+fn with_short_ice_pwd(text string) string {
+	mut lines := text.split('\r\n')
+	for mut line in lines {
+		if line.starts_with('a=ice-pwd:') {
+			line = 'a=ice-pwd:short'
+		}
+	}
+	return lines.join('\r\n')
+}
+
+fn test_refused_answer_leaves_the_connection_usable() {
+	mut caller := PeerConnection.new(logger: quiet_logger())!
+	mut callee := PeerConnection.new(logger: quiet_logger())!
+	caller.create_data_channel('chat')!
+	offer := caller.create_offer()!
+	caller.set_local_description(offer)!
+	callee.set_remote_description(offer)!
+	answer := callee.create_answer()!
+	callee.set_local_description(answer)!
+
+	section := answer.sdp[answer.sdp.index('m=') or { panic('the answer has no sections') }..]
+	for broken in [
+		answer.sdp + section,
+		answer.sdp.replace('a=setup:active', 'a=setup:actpass'),
+		answer.sdp.replace('a=setup:active\r\n', ''),
+		with_short_ice_pwd(answer.sdp),
+	] {
+		assert broken != answer.sdp
+		if _ := caller.set_remote_description(SessionDescription{ typ: .answer, sdp: broken }) {
+			assert false, 'the answer should be refused'
+		} else {
+			assert err is PeerError && err.reason == .bad_description, err.msg()
+		}
+		assert still_unlocked(mut caller) == .have_local_offer
+		assert caller.current_remote_description() == none
+	}
+
+	caller.set_remote_description(answer)!
+	for line in caller.local_candidates() {
+		callee.add_ice_candidate(line) or {}
+	}
+	for line in callee.local_candidates() {
+		caller.add_ice_candidate(line) or {}
+	}
+	caller.wait_connected(30 * time.second)!
+	callee.wait_connected(30 * time.second)!
+	caller.close()
+	callee.close()
+}
+
+fn test_refused_offer_leaves_the_connection_usable() {
+	mut caller := PeerConnection.new()!
+	mut callee := PeerConnection.new()!
+	caller.create_data_channel('chat')!
+	offer := caller.create_offer()!
+	if _ := callee.set_remote_description(SessionDescription{
+		typ: .offer
+		sdp: with_short_ice_pwd(offer.sdp)
+	})
+	{
+		assert false, 'the offer should be refused'
+	} else {
+		assert err is PeerError && err.reason == .bad_description
+	}
+	assert still_unlocked(mut callee) == .stable
+	callee.set_remote_description(offer)!
+	assert callee.signaling_state() == .have_remote_offer
+	caller.close()
+	callee.close()
 }
 
 fn test_an_answer_cannot_be_applied_without_an_offer() {
@@ -641,46 +730,94 @@ fn test_a_media_section_does_not_overwrite_the_message_size() {
 	assert remote.max_message_size == 262144
 }
 
-fn test_sctp_shutdown_closes_data_chans_and_keeps_media_connected() {
-	mut caller := PeerConnection.new(logger: quiet_logger())!
-	mut callee := PeerConnection.new(logger: quiet_logger())!
-	defer {
-		caller.close()
-		callee.close()
+fn expect_channel_creation_refused(mut pc PeerConnection) {
+	timer := time.new_stopwatch()
+	for options in [DataChannelOptions{}, DataChannelOptions{ negotiated: true, id: u16(100) }] {
+		if _ := pc.create_data_channel('late', options) {
+			assert false, 'a channel was created after SCTP ended'
+		} else {
+			assert err is PeerError
+			assert err.msg().contains('the SCTP association has ended'), err.msg()
+		}
 	}
-	caller.add_media(.audio, .sendrecv, [opus_48000_2])!
-	callee.add_media(.audio, .sendrecv, [opus_48000_2])!
-	mut sender := caller.create_data_channel('shutdown')!
-	negotiate(mut caller, mut callee)!
-	caller.wait_connected(30 * time.second)!
-	callee.wait_connected(30 * time.second)!
+	assert timer.elapsed() < time.second
+}
 
-	mut receiver := callee.accept_data_channel(10 * time.second)!
-	caller.association.shutdown(2 * time.second)!
+// end_sctp ends only SCTP, from the caller's side, and waits until both channels
+// are closed and watch has had time to act on it.
+fn end_sctp(mut caller PeerConnection, mut callee PeerConnection, abort bool, mut sender DataChannel, mut receiver DataChannel) ! {
+	if abort {
+		caller.association.close()
+	} else {
+		caller.association.shutdown(2 * time.second)!
+	}
 	deadline := time.now().add(2 * time.second)
 	for time.now() < deadline && (sender.state() != .closed || receiver.state() != .closed) {
 		time.sleep(10 * time.millisecond)
 	}
 	assert sender.state() == .closed
 	assert receiver.state() == .closed
-	assert caller.connection_state() == .connected
-	stats := callee.statistics()
-	assert stats.sctp_state? == .closed
-	assert stats.dtls_state? == .connected
-	assert stats.ice.state in [.connected, .completed]
-	assert stats.connection_state == .connected
-
-	packet := rtp_test_packet()
-	caller.send_rtp(packet)!
-	received := callee.recv_rtp(2 * time.second)!
-	assert received.header.ssrc == packet.header.ssrc
-
-	caller.close()
-	close_deadline := time.now().add(2 * time.second)
-	for time.now() < close_deadline && callee.connection_state() != .failed {
+	settled := time.now().add(600 * time.millisecond)
+	for time.now() < settled {
+		assert caller.connection_state() == .connected
+		assert callee.connection_state() == .connected
 		time.sleep(10 * time.millisecond)
 	}
-	assert callee.connection_state() == .failed
+	ended := if abort { sctp.State.aborted } else { sctp.State.closed }
+	assert callee.statistics().sctp_state or { sctp.State.established } == ended
+}
+
+fn test_media_outlives_sctp() {
+	for abort in [false, true] {
+		mut caller := PeerConnection.new(logger: quiet_logger())!
+		mut callee := PeerConnection.new(logger: quiet_logger())!
+		caller.add_media(.audio, .sendrecv, [opus_48000_2])!
+		callee.add_media(.audio, .sendrecv, [opus_48000_2])!
+		mut sender := caller.create_data_channel('shutdown')!
+		negotiate(mut caller, mut callee)!
+		caller.wait_connected(30 * time.second)!
+		callee.wait_connected(30 * time.second)!
+
+		mut receiver := callee.accept_data_channel(10 * time.second)!
+		end_sctp(mut caller, mut callee, abort, mut sender, mut receiver)!
+		stats := callee.statistics()
+		assert stats.dtls_state? == .connected
+		assert stats.ice.state in [.connected, .completed]
+
+		packet := rtp_test_packet()
+		caller.send_rtp(packet)!
+		received := callee.recv_rtp(2 * time.second)!
+		assert received.header.ssrc == packet.header.ssrc
+
+		expect_channel_creation_refused(mut caller)
+		expect_channel_creation_refused(mut callee)
+
+		// DTLS still decides the state.
+		caller.close()
+		close_deadline := time.now().add(2 * time.second)
+		for time.now() < close_deadline && callee.connection_state() != .failed {
+			time.sleep(10 * time.millisecond)
+		}
+		assert callee.connection_state() == .failed
+		callee.close()
+	}
+}
+
+fn test_an_sctp_abort_leaves_a_data_only_connection_up() {
+	mut caller := PeerConnection.new(logger: quiet_logger())!
+	mut callee := PeerConnection.new(logger: quiet_logger())!
+	mut sender := caller.create_data_channel('abort')!
+	negotiate(mut caller, mut callee)!
+	caller.wait_connected(30 * time.second)!
+	callee.wait_connected(30 * time.second)!
+	mut receiver := callee.accept_data_channel(10 * time.second)!
+	end_sctp(mut caller, mut callee, true, mut sender, mut receiver)!
+	expect_channel_creation_refused(mut caller)
+	expect_channel_creation_refused(mut callee)
+	caller.close()
+	callee.close()
+	assert caller.connection_state() == .closed
+	assert callee.connection_state() == .closed
 }
 
 fn test_wait_state_change_returns_the_latest_state_or_times_out() {

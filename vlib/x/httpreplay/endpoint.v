@@ -27,7 +27,15 @@ fn endpoint_matches(prefix string, target urllib.URL) bool {
 	if allowed_path == '' {
 		return true
 	}
-	req_path := normalize_endpoint_path(target.path)
+	// urllib has already decoded percent escapes. Reject ambiguous paths
+	// before comparing a restricted prefix with the request.
+	req_path_raw := target.path
+	for segment in req_path_raw.split('/') {
+		if segment == '.' || segment == '..' {
+			return false
+		}
+	}
+	req_path := normalize_endpoint_path(req_path_raw)
 	if req_path == allowed_path {
 		return true
 	}

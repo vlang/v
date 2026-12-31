@@ -15,7 +15,7 @@ module ttf
 * - check for unicode > 0xFFFF if supported
 * - evaluate use a buffer for the points in the glyph
 **********************************************************************/
-import strings
+import encoding.utf16
 
 /******************************************************************************
 *
@@ -130,9 +130,6 @@ const g_type_simple = u16(1) // simple type
 
 const g_type_complex = u16(2)
 
-// Maximum recursion depth for nested compound glyphs, guarding against cyclic references.
-const max_glyph_depth = 32
-
 // Glyph represents a single renderable unit ("a character") of the TTF.
 pub struct Glyph {
 pub mut:
@@ -239,70 +236,30 @@ pub fn (mut tf TTF_File) read_glyph_dim(index u16) (int, int, int, int) {
 	return x_min, x_max, y_min, y_max
 }
 
-// get_ttf_widths returns all possible widths of the TTF.
+// get_ttf_widths returns advances for the inclusive mapped range below code point 300.
+// When no code point in that window is mapped, it returns an empty array and zero bounds.
 pub fn (mut tf TTF_File) get_ttf_widths() ([]int, int, int) {
-	mut space_cw, _ := tf.get_horizontal_metrics(u16(` `))
-	// div_space_cw := int((f32(space_cw) * 0.3))
-
-	// count := int(tf.glyph_count())
-	mut min_code := 0xFFFF + 1
+	mut min_code := 300
 	mut max_code := 0
 	for i in 0 .. 300 {
-		glyph_index := tf.map_code(i)
-		if glyph_index == 0 {
-			continue
-		}
-		// dprintln("${i} = glyph_index: ${glyph_index} ${i:c}")
-		if i > max_code {
-			max_code = i
-		}
-		if i < min_code {
-			min_code = i
-		}
+		if tf.map_code(i) == 0 { continue }
+		if i < min_code { min_code = i }
+		max_code = i
 	}
-	// dprintln("min_code: ${min_code} max_code: ${max_code}")
-	mut widths := []int{len: max_code - min_code + 1, init: 0}
-
-	for i in min_code .. max_code {
-		pos := i - min_code
-		glyph_index := tf.map_code(i)
-
-		if glyph_index == 0 || i == 32 {
-			widths[pos] = space_cw
-			continue
-		}
-
-		x_min, x_max, _, _ := tf.read_glyph_dim(glyph_index)
-		aw, lsb := tf.get_horizontal_metrics(u16(glyph_index))
-		w := x_max - x_min
-		rsb := aw - (lsb + w)
-
-		// pp1 := x_min - lsb
-		// pp2 := pp1 + aw
-
-		w1 := w + lsb + rsb
-
-		widths[pos] = int(w1 / tf.width_scale)
-		// if i >= int(`A`) && i <= int(`Z`) {
-		//	dprintln("${i:c}|${glyph_index} [${pos}] =>  width:${x_max-x_min} aw:${aw}|w1:${w1} lsb:${lsb} rsb:${rsb} pp1:${pp1} pp2:${pp2}")
-		//}
+	if min_code > max_code { return []int{}, 0, 0 }
+	space := tf.map_code(32)
+	mut widths := []int{cap: max_code - min_code + 1}
+	for i in min_code .. max_code + 1 {
+		index := tf.map_code(i)
+		advance, _ := tf.get_horizontal_metrics(if index == 0 { space } else { index })
+		widths << int(advance / tf.width_scale)
 	}
-
-	// dprintln("Widths: ${widths.len}")
 	return widths, min_code, max_code
 }
 
 // read_glyph returns `Glyph` data for the glyph at `index`.
 pub fn (mut tf TTF_File) read_glyph(index u16) Glyph {
-	return tf.read_glyph_with_depth(index, 0)
-}
-
-fn (mut tf TTF_File) read_glyph_with_depth(index u16, depth int) Glyph {
 	index_int := int(index) // index.str()
-	if depth >= max_glyph_depth {
-		// Cyclic or excessively nested compound glyphs cannot be resolved.
-		return Glyph{}
-	}
 	if index_int in tf.glyph_cache {
 		// dprintln("Found glyp: ${index}")
 		return tf.glyph_cache[index_int]
@@ -347,7 +304,7 @@ fn (mut tf TTF_File) read_glyph_with_depth(index u16, depth int) Glyph {
 
 	if tmp_glyph.number_of_contours == -1 {
 		// dprintln("read_compound_glyph")
-		tf.read_compound_glyph(mut tmp_glyph, depth)
+		tf.read_compound_glyph(mut tmp_glyph)
 	} else {
 		// dprintln("read_simple_glyph")
 		tf.read_simple_glyph(mut tmp_glyph)
@@ -374,7 +331,7 @@ fn (mut tf TTF_File) read_simple_glyph(mut in_glyph Glyph) {
 	}
 
 	// skip over instructions
-	tf.skip_bytes(tf.get_u16())
+	tf.pos = tf.get_u16() + tf.pos
 
 	mut num_points := 0
 	for ce in in_glyph.contour_ends {
@@ -396,17 +353,16 @@ fn (mut tf TTF_File) read_simple_glyph(mut in_glyph Glyph) {
 		}
 		if (flag & tfk_repeat) > 0 {
 			mut repeat_count := tf.get_u8()
-			if repeat_count > 0 {
-				i += repeat_count
-				for repeat_count > 0 {
-					flags << flag
-					in_glyph.points << Point{
-						x:        0
-						y:        0
-						on_curve: (flag & tfk_on_curve) > 0
-					}
-					repeat_count--
+			assert repeat_count > 0
+			i += repeat_count
+			for repeat_count > 0 {
+				flags << flag
+				in_glyph.points << Point{
+					x:        0
+					y:        0
+					on_curve: (flag & tfk_on_curve) > 0
 				}
+				repeat_count--
 			}
 		}
 		i++
@@ -469,37 +425,31 @@ const tfkc_overlap_component = 1024
 struct Component {
 mut:
 	glyph_index      u16
-	dest_point_index i16
-	src_point_index  i16
+	dest_point_index u16
+	src_point_index  u16
 	matrix           []f32 = [f32(1.0), 0, 0, 1.0, 0, 0]
 }
 
-fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph, depth int) {
+fn (c &Component) transform(point Point) (f32, f32) {
+	x, y := f32(point.x), f32(point.y)
+	return c.matrix[0] * x + c.matrix[2] * y + c.matrix[4], c.matrix[1] * x + c.matrix[3] * y + c.matrix[5]
+}
+
+fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph) {
 	in_glyph.g_type = g_type_complex
-	mut component := Component{}
 	mut flags := tfkc_more_components
 	for (flags & tfkc_more_components) > 0 {
-		mut arg1 := i16(0)
-		mut arg2 := i16(0)
-
+		mut component := Component{}
 		flags = tf.get_u16()
-
 		component.glyph_index = tf.get_u16()
-
-		if (flags & tfkc_arg_1_and_2_are_words) > 0 {
-			arg1 = tf.get_i16()
-			arg2 = tf.get_i16()
+		words := flags & tfkc_arg_1_and_2_are_words != 0
+		xy := flags & tfkc_args_are_xy_values != 0
+		if xy {
+			component.matrix[4] = if words { f32(tf.get_i16()) } else { f32(tf.get_i8()) }
+			component.matrix[5] = if words { f32(tf.get_i16()) } else { f32(tf.get_i8()) }
 		} else {
-			arg1 = tf.get_u8()
-			arg2 = tf.get_u8()
-		}
-
-		if (flags & tfkc_args_are_xy_values) > 0 {
-			component.matrix[4] = f32(arg1)
-			component.matrix[5] = f32(arg2)
-		} else {
-			component.dest_point_index = arg1
-			component.src_point_index = arg2
+			component.dest_point_index = if words { tf.get_u16() } else { u16(tf.get_u8()) }
+			component.src_point_index = if words { tf.get_u16() } else { u16(tf.get_u8()) }
 		}
 
 		if (flags & tfkc_we_have_a_scale) > 0 {
@@ -519,18 +469,27 @@ fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph, depth int) {
 
 		old_pos := tf.pos
 
-		simple_glyph := tf.read_glyph_with_depth(component.glyph_index, depth + 1)
+		simple_glyph := tf.read_glyph(component.glyph_index)
 		if simple_glyph.valid_glyph {
+			if !xy {
+				if component.dest_point_index >= in_glyph.points.len
+					|| component.src_point_index >= simple_glyph.points.len {
+					tf.pos = old_pos
+					return
+				}
+				dest := in_glyph.points[component.dest_point_index]
+				src := simple_glyph.points[component.src_point_index]
+				x, y := component.transform(src)
+				component.matrix[4] = f32(dest.x) - x
+				component.matrix[5] = f32(dest.y) - y
+			}
 			point_offset := in_glyph.points.len
 			for i in 0 .. simple_glyph.contour_ends.len {
 				in_glyph.contour_ends << u16(simple_glyph.contour_ends[i] + point_offset)
 			}
 
 			for p in simple_glyph.points {
-				mut x := f32(p.x)
-				mut y := f32(p.y)
-				x = component.matrix[0] * x + component.matrix[1] * y + component.matrix[4]
-				y = component.matrix[2] * x + component.matrix[3] * y + component.matrix[5]
+				x, y := component.transform(p)
 				in_glyph.points << Point{
 					x:        int(x)
 					y:        int(y)
@@ -544,7 +503,7 @@ fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph, depth int) {
 	in_glyph.number_of_contours = i16(in_glyph.contour_ends.len)
 
 	if (flags & tfkc_we_have_instructions) > 0 {
-		tf.skip_bytes(tf.get_u16())
+		tf.pos = tf.get_u16() + tf.pos
 	}
 	// ok we have a valid glyph
 	in_glyph.valid_glyph = true
@@ -555,31 +514,10 @@ fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph, depth int) {
 * TTF_File get functions
 *
 ******************************************************************************/
-// has_bytes reports whether `count` bytes are available from the current position.
-fn (tf TTF_File) has_bytes(count u64) bool {
-	pos := u64(tf.pos)
-	buf_len := u64(tf.buf.len)
-	return pos <= buf_len && count <= buf_len - pos
-}
-
-// skip_bytes advances the position by `count` bytes, clamping to the buffer end.
-fn (mut tf TTF_File) skip_bytes(count u16) {
-	end_pos := u64(tf.pos) + u64(count)
-	if end_pos > u64(tf.buf.len) {
-		tf.pos = u32(tf.buf.len)
-	} else {
-		tf.pos = u32(end_pos)
-	}
-}
-
 fn (mut tf TTF_File) get_u8() u8 {
-	if !tf.has_bytes(1) {
-		tf.pos = u32(tf.buf.len)
-		return 0
-	}
 	x := tf.buf[tf.pos]
 	tf.pos++
-	return x
+	return u8(x)
 }
 
 fn (mut tf TTF_File) get_i8() i8 {
@@ -587,10 +525,6 @@ fn (mut tf TTF_File) get_i8() i8 {
 }
 
 fn (mut tf TTF_File) get_u16() u16 {
-	if !tf.has_bytes(2) {
-		tf.pos = u32(tf.buf.len)
-		return 0
-	}
 	x := u16(tf.buf[tf.pos]) << 8 | u16(tf.buf[tf.pos + 1])
 	tf.pos += 2
 	return x
@@ -614,10 +548,6 @@ fn (mut tf TTF_File) get_fword() i16 {
 }
 
 fn (mut tf TTF_File) get_u32() u32 {
-	if !tf.has_bytes(4) {
-		tf.pos = u32(tf.buf.len)
-		return 0
-	}
 	x := (u32(tf.buf[tf.pos]) << u32(24)) | (u32(tf.buf[tf.pos + 1]) << u32(16)) | (u32(tf.buf[tf.pos + 2]) << u32(8)) | u32(tf.buf[tf.pos + 3])
 	tf.pos += 4
 	return x
@@ -640,50 +570,15 @@ fn (mut tf TTF_File) get_fixed() f32 {
 }
 
 fn (mut tf TTF_File) get_string(length int) string {
-	if length <= 0 {
-		return ''
-	}
-	if !tf.has_bytes(u64(length)) {
-		tf.pos = u32(tf.buf.len)
-		return ''
-	}
 	tmp_pos := u64(tf.pos)
 	tf.pos += u32(length)
-	// Bounds verified above, so the unsafe conversion stays within tf.buf.
 	return unsafe { tos(&u8(u64(tf.buf.data) + tmp_pos), length) }
 }
 
 fn (mut tf TTF_File) get_unicode_string(length int) string {
-	if length <= 0 || !tf.has_bytes(1) {
-		return ''
-	}
-	available := u64(tf.buf.len) - u64(tf.pos)
-	max_len := if u64(length) < available { u64(length) } else { available }
-	// Decode only complete UTF-16 code units within the buffer.
-	limited_len := int(max_len & ~u64(1))
-	if limited_len <= 0 {
-		return ''
-	}
-	mut tmp_txt := strings.new_builder(limited_len)
-	mut real_len := 0
-
-	for _ in 0 .. (limited_len >> 1) {
-		c := tf.get_u16()
-		c_len := int(((u32(0xe5000000) >> ((c >> 3) & 0x1e)) & 3) + 1)
-		real_len += c_len
-		if c_len == 1 {
-			tmp_txt.write_u8(u8(c & 0xff))
-		} else {
-			tmp_txt.write_u8(u8((c >> 8) & 0xff))
-			tmp_txt.write_u8(u8(c & 0xff))
-		}
-		// dprintln("c: ${c:c}|${ u8(c &0xff) :c} c_len: ${c_len} str_len: ${real_len} in_len: ${limited_len}")
-	}
-	end_pos := u64(tf.pos) + u64(real_len)
-	tf.pos = if end_pos > u64(tf.buf.len) { u32(tf.buf.len) } else { u32(end_pos) }
-	res_txt := tmp_txt.str()
-	// dprintln("get_unicode_string: ${res_txt}")
-	return res_txt
+	start := tf.pos
+	tf.pos += u32(length)
+	return utf16.decode_be(tf.buf[start..tf.pos]) or { '' }
 }
 
 fn (mut tf TTF_File) get_date() u64 {
@@ -696,15 +591,8 @@ fn (mut tf TTF_File) get_date() u64 {
 fn (mut tf TTF_File) calc_checksum(offset u32, length u32) u32 {
 	old_index := tf.pos
 	mut sum := u64(0)
+	mut nlongs := int((length + 3) >> 2)
 	tf.pos = offset
-	if !tf.has_bytes(1) {
-		tf.pos = old_index
-		return 0
-	}
-	available := u64(tf.buf.len) - u64(tf.pos)
-	req := (u64(length) + 3) >> 2
-	avail := (available + 3) >> 2
-	mut nlongs := int(if req < avail { req } else { avail })
 	// dprintln("offs: ${offset} nlongs: ${nlongs}")
 	for nlongs > 0 {
 		sum = sum + u64(tf.get_u32())
@@ -743,9 +631,6 @@ fn (mut tf TTF_File) read_offset_tables() {
 
 	mut i := 0
 	for i < num_tables {
-		if !tf.has_bytes(16) {
-			break
-		}
 		tag := tf.get_string(4)
 		tf.tables[tag] = Offset_Table{
 			checksum: tf.get_u32()
@@ -755,8 +640,10 @@ fn (mut tf TTF_File) read_offset_tables() {
 		dprintln('Table: [${tag}]')
 		// dprintln("${tf.tables[tag]}")
 
-		if tag != 'head' {
-			assert tf.calc_checksum(tf.tables[tag].offset, tf.tables[tag].length) == tf.tables[tag].checksum
+		$if debug_flag ? {
+			if tag != 'head' && tf.calc_checksum(tf.tables[tag].offset, tf.tables[tag].length) != tf.tables[tag].checksum {
+				dprintln('Checksum mismatch for ${tag}')
+			}
 		}
 		i++
 	}
@@ -804,15 +691,13 @@ fn (mut tf TTF_File) read_name_table() {
 	table_offset := tf.tables['name'].offset
 	tf.pos = tf.tables['name'].offset
 
-	format := tf.get_u16() // must be 0
-	assert format == 0
+	// Formats 0 and 1 share the same name records and string storage offset.
+	format := tf.get_u16()
+	if format > 1 { return }
 	count := tf.get_u16()
 	string_offset := tf.get_u16()
 
 	for _ in 0 .. count {
-		if !tf.has_bytes(12) {
-			break
-		}
 		platform_id := tf.get_u16()
 		// platform_specific_id :=
 		tf.get_u16()
@@ -823,12 +708,7 @@ fn (mut tf TTF_File) read_name_table() {
 		offset := tf.get_u16()
 
 		old_pos := tf.pos
-		str_pos := u64(table_offset) + u64(string_offset) + u64(offset)
-		if str_pos > u64(tf.buf.len) {
-			tf.pos = old_pos
-			continue
-		}
-		tf.pos = u32(str_pos)
+		tf.pos = u32(table_offset) + u32(string_offset) + u32(offset)
 
 		mut name := ''
 		if platform_id == 0 || platform_id == 3 {
@@ -863,6 +743,8 @@ fn (mut tf TTF_File) read_cmap_table() {
 	version := tf.get_u16() // must be 0
 	assert version == 0
 	number_sub_tables := tf.get_u16()
+	mut offsets := []u32{}
+	mut last := map[u32]int{}
 
 	// tables must be sorted by platform id and then platform specific
 	// encoding.
@@ -876,11 +758,14 @@ fn (mut tf TTF_File) read_cmap_table() {
 		platform_specific_id := tf.get_u16()
 		offset := tf.get_u32()
 		dprintln('CMap platform_id=${platform_id} specific_id=${platform_specific_id} offset=${offset}')
-		if platform_id == 3 && platform_specific_id <= 1 {
-			sub_offset := u64(table_offset) + u64(offset)
-			if sub_offset < u64(tf.buf.len) {
-				tf.read_cmap(u32(sub_offset))
-			}
+		if platform_id == 0 || (platform_id == 3 && platform_specific_id <= 1) {
+			last[offset] = offsets.len
+			offsets << offset
+		}
+	}
+	for i, offset in offsets {
+		if last[offset] == i {
+			tf.read_cmap(table_offset + offset)
 		}
 	}
 }
@@ -920,18 +805,17 @@ pub fn (mut tf TTF_File) map_code(char_code int) u16 {
 	if char_code < 0 || char_code > 0xffff {
 		return 0
 	}
-	mut index := 0
-	for i in 0 .. tf.cmaps.len {
+	// Retain the preference for later mappings, falling back when they lack this code.
+	for i := tf.cmaps.len - 1; i >= 0; i-- {
 		mut cmap := tf.cmaps[i]
-		if cmap.format == 0 {
-			// dprintln("format 0")
-			index = cmap.map_0(char_code)
-		} else if cmap.format == 4 {
-			// dprintln("format 4")
-			index = cmap.map_4(char_code, mut tf)
+		index := match cmap.format {
+			0 { cmap.map_0(char_code) }
+			4 { cmap.map_4(char_code, mut tf) }
+			else { 0 }
 		}
+		if index != 0 { return u16(index) }
 	}
-	return u16(index)
+	return 0
 }
 
 fn (mut tm TrueTypeCmap) init_0(mut tf TTF_File) {
@@ -1013,6 +897,9 @@ fn (mut tm TrueTypeCmap) map_4(char_code int, mut tf TTF_File) int {
 						segment.start_code)
 					tf.pos = glyph_index_address
 					index = tf.get_u16()
+					if index != 0 {
+						index = (index + segment.id_delta) & 0xffff
+					}
 				}
 
 				tm.cache[char_code] = index
@@ -1129,16 +1016,19 @@ fn (mut tf TTF_File) read_kern_table() {
 	table_offset := tf.tables['kern'].offset
 	tf.pos = table_offset
 
-	version := tf.get_u16() // must be 0
-	assert version == 0 // must be 0
+	version := tf.get_u16()
+	// Apple version 1 uses a different table and subtable layout.
+	if version != 0 { return }
 	n_tables := tf.get_u16()
 
 	dprintln('Kern Table version: ${version} Kern nTables: ${n_tables}')
 
 	for _ in 0 .. n_tables {
+		start := tf.pos
 		st_version := tf.get_u16() // sub table version
 		length := tf.get_u16()
 		coverage := tf.get_u16()
+		if length < 6 { return }
 		format := coverage >> 8
 		cross := coverage & 4
 		vertical := (coverage & 0x1) == 0
@@ -1149,7 +1039,7 @@ fn (mut tf TTF_File) read_kern_table() {
 			tf.kern << kern
 		} else {
 			dprintln('Unknown format -- skip')
-			tf.skip_bytes(length)
+			tf.pos = start + u32(length)
 		}
 	}
 }
@@ -1188,7 +1078,7 @@ fn (mut tf TTF_File) read_panose_table() {
 	// dprintln('READING! PANOSE offset:${tf.tables['OS/2']}')
 	version := tf.get_u16()
 	dprintln('Panose version: ${version:04x}')
-	tf.skip_bytes(2 * 14) // move to Panose class + 10 byte array
+	tf.pos += 2 * 14 // move to Panose class + 10 byte array
 	mut count := 0
 
 	// get family

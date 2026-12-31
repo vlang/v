@@ -264,6 +264,21 @@ fn test_parse_form_from_request_reads_multipart_fields_and_files() {
 	assert files['f'][0].data == 'hi'
 }
 
+fn test_parse_form_from_request_preserves_multipart_boundary_case() {
+	boundary := 'MixedCase123'
+	req := http.Request{
+		method: .post
+		url:    '/'
+		header: http.new_header_from_map({
+			.content_type: 'Multipart/Form-Data ; charset=utf-8; Boundary="${boundary}"'
+		})
+		data:   pra_multipart_body(boundary)
+	}
+	form, files := parse_form_from_request(req)!
+	assert form['a'] == '1'
+	assert files['f'][0].data == 'hi'
+}
+
 fn test_parse_form_from_request_accepts_a_quoted_boundary() {
 	// Measured: both spellings reach the same parser, because a leading quote is
 	// trimmed off the boundary before it is used.
@@ -294,17 +309,13 @@ fn test_parse_form_from_request_rejects_two_boundaries() {
 		data:   pra_multipart_body(boundary)
 	}
 	_, _ := parse_form_from_request(req) or {
-		// NOTE: the message says "more that one", which is also what a
-		// *missing* boundary produces, because zero is not exempted.
-		assert err.msg() == 'detected more that one form-data boundary'
+		assert err.msg() == 'detected more than one form-data boundary'
 		return
 	}
 	assert false, 'expected parse_form_from_request to fail on two boundaries'
 }
 
-fn test_parse_form_from_request_reports_a_missing_boundary_the_same_way() {
-	// NOTE: a `multipart/form-data` part with no `boundary=` is reported as
-	// "more that one form-data boundary", which does not describe the input.
+fn test_parse_form_from_request_reports_a_missing_boundary() {
 	req := http.Request{
 		method: .patch
 		url:    '/'
@@ -314,7 +325,7 @@ fn test_parse_form_from_request_reports_a_missing_boundary_the_same_way() {
 		data:   'x'
 	}
 	_, _ := parse_form_from_request(req) or {
-		assert err.msg() == 'detected more that one form-data boundary'
+		assert err.msg() == 'missing form-data boundary'
 		return
 	}
 	assert false, 'expected parse_form_from_request to fail without a boundary'
@@ -730,6 +741,36 @@ fn test_cors_set_headers_wildcard_origin_echoes_the_caller_origin() {
 	assert ctx.res.body == ''
 }
 
+fn test_cors_preserves_vary_fields_and_adds_only_missing_names() {
+	options := CorsOptions{
+		origins:         [cov_cors_origin]
+		allowed_methods: [.get]
+	}
+	mut preflight := cors_ctx(.options, {
+		.origin: cov_cors_origin
+	})
+	preflight.res.header.add(.vary, 'Cookie')
+	preflight.res.header.add(.vary, 'Accept-Language, oRiGiN')
+	options.set_headers(mut preflight)
+	options.set_headers(mut preflight)
+	assert preflight.res.header.values(.vary) == ['Cookie', 'Accept-Language, oRiGiN',
+		'Access-Control-Request-Headers']
+
+	mut actual := cors_ctx(.get, {
+		.origin: cov_cors_origin
+	})
+	actual.set_header(.vary, 'Accept-Language')
+	assert options.validate_request(mut actual)
+	assert actual.res.header.values(.vary) == ['Accept-Language',
+		'Origin, Access-Control-Request-Headers']
+	actual.set_header(.vary, 'access-control-request-headers')
+	assert options.validate_request(mut actual)
+	assert actual.res.header.values(.vary) == ['access-control-request-headers', 'Origin']
+	actual.set_header(.vary, '*')
+	assert options.validate_request(mut actual)
+	assert actual.res.header.values(.vary) == ['*']
+}
+
 fn test_cors_set_headers_emits_every_configured_header() {
 	mut ctx := cors_ctx(.options, {
 		.origin: cov_cors_origin
@@ -848,18 +889,18 @@ fn test_cors_validate_request_rejects_an_unlisted_method() {
 	assert_header(ctx.res.header, .access_control_allow_origin, cov_cors_origin)
 }
 
-// An empty `allowed_methods` matches nothing, so every request that carries an
-// allowed origin is refused with a 405 rather than being waved through.
-fn test_cors_validate_request_rejects_every_method_when_none_are_listed() {
-	mut ctx := cors_ctx(.delete, {
-		.origin: cov_cors_origin
-	})
+fn test_cors_validate_request_skips_method_check_when_none_are_listed() {
 	options := CorsOptions{
 		origins: [cov_cors_origin]
 	}
-	assert !options.validate_request(mut ctx)
-	assert ctx.res.status_code == int(http.Status.method_not_allowed)
-	assert ctx.res.body == 'DELETE requests are not allowed'
+	for method in [http.Method.get, .delete] {
+		mut ctx := cors_ctx(method, {
+			.origin: cov_cors_origin
+		})
+		assert options.validate_request(mut ctx)
+		assert_header(ctx.res.header, .access_control_allow_origin, cov_cors_origin)
+		assert_header_absent(ctx.res.header, .access_control_allow_methods)
+	}
 }
 
 fn test_cors_validate_request_with_a_wildcard_header_allowlist_passes_any_header() {

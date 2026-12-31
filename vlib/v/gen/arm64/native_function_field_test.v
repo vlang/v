@@ -36,6 +36,12 @@ fn execute_module_array(tasks []callbacks.ModuleTask) voidptr {
     for task in tasks { return task.run(task.arg) }
     return unsafe { nil }
 }
+type Update = fn (f64)
+struct Frame { update Update @[required] }
+fn check_delta(dt f64) {
+    if dt != 0.25 { C.exit(8) }
+}
+fn (frame Frame) tick(dt f32) { frame.update(dt) }
 struct StringTask { label fn (int) string }
 fn (p Process) label(value int) string { C.exit(91) return "method" }
 fn callback_label(value int) string {
@@ -43,6 +49,8 @@ fn callback_label(value int) string {
     return "wrong argument"
 }
 fn main() {
+    frame := Frame{update: check_delta}
+    frame.tick(0.25)
     mut value := 2
     task := Task{run: callback, arg: &value}
     if execute(task) != voidptr(&value) || value != 9 { C.exit(1) }

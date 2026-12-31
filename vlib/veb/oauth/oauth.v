@@ -68,9 +68,9 @@ pub fn (ctx &Context) try_get_token_with_state(code string, returned_state strin
 	return ctx.exchange_code(code)!
 }
 
-// get_token exchanges an authorization code and returns an empty string on a
-// request error, after the caller has verified the callback `state` with
-// verify_state. Prefer get_token_with_state, which performs that check itself.
+// get_token exchanges an authorization code and returns an empty string on a request error,
+// after the caller has verified the callback `state` with verify_state. Prefer
+// get_token_with_state, which performs that check itself.
 pub fn (ctx &Context) get_token(code string) string {
 	return ctx.try_get_token(code) or { return '' }
 }
@@ -86,6 +86,15 @@ pub fn (ctx &Context) try_get_token(code string) !string {
 	return ctx.exchange_code(code)!
 }
 
+struct JsonTokenRequest {
+	client_id     string
+	client_secret string
+	code          string
+	state         string
+	grant_type    string
+	redirect_uri  string
+}
+
 fn (ctx &Context) exchange_code(code string) !string {
 	oauth_request := Request{
 		client_id:     ctx.client_id
@@ -94,12 +103,19 @@ fn (ctx &Context) exchange_code(code string) !string {
 		state:         ctx.state
 	}
 
-	js := json.encode(oauth_request)
-	if ctx.token_post_type == .json {
-		resp := http.post_json(ctx.token_url, js)!
-		return resp.body
+	is_json := ctx.token_post_type == .json
+	data := if is_json {
+		request := JsonTokenRequest{
+			client_id:     ctx.client_id
+			client_secret: ctx.client_secret
+			code:          code
+			state:         ctx.state
+			grant_type:    'authorization_code'
+			redirect_uri:  ctx.redirect_uri
+		}
+		json.encode(request)
 	} else {
-		resp := http.post_form(ctx.token_url, {
+		http.url_encode_form_data({
 			'client_id':     ctx.client_id
 			'client_secret': ctx.client_secret
 			'code':          code
@@ -107,6 +123,18 @@ fn (ctx &Context) exchange_code(code string) !string {
 			'redirect_uri':  ctx.redirect_uri
 			'state':         ctx.state
 		})!
-		return resp.body
 	}
+	_ = oauth_request
+	content_type := if is_json { 'application/json' } else { 'application/x-www-form-urlencoded' }
+	resp := http.fetch(
+		method:         .post
+		url:            ctx.token_url
+		data:           data
+		header:         http.new_header(key: .content_type, value: content_type)
+		allow_redirect: false
+	)!
+	if resp.status_code < 200 || resp.status_code >= 300 {
+		return error('OAuth token endpoint returned HTTP ${resp.status_code}')
+	}
+	return resp.body
 }

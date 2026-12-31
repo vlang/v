@@ -64,6 +64,16 @@ fn test_mod_euclid_checked_negative_divisor_keeps_current_behaviour() {
 	assert big.integer_from_int(7).mod_euclid_checked(big.integer_from_int(-3)) or { panic(err) } == big.integer_from_int(1)
 }
 
+fn test_factorial_checked() {
+	assert big.zero_int.factorial_checked() or { panic(err) } == big.one_int
+	assert big.integer_from_int(5).factorial_checked() or { panic(err) } == big.integer_from_int(120)
+	big.integer_from_int(-1).factorial_checked() or {
+		assert err.msg() == 'math.big: Cannot calculate factorial of negative integer'
+		return
+	}
+	assert false, 'factorial_checked(-1) should have failed'
+}
+
 fn test_isqrt_checked() {
 	assert big.zero_int.isqrt_checked() or { panic(err) } == big.zero_int
 	assert big.one_int.isqrt_checked() or { panic(err) } == big.one_int

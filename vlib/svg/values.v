@@ -26,14 +26,15 @@ pub:
 	unit LengthUnit = .none
 }
 
-// parse_length parses a number with an optional unit suffix.
+// parse_length parses a number with an optional case-insensitive unit suffix.
 pub fn parse_length(input string) !Length {
 	s := input.trim_space()
 	if s.len == 0 {
 		return error('empty length')
 	}
 	n := scan_number(s, 0) or { return error('invalid length: ${input}') }
-	unit := s[n.consumed..].trim_space()
+	suffix := s[n.consumed..].trim_space()
+	unit := suffix.to_lower()
 	mut u := LengthUnit.none
 	if unit == 'px' {
 		u = .px
@@ -58,7 +59,7 @@ pub fn parse_length(input string) !Length {
 	} else if unit == 'q' {
 		u = .q
 	} else if unit != '' {
-		return error('unknown length unit: ${unit}')
+		return error('unknown length unit: ${suffix}')
 	}
 	return Length{ val: n.value, unit: u }
 }
@@ -165,15 +166,22 @@ pub:
 }
 
 // parse_aspect_ratio parses a preserveAspectRatio attribute.
+// The optional meet or slice mode has no effect with alignment none.
 pub fn parse_aspect_ratio(input string) !AspectRatio {
 	s := input.trim_space()
-	if s == '' || s == 'none' {
+	if s == '' {
 		return AspectRatio{ align: .none }
 	}
-	parts := s.split(' ')
+	parts := s.fields()
+	if parts.len > 2 {
+		return error('invalid preserveAspectRatio: ${input}')
+	}
 	mut align := Align.xmid_ymid
 	if parts.len > 0 {
 		match parts[0] {
+			'none' {
+				align = .none
+			}
 			'xMinYMin' {
 				align = .xmin_ymin
 			}
@@ -209,7 +217,7 @@ pub fn parse_aspect_ratio(input string) !AspectRatio {
 	mut slice := false
 	if parts.len > 1 {
 		if parts[1] == 'slice' {
-			slice = true
+			slice = align != .none
 		} else if parts[1] != 'meet' {
 			return error('invalid preserveAspectRatio meet/slice: ${input}')
 		}

@@ -89,14 +89,23 @@ pub fn (mut n Node) append_child(child &Node) {
 }
 
 // text_content returns the plain-text content of this node and all descendants,
-// concatenated in document order.
+// concatenated in document order. Blocks without parsed inline children
+// contribute their source text. Line breaks contribute a space.
 pub fn (n &Node) text_content() string {
 	match n.kind {
-		.text, .code_span, .raw_html {
+		.text, .code_span, .raw_html, .autolink {
 			return n.literal
 		}
+		.soft_break, .hard_break { return ' ' }
 		else {
+			if n.children.len == 0 && n.kind in [.heading, .paragraph, .code_block, .fenced_code,
+				.html_block, .table_cell, .definition_term, .definition_desc] {
+				return n.literal
+			}
 			mut sb := strings.new_builder(64)
+			if n.kind == .definition_term {
+				sb.write_string(n.literal)
+			}
 			for child in n.children {
 				sb.write_string(child.text_content())
 			}
@@ -121,7 +130,8 @@ fn alt_text_of(n &Node) string {
 	if n.kind == .text || n.kind == .code_span || n.kind == .raw_html || n.kind == .autolink {
 		return n.literal
 	}
-	if n.kind == .soft_break || n.kind == .hard_break || n.kind == .footnote_ref
+	if n.kind == .soft_break || n.kind == .hard_break { return ' ' }
+	if n.kind == .footnote_ref
 		|| n.kind == .task_checkbox {
 		return ''
 	}

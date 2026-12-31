@@ -1,6 +1,7 @@
 // vtest ownership
 import arrays.parallel
 import os
+import sync
 
 const borrowed_range_compiler_args = [@VEXE, '-no-memory-limit', '-nocache', '-ownership']
 
@@ -183,7 +184,7 @@ fn test_borrowed_array_and_string_range_references() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, '@[has_globals]\nmodule main\n\nimport os\n\n' +
+	os.write_file(source, '@[has_globals]\nmodule main\n\n' +
 		borrowed_array_range_fixture() + '\n' + borrowed_string_range_fixture())!
 	for output in build_ownership_fixtures(root, source, []string{}) {
 		array_run := os.exec([output, 'arrays'])
@@ -341,9 +342,9 @@ fn check_headers() {
  assert unsafe { uint(text.str) == address }
 }
 
-fn check_bounds() {
- start := os.args[1].int()
- end := os.args[2].int()
+fn check_bounds(args []string) {
+ start := args[1].int()
+ end := args[2].int()
  text := "abcd".to_owned()
  view := &text[start..end]
  assert view.len == end - start
@@ -357,17 +358,18 @@ fn check_evaluation_order() {
 }
 
 fn main() {
- if os.args.len == 2 && os.args[1] == "arrays" {
+ args := arguments()
+ if args.len == 2 && args[1] == "arrays" {
   check_array_ranges()
   return
  }
- if os.args.len == 1 {
+ if args.len == 1 {
   check_headers()
   println("headers")
   check_evaluation_order()
   println("evaluation order")
  } else {
-  check_bounds()
+  check_bounds(args)
   println("bounds")
  }
 }
@@ -657,6 +659,8 @@ fn main() {
 }
 '
 
+const named_generic_cast_check = imported_stats_named_cast_fixture.replace_once('fn main()', 'fn check_named_generic_type_cast()')
+
 const alias_call_returns_fixture = 'import time
 
 type Span = i64
@@ -677,16 +681,23 @@ fn total[T](value T) f64 {
  return span.seconds() + copied.seconds() + optional.seconds() + result.seconds()
 }
 
-fn main() {
+fn check_generic_alias_call_returns() {
  assert total(1) == 18
  assert total(true) == 18
 }
 '
 
-fn check_and_run_generic_fixture(compiler string, dir string, input string, ownership []string) {
+struct GenericFixtureBuild {
+	commands [][]string
+	results  []os.Result
+	outputs  []string
+}
+
+fn build_generic_fixture(compiler string, input string, ownership []string) GenericFixtureBuild {
+	dir := if os.is_dir(input) { input } else { os.dir(input) }
 	mut commands := [][]string{}
 	mut outputs := []string{}
-	for mode in [['-no-parallel'], []string{}] {
+	for mode in ownership_check_modes {
 		flags := ['-no-memory-limit', '-nocache', '-gc', 'none', ...ownership, ...mode]
 		output := os.join_path(dir, 'program_${mode.len}')
 		outputs << output
@@ -696,29 +707,56 @@ fn check_and_run_generic_fixture(compiler string, dir string, input string, owne
 	results := parallel.amap(commands, fn (args []string) os.Result {
 		return os.exec(args)
 	}, workers: 4)
-	for i, result in results {
-		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
-	}
-	for output in outputs {
-		run := os.exec([output])
-		assert run.exit_code == 0, '${output}: ${run.output}'
+	return GenericFixtureBuild{
+		commands: commands
+		results:  results
+		outputs:  outputs
 	}
 }
 
+fn (build GenericFixtureBuild) run(args ...string) {
+	for i, result in build.results {
+		assert result.exit_code == 0, '${build.commands[i]}: ${result.output}'
+	}
+	for output in build.outputs {
+		run := os.exec([output, ...args])
+		assert run.exit_code == 0, '${output} ${args}: ${run.output}'
+	}
+}
+
+const regular_generic_source = alias_call_returns_fixture + '\n' + named_generic_cast_check + "
+fn main() {
+	match arguments()[1] {
+		'alias' { check_generic_alias_call_returns() }
+		'cast' { check_named_generic_type_cast() }
+		else { panic('unknown generic fixture') }
+	}
+}
+"
+
+const regular_generic_dir = os.join_path(os.vtmp_dir(), 'regular_generic_returns_${os.getpid()}')
+
+const regular_generic_build = sync.new_once_lock[GenericFixtureBuild]()
+
+fn build_regular_generic_fixture() GenericFixtureBuild {
+	os.mkdir_all(regular_generic_dir) or { panic(err) }
+	source := os.join_path(regular_generic_dir, 'main.v')
+	os.write_file(source, regular_generic_source) or { panic(err) }
+	return build_generic_fixture(@VEXE, source, []string{})
+}
+
+fn testsuite_end() {
+	os.rmdir_all(regular_generic_dir) or {}
+}
+
 fn test_generic_call_returns_keep_borrowed_and_nominal_types() {
-	root := os.join_path(os.vtmp_dir(), 'generic_call_returns_${os.getpid()}')
-	defer { os.rmdir_all(root) or {} }
-	for ownership in [[]string{}, ['-ownership']] {
-		dir := os.join_path(root, if ownership.len > 0 { 'ownership' } else { 'regular' })
-		os.mkdir_all(dir)!
-		source := os.join_path(dir, 'main.v')
-		mut input := source
-		mut compiler := @VEXE
-		if ownership.len > 0 {
-			compiler = imported_stats_fixture_vexe()
-			input = dir
-			write_imported_stats_fixture(dir, 'implements IClone')
-			os.write_file(source, 'import model
+	mut regular := regular_generic_build
+	regular.get_or_init(build_regular_generic_fixture).run('alias')
+
+	dir := os.join_path(os.vtmp_dir(), 'generic_call_returns_${os.getpid()}')
+	defer { os.rmdir_all(dir) or {} }
+	write_imported_stats_fixture(dir, 'implements IClone')
+	os.write_file(os.join_path(dir, 'main.v'), 'import model
 
 struct Stats {
  unrelated bool
@@ -742,13 +780,9 @@ fn main() {
  check_generic_alias_call_returns()
 }
 
-' + imported_stats_named_cast_fixture.replace_once('fn main()', 'fn check_named_generic_type_cast()'))!
-			os.write_file(os.join_path(dir, 'alias_returns.v'), alias_call_returns_fixture.replace_once('fn main()', 'fn check_generic_alias_call_returns()'))!
-		} else {
-			os.write_file(source, alias_call_returns_fixture)!
-		}
-		check_and_run_generic_fixture(compiler, dir, input, ownership)
-	}
+' + named_generic_cast_check)!
+	os.write_file(os.join_path(dir, 'alias_returns.v'), alias_call_returns_fixture)!
+	build_generic_fixture(imported_stats_fixture_vexe(), dir, ['-ownership']).run()
 }
 
 fn test_imported_generic_borrowed_return_rejects_missing_method_and_clone() {
@@ -780,28 +814,104 @@ fn check_missing_method() { owner := marked_model.new_sink(7); _ = invalid_missi
 }
 
 fn test_named_generic_type_cast_retains_cast_behavior() {
+	if regular := regular_generic_build.get() {
+		regular.run('cast')
+		return
+	}
+	// When selected alone, the cast needs neither the alias fixture nor its time import.
 	root := os.join_path(os.vtmp_dir(), 'named_generic_cast_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, imported_stats_named_cast_fixture)!
-	check_and_run_generic_fixture(@VEXE, root, source, []string{})
+	build_generic_fixture(@VEXE, source, []string{}).run()
 }
 
 struct BorrowedViewCase {
+	name           string
 	source         string
 	expected_error string
 }
 
-fn check_borrowed_views(root string, cases []BorrowedViewCase) ! {
-	modes := [['-no-parallel'], []string{}]
+struct BorrowedViewChecks {
+	accepted_files []string
+	accepted       []os.Result
+	rejected       []os.Result
+}
+
+const borrowed_view_checks = sync.new_lazy_lock[BorrowedViewChecks](fn () BorrowedViewChecks {
+	mut cases := borrowed_field_cases()
+	cases << unwrapped_view_cases()
+	valid := cases.filter(it.expected_error == '')
+	accepted := spawn check_borrowed_view_project('accepted', valid)
+	rejected := check_borrowed_view_project('rejected', cases.filter(it.expected_error != ''))
+	return BorrowedViewChecks{
+		accepted_files: valid.map(it.name + '.v:')
+		accepted:       accepted.wait()
+		rejected:       rejected
+	}
+})
+
+fn check_borrowed_view_project(group string, cases []BorrowedViewCase) []os.Result {
+	root := os.join_path(os.vtmp_dir(), 'borrowed_views_${group}_${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	mut imports := []string{}
+	mut calls := []string{}
+	for fixture in cases {
+		name := fixture.name
+		dir := os.join_path(root, name)
+		os.mkdir_all(dir) or { panic(err) }
+		source := fixture.source.replace_once('fn main()', 'pub fn exercise()')
+		os.write_file(os.join_path(dir, '${name}.v'), 'module ${name}\n\n${source}') or { panic(err) }
+		imports << 'import ${name}'
+		calls << '\t${name}.exercise()'
+	}
+	os.write_file(os.join_path(root, 'main.v'), '${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n') or { panic(err) }
+	return check_ownership_modes(borrowed_range_compiler_args, root)
+}
+
+fn check_borrowed_views(cases []BorrowedViewCase) ! {
+	// Custom flags can change import resolution or limit diagnostics.
+	if os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
+		check_borrowed_views_separately(cases)!
+		return
+	}
+	mut checks := borrowed_view_checks
+	results := checks.get()
+	for fixture in cases {
+		filename := '${fixture.name}.v:'
+		if fixture.expected_error == '' {
+			for i, result in results.accepted {
+				// Retry alone only if another fixture prevented this one from being checked.
+				if result.exit_code != 0 && !result.output.contains(filename)
+					&& results.accepted_files.any(result.output.contains(it)) {
+					check_borrowed_views_separately([fixture])!
+					break
+				}
+				assert result.exit_code == 0, '${ownership_check_modes[i]}: ${result.output}'
+			}
+			continue
+		}
+		for i, result in results.rejected {
+			mode := ownership_check_modes[i]
+			assert result.exit_code != 0, '${mode}: ${fixture.source}'
+			diagnostics := result.output.split_into_lines().filter(it.contains(filename))
+			assert diagnostics.any(it.contains('error: ') && it.contains(fixture.expected_error)), '${mode}: ${fixture.source}\n${result.output}'
+		}
+	}
+}
+
+fn check_borrowed_views_separately(cases []BorrowedViewCase) ! {
+	root := os.join_path(os.vtmp_dir(), 'borrowed_views_single_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
 	mut commands := [][]string{}
 	for i, fixture in cases {
 		dir := os.join_path(root, 'case_${i}')
 		os.mkdir(dir)!
 		source := os.join_path(dir, 'main.v')
 		os.write_file(source, fixture.source)!
-		for mode in modes {
+		for mode in ownership_check_modes {
 			args := [...borrowed_range_compiler_args, ...mode, '-check', source]
 			commands << args
 		}
@@ -810,7 +920,7 @@ fn check_borrowed_views(root string, cases []BorrowedViewCase) ! {
 		return os.exec(args)
 	}, workers: 4)
 	for i, result in results {
-		fixture := cases[i / modes.len]
+		fixture := cases[i / ownership_check_modes.len]
 		if fixture.expected_error == '' {
 			assert result.exit_code == 0, '${commands[i]}: ${result.output}'
 		} else {
@@ -820,10 +930,7 @@ fn check_borrowed_views(root string, cases []BorrowedViewCase) ! {
 	}
 }
 
-fn test_borrowed_field_returns_keep_their_source_live() {
-	root := os.join_path(os.vtmp_dir(), 'borrowed_field_return_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
+fn borrowed_field_cases() []BorrowedViewCase {
 	buffer_code := "
 struct Buffer {
 mut:
@@ -851,8 +958,9 @@ fn (reference BufferRef['a]) as_slice['a]() &'a []u8 {
  return reference.buffer.as_slice()
 }
 "
-	check_borrowed_views(root, [
+	return [
 		BorrowedViewCase{
+			name:           'field_escape'
 			source:         buffer_code + "
 fn escaped['a]() &'a []u8 {
  buffer := Buffer{bytes: [u8(1)]}
@@ -864,6 +972,7 @@ fn main() { println(escaped().len) }
 			expected_error: 'cannot return a reference to local storage `buffer`'
 		},
 		BorrowedViewCase{
+			name:           'field_mutation'
 			source:         buffer_code + '
 fn main() {
  mut buffer := Buffer{bytes: [u8(1)]}
@@ -875,6 +984,7 @@ fn main() {
 			expected_error: 'borrowed as immutable'
 		},
 		BorrowedViewCase{
+			name:   'field_scope'
 			source: buffer_code + '
 fn main() {
  mut buffer := Buffer{bytes: [u8(1)]}
@@ -889,13 +999,10 @@ fn main() {
 }
 '
 		},
-	])!
+	]
 }
 
-fn test_unwrapped_views_keep_their_input_borrowed() {
-	root := os.join_path(os.vtmp_dir(), 'borrowed_option_view_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
+fn unwrapped_view_cases() []BorrowedViewCase {
 	view_code := "
 struct View['a] {
  bytes &'a []u8
@@ -906,8 +1013,9 @@ fn view['a](bytes &'a []u8) ?View['a] {
  return View{bytes: bytes}
 }
 "
-	check_borrowed_views(root, [
+	return [
 		BorrowedViewCase{
+			name:           'option_mutation'
 			source:         view_code + '
 fn main() {
  mut bytes := [u8(1)]
@@ -919,6 +1027,7 @@ fn main() {
 			expected_error: '`bytes` is borrowed by `text.bytes`'
 		},
 		BorrowedViewCase{
+			name:   'option_scope'
 			source: view_code + '
 fn main() {
  mut bytes := [u8(1)]
@@ -930,5 +1039,13 @@ fn main() {
 }
 '
 		},
-	])!
+	]
+}
+
+fn test_borrowed_field_returns_keep_their_source_live() {
+	check_borrowed_views(borrowed_field_cases())!
+}
+
+fn test_unwrapped_views_keep_their_input_borrowed() {
+	check_borrowed_views(unwrapped_view_cases())!
 }

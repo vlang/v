@@ -11,6 +11,7 @@ pub enum TimeUnit {
 }
 
 // RoundingMode controls how a value between two units is rounded.
+// Half modes choose the nearest multiple. Odd nanosecond steps never tie.
 pub enum RoundingMode {
 	half_expand
 	half_trunc
@@ -76,31 +77,15 @@ fn round_nanoseconds(value i64, unit TimeUnit, increment int, mode RoundingMode)
 	}
 	down := q * step
 	up := (q + 1) * step
-	half := step / 2
+	distance_up := step - r
 	choose_up := match mode {
 		.ceil { true }
 		.floor { false }
 		.trunc { value < 0 }
 		.expand { value >= 0 }
-		.half_expand {
-			if r > half {
-				true
-			} else if r < half {
-				false
-			} else {
-				value >= 0
-			}
-		}
-		.half_trunc { r > half || (r == half && value < 0) }
-		.half_even {
-			if r > half {
-				true
-			} else if r < half {
-				false
-			} else {
-				q % 2 != 0
-			}
-		}
+		.half_expand { r > distance_up || (r == distance_up && value >= 0) }
+		.half_trunc { r > distance_up || (r == distance_up && value < 0) }
+		.half_even { r > distance_up || (r == distance_up && q % 2 != 0) }
 	}
 	return if choose_up { up } else { down }
 }

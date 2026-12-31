@@ -2247,6 +2247,14 @@ fn (mut g FlatGen) direct_call_name_uncached(name string) string {
 			return legacy_c_name
 		}
 	}
+	// The default of a field of a main struct is a function of main, which is also called where a
+	// generic function of another module creates the struct.
+	if (g.tc.autofree_mode || g.target.os == 'vinix') && name.starts_with('__anon_fn_') {
+		candidate := g.qualified_fn_name_in_module_c('main', name)
+		if g.c_fn_symbol_exists(candidate) {
+			return candidate
+		}
+	}
 	// Comptime-expanded calls in a library module can name a method of a
 	// main-module type without the `main.` qualifier (e.g. `Name.from_json_string`).
 	// Under -autofree its definition is `main__Name_from_json_string`.
@@ -2432,6 +2440,16 @@ fn (mut g FlatGen) direct_call_name_for_call_node(id flat.NodeId, node &flat.Nod
 			if node.call_type_args().len > 0 {
 				return g.direct_call_name(specialized)
 			}
+			// The type that the context expects can be the one of an outer expression: in
+			// `println(same(x).str())`, `same(x)` is not a `string`. In `return vec(1.0, 1.0)`
+			// it is the type of the call, and the literals alone do not give it.
+			old_expected := g.expected_expr_type
+			if !g.expr_gives_value_of(g.expected_expr_node, id) {
+				g.expected_expr_type = cgen_void_type
+			}
+			defer {
+				g.expected_expr_type = old_expected
+			}
 			call_ret := g.call_default_return_type(id)
 			if declared_ret := g.tc.fn_ret_types[specialized] {
 				// Transformed explicit generic calls already carry the correct concrete
@@ -2460,6 +2478,22 @@ fn (mut g FlatGen) direct_call_name_for_call_node(id flat.NodeId, node &flat.Nod
 		return g.cname(specialized)
 	}
 	return g.direct_call_name_for_call(id, name)
+}
+
+// expr_gives_value_of reports whether the value of the expression `outer` is the value of `id`:
+// they are the same node, or `id` is inside `( )` or the last expression of an `unsafe` block.
+fn (g &FlatGen) expr_gives_value_of(outer flat.NodeId, id flat.NodeId) bool {
+	if outer == id {
+		return true
+	}
+	if !g.valid_node_id(outer) {
+		return false
+	}
+	node := unsafe { &g.a.nodes[int(outer)] }
+	if node.kind !in [.paren, .block, .expr_stmt] || node.children_count == 0 {
+		return false
+	}
+	return g.expr_gives_value_of(g.a.child(node, int(node.children_count) - 1), id)
 }
 
 fn (g &FlatGen) exact_specialized_generic_call_name(name string) ?string {
@@ -2775,6 +2809,24 @@ fn (g &FlatGen) selector_base_is_local_value(name string) bool {
 		return true
 	}
 	return false
+}
+
+// selector_base_names_import reports whether the ident is the module in `mod.name`, although a
+// constant may have that name too. As in gen_selector, the imports of the file come first.
+fn (g &FlatGen) selector_base_names_import(id flat.NodeId, node &flat.Node) bool {
+	if g.const_call_name_is_absent(node) {
+		return false
+	}
+	if g.import_alias_module_for_file(node.value, g.cur_fn_source_file) == none
+		&& g.import_alias_module_for_file(node.value, g.tc.cur_file) == none {
+		return false
+	}
+	parent_id := g.a.parent(id)
+	if int(parent_id) < 0 {
+		return false
+	}
+	parent := g.a.node(parent_id)
+	return parent.kind == .selector && g.a.child(parent, 0) == id
 }
 
 fn (g &FlatGen) has_import_alias(alias string) bool {
@@ -4206,7 +4258,7 @@ fn (g &FlatGen) c_string_pointer_arg(arg_node flat.Node, expected &types.Type) b
 		return arg_node.value.starts_with('c:')
 	}
 	if arg_node.kind == .ident {
-		const_name := g.const_ref_name(arg_node.value)
+		const_name := g.const_ref_name_for_ident(arg_node)
 		if const_name.len == 0 {
 			return false
 		}
@@ -6387,20 +6439,41 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.gen_profile_fn_begin(generated_fn_name, module_name, node.value, profile_inline,
 		skip_profile)
 
+	fn_drops := g.tc.ownership_drop_entries_at_fn_exit(ownership_cleanup_fn_name(module_name, node.value), g.cur_fn_source_file)
 	for i in 0 .. node.children_count {
 		id := g.a.child(&node, i)
 		child := g.a.node(id)
 		if child.kind != .param {
 			g.tc.cur_module = module_name
 			g.gen_node(id)
+			if child.kind == .defer_stmt && !is_entry_main && fn_drops.len == 0
+				&& g.can_share_return_defers(node, i) {
+				g.shared_defer_depth = g.defers.len
+				if g.cur_fn_ret !is types.Void {
+					g.shared_defer_tmp = g.tmp_name()
+					g.writeln('${g.return_c_type()} ${g.shared_defer_tmp};')
+				}
+			}
 		}
 	}
 	g.cur_fn_is_naked = false
-	g.gen_all_defers()
-	if !is_naked_fn {
-		g.gen_profile_fn_exit()
+	// Keep later locals alive until the deferred blocks finish.
+	g.shared_defer_depth = 0
+	if g.shared_defer_used {
+		g.writeln('__v_defer_return: ;')
+		g.gen_return_cleanup_with_result(g.shared_defer_tmp)
+		if g.shared_defer_tmp != '' {
+			g.writeln('return ${g.shared_defer_tmp};')
+		}
+		g.shared_defer_used = false
+	} else {
+		g.gen_all_defers()
+		if !is_naked_fn {
+			g.gen_profile_fn_exit()
+		}
 	}
-	g.gen_ownership_drops(g.tc.ownership_drop_entries_at_fn_exit(ownership_cleanup_fn_name(module_name, node.value), g.cur_fn_source_file))
+	g.shared_defer_tmp = ''
+	g.gen_ownership_drops(fn_drops)
 	if is_entry_main {
 		g.writeln('return 0;')
 	} else if g.cur_fn_ret_is_optional {
@@ -7734,6 +7807,43 @@ fn (mut g FlatGen) gen_compiler_vexe_env_setup() {
 	g.writeln('\t}')
 }
 
+// Only share the final function-level defer stack. A value-returning function
+// must end in an explicit return so fallthrough cannot read an unset result.
+fn (g &FlatGen) can_share_return_defers(node flat.Node, start int) bool {
+	// C++ forbids jumps past the initialization of later locals.
+	if g.ccompiler == 'cplusplus' || g.defers.len == 0 || g.fn_defer_counts.len != 0 || g.cur_fn_panic_owner
+		|| g.tc.autofree_mode || g.cur_fn_is_naked || fixed_array_is_return_wrapped(g.cur_fn_ret)
+		|| start + 1 >= node.children_count {
+		return false
+	}
+	if g.cur_fn_ret !is types.Void && g.a.child_node(&node, node.children_count - 1).kind != .return_stmt {
+		return false
+	}
+	mut returns := 0
+	for i in start + 1 .. node.children_count {
+		child := g.a.child_node(&node, i)
+		if child.kind == .defer_stmt { return false }
+		if returns < 2 {
+			returns += g.count_defer_returns(child)
+		}
+	}
+	return returns >= 2
+}
+
+fn (g &FlatGen) count_defer_returns(node &flat.Node) int {
+	if node.kind == .return_stmt { return 1 }
+	if node.kind in [.fn_decl, .fn_literal, .defer_stmt] { return 0 }
+	mut n := 0
+	for i in 0 .. node.children_count {
+		id := g.a.child(node, i)
+		if g.valid_node_id(id) {
+			n += g.count_defer_returns(g.a.node(id))
+			if n >= 2 { break }
+		}
+	}
+	return n
+}
+
 // gen_defers emits defers output for c.
 fn (mut g FlatGen) gen_defers() {
 	g.gen_defers_from(0)
@@ -7743,7 +7853,7 @@ fn (mut g FlatGen) gen_defers() {
 fn (mut g FlatGen) gen_all_defers() {
 	was_contract_return := g.in_contract_return_cleanup
 	g.in_contract_return_cleanup = g.cur_fn_ret is types.Void
-	g.gen_all_defers_range(0, g.defers.len)
+	g.gen_all_defers_range(0, g.defers.len, false)
 	g.in_contract_return_cleanup = was_contract_return
 }
 
@@ -7755,7 +7865,7 @@ fn (mut g FlatGen) begin_defer_cleanup(id flat.NodeId) bool {
 	return true
 }
 
-fn (mut g FlatGen) gen_all_defers_range(start int, end int) {
+fn (mut g FlatGen) gen_all_defers_range(start int, end int, assert_failure bool) {
 	cleanup_start := g.defer_cleanup_stack.len
 	defer {
 		g.defer_cleanup_stack.trim(cleanup_start)
@@ -7783,7 +7893,15 @@ fn (mut g FlatGen) gen_all_defers_range(start int, end int) {
 			}
 			continue
 		}
-		defer_node := g.a.nodes[int(g.defers[defer_index - 1])]
+		// Assertion cleanup uses the declaration position even if lowering rebuilt
+		// the block. Ordinary exits keep the original block ordering.
+		body := g.defers[defer_index - 1]
+		position_id := if assert_failure {
+			g.assert_defer_stmts[int(body)] or { body }
+		} else {
+			body
+		}
+		defer_node := g.a.nodes[int(position_id)]
 		fn_defer_node := g.a.nodes[int(g.fn_defers[fn_defer_index - 1])]
 		if defer_node.pos.id == fn_defer_node.pos.id
 			&& defer_node.pos.offset > fn_defer_node.pos.offset {
@@ -10611,7 +10729,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 				if is_c_call && arg_idx < typed_param_count {
 					if fixed := array_fixed_type(param_types[arg_idx]) {
 						if _ := array_fixed_type(g.body_resolve_type(arg_id)) {
-							if g.gen_cabi_fixed_array_data_arg(arg_id, fixed) {
+							if g.gen_cabi_fixed_array_data_arg(arg_id, fixed, callee_name) {
 								continue
 							}
 						}
@@ -11199,7 +11317,17 @@ fn (g &FlatGen) receiver_base_type(base_id flat.NodeId) types.Type {
 			return typ
 		}
 	}
-	return g.body_resolve_type(base_id)
+	resolved := g.body_resolve_type(base_id)
+	// Generic specialization can cache the runtime helper's erased array
+	// result. The lowered call still records the concrete element type.
+	if base.kind == .call && runtime_array_struct_type(resolved)
+		&& flat.source_type_shape(base.typ).has(.array_type) {
+		declared := g.parse_node_type(base_ref)
+		if declared is types.Array && !cgen_type_contains_unknown(declared) {
+			return declared
+		}
+	}
+	return resolved
 }
 
 fn (g &FlatGen) global_type_for_ident(name string) ?types.Type {
@@ -11261,29 +11389,15 @@ fn (g &FlatGen) global_name_for_ident(name string) ?string {
 	return none
 }
 
-fn (g &FlatGen) const_ident_type(name string) ?types.Type {
-	if typ := g.tc.const_types[name] {
-		return typ
-	}
-	qname := qualify_name_in_module(g.tc.cur_module, name)
-	if qname != name {
-		if typ := g.tc.const_types[qname] {
-			return typ
-		}
-	}
-	if key := g.tc.const_suffixes[name] {
-		if key.len > 0 {
-			if typ := g.tc.const_types[key] {
-				return typ
-			}
-		}
-	}
-	return none
+// const_ident_type returns the type of the constant that an identifier names.
+fn (g &FlatGen) const_ident_type(node &flat.Node) ?types.Type {
+	key := g.tc.const_key_for_ident(node)?
+	return g.tc.const_types[key] or { return none }
 }
 
 fn (g &FlatGen) const_type_for_arg_node(node flat.Node) ?types.Type {
 	if node.kind == .ident {
-		return g.const_ident_type(node.value)
+		return g.const_ident_type(node)
 	}
 	if node.kind == .selector && node.children_count > 0 {
 		base := g.a.child_node(&node, 0)
@@ -11998,6 +12112,12 @@ fn (g &FlatGen) const_fn_call_type(node flat.Node, key string, expr_id flat.Node
 }
 
 fn (g &FlatGen) const_key_for_call_target(node &flat.Node) ?string {
+	if node.kind == .index && node.children_count > 0 {
+		return g.const_key_for_call_target(g.a.child_node(node, 0))
+	}
+	if node.kind == .ident && !node.value.contains('.') {
+		return g.tc.const_key_for_ident(node)
+	}
 	name := g.call_target_key(node)
 	if name.len == 0 {
 		return none
@@ -15552,7 +15672,7 @@ fn (mut g FlatGen) precompute_non_generic_fn_index() {
 				cur_module = node.value
 			}
 			.fn_decl {
-				if node.generic_params().len == 0 && !flat.source_type_query(node.typ).has(.generic_word) {
+				if node.generic_params().len == 0 {
 					g.non_generic_fn_names_by_module['${cur_module}\x01${node.value}'] = true
 				}
 			}
@@ -16889,7 +17009,7 @@ fn (mut g FlatGen) gen_call_args_for_callee(fn_name string, node &flat.Node, sta
 		if is_c_call && arg_idx < typed_param_count {
 			if fixed := array_fixed_type(param_types[arg_idx]) {
 				if _ := array_fixed_type(g.body_resolve_type(arg_id)) {
-					if g.gen_cabi_fixed_array_data_arg(arg_id, fixed) {
+					if g.gen_cabi_fixed_array_data_arg(arg_id, fixed, callee_name) {
 						continue
 					}
 				}
@@ -18429,7 +18549,7 @@ fn (g &FlatGen) arg_is_const_ident(arg_node flat.Node) bool {
 	if _ := g.current_param_type(arg_node.value) {
 		return false
 	}
-	const_name := g.const_ref_name(arg_node.value)
+	const_name := g.const_ref_name_for_ident(arg_node)
 	if owner := g.tc.cur_scope.lookup_owner_id(arg_node.name_id()) {
 		key := owner.storage_key()
 		if !owner.belongs_to_scope(g.tc.file_scope) && key.len > 0
@@ -18441,7 +18561,7 @@ fn (g &FlatGen) arg_is_const_ident(arg_node flat.Node) bool {
 	if const_name.len > 0 {
 		return true
 	}
-	if _ := g.const_ident_type(arg_node.value) {
+	if _ := g.const_ident_type(arg_node) {
 		return true
 	}
 	return false

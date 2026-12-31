@@ -1,5 +1,6 @@
 module net
 
+import os
 import time
 
 fn test_udp_write_to_string_and_timeout_accessors() ! {
@@ -60,5 +61,18 @@ fn test_parse_ipv6_multicast_helpers() ! {
 		assert false, 'a named interface must be rejected'
 	} else {
 		assert err.msg().contains('numeric interface index')
+	}
+}
+
+fn test_udp_failed_bind_releases_socket() ! {
+	$if linux {
+		before := os.ls('/proc/self/fd')!.len
+		for _ in 0 .. 3 {
+			mut listener := listen_udp('192.0.2.1:0') or { continue }
+			// Linux can be configured to allow nonlocal binds.
+			listener.close()!
+			return
+		}
+		assert os.ls('/proc/self/fd')!.len == before
 	}
 }

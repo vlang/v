@@ -17,6 +17,27 @@ fn testsuite_begin() {
 	match os.args[2] {
 		'server' { serve_stdio_listen_probe() or { panic(err) } }
 		'client' { run_stdio_listen_probe() or { panic(err) } }
+		'noisy-before-read' {
+			logged := chan bool{cap: 1}
+			spawn write_probe_log(logged)
+			// Release a blocked parent write even if stderr is never drained.
+			mut ready := false
+			select {
+				_ := <-logged {
+					ready = true
+				}
+				3 * time.second {
+				}
+			}
+			request := os.get_raw_line()
+			println(if ready { request.trim_space().len.str() } else { 'stderr blocked' })
+			flush_stdout()
+		}
+		'noisy' {
+			eprintln('start-of-log' + 'x'.repeat(2 * 1024 * 1024) + 'end-of-log')
+			println(graceful_exit_probe_ready)
+			flush_stdout()
+		}
 		'oversized' {
 			println('x'.repeat(12 * 1024))
 			println('{"jsonrpc":"2.0","method":"ping"}')
@@ -25,6 +46,11 @@ fn testsuite_begin() {
 		else { panic('expected server or client mode') }
 	}
 	exit(0)
+}
+
+fn write_probe_log(logged chan bool) {
+	eprintln('x'.repeat(2 * 1024 * 1024) + 'end-of-log')
+	logged <- true
 }
 
 // graceful_exit_probe_ready is the message of a probe that has started.
@@ -43,6 +69,8 @@ fn run_graceful_exit_probe(marker_path string) ! {
 			break
 		}
 	}
+	// A final log burst should not prevent graceful shutdown.
+	eprintln('x'.repeat(2 * 1024 * 1024))
 	os.write_file(marker_path, 'graceful-exit')!
 }
 
@@ -1151,6 +1179,30 @@ fn test_stdio_handler_drains_the_queue_when_a_write_fails() {
 	assert false, 'a failed write must end the stdio handler'
 }
 
+fn test_process_transport_drains_stderr_while_sending_a_large_frame() ! {
+	mut transport := new_process_transport(os.executable(), [stdio_listen_probe, 'noisy-before-read'], 0)!
+	defer { transport.close() }
+	transport.deadline = time.sys_mono_now() + u64(8 * time.second)
+	message := 'x'.repeat(2 * 1024 * 1024)
+	transport.send(message)!
+	assert transport.receive()! == message.len.str()
+}
+
+fn test_process_transport_drains_stderr_and_keeps_recent_diagnostics() ! {
+	mut transport := new_process_transport(os.executable(), [stdio_listen_probe, 'noisy'], 0)!
+	defer { transport.close() }
+	transport.deadline = time.sys_mono_now() + u64(5 * time.second)
+	assert transport.receive()! == graceful_exit_probe_ready
+	transport.receive() or {
+		assert err.msg().contains('process exited')
+		assert err.msg().ends_with('end-of-log')
+		assert !err.msg().contains('start-of-log')
+		assert err.msg().len < 8192
+		return
+	}
+	assert false, 'expected process exit'
+}
+
 fn test_process_transport_close_closes_stdin_before_terminating() {
 	marker := os.join_path(os.vtmp_dir(), 'mcp_graceful_${os.getpid()}.txt')
 	os.rm(marker) or {}
@@ -2131,6 +2183,62 @@ fn test_http_client_listen_reports_a_json_error_answer() {
 	dropped := <-closed
 	assert dropped
 	server.wait()
+}
+
+struct ExpiringSessionHandler {}
+
+fn (_ ExpiringSessionHandler) handle(req http.Request) http.Response {
+	envelope := decode_envelope(req.data) or { MessageEnvelope{} }
+	session := req.header.get_custom(mcp_session_id_header) or { '' }
+	if envelope.method == 'initialize' {
+		if session != '' || (req.header.get_custom(mcp_protocol_version_header) or { '' }) != '' {
+			return http.new_response(status: .bad_request)
+		}
+		mut resp := http.new_response(
+			body: '{"jsonrpc":"2.0","id":${envelope.id},${scripted_initialize}}'
+		)
+		resp.header.set(.content_type, 'application/json')
+		resp.header.set_custom(mcp_session_id_header, 'S${envelope.id}') or {}
+		return resp
+	}
+	if is_notification_id(envelope.id) {
+		return http.new_response(status: .accepted)
+	}
+	if session == 'S1' {
+		return http.new_response(status: .not_found)
+	}
+	if session == '' {
+		return http.new_response(status: .bad_request)
+	}
+	mut resp := http.new_response(
+		body: '{"jsonrpc":"2.0","id":${envelope.id},"result":{"tools":[]}}'
+	)
+	resp.header.set(.content_type, 'application/json')
+	return resp
+}
+
+fn test_http_client_reinitializes_after_session_expires_without_replaying_request() {
+	mut host := &http.Server{
+		addr:                 '127.0.0.1:0'
+		handler:              ExpiringSessionHandler{}
+		accept_timeout:       100 * time.millisecond
+		show_startup_message: false
+	}
+	spawn host.listen_and_serve()
+	host.wait_till_running(max_retries: 500, retry_period_ms: 10)!
+	defer {
+		host.close()
+	}
+	mut client := connect('http://${host.addr}/mcp')!
+	client.initialize()!
+	if _ := client.request_message('tools/list', empty) {
+		assert false, 'expected the first session to expire'
+	} else {
+		assert err is HttpStatusError, err.msg()
+		assert err.code() == 404
+	}
+	reply := client.request_message('tools/list', empty)!
+	assert reply.result == '{"tools":[]}'
 }
 
 // SessionHandler is a 2025-11-25 server that records the notifications it

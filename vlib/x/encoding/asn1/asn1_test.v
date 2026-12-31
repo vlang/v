@@ -439,6 +439,22 @@ fn test_sort_the_setof() ! {
 	assert objs.fields == exp
 }
 
+fn test_encode_set_preserves_field_order() ! {
+	fields := [Element(Integer.from_int(2)), Boolean.new(true)]
+	value := Set.from_list(fields)!
+	assert encode(value)! == [u8(0x31), 6, 1, 1, 0xff, 2, 1, 2]
+	assert fields[0] is Integer
+	assert value.fields()[0] is Integer
+}
+
+fn test_encode_setof_preserves_field_order() ! {
+	fields := [Integer.from_int(2), Integer.from_int(1)]
+	value := SetOf.from_list[Integer](fields)!
+	assert encode(value)! == [u8(0x31), 6, 2, 1, 1, 2, 1, 2]
+	assert fields[0] == Integer.from_int(2)
+	assert value.fields()[0] == Integer.from_int(2)
+}
+
 fn test_set_encode() ! {
 	mut set1 := Set.new()!
 
@@ -1414,14 +1430,11 @@ const tlv_cases = [
 		tag_class:  .universal
 		payload:    [u8(0x05)]
 	},
-	// NOTE: the ENUMERATED payload for 2 comes out as `10`, not `02`.
-	// `Enumerated.payload_with_rule` shifts and multiplies in the same
-	// expression, so the shift result is scaled by 8. Asserted as measured.
 	TlvCase{
 		bytes:      [u8(0x0a), 0x01, 0x02]
 		tag_number: 10
 		tag_class:  .universal
-		payload:    [u8(0x10)]
+		payload:    [u8(0x02)]
 	},
 	TlvCase{
 		bytes:      [u8(0x16), 0x03, 0x61, 0x62, 0x63]
@@ -2348,5 +2361,16 @@ fn test_tc5_unnecessary_usage_long_of_length_form() ! {
 	_, _ := Length.decode_with_rule(value, pos, .der) or {
 		assert err == error('Length: dont needed in long form')
 		return
+	}
+}
+
+fn test_object_identifier_rejects_negative_arcs() {
+	for arcs in [[-1, 2], [1, -1], [2, -1], [1, 2, -1]] {
+		if oid := ObjectIdentifier.from_ints(arcs) {
+			assert false, 'accepted ${oid}'
+		}
+		if oid := ObjectIdentifier.new(arcs.map(it.str()).join('.')) {
+			assert false, 'accepted ${oid}'
+		}
 	}
 }

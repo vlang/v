@@ -7,14 +7,19 @@ import v.ssa
 fn constant_fold(mut m ssa.Module) bool {
 	mut changed := false
 	for fi in 0 .. m.funcs.len {
+		trap_overflow := m.overflow_fns[m.funcs[fi].name] == .trap
 		for blk_id in m.funcs[fi].blocks {
 			for val_id in m.blocks[blk_id].instrs {
 				if m.values[val_id].kind != .instruction {
 					continue
 				}
 				instr := m.instrs[m.values[val_id].index]
+				if trap_overflow && instr.op in [.add, .sub, .mul]
+					&& m.type_store.types[instr.typ].kind == .int_t {
+					continue
+				}
 				if instr.operands.len == 1 && (instr.op == .trunc
-					|| (instr.op in [.zext, .sext, .bitcast] && m.target.uses_native_ssa())) {
+					|| (instr.op in [.zext, .sext, .bitcast] && m.target.uses_ssa_backend())) {
 					if fold_integer_cast(mut m, val_id, instr.operands[0], instr.op) {
 						changed = true
 					}
@@ -22,7 +27,7 @@ fn constant_fold(mut m ssa.Module) bool {
 				}
 				// Inlining a map constructor can expose a constant key-kind test
 				// or identical callback values on both sides of a select.
-				if instr.op == .select && instr.operands.len == 3 && m.target.uses_native_ssa() {
+				if instr.op == .select && instr.operands.len == 3 && m.target.uses_ssa_backend() {
 					result := m.values[val_id].typ
 					if m.type_store.types[result].kind != .int_t { continue }
 					mut selected := instr.operands[1]
@@ -47,7 +52,7 @@ fn constant_fold(mut m ssa.Module) bool {
 
 				// Native GEP indices are byte displacements. Expose the combined
 				// field offset to native load/store addressing modes.
-				if m.target.uses_native_ssa() && instr.op == .get_element_ptr && lhs.kind == .instruction
+				if m.target.uses_ssa_backend() && instr.op == .get_element_ptr && lhs.kind == .instruction
 					&& rhs.kind == .constant {
 					parent := m.instrs[lhs.index]
 					if parent.op == .get_element_ptr && parent.operands.len == 2 {
@@ -456,7 +461,7 @@ fn branch_fold(mut m ssa.Module) bool {
 			term := m.instrs[m.values[term_val_id].index]
 			if term.op == .br && term.operands.len >= 3 {
 				cond_val := m.values[term.operands[0]]
-				if m.target.uses_native_ssa() && cond_val.kind == .instruction {
+				if m.target.uses_ssa_backend() && cond_val.kind == .instruction {
 					// Branch on the original boolean. A comparison with false
 					// only changes which successor is taken.
 					cmp := m.instrs[cond_val.index]
@@ -572,7 +577,7 @@ mut:
 // forwarding plus CSE make those conditions the same value. branch_fold then
 // turns the branch into a jump. Expects dominators for the current CFG.
 fn fold_dominated_branches(mut m ssa.Module) bool {
-	if !m.target.uses_native_ssa() {
+	if !m.target.uses_ssa_backend() {
 		return false
 	}
 	bool_t := m.type_store.get_int(1)

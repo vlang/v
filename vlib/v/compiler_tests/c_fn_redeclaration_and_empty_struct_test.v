@@ -1,11 +1,5 @@
 import os
-import v.tempname
-
-fn c_fn_redecl_fixture_dir(name string) !string {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root)!
-	return root
-}
+import v.compiler_tests.testdir
 
 fn write_c_fn_redecl_project(root string, files map[string]string) ! {
 	for relative_path, source in files {
@@ -16,7 +10,7 @@ fn write_c_fn_redecl_project(root string, files map[string]string) ! {
 }
 
 fn test_v_c_fn_redeclarations_and_empty_struct_defaults() {
-	root := c_fn_redecl_fixture_dir('c_fn_conflict')!
+	root := testdir.create('v_c_fn_conflict')!
 	defer { os.rmdir_all(root) or {} }
 	write_c_fn_redecl_project(root, {
 		'v.mod':       "Module { name: 'c_fn_conflict' }\n"
@@ -38,49 +32,41 @@ fn test_v_c_fn_redeclarations_and_empty_struct_defaults() {
 	// `fcntl` is not provided by the Windows CRT. Check its cast on Unix,
 	// and the portable C `abs` call on Windows without requiring a redundant cast.
 	portable_c_call := if os.user_os() == 'windows' {
-		'fn C.abs(value int) int\n\nfn main() {\n\targ := 0\n\t_ = C.abs(arg)\n}\n'
+		'fn C.abs(value int) int\n\nfn main() {\n\targ := 0\n\t_ = C.abs(arg)\n\tcheck_empty()\n}\n'
 	} else {
-		'fn C.fcntl(fd int, cmd int, arg int) int\n\nfn main() {\n\targ := 0\n\t_ = C.fcntl(-1, 0, arg)\n}\n'
+		'fn C.fcntl(fd int, cmd int, arg int) int\n\nfn main() {\n\targ := 0\n\t_ = C.fcntl(-1, 0, arg)\n\tcheck_empty()\n}\n'
 	}
 
-	compatible_root := c_fn_redecl_fixture_dir('c_fn_compatible')!
+	compatible_root := testdir.create('v_c_fn_compatible')!
 	defer { os.rmdir_all(compatible_root) or {} }
 	write_c_fn_redecl_project(compatible_root, {
 		'v.mod':       "Module { name: 'c_fn_compatible' }\n"
 		'moda/moda.v': 'module moda\n\nstruct C.Display {}\nstruct C.Widget {\n\tvalue int\n}\n\nfn C.compat_probe(value int, data byteptr, display voidptr, mut state uint) int\nfn C.local_make() &C.Widget\n\npub fn touch() {\n\tmut state := uint(0)\n\tC.compat_probe(0, unsafe { nil }, unsafe { nil }, mut state)\n}\n\npub fn value() int {\n\treturn C.local_make().value\n}\n'
 		'modb/modb.v': 'module modb\n\nstruct C.Display {}\nstruct C.Widget {\n\tvalue int\n}\n\ntype CInt = i32\n\nfn C.compat_probe(value CInt, data &u8, display &C.Display, state &uint) i32\nfn C.local_make() voidptr\n\npub fn touch() {\n\tmut state := uint(0)\n\tC.compat_probe(0, unsafe { nil }, unsafe { nil }, &state)\n}\n\npub fn make() voidptr {\n\treturn C.local_make()\n}\n'
 		'main.v':      'module main\n\nimport moda as _\nimport modb as _\nimport net as _\n\n' + portable_c_call
+		'empty.v':     'module main\n\nstruct Empty {}\n\n__global global_empty Empty\n\nfn make_empty() Empty {\n\treturn Empty{}\n}\n\nfn check_empty() {\n\t_ := make_empty()\n\t_ = global_empty\n}\n'
 	})!
 	compatible_out := os.join_path(compatible_root, 'v_c_fn_compatible_out')
 	compatible_result :=
-		os.exec([@VEXE, '-no-memory-limit', compatible_root, '-b', 'c', '-o', '${compatible_out}'])
+		os.exec([@VEXE, '-no-memory-limit', '-enable-globals', compatible_root, '-b', 'c', '-o',
+			compatible_out])
 	assert compatible_result.exit_code == 0, compatible_result.output
-	compatible_c := os.read_file(compatible_out + '.c')!
+	generated := os.read_file(compatible_out + '.c')!
 	if os.user_os() == 'windows' {
 		// C.abs(int) may emit abs(arg) without a cast; ignore math__abs helpers.
-		abs_calls := compatible_c.split_into_lines().filter(it.contains('abs(')
+		abs_calls := generated.split_into_lines().filter(it.contains('abs(')
 			&& it.contains('arg') && !it.contains('math__abs'))
 		assert abs_calls.len == 1, abs_calls.str()
 	} else {
-		fcntl_calls := compatible_c.split_into_lines().filter(it.contains('fcntl(-1'))
+		fcntl_calls := generated.split_into_lines().filter(it.contains('fcntl(-1'))
 		assert fcntl_calls.len == 1, fcntl_calls.str()
 		assert fcntl_calls[0].contains('(int)(arg)'), fcntl_calls[0]
 	}
 
-	empty_root := c_fn_redecl_fixture_dir('empty_struct_default')!
-	defer { os.rmdir_all(empty_root) or {} }
-	write_c_fn_redecl_project(empty_root, {
-		'main.v': 'struct Empty {}\n\n__global global_empty Empty\n\nfn make_empty() Empty {\n\treturn Empty{}\n}\n\nfn main() {\n\t_ := make_empty()\n\t_ = global_empty\n}\n'
-	})!
-	c_path := os.join_path(empty_root, 'main.c')
-	empty_result :=
-		os.exec([@VEXE, '-no-memory-limit', '-enable-globals', empty_root, '-b', 'c', '-o', c_path])
-	assert empty_result.exit_code == 0, empty_result.output
-	generated := os.read_file(c_path)!
 	assert !generated.contains('Empty){}'), generated
 	// An empty struct is zero-sized under GCC and Clang, where `{0}` would be an
 	// excess initializer; E_STRUCT expands to `0` only for the padded C compilers.
-	assert generated.contains('Empty){E_STRUCT}'), generated
+	assert generated.contains('(main__Empty){E_STRUCT}'), generated
 	// The file-scope global relies on C's zero-initialized static storage.
 	global_decls := generated.split_into_lines().filter(it.starts_with('main__Empty global_empty'))
 	assert global_decls == ['main__Empty global_empty;'], generated

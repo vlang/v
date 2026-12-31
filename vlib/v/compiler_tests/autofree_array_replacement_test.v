@@ -1,5 +1,4 @@
 // vtest ownership
-import arrays.parallel
 import os
 
 const autofree_array_replacement_source = r"@[has_globals]
@@ -406,18 +405,38 @@ fn (value &Resource) free() {
 struct Container {
  value Resource
 }
-fn main() {
+struct Wrapper {
+ value Resource
+}
+struct NestedContainer {
+ value Wrapper
+}
+fn direct_copy() {
  values := [Container{value: Resource{1}}]
  saved := values[0].value
  assert saved.id == 1
 }
+fn nested_copy() {
+ values := [NestedContainer{value: Wrapper{value: Resource{1}}}]
+ saved := values[0].value
+ assert saved.value.id == 1
+}
+fn main() {
+ direct_copy()
+ nested_copy()
+}
 "
 
+fn run_array_replacement_command(args []string) os.Result {
+	return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none', ...args])
+}
+
 fn run_array_replacement_commands(commands [][]string) []os.Result {
-	return parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			...args])
-	}, workers: 2)
+	mut jobs := []thread os.Result{cap: commands.len}
+	for command in commands {
+		jobs << spawn run_array_replacement_command(command)
+	}
+	return jobs.wait()
 }
 
 fn test_autofree_releases_replaced_array_elements() {
@@ -483,19 +502,14 @@ fn test_autofree_rejects_noncloneable_array_field_copy() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_array_field_rejection_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	nested := autofree_noncloneable_array_field_source.replace('struct Container {\n value Resource\n}',
-		'struct Wrapper {\n value Resource\n}\nstruct Container {\n value Wrapper\n}').replace('Container{value: Resource{1}}',
-		'Container{value: Wrapper{value: Resource{1}}}').replace('saved.id', 'saved.value.id')
-	mut commands := [][]string{}
-	for i, fixture in [autofree_noncloneable_array_field_source, nested] {
-		source := os.join_path(root, 'case_${i}.v')
-		os.write_file(source, fixture)!
-		commands << ['-o', os.join_path(root, 'program_${i}'), source]
-	}
-	for out in run_array_replacement_commands(commands) {
-		assert out.exit_code != 0, out.output
-		assert out.output.contains('cannot copy borrowed'), out.output
-		assert out.output.contains('has no compatible `clone()` method'), out.output
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_noncloneable_array_field_source)!
+	out := run_array_replacement_command(['-o', os.join_path(root, 'program'), source])
+	assert out.exit_code != 0, out.output
+	lines := out.output.split_into_lines()
+	for typ in ['Resource', 'Wrapper'] {
+		expected := 'cannot copy borrowed `${typ}` value'
+		assert lines.any(it.contains(expected) && it.contains('has no compatible `clone()` method')), 'missing diagnostic for ${typ}: ${out.output}'
 	}
 }
 

@@ -69,11 +69,16 @@ fn test_endpoint_allowlist() {
 	replay.check_endpoint('https://api.example.com:8443/v1/ask?x=1')!
 	replay.check_endpoint('https://API.EXAMPLE.COM:8443/v1')!
 	replay.check_endpoint('http://localhost:9000/health')!
+	replay.check_endpoint('http://localhost:9000/v1/../health')!
+	replay.check_endpoint('https://api.example.com:8443/v1/.well-known/a..b')!
 	replay.check_endpoint('https://[::1]:8443/v1/items')!
 	replay.check_endpoint('https://[::2]:8443/v1/items')!
 
 	for bad in [
 		'https://evil.example.com/v1/ask',
+		'https://api.example.com:8443/v1/../admin',
+		'https://api.example.com:8443/v1/%2e%2e/admin',
+		'https://api.example.com:8443/v1/./ask',
 		'https://api.example.com/v1/ask',
 		'https://api.example.com/v10/ask',
 		'http://api.example.com:8443/v1/ask',

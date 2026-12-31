@@ -275,23 +275,28 @@ fn main() {
 fn test_json_errors_of_a_malformed_source_file_are_valid_utf8() {
 	dir := write_project('malformed', {
 		'lone_byte.v': 'module main\n\nfn main() {\n\t\xff\n}\n'
-		'cut_off.v':   'module main\n\nfn main() {\n\tx\xe2\x82 := 2\n}\n'
+		'cut_off.v':   'module main\n\nfn truncated() {\n\tx\xe2\x82 := 2\n}\n'
 	})
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	for file in ['lone_byte.v', 'cut_off.v'] {
-		res := run_in(dir, ['-check', '-json-errors', file])
-		assert res.exit_code == 1, res.output
-		assert utf8.validate_str(res.output), res.output.bytes().hex()
-		assert res.output.contains('\\ufffd'), res.output
-		diagnostics := decode_diagnostics(res.output)
-		invalid := diagnostics.filter(it.message.starts_with('invalid character `'))
-		assert invalid.len == 1, res.output
-		assert invalid[0].file == file
-		assert invalid[0].line == 4
-		assert invalid[0].message.contains('\ufffd'), res.output
+	res := run_in(dir, ['-check', '-json-errors', '.'])
+	assert res.exit_code == 1, res.output
+	assert utf8.validate_str(res.output), res.output.bytes().hex()
+	lines := res.output.split_into_lines()
+	mut invalid_files := []string{}
+	for i, diagnostic in decode_diagnostics(res.output) {
+		if !diagnostic.message.starts_with('invalid character `') {
+			continue
+		}
+		assert lines[i].contains('\\ufffd'), lines[i]
+		assert diagnostic.message.contains('\ufffd'), lines[i]
+		assert diagnostic.severity == 'error', lines[i]
+		assert diagnostic.line == 4, lines[i]
+		invalid_files << diagnostic.file
 	}
+	invalid_files.sort()
+	assert invalid_files == ['cut_off.v', 'lone_byte.v'], res.output
 }
 
 // The severity is `error`, `warning` or `notice`; the label of the text form is kept
@@ -399,13 +404,13 @@ fn main() {
 // An argument of the program that `v run` starts is not a compiler option.
 fn test_json_errors_after_a_run_input_belongs_to_the_program() {
 	dir := write_project('run', {
-		'main.v': 'module main\n\nimport os\n\nfn main() {\n\tunused := 1\n\tprintln(os.args[1..])\n}\n'
+		'main.v': 'module main\n\nfn main() {\n\tunused := 1\n\tprintln(arguments()[1..])\n}\n'
 	})
 	defer {
 		os.rmdir_all(dir) or {}
 	}
 	res := run_in(dir, ['-nocolor', 'run', 'main.v', '-json-errors'])
 	assert res.exit_code == 0, res.output
-	assert res.output.contains('main.v:6:2: warning: unused variable: `unused`'), res.output
+	assert res.output.contains('main.v:4:2: warning: unused variable: `unused`'), res.output
 	assert res.output.contains("['-json-errors']"), res.output
 }

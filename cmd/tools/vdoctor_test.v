@@ -38,7 +38,7 @@ fn run_doctor_case(name string) ! {
 		path := os.join_path(doctor_fixture_dir, 'doctor_fixture.v')
 		os.write_file(path, source.replace('fn main() {', 'fn doctor_main() {') +
 			doctor_fixture_main + doctor_command_output_case + doctor_vlib_report_case +
-			doctor_fetch_case)!
+			doctor_fetch_case + doctor_environment_case)!
 		build := os.exec([@VEXE, '-o', tool, path])
 		if build.exit_code != 0 {
 			os.rm(tool) or {}
@@ -52,6 +52,13 @@ fn run_doctor_case(name string) ! {
 const doctor_fixture_main = '
 fn main() {
 	match os.args[1] {
+  "-NoProfile" {
+   assert os.args[2] == "-NonInteractive"
+   assert os.args[3] == "-Command"
+   if os.args[4].contains("Win32_Processor") { println("Sample CPU") }
+   else if os.args[4].contains("Win32_OperatingSystem") { println("Windows 11 26100 64-bit") }
+   else { exit(2) }
+  }
 		"success" {
 			println("test tool version")
 			println("second line")
@@ -63,6 +70,8 @@ fn main() {
 		"command_output" { check_doctor_command_output() }
 		"vlib_report" { check_doctor_vlib_report() }
 		"fetch" { check_doctor_fetch()! }
+		"linux_name" { check_doctor_linux_name()! }
+		"non_ascii" { check_doctor_non_ascii()! }
 		else { panic("unknown doctor fixture case") }
 	}
 }
@@ -85,7 +94,10 @@ fn check_doctor_command_output() {
 	assert doctor_command_is_unavailable(os.Result{exit_code: 127}, "linux")
 	assert doctor_command_is_unavailable(os.Result{exit_code: 1}, "windows")
 	mut app := App{}
-	assert app.cmd(command: [os.join_path(os.dir(os.executable()), "missing-doctor-test-tool.exe")]) == "N/A"
+	missing_wmic := os.join_path(os.dir(os.executable()), "missing-wmic.exe")
+ assert app.windows_info(missing_wmic, os.executable(), "cpu") == "Sample CPU"
+ assert app.windows_info(missing_wmic, os.executable(), "os") == "Windows 11 26100 64-bit"
+ assert app.cmd(command: [os.join_path(os.dir(os.executable()), "missing-doctor-test-tool.exe")]) == "N/A"
 	assert app.cmd(command: [os.executable(), "success"]) == "test tool version"
 	assert app.cmd(command: [os.executable(), "success"], line: 1) == "second line"
 	assert app.cmd(command: [os.executable(), "success"], line: -1).replace("\\r\\n", "\\n") == "test tool version\\nsecond line\\n"
@@ -203,4 +215,29 @@ fn test_doctor_fetch_reaches_git_through_timeout() {
 		os.unsetenv('DOCTOR_FETCH_TEST_DIR')
 	}
 	run_doctor_case('fetch')!
+}
+
+const doctor_environment_case = '
+fn check_doctor_linux_name() ! {
+	release := os.join_path(os.dir(os.executable()), "os-release")
+	os.write_file(release, "NAME=Fixture\\nPRETTY_NAME=\\\"Fixture Linux 1.0\\\"\\n")!
+	mut app := App{}
+	assert app.get_linux_os_name(release) == "Fixture Linux 1.0"
+}
+
+fn check_doctor_non_ascii() ! {
+	os.chdir(os.dir(os.executable()))!
+	os.mkdir_all("ascii")!
+	os.mkdir_all("jörg-é")!
+	assert diagnose_dir("ascii") == "OK"
+	assert diagnose_dir("jörg-é").contains("contains these non ASCII characters")
+}
+'
+
+fn test_doctor_linux_name_uses_os_release() {
+	run_doctor_case('linux_name')!
+}
+
+fn test_doctor_reports_non_ascii_latin_paths() {
+	run_doctor_case('non_ascii')!
 }

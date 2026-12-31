@@ -226,6 +226,10 @@ pub fn (v Vec3[T]) magnitude() T {
 	if v.x == 0 && v.y == 0 && v.z == 0 {
 		return T(0)
 	}
+	$if T is $float && T !is $alias {
+		scale, length := scaled_norm(f64(v.x), f64(v.y), f64(v.z), 0)
+		return T(scale * length)
+	}
 	return T(math.sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z)))
 }
 
@@ -284,22 +288,9 @@ pub fn (v Vec3[T]) eq_epsilon(u Vec3[T]) bool {
 	return v.eq_approx[T, T](u, T(vec_epsilon))
 }
 
-// eq_approx returns whether these vectors are approximately equal within `tolerance`.
+// eq_approx checks each component against an absolute or relative tolerance.
 pub fn (v Vec3[T]) eq_approx[T, U](u Vec3[T], tolerance U) bool {
-	diff_x := math.abs(v.x - u.x)
-	diff_y := math.abs(v.y - u.y)
-	diff_z := math.abs(v.z - u.z)
-	if diff_x <= tolerance && diff_y <= tolerance && diff_z <= tolerance {
-		return true
-	}
-
-	max_x := math.max(math.abs(v.x), math.abs(u.x))
-	max_y := math.max(math.abs(v.y), math.abs(u.y))
-	max_z := math.max(math.abs(v.z), math.abs(u.z))
-	if diff_x < max_x * tolerance && diff_y < max_y * tolerance && diff_z < max_z * tolerance {
-		return true
-	}
-	return false
+	return component_eq_approx[T, U](v.x, u.x, tolerance) && component_eq_approx[T, U](v.y, u.y, tolerance) && component_eq_approx[T, U](v.z, u.z, tolerance)
 }
 
 // is_approx_zero returns whether this vector is equal to zero within `tolerance`.
@@ -329,15 +320,13 @@ pub fn (v Vec3[T]) manhattan_distance(u Vec3[T]) f64 {
 	return math.abs(v.x - u.x) + math.abs(v.y - u.y) + math.abs(v.z - u.z)
 }
 
-// angle_between returns the angle in radians to the vector `u`.
+// angle_between returns the angle in radians to the vector `u`. Neither vector needs to be normalized.
+// The cosine is clamped to [-1, 1] to account for rounding near parallel and opposite directions.
 pub fn (v Vec3[T]) angle_between(u Vec3[T]) T {
-	$if T is f64 {
-		return math.acos(((v.x * u.x) + (v.y * u.y) + (v.z * u.z)) / math.sqrt((v.x * v.x) +
-			(v.y * v.y) + (v.z * v.z)) * math.sqrt((u.x * u.x) + (u.y * u.y) + (u.z * u.z)))
-	} $else {
-		return T(math.acos(f64((v.x * u.x) + (v.y * u.y) + (v.z * u.z)) / math.sqrt(f64(v.x * v.x) + (v.y * v.y) + (v.z * v.z)) * math.sqrt(f64(u.x * u.x) + (u.y * u.y) +
-			(u.z * u.z))))
-	}
+	dot := f64(v.x * u.x + v.y * u.y + v.z * u.z)
+	v_len := math.sqrt(f64(v.x * v.x) + v.y * v.y + v.z * v.z)
+	u_len := math.sqrt(f64(u.x * u.x) + u.y * u.y + u.z * u.z)
+	return T(math.acos(math.clamp(dot / v_len / u_len, -1.0, 1.0)))
 }
 
 // abs sets `x`, `y` and `z` field values to their absolute values.
@@ -393,6 +382,17 @@ pub fn (v Vec3[T]) inv() Vec3[T] {
 // normalize normalizes the vector.
 @[inline]
 pub fn (v Vec3[T]) normalize() Vec3[T] {
+	$if T is $float && T !is $alias {
+		scale, length := scaled_norm(f64(v.x), f64(v.y), f64(v.z), 0)
+		if length == 0 {
+			return Vec3[T]{}
+		}
+		return Vec3[T]{
+			x: T(f64(v.x) / scale / length)
+			y: T(f64(v.y) / scale / length)
+			z: T(f64(v.z) / scale / length)
+		}
+	}
 	m := v.magnitude()
 	if m == 0 {
 		return vec3[T](0, 0, 0)

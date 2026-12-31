@@ -5,7 +5,7 @@ module graphql
 // This implements the GraphQL spec's BlockStringValue() static algorithm.
 fn dedent_block_string_lines(lines []string) []string {
 	mut common_indent := max_i64
-	mut first_non_empty_line := 0
+	mut first_non_empty_line := -1
 	mut last_non_empty_line := -1
 
 	for i := 0; i < lines.len; i++ {
@@ -16,7 +16,7 @@ fn dedent_block_string_lines(lines []string) []string {
 			continue // skip empty lines
 		}
 
-		if first_non_empty_line == 0 {
+		if first_non_empty_line == -1 {
 			first_non_empty_line = i
 		}
 
@@ -27,23 +27,21 @@ fn dedent_block_string_lines(lines []string) []string {
 		}
 	}
 
-	new_lines := lines.map(fn [lines, common_indent] (line string) string {
-		if lines.index(line) == 0 {
-			return line
+	if first_non_empty_line == -1 {
+		return []
+	}
+	mut result := []string{cap: last_non_empty_line - first_non_empty_line + 1}
+	for i in first_non_empty_line .. last_non_empty_line + 1 {
+		line := lines[i]
+		if i == 0 {
+			result << line
+		} else if common_indent >= line.len {
+			result << ''
 		} else {
-			// EDGE case: sometimes commonIndent can be greater than the bounds here. IN JS if you
-			// call string.slice(number_greater_than_list_len) it will return an empty string but
-			// not in Vlang (index out of bounds)
-			if common_indent >= line.len {
-				return ''
-			}
-			return line[common_indent..]
+			result << line[common_indent..]
 		}
-	})
-
-	// println(new_lines)
-
-	return new_lines[first_non_empty_line..last_non_empty_line + 1]
+	}
+	return result
 }
 
 // Helper function to find leading whitespace in a string.
@@ -56,7 +54,7 @@ fn leading_whitespace(str string) int {
 	return counter
 }
 
-// Check if a string is printable as a block string.
+// is_printable_as_block_string checks if a string is printable as a block string.
 pub fn is_printable_as_block_string(value string) bool {
 	if value == '' {
 		return true // empty string is printable
@@ -85,10 +83,10 @@ pub fn is_printable_as_block_string(value string) bool {
 				has_indent = false
 			}
 			9, 32 {
-				has_indent = is_empty_line
+				has_indent = has_indent || is_empty_line
 			}
 			else {
-				has_common_indent = has_indent
+				has_common_indent = has_common_indent && has_indent
 				is_empty_line = false
 			}
 		}
@@ -110,7 +108,7 @@ pub:
 	minimize bool
 }
 
-// Print a block string in the indented block form by adding a leading and trailing blank line.
+// print_block_string prints a block string in the indented block form by adding a leading and trailing blank line.
 // However, if a block string starts with whitespace and is a single-line, adding a leading blank line would strip that whitespace.
 pub fn print_block_string(value string, options ?BlockStringOptions) ?string {
 	escaped_value := value.replace('"""', '\\"""')
@@ -119,11 +117,8 @@ pub fn print_block_string(value string, options ?BlockStringOptions) ?string {
 	// Expand a block string's raw value into independent lines.
 	is_single_line := lines.len == 1
 
-	// If common indentation is found we can fix some of those cases by adding leading new line
-	force_leading_new_line := lines.len > 1 && lines[0..].all(it.len == 0 || is_white_space(it[0]))
-	// lines[1..] |line| {
-	//     len(line) == 0 or is_white_space(line[0] as int)
-	// }
+	// Keep the first line in the indentation calculation when the rest are indented.
+	force_leading_new_line := lines.len > 1 && lines[1..].all(it.len == 0 || is_white_space(it[0]))
 
 	//     // Trailing triple quotes just look confusing but doesn't force trailing new line
 	has_trailing_triple_quotes := escaped_value.ends_with('\\"""')

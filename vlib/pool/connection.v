@@ -108,7 +108,7 @@ pub fn new_connection_pool(conn_factory fn () !&ConnectionPoolable, config Conne
 
 	// Initialize minimum idle connections
 	for _ in 0 .. config.min_idle_conns {
-		conn := p.create_conn_with_retry() or {
+		conn := p.create_conn_with_retry(none) or {
 			// Cleanup if initialization fails
 			p.all_conns_mutex.lock()
 			for _, mut wrapper in p.all_conns {
@@ -138,7 +138,7 @@ pub fn new_connection_pool(conn_factory fn () !&ConnectionPoolable, config Conne
 }
 
 // create_conn_with_retry creates a connection with exponential backoff retries
-fn (mut p ConnectionPool) create_conn_with_retry() !&ConnectionPoolable {
+fn (mut p ConnectionPool) create_conn_with_retry(deadline ?time.Time) !&ConnectionPoolable {
 	// Get current configuration
 	p.config_mutex.rlock()
 	max_attempts := p.config.max_retry_attempts
@@ -146,8 +146,16 @@ fn (mut p ConnectionPool) create_conn_with_retry() !&ConnectionPoolable {
 	max_delay := p.config.max_retry_delay
 	p.config_mutex.runlock()
 
-	// Serialize connection creation
-	p.create_mutex.lock()
+	// Background maintenance has no acquisition deadline.
+	if until := deadline {
+		for !p.create_mutex.try_lock() {
+			left := until - time.utc()
+			if left <= 0 { return error('Connection acquisition timeout') }
+			time.sleep(if left < time.millisecond { left } else { time.millisecond })
+		}
+	} else {
+		p.create_mutex.lock()
+	}
 	defer {
 		p.create_mutex.unlock()
 	}
@@ -159,6 +167,9 @@ fn (mut p ConnectionPool) create_conn_with_retry() !&ConnectionPoolable {
 	}
 
 	for {
+		if until := deadline {
+			if time.utc() >= until { return error('Connection acquisition timeout') }
+		}
 		mut conn := p.conn_factory() or {
 			// Handle creation error with exponential backoff
 			if attempt >= max_attempts {
@@ -171,9 +182,14 @@ fn (mut p ConnectionPool) create_conn_with_retry() !&ConnectionPoolable {
 				delay = max_delay
 			}
 
+			p.creation_errors.add(1)
+			if until := deadline {
+				left := until - time.utc()
+				if left <= 0 { return error('Connection acquisition timeout') }
+				if delay > left { delay = left }
+			}
 			time.sleep(delay)
 			attempt++
-			p.creation_errors.add(1)
 			continue
 		}
 
@@ -238,7 +254,9 @@ fn (mut p ConnectionPool) try_send_eviction(priority EvictionPriority) {
 
 // get acquires a connection from the pool with timeout
 pub fn (mut p ConnectionPool) get() !&ConnectionPoolable {
-	start_time := time.utc()
+	p.config_mutex.rlock()
+	deadline := time.utc().add(p.config.get_timeout)
+	p.config_mutex.runlock()
 	for {
 		// Check if pool is closed
 		if p.is_closed.load() {
@@ -254,7 +272,7 @@ pub fn (mut p ConnectionPool) get() !&ConnectionPoolable {
 		// Check if new connection can be created
 		can_create := p.can_create()
 		if can_create {
-			mut new_conn := p.create_conn_with_retry()!
+			mut new_conn := p.create_conn_with_retry(deadline)!
 
 			// Final check before adding to pool
 			if p.is_closed.load() {
@@ -293,15 +311,10 @@ pub fn (mut p ConnectionPool) get() !&ConnectionPoolable {
 			return conn
 		}
 
-		// Calculate remaining time for connection acquisition
-		p.config_mutex.rlock()
-		timeout := p.config.get_timeout
-		p.config_mutex.runlock()
-		elapsed := time.utc() - start_time
-		if elapsed > timeout {
+		remaining := deadline - time.utc()
+		if remaining <= 0 {
 			return error('Connection acquisition timeout')
 		}
-		remaining := timeout - elapsed
 
 		// Set up notification channel
 		notify_chan := chan bool{cap: 1}
@@ -629,7 +642,7 @@ fn (mut p ConnectionPool) prune_connections() {
 	mut new_conns := []&ConnectionPoolable{}
 	if to_create > 0 {
 		for _ in 0 .. to_create {
-			if new_conn := p.create_conn_with_retry() {
+			if new_conn := p.create_conn_with_retry(none) {
 				new_conns << new_conn
 			}
 		}

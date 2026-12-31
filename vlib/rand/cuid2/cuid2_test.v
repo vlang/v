@@ -77,3 +77,13 @@ fn test_default_cuid2_prng_is_not_time_seeded() {
 
 	assert first != second, 'default cuid2 generator must not follow rand.seed()'
 }
+
+fn test_environment_fingerprint_uses_only_names() {
+	mut env := {
+		'FIRST':  'alpha=beta'
+		'SECOND': 'gamma'
+	}
+	assert get_environment_key_string(env) == 'FIRSTSECOND'
+	env['FIRST'] = 'changed'
+	assert get_environment_key_string(env) == 'FIRSTSECOND'
+}

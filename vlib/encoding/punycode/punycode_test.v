@@ -200,3 +200,14 @@ fn test_decode_rejects_out_of_range_code_point() {
 		assert false, 'should reject a code point above U+10FFFF'
 	}
 }
+
+fn test_decode_rejects_leading_delimiter() {
+	// With no literal part before it, `-` is read as a digit, which it is not.
+	for input in ['-', '-tda'] {
+		if _ := punycode.decode(input) {
+			assert false, 'should reject ${input}'
+		}
+	}
+	// Here the first `-` is the literal part, and the second one ends it.
+	assert punycode.decode('--')! == '-'
+}

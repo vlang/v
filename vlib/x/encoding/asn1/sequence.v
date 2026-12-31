@@ -26,8 +26,8 @@ const default_sequence_size 	= 64 // default size
 // in DER encoded of SEQUENCE or SET, never encode a default value.
 pub struct Sequence {
 mut:
-	//	maximal size of this sequence fields
-	size int = default_sequence_size
+	size           int = default_sequence_size
+	has_size_limit bool
 	// fields is the elements of the sequence
 	fields []Element
 }
@@ -163,7 +163,8 @@ fn Sequence.from_bytes(bytes []u8, nesting_depth int) !Sequence {
 	return seq
 }
 
-// set_size sets maximal size of this sequence fields.
+// set_size sets a maximum field count between 1 and 256. It rejects limits
+// below the current field count without changing the previous limit.
 pub fn (mut seq Sequence) set_size(size int) ! {
 	if size <= 0 {
 		return error('provides with correct limit')
@@ -171,11 +172,14 @@ pub fn (mut seq Sequence) set_size(size int) ! {
 	if size > max_sequence_size {
 		return error('Provided limit was exceed current one')
 	}
+	if size < seq.fields.len {
+		return error('Sequence size limit is below the current field count')
+	}
 	seq.size = size
+	seq.has_size_limit = true
 }
 
-// add_element adds an element el into Sequence fields.
-// By default its allows adding element with the same tag.
+// add_element accepts repeated tags and respects the field limit configured by set_size.
 pub fn (mut seq Sequence) add_element(el Element) ! {
 	seq.relaxed_add_element(el, true)!
 }
@@ -184,7 +188,9 @@ pub fn (mut seq Sequence) add_element(el Element) ! {
 // Its does not allow adding element when is already the same tag in the fields.
 // but, some exception when you set relaxed to true
 fn (mut seq Sequence) relaxed_add_element(el Element, relaxed bool) ! {
-	// todo: check against size
+	if seq.has_size_limit && seq.fields.len >= seq.size {
+		return error('Sequence size limit reached')
+	}
 	if seq.fields.len == 0 {
 		// just adds it then return
 		seq.fields << el
@@ -214,9 +220,9 @@ pub fn (seq Sequence) is_sequence_of[T]() bool {
 	return seq.fields.all(it is T)
 }
 
-// into_sequence_of[T] turns this sequence into SequenceOf[T] element.
+// into_sequence_of converts the sequence if every element has type T.
 pub fn (seq Sequence) into_sequence_of[T]() !SequenceOf[T] {
-	if seq.is_sequence_of[T]() {
+	if !seq.is_sequence_of[T]() {
 		return error('This sequence is not SequenceOf[T]')
 	}
 	mut sqof := SequenceOf[T]{}

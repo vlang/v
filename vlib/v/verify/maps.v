@@ -200,6 +200,9 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 	if g.a.child_node(node, 1).kind == .array_literal {
 		return g.literal_membership(node, mut state)
 	}
+	if items := g.searchable_records(g.a.child_node(node, 1), g.a.child(node, 0), state) {
+		return g.search_records(node, items, g.a.child(node, 0), 'contains', mut state)
+	}
 	// Membership in an unmodeled map or array is a fresh Boolean; the key is
 	// still checked.
 	if owner := g.opaque_operand(g.a.child(node, 1), state) {
@@ -606,14 +609,129 @@ fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle_id f
 	return g.define(result, .integer)
 }
 
+fn (g &Generator) searchable_records(owner &flat.Node, key flat.NodeId, state State) ?RecordArray {
+	records := g.local_records(owner, state)?
+	if !g.stable_record_operand(key, state) { return none }
+	return records
+}
+
+// Named arrays compare the element on the left. Membership visits every
+// element, while index and last_index bypass comparisons after a match.
+fn (mut g Generator) search_records(node &flat.Node, records RecordArray, key flat.NodeId, method string, mut state State) !Value {
+	items := records.items
+	record := items[0].record_name
+	target := '${record}.=='
+	writes := g.memory_writes
+	needle := g.forgotten_value(key, mut state)!
+	overloaded := target in g.signatures
+	mut known := writes == g.memory_writes && needle.typ == .record
+		&& needle.record_name == record && needle.interface_name == ''
+	fields := if overloaded {
+		known = known && g.can_inline_equality(record) && g.inline_steps_left >= items.len
+		[]RecordLeaf{}
+	} else {
+		g.comparison_fields(record, '', 0) or {
+			known = false
+			[]RecordLeaf{}
+		}
+	}
+	if !known || !g.can_compare_fields(fields, items.len) {
+		g.unseen_effect(node, true, mut state)!
+		return g.fresh_scalar(g.source_text(node), if method == 'contains' {
+			Scalar.boolean
+		} else {
+			Scalar.integer
+		})
+	}
+	mut matched := 'false'
+	mut result := '(bvnot (_ bv0 ${g.word_bits}))'
+	for offset in 0 .. items.len {
+		i := if method == 'last_index' { items.len - 1 - offset } else { offset }
+		// For a symbolic slice, a source index below the start wraps to
+		// a large unsigned position. Compare only elements in the slice.
+		position := if records.start == '' {
+			'(_ bv${i} ${g.word_bits})'
+		} else {
+			'(bvsub (_ bv${i} ${g.word_bits}) ${records.start})'
+		}
+		inside := if records.start == '' { 'true' } else { '(bvult ${position} ${records.length})' }
+		active := if method == 'contains' { inside } else { g.path_and(inside, negate(matched)) }
+		before := state.path
+		state.path = g.path_and(before, active)
+		same := if overloaded {
+			g.inline_operator(g.functions[target], .eq, items[i], needle, mut state)!
+		} else {
+			g.compare_fields(node, .eq, items[i], needle, fields, mut state)!
+		}
+		state.path = g.path_or(g.path_and(before, negate(active)), state.path)
+		hit := g.path_and(active, same.term)
+		if method != 'contains' {
+			result = g.define('(ite ${hit} ${position} ${result})', .integer).term
+		}
+		matched = g.path_or(matched, hit)
+	}
+	if method == 'contains' { return Value{ typ: .boolean, term: matched } }
+	return Value{ typ: .integer, term: result }
+}
+
+// Struct literals can have effectful defaults. Allow explicit construction
+// here and check for unseen writes during evaluation as well.
+fn (g &Generator) stable_record_operand(id flat.NodeId, state State) bool {
+	node := g.a.node(id)
+	if node.kind in [.struct_init, .assoc, .field_init, .paren]
+		|| (node.kind == .postfix && node.op == .not && node.children_count == 1
+			&& g.a.child_node(node, 0).kind == .array_literal) {
+		return g.a.children_of(node).all(g.stable_record_operand(it, state))
+	}
+	return !g.search_key_can_change(id, state)
+}
+
+fn (mut g Generator) record_literal_membership(node &flat.Node, needle Value, mut state State) !Value {
+	entry := state.path
+	mut matched := 'false'
+	for id in g.a.children_of(g.a.child_node(node, 1)) {
+		if !g.stable_record_operand(id, state) {
+			return g.failure(node, 'struct membership with effectful elements is unsupported')
+		}
+		// Lowering can hoist struct temporaries ahead of the entire chain.
+		// Check every initializer on entry, even after a guaranteed match.
+		mut item := State{ bindings: state.bindings.clone(), path: entry }
+		writes := g.memory_writes
+		element := g.expression(id, mut item)!
+		if writes != g.memory_writes || element.typ != .record || element.record_name != needle.record_name
+			|| element.interface_name != '' {
+			return g.failure(node, 'expected a side-effect-free element of the same struct type')
+		}
+		// Only the comparison is guaranteed to short-circuit. Keep facts
+		// about this element conditional on reaching its comparison.
+		item.path = g.path_and(item.path, g.path_and(state.path, negate(matched)))
+		// A checked overload can contain a panic. Only unseen effects
+		// would make it unsafe to discard the temporary bindings.
+		effects := g.memory_effects
+		equal := g.binary(node, .eq, needle, element, mut item)!
+		if effects != g.memory_effects {
+			return g.failure(node, 'struct membership requires a side-effect-free comparison')
+		}
+		state.path = g.path_and(state.path, g.path_or(matched, item.path))
+		matched = g.path_or(matched, equal.term)
+	}
+	return Value{ typ: .boolean, term: matched }
+}
+
 // literal_membership translates `x in [a, b, c]` as `x == a || x == b || x == c`.
-// Like `||`, V stops at the first match, so an element is only evaluated when
-// no earlier one matched. An enum shorthand such as `.ok` takes `x`'s enum.
+// An enum shorthand such as `.ok` takes `x`'s enum.
 fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value {
 	needle_id := g.a.child(node, 0)
 	active := g.can_change(needle_id)
 	before := g.order_mark(active, state)
+	writes := g.memory_writes
 	needle := g.expression(needle_id, mut state)!
+	if needle.typ == .record {
+		if needle.interface_name != '' || writes != g.memory_writes || !g.stable_record_operand(needle_id, state) {
+			return g.failure(node, 'expected a side-effect-free struct value for membership')
+		}
+		return g.record_literal_membership(node, needle, mut state)
+	}
 	if active {
 		effects := g.effects_since(before, state)
 		for id in g.a.children_of(g.a.child_node(node, 1)) { g.check_order(id, effects, state)! }

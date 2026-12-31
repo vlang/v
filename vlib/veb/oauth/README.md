@@ -15,6 +15,7 @@ for an access token.
   `ctx.state` is empty. Token responses are never logged.
 - `Request{client_id, client_secret, code, state}` describes an incoming
   callback request.
+- Both formats send `grant_type=authorization_code` and the configured `redirect_uri`.
 - `TokenPostType` selects whether the token request is sent as `.form`
   (the default) or `.json`.
 

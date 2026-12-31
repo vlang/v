@@ -37,15 +37,21 @@ fn test_c_sigaction_builds_and_matches_the_libc_layout() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, sigaction_program)!
-	binary := os.join_path(root, 'program')
-	for flags in [[]string{}, ['-parallel-cc'], ['-cc', 'cc'], ['-cc', 'cc', '-parallel-cc']] {
-		mut args := flags.clone()
-		args << ['-o', binary, source]
-		built := cmdexec.run(@VEXE, args)
-		assert built.exit_code == 0, '${flags}: ${built.output}'
-		run := cmdexec.run(binary, []string{})
-		assert run.exit_code == 0, '${flags}: ${run.output}'
-		assert run.output.trim_space() == 'sigaction ok', '${flags}'
-		os.rm(binary) or {}
+	// Pair a regular build with a parallel C build for each compiler.
+	for i, compiler in [[]string{}, ['-cc', 'cc']] {
+		modes := [compiler, [...compiler, '-parallel-cc']]
+		base := os.join_path(root, 'program_${i}')
+		binaries := [base, base + '_parallel']
+		mut builds := []thread os.Result{}
+		for j, flags in modes {
+			builds << spawn cmdexec.run(@VEXE, [...flags, '-o', binaries[j], source])
+		}
+		for j, built in builds.wait() {
+			flags := modes[j]
+			assert built.exit_code == 0, '${flags}: ${built.output}'
+			run := cmdexec.run(binaries[j], []string{})
+			assert run.exit_code == 0, '${flags}: ${run.output}'
+			assert run.output.trim_space() == 'sigaction ok', '${flags}'
+		}
 	}
 }

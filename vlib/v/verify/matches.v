@@ -315,17 +315,21 @@ fn (mut g Generator) match_arm(arm MatchArm, wants_value bool, mut state State) 
 	if wants_value {
 		value = g.value_statements(g.a.node(arm.node), arm.body, mut state)!
 		// A loop consumes the array directly, so join its arms like an if expression.
-		iterable := value.typ == .array && arm.node in g.loop_match_arms
-		if value.typ == .array && !iterable && value.interface_name == '' && !g.in_contract
+		mut keep_array := value.typ == .array && arm.node in g.loop_match_arms
+		if value.typ == .array && !keep_array && value.interface_name == '' && !g.in_contract
 			&& g.constant_stack.len == 0 {
 			g.escape_value(value, state)
-			value = Value{
-				typ:       .opaque
-				type_name: value.type_name
+			// The outer length is modeled even though individual rows are opaque.
+			keep_array = g.is_dynamic_row_array(value)
+			if !keep_array {
+				value = Value{
+					typ:       .opaque
+					type_name: value.type_name
+				}
 			}
 		}
 		leaves := value.typ == .void && state.path == 'false'
-		if !leaves && ((value.typ == .array && !iterable)
+		if !leaves && ((value.typ == .array && !keep_array)
 			|| value.typ in [.dictionary, .channel, .worker, .reference, .void]
 			|| value.interface_name != '') {
 			return g.failure(g.a.node(arm.node), 'match arms must give a scalar, a string or a struct')

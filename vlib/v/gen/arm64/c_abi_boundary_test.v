@@ -27,6 +27,37 @@ fn c_extern_fn(mut m ssa.Module, name string, ret ssa.TypeID) int {
 	return id
 }
 
+fn test_live_patch_binds_only_host_wrappers() {
+	mut m := ssa.Module.new()
+	caller := m.new_function('caller', ssa.TypeID(0))
+	entry := m.add_block(caller, 'entry')
+	for name in ['macro_fn', 'inline_fn', 'ordinary', 'variadic', 'uncalled'] {
+		id := c_extern_fn(mut m, name, ssa.TypeID(0))
+		m.funcs[id].is_variadic = name == 'variadic'
+		if name != 'uncalled' {
+			callee := m.add_value(.func_ref, ssa.TypeID(0), name, id)
+			m.add_instr(.call, entry, 0, [callee])
+		}
+	}
+	m.add_instr(.ret, entry, 0, [])
+	mut g := Gen.new(m)
+	kinds := {
+		'macro_fn':  CFunctionKind.macro
+		'inline_fn': CFunctionKind.internal
+		'variadic':  CFunctionKind.internal
+		'uncalled':  CFunctionKind.macro
+	}
+	g.bind_live_wrappers(kinds)
+	patch := g.m.c_extern_symbols.clone()
+	assert patch == {
+		'macro_fn':  '__v_cfn_macro_fn'
+		'inline_fn': '__v_cfn_inline_fn'
+	}
+	g.m.c_extern_symbols.clear()
+	g.c_function_wrappers(kinds)
+	assert g.m.c_extern_symbols == patch
+}
+
 fn test_c_wrapper_keeps_probed_layout_of_struct_result() {
 	mut m := ssa.Module.new()
 	big := big_struct_type(mut m)

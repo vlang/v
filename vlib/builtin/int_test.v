@@ -158,6 +158,9 @@ fn test_hex() {
 	// assert i8(12).hex() == '0c'
 	// assert i16(32767).hex() == '7fff'
 	assert int(2147483647).hex() == '7fffffff'
+	$if new_int ?&& x64 {
+		assert int(0x1_0000_0002).hex() == '100000002'
+	}
 	assert i64(9223372036854775807).hex() == '7fffffffffffffff'
 }
 

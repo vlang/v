@@ -152,7 +152,7 @@ pub fn (_ ResponseContentEncodingLayerLimitError) code() int {
 
 // parse_response_with_options leaves content encodings intact for a reverse proxy.
 fn parse_response_with_options(resp string, opts ResponseParseOptions) !Response {
-	version, status_code, status_msg := parse_status_line(resp.all_before('\r\n'))!
+	version, status_code, status_msg := parse_status_line(resp.all_before('\n').trim_right('\r'))!
 	// Build resp header map and separate the body
 	start_idx, end_idx := find_headers_range(resp)!
 	header := parse_headers(resp.substr(start_idx, end_idx))!
@@ -402,7 +402,13 @@ fn parse_status_line(line string) !(string, int, string) {
 	if data.len < 2 {
 		return error('expected at least 2 tokens, but found: ${data.len}')
 	}
-	version := data[0].substr(5, data[0].len)
+	// curl prints HTTP/2 and HTTP/3 without a minor version.
+	raw_version := data[0].substr(5, data[0].len)
+	version := match raw_version {
+		'2' { '2.0' }
+		'3' { '3.0' }
+		else { raw_version }
+	}
 	// validate version is 1*DIGIT "." 1*DIGIT
 	digits := version.split_nth('.', 3)
 	if digits.len != 2 {

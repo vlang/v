@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // extern_cb_write_source mirrors the mbedtls shape that broke: `mbedtls_net_send`
 // is handed to `mbedtls_ssl_set_bio`, whose callback slot takes a
@@ -73,8 +73,7 @@ fn main() {
 }
 
 fn test_c_extern_fn_callback_arg_is_not_cast() {
-	root := os.join_path(os.vtmp_dir(), 'v_extern_callback_arg_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_extern_callback_arg')!
 	defer { os.rmdir_all(root) or {} }
 	src := extern_cb_write_source(root)
 	mut exe := src + '.out'

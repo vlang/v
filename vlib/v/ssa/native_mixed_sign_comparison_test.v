@@ -193,7 +193,7 @@ fn run_native_comparisons(name string, sources []string) []string {
 		paths << path
 		os.write_file('${path}.v', source) or { panic(err) }
 	}
-	// The outer VFLAGS must not reach this build: -prod refuses the program with i64(0xffff_ffff_ffff_ffff).
+	// Keep the generated program independent of the outer VFLAGS.
 	mut builds := []thread os.Result{}
 	for path in paths {
 		builds << spawn os.exec(['env', 'VFLAGS=', compiler, '-b', backend, '-nocache', '-o', path,
@@ -291,7 +291,7 @@ fn test_native_comparison_with_a_literal_above_i64_converts_as_c_does() {
 	}
 	program := "module main
 
-const minus_one = i64(0xffff_ffff_ffff_ffff)
+const minus_one = i64(u64(0xffff_ffff_ffff_ffff))
 const five = 5
 const translated = TRANSLATED
 
@@ -317,9 +317,9 @@ fn run(wide i64, half i32, narrow i8, n int, u u32) {
 	check('> wide', 18446744073709551615 > wide, positive)
 	check('wide < edge', wide < 0x8000_0000_0000_0000, positive)
 	check('wide < i64 max', wide < 0x7fff_ffff_ffff_ffff, true)
-	check('wide < cast', wide < i64(0xffff_ffff_ffff_ffff), false)
+	check('wide < cast', wide < i64(u64(0xffff_ffff_ffff_ffff)), false)
 	check('wide < constant', wide < minus_one, false)
-	check('u > cast', u > i64(0xffff_ffff_ffff_ffff), true)
+	check('u > cast', u > i64(u64(0xffff_ffff_ffff_ffff)), true)
 	check('constant < u', minus_one < u, true)
 	check('minus one < difference', i64(-1) < u - five, true)
 	check('difference > minus one', u - five > i64(-1), true)

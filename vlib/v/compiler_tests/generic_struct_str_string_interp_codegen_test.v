@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn generic_struct_str_write_project(root string, main_source string) string {
 	os.mkdir_all(os.join_path(root, 'gr')) or { panic(err) }
@@ -141,18 +141,29 @@ pub fn (holder Box[T]) str() string {
 	return os.join_path(root, 'main.v')
 }
 
-fn generic_struct_str_run_project(name string, main_source string) (os.Result, string) {
-	root := os.join_path(os.vtmp_dir(), 'v_generic_struct_str_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	main_path := generic_struct_str_write_project(root, main_source)
-	out := os.join_path(root, 'app')
-	compile := os.exec([@VEXE, main_path, '-b', 'c', '-o', out])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
+const generic_struct_str_root = testdir.create('v_generic_struct_str') or { panic(err) }
 
+fn testsuite_end() {
+	os.rmdir_all(generic_struct_str_root) or {}
+}
+
+struct GenericStrProject {
+	name   string
+	source string
+}
+
+// Build on first use so each case can run alone or reuse its project's executable.
+fn (project GenericStrProject) run(name string) (os.Result, string) {
+	root := os.join_path(generic_struct_str_root, project.name)
+	out := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(out) {
+		main_path := generic_struct_str_write_project(root, project.source)
+		compile := os.exec([@VEXE, main_path, '-b', 'c', '-o', out])
+		assert compile.exit_code == 0, compile.output
+		assert !compile.output.contains('C compilation failed'), compile.output
+	}
 	generated := os.read_file(out + '.c') or { panic(err) }
-	run := os.exec([out])
+	run := os.exec([out, name])
 	return run, generated
 }
 
@@ -175,12 +186,17 @@ fn generic_struct_str_c_fn(generated string, prefix string) string {
 	return ''
 }
 
-fn test_generic_inner_nested_array_str_uses_array_iterator() {
-	run, generated := generic_struct_str_run_project('nested_array', 'module main
+// Outer must reach Inner.str without a direct Inner call. Keep the integer Box
+// iterator out of the direct project, which checks that no such iterator is emitted.
+const direct_project = GenericStrProject{
+	name:   'direct'
+	source: 'module main
 
 import gr
 
-fn main() {
+type Pair = [2]string
+
+fn nested_array() {
 	mut inner := gr.Inner[[]string]{}
 	inner.push([\'A\', \'B\'])
 	inner.push([\'C\'])
@@ -191,47 +207,49 @@ fn main() {
 	assert interpolated == "value inner=[[\'A\', \'B\'], [\'C\']]"
 	println(array_str)
 }
-')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == "[['A', 'B'], ['C']]"
 
-	assert generated.contains('gr__Inner_Array_string__str'), generated
-	assert generated.contains('Array __arr_str_it_'), generated
-	assert !generated.contains('i64 __arr_str_it_'), generated
-	assert !generated.contains('Inner_T__str'), generated
-}
-
-fn test_generic_struct_str_preserves_module_array_string_specialization() {
-	run, generated := generic_struct_str_run_project('array_string_collision', "module main
-
-import gr
-
-fn main() {
+fn array_string_collision() {
 	holder := gr.CollisionBox[gr.Array_string]{
 		items: [gr.Array_string{
-			value: 'guard'
+			value: \'guard\'
 		}]
 	}
 	collision := holder.str()
-	assert collision == '[gr.Array_string{}]'
+	assert collision == \'[gr.Array_string{}]\'
 	println(collision)
 }
-")
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '[gr.Array_string{}]'
 
-	assert generated.contains('gr__CollisionBox_gr__Array_string__str'), generated
-	assert generated.contains('gr__Array_string __arr_str_it_'), generated
-	assert !generated.contains('gr__CollisionBox_Array_string__str'), generated
+fn fixed_array_suffix() {
+	first := [\'A\', \'B\']!
+	second := [\'C\', \'D\']!
+	mut holder := gr.FixedBox[Pair]{}
+	holder.push(first)
+	holder.push(second)
+	text := holder.str()
+	assert text == "[[\'A\', \'B\'], [\'C\', \'D\']]"
+	println(text)
 }
 
-fn test_generic_struct_str_keeps_same_short_generic_bases_separate() {
-	run, generated := generic_struct_str_run_project('short_base_collision', 'module main
+fn main() {
+	match arguments()[1] {
+		"nested_array" { nested_array() }
+		"array_string_collision" { array_string_collision() }
+		"fixed_array_suffix" { fixed_array_suffix() }
+		else { panic("unknown generic str case") }
+	}
+}
+'
+}
+
+const wrapped_project = GenericStrProject{
+	name:   'wrapped'
+	source: 'module main
 
 import a
 import b
+import gr
 
-fn main() {
+fn short_base_collision() {
 	left := a.Box[[]string]{
 		items: [[\'A\'], [\'B\', \'C\']]
 	}
@@ -244,7 +262,64 @@ fn main() {
 	assert right_text == "[1, 2]"
 	println(left_text + "|" + right_text)
 }
-')
+
+fn embedded_default_init() {
+	mut outer := gr.Outer[[]string]{}
+	outer.push([\'A\', \'B\'])
+	outer.push([\'C\'])
+	direct := outer.str()
+	interpolated := \'value \${outer}\'
+	assert direct == "outer=inner=[[\'A\', \'B\'], [\'C\']]"
+	assert interpolated == \'value \' + direct
+	assert interpolated == "value outer=inner=[[\'A\', \'B\'], [\'C\']]"
+	println(direct)
+}
+
+fn wrapper_nested_array() {
+	mut queue := gr.WrapperQueue[[]string]{}
+	queue.push([\'A\', \'B\'])
+	queue.push([\'C\'])
+	text := \'\${queue}\'
+	assert text == "[[\'A\', \'B\'], [\'C\']]"
+	println(text)
+}
+
+fn main() {
+	match arguments()[1] {
+		"short_base_collision" { short_base_collision() }
+		"embedded_default_init" { embedded_default_init() }
+		"wrapper_nested_array" { wrapper_nested_array() }
+		else { panic("unknown generic str case") }
+	}
+}
+'
+}
+
+fn test_generic_inner_nested_array_str_uses_array_iterator() {
+	run, generated := direct_project.run('nested_array')
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == "[['A', 'B'], ['C']]"
+
+	body := generic_struct_str_c_fn(generated, 'string gr__Inner_Array_string__str(')
+	assert body.len > 0, generated
+	assert body.contains('Array __arr_str_it_'), body
+	assert !generated.contains('i64 __arr_str_it_'), generated
+	assert !generated.contains('Inner_T__str'), generated
+}
+
+fn test_generic_struct_str_preserves_module_array_string_specialization() {
+	run, generated := direct_project.run('array_string_collision')
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '[gr.Array_string{}]'
+
+	body := generic_struct_str_c_fn(generated, 'string gr__CollisionBox_gr__Array_string__str(')
+	assert body.len > 0, generated
+	assert body.contains('gr__Array_string __arr_str_it_'), body
+	assert !generated.contains('gr__CollisionBox_Array_string__str'), generated
+}
+
+fn test_generic_struct_str_keeps_same_short_generic_bases_separate() {
+	run, generated := wrapped_project.run('short_base_collision')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == "[['A'], ['B', 'C']]|[1, 2]"
 
@@ -261,23 +336,7 @@ fn main() {
 }
 
 fn test_generic_struct_str_does_not_decode_fixed_array_suffix_as_runtime_array() {
-	run, generated := generic_struct_str_run_project('fixed_array_suffix', 'module main
-
-import gr
-
-type Pair = [2]string
-
-fn main() {
-	first := [\'A\', \'B\']!
-	second := [\'C\', \'D\']!
-	mut holder := gr.FixedBox[Pair]{}
-	holder.push(first)
-	holder.push(second)
-	text := holder.str()
-	assert text == "[[\'A\', \'B\'], [\'C\', \'D\']]"
-	println(text)
-}
-')
+	run, generated := direct_project.run('fixed_array_suffix')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == "[['A', 'B'], ['C', 'D']]"
 
@@ -291,22 +350,7 @@ fn main() {
 }
 
 fn test_generic_outer_embedded_inner_default_init_str() {
-	run, generated := generic_struct_str_run_project('embedded_default_init', 'module main
-
-import gr
-
-fn main() {
-	mut outer := gr.Outer[[]string]{}
-	outer.push([\'A\', \'B\'])
-	outer.push([\'C\'])
-	direct := outer.str()
-	interpolated := \'value \${outer}\'
-	assert direct == "outer=inner=[[\'A\', \'B\'], [\'C\']]"
-	assert interpolated == \'value \' + direct
-	assert interpolated == "value outer=inner=[[\'A\', \'B\'], [\'C\']]"
-	println(direct)
-}
-')
+	run, generated := wrapped_project.run('embedded_default_init')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == "outer=inner=[['A', 'B'], ['C']]"
 
@@ -318,19 +362,7 @@ fn main() {
 }
 
 fn test_generic_wrapper_list_str_preserves_nested_array_suffix() {
-	run, generated := generic_struct_str_run_project('wrapper_nested_array', 'module main
-
-import gr
-
-fn main() {
-	mut queue := gr.WrapperQueue[[]string]{}
-	queue.push([\'A\', \'B\'])
-	queue.push([\'C\'])
-	text := \'\${queue}\'
-	assert text == "[[\'A\', \'B\'], [\'C\']]"
-	println(text)
-}
-')
+	run, generated := wrapped_project.run('wrapper_nested_array')
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == "[['A', 'B'], ['C']]"
 

@@ -30,13 +30,27 @@ pub fn (mut b Builder) reuse_as_plain_u8_array() []u8 {
 // write_ptr appends `len` bytes from `ptr` to the accumulated buffer.
 @[inline; unsafe]
 pub fn (mut b Builder) write_ptr(ptr &u8, len int) {
-	if len <= 0 || ptr == unsafe { nil } {
+	if _unlikely_(len <= 0 || ptr == unsafe { nil }) {
 		return
 	}
-	if len <= b.cap - b.len && !b.flags.has(.is_slice) {
+	if _likely_(len <= b.cap - b.len && !b.flags.has(.is_slice)) {
+		if len == 1 {
+			unsafe {
+				(&u8(b.data))[b.len] = *ptr
+				b.len++
+			}
+			return
+		}
 		// The source may borrow the builder's buffer, including unused capacity.
-		unsafe { vmemmove(&u8(b.data) + b.len, ptr, len) }
-		b.len += len
+		unsafe {
+			dst := &u8(b.data) + b.len
+			if !builder_borrowed_ranges_overlap(u64(ptr), u64(len), u64(dst), u64(len)) {
+				vmemcpy(dst, ptr, len)
+			} else {
+				vmemmove(dst, ptr, len)
+			}
+			b.len += len
+		}
 		return
 	}
 	unsafe { b.push_many(ptr, len) }
@@ -65,12 +79,26 @@ pub fn (mut b Builder) write_runes(runes []rune) {
 // write_u8 appends a single `data` byte to the accumulated buffer
 @[inline]
 pub fn (mut b Builder) write_u8(data u8) {
+	if _likely_(b.len < b.cap && !b.flags.has(.is_slice)) {
+		unsafe {
+			(&u8(b.data))[b.len] = data
+			b.len++
+		}
+		return
+	}
 	b << data
 }
 
 // write_byte appends a single `data` byte to the accumulated buffer
 @[inline]
 pub fn (mut b Builder) write_byte(data u8) {
+	if _likely_(b.len < b.cap && !b.flags.has(.is_slice)) {
+		unsafe {
+			(&u8(b.data))[b.len] = data
+			b.len++
+		}
+		return
+	}
 	b << data
 }
 
@@ -369,13 +397,20 @@ pub fn (mut b Builder) go_back_to(pos int) {
 // writeln appends the string `s`, and then a newline character.
 @[inline]
 pub fn (mut b Builder) writeln(s string) {
-	// for c in s {
-	// b.buf << c
-	// }
-	if s != '' {
+	if _likely_(s.len < b.cap - b.len && !b.flags.has(.is_slice)) {
+		unsafe {
+			dst := &u8(b.data) + b.len
+			if s.len > 0 {
+				vmemmove(dst, s.str, s.len)
+			}
+			dst[s.len] = `\n`
+			b.len += s.len + 1
+		}
+		return
+	}
+	if s.len > 0 {
 		unsafe { b.push_many(s.str, s.len) }
 	}
-	// b.buf << []u8(s)  // TODO
 	b << u8(`\n`)
 }
 

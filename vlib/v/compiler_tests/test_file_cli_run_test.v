@@ -208,7 +208,7 @@ fn test_run_forwards_all_args_after_input_file() {
 	}
 
 	app_src := os.join_path(tmp_dir, 'app.v')
-	os.write_file(app_src, "import os\nfn main() {\n\tprintln(os.args[1..].join('|'))\n}\n")!
+	os.write_file(app_src, "fn main() {\n\tprintln(arguments()[1..].join('|'))\n}\n")!
 	res :=
 		cmdexec.run_in(v_bin, ['run', 'app.v', '--help', 'pos', '--flag=1'], tmp_dir)
 	assert res.exit_code == 0, res.output

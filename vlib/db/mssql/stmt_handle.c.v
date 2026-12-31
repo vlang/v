@@ -9,11 +9,6 @@ mut:
 	hstmt C.SQLHSTMT = C.SQLHSTMT(C.SQL_NULL_HSTMT)
 	// fields used for computation
 	column_count int = -1
-	// columns
-	buffers [][]char
-	// indicators for each column. i64 is at least as wide as SQLLEN on both 32- and
-	// 64-bit targets, and avoids arrays of C typedefs in generated code.
-	indicators []i64
 	// length/null indicators for bound parameters. Kept on the handle because ODBC
 	// retains the pointers until SQLExecute(), which may happen after
 	// bind_parameter returns.
@@ -47,10 +42,14 @@ fn (mut h HStmt) close() {
 	}
 }
 
-// exec executes a Sql statement. Result is stored in odbc driver, and not yet read.
-fn (h HStmt) exec(sql_ string) ! {
+// exec returns false for SQL_NO_DATA, which leaves no cursor or row count to read.
+fn (h HStmt) exec(sql_ string) !bool {
 	retcode := C.SQLExecDirect(h.hstmt, sql_.str, C.SQLINTEGER(C.SQL_NTS))
+	if retcode == C.SQLRETURN(C.SQL_NO_DATA) {
+		return false
+	}
 	check_error(retcode, 'SQLExecDirect()', C.SQLHANDLE(h.hstmt), C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
+	return true
 }
 
 // prepare compiles a statement that has parameter markers.
@@ -88,7 +87,7 @@ fn (mut h HStmt) bind_parameter(index int, value ?string, is_row_count bool) ! {
 	}
 	// SQL Server requires integer OFFSET and FETCH parameters. Let ODBC convert
 	// the existing character buffer to a signed 64-bit integer on execution.
-	sql_type := if is_row_count { C.SQL_BIGINT } else { C.SQL_VARCHAR }
+	sql_type := if is_row_count { C.SQL_BIGINT } else { C.SQL_WVARCHAR }
 	if is_row_count {
 		column_size = C.SQLULEN(19)
 	}
@@ -161,16 +160,9 @@ pub fn (mut stmt PreparedStmt) exec(params []?string) !Result {
 	for i, param in params {
 		stmt.hstmt.bind_parameter(i + 1, param, false)!
 	}
-	retcode := C.SQLExecute(stmt.hstmt.hstmt)
-	// ODBC 3 returns SQL_NO_DATA when a searched update or delete affects
-	// no rows. In that case there is no open cursor to read or row count to query.
-	if retcode == C.SQLRETURN(C.SQL_NO_DATA) {
-		return Result{
-			num_rows_affected: 0
-		}
+	if !stmt.hstmt.execute()! {
+		return Result{}
 	}
-	check_error(retcode, 'SQLExecute()', C.SQLHANDLE(stmt.hstmt.hstmt),
-		C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
 	affected := stmt.hstmt.retrieve_affected_rows()!
 	stmt.hstmt.prepare_read()!
 	names := stmt.hstmt.read_column_names()!
@@ -233,10 +225,14 @@ fn indicator_is_null_32(cell i64) bool {
 	return i32(cell & 0xffff_ffff) == i32(C.SQL_NULL_DATA)
 }
 
-// execute runs a previously prepared statement with its bound parameters.
-fn (h HStmt) execute() ! {
+// execute runs a prepared statement and returns false for SQL_NO_DATA.
+fn (h HStmt) execute() !bool {
 	retcode := C.SQLExecute(h.hstmt)
+	if retcode == C.SQLRETURN(C.SQL_NO_DATA) {
+		return false
+	}
 	check_error(retcode, 'SQLExecute()', C.SQLHANDLE(h.hstmt), C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
+	return true
 }
 
 // retrieve_affected_rows returns number of rows affected/modified by the last operation. -1 if not applicable.
@@ -279,83 +275,74 @@ fn (h HStmt) read_column_names() ![]string {
 	return names
 }
 
-// allocate buffers and bind them to drivers
+// SQLGetData reads unbound columns in order. SQL_DESC_LENGTH counts characters,
+// and can be zero for MAX types, so it cannot size an SQL_C_CHAR byte buffer.
 fn (mut h HStmt) prepare_read() ! {
-	mut retcode := C.SQLRETURN(C.SQL_SUCCESS)
+	h.column_count = h.retrieve_column_count()!
+}
 
-	column_count := h.retrieve_column_count()!
-	h.column_count = column_count // remember the count because read will need it
-
-	h.buffers = [][]char{len: h.column_count}
-	h.indicators = []i64{len: h.column_count}
-
-	for i := 0; i < h.column_count; i++ {
-		i_col := C.SQLUSMALLINT(i + 1) // col number starts with 1
-		size_ret := C.SQLLEN(0)
-		// find out buffer size needed to read data in this column
-		retcode = C.SQLColAttribute(h.hstmt, i_col, C.SQLUSMALLINT(C.SQL_DESC_LENGTH),
-			C.SQLPOINTER(0), C.SQLSMALLINT(0), C.SQLSMALLINT(0), voidptr(&size_ret))
-		check_error(retcode, 'SQLColAttribute()', C.SQLHANDLE(h.hstmt),
-			C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
-
-		// buffer allocation is the size + 1 to include termination char, since SQL_DESC_LENGTH does not include it.
-		allocate_size := size_ret + C.SQLLEN(1)
-		allocate_size_int := int(allocate_size)
-		buff := []char{len: allocate_size_int}
-
-		// bind the buffer
-		retcode = C.SQLBindCol(h.hstmt, C.SQLUSMALLINT(i_col), C.SQLSMALLINT(C.SQL_C_CHAR),
-			C.SQLPOINTER(&buff[0]), allocate_size, &C.SQLLEN(&h.indicators[i]))
-		check_error(retcode, 'SQLBindCol()', C.SQLHANDLE(h.hstmt), C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
-
-		// record the buffer in HStmt
-		h.buffers[i] = buff
+fn (h HStmt) read_cell(column int, mut buf []u8) !(string, bool) {
+	mut data := []u8{}
+	for {
+		// Mark unused bytes so the last NUL is the driver's terminator, even
+		// when a short UTF-8 chunk contains embedded NULs. buf is a byte slice.
+		unsafe { vmemset(buf.data, 1, buf.len) }
+		length := C.SQLLEN(0)
+		ret := C.SQLGetData(h.hstmt, C.SQLUSMALLINT(column), C.SQLSMALLINT(C.SQL_C_CHAR),
+			C.SQLPOINTER(buf.data), C.SQLLEN(buf.len), voidptr(&length))
+		if ret == C.SQLRETURN(C.SQL_NO_DATA) {
+			return data.bytestr(), false
+		}
+		check_error(ret, 'SQLGetData()', C.SQLHANDLE(h.hstmt), C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
+		if indicator_is_null(i64(length)) {
+			return '', true
+		}
+		// On truncation the indicator describes the remaining value before the
+		// call, not the number of bytes copied. Drivers may stop before a rune.
+		more := ret == C.SQLRETURN(C.SQL_SUCCESS_WITH_INFO)
+			&& (length == C.SQLLEN(C.SQL_NO_TOTAL) || i64(length) >= buf.len)
+		n := if i64(length) < 0 || i64(length) >= buf.len { buf.last_index(0) } else { int(length) }
+		if n < 0 {
+			return error('mssql: unterminated SQLGetData text buffer')
+		}
+		if !more && data.len == 0 {
+			return buf[..n].bytestr(), false
+		}
+		data << buf[..n]
+		if !more {
+			return data.bytestr(), false
+		}
+		if n == 0 {
+			return error('mssql: SQLGetData returned no bytes for a truncated column')
+		}
 	}
 }
 
 // fetch all rows
 fn (h HStmt) read_rows() ![]Row {
-	mut retcode := C.SQLRETURN(C.SQL_SUCCESS)
-
 	mut res := []Row{}
-
 	if h.column_count <= 0 {
-		// there is nothing in the driver to read from
 		return res
 	}
-
-	// Fetch and print each row of data until SQL_NO_DATA returned.
+	mut buf := []u8{len: 4097}
 	for {
-		retcode = C.SQLFetch(h.hstmt)
-		if retcode == C.SQLRETURN(C.SQL_SUCCESS) || retcode == C.SQLRETURN(C.SQL_SUCCESS_WITH_INFO) {
-			// copy buffered result to res
-			mut row := []string{}
-			mut nulls := []bool{len: h.buffers.len}
-			mut has_null := false
-			for i, content in h.buffers {
-				if indicator_is_null(h.indicators[i]) {
-					// A NULL fetch may leave the previous row in the bound buffer.
-					row << ''
-					nulls[i] = true
-					has_null = true
-				} else {
-					// SQL_C_CHAR supplies a terminated string for non-NULL cells.
-					row << unsafe { cstring_to_vstring(content.data) }
+		retcode := C.SQLFetch(h.hstmt)
+		if retcode == C.SQLRETURN(C.SQL_NO_DATA) {
+			break
+		}
+		check_error(retcode, 'SQLFetch()', C.SQLHANDLE(h.hstmt), C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
+		mut row := Row{ vals: []string{cap: h.column_count} }
+		for i in 0 .. h.column_count {
+			value, is_null := h.read_cell(i + 1, mut buf)!
+			row.vals << value
+			if is_null {
+				if row.nulls.len == 0 {
+					row.nulls = []bool{len: h.column_count}
 				}
-			}
-			mut r := Row{ vals: row }
-			if has_null {
-				r.nulls = nulls
-			}
-			res << r
-		} else {
-			if retcode != C.SQLRETURN(C.SQL_NO_DATA) {
-				check_error(retcode, 'SQLFetch()', C.SQLHANDLE(h.hstmt),
-					C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
-			} else {
-				break
+				row.nulls[i] = true
 			}
 		}
+		res << row
 	}
 	return res
 }

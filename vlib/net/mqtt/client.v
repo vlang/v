@@ -106,7 +106,7 @@ pub fn (mut c Client) connect() !ConnAck {
 	c.reading = true
 	c.state_mu.unlock()
 	spawn read_loop(mut c)
-	spawn ping_loop(mut c)
+	spawn ping_loop(mut c, negotiated_ping_interval(c.options, ack))
 	return ack
 }
 
@@ -549,16 +549,25 @@ fn read_loop(mut c Client) {
 	c.reader_done.try_push(true)
 }
 
-// ping_loop keeps the connection alive by sending PINGREQ while it is open.
-fn ping_loop(mut c Client) {
-	keep_alive := c.options.connect.keep_alive
-	interval := if c.options.ping_interval > 0 {
-		c.options.ping_interval
-	} else if keep_alive > 0 {
-		keep_alive / 2
-	} else {
-		return
+fn negotiated_ping_interval(options ClientOptions, ack ConnAck) time.Duration {
+	mut keep_alive := options.connect.keep_alive
+	mut overridden := false
+	for prop in ack.properties {
+		if prop.id == .server_keep_alive && prop.value is u16 {
+			overridden = true
+			keep_alive = time.Duration(prop.value) * time.second
+			break
+		}
 	}
+	if options.ping_interval > 0 && (!overridden || keep_alive == 0 || options.ping_interval < keep_alive) {
+		return options.ping_interval
+	}
+	return keep_alive / 2
+}
+
+// ping_loop keeps the connection alive by sending PINGREQ while it is open.
+fn ping_loop(mut c Client, interval time.Duration) {
+	if interval <= 0 { return }
 	for !c.is_closed() {
 		time.sleep(interval)
 		if c.is_closed() {

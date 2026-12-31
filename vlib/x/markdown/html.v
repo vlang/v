@@ -16,6 +16,7 @@ pub mut:
 mut:
 	sb strings.Builder
 	// footnote tracking
+	fn_ref_ids    map[string][]string
 	fn_order      []string         // ordered list of encountered fn labels
 	fn_nodes      map[string]&Node // label → footnote_def node
 	tight_list    bool             // whether we're inside a tight list
@@ -36,6 +37,7 @@ pub fn render(src string, mut r HTMLRenderer) string {
 pub fn (mut r HTMLRenderer) render(doc &Node) string {
 	r.sb = strings.new_builder(1024)
 	r.fn_order = []string{}
+	r.fn_ref_ids = map[string][]string{}
 	r.fn_nodes = map[string]&Node{}
 	// Pre-collect footnote definitions if extension is enabled.
 	if r.opts.footnotes {
@@ -317,6 +319,10 @@ fn (mut r HTMLRenderer) render_definition_desc(node &Node) {
 
 fn (mut r HTMLRenderer) render_footnote_ref(node &Node) {
 	label := node.fn_label
+	if label !in r.fn_nodes {
+		r.sb.write_string('[^${html_escape(label)}]')
+		return
+	}
 	// Assign an ordinal on first encounter.
 	mut idx := 0
 	for i, l in r.fn_order {
@@ -329,16 +335,40 @@ fn (mut r HTMLRenderer) render_footnote_ref(node &Node) {
 		r.fn_order << label
 		idx = r.fn_order.len
 	}
-	r.sb.write_string('<sup><a href="#fn-${html_escape(label)}" id="fnref-${html_escape(label)}">${idx}</a></sup>')
+	mut id := label
+	if r.fn_ref_ids[label].len > 0 {
+		id = '${label}-${r.fn_ref_ids[label].len + 1}'
+		// Reserve every definition's unsuffixed ID for its first reference.
+		for (id in r.fn_nodes) {
+			id += '-'
+		}
+	}
+	r.fn_ref_ids[label] << id
+	r.sb.write_string('<sup><a href="#fn-${html_escape(label)}" id="fnref-${html_escape(id)}">${idx}</a></sup>')
 }
 
 fn (mut r HTMLRenderer) render_footnotes_section() {
 	r.sb.write_string('<section class="footnotes">\n<ol>\n')
-	for label in r.fn_order {
+	// Render each body once before writing backlinks. A later note can refer
+	// to an earlier one or introduce another definition into the order.
+	mut bodies := map[string]string{}
+	for i := 0; i < r.fn_order.len; i++ {
+		label := r.fn_order[i]
 		fn_node := r.fn_nodes[label] or { continue }
-		r.sb.write_string('<li id="fn-${html_escape(label)}">')
-		r.render_inline(fn_node.literal)
-		r.sb.write_string(' <a href="#fnref-${html_escape(label)}">&#x21A9;</a></li>\n')
+		start := r.sb.len
+		if fn_node.children.len == 1 && fn_node.children[0].kind == .paragraph {
+			r.render_inline(fn_node.children[0].literal)
+		} else {
+			r.render_children(fn_node)
+		}
+		bodies[label] = r.sb.cut_to(start)
+	}
+	for label in r.fn_order {
+		r.sb.write_string('<li id="fn-${html_escape(label)}">${bodies[label]}')
+		for id in r.fn_ref_ids[label] {
+			r.sb.write_string(' <a href="#fnref-${html_escape(id)}">&#x21A9;</a>')
+		}
+		r.sb.write_string('</li>\n')
 	}
 	r.sb.write_string('</ol>\n</section>\n')
 }

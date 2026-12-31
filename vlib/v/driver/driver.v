@@ -6529,7 +6529,7 @@ fn v_crun_build_identity(state &V3ModuleCacheState, prefs &pref.Preferences, use
 }
 
 fn cli_usage() string {
-	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|js|ts|eval> backend\n' + '  -b ext:<command>             external backend over the generated C; <command> is one executable path\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -target <file>              target manifest (JSON) selecting the platform\n' + '  -dump-target                print the resolved target specification and exit\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
+	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|js|ts|eval> backend\n' + '  -b ext:<command>             external backend over the generated C; <command> is one executable path\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -target <file>              target manifest (JSON) selecting the platform\n' + '  -dump-target                print the resolved target specification and exit\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -timings-json                compiler stage timings, cache ratios, and perf alarms as JSON\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
 }
 
 fn normalize_backend_name(name string) string {
@@ -7063,8 +7063,9 @@ fn v_unchanged_build_cache_root(vroot string) string {
 fn v_unchanged_build_key(prefs &pref.Preferences, c_compiler string, bin_file string) string {
 	mut output_args := []string{}
 	for arg in os.args[1..] {
-		if arg in ['-nocache', '--no-cache', '-v', '-show-timings', '-show-instructions', '-silent',
-			'-showcc', '-show-c-output', '-no-memory-limit'] || arg.starts_with('-v3-internal-') {
+		if arg in ['-nocache', '--no-cache', '-v', '-show-timings', '-timings-json',
+			'-show-instructions', '-silent', '-showcc', '-show-c-output', '-no-memory-limit']
+			|| arg.starts_with('-v3-internal-') {
 			continue
 		}
 		output_args << arg
@@ -11210,6 +11211,7 @@ const v_cache_compiler_runtime_inputs = [
 	'vlib/builtin/segfault_handler_nix.c',
 	'vlib/builtin/segfault_handler_nix.h',
 	'vlib/v/driver/run_signals_nix.c',
+	'vlib/v/driver/arm64_live.c',
 	'vlib/v/driver/arm64_prealloc.c',
 	'vlib/v/driver/native_object_cache_impl.c',
 	'vlib/builtin/core_windows.c',
@@ -12058,12 +12060,12 @@ fn parse_memory_limit(value string) !i64 {
 }
 
 fn v_driver_option_requires_value(option string) bool {
-	return option in ['-e', '-o', '-output', '-b', '-backend', '-es', '--es', '-os', '-arch', '-target', '-platform',
-		'-compile-backend', '--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size',
-		'-hot-fn', '-path', '-cov', '-coverage', '-file-list', '-message-limit', '-printfn',
-		'-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem',
-		'-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon', '-line-info',
-		'-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
+	return option in ['-e', '-o', '-output', '-b', '-backend', '-es', '--es', '-os', '-arch', '-target',
+		'-platform', '-compile-backend', '--compile-backend', '-d', '-define', '-gc', '-cc',
+		'-thread-stack-size', '-hot-fn', '-path', '-cov', '-coverage', '-file-list', '-message-limit',
+		'-printfn', '-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns',
+		'-subsystem', '-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon',
+		'-line-info', '-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
 		'-max-generic-instances', '-std', '-c-extensions', '-cxx-std']
 }
 
@@ -12182,15 +12184,16 @@ fn v3_module_cache_refresh_args(args []string, compiler string, module_search_pa
 			i += 2
 			continue
 		}
-		if arg in ['-prod', '-no-prod-options', '-no-lto', '-no-closures', '-g', '-cg', '-cdebug', '-shared',
-			'--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated', '-O0',
-			'-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow', '-check-casts',
-			'-force-bounds-checking', '-checked-unsafe', '-static-analysis', '-static-analysis=no',
-			'-static-analysis=yes', '-no-bounds-checking', '-nofloat', '-autofree', '-manualfree',
-			'-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes', '-silent', '-W', '-w',
-			'-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit', '-musl', '-glibc',
-			'-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict', '-building-v',
-			'-building_v', '-strict-c', '-error-c-std-downgrade', macos_v_compat_c99_flag]
+		if arg in ['-prod', '-no-prod-options', '-no-lto', '-no-closures', '-g', '-cg', '-cdebug',
+			'-shared', '--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated',
+			'-O0', '-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow',
+			'-check-casts', '-force-bounds-checking', '-checked-unsafe', '-static-analysis',
+			'-static-analysis=no', '-static-analysis=yes', '-no-bounds-checking', '-nofloat',
+			'-autofree', '-manualfree', '-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes',
+			'-silent', '-W', '-w', '-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit',
+			'-musl', '-glibc', '-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict',
+			'-building-v', '-building_v', '-strict-c', '-error-c-std-downgrade',
+			macos_v_compat_c99_flag]
 			|| arg.starts_with('-std=') || arg.starts_with('-c-extensions=')
 			|| arg.starts_with('-cxx-std=') || (arg.starts_with('-d') && arg.len > 2) {
 			flags << arg
@@ -13102,6 +13105,7 @@ pub fn run(args []string) {
 	mut verbose := false
 	mut partial_eval := false
 	mut show_timings := false
+	mut timings_json := false
 	mut show_instructions := false
 	mut show_regalloc_stats := false
 	mut silent := false
@@ -13890,6 +13894,9 @@ pub fn run(args []string) {
 			i += 2
 		} else if args[i] == '-show-timings' {
 			show_timings = true
+			i++
+		} else if args[i] == '-timings-json' {
+			timings_json = true
 			i++
 		} else if args[i] == '-show-instructions' {
 			show_timings = true
@@ -14877,7 +14884,9 @@ pub fn run(args []string) {
 	driver_sw := time.new_stopwatch()
 	// Builds share the hashes of the files they check (see modulecache.FileHashMemo).
 	modulecache.enable_file_hash_memo(os.join_path(os.vtmp_dir(), 'v_file_hashes'))
-	if !(verbose || show_timings) || silent || c_to_stdout {
+	if timings_json && !silent && !c_to_stdout {
+		b.enable_timings_json()
+	} else if !(verbose || show_timings) || silent || c_to_stdout {
 		b.set_quiet()
 	} else if show_instructions {
 		b.enable_instruction_counts()
@@ -15036,7 +15045,7 @@ pub fn run(args []string) {
 			return
 		}
 	}
-	if (verbose || show_timings) && !silent && !c_to_stdout && !use_implicit_tcc_semantics {
+	if (verbose || show_timings) && !timings_json && !silent && !c_to_stdout && !use_implicit_tcc_semantics {
 		println('=== V compiler benchmark ===')
 	}
 	if race {
@@ -16176,7 +16185,9 @@ pub fn run(args []string) {
 	if is_prof {
 		user_files << os.join_path(prefs.vroot, 'vlib', 'v', 'preludes', 'profiled_program.v')
 	}
-	if !no_preludes && (is_livemain || is_liveshared) {
+	arm64_live := backend == 'arm64' && is_livemain && target.os == 'macos' && !is_o
+	arm64_patch := arm64_live && os.getenv('V_ARM64_LIVE_IMAGE') == '1'
+	if !no_preludes && !arm64_live && (is_livemain || is_liveshared) {
 		live_prelude := if is_livemain { 'live_main.v' } else { 'live_shared.v' }
 		parse_files_dispatch_profiled(mut p, [os.join_path(prefs.vroot, 'vlib', 'v', 'preludes', live_prelude)], false, mut parse_timing)
 	}
@@ -16214,7 +16225,7 @@ pub fn run(args []string) {
 	}
 	a.batch_renamed_types = batch_renamed_types
 	$if !skip_arm64 ? {
-		if backend == 'arm64' {
+		if backend == 'arm64' && !arm64_live {
 			live_reload_source := v_live_reload_source(p.a, input_file, prefs.vexe, v_live_rebuild_options(args, c_compiler, prefs.module_search_paths), os.vtmp_dir())
 			if live_reload_source != '' {
 				enable_globals_compat = true
@@ -16557,9 +16568,16 @@ pub fn run(args []string) {
 			return
 		}
 	}
+	if arm64_patch {
+		if arm64_live_cancelled(bin_file) {
+			return
+		}
+		// Without this marker the watcher conservatively retries on every save.
+		os.mkdir(bin_file + '.parsed') or {}
+	}
 	// The stages from here on rewrite the tree.
 	a.drop_directive_scan_index()
-	if (verbose || show_timings) && !silent && !c_to_stdout && use_implicit_tcc_semantics {
+	if (verbose || show_timings) && !timings_json && !silent && !c_to_stdout && use_implicit_tcc_semantics {
 		println('=== V compiler benchmark ===')
 	}
 	if only_check_syntax {
@@ -17641,9 +17659,11 @@ pub fn run(args []string) {
 			finish_meta_expressions(mut a)
 			pre_tc.refresh_node_indexes(a)
 		}
-		if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts()
-			|| pre_tc.has_nosuspend_contracts() {
-			if cache_state.manager.enabled && !cache_state.force_source {
+		needs_bodies := require_allocator || pre_tc.has_noalloc_contracts()
+			|| pre_tc.has_nosuspend_contracts()
+		if needs_bodies || pre_tc.has_ffi_lifetime_contracts() {
+			if cache_state.manager.enabled && !cache_state.force_source
+				&& (needs_bodies || pre_tc.ffi_lifetime_needs_source()) {
 				// Allocation contracts inspect V callee bodies, which cache headers omit.
 				trace_v_cache_fallback('allocation contracts need the original function bodies')
 				restart_v_with_args([v_internal_force_cache_source_flag], '')
@@ -17888,6 +17908,8 @@ pub fn run(args []string) {
 		} else if library_body_frontiers {
 			used_fns, uses_generics = markused.mark_used_checking_library_bodies(a, mut pre_tc,
 				check_may_be_parallel)
+		} else if backend == 'wasm' {
+			used_fns, uses_generics = markused.mark_used_for_wasm_with_generic_usage(a, markused_tc)
 		} else if effective_c_compiler == 'msvc' || debug_literal_full_runtime
 			|| (target.os in ['windows', 'ios'] && markused.is_trivial_literal_output_program(a, pre_tc.diagnostic_files)) {
 			// Retain MSVC backtrace dependencies and Windows' Unicode console output
@@ -17992,6 +18014,9 @@ pub fn run(args []string) {
 			if prepare_transform_overlap {
 				eprintln('  [ttime] mu tf prepare      ${prepared_transform.timing_summary()}')
 			}
+		}
+		if arm64_patch && arm64_live_cancelled(bin_file) {
+			return
 		}
 		b.step('markused')
 		b.metric('reachable symbols', used_fns.len, 'symbols')
@@ -18798,6 +18823,9 @@ pub fn run(args []string) {
 	} else {
 		b.step('finalize')
 	}
+	if arm64_patch && arm64_live_cancelled(bin_file) {
+		return
+	}
 	mut cg_pre_sw := time.new_stopwatch()
 	// Optimizer fallbacks are notes for -stats / -v; they never affect codegen.
 	// They are copied to plain data here because v.ssa is only imported when the
@@ -19170,7 +19198,9 @@ pub fn run(args []string) {
 		} else {
 			[]string{}
 		}
-		arm64_link_mode, arm64_link_reason := if target.os == 'macos' && !is_o {
+		arm64_link_mode, arm64_link_reason := if arm64_live {
+			Arm64LinkMode.external, 'native live reload'
+		} else if target.os == 'macos' && !is_o {
 			arm64_link_mode(a, arm64_directive_flags, prefs.user_defines)
 		} else {
 			Arm64LinkMode.internal, ''
@@ -19225,7 +19255,7 @@ pub fn run(args []string) {
 				exit(1)
 			}
 			if arm64_link_mode == .external {
-				if v_compiler_runs_background_c_work() {
+				if !arm64_patch && v_compiler_runs_background_c_work() {
 					arm64_link_preparation << spawn arm64_prepare_link_inputs(arm64_c_side_info, arm64_link_inputs)
 				}
 			}
@@ -19247,6 +19277,9 @@ pub fn run(args []string) {
 				}
 			}, arm64_c_side_info)
 			b.step('arm64 C probes')
+		}
+		if arm64_patch && arm64_live_cancelled(bin_file) {
+			return
 		}
 		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
 			eprintln(msg)
@@ -19276,7 +19309,10 @@ pub fn run(args []string) {
 				&& 'prealloc' in prefs.user_defines && 'gcboehm' !in prefs.user_defines
 				&& 'freestanding' !in prefs.user_defines && !is_o && prefs.hot_fn.len == 0
 			// SSA + ARM64 native backend
+			warm := arm64_patch && !is_prod && os.is_dir(bin_file + '.worker')
+			mut session := if warm { &ssa.LiveSession{} } else { unsafe { &ssa.LiveSession(nil) } }
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
+				live_session:         session
 				literal_output:       trivial_literal_output
 				track_uses:           false // optimize() rebuilds them
 				thread_stack_size:    prefs.thread_stack_size
@@ -19307,6 +19343,9 @@ pub fn run(args []string) {
 			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts)
 			native_optimizer_ran = is_prod
 
+			if arm64_patch && arm64_live_cancelled(bin_file) {
+				return
+			}
 			mut g := arm64.Gen.new(m)
 			if prefs.show_regalloc_stats {
 				g.enable_regalloc_stats(verbose)
@@ -19326,13 +19365,44 @@ pub fn run(args []string) {
 				for name, kind in probed {
 					kinds[name] = if kind == .macro { arm64.CFunctionKind.macro } else { .internal }
 				}
-				arm64_c_side_info.wrappers = g.c_function_wrappers(kinds)
-				if native_prealloc && m.c_extern_symbols['free'] == 'v_arm64_arena_free' {
-					arm64_c_side_info.wrappers += '\n' + $embed_file('arm64_prealloc.c').to_string()
+				if arm64_patch {
+					g.bind_live_wrappers(kinds)
+				} else {
+					arm64_c_side_info.wrappers = g.c_function_wrappers(kinds)
+					if native_prealloc && m.c_extern_symbols['free'] == 'v_arm64_arena_free' {
+						arm64_c_side_info.wrappers += '\n' + $embed_file('arm64_prealloc.c').to_string()
+					}
 				}
 				b.step('arm64 C functions')
 			}
+			g.live_image = arm64_live
+			if arm64_patch {
+				arm64_live_verify_sources(a, user_files, bin_file)
+				manifest := os.read_lines(bin_file + '.imports') or { []string{} }
+				if warm {
+					g.prepare_live_session(manifest)
+					arm64_live_serve(mut session, mut g, user_files, bin_file)
+					return
+				}
+				restore := g.prepare_live(manifest)
+				if restore.len > 0 {
+					os.write_file_array(bin_file, restore) or { panic(err) }
+					return
+				}
+			}
 			g.gen_parallel(a.worker_pool)
+			if arm64_live {
+				refs, image := g.live_program(arm64_patch) or {
+					eprintln(err.msg())
+					exit(1)
+				}
+				if arm64_patch {
+					os.write_file_array(bin_file, image) or { panic(err) }
+					return
+				}
+				options := v_live_rebuild_options(args, c_compiler, prefs.module_search_paths)
+				arm64_c_side_info.live_host = arm64_live_host(a, refs, user_files, prefs.vexe, options, input_file)
+			}
 			b.step('arm64 gen')
 
 			// Hot code reloading: write raw machine code for a single function
@@ -21763,7 +21833,7 @@ Please install the corresponding development package/libraries and make sure the
 		println('checker summary: 0 V errors, ${checker_warning_count} V warnings, ${checker_notice_count} V notices')
 	}
 	b.print_report()
-	if newly_cached_module_count > 0 && !cache_state.silent && !should_run {
+	if newly_cached_module_count > 0 && !cache_state.silent && !timings_json && !should_run {
 		println('Hint: cached ${newly_cached_module_count} modules. They will not be recompiled on the next run unless they change.')
 	}
 }
@@ -28454,7 +28524,7 @@ fn implicit_import_file_flags(a &flat.FlatAst, first int, end int) u8 {
 			flags |= implicit_file_needs_debugger
 		}
 		if flags & implicit_file_needs_sync == 0 {
-			if node.kind == .lock_expr
+			if node.kind in [.lock_expr, .select_stmt]
 				|| (node.kind in [.field_decl, .param, .array_init, .array_literal]
 					&& type_text_has_shared_modifier(node.typ))
 				|| (node.kind == .decl_assign && decl_assign_value_is_shared(node.value))
@@ -28551,7 +28621,7 @@ fn scan_implicit_imports(a &flat.FlatAst, end_node int, mut scan ImplicitImportS
 			scan.needs_debugger = true
 		}
 		if !scan.needs_sync {
-			if node.kind == .lock_expr
+			if node.kind in [.lock_expr, .select_stmt]
 				|| (node.kind in [.field_decl, .param, .array_init, .array_literal]
 					&& type_text_has_shared_modifier(node.typ))
 				|| (node.kind == .decl_assign && decl_assign_value_is_shared(node.value))
@@ -33056,13 +33126,14 @@ fn resolve_module_path_in_roots(prefs &pref.Preferences, mod_name string, mod_pa
 	return ''
 }
 
-// record_missing_import_hint stores the migration hint for an import that a
-// `modules/` directory would have satisfied, so the checker can print it next to
-// the "not found" error. Nothing is stored when no such directory exists.
+// record_missing_import_hint adds migration guidance to an unresolved import.
+// A local module in the old layout takes precedence over installing a package.
 fn record_missing_import_hint(mut a flat.FlatAst, prefs &pref.Preferences, node_idx int, mod_name string, importing_file string) {
 	hint := removed_modules_layout_hint(prefs, mod_name, importing_file)
 	if hint.len > 0 {
 		a.missing_import_hints[node_idx] = hint
+	} else if mod_name == 'cli' {
+		a.missing_import_hints[node_idx] = '\nThe `cli` module moved out of the standard library. Run `v install cli` to install it.'
 	}
 }
 

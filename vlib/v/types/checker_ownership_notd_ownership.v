@@ -19,6 +19,11 @@ pub fn (tc &TypeChecker) ownership_fn_literal_cleanup_name(_ flat.NodeId, _ stri
 	return ''
 }
 
+// ownership_closure_shares_string reports no shared strings when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_closure_shares_string(_ flat.NodeId) bool {
+	return false
+}
+
 pub struct OwnershipDropEntry {
 pub:
 	assoc_guard      int
@@ -157,6 +162,11 @@ pub fn (tc &TypeChecker) ownership_builtin_returns_fresh_string(_ string) bool {
 	return false
 }
 
+// ownership_error_method_returns_copy reports no copies without ownership checking.
+pub fn (tc &TypeChecker) ownership_error_method_returns_copy(_ string) bool {
+	return false
+}
+
 // ownership_fn_returns_fresh_string reports no fresh string returns without ownership checking.
 pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
 	return false
@@ -224,6 +234,9 @@ pub fn (tc &TypeChecker) generated_read_shares_literals(_ flat.NodeId) bool { re
 
 // note_generated_result_copy needs no clone metadata without ownership checking.
 pub fn (tc &TypeChecker) note_generated_result_copy(_ flat.NodeId) {}
+
+// ownership_note_same_type_cast records nothing when ownership is disabled.
+fn (mut tc TypeChecker) ownership_note_same_type_cast(_ flat.NodeId) {}
 
 // ownership_expr_clones_borrowed_storage reports no clone metadata when ownership is disabled.
 pub fn (tc &TypeChecker) ownership_expr_clones_borrowed_storage(_ flat.NodeId) bool {
@@ -379,9 +392,19 @@ pub fn (mut tc TypeChecker) ownership_collect_fresh_errors(_ flat.NodeId) {}
 // ownership_finish_fresh_errors requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_finish_fresh_errors() {}
 
+// adopt_fresh_errors_from requires ownership analysis.
+pub fn (mut tc TypeChecker) adopt_fresh_errors_from(_ &TypeChecker) {}
+
 // ownership_fresh_errors_ready requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_fresh_errors_ready() bool {
 	return true
+}
+
+fn (mut tc TypeChecker) ownership_note_called_value(_ flat.NodeId) {}
+
+// ownership_fn_value_returns_fresh_errors requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_fn_value_returns_fresh_errors(_ Type) bool {
+	return false
 }
 
 // ownership_call_returns_fresh_errors requires ownership analysis.
@@ -406,5 +429,10 @@ pub fn (mut tc TypeChecker) ownership_independent_call_result(_ flat.NodeId) boo
 
 // ownership_expr_is_owned_string_range requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_expr_is_owned_string_range(_ flat.NodeId) bool {
+	return false
+}
+
+// ownership_decl_returns_fresh_errors requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_decl_returns_fresh_errors(_ int) bool {
 	return false
 }

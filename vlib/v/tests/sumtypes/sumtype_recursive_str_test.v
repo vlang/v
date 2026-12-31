@@ -76,3 +76,19 @@ fn test_sumtype_array_map_string() {
 		}
 	}
 }
+
+type SumList = int | []SumList
+
+fn test_recursive_sumtype_array_distinct_elements() {
+	leaf := SumList([SumList(1), SumList(2)])
+	assert leaf.str() == 'SumList([SumList(1), SumList(2)])'
+	tree := SumList([leaf, leaf])
+	assert '${tree}' == 'SumList([${leaf}, ${leaf}])'
+}
+
+fn test_recursive_sumtype_array_cycle() {
+	mut items := [SumList(1), SumList(2)]
+	items[1] = SumList(items[..])
+	tree := SumList(items)
+	assert tree.str().contains('<circular>')
+}

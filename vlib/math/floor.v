@@ -134,7 +134,7 @@ pub fn round_to_even(x f64) f64 {
 		e_ -= u64(bias)
 		bits += safe_shift(half_minus_ulp + safe_shift(bits, shift - e_) & 1, e_)
 		bits &= ~safe_shift(frac_mask, e_)
-	} else if e_ == bias - 1 && bits & frac_mask != 0 {
+	} else if e_ == u64(bias - 1) && bits & frac_mask != 0 {
 		// round 0.5 < abs(x) < 1.
 		bits = bits & sign_mask | uvone // +-1
 	} else {
