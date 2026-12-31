@@ -433,7 +433,7 @@ enum ValueType {
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase, OptionalSum = OptionalEnum + SumBase,
     OptionalArray = OptionalSum + SumBase, OptionalRecordArray = OptionalArray + 2 * SumBase,
-    OptionalEnumArray = OptionalRecordArray + SumBase,
+    OptionalEnumArray = OptionalRecordArray + SumBase, OptionalAlias = OptionalEnumArray + SumBase,
     // Types are indexed before main, so a source enum cannot occupy the
     // last of the 65536 declaration ids. Use it for builtin.ChanState.
     EnumBase = 1 << 20, ChanState = EnumBase + 65535, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000,
@@ -529,16 +529,18 @@ GPU uint element_type(uint type) {
     }
     return named_bytes(type) ? U8 : type - ArrayUnit;
 }
-static_assert(OptionalEnumArray + SumBase <= EnumBase, "optional array type overlap");
+static_assert(OptionalAlias + SumBase <= EnumBase, "optional type overlap");
 GPU bool optional_enum(uint type) { return type >= OptionalEnum && type < OptionalEnum + SumBase; }
 GPU bool optional_sum(uint type) { return type >= OptionalSum && type < OptionalSum + SumBase; }
+GPU bool optional_alias(uint type) { return type >= OptionalAlias && type < OptionalAlias + SumBase; }
 GPU bool boxed_optional(uint type) {
-    return type == OptionalInt || type == OptionalWide || optional_enum(type);
+    return type == OptionalInt || type == OptionalWide || optional_enum(type) || optional_alias(type);
 }
 // All optional values use a null pointer for none.
-GPU_NOINLINE uint optional_payload(uint type) {
+GPU_NOINLINE uint optional_payload(GLOBAL Function *decls, uint type) {
     uint id = type & 65535;
     switch (type & ~65535u) {
+        case OptionalAlias: return decls[id].result;
         case OptionalSum: return SumBase + id;
         case OptionalEnum: return EnumBase + id;
         case OptionalRecord: return Record + id;
@@ -1115,7 +1117,8 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         } else if (!reference && !qualified && word(b, i, "ChanState")) type = ChanState;
     }
     if (optional) {
-        if (sum_value(type)) type = OptionalSum + sum_id(type);
+        if (integer_alias(type)) type = OptionalAlias + (type & 65535);
+        else if (sum_value(type)) type = OptionalSum + sum_id(type);
         else if (enum_type(type)) type = OptionalEnum + (type - EnumBase);
         else if (type >= Record && type < Reference) type = OptionalRecord + (type - Record);
         else { i = start; return Void; }
@@ -1308,7 +1311,7 @@ GPU uint field_default(Input b, uint i, uint type) {
         return b.tokens[i+1].kind == '.' && b.tokens[i+2].kind == Name ? i+3 : i+1;
     if ((record_ref(type) || sum_value(type)) && b.tokens[i].kind == Name) return i+1;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
-    if ((optional_payload(type) || type == ErrorValue) && word(b, i, "none")) return i+1;
+    if ((optional_payload(b.functions, type) || type == ErrorValue) && word(b, i, "none")) return i+1;
     if (callback_type(type) && b.tokens[i].kind == Name)
         return b.tokens[i+1].kind == '.' && b.tokens[i+2].kind == Name ? i+3 : i+1;
     if (float_type(type)) {
@@ -1403,7 +1406,7 @@ GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
     actual = underlying_integer(actual);
     if (expected == actual || (expected == Int && actual == I32)) return true;
     if (sum_ref(expected) && sum_value(actual)) return sum_id(expected) == sum_id(actual);
-    uint payload = optional_payload(expected);
+    uint payload = optional_payload(b.functions, expected);
     if (payload) return actual == NoneValue || actual == payload;
     if (record_ref(expected) || sum_ref(expected) || expected == CStr) return actual == Nil;
     if (expected >= Opaque)
@@ -2379,6 +2382,7 @@ GPU void index_program(Input b) {
             if (t[i].kind == '#' && directive(b, i, "#include linux <sys/timerfd.h>")) continue;
             // These system directives accompany explicit V declarations.
             // No preprocessing or header lookup is needed.
+            if (t[i].kind == '#' && directive(b, i, "#include <CommonCrypto/CommonDigest.h>")) continue;
             if (t[i].kind == '#' && word(b, i+1, "include") && t[i+2].kind == '<' &&
                 (word(b, i+3, "dirent") || word(b, i+3, "time")) &&
                 t[i+4].kind == '.' && word(b, i+5, "h") &&

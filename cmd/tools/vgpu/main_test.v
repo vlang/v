@@ -186,6 +186,8 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'fn C.time(&C.time_t) i64 fn main() { C.time(1) }':                           'invalid call arguments'
 			'fn C.a(&i32) fn main() { mut a := 0 C.a(&a) }':                              'invalid call arguments'
 			'fn f(n &int) { *n = 1 } fn main() {}':                                       'call requires an unsafe block'
+			'fn f(p voidptr) &u8 { return &u8(p) } fn main() {}':                         'call requires an unsafe block'
+			'fn f(p &u8) &u8 { return p + 1 } fn main() {}':                              'call requires an unsafe block'
 			'fn f(n &int) voidptr { return voidptr(n) } fn main() {}':                    'call requires an unsafe block'
 			'println(i16(-32769))':                                                       'integer literal out of range'
 			'println(i16(32768))':                                                        'integer literal out of range'
@@ -4166,6 +4168,50 @@ fn main() {
 	}
 }
 
+fn test_metal_optional_integer_aliases() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_optional_id_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'ids')
+		ssa := os.join_path(@VMODROOT, 'vlib', 'v', 'ssa')
+		ids := os.read_lines(os.join_path(ssa, 'ssa.v'))!.filter(it.starts_with('pub type ValueID ='))
+		assert ids.len == 1
+		bounds := os.read_file(os.join_path(ssa, 'bounds_check.v'))!
+		header := source_block(bounds, 'struct IndexHeader {')!
+		os.write_file(input, 'module main\n' + ids[0] + '\n' + header + '
+fn (v ValueID) number() int { return int(v) }
+fn length(id ?ValueID) int {
+	if present := id { return present.number() }
+	return -1
+}
+type Label = u32
+fn fallback(id ?Label) u32 {
+	value := id or { Label(9) }
+	return u32(value)
+}
+fn main() {
+	mut h := IndexHeader{}
+	println(length(h.length))
+	h.length = ValueID(0)
+	println(h.length != none)
+	println(length(h.length))
+	h.length = none
+	println(h.length == none)
+	println(length(ValueID(-3)))
+	println(length(?ValueID(ValueID(7))))
+	println(fallback(Label(0)))
+	println(fallback(none))
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '-1\ntrue\n0\ntrue\n-3\n7\n0\n9'
+	}
+}
+
 fn test_metal_optional_array_parameters_and_fields() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_optional_array_${os.getpid()}')
@@ -5135,6 +5181,40 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '5\ntrue\ntrue\nfalse\ntrue\nfalse\n1\n0\n9\n11\nfalse\n5\nupdated\nsecond\n2'
+	}
+}
+
+fn test_metal_linker_page_range() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_page_range_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'pages')
+		arm64 := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'arm64')
+		src := os.read_file(os.join_path(arm64, 'linker_darwin.c.v'))!
+		bindings := src.split_into_lines().filter(it.starts_with('#include ') || it.starts_with('fn C.CC_SHA256('))
+		assert bindings.len == 2
+		hash := source_block(src, 'fn sha256_hash_native_range(')!
+		// Leave the first digest untouched and hash the final partial page ("abc").
+		os.write_file(input, 'module main\n' + bindings.join('\n') + '\n' + hash + "
+const cs_page_size_arm64 = 16384
+const cs_hash_size = 32
+fn main() {
+	data := '${'x'.repeat(16384)}abc'
+	mut words := [8]u64{}
+	unsafe {
+		println(sha256_hash_native_range(data.str, voidptr(&words[0]), 1, 2, cs_page_size_arm64 + 3))
+	}
+	for word in words { println(word) }
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['true', '0', '0', '0', '0',
+			'16919744041952114874', '2531777658719584577', '11275350552829035440',
+			'12471875784098648244']
 	}
 }
 

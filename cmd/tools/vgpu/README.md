@@ -355,7 +355,8 @@ build defines. Use explicit input files when other build selectors are needed.
   emitting deprecation warnings or generating serialization code.
 - Optional integers (`?int`, `?i64`), strings, enums and sums such as `?types.Type` support guards,
   comparison to `none` and single-expression `or` fallbacks. A present zero or empty string
-  passes the guard. Optional arrays of scalars, enums, structs or sum types, such as
+  passes the guard. Unwrapping an optional integer alias such as `?ValueID` preserves
+  the alias and its methods. Optional arrays of scalars, enums, structs or sum types, like
   `?[]types.Type`, distinguish a present empty array from `none`.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
@@ -406,6 +407,9 @@ build defines. Use explicit input files when other build selectors are needed.
   V declarations of `struct C.Name` may have `@[typedef]`, scalar or pointer fields, named
   callback fields and fixed arrays of integers or `char`. The compiler accepts `<dirent.h>`
   and `<sys/uio.h>` with explicit V declarations such as `C.writev` and `&C.iovec`.
+  It also accepts `<CommonCrypto/CommonDigest.h>` with a V declaration for `C.CC_SHA256`.
+  In an `unsafe` block, `&u8(ptr)` converts a `voidptr` to a byte pointer and `p + n`
+  advances a byte pointer by an `int` offset.
   The runtime's empty `@[typedef]` declarations for `C.host_t` and `C.task_t` represent
   32-bit unsigned Mach port names. Other C records outside the Darwin time layouts below
   remain opaque and support only pointers.

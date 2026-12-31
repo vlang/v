@@ -406,7 +406,7 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         emit(c, op == Not ? 0x52000000 : is_wide(c.type) ? 0xcb0003e0 : 0x4b0003e0);
         c.type = underlying_integer(c.type);
         narrow_integer(c, c.type);
-    } else if (optional_payload(pending.target) || optional_payload(c.type)) {
+    } else if (optional_payload(c.b.functions, pending.target) || optional_payload(c.b.functions, c.type)) {
         if ((op != Eq && op != Ne) || (pending.target != NoneValue && c.type != NoneValue))
             return 18;
         pop_value(c, 1);
@@ -427,6 +427,12 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         emit_call(c, fn);
         if (op == Ne || op == Le || op == Ge) emit(c, 0x52000000); // eor w0, w0, #1
         c.type = c.b.functions[fn].result;
+    } else if (pending.target == U8Pointer && op == '+' && c.type == Int) {
+        if (!c.unsafe_depth) return 21;
+        pop_value(c, 1);
+        pop_value(c, 0);
+        emit(c, 0x8b010000); // add x0, x0, x1 (byte offset)
+        c.type = U8Pointer;
     } else if (pointer_type(pending.target) || pointer_type(c.type)) {
         bool sentinel = (handler_type(pending.target) && c.type == SignalError) ||
                         (pending.target == SignalError && handler_type(c.type));
@@ -1606,7 +1612,8 @@ GPU_NOINLINE uint box_interface(LOCAL Builder &c, uint dest, bool stacked) {
 GPU uint box_value(LOCAL Builder &c, uint dest, bool stacked) {
     // Strings are already non-null pointers. Box integers and enums so zero
     // remains distinguishable from the null pointer representing none.
-    if (boxed_optional(dest) && (c.type == optional_payload(dest) ||
+    uint payload = boxed_optional(dest) ? optional_payload(c.b.functions, dest) : Void;
+    if (payload && (c.type == payload || c.type == underlying_integer(payload) ||
         (dest == OptionalWide && c.type == Int))) {
         if (!stacked) emit(c, Push);
         emit(c, 0x52800100); // mov w0, #8
@@ -1621,7 +1628,7 @@ GPU uint box_value(LOCAL Builder &c, uint dest, bool stacked) {
         ((boxed_optional(dest) || dest == OptionalString) && c.type == NoneValue)) c.type = dest;
     // A sum already has a non-null box, even for a zero payload.
     if (optional_sum(dest) && c.type != dest && c.type != NoneValue)
-        return box_sum(c, optional_payload(dest), stacked);
+        return box_sum(c, optional_payload(c.b.functions, dest), stacked);
     if (interface_type(dest)) return box_interface(c, dest, stacked);
     if (sum_value(dest)) return box_sum(c, dest, stacked);
     return 0;
@@ -2276,9 +2283,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     }
                 }
                 uint dest = read_type(c.b, next, false, c.file);
-                if ((dest == I32Pointer || dest == IntPointer || dest >= TimespecPointer) &&
+                if ((dest == I32Pointer || dest == IntPointer || dest == U8Pointer || dest >= TimespecPointer) &&
                     t[next].kind == '(') {
-                    if (dest >= TimespecPointer && !c.unsafe_depth) return 21;
+                    if ((dest == U8Pointer || dest >= TimespecPointer) && !c.unsafe_depth) return 21;
                     ops[depth++] = Operator{CastValue, dest, 0};
                     c.i = next+1;
                     continue;
@@ -2333,7 +2340,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (k == '?') {
                 uint dest = read_type(c.b, c.i, false, c.file);
-                if (!optional_payload(dest) || t[c.i].kind != '(') return 18;
+                if (!optional_payload(c.b.functions, dest) || t[c.i].kind != '(') return 18;
                 ops[depth++] = Operator{CastValue, dest, 0};
                 c.i++;
                 continue;
@@ -2399,7 +2406,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (depth) {
                     Operator op = ops[depth-1];
                     if (op.kind == CastValue && !float_type(op.target) && op.target != Opaque && !sum_value(op.target) &&
-                        !interface_type(op.target) && !optional_payload(op.target) && !named_bytes(op.target) &&
+                        !interface_type(op.target) && !optional_payload(c.b.functions, op.target) && !named_bytes(op.target) &&
                         (!negative || signed_type(op.target) || op.target == U8))
                         type = op.target;
                     uint context = literal_context(c, op);
@@ -2429,7 +2436,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     type = field_type(c.b, op.target, op.commas, offset);
                 } else if (op.kind != Eq && op.kind != Ne && op.kind != ArrayLiteral &&
                            op.kind != Fallback && op.kind != CastValue) return 18;
-                if (optional_enum(type)) type = optional_payload(type);
+                if (optional_enum(type)) type = optional_payload(c.b.functions, type);
                 c.i++;
                 uint err = enum_member(c, type);
                 if (err) return err;
@@ -2581,11 +2588,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             emit(c, Push);
             continue;
         }
-        if (optional_payload(c.type) && word(c.b, c.i, "or") && t[c.i+1].kind == '{') {
+        if (optional_payload(c.b.functions, c.type) && word(c.b, c.i, "or") && t[c.i+1].kind == '{') {
             if (depth == 64) return 11;
             pop_value(c, 0);
             if (boxed_optional(c.type)) unwrap_optional(c);
-            ops[depth++] = Operator{Fallback, optional_payload(c.type), c.pc};
+            ops[depth++] = Operator{Fallback, optional_payload(c.b.functions, c.type), c.pc};
             emit(c, boxed_optional(c.type) ? 0xb5000001 : 0xb5000000); // cbnz presence, success
             c.i += 2;
             operand = true;
@@ -3268,7 +3275,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (dest == Opaque) {
                     if (!c.unsafe_depth && !record_ref(c.type)) return 21;
                     if (!pointer_type(c.type)) return 18;
-                } else if (c.type != Nil && !(dest >= TimespecPointer && c.type == Opaque)) return 18;
+                } else if (c.type != Nil && !(c.type == Opaque &&
+                           (dest == U8Pointer || dest >= TimespecPointer))) return 18;
                 c.type = dest;
                 c.i++;
                 continue;
@@ -3287,8 +3295,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if ((boxed_optional(dest) || optional_sum(dest)) && box_value(c, dest, true)) return 18;
-            if (named_bytes(dest) || optional_payload(dest)) {
-                if (optional_payload(dest) ? !assignable(c.b, dest, c.type) :
+            if (named_bytes(dest) || optional_payload(c.b.functions, dest)) {
+                if (optional_payload(c.b.functions, dest) ? !assignable(c.b, dest, c.type) :
                     c.type != ArrayUnit + U8 && c.type != dest) return 18;
                 c.type = dest;
                 c.i++;
@@ -3885,8 +3893,8 @@ GPU_NOINLINE uint branch_condition(LOCAL Builder &c, LOCAL Block &block) {
     if (err) return err;
     if (t[c.i].kind != '{') return 7;
     if (bind) {
-        if (c.guard == 1 && !optional_payload(c.type)) return 18;
-        c.types[c.locals] = c.guard == 1 ? optional_payload(c.type) : c.type;
+        if (c.guard == 1 && !optional_payload(c.b.functions, c.type)) return 18;
+        c.types[c.locals] = c.guard == 1 ? optional_payload(c.b.functions, c.type) : c.type;
         if (c.guard == 1 && boxed_optional(c.type)) {
             unwrap_optional(c);
             c.guard = '['; // like a map lookup, presence is in x1
