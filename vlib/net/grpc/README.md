@@ -179,5 +179,6 @@ srv.listen_and_serve()!
 
 Use `grpc.register_mcp_tool` to expose a unary procedure on an MCP server.
 Pass the protobuf request bytes as a base64 string in the `input` argument.
-The tool rejects malformed base64 before calling the service and returns the
+An empty string represents a zero-byte message. The tool rejects missing, null,
+or malformed input before calling the service and returns the
 base64-encoded reply as text. Zero replies or multiple replies produce a tool error.

@@ -62,9 +62,13 @@ fn mcp_tools_call(mut server mcp.Server, session_id string, name string, argumen
 	return response.body
 }
 
-struct McpTestService {}
+struct McpTestService {
+mut:
+	calls int
+}
 
 fn (mut svc McpTestService) grpc_call(path string, reqs [][]u8, mut ctx ServerContext) !([][]u8, bool) {
+	svc.calls++
 	if path == '/empty' {
 		return [][]u8{}, true
 	}
@@ -86,8 +90,15 @@ fn test_grpc_mcp_requires_one_reply_and_valid_input() {
 		body := mcp_tools_call(mut server, sid, name, '{"input":"YQ=="}')
 		assert body.contains('"isError":true'), body
 	}
-	invalid := mcp_tools_call(mut server, sid, 'echo', '{"input":"!bad"}')
-	assert invalid.contains('"isError":true'), invalid
+	calls := svc.calls
+	for arguments in ['{}', '{"input":null}', '{"input":42}', '{"input":"!bad"}'] {
+		invalid := mcp_tools_call(mut server, sid, 'echo', arguments)
+		assert invalid.contains('"isError":true'), invalid
+	}
+	assert svc.calls == calls
+	empty := mcp_tools_call(mut server, sid, 'echo', '{"input":""}')
+	assert empty.contains('"result"') && !empty.contains('"isError":true'), empty
+	assert svc.calls == calls + 1
 	valid := mcp_tools_call(mut server, sid, 'echo', '{"input":"YQ=="}')
 	assert valid.contains('YQ==') && !valid.contains('"isError":true'), valid
 }

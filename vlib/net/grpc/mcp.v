@@ -22,7 +22,7 @@ pub fn register_mcp_tool(mut server mcp.Server, mut svc GrpcService, path string
 		execution:    mcp.ToolExecution{ task_support: task_support }
 	}
 	handler := fn [mut svc, path] (ctx mcp.Context, arguments string) !mcp.ToolResult {
-		parsed := json2.decode_standard[map[string]string](arguments) or {
+		parsed := json2.decode_standard[map[string]string](arguments, strict: true) or {
 			return error('invalid tool arguments')
 		}
 		input_b64 := parsed['input'] or {
