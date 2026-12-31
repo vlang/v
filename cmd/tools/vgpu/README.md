@@ -188,6 +188,8 @@ build defines. Use explicit input files when other build selectors are needed.
   Enum fields accept defaults such as `status State = .ready`. Enums can have methods
   and a byte backing type, as in `enum Kind as u8 { first last }`.
   The members of an `@[flag]` enum have successive power-of-two values (up to 32 bits).
+  The builtin `ChanState` enum supports `.success`, `.not_ready` and `.closed`, including
+  comparisons, field defaults and exhaustive matches.
 - Sum types with up to 32 distinct variants support integers, booleans, strings, enums,
   structs and arrays. Wrap values explicitly with `Value(item)` or pass a variant where a
   sum is expected in an argument, return, assignment or field. Each box contains a tag
@@ -245,6 +247,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Struct literals must supply each field marked `@[required]`. In a `.c.v` file,
   record references, typed pointers and `voidptr` fields can default to `nil`. In other files
   use `unsafe { nil }`.
+  Integer fields accept a constant of the same type from the same module as a default.
   Floating-point fields accept decimal literals, including negative values. Callback fields
   accept local or imported functions with matching signatures as defaults.
   Field defaults may call a zero-argument function in the same or an imported module.

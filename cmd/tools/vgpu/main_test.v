@@ -825,6 +825,134 @@ fn main() {
 	}
 }
 
+fn test_metal_builtin_channel_state() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_chanstate_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'states')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'channels.c.v'))!
+		mut wrappers := 'module main\n'
+		for name in ['try_push', 'try_push_priv', 'pop', 'try_pop', 'try_pop_priv'] {
+			wrappers += source_block(src, 'fn (mut ch Channel) ${name}(')!
+		}
+		// Keep the real wrappers and control the transaction results in the two helpers.
+		os.write_file(input, wrappers + '
+struct Channel {
+mut:
+	state ChanState = .not_ready
+}
+
+fn (mut ch Channel) try_push_impl(src voidptr, no_block bool) ChanState {
+	if no_block { return ch.state }
+	return .closed
+}
+fn (mut ch Channel) try_pop_impl(dest voidptr, no_block bool) ChanState {
+	if no_block { return ch.state }
+	return .success
+}
+fn maybe(block bool) ?ChanState {
+	if block { return none }
+	return ChanState.success
+}
+fn code(state ChanState) int {
+	return match state {
+		.success { 10 }
+		.not_ready { 20 }
+		.closed { 30 }
+	}
+}
+fn main() {
+	mut ch := Channel{}
+	println(int(ChanState.success))
+	println(int(ChanState.not_ready))
+	println(int(ChanState.closed))
+	println(code(.success))
+	println(code(ch.try_push(unsafe { nil })))
+	ch.state = .closed
+	println(code(ch.try_pop(unsafe { nil })))
+	println(ch.pop(unsafe { nil }))
+	println(ch.state == ChanState.closed)
+	println((maybe(true) or { ChanState.closed }) == .closed)
+	queue := chan ChanState{cap: 1}
+	queue <- ChanState.not_ready
+	result := <-queue
+	println(result == .not_ready)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		// Use the host V compiler's builtin ordinals as the reference.
+		assert run.output.trim_space().split_into_lines() == [
+			int(ChanState.success).str(),
+			int(ChanState.not_ready).str(),
+			int(ChanState.closed).str(),
+			'10',
+			'20',
+			'30',
+			'true',
+			'true',
+			'true',
+			'true',
+		]
+		for source in [
+			'fn main() { v := ChanState.missing }',
+			'fn f() ChanState { return .missing } fn main() {}',
+			'fn f() ChanState { return 0 } fn main() {}',
+			'enum Other { closed } fn f() ChanState { return Other.closed } fn main() {}',
+			'fn main() { match ChanState.closed { .success {} .closed {} } }',
+			'fn main() { match ChanState.closed { .closed {} .closed {} else {} } }',
+			'fn main() { s := ChanState.closed s.missing() }',
+		] {
+			os.write_file(input, source)!
+			build(input, program) or { continue }
+			assert false, 'unexpectedly accepted ${source}'
+		}
+	}
+}
+
+fn test_metal_integer_constant_field_defaults() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_waiter_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'waiter')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'channels.c.v'))!
+		scanning := src.split_into_lines().filter(it.starts_with('const select_state_scanning ='))
+		assert scanning.len == 1
+		os.write_file(input, 'module main\n' + scanning[0] + '\n' +
+			source_block(src, 'struct SelectWaiter')! + '
+struct Semaphore {}
+struct Bounds {
+	low i16 = lower
+	high u64 = upper
+}
+const lower = i16(-42)
+const upper = u64(4294967297)
+fn main() {
+	waiter := &SelectWaiter{}
+	println(waiter.state)
+	println(waiter.state == select_state_scanning)
+	bounds := Bounds{}
+	println(bounds.low)
+	println(bounds.high)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '4294967295\ntrue\n-42\n4294967297'
+		for decl in ['const x = i32(-1)', 'const x = u64(1)', 'fn x() u32 { return u32(1) }', ''] {
+			os.write_file(input, '${decl}\nstruct Bad { value u32 = x } fn main() {}')!
+			build(input, program) or { continue }
+			assert false, 'unexpectedly accepted ${decl}'
+		}
+	}
+}
+
 fn test_metal_subscription_links() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_links_${os.getpid()}')

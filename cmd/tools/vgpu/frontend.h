@@ -345,7 +345,9 @@ enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CMutex, Rune, AtomicSlot,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase,
-    EnumBase = 1 << 20, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, MapChannelBase = 256, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
+    // Types are indexed before main, so a source enum cannot occupy the
+    // last of the 65536 declaration ids. Use it for builtin.ChanState.
+    EnumBase = 1 << 20, ChanState = EnumBase + 65535, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, MapChannelBase = 256, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
     MapRecordFlag = 1 << 18, MapEnumFlag = 1 << 19, MapKeyUnit = 1 << 20,
     SumRefMap = MapBase + 4 * MapKeyUnit, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasBase = AliasMap + 4 * SumBase,
@@ -908,7 +910,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
                 if (reference) type = record_decl(f.kind) ? Reference + index : Void;
                 else type = f.result;
             }
-        }
+        } else if (!reference && !qualified && word(b, i, "ChanState")) type = ChanState;
     }
     if (optional) {
         if (enum_type(type)) type = OptionalEnum + (type - EnumBase);
@@ -1080,9 +1082,9 @@ GPU uint field_default(Input b, uint i, uint type) {
     }
     if (type == Str && b.tokens[i].kind == StringLit) return i+1;
     if (type == Rune && b.tokens[i].kind == RuneLit) return i+1;
-    if (type == Int && b.tokens[i].kind == Name) return i+1;
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
     if (signed_type(type) || unsigned_type(type)) {
+        if (b.tokens[i].kind == Name) return i+1;
         if (!unsigned_type(type) && b.tokens[i].kind == '-') i++;
         if (b.tokens[i].kind == Number) {
             // Literal products such as the default compiler thread stack size.
@@ -1295,6 +1297,7 @@ GPU_NOINLINE void declare_types(Input b) {
             uint slot = function_slot(b, i+1, file_module(b, file), false);
             if (st.count == st.capacity || slot == table_size(b)) return fail(b, i+1, 11);
             if (b.object[slot]) return fail(b, i+1, 4);
+            if (enumeration && EnumBase + st.count == ChanState) return fail(b, i+1, 11);
             Function f = {};
             f.kind = sum ? SumDecl : signature ? Signature : bytes ? ByteArrayAlias : alias ? IntegerAlias :
                      iface ? InterfaceDecl : enumeration ? EnumDecl : overlay ? UnionDecl : StructDecl;
@@ -2267,7 +2270,7 @@ GPU void index_program(Input b) {
                     }
                     if (t[i].kind != Name || t[i+1].kind != ')') return fail(b, i, 3);
                     uint type = read_type(b, i, false, file);
-                    if (enum_type(type)) scope = ArrayUnit + (type - EnumBase);
+                    if (enum_type(type) && type != ChanState) scope = ArrayUnit + (type - EnumBase);
                     else if (sum_value(type)) scope = ArrayUnit + sum_id(type);
                     else if (integer_alias(type)) scope = ArrayUnit + (type & 65535);
                     else if (named_bytes(type)) scope = ArrayUnit + (type - ByteArrayBase);
@@ -2702,7 +2705,7 @@ GPU void index_program(Input b) {
         Function sig = b.functions[id];
         if (sig.argc != 1 || sig.result || error_kind(sig)) return fail(b, f.name, 3);
         uint arg = param_type(b, sig, 0);
-        if (!enum_type(arg) || !word(b, b.functions[arg-EnumBase].name, "Signal"))
+        if (!enum_type(arg) || arg == ChanState || !word(b, b.functions[arg-EnumBase].name, "Signal"))
             return fail(b, f.name, 3);
         f.result = HandlerBase + id;
     }

@@ -1037,18 +1037,38 @@ GPU_NOINLINE uint numeric_literal(LOCAL Builder &c, uint type, bool negative) {
     return c.error;
 }
 
+// The builtin enum has no declaration tokens in the input batch. Its
+// ordinals follow vlib/builtin/chan_option_result.v.
+GPU Function enum_decl(Input b, uint type) {
+    if (type != ChanState) return b.functions[type - EnumBase];
+    Function f = {};
+    f.result = ChanState;
+    f.end = 3;
+    return f;
+}
+
 GPU uint enum_index(LOCAL Builder &c, Function decl) {
+    if (decl.result == ChanState) {
+        if (word(c.b, c.i, "success")) return 0;
+        if (word(c.b, c.i, "not_ready")) return 1;
+        if (word(c.b, c.i, "closed")) return 2;
+        return decl.end;
+    }
     uint j = 0;
     while (j < decl.end - decl.body && !same(c.b, c.i, c.b.code[decl.base+2*j])) j++;
     return j;
 }
 
+GPU uint enum_value(Input b, Function decl, uint j) {
+    return decl.result == ChanState ? j : b.code[decl.base + 2*j + 1];
+}
+
 GPU uint enum_member(LOCAL Builder &c, uint type) {
     if (!enum_type(type)) return 18;
-    Function decl = c.b.functions[type - EnumBase];
+    Function decl = enum_decl(c.b, type);
     uint j = enum_index(c, decl);
     if (j == decl.end - decl.body) return 9;
-    load_u32(c, c.b.code[decl.base + 2*j + 1]);
+    load_u32(c, enum_value(c.b, decl, j));
     c.type = type;
     return c.error;
 }
@@ -2180,7 +2200,16 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (err) return err;
             } else if (k == Name && (qualified || lookup(c, c.i) < 0)) {
                 uint slot = function_slot(c.b, c.i, mod, external);
-                if (slot == table_size(c.b) || !c.b.object[slot]) return 9;
+                if (slot == table_size(c.b) || !c.b.object[slot]) {
+                    if (qualified || !word(c.b, c.i, "ChanState") || !qualified_name(c.b, c.i)) return 9;
+                    c.i += 2;
+                    uint err = enum_member(c, ChanState);
+                    if (err) return err;
+                    c.i++;
+                    emit(c, Push);
+                    operand = false;
+                    continue;
+                }
                 uint fn = concrete_function(c, c.b.object[slot]-1, c.i);
                 if (fn == c.b.state->capacity) return 10;
                 if (qualified && !external && !is_exported(c.b.functions[fn])) return 9;
@@ -2395,6 +2424,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 }
                 if (fn == c.b.state->capacity) return 9;
             } else if (t[c.i+2].kind == '(' || generic_call(c.b, c.i+1)) {
+                if (c.type == ChanState) return 9;
                 uint owner = enum_type(c.type) ? c.type - EnumBase : sum_type(c.type) ? sum_id(c.type) :
                              integer_alias(c.type) ? c.type & 65535 :
                              named_bytes(c.type) ? c.type - ByteArrayBase : record_id(c.type);
@@ -3067,7 +3097,7 @@ GPU_NOINLINE uint match_arm(LOCAL Builder &c, LOCAL MatchState &m) {
         m.wildcard = true;
         c.i++;
     } else if (enum_type(c.types[m.base])) {
-        Function decl = c.b.functions[c.types[m.base] - EnumBase];
+        Function decl = enum_decl(c.b, c.types[m.base]);
         if (decl.end - decl.body > 256) return 11;
         load_local(c, m.base, 1);
         bool first = true;
@@ -3081,7 +3111,7 @@ GPU_NOINLINE uint match_arm(LOCAL Builder &c, LOCAL MatchState &m) {
             m.seen[j/32] |= bit;
             m.covered++;
             // Compare actual enum values, including explicit assignments.
-            load_u32(c, c.b.code[decl.base + 2*j + 1]);
+            load_u32(c, enum_value(c.b, decl, j));
             emit(c, first ? 0x6b00003f : 0x7a401024); // cmp / ccmp w1, w0, #4, ne
             first = false;
             c.i++;
@@ -3170,7 +3200,7 @@ GPU_NOINLINE uint finish_arm(LOCAL Builder &c, LOCAL MatchState &m, LOCAL bool &
     }
     if (!finished) return match_arm(c, m);
     uint type = c.types[m.base];
-    Function decl = c.b.functions[enum_type(type) ? type - EnumBase : sum_id(type)];
+    Function decl = enum_type(type) ? enum_decl(c.b, type) : c.b.functions[sum_id(type)];
     uint count = enum_type(type) ? decl.end - decl.body : decl.argc;
     if (!m.wildcard && m.covered != count) return 18;
     while (m.done) {
@@ -4087,11 +4117,12 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             if (err) return err;
         } else if (next != c.i && type == Bool) {
             emit(c, word(c.b, c.i+1, "true") ? 0x52800020 : 0x52800000);
-        } else if (next != c.i && type == Int && c.b.tokens[c.i+1].kind == Name) {
+        } else if (next != c.i && (signed_type(type) || unsigned_type(type)) &&
+                   c.b.tokens[c.i+1].kind == Name) {
             uint slot = function_slot(c.b, c.i+1, file_module(c.b, f.file), false);
             if (slot == table_size(c.b) || !c.b.object[slot]) return 9;
             uint id = c.b.object[slot]-1;
-            if (c.b.functions[id].kind != ConstantDecl || c.b.functions[id].result != Int) return 18;
+            if (c.b.functions[id].kind != ConstantDecl || c.b.functions[id].result != type) return 18;
             emit_call(c, id);
         } else if (next != c.i && (signed_type(type) || unsigned_type(type))) {
             c.i++;
