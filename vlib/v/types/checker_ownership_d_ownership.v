@@ -24473,6 +24473,11 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(fn_name string) bool 
 		&& tc.ownership_fn_declared_in_builtin('IError.str') {
 		return true
 	}
+	// `[]u8.bytestr` copies the bytes into a new buffer, which `tos` wraps.
+	if tc.autofree_mode && fn_name in ['array.bytestr', '[]u8.bytestr', 'Array_u8__bytestr']
+		&& tc.ownership_fn_declared_in_builtin('[]u8.bytestr') {
+		return true
+	}
 	name := tc.fn_ownership_names[fn_name] or { fn_name }
 	return tc.ownership.fresh_string_returns[name]
 		|| (tc.ownership.option_strings_owned && tc.ownership.option_string_returns[name])
