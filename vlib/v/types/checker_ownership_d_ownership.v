@@ -287,6 +287,8 @@ mut:
 	temporaries_ready         bool
 	buffer_proof              bool // see OwnershipParameterProof.buffer_borrowed
 	fresh_error_decls         map[int]bool
+	fresh_error_deps          map[int][]OwnershipErrorSource
+	fresh_error_values        []OwnershipFnValue
 	fresh_errors_ready        bool
 	drop_frees_own_fields     map[u32]bool
 	owned_vars                map[string]flat.NodeId

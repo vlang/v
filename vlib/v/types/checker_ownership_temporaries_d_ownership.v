@@ -3672,13 +3672,205 @@ fn (tc &TypeChecker) ownership_call_declaration(call flat.NodeId) int {
 // ownership_finish_fresh_errors.
 pub fn (mut tc TypeChecker) ownership_collect_fresh_errors(decl flat.NodeId) {
 	if isnil(tc.ownership) || tc.ownership.fresh_errors_ready { return }
-	tc.ownership_fresh_errors_decl(int(decl), []int{}, mut tc.ownership.fresh_error_decls)
+	node := tc.a.node(decl)
+	if node.kind in [.lambda_expr, .cast_expr] {
+		typ := unalias_type(tc.resolve_type(decl))
+		if typ is FnType {
+			signature := tc.ownership_fn_type_signature(typ) or { return }
+			if node.kind == .cast_expr && node.children_count > 0 {
+				// `Handler(handler)` is recorded where `handler` is declared.
+				from := unalias_type(tc.resolve_type(tc.a.child(node, 0)))
+				if from is FnType {
+					if source := tc.ownership_fn_type_signature(from) {
+						if source.params == signature.params && source.result == signature.result
+							&& '?' !in source.params && source.result != '?' {
+							return
+						}
+					}
+				}
+			}
+			if node.kind == .lambda_expr && node.children_count > 0 {
+				tc.ownership.fresh_error_decls[int(decl)] = tc.ownership_returned_errors_are_fresh(tc.a.child(node, int(node.children_count) - 1),
+					signature.result == 'error', [int(decl)])
+			}
+			tc.ownership.fresh_error_values << OwnershipFnValue{int(decl), signature}
+		} else if node.kind == .lambda_expr {
+			// The body is the last child.
+			tc.ownership.fresh_error_values << OwnershipFnValue{int(decl), OwnershipFnSignature{[]string{len: int(node.children_count) - 1, init: '?'}, '?'}}
+		}
+		return
+	}
+	tc.ownership.fresh_error_decls[int(decl)] = tc.ownership_fresh_errors_decl(int(decl))
+	tc.ownership_note_fn_value(decl, node)
+}
+
+// OwnershipErrorSource is a function that a function can get an error from: a declaration, or, if
+// `decl` is -1, every function that a function value of the type `signature` can be.
+struct OwnershipErrorSource {
+	decl      int
+	signature OwnershipFnSignature
+	method    string // If a method of an interface is called, only methods with this name count.
+}
+
+// OwnershipFnSignature describes a function type that can give an error. Types that are not simple
+// have a common name, so a function can match more function values than it can be, but not fewer.
+struct OwnershipFnSignature {
+	params []string
+	result string
+}
+
+// OwnershipFnValue is a function or a function literal that a function value can be.
+struct OwnershipFnValue {
+	decl      int
+	signature OwnershipFnSignature
+}
+
+fn (a OwnershipFnSignature) matches(b OwnershipFnSignature) bool {
+	if a.params.len != b.params.len || (a.result != b.result && '?' !in [a.result, b.result]) {
+		return false
+	}
+	for i, param in a.params {
+		if param != b.params[i] && '?' !in [param, b.params[i]] { return false }
+	}
+	return true
+}
+
+// ownership_signature_type_name gives the same name to a reference, a `mut` parameter and a value.
+// `?` is a type that can be any other type.
+fn (tc &TypeChecker) ownership_signature_type_name(typ Type) string {
+	clean := unalias_type(unwrap_all_pointers(unalias_type(typ)))
+	if clean is Void && typ !is Void { return '?' }
+	if type_contains_unknown(clean) || tc.type_text_has_generic_placeholder(clean.source_type_id()) {
+		return '?'
+	}
+	return if clean is Primitive || clean is String || clean is Void || clean is Struct
+		|| clean is SumType || clean is Interface {
+		clean.name()
+	} else {
+		'*'
+	}
+}
+
+// ownership_signature_result_name returns none for a type that cannot give an error.
+fn (tc &TypeChecker) ownership_signature_result_name(typ Type) ?string {
+	clean := unalias_type(typ)
+	if clean is ResultType { return tc.ownership_signature_type_name(clean.base_type) }
+	if type_contains_unknown(clean) || tc.type_text_has_generic_placeholder(clean.source_type_id()) {
+		return 'error'
+	}
+	if tc.ownership_type_is_error(clean) { return 'error' }
+	return none
+}
+
+fn (tc &TypeChecker) ownership_fn_type_signature(typ FnType) ?OwnershipFnSignature {
+	result := tc.ownership_signature_result_name(*typ.return_type)?
+	return OwnershipFnSignature{typ.params.map(tc.ownership_signature_type_name(*it.typ)), result}
+}
+
+// ownership_note_fn_value records what a function value of the type of `node` can be. A method
+// is recorded with and without its receiver, because `value.method` is a function value too.
+fn (mut tc TypeChecker) ownership_note_fn_value(decl flat.NodeId, node &flat.Node) {
+	if node.typ == 0 { return }
+	name := checker_qualified_fn_name(tc.ownership_node_module(*node, ''), node.value)
+	result_type := if node.kind == .fn_decl {
+		tc.fn_ret_types[name] or { tc.parse_type(node.typ) }
+	} else {
+		*tc.parse_type(node.typ)
+	}
+	result := tc.ownership_signature_result_name(result_type) or { return }
+	types := if node.kind == .fn_decl { tc.fn_param_types[name] or { []Type{} } } else { []Type{} }
+	mut params := []string{}
+	for i in 0 .. node.children_count {
+		param := tc.child_of_kind(node, i, .param) or {
+			// The captured variables of a function literal come first.
+			if params.len == 0 && tc.a.child_node(node, i).kind == .ident { continue }
+			break
+		}
+		params << if i < types.len {
+			tc.ownership_signature_type_name(types[i])
+		} else if param.typ == 0 {
+			'?'
+		} else {
+			tc.ownership_signature_type_name(tc.parse_type(param.typ))
+		}
+	}
+	tc.ownership.fresh_error_values << OwnershipFnValue{int(decl), OwnershipFnSignature{params, result}}
+	if node.kind == .fn_decl && params.len > 0 && node.value.contains('.') {
+		tc.ownership.fresh_error_values << OwnershipFnValue{int(decl), OwnershipFnSignature{params[1..], result}}
+	}
+}
+
+// ownership_error_source_is_fresh reports whether `source` only gives new errors.
+fn (tc &TypeChecker) ownership_error_source_is_fresh(source OwnershipErrorSource) bool {
+	st := tc.ownership
+	if source.decl >= 0 { return st.fresh_error_decls[source.decl] }
+	mut found := false
+	for value in st.fresh_error_values {
+		if !value.signature.matches(source.signature) { continue }
+		if source.method != '' && tc.a.node(flat.NodeId(value.decl)).value.all_after_last('.') != source.method {
+			continue
+		}
+		if !st.fresh_error_decls[value.decl] { return false }
+		found = true
+	}
+	return found
+}
+
+// ownership_fn_value_error_source returns the source of the errors of a call of a function value.
+fn (tc &TypeChecker) ownership_fn_value_error_source(typ Type) ?OwnershipErrorSource {
+	clean := unalias_type(unwrap_pointer(typ))
+	if clean !is FnType { return none }
+	return OwnershipErrorSource{
+		decl:      -1
+		signature: tc.ownership_fn_type_signature(clean as FnType)?
+	}
+}
+
+// ownership_called_value_error_source returns the source of the errors of a call that has no
+// declaration: of a function value, or of a method of an interface.
+fn (tc &TypeChecker) ownership_called_value_error_source(call flat.NodeId) ?OwnershipErrorSource {
+	node := tc.a.node(call)
+	if node.kind != .call || node.children_count == 0 { return none }
+	name := tc.resolved_call_name(call) or {
+		return tc.ownership_fn_value_error_source(tc.expr_type(tc.a.child(node, 0))?)
+	}
+	params := tc.fn_param_types[name] or { return none }
+	if params.len == 0 || unalias_type(unwrap_pointer(params[0])) !is Interface { return none }
+	result := tc.ownership_signature_result_name(tc.fn_ret_types[name] or { return none })?
+	return OwnershipErrorSource{
+		decl:      -1
+		signature: OwnershipFnSignature{params[1..].map(tc.ownership_signature_type_name(it)), result}
+		method:    name.all_after_last('.')
+	}
+}
+
+// ownership_fn_value_returns_fresh_errors reports a function type of which every function in the
+// program returns only new errors.
+pub fn (tc &TypeChecker) ownership_fn_value_returns_fresh_errors(typ Type) bool {
+	if !tc.ownership_fresh_errors_ready() { return false }
+	source := tc.ownership_fn_value_error_source(typ) or { return false }
+	return tc.ownership_error_source_is_fresh(source)
 }
 
 // ownership_finish_fresh_errors marks the collected answers as complete. After it they are
 // only read.
 pub fn (mut tc TypeChecker) ownership_finish_fresh_errors() {
-	if !isnil(tc.ownership) { tc.ownership.fresh_errors_ready = true }
+	if isnil(tc.ownership) || tc.ownership.fresh_errors_ready { return }
+	mut st := tc.ownership_state()
+	// An error starts in one of the functions, also if they call each other. So a function is
+	// only wrong if it, or a function that it gets an error from, is wrong itself.
+	for {
+		mut changed := false
+		for decl, sources in st.fresh_error_deps {
+			if st.fresh_error_decls[decl]
+				&& sources.any(!tc.ownership_error_source_is_fresh(it)) {
+				st.fresh_error_decls[decl] = false
+				changed = true
+			}
+		}
+		if !changed { break }
+	}
+	st.fresh_errors_ready = true
 }
 
 // ownership_fresh_errors_ready reports whether ownership_finish_fresh_errors was called.
@@ -3691,46 +3883,114 @@ pub fn (tc &TypeChecker) ownership_fresh_errors_ready() bool {
 pub fn (tc &TypeChecker) ownership_call_returns_fresh_errors(call flat.NodeId) bool {
 	if !tc.ownership_fresh_errors_ready() { return false }
 	decl := tc.ownership_call_declaration(call)
-	return decl >= 0 && tc.ownership.fresh_error_decls[decl]
+	if decl >= 0 { return tc.ownership.fresh_error_decls[decl] }
+	source := tc.ownership_called_value_error_source(call) or { return false }
+	return tc.ownership_error_source_is_fresh(source)
 }
 
-fn (mut tc TypeChecker) ownership_fresh_errors_decl(decl int, visiting []int, mut memo map[int]bool) bool {
-	if fresh := memo[decl] { return fresh }
-	if decl in visiting || visiting.len > 16 || !tc.valid_node_id(flat.NodeId(decl)) {
-		return false
-	}
+// ownership_decl_returns_fresh_errors is ownership_call_returns_fresh_errors for a declaration,
+// such as the generic function that a call specializes.
+pub fn (tc &TypeChecker) ownership_decl_returns_fresh_errors(decl int) bool {
+	return decl >= 0 && tc.ownership_fresh_errors_ready() && tc.ownership.fresh_error_decls[decl]
+}
+
+// ownership_fresh_errors_decl checks the errors that `decl` makes itself, and records in
+// fresh_error_deps the functions that it gets other errors from. The body of a generic function
+// does not tell the type of each value: in `fn fail[T](e T) !int { return e }` that depends on T.
+// ownership_returned_errors_are_fresh rejects such a value.
+fn (mut tc TypeChecker) ownership_fresh_errors_decl(decl int) bool {
+	if !tc.valid_node_id(flat.NodeId(decl)) { return false }
 	fn_node := tc.a.node(flat.NodeId(decl))
-	if fn_node.kind != .fn_decl || fn_node.skip_ownership_drops() || fn_node.typ == 0
-		|| tc.type_text_has_generic_placeholder(fn_node.typ)
-		|| tc.declaration_has_attribute(flat.NodeId(decl), 'manualfree') {
+	if fn_node.kind !in [.fn_decl, .fn_literal] || fn_node.skip_ownership_drops()
+		|| fn_node.typ == 0
+		|| (fn_node.kind == .fn_decl
+			&& tc.declaration_has_attribute(flat.NodeId(decl), 'manualfree')) {
 		return false
 	}
-	// The body of a generic function does not tell which of its values are errors: in
-	// `fn fail[T](e T) !int { return e }` that depends on T.
-	if tc.ownership_proof_is_in_generic_body([flat.NodeId(decl)]) { return false }
 	clean := unalias_type(tc.parse_type(fn_node.typ))
 	returns_error := tc.ownership_type_is_error(clean)
 	if clean !is ResultType && !returns_error { return false }
-	mut path := visiting.clone()
-	path << decl
 	mut fresh := false
 	for j in 0 .. fn_node.children_count {
 		child := tc.a.child(fn_node, j)
 		if tc.a.node(child).kind == .param { continue }
 		fresh = true
-		if !tc.ownership_errors_are_fresh(child, returns_error, path, mut memo) {
-			fresh = false
-			break
-		}
+		if !tc.ownership_errors_are_fresh(child, returns_error, [decl]) { return false }
 	}
-	// An answer that depends on a function that is still being checked is not kept.
-	if visiting.len == 0 || fresh { memo[decl] = fresh }
 	return fresh
 }
 
-fn (mut tc TypeChecker) ownership_fresh_errors_call(call flat.NodeId, path []int, mut memo map[int]bool) bool {
-	decl := tc.ownership_call_declaration(call)
-	return decl >= 0 && tc.ownership_fresh_errors_decl(decl, path, mut memo)
+// ownership_generic_body_called_name returns the `f` of a call `f(x)` in the body of a generic
+// function. The checker does not resolve the calls there.
+fn (tc &TypeChecker) ownership_generic_body_called_name(call flat.NodeId, path []int) ?string {
+	node := tc.a.node(call)
+	if node.kind != .call || node.children_count == 0 || tc.resolved_call_name(call) != none
+		|| !tc.ownership_proof_is_in_generic_body([flat.NodeId(path[0])]) {
+		return none
+	}
+	callee := tc.a.child_node(node, 0)
+	// A parameter or a variable with the name can hold any function.
+	if callee.kind != .ident || tc.ownership_prescan_name_is_local(call, callee.value) or { true } {
+		return none
+	}
+	return callee.value
+}
+
+fn (tc &TypeChecker) ownership_generic_body_call_declaration(call flat.NodeId, path []int) int {
+	called := tc.ownership_generic_body_called_name(call, path) or { return -1 }
+	// The errors of these depend on the message (see ownership_error_value_is_fresh).
+	if called in ['error', 'error_with_code'] { return -1 }
+	name := checker_qualified_fn_name(tc.ownership_node_module(*tc.a.node(call), ''), called)
+	decl := tc.visible_mutation_fn_decl(name, '') or { return -1 }
+	return decl.idx
+}
+
+// ownership_interp_has_text reports an interpolation with a part that is not a value, such as
+// `'row \${i}'`. It always makes a new string.
+fn (tc &TypeChecker) ownership_interp_has_text(node &flat.Node) bool {
+	for i in 0 .. node.children_count {
+		part := tc.a.child_node(node, i)
+		if part.kind == .string_literal && part.value != '' { return true }
+	}
+	return false
+}
+
+// ownership_generic_body_calls_error reports a call of the builtin `error()` or
+// `error_with_code()` in the body of a generic function.
+fn (tc &TypeChecker) ownership_generic_body_calls_error(call flat.NodeId, path []int) bool {
+	name := tc.ownership_generic_body_called_name(call, path) or { return false }
+	return name in ['error', 'error_with_code'] && tc.ownership_fn_declared_in_builtin(name)
+}
+
+fn (mut tc TypeChecker) ownership_fresh_errors_call(call flat.NodeId, path []int) bool {
+	mut decl := tc.ownership_call_declaration(call)
+	if decl < 0 { decl = tc.ownership_generic_body_call_declaration(call, path) }
+	mut source := OwnershipErrorSource{
+		decl: decl
+	}
+	if decl < 0 {
+		node := tc.a.node(call)
+		if node.kind != .call || node.children_count == 0 { return false }
+		source = tc.ownership_called_value_error_source(call) or { return false }
+	}
+	mut st := tc.ownership_state()
+	st.fresh_error_deps[path[0]] << source
+	return true
+}
+
+// ownership_note_called_value keeps the type of the function value that `call` calls, because the
+// check of the errors runs after the scopes are closed.
+fn (mut tc TypeChecker) ownership_note_called_value(call flat.NodeId) {
+	if !tc.autofree_mode || isnil(tc.ownership) || tc.resolved_call_name(call) != none { return }
+	node := tc.a.node(call)
+	if node.kind != .call || node.children_count == 0 { return }
+	callee := tc.a.child(node, 0)
+	if tc.expr_type(callee) != none { return }
+	typ := tc.resolve_type(callee)
+	clean := unalias_type(unwrap_pointer(typ))
+	if clean is FnType && tc.ownership_signature_result_name(*clean.return_type) != none {
+		tc.remember_expr_type(callee, typ)
+	}
 }
 
 // ownership_type_is_error reports the `IError` interface, a type that implements it, or a
@@ -3757,27 +4017,27 @@ fn (tc &TypeChecker) ownership_type_can_hold_error(typ Type) bool {
 // ownership_errors_are_fresh checks each error that the statements at id return or
 // propagate: `error()` or `error_with_code()` with a new message, a literal of an error
 // type that shares nothing, or a call of a function whose errors are fresh.
-fn (mut tc TypeChecker) ownership_errors_are_fresh(id flat.NodeId, returns_error bool, path []int, mut memo map[int]bool) bool {
+fn (mut tc TypeChecker) ownership_errors_are_fresh(id flat.NodeId, returns_error bool, path []int) bool {
 	if !tc.valid_node_id(id) { return true }
 	node := tc.a.node(id)
-	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr, .comptime_if, .comptime_for, .asm_stmt] {
-		return false
-	}
+	// A function literal is checked where it is called.
+	if node.kind in [.fn_literal, .lambda_expr] { return true }
+	if node.kind in [.spawn_expr, .comptime_if, .comptime_for, .asm_stmt] { return false }
 	if node.kind == .or_expr && node.children_count > 0 {
 		if node.value == '?' { return false }
-		if node.value == '!' && !tc.ownership_fresh_errors_call(tc.a.child(node, 0), path, mut memo) {
+		if node.value == '!' && !tc.ownership_fresh_errors_call(tc.a.child(node, 0), path) {
 			return false
 		}
 	}
 	if node.kind == .return_stmt && node.children_count == 1 {
-		return tc.ownership_returned_errors_are_fresh(tc.a.child(node, 0), returns_error, path, mut memo)
+		return tc.ownership_returned_errors_are_fresh(tc.a.child(node, 0), returns_error, path)
 	}
-	return tc.ownership_child_errors_are_fresh(node, returns_error, path, mut memo)
+	return tc.ownership_child_errors_are_fresh(node, returns_error, path)
 }
 
-fn (mut tc TypeChecker) ownership_child_errors_are_fresh(node &flat.Node, returns_error bool, path []int, mut memo map[int]bool) bool {
+fn (mut tc TypeChecker) ownership_child_errors_are_fresh(node &flat.Node, returns_error bool, path []int) bool {
 	for i in 0 .. node.children_count {
-		if !tc.ownership_errors_are_fresh(tc.a.child(node, i), returns_error, path, mut memo) {
+		if !tc.ownership_errors_are_fresh(tc.a.child(node, i), returns_error, path) {
 			return false
 		}
 	}
@@ -3787,13 +4047,13 @@ fn (mut tc TypeChecker) ownership_child_errors_are_fresh(node &flat.Node, return
 // ownership_returned_errors_are_fresh checks a returned value: it can be an error, a call
 // whose result is forwarded with its error, an `if` or `match` that gives one of these, or
 // a success value. A value of an unknown type can be any of them.
-fn (mut tc TypeChecker) ownership_returned_errors_are_fresh(id flat.NodeId, returns_error bool, path []int, mut memo map[int]bool) bool {
+fn (mut tc TypeChecker) ownership_returned_errors_are_fresh(id flat.NodeId, returns_error bool, path []int) bool {
 	value := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(value) { return false }
 	node := tc.a.node(value)
 	if node.kind in [.if_expr, .match_stmt] {
 		if node.children_count < if node.kind == .if_expr { 3 } else { 2 } { return false }
-		if !tc.ownership_child_errors_are_fresh(node, returns_error, path, mut memo) {
+		if !tc.ownership_child_errors_are_fresh(node, returns_error, path) {
 			return false
 		}
 		for i in 1 .. node.children_count {
@@ -3805,7 +4065,7 @@ fn (mut tc TypeChecker) ownership_returned_errors_are_fresh(id flat.NodeId, retu
 			}
 			// A branch without a value, such as one that ends in a `return`, was checked above.
 			if tc.valid_node_id(tail) && tc.a.node(tail).kind != .return_stmt
-				&& !tc.ownership_returned_errors_are_fresh(tail, returns_error, path, mut memo) {
+				&& !tc.ownership_returned_errors_are_fresh(tail, returns_error, path) {
 				return false
 			}
 		}
@@ -3814,8 +4074,8 @@ fn (mut tc TypeChecker) ownership_returned_errors_are_fresh(id flat.NodeId, retu
 	if node.kind == .block {
 		// `return unsafe { f() }` returns the last expression of the block.
 		tail := tc.branch_tail_expr_id(value)
-		return tail != value && tc.ownership_child_errors_are_fresh(node, returns_error, path, mut memo)
-			&& tc.ownership_returned_errors_are_fresh(tail, returns_error, path, mut memo)
+		return tail != value && tc.ownership_child_errors_are_fresh(node, returns_error, path)
+			&& tc.ownership_returned_errors_are_fresh(tail, returns_error, path)
 	}
 	if node.kind == .lock_expr { return false }
 	typ := tc.resolve_type(value)
@@ -3823,28 +4083,84 @@ fn (mut tc TypeChecker) ownership_returned_errors_are_fresh(id flat.NodeId, retu
 	// MyErr`, an option or a sum type can hold an error that someone else owns.
 	if tc.ownership_type_can_hold_error(typ) { return false }
 	// `return TextErr(s)` returns an error, though `s` itself is only a string.
+	// In a generic body, the type of `error(...)` and of the `err` of an `or` block is not known.
 	if returns_error || tc.ownership_type_is_error(typ)
-		|| tc.ownership_type_is_error(tc.resolve_type(id)) {
-		return tc.ownership_error_value_is_fresh(value, path, mut memo)
+		|| tc.ownership_type_is_error(tc.resolve_type(id))
+		|| (node.kind == .ident && node.value == 'err' && tc.ownership_or_of_error(value) != none)
+		|| tc.ownership_generic_body_calls_error(value, path) {
+		return tc.ownership_error_value_is_fresh(value, path)
 	}
 	if type_contains_unknown(&typ) || tc.type_text_has_generic_placeholder(typ.source_type_id()) {
 		return false
 	}
 	// The value itself can propagate an error, as in `return f()!`, so check it and not only
 	// its children.
-	if !tc.ownership_errors_are_fresh(value, returns_error, path, mut memo) { return false }
+	if !tc.ownership_errors_are_fresh(value, returns_error, path) { return false }
 	if unalias_type(typ) is ResultType {
-		return tc.ownership_fresh_errors_call(value, path, mut memo)
+		return tc.ownership_fresh_errors_call(value, path)
 	}
 	return true
 }
 
-fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []int, mut memo map[int]bool) bool {
+// ownership_or_of_error returns the `f() or { ... }` that declares the `err` at `value`.
+fn (tc &TypeChecker) ownership_or_of_error(value flat.NodeId) ?&flat.Node {
+	mut id := value
+	for {
+		parent := tc.direct_parent_id(id)
+		if !tc.valid_node_id(parent) { return none }
+		node := tc.a.node(parent)
+		if node.kind == .or_expr && node.children_count == 2 && node.value == ''
+			&& tc.a.child(node, 1) == id {
+			return node
+		}
+		// An `else` of an `if` that unwraps a value has its own `err`.
+		if node.kind in [.fn_decl, .fn_literal, .lambda_expr]
+			|| (node.kind == .if_expr && node.children_count > 0
+				&& tc.a.child_node(node, 0).kind == .decl_assign) {
+			return none
+		}
+		id = parent
+	}
+	return none
+}
+
+// ownership_or_error_only_leaves reports whether an `or` block only returns `err`, or reads its
+// message or code. `is_value` is false for the base of a method call.
+fn (tc &TypeChecker) ownership_or_error_only_leaves(id flat.NodeId, is_value bool) bool {
+	if !tc.valid_node_id(id) { return true }
+	node := tc.a.node(id)
+	if node.kind == .ident && node.value == 'err' { return !is_value }
+	if node.kind == .return_stmt && node.children_count == 1 {
+		value := tc.a.child_node(node, 0)
+		if value.kind == .ident && value.value == 'err' { return true }
+	}
+	for i in 0 .. node.children_count {
+		child := tc.a.child(node, i)
+		reads := i == 0 && (node.kind == .is_expr
+			|| (node.kind == .selector && node.value in ['msg', 'code']))
+		if !tc.ownership_or_error_only_leaves(child, !reads) { return false }
+	}
+	return true
+}
+
+fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []int) bool {
 	value := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(value) { return false }
 	node := tc.a.node(value)
 	// An operand can propagate another error, as in `return MyErr{code: f()!}`.
-	if !tc.ownership_child_errors_are_fresh(node, false, path, mut memo) { return false }
+	if !tc.ownership_child_errors_are_fresh(node, false, path) { return false }
+	if node.kind == .prefix && node.op == .amp && node.children_count == 1
+		&& tc.a.child_node(node, 0).kind == .struct_init {
+		return tc.ownership_error_value_is_fresh(tc.a.child(node, 0), path)
+	}
+	if node.kind == .ident {
+		if node.value == 'err' {
+			if or_expr := tc.ownership_or_of_error(value) {
+				return tc.ownership_or_error_only_leaves(tc.a.child(or_expr, 1), true)
+					&& tc.ownership_fresh_errors_call(tc.a.child(or_expr, 0), path)
+			}
+		}
+	}
 	if node.kind == .struct_init {
 		// The bodies are not lowered yet, so the check can look into the functions that
 		// the literal calls, such as a helper that builds one of its fields.
@@ -3852,7 +4168,14 @@ fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []in
 			path.map(flat.NodeId(it)), 0)
 	}
 	if node.kind != .call || node.children_count < 2 { return false }
-	name := tc.resolved_call_name(value) or { return false }
+	if tc.ownership_generic_body_calls_error(value, path) {
+		// The type of a value is not known here, and `'\${text}'` can be `text` itself. So the
+		// message must be a new string for each type.
+		message := tc.a.node(tc.call_arg_value(tc.a.child(node, 1)))
+		return message.kind == .string_literal
+			|| (message.kind == .string_interp && tc.ownership_interp_has_text(message))
+	}
+	name := tc.resolved_call_name(value) or { '' }
 	if name in ['error', 'builtin.error', 'error_with_code', 'builtin.error_with_code'] {
 		if !tc.ownership_fn_declared_in_builtin(name) { return false }
 		// The error keeps its message, so the message must be a new string.
@@ -3867,7 +4190,7 @@ fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []in
 			}
 		}
 	}
-	return tc.ownership_fresh_errors_call(value, path, mut memo)
+	return tc.ownership_fresh_errors_call(value, path)
 }
 
 // ownership_local_error_message_is_fresh reports whether the message in `return error(message)` is
