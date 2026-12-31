@@ -169,6 +169,24 @@ fn test_mcp_tool_x_mcp_header_schema() {
 	assert !response.body.contains('"query":{"type":"string","x-mcp-header"'), response.body
 }
 
+pub struct McpToolInvalidHeaderApp {
+}
+
+@[McpTool('Invalid header', headers: 'region:Bad"Name')]
+pub fn (mut app McpToolInvalidHeaderApp) item(mut ctx McpToolTestContext, region string) Result {
+	return ctx.text(region)
+}
+
+fn test_mcp_tool_invalid_header() {
+	mut app := &McpToolInvalidHeaderApp{}
+	mut server := mcp.new_server(name: 'veb-mcp-invalid-header', version: '0')
+	register_mcp_tools[McpToolInvalidHeaderApp, McpToolTestContext](mut server, app) or {
+		assert err.msg().contains('x-mcp-header'), err.msg()
+		return
+	}
+	assert false, 'invalid header should fail registration'
+}
+
 // update records dispatch and echoes the values received after argument conversion.
 @['/update/:label/:amount/:active'; post; McpTool('Update')]
 pub fn (mut app McpToolTestApp) update(mut ctx McpToolTestContext, label string, amount int, active bool) !Result {

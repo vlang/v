@@ -62,27 +62,32 @@ non-context handler parameter. Only handlers returning `veb.Result` or
 `!veb.Result` are registered; a marked handler with another return type is a
 registration error.
 
-```v ignore
-@['/users/:id'; get; McpTool('Fetch a user by id', name: 'get_user')]
-pub fn (mut app App) user(mut ctx Context, id string) veb.Result {
-	return ctx.json(User{id: id})
+`headers` is a comma-separated list of `param:Header` pairs. Each listed parameter gets an
+`x-mcp-header` annotation in the generated input schema. For 2026-07-28 HTTP requests,
+the MCP client mirrors the argument into the `Mcp-Param-{Header}` header (SEP-2243).
+
+Register every marked handler before serving MCP. This example maps `id` to `Mcp-Param-UserId`.
+
+```v
+import mcp
+import veb
+
+pub struct App {}
+
+pub struct Context {
+	veb.Context
 }
 
-`headers` is a comma-separated list of `param:Header` pairs, e.g.
-`headers: 'region:Region, limit:Limit'`. Each listed parameter gets an
-`x-mcp-header` annotation in the generated input schema, so the MCP runtime
-mirrors the argument into the `Mcp-Param-{Header}` header (SEP-2243).
+@['/users/:id'; get; veb.McpTool('Fetch user', name: 'get_user', headers: 'id:UserId')]
+pub fn (mut app App) user(mut ctx Context, id string) veb.Result {
+	return ctx.text(id)
+}
 
-`task_support: 'optional'` (or `'required'`) advertises MCP Tasks support;
-a handler can then return `mcp.RunAsTask{}` (usually via `ctx.run_as_task()`)
-to run as a task. Handler parameters whose V type is optional (`?T`) are
-advertised as optional in the input schema and get a zero value when omitted.
-
-Register every marked handler before serving MCP:
-
-```v ignore
-mut server := mcp.new_server(name: 'shop', version: '1.0.0')
-veb.register_mcp_tools[App, Context](mut server, app)!
+fn main() {
+	mut app := &App{}
+	mut server := mcp.new_server(name: 'shop', version: '1.0.0')
+	veb.register_mcp_tools[App, Context](mut server, app)!
+}
 ```
 
 Supply each required argument by name with the JSON type shown in the schema.
