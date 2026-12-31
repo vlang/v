@@ -9,7 +9,7 @@ import mcp
 // base64-encoded request message in its `input` argument and returns the
 // base64-encoded reply message. Callers that need typed JSON can register tools
 // manually with mcp.Server.add_tool and their own converters.
-pub fn register_mcp_tool(mut server mcp.Server, mut svc GrpcService, path string, name string, description string, input_schema string) ! {
+pub fn register_mcp_tool(mut server mcp.Server, mut svc GrpcService, path string, name string, description string, input_schema string, task_support string) ! {
 	schema := if input_schema != '' {
 		input_schema
 	} else {
@@ -19,6 +19,7 @@ pub fn register_mcp_tool(mut server mcp.Server, mut svc GrpcService, path string
 		name:         name
 		description:  description
 		input_schema: schema
+		execution:    mcp.ToolExecution{ task_support: task_support }
 	}
 	handler := fn [mut svc, path] (ctx mcp.Context, arguments string) !mcp.ToolResult {
 		parsed := json2.decode_standard[map[string]string](arguments) or {
