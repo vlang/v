@@ -741,7 +741,7 @@ fn (mut ctx Context) send_fs_file(content_type string, filesystem fs.FS, path st
 // send_fs_encoded serves an already compressed body read from a filesystem.
 fn (mut ctx Context) send_fs_encoded(content_type string, compressed []u8, encoding_name string) Result {
 	ctx.res.header.set(.content_encoding, encoding_name)
-	ctx.res.header.set(.vary, 'Accept-Encoding')
+	ctx.vary_static_encoding()
 	ctx.already_compressed = true
 	if result := ctx.encoded_if_none_match_star() {
 		return result
@@ -814,7 +814,7 @@ fn (mut ctx Context) serve_compressed_path_if_fresh(content_type string, compres
 	}
 	// Serve existing compressed file in streaming mode (zero-copy)
 	ctx.res.header.set(.content_encoding, encoding_name)
-	ctx.res.header.set(.vary, 'Accept-Encoding')
+	ctx.vary_static_encoding()
 	compressed_size := os.file_size(compressed_path)
 	ctx.res.header.set(.content_length, compressed_size.str())
 	ctx.send_response_to_client(content_type, '')
@@ -902,7 +902,7 @@ fn (mut ctx Context) serve_compressed_static(content_type string, cache_base str
 	if write_success {
 		// Serve the newly cached file in streaming mode (zero-copy)
 		ctx.res.header.set(.content_encoding, encoding_name)
-		ctx.res.header.set(.vary, 'Accept-Encoding')
+		ctx.vary_static_encoding()
 		ctx.res.header.set(.content_length, compressed.len.str())
 		result := ctx.send_response_to_client(content_type, '')
 		// Arm the streaming transfer only after the send finalizes the
@@ -916,7 +916,7 @@ fn (mut ctx Context) serve_compressed_static(content_type string, cache_base str
 	} else {
 		// Fallback: serve compressed content from memory (no caching)
 		ctx.res.header.set(.content_encoding, encoding_name)
-		ctx.res.header.set(.vary, 'Accept-Encoding')
+		ctx.vary_static_encoding()
 		if ctx.req.method == .head {
 			ctx.res.header.set(.content_length, compressed.len.str())
 			return ctx.send_response_to_client(content_type, '')
