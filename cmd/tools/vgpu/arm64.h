@@ -508,7 +508,8 @@ GPU Token path_literal(Input b, uint first, uint last) {
 
 // Resolve a braced string constant directly from its source span. A local
 // with the same spelling must never silently interpolate the global value.
-GPU_NOINLINE uint string_constant(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &value) {
+GPU_NOINLINE uint string_constant(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &value,
+                                  LOCAL uint &next, LOCAL uint &end) {
     Input b = c.b;
     uint mod = file_module(b, c.file);
     if (b.src[++p] != '{' || !letter(b.src[++p])) return 15;
@@ -542,6 +543,10 @@ GPU_NOINLINE uint string_constant(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &
     if (f.kind != ConstantDecl || f.result != Str) return 15;
     value = b.tokens[f.body];
     if (value.kind == '@') value = path_literal(b, f.body, f.end-1);
+    else {
+        next = f.body+2;
+        end = f.end;
+    }
     return 0;
 }
 
@@ -609,21 +614,34 @@ GPU uint begin_string(LOCAL Builder &c, Token part, LOCAL bool &raw,
 
 // ADR x0, .+8, followed by a branch over a padded NUL-terminated literal.
 // The object pass recognizes this pair and skips data when resolving BLs.
-GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = true) {
+GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = true, uint end = 0) {
     emit(c, Literal);
     uint branch = c.pc;
     emit(c, Branch);
     uint data = 0, shift = 0, resume = 0;
+    uint inner_next = 0, inner_end = 0;
     Token part = s;
     bool raw = false;
     uint p = begin_string(c, part, raw, data, shift);
     while (!c.error) {
         if (p == part.end-1) {
-            if (!resume) break;
-            p = resume;
-            part = s;
-            raw = false; // only ordinary strings interpolate
-            resume = 0;
+            // Pack each literal into the same payload, including the remaining
+            // parts of a constant referenced by a braced interpolation.
+            if (!resume) {
+                if (c.i+2 >= end) break;
+                c.i += 2;
+                s = part = c.b.tokens[c.i];
+                p = begin_string(c, part, raw, data, shift);
+            } else if (inner_next < inner_end) {
+                part = c.b.tokens[inner_next];
+                inner_next += 2;
+                p = begin_string(c, part, raw, data, shift);
+            } else {
+                p = resume;
+                part = s;
+                raw = false; // only ordinary strings interpolate
+                resume = 0;
+            }
             continue;
         }
         uint ch = c.b.src[p];
@@ -633,7 +651,7 @@ GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = t
             if (ch > 255) return 15;
         } else if (!raw && ch == '$') {
             if (!interpolate || resume) return 15;
-            uint err = string_constant(c, p, part);
+            uint err = string_constant(c, p, part, inner_next, inner_end);
             if (err) return err;
             if (part.kind == Name) {
                 for (uint j = part.start; j < part.end; j++) literal_byte(c, c.b.src[j], data, shift);
@@ -4329,6 +4347,10 @@ GPU void compile_body(Input b, uint id) {
             emit_call(c, f.reloc_start);
             c.i = f.end;
             c.type = f.result;
+        } else if (f.kind == ConstantDecl && f.result == Str && b.tokens[f.body].kind == StringLit) {
+            f.error = string_literal(c, b.tokens[f.body], true, f.end);
+            c.i++;
+            c.type = Str;
         } else if (typed_storage(f)) {
             if (f.result == CMutex) {
                 // Darwin arm64 pthread_mutex_t occupies 64 bytes. Let libSystem

@@ -2083,6 +2083,42 @@ fn main() {
 	}
 }
 
+fn test_metal_folds_string_constants_across_literals() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_literals_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'parts'))!
+		defer { os.rmdir_all(dir) or {} }
+		parts := os.join_path(dir, 'parts', 'parts.v')
+		os.write_file(parts, r"module parts
+pub const tag = 'ab' +
+	'' + r'$' + '\t' + 'cd'
+")!
+		file := os.join_path(dir, 'main.v')
+		os.write_file(file, r"module main
+import parts
+const text = '[${parts.tag}' + '] ${parts.tag}!' + ''
+fn main() {
+	println(parts.tag)
+	println(text)
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(file, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'ab\$\tcd\n[ab\$\tcd] ab\$\tcd!'
+		// Only a single literal payload should reach the object writer.
+		obj := program + '.o'
+		build(file, obj)!
+		folded := os.read_bytes(obj)!
+		os.write_file(parts, r"module parts
+pub const tag = 'ab\$\tcd'
+")!
+		build(file, obj)!
+		assert os.read_bytes(obj)! == folded
+	}
+}
+
 fn test_metal_string_bytes_and_os_helpers() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_bytes_${os.getpid()}')

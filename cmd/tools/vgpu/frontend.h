@@ -2692,8 +2692,10 @@ GPU void index_program(Input b) {
                             i++;
                             f.result = FixedBase + fixed_tag(element) + count - 1;
                         }
-                    } else if (t[i].kind == StringLit) f.result = Str;
-                    else if (word(b, i, "true") || word(b, i, "false")) f.result = Bool;
+                    } else if (t[i].kind == StringLit) {
+                        f.result = Str;
+                        while (t[i+1].kind == '+' && t[i+2].kind == StringLit) i += 2;
+                    } else if (word(b, i, "true") || word(b, i, "false")) f.result = Bool;
                     else {
                         uint end = previous ? b.functions[id].end : numeric_end(b, i);
                         if (!end) return fail(b, i, 18);
