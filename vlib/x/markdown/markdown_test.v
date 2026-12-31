@@ -275,6 +275,16 @@ fn test_link_ref_def_with_four_leading_spaces_is_not_a_ref() {
 	assert html.contains('[foo]: https://example.com')
 }
 
+fn test_setext_underline_cannot_be_a_lazy_continuation_line() {
+	assert to_html('> quote\n--\nAnna') == '<blockquote>\n<p>quote\n--\nAnna</p>\n</blockquote>\n'
+	assert to_html('> quote\n -- ') == '<blockquote>\n<p>quote\n--</p>\n</blockquote>\n'
+	assert to_html('- item\n--') == '<ul>\n<li>item\n--</li>\n</ul>\n'
+	assert to_html('> quote\n==') == '<blockquote>\n<p>quote\n==</p>\n</blockquote>\n'
+	// An underline inside the container still makes a heading.
+	assert to_html('> quote\n> --') == '<blockquote>\n<h2>quote</h2>\n</blockquote>\n'
+	assert to_html('- item\n  --') == '<ul>\n<li>\n<h2>item</h2>\n</li>\n</ul>\n'
+}
+
 fn test_setext_heading_multiline_text() {
 	// Multi-line setext heading text should preserve soft breaks.
 	html := to_html('Foo\nbar\n===')
