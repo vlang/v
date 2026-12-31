@@ -1765,7 +1765,16 @@ fn (mut t Transformer) interface_as_concrete(expr_id NodeId, iface_box NodeId, e
 	if iface_box < 0 {
 		if sc := t.find_smartcast_for_expr(expr_id) {
 			if t.variant_names_match(t.trim_pointer_type(t.smartcast_target_type(sc)), concrete_id) {
-				if !target_is_pointer { return t.transform_expr(expr_id) }
+				if !target_is_pointer {
+					value := t.transform_expr(expr_id)
+					// A smartcast to a struct gives the pointer to the boxed object. Read the
+					// value through it, so that `&(x as T)` is this pointer and not the address
+					// of a copy.
+					if is_pointer_type(t.node_type(value)) && !is_pointer_type(concrete_id) {
+						return t.make_deref(value, concrete_id)
+					}
+					return value
+				}
 				proven = true
 			}
 		}
