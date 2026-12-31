@@ -39,7 +39,11 @@ The first command uses the regular V compiler to bootstrap the host tool and Cla
 the native support object for Metal, file I/O and linking. Metal compiles
 `standalone/driver.c.v` and its diagnostics module to an arm64 Mach-O object.
 The linker combines these two objects, embedding a copy of the native support object
-and the device sources for reuse.
+and the device sources for reuse. When `xcrun` can find both `metal` and `metallib`, the
+bootstrap also precompiles and embeds the Metal library. The standalone compiler loads
+that library directly. If it is absent or incompatible with the device, Metal compiles
+the embedded source. A self-build reuses the library only for identical kernel sources.
+After editing kernels, repeat the initial bootstrap to create a new precompiled library.
 Both drivers reuse the Metal command queue, compute pipelines and shared buffers across
 import passes. Each buffer grows independently as files arrive. The standalone driver writes
 the object directly from shared storage, excluding linker spans and spare capacity.
@@ -575,20 +579,23 @@ errors stop the build. There is no fallback to the standard compiler.
 ## Execution
 
 The V driver reads files and passes the bytes and offsets to Metal. The Objective-C bridge
-compiles the compute kernels at runtime and submits five ordered dispatches.
+submits five ordered dispatches in one command buffer. It caches the queue and pipelines
+per calling thread. The bootstrap tool retains buffers up to 16 MiB each.
+Each import round and the final result require one host wait.
 
-1. One worker per source file tokenizes its byte range and selects active declarations.
-   Embedded files have an empty token stream. The host loads them by path on device request.
-2. A single worker resolves imports and stores module IDs in the unused code space of import
-   tokens. Missing imports request a path by source span. The host appends files and resubmits.
-   Once all imports resolve, the worker reserves type identities, resolves constant dependencies
-   and indexes signatures and body spans. It reuses the object buffer for the name table.
+1. One worker per file tokenizes its byte range, selects active declarations and identifies
+   types and integer aliases in temporary code storage. Embedded files have no tokens.
+2. The index pass reserves type identities in file order and indexes signatures and body
+   spans. Independent startup types resolve in parallel before ordered constant resolution.
    Explicit generic calls reserve one body worker per declaration and concrete type.
+   The device uses the object buffer for its name table and returns up to 64 distinct missing
+   import paths as source spans per round. The host appends the files and resubmits.
 3. One worker per function parses statements, resolves locals and calls, and emits arm64
-   instructions. Each embedded file gets a separate worker to emit a literal and its address.
+   instructions. Each embedded file gets a worker to emit its literal and address.
    The expression parser uses an explicit operator stack.
-4. A single worker keeps generic instances referenced by emitted calls, computes text and
-   relocation offsets, orders startup calls and writes Mach-O metadata.
+4. After generic reachability selection, workers compute text and relocation offsets for
+   contiguous ranges. One worker combines their counts in order. Workers apply their range
+   offsets before a single writer orders startup calls and writes Mach-O metadata.
 5. One worker per function resolves calls and callback addresses and writes instructions
    and relocations directly into the object. The host receives the final object or a diagnostic.
 

@@ -283,6 +283,14 @@ fn test_metal_self_rebuilds_from_source() ! {
 		// or a copy of the Objective-C runtime source in the build directory.
 		r := os.exec(['env', 'VEXE=/nonexistent', 'PATH=/usr/bin:/bin', first, 'self', '-o', second])
 		assert r.exit_code == 0, r.output
+		// Both generations should carry the same offline library when available.
+		if has_metal_compiler() {
+			for compiler in [first, second] {
+				sections := os.exec(['xcrun', 'otool', '-l', compiler])
+				assert sections.exit_code == 0, sections.output
+				assert sections.output.contains('sectname __vgpu_library')
+			}
+		}
 		driver := os.join_path(src, 'standalone', 'driver.c.v')
 		recompiled := os.join_path(dir, 'driver.o')
 		emit := os.exec([second, '-o', recompiled, 'self'])
@@ -425,6 +433,90 @@ fn main() {
 		assert shader_error.exit_code != 0
 		assert shader_error.output.contains('invalid_kernel'), shader_error.output
 		assert os.exec([second]).output == usage.output
+	}
+}
+
+fn test_metal_import_batches_and_buffer_reuse() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_batches_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, 'module main
+import left
+import right as other
+fn main() { println(left.value() + other.value()) }
+')!
+		os.write_file(os.join_path(dir, 'extra.v'), 'module main
+import left as again
+fn extra() int { return again.value() }
+')!
+		for name in ['left', 'right'] {
+			os.mkdir(os.join_path(dir, name))!
+			os.write_file(os.join_path(dir, name, 'item.v'), 'module ${name}
+import sharedlib
+pub fn value() int { return sharedlib.number() }
+')!
+		}
+		os.mkdir(os.join_path(dir, 'sharedlib'))!
+		os.write_file(os.join_path(dir, 'sharedlib', 'number.v'), 'module sharedlib
+pub fn number() int { return 21 }
+')!
+		mut batch := load_sources(dir)!
+		request := dispatch(batch)!
+		assert request.state[0] == 16
+		assert request.state[7] == 2
+		expected := compile(mut batch)!
+		assert batch.paths.len == 5
+		// Dirty the same buffers with a failing build and a smaller program.
+		os.write_file(input, 'fn main() { unknown_name() }')!
+		mut bad := load_sources(input)!
+		mut rejected := false
+		compile(mut bad) or { rejected = true }
+		assert rejected
+		os.write_file(input, 'fn main() { println(1) }')!
+		mut small := load_sources(input)!
+		assert compile(mut small)!.len > 0
+		assert compile(mut batch)! == expected
+
+		// The 65th import must be requested on a subsequent dispatch.
+		mut lines := ['module main']
+		for i in 0 .. 65 {
+			name := 'unit${i}'
+			lines << 'import ${name}'
+			os.mkdir(os.join_path(dir, name))!
+			os.write_file(os.join_path(dir, name, 'item.v'), 'module ${name}\npub fn value() int { return ${i} }')!
+		}
+		lines << 'fn main() { println(unit64.value()) }'
+		os.write_file(input, lines.join('\n'))!
+		mut wide := load_sources(input)!
+		first := dispatch(wide)!
+		assert first.state[0] == 16
+		assert first.state[7] == 64
+		assert compile(mut wide)!.len > 0
+		assert wide.paths.len == 66
+	}
+}
+
+fn test_metal_parallel_layout_and_startup_types() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_offsets_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		mut lines := ['module main']
+		for i in 0 .. 70 {
+			lines << 'const x_${i} = value_${i}()'
+			lines << 'fn value_${i}() int { return ${i} }'
+			lines << 'fn show_${i}() { println(x_${i}) }'
+		}
+		lines << 'fn main() { show_69() show_0() show_32() }'
+		os.write_file(input, lines.join('\n'))!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '69\n0\n32'
 	}
 }
 
