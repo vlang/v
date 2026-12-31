@@ -6529,7 +6529,7 @@ fn v_crun_build_identity(state &V3ModuleCacheState, prefs &pref.Preferences, use
 }
 
 fn cli_usage() string {
-	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|js|ts|eval> backend\n' + '  -b ext:<command>             external backend over the generated C; <command> is one executable path\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -target <file>              target manifest (JSON) selecting the platform\n' + '  -dump-target                print the resolved target specification and exit\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
+	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|js|ts|eval> backend\n' + '  -b ext:<command>             external backend over the generated C; <command> is one executable path\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -target <file>              target manifest (JSON) selecting the platform\n' + '  -dump-target                print the resolved target specification and exit\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -timings-json                compiler stage timings, cache ratios, and perf alarms as JSON\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
 }
 
 fn normalize_backend_name(name string) string {
@@ -7063,8 +7063,9 @@ fn v_unchanged_build_cache_root(vroot string) string {
 fn v_unchanged_build_key(prefs &pref.Preferences, c_compiler string, bin_file string) string {
 	mut output_args := []string{}
 	for arg in os.args[1..] {
-		if arg in ['-nocache', '--no-cache', '-v', '-show-timings', '-show-instructions', '-silent',
-			'-showcc', '-show-c-output', '-no-memory-limit'] || arg.starts_with('-v3-internal-') {
+		if arg in ['-nocache', '--no-cache', '-v', '-show-timings', '-timings-json',
+			'-show-instructions', '-silent', '-showcc', '-show-c-output', '-no-memory-limit']
+			|| arg.starts_with('-v3-internal-') {
 			continue
 		}
 		output_args << arg
@@ -13104,6 +13105,7 @@ pub fn run(args []string) {
 	mut verbose := false
 	mut partial_eval := false
 	mut show_timings := false
+	mut timings_json := false
 	mut show_instructions := false
 	mut show_regalloc_stats := false
 	mut silent := false
@@ -13892,6 +13894,9 @@ pub fn run(args []string) {
 			i += 2
 		} else if args[i] == '-show-timings' {
 			show_timings = true
+			i++
+		} else if args[i] == '-timings-json' {
+			timings_json = true
 			i++
 		} else if args[i] == '-show-instructions' {
 			show_timings = true
@@ -14879,7 +14884,9 @@ pub fn run(args []string) {
 	driver_sw := time.new_stopwatch()
 	// Builds share the hashes of the files they check (see modulecache.FileHashMemo).
 	modulecache.enable_file_hash_memo(os.join_path(os.vtmp_dir(), 'v_file_hashes'))
-	if !(verbose || show_timings) || silent || c_to_stdout {
+	if timings_json && !silent && !c_to_stdout {
+		b.enable_timings_json()
+	} else if !(verbose || show_timings) || silent || c_to_stdout {
 		b.set_quiet()
 	} else if show_instructions {
 		b.enable_instruction_counts()
@@ -15038,7 +15045,7 @@ pub fn run(args []string) {
 			return
 		}
 	}
-	if (verbose || show_timings) && !silent && !c_to_stdout && !use_implicit_tcc_semantics {
+	if (verbose || show_timings) && !timings_json && !silent && !c_to_stdout && !use_implicit_tcc_semantics {
 		println('=== V compiler benchmark ===')
 	}
 	if race {
@@ -16570,7 +16577,7 @@ pub fn run(args []string) {
 	}
 	// The stages from here on rewrite the tree.
 	a.drop_directive_scan_index()
-	if (verbose || show_timings) && !silent && !c_to_stdout && use_implicit_tcc_semantics {
+	if (verbose || show_timings) && !timings_json && !silent && !c_to_stdout && use_implicit_tcc_semantics {
 		println('=== V compiler benchmark ===')
 	}
 	if only_check_syntax {
@@ -21826,7 +21833,7 @@ Please install the corresponding development package/libraries and make sure the
 		println('checker summary: 0 V errors, ${checker_warning_count} V warnings, ${checker_notice_count} V notices')
 	}
 	b.print_report()
-	if newly_cached_module_count > 0 && !cache_state.silent && !should_run {
+	if newly_cached_module_count > 0 && !cache_state.silent && !timings_json && !should_run {
 		println('Hint: cached ${newly_cached_module_count} modules. They will not be recompiled on the next run unless they change.')
 	}
 }

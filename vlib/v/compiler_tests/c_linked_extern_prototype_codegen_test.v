@@ -1,11 +1,7 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-const linked_prototype_root = os.join_path(os.vtmp_dir(), 'v_linked_extern_prototype_codegen_${tempname.unique_token()}')
-
-fn testsuite_begin() {
-	os.mkdir(linked_prototype_root) or { panic(err) }
-}
+const linked_prototype_root = testdir.create('v_linked_extern_prototype_codegen') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(linked_prototype_root) or {}

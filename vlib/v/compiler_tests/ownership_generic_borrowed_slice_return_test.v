@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 const generic_borrowed_slice_rejection_source = r"struct Resource implements Drop {
@@ -61,9 +60,11 @@ const slice_compiler_args = [@VEXE, '-no-retry-compilation', '-no-memory-limit',
 const slice_modes = [['-no-parallel'], []string{}]
 
 fn run_slice_commands(commands [][]string) []os.Result {
-	return parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
+	mut jobs := []thread os.Result{cap: commands.len}
+	for command in commands {
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 fn check_slice_rejections(source string, types []string) ! {

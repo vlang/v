@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 import v.compiler_tests.method_form
 
@@ -29,15 +28,13 @@ fn test_generic_value_errors_are_reported_before_c_generation() ! {
 		'46:7: error: cannot assign a `none` value to a variable',
 		'64:7: error: `string` must be initialized',
 	]
-	mut commands := [][]string{}
-	for i, flags in [['-check'], ['-no-parallel', '-check'], []string{}] {
-		commands << [@VEXE, '-nocolor', '-message-limit', '100', ...flags, '-o',
-			os.join_path(dir, 'program_${i}'), dir]
+	modes := [['-check'], ['-no-parallel', '-check'], []string{}]
+	mut jobs := []thread os.Result{cap: modes.len}
+	for i, flags in modes {
+		jobs << spawn os.exec([@VEXE, '-nocolor', '-message-limit', '100', ...flags, '-o',
+			os.join_path(dir, 'program_${i}'), dir])
 	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 3)
-	for result in results {
+	for result in jobs.wait() {
 		assert result.exit_code == 1, result.output
 		assert !result.output.contains('C compilation error'), result.output
 		errors := result.output.split_into_lines().filter(it.contains(': error: ')).map(os.file_name(it))

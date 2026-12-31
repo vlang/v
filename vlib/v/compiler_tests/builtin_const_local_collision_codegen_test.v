@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_builtin_const_macros_do_not_collide_with_locals() {
-	dir := os.join_path(os.vtmp_dir(), 'v_builtin_const_collision_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_builtin_const_collision')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

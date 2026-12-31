@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_optional_field_payload_can_be_borrowed() {
-	dir := os.join_path(os.vtmp_dir(), 'v_optional_borrow_field_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_optional_borrow_field')!
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'v_optional_borrow_field_input.v')
 	out := os.join_path(dir, 'v_optional_borrow_field_program')

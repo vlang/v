@@ -1,7 +1,7 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-const or_review_root = os.join_path(os.vtmp_dir(), 'v_or_review_${tempname.unique_token()}')
+const or_review_root = testdir.create('v_or_review') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(or_review_root) or {}
@@ -13,7 +13,6 @@ fn or_review_build(runtime_cases map[string]OrReviewFixture) !string {
 	if os.is_file(bin_path) {
 		return bin_path
 	}
-	os.mkdir_all(or_review_root)!
 	mut cases := or_review_codegen_cases()
 	for fixture, case in runtime_cases {
 		cases[fixture] = case.source
@@ -62,8 +61,7 @@ struct OrReviewFixture {
 }
 
 fn or_review_check_rejections(cases map[string]OrReviewFixture) {
-	dir := os.join_path(os.vtmp_dir(), 'v_or_review_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
+	dir := testdir.create('v_or_review') or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	mut imports := []string{cap: cases.len}
 	for name, case in cases {

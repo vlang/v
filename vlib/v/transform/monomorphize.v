@@ -10575,6 +10575,8 @@ fn (t &Transformer) generic_arg_expr_type(id NodeId) u32 {
 			}
 			if t.in_monomorphize_scan && t.cloning_generic_fn_depth == 0 && !isnil(t.tc)
 				&& node.children_count > 0 {
+				parsed_type := t.parsed_mutable_value_type(t.first_child(node))
+				if parsed_type != 0 { return array_of(parsed_type) }
 				if checked := t.tc.expr_type(t.first_child(node)) {
 					checked_id := checked.source_type_id()
 					if generic_inference_arg_type_usable(checked_id)
@@ -10621,8 +10623,14 @@ fn (t &Transformer) generic_arg_expr_type(id NodeId) u32 {
 				if right_type != 0 { return right_type }
 			}
 		}
-		.prefix, .paren {
+		.prefix {
 			if node.children_count > 0 { return t.first_child_type(node) }
+		}
+		.paren {
+			if node.children_count > 0 { return t.generic_arg_expr_type(t.first_child(node)) }
+		}
+		.dump_expr {
+			if typ := t.dumped_value_type(id) { return typ }
 		}
 		.index {
 			typ_type := t.node_type(id)
@@ -10689,6 +10697,11 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 	if view_type := mut_optional_arg_view_type(node) {
 		// The `&?&T` built for a `mut a ?T` parameter: `T` is the payload's type.
 		return view_type
+	}
+	if node.kind in [.paren, .dump_expr] && node.children_count == 1 {
+		// Transparent wrappers have the type of their operand. Their own type is read from
+		// the operand's binding, which can be the pointer that stores a mutable variable.
+		return t.generic_call_arg_type_for_inference(t.first_child(node))
 	}
 	if t.scans_parsed_tree && t.cloning_generic_fn_depth == 0 && !isnil(t.tc) {
 		// A tree that was not lowered still has `s` here, where a build has the
@@ -10871,7 +10884,7 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		var_typ := t.var_type(node.value_text())
 
 		raw_var_typ := t.raw_var_type(node.value_text())
-		scoped_var_typ := (if raw_var_typ != 0 {
+		scoped_var_typ := t.pointer_storage_read_type(node.value_text(), if raw_var_typ != 0 {
 			raw_var_typ
 		} else {
 			var_typ
@@ -10888,7 +10901,7 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 				if fn_name_id := fn_value_type_name_from_type(checked) {
 					return t.normalize_type_alias(fn_name_id)
 				}
-				checked_id := checked.source_type_id()
+				checked_id := t.pointer_storage_read_type(node.value_text(), checked.source_type_id())
 				if generic_inference_arg_type_usable(checked_id)
 					&& !t.generic_arg_is_unresolved(t.normalize_type_alias(checked_id)) {
 					return t.generic_inference_argument_type(checked_id, t.node_module_or(int(id),
@@ -10923,6 +10936,20 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		typ = t.generic_arg_expr_type(id)
 	}
 	return typ
+}
+
+// pointer_storage_read_type returns the type that the local `name` reads as when `typ` is the
+// pointer that stores it: a `for mut` binding, a mutable capture, a local moved to the heap or
+// a `mut` interface parameter is a `&T`, but its value is a `T`. Other types, also a `&T` held
+// in such storage, are returned as they are.
+fn (t &Transformer) pointer_storage_read_type(name string, typ u32) u32 {
+	if !is_pointer_type(typ) { return typ }
+	if !t.pointer_value_rvalues[name] && !t.fixed_array_value_rvalues[name]
+		&& !(t.mut_param_values[name] && t.is_interface_type(raw_base(typ))) {
+		return typ
+	}
+	if t.normalize_type_alias(typ) != t.normalize_type_alias(t.var_type(name)) { return typ }
+	return raw_base(typ)
 }
 
 fn generic_inference_arg_type_usable(typ_id u32) bool {
@@ -11568,7 +11595,7 @@ fn (mut t Transformer) clone_generic_fn_node(node Node, args_ids []u32) NodeId {
 fn (mut t Transformer) clone_generic_root(node Node, args_ids []u32) NodeId {
 	outer_smartcasts := t.generic_typeof_smartcasts
 	t.generic_typeof_smartcasts = []SmartcastContext{}
-	cloned := t.clone_generic_node_from(node, args_ids, true, 0)
+	cloned := t.clone_generic_node_from(flat.empty_node, node, args_ids, true, 0)
 	t.generic_typeof_smartcasts = outer_smartcasts
 	t.note_generic_result_copies(cloned)
 	return cloned
@@ -11721,7 +11748,7 @@ fn generic_clone_opens_scope(kind flat.NodeKind) bool {
 fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_ids []u32, return_context_id u32) NodeId {
 	node := t.checked_node(id) or { return id }
 	scope := t.mark_var_type_scope()
-	clone_id := t.clone_generic_node_from(node, args_ids, false, return_context_id)
+	clone_id := t.clone_generic_node_from(id, node, args_ids, false, return_context_id)
 	if t.var_type_undo_active && generic_clone_opens_scope(node.kind)
 		&& (t.var_types.len != scope.bindings || t.var_type_undo_log.len != scope.undo) {
 		t.restore_var_type_scope(scope)
@@ -11776,6 +11803,17 @@ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_id
 		}
 	}
 	return clone_id
+}
+
+// checked_array_literal_type returns the type that the checker has recorded for the array literal
+// `id`, or 0. The place of the literal can give it, as in `shapes []Shape = [Circle{}]`, and the
+// elements of a clone do not tell it. A type that depends on a type parameter is left out.
+fn (t &Transformer) checked_array_literal_type(id NodeId) u32 {
+	if isnil(t.tc) || id < 0 { return 0 }
+	typ := t.tc.expr_type_reference(id) or { return 0 }
+	type_id := t.tc.type_name(typ)
+	if !is_array_type(type_id) || t.generic_arg_is_unresolved(type_id) { return 0 }
+	return type_id
 }
 
 fn (mut t Transformer) clone_specialized_comptime_new_marker(node Node, target_id u32) NodeId {
@@ -12015,7 +12053,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
 }
 
 @[direct_array_access]
-fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_root bool, return_context_id u32) NodeId {
+fn (mut t Transformer) clone_generic_node_from(source_id NodeId, node Node, args_ids []u32, is_root bool, return_context_id u32) NodeId {
 	if node.kind == .string_literal && node.children_count == 1
 		&& node.value_text() in ['__v_comptime_zero', '__v_comptime_new'] {
 		if target_id := t.generic_comptime_type_expr(t.first_child(node), args_ids) {
@@ -12251,6 +12289,8 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 		}
 		array_value := if source_type_syntax(array_locked).main_fragment() {
 			array_locked
+		} else if array_substituted == array_source {
+			t.resolve_substituted_type_text(t.written_type_name(source_id, array_locked))
 		} else {
 			t.resolve_substituted_type_text(array_locked)
 		}
@@ -12311,6 +12351,9 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 				specialized_signature_storage_type_name(parsed)
 			}
 		}
+	}
+	if node.kind == .array_literal && cloned_typ == 0 {
+		cloned_typ = t.checked_array_literal_type(source_id)
 	}
 	if node.kind == .or_expr && children.len > 0 {
 		source_type := t.node_type(children[0])
@@ -12827,7 +12870,6 @@ fn (mut t Transformer) seed_cloned_generic_for_in_bindings(node Node, key_id Nod
 		}
 	}
 	if elem == 0 { return }
-	if indexed && node.op == .amp { elem = pointer_to(elem) }
 	t.annotate(item_id, elem)
 	t.set_var_type(t.node_value(item_id).value, elem)
 }
@@ -15175,6 +15217,7 @@ fn (t &Transformer) lock_colliding_main_generic_type_text(typ_id u32, module_nam
 		return clean
 	}
 	if shape.has(.dotted) { return clean }
+	if t.locking_default_types { return t.default_type_locks[clean] or { clean } }
 	// Resolve declaration IDs after numeric syntax and recursive type handling finish.
 	main_name := qualified_type(generic_main_module_id, clean)
 	// A main type spelled like a generic parameter (`T`, `P`) collides only

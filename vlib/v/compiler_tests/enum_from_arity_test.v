@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn enum_from_arity_compile_bad(name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v_enum_from_arity_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
+	dir := testdir.create('v_${name}') or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
@@ -22,7 +21,7 @@ struct EnumFromRuntimeCase {
 	expected string
 }
 
-const enum_from_dir = os.join_path(os.vtmp_dir(), 'v_enum_from_arity_${tempname.unique_token()}')
+const enum_from_dir = testdir.create('v_enum_from_arity') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(enum_from_dir) or {}
@@ -36,7 +35,6 @@ fn enum_from_runtime_program() string {
 	if os.is_file(bin) {
 		return bin
 	}
-	os.mkdir_all(dir) or { panic(err) }
 	mut imports := []string{cap: builtin_enum_from_cases.len}
 	mut calls := []string{cap: builtin_enum_from_cases.len + 1}
 	for i, case in builtin_enum_from_cases {

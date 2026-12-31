@@ -455,7 +455,7 @@ pub fn Agent.new(config AgentConfig) !&Agent {
 // shorter than 22 characters of ice-char falls below the 128 bits the RFC
 // requires and puts the session within reach of an off-path attacker who can
 // guess it.
-fn validate_credentials(ufrag string, pwd string) ! {
+pub fn validate_credentials(ufrag string, pwd string) ! {
 	if ufrag.len < 4 || ufrag.len > 256 {
 		return AgentError{
 			reason: .bad_credentials

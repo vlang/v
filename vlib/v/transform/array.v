@@ -457,13 +457,13 @@ fn (mut t Transformer) lower_array_init_to_runtime(id NodeId, node Node) NodeId 
 	if t.is_fixed_array_type(clean_value_id) && !is_array_type(node.typ) {
 		return id
 	}
-	elem_type := (if is_array_type(node.typ) {
+	elem_type := t.written_type_name(id, (if is_array_type(node.typ) {
 		raw_base(node.typ)
 	} else if !elem_value_shape.has(.array_type) && clean_value_shape.has(.array_type) {
 		raw_base(clean_value_id)
 	} else {
 		elem_value_id
-	})
+	}))
 	mut len_expr := t.make_int_literal(0)
 	mut cap_expr := t.make_int_literal(0)
 	mut init_expr := flat.empty_node
@@ -680,22 +680,21 @@ fn (mut t Transformer) make_struct_runtime_default_value_guarded(struct_type_id 
 	mut needs_literal := false
 	old_module := t.cur_module
 	old_file := t.cur_file
-	if info.module.len > 0 {
-		t.cur_module = info.module
-	}
+	t.cur_module = if info.module.len > 0 { info.module } else { 'main' }
 	defer {
 		t.cur_module = old_module
 		t.cur_file = old_file
 	}
 	for field in info.fields {
 		t.cur_file = old_file
-		field_type := t.lookup_struct_field_type(struct_type_id, field.name) or {
+		declared_type := t.lookup_struct_field_type(struct_type_id, field.name) or {
 			(if field.typ != 0 {
 				field.typ
 			} else {
 				field.raw_typ
 			})
 		}
+		field_type := t.default_field_type(declared_type, info.module, old_module)
 		field_type_shape := source_type_shape(field_type)
 		clean_type := t.normalize_type_alias(field_type)
 		clean_type_shape := source_type_shape(clean_type)
@@ -716,16 +715,9 @@ fn (mut t Transformer) make_struct_runtime_default_value_guarded(struct_type_id 
 			if source_file := t.a.source_files[default_node.pos.id] {
 				t.cur_file = source_file.name
 			}
-			enum_field_type := t.enum_type_name_for_expected(field_type, info.module)
-			sum_field_type := t.struct_field_sum_type(field_type, info.module)
-
-			value = if default_node.kind == .enum_val && enum_field_type != 0 {
-				t.transform_enum_shorthand(default_id, default_node, enum_field_type)
-			} else if sum_field_type != 0 {
-				t.wrap_sum_value(default_id, sum_field_type)
-			} else {
-				t.transform_expr_for_type(default_id, field_type)
-			}
+			enum_field_type := t.enum_type_name_for_expected(declared_type, info.module)
+			sum_field_type := t.struct_field_sum_type(declared_type, info.module)
+			value = t.lower_struct_default(default_id, declared_type, enum_field_type, sum_field_type, old_module)
 		} else if clean_type_shape.has(.map_type) || clean_type_shape.has(.array_type) {
 			value = t.zero_value_for_type(clean_type)
 		} else if t.fixed_array_needs_runtime_default(clean_type)
@@ -735,8 +727,16 @@ fn (mut t Transformer) make_struct_runtime_default_value_guarded(struct_type_id 
 			// to exist.
 			needs_literal = true
 			continue
-		} else if nested := t.make_struct_runtime_default_value_guarded(clean_type, mut visited) {
-			value = nested
+		} else {
+			decl_module := t.cur_module
+			if t.default_needs_scope(info.module, old_module) {
+				// The caller creates this struct, which has a locked type, and its defaults in turn.
+				t.cur_module = old_module
+			}
+			value = t.make_struct_runtime_default_value_guarded(clean_type, mut visited) or {
+				flat.empty_node
+			}
+			t.cur_module = decl_module
 		}
 		if value < 0 { continue }
 		field_ids << t.add_unary(value, Node{ kind: .field_init, value: field.name, typ: field_type })
@@ -775,7 +775,10 @@ fn (mut t Transformer) transform_owned_array_literal_element_from_source(elem_id
 	}
 	// Index substitution creates nodes without the checker's ownership decisions.
 	// Consult the original initializer while cloning the substituted runtime value.
-	return t.clone_borrowed_storage_projection(source_id, value, elem_type_id)
+	// The elements, not the array's own type, decide `T` when a generic call that takes
+	// the array is inferred again, so they must be values.
+	return t.clone_borrowed_storage_projection(source_id, t.load_pointer_storage(value, elem_type_id),
+		elem_type_id)
 }
 
 fn (mut t Transformer) owned_reference_for_type(id NodeId, typ u32) ?NodeId {
@@ -972,7 +975,11 @@ fn (mut t Transformer) append_array_literal_spread(out_name string, spread_id No
 
 fn (t &Transformer) array_literal_checker_alias_type(id NodeId) ?u32 {
 	if isnil(t.tc) || id < 0 { return none }
-	typ := t.tc.expr_type(id) or { t.tc.resolve_type(id) }
+	typ := t.tc.expr_type(id) or {
+		// A clone has the checked type of its source (see checked_array_literal_type).
+		if is_array_type(t.a.nodes[id].typ) { return none }
+		t.tc.resolve_type(id)
+	}
 	name_id := typ.source_type_id()
 	if !is_array_type(name_id) { return none }
 	elem := raw_base(name_id)
@@ -1107,8 +1114,9 @@ fn (mut t Transformer) transform_array_literal_for_type(id NodeId, node Node, ta
 	checker_array_type := t.normalize_type_alias(t.raw_checker_node_type(id))
 	checker_array_shape := source_type_shape(checker_array_type)
 	array_type := (
-		if is_array_type(target_array_type)
-			&& t.is_sum_type_name(raw_base(target_array_type)) {
+		if is_array_type(target_array_type) && (t.is_sum_type_name(raw_base(target_array_type))
+			|| t.resolve_interface_type_name(raw_base(target_array_type)) != 0) {
+			// The elements are converted, whatever type the first one has.
 			target_array_type
 		} else if target_array_type == transform_identity_voidptr_array && checker_array_shape.has(.array_type)
 			&& checker_array_type != transform_identity_voidptr_array {
@@ -1153,7 +1161,8 @@ fn (mut t Transformer) transform_fixed_array_literal_for_type(_id NodeId, node N
 		elem_id := t.child(node, i)
 		outer := t.begin_isolated_pending()
 		transformed := t.transform_expr_for_type(elem_id, elem_type)
-		value := t.clone_borrowed_storage_projection(elem_id, transformed, elem_type)
+		value := t.clone_borrowed_storage_projection(elem_id, t.load_pointer_storage(transformed, elem_type),
+			elem_type)
 		t.end_isolated_pending(outer)
 		if ordered_temps {
 			tmp_name := t.new_temp('fixed_arr_val')
@@ -1284,9 +1293,7 @@ fn (mut t Transformer) struct_type_needs_runtime_default(struct_type_id u32, mut
 	}
 	info := t.lookup_struct_info(struct_type_id) or { return false }
 	old_module := t.cur_module
-	if info.module.len > 0 {
-		t.cur_module = info.module
-	}
+	t.cur_module = if info.module.len > 0 { info.module } else { 'main' }
 	defer {
 		t.cur_module = old_module
 	}
@@ -1943,7 +1950,7 @@ fn (mut t Transformer) clone_borrowed_projection(source_id NodeId, value NodeId,
 	// Passing a value of an embedding type where the embedded type is expected
 	// is an implicit upcast at the C boundary. Project to the embedded field
 	// first, or the clone reads the derived struct as the embedded one.
-	mut value_id := value
+	mut value_id := t.load_pointer_storage(value, typ_id)
 	source_type_id := t.node_type(source_id)
 	if t.trim_pointer_type(source_type_id) != t.trim_pointer_type(typ_id) {
 		if projected := t.embedded_receiver_base_for_type(value_id, source_type_id, typ_id) {

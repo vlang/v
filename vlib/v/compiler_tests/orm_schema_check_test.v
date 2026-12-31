@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const orm_schema_user = 'import db.sqlite
 struct User {
@@ -30,8 +30,7 @@ fn schema_table(table string, columns []string) string {
 }
 
 fn orm_schema_check(schema string, source string) !os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v_orm_schema_check_${tempname.unique_token()}')
-	os.mkdir_all(dir)!
+	dir := testdir.create('v_orm_schema_check')!
 	defer { os.rmdir_all(dir) or {} }
 	schema_path := os.join_path(dir, 'schema.txt')
 	source_path := os.join_path(dir, 'main.v')

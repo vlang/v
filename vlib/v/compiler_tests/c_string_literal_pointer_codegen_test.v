@@ -1,11 +1,7 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-const c_string_literal_root = os.join_path(os.vtmp_dir(), 'v_c_string_literal_${tempname.unique_token()}')
-
-fn testsuite_begin() {
-	os.mkdir(c_string_literal_root) or { panic(err) }
-}
+const c_string_literal_root = testdir.create('v_c_string_literal') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(c_string_literal_root) or {}

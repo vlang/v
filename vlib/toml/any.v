@@ -360,7 +360,7 @@ fn (a Any) value_(value Any, key []KeyPart) Any {
 	}
 	name_len, indices := parse_array_key(key[0]) or { return null }
 	mut any_value := value
-	if name_len > 0 {
+	if name_len > 0 || key[0].quoted {
 		if value is map[string]Any {
 			any_value = value[key[0].name[..name_len]] or { return null }
 		} else {

@@ -1,10 +1,9 @@
 import maps
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn orm_join_sql_attr_compile(name string, src string) os.Result {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_${name}') or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -21,8 +20,7 @@ fn orm_join_sql_attr_write_project_file(root string, rel string, src string) {
 }
 
 fn orm_join_sql_attr_run_batch(cases map[string]string) {
-	root := os.join_path(os.vtmp_dir(), 'v_orm_sql_attr_batch_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_orm_sql_attr_batch') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	mut imports := []string{cap: cases.len}
 	mut calls := []string{cap: cases.len}
@@ -45,7 +43,7 @@ fn orm_join_sql_attr_run_batch(cases map[string]string) {
 	}
 }
 
-const orm_table_dir = os.join_path(os.vtmp_dir(), 'v_orm_tables_${tempname.unique_token()}')
+const orm_table_dir = testdir.create('v_orm_tables') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(orm_table_dir) or {}
@@ -55,7 +53,6 @@ fn testsuite_end() {
 fn run_orm_table_case(name string) ! {
 	bin := os.join_path(orm_table_dir, 'program' + $if windows { '.exe' } $else { '' })
 	if !os.is_file(bin) {
-		os.mkdir_all(orm_table_dir)!
 		os.write_file(os.join_path(orm_table_dir, 'v.mod'), "Module { name: 'orm_imported_table_resolution' }\n")!
 		for rel, source in orm_table_files() {
 			orm_join_sql_attr_write_project_file(orm_table_dir, rel, source)

@@ -1,13 +1,12 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // A `fn C.` declaration whose file includes a C header must not get a second,
 // generated prototype: the V signature cannot spell `const char*`, so the two
 // declarations conflict. Header only libraries (sokol, stb, fontstash, Xlib) are
 // entirely made of such declarations.
 fn test_header_declared_c_fn_gets_no_generated_prototype() {
-	dir := os.join_path(os.vtmp_dir(), 'v_header_declared_c_fn_codegen_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_header_declared_c_fn_codegen')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

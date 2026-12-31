@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn x11_alias_write_project(root string) {
 	os.write_file(os.join_path(root, 'native_abi.h'), '#ifndef V3_X11_ALIAS_NATIVE_ABI_H
@@ -70,8 +70,7 @@ fn main() {
 }
 
 fn test_c_typedef_aliases_are_preserved_for_x11_abi_shapes() {
-	root := os.join_path(os.vtmp_dir(), 'v_x11_alias_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_x11_alias')!
 	defer { os.rmdir_all(root) or {} }
 	x11_alias_write_project(root)
 	c_path := os.join_path(root, 'out.c')

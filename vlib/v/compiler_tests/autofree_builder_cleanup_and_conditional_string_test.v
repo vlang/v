@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const autofree_builder_cleanup_source = 'import strings
 
@@ -69,7 +69,7 @@ fn main() {
 }
 '
 
-const autofree_string_trace_root = os.join_path(os.vtmp_dir(), 'autofree_string_traces_${tempname.unique_token()}')
+const autofree_string_trace_root = testdir.create('autofree_string_traces') or { panic(err) }
 
 const builder_modes = [['-no-parallel'], []string{}]
 
@@ -89,7 +89,6 @@ fn run_builder_commands(commands [][]string) []os.Result {
 fn trace_autofree_modes(name string) ![]os.Result {
 	source := os.join_path(autofree_string_trace_root, 'main.v')
 	if !os.is_file(source) {
-		os.mkdir_all(autofree_string_trace_root)!
 		os.write_file(source, autofree_builder_cleanup_source + autofree_conditional_string_source +
 			autofree_string_trace_main)!
 	}

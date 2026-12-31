@@ -1,7 +1,7 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-const orm_null_text_root = os.join_path(os.vtmp_dir(), 'v_orm_null_text_${tempname.unique_token()}')
+const orm_null_text_root = testdir.create('v_orm_null_text') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(orm_null_text_root) or {}
@@ -21,8 +21,7 @@ fn orm_null_text_gen_c(name string, src string) string {
 }
 
 fn orm_null_text_compile_project(name string, files map[string]string) (os.Result, string) {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_${name}') or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}

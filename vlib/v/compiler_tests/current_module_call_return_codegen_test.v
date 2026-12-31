@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn current_module_write_project(root string) string {
 	os.mkdir_all(os.join_path(root, 'clock')) or { panic(err) }
@@ -67,8 +67,7 @@ fn main() {
 }
 
 fn test_plain_call_prefers_current_module_return_authority() {
-	root := os.join_path(os.vtmp_dir(), 'v_current_module_call_return_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_current_module_call_return')!
 	defer { os.rmdir_all(root) or {} }
 	main_path := current_module_write_project(root)
 	out := os.join_path(root, 'v_current_module_call_return_out')

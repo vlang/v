@@ -412,3 +412,13 @@ static const SSL_METHOD *v_net_openssl_TLS_server_method(void) {
 	return TLS_server_method();
 }
 #endif
+
+// OpenSSL 3 reports a transport EOF without close_notify as a protocol error.
+static int v_net_openssl_unexpected_eof(void) {
+#ifdef SSL_R_UNEXPECTED_EOF_WHILE_READING
+	unsigned long err = ERR_peek_error();
+	return ERR_GET_LIB(err) == ERR_LIB_SSL && ERR_GET_REASON(err) == SSL_R_UNEXPECTED_EOF_WHILE_READING;
+#else
+	return 0;
+#endif
+}

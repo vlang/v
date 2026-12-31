@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 const cleanup_modes = [['-no-parallel'], []string{}]
@@ -15,16 +14,20 @@ fn testsuite_end() {
 }
 
 fn run_cleanup_modes(source string, flags []string, run_args ...string) []os.Result {
-	return parallel.amap(cleanup_modes, fn [source, flags, run_args] (mode []string) os.Result {
+	mut jobs := []thread os.Result{cap: cleanup_modes.len}
+	for mode in cleanup_modes {
 		name := if mode.len == 0 { 'parallel' } else { 'serial' }
 		output := os.join_path(os.dir(source), name + $if windows { '.exe' } $else { '' })
 		// Share the aggregate build per mode, keeping each free trace in its own process.
-		if run_args.len > 0 && os.is_file(output) {
-			return os.exec([output, ...run_args])
+		command := if run_args.len > 0 && os.is_file(output) {
+			[output, ...run_args]
+		} else {
+			[@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-d', 'trace_free', ...flags,
+				...mode, '-o', output, 'run', source, ...run_args]
 		}
-		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-d', 'trace_free',
-			...flags, ...mode, '-o', output, 'run', source, ...run_args])
-	}, workers: 2)
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 const autofree_map_result_source = "struct Person {
