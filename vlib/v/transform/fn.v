@@ -12951,6 +12951,24 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 		t.selector_type_cache.generation++
 	}
 	t.fn_body_locals_in_scope = true
+	// The closure owns copies of its captures: writes in its body leave the narrowing of the
+	// enclosing variables in force.
+	mut outer_aliased_captures := t.aliased_option_captures.clone()
+	mut aliased_captures := map[string]bool{}
+	mut option_captures := []string{}
+	for capture_name in capture_names {
+		if has_shape(capture_types[capture_name] or { 0 }, .pointer_option) {
+			option_captures << capture_name
+		}
+	}
+	if option_captures.len > 0 {
+		for body_id in body_ids {
+			t.collect_aliased_captures(body_id, option_captures, mut aliased_captures)
+		}
+	}
+	t.aliased_option_captures = aliased_captures.move()
+	outer_smartcasts := t.save_guard_smartcasts()
+	mut outer_smartcast_events := t.smartcast_invalidation_event_ids.clone()
 	outer_entry := t.begin_fn_entry()
 	mut new_body := []NodeId{}
 	if capture_is_ref_param.len == 0 && capture_mut_pointer_params.len == 0 {
@@ -12972,6 +12990,9 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 		}
 		new_body << t.transform_stmts(lifted_body[synthetic_decl_count..])
 	}
+	t.aliased_option_captures = outer_aliased_captures.move()
+	t.reset_guard_smartcasts(outer_smartcasts)
+	t.smartcast_invalidation_event_ids = outer_smartcast_events.move()
 	entry_decls := t.end_fn_entry(outer_entry)
 	t.pending_stmts = outer_pending
 	t.fn_body_locals_in_scope = outer_locals_in_scope

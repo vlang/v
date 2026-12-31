@@ -2160,6 +2160,12 @@ fn (mut t Transformer) collect_discarded_nil_operand_effects(id NodeId, mut stmt
 // `.ok` on the wrapper, not on the smartcasted `.value` payload.
 fn (mut t Transformer) transform_optional_wrapper_expr(id NodeId) NodeId {
 	if !t.valid_node_id(id) { return id }
+	if t.is_option_value_storage(id) && t.has_smartcast(t.expr_key(t.unwrap_parens(id))) {
+		// The wrapper of an unwrapped capture is behind its storage pointer.
+		name := t.node_value(t.unwrap_parens(id)).value
+		storage_type := t.var_type(name)
+		return t.make_deref(t.make_ident_typed(name, storage_type), t.trim_pointer_type(storage_type))
+	}
 	mut source_id := id
 	for t.valid_node_id(source_id) {
 		source := t.node_value(source_id)

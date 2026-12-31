@@ -10865,6 +10865,12 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 				return t.canonical_generic_specialization_arg(target_id)
 			}
 		}
+		if t.is_option_value_storage(id) {
+			// No unwrap is in force here, whatever the checker recorded: a write can end the
+			// narrowing in the lowered code only, and the argument is then the whole option.
+			return t.generic_inference_argument_type(t.trim_pointer_type(t.var_type(node.value_text())),
+				t.node_module_or(int(id), t.cur_module))
+		}
 		if t.mut_value_ident_nodes[int(id)] && generic_inference_arg_type_usable(node.typ) {
 			return node.typ
 		}
