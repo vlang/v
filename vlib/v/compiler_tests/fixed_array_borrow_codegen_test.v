@@ -1,7 +1,7 @@
 module main
 
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn fixed_array_borrow_body(source string, function string) string {
 	for line in source.split_into_lines() {
@@ -14,19 +14,12 @@ fn fixed_array_borrow_body(source string, function string) string {
 
 fn build_fixed_array_borrow_fixture(root string, flags []string) !(string, string, string) {
 	source_path := os.join_path(root, 'main.v')
-	binary := os.join_path(root, 'fixed_array_borrow_${tempname.unique_token()}') + $if windows { '.exe' } $else { '' }
-	compiled := os.exec([@VEXE, '-gc', 'none', ...flags, '-keepc', '-o', binary, source_path])
-	tmp := os.vtmp_dir()
-	prefix := os.file_name(binary) + '.'
-	retained := os.ls(tmp)!.filter(it.starts_with(prefix) && it.ends_with('.tmp.c'))
-	defer {
-		for name in retained {
-			os.rm(os.join_path(tmp, name)) or {}
-		}
-	}
+	binary := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	// Explicit -b c keeps the generated C beside the executable.
+	compiled := os.exec([@VEXE, '-gc', 'none', ...flags, '-b', 'c', '-o', binary, source_path])
 	assert compiled.exit_code == 0, compiled.output
-	assert retained.len == 1, 'expected one retained C file for ${binary}, got ${retained}'
-	return os.read_file(os.join_path(tmp, retained[0]))!, binary, compiled.output
+	assert os.is_file(binary + '.c'), binary
+	return os.read_file(binary + '.c')!, binary, compiled.output
 }
 
 fn run_fixed_array_borrow_fixture(binary string, args ...string) {
@@ -36,8 +29,7 @@ fn run_fixed_array_borrow_fixture(binary string, args ...string) {
 }
 
 fn test_fixed_array_scalar_read_write_callees_borrow_stack_storage() ! {
-	root := os.join_path(os.vtmp_dir(), 'fixed_array_borrow_${os.getpid()}')
-	os.mkdir_all(root)!
+	root := testdir.create('fixed_array_borrow')!
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(root, 'main.v')
 	os.write_file(source_path, 'struct Slice { start int; len int }
@@ -137,8 +129,7 @@ fn main() {
 }
 
 fn test_fixed_array_receiver_pointer_field_local_borrows_for_scalar_access() {
-	root := os.join_path(os.vtmp_dir(), 'fixed_array_pointer_field_${os.getpid()}')
-	os.mkdir_all(root)!
+	root := testdir.create('fixed_array_pointer_field')!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'main.v'), '@[heap]
 struct Worker {
@@ -194,8 +185,7 @@ fn main() {
 }
 
 fn test_fixed_array_element_local_with_implicit_clone_promotes_storage() {
-	root := os.join_path(os.vtmp_dir(), 'fixed_array_borrow_clone_${os.getpid()}')
-	os.mkdir_all(root)!
+	root := testdir.create('fixed_array_borrow_clone')!
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(root, 'main.v')
 	c_path := os.join_path(root, 'main.c')
@@ -221,8 +211,7 @@ fn main() { println(via_copy(1) + via_alias(2)) }
 }
 
 fn test_fixed_array_borrow_summary_does_not_follow_shadowed_function_names() {
-	root := os.join_path(os.vtmp_dir(), 'fixed_array_borrow_shadow_${os.getpid()}')
-	os.mkdir_all(root)!
+	root := testdir.create('fixed_array_borrow_shadow')!
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(root, 'main.v')
 	os.write_file(source_path, 'struct Payload {
@@ -293,7 +282,7 @@ mut:
 }
 
 const element_borrow_fixture = &ElementBorrowFixture{}
-const element_borrow_root = os.join_path(os.vtmp_dir(), 'fixed_array_elements_${tempname.unique_token()}')
+const element_borrow_root = testdir.create('fixed_array_elements') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(element_borrow_root) or {}
@@ -304,7 +293,6 @@ fn testsuite_end() {
 fn build_element_borrow_fixture() !(string, string) {
 	mut fixture := element_borrow_fixture
 	if fixture.binary == '' {
-		os.mkdir_all(element_borrow_root)!
 		entry_point := '
 fn main() {
  match arguments()[1] {
@@ -384,8 +372,7 @@ fn test_element_addresses_handed_to_borrowing_pointer_params_stay_on_the_stack()
 }
 
 fn test_a_generic_caller_uses_the_summary_of_a_callee_it_reaches_first() {
-	root := os.join_path(os.vtmp_dir(), 'fixed_array_borrow_generic_${os.getpid()}')
-	os.mkdir_all(root)!
+	root := testdir.create('fixed_array_borrow_generic')!
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(root, 'main.v')
 	os.write_file(source_path, 'struct Frame {
@@ -458,8 +445,7 @@ fn test_elements_passed_by_mut_or_copied_by_value_stay_on_the_stack() {
 // Keep this program separate. Its index method changes the borrow analysis for
 // ordinary accesses to the same fixed array type in the copy case.
 fn test_an_index_through_a_method_is_a_call_that_receives_the_storage() {
-	root := os.join_path(os.vtmp_dir(), 'fixed_array_borrow_index_method_${os.getpid()}')
-	os.mkdir_all(root)!
+	root := testdir.create('fixed_array_borrow_index_method')!
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(root, 'main.v')
 	os.write_file(source_path, 'type Gf = [4]i64
