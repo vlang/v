@@ -8723,9 +8723,9 @@ fn (mut t Transformer) build_sum_str_chain(base NodeId, tag NodeId, sum_name_id 
 	mut then_stmts := t.take_pending_since(pending_start)
 	then_stmts << t.make_expr_stmt(value_text)
 	cond := t.make_infix(.eq, tag, t.make_int_literal(t.sum_type_index(sum_name_id, variant_comparison_type_id)))
-	then_block := t.make_block(then_stmts)
+	then_block := t.make_block_skip_scope_drops(then_stmts)
 	else_expr := t.build_sum_str_chain(base, tag, sum_name_id, sum_display, variants_ids.clone(), idx + 1)
-	else_block := t.make_block([t.make_expr_stmt(else_expr)])
+	else_block := t.make_block_skip_scope_drops([t.make_expr_stmt(else_expr)])
 	return t.make_typed_if(cond, then_block, else_block, flat.source_type_string)
 }
 
