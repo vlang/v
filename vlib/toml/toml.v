@@ -82,7 +82,7 @@ fn decode_struct[T](doc Any, mut typ T) {
 					// `is_enum` too, and the bare enum branch would assign a
 					// plain `int` into the Option.
 					decode_option(mut typ.$(field.name), value)
-					typ.$(field.name) = decode_option_array(typ.$(field.name), value)
+					typ.$(field.name) = decode_option_collection(typ.$(field.name), value)
 				} $else $if field.is_enum {
 					typ.$(field.name) = value.int()
 				} $else $if field.typ is string {
@@ -156,8 +156,8 @@ fn decode_struct[T](doc Any, mut typ T) {
 
 // decode_option fills `val` from `value`. It mirrors the conversions
 // `decode_struct` applies to a plain field of the same type, so that `a = 5`
-// fills a `?int` instead of being ignored. An array payload is decoded by
-// `decode_option_array`.
+// fills a `?int` instead of being ignored. An array or map payload is decoded
+// by `decode_option_collection`.
 fn decode_option[T](mut val ?T, value Any) {
 	$if T is string {
 		val = value.string()
@@ -223,15 +223,17 @@ fn decode_option[T](mut val ?T, value Any) {
 	}
 }
 
-// decode_option_array returns `current` with an array payload replaced by the
-// array decoded from `value`; other payloads are returned unchanged. It returns
-// the option instead of assigning a `mut ?T` parameter, which is not lowered
-// for every array instance (an array of structs crashed).
-fn decode_option_array[T](current ?T, value Any) ?T {
+// decode_option_collection returns `current` with an array or map payload
+// replaced by the one decoded from `value`; other payloads are returned
+// unchanged. It returns the option instead of assigning a `mut ?T` parameter,
+// which is not lowered for every array instance (an array of structs crashed).
+fn decode_option_collection[T](current ?T, value Any) ?T {
 	$if T is $array {
 		mut arr := T{}
 		decode_array_element(mut arr, value.array())
 		return arr
+	} $else $if T is $map {
+		return decode_map(current or { T{} }, value.as_map())
 	}
 	return current
 }

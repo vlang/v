@@ -813,6 +813,49 @@ fn test_encode_decode_option_round_trip() {
 	assert back == original
 }
 
+struct OptionalMaps {
+	labels ?map[string]string
+	ports  ?map[int]u16
+	nested ?map[string]map[string]int
+	items  ?map[string]Nested
+	preset ?map[string]int = {
+		'old': 1
+	}
+}
+
+fn test_decode_optional_maps() {
+	o := toml.decode[OptionalMaps]('labels = { a = "x", b = "y" }\nports = { 1 = 80, 2 = 70000 }\n[nested.one]\nn = 1\n[items.two]\nn = 2\n[preset]\nnew = 3')!
+	assert o.labels? == {
+		'a': 'x'
+		'b': 'y'
+	}
+	// A value that does not fit is left out, as for a plain map field.
+	assert o.ports? == {
+		1: u16(80)
+	}
+	assert o.nested? == {
+		'one': {
+			'n': 1
+		}
+	}
+	assert o.items? == {
+		'two': Nested{2}
+	}
+	assert o.preset? == {
+		'new': 3
+	}
+	assert toml.decode[OptionalMaps](toml.encode(o))! == o
+}
+
+fn test_decode_optional_maps_empty_and_missing() {
+	empty := toml.decode[OptionalMaps]('labels = {}')!
+	assert empty.labels? == map[string]string{}
+	assert empty.ports == none
+	assert empty.preset? == {
+		'old': 1
+	}
+}
+
 // An out of range value for a narrow payload is rejected the same way it is for
 // a plain field, so the option stays at its previous value.
 fn test_decode_option_rejects_out_of_range() {
