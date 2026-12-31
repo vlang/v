@@ -614,6 +614,7 @@ fn main() ! {
 			'struct Item {} fn main() { x := ?Item(none) y := x or { 1 } }',
 			'struct Item {} fn main() { x := ?Item(none) println(x.value) }',
 			'fn main() { ch := chan bool{} ch <- 2 }',
+			'fn main() { mut m := map[u64]chan bool{} m[u64(9)] = chan int{} }',
 			'fn main() { ch := chan int{cap: false} }',
 			'fn main() { n := 1 println(<-n) }',
 			'fn worker() {} fn main() { job := spawn worker() println(job.wait()) }',
@@ -682,6 +683,18 @@ fn main() ! {
 			'fn C.use(&&char) fn main() { a := []&char{} C.use(a) }',
 			'fn C.first() &C.File fn main() { println(C.first().len) }',
 			'fn init(n int) {} fn main() {}',
+			'struct Box[T] { x T } fn main() { b := Box{ x: 1 } }',
+			'struct Box[T] { x T } fn main() { b := Box[int, int]{ x: 1 } }',
+			'struct Box[T] { x T } fn main() { b := Box[Missing]{} }',
+			'struct Box[T] { x T } fn main() { b := Box[int]{ x: true } }',
+			'struct Box[T] { x T } fn f(x Box[int]) {} fn main() { f(Box[bool]{}) }',
+			'struct Pair[T, T] {} fn main() {}',
+			'struct Box[T] { x T } fn (b Box[T]) get() T { return b.x } fn main() { b := Box[int]{} println(b.get()) }',
+			'fn f[K, V]() {} fn main() { f[int, int]() }',
+			'struct Box[T] {} fn make_box[T]() Box[T] { return Box[T]{} } fn main() { b := make_box[int]() }',
+			'struct Box[T] { x []T ] fn main() {}',
+			'const bits = 32 fn main() { println(u32(1) << bits) }',
+			'const bits = 1 fn main() { bits := 2 println(1 << bits) }',
 			'fn id[T](x T) T { return x } fn main() { println(id[int](true)) }',
 			'fn id[T](x T) T { return x } fn main() { println(id(1)) }',
 			'fn id[T](x T) T { return x } fn main() { println(id[Missing](1)) }',
@@ -1446,7 +1459,8 @@ fn test_metal_conditional_declarations() ! {
 		program := os.join_path(dir, 'conditional')
 		os.write_file(input, r"module main
 $if windows { import missing }
-$if !optional_build ? {
+$if js || wasm { import missing_backend }
+$if !js && !wasm && !optional_build ? {
 	$if arm64 {
 		struct Node {
 			child &Node = unsafe { nil }
@@ -2860,6 +2874,11 @@ struct Job {
 	done chan int
 }
 
+struct Registry {
+mut:
+	waiters map[u64]chan bool
+}
+
 __global tasks [2]thread
 
 fn publish(job Job) {
@@ -2905,8 +2924,12 @@ fn main() {
 	println(<-done)
 	requests := chan chan bool{}
 	reply := chan bool{cap: 1}
+	mut registry := Registry{}
+	id := u64(9)
+	registry.waiters[id] = reply
+	stored := registry.waiters[id]
 	worker := spawn respond(requests)
-	requests <- reply
+	requests <- stored
 	println(<-reply)
 	worker.wait()
 }
@@ -3949,6 +3972,57 @@ fn main() ! {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '-1\n-1\n4294967297\n-1\ntrue\n1792\n0\n4294967297\ntrue\nunmapped'
+	}
+}
+
+fn test_metal_generic_records() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_records_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'sync'))!
+		defer { os.rmdir_all(dir) or {} }
+		for file in ['concurrent_map.v', 'once_lock.v'] {
+			os.cp(os.join_path(@VMODROOT, 'vlib', 'sync', file), os.join_path(dir, 'sync', file))!
+		}
+		os.write_file(os.join_path(dir, 'sync', 'pairs.v'), 'module sync
+pub fn test_count() int { return concurrent_map_shards }
+pub struct Pair[K, V] {
+pub:
+	key K
+pub mut:
+	value V
+}
+')!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import sync
+struct Box[T] {
+	values []T
+}
+struct Table[K, V] {
+mut:
+	items map[K]V
+}
+fn take(p sync.Pair[string, int]) int { return p.value }
+fn main() {
+	mut a := sync.Pair[string, int]{ key: 'hello', value: 41 }
+	b := sync.Pair[int, string]{ key: 5, value: 'ok' }
+	a.value = 42
+	println(a.key)
+	println(take(a))
+	println(b.key)
+	println(b.value)
+	mut t := Table[string, int]{}
+	t.items['v'] = 7
+	println(t.items['v'])
+	box := Box[int]{ values: [3, 5] }
+	println(box.values[0])
+	println(sync.test_count())
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'hello\n42\n5\nok\n7\n3\n32'
 	}
 }
 

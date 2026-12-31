@@ -208,7 +208,7 @@ GPU_NOINLINE void compare_record_fields(LOCAL Builder &c, Function f) {
     for (uint j = 0; j < f.argc; j++) {
         field_section(c.b, i, false);
         i++;
-        uint type = read_type(c.b, i, false, f.file);
+        uint type = record_field_type(c.b, f, i);
         if (!signed_type(type) && !unsigned_type(type) && type != Bool && !enum_type(type)) return;
         i = after_field(c.b, field_default(c.b, i, type));
     }
@@ -1138,6 +1138,8 @@ GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint 
 }
 
 GPU uint concrete_function(LOCAL Builder &c, uint fn, uint name) {
+    if (c.b.functions[fn].kind == FunctionTemplate) return c.b.state->capacity;
+    if (c.b.functions[fn].kind == RecordTemplate) return concrete_record(c.b, c.b.functions[fn], c.i);
     if (c.b.functions[fn].specialization != TypeParam) return fn;
     if (!generic_call(c.b, name)) return c.b.state->capacity;
     uint type = scalar_type(c.b, name+2, c.b.functions[c.function_id]);
@@ -1823,7 +1825,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i += 2;
                 continue;
             }
-            if (k == '&' && t[c.i+1].kind == Name && t[c.i+2].kind == '[') {
+            if (k == '&' && t[c.i+1].kind == Name && t[c.i+2].kind == '[' &&
+                t[c.i+2+type_arguments(c.b, c.i+1)].kind != '{') {
                 int slot = lookup(c, c.i+1);
                 if (slot >= 0 && fixed_i32(c.types[slot])) {
                     if (!c.writable[slot]) return 13;
@@ -2493,13 +2496,21 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (err) return err;
         }
         if (k == Append || k == ShiftRight) {
-            // Shift by a literal count. Signed right shifts extend the sign bit.
+            // A local numeric constant can supply the same immediate as a literal.
             uint bits = is_wide(c.type) ? 64 : 32;
             uint type = underlying_integer(c.type);
-            if ((type != U32 && type != U64 && type != Int && type != I32 && type != Wide) ||
-                t[c.i+1].kind != Number) return 18;
+            if (type != U32 && type != U64 && type != Int && type != I32 && type != Wide) return 18;
+            uint count = c.i+1;
+            if (t[count].kind == Name) {
+                if (lookup(c, count) >= 0) return 18;
+                uint slot = function_slot(c.b, count, file_module(c.b, c.file), false);
+                if (slot == table_size(c.b) || !c.b.object[slot]) return 18;
+                Function value = c.b.functions[c.b.object[slot]-1];
+                if (value.kind != ConstantDecl || value.end != value.body+1) return 18;
+                count = value.body;
+            }
             ulong amount = 0;
-            if (parse_integer(c.b, c.i+1, Int, false, amount) || amount >= bits) return 18;
+            if (t[count].kind != Number || parse_integer(c.b, count, Int, false, amount) || amount >= bits) return 18;
             pop_value(c, 0);
             uint n = uint(amount);
             uint inst = bits == 64 ? 0xd3400000 : 0x53000000;
@@ -3881,7 +3892,7 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
     for (uint j = 0; j < f.argc; j++) {
         field_section(c.b, c.i, false);
         if (j || !(f.attributes & EmbedsRecord)) c.i++;
-        uint type = read_type(c.b, c.i, false, f.file);
+        uint type = record_field_type(c.b, f, c.i);
         uint next = field_default(c.b, c.i, type);
         if (next != c.i && (float_type(type) || (callback_type(type) && !nil_literal(c.b, c.i+1)) ||
             factory_end(c.b, c.i+1) || c.b.tokens[c.i+1].kind == '&' ||
@@ -3973,7 +3984,8 @@ GPU void save_argument(LOCAL Builder &c, uint count, uint index) {
 
 GPU void compile_body(Input b, uint id) {
     GLOBAL Function &f = b.functions[id];
-    if (f.specialization == TypeParam || f.kind == LinkInput || f.kind == IntegerAlias || f.kind == ByteArrayAlias ||
+    if (f.kind == RecordTemplate || f.kind == FunctionTemplate ||
+        f.specialization == TypeParam || f.kind == LinkInput || f.kind == IntegerAlias || f.kind == ByteArrayAlias ||
         f.kind == EnumDecl || f.kind == SumDecl || f.kind == InterfaceDecl ||
         f.kind == InterfaceMethod || f.kind == Signature)
         return;

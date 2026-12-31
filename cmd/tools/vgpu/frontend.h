@@ -175,6 +175,7 @@ GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL
                 else if (!word(b, key, "windows") && !word(b, key, "linux") && !word(b, key, "ios") &&
                          !word(b, key, "solaris") && !word(b, key, "amd64") && !word(b, key, "i386") &&
                          !word(b, key, "test") && !word(b, key, "native") &&
+                         !word(b, key, "js") && !word(b, key, "wasm") &&
                          !word(b, key, "freestanding") && !word(b, key, "syscalls") &&
                          !word(b, key, "prod") && !word(b, key, "prealloc")) return 9;
                 take = take && (enabled != negate);
@@ -333,12 +334,12 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "pthread_mutex_init";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate };
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CMutex, Rune,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase,
-    EnumBase = 1 << 20, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
+    EnumBase = 1 << 20, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, MapChannelBase = 256, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
     MapRecordFlag = 1 << 18, MapEnumFlag = 1 << 19, MapKeyUnit = 1 << 20,
     SumRefMap = MapBase + 4 * MapKeyUnit, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasBase = AliasMap + 4 * SumBase,
@@ -499,6 +500,9 @@ GPU uint map_value(Input b, uint type) {
     if (type >= SumRefMap) return SumRef + sum_id(type);
     uint value = (type - MapBase) % MapKeyUnit;
     if (value & NestedMapFlag) return MapBase + (value & ~NestedMapFlag);
+    // Only scalar values use this range without a record, array or enum flag.
+    if (value >= MapChannelBase && value < MapChannelBase + 256)
+        return ChannelBase + (value - MapChannelBase);
     uint flags = value & (MapRecordFlag | MapEnumFlag);
     uint base = flags == MapRecordFlag ? Record : flags == MapEnumFlag ? EnumBase : flags ? SumBase : 0;
     return (value & MapArrayFlag ? ArrayUnit : 0) + base + (value & 65535);
@@ -651,6 +655,48 @@ GPU uint fixed_dimension(Input b, uint i, uint file) {
     return count;
 }
 
+// A template and its concrete record declarations form a one-based list.
+// Before Mach-O layout reloc_start is free. Keep the link in the low 17 bits
+// (up to 65536 declarations) and two seven-bit scalar tags above it.
+enum { RecordLinkMask = (1 << 17) - 1 };
+static_assert(Rune < 128, "record type argument overflow");
+
+GPU uint type_arguments(Input b, uint name) {
+    GLOBAL Token *t = b.tokens;
+    if (t[name+1].kind != '[' || t[name+2].kind != Name) return 0;
+    if (t[name+3].kind == ']') return 3;
+    return t[name+3].kind == ',' && t[name+4].kind == Name && t[name+5].kind == ']' ? 5 : 0;
+}
+
+GPU uint scalar_argument(Input b, uint i) {
+    if (word(b, i, "bool")) return Bool;
+    if (word(b, i, "string")) return Str;
+    return numeric_type(b, i);
+}
+
+GPU uint record_key(Input b, uint name, uint width) {
+    uint first = scalar_argument(b, name+2);
+    uint second = width == 5 ? scalar_argument(b, name+4) : 0;
+    if (!first || (width == 5 && !second)) return 0;
+    return (first << 17) | (second << 24);
+}
+
+GPU uint record_instance(Input b, Function decl, uint key) {
+    for (uint p = decl.reloc_start & RecordLinkMask; p; p = decl.reloc_start & RecordLinkMask) {
+        decl = b.functions[p-1];
+        if ((decl.reloc_start & ~RecordLinkMask) == key) return p-1;
+    }
+    return b.state->capacity;
+}
+
+GPU uint concrete_record(Input b, Function decl, LOCAL uint &name) {
+    uint width = type_arguments(b, name);
+    if (!width || width != type_arguments(b, decl.name)) return b.state->capacity;
+    uint id = record_instance(b, decl, record_key(b, name, width));
+    if (id != b.state->capacity) name += width;
+    return id;
+}
+
 GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     uint marker = b.tokens[i].kind;
     if (!external && callback_type(marker)) {
@@ -690,6 +736,12 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         else if (word(b, i+2, "u64")) flags = 3 * MapKeyUnit;
         else if (!word(b, i+2, "string")) return Void;
         i += 4;
+        if (word(b, i, "chan")) {
+            uint payload = scalar_argument(b, i+1);
+            if (!handle_type(ChannelBase, payload)) { i = start; return Void; }
+            i += 2;
+            return MapBase + flags + MapChannelBase + payload + rank * ArrayUnit;
+        }
         if (string_map(b, i)) {
             flags |= NestedMapFlag;
             i += 4;
@@ -774,6 +826,11 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
             uint index = b.object[slot]-1;
             if (index >= b.state->count) { i = start; return Void; }
             Function f = b.functions[index];
+            if (f.kind == RecordTemplate && (!qualified || is_exported(f))) {
+                index = concrete_record(b, f, i);
+                if (index == b.state->capacity) { i = start; return Void; }
+                f = b.functions[index];
+            }
             if (f.kind == InterfaceDecl && !reference && (!qualified || is_exported(f)))
                 type = f.result;
             else if (f.kind == SumDecl && (!qualified || is_exported(f)))
@@ -828,6 +885,39 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         return type + (j == start ? 0 : ArrayUnit);
     }
     return plain_type(b, i, external, file);
+}
+
+GPU uint record_argument(Input b, Function f, uint i) {
+    if (same(b, f.name+2, i)) return (f.reloc_start >> 17) & 127;
+    if ((f.reloc_start >> 24) && same(b, f.name+4, i)) return f.reloc_start >> 24;
+    return Void;
+}
+
+// Resolve parameters at each field read without rewriting shared template tokens.
+GPU_NOINLINE uint record_field_type(Input b, Function f, LOCAL uint &i) {
+    if (f.reloc_start) {
+        GLOBAL Token *t = b.tokens;
+        bool array = t[i].kind == '[' && t[i+1].kind == ']';
+        uint arg = record_argument(b, f, i + (array ? 2 : 0));
+        if (arg) {
+            i += array ? 3 : 1;
+            return array ? ArrayUnit + arg : arg;
+        }
+        if (word(b, i, "map") && t[i+1].kind == '[' && t[i+2].kind == Name &&
+            t[i+3].kind == ']' && t[i+4].kind == Name) {
+            uint key = record_argument(b, f, i+2), value = record_argument(b, f, i+4);
+            if (key || value) {
+                if (!key) key = scalar_argument(b, i+2);
+                if (!value) value = scalar_argument(b, i+4);
+                if (!value || float_type(value) || (key != Str && key != Int &&
+                    key != U32 && key != U64)) return Void;
+                i += 5;
+                uint tag = key == Str ? 0 : key == Int ? 1 : key == U32 ? 2 : 3;
+                return MapBase + tag * MapKeyUnit + value;
+            }
+        }
+    }
+    return read_type(b, i, false, f.file);
 }
 
 // Callback signatures share the declaration table with regular functions.
@@ -1036,7 +1126,7 @@ GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offse
         writable = field_section(b, i, writable);
         uint key = i;
         if (offset || !(f.attributes & EmbedsRecord)) i++;
-        uint value = read_type(b, i, false, f.file);
+        uint value = record_field_type(b, f, i);
         i = after_field(b, field_default(b, i, value));
         if (same(b, key, name)) return writing && !writable ? Void : value;
     }
@@ -1069,9 +1159,42 @@ GPU bool sum_definition(Input b, uint i) {
     return t[i+1].kind == '|';
 }
 
+// Reserve one constructor per distinct argument list before reading any
+// signatures. The same module can be imported under different qualifiers.
+GPU_NOINLINE void reserve_records(Input b) {
+    GLOBAL State &st = *b.state;
+    GLOBAL Token *t = b.tokens;
+    for (uint file = 0; file < st.file_count; file++) {
+        uint start = b.files[file];
+        for (uint i = start; t[i].kind; i++) {
+            if (t[i].kind != Name || t[i+1].kind != '[') continue;
+            uint width = type_arguments(b, i);
+            if (!width) continue;
+            uint key = record_key(b, i, width);
+            if (!key) continue;
+            bool qualified = i >= start+2 && t[i-1].kind == '.';
+            uint mod = qualified ? qualifier_module(b, file, i-2) : file_module(b, file);
+            if (qualified && !mod) continue;
+            uint slot = function_slot(b, i, mod, false);
+            if (slot == table_size(b) || !b.object[slot]) continue;
+            GLOBAL Function &decl = b.functions[b.object[slot]-1];
+            if (decl.kind != RecordTemplate || type_arguments(b, decl.name) != width ||
+                record_instance(b, decl, key) != st.capacity) continue;
+            if (st.count == st.capacity) return fail(b, i, 11);
+            Function f = decl;
+            f.kind = StructDecl;
+            f.result = Record + st.count;
+            f.reloc_start |= key;
+            b.functions[st.count++] = f;
+            decl.reloc_start = st.count;
+        }
+    }
+}
+
 // Imports append files after their callers. Reserve type identities before
 // reading signatures, so file order never determines whether a type exists.
 GPU_NOINLINE void declare_types(Input b) {
+    bool records = false;
     GLOBAL Token *t = b.tokens;
     GLOBAL State &st = *b.state;
     for (uint file = 0; file < st.file_count; file++) {
@@ -1088,7 +1211,9 @@ GPU_NOINLINE void declare_types(Input b) {
             bool alias = sum || signature || bytes || integer;
             bool enumeration = word(b, i, "enum");
             bool iface = word(b, i, "interface") && t[i+2].kind == '{';
-            if (!alias && !enumeration && !iface && !(word(b, i, "struct") && t[i+2].kind == '{')) continue;
+            bool record = word(b, i, "struct");
+            uint width = record ? type_arguments(b, i+1) : 0;
+            if (!alias && !enumeration && !iface && !(record && t[i+2+width].kind == '{')) continue;
             if (enumeration && t[i+2].kind != '{' && !word(b, i+2, "as")) continue;
             uint slot = function_slot(b, i+1, file_module(b, file), false);
             if (st.count == st.capacity || slot == table_size(b)) return fail(b, i+1, 11);
@@ -1096,6 +1221,11 @@ GPU_NOINLINE void declare_types(Input b) {
             Function f = {};
             f.kind = sum ? SumDecl : signature ? Signature : bytes ? ByteArrayAlias : alias ? IntegerAlias :
                      iface ? InterfaceDecl : enumeration ? EnumDecl : StructDecl;
+            if (width) {
+                if (width == 5 && same(b, i+3, i+5)) return fail(b, i+5, 3);
+                f.kind = RecordTemplate;
+                records = true;
+            }
             f.name = i+1;
             f.file = file;
             if (i > first && word(b, i-1, "pub")) f.modifiers |= Exported;
@@ -1106,6 +1236,7 @@ GPU_NOINLINE void declare_types(Input b) {
             b.object[slot] = st.count;
         }
     }
+    if (records) reserve_records(b);
 }
 
 // Interface methods occupy consecutive signature slots. The declaration
@@ -1518,9 +1649,7 @@ GPU bool generic_call(Input b, uint name) {
 
 GPU uint scalar_type(Input b, uint i, Function caller) {
     if (caller.specialization && same(b, i, caller.name+2)) return caller.specialization;
-    if (word(b, i, "bool")) return Bool;
-    if (word(b, i, "string")) return Str;
-    return numeric_type(b, i);
+    return scalar_argument(b, i);
 }
 
 // The offset field is free until object layout. Use it for a one-based
@@ -1605,6 +1734,105 @@ GPU uint string_transform_end(Input b, uint i) {
     i += 7;
     while (t[i+1].kind == '+' && t[i+2].kind == StringLit) i += 2;
     return i;
+}
+
+GPU_NOINLINE void index_fields(Input b, Function f, uint index, LOCAL uint &i) {
+    GLOBAL Token *t = b.tokens;
+    uint file = f.file;
+    while (t[i].kind != '}') {
+        field_section(b, i, false);
+        if (f.argc == 64 || t[i].kind != Name) return fail(b, i, 3);
+        i++;
+        uint type = f.reloc_start ? record_field_type(b, f, i) : declared_type(b, i, file);
+        if (!type) return fail(b, i, 3);
+        uint next = field_default(b, i, type);
+        if (!next) return fail(b, i, 3);
+        if (record_ref(type) && next == i+2 && word(b, i+1, "nil") &&
+            !(file_tag(b, file) >> 31)) return fail(b, i+1, 21);
+        if (required_field(b, next)) {
+            // Constructors have no mutable arguments. Before layout,
+            // these two words hold a bit for each required field.
+            if (f.argc < 32) f.mut_args |= 1u << f.argc;
+            else f.offset |= 1u << (f.argc-32);
+        }
+        i = after_field(b, next);
+        f.argc++;
+    }
+    f.end = i++;
+    f.limit = t[f.end].end * 8;
+    b.functions[index] = f;
+}
+
+// Check delimiters even for templates that need no concrete body worker.
+GPU_NOINLINE uint template_group(Input b, LOCAL uint &i) {
+    uint closing[64], depth = 0;
+    do {
+        uint k = b.tokens[i].kind;
+        if (!k || k == Bad) return k ? 1 : 6;
+        if (k == '(' || k == '[' || k == '{') {
+            if (depth == 64) return 11;
+            closing[depth++] = k == '(' ? ')' : k == '[' ? ']' : '}';
+        } else if (k == ')' || k == ']' || k == '}') {
+            if (!depth || closing[--depth] != k) return 3;
+        }
+        i++;
+    } while (depth);
+    return 0;
+}
+
+// A generic factory returning Box[T] or &Box[T] cannot use the scalar
+// function specializer. Defer it with its record until called.
+GPU bool record_factory(Input b, uint name, uint mod) {
+    uint i = name+4;
+    if (b.tokens[i].kind != '(' || template_group(b, i)) return false;
+    if (b.tokens[i].kind == '&') i++;
+    if (b.tokens[i].kind != Name || type_arguments(b, i) != 3 || !same(b, name+2, i+2)) return false;
+    uint slot = function_slot(b, i, mod, false);
+    return slot != table_size(b) && b.object[slot] &&
+           b.functions[b.object[slot]-1].kind == RecordTemplate;
+}
+
+GPU_NOINLINE uint template_function(Input b, LOCAL uint &i) {
+    if (b.tokens[i].kind != '(') return 3;
+    uint err = template_group(b, i);
+    if (err) return err;
+    // A result may include a tuple, type arguments, arrays or a pointer.
+    while (b.tokens[i].kind != '{') {
+        uint k = b.tokens[i].kind;
+        if (k == '(' || k == '[') {
+            err = template_group(b, i);
+            if (err) return err;
+        } else if (k == '&' || k == '!' || k == '?' || k == '.' ||
+            (k == Name && !word(b, i, "fn") && !word(b, i, "struct"))) i++;
+        else return 3;
+    }
+    return template_group(b, i);
+}
+
+GPU_NOINLINE void index_record_template(Input b, Function f, uint id, LOCAL uint &i) {
+    uint head = b.functions[id].reloc_start;
+    i += type_arguments(b, i) + 1;
+    uint end = i;
+    uint err = template_group(b, end);
+    if (err) return fail(b, end, err);
+    // Split the declaration's instruction range between its constructors.
+    uint count = 0;
+    for (uint p = head; p; p = b.functions[p-1].reloc_start & RecordLinkMask) count++;
+    if (count) {
+        uint size = (b.tokens[end-1].end * 8 - f.base) / count;
+        for (uint p = head; p; p = b.functions[p-1].reloc_start & RecordLinkMask) {
+            Function instance = f;
+            instance.reloc_start = b.functions[p-1].reloc_start;
+            instance.result = Record + p-1;
+            instance.body = i+1;
+            uint field = instance.body;
+            index_fields(b, instance, p-1, field);
+            if (b.state->error) return;
+            f.base += size;
+            b.functions[p-1].limit = f.base;
+        }
+    }
+    i = end;
 }
 
 // Resolve signatures before launching body workers, including forward calls.
@@ -1902,6 +2130,21 @@ GPU void index_program(Input b) {
                     if (t[i].kind != Name) return fail(b, i, 3);
                     i++;
                     if (!f.mut_args && t[i].kind == '&') i++;
+                    uint width = type_arguments(b, i);
+                    if (width) {
+                        uint owner = function_slot(b, i, mod, false);
+                        if (owner == table_size(b) || !b.object[owner]) return fail(b, i, 3);
+                        Function decl = b.functions[b.object[owner]-1];
+                        if (decl.kind != RecordTemplate || type_arguments(b, decl.name) != width ||
+                            !same(b, decl.name+2, i+2) || (width == 5 && !same(b, decl.name+4, i+4)))
+                            return fail(b, i, 3);
+                        i += width+1;
+                        if (t[i].kind != ')' || t[i+1].kind != Name) return fail(b, i, 3);
+                        i += 2;
+                        uint err = template_function(b, i);
+                        if (err) return fail(b, i, err);
+                        continue;
+                    }
                     if (t[i].kind != Name || t[i+1].kind != ')') return fail(b, i, 3);
                     uint type = read_type(b, i, false, file);
                     if (enum_type(type)) scope = ArrayUnit + (type - EnumBase);
@@ -1931,11 +2174,27 @@ GPU void index_program(Input b) {
                 if (!overload && t[i].kind != Name) return fail(b, i, 3);
                 bool typed_global = storage && t[i+1].kind != '=';
                 if (!f.external && (f.kind == Plain || f.kind == Method) && t[i+1].kind == '[') {
-                    if (!generic_call(b, i) || word(b, i, "main") || word(b, i, "init")) return fail(b, i, 3);
+                    if (word(b, i, "main") || word(b, i, "init")) return fail(b, i, 3);
+                    uint width = type_arguments(b, i);
+                    if (f.kind == Plain && (width == 5 || (width == 3 && record_factory(b, i, mod)))) {
+                        if (width == 5 && same(b, i+2, i+4)) return fail(b, i, 3);
+                        uint slot = function_slot(b, i, mod, false);
+                        if (slot == table_size(b) || st.count == st.capacity) return fail(b, i, 11);
+                        if (b.object[slot]) return fail(b, i, 4);
+                        f.kind = FunctionTemplate;
+                        f.name = i;
+                        i += width+1;
+                        uint err = template_function(b, i);
+                        if (err) return fail(b, i, err);
+                        b.functions[st.count++] = f;
+                        b.object[slot] = st.count;
+                        continue;
+                    }
+                    if (!generic_call(b, i)) return fail(b, i, 3);
                     f.specialization = TypeParam;
                     f.pos = templates;
                     templates = id+1;
-                } else if (!typed_global && t[i+1].kind != (f.kind == ConstantDecl ? '=' : f.kind == StructDecl ? '{' : '('))
+                } else if (!typed_global && f.kind != StructDecl && t[i+1].kind != (f.kind == ConstantDecl ? '=' : '('))
                     return fail(b, i, 3);
                 f.name = i;
                 uint slot = function_slot(b, i, scope, f.external != 0);
@@ -1944,6 +2203,12 @@ GPU void index_program(Input b) {
                     if (noinit) f.attributes |= NoInit;
                     if (!b.object[slot]) return fail(b, i, 3);
                     uint index = b.object[slot]-1;
+                    if (b.functions[index].kind == RecordTemplate) {
+                        index_record_template(b, f, index, i);
+                        if (st.error) return;
+                        continue;
+                    }
+                    if (t[i+1].kind != '{') return fail(b, i, 3);
                     i += 2;
                     // The builtin Error base is empty. Its methods need no field slot.
                     if (word(b, i, "Error")) {
@@ -1962,28 +2227,8 @@ GPU void index_program(Input b) {
                         f.attributes |= EmbedsRecord;
                         f.argc++;
                     }
-                    while (t[i].kind != '}') {
-                        field_section(b, i, false);
-                        if (f.argc == 64 || t[i].kind != Name) return fail(b, i, 3);
-                        i++;
-                        uint type = declared_type(b, i, file);
-                        if (!type) return fail(b, i, 3);
-                        uint next = field_default(b, i, type);
-                        if (!next) return fail(b, i, 3);
-                        if (record_ref(type) && next == i+2 && word(b, i+1, "nil") &&
-                            !(file_tag(b, file) >> 31)) return fail(b, i+1, 21);
-                        if (required_field(b, next)) {
-                            // Constructors have no mutable arguments. Before layout,
-                            // these two words hold a bit for each required field.
-                            if (f.argc < 32) f.mut_args |= 1u << f.argc;
-                            else f.offset |= 1u << (f.argc-32);
-                        }
-                        i = after_field(b, next);
-                        f.argc++;
-                    }
-                    f.end = i++;
-                    f.limit = t[f.end].end * 8;
-                    b.functions[index] = f;
+                    index_fields(b, f, index, i);
+                    if (st.error) return;
                     continue;
                 }
                 uint previous = b.object[slot];

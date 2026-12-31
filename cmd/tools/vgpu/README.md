@@ -76,6 +76,12 @@ build defines. Use explicit input files when other build selectors are needed.
   capacity hint but still copies the array on append.
 - A final variadic parameter such as `dirs ...string` receives an array. Pass individual
   arguments, omit the tail or supply a single array with `...parts`.
+- Generic structs accept one or two explicit scalar arguments, such as `Box[int]` or
+  `Pair[string, int]`. Fields can use a parameter directly, in an array (`[]T`), or in
+  a map (`map[K]V`) with a supported key and value. Each combination has its own type and
+  constructor. Imports can include unused methods on generic structs, generic factories
+  returning these structs and two-parameter generic functions. The compiler checks their
+  delimiters but cannot compile calls to those declarations yet.
 - Single-parameter generic functions and methods accept explicit scalar type arguments,
   for example `first[int](values)`. Signatures can use `T` or `[]T` with an integer, boolean
   or string type. Calls inside a generic can forward `[T]`. Integer specializations support
@@ -110,7 +116,8 @@ build defines. Use explicit input files when other build selectors are needed.
   arithmetic wrap at the selected width. Mixed `int` and `i32` operations widen to `int`.
   Mixed `u32` and `u64` operations widen to `u64`.
   Arithmetic, bitwise `&`, `|`, `^` and `~`, comparisons, `!`, short-circuit `&&` and `||` work.
-  Use `|=` for bit masks. Shifts `<<` and `>>` take a literal count below the 32- or 64-bit width.
+  Use `|=` for bit masks. Shifts `<<` and `>>` take a count below the 32- or 64-bit width.
+  Use an integer literal or a constant in the same module defined by an integer literal.
   Signed right shifts extend the sign bit.
 - `f32` and `f64` support casts, unary minus, `+`, `-`, `*`, `/` and comparisons.
   The GPU rounds decimal literals such as `0.5` and `1.25e-2` to the nearest binary value.
@@ -134,7 +141,8 @@ build defines. Use explicit input files when other build selectors are needed.
   `.data` (in an `unsafe` block). Changes to the copy do not affect the source array.
   Maps accept `string`, `int`, `u32` or `u64` keys and support lookup, assignment, length,
   membership and deletion by key. Values can be integers, booleans, strings, enums, structs
-  or dynamic arrays of these types. Read-only map arguments accept `&map[K]V`.
+  or dynamic arrays of these types. A map can also store channels of integers, booleans
+  or strings, as in `map[u64]chan bool`. Read-only map arguments accept `&map[K]V`.
   The value can also be a string-keyed map of these types,
   as in `map[u32]map[string]bool`. Missing keys yield the struct defaults or an empty
   collection for struct or collection values. A single-expression fallback
@@ -144,7 +152,7 @@ build defines. Use explicit input files when other build selectors are needed.
   even when the stored value is zero. A loop like `for key, value in items { ... }` visits
   entries in insertion order. Updating an existing key preserves its position.
 - Literal constants and arithmetic on numeric constants, including forward references
-  and imported constants. Integer constants can use `<<` with a literal shift count.
+  and imported constants. Integer constants can use `<<` with either kind of shift count.
   Constant arrays accept integer expressions starting with a literal, rune or string literals and
   local or imported string constants. Add `!` after the closing bracket for fixed literal arrays.
   The driver sets no user defines, so `const limit = $d('limit', 200)` uses the integer literal.
@@ -241,8 +249,8 @@ build defines. Use explicit input files when other build selectors are needed.
 - In files with a module declaration, `$if` and `$else` can select imports and declarations.
   They also select constant initializers, statements and single expressions.
   The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `solaris`, `amd64`,
-  `i386`, `prod`, `test`, `native`, `prealloc`, `freestanding`, `syscalls` and optional defines
-  are false.
+  `i386`, `prod`, `test`, `native`, `js`, `wasm`, `prealloc`, `freestanding`, `syscalls` and
+  optional defines are false.
   Conditions can use parentheses, `!`, `&&` and `||`. The compiler omits calls marked
   `@[if flag ?]` for functions and immutable methods without explicit arguments or
   return values. It accepts the
