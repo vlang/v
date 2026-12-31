@@ -30,6 +30,9 @@ pub:
 	check_origin_and_referer bool = true
 	// the name of the csrf-token in the hidden html input
 	token_name string = 'csrftoken'
+	// the name of the HTTP header that carries the csrf-token when it is not
+	// present in `ctx.form` (e.g. DELETE or JSON requests). Set to '' to disable.
+	header_name string = 'X-CSRF-Token'
 	// the name of the cookie that contains the session id
 	session_cookie string
 	// cookie options
@@ -214,7 +217,11 @@ pub fn protect(mut ctx veb.Context, config &CsrfConfig) bool {
 	// use the session id from the cookie, not from the csrftoken
 	session_id := ctx.get_cookie(config.session_cookie) or { '' }
 
-	actual_token := ctx.form[config.token_name] or {
+	mut actual_token := ctx.form[config.token_name] or { '' }
+	if actual_token == '' && config.header_name != '' {
+		actual_token = ctx.get_custom_header(config.header_name) or { '' }
+	}
+	if actual_token == '' {
 		request_is_invalid(mut ctx)
 		return false
 	}
