@@ -1615,6 +1615,148 @@ fn main() {
 	}
 }
 
+fn test_metal_array_filter() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_filter_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'filter')
+		os.write_file(input, r"module main
+
+fn keep(n int) bool {
+	println(n)
+	return n > 1
+}
+
+fn numbers() []int {
+	println('numbers')
+	return [2, 1, 3, 2]
+}
+
+fn main() {
+	empty := []int{}
+	println(empty.filter(keep(it)).len)
+	values := numbers().filter(keep(it))
+	println(values.len)
+	for n in values {
+		println(n)
+	}
+	println(values.filter(it > 3).len)
+	println(values.filter(it == 2).filter(it > 1).len)
+	println(values.filter(it > 1 && [1, 2].any(it == 1) && it == 3)[0])
+	println(['a', 'b', 'a'].filter(it == 'a').join('|'))
+	println('aZ'.bytes().filter(it > 90).hex())
+	fixed := [i32(-7), 0, 4]!
+	mut picked := fixed.filter(it != 0)
+	picked << i32(9)
+	println(picked[0])
+	println(picked[1])
+	println(picked[2])
+	source := [10, 20]
+	mut copied := source.filter(it > 0)
+	copied[0] = 1
+	println(source[0])
+	println(copied[0])
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '0\nnumbers\n2\n1\n3\n2\n3\n2\n3\n2\n0\n2\n3\na|a\n61\n-7\n4\n9\n10\n1\n'
+		for invalid in ['[1].filter().len', '[1].filter(it).len', '[1].filter(true, false).len',
+			'[1].filter(it == 1).len + it'] {
+			os.write_file(input, 'fn main() { println(${invalid}) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+
+		// Observe the actual stamp inputs before hashing.
+		os.mkdir(os.join_path(dir, 'os'))!
+		os.mkdir(os.join_path(dir, 'sha256'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), "module os
+pub fn ls(path string) ![]string {
+	if path == 'absent' { return error('missing') }
+	return ['z.vsh', 'other', 'm.vv', 'a.v', 'dir', 'a.v.tmp']
+}
+pub fn join_path(a string, b string) string { return a + '/' + b }
+pub fn is_dir(path string) bool { return path == 'src/other' || path == 'src/dir' }
+")!
+		os.write_file(os.join_path(dir, 'sha256', 'sha256.v'), 'module sha256\npub fn hexhash(s string) string { return s }')!
+		stamps := launcher_function('toolcache.v', 'dir_stamp')! +
+			launcher_function('toolcache.v', 'module_root_stamp')!
+		os.write_file(input, "module main
+import os
+import sha256
+${stamps}
+fn main() {
+	println(dir_stamp('src'))
+	println(module_root_stamp('src'))
+	println(dir_stamp('absent'))
+	println(module_root_stamp('absent'))
+}
+")!
+		build(input, program)!
+		cache := os.exec([program])
+		assert cache.exit_code == 0, cache.output
+		assert cache.output == 'a.v\nm.vv\nz.vsh\ndir\nother\nmissing\nmissing\n'
+	}
+}
+
+fn test_metal_leading_array_spread() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_array_spread_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'spread')
+		os.write_file(input, r"module main
+
+fn args() []string {
+	println('args')
+	return ['v', 'run']
+}
+
+fn flag(s string) string {
+	println(s)
+	return s
+}
+
+fn main() {
+	build_args := args()
+	cached_args := [...build_args, '-d', 'v_cached_tool']
+	println(cached_args.join(' '))
+	println(build_args.len)
+	mut copied := [...build_args]
+	copied[0] = 'other'
+	println(build_args[0])
+	println(copied[0])
+	println([...args(), flag('one'), flag('two')].join(','))
+	empty := []string{}
+	println([...empty, 'first'].join('!'))
+	filtered := [...cached_args.filter(it.len > 1), 'last']
+	println(filtered.join('|'))
+	numbers := [i32(-1), 2]!
+	mut more := [...numbers, i32(3)]
+	more << i32(4)
+	for n in more {
+		println(n)
+	}
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'args\nv run -d v_cached_tool\n2\nv\nother\nargs\none\ntwo\n' +
+			'v,run,one,two\nfirst\nrun|-d|v_cached_tool|last\n-1\n2\n3\n4\n'
+		for invalid in ['[...1]', "[...items, 'wrong']", '[...items, false]'] {
+			os.write_file(input, 'fn main() { items := [1, 2] println(${invalid}.len) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_ends_with() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_ends_with_${os.getpid()}')
