@@ -2476,6 +2476,10 @@ fn (mut tc TypeChecker) ownership_live_drop_entry(name string) ?OwnershipDropEnt
 // their previous cleanup: callers do not yet give every by-value aggregate argument,
 // such as a receiver read through a pointer or a `mut` parameter, its own storage.
 fn (mut tc TypeChecker) ownership_live_drop_entry_in_scope(name string, declared_local bool) ?OwnershipDropEntry {
+	// A shared parameter aliases the caller's storage. Only the declaring scope drops it.
+	if !declared_local && name in tc.fn_context.shared_owners {
+		return none
+	}
 	// Captures belong to the closure context across invocations. Locals of the
 	// invocation still need their usual cleanup, even in a capturing literal.
 	if tc.ownership_mode && !tc.autofree_mode && tc.ownership_name_is_closure_capture(name) {
