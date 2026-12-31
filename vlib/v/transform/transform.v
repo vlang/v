@@ -761,8 +761,9 @@ mut:
 	appended_decls_until int
 	appended_decls       []int
 	// call_scoped_iface_arg is the explicit `mut` argument being lowered for a `mut`
-	// interface parameter whose callee does not keep the parameter's address, so a
-	// concrete value can be boxed in an interface header in the caller's frame.
+	// interface parameter whose callee does not keep the parameter's address, or the
+	// receiver of a dispatched interface method, so the value can be boxed in an
+	// interface header in the caller's frame.
 	call_scoped_iface_arg NodeId = flat.empty_node
 	// used_fns_log records names newly inserted into used_fns while the
 	// late-used-fn-bodies pass runs, so that pass can tell "was this name

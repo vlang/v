@@ -4165,6 +4165,20 @@ fn (t &Transformer) call_arg_iface_box_is_call_scoped(arg_node Node, param_type_
 	return t.iface_header_call_param_borrows(call_name, call, param_idx)
 }
 
+// receiver_iface_box_is_call_scoped reports whether the receiver of `method_name` can be
+// boxed in an interface header that lives only for the call. Dispatching a method that the
+// interface declares hands only the concrete object to the method. A method with a body
+// (`fn (i &Iface) m()`) may keep the header, and a spawned call may outlive the frame.
+fn (t &Transformer) receiver_iface_box_is_call_scoped(method_name string, receiver_param_type u32) bool {
+	if t.in_spawn_expr || isnil(t.tc) || !is_pointer_type(receiver_param_type) { return false }
+	iface_name_id := t.resolve_interface_type_name(receiver_param_type)
+	if iface_name_id == 0 || method_name in t.call_param_types_decl_index { return false }
+	_ := t.tc.interface_method_signature_key(iface_name_id, method_name.all_after_last('.')) or {
+		return false
+	}
+	return true
+}
+
 // call_arg_is_undeclared_c_identifier reports whether the argument is `C.<name>`,
 // a C variable that V has no type for (see c_identifier_is_undeclared). A `mut`
 // argument names the object whose address its parameter takes.
@@ -16392,8 +16406,13 @@ fn (t &Transformer) resolved_call_uses_receiver_type(base_id NodeId, receiver_ty
 // by-value receiver that the checker marked as a copy of borrowed storage (for example
 // `h.r.m()` through `h &Holder`) is cloned, because the callee owns and drops it.
 fn (mut t Transformer) receiver_base_for_resolved_method(base_id NodeId, method_name string, params []types.Type, receiver_param_type u32) NodeId {
+	outer_scoped_arg := t.call_scoped_iface_arg
+	if t.receiver_iface_box_is_call_scoped(method_name, receiver_param_type) {
+		t.call_scoped_iface_arg = base_id
+	}
 	base := t.receiver_base_for_resolved_method_value(base_id, method_name, params,
 		receiver_param_type)
+	t.call_scoped_iface_arg = outer_scoped_arg
 	if receiver_param_type == u32(0) || source_type_shape(receiver_param_type).has(.pointer) {
 		return base
 	}

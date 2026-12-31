@@ -270,7 +270,8 @@ fn (mut t Transformer) transform_ierror_struct_literal_for_type(id NodeId, node 
 // heap copy; it is only safe when the source is guaranteed to outlive the box
 // (mut/reference call arguments, global initializers).
 fn (mut t Transformer) transform_interface_value_for_type(id NodeId, target_type_id u32, share_source bool) ?NodeId {
-	return t.transform_interface_value_for_type_scoped(id, target_type_id, share_source, false)
+	return t.transform_interface_value_for_type_scoped(id, target_type_id, share_source,
+		t.call_scoped_iface_arg == id)
 }
 
 // transform_interface_value_for_type_scoped is transform_interface_value_for_type for
