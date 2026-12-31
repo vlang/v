@@ -1103,6 +1103,9 @@ GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint 
         emit(c, 0xf9400000); // ldr x0, [x0]
         if (sig.argc > 16) emit(c, 0xf90003e0 | offset);
         emit(c, 0xd63f0200); // blr x16
+    } else if (c.b.functions[fn].kind == AtomicPointerOp) {
+        // Sequentially consistent pointer loads/stores on Darwin arm64.
+        emit(c, count == 1 ? 0xc8dffc00 : 0xc89ffc01); // ldar x0, [x0] / stlr x1, [x0]
     } else if (c.b.functions[fn].kind == CachePublish) {
         // Darwin link(2) publishes atomically without replacing an existing
         // destination. The driver expects zero on success and errno on failure.
@@ -1642,6 +1645,25 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     local_address(c, uint(slot));
                     c.i += 2;
                     emit(c, Push);
+                    operand = false;
+                    continue;
+                }
+                if (target.kind == AtomicPointerOp && !call.commas) {
+                    // &voidptr(&ch.field) addresses the slot, not its contents.
+                    if (k != '&' || !word(c.b, c.i+1, "voidptr") || t[c.i+2].kind != '(' ||
+                        t[c.i+3].kind != '&' || t[c.i+4].kind != Name || t[c.i+5].kind != '.' ||
+                        t[c.i+6].kind != Name || t[c.i+7].kind != ')' ||
+                        t[c.i+8].kind != (target.argc == 1 ? ')' : ',')) return 10;
+                    int slot = lookup(c, c.i+4);
+                    uint offset = 0;
+                    if (slot < 0 || !record_ref(c.types[slot]) ||
+                        field_type(c.b, c.types[slot], c.i+6, offset, target.argc == 2) != AtomicSlot ||
+                        offset >= EmbeddedOffset) return 10;
+                    load_local(c, uint(slot), 0);
+                    if (offset) emit(c, 0x91000000 | (offset << 13));
+                    emit(c, Push);
+                    c.type = Opaque;
+                    c.i += 8;
                     operand = false;
                     continue;
                 }
@@ -2296,10 +2318,24 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             operand = true;
             continue;
         }
+        if (c.type == ErrorValue && word(c.b, c.i + uint(k == '!'), "is") &&
+            word(c.b, c.i+1 + uint(k == '!'), "none")) {
+            pop_value(c, 0);
+            emit(c, 0xf100001f); // cmp x0, #0
+            emit(c, k == '!' ? 0x1a9f07e0 : 0x1a9f17e0);
+            emit(c, Push);
+            c.type = Bool;
+            c.i += k == '!' ? 3 : 2;
+            continue;
+        }
         if (k == '.' && c.type == ErrorValue && t[c.i+2].kind == '(' && t[c.i+3].kind == ')') {
             bool message = word(c.b, c.i+1, "msg");
             if (!message && !word(c.b, c.i+1, "code")) return 9;
             pop_value(c, 0);
+            // An IError field initialized with none has no method table.
+            emit(c, 0xb5000000 | ((message ? 5 : 3) << 5)); // cbnz x0, present
+            default_error_property(c, message);
+            emit(c, Branch | 5);
             emit(c, message ? 0xf9400801 : 0xf9400c01); // method or null
             emit(c, message ? 0xf9400000 : 0xf9400400); // receiver or value
             emit(c, 0xb4000041); // cbz x1, done
@@ -2432,6 +2468,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             c.type = field_type(c.b, c.type, c.i+1, offset);
             if (!c.type) return 9;
+            if (c.type == AtomicSlot) return 18;
             pop_value(c, 0);
             if (offset == UnionOffset) union_load(c, c.type);
             else {
@@ -3332,7 +3369,7 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
     if (stack) record = CTimespec;
     uint type = field_type(c.b, record, c.i+2, offset, true);
     bool through_ref = record_ref(record);
-    if (!type || (!through_ref && !c.writable[slot])) return 13;
+    if (!type || type == AtomicSlot || (!through_ref && !c.writable[slot])) return 13;
     if (through_ref && (!c.unsafe_depth || offset >= EmbeddedOffset ||
         (!record_ref(type) && type != Opaque) || c.b.tokens[c.i+3].kind != '=')) return 13;
     c.i += 3;

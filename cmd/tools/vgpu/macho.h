@@ -175,7 +175,7 @@ GPU void layout_macho(Input b) {
         GLOBAL Function &f = b.functions[id];
         if (f.kind == LinkInput) { inputs++; continue; }
         if (f.external) {
-            if (f.external < BuiltinSymbols) continue;
+            if (f.external < BuiltinSymbols || f.kind == AtomicPointerOp) continue;
             Token name = b.tokens[f.name];
             string_bytes += (f.kind == PollRevents || f.kind == CachePublish) ? 6 :
                             f.kind == SignalBinding ? 8 : name.end - name.start + 2;
@@ -253,7 +253,7 @@ GPU void layout_macho(Input b) {
     }
     for (uint i = 0; i < st.count; i++) {
         Function f = b.functions[i];
-        if (f.external < BuiltinSymbols) continue;
+        if (f.external < BuiltinSymbols || f.kind == AtomicPointerOp) continue;
         Token name = b.tokens[f.name];
         out[sym+4*f.external] = pos;
         out[sym+4*f.external+1] = 1; // N_UNDF | N_EXT

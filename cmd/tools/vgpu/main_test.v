@@ -756,6 +756,8 @@ fn main() ! {
 			'const a = [1, 2] fn main() { a[0] = 1 }',
 			"fn C.open(s &char, flags i32, mode ...int) i32 fn main() { C.open(c'.', 0, true) }",
 			'fn C.ioctl(fd i32, request u64, args ...voidptr) i32 fn main() { C.ioctl(0, u64(1), 42) }',
+			'fn C.atomic_load_ptr(voidptr) int fn main() {}',
+			'fn C.atomic_store_ptr(voidptr, int) fn main() {}',
 			'@[typedef] struct VRecord {} fn main() {}',
 			'struct C.Opaque { x int } fn main() { value := C.Opaque{} }',
 			'struct C.Opaque { x int } fn C.first() &C.Opaque fn main() { println(C.first().x) }',
@@ -886,6 +888,73 @@ struct Semaphore {}
 struct Frozen { head &Subscription = nil }
 fn accept_other(p &&Semaphore) {}
 fn main() { node := &Subscription{} ${body} }
+')!
+			build(input, program) or { continue }
+			assert false, 'unexpectedly accepted ${body}'
+		}
+	}
+}
+
+fn test_metal_channel_atomic_slots() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_atomic_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'channel')
+		lib := os.join_path(@VMODROOT, 'vlib', 'sync')
+		channels := os.read_file(os.join_path(lib, 'channels.c.v'))!
+		atomics := os.read_file(os.join_path(lib, 'stdatomic', '1.declarations.c.v'))!
+		signatures := atomics.split_into_lines().filter(it.starts_with('fn C.atomic_load_ptr(')
+			|| it.starts_with('fn C.atomic_store_ptr('))
+		assert signatures.len == 2
+		decl := 'module main\n@[noalloc]\n' + signatures.join('\n@[noalloc]\n') + '\n' +
+			source_block(channels, 'struct Subscription')! +
+			source_block(channels, 'fn append_subscription(')! +
+			'@[typedef]\npub struct C.atomic_uintptr_t {}\n' + source_block(channels, 'pub struct Channel {')!
+		os.write_file(input, decl + '
+struct Semaphore {}
+struct SpinLock {}
+fn main() {
+	ch := &Channel{write_sub_mtx: &SpinLock{}, read_sub_mtx: &SpinLock{}}
+	node := &Subscription{index: u32(5)}
+	println(ch.close_err is none)
+	println(ch.close_err !is none)
+	println(ch.close_err.msg().len)
+	println(ch.close_err.code())
+	unsafe {
+		append_subscription(&ch.read_subscriber, node)
+		println(ch.read_subscriber.index)
+		println(C.atomic_load_ptr(&voidptr(&ch.read_adr)) == nil)
+		C.atomic_store_ptr(&voidptr(&ch.read_adr), voidptr(node))
+		println(C.atomic_load_ptr(&voidptr(&ch.read_adr)) == voidptr(node))
+		println(C.atomic_load_ptr(&voidptr(&ch.write_adr)) == nil)
+		C.atomic_store_ptr(&voidptr(&ch.read_adr), nil)
+		println(C.atomic_load_ptr(&voidptr(&ch.read_adr)) == nil)
+	}
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nfalse\n0\n0\n5\ntrue\ntrue\ntrue\ntrue'
+		for body in [
+			'v := ch.read_adr',
+			'ch.read_adr = nil',
+			'C.atomic_load_ptr(&voidptr(&ch.cap))',
+			'C.atomic_store_ptr(&voidptr(&ch.write_adr), 3)',
+			'C.atomic_store_ptr(&voidptr(&ch.read_subscriber), nil)',
+			'C.atomic_load_ptr(nil)',
+			'x := &Frozen{} C.atomic_store_ptr(&voidptr(&x.p), nil)',
+		] {
+			os.write_file(input, decl + '
+struct Semaphore {}
+struct SpinLock {}
+struct Frozen { p C.atomic_uintptr_t }
+fn main() {
+	ch := &Channel{write_sub_mtx: &SpinLock{}, read_sub_mtx: &SpinLock{}}
+	unsafe { ${body} }
+}
 ')!
 			build(input, program) or { continue }
 			assert false, 'unexpectedly accepted ${body}'

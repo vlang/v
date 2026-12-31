@@ -339,10 +339,10 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "pthread_mutex_init";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp };
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl; }
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CMutex, Rune,
+    Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CMutex, Rune, AtomicSlot,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase,
     EnumBase = 1 << 20, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, MapChannelBase = 256, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
@@ -959,6 +959,12 @@ GPU uint record_argument(Input b, Function f, uint i) {
     return Void;
 }
 
+// Darwin atomic_uintptr_t occupies one aligned machine word. Restrict it
+// to record storage so it cannot be passed around as a plain integer.
+GPU bool atomic_slot(Input b, uint i) {
+    return word(b, i, "C") && b.tokens[i+1].kind == '.' && word(b, i+2, "atomic_uintptr_t");
+}
+
 // Resolve parameters at each field read without rewriting shared template tokens.
 GPU_NOINLINE uint record_field_type(Input b, Function f, LOCAL uint &i) {
     if (f.reloc_start) {
@@ -983,6 +989,7 @@ GPU_NOINLINE uint record_field_type(Input b, Function f, LOCAL uint &i) {
             }
         }
     }
+    if (atomic_slot(b, i)) { i += 3; return AtomicSlot; }
     return read_type(b, i, false, f.file);
 }
 
@@ -1064,7 +1071,7 @@ GPU uint field_default(Input b, uint i, uint type) {
     if ((record_ref(type) || type >= Opaque || type == CStr) && word(b, i, "nil")) return i+1;
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
-    if (optional_payload(type) && word(b, i, "none")) return i+1;
+    if ((optional_payload(type) || type == ErrorValue) && word(b, i, "none")) return i+1;
     if (callback_type(type) && b.tokens[i].kind == Name)
         return b.tokens[i+1].kind == '.' && b.tokens[i+2].kind == Name ? i+3 : i+1;
     if (float_type(type)) {
@@ -1835,7 +1842,8 @@ GPU_NOINLINE void index_fields(Input b, Function f, uint index, LOCAL uint &i) {
             continue;
         }
         i++;
-        uint type = f.reloc_start ? record_field_type(b, f, i) : declared_type(b, i, file);
+        uint type = f.reloc_start || atomic_slot(b, i) ?
+                    record_field_type(b, f, i) : declared_type(b, i, file);
         if (!type || (fixed_records(type) && element_type(type) == f.result)) return fail(b, i, 3);
         uint next = field_default(b, i, type);
         if (!next) return fail(b, i, 3);
@@ -2076,7 +2084,7 @@ GPU void index_program(Input b) {
                               word(b, attr, "noescape")) && t[attr+1].kind == ':' &&
                              t[attr+2].kind == StringLit) attr += 2;
                     // Optimization hints do not change the subset's checked accesses.
-                    else if (!word(b, attr, "direct_array_access") && !word(b, attr, "manualfree") &&
+                    else if (!word(b, attr, "direct_array_access") && !word(b, attr, "manualfree") && !word(b, attr, "noalloc") &&
                              !word(b, attr, "inline") && !word(b, attr, "noinline") &&
                              !word(b, attr, "no_profile") && !word(b, attr, "no_trace") &&
                              !word(b, attr, "ignore_overflow") && !word(b, attr, "markused")) return fail(b, attr, 2);
@@ -2612,11 +2620,20 @@ GPU void index_program(Input b) {
                             return fail(b, f.name, 3);
                         f.kind = PollRevents;
                     }
+                    bool load = word(b, f.name, "atomic_load_ptr");
+                    if (load || word(b, f.name, "atomic_store_ptr")) {
+                        if (f.kind != Plain || f.attributes || f.argc != (load ? 1 : 2) ||
+                            f.result != (load ? Opaque : Void) || param_type(b, f, 0) != Opaque ||
+                            (!load && param_type(b, f, 1) != Opaque)) return fail(b, f.name, 3);
+                        f.kind = AtomicPointerOp;
+                    }
                     if (previous) {
                         if (!same_c_signature(b, b.functions[previous-1], f)) return fail(b, f.name, 4);
                         next_symbol--;
                         continue;
                     }
+                    // Atomic helpers lower to instructions and need no external symbol.
+                    if (f.kind == AtomicPointerOp) next_symbol--;
                     if (word(b, f.name, "main") || word(b, f.name, "puts") ||
                         word(b, f.name, "printf")) return fail(b, f.name, 4);
                     if (word(b, f.name, "malloc")) return fail(b, f.name, 4);

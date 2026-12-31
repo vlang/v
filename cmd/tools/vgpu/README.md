@@ -264,6 +264,13 @@ build defines. Use explicit input files when other build selectors are needed.
   obtain a `&&T` for a struct `T`. Read or replace the stored reference with `*link`
   or `*link = node`. Use `&(*link).next` to advance along a list. These links can
   round-trip through `voidptr(link)` and `&&T(ptr)`.
+- An `IError` field can default to `none`. Test it with `is none` or `!is none`.
+  The empty error returns an empty message and code zero.
+- A `C.atomic_uintptr_t` struct field starts at zero. Use the declarations of
+  `C.atomic_load_ptr` and `C.atomic_store_ptr` from `sync.stdatomic` and pass
+  `&voidptr(&ch.field)` as the first argument, where `ch` is a struct reference.
+  The compiler emits ARM64 `ldar` and `stlr` instructions. Stores require a mutable field.
+  Plain field access and compare-and-exchange operations are unsupported.
 - Calls to functions and methods marked `@[unsafe]` require an explicit `unsafe` block.
   The block can contain statements or a single expression. Bounds checks remain active,
   including in functions marked `@[direct_array_access]`. The `@[ignore_overflow]` attribute
