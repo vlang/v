@@ -775,7 +775,10 @@ fn (mut t Transformer) transform_owned_array_literal_element_from_source(elem_id
 	}
 	// Index substitution creates nodes without the checker's ownership decisions.
 	// Consult the original initializer while cloning the substituted runtime value.
-	return t.clone_borrowed_storage_projection(source_id, value, elem_type_id)
+	// The elements, not the array's own type, decide `T` when a generic call that takes
+	// the array is inferred again, so they must be values.
+	return t.clone_borrowed_storage_projection(source_id, t.load_pointer_storage(value, elem_type_id),
+		elem_type_id)
 }
 
 fn (mut t Transformer) owned_reference_for_type(id NodeId, typ u32) ?NodeId {
@@ -1153,7 +1156,8 @@ fn (mut t Transformer) transform_fixed_array_literal_for_type(_id NodeId, node N
 		elem_id := t.child(node, i)
 		outer := t.begin_isolated_pending()
 		transformed := t.transform_expr_for_type(elem_id, elem_type)
-		value := t.clone_borrowed_storage_projection(elem_id, transformed, elem_type)
+		value := t.clone_borrowed_storage_projection(elem_id, t.load_pointer_storage(transformed, elem_type),
+			elem_type)
 		t.end_isolated_pending(outer)
 		if ordered_temps {
 			tmp_name := t.new_temp('fixed_arr_val')
@@ -1943,7 +1947,7 @@ fn (mut t Transformer) clone_borrowed_projection(source_id NodeId, value NodeId,
 	// Passing a value of an embedding type where the embedded type is expected
 	// is an implicit upcast at the C boundary. Project to the embedded field
 	// first, or the clone reads the derived struct as the embedded one.
-	mut value_id := value
+	mut value_id := t.load_pointer_storage(value, typ_id)
 	source_type_id := t.node_type(source_id)
 	if t.trim_pointer_type(source_type_id) != t.trim_pointer_type(typ_id) {
 		if projected := t.embedded_receiver_base_for_type(value_id, source_type_id, typ_id) {

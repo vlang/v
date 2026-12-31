@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // fixed_array_force_arr_lit_owners returns, for each array literal temporary in
 // the generated C, the header of the function that declares it, or the line
@@ -94,8 +94,7 @@ fn main() {
 }
 
 fn test_fixed_array_force_array_literal_const_field_does_not_leak_array_temp() {
-	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_force_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_fixed_array_force')!
 	defer { os.rmdir_all(root) or {} }
 	fixed_array_force_write_project(root)
 	bin := os.join_path(root, 'out')

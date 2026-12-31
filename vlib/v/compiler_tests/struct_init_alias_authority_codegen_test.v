@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn struct_alias_write_project(root string) {
 	gg_dir := os.join_path(root, 'gg')
@@ -145,8 +145,7 @@ fn main() {
 }
 
 fn test_struct_init_uses_local_alias_authority_before_short_name_fallback() {
-	root := os.join_path(os.vtmp_dir(), 'v_struct_alias_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_struct_alias')!
 	defer {
 		os.rmdir_all(root) or {}
 	}

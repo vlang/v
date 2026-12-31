@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 struct WaitHeaderProgram {
 	c_code string
@@ -26,8 +26,7 @@ fn wait_header_execute_without_vflags(args []string) os.Result {
 }
 
 fn test_wait_header_execute_preserves_spaced_args_and_vflags() {
-	root := os.join_path(os.vtmp_dir(), 'wait header argv ${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('wait header argv')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'source with spaces.v')
 	out := os.join_path(root, 'program with spaces')
@@ -65,9 +64,7 @@ fn main() {
 }
 
 fn wait_header_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v_wait_header_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	return root
+	return testdir.create('v_wait_header') or { panic(err) }
 }
 
 fn wait_header_compile(root string, name string, source string) WaitHeaderProgram {
@@ -860,7 +857,7 @@ fn C.v_filelock_lock(i32, i32, i32, u64, u64) i32
 fn C.v_filelock_unlock(i32, u64, u64) i32
 
 fn main() {
-	path := os.join_path(os.temp_dir(), 'v_headerless_filelock_target')
+	path := os.join_path(os.dir(@FILE), 'v_headerless_filelock_target')
 	os.write_file(path, 'abcdef') or { panic(err) }
 	fd := C.open(&char(path.str), C.O_RDWR, 0)
 	println(fd)

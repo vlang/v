@@ -1,11 +1,7 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-const array_const_root = os.join_path(os.vtmp_dir(), 'v_fixed_array_const_${tempname.unique_token()}')
-
-fn testsuite_begin() {
-	os.mkdir(array_const_root) or { panic(err) }
-}
+const array_const_root = testdir.create('v_fixed_array_const') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(array_const_root) or {}

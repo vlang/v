@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 const mut_receiver_escape_args = [@VEXE, '-nocache', '-ownership', '-d', 'ownership']
@@ -52,21 +51,27 @@ fn run_receiver_modes(name string) []os.Result {
 			mut_receiver_deep_alias_functions('Builder', 'deep_heap_reference', true) +
 			wrapped_receiver_fixture) or { panic(err) }
 	}
-	return parallel.amap(receiver_modes, fn [source, name] (mode string) os.Result {
+	mut jobs := []thread os.Result{cap: receiver_modes.len}
+	for mode in receiver_modes {
 		output := os.join_path(receiver_safe_root, 'program${mode}' + $if windows { '.exe' } $else { '' })
-		if os.is_file(output) {
-			return os.exec([output, name])
+		command := if os.is_file(output) {
+			[output, name]
+		} else {
+			[...mut_receiver_escape_args, '-cc', 'clang', ...(os.split_args(mode) or { panic(err) }),
+				'-o', output, 'run', source, name]
 		}
-		return os.exec([...mut_receiver_escape_args, '-cc', 'clang',
-			...(os.split_args(mode) or { panic(err) }), '-o', output, 'run', source, name])
-	}, workers: 2)
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 fn check_receiver_modes(source string, flags ...string) []os.Result {
-	return parallel.amap(receiver_modes, fn [source, flags] (mode string) os.Result {
-		return os.exec([...mut_receiver_escape_args, ...(os.split_args(mode) or { panic(err) }),
+	mut jobs := []thread os.Result{cap: receiver_modes.len}
+	for mode in receiver_modes {
+		jobs << spawn os.exec([...mut_receiver_escape_args, ...(os.split_args(mode) or { panic(err) }),
 			...flags, '-check', source])
-	}, workers: 2)
+	}
+	return jobs.wait()
 }
 
 fn receiver_errors_by_file(output string) map[string]string {
@@ -577,11 +582,12 @@ fn run_owned_storage_checks(root string, fixtures map[string]string) ! {
 		os.mkdir(dir)!
 		write_owned_storage_fixture(dir, fixtures, mode == '')!
 	}
-	results := parallel.amap(receiver_modes, fn [root] (mode string) os.Result {
-		return os.exec([...mut_receiver_escape_args, '-no-retry-compilation',
+	mut jobs := []thread os.Result{cap: receiver_modes.len}
+	for mode in receiver_modes {
+		jobs << spawn os.exec([...mut_receiver_escape_args, '-no-retry-compilation',
 			...(os.split_args(mode) or { panic(err) }), 'run', os.join_path(root, 'fixture${mode}')])
-	}, workers: 2)
-	for i, result in results {
+	}
+	for i, result in jobs.wait() {
 		assert result.exit_code == 0, '${receiver_modes[i]}: ${result.output}'
 	}
 }

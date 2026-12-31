@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn c_pointer_null_write_source(root string) string {
 	src := os.join_path(root, 'v_c_pointer_null.v')
@@ -21,8 +21,7 @@ fn main() {
 }
 
 fn test_nil_for_c_pointer_to_pointer_arg_emits_null() {
-	root := os.join_path(os.vtmp_dir(), 'v_c_pointer_null_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_c_pointer_null')!
 	defer { os.rmdir_all(root) or {} }
 	src := c_pointer_null_write_source(root)
 	c_path := src + '.c'

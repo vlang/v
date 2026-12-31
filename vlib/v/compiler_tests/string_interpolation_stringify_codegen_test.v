@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn compile_string_interp_input(source string, bin string) os.Result {
 	src := bin + '.v'
@@ -8,8 +8,7 @@ fn compile_string_interp_input(source string, bin string) os.Result {
 }
 
 fn test_string_interpolation_callees_defer_and_aliases() {
-	dir := os.join_path(os.vtmp_dir(), 'v_string_interp_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_string_interp')!
 	defer { os.rmdir_all(dir) or {} }
 	files := {
 		// Interpolation keeps the nested method call and the custom str helpers reachable.
@@ -200,8 +199,7 @@ value 9"
 }
 
 fn test_string_plus_does_not_stringify_non_strings() {
-	dir := os.join_path(os.vtmp_dir(), 'v_string_interp_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_string_interp')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
@@ -229,8 +227,7 @@ fn test_string_plus_does_not_stringify_non_strings() {
 }
 
 fn test_typed_and_joined_string_interpolation() {
-	dir := os.join_path(os.vtmp_dir(), 'v_string_interp_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_string_interp')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

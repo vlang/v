@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_optional_array_and_map_codegen() {
-	dir := os.join_path(os.vtmp_dir(), 'v_optional_array_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_optional_array')!
 	defer { os.rmdir_all(dir) or {} }
 	bin := os.join_path(dir, 'v_optional_array_and_map_input')
 	src := bin + '.v'

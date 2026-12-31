@@ -1,19 +1,22 @@
-import arrays.parallel
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 const argument_modes = [['-no-parallel'], []string{}]
 
 fn run_argument_modes(source string, flags []string, args ...string) []os.Result {
-	return parallel.amap(argument_modes, fn [source, flags, args] (mode []string) os.Result {
+	mut jobs := []thread os.Result{cap: argument_modes.len}
+	for mode in argument_modes {
 		name := if mode.len == 0 { 'parallel' } else { 'serial' }
 		output := os.join_path(os.dir(source), name + $if windows { '.exe' } $else { '' })
-		if args.len > 0 && os.is_file(output) {
-			return os.exec([output, ...args])
+		command := if args.len > 0 && os.is_file(output) {
+			[output, ...args]
+		} else {
+			[@VEXE, '-nocache', '-autofree', '-gc', 'none', ...flags, ...mode, '-o', output, 'run',
+				source, ...args]
 		}
-		return os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', ...flags, ...mode, '-o',
-			output, 'run', source, ...args])
-	}, workers: 2)
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 fn test_autofree_releases_fresh_literal_arguments() {
@@ -31,7 +34,7 @@ fn test_autofree_releases_fresh_literal_arguments() {
 	}
 }
 
-const argument_trace_root = os.join_path(os.vtmp_dir(), 'autofree_argument_traces_${tempname.unique_token()}')
+const argument_trace_root = testdir.create('autofree_argument_traces') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(argument_trace_root) or {}
@@ -41,7 +44,6 @@ fn testsuite_end() {
 fn run_argument_trace_case(name string) ![]os.Result {
 	source := os.join_path(argument_trace_root, 'main.v')
 	if !os.is_file(source) {
-		os.mkdir_all(argument_trace_root)!
 		os.write_file(source, autofree_generic_temporary_arg_source + autofree_print_fresh_arg_source + '
 fn main() {
 	match arguments()[1] {
