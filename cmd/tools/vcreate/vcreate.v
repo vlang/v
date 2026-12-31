@@ -363,7 +363,27 @@ fn (c &Create) write_agents_md() {
 	lines << ['- Test: `v test .`', '- Format: `v fmt -w .`', '- Vet: `v vet .`', '', '## Layout',
 		entry, '- Add `*_test.v` files alongside sources or in `tests/`.', '', '## Conventions',
 		'- Tabs for indentation (see `.editorconfig`)', '- Run `v fmt -w .` before every commit',
-		'- Run `v test .` before pushing', '', '## Notes', '- Project type: ${kind}']
+		'- Run `v test .` before pushing', '', '## V skills (bundled agent skills)',
+		'- Catalog: `v skills list`', '- Install only what this project needs:',
+		'  `v skills add <name>` (project) or `v skills add <name> --global`',
+		'- Refresh changed bundles: `v skills update` (add `--global` for a global install)',
+		'- Remove: `v skills remove <name>`',
+		'- Installed under `.agents/skills/<name>/` (project) or `~/.agents/skills/<name>/` (global)',
+		'- Common skills: `v-lang`, `v-workflow`, `v-testing`,',
+		'  `v-tools`, `v-mcp` (full list: `v skills list`).', '', '## V MCP server',
+		'- Start: `v mcp serve` (stdio) or `v mcp serve --http <addr>`',
+		'- Compact (check + stdlib docs only): `v mcp serve --compact`',
+		'- Read-only sessions: `v mcp serve --read-only`',
+		'- Useful tools: `v_project_info`, `v_check`, `v_symbols`,',
+		'  `v_stdlib_doc`, `v_format`, `v_test_run`, `v_affected`, `v_verify`',
+		'- Resources: `v://version`, `v://help/*`, `v://docs/language`;',
+		'  expose workspace files with `--docs SPEC`',
+		'- Prefer MCP tools over guessing signatures or editing blind.', '', '## Notes',
+		'- Project type: ${kind}', '- Contains: commands, layout, conventions, skills/MCP pointers,',
+		'  project type and description.',
+		'- Does not contain: secrets, absolute paths, generated binaries,',
+		'  local machine state, or vendored docs (use `v skills`/MCP).',
+		'- V MCP and skills are optional; all commands above work without them.']
 	if c.description != '' {
 		lines << '- Description: ${c.description}'
 	}
