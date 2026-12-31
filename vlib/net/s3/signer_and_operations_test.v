@@ -660,6 +660,38 @@ fn test_range_fetch_keeps_the_response_status() ! {
 	}
 }
 
+fn test_empty_multipart_buffer_uses_put() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	server := spawn fn (mut listener net.TcpListener) !string {
+		mut conn := listener.accept()!
+		defer { conn.close() or {} }
+		conn.set_read_timeout(5 * time.second)
+		request := conn.read_line().trim_space()
+		mut content_type := ''
+		for {
+			line := conn.read_line().trim_space()
+			if line == '' { break }
+			if line.to_lower().starts_with('content-type:') {
+				content_type = line.all_after(':').trim_space()
+			}
+		}
+		conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')!
+		assert content_type == 'text/plain'
+		return request
+	}(mut listener)
+	client := new_client(Credentials{
+		access_key_id:     'test'
+		secret_access_key: 'test'
+		endpoint:          'http://127.0.0.1:${port}'
+		bucket:            'bucket'
+	})
+	client.upload_bytes_multipart('empty', []u8{}, content_type: 'text/plain')!
+	request := server.wait()!
+	assert request.starts_with('PUT /bucket/empty ')
+}
+
 fn test_http_bridge_forwards_range() {
 	mut header := http.new_header()
 	header.set(.range, 'bytes=5-9')
