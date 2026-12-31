@@ -82,7 +82,7 @@ GPU void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, RequiredFields, Instance, CastValue, Contains, NotContains };
+enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, RequiredFields, Instance, CastValue, Contains, NotContains, IsNil };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -361,6 +361,7 @@ GPU uint integer_shift(uint type) {
 
 GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
     uint op = pending.kind;
+    if ((op == Contains || op == NotContains) && map_pointer(c.type)) c.type = map_pointee(c.type);
     if (op == Deref) {
         if (record_link(c.type) || alias_pointer(c.type)) {
             if (!c.unsafe_depth) return 21;
@@ -373,7 +374,8 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
                 c.type = Reference + (c.type - RecordLink);
             }
             emit(c, Push);
-        } else if (sum_ref(c.type)) c.type = SumBase + sum_id(c.type);
+        } else if (map_pointer(c.type)) c.type = map_pointee(c.type);
+        else if (sum_ref(c.type)) c.type = SumBase + sum_id(c.type);
         else return 18;
         return 0;
     }
@@ -1987,6 +1989,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i++;
                 continue;
             }
+            if (t[c.i+1].kind == '(' && word(c.b, c.i, "isnil")) {
+                ops[depth++] = Operator{IsNil, 0, 0};
+                c.i += 2;
+                continue;
+            }
             if (t[c.i+1].kind == '(' && word(c.b, c.i, "sizeof") &&
                 t[c.i+2].kind == Name && t[c.i+3].kind == ')') {
                 uint arg = scalar_type(c.b, c.i+2, c.b.functions[c.function_id]);
@@ -2102,10 +2109,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         operand = false;
                         continue;
                     }
-                    if ((sum_value(local_type) && !c.writable[slot]) ||
-                        (map_type(local_type) && depth && ops[depth-1].kind == Invoke)) {
+                    if ((sum_value(local_type) && !c.writable[slot]) || map_type(local_type)) {
                         load_local(c, uint(slot), 0);
-                        c.type = map_type(local_type) ? local_type : SumRef + sum_id(local_type);
+                        c.type = map_type(local_type) ? MapPointer + (local_type - MapBase) :
+                                 SumRef + sum_id(local_type);
                         c.i += 2;
                         emit(c, Push);
                         operand = false;
@@ -2422,6 +2429,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     local_address(c, uint(slot));
                     c.type = CTimespec;
                 } else load_local(c, uint(slot), 0);
+                // Only borrowed parameters allow direct map indexing.
+                // Stored pointers require an explicit dereference.
+                if (map_pointer(c.type) && t[c.i+1].kind == '[' &&
+                    uint(slot) < c.b.functions[c.function_id].argc) c.type = map_pointee(c.type);
                 if (native_record(c.type) && t[c.i+1].kind != '.') native_storage(c, c.type, true);
             } else return 8;
             c.i++;
@@ -2700,7 +2711,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             pop_value(c, 0);
             if (c.type == Str) library_call(c, CallStrlen);
             else if (array_type(c.type)) emit(c, 0xf9400000);
-            else if (map_type(c.type)) emit(c, 0xf9400400);
+            else if (map_type(c.type) || map_pointer(c.type)) emit(c, 0xf9400400);
             else return 18;
             c.type = Int;
             emit(c, Push);
@@ -2763,7 +2774,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.type = handle_payload(c.type);
                 continue;
             }
-            if (op == Group || op == Selected || op == UnsafeExpr || op == Invoke || op == SpawnInvoke ||
+            if (op == Group || op == IsNil || op == Selected || op == UnsafeExpr || op == Invoke || op == SpawnInvoke ||
                 op == InvokePointer || op == Spread || op == Index || op == Prefix ||
                 op == ArrayLiteral || op == Fallback || op == ErrorFallback ||
                 op == MakeError || op == Instance || op == CastValue) break;
@@ -3064,6 +3075,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint err = pack_array(c);
                 if (err) return err;
             }
+            if (map_pointer(param) && c.type == map_pointee(param)) c.type = param;
             if (box_value(c, param, true)) return 18;
             bool native_arg = f.external && ((param == I32 && c.type == Int) ||
                 (param == Opaque && (c.type == IntPointer || c.type == I32Pointer || c.type == U8Pointer)));
@@ -3199,6 +3211,14 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             emit(c, 0x1a9f17e0); // cset w0, eq
             c.type = Bool;
             emit(c, Push);
+        } else if (k == ')' && depth && ops[depth-1].kind == IsNil) {
+            if (!pointer_type(c.type)) return 18;
+            depth--;
+            pop_value(c, 0);
+            emit(c, 0xf100001f); // cmp x0, #0
+            emit(c, 0x1a9f17e0); // cset w0, eq
+            emit(c, Push);
+            c.type = Bool;
         } else if (k == ')' && depth && ops[depth-1].kind == Group) {
             depth--;
         } else {
@@ -3640,7 +3660,7 @@ GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
     uint hidden = c.i++;
     uint err = expression(c, false);
     if (err) return err;
-    uint type = c.type, base = c.locals;
+    uint type = map_pointer(c.type) ? map_pointee(c.type) : c.type, base = c.locals;
     bool range = index_type(type);
     if (base + (range ? 2 : 3) > 64) return 11;
     if (lookup(c, first) >= 0 || (second && (lookup(c, second) >= 0 || same(c.b, first, second))))

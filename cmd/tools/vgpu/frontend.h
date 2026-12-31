@@ -394,7 +394,8 @@ enum ValueType {
     FixedBase = ArrayUnit + Reference + FixedUnit, MatrixBase = FixedBase + 11 * FixedUnit,
     Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, VoidptrPointer, StringPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
     // V pointers carry declaration IDs. Named C pointers carry token indices.
-    AliasPointer, RecordLink = AliasPointer + SumBase, NamedPointer = RecordLink + SumBase
+    AliasPointer, RecordLink = AliasPointer + SumBase, MapPointer = RecordLink + SumBase,
+    NamedPointer = MapPointer + (AliasBase - MapBase)
 };
 
 GPU bool interface_type(uint type) { return type >= InterfaceBase && type < ThreadBase; }
@@ -486,7 +487,7 @@ GPU bool callback_type(uint type) { return type >= CallbackBase && type < Handle
 // Native handler results carry their signature but require an explicit cast before use.
 GPU bool handler_type(uint type) { return type >= HandlerBase && type < OptionalEnum; }
 GPU bool alias_pointer(uint type) { return type >= AliasPointer && type < RecordLink; }
-GPU bool record_link(uint type) { return type >= RecordLink && type < NamedPointer; }
+GPU bool record_link(uint type) { return type >= RecordLink && type < MapPointer; }
 GPU bool record_ref(uint type) { return type >= Reference && type < ArrayUnit; }
 GPU bool pointer_type(uint type) {
     return type == CStr || callback_type(type) || handler_type(type) || type == SignalError ||
@@ -554,6 +555,10 @@ GPU uint map_key(uint type) {
     return key == 0 ? Str : key == 1 ? Int : key == 2 ? U32 : U64;
 }
 
+// A borrowed map uses the same one-word handle as the owning map. Keep
+// its key and value types while distinguishing nil from an empty map.
+GPU bool map_pointer(uint type) { return type >= MapPointer && type < NamedPointer; }
+GPU uint map_pointee(uint type) { return MapBase + (type - MapPointer); }
 GPU bool map_type(uint type) { return type >= MapBase && type < AliasBase; }
 GPU uint map_value(Input b, uint type) {
     if (!map_type(type)) return Void;
@@ -999,6 +1004,12 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
 
 GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     uint start = i, j = i;
+    if (!external && b.tokens[i].kind == '&' && word(b, i+1, "map")) {
+        i++;
+        uint type = plain_type(b, i, false, file);
+        if (!map_type(type)) { i = start; return Void; }
+        return MapPointer + (type - MapBase);
+    }
     if (!external && b.tokens[j].kind == '[' && b.tokens[j+1].kind == ']') j += 2;
     if (!external && (word(b, j, "chan") || word(b, j, "thread"))) {
         bool channel = word(b, j, "chan");
@@ -1171,9 +1182,6 @@ GPU uint field_default(Input b, uint i, uint type) {
 // A generic's parameter name follows the opening bracket. Its template
 // keeps TypeParam in the signature until an explicit call supplies a type.
 GPU uint signature_type(Input b, LOCAL uint &i, Function f) {
-    // Map slots already hold a pointer to the node list. A read-only
-    // argument can use that pointer directly, including when forwarded.
-    if (!f.external && b.tokens[i].kind == '&' && word(b, i+1, "map")) i++;
     if (f.kind == SignalBinding && word(b, i, "SignalHandler"))
         return read_type(b, i, false, f.file);
     if (!f.external && word(b, i, "array")) {

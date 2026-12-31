@@ -4511,6 +4511,51 @@ fn main() {
 	}
 }
 
+fn test_metal_stored_map_references() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_map_ref_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		gen := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c')
+		fields := os.read_lines(os.join_path(gen, 'cleanc.v'))!.filter(it.trim_space().starts_with('used_fns ') && it.contains('&map[string]bool'))
+		assert fields.len == 1
+		method := source_block(os.read_file(os.join_path(gen, 'fn.v'))!, 'fn (g &FlatGen) used_fn_contains(name string) bool {')!
+		header := 'module main\nstruct FlatGen {\nmut:\n' + fields[0] + '\n}\n' + method
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'lookup')
+		os.write_file(input, header + "
+fn size(m &map[string]bool) int { return m.len }
+fn main() {
+	mut g := FlatGen{}
+	println(isnil(g.used_fns))
+	println(g.used_fn_contains('v'))
+	mut names := map[string]bool{}
+	names['v'] = true
+	g.used_fns = &names
+	println(isnil(g.used_fns))
+	println(g.used_fn_contains('v'))
+	println(g.used_fn_contains('missing'))
+	println('v' in g.used_fns)
+	println(size(g.used_fns))
+	for k, _ in g.used_fns {
+		println(k)
+	}
+	g.used_fns = unsafe { nil }
+	println(isnil(g.used_fns))
+}")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nfalse\nfalse\ntrue\nfalse\ntrue\n1\nv\ntrue'
+		for invalid in ["println(g.used_fns['v'])", 'm := map[int]bool{}\ng.used_fns = &m',
+			'println(isnil(42))'] {
+			os.write_file(input, header + '\nfn main() { mut g := FlatGen{}\n${invalid}\n}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpectedly compiled ${invalid}'
+		}
+	}
+}
+
 fn test_metal_nested_map_writes_and_missing_keys() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_nested_${os.getpid()}')

@@ -156,6 +156,8 @@ build defines. Use explicit input files when other build selectors are needed.
   membership and deletion by key. Values can be integers, booleans, strings, enums, structs
   or dynamic arrays of these types. A map can also store channels of integers, booleans
   or strings, as in `map[u64]chan bool`. Read-only map arguments accept `&map[K]V`.
+  A struct field can store a read-only map reference with an `unsafe { nil }` default.
+  Check it with `isnil(g.used_fns)` before indexing through `(*g.used_fns)[name]`.
   Two-level maps can use any supported key type at each level, as in `map[u32]map[u32]int`
   or `map[string]map[u64]string`. A write like `ids[outer][inner] = value` creates a missing
   inner map before evaluating the inner key. Reads leave the outer map unchanged.
