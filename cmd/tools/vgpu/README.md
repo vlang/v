@@ -200,6 +200,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
   and array or string iteration with an optional index, including `break` and `continue`.
   Three-clause loops such as `for i := 0; i < args.len; i++ { ... }` declare a mutable
   `int` counter. The final clause can increment or decrement that counter with `++` or `--`.
+- On a `[]string`, `names.index(name)` returns the first matching position (starting at zero)
+  or `-1` if there is no match. Use `rows[i] << item` to append one item to a dynamic array
+  stored in a mutable array. Appending a matching array adds all its elements. The row index
+  is bounds checked.
 - Join a `[]string` with a string separator, as in `roots.join('|')`. Joining an empty array
   produces an empty string. Use `files.sort()` on a mutable `[]string` variable to sort it
   in place in ascending byte order.

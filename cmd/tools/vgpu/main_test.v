@@ -1361,6 +1361,84 @@ fn main() {
 	}
 }
 
+fn test_metal_project_test_groups() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_groups_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'groups')
+		source := launcher_function('project_backend.v', 'project_test_runs')! + r"
+fn backend_option_given(args []string) bool {
+	return '-b' in args
+}
+
+fn project_backend(path string) string {
+	if path.starts_with('arm/') { return 'arm64' }
+	return ''
+}
+
+fn main() {
+	args := ['-prod', 'test', '-run-only', 'pattern', 'arm/a', 'plain', 'arm/b']
+	for run in project_test_runs(args, 1) {
+		println(run.join('|'))
+	}
+	for run in project_test_runs(['test', 'arm/a', 'arm/b'], 0) {
+		println(run.join('|'))
+	}
+	for run in project_test_runs(['-b', 'js', 'test', 'arm/a'], 2) {
+		println(run.join('|'))
+	}
+}
+"
+		os.write_file(input, source)!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.split_into_lines() == [
+			'-b|arm64|-prod|test|-run-only|pattern|arm/a|arm/b',
+			'-prod|test|-run-only|pattern|plain',
+			'-b|arm64|test|arm/a|arm/b',
+			'-b|js|test|arm/a',
+		]
+		os.write_file(input, r"module main
+
+fn main() {
+	names := ['one', 'two', 'one', '']
+	println(names.index('on' + 'e'))
+	println(names.index(''))
+	println(names.index('missing'))
+	println([]string{}.index('one'))
+	println('two' in names)
+	println('missing' !in names)
+	mut rows := [][]string{}
+	rows << []string{}
+	rows << ['base']
+	rows[0] << 'hi'
+	rows[1] << ['a', 'b']
+	rows[1] << rows[0]
+	println(rows[0].join('/'))
+	println(rows[1].join('/'))
+}
+")!
+		build(input, program)!
+		arrays := os.exec([program])
+		assert arrays.exit_code == 0, arrays.output
+		assert arrays.output == '0\n3\n-1\n-1\ntrue\ntrue\nhi\nbase/a/b/hi\n'
+		for invalid in [
+			"println(['a'].index(1))",
+			"println(['a'].index('a', 'b'))",
+			"rows := [['a']] rows[0] << 'b'",
+			"mut rows := [['a']] rows[0] << 42",
+			"mut names := ['a'] names[0] << 'b'",
+		] {
+			os.write_file(input, 'fn main() { ${invalid} }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_array_join_and_sort() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_string_array_${os.getpid()}')
