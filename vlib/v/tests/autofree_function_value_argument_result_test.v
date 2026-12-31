@@ -9,6 +9,17 @@ fn same(values map[string]string) !map[string]string {
 	return values
 }
 
+// The extra argument is not a receiver, so this cannot be passed to call_new.
+fn unrelated(i int, numbers []string) ![]string {
+	assert i >= 0
+	return numbers
+}
+
+// same has this signature but cannot be the target of a direct fresh call.
+fn fresh(values map[string]string) !map[string]string {
+	return {'k': values['k'] + 'n'}
+}
+
 fn next(numbers []string) ![]string {
 	return [numbers[0] + 'n']
 }
@@ -47,6 +58,9 @@ fn call_new(f fn ([]string) ![]string, numbers []string) int {
 }
 
 fn use_new(numbers []string) {
+	values := {'k': numbers[0] + 'k'}
+	copy := fresh(values) or { panic(err) }
+	assert copy['k'].len == 5
 	length := call_new(next, numbers)
 	assert length == 4
 }
@@ -112,6 +126,8 @@ fn use_options(options Options, item Item, option ?Item, text string) {
 
 fn main() {
 	numbers := ['n'.repeat(3)]
+	returned := unrelated(0, numbers)!
+	assert returned[0] == 'nnn'
 	eprintln('BEGIN new')
 	use_new(numbers)
 	eprintln('END new')

@@ -23558,6 +23558,10 @@ fn (mut tc TypeChecker) ownership_mark_returned_argument(lhs_name string, call_i
 			return true
 		}
 	}
+	// A direct call already used its own summary above.
+	if tc.ownership_call_declaration(call_id) >= 0 {
+		return false
+	}
 	// The result of a function value is only freed if it is unwrapped.
 	if call_id != tc.ownership_state().unwrapped_call_id
 		&& !tc.ownership_call_is_guard_value(call_id) {
@@ -23987,6 +23991,12 @@ fn (tc &TypeChecker) ownership_fn_has_signature(name string, typ FnType) int {
 	shift := params.len - typ.params.len
 	if shift < 0 || shift > 1 || result.source_type_id() != typ.return_type.source_type_id() {
 		return -1
+	}
+	if shift == 1 {
+		decl := tc.visible_mutation_fn_decl(name, '') or { return -1 }
+		if !tc.fn_has_receiver_param(*tc.a.node(flat.NodeId(decl.idx))) {
+			return -1
+		}
 	}
 	for i, param in typ.params {
 		if !param.is_mut && params[i + shift].source_type_id() != param.typ.source_type_id() {
