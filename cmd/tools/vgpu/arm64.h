@@ -506,6 +506,12 @@ GPU Token path_literal(Input b, uint first, uint last) {
     return value;
 }
 
+// A file has no opening quote. Use its first padding byte as the closing
+// delimiter so the literal writer can handle empty and unaligned text.
+GPU Token embedded_literal(Input b, uint file) {
+    return Token{b.files[file], b.files[file+1]-3, EmbedLit};
+}
+
 // Resolve a braced string constant directly from its source span. A local
 // with the same spelling must never silently interpolate the global value.
 GPU_NOINLINE uint string_constant(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &value,
@@ -542,6 +548,12 @@ GPU_NOINLINE uint string_constant(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &
     if (qualified && !is_exported(f)) return 9;
     if (f.kind != ConstantDecl || f.result != Str) return 15;
     value = b.tokens[f.body];
+    if (value.kind == '$') {
+        uint file = embedded_file(b, f.body);
+        if (file == b.state->file_count) return 15;
+        value = embedded_literal(b, file);
+        return 0;
+    }
     if (value.kind == '@') value = path_literal(b, f.body, f.end-1);
     else {
         next = f.body+2;
@@ -603,6 +615,10 @@ GPU void literal_byte(LOCAL Builder &c, uint ch, LOCAL uint &data, LOCAL uint &s
 // Decode escapes only in the source literal. Paths may contain '$' or backslashes.
 GPU uint begin_string(LOCAL Builder &c, Token part, LOCAL bool &raw,
                       LOCAL uint &data, LOCAL uint &shift) {
+    if (part.kind == EmbedLit) {
+        raw = true;
+        return part.start;
+    }
     if (part.kind == '@') {
         uint root = c.b.files[c.b.state->file_count];
         while (!c.error && c.b.src[root]) literal_byte(c, c.b.src[root++], data, shift);
@@ -1828,6 +1844,21 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 ops[depth++] = Operator{UnsafeExpr, 0, 0};
                 c.unsafe_depth++;
                 c.i += 2;
+                continue;
+            }
+            if (k == '$' && word(c.b, c.i+1, "embed_file")) {
+                if (!text_embed(c.b, c.i)) return 15;
+                uint file = embedded_file(c.b, c.i);
+                if (file == c.b.state->file_count) {
+                    // Only layout may publish a request to the host.
+                    c.b.functions[c.function_id].pos = c.i;
+                    return NeedEmbed;
+                }
+                emit_call(c, c.b.code[c.b.files[file]*8]);
+                c.type = Str;
+                c.i += 9;
+                emit(c, Push);
+                operand = false;
                 continue;
             }
             if (k == '$') {
@@ -4294,6 +4325,13 @@ GPU void compile_body(Input b, uint id) {
         return;
     if (f.result == RefParam) { f.error = 18; f.pos = b.tokens[f.name].start; return; }
     Builder c = {b, f.body, f.base, f.limit, 0, 0, 0, f.file, {}, {}, {}, Void, f.mut_args, error_kind(f), 0, 0, id};
+    if (f.kind == EmbeddedText) {
+        f.error = string_literal(c, embedded_literal(b, f.file), false);
+        emit(c, 0xd65f03c0); // ret with the literal address in x0
+        f.words = c.pc - f.base;
+        f.pos = b.tokens[f.body].start;
+        return;
+    }
     emit(c, 0xa9bf7bfd); // stp x29, x30, [sp, #-16]!
     emit(c, 0xd10803ff); // sub sp, sp, #512
     emit(c, 0x910003fd); // mov x29, sp
@@ -4302,7 +4340,7 @@ GPU void compile_body(Input b, uint id) {
         f.error = constructor(c, f);
         f.words = c.pc - f.base;
         f.reloc_count = c.reloc_count;
-        f.pos = b.tokens[f.name].start;
+        if (f.error != NeedEmbed) f.pos = b.tokens[f.name].start;
         return;
     }
     uint name = f.name + (f.specialization ? 5 : 2);
@@ -4395,7 +4433,7 @@ GPU void compile_body(Input b, uint id) {
         uint tuple = f.kind != ModuleInit && f.second ? f.name + f.second : 0;
         f.error = statements(c, f.end, f.result, tuple, (f.attributes & NoReturn) != 0);
     }
-    f.pos = b.tokens[c.i].start;
+    if (f.error != NeedEmbed) f.pos = b.tokens[c.i].start;
     f.words = c.pc - f.base;
     f.reloc_count = c.reloc_count;
 }

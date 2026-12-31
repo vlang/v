@@ -33,7 +33,7 @@ struct Input {
 };
 
 enum Kind {
-    Eof = 0, Name = 256, Number, FloatLit, StringLit, RuneLit, Bad, Declare, Eq, Ne, Le, Ge,
+    Eof = 0, Name = 256, Number, FloatLit, StringLit, EmbedLit, RuneLit, Bad, Declare, Eq, Ne, Le, Ge,
     Inc, Dec, AddAssign, SubAssign, OrAssign, AndAssign, And, Or, Append, ShiftRight, Arrow
 };
 
@@ -282,8 +282,11 @@ GPU uint file_tag(Input b, uint file) {
     return b.files[b.state->file_count + 1 + file];
 }
 
+// Opaque inputs carry the requesting '$' token instead of a module ID.
+enum { EmbedTag = 0x40000000u, NeedEmbed = 23 };
 GPU uint file_module(Input b, uint file) {
-    return file_tag(b, file) & 0x7fffffffu;
+    uint tag = file_tag(b, file);
+    return tag & EmbedTag ? 0 : tag & 0x7fffffffu;
 }
 
 GPU uint import_end(Input b, uint first) {
@@ -361,7 +364,7 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "pthread_mutex_init";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, AtomicPointerOp, EmbeddedText };
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl; }
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, Rune, AtomicSlot,
@@ -2021,6 +2024,34 @@ GPU_NOINLINE void index_record_template(Input b, Function f, uint id, LOCAL uint
     i = end;
 }
 
+// Accept a literal path and the text accessor only. The host reads the
+// requested span relative to the declaring file, without parsing its bytes.
+GPU_NOINLINE bool text_embed(Input b, uint i) {
+    GLOBAL Token *t = b.tokens;
+    if (t[i+2].kind != '(' || t[i+3].kind != StringLit || t[i+4].kind != ')' ||
+        t[i+5].kind != '.' || !word(b, i+6, "to_string") ||
+        t[i+7].kind != '(' || t[i+8].kind != ')') return false;
+    Token path = t[i+3];
+    if (path.end <= path.start+2 || b.src[path.start] == 'r') return false;
+    for (uint p = path.start+1; p < path.end-1; p++)
+        if (!b.src[p] || b.src[p] == '$' || b.src[p] == '\\') return false;
+    return true;
+}
+
+GPU_NOINLINE uint embedded_file(Input b, uint i) {
+    for (uint file = 0; file < b.state->file_count; file++)
+        if (file_tag(b, file) == (EmbedTag | i)) return file;
+    return b.state->file_count;
+}
+
+GPU void request_embed(Input b, uint i) {
+    Token path = b.tokens[i+3];
+    b.state->error = NeedEmbed;
+    b.state->pos = path.start+1;
+    b.state->size = path.end-path.start-2;
+    b.state->count = EmbedTag | i;
+}
+
 // Finish file discovery before reserving declarations. A missing import
 // only needs its path span and identity for the host to append more files.
 GPU_NOINLINE void index_imports(Input b, LOCAL bool &selections) {
@@ -2111,6 +2142,21 @@ GPU void index_program(Input b) {
     declare_types(b);
     if (st.error) return;
     for (uint file = 0; file < st.file_count; file++) {
+        // Give the payload its own worker and code range. The first word
+        // maps the input to its callable literal for all body workers.
+        if (file_tag(b, file) & EmbedTag) {
+            Function data = {};
+            data.kind = EmbeddedText;
+            data.file = file;
+            data.body = file_tag(b, file) & ~EmbedTag;
+            if (st.count == st.capacity) return fail(b, data.body, 11);
+            data.base = b.files[file]*8 + 1;
+            data.limit = b.files[file+1]*8;
+            data.result = Str;
+            b.code[data.base-1] = st.count;
+            b.functions[st.count++] = data;
+            continue;
+        }
         uint i = imports_begin(b, file);
         bool globals = has_globals(b, b.files[file]);
         uint mod = file_module(b, file);
@@ -2523,13 +2569,18 @@ GPU void index_program(Input b) {
                         i += 5;
                         close = i+1;
                         resume = close+1;
-                    } else if (t[i].kind == '$') {
+                    } else if (t[i].kind == '$' && !word(b, i+1, "embed_file")) {
                         uint err = select_branch(b, i, close, resume);
                         if (err || !close) return fail(b, i, err ? err : 18);
                     }
                     f.body = i;
                     uint transformed = storage ? 0 : string_transform_end(b, i);
-                    if (transformed) {
+                    if (t[i].kind == '$' && word(b, i+1, "embed_file")) {
+                        if (!text_embed(b, i)) return fail(b, i, 15);
+                        if (embedded_file(b, i) == st.file_count) return request_embed(b, i);
+                        f.result = Str;
+                        i += 8;
+                    } else if (transformed) {
                         if (initializers == 255) return fail(b, i, 11);
                         f.kind = StartupDecl;
                         f.second = uchar(initializers++);
@@ -2861,7 +2912,7 @@ GPU void index_program(Input b) {
                 }
                 f.end = i - 1;
                 if (f.attributes & Disabled) f.body = f.end;
-            } else if (st.file_count == 1 && !st.count) {
+            } else if (!file && !st.count && (st.file_count == 1 || (file_tag(b, 1) & EmbedTag))) {
                 // A single script has an implicit main.
                 st.entry = 0;
                 st.count = 1;

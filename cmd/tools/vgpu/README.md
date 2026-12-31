@@ -114,6 +114,10 @@ build defines. Use explicit input files when other build selectors are needed.
   `@VEXEROOT` yields the directory used to resolve `vlib` at compile time. The bootstrap tool
   uses its V repository root. The standalone compiler uses its working directory.
   Append a literal suffix as in `@VEXEROOT + '/vlib/time/tzdata/zoneinfo.zip'`.
+  `$embed_file('text.txt').to_string()` embeds a text file in a constant or expression.
+  Literal paths resolve from the declaring file's directory or start with `@VEXEROOT/`.
+  File contents preserve dollar signs, backslashes and newlines. Embedded files count toward
+  the 32 MiB input limit. NUL bytes, path interpolation and path escapes are unsupported.
   A string constant can join literal fragments with `+` across lines. The GPU emits one
   string for the whole constant, including when it appears in a braced interpolation.
   Braced interpolation accepts string constants such as `${module_name.flag}`.
@@ -444,14 +448,16 @@ errors stop the build. There is no fallback to the standard compiler.
 The V driver reads files and passes the bytes and offsets to Metal. The Objective-C bridge
 compiles the compute kernels at runtime and submits five ordered dispatches.
 
-1. One worker per file tokenizes its byte range and selects active declarations.
+1. One worker per source file tokenizes its byte range and selects active declarations.
+   Embedded files have an empty token stream. The host loads them by path on device request.
 2. A single worker resolves imports and stores module IDs in the unused code space of import
    tokens. Missing imports request a path by source span. The host appends files and resubmits.
    Once all imports resolve, the worker reserves type identities, resolves constant dependencies
    and indexes signatures and body spans. It reuses the object buffer for the name table.
    Explicit generic calls reserve one body worker per declaration and concrete type.
 3. One worker per function parses statements, resolves locals and calls, and emits arm64
-   instructions. The expression parser uses an explicit operator stack.
+   instructions. Each embedded file gets a separate worker to emit a literal and its address.
+   The expression parser uses an explicit operator stack.
 4. A single worker keeps generic instances referenced by emitted calls, computes text and
    relocation offsets, orders startup calls and writes Mach-O metadata.
 5. One worker per function resolves calls and callback addresses and writes instructions

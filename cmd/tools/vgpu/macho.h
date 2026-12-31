@@ -181,6 +181,7 @@ GPU void layout_macho(Input b) {
             continue;
         }
         if (f.error) {
+            if (f.error == NeedEmbed) return request_embed(b, f.pos);
             st.error = f.error;
             st.pos = f.pos;
             return;

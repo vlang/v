@@ -304,6 +304,15 @@ fn test_metal_self_rebuilds_from_source() ! {
 		path_run := os.exec([os.join_path(root_dir, 'path_program')])
 		assert path_run.exit_code == 0, path_run.output
 		assert path_run.output.trim_space() == os.join_path(os.real_path(root_dir), 'vlib')
+		os.write_file('payload.txt', r'@VEXEROOT $unused \n')!
+		os.write_file(os.join_path(root_dir, 'embed.v'), r"println($embed_file('@VEXEROOT/payload.txt').to_string())")!
+		embed := os.exec([second, '-o', 'embedded', os.join_path(root_dir, 'embed.v')])
+		assert embed.exit_code == 0, embed.output
+		os.rm('payload.txt')!
+		assert os.exec(['./embedded']).output.trim_space() == r'@VEXEROOT $unused \n'
+		missing_embed := os.exec([second, '-o', 'embedded.o', os.join_path(root_dir, 'embed.v')])
+		assert missing_embed.exit_code != 0
+		assert missing_embed.output.contains('cannot load embedded file'), missing_embed.output
 		// Compare standalone selection against the regular V directory filter.
 		os.mkdir('platform')!
 		// A small import fits the initial buffers. Cross a page boundary
@@ -2080,6 +2089,57 @@ fn main() {
 			build(input, program + '.o') or { rejected = true }
 			assert rejected, invalid
 		}
+	}
+}
+
+fn test_metal_embeds_text_relative_to_its_declaring_file() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_embed_${os.getpid()}')
+		assets := os.join_path(dir, 'assets')
+		os.mkdir_all(assets)!
+		defer { os.rmdir_all(dir) or {} }
+		gen := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c')
+		header := 'manual_stdlib_c_headers.h'
+		declaration := os.read_file(os.join_path(gen, 'cleanc.v'))!.split_into_lines()
+			.filter(it.starts_with('const manual_c_headers_source ='))
+		assert declaration.len == 1
+		payload := os.join_path(assets, header)
+		os.cp(os.join_path(gen, header), payload)!
+		os.write_file(os.join_path(assets, 'assets.v'), 'module assets\n' + declaration[0] +
+			'\npub fn data() string { return manual_c_headers_source }')!
+		os.write_file(os.join_path(dir, 'empty'), '')!
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, r"module main
+import assets
+const empty = $embed_file('empty').to_string()
+fn main() {
+	println(empty.len)
+	println(assets.data())
+	println($embed_file('@VEXEROOT/v.mod').to_string())
+}")!
+		program := os.join_path(dir, 'program')
+		build(input, program)!
+		expected := '0\n' + os.read_file(payload)! + '\n' + os.read_file(os.join_path(@VMODROOT, 'v.mod'))! + '\n'
+		os.rm(payload)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == expected
+		os.write_file(input, r"println($embed_file('bad.txt').to_string())")!
+		bad := os.join_path(dir, 'bad.txt')
+		os.write_file(bad, 'a\x00b')!
+		mut failed := false
+		build(input, program + '.o') or {
+			assert err.msg().contains('unsupported string literal'), err.msg()
+			failed = true
+		}
+		assert failed
+		os.write_file(bad, 'safe')!
+		build(input, bad) or {
+			assert err.msg().contains('input and output must be different'), err.msg()
+			assert os.read_file(bad)! == 'safe'
+			return
+		}
+		assert false, 'embedded files are compiler inputs'
 	}
 }
 
