@@ -278,6 +278,24 @@ pub fn run_merged_timed_with_stdin(program string, args []string, timeout_ms i64
 		false, stdin_path)
 }
 
+// A waiting shell can resume when its child dies. On Unix kill the leader
+// first, then its group while the leader's PID is still reserved until wait().
+// Windows needs the group notification while the leader is still alive.
+fn stop_bounded_process(mut process os.Process) {
+	$if windows {
+		process.signal_pgkill()
+		process.signal_kill()
+	} $else {
+		process.signal_kill()
+		if process.status == .aborted {
+			// signal_pgkill accepts only running or stopped processes.
+			process.status = .running
+			process.signal_pgkill()
+			process.status = .aborted
+		}
+	}
+}
+
 fn run_in_mode_with_env_timed(program string, args []string, work_folder string, merge_output bool, timeout_ms i64, env map[string]string, announce bool, stdin_path string) (os.Result, bool) {
 	executable := resolve_program(program) or {
 		return os.Result{
@@ -385,11 +403,7 @@ fn run_in_mode_with_env_timed(program string, args []string, work_folder string,
 				ended := leader_has_ended(mut process)
 				if ended != 0 && bounded_runs_cancelled() != 0 {
 					cancelled = true
-					process.signal_pgkill()
-					process.signal_kill()
-					if process.status == .aborted {
-						process.status = .running
-					}
+					stop_bounded_process(mut process)
 					break
 				}
 				if ended == 1 {
@@ -406,30 +420,14 @@ fn run_in_mode_with_env_timed(program string, args []string, work_folder string,
 		// read: a child that keeps writing must hit the bound just the same.
 		if timeout_ms > 0 && sw.elapsed().milliseconds() >= timeout_ms {
 			timed_out = true
-			// Kill the group first, so that descendants holding the pipes go
-			// away too, then the child itself, in case it had not reached its
-			// setpgid() yet when the group kill was delivered.
-			process.signal_pgkill()
-			process.signal_kill()
-			// signal_kill() marks the process `.aborted` before it has been
-			// reaped, and wait() skips waitpid() for a process that is not
-			// running, which would leave a zombie behind until this process
-			// exits. Put it back into a waitable state, so that the wait()
-			// below actually reaps it.
-			if process.status == .aborted {
-				process.status = .running
-			}
+			stop_bounded_process(mut process)
 			break
 		}
 		if bounded && bounded_runs_cancelled() != 0 {
 			// The tool is being cancelled: end the run as at the deadline. What it had
 			// written is not waited for.
 			cancelled = true
-			process.signal_pgkill()
-			process.signal_kill()
-			if process.status == .aborted {
-				process.status = .running
-			}
+			stop_bounded_process(mut process)
 			break
 		}
 		if stdout.len == 0 && stderr.len == 0 {
