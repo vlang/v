@@ -358,9 +358,8 @@ enum ValueType {
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (10 << 16),
     FixedUnit = 1 << 15, MatrixBase = FixedBase + 11 * FixedUnit,
     Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, VoidptrPointer, StringPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer,
-    // A &&T carries the declaration id of T. Keep this range separate
-    // from named C pointers, whose payloads are token indices.
-    RecordLink, NamedPointer = RecordLink + SumBase
+    // V pointers carry declaration IDs. Named C pointers carry token indices.
+    AliasPointer, RecordLink = AliasPointer + SumBase, NamedPointer = RecordLink + SumBase
 };
 
 GPU bool interface_type(uint type) { return type >= InterfaceBase && type < ThreadBase; }
@@ -450,6 +449,7 @@ GPU uint optional_payload(uint type) {
 GPU bool callback_type(uint type) { return type >= CallbackBase && type < HandlerBase; }
 // Native handler results carry their signature but require an explicit cast before use.
 GPU bool handler_type(uint type) { return type >= HandlerBase && type < OptionalEnum; }
+GPU bool alias_pointer(uint type) { return type >= AliasPointer && type < RecordLink; }
 GPU bool record_link(uint type) { return type >= RecordLink && type < NamedPointer; }
 GPU bool record_ref(uint type) { return type >= Reference && type < ArrayUnit; }
 GPU bool pointer_type(uint type) {
@@ -912,7 +912,8 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
                 type = CallbackBase + index;
             else if ((record_decl(f.kind) || f.kind == IntegerAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl) &&
                 (!qualified || is_exported(f))) {
-                if (reference) type = record_decl(f.kind) ? Reference + index : Void;
+                if (reference && f.kind == IntegerAlias && !rank && !map) type = AliasPointer + index;
+                else if (reference) type = record_decl(f.kind) ? Reference + index : Void;
                 else type = f.result;
             }
         } else if (!reference && !qualified && word(b, i, "ChanState")) type = ChanState;

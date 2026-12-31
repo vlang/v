@@ -178,6 +178,10 @@ build defines. Use explicit input files when other build selectors are needed.
   Indirect calls are checked at runtime.
   Integer aliases such as `type Duration = i64` support methods. The compiler uses the
   declared alias for method lookup and the underlying integer width for arithmetic.
+  Pointers to integer aliases retain their declared type across modules. Pass a mutable
+  local's address directly to a call. Inside `unsafe`, cast a `voidptr` to an alias pointer,
+  dereference it or index it for reads and writes. Raw pointer indexing uses the underlying
+  integer width and has no bounds check. Use `sizeof(NodeId)` for a local integer alias.
   Named byte arrays such as `type Builder = []u8` support conversion from `[]u8`,
   array operations and methods, including mutable receivers.
   Dynamic arrays have no spare capacity. A standalone `if a.len < a.cap` branch is

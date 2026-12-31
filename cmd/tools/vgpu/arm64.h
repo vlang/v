@@ -49,15 +49,30 @@ GPU bool indirect(LOCAL Builder &c, uint slot) {
     return slot < 32 && (c.mut_args & (1u << slot));
 }
 
-GPU void load_local(LOCAL Builder &c, uint slot, uint reg) {
-    // A native output argument can overwrite just the low word of a slot.
-    bool word_slot = underlying_integer(c.types[slot]) == I32;
-    if (word_slot && !indirect(c, slot)) {
-        emit(c, 0xb98003a0 | (slot << 11) | reg); // ldrsw xN, [x29, #slot*8]
-        return;
-    }
-    emit(c, Load | (slot << 10) | reg);
-    if (indirect(c, slot)) emit(c, (word_slot ? 0xb9800000 : 0xf9400000) | (reg << 5) | reg);
+// Union members and raw pointees use native widths. The load opcode's
+// high two bits encode the scale for the unsigned immediate offset.
+GPU uint scalar_load(uint type) {
+    return type == Bool || type == U8 ? 0x39400000 : type == I8 ? 0x39800000 :
+           type == U16 ? 0x79400000 : type == I16 ? 0x79800000 :
+           type == I32 || type == Rune ? 0xb9800000 :
+           type == U32 || type == F32 ? 0xb9400000 : 0xf9400000;
+}
+
+GPU void scalar_store(LOCAL Builder &c, uint type, uint base) {
+    uint op = type == Bool || type == U8 || type == I8 ? 0x39000000 : // strb
+              type == U16 || type == I16 ? 0x79000000 : // strh
+              is_wide(type) || type == Opaque ? 0xf9000000 : 0xb9000000;
+    emit(c, op | (base << 5) | (1 - base)); // store x1 at [x0] or x0 at [x1]
+}
+
+GPU_NOINLINE void load_local(LOCAL Builder &c, uint slot, uint reg) {
+    // A native output or an alias pointer may overwrite just part of the slot.
+    uint type = c.types[slot];
+    uint op = integer_alias(type) || type == I32 ? scalar_load(underlying_integer(type)) : 0xf9400000;
+    if (indirect(c, slot)) {
+        emit(c, Load | (slot << 10) | reg);
+        emit(c, op | (reg << 5) | reg);
+    } else emit(c, op | (29 << 5) | (slot << (13 - (op >> 30))) | reg);
 }
 
 GPU void store_local(LOCAL Builder &c, uint slot) {
@@ -310,15 +325,29 @@ GPU_NOINLINE void copy_string(LOCAL Builder &c, uint from = 0, uint to = 0) {
     emit(c, from ? 0x35ffff64 : 0x35ffffc4); // cbnz w4, loop
 }
 
+GPU uint alias_pointee(Input b, uint ptr) {
+    return b.functions[ptr - AliasPointer].result;
+}
+
+GPU uint integer_shift(uint type) {
+    return is_wide(type) ? 3 : type == I32 || type == U32 || type == Rune ? 2 :
+           type == I16 || type == U16 ? 1 : 0;
+}
+
 GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
     uint op = pending.kind;
     if (op == Deref) {
-        if (record_link(c.type)) {
+        if (record_link(c.type) || alias_pointer(c.type)) {
             if (!c.unsafe_depth) return 21;
             pop_value(c, 0);
-            emit(c, 0xf9400000); // ldr x0, [x0]
+            if (alias_pointer(c.type)) {
+                c.type = alias_pointee(c.b, c.type);
+                emit(c, scalar_load(underlying_integer(c.type)));
+            } else {
+                emit(c, 0xf9400000); // ldr x0, [x0]
+                c.type = Reference + (c.type - RecordLink);
+            }
             emit(c, Push);
-            c.type = Reference + (c.type - RecordLink);
         } else if (sum_ref(c.type)) c.type = SumBase + sum_id(c.type);
         else return 18;
         return 0;
@@ -710,8 +739,7 @@ GPU_NOINLINE uint pack_array(LOCAL Builder &c) {
     if (!array_type(c.type) || fixed_length(c.type)) return 10;
     uint elem = underlying_integer(element_type(c.type));
     if (!signed_type(elem) && !unsigned_type(elem) && elem != Bool) return 10;
-    uint shift = is_wide(elem) ? 3 : elem == I32 || elem == U32 || elem == Rune ? 2 :
-                 elem == I16 || elem == U16 ? 1 : 0;
+    uint shift = integer_shift(elem);
     // Keep the original array on the expression stack across malloc.
     emit(c, 0xf94003e0); // ldr x0, [sp]
     emit(c, 0xf9400001); // ldr x1, [x0]
@@ -1483,23 +1511,6 @@ GPU void native_store(LOCAL Builder &c, uint field, uint offset) {
     emit(c, (wide ? 0xf9000001 : 0xb9000001) | ((offset / (wide ? 8 : 4)) << 10));
 }
 
-// Scalar union members all start at byte zero. Narrow stores preserve the
-// high bytes of the previous value. Floating values use their raw bits.
-GPU void union_store(LOCAL Builder &c, uint type) {
-    uint op = type == Bool || type == U8 || type == I8 ? 0x39000001 : // strb w1, [x0]
-              type == U16 || type == I16 ? 0x79000001 : // strh
-              is_wide(type) || type == Opaque ? 0xf9000001 : 0xb9000001;
-    emit(c, op);
-}
-
-GPU void union_load(LOCAL Builder &c, uint type) {
-    uint op = type == Bool || type == U8 ? 0x39400000 : type == I8 ? 0x39800000 :
-              type == U16 ? 0x79400000 : type == I16 ? 0x79800000 :
-              type == I32 || type == Rune ? 0xb9800000 :
-              type == U32 || type == F32 ? 0xb9400000 : 0xf9400000;
-    emit(c, op);
-}
-
 GPU uint begin_instance(LOCAL Builder &c, LOCAL Operator *ops, LOCAL uint &depth, LOCAL bool &operand) {
     GLOBAL Token *t = c.b.tokens;
     emit(c, Push);
@@ -1905,7 +1916,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (t[c.i+1].kind == '(' && word(c.b, c.i, "sizeof") &&
                 t[c.i+2].kind == Name && t[c.i+3].kind == ')') {
                 uint arg = scalar_type(c.b, c.i+2, c.b.functions[c.function_id]);
-                if (!arg || arg == Str) return 18;
+                if (!arg) {
+                    uint next = c.i+2;
+                    arg = read_type(c.b, next, false, c.file);
+                    if (!integer_alias(arg)) return 18;
+                    arg = underlying_integer(arg);
+                }
+                if (arg == Str) return 18;
                 uint bytes = arg == U8 || arg == I8 || arg == Bool ? 1 : narrow_type(arg) ? 2 : is_wide(arg) ? 8 : 4;
                 emit(c, 0x52800000 | (bytes << 5));
                 c.type = Int;
@@ -2030,12 +2047,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         if (!word(c.b, name, "sigemptyset") && !word(c.b, name, "sigaddset") &&
                             !word(c.b, name, "sigprocmask")) return 10;
                     }
-                    if (!mask && !clock && (!c.writable[slot] || (local_type != Int && local_type != I32))) return 10;
+                    bool alias = integer_alias(local_type);
+                    if (!mask && !clock && (!c.writable[slot] || (!alias && local_type != Int && local_type != I32)))
+                        return 10;
                     bool argument = depth && (ops[depth-1].kind == Invoke ||
                                                ops[depth-1].kind == InvokePointer);
                     if (!argument && !(borrow_arm && !depth && t[c.i+2].kind == '}')) return 18;
                     local_address(c, uint(slot));
                     c.type = clock ? TimespecPointer : mask ? U32Pointer :
+                             alias ? AliasPointer + (local_type & 65535) :
                              local_type == Int ? IntPointer : I32Pointer;
                     c.i += 2;
                     emit(c, Push);
@@ -2523,7 +2543,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (!c.type) return 9;
             if (c.type == AtomicSlot || pthread_slot(c.type)) return 18;
             pop_value(c, 0);
-            if (offset == UnionOffset) union_load(c, c.type);
+            if (offset == UnionOffset) emit(c, scalar_load(c.type));
             else {
                 if (offset >= EmbeddedOffset) {
                     emit(c, 0xf9400000); // ldr x0, [x0]
@@ -2610,7 +2630,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             continue;
         }
         if (k == '[') {
-            if (c.type != Str && !array_type(c.type) && !map_type(c.type)) return 18;
+            if (alias_pointer(c.type)) {
+                if (!c.unsafe_depth) return 21;
+            } else if (c.type != Str && !array_type(c.type) && !map_type(c.type)) return 18;
             if (depth == 64) return 11;
             ops[depth++] = Operator{Index, c.type, 0};
             c.i++;
@@ -2756,7 +2778,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 offset = ~0u;
             } else if (offset == UnionOffset) {
                 if (t[c.i + uint(k == ',')].kind != '}') return 18;
-                union_store(c, expected);
+                scalar_store(c, expected, 0);
                 offset = ~0u;
             } else if (offset >= EmbeddedOffset) {
                 emit(c, 0xf9400000); // use the fresh embedded record
@@ -2840,7 +2862,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
         } else if (k == '.' && t[c.i+1].kind == '.' && depth && ops[depth-1].kind == Index) {
             if (!index_type(c.type) || ops[depth-1].commas ||
-                map_type(ops[depth-1].target)) return 18;
+                map_type(ops[depth-1].target) || alias_pointer(ops[depth-1].target)) return 18;
             if (t[c.i+2].kind != ']') {
                 ops[depth-1].commas = 1;
                 operand = true;
@@ -2893,6 +2915,17 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (ops[depth].commas) {
                 c.type = ops[depth].target;
                 slice_sequence(c, c.type == Str, true);
+                emit(c, Push);
+                c.i++;
+                continue;
+            }
+            if (alias_pointer(ops[depth].target)) {
+                c.type = alias_pointee(c.b, ops[depth].target);
+                uint scalar = underlying_integer(c.type);
+                pop_value(c, 1);
+                emit(c, Pop);
+                emit(c, 0x8b010000 | (integer_shift(scalar) << 10)); // add x0, x0, x1, lsl #shift
+                emit(c, scalar_load(scalar));
                 emit(c, Push);
                 c.i++;
                 continue;
@@ -3368,6 +3401,14 @@ GPU_NOINLINE uint storage_assignment(LOCAL Builder &c, uint dest, bool indexed, 
         if (!index_type(c.type) || c.b.tokens[c.i].kind != ']') return 13;
         c.i++;
         emit(c, Pop | 1);
+        if (alias_pointer(type)) {
+            if (c.b.tokens[c.i].kind != '=') return 13;
+            type = alias_pointee(c.b, type);
+            uint shift = integer_shift(underlying_integer(type));
+            emit(c, 0x8b000020 | (shift << 10)); // add x0, x1, x0, lsl #shift
+            emit(c, Push);
+            break;
+        }
         emit(c, 0xf9400022); // ldr x2, [x1]
         emit(c, 0xeb02001f); // cmp x0, x2
         emit(c, 0x54000043); // b.lo in_bounds
@@ -3387,7 +3428,10 @@ GPU_NOINLINE uint storage_assignment(LOCAL Builder &c, uint dest, bool indexed, 
     uint err = value_expression(c, type);
     if (err) return err;
     if (!assignable(c.b, type, c.type)) return 18;
-    if (indexed) {
+    if (alias_pointer(dest)) {
+        emit(c, Pop | 1);
+        scalar_store(c, underlying_integer(type), 1);
+    } else if (indexed) {
         emit(c, Pop | 1);
         emit(c, fixed_i32(dest) ? 0xb9000820 : 0xf9000420); // str w0 or x0, [x1, #8]
     } else emit(c, 0xf9000380 | (startup << 11)); // str x0, [x28, #slot]
@@ -3482,7 +3526,7 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
         emit(c, 0xf9400002 | (offset << 10)); // ldr x2, [x0, #field]
         emit(c, 0x8a010041); // and x1, x2, x1
     }
-    if (overlay) union_store(c, type);
+    if (overlay) scalar_store(c, type, 0);
     else emit(c, 0xf9000001 | (offset << 10));
     store_local(c, slot);
     return c.error;
@@ -3738,14 +3782,15 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             int slot = lookup(c, c.i+1);
             if (slot < 0) return 9;
             uint ptr = c.types[slot];
-            if (ptr != IntPointer && ptr != I32Pointer && !record_link(ptr)) return 18;
-            uint dest = record_link(ptr) ? Reference + (ptr - RecordLink) : ptr == IntPointer ? Int : I32;
+            if (ptr != IntPointer && ptr != I32Pointer && !record_link(ptr) && !alias_pointer(ptr)) return 18;
+            uint dest = alias_pointer(ptr) ? alias_pointee(c.b, ptr) :
+                        record_link(ptr) ? Reference + (ptr - RecordLink) : ptr == IntPointer ? Int : I32;
             c.i += 3;
             uint err = value_expression(c, dest);
             if (err) return err;
             if (!assignable(c.b, dest, c.type)) return 18;
             load_local(c, uint(slot), 1);
-            emit(c, dest == I32 ? 0xb9000020 : 0xf9000020); // str x0 or w0, [x1]
+            scalar_store(c, record_ref(dest) ? Opaque : underlying_integer(dest), 1);
             continue;
         }
         if (word(c.b, c.i, "unsafe") && t[c.i+1].kind == '{') {
@@ -4014,8 +4059,9 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (err) return err;
             continue;
         }
-        if (op == '[' && slot >= 0 && fixed_length(c.types[slot])) {
-            if (writable || !c.writable[slot]) return 13;
+        if (op == '[' && slot >= 0 && (fixed_length(c.types[slot]) || alias_pointer(c.types[slot]))) {
+            if (alias_pointer(c.types[slot]) && !c.unsafe_depth) return 21;
+            if (writable || (!alias_pointer(c.types[slot]) && !c.writable[slot])) return 13;
             load_local(c, uint(slot), 0);
             uint err = storage_assignment(c, c.types[slot], true, 0);
             if (err) return err;

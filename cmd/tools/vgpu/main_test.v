@@ -2926,6 +2926,98 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 	}
 }
 
+fn test_metal_integer_alias_pointers() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_alias_ptr_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'ids'))!
+		defer { os.rmdir_all(dir) or {} }
+		flat := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'flat', 'flat.v'))!
+		decl := flat.split_into_lines().filter(it.starts_with('pub type NodeId ='))
+		assert decl.len == 1
+		os.write_file(os.join_path(dir, 'ids', 'ids.v'), 'module ids\n' + decl[0] + '
+
+pub fn (id NodeId) value() int {
+	return int(id)
+}
+
+pub fn copy_parent_page(data voidptr) &NodeId {
+	unsafe {
+		return &NodeId(data)
+	}
+}
+')!
+		input := os.join_path(dir, 'main.c.v')
+		os.write_file(input, 'module main
+import ids
+fn C.calloc(u64, u64) voidptr
+fn C.free(voidptr)
+type ByteId = i8
+type ShortId = u16
+type WideId = i64
+struct Pages {
+	ptr &ids.NodeId = unsafe { nil }
+}
+fn at(p &ids.NodeId, idx int) ids.NodeId {
+	unsafe { return p[idx] }
+}
+fn index() int { return 1 }
+fn write_byte(p &ByteId) {
+	unsafe { *p = ByteId(-99) }
+}
+fn main() {
+	mut x := ByteId(1)
+	write_byte(&x)
+	println(int(x))
+	data := C.calloc(u64(2), u64(8))
+	p := ids.copy_parent_page(data)
+	pages := Pages{ptr: p}
+	unsafe {
+		p[index()] = ids.NodeId(123)
+		*p = ids.NodeId(-123)
+		println((*p).value())
+		println(at(pages.ptr, 1).value())
+		b := &ByteId(data)
+		b[1] = ByteId(99)
+		*b = ByteId(-1)
+		println(int(*b))
+		println(int(b[1]))
+		s := &ShortId(data)
+		s[1] = ShortId(65000)
+		*s = ShortId(3)
+		println(int(s[1]))
+		w := &WideId(data)
+		w[1] = WideId(1) << 36
+		*w = WideId(-1)
+		println(i64(w[1]))
+		C.free(data)
+	}
+	println(int(sizeof(ShortId)))
+}
+')!
+		program := os.join_path(dir, 'alias')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '-99\n-123\n123\n-1\n99\n65000\n68719476736\n2'
+		header := 'module main\nimport ids\ntype OtherId = i32\nfn take(p &ids.NodeId) {}\n'
+		for invalid in [
+			'fn wrong(p &OtherId) { take(p) }',
+			'fn wrong(p &i32) { take(p) }',
+			'fn wrong(p &ids.NodeId) { v := *p }',
+			'fn wrong(p &ids.NodeId) { v := p[0] }',
+			'fn wrong(p &ids.NodeId) { p[0] = ids.NodeId(1) }',
+			'fn wrong(p &ids.NodeId) { unsafe { v := p[..1] } }',
+			'fn wrong(p &ids.NodeId) { unsafe { p[0] = true } }',
+			'fn wrong(p voidptr) { q := &ids.NodeId(p) }',
+			'fn wrong(p []&ids.NodeId) {}',
+		] {
+			os.write_file(input, header + invalid + '\nfn main() {}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_duration_alias_methods() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_duration_${os.getpid()}')
