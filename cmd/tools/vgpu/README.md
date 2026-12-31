@@ -188,6 +188,10 @@ build defines. Use explicit input files when other build selectors are needed.
   `map[u64][]&Entry`. Outside `unsafe`, use an `if` guard or an `or` fallback for these lookups.
   A struct field can store a read-only map reference with an `unsafe { nil }` default.
   Check it with `isnil(g.used_fns)` before indexing through `(*g.used_fns)[name]`.
+  Use `[]&map[string]bool{}` to collect read-only references to several maps. Inside
+  `unsafe`, `&t.used_fns` borrows the current map allocation from a mutable field.
+  Updating entries is visible through the reference. Replacing the field leaves existing
+  references pointing to the previous allocation.
   A single-level map with integer, boolean, string or `[]int` values can use an integer alias
   as its key, as in `map[flat.NodeId]string`. The key and value can use the same integer
   alias or different ones, as in `map[flat.NodeId]ValueID`. Lookup and iteration preserve

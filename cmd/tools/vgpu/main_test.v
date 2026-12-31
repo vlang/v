@@ -6197,6 +6197,53 @@ fn main() {
 			build(input, program + '.o') or { continue }
 			assert false, 'unexpectedly compiled ${invalid}'
 		}
+		transform := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'transform', 'transform.v'))!
+		maps := transform.split_into_lines().filter(it.trim_space().all_before(' ') in [
+			'used_fns',
+			'used_fns_parent',
+			'used_fns_root',
+		] && it.contains('map[string]bool'))
+		assert maps.len == 3
+		lookup := source_block(transform, 'fn (t &Transformer) used_fn_maps()')!
+		os.write_file(input, 'module main\nstruct Transformer {\nmut:\n' + maps.join('\n') + '\n}\n' + lookup + "
+fn main() {
+	mut t := Transformer{}
+	t.used_fns['local'] = true
+	println(t.used_fn_maps().len)
+	mut parent := map[string]bool{}
+	parent['parent'] = true
+	mut root := map[string]bool{}
+	root['root'] = true
+	t.used_fns_parent = &parent
+	t.used_fns_root = &root
+	maps := t.used_fn_maps()
+	println(maps.len)
+	println('local' in maps[0])
+	println('parent' in maps[1])
+	println('root' in maps[2])
+	parent['next'] = true
+	for names in maps {
+		println(names.len)
+	}
+}
+")!
+		build(input, program)!
+		check := os.exec([program])
+		assert check.exit_code == 0, check.output
+		assert check.output.trim_space().split_into_lines() == ['1', '3', 'true', 'true', 'true',
+			'1', '2', '1']
+		for invalid in ['maps << &other', 'maps << names', 'maps << &t.used_fns'] {
+			os.write_file(input, 'struct TMaps { mut: used_fns map[string]bool }
+fn main() {
+	mut maps := []&map[string]bool{}
+	other := map[int]bool{}
+	names := map[string]bool{}
+	t := TMaps{}
+	${invalid}
+}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'unexpected map reference ${invalid}'
+		}
 	}
 }
 

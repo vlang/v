@@ -2961,16 +2961,21 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             uint offset = 0;
             if (depth && ops[depth-1].kind == FieldAddress) {
-                // Only a reference has stable backing storage. A value's
-                // next field assignment can replace its allocation.
-                if (!record_ref(c.type)) return 18;
                 uint type = field_type(c.b, c.type, c.i+1, offset, true);
-                if (!record_ref(type) || offset >= EmbeddedOffset) return 13;
+                // A link to the field slot needs a stable record. A read-only
+                // map reference retains the separate map allocation instead.
+                if (!map_type(type) && !record_ref(c.type)) return 18;
+                if ((!record_ref(type) && !map_type(type)) || offset >= EmbeddedOffset) return 13;
                 depth--;
                 pop_value(c, 0);
-                if (offset) emit(c, 0x91000000 | (offset << 13)); // add x0, x0, #field
+                if (map_type(type)) {
+                    emit(c, 0xf9400000 | (offset << 10));
+                    c.type = MapPointer + (type - MapBase);
+                } else {
+                    if (offset) emit(c, 0x91000000 | (offset << 13)); // add x0, x0, #field
+                    c.type = RecordLink + record_id(type);
+                }
                 emit(c, Push);
-                c.type = RecordLink + record_id(type);
                 c.i += 2;
                 continue;
             }

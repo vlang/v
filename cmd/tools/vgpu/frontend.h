@@ -466,8 +466,10 @@ enum ValueType {
     AliasBase = AliasUintMap + SumBase,
     // Integer aliases use one slot for int, then the contiguous Wide through U64 tags.
     Record = AliasBase + (2 + U64 - Wide) * SumBase, Reference = Record + SumBase, ArrayUnit = 1 << 24,
-    // Rank 32 ends below 33 * ArrayUnit. Reserve ten length bits and
-    // a declaration id for fixed arrays of dynamic record or sum arrays.
+    // Rank 32 ends below 33 * ArrayUnit. Map pointers live above the
+    // array range, so store just their map offset in this reserved rank.
+    MapPointerList = 33 * ArrayUnit,
+    // Dynamic rows need ten length bits and a record or sum declaration id.
     FixedRecordRows = 40 * ArrayUnit, FixedSumRows = FixedRecordRows + 4 * ArrayUnit,
     FixedRecordBase = 48 * ArrayUnit, FixedSumBase = FixedRecordBase + 16 * ArrayUnit,
     StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
@@ -540,6 +542,8 @@ GPU bool fixed_i32(uint type) {
 GPU uint array_of(uint type) { return ArrayUnit + (type == Opaque ? OpaqueSlot : type); }
 
 GPU_NOINLINE uint element_type(uint type) {
+    if (type >= MapPointerList && type < MapPointerList + (AliasBase - MapBase))
+        return MapPointer + (type - MapPointerList);
     if (fixed_rows(type)) return ArrayUnit + (type < FixedSumRows ? Record : SumBase) + (type & 65535);
     if (fixed_records(type)) return Record + (type & 65535);
     if (fixed_sums(type)) return SumBase + (type & 65535);
@@ -1330,13 +1334,13 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (!type) i = start;
         return type;
     }
-    if (!external && b.tokens[i].kind == '&' && word(b, i+1, "map")) {
-        i++;
+    if (!external && b.tokens[j].kind == '[' && b.tokens[j+1].kind == ']') j += 2;
+    if (!external && b.tokens[j].kind == '&' && word(b, j+1, "map")) {
+        i = j+1;
         uint type = plain_type(b, i, false, file);
         if (!map_type(type)) { i = start; return Void; }
-        return MapPointer + (type - MapBase);
+        return (j == start ? MapPointer : MapPointerList) + (type - MapBase);
     }
-    if (!external && b.tokens[j].kind == '[' && b.tokens[j+1].kind == ']') j += 2;
     if (!external && (word(b, j, "chan") || word(b, j, "thread"))) {
         bool channel = word(b, j, "chan");
         i = j+1;
