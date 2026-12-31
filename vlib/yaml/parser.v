@@ -58,6 +58,7 @@ mut:
 	has_aliases          bool
 	anchors              map[string]Any
 	inline_document_line int = -1
+	string_tag_next      bool
 }
 
 fn (mut p Parser) parse() !Any {
@@ -221,6 +222,8 @@ fn escaped_string_size(value string, limit u64) u64 {
 
 fn (mut p Parser) parse_node(indent int) !Any {
 	p.skip_trivia(false)
+	inherited_string_tag := p.string_tag_next
+	p.string_tag_next = false
 	if p.idx >= p.lines.len {
 		return null
 	}
@@ -244,17 +247,19 @@ fn (mut p Parser) parse_node(indent int) !Any {
 		return p.parse_mapping(current_indent)
 	}
 	d := extract_decorators(content)
+	tagged_string := d.string_tag || inherited_string_tag
 	// A tag on the document marker can describe the root node on the next line.
 	root_tag := p.idx == p.inline_document_line && content.starts_with('!')
 	if d.rest == '' && d.alias == '' && (d.anchor != '' || root_tag) {
 		p.idx++
 		p.skip_trivia(false)
 		if p.idx >= p.lines.len || p.at_document_boundary(p.idx) || p.line_indent(p.idx)! < current_indent {
-			return p.register_anchor(d.anchor, if d.string_tag { Any('') } else { Any(null) })
+			return p.register_anchor(d.anchor, if tagged_string { Any('') } else { Any(null) })
 		}
 		if d.anchor != '' && extract_decorators(p.current_content()!).anchor != '' {
 			return error('yaml: duplicate anchor property')
 		}
+		p.string_tag_next = tagged_string
 		value := p.parse_node(current_indent)!
 		return p.register_anchor(d.anchor, value)
 	}
@@ -277,7 +282,11 @@ fn (mut p Parser) parse_node(indent int) !Any {
 		return p.register_anchor(d.anchor, parse_scalar(quoted)!)
 	}
 	folded := p.gather_plain_continuation(d.rest, current_indent)
-	return p.register_anchor(d.anchor, parse_scalar(folded)!)
+	return p.register_anchor(d.anchor, if tagged_string {
+		Any(folded)
+	} else {
+		parse_scalar(folded)!
+	})
 }
 
 // gather_plain_continuation extends a plain scalar with subsequent lines that
@@ -383,10 +392,12 @@ fn (mut p Parser) parse_mapping_value(rest_in string, indent int) !Any {
 	value := if d.rest == '' {
 		next_indent := p.peek_next_indent()
 		if next_indent > indent {
+			p.string_tag_next = d.string_tag
 			p.parse_node(next_indent)!
 		} else if next_indent == indent && p.peek_next_is_sequence_entry() {
 			// YAML 1.2 §8.2.3: a block sequence may sit at the same
 			// indentation as the key it is the value of (`key:\n- item`).
+			p.string_tag_next = d.string_tag
 			p.parse_node(indent)!
 		} else if d.string_tag {
 			Any('')
@@ -403,7 +414,8 @@ fn (mut p Parser) parse_mapping_value(rest_in string, indent int) !Any {
 		parse_scalar(quoted)!
 	} else {
 		if split_mapping_entry(d.rest).ok { return error('yaml: nested mapping on the same line') }
-		parse_scalar(p.gather_plain_continuation(d.rest, indent + 1))!
+		plain := p.gather_plain_continuation(d.rest, indent + 1)
+		if d.string_tag { Any(plain) } else { parse_scalar(plain)! }
 	}
 	return p.register_anchor(d.anchor, value)
 }
@@ -454,6 +466,7 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int, child_indent i
 	value := if d.rest == '' {
 		next_indent := p.peek_next_indent()
 		if next_indent > indent {
+			p.string_tag_next = d.string_tag
 			p.parse_node(next_indent)!
 		} else if d.string_tag {
 			Any('')
@@ -505,7 +518,8 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int, child_indent i
 			quoted := p.gather_quoted_continuation(d.rest)!
 			parse_scalar(quoted)!
 		} else {
-			parse_scalar(p.gather_plain_continuation(d.rest, indent + 1))!
+			plain := p.gather_plain_continuation(d.rest, indent + 1)
+			if d.string_tag { Any(plain) } else { parse_scalar(plain)! }
 		}
 	}
 	return p.register_anchor(d.anchor, value)

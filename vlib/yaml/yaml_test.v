@@ -1565,6 +1565,20 @@ fn test_empty_tagged_anchor_and_alias() ! {
 	assert parse_text('k:\n  &x !!str\nother: *x')!.to_json() == '{"k":"","other":""}'
 }
 
+fn test_explicit_str_tag_keeps_plain_scalar_text() ! {
+	doc := parse_text('version: !!str 1.10\nzip: !!str 01234\nanswer: !!str no\n')!
+	assert doc.to_json() == '{"version":"1.10","zip":"01234","answer":"no"}'
+	assert doc.value('version').string() == '1.10'
+	assert parse_text('a: !!str 1e3\nb: !!str null\nc: !!str ~\nd: !!str true\n')!.to_json() == '{"a":"1e3","b":"null","c":"~","d":"true"}'
+	assert parse_text('a: [!!str 1.10, !!str 01234]')!.to_json() == '{"a":["1.10","01234"]}'
+	assert parse_text('a: {b: !!str 1.10}')!.to_json() == '{"a":{"b":"1.10"}}'
+	assert parse_text('- !!str 1.10\n- !!str no')!.to_json() == '["1.10","no"]'
+	assert parse_text('--- !!str\n1.10')!.to_json() == '"1.10"'
+	assert parse_text('a: !!str\n  1.10')!.to_json() == '{"a":"1.10"}'
+	assert parse_text('- !!str\n  1.10')!.to_json() == '["1.10"]'
+	assert parse_text('a: !!str 1.10 # c\nb: 1')!.to_json() == '{"a":"1.10","b":1}'
+}
+
 fn test_tabs_in_block_scalar_content() ! {
 	assert parse_text('a: |2\n  \t\n  y')!.value('a').string() == '\t\ny\n'
 	assert parse_text('a: |\n  x\n  \ty')!.value('a').string() == 'x\n\ty\n'
