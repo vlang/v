@@ -156,26 +156,28 @@ GPU_NOINLINE void copy_record(LOCAL Builder &c, uint type) {
     emit(c, 0x54ffffa1); // b.ne copy
 }
 
-// Search backwards through the array. Save both operands and the index
-// across calls to strcmp. x0 is the needle and x1 the string array.
-GPU_NOINLINE void contains_string(LOCAL Builder &c) {
-    emit(c, 0xd10083ff); // sub sp, sp, #32
-    emit(c, 0xa90007e0); // stp x0, x1, [sp]
-    emit(c, 0xf9400022); // ldr x2, [x1]
-    emit(c, 0xf9000be2);
+// Search from the front so index returns the first matching position.
+// Keep the needle, array and next slot across calls to strcmp.
+GPU_NOINLINE void search_strings(LOCAL Builder &c, bool position) {
+    emit(c, 0xa9be07e0); // stp x0, x1, [sp, #-32]!
+    emit(c, 0xf9000bff); // str xzr, [sp, #16]
     emit(c, 0xf9400be2); // loop: ldr x2, [sp, #16]
-    emit(c, 0xb4000142); // cbz x2, missing
-    emit(c, 0xd1000442);
-    emit(c, 0xf9000be2);
-    emit(c, 0xa94007e0);
-    emit(c, 0x8b020c21);
-    emit(c, 0xf9400421); // ldr x1, [x1, #8]
+    emit(c, 0xa94007e0); // ldp x0, x1, [sp]
+    emit(c, 0xf9400023); // ldr x3, [x1]
+    emit(c, 0xeb03005f); // cmp x2, x3
+    emit(c, position ? 0x54000122 : 0x54000102); // b.hs missing
+    emit(c, 0x91000442); // add x2, x2, #1
+    emit(c, 0xf9000be2); // str x2, [sp, #16]
+    emit(c, 0xf8627821); // ldr x1, [x1, x2, lsl #3]
     library_call(c, CallStrcmp);
-    emit(c, 0x35ffff00); // cbnz w0, loop
-    emit(c, 0x52800020);
+    emit(c, 0x35fffee0); // cbnz w0, loop
+    if (position) {
+        emit(c, 0xf9400be0); // ldr x0, [sp, #16]
+        emit(c, 0xd1000400); // sub x0, x0, #1
+    } else emit(c, 0x52800020); // mov w0, #1
     emit(c, Branch | 2);
-    emit(c, 0x52800000);
-    emit(c, 0x910083ff);
+    emit(c, position ? 0x92800000 : 0x52800000); // missing: -1 or false
+    emit(c, 0x910083ff); // done: add sp, sp, #32
 }
 
 // Each map has a head pointer and count. Nodes hold a key, value and next pointer.
@@ -638,7 +640,7 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
             find_key(c, needle);
             emit(c, 0xf100003f); // cmp x1, #0
             emit(c, 0x1a9f07e0); // cset w0, ne
-        } else if (needle == Str) contains_string(c);
+        } else if (needle == Str) search_strings(c, false);
         else if (signed_type(needle) || unsigned_type(needle) || enum_type(needle)) {
             // The length is in slot zero. Scan slots len through 1.
             emit(c, 0xf9400022); // ldr x2, [x1]
@@ -1320,15 +1322,24 @@ LITERAL uint JoinCopy[] = {
     0x3900007f, // Ldone: strb wzr, [x3]
 };
 
-// Both methods take one string expression. Keep the receiver type on the
-// operator stack while evaluating the prefix or separator.
-GPU_NOINLINE bool string_method(LOCAL Builder &c) {
-    if (c.type == Str) return word(c.b, c.i+1, "starts_with");
-    return c.type == ArrayUnit + Str && word(c.b, c.i+1, "join");
+// Save the method on the operator stack while evaluating its string argument.
+enum { StartsWith = 1, JoinArray, IndexString };
+GPU_NOINLINE uint string_method(LOCAL Builder &c) {
+    if (c.type == Str && word(c.b, c.i+1, "starts_with")) return StartsWith;
+    if (c.type != ArrayUnit + Str) return 0;
+    if (word(c.b, c.i+1, "join")) return JoinArray;
+    return word(c.b, c.i+1, "index") ? IndexString : 0;
 }
 
-GPU_NOINLINE void finish_string_method(LOCAL Builder &c, uint receiver) {
-    if (receiver == ArrayUnit + Str) {
+GPU_NOINLINE void finish_string_method(LOCAL Builder &c, uint method) {
+    if (method == IndexString) {
+        pop_value(c, 0);
+        pop_value(c, 1);
+        search_strings(c, true);
+        c.type = Int;
+        return;
+    }
+    if (method == JoinArray) {
         emit_block(c, JoinSize, sizeof(JoinSize) / sizeof(uint));
         library_call(c, CallMalloc);
         emit_block(c, JoinCopy, sizeof(JoinCopy) / sizeof(uint));
@@ -1775,10 +1786,11 @@ GPU_NOINLINE void trim_space(LOCAL Builder &c) {
     emit(c, Push);
 }
 
-GPU_NOINLINE void append_strings(LOCAL Builder &c, uint slot) {
-    bool many = c.type == c.types[slot];
-    emit(c, Push);
-    load_local(c, slot, 2);
+// x0 holds the right operand and x2 the destination array. An indexed
+// destination keeps its slot address below these operands for writeback.
+GPU_NOINLINE void append_array(LOCAL Builder &c, uint dest) {
+    bool many = c.type == dest;
+    emit(c, 0xa9bf0be0); // stp x0, x2, [sp, #-16]!
     emit(c, 0xf9400040); // ldr x0, [x2]
     if (many) {
         emit(c, 0xf94003e1); // ldr x1, [sp]
@@ -1788,8 +1800,7 @@ GPU_NOINLINE void append_strings(LOCAL Builder &c, uint slot) {
     emit(c, many ? 0x91000400 : 0x91000800);
     emit(c, 0xd37df000); // lsl x0, x0, #3
     library_call(c, CallMalloc);
-    emit(c, Pop | 1);
-    load_local(c, slot, 2);
+    emit(c, 0xa8c10be1); // ldp x1, x2, [sp], #16
     emit(c, 0xaa0003e3); // mov x3, x0
     emit(c, 0xf9400044); // ldr x4, [x2]
     if (many) emit(c, 0xf9400025);
@@ -1800,7 +1811,7 @@ GPU_NOINLINE void append_strings(LOCAL Builder &c, uint slot) {
         emit(c, 0xf9400024);
         copy_elements(c, 1);
     } else emit(c, 0xf9000461);
-    c.type = c.types[slot];
+    c.type = dest;
 }
 
 GPU_NOINLINE uint numeric_literal(LOCAL Builder &c, uint type, bool negative) {
@@ -3763,9 +3774,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 }
             }
         }
-        if (k == '.' && t[c.i+2].kind == '(' && string_method(c)) {
+        uint string_op = k == '.' && t[c.i+2].kind == '(' ? string_method(c) : 0;
+        if (string_op) {
             if (depth == 64) return 11;
-            ops[depth++] = Operator{StringArgument, c.type, 0};
+            ops[depth++] = Operator{StringArgument, string_op, 0};
             operand = true;
             c.i += 3;
             continue;
@@ -4791,17 +4803,27 @@ GPU_NOINLINE uint storage_assignment(LOCAL Builder &c, uint dest, bool indexed, 
         dest = type;
         type = element_type(type);
         if (!fixed_length(type)) {
-            if (c.b.tokens[c.i].kind != '=') return 13;
+            if (c.b.tokens[c.i].kind != '=' &&
+                !(array_type(type) && c.b.tokens[c.i].kind == Append)) return 13;
             emit(c, Push);
             break;
         }
         if (c.b.tokens[c.i].kind != '[') return 13;
         emit(c, 0xf9400400); // ldr x0, [x0, #8] (row)
     }
-    c.i++;
-    uint err = value_expression(c, type);
-    if (err) return err;
-    if (!assignable(c.b, type, c.type)) return 18;
+    bool append = c.b.tokens[c.i++].kind == Append;
+    if (append) {
+        uint err = expression(c, false, false, 1, element_type(type));
+        if (err) return err;
+        if (c.type != type && c.type != element_type(type)) return 18;
+        emit(c, 0xf94003e2); // ldr x2, [sp]
+        emit(c, 0xf9400442); // ldr x2, [x2, #8]
+        append_array(c, type);
+    } else {
+        uint err = value_expression(c, type);
+        if (err) return err;
+        if (!assignable(c.b, type, c.type)) return 18;
+    }
     if (alias_pointer(dest)) {
         emit(c, Pop | 1);
         scalar_store(c, underlying_integer(type), 1);
@@ -5706,7 +5728,8 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 uint err = expression(c, false, false, 1, element_type(dest));
                 if (err) return err;
                 if (c.type != dest && c.type != element_type(dest)) return 18;
-                append_strings(c, uint(slot));
+                load_local(c, uint(slot), 2);
+                append_array(c, dest);
             } else if (op == Inc || op == Dec) {
                 c.type = c.types[slot];
                 emit(c, 0x52800020);
