@@ -127,7 +127,9 @@ build defines. Use explicit input files when other build selectors are needed.
   string for the whole constant, including when it appears in a braced interpolation.
   Braced interpolation accepts string constants such as `${module_name.flag}` and local
   strings, including parameters. An expression such as `'${module_name}/${name}'` combines
-  the runtime parts in a single allocation.
+  the runtime parts in a single allocation. The scanner recognizes nested quotes and
+  braces inside interpolation so skipped branches cannot hide later declarations.
+  This does not enable arbitrary expressions in emitted interpolations.
   Decimal, octal and hexadecimal integers default to signed 64-bit `int` on Darwin arm64.
   Decimal literals may use underscores between digits, as in `1_000_000`.
   Use a cast such as `i32(-2147483648)`, `u32(0o700)` or `u8(0xff)` for other widths or

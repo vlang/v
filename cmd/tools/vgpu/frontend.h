@@ -47,6 +47,59 @@ GPU bool letter(uint c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
 
+// Start after /* and leave p just past the matching */.
+GPU bool skip_block_comment(GLOBAL uchar *s, LOCAL uint &p, uint end) {
+    uint depth = 1;
+    while (p < end) {
+        if (s[p] == '/' && s[p+1] == '*') { depth++; p += 2; }
+        else if (s[p] == '*' && s[p+1] == '/') {
+            p += 2;
+            if (!--depth) return true;
+        } else p++;
+    }
+    return false;
+}
+
+// A quote inside a braced interpolation belongs to the expression. Keep
+// the whole string in one token even when only indexing declarations.
+// Zero on the stack denotes an ordinary brace. A quote resumes a string.
+GPU_NOINLINE bool skip_interpolation(GLOBAL uchar *s, LOCAL uint &p, uint end) {
+    uint resume[32], depth = 0, quote = 0;
+    while (p < end) {
+        uint c = s[p++];
+        if (quote) {
+            if (c == '\\' && p < end) p++;
+            else if (c == quote) quote = 0;
+            else if (c == '$' && quote != '`' && s[p] == '{') {
+                if (depth == 32) return false;
+                resume[depth++] = quote;
+                quote = 0;
+                p++;
+            }
+        } else if (c == '}') {
+            if (!depth) return true;
+            quote = resume[--depth];
+        } else if (c == '{') {
+            if (depth == 32) return false;
+            resume[depth++] = 0;
+        } else if (c == '/' && s[p] == '/') {
+            while (p < end && s[p] != '\n') p++;
+        } else if (c == '/' && s[p] == '*') {
+            p++;
+            if (!skip_block_comment(s, p, end)) return false;
+        } else if (c == '\'' || c == '"' || c == '`') quote = c;
+        else if (c == 'r' && (s[p] == '\'' || s[p] == '"')) {
+            uint raw = s[p++];
+            while (p < end && s[p] != raw) p++;
+            if (p == end) return false;
+            p++;
+        } else if (letter(c)) {
+            while (letter(s[p]) || digit(s[p])) p++;
+        }
+    }
+    return false;
+}
+
 // A file of n bytes occupies at most n tokens. The host reserves four
 // additional slots for EOF and lookahead, so files can be lexed independently.
 GPU bool tokenize(Input b, uint begin, uint end) {
@@ -62,13 +115,7 @@ GPU bool tokenize(Input b, uint begin, uint end) {
         }
         if (c == '/' && s[p] == '*') {
             p++;
-            uint depth = 1;
-            while (p < end && depth) {
-                if (s[p] == '/' && s[p+1] == '*') { depth++; p += 2; }
-                else if (s[p] == '*' && s[p+1] == '/') { depth--; p += 2; }
-                else p++;
-            }
-            if (!depth) continue;
+            if (skip_block_comment(s, p, end)) continue;
             k = Bad;
         } else if (c == 'r' && (s[p] == '\'' || s[p] == '"')) {
             uint quote = s[p++];
@@ -101,6 +148,11 @@ GPU bool tokenize(Input b, uint begin, uint end) {
             }
         } else if (c == '\'' || c == '"' || c == '`') {
             while (p < end && s[p] != c) {
+                if (s[p] == '$' && c != '`' && s[p+1] == '{') {
+                    p += 2;
+                    if (!skip_interpolation(s, p, end)) { p = end; break; }
+                    continue;
+                }
                 if (s[p] == '\\' && p + 1 < end) p++;
                 p++;
             }

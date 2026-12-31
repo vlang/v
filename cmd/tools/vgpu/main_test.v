@@ -2038,6 +2038,40 @@ fn main() {
 	}
 }
 
+fn test_metal_interpolation_preserves_later_declarations() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_nested_quotes_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'forward')
+		// The quote in parser.v's trim call used to hide a later type declaration.
+		os.write_file(input, 'module main
+struct Parser {
+	translated_sizeof_shared &TranslatedSizeofShared = unsafe { nil }
+}
+\$if windows {
+	fn description(p string) string {
+		return \'string `\${p.trim(\'"\')}`\'
+	}
+	fn nested(s string) string {
+		return \'\${s + \'\${s.trim(r\'}\')}\' /* } /* \' */ */}\'
+	}
+} \$else {
+	struct TranslatedSizeofShared { value int }
+}
+fn main() {
+	p := Parser{translated_sizeof_shared: &TranslatedSizeofShared{value: 42}}
+	println(p.translated_sizeof_shared.value)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '42'
+	}
+}
+
 fn test_metal_unicode_runes() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_runes_${os.getpid()}')
