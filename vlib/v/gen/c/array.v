@@ -377,14 +377,39 @@ fn (mut g FlatGen) gen_array_equality_literal_arg(names []string, arg_idx int, a
 		return true
 	}
 	if arr := array_like_type(g.usable_expr_type(arg_id)) {
+		if g.gen_borrowed_scalar_array_literal(names, node, arr.elem_type) { return true }
 		g.gen_array_literal_value(node, arr.elem_type)
 		return true
 	}
 	if arr := array_like_type(g.parse_node_type(&node)) {
+		if g.gen_borrowed_scalar_array_literal(names, node, arr.elem_type) { return true }
 		g.gen_array_literal_value(node, arr.elem_type)
 		return true
 	}
 	return false
+}
+
+// gen_borrowed_scalar_array_literal writes an array literal of numbers, bools or enum values that
+// is an operand of `==`. The comparison only reads the length and the data, so the literal needs
+// no allocation, which nothing would free with -autofree.
+fn (mut g FlatGen) gen_borrowed_scalar_array_literal(names []string, node flat.Node, elem_type types.Type) bool {
+	if !g.tc.autofree_mode || '__v_array_eq_raw' !in names || g.ccompiler == 'cplusplus'
+		|| node.children_count == 0 {
+		return false
+	}
+	clean := types.unalias_type(elem_type)
+	if clean !is types.Primitive && clean !is types.Enum && clean !is types.Rune
+		&& clean !is types.Char && clean !is types.ISize && clean !is types.USize {
+		return false
+	}
+	count := node.children_count
+	g.write('((Array){.len = ${count}, .data = (${g.value_c_type(elem_type)}[${count}]){')
+	for i in 0 .. count {
+		if i > 0 { g.write(', ') }
+		g.gen_expr_with_expected_type(g.a.child(&node, i), elem_type)
+	}
+	g.write('}})')
+	return true
 }
 
 fn (mut g FlatGen) gen_array_literal_ptr_arg(node flat.Node, elem_type types.Type) {
