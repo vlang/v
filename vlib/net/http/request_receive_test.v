@@ -687,7 +687,7 @@ fn test_cookie_jar_store_and_retrieve() {
 	])
 	cs := j.cookies('https://example.com/path')
 	assert cs.len == 2
-	assert j.cookies_header('https://example.com/path') == 'a=1; b=2'
+	assert j.cookies_header('https://example.com/path') == 'b=2; a=1'
 }
 
 fn test_cookie_jar_domain_matching() {
@@ -992,6 +992,36 @@ fn test_cookie_jar_normalizes_one_trailing_hostname_dot() {
 		}
 		assert j.cookies_header('https://sub.example.com./') == 'domain=shared'
 	}
+}
+
+fn test_cookie_jar_orders_by_path_length_then_creation() {
+	mut j := new_cookie_jar()
+	j.set_cookies('https://example.com/', cookie_jar_response_cookies([
+		'theme=light; Path=/',
+		'theme=dark; Path=/admin',
+		'theme=mid; Path=/admin/panel',
+	]))
+	// RFC 6265 §5.4: longer paths first.
+	assert j.cookies_header('https://example.com/admin/panel') == 'theme=mid; theme=dark; theme=light'
+	// Cookies with paths of the same length keep their creation order.
+	mut same := new_cookie_jar()
+	same.set_cookies('https://example.com/', cookie_jar_response_cookies([
+		'a=1; Path=/x',
+		'b=2; Path=/x',
+	]))
+	assert same.cookies_header('https://example.com/x') == 'a=1; b=2'
+	same.set_cookies('https://example.com/', cookie_jar_response_cookies(['a=new; Path=/x']))
+	assert same.cookies_header('https://example.com/x') == 'a=new; b=2'
+	// A new value keeps the cookie's creation time, so it keeps its place.
+	j.set_cookies('https://example.com/', cookie_jar_response_cookies([
+		'theme=light; Path=/',
+	]))
+	assert j.cookies_header('https://example.com/admin/panel') == 'theme=mid; theme=dark; theme=light'
+	j.set_cookies('https://example.com/', cookie_jar_response_cookies([
+		'theme=dark; Path=/admin',
+	]))
+	assert j.cookies_header('https://example.com/admin/panel') == 'theme=mid; theme=dark; theme=light'
+	assert j.cookies_header('https://example.com/admin') == 'theme=dark; theme=light'
 }
 
 // A field value can not contain CR, LF or NUL (RFC 9110 section 5.5): written

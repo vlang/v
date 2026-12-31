@@ -366,7 +366,8 @@ addresses require an exact match. Domains are compared without case distinctions
 dot, and equivalent name/domain/path entries replace or delete each other. The jar does not
 check a public suffix list.
 
-Path matching uses the escaped URL path. Missing, empty, or relative `Path` attributes use
+Path matching uses the escaped URL path. Matching cookies are ordered by path length, longest
+first, then by creation order. Missing, empty, or relative `Path` attributes use
 the response URL's directory. `Max-Age` takes precedence over `Expires`, expired cookies are
 excluded, and `Secure` cookies are returned only for HTTPS. Header generation validates names
 and sanitizes and quotes values using the same rules as `Request.cookie_header_value()`.

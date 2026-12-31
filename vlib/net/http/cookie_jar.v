@@ -142,11 +142,20 @@ pub fn (mut j CookieJar) set_cookies(raw_url string, cookies []Cookie) {
 				&& it.domain == cookie.domain && it.path == cookie.path))
 			continue
 		}
-		// remove existing
-		j.cookies = j.cookies.filter(!(it.name == cookie.name
-			&& it.domain == cookie.domain && it.path == cookie.path))
-		// Secure controls transmission; cookies are filtered when read.
-		j.cookies << cookie
+		// Replace an existing cookie in place so it keeps its creation order (RFC 6265 §5.3).
+		mut replaced := false
+		for i in 0 .. j.cookies.len {
+			if j.cookies[i].name == cookie.name && j.cookies[i].domain == cookie.domain
+				&& j.cookies[i].path == cookie.path {
+				j.cookies[i] = cookie
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			// Secure controls transmission; cookies are filtered when read.
+			j.cookies << cookie
+		}
 	}
 	// drop expired
 	j.cookies = j.cookies.filter(!(!it.expires.is_zero() && it.expires < now))
@@ -182,6 +191,14 @@ pub fn (j CookieJar) cookies(raw_url string) []Cookie {
 		}
 		out << c
 	}
+	// RFC 6265 §5.4: longer paths first, then earlier creation order (the stable sort
+	// keeps jar order, since replacement happens in place).
+	out.sort_with_compare(fn (a &Cookie, b &Cookie) int {
+		if a.path.len != b.path.len {
+			return b.path.len - a.path.len
+		}
+		return 0
+	})
 	return out
 }
 
