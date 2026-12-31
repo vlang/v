@@ -11,21 +11,22 @@ GPU_NOINLINE void order_startup(Input b, uint count, GLOBAL uint *order) {
     GLOBAL uint *ids = order + count;
     GLOBAL uint *seen = ids + count;
     GLOBAL uint *work = seen + n;
-    GLOBAL uchar *deps = (GLOBAL uchar *)(work + n);
+    GLOBAL uint *deps = work + n;
+    uint stride = (count + 31) / 32;
     for (uint i = 0; i < n; i++) {
         seen[i] = 0;
         if (b.functions[i].kind == StartupDecl || b.functions[i].kind == ModuleInit)
             ids[b.functions[i].second] = i;
     }
     for (uint root = 0; root < count; root++) {
-        GLOBAL uchar *row = deps + root*count;
-        for (uint j = 0; j < count; j++) row[j] = 0;
+        GLOBAL uint *row = deps + root*stride;
+        for (uint j = 0; j < stride; j++) row[j] = 0;
         // All storage is ready before any module init runs. An imported
         // module's init must precede that of the importing module.
         Function entry = b.functions[ids[root]];
         if (entry.kind == ModuleInit) {
             // Traverse files even in modules without an init function.
-            GLOBAL uchar *reachable = deps + count*count;
+            GLOBAL uchar *reachable = (GLOBAL uchar *)(deps + count*stride);
             uint files = b.state->file_count;
             for (uint k = 0; k < files; k++)
                 reachable[k] = file_module(b, k) == file_module(b, entry.file);
@@ -35,24 +36,23 @@ GPU_NOINLINE void order_startup(Input b, uint count, GLOBAL uint *order) {
                 for (uint k = 0; k < files; k++) {
                     if (reachable[k] != 1) continue;
                     reachable[k] = 2;
-                    uint i = b.files[k];
-                    if (has_globals(b, i)) i += 4;
-                    if (word(b, i, "module")) i += 2;
+                    uint i = imports_begin(b, k);
                     while (word(b, i, "import")) {
-                        uint mod = imported_module(b, i+1);
+                        uint mod = import_info(b, i)[ImportModule];
                         for (uint m = 0; m < files; m++) {
                             if (!reachable[m] && file_module(b, m) == mod) {
                                 reachable[m] = 1;
                                 changed = true;
                             }
                         }
-                        i = import_qualifier(b, import_end(b, i+1)) + 1;
+                        i = import_info(b, i)[ImportNext];
                     }
                 }
             }
             for (uint j = 0; j < count; j++) {
                 Function dep = b.functions[ids[j]];
-                row[j] = dep.kind == StartupDecl || (j != root && reachable[dep.file]);
+                if (dep.kind == StartupDecl || (j != root && reachable[dep.file]))
+                    row[j/32] |= 1u << (j%32);
             }
             continue;
         }
@@ -70,26 +70,40 @@ GPU_NOINLINE void order_startup(Input b, uint count, GLOBAL uint *order) {
                 uint id = v - Call;
                 if (id >= n || seen[id] == root+1) continue;
                 seen[id] = root+1;
-                if (b.functions[id].kind == StartupDecl) row[b.functions[id].second] = 1;
-                else if (!b.functions[id].external) work[top++] = id;
+                if (b.functions[id].kind == StartupDecl) {
+                    uint slot = b.functions[id].second;
+                    row[slot/32] |= 1u << (slot%32);
+                } else if (!b.functions[id].external) work[top++] = id;
             }
         }
     }
-    // Preserve declaration order among initializers ready in the same round.
-    for (uint j = 0; j < count; j++) work[j] = 0;
+    // Reuse the traversal scratch as a bitset of completed slots. Publish
+    // each round together to retain declaration order among ready entries.
+    for (uint j = 0; j < stride; j++) seen[j] = 0;
+    // Resume each row at its first unresolved word. Earlier words remain
+    // satisfied, even for a long chain that releases one slot per round.
+    for (uint i = 0; i < count; i++) work[i] = 0;
     for (uint done = 0; done < count;) {
         uint before = done, pending = 0;
         for (uint i = 0; i < count; i++) {
-            if (work[i]) continue;
-            uint j = 0;
-            while (j < count && (!deps[i*count+j] || work[j] == 2)) j++;
-            if (j != count) { pending = i; continue; }
+            uint j = work[i];
+            if (j == stride) continue;
+            while (j < stride && !(deps[i*stride+j] & ~seen[j])) j++;
+            work[i] = j;
+            if (j != stride) { pending = i; continue; }
             order[done++] = ids[i];
-            work[i] = 1;
         }
         if (before == done) return fail(b, b.functions[ids[pending]].body, 20);
-        for (uint i = 0; i < count; i++) if (work[i]) work[i] = 2;
+        for (uint i = before; i < done; i++) {
+            uint slot = b.functions[order[i]].second;
+            seen[slot/32] |= 1u << (slot%32);
+        }
     }
+}
+
+// Restoring more than 255 slots needs an additional page-scaled add.
+GPU uint startup_words(uint count) {
+    return count ? 6 + 2*count + uint(count >= 256) : 0;
 }
 
 // The entry wrapper owns one zeroed value/state pair per call initializer.
@@ -97,9 +111,10 @@ GPU_NOINLINE void order_startup(Input b, uint count, GLOBAL uint *order) {
 GPU void write_startup(Input b, uint count) {
     GLOBAL uint *text = b.object + HeaderWords;
     uint n = b.state->count;
-    uint scratch = HeaderWords + 6 + 4*count + 2*n + (count*count+b.state->file_count+3)/4;
+    uint scratch = HeaderWords + startup_words(count) + 2*count + 2*n +
+                   count*((count+31)/32) + (b.state->file_count+3)/4;
     if (scratch > b.state->object_bytes / 4) return fail(b, 0, 11);
-    GLOBAL uint *order = text + 6 + 2*count;
+    GLOBAL uint *order = text + startup_words(count);
     order_startup(b, count, order);
     if (b.state->error) return;
     uint pc = 0;
@@ -112,7 +127,8 @@ GPU void write_startup(Input b, uint count) {
     }
     text[pc] = Call | (b.functions[b.state->entry].offset - pc);
     pc++;
-    text[pc++] = 0x910003ff | (count << 14); // add sp, sp, #16*count
+    if (count >= 256) text[pc++] = 0x914003ff | ((count >> 8) << 10); // add sp, sp, #pages, lsl #12
+    text[pc++] = 0x910003ff | ((count & 255) << 14); // remaining slots
     text[pc++] = 0xa8c17bfc; // ldp x28, x30, [sp], #16
     text[pc] = 0xd65f03c0;
 }
@@ -168,14 +184,14 @@ GPU void layout_macho(Input b) {
         string_bytes += 2;
         while (*name++) string_bytes++;
     }
-    uint words = initializers ? 6 + 2*initializers : 0;
+    uint words = startup_words(initializers);
     uint inputs = 0;
     for (uint i = 0; i < st.count; i++) {
         uint id = i == 0 ? st.entry : i == st.entry ? 0 : i;
         GLOBAL Function &f = b.functions[id];
         if (f.kind == LinkInput) { inputs++; continue; }
         if (f.external) {
-            if (f.external < BuiltinSymbols) continue;
+            if (f.external < BuiltinSymbols || f.kind == AtomicPointerOp) continue;
             Token name = b.tokens[f.name];
             string_bytes += (f.kind == PollRevents || f.kind == CachePublish) ? 6 :
                             f.kind == SignalBinding ? 8 : name.end - name.start + 2;
@@ -183,6 +199,7 @@ GPU void layout_macho(Input b) {
             continue;
         }
         if (f.error) {
+            if (f.error == NeedEmbed) return request_embed(b, f.pos);
             st.error = f.error;
             st.pos = f.pos;
             return;
@@ -253,7 +270,7 @@ GPU void layout_macho(Input b) {
     }
     for (uint i = 0; i < st.count; i++) {
         Function f = b.functions[i];
-        if (f.external < BuiltinSymbols) continue;
+        if (f.external < BuiltinSymbols || f.kind == AtomicPointerOp) continue;
         Token name = b.tokens[f.name];
         out[sym+4*f.external] = pos;
         out[sym+4*f.external+1] = 1; // N_UNDF | N_EXT
