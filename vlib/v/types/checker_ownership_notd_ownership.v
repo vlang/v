@@ -392,6 +392,9 @@ pub fn (mut tc TypeChecker) ownership_collect_fresh_errors(_ flat.NodeId) {}
 // ownership_finish_fresh_errors requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_finish_fresh_errors() {}
 
+// adopt_fresh_errors_from requires ownership analysis.
+pub fn (mut tc TypeChecker) adopt_fresh_errors_from(_ &TypeChecker) {}
+
 // ownership_fresh_errors_ready requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_fresh_errors_ready() bool {
 	return true
