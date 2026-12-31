@@ -9389,6 +9389,7 @@ compiler's own resolved build list. That is what lets it work without a build,
 but it also means a file that a build constraint excludes can still contribute an
 import edge. In practice that can only add a path to a chain, never remove a
 real one.
+Test files are read in the project, and left out in the modules it imports.
 
 ### Package commands
 
