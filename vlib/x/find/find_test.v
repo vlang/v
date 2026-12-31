@@ -444,6 +444,15 @@ fn test_ignore_class_stays_inside_a_path_segment() {
 	assert !rules.ignored('a/b', false)
 }
 
+fn test_ignore_doublestar_inside_a_segment_stays_within_one_component() {
+	rules := parse_ignore('/logs/**.log')
+	assert rules.ignored('logs/a.log', false)
+	assert !rules.ignored('logs/old/a.log', false)
+	all := parse_ignore('/logs/**')
+	assert all.ignored('logs/a.log', false)
+	assert all.ignored('logs/old/a.log', false)
+}
+
 fn test_walk_preserves_literal_backslashes() ! {
 	$if windows {
 		return

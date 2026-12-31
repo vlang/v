@@ -190,7 +190,8 @@ fn glob_match(pat []rune, txt []rune) bool {
 			}
 			c := pat[pi]
 			if c == `*` {
-				star_deep = pi + 1 < pat.len && pat[pi + 1] == `*`
+				// Only a `**` alone or as a whole component crosses `/`.
+				star_deep = pi + 2 == pat.len
 				if star_deep {
 					pi += 2
 				} else {
