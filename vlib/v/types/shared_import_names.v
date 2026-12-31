@@ -76,7 +76,11 @@ pub fn name_shared_imports_in_full(mut a flat.FlatAst) {
 			}
 			node := a.nodes[int(id)]
 			for i in 0 .. node.children_count {
-				roots << a.child(&node, i)
+				child_id := a.child(&node, i)
+				if node.kind == .index && i > 0 {
+					name_own_type_argument_in_full(mut a, child_id, own_name)
+				}
+				roots << child_id
 			}
 			typ := type_with_full_module_names(node.typ, names, own_name, mut known)
 			if typ != node.typ {
@@ -92,6 +96,29 @@ pub fn name_shared_imports_in_full(mut a flat.FlatAst) {
 				a.nodes[int(id)].set_call_type_args(full_args)
 			}
 		}
+	}
+}
+
+// name_own_type_argument_in_full makes `zone.State` in the brackets of `f[zone.State]()` a type with
+// the full path of the own module of the file.
+fn name_own_type_argument_in_full(mut a flat.FlatAst, id flat.NodeId, own_name map[string]string) {
+	if int(id) < 0 {
+		return
+	}
+	node := a.nodes[int(id)]
+	if node.kind != .selector || node.children_count != 1 || node.value.len == 0
+		|| !node.value[0].is_capital() {
+		return
+	}
+	base := a.child_node(&node, 0)
+	if base.kind != .ident {
+		return
+	}
+	module_name := own_name[base.value] or { return }
+	a.nodes[int(id)] = flat.Node{
+		kind:         .ident
+		source_value: flat.source_type_id('${module_name}.${node.value}')
+		pos:          node.pos
 	}
 }
 

@@ -706,3 +706,118 @@ fn main() {
 		}
 	}
 }
+
+// A file of `lib.app.zone` that does not import `lib.zone` means its own module by `zone`.
+fn test_a_file_without_the_import_can_name_its_own_module() ! {
+	directory := os.join_path(os.vtmp_dir(), 'own_name_without_import_${tempname.unique_token()}')
+	defer { os.rmdir_all(directory) or {} }
+	zone := 'module zone
+
+pub const limit = LIMIT
+pub const words = ["wLIMIT"]
+
+pub enum Level {
+	low  = LIMIT1
+	high = LIMIT2
+}
+
+pub struct Shared {
+pub:
+	n int = LIMIT
+}
+
+pub struct Box[T] {
+pub:
+	v T
+}
+
+pub fn Shared.make(n int) Shared {
+	return Shared{
+		n: n * LIMIT
+	}
+}
+'
+	for path, source in {
+		'v.mod':                    "Module { name: 'probe' }"
+		'main.v':                   'module main
+
+import lib.app.zone
+
+fn main() {
+	println(zone.all().join("|"))
+	println(zone.other())
+}
+'
+		'lib/zone/zone.v':          zone.replace('LIMIT', '5')
+		'lib/app/zone/zone.v':      zone.replace('LIMIT', '7')
+		'lib/app/zone/importing.v': 'module zone
+
+import lib.zone
+
+pub fn other() int {
+	return zone.limit
+}
+'
+		'lib/app/zone/plain.v':     "module zone
+
+pub interface Source {
+	get() !zone.Shared
+}
+
+pub type Any = zone.Shared | zone.Level | []zone.Shared | zone.Box[int]
+pub type Pick = fn (a zone.Shared, b ...zone.Level) ?zone.Shared
+
+pub struct Holder {
+	zone.Shared
+pub mut:
+	levels map[string][]zone.Level
+	box    zone.Box[zone.Shared]
+}
+
+pub fn (s Shared) get() !zone.Shared {
+	return s
+}
+
+fn name[T](_ T) string {
+	return T.name
+}
+
+fn text(value zone.Any) string {
+	return match value {
+		zone.Shared { 'shared\${value.n}' }
+		zone.Level { 'level\${int(value)}' }
+		[]zone.Shared { 'list\${value.len}' }
+		zone.Box[int] { 'box\${value.v}' }
+	}
+}
+
+fn pick(a zone.Shared, b ...zone.Level) ?zone.Shared {
+	return if b.len > 1 { a } else { none }
+}
+
+pub fn all() []string {
+	source := zone.Source(zone.Shared{})
+	picked := zone.Pick(zone.pick)
+	mut holder := zone.Holder{}
+	holder.levels['a'] << zone.Level.high
+	return [text(zone.Shared{}), text(zone.Level.low), text([zone.Shared.make(2)]),
+		text(zone.Box[int]{ v: 4 }), name(zone.Shared{}), name[zone.Shared](zone.Shared{}),
+		name[[]zone.Level]([]), (source.get() or { zone.Shared{ n: 1 } }).n.str(),
+		(source is zone.Shared).str(), (source as zone.Shared).n.str(),
+		(picked(zone.Shared{}, .low, .high) or { zone.Shared{ n: 1 } }).n.str(),
+		'\${holder.levels} \${holder.n} \${holder.box.v.n}', zone.words[0],
+		[zone.limit]zone.Shared{}.len.str()]
+}
+"
+	} {
+		file := os.join_path(directory, path.replace('/', os.path_separator))
+		os.mkdir_all(os.dir(file))!
+		os.write_file(file, source)!
+	}
+	result := os.exec([@VEXE, '-nocache', '-gc', 'none', 'run', os.join_path(directory, 'main.v')])
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space().split_into_lines() == [
+		"shared7|level71|list1|box4|lib.app.zone.Shared|lib.app.zone.Shared|[]lib.app.zone.Level|7|true|7|7|{'a': [high]} 7 7|w7|7",
+		'5',
+	], result.output
+}
