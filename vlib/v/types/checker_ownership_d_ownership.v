@@ -4164,6 +4164,14 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 		}
 		return
 	}
+	if tc.autofree_mode {
+		call_id := tc.ownership_unwrap_expr(source_id)
+		if tc.valid_node_id(call_id) && tc.a.node(call_id).kind == .call
+			&& tc.ownership_call_is_guard_value(call_id)
+			&& tc.ownership_mark_returned_argument(name, call_id, *tc.a.node(call_id), tc.ownership_call_name(call_id), pos) {
+			return
+		}
+	}
 	if tc.ownership_clone_manualfree_guard_element(source_id, typ) {
 		return
 	}
@@ -10730,7 +10738,22 @@ fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, e
 	if node.kind != .call {
 		return
 	}
-	info := tc.ownership_prescan_call_info(node, local_types) or { return }
+	info := tc.ownership_prescan_call_info(node, local_types) or {
+		if tc.autofree_mode {
+			if fn_type := tc.ownership_fn_value_type(&node, local_types) {
+				for param_idx in tc.ownership_fn_value_returns_params(fn_type) {
+					if param_idx + 1 >= node.children_count { continue }
+					arg_name := tc.ownership_expr_ident_name(tc.call_arg_value(tc.a.child(&node, param_idx + 1)))
+					pi := param_names.index(arg_name)
+					if arg_name != '' && pi >= 0 {
+						tc.ownership_add_fn_return_param(fn_name, pi)
+						tc.ownership_add_fn_return_param_slot(fn_name, pi, slot_idx)
+					}
+				}
+			}
+		}
+		return
+	}
 	for source in tc.ownership_interface_return_loans(info) {
 		if source.boxed_borrow {
 			tc.ownership_prescan_add_return_param_descendant_from_call_arg(fn_name, node, info,
@@ -23527,6 +23550,35 @@ fn (tc &TypeChecker) ownership_call_projection(id flat.NodeId) ?OwnershipCallPro
 	return none
 }
 
+// ownership_mark_returned_argument copies the result of the call `call_id` for `lhs_name` if the
+// function can return an argument, which its owner still frees.
+fn (mut tc TypeChecker) ownership_mark_returned_argument(lhs_name string, call_id flat.NodeId, node flat.Node, fn_name string, pos flat.NodeId) bool {
+	for param_idx in tc.ownership_state().ownership_fn_returns_param[fn_name] {
+		if tc.ownership_mark_from_return_param(lhs_name, call_id, node, fn_name, param_idx, pos) {
+			return true
+		}
+	}
+	// The result of a function value is only freed if it is unwrapped.
+	if call_id != tc.ownership_state().unwrapped_call_id
+		&& !tc.ownership_call_is_guard_value(call_id) {
+		return false
+	}
+	fn_type := tc.ownership_fn_value_type(&node, map[string]Type{}) or { return false }
+	for param_idx in tc.ownership_fn_value_returns_params(fn_type) {
+		if param_idx >= fn_type.params.len || param_idx + 1 >= node.children_count { continue }
+		arg_id := tc.call_arg_value(tc.a.child(&node, param_idx + 1))
+		// A string that is wrapped in a `?string` parameter stays a borrow.
+		if unalias_type(*fn_type.params[param_idx].typ) is OptionType
+			&& unalias_type(tc.resolve_type(arg_id)) is String {
+			continue
+		}
+		if tc.ownership_mark_from_return_param(lhs_name, call_id, node, fn_name, param_idx, pos) {
+			return true
+		}
+	}
+	return false
+}
+
 fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.NodeId, pos flat.NodeId) bool {
 	if !tc.valid_node_id(rhs_id) {
 		return false
@@ -23564,10 +23616,8 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 			tc.ownership_mark_owned(lhs_name, tc.resolve_type(call_id), pos)
 			return true
 		}
-		for param_idx in tc.ownership_state().ownership_fn_returns_param[fn_name] {
-			if tc.ownership_mark_from_return_param(lhs_name, call_id, node, fn_name, param_idx, pos) {
-				return true
-			}
+		if tc.ownership_mark_returned_argument(lhs_name, call_id, node, fn_name, pos) {
+			return true
 		}
 	}
 	if tc.ownership_interface_method_returns_owned(fn_name) {
@@ -23862,6 +23912,90 @@ fn (tc &TypeChecker) ownership_result_wraps_argument(return_type Type, arg_id fl
 		&& unalias_type(tc.resolve_type(arg_id)).source_type_id() != result.source_type_id()
 }
 
+// ownership_call_is_guard_value is true for the call in `if x := f() {`.
+fn (tc &TypeChecker) ownership_call_is_guard_value(call_id flat.NodeId) bool {
+	decl_id := tc.direct_parent_id(call_id)
+	if !tc.valid_node_id(decl_id) || tc.a.node(decl_id).kind != .decl_assign { return false }
+	if_id := tc.direct_parent_id(decl_id)
+	return tc.valid_node_id(if_id) && tc.a.node(if_id).kind == .if_expr
+		&& tc.a.child(tc.a.node(if_id), 0) == decl_id
+}
+
+// ownership_fn_value_type returns the type of the function value that the call `node` runs, or
+// none if the call names a function or a method.
+fn (tc &TypeChecker) ownership_fn_value_type(node &flat.Node, local_types map[string]Type) ?FnType {
+	if node.kind != .call || node.children_count == 0 { return none }
+	callee_id := tc.ownership_unwrap_expr(tc.a.child(node, 0))
+	callee := tc.a.node(callee_id)
+	if callee.kind == .ident {
+		if local := local_types[callee.value] {
+			typ := unalias_type(local)
+			return if typ is FnType { typ } else { none }
+		}
+	}
+	mut typ := unalias_type(tc.resolve_type(callee_id))
+	if callee.kind == .selector && typ !is FnType {
+		typ = unalias_type(tc.ownership_prescan_field_chain_type(callee_id, local_types) or {
+			return none
+		})
+	}
+	return if typ is FnType { typ } else { none }
+}
+
+// ownership_fn_value_returns_params returns the indexes of the arguments that a call of a function
+// value of the type `typ` can return. The value can be any function with this signature.
+fn (mut tc TypeChecker) ownership_fn_value_returns_params(typ FnType) []int {
+	if tc.ownership_return_record_calls {
+		// Another function with this signature can get its summary after this caller.
+		mut names := []string{}
+		for name, _ in tc.ownership_return_item_by_name {
+			if tc.ownership_fn_has_signature(name, typ) >= 0 { names << name }
+		}
+		for name in names { tc.ownership_record_return_dependency(name) }
+	}
+	mut params := []int{}
+	for name, returned in tc.ownership_state().ownership_fn_returns_param {
+		if returned.len == 0 { continue }
+		shift := tc.ownership_fn_has_signature(name, typ)
+		if shift < 0 { continue }
+		for param in returned {
+			if param >= shift && param - shift !in params { params << param - shift }
+		}
+	}
+	return params
+}
+
+// ownership_fn_has_signature returns -1 if a value of the type `typ` can't hold the function
+// `name`. Otherwise it returns 1 for a method, which has its receiver as an extra first
+// parameter, or 0.
+fn (tc &TypeChecker) ownership_fn_has_signature(name string, typ FnType) int {
+	mut params := []Type{}
+	mut result := Type(void_)
+	if _ := tc.ownership_fn_literal_node(name) {
+		literal_id := flat.NodeId(name.all_after_last('_').int())
+		literal_type := unalias_type(tc.resolve_type(literal_id))
+		if literal_type is FnType {
+			params = literal_type.params.map(*it.typ)
+			result = *literal_type.return_type
+		} else {
+			return -1
+		}
+	} else {
+		params = tc.fn_param_types[name] or { return -1 }
+		result = tc.fn_ret_types[name] or { return -1 }
+	}
+	shift := params.len - typ.params.len
+	if shift < 0 || shift > 1 || result.source_type_id() != typ.return_type.source_type_id() {
+		return -1
+	}
+	for i, param in typ.params {
+		if !param.is_mut && params[i + shift].source_type_id() != param.typ.source_type_id() {
+			return -1
+		}
+	}
+	return shift
+}
+
 fn (mut tc TypeChecker) ownership_mark_from_return_param(lhs_name string, call_id flat.NodeId, node flat.Node, fn_name string, param_idx int, pos flat.NodeId) bool {
 	if param_idx < 0 {
 		return false
@@ -23880,7 +24014,8 @@ fn (mut tc TypeChecker) ownership_mark_from_return_param(lhs_name string, call_i
 		return tc.ownership_mark_storage_from_expr(lhs_name, arg_id, tc.resolve_type(arg_id), pos)
 	}
 	if tc.autofree_mode && arg_name.len > 0 {
-		return_type := if call_id == tc.ownership_state().unwrapped_call_id {
+		return_type := if call_id == tc.ownership_state().unwrapped_call_id
+			|| tc.ownership_call_is_guard_value(call_id) {
 			sum_escape_success_type(tc.resolve_type(call_id))
 		} else {
 			tc.resolve_type(call_id)
