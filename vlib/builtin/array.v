@@ -201,6 +201,12 @@ fn (a &array) data_header() &ArrayDataHeader {
 	return unsafe { &ArrayDataHeader(base_data - array_data_header_size()) }
 }
 
+@[noalloc; nosuspend]
+fn C.atomic_load_byte(voidptr) u8
+
+@[noalloc; nosuspend]
+fn C.atomic_store_byte(voidptr, u8)
+
 @[inline]
 fn (a &array) buffer_has_slices() bool {
 	if a.flags.has(array_flag_retained_aligned_fixed) {
@@ -213,7 +219,7 @@ fn (a &array) buffer_has_slices() bool {
 	if header == unsafe { nil } {
 		return false
 	}
-	return unsafe { header.has_slices }
+	return unsafe { C.atomic_load_byte(voidptr(&header.has_slices)) != 0 }
 }
 
 @[inline]
@@ -226,11 +232,13 @@ fn (mut a array) mark_buffer_has_slices() {
 	// the now-dead `header != nil` test. Only store when the flag is not already
 	// set, to avoid dirtying the buffer's header cache line on every transient
 	// slice of the same buffer in a hot loop. See issue #27507.
+	// Access `has_slices` atomically because concurrent readers slicing a shared
+	// buffer may race on the first false-to-true transition. See issue #39508.
 	unsafe {
 		base_data := &u8(a.data) - u64(a.offset)
 		header := &ArrayDataHeader(base_data - array_data_header_size())
-		if !header.has_slices {
-			header.has_slices = true
+		if C.atomic_load_byte(voidptr(&header.has_slices)) == 0 {
+			C.atomic_store_byte(voidptr(&header.has_slices), 1)
 		}
 	}
 }
@@ -245,7 +253,7 @@ fn (a array) retain_fixed_array_buffer() {
 		return
 	}
 	unsafe {
-		header.has_slices = true
+		C.atomic_store_byte(voidptr(&header.has_slices), 1)
 		header.retained_fixed_views = true
 	}
 }
