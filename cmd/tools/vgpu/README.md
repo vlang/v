@@ -165,7 +165,8 @@ build defines. Use explicit input files when other build selectors are needed.
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
   Concatenate strings with `+`. The `.replace()` method accepts a one- or two-byte ASCII search
   literal and a single-byte ASCII replacement, as in `name.replace('__', '.')`.
-  A constant initializer can replace bytes in a local or imported string constant and append
+  A constant initializer can append literal suffixes to a local or imported string constant,
+  as in `shared_object_cache + '.shared'`. It can also replace bytes before appending
   literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.
 - Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
   `in` and `!in` for arrays of strings, integers or enums.
@@ -184,8 +185,14 @@ build defines. Use explicit input files when other build selectors are needed.
   sorted in place. Values can be integers, booleans, strings, enums, structs
   or dynamic arrays of these types. A map can also store channels of integers, booleans
   or strings, as in `map[u64]chan bool`. Read-only map arguments accept `&map[K]V`.
+  Single-level maps with these four key types can store arrays of struct references, as in
+  `map[u64][]&Entry`. Outside `unsafe`, use an `if` guard or an `or` fallback for these lookups.
   A struct field can store a read-only map reference with an `unsafe { nil }` default.
   Check it with `isnil(g.used_fns)` before indexing through `(*g.used_fns)[name]`.
+  Use `[]&map[string]bool{}` to collect read-only references to several maps. Inside
+  `unsafe`, `&t.used_fns` borrows the current map allocation from a mutable field.
+  Updating entries is visible through the reference. Replacing the field leaves existing
+  references pointing to the previous allocation.
   A single-level map with integer, boolean, string or `[]int` values can use an integer alias
   as its key, as in `map[flat.NodeId]string`. The key and value can use the same integer
   alias or different ones, as in `map[flat.NodeId]ValueID`. Lookup and iteration preserve
@@ -324,6 +331,9 @@ build defines. Use explicit input files when other build selectors are needed.
   such as `values [4096]types.Type` starts without an active variant. Initialize a local array
   with an expression such as `[2]types.Type{init: types.Type(types.Void{})}` outside `unsafe`.
   Indexed writes to mutable fixed array fields check bounds.
+- Fixed arrays of dynamic arrays of structs or sum types support 1 to 1024 rows, as in
+  `params [128][]types.Type`. Each row starts empty. Assign a whole row with
+  `cache.params[slot] = params` and read elements with `cache.params[slot][i]`.
 - Fixed arrays of references to sum types or structs support lengths from 1 to 4096.
   A field such as `values [512]&Type` starts with nil slots. Initialize local arrays
   with an expression such as `[2]&Type{init: &value}` or use `unsafe { [2]&Type{} }`
@@ -413,7 +423,7 @@ build defines. Use explicit input files when other build selectors are needed.
   A binary `-` method can return an integer or integer alias such as `time.Duration`.
   The compiler accepts `@[deprecated_after: '...']` and `@[json: '...']` metadata without
   emitting deprecation warnings or generating serialization code.
-- Optional integers (`?int`, `?i64`, `?u64`), strings, enums and sums such as `?types.Type`
+- Optional integers (`?int`, `?i64`, `?u32`, `?u64`), strings, enums and sums such as `?types.Type`
   support guards, comparison to `none` and single-expression `or` fallbacks.
   A present zero or empty string passes the guard. Unwrapping an optional integer alias
   such as `?ValueID` preserves the alias and its methods. Optional arrays of scalars, enums,
@@ -482,7 +492,15 @@ build defines. Use explicit input files when other build selectors are needed.
   Repeated declarations share a symbol when their signatures agree. In C declarations,
   `charptr` is equivalent to `&char`, and by-value `int` and `i32` use the same signed
   32-bit slot. If both result spellings occur, the shared declaration uses `i32`.
-  Pointer parameters such as `&int` and `&i32` remain distinct.
+  Pointer parameters such as `&int` and `&i32` remain distinct. If one compatible declaration
+  includes `@[noreturn]`, the shared declaration retains it.
+  The target recognizes the diagnostics server's `<errno.h>`, `<signal.h>`, `<sys/file.h>`,
+  `<sys/wait.h>` and `<unistd.h>` directives without reading the headers.
+- Darwin's `C.proc_pid_rusage` can write to a mutable local of the `V3RusageInfo` type in
+  `v.bench`. Use a literal or a same-module integer constant for flavor 0 or 4. The native
+  output starts with a 16-byte UUID followed by up to 35 unsigned 64-bit counters.
+  A successful call replaces the local and preserves counters beyond the requested prefix.
+  A failed call leaves the local unchanged.
 - Borrow a mutable `int` or `i32` local for a matching output parameter with `&n`.
   The pointer must stay within the lifetime of the local. The Darwin `os.wait4` wrapper
   uses an `if` expression to select a local `&i32` or a typed nil pointer. In an `unsafe`

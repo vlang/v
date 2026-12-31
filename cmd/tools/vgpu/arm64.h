@@ -1209,9 +1209,10 @@ GPU void end_fill(LOCAL Builder &c, uint type, uint loop) {
 }
 
 GPU_NOINLINE void zero_array(LOCAL Builder &c, uint type) {
-    if (fixed_records(type)) {
+    if (fixed_records(type) || fixed_rows(type)) {
         uint loop = begin_fill(c, type);
-        emit_call(c, record_id(element_type(type)));
+        if (fixed_rows(type)) make_array(c, 0);
+        else emit_call(c, record_id(element_type(type)));
         end_fill(c, type, loop);
         return;
     }
@@ -1918,6 +1919,62 @@ GPU_NOINLINE uint termios_call(LOCAL Builder &c, Operator call, uint slot) {
     return c.error;
 }
 
+// Only flavors 0 and 4 have a supported output layout. Materialize the
+// checked constant directly so the native write cannot exceed the scratch area.
+GPU_NOINLINE uint rusage_call(LOCAL Builder &c, Operator call) {
+    GLOBAL Token *t = c.b.tokens;
+    Function f = c.b.functions[call.target];
+    ulong flavor = 0;
+    if (call.kind != Invoke || lookup(c, c.i) >= 0 ||
+        !shift_literal(c.b, c.file, c.i, flavor) || (flavor != 0 && flavor != 4) ||
+        t[c.i+1].kind != ',' || t[c.i+2].kind != '&' || t[c.i+3].kind != Name ||
+        t[c.i+4].kind != ')') return 10;
+    int slot = lookup(c, c.i+3);
+    if (slot < 0 || c.types[slot] != Record + record_id(f.body)) return 10;
+    if (!c.writable[slot]) return 13;
+    pop_value(c, 0);
+    emit(c, 0x52800001 | (uint(flavor) << 5)); // mov w1, #flavor
+    emit(c, 0xd104c3ff); // sub sp, sp, #304 (16 + 35*8, rounded up)
+    emit(c, 0x910003e2); // mov x2, sp
+    // Flavor 0 leaves the later counters untouched.
+    if (!flavor) {
+        load_local(c, uint(slot), 3);
+        emit(c, 0x910043e4); // add x4, sp, #16
+        emit(c, 0xd2800465); // mov x5, #35
+        emit(c, 0xf8408c66); // ldr x6, [x3, #8]!
+        emit(c, 0xf8008486); // str x6, [x4], #8
+        emit(c, 0xf10004a5); // subs x5, x5, #1
+        emit(c, 0x54ffffa1); // b.ne copy
+    }
+    emit_call(c, call.target);
+    uint failed = c.pc;
+    emit(c, 0x35000000); // cbnz w0, failed
+    // A fresh record keeps earlier copies intact. Expand the inline UUID
+    // into V array slots, skipping the length at offset zero.
+    emit_call(c, record_id(f.body));
+    emit(c, 0xf9400003); // ldr x3, [x0]
+    emit(c, 0x910003e4); // mov x4, sp
+    emit(c, 0xd2800205); // mov x5, #16
+    emit(c, 0x38401486); // ldrb w6, [x4], #1
+    emit(c, 0xf8008c66); // str x6, [x3, #8]!
+    emit(c, 0xf10004a5); // subs x5, x5, #1
+    emit(c, 0x54ffffa1); // b.ne uuid
+    emit(c, 0xaa0003e3); // mov x3, x0
+    emit(c, 0xd2800465); // mov x5, #35
+    emit(c, 0xf8408486); // ldr x6, [x4], #8
+    emit(c, 0xf8008c66); // str x6, [x3, #8]!
+    emit(c, 0xf10004a5); // subs x5, x5, #1
+    emit(c, 0x54ffffa1); // b.ne counters
+    store_local(c, uint(slot));
+    emit(c, 0x52800000); // mov w0, #0
+    if (!c.error) c.b.code[failed] |= (c.pc - failed) << 5;
+    emit(c, 0x9104c3ff); // add sp, sp, #304
+    narrow_integer(c, I32);
+    c.type = f.result;
+    c.i += 5;
+    return c.error;
+}
+
 // Infer a literal width only where the enclosing operation consumes that type.
 // Comparisons use int so that an upper bound such as 256 stays representable.
 GPU_NOINLINE uint literal_context(LOCAL Builder &c, Operator op) {
@@ -1992,6 +2049,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         operand = false;
                         continue;
                     }
+                }
+                if (target.kind == ProcRusage && call.commas == 1) {
+                    uint err = rusage_call(c, call);
+                    if (err) return err;
+                    depth--;
+                    if (!depth && call_statement) return c.error;
+                    emit(c, Push);
+                    operand = false;
+                    continue;
                 }
                 if (target.kind == AtomicPointerOp && !call.commas) {
                     // &voidptr(&ch.field) addresses the slot, not its contents.
@@ -2181,7 +2247,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (k == '[') {
                 uint scalar = dimension_end(c.b, c.i);
-                if (scalar && t[scalar].kind == '[') scalar = dimension_end(c.b, scalar);
+                if (scalar && t[scalar].kind == '[')
+                    scalar = t[scalar+1].kind == ']' ? scalar+2 : dimension_end(c.b, scalar);
                 if (scalar && t[scalar].kind == '&') scalar++;
                 if (scalar && t[scalar].kind == Name && t[scalar+1].kind == '.') scalar += 2;
                 if (t[c.i+1].kind == ']' || (scalar && t[scalar].kind == Name && t[scalar+1].kind == '{')) {
@@ -2544,6 +2611,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint hint = underlying_integer(expected);
                 uint type = !depth && (hint == I8 || hint == I16 || hint == I32 || hint == Wide ||
                             (unsigned_type(hint) && !negative)) ? expected : Int;
+                if (!depth && expected == OptionalU32 && !negative) type = U32;
                 if (depth) {
                     Operator op = ops[depth-1];
                     if (op.kind == CastValue && !float_type(op.target) && op.target != Opaque && !sum_value(op.target) &&
@@ -2551,6 +2619,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         (!negative || signed_type(op.target) || op.target == U8))
                         type = op.target;
                     uint context = literal_context(c, op);
+                    if (!negative && (context == OptionalU32 ||
+                        (op.kind == CastValue && op.target == OptionalU32))) type = U32;
                     hint = underlying_integer(context);
                     if (hint == I8 || hint == I32 || hint == Wide || (hint == U8 && !negative) ||
                         ((hint == U16 || hint == U32) && !negative && op.kind == Instance)) type = context;
@@ -2891,16 +2961,21 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             uint offset = 0;
             if (depth && ops[depth-1].kind == FieldAddress) {
-                // Only a reference has stable backing storage. A value's
-                // next field assignment can replace its allocation.
-                if (!record_ref(c.type)) return 18;
                 uint type = field_type(c.b, c.type, c.i+1, offset, true);
-                if (!record_ref(type) || offset >= EmbeddedOffset) return 13;
+                // A link to the field slot needs a stable record. A read-only
+                // map reference retains the separate map allocation instead.
+                if (!map_type(type) && !record_ref(c.type)) return 18;
+                if ((!record_ref(type) && !map_type(type)) || offset >= EmbeddedOffset) return 13;
                 depth--;
                 pop_value(c, 0);
-                if (offset) emit(c, 0x91000000 | (offset << 13)); // add x0, x0, #field
+                if (map_type(type)) {
+                    emit(c, 0xf9400000 | (offset << 10));
+                    c.type = MapPointer + (type - MapBase);
+                } else {
+                    if (offset) emit(c, 0x91000000 | (offset << 13)); // add x0, x0, #field
+                    c.type = RecordLink + record_id(type);
+                }
                 emit(c, Push);
-                c.type = RecordLink + record_id(type);
                 c.i += 2;
                 continue;
             }
@@ -3291,7 +3366,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 // lazily, without inserting the missing key into the outer map.
                 if (depth == 1 && c.guard == 1 && t[c.i+1].kind == '{') {
                     c.guard = '['; // find_key leaves a nonzero slot in x1 on success
-                } else if (sum_type(c.type) || record_ref(c.type)) return 18;
+                } else if (sum_type(c.type) || record_ref(c.type) ||
+                           (!c.unsafe_depth && c.type >= ArrayUnit + Reference && c.type < MatrixBase)) return 18;
                 else if (c.type == Str || map_type(c.type) || c.type >= Record) {
                     uint found = c.pc;
                     emit(c, 0xb5000001); // cbnz x1, found
