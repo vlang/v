@@ -1426,7 +1426,69 @@ fn test_skill_status_reports_the_bundled_catalog() {
 	assert 'bundled_dir' in parsed, answer
 	assert 'project_dir' in parsed, answer
 	assert 'global_dir' in parsed, answer
+	assert 'out_of_date' in parsed, answer
+	assert 'project_out_of_date' in parsed, answer
+	assert 'global_out_of_date' in parsed, answer
 	assert (parsed['skills'] or { []json.Any{} }) is []json.Any, answer
+}
+
+fn test_skill_status_reports_out_of_date_global_skills() {
+	ws := probe_workspace()
+	catalog := skills.catalog(ws.vroot)
+	assert catalog.len > 0, 'expected bundled skills'
+	skill := catalog[0]
+
+	old_home := os.getenv_opt('HOME')
+	old_userprofile := os.getenv_opt('USERPROFILE')
+	fake_home := os.join_path(os.vtmp_dir(), 'v_vmcp_global_skills_${os.getpid()}')
+	os.rmdir_all(fake_home) or {}
+	os.mkdir_all(fake_home)!
+	os.setenv('HOME', fake_home, true)
+	os.setenv('USERPROFILE', fake_home, true)
+	defer {
+		if val := old_home {
+			os.setenv('HOME', val, true)
+		} else {
+			os.unsetenv('HOME')
+		}
+		if val := old_userprofile {
+			os.setenv('USERPROFILE', val, true)
+		} else {
+			os.unsetenv('USERPROFILE')
+		}
+		os.rmdir_all(fake_home) or {}
+	}
+
+	global_dir := skills.target_dir(.home_dir, '')
+	os.mkdir_all(global_dir)!
+	skills.install(skill, global_dir, skills.InstallOptions{})!
+	entry_path := os.join_path(global_dir, skill.name, skills.entry_file)
+	os.write_file(entry_path, os.read_file(entry_path)! + '\n<!-- modified -->\n')!
+
+	answer := skill_status(ws)
+	parsed := json.decode[map[string]json.Any](answer) or {
+		panic('the skill status did not render: ' + answer)
+	}
+	out_of_date := parsed['out_of_date']!.as_array().map(it.str())
+	project_out_of_date := parsed['project_out_of_date']!.as_array().map(it.str())
+	global_out_of_date := parsed['global_out_of_date']!.as_array().map(it.str())
+	assert skill.name in out_of_date, answer
+	assert skill.name in global_out_of_date, answer
+	assert skill.name !in project_out_of_date, answer
+
+	mut found := false
+	for item in parsed['skills']!.as_array() {
+		entry := item.as_map()
+		if entry['name']!.str() != skill.name {
+			continue
+		}
+		found = true
+		assert entry['in_global']!.bool(), answer
+		assert entry['out_of_date']!.bool(), answer
+		assert entry['global_out_of_date']!.bool(), answer
+		assert !entry['project_out_of_date']!.bool(), answer
+	}
+	assert found, 'skill ${skill.name} not found in status: ${answer}'
 }
 
 // replace_all substitutes every occurrence, which is what reading a rendered tab

@@ -112,7 +112,14 @@ fn tool_skills(ws &Workspace, _ string) string {
 fn skill_status(ws &Workspace) string {
 	project_dir := skills.target_dir(.project_root, ws.project_root)
 	global_dir := skills.target_dir(.home_dir, '')
-	stale := skills.out_of_date(ws.vroot, project_dir)
+	project_stale := skills.out_of_date(ws.vroot, project_dir)
+	global_stale := skills.out_of_date(ws.vroot, global_dir)
+	mut stale := project_stale.clone()
+	for name in global_stale {
+		if name !in stale {
+			stale << name
+		}
+	}
 	mut w := astjson.Writer{}
 	w.begin_object()
 	w.key('bundled_dir')
@@ -126,10 +133,12 @@ fn skill_status(ws &Workspace) string {
 	w.key('global_dir_exists')
 	w.boolean(os.is_dir(global_dir))
 	w.key_raw('out_of_date', string_array(stale))
+	w.key_raw('project_out_of_date', string_array(project_stale))
+	w.key_raw('global_out_of_date', string_array(global_stale))
 	w.key('skills')
 	w.begin_array()
 	for skill in skills.catalog(ws.vroot) {
-		w.array_raw(skill_summary_json(skill, project_dir, global_dir, stale))
+		w.array_raw(skill_summary_json(skill, project_dir, global_dir, project_stale, global_stale))
 	}
 	w.end_array()
 	w.end_object()
@@ -138,7 +147,9 @@ fn skill_status(ws &Workspace) string {
 
 // skill_summary_json renders one bundled skill and where it is installed.
 fn skill_summary_json(skill skills.Skill, project_dir string, global_dir string,
-	stale []string) string {
+	project_stale []string, global_stale []string) string {
+	in_project_stale := skill.name in project_stale
+	in_global_stale := skill.name in global_stale
 	mut w := astjson.Writer{}
 	w.begin_object()
 	w.key('name')
@@ -151,7 +162,11 @@ fn skill_summary_json(skill skills.Skill, project_dir string, global_dir string,
 	w.key('in_global')
 	w.boolean(os.is_dir(os.join_path_single(global_dir, skill.name)))
 	w.key('out_of_date')
-	w.boolean(skill.name in stale)
+	w.boolean(in_project_stale || in_global_stale)
+	w.key('project_out_of_date')
+	w.boolean(in_project_stale)
+	w.key('global_out_of_date')
+	w.boolean(in_global_stale)
 	w.end_object()
 	return w.str()
 }
