@@ -6173,6 +6173,60 @@ fn main() {
 	}
 }
 
+fn test_metal_fastc_i64_memo_keys() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_fastc_memo_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'memo')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'fastc', 'fastc.v'))!
+		header := 'module main\n' + source_block(src, 'struct FastcRenderedExpression {')! +
+			source_block(src, 'struct FastcComparisonMemoEntry {')! +
+			source_block(src, 'struct FastcTypeMemoEntry {')!
+		os.write_file(input, header + "
+struct Hits[K, V] {
+mut:
+	items map[K]V
+}
+struct Memo {
+mut:
+	comparison_memo map[i64]FastcComparisonMemoEntry
+	type_memo map[i64]FastcTypeMemoEntry
+}
+fn main() {
+	mut m := Memo{}
+	low := i64(-1)
+	high := i64(4294967295)
+	m.type_memo[low] = FastcTypeMemoEntry{typ: 3}
+	m.type_memo[high] = FastcTypeMemoEntry{typ: 7}
+	for key, entry in m.type_memo {
+		println(key)
+		println(entry.typ)
+	}
+	m.comparison_memo[low] = FastcComparisonMemoEntry{
+		result: FastcRenderedExpression{source: 'a == b'}
+	}
+	if entry := m.comparison_memo[low] { println(entry.result.source) }
+	println(high in m.comparison_memo)
+	mut hits := Hits[i64, int]{items: map[i64]int{}}
+	hits.items[low] = 9
+	println(hits.items[low])
+	println(hits.items[high] or { -2 })
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '-1\n3\n4294967295\n7\na == b\nfalse\n9\n-2'
+		for invalid in ['m[u64(1)] = FastcTypeMemoEntry{}', 'm[i64(1)] = FastcComparisonMemoEntry{}'] {
+			os.write_file(input, header + '\nfn main() { mut m := map[i64]FastcTypeMemoEntry{}\n${invalid}\n}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_ssa_builder_maps() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_builder_maps_${os.getpid()}')
