@@ -252,8 +252,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   even when the stored value is zero. A loop like `for key, value in items { ... }` visits
   entries in insertion order. Updating an existing key preserves its position.
 - Literal constants and arithmetic on numeric constants, including forward references
-  and imported constants. For `<<` in an integer constant, use a literal count or a
-  same-module integer literal constant.
+  and imported constants. Integer constants can use `sizeof(int)` and other supported
+  scalar sizes. A shift count can be a literal, a same-module integer literal constant
+  or a numeric cast of a local enum member, as in `u64(1) << u8(NodeKind.struct_init)`.
   Constant arrays accept integer expressions starting with a literal or local integer
   constant, `f64`, rune or string literals and local or imported string constants.
   A newline can separate elements starting with an integer or name, as in the UTF-8
@@ -262,6 +263,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   default in constants and other expressions, including casts and arithmetic.
   Fixed arrays of rune literals use integer elements. An initial numeric cast sets the element
   type, as in `[u8(65), 66]!` for bytes or `[f64(0.5), 0.05]!` for doubles.
+  Dynamic literal arrays can also start with a numeric cast such as `f64(1e+00)`.
+  Fixed arrays of struct literals accept comma-separated entries of the same type.
   A constant array starting with a struct literal, function call, enum member or
   imported constant takes its element type from the first value and runs once during startup.
   A string literal can initialize a byte array, as in `const digits = '0123456789'.bytes()`.
@@ -273,6 +276,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   A constant may call a local or imported function returning one ordinary value.
   Arguments can be string literals, array literals or calls with no arguments, as in
   `make_key('builtin', 'map.set')`, `mask([flat.id_a, flat.id_b])` or `name_set(util.names())`.
+  Calls also accept an integer literal or a local or imported constant as the sole argument.
+  A call with multiple arguments can start with a named constant and use a shorthand
+  enum value, as in `build_fixed_huff_tree(fixed_litlen_lens, .litlen)`.
   A string result can be compared with a string literal using `==` or `!=`.
   The generated entry point evaluates these calls once before `main`, ordering dependencies
   through direct calls. The dependency check includes calls in conditional branches.
@@ -331,7 +337,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   share a limit of 2048 startup slots. A constant initialized with a local struct literal
   uses one slot. It can supply named fields, as in `const small = Primitive{size: 8}`, or
   use the defaults, as in `const empty_node_value = Node{}`. The struct can be declared
-  later in the module. A second constant such as `const empty_node_ptr = &empty_node_value`
+  later in the module. Another constant can refer to that struct value by name.
+  A second constant such as `const empty_node_ptr = &empty_node_value`
   can reference that storage without another slot. A field of type `&Node` can use the
   pointer constant as its default in the same module. A constant initialized directly with
   `&Node{}` creates one shared instance and uses one startup slot.
@@ -395,6 +402,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Writing a narrower member preserves the other bytes. Use `unsafe` to read union fields.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
+  For structs without embedded fields, a positional literal such as `Point{1, 2}` must
+  supply every field in declaration order. Do not mix named and positional fields.
   A direct alias of a local or imported struct, such as
   `type FastcCodesignShim = machosign.CodesignShim`, shares the struct's fields and defaults.
   Use explicit conversions in either direction. Each type can define its own methods.
@@ -550,6 +559,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   includes `@[noreturn]`, the shared declaration retains it.
   The target recognizes the diagnostics server's `<errno.h>`, `<signal.h>`, `<sys/file.h>`,
   `<sys/wait.h>` and `<unistd.h>` directives without reading the headers.
+  It also accepts the Darwin random source's `<sys/random.h>` directive.
   The evaluator can use `<stdio.h>` with Darwin's `C.SEEK_SET`, `C.SEEK_CUR` and `C.SEEK_END`.
   Its file operations also recognize `C.EBADF`, `C.EIO`, `C.EAGAIN` and `C.ENOMEM`.
 - Darwin's `C.proc_pid_rusage` can write to a mutable local of the `V3RusageInfo` type in
@@ -597,8 +607,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `C.v_cmdexec_poll_revents`. The cmdexec binding also accepts the evaluator's `@VEXEROOT`
   prefix. Both spellings keep the separate `cmdexec_wait.o` link dependency.
   The target defines `C.POLLIN`, `C.POLLERR`,
-  `C.POLLHUP` and `C.POLLNVAL`, plus `C.O_CREAT`, `C.O_RDONLY`, `C.O_RDWR`, `C.LOCK_EX`
-  and `C.LOCK_NB`. The compiler never opens or preprocesses C headers.
+  `C.POLLHUP`, `C.POLLNVAL`, `C.LOCK_EX` and `C.LOCK_NB`.
+  Darwin open flags include `C.O_CREAT`, `C.O_RDONLY`, `C.O_WRONLY`, `C.O_RDWR`, `C.O_EXCL`,
+  `C.O_NOCTTY`, `C.O_TRUNC`, `C.O_APPEND`, `C.O_NONBLOCK` and `C.O_SYNC`.
+  The compiler never opens or preprocesses C headers.
 
 For the file lock helper, build the adapter from the repository root before linking.
 

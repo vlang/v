@@ -1538,13 +1538,22 @@ GPU uint factory_end(Input b, uint i) {
 
 // Keep numeric casts in the constant evaluator. Globals only allow local calls
 // with no arguments here.
-GPU bool startup_call(Input b, uint i, bool storage) {
+GPU bool startup_call(Input b, uint i, bool storage, uint file) {
     GLOBAL Token *t = b.tokens;
     if (t[i].kind != Name) return false;
+    uint name = i;
     if (!storage && t[i+1].kind == '.' && t[i+2].kind == Name) i += 2;
     if (t[i+1].kind != '(') return false;
+    if (!storage && (t[i+2].kind == Name || t[i+2].kind == Number) &&
+        (t[i+3].kind == ')' || (t[i+3].kind == '.' && t[i+4].kind == Name && t[i+5].kind == ')')) &&
+        !numeric_type(b, i) && !word(b, i, "sizeof")) {
+        // Type names are already reserved, but the callee may be declared later.
+        uint id = named_decl(b, name, file);
+        return id == ~0u || b.functions[id].kind == Plain;
+    }
     return t[i+2].kind == ')' || (!storage &&
-           (t[i+2].kind == StringLit || t[i+2].kind == '[' || factory_end(b, i+2)));
+           (t[i+2].kind == StringLit || t[i+2].kind == '[' ||
+            (t[i+2].kind == Name && t[i+3].kind == ',') || factory_end(b, i+2)));
 }
 
 GPU bool required_field(Input b, uint i) {
@@ -1770,6 +1779,8 @@ GPU_NOINLINE bool rusage_layout(Input b, uint ref) {
 // ARM64 unsigned-offset loads and stores have a 12-bit slot index.
 // Keep both markers outside the preceding range of field indices.
 enum { MaxFields = 4096, EmbeddedOffset = MaxFields, UnionOffset = 2 * MaxFields, RequiredFieldBits = 64 };
+// Positional literals index fields by ordinal instead of a name token.
+enum { PositionalField = 1u << 31 };
 GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offset, bool writing) {
     uint i = f.body;
     bool writable = false;
@@ -1779,7 +1790,8 @@ GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offse
         if (offset || !(f.attributes & EmbedsRecord)) i++;
         uint value = record_field_type(b, f, i);
         i = after_field(b, field_default(b, i, value));
-        if (same(b, key, name)) return writing && !writable ? Void : value;
+        if (name & PositionalField ? (name & ~PositionalField) == offset : same(b, key, name))
+            return writing && !writable ? Void : value;
     }
     return Void;
 }
@@ -2119,8 +2131,15 @@ GPU_NOINLINE uint darwin_constant(Input b, uint i) {
     if (word(b, i, "EACCES")) return 13;
     if (word(b, i, "EEXIST")) return 17;
     if (word(b, i, "O_RDONLY")) return 0;
+    if (word(b, i, "O_WRONLY")) return 1;
     if (word(b, i, "O_RDWR")) return 2;
+    if (word(b, i, "O_NONBLOCK")) return 4;
+    if (word(b, i, "O_APPEND")) return 8;
+    if (word(b, i, "O_SYNC")) return 128;
     if (word(b, i, "O_CREAT")) return 512;
+    if (word(b, i, "O_TRUNC")) return 1024;
+    if (word(b, i, "O_EXCL")) return 2048;
+    if (word(b, i, "O_NOCTTY")) return 131072;
     if (word(b, i, "LOCK_EX")) return 2;
     if (word(b, i, "LOCK_NB")) return 4;
     if (word(b, i, "ENOTDIR")) return 20;
@@ -2194,6 +2213,23 @@ GPU_NOINLINE void resolve_constants(Input b) {
                     type = Wide;
                     continue;
                 }
+                if (word(b, i, "sizeof") && b.tokens[i+1].kind == '(' &&
+                    b.tokens[i+2].kind == Name && b.tokens[i+3].kind == ')') {
+                    i += 3;
+                    continue;
+                }
+                // Leave member selection to the expression worker. The enclosing
+                // cast already fixes the result type of this operand.
+                if (i >= f.body+2 && b.tokens[i-1].kind == '(' && b.tokens[i+1].kind == '.' &&
+                    b.tokens[i+2].kind == Name && b.tokens[i+3].kind == ')' &&
+                    numeric_type(b, i-2)) {
+                    uint owner = i;
+                    uint id = named_decl(b, owner, f.file, true);
+                    if (id != ~0u && b.functions[id].kind == EnumDecl) {
+                        i += 2;
+                        continue;
+                    }
+                }
                 uint start = i, mod = file_module(b, f.file);
                 bool qualified = b.tokens[i+1].kind == '.';
                 if (qualified) {
@@ -2227,6 +2263,11 @@ GPU_NOINLINE void resolve_constants(Input b) {
                 }
                 if (sum_value(type)) {
                     if (!word(b, dep.name-1, "const")) return fail(b, i, 18);
+                    continue;
+                }
+                if (start == f.body && i+1 == f.end && dep.result >= Record &&
+                    dep.result < Reference && word(b, dep.name-1, "const")) {
+                    type = dep.result;
                     continue;
                 }
                 if (!signed_type(dep.result) && !unsigned_type(dep.result) && !float_type(dep.result))
@@ -2951,7 +2992,7 @@ GPU void index_program(Input b) {
             }
             if (t[i].kind == '#' && word(b, i+1, "include") && t[i+2].kind == '<' &&
                 word(b, i+3, "sys") && t[i+4].kind == '/' &&
-                (word(b, i+5, "mman") || word(b, i+5, "uio") ||
+                (word(b, i+5, "mman") || word(b, i+5, "random") || word(b, i+5, "uio") ||
                  word(b, i+5, "file") || word(b, i+5, "wait")) &&
                 t[i+6].kind == '.' && word(b, i+7, "h") && t[i+8].kind == '>') {
                 i += 9;
@@ -3453,12 +3494,16 @@ GPU void index_program(Input b) {
                             return fail(b, i, 3);
                         f.kind = StartupDecl;
                         i++;
-                    } else if (startup_call(b, i, storage)) {
+                    } else if (startup_call(b, i, storage, file)) {
                         f.kind = StartupDecl;
                         i += t[i+1].kind == '.' ? 4 : 2;
                         // The expression worker checks arity, visibility and types.
                         while (t[i].kind != ')') {
-                            if (t[i].kind == StringLit) i++;
+                            if (t[i].kind == StringLit || t[i].kind == Number || (t[i].kind == Name &&
+                                (t[i+1].kind == ',' || t[i+1].kind == ')'))) i++;
+                            else if (t[i].kind == Name && t[i+1].kind == '.' &&
+                                     t[i+2].kind == Name && t[i+3].kind != '(') i += 3;
+                            else if (t[i].kind == '.' && t[i+1].kind == Name) i += 2;
                             else if (t[i].kind == '[') {
                                 // Commas inside the literal belong to the array.
                                 uint err = template_group(b, i);
@@ -3535,17 +3580,21 @@ GPU void index_program(Input b) {
                             if (t[i].kind == ']') depth--;
                         }
                         if (t[i+1].kind == '!') {
-                            // A leading numeric cast fixes the width of a literal table.
-                            uint element = numeric_type(b, f.body+1);
-                            if (element != Int && !fixed_tag(element)) return fail(b, f.body+1, 18);
-                            uint count = 0, at = f.body+1;
-                            while (at < i) {
-                                if (++count > 4095) return fail(b, at, 11);
-                                uint end = numeric_end(b, at);
-                                if (!end || (end != i && t[end].kind != ',')) return fail(b, at, 18);
-                                at = end+1;
+                            uint start = f.body+1;
+                            if (t[start+1].kind == '.') start += 2;
+                            if (t[start+1].kind != '{') {
+                                // A leading numeric cast fixes the width of a literal table.
+                                uint element = numeric_type(b, f.body+1);
+                                if (element != Int && !fixed_tag(element)) return fail(b, f.body+1, 18);
+                                uint count = 0, at = f.body+1;
+                                while (at < i) {
+                                    if (++count > 4095) return fail(b, at, 11);
+                                    uint end = numeric_end(b, at);
+                                    if (!end || (end != i && t[end].kind != ',')) return fail(b, at, 18);
+                                    at = end+1;
+                                }
+                                f.result = FixedBase + fixed_tag(element) + count-1;
                             }
-                            f.result = FixedBase + fixed_tag(element) + count-1;
                             i++;
                         }
                     } else if (t[i].kind == '[') {
@@ -3884,8 +3933,9 @@ GPU uint startup_type(Input b, Function f, LOCAL uint &resolved, LOCAL uint &nam
     bool array = t[f.body].kind == '[';
     name = f.body + (array ? 1 : 0);
     uint mod = file_module(b, f.file);
-    if (array && t[name+1].kind == '(' && integer_type(b, name)) {
-        resolved = ArrayUnit + integer_type(b, name);
+    uint cast = array && t[name+1].kind == '(' ? numeric_type(b, name) : Void;
+    if (cast) {
+        resolved = ArrayUnit + cast;
         return 0;
     }
     bool external = t[name+1].kind == '.' && word(b, name, "C");
@@ -3900,6 +3950,26 @@ GPU uint startup_type(Input b, Function f, LOCAL uint &resolved, LOCAL uint &nam
     if (array && t[name+1].kind == '{') {
         if (target.kind != StructDecl) return 18;
         resolved = ArrayUnit + target.result;
+        if (t[f.end-1].kind == '!') {
+            // Count top-level struct literals, skipping nested initializers.
+            uint at = f.body+1, count = 0;
+            while (at < f.end-2) {
+                if (++count > 4095) return 11;
+                if (t[at].kind != Name) return 18;
+                at++;
+                if (t[at].kind == '.' && t[at+1].kind == Name) at += 2;
+                if (t[at].kind != '{') return 18;
+                uint depth = 1;
+                while (depth) {
+                    if (++at >= f.end-2) return 18;
+                    if (t[at].kind == '{') depth++;
+                    if (t[at].kind == '}') depth--;
+                }
+                at++;
+                if (at < f.end-2 && t[at++].kind != ',') return 18;
+            }
+            resolved = FixedRecordBase + ((count-1) << 16) + record_id(target.result);
+        }
         return 0;
     }
     if (array && t[name+1].kind != '(') {

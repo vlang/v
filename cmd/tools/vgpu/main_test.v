@@ -693,6 +693,144 @@ fn main() {
 	}
 }
 
+fn test_metal_compiler_constants() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_compiler_constants_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'constants')
+		flat := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'flat', 'flat.v'))!
+		start := flat.index('pub const source_value_kinds =') or { return error('missing mask') }
+		end := flat.index_after('\n\n', start) or { return error('missing end of mask') }
+		os.write_file(input, 'module main\n' + source_block(flat, 'pub enum NodeKind as u8 {')! +
+			flat[start..end] + '\nfn main() { println(source_value_kinds) }')!
+		build(input, program)!
+		mask := os.exec([program])
+		assert mask.exit_code == 0, mask.output
+		assert mask.output.trim_space() == '232022409216'
+		os.mkdir(os.join_path(dir, 'values'))!
+		os.write_file(os.join_path(dir, 'values', 'values.v'), 'module values
+pub const ieee = 42
+pub fn new(n int) int { return n + 1 }
+')!
+		os.write_file(input, 'module main
+import values
+struct Item { n int }
+const int_size = int(sizeof(int)) * 8
+const width = sizeof(u64)
+const zero = Item{n: 0}
+const alias = zero
+const one = item(1)
+const from_name = item(limit)
+const limit = 7
+const table = values.new(values.ieee)
+fn item(n int) Item { return Item{n: n} }
+fn main() {
+	println(int_size)
+	println(width)
+	println(alias.n)
+	println(one.n)
+	println(from_name.n)
+	println(table)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '64\n8\n0\n1\n7\n43'
+		for bad in ['u64(1) << u8(Kind.missing)', 'sizeof(Unknown)', 'identity(missing)'] {
+			os.write_file(input, 'enum Kind { first }
+fn identity(n int) int { return n }
+const value = ${bad}
+fn main() { println(value) }')!
+			build(input, program) or { continue }
+			assert false, 'unexpectedly accepted ${bad}'
+		}
+	}
+}
+
+fn test_metal_deflate_tables() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_levels_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'levels')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'compress', 'deflate',
+			'deflate_compress.v'))!
+		start := src.index('struct LevelConfig {') or { return error('missing LevelConfig') }
+		end := src.index_after(']!', start) or { return error('missing level table') }
+		os.write_file(input, 'module main\n' + src[start..end + 2] + '
+fn main() {
+	println(fixed_ll_tree)
+	println(fixed_d_tree)
+	println(level_configs.len)
+	first := level_configs[0]
+	last := level_configs[9]
+	println(first.lazy)
+	println(last.max_chain)
+	println(last.lazy)
+}
+enum CodeSet {
+	litlen
+	distance
+}
+const fixed_ll_tree = build_fixed_huff_tree(fixed_litlen_lens, .litlen)
+const fixed_d_tree = build_fixed_huff_tree(fixed_litlen_lens, .distance)
+const fixed_litlen_lens = fixed_litlen_lengths()
+fn fixed_litlen_lengths() []int { return [12, 34] }
+fn build_fixed_huff_tree(lengths []int, set CodeSet) int {
+	if set == .litlen { return lengths[0] }
+	return lengths[1]
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '12\n34\n10\nfalse\n4096\ntrue'
+		for bad in ['Pair{1}', 'Pair{1, true, 2}', 'Pair{1, enabled: true}', 'Pair{true, 1}',
+			'Pair{1, true}, Other{1, true}'] {
+			os.write_file(input, 'struct Pair { n int enabled bool }
+struct Other { n int enabled bool }
+const pairs = [${bad}]!
+fn main() { println(pairs.len) }')!
+			build(input, program) or { continue }
+			assert false, 'unexpectedly accepted ${bad}'
+		}
+	}
+}
+
+fn test_metal_darwin_open_flags_and_float_table() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_flags_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'flags')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'const_nix.c.v'))!
+		flags := src.split_into_lines().filter(it.starts_with('const o_'))
+		os.write_file(input, 'module main\n#include <sys/random.h>\n' + flags.join('\n') + '
+const pow10tab = [f64(1e+00), 1e+01, 1e+02]
+fn main() {
+	println(o_wronly)
+	println(o_excl)
+	println(o_noctty)
+	println(o_trunc)
+	println(o_append)
+	println(o_nonblock)
+	println(o_sync)
+	println(pow10tab.len)
+	println(pow10tab[2] == 100.0)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '1\n2048\n131072\n1024\n8\n4\n128\n3\ntrue'
+	}
+}
+
 fn test_metal_named_integer_tables() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_props_${os.getpid()}')
