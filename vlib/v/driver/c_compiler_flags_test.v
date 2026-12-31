@@ -1181,6 +1181,10 @@ fn test_v_windows_prod_needs_default_c_compiler_only_for_native_default_builds()
 	assert v_windows_prod_needs_default_c_compiler(base)
 	assert !v_windows_prod_needs_default_c_compiler(V3BundledTccProbeOptions{
 		...base
+		is_freestanding: true
+	})
+	assert !v_windows_prod_needs_default_c_compiler(V3BundledTccProbeOptions{
+		...base
 		is_prod: false
 	})
 	assert !v_windows_prod_needs_default_c_compiler(V3BundledTccProbeOptions{
@@ -2066,27 +2070,39 @@ fn test_v_fastc_default_linker_flags() {
 
 fn test_v_windows_executable_linker_flags() {
 	expected := ['-municode', '-Wl,--stack=33554432']
-	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .auto, false) == expected
-	assert v_windows_executable_linker_flags('windows', 'gcc', false, false, .auto, false) == expected
-	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .auto, true) == [
+	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .auto, false,
+		false) == expected
+	assert v_windows_executable_linker_flags('windows', 'gcc', false, false, .auto, false,
+		false) == expected
+	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .auto, true,
+		false) == [
 		'-municode',
 		'-mwindows',
 		'-Wl,--stack=33554432',
 	]
-	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .console, true) == [
+	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .console, true,
+		false) == [
 		'-municode',
 		'-mconsole',
 		'-Wl,--stack=33554432',
 	]
-	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .windows, false) == [
+	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .windows, false,
+		false) == [
 		'-municode',
 		'-mwindows',
 		'-Wl,--stack=33554432',
 	]
-	assert v_windows_executable_linker_flags('windows', 'msvc', false, false, .auto, true) == []
-	assert v_windows_executable_linker_flags('windows', 'tinyc', true, false, .auto, true) == []
-	assert v_windows_executable_linker_flags('windows', 'tinyc', false, true, .auto, true) == []
-	assert v_windows_executable_linker_flags('linux', 'tinyc', false, false, .auto, true) == []
+	assert v_windows_executable_linker_flags('windows', 'msvc', false, false, .auto, true,
+		false) == []
+	assert v_windows_executable_linker_flags('windows', 'tinyc', true, false, .auto, true,
+		false) == []
+	assert v_windows_executable_linker_flags('windows', 'tinyc', false, true, .auto, true,
+		false) == []
+	assert v_windows_executable_linker_flags('linux', 'tinyc', false, false, .auto, true,
+		false) == []
+	// A bare program brings its own entry and links no CRT startup.
+	assert v_windows_executable_linker_flags('windows', 'gcc', false, false, .auto, false,
+		true) == ['-Wl,--subsystem,console', '-Wl,--stack=33554432']
 	plan := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
 		target_os:       'windows'
 		c_compiler:      'tinyc'
@@ -2095,6 +2111,25 @@ fn test_v_windows_executable_linker_flags() {
 	assert '-municode' in plan.before_inputs
 	assert '-mwindows' in plan.before_inputs
 	assert '-Wl,--stack=33554432' in plan.before_inputs
+}
+
+fn test_windows_freestanding_entry_and_linker_flags() {
+	for arch in ['amd64', 'arm64', 'x86'] {
+		plan := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
+			target_os:       'windows'
+			target_arch:     arch
+			c_compiler:      'gcc'
+			is_freestanding: true
+			subsystem:       .windows
+		})
+		entry := if arch == 'x86' { '_v_windows_entry' } else { 'v_windows_entry' }
+		assert '-Wl,-e,${entry}' in plan.after_inputs
+		assert '-nostdlib' in plan.after_inputs
+		assert '-Wl,--subsystem,windows' in plan.before_inputs
+		assert '-municode' !in plan.before_inputs
+		assert '-Wl,--gc-sections' in plan.after_inputs
+		assert '-lgcc' !in plan.after_inputs
+	}
 }
 
 fn test_v_cgen_metadata_preserves_windows_gui_entry_point() {
