@@ -3862,6 +3862,10 @@ fn test_metal_type_variants_and_smart_casts() ! {
 		os.write_file(os.join_path(dir, 'types', 'types.v'), types + "
 pub const void_ = Void{}
 pub const string_ = String{}
+pub const empty_type = &builtin_void_type
+pub const same_type = &builtin_void_type
+const builtin_void_type = Type(void_)
+pub struct Context { pub: typ Type = builtin_void_type }
 
 pub fn width(s string) int {
 	return s.len
@@ -3888,6 +3892,7 @@ pub fn category(t Type) string {
 		os.write_file(os.join_path(dir, 'main.v'), 'module main\nimport types\n' + queries +
 			void_decl[0] + "
 struct DefaultText { typ types.Type = text_type }
+struct Prep { return_type &types.Type = types.empty_type }
 const text_type = types.Type(types.string_)
 const names = [types.width('abc'), types.width('x')]
 
@@ -3969,15 +3974,25 @@ fn main() {
 	println(first.typ is types.Void)
 	other := DefaultText{}
 	println(other.typ is types.String)
+	a := Prep{}
+	b := Prep{}
+	println(a.return_type == b.return_type)
+	println(a.return_type == types.same_type)
+	typ := *a.return_type
+	println(typ is types.Void)
+	ctx := types.Context{}
+	println(ctx.typ is types.Void)
 }
 ")!
 		program := os.join_path(dir, 'sums')
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '4\n42\n4\ntrue\n42\n3\nother\nonce\nleaf\n12\n5\nhigh\nvoid\n1\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue'
+		assert run.output.trim_space() == '4\n42\n4\ntrue\n42\n3\nother\nonce\nleaf\n12\n5\nhigh\nvoid\n1\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue'
 		for invalid in [
 			'struct Bad { value &types.Type = nil }',
+			'struct Bad { value &types.Type = types.builtin_void_type }',
+			'struct Bad { value &types.Type = types.void_ }',
 			'struct Bad { value types.Type = wrong }\nconst wrong = 1',
 			'struct Bad { value types.Type = wrong }\nconst wrong = types.Type(wrong)',
 		] {

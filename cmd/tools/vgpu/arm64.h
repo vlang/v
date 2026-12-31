@@ -4324,7 +4324,7 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             if (err) return err;
         } else if (next != c.i && type == Bool) {
             emit(c, word(c.b, c.i+1, "true") ? 0x52800020 : 0x52800000);
-        } else if (next != c.i && (signed_type(type) || unsigned_type(type) || record_ref(type) || sum_value(type)) &&
+        } else if (next != c.i && (signed_type(type) || unsigned_type(type) || record_ref(type) || sum_type(type)) &&
                    c.b.tokens[c.i+1].kind == Name && !word(c.b, c.i+1, "nil") && !nil_literal(c.b, c.i+1)) {
             uint name = c.i+1;
             bool qualified = next == name+3;
@@ -4335,8 +4335,9 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             uint id = c.b.object[slot]-1;
             Function value = c.b.functions[id];
             if (qualified && !is_exported(value)) return 9;
-            if (value.result != type || (value.kind != ConstantDecl &&
-                !(record_ref(type) && value.kind == StartupDecl && word(c.b, value.name-1, "const")))) return 18;
+            bool stored = (record_ref(type) || sum_value(type)) && value.kind == StartupDecl &&
+                          word(c.b, value.name-1, "const");
+            if (value.result != type || (value.kind != ConstantDecl && !stored)) return 18;
             emit_call(c, id);
         } else if (next != c.i && (signed_type(type) || unsigned_type(type))) {
             c.i++;
@@ -4472,7 +4473,7 @@ GPU void compile_body(Input b, uint id) {
             emit(c, 0xf9000781 | slot);
         }
         if (f.kind == ConstantDecl && b.tokens[f.body].kind == '&') {
-            // Struct constants already return a stable address to their backing storage.
+            // Struct and sum constants return the stable address of their startup storage.
             emit_call(c, f.reloc_start);
             c.i = f.end;
             c.type = f.result;

@@ -1200,6 +1200,8 @@ GPU uint field_default(Input b, uint i, uint type) {
     // Bare nil is restricted to .c.v files during indexing.
     if ((record_ref(type) || sum_ref(type) || type >= Opaque || type == CStr) && word(b, i, "nil")) return i+1;
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
+    if (sum_ref(type) && b.tokens[i].kind == Name)
+        return b.tokens[i+1].kind == '.' && b.tokens[i+2].kind == Name ? i+3 : i+1;
     if ((record_ref(type) || sum_value(type)) && b.tokens[i].kind == Name) return i+1;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if ((optional_payload(type) || type == ErrorValue) && word(b, i, "none")) return i+1;
@@ -2697,7 +2699,7 @@ GPU void index_program(Input b) {
                         f.second = uchar(initializers++);
                         i--; // common end handling consumes the last type token
                     } else if (!storage && t[i].kind == '&' && t[i+1].kind == Name && t[i+2].kind != '{') {
-                        // The referenced struct constant owns the startup slot.
+                        // The referenced constant owns the startup slot.
                         // Resolve its name after all declarations have been indexed.
                         address_constants = true;
                         i++;
@@ -3042,10 +3044,18 @@ GPU void index_program(Input b) {
                 if (slot == table_size(b) || !b.object[slot]) return fail(b, f.body+1, 9);
                 uint id = b.object[slot]-1;
                 Function value = b.functions[id];
-                if (value.kind != StartupDecl || !word(b, value.name-1, "const") ||
-                    value.result < Record || value.result >= Reference ||
-                    t[value.body+1].kind != '{') return fail(b, f.body+1, 18);
-                f.result = Reference + (value.result - Record);
+                if (!word(b, value.name-1, "const")) return fail(b, f.body+1, 18);
+                if (value.kind == ConstantDecl) {
+                    // A named sum conversion gets its final type in resolve_constants.
+                    uint name = value.body;
+                    uint type = plain_type(b, name, false, value.file);
+                    if (!sum_value(type) || t[name].kind != '(') return fail(b, f.body+1, 18);
+                    f.result = SumRef + sum_id(type);
+                } else {
+                    if (value.kind != StartupDecl || value.result < Record || value.result >= Reference ||
+                        t[value.body+1].kind != '{') return fail(b, f.body+1, 18);
+                    f.result = Reference + (value.result - Record);
+                }
                 f.reloc_start = id; // free until object layout
                 continue;
             }
@@ -3084,6 +3094,18 @@ GPU void index_program(Input b) {
     if (st.error) return;
     for (uint j = 0; j < st.count; j++) {
         GLOBAL Function &f = b.functions[j];
+        if (f.kind == ConstantDecl && sum_ref(f.result) && t[f.body].kind == '&') {
+            // Share the box across all references, even when the address
+            // precedes its target or multiple constants take that address.
+            GLOBAL Function &value = b.functions[f.reloc_start];
+            if (value.result != SumBase + sum_id(f.result)) return fail(b, f.body, 18);
+            if (value.kind == ConstantDecl) {
+                if (st.size == 255) return fail(b, f.body, 11);
+                value.kind = StartupDecl;
+                value.second = uchar(st.size++);
+            }
+            continue;
+        }
         if (f.kind != StartupDecl || f.result) continue;
         uint element = b.functions[b.code[f.base]].result;
         if (!element || element >= 32*ArrayUnit) return fail(b, f.body, 18);

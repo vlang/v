@@ -288,6 +288,9 @@ build defines. Use explicit input files when other build selectors are needed.
   In other files use `unsafe { nil }`. V fields can store `&string` and `&voidptr` as distinct
   pointer types. A sum type field can default to a constant of the same type declared in
   the same module, including a conversion such as `const empty = types.Type(types.void_)`.
+  A reference field such as `return_type &types.Type = types.empty_type` can use an exported
+  constant that takes the address of a named sum conversion. References to the same constant
+  share a single startup slot for its value.
   Integer fields accept local or imported constants of the same type as defaults,
   including aliases such as `expected_expr_node flat.NodeId = flat.empty_node`.
   Floating-point fields accept decimal literals, including negative values. Callback fields
