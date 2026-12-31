@@ -42,6 +42,32 @@ fn use_if(k int) {
 	}) == if k == 0 { 224 } else { 101 }
 }
 
+fn use_mixed(k int, fallback string) {
+	assert sum(if k == 0 {
+		item := new_item(2)
+		item.name
+	} else {
+		fallback
+	}) == if k == 0 { 220 } else { 204 }
+	assert sum(match k {
+		0 {
+			fallback
+		}
+		else {
+			item := new_item(2)
+			item.name
+		}
+	}) == if k == 0 { 204 } else { 220 }
+	assert fallback == 'ff'
+}
+
+fn check_mixed() {
+	fallback := 'f'.repeat(2)
+	use_mixed(0, fallback)
+	use_mixed(1, fallback)
+	assert fallback == 'ff'
+}
+
 fn use_match(k int) {
 	assert sum(match k {
 		0 {
@@ -176,6 +202,9 @@ fn main() {
 	use_if(0)
 	use_if(1)
 	eprintln('END if')
+	eprintln('BEGIN mixed')
+	check_mixed()
+	eprintln('END mixed')
 	eprintln('BEGIN match')
 	use_match(0)
 	use_match(1)
@@ -233,7 +262,7 @@ fn test_autofree_branch_local_value() {
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
 		for name in ['if', 'match', 'nested', 'compared', 'stored', 'returned', 'literal', 'guard',
-			'returned_literal'] {
+			'returned_literal', 'mixed'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len

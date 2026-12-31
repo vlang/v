@@ -18138,6 +18138,14 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 			continue
 		}
 		decl := tc.visible_mutation_fn_decl(call_name, '') or { return }
+		// A copied branch makes a temporary that the caller must drop. Give a
+		// borrowed string in a sibling branch the same independent lifetime.
+		if value_type is String && tc.a.node(value_id).kind in [.if_expr, .match_stmt]
+			&& tc.ownership_match_copies_value(value_id)
+			&& !tc.ownership_fresh_string_conditional(value_id) {
+			tc.ownership_autofree_copy_retained_value(value_id, none)
+			tc.ownership_autofree_copy_retained_projection(value_id)
+		}
 		if value_type is String && !info.has_receiver && info.name != ''
 			&& node.children_count == 2 && callee.kind == .ident
 			&& tc.ownership_frees_string_argument(decl.idx)
