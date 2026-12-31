@@ -3146,36 +3146,30 @@ pub fn (tc &TypeChecker) ownership_type_requires_destruction(typ Type) bool {
 	if tc.ownership == unsafe { nil } {
 		return false
 	}
-	name_id := typ.source_type_id()
-	cacheable := typ !is Unknown && tc.fn_context.generic_params.len == 0
-		&& !tc.type_text_has_generic_placeholder(name_id)
-	key := ownership_drop_requirement_type_key(typ, name_id)
-	if cacheable {
-		if cached := tc.ownership.destruction_requirements[tc.cur_module][key] {
-			return cached
-		}
-		if !isnil(tc.storage_query_probe) {
-			base := tc.storage_query_probe.read_base
-			if !isnil(base) && !isnil(base.ownership) {
-				if cached := base.ownership.destruction_requirements[tc.cur_module][key] {
-					return cached
-				}
-			}
-		}
-	}
-	mut result := false
 	match typ {
-		String, Array, Map, Interface, ResultType, SumType { result = true }
-		OptionType, Alias, ArrayFixed, Struct {
-			mut seen := map[u32]bool{}
-			result = tc.ownership_type_requires_destruction_inner(typ, 0, mut seen)
-		}
-		else { result = false }
+		String, Array, Map, Interface, ResultType, SumType { return true }
+		OptionType, Alias, ArrayFixed, Struct {}
+		else { return false }
 	}
-	if cacheable {
-		mut st := tc.ownership
-		st.destruction_requirements[tc.cur_module][key] = result
+	// Lowering can allocate in a temporary arena. Only cache during a checked body.
+	if tc.ownership.frames.len == 0 || tc.ownership_checks_suppressed()
+		|| !isnil(tc.storage_query_probe) || tc.fn_context.generic_params.len > 0 {
+		mut seen := map[u32]bool{}
+		return tc.ownership_type_requires_destruction_inner(typ, 0, mut seen)
 	}
+	name_id := typ.source_type_id()
+	if tc.type_text_has_generic_placeholder(name_id) {
+		mut seen := map[u32]bool{}
+		return tc.ownership_type_requires_destruction_inner(typ, 0, mut seen)
+	}
+	key := ownership_drop_requirement_type_key(typ, name_id)
+	if cached := tc.ownership.destruction_requirements[tc.cur_module][key] {
+		return cached
+	}
+	mut seen := map[u32]bool{}
+	result := tc.ownership_type_requires_destruction_inner(typ, 0, mut seen)
+	mut st := tc.ownership
+	st.destruction_requirements[tc.cur_module][key] = result
 	return result
 }
 
@@ -30064,6 +30058,7 @@ pub fn (mut tc TypeChecker) inherit_ownership_codegen_metadata_from(src &TypeChe
 	cloned.branch_groups = []OwnershipBranchGroup{}
 	cloned.pending_value_branch_groups = []OwnershipBranchGroup{}
 	cloned.pointer_index_aliases = map[string]string{}
+	cloned.destruction_requirements = map[string]map[u64]bool{}
 	cloned.suppressed_checks++
 	tc.ownership = &cloned
 }
