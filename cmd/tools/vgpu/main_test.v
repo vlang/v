@@ -693,6 +693,40 @@ fn main() {
 	}
 }
 
+fn test_metal_named_integer_tables() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_props_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'props')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'encoding', 'utf8', 'utf8_tables.v'))!
+		start := src.index('const p_c =') or { return error('missing property flags') }
+		end := src.index_after(']!', start) or { return error('missing property table') }
+		os.write_file(input, 'module main\n' + src[start..end + 2] + '
+const flags = [later | 1, later]
+const later = 4
+fn main() {
+	println(props.len)
+	println(props[0])
+	println(props[65])
+	println(props[173])
+	println(props[255])
+	println(flags[0])
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '256\n1\n160\n0\n192\n5'
+		for bad in ['[bit bit]!', '[bit, true]!', '[bit | bus]!', '[bit |\n]!'] {
+			os.write_file(input, 'const bit = 1\nconst flags = ${bad}\nfn main() { println(flags[0]) }')!
+			build(input, program) or { continue }
+			assert false, 'unexpectedly accepted ${bad}'
+		}
+	}
+}
+
 fn test_metal_math_tables_and_generic_operators() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_math_${os.getpid()}')
@@ -1359,6 +1393,43 @@ fn main() {
 			build(input, program) or { continue }
 			assert false, 'unexpectedly accepted ${source}'
 		}
+	}
+}
+
+fn test_metal_rune_field_defaults() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_rune_field_defaults_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'app')
+		io_dir := os.join_path(@VMODROOT, 'vlib', 'io')
+		src := os.read_file(os.join_path(io_dir, 'buffered_reader.v'))!
+		os.write_file(input, 'module main\n@[params]\n' +
+			source_block(src, 'pub struct BufferedReadLineConfig {')! + '
+struct Limits {
+	last u8 = `ÿ`
+	code int = `Ā`
+}
+fn main() {
+	cfg := BufferedReadLineConfig{}
+	println(cfg.delim)
+	println(cfg.max_len)
+	limits := Limits{}
+	println(limits.last)
+	println(limits.code)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '10\n0\n255\n256'
+		os.write_file(input, 'struct Bad { value u8 = `Ā` } fn main() { println(Bad{}.value) }')!
+		build(input, program) or {
+			assert err.msg().contains('integer literal out of range'), err.msg()
+			return
+		}
+		assert false, 'unexpectedly truncated a rune default'
 	}
 }
 
@@ -5225,6 +5296,70 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '2\n2\n0\n-1'
+	}
+}
+
+fn test_metal_embedded_interfaces() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_embedded_interfaces_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'app')
+		io_dir := os.join_path(@VMODROOT, 'vlib', 'io')
+		interfaces := os.read_file(os.join_path(io_dir, 'interfaces.v'))!
+		reader := os.read_file(os.join_path(io_dir, 'reader.v'))!
+		os.mkdir(os.join_path(dir, 'streams'))!
+		os.write_file(os.join_path(dir, 'streams', 'streams.v'), 'module streams\n' +
+			source_block(interfaces, 'pub interface ReadCloser {')! +
+			source_block(interfaces, 'pub interface Closer {')!.replace_once('pub ', '') +
+			source_block(reader, 'pub interface Reader {')!)!
+		os.write_file(input, 'module main\nimport streams\ninterface Closer {
+mut:
+	close()
+}
+interface Stream {
+	streams.ReadCloser
+	Closer
+	size() int
+}
+struct File {
+mut:
+	n int
+}
+fn (mut f File) read(mut buf []u8) !int {
+	buf[0] = u8(f.n)
+	return 1
+}
+fn (mut f File) close() { f.n = 0 }
+fn (f File) size() int { return f.n }
+fn main() {
+	mut stream := Stream(File{n: 42})
+	mut buf := [u8(0)]
+	count := stream.read(mut buf) or { -1 }
+	println(count)
+	println(buf[0])
+	println(stream.size())
+	stream.close()
+	println(stream.size())
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '1\n42\n42\n0'
+		for decl in [
+			'interface First { Second } interface Second { First }',
+			'interface Stream { Missing }',
+			'struct Data {} interface Stream { Data }',
+			'interface First { get() int } interface Stream { First get() string }',
+			'interface First { read(n int) } interface Stream { First read(n string) }',
+			'interface First { read(n int) } interface Stream { First read(mut n int) }',
+		] {
+			os.write_file(input, '${decl} fn main() {}')!
+			build(input, program) or { continue }
+			assert false, 'unexpectedly accepted ${decl}'
+		}
 	}
 }
 

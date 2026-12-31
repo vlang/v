@@ -3470,7 +3470,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (c.error || c.pc - fallback.commas >= (1u << 18)) return 11;
             c.b.code[fallback.commas] |= (c.pc - fallback.commas) << 5;
             emit(c, Push);
-        } else if ((k == ',' || k == ']') && depth && ops[depth-1].kind == ArrayLiteral) {
+        } else if (depth && ops[depth-1].kind == ArrayLiteral &&
+                   (k == ',' || k == ']' || array_line_break(c.b, c.i))) {
             LOCAL Operator &array = ops[depth-1];
             if (c.type == Opaque) c.type = OpaqueSlot;
             if (c.type >= 32 * ArrayUnit || !c.type) return 18;
@@ -3478,6 +3479,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (array.target && array.target != c.type) return 18;
             array.target = c.type;
             if (++array.commas > 4095) return 11;
+            if (k != ',' && k != ']') {
+                operand = true;
+                continue; // the current token starts the next element
+            }
             if (k == ',' && t[c.i+1].kind != ']') operand = true;
             else {
                 if (k == ',') c.i++;
@@ -4911,7 +4916,7 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             (sum_value(type) && (c.b.tokens[next-1].kind == ')' || c.b.tokens[next-1].kind == '}')) ||
             factory_end(c.b, c.i+1) ||
             c.b.tokens[c.i+1].kind == '&' || c.b.tokens[c.i+1].kind == '[' ||
-            (type == Rune && c.b.tokens[c.i+1].kind == RuneLit) ||
+            c.b.tokens[c.i+1].kind == RuneLit ||
             (next == c.i+5 && c.b.tokens[c.i+3].kind == RuneLit) || (type == Int &&
             c.b.tokens[c.i+1].kind != Name && next > c.i+3))) {
             c.i++;
