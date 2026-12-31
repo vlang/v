@@ -1483,6 +1483,66 @@ fn main() {
 	}
 }
 
+fn test_metal_string_split() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'split')
+		os.write_file(input, r"module main
+
+fn show(s string, sep string) {
+	parts := s.split(sep)
+	println(parts.len)
+	println(parts.join('/'))
+}
+
+fn main() {
+	show('', '|')
+	show('a', 'abc')
+	show('|a||b|', '|')
+	show('aaaaa', 'aa')
+	show('a::b:', '::')
+	show('a猫b猫', '猫')
+	show('', '')
+	show('Aα猫🙂', '')
+	println('\xff\xc2a\xe0\x80\x80\xf4\x90\x80\x80'.split('').len)
+	text := 'a::b,c'
+	println(text.split(':' + ':')[1].split(',').join('|'))
+	println(text)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '1\n\n1\na\n5\n/a//b/\n3\n//a\n2\na/b:\n3\na/b/\n0\n\n4\nA/α/猫/🙂\n10\nb|c\na::b,c\n'
+		for invalid in ["'a'.split()", "'a'.split(2)", "'a'.split('a', 'b')", "['a'].split('|')"] {
+			os.write_file(input, 'fn main() { println(${invalid}.len) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		os.mkdir(os.join_path(dir, 'os'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), 'module os\npub fn real_path(path string) string { return path }')!
+		check := launcher_function('shared_test_compiler.v', 'shared_test_compiler_path_is_vlib')!
+		os.write_file(input, "module main
+import os
+${check}
+fn main() {
+	println(shared_test_compiler_path_is_vlib('@vlib|@vmodules', '/lib'))
+	println(shared_test_compiler_path_is_vlib('/lib', '/lib'))
+	println(shared_test_compiler_path_is_vlib('@vmodules|@vlib', '/lib'))
+	println(shared_test_compiler_path_is_vlib('@vlib|', '/lib'))
+	println(shared_test_compiler_path_is_vlib('', '/lib'))
+}
+")!
+		build(input, program)!
+		paths := os.exec([program])
+		assert paths.exit_code == 0, paths.output
+		assert paths.output == 'true\ntrue\nfalse\nfalse\nfalse\n'
+	}
+}
+
 fn test_metal_string_array_join_and_sort() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_string_array_${os.getpid()}')
