@@ -1,30 +1,7 @@
 // Copyright (c) 2019-2024 Alexander Medvednikov. All rights reserved.
 // Use of this source code is governed by an MIT license
 // that can be found in the LICENSE file.
-@[has_globals]
 module os
-
-$if !((freestanding || syscalls) && !(macos && arm64) && !v_bare_system_environment) ? {
-	import sync
-
-	// os_env_mutex serializes access to the process environment. The C
-	// library's getenv/setenv/unsetenv mutate and return pointers into a
-	// process-wide table that is not safe to change while another thread
-	// reads it.
-	__global os_env_mutex sync.Mutex
-}
-
-fn os_env_lock() {
-	$if !((freestanding || syscalls) && !(macos && arm64) && !v_bare_system_environment) ? {
-		os_env_mutex.lock()
-	}
-}
-
-fn os_env_unlock() {
-	$if !((freestanding || syscalls) && !(macos && arm64) && !v_bare_system_environment) ? {
-		os_env_mutex.unlock()
-	}
-}
 
 fn C.getenv(&char) &char
 
