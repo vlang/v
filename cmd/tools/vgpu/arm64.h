@@ -24,6 +24,10 @@ struct Builder {
     // Open loops and the unresolved exits from 'or' blocks in this statement.
     // Each exit site holds the previous one until attach_exits() runs.
     uint loops, breaks, continues;
+    // The newest pending defer is in slot defer_top-1. The local count where the
+    // innermost loop began selects the ones that a break or continue must run.
+    uint defer_top, defer_saves, loop_base;
+    bool in_defer;
 };
 
 // Inlining the capacity check at every instruction site makes the Metal
@@ -46,6 +50,43 @@ GPU void epilogue(LOCAL Builder &c) {
     emit(c, 0x910803bf); // add sp, x29, #512 (also discard pending operands)
     emit(c, 0xa8c17bfd); // ldp x29, x30, [sp], #16
     emit(c, 0xd65f03c0); // ret
+}
+
+// A defer body is a subroutine in the frame of its function. Its hidden slot keeps
+// the code position in types, the previous defer_top in writable and, while the body
+// runs, the return address. Call those declared since the local count was base, newest
+// first. ADR and a branch replace BL, whose target would be read as a function id.
+GPU_NOINLINE void run_defers(LOCAL Builder &c, uint base) {
+    for (uint top = c.defer_top; top > base; top = c.writable[top-1]) {
+        emit(c, 0x1000005e); // adr x30, .+8
+        emit(c, Branch | ((c.types[top-1] - c.pc) & 0x3ffffff));
+    }
+}
+
+// Run and forget the defers of a scope that ends here.
+GPU void close_scope(LOCAL Builder &c, uint base) {
+    if (c.defer_top <= base) return;
+    run_defers(c, base);
+    while (c.defer_top > base) c.defer_top = c.writable[c.defer_top-1];
+}
+
+// Return from the function with the results in x0..x7 and the error in x8. The oldest
+// pending defer reserved slots for them, as the bodies can use every register.
+GPU_NOINLINE void leave(LOCAL Builder &c) {
+    if (c.in_defer) c.error = 18;
+    if (c.defer_top && !c.error) {
+        uint oldest = c.defer_top;
+        while (c.writable[oldest-1]) oldest = c.writable[oldest-1];
+        emit(c, 0x910003bf); // mov sp, x29 (discard pending operands)
+        for (uint pass = 0; pass < 2; pass++) {
+            for (uint j = 0; j < c.defer_saves; j++) {
+                uint reg = c.fallible && j+1 == c.defer_saves ? 8 : j;
+                emit(c, (pass ? Load : Store) | ((oldest-2-j) << 10) | reg);
+            }
+            if (!pass) run_defers(c, 0);
+        }
+    }
+    epilogue(c);
 }
 
 // A method dot cannot name a user local. It binds 'it' for the
@@ -2680,9 +2721,11 @@ GPU_NOINLINE uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LO
     }
     if (c.fallible != kind || c.b.tokens[c.i+1].kind != kind) return 19;
     c.i++;
-    emit(c, 0xb40000a8); // cbz x8, success
+    uint success = c.pc;
+    emit(c, 0xb4000008); // cbz x8, success
     emit(c, 0x52800020); // exit status 1 for a failing main
-    epilogue(c);
+    leave(c);
+    if (!c.error) c.b.code[success] |= (c.pc - success) << 5;
     return c.error;
 }
 
@@ -3208,7 +3251,7 @@ GPU_NOINLINE uint fallback_return(LOCAL Builder &c) {
         pop_value(c, 0);
         if (c.fallible == '?' && c.type == NoneValue) {
             emit(c, 0xd2800028); // mov x8, #1
-            epilogue(c);
+            leave(c);
             return c.error;
         }
         if (c.type != ArrayUnit + caller.result && c.type != ErrorValue) {
@@ -3221,13 +3264,13 @@ GPU_NOINLINE uint fallback_return(LOCAL Builder &c) {
             if (caller.result != ErrorValue) {
                 emit(c, 0xaa0003e8); // mov x8, x0
                 emit(c, 0x52800020);
-                epilogue(c);
+                leave(c);
                 return c.error;
             }
         }
     }
     if (c.fallible) emit(c, 0xd2800008);
-    epilogue(c);
+    leave(c);
     return c.error;
 }
 
@@ -3245,6 +3288,7 @@ GPU_NOINLINE uint loop_exit(LOCAL Builder &c, LOCAL Operator *ops, uint depth) {
     while (depth--)
         if (ops[depth].kind >= ArrayAny && ops[depth].kind <= ArrayFilter) return 7;
     emit(c, 0x910003bf); // mov sp, x29
+    run_defers(c, c.loop_base);
     uint site = c.pc;
     emit(c, next ? c.continues : c.breaks);
     if (next) c.continues = site;
@@ -5331,10 +5375,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     continue;
                 } else if (c.fallible == '?' && t[c.i+1].kind == '?') {
                     c.i++;
-                    emit(c, 0xb50000c1); // cbnz x1, success
+                    uint success = c.pc;
+                    emit(c, 0xb5000001); // cbnz x1, success
                     emit(c, 0xd2800028); // mov x8, #1
                     emit(c, 0x52800020); // mov w0, #1
-                    epilogue(c);
+                    leave(c);
+                    if (c.error) return c.error;
+                    c.b.code[success] |= (c.pc - success) << 5;
                 } else {
                     emit(c, 0xaa0003e2); // mov x2, x0
                     emit(c, 0xd2800000); // mov x0, #0 (none)
@@ -5937,7 +5984,7 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
 
 // A body worker tracks up to 32 nested blocks. The local count never exceeds
 // 64, and a loop and an else branch cannot occupy the same stack entry.
-enum BlockKind : uchar { RegularBlock, LoopBlock, ElseBlock };
+enum BlockKind : uchar { RegularBlock, LoopBlock, ElseBlock, DeferBlock };
 enum { EndlessLoop = 0xb400001d }; // cbz x29, end
 struct Block {
     uint start, patch;
@@ -6364,6 +6411,48 @@ GPU_NOINLINE uint collection_statement(LOCAL Builder &c) {
     return map_assignment(c, slot, c.types[slot], MaxFields);
 }
 
+// Compile the body where it is declared and skip it. Every exit from the scope calls it.
+GPU_NOINLINE uint begin_defer(LOCAL Builder &c, LOCAL Block &block, uint second) {
+    if (c.in_defer) return 7;
+    uint slots = 1;
+    if (!c.defer_top) {
+        c.defer_saves = 1 + uint(c.fallible != 0);
+        for (uint i = second; i;) {
+            read_type(c.b, i, false, c.file);
+            c.defer_saves++;
+            if (c.b.tokens[i++].kind == ')') break;
+        }
+        slots += c.defer_saves;
+    }
+    if (c.locals + slots > 64) return 11;
+    for (uint j = 0; j < slots; j++) {
+        c.names[c.locals] = c.i; // the keyword cannot name a local
+        c.types[c.locals] = Opaque;
+        c.writable[c.locals++] = 0;
+    }
+    block = Block{c.loops, c.pc, uchar(c.locals), DeferBlock, false, false, 0};
+    emit(c, Branch);
+    emit(c, Store | ((c.locals-1) << 10) | 30);
+    c.loops = 0;
+    c.in_defer = true;
+    c.i += 2;
+    return c.error;
+}
+
+GPU_NOINLINE void end_defer(LOCAL Builder &c, Block block) {
+    uint slot = block.locals-1;
+    emit(c, Load | (slot << 10) | 30);
+    emit(c, 0xd65f03c0); // ret
+    c.locals = block.locals;
+    c.types[slot] = block.patch+1;
+    c.writable[slot] = uchar(c.defer_top);
+    c.defer_top = block.locals;
+    c.loops = block.start;
+    c.in_defer = false;
+    c.i++;
+    if (!c.error) c.b.code[block.patch] |= c.pc - block.patch;
+}
+
 GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool noreturn) {
     GLOBAL Token *t = c.b.tokens;
     Block blocks[32];
@@ -6402,6 +6491,15 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             scalar_store(c, record_ref(dest) ? Opaque : underlying_integer(dest), 1);
             continue;
         }
+        if (word(c.b, c.i, "defer") && t[c.i+1].kind == '{') {
+            if (depth == 32) return 11;
+            // Running a body at the end of an arm would replace the value of the arm.
+            if (depth && blocks[depth-1].binding) return 7;
+            uint err = begin_defer(c, blocks[depth], second);
+            if (err) return err;
+            depth++;
+            continue;
+        }
         if (word(c.b, c.i, "unsafe") && t[c.i+1].kind == '{') {
             if (depth == 32) return 11;
             // An unconditional scope has no branch to patch or tokens to skip.
@@ -6425,6 +6523,11 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         if (t[c.i].kind == '}') {
             if (!depth) return 6;
             Block block = blocks[--depth];
+            if (block.kind == DeferBlock) {
+                end_defer(c, block);
+                continue;
+            }
+            close_scope(c, block.patch == match_block ? matches[depth].base+1 : block.locals);
             if (block.patch == match_block) {
                 bool finished = false;
                 uint err = finish_arm(c, matches[depth], finished);
@@ -6452,6 +6555,9 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (block.kind == LoopBlock) {
                 emit(c, Branch | ((block.start - c.pc) & 0x3ffffff));
                 c.loops--;
+                c.loop_base = 0;
+                for (uint d = depth; d && !c.loop_base; d--)
+                    if (blocks[d-1].kind == LoopBlock) c.loop_base = blocks[d-1].locals;
                 // Nothing follows an endless loop that has no break.
                 if (!c.error && c.b.code[block.patch] == EndlessLoop && !block.breaks) {
                     if (depth == selected) returned = true;
@@ -6509,10 +6615,11 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         }
         if (word(c.b, c.i, "continue") || word(c.b, c.i, "break")) {
             uint d = depth;
-            while (d && blocks[d-1].kind != LoopBlock) d--;
-            if (!d) return 7;
+            while (d && blocks[d-1].kind != LoopBlock && blocks[d-1].kind != DeferBlock) d--;
+            if (!d || blocks[d-1].kind == DeferBlock) return 7;
             if (blocks[depth-1].binding) blocks[depth-1].finished = true;
             LOCAL Block &loop = blocks[d-1];
+            run_defers(c, loop.locals);
             if (word(c.b, c.i++, "continue")) emit(c, Branch | ((loop.start - c.pc) & 0x3ffffff));
             else {
                 uint previous = loop.breaks;
@@ -6540,6 +6647,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 emit(c, EndlessLoop);
                 blocks[depth++] = Block{start+1, start, uchar(c.locals), LoopBlock, false, false, 0};
                 c.loops++;
+                c.loop_base = c.locals;
                 c.i++;
                 continue;
             }
@@ -6555,6 +6663,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                     attach_exits(c, blocks, depth);
                 }
                 c.loops++;
+                c.loop_base = block.locals;
                 blocks[depth++] = block;
                 continue;
             }
@@ -6564,6 +6673,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (loop) {
                 if (c.breaks || c.continues) return 7;
                 c.loops++;
+                c.loop_base = block.locals;
             }
             c.i++;
             blocks[depth++] = block;
@@ -6579,7 +6689,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 c.i++;
                 emit(c, 0xd2800028); // mov x8, #1
                 emit(c, 0x52800000);
-                epilogue(c);
+                leave(c);
                 if (depth == selected) returned = true;
                 continue;
             }
@@ -6596,7 +6706,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                     if (result != ErrorValue) {
                         emit(c, 0xaa0003e8); // mov x8, x0
                         emit(c, 0x52800020);
-                        epilogue(c);
+                        leave(c);
                         if (depth == selected) returned = true;
                         continue;
                     }
@@ -6623,7 +6733,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 emit(c, 0x52800000);
             }
             if (c.fallible) emit(c, 0xd2800008); // mov x8, #0
-            epilogue(c);
+            leave(c);
             if (depth == selected) returned = true;
             continue;
         }
@@ -6815,7 +6925,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
     else if (!returned) {
         emit(c, 0x52800000);
         if (c.fallible) emit(c, 0xd2800008);
-        epilogue(c);
+        leave(c);
     }
     return c.error;
 }

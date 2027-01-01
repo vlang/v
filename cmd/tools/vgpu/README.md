@@ -218,6 +218,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Use `for { ... }` for an endless loop. A function can end with one that has no `break`.
   Three-clause loops such as `for i := 0; i < args.len; i++ { ... }` declare a mutable
   `int` counter. The final clause can increment or decrement that counter with `++` or `--`.
+- `defer { ... }` runs its block when the surrounding scope ends, including by `return`, `break`,
+  `continue` or a failed call with `!` or `?`. Blocks run in reverse order, after the return value
+  has been evaluated. `exit()` skips them. `defer(fn)`, `$res()` and a `defer` directly in an `if`
+  arm that produces a value are not supported.
 - On a `[]string`, `names.index(name)` returns the first matching position (starting at zero)
   or `-1` if there is no match. Use `rows[i] << item` to append one item to a dynamic array
   stored in a mutable array. Appending a matching array adds all its elements. The row index
