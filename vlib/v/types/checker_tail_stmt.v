@@ -21194,7 +21194,12 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 					return make_array_type(clean_type.elem_type)
 				}
 				if clean_type is Alias {
-					candidates := receiver_method_name_candidates(clean_type_raw, fn_node.value, tc.cur_module)
+					// Leave out the builtin methods: `array.last` is declared with a `voidptr`
+					// result and `map.keys` with an untyped `array`. The collection branches
+					// below use the element types of the receiver.
+					candidates := receiver_method_name_candidates(clean_type_raw, fn_node.value,
+						tc.cur_module).filter(!checker_is_raw_collection_method_name(it, 'array.')
+						&& !checker_is_raw_collection_method_name(it, 'map.'))
 					for mname in candidates {
 						ret := tc.fn_ret_types[mname] or { continue }
 						return tc.alias_return_type_from_text(mname) or { ret }
@@ -21308,13 +21313,14 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 					array_mname := 'array.${fn_node.value}'
 					return tc.fn_ret_types[array_mname] or { unknown_type_quoting('unknown array method', fn_node.value) }
 				}
-				if clean_type is Map {
+				clean_map := unalias_type(clean_type)
+				if clean_map is Map {
 					match fn_node.value {
 						// Both return the map itself, also for a `&map` receiver.
 						'clone', 'move' { return clean_type }
 						'delete', 'clear', 'free' { return builtin_void_type }
-						'keys' { return make_array_type(clean_type.key_type) }
-						'values' { return make_array_type(clean_type.value_type) }
+						'keys' { return make_array_type(clean_map.key_type) }
+						'values' { return make_array_type(clean_map.value_type) }
 						else {}
 					}
 					for mname in receiver_method_name_candidates(clean_type_raw, fn_node.value, tc.cur_module) {
