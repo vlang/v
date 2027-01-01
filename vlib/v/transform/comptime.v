@@ -369,6 +369,11 @@ fn (t &Transformer) comptime_local_reflection_source(name string) ?string {
 	if name == '' || t.cur_module.len == 0 || t.cur_module in ['main', 'builtin'] { return none }
 	qualified := '${t.cur_module}.${name}'
 	if qualified in t.tc.fn_ret_types || qualified in t.tc.fn_param_types { return qualified }
+	if static_key := comptime_static_type_method_key(qualified) {
+		if static_key in t.tc.fn_ret_types || static_key in t.tc.fn_param_types {
+			return qualified
+		}
+	}
 	qualified_id := flat.source_type_existing_id(qualified) or { return none }
 	if t.tc.type_aliases.contains(qualified_id) || qualified_id in t.tc.structs
 		|| qualified_id in t.tc.interface_names || qualified_id in t.tc.flag_enums
@@ -376,6 +381,16 @@ fn (t &Transformer) comptime_local_reflection_source(name string) ?string {
 		return qualified
 	}
 	return none
+}
+
+// comptime_static_type_method_key maps a reflection spelling such as
+// `Point.at` to the internal static type method key `Point@static@at`.
+fn comptime_static_type_method_key(name string) ?string {
+	dot := name.last_index('.') or { return none }
+	receiver := name[..dot]
+	method := name[dot + 1..]
+	if receiver.len == 0 || method.len == 0 { return none }
+	return flat.encode_static_type_method_name(receiver, method)
 }
 
 fn (mut t Transformer) cache_comptime_param_reflection_metadata() {
@@ -2201,8 +2216,10 @@ fn (t &Transformer) comptime_param_metas(fn_name string) []ParamMeta {
 		} else {
 			node.value
 		}
-		is_scoped_match := qualified == wanted
-			|| (module_name == t.cur_module && node.value == wanted)
+		reflection_name := qualified.replace('@static@', '.')
+		is_scoped_match := qualified == wanted || reflection_name == wanted
+			|| (module_name == t.cur_module
+				&& (node.value == wanted || reflection_name == wanted))
 		mut params := []ParamMeta{}
 		for i in 0 .. node.children_count {
 			param := t.a.child_node(node, i)

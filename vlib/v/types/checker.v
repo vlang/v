@@ -23304,7 +23304,7 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 	} else {
 		tc.cur_scope.lookup_id(flat.source_type_id(node.typ_text())) != none
 	}
-	source_is_fn := node.typ_text() in tc.fn_ret_types || tc.qualify_fn_name(node.typ_text()) in tc.fn_ret_types
+	source_is_fn := tc.comptime_for_source_is_fn(node.typ_text())
 	if parts[1] == 'params' && source_is_type && !source_is_fn {
 		tc.record_error_at(.unknown_type, 'iterating over `.params` is supported only for functions, and `${node.typ_text()}` is not a function', _id, tc.comptime_for_source_pos(node))
 		return
@@ -23661,6 +23661,22 @@ fn (tc &TypeChecker) source_part_pos(pos token.Pos, prefix string, part string) 
 	relative := text.index(needle) or { return pos }
 	offset := start + relative + prefix.len
 	return token.new_span(pos.id, offset, offset + part.len)
+}
+
+// comptime_for_source_is_fn reports whether a `$for` source names a function,
+// including a static type method (`Point.at` is registered as `Point@static@at`).
+fn (tc &TypeChecker) comptime_for_source_is_fn(source string) bool {
+	if source in tc.fn_ret_types || tc.qualify_fn_name(source) in tc.fn_ret_types {
+		return true
+	}
+	dot := source.last_index('.') or { return false }
+	receiver := source[..dot]
+	method := source[dot + 1..]
+	if receiver.len == 0 || method.len == 0 {
+		return false
+	}
+	key := flat.encode_static_type_method_name(receiver, method)
+	return key in tc.fn_ret_types || tc.qualify_fn_name(key) in tc.fn_ret_types
 }
 
 // comptime_for_source_is_constant reports whether a `$for` source is a constant or a field of one,
@@ -24140,7 +24156,9 @@ fn (tc &TypeChecker) comptime_static_param_cases(source string) ComptimeStaticVa
 			continue
 		}
 		candidate_module := if module_name.len > 0 { module_name } else { 'main' }
-		if candidate_module != wanted.module_name || candidate.value != wanted.decl_name {
+		if candidate_module != wanted.module_name
+			|| (candidate.value != wanted.decl_name
+				&& comptime_decl_reflection_name(candidate.value) != wanted.decl_name) {
 			continue
 		}
 		param_start := if tc.fn_has_receiver_param(candidate) { 1 } else { 0 }
@@ -24180,7 +24198,9 @@ fn (tc &TypeChecker) comptime_static_attribute_cases(source string) ComptimeStat
 			continue
 		}
 		candidate_module := if module_name.len > 0 { module_name } else { 'main' }
-		if candidate_module == wanted.module_name && candidate.value == wanted.decl_name {
+		if candidate_module == wanted.module_name
+			&& (candidate.value == wanted.decl_name
+				|| comptime_decl_reflection_name(candidate.value) == wanted.decl_name) {
 			decl_id = idx
 			break
 		}
@@ -24228,6 +24248,12 @@ fn (tc &TypeChecker) comptime_static_attribute_cases(source string) ComptimeStat
 	return ComptimeStaticValueCases{
 		known: true
 	}
+}
+
+// comptime_decl_reflection_name maps an internal declaration name to the
+// spelling that `$for` reflection loops use (`Point@static@at` -> `Point.at`).
+fn comptime_decl_reflection_name(decl_name string) string {
+	return decl_name.replace(flat.static_type_method_name_marker, '.')
 }
 
 fn comptime_static_method_type_text(param_types []u32, return_type_id u32) u32 {
