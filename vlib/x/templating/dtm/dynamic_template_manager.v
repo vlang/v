@@ -333,6 +333,8 @@ fn init_cache_block_middleware(cache_dir string, mut dtm &DynamicTemplateManager
 // To use this function, HTML templates must be located in the 'templates' directory at the project's root.
 // However, it allows the use of subfolder paths within the 'templates' directory,
 // enabling users to structure their templates in a way that best suits their project's organization.
+// Cache state is accessed under shared locks, but calls on one manager must
+// still be serialized by the caller.
 @[deprecated: 'use x.templating.dtm2.Manager.expand for new code']
 @[deprecated_after: '2999-01-01']
 pub fn (mut tm DynamicTemplateManager) expand(tmpl_path string, tmpl_var TemplateCacheParams) string {

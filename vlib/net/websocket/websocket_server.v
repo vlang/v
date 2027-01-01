@@ -168,7 +168,10 @@ fn (mut s Server) handle_ping() {
 					}
 					clients_to_remove << c.client.id
 				}
-				if (time.now().unix() - c.client.last_pong_ut) > s.get_ping_interval() * 2 {
+				last_pong_ut := rlock c.client.client_state {
+					c.client.last_pong_ut
+				}
+				if (time.now().unix() - last_pong_ut) > s.get_ping_interval() * 2 {
 					clients_to_remove << c.client.id
 					c.client.close(1000, 'no pong received') or { continue }
 				}

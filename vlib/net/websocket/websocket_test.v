@@ -5,9 +5,15 @@ import net.websocket
 import time
 
 @[heap]
-struct WebsocketCloseCount {
-pub mut:
+struct CloseCountState {
+mut:
 	nr_closes int
+}
+
+@[heap]
+struct WebsocketCloseCount {
+mut:
+	state shared CloseCountState
 }
 
 @[heap]
@@ -160,7 +166,9 @@ fn ws_test(family net.AddrFamily, uri string) ! {
 }
 
 fn count_close(mut cli websocket.Client, code int, reason string, mut res WebsocketCloseCount) ! {
-	res.nr_closes++
+	lock res.state {
+		res.state.nr_closes++
+	}
 }
 
 fn wait_for_ws_event(events chan bool, description string) ! {
@@ -201,7 +209,9 @@ fn test_on_close_when_server_closing_connection() ! {
 	client.write_string('a message')!
 	wait_for_ws_event(closed, 'the server close')!
 	wait_for_ws_event(done, 'the client listener to exit')!
-	assert test_results.nr_closes == 1
+	assert rlock test_results.state {
+		test_results.state.nr_closes
+	} == 1
 }
 
 fn test_close_unconnected_client_returns_error() ! {
@@ -234,7 +244,9 @@ fn test_on_close_when_client_closing_connection() ! {
 	wait_for_ws_event(ready, 'the client listener to receive the first message')!
 	client.close(1000, 'closing connection')!
 	wait_for_ws_event(done, 'the client listener to exit')!
-	assert test_results.nr_closes == 1
+	assert rlock test_results.state {
+		test_results.state.nr_closes
+	} == 1
 }
 
 fn attached_fail_cb(mut sc websocket.ServerClient) ! {

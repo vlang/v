@@ -22,7 +22,8 @@ pub fn new_thread_safe_log() &ThreadSafeLog {
 	return x
 }
 
-// free frees the given ThreadSafeLog instance.
+// free frees the given ThreadSafeLog instance. It must not be called while
+// another thread can still use the logger.
 @[unsafe]
 pub fn (mut x ThreadSafeLog) free() {
 	unsafe {

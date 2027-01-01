@@ -276,6 +276,8 @@ pub fn (m &Manager) compiled_template_count() int {
 // directory. Supported extensions come from the manager extension table.
 // Errors are reported to stderr and return the legacy-compatible
 // `Internal Server Error` string.
+// expand is not thread-safe on one Manager: callers must serialize concurrent
+// renders that share a Manager instance.
 pub fn (mut m Manager) expand(template_path string, params RenderParams) string {
 	source_path := m.cached_template_path(template_path) or {
 		eprintln('${message_signature} ${err.msg()}')

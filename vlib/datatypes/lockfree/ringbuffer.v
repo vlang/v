@@ -118,6 +118,7 @@ pub fn (mut rb RingBuffer[T]) try_push(item T) bool {
 }
 
 // try_push_many tries to push multiple items non-blocking.
+// Concurrent producers require a multi-producer RingBufferMode.
 @[direct_array_access]
 pub fn (mut rb RingBuffer[T]) try_push_many(items []T) u32 {
 	n := u32(items.len)
@@ -359,7 +360,8 @@ pub fn (mut rb RingBuffer[T]) try_pop_many(mut items []T) u32 {
 	return n
 }
 
-// push blocking push of a single item.
+// push blocking push of a single item. It spins with backoff until the item
+// fits; concurrent producers require a multi-producer RingBufferMode.
 @[inline]
 pub fn (mut rb RingBuffer[T]) push(item T) {
 	mut backoff := 1
@@ -376,7 +378,8 @@ pub fn (mut rb RingBuffer[T]) push(item T) {
 	}
 }
 
-// pop blocking pop of a single item.
+// pop blocking pop of a single item. It spins with backoff until an item
+// arrives; concurrent consumers require a multi-consumer RingBufferMode.
 @[inline]
 pub fn (mut rb RingBuffer[T]) pop() T {
 	mut backoff := 1
@@ -479,7 +482,8 @@ pub fn (rb &RingBuffer[T]) remaining() u32 {
 	return rb.capacity - rb.occupied()
 }
 
-// clear clears the ring buffer and resets all pointers.
+// clear clears the ring buffer and resets all pointers. It blocks until
+// in-flight producers and consumers drain, and fails if the clear flag is busy.
 pub fn (mut rb RingBuffer[T]) clear() bool {
 	mut clear_flag := u32(0)
 	mut attempts := 0
