@@ -138,6 +138,13 @@ fn test_default_pipeline_lists_expected_passes() {
 		'cse', 'bce', 'memory', '', 'eliminate_phi', '', 'final']
 	plain := default_pipeline(OptimizeOptions{}).map(it.label())
 	assert plain == ['input', '', '', '', 'final']
+	o3 := default_pipeline(OptimizeOptions{
+		mem2reg:        true
+		eliminate_phis: true
+		o3:             true
+	}).map(it.label())
+	assert o3 == ['input', 'inline', '', 'sccp', '', '', 'compute_dominators', 'mem2reg', 'simplify_phi',
+		'cse', 'memory', '', 'vrange', 'thread_jumps', 'eliminate_phi', '', 'final']
 }
 
 fn test_phi_elimination_splits_only_edges_entering_phi_blocks() {
