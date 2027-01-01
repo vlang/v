@@ -1,6 +1,8 @@
 module testing
 
 import os
+import rand
+import v.cmdexec
 
 // path_key normalizes a path for set membership: absolute, normalized
 // separators, and case-insensitive on Windows.
@@ -80,37 +82,74 @@ pub fn dependency_files(vexe string, vargs []string, test_file string) ![]string
 	return files
 }
 
-// batch_dependency_files asks the compiler for every test file's cone in one
-// `-print-v-files-manifest` invocation. The returned cones are conservative
-// supersets (all files in locally imported module directories and builtin),
-// so they are safe for affected-test selection. An error means the caller
-// should fall back to exact `-print-v-files` cones.
+// batch_dependency_files asks the compiler for the cones of all `files` in one
+// `-print-v-files-manifest` invocation and returns them by path_key of the test file. Each
+// cone is a superset of the exact `-print-v-files` cone. A file that the compiler gives no
+// cone for is missing in the result; the caller has to ask for its exact cone. An error
+// means that there is no answer for any file.
 pub fn batch_dependency_files(vexe string, vargs []string, files []string) !map[string][]string {
-	if files.len == 0 {
+	// A manifest has one path per line.
+	inputs := files.filter(!it.contains_any('\r\n'))
+	if inputs.len == 0 {
 		return map[string][]string{}
 	}
-	manifest := os.join_path(os.vtmp_dir(), 'vtest_cones_${os.getpid()}.txt')
-	os.write_file(manifest, files.join('\n') + '\n')!
+	manifest := os.join_path(os.vtmp_dir(), 'vtest_cones_${os.getpid()}_${rand.ulid()}.txt')
+	os.write_file(manifest, inputs.join('\n') + '\n')!
 	defer {
 		os.rm(manifest) or {}
 	}
-	mut command := [vexe, '-print-v-files-manifest', manifest]
-	command << vargs
-	result := os.exec_opt(command)!
+	mut args := ['-print-v-files-manifest', manifest]
+	args << vargs
+	// Unlike os.exec_opt, this keeps the messages of the compiler on stderr out of the answer.
+	result := cmdexec.run(vexe, args)
 	if result.exit_code != 0 {
 		return error(result.output.trim_space())
 	}
+	return parse_cone_batch(result.output, inputs)
+}
+
+// parse_cone_batch reads the output of `-print-v-files-manifest` for `inputs`. Lines that
+// do not belong to the format are skipped, but an incomplete or inconsistent answer is an
+// error: a cone must never lack files that the compiler listed.
+fn parse_cone_batch(output string, inputs []string) !map[string][]string {
+	mut paths := []string{}
 	mut cones := map[string][]string{}
-	for line in result.output.split_into_lines() {
-		parts := line.split('\t')
-		if parts.len == 2 {
-			cones[path_key(parts[0])] << parts[1]
+	mut answers := 0
+	mut complete := false
+	for line in output.split_into_lines() {
+		keyword := line.all_before('\t')
+		rest := line.all_after_first('\t')
+		if keyword == 'file' {
+			paths << rest
+			continue
 		}
+		if keyword == 'end' {
+			complete = rest == inputs.len.str()
+			continue
+		}
+		if keyword !in ['cone', 'none'] {
+			continue
+		}
+		answers++
+		index := rest.all_before('\t').int() - 1
+		if index < 0 || index >= inputs.len {
+			return error('unexpected input in the cone list: `${line.limit(80)}`')
+		}
+		if keyword == 'none' {
+			continue
+		}
+		mut cone := []string{}
+		for number in rest.all_after_first('\t').split(' ') {
+			id := number.int() - 1
+			if id < 0 || id >= paths.len {
+				return error('unexpected file in the cone list of `${inputs[index]}`')
+			}
+			cone << paths[id]
+		}
+		cones[path_key(inputs[index])] = cone
 	}
-	for file in files {
-		if path_key(file) !in cones {
-			return error('missing cone for `${file}`')
-		}
+	if !complete || answers != inputs.len {
+		return error('the compiler printed an incomplete cone list')
 	}
 	return cones
 }

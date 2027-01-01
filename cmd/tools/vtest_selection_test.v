@@ -289,6 +289,9 @@ fn test_fast_cones_uses_one_manifest_call() {
 	write_selection_fixture('fastcone/a_test.v',
 		'import lib\n\nfn test_a() { assert lib.value() == 1 }\n')
 	write_selection_fixture('fastcone/b_test.v', 'fn test_b() { assert true }\n')
+	// The batch has no cone for this one, which must cost one exact call and no more.
+	write_selection_fixture('fastcone/c_test.v',
+		'\$if never_defined ? {\n\timport no_such_module\n}\n\nfn test_c() { assert true }\n')
 	log := os.join_path(selection_root, 'cone_batch_calls.log')
 	os.rm(log) or {}
 	saved_vexe := os.getenv('VEXE')
@@ -305,9 +308,72 @@ fn test_fast_cones_uses_one_manifest_call() {
 	cache_dir := os.join_path(selection_root, 'fastcone verdicts')
 	result := run_selection(['test', '--fast-cones', '--cache=${cache_dir}', 'fastcone'])
 	assert result.exit_code == 0, result.output
-	assert result.output.contains('2 passed, 2 total'), result.output
+	assert result.output.contains('3 passed, 3 total'), result.output
 	calls := os.read_file(log) or { panic(err) }.split_into_lines().filter(it != '')
-	assert calls == ['manifest'], calls.str()
+	assert calls == ['manifest', 'exact'], calls.str()
+}
+
+// write_cone_project writes three tests: one that reaches `deep` through another module, one
+// inside a module, and one that depends on neither.
+fn write_cone_project(dir string) {
+	marked := "{ os.write_file(@FILE + '.executed', 'passed')!; assert value() == 1 }\n"
+	write_selection_fixture('${dir}/v.mod', "Module {\n\tname: 'cones'\n}\n")
+	write_selection_fixture('${dir}/deep/deep.v',
+		'module deep\n\npub fn value() int { return 1 }\n')
+	write_selection_fixture('${dir}/near/near.v',
+		'module near\n\nimport deep\n\npub fn value() int { return deep.value() }\n')
+	write_selection_fixture('${dir}/own/own.v', 'module own\n\nfn value() int { return 1 }\n')
+	write_selection_fixture('${dir}/indirect_test.v',
+		'import os\nimport near\n\nfn value() int { return near.value() }\n\nfn test_indirect() ' + marked)
+	write_selection_fixture('${dir}/own/own_test.v',
+		'module own\n\nimport os\n\nfn test_inside() ' + marked)
+	write_selection_fixture('${dir}/alone_test.v',
+		'import os\n\nfn value() int { return 1 }\n\nfn test_alone() ' + marked)
+}
+
+// A pass must not be reused, and a test not be left out, when a file changed that the test
+// only reaches through another module, or that is a part of its own module.
+fn test_fast_cones_rerun_tests_after_a_dependency_changed() {
+	os.chdir(selection_root)!
+	write_cone_project('conecache')
+	cache_dir := os.join_path(selection_root, 'cone verdicts')
+	args := ['test', '--fast-cones', '--cache=${cache_dir}', 'conecache']
+	assert_selection_summary(run_selection(args), 0, '3 passed, 3 total')
+	again := run_selection(args)
+	assert again.exit_code == 0, again.output
+	assert again.output.contains('cache: 3 test file(s) passed from cache'), again.output
+	for changed in [
+		['deep/deep.v', 'pub fn value() int { return 2 }', 'indirect_test.v'],
+		['own/own.v', 'fn value() int { return 2 }', 'own_test.v'],
+	] {
+		path := os.join_path(selection_root, 'conecache', changed[0])
+		original := os.read_file(path)!
+		os.write_file(path, original.all_before('\n') + '\n\n' + changed[1] + '\n')!
+		result := run_selection(args)
+		os.write_file(path, original)!
+		assert result.exit_code == 1, '${changed[0]}: ${result.output}'
+		assert result.output.contains(changed[2]), result.output
+		assert result.output.contains('cache: 2 test file(s) passed from cache'), result.output
+		assert result.output.contains('1 failed, 1 total'), result.output
+	}
+}
+
+fn test_fast_cones_select_tests_of_a_changed_dependency() {
+	os.chdir(selection_root)!
+	write_cone_project('conechanged')
+	os.exec_opt(['git', 'add', '.'])!
+	os.exec_opt(['git', '-c', 'user.email=test@example.com', '-c', 'user.name=test', 'commit',
+		'-q', '-m', 'cone fixtures'])!
+	args := ['test', '--fast-cones', '--changed', 'conechanged']
+	for changed in [['deep/deep.v', 'indirect_test.v'], ['own/own.v', 'own/own_test.v']] {
+		path := os.join_path(selection_root, 'conechanged', changed[0])
+		original := os.read_file(path)!
+		os.write_file(path, original + '\n// changed\n')!
+		result := run_selection(args)
+		os.write_file(path, original)!
+		assert_selection_summary(result, 0, '1 passed, 1 total')
+		assert os.is_file(os.join_path(selection_root, 'conechanged', changed[1] + '.executed')), result.output
+	}
 }
 
 fn test_cache_skips_a_passing_test_on_the_second_run() {

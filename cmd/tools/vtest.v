@@ -304,7 +304,7 @@ fn show_usage() {
 	println('   v test -timeout 60 folder/ : kill a test that runs longer than 60 seconds, and report it as failed')
 	println('      (the default is ${testing.default_test_timeout_s} seconds; `0` means no limit; VTEST_TIMEOUT sets it too).')
 	println('   v test --changed[=base] folder/ : run only the tests affected by files changed since base (default HEAD).')
-	println('   v test --fast-cones folder/ : compute conservative dependency cones in one compiler call.')
+	println('   v test --fast-cones --changed folder/ : get the dependency cones for --changed or --cache from one compiler process.')
 	println('   v test --cache[=dir] folder/ : reuse passing verdicts keyed by the full dependency cone.')
 	println('   v test -seed 42 folder/ : run seeded/randomized tests with seed 42; `random` or 0 draws one')
 	println('      (VTEST_SEED sets it too; a failure prints the seed to repeat it).')
