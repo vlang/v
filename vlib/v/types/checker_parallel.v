@@ -4177,6 +4177,7 @@ fn (tc &TypeChecker) capturing_closure_value(node flat.Node) bool {
 // a clone judges them as its open body does.
 fn is_concrete_immutability_error(msg string) bool {
 	return msg.contains('is immutable, declare it with `mut`')
+		|| msg.starts_with('cannot modify constant `')
 }
 
 // is_concrete_call_count_error reports whether `msg` says that a call passes
