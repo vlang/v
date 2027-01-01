@@ -2608,6 +2608,9 @@ fn (mut b Builder) register_functions() {
 		b.register_bounds_panic_stub()
 	}
 	b.register_string_builder_stubs()
+	b.register_wasm_string_method_stubs()
+	b.register_wasm_array_method_stubs()
+	b.register_wasm_number_method_stubs()
 	b.register_path_runtime_stubs()
 	b.register_map_runtime_stubs()
 	if b.m.target.ptr_size == 8 { b.register_native_map_format_helpers() }
@@ -7081,6 +7084,19 @@ fn (mut b Builder) register_array_string_stubs() {
 			b.generate_array_string_join_body(func_id)
 		}
 	}
+	// The wasm build materializes no builtin source bodies, so transformed method
+	// calls spell the builtin names `[]string.join` and `[]string.str`. Register
+	// the implementations under those spellings too; without them the calls stay
+	// unresolved and the unknown-function fallback mistakes `[]string` for an
+	// interface, emitting a dispatch stub whose empty case list returns ''.
+	if b.m.target.ptr_size == 4 {
+		if join_id := b.register_runtime_function('[]string.join', b.str_type, p2) {
+			b.generate_array_string_join_body(join_id)
+		}
+		if str_id := b.register_runtime_function('[]string.str', b.str_type, p1) {
+			b.generate_array_string_str_body(str_id)
+		}
+	}
 }
 
 // generate_array_string_join_body supports generate array string join body handling for Builder.
@@ -7142,6 +7158,93 @@ fn (mut b Builder) generate_array_string_join_body(func_id int) {
 	next_i := b.block_instr2(.add, write_elem, b.i64_type, i_val, one)
 	b.block_instr2(.store, write_elem, b.void_type, next_i, i_alloca)
 	b.block_instr1(.jmp, write_elem, b.void_type, ValueID(loop))
+
+	str_ref := b.m.add_value(.func_ref, b.str_type, 'strings.Builder.str',
+		b.runtime_fn_id('strings.Builder.str'))
+	result := b.block_instr2(.call, done, b.str_type, str_ref, builder_alloca)
+	b.block_instr1(.ret, done, b.void_type, result)
+}
+
+// generate_array_string_str_body builds `['a', 'b']` from a string array,
+// matching builtin's `[]string.str`: `[`, then each element in single quotes
+// separated by `, `, then `]`.
+fn (mut b Builder) generate_array_string_str_body(func_id int) {
+	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
+	ptr_i64 := b.m.type_store.get_ptr(b.i64_type)
+	ptr_array := b.m.type_store.get_ptr(b.array_type)
+	entry := b.m.add_block(func_id, 'entry')
+	arr := b.func_add_argument(func_id, b.array_type, 'arr')
+	arr_alloca := b.block_instr0(.alloca, entry, ptr_array)
+	builder_alloca := b.block_instr0(.alloca, entry, ptr_array)
+	i_alloca := b.block_instr0(.alloca, entry, ptr_i64)
+	b.block_instr2(.store, entry, b.void_type, arr, arr_alloca)
+	zero := b.m.get_or_add_const(b.i64_type, '0')
+	one := b.m.get_or_add_const(b.i64_type, '1')
+	b.block_instr2(.store, entry, b.void_type, zero, i_alloca)
+
+	new_ref := b.m.add_value(.func_ref, b.array_type, 'strings.new_builder',
+		b.runtime_fn_id('strings.new_builder'))
+	initial_cap := b.m.get_or_add_const(b.i64_type, '16')
+	builder := b.block_instr2(.call, entry, b.array_type, new_ref, initial_cap)
+	b.block_instr2(.store, entry, b.void_type, builder, builder_alloca)
+
+	open_ref := b.m.add_value(.func_ref, b.void_type, 'strings.Builder.write_string',
+		b.runtime_fn_id('strings.Builder.write_string'))
+	open := b.m.add_value(.string_literal, b.str_type, '[', 0)
+	b.block_instr3(.call, entry, b.void_type, open_ref, builder_alloca, open)
+
+	data_ptr := b.block_struct_field_ptr(entry, arr_alloca, b.array_type, 0)
+	len_ptr := b.block_struct_field_ptr(entry, arr_alloca, b.array_type, 2)
+	data := b.block_instr1(.load, entry, ptr_i8, data_ptr)
+	len32 := b.block_load_native_int(entry, len_ptr)
+	len := b.block_instr1(.zext, entry, b.i64_type, len32)
+
+	loop := b.m.add_block(func_id, 'array_str_loop')
+	body := b.m.add_block(func_id, 'array_str_body')
+	write_sep := b.m.add_block(func_id, 'array_str_write_sep')
+	write_elem := b.m.add_block(func_id, 'array_str_write_elem')
+	write_close := b.m.add_block(func_id, 'array_str_write_close')
+	done := b.m.add_block(func_id, 'array_str_done')
+	b.block_instr1(.jmp, entry, b.void_type, ValueID(loop))
+
+	i_val := b.block_instr1(.load, loop, b.i64_type, i_alloca)
+	more := b.block_instr2(.lt, loop, b.i1_type, i_val, len)
+	b.block_instr3(.br, loop, b.void_type, more, ValueID(body), ValueID(write_close))
+
+	needs_sep := b.block_instr2(.gt, body, b.i1_type, i_val, zero)
+	b.block_instr3(.br, body, b.void_type, needs_sep, ValueID(write_sep), ValueID(write_elem))
+
+	sep_lit := b.m.add_value(.string_literal, b.str_type, ', ', 0)
+	sep_ref := b.m.add_value(.func_ref, b.void_type, 'strings.Builder.write_string',
+		b.runtime_fn_id('strings.Builder.write_string'))
+	b.block_instr3(.call, write_sep, b.void_type, sep_ref, builder_alloca, sep_lit)
+	b.block_instr1(.jmp, write_sep, b.void_type, ValueID(write_elem))
+
+	quote_lit := b.m.add_value(.string_literal, b.str_type, "'", 0)
+	quote_ref := b.m.add_value(.func_ref, b.void_type, 'strings.Builder.write_string',
+		b.runtime_fn_id('strings.Builder.write_string'))
+	b.block_instr3(.call, write_elem, b.void_type, quote_ref, builder_alloca, quote_lit)
+	elem_size := b.m.get_or_add_const(b.i64_type, '${b.m.type_size(b.str_type)}')
+	offset := b.block_instr2(.mul, write_elem, b.i64_type, i_val, elem_size)
+	elem_ptr_raw := b.block_instr2(.add, write_elem, ptr_i8, data, offset)
+	elem_ptr := b.block_instr1(.bitcast, write_elem, b.m.type_store.get_ptr(b.str_type),
+		elem_ptr_raw)
+	elem := b.block_instr1(.load, write_elem, b.str_type, elem_ptr)
+	elem_ref := b.m.add_value(.func_ref, b.void_type, 'strings.Builder.write_string',
+		b.runtime_fn_id('strings.Builder.write_string'))
+	b.block_instr3(.call, write_elem, b.void_type, elem_ref, builder_alloca, elem)
+	close_quote_ref := b.m.add_value(.func_ref, b.void_type, 'strings.Builder.write_string',
+		b.runtime_fn_id('strings.Builder.write_string'))
+	b.block_instr3(.call, write_elem, b.void_type, close_quote_ref, builder_alloca, quote_lit)
+	next_i := b.block_instr2(.add, write_elem, b.i64_type, i_val, one)
+	b.block_instr2(.store, write_elem, b.void_type, next_i, i_alloca)
+	b.block_instr1(.jmp, write_elem, b.void_type, ValueID(loop))
+
+	close_lit := b.m.add_value(.string_literal, b.str_type, ']', 0)
+	close_ref := b.m.add_value(.func_ref, b.void_type, 'strings.Builder.write_string',
+		b.runtime_fn_id('strings.Builder.write_string'))
+	b.block_instr3(.call, write_close, b.void_type, close_ref, builder_alloca, close_lit)
+	b.block_instr1(.jmp, write_close, b.void_type, ValueID(done))
 
 	str_ref := b.m.add_value(.func_ref, b.str_type, 'strings.Builder.str',
 		b.runtime_fn_id('strings.Builder.str'))
@@ -17173,6 +17276,15 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 		if fn_node.value_text() == 'repeat_to_depth' && node.children_count > 2 {
 			return b.build_array_repeat_call(base_id, b.a.child(&node, 1), b.a.child(&node, 2))
 		}
+		// `delete` on an array has no builtin source body on targets that do
+		// not compile the builtin module, and the generic suffix fallback binds
+		// the call to the unrelated `map__delete` stub instead: an int-array
+		// delete then does nothing and a string-array delete reads the receiver
+		// with the wrong ABI. Lower the call directly.
+		if fn_node.value_text() == 'delete' && node.children_count > 1
+			&& 'array.delete' !in b.fn_ids {
+			return b.build_array_delete_call(base_id, b.a.child(&node, 1))
+		}
 	}
 	if fn_node.kind == .selector && fn_node.value_text() == 'delete' && node.children_count > 1
 		&& flat.source_type_shape(ssa_pointer_base_source_type(b.expr_type_name_for_map(base_id))).has(.map_type) {
@@ -18616,6 +18728,70 @@ fn (mut b Builder) build_array_len_mutator_call(base_id flat.NodeId, method stri
 		zero32 := b.m.get_or_add_const(b.i32_type, '0')
 		b.emit2(.store, b.void_type, zero32, len_ptr)
 	}
+	return zero
+}
+
+// build_array_delete_call lowers `arr.delete(i)` when no builtin source body
+// is available: bounds-check `i` against the live length, shift the elements
+// after it one slot left byte by byte (a forward copy is safe for the
+// overlapping ranges), and drop the length. Matches builtin `array.delete`
+// for the unique (non-slice) arrays the wasm runtime models.
+fn (mut b Builder) build_array_delete_call(base_id flat.NodeId, index_id flat.NodeId) ValueID {
+	arr_addr := b.build_lvalue_addr(base_id)
+	data_ptr := b.get_field_ptr(arr_addr, 'data')
+	len_ptr := b.get_field_ptr(arr_addr, 'len')
+	es_ptr := b.get_field_ptr(arr_addr, 'element_size')
+	data := b.emit1(.load, b.m.type_store.get_ptr(b.i8_type), data_ptr)
+	len32 := b.block_load_native_int(b.cur_block, len_ptr)
+	len := b.emit1(.zext, b.i64_type, len32)
+	es32 := b.block_load_native_int(b.cur_block, es_ptr)
+	es := b.emit1(.zext, b.i64_type, es32)
+	zero := b.m.get_or_add_const(b.i64_type, '0')
+	one := b.m.get_or_add_const(b.i64_type, '1')
+	idx := b.coerce_int_value(b.build_expr(index_id), b.i64_type)
+	// Bounds: 0 <= i < len, matching the builtin's panic on a bad index.
+	ge_zero := b.emit2(.ge, b.i1_type, idx, zero)
+	lt_len := b.emit2(.lt, b.i1_type, idx, len)
+	in_range := b.emit2(.and_, b.i1_type, ge_zero, lt_len)
+	bad := b.m.add_block(b.cur_func, 'array_delete_bad')
+	check := b.m.add_block(b.cur_func, 'array_delete_check')
+	b.emit3(.br, b.void_type, in_range, ValueID(check), ValueID(bad))
+	panic_ref := b.m.add_value(.func_ref, b.void_type, 'panic', b.runtime_fn_id('panic'))
+	msg := b.m.add_value(.string_literal, b.str_type, 'array.delete: index out of range', 0)
+	b.emit2(.call, b.void_type, panic_ref, msg)
+	empty := b.m.add_value(.string_literal, b.str_type, '', 0)
+	b.emit1(.ret, b.void_type, empty)
+
+	b.cur_block = check
+	start_off := b.emit2(.mul, b.i64_type, idx, es)
+	after := b.emit2(.add, b.i64_type, idx, one)
+	after_off := b.emit2(.mul, b.i64_type, after, es)
+	tail_count := b.emit2(.sub, b.i64_type, len, after)
+	tail_bytes := b.emit2(.mul, b.i64_type, tail_count, es)
+	j_slot := b.emit0(.alloca, b.m.type_store.get_ptr(b.i64_type))
+	b.emit2(.store, b.void_type, zero, j_slot)
+	loop := b.m.add_block(b.cur_func, 'array_delete_loop')
+	body := b.m.add_block(b.cur_func, 'array_delete_body')
+	done := b.m.add_block(b.cur_func, 'array_delete_done')
+	b.emit1(.jmp, b.void_type, ValueID(loop))
+	b.cur_block = loop
+	j := b.emit1(.load, b.i64_type, j_slot)
+	more := b.emit2(.lt, b.i1_type, j, tail_bytes)
+	b.emit3(.br, b.void_type, more, ValueID(body), ValueID(done))
+	b.cur_block = body
+	src_off := b.emit2(.add, b.i64_type, after_off, j)
+	src := b.emit2(.add, b.m.type_store.get_ptr(b.i8_type), data, src_off)
+	dst_off := b.emit2(.add, b.i64_type, start_off, j)
+	dst := b.emit2(.add, b.m.type_store.get_ptr(b.i8_type), data, dst_off)
+	ch := b.emit1(.load, b.i8_type, src)
+	b.emit2(.store, b.void_type, ch, dst)
+	next_j := b.emit2(.add, b.i64_type, j, one)
+	b.emit2(.store, b.void_type, next_j, j_slot)
+	b.emit1(.jmp, b.void_type, ValueID(loop))
+	b.cur_block = done
+	new_len := b.emit2(.sub, b.i64_type, len, one)
+	new_len32 := b.coerce_numeric_value(new_len, b.deref_type(len_ptr))
+	b.emit2(.store, b.void_type, new_len32, len_ptr)
 	return zero
 }
 

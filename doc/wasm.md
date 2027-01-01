@@ -110,9 +110,10 @@ entry point and linear `memory`. Module initialization functions run before `mai
 order. Modules without `main` run their initialization functions when instantiated.
 
 The backend supports scalar integer, boolean, and floating-point functions, calls, recursion,
-branches, loops, and numeric globals. `print` and `println` support integers, booleans, and string
-literals. Pointer-to-string helpers (`tos2`, `vstring`, `vstring_with_len`, `tos_clone`) lower
-through a WebAssembly `strlen` byte loop, so NUL-terminated buffers convert without a C runtime.
+branches, loops, and numeric globals. `print` and `println` support integers, booleans, floats,
+and string literals. Pointer-to-string helpers (`tos2`, `vstring`, `vstring_with_len`,
+`tos_clone`) lower through a WebAssembly `strlen` byte loop, so NUL-terminated buffers convert
+without a C runtime.
 WASI output uses `wasi_snapshot_preview1.fd_write`; `os.get_raw_line` and `os.get_raw_stdin` read
 stdin through `wasi_snapshot_preview1.fd_read`; `crypto.rand` reads entropy through
 `wasi_snapshot_preview1.random_get`, `os.args` reads the command line through
@@ -148,7 +149,11 @@ Reading `err` inside an `or` block produces a compile-time diagnostic. A Result'
 propagate to a Result-returning caller. When `!` would panic and print the error, compilation
 reports that the error value is unsupported. Use `or { ... }` to handle the failure.
 
-Floating-point calculations are supported, but formatting a float as text remains unsupported.
+Floating-point calculations are supported, and `f64.str` and `f32.str` format a float as
+the shortest decimal that reads back as the same value, in plain decimal notation between
+`0.0001` and a million and scientific notation outside it. `string.f64`, `string.f32`,
+and `string.bool` parse text back into numbers and booleans. Values whose shortest form
+needs the last digits of an extreme exponent (`1e+308` scale) may print one digit short.
 Fixed float interpolation is rejected instead of returning a placeholder value.
 
 Host functions can be declared in a `.wasm.v` file with a module import namespace:

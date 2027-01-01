@@ -508,27 +508,170 @@ fn test_tour_module_declares_the_wasi_import_it_prints_through() {
 	assert text.contains('_start'), 'no _start export in the module'
 }
 
-// test_tour_float_is_refused_not_misanswered is the known gap, pinned. A
-// program that prints a float is not supposed to compile today: strconv's
-// formatter lives in f64_str.c.v, a C-backend file, so wasm has no body for it
-// and the SSA builder panics on an unregistered f64.str. This case exists so
-// that the day the gap is closed it fails and has to be rewritten, rather than
-// passing silently with a value nobody checked.
-fn test_tour_float_is_refused_not_misanswered() {
+// String arrays join and stringify through the builtin spellings `[]string.join`
+// and `[]string.str`, and the string/array methods the wasm runtime supplies
+// (`to_upper` ... `fields`, `clone`, array `delete`/`insert`/`sort`, `[]u8.hex`).
+// The wasm build materializes no builtin source bodies, so the SSA runtime must
+// provide those implementations; before it did, every such call resolved to an
+// empty dispatch stub and printed a blank line, a default value, or panicked.
+fn test_string_array_join_and_str_print_text() {
 	source := '
+struct Main {
+	data []string
+}
+
+fn gs() string {
+	return "  hello  "
+}
+
 fn main() {
-	f := 1.5
-	println("f=\${f}")
+	m := Main{["this", "is", "m"]}
+	a := ["this", "is", "a"]
+	println(m.data.join(" "))
+	println(a.join(" "))
+	println(m.data)
+	println(a)
+	println(a[0])
+	s := gs()
+	println(s.trim_space())
+	println(s.to_upper())
+	println(s.to_lower())
+	println(s.contains("ell"))
+	println(s.starts_with("  he"))
+	println(s.ends_with("lo  "))
+	println(s.index("l"))
+	println(s.last_index("l"))
+	println(s.replace("l", "L"))
+	println(s.reverse())
+	println(s.repeat(2))
+	println(s.substr(2, 7))
+	println(s.bytes().len)
+	println(s.split("l").len)
+	println(s.fields().len)
+	println(s.clone())
+	mut d := [3, 1, 2]
+	d.delete(0)
+	println(d.first())
+	mut ins := [1, 2, 3]
+	ins.insert(1, 9)
+	println(ins.len)
+	mut ss := ["b", "a"]
+	ss.sort()
+	println(ss.first())
+	b := [u8(104), u8(105)]
+	println(b.hex())
 }
 '
-	dir := os.join_path(tour_workspace(), 'float')
-	os.mkdir_all(dir) or { panic(err) }
-	src := os.join_path(dir, 'float.v')
-	os.write_file(src, source) or { panic(err) }
-	out := os.join_path(dir, 'float.c')
-	res := os.exec([tour_compiler(), '-gc', 'none', '-b', 'wasm', '-o', out, src])
-	assert res.exit_code != 0, 'a float program compiled, so the gap may be closed: ${res.output}'
-	assert res.output.contains('f64.str'), 'a float program failed for another reason: ${res.output}'
+	module := tour_compile('arr_str_join', source) or {
+		assert false, 'the wasm build refused a string array program: ${err.msg()}'
+		return
+	}
+	assert module.len > 8, 'the output is too short to be a wasm module'
+	assert module[0] == 0x00 && module[1] == 0x61 && module[2] == 0x73
+		&& module[3] == 0x6d, 'the output does not start with the wasm magic'
+
+	node := tour_node_bin() or {
+		eprintln('> node unavailable; the module was validated but not executed')
+		return
+	}
+	out, code := tour_run('arr_str_join', module, '_start')
+	expected := [
+		'this is m',
+		'this is a',
+		"['this', 'is', 'm']",
+		"['this', 'is', 'a']",
+		'this',
+		'hello',
+		'  HELLO  ',
+		'  hello  ',
+		'true',
+		'true',
+		'true',
+		'Option(4)',
+		'Option(5)',
+		'  heLLo  ',
+		'  olleh  ',
+		'  hello    hello  ',
+		'hello',
+		'9',
+		'3',
+		'1',
+		'  hello  ',
+		'1',
+		'4',
+		'a',
+		'6869',
+	]
+	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
+	assert guest.len == expected.len, 'expected ${expected.len} lines, got ${guest.len}: ${out}'
+	for i, want in expected {
+		assert guest[i] == want, 'line ${i}: got `${guest[i]}`, want `${want}`'
+	}
+	assert code == 0, 'the host reported a non-zero exit: ${out}'
+}
+
+// test_tour_float_print_text prints floats through `f64.str` and `f32.str`,
+// whose bodies the SSA runtime supplies. The prints cover both notations the
+// formatter chooses, the special words for zero and the infinities, and the
+// string parses that pair with them.
+fn test_tour_float_print_text() {
+	source := '
+fn gs() string {
+	return "3.5"
+}
+
+fn gf() f64 {
+	return 0.1
+}
+
+fn main() {
+	println(gf())
+	println(f64(2))
+	println(-1.5)
+	println(0.0001)
+	println(1.0e6)
+	println(6.02e23)
+	println(f32(0.1))
+	println(f32(1) / f32(3))
+	println(gs().f64())
+	println("-2.5".f64())
+	println(gs().f32())
+	println("1e3".f64())
+}
+'
+	module := tour_compile('float_print', source) or {
+		assert false, 'the wasm build refused a float program: ${err.msg()}'
+		return
+	}
+	assert module.len > 8, 'the output is too short to be a wasm module'
+	assert module[0] == 0x00 && module[1] == 0x61 && module[2] == 0x73
+		&& module[3] == 0x6d, 'the output does not start with the wasm magic'
+
+	node := tour_node_bin() or {
+		eprintln('> node unavailable; the module was validated but not executed')
+		return
+	}
+	out, code := tour_run('float_print', module, '_start')
+	expected := [
+		'0.1',
+		'2.0',
+		'-1.5',
+		'0.0001',
+		'1e+06',
+		'6.02e+23',
+		'0.1',
+		'0.33333334',
+		'3.5',
+		'-2.5',
+		'3.5',
+		'1000.0',
+	]
+	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
+	assert guest.len == expected.len, 'expected ${expected.len} lines, got ${guest.len}: ${out}'
+	for i, want in expected {
+		assert guest[i] == want, 'line ${i}: got `${guest[i]}`, want `${want}`'
+	}
+	assert code == 0, 'the host reported a non-zero exit: ${out}'
 }
 
 fn tour_check_value(name string, expected string) {
