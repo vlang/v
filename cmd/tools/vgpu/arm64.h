@@ -2820,7 +2820,8 @@ GPU_NOINLINE uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LO
             c.i += 3; // Discard both success and failure for a statement with or {}.
             return c.error;
         }
-        if (depth == 64 || c.b.functions[fn].second ||
+        // statements() compiles the block after a call with several results.
+        if (depth == 64 || (c.b.functions[fn].second && (depth || c.or_site != 1)) ||
             (!c.b.functions[fn].result && !discard)) return 19;
         uint op = kind == '!' ? ErrorFallback : Fallback;
         ops[depth++] = Operator{op, c.b.functions[fn].result, c.pc};
@@ -3440,7 +3441,7 @@ GPU_NOINLINE uint skip_group(Input b, uint i) {
 
 // Hand an 'or' block over to statements() if it ends its statement and needs more than
 // the calls, prints and exits that expression() compiles.
-GPU_NOINLINE bool statement_fallback(LOCAL Builder &c, Operator op) {
+GPU_NOINLINE bool statement_fallback(LOCAL Builder &c, Operator op, bool needed) {
     Input b = c.b;
     if (c.or_site != 1 || (op.kind != Fallback && op.kind != ErrorFallback)) return false;
     c.or_site = 0;
@@ -3451,8 +3452,8 @@ GPU_NOINLINE bool statement_fallback(LOCAL Builder &c, Operator op) {
         if (!k) return false;
         if (k == '{') depth++;
         if (k == '}') depth--;
-        bool found = assignment(k);
-        if (k == Name) {
+        bool found = needed || assignment(k);
+        if (!found && k == Name) {
             if (depth == 1) {
                 found = word(b, i, "for") || word(b, i, "defer") || word(b, i, "match");
                 if (word(b, i, "if") && (i == c.i || array_line_break(b, i))) {
@@ -3622,6 +3623,21 @@ GPU_NOINLINE uint finish_predicate(LOCAL Builder &c, Operator op) {
     return c.error;
 }
 
+// Give the slots after the locals the types of a call's results.
+GPU_NOINLINE uint result_types(LOCAL Builder &c, uint fn, uint count) {
+    if (count == 1) return 18;
+    if (c.locals + count > 64) return 11;
+    Function f = c.b.functions[fn];
+    uint i = f.name + f.second;
+    for (uint j = 1; j < count; j++) {
+        uint type = read_type(c.b, i, false, f.file);
+        if (!type || c.b.tokens[i].kind != (j+1 == count ? ')' : ',')) return 18;
+        i++;
+        c.types[c.locals+j] = type;
+    }
+    return c.error;
+}
+
 // Iterative operator precedence parser. GPU kernels cannot recurse, but
 // generated functions can, including mutually recursive forward references.
 GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_statement = false,
@@ -3638,7 +3654,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         uint k = t[c.i].kind;
         if (operand) {
             if (depth == 64) return 11;
-            if (c.or_site && depth == 1 && statement_fallback(c, ops[0])) return c.error;
+            if (c.or_site && depth == 1 && statement_fallback(c, ops[0], tuple)) {
+                if (tuple && !call_statement) return result_types(c, tuple-1, result_count);
+                if (tuple) c.type = Void;
+                return result_count == 1 ? c.error : 18;
+            }
+            if (tuple) return 19;
             if (k == Name && in_fallback(ops, depth)) {
                 uint err = loop_exit(c, ops, depth);
                 if (err == Accepted) {
@@ -4535,17 +4556,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (c.tail && !depth && word(c.b, first-1, "return") && (k == ';' || k == '}'))
                 return forward_results(c, tuple-1);
             if (depth || result_count == 1 || precedence(k) || k == '.' || k == '[' || k == ',') return 18;
-            Function f = c.b.functions[tuple-1];
-            uint i = f.name + f.second;
             pop_value(c, 0);
-            for (uint j = 1; j < result_count; j++) {
-                uint type = read_type(c.b, i, false, f.file);
-                if (!type || t[i].kind != (j+1 == result_count ? ')' : ',')) return 18;
-                i++;
-                c.types[c.locals+j] = type;
-                emit(c, Store | ((c.locals+j) << 10) | j);
-            }
-            return c.error;
+            uint err = result_types(c, tuple-1, result_count);
+            for (uint j = 1; j < result_count; j++) emit(c, Store | ((c.locals+j) << 10) | j);
+            return err ? err : c.error;
         }
         if (array_pointer(c.type) && (k == '.' || k == '[')) {
             if (k == '[' && !c.unsafe_depth) return 21;
@@ -4694,6 +4708,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     emit(c, 0xaa0003e1); // mov x1, x0
                 }
                 pop_value(c, 0);
+                if (f.second) tuple = fn+1;
                 uint before = depth;
                 uint err = finish_call(c, fn, ops, depth, call_statement);
                 if (err) return err;
@@ -4701,7 +4716,6 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i++;
                 c.type = f.result;
                 if (call_statement && !depth) return c.error;
-                if (f.second) tuple = fn+1;
                 if (c.type) emit(c, Push);
                 continue;
             }
@@ -6629,7 +6643,12 @@ GPU_NOINLINE bool arm_statement(Input b, uint start, bool discarded) {
         else break;
     }
     if (t[i].kind == Append) return i == start+1; // otherwise a shift
-    if (assignment(t[i].kind) || t[i].kind == ',') return true;
+    if (t[i].kind == ',') {
+        // Names before ':=' or '=', or the values for several destinations.
+        while (t[i].kind == ',' || t[i].kind == Name) i++;
+        return t[i].kind == Declare || t[i].kind == '=';
+    }
+    if (assignment(t[i].kind)) return true;
     if (!call) return false;
     if (t[i].kind == '!' || t[i].kind == '?') i++;
     else if (word(b, i, "or") && t[i+1].kind == '{') i = skip_group(b, i+1);
@@ -6645,17 +6664,37 @@ GPU_NOINLINE bool field_append(LOCAL Builder &c) {
     return slot >= 0 && array_type(field_type(c.b, c.types[slot], c.i+2, offset));
 }
 
+// Count the names on the left of a declaration or an assignment.
+GPU uint target_count(Input b, uint name) {
+    uint count = 1;
+    for (uint i = name+1; b.tokens[i].kind == ',' || b.tokens[i].kind == Name; i++)
+        count += b.tokens[i].kind == ',';
+    return count;
+}
+
 GPU_NOINLINE uint arm_value(LOCAL Builder &c, LOCAL Block &arm) {
     GLOBAL Token *t = c.b.tokens;
     if (arm.finished) return 7;
     bool fallback = arm.kind == OrBlock;
     if (arm_statement(c.b, c.i, !arm.binding) || field_append(c)) return 0;
-    uint type = arm.binding ? c.types[arm.locals-1] : arm.breaks;
-    uint err = expression(c, false, false, 1, fallback ? type : uint(Void), !fallback);
-    if (err) return err;
+    uint count = fallback && arm.binding ? target_count(c.b, arm.breaks) : 1;
+    for (uint j = 0; j < count; j++) {
+        if (j) {
+            if (t[c.i++].kind != ',') return 18;
+            emit(c, Push);
+        }
+        uint slot = arm.locals-count+j;
+        uint type = arm.binding ? c.types[slot] : arm.breaks;
+        uint err = expression(c, false, false, 1, fallback ? type : uint(Void), !fallback);
+        if (err) return err;
+        if (!c.type || c.type == NoneValue || (type && type != c.type)) return 18;
+        if (arm.binding) c.types[slot] = c.type;
+    }
     if (t[c.i].kind != '}') return 7;
-    if (!c.type || c.type == NoneValue || (type && type != c.type)) return 18;
-    if (arm.binding) c.types[arm.locals-1] = c.type;
+    if (count > 1) {
+        emit(c, 0xaa0003e0 | (count-1)); // mov xN, x0
+        while (--count) emit(c, Pop | (count-1));
+    }
     arm.finished = true;
     return 0;
 }
@@ -6663,7 +6702,9 @@ GPU_NOINLINE uint arm_value(LOCAL Builder &c, LOCAL Block &arm) {
 // Declare or assign several locals from a call with multiple results or a
 // list of values. Keep the listed values on the stack until all of them have
 // been evaluated, so 'a, b = b, a' swaps and a later value sees the old locals.
-GPU_NOINLINE uint multiple_values(LOCAL Builder &c, uint name, bool writable) {
+// A call can leave its 'or' block to statements(). Once that is closed, called finds the
+// results in registers and their types in the slots after the locals.
+GPU_NOINLINE uint multiple_values(LOCAL Builder &c, uint name, bool writable, bool called = false) {
     GLOBAL Token *t = c.b.tokens;
     uint names[8], types[8], count = 0, muts = 0;
     for (;;) {
@@ -6696,11 +6737,20 @@ GPU_NOINLINE uint multiple_values(LOCAL Builder &c, uint name, bool writable) {
     bool list = true;
     for (uint j = 0; list && j < count; j++) {
         if (j && t[c.i++].kind != ',') return 18;
-        bool first = !j && !word(c.b, c.i, "if") && !word(c.b, c.i, "match");
-        uint err = first ? expression(c, false, false, count, types[j]) : value_expression(c, types[j]);
+        bool first = called || (!j && !word(c.b, c.i, "if") && !word(c.b, c.i, "match"));
+        uint err = 0;
+        if (called) {
+            c.type = c.types[c.locals];
+            for (uint n = 1; n < count; n++) emit(c, Store | ((c.locals+n) << 10) | n);
+        } else if (first) {
+            c.or_site = 1;
+            err = expression(c, false, false, count, types[j]);
+            if (c.or_site > 1) return err;
+            c.or_site = 0;
+        } else err = value_expression(c, types[j]);
         if (err) return err;
         // After a call, x0 holds the first result and the free slots the rest.
-        list = !first || t[c.i].kind == ',';
+        list = !called && (!first || t[c.i].kind == ',');
         for (uint n = j; n < (list ? j+1 : count); n++) {
             uint type = n == j ? c.type : c.types[c.locals+n];
             if (!type || type == NoneValue || type == Timespec) return 18;
@@ -6917,18 +6967,22 @@ GPU_NOINLINE uint collection_statement(LOCAL Builder &c) {
 }
 
 // Open the scope of an 'or' block that expression() left to statements(). The success
-// path jumps over it with the payload in x0. Without a name, the block can end in a value
-// of the same type, which is discarded. With one, it must leave a value there or exit. As in an if initializer, the destination is hidden until the end.
+// path jumps over it with the results in registers. Without a name, the block can end in a
+// value of the same type, which is discarded. With one, it must leave a value for each
+// destination or exit. As in an if initializer, these are hidden until the end.
 GPU_NOINLINE uint begin_or(LOCAL Builder &c, LOCAL Block &block, uint name, bool writable) {
     uint site = c.or_site;
     c.or_site = 0;
     block = Block{c.locals - (site & 1), site >> 1, 0, OrBlock, name != 0, false, name ? name : c.type};
     if (name) {
         if (!c.type || c.type == ErrorValue) return 18;
-        if (c.locals == 64) return 11;
-        c.names[c.locals] = name+1;
+        uint count = target_count(c.b, name);
+        if (c.locals + count > 64) return 11;
         c.types[c.locals] = c.type;
-        c.writable[c.locals++] = writable;
+        while (count--) {
+            c.names[c.locals] = name+1;
+            c.writable[c.locals++] = writable;
+        }
     }
     block.locals = uchar(c.locals);
     return c.error;
@@ -6942,6 +6996,15 @@ GPU_NOINLINE uint end_or(LOCAL Builder &c, Block block) {
     c.b.code[block.patch] |= (c.pc - block.patch) << 5;
     if (!block.binding) return 0;
     uint name = block.breaks;
+    uint count = target_count(c.b, name);
+    if (count > 1) {
+        for (uint j = 0; j < count; j++) c.types[c.locals+j] = c.types[block.locals-count+j];
+        uint next = c.i;
+        c.i = name+1;
+        uint err = multiple_values(c, name, c.writable[block.locals-1], true);
+        c.i = next;
+        return err;
+    }
     int slot = int(c.locals);
     c.type = c.types[block.locals-1];
     if (c.b.tokens[name+1].kind == Declare) {
@@ -7426,6 +7489,10 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         }
         if (op == ',') {
             uint err = multiple_values(c, name, writable);
+            if (!err && c.or_site > 1) {
+                if (depth == 32) return 11;
+                err = begin_or(c, blocks[depth++], name, writable);
+            }
             if (err) return err;
             continue;
         }
