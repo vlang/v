@@ -1932,6 +1932,102 @@ LITERAL uint ParseInteger[] = {
     0xda800400, // cneg x0, x0, ne
 };
 
+// Strip the characters in x1 from the string in x0. Bit 0 of w8 selects the left
+// side and bit 1 the right side. Leave the start in x0 and the end in x2. Compare
+// whole UTF-8 sequences, so a cutset can contain characters of several bytes.
+LITERAL uint TrimString[] = {
+    0xaa0003e2, // Lbegin: mov x2, x0
+    0x38401443, // Lend: ldrb w3, [x2], #1
+    0x35ffffe3, // cbnz w3, Lend
+    0xd1000442, // sub x2, x2, #1
+    0xeb02001f, // Lloop: cmp x0, x2
+    0x54000642, // b.hs Ldone
+    0xaa0003e6, // mov x6, x0
+    0x91000407, // add x7, x0, #1
+    0x36000188, // tbz w8, #0, Lright
+    0x39400003, // ldrb w3, [x0]
+    0x7103007f, // cmp w3, #0xc0
+    0x54000223, // b.lo Lmatch
+    0xeb0200ff, // Lnext: cmp x7, x2
+    0x540001e2, // b.hs Lmatch
+    0x394000e3, // ldrb w3, [x7]
+    0x121a0463, // and w3, w3, #0xc0
+    0x7102007f, // cmp w3, #0x80
+    0x54000161, // b.ne Lmatch
+    0x910004e7, // add x7, x7, #1
+    0x17fffff9, // b Lnext
+    0xaa0203e7, // Lright: mov x7, x2
+    0xaa0203e6, // mov x6, x2
+    0x385ffcc3, // Lback: ldrb w3, [x6, #-1]!
+    0x121a0463, // and w3, w3, #0xc0
+    0x7102007f, // cmp w3, #0x80
+    0x54000061, // b.ne Lmatch
+    0xeb0000df, // cmp x6, x0
+    0x54ffff68, // b.hi Lback
+    0xaa0103e5, // Lmatch: mov x5, x1
+    0x394000a3, // Lset: ldrb w3, [x5]
+    0x340002c3, // cbz w3, Lmiss
+    0x121a0463, // and w3, w3, #0xc0
+    0x7102007f, // cmp w3, #0x80
+    0x54000220, // b.eq Lskip
+    0xaa0503e9, // mov x9, x5
+    0xaa0603ea, // mov x10, x6
+    0x38401523, // Lbyte: ldrb w3, [x9], #1
+    0x38401544, // ldrb w4, [x10], #1
+    0x6b04007f, // cmp w3, w4
+    0x54000161, // b.ne Lskip
+    0xeb07015f, // cmp x10, x7
+    0x54ffff63, // b.lo Lbyte
+    0x39400123, // ldrb w3, [x9]
+    0x121a0463, // and w3, w3, #0xc0
+    0x7102007f, // cmp w3, #0x80
+    0x540000a0, // b.eq Lskip
+    0x7200011f, // tst w8, #1
+    0x9a8010e0, // csel x0, x7, x0, ne
+    0x9a861042, // csel x2, x2, x6, ne
+    0x17ffffd3, // b Lloop
+    0x910004a5, // Lskip: add x5, x5, #1
+    0x17ffffea, // b Lset
+    0x36000068, // Lmiss: tbz w8, #0, Ldone
+    0x121f0108, // and w8, w8, #2
+    0x35fff9c8, // cbnz w8, Lloop
+};
+
+// Skip the prefix x1 of the string in x0.
+LITERAL uint TrimPrefix[] = {
+    0xaa0003e2, // mov x2, x0
+    0x38401423, // Lloop: ldrb w3, [x1], #1
+    0x340000a3, // cbz w3, Lhit
+    0x38401444, // ldrb w4, [x2], #1
+    0x6b04007f, // cmp w3, w4
+    0x54ffff80, // b.eq Lloop
+    0x14000002, // b Ldone
+    0xaa0203e0, // Lhit: mov x0, x2
+};
+
+// Set x2 to the end of the string in x0 without the suffix x1.
+LITERAL uint TrimSuffix[] = {
+    0xaa0003e2, // mov x2, x0
+    0x38401443, // Lend: ldrb w3, [x2], #1
+    0x35ffffe3, // cbnz w3, Lend
+    0xd1000442, // sub x2, x2, #1
+    0xaa0203e5, // mov x5, x2
+    0xaa0103e6, // mov x6, x1
+    0x384014c3, // Ltail: ldrb w3, [x6], #1
+    0x35ffffe3, // cbnz w3, Ltail
+    0xd10004c6, // sub x6, x6, #1
+    0xeb0100df, // Lloop: cmp x6, x1
+    0x54000100, // b.eq Lhit
+    0xeb0000bf, // cmp x5, x0
+    0x540000e0, // b.eq Ldone
+    0x385ffca3, // ldrb w3, [x5, #-1]!
+    0x385ffcc4, // ldrb w4, [x6, #-1]!
+    0x6b04007f, // cmp w3, w4
+    0x54ffff20, // b.eq Lloop
+    0x14000002, // b Ldone
+    0xaa0503e2, // Lhit: mov x2, x5
+};
+
 GPU_NOINLINE void copy_slice(LOCAL Builder &c, bool bytes, bool words);
 
 // Copy the string on the expression stack into x0 as a fresh string.
@@ -2005,8 +2101,17 @@ GPU_NOINLINE bool byte_test(LOCAL Builder &c) {
 }
 
 // Save the method on the operator stack while evaluating its string argument.
-enum { StartsWith = 1, EndsWith, JoinArray, IndexString, Split, Replace, StringContains,
+enum { StartsWith = 1, EndsWith, JoinArray, IndexString, Split, Replace,
+       TrimLeft, TrimRight, TrimBoth, TrimStringLeft, TrimStringRight, StringContains,
        StringBefore, StringAfter, BeforeLast, AfterLast, StringIndex, LastIndex };
+GPU_NOINLINE uint trim_method(Input b, uint name) {
+    if (word(b, name, "trim")) return TrimBoth;
+    if (word(b, name, "trim_left")) return TrimLeft;
+    if (word(b, name, "trim_right")) return TrimRight;
+    if (word(b, name, "trim_string_left")) return TrimStringLeft;
+    return word(b, name, "trim_string_right") ? TrimStringRight : 0;
+}
+
 GPU_NOINLINE uint string_method(LOCAL Builder &c) {
     if (c.type == Str) {
         if (word(c.b, c.i+1, "starts_with")) return StartsWith;
@@ -2019,14 +2124,34 @@ GPU_NOINLINE uint string_method(LOCAL Builder &c) {
         if (word(c.b, c.i+1, "all_before")) return StringBefore;
         if (word(c.b, c.i+1, "all_after") || word(c.b, c.i+1, "all_after_first")) return StringAfter;
         if (word(c.b, c.i+1, "all_before_last")) return BeforeLast;
-        return word(c.b, c.i+1, "all_after_last") ? AfterLast : 0;
+        if (word(c.b, c.i+1, "all_after_last")) return AfterLast;
+        return trim_method(c.b, c.i+1);
     }
     if (c.type != ArrayUnit + Str) return 0;
     if (word(c.b, c.i+1, "join")) return JoinArray;
     return word(c.b, c.i+1, "index") ? IndexString : 0;
 }
 
+GPU_NOINLINE void finish_trim(LOCAL Builder &c, uint method) {
+    pop_value(c, 1);
+    pop_value(c, 0);
+    if (method == TrimStringLeft) emit_block(c, TrimPrefix, sizeof(TrimPrefix) / sizeof(uint));
+    else if (method == TrimStringRight) emit_block(c, TrimSuffix, sizeof(TrimSuffix) / sizeof(uint));
+    else {
+        emit(c, 0x52800008 | ((method - TrimLeft + 1) << 5)); // mov w8, #sides
+        emit_block(c, TrimString, sizeof(TrimString) / sizeof(uint));
+    }
+    // A string without its start still has its terminator. Copy a shortened end.
+    if (method == TrimLeft || method == TrimStringLeft) return;
+    emit(c, 0xaa0003e1); // mov x1, x0
+    copy_slice(c, true, false);
+}
+
 GPU_NOINLINE void finish_string_method(LOCAL Builder &c, uint method) {
+    if (method >= TrimLeft && method <= TrimStringRight) {
+        finish_trim(c, method);
+        return;
+    }
     if (method >= StringContains) {
         pop_value(c, 1);
         pop_value(c, 0);
