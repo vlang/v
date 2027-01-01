@@ -257,6 +257,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.
 - Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
   `in` and `!in` for arrays of strings, integers or enums.
+  `.first()` and `.last()` return an element and stop the program if the array is empty.
   A leading spread such as `[...build_args, '-d', 'v_cached_tool']` copies a dynamic or fixed
   array into a new dynamic array, followed by any extra elements of the same type.
   At the end of a block, `return []` uses the declared dynamic array return type.
