@@ -3638,9 +3638,16 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (k == '[') {
-                // A bare [] at the end of a block takes the expected dynamic array type.
-                uint hint = !depth ? expected : ops[depth-1].kind == FallbackReturn ? ops[depth-1].target : Void;
-                if (t[c.i+1].kind == ']' && t[c.i+2].kind == '}' && array_type(hint) && !fixed_length(hint)) {
+                // A bare [] takes its dynamic array type from the context. The next token
+                // separates it from a type such as []int. Operators and the elements of an
+                // outer literal do not provide a context.
+                uint after = t[c.i+1].kind == ']' ? t[c.i+2].kind : 0;
+                uint hint = Void;
+                if (!depth) hint = after == '}' ? expected : Void;
+                else if ((after == '}' || after == ')' || after == ',') && ops[depth-1].kind > Negate &&
+                         ops[depth-1].kind != FillArray && !array_literal(ops[depth-1].kind))
+                    hint = literal_context(c, ops[depth-1]);
+                if (array_type(hint) && !fixed_length(hint)) {
                     c.type = hint;
                     make_array(c, 0);
                     emit(c, Push);

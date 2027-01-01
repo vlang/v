@@ -261,6 +261,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   A leading spread such as `[...build_args, '-d', 'v_cached_tool']` copies a dynamic or fixed
   array into a new dynamic array, followed by any extra elements of the same type.
   At the end of a block, `return []` uses the declared dynamic array return type.
+  An empty `[]` also takes its type from a parameter, a struct field or the value that an `or`
+  block replaces, as in `manifest.unknown['subdirs'] or { [] }`. In an `if` expression it needs
+  a parameter, field or return type around the whole expression, not just a typed other arm.
   Array predicates such as `args.any(it == '-o')` and `names.all(it.len > 0)` evaluate the
   receiver once and the boolean expression once per element in order. The innermost predicate
   binds `it`. For an empty array, `.any()` returns false and `.all()` returns true.

@@ -2592,6 +2592,125 @@ fn main() {
 	}
 }
 
+fn test_metal_empty_array_context() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_empty_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'empty.v')
+		program := os.join_path(dir, 'empty')
+		os.write_file(input, "module main
+
+struct Point {
+	x int
+}
+
+struct Manifest {
+	name    string
+	unknown map[string][]string
+	points  []Point
+}
+
+fn show(label string, items []string) {
+	println(label + ':' + items.join('|'))
+}
+
+fn total(items []int, extra []int, scale int) int {
+	mut sum := extra.len
+	for item in items {
+		sum += item * scale
+	}
+	return sum
+}
+
+fn read(ok bool) ![]string {
+	if !ok {
+		return error('missing')
+	}
+	return ['x', 'y']
+}
+
+fn find(n int) ?[]int {
+	if n < 0 {
+		return none
+	}
+	return [n, n + 1]
+}
+
+fn pick(flag bool, items []string) []string {
+	return if flag { items } else { [] }
+}
+
+fn (m Manifest) values(key string, other []string) int {
+	values := m.unknown[key] or { [] }
+	return values.len + other.len
+}
+
+fn main() {
+	mut unknown := map[string][]string{}
+	unknown['subdirs'] = ['a', 'b']
+	unknown['none'] = []string{}
+	m := Manifest{
+		name:    'pkg'
+		unknown: unknown
+		points:  []
+	}
+	println(m.points.len)
+	for key in ['subdirs', 'none', 'absent'] {
+		for dir in m.unknown[key] or { [] } {
+			println(key + '/' + dir)
+		}
+		println(m.values(key, []))
+	}
+	for ok in [true, false] {
+		show('read', read(ok) or { [] })
+	}
+	for ok in [true, false] {
+		mut names := read(ok) or {
+			println(err.msg())
+			[]
+		}
+		names << 'end'
+		show('names', names)
+	}
+	a := find(-1) or { [] }
+	b := find(4) or { [] }
+	println(a.len)
+	println(b.len)
+	println(total([], [], 1))
+	println(total([1, 2], [], 3))
+	println(total([], [7, 8, 9], 3))
+	show('arg', [])
+	show('pick', pick(true, ['p']))
+	show('pick', pick(false, ['p']))
+	n := 2
+	show('arm', if n > 1 { [] } else { ['q'] })
+	p := Manifest{'q', map[string][]string{}, []}
+	println(p.points.len)
+	println(p.name)
+	mut left := m.unknown['absent'] or { [] }
+	mut right := m.unknown['absent'] or { [] }
+	left << 'only left'
+	println(left.len)
+	println(right.len)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == '0~subdirs/a~subdirs/b~2~0~0~read:x|y~read:~names:x|y|end~missing~names' +
+			':end~0~2~0~9~3~arg:~pick:p~pick:~arm:~0~q~1~0'
+		defs := 'struct Box { n int } fn one(n int) {} fn fixed(a [2]int) {} fn many(s ...string) {} fn changed(mut a []int) {} '
+		for invalid in ['a := []', 'println([])', 'one([])', 'fixed([])', 'many([])', 'changed([])',
+			'a := Box{[]}', 'a := Box{n: []}', "m := map[string]int{} a := m['x'] or { [] }",
+			"m := map[string][2]int{} a := m['x'] or { [] }", 'a := if 1 > 0 { [] } else { 2 }'] {
+			os.write_file(input, defs + 'fn main() { ${invalid} }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
