@@ -5845,6 +5845,7 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
 		// Metadata headers are stored as spelling IDs; orphan selectors can otherwise
 		// look like unresolved method values to whole-AST runtime helper scans.
 		p.discard_comptime_branch(source_id)
+		base_id = p.resolve_local_type_id(base_id)
 	}
 	if invalid_expr {
 		p.skip_block()
