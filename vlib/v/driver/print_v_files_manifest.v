@@ -18,8 +18,7 @@ fn print_v_files_manifest(manifest string) {
 	}
 	vroot := @VEXEROOT
 	builtin_dir := os.join_path(vroot, 'vlib', 'builtin')
-	mut builtin_files := top_level_v_sources(builtin_dir)
-	builtin_files << v_source_files_in(os.join_path(builtin_dir, 'closure'))
+	mut builtin_files := builtin_v_sources(builtin_dir)
 	builtin_files.sort()
 	mut dir_cache := map[string][]string{}
 	for raw in text.split_into_lines() {
@@ -100,6 +99,30 @@ fn manifest_project_root(start string) string {
 		}
 		dir = parent
 	}
+}
+
+// builtin_v_sources lists builtin V sources, including platform backends and
+// the closure runtime, but excluding testdata fixtures.
+fn builtin_v_sources(dir string) []string {
+	mut files := top_level_v_sources(dir)
+	for entry in os.ls(dir) or { return files } {
+		if entry == 'testdata' {
+			continue
+		}
+		sub := os.join_path(dir, entry)
+		if os.is_dir(sub) {
+			files << v_source_files_in(sub)
+		}
+	}
+	mut seen := map[string]bool{}
+	mut out := []string{cap: files.len}
+	for file in files {
+		if !seen[file] {
+			seen[file] = true
+			out << file
+		}
+	}
+	return out
 }
 
 fn top_level_v_sources(dir string) []string {
