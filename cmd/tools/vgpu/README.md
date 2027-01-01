@@ -251,7 +251,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Without leading digits the result is zero. Signed types also accept a leading `+` or `-`.
   Concatenate strings with `+`. The `.replace()` method accepts any two strings, as in
   `path.replace('@vroot', root)`, and replaces non-overlapping matches from left to right.
-  An empty search string leaves the input unchanged.
+  An empty search string leaves the input unchanged. Use `.clone()` to copy a string.
   A constant initializer can append literal suffixes to a local or imported string constant,
   as in `shared_object_cache + '.shared'`. It can also replace bytes before appending
   literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.

@@ -4447,8 +4447,16 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             continue;
         }
         if (k == '.' && word(c.b, c.i+1, "clone") && t[c.i+2].kind == '(' &&
-            t[c.i+3].kind == ')' && (array_type(c.type) || map_type(c.type))) {
+            t[c.i+3].kind == ')' && (c.type == Str || array_type(c.type) || map_type(c.type))) {
             if (map_type(c.type)) clone_map(c);
+            else if (c.type == Str) {
+                string_lengths(c, false);
+                emit(c, 0xaa0003e2); // mov x2, x0
+                emit(c, 0xd2800001); // mov x1, #0
+                emit(c, Pop);
+                copy_slice(c, true, false);
+                emit(c, Push);
+            }
             else if (!fixed_length(c.type)) {
                 emit(c, Push | 31); // start at zero
                 slice_sequence(c, false, false);

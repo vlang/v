@@ -2424,6 +2424,64 @@ fn main() {
 	}
 }
 
+fn test_metal_string_clone() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_clone_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'clone.v')
+		program := os.join_path(dir, 'clone')
+		os.write_file(input, "module main
+struct Entry {
+mut:
+	name string
+}
+fn target(source string) ?string {
+	mut end := 1
+	for end < source.len && source[end] != source[0] { end++ }
+	if end >= source.len { return none }
+	value := source[1..end].clone()
+	if value == '' { return none }
+	return value
+}
+fn pick(s string) string {
+	println(s)
+	return s.clone()
+}
+fn main() {
+	for s in ['', 'a', 'é猫', 'sixteen bytes!!!', 'x\\ty'] {
+		copied := s.clone()
+		println('[' + copied + ']')
+		println(copied == s)
+		println(copied.len)
+	}
+	mut e := Entry{ name: 'one'.clone() }
+	saved := e.name.clone()
+	e.name = e.name + ' two'
+	println(saved + '|' + e.name)
+	println(pick('once').clone().clone().replace('o', 'O').clone() + '!')
+	mut names := []string{}
+	for name in ['b', 'a'] { names << name.clone() }
+	println(names.join(',').clone())
+	println(target('@abc@ rest') or { 'none' })
+	println(target('@@') or { 'none' })
+	println(target('@open') or { 'none' })
+	println(if names.len == 2 { names[0].clone() } else { '' })
+}
+".replace('@', '"'))!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == '[]\ntrue\n0\n[a]\ntrue\n1\n[é猫]\ntrue\n5\n[sixteen bytes!!!]\ntrue\n16\n' +
+			'[x\ty]\ntrue\n3\none|one two\nonce\nOnce!\nb,a\nabc\nnone\nnone\nb\n'
+		for invalid in ["'a'.clone(1)", '5.clone()', "'a'.clone"] {
+			os.write_file(input, 'fn main() { a := ${invalid} println(a) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
