@@ -34,10 +34,10 @@ import term
 fn main() {
 	// This hook cares only about the changed V files, that will be committed, as reported by git itself:
 	changed :=
-		os.exec(['git', 'diff', '--cached', '--name-only', '--diff-filter=ACMR', '--', '*.v', '*.vsh',
-			'*.vv'])
+		os.exec(['git', 'diff', '--cached', '-z', '--name-only', '--diff-filter=ACMR', '--', '*.v',
+			'*.vsh', '*.vv'])
 
-	all_changed_vfiles := changed.output.trim_space().split('\n')
+	all_changed_vfiles := changed.output.split('\0').filter(it != '')
 	// _input.vv files are NOT formatted on purpose.
 	// There is no point in verifying them, or ruining them over with `v fmt -w`.
 	// Just filter them out, but still report to the user, that they will not be formatted:
@@ -62,14 +62,29 @@ fn main() {
 		}
 		exit(verify_result.exit_code)
 	} else {
-		eprintln('The V pre commit hook will format ${vfiles.len} V file(s):')
+		unstaged :=
+			os.exec(['git', 'diff', '-z', '--name-only', '--diff-filter=ACMR', '--', '*.v', '*.vsh',
+				'*.vv'])
+		unstaged_files := unstaged.output.split('\0').filter(it != '')
+		partial_files := vfiles.filter(it in unstaged_files)
+		if partial_files.len > 0 {
+			eprintln('>>> Skipping ${partial_files.len} partially staged V file(s) to avoid staging unstaged changes:')
+			for pfile in partial_files {
+				eprintln('    ${pfile}')
+			}
+		}
+		format_files := vfiles.filter(it !in unstaged_files)
+		if format_files.len == 0 {
+			exit(0)
+		}
+		eprintln('The V pre commit hook will format ${format_files.len} V file(s):')
 		// vfmt off
-		for vfile in vfiles {
+		for vfile in format_files {
 			eprintln('    ${term.bold('${vfile}')}')
 		}
 		// vfmt on
-		print(exec_with_files([@VEXE, 'fmt', '-w'], vfiles).output)
-		print(exec_with_files(['git', 'add'], vfiles).output)
+		print(exec_with_files([@VEXE, 'fmt', '-w'], format_files).output)
+		print(exec_with_files(['git', 'add'], format_files).output)
 	}
 }
 
