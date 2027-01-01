@@ -146,3 +146,37 @@ fn test_serves_files_with_coop_and_coep() {
 	assert head.status_code == 200
 	assert head.body == ''
 }
+
+fn test_on_running_reports_bound_port() {
+	root := new_test_root('bound_port')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	mut server := new_static_server(root, '127.0.0.1:0')
+	assert !server.show_startup_message
+	server.worker_num = 1
+	server.accept_timeout = 125 * time.millisecond
+	addr_ch := chan string{cap: 1}
+	server.on_running = fn [addr_ch] (mut s http.Server) {
+		addr_ch <- s.addr
+	}
+	t := spawn server.listen_and_serve()
+	defer {
+		server.stop()
+		t.wait()
+	}
+	server.wait_till_running(max_retries: 1000, retry_period_ms: 1)!
+	mut bound_addr := ''
+	select {
+		addr := <-addr_ch {
+			bound_addr = addr
+		}
+		2 * time.second {
+			assert false, 'timed out waiting for on_running callback'
+		}
+	}
+	assert bound_addr == server.addr
+	assert bound_addr.starts_with('127.0.0.1:')
+	port := bound_addr.all_after_last(':').int()
+	assert port > 0 && port <= 65535
+}
