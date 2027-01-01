@@ -39,8 +39,10 @@ fn test_agent_workflow_skills_match_current_compiler() {
 	for flag in ['--changed', '--cache', '--cache-refresh', '-seed', 'VTEST_CACHE_SALT'] {
 		assert testing.contains(flag), 'v-testing skill omits ${flag}'
 	}
+	assert !testing.contains('environment switches'), 'only the listed variables are in the verdict key'
 	mcp_tools := os.read_file(os.join_path(root, 'vlib/v/skills/v-mcp/references/TOOLS.md'))!
-	for arg in ['"cache": true', '"cache_refresh": true', '"seed"'] {
+	for arg in ['"cache": true', '"cache_refresh": true', '"cache_dir"', '"salt"', '"seed"',
+		'`passed_from_cache`', 'refused with `--read-only`'] {
 		assert mcp_tools.contains(arg), 'v-mcp TOOLS.md omits ${arg}'
 	}
 }
@@ -48,21 +50,24 @@ fn test_agent_workflow_skills_match_current_compiler() {
 // Exercise the --cache and --cache-refresh options documented by the skills.
 fn test_agent_test_cache_and_refresh() {
 	// Nested test runs must not inherit a selection filter from the outer
-	// invocation, e.g. VTEST_ONLY or v_test_run's `only` argument.
-	saved_only := os.getenv_opt('VTEST_ONLY')
-	saved_only_fn := os.getenv_opt('VTEST_ONLY_FN')
-	os.unsetenv('VTEST_ONLY')
-	os.unsetenv('VTEST_ONLY_FN')
-	defer {
-		if val := saved_only {
-			os.setenv('VTEST_ONLY', val, true)
-		} else {
-			os.unsetenv('VTEST_ONLY')
+	// invocation, e.g. VTEST_ONLY or v_test_run's `only` argument, nor the
+	// VTEST_RESUME_DIR of `ci/common/runner.v`, which turns the cache off.
+	outer_settings := ['VTEST_ONLY', 'VTEST_ONLY_FN', 'VTEST_RESUME_DIR', 'VTEST_CACHE_SALT',
+		'VTEST_HIDE_OK']
+	mut saved := map[string]string{}
+	for name in outer_settings {
+		if value := os.getenv_opt(name) {
+			saved[name] = value
 		}
-		if val := saved_only_fn {
-			os.setenv('VTEST_ONLY_FN', val, true)
-		} else {
-			os.unsetenv('VTEST_ONLY_FN')
+		os.unsetenv(name)
+	}
+	defer {
+		for name in outer_settings {
+			if name in saved {
+				os.setenv(name, saved[name], true)
+			} else {
+				os.unsetenv(name)
+			}
 		}
 	}
 	root := os.join_path(os.vtmp_dir(), 'skill_test_cache_${os.getpid()}')
@@ -84,6 +89,26 @@ fn test_agent_test_cache_and_refresh() {
 	reused := os.exec([@VEXE, '-silent', 'test', '--cache=${cache}', src])
 	assert reused.exit_code == 0, reused.output
 	assert reused.output.contains('passed from cache'), reused.output
+	// The key knows the V sources only: the pass survives a change to a data file
+	// the test reads, until VTEST_CACHE_SALT changes with it. Variables that are
+	// not in the key, such as VTEST_HIDE_OK, do not matter.
+	data := os.join_path(root, 'data.txt')
+	os.write_file(data, 'good')!
+	reader := os.join_path(root, 'reader_test.v')
+	os.write_file(reader,
+		"module reader\n\nimport os\n\nfn test_data() {\n\tassert os.read_file(os.join_path(os.dir(@FILE), 'data.txt'))! == 'good'\n}\n")!
+	read_good := os.exec([@VEXE, '-silent', 'test', '--cache=${cache}', reader])
+	assert read_good.exit_code == 0, read_good.output
+	assert !read_good.output.contains('passed from cache'), read_good.output
+	os.write_file(data, 'bad')!
+	os.setenv('VTEST_HIDE_OK', '1', true)
+	stale := os.exec([@VEXE, '-silent', 'test', '--cache=${cache}', reader])
+	assert stale.exit_code == 0, stale.output
+	assert stale.output.contains('passed from cache'), stale.output
+	os.setenv('VTEST_CACHE_SALT', 'bad data', true)
+	salted := os.exec([@VEXE, '-silent', 'test', '--cache=${cache}', reader])
+	os.unsetenv('VTEST_CACHE_SALT')
+	assert salted.exit_code == 1, salted.output
 	// A fixed -seed must reach the test process through VTEST_SEED.
 	seeded_src := os.join_path(root, 'seeded_test.v')
 	os.write_file(seeded_src,
