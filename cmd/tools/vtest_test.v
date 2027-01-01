@@ -116,6 +116,14 @@ fn test_vtest_executable_compiles() {
 	assert os.is_file(tool), 'executable file: `${tool}` should exist'
 }
 
+fn test_vtest_compiles_with_warnings_and_notices_as_errors() {
+	out := os.join_path(tpath, 'vtest_w.exe')
+	source := os.join_path(vroot, 'cmd', 'tools', 'vtest.v')
+	res := os.exec([vexe, '-W', '-N', '-o', out, source])
+	assert res.exit_code == 0, res.output
+	assert os.is_file(out), res.output
+}
+
 fn test_vtest_accepts_windows_path_separators() {
 	$if windows {
 		windows_path := tpath_passing.replace('/', '\\')
