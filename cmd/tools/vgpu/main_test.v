@@ -5448,6 +5448,163 @@ fn number(n int) !int {
 	}
 }
 
+fn test_metal_else_if_values() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_else_if_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'else_if.v')
+		program := os.join_path(dir, 'else_if')
+		os.write_file(input, "type Value = int | string
+
+enum Mode {
+	low
+	mid
+	high
+}
+
+struct Report {
+mut:
+	label string
+	lines []string
+	total int
+}
+
+fn load(name string) !string {
+	if name == 'missing' {
+		return error('no ' + name)
+	}
+	return '<' + name + '>'
+}
+
+fn join(a string, b string) string {
+	return a + '/' + b
+}
+
+fn size_name(n int) string {
+	return if n < 0 { 'negative' } else if n == 0 { 'zero' } else if n < 10 { 'small' } else { 'large' }
+}
+
+fn checked(n int) !string {
+	return if n < 0 { load('missing') } else if n == 0 { load('zero') } else { 'plain' }
+}
+
+fn describe(value Value) string {
+	mut lines := []string{}
+	lines << if value is string { value } else if value is int { 'int' } else { 'other' }
+	return lines[0]
+}
+
+fn note(count int) int {
+	println('note \${count}')
+	return count
+}
+
+fn (mut r Report) add(n int, earlier bool, dry bool) {
+	r.lines << if earlier {
+		if dry {
+			'would keep \${n}'
+		} else {
+			'kept \${n}'
+		}
+	} else if dry {
+		'would wipe \${n}'
+	} else {
+		'wiped \${n}'
+	}
+	r.label = if n == 1 { 'one' } else if n == 2 { 'two' } else { r.label + '+' }
+	r.total += if earlier { 1 } else if dry { 10 } else { 100 }
+}
+
+fn main() {
+	for n in [-1, 0, 5, 50] {
+		println(size_name(n))
+		println(checked(n) or { err.msg() })
+		println(if n < 0 { 'a' } else if n == 0 { 'b' } else if n == 5 { 'c' } else { 'd' })
+		println(join(if n < 0 { 'x' } else if n < 9 { 'y' } else { 'z' }, if n == 0 { 'p' } else if n == 5 { 'q' } else { 'r' }) + '!')
+	}
+	mut r := Report{}
+	r.add(1, true, true)
+	r.add(2, true, false)
+	r.add(3, false, true)
+	r.add(4, false, false)
+	println(r.lines.join(', '))
+	println('\${r.label} \${r.total}')
+	println(describe(Value('text')) + describe(Value(3)))
+
+	mut names := ['first']
+	for mode in [Mode.low, .mid, .high] {
+		names << match mode {
+			.low { 'low' }
+			.mid { 'mid' }
+			else { 'other' }
+		}
+		names.insert(0, if mode == .low { 'L' } else if mode == .mid { 'M' } else { 'H' })
+		names << if mode == .low { ['l', 'l'] } else if mode == .mid { ['m'] } else { []string{} }
+		r.lines << match mode {
+			.low { 'field low' }
+			else { 'field other' }
+		}
+	}
+	names.prepend(match names[0] {
+		'H' { 'begin' }
+		else { 'end' }
+	})
+	println(names.join(','))
+	println(r.lines.len)
+
+	mut values := []Value{}
+	for n in 0 .. 3 {
+		values << if n == 0 { 7 } else if n == 1 { 'word' } else { 9 }
+	}
+	for value in values {
+		println(describe(value))
+	}
+	mut total := 1
+	for n in 0 .. 4 {
+		total += if note(n) == 0 { note(10) } else if n == 1 { note(20) } else if n == 2 { note(30) } else { note(40) }
+		total = 1 + if n == 0 { total } else if n == 1 { total * 2 } else { total - 1 }
+	}
+	println(total)
+	items := [if total > 9 { 1 } else if total > 3 { 2 } else { 3 }, 4]
+	println(items[0] + items[1])
+	name := load('missing') or { if total < 0 { 'neg' } else if total < 1000 { 'mid' } else { 'big' } }
+	println(name)
+	made := Report{
+		label: if total < 0 { 'a' } else if total > 0 { 'b' } else { 'c' }
+	}
+	println(made.label)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == 'negative~no missing~a~x/r!~zero~<zero>~b~y/p!~small~plain~c~y/q!~large~plain~d~z' +
+			'/r!~would keep 1, kept 2, would wipe 3, wiped 4~two++ 112~textint~begin,H,M,L,fi' +
+			'rst,low,l,l,mid,m,other~7~int~word~int~note 0~note 10~note 1~note 20~note 2~note' +
+			' 30~note 3~note 40~135~5~mid~b'
+		for invalid in [
+			"l << if d { 'a' } else if c { 'b' }",
+			"s = if d { 'a' } else if c { 'b' }",
+			"println(if d { 'a' } else if c { 'b' })",
+			"l << if d { 'a' } else if c { 2 } else { 'c' }",
+			"l << if d { 'a' } else if c { 'b' } else { 3 }",
+			"s = if d { 'a' } else if c { 2 } else { 'c' }",
+			"println(if d { 'a' } else if c { 2 } else { 'c' })",
+			"l << if d { 'a' } else if c { ['b'] } else { 'c' }",
+			"s = if d { 'a' } else if l.len { 'b' } else { 'c' }",
+			"println(if d { 'a' } else if l.len { 'b' } else { 'c' })",
+			"println(if d { 'a' } else { 'b' } else { 'c' })",
+			"s = if d { 'a' } else { 'b' } else { 'c' }",
+			"l << match s { 'q' { 'a' } else { 1 } }",
+		] {
+			os.write_file(input, "fn main() { c := true d := !c mut s := 'q' mut l := [s] ${invalid} println(s + l[0]) println(c) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
