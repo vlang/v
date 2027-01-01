@@ -737,11 +737,6 @@ pub fn (mut s Scanner) scan() token.Token {
 				s.lit = '#'
 				return .lsbr
 			}
-			// Let the format checker diagnose the flag without consuming the rest of the line.
-			if s.in_str_inter_format {
-				s.lit = '#'
-				return .hash
-			}
 			start := s.offset
 			for s.offset < s.src.len && s.src[s.offset] != `\n` {
 				s.offset++
@@ -1489,12 +1484,6 @@ fn (mut s Scanner) check_string_escape(backslash_offset int) {
 		return
 	}
 	digits, message := match escape {
-		`4`...`7` {
-			if s.char_literal_octal_escape_at(backslash_offset, s.src.len) {
-				s.error_span(r'octal escape exceeds the maximum byte value `\377`', backslash_offset, backslash_offset + 4)
-			}
-			return
-		}
 		`x` { 2, r'`\x` used without two following hex digits' }
 		`u` { 4, r'`\u` incomplete 16 bit unicode character value' }
 		`U` { 8, r'`\U` incomplete 32 bit unicode character value' }
@@ -1586,11 +1575,17 @@ fn (mut s Scanner) number() {
 			return
 		}
 	}
-	// For a leading-dot float such as .5, scan() already consumed the dot.
-	mut has_fraction := s.pos < s.offset
 	s.consume_digits(10)
-	if !has_fraction && s.offset < s.src.len && s.src[s.offset] == `.` && s.peek_byte(1) != `.` {
+	// A leading `.` already supplied the decimal point (`.5`).
+	mut has_fraction := s.pos < s.src.len && s.src[s.pos] == `.`
+	if s.offset < s.src.len && s.src[s.offset] == `.` && s.peek_byte(1) != `.` {
 		next := s.peek_byte(1)
+		if has_fraction && (next >= `0` && next <= `9`) {
+			s.error('too many decimal points in number', s.offset)
+			s.offset++
+			s.consume_digits(10)
+			return
+		}
 		if (next >= `0` && next <= `9`) || next == `e` || next == `E` {
 			has_fraction = true
 			s.offset++
