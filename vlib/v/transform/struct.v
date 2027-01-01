@@ -863,6 +863,28 @@ fn (mut t Transformer) qualify_default_names(id NodeId, module_name string, file
 	// A function literal is lowered to a function of the declaring module, and the names in a
 	// query are columns. A lambda in `.map(|x| x + size)` is lowered in place.
 	if node.kind in [.fn_literal, .sql_expr] { return }
+	if node.kind == .selector && node.children_count > 0 {
+		// `mod.name` reads a constant or a global of an import of `file`. The whole selector
+		// becomes the qualified name, so a local of the caller with the name of the import
+		// cannot read its field instead.
+		base := t.first_child_node(node)
+		if base.kind == .ident {
+			base_name := base.value_text()
+			if base_name !in locals {
+				if imported_module := t.file_import_module(file, base_name) {
+					if qualified := t.qualified_default_name(node.value_text(), imported_module) {
+						t.set_node(int(id), Node{
+							kind:  .ident
+							value: qualified
+							typ:   node.typ
+							pos:   node.pos
+						})
+						return
+					}
+				}
+			}
+		}
+	}
 	if node.children_count == 0 { return }
 	is_guard := node.kind == .if_expr && t.a.node(t.first_child(node)).kind == .decl_assign
 	declared := t.default_declared_idents(node)

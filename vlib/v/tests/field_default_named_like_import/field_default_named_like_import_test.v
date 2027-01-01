@@ -6,6 +6,7 @@ import items
 import second.part
 import settings as conf
 import store
+import via
 
 struct Mine {
 	store.Limits
@@ -172,4 +173,51 @@ fn test_default_reads_err_in_lambda_around_the_struct() {
 		check_error_in_lambdas(errors.Lambdas{})
 		assert err.msg() == 'failed'
 	}
+}
+
+struct DepsLocal {
+	size  int
+	level int
+	items []int
+}
+
+// Issue #39219: a default that reads an import of its own file keeps reading that import,
+// also where the caller has a variable with the name of the import.
+fn test_default_import_selector_not_shadowed_by_caller_local() {
+	deps := DepsLocal{
+		size:  77
+		level: 78
+		items: [9, 8]
+	}
+	v := via.Via{}
+	assert v.const_sel == 3
+	assert v.call_arg == 6
+	assert v.fn_call == 6
+	assert v.fn_ret == 4
+	assert int(v.enum_val) == 1
+	assert v.conf_level == 9
+	assert v.items_len == 3
+	assert v.items_first == 5
+	assert deps.size == 77
+	assert deps.level == 78
+	assert deps.items.len == 2
+}
+
+fn test_default_import_selector_not_shadowed_by_loop_or_lambda_name() {
+	mut sum := 0
+	for deps in [DepsLocal{
+		size:  1
+		level: 2
+		items: [3]
+	}] {
+		v := via.Via{}
+		sum += v.const_sel + v.conf_level + deps.size
+	}
+	assert sum == 13
+	mapped := [DepsLocal{
+		size:  4
+		level: 5
+		items: [6]
+	}].map(|deps| via.Via{}.const_sel + deps.size)
+	assert mapped == [7]
 }
