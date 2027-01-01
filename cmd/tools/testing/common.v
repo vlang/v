@@ -906,7 +906,23 @@ fn add_automatic_execution_retry(mut details TestDetails, result os.Result) {
 	}
 }
 
-pub fn new_test_session(_vargs string, will_compile bool) TestSession {
+@[params]
+pub struct TestSessionParams {
+pub:
+	dry_run bool // the caller only lists files: stdout is for their paths, and notes go to stderr
+}
+
+// print_note prints a note about a session to stdout, or to stderr for a dry run.
+pub fn print_note(message string, dry_run bool) {
+	if dry_run {
+		eprintln(message)
+	} else {
+		println(message)
+	}
+}
+
+// new_test_session prepares a session with the compiler arguments `_vargs` and a VTMP of its own.
+pub fn new_test_session(_vargs string, will_compile bool, params TestSessionParams) TestSession {
 	mut skip_files := []string{}
 	vexe := pref.vexe_path()
 	vroot := os.dir(vexe)
@@ -959,7 +975,7 @@ pub fn new_test_session(_vargs string, will_compile bool) TestSession {
 	}
 	if keep_session {
 		ts.rm_binaries = false
-		println('> vtmp_dir: ${new_vtmp_dir}')
+		print_note('> vtmp_dir: ${new_vtmp_dir}', params.dry_run)
 	}
 
 	ts.handle_test_runner_option()
@@ -1068,6 +1084,46 @@ fn (mut ts TestSession) exit_when_tests_are_cancelled() {
 	exit(128 + cmdexec.bounded_runs_cancelled())
 }
 
+// select_files prepares the session, reduces its files to the ones that VTEST_ONLY selects, and
+// adds those for another OS to skip_files, which then holds resolved paths.
+fn (mut ts TestSession) select_files(remember_paths bool) {
+	ts.skip_files = ts.skip_files.map(os.real_path)
+	ts.init()
+	ts.resolved_paths.clear()
+	mut remaining_files := []string{}
+	for dot_relative_file in ts.files {
+		if ts.build_tools && dot_relative_file.ends_with('_test.v') {
+			continue
+		}
+		if ts.will_compile {
+			file := os.real_path(dot_relative_file)
+			if remember_paths {
+				ts.resolved_paths[dot_relative_file] = file
+			}
+			if !test_file_is_target_of(host_os, file) {
+				ts.skip_files << file
+			}
+		}
+		remaining_files << dot_relative_file
+	}
+	ts.files = vtest.filter_vtest_only(remaining_files, fix_slashes: false)
+}
+
+// files_to_run returns the files that `test` would build and run, in order. It leaves out the
+// ones that `test` reports as skipped, and builds, runs and writes nothing.
+pub fn (mut ts TestSession) files_to_run() []string {
+	ts.select_files(false)
+	ts.setup_build_environment(ts.files)
+	mut files := []string{}
+	for item in ts.files {
+		file := os.real_path(item)
+		if !ts.skips_file(file, get_test_details(file)) && !ts.already_passed(file) {
+			files << item
+		}
+	}
+	return files
+}
+
 // test processes the selected files and matches compiler exclusions by resolved path.
 pub fn (mut ts TestSession) test() {
 	ts.test_with_sources(map[string]string{})
@@ -1089,7 +1145,6 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	} else {
 		ts.clean_up_when_interrupted()
 	}
-	ts.skip_files = ts.skip_files.map(os.real_path)
 	// Ensure that .tmp.c files generated from compiling _test.v files,
 	// are easy to delete at the end, *without* affecting the existing ones.
 	current_wd := os.getwd()
@@ -1097,27 +1152,9 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 		ts.root_relative = true
 	}
 
-	ts.init()
 	remember_paths := ts.can_batch_tests()
-	ts.resolved_paths.clear()
-	mut remaining_files := []string{}
-	for dot_relative_file in ts.files {
-		if ts.build_tools && dot_relative_file.ends_with('_test.v') {
-			continue
-		}
-		if ts.will_compile {
-			file := os.real_path(dot_relative_file)
-			if remember_paths {
-				ts.resolved_paths[dot_relative_file] = file
-			}
-			if !test_file_is_target_of(host_os, file) {
-				ts.skip_files << file
-			}
-		}
-		remaining_files << dot_relative_file
-	}
-	remaining_files = vtest.filter_vtest_only(remaining_files, fix_slashes: false)
-	ts.files = remaining_files
+	ts.select_files(remember_paths)
+	remaining_files := ts.files.clone()
 	ts.benchmark.set_total_expected_steps(remaining_files.len)
 	list := os.getenv_opt(test_list_units_env)
 	mut build_inputs := if ts.will_compile {
@@ -1369,6 +1406,33 @@ fn (ts &TestSession) resolved_test_path(file string) string {
 	return ts.resolved_paths[file] or { os.real_path(file) }
 }
 
+// skips_file reports whether the session leaves out the file at the resolved path `file`: one
+// that is in skip_files, one whose `// vtest build:` constraint does not hold, or a JS test.
+// Formatting, vetting and building tools process every file.
+fn (ts &TestSession) skips_file(file string, details TestDetails) bool {
+	if ts.build_tools || ts.vargs.contains('fmt') || ts.vargs.contains('vet') {
+		return false
+	}
+	if ts.will_compile && details.vbuild != '' {
+		should_be_built := ts.build_environment.eval(details.vbuild) or {
+			eprintln('${file}:${details.vbuild_line}:17: error during parsing the `// v test build` expression `${details.vbuild}`: ${err}')
+			false
+		}
+		$if trace_should_be_built ? {
+			eprintln('${file} has specific build constraint: `${details.vbuild}` => should_be_built: `${should_be_built}`')
+			eprintln('>          env   facts: ${ts.build_environment.facts}')
+			eprintln('>          env defines: ${ts.build_environment.defines}')
+		}
+		if !should_be_built {
+			return true
+		}
+	}
+	// Keep JS tests disabled unless the session explicitly targets the JS
+	// backend (`v -b js test`).
+	return file in ts.skip_files
+		|| (file.ends_with('_test.js.v') && !session_vargs_select_js_backend(ts.vargs))
+}
+
 // run_test_file compiles and runs one test file, in the folder `test_id` of the session.
 fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int, mut tls_bench benchmark.Benchmark) voidptr {
 	abs_path := ts.resolved_test_path(item)
@@ -1474,27 +1538,9 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 	if isolated_cache {
 		exec_env['V3CACHE'] = os.join_path(test_folder_path, 'v3cache')
 	}
-	mut should_be_built := true
-	if ts.will_compile && produces_file_output && details.vbuild != '' {
-		should_be_built = ts.build_environment.eval(details.vbuild) or {
-			eprintln('${file}:${details.vbuild_line}:17: error during parsing the `// v test build` expression `${details.vbuild}`: ${err}')
-			false
-		}
-		$if trace_should_be_built ? {
-			eprintln('${file} has specific build constraint: `${details.vbuild}` => should_be_built: `${should_be_built}`')
-			eprintln('>          env   facts: ${ts.build_environment.facts}')
-			eprintln('>          env defines: ${ts.build_environment.defines}')
-		}
-	}
-
 	ts.benchmark_step()
 	tls_bench.step()
-	// Keep JS tests disabled unless the session explicitly targets the JS
-	// backend (`v -b js test`). Formatting and vetting still process these
-	// sources without compiling them.
-	if produces_file_output && !ts.build_tools
-		&& (!should_be_built || abs_path in ts.skip_files
-			|| (abs_path.ends_with('_test.js.v') && !session_vargs_select_js_backend(ts.vargs))) {
+	if ts.skips_file(file, details) {
 		ts.benchmark_skip()
 		tls_bench.skip()
 		if !hide_skips {
@@ -2210,12 +2256,8 @@ fn (ts &TestSession) shared_v_compilers_to_build(files []string, need_plain bool
 				continue
 			}
 		}
-		if ts.can_resume_file(path) {
-			// The worker still checks progress records and reports any read errors.
-			resume := ts.read_test_resume(path, source) or { TestResume{} }
-			if resume.passed {
-				continue
-			}
+		if ts.already_passed(path) {
+			continue
 		}
 		if plain_remaining > 0 {
 			plain_remaining--
