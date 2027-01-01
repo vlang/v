@@ -27,3 +27,10 @@ db/migrations/registry.v list. `up`, `down` and `status` refresh registry.v
 and run the project db/migrate.vsh entry point, which owns the database
 connection and calls orm.migration. See vlib/orm/migration/README.md for the
 file and hook templates.
+
+The migration <name> may contain lowercase letters, digits and underscores.
+Names that V would compile only for some builds are rejected: the ending
+`test`, an ending that names an operating system or architecture (`add_linux`,
+`add_arm64`), and names containing `_d_` or `_notd_`, or starting with `d_` or
+`notd_`. registry.v lists the files named <digits>_<name>.v and ignores other
+files. A registry.v that `v orm migrate` did not generate is never overwritten.

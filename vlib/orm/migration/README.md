@@ -65,6 +65,25 @@ v orm migrate down 1
 the command and any extra arguments in the project root, so the CLI never has
 to guess a connection URL.
 
+Migration names may contain lowercase letters, digits and underscores. V selects
+some source files by name, so names that would leave the migration out of some
+builds are rejected:
+
+- names ending in `test`, as in `add_test`;
+- names ending in an operating system or architecture, as in `add_linux`,
+  `add_windows` or `add_arm64`;
+- names containing `_d_` or `_notd_`, or starting with `d_` or `notd_`.
+
+`registry.v` lists every file named `<digits>_<name>.v`. All commands report an
+error when such a file has a name that `create` would reject. Other files in
+`db/migrations`, such as `helpers.v`, are not registered. A `registry.v` that
+does not start with the generated header is never overwritten; the commands stop
+with an error instead.
+
+The version is the current UTC time as `YYYYMMDDHHMMSS`. When the newest
+migration already has that time or a later one, the new version is one second
+after it, so the new migration always sorts last.
+
 A generated migration looks like this:
 
 ```v ignore
