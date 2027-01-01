@@ -6369,7 +6369,7 @@ fn js_prepare_integer_statements(a &flat.FlatAst, files []int, es_version jsgen.
 						if !es_version.at_least(.es2020) {
 							return error('custom-width integers require -es 2020 or later for BigInt support')
 						}
-						statements[jsgen.integer_statement_key(stmt.pos)] = 'console.log((${integer.code}).toString());'
+						statements[jsgen.integer_statement_key(stmt)] = 'console.log((${integer.code}).toString());'
 						continue
 					}
 				}
@@ -6383,7 +6383,7 @@ fn js_prepare_integer_statements(a &flat.FlatAst, files []int, es_version jsgen.
 			code := packed.statement(stmt) or {
 				return error('${backend_node_location(a, *stmt)}error: unsupported statement in a packed array program')
 			}
-			statements[jsgen.integer_statement_key(stmt.pos)] = prelude + code
+			statements[jsgen.integer_statement_key(stmt)] = prelude + code
 			prelude = ''
 		}
 	}
