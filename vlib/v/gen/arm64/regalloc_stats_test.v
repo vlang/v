@@ -151,33 +151,26 @@ fn test_loop_weighted_spill_cost_protects_loop_values() {
 	for bi, blk_id in func.blocks {
 		g.ra_block_index[int(blk_id) - g.block_offset_base] = bi + 1
 	}
-	depths := g.regalloc_loop_depths(&func)
-	assert depths.len == 4
-	assert depths[0] == 0
-	assert depths[1] == 1
-	assert depths[2] == 1
-	assert depths[3] == 0
-	hot := int(m.blocks[func.blocks[0]].instrs[1])
-	cold := int(m.blocks[func.blocks[0]].instrs[2])
-	third := int(m.blocks[func.blocks[0]].instrs[3])
+	g.regalloc_build_predecessors(&func)
+	g.regalloc_weight_loops(func.blocks.len)
+	assert g.ra_loop_weight[..4] == [0, 2, 2, 0]
+	hot := int(m.blocks[func.blocks[0]].instrs[0])
+	cold := int(m.blocks[func.blocks[0]].instrs[1])
+	third := int(m.blocks[func.blocks[0]].instrs[2])
 	g.regalloc_add_interval(hot, 0)
 	g.regalloc_add_interval(cold, 0)
 	g.regalloc_add_interval(third, 1)
-	g.ra_list[0].uses = 1
-	g.ra_list[0].end = 5
-	g.ra_list[1].uses = 1
-	g.ra_list[1].end = 7
-	g.ra_list[2].uses = 3
+	g.ra_list[2].uses = 9
 	g.ra_list[2].end = 2
-	g.ra_value_block[hot - g.slot_value_base] = 0
-	g.ra_value_block[cold - g.slot_value_base] = 0
-	g.ra_value_block[third - g.slot_value_base] = 0
-	g.regalloc_add_use(0, 2, 5)
-	g.regalloc_add_use(1, 3, 7)
-	g.regalloc_weight_loop_intervals(depths)
-	assert g.ra_list[0].spill_cost == 3
-	assert g.ra_list[1].spill_cost == 1
-	g.ra_list[2].spill_cost = 9
+	for bi, blk_id in func.blocks {
+		for id in m.blocks[blk_id].instrs {
+			g.regalloc_scan_operands(m.instrs[m.values[id].index], 5 + bi, bi, false, g.ra_loop_weight[bi])
+		}
+	}
+	assert g.ra_list[0].uses == 1
+	assert g.ra_list[0].loop_cost == 2
+	assert g.ra_list[1].uses == 1
+	assert g.ra_list[1].loop_cost == 0
 	// Two registers, three overlapping intervals: the cold one is evicted.
 	pairs := g.linear_scan([g.ra_list[0], g.ra_list[1], g.ra_list[2]], 19, 20, 0)
 	assert pairs == 1
