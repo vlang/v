@@ -289,6 +289,20 @@ fn (t &Transformer) comptime_for_var_source_type(name string) ?u32 {
 	if raw_typ != 0 { return t.comptime_for_value_type_base(raw_typ) }
 	typ := t.trimmed_type_id(t.var_type(name))
 	if typ != 0 { return t.comptime_for_value_type_base(typ) }
+	if global_typ := t.comptime_for_global_source_type(name) {
+		return t.comptime_for_value_type_base(global_typ)
+	}
+	return none
+}
+
+// comptime_for_global_source_type resolves a `$for` source that names a global, using
+// the active module or an imported module's qualified spelling.
+fn (t &Transformer) comptime_for_global_source_type(name string) ?u32 {
+	if global_typ := t.current_module_global_type(name) { return global_typ }
+	if global_name := t.imported_global_name(name) {
+		typ := t.globals.value_id(global_name)
+		if typ != 0 { return typ }
+	}
 	return none
 }
 
@@ -297,11 +311,21 @@ fn (t &Transformer) comptime_for_field_source_type(owner_type_id u32, field_name
 	info := t.lookup_struct_info(base_id) or {
 		t.generic_struct_info_for_stringify(base_id) or { return none }
 	}
-	for field in info.fields {
-		if field.name == field_name {
-			ftyp := if field.typ != 0 { field.typ } else { field.raw_typ }
-			return t.comptime_for_value_type_base(ftyp)
+	if field := info.field(field_name) {
+		ftyp := if field.typ != 0 { field.typ } else { field.raw_typ }
+		return t.comptime_for_value_type_base(ftyp)
+	}
+	// A field promoted from an embedded struct is reached through its path; the path
+	// holds the embedded fields, and the last one's type declares the field.
+	if path := t.struct_field_path_for_field(base_id, field_name) {
+		if path.len == 0 { return none }
+		owner := t.comptime_for_value_type_base(path.last().typ)
+		owner_info := t.lookup_struct_info(owner) or {
+			t.generic_struct_info_for_stringify(owner) or { return none }
 		}
+		leaf := owner_info.field(field_name) or { return none }
+		ftyp := if leaf.typ != 0 { leaf.typ } else { leaf.raw_typ }
+		return t.comptime_for_value_type_base(ftyp)
 	}
 	return none
 }
