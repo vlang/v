@@ -996,6 +996,7 @@ GPU bool finish_literal(LOCAL Builder &c, uint branch, uint data, uint shift, bo
 }
 
 GPU_NOINLINE void error_property(LOCAL Builder &c, bool message);
+GPU_NOINLINE void error_text(LOCAL Builder &c);
 
 GPU_NOINLINE bool sequence_length(LOCAL Builder &c, uint type) {
     if (type == Str) library_call(c, CallStrlen);
@@ -1189,7 +1190,8 @@ GPU_NOINLINE uint interpolate_value(LOCAL Builder &c, uint slot, uint callee, LO
         }
     }
     if (b.src[p] == '}') {
-        if (type == Str) return c.error;
+        if (type == ErrorValue) error_text(c);
+        if (type == Str || type == ErrorValue) return c.error;
         if (type == Rune || integer_alias(type) || (!signed_type(type) && !unsigned_type(type))) return 15;
         decimal_string(c, signed_type(type));
         return c.error;
@@ -1215,6 +1217,10 @@ GPU_NOINLINE uint interpolate_value(LOCAL Builder &c, uint slot, uint callee, LO
     } else if (type == ErrorValue && token_word(b, property, "msg")) {
         if (p+2 >= end || b.src[p++] != '(' || b.src[p++] != ')') return 15;
         error_property(c, true);
+    } else if (type == ErrorValue && token_word(b, property, "code")) {
+        if (p+2 >= end || b.src[p++] != '(' || b.src[p++] != ')') return 15;
+        error_property(c, false);
+        decimal_string(c, true);
     } else if (type == Str && token_word(b, property, "replace")) {
         if (p >= end || b.src[p++] != '(') return 15;
         uint from = interpolation_bytes(b, p, end, 2);
@@ -1337,6 +1343,49 @@ GPU_NOINLINE void error_property(LOCAL Builder &c, bool message) {
     emit(c, message ? 0xf9400000 : 0xf9400400); // receiver or value
     emit(c, 0xb4000041); // cbz x1, done
     emit(c, 0xd63f0020); // blr x1
+}
+
+// Turn the error in x0 into the text of IError.str(): the message, followed by
+// '; code: N' for a positive code. A field initialized with none gives 'none'.
+GPU_NOINLINE void error_text(LOCAL Builder &c) {
+    emit(c, 0xb50000c0); // cbnz x0, present
+    emit(c, Literal);
+    emit(c, Branch | 3);
+    emit(c, 0x656e6f6e); // none
+    emit(c, 0);
+    uint none = c.pc;
+    emit(c, Branch);
+    emit(c, Push);
+    error_property(c, false);
+    emit(c, 0xf100001f); // cmp x0, #0
+    uint coded = c.pc;
+    emit(c, 0x5400000c); // b.gt coded
+    emit(c, Pop);
+    error_property(c, true);
+    uint plain = c.pc;
+    emit(c, Branch);
+    if (c.error) return;
+    c.b.code[coded] |= (c.pc - coded) << 5;
+    decimal_string(c, false);
+    emit(c, Pop | 1);
+    emit(c, Push); // digits
+    emit(c, 0xaa0103e0); // mov x0, x1
+    error_property(c, true);
+    emit(c, Push);
+    emit(c, Literal);
+    emit(c, Branch | 4);
+    emit(c, 0x6f63203b); // "; code: "
+    emit(c, 0x203a6564);
+    emit(c, 0);
+    emit(c, Push);
+    copy_string(c);
+    emit(c, Pop | 1);
+    emit(c, Push);
+    emit(c, Push | 1);
+    copy_string(c);
+    if (c.error) return;
+    c.b.code[none] |= c.pc - none;
+    c.b.code[plain] |= c.pc - plain;
 }
 
 // An IError holds two values and two optional method addresses. For an
@@ -4389,10 +4438,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             continue;
         }
         if (k == '.' && c.type == ErrorValue && t[c.i+2].kind == '(' && t[c.i+3].kind == ')') {
-            bool message = word(c.b, c.i+1, "msg");
+            bool text = word(c.b, c.i+1, "str"), message = text || word(c.b, c.i+1, "msg");
             if (!message && !word(c.b, c.i+1, "code")) return 9;
             pop_value(c, 0);
-            error_property(c, message);
+            if (text) error_text(c);
+            else error_property(c, message);
             emit(c, Push);
             c.type = message ? Str : Int;
             c.i += 4;
@@ -5637,6 +5687,10 @@ GPU uint println_call(LOCAL Builder &c, bool diagnostic) {
 
 GPU_NOINLINE uint print_value(LOCAL Builder &c, bool diagnostic) {
     if (c.type == Rune) encode_runes(c);
+    if (c.type == ErrorValue) {
+        error_text(c);
+        c.type = Str;
+    }
     if (c.type == Str || string_alias(c.type) || c.type == Bool) {
         if (c.type == Bool) {
             emit(c, 0x340000c0); // cbz w0, false

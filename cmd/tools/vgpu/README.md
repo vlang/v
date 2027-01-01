@@ -166,10 +166,11 @@ It assumes no optional build defines. Use explicit files for other build selecto
   A string constant can join literal fragments with `+` across lines. The GPU emits one
   string for the whole constant, including when it appears in a braced interpolation.
   Braced interpolation accepts string constants such as `${module_name.flag}`, local
-  strings and integers (including parameters) and `${err.msg()}`. Local integers use decimal
-  notation. Calls such as `${label()}`, `${os.dir(path)}` and `${format(name, n)}` can pass up to
-  16 arguments by value, including the receiver for a method. Chain fields and non-mutating
-  struct methods as in `${time.now().unix()}` and `${item.stamp.label('id=', suffix)}`.
+  strings and integers (including parameters), `${err}`, `${err.msg()}` and `${err.code()}`.
+  Local integers use decimal notation. Calls such as `${label()}`, `${os.dir(path)}` and
+  `${format(name, n)}` can pass up to 16 arguments by value, including the receiver for a
+  method. Chain fields and non-mutating struct methods as in `${time.now().unix()}` and
+  `${item.stamp.label('id=', suffix)}`.
   Arguments can be locals, parameters, string literals or same-module string constants
   defined by a single literal. Each argument must match its declared type. Optional and
   fallible calls are unsupported. Use `.hex()` on a byte array or a call that returns one,
@@ -580,6 +581,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
   A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.
   Its public `.msg()` and `.code()` methods override the empty message and zero code.
+  `err.str()`, `${err}`, `println(err)` and `eprintln(err)` give the message, followed by
+  `; code: N` when the code is positive. An `IError` field set to `none` gives `none`.
   Single values, array indexing and string indexing accept `or` blocks. A block can start with
   `println` or `eprintln` calls, then supply a replacement expression, return from the enclosing
   function or call `exit(code)`. A discarded result needs no replacement value.
@@ -601,7 +604,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   and locals support `?IError(none)` or `?Item(none)`, comparison with `none`, guards
   and `or` fallbacks.
 - `println` writes to standard output and `eprintln` to standard error. Both accept integers,
-  floats, booleans and strings. Float formatting uses Darwin's printf family and can differ
+  floats, booleans, strings and errors. Float formatting uses Darwin's printf family and can differ
   from the standard compiler in precision and exponent notation. `exit(code)` terminates
   the program with an `int` status code.
 - Simple imports such as `import lib.maths` with calls to public functions like
