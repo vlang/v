@@ -38,5 +38,31 @@ fn main() {
 }
 ```
 
+`Module.add_custom_section` appends a custom section with any name and payload.
+
+The `cabi_*` functions compute sizes, alignments and field offsets of Component Model
+types in linear memory, as defined by the Canonical ABI:
+
+```v
+import wasm
+
+fn main() {
+	mut m := wasm.Module{}
+	m.add_custom_section('producer', 'my tool'.bytes())
+	assert m.compile().len > 8
+
+	// record { id: u8, name: string }
+	id_size, id_align := wasm.cabi_primitive_size_align('u8')
+	name_size, name_align := wasm.cabi_string_layout()
+	offsets, size, align := wasm.cabi_record_layout([
+		wasm.CabiField{'id', id_size, id_align},
+		wasm.CabiField{'name', name_size, name_align},
+	])
+	assert offsets == [0, 4]
+	assert size == 12
+	assert align == 4
+}
+```
+
 This module does not perform verification of the WebAssembly output.
 Use a tool like `wasm-validate` to validate, and `wasm-dis` to show a decompiled form.
