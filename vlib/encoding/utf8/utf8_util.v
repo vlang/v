@@ -224,351 +224,77 @@ pub fn is_rune_global_punct(r rune) bool {
 
 // Private functions
 
-// utf8_to_lower raw utf-8 to_lower function
-fn utf8_to_lower(in_cp int) int {
-	mut cp := in_cp
-	if (0x0041 <= cp && 0x005a >= cp) || (0x00c0 <= cp && 0x00d6 >= cp)
-		|| (0x00d8 <= cp && 0x00de >= cp) || (0x0391 <= cp && 0x03a1 >= cp)
-		|| (0x03a3 <= cp && 0x03ab >= cp) || (0x0410 <= cp && 0x042f >= cp) {
-		cp += 32
-	} else if 0x0400 <= cp && 0x040f >= cp {
-		cp += 80
-	} else if (0x0100 <= cp && 0x012f >= cp) || (0x0132 <= cp && 0x0137 >= cp)
-		|| (0x014a <= cp && 0x0177 >= cp) || (0x0182 <= cp && 0x0185 >= cp)
-		|| (0x01a0 <= cp && 0x01a5 >= cp) || (0x01de <= cp && 0x01ef >= cp)
-		|| (0x01f8 <= cp && 0x021f >= cp) || (0x0222 <= cp && 0x0233 >= cp)
-		|| (0x0246 <= cp && 0x024f >= cp) || (0x03d8 <= cp && 0x03ef >= cp)
-		|| (0x0460 <= cp && 0x0481 >= cp) || (0x048a <= cp && 0x04bf >= cp)
-		|| (0x04d0 <= cp && 0x04ff >= cp) {
-		cp |= 0x1
-	} else if (0x0139 <= cp && 0x0148 >= cp) || (0x0179 <= cp && 0x017e >= cp)
-		|| (0x01af <= cp && 0x01b0 >= cp) || (0x01b3 <= cp && 0x01b6 >= cp)
-		|| (0x01cd <= cp && 0x01dc >= cp) || (0x04c1 <= cp && 0x04ce >= cp) {
-		cp += 1
-		cp &= ~0x1
-	} else if 0x0531 <= cp && 0x0556 >= cp {
-		// ARMENIAN
-		cp += 0x30
-	} else if 0x10A0 <= cp && 0x10C5 >= cp {
-		// GEORGIAN ASOMTAVRULI to NUSKHURI
-		cp += 0x1C60
-	} else if (0x1C90 <= cp && 0x1CBA >= cp) || (0x1CBD <= cp && 0x1CBF >= cp) {
-		// GEORGIAN MTAVRULI to MKHEDRULI
-		cp -= 0xBC0
-	} else if ((0x1E00 <= cp && 0x1E94 >= cp) || (0x1EA0 <= cp && 0x1EF8 >= cp)) && cp & 1 == 0 {
-		// LATIN CAPITAL LETTER
-		cp += 1
-	} else if 0x24B6 <= cp && 0x24CF >= cp {
-		// CIRCLED LATIN
-		cp += 0x1a
-	} else if 0xFF21 <= cp && 0xFF3A >= cp {
-		// FULLWIDTH LATIN CAPITAL
-		cp += 0x20
-	} else if (0x1F08 <= cp && 0x1F0F >= cp) || (0x1F18 <= cp && 0x1F1D >= cp)
-		|| (0x1F28 <= cp && 0x1F2F >= cp) || (0x1F38 <= cp && 0x1F3F >= cp)
-		|| (0x1F48 <= cp && 0x1F4D >= cp) || (0x1F68 <= cp && 0x1F6F >= cp)
-		|| (0x1F88 <= cp && 0x1F8F >= cp) || (0x1F98 <= cp && 0x1F9F >= cp)
-		|| (0x1FA8 <= cp && 0x1FAF >= cp) {
-		// GREEK
-		cp -= 8
-	} else {
-		match cp {
-			0x0178 { cp = 0x00ff }
-			0x04c0 { cp = 0x04cf }
-			0x10c7 { cp = 0x2d27 }
-			0x10cd { cp = 0x2d2d }
-			0x0243 { cp = 0x0180 }
-			0x018e { cp = 0x01dd }
-			0x023d { cp = 0x019a }
-			0x0220 { cp = 0x019e }
-			0x01b7 { cp = 0x0292 }
-			0x01c4 { cp = 0x01c6 }
-			0x01c7 { cp = 0x01c9 }
-			0x01ca { cp = 0x01cc }
-			0x01f1 { cp = 0x01f3 }
-			0x01f7 { cp = 0x01bf }
-			0x0187 { cp = 0x0188 }
-			0x018b { cp = 0x018c }
-			0x0191 { cp = 0x0192 }
-			0x0198 { cp = 0x0199 }
-			0x01a7 { cp = 0x01a8 }
-			0x01ac { cp = 0x01ad }
-			0x01af { cp = 0x01b0 }
-			0x01b8 { cp = 0x01b9 }
-			0x01bc { cp = 0x01bd }
-			0x01f4 { cp = 0x01f5 }
-			0x023b { cp = 0x023c }
-			0x0241 { cp = 0x0242 }
-			0x03fd { cp = 0x037b }
-			0x03fe { cp = 0x037c }
-			0x03ff { cp = 0x037d }
-			0x037f { cp = 0x03f3 }
-			0x0386 { cp = 0x03ac }
-			0x0388 { cp = 0x03ad }
-			0x0389 { cp = 0x03ae }
-			0x038a { cp = 0x03af }
-			0x038c { cp = 0x03cc }
-			0x038e { cp = 0x03cd }
-			0x038f { cp = 0x03ce }
-			0x0370 { cp = 0x0371 }
-			0x0372 { cp = 0x0373 }
-			0x0376 { cp = 0x0377 }
-			0x03f4 { cp = 0x03b8 }
-			0x03cf { cp = 0x03d7 }
-			0x03f9 { cp = 0x03f2 }
-			0x03f7 { cp = 0x03f8 }
-			0x03fa { cp = 0x03fb }
-			// GREEK
-			0x1F59 { cp = 0x1F51 }
-			0x1F5B { cp = 0x1F53 }
-			0x1F5D { cp = 0x1F55 }
-			0x1F5F { cp = 0x1F57 }
-			0x1FB8 { cp = 0x1FB0 }
-			0x1FB9 { cp = 0x1FB1 }
-			0x1FD8 { cp = 0x1FD0 }
-			0x1FD9 { cp = 0x1FD1 }
-			0x1FE8 { cp = 0x1FE0 }
-			0x1FE9 { cp = 0x1FE1 }
-			else {}
-		}
-	}
-
-	return cp
-}
-
-// utf8_to_upper raw utf-8 to_upper function
-fn utf8_to_upper(in_cp int) int {
-	mut cp := in_cp
-	if (0x0061 <= cp && 0x007a >= cp) || (0x00e0 <= cp && 0x00f6 >= cp)
-		|| (0x00f8 <= cp && 0x00fe >= cp) || (0x03b1 <= cp && 0x03c1 >= cp)
-		|| (0x03c3 <= cp && 0x03cb >= cp) || (0x0430 <= cp && 0x044f >= cp) {
-		cp -= 32
-	} else if 0x0450 <= cp && 0x045f >= cp {
-		cp -= 80
-	} else if (0x0100 <= cp && 0x012f >= cp) || (0x0132 <= cp && 0x0137 >= cp)
-		|| (0x014a <= cp && 0x0177 >= cp) || (0x0182 <= cp && 0x0185 >= cp)
-		|| (0x01a0 <= cp && 0x01a5 >= cp) || (0x01de <= cp && 0x01ef >= cp)
-		|| (0x01f8 <= cp && 0x021f >= cp) || (0x0222 <= cp && 0x0233 >= cp)
-		|| (0x0246 <= cp && 0x024f >= cp) || (0x03d8 <= cp && 0x03ef >= cp)
-		|| (0x0460 <= cp && 0x0481 >= cp) || (0x048a <= cp && 0x04bf >= cp)
-		|| (0x04d0 <= cp && 0x04ff >= cp) {
-		cp &= ~0x1
-	} else if (0x0139 <= cp && 0x0148 >= cp) || (0x0179 <= cp && 0x017e >= cp)
-		|| (0x01af <= cp && 0x01b0 >= cp) || (0x01b3 <= cp && 0x01b6 >= cp)
-		|| (0x01cd <= cp && 0x01dc >= cp) || (0x04c1 <= cp && 0x04ce >= cp) {
-		cp -= 1
-		cp |= 0x1
-	} else if 0x0561 <= cp && 0x0586 >= cp {
-		// ARMENIAN
-		cp -= 0x30
-	} else if (0x10D0 <= cp && 0x10FA >= cp) || (0x10FD <= cp && 0x10FF >= cp) {
-		// GEORGIAN MKHEDRULI to MTAVRULI
-		cp += 0xBC0
-	} else if 0x2D00 <= cp && 0x2D25 >= cp {
-		// GEORGIAN NUSKHURI to ASOMTAVRULI
-		cp -= 0x1C60
-	} else if ((0x1E01 <= cp && 0x1E95 >= cp) || (0x1EA1 <= cp && 0x1EF9 >= cp)) && cp & 1 == 1 {
-		// LATIN CAPITAL LETTER
-		cp -= 1
-	} else if 0x24D0 <= cp && 0x24E9 >= cp {
-		// CIRCLED LATIN
-		cp -= 0x1a
-	} else if 0xFF41 <= cp && 0xFF5A >= cp {
-		// FULLWIDTH LATIN CAPITAL
-		cp -= 0x20
-	} else if (0x1F00 <= cp && 0x1F07 >= cp) || (0x1F10 <= cp && 0x1F15 >= cp)
-		|| (0x1F20 <= cp && 0x1F27 >= cp) || (0x1F30 <= cp && 0x1F37 >= cp)
-		|| (0x1F40 <= cp && 0x1F45 >= cp) || (0x1F60 <= cp && 0x1F67 >= cp)
-		|| (0x1F80 <= cp && 0x1F87 >= cp) || (0x1F90 <= cp && 0x1F97 >= cp)
-		|| (0x1FA0 <= cp && 0x1FA7 >= cp) {
-		// GREEK
-		cp += 8
-	} else {
-		match cp {
-			0x00ff { cp = 0x0178 }
-			0x04cf { cp = 0x04c0 }
-			0x2d27 { cp = 0x10c7 }
-			0x2d2d { cp = 0x10cd }
-			0x0180 { cp = 0x0243 }
-			0x01dd { cp = 0x018e }
-			0x019a { cp = 0x023d }
-			0x019e { cp = 0x0220 }
-			0x0292 { cp = 0x01b7 }
-			0x01c6 { cp = 0x01c4 }
-			0x01c9 { cp = 0x01c7 }
-			0x01cc { cp = 0x01ca }
-			0x01f3 { cp = 0x01f1 }
-			0x01bf { cp = 0x01f7 }
-			0x0188 { cp = 0x0187 }
-			0x018c { cp = 0x018b }
-			0x0192 { cp = 0x0191 }
-			0x0199 { cp = 0x0198 }
-			0x01a8 { cp = 0x01a7 }
-			0x01ad { cp = 0x01ac }
-			0x01b0 { cp = 0x01af }
-			0x01b9 { cp = 0x01b8 }
-			0x01bd { cp = 0x01bc }
-			0x01f5 { cp = 0x01f4 }
-			0x023c { cp = 0x023b }
-			0x0242 { cp = 0x0241 }
-			0x037b { cp = 0x03fd }
-			0x037c { cp = 0x03fe }
-			0x037d { cp = 0x03ff }
-			0x03f3 { cp = 0x037f }
-			0x03ac { cp = 0x0386 }
-			0x03ad { cp = 0x0388 }
-			0x03ae { cp = 0x0389 }
-			0x03af { cp = 0x038a }
-			0x03cc { cp = 0x038c }
-			0x03cd { cp = 0x038e }
-			0x03ce { cp = 0x038f }
-			0x0371 { cp = 0x0370 }
-			0x0373 { cp = 0x0372 }
-			0x0377 { cp = 0x0376 }
-			0x03d1 { cp = 0x0398 }
-			0x03d7 { cp = 0x03cf }
-			0x03f2 { cp = 0x03f9 }
-			0x03f8 { cp = 0x03f7 }
-			0x03fb { cp = 0x03fa }
-			// GREEK
-			0x1F51 { cp = 0x1F59 }
-			0x1F53 { cp = 0x1F5B }
-			0x1F55 { cp = 0x1F5D }
-			0x1F57 { cp = 0x1F5F }
-			0x1FB0 { cp = 0x1FB8 }
-			0x1FB1 { cp = 0x1FB9 }
-			0x1FD0 { cp = 0x1FD8 }
-			0x1FD1 { cp = 0x1FD9 }
-			0x1FE0 { cp = 0x1FE8 }
-			0x1FE1 { cp = 0x1FE9 }
-			else {}
-		}
-	}
-
-	return cp
-}
-
-// convert_case converts letter cases
+// convert_case converts letter cases using Unicode simple case mappings from
+// builtin's rune tables while copying invalid UTF-8 bytes verbatim.
 //
 // if upper_flag == true  then convert lowercase ==> uppercase
 // if upper_flag == false then convert uppercase ==> lowercase
 @[direct_array_access]
 fn convert_case(s string, upper_flag bool) string {
+	if s.len == 0 {
+		return ''
+	}
 	mut index := 0
-	mut tab_char := 0
-	mut str_res := unsafe { malloc_noscan(s.len + 1) }
+	mut out_len := 0
+	mut cap := s.len + 1
+	mut str_res := unsafe { malloc_noscan(cap) }
+	mut enc := [4]u8{}
 
-	for {
-		_, ch_len := decode_rune_at(s, index)
-
-		if ch_len == 1 {
-			if upper_flag == true {
-				unsafe {
-					// Subtract 0x20 from ASCII lowercase to convert to uppercase.
-					c := s[index]
-					str_res[index] = if c >= 0x61 && c <= 0x7a { c & 0xdf } else { c }
-				}
-			} else {
-				unsafe {
-					// Add 0x20 to ASCII uppercase to convert to lowercase.
-					c := s[index]
-					str_res[index] = if c >= 0x41 && c <= 0x5a { c | 0x20 } else { c }
-				}
-			}
-		} else if ch_len > 1 && ch_len < 5 {
-			mut lword := 0
-
-			for i := 0; i < ch_len; i++ {
-				lword = int(u32(lword) << 8 | u32(s[index + i]))
-			}
-
-			// println("#${index} (${lword})")
-
-			mut res := 0
-
-			// 2 byte utf-8
-			// byte format: 110xxxxx 10xxxxxx
-			//
-			if ch_len == 2 {
-				res = (lword & 0x1f00) >> 2 | (lword & 0x3f)
-			}
-			// 3 byte utf-8
-			// byte format: 1110xxxx 10xxxxxx 10xxxxxx
-			//
-			else if ch_len == 3 {
-				res = (lword & 0x0f0000) >> 4 | (lword & 0x3f00) >> 2 | (lword & 0x3f)
-			}
-			// 4 byte utf-8
-			// byte format: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
-			//
-			else if ch_len == 4 {
-				res = ((lword & 0x07000000) >> 6) | ((lword & 0x003f0000) >> 4) | ((lword & 0x00003F00) >> 2) | (lword & 0x0000003f)
-			}
-
-			// println("res: ${res.hex():8}")
-
-			if upper_flag == false {
-				tab_char = utf8_to_lower(res)
-			} else {
-				tab_char = utf8_to_upper(res)
-			}
-
-			if ch_len == 2 {
-				ch0 := u8((tab_char >> 6) & 0x1f) | 0xc0 // 110x xxxx
-				ch1 := u8((tab_char >> 0) & 0x3f) | 0x80 // 10xx xxxx
-				// C.printf("[%02x%02x] \n",ch0,ch1)
-
-				unsafe {
-					str_res[index + 0] = ch0
-					str_res[index + 1] = ch1
-				}
-				///***************************************************************
-				//  BUG: doesn't compile, workaround use shitf to right of 0 bit
-				///***************************************************************
-				// str_res[index + 1 ] = u8( tab_char & 0xbf )	// 1011 1111
-			} else if ch_len == 3 {
-				ch0 := u8((tab_char >> 12) & 0x0f) | 0xe0 // 1110 xxxx
-				ch1 := u8((tab_char >> 6) & 0x3f) | 0x80 // 10xx xxxx
-				ch2 := u8((tab_char >> 0) & 0x3f) | 0x80 // 10xx xxxx
-				// C.printf("[%02x%02x%02x] \n",ch0,ch1,ch2)
-
-				unsafe {
-					str_res[index + 0] = ch0
-					str_res[index + 1] = ch1
-					str_res[index + 2] = ch2
-				}
-			}
-			// TODO: write if needed
-			else if ch_len == 4 {
-				// place holder!!
-				// at the present time simply copy the utf8 char
-				for i in 0 .. ch_len {
-					unsafe {
-						str_res[index + i] = s[index + i]
-					}
-				}
-			}
-		} else {
-			// other cases, just copy the string
-			for i in 0 .. ch_len {
-				unsafe {
-					str_res[index + i] = s[index + i]
-				}
-			}
-		}
-
-		index += ch_len
-
-		// we are done, exit the loop
-		if index >= s.len {
+	for index < s.len {
+		r, ch_len := decode_rune_at(s, index)
+		if ch_len == 0 {
 			break
 		}
+		mut write_len := ch_len
+		mut write_from_enc := false
+		if ch_len == 1 {
+			c := s[index]
+			enc[0] = if upper_flag {
+				if c >= `a` && c <= `z` { c & 0xdf } else { c }
+			} else {
+				if c >= `A` && c <= `Z` { c | 0x20 } else { c }
+			}
+			write_from_enc = true
+		} else {
+			mapped := if upper_flag { r.to_upper() } else { r.to_lower() }
+			if mapped != r {
+				write_len = unsafe { utf32_decode_to_buffer(u32(mapped), mut &enc[0]) }
+				write_from_enc = true
+			}
+		}
+		needed := out_len + write_len + 1
+		if needed > cap {
+			mut next_cap := cap * 2
+			if next_cap < needed {
+				next_cap = needed
+			}
+			new_buf := unsafe { malloc_noscan(next_cap) }
+			unsafe {
+				vmemcpy(new_buf, str_res, out_len)
+				free(str_res)
+			}
+			str_res = new_buf
+			cap = next_cap
+		}
+		unsafe {
+			if write_from_enc {
+				for i in 0 .. write_len {
+					str_res[out_len + i] = enc[i]
+				}
+			} else {
+				for i in 0 .. write_len {
+					str_res[out_len + i] = s[index + i]
+				}
+			}
+		}
+		out_len += write_len
+		index += ch_len
 	}
 
 	// for c compatibility set the ending 0
 	unsafe {
-		str_res[index] = 0
-		return tos(str_res, s.len)
+		str_res[out_len] = 0
+		return tos(str_res, out_len)
 	}
 }
 
