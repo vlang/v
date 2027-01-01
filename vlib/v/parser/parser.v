@@ -1128,7 +1128,16 @@ fn (mut p Parser) cast_value_expr() flat.NodeId {
 	if p.tok == .rpar {
 		return p.add(flat.NodeKind.empty)
 	}
-	return p.expr(.lowest)
+	value := p.expr(.lowest)
+	p.skip_trailing_comma()
+	return value
+}
+
+// skip_trailing_comma skips the `,` that may follow the only argument of a cast or a `dump`.
+fn (mut p Parser) skip_trailing_comma() {
+	if p.tok == .comma && p.peek() == .rpar {
+		p.next()
+	}
 }
 
 // is_receiver_generic_param reports whether `name` is a generic parameter of the
@@ -18629,6 +18638,7 @@ fn (mut p Parser) dump_expr() flat.NodeId {
 	} else {
 		p.expr(.lowest)
 	}
+	p.skip_trailing_comma()
 	if p.current_token_is_newline_semicolon() && p.peek_is(.rpar) {
 		p.next()
 	}
