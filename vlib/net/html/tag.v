@@ -121,7 +121,7 @@ pub fn (tag &Tag) text() string {
 	// `br/` is the name the parser currently keeps for a self-closing
 	// `<br/>` (see #30139); accept it until that is normalized to `br`.
 	if tag.name == 'br' || tag.name == 'br/' {
-		return '\n'
+		return '\n' + tag.content
 	}
 	mut text_str := strings.new_builder(200)
 	text_str.write_string(tag.plain_text())
@@ -135,6 +135,7 @@ pub fn (tag &Tag) text() string {
 		}
 		if child.name == 'br' || child.name == 'br/' {
 			text_str.write_string('\n')
+			text_str.write_string(child.content)
 			walker.skip_current_children()
 			continue
 		}
