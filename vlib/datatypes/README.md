@@ -24,6 +24,7 @@ println(stack)
 - [x] Linked list
 - [x] Doubly linked list
 - [x] Stack (LIFO)
+- [x] ConcurrentStack (thread-safe LIFO)
 - [x] Queue (FIFO)
 - [x] Min heap (priority queue)
 - [x] Indexed priority queue
@@ -49,6 +50,15 @@ smallest of the item and heap contents; an empty heap returns the item unchanged
 `replace(item)` removes the existing minimum before inserting the item and errors on an empty
 heap. `nlargest(n, items)` and `nsmallest(n, items)` return sorted copies with at most `n`
 elements; nonpositive counts return an empty array.
+
+## Concurrent stack
+
+`new_concurrent_stack[T]()` creates a thread-safe LIFO stack. Every operation locks
+an internal mutex, so one stack can be shared between threads. `push(item)` adds an
+element, `pop() !T` removes and returns the top element, and `peek() !T` returns
+the top element without removing it; `pop` and `peek` error on an empty stack.
+`len()` and `is_empty()` inspect the size, `array()` returns a snapshot from
+bottom to top, and `clear()` removes all elements.
 
 ## Indexed priority queue
 
