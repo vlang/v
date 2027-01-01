@@ -251,6 +251,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `.is_letter()`, `.is_alnum()`, `.is_capital()`, `.is_digit()`, `.is_hex_digit()`,
   `.is_oct_digit()` or `.is_bin_digit()`. For strings, `.contains(part)` checks for a substring
   and `.index(part)` returns its first byte offset as `?int`. An empty substring matches at zero.
+  `.last_index(part)` returns the last byte offset, and the string length for an empty substring.
   Use `.all_before()`, `.all_after()` or `.all_after_first()` for the first occurrence of a
   string delimiter, and `.all_before_last()` or `.all_after_last()` for the last occurrence.
   An empty or absent delimiter leaves the input unchanged.

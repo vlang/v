@@ -3981,6 +3981,108 @@ fn main() {
 	}
 }
 
+fn test_metal_last_index() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_last_index_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'last_index.v')
+		program := os.join_path(dir, 'last_index')
+		os.write_file(input, "module main
+
+fn show(s string, part string) {
+	if at := s.last_index(part) {
+		println('\${s} \${part} \${at}')
+	} else {
+		println('\${s} \${part} none')
+	}
+}
+
+fn dir(path string) string {
+	at := path.last_index('/') or { return '.' }
+	return path[..at]
+}
+
+fn lock_owner(name string) ?string {
+	ending := '.lock'
+	if name.len < ending.len + 4 {
+		return none
+	}
+	middle := name[1..name.len - ending.len]
+	at := middle.last_index('.') or { return none }
+	if at == 0 {
+		return none
+	}
+	return middle[at + 1..]
+}
+
+fn after(s string) ?int {
+	return s.last_index(':')? + 100
+}
+
+fn main() {
+	show('abcabc', 'bc')
+	show('abcabc', 'abcabc')
+	show('abcabc', 'abcabcd')
+	show('abcabc', 'a')
+	show('abcabc', 'c')
+	show('abcabc', 'd')
+	show('aaaa', 'aa')
+	show('aabaab', 'aab')
+	show('ababa', 'aba')
+	show('abc', '')
+	show('', '')
+	show('', 'a')
+	show('x猫y猫z', '猫')
+	show('ab', 'bc')
+	println(dir('/usr/local/bin'))
+	println(dir('/root'))
+	println(dir('file'))
+	println(lock_owner('.cache.501.lock') or { 'no owner' })
+	println(lock_owner('.cache.lock') or { 'no owner' })
+	println(lock_owner('..501.lock') or { 'no owner' })
+	println(after('a:b:c') or { -1 })
+	println(after('abc') or { -2 })
+	maybe := 'a.b.c'.last_index('.')
+	println(maybe or { 9 })
+	missing := 'abc'.last_index('.')
+	println(missing == none)
+	sep := '--'
+	mut count := 0
+	mut rest := 'a--b---c'
+	for {
+		at := rest.last_index(sep) or { break }
+		count += at
+		rest = rest[..at]
+		println(rest)
+	}
+	println(count)
+	println(('a' + 'b.a').last_index('a' + '') or { -5 })
+	n := 'q=1&r=2'.last_index('=') or {
+		count++
+		0
+	}
+	println(n + count)
+	println('abcabc'.index('bc') or { -6 })
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == 'abcabc bc 4~abcabc abcabc 0~abcabc abcabcd none~abcabc a 3~abcabc c 5~abcabc d n' +
+			'one~aaaa aa 2~aabaab aab 3~ababa aba 2~abc  3~  0~ a none~x猫y猫z 猫 5~ab bc none~/' +
+			'usr/local~~.~501~no owner~no owner~103~-2~3~true~a--b-~a~6~3~11~1'
+		for invalid in ["println('a'.last_index() or { 1 })",
+			"println('a'.last_index('a', 'b') or { 1 })", "println('a'.last_index(1) or { 1 })",
+			"println('a'.last_index(`a`) or { 1 })", "n = 'a'.last_index('a')",
+			"println('a'.last_index('a') + 1)", "println(['a'].last_index('a') or { 1 })"] {
+			os.write_file(input, 'fn main() { mut n := 1 n = 2 println(n) ${invalid} }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
