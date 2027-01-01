@@ -4991,6 +4991,201 @@ fn main() {
 	}
 }
 
+fn test_metal_array_edits() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_array_edits_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'edits.v')
+		program := os.join_path(dir, 'edits')
+		os.write_file(input, "struct Item {
+	name string
+	size int
+}
+
+struct Table {
+mut:
+	names []string
+	items []Item
+	total int
+}
+
+fn (mut t Table) add(name string, size int) {
+	t.items.insert(0, Item{name, size})
+	t.names.prepend(name)
+	t.total += size
+}
+
+fn (mut t Table) drop_last() Item {
+	item := t.items.pop()
+	t.names.delete_last()
+	t.total -= item.size
+	return item
+}
+
+fn show(label string, names []string) {
+	println('\${label} \${names.len} ' + names.join('|'))
+}
+
+fn numbers(label string, values []int) {
+	mut text := label
+	for value in values {
+		text += ' \${value}'
+	}
+	println(text)
+}
+
+fn shorten(mut names []string) string {
+	names.delete(0)
+	names.insert(names.len, 'end')
+	return names.pop() + names.pop()
+}
+
+fn sum(a int, b int) int {
+	return a * 100 + b
+}
+
+fn take(mut values []int) ?int {
+	if values.len == 0 {
+		return none
+	}
+	return values.pop()
+}
+
+fn grow(mut rows [][]int) {
+	rows.insert(1, [7, 8])
+	rows.prepend([9])
+}
+
+fn find(path string) string {
+	return path + '!'
+}
+
+fn main() {
+	mut names := ['b', 'c']
+	copy := names.clone()
+	names.insert(0, 'a')
+	names.insert(3, find('d'))
+	names.insert(1, 'x' + names[0])
+	show('insert', names)
+	names.prepend('start')
+	names.prepend(['p', 'q'])
+	names.insert(2, copy)
+	names.insert(1, []string{})
+	show('many', names)
+	names.delete(0)
+	names.delete(names.len - 1)
+	names.delete(2)
+	show('delete', names)
+	names.delete_last()
+	last := names.pop()
+	println(last)
+	show('pop', names)
+	show('reverse', names.reverse())
+	show('again', names.reverse().reverse())
+	show('copy', copy)
+	println(shorten(mut names))
+	show('param', names)
+	names.clear()
+	show('clear', names)
+	names.insert(0, 'only')
+	show('refill', names)
+	names.pop()
+	show('empty', names.reverse())
+
+	mut values := [1, 2, 3, 4, 5, 6]
+	tail := values[3..].clone()
+	println(sum(values.pop(), values.pop()))
+	values.insert(values.len / 2, -7)
+	numbers('values', values)
+	numbers('tail', tail)
+	for values.len > 2 {
+		if values.pop() < 0 {
+			break
+		}
+	}
+	numbers('loop', values)
+	values << values.pop() + 1
+	numbers('append', values)
+	for {
+		value := take(mut values) or { break }
+		println(value)
+	}
+	mut flags := [true, false]
+	flags.insert(1, true)
+	println(flags.pop())
+	println(flags.pop())
+	mut bytes := [u8(1), 2, 255]
+	bytes.prepend(7)
+	bytes.delete(u8(1))
+	bytes.insert(i64(1), 9)
+	println(bytes.pop())
+	println(bytes[0])
+	mut rows := [[1], [2, 3]]
+	grow(mut rows)
+	for row in rows {
+		numbers('row', row)
+	}
+	numbers('last row', rows.pop().reverse())
+
+	mut table := Table{}
+	table.add('one', 1)
+	table.add('two', 2)
+	table.add('three', 3)
+	item := table.drop_last()
+	println('\${item.name} \${item.size} \${table.total}')
+	show('table', table.names)
+	table.names.insert(1, 'mid')
+	table.names.delete(0)
+	table.items.delete(0)
+	println(table.items[0].name + ' ' + table.items.pop().name)
+	table.items.clear()
+	println(table.items.len)
+	show('field', table.names.reverse())
+	if table.names.len > 0 && table.names.pop() == 'two' {
+		println('two')
+	}
+	show('left', table.names)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == 'insert 5 a|xa|b|c|d!~many 10 p|q|b|c|start|a|xa|b|c|d!~delete 7 q|b|start|a|xa|b' +
+			'|c~b~pop 5 q|b|start|a|xa~reverse 5 xa|a|start|b|q~again 5 q|b|start|a|xa~copy 2' +
+			' b|c~endxa~param 3 b|start|a~clear 0 ~refill 1 only~empty 0 ~605~values 1 2 -7 3' +
+			' 4~tail 4 5 6~loop 1 2~append 1 3~3~1~false~true~255~7~row 9~row 1~row 7 8~row 2' +
+			' 3~last row 3 2~one 1 5~table 2 three|two~two two~0~field 2 two|mid~two~left 1 m' +
+			'id'
+		for invalid in [
+			'a.insert(0)',
+			'a.insert(0, 1, 2)',
+			"a.insert('0', 1)",
+			"a.insert(0, 'x')",
+			"a.insert(0, ['x'])",
+			'a.delete()',
+			"a.delete('a')",
+			'a.delete(0, 1)',
+			"a.prepend('x')",
+			'a.pop(1)',
+			'a.delete_last(1)',
+			'a.clear(1)',
+			'f.pop()',
+			'f.clear()',
+			'f.insert(0, 1)',
+			'f.delete(0)',
+			'println(f.pop())',
+			'println(a.delete(0))',
+			'println(f.reverse(1))',
+			'a = a.pop()',
+		] {
+			os.write_file(input, 'fn main() { mut a := [1] f := [1] ${invalid} println(a.len + f.len) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')

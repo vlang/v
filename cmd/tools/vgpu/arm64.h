@@ -1027,6 +1027,9 @@ GPU_NOINLINE void array_end(LOCAL Builder &c, bool last) {
     c.type = element_type(c.type);
 }
 
+GPU_NOINLINE void reverse_array(LOCAL Builder &c);
+GPU_NOINLINE bool pop_element(LOCAL Builder &c);
+
 // An alias can define its own str() method, and a rune converts to its character.
 GPU_NOINLINE bool plain_integer(uint type) {
     return type != Rune && !integer_alias(type) && (signed_type(type) || unsigned_type(type));
@@ -4618,6 +4621,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (before != depth) continue;
                 if (call_statement && !depth) { c.i++; return c.error; }
             } else if (k == Name) {
+                if (t[c.i+1].kind == '.' && pop_element(c)) {
+                    if (depth && ops[depth-1].kind == TakeAddress) return 18;
+                    operand = false;
+                    continue;
+                }
                 int slot = lookup(c, c.i);
                 if (slot < 0) return 9;
                 c.type = c.types[slot];
@@ -5024,6 +5032,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             (word(c.b, c.i+1, "last") || word(c.b, c.i+1, "first"))) {
             if (depth && ops[depth-1].kind == TakeAddress) return 18;
             array_end(c, word(c.b, c.i+1, "last"));
+            c.i += 4;
+            continue;
+        }
+        if (k == '.' && array_type(c.type) && !fixed_length(c.type) && word(c.b, c.i+1, "reverse") &&
+            t[c.i+2].kind == '(') {
+            if (t[c.i+3].kind != ')') return 10;
+            reverse_array(c);
             c.i += 4;
             continue;
         }
@@ -6242,6 +6257,41 @@ GPU_NOINLINE void compound_field(LOCAL Builder &c, uint type, uint op, uint offs
     emit(c, Pop);
 }
 
+// Store the value in x0 in a field of a record variable, or combine both with op. A byte
+// index into a union field is on the expression stack.
+GPU_NOINLINE void store_field(LOCAL Builder &c, uint slot, uint type, uint op, uint offset, bool byte_index) {
+    bool overlay = offset == UnionOffset;
+    if (overlay) offset = 0;
+    // A reference owns writable storage. Ordinary values need a private
+    // copy before writing, even when passed through a mut parameter.
+    emit(c, Push);
+    uint direct = 0;
+    if (mutable_record(c, slot)) {
+        emit(c, Load | (slot << 10));
+        emit(c, 0x36000060); // tbz w0, #0, value
+        emit(c, 0xd1000400); // sub x0, x0, #1
+        direct = c.pc;
+        emit(c, Branch);
+        emit(c, 0xf9400000); // value: ldr x0, [x0]
+    } else load_local(c, slot, 0);
+    copy_record(c, c.types[slot]);
+    if (direct) {
+        emit(c, Load | (slot << 10) | 9);
+        emit(c, 0xf9000120); // str x0, [x9]
+        if (!c.error) c.b.code[direct] |= c.pc - direct;
+    } else store_local(c, slot);
+    emit(c, Pop | 1);
+    if (op == AndAssign) {
+        emit(c, 0xf9400002 | (offset << 10)); // ldr x2, [x0, #field]
+        emit(c, 0x8a010041); // and x1, x2, x1
+    } else if (op != '=') compound_field(c, type, op, offset);
+    if (byte_index) {
+        emit(c, Pop | 2);
+        emit(c, 0x38226801); // strb w1, [x0, x2]
+    } else if (overlay) union_store(c, type);
+    else emit(c, 0xf9000001 | (offset << 10));
+}
+
 GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
     uint record = c.types[slot], offset = 0;
     bool stack = record == Timespec;
@@ -6310,36 +6360,7 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
         native_store(c, type, offset);
         return c.error;
     }
-    bool overlay = offset == UnionOffset;
-    if (overlay) offset = 0;
-    // A reference owns writable storage. Ordinary values need a private
-    // copy before writing, even when passed through a mut parameter.
-    emit(c, Push);
-    uint direct = 0;
-    if (mutable_record(c, slot)) {
-        emit(c, Load | (slot << 10));
-        emit(c, 0x36000060); // tbz w0, #0, value
-        emit(c, 0xd1000400); // sub x0, x0, #1
-        direct = c.pc;
-        emit(c, Branch);
-        emit(c, 0xf9400000); // value: ldr x0, [x0]
-    } else load_local(c, slot, 0);
-    copy_record(c, record);
-    if (direct) {
-        emit(c, Load | (slot << 10) | 9);
-        emit(c, 0xf9000120); // str x0, [x9]
-        if (!c.error) c.b.code[direct] |= c.pc - direct;
-    } else store_local(c, slot);
-    emit(c, Pop | 1);
-    if (op == AndAssign) {
-        emit(c, 0xf9400002 | (offset << 10)); // ldr x2, [x0, #field]
-        emit(c, 0x8a010041); // and x1, x2, x1
-    } else if (op != '=') compound_field(c, type, op, offset);
-    if (byte_index) {
-        emit(c, Pop | 2);
-        emit(c, 0x38226801); // strb w1, [x0, x2]
-    } else if (overlay) union_store(c, type);
-    else emit(c, 0xf9000001 | (offset << 10));
+    store_field(c, slot, type, op, offset, byte_index);
     return c.error;
 }
 
@@ -6805,13 +6826,178 @@ GPU_NOINLINE uint multiple_values(LOCAL Builder &c, uint name, bool writable) {
     return c.error;
 }
 
+// Build an array from x2 with x4 elements removed at index x1 and the elements of array x3
+// inserted there. Other holders of the original array keep their contents.
+LITERAL uint SpliceArray[] = {
+    0xf9400045, // ldr x5, [x2]
+    0xeb0400a6, // subs x6, x5, x4
+    0x54000063, // b.lo Ltrap
+    0xeb06003f, // cmp x1, x6
+    0x54000049, // b.ls Lvalid
+    0xd4200020, // Ltrap: brk #1
+    0xa9be0be1, // Lvalid: stp x1, x2, [sp, #-32]!
+    0xa90113e3, // stp x3, x4, [sp, #16]
+    0xf9400060, // ldr x0, [x3]
+    0x8b060000, // add x0, x0, x6
+    0x91000400, // add x0, x0, #1
+    0xd37df000, // lsl x0, x0, #3
+    CallMalloc, // bl _malloc
+    0xa94113e3, // ldp x3, x4, [sp, #16]
+    0xa8c20be1, // ldp x1, x2, [sp], #32
+    0xaa0003e7, // mov x7, x0
+    0xf9400065, // ldr x5, [x3]
+    0xf9400046, // ldr x6, [x2]
+    0xcb0400c6, // sub x6, x6, x4
+    0x8b0600a9, // add x9, x5, x6
+    0xf9000009, // str x9, [x0]
+    0xcb0100c6, // sub x6, x6, x1
+    0xb40000a1, // Lhead: cbz x1, Linsert
+    0xf8408c49, // ldr x9, [x2, #8]!
+    0xf8008ce9, // str x9, [x7, #8]!
+    0xd1000421, // sub x1, x1, #1
+    0x17fffffc, // b Lhead
+    0xb40000a5, // Linsert: cbz x5, Lskip
+    0xf8408c69, // ldr x9, [x3, #8]!
+    0xf8008ce9, // str x9, [x7, #8]!
+    0xd10004a5, // sub x5, x5, #1
+    0x17fffffc, // b Linsert
+    0x8b040c42, // Lskip: add x2, x2, x4, lsl #3
+    0xb40000a6, // Ltail: cbz x6, Ldone
+    0xf8408c49, // ldr x9, [x2, #8]!
+    0xf8008ce9, // str x9, [x7, #8]!
+    0xd10004c6, // sub x6, x6, #1
+    0x17fffffc, // b Ltail
+};
+
+// Replace the array on the expression stack with a reversed copy.
+LITERAL uint ReverseArray[] = {
+    0xf94003e0, // ldr x0, [sp]
+    0xf9400000, // ldr x0, [x0]
+    0x91000400, // add x0, x0, #1
+    0xd37df000, // lsl x0, x0, #3
+    CallMalloc, // bl _malloc
+    0xf94003e1, // ldr x1, [sp]
+    0xf9400022, // ldr x2, [x1]
+    0xf90003e0, // str x0, [sp]
+    0xf9000002, // str x2, [x0]
+    0x8b020c21, // add x1, x1, x2, lsl #3
+    0xb40000a2, // Lloop: cbz x2, Ldone
+    0xf85f8423, // ldr x3, [x1], #-8
+    0xf8008c03, // str x3, [x0, #8]!
+    0xd1000442, // sub x2, x2, #1
+    0x17fffffc, // b Lloop
+};
+
+GPU_NOINLINE void reverse_array(LOCAL Builder &c) {
+    c.reloc_count++;
+    emit_block(c, ReverseArray, sizeof(ReverseArray) / sizeof(uint));
+}
+
+// Return the type of the array in a local, or in a field of one when field is set.
+GPU uint editable_array(LOCAL Builder &c, uint slot, bool field, LOCAL uint &offset) {
+    uint type = c.types[slot];
+    offset = MaxFields;
+    if (field) type = record_ref(type) || native_record(type) ? uint(Void) : field_type(c.b, type, c.i+2, offset, true);
+    return array_type(type) && !fixed_length(type) && (!field || offset < MaxFields) ? type : uint(Void);
+}
+
+// Write the edited array back. An added value is in x0 and the index in x1. Parse nothing
+// here, because expression() also gets here through pop_element().
+GPU_NOINLINE void store_edit(LOCAL Builder &c, uint slot, uint type, uint offset, bool add, bool remove,
+                             bool many, bool clear) {
+    if (clear) make_array(c, 0);
+    else {
+        load_local(c, slot, 2);
+        if (offset < MaxFields) emit(c, 0xf9400042 | (offset << 10)); // ldr x2, [x2, #field]
+        if (!add && !remove) { // the last element
+            emit(c, 0xf9400041); // ldr x1, [x2]
+            emit(c, 0xd1000421); // sub x1, x1, #1
+        }
+        if (many) emit(c, 0xaa0003e3); // mov x3, x0
+        else {
+            emit(c, 0xd2800003 | (uint(add) << 5)); // mov x3, #length
+            emit(c, 0xa9bf03e3); // stp x3, x0, [sp, #-16]!
+            emit(c, 0x910003e3); // mov x3, sp
+        }
+        emit(c, 0xd2800004 | (uint(!add) << 5)); // mov x4, #removed
+        c.reloc_count++;
+        emit_block(c, SpliceArray, sizeof(SpliceArray) / sizeof(uint));
+        if (!many) emit(c, 0x910043ff); // add sp, sp, #16
+    }
+    if (offset < MaxFields) store_field(c, slot, type, '=', offset, false);
+    else store_local(c, slot);
+}
+
+// Edit the array in a local or a field. The cursor is at the method name.
+GPU uint edit_array(LOCAL Builder &c, uint slot, uint type, uint offset) {
+    GLOBAL Token *t = c.b.tokens;
+    bool prepend = word(c.b, c.i, "prepend"), add = prepend || word(c.b, c.i, "insert");
+    bool remove = word(c.b, c.i, "delete"), clear = word(c.b, c.i, "clear"), many = false;
+    if (!c.writable[slot]) return 13;
+    c.i += 2;
+    if (remove || (add && !prepend)) {
+        uint err = expression(c, false, false, 1, Int);
+        if (err) return err;
+        if (!sequence_index(c.type)) return 18;
+        if (add) {
+            if (t[c.i++].kind != ',') return 10;
+            emit(c, Push);
+        } else emit(c, 0xaa0003e1); // mov x1, x0
+    }
+    if (add) {
+        uint err = expression(c, false, false, 1, element_type(type));
+        if (err) return err;
+        many = c.type == type;
+        if (!many && c.type != element_type(type)) return 18;
+        if (prepend) emit(c, 0xd2800001); // mov x1, #0
+        else emit(c, Pop | 1);
+    }
+    if (t[c.i].kind != ')') return 10;
+    c.i++;
+    store_edit(c, slot, type, offset, add, remove, many, clear);
+    return c.error;
+}
+
+// Push the last element of a local or field array and remove it from the array.
+// Return false for other expressions, including a method that a record declares.
+GPU_NOINLINE bool pop_element(LOCAL Builder &c) {
+    bool field = c.b.tokens[c.i+3].kind == '.';
+    uint name = c.i + (field ? 4 : 2), offset;
+    if (!word(c.b, name, "pop") || c.b.tokens[name+1].kind != '(') return false;
+    int slot = lookup(c, c.i);
+    if (slot < 0) return false;
+    uint type = editable_array(c, uint(slot), field, offset);
+    if (!type) return false;
+    load_local(c, uint(slot), 0);
+    if (field) emit(c, 0xf9400000 | (offset << 10)); // ldr x0, [x0, #field]
+    emit(c, Push);
+    c.type = type;
+    array_end(c, true);
+    c.i = name + 3;
+    if (!c.writable[slot]) c.error = 13;
+    else if (c.b.tokens[c.i-1].kind != ')') c.error = 10;
+    else store_edit(c, uint(slot), type, offset, false, false, false, false);
+    c.type = element_type(type);
+    return true;
+}
+
 // Handle mutating collection methods without adding more name and type
 // checks to the statement loop. Leave ordinary methods for expression().
 GPU_NOINLINE uint collection_statement(LOCAL Builder &c) {
-    bool sort = word(c.b, c.i+2, "sort");
-    if (!sort && !word(c.b, c.i+2, "delete") && !word(c.b, c.i+2, "clear")) return 0;
+    bool field = c.b.tokens[c.i+3].kind == '.';
+    uint name = c.i + (field ? 4 : 2), offset;
+    bool sort = !field && word(c.b, name, "sort");
+    bool shared = word(c.b, name, "delete") || word(c.b, name, "clear"); // with maps
+    if (!sort && !shared && !word(c.b, name, "insert") && !word(c.b, name, "prepend") &&
+        !word(c.b, name, "pop") && !word(c.b, name, "delete_last")) return 0;
     int slot = lookup(c, c.i);
     if (slot < 0) return 0;
+    uint type = editable_array(c, uint(slot), field, offset);
+    if (type && !sort) {
+        c.i = name;
+        return edit_array(c, uint(slot), type, offset);
+    }
+    if (field) return 0;
     if (sort) {
         if (c.types[slot] != ArrayUnit + Str) return 0;
         if (!c.writable[slot]) return 13;
@@ -7231,20 +7417,26 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             (t[c.i+3].kind == '=' || t[c.i+3].kind == Inc || t[c.i+3].kind == Dec ||
              t[c.i+3].kind == AddAssign || t[c.i+3].kind == SubAssign || t[c.i+3].kind == AndAssign ||
              t[c.i+3].kind == Append ||
-             (t[c.i+3].kind == '[' && !generic_call(c.b, c.i+2)) ||
-             (t[c.i+3].kind == '.' && (word(c.b, c.i+4, "delete") ||
-              word(c.b, c.i+4, "clear")) && t[c.i+5].kind == '('))) {
+             (t[c.i+3].kind == '[' && !generic_call(c.b, c.i+2)))) {
             int slot = lookup(c, c.i);
             if (slot < 0) return 9;
             uint err = field_assignment(c, slot);
             if (err) return err;
             continue;
         }
-        if (t[c.i].kind == Name && t[c.i+1].kind == '.' && t[c.i+3].kind == '(') {
+        if (t[c.i].kind == Name && t[c.i+1].kind == '.' &&
+            t[c.i + (t[c.i+3].kind == '.' ? 5 : 3)].kind == '(') {
             uint start = c.i;
             uint err = collection_statement(c);
             if (err) return err;
             if (c.i != start) continue;
+            if (t[start+3].kind == '.' && (word(c.b, start+4, "delete") || word(c.b, start+4, "clear"))) {
+                int slot = lookup(c, start);
+                if (slot < 0) return 9;
+                err = field_assignment(c, slot);
+                if (err) return err;
+                continue;
+            }
         }
         if (t[c.i].kind == Name && (t[c.i+1].kind == Arrow ||
             (qualified_name(c.b, c.i) && t[c.i+3].kind == Arrow))) {

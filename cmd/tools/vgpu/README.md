@@ -279,6 +279,12 @@ It assumes no optional build defines. Use explicit files for other build selecto
 - Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
   `in` and `!in` for arrays of strings, integers or enums.
   `.first()` and `.last()` return an element and stop the program if the array is empty.
+  Edit a mutable dynamic array with `.insert(i, x)`, `.prepend(x)`, `.delete(i)`, `.pop()`,
+  `.delete_last()` or `.clear()`. It can be a local or a struct field, as in
+  `table.names.delete(0)`. To insert several elements, pass an array of the same type.
+  An index out of range or an empty array stops the program.
+  Like an append, each edit copies the array, so a struct copied earlier keeps its elements.
+  `.reverse()` returns a reversed copy of a dynamic array.
   A leading spread such as `[...build_args, '-d', 'v_cached_tool']` copies a dynamic or fixed
   array into a new dynamic array, followed by any extra elements of the same type.
   At the end of a block, `return []` uses the declared dynamic array return type.
