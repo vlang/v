@@ -86,6 +86,9 @@ pub fn new() FTP {
 }
 
 fn (mut zftp FTP) write(data string) !int {
+	if data.contains_any('\r\n') {
+		return error('FTP command contains CR or LF')
+	}
 	$if debug {
 		println('FTP.v >>> ${data}')
 	}
@@ -159,7 +162,7 @@ pub fn (mut zftp FTP) login(user string, passwd string) !bool {
 // close closes the FTP connection.
 pub fn (mut zftp FTP) close() ! {
 	if zftp.conn != nil {
-		zftp.write('QUIT')!
+		zftp.write('QUIT') or {}
 		zftp.conn.close()!
 	}
 }
@@ -208,10 +211,15 @@ pub fn (mut zftp FTP) cd(dir string) ! {
 }
 
 fn new_dtp(msg string) !&DTP {
+	return new_dtp_for_host(msg, '')
+}
+
+fn new_dtp_for_host(msg string, peer_host string) !&DTP {
 	if !is_dtp_message_valid(msg) {
 		return error('Bad message')
 	}
-	ip, port := get_host_ip_from_dtp_message(msg)
+	parsed_ip, port := get_host_ip_from_dtp_message(msg)
+	ip := if peer_host != '' { peer_host } else { parsed_ip }
 	if ip == '' || port == 0 {
 		return error('Bad message')
 	}
@@ -221,7 +229,8 @@ fn new_dtp(msg string) !&DTP {
 		conn:   unsafe { nil }
 		reader: io.new_buffered_reader(reader: unsafe { nil })
 	}
-	conn := net.dial_tcp('${ip}:${port}') or { return error('Cannot connect to the data channel') }
+	addr := if ip.contains(':') { '[${ip}]:${port}' } else { '${ip}:${port}' }
+	conn := net.dial_tcp(addr) or { return error('Cannot connect to the data channel') }
 	dtp.conn = conn
 	dtp.reader = io.new_buffered_reader(reader: dtp.conn)
 	return dtp
@@ -236,7 +245,8 @@ fn (mut zftp FTP) pasv() !&DTP {
 	if code != passive_mode {
 		return error('passive mode not allowed')
 	}
-	dtp := new_dtp(data)!
+	peer_host := zftp.conn.peer_ip() or { '' }
+	dtp := new_dtp_for_host(data, peer_host)!
 	return dtp
 }
 
