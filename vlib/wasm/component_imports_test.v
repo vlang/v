@@ -59,8 +59,11 @@ fn test_sanitize_component_label_cases() {
 	assert sanitize_component_label('fd_write') == 'fd-write'
 	assert sanitize_component_label('env') == 'env'
 	assert sanitize_component_label('') == 'h'
-	assert sanitize_component_label('123') == 'h-123'
+	assert sanitize_component_label('123') == 'h123'
 	assert sanitize_component_label('A.B') == 'a-b'
+	assert sanitize_component_label('__f32_2d__x_') == 'f322d-x' // no word starts with a digit
+	assert sanitize_component_label('é-€') == 'h'
+	assert sanitize_component_label('a'.repeat(200_000)).len == 1000
 	assert component_host_import_name(0, 'wasi_snapshot_preview1', 'fd_write') == 'imp0-wasi-snapshot-preview1-fd-write'
 	assert component_host_import_name(1, 'env', 'foo') == 'imp1-env-foo'
 }

@@ -57,6 +57,14 @@ fn test_16_flat_params_lift() {
 	assert arity_section(out, 11).len != 0, '16 flat params must lift'
 }
 
+// add_string_support exports the memory and the allocator that string params need.
+fn add_string_support(mut m Module) {
+	mut realloc := m.new_function('cabi_realloc', [.i32_t, .i32_t, .i32_t, .i32_t], [.i32_t])
+	realloc.i32_const(0)
+	m.commit(realloc, true)
+	m.assign_memory('memory', true, 1, none)
+}
+
 fn test_multi_string_params_count_two_slots_each() {
 	// 9 strings flatten to 18 slots (> 16) and must not lift.
 	mut m := Module{}
@@ -66,6 +74,7 @@ fn test_multi_string_params_count_two_slots_each() {
 		wide.i32_const(0)
 	}
 	m.commit(wide, true)
+	add_string_support(mut m)
 	core := m.compile()
 	mut wide_labels := []string{}
 	for i in 0 .. 9 {
@@ -93,6 +102,7 @@ fn test_multi_string_params_count_two_slots_each() {
 		ok.i32_const(0)
 	}
 	m2.commit(ok, true)
+	add_string_support(mut m2)
 	core2 := m2.compile()
 	mut ok_labels := []string{}
 	for i in 0 .. 8 {
@@ -133,12 +143,17 @@ fn test_over_arity_import_falls_back() {
 	assert arity_section(out, 11).len == 0, 'over-arity import must not produce lifted exports'
 }
 
-fn test_flat_param_count_helpers() {
-	assert core_flat_param_count(CoreFuncType{ params: []u8{len: 16, init: 0x7f} }) == 16
-	assert core_flat_param_count(CoreFuncType{ params: []u8{len: 17, init: 0x7f} }) == 17
-	assert core_flat_param_count(CoreFuncType{ params: [u8(0x7b)] }) == -1
-	assert component_flat_param_count([u8(0x7a)]) == 1
-	assert component_flat_param_count([u8(0x73)]) == 2
-	assert component_flat_param_count([]u8{len: 8, init: 0x73}) == 16
-	assert component_flat_param_count([]u8{len: 9, init: 0x73}) == 18
+fn test_flattening_helpers() {
+	assert numeric_signature('f', CoreFuncType{ params: []u8{len: 16, init: 0x7f} })?.comp_params.len == 16
+	assert numeric_signature('f', CoreFuncType{ params: []u8{len: 17, init: 0x7f} }) == none
+	assert numeric_signature('f', CoreFuncType{ params: [u8(0x7b)] }) == none
+	assert numeric_signature('f', CoreFuncType{ results: [u8(0x7f), 0x7f] }) == none
+	assert flatten_component_params([u8(0x7a)])? == [u8(0x7f)]
+	assert flatten_component_params([u8(0x73)])? == [u8(0x7f), 0x7f]
+	assert flatten_component_params([u8(0x77), 0x73, 0x76, 0x75, 0x74])? == [u8(0x7e), 0x7f, 0x7f,
+		0x7d, 0x7c, 0x7f]
+	assert flatten_component_params([]u8{len: 8, init: 0x73})?.len == 16
+	assert flatten_component_params([]u8{len: 9, init: 0x73})?.len == 18
+	assert flatten_component_params([u8(0x64)]) == none // error-context
+	assert flatten_component_params([u8(0x00)]) == none // a type index
 }
