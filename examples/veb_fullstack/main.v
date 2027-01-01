@@ -1,5 +1,6 @@
 module main
 
+import crypto.rand
 import db.sqlite
 import orm.migration
 import os
@@ -26,11 +27,12 @@ fn main() {
 	os.chdir(os.dir(@FILE))!
 	// In production, set JWT_SECRET to a long random value, for example
 	// `openssl rand -hex 32`.
-	secret := os.getenv_opt('JWT_SECRET') or {
-		eprintln('warning: JWT_SECRET is not set, using an insecure dev secret')
-		'dev-only-insecure-secret-change-me'
+	mut secret := os.getenv('JWT_SECRET')
+	if secret == '' {
+		eprintln('warning: JWT_SECRET is not set, using a random secret: logins do not survive a restart')
+		secret = rand.bytes(32)!.hex()
 	}
-	mut db := sqlite.connect('app.db')!
+	mut db := sqlite.connect('veb_fullstack.db')!
 	migration.up(mut db, db_migrations()) or { panic(err) }
 
 	mut app := &App{
@@ -41,6 +43,7 @@ fn main() {
 	access_log := veb.access_log[Context]()
 	app.use(access_log.stamp())
 	app.use(access_log.finish())
+	app.serve_static('/favicon.ico', 'assets/favicon.ico') or { panic(err) }
 	app.handle_static('assets', false) or { panic(err) }
 
 	veb.run[App, Context](mut app, port)

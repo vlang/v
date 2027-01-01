@@ -39,17 +39,27 @@ fn (mut app App) verify_token(token string) !jwt.StandardClaims {
 		algorithm:       .hs256
 		expected_issuer: jwt_issuer
 	})!
+	// `jwt` only checks `exp` when it is present, without it a token would never expire.
+	if verified.claims.exp == none {
+		return error('token has no expiration time')
+	}
 	return verified.claims
 }
 
-fn claim_user_id(claims jwt.StandardClaims) !int {
-	sub := claims.sub or { return error('token has no subject') }
-	return strconv.atoi(sub)
-}
-
-fn (mut app App) user_id_from_bearer(mut ctx Context) !int {
-	claims := app.verify_token(ctx.bearer_token())!
-	return claim_user_id(claims)
+// authenticate returns the active user that the token belongs to. Loading the user on each
+// request makes tokens stop working as soon as their user is removed or deactivated.
+fn (mut app App) authenticate(token string) !User {
+	claims := app.verify_token(token) or {
+		return http_error(.unauthorized, 'invalid token: ${err.msg()}')
+	}
+	subject := claims.sub or { return http_error(.unauthorized, 'invalid token: no subject') }
+	user_id := strconv.atoi(subject) or {
+		return http_error(.unauthorized, 'invalid token: bad subject')
+	}
+	users := sql app.db {
+		select from User where id == user_id && active == true
+	}!
+	return users[0] or { return http_error(.unauthorized, 'invalid token: unknown user') }
 }
 
 fn (mut app App) service_auth(username string, password string) !string {
@@ -58,14 +68,14 @@ fn (mut app App) service_auth(username string, password string) !string {
 	}!
 	if users.len == 0 {
 		auth.compare_password_with_hash(password, '', dummy_password_hash)
-		return error('invalid username or password')
+		return http_error(.unauthorized, 'invalid username or password')
 	}
 	user := users[0]
 	if !auth.compare_password_with_hash(password, '', user.password_hash) {
-		return error('invalid username or password')
+		return http_error(.unauthorized, 'invalid username or password')
 	}
 	if !user.active {
-		return error('user is not active')
+		return http_error(.forbidden, 'user is not active')
 	}
 	return app.make_token(user)
 }

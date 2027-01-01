@@ -7,7 +7,7 @@ fn (mut app App) service_add_product(product_name string, user_id int) ! {
 	}
 	sql app.db {
 		insert product into Product
-	} or { return error(err.msg()) }
+	}!
 }
 
 fn (mut app App) service_get_all_products_from(user_id int) ![]Product {

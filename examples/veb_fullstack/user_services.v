@@ -1,5 +1,6 @@
 module main
 
+import db.sqlite
 import veb.auth
 
 fn (mut app App) service_add_user(username string, password string) ! {
@@ -10,22 +11,12 @@ fn (mut app App) service_add_user(username string, password string) ! {
 	}
 	sql app.db {
 		insert user into User
-	} or { return error(err.msg()) }
-}
-
-fn (mut app App) service_get_all_user() ![]User {
-	results := sql app.db {
-		select from User
-	}!
-	return results
-}
-
-fn (mut app App) service_get_user(id int) !User {
-	results := sql app.db {
-		select from User where id == id
-	}!
-	if results.len == 0 {
-		return error('user not found')
+	} or {
+		// The unique username is the only constraint that an insert can violate.
+		// Checking for it here is also correct for concurrent registrations.
+		if err.code() == int(sqlite.Result.constraint) {
+			return http_error(.conflict, 'username is already taken')
+		}
+		return err
 	}
-	return results[0]
 }

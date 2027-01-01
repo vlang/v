@@ -17,7 +17,7 @@
 </head>
 <body>
     <div>@include 'header_component.html'</div>
-    <h1 class="title">Hi, ${user.username}! you are online</h1>
+    <h1 class="title">Hi, @{user.username}! you are online</h1>
       <form id="product_form" method='post' action=''>
         <div class="row">
             <div class="input-field col s2">
@@ -75,9 +75,9 @@
             <tbody>
                 @for product in user.products
                 <tr>
-                    <td>${product.id}</td>
-                    <td>${product.name}</td>
-                    <td>${product.created_at}</td>
+                    <td>@{product.id}</td>
+                    <td>@{product.name}</td>
+                    <td>@{product.created_at}</td>
                 </tr>
                 @end
             </tbody>
