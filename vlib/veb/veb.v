@@ -489,6 +489,10 @@ fn request_has_connection_close(req http.Request) bool {
 	return connection_option(req.header) == 'close'
 }
 
+fn normalize_route_host(host string) string {
+	return host.to_lower()
+}
+
 fn request_host_name(host_with_port string) string {
 	if host_with_port.len == 0 {
 		return ''
@@ -496,20 +500,20 @@ fn request_host_name(host_with_port string) string {
 	if host_with_port[0] == `[` {
 		end := host_with_port.index_u8(`]`)
 		if end > 0 {
-			return host_with_port[1..end]
+			return normalize_route_host(host_with_port[1..end])
 		}
-		return host_with_port
+		return normalize_route_host(host_with_port)
 	}
 	colon := host_with_port.last_index_u8(`:`)
 	if colon == -1 {
-		return host_with_port
+		return normalize_route_host(host_with_port)
 	}
 	for i in 0 .. colon {
 		if host_with_port[i] == `:` {
-			return host_with_port
+			return normalize_route_host(host_with_port)
 		}
 	}
-	return host_with_port[..colon]
+	return normalize_route_host(host_with_port[..colon])
 }
 
 fn ascii_eq_ignore_case(a string, b string) bool {

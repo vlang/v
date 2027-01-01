@@ -868,6 +868,7 @@
 - veb: parse a JSON request body into the form map instead of dropping it (#30624)
 - veb: answer the socket peer from Context.ip() unless the peer is trusted (#30625)
 - veb: recover from a panicking route handler instead of exiting the server (#30620)
+- veb: match host-specific routes case-insensitively (fix #38559)
 - net: an empty UDP datagram reads as 0 bytes, not as an error (#30829)
 - net: a deadline that was set wins over the connection's timeout (#30831)
 - net/unix: make StreamListener.accept honour accept timeout and deadline (#30944)

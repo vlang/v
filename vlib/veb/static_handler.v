@@ -237,7 +237,7 @@ pub fn (mut sh StaticHandler) host_serve_static(host string, url string, file_pa
 	}
 	sh.static_fs_files.delete(url)
 	sh.static_files[url] = file_path
-	sh.static_hosts[url] = host
+	sh.static_hosts[url] = normalize_route_host(host)
 	sh.register_static_prefix(url)
 }
 
@@ -261,7 +261,7 @@ pub fn (mut sh StaticHandler) host_serve_static_fs(host string, url string, file
 		filesystem: filesystem
 		path:       path
 	}
-	sh.static_hosts[url] = host
+	sh.static_hosts[url] = normalize_route_host(host)
 	sh.register_static_prefix(url)
 }
 
