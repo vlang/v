@@ -2650,7 +2650,7 @@ fn (tc &TypeChecker) constraint_assign_allowed(typ Type, op string, other Constr
 		}
 		.float {
 			return (other == .same || other.is_float() || other.is_int())
-				&& op in constraint_overloadable_ops
+				&& op in constraint_overloadable_ops && op != '%'
 		}
 		.string {
 			if other == .same && typ is Alias {
