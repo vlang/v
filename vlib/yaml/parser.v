@@ -277,7 +277,7 @@ fn (mut p Parser) parse_node(indent int) !Any {
 		return p.register_anchor(d.anchor, parse_scalar(quoted)!)
 	}
 	folded := p.gather_plain_continuation(d.rest, current_indent)
-	return p.register_anchor(d.anchor, parse_scalar(folded)!)
+	return p.register_anchor(d.anchor, parse_plain_scalar(folded, d.string_tag)!)
 }
 
 // gather_plain_continuation extends a plain scalar with subsequent lines that
@@ -403,7 +403,7 @@ fn (mut p Parser) parse_mapping_value(rest_in string, indent int) !Any {
 		parse_scalar(quoted)!
 	} else {
 		if split_mapping_entry(d.rest).ok { return error('yaml: nested mapping on the same line') }
-		parse_scalar(p.gather_plain_continuation(d.rest, indent + 1))!
+		parse_plain_scalar(p.gather_plain_continuation(d.rest, indent + 1), d.string_tag)!
 	}
 	return p.register_anchor(d.anchor, value)
 }
@@ -505,7 +505,7 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int, child_indent i
 			quoted := p.gather_quoted_continuation(d.rest)!
 			parse_scalar(quoted)!
 		} else {
-			parse_scalar(p.gather_plain_continuation(d.rest, indent + 1))!
+			parse_plain_scalar(p.gather_plain_continuation(d.rest, indent + 1), d.string_tag)!
 		}
 	}
 	return p.register_anchor(d.anchor, value)
@@ -971,7 +971,7 @@ fn split_mapping_entry(content string) MappingEntry {
 
 // strip_node_decorators removes a leading anchor (`&id`), a tag (`!Type` or
 // `!!Type`), or a sequence of both, from a YAML node's text. The semantics of
-// anchors and tags are intentionally not implemented: stripping them lets the
+// tags other than `!!str` are intentionally not implemented: stripping them lets the
 // underlying scalar/collection still parse, which matches the common practical
 // case where the document carries decorators but does not rely on them. A
 // stand-alone alias (`*name`) cannot be resolved without anchor tracking and
@@ -992,7 +992,7 @@ struct Decorators {
 // extract_decorators peels leading anchor / alias / tag decorators off `s` and
 // returns the anchor name, alias name, and remaining content. At most one
 // anchor and one alias are recognized; tags are stripped without being
-// returned.
+// returned, except that `string_tag` reports a `!!str`.
 fn extract_decorators(s string) Decorators {
 	mut anchor := ''
 	mut alias := ''
@@ -1047,6 +1047,15 @@ fn parse_key(src string) !string {
 		return parse_quoted_string(cleaned)
 	}
 	return cleaned.trim_space()
+}
+
+// parse_plain_scalar resolves a plain scalar like parse_scalar, unless a `!!str` tag
+// says that its text is a string, as in `version: !!str 1.10`.
+fn parse_plain_scalar(text string, string_tag bool) !Any {
+	if string_tag {
+		return Any(text.trim_space())
+	}
+	return parse_scalar(text)
 }
 
 // parse_scalar resolves a scalar token to its YAML 1.2 typed value: quoted
