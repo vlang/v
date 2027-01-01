@@ -326,7 +326,7 @@ pub fn (mut rng PRNG) f32cp() f32 {
 		}
 	}
 	// if we used any high-order mantissa bits; replace x
-	if exp < (126 - 8) {
+	if exp < 126 {
 		x = rng.u32()
 	}
 
