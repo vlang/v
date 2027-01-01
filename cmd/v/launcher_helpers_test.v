@@ -125,7 +125,8 @@ fn test_vvmrc_tool_option_values_are_not_taken_for_paths() {
 		'--only-watch', '-before', '--before', '-after', '--after'] {
 		assert vvmrc_option_consumes_value('watch', option, true), option
 	}
-	// `v vet` owns its arguments: none of its options is a compiler option value.
+	// `v fix` and `v vet` own their arguments: none of their options is a compiler option value.
+	assert !vvmrc_option_consumes_value('fix', '-w', true)
 	assert !vvmrc_option_consumes_value('vet', '-o', true)
 
 	workdir := os.getwd()

@@ -23,8 +23,9 @@ pub:
 	max_ns u64
 }
 
-// TraceEvent is one completed span for Chrome-trace export.
-struct TraceEvent {
+// Event is one completed span for Chrome-trace export.
+pub struct Event {
+pub:
 	name     string
 	start_us u64
 	dur_us   u64
@@ -41,7 +42,7 @@ pub struct Tracer {
 mut:
 	mutex  &sync.Mutex
 	stats  map[string]SpanStats
-	events []TraceEvent
+	events []Event
 }
 
 // new_tracer creates an empty Tracer.
@@ -93,7 +94,7 @@ fn (mut t Tracer) record(name string, start_ns u64, dur_ns u64, tid u64) {
 		st.max_ns = dur_ns
 	}
 	t.stats[name] = st
-	t.events << TraceEvent{name, start_ns / 1000, dur_ns / 1000, tid}
+	t.events << Event{name, start_ns / 1000, dur_ns / 1000, tid}
 }
 
 // thread_id_here attributes the calling thread. sync.thread_id is used when
@@ -133,7 +134,7 @@ pub fn (mut t Tracer) reset() {
 		t.mutex.unlock()
 	}
 	t.stats = map[string]SpanStats{}
-	t.events = []TraceEvent{}
+	t.events = []Event{}
 }
 
 // to_chrome_trace renders the event log in Chrome trace-event JSON:
@@ -143,9 +144,16 @@ pub fn (t &Tracer) to_chrome_trace() string {
 	defer {
 		t.mutex.unlock()
 	}
-	mut parts := []string{cap: t.events.len}
-	for e in t.events {
-		parts << '{"name":"${json_escape(e.name)}","ph":"X","ts":${e.start_us},"dur":${e.dur_us},"tid":${e.tid},"pid":${os.getpid()}}'
+	return events_to_chrome_trace(t.events)
+}
+
+// events_to_chrome_trace renders a chronological event slice in Chrome
+// trace-event JSON, shared by Tracer and FlightRecorder.
+fn events_to_chrome_trace(events []Event) string {
+	pid := os.getpid()
+	mut parts := []string{cap: events.len}
+	for e in events {
+		parts << '{"name":"${json_escape(e.name)}","ph":"X","ts":${e.start_us},"dur":${e.dur_us},"tid":${e.tid},"pid":${pid}}'
 	}
 	return '{"traceEvents":[' + parts.join(',') + ']}'
 }

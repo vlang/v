@@ -79,6 +79,7 @@ non-zero code as a plain failure. See [v-verify](../v-verify/SKILL.md).
 | Does it type-check? | `v -check file.v` |
 | Is it formatted? | `v fmt -verify file.v` |
 | Format it | `v fmt -w file.v` |
+| Modernize old V patterns | `v fix -w file.v` (dry run without `-w`) |
 | Does it pass? | `v -stats test dir/` |
 | Are the contracts proved? | `v verify file.v` |
 | Only some tests | `VTEST_ONLY='pattern' v test file_test.v` |

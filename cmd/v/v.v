@@ -37,6 +37,7 @@ const external_commands = [
 	'doctor',
 	'download',
 	'env',
+	'fix',
 	'fmt',
 	'generate',
 	'git-fmt-hook',
@@ -619,7 +620,7 @@ fn vvmrc_option_consumes_value(command string, arg string, tool_option bool) boo
 		match command {
 			'doc' { return arg in ['-f', '-o', '-os', '-theme-dir'] }
 			'fmt' { return arg in ['-b', '-backend', '-path', '-worker'] }
-			'vet' { return false }
+			'fix', 'vet' { return false }
 			'watch' {
 				if arg in ['-a', '-add', '--add', '-i', '-ignore', '--ignore', '-o', '-only-watch',
 					'--only-watch', '-before', '--before', '-after', '--after'] {

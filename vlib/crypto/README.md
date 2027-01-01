@@ -28,7 +28,7 @@ system's cryptographically secure random source and can return an error. The sep
   `argon2`.
 - Public key cryptography and certificates: `ecdsa`, `ed25519`, `x25519`, `x509`, `pem`.
 - Authentication: `scram`.
-- Randomness and constant-time helpers: `rand`, `subtle`.
+- Randomness, constant-time helpers, and secret erasure: `rand`, `subtle`, `secret`.
 
 ## Examples
 

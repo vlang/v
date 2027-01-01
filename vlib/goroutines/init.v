@@ -13,6 +13,7 @@ import runtime
 // Translated from Go's schedinit() + procresize().
 @[markused]
 fn init() {
+	init_leak_tracing()
 	// Determine number of processors
 	n := runtime.nr_cpus()
 	if n < 1 {

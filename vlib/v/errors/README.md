@@ -9,3 +9,6 @@ output. A reported path is relative to the working directory, or absolute with
 Reuse a run when reporting multiple checker or parser diagnostics.
 Use a fresh run for each report and keep the working directory, path display settings, and
 reported source files unchanged while it is in use.
+
+`as_type[T](err IError) ?T` extracts a typed error value from an `IError` when `err` holds
+`T`, returning `none` otherwise, mirroring Go's `errors.AsType[T]`.

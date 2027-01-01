@@ -48,6 +48,7 @@ V supports the following commands:
                                recompilation. Suitable for scripting.
   test                         Run all test files in the provided directory.
   fmt                          Format the V code provided.
+  fix                          Rewrite old V patterns to modern equivalents.
   vet                          Report suspicious code constructs.
   verify                       Prove scalar contracts, assertions, and arithmetic
                                safety with Z3 or cvc5 (experimental).

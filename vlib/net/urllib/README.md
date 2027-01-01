@@ -43,3 +43,19 @@ assert urllib.join_host_port('', '80') == ':80'
 
 The helper only joins strings: it does not validate the host or resolve a service name such
 as `https`. `split_host_port` can split the result when the port is numeric or empty.
+
+## Cloning
+
+`URL.clone()` returns an independent copy of a parsed URL, including its `Userinfo` and
+query/fragment fields. `Values.clone()` copies the query key/value pairs so mutating one
+copy does not change the other, mirroring Go's `URL.Clone` and `Values.Clone`.
+
+```v
+import net.urllib
+
+mut q := urllib.parse_query('a=1&a=2')!
+mut copy := q.clone()
+copy.add('a', '3')
+assert q.get_all('a') == ['1', '2']
+assert copy.get_all('a') == ['1', '2', '3']
+```

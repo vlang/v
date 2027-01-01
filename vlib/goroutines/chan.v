@@ -44,6 +44,10 @@ pub fn chan_make(elem_size int, buf_size int) &Chan {
 	if buf_size > 0 {
 		c.buf = unsafe { malloc(elem_size * buf_size) }
 	}
+	// Track channels only when leak profiling was explicitly enabled.
+	if leak_tracing {
+		leak_track_new_chan(c)
+	}
 	return c
 }
 

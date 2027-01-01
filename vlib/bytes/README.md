@@ -41,3 +41,8 @@ panic if their result length exceeds that limit, before allocating the result.
 `bytes.Reader` owns a copy of the input. Its `seek`, `read_from`, `read_byte`,
 `peek`, `bytes` and `close` methods follow the
 [in-memory reader contracts](../io/README.md#in-memory-readers).
+
+## Buffer
+
+`Buffer.peek(n)` returns an independent copy of up to the next `n` unread bytes without
+advancing the read position. A nonpositive `n` or an empty buffer yields an empty slice.

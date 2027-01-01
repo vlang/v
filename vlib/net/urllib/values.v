@@ -25,6 +25,15 @@ pub fn new_values() Values {
 	}
 }
 
+// clone returns an independent copy of v. Later additions, deletions, or
+// replacements on either copy do not affect the other.
+pub fn (v &Values) clone() Values {
+	return Values{
+		data: v.data.clone()
+		len:  v.data.len
+	}
+}
+
 // get gets the first value associated with the given key.
 // If there are no values associated with the key, get returns
 // none.

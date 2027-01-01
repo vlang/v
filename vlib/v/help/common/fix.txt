@@ -1,0 +1,24 @@
+Apply safe, AST-based modernizations to V source code.
+
+Usage:
+  v fix [options] path_to_source.v [path_to_other_source.v]
+  v fix [options] path/to/dir [path/to/other_dir]
+
+Options:
+  -w                  Write the fixed source back to the file (default: dry run).
+  -h, -help, --help   Show this help.
+
+Without -w, `v fix` prints one `path:line: message` line per proposed change and
+leaves all files untouched. With -w, only files with changes are rewritten, and
+unrelated code is not reformatted.
+
+Bundled fixers:
+  waitgroup_go        Replace `wg.add(1)` + `go`/`spawn fn [mut wg] () { ...;
+                      wg.done() }()` with `wg.go(fn [mut wg] () { ... })`, when
+                      the closure has no parameters, early returns, defers, or
+                      extra done calls.
+  bool_compare        Remove redundant `== true` / `== false` comparisons in
+                      `if` conditions, rewriting `== false` to `!`.
+
+The `v.fix` package exposes the `Fixer` interface and `Registry` so additional
+vet-style analyzers can be added without changing the command.

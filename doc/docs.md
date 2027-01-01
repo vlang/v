@@ -9050,6 +9050,30 @@ The skills are read from the source tree at run time rather than embedded into t
 binary, so a skill can be reviewed and diffed in the repository and adding one
 needs no rebuild.
 
+### v fix
+
+`v fix` applies safe, AST-driven modernizations to V source files, similar in
+spirit to Go's vet-analyzer-backed `go fix`:
+
+```shell
+v fix path/to/file.v        # print proposed changes, do not modify files
+v fix -w path/to/file.v     # rewrite the file in place
+v fix -w path/to/dir        # walk .v files below the directory
+```
+
+Each fixer parses the source and proposes small text edits derived from AST node
+positions. Overlapping edits are discarded and unrelated code is never
+reformatted. Files with CRLF line endings keep them.
+
+The bundled fixers are `waitgroup_go`, which folds `wg.add(1)` plus an immediate
+`go`/`spawn fn [mut wg] () { ...; wg.done() }()` into
+`wg.go(fn [mut wg] () { ... })` when the closure has no parameters, early
+returns, defers, or other `add`/`done` calls. The `bool_compare` fixer
+simplifies `if cond == true` to `if cond` and `if cond == false` to `if !cond`.
+
+New fixers implement the `v.fix.Fixer` interface and can be registered with
+`Registry.with`. See [vlib/v/fix/README.md](vlib/v/fix/README.md).
+
 ### v clean
 
 A V build writes its executable next to the sources it was built from, named

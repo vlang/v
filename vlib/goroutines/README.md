@@ -63,6 +63,7 @@ Translated from Go's runtime source:
 | `proc.go` | `park.v` | gopark/goready, Sudog, WaitQ |
 | `proc.go` | `init.v` | Initialization (schedinit, procresize) |
 | `chan.go` | `chan.v` | Channel implementation |
+| goroutineleakprofile | `leak.v` | Reachability-based goroutine leak report |
 | `netpoll.go` | `netpoll_linux.c.v` | Linux epoll poller that parks socket waiters |
 | asm (gogo/gosave) | `context_nix.c.v` | Context switching (AArch64 registers or ucontext) |
 | asm (gogo/gosave) | `context_windows.c.v` | Context switching (Windows fibers) |
@@ -87,6 +88,54 @@ collection from creation of the first worker fiber until deletion of the last. T
 parked fibers too. A long-lived or blocked goroutine can therefore keep collection paused
 for the entire process. Each deletion releases one pause and preserves any pause the caller
 already held.
+
+## Goroutine leak detection
+
+Inspired by Go's `goroutineleakprofile` (golang/go#74609), `goroutines` can report
+goroutines that are blocked forever on a synchronization primitive that no live
+goroutine can still reach. A goroutine parked on a channel can only be woken by
+another goroutine holding that channel (to send, receive or close it). Starting
+from runnable/running goroutines, `leak_report()` marks reachable channels and
+the goroutines waiting on them, repeating to a fixpoint; parked goroutines left
+unmarked are reported as leaks.
+
+Detection is off by default and adds no work to the scheduler hot paths. Set
+`V_GOROUTINE_LEAK_PROFILE=1` at process start, or call `set_leak_profile(true)`
+at runtime, then call `report_leaks()` (prints and returns the report) or
+`leak_report()` (returns it silently):
+
+```v ignore
+import goroutines
+
+goroutines.report_leaks()
+```
+
+`LeakReport` exposes `leaks []Leak`, `len()` and `format()`. Each `Leak` has
+`gid int`, `reason string` (the `gopark` wait reason) and `primitive string`
+(`'nil chan'` or `'chan #N (recvq|sendq)'`, where `N` is the channel's
+registration order). Calling `report_leaks()` while profiling is disabled
+returns an empty report.
+
+### Semantics and limits
+
+- Only channel blocks (`'chan send'`, `'chan receive'`, and their nil-channel
+  variants) are classified. Goroutines parked on other reasons (such as
+  `netpoll` or custom `gopark` calls) are treated as externally woken roots to
+  avoid false positives.
+- V's Boehm GC cannot scan goroutine stacks, so stack references to a channel
+  are not discovered automatically. The analysis follows the runtime's explicit
+  edges: channel creator (`chan_make`), `Goroutine.fn_arg`, wait queues
+  (`Sudog`), and declarations made with `leak_add_holder(gid, c)`.
+- `leak_release_root(c)` clears the implicit creator edge when the creator has
+  dropped `c`; `set_leak_profile()` resets the tracked-channel registry.
+- Because reachability is approximated from explicit edges rather than a true
+  heap scan, callers holding a channel only in a local variable or closure
+  should declare it with `leak_add_holder`. Otherwise a live goroutine might be
+  missed and reported as a leak (false positive). Conversely, a real reference
+  that is never declared keeps its channel marked reachable (false negative).
+- `leak_report()` snapshots `allgs` and channel wait queues; concurrent
+  channel operations can race with the snapshot, so it is a diagnostic tool,
+  not a synchronization or correctness mechanism.
 
 ## References
 

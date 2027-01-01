@@ -352,6 +352,22 @@ pub mut:
 	fragment    string    // fragment for references, without '#'
 }
 
+// clone returns a deep copy of u. All URL fields are strings, an optional
+// immutable Userinfo, or a bool, so the copy is independent of u.
+pub fn (u &URL) clone() URL {
+	return URL{
+		scheme:      u.scheme
+		opaque:      u.opaque
+		user:        u.user
+		host:        u.host
+		path:        u.path
+		raw_path:    u.raw_path
+		force_query: u.force_query
+		raw_query:   u.raw_query
+		fragment:    u.fragment
+	}
+}
+
 // debug returns a string representation of *ALL* the fields of the given URL
 pub fn (url &URL) debug() string {
 	return 'URL{\n  scheme: ${url.scheme}\n  opaque: ${url.opaque}\n  user: ${url.user}\n  host: ${url.host}\n  path: ${url.path}\n  raw_path: ${url.raw_path}\n  force_query: ${url.force_query}\n  raw_query: ${url.raw_query}\n  fragment: ${url.fragment}\n}'

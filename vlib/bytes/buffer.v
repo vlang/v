@@ -67,6 +67,21 @@ pub fn (b Buffer) len() int {
 	return b.buf.len - b.pos
 }
 
+// peek returns a copy of up to the next n unread bytes without advancing the buffer.
+// Fewer than n bytes are returned when fewer remain, and a nonpositive n returns an
+// empty slice. Unlike Go's Buffer.Peek, no error is reported for a short peek; the
+// returned slice is independent of the buffer's internal storage.
+pub fn (b Buffer) peek(n int) []u8 {
+	if n <= 0 || b.pos >= b.buf.len {
+		return []u8{}
+	}
+	mut end := b.pos + n
+	if end > b.buf.len || end < b.pos {
+		end = b.buf.len
+	}
+	return b.buf[b.pos..end].clone()
+}
+
 // reset discards the buffer contents.
 pub fn (mut b Buffer) reset() {
 	b.buf = []u8{}

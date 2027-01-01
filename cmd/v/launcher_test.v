@@ -436,6 +436,9 @@ fn test_launcher_finds_external_commands() {
 	test_index, test_command := find_command(['-silent', 'test', 'vlib/builtin', 'vlib/os'])
 	assert test_index == 1
 	assert test_command == 'test'
+	fix_index, fix_command := find_command(['-cc', 'clang', 'fix', '-w', 'main.v'])
+	assert fix_index == 2
+	assert fix_command == 'fix'
 }
 
 // The agent-facing tools take a subcommand, so `find_command` has to stop at the

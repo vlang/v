@@ -44,3 +44,17 @@ residues less than the absolute modulus. `mod_pow` panics for a zero modulus;
 `big_mod_pow` returns zero for a zero modulus or an absolute modulus of one.
 `Integer.mod_inverse(n)` requires `n > 1` and returns a nonnegative inverse less than `n`,
 also when the operand is negative. `%` continues to return a truncated remainder.
+
+## Rounding division
+
+`Integer.divide(other, mode)` rounds a non-exact quotient according to `DivideMode`:
+`.trunc` toward zero, `.floor` toward negative infinity, `.ceil` toward positive infinity,
+and `.round` to the nearest integer with halfway cases away from zero. It panics for a zero
+divisor, like `/`.
+
+```v
+import math.big
+
+assert big.integer_from_int(-7).divide(big.integer_from_int(2), .floor).str() == '-4'
+assert big.integer_from_int(7).divide(big.integer_from_int(2), .round).str() == '4'
+```
