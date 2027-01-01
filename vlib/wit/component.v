@@ -2,263 +2,116 @@ module wit
 
 import wasm
 
-// wit_prim_codes maps a WIT primitive to (core wasm valtype, component
-// valtype), or (-1, -1) when unrepresentable.
-fn wit_prim_codes(p string) (int, int) {
-	match p {
-		'bool' { return 0x7f, 0x7f }
-		'u8' { return 0x7f, 0x7d }
-		'u16' { return 0x7f, 0x7b }
-		'u32' { return 0x7f, 0x79 }
-		'u64' { return 0x7e, 0x77 }
-		's8' { return 0x7f, 0x7e }
-		's16' { return 0x7f, 0x7c }
-		's32' { return 0x7f, 0x7a }
-		's64' { return 0x7e, 0x78 }
-		'f32' { return 0x7d, 0x76 }
-		'f64' { return 0x7c, 0x75 }
-		'char' { return 0x7f, 0x74 }
-		else { return -1, -1 }
-	}
+// component_type_codes are the component valtypes of the types that can be lifted.
+const component_type_codes = {
+	'bool':   u8(0x7f)
+	's8':     0x7e
+	'u8':     0x7d
+	's16':    0x7c
+	'u16':    0x7b
+	's32':    0x7a
+	'u32':    0x79
+	's64':    0x78
+	'u64':    0x77
+	'f32':    0x76
+	'f64':    0x75
+	'char':   0x74
+	'string': 0x73
 }
 
-// wit_func_lift describes how one WIT function maps onto a core export, or
-// none when the shape is not liftable. The doc-free form lifts
-// string/primitive shapes and preserves the declared WIT mapping for every
-// supported primitive signature, including primitive-only functions without
-// strings; use wit_func_lift_with_doc for enum/flags-aware
-// lifting (enums lift as s32, flags as u32).
-fn wit_func_lift(f WitFunc) ?wasm.CabiStringExport {
-	mut core_params := []u8{}
-	mut comp_params := []u8{}
-	mut comp_labels := []string{}
-	for p in f.params {
-		if p.typ.kind != .prim {
-			return none
-		}
-		if p.typ.prim == 'string' {
-			core_params << u8(0x7f)
-			core_params << u8(0x7f)
-			comp_params << u8(0x73)
-			comp_labels << p.name
-			continue
-		}
-		cc, cv := wit_prim_codes(p.typ.prim)
-		if cc < 0 {
-			return none
-		}
-		core_params << u8(cc)
-		comp_params << u8(cv)
-		comp_labels << p.name
+// wrap_component wraps the core module `core` into a component for a world of `doc`. An
+// empty `world` selects the only world of the document.
+//
+// The component exports exactly the functions that the world exports, with their WIT names,
+// parameter names and types. The core function of the WIT export `add-one` is `add-one`, or
+// else `add_one`. Parameters and results can have primitive types, `string`, and aliases of
+// these. See `wasm.wrap_core_module_exports` for what the core module has to provide.
+//
+// Everything that the component could not provide is an error: functions with other types,
+// `async` functions, more than 16 core parameters (a string needs two), interface exports,
+// imports and `include`s of the world, and core functions that are missing or have a
+// signature that does not match.
+//
+// The imports of the core module are not part of the world. They become component imports
+// with names like `imp0-wasi-snapshot-preview1-fd-write`, as in `wasm.wrap_core_module`.
+pub fn wrap_component(core []u8, doc WitDoc, world string) ![]u8 {
+	r := resolve(doc, false)!
+	index := r.select_world(world)!
+	w := doc.worlds[index]
+	if w.includes.len > 0 {
+		path := w.includes[0].path
+		return unsupported(path.pos, '`include ${path}`')
 	}
-	mut core_results := []u8{}
-	mut comp_results := []u8{}
-	if f.results.len == 0 {
-	} else if f.results.len == 1 {
-		r := f.results[0]
-		if r.kind != .prim {
-			return none
-		}
-		if r.prim == 'string' {
-			// Canonical indirect string result: the core wrapper returns a
-			// single i32 pointer to the 8-byte (ptr, len) pair
-			// (MAX_FLAT_RESULTS = 1 for sync lifts).
-			core_results = [u8(0x7f)]
-			comp_results = [u8(0x73)]
-		} else {
-			cc, cv := wit_prim_codes(r.prim)
-			if cc < 0 {
-				return none
-			}
-			core_results = [u8(cc)]
-			comp_results = [u8(cv)]
-		}
-	} else {
-		return none
+	if w.imports.len > 0 {
+		return unsupported(w.imports[0].pos, 'the import `${w.imports[0].label()}`')
 	}
-	return wasm.CabiStringExport{
-		comp_params:  comp_params
-		comp_labels:  comp_labels
-		comp_results: comp_results
-		core_params:  core_params
-		core_results: core_results
-	}
-}
-
-// wit_is_enum reports whether name resolves to a WIT enum in doc.
-fn wit_is_enum(name string, doc WitDoc) bool {
-	for iface in doc.interfaces {
-		for it in iface.items {
-			if it.kind == .enum_ {
-				if e := it.enum_ {
-					if e.name == name {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
-// wit_is_flags reports whether name resolves to a WIT flags set in doc.
-fn wit_is_flags(name string, doc WitDoc) bool {
-	for iface in doc.interfaces {
-		for it in iface.items {
-			if it.kind == .flags {
-				if f := it.flags {
-					if f.name == name {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
-// wit_func_lift_with_doc lifts string/primitive shapes like wit_func_lift and
-// preserves primitive-only signatures (WIT names and unsigned types survive),
-// additionally lifts enum params/results as component s32 over core i32 and
-// flags params/results (32 or fewer flags) as component u32 over core i32.
-// Composite shapes (lists, records, variants, options/results, tuples, maps,
-// resources) are still refused: their canonical layout helpers now exist
-// (wasm.cabi_*_layout, wit_cabi_size_align) but the core wrapper that would
-// marshal them has no allocation path yet.
-fn wit_func_lift_with_doc(f WitFunc, doc WitDoc) ?wasm.CabiStringExport {
-	mut core_params := []u8{}
-	mut comp_params := []u8{}
-	mut comp_labels := []string{}
-	for p in f.params {
-		if p.typ.kind == .prim {
-			if p.typ.prim == 'string' {
-				core_params << u8(0x7f)
-				core_params << u8(0x7f)
-				comp_params << u8(0x73)
-				comp_labels << p.name
-				continue
-			}
-			cc, cv := wit_prim_codes(p.typ.prim)
-			if cc < 0 {
-				return none
-			}
-			core_params << u8(cc)
-			comp_params << u8(cv)
-			comp_labels << p.name
-			continue
-		}
-		if p.typ.kind == .named {
-			if wit_is_enum(p.typ.name, doc) {
-				core_params << u8(0x7f)
-				comp_params << u8(0x7a)
-				comp_labels << p.name
-				continue
-			}
-			if wit_is_flags(p.typ.name, doc) {
-				core_params << u8(0x7f)
-				comp_params << u8(0x79)
-				comp_labels << p.name
-				continue
-			}
-		}
-		return none
-	}
-	mut core_results := []u8{}
-	mut comp_results := []u8{}
-	if f.results.len == 0 {
-	} else if f.results.len == 1 {
-		r := f.results[0]
-		if r.kind == .prim {
-			if r.prim == 'string' {
-				// Canonical indirect string result: single i32 pointer.
-				core_results = [u8(0x7f)]
-				comp_results = [u8(0x73)]
-			} else {
-				cc, cv := wit_prim_codes(r.prim)
-				if cc < 0 {
-					return none
-				}
-				core_results = [u8(cc)]
-				comp_results = [u8(cv)]
-			}
-		} else if r.kind == .named {
-			if wit_is_enum(r.name, doc) {
-				core_results = [u8(0x7f)]
-				comp_results = [u8(0x7a)]
-			} else if wit_is_flags(r.name, doc) {
-				core_results = [u8(0x7f)]
-				comp_results = [u8(0x79)]
-			} else {
-				return none
-			}
-		} else {
-			return none
-		}
-	} else {
-		return none
-	}
-	return wasm.CabiStringExport{
-		comp_params:  comp_params
-		comp_labels:  comp_labels
-		comp_results: comp_results
-		core_params:  core_params
-		core_results: core_results
-	}
-}
-
-pub fn wrap_component(core []u8, doc WitDoc, world string) []u8 {
-	// Pick the world: the named one, or the first with exports.
-	mut widx := -1
-	for i, w in doc.worlds {
-		if world != '' && w.name == world {
-			widx = i
-			break
-		}
-		if world == '' && w.exports.len > 0 {
-			widx = i
-			break
-		}
-	}
-	if widx < 0 {
-		return wasm.wrap_core_module(core)
-	}
-	w := doc.worlds[widx]
-	mut string_exports := map[string]wasm.CabiStringExport{}
-	// direct func exports
+	mut exports := []wasm.CabiStringExport{cap: w.exports.len}
 	for e in w.exports {
-		if f := e.func {
-			if mut spec := wit_func_lift_with_doc(f, doc) {
-				spec.wit_name = e.name
-				string_exports[e.name.replace('-', '_')] = spec
-			} else if mut spec := wit_func_lift(f) {
-				spec.wit_name = e.name
-				string_exports[e.name.replace('-', '_')] = spec
-			}
+		f := e.func or {
+			return unsupported(e.pos, 'the export of the interface `${e.label()}`')
 		}
-		// interface exports: lift matching funcs by their own names
-		if e.interface != '' {
-			for iface in doc.interfaces {
-				if iface.name != e.interface && iface.name != e.interface.all_after_last('/') {
-					continue
-				}
-				for it in iface.items {
-					if it.kind == .func {
-						if f := it.func {
-							if mut spec := wit_func_lift_with_doc(f, doc) {
-								spec.wit_name = f.name
-								string_exports[f.name.replace('-', '_')] = spec
-							} else if mut spec := wit_func_lift(f) {
-								spec.wit_name = f.name
-								string_exports[f.name.replace('-', '_')] = spec
-							}
-						}
-					}
-				}
-			}
+		exports << r.lift_signature(r.world_scopes[index], e.name, f)!
+	}
+	return wasm.wrap_core_module_exports(core, exports) or {
+		wit_error(w.pos, 'error_component', err.msg())
+	}
+}
+
+fn unsupported(pos WitPos, what string) IError {
+	return wit_error(pos, 'error_unsupported', '${what} is not supported in components')
+}
+
+// label returns the name or the path of an import or export.
+fn (e WitExtern) label() string {
+	return if path := e.path { path.str() } else { e.name }
+}
+
+fn (r Resolver) select_world(name string) !int {
+	if name != '' {
+		return r.worlds[name] or {
+			wit_error(WitPos{}, 'error_unknown_world', 'unknown world `${name}`')
 		}
 	}
-	if string_exports.len == 0 {
-		return wasm.wrap_core_module(core)
+	if r.doc.worlds.len != 1 {
+		return wit_error(WitPos{}, 'error_unknown_world', 'the document has ${r.doc.worlds.len} worlds, so the name of one is needed')
 	}
-	return wasm.wrap_core_module_strings(core, string_exports)
+	return 0
+}
+
+// lift_signature returns the component signature of the function `f`, which is exported as
+// `name`.
+fn (r Resolver) lift_signature(scope int, name string, f WitFunc) !wasm.CabiStringExport {
+	if f.is_async {
+		return unsupported(f.pos, 'the async function `${name}`')
+	}
+	mut sig := wasm.CabiStringExport{
+		wit_name: name
+	}
+	for p in f.params {
+		sig.comp_labels << p.name
+		sig.comp_params << r.component_type(scope, p.typ) or {
+			return unsupported(p.pos, 'the type `${p.typ}` of the parameter `${p.name}` of `${name}`')
+		}
+	}
+	for t in f.results {
+		sig.comp_results << r.component_type(scope, t) or {
+			return unsupported(t.pos, 'the result type `${t}` of `${name}`')
+		}
+	}
+	return sig
+}
+
+// component_type returns the component valtype of a primitive type, a string or an alias
+// of these.
+fn (r Resolver) component_type(scope int, t WitType) ?u8 {
+	mut typ := t
+	if t.kind == .named {
+		index := r.lookup(scope, t.name, t.pos) or { return none }
+		alias := r.decls[r.origin(index)].item.type_def?
+		typ = alias.typ
+	}
+	if typ.kind != .prim {
+		return none
+	}
+	return component_type_codes[typ.prim] or { none }
 }

@@ -36,7 +36,7 @@ world echo {
 	export echo-len: func(s: string) -> u32;\n\texport shout: func(s: string, loud: u8) -> u32;\n\texport hello: func() -> string;
 }
 ') or { panic(err) }
-	comp := wrap_component(core, doc, '')
+	comp := wrap_component(core, doc, '')!
 	assert wasm.is_component(comp)
 	// walk component sections
 	mut pos := 8
