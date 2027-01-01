@@ -2166,12 +2166,15 @@ GPU_NOINLINE uint darwin_constant(Input b, uint i) {
     return ~0u;
 }
 
-// Between literal elements the lexer has already skipped whitespace and comments.
-GPU bool array_line_break(Input b, uint i) {
-    if (b.tokens[i].kind != Name && b.tokens[i].kind != Number) return false;
+GPU bool starts_line(Input b, uint i) {
     for (uint p = b.tokens[i-1].end; p < b.tokens[i].start; p++)
         if (b.src[p] == '\n') return true;
     return false;
+}
+
+// Between literal elements the lexer has already skipped whitespace and comments.
+GPU bool array_line_break(Input b, uint i) {
+    return (b.tokens[i].kind == Name || b.tokens[i].kind == Number) && starts_line(b, i);
 }
 
 // Identify a numeric initializer without consuming the next declaration.

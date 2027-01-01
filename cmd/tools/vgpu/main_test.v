@@ -5605,6 +5605,197 @@ fn main() {
 	}
 }
 
+fn test_metal_discarded_or_values() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_or_value_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'or_value.v')
+		program := os.join_path(dir, 'or_value')
+		os.write_file(input, "struct Pair {
+	a int
+	b string
+}
+
+struct Store {
+mut:
+	tries int
+	errors []string
+}
+
+fn load(n int) !bool {
+	if n > 2 {
+		return error('load \${n}')
+	}
+	return n > 1
+}
+
+fn names(n int) ![]string {
+	if n > 1 {
+		return error('names \${n}')
+	}
+	return ['ok']
+}
+
+fn title(n int) !string {
+	if n > 1 {
+		return error('title \${n}')
+	}
+	return 'first'
+}
+
+fn pair(n int) !Pair {
+	if n > 1 {
+		return error('pair \${n}')
+	}
+	return Pair{n, 'x'}
+}
+
+fn size(n int) ?int {
+	if n > 1 {
+		return none
+	}
+	return n
+}
+
+fn (mut s Store) put(n int) !bool {
+	s.tries++
+	if n > 2 {
+		return error('put \${n}')
+	}
+	return true
+}
+
+fn (mut s Store) fill(limit int) ! {
+	mut first := ''
+	for n in 0 .. limit {
+		if n == 1 {
+			continue
+		}
+		s.put(n) or {
+			if first == '' {
+				first = err.msg()
+			}
+			s.errors << err.msg()
+			true
+		}
+	}
+	if first != '' {
+		return error('first ' + first)
+	}
+}
+
+fn main() {
+	mut store := Store{}
+	store.fill(3) or { println(err.msg()) }
+	store.fill(6) or { println(err.msg()) }
+	println('\${store.tries} ' + store.errors.join(','))
+
+	mut text := 'start'
+	mut count := 0
+	for n in 1 .. 4 {
+		load(n) or {
+			text += '!'
+			count == 0
+		}
+		load(n) or {
+			count++
+			text == 'start' || n > 2
+		}
+		load(n) or {
+			count++
+			count <= 3
+		}
+		title(n) or {
+			count++
+			text + err.msg()
+		}
+		title(n) or {
+			text += '-'
+			'done \${n}'
+		}
+		names(n) or {
+			count++
+			[]string{}
+		}
+		names(n) or {
+			text += err.msg()
+			[text, 'more']
+		}
+		pair(n) or {
+			count += 10
+			Pair{count, text}
+		}
+		size(n) or {
+			count += 100
+			count + 1
+		}
+		load(n) or {
+			text += '?'
+			load(1) or { false }
+		}
+		load(n) or {
+			count++
+			println('last ' + err.msg())
+		}
+		load(n) or {
+			if n == 3 {
+				count += 1000
+				continue
+			}
+			false
+		}
+		println('\${n} \${count} \${text}')
+	}
+	println('\${count} \${text}')
+
+	list := names(2) or {
+		text = err.msg()
+		[text, 'second']
+	}
+	println(list.join(','))
+	empty := names(3) or {
+		store.errors << err.msg()
+		[]string{}
+	}
+	println('\${empty.len} \${store.errors.len}')
+	load(3) or {
+		println('bye')
+		exit(0)
+	}
+	println('not reached')
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == 'first put 3~7 put 3,put 4,put 5~1 0 start~2 112 start-names 2~last load 3~1227 s' +
+			'tart-names 2!-names 3?~names 2,second~0 4~bye'
+		helpers := "struct Item { n int } fn flag(n int) !bool { if n > 1 { return error('e') } return true } fn list(n int) ![]int { if n > 1 { return error('e') } return [n] } fn check(n int) ! { if n > 1 { return error('e') } }"
+		// The helpers and a valid block compile, so each rejection below comes from the statement.
+		os.write_file(input,
+			'${helpers} fn main() { mut n := 1\nflag(2) or { n++ true }\nlist(2) or { n++ [n] }\ncheck(2) or { n++ }\nprintln(n) }')!
+		build(input, program)!
+		for invalid in [
+			"flag(2) or { n++ 'x' }",
+			'flag(2) or { n++ 3 }',
+			'flag(2) or { n++ Item{1} }',
+			'flag(2) or { n++ true false }',
+			"flag(2) or { n++ true println('x') }",
+			'flag(2) or { n++ none }',
+			"list(2) or { n++ ['x'] }",
+			'list(2) or { n++ n }',
+			'check(2) or { n++ true }',
+			'check(2) or { n++ n }',
+			'if n == 1 { true }',
+		] {
+			os.write_file(input, '${helpers} fn main() { mut n := 1\nflag(1) or {}\nlist(1) or {}\ncheck(1) or {}\n${invalid}\nn++\nprintln(n) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')

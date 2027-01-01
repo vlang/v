@@ -3605,11 +3605,11 @@ GPU_NOINLINE uint loop_exit(LOCAL Builder &c, LOCAL Operator *ops, uint depth) {
     return c.error ? c.error : uint(Accepted);
 }
 
-// A statement ends before a closing brace, a literal or a name on the next line.
+// A statement ends before a closing brace, a literal or a name or bracket on the next line.
 GPU bool statement_end(Input b, uint i) {
     uint k = b.tokens[i].kind;
     return !k || k == '}' || k == ';' || k == '$' ||
-           (k >= FloatLit && k <= RuneLit) || array_line_break(b, i);
+           (k >= FloatLit && k <= RuneLit) || array_line_break(b, i) || (k == '[' && starts_line(b, i));
 }
 
 GPU bool assignment(uint k) {
@@ -5091,7 +5091,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             c.i += 2;
             continue;
         }
-        if (k == '[') {
+        // A bracket on the next line starts an array, not an index.
+        if (k == '[' && (depth || !starts_line(c.b, c.i))) {
             if (alias_pointer(c.type)) {
                 if (!c.unsafe_depth) return 21;
             } else if (c.type != Str && !array_type(c.type) && !map_type(c.type)) return 18;
@@ -6774,8 +6775,9 @@ GPU_NOINLINE bool statement_arms(Input b, uint start, uint end) {
     return false;
 }
 
-// Tell an assignment or a call whose result is unused from the value of an arm.
-GPU_NOINLINE bool arm_statement(Input b, uint start) {
+// Tell an assignment or a call whose result is unused from the value of an arm. In a
+// discarded block, this includes a call at the end.
+GPU_NOINLINE bool arm_statement(Input b, uint start, bool discarded) {
     GLOBAL Token *t = b.tokens;
     if (t[start].kind != Name) return false;
     if (word(b, start, "mut")) return true;
@@ -6784,7 +6786,7 @@ GPU_NOINLINE bool arm_statement(Input b, uint start) {
     for (;;) {
         uint k = t[i].kind;
         if (k == '.' && t[i+1].kind == Name) { i += 2; call = false; }
-        else if (k == '(' || k == '[') { i = skip_group(b, i); call = k == '('; }
+        else if (k == '(' || (k == '[' && !starts_line(b, i))) { i = skip_group(b, i); call = k == '('; }
         else break;
     }
     if (t[i].kind == Append) return i == start+1; // otherwise a shift
@@ -6792,7 +6794,7 @@ GPU_NOINLINE bool arm_statement(Input b, uint start) {
     if (!call) return false;
     if (t[i].kind == '!' || t[i].kind == '?') i++;
     else if (word(b, i, "or") && t[i+1].kind == '{') i = skip_group(b, i+1);
-    return t[i].kind != '}' && statement_end(b, i);
+    return (discarded || t[i].kind != '}') && statement_end(b, i);
 }
 
 // Tell 'record.items << value' at the start of an arm from a shift.
@@ -6807,14 +6809,14 @@ GPU_NOINLINE bool field_append(LOCAL Builder &c) {
 GPU_NOINLINE uint arm_value(LOCAL Builder &c, LOCAL Block &arm) {
     GLOBAL Token *t = c.b.tokens;
     if (arm.finished) return 7;
-    if (arm_statement(c.b, c.i) || field_append(c)) return 0;
-    uint type = c.types[arm.locals-1];
     bool fallback = arm.kind == OrBlock;
+    if (arm_statement(c.b, c.i, !arm.binding) || field_append(c)) return 0;
+    uint type = arm.binding ? c.types[arm.locals-1] : arm.breaks;
     uint err = expression(c, false, false, 1, fallback ? type : uint(Void), !fallback);
     if (err) return err;
     if (t[c.i].kind != '}') return 7;
     if (!c.type || c.type == NoneValue || (type && type != c.type)) return 18;
-    c.types[arm.locals-1] = c.type;
+    if (arm.binding) c.types[arm.locals-1] = c.type;
     arm.finished = true;
     return 0;
 }
@@ -7076,12 +7078,12 @@ GPU_NOINLINE uint collection_statement(LOCAL Builder &c) {
 }
 
 // Open the scope of an 'or' block that expression() left to statements(). The success
-// path jumps over it with the payload in x0. With a name, the block must also leave a
-// value there or exit. As in an if initializer, the destination is hidden until the end.
+// path jumps over it with the payload in x0. Without a name, the block can end in a value
+// of the same type, which is discarded. With one, it must leave a value there or exit. As in an if initializer, the destination is hidden until the end.
 GPU_NOINLINE uint begin_or(LOCAL Builder &c, LOCAL Block &block, uint name, bool writable) {
     uint site = c.or_site;
     c.or_site = 0;
-    block = Block{c.locals - (site & 1), site >> 1, 0, OrBlock, name != 0, false, name};
+    block = Block{c.locals - (site & 1), site >> 1, 0, OrBlock, name != 0, false, name ? name : c.type};
     if (name) {
         if (!c.type || c.type == ErrorValue) return 18;
         if (c.locals == 64) return 11;
@@ -7462,7 +7464,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             c.i++;
             library_call(c, CallExit);
             if (depth == selected) returned = true;
-            if (depth && blocks[depth-1].kind == OrBlock) blocks[depth-1].finished = true;
+            if (depth && blocks[depth-1].kind == OrBlock && blocks[depth-1].binding) blocks[depth-1].finished = true;
             if (depth && blocks[depth-1].patch == match_block)
                 matches[depth-1].arm_returned = true;
             continue;
@@ -7475,7 +7477,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         }
         // Let ordinary statements update locals before the final value. An
         // exiting arm has no value and contributes no type to the join.
-        if (depth && blocks[depth-1].binding) {
+        if (depth && (blocks[depth-1].binding || (blocks[depth-1].kind == OrBlock && blocks[depth-1].breaks))) {
             uint err = arm_value(c, blocks[depth-1]);
             if (err) return err;
             if (blocks[depth-1].finished) continue;
