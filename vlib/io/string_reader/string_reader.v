@@ -344,3 +344,11 @@ pub fn (mut r StringReader) free() {
 	r.builder = strings.new_builder(0)
 	r.offset = 0
 }
+
+// release frees the builder's buffer and resets the reader's offset, so the
+// reader can be reused or dropped safely. Unlike free, it needs no unsafe block.
+pub fn (mut r StringReader) release() {
+	// free only releases the builder's byte storage and installs a fresh empty
+	// builder; no caller-owned pointer is involved.
+	unsafe { r.free() }
+}

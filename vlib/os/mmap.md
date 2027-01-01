@@ -8,6 +8,9 @@ or truncation. Windows paths support Unicode.
 `len()` reports mapped bytes. `bytes()` is unsafe because it returns a zero-copy view:
 keep the mapping open, do not resize or free the view, and never modify a read-only mapping.
 The underlying file must not be truncated while a view is in use.
+`bytes_copy()` returns an owned copy of the whole mapping; `bytes_range(start, n)` returns
+an owned copy of a checked subrange and reports an error when the range is out of bounds
+or the mapping is closed. Both copies remain valid after `close()`.
 `sync()` requests write-back of a read-write mapping; Windows also flushes the retained file handle.
 Read-only and closed mappings return an error from `sync()`.
 `close()` releases the mapping and invalidates all earlier views; repeated close calls are harmless.

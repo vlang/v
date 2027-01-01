@@ -52,7 +52,10 @@ pub fn new_file(path string, options LockOptions) FileLock {
 	}
 }
 
-// wait_acquire keeps trying to acquire the lock until `timeout` expires.
+// wait_acquire keeps trying to acquire the lock until `timeout` expires,
+// sleeping 1 millisecond between attempts on C/OS file locking calls.
+// The wait is bounded by `timeout` (plus one polling interval), unlike the
+// platform's blocking lock primitives; use try_acquire for a single attempt.
 pub fn (mut l FileLock) wait_acquire(timeout time.Duration) bool {
 	fin := time.now().add(timeout)
 	for time.now() < fin {

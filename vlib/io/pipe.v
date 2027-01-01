@@ -38,7 +38,9 @@ pub fn pipe() (&PipeReader, &PipeWriter) {
 	return r, w
 }
 
-// read waits for data or a close. A closed writer yields its first error, or Eof.
+// read waits for data or a close. It blocks without a timeout on the pipe's
+// condition variable and mutex until data is available or either end closes.
+// A closed writer yields its first error, or Eof.
 // A closed reader yields a pipe-closed error. Empty reads always return zero.
 pub fn (mut r PipeReader) read(mut buf []u8) !int {
 	if buf.len == 0 {
@@ -80,6 +82,8 @@ pub fn (mut r PipeReader) close_with_error(err IError) {
 }
 
 // write waits until readers consume every byte, returning the full count on success.
+// It blocks without a timeout on the pipe's condition variable and mutex until
+// the bytes are consumed or either end closes.
 // A close may interrupt it after partial consumption; the error result has no byte count.
 // Empty writes always return zero. The caller must not mutate buf until write returns.
 pub fn (mut w PipeWriter) write(buf []u8) !int {

@@ -128,6 +128,7 @@ pub fn join_path_single(base string, elem string) string {
 }
 
 // execute runs a legacy command string. Use exec for literal arguments.
+// It blocks without a timeout on spawnSync until the child exits.
 @[deprecated: 'use os.exec with an argument array; command strings can allow shell injection']
 pub fn execute(cmd string) Result {
 	return execute_shell(cmd)
@@ -148,6 +149,7 @@ fn execute_shell(cmd string) Result {
 }
 
 // exec starts the specified command with arguments, waits for it to complete, and returns its output.
+// It blocks without a timeout on spawnSync until the child exits.
 pub fn exec(args []string) Result {
 	if args.len == 0 {
 		return Result{
@@ -169,6 +171,7 @@ pub fn exec(args []string) Result {
 }
 
 // system runs a legacy command string with inherited standard streams.
+// It blocks without a timeout on execSync until the child exits.
 @[deprecated: 'use os.system_args with an argument array; command strings can allow shell injection']
 pub fn system(cmd string) int {
 	exit_code := 0

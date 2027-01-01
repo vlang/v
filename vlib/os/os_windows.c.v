@@ -1434,6 +1434,8 @@ pub fn get_error_msg(code int) string {
 }
 
 // execute starts the specified command, waits for it to complete, and returns its output.
+// It blocks without a timeout on the child's pipes and exit status; use
+// util.exec_with_timeout for a bounded wait.
 // In opposition to `raw_execute` this function rejects `&&`, `||`, and linefeeds when they appear
 // outside double-quoted strings before delegating to `cmd.exe`.
 @[deprecated: 'use os.exec with an argument array; command strings can allow shell injection']
@@ -1463,6 +1465,8 @@ fn win_exec_application_name(exe string) string {
 }
 
 // exec starts the specified command with arguments, waits for it to complete, and returns its output.
+// It blocks without a timeout on the child's pipes and exit status; use
+// util.exec_with_timeout for a bounded wait.
 pub fn exec(args []string) Result {
 	if args.len == 0 {
 		return Result{
@@ -1508,7 +1512,9 @@ fn windows_execute_has_forbidden_shell_operator(cmd string) bool {
 	return false
 }
 
-// raw_execute starts the specified command, waits for it to complete, and returns its output.
+// raw_execute starts the specified command, waits for it to complete, and
+// returns its output. It blocks without a timeout on the child's pipes and exit
+// status; prefer exec_opt or util.exec_with_timeout.
 // It's marked as `unsafe` to help emphasize the problems that may arise by allowing, for example,
 // user provided escape sequences.
 @[deprecated: 'use os.exec with an argument array; command strings can allow shell injection']

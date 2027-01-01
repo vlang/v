@@ -666,6 +666,8 @@ fn vpclose(f voidptr) int {
 }
 
 // system works like `exec`, but only returns a return code.
+// It blocks without a timeout on C.system or C._wsystem until the child exits;
+// use system_args or util.exec_with_timeout for bounded alternatives.
 @[deprecated: 'use os.system_args with an argument array; command strings can allow shell injection']
 pub fn system(cmd string) int {
 	// if cmd.contains(';') || cmd.contains('&&') || cmd.contains('||') || cmd.contains('\n') {

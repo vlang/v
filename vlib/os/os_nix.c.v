@@ -504,6 +504,8 @@ pub fn mkdir(path string, params MkdirParams) ! {
 }
 
 // execute starts the specified command, waits for it to complete, and returns its output.
+// It blocks without a timeout on fd_slurp and C.waitpid until the child closes
+// its output and exits; use util.exec_with_timeout for a bounded wait.
 @[deprecated: 'use os.exec with an argument array; command strings can allow shell injection']
 pub fn execute(cmd string) Result {
 	return execute_shell(cmd)
@@ -552,6 +554,8 @@ fn execute_shell(cmd string) Result {
 }
 
 // exec starts the specified command with arguments, waits for it to complete, and returns its output.
+// It blocks without a timeout on fd_slurp and C.waitpid until the child closes
+// its output and exits; use util.exec_with_timeout for a bounded wait.
 pub fn exec(args []string) Result {
 	if args.len == 0 {
 		return Result{
@@ -606,6 +610,8 @@ pub fn exec(args []string) Result {
 
 // raw_execute does the same as `execute` on Unix platforms.
 // On Windows raw_execute starts the specified command, waits for it to complete, and returns its output.
+// It blocks without a timeout on the child's output and exit status; prefer
+// exec_opt or os.util.exec_with_timeout.
 // It's marked as `unsafe` to help emphasize the problems that may arise by allowing, for example,
 // user provided escape sequences.
 @[deprecated: 'use os.exec with an argument array; command strings can allow shell injection']

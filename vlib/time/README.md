@@ -38,6 +38,17 @@ On Windows, `Time.strftime()` converts calendar values without the C runtime's
 `gmtime` year-3000 limit, so dates such as `3001-06-28` can be formatted. The
 available format directives still depend on the platform's `strftime` implementation.
 
+## Blocking contracts and safe HTTP-date writes
+
+`sleep(duration)` waits for the given duration, which is bounded. `new_ticker` and
+`new_timer` spawn a worker without blocking the caller; `Ticker.stop`, `Timer.stop`,
+and `Timer.reset` wait on channels and a mutex without a timeout.
+
+`write_http_header(dst &u8, dst_len)` and `update_http_header(dst &u8, dst_len, ...)`
+are unsafe raw-pointer writes. `Time.write_http_header_bytes(dst []u8)` and
+`update_http_header_bytes(dst []u8, ...)` are safe slice-backed wrappers that report
+an error when the destination is shorter than 29 bytes.
+
 ## Examples
 
 You can see the current time. [See](https://play.vlang.io/?query=c121a6dda7):

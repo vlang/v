@@ -36,7 +36,8 @@ fn run_timer(duration Duration, output chan Time, stop chan chan bool, done chan
 }
 
 // new_timer creates a Timer that sends the current time after at least d.
-// Nonpositive durations expire immediately. Its channel holds at most one value.
+// It spawns a worker and does not block the caller. Nonpositive durations
+// expire immediately. Its channel holds at most one value.
 pub fn new_timer(d Duration) &Timer {
 	t := &Timer{
 		c:       chan Time{cap: 1}
@@ -71,8 +72,10 @@ fn (mut t Timer) stop_locked() bool {
 }
 
 // stop prevents further sends and discards any buffered time value without
-// closing c. It returns true if it stopped an active timer, or false if the timer
-// had already sent its value or been stopped. Concurrent calls are safe.
+// closing c. It blocks on the timer's mutex and channel replies until the
+// worker exits; no timed sibling exists. It returns true if it stopped an
+// active timer, or false if the timer had already sent its value or been
+// stopped. Concurrent calls are safe.
 pub fn (mut t Timer) stop() bool {
 	t.mu.lock()
 	defer { t.mu.unlock() }
@@ -81,8 +84,10 @@ pub fn (mut t Timer) stop() bool {
 
 // reset cancels the old expiration and starts a new one after d. It discards any
 // buffered time value, so receives after reset returns use the new expiration.
-// It returns true if the old timer was active, or false if it had already sent
-// its value or been stopped. Concurrent stop and reset calls are serialized.
+// It blocks on the timer's mutex and channel replies while stopping the old
+// worker; no timed sibling exists. It returns true if the old timer was active,
+// or false if it had already sent its value or been stopped. Concurrent stop and
+// reset calls are serialized.
 pub fn (mut t Timer) reset(d Duration) bool {
 	t.mu.lock()
 	defer { t.mu.unlock() }

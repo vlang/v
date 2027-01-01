@@ -55,8 +55,9 @@ pub fn (mut p Process) signal_continue() {
 // Note: You have to call p.wait(), otherwise a finished process
 // would get to a zombie state, and its resources will not get
 // released fully, until its parent process exits.
-// Note: This call will block the calling process until the child
-// process is finished.
+// Note: This call will block the calling process without a timeout until the
+// child process is finished; use is_pending or util.exec_with_timeout for a
+// non-blocking or bounded wait.
 pub fn (mut p Process) wait() {
 	if p.status == .not_started {
 		p._spawn(.normal)
@@ -88,6 +89,9 @@ pub fn (mut p Process) close() {
 	}
 }
 
+// free closes the process resources and frees the strings and argument slices
+// owned by `p`. After calling it, `p` must not be used again; prefer release
+// for a safe, idempotent cleanup.
 @[unsafe]
 pub fn (mut p Process) free() {
 	p.close()
@@ -97,6 +101,18 @@ pub fn (mut p Process) free() {
 		p.args.free()
 		p.env.free()
 	}
+}
+
+// release closes the process resources, frees the storage owned by `p`, and
+// clears those fields so a second release or a later drop is safe.
+// Unlike free, it needs no unsafe block.
+pub fn (mut p Process) release() {
+	unsafe { p.free() }
+	p.filename = ''
+	p.err = ''
+	p.args = []string{}
+	p.env = []string{}
+	p.status = .closed
 }
 
 // Bare snapshots own their strings. Clear the caller's map after releasing
@@ -196,6 +212,9 @@ pub fn (mut p Process) stdin_close() {
 }
 
 // stdin_write will write the string `s`, to the stdin pipe of the child process.
+// It blocks without a timeout on fd_write or the Windows pipe write until all
+// bytes are written or an error occurs; a child that stops reading can block
+// the caller indefinitely.
 pub fn (mut p Process) stdin_write(s string) {
 	p._check_redirection_call(@METHOD)
 	$if trace_process_pipes ? {
@@ -408,6 +427,8 @@ pub fn (mut p Process) run() {
 
 // system_args runs a program with literal arguments and inherited standard streams.
 // It waits for the program and returns its exit code without invoking a shell.
+// It blocks without a timeout on Process.wait until the child exits; use
+// util.exec_with_timeout for a bounded wait.
 pub fn system_args(args []string) int {
 	if args.len == 0 {
 		return -1

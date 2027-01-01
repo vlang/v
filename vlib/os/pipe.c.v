@@ -85,6 +85,7 @@ pub fn (mut p Pipe) close() {
 }
 
 // read reads data from the pipe into the provided buffer.
+// It blocks without a timeout on C.read until data is available, EOF, or an error.
 pub fn (p &Pipe) read(mut buffer []u8) !int {
 	$if vlibc ? {
 		n, e := vlibc_sys_read(i64(p.read_fd), &u8(buffer.data), u64(buffer.len))
@@ -101,6 +102,7 @@ pub fn (p &Pipe) read(mut buffer []u8) !int {
 }
 
 // write writes data from the buffer to the pipe.
+// It blocks without a timeout on C.write until the pipe accepts data or errors.
 pub fn (p &Pipe) write(buffer []u8) !int {
 	$if vlibc ? {
 		n, e := vlibc_sys_write(i64(p.write_fd), &u8(buffer.data), u64(buffer.len))
@@ -117,6 +119,7 @@ pub fn (p &Pipe) write(buffer []u8) !int {
 }
 
 // write_string writes data from the string to the pipe.
+// It blocks without a timeout on C.write until the pipe accepts data or errors.
 pub fn (p &Pipe) write_string(s string) !int {
 	$if vlibc ? {
 		n, e := vlibc_sys_write(i64(p.write_fd), &u8(s.str), u64(s.len))
@@ -133,6 +136,7 @@ pub fn (p &Pipe) write_string(s string) !int {
 }
 
 // slurp reads all data from the pipe until EOF.
+// It calls fd_slurp and blocks without a timeout until the write end is closed.
 pub fn (mut p Pipe) slurp() []string {
 	// Close write end to send EOF signal to the pipe
 	fd_close(p.write_fd)

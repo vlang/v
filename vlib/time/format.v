@@ -813,6 +813,31 @@ pub fn update_http_header(dst &u8, dst_len int, last_unix i64, now_unix i64) ! {
 	}
 }
 
+// write_http_header_bytes writes the 29-byte HTTP-date into `dst`, returning an
+// error when `dst` is shorter than http_date_len. Unlike write_http_header,
+// callers pass a bounds-checked slice instead of a raw pointer.
+pub fn (t Time) write_http_header_bytes(dst []u8) ! {
+	if dst.len < http_date_len {
+		return error('time.write_http_header_bytes: dst.len must be >= 29')
+	}
+	// `dst` has at least http_date_len writable bytes, so &dst[0] is valid for
+	// the fixed-length write performed by the existing implementation.
+	unsafe { t.write_http_header(&dst[0], dst.len)! }
+}
+
+// update_http_header_bytes refreshes an HTTP-date previously written into `dst`
+// from last_unix to now_unix, returning an error when `dst` is shorter than
+// http_date_len. Unlike update_http_header, callers pass a bounds-checked slice
+// instead of a raw pointer.
+pub fn update_http_header_bytes(dst []u8, last_unix i64, now_unix i64) ! {
+	if dst.len < http_date_len {
+		return error('time.update_http_header_bytes: dst.len must be >= 29')
+	}
+	// `dst` has at least http_date_len writable bytes, so &dst[0] is valid for
+	// the in-place digit updates performed by the existing implementation.
+	unsafe { update_http_header(&dst[0], dst.len, last_unix, now_unix)! }
+}
+
 @[inline]
 fn write_2_digits(dst &u8, v int) {
 	unsafe {

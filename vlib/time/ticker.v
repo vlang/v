@@ -15,7 +15,8 @@ mut:
 }
 
 // new_ticker returns a Ticker that ticks every d, which must be positive.
-// The channel holds at most one tick. Call stop when finished with the ticker.
+// It spawns a worker and does not block the caller. The channel holds at most
+// one tick. Call stop when finished with the ticker.
 pub fn new_ticker(d Duration) &Ticker {
 	if d <= 0 {
 		panic('non-positive interval for new_ticker')
@@ -61,7 +62,9 @@ fn ticker_loop(output chan Time, stop chan bool, done chan bool, d Duration, sta
 }
 
 // stop prevents further ticks, waits for the worker to finish, and removes any
-// buffered tick without closing c. Repeated and concurrent calls are safe.
+// buffered tick without closing c. It blocks on the ticker's mutex and on
+// receiving from done_ch until the worker exits; no timed sibling exists.
+// Repeated and concurrent calls are safe.
 pub fn (mut t Ticker) stop() {
 	t.mu.lock()
 	defer { t.mu.unlock() }

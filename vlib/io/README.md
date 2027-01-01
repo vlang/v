@@ -40,6 +40,9 @@ not a completed stream. Other reader and writer errors propagate unchanged, incl
 data or a close. A nonempty write waits until one or more reads consume all its bytes;
 parallel writes are serialized. Run the producer and consumer in separate workers.
 Reads, writes, and closes may run concurrently. Do not modify a write's input while it runs.
+`PipeReader.read` and `PipeWriter.write` block without a timeout on the pipe's condition
+variable; closing either end wakes them. `StringReader.release()` frees the builder buffer
+without requiring an `unsafe` block.
 
 Closing the writer makes reads return `Eof`; `close_with_error(err)` supplies another error.
 Closing the reader makes writes fail, forwarding its custom error while the writer is open.

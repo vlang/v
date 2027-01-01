@@ -262,6 +262,26 @@ entries.sort()
 println(entries)
 ```
 
+### Blocking contracts and safe cleanup
+
+Calls that wait on IO, pipes, or child processes block without a timeout unless the
+function name or documentation says otherwise. This includes `fd_read`, `fd_write`,
+`fd_slurp`, `fd_read_into`, `Pipe.read`, `Pipe.write`, `Pipe.write_string`, `Pipe.slurp`,
+`Process.wait`, `Process.stdin_write`, `Process.stdout_slurp`, `Process.stderr_slurp`,
+`system`, `system_args`, `exec`, `execute`, `exec_opt`, `execute_opt`, and their
+`_or_panic`/`_or_exit` variants. `fd_is_pending`, `Process.is_pending`, and
+`Process.stdout_read` check for available data without waiting.
+
+`os.util.exec_with_timeout(args, milliseconds)` provides a bounded wait on a child's
+result; it does not kill the child when the timeout elapses. `os.filelock.wait_acquire`
+bounds its polling by the given timeout and has `try_acquire` for a single attempt.
+
+For manual memory management, `Result.release()` and `Process.release()` free the same
+storage as their `unsafe free()` methods and then clear the owned fields, so a second
+call or a later drop is safe. `fd_read_into(fd, mut buf)` wraps `fd_read` with a
+bounds-checked slice and a result error; `Mmap.bytes_range(start, n)` wraps the unsafe
+`Mmap.bytes()` view with bounds checks and an owned copy.
+
 ### Running commands
 
 Use `os.exec(['program', 'arg 1', 'arg 2'])` when the command and its arguments

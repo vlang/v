@@ -31,9 +31,20 @@ pub:
 	// stderr string // TODO
 }
 
+// free frees the output string owned by `result`. After calling it, `result`
+// must not be used again; prefer release for a safe, idempotent cleanup.
 @[unsafe]
 pub fn (mut result Result) free() {
 	unsafe { result.output.free() }
+}
+
+// release frees the output string and clears it, so calling release again or
+// dropping the result afterwards is safe. Unlike free, it needs no unsafe block.
+pub fn (mut result Result) release() {
+	unsafe { result.free() }
+	// output is a read-only pub: field; reset it to the empty string so a
+	// second release or an autofree drop cannot free the same allocation twice.
+	unsafe { result.output = '' }
 }
 
 // executable_fallback is used when there is not a more platform specific and accurate implementation.
@@ -1803,6 +1814,8 @@ pub mut:
 }
 
 // execute_or_panic returns the os.Result of executing `cmd`, or panic with its output on failure.
+// It blocks without a timeout while the child runs; use util.exec_with_timeout
+// for a bounded wait.
 @[deprecated: 'use os.exec_or_panic with an argument array; command strings can allow shell injection']
 pub fn execute_or_panic(cmd string) Result {
 	res := execute_shell(cmd)
@@ -1815,6 +1828,8 @@ pub fn execute_or_panic(cmd string) Result {
 }
 
 // execute_or_exit returns the os.Result of executing `cmd`, or exit with its output on failure.
+// It blocks without a timeout while the child runs; use util.exec_with_timeout
+// for a bounded wait.
 @[deprecated: 'use os.exec_or_exit with an argument array; command strings can allow shell injection']
 pub fn execute_or_exit(cmd string) Result {
 	res := execute_shell(cmd)
@@ -1828,6 +1843,8 @@ pub fn execute_or_exit(cmd string) Result {
 }
 
 // execute_opt returns the os.Result of executing `cmd`, or an error with its output on failure.
+// It blocks without a timeout while the child runs; use util.exec_with_timeout
+// for a bounded wait.
 @[deprecated: 'use os.exec_opt with an argument array; command strings can allow shell injection']
 pub fn execute_opt(cmd string) !Result {
 	res := execute_shell(cmd)
@@ -1838,6 +1855,8 @@ pub fn execute_opt(cmd string) !Result {
 }
 
 // exec_or_panic returns the os.Result of executing `args`, or panic with its output on failure.
+// It blocks without a timeout while the child runs; use util.exec_with_timeout
+// for a bounded wait.
 pub fn exec_or_panic(args []string) Result {
 	res := exec(args)
 	if res.exit_code != 0 {
@@ -1849,6 +1868,8 @@ pub fn exec_or_panic(args []string) Result {
 }
 
 // exec_or_exit returns the os.Result of executing `args`, or exit with its output on failure.
+// It blocks without a timeout while the child runs; use util.exec_with_timeout
+// for a bounded wait.
 pub fn exec_or_exit(args []string) Result {
 	res := exec(args)
 	if res.exit_code != 0 {
@@ -1861,6 +1882,8 @@ pub fn exec_or_exit(args []string) Result {
 }
 
 // exec_opt returns the os.Result of executing `args`, or an error with its output on failure.
+// It blocks without a timeout while the child runs; use util.exec_with_timeout
+// for a bounded wait.
 pub fn exec_opt(args []string) !Result {
 	res := exec(args)
 	if res.exit_code != 0 {

@@ -32,7 +32,8 @@ pub fn fd_close(fd int) int {
 }
 
 // fd_write writes the given string to the file descriptor.
-// It blocks until all the data in the string is written.
+// It blocks without a timeout until all the data in the string is written or a
+// write error occurs; a stalled pipe or socket can block the caller indefinitely.
 pub fn fd_write(fd int, s string) {
 	if fd == -1 {
 		return
@@ -91,6 +92,8 @@ pub fn fd_write(fd int, s string) {
 }
 
 // fd_slurp reads all the remaining data from the file descriptor.
+// It calls fd_read in a loop and blocks without a timeout until EOF or a read
+// error; a pipe or socket whose peer never closes can block indefinitely.
 pub fn fd_slurp(fd int) []string {
 	mut res := []string{}
 	if fd == -1 {
@@ -195,6 +198,8 @@ fn fd_slurp_string(fd int) string {
 
 // fd_read reads up to maxbytes from the file descriptor. It returns the data and byte count,
 // zero at EOF or for fd -1, and a negative count on a read error. Use last_error() on Unix.
+// It blocks without a timeout until at least one byte is available or EOF, so a pipe,
+// FIFO, or socket with no data can block the caller indefinitely.
 // On signal interruption (EINTR), the read is retried so callers do not see spurious empty results
 // when a signal (for example a Boehm GC stop-the-world signal in a multi-threaded program) interrupts
 // a blocking read.
@@ -257,6 +262,25 @@ pub fn fd_read(fd int, maxbytes int) (string, int) {
 	}
 }
 
+// fd_read_into reads up to `buf.len` bytes from the file descriptor `fd` into
+// `buf`, returning the number of bytes read or an error on a read failure.
+// Unlike fd_read, callers supply a bounds-checked slice and receive a result
+// instead of a negative count. It blocks without a timeout until data is
+// available or EOF, like fd_read.
+pub fn fd_read_into(fd int, mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	s, n := fd_read(fd, buf.len)
+	if n < 0 {
+		return error('os.fd_read_into: read failed')
+	}
+	for i in 0 .. n {
+		buf[i] = s[i]
+	}
+	return n
+}
+
 @[typedef]
 pub struct C.fd_set {}
 
@@ -309,6 +333,7 @@ $if !windows && !freestanding && !syscalls {
 
 // fd_is_pending returns true, when there is pending data, waiting to be read from file descriptor `fd`.
 // If the file descriptor is closed, or if reading from it, will block (there is no data), fd_is_pending returns false.
+// It polls with FIONREAD/PeekNamedPipe or a zero-timeout poll/select and does not block.
 pub fn fd_is_pending(fd int) bool {
 	if fd < 0 {
 		return false

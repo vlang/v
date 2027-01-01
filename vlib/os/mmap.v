@@ -44,6 +44,21 @@ pub fn (m &Mmap) bytes() []u8 {
 	return unsafe { voidptr(m.data.data).vbytes(m.data.len) }
 }
 
+// bytes_range returns an owned copy of `n` bytes starting at `start` in the
+// mapping. It returns an error for a closed mapping or an out-of-range slice.
+// Unlike the borrowed view from bytes(), the result remains valid after close.
+pub fn (m &Mmap) bytes_range(start int, n int) ![]u8 {
+	if m.data.len == 0 {
+		return error('os.Mmap.bytes_range: mapping is closed')
+	}
+	if start < 0 || n < 0 || start > m.data.len - n {
+		return error('os.Mmap.bytes_range: range out of bounds')
+	}
+	// Bounds are checked against the live mapping; clone only the requested
+	// subrange so the caller owns the returned storage.
+	return unsafe { m.bytes() }[start..start + n].clone()
+}
+
 // len returns the mapped length in bytes.
 pub fn (m &Mmap) len() u64 {
 	return u64(m.data.len)
