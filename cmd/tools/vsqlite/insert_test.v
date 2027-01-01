@@ -118,3 +118,78 @@ fn test_import_savepoint_inside_transaction_success() ! {
 		['2', 'Grace'],
 	]
 }
+
+fn test_failed_import_ends_transaction_while_another_connection_reads() ! {
+	base := os.join_path(os.vtmp_dir(), 'vsqlite-locked-${os.getpid()}')
+	db_file := '${base}.db'
+	csv_file := '${base}.csv'
+	defer {
+		for file in [db_file, '${db_file}-journal', csv_file] {
+			os.rm(file) or {}
+		}
+	}
+	mut app := App{
+		db: sqlite.connect(db_file)!
+	}
+	defer { app.db.close() or {} }
+	mut reader := sqlite.connect(db_file)!
+	defer { reader.close() or {} }
+	app.db.busy_timeout(0)
+	reader.busy_timeout(0)
+	app.db.exec('CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT NOT NULL)')!
+
+	for i, csv in [
+		'id,name\n10,Ada\n10,Duplicate\n', // fails on a row
+		'id,name\n10,Ada\n11,Grace\n', // fails on the final release
+	] {
+		os.write_file(csv_file, csv)!
+		reader.exec('BEGIN')!
+		reader.exec('SELECT * FROM t')!
+		assert !app.import_csv(csv_file, 't')
+		reader.exec('COMMIT')!
+
+		assert !app.db.orm_in_transaction()
+		// Later changes are committed at once, and the other connection can write too.
+		app.db.exec("INSERT INTO t VALUES (${2 * i}, 'after')")!
+		reader.exec("INSERT INTO t VALUES (${2 * i + 1}, 'other')")!
+		assert reader.exec('SELECT id FROM t ORDER BY id')!.map(it.vals[0]) == []string{len: 2 * i + 2, init: index.str()}
+	}
+}
+
+fn test_failed_import_keeps_user_savepoint_of_the_same_name() ! {
+	mut app := App{
+		db: sqlite.connect(':memory:')!
+	}
+	defer { app.db.close() or {} }
+	app.db.exec('CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT NOT NULL)')!
+	csv_file := os.join_path(os.vtmp_dir(), 'vsqlite-same-name-${os.getpid()}.csv')
+	os.write_file(csv_file, 'id,name\n2,Ada\n2,Duplicate\n')!
+	defer { os.rm(csv_file) or {} }
+
+	app.db.exec('SAVEPOINT ${import_savepoint}')!
+	app.db.exec("INSERT INTO t VALUES (1, 'user')")!
+	assert !app.import_csv(csv_file, 't')
+	assert app.db.orm_in_transaction()
+	app.db.exec('RELEASE SAVEPOINT ${import_savepoint}')!
+	assert !app.db.orm_in_transaction()
+	assert app.db.exec('SELECT id, name FROM t')!.map(it.vals) == [['1', 'user']]
+}
+
+fn test_import_row_that_rolls_back_the_user_transaction() ! {
+	mut app := App{
+		db: sqlite.connect(':memory:')!
+	}
+	defer { app.db.close() or {} }
+	app.db.exec('CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT NOT NULL)')!
+	app.db.exec("CREATE TRIGGER no_bad BEFORE INSERT ON t WHEN new.name = 'bad' BEGIN SELECT RAISE(ROLLBACK, 'bad name'); END")!
+	csv_file := os.join_path(os.vtmp_dir(), 'vsqlite-raise-${os.getpid()}.csv')
+	os.write_file(csv_file, 'id,name\n2,Ada\n3,bad\n4,Grace\n')!
+	defer { os.rm(csv_file) or {} }
+
+	for begin in ['', 'BEGIN'] {
+		app.db.exec(begin)!
+		assert !app.import_csv(csv_file, 't')
+		assert !app.db.orm_in_transaction()
+		assert app.db.exec('SELECT id FROM t')!.len == 0
+	}
+}

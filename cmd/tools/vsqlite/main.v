@@ -1029,6 +1029,7 @@ fn (mut app App) import_csv(file string, table string) bool {
 	}
 	target := quote_import_target(table)
 	col_list := headers.map(quote_identifier(it)).join(',')
+	in_transaction := app.db.orm_in_transaction()
 	app.db.exec('SAVEPOINT ${import_savepoint}') or {
 		eprintln('Error: ${err}')
 		return false
@@ -1038,21 +1039,31 @@ fn (mut app App) import_csv(file string, table string) bool {
 		quoted := vals.map("'${it.replace("'", "''")}'")
 		code := app.db.exec_none('INSERT INTO ${target} (${col_list}) VALUES (${quoted.join(',')})')
 		if code != 101 && code != 100 {
-			app.db.exec_none('ROLLBACK TO SAVEPOINT ${import_savepoint}')
-			app.db.exec_none('RELEASE SAVEPOINT ${import_savepoint}')
+			app.undo_import(in_transaction)
 			eprintln('Error: import failed on row ${imported + 1} (code ${code})')
 			return false
 		}
 		imported++
 	}
 	app.db.exec('RELEASE SAVEPOINT ${import_savepoint}') or {
-		app.db.exec_none('ROLLBACK TO SAVEPOINT ${import_savepoint}')
-		app.db.exec_none('RELEASE SAVEPOINT ${import_savepoint}')
+		app.undo_import(in_transaction)
 		eprintln('Error: ${err}')
 		return false
 	}
 	println('Imported ${imported} rows into ${table}')
 	return true
+}
+
+// undo_import discards a failed import. `in_transaction` tells whether the user had a transaction
+// open before the import; only then it has to survive. Otherwise the savepoint is the transaction,
+// and releasing it would be a commit, which fails and leaves it open while another connection reads.
+fn (mut app App) undo_import(in_transaction bool) {
+	if !in_transaction {
+		app.db.exec_none('ROLLBACK')
+		return
+	}
+	app.db.exec_none('ROLLBACK TO SAVEPOINT ${import_savepoint}')
+	app.db.exec_none('RELEASE SAVEPOINT ${import_savepoint}')
 }
 
 fn (mut app App) refresh_completions() {
