@@ -513,12 +513,13 @@ fn main() {
 	x := a.pop()
 	assert int(x) >= 0 && int(x) <= 255
 	assert a.len == 1
+	y := a.pop_left()
 	$if little_endian {
 		assert x == 255
+		assert y == 1
 		mut b := More([128, 1])
 		assert b.pop_left() == 128
 	}
-	a.pop()
 	assert a.len == 0
 }
 ```
