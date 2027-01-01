@@ -193,6 +193,9 @@ fn main() {
 		// One relative path per line: the exact selection that would be built
 		// and run, with no compilation and no verdicts written.
 		for file in ts.files {
+			if file in ts.skip_files || os.abs_path(file) in ts.skip_files {
+				continue
+			}
 			println(file)
 		}
 		ts.discard()
@@ -478,7 +481,11 @@ fn extract_flag_repeated(flag_name string, mut after []string) []string {
 	mut i := 0
 	for i < after.len {
 		arg := after[i]
-		if arg == flag_name && i + 1 < after.len {
+		if arg == flag_name {
+			if i + 1 >= after.len {
+				eprintln('`${flag_name}` requires a value')
+				exit(2)
+			}
 			res << after[i + 1]
 			after.delete(i)
 			after.delete(i)

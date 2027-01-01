@@ -287,6 +287,14 @@ fn test_dry_run_lists_selection_without_running() {
 	assert os.walk_ext(selection_root, '.executed').len == 0, result.output
 }
 
+fn test_dry_run_skips_incompatible_files() {
+	os.chdir(selection_root)!
+	result := run_selection(['test', '--dry-run', 'incompatible'])
+	assert result.exit_code == 0, result.output
+	assert !result.output.contains('arch_test'), result.output
+	assert !result.output.contains('backend_test'), result.output
+}
+
 fn test_cache_skips_a_passing_test_on_the_second_run() {
 	os.chdir(selection_root)!
 	cache_dir := os.join_path(selection_root, 'verdict cache')
