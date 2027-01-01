@@ -462,20 +462,32 @@ fn (params DecompressParams) output_limit() u64 {
 // so crafted frames cannot force huge allocations.
 // Example: b := 'abcdef'.repeat(1000).bytes(); cmpr := zstd.compress(b, compression_level: 10)!; assert cmpr.len < b.len; dc := zstd.decompress(cmpr)!; assert b == dc
 pub fn decompress(data []u8, params DecompressParams) ![]u8 {
-	dst_capacity := C.ZSTD_getFrameContentSize(data.data, data.len)
-	if dst_capacity == content_size_unknown {
-		return error('The size cannot be determined, try use streaming mode to decompress data?')
-	} else if dst_capacity == content_size_error {
-		return error('An error occurred (e.g. invalid magic number, srcSize too small)')
-	} else if dst_capacity == 0 {
+	limit := params.output_limit()
+	mut total_capacity := u64(0)
+	mut offset := uint(0)
+	total_len := uint(data.len)
+	for offset < total_len {
+		frame_ptr := unsafe { data.data + offset }
+		remaining := total_len - offset
+		frame_size := C.ZSTD_findFrameCompressedSize(frame_ptr, remaining)
+		check_error(frame_size)!
+		frame_content := C.ZSTD_getFrameContentSize(frame_ptr, frame_size)
+		if frame_content == content_size_unknown {
+			return error('The size cannot be determined, try use streaming mode to decompress data?')
+		} else if frame_content == content_size_error {
+			return error('An error occurred (e.g. invalid magic number, srcSize too small)')
+		}
+		if frame_content > limit - total_capacity {
+			return error('The declared content size exceeds the maximum of ${limit} bytes')
+		}
+		total_capacity += frame_content
+		offset += frame_size
+	}
+	if total_capacity == 0 {
 		// A valid frame with no content decompresses to nothing.
 		return []u8{}
 	}
-	limit := params.output_limit()
-	if dst_capacity > limit {
-		return error('The declared content size ${dst_capacity} exceeds the maximum of ${limit} bytes')
-	}
-	mut dst := []u8{len: int(dst_capacity)}
+	mut dst := []u8{len: int(total_capacity)}
 	decompressed_size := C.ZSTD_decompress(dst.data, dst.len, data.data, data.len)
 	check_error(decompressed_size)!
 	return dst[..int(decompressed_size)]
