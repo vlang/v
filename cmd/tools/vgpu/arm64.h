@@ -1968,7 +1968,7 @@ GPU_NOINLINE bool byte_test(LOCAL Builder &c) {
 
 // Save the method on the operator stack while evaluating its string argument.
 enum { StartsWith = 1, EndsWith, JoinArray, IndexString, Split, Replace, StringContains,
-       StringBefore, StringAfter, BeforeLast, AfterLast, StringIndex };
+       StringBefore, StringAfter, BeforeLast, AfterLast, StringIndex, LastIndex };
 GPU_NOINLINE uint string_method(LOCAL Builder &c) {
     if (c.type == Str) {
         if (word(c.b, c.i+1, "starts_with")) return StartsWith;
@@ -1977,6 +1977,7 @@ GPU_NOINLINE uint string_method(LOCAL Builder &c) {
         if (word(c.b, c.i+1, "replace")) return Replace;
         if (word(c.b, c.i+1, "contains")) return StringContains;
         if (word(c.b, c.i+1, "index")) return StringIndex;
+        if (word(c.b, c.i+1, "last_index")) return LastIndex;
         if (word(c.b, c.i+1, "all_before")) return StringBefore;
         if (word(c.b, c.i+1, "all_after") || word(c.b, c.i+1, "all_after_first")) return StringAfter;
         if (word(c.b, c.i+1, "all_before_last")) return BeforeLast;
@@ -1991,13 +1992,23 @@ GPU_NOINLINE void finish_string_method(LOCAL Builder &c, uint method) {
     if (method >= StringContains) {
         pop_value(c, 1);
         pop_value(c, 0);
-        emit(c, method == BeforeLast || method == AfterLast ? 0x52800028 : 0x52800008); // mov w8, #last
+        bool last = method == BeforeLast || method == AfterLast || method == LastIndex;
+        emit(c, last ? 0x52800028 : 0x52800008); // mov w8, #last
         emit_block(c, FindSubstring, sizeof(FindSubstring) / sizeof(uint));
-        if (method == StringContains || method == StringIndex) {
-            // An empty needle matches at byte zero for contains and index.
-            emit(c, 0x710000bf); // cmp w5, #0
-            emit(c, 0x9a820002); // csel x2, x0, x2, eq
-            if (method == StringIndex) {
+        if (method == StringContains || method >= StringIndex) {
+            // An empty needle matches at byte zero for contains and index, and at
+            // the end of the string for last_index.
+            if (method == LastIndex) {
+                emit(c, 0x350000a5); // cbnz w5, done
+                emit(c, 0xaa0003e2); // mov x2, x0
+                emit(c, 0x38401446); // end: ldrb w6, [x2], #1
+                emit(c, 0x35ffffe6); // cbnz w6, end
+                emit(c, 0xd1000442); // sub x2, x2, #1
+            } else {
+                emit(c, 0x710000bf); // cmp w5, #0
+                emit(c, 0x9a820002); // csel x2, x0, x2, eq
+            }
+            if (method >= StringIndex) {
                 emit(c, 0xaa0203e1); // mov x1, x2 (presence)
                 emit(c, 0xcb000040); // sub x0, x2, x0
                 c.type = Int;
@@ -5520,7 +5531,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (c.type != Str || (ops[depth-1].target == Replace && !ops[depth-1].commas)) return 18;
             uint method = ops[--depth].target;
             finish_string_method(c, method);
-            if (method == StringIndex) {
+            if (method >= StringIndex) {
                 // A zero offset is valid. Use the match pointer in x1 for
                 // guards and or blocks without allocating a boxed integer.
                 if (!depth && c.guard == 1 && t[c.i+1].kind == '{') c.guard = '[';
