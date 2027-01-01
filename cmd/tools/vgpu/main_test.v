@@ -3293,6 +3293,150 @@ fn main() {
 	}
 }
 
+fn test_metal_error_text() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_error_text_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'error_text.v')
+		program := os.join_path(dir, 'error_text')
+		os.write_file(input, "module main
+
+struct Plain {
+	Error
+}
+
+struct Both {
+	Error
+	text string
+	num  int
+}
+
+pub fn (e Both) msg() string {
+	println('msg called')
+	return 'both ' + e.text
+}
+
+pub fn (e Both) code() int {
+	println('code called')
+	return e.num
+}
+
+struct OnlyMsg {
+	Error
+}
+
+pub fn (e OnlyMsg) msg() string {
+	return 'only'
+}
+
+struct OnlyCode {
+	Error
+}
+
+pub fn (e OnlyCode) code() int {
+	return 8
+}
+
+struct Holder {
+	err IError = none
+}
+
+fn custom(n int) ! {
+	if n == 0 {
+		return Plain{}
+	}
+	if n == 1 {
+		return Both{
+			text: 't'
+			num:  6
+		}
+	}
+	if n == 2 {
+		return Both{
+			text: 'zero'
+		}
+	}
+	if n == 3 {
+		return OnlyMsg{}
+	}
+	return OnlyCode{}
+}
+
+fn plain(s string) ! {
+	return error(s)
+}
+
+fn coded(s string, n int) !int {
+	return error_with_code(s, n)
+}
+
+fn wrap(name string) !int {
+	return coded('inner', 3) or { return error('cannot record the inputs of `\${name}`: \${err}') }
+}
+
+fn guard() {
+	if v := coded('guarded', 12) {
+		println(v)
+	} else {
+		println('guard: \${err}, \${err.msg()}, \${err.code()}')
+	}
+}
+
+fn main() {
+	for i in 0 .. 5 {
+		custom(i) or {
+			println('\${i} [\${err}] [\${err.msg()}]')
+			println(err)
+		}
+	}
+	for s in ['plain', '', 'é猫'] {
+		plain(s) or { println('[\${err}] \${s} [\${err}]') }
+	}
+	for n in [-3, 0, 1, 2147483647] {
+		coded('with', n) or {
+			println('\${err}|\${err.msg()}|\${err.code()}')
+			println(err.str() + '!')
+			println(err.str().len)
+			0
+		}
+	}
+	wrap('tool') or {
+		println(err)
+		println('outer \${err}')
+		0
+	}
+	guard()
+	h := Holder{}
+	println('[\${h.err}] [\${h.err.msg()}] \${h.err.code()}')
+	println(h.err)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == '0 [] []~~code called~msg called~msg called~1 [both t; code: 6] [both t]~code cal' +
+			'led~msg called~both t; code: 6~code called~msg called~msg called~2 [both zero] [' +
+			'both zero]~code called~msg called~both zero~3 [only] [only]~only~4 [; code: 8] [' +
+			']~; code: 8~[plain] plain [plain]~[]  []~[é猫] é猫 [é猫]~with|with|-3~with!~4~with|' +
+			'with|0~with!~4~with; code: 1|with|1~with; code: 1!~13~with; code: 2147483647|wit' +
+			'h|2147483647~with; code: 2147483647!~22~cannot record the inputs of `tool`: inne' +
+			'r; code: 3~outer cannot record the inputs of `tool`: inner; code: 3~guard: guard' +
+			'ed; code: 12, guarded, 12~[none] [] 0~none'
+		os.write_file(input, "fn f() ! { return error_with_code('bad', 4) } fn main() { f() or { eprintln(err) } }")!
+		build(input, program)!
+		stderr := os.exec([program])
+		assert stderr.exit_code == 0 && stderr.output.trim_space() == 'bad; code: 4', stderr.output
+		for invalid in ['println(err.str(1))', 'println(err.text())', "println('\${err.code}')",
+			"println('\${err.str}')", 'mut n := 1 n = err println(n)', "println('\${err.missing()}')",
+			"s := 'a' + err println(s)"] {
+			os.write_file(input, "fn f() ! { return error('x') } fn main() { f() or { ${invalid} } }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
