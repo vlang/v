@@ -631,6 +631,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   When the call is a whole statement or the whole right side of `:=` or `=` to a local, the block
   accepts any statement, as in `lines = read() or { n++ if n < 9 { continue } return err }`.
   If the result is used, the block must end with a value, `return`, `break`, `continue` or `exit`.
+  If it is not, the block can still end with a value of the same type, as in
+  `store.put(n) or { failed << err.msg() true }`, or without one.
   In other positions, such as call arguments and `return f() or { ... }`, only the forms above work.
   Only the failure path runs the block. Result fallbacks can inspect `err`, for example
   `read() or { eprintln(err.msg()) return err }` in a function returning a result.
