@@ -39,6 +39,7 @@ println(stack)
 - [x] BiMap (bidirectional map)
 - [x] MultiMap (ordered values per key)
 - [x] SlotMap (generational arena)
+- [x] ConcurrentDeque (thread-safe double-ended queue)
 - [x] Quadtree
 - [x] Bloom filter
 - [x] CRDT Conflict-free replicated data types (`datatypes.crdt`)
@@ -181,6 +182,17 @@ range `[start, end]`, ordered by interval start and then insertion order, and
 errors when `start > end`. `len()` and `is_empty()` inspect the tree. It is an
 augmented AVL tree, so insertions, removals and queries take O(log n + k) for
 `k` reported intervals.
+
+## Concurrent deque
+
+`new_concurrent_deque[T]()` creates a thread-safe double-ended queue. Every
+operation locks an internal mutex, so one deque can be shared between threads.
+`push_back(item)` and `push_front(item)` add elements at either end;
+`pop_front() !T` and `pop_back() !T` remove and return an end element, while
+`peek_front() !T` and `peek_back() !T` inspect it without removal. The `pop` and
+`peek` methods return an error on an empty deque. `len()` and `is_empty()`
+inspect the size, `array()` returns a snapshot in front-to-back order, and
+`clear()` removes all elements.
 
 ## Rope
 
