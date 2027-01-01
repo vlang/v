@@ -136,6 +136,26 @@ fn test_every_branch_counts_but_no_comment_or_string() {
 	assert cone_file('c/c.v') in answer.cones[2]
 }
 
+// Without its flag, such an import is no reason to refuse the cone of every importer.
+fn test_an_unresolvable_import_only_counts_when_its_flag_is_defined() {
+	write_cone_source('optional/optional.v',
+		'module optional\n\n\$if some_flag ? {\n\timport no_such_module\n} \$else {\n\timport c\n}\n')
+	write_cone_source('optional_test.v',
+		'import optional as _\n\n\$if other_flag ? {\n\timport a\n}\n\nfn test_x() {\n}\n')
+	write_cone_source('needed_test.v',
+		'\$if some_flag ? {\n\timport c\n} \$else {\n\timport no_such_module\n}\n\nfn test_x() {\n}\n')
+	write_cone_source('both_test.v',
+		'\$if some_flag ? {\n\timport no_such_module\n}\n\nimport no_such_module\n\nfn test_x() {\n}\n')
+	optional := cone_file('optional_test.v')
+	answer := assert_covers_exact_cones([optional], [])
+	assert cone_file('c/c.v') in answer.cones[1]
+	assert cone_file('a/a.v') in answer.cones[1]
+	assert cone_answer(optional, ['-d', 'some_flag']).reasons.len == 1
+	for name in ['needed_test.v', 'both_test.v'] {
+		assert cone_answer(cone_file(name), []).reasons.len == 1, name
+	}
+}
+
 fn test_flags_after_the_manifest_select_sources() {
 	file := cone_file('indirect_test.v')
 	extra := cone_file('b/b_d_extra.v')

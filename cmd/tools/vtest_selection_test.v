@@ -478,7 +478,7 @@ fn test_fast_cones_uses_one_manifest_call() {
 	write_selection_fixture('fastcone/b_test.v', 'fn test_b() { assert true }\n')
 	// The batch has no cone for this one, which must cost one exact call and no more.
 	write_selection_fixture('fastcone/c_test.v',
-		'\$if never_defined ? {\n\timport no_such_module\n}\n\nfn test_c() { assert true }\n')
+		'\$if !always_absent ? {\n} \$else {\n\timport no_such_module\n}\n\nfn test_c() { assert true }\n')
 	start_cone_log()!
 	defer { stop_cone_log() }
 	cache_dir := os.join_path(selection_root, 'fastcone verdicts')

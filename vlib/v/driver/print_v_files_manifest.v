@@ -65,8 +65,10 @@ mut:
 
 // ConeSource is what the text of a source file tells, in any project.
 struct ConeSource {
-	id       int
-	imports  []string
+	id      int
+	imports []string
+	// The imports that only stand in `$if flag ? {` blocks whose flag is not defined.
+	unused   []string
 	declared string
 	problem  string
 }
@@ -390,6 +392,10 @@ fn (mut batch ConeBatch) file_in(context int, path string) ConeFile {
 		dir := resolve_project_or_pref_module_path_cached(batch.prefs, name, path,
 			batch.contexts[context].project_root, mut batch.contexts[context].paths)
 		if dir == '' || !os.is_dir(dir) {
+			if name in source.unused {
+				// The parser drops the import, and no build with these flags can need it.
+				continue
+			}
 			problem = 'cannot resolve `import ${name}` of `${path}`'
 			break
 		}
@@ -424,7 +430,7 @@ fn (mut batch ConeBatch) source(path string) ConeSource {
 		problem = 'cannot read `${path}`'
 		''
 	}
-	mut imports := batch.scan_imports(text)
+	mut imports, unused := batch.scan_imports(text)
 	// `$embed_file`, `$embed_dir`, `$embed_files` and `$dbg` import their runtimes. A
 	// template is V code as well, which can use them.
 	from_template := text.contains('$tmpl') || text.contains('.html(')
@@ -437,6 +443,7 @@ fn (mut batch ConeBatch) source(path string) ConeSource {
 	source := ConeSource{
 		id:       id
 		imports:  imports
+		unused:   unused
 		declared: declared_module_in_source(text)
 		problem:  problem
 	}
@@ -444,17 +451,51 @@ fn (mut batch ConeBatch) source(path string) ConeSource {
 	return source
 }
 
-// scan_imports returns the modules that `text` imports, in any `$if` branch. The tokens are
-// those that the parser sees, so an `import` in a comment or a string is none, and one
-// after other declarations counts.
-fn (mut batch ConeBatch) scan_imports(text string) []string {
+// scan_imports returns the modules that `text` imports, in any `$if` branch, and those of
+// them that it only imports for a flag that is not defined. The tokens are those that the
+// parser sees, so an `import` in a comment or a string is none, and one after other
+// declarations counts.
+fn (mut batch ConeBatch) scan_imports(text string) ([]string, []string) {
 	mut names := []string{}
+	mut used := []string{}
 	// Nothing behind the last `import` can matter: most sources end their scan early.
-	last := text.last_index('import') or { return names }
+	last := text.last_index('import') or { return names, used }
 	batch.scanner.init(unsafe { nil }, text)
+	// The open braces of a `$if flag ? {` block without its flag, or 0 outside of one.
+	mut unused_depth := 0
 	mut tok := batch.scanner.scan()
 	for tok != .eof && batch.scanner.pos <= last {
+		if tok == .dollar {
+			tok = batch.scanner.scan()
+			if tok == .key_if && unused_depth == 0 {
+				tok = batch.scanner.scan()
+				flag := batch.scanner.lit
+				if tok == .name {
+					tok = batch.scanner.scan()
+					if tok == .question {
+						tok = batch.scanner.scan()
+						// Builtin is parsed with `v3_backend` defined.
+						if tok == .lcbr && flag != 'v3_backend'
+							&& !pref.comptime_optional_flag_value(batch.prefs, flag) {
+							unused_depth = 1
+							tok = batch.scanner.scan()
+						}
+					}
+				}
+			}
+			continue
+		}
 		if tok != .key_import {
+			if unused_depth > 0 {
+				if tok == .lcbr {
+					unused_depth++
+				} else if tok == .rcbr {
+					unused_depth--
+				} else if tok == .string {
+					// The braces of an interpolation are not worth following here.
+					unused_depth = 0
+				}
+			}
 			tok = batch.scanner.scan()
 			continue
 		}
@@ -472,9 +513,15 @@ fn (mut batch ConeBatch) scan_imports(text string) []string {
 			}
 			name += '.'
 		}
-		if name != '' && name !in names {
+		if name == '' {
+			continue
+		}
+		if name !in names {
 			names << name.clone()
 		}
+		if unused_depth == 0 && name !in used {
+			used << name.clone()
+		}
 	}
-	return names
+	return names, names.filter(it !in used)
 }
