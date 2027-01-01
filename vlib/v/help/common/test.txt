@@ -45,14 +45,30 @@ cone cannot be computed is kept rather than skipped. With nothing changed,
 nothing is run. Example:
       v test --changed vlib/
 
-`--fast-cones` gets the dependency cones for `--changed` and `--cache` from one
-`-print-v-files-manifest` compiler process, instead of one `-print-v-files`
-process per test file. It does nothing without one of these options. Such a cone
-is a superset of the exact one: it follows the imports of every `$if` branch,
-and always holds the modules that the compiler can import by itself (`sync`,
-`time`, `os` and others). So a change can select more tests, but never fewer. A
-test file that gets no cone this way is asked for with `-print-v-files`. Either
-way a cone only has V sources, not embedded files, templates or C files. Example:
+`--changed-path PATH` selects the tests affected by an explicit file or
+directory, without requiring Git. It may be repeated, and can be combined with
+`--changed`. A path that does not exist counts as a deleted file. Write
+`--changed-path=PATH` for a path that starts with `-`. Example:
+      v test --changed-path src/lib.v --dry-run src/
+
+`--changed` and `--changed-path` follow only the V sources that the compiler
+parses. A change to another input, such as a template, an embedded file or a C
+header, selects no test.
+
+`--dry-run` prints the test files that would run, one path per line, without
+compiling or running them. It respects `--changed`, `--changed-path`, `--cache`,
+`VTEST_ONLY` and `VTEST_RESUME_DIR`, and leaves out the files that the run would
+skip for their OS suffix or `// vtest build:` line. Only the paths go to stdout;
+notes go to stderr. Stored results and the VTEST_FAILED_LIST file are not changed.
+
+`--fast-cones` gets the dependency cones for `--changed`, `--changed-path` and
+`--cache` from one `-print-v-files-manifest` compiler process, instead of one
+`-print-v-files` process per test file. It does nothing without one of these
+options. Such a cone is a superset of the exact one: it follows the imports of
+every `$if` branch, and always holds the modules that the compiler can import by
+itself (`sync`, `time`, `os` and others). So a change can select more tests, but
+never fewer. A test file that gets no cone this way is asked for with
+`-print-v-files`. Example:
       v test --fast-cones --changed vlib/
 
 `--cache` reuses passing results for unchanged V sources, compiler path,

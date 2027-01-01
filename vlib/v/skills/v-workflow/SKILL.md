@@ -83,6 +83,8 @@ non-zero code as a plain failure. See [v-verify](../v-verify/SKILL.md).
 | Are the contracts proved? | `v verify file.v` |
 | Only some tests | `VTEST_ONLY='pattern' v test file_test.v` |
 | Only affected tests | `v test --changed[=base] dir/` |
+| Affected by explicit path | `v test --changed-path src/lib.v dir/` |
+| Preview selected tests | `v test --dry-run dir/` |
 | Batch cone computation | `v test --fast-cones --changed dir/` |
 | Reuse passed tests | `v test --cache[=dir] dir/` |
 | Does the V repo pass its fmt and vet gate? | `v -silent test-cleancode` |

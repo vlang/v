@@ -64,21 +64,34 @@ or the test file itself, intersects the files changed since `HEAD`; use
 committed range, the index, the working tree and untracked files. A test file
 whose cone cannot be computed is kept, never silently skipped.
 
+`v test --changed-path PATH folder` selects the tests affected by an explicit
+file or directory instead of a Git diff, so it works outside Git checkouts. The
+flag is repeatable and can be combined with `--changed`. A path that does not
+exist counts as a deleted file.
+
+`--changed` and `--changed-path` follow only the V sources that the compiler
+parses. A change to another input, such as a template, an embedded file or a C
+header, selects no test. Neither does a source that only the `// vtest vflags:` of a test
+file select.
+
+`v test --dry-run` prints the test files that would run, one path per line,
+without compiling or running them. It respects `--changed`, `--changed-path`,
+`--cache`, `VTEST_ONLY` and `VTEST_RESUME_DIR`, and leaves out the files that
+the run would skip for their OS suffix or `// vtest build:` line. Only the paths
+go to stdout; notes go to stderr. Stored verdicts and the `VTEST_FAILED_LIST`
+file are not changed.
+
 `v test --fast-cones --changed folder` - same selection, but the dependency cones of all
 test files come from one `-print-v-files-manifest` compiler process instead of one
-`-print-v-files` process per file. It applies to `--cache` too, and does nothing without one
-of the two. The compiler resolves the imports as in a build with the same flags, but it only
-scans the sources for imports. So a cone is a superset of the exact one: it follows the
-imports of every `$if` branch, and always holds the modules that the compiler can import by
-itself, such as `sync`, `time` and `os`. A change there selects more tests than without the
-option, never fewer. A test file that gets no cone this way, for example because an import in
-some `$if` branch resolves to no module, is asked for with `-print-v-files`. That also happens
-for all files when the flags are not supported: another backend than C, profiling, call
-tracing, live reloading, or a target manifest with preludes.
-
-With or without `--fast-cones`, a cone only has V sources. Files that a build reads besides
-them (`$embed_file` data, templates, C files) do not count as changes, and neither do sources
-that only the `// vtest vflags:` of a test file select.
+`-print-v-files` process per file. It serves `--changed-path` and `--cache` too, and does
+nothing without one of the three. The compiler resolves the imports as in a build with the
+same flags, but it only scans the sources for imports. So a cone is a superset of the exact
+one: it follows the imports of every `$if` branch, and always holds the modules that the
+compiler can import by itself, such as `sync`, `time` and `os`. A change there selects more
+tests than without the option, never fewer. A test file that gets no cone this way, for
+example because an import in some `$if` branch resolves to no module, is asked for with
+`-print-v-files`. That also happens for all files when the flags are not supported: another
+backend than C, profiling, call tracing, live reloading, or a target manifest with preludes.
 
 `v test --cache[=dir] folder` reuses a passing verdict for the same compiler,
 flags, test and imported V sources. `--cache-refresh` discards the matching
@@ -98,8 +111,10 @@ as `-b arm64` apply to the test programs it compiles. Architecture-suffixed test
 uses the requested `-arch`, including when it differs from the runner's host architecture.
 
 By default, `v test` uses one parallel worker per CPU and budgets one worker per 2 GiB of
-memory, whichever is lower. On Linux it uses the lower of physical memory and the active
-cgroup memory limit, and the lower of the CPU count and the cgroup CPU quota.
+memory, whichever is lower. The memory budget is read once at startup. On Linux it is the
+lowest of `MemAvailable`, physical memory, and the active cgroup memory limit. On Windows
+it is the lower of available physical memory and physical memory. macOS and the BSDs keep
+the physical-memory budget. On Linux, the CPU count is also capped by the cgroup CPU quota.
 Set `VJOBS` to a positive value to explicitly choose a different worker count when your test
 workload and machine capacity are known.
 

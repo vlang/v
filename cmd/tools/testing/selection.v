@@ -11,6 +11,22 @@ pub fn path_key(path string) string {
 	return if os.user_os() == 'windows' { normalized.to_lower() } else { normalized }
 }
 
+// resolved_path_key is path_key of the file that `path` names after following symbolic links,
+// as in the paths that the compiler prints. A missing file, such as a deleted source, is named
+// through its nearest existing parent directory.
+fn resolved_path_key(path string) string {
+	full := if os.is_abs_path(path) { path } else { os.getwd() + os.path_separator + path }
+	mut existing := full
+	for !os.exists(existing) {
+		parent := os.dir(existing)
+		if parent == existing || parent == '.' {
+			return path_key(path)
+		}
+		existing = parent
+	}
+	return path_key(os.real_path(existing) + os.path_separator + full[existing.len..])
+}
+
 // unique_paths keeps the first spelling of each path, comparing path keys.
 fn unique_paths(paths []string) []string {
 	mut seen := map[string]bool{}
@@ -44,7 +60,12 @@ pub fn changed_files(base string) ![]string {
 	// in a subdirectory. A rename must include the path that disappeared.
 	commands << ['git', '-C', root, 'diff', '--name-only', '--no-renames', '-z', '--end-of-options',
 		'${ref}...HEAD', '--']
-	commands << ['git', '-C', root, 'diff', '--name-only', '--no-renames', '-z', 'HEAD', '--']
+	// Only this command reads the working tree contents, so only it can warn about
+	// an LF->CRLF conversion, e.g. with core.autocrlf=true on Windows. V's os.exec
+	// merges stderr into stdout, so the warning would corrupt the first path.
+	// `-c core.safecrlf=false` disables the warning, not the conversion.
+	commands << ['git', '-c', 'core.safecrlf=false', '-C', root, 'diff', '--name-only', '--no-renames',
+		'-z', 'HEAD', '--']
 	commands << ['git', '-C', root, 'ls-files', '-z', '--others', '--exclude-standard']
 	mut changed := []string{}
 	for command in commands {
@@ -163,27 +184,44 @@ pub fn filter_changed_files(files []string, changed []string, vexe string, vargs
 	})
 }
 
+// ChangedLookup answers whether a path is affected by the changed files of one selection.
+struct ChangedLookup {
+mut:
+	keys         map[string]bool
+	removed_dirs map[string]bool
+	// Resolving links reads the file system, and most cones share most of their files.
+	known map[string]bool
+}
+
+fn (mut lookup ChangedLookup) is_affected(path string) bool {
+	if answer := lookup.known[path] {
+		return answer
+	}
+	// A source that is itself a link belongs to the directory of the link.
+	answer := lookup.keys[resolved_path_key(path)]
+		|| (lookup.removed_dirs.len > 0 && lookup.removed_dirs[resolved_path_key(os.dir(path))])
+	lookup.known[path] = answer
+	return answer
+}
+
 // filter_changed_files_with is filter_changed_files with an injectable cone
 // function, so selection logic is testable without invoking the compiler.
 pub fn filter_changed_files_with(files []string, changed []string, cone fn (string) ![]string) []string {
 	if changed.len == 0 {
 		return files
 	}
-	mut changed_keys := map[string]bool{}
-	mut removed_dirs := map[string]bool{}
+	mut lookup := ChangedLookup{}
 	for path in changed {
-		key := path_key(path)
-		changed_keys[key] = true
+		lookup.keys[resolved_path_key(path)] = true
 		// Deleted sources no longer appear in the current dependency list.
 		// Keep tests in, or importing, the affected module directory.
 		if !os.exists(path) {
-			removed_dirs[os.dir(key)] = true
+			lookup.removed_dirs[resolved_path_key(os.dir(path.trim_right('/' + os.path_separator)))] = true
 		}
 	}
 	mut selected := []string{}
 	for file in files {
-		key := path_key(file)
-		if changed_keys[key] || removed_dirs[os.dir(key)] {
+		if lookup.is_affected(file) {
 			selected << file
 			continue
 		}
@@ -191,16 +229,11 @@ pub fn filter_changed_files_with(files []string, changed []string, cone fn (stri
 			selected << file
 			continue
 		}
-		mut affected := false
 		for dep in deps {
-			dep_key := path_key(dep)
-			if changed_keys[dep_key] || removed_dirs[os.dir(dep_key)] {
-				affected = true
+			if lookup.is_affected(dep) {
+				selected << file
 				break
 			}
-		}
-		if affected {
-			selected << file
 		}
 	}
 	return selected

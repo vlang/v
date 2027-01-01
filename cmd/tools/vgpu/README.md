@@ -76,6 +76,11 @@ It assumes no optional build defines. Use explicit files for other build selecto
 - Functions with up to 32 named parameters including the receiver, mutable arguments,
   and up to eight results. Forward calls and recursion work. Value-returning functions need
   a top-level return. Bind multiple results with a matching declaration, e.g. `a, b := pair()!`.
+  Lists such as `kind, path := fields[0], fields[1]` declare up to eight locals, and
+  `mut lo, mut hi := 0, items.len` makes them mutable. Assign existing mutable locals with
+  `a, b = b, a` or `a, b = pair()`. All values are evaluated before any local changes.
+  Use `_` to ignore a value. An `or` block after the call exits or gives a value for each name,
+  as in `name, size := parse(text) or { '', 0 }`, and must end the statement.
 - `spawn work(arg)` launches a named V function on a Darwin pthread. The target can take
   immutable parameters and return either no result or one ordinary value. Spawned functions
   cannot be variadic, generic, unsafe or fallible. Call `.wait()` once on a thread handle
@@ -140,10 +145,13 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Unicode `rune` values. String indexing and iteration use bytes. Use `s.bytes()` to copy the
   bytes into a new `[]u8` or `s.runes()` to decode UTF-8 into `[]rune`. Use `rs.string()` to
   encode a rune array and `r.str()` to encode a single rune.
+  Integers support `n.str()` for decimal text, including in braced interpolation.
   Strings and runes support `.to_lower()` and `.to_upper()` using V's single-rune Unicode
   mappings. When needed, the GPU requests `vlib/builtin/rune_map.v` and
   `cmd/tools/vgpu/builtin/case.v` together. These files must be available under the bootstrap
   tool's V repository root or the standalone compiler's working directory.
+  Strings also support `.to_lower_ascii()` and `.to_upper_ascii()`, including in braced
+  interpolation. They change only ASCII letters and need no extra files.
   Invalid UTF-8 consumes one byte per replacement character. Encoding replaces invalid scalars
   and U+0000 with U+FFFD because strings are NUL-terminated.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
@@ -161,24 +169,14 @@ It assumes no optional build defines. Use explicit files for other build selecto
   the 32 MiB input limit. NUL bytes, path interpolation and path escapes are unsupported.
   A string constant can join literal fragments with `+` across lines. The GPU emits one
   string for the whole constant, including when it appears in a braced interpolation.
-  Braced interpolation accepts string constants such as `${module_name.flag}`, local
-  strings and integers (including parameters) and `${err.msg()}`. Local integers use decimal
-  notation. Calls such as `${label()}`, `${os.dir(path)}` and `${format(name, n)}` can pass up to
-  16 arguments by value, including the receiver for a method. Chain fields and non-mutating
-  struct methods as in `${time.now().unix()}` and `${item.stamp.label('id=', suffix)}`.
-  Arguments can be locals, parameters, string literals or same-module string constants
-  defined by a single literal. Each argument must match its declared type. Optional and
-  fallible calls are unsupported. Use `.hex()` on a byte array or a call that returns one,
-  as in `${data.hex()}` or `${encode(text).hex()}`.
-  A `[]string` local, constant or field can use `.join()` with a string argument, as in
-  `${backends.join(', ')}` or `${args.join(separator)}`.
-  A local string can use `.replace()` with the same literal arguments as outside
-  interpolation, for example `${path.replace('\\', '/')}`. Use `${name.len}` for the decimal byte
-  length of a local string or `${items.len}` for the element count of a local array or map.
+  Braced interpolation accepts any supported expression whose value is a string, integer,
+  boolean, rune or error, as in `${n + 1}`, `${names[i]}`, `${wrap([], names.len)}`,
+  `${err.msg()}`, `${parse(text) or { 0 }}` and `${if ok { 'yes' } else { 'no' }}`. Strings nested
+  in an expression can have interpolations of their own. Format specifiers such as `${n:04d}`,
+  calls to generic functions, function literals and values of other types are unsupported.
   `'${module_name}/${name}'` combines the runtime parts in a single allocation. The scanner
   recognizes nested quotes and braces inside interpolation so skipped branches cannot hide
   later declarations.
-  This does not enable arbitrary expressions in emitted interpolations.
   Decimal, octal and hexadecimal integers default to signed 64-bit `int` on Darwin arm64.
   Use underscores between digits in any of these bases, as in `1_000_000`, `0o7_55` or
   `0x7f80_0000`.
@@ -205,20 +203,35 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `#flag -lm` through libSystem.
 - Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
   `if` expressions in assignments, returns and call arguments. Only the selected arm runs.
+  They can chain `else if` arms in any of these places, and after `<<` as in
+  `lines << if dry { 'keep' } else if old { 'drop' } else { 'wipe' }`. An append also takes a
+  `match` value. In call arguments, an `is` condition does not narrow its variable.
   A local declaration such as `value := if ok { i++ args[i] } else { continue }` can use
   statements before the final value and chain `else if` arms. All arms that reach the
   assignment must produce the same type.
   Loops support conditions, integer ranges,
   and array or string iteration with an optional index, including `break` and `continue`.
+  Use `for mut lock in locks.held { lock.release() }` to change the elements of a mutable
+  local array or array field, with an optional index before `mut`. Each iteration reads the
+  array again, so a loop sees elements that its body appends or an array that it assigns.
+  An append moves the array, so change the element before appending to the same array.
+  Use `for { ... }` for an endless loop. A function can end with one that has no `break`.
   Three-clause loops such as `for i := 0; i < args.len; i++ { ... }` declare a mutable
   `int` counter. The final clause can increment or decrement that counter with `++` or `--`.
+- `defer { ... }` runs its block when the surrounding scope ends, including by `return`, `break`,
+  `continue` or a failed call with `!` or `?`. Blocks run in reverse order, after the return value
+  has been evaluated. `exit()` skips them. `defer(fn)`, `$res()` and a `defer` directly in an `if`
+  arm that produces a value are not supported.
 - On a `[]string`, `names.index(name)` returns the first matching position (starting at zero)
   or `-1` if there is no match. Use `rows[i] << item` to append one item to a dynamic array
-  stored in a mutable array. Appending a matching array adds all its elements. The row index
-  is bounds checked.
+  stored in a mutable array, and `locks.names << name` for a mutable array field of a mutable
+  struct. Appending a matching array adds all its elements. The row index is bounds checked.
+  Nested fields as in `a.b.items << item` are unsupported.
 - Split a string with a string delimiter, as in `path.split('|')`. Matches do not overlap.
   Leading, adjacent and trailing delimiters preserve empty fields. An empty delimiter splits
   the input into individual UTF-8 runes and produces an empty array for an empty input.
+  Use `.split_into_lines()` for LF, CRLF or CR line endings. It keeps empty lines but adds
+  no extra line after a final line ending. Empty input gives an empty array.
 - Join a `[]string` with a string separator, as in `roots.join('|')`. Joining an empty array
   produces an empty string. Use `files.sort()` on a mutable `[]string` variable to sort it
   in place in ascending byte order.
@@ -231,23 +244,53 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
   On a `[]u8` array, `.hex()` produces two lowercase hexadecimal digits per byte, including
   `00` for a zero byte.
-  Use `.trim_space()` to remove surrounding ASCII whitespace. The methods `.contains()`,
-  `.all_before()`, `.all_after()` and `.all_after_first()` accept a single ASCII byte as a literal.
-  Concatenate strings with `+`. The `.replace()` method accepts a one- or two-byte ASCII search
-  literal and a single-byte ASCII replacement, as in `name.replace('__', '.')`.
+  Use `.trim(cutset)`, `.trim_left()` or `.trim_right()` to strip any of the given characters,
+  and `.trim_string_left(part)` or `.trim_string_right(part)` to strip one prefix or suffix.
+  A cutset can contain multibyte characters if the string is valid UTF-8.
+  Use `.trim_space()` to remove surrounding ASCII whitespace. Test a `u8` with `.is_space()`,
+  `.is_letter()`, `.is_alnum()`, `.is_capital()`, `.is_digit()`, `.is_hex_digit()`,
+  `.is_oct_digit()` or `.is_bin_digit()`. For strings, `.contains(part)` checks for a substring
+  and `.index(part)` returns its first byte offset as `?int`. An empty substring matches at zero.
+  `.last_index(part)` returns the last byte offset, and the string length for an empty substring.
+  Use `.all_before()`, `.all_after()` or `.all_after_first()` for the first occurrence of a
+  string delimiter, and `.all_before_last()` or `.all_after_last()` for the last occurrence.
+  An empty or absent delimiter leaves the input unchanged.
+  Convert a string with `.int()`, `.i8()`, `.i16()`, `.i32()`, `.i64()`, `.u8()`, `.u16()`,
+  `.u32()` or `.u64()`. Conversions accept `0b`, `0o` and `0x` prefixes and underscores between
+  digits, stop at the first invalid character and saturate at the limits of the type.
+  Without leading digits the result is zero. Signed types also accept a leading `+` or `-`.
+  Concatenate strings with `+`, or append to a mutable local or struct field with `+=`.
+  The `.replace()` method accepts any two strings, as in `path.replace('@vroot', root)`, and
+  replaces non-overlapping matches from left to right.
+  An empty search string leaves the input unchanged. Use `.clone()` to copy a string.
   A constant initializer can append literal suffixes to a local or imported string constant,
   as in `shared_object_cache + '.shared'`. It can also replace bytes before appending
   literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.
 - Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
   `in` and `!in` for arrays of strings, integers or enums.
-  A leading spread such as `[...build_args, '-d', 'v_cached_tool']` copies a dynamic or fixed
-  array into a new dynamic array, followed by any extra elements of the same type.
+  `.first()` and `.last()` return an element and stop the program if the array is empty.
+  Edit a mutable dynamic array with `.insert(i, x)`, `.prepend(x)`, `.delete(i)`, `.pop()`,
+  `.delete_last()` or `.clear()`. It can be a local or a struct field, as in
+  `table.names.delete(0)`. To insert several elements, pass an array of the same type.
+  An index out of range or an empty array stops the program.
+  Like an append, each edit copies the array, so a struct copied earlier keeps its elements.
+  `.reverse()` returns a reversed copy of a dynamic array.
+  A spread such as `['run', ...flags, '-o', out, ...files]` copies the elements of a dynamic or
+  fixed array into a new dynamic array. A literal can have spreads at any position, and every
+  spread array and plain element must have the same element type.
   At the end of a block, `return []` uses the declared dynamic array return type.
+  An empty `[]` takes its type from an assigned variable or field, as in `locks.held = []`.
+  It also takes its type from a parameter, a struct field or the value that an `or`
+  block replaces, as in `manifest.unknown['subdirs'] or { [] }`. In an `if` expression it needs
+  a parameter, field or return type around the whole expression, not just a typed other arm.
   Array predicates such as `args.any(it == '-o')` and `names.all(it.len > 0)` evaluate the
   receiver once and the boolean expression once per element in order. The innermost predicate
   binds `it`. For an empty array, `.any()` returns false and `.all()` returns true.
   Use `names.filter(it.ends_with('.v'))` to keep matching elements in their original order.
   Filtering a dynamic or fixed array returns a new dynamic array, empty if nothing matches.
+  Use `names.map(place(it))` to build a new dynamic array from the value of an expression for
+  each element, including an `if` expression, a call with `!` or `or`, or a nested `.map()`. Pass
+  an expression with `it` rather than a bare function name, as in `names.map(place)`.
   Pass a local dynamic array to a read-only parameter such as `chunks &[][]Item` with
   `process(chunks)` or `process(&chunks)`. A reference points to the array variable, so
   appending to the variable before reading the reference exposes the updated array.
@@ -466,7 +509,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `int` and `u8` fields also accept rune literals directly. A `u8` default must fit in one byte.
   Dynamic array fields accept nonempty array literals such as `line_offsets []i32 = [i32(0)]`.
   Each instance gets its own array.
-  Mutable unsigned integer fields also accept `&=` to clear bits using a mask.
+  Mutable integer fields accept `+=`, `-=`, `++` and `--`. Unsigned ones also accept `&=` to
+  clear bits using a mask.
   Structs support up to 4096 fields. Only the first 64 can be marked `@[required]`.
   Struct literals must supply each required field. In a `.c.v` file,
   record and sum type references, typed pointers and `voidptr` fields can default to `nil`.
@@ -495,6 +539,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   reference. Initializing promoted fields such as `Unknown{reason: 'missing'}` creates a
   fresh payload. Supplying `UnknownDataRef: p` preserves `p` and excludes promoted fields.
   Methods accept value, read-only reference and mutable receivers.
+  A `mut` struct parameter accepts a mutable struct local or a mutable `&Struct` local, as in
+  `mut helper := new_process()` followed by `wait(mut helper)`.
   To call a mutable method on a struct value, declare the variable with `mut`. With a
   reference such as `p := &Item{}`, calling `p.reset()` updates the shared record even if
   the binding is immutable. Other references see the changes, while a value copied with
@@ -550,8 +596,14 @@ It assumes no optional build defines. Use explicit files for other build selecto
   structs or sum types, like `?[]types.Type`, distinguish a present empty array from `none`.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
+  A `return` can pass on the result of a call that has the same `!` or `?` marker, with a value,
+  several values or none, as in `return dir.open(name)`. Inside the returned value this also works
+  at the end of an `or` or `unsafe` block and in the arms of an `if` or `match` with a value.
+  `return text.index(part)` works the same way in a function that returns `?int`.
   A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.
   Its public `.msg()` and `.code()` methods override the empty message and zero code.
+  `err.str()`, `${err}`, `println(err)` and `eprintln(err)` give the message, followed by
+  `; code: N` when the code is positive. An `IError` field set to `none` gives `none`.
   Single values, array indexing and string indexing accept `or` blocks. A block can start with
   `println` or `eprintln` calls, then supply a replacement expression, return from the enclosing
   function or call `exit(code)`. A discarded result needs no replacement value.
@@ -562,6 +614,16 @@ It assumes no optional build defines. Use explicit files for other build selecto
   such as `save() or { if strict { return err } }`. If the condition is false, execution
   resumes after the call unless the block has a final unconditional return, as in
   `save() or { if strict { return err } return }`.
+  Inside a loop, a block can end with `break` or `continue`, as in
+  `end := rest.index(',') or { break }`. It applies to the innermost loop. In the sequence of
+  a `for` statement, it applies to the surrounding loop. Loop conditions and array predicates
+  do not accept these exits.
+  When the call is a whole statement or the whole right side of `:=` or `=` to a local, the block
+  accepts any statement, as in `lines = read() or { n++ if n < 9 { continue } return err }`.
+  If the result is used, the block must end with a value, `return`, `break`, `continue` or `exit`.
+  If it is not, the block can still end with a value of the same type, as in
+  `store.put(n) or { failed << err.msg() true }`, or without one.
+  In other positions, such as call arguments and `return f() or { ... }`, only the forms above work.
   Only the failure path runs the block. Result fallbacks can inspect `err`, for example
   `read() or { eprintln(err.msg()) return err }` in a function returning a result.
   Use `if value := call() { ... }` to bind an option or result on success.
@@ -569,7 +631,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   and locals support `?IError(none)` or `?Item(none)`, comparison with `none`, guards
   and `or` fallbacks.
 - `println` writes to standard output and `eprintln` to standard error. Both accept integers,
-  floats, booleans and strings. Float formatting uses Darwin's printf family and can differ
+  floats, booleans, strings and errors. Float formatting uses Darwin's printf family and can differ
   from the standard compiler in precision and exponent notation. `exit(code)` terminates
   the program with an `int` status code.
 - Simple imports such as `import lib.maths` with calls to public functions like

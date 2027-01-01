@@ -9,6 +9,7 @@ import v.util.vtest
 struct Context {
 mut:
 	verbose     bool
+	dry_run     bool
 	fail_fast   bool
 	run_only    []string
 	target_arch string = pref.host_arch()
@@ -24,6 +25,9 @@ fn main() {
 	args_before := cmdline.options_before(args_to_executable, ['test'])
 	mut args_after := cmdline.options_after(args_to_executable, ['test'])
 	mut ctx := Context{}
+	// These come first: no other option may be taken out from behind a `--changed-path`.
+	changed_paths := extract_flag_repeated('--changed-path', mut args_after)
+	ctx.dry_run = extract_flag_bool('--dry-run', mut args_after, false)
 	ctx.fail_fast = extract_flag_bool('-fail-fast', mut args_after, testing.fail_fast)
 	ctx.verbose = extract_flag_bool('-v', mut args_after, false)
 	ctx.run_only = extract_flag_string_array('-run-only', mut args_after, testing.test_only_fn)
@@ -71,10 +75,11 @@ fn main() {
 	session_vargs := vtest.session_flags(session_args)
 	os.setenv('VTEST_VFLAGS', session_vargs, true)
 	// Only this session writes the list; a `v test` that a test runs must not.
-	failed_list := os.getenv('VTEST_FAILED_LIST')
+	// A dry run leaves the list of the last real run alone.
+	failed_list := if ctx.dry_run { '' } else { os.getenv('VTEST_FAILED_LIST') }
 	os.unsetenv('VTEST_FAILED_LIST')
 
-	mut ts := testing.new_test_session(session_vargs, true)
+	mut ts := testing.new_test_session(session_vargs, true, dry_run: ctx.dry_run)
 	ts.exec_mode = .compile_and_run
 	ts.fail_fast = ctx.fail_fast
 	if timeout_text != '' {
@@ -109,7 +114,9 @@ fn main() {
 			}
 		} else {
 			eprintln('\nUnrecognized test file `${targ}`.\n `v test` can only be used with folders and/or _test.v files.\n')
-			show_usage()
+			if !ctx.dry_run {
+				show_usage()
+			}
 			ts.discard()
 			exit(1)
 		}
@@ -117,25 +124,36 @@ fn main() {
 	// Overlapping arguments (`v test dir dir/sub`) name a file more than once. Run it once:
 	// a batch with the same file twice does not even compile.
 	ts.files = unique_test_files(ts.files)
+	select_changed := changed || changed_paths.len > 0
+	mut changed_files := []string{}
+	if select_changed {
+		if changed {
+			changed_files = testing.changed_files(changed_base) or {
+				eprintln('--changed: ${err}')
+				ts.discard()
+				exit(1)
+			}
+		}
+		changed_files << expand_changed_paths(changed_paths)
+		if changed_files.len == 0 {
+			if changed_paths.len == 0 {
+				eprintln('No files changed; nothing to test.')
+			} else {
+				eprintln('No changed V source files; nothing to test.')
+			}
+			ts.discard()
+			return
+		}
+	}
 	vexe := ts.vexe
 	mut batch_cones := map[string][]string{}
-	if fast_cones && (changed || cache_enabled) && ts.files.len > 1 {
+	if fast_cones && (select_changed || cache_enabled) && ts.files.len > 1 {
 		batch_cones = testing.batch_dependency_files(vexe, session_args, ts.files) or {
 			eprintln('--fast-cones: ${err}; falling back to exact cones')
 			map[string][]string{}
 		}
 	}
-	if changed {
-		changed_files := testing.changed_files(changed_base) or {
-			eprintln('--changed: ${err}')
-			ts.discard()
-			exit(1)
-		}
-		if changed_files.len == 0 {
-			eprintln('No files changed; nothing to test.')
-			ts.discard()
-			return
-		}
+	if select_changed {
 		ts.files = testing.filter_changed_files_with(ts.files, changed_files,
 			fn [vexe, session_args, batch_cones] (file string) ![]string {
 				return cone_lookup(vexe, session_args, batch_cones, file)
@@ -157,7 +175,10 @@ fn main() {
 		} else {
 			os.join_path(os.cache_dir(), 'v', 'test-verdicts')
 		}
-		verdict_cache = testing.new_verdict_cache(dir, cache_refresh)
+		verdict_cache = testing.VerdictCache{
+			...testing.new_verdict_cache(dir, cache_refresh)
+			read_only: ctx.dry_run
+		}
 		verdict_ctx = testing.new_verdict_context(ts.vexe, session_args)
 		mut selected := []string{}
 		mut cached := 0
@@ -184,13 +205,21 @@ fn main() {
 		}
 		ts.files = selected
 		if cached > 0 {
-			println('cache: ${cached} test file(s) passed from cache')
+			testing.print_note('cache: ${cached} test file(s) passed from cache', ctx.dry_run)
 		}
 		if ts.files.len == 0 {
 			ts.write_failed_files_list(failed_list)
 			ts.discard()
 			return
 		}
+	}
+	if ctx.dry_run {
+		// One path per line, and nothing else on stdout.
+		for file in ts.files_to_run() {
+			println(file)
+		}
+		ts.discard()
+		return
 	}
 	ts.session_start('Testing...')
 	ts.test()
@@ -304,7 +333,9 @@ fn show_usage() {
 	println('   v test -timeout 60 folder/ : kill a test that runs longer than 60 seconds, and report it as failed')
 	println('      (the default is ${testing.default_test_timeout_s} seconds; `0` means no limit; VTEST_TIMEOUT sets it too).')
 	println('   v test --changed[=base] folder/ : run only the tests affected by files changed since base (default HEAD).')
-	println('   v test --fast-cones --changed folder/ : get the dependency cones for --changed or --cache from one compiler process.')
+	println('   v test --changed-path PATH folder/ : select tests affected by PATH (repeatable; works without Git).')
+	println('   v test --dry-run folder/ : print the selected test files without compiling or running them.')
+	println('   v test --fast-cones --changed folder/ : get the dependency cones for --changed, --changed-path or --cache from one compiler process.')
 	println('   v test --cache[=dir] folder/ : reuse passing verdicts keyed by the full dependency cone.')
 	println('   v test -seed 42 folder/ : run seeded/randomized tests with seed 42; `random` or 0 draws one')
 	println('      (VTEST_SEED sets it too; a failure prints the seed to repeat it).')
@@ -437,7 +468,8 @@ fn (ctx &Context) should_test_when_it_contains_matching_fns(path string, _backen
 				}
 				if tname.match_glob(pat) {
 					if ctx.verbose {
-						println('> compiling path: ${path}, since test fn `${tname}` matches glob pattern `${pat}`')
+						testing.print_note('> compiling path: ${path}, since test fn `${tname}` matches glob pattern `${pat}`',
+							ctx.dry_run)
 					}
 					return .test
 				}
@@ -470,6 +502,67 @@ fn extract_flag_string_array(flag_name string, mut after []string, flag_default 
 		after.delete(found)
 	}
 	return res
+}
+
+// extract_flag_repeated removes every `--flag VALUE` or `--flag=VALUE` pair
+// from `after` and returns the values in order. Unlike extract_flag_string_array
+// it does not split on commas, so file paths are preserved verbatim. An empty value is an
+// error, and so is a separate one that looks like an option; `--flag=-x` passes such a value.
+fn extract_flag_repeated(flag_name string, mut after []string) []string {
+	mut res := []string{}
+	mut i := 0
+	for i < after.len {
+		arg := after[i]
+		if arg == flag_name {
+			value := after[i + 1] or { '' }
+			if value == '' || value.starts_with('-') {
+				exit_without_flag_value(flag_name)
+			}
+			res << value
+			after.delete_many(i, 2)
+			continue
+		}
+		if arg.starts_with('${flag_name}=') {
+			value := arg.all_after('=')
+			if value == '' {
+				exit_without_flag_value(flag_name)
+			}
+			res << value
+			after.delete(i)
+			continue
+		}
+		i++
+	}
+	return res
+}
+
+@[noreturn]
+fn exit_without_flag_value(flag_name string) {
+	eprintln('`${flag_name}` requires a value')
+	exit(2)
+}
+
+// expand_changed_paths turns explicit `--changed-path` arguments into V source
+// paths, expanding directories so a changed module directory selects its tests.
+// It notes the arguments that cannot select a test, since only V sources are followed.
+fn expand_changed_paths(paths []string) []string {
+	mut out := []string{}
+	for path in paths {
+		if os.is_dir(path) {
+			mut sources := os.walk_ext(path, '.v')
+			sources << os.walk_ext(path, '.vsh')
+			if sources.len == 0 {
+				eprintln('--changed-path: the directory `${path}` has no V source files.')
+			}
+			out << sources
+		} else {
+			if os.exists(path) && os.file_ext(path) !in ['.v', '.vsh'] {
+				eprintln('--changed-path: `${path}` is not a V source file; no test is selected by it.')
+			}
+			out << path
+		}
+	}
+	return out
 }
 
 // extract_flag_optional_value removes `flag` or `flag=value` from `after`,

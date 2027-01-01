@@ -18,7 +18,8 @@ fn testsuite_begin() {
 	os.mkdir_all(selection_root)!
 	// Isolate discovery from the outer runner's filters, without discarding the
 	// C compiler or libc requested by VFLAGS in the CI lane.
-	for name in ['VTEST_ONLY', 'VTEST_ONLY_FN', 'VTEST_RUNNER', 'VTEST_RESUME_DIR', 'VTEST_LIST_UNITS'] {
+	for name in ['VTEST_ONLY', 'VTEST_ONLY_FN', 'VTEST_RUNNER', 'VTEST_RESUME_DIR', 'VTEST_LIST_UNITS',
+		'VTEST_FAILED_LIST', 'VTEST_KEEP_SESSION'] {
 		os.unsetenv(name)
 	}
 	os.setenv('VEXE', @VEXE, true)
@@ -255,6 +256,172 @@ fn test_changed_runs_only_affected_tests() {
 	assert_selection_summary(result, 0, '1 passed, 1 total')
 }
 
+// `--changed-path` selects affected tests without needing a Git checkout.
+fn test_changed_path_selects_without_git() {
+	root := os.join_path(os.vtmp_dir(), 'vtest.changed_path.${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(os.join_path(root, 'lib'))!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'v.mod'), "name: 'explicit'\nversion: '0.1.0'\n")!
+	lib := os.join_path(root, 'lib', 'lib.v')
+	os.write_file(lib, 'module lib\n\npub fn value() int { return 1 }\n')!
+	passing := "import os\nimport lib\nfn test_selected() { assert lib.value() == 1; os.write_file(@FILE + '.executed', 'passed')! }\n"
+	other := "import os\nfn test_other() { os.write_file(@FILE + '.executed', 'passed')! }\n"
+	os.write_file(os.join_path(root, 'a_test.v'), passing)!
+	os.write_file(os.join_path(root, 'b_test.v'), other)!
+	result := run_selection(['test', '--changed-path', lib, root])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('1 passed, 1 total'), result.output
+	assert os.is_file(os.join_path(root, 'a_test.v.executed')), result.output
+	assert !os.is_file(os.join_path(root, 'b_test.v.executed')), result.output
+}
+
+// `--dry-run` lists the selected tests without compiling or executing them.
+fn test_dry_run_lists_selection_without_running() {
+	os.chdir(selection_root)!
+	result := run_selection(['test', '--dry-run', 'explicit/multiwindow_fail_test.v'])
+	assert result.exit_code == 0, result.output
+	assert result.output.replace('\\', '/').contains('explicit/multiwindow_fail_test.v'), result.output
+	assert !result.output.contains(selection_failure_marker), result.output
+	assert os.walk_ext(selection_root, '.executed').len == 0, result.output
+}
+
+// run_dry_selection runs `v test --dry-run` and returns the lines of its stdout, and its stderr.
+fn run_dry_selection(args []string) ([]string, string) {
+	mut all_args := ['-gc', 'none', 'test', '--dry-run']
+	all_args << args
+	mut process := os.new_process(selection_tool)
+	defer { process.close() }
+	process.set_args(all_args)
+	process.set_redirect_stdio()
+	process.run()
+	process.wait()
+	stdout := process.stdout_slurp()
+	stderr := process.stderr_slurp()
+	assert process.code == 0, '${stdout}\n${stderr}'
+	return stdout.replace('\\', '/').split_into_lines(), stderr
+}
+
+// A file that a real run reports as skipped is not in the list.
+fn test_dry_run_skips_incompatible_files() {
+	os.chdir(selection_root)!
+	paths, _ := run_dry_selection(['incompatible', 'constraints/multiwindow_test.v', 'ordinary'])
+	assert paths == ['ordinary/pass_test.v']
+	skipped := run_selection(['test', 'incompatible', 'constraints/multiwindow_test.v'])
+	assert_selection_summary(skipped, 0, '5 skipped, 5 total')
+}
+
+fn test_dry_run_leaves_out_tests_that_a_resume_skips() {
+	os.chdir(selection_root)!
+	resume_dir := os.join_path(selection_root, 'progress')
+	os.setenv('VTEST_RESUME_DIR', resume_dir, true)
+	defer { os.unsetenv('VTEST_RESUME_DIR') }
+	args := ['explicit/multiwindow_fail_test.v', 'ordinary/pass_test.v']
+	all, _ := run_dry_selection(args)
+	assert all == args
+	assert !os.exists(resume_dir)
+	mut real_args := ['test']
+	real_args << args
+	assert_selection_summary(run_selection(real_args), 1, '1 failed, 1 passed, 2 total')
+	pending, _ := run_dry_selection(args)
+	assert pending == ['explicit/multiwindow_fail_test.v']
+}
+
+// A dry run neither removes verdicts nor touches the list of failed files, and only the
+// selected paths are on its stdout.
+fn test_dry_run_with_cache_changes_nothing() {
+	os.chdir(selection_root)!
+	cache_dir := os.join_path(selection_root, 'dry verdicts')
+	failed_list := os.join_path(selection_root, 'failed.txt')
+	cached := run_selection(['test', '--cache=${cache_dir}', 'ordinary/pass_test.v'])
+	assert_selection_summary(cached, 0, '1 passed, 1 total')
+	verdicts := os.walk_ext(cache_dir, '.verdict')
+	assert verdicts.len == 1
+	os.write_file(failed_list, 'earlier_test.v\n')!
+	os.setenv('VTEST_FAILED_LIST', failed_list, true)
+	defer { os.unsetenv('VTEST_FAILED_LIST') }
+
+	refreshed, _ := run_dry_selection(['--cache=${cache_dir}', '--cache-refresh', 'ordinary/pass_test.v'])
+	assert refreshed == ['ordinary/pass_test.v']
+	assert os.walk_ext(cache_dir, '.verdict') == verdicts
+
+	hit, notes := run_dry_selection(['--cache=${cache_dir}', 'ordinary/pass_test.v'])
+	assert hit == []
+	assert notes.contains('cache: 1 test file(s) passed from cache'), notes
+	assert os.read_file(failed_list)! == 'earlier_test.v\n'
+}
+
+fn test_dry_run_prints_only_paths_to_stdout() {
+	os.chdir(selection_root)!
+	os.setenv('VTEST_KEEP_SESSION', '1', true)
+	defer { os.unsetenv('VTEST_KEEP_SESSION') }
+	paths, notes := run_dry_selection(['-v', '-run-only', 'test_selected', 'ordinary'])
+	assert paths == ['ordinary/pass_test.v']
+	assert notes.contains('> compiling path: '), notes
+	assert notes.contains('> vtmp_dir: '), notes
+}
+
+fn test_changed_path_requires_a_value() {
+	os.chdir(selection_root)!
+	for args in [['--changed-path='], ['--changed-path', ''], ['--changed-path', '--dry-run'],
+		['--changed-path', '-v'], ['ordinary', '--changed-path']] {
+		mut all_args := ['test']
+		all_args << args
+		if args[0] != 'ordinary' {
+			all_args << 'ordinary'
+		}
+		result := run_selection(all_args)
+		assert result.exit_code == 2, '${args}: ${result.output}'
+		assert result.output.contains('`--changed-path` requires a value'), result.output
+		assert os.walk_ext(selection_root, '.executed').len == 0, result.output
+	}
+	// The `=` form can name a file that looks like an option.
+	paths, _ := run_dry_selection(['--changed-path=-x/deleted.v', 'ordinary'])
+	assert paths == []
+}
+
+fn test_changed_path_explains_paths_without_v_sources() {
+	os.chdir(selection_root)!
+	write_selection_fixture('assets/page.html', '<p></p>\n')
+	from_dir, dir_notes := run_dry_selection(['--changed-path', 'assets', 'ordinary'])
+	assert from_dir == []
+	assert dir_notes.contains('the directory `assets` has no V source files'), dir_notes
+	assert !dir_notes.contains('No files changed'), dir_notes
+	from_file, file_notes := run_dry_selection(['--changed-path', 'assets/page.html', 'ordinary'])
+	assert from_file == []
+	assert file_notes.contains('`assets/page.html` is not a V source file'), file_notes
+}
+
+// The compiler prints resolved paths, so both the changed paths and the tests can be named
+// through a link, also when the changed file is deleted.
+fn test_changed_path_follows_symlinks() {
+	$if windows {
+		return
+	}
+	os.chdir(selection_root)!
+	write_selection_fixture('linked/project/v.mod', "Module { name: 'linked' }\n")
+	write_selection_fixture('linked/project/lib/lib.v',
+		'module lib\n\npub fn value() int { return 1 }\n')
+	write_selection_fixture('linked/project/a_test.v',
+		'import lib\n\nfn test_lib() { assert lib.value() == 1 }\n')
+	write_selection_fixture('linked/project/b_test.v', 'fn test_other() { assert true }\n')
+	os.symlink('project', 'linked/link')!
+	for folder in ['linked/project', 'linked/link'] {
+		for changed in ['linked/project', 'linked/link'] {
+			for name in ['lib/lib.v', 'lib', 'lib/deleted.v'] {
+				for path in ['${changed}/${name}', os.join_path(selection_root, changed, name)] {
+					paths, notes := run_dry_selection(['--changed-path', path, folder])
+					assert paths == ['${folder}/a_test.v'], '${path}: ${notes}'
+				}
+			}
+			own, notes := run_dry_selection(['--changed-path', '${changed}/b_test.v', folder])
+			assert own == ['${folder}/b_test.v'], notes
+		}
+	}
+}
+
 const cone_batch_stub_source = 'module main\nimport os\nfn main() {\n' +
 	'\targs := os.args[1..]\n' +
 	'\tif args.len > 0 && args[0] == "-print-v-files-manifest" {\n' +
@@ -273,18 +440,38 @@ const cone_batch_stub_source = 'module main\nimport os\nfn main() {\n' +
 	'\tif res.output != "" { print(res.output) }\n' +
 	'\texit(res.exit_code)\n}\n'
 
+// start_cone_log makes the runner use a compiler that notes each question for cones.
+fn start_cone_log() ! {
+	stub := os.join_path(selection_root, 'cone_batch_stub.exe')
+	if !os.is_file(stub) {
+		stub_src := os.join_path(selection_root, 'cone_batch_stub.v')
+		os.write_file(stub_src, cone_batch_stub_source)!
+		build := cmdexec.run_with_timeout(@VEXE, ['-cc', 'tcc', '-o', stub, stub_src], 180_000)
+		assert build.exit_code == 0, build.output
+		write_selection_fixture('cmd/tools/testing/output_normal.v', 'module testing\n')
+	}
+	os.setenv('VEXE', stub, true)
+	os.setenv('VTEST_CONE_LOG', os.join_path(selection_root, 'cone_batch_calls.log'), true)
+	os.setenv('VTEST_REAL_VEXE', @VEXE, true)
+}
+
+fn stop_cone_log() {
+	os.setenv('VEXE', @VEXE, true)
+	os.unsetenv('VTEST_CONE_LOG')
+	os.unsetenv('VTEST_REAL_VEXE')
+}
+
+// take_cone_calls returns the questions for cones since the last call, and forgets them.
+fn take_cone_calls() []string {
+	log := os.join_path(selection_root, 'cone_batch_calls.log')
+	calls := os.read_file(log) or { return [] }
+	os.rm(log) or { panic(err) }
+	return calls.split_into_lines().filter(it != '')
+}
+
 // `--fast-cones` asks for all cones in one compiler invocation.
 fn test_fast_cones_uses_one_manifest_call() {
 	os.chdir(selection_root)!
-	ext := $if windows { '.exe' } $else { '' }
-	stub := os.join_path(selection_root, 'cone_batch_stub' + ext)
-	stub_src := os.join_path(selection_root, 'cone_batch_stub.v')
-	os.write_file(stub_src, cone_batch_stub_source)!
-	build := cmdexec.run_with_timeout(@VEXE, ['-cc', 'tcc', '-o', stub, stub_src], 180_000)
-	assert build.exit_code == 0, build.output
-	runner_file := os.join_path(selection_root, 'cmd/tools/testing/output_normal.v')
-	os.mkdir_all(os.dir(runner_file))!
-	os.write_file(runner_file, 'module testing\n')!
 	write_selection_fixture('fastcone/lib/lib.v', 'module lib\n\npub fn value() int { return 1 }\n')
 	write_selection_fixture('fastcone/a_test.v',
 		'import lib\n\nfn test_a() { assert lib.value() == 1 }\n')
@@ -292,25 +479,88 @@ fn test_fast_cones_uses_one_manifest_call() {
 	// The batch has no cone for this one, which must cost one exact call and no more.
 	write_selection_fixture('fastcone/c_test.v',
 		'\$if never_defined ? {\n\timport no_such_module\n}\n\nfn test_c() { assert true }\n')
-	log := os.join_path(selection_root, 'cone_batch_calls.log')
-	os.rm(log) or {}
-	saved_vexe := os.getenv('VEXE')
-	saved_log := os.getenv_opt('VTEST_CONE_LOG') or { '' }
-	saved_real := os.getenv_opt('VTEST_REAL_VEXE') or { '' }
-	defer {
-		os.setenv('VEXE', saved_vexe, true)
-		os.setenv('VTEST_CONE_LOG', saved_log, true)
-		os.setenv('VTEST_REAL_VEXE', saved_real, true)
-	}
-	os.setenv('VEXE', stub, true)
-	os.setenv('VTEST_CONE_LOG', log, true)
-	os.setenv('VTEST_REAL_VEXE', @VEXE, true)
+	start_cone_log()!
+	defer { stop_cone_log() }
 	cache_dir := os.join_path(selection_root, 'fastcone verdicts')
 	result := run_selection(['test', '--fast-cones', '--cache=${cache_dir}', 'fastcone'])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('3 passed, 3 total'), result.output
-	calls := os.read_file(log) or { panic(err) }.split_into_lines().filter(it != '')
+	calls := take_cone_calls()
 	assert calls == ['manifest', 'exact'], calls.str()
+}
+
+// The batch serves `--changed-path` with and without links in the paths, like the exact cones.
+fn test_fast_cones_serve_changed_path() {
+	os.chdir(selection_root)!
+	write_cone_project('conepath/project')
+	mut names := ['conepath/project']
+	$if !windows {
+		os.symlink('project', 'conepath/link')!
+		names << 'conepath/link'
+	}
+	start_cone_log()!
+	defer { stop_cone_log() }
+	for folder in names {
+		for changed in names {
+			for name, test in {
+				'deep/deep.v':    'indirect_test.v'
+				'deep':           'indirect_test.v'
+				'deep/deleted.v': 'indirect_test.v'
+				'own/own.v':      'own/own_test.v'
+				'alone_test.v':   'alone_test.v'
+			} {
+				args := ['--changed-path', '${changed}/${name}', folder]
+				exact, exact_notes := run_dry_selection(args)
+				assert exact == ['${folder}/${test}'], '${args}: ${exact_notes}'
+				assert 'manifest' !in take_cone_calls()
+				batch, notes := run_dry_selection(['--fast-cones', ...args])
+				assert batch == exact, '${args}: ${notes}'
+				calls := take_cone_calls()
+				assert calls == ['manifest'], '${args}: ${calls}'
+			}
+		}
+	}
+	// Without a changed file there is no cone to ask for.
+	write_selection_fixture('conepath/assets/page.html', '<p></p>\n')
+	paths, _ := run_dry_selection(['--fast-cones', '--changed-path', 'conepath/assets', names[0]])
+	assert paths == []
+	assert take_cone_calls() == []
+}
+
+// The notes about a batch without answers go to stderr, and nothing stays behind.
+fn test_fast_cones_dry_run_prints_only_paths_and_changes_nothing() {
+	os.chdir(selection_root)!
+	write_cone_project('conedry')
+	cache_dir := os.join_path(selection_root, 'dry cone verdicts')
+	args := ['--fast-cones', '--cache=${cache_dir}', '--changed-path', 'conedry/deep/deep.v', 'conedry']
+	old_vtmp := os.getenv('VTMP')
+	old_vflags := os.getenv_opt('VFLAGS')
+	vtmp := os.join_path(selection_root, 'dry vtmp')
+	os.mkdir_all(vtmp)!
+	os.setenv('VTMP', vtmp, true)
+	defer {
+		os.setenv('VTMP', old_vtmp, true)
+		if old_vtmp == '' {
+			os.unsetenv('VTMP')
+		}
+		if value := old_vflags {
+			os.setenv('VFLAGS', value, true)
+		} else {
+			os.unsetenv('VFLAGS')
+		}
+	}
+	paths, notes := run_dry_selection(args)
+	assert paths == ['conedry/indirect_test.v']
+	assert !notes.contains('--fast-cones:'), notes
+	// The batch refuses call tracing, so every cone is an exact one.
+	os.setenv('VFLAGS', '${old_vflags or { '' }} -trace-calls'.trim_space(), true)
+	refused, reason := run_dry_selection(args)
+	assert refused == paths
+	assert reason.contains('--fast-cones:'), reason
+	assert reason.contains('falling back to exact cones'), reason
+	assert !os.exists(cache_dir)
+	left := os.walk_ext(vtmp, '.txt').filter(os.file_name(it).starts_with('vtest_cones'))
+	assert left == []
 }
 
 // write_cone_project writes three tests: one that reaches `deep` through another module, one

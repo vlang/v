@@ -289,9 +289,6 @@ fn tool_affected(ws &Workspace, arguments string) string {
 			return error_json('`${args.text('path', '')}` is not a file or directory')
 		}
 	} else {
-		if !is_git_repo(ws) {
-			return error_json('`${ws.relative(ws.project_root)}` is not a git checkout: pass `path` explicitly')
-		}
 		changed = affected_changed_files(ws, base) or { return error_json(err.msg()) }
 		for f in changed {
 			seed[os.dir(f)] = true
@@ -321,35 +318,44 @@ fn tool_affected(ws &Workspace, arguments string) string {
 	return w.str()
 }
 
-// is_git_repo reports whether the project root is inside a git worktree.
-fn is_git_repo(ws &Workspace) bool {
-	res := os.exec(['git', '-C', ws.project_root, 'rev-parse', '--is-inside-work-tree'])
-	return res.exit_code == 0
-}
-
 fn affected_changed_files(ws &Workspace, base string) ![]string {
+	cdup := os.exec(['git', '-C', ws.project_root, 'rev-parse', '--show-cdup'])
+	if cdup.exit_code != 0 {
+		return error('`${ws.relative(ws.project_root)}` is not a git checkout: pass `path` explicitly')
+	}
+	// `--show-cdup` prints only `../` steps, or an empty line at the repository root.
+	// Unlike an absolute path, they cannot be confused with the Git warnings that
+	// `os.exec` merges into the output.
+	up := cdup.output.split_into_lines().filter(it != '' && it.replace('../', '') == '')
+	repo_root := if up.len > 0 {
+		os.real_path(os.join_path_single(ws.project_root, up[0]))
+	} else {
+		ws.project_root
+	}
 	// `status --porcelain` covers staged, unstaged and untracked files at once,
 	// which is what `diff --name-only` misses. A non-default base still goes
 	// through `diff`, which only sees tracked files.
 	// `--untracked-files=all` lists every untracked file: without it Git
 	// collapses a new directory to a single `?? fresh/` entry, which the
 	// file filter below would discard.
+	// Scope both commands to the project while keeping paths relative to the repo root.
 	res := if base == 'HEAD' {
-		os.exec(['git', '-C', ws.project_root, 'status', '--porcelain', '--untracked-files=all'])
+		os.exec(['git', '-C', ws.project_root, 'status', '--porcelain', '--untracked-files=all',
+			'--', '.'])
 	} else {
-		os.exec(['git', '-C', ws.project_root, 'diff', '--name-only', '--end-of-options', base,
-			'--'])
+		os.exec(['git', '-C', ws.project_root, 'diff', '--name-only', '--no-relative',
+			'--end-of-options', base, '--', '.'])
 	}
 	if res.exit_code != 0 {
 		return error('Could not determine changes for `${base}`: ${res.output.trim_space()}')
 	}
 	mut out := []string{}
 	for line in res.output.split_into_lines() {
-		p := if base == 'HEAD' { changed_path_from_status(line) } else { line.trim_space() }
+		p := if base == 'HEAD' { changed_path_from_status(line) } else { unquote_git_path(line) }
 		if p == '' {
 			continue
 		}
-		full := os.join_path_single(ws.project_root, p)
+		full := os.join_path_single(repo_root, p)
 		if os.is_file(full) {
 			if full.ends_with('.v') || full.ends_with('.vsh') {
 				out << os.real_path(full)
