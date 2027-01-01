@@ -66,9 +66,19 @@ whose cone cannot be computed is kept, never silently skipped.
 
 `v test --changed-path PATH folder` selects the tests affected by an explicit
 file or directory instead of a Git diff, so it works outside Git checkouts. The
-flag is repeatable and can be combined with `--changed`. `v test --dry-run`
-prints the selected test files, one path per line, without compiling or running
-them; it respects `--changed`, `--changed-path`, `VTEST_ONLY` and `--cache`.
+flag is repeatable and can be combined with `--changed`. A path that does not
+exist counts as a deleted file.
+
+`--changed` and `--changed-path` follow only the V sources that the compiler
+parses. A change to another input, such as a template, an embedded file or a C
+header, selects no test.
+
+`v test --dry-run` prints the test files that would run, one path per line,
+without compiling or running them. It respects `--changed`, `--changed-path`,
+`--cache`, `VTEST_ONLY` and `VTEST_RESUME_DIR`, and leaves out the files that
+the run would skip for their OS suffix or `// vtest build:` line. Only the paths
+go to stdout; notes go to stderr. Stored verdicts and the `VTEST_FAILED_LIST`
+file are not changed.
 
 `v test --cache[=dir] folder` reuses a passing verdict for the same compiler,
 flags, test and imported V sources. `--cache-refresh` discards the matching

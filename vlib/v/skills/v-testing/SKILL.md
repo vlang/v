@@ -197,9 +197,14 @@ It runs the compiler named by `VEXE` when that is set, and `v` from `PATH` other
 
 Outside a Git checkout, pass `--changed-path PATH` (repeatable) to name the
 files or directories that changed; `--changed-path` can also be combined with
-`--changed`. Add `--dry-run` to print the selected test files, one path per
-line, without compiling or running them. It respects `--changed`,
-`--changed-path`, `VTEST_ONLY` and `--cache`.
+`--changed`. Both follow only the V sources that the compiler parses: a change to
+a template, an embedded file or a C header selects no test, so name the tests
+that use it yourself.
+
+Add `--dry-run` to print the test files that would run, one path per line,
+without compiling or running them. It respects `--changed`, `--changed-path`,
+`--cache`, `VTEST_ONLY` and `VTEST_RESUME_DIR`, and leaves out the files that the
+run would skip for their OS suffix or `// vtest build:` line. Notes go to stderr.
 
 See `references/TROUBLESHOOTING.md` for other causes of tests not running.
 

@@ -9,6 +9,22 @@ fn path_key(path string) string {
 	return if os.user_os() == 'windows' { normalized.to_lower() } else { normalized }
 }
 
+// resolved_path_key is path_key of the file that `path` names after following symbolic links,
+// as in the paths that the compiler prints. A missing file, such as a deleted source, is named
+// through its nearest existing parent directory.
+fn resolved_path_key(path string) string {
+	full := if os.is_abs_path(path) { path } else { os.getwd() + os.path_separator + path }
+	mut existing := full
+	for !os.exists(existing) {
+		parent := os.dir(existing)
+		if parent == existing || parent == '.' {
+			return path_key(path)
+		}
+		existing = parent
+	}
+	return path_key(os.real_path(existing) + os.path_separator + full[existing.len..])
+}
+
 // unique_paths keeps the first spelling of each path, comparing path keys.
 fn unique_paths(paths []string) []string {
 	mut seen := map[string]bool{}
@@ -98,18 +114,21 @@ pub fn filter_changed_files_with(files []string, changed []string, cone fn (stri
 	mut changed_keys := map[string]bool{}
 	mut removed_dirs := map[string]bool{}
 	for path in changed {
-		key := path_key(path)
-		changed_keys[key] = true
+		changed_keys[resolved_path_key(path)] = true
 		// Deleted sources no longer appear in the current dependency list.
 		// Keep tests in, or importing, the affected module directory.
 		if !os.exists(path) {
-			removed_dirs[os.dir(key)] = true
+			removed_dirs[resolved_path_key(os.dir(path.trim_right('/' + os.path_separator)))] = true
 		}
+	}
+	// A source that is itself a link belongs to the directory of the link.
+	is_affected := fn [changed_keys, removed_dirs] (path string) bool {
+		return changed_keys[resolved_path_key(path)]
+			|| (removed_dirs.len > 0 && removed_dirs[resolved_path_key(os.dir(path))])
 	}
 	mut selected := []string{}
 	for file in files {
-		key := path_key(file)
-		if changed_keys[key] || removed_dirs[os.dir(key)] {
+		if is_affected(file) {
 			selected << file
 			continue
 		}
@@ -117,15 +136,7 @@ pub fn filter_changed_files_with(files []string, changed []string, cone fn (stri
 			selected << file
 			continue
 		}
-		mut affected := false
-		for dep in deps {
-			dep_key := path_key(dep)
-			if changed_keys[dep_key] || removed_dirs[os.dir(dep_key)] {
-				affected = true
-				break
-			}
-		}
-		if affected {
+		if deps.any(is_affected(it)) {
 			selected << file
 		}
 	}
