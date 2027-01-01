@@ -6726,6 +6726,11 @@ fn comptime_cond_quoted_string(value string) string {
 	return out.str()
 }
 
+// comptime_cond_operators_after_bracket are the operators that a space separates from
+// a `]` before them in the text of a `$if` condition.
+const comptime_cond_operators_after_bracket = ['||', '==', '!=', '<', '>', '<=', '>=', 'is', '!is',
+	'in', '!in']
+
 fn comptime_cond_needs_space(prev string, cur string) bool {
 	if prev == 'is' || prev == '!is' {
 		return true
@@ -6736,7 +6741,11 @@ fn comptime_cond_needs_space(prev string, cur string) bool {
 	if cur == '?' || cur == ']' || cur == '[' || cur == '.' || cur == '..' || cur == ',' {
 		return false
 	}
-	if prev == '\$' || prev == '[' || prev == ']' || prev == '.' || prev == '..' {
+	if prev == ']' {
+		// `name[0..1] == 'i'`: the evaluators look for the operator with its spaces.
+		return cur in comptime_cond_operators_after_bracket
+	}
+	if prev == '\$' || prev == '[' || prev == '.' || prev == '..' {
 		return false
 	}
 	return true
@@ -6758,7 +6767,7 @@ fn comptime_cond_fmt_needs_space(prev string, cur string, default_space bool, cu
 		if cur == '&&' {
 			return !cur_starts_type
 		}
-		return cur in ['||', '==', '!=', '<', '>', '<=', '>=', 'is', '!is', 'in', '!in']
+		return cur in comptime_cond_operators_after_bracket
 	}
 	return default_space
 }

@@ -383,3 +383,28 @@ fn test_field_name() {
 	}
 	assert out.len == 1
 }
+
+struct SlicedNames {
+	id   int
+	name string
+}
+
+// A slice can stand on the left side of an operator.
+fn test_for_if_sliced_field_name() {
+	mut result := []string{}
+	$for field in SlicedNames.fields {
+		$if field.name[0..1] == 'i' {
+			result << '${field.name} =='
+		}
+		$if field.name[0..1] != 'i' {
+			result << '${field.name} !='
+		}
+		$if field.name[..2] in ['id', 'xy'] {
+			result << '${field.name} in'
+		}
+		$if field.name[0..1] == 'n' && field.name.len == 4 {
+			result << '${field.name} &&'
+		}
+	}
+	assert result == ['id ==', 'id in', 'name !=', 'name &&']
+}
