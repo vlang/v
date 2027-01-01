@@ -334,11 +334,14 @@ fn affected_changed_files(ws &Workspace, base string) ![]string {
 	// `--untracked-files=all` lists every untracked file: without it Git
 	// collapses a new directory to a single `?? fresh/` entry, which the
 	// file filter below would discard.
+	// -c core.safecrlf=false keeps Git's Windows LF->CRLF warning out of stdout,
+	// which V's os.exec would otherwise merge into the parsed paths.
 	res := if base == 'HEAD' {
-		os.exec(['git', '-C', ws.project_root, 'status', '--porcelain', '--untracked-files=all'])
+		os.exec(['git', '-c', 'core.safecrlf=false', '-C', ws.project_root, 'status', '--porcelain',
+			'--untracked-files=all'])
 	} else {
-		os.exec(['git', '-C', ws.project_root, 'diff', '--name-only', '--end-of-options', base,
-			'--'])
+		os.exec(['git', '-c', 'core.safecrlf=false', '-C', ws.project_root, 'diff', '--name-only',
+			'--end-of-options', base, '--'])
 	}
 	if res.exit_code != 0 {
 		return error('Could not determine changes for `${base}`: ${res.output.trim_space()}')
