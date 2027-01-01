@@ -41,6 +41,27 @@ Rune-to-string helpers encode surrogate halves and values above U+10FFFF as U+FF
 UTF-16 helpers `string_from_wide` and `string_from_wide2` join valid surrogate pairs;
 unpaired UTF-16 units retain their three-byte WTF-8 representation for lossless interop.
 
+### Rune case mapping version
+
+`rune.to_upper()`, `to_lower()`, and `to_title()` use the simple case mappings from
+Unicode 15.0.0 (fields 12 and 13 of
+[UnicodeData.txt](https://www.unicode.org/Public/15.0.0/ucd/UnicodeData.txt)),
+originally derived from Go 1.23's `src/unicode/tables.go`. ASCII is handled in
+`rune.v`; the compact non-ASCII range table lives in `rune_map.v`. Unicode 15.1.0
+has identical simple case mappings, while Unicode 16.0.0 and later add cased
+characters not present in this table.
+
+To verify or regenerate `rune_map.v` from a UCD release:
+
+```sh
+v run vlib/builtin/gen/make_rune_map.v -- <ucd-dir> <version> -check
+v run vlib/builtin/gen/make_rune_map.v -- <ucd-dir> <version>
+```
+
+`<ucd-dir>` must contain `UnicodeData.txt` from the given release (no network
+access is needed by the tool). `-check` compares the generated table against the
+checked-in `rune_map.v` without writing anything.
+
 It also implements builtin functions like `println`, `eprintln`, `malloc`,
 `panic`, `print_backtrace`.
 
