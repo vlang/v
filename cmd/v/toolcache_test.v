@@ -594,15 +594,26 @@ fn test_the_cache_key_covers_vflags() {
 		os.setenv('VFLAGS', previous, true)
 	}
 
-	os.setenv('VFLAGS', '-cc clang', true)
-	baseline := tool_cache_key(vexe, 'vdemo', [source], [])
+	// VFLAGS reaches a build only through its arguments, so the same flags share one binary,
+	// whether they come from VFLAGS or from the command line.
+	flags := ['-cc', 'clang']
+	os.unsetenv('VFLAGS')
+	baseline := tool_cache_key(vexe, 'vdemo', [source], external_tool_build_args('vdemo', flags))
 	optional := ToolCacheBuildOptions{
 		optional_compiler: true
 	}
 	compiler_baseline := tool_cache_key(vexe, 'v3_full', [source], ['-all-backends'], optional)
+	os.setenv('VFLAGS', flags.join(' '), true)
+	assert tool_build_environment('vdemo', false)['VFLAGS'] == ''
 	assert tool_build_environment('v3_full', true)['VFLAGS'] == ''
+	merged := merged_v_args()#[..flags.len]
+	assert merged == flags
+	assert tool_cache_key(vexe, 'vdemo', [source], external_tool_build_args('vdemo', merged)) == baseline
+	// Other flags in VFLAGS still select another binary.
 	os.setenv('VFLAGS', '-cc clang -prod', true)
-	assert tool_cache_key(vexe, 'vdemo', [source], []) != baseline, 'VFLAGS must be part of the key'
+	changed := merged_v_args()#[..flags.len + 1]
+	assert changed == ['-cc', 'clang', '-prod']
+	assert tool_cache_key(vexe, 'vdemo', [source], external_tool_build_args('vdemo', changed)) != baseline, 'the flags of VFLAGS must be part of the key'
 	// The optional compilers are built without VFLAGS: one build serves all of its values.
 	assert tool_cache_key(vexe, 'v3_full', [source], ['-all-backends'], optional) == compiler_baseline
 	assert tool_cache_key(vexe, 'v3_full', [source], ['-all-backends', '-d', 'ownership'], optional) != compiler_baseline
