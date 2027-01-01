@@ -898,6 +898,65 @@ fn (r &Repl) snapshot_assignment_line(source_code string, line string) string {
 	return '${assignment.lhs} ${assignment.op} ${snapshot_time_expr(snapshot)}'
 }
 
+fn skip_string_literal(line string, start int) (int, bool) {
+	quote := line[start]
+	raw := quote != `\`` && start > 0 && line[start - 1] == `r`
+		&& (start == 1 || !is_repl_ident_char(line[start - 2]))
+	mut i := start + 1
+	for i < line.len {
+		ch := line[i]
+		if !raw && ch == `\\` {
+			i += 2
+			continue
+		}
+		if !raw && quote != `\`` && ch == `$` && i + 1 < line.len && line[i + 1] == `{` {
+			i += 2
+			mut brace_depth := 1
+			for i < line.len && brace_depth > 0 {
+				ich := line[i]
+				if ich in [`'`, `"`, `\``] {
+					i, _ = skip_string_literal(line, i)
+					continue
+				}
+				if ich == `{` {
+					brace_depth++
+				} else if ich == `}` {
+					brace_depth--
+				}
+				i++
+			}
+			continue
+		}
+		if ch == quote {
+			return i + 1, true
+		}
+		i++
+	}
+	return line.len, false
+}
+
+// strip_string_contents clears the interiors of all quoted strings and rune literals so
+// statement detection ignores literal text without merging adjacent tokens.
+fn strip_string_contents(line string) string {
+	mut out := []u8{cap: line.len}
+	mut i := 0
+	for i < line.len {
+		ch := line[i]
+		if ch in [`'`, `"`, `\``] {
+			out << ch
+			end, closed := skip_string_literal(line, i)
+			if closed {
+				out << ch
+			}
+			i = end
+			continue
+		}
+		out << ch
+		i++
+	}
+	return out.bytestr()
+}
+
 fn run_repl(workdir string, vrepl_prefix string) int {
 	os.mkdir_all(workdir) or {
 		rerror('Could not create the REPL working folder `${workdir}`: ${err}')
@@ -1047,8 +1106,7 @@ fn run_repl(workdir string, vrepl_prefix string) int {
 			}
 		} else {
 			func_call, fntype := r.function_call(r.line)
-			filter_line :=
-				r.line.replace(r.line.find_between("'", "'"), '').replace(r.line.find_between('"', '"'), '')
+			filter_line := strip_string_contents(r.line)
 			mut is_statement := false
 			if filter_line.count('=') % 2 == 1
 				&& (filter_line.count('!=') + filter_line.count('>=') + filter_line.count('<=')) == 0 {

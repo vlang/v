@@ -95,3 +95,42 @@ fn test_repl_methods_do_not_register_empty_function_names() {
 	assert output.contains('functions_name: []'), output
 	assert output.trim_space().ends_with('2'), output
 }
+
+fn test_repl_strips_all_string_literals_for_expression_detection() {
+	output := repl_shell([
+		"'a' + ' word'.repeat(2) + ' for you'",
+		'"a" + " if " + "x=y"',
+		"r'C:\\' + ' for you'",
+		"'\\'' + ' or '",
+		"'\\\\' + ' as '",
+		'"it\'s" + \' for \'',
+		"'\${'for '}' + 'x'",
+		"'\${if 1 < 2 { 1 } else { 2 }}'",
+		"`'`.str() + ' for '",
+		"'café' + ' for 日本語'",
+	].join('\n'))
+	assert output.trim_space().split_into_lines() == [
+		'a word word for you',
+		'a if x=y',
+		'C:\\ for you',
+		"' or ",
+		'\\ as ',
+		"it's for ",
+		'for x',
+		'1',
+		"' for ",
+		'café for 日本語',
+	], output
+}
+
+fn test_repl_preserves_statements_with_matching_string_text() {
+	output := repl_shell([
+		"for x in ['for '] { println(x) }",
+		"s := 'a' + ' for you'",
+		's',
+	].join('\n'))
+	assert output.trim_space().split_into_lines() == [
+		'for ',
+		'a for you',
+	], output
+}
