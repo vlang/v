@@ -8581,6 +8581,29 @@ not match the V field type. `v orm check --sqlite mydb.sqlite -check app.v`
 dumps the schema and runs the compiler in one step. Keep the snapshot in the
 repository and refresh it when migrations change.
 
+### Database migrations
+
+`orm.migration` applies versioned schema changes against any driver that
+provides `execute(query string) ![]orm.Row`, recording applied versions in a
+`schema_migrations` table. Application migrations live in `db/migrations` and
+export a generic `migration_<version>_<name>[T]()` function, so one file works
+with any database type `T`.
+
+```sh
+v orm migrate create create_users
+v orm migrate up
+v orm migrate status
+v orm migrate down 1
+```
+
+`create` writes a timestamped skeleton and refreshes the generated
+`db/migrations/registry.v` list (`migrations.all[T]()`). `up`, `down` and
+`status` delegate to a project `db/migrate.vsh` entry point that connects to
+the database and calls `orm.migration`, so the CLI never guesses a connection
+URL. See the
+[orm.migration README](https://github.com/vlang/v/tree/master/vlib/orm/migration)
+for the file and hook templates.
+
 ### Troubleshooting compilation problems with SQLite
 
 On **any platform** (Windows, Linux, macOS), you can run:

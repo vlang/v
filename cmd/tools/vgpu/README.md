@@ -275,8 +275,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   An index out of range or an empty array stops the program.
   Like an append, each edit copies the array, so a struct copied earlier keeps its elements.
   `.reverse()` returns a reversed copy of a dynamic array.
-  A leading spread such as `[...build_args, '-d', 'v_cached_tool']` copies a dynamic or fixed
-  array into a new dynamic array, followed by any extra elements of the same type.
+  A spread such as `['run', ...flags, '-o', out, ...files]` copies the elements of a dynamic or
+  fixed array into a new dynamic array. A literal can have spreads at any position, and every
+  spread array and plain element must have the same element type.
   At the end of a block, `return []` uses the declared dynamic array return type.
   An empty `[]` takes its type from an assigned variable or field, as in `locks.held = []`.
   It also takes its type from a parameter, a struct field or the value that an `or`
@@ -538,6 +539,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   reference. Initializing promoted fields such as `Unknown{reason: 'missing'}` creates a
   fresh payload. Supplying `UnknownDataRef: p` preserves `p` and excludes promoted fields.
   Methods accept value, read-only reference and mutable receivers.
+  A `mut` struct parameter accepts a mutable struct local or a mutable `&Struct` local, as in
+  `mut helper := new_process()` followed by `wait(mut helper)`.
   To call a mutable method on a struct value, declare the variable with `mut`. With a
   reference such as `p := &Item{}`, calling `p.reset()` updates the shared record even if
   the binding is immutable. Other references see the changes, while a value copied with

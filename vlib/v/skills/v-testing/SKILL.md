@@ -35,6 +35,8 @@ builtin.
 | Only some files | `VTEST_ONLY='http' v test dir/` |
 | Only some functions | `VTEST_ONLY_FN='test_login' v test dir/` |
 | Only affected tests | `v test --changed[=base] dir/` |
+| Affected by explicit path | `v test --changed-path src/lib.v dir/` |
+| Preview selected tests | `v test --dry-run dir/` |
 | Reuse passed tests | `v test --cache[=dir] dir/` |
 | Changed, cached only | `v test --changed --cache dir/` |
 | Re-run cached tests | `v test --cache-refresh dir/` |
@@ -195,6 +197,17 @@ real imports. A test whose dependency cone cannot be computed is kept rather
 than skipped, and with nothing changed, nothing runs.
 
 It runs the compiler named by `VEXE` when that is set, and `v` from `PATH` otherwise.
+
+Outside a Git checkout, pass `--changed-path PATH` (repeatable) to name the
+files or directories that changed; `--changed-path` can also be combined with
+`--changed`. Both follow only the V sources that the compiler parses: a change to
+a template, an embedded file or a C header selects no test, so name the tests
+that use it yourself.
+
+Add `--dry-run` to print the test files that would run, one path per line,
+without compiling or running them. It respects `--changed`, `--changed-path`,
+`--cache`, `VTEST_ONLY` and `VTEST_RESUME_DIR`, and leaves out the files that the
+run would skip for their OS suffix or `// vtest build:` line. Notes go to stderr.
 
 To skip tests that already passed, add `--cache` (or `--cache[=dir]` to pick a
 verdict directory). Only passing runs are stored; a failure always re-runs. The
