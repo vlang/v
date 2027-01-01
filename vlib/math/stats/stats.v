@@ -42,16 +42,61 @@ pub fn geometric_mean[T](data []T) T {
 	if data.len == 0 {
 		return T(0)
 	}
-	mut sum := T(1)
+	if data.len == 1 {
+		return data[0]
+	}
+	mut mantissa := f64(1.0)
+	mut exp_sum := i64(0)
+	mut has_zero := false
+	mut has_inf := false
+	mut has_nan := false
+	mut neg_count := 0
 	for v in data {
-		sum *= v
+		val := f64(v)
+		if math.is_nan(val) {
+			has_nan = true
+		} else if val == 0 {
+			has_zero = true
+		} else if math.is_inf(val, 0) {
+			has_inf = true
+			if val < 0 {
+				neg_count++
+			}
+		} else {
+			abs_val := if val < 0 {
+				neg_count++
+				-val
+			} else {
+				val
+			}
+			m, e := math.frexp(abs_val)
+			mantissa *= m
+			exp_sum += i64(e)
+			if mantissa < 0.5 {
+				mantissa *= 2.0
+				exp_sum--
+			}
+		}
 	}
-	$if T is f64 {
-		return math.pow(sum, f64(1.0) / data.len)
-	} $else {
-		// use f32 for f32/int/...
-		return T(math.powf(f32(sum), f32(1.0) / data.len))
+	if has_nan || (has_zero && has_inf) {
+		return T(math.nan())
 	}
+	if has_zero {
+		return T(0)
+	}
+	if has_inf {
+		if neg_count % 2 == 1 {
+			return T(math.pow(math.inf(-1), f64(1.0) / data.len))
+		}
+		return T(math.inf(1))
+	}
+	if neg_count % 2 == 1 {
+		return T(math.nan())
+	}
+	n := f64(data.len)
+	q := exp_sum / i64(data.len)
+	r := exp_sum % i64(data.len)
+	return T(math.ldexp(math.pow(mantissa, 1.0 / n) * math.pow(2.0, f64(r) / n), int(q)))
 }
 
 // harmonic_mean calculates the reciprocal of the average of reciprocals
