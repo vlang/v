@@ -11,7 +11,7 @@ import v.vmod
 
 const value_option_names = ['-m', '--mirror', '-server-url', '--server-url', '--server-urls',
 	'--precise', '-p', '--package', '--pin', '--exclude-newer', '--minimum-release-age', '--advisories',
-	'-o', '-key']
+	'-o', '-key', '--registry', '--method', '--version', '--repository', '--categories', '--category']
 const settings = init_settings()
 const default_vpm_server_urls = ['https://vpm.vlang.io', 'https://vpm.url4e.com']
 const vpm_server_urls = rand.shuffle_clone(default_vpm_server_urls) or { [] } // ensure that all queries are distributed fairly

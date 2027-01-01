@@ -1,0 +1,5 @@
+Display the GitHub account currently authenticated with VPM.
+
+Usage: v whoami [--server-url URL]
+
+Run `v login` first if this machine has no stored VPM token.

@@ -43,7 +43,17 @@ fn (mut h RegistryHandler) handle(req http.Request) http.Response {
 
 	host := req.header.get(.host) or { '' }
 	base_url := if host == '' { '' } else { 'http://${host}' }
-	resp := serve(h.registry, req.method.str(), normalised, query, headers, base_url: base_url)
+	opts := RequestOptions{
+		base_url:      base_url
+		authorization: req.header.get(.authorization) or { '' }
+	}
+	mut resp := RegistryResponse{}
+	if mutating := mutating_request(mut h.registry, req.method.str(), normalised, query, req.data,
+		opts) {
+		resp = mutating
+	} else {
+		resp = serve(h.registry, req.method.str(), normalised, query, headers, opts)
+	}
 	// `ResponseConfig` is immutable once built, so the body and its content type
 	// are decided before it is constructed rather than patched afterwards.
 	mut body := resp.body
@@ -92,7 +102,9 @@ fn http_status_from_code(code int) http.Status {
 		304 { http.Status.not_modified }
 		400 { http.Status.bad_request }
 		401 { http.Status.unauthorized }
+		403 { http.Status.forbidden }
 		404 { http.Status.not_found }
+		409 { http.Status.conflict }
 		500 { http.Status.internal_server_error }
 		else { http.Status.ok }
 	}

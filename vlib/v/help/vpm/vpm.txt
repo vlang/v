@@ -1,5 +1,19 @@
 Package Management Utilities:
 
+  login     Authenticates this machine with the VPM site or a Gitly instance.
+            Run this before `v publish`.
+
+  logout    Revokes the stored VPM token and removes the local credential.
+
+  publish   Publishes or updates the module in the current directory on VPM,
+            or uploads a versioned archive to a VPM registry.
+
+  whoami    Displays the GitHub account currently authenticated with VPM.
+
+  yank      Marks a published registry version as yanked.
+
+  unyank    Restores a yanked registry version.
+
   install   Installs each PACKAGE. Dependencies resolved for a project (a
             directory with a v.mod file) are recorded in a v.mod.lock file next
             to it; `v install --locked` fails rather than resolving a dependency

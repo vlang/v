@@ -1,0 +1,6 @@
+Revoke the stored VPM token and remove the local credential.
+
+Usage: v logout [--server-url URL]
+
+The token is revoked on the VPM site before the local credential is deleted.
+If no token is stored, the local credential is still cleared.
