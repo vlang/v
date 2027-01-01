@@ -91,7 +91,8 @@ pub fn new_default_map[K, V](factory fn () V) DefaultMap[K, V] {
 // get returns the value for key, creating it with the factory on first access.
 pub fn (mut d DefaultMap[K, V]) get(key K) V {
 	if key !in d.m {
-		d.m[key] = d.create()
+		value := d.create()
+		d.m[key] = value
 	}
 	return d.m[key]
 }
