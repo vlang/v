@@ -77,7 +77,7 @@ fn is_module_dir(dir string) bool {
 	return os.is_file(os.join_path_single(dir, 'v.mod'))
 }
 
-// v_files_in collects the V sources of one module. A nested module is a module
+// v_files_in collects the V sources in a folder tree. A nested module is a module
 // of its own, so the walk does not descend into it: its files belong to its
 // edges, not to this module's.
 fn v_files_in(dir string) ![]string {
@@ -111,6 +111,23 @@ fn v_files_in(dir string) ![]string {
 	}
 	files.sort()
 	return files
+}
+
+// module_files_in collects the V sources that a build compiles for an imported module: those
+// right in its source folder, and those of the `subdirs` in its v.mod. Any other folder below it
+// is a module of its own, and the tests of a module are not part of a build that imports it.
+fn module_files_in(dir string) ![]string {
+	manifest := vmod.from_file(os.join_path_single(dir, 'v.mod')) or { vmod.Manifest{} }
+	source_root := manifest.source_root(dir)
+	mut files := os.ls(source_root)!.map(os.join_path_single(source_root, it)).filter(os.is_file(it))
+	for subdir in manifest.unknown['subdirs'] or { []string{} } {
+		path := os.join_path_single(source_root, subdir)
+		if os.is_dir(path) {
+			files << v_files_in(path)!
+		}
+	}
+	files.sort()
+	return files.filter(it.ends_with('.v') && !os.file_name(it).contains('_test.'))
 }
 
 // imports_in_file returns declared import paths, including both comptime branches.
@@ -244,7 +261,7 @@ fn build_graph(project string, direct_target string) !&Graph {
 		if root == '' || !os.is_dir(root) {
 			continue
 		}
-		files := v_files_in(root)!
+		files := if name == root_name { v_files_in(root)! } else { module_files_in(root)! }
 		if files.len == 0 {
 			continue
 		}

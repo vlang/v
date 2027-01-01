@@ -326,6 +326,38 @@ fn test_v_mod_why_selects_the_shortest_import_chain() {
 	assert res.output.trim_space().split_into_lines() == ['app', 'near', 'shared'], res.output
 }
 
+fn test_v_mod_why_reads_only_the_files_that_a_dependency_adds_to_the_build() {
+	prepare_fixture()!
+	unused := '(main module does not need module `orphan`)'
+	// A bare submodule and the tests of `lib` are not built with it.
+	lib := os.join_path(tfolder, 'lib')
+	write_file(os.join_path(lib, 'extra', 'extra.v'), 'module extra\nimport orphan\n')!
+	write_file(os.join_path(lib, 'lib_test.v'), 'module lib\nimport orphan\n')!
+	write_file(os.join_path(lib, 'ffi_test.c.v'), 'module lib\nimport orphan\n')!
+	res := mod_why('orphan')
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space() == unused, res.output
+	// The folders in `subdirs` are, and so are the tests of the project.
+	write_file(os.join_path(lib, 'v.mod'), "Module { name: 'lib' subdirs: ['extra'] }\n")!
+	subdir := mod_why('orphan')
+	assert subdir.output.trim_space().split_into_lines() == ['app', 'lib', 'orphan'], subdir.output
+	write_file(os.join_path(lib, 'v.mod'), "Module { name: 'lib' }\n")!
+	write_file(os.join_path(tfolder, 'app', 'main_test.v'), 'module main\nimport orphan\n')!
+	project := mod_why('orphan')
+	assert project.output.trim_space().split_into_lines() == ['app', 'orphan'], project.output
+}
+
+fn test_v_mod_why_reads_the_source_folder_of_a_dependency() {
+	prepare_fixture()!
+	lib := os.join_path(tfolder, 'lib')
+	os.rm(os.join_path(lib, 'lib.v'))!
+	write_file(os.join_path(lib, 'v.mod'), "Module { name: 'lib' base_url: 'src' }\n")!
+	write_file(os.join_path(lib, 'src', 'lib.v'), 'module lib\nimport orphan\n')!
+	res := mod_why('orphan')
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space().split_into_lines() == ['app', 'lib', 'orphan'], res.output
+}
+
 fn test_v_mod_why_handles_import_cycles_and_unreachable_modules() {
 	prepare_fixture()!
 	write_file(os.join_path(tfolder, 'app', 'main.v'), 'module main\nimport near\nimport far\nfn main() {}\n')!
