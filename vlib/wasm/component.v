@@ -129,6 +129,21 @@ struct CoreFuncType {
 	results []u8
 }
 
+// str returns the signature like `(i32, i64) -> (f32)`.
+fn (ft CoreFuncType) str() string {
+	return '(${core_type_names(ft.params)}) -> (${core_type_names(ft.results)})'
+}
+
+fn core_type_names(types []u8) string {
+	names := {
+		u8(0x7f): 'i32'
+		0x7e:     'i64'
+		0x7d:     'f32'
+		0x7c:     'f64'
+	}
+	return types.map(names[it] or { '0x${it:x}' }).join(', ')
+}
+
 struct CoreExport {
 	name string
 	kind u8
@@ -349,6 +364,16 @@ fn (m &CoreModule) func_type(e CoreExport) CoreFuncType {
 	return m.types[m.funcs[e.idx]]
 }
 
+// find_func returns the exported function with the given name.
+fn (m &CoreModule) find_func(name string) ?CoreExport {
+	for e in m.exports {
+		if e.kind == 0 && e.name == name {
+			return e
+		}
+	}
+	return none
+}
+
 // string_memory returns the name of the exported memory for string lifts, which
 // must be a plain 32-bit one. The name `memory` is preferred.
 fn (m &CoreModule) string_memory() ?string {
@@ -436,27 +461,42 @@ fn numeric_signature(name string, ft CoreFuncType) ?CabiStringExport {
 	return sig
 }
 
-// describes reports whether `spec` is valid and lowers to the core signature `ft`.
-fn (spec &CabiStringExport) describes(ft CoreFuncType) bool {
-	if spec.core_params != ft.params || spec.core_results != ft.results
-		|| spec.comp_labels.len != spec.comp_params.len || spec.comp_results.len > 1 {
-		return false
+// lowered returns the core signature that the canonical ABI gives the component
+// signature of `spec`. It fails when that is invalid or not supported.
+fn (spec &CabiStringExport) lowered() !CoreFuncType {
+	if spec.comp_labels.len != spec.comp_params.len {
+		return error('the numbers of parameter names and types differ')
+	}
+	if spec.comp_results.len > 1 {
+		return error('there is more than one result')
 	}
 	mut seen := map[string]bool{}
 	for label in spec.comp_labels {
 		if !claim_label(label, mut seen) {
-			return false
+			return error('the parameter name `${label}` is invalid or not unique')
 		}
 	}
-	flat_params := flatten_component_params(spec.comp_params) or { return false }
+	params := flatten_component_params(spec.comp_params) or {
+		return error('a parameter type is not supported')
+	}
+	if params.len > max_flat_params {
+		return error('the parameters need ${params.len} core values (a string needs two), but at most ${max_flat_params} are supported')
+	}
 	// A string result is returned as a pointer to its (ptr, len) pair.
-	flat_results := if spec.comp_results == [component_string] {
+	results := if spec.comp_results == [component_string] {
 		[core_i32]
 	} else {
-		flatten_component_params(spec.comp_results) or { return false }
+		flatten_component_params(spec.comp_results) or {
+			return error('the result type is not supported')
+		}
 	}
-	return flat_params.len <= max_flat_params && flat_params == ft.params
-		&& flat_results == ft.results
+	return CoreFuncType{params, results}
+}
+
+// describes reports whether `spec` is valid and lowers to the core signature `ft`.
+fn (spec &CabiStringExport) describes(ft CoreFuncType) bool {
+	lowered := spec.lowered() or { return false }
+	return lowered == ft && spec.core_params == ft.params && spec.core_results == ft.results
 }
 
 // ---- names ----
@@ -739,12 +779,65 @@ pub fn wrap_core_module_strings(core []u8, string_exports map[string]CabiStringE
 	if m.unsupported {
 		return plain_component(core)
 	}
-	memory := m.string_memory()
-	realloc := m.realloc_adapter() or { '' }
-	lifted := lift_exports(m, string_exports, memory != none, realloc)
+	lifted := lift_exports(m, string_exports, m.string_memory() != none, m.realloc_adapter() or {
+		''
+	})
 	if lifted.len == 0 {
 		return plain_component(core)
 	}
+	return encode_component(core, m, lifted) or { plain_component(core) }
+}
+
+// wrap_core_module_exports wraps a core module like wrap_core_module, but the
+// component exports exactly the functions of `exports`. It returns an error that
+// says why when one of them cannot be lifted, or when `core` is not supported.
+//
+// The core function of each export has its `wit_name`, or else that name with `_`
+// in place of `-`. Its signature has to be the canonical ABI lowering of the
+// component one. `core_params` and `core_results` are ignored. Strings have the same
+// requirements and limitations as in wrap_core_module_strings.
+pub fn wrap_core_module_exports(core []u8, exports []CabiStringExport) ![]u8 {
+	m := parse_core_module(core) or { return error('invalid core module: ${err.msg()}') }
+	if m.unsupported {
+		return error('the core module has types, or imports other than functions, that are not supported')
+	}
+	mut lifted := []LiftedExport{cap: exports.len}
+	mut seen := map[string]bool{}
+	for sig in exports {
+		if !claim_label(sig.wit_name, mut seen) {
+			return error('the export name `${sig.wit_name}` is invalid or not unique')
+		}
+		lifted << m.lift_export(sig) or {
+			return error('cannot export `${sig.wit_name}`: ${err.msg()}')
+		}
+	}
+	return encode_component(core, m, lifted)
+}
+
+// lift_export finds the core function for `sig` and checks that it can be lifted.
+fn (m &CoreModule) lift_export(sig CabiStringExport) !LiftedExport {
+	e := m.find_func(sig.wit_name) or {
+		m.find_func(sig.wit_name.replace('-', '_')) or {
+			return error('the core module does not export a function with this name')
+		}
+	}
+	lowered := sig.lowered()!
+	if m.func_type(e) != lowered {
+		return error('its type needs the core signature `${lowered}`, but `${e.name}` has `${m.func_type(e)}`')
+	}
+	string_param := component_string in sig.comp_params
+	if (string_param || component_string in sig.comp_results) && m.string_memory() == none {
+		return error('strings need an exported 32-bit memory')
+	}
+	if string_param && m.realloc_adapter() == none {
+		return error('string parameters need an exported `cabi_realloc` function')
+	}
+	return LiftedExport{e.name, sig}
+}
+
+// encode_component builds the component. It fails when a core import does not have a
+// numeric signature.
+fn encode_component(core []u8, m CoreModule, lifted []LiftedExport) ![]u8 {
 	// Host functions are component imports. They are lowered to core functions,
 	// which are bundled into one core instance per imported module name.
 	n_imp := m.imports.len
@@ -758,7 +851,9 @@ pub fn wrap_core_module_strings(core []u8, string_exports map[string]CabiStringE
 	for i, imp in m.imports {
 		mod_imports[imp.mod] << i
 		sig := numeric_signature(component_host_import_name(i, imp.mod, imp.name),
-			m.types[imp.typ]) or { return plain_component(core) }
+			m.types[imp.typ]) or {
+			return error('the signature of the core import `${imp.mod}.${imp.name}` is not supported')
+		}
 		write_func_type(mut types, sig)
 		imports << 0x00 // plain name
 		write_name(mut imports, sig.wit_name)
@@ -824,10 +919,10 @@ pub fn wrap_core_module_strings(core []u8, string_exports map[string]CabiStringE
 		write_core_alias(mut aliases, 0x00, main_instance, l.core_name)
 	}
 	if needs_realloc {
-		write_core_alias(mut aliases, 0x00, main_instance, realloc)
+		write_core_alias(mut aliases, 0x00, main_instance, m.realloc_adapter() or { '' })
 	}
 	if needs_memory {
-		write_core_alias(mut aliases, 0x02, main_instance, memory or { '' })
+		write_core_alias(mut aliases, 0x02, main_instance, m.string_memory() or { '' })
 	}
 	mut out := component_preamble()
 	write_section(mut out, .type_section, types)
