@@ -1,0 +1,21 @@
+@[range: '1..10']
+type Port = u16
+
+fn Port.from(value u16) !Port {
+	if value < 1 || value > 10 {
+		return error('bad port')
+	}
+	return Port(value)
+}
+
+fn accept_port(p Port) {
+	println(u16(p))
+}
+
+fn main() {
+	a := Port(10)
+	b := Port(1)
+	c := a + b
+	accept_port(c)
+	accept_port(a + b)
+}
