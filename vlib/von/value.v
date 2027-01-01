@@ -193,6 +193,43 @@ fn format_float(value f64) string {
 	return s
 }
 
+// clone_value returns an independent copy of a Value.
+fn clone_value(val Value) Value {
+	match val {
+		string { return Value(val.clone()) }
+		bool, i64, u64, f64 { return val }
+		Null { return Value(null) }
+		[]Value {
+			mut out := []Value{cap: val.len}
+			for item in val {
+				out << clone_value(item)
+			}
+			return Value(out)
+		}
+		[]Field {
+			mut out := []Field{cap: val.len}
+			for field in val {
+				out << Field{
+					name:             field.name.clone()
+					value:            clone_value(field.value)
+					line:             field.line
+					column:           field.column
+					leading_comments: field.leading_comments.clone()
+					trailing_comment: field.trailing_comment.clone()
+				}
+			}
+			return Value(out)
+		}
+		map[string]Value {
+			mut out := map[string]Value{}
+			for key, item in val {
+				out[key.clone()] = clone_value(item)
+			}
+			return Value(out.move())
+		}
+	}
+}
+
 fn has_comments(fields []Field) bool {
 	for field in fields {
 		if field.leading_comments.len > 0 || field.trailing_comment != '' {

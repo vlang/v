@@ -1,7 +1,8 @@
 # config
 
-`config.load[T]` fills a struct from CLI arguments, environment variables, TOML
-files, field defaults, and native initializers, in that order. Supported field
+`config.load[T]` fills a struct from CLI arguments, environment variables,
+`.toml` / `.von` files, field defaults, and native initializers, in that order.
+Supported field
 types are `string`, `int`, `bool`, `u16`, `i64`, `f64`, nested structs, and
 arrays/maps of those primitives (`[]string`, `map[string]int`, ...). Anything
 else is a compile error.
@@ -26,7 +27,9 @@ Underscores in field names may be written as dashes; the last CLI value wins
 across both spellings. Nested fields use `--parent-child` (or
 `--parent.child`), with underscores and dashes interchangeable in each
 segment. The last value wins across all these spellings.
-Arrays use comma-separated values (`--tags=a,b`); maps use
+Files ending in `.von` are parsed as [V Object Notation](../von/README.md) and
+converted to TOML values; other files are read as TOML. Arrays use
+comma-separated values (`--tags=a,b`); maps use
 comma-separated pairs (`--limits=cpu=2,mem=4G`). Environment keys default to
 the prefix plus uppercase field name; `@[env: 'NAME']` uses that exact key
 instead. Nested fields use `PREFIX_PARENT_CHILD` (e.g. `APP_DB_HOST`), with the

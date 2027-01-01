@@ -13,7 +13,7 @@ pub:
 	cli []string
 	// env_prefix is prepended to UPPER(field) names, e.g. 'APP_'
 	env_prefix string
-	// files are TOML documents read in order; unreadable paths are errors
+	// files are TOML or .von documents read in order; unreadable paths are errors
 	files []string
 }
 
@@ -80,12 +80,7 @@ pub fn load[T](opts LoadOptions) !T {
 	contains_secret := has_secret_value(cfg)
 	mut docs := []toml.Doc{}
 	for path in opts.files {
-		docs << toml.parse_file(path) or {
-			if contains_secret && os.is_file(path) {
-				return error('config: cannot read `${path}`: invalid TOML (details redacted: config contains @[secret] fields)')
-			}
-			return error('config: cannot read `${path}`: ${err.msg()}')
-		}
+		docs << load_config_file(path, contains_secret)!
 	}
 	$if T is $struct {
 		load_into(mut cfg, '', '', opts.env_prefix, cli, docs, false)!

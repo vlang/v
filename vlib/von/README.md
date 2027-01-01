@@ -104,7 +104,11 @@ fn main() {
 `parse` returns a `Document` with ordered `Field`s, recursive `Value`s,
 `header_comments`, and per-field `leading_comments`/`trailing_comment`.
 `encode_document` renders it back with comments intact; `value(path)` and
-`set(path, value)` read and update dotted paths, creating missing objects.
+`set(path, value)` read and update dotted or indexed paths such as `db.host`
+and `hosts[0]`, creating missing objects and extending arrays.
+
+`vlib/config` can also load `.von` files directly via `config.load[T](files:
+['app.von'])`.
 
 ```v
 import von
