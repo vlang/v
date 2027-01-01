@@ -19427,7 +19427,7 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 		// while preserving unresolved generic placeholders for later substitution.
 		payload_id := syntax.raw_base()
 		payload_type := tc.parse_type(payload_id)
-		payload_name := if payload_type is Unknown {
+		payload_name := if type_contains_unknown(payload_type) {
 			payload_id
 		} else {
 			payload_type.source_type_id()
@@ -20972,8 +20972,17 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			} else {
 				tc.resolve_type(child_id)
 			}
-			if spawn_ret is Unknown && child_node.kind == .call {
+			if child_node.kind == .call && tc.type_contains_open_part(spawn_ret) {
+				// The declared return type of an implicit generic call is open. Checking
+				// the call recorded its specialized type. Before that, the handle type is
+				// unknown, as the type of the call itself is: a bare `thread` is a void
+				// handle, which its users would accept as the final type.
+				declared_generic := generic_semantic_type_has_placeholder(spawn_ret)
+					|| !type_contains_unknown(spawn_ret)
 				spawn_ret = tc.resolve_type(child_id)
+				if declared_generic && tc.type_contains_open_part(spawn_ret) {
+					return unknown_type('unresolved generic spawn result')
+				}
 			}
 			if spawn_ret is Void || spawn_ret is Unknown {
 				return *tc.parse_type(checker_source_thread)
