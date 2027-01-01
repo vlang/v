@@ -13,16 +13,19 @@ fn testsuite_end() {
 	os.rmdir_all(tmp_dir) or {}
 }
 
-fn preview2_case(name string, wit_file string, must_contain []string) {
-	src := os.read_file(os.join_path(fixtures, wit_file)) or { panic(err) }
-	doc := parse(src) or { panic(err) }
-	assert doc.interfaces.len > 0, 'expected interfaces in ${wit_file}'
-	gen := doc.to_v()
-	assert gen.len > 0
+fn check_generated(name string, gen string) {
 	path := os.join_path(tmp_dir, '${name}.v')
 	os.write_file(path, gen) or { panic(err) }
 	res := os.exec([@VEXE, '-check', path])
 	assert res.exit_code == 0, res.output
+}
+
+fn preview2_case(name string, wit_file string, must_contain []string) {
+	src := os.read_file(os.join_path(fixtures, wit_file)) or { panic(err) }
+	doc := parse(src) or { panic(err) }
+	assert doc.interfaces.len > 0, 'expected interfaces in ${wit_file}'
+	gen := doc.to_v() or { panic(err) }
+	check_generated(name, gen)
 	for s in must_contain {
 		assert gen.contains(s), 'generated ${name} bindings must contain ${s}'
 	}
@@ -53,11 +56,7 @@ fn test_preview2_cli() {
 	doc := parse(src) or { panic(err) }
 	assert doc.worlds.len == 1
 	assert doc.worlds[0].name == 'command'
-	gen := doc.to_v()
-	path := os.join_path(tmp_dir, 'cli.v')
-	os.write_file(path, gen) or { panic(err) }
-	res := os.exec([@VEXE, '-check', path])
-	assert res.exit_code == 0, res.output
+	check_generated('cli', doc.to_v() or { panic(err) })
 }
 
 fn test_preview2_filesystem() {
@@ -91,4 +90,35 @@ fn test_preview2_sockets() {
 	preview2_case('sockets-udp-create', 'sock_udp-create-socket.wit', [
 		'pub fn create_udp_socket',
 	])
+}
+
+// Every fixture is one file of a package, so most of them need `partial`.
+fn test_all_fixtures_validate_and_roundtrip() {
+	files := os.ls(fixtures) or { panic(err) }
+	assert files.len == 14
+	for file in files {
+		src := os.read_file(os.join_path(fixtures, file)) or { panic(err) }
+		doc := parse(src) or { panic('${file}: ${err}') }
+		validate(doc, partial: true) or { panic('${file}: ${err}') }
+		printed := doc.str()
+		reparsed := parse(printed) or { panic('${file}: ${err}\n${printed}') }
+		assert reparsed == doc, file
+	}
+}
+
+// A package with all its files has no unknown interfaces. Only other packages are external.
+fn test_complete_package_validates() {
+	mut src := 'package wasi:sockets@0.2.8;\n'
+	for file in os.ls(fixtures) or { panic(err) } {
+		if file.starts_with('sock_') {
+			src += os.read_file(os.join_path(fixtures, file)) or { panic(err) }
+		}
+	}
+	doc := parse(src) or { panic(err) }
+	assert doc.interfaces.len == 7
+	validate(doc) or { panic(err) }
+	gen := doc.to_v() or { panic(err) }
+	assert gen.contains('pub fn create_tcp_socket(address_family Ip_address_family) !Tcp_socket')
+	assert gen.contains('(mut self Tcp_socket) start_bind(network &Network, local_address Ip_socket_address) !'), gen
+	check_generated('sockets', gen)
 }

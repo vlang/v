@@ -1,16 +1,29 @@
 module wit
 
+import strconv
+
+// max_type_depth limits the nesting of types like `list<list<u8>>`, because the parser,
+// the validator and the generators are recursive.
+const max_type_depth = 128
+
+// Parser builds a document from tokens.
 pub struct Parser {
 pub:
 	toks []Token
 mut:
-	idx int
+	idx        int
+	type_depth int
 }
 
+// new_parser returns a parser for the result of `Lexer.tokenize`.
 pub fn new_parser(toks []Token) Parser {
-	return Parser{ toks: toks, idx: 0 }
+	return Parser{
+		toks: toks
+	}
 }
 
+// parse parses a WIT file. Errors are of type `WitError`.
+// It only checks the syntax, use `validate` to check the meaning of the document.
 pub fn parse(src string) !WitDoc {
 	mut l := new_lexer(src)
 	toks := l.tokenize()!
@@ -18,636 +31,648 @@ pub fn parse(src string) !WitDoc {
 	return p.parse_doc()
 }
 
+fn (p Parser) peek() Token {
+	return if p.idx < p.toks.len { p.toks[p.idx] } else { Token{} }
+}
+
+fn (mut p Parser) next() Token {
+	t := p.peek()
+	if p.idx < p.toks.len {
+		p.idx++
+	}
+	return t
+}
+
+fn (t Token) describe() string {
+	return match t.kind {
+		.eof { 'the end of the file' }
+		.ident {
+			if t.escaped { '`%${t.val}`' } else { '`${t.val}`' }
+		}
+		else { '`${t.val}`' }
+	}
+}
+
+fn (p Parser) expected(what string) IError {
+	return wit_error(p.peek().pos, 'error_syntax', 'expected ${what}, found ${p.peek().describe()}')
+}
+
+fn (p Parser) unsupported(pos WitPos, what string) IError {
+	return wit_error(pos, 'error_unsupported', '${what} are not supported')
+}
+
+fn (p Parser) at_punct(v string) bool {
+	t := p.peek()
+	return t.kind == .punct && t.val == v
+}
+
+// at_word reports whether the next token is the unescaped word `v`.
+fn (p Parser) at_word(v string) bool {
+	t := p.peek()
+	return t.kind == .ident && !t.escaped && t.val == v
+}
+
+fn (mut p Parser) accept_punct(v string) bool {
+	if p.at_punct(v) {
+		p.idx++
+		return true
+	}
+	return false
+}
+
+fn (mut p Parser) accept_word(v string) bool {
+	if p.at_word(v) {
+		p.idx++
+		return true
+	}
+	return false
+}
+
+fn (mut p Parser) expect_punct(v string) ! {
+	if !p.accept_punct(v) {
+		return p.expected('`${v}`')
+	}
+}
+
+fn (mut p Parser) expect_word(v string) ! {
+	if !p.accept_word(v) {
+		return p.expected('`${v}`')
+	}
+}
+
+// identifier parses a name. Keywords have to be escaped with `%`.
+fn (mut p Parser) identifier() !string {
+	t := p.peek()
+	if t.kind != .ident {
+		return p.expected('an identifier')
+	}
+	if !t.escaped && t.val in wit_keywords {
+		return wit_error(t.pos, 'error_syntax', 'expected an identifier, found the keyword `${t.val}`; write `%${t.val}` to use it as a name')
+	}
+	p.idx++
+	return t.val
+}
+
+// more_items reports whether the list that ends with `close` has another item, and skips
+// `close` otherwise. `first` is true before the first item. A trailing comma is allowed.
+fn (mut p Parser) more_items(close string, first bool) !bool {
+	if p.accept_punct(close) {
+		return false
+	}
+	if !first {
+		if !p.accept_punct(',') {
+			return p.expected('`,` or `${close}`')
+		}
+		return !p.accept_punct(close)
+	}
+	return true
+}
+
 fn (mut p Parser) parse_doc() !WitDoc {
 	mut doc := WitDoc{}
-	p.skip_attributes()
-	// package
-	if p.peek_ident() == 'package' {
-		doc.package = p.parse_package()!
+	attrs := p.attributes()!
+	if p.at_word('package') {
+		pos := p.next().pos
+		if attrs.len > 0 {
+			return wit_error(attrs[0].pos, 'error_syntax', 'a package cannot have attributes')
+		}
+		doc.package = p.package_name()!
+		if p.at_punct('{') {
+			return p.unsupported(pos, 'nested packages')
+		}
+		p.expect_punct(';')!
+	} else if attrs.len > 0 {
+		p.idx = 0
 	}
-	for p.peek_kind() != .eof {
-		attrs := p.collect_attributes()
-		if p.peek_ident() == 'interface' {
-			mut iface := p.parse_interface()!
-			iface.attrs = attrs
+	for p.peek().kind != .eof {
+		item_attrs := p.attributes()!
+		pos := p.peek().pos
+		if p.accept_word('interface') {
+			mut iface := WitInterface{
+				pos:   p.peek().pos
+				name:  p.identifier()!
+				attrs: item_attrs
+			}
+			iface.items = p.interface_body()!
 			doc.interfaces << iface
-		} else if p.peek_ident() == 'world' {
-			mut w := p.parse_world(mut doc)!
-			w.attrs = attrs
-			doc.worlds << w
+		} else if p.accept_word('world') {
+			doc.worlds << p.parse_world(item_attrs)!
+		} else if p.accept_word('use') {
+			if item_attrs.len > 0 {
+				return wit_error(item_attrs[0].pos, 'error_syntax', 'a file level `use` cannot have attributes')
+			}
+			mut u := WitTopUse{
+				path: p.path()!
+			}
+			if p.accept_word('as') {
+				u.alias = p.identifier()!
+			}
+			p.expect_punct(';')!
+			doc.uses << u
+		} else if p.at_word('package') {
+			return p.unsupported(pos, 'nested packages')
 		} else {
-			return error('expected interface or world at ${p.pos()}')
+			return p.expected('`interface`, `world` or `use`')
 		}
 	}
 	return doc
 }
 
-fn (p Parser) pos() int {
-	if p.idx < p.toks.len { return p.toks[p.idx].pos }
-	return -1
-}
-
-fn (mut p Parser) peek() Token {
-	if p.idx < p.toks.len { return p.toks[p.idx] }
-	return Token{ kind: .eof }
-}
-
-fn (mut p Parser) peek_kind() TokKind {
-	return p.peek().kind
-}
-
-fn (mut p Parser) peek_ident() string {
-	t := p.peek()
-	if t.kind == .ident { return t.val }
-	return ''
-}
-
-fn (mut p Parser) advance() {
-	if p.idx < p.toks.len { p.idx++ }
-}
-
-fn (mut p Parser) expect_ident_val(v string) ! {
-	t := p.peek()
-	if t.kind != .ident || t.val != v {
-		return error('expected identifier ${v} at ${t.pos}')
-	}
-	p.advance()
-}
-
-fn (mut p Parser) expect_ident() !string {
-	t := p.peek()
-	if t.kind != .ident {
-		return error('expected identifier at ${t.pos}')
-	}
-	p.advance()
-	return t.val
-}
-
-fn (mut p Parser) expect_punct(v string) ! {
-	t := p.peek()
-	if t.kind != .punct || t.val != v {
-		return error('expected ${v} at ${t.pos}')
-	}
-	p.advance()
-}
-
-fn (mut p Parser) parse_package() !WitPackage {
-	p.expect_ident_val('package')!
-	mut pkg := WitPackage{}
-	// namespace:name[/subpath]
-	pkg.namespace = p.expect_ident()!
-	p.expect_punct(':')!
-	pkg.name = p.expect_ident()!
-	// optional subpath
-	for p.peek().kind == .punct && p.peek().val == '/' {
-		p.advance()
-		sub := p.expect_ident()!
-		pkg.name += '/' + sub
-	}
-	// optional version
-	if p.peek().kind == .punct && p.peek().val == '@' {
-		p.advance()
-		// consume version tokens until ;
-		mut ver := ''
-		for p.peek().kind != .punct || p.peek().val != ';' {
-			if p.peek().kind == .eof { return error('unterminated package') }
-			ver += p.peek().val
-			p.advance()
+// attributes parses feature gates.
+fn (mut p Parser) attributes() ![]WitAttr {
+	mut attrs := []WitAttr{}
+	for p.accept_punct('@') {
+		t := p.peek()
+		key := match t.val {
+			'since', 'deprecated' { 'version' }
+			'unstable' { 'feature' }
+			else { return wit_error(t.pos, 'error_syntax', 'unknown attribute ${t.describe()}') }
 		}
-		pkg.version = ver
+
+		p.idx++
+		p.expect_punct('(')!
+		p.expect_word(key)!
+		p.expect_punct('=')!
+		value := if key == 'feature' {
+			p.identifier()!
+		} else {
+			p.version()!
+		}
+		p.expect_punct(')')!
+		attrs << WitAttr{
+			name:  t.val
+			value: value
+			pos:   t.pos
+		}
 	}
-	p.expect_punct(';')!
-	return pkg
+	return attrs
 }
 
-fn (mut p Parser) parse_interface() !WitInterface {
-	p.expect_ident_val('interface')!
-	name := p.expect_ident()!
-	mut iface := WitInterface{ name: name }
+fn (mut p Parser) version() !string {
+	if p.peek().kind != .version {
+		return p.expected('a version')
+	}
+	return p.next().val
+}
+
+// package_name parses `namespace:name` and an optional version.
+fn (mut p Parser) package_name() !WitPackage {
+	pos := p.peek().pos
+	namespace := p.identifier()!
+	p.expect_punct(':')!
+	name := p.identifier()!
+	if p.at_punct(':') || p.at_punct('/') {
+		return p.unsupported(p.peek().pos, 'nested package names')
+	}
+	version := if p.accept_punct('@') { p.version()! } else { '' }
+	return WitPackage{
+		namespace: namespace
+		name:      name
+		version:   version
+		pos:       pos
+	}
+}
+
+// path parses `name` or `namespace:package/name`, which can have a version.
+fn (mut p Parser) path() !WitPath {
+	pos := p.peek().pos
+	first := p.identifier()!
+	if !p.accept_punct(':') {
+		return WitPath{
+			name: first
+			pos:  pos
+		}
+	}
+	package := p.identifier()!
+	p.expect_punct('/')!
+	name := p.identifier()!
+	if p.at_punct('/') {
+		return p.unsupported(p.peek().pos, 'nested package names')
+	}
+	version := if p.accept_punct('@') { p.version()! } else { '' }
+	return WitPath{
+		namespace: first
+		package:   package
+		name:      name
+		version:   version
+		pos:       pos
+	}
+}
+
+fn (mut p Parser) interface_body() ![]WitItem {
+	mut items := []WitItem{}
 	p.expect_punct('{')!
-	for !(p.peek().kind == .punct && p.peek().val == '}') {
-		if p.peek().kind == .eof { return error('unterminated interface') }
-		item := p.parse_item()!
-		iface.items << item
+	for !p.accept_punct('}') {
+		attrs := p.attributes()!
+		if p.at_type_item() {
+			items << p.type_item(attrs)!
+			continue
+		}
+		f := p.named_func(false)!
+		items << WitItem{
+			kind:  .func
+			func:  f
+			attrs: attrs
+			pos:   f.pos
+		}
 	}
-	p.expect_punct('}')!
-	return iface
+	return items
 }
 
-fn (mut p Parser) parse_item() !WitItem {
-	attrs := p.collect_attributes()
-	// use
-	if p.peek_ident() == 'use' {
-		u := p.parse_use()!
-		return WitItem{ kind: .use, use_: u, attrs: attrs }
+// at_type_item reports whether a `use` or a type declaration follows.
+fn (p Parser) at_type_item() bool {
+	return ['use', 'type', 'record', 'variant', 'enum', 'flags', 'resource'].any(p.at_word(it))
+}
+
+// type_item parses a `use` or a type declaration.
+fn (mut p Parser) type_item(attrs []WitAttr) !WitItem {
+	keyword := p.next()
+	pos := p.peek().pos
+	if keyword.val == 'use' {
+		return WitItem{
+			kind:  .use
+			use_:  p.parse_use()!
+			attrs: attrs
+			pos:   pos
+		}
 	}
-	// type alias
-	if p.peek_ident() == 'type' {
-		td := p.parse_type_def()!
-		return WitItem{ kind: .type_alias, type_def: td, attrs: attrs }
+	name := p.identifier()!
+	mut item := WitItem{
+		attrs: attrs
+		pos:   pos
 	}
-	// record
-	if p.peek_ident() == 'record' {
-		r := p.parse_record()!
-		return WitItem{ kind: .record, record: r, attrs: attrs }
+	match keyword.val {
+		'type' {
+			p.expect_punct('=')!
+			item.kind = .type_alias
+			item.type_def = WitTypeDef{
+				name: name
+				typ:  p.parse_type()!
+			}
+			p.expect_punct(';')!
+		}
+		'record' {
+			item.kind = .record
+			item.record = WitRecord{
+				name:   name
+				fields: p.record_fields()!
+			}
+		}
+		'variant' {
+			item.kind = .variant
+			item.variant = WitVariant{
+				name:  name
+				cases: p.variant_cases()!
+			}
+		}
+		'enum' {
+			item.kind = .enum_
+			item.enum_ = WitEnum{
+				name:  name
+				cases: p.names()!
+			}
+		}
+		'flags' {
+			item.kind = .flags
+			item.flags = WitFlags{
+				name:  name
+				flags: p.names()!
+			}
+		}
+		else {
+			item.kind = .resource
+			item.resource = WitResource{
+				name:    name
+				methods: p.resource_members()!
+			}
+		}
 	}
-	// variant
-	if p.peek_ident() == 'variant' {
-		v := p.parse_variant()!
-		return WitItem{ kind: .variant, variant: v, attrs: attrs }
-	}
-	// enum
-	if p.peek_ident() == 'enum' {
-		e := p.parse_enum()!
-		return WitItem{ kind: .enum_, enum_: e, attrs: attrs }
-	}
-	// flags
-	if p.peek_ident() == 'flags' {
-		f := p.parse_flags()!
-		return WitItem{ kind: .flags, flags: f, attrs: attrs }
-	}
-	// resource
-	if p.peek_ident() == 'resource' {
-		r := p.parse_resource()!
-		return WitItem{ kind: .resource, resource: r, attrs: attrs }
-	}
-	// func item: name: func(...) or name: static func(...)
-	if p.peek().kind == .ident && p.idx + 1 < p.toks.len && p.toks[p.idx + 1].val == ':' {
-		mut f := p.parse_func_item()!
-		f.attrs = attrs
-		return WitItem{ kind: .func, func: f, attrs: attrs }
-	}
-	return error('unexpected item at ${p.pos()}')
+
+	return item
 }
 
 fn (mut p Parser) parse_use() !WitUse {
-	p.expect_ident_val('use')!
-	// path may contain / and :
-	mut path := p.expect_ident()!
-	for p.peek().kind == .punct && (p.peek().val == '/' || p.peek().val == ':' || p.peek().val == '@') {
-		// careful: ':' ends path? use foo.{bar}; path is before '{'
-		if p.peek().val == ':' && p.idx + 1 < p.toks.len && p.toks[p.idx + 1].val == '{' {
-			break
-		}
-		tok := p.peek().val
-		p.advance()
-		if tok == '@' {
-			// version may contain dots
-			mut ver := ''
-			for p.peek().kind == .ident || (p.peek().kind == .punct && p.peek().val == '.' && p.idx + 1 < p.toks.len && p.toks[p.idx + 1].kind == .ident) {
-				ver += p.peek().val
-				p.advance()
-			}
-			path += '@' + ver
-		} else if tok == ':' {
-			// maybe namespace:name, keep
-			path += ':'
-			path += p.expect_ident()!
-		} else {
-			path += '/' + p.expect_ident()!
-		}
+	mut u := WitUse{
+		path: p.path()!
 	}
 	p.expect_punct('.')!
 	p.expect_punct('{')!
-	mut items := []string{}
-	for !(p.peek().kind == .punct && p.peek().val == '}') {
-		name := p.expect_ident()!
-		items << name
-		// optional alias
-		if p.peek().kind == .ident && p.peek().val == 'as' {
-			p.advance()
-			alias := p.expect_ident()!
-			items[items.len - 1] = name + ' as ' + alias
+	u.items = p.renames(false)!
+	p.expect_punct(';')!
+	return u
+}
+
+// renames parses the `a, b as c }` of a `use` or `include`.
+fn (mut p Parser) renames(need_alias bool) ![]WitUseItem {
+	mut items := []WitUseItem{}
+	for p.more_items('}', items.len == 0)! {
+		mut item := WitUseItem{
+			pos:  p.peek().pos
+			name: p.identifier()!
 		}
-		if p.peek().kind == .punct && p.peek().val == ',' { p.advance() }
+		if need_alias && !p.at_word('as') {
+			return p.expected('`as`')
+		}
+		if p.accept_word('as') {
+			item.alias = p.identifier()!
+		}
+		items << item
 	}
-	p.expect_punct('}')!
-	p.expect_punct(';')!
-	return WitUse{ path: path, items: items }
+	return items
 }
 
-fn (mut p Parser) parse_type_def() !WitTypeDef {
-	p.expect_ident_val('type')!
-	name := p.expect_ident()!
-	p.expect_punct('=')!
-	t := p.parse_type()!
-	p.expect_punct(';')!
-	return WitTypeDef{ name: name, typ: t }
-}
-
-fn (mut p Parser) parse_record() !WitRecord {
-	p.expect_ident_val('record')!
-	name := p.expect_ident()!
-	mut r := WitRecord{ name: name }
+fn (mut p Parser) names() ![]WitName {
+	mut names := []WitName{}
 	p.expect_punct('{')!
-	for !(p.peek().kind == .punct && p.peek().val == '}') {
-		fname := p.expect_ident()!
+	for p.more_items('}', names.len == 0)! {
+		names << WitName{
+			pos:  p.peek().pos
+			name: p.identifier()!
+		}
+	}
+	return names
+}
+
+fn (mut p Parser) record_fields() ![]WitField {
+	mut fields := []WitField{}
+	p.expect_punct('{')!
+	for p.more_items('}', fields.len == 0)! {
+		pos := p.peek().pos
+		name := p.identifier()!
 		p.expect_punct(':')!
-		ft := p.parse_type()!
-		r.fields << WitField{ name: fname, typ: ft }
-		if p.peek().kind == .punct && p.peek().val == ',' { p.advance() }
-		// allow trailing
-		if p.peek().kind == .punct && p.peek().val == ';' { p.advance() }
+		fields << WitField{
+			name: name
+			typ:  p.parse_type()!
+			pos:  pos
+		}
 	}
-	p.expect_punct('}')!
-	return r
+	return fields
 }
 
-fn (mut p Parser) parse_variant() !WitVariant {
-	p.expect_ident_val('variant')!
-	name := p.expect_ident()!
-	mut v := WitVariant{ name: name }
+fn (mut p Parser) variant_cases() ![]WitVariantCase {
+	mut cases := []WitVariantCase{}
 	p.expect_punct('{')!
-	for !(p.peek().kind == .punct && p.peek().val == '}') {
-		cname := p.expect_ident()!
-		mut ct := ?WitType(none)
-		if p.peek().kind == .punct && p.peek().val == '(' {
-			p.advance()
-			t := p.parse_type()!
-			ct = t
+	for p.more_items('}', cases.len == 0)! {
+		mut case := WitVariantCase{
+			pos:  p.peek().pos
+			name: p.identifier()!
+		}
+		if p.accept_punct('(') {
+			case.typ = p.parse_type()!
 			p.expect_punct(')')!
 		}
-		v.cases << WitVariantCase{ name: cname, typ: ct }
-		if p.peek().kind == .punct && (p.peek().val == ',' || p.peek().val == ';') { p.advance() }
+		cases << case
 	}
-	p.expect_punct('}')!
-	return v
+	return cases
 }
 
-fn (mut p Parser) parse_enum() !WitEnum {
-	p.expect_ident_val('enum')!
-	name := p.expect_ident()!
-	mut e := WitEnum{ name: name }
-	p.expect_punct('{')!
-	for !(p.peek().kind == .punct && p.peek().val == '}') {
-		cname := p.expect_ident()!
-		e.cases << cname
-		if p.peek().kind == .punct && (p.peek().val == ',' || p.peek().val == ';') { p.advance() }
+fn (mut p Parser) resource_members() ![]WitFunc {
+	mut members := []WitFunc{}
+	if p.accept_punct(';') {
+		return members
 	}
-	p.expect_punct('}')!
-	return e
+	p.expect_punct('{')!
+	for !p.accept_punct('}') {
+		attrs := p.attributes()!
+		pos := p.peek().pos
+		mut f := WitFunc{}
+		if p.accept_word('constructor') {
+			f = p.signature()!
+			f.name = 'constructor'
+			f.is_constructor = true
+			f.pos = pos
+			p.expect_punct(';')!
+		} else {
+			f = p.named_func(true)!
+		}
+		f.attrs = attrs
+		members << f
+	}
+	return members
 }
 
-fn (mut p Parser) parse_flags() !WitFlags {
-	p.expect_ident_val('flags')!
-	name := p.expect_ident()!
-	mut f := WitFlags{ name: name }
-	p.expect_punct('{')!
-	for !(p.peek().kind == .punct && p.peek().val == '}') {
-		fname := p.expect_ident()!
-		f.flags << fname
-		if p.peek().kind == .punct && (p.peek().val == ',' || p.peek().val == ';') { p.advance() }
-	}
-	p.expect_punct('}')!
+// named_func parses `name: [static] [async] func(...) -> T;`.
+fn (mut p Parser) named_func(in_resource bool) !WitFunc {
+	pos := p.peek().pos
+	name := p.identifier()!
+	p.expect_punct(':')!
+	is_static := in_resource && p.accept_word('static')
+	return p.func_type(name, pos, is_static)
+}
+
+// func_type parses `[async] func(...) -> T;`.
+fn (mut p Parser) func_type(name string, pos WitPos, is_static bool) !WitFunc {
+	is_async := p.accept_word('async')
+	p.expect_word('func')!
+	mut f := p.signature()!
+	p.expect_punct(';')!
+	f.name = name
+	f.pos = pos
+	f.is_static = is_static
+	f.is_async = is_async
 	return f
 }
 
-fn (mut p Parser) parse_resource() !WitResource {
-	p.expect_ident_val('resource')!
-	name := p.expect_ident()!
-	mut r := WitResource{ name: name }
-	if p.peek().kind == .punct && p.peek().val == ';' {
-		p.advance()
-		return r
-	}
-	p.expect_punct('{')!
-	for !(p.peek().kind == .punct && p.peek().val == '}') {
-		mattrs := p.collect_attributes()
-		if p.peek_ident() == 'constructor' {
-			p.advance()
-			p.expect_punct('(')!
-			params := p.parse_param_list()!
-			p.expect_punct(')')!
-			f := WitFunc{ name: 'constructor', params: params, results: [], attrs: mattrs }
-			r.methods << f
-			if p.peek().kind == .punct && (p.peek().val == ';' || p.peek().val == ',') {
-				p.advance()
-			}
-			continue
-		}
-		// method: name: [static] func(...)
-		if p.peek().kind == .ident && p.idx + 1 < p.toks.len && p.toks[p.idx + 1].val == ':' {
-			mut f := p.parse_func_item()!
-			f.attrs = mattrs
-			r.methods << f
-			continue
-		}
-		return error('unexpected in resource at ${p.pos()}')
-	}
-	p.expect_punct('}')!
-	return r
-}
-
-fn (mut p Parser) parse_func_item() !WitFunc {
-	name := p.expect_ident()!
-	p.expect_punct(':')!
-	// optional static
-	mut is_static := false
-	if p.peek_ident() == 'static' {
-		p.advance()
-		is_static = true
-	}
-	if p.peek_ident() == 'func' { p.advance() }
+fn (mut p Parser) signature() !WitFunc {
+	mut f := WitFunc{}
 	p.expect_punct('(')!
-	params := p.parse_param_list()!
-	p.expect_punct(')')!
-	mut results := []WitType{}
-	if p.peek().kind == .punct && p.peek().val == '->' {
-		p.advance()
-		results = p.parse_result_list()!
-	}
-	if p.peek().kind == .punct && (p.peek().val == ';' || p.peek().val == ',') { p.advance() }
-	return WitFunc{ name: name, params: params, results: results, is_static: is_static }
-}
-
-fn (mut p Parser) parse_param_list() ![]WitParam {
-	mut params := []WitParam{}
-	if p.peek().kind == .punct && p.peek().val == ')' { return params }
-	for {
-		pname := p.expect_ident()!
+	for p.more_items(')', f.params.len == 0)! {
+		pos := p.peek().pos
+		name := p.identifier()!
 		p.expect_punct(':')!
-		pt := p.parse_type()!
-		params << WitParam{ name: pname, typ: pt }
-		if p.peek().kind == .punct && p.peek().val == ',' {
-			p.advance()
-			if p.peek().kind == .punct && p.peek().val == ')' { break }
-			continue
+		f.params << WitParam{
+			name: name
+			typ:  p.parse_type()!
+			pos:  pos
 		}
-		break
 	}
-	return params
-}
-
-fn (mut p Parser) parse_result_list() ![]WitType {
-	// single type or tuple in parens
-	if p.peek().kind == .punct && p.peek().val == '(' {
-		p.advance()
-		mut items := []WitType{}
-		if !(p.peek().kind == .punct && p.peek().val == ')') {
-			items << p.parse_type()!
-			for p.peek().kind == .punct && p.peek().val == ',' {
-				p.advance()
-				items << p.parse_type()!
-			}
-		}
-		p.expect_punct(')')!
-		return items
+	if p.accept_punct('->') {
+		f.results << p.parse_type()!
 	}
-	t := p.parse_type()!
-	return [t]
+	return f
 }
 
 fn (mut p Parser) parse_type() !WitType {
-	if p.peek().kind == .punct && p.peek().val == '(' {
-		p.advance()
-		mut items := []WitType{}
-		if !(p.peek().kind == .punct && p.peek().val == ')') {
-			items << p.parse_type()!
-			for p.peek().kind == .punct && p.peek().val == ',' {
-				p.advance()
-				items << p.parse_type()!
+	p.type_depth++
+	defer {
+		p.type_depth--
+	}
+	t := p.peek()
+	if p.type_depth > max_type_depth {
+		return wit_error(t.pos, 'error_nesting_too_deep', 'types are nested more than ${max_type_depth} levels deep')
+	}
+	if t.kind != .ident {
+		return p.expected('a type')
+	}
+	if t.escaped || (t.val !in wit_keywords && t.val != 'map') {
+		p.idx++
+		return WitType{
+			kind: .named
+			name: t.val
+			pos:  t.pos
+		}
+	}
+	p.idx++
+	if is_prim_name(t.val) || t.val == 'error-context' {
+		return WitType{
+			kind: .prim
+			prim: t.val
+			pos:  t.pos
+		}
+	}
+	mut typ := WitType{
+		pos: t.pos
+	}
+	match t.val {
+		'result' {
+			typ.kind = .result
+			if p.accept_punct('<') {
+				absent_pos := p.peek().pos
+				if p.accept_punct('_') {
+					typ.items << WitType{
+						kind: .absent
+						pos:  absent_pos
+					}
+					p.expect_punct(',')!
+					typ.items << p.parse_type()!
+				} else {
+					typ.items << p.parse_type()!
+					if p.accept_punct(',') {
+						typ.items << p.parse_type()!
+					}
+				}
+				p.expect_punct('>')!
 			}
 		}
-		p.expect_punct(')')!
-		return WitType{ kind: .tuple, items: items }
-	}
-	if p.peek().kind != .ident {
-		return error('expected type at ${p.pos()}')
-	}
-	name := p.peek().val
-	p.advance()
-	// generic
-	if p.peek().kind == .punct && p.peek().val == '<' {
-		p.advance()
-		if name == 'list' {
-			t := p.parse_type()!
-			p.expect_punct('>')!
-			return WitType{ kind: .list, items: [t] }
+		'future', 'stream' {
+			typ.kind = if t.val == 'future' { WitTypeKind.future } else { .stream }
+			if p.accept_punct('<') {
+				typ.items << p.parse_type()!
+				p.expect_punct('>')!
+			}
 		}
-		if name == 'option' {
-			t := p.parse_type()!
+		'own', 'borrow' {
+			typ.kind = if t.val == 'own' { WitTypeKind.own } else { .borrow }
+			p.expect_punct('<')!
+			typ.name = p.identifier()!
 			p.expect_punct('>')!
-			return WitType{ kind: .option, items: [t] }
 		}
-		if name == 'result' {
-			okt := p.parse_type()!
-			mut errt := ?WitType(none)
-			if p.peek().kind == .punct && p.peek().val == ',' {
-				p.advance()
-				et := p.parse_type()!
-				errt = et
+		'option' {
+			typ.kind = .option
+			p.expect_punct('<')!
+			typ.items << p.parse_type()!
+			p.expect_punct('>')!
+		}
+		'list' {
+			typ.kind = .list
+			p.expect_punct('<')!
+			typ.items << p.parse_type()!
+			if p.accept_punct(',') {
+				size := p.peek()
+				if size.kind != .integer {
+					return p.expected('the length of the list')
+				}
+				typ.size = u32(strconv.parse_uint(size.val, 10, 32) or {
+					return wit_error(size.pos, 'error_syntax', 'the list length `${size.val}` is too large')
+				})
+				p.idx++
 			}
 			p.expect_punct('>')!
-			mut its := [okt]
-			if e := errt { its << e }
-			return WitType{ kind: .result, items: its }
 		}
-		if name == 'tuple' {
-			mut items := []WitType{}
-			items << p.parse_type()!
-			for p.peek().kind == .punct && p.peek().val == ',' {
-				p.advance()
-				items << p.parse_type()!
+		'map' {
+			if !p.at_punct('<') {
+				// `map` is not a keyword
+				typ.kind = .named
+				typ.name = t.val
+				return typ
 			}
+			p.idx++
+			typ.kind = .map
+			typ.items << p.parse_type()!
+			p.expect_punct(',')!
+			typ.items << p.parse_type()!
 			p.expect_punct('>')!
-			return WitType{ kind: .tuple, items: items }
 		}
-		// own/borrow/map/other -> named, consuming all comma-separated args
-		mut args := []string{}
-		args << p.parse_type()!.str()
-		for p.peek().kind == .punct && p.peek().val == ',' {
-			p.advance()
-			args << p.parse_type()!.str()
+		'tuple' {
+			typ.kind = .tuple
+			p.expect_punct('<')!
+			for p.more_items('>', typ.items.len == 0)! {
+				typ.items << p.parse_type()!
+			}
 		}
-		p.expect_punct('>')!
-		return WitType{ kind: .named, name: '${name}<${args.join(', ')}>' }
+		else {
+			p.idx--
+			return p.expected('a type')
+		}
 	}
-	if is_prim_name(name) {
-		return prim_type(name)
-	}
-	return named_type(name)
+
+	return typ
 }
 
-fn (mut p Parser) parse_world(mut doc WitDoc) !WitWorld {
-	p.expect_ident_val('world')!
-	name := p.expect_ident()!
-	mut w := WitWorld{ name: name }
-	p.expect_punct('{')!
-	for !(p.peek().kind == .punct && p.peek().val == '}') {
-		if p.peek().kind == .eof { return error('unterminated world') }
-		p.skip_attributes()
-		kind := p.peek_ident()
-		if kind == 'import' || kind == 'export' {
-			is_export := kind == 'export'
-			p.advance()
-			iname := p.expect_ident()!
-			mut iface := ''
-			mut f := ?WitFunc(none)
-			if p.peek().kind == .punct && p.peek().val == ':' {
-				p.advance()
-				if p.peek_ident() == 'interface' {
-					p.advance()
-					inline := p.parse_inline_interface(mut doc, '${name}_${iname}')!
-					iface = inline.name
-				} else if p.peek_ident() == 'func' {
-					p.advance()
-					p.expect_punct('(')!
-					params := p.parse_param_list()!
-					p.expect_punct(')')!
-					mut results := []WitType{}
-					if p.peek().kind == .punct && p.peek().val == '->' {
-						p.advance()
-						results = p.parse_result_list()!
-					}
-					f = WitFunc{ name: iname, params: params, results: results }
-					if p.peek().kind == .punct && (p.peek().val == ';' || p.peek().val == ',') {
-						p.advance()
-					}
-				} else {
-					return error('expected interface or func after : at ${p.pos()}')
-				}
-			} else {
-				iface = iname
-				if p.peek().kind == .punct && (p.peek().val == ';' || p.peek().val == ',') {
-					p.advance()
-				}
-			}
-			if is_export {
-				w.exports << WitWorldExport{ name: iname, interface: iface, func: f }
-			} else {
-				w.imports << WitWorldImport{ name: iname, interface: iface, func: f }
-			}
-			continue
-		}
-		if kind == 'include' {
-			p.advance()
-			inc := p.parse_include()!
-			w.includes << inc
-			continue
-		}
-		return error('unexpected in world at ${p.pos()}')
+fn (mut p Parser) parse_world(attrs []WitAttr) !WitWorld {
+	mut w := WitWorld{
+		pos:   p.peek().pos
+		name:  p.identifier()!
+		attrs: attrs
 	}
-	p.expect_punct('}')!
+	p.expect_punct('{')!
+	for !p.accept_punct('}') {
+		item_attrs := p.attributes()!
+		if p.accept_word('import') {
+			w.imports << p.parse_extern(item_attrs)!
+		} else if p.accept_word('export') {
+			w.exports << p.parse_extern(item_attrs)!
+		} else if p.accept_word('include') {
+			w.includes << p.parse_include(item_attrs)!
+		} else if p.at_type_item() {
+			w.items << p.type_item(item_attrs)!
+		} else {
+			return p.expected('`import`, `export`, `include`, `use` or a type declaration')
+		}
+	}
 	return w
 }
 
-fn (mut p Parser) skip_attributes() {
-	p.collect_attributes()
-}
-
-fn join_attr_parts(parts []string) string {
-	mut s := parts.join(' ')
-	s = s.replace('( ', '(')
-	s = s.replace(' )', ')')
-	s = s.replace(' . ', '.')
-	s = s.replace(' , ', ', ')
-	return s
-}
-
-// collect_attributes consumes @... attribute annotations and returns them in
-// canonical spacing (identical AST on reparse).
-fn (mut p Parser) collect_attributes() []string {
-	mut out := []string{}
-	for p.peek().kind == .punct && p.peek().val == '@' {
-		p.advance()
-		mut name := ''
-		if p.peek().kind == .ident {
-			name = p.peek().val
-			p.advance()
-		}
-		if p.peek().kind == .punct && p.peek().val == '(' {
-			p.advance()
-			mut parts := []string{}
-			mut depth := 1
-			for p.idx < p.toks.len {
-				if p.peek().kind == .punct && p.peek().val == '(' {
-					depth++
-					parts << '('
-					p.advance()
-					continue
+// parse_extern parses what follows `import` or `export`.
+fn (mut p Parser) parse_extern(attrs []WitAttr) !WitExtern {
+	pos := p.peek().pos
+	mut e := WitExtern{
+		attrs: attrs
+		pos:   pos
+	}
+	if p.idx + 2 < p.toks.len && p.toks[p.idx + 1].kind == .punct && p.toks[p.idx + 1].val == ':' {
+		kind := p.toks[p.idx + 2]
+		if kind.kind == .ident && !kind.escaped && kind.val in ['interface', 'func', 'async'] {
+			e.name = p.identifier()!
+			p.expect_punct(':')!
+			if p.accept_word('interface') {
+				e.inline = WitInterface{
+					name:  e.name
+					items: p.interface_body()!
+					pos:   pos
 				}
-				if p.peek().kind == .punct && p.peek().val == ')' {
-					depth--
-					p.advance()
-					if depth <= 0 { break }
-					parts << ')'
-					continue
-				}
-				if p.peek().kind == .string {
-					parts << '"' + p.peek().val + '"'
-				} else {
-					parts << p.peek().val
-				}
-				p.advance()
+			} else {
+				e.func = p.func_type(e.name, pos, false)!
 			}
-			out << '@' + name + '(' + join_attr_parts(parts) + ')'
-		} else {
-			out << '@' + name
+			return e
 		}
 	}
-	return out
+	e.path = p.path()!
+	p.expect_punct(';')!
+	return e
 }
 
-// parse_include parses `include path [with { a as b, ... }] ;` where path is
-// a world reference like `base` or `wasi:clocks/imports@0.2.8`.
-fn (mut p Parser) parse_include() !WitInclude {
-	mut inc := WitInclude{}
-	mut path := p.expect_ident()!
-	for p.peek().kind == .punct
-		&& (p.peek().val == '/' || p.peek().val == ':' || p.peek().val == '@') {
-		sep := p.peek().val
-		p.advance()
-		if sep == '@' {
-			mut ver := ''
-			for p.peek().kind == .ident
-				|| (p.peek().kind == .punct && p.peek().val == '.'
-					&& p.idx + 1 < p.toks.len && p.toks[p.idx + 1].kind == .ident) {
-				ver += p.peek().val
-				p.advance()
-			}
-			path += '@' + ver
-		} else if sep == ':' {
-			path += ':'
-			path += p.expect_ident()!
-		} else {
-			path += '/' + p.expect_ident()!
-		}
+// parse_include parses `path;` or `path with { a as b }`.
+fn (mut p Parser) parse_include(attrs []WitAttr) !WitInclude {
+	mut inc := WitInclude{
+		path:  p.path()!
+		attrs: attrs
 	}
-	inc.path = path
-	if p.peek_ident() == 'with' {
-		p.advance()
+	if p.accept_word('with') {
 		p.expect_punct('{')!
-		for !(p.peek().kind == .punct && p.peek().val == '}') {
-			if p.peek().kind == .eof {
-				return error('unterminated include with at ${p.pos()}')
-			}
-			old_name := p.expect_ident()!
-			mut new_name := old_name
-			if p.peek_ident() == 'as' {
-				p.advance()
-				new_name = p.expect_ident()!
-			}
-			inc.with_renames[new_name] = old_name
-			if p.peek().kind == .punct && p.peek().val == ',' {
-				p.advance()
-			}
-		}
-		p.expect_punct('}')!
-	}
-	if p.peek().kind == .punct && p.peek().val == ';' {
-		p.advance()
+		inc.renames = p.renames(true)!
+	} else {
+		p.expect_punct(';')!
 	}
 	return inc
-}
-
-fn (mut p Parser) parse_inline_interface(mut doc WitDoc, name string) !WitInterface {
-	p.expect_punct('{')!
-	mut iface := WitInterface{ name: name }
-	for !(p.peek().kind == .punct && p.peek().val == '}') {
-		item := p.parse_item()!
-		iface.items << item
-	}
-	p.expect_punct('}')!
-	doc.interfaces << iface
-	return iface
 }

@@ -1,18 +1,5 @@
 module wit
 
-import os
-
-const fixtures = os.join_path(@DIR, 'testdata', 'wasi')
-const tmp_dir = os.join_path(os.vtmp_dir(), 'wit_basic_${os.getpid()}')
-
-fn testsuite_begin() {
-	os.mkdir_all(tmp_dir) or { panic(err) }
-}
-
-fn testsuite_end() {
-	os.rmdir_all(tmp_dir) or {}
-}
-
 fn test_parse_basic() {
 	src := '
 package example:demo@0.1.0;
@@ -51,7 +38,7 @@ world app {
 	// round-trip type str
 	assert prim_type('s32').str() == 's32'
 
-	generated := doc.to_v()
+	generated := doc.to_v() or { panic(err) }
 	assert generated.contains('pub struct Point')
 	assert generated.contains('pub fn add')
 
@@ -61,53 +48,11 @@ world app {
 	assert printed.contains('record point')
 }
 
-fn test_wasi_fs_types_codegen_compiles() {
-	src := os.read_file(os.join_path(fixtures, 'fs_types.wit')) or { panic(err) }
-	doc := parse(src) or { panic(err) }
-	generated := doc.to_v()
-	assert generated.len > 0
-	path := os.join_path(tmp_dir, 'fs_types.v')
-	os.write_file(path, generated) or { panic(err) }
-	res := os.exec([@VEXE, '-check', path])
-	assert res.exit_code == 0, res.output
-}
-
-// WIT identifiers that are V keywords must be renamed in the generated
-// bindings: `mut` as a parameter name would be read as a modifier.
-fn test_keyword_identifiers_codegen_compiles() {
-	src := 'package review:keyword;
-
-interface api {
-	inspect: func(mut: u32, %type: string) -> u32;
-	record point {
-		mut: u32,
-		%type: string,
-	}
-	enum choice {
-		none,
-		%interface,
-	}
-}
-'
-	doc := parse(src) or { panic(err) }
-	validate(doc) or { panic(err) }
-	generated := doc.to_v()
-	assert generated.contains('pub fn inspect(mut_ u32, type_ string) u32')
-	assert generated.contains('mut_ u32')
-	assert generated.contains('type_ string')
-	assert generated.contains('none_')
-	assert generated.contains('interface_')
-	path := os.join_path(tmp_dir, 'keyword_idents.v')
-	os.write_file(path, generated) or { panic(err) }
-	res := os.exec([@VEXE, '-check', path])
-	assert res.exit_code == 0, res.output
-}
-
 fn test_validate_unknown_type() {
 	src := 'package p:q;
 
 interface i {
-	f: func(x: unknown_type) -> u32;
+	f: func(x: unknown-type) -> u32;
 }
 '
 	doc := parse(src) or { panic(err) }

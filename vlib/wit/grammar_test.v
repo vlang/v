@@ -16,6 +16,7 @@ fn grammar_roundtrip(src string) string {
 	doc := parse(src) or { panic(err) }
 	printed := doc.str()
 	doc2 := parse(printed) or { panic('reparse failed: ${err}\n${printed}') }
+	assert doc2 == doc, printed
 	p2 := doc2.str()
 	assert p2 == printed, 'print must be stable'
 	return printed
@@ -23,8 +24,7 @@ fn grammar_roundtrip(src string) string {
 
 fn grammar_codegen_compiles(name string, src string) string {
 	doc := parse(src) or { panic(err) }
-	gen := doc.to_v()
-	assert gen.len > 0
+	gen := doc.to_v() or { panic(err) }
 	path := os.join_path(tmp_dir, '${name}.v')
 	os.write_file(path, gen) or { panic(err) }
 	res := os.exec([@VEXE, '-check', path])
@@ -82,38 +82,39 @@ fn test_grammar_use() {
 	src := 'package p:q;
 
 interface base {
-	x: func() -> u32;
+	type x = u32;
 }
 
 interface derived {
 	use base.{x};
-	y: func() -> u32;
+	y: func(a: x) -> u32;
 }
 '
 	printed := grammar_roundtrip(src)
 	assert printed.contains('use base.{x};')
 	gen := grammar_codegen_compiles('use', src)
 	// single-file codegen: both interfaces land in one namespace
-	assert gen.contains('pub fn x')
-	assert gen.contains('pub fn y')
+	assert gen.contains('pub type X_ = u32')
+	assert gen.contains('pub fn y(a X_) u32')
 }
 
 fn test_grammar_use_as() {
 	src := 'package p:q;
 
 interface base {
-	x: func() -> u32;
+	type x = u32;
 }
 
 interface derived {
 	use base.{x as y};
-	z: func() -> u32;
+	z: func(a: y) -> u32;
 }
 '
 	printed := grammar_roundtrip(src)
 	assert printed.contains('use base.{x as y};')
 	gen := grammar_codegen_compiles('use_as', src)
-	assert gen.contains('pub fn z')
+	assert gen.contains('pub type Y_ = X_')
+	assert gen.contains('pub fn z(a Y_) u32')
 }
 
 fn test_grammar_world_roundtrip() {
@@ -128,7 +129,8 @@ world app {
 	assert printed.contains('import log: func(msg: string);')
 	assert printed.contains('export run: func() -> u32;')
 	gen := grammar_codegen_compiles('world', src)
-	assert gen.len >= 0
+	assert gen.contains('pub fn log(msg string) {')
+	assert gen.contains('pub fn run() u32 {')
 }
 
 fn test_grammar_include_roundtrip() {
@@ -145,8 +147,7 @@ world derived {
 '
 	printed := grammar_roundtrip(src)
 	assert printed.contains('include base;')
-	gen := grammar_codegen_compiles('include', src)
-	assert gen.len >= 0
+	grammar_codegen_compiles('include', src)
 	validate(parse(src) or { panic(err) }) or { panic(err) }
 }
 
@@ -158,29 +159,29 @@ world base {
 }
 
 world derived {
-	include base with { x as renamed };
+	include base with { x as renamed }
 }
 '
 	printed := grammar_roundtrip(src)
-	assert printed.contains('include base with { x as renamed };')
-	gen := grammar_codegen_compiles('include_with', src)
-	assert gen.len >= 0
+	assert printed.contains('include base with { x as renamed }')
+	grammar_codegen_compiles('include_with', src)
 	validate(parse(src) or { panic(err) }) or { panic(err) }
 }
 
 fn test_grammar_attrs_roundtrip() {
-	src := 'package p:q;
+	src := 'package p:q@0.2.0;
 
 @since(version = 0.1.0)
 interface i {
-	@deprecated
+	@since(version = 0.1.0)
+	@deprecated(version = 0.2.0)
 	old: func() -> u32;
 }
 '
 	doc := parse(src) or { panic(err) }
 	printed := doc.str()
 	assert printed.contains('@since(version = 0.1.0)')
-	assert printed.contains('@deprecated')
+	assert printed.contains('@deprecated(version = 0.2.0)')
 	grammar_roundtrip(src)
 	gen := grammar_codegen_compiles('attrs', src)
 	assert gen.contains('pub fn old')

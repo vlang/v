@@ -1,546 +1,422 @@
 module wit
 
-pub struct WitError {
+import semver
+
+// ValidateParams are the options of `validate`.
+@[params]
+pub struct ValidateParams {
 pub:
-	code    string
-	message string
-	line    int
+	// partial is for a single file of a package that has several files. References to
+	// interfaces and worlds that the document does not declare are then accepted, and the
+	// package declaration can be missing.
+	partial bool
 }
 
-fn wit_since_of(attrs []string) (int, int, int) {
-	for a in attrs {
-		prefix := '@since(version = '
-		if a.starts_with(prefix) && a.ends_with(')') {
-			inner := a[prefix.len..a.len - 1]
-			parts := inner.split('.')
-			if parts.len == 3 {
-				return parts[0].int(), parts[1].int(), parts[2].int()
+// validate checks the meaning of a document: names have to resolve, be unique and refer to
+// the right kind of declaration. Interfaces of other packages are not checked.
+// Errors are of type `WitError`.
+pub fn validate(doc WitDoc, params ValidateParams) ! {
+	resolve(doc, params.partial)!
+}
+
+// resolve validates a document and returns its resolved names.
+fn resolve(doc WitDoc, partial bool) !Resolver {
+	check_versions(doc, partial)!
+	r := new_resolver(doc, partial)!
+	has_borrow := r.types_with_borrow()
+	for i, scope in r.scopes {
+		for item in scope.items {
+			r.check_item(i, item, has_borrow)!
+		}
+	}
+	for i, w in doc.worlds {
+		for e in w.imports {
+			if f := e.func {
+				r.check_func(r.world_scopes[i], f, has_borrow)!
+			}
+		}
+		for e in w.exports {
+			if f := e.func {
+				r.check_func(r.world_scopes[i], f, has_borrow)!
 			}
 		}
 	}
-	return 0, 0, 0
+	r.check_worlds()!
+	return r
 }
 
-fn wit_version_newer(a0 int, a1 int, a2 int, b0 int, b1 int, b2 int) bool {
-	if a0 != b0 {
-		return a0 > b0
+fn check_versions(doc WitDoc, partial bool) ! {
+	pkg := doc.package
+	if pkg.name == '' && !partial {
+		return wit_error(pkg.pos, 'error_invalid_package', 'the document has no package declaration')
 	}
-	if a1 != b1 {
-		return a1 > b1
-	}
-	return a2 > b2
-}
-
-fn wit_find_interface(doc WitDoc, path string) int {
-	mut base := path
-	if base.contains('@') {
-		base = base.all_before('@')
-	}
-	for i, iface in doc.interfaces {
-		if iface.name == path || iface.name == base || iface.name == base.all_after_last('/') {
-			return i
+	if pkg.version != '' {
+		semver.from(pkg.version) or {
+			return wit_error(pkg.pos, 'error_invalid_package_version', 'the package version `${pkg.version}` is not a semantic version')
 		}
 	}
-	return -1
+	for u in doc.uses {
+		check_path(u.path)!
+	}
+	for iface in doc.interfaces {
+		check_attrs(iface.attrs, pkg)!
+		check_item_versions(iface.items, pkg)!
+	}
+	for w in doc.worlds {
+		check_attrs(w.attrs, pkg)!
+		check_item_versions(w.items, pkg)!
+		for inc in w.includes {
+			check_attrs(inc.attrs, pkg)!
+			check_path(inc.path)!
+		}
+		for externs in [w.imports, w.exports] {
+			for e in externs {
+				check_attrs(e.attrs, pkg)!
+				if path := e.path {
+					check_path(path)!
+				}
+				if iface := e.inline {
+					check_item_versions(iface.items, pkg)!
+				}
+			}
+		}
+	}
 }
 
-fn wit_use_member(entry string) string {
-	if entry.contains(' as ') {
-		return entry.all_before(' as ').trim_space()
+fn check_item_versions(items []WitItem, pkg WitPackage) ! {
+	for item in items {
+		check_attrs(item.attrs, pkg)!
+		if u := item.use_ {
+			check_path(u.path)!
+		}
+		if r := item.resource {
+			for m in r.methods {
+				check_attrs(m.attrs, pkg)!
+			}
+		}
 	}
-	return entry.trim_space()
 }
 
-// wit_use_local_name returns the name a `use` entry is visible under in the
-// importing interface: the alias after `as`, or the member name itself.
-fn wit_use_local_name(entry string) string {
-	if entry.contains(' as ') {
-		return entry.all_after(' as ').trim_space()
+fn check_path(path WitPath) ! {
+	if path.version != '' {
+		semver.from(path.version) or {
+			return wit_error(path.pos, 'error_invalid_version', '`${path.version}` is not a semantic version')
+		}
 	}
-	return entry.trim_space()
 }
 
-// wit_interface_item_is_type reports whether interfaces[idx] declares an
-// item called `name` that is a type (record, variant, enum, flags, resource,
-// or type alias) rather than a function: only type items can be referenced
-// from type positions.
-fn wit_interface_item_is_type(doc WitDoc, idx int, name string) bool {
-	if idx < 0 || idx >= doc.interfaces.len {
-		return false
+// check_attrs checks that there is at most one of each attribute, that `@deprecated` comes
+// with `@since` or `@unstable`, and that `@since` names a released version.
+fn check_attrs(attrs []WitAttr, pkg WitPackage) ! {
+	names := attrs.map(it.name)
+	for i, a in attrs {
+		if a.name in names[..i] || (a.name == 'unstable' && 'since' in names) {
+			return wit_error(a.pos, 'error_invalid_attribute', '`@${a.name}` cannot be combined with the other attributes')
+		}
+		if a.name == 'unstable' {
+			continue
+		}
+		if a.name == 'deprecated' && names.len == 1 {
+			return wit_error(a.pos, 'error_invalid_attribute', '`@deprecated` needs a `@since` or an `@unstable` attribute')
+		}
+		version := semver.from(a.value) or {
+			return wit_error(a.pos, 'error_invalid_version', '`${a.value}` is not a semantic version')
+		}
+		if a.name != 'since' || pkg.name == '' {
+			continue
+		}
+		current := semver.from(pkg.version) or {
+			return wit_error(a.pos, 'error_invalid_attribute', '`@since` needs a package with a version')
+		}
+		if version > current {
+			return wit_error(a.pos, 'error_invalid_attribute', '`@since` names version ${a.value}, which is newer than the package version ${pkg.version}')
+		}
 	}
-	for it in doc.interfaces[idx].items {
-		match it.kind {
-			.func {
-				if f := it.func {
-					if f.name == name {
-						return false
-					}
-				}
+}
+
+// types_with_borrow returns for each type declaration whether it contains a `borrow`.
+fn (r Resolver) types_with_borrow() []bool {
+	mut has_borrow := []bool{len: r.decls.len}
+	for i in r.order {
+		decl := r.decls[i]
+		if decl.is_use {
+			used := r.used_decl(decl) or { -1 }
+			has_borrow[i] = used >= 0 && has_borrow[used]
+			continue
+		}
+		for t in component_types(decl.item) {
+			if r.contains_borrow(decl.scope, t, has_borrow) {
+				has_borrow[i] = true
+				break
 			}
-			.record {
-				if r := it.record {
-					if r.name == name {
-						return true
-					}
-				}
+		}
+	}
+	return has_borrow
+}
+
+fn (r Resolver) contains_borrow(scope int, t WitType, has_borrow []bool) bool {
+	for named in named_types(t) {
+		if named.kind == .borrow {
+			return true
+		}
+		if i := r.scopes[scope].types[named.name] {
+			if has_borrow[i] {
+				return true
 			}
-			.variant {
-				if v := it.variant {
-					if v.name == name {
-						return true
-					}
-				}
-			}
-			.enum_ {
-				if e := it.enum_ {
-					if e.name == name {
-						return true
-					}
-				}
-			}
-			.flags {
-				if f := it.flags {
-					if f.name == name {
-						return true
-					}
-				}
-			}
-			.resource {
-				if r := it.resource {
-					if r.name == name {
-						return true
-					}
-				}
-			}
-			.type_alias {
-				if t := it.type_def {
-					if t.name == name {
-						return true
-					}
-				}
-			}
-			else {}
 		}
 	}
 	return false
 }
 
-fn wit_item_version(items []WitItem, name string, d0 int, d1 int, d2 int) []int {
-	for it in items {
-		mut iname := ''
-		mut iattrs := []string{}
-		match it.kind {
-			.func {
-				if f := it.func {
-					iname = f.name
-					iattrs = f.attrs
-				}
-			}
-			.record {
-				if r := it.record {
-					iname = r.name
-				}
-			}
-			.variant {
-				if v := it.variant {
-					iname = v.name
-				}
-			}
-			.enum_ {
-				if e := it.enum_ {
-					iname = e.name
-				}
-			}
-			.flags {
-				if f := it.flags {
-					iname = f.name
-				}
-			}
-			.resource {
-				if r := it.resource {
-					iname = r.name
-				}
-			}
-			.type_alias {
-				if t := it.type_def {
-					iname = t.name
-				}
-			}
-			else {}
-		}
-		if iname == name {
-			v0, v1, v2 := wit_since_of(it.attrs)
-			if v0 != 0 || v1 != 0 || v2 != 0 {
-				return [v0, v1, v2]
-			}
-			a, b, c := wit_since_of(iattrs)
-			if a != 0 || b != 0 || c != 0 {
-				return [a, b, c]
-			}
-			return [d0, d1, d2]
-		}
-	}
-	return []
+// UniqueNames finds duplicates in one list of names.
+struct UniqueNames {
+	where string
+mut:
+	seen map[string]bool
 }
 
-pub fn validate(doc WitDoc) ! {
-	// Collect defined type names
-	mut types := map[string]bool{}
-	for iface in doc.interfaces {
-		for it in iface.items {
-			match it.kind {
-				.record {
-					if r := it.record {
-						types[r.name] = true
-					}
-				}
-				.enum_ {
-					if e := it.enum_ {
-						types[e.name] = true
-					}
-				}
-				.variant {
-					if v := it.variant {
-						types[v.name] = true
-					}
-				}
-				.flags {
-					if f := it.flags {
-						types[f.name] = true
-					}
-				}
-				.resource {
-					if r := it.resource {
-						types[r.name] = true
-					}
-				}
-				.type_alias {
-					if t := it.type_def {
-						types[t.name] = true
-					}
-				}
-				else {}
+fn (mut u UniqueNames) add(name string, pos WitPos) ! {
+	if name.to_lower() in u.seen {
+		return duplicate_name(pos, name, u.where)
+	}
+	u.seen[name.to_lower()] = true
+}
+
+fn (r Resolver) check_item(scope int, item WitItem, has_borrow []bool) ! {
+	mut names := UniqueNames{
+		where: '`${item.name()}`'
+	}
+	for t in component_types(item) {
+		r.check_type(scope, t)!
+	}
+	match item.kind {
+		.func {
+			if f := item.func {
+				r.check_func(scope, f, has_borrow)!
 			}
 		}
-	}
-	mut resources := map[string]bool{}
-	for iface in doc.interfaces {
-		for it in iface.items {
-			if it.kind == .resource {
-				if r := it.resource {
-					resources[r.name] = true
+		.record {
+			if rec := item.record {
+				for f in rec.fields {
+					names.add(f.name, f.pos)!
 				}
 			}
 		}
-	}
-	// primitive types
-	for p in ['bool', 'u8', 'u16', 'u32', 'u64', 's8', 's16', 's32', 's64', 'f32', 'f64', 'char',
-		'string'] {
-		types[p] = true
-	}
-	// check duplicate interface names
-	mut iface_names := map[string]bool{}
-	for iface in doc.interfaces {
-		if iface.name in iface_names {
-			return error('error_duplicate_name: duplicate interface "${iface.name}"')
-		}
-		iface_names[iface.name] = true
-	}
-	// check duplicate world names
-	mut world_names := map[string]bool{}
-	for w in doc.worlds {
-		if w.name in world_names {
-			return error('error_duplicate_name: duplicate world "${w.name}"')
-		}
-		world_names[w.name] = true
-	}
-	// check package declaration
-	if doc.package.name != '' {
-		if doc.package.namespace == '' {
-			return error('error_invalid_package: package "${doc.package.name}" has no namespace')
-		}
-		if doc.package.version != '' {
-			parts := doc.package.version.split('.')
-			mut bad_version := parts.len != 3
-			if !bad_version {
-				for p in parts {
-					if p.len == 0 {
-						bad_version = true
-						break
-					}
-					for c in p.bytes() {
-						if c < `0` || c > `9` {
-							bad_version = true
-							break
-						}
-					}
-					if bad_version {
-						break
-					}
+		.variant {
+			if v := item.variant {
+				if v.cases.len == 0 {
+					return wit_error(item.pos, 'error_empty_type', 'the variant `${v.name}` has no cases')
 				}
-			}
-			if bad_version {
-				return error('error_invalid_package_version: package version "${doc.package.version}" is not semver')
+				for c in v.cases {
+					names.add(c.name, c.pos)!
+				}
 			}
 		}
+		.enum_ {
+			if e := item.enum_ {
+				if e.cases.len == 0 {
+					return wit_error(item.pos, 'error_empty_type', 'the enum `${e.name}` has no cases')
+				}
+				for c in e.cases {
+					names.add(c.name, c.pos)!
+				}
+			}
+		}
+		.flags {
+			if f := item.flags {
+				for flag in f.flags {
+					names.add(flag.name, flag.pos)!
+				}
+			}
+		}
+		.resource {
+			if res := item.resource {
+				r.check_resource(scope, res, has_borrow)!
+			}
+		}
+		.type_alias, .use {}
 	}
-	// check world includes resolve to a local world or interface
-	for w in doc.worlds {
-		for inc in w.includes {
-			if inc.path.contains(':') {
-				continue
+}
+
+fn (r Resolver) check_resource(scope int, res WitResource, has_borrow []bool) ! {
+	mut names := map[string]bool{}
+	mut has_constructor := false
+	for m in res.methods {
+		if m.is_constructor {
+			if has_constructor {
+				return wit_error(m.pos, 'error_duplicate_constructor', 'duplicate constructor in resource `${res.name}`')
 			}
-			mut base := inc.path
-			if base.contains('@') {
-				base = base.all_before('@')
-			}
-			if base.contains('/') {
-				base = base.all_after_last('/')
-			}
-			mut found := false
-			mut target_world := -1
-			for i, ww in doc.worlds {
-				if ww.name == base {
-					found = true
-					target_world = i
-					break
+			has_constructor = true
+			for t in m.results {
+				ok := if t.kind == .result && t.items.len > 0 { t.items[0] } else { WitType{} }
+				if ok.kind !in [.named, .own] || ok.name != res.name {
+					return wit_error(t.pos, 'error_invalid_constructor', 'the constructor of `${res.name}` can only return `result<${res.name}>` or `result<${res.name}, E>`')
 				}
 			}
-			if !found {
-				for iface in doc.interfaces {
-					if iface.name == base {
-						found = true
-						break
-					}
-				}
+		} else {
+			if m.name in names {
+				return duplicate_name(m.pos, m.name, 'resource `${res.name}`')
 			}
-			if !found {
-				return error('error_unknown_include: include of unknown "${inc.path}" in world "${w.name}"')
-			}
-			if target_world >= 0 {
-				tw := doc.worlds[target_world]
-				mut offered := map[string]bool{}
-				for imp in tw.imports {
-					offered[imp.name] = true
-				}
-				for exp in tw.exports {
-					offered[exp.name] = true
-				}
-				for _, old_name in inc.with_renames {
-					if old_name !in offered {
-						return error('error_unresolved_include: "${old_name}" not found in "${inc.path}"')
+			names[m.name] = true
+			if !m.is_static {
+				for p in m.params {
+					if p.name == 'self' {
+						return duplicate_name(p.pos, p.name, 'the parameters of `${m.name}`; methods have an implicit `self`')
 					}
 				}
 			}
 		}
+		r.check_func(scope, m, has_borrow)!
 	}
-	// check each interface
-	for iface in doc.interfaces {
-		// duplicate item names
-		mut item_names := map[string]bool{}
-		for it in iface.items {
-			mut name := ''
-			match it.kind {
-				.func {
-					if f := it.func {
-						name = f.name
-					}
-				}
-				.record {
-					if r := it.record {
-						name = r.name
-					}
-				}
-				.variant {
-					if v := it.variant {
-						name = v.name
-					}
-				}
-				.enum_ {
-					if e := it.enum_ {
-						name = e.name
-					}
-				}
-				.flags {
-					if f := it.flags {
-						name = f.name
-					}
-				}
-				.resource {
-					if r := it.resource {
-						name = r.name
-					}
-				}
-				.type_alias {
-					if t := it.type_def {
-						name = t.name
-					}
-				}
-				else {}
-			}
-			if name != '' {
-				if name in item_names {
-					return error('error_duplicate_name: duplicate name "${name}" in interface "${iface.name}"')
-				}
-				item_names[name] = true
-			}
-			// check use items: target must exist, members must resolve, versions must hold
-			if it.kind == .use {
-				if u := it.use_ {
-					target := wit_find_interface(doc, u.path)
-					if target < 0 {
-						return error('error_unknown_interface: use of unknown interface "${u.path}"')
-					}
-					iv0, iv1, iv2 := wit_since_of(iface.attrs)
-					tv0, tv1, tv2 := wit_since_of(doc.interfaces[target].attrs)
-					for entry in u.items {
-						mname := wit_use_member(entry)
-						ver := wit_item_version(doc.interfaces[target].items, mname, tv0, tv1, tv2)
-						if ver.len == 0 {
-							return error('error_unresolved_use: "${mname}" not found in interface "${u.path}"')
-						}
-						v0, v1, v2 := ver[0], ver[1], ver[2]
-						if wit_version_newer(v0, v1, v2, iv0, iv1, iv2) {
-							return error('error_version_incompatible: use of "${mname}" at ${v0}.${v1}.${v2} exceeds importer "${iface.name}" at ${iv0}.${iv1}.${iv2}')
-						}
-						// Register the imported type under its local name so
-						// the destination interface can reference it: `use
-						// base.{number as count}` makes `count` a known type.
-						// Plain (unrenamed) type members are already collected
-						// document-wide; only the local alias needs recording.
-						// Functions are not types and never enter the type
-						// environment.
-						local := wit_use_local_name(entry)
-						if wit_interface_item_is_type(doc, target, mname) {
-							types[local] = true
-						}
-					}
-				}
-			}
-			// check types in variant cases
-			if it.kind == .variant {
-				if v := it.variant {
-					for c in v.cases {
-						if t := c.typ {
-							check_type(t, types, resources)!
-						}
-					}
-				}
-			}
-			// check types in records
-			if it.kind == .record {
-				if r := it.record {
-					for f in r.fields {
-						check_type(f.typ, types, resources)!
-					}
-				}
-			}
-			// check types in funcs
-			if it.kind == .func {
-				if f := it.func {
-					for p in f.params {
-						check_type(p.typ, types, resources)!
-					}
-					for r in f.results {
-						check_type(r, types, resources)!
-					}
-				}
-			}
-			// check type alias
-			if it.kind == .type_alias {
-				if t := it.type_def {
-					check_type(t.typ, types, resources)!
-				}
-			}
-			// check resource methods
-			if it.kind == .resource {
-				if r := it.resource {
-					mut method_names := map[string]bool{}
-					mut ctors := 0
-					for m in r.methods {
-						if m.name == 'constructor' {
-							ctors++
-							if ctors > 1 {
-								return error('error_duplicate_constructor: duplicate constructor in resource "${r.name}"')
-							}
-						}
-						if m.name in method_names {
-							return error('error_duplicate_name: duplicate method "${m.name}" in resource "${r.name}"')
-						}
-						method_names[m.name] = true
-						if m.is_static {
-							for p in m.params {
-								if is_bare_resource_ref(p.typ, r.name) {
-									return error('error_static_method_takes_resource: static method "${m.name}" must not take resource "${r.name}"')
-								}
-							}
-						}
-						for p in m.params {
-							check_type(p.typ, types, resources)!
-						}
-						for res in m.results {
-							check_type(res, types, resources)!
-						}
-					}
-				}
-			}
+}
+
+fn (r Resolver) check_func(scope int, f WitFunc, has_borrow []bool) ! {
+	mut names := UniqueNames{
+		where: 'the parameters of `${f.name}`'
+	}
+	for p in f.params {
+		names.add(p.name, p.pos)!
+		r.check_type(scope, p.typ)!
+	}
+	for t in f.results {
+		r.check_type(scope, t)!
+		if r.contains_borrow(scope, t, has_borrow) {
+			return wit_error(t.pos, 'error_borrow_in_result', 'the result of `${f.name}` contains a `borrow`')
 		}
 	}
 }
 
-fn is_bare_resource_ref(t WitType, rname string) bool {
-	if t.kind != .named {
-		return false
+fn (r Resolver) check_type(scope int, t WitType) ! {
+	if (t.items.len != 1 && t.kind in [.list, .option]) || (t.items.len != 2 && t.kind == .map) {
+		// only possible for types that were not created by the parser
+		return wit_error(t.pos, 'error_invalid_type', 'wrong number of type arguments')
 	}
-	return t.name == rname
-}
-
-fn check_type(t WitType, types map[string]bool, resources map[string]bool) ! {
 	match t.kind {
-		.prim {}
 		.named {
-			n := t.name
-			// strip generic args for checking base name
-			base := if n.contains('<') { n.all_before('<') } else { n }
-			if base == 'future' || base == 'stream' || base == 'map' {
-				// container surface types: element validation deferred
-				return
-			}
-			if base == 'own' || base == 'borrow' {
-				inner := n.all_after('<').all_before('>')
-				if inner !in resources {
-					return error('error_not_a_resource: ${base} of non-resource "${inner}"')
-				}
-				return
-			}
-			if base !in types {
-				return error('error_unknown_type: unknown type "${base}"')
+			r.lookup(scope, t.name, t.pos)!
+		}
+		.own, .borrow {
+			origin := r.decls[r.origin(r.lookup(scope, t.name, t.pos)!)]
+			// The kind of external types is not known.
+			if !origin.is_use && origin.item.kind != .resource {
+				return wit_error(t.pos, 'error_not_a_resource', '`${t}` needs a resource, but `${t.name}` is not one')
 			}
 		}
 		.list {
-			if t.items.len > 0 {
-				check_type(t.items[0], types, resources)!
-			}
-		}
-		.option {
-			if t.items.len > 0 {
-				check_type(t.items[0], types, resources)!
-			}
-		}
-		.result {
-			for it in t.items {
-				// `_` marks an absent ok/err payload (e.g. `result<_,
-				// string>`); it is not a type reference.
-				if it.kind == .named && it.name == '_' {
-					continue
+			if size := t.size {
+				if size == 0 {
+					return wit_error(t.pos, 'error_empty_type', 'a fixed-length list cannot be empty')
 				}
-				check_type(it, types, resources)!
 			}
 		}
-		.tuple {
-			for it in t.items {
-				check_type(it, types, resources)!
+		.map {
+			key := t.items[0]
+			if key.kind != .prim || key.prim in ['f32', 'f64', 'error-context'] {
+				return wit_error(key.pos, 'error_invalid_map_key', 'map keys have to be integers, `bool`, `char` or `string`')
 			}
 		}
+		else {}
+	}
+
+	for item in t.items {
+		r.check_type(scope, item)!
+	}
+}
+
+// WorldNames are the imports or the exports of a world. Included names are part of them.
+struct WorldNames {
+mut:
+	names  map[string]bool // functions, inline interfaces and types, in lowercase
+	ifaces map[string]bool // interfaces that are named by a path
+}
+
+fn (r Resolver) check_worlds() ! {
+	mut deps := [][]int{cap: r.doc.worlds.len}
+	for w in r.doc.worlds {
+		mut d := []int{}
+		for inc in w.includes {
+			included := r.included_world(inc)!
+			if included >= 0 {
+				d << included
+			}
+		}
+		deps << d
+	}
+	order, cyclic := dependency_order(deps)
+	if cyclic >= 0 {
+		w := r.doc.worlds[cyclic]
+		return wit_error(w.pos, 'error_cyclic_dependency', 'world `${w.name}` depends on itself')
+	}
+	mut imports := []WorldNames{len: deps.len}
+	mut exports := []WorldNames{len: deps.len}
+	for i in order {
+		w := r.doc.worlds[i]
+		for name, _ in r.scopes[r.world_scopes[i]].types {
+			imports[i].names[name.to_lower()] = true
+		}
+		r.add_externs(mut imports[i], w.imports, 'the imports of world `${w.name}`')!
+		r.add_externs(mut exports[i], w.exports, 'the exports of world `${w.name}`')!
+		for inc in w.includes {
+			included := r.included_world(inc)!
+			if included < 0 {
+				continue
+			}
+			mut renames := map[string]string{}
+			for rename in inc.renames {
+				name := rename.name.to_lower()
+				if name !in imports[included].names && name !in exports[included].names {
+					return wit_error(rename.pos, 'error_unresolved_include', '`${inc.path}` has no function, inline interface or type `${rename.name}`')
+				}
+				renames[name] = rename.alias.to_lower()
+			}
+			imports[i].include(imports[included], renames, inc, 'imports')!
+			exports[i].include(exports[included], renames, inc, 'exports')!
+		}
+	}
+}
+
+// included_world returns the index of an included world, or -1 if it is external.
+fn (r Resolver) included_world(inc WitInclude) !int {
+	name := r.local_name(inc.path) or { return -1 }
+	if i := r.worlds[name] {
+		return i
+	}
+	if name in r.ifaces {
+		return wit_error(inc.path.pos, 'error_unknown_include', '`${inc.path}` is an interface, not a world')
+	}
+	if r.partial {
+		return -1
+	}
+	return wit_error(inc.path.pos, 'error_unknown_include', 'include of the unknown world `${inc.path}`')
+}
+
+fn (r Resolver) add_externs(mut names WorldNames, externs []WitExtern, where string) ! {
+	for e in externs {
+		if path := e.path {
+			target := r.interface_at(path)!
+			key := if target.scope >= 0 { r.scopes[target.scope].name } else { target.external }
+			if key in names.ifaces {
+				return duplicate_name(e.pos, path.str(), where)
+			}
+			names.ifaces[key] = true
+			continue
+		}
+		if e.name.to_lower() in names.names {
+			return duplicate_name(e.pos, e.name, where)
+		}
+		names.names[e.name.to_lower()] = true
+	}
+}
+
+fn (mut w WorldNames) include(other WorldNames, renames map[string]string, inc WitInclude, kind string) ! {
+	for name, _ in other.names {
+		new_name := renames[name] or { name }
+		if new_name in w.names {
+			return wit_error(inc.path.pos, 'error_duplicate_name', 'the ${kind} of `${inc.path}` have the name `${new_name}`, which is already used')
+		}
+		w.names[new_name] = true
+	}
+	for path, _ in other.ifaces {
+		w.ifaces[path] = true
 	}
 }
