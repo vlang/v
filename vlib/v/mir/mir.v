@@ -99,7 +99,10 @@ pub mut:
 @[heap]
 pub struct Module {
 pub mut:
-	target     Target
+	target Target
+	// The SSA module this MIR was lowered from. When present, layout queries
+	// reuse SSA's cached type-size/align walk instead of repeating it here.
+	ssa_mod    ?&ssa.Module
 	type_store ssa.TypeStore
 	values     []Value
 	instrs     []Instruction
@@ -139,6 +142,7 @@ pub fn lower_from_ssa(m &ssa.Module) Module {
 pub fn lower_from_ssa_for_target(m &ssa.Module, target Target) Module {
 	mut mod := Module{
 		target:     target
+		ssa_mod:    m
 		type_store: m.type_store
 		values:     []Value{len: m.values.len}
 		instrs:     []Instruction{len: m.instrs.len}
@@ -200,6 +204,9 @@ pub fn lower_from_ssa_for_target(m &ssa.Module, target Target) Module {
 
 // type_size returns type size data for Module.
 pub fn (m &Module) type_size(typ_id ssa.TypeID) int {
+	if ssa_mod := m.ssa_mod {
+		return ssa_mod.type_size(typ_id)
+	}
 	return m.type_size_inner(typ_id, 0)
 }
 
@@ -263,6 +270,9 @@ fn (m &Module) type_size_inner(typ_id ssa.TypeID, depth int) int {
 
 // type_align returns type align data for Module.
 pub fn (m &Module) type_align(typ_id ssa.TypeID) int {
+	if ssa_mod := m.ssa_mod {
+		return ssa_mod.type_align(typ_id)
+	}
 	return m.type_align_inner(typ_id, 0)
 }
 
