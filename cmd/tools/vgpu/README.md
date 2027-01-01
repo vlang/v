@@ -221,6 +221,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
   assignment must produce the same type.
   Loops support conditions, integer ranges,
   and array or string iteration with an optional index, including `break` and `continue`.
+  Use `for mut lock in locks.held { lock.release() }` to change the elements of a mutable
+  local array or array field, with an optional index before `mut`. Each iteration reads the
+  array again, so a loop sees elements that its body appends or an array that it assigns.
+  An append moves the array, so change the element before appending to the same array.
   Use `for { ... }` for an endless loop. A function can end with one that has no `break`.
   Three-clause loops such as `for i := 0; i < args.len; i++ { ... }` declare a mutable
   `int` counter. The final clause can increment or decrement that counter with `++` or `--`.
@@ -275,7 +279,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   A leading spread such as `[...build_args, '-d', 'v_cached_tool']` copies a dynamic or fixed
   array into a new dynamic array, followed by any extra elements of the same type.
   At the end of a block, `return []` uses the declared dynamic array return type.
-  An empty `[]` also takes its type from a parameter, a struct field or the value that an `or`
+  An empty `[]` takes its type from an assigned variable or field, as in `locks.held = []`.
+  It also takes its type from a parameter, a struct field or the value that an `or`
   block replaces, as in `manifest.unknown['subdirs'] or { [] }`. In an `if` expression it needs
   a parameter, field or return type around the whole expression, not just a typed other arm.
   Array predicates such as `args.any(it == '-o')` and `names.all(it.len > 0)` evaluate the

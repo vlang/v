@@ -10,7 +10,7 @@ enum Insn : uint {
     CallDprintf, CallExit
 };
 
-// A mutable map iteration variable holds the address of the node's value.
+// A mutable iteration variable holds the address of the map value or array element.
 // Keep this in the local slot so leaving the loop also ends the borrow.
 enum { MapValueSlot = 2 };
 struct Builder {
@@ -3927,12 +3927,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (k == '[') {
-                // A bare [] takes its dynamic array type from the context. The next token
+                // A bare [] takes its dynamic array type from the context. The next token or line
                 // separates it from a type such as []int. Operators and the elements of an
                 // outer literal do not provide a context.
                 uint after = t[c.i+1].kind == ']' ? t[c.i+2].kind : 0;
                 uint hint = Void;
-                if (!depth) hint = after == '}' ? expected : Void;
+                if (!depth) hint = after && statement_end(c.b, c.i+2) ? expected : Void;
                 else if ((after == '}' || after == ')' || after == ',') && ops[depth-1].kind > Negate &&
                          ops[depth-1].kind != FillArray && !array_literal(ops[depth-1].kind))
                     hint = literal_context(c, ops[depth-1]);
@@ -6234,13 +6234,35 @@ GPU_NOINLINE void attach_exits(LOCAL Builder &c, LOCAL Block *blocks, uint depth
     }
 }
 
-// Save the bound or sequence once. Both the back edge and continue target
-// the increment, while the first iteration jumps straight to the test.
+// Load the array of a 'for mut' loop from a mutable local or from a chain of its
+// mutable fields into x0. The body can replace the array, so each iteration loads it.
+GPU_NOINLINE uint mutable_source(LOCAL Builder &c, uint i, uint end) {
+    GLOBAL Token *t = c.b.tokens;
+    int slot = t[i].kind == Name ? lookup(c, i) : -1;
+    if (slot < 0 || !c.writable[slot]) return 13;
+    uint type = c.types[slot];
+    load_local(c, uint(slot), 0);
+    while (++i < end) {
+        uint offset = 0;
+        if (t[i].kind != '.' || t[i+1].kind != Name || native_record(type)) return 13;
+        type = field_type(c.b, type, ++i, offset, true);
+        if (!type || offset >= MaxFields) return 13;
+        emit(c, 0xf9400000 | (offset << 10)); // ldr x0, [x0, #field]
+    }
+    // Fixed i32 arrays have four-byte elements, but storing a local writes eight.
+    return array_type(type) && !fixed_i32(type) ? c.error : 18;
+}
+
+// Save the bound or sequence once, except for the array of a 'for mut' loop.
+// Both the back edge and continue target the increment, while the first
+// iteration jumps straight to the test.
 GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
     GLOBAL Token *t = c.b.tokens;
+    bool writable = word(c.b, c.i, "mut");
+    if (writable) c.i++;
+    if (t[c.i].kind != Name) return 7;
     uint first = c.i++, second = 0;
-    bool writable = false;
-    if (t[c.i].kind == ',') {
+    if (!writable && t[c.i].kind == ',') {
         c.i++;
         writable = word(c.b, c.i, "mut");
         if (writable) c.i++;
@@ -6252,7 +6274,8 @@ GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
     uint err = expression(c, false);
     if (err) return err;
     uint type = map_pointer(c.type) ? map_pointee(c.type) : c.type, base = c.locals;
-    if (writable) {
+    uint source_end = c.i;
+    if (writable && !array_type(type)) {
         int slot = lookup(c, hidden+1);
         if (slot < 0 || c.i != hidden+2 || !map_type(c.type) || !c.writable[slot]) return 13;
     }
@@ -6313,7 +6336,10 @@ GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
     emit(c, 0x91000400);
     store_local(c, base);
     load_local(c, base, 1);
-    load_local(c, base+1, 0);
+    if (writable) {
+        err = mutable_source(c, hidden+1, source_end);
+        if (err) return err;
+    } else load_local(c, base+1, 0);
     if (type == Str) {
         emit(c, 0x38616800); // ldrb w0, [x0, x1]
         block.patch = c.pc;
@@ -6325,14 +6351,14 @@ GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
         emit(c, 0x5400000a); // b.ge end
         if (!range) {
             emit(c, fixed_i32(type) ? 0x8b010800 : 0x8b010c00);
-            emit(c, fixed_i32(type) ? 0xb9800800 : 0xf9400400);
+            emit(c, writable ? 0x91002000 : fixed_i32(type) ? 0xb9800800 : 0xf9400400); // add, ldrsw or ldr
         }
     }
     if (!range) {
         c.names[c.locals] = second ? second : first;
         c.types[c.locals] = type == Str ? U8 : element_type(type);
-        c.writable[c.locals++] = false;
         store_local(c, base+2);
+        c.writable[c.locals++] = writable ? MapValueSlot : 0;
     }
     return c.error;
 }
@@ -6949,7 +6975,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 continue;
             }
             if (loop && t[c.i].kind == Name && (t[c.i+1].kind == Declare ||
-                word(c.b, c.i+1, "in") || t[c.i+1].kind == ',')) {
+                word(c.b, c.i+1, "in") || t[c.i+1].kind == ',' || word(c.b, c.i, "mut"))) {
                 Block block = {0, 0, uchar(c.locals), LoopBlock, false, false, 0};
                 bool counter = t[c.i+1].kind == Declare;
                 uint err = counter ? counter_loop(c, block) : iteration(c, block);
