@@ -599,6 +599,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `end := rest.index(',') or { break }`. It applies to the innermost loop. In the sequence of
   a `for` statement, it applies to the surrounding loop. Loop conditions and array predicates
   do not accept these exits.
+  When the call is a whole statement or the whole right side of `:=` or `=` to a local, the block
+  accepts any statement, as in `lines = read() or { n++ if n < 9 { continue } return err }`.
+  If the result is used, the block must end with a value, `return`, `break`, `continue` or `exit`.
+  In other positions, such as call arguments and `return f() or { ... }`, only the forms above work.
   Only the failure path runs the block. Result fallbacks can inspect `err`, for example
   `read() or { eprintln(err.msg()) return err }` in a function returning a result.
   Use `if value := call() { ... }` to bind an option or result on success.
