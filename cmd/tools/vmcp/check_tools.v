@@ -44,10 +44,18 @@ fn tool_check(ws &Workspace, arguments string) string {
 	return check_json(ws, path, run, items, unclaimed, args.int('max_diagnostics', max_diagnostics_default))
 }
 
+// CheckExtras holds what only some of the tools that share `check_json` report.
+@[params]
+struct CheckExtras {
+	// passed_from_cache counts the test files that were not run again. It is
+	// none when the call did not ask for the verdict cache.
+	passed_from_cache ?int
+}
+
 // check_json renders the outcome of a check. `unclaimed` is compiler output that
 // no diagnostic accounts for; the response carries it as `output` when it is not
 // empty.
-fn check_json(ws &Workspace, path string, run CompilerRun, items []Diagnostic, unclaimed string, max_diagnostics int) string {
+fn check_json(ws &Workspace, path string, run CompilerRun, items []Diagnostic, unclaimed string, max_diagnostics int, extras CheckExtras) string {
 	mut w := astjson.Writer{}
 	w.begin_object()
 	w.key('path')
@@ -69,6 +77,10 @@ fn check_json(ws &Workspace, path string, run CompilerRun, items []Diagnostic, u
 	w.boolean(true)
 	w.key('exit_code')
 	w.number(run.exit_code)
+	if count := extras.passed_from_cache {
+		w.key('passed_from_cache')
+		w.number(count)
+	}
 	w.key('error_count')
 	w.number(count_errors(items))
 	w.key('warning_count')
@@ -122,19 +134,19 @@ fn spec_test_run() ToolSpec {
 			}
 			'cache':           SchemaProperty{
 				kind:        'boolean'
-				description: 'Reuse passing verdicts (`--cache`).'
+				description: 'Reuse passing verdicts (`--cache`). Only changed V sources rerun a test.'
 			}
 			'cache_refresh':   SchemaProperty{
 				kind:        'boolean'
-				description: 'Clear matching verdicts first.'
+				description: 'Clear matching verdicts first. Use after rebuilding the compiler.'
 			}
 			'cache_dir':       SchemaProperty{
 				kind:        'string'
-				description: 'Verdict directory (`--cache=DIR`).'
+				description: 'Workspace directory for verdicts; not with `--read-only`.'
 			}
 			'salt':            SchemaProperty{
 				kind:        'string'
-				description: 'VTEST_CACHE_SALT for external inputs.'
+				description: 'VTEST_CACHE_SALT; change it with data files and other inputs.'
 			}
 			'seed':            SchemaProperty{
 				kind:        'string'
@@ -179,13 +191,48 @@ fn test_run_arguments(flags []string, path string, has_changed bool,
 	return argv
 }
 
+// resolve_cache_dir returns the absolute verdict directory for `cache_dir`, or
+// an empty string when it is not given.
+//
+// The directory is confined to the workspace like every other path. That puts
+// it inside the project, where a read-only server must not write, so there only
+// the user cache directory remains.
+fn resolve_cache_dir(ws &Workspace, cache_dir string) !string {
+	if cache_dir == '' {
+		return ''
+	}
+	if ws.read_only {
+		return error('`cache_dir` writes into the workspace, which is read-only; pass `cache: true` to use the user cache directory')
+	}
+	return ws.resolve(cache_dir)
+}
+
+// cached_test_files reads how many test files the runner passed from its cache.
+// It reports that before it starts a session; whatever follows the session
+// header can be the output of a test.
+fn cached_test_files(output string) int {
+	for line in output.split_into_lines() {
+		if line.starts_with('---- Testing...') {
+			break
+		}
+		if line.starts_with('cache: ') && line.ends_with(' test file(s) passed from cache') {
+			return line.all_after('cache: ').int()
+		}
+	}
+	return 0
+}
+
 // tool_test_run answers `v_test_run`.
 fn tool_test_run(ws &Workspace, arguments string) string {
 	args := decode_args(arguments)
 	path := ws.resolve_or_root(args.text('path', '')) or { return error_json(err.msg()) }
+	cache := args.boolean('cache', false)
+	cache_refresh := args.boolean('cache_refresh', false)
+	cache_dir := resolve_cache_dir(ws, args.text('cache_dir', '')) or {
+		return error_json(err.msg())
+	}
 	compiler_args := test_run_arguments(args.list('flags'), path, args.has('changed'),
-		args.text('changed', ''), args.boolean('cache', false),
-		args.boolean('cache_refresh', false), args.text('cache_dir', ''), args.text('seed', ''))
+		args.text('changed', ''), cache, cache_refresh, cache_dir, args.text('seed', ''))
 	// `VTEST_ONLY` and `VTEST_CACHE_SALT` are read by the test runner itself, so
 	// they have to reach the child through the environment.
 	//
@@ -217,6 +264,13 @@ fn tool_test_run(ws &Workspace, arguments string) string {
 	// The test runner prints a report of its own, so its output is only shown
 	// when no diagnostic explains a failure.
 	unclaimed := if items.len == 0 && run.exit_code != 0 { run.output } else { '' }
+	passed_from_cache := if cache || cache_refresh || cache_dir != '' {
+		?int(cached_test_files(run.output))
+	} else {
+		?int(none)
+	}
 	return check_json(ws, path, run, items, unclaimed, args.int('max_diagnostics',
-		max_diagnostics_default))
+		max_diagnostics_default),
+		passed_from_cache: passed_from_cache
+	)
 }

@@ -29,7 +29,10 @@ pub fn instructions(ws &Workspace) string {
 		'3. `v_check` after every change. It is the only authoritative answer to\n' +
 		'   "does it compile", and it returns records with file, line and column.\n' +
 		'4. `v_test_run` for behaviour. `v_check` will not catch a wrong result.\n' +
-		'   Run `v_affected` first, and pass `cache: true` to `v_test_run` to reuse passes.\n' +
+		'   Run `v_affected` first to narrow the suite to the tests a change can reach.\n' +
+		'   `cache: true` reuses earlier passes, but it notices only V sources: change\n' +
+		'   `salt` when a data file or other input changed, and pass\n' +
+		'   `cache_refresh: true` with a rebuilt compiler.\n' +
 		'5. `v_verify` when the code has contracts or an arithmetic boundary: it\n' +
 		'   proves what `v_check` only type-checks. It needs a solver.\n' +
 		'\n' +

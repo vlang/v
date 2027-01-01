@@ -237,7 +237,7 @@ explicit `path`. See the [subfolder example][affected-tests].
 Run this before `v_test_run` to avoid the full suite after every small change, or
 pass `changed` to `v_test_run` to select and run in one call. `v_affected` follows
 the local import graph; `v test --changed[=base]` uses the compiler's own
-dependency cone. Add `--cache` to reuse passing verdicts across runs.
+dependency cone.
 
 ### `v_verify`
 
@@ -284,12 +284,24 @@ not test functions. The run is always silent, whatever `silent` says.
 the whole target. `v_affected` lists a similar selection without running it.
 
 `cache: true` passes `--cache` to reuse passing verdicts from the user cache
-directory, outside the workspace; `cache_dir` passes `--cache=DIR` to pick
-another directory, and `cache_refresh: true` also passes `--cache-refresh` to
-discard matching verdicts first. `salt` sets `VTEST_CACHE_SALT` for the call
-when a test depends on inputs outside its V sources. `seed` passes `-seed` to
-choose a test seed: a `u64` fixes it, while `random` or `0` draws one for the
-session (`VTEST_SEED` is the fallback).
+directory. `cache_dir` passes `--cache=DIR` to use a directory of the project
+instead: it is relative to the workspace root, must stay inside it, and is
+refused with `--read-only`. `cache_refresh: true` passes `--cache-refresh` to
+discard matching verdicts first. Both imply `cache`. The reply to a call that
+uses the cache has `passed_from_cache`, the number of test files that were not
+run again.
+
+A reused verdict is only as good as its key, which covers the V sources of the
+test, the compiler path and version, and the flags:
+
+- A test that reads a data file at run time still passes from the cache after
+  that file changed. Change `salt`, which sets `VTEST_CACHE_SALT` for the call,
+  or pass `cache_refresh: true`.
+- A compiler rebuilt from the same commit, such as `./vnew` after an edit, has
+  the same version. Pass `cache_refresh: true` after every rebuild.
+
+`seed` passes `-seed` to choose a test seed: a `u64` fixes it, while `random` or
+`0` draws one for the session (`VTEST_SEED` is the fallback).
 
 ### `v_doctor`
 
