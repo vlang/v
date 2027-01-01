@@ -8,9 +8,7 @@ module wasm
 // the original single-pointer function, which stays unexported. A guest
 // `hello() string` exports `hello` as () -> i32, the canonical indirect
 // single-pointer result pointing at an 8-byte (ptr, len) pair (sync lifts
-// allow MAX_FLAT_RESULTS = 1). The shim era
-// (a hand-written echo_len_cabi in guest source) is frozen in
-// testdata/echo_len.shim.wasm for shape parity.
+// allow MAX_FLAT_RESULTS = 1). cabi_cli_test.v covers `-d wasm_cabi`.
 
 import os
 import v.parser
@@ -37,6 +35,26 @@ pub fn shout(s string, loud u8) int {
 		return s.len + 100
 	}
 	return s.len
+}
+
+@[export: 'to_i64']
+pub fn to_i64(s string) i64 {
+	return i64(s.len) - 5000000000
+}
+
+@[export: 'to_u64']
+pub fn to_u64(s string) u64 {
+	return u64(s.len) + 0xfffffffffffffff0
+}
+
+@[export: 'to_f32']
+pub fn to_f32(s string) f32 {
+	return f32(s.len) + f32(0.5)
+}
+
+@[export: 'to_f64']
+pub fn to_f64(scale f64, s string) f64 {
+	return f64(s.len) * scale
 }
 
 @[export: 'hello']
@@ -551,7 +569,7 @@ const mem = () => new Uint8Array(instance.exports.memory.buffer);
 const echo_len = instance.exports.echo_len;
 const first_byte = instance.exports.first_byte;
 const shout = instance.exports.shout;
-const hello = instance.exports.hello;
+const { hello, to_i64, to_u64, to_f32, to_f64 } = instance.exports;
 const realloc = instance.exports.cabi_realloc;
 function put(off, arr) { mem().set(arr, off); }
 // canonical realloc takes (old, old_size, align, new_size)
@@ -574,6 +592,12 @@ assert.equal(echo_len(8192, 2), 2);
 assert.equal(shout(4096, 5, 1), 105);
 assert.equal(shout(4096, 5, 0), 5);
 console.log('cabi-shout-ok shout=105,5');
+// 64-bit and floating-point results keep their own core type
+assert.equal(to_i64(4096, 5), -4999999995n);
+assert.equal(BigInt.asUintN(64, to_u64(4096, 5)), 0xfffffffffffffff5n);
+assert.equal(to_f32(4096, 5), 5.5);
+assert.equal(to_f64(0.25, 4096, 5), 1.25);
+console.log('cabi-scalar-results-ok');
 const rp = hello();
 const dv = new DataView(instance.exports.memory.buffer);
 const hp = dv.getUint32(rp, true);
@@ -588,33 +612,62 @@ console.log('cabi-runtime-ok echo_len=5,0,6 first_byte=104 hello=hi pin=2');
 	result := os.exec([node, runner, wasm_path])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('cabi-shout-ok'), result.output
+	assert result.output.contains('cabi-scalar-results-ok'), result.output
 	assert result.output.contains('cabi-runtime-ok'), result.output
 }
 
-fn test_cabi_parity_shim() {
-	shim := os.read_file('vlib/v/gen/wasm/testdata/echo_len.shim.wasm') or { panic(err) }
-	shim_bytes := shim.bytes()
-	backend := cabi_test_module_bytes(cabi_guest_source, true)
-	// frozen shim exports echo_len_cabi as (i32, i32) -> i32 ...
-	shim_exports := cabi_wasm_exports(shim_bytes)
-	assert 'echo_len_cabi' in shim_exports
-	shim_types := cabi_type_section(shim_bytes)
-	shim_funcs := cabi_func_section(shim_bytes)
-	shim_nimp := cabi_import_func_count(shim_bytes)
-	shim_sig := shim_types[shim_funcs[shim_exports['echo_len_cabi'] - shim_nimp]]
-	assert shim_sig.params == [u8(0x7f), u8(0x7f)]
-	assert shim_sig.results == [u8(0x7f)]
-	// ... and the backend emits the identical signature for echo_len ...
-	be_exports := cabi_wasm_exports(backend)
-	be_types := cabi_type_section(backend)
-	be_funcs := cabi_func_section(backend)
-	be_nimp := cabi_import_func_count(backend)
-	assert be_nimp == 0
-	be_sig := be_types[be_funcs[be_exports['echo_len'] - be_nimp]]
-	assert be_sig.params == shim_sig.params
-	assert be_sig.results == shim_sig.results
-	// ... while additionally exporting memory and cabi_realloc (the shim predates both).
-	assert cabi_export_kind(shim_bytes, 'cabi_realloc') == -1
-	assert cabi_export_kind(backend, 'memory') == 2
-	assert cabi_export_kind(backend, 'cabi_realloc') == 0
+fn test_cabi_realloc_reuses_memory_and_keeps_contents() {
+	b := cabi_test_module_bytes(cabi_guest_source, true)
+	node := os.find_abs_path_of_executable('node') or {
+		panic('node is required to run the cabi realloc test')
+	}
+	dir := os.join_path(os.vtmp_dir(), 'cabi_realloc_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	wasm_path := os.join_path(dir, 'guest.wasm')
+	os.write_file_array(wasm_path, b) or { panic(err) }
+	mjs := "import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2]), {});
+const { memory, cabi_realloc: realloc } = instance.exports;
+const bytes = (ptr, len) => Array.from(new Uint8Array(memory.buffer, ptr, len));
+const pattern = (len) => Array.from({ length: len }, (_, i) => (i * 7 + 1) & 0xff);
+// contents survive growing and shrinking, within and across size classes, and
+// for blocks above the largest size class
+for (const [from, to] of [[3, 9], [9, 3], [20, 700], [700, 20], [4000, 9000], [9000, 4000], [9000, 20000]]) {
+  const a = realloc(0, 0, 1, from);
+  new Uint8Array(memory.buffer).set(pattern(from), a);
+  const b = realloc(a, from, 1, to);
+  const kept = Math.min(from, to);
+  assert.notEqual(b, 0);
+  assert.deepEqual(bytes(b, kept), pattern(kept), from + ' -> ' + to);
+  if (to > from) assert.deepEqual(bytes(b + from, to - from), Array(to - from).fill(0));
+  assert.equal(realloc(b, to, 1, 0), 0);
+}
+// a zero size without a block is a no-op
+assert.equal(realloc(0, 0, 1, 0), 0);
+// every old block returns to the allocator: neither resizing nor freeing grows memory
+const before = memory.buffer.byteLength;
+for (let i = 0; i < 20000; i++) {
+  let p = realloc(0, 0, 1, 1000);
+  p = realloc(p, 1000, 1, 4096);
+  p = realloc(p, 4096, 1, 100);
+  realloc(p, 100, 1, 0);
+}
+assert.equal(memory.buffer.byteLength, before);
+// live blocks never alias a freed one
+const live = realloc(0, 0, 1, 64);
+const freed = realloc(0, 0, 1, 64);
+realloc(freed, 64, 1, 0);
+assert.equal(realloc(0, 0, 1, 64), freed);
+assert.notEqual(live, freed);
+console.log('cabi-realloc-ok');
+"
+	runner := os.join_path(dir, 'check.mjs')
+	os.write_file(runner, mjs) or { panic(err) }
+	result := os.exec([node, runner, wasm_path])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('cabi-realloc-ok'), result.output
 }

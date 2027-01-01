@@ -61,20 +61,28 @@ mut:
 	// cabi_scratch is the linear-memory address of the 16-byte slot used by
 	// canonical-ABI string wrappers to materialize V strings. Reserved from
 	// module data before the stack area; -1 when cabi mode is off.
-	// Known limitation: scratch slots are NOT reentrant. A nested
-	// host -> guest -> host -> guest call reuses the same slots and clobbers
-	// the outer call's materialized strings. Reentrancy needs a per-call
-	// stack-allocated frame or a host-side copy; not implemented yet.
-	// Known limitation: string results assume static-lifetime data. The
-	// wrapper reads (ptr, len) back from the hidden sret slot after the
-	// inner call returns; a host that retains the pointer past the next
-	// call into the guest may observe overwritten bytes.
+	// Nested host -> guest -> host -> guest calls are safe: the inner function
+	// copies its string params into its own frame on entry, and writes a string
+	// result to its slot only when it returns. The (ptr, len) pair returned to
+	// the host stays in the slot, so the next call to a wrapped export
+	// overwrites it: the host must read the pair before it calls again.
 	cabi_scratch int = -1
+	// explicit_exports holds the names that `@[export]` attributes request.
+	explicit_exports map[string]bool
 }
 
 // set_wasm_cabi enables canonical-ABI wrappers for exported string params.
 pub fn (mut g SSAGen) set_wasm_cabi(v bool) {
 	g.wasm_cabi = v
+}
+
+// declare_explicit_exports records the export names that `@[export]` attributes
+// request. Only these are reported when they have no canonical-ABI signature:
+// every main-module function is exported, so internal helpers would be too.
+pub fn (mut g SSAGen) declare_explicit_exports(names []string) {
+	for name in names {
+		g.explicit_exports[name] = true
+	}
 }
 
 // new creates a WebAssembly generator for an SSA module.
@@ -212,8 +220,8 @@ pub fn (mut g SSAGen) gen() ! {
 	g.emit_allocator()
 	if g.wasm_cabi {
 		// The canonical ABI realloc is (old, old_size, align, new_size) -> ptr.
-		// The bump allocator above is (size) -> ptr and stays internal; the
-		// adapter below implements the 4-argument contract on top of it.
+		// The adapter below implements the 4-argument contract on top of the
+		// freelist allocator above.
 		g.cabi_realloc_index = g.mod.reserve_func_index(helper_count)
 		g.emit_cabi_realloc_adapter()
 		helper_count++
@@ -271,6 +279,9 @@ pub fn (mut g SSAGen) gen() ! {
 			used_exports[name] = true
 			continue
 		}
+		if g.wasm_cabi && g.explicit_exports[name] && !g.cabi_supported(fid) {
+			g.warnings << 'export `${name}` has no canonical-ABI signature and keeps its internal one: only scalars and strings, in at most ${cabi_max_flat_params} flat parameters, are supported'
+		}
 		used_exports[name] = true
 		g.mod.add_export(name, export_func, g.fn_index[f.name])
 	}
@@ -303,6 +314,10 @@ pub fn (mut g SSAGen) gen() ! {
 	g.mod.add_data(nl_ptr, [u8(10)])
 }
 
+// cabi_max_flat_params is MAX_FLAT_PARAMS of the canonical ABI. Longer parameter
+// lists travel through linear memory, which the wrappers do not implement.
+const cabi_max_flat_params = 16
+
 // CabiWrap describes an export that gets a canonical-ABI string wrapper.
 struct CabiWrap {
 	export_name string
@@ -322,32 +337,33 @@ fn (g &SSAGen) cabi_string_param(typ ssa.TypeID) bool {
 	return t.field_names == ['str', 'len', 'is_lit']
 }
 
+// cabi_supported reports whether an exported function has a canonical-ABI
+// signature here: every param and the result is a string or a scalar, and the
+// flattened params (two per string) fit in core params.
+fn (g &SSAGen) cabi_supported(fid int) bool {
+	f := g.m.funcs[fid]
+	mut flat_params := 0
+	for pid in f.params {
+		typ := g.m.values[pid].typ
+		if g.cabi_string_param(typ) {
+			flat_params += 2
+		} else if g.aggregate(typ) {
+			return false
+		} else {
+			flat_params++
+		}
+	}
+	return flat_params <= cabi_max_flat_params && (!g.aggregate(f.typ)
+		|| g.cabi_string_param(f.typ))
+}
+
 // cabi_wrappable reports whether an exported function gets a canonical-ABI
-// string wrapper: at least one string-typed param and a void, i32, or string
-// result. Non-string params are forwarded unchanged, so any value type is
-// allowed for them.
+// string wrapper: its signature is supported and mentions a string. A scalar
+// signature is already canonical.
 fn (g &SSAGen) cabi_wrappable(fid int) bool {
 	f := g.m.funcs[fid]
-	mut strs := 0
-	for pid in f.params {
-		pt := g.m.values[pid].typ
-		if g.cabi_string_param(pt) {
-			strs++
-			continue
-		}
-		if g.wtype(pt) == .void {
-			return false
-		}
-	}
-	ret_is_string := g.cabi_string_param(f.typ)
-	if strs == 0 && !ret_is_string {
-		return false
-	}
-	if ret_is_string {
-		return true
-	}
-	rt := g.wtype(f.typ)
-	return rt == .void || rt == .i32
+	return g.cabi_supported(fid) && (g.cabi_string_param(f.typ)
+		|| f.params.any(g.cabi_string_param(g.m.values[it].typ)))
 }
 
 // emit_cabi_wrapper emits a canonical-ABI wrapper for an exported function
@@ -360,14 +376,9 @@ fn (g &SSAGen) cabi_wrappable(fid int) bool {
 // a string result uses the backend's hidden sret slot convention
 // (caller-provided struct pointer, void core return). Wrappers need no
 // locals and leave the value stack balanced.
-// Known limitations (see also the cabi_scratch field docs):
-//   - scratch slots are not reentrant; nested host -> guest -> host -> guest
-//     calls would clobber the outer call's materialized strings;
-//   - string results assume static-lifetime data (the (ptr, len) pair is only
-//     valid until the next guest call that reuses the sret/scratch area);
-//   - lists, records, variants, options/results, tuples, and maps have no
-//     canonical layout here yet; see vlib/wasm/cabi_layout.v for the
-//     guest-side layout helpers that the next wrapper step must use.
+// See the cabi_scratch field docs for the lifetime of a returned pair.
+// Lists, records, variants, options/results, tuples, and maps have no canonical
+// lowering here yet; cabi_supported leaves functions that use them unwrapped.
 fn (mut g SSAGen) emit_cabi_wrapper(inner_idx int, fid int) int {
 	f := g.m.funcs[fid]
 	mut wparams := []u8{}
@@ -2370,18 +2381,18 @@ fn (mut g SSAGen) emit_allocator() {
 
 // emit_cabi_realloc_adapter emits the canonical-ABI realloc:
 // (old: i32, old_size: i32, align: i32, new_size: i32) -> i32.
-// It allocates new_size bytes via the internal bump allocator, copies
-// min(old_size, new_size) bytes when old != 0, and returns the new pointer.
-// A new_size of 0 returns 0. Alignment is satisfied by the 16-byte-aligned
-// bump allocator for the canonical align values (1, 2, 4, 8); larger aligns
-// are not specially handled (documented limitation, same as realloc.v).
+// It allocates new_size bytes, copies min(old_size, new_size) bytes from old,
+// returns old to the freelist, and returns the new pointer. A new_size of 0
+// only frees old and returns 0. The allocator aligns every block to 16 bytes,
+// which covers the canonical align values (1, 2, 4, 8).
 fn (mut g SSAGen) emit_cabi_realloc_adapter() {
 	mut c := Code{}
-	// if new_size == 0 { return 0 }
+	// if new_size == 0 { free(old); return 0 }; free ignores a null pointer
 	c.local_get(3)
-	c.i32_const(0)
-	c.raw(0x46) // i32.eq
+	c.raw(0x45) // i32.eqz
 	c.if_void()
+	c.local_get(0)
+	c.call(g.free_index)
 	c.i32_const(0)
 	c.ret()
 	c.end()
@@ -2389,13 +2400,9 @@ fn (mut g SSAGen) emit_cabi_realloc_adapter() {
 	c.local_get(3)
 	c.call(g.alloc_index)
 	c.local_set(4)
-	// if old != 0 {
+	// if old != 0 { memory.copy(new_ptr, old, min(old_size, new_size)); free(old) }
 	c.local_get(0)
 	c.if_void()
-	// if old_size != 0 {
-	c.local_get(1)
-	c.if_void()
-	// memory.copy(new_ptr, old, min(old_size, new_size))
 	c.local_get(4)
 	c.local_get(0)
 	c.local_get(1)
@@ -2408,7 +2415,8 @@ fn (mut g SSAGen) emit_cabi_realloc_adapter() {
 	c.raw(0x0a)
 	c.raw(0x00)
 	c.raw(0x00)
-	c.end()
+	c.local_get(0)
+	c.call(g.free_index)
 	c.end()
 	c.local_get(4)
 	c.end()
