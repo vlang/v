@@ -66,3 +66,39 @@ fn main() {
 
 This module does not perform verification of the WebAssembly output.
 Use a tool like `wasm-validate` to validate, and `wasm-dis` to show a decompiled form.
+
+## Components
+
+`wrap_core_module` wraps a core module into a WebAssembly component, which hosts like
+`wasmtime` can call with typed values. It makes component exports of the exported functions
+with numeric parameters and at most one numeric result:
+
+```v
+import wasm
+
+fn main() {
+	mut m := wasm.Module{}
+	mut func := m.new_function('add', [.i32_t, .i32_t], [.i32_t])
+	{
+		func.local_get(0)
+		func.local_get(1)
+		func.add(.i32_t)
+	}
+	m.commit(func, true)
+	core := m.compile()
+
+	component := wasm.wrap_core_module(core)
+	assert wasm.is_component(component) // it is empty, when `core` is malformed
+	// A component without exports ends with the core module.
+	assert component#[-core.len..] != core
+}
+```
+
+- i32 and i64 become `s32` and `s64`.
+- The name of an export must be a Component Model label: `add-one`, but not `add_one`.
+  Other exports are left out. When none is left, the component has no exports at all.
+- Imported functions become component imports like `imp0-wasi-snapshot-preview1-fd-write`.
+  They only pass numbers: the host gets pointers, but not the memory that they point to.
+
+`wrap_core_module_strings` lifts chosen exports under another name, with other parameter
+names and types, including `string`. See `CabiStringExport`.
