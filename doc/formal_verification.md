@@ -375,8 +375,8 @@ assertion. These candidates are unproved. Check them before using them.
 
 `v verify --agent --repair fixed.v current.v` tries to close solver-confirmed proof holes
 by removing their labels. It can insert a leading loop invariant for a single increment or
-decrement toward a simple bound. For example, after `for i < n { i++ }`, an unproved
-`assert i == n` can prompt the suggestion `assert i <= n, 'invariant'` even when the
+decrement toward a simple bound. For example, after `for i > 1 { i-- }`, an unproved
+`assert i == 1` can prompt the suggestion `assert i >= 1, 'invariant'` even when the
 verifier checked one arbitrary iteration. A countdown to zero can get a decreasing measure.
 These loop assertions execute at runtime. The verifier checks the entire edited file again
 and writes a new copy only after type checking and all proofs succeed. Review the copy
