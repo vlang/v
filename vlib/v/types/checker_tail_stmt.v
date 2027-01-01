@@ -19498,16 +19498,19 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 	if source_id == flat.source_type_unknown {
 		return unknown_type('unknown')
 	}
-	if qtyp_id != source_id {
-		if scoped_type := tc.type_from_known_symbol(qtyp_id) {
-			return scoped_type
-		}
-	}
+	// A selective import of this file wins over a same-named type declared in
+	// another file of the current module, as the generic application path below
+	// already does.
 	if !shape.has(.dotted) {
 		if resolved_id := tc.resolve_selective_import_type_symbol_id(source_id) {
 			if resolved_type := tc.type_from_known_symbol(resolved_id) {
 				return resolved_type
 			}
+		}
+	}
+	if qtyp_id != source_id {
+		if scoped_type := tc.type_from_known_symbol(qtyp_id) {
+			return scoped_type
 		}
 	}
 	if builtin_error_id := tc.resolve_unqualified_builtin_error_struct_name_id(source_id) {

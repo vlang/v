@@ -19033,6 +19033,13 @@ fn generic_placeholder_from_unknown(typ Unknown) ?string {
 }
 
 fn (tc &TypeChecker) resolve_known_field_type(type_name_id u32, fallback Type) Type {
+	if !flat.source_type_shape(type_name_id).has(.dotted) {
+		if resolved_id := tc.resolve_selective_import_type_symbol_id(type_name_id) {
+			if resolved_type := tc.type_from_known_symbol(resolved_id) {
+				return resolved_type
+			}
+		}
+	}
 	qname_id := tc.qualify_type_name(type_name_id)
 	allow_bare_symbol := qname_id == type_name_id
 	if qname_id in tc.structs {
