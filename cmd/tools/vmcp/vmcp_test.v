@@ -3054,8 +3054,16 @@ fn test_test_run_forwards_cache_and_seed() {
 	flat := replace_all(answer, '\t', '')
 	assert field(flat, 'exit_code') == '0', answer
 	command := json.decode[map[string]json.Any](answer)!['command']!.str()
-	assert command.contains('"-silent" "test" "-seed" "42" "--cache" "--cache-refresh"'), command
-	assert command.ends_with(os.quoted_path(ws.resolve('seeded')!)), command
+	expected := [
+		os.quoted_path('-silent'),
+		os.quoted_path('test'),
+		os.quoted_path('-seed'),
+		os.quoted_path('42'),
+		os.quoted_path('--cache'),
+		os.quoted_path('--cache-refresh'),
+		os.quoted_path(ws.resolve('seeded')!),
+	].join(' ')
+	assert command.ends_with(expected), command
 }
 
 // v_test_run must declare the cache and seed arguments in its input schema so

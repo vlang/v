@@ -47,6 +47,24 @@ fn test_agent_workflow_skills_match_current_compiler() {
 
 // Exercise the --cache and --cache-refresh options documented by the skills.
 fn test_agent_test_cache_and_refresh() {
+	// Nested test runs must not inherit a selection filter from the outer
+	// invocation, e.g. VTEST_ONLY or v_test_run's `only` argument.
+	saved_only := os.getenv_opt('VTEST_ONLY')
+	saved_only_fn := os.getenv_opt('VTEST_ONLY_FN')
+	os.unsetenv('VTEST_ONLY')
+	os.unsetenv('VTEST_ONLY_FN')
+	defer {
+		if val := saved_only {
+			os.setenv('VTEST_ONLY', val, true)
+		} else {
+			os.unsetenv('VTEST_ONLY')
+		}
+		if val := saved_only_fn {
+			os.setenv('VTEST_ONLY_FN', val, true)
+		} else {
+			os.unsetenv('VTEST_ONLY_FN')
+		}
+	}
 	root := os.join_path(os.vtmp_dir(), 'skill_test_cache_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer {
