@@ -22,7 +22,9 @@ fn init() {
 //
 // Names are process-global and must be non-empty and unique. Registering an
 // existing name returns an error instead of silently replacing the factory
-// that pools may already be using. register is safe for concurrent use.
+// that pools may already be using. register is safe for concurrent use: it
+// blocks on driver_registry_mutex.lock until the write lock is acquired, with
+// no timeout or bounded try_ variant.
 pub fn register(name string, factory DriverFactory) ! {
 	if name == '' {
 		return error('db: driver name must not be empty')
@@ -46,6 +48,8 @@ fn driver_factory(name string) !DriverFactory {
 // open_named constructs a lazily connected pool for a factory registered with
 // register. An unknown name is reported immediately; connection errors are
 // reported when a connection is first acquired, like open_pooled.
+// It blocks on driver_registry_mutex.rlock until the read lock is acquired,
+// with no timeout or bounded try_ variant; it performs no network IO itself.
 pub fn open_named(name string, cfg PoolConfig) !&DB {
 	factory := driver_factory(name)!
 	return &DB{ pool: new_pool(factory, cfg) }

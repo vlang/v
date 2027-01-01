@@ -104,7 +104,11 @@ pub fn async_client(config Config) AsyncClient {
 	return AsyncClient{ config: config }
 }
 
-// cmd_async starts a command and returns a channel carrying exactly one result.
+// cmd_async starts a command in a spawned coroutine on a fresh connection and
+// returns a channel carrying exactly one result. Spawning and connection setup
+// may suspend; receiving from the returned channel blocks until the reply or
+// connection error arrives. Bounded by Config.connect_timeout, read_timeout,
+// and write_timeout (zero means no socket timeout); no try_ variant.
 pub fn (client AsyncClient) cmd_async(args ...string) chan AsyncResult {
 	result := chan AsyncResult{cap: 1}
 	spawn async_command(client.config, args.clone(), result)

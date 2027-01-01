@@ -929,6 +929,8 @@ fn process_events(server &Server, kq int, listen_fd int) {
 }
 
 // run starts the server and enters the main event loop (Kqueue version).
+// It spawns worker threads and blocks in C.kqueue/accept/recv/send until
+// shutdown stops the server; the wait is unbounded with no try_ variant.
 pub fn (mut s Server) run() ! {
 	// Ignore SIGPIPE process-wide.  Writing to a disconnected socket raises
 	// SIGPIPE by default, which kills the process.  We suppress it per-send

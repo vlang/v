@@ -8,12 +8,14 @@ pub struct ErrNoRows {
 	Error
 }
 
-// msg returns the error message.
+// msg returns the error message. It never suspends.
+@[nosuspend]
 pub fn (err ErrNoRows) msg() string {
 	return 'db: no rows in result set'
 }
 
-// code returns a stable code for ErrNoRows.
+// code returns a stable code for ErrNoRows. It never suspends.
+@[nosuspend]
 pub fn (err ErrNoRows) code() int {
 	return 1
 }

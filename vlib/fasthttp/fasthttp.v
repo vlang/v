@@ -293,6 +293,8 @@ pub fn (s &Server) handle() ServerHandle {
 }
 
 // wait_till_running waits until the server transitions to its serving state.
+// It polls with time.sleep up to params.max_retries times, so the wait is
+// bounded by max_retries * retry_period_ms.
 pub fn (h ServerHandle) wait_till_running(params WaitTillRunningParams) !int {
 	if h.ptr == nil {
 		return error('server handle is not initialized')
@@ -306,6 +308,8 @@ pub fn (h ServerHandle) wait_till_running(params WaitTillRunningParams) !int {
 }
 
 // shutdown gracefully stops accepting new requests and waits for active requests to finish.
+// It polls with time.sleep until the server stops; params.timeout bounds the
+// wait, and defaults to time.infinite (unbounded) with no try_ variant.
 pub fn (h ServerHandle) shutdown(params ShutdownParams) ! {
 	if h.ptr == nil {
 		return error('server handle is not initialized')

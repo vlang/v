@@ -256,6 +256,9 @@ fn (p &Pool) wrap(slot PoolSlot) &Conn {
 
 // acquire returns a fresh handle, waiting when the physical connection limit is reached.
 // Reused connections are validated before they are handed to the caller.
+// It blocks on p.mu, driver connect/validate, and a waiter channel; without
+// PoolConfig.acquire_budget the wait is unbounded. Use acquire_ctx for a
+// cancellable or deadline-bounded acquire.
 pub fn (mut p Pool) acquire() !&Conn {
 	mut ctx := context.background()
 	return p.acquire_ctx(mut ctx)
@@ -264,6 +267,9 @@ pub fn (mut p Pool) acquire() !&Conn {
 // acquire_ctx stops waiting for capacity or checkout when the context is
 // canceled or its deadline passes. The pool's acquire_budget also bounds
 // this wait. With max_waiters set, excess callers get "db: pool wait queue full".
+// It blocks on p.mu, driver connect/validate, and a waiter channel / select;
+// the wait is bounded by ctx, acquire_budget, or max_waiters, but an individual
+// driver connect or validate call has no timeout of its own.
 // Context-aware exec methods can also interrupt a running query if the driver
 // implements InterruptDriver.
 pub fn (mut p Pool) acquire_ctx(mut ctx context.Context) !&Conn {
@@ -462,6 +468,7 @@ fn (mut p Pool) finish_acquire(slot PoolSlot, mut ctx context.Context) !&Conn {
 
 // release detaches the handle, resets its session, and returns or closes the connection.
 // Releasing a handle again is harmless; handles belonging to another pool are ignored.
+// It blocks on state.mu and p.mu; the wait is unbounded and has no try_ variant.
 pub fn (mut p Pool) release(conn &Conn) {
 	if isnil(conn) {
 		return
@@ -546,6 +553,7 @@ fn (mut p Pool) abandon(waiter &PoolWaiter) {
 
 // close stops acquisition, wakes waiting callers, and closes idle connections.
 // Checked-out connections close when released; close is idempotent.
+// It blocks on p.mu and on each idle driver's close; the wait is unbounded.
 pub fn (mut p Pool) close() {
 	p.close_detached(p.begin_close())
 }
@@ -606,6 +614,7 @@ fn (mut p Pool) close_detached(slots []PoolSlot) {
 }
 
 // stats returns a consistent snapshot of the pool's counters.
+// It blocks on p.mu until acquired; the wait is unbounded.
 pub fn (mut p Pool) stats() PoolStats {
 	p.mu.lock()
 	defer { p.mu.unlock() }

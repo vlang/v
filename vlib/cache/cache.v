@@ -26,7 +26,8 @@ mut:
 	next  int = -1
 }
 
-// new_lru creates an Lru holding at most cap entries.
+// new_lru creates an Lru holding at most cap entries. It never suspends.
+@[nosuspend]
 pub fn new_lru[K, V](cap int) Lru[K, V] {
 	assert cap > 0, 'cache.new_lru: cap must be positive'
 	return Lru[K, V]{
@@ -36,7 +37,7 @@ pub fn new_lru[K, V](cap int) Lru[K, V] {
 }
 
 // get returns the value for key and promotes it to most-recently-used,
-// or none if absent.
+// or none if absent. It never suspends.
 pub fn (mut c Lru[K, V]) get(key K) ?V {
 	if key !in c.items {
 		return none
@@ -47,6 +48,8 @@ pub fn (mut c Lru[K, V]) get(key K) ?V {
 }
 
 // get_or_compute returns the cached value, computing and storing it on a miss.
+// On a miss it calls f, whose own blocking behavior is part of the caller's
+// contract; cache bookkeeping itself never suspends.
 pub fn (mut c Lru[K, V]) get_or_compute(key K, f fn () V) V {
 	if key in c.items {
 		index := c.items[key]
@@ -59,6 +62,7 @@ pub fn (mut c Lru[K, V]) get_or_compute(key K, f fn () V) V {
 }
 
 // put stores value, evicting least-recently-used entries while over capacity.
+// It never suspends.
 pub fn (mut c Lru[K, V]) put(key K, value V) {
 	if key in c.items {
 		index := c.items[key]
@@ -87,7 +91,7 @@ pub fn (mut c Lru[K, V]) put(key K, value V) {
 	}
 }
 
-// delete removes key, returning false if it was absent.
+// delete removes key, returning false if it was absent. It never suspends.
 pub fn (mut c Lru[K, V]) delete(key K) bool {
 	if key !in c.items {
 		return false
@@ -99,7 +103,8 @@ pub fn (mut c Lru[K, V]) delete(key K) bool {
 	return true
 }
 
-// len returns the number of cached entries.
+// len returns the number of cached entries. It never suspends.
+@[nosuspend]
 pub fn (c &Lru[K, V]) len() int {
 	return c.items.len
 }
@@ -176,7 +181,8 @@ mut:
 	now   fn () i64 @[required]
 }
 
-// new_ttl creates a Ttl expiring entries ttl after each set.
+// new_ttl creates a Ttl expiring entries ttl after each set. It never suspends.
+@[nosuspend]
 pub fn new_ttl[K, V](ttl time.Duration) Ttl[K, V] {
 	return new_ttl_with_clock[K, V](ttl, fn () i64 {
 		return i64(time.sys_mono_now() / u64(time.millisecond))
@@ -184,7 +190,8 @@ pub fn new_ttl[K, V](ttl time.Duration) Ttl[K, V] {
 }
 
 // new_ttl_with_clock is new_ttl with an injectable millisecond clock,
-// for tests and custom time sources.
+// for tests and custom time sources. It never suspends.
+@[nosuspend]
 pub fn new_ttl_with_clock[K, V](ttl time.Duration, now fn () i64) Ttl[K, V] {
 	return Ttl[K, V]{
 		ttl: ttl

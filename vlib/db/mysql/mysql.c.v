@@ -638,7 +638,9 @@ pub fn (mut db DB) validate() !bool {
 	return db.ping()!
 }
 
-// close closes the connection.
+// close closes the connection. It blocks on db.state.mutex (or the single-thread
+// MySQL guard when state is nil) and on C.mysql_close until the handle is
+// released and closed; the wait is unbounded with no try_ variant.
 pub fn (mut db DB) close() ! {
 	if isnil(db.state) {
 		if isnil(db.conn) {

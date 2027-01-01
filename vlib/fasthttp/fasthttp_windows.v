@@ -853,6 +853,8 @@ fn (mut server Server) stop_accepting() {
 }
 
 // run starts the server and begins listening for incoming connections.
+// It spawns IOCP worker threads and blocks waiting for them and polling
+// time.sleep until shutdown stops the server; the wait is unbounded.
 pub fn (mut server Server) run() ! {
 	server.listen_fd = create_server_socket(server)!
 	server.iocp = C.CreateIoCompletionPort(C.INVALID_HANDLE_VALUE, nil, 0, C.DWORD(max_thread_pool_size))

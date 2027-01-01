@@ -1201,6 +1201,9 @@ fn (mut db DB) write_resp_array(args []string) {
 
 // cmd sends a custom command to Redis server.
 // For example: db.cmd('SET', 'key', 'value')!
+// It blocks on socket writes and reads, plus time.sleep(retry_delay) between
+// bounded reconnects. Socket waits are bounded by Config.read_timeout and
+// Config.write_timeout; a zero timeout means an unbounded wait.
 pub fn (mut db DB) cmd(cmd ...string) !RedisValue {
 	if cmd.len == 0 { return CommandError{ message: 'command must not be empty' } }
 	db.write_resp_array(cmd)

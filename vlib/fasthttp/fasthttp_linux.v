@@ -1,6 +1,7 @@
 module fasthttp
 
 import net
+import sync
 import sync.stdatomic
 import time
 
@@ -54,6 +55,9 @@ mut:
 	shutting_down   &stdatomic.AtomicVal[bool]     = stdatomic.new_atomic(false)
 	stopped         &stdatomic.AtomicVal[bool]     = stdatomic.new_atomic(true)
 	active_requests &stdatomic.AtomicVal[int]      = stdatomic.new_atomic(0)
+	// fds_mu serializes listener/epoll fd setup and teardown between run() and
+	// a concurrent shutdown() calling stop_accepting().
+	fds_mu &sync.Mutex = sync.new_mutex()
 }
 
 // new_server creates and initializes a new Server instance.
@@ -88,6 +92,7 @@ pub fn new_server(config ServerConfig) !&Server {
 		shutting_down:           stdatomic.new_atomic(false)
 		stopped:                 stdatomic.new_atomic(true)
 		active_requests:         stdatomic.new_atomic(0)
+		fds_mu:                  sync.new_mutex()
 	}
 	unsafe {
 		server.listen_fds.flags.set(.noslices | .noshrink | .nogrow)
@@ -1122,15 +1127,38 @@ fn process_events(server &Server, epoll_fd int, listen_fd int) {
 	}
 }
 
-fn (mut server Server) stop_accepting() {
+// setup_listeners creates each worker's listener and epoll instance under
+// fds_mu so a concurrent stop_accepting cannot observe or close a half-set pair.
+fn (mut server Server) setup_listeners(addr net.Addr) ! {
+	server.fds_mu.lock()
+	defer { server.fds_mu.unlock() }
 	for i := 0; i < max_thread_pool_size; i++ {
-		if server.listen_fds[i] < 0 {
+		server.listen_fds[i] = create_server_socket(addr) or { return err }
+		server.epoll_fds[i] = C.epoll_create1(0)
+		if server.epoll_fds[i] < 0 {
+			C.perror(c'epoll_create1 failed')
+			return error('epoll_create1 failed')
+		}
+		// Register the listening socket with each worker epoll for distributed accepts (edge-triggered)
+		if add_fd_to_epoll(server.epoll_fds[i], server.listen_fds[i], u32(C.EPOLLIN | C.EPOLLET)) == -1 {
+			return error('failed to register listener with epoll')
+		}
+	}
+}
+
+fn (mut server Server) stop_accepting() {
+	server.fds_mu.lock()
+	defer { server.fds_mu.unlock() }
+	for i := 0; i < max_thread_pool_size; i++ {
+		listen_fd := server.listen_fds[i]
+		if listen_fd < 0 {
 			continue
 		}
-		if server.epoll_fds[i] >= 0 {
-			remove_fd_from_epoll(server.epoll_fds[i], server.listen_fds[i])
+		epoll_fd := server.epoll_fds[i]
+		if epoll_fd >= 0 {
+			remove_fd_from_epoll(epoll_fd, listen_fd)
 		}
-		close_socket(server.listen_fds[i])
+		close_socket(listen_fd)
 		server.listen_fds[i] = -1
 	}
 }
@@ -1139,6 +1167,8 @@ fn (mut server Server) stop_accepting() {
 // failed before spawning its workers.
 fn (mut server Server) close_setup_fds() {
 	server.stop_accepting()
+	server.fds_mu.lock()
+	defer { server.fds_mu.unlock() }
 	for i := 0; i < max_thread_pool_size; i++ {
 		if server.epoll_fds[i] >= 0 {
 			close_socket(server.epoll_fds[i])
@@ -1148,6 +1178,8 @@ fn (mut server Server) close_setup_fds() {
 }
 
 // run starts the server and begins listening for incoming connections.
+// It spawns worker threads and blocks in the epoll/accept event loop until
+// shutdown stops the server; the wait is unbounded with no try_ variant.
 pub fn (mut server Server) run() ! {
 	$if windows {
 		eprintln('Windows is not supported yet')
@@ -1160,29 +1192,18 @@ pub fn (mut server Server) run() ! {
 	addr := resolve_bind_addr(server.host, server.family, server.port)!
 	// Set up every listener before spawning any worker, so that a failure leaves no
 	// worker behind and the server can be marked live before the first one serves.
-	for i := 0; i < max_thread_pool_size; i++ {
-		server.listen_fds[i] = create_server_socket(addr) or {
-			server.close_setup_fds()
-			return err
-		}
-
-		server.epoll_fds[i] = C.epoll_create1(0)
-		if server.epoll_fds[i] < 0 {
-			C.perror(c'epoll_create1 failed')
-			server.close_setup_fds()
-			return error('epoll_create1 failed')
-		}
-
-		// Register the listening socket with each worker epoll for distributed accepts (edge-triggered)
-		if add_fd_to_epoll(server.epoll_fds[i], server.listen_fds[i], u32(C.EPOLLIN | C.EPOLLET)) == -1 {
-			server.close_setup_fds()
-			return error('failed to register listener with epoll')
-		}
+	server.setup_listeners(addr) or {
+		server.close_setup_fds()
+		return err
 	}
 
 	server.mark_starting()
+	server.fds_mu.lock()
+	epoll_fds := server.epoll_fds.clone()
+	listen_fds := server.listen_fds.clone()
+	server.fds_mu.unlock()
 	for i := 0; i < max_thread_pool_size; i++ {
-		server.threads[i] = spawn process_events(server, server.epoll_fds[i], server.listen_fds[i])
+		server.threads[i] = spawn process_events(server, epoll_fds[i], listen_fds[i])
 	}
 
 	server.mark_running()
@@ -1192,9 +1213,12 @@ pub fn (mut server Server) run() ! {
 	// Main thread waits for workers; accepts are handled in worker epoll loops
 	for i in 0 .. max_thread_pool_size {
 		server.threads[i].wait()
-		if server.epoll_fds[i] >= 0 {
-			close_socket(server.epoll_fds[i])
-			server.epoll_fds[i] = -1
+		server.fds_mu.lock()
+		epoll_fd := server.epoll_fds[i]
+		server.epoll_fds[i] = -1
+		server.fds_mu.unlock()
+		if epoll_fd >= 0 {
+			close_socket(epoll_fd)
 		}
 	}
 	server.mark_stopped()
