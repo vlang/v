@@ -1363,3 +1363,55 @@ fn test_server_keep_alive_overrides_connect() {
 		assert negotiated_ping_interval(opts, ack) == time.Duration(seconds) * time.second / 2
 	}
 }
+
+fn test_connect_level_bounds() {
+	full := [u8(0x10), 0x07, 0x00, 0x04, `M`, `Q`, `T`, `T`, 0x04]
+	for n in 0 .. 2 {
+		connect_level(full[..n]) or {
+			assert err == err_bad_packet_type, 'len ${n}: ${err}'
+			continue
+		}
+		assert false, 'len ${n}: expected err_bad_packet_type'
+	}
+	for n in 2 .. full.len {
+		connect_level(full[..n]) or {
+			assert err == err_short_packet, 'len ${n}: ${err}'
+			continue
+		}
+		assert false, 'len ${n}: expected err_short_packet'
+	}
+	level := connect_level(full) or { panic(err.msg()) }
+	assert level == 4
+
+	short_frames := [
+		[u8(0x10), 0x06, 0x00, 0x04, `M`, `Q`, `T`, `T`],
+		[u8(0x10), 0x86, 0x00, 0x00, 0x04, `M`, `Q`, `T`, `T`],
+	]
+	for raw in short_frames {
+		connect_level(raw) or {
+			assert err == err_short_packet
+			continue
+		}
+		assert false, 'len ${raw.len}: expected err_short_packet'
+	}
+	multi_ok := [u8(0x10), 0x87, 0x00, 0x00, 0x04, `M`, `Q`, `T`, `T`, 0x05]
+	multi_level := connect_level(multi_ok) or { panic(err.msg()) }
+	assert multi_level == 5
+}
+
+fn test_broker_rejects_short_connect_frame() ! {
+	mut tb := start_broker_for_test()!
+	defer {
+		tb.stop()
+	}
+	port := tb.broker.port()
+	mut raw := net.dial_tcp('127.0.0.1:${port}')!
+	raw.set_read_timeout(2 * time.second)
+	raw.write([u8(0x10), 0x06, 0x00, 0x04, `M`, `Q`, `T`, `T`])!
+	mut buf := []u8{len: 16}
+	closed := if _ := raw.read(mut buf) { false } else { err is io.Eof }
+	raw.close()!
+	assert closed, 'expected EOF after 8-byte CONNECT frame'
+	mut client := connect_plain(port, 'after-short-connect')!
+	client.disconnect()!
+}

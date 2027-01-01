@@ -938,7 +938,7 @@ fn connect_level(data []u8) !u8 {
 		}
 	}
 	// The body starts with a length-prefixed protocol name.
-	if pos + 6 > data.len {
+	if pos + 7 > data.len {
 		return err_short_packet
 	}
 	if data[pos + 2..pos + 6].bytestr() != 'MQTT' {
