@@ -12870,7 +12870,26 @@ fn (mut p Parser) expr_with_context(min_bp token.BindingPower, stop_at_struct_fi
 	return p.expr_with_lhs_context(lhs, min_bp, false, false, false, stop_at_struct_field)
 }
 
-fn (mut p Parser) array_element_expr() flat.NodeId {
+// implicit_array_element_struct_type returns the struct type of a leading
+// `Point{...}` array element, so later `{...}` elements may omit the type name.
+fn (p &Parser) implicit_array_element_struct_type(id flat.NodeId) u32 {
+	mut cur := id
+	mut node := p.a.node(cur)
+	for node.kind == .paren && node.children_count == 1 {
+		cur = p.a.child(node, 0)
+		node = p.a.node(cur)
+	}
+	if node.kind == .struct_init || node.kind == .assoc {
+		return node.source_value
+	}
+	return 0
+}
+
+fn (mut p Parser) array_element_expr(implicit_struct_type_id u32) flat.NodeId {
+	if implicit_struct_type_id != 0 && p.tok == .lcbr {
+		lhs := p.struct_init_at(implicit_struct_type_id, p.span_start(), true)
+		return p.expr_with_lhs_context(lhs, .lowest, false, false, true, false)
+	}
 	lhs := p.prefix_expr(false)
 	return p.expr_with_lhs_context(lhs, .lowest, false, false, true, false)
 }
@@ -16212,8 +16231,12 @@ fn (p &Parser) struct_init_name_start(name string) int {
 }
 
 fn (mut p Parser) struct_init(name_id u32) flat.NodeId {
-	name := flat.source_type_name(name_id)
-	init_start := p.struct_init_name_start(name)
+	return p.struct_init_at(name_id, p.struct_init_name_start(flat.source_type_name(name_id)), false)
+}
+
+// struct_init_at parses a struct literal whose `{` starts at init_start. An
+// implicit element in an array literal has no type name in front of the `{`.
+fn (mut p Parser) struct_init_at(name_id u32, init_start int, implicit bool) flat.NodeId {
 	p.check(.lcbr)
 	mark := p.pending_children.len
 	defer {
@@ -16255,7 +16278,7 @@ fn (mut p Parser) struct_init(name_id u32) flat.NodeId {
 		start := p.copy_pending_children(mark)
 		return p.add_node(flat.Node{
 			kind:           .assoc
-			source_value:   name_id
+			source_value:   if implicit && p.prefs.is_fmt { u32(0) } else { name_id }
 			children_start: start
 			children_count: flat.child_count(p.pending_children.len - mark)
 			pos:            p.span_to(init_start)
@@ -16323,7 +16346,7 @@ fn (mut p Parser) struct_init(name_id u32) flat.NodeId {
 	start := p.copy_pending_children(mark)
 	return p.add_node(flat.Node{
 		kind:           .struct_init
-		source_value:   name_id
+		source_value:   if implicit && p.prefs.is_fmt { u32(0) } else { name_id }
 		children_start: start
 		children_count: flat.child_count(p.pending_children.len - mark)
 		pos:            p.span_to(init_start)
@@ -16568,7 +16591,8 @@ fn (mut p Parser) array_literal() flat.NodeId {
 		p.pending_children.trim(mark)
 	}
 	size_start := p.tok_pos
-	p.pending_children << p.array_element_expr()
+	p.pending_children << p.array_element_expr(0)
+	implicit_struct_type_id := p.implicit_array_element_struct_type(p.pending_children[mark])
 	// check if it's [N]Type (fixed array type)
 	if p.tok == .rsbr {
 		size_end := p.tok_pos
@@ -16668,7 +16692,7 @@ fn (mut p Parser) array_literal() flat.NodeId {
 		if p.tok == .rsbr || p.tok == .rcbr || p.tok == .eof || p.tok == .comma {
 			break
 		}
-		p.pending_children << p.array_element_expr()
+		p.pending_children << p.array_element_expr(implicit_struct_type_id)
 	}
 	// Keep recovery local to the literal. Diagnose a doubled comma before
 	// discarding the malformed tail.
@@ -16970,7 +16994,7 @@ fn (mut p Parser) fixed_array_value_literal(fixed_type_id u32, start int) flat.N
 			p.next()
 			continue
 		}
-		vals << p.array_element_expr()
+		vals << p.array_element_expr(0)
 		if p.tok == .comma {
 			p.next()
 		}
@@ -17096,11 +17120,11 @@ fn (mut p Parser) inferred_fixed_array_literal_values(base_elem_type_id u32, dim
 				// The inner inferred dimensions can come from an expression's type,
 				// e.g. `[..][..]int[row1, row2]`. Leave the literal untyped so the
 				// checker derives the nested fixed-array type from the first value.
-				vals << p.array_element_expr()
+				vals << p.array_element_expr(0)
 				has_inferred_row_type = true
 			}
 		} else {
-			vals << p.array_element_expr()
+			vals << p.array_element_expr(0)
 		}
 		if p.tok == .comma {
 			p.next()

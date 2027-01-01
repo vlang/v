@@ -3983,10 +3983,10 @@ long_form := Point{
 short_form := Point{30, 4}
 assert short_form == long_form
 
-// Arrays still use `Point{...}` for each element.
-// The short part is omitting field names, not the struct type name.
-points := [Point{10, 20}, Point{20, 30}, Point{40, 50}]
-println(points) // [Point{x: 10, y: 20}, Point{x: 20, y: 30}, Point{x: 40,y: 50}]
+// In an array literal, the first element sets the element type, so later
+// elements can omit the struct name and use `{...}` instead.
+points := [Point{10, 20}, {20, 30}, {40, 50}]
+assert points[1] == Point{20, 30}
 ```
 
 When the expected type is already known, V can also omit the struct name entirely
