@@ -1713,6 +1713,12 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		}
 		target = copy_target
 	}
+	if !named && node.children_count == 1 && value.typ == .unsigned8 && value.alias_name == ''
+		&& target == 'u8.${method}' && g.signatures[target].module_name == 'builtin' {
+		if ranges := byte_class_ranges[method] {
+			return g.define(byte_in_ranges(g.stored_value(value).term, ranges), .boolean)
+		}
+	}
 	array_call := !named && node.children_count == 1 && value.typ == .array
 	endpoint := array_call && target in ['array.first', 'array.last']
 	pop := array_call && target in ['array.pop', 'array.pop_left'] && g.builtin_array_pop(value, method)

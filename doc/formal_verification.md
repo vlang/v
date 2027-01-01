@@ -1984,6 +1984,11 @@ above its value before the loop, and one that it only decrements stays at or bel
 counter that starts at a constant and increases by at most one per iteration, the verifier can
 also bound its increase by the number of iterations. For example, after
 `mut n := 0` and `for x in a { if x > 0 { n++ } }`, it can prove `n <= a.len`.
+A comparison that ends the loop, as `if n > 1000 { return }` in the body, also bounds `n` in the
+next iteration if nothing writes `n` after it and the loop has no `continue`. After a loop such
+as `for i < s.len { i++ }` that starts below the bound, `i <= s.len` holds. A number built as
+in ``n = n * 10 + int(c - `0`)`` stays at or above zero. The calls `c.is_digit()`, `is_letter()`
+and the other predicates of `u8` are exact.
 Each such guess is a goal of its own, such as
 `the loop keeps x at or above its first value`. A claim that needs more, such as `pairs <= limit`,
 fails here; use a conditional loop with invariants to prove it. Like invariants, one arbitrary
@@ -1993,6 +1998,37 @@ thread in such a loop skips the function. A loop inside a `defer` block follows 
 An iteration can also change the variable or the bound of a range, through a pointer or in an
 `unsafe` block. The goal `the loop variable keeps its value` fails for the first; the verifier
 skips a function with the second.
+
+The length of an array constant, such as `os.args.len`, is the same in all of a function, also
+after calls whose effects are unknown.
+
+```v
+module main
+
+import os
+
+fn parse_number(text string) i64 {
+	mut n := i64(0)
+	for c in text {
+		if !c.is_digit() {
+			return -1
+		}
+		n = n * 10 + i64(c - `0`)
+		if n > max_i32 {
+			return -1
+		}
+	}
+	assert n >= 0 && n <= max_i32
+	return n
+}
+
+fn main() {
+	if os.args.len == 2 {
+		println('parsing')
+		println(parse_number(os.args[1]))
+	}
+}
+```
 
 ### Panics
 
