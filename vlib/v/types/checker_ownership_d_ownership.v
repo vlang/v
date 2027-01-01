@@ -513,10 +513,11 @@ mut:
 // same-named locals of sibling blocks stay apart; other bindings are keyed by name.
 struct OwnershipEscapeScan {
 mut:
-	escapes  map[string][]string
-	decl_ids map[string][]int
-	visible  map[string]int
-	undo     []OwnershipEscapeScanUndo
+	escapes      map[string][]string
+	stored_addrs map[string][]string
+	decl_ids     map[string][]int
+	visible      map[string]int
+	undo         []OwnershipEscapeScanUndo
 }
 
 struct OwnershipEscapeScanUndo {
@@ -2620,7 +2621,9 @@ fn (tc &TypeChecker) ownership_moved_drop_paths(root string, moved_vars map[stri
 // strict-ownership drop leaves every such projection to whoever received it. This can
 // leak a field the body only cloned, but never releases storage that left the local.
 fn (mut tc TypeChecker) ownership_target_escaped_paths(target OwnershipDropTarget, name string, decl_pos flat.NodeId) []string {
-	if !target.local_aggregate {
+	// Under -autofree, a local whose address is stored into a longer-lived aggregate
+	// is heap-promoted by lowering; its destructor must keep the box and fields alive.
+	if !target.local_aggregate && !tc.autofree_mode {
 		return []string{}
 	}
 	fn_id := tc.cur_fn_node_id
@@ -2636,14 +2639,15 @@ fn (mut tc TypeChecker) ownership_target_escaped_paths(target OwnershipDropTarge
 		st.projection_escapes = scan
 	}
 	scan := &st.projection_escapes
-	mut paths := (scan.escapes[name] or { []string{} }).clone()
+	table := if target.local_aggregate { scan.escapes } else { scan.stored_addrs }
+	mut paths := (table[name] or { []string{} }).clone()
 	decl_ids := scan.decl_ids[name] or { []int{} }
 	if int(decl_pos) in decl_ids {
-		paths << scan.escapes['${int(decl_pos)}\x01${name}'] or { []string{} }
+		paths << table['${int(decl_pos)}\x01${name}'] or { []string{} }
 	} else {
 		// A reassigned or otherwise unmatched binding takes every same-named declaration's uses.
 		for decl_id in decl_ids {
-			paths << scan.escapes['${decl_id}\x01${name}'] or { []string{} }
+			paths << table['${decl_id}\x01${name}'] or { []string{} }
 		}
 	}
 	return paths
@@ -2733,7 +2737,7 @@ fn (tc &TypeChecker) ownership_scan_projection_escapes(id flat.NodeId, value boo
 			root, path := tc.ownership_projection_root_path(id)
 			if root.len > 0 {
 				if value {
-					ownership_add_projection_escape(mut out, root, path)
+					ownership_add_projection_escape(mut out, root, path, false)
 				}
 				tc.ownership_scan_projection_chain_indexes(id, mut out)
 				return
@@ -2753,7 +2757,7 @@ fn (tc &TypeChecker) ownership_scan_projection_escapes(id flat.NodeId, value boo
 				root, path := tc.ownership_projection_root_path(receiver_id)
 				if root.len > 0 && path.len > 0 {
 					marker := if callee.value.contains('unsafe') { '' } else { '!' }
-					ownership_add_projection_escape(mut out, root, path + marker)
+					ownership_add_projection_escape(mut out, root, path + marker, false)
 					tc.ownership_scan_projection_chain_indexes(receiver_id, mut out)
 				} else {
 					tc.ownership_scan_projection_escapes(receiver_id, false, mut out)
@@ -2786,9 +2790,23 @@ fn (tc &TypeChecker) ownership_scan_projection_escapes(id flat.NodeId, value boo
 			operand_id := tc.a.child(&node, 0)
 			if node.op == .amp {
 				root, path := tc.ownership_projection_root_path(operand_id)
+				parent_id := tc.a.parent(id)
+				parent := if parent_id >= 0 && int(parent_id) < tc.a.nodes.len {
+					tc.a.nodes[int(parent_id)]
+				} else {
+					flat.Node{}
+				}
+				// `b := &a` only creates a short-lived pointer alias in the same block;
+				// an address stored in an aggregate or returned outlives the local's drop.
+				mut long_lived := parent.kind != .decl_assign
+				if parent.kind == .assign && parent.children_count > 0 {
+					lhs := tc.a.child_node(&parent, 0)
+					if lhs.kind == .ident {
+						long_lived = false
+					}
+				}
 				if value && root.len > 0 {
-					// A stored address of the local or of one of its fields outlives the drop.
-					ownership_add_projection_escape(mut out, root, '&' + path)
+					ownership_add_projection_escape(mut out, root, '&' + path, long_lived)
 				}
 			}
 			tc.ownership_scan_projection_escapes(operand_id, false, mut out)
@@ -2842,12 +2860,19 @@ fn (tc &TypeChecker) ownership_scan_projection_chain_indexes(id flat.NodeId, mut
 	}
 }
 
-fn ownership_add_projection_escape(mut out OwnershipEscapeScan, root string, path string) {
+fn ownership_add_projection_escape(mut out OwnershipEscapeScan, root string, path string, stored_addr bool) {
 	key := if decl_id := out.visible[root] { '${decl_id}\x01${root}' } else { root }
 	mut paths := out.escapes[key] or { []string{} }
 	if path !in paths {
 		paths << path
 		out.escapes[key] = paths
+	}
+	if stored_addr {
+		mut addrs := out.stored_addrs[key] or { []string{} }
+		if path !in addrs {
+			addrs << path
+			out.stored_addrs[key] = addrs
+		}
 	}
 }
 
@@ -5209,13 +5234,13 @@ fn (mut tc TypeChecker) ownership_return_clones_borrowing_guard(name string, exp
 // or projects from, a value that an -autofree closure captured. The closure context keeps
 // owning its captures across calls, and the caller frees the result.
 fn (mut tc TypeChecker) ownership_return_clones_closure_capture(name string, expr_id flat.NodeId) bool {
-	if !tc.autofree_mode || name == '' {
+	if name == '' {
 		return false
 	}
 	mut st := tc.ownership_state()
 	root := name.all_before('.').all_before('[')
-	if '${st.cur_fn}\x01${root}' !in st.closure_captures || root in st.owned_vars
-		|| name in st.owned_vars {
+	if '${st.cur_fn}\x01${root}' !in st.closure_captures || name in st.owned_vars
+		|| (tc.autofree_mode && root in st.owned_vars) {
 		return false
 	}
 	id := tc.ownership_unwrap_expr(expr_id)
@@ -19500,7 +19525,7 @@ fn (mut tc TypeChecker) ownership_mark_struct_literal_fields_with_mode(lhs_name 
 	if init_type !is Struct {
 		return false
 	}
-	fields := tc.structs[(init_type as Struct).source_type_id()] or { []StructField{} }
+	fields := tc.struct_fields_for_init(init_type.source_type_id())
 	mut marked := false
 	mut explicit_fields := map[string]bool{}
 	for i in 0 .. node.children_count {
@@ -20084,6 +20109,9 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 		moved_types := tc.ownership_move_overlapping_dynamic_storage(source_name, target_name, pos, false, '', true)
 		if moved_types.len > 0 {
 			tc.ownership_mark_owned_name(target_name, moved_types[0], pos)
+			return true
+		}
+		if tc.ownership_transfer_owned_descendants(source_name, target_name, pos) {
 			return true
 		}
 	}
@@ -26820,6 +26848,10 @@ fn (mut tc TypeChecker) ownership_mark_index_move_read_in(id flat.NodeId, name s
 		if tc.autofree_mode && tc.ownership_autofree_clone_index_read(id) {
 			return
 		}
+		if tc.ownership_name_is_closure_capture(name)
+			&& tc.ownership_expr_is_borrowed_projection(id) {
+			return
+		}
 		tc.ownership_state().index_move_reads[int(id)] = true
 		if tc.autofree_mode {
 			mut seen := map[u32]bool{}
@@ -28495,6 +28527,11 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		return false
 	}
 	is_index := node.kind == .index && node.value != 'range' && node.children_count > 0
+	// A closure context keeps its captured containers across calls, so a value read
+	// from one cannot be moved out of its slot.
+	if is_index && tc.ownership_name_is_closure_capture(tc.ownership_expr_ident_name(clean_id)) {
+		return tc.ownership_type_requires_destruction(tc.ownership_projection_value_type(clean_id))
+	}
 	is_deref := node.kind == .prefix && node.op == .mul && node.children_count > 0
 	// In autofree a map keeps owning its slots, so a value read from one is a copy of
 	// storage that the map still destroys: it must be cloned or rejected, never released

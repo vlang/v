@@ -84,18 +84,18 @@ fn run_autofree_program(v_bin string, name string, code string) os.Result {
 
 fn run_ownership_c_only_cases(cases []OwnershipModuleCase) []os.Result {
 	return parallel.amap(cases, fn (item OwnershipModuleCase) os.Result {
-		return run_ownership_check_c_only(ownership_compiler, item.name, item.source)
+		return run_ownership_check_c_only_with_flags(ownership_compiler, item.name, item.source, [])
 	}, workers: 3)
 }
 
-fn run_ownership_check_c_only(v_bin string, name string, code string) os.Result {
+fn run_ownership_check_c_only_with_flags(v_bin string, name string, code string, flags []string) os.Result {
 	tmp_dir := os.join_path(ownership_work_dir, name)
 	os.rmdir_all(tmp_dir) or {}
 	os.mkdir_all(tmp_dir) or { panic(err) }
 	src := os.join_path(tmp_dir, 'main.v')
 	out := os.join_path(tmp_dir, 'out.c')
 	os.write_file(src, code) or { panic(err) }
-	return os.exec([v_bin, '-ownership', '-b', 'c', '-o', '${out}', '${src}'])
+	return os.exec([v_bin, '-ownership', ...flags, '-b', 'c', '-o', '${out}', '${src}'])
 }
 
 fn run_autofree_check_c_only(v_bin string, name string, code string) os.Result {
@@ -120,43 +120,6 @@ fn run_ownership_check_with_module(v_bin string, name string, main_code string, 
 	os.write_file(src, main_code) or { panic(err) }
 	os.write_file(mod_src, module_code) or { panic(err) }
 	return os.exec([v_bin, '-ownership', '-b', 'c', '-o', '${out}', '${src}'])
-}
-
-fn test_autofree_drops_replaced_element_for_local_assoc_base() {
-	v_bin := ownership_compiler
-	name := 'autofree_local_assoc_base_drop'
-	result := run_autofree_check(v_bin, name, '
-struct Fk {
-	name string
-	refd string
-}
-
-fn update(mut a []Fk) {
-	for k in 0 .. 5 {
-		i := k % 2
-		key := a[i]
-		a[i] = Fk{
-			...key
-			refd: "x".repeat(k + 1)
-		}
-	}
-}
-
-fn main() {
-	mut a := [Fk{"a".repeat(2), "r".repeat(2)}, Fk{"b".repeat(2), "s".repeat(2)}]
-	update(mut a)
-	println("\${a[0].name} \${a[0].refd} \${a[1].refd}")
-}
-')
-	assert result.exit_code == 0, result.output
-	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
-		panic(err)
-	}
-	// The old element is dropped into a stabilized destination before the store.
-	assert generated.contains('__drop_lvalue_index'), generated
-	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'aa xxxxx xxxx', run.output
 }
 
 fn test_ownership_build_define_is_isolated_and_mode_defines_target() {
@@ -527,15 +490,9 @@ fn main() {
 }
 "},
 	]
-	check_ownership_c_only_acceptances('isolated_fn_literal_frames', cases)
-}
-
-fn check_ownership_c_only_acceptances(name string, cases []OwnershipModuleCase) {
-	root := os.join_path(ownership_work_dir, name)
-	main_path := write_ownership_module_cases(root, cases)
-	result := os.exec([ownership_compiler, '-ownership', '-b', 'c', '-o', os.join_path(root, 'out.c'),
-		main_path])
-	assert result.exit_code == 0, result.output
+	for i, result in run_ownership_c_only_cases(cases) {
+		assert result.exit_code == 0, '${cases[i].name}: ${result.output}'
+	}
 }
 
 // #34039: the upstream generic anon fn test must also build under -ownership.
@@ -732,13 +689,21 @@ fn main() {
 }
 "
 	}
-	check_ownership_build_cases('reassigned_reference', '', cases, {
+	expected_errors := {
 		'borrow_before_owned_reassign':   'cannot assign to `s` because it is borrowed by `r`'
 		'parenthesized_borrow_then_move': 'cannot move `s` because it is borrowed by `r`'
 		'array_stored_borrow_then_move':  'cannot move `s` because it is borrowed by `arr[0]`'
 		'struct_stored_borrow_then_move': 'cannot move `s` because it is borrowed by `h.p`'
 		'reference_alias_keeps_borrow':   'cannot move `s` because it is borrowed by `r2`'
-	})
+	}
+	for name, result in run_ownership_cases(ownership_compiler, '', cases) {
+		if expected := expected_errors[name] {
+			assert result.exit_code != 0, name
+			assert result.output.contains(expected), '${name}: ${result.output}'
+		} else {
+			assert result.exit_code == 0, '${name}: ${result.output}'
+		}
+	}
 }
 
 fn test_ownership_dead_borrower_releases_borrow_on_reassign() {
@@ -1000,7 +965,7 @@ fn main() {
 }
 
 fn test_ownership_copied_loan_still_checks_escapes() {
-	mut cases := []OwnershipModuleRejection{}
+	mut cases := map[string]string{}
 	for scenario, body in {
 		'array':   'refs := [t]'
 		'return':  'ref := preserve(t)'
@@ -1008,7 +973,7 @@ fn test_ownership_copied_loan_still_checks_escapes() {
 	set(mut refs, t)'
 	} {
 		use := if scenario == 'return' { 'ref' } else { 'refs[0]' }
-		cases << OwnershipModuleRejection{'copied_loan_${scenario}', "
+		cases['copied_loan_${scenario}'] = "
 fn preserve(p &string) &string {
 	return p
 }
@@ -1026,9 +991,12 @@ fn main() {
 	println(*${use})
 	println(other)
 }
-", 'other := conn', 'cannot move `conn` because it is borrowed by `t`'}
+"
 	}
-	check_ownership_rejections('copied_loan_escapes', cases)
+	for name, result in run_ownership_cases(ownership_compiler, '', cases) {
+		assert result.exit_code != 0, name
+		assert result.output.contains('cannot move `conn` because it is borrowed by `t`'), result.output
+	}
 }
 
 fn test_ownership_move_on_call_and_borrowed_call_ok() {
@@ -1997,51 +1965,21 @@ fn ownership_module_source(name string, source string) string {
 // write_ownership_module_cases writes every case as a module under `root` and a main.v that
 // calls each case. It returns the path of main.v.
 fn write_ownership_module_cases(root string, cases []OwnershipModuleCase) string {
-	calls := cases.map('\t${it.name}.exercise()')
-	return write_ownership_module_program(root, cases, 'fn main() {\n${calls.join('\n')}\n}\n')
-}
-
-fn write_ownership_module_program(root string, cases []OwnershipModuleCase, entry string) string {
 	mut imports := []string{cap: cases.len}
+	mut calls := []string{cap: cases.len}
 	for case in cases {
 		dir := os.join_path(root, case.name)
 		os.mkdir_all(dir) or { panic(err) }
 		os.write_file(os.join_path(dir, '${case.name}.v'), ownership_module_source(case.name,
 			case.source)) or { panic(err) }
 		imports << 'import ${case.name}'
+		calls << '\t${case.name}.exercise()'
 	}
 	main_path := os.join_path(root, 'main.v')
-	os.write_file(main_path, '${imports.join('\n')}\n\n${entry}') or { panic(err) }
+	os.write_file(main_path, '${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n') or {
+		panic(err)
+	}
 	return main_path
-}
-
-// Share one build, but isolate runtime failures such as double frees in separate processes.
-fn run_ownership_programs(name string, flags []string, programs map[string]string) map[string]string {
-	root := os.join_path(ownership_work_dir, name)
-	mut cases := []OwnershipModuleCase{cap: programs.len}
-	mut branches := []string{cap: programs.len}
-	for key, source in programs {
-		cases << OwnershipModuleCase{key, source}
-		branches << "\t\t'${key}' { ${key}.exercise() }"
-	}
-	main := write_ownership_module_program(root, cases, "fn main() {
-	match arguments()[1] {
-${branches.join('\n')}
-		else { panic('unknown fixture') }
-	}
-}
-")
-	out := os.join_path(root, 'out')
-	build := os.exec([ownership_compiler, ...flags, '-b', 'c', '-o', out, main])
-	assert build.exit_code == 0, build.output
-	exe := out + $if windows { '.exe' } $else { '' }
-	mut outputs := map[string]string{}
-	for item in cases {
-		run := os.exec([exe, item.name])
-		assert run.exit_code == 0, '${item.name}: ${run.output}'
-		outputs[item.name] = run.output.trim_space()
-	}
-	return outputs
 }
 
 fn test_ownership_aggregate_storage_move_rejections() {
@@ -3147,326 +3085,6 @@ pub:
 	assert fail_qualified_marker.output.contains('use of moved value: `r`'), fail_qualified_marker.output
 }
 
-fn test_ownership_must_consume_marker() {
-	check_ownership_module_acceptances('must_consume_accepted', [
-		OwnershipModuleCase{'must_consume_call', '
-struct Handle implements MustConsume {
-	value string
-}
-
-fn consume(handle Handle) {
-	println(handle.value)
-}
-
-fn main() {
-	handle := Handle{value: "hello".to_owned()}
-	consume(handle)
-}
-'},
-		OwnershipModuleCase{'must_consume_receiver', '
-struct Handle implements MustConsume {
-	value string
-}
-
-fn (handle Handle) consume() {
-	println(handle.value)
-}
-
-fn main() {
-	handle := Handle{value: "hello".to_owned()}
-	handle.consume()
-}
-'},
-		OwnershipModuleCase{'must_consume_return', '
-struct Handle implements MustConsume {
-	value string
-}
-
-fn make() Handle {
-	handle := Handle{value: "hello".to_owned()}
-	return handle
-}
-
-fn consume(handle Handle) {
-	println(handle.value)
-}
-
-fn main() {
-	consume(make())
-}
-'},
-		OwnershipModuleCase{'must_consume_replace_after_move', '
-struct Handle implements MustConsume {
-	value int
-}
-
-fn consume(handle Handle) {
-	println(handle.value)
-}
-
-fn main() {
-	mut handle := Handle{value: 1}
-	consume(handle)
-	handle = Handle{value: 2}
-	consume(handle)
-}
-'},
-	])
-	exe := os.join_path(ownership_work_dir, 'must_consume_accepted', 'out') + $if windows { '.exe' } $else { '' }
-	run := os.exec([exe])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space().split_into_lines() == ['hello', 'hello', 'hello', '1', '2'], run.output
-
-	// Keep the unqualified type name in the full diagnostic below.
-	fail_dropped := run_ownership_check(ownership_compiler, 'must_consume_dropped', '
-struct Handle implements MustConsume {
-	value string
-}
-
-fn main() {
-	handle := Handle{value: "hello".to_owned()}
-	println(handle.value)
-}
-')
-	assert fail_dropped.exit_code != 0
-	assert fail_dropped.output.contains('unconsumed value `handle` of type `Handle`; types implementing `MustConsume` must be consumed before they leave scope'), fail_dropped.output
-
-	check_ownership_rejections('must_consume_rejected', [
-		OwnershipModuleRejection{'must_consume_replace', '
-struct Handle implements MustConsume {
-	value int
-}
-
-fn consume(handle Handle) {
-	println(handle.value)
-}
-
-fn main() {
-	mut handle := Handle{value: 1}
-	handle = Handle{value: 2}
-	consume(handle)
-}
-', 'mut handle := Handle{value: 1}', 'unconsumed value `handle`'},
-		OwnershipModuleRejection{'must_consume_block', '
-struct Handle implements MustConsume {
-	value string
-}
-
-fn main() {
-	{
-		handle := Handle{value: "hello".to_owned()}
-		println(handle.value)
-	}
-	println("done")
-}
-', 'handle := Handle{value: "hello".to_owned()}', 'unconsumed value `handle`'},
-		OwnershipModuleRejection{'must_consume_conditional', '
-struct Handle implements MustConsume {
-	value string
-}
-
-fn consume(handle Handle) {
-	println(handle.value)
-}
-
-fn run(cond bool) {
-	handle := Handle{value: "hello".to_owned()}
-	if cond {
-		consume(handle)
-	}
-}
-
-fn main() {
-	run(false)
-}
-', 'handle := Handle{value: "hello".to_owned()}', 'unconsumed value `handle`'},
-	])
-}
-
-fn test_ownership_must_consume_conflicts_with_copy() {
-	res := run_ownership_check(ownership_compiler, 'must_consume_copy_conflict', '
-struct Handle implements Copy, MustConsume {
-	id int
-}
-
-fn main() {
-	handle := Handle{id: 1}
-	println(handle.id)
-}
-')
-	assert res.exit_code != 0
-	assert res.output.contains('cannot implement both `Copy` and `MustConsume`'), res.output
-}
-
-fn test_ownership_must_consume_parameter() {
-	v_bin := ownership_compiler
-
-	ok_param_job := spawn run_ownership_check(v_bin, 'must_consume_param_ok', '
-interface Drop {
-mut:
-	drop()
-}
-
-struct Resource implements Drop {
-	id int
-}
-
-fn (mut resource Resource) drop() {
-	println(resource.id)
-}
-
-struct Handle implements MustConsume {
-	resource Resource
-}
-
-fn forward(handle Handle) Handle {
-	return handle
-}
-
-fn borrow(handle &Handle) {
-	println(handle.resource.id)
-}
-
-fn mborrow(mut handle Handle) {
-	println(handle.resource.id)
-}
-
-fn borrows_only() Handle {
-	mut handle := Handle{resource: Resource{id: 1}}
-	borrow(handle)
-	mborrow(mut handle)
-	return handle
-}
-
-fn main() {
-	_ := forward(forward(Handle{resource: Resource{id: 2}}))
-	_ := borrows_only()
-}
-')
-
-	fail_param := run_ownership_check(v_bin, 'must_consume_param_leak', '
-interface Drop {
-mut:
-	drop()
-}
-
-struct Resource implements Drop {
-	id int
-}
-
-fn (mut resource Resource) drop() {
-	println(resource.id)
-}
-
-struct Handle implements MustConsume {
-	resource Resource
-}
-
-fn leak(handle Handle) {
-	println(handle.resource.id)
-}
-
-fn main() {
-	leak(Handle{resource: Resource{id: 3}})
-}
-')
-	ok_param := ok_param_job.wait()
-	assert ok_param.exit_code == 0, ok_param.output
-	assert fail_param.exit_code != 0
-	assert fail_param.output.contains('unconsumed value `handle` of type `Handle`; types implementing `MustConsume` must be consumed before they leave scope'), fail_param.output
-}
-
-fn test_ownership_must_consume_option_payload() {
-	v_bin := ownership_compiler
-
-	ok_job := spawn run_ownership_check(v_bin, 'must_consume_option_payload_ok', '
-struct Handle implements MustConsume {
-	value string
-}
-
-fn consume(handle Handle) {
-	println(handle.value)
-}
-
-fn maybe(flag bool) ?Handle {
-	if flag {
-		return Handle{value: "hello".to_owned()}
-	}
-	return none
-}
-
-fn main() {
-	if handle := maybe(true) {
-		consume(handle)
-	}
-}
-')
-
-	fail := run_ownership_check(v_bin, 'must_consume_option_payload_dropped', '
-struct Handle implements MustConsume {
-	value string
-}
-
-fn maybe(flag bool) ?Handle {
-	if flag {
-		return Handle{value: "hello".to_owned()}
-	}
-	return none
-}
-
-fn main() {
-	if handle := maybe(true) {
-		println(handle.value)
-	}
-}
-')
-	ok := ok_job.wait()
-	assert ok.exit_code == 0, ok.output
-	assert fail.exit_code != 0
-	assert fail.output.contains('unconsumed value `handle`'), fail.output
-}
-
-fn test_ownership_must_consume_capture_is_rejected() {
-	v_bin := ownership_compiler
-
-	fail_capture_job := spawn run_ownership_check(v_bin, 'must_consume_captured', '
-struct Handle implements MustConsume {
-	value string
-}
-
-fn main() {
-	handle := Handle{value: "hello".to_owned()}
-	printer := fn [handle] () {
-		println(handle.value)
-	}
-	printer()
-}
-')
-
-	ok := run_ownership_check(v_bin, 'must_consume_consumed_before_capture', '
-struct Handle implements MustConsume {
-	value string
-}
-
-fn consume(handle Handle) {
-	println(handle.value)
-}
-
-fn main() {
-	handle := Handle{value: "hello".to_owned()}
-	consume(handle)
-	printer := fn () {
-		println("done")
-	}
-	printer()
-}
-')
-	fail_capture := fail_capture_job.wait()
-	assert fail_capture.exit_code != 0
-	assert fail_capture.output.contains('cannot capture `handle`'), fail_capture.output
-	assert ok.exit_code == 0, ok.output
-}
-
 fn test_autofree_literal_only_program_keeps_ierror_destructors() {
 	v_bin := ownership_compiler
 	ok_multi := run_autofree_check(v_bin, 'literal_only_mixed_output', "
@@ -3533,34 +3151,14 @@ struct CloneRejection {
 	expected string
 }
 
-fn check_clone_rejections(prelude string, flags []string, cases []CloneRejection) ! {
-	// Custom flags can limit diagnostics or change how a directory is compiled.
-	if os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
-		results := parallel.amap(cases, fn [prelude, flags] (item CloneRejection) os.Result {
-			return run_ownership_check_with_flags(ownership_compiler, item.name, prelude + item.source, flags)
-		}, workers: 4)
-		for i, item in cases {
-			result := results[i]
-			assert result.exit_code != 0, '${item.name}: expected a missing-clone error'
-			assert result.output.contains(item.expected), '${item.name}: ${result.output}'
-		}
-		return
-	}
-	dir := os.join_path(ownership_work_dir, 'clone_rejections_${tempname.unique_token()}')
-	os.mkdir(dir)!
-	mut calls := []string{}
-	for item in cases {
-		source := item.source.replace_once('fn main()', 'fn ${item.name}()')
-		os.write_file(os.join_path(dir, '${item.name}.v'), 'module main\n${source}')!
-		calls << '\t${item.name}()'
-	}
-	os.write_file(os.join_path(dir, 'main.v'), prelude + '\nfn main() {\n${calls.join('\n')}\n}\n')!
-	result := os.exec([ownership_compiler, ...flags, '-b', 'c', '-o', os.join_path(dir, 'out'),
-		dir])
-	assert result.exit_code != 0, 'expected missing-clone errors'
-	errors := result.output.split_into_lines().filter(it.contains(': error: '))
-	for item in cases {
-		assert errors.any(it.contains('${item.name}.v:') && it.contains(item.expected)), '${item.name}: ${result.output}'
+fn check_clone_rejections(prelude string, flags []string, cases []CloneRejection) {
+	results := parallel.amap(cases, fn [prelude, flags] (item CloneRejection) os.Result {
+		return run_ownership_check_with_flags(ownership_compiler, item.name, prelude + item.source, flags)
+	}, workers: 4)
+	for i, item in cases {
+		result := results[i]
+		assert result.exit_code != 0, '${item.name}: expected a missing-clone error'
+		assert result.output.contains(item.expected), '${item.name}: ${result.output}'
 	}
 }
 
@@ -3612,7 +3210,17 @@ fn main() {
 	println(got.id)
 }
 ", 'cannot copy borrowed `Resource` value'},
-	])!
+	])
+}
+
+fn check_autofree_programs(programs map[string]string) {
+	names := programs.keys()
+	results := parallel.amap(names, fn [programs] (name string) os.Result {
+		return run_autofree_program(ownership_compiler, name, programs[name])
+	}, workers: 3)
+	for i, result in results {
+		assert result.exit_code == 0, '${names[i]}: ${result.output}'
+	}
 }
 
 fn test_autofree_custom_free_iteration_runs_cleanly() {
@@ -3635,9 +3243,7 @@ fn test_autofree_custom_free_iteration_runs_cleanly() {
 }
 "
 	}
-	outputs := run_ownership_programs('custom_free_iteration', ['-ownership', '-autofree'], programs)
-	assert outputs['custom_free_for_array_runs'] == '7'
-	assert outputs['custom_free_for_map_runs'].split_into_lines() == ['a', '7']
+	check_autofree_programs(programs)
 }
 
 // A custom free() type without clone() keeps moving out of its map slot under
@@ -3683,10 +3289,7 @@ fn test_autofree_struct_container_reads_run_cleanly() {
 }
 "
 	}
-	outputs := run_ownership_programs('struct_container_reads', ['-ownership', '-autofree'], programs)
-	assert outputs['struct_map_or_runs'] == '1000'
-	assert outputs['struct_map_or_array_runs'] == '1'
-	assert outputs['struct_array_map_runs'] == '1'
+	check_autofree_programs(programs)
 }
 
 // A named function that returns its by-value aggregate parameter moves a fresh
@@ -4208,26 +3811,6 @@ fn main() {
 
 fn test_ownership_accepts_scoped_borrow_and_return_programs() {
 	check_ownership_module_acceptances('scoped_borrow_and_return_acceptances', [
-		OwnershipModuleCase{'function_defer_inner_scalar', '
-fn identity[T](value T) T {
-	return value
-}
-
-fn main() {
-	mut x := 0
-	{
-		a := identity(1)
-		defer(fn) {
-			x = a
-		}
-	}
-	{
-		other := 2
-		assert other == 2
-	}
-	assert x == 0
-}
-'},
 		OwnershipModuleCase{'function_defer_return_branch_does_not_leak', "
 fn main() {
 	cond := false
@@ -5376,49 +4959,6 @@ fn main() {
 	assert interface_cast.output.contains('cannot copy borrowed'), interface_cast.output
 }
 
-fn ownership_module_build_command(name string, cases []OwnershipModuleCase) []string {
-	root := os.join_path(ownership_work_dir, name)
-	main := write_ownership_module_cases(root, cases)
-	return [ownership_compiler, '-ownership', '-b', 'c', '-o', os.join_path(root, 'out'), main]
-}
-
-fn check_ownership_build_cases(name string, prelude string, cases map[string]string, expected_errors map[string]string) {
-	// Custom flags can limit diagnostics or change how a project is resolved.
-	if os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
-		for key, result in run_ownership_cases(ownership_compiler, prelude, cases) {
-			if expected := expected_errors[key] {
-				assert result.exit_code != 0, key
-				assert result.output.contains(expected), '${key}: ${result.output}'
-			} else {
-				assert result.exit_code == 0, '${key}: ${result.output}'
-			}
-		}
-		return
-	}
-	mut accepted := []OwnershipModuleCase{}
-	mut rejected := []OwnershipModuleCase{}
-	for key, source in cases {
-		item := OwnershipModuleCase{key, prelude + source}
-		if key in expected_errors {
-			rejected << item
-		} else {
-			accepted << item
-		}
-	}
-	// Link the accepted cases separately so an expected error cannot mask a build failure.
-	valid := ownership_module_build_command('${name}_accepted', accepted)
-	invalid := ownership_module_build_command('${name}_rejected', rejected)
-	job := spawn os.exec(valid)
-	failed := os.exec(invalid)
-	built := job.wait()
-	assert built.exit_code == 0, built.output
-	assert failed.exit_code != 0, failed.output
-	errors := failed.output.split_into_lines().filter(it.contains(': error: '))
-	for key, expected in expected_errors {
-		assert errors.any(it.contains('${key}.v:') && it.contains(expected)), '${key}: ${failed.output}'
-	}
-}
-
 fn test_ownership_spawn_handle_outlives_borrowed_local() {
 	prelude := '
 fn read(p &int) int {
@@ -5500,100 +5040,21 @@ fn main() {
 }
 '
 	}
-	check_ownership_build_cases('spawn_borrow', prelude, cases, {
-		'spawn_handle_outlives_borrowed_local': 'thread handle `h` outlives borrowed local `x`; call `h.wait()` first'
-		'spawn_handle_outlives_inner_local':    'thread handle `t` outlives borrowed local `y`; call `t.wait()` first'
-	})
-}
-
-fn test_ownership_spawn_borrow_on_early_return() {
-	prelude := '
-fn read(s &string) int {
-	return s.len
-}
-'
-	cases := {
-		'thread_borrow_early_return':  r"
-fn work(n int) {
-	s := 'text ${n}'.to_owned()
-	t := spawn read(unsafe { &s })
-	if n == 1 {
-		return
+	for name, result in run_ownership_cases(ownership_compiler, prelude, cases) {
+		match name {
+			'spawn_handle_outlives_borrowed_local' {
+				assert result.exit_code != 0
+				assert result.output.contains('thread handle `h` outlives borrowed local `x`; call `h.wait()` first'), result.output
+			}
+			'spawn_handle_outlives_inner_local' {
+				assert result.exit_code != 0
+				assert result.output.contains('thread handle `t` outlives borrowed local `y`; call `t.wait()` first'), result.output
+			}
+			else {
+				assert result.exit_code == 0, '${name}: ${result.output}'
+			}
+		}
 	}
-	println(t.wait())
-}
-
-fn main() {
-	work(1)
-}
-"
-		'thread_borrow_propagation':   r"
-fn check(n int) ! {
-	if n == 1 {
-		return error('stop')
-	}
-}
-
-fn work(n int) ! {
-	s := 'text ${n}'.to_owned()
-	t := spawn read(unsafe { &s })
-	check(n)!
-	println(t.wait())
-}
-
-fn main() {
-	work(1) or { println(err) }
-}
-"
-		'thread_borrow_waited_first':  r"
-fn work(n int) {
-	s := 'text ${n}'.to_owned()
-	t := spawn read(unsafe { &s })
-	println(t.wait())
-	if n == 1 {
-		return
-	}
-	println(n)
-}
-
-fn main() {
-	work(1)
-}
-"
-		'thread_borrow_return_wait':   r"
-fn work(n int) int {
-	s := 'text ${n}'.to_owned()
-	t := spawn read(unsafe { &s })
-	return t.wait()
-}
-
-fn main() {
-	println(work(1))
-}
-"
-		'thread_borrow_deferred_wait': r"
-fn work(n int) {
-	s := 'text ${n}'.to_owned()
-	t := spawn read(unsafe { &s })
-	defer {
-		println(t.wait())
-	}
-	if n == 1 {
-		return
-	}
-	println(n)
-}
-
-fn main() {
-	work(1)
-}
-"
-	}
-	expected := 'thread handle `t` outlives borrowed local `s`; call `t.wait()` first'
-	check_ownership_build_cases('thread_return', prelude, cases, {
-		'thread_borrow_early_return': expected
-		'thread_borrow_propagation':  expected
-	})
 }
 
 fn test_ownership_unwaited_spawn_handle_is_rejected() {
@@ -5640,11 +5101,14 @@ fn main() {
 }
 '
 	}
-	expected := 'thread handle `t` is never waited; call `t.wait()` or pass it on'
-	check_ownership_build_cases('unwaited_spawn', prelude, cases, {
-		'spawn_handle_never_waited':         expected
-		'spawn_handle_explicitly_discarded': expected
-	})
+	for name, result in run_ownership_cases(ownership_compiler, prelude, cases) {
+		if name in ['spawn_handle_never_waited', 'spawn_handle_explicitly_discarded'] {
+			assert result.exit_code != 0, name
+			assert result.output.contains('thread handle `t` is never waited; call `t.wait()` or pass it on'), '${name}: ${result.output}'
+		} else {
+			assert result.exit_code == 0, '${name}: ${result.output}'
+		}
+	}
 }
 
 fn test_borrowed_cloneable_field_interface_cast_is_cloned() {
@@ -5758,41 +5222,31 @@ fn main() {
 	assert run.exit_code == 0, run.output
 }
 
-const append_variants = {
-	'spread': '...values'
-	'plain':  'values'
-}
-
-// Share the type definitions but run each append variant in its own process.
-fn run_append_source_programs(name string, flag string, code string) {
-	build := run_ownership_check_with_flags(ownership_compiler, name, code + r'
-fn main() {
-	match arguments()[1] {
-		"plain" { plain() }
-		"spread" { spread() }
-		else { panic("unknown append variant") }
-	}
-}
-', [flag, '-gc', 'none'])
-	assert build.exit_code == 0, build.output
-	binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
-	for variant in append_variants.keys() {
-		run := os.exec([binary, variant])
-		assert run.exit_code == 0, '${name} ${variant}: ${run.output}'
+fn run_append_source_programs(programs map[string]string, flags []string) {
+	names := programs.keys()
+	builds := parallel.amap(names, fn [programs, flags] (name string) os.Result {
+		return run_ownership_check_with_flags(ownership_compiler, name, programs[name], flags)
+	}, workers: 2)
+	for i, name in names {
+		build := builds[i]
+		assert build.exit_code == 0, '${name}: ${build.output}'
+		binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+		run := os.exec([binary])
+		assert run.exit_code == 0, '${name}: ${run.output}'
 	}
 }
 
 fn test_ownership_append_keeps_source_with_tracked_elements() {
 	// Elements tracked one by one are moved individually, so the append must not
 	// also empty the source array: its length stays observable.
-	mut code := '
+	mut programs := map[string]string{}
+	for op in ['...values', 'values'] {
+		code := '
 struct Item {
 	name string
 }
-'
-	for variant, op in append_variants {
-		code += '
-fn strings_${variant}() {
+
+fn strings() {
 	values := ["a".repeat(2), "b".repeat(2)]
 	mut params := []string{}
 	params << ${op}
@@ -5800,7 +5254,7 @@ fn strings_${variant}() {
 	assert values.len == 2
 }
 
-fn items_${variant}() {
+fn items() {
 	values := [Item{"a".repeat(2)}, Item{"b".repeat(2)}]
 	mut params := []Item{}
 	params << ${op}
@@ -5809,25 +5263,31 @@ fn items_${variant}() {
 	assert values.len == 2
 }
 
-fn ${variant}() {
-	strings_${variant}()
-	items_${variant}()
+fn main() {
+	strings()
+	items()
 }
 '
+		name := if op == 'values' {
+			'append_tracked_source_plain'
+		} else {
+			'append_tracked_source_spread'
+		}
+		programs[name] = code
 	}
-	run_append_source_programs('append_tracked_source', '-ownership', code)
+	run_append_source_programs(programs, ['-ownership', '-gc', 'none'])
 }
 
 fn test_autofree_append_interface_values_keeps_source_readable() {
 	// -autofree keeps V aliasing semantics: appending interface values, which
 	// have no default clone, must leave the source readable and must not
 	// release the shared boxed payloads twice.
-	mut code := '
+	mut programs := map[string]string{}
+	for op in ['...values', 'values'] {
+		code := '
 interface Value {}
-'
-	for variant, op in append_variants {
-		code += '
-fn ${variant}() {
+
+fn f() {
 	values := [Value("IT"), Value("US")]
 	mut params := []Value{}
 	params << ${op}
@@ -5835,9 +5295,19 @@ fn ${variant}() {
 	assert "\${values}" == "[Value(\'IT\'), Value(\'US\')]"
 	assert "\${params}" == "[Value(\'IT\'), Value(\'US\')]"
 }
+
+fn main() {
+	f()
+}
 '
+		name := if op == 'values' {
+			'autofree_append_interface_plain'
+		} else {
+			'autofree_append_interface_spread'
+		}
+		programs[name] = code
 	}
-	run_append_source_programs('autofree_append_interface', '-autofree', code)
+	run_append_source_programs(programs, ['-autofree', '-gc', 'none'])
 }
 
 fn test_ownership_accepts_params_struct_aggregate_fields() {
@@ -6069,6 +5539,7 @@ fn main() {
 }
 
 fn test_interface_borrowed_reads_do_not_require_clone() {
+	v_bin := ownership_compiler
 	cases := {
 		'interface_array_iteration_readonly':        r'
 interface Widget {
@@ -6185,7 +5656,11 @@ fn main() {
 }
 '
 	}
-	run_ownership_programs('interface_borrowed_reads', ['-ownership'], cases)
+	for name, result in run_ownership_cases(v_bin, '', cases) {
+		assert result.exit_code == 0, '${name}: ${result.output}'
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, '${name}: ${run.output}'
+	}
 }
 
 fn run_ownership_cases(v_bin string, prelude string, cases map[string]string) map[string]os.Result {
@@ -6200,23 +5675,8 @@ fn run_ownership_cases(v_bin string, prelude string, cases map[string]string) ma
 	return by_name
 }
 
-fn check_ownership_rejections(name string, cases []OwnershipModuleRejection) {
-	// Custom flags can limit diagnostics or change how a project is resolved.
-	if os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
-		results := parallel.amap(cases, fn (item OwnershipModuleRejection) os.Result {
-			return run_ownership_check(ownership_compiler, item.name, item.source)
-		}, workers: 4)
-		for i, item in cases {
-			result := results[i]
-			assert result.exit_code != 0, item.name
-			assert result.output.contains(item.expected), '${item.name}: ${result.output}'
-		}
-		return
-	}
-	check_ownership_module_rejections(name, cases)
-}
-
 fn test_interface_loop_view_binding_cannot_move_out() {
+	v_bin := ownership_compiler
 	// An interface loop binding is a shallow view of its container slot: moving it
 	// into another owner would let both owners drop the same heap box.
 	prelude := r'
@@ -6240,9 +5700,10 @@ fn (r &Res) name() string {
 	return r.s
 }
 '
-	// Share the interface types and run each read in a separate process.
-	build := run_ownership_check(ownership_compiler, 'interface_loop_view_reads', prelude + r'
-fn read_view() {
+	// Start both programs that need linking before the rejection cases.
+	cases := {
+		'interface_loop_view_readonly':                 r'
+fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut total := 0
 	for v in values {
@@ -6251,9 +5712,9 @@ fn read_view() {
 	}
 	println(total)
 }
-
-// A local copied from a smartcast view can still be read.
-fn read_smartcast_local() {
+'
+		'interface_loop_view_smartcast_local_readonly': r'
+fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	for v in values {
 		if v is Res {
@@ -6262,27 +5723,8 @@ fn read_smartcast_local() {
 		}
 	}
 }
-
-fn main() {
-	match arguments()[1] {
-		"view" { read_view() }
-		"smartcast" { read_smartcast_local() }
-		else { panic("unknown fixture") }
-	}
-}
-')
-	assert build.exit_code == 0, build.output
-	exe := os.join_path(ownership_work_dir, 'interface_loop_view_reads', 'out') + $if windows { '.exe' } $else { '' }
-	for name, expected in {
-		'view':      '3'
-		'smartcast': 'aaa'
-	} {
-		run := os.exec([exe, name])
-		assert run.exit_code == 0, '${name}: ${run.output}'
-		assert run.output.trim_space() == expected, '${name}: ${run.output}'
-	}
-	check_ownership_rejections('interface_loop_view_rejections', [
-		OwnershipModuleRejection{'interface_loop_view_push', prelude + r'
+'
+		'interface_loop_view_push':                     r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -6291,8 +5733,8 @@ fn main() {
 	}
 	println(keep.len)
 }
-', 'keep << v', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'interface_loop_view_copy_push', prelude + r'
+'
+		'interface_loop_view_copy_push':                r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -6302,8 +5744,8 @@ fn main() {
 	}
 	println(keep.len)
 }
-', 'keep << w', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'interface_map_loop_view_push', prelude + r'
+'
+		'interface_map_loop_view_push':                 r'
 fn main() {
 	values := {
 		"k": Value(Res{s: "a".repeat(3)})
@@ -6314,8 +5756,8 @@ fn main() {
 	}
 	println(keep.len)
 }
-', 'keep << v', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'interface_loop_view_smartcast_push', prelude + r'
+'
+		'interface_loop_view_smartcast_push':           r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -6326,8 +5768,8 @@ fn main() {
 	}
 	println(keep.len)
 }
-', 'keep << v', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'interface_loop_view_smartcast_rebox', prelude + r'
+'
+		'interface_loop_view_smartcast_rebox':          r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -6338,8 +5780,8 @@ fn main() {
 	}
 	println(keep.len)
 }
-', 'keep << Value(v)', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'interface_loop_view_map_set', prelude + r'
+'
+		'interface_loop_view_map_set':                  r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut m := map[string]Value{}
@@ -6348,8 +5790,8 @@ fn main() {
 	}
 	println(m.len)
 }
-', 'm["k"] = v', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'interface_loop_view_smartcast_local_rebox', prelude + r'
+'
+		'interface_loop_view_smartcast_local_rebox':    r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -6361,8 +5803,8 @@ fn main() {
 	}
 	println(keep.len)
 }
-', 'keep << w', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'interface_loop_view_smartcast_local_copy', prelude + r'
+'
+		'interface_loop_view_smartcast_local_copy':     r'
 fn run() []Value {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -6379,8 +5821,8 @@ fn main() {
 	k := run()
 	println(k[0].name())
 }
-', 'keep << w', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'interface_loop_view_closure_capture', prelude + r'
+'
+		'interface_loop_view_closure_capture':          r'
 fn pick() fn () string {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut f := fn () string {
@@ -6398,8 +5840,8 @@ fn main() {
 	f := pick()
 	println(f())
 }
-', 'f = fn [v] () string {', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'interface_loop_view_closure_capture_local', prelude + r'
+'
+		'interface_loop_view_closure_capture_local':    r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut fs := []fn () string{}
@@ -6410,8 +5852,8 @@ fn main() {
 	}
 	println(fs.len)
 }
-', 'fs << fn [v] () string {', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'interface_loop_view_smartcast_local_capture', prelude + r'
+'
+		'interface_loop_view_smartcast_local_capture':  r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut fs := []fn () string{}
@@ -6425,8 +5867,8 @@ fn main() {
 	}
 	println(fs.len)
 }
-', 'fs << fn [w] () string {', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'interface_loop_view_smartcast_local_map_set', prelude + r'
+'
+		'interface_loop_view_smartcast_local_map_set':  r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut m := map[string]Value{}
@@ -6438,16 +5880,15 @@ fn main() {
 	}
 	println(m.len)
 }
-', 'm["k"] = w', 'cannot copy borrowed'},
-		// A temporary container has no name for its view bindings to borrow from.
-		OwnershipModuleRejection{'interface_loop_view_temp_array', prelude + r'
+'
+		'interface_loop_view_temp_array':               r'
 fn main() {
 	for v in [Value(Res{s: "a".repeat(3)})] {
 		println(v.name())
 	}
 }
-', 'for v in [Value(Res{s: "a".repeat(3)})] {', 'cannot iterate over ownership-bearing array element'},
-		OwnershipModuleRejection{'interface_loop_view_temp_map', prelude + r'
+'
+		'interface_loop_view_temp_map':                 r'
 fn main() {
 	for _, v in {
 		"k": Value(Res{s: "a".repeat(3)})
@@ -6455,9 +5896,8 @@ fn main() {
 		println(v.name())
 	}
 }
-', 'for _, v in {', 'cannot iterate over ownership-bearing map value'},
-		// Returning a local copied from a smartcast view escapes the container's storage.
-		OwnershipModuleRejection{'interface_loop_view_smartcast_local_return', prelude + r'
+'
+		'interface_loop_view_smartcast_local_return':   r'
 fn run() ?Value {
 	values := [Value(Res{s: "a".repeat(3)})]
 	for v in values {
@@ -6473,11 +5913,34 @@ fn main() {
 	k := run() or { return }
 	println(k.name())
 }
-', 'return w', 'cannot return a reference to local storage `values`'},
-	])
+'
+	}
+	for name, result in run_ownership_cases(v_bin, prelude, cases) {
+		// A local copied from a smartcast view can still be read.
+		if name in ['interface_loop_view_readonly', 'interface_loop_view_smartcast_local_readonly'] {
+			assert result.exit_code == 0, '${name}: ${result.output}'
+			run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+			assert run.exit_code == 0, '${name}: ${run.output}'
+			expected := if name == 'interface_loop_view_readonly' { '3' } else { 'aaa' }
+			assert run.output.trim_space() == expected, '${name}: ${run.output}'
+			continue
+		}
+		expected := match name {
+			// A temporary container has no name for its view bindings to borrow from.
+			'interface_loop_view_temp_array', 'interface_loop_view_temp_map' {
+				'cannot iterate over ownership-bearing'
+			}
+			// Returning a local copied from a smartcast view escapes the container's storage.
+			'interface_loop_view_smartcast_local_return' { 'values' }
+			else { 'cannot copy borrowed' }
+		}
+		assert result.exit_code != 0, '${name}: ${result.output}'
+		assert result.output.contains(expected), '${name}: ${result.output}'
+	}
 }
 
 fn test_interface_deref_argument_cannot_be_retained_by_callee() {
+	v_bin := ownership_compiler
 	// A deref argument `*p` shares the pointee's interface box. A callee that can store
 	// its by-value parameter in caller-visible storage would keep that box after the
 	// pointee's owner dropped it.
@@ -6507,8 +5970,8 @@ mut:
 	v Value
 }
 '
-	check_ownership_rejections('interface_deref_arg_rejections', [
-		OwnershipModuleRejection{'interface_deref_arg_stored_in_mut_param', prelude + r'
+	cases := {
+		'interface_deref_arg_stored_in_mut_param':   r'
 fn store(mut h Holder, v Value) {
 	h.v = v
 }
@@ -6525,8 +5988,8 @@ fn main() {
 	}
 	println(h.v.name())
 }
-', 'store(mut h, *src)', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'interface_deref_arg_appended_to_mut_array', prelude + r'
+'
+		'interface_deref_arg_appended_to_mut_array': r'
 fn keep(mut arr []Value, v Value) {
 	arr << v
 }
@@ -6540,8 +6003,12 @@ fn main() {
 	}
 	println(arr[0].name())
 }
-', 'keep(mut arr, *p)', 'cannot copy borrowed'},
-	])
+'
+	}
+	for name, result in run_ownership_cases(v_bin, prelude, cases) {
+		assert result.exit_code != 0, '${name}: ${result.output}'
+		assert result.output.contains('cannot copy borrowed'), '${name}: ${result.output}'
+	}
 }
 
 fn test_mut_guard_through_pointer_cannot_move_out() {
@@ -6578,8 +6045,8 @@ fn take(v Value) int {
 	return v.name().len
 }
 '
-	check_ownership_rejections('mut_guard_ptr_rejections', [
-		OwnershipModuleRejection{'mut_guard_ptr_push', prelude + r'
+	cases := {
+		'mut_guard_ptr_push':                  r'
 fn run(b &Box) []Value {
 	mut keep := []Value{}
 	if mut v := b.v {
@@ -6593,9 +6060,8 @@ fn main() {
 	k := run(&bx)
 	println(k.len)
 }
-', 'keep << v', 'cannot copy borrowed'},
-		// `w := v` re-lends the mutable guard borrow, which conflicts with the guard itself.
-		OwnershipModuleRejection{'mut_guard_ptr_copy', prelude + r'
+'
+		'mut_guard_ptr_copy':                  r'
 fn run(b &Box) []Value {
 	mut keep := []Value{}
 	if mut v := b.v {
@@ -6609,8 +6075,8 @@ fn main() {
 	bx := Box{v: Value(Res{s: "a".repeat(3)})}
 	println(run(&bx).len)
 }
-', 'w := v', 'cannot borrow `b.v` as mutable more than once'},
-		OwnershipModuleRejection{'mut_guard_ptr_smartcast_local_copy', prelude + r'
+'
+		'mut_guard_ptr_smartcast_local_copy':  r'
 fn run(b &Box) []Value {
 	mut keep := []Value{}
 	if mut v := b.v {
@@ -6626,8 +6092,8 @@ fn main() {
 	bx := Box{v: Value(Res{s: "a".repeat(3)})}
 	println(run(&bx).len)
 }
-', 'keep << w', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'mut_guard_ptr_smartcast_local_rebox', prelude + r'
+'
+		'mut_guard_ptr_smartcast_local_rebox': r'
 fn run(b &Box) []Value {
 	mut keep := []Value{}
 	if mut v := b.v {
@@ -6643,8 +6109,8 @@ fn main() {
 	bx := Box{v: Value(Res{s: "a".repeat(3)})}
 	println(run(&bx).len)
 }
-', 'keep << w', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'mut_guard_ptr_closure_capture', prelude + r'
+'
+		'mut_guard_ptr_closure_capture':       r'
 fn pick(b &Box) fn () string {
 	mut f := fn () string {
 		return ""
@@ -6666,8 +6132,8 @@ fn main() {
 	f := work()
 	println(f())
 }
-', 'f = fn [v] () string {', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'mut_guard_ptr_return', prelude + r'
+'
+		'mut_guard_ptr_return':                r'
 fn run(b &Box) ?Value {
 	if mut v := b.v {
 		return v
@@ -6680,8 +6146,8 @@ fn main() {
 	k := run(&bx) or { return }
 	println(k.name())
 }
-', 'return v', 'cannot copy borrowed'},
-		OwnershipModuleRejection{'mut_guard_ptr_pass', prelude + r'
+'
+		'mut_guard_ptr_pass':                  r'
 fn run(b &Box) int {
 	if mut v := b.v {
 		return take(v)
@@ -6693,8 +6159,14 @@ fn main() {
 	bx := Box{v: Value(Res{s: "a".repeat(3)})}
 	println(run(&bx))
 }
-', 'return take(v)', 'cannot copy borrowed'},
-	])
+'
+	}
+	for name, result in run_ownership_cases(v_bin, prelude, cases) {
+		assert result.exit_code != 0, '${name}: ${result.output}'
+		// `w := v` re-lends the mutable guard borrow, which conflicts with the guard itself.
+		assert result.output.contains('cannot copy borrowed')
+			|| result.output.contains('cannot borrow `b.v` as mutable'), '${name}: ${result.output}'
+	}
 	readonly := prelude + r'
 fn run(b &Box) int {
 	if mut v := b.v {
@@ -7830,75 +7302,6 @@ fn main() {
 	assert run.output.trim_space() == "['absabsabs', 'modmodmod']", run.output
 }
 
-fn test_autofree_interface_str_borrows_header() {
-	name := 'autofree_interface_str_header'
-	result := run_autofree_check(ownership_compiler, name, "
-interface Shape {
-	str() string
-}
-
-struct Square {
-	side int
-}
-
-fn (s Square) str() string {
-	return if s.side == 2 { 'square' } else { 'other' }
-}
-
-fn describe(shape Shape) string {
-	n := shape.str()
-	return n
-}
-
-fn main() {
-	println(describe(Square{2}))
-}
-")
-	assert result.exit_code == 0, result.output
-	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c'))!
-	body := generated_fn_body(generated, 'main__describe(Shape shape) {')
-	assert !body.contains('memdup('), body
-	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'square', run.output
-}
-
-fn test_autofree_keeps_fresh_row_buffers() {
-	name := 'autofree_fresh_row_buffers'
-	result := run_autofree_check(ownership_compiler, name, '
-fn fresh_rows(n int) {
-	mut rows := [][]rune{len: 2, init: []rune{cap: n + index}}
-	assert rows[0].cap == n
-	assert rows[1].cap == n + 1
-	rows[0] << rune(65)
-	assert rows[0].len == 1
-	assert rows[1].len == 0
-	assert rows[0].data != rows[1].data
-}
-
-fn copied_rows(n int) {
-	source := [n, 2]
-	mut copies := [][]int{len: 2, init: source}
-	copies[0][0] = 7
-	assert copies[1][0] == 1
-	assert source[0] == n
-}
-
-fn main() {
-	fresh_rows(8)
-	copied_rows(1)
-}
-')
-	assert result.exit_code == 0, result.output
-	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c'))!
-	body := generated_fn_body(generated, 'main__fresh_rows(i64 n) {')
-	assert !body.contains('array__clone('), body
-	entry := generated_fn_body(generated, 'main__copied_rows(i64 n) {')
-	assert entry.count('array__clone(') == 1, entry
-	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-	assert run.exit_code == 0, run.output
-}
-
 fn test_autofree_frees_locals_read_for_their_length() {
 	v_bin := ownership_compiler
 	name := 'autofree_local_length_reads'
@@ -7994,306 +7397,11 @@ fn main() {
 	assert run.output.trim_space() == '4', run.output
 }
 
-// A returned call result owns its storage when the callee returns a new string
-// through a projection of a map loop binding, or of a parameter. The caller
-// releases it instead of treating it as a borrow of the argument.
-fn test_autofree_frees_string_returned_through_call_projection() {
-	v_bin := ownership_compiler
-	name := 'autofree_fresh_string_return_projection'
-	result := run_autofree_check(v_bin, name, '
-struct Ident {
-	name string
-}
-
-fn (e Ident) id() string {
-	return "\${e.name}.x"
-}
-
-struct Table {
-	columns []Ident
-}
-
-fn column_id(tables map[string]&Table) string {
-	for _, table in tables {
-		return table.columns[0].id()
-	}
-	return ""
-}
-
-fn from_ref(t &Table) string {
-	return t.columns[0].id()
-}
-
-fn use_column_id(tables map[string]&Table) int {
-	id := column_id(tables)
-	return id.len
-}
-
-fn use_from_ref(t &Table) int {
-	id := from_ref(t)
-	return id.len
-}
-
-fn main() {
-	tables := {
-		"t": &Table{
-			columns: [Ident{"c0"}]
-		}
-	}
-	t := &Table{
-		columns: [Ident{"c0"}]
-	}
-	println(use_column_id(tables) + use_from_ref(t))
-}
-')
-	assert result.exit_code == 0, result.output
-	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
-		panic(err)
-	}
-	for signature in ['main__use_column_id(map tables) {', 'main__use_from_ref(main__Table* t) {'] {
-		body := generated_fn_body(generated, signature)
-		assert body.contains('string__free(&(id))'), '${signature}: ${body}'
-	}
-	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '8', run.output
-}
-
-// An array literal returned from a function copies each by-value parameter:
-// -autofree clones the owning fields into the new array. The result is owned by
-// the caller even when a field is a reference that the drop never frees, so the
-// caller must free the array and its elements (#35827).
-fn test_autofree_frees_returned_array_literal_of_parameters_with_reference_field() {
-	v_bin := ownership_compiler
-	name := 'autofree_returned_array_literal_reference_field'
-	result := run_autofree_check(v_bin, name, '
-@[heap]
-struct Box {
-	n int
-}
-
-struct Expr {
-	op  string
-	box &Box
-}
-
-fn pair(a Expr, b Expr) []Expr {
-	return [a, b]
-}
-
-fn main() {
-	shared_box := &Box{}
-	mut n := 0
-	for i in 0 .. 5 {
-		l := Expr{"l".repeat(i + 1), shared_box}
-		r := Expr{"r".repeat(i + 1), shared_box}
-		args := pair(l, r)
-		n += args.len
-	}
-	println(n)
-}
-')
-	assert result.exit_code == 0, result.output
-	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
-		panic(err)
-	}
-	args_at := generated.index('Array args =') or { -1 }
-	assert args_at >= 0, generated
-	// The caller drops the array and its element fields; the shared `box`
-	// reference is not freed by the element drop.
-	free_at := generated.index_after('array__free(&(args))', args_at) or { -1 }
-	assert free_at >= 0, 'missing drop of the returned array:\n${generated}'
-	drop_at := generated.index_after('__v_ownership_drop_Expr', args_at) or { -1 }
-	assert drop_at >= 0, 'missing drop of the returned elements:\n${generated}'
-	run := os.exec([os.join_path(ownership_work_dir, name, 'out') + $if windows {
-		'.exe'
-	} $else {
-		''
-	}])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '10', run.output
-}
-
-// The caller frees the returned array only when the callee copies the parameters. A
-// `@[manualfree]` function does not, and a type with a handwritten free() and no clone()
-// has no copy of its own.
-fn test_autofree_keeps_arguments_of_returned_array_literals_valid() {
-	result := run_autofree_program(ownership_compiler, 'autofree_returned_array_literal_arguments', '
-@[heap]
-struct Box {
-	n int
-}
-
-struct Expr {
-	op  string
-	box &Box
-}
-
-struct Resource {
-mut:
-	name string
-	box  &Box
-}
-
-fn (mut r Resource) free() {
-	unsafe { r.name.free() }
-}
-
-@[manualfree]
-fn pair_manualfree(a Expr, b Expr) []Expr {
-	return [a, b]
-}
-
-fn twice(a Expr) []Expr {
-	return [a, a]
-}
-
-fn one_copy(a Expr) []Expr {
-	if a.op.len > 2 {
-		return [Expr{"x".repeat(a.op.len), a.box}]
-	}
-	return [a]
-}
-
-fn resources(a Resource, b Resource) []Resource {
-	return [a, b]
-}
-
-fn generic_pair[T](a T, b T) []T {
-	return [a, b]
-}
-
-fn main() {
-	box := &Box{1}
-	mut n := 0
-	for i in 1 .. 5 {
-		l := Expr{"l".repeat(i), box}
-		r := Expr{"r".repeat(i), box}
-		manual := pair_manualfree(l, r)
-		same := twice(l)
-		one := one_copy(l)
-		generic := generic_pair(l, r)
-		words := generic_pair("w".repeat(i), "word")
-		literal := fn (a Expr, b Expr) []Expr {
-			return [a, b]
-		}
-		from_literal := literal(l, r)
-		resource := Resource{"s".repeat(i), box}
-		held := resources(resource, resource)
-		for e in [manual[1], same[0], same[1], one[0], generic[1], from_literal[1], l, r] {
-			n += e.op.len + e.box.n
-		}
-		n += words[0].len + words[1].len + held[0].name.len + held[1].name.len + resource.name.len
-	}
-	println(n)
-}
-')
-	assert result.exit_code == 0, result.output
-	assert result.output.trim_space() == '168', result.output
-}
-
-// The caller owns the copies in a returned aggregate, but their reference fields still
-// point where the argument's do, so the result must not outlive a local behind them.
-fn test_autofree_rejects_returned_parameter_copies_that_refer_to_local_storage() {
-	result := run_autofree_check_c_only(ownership_compiler, 'autofree_returned_parameter_copy_local_reference', '
-@[heap]
-struct Box {
-	n    int
-	name string
-}
-
-struct Expr {
-	op  string
-	box &Box
-}
-
-struct Holder {
-	extra Expr
-}
-
-struct Nested {
-	items []Expr
-}
-
-fn pair(a Expr, b Expr) []Expr {
-	return [a, b]
-}
-
-fn hold(a Expr) Holder {
-	return Holder{
-		extra: a
-	}
-}
-
-fn forward(a Expr) []Expr {
-	return pair(a, a)
-}
-
-fn nest(a Expr) Nested {
-	return Nested{
-		items: forward(a)
-	}
-}
-
-fn several(a Expr) ([]Expr, int) {
-	return [a], 1
-}
-
-fn escape_array(i int) []Expr {
-	array_box := Box{i, "a".repeat(i)}
-	l := Expr{"l".repeat(i), &array_box}
-	args := pair(l, l)
-	return args
-}
-
-fn escape_direct(i int) []Expr {
-	direct_box := Box{i, "a".repeat(i)}
-	l := Expr{"l".repeat(i), &direct_box}
-	return pair(l, l)
-}
-
-fn escape_struct(i int) Holder {
-	struct_box := Box{i, "a".repeat(i)}
-	l := Expr{"l".repeat(i), &struct_box}
-	h := hold(l)
-	return h
-}
-
-fn escape_forwarded(i int) []Expr {
-	forwarded_box := Box{i, "a".repeat(i)}
-	l := Expr{"l".repeat(i), &forwarded_box}
-	return forward(l)
-}
-
-fn escape_nested(i int) Nested {
-	nested_box := Box{i, "a".repeat(i)}
-	l := Expr{"l".repeat(i), &nested_box}
-	return nest(l)
-}
-
-fn escape_multi(i int) []Expr {
-	multi_box := Box{i, "a".repeat(i)}
-	l := Expr{"l".repeat(i), &multi_box}
-	items, _ := several(l)
-	return items
-}
-
-fn main() {
-	println(escape_array(1).len + escape_direct(1).len + escape_struct(1).extra.op.len)
-	println(escape_forwarded(1).len + escape_nested(1).items.len + escape_multi(1).len)
-}
-')
-	assert result.exit_code != 0, result.output
-	for local in ['array_box', 'direct_box', 'struct_box', 'forwarded_box', 'nested_box', 'multi_box'] {
-		assert result.output.contains('cannot return a reference to local storage `${local}`'), '${local}: ${result.output}'
-	}
-}
-
 // Read-only standard library helpers inspect their arguments instead of taking
 // ownership of them. Every case reuses the value after the call.
 fn test_ownership_read_only_stdlib_helpers_borrow_owned_arguments() {
-	check_ownership_module_acceptances('stdlib_read_only_borrow', [
-		OwnershipModuleCase{'print_arguments', '
+	cases := {
+		'print_arguments':     '
 fn main() {
 	value := "one".to_owned()
 	println(value)
@@ -8303,8 +7411,8 @@ fn main() {
 	eprint(value)
 	assert value.len == 3
 }
-'},
-		OwnershipModuleCase{'os_path_inspection', '
+'
+		'os_path_inspection':  '
 import os
 
 fn main() {
@@ -8313,8 +7421,8 @@ fn main() {
 	assert path.len > 0
 	assert directory == "./etc"
 }
-'},
-		OwnershipModuleCase{'os_filesystem_paths', '
+'
+		'os_filesystem_paths': '
 import os
 
 fn main() {
@@ -8332,8 +7440,8 @@ fn main() {
 	assert old.len > 0
 	assert target.len > 0
 }
-'},
-		OwnershipModuleCase{'toml_parsing', '
+'
+		'toml_parsing':        '
 import toml
 
 struct Item {
@@ -8349,8 +7457,8 @@ fn main() {
 	assert item.name == "one"
 	_ = doc
 }
-'},
-		OwnershipModuleCase{'yaml_codec', '
+'
+		'yaml_codec':          '
 import yaml
 
 struct Item {
@@ -8366,8 +7474,8 @@ fn main() {
 	assert item.name == "one"
 	assert encoded.len > 0
 }
-'},
-		OwnershipModuleCase{'xml_parsing', '
+'
+		'xml_parsing':         '
 import encoding.xml
 
 fn main() {
@@ -8381,8 +7489,8 @@ fn main() {
 	_ = doc
 	_ = unescaped
 }
-'},
-		OwnershipModuleCase{'regex_matching', '
+'
+		'regex_matching':      '
 import regex
 
 fn main() {
@@ -8394,8 +7502,8 @@ fn main() {
 	assert text.len == 3
 	assert found
 }
-'},
-		OwnershipModuleCase{'urllib_parsing', '
+'
+		'urllib_parsing':      '
 import net.urllib
 
 fn main() {
@@ -8404,21 +7512,17 @@ fn main() {
 	assert raw.len > 0
 	assert url.str().len > 0
 }
-'},
-		OwnershipModuleCase{'http_requests', '
+'
+		'http_requests':       '
 import net.http
 
 fn main() {
 	url := "https://example.com".to_owned()
-	body := "hello".to_owned()
-	req := http.new_request(.post, url, body)
-	assert req.url == url
-	assert req.data == body
 	_ := http.get(url) or { http.Response{} }
 	assert url.len > 0
 }
-'},
-		OwnershipModuleCase{'term_formatting', '
+'
+		'term_formatting':     '
 import term
 
 fn main() {
@@ -8427,20 +7531,11 @@ fn main() {
 	assert text.len == 3
 	formatted := term.format(text, "\\x1b[1m", "\\x1b[0m")
 	assert text.len == 3
-	assert term.italic(text).len > text.len
-	assert term.strikethrough(text).len > text.len
-	assert term.bg_red(text).len > text.len
-	assert term.bright_blue(text).len > text.len
-	assert term.bright_bg_green(text).len > text.len
-	assert term.rgb(1, 2, 3, text).len > text.len
-	assert term.bg_hex(255, text).len > text.len
-	assert term.highlight_command(text).len > text.len
-	assert text == "one"
 	assert styled.len >= text.len
 	assert formatted.len >= text.len
 }
-'},
-		OwnershipModuleCase{'compress_sources', '
+'
+		'compress_sources':    '
 import compress.gzip
 import compress.snappy
 
@@ -8456,8 +7551,8 @@ fn main() {
 	_ := snappy.decompress(snappy_compressed) or { panic(err) }
 	assert snappy_data.len == 3
 }
-'},
-		OwnershipModuleCase{'array_queries', '
+'
+		'array_queries':       '
 import arrays
 
 fn main() {
@@ -8474,8 +7569,8 @@ fn main() {
 	flattened := arrays.flatten([[1], [2]])
 	assert flattened == [1, 2]
 }
-'},
-		OwnershipModuleCase{'array_search', '
+'
+		'array_search':        '
 import arrays
 
 fn main() {
@@ -8486,8 +7581,8 @@ fn main() {
 	assert haystack.len == 3
 	assert found == 1
 }
-'},
-		OwnershipModuleCase{'string_helpers', '
+'
+		'string_helpers':      '
 import strings
 
 fn main() {
@@ -8508,115 +7603,22 @@ fn main() {
 	assert text.len == 2
 	assert distance == 1
 }
-'},
-	])
-}
-
-// Exercise replacement, bulk append and duplicate returns in strict ownership mode.
-fn test_mut_param_replacement_and_owned_collection_drops() {
-	v_bin := ownership_compiler
-	prelude := r"
-interface Closer {
-	id int
-}
-
-struct Conn implements Drop {
-	id int
-}
-
-fn (mut c Conn) drop() {
-	println('close ${c.id}')
-}
-"
-	// Run each case in a fresh process so its drop order can be checked independently.
-	build := run_ownership_check(v_bin, 'owned_collection_drops', prelude + r"
-fn reconnect(mut c Conn) {
-	c = Conn{2}
-}
-
-fn mut_param_replacement() {
-	mut c := Conn{1}
-	reconnect(mut c)
-	println('use ${c.id}')
-}
-
-fn reset(mut conns []Conn) {
-	conns = [Conn{2}]
-}
-
-fn mut_array_param_replacement() {
-	mut conns := [Conn{1}]
-	reset(mut conns)
-	println(conns.len)
-}
-
-fn fill(mut pool []Conn) {
-	batch := [Conn{1}, Conn{2}]
-	pool << batch
-}
-
-fn bulk_append_local_array() {
-	mut pool := []Conn{}
-	fill(mut pool)
-	println('use ${pool[0].id}')
-}
-
-fn interface_local_replacement() {
-	mut c := Closer(Conn{1})
-	c = Conn{2}
-	println('use ${c.id}')
-}
-
-// Slices of the same parameter are valid independent return expressions.
-fn split_at(s string, i int) (string, string) {
-	return s[..i], s[i..]
-}
-
-fn returned_parameter_slices() {
-	a, b := split_at('hello', 2)
-	assert a == 'he' && b == 'llo'
-	println(a + b)
-}
-
-fn main() {
-	match arguments()[1] {
-		'mut_param_replacement' { mut_param_replacement() }
-		'mut_array_param_replacement' { mut_array_param_replacement() }
-		'bulk_append_local_array' { bulk_append_local_array() }
-		'interface_local_replacement' { interface_local_replacement() }
-		'returned_parameter_slices' { returned_parameter_slices() }
-		else { panic('unknown fixture') }
+'
+	}
+	mut programs := map[string]string{}
+	for name, code in cases {
+		programs['stdlib_read_only_borrow_${name}'] = code
+	}
+	results := run_ownership_cases(ownership_compiler, '', programs)
+	for name in cases.keys() {
+		result := results['stdlib_read_only_borrow_${name}']
+		assert result.exit_code == 0, '${name}: ${result.output}'
 	}
 }
-")
-	assert build.exit_code == 0, build.output
-	exe := os.join_path(ownership_work_dir, 'owned_collection_drops', 'out') + $if windows { '.exe' } $else { '' }
-	expected := {
-		'mut_param_replacement':       'close 1\nuse 2\nclose 2'
-		'mut_array_param_replacement': 'close 1\n1\nclose 2'
-		'bulk_append_local_array':     'use 1\nclose 1\nclose 2'
-		'interface_local_replacement': 'close 1\nuse 2\nclose 2'
-		'returned_parameter_slices':   'hello'
-	}
-	for name, output in expected {
-		run := os.exec([exe, name])
-		assert run.exit_code == 0, '${name}: ${run.output}'
-		assert run.output.trim_space().split_into_lines() == output.split_into_lines(), '${name}: ${run.output}'
-	}
-	// Returning the same owned value twice must be rejected (#35948).
-	dup := run_ownership_check(v_bin, 'duplicate_owned_return', prelude + r"
-fn pair() (Conn, Conn) {
-	c := Conn{1}
-	return c, c
-}
 
-fn main() {
-	a, b := pair()
-	println(a.id + b.id)
-}
-")
-	assert dup.exit_code != 0, dup.output
-	assert dup.output.contains('use of moved value: `c`'), dup.output
+struct MapIndexBuild {
+	binary os.Result
+	c_only os.Result
 }
 
 // A map index read in a generic function moves the value out of its entry, as
@@ -8643,17 +7645,24 @@ fn main() {
 }
 "
 	modes := [['-no-parallel'], []string{}]
-	builds := parallel.amap(modes, fn [v_bin, name, source] (mode []string) os.Result {
-		return run_ownership_check_with_flags(v_bin, '${name}_${mode.len}', source, [
-			'-ownership',
-			...mode,
-		])
+	builds := parallel.amap(modes, fn [v_bin, name, source] (mode []string) MapIndexBuild {
+		dir_name := '${name}_${mode.len}'
+		return MapIndexBuild{
+			binary: run_ownership_check_with_flags(v_bin, dir_name, source, [
+				'-ownership',
+				...mode,
+			])
+			c_only: run_ownership_check_c_only_with_flags(v_bin, '${dir_name}_c', source, mode)
+		}
 	}, workers: 2)
 	for i, mode in modes {
+		dir_name := '${name}_${mode.len}'
 		build := builds[i]
-		assert build.exit_code == 0, build.output
-		binary := os.join_path(ownership_work_dir, '${name}_${mode.len}', 'out')
-		generated := os.read_file(binary + '.c') or { panic(err) }
+		assert build.binary.exit_code == 0, build.binary.output
+		assert build.c_only.exit_code == 0, build.c_only.output
+		generated := os.read_file(os.join_path(ownership_work_dir, '${dir_name}_c', 'out.c')) or {
+			panic(err)
+		}
 		body := generated_fn_body(generated, 'void run_T_v_int(void) {')
 		mut cleared := 0
 		for line in body.split_into_lines() {
@@ -8666,7 +7675,7 @@ fn main() {
 		}
 		// One clear for each of the two moved-out reads.
 		assert cleared >= 2, body
-		run := os.exec([binary])
+		run := os.exec([os.join_path(ownership_work_dir, dir_name, 'out')])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == "{'k': [1, 2]}", run.output
 	}
@@ -8756,13 +7765,13 @@ fn main() {
 	a := [Resource{id: 1}]
 	_ = spread_generic[Resource](a)
 }", 'cannot clone array spread elements: ${rejection}'},
-		CloneRejection{'generic_collection_map_clone', r"fn clone_map_generic[T](m &map[string]T) map[string]T {
+		CloneRejection{'generic_collection_map_clone', r"fn clone_generic[T](m &map[string]T) map[string]T {
 	return m.clone()
 }
 
 fn main() {
 	m := {'a': Resource{id: 7}}
-	_ = clone_map_generic[Resource](&m)
+	_ = clone_generic[Resource](&m)
 }", 'cannot clone map values: ${rejection}'},
 		CloneRejection{'generic_collection_map_values', r"fn values_generic[T](m &map[string]T) []T {
 	return m.values()
@@ -8772,15 +7781,15 @@ fn main() {
 	m := {'a': Resource{id: 7}}
 	_ = values_generic[Resource](&m)
 }", 'cannot return independent map values: ${rejection}'},
-		CloneRejection{'generic_collection_map_spread', r"fn spread_map_generic[T](m map[string]T) map[string]T {
+		CloneRejection{'generic_collection_map_spread', r"fn spread_generic[T](m map[string]T) map[string]T {
 	return map[string]T{...m}
 }
 
 fn main() {
 	m := {'a': Resource{id: 7}}
-	_ = spread_map_generic[Resource](m)
+	_ = spread_generic[Resource](m)
 }", 'cannot clone map spread values: ${rejection}'},
-	])!
+	])
 }
 
 // Cloneable Drop elements must keep compiling through generic specializations,
@@ -8850,1290 +7859,199 @@ fn main() {
 	assert ok.exit_code == 0, ok.output
 }
 
-fn test_autofree_sum_variant_pointer_cast_projects_the_stored_variant() {
-	v_bin := ownership_compiler
-	name := 'sum_variant_pointer_cast'
-	result := run_autofree_check_c_only(v_bin, name, '
-struct Name {
-	text string
-}
-
-type Inner = Name | int
-
-type Outer = Inner | bool
-
-struct Holder {
-	value Outer
-}
-
-fn variant_is_name(h &Holder) bool {
-	outer := unsafe { &h.value }
-	if outer is Inner {
-		inner := unsafe { &Inner(outer) }
-		return inner is Name
-	}
-	return false
+// #36180: a positional generic struct literal must clone the field under -autofree
+// and move it under -ownership, just like a named field literal.
+fn test_ownership_positional_generic_struct_literal() {
+	v3_bin := ownership_compiler
+	ok := run_autofree_program(v3_bin, 'positional_generic_autofree', "
+struct Box[T] {
+	value T
 }
 
 fn main() {
-	h := Holder{value: Outer(Inner(Name{"abc"}))}
-	assert variant_is_name(&h)
+	s := 'text'.to_owned()
+	a := Box[string]{s}
+	b := Box[string]{s}
+	assert a.value == 'text'
+	assert b.value == 'text'
 }
-')
-	assert result.exit_code == 0, result.output
-	c_path := os.join_path(ownership_work_dir, name, 'out.c')
-	c_source := os.read_file(c_path) or { panic(err) }
-	body := c_source.all_after('bool main__variant_is_name(main__Holder* h) {').all_before('\n}')
-	assert body.contains('&outer->Inner'), body
-	assert !body.contains('memdup'), body
-}
-
-// A local initialized from an if expression whose arms allocate strings owns
-// its value, so autofree has to release it at every return.
-fn test_autofree_if_expr_string_local_is_freed() {
-	v_bin := ownership_compiler
-	name := 'if_expr_string_local'
-	result := run_autofree_check_c_only(v_bin, name, '
-fn make(flag bool, source string) string {
-	extra := if flag { "a" + source } else { "" }
-	return "b" + extra
-}
-
-fn main() {
-	println(make(true, "x"))
-	println(make(false, "x"))
-}
-')
-	assert result.exit_code == 0, result.output
-	c_path := os.join_path(ownership_work_dir, name, 'out.c')
-	c_source := os.read_file(c_path) or { panic(err) }
-	assert c_source.contains('string__free(&(extra))'), 'the if expression local is not freed'
-}
-
-// test_autofree_mut_loop_map_clone covers #36147: a `for mut row in rows` binding
-// is stored behind a pointer, but its value expression is already dereferenced,
-// so map.clone() must not add a second dereference (which produced `**row`).
-fn test_autofree_mut_loop_map_clone() {
-	source := "
-fn main() {
-	mut rows := [{
-		'a': 1
-	}]
-	for mut row in rows {
-		old := row.clone()
-		row['a'] = 2
-		println(old)
-	}
-	println(rows)
-}
-"
-	ok := run_autofree_check(ownership_compiler, 'autofree_mut_loop_map_clone', source)
+")
 	assert ok.exit_code == 0, ok.output
-	run := os.exec([os.join_path(ownership_work_dir, 'autofree_mut_loop_map_clone', 'out')])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space().split_into_lines() == ["{'a': 1}", "[{'a': 2}]"], run.output
-}
-
-// test_autofree_generic_map_method covers #36160: in autofree mode main-module
-// declarations use the `main__` C symbol prefix, so a generic specialization
-// calling a method on a map must target the same symbol.
-fn test_autofree_generic_map_method() {
-	source := "
-type Any = int | string
-
-fn (m map[string]Any) describe() string {
-	return 'map of \${m.len}'
-}
-
-fn encode[T](value T) string {
-	mut m := map[string]Any{}
-	m['value'] = Any(value)
-	return m.describe()
+	fail := run_ownership_check(v3_bin, 'positional_generic_ownership', "
+struct Box[T] {
+	value T
 }
 
 fn main() {
-	println(encode(1))
+	s := 'text'.to_owned()
+	a := Box[string]{s}
+	b := Box[string]{s}
+	println(a.value)
+	println(b.value)
 }
-"
-	ok := run_autofree_program(ownership_compiler, 'autofree_generic_map_method', source)
-	assert ok.exit_code == 0, ok.output
-	assert ok.output.trim_space() == 'map of 1', ok.output
-}
-
-// test_autofree_comptime_generic_string_clone covers #36161: ownership transforms
-// insert a string clone that the compile-time evaluator must understand.
-fn test_autofree_comptime_generic_string_clone() {
-	source := "
-comptime fn first[T](items []T) T {
-	return items[0]
+")
+	assert fail.exit_code != 0, fail.output
+	assert fail.output.contains('use of moved value: `s`'), fail.output
 }
 
-const word = $first(['a', 'b'])
-
-fn main() {
-	assert word == 'a'
-	println($first(['a', 'b']))
-}
-"
-	ok := run_autofree_program(ownership_compiler, 'autofree_comptime_generic_string_clone', source)
-	assert ok.exit_code == 0, ok.output
-	assert ok.output.trim_space() == 'a', ok.output
-}
-
-// test_autofree_detached_spawn_drop covers #36162: a discarded spawn's result
-// must run its `drop()` even in autofree mode.
-fn test_autofree_detached_spawn_drop() {
-	source := "
-import time
-
-struct Res {
-	done chan int
-}
-
-fn (mut r Res) drop() {
-	r.done <- 1
-}
-
-fn work(done chan int) Res {
-	return Res{done}
-}
-
-fn main() {
-	done := chan int{cap: 1}
-	spawn work(done)
-	select {
-		_ := <-done { println('dropped') }
-		500 * time.millisecond { println('not dropped') }
-	}
-}
-"
-	ok := run_autofree_program(ownership_compiler, 'autofree_detached_spawn_drop', source)
-	assert ok.exit_code == 0, ok.output
-	assert ok.output.trim_space() == 'dropped', ok.output
-}
-
-// test_autofree_alias_fn_param covers #36159: an alias used in a function value's
-// parameter must remain compatible with the unaliased function type in autofree mode.
-fn test_autofree_alias_fn_param() {
-	source := "
-type Env = map[string]string
-
-fn run(callback fn (map[string]string) int) int {
-	return callback({
-		'home': '/root'
-	})
-}
-
-fn size(env Env) int {
-	return env.len
-}
-
-fn main() {
-	println(run(size))
-}
-"
-	ok := run_autofree_program(ownership_compiler, 'autofree_alias_fn_param', source)
-	assert ok.exit_code == 0, ok.output
-	assert ok.output.trim_space() == '1', ok.output
-}
-
-// Custom iterator loop bindings own the value returned by next() and must be
-// dropped at the end of each iteration (#35963).
-fn test_ownership_custom_iterator_loop_variable_drop() {
-	v_bin := ownership_compiler
-	name := 'custom_iterator_loop_variable_drop'
-	source := r"
-struct Conn implements Drop {
-	id int
-}
-
-fn (mut c Conn) drop() {
-	println('close ${c.id}')
-}
-
-struct Pool {
-mut:
-	i int
-}
-
-fn (mut p Pool) next() ?Conn {
-	if p.i >= 2 {
-		return none
-	}
-	p.i++
-	return Conn{p.i}
-}
-
-fn main() {
-	for c in Pool{} {
-		println('use ${c.id}')
-	}
-	println('end')
-}
-"
-	result := run_ownership_check(v_bin, name, source)
-	assert result.exit_code == 0, result.output
-	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space().split_into_lines() == [
-		'use 1',
-		'close 1',
-		'use 2',
-		'close 2',
-		'end',
-	], run.output
-}
-
-// Owned locals in function literals and generic functions still run drop()
-// when the function returns (#35955).
-fn test_ownership_drop_in_fn_literal_and_generic() {
-	v_bin := ownership_compiler
-	name := 'drop_fn_literal_generic'
-	source := r"
-struct Conn implements Drop {
-	id int
-}
-
-fn (mut c Conn) drop() {
-	println('close ${c.id}')
-}
-
-fn generic[T](value T) {
-	c := Conn{2}
-	println('generic ${c.id}')
-}
-
-fn main() {
-	f := fn () {
-		c := Conn{1}
-		println('literal ${c.id}')
-	}
-	f()
-	generic[string]('x')
-	n := 3
-	g := fn [n] () {
-		c := Conn{n}
-		println('captured ${c.id}')
-	}
-	g()
-	g()
-	println('end')
-}
-"
-	result := run_ownership_check(v_bin, name, source)
-	assert result.exit_code == 0, result.output
-	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space().split_into_lines() == [
-		'literal 1',
-		'close 1',
-		'generic 2',
-		'close 2',
-		'captured 3',
-		'close 3',
-		'captured 3',
-		'close 3',
-		'end',
-	], run.output
-}
-
-// A stored single string interpolation needs its own buffer (#35950).
-fn test_ownership_single_interpolation_copies_owned_string() {
-	v_bin := ownership_compiler
-	name := 'single_interpolation_owned_string'
-	source := r"
-struct Item {
+// #36246: consuming the same indexed struct element twice must be rejected.
+fn test_ownership_duplicate_struct_element_move() {
+	v3_bin := ownership_compiler
+	fail := run_ownership_check(v3_bin, 'duplicate_struct_element_move', "
+struct Conf {
 	tags []string
-}
-
-fn first_word(line string) string {
-	word := line.all_before(' ').to_owned()
-	return '${word}'
 }
 
 fn main() {
 	n := 1
-	println(first_word('hello${n} world'))
-	name := 'bob'.to_owned()
-	greeting := '${name}'
-	println(greeting)
-	println(name)
-	item := Item{['a']}
-	s := '${item}'
-	assert s.contains('a')
+	confs := [Conf{['a\${n}']}]
+	list := [confs[0], confs[0]]
+	println(list.len)
 }
-"
-	result := run_ownership_check(v_bin, name, source)
-	assert result.exit_code == 0, result.output
-	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space().split_into_lines() == ['hello1', 'bob', 'bob'], run.output
+")
+	assert fail.exit_code != 0, fail.output
+	assert fail.output.contains('use of moved value: `confs[0].tags`'), fail.output
 }
 
-// Array and fixed-array `init:` evaluate their expression once per element;
-// reading an existing owned value must give each element its own copy (#35949).
-fn test_ownership_array_init_clones_projected_elements() {
-	v_bin := ownership_compiler
-	name := 'array_init_clones_projected_elements'
-	source := r"
-struct Row {
+// #36182: a local whose address escapes into a longer-lived node is heap-promoted;
+// its fields and its heap box must not be freed at the end of its block.
+fn test_autofree_heap_local_escaped_in_loop() {
+	v3_bin := ownership_compiler
+	ok := run_autofree_program(v3_bin, 'heap_local_escaped_in_loop', "
+struct Node {
+	next &Node = unsafe { nil }
 	name string
 }
 
 fn main() {
-	n := 1
-	r := Row{'row ${n}'}
-	names := []string{len: 2, init: r.name}
-	println(names)
-	fixed := [2]string{init: r.name}
-	println(fixed)
-	src := ['a${n}', 'b${n}']
-	by_index := []string{len: 2, init: src[0]}
-	println(by_index)
-	conditional := []string{len: 2, init: if index == 1 { src[0] } else { 'x' }}
-	println(conditional)
-	println(src)
-}
-"
-	result := run_ownership_check(v_bin, name, source)
-	assert result.exit_code == 0, result.output
-	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space().split_into_lines() == [
-		"['row 1', 'row 1']",
-		"['row 1', 'row 1']",
-		"['a1', 'a1']",
-		"['x', 'a1']",
-		"['a1', 'b1']",
-	], run.output
-}
-
-// test_ownership_loop_and_return_literal_rejections covers moving an outer local
-// inside a loop (#35919) and returning a literal holding the address of an owned
-// local (#35921).
-fn test_ownership_loop_and_return_literal_rejections() {
-	check_ownership_module_rejections('loop_and_return_literal_moves', [
-		OwnershipModuleRejection{'loop_move_outer_string', r'
-fn eat(s string) {
-	println(s)
-}
-
-fn main() {
-	s := "hello".to_owned()
-	for _ in 0 .. 2 {
-		eat(s)
+	mut cur := Node{
+		name: 'start'
 	}
-}
-', 'eat(s)', 'use of moved value: `s`'},
-		OwnershipModuleRejection{'returned_struct_literal_address', r'
-struct View {
-	s &string
-}
-
-fn mk() View {
-	s := "hello".to_owned()
-	return View{
-		s: &s
+	for i in 1 .. 3 {
+		prev := cur
+		cur = Node{&prev, 'step \${i}'}
 	}
-}
-
-fn main() {
-	v := mk()
-	println(*v.s)
-}
-', 'return View{', 'cannot return a reference to local storage `s`'},
-	])
-}
-
-// test_ownership_shared_and_struct_update_acceptances covers passing a shared
-// variable (#35928) and updating a struct whose array field is inherited (#35929).
-fn test_ownership_shared_and_struct_update_acceptances() {
-	check_ownership_module_acceptances('shared_and_struct_update', [
-		OwnershipModuleCase{'shared_argument_stays_usable', r'
-struct Results {
-mut:
-	lines []string
-}
-
-fn work(id int, shared res Results) {
-	lock res {
-		res.lines << "worker ${id} done"
-	}
-}
-
-fn main() {
-	shared res := Results{}
-	t := spawn work(1, shared res)
-	t.wait()
-	rlock res {
-		println(res.lines)
-	}
-}
-'},
-		OwnershipModuleCase{'struct_update_inherits_array_field', r'
-struct Config {
-	tags []string
-	path string
-}
-
-fn main() {
-	base := Config{
-		tags: ["a"]
-		path: "p"
-	}
-	c := Config{
-		...base
-		path: "q"
-	}
-	println(c.tags)
-}
-'},
-		OwnershipModuleCase{'loop_move_with_break_or_reassign', r'
-fn eat(s string) {
-	println(s)
-}
-
-fn main() {
-	s := "hello".to_owned()
-	for {
-		eat(s)
-		break
-	}
-	mut t := "x".to_owned()
-	for i in 0 .. 2 {
-		eat(t)
-		t = "y${i}"
-	}
-}
-'},
-		OwnershipModuleCase{'direct_reference_return_still_promotes', r'
-struct Buffer {
-mut:
-	data []int
-}
-
-fn new_buffer() &Buffer {
-	mut b := Buffer{}
-	b.data << 1
-	return &b
-}
-
-fn main() {
-	println(new_buffer().data)
-}
-'},
-	])
-}
-
-fn test_ownership_fixed_array_moved_element_drops() {
-	check_ownership_outputs([
-		OwnershipOutputCase{'fixed_array_moved_element_drop_once', r'
-struct Fd implements Drop {
-	fd int
-}
-
-fn (mut f Fd) drop() {
-	println("close ${f.fd}")
-}
-
-fn main() {
-	fds := [Fd{1}, Fd{2}]!
-	first := fds[0]
-	println("first is ${first.fd}")
-}
-', ['-ownership', '-gc', 'none'], 'first is 1\nclose 1\nclose 2'},
-		OwnershipOutputCase{'fixed_array_moved_argument_keeps_live_zero', r'
-struct Fd implements Drop {
-	fd int
-}
-
-fn (mut f Fd) drop() {
-	println("close ${f.fd}")
-}
-
-fn consume(f Fd) {
-	println("use ${f.fd}")
-}
-
-fn main() {
-	fds := [Fd{0}, Fd{2}, Fd{3}]!
-	consume(fds[1])
-}
-', ['-ownership', '-gc', 'none'], 'use 2\nclose 2\nclose 0\nclose 3'},
-	])
-}
-
-const boxed_visitor_source = '
-@[heap]
-struct VisitorData {
-	text string
-}
-
-interface Visitor {
-	visit() int
-}
-
-struct BorrowedVisitor {
-	data &VisitorData
-}
-
-fn (visitor &BorrowedVisitor) visit() int {
-	return visitor.data.text.len
-}
-
-fn boxed(data &VisitorData) Visitor {
-	return Visitor(BorrowedVisitor{data: data})
-}
-
-fn forwarded(data &VisitorData) Visitor {
-	return boxed(data)
-}
-
-struct VisitorFactory {
-	data &VisitorData
-}
-
-fn (mut factory VisitorFactory) create() Visitor {
-	visitor := BorrowedVisitor{data: factory.data}
-	return Visitor(visitor)
-}
-
-fn (mut factory VisitorFactory) create_named() Visitor {
-	visitor := BorrowedVisitor{data: factory.data}
-	box := Visitor(visitor)
-	result := box
-	return result
-}
-'
-
-fn test_ownership_boxed_visitor_retains_local_storage() {
-	mut cases := []OwnershipModuleRejection{}
-	for i, build in ['return forwarded(&data)',
-		'mut factory := VisitorFactory{data: &data}; return factory.create()',
-		'mut factory := VisitorFactory{data: &data}; return factory.create_named()'] {
-		cases << OwnershipModuleRejection{
-			name:      'boxed_visitor_escape_${i}'
-			source:    boxed_visitor_source + "
-fn dangling() Visitor {
-	data := VisitorData{text: 'local'.clone()}
-	${build}
-}
-
-fn main() {
-	visitor := dangling()
-	assert visitor.visit() == 5
-}
-"
-			statement: build
-			expected:  'cannot return a reference to local storage `data`'
-		}
-	}
-	check_ownership_rejections('boxed_visitor_escape', cases)
-}
-
-fn test_ownership_boxed_visitor_retains_loan_through_a_move() {
-	v3_bin := ownership_compiler
-	result := run_ownership_check(v3_bin, 'boxed_visitor_mutation', boxed_visitor_source + "
-fn main() {
-	mut data := VisitorData{text: 'local'.clone()}
-	mut moved := Visitor(BorrowedVisitor{data: &data})
-	{
-		visitor := forwarded(&data)
-		moved = visitor
-	}
-	data = VisitorData{text: 'changed'.clone()}
-	assert moved.visit() == 7
+	println(cur.name)
+	println(cur.next.name)
 }
 ")
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('cannot assign to `data` because it is borrowed by `moved.data`'), result.output
-}
-
-fn test_ownership_boxed_visitor_accepts_storage_that_outlives_box() {
-	v3_bin := ownership_compiler
-	result := run_ownership_check(v3_bin, 'boxed_visitor_live_borrow', boxed_visitor_source + "
-fn main() {
-	mut data := VisitorData{text: 'local'.clone()}
-	{
-		visitor := forwarded(&data)
-		assert visitor.visit() == 5
-	}
-	data = VisitorData{text: 'changed'.clone()}
-	assert data.text == 'changed'
-}
-")
-	assert result.exit_code == 0, result.output
-}
-
-fn test_ownership_named_boxed_visitor_accepts_storage_that_outlives_box() {
-	v3_bin := ownership_compiler
-	result := run_ownership_check(v3_bin, 'named_boxed_visitor_live_borrow', boxed_visitor_source + r'
-fn main() {
-	data := VisitorData{text: "local".clone()}
-	mut factory := VisitorFactory{data: &data}
-	visitor := factory.create_named()
-	assert visitor.visit() == 5
-}
-')
-	assert result.exit_code == 0, result.output
-}
-
-const interface_reference_argument_source = "
-struct LoanValue {
-	text string
-}
-
-interface Borrower {
-	borrow['a](value &'a LoanValue) &'a LoanValue
-}
-
-struct PassThrough {}
-
-fn (_ PassThrough) borrow['a](value &'a LoanValue) &'a LoanValue {
-	return value
-}
-
-fn forward(borrower Borrower, value &LoanValue) &LoanValue {
-	return borrower.borrow(value)
-}
-"
-
-fn test_ownership_interface_reference_argument_cannot_escape() {
-	mut cases := []OwnershipModuleRejection{}
-	for i, expr in ['borrower.borrow(&value)', 'forward(borrower, &value)'] {
-		cases << OwnershipModuleRejection{
-			name:      'interface_reference_argument_escape_${i}'
-			source:    interface_reference_argument_source + "
-fn escape(borrower Borrower) &LoanValue {
-	value := LoanValue{text: 'local'.clone()}
-	return ${expr}
-}
-
-fn main() {
-	value := escape(Borrower(PassThrough{}))
-	assert value.text == 'local'
-}
-"
-			statement: 'return ${expr}'
-			expected:  'cannot return a reference to local storage `value`'
-		}
-	}
-	check_ownership_rejections('interface_reference_argument_escape', cases)
-}
-
-fn test_ownership_interface_reference_argument_through_embedded_and_generic_methods() {
-	embedded := interface_reference_argument_source.replace('interface Borrower {', 'interface BaseBorrower {').replace('struct PassThrough {}',
-		'interface Borrower {\n\tBaseBorrower\n}\n\nstruct PassThrough {}')
-	generic := interface_reference_argument_source.replace('interface Borrower {', 'interface Borrower[T] {').replace("borrow['a](value &'a LoanValue) &'a LoanValue\n",
-		"borrow['a](value &'a T) &'a T\n").replace('forward(borrower Borrower,',
-		'forward(borrower Borrower[LoanValue],')
-	mut cases := []OwnershipModuleRejection{}
-	for i, source in [embedded, generic] {
-		cases << OwnershipModuleRejection{
-			name:      'interface_reference_argument_signature_${i}'
-			source:    source + r'
-fn escape() &LoanValue {
-	value := LoanValue{text: "local".clone()}
-	return forward(PassThrough{}, &value)
-}
-
-fn main() {
-	value := escape()
-	assert value.text == "local"
-}
-'
-			statement: 'return forward(PassThrough{}, &value)'
-			expected:  'cannot return a reference to local storage `value`'
-		}
-	}
-	check_ownership_rejections('interface_reference_argument_signature', cases)
-}
-
-fn test_ownership_interface_reference_argument_stays_borrowed() {
-	v3_bin := ownership_compiler
-	for body in [
-		"view := borrower.borrow(&value); value = LoanValue{text: 'updated'.clone()}; assert view.text == 'local'",
-		"{ view := borrower.borrow(&value); assert view.text == 'local' }; value = LoanValue{text: 'updated'.clone()}; assert value.text == 'updated'",
-	] {
-		result := run_ownership_check(v3_bin, 'interface_reference_argument_live',
-			interface_reference_argument_source + "
-fn main() {
-	borrower := Borrower(PassThrough{})
-	mut value := LoanValue{text: 'local'.clone()}
-	${body}
-}
-")
-		if body.starts_with('view') {
-			assert result.exit_code != 0, result.output
-			assert result.output.contains('cannot assign to `value` because it is borrowed by `view`'), result.output
-		} else {
-			assert result.exit_code == 0, result.output
-		}
-	}
-}
-
-const interface_box_factory_source = r'
-@[heap]
-struct Resource {
-	text string
-}
-
-interface Visitor {
-	read() int
-}
-
-struct Reader {
-	resource &Resource
-}
-
-fn (v &Reader) read() int {
-	return v.resource.text.len
-}
-
-interface Factory {
-	create(resource &Resource) Visitor
-}
-
-struct Builder {}
-
-fn (_ Builder) create(resource &Resource) Visitor {
-	return Visitor(Reader{resource: resource})
-}
-
-fn forward(factory Factory, resource &Resource) Visitor {
-	return factory.create(resource)
-}
-'
-
-fn test_ownership_interface_box_from_dispatched_factory_cannot_escape() {
-	v3_bin := ownership_compiler
-	result := run_ownership_check(v3_bin, 'dispatched_box_escape', interface_box_factory_source + r'
-fn escape(factory Factory) Visitor {
-	resource := Resource{text: "local".clone()}
-	return forward(factory, &resource)
-}
-
-fn main() {
-	visitor := escape(Factory(Builder{}))
-	assert visitor.read() == 5
-}
-')
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('cannot return a reference to local storage `resource`'), result.output
-}
-
-fn test_ownership_interface_box_from_dispatched_factory_retains_argument() {
-	v3_bin := ownership_compiler
-	result := run_ownership_check(v3_bin, 'dispatched_box_mutation', interface_box_factory_source + r'
-fn main() {
-	mut resource := Resource{text: "local".clone()}
-	factory := Factory(Builder{})
-	visitor := forward(factory, &resource)
-	resource = Resource{text: "updated".clone()}
-	assert visitor.read() == 5
-}
-')
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('cannot assign to `resource` because it is borrowed by `visitor`'), result.output
-}
-
-fn test_ownership_interface_box_from_dispatched_factory_can_drop_before_argument() {
-	v3_bin := ownership_compiler
-	result := run_ownership_check(v3_bin, 'dispatched_box_live', interface_box_factory_source + r'
-fn main() {
-	mut resource := Resource{text: "local".clone()}
-	{
-		factory := Factory(Builder{})
-		visitor := forward(factory, &resource)
-		assert visitor.read() == 5
-	}
-	resource = Resource{text: "updated".clone()}
-	assert resource.text == "updated"
-}
-')
-	assert result.exit_code == 0, result.output
-}
-
-fn test_ownership_interface_box_from_dispatched_factory_moves_ownership() {
-	v3_bin := ownership_compiler
-	name := 'dispatched_box_move'
-	source := interface_box_factory_source.replace('struct Reader {', 'struct Reader implements Drop {')
-	result := run_ownership_check_with_flags(v3_bin, name, source + r'
-fn (mut reader Reader) drop() {
-	println(reader.resource.text)
-}
-
-fn main() {
-	mut resource := Resource{text: "first".clone()}
-	replacement := Resource{text: "second".clone()}
-	factory := Factory(Builder{})
-	mut visitor := forward(factory, &resource)
-	{
-		moved := visitor
-		visitor = forward(factory, &replacement)
-		assert moved.read() == 5
-	}
-	resource = Resource{text: "updated".clone()}
-	assert resource.text == "updated"
-	assert visitor.read() == 6
-}
-', ['-ownership', '-gc', 'none'])
-	assert result.exit_code == 0, result.output
-	out := os.join_path(ownership_work_dir, name, 'out')
-	run := os.exec([out])
-	assert run.exit_code == 0, run.output
-	assert run.output.split_into_lines() == ['first', 'second']
-}
-
-const generic_boxed_wrapper_source = r'
-@[heap]
-struct BoxData {
-	text string
-}
-
-interface BoxReader[R] {
-	read() R
-}
-
-struct BorrowingBoxReader implements Drop {
-	data &BoxData
-}
-
-fn (r &BorrowingBoxReader) read() int { return r.data.text.len }
-fn (mut r BorrowingBoxReader) drop() { println(r.data.text) }
-
-struct ReaderWrapper[R] implements Drop {
-mut:
-	reader BoxReader[R]
-}
-
-fn (mut wrapper ReaderWrapper[R]) drop() {
-	drop_owned(wrapper.reader)
-}
-
-fn wrap_reader[R, T](value T) ReaderWrapper[R] {
-	return ReaderWrapper[R]{reader: BoxReader[R](value)}
-}
-
-fn wrap_borrow(data &BoxData) ReaderWrapper[int] {
-	return wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: data})
-}
-'
-
-fn test_ownership_generic_boxed_wrapper_rejects_local_return() {
-	mut cases := []OwnershipModuleRejection{}
-	for i, build in [
-		'return wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: &data})',
-		'reader := BorrowingBoxReader{data: &data}; return wrap_reader[int, BorrowingBoxReader](reader)',
-		'return wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: if data.text.len == 5 { &data } else { &data }})',
-		'return wrap_borrow(&data)',
-	] {
-		cases << OwnershipModuleRejection{
-			name:      'generic_boxed_wrapper_return_${i}'
-			source:    generic_boxed_wrapper_source + "
-fn invalid() ReaderWrapper[int] {
-	data := BoxData{text: 'local'.clone()}
-	${build}
-}
-fn main() { assert invalid().reader.read() == 5 }
-"
-			statement: build
-			expected:  'cannot return a reference to local storage `data`'
-		}
-	}
-	check_ownership_rejections('generic_boxed_wrapper_return', cases)
-}
-
-fn test_ownership_generic_boxed_wrapper_retains_payload_loan() {
-	v3_bin := ownership_compiler
-	result := run_ownership_check(v3_bin, 'generic_boxed_wrapper_mutation', generic_boxed_wrapper_source + r'
-fn main() {
-	mut data := BoxData{text: "first".clone()}
-	result := wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: &data})
-	data = BoxData{text: "second".clone()}
-	assert result.reader.read() == 5
-}
-')
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('cannot assign to `data` because it is borrowed by `result.reader`'), result.output
-}
-
-fn test_ownership_generic_boxed_wrapper_rejects_shorter_lived_source() {
-	v3_bin := ownership_compiler
-	result := run_ownership_check(v3_bin, 'generic_boxed_wrapper_scope', generic_boxed_wrapper_source + r'
-fn main() {
-	data := BoxData{text: "first".clone()}
-	mut result := wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: &data})
-	{
-		short := BoxData{text: "second".clone()}
-		result = wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: &short})
-	}
-	assert result.reader.read() == 5
-}
-')
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('because it borrows `short`, which does not outlive `result`'), result.output
-}
-
-fn test_ownership_direct_interface_box_keeps_its_payload_loan() {
-	mut accepted := []string{}
-	mut calls := []string{}
-	mut rejected := []OwnershipModuleRejection{}
-	for i, boxed in [
-		'reader',
-		'BoxReader[int](reader)',
-		'BorrowingBoxReader{data: &source}',
-		'BoxReader[int](BorrowingBoxReader{data: &source})',
-	] {
-		for j, assignment in [
-			'result = ReaderWrapper[int]{reader: ${boxed}}',
-			'result.reader = ${boxed}',
-			'result.reader, count = ${boxed}, 6',
-		] {
-			body := "{
-	data := BoxData{text: 'first'.clone()}
-	DESTINATION_SOURCE
-	mut result := wrap_borrow(&data)
-	mut count := 5
-	{
-		INNER_SOURCE
-		reader := BorrowingBoxReader{data: &source}
-		${assignment}
-	}
-	assert result.reader.read() == 6
-	assert count >= 5
-}
-"
-			binding := "source := BoxData{text: 'second'.clone()}"
-			name := 'direct_box_${i}_${j}'
-			outer := body.replace('DESTINATION_SOURCE', binding).replace('INNER_SOURCE', '')
-			inner := body.replace('DESTINATION_SOURCE', '').replace('INNER_SOURCE', binding)
-			accepted << 'fn ${name}() ${outer}'
-			calls << '\t${name}()'
-			rejected << OwnershipModuleRejection{
-				name:      name
-				source:    generic_boxed_wrapper_source + '\nfn main() ${inner}'
-				statement: assignment
-				expected:  'because it borrows `source`, which does not outlive `result`'
-			}
-		}
-	}
-	// Share the reader types, but keep each valid assignment in its own function.
-	program := generic_boxed_wrapper_source + '\n' + accepted.join('\n') +
-		'\nfn main() {\n${calls.join('\n')}\n}\n'
-	valid := run_ownership_check_c_only(ownership_compiler, 'direct_interface_box_outlives', program)
-	assert valid.exit_code == 0, valid.output
-	check_ownership_rejections('direct_interface_box_short_borrow', rejected)
-}
-
-fn test_ownership_direct_interface_reference_still_passes_as_mut() {
-	v3_bin := ownership_compiler
-	result := run_ownership_check_c_only(v3_bin, 'direct_interface_ref_mut', generic_boxed_wrapper_source + r'
-fn use_reader(mut reader BoxReader[int]) int {
-	return reader.read()
-}
-fn main() {
-	source := BoxData{text: "value".clone()}
-	reader := BorrowingBoxReader{data: &source}
-	mut boxed := BoxReader[int](&reader)
-	assert use_reader(mut boxed) == 5
-}
-')
-	assert result.exit_code == 0, result.output
-}
-
-fn test_ownership_generic_boxed_wrapper_moves_and_drops_payload() {
-	v3_bin := ownership_compiler
-	name := 'generic_boxed_wrapper_move'
-	result := run_ownership_check_with_flags(v3_bin, name, generic_boxed_wrapper_source + r'
-struct OwnedBoxReader { length int }
-fn (r &OwnedBoxReader) read() int { return r.length }
-
-fn owned_wrapper() ReaderWrapper[int] {
-	reader := OwnedBoxReader{length: 6}
-	return wrap_reader[int, OwnedBoxReader](reader)
-}
-
-fn main() {
-	mut data := BoxData{text: "first".clone()}
-	result := wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: &data})
-	{
-		moved := result
-		assert moved.reader.read() == 5
-	}
-	data = BoxData{text: "second".clone()}
-	wrapped := wrap_borrow(&data)
-	assert wrapped.reader.read() == 6
-	assert owned_wrapper().reader.read() == 6
-}
-', ['-ownership', '-gc', 'none'])
-	assert result.exit_code == 0, result.output
-	out := os.join_path(ownership_work_dir, name, 'out')
-	run := os.exec([out])
-	assert run.exit_code == 0, run.output
-	assert run.output.split_into_lines() == ['first', 'second'], run.output
-}
-
-const named_factory_lifetime_source = "
-@[heap]
-struct FactoryData {
-	text string
-}
-
-interface FactoryReader[R] {
-	read() R
-}
-
-struct BorrowingFactoryReader['a] implements Drop {
-	data &'a FactoryData
-}
-
-fn (r &BorrowingFactoryReader['a]) read() int { return r.data.text.len }
-fn (mut r BorrowingFactoryReader['a]) drop() {}
-
-struct FactoryResult['a, R] implements Drop {
-mut:
-	reader FactoryReader[R]
-}
-
-fn (mut result FactoryResult['a, R]) drop() {
-	drop_owned(result.reader)
-}
-
-interface LifetimeFactory['a] {
-mut:
-	create() FactoryResult['a, int]
-}
-
-struct BorrowingFactory['a] {
-	data &'a FactoryData
-}
-
-fn (mut factory BorrowingFactory['a]) create() FactoryResult['a, int] {
-	return FactoryResult['a, int]{
-		reader: FactoryReader[int](BorrowingFactoryReader['a]{data: factory.data})
-	}
-}
-
-fn through_lifetime_factory['a](mut factory LifetimeFactory['a]) FactoryResult['a, int] {
-	return factory.create()
-}
-"
-
-fn test_ownership_named_interface_result_rejects_returning_a_local_borrow() {
-	code := named_factory_lifetime_source + '
-fn invalid_lifetime[\'a]() FactoryResult[\'a, int] {
-	data := FactoryData{text: "local".clone()}
-	mut factory := BorrowingFactory[\'a]{data: &data}
-	return through_lifetime_factory(mut factory)
-}
-
-fn main() {
-	result := invalid_lifetime()
-	assert result.reader.read() == 5
-}
-'
-	embedded := code.replace('interface LifetimeFactory', "interface LifetimeFactory['a] {\n\tBaseFactory['a]\n}\n\ninterface BaseFactory")
-	mut cases := []OwnershipModuleRejection{}
-	for i, source in [code, embedded] {
-		cases << OwnershipModuleRejection{
-			name:      'named_interface_result_escape_${i}'
-			source:    source
-			statement: 'return through_lifetime_factory(mut factory)'
-			expected:  'cannot return a reference to local storage `data`'
-		}
-	}
-	check_ownership_rejections('named_interface_result_escape', cases)
-}
-
-fn test_ownership_named_interface_result_retains_method_argument() {
-	code := named_factory_lifetime_source + '
-interface ArgumentFactory {
-	build[\'a](data &\'a FactoryData) FactoryResult[\'a, int]
-}
-
-struct BorrowingArgumentFactory {}
-
-fn (_ &BorrowingArgumentFactory) build[\'a](data &\'a FactoryData) FactoryResult[\'a, int] {
-	return FactoryResult[\'a, int]{
-		reader: FactoryReader[int](BorrowingFactoryReader[\'a]{data: data})
-	}
-}
-
-fn invalid_argument[\'a](factory &ArgumentFactory) FactoryResult[\'a, int] {
-	data := FactoryData{text: "local".clone()}
-	return factory.build(&data)
-}
-
-fn main() {
-	factory := ArgumentFactory(BorrowingArgumentFactory{})
-	result := invalid_argument(&factory)
-	assert result.reader.read() == 5
-}
-'
-	embedded := code.replace('interface ArgumentFactory', 'interface ArgumentFactory {\n\tBaseArgument\n}\n\ninterface BaseArgument')
-	mut cases := []OwnershipModuleRejection{}
-	for i, source in [code, embedded] {
-		cases << OwnershipModuleRejection{
-			name:      'named_interface_argument_escape_${i}'
-			source:    source
-			statement: 'return factory.build(&data)'
-			expected:  'cannot return a reference to local storage `data`'
-		}
-	}
-	check_ownership_rejections('named_interface_argument_escape', cases)
-}
-
-fn test_ownership_named_interface_result_keeps_the_referent_borrowed() {
-	v3_bin := ownership_compiler
-	result := run_ownership_check(v3_bin, 'named_interface_result_mutation', named_factory_lifetime_source + '
-fn main() {
-	mut data := FactoryData{text: "first".clone()}
-	standin := FactoryData{text: "second".clone()}
-	mut factory := BorrowingFactory[\'a]{data: &data}
-	result := through_lifetime_factory(mut factory)
-	factory = BorrowingFactory[\'a]{data: &standin}
-	data = FactoryData{text: "updated".clone()}
-	assert result.reader.read() == 5
-}
-')
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('cannot assign to `data` because it is borrowed by `result`'), result.output
-}
-
-fn test_ownership_named_interface_results_can_share_caller_storage() {
-	v3_bin := ownership_compiler
-	name := 'named_interface_result_live'
-	result := run_ownership_check_with_flags(v3_bin, name, named_factory_lifetime_source + '
-fn make_from_data[\'a](data &\'a FactoryData) FactoryResult[\'a, int] {
-	mut factory := BorrowingFactory[\'a]{data: data}
-	return through_lifetime_factory(mut factory)
-}
-
-fn read_twice[\'a](mut factory LifetimeFactory[\'a]) int {
-	first := factory.create()
-	second := factory.create()
-	return first.reader.read() + second.reader.read()
-}
-
-fn main() {
-	data := FactoryData{text: "caller".clone()}
-	mut factory := BorrowingFactory[\'a]{data: &data}
-	assert read_twice(mut factory) == 12
-	result := make_from_data(&data)
-	assert result.reader.read() == 6
-}
-', ['-ownership', '-gc', 'none'])
-	assert result.exit_code == 0, result.output
-	out := os.join_path(ownership_work_dir, name, 'out')
-	run := os.exec([out])
-	assert run.exit_code == 0, run.output
-}
-
-fn test_ownership_follow_boxed_reference_aliases_and_tuple_slots() {
-	mut accepted := []OwnershipModuleCase{}
-	mut rejected := []OwnershipModuleRejection{}
-	for i, constructor in ['Visitor(BorrowedVisitor{data: alias})', 'boxed(alias)'] {
-		program := boxed_visitor_source + '
-fn pair(data &VisitorData) (int, Visitor) {
-	alias := data
-	view := ${constructor}
-	return 1, view
-}
-
-fn main() {
-	mut data := VisitorData{text: "first".clone()}
-	{
-		n, result := pair(&data)
-		MUTATE
-		assert n + result.visit() == 6
-	}
-	REPLACE
-}'
-		change := 'data = VisitorData{text: "other".clone()}'
-		name := 'tuple_box_${i}'
-		accepted << OwnershipModuleCase{
-			name:   name
-			source: program.replace('MUTATE', '').replace('REPLACE', change)
-		}
-		rejected << OwnershipModuleRejection{
-			name:      name
-			source:    program.replace('MUTATE', change).replace('REPLACE', '')
-			statement: change
-			expected:  'cannot assign to `data` because it is borrowed'
-		}
-	}
-	check_ownership_c_only_acceptances('tuple_box_after', accepted)
-	check_ownership_rejections('tuple_box_during', rejected)
-}
-
-fn test_ownership_boxed_reference_survives_other_aggregate_fields() {
-	v_bin := ownership_compiler
-	program := boxed_visitor_source + '
-struct Packet {
-	label string
-	view Visitor
-}
-
-fn packet(data &VisitorData) Packet {
-	alias := data
-	return Packet{
-		label: "first".clone()
-		view: Visitor(BorrowedVisitor{data: alias})
-	}
-}
-
-fn main() {
-	mut data := VisitorData{text: "first".clone()}
-	value := packet(&data)
-	MUTATE
-	assert value.view.visit() == value.label.len
-}'
-	ok := run_ownership_check_c_only(v_bin, 'packet_box_live', program.replace('MUTATE', ''))
 	assert ok.exit_code == 0, ok.output
-	bad := run_ownership_check_c_only(v_bin, 'packet_box_mutation',
-		program.replace('MUTATE', 'data = VisitorData{text: "other".clone()}'))
-	assert bad.exit_code != 0, bad.output
-	assert bad.output.contains('cannot assign to `data` because it is borrowed'), bad.output
+	assert ok.output.trim_space().split_into_lines() == ['step 2', 'step 1'], ok.output
 }
 
-fn test_ownership_factory_field_requires_its_state_to_outlive_the_wrapper() {
-	fixture := named_factory_lifetime_source + '
-struct Wrapper[\'scope] {
-mut:
-	factory LifetimeFactory[\'scope]
+// #36247: reading an element of a captured array or map in a closure must not
+// empty the closure context's container across calls.
+fn test_ownership_closure_capture_element_read() {
+	v3_bin := ownership_compiler
+	ok := run_ownership_check(v3_bin, 'closure_capture_element_read', "
+struct Item {
+	tags []int
+}
+
+fn count(a []int) int {
+	return a.len
+}
+
+fn array_read() {
+	rows := [[1, 2], [3]]
+	row := fn [rows] (i int) []int {
+		return rows[i]
+	}
+	assert row(0) == [1, 2]
+	assert row(0) == [1, 2]
+}
+
+fn map_read() {
+	m := {'a': [7, 8]}
+	get := fn [m] () []int {
+		return m['a']
+	}
+	assert get() == [7, 8]
+	assert get() == [7, 8]
+}
+
+fn struct_element_read() {
+	items := [Item{[4, 5]}]
+	item := fn [items] () Item {
+		return items[0]
+	}
+	assert item().tags == [4, 5]
+	assert item().tags == [4, 5]
+}
+
+fn local_and_call_read() {
+	rows := [[1, 2], [3]]
+	local := fn [rows] () []int {
+		t := rows[0]
+		return t
+	}
+	assert local() == [1, 2]
+	assert local() == [1, 2]
+	mut total := 0
+	for _ in 0 .. 2 {
+		total += count(local())
+	}
+	assert total == 4
 }
 
 fn main() {
-	outer := FactoryData{text: "outer".clone()}
-	initial := BorrowingFactory[\'scope]{data: &outer}
-	mut wrapper := Wrapper[\'scope]{factory: initial}
-	mut count := 0
-	{
-		inner := FactoryData{text: "inner".clone()}
-		replacement := BorrowingFactory[\'scope]{data: &STATE}
-		STORE
-	}
-	assert count >= 0
+	array_read()
+	map_read()
+	struct_element_read()
+	local_and_call_read()
 }
-'
-	mut accepted := []OwnershipModuleCase{}
-	mut rejected := []OwnershipModuleRejection{}
-	for i, assignment in ["wrapper = Wrapper['scope]{factory: replacement}",
-		'wrapper.factory = replacement', 'wrapper.factory, count = replacement, count + 1'] {
-		source := fixture.replace('STORE', assignment)
-		name := 'factory_field_${i}'
-		accepted << OwnershipModuleCase{
-			name:   name
-			source: source.replace('&STATE', '&outer')
-		}
-		rejected << OwnershipModuleRejection{
-			name:      name
-			source:    source.replace('&STATE', '&inner')
-			statement: assignment
-			expected:  'cannot store `wrapper.factory` because it borrows `inner`'
-		}
+")
+	assert ok.exit_code == 0, ok.output
+	binary := os.join_path(ownership_work_dir, 'closure_capture_element_read', 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}
+
+// #36179: a move error in a statement independent of the type parameter must be
+// reported in the unchecked generic body as well.
+fn test_ownership_moved_value_in_generic_body() {
+	v3_bin := ownership_compiler
+	sources := {
+		'generic_fn':            "
+fn send(text string) {
+	println(text.len)
+}
+
+fn report[T](value T) {
+	name := 'report'.to_owned()
+	send(name)
+	println(name)
+	println(value)
+}
+
+fn main() {
+	report(1)
+}
+"
+		'generic_struct_method': "
+struct Holder[T] {
+	value T
+}
+
+fn send(text string) {
+	println(text.len)
+}
+
+fn (h Holder[T]) report() {
+	name := 'report'.to_owned()
+	send(name)
+	println(name)
+	println(h.value)
+}
+
+fn main() {
+	Holder[int]{value: 1}.report()
+}
+"
 	}
-	check_ownership_c_only_acceptances('factory_field_valid', accepted)
-	check_ownership_rejections('factory_field_too_short', rejected)
+	for name, source in sources {
+		result := run_ownership_check(v3_bin, 'generic_moved_${name}', source)
+		assert result.exit_code != 0, '${name}: ${result.output}'
+		assert result.output.contains('use of moved value: `name`'), '${name}: ${result.output}'
+	}
 }

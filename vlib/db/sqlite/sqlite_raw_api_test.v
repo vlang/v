@@ -15,6 +15,8 @@ fn test_row_accessors_and_column_metadata() {
 	rows := db.exec('select id as person_id, name, score, note from people order by id')!
 	assert rows.len == 2
 	assert rows[0].names == ['person_id', 'name', 'score', 'note']
+	// each row owns its column names, so freeing rows independently is safe
+	assert unsafe { &rows[0].names[0] } != unsafe { &rows[1].names[0] }
 	assert rows[0].val(0) == '1'
 	assert rows[0].val(1) == 'Ada'
 	assert rows[0].val(2) == '9.5'
