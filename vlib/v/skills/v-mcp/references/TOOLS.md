@@ -316,6 +316,9 @@ to understand a web app you have not opened.
 
 For `@['/login'; get; post]`, expect two entries for `/login` in attribute order,
 first `get` and then `post`.
+An unannotated `index` handler yields `get /index`. A handler with only `@['/foo']`
+yields `get /foo`. Methods of the request context, for example `not_found`, are left
+out: veb does not register them.
 
 ```json
 {"path": "src/main.v"}
