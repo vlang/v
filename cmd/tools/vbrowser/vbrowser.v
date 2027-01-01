@@ -44,6 +44,18 @@ fn (h StaticFileHandler) handle(req http.Request) http.Response {
 	file := resolve_request_path(h.root, req.url) or {
 		return new_response(404, 'text/plain; charset=utf-8', 'not found\n')
 	}
+	path := req.url.all_before('?').all_before('#')
+	if !path.ends_with('/') {
+		index := resolve_request_path(h.root, path + '/' + index_file_name) or { '' }
+		if index == file {
+			// The path is a directory. Without the slash at the end, the browser
+			// would resolve the relative links of its index file from the parent.
+			// More than one slash at the start would name another host.
+			mut resp := new_response(301, 'text/plain; charset=utf-8', '')
+			resp.header.set(.location, '/' + path.trim_left('/\\') + '/' + req.url[path.len..])
+			return resp
+		}
+	}
 	body := os.read_file(file) or {
 		return new_response(500, 'text/plain; charset=utf-8', 'cannot read file\n')
 	}
