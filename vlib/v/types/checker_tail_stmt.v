@@ -8900,6 +8900,11 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 	// A generic method named on a value with its type arguments and without a
 	// call, `h.first[int]`, as `first[int]` names a function.
 	if generic_base_node.kind == .selector && !tc.ident_is_call_callee_or_generic_base(id) {
+		// Check the receiver expression before the method lookup so that a loop
+		// variable or a local that only gets its type when checked is known there.
+		if generic_base_node.children_count > 0 {
+			tc.check_node(tc.a.child(generic_base_node, 0))
+		}
 		if method_type := tc.check_generic_method_value(id, node) {
 			tc.register_synth_type(id, method_type)
 			return

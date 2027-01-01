@@ -863,8 +863,14 @@ fn (t &Transformer) explicit_generic_fn_value_decl_candidates(id NodeId, base_id
 	if !is_selector(base) || isnil(t.tc) {
 		return []string{}
 	}
-	qualifier := t.first_child_node(base)
+	qualifier_id := t.first_child(base)
+	qualifier := t.a.node(qualifier_id)
 	if qualifier.kind != .ident {
+		return []string{}
+	}
+	// A local value hides a module of the same name: `shape.names[int]` names a
+	// generic method value, not a function of the module `shape`.
+	if t.raw_var_type(qualifier.value_text()) != 0 || t.ident_has_value_type(qualifier_id) {
 		return []string{}
 	}
 	file_name := t.node_file_or(int(id), t.node_file_or(int(base_id), t.cur_file))
