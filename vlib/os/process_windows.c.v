@@ -1,7 +1,5 @@
 module os
 
-import strings
-
 fn C.GenerateConsoleCtrlEvent(event u32, pgid u32) bool
 fn C.GetModuleHandleA(name &char) HMODULE
 fn C.GetProcAddress(handle voidptr, procname &u8) voidptr
@@ -645,21 +643,7 @@ fn (mut p Process) win_slurp(idx int) string {
 	if rhandle == 0 {
 		return ''
 	}
-	mut bytes_read := u32(0)
-	buf := [4096]u8{}
-	mut read_data := strings.new_builder(1024)
-	for {
-		mut result := false
-		unsafe {
-			result = C.ReadFile(rhandle, &buf[0], 1000, voidptr(&bytes_read), 0)
-			read_data.write_ptr(&buf[0], int(bytes_read))
-		}
-		if result == false || int(bytes_read) == 0 {
-			break
-		}
-	}
-	soutput := decode_windows_captured_output(read_data.str())
-	unsafe { read_data.free() }
+	soutput := decode_windows_captured_output(win_read_handle_to_end(rhandle))
 	//	if idx == 1 {
 	//		close_valid_handle(&wdata.child_stdout_read)
 	//	}

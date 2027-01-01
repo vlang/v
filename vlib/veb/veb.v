@@ -714,6 +714,7 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 
 	if matched := select_route(routes, url, host, user_context.Context.req.method) {
 		route = matched.route
+		user_context.Context.matched_route_path = route.path
 		if dispatch.global_handlers != nil {
 			if !validate_middleware[X](mut user_context, get_handlers_for_method(route.middlewares,
 				user_context.Context.req.method)) {
@@ -780,6 +781,7 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 	// `not_found` is deliberately left false, so after-middleware such as
 	// compression still runs over the response this function sends.
 	if mismatch := select_route_ignoring_method(routes, url, host) {
+		user_context.Context.matched_route_path = mismatch.route.path
 		user_context.method_not_allowed(allowed_methods_for_route(routes, mismatch, url.path, host))
 		return
 	}

@@ -495,13 +495,13 @@ mut:
 	// floor is the lowest address that a realloc may resize in place. An arena
 	// temporary mark raises it, so memory from before the mark never grows into
 	// or shrinks out of the memory that ending the mark rewinds.
-	floor          &u8             = 0 // 8
-	previous       &VMemoryBlock   = 0 // 8
-	next           &VMemoryBlock   = 0 // 8
-	scope          &VPreallocScope = 0
+	floor    &u8             = 0 // 8
+	previous &VMemoryBlock   = 0 // 8
+	next     &VMemoryBlock   = 0 // 8
+	scope    &VPreallocScope = 0
 	// Independent of the active scope chain. Protected by g_prealloc_live.lock.
-	live_prev &VMemoryBlock = 0
-	live_next &VMemoryBlock = 0
+	live_prev      &VMemoryBlock = 0
+	live_next      &VMemoryBlock = 0
 	min_block_size int
 	// Runtime bookkeeping can temporarily bypass this thread's arena. Keep the
 	// state on its TLS root so bootstrap compilers need no additional TLS global.

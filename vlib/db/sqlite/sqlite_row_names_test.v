@@ -17,11 +17,14 @@ fn test_row_names_are_independent() {
 	}
 	mut rows := db.exec("select 'one' as label union all select 'two'")!
 	check_independent_rows(mut rows)
-	mut parameter_rows := db.exec_param_many("select ? as label_value", ['one'])!
+	mut parameter_rows := db.exec_param_many('select ? as label_value', ['one'])!
 	assert parameter_rows.len == 1
 	parameter_rows = db.exec_param_many('select ? as label union all select ?', ['one', 'two'])!
 	check_independent_rows(mut parameter_rows)
-	mut batch_rows := db.exec_param_many('select ? as label union all select ?', [['one', 'two']])!
+	mut batch_rows := db.exec_param_many('select ? as label union all select ?', [[
+		'one',
+		'two',
+	]])!
 	check_independent_rows(mut batch_rows)
 	stmt := db.prepare_stmt('select ? as label union all select ?')!
 	defer {

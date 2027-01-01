@@ -527,7 +527,7 @@ fn execute_shell(cmd string) Result {
 				output:    'exec("${cmd}") failed'
 			}
 		}
-		soutput := fd_slurp(int(read_fd)).join('')
+		soutput := fd_slurp_string(int(read_fd))
 		fd_close(int(read_fd))
 		mut status := i32(0)
 		for {
@@ -580,7 +580,7 @@ pub fn exec(args []string) Result {
 				output:    'exec("${args[0]}") failed'
 			}
 		}
-		soutput := fd_slurp(int(read_fd)).join('')
+		soutput := fd_slurp_string(int(read_fd))
 		fd_close(int(read_fd))
 		mut status := i32(0)
 		for {

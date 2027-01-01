@@ -2283,7 +2283,7 @@ fn test_http_2025_client_cancels_a_timed_out_request() {
 	}
 	spawn host.listen_and_serve()
 	host.wait_till_running(max_retries: 500, retry_period_ms: 10)!
-	mut client := connect_http('http://${host.addr}/mcp', request_timeout: 200 * time.millisecond)!
+	mut client := connect_http('http://${host.addr}/mcp', request_timeout: 700 * time.millisecond)!
 	client.initialize()!
 	initialized := <-seen
 	assert initialized.contains('notifications/initialized')

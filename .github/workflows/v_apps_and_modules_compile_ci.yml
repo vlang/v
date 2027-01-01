@@ -194,6 +194,8 @@ jobs:
           cd /tmp/v-analyzer
           echo "Installing dependencies"
           v install
+          # `cli` is not a part of vlib anymore, and v-analyzer does not list it yet.
+          v install cli
           echo "Build v-analyzer debug"
           v build.vsh debug
           echo "Build v-analyzer release"
