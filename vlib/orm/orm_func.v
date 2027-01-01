@@ -174,7 +174,9 @@ fn (qb_ &QueryBuilder[T]) ensure_preloads() ! {
 		} $else $if field.unaliased_typ is $struct {
 			if !field.is_array && !field.is_embed && !orm_type_name_is_time(typeof(field).name) {
 				lookup := orm_field_sql_name(field.attrs, field.name)
-				if qb.config.fields.len == 0 || lookup in qb.config.fields {
+				// A skipped field has no column, so there is nothing to join with.
+				if !orm_field_is_skipped(field.attrs)
+					&& (qb.config.fields.len == 0 || lookup in qb.config.fields) {
 					qb.v_sql_preload(field.name, lookup, empty.$(field.name))!
 				}
 			}
@@ -2115,6 +2117,17 @@ fn orm_field_sql_name(attrs []string, field_name string) string {
 	return field_name
 }
 
+// orm_field_is_skipped reports whether the attributes of a field keep it out of the table.
+fn orm_field_is_skipped(attrs []string) bool {
+	for attr in attrs {
+		name, arg, has_arg := orm_attr_name_arg(attr)
+		if (!has_arg && name == 'skip') || (has_arg && name == 'sql' && trim_attr_arg(arg) == '-') {
+			return true
+		}
+	}
+	return false
+}
+
 fn orm_relation_field_enabled(field string, initialized_fields []string) bool {
 	return initialized_fields.len == 0 || '*' in initialized_fields || field in initialized_fields
 }
@@ -2579,11 +2592,12 @@ fn preload_offset(preloads []PreloadConfig, field string) ?JoinedPreload {
 	return none
 }
 
-// joined_relation maps the joined columns of `U` in `row` into a value.
-fn joined_relation[U](row []Primitive, start int, fields []string, conn Connection, _ U) !U {
+// joined_relation maps the joined columns of `U` in `row` into a value, or returns `empty` for a
+// row without them: `U{}` does not compile for a struct with required fields.
+fn joined_relation[U](row []Primitive, start int, fields []string, conn Connection, empty U) !U {
 	end := start + fields.len
 	if start < 0 || end > row.len {
-		return U{}
+		return empty
 	}
 	mut child_qb := new_query_internal[U](conn)
 	child_qb.config.fields = fields
