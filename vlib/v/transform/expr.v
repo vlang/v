@@ -1749,11 +1749,9 @@ fn (t &Transformer) has_struct_operator_fn(struct_type_id u32, op_name string) b
 fn (t &Transformer) struct_operator_return_type(fn_name string) u32 {
 	mut ret_type := u32(0)
 	if ret_id := t.fn_ret_types.type_id(fn_name) {
-		ret_type = t.lock_colliding_main_generic_type_text(ret_id, t.cur_module)
+		ret_type = ret_id
 	} else if !isnil(t.tc) {
-		if ret := t.tc.fn_ret_types[fn_name] {
-			ret_type = t.lock_colliding_main_generic_type_text(ret.source_type_id(), t.cur_module)
-		}
+		if ret := t.tc.fn_ret_types[fn_name] { ret_type = ret.source_type_id() }
 	}
 	if ret_type == 0 && fn_name.contains('.') {
 		receiver := fn_name.all_before_last('.')
@@ -2316,6 +2314,10 @@ fn (t &Transformer) struct_lookup_name(type_name_id u32) u32 {
 		&& !t.ident_is_import_alias('main') {
 		if info := t.structs[syntax.main_base()] {
 			if info.module in ['', 'main'] { return syntax.main_base() }
+		}
+		// A locked alias of the program (`main.Point` of `type Point = P`) names its target.
+		if target := t.alias_target_type_preserving_main_lock(type_name_id) {
+			if target != type_name_id { return t.struct_lookup_name(target) }
 		}
 	}
 	if shape.has(.dotted) {
