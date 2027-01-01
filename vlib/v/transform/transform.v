@@ -11973,7 +11973,9 @@ fn (mut t Transformer) mark_implicit_reference_argument_escapes(call_id NodeId, 
 		// unless that signature resolves to a non-retaining parameter.
 		if arg.is_mut && (param_type is types.Unknown || escape_type_is_interface(param_type)) {
 			if t.fixed_array_call_param_borrows(call_name, call, param_idx) { continue }
-			if param_type is types.Unknown {
+			// A callback can retain a slice of inline storage through a captured
+			// object or global, even when its return value is a scalar.
+			if param_type is types.Unknown && !t.escape_arg_value_contains_fixed_array(arg_id) {
 				if fn_params := t.callee_fn_value_param_types(call) {
 					if param_idx >= 0 && param_idx < fn_params.len {
 						resolved_param := fn_params[param_idx]
@@ -12057,9 +12059,28 @@ fn (t &Transformer) expr_fn_value_param_types(id NodeId, depth int) ?[]types.Typ
 		}
 		return none
 	}
+	// A cast initializer supplies the signature even before a later assignment.
+	if node.kind in [.cast_expr, .call] {
+		fn_type := transform_fn_type(t.tc.parse_type(t.node_type(id)))?
+		return fn_type.params.map(*it.typ)
+	}
 	if node.kind == .selector && node.children_count > 0 {
 		base_id := t.first_child(node)
-		base_type := t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base_id)))
+		mut typ := t.lvalue_type(base_id)
+		base := t.node_value(base_id)
+		if !is_known_type(typ) && base.kind == .ident {
+			// The selector base may not be typed until lowering. Use the lexical
+			// binding, including a for-in element, rather than a same-named local.
+			flags := t.local_binding_flags_before(base.value_text(), base_id)?
+			if flags.decl_id == 0 { return none }
+			decl := t.a.nodes[flags.decl_id]
+			if decl.kind == .decl_assign && decl.children_count == 2 {
+				typ = t.lvalue_type(t.first_child(decl))
+			} else if decl.kind == .ident {
+				typ = t.lvalue_type(NodeId(flags.decl_id))
+			}
+		}
+		base_type := t.normalize_type_alias(t.trim_pointer_type(typ))
 		if base_type == 0 { return none }
 		field_type := t.lookup_struct_field_type(base_type, node.value_text())?
 		fn_type := transform_fn_type(t.tc.parse_type(t.normalize_type_alias(field_type)))?

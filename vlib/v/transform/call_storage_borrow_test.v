@@ -384,6 +384,59 @@ type Cont = fn (mut el Loop) int
 struct Slot {
 	cont Cont = unsafe { nil }
 }
+struct Reactor {
+	slots []Slot
+}
+struct Padded {
+mut:
+	pad [8]int
+}
+__global saved = []int{}
+type Save = fn (mut el Padded) int
+type View = fn (mut el Padded) []int
+fn save(mut el Padded) int {
+	saved = el.pad[..]
+	return 1
+}
+fn via_save(h Save) int {
+	mut el := Padded{}
+	el.pad[0] = 7
+	return h(mut el)
+}
+fn via_save_alias(h Save) int {
+	cont := h
+	mut el := Padded{}
+	el.pad[0] = 9
+	return cont(mut el)
+}
+fn via_view(h View) []int {
+	mut el := Padded{}
+	return h(mut el)
+}
+fn via_copy(r &Reactor) int {
+	slot := r.slots[0]
+	mut el := Loop{fd: 3}
+	return slot.cont(mut el) + el.last_watched
+}
+fn via_ref(r &Reactor) int {
+	slot := &r.slots[0]
+	mut el := Loop{fd: 3}
+	return slot.cont(mut el) + el.last_watched
+}
+fn via_loop(r &Reactor) int {
+	mut n := 0
+	for slot in r.slots {
+		mut el := Loop{fd: 3}
+		n += slot.cont(mut el) + el.last_watched
+	}
+	return n
+}
+fn via_cast(r &Reactor) int {
+	mut cont := Cont(unsafe { nil })
+	cont = r.slots[0].cont
+	mut el := Loop{fd: 3}
+	return cont(mut el) + el.last_watched
+}
 fn cont_impl(mut el Loop) int {
 	el.last_watched = el.fd
 	return 1
@@ -407,13 +460,27 @@ fn via_local(slot &Slot) int {
 	cont := slot.cont
 	return cont(mut el) + el.last_watched
 }
+fn get_view(mut el Padded) []int {
+	el.pad[0] = 3
+	return el.pad[..]
+}
 fn main() {
+	assert via_view(get_view)[0] == 3
+	assert via_save(save) == 1
+	assert saved[0] == 7
+	assert via_save_alias(save) == 1
+	assert saved[0] == 9
 	slot := &Slot{
 		cont: cont_impl
 	}
 	assert via_param(slot.cont) == 4
 	assert via_field(slot) == 4
 	assert via_local(slot) == 4
+	r := &Reactor{slots: [Slot{cont: cont_impl}]}
+	assert via_copy(r) == 4
+	assert via_ref(r) == 4
+	assert via_loop(r) == 4
+	assert via_cast(r) == 4
 }
 '
 
@@ -422,10 +489,13 @@ fn test_fn_value_callee_borrows_mut_argument() {
 	os.write_file(path, fn_value_mut_arg_source)!
 	defer { os.rm(path) or {} }
 	for parallel in [false, true] {
-		mut p := parser.Parser.new(pref.new_preferences())
+		mut prefs := pref.new_preferences()
+		prefs.enable_globals = true
+		mut p := parser.Parser.new(prefs)
 		mut a := p.parse_file(path)
 		assert p.diagnostics.len == 0, p.diagnostics.str()
 		mut tc := types.TypeChecker.new(a)
+		tc.enable_globals = true
 		tc.collect(a)
 		tc.check_semantics()
 		assert tc.errors.len == 0, tc.errors.str()
@@ -445,11 +515,17 @@ fn test_fn_value_callee_borrows_mut_argument() {
 		assert t.monomorph_errors.len == 0, t.monomorph_errors.str()
 		mut gen := cgen.FlatGen.new()
 		generated := gen.gen_with_used(a, used, &tc)
-		for name in ['via_param', 'via_field', 'via_local'] {
+		for name in ['via_view', 'via_save', 'via_save_alias'] {
+			body := call_storage_borrow_function_body(generated, name)
+			assert body.contains('memdup'), '${name}: ${body}'
+		}
+		for name in ['via_param', 'via_field', 'via_local', 'via_copy', 'via_ref', 'via_loop',
+			'via_cast'] {
 			body := call_storage_borrow_function_body(generated, name)
 			assert !body.contains('memdup'), '${name}: ${body}'
 		}
 	}
-	run := os.exec([@VEXE, '-cc', @CCOMPILER, '-no-retry-compilation', '-nocache', 'run', path])
+	run := os.exec([@VEXE, '-cc', @CCOMPILER, '-no-retry-compilation', '-nocache', '-enable-globals',
+		'run', path])
 	assert run.exit_code == 0, run.output
 }
