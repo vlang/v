@@ -2,155 +2,141 @@ module wit
 
 import wasm
 
-// wit_cabi_size_align computes the canonical-ABI (size, align) of a WIT
-// type, resolving named types (records, variants, enums, flags, aliases)
-// through doc. Returns (-1, -1) when the type is unresolvable or involves a
-// resource/handle, which has no fixed guest layout. Recursion deeper than 8
-// levels is refused the same way. Primitives follow the Canonical ABI
-// element-size table; strings and lists are (ptr, len) pairs; options,
-// results, variants, records, and tuples follow the union/struct rules in
-// wasm.cabi_*_layout.
-pub fn wit_cabi_size_align(t WitType, doc WitDoc) (int, int) {
-	return wit_cabi_size_align_inner(t, doc, 0)
+// wit_cabi_size_align returns the size and the alignment of a type in the linear memory of
+// a 32-bit module, as the Canonical ABI defines them. `scope` is the name of the interface
+// or world of `doc` in which the names of the type are looked up.
+//
+// It fails for invalid documents and for types without a layout: those of interfaces that
+// are not in the document, records, tuples and `flags` without members, `flags` with more
+// than 32 members, and types of 2 GB or more.
+pub fn wit_cabi_size_align(doc WitDoc, scope string, t WitType) !(int, int) {
+	r := resolve(doc, true)!
+	index := r.ifaces[scope] or {
+		world := r.worlds[scope] or {
+			return wit_error(t.pos, 'error_unknown_interface', 'unknown interface or world `${scope}`')
+		}
+		r.world_scopes[world]
+	}
+	r.check_type(index, t)!
+	// Each declaration comes after those that it depends on.
+	mut layouts := map[int]wasm.CabiField{}
+	for i in r.order {
+		layouts[i] = r.decl_layout(r.decls[i], layouts) or { continue }
+	}
+	layout := r.type_layout(index, t, layouts)!
+	return layout.size, layout.align
 }
 
-fn wit_cabi_size_align_inner(t WitType, doc WitDoc, depth int) (int, int) {
-	if depth > 8 {
-		return -1, -1
+fn no_layout(pos WitPos, what string) IError {
+	return wit_error(pos, 'error_no_layout', '${what} has no Canonical ABI layout')
+}
+
+// decl_layout returns the layout of a declaration. `layouts` has the layouts of the
+// declarations that it depends on, without those that have none.
+fn (r Resolver) decl_layout(decl TypeDecl, layouts map[int]wasm.CabiField) !wasm.CabiField {
+	if decl.is_use {
+		return layouts[r.used_decl(decl)!] or { no_layout(decl.pos, '`${decl.name}`') }
 	}
+	mut size, mut align := -1, -1
+	if rec := decl.item.record {
+		fields := r.member_layouts(decl.scope, rec.fields.map(it.typ), layouts)!
+		_, size, align = wasm.cabi_record_layout(fields)
+	} else if v := decl.item.variant {
+		payloads := v.cases.map(it.typ or {
+			WitType{
+				kind: .absent
+			}
+		})
+		cases := r.member_layouts(decl.scope, payloads, layouts)!
+		_, size, align = wasm.cabi_variant_layout(cases.len, cases)
+	} else if e := decl.item.enum_ {
+		size, align = wasm.cabi_enum_layout(e.cases.len)
+	} else if f := decl.item.flags {
+		size, align = wasm.cabi_flags_layout(f.flags.len)
+	} else if t := decl.item.type_def {
+		return r.type_layout(decl.scope, t.typ, layouts)!
+	} else {
+		size, align = 4, 4 // the handle of a resource
+	}
+	if size < 0 {
+		return no_layout(decl.pos, '`${decl.name}`')
+	}
+	return wasm.CabiField{decl.name, size, align}
+}
+
+// member_layouts returns the layouts of the members of an aggregate. It fails if there
+// are none, or if the size of the aggregate could overflow.
+fn (r Resolver) member_layouts(scope int, types []WitType, layouts map[int]wasm.CabiField) ![]wasm.CabiField {
+	if types.len == 0 {
+		return no_layout(WitPos{}, 'an empty type')
+	}
+	mut members := []wasm.CabiField{cap: types.len}
+	mut total := i64(16) // space for the discriminant and the padding at the end
+	for t in types {
+		member := r.type_layout(scope, t, layouts)!
+		total += i64(member.size) + member.align
+		if total > max_i32 {
+			return no_layout(t.pos, 'a type of 2 GB or more')
+		}
+		members << member
+	}
+	return members
+}
+
+fn (r Resolver) type_layout(scope int, t WitType, layouts map[int]wasm.CabiField) !wasm.CabiField {
+	mut size, mut align := -1, -1
 	match t.kind {
 		.prim {
-			if t.prim == 'string' {
-				return wasm.cabi_string_layout()
+			size, align = if t.prim == 'string' {
+				wasm.cabi_string_layout()
+			} else {
+				wasm.cabi_primitive_size_align(t.prim)
 			}
-			return wasm.cabi_primitive_size_align(t.prim)
 		}
 		.list {
-			return wasm.cabi_list_layout()
+			if count := t.size {
+				item := r.type_layout(scope, t.items[0], layouts)!
+				if i64(count) * item.size <= max_i32 {
+					size, align = int(count) * item.size, item.align
+				}
+			} else {
+				size, align = wasm.cabi_list_layout()
+			}
+		}
+		.map {
+			size, align = wasm.cabi_list_layout() // it is a list of tuples
 		}
 		.option {
-			if t.items.len == 0 {
-				return -1, -1
-			}
-			ps, pa := wit_cabi_size_align_inner(t.items[0], doc, depth + 1)
-			if ps < 0 {
-				return -1, -1
-			}
-			return wasm.cabi_option_layout(ps, pa)
+			item := r.member_layouts(scope, t.items, layouts)![0]
+			size, align = wasm.cabi_option_layout(item.size, item.align)
 		}
 		.result {
-			mut oks := 0
-			mut oka := 1
-			mut ers := 0
-			mut era := 1
-			if t.items.len > 0 {
-				oks, oka = wit_cabi_size_align_inner(t.items[0], doc, depth + 1)
-				if oks < 0 {
-					return -1, -1
+			mut payloads := t.items.clone()
+			for payloads.len < 2 {
+				payloads << WitType{
+					kind: .absent
 				}
 			}
-			if t.items.len > 1 {
-				ers, era = wit_cabi_size_align_inner(t.items[1], doc, depth + 1)
-				if ers < 0 {
-					return -1, -1
-				}
-			}
-			return wasm.cabi_result_layout(oks, oka, ers, era)
+			items := r.member_layouts(scope, payloads, layouts)!
+			size, align = wasm.cabi_result_layout(items[0].size, items[0].align, items[1].size,
+				items[1].align)
 		}
 		.tuple {
-			mut fields := []wasm.CabiField{cap: t.items.len}
-			for it in t.items {
-				s, a := wit_cabi_size_align_inner(it, doc, depth + 1)
-				if s < 0 {
-					return -1, -1
-				}
-				fields << wasm.CabiField{ name: '', size: s, align: a }
-			}
-			_, size, align := wasm.cabi_tuple_layout(fields)
-			return size, align
+			_, size, align = wasm.cabi_tuple_layout(r.member_layouts(scope, t.items, layouts)!)
+		}
+		.own, .borrow, .future, .stream {
+			size, align = 4, 4 // handles
 		}
 		.named {
-			return wit_named_cabi_size_align(t.name, doc, depth)
+			return layouts[r.lookup(scope, t.name, t.pos)!] or { no_layout(t.pos, '`${t}`') }
+		}
+		.absent {
+			size, align = 0, 1
 		}
 	}
-}
 
-fn wit_named_cabi_size_align(name string, doc WitDoc, depth int) (int, int) {
-	if name == '_' || name == '' {
-		return 0, 1
+	if size < 0 {
+		return no_layout(t.pos, '`${t}`')
 	}
-	if name.starts_with('borrow<') || name.starts_with('own<') {
-		return -1, -1
-	}
-	if name == 'pollable' {
-		return 4, 4
-	}
-	// Search all interfaces for a matching definition.
-	for iface in doc.interfaces {
-		for it in iface.items {
-			match it.kind {
-				.record {
-					if r := it.record {
-						if r.name == name {
-							mut fields := []wasm.CabiField{cap: r.fields.len}
-							for f in r.fields {
-								s, a := wit_cabi_size_align_inner(f.typ, doc, depth + 1)
-								if s < 0 {
-									return -1, -1
-								}
-								fields << wasm.CabiField{ name: f.name, size: s, align: a }
-							}
-							_, size, align := wasm.cabi_record_layout(fields)
-							return size, align
-						}
-					}
-				}
-				.enum_ {
-					if e := it.enum_ {
-						if e.name == name {
-							return wasm.cabi_enum_layout(e.cases.len)
-						}
-					}
-				}
-				.flags {
-					if f := it.flags {
-						if f.name == name {
-							return wasm.cabi_flags_layout(f.flags.len)
-						}
-					}
-				}
-				.variant {
-					if v := it.variant {
-						if v.name == name {
-							mut cases := []wasm.CabiField{cap: v.cases.len}
-							for c in v.cases {
-								if pt := c.typ {
-									s, a := wit_cabi_size_align_inner(pt, doc, depth + 1)
-									if s < 0 {
-										return -1, -1
-									}
-									cases << wasm.CabiField{ name: c.name, size: s, align: a }
-								} else {
-									cases << wasm.CabiField{ name: c.name, size: 0, align: 1 }
-								}
-							}
-							_, size, align := wasm.cabi_variant_layout(v.cases.len, cases)
-							return size, align
-						}
-					}
-				}
-				.type_alias {
-					if td := it.type_def {
-						if td.name == name {
-							return wit_cabi_size_align_inner(td.typ, doc, depth + 1)
-						}
-					}
-				}
-				else {}
-			}
-		}
-	}
-	// Unknown names (futures/streams mapped to voidptr in codegen, externals)
-	// have no canonical guest layout.
-	return -1, -1
+	return wasm.CabiField{'', size, align}
 }
