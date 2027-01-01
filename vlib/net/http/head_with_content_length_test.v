@@ -656,11 +656,16 @@ fn test_reverse_proxy_keeps_consecutive_slashes_at_the_start_of_the_path() ! {
 	} {
 		for base in ['', '/base', '/base/'] {
 			mut rp := new_single_host_reverse_proxy('http://127.0.0.1:1${base}')!
+			// Request.do rejects this user agent after the proxy has set the
+			// upstream URL and before it opens a connection.
 			mut req := Request{
-				url: target
+				url:        target
+				user_agent: 'invalid\n'
 			}
 			if _ := rp.proxy(mut req) {
-				assert false, 'the reserved closed upstream should refuse the request'
+				assert false, 'the invalid user agent should be rejected'
+			} else {
+				assert err is HeaderValueError
 			}
 			prefix := base.trim_right('/')
 			path := if target == '' && base == '/base' { '' } else { expected }
