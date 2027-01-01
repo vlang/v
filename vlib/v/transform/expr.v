@@ -54,8 +54,8 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 	rhs_pending := t.pending_stmts.clone()
 	t.pending_stmts = outer_pending
 	t.pending_stmts << lhs_pending
-	t.pending_stmts << rhs_pending
 	if !t.validate_specialized_comparison_operands(node, lhs_id, rhs_id, new_lhs, new_rhs) {
+		t.pending_stmts << rhs_pending
 		return t.make_empty()
 	}
 	if lhs_is_string_ptr {
@@ -75,6 +75,36 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 		flat.source_type_rune,
 	] {
 		new_rhs = t.wrap_string_conversion(new_rhs, rhs_clean_type)
+	}
+
+	// C leaves function argument evaluation order unspecified (gcc evaluates
+	// right-to-left), and `>` / `<=` swap the arguments when lowered to `string__lt`.
+	// Capture the left operand before evaluating the right operand.
+	mut lhs_snapshot_decl := flat.empty_node
+	order_cmp := node.op in [.eq, .ne, .lt, .gt, .le, .ge]
+		&& !t.is_pure_constant_expr(new_lhs)
+		&& ((!t.is_pure_constant_expr(new_rhs)
+			&& (!t.is_stable_expr_for_reuse(new_lhs) || !t.is_stable_expr_for_reuse(new_rhs)))
+			|| rhs_pending.len > 0)
+	if order_cmp && !t.is_ordering_snapshot_temp(new_lhs) {
+		mut lhs_tmp_type := if lhs_is_string_ptr {
+			flat.source_type_string
+		} else {
+			t.node_type(new_lhs)
+		}
+		if lhs_tmp_type in [u32(0), flat.source_type_unknown] {
+			lhs_tmp_type = flat.source_type_string
+		}
+		lhs_tmp_name := t.new_temp('str_cmp_lhs')
+		t.ordering_snapshot_names[lhs_tmp_name] = true
+		lhs_snapshot_decl = t.make_decl_assign_typed(lhs_tmp_name, new_lhs, lhs_tmp_type)
+		new_lhs = t.make_ident_typed(lhs_tmp_name, lhs_tmp_type)
+	}
+	if lhs_pending.len > 0 || rhs_pending.len > 0 {
+		if lhs_snapshot_decl >= 0 {
+			t.pending_stmts << lhs_snapshot_decl
+		}
+		t.pending_stmts << rhs_pending
 	}
 
 	mut result := flat.empty_node
@@ -126,6 +156,11 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 		})
 		t.pending_stmts << t.make_decl_assign_typed(tmp_name, result, result_type)
 		return t.make_ident(tmp_name)
+	}
+	if lhs_snapshot_decl >= 0 {
+		block := t.make_block_skip_scope_drops([lhs_snapshot_decl, t.make_expr_stmt(result)])
+		t.annotate(block, result_type)
+		return block
 	}
 	return result
 }
