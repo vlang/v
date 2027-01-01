@@ -64,6 +64,13 @@ or the test file itself, intersects the files changed since `HEAD`; use
 committed range, the index, the working tree and untracked files. A test file
 whose cone cannot be computed is kept, never silently skipped.
 
+`v test --fast-cones folder` computes conservative dependency cones for all
+selected test files in a single `-print-v-files-manifest` compiler call,
+avoiding one compiler process per test file. A cone is a safe superset: the
+input, every file in each locally imported module directory, and builtin. It
+applies to `--changed` and `--cache`, and falls back to exact `-print-v-files`
+cones if the batch call fails.
+
 `v test --cache[=dir] folder` reuses a passing verdict for the same compiler,
 flags, test and imported V sources. `--cache-refresh` discards the matching
 entries before running the tests. Only successful runs with unchanged inputs

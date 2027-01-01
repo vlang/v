@@ -45,6 +45,12 @@ cone cannot be computed is kept rather than skipped. With nothing changed,
 nothing is run. Example:
       v test --changed vlib/
 
+`--fast-cones` computes conservative dependency cones for all selected test
+files in one `-print-v-files-manifest` compiler call instead of one compiler
+process per file. Cones include the input, every file in each locally imported
+module directory and builtin, so affected-test selection is a safe superset.
+It applies to `--changed` and `--cache`, and falls back to exact cones on error.
+
 `--cache` reuses passing results for unchanged V sources, compiler path,
 compiler version and flags. `--cache=DIR` picks a directory instead of
 `v/test-verdicts` under the user cache directory. `--cache-refresh` removes

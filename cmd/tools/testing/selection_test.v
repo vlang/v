@@ -37,6 +37,25 @@ fn test_filter_changed_files_with_keeps_a_file_on_cone_error() {
 	assert filter_changed_files_with(files, ['x.v'], cone) == ['a_test.v']
 }
 
+fn test_batch_dependency_files_covers_each_input() {
+	root := os.join_path(os.vtmp_dir(), 'vtest_batch_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(os.join_path(root, 'lib'))!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	dep := os.join_path(root, 'lib', 'lib.v')
+	a := os.join_path(root, 'a_test.v')
+	b := os.join_path(root, 'b_test.v')
+	os.write_file(dep, 'module lib\n')!
+	os.write_file(a, 'import lib\n')!
+	os.write_file(b, 'fn test_b() {}\n')!
+	cones := batch_dependency_files(@VEXE, [], [a, b])!
+	assert cones[path_key(a)].any(path_key(it) == path_key(dep))
+	assert !cones[path_key(b)].any(path_key(it) == path_key(dep))
+	assert cones[path_key(a)].any(path_key(it) == path_key(a))
+}
+
 fn test_changed_files_in_a_temporary_git_repo() {
 	original := os.getwd()
 	root := os.join_path(os.temp_dir(), 'vtest_changed_${os.getpid()}')

@@ -4,7 +4,7 @@ import os
 
 // path_key normalizes a path for set membership: absolute, normalized
 // separators, and case-insensitive on Windows.
-fn path_key(path string) string {
+pub fn path_key(path string) string {
 	normalized := os.norm_path(os.abs_path(path))
 	return if os.user_os() == 'windows' { normalized.to_lower() } else { normalized }
 }
@@ -78,6 +78,41 @@ pub fn dependency_files(vexe string, vargs []string, test_file string) ![]string
 		}
 	}
 	return files
+}
+
+// batch_dependency_files asks the compiler for every test file's cone in one
+// `-print-v-files-manifest` invocation. The returned cones are conservative
+// supersets (all files in locally imported module directories and builtin),
+// so they are safe for affected-test selection. An error means the caller
+// should fall back to exact `-print-v-files` cones.
+pub fn batch_dependency_files(vexe string, vargs []string, files []string) !map[string][]string {
+	if files.len == 0 {
+		return map[string][]string{}
+	}
+	manifest := os.join_path(os.vtmp_dir(), 'vtest_cones_${os.getpid()}.txt')
+	os.write_file(manifest, files.join('\n') + '\n')!
+	defer {
+		os.rm(manifest) or {}
+	}
+	mut command := [vexe, '-print-v-files-manifest', manifest]
+	command << vargs
+	result := os.exec_opt(command)!
+	if result.exit_code != 0 {
+		return error(result.output.trim_space())
+	}
+	mut cones := map[string][]string{}
+	for line in result.output.split_into_lines() {
+		parts := line.split('\t')
+		if parts.len == 2 {
+			cones[path_key(parts[0])] << parts[1]
+		}
+	}
+	for file in files {
+		if path_key(file) !in cones {
+			return error('missing cone for `${file}`')
+		}
+	}
+	return cones
 }
 
 // filter_changed_files keeps the test files whose dependency cone, or the test

@@ -28,6 +28,7 @@ fn main() {
 	ctx.verbose = extract_flag_bool('-v', mut args_after, false)
 	ctx.run_only = extract_flag_string_array('-run-only', mut args_after, testing.test_only_fn)
 	changed, changed_base := extract_flag_optional_value('--changed', mut args_after)
+	fast_cones := extract_flag_bool('--fast-cones', mut args_after, false)
 	cache_requested, cache_dir := extract_flag_optional_value('--cache', mut args_after)
 	cache_refresh := extract_flag_bool('--cache-refresh', mut args_after, false)
 	// A resume or a request to list units needs the complete selection.
@@ -116,6 +117,14 @@ fn main() {
 	// Overlapping arguments (`v test dir dir/sub`) name a file more than once. Run it once:
 	// a batch with the same file twice does not even compile.
 	ts.files = unique_test_files(ts.files)
+	vexe := ts.vexe
+	mut batch_cones := map[string][]string{}
+	if fast_cones && (changed || cache_enabled) && ts.files.len > 1 {
+		batch_cones = testing.batch_dependency_files(vexe, session_args, ts.files) or {
+			eprintln('--fast-cones: ${err}; falling back to exact cones')
+			map[string][]string{}
+		}
+	}
 	if changed {
 		changed_files := testing.changed_files(changed_base) or {
 			eprintln('--changed: ${err}')
@@ -127,7 +136,10 @@ fn main() {
 			ts.discard()
 			return
 		}
-		ts.files = testing.filter_changed_files(ts.files, changed_files, ts.vexe, session_args)
+		ts.files = testing.filter_changed_files_with(ts.files, changed_files,
+			fn [vexe, session_args, batch_cones] (file string) ![]string {
+				return cone_lookup(vexe, session_args, batch_cones, file)
+			})
 		if ts.files.len == 0 {
 			eprintln('No test files depend on the ${changed_files.len} changed file(s).')
 			ts.discard()
@@ -154,7 +166,7 @@ fn main() {
 				selected << file
 				continue
 			}
-			cone := testing.dependency_files(ts.vexe, session_args, file) or {
+			cone := cone_lookup(vexe, session_args, batch_cones, file) or {
 				selected << file
 				continue
 			}
@@ -201,6 +213,15 @@ fn main() {
 	if ts.has_failures() {
 		exit(1)
 	}
+}
+
+// cone_lookup returns a precomputed batch cone when available, and otherwise
+// asks the compiler for the exact `-print-v-files` cone of one test file.
+fn cone_lookup(vexe string, vargs []string, batch map[string][]string, file string) ![]string {
+	if deps := batch[testing.path_key(file)] {
+		return deps
+	}
+	return testing.dependency_files(vexe, vargs, file)
 }
 
 // unique_test_files keeps the first of the paths in `files` that name the same file.
@@ -283,6 +304,7 @@ fn show_usage() {
 	println('   v test -timeout 60 folder/ : kill a test that runs longer than 60 seconds, and report it as failed')
 	println('      (the default is ${testing.default_test_timeout_s} seconds; `0` means no limit; VTEST_TIMEOUT sets it too).')
 	println('   v test --changed[=base] folder/ : run only the tests affected by files changed since base (default HEAD).')
+	println('   v test --fast-cones folder/ : compute conservative dependency cones in one compiler call.')
 	println('   v test --cache[=dir] folder/ : reuse passing verdicts keyed by the full dependency cone.')
 	println('   v test -seed 42 folder/ : run seeded/randomized tests with seed 42; `random` or 0 draws one')
 	println('      (VTEST_SEED sets it too; a failure prints the seed to repeat it).')

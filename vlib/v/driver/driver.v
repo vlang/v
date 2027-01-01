@@ -12067,7 +12067,7 @@ fn v_driver_option_requires_value(option string) bool {
 		'-printfn', '-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns',
 		'-subsystem', '-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon',
 		'-line-info', '-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
-		'-max-generic-instances', '-std', '-c-extensions', '-cxx-std']
+		'-print-v-files-manifest', '-max-generic-instances', '-std', '-c-extensions', '-cxx-std']
 }
 
 // format_v_dumped_c_flags keeps value-taking flags on one line with their value, as V 0.5.2
@@ -13875,6 +13875,9 @@ pub fn run(args []string) {
 		} else if args[i] == '-Wfatal-errors' {
 			fatal_errors = true
 			i++
+		} else if args[i] == '-print-v-files-manifest' && i + 1 < args.len {
+			print_v_files_manifest(args[i + 1])
+			return
 		} else if args[i] == '-print-v-files' {
 			print_v_files = true
 			i++

@@ -255,6 +255,61 @@ fn test_changed_runs_only_affected_tests() {
 	assert_selection_summary(result, 0, '1 passed, 1 total')
 }
 
+const cone_batch_stub_source = 'module main\nimport os\nfn main() {\n' +
+	'\targs := os.args[1..]\n' +
+	'\tif args.len > 0 && args[0] == "-print-v-files-manifest" {\n' +
+	'\t\tmut f := os.open_file(os.getenv("VTEST_CONE_LOG"), "a")!\n' +
+	'\t\tf.write_string("manifest\\n")!\n' +
+	'\t\tf.close()\n' +
+	'\t} else if args.len > 0 && args[0] == "-print-v-files" {\n' +
+	'\t\tmut f := os.open_file(os.getenv("VTEST_CONE_LOG"), "a")!\n' +
+	'\t\tf.write_string("exact\\n")!\n' +
+	'\t\tf.close()\n' +
+	'\t}\n' +
+	'\treal := os.getenv("VTEST_REAL_VEXE")\n' +
+	'\tmut cmd := [real]\n' +
+	'\tcmd << args\n' +
+	'\tres := os.exec(cmd)\n' +
+	'\tif res.output != "" { print(res.output) }\n' +
+	'\texit(res.exit_code)\n}\n'
+
+// `--fast-cones` asks for all cones in one compiler invocation.
+fn test_fast_cones_uses_one_manifest_call() {
+	os.chdir(selection_root)!
+	ext := $if windows { '.exe' } $else { '' }
+	stub := os.join_path(selection_root, 'cone_batch_stub' + ext)
+	stub_src := os.join_path(selection_root, 'cone_batch_stub.v')
+	os.write_file(stub_src, cone_batch_stub_source)!
+	build := cmdexec.run_with_timeout(@VEXE, ['-cc', 'tcc', '-o', stub, stub_src], 180_000)
+	assert build.exit_code == 0, build.output
+	runner_file := os.join_path(selection_root, 'cmd/tools/testing/output_normal.v')
+	os.mkdir_all(os.dir(runner_file))!
+	os.write_file(runner_file, 'module testing\n')!
+	write_selection_fixture('fastcone/lib/lib.v', 'module lib\n\npub fn value() int { return 1 }\n')
+	write_selection_fixture('fastcone/a_test.v',
+		'import lib\n\nfn test_a() { assert lib.value() == 1 }\n')
+	write_selection_fixture('fastcone/b_test.v', 'fn test_b() { assert true }\n')
+	log := os.join_path(selection_root, 'cone_batch_calls.log')
+	os.rm(log) or {}
+	saved_vexe := os.getenv('VEXE')
+	saved_log := os.getenv_opt('VTEST_CONE_LOG') or { '' }
+	saved_real := os.getenv_opt('VTEST_REAL_VEXE') or { '' }
+	defer {
+		os.setenv('VEXE', saved_vexe, true)
+		os.setenv('VTEST_CONE_LOG', saved_log, true)
+		os.setenv('VTEST_REAL_VEXE', saved_real, true)
+	}
+	os.setenv('VEXE', stub, true)
+	os.setenv('VTEST_CONE_LOG', log, true)
+	os.setenv('VTEST_REAL_VEXE', @VEXE, true)
+	cache_dir := os.join_path(selection_root, 'fastcone verdicts')
+	result := run_selection(['test', '--fast-cones', '--cache=${cache_dir}', 'fastcone'])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('2 passed, 2 total'), result.output
+	calls := os.read_file(log) or { panic(err) }.split_into_lines().filter(it != '')
+	assert calls == ['manifest'], calls.str()
+}
+
 fn test_cache_skips_a_passing_test_on_the_second_run() {
 	os.chdir(selection_root)!
 	cache_dir := os.join_path(selection_root, 'verdict cache')

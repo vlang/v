@@ -35,6 +35,7 @@ builtin.
 | Only some files | `VTEST_ONLY='http' v test dir/` |
 | Only some functions | `VTEST_ONLY_FN='test_login' v test dir/` |
 | Only affected tests | `v test --changed[=base] dir/` |
+| Batch cone computation | `v test --fast-cones --changed dir/` |
 | Reuse passed tests | `v test --cache[=dir] dir/` |
 | Hide passing tests | `v -silent test dir/` |
 | Timings | `v -stats test dir/` |
@@ -192,6 +193,12 @@ real imports. A test whose dependency cone cannot be computed is kept rather
 than skipped, and with nothing changed, nothing runs.
 
 It runs the compiler named by `VEXE` when that is set, and `v` from `PATH` otherwise.
+
+On large trees, add `--fast-cones` to compute dependency cones for all selected
+test files in one `-print-v-files-manifest` compiler call. Its cones are a
+conservative superset (the input, all files in locally imported module
+directories, and builtin), so no affected test is skipped; if the batch call
+fails, `v test` falls back to exact `-print-v-files` cones.
 
 See `references/TROUBLESHOOTING.md` for other causes of tests not running.
 
