@@ -150,3 +150,41 @@ fn test_plain_fallback() {
 	add_functions(mut m)
 	check('global_import', wasm.wrap_core_module(m.compile()), [u8(1)])
 }
+
+fn test_listed_exports() {
+	mut m := wasm.Module{}
+	m.new_function_import('env', 'log', [.i32_t], [])
+	specs := add_string_functions(mut m)
+	add_functions(mut m)
+	core := m.compile()
+	component := wasm.wrap_core_module_exports(core, specs.values())!
+	check('listed', component, [u8(7), 1, 10, 8, 2, 6, 8, 11])
+	// `add` and `mix-all` are not listed. Otherwise the output is the same.
+	mut only_strings := wasm.Module{}
+	only_strings.new_function_import('env', 'log', [.i32_t], [])
+	add_string_functions(mut only_strings)
+	expected := wasm.wrap_core_module_strings(only_strings.compile(), specs)
+	assert component#[-150..] == expected#[-150..]
+	check('none_listed', wasm.wrap_core_module_exports(core, [])!, [u8(7), 1, 10, 8, 2, 6, 8, 11])
+
+	hello := specs['hello']
+	for message, exports in {
+		'does not export a function': [wasm.CabiStringExport{
+			wit_name: 'missing'
+		}]
+		'needs the core signature':   [wasm.CabiStringExport{
+			wit_name: 'hello'
+		}]
+		'is invalid or not unique':   [hello, hello]
+		'type is not supported':      [wasm.CabiStringExport{
+			wit_name:     'hello'
+			comp_results: [u8(0x64)]
+		}]
+	} {
+		wasm.wrap_core_module_exports(core, exports) or {
+			assert err.msg().contains(message)
+			continue
+		}
+		assert false, message
+	}
+}

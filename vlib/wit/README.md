@@ -1,10 +1,11 @@
 # wit
 
-`wit` parses, validates and prints [WIT] (WebAssembly Interface Types) documents, and generates
-V declarations for them. It is written in V and does not need other tools.
+`wit` parses, validates and prints [WIT] (WebAssembly Interface Types) documents, generates V
+declarations for them, and wraps core modules into components. It is written in V and does not
+need other tools.
 
 The module is experimental. The generated code has the types and the function signatures, but the
-function bodies are stubs that panic: there is no code for the Canonical ABI.
+function bodies are stubs that panic: it does not convert values for the Canonical ABI.
 
 ## Usage
 
@@ -36,6 +37,9 @@ interface files {
   and worlds that the file does not declare are then accepted.
 - `WitDoc.str` prints WIT. Parsing the output gives a document that is equal to the first one.
 - `WitDoc.to_v` validates the document like `partial: true` does, and returns V source.
+
+- `wrap_component` makes a component from a core module and a world, see [Components](#components).
+- `wit_cabi_size_align` returns the size and the alignment of a type in linear memory.
 
 Errors are of type `WitError`, with a `code`, a `message`, and the `line` and `column` of the
 problem. Comparing two documents with `==` ignores the positions of their nodes.
@@ -92,5 +96,78 @@ Limits:
 - `flags` with more than 64 members give an `error_unsupported` error.
 - Imports and exports of a world both become stubs. The functions of an included world are only
   generated for the world that declares them, without the renames of the `include`.
+
+## Components
+
+`wrap_component(core, doc, world)` wraps a core WebAssembly module into a component that exports
+exactly the functions of the world, with the names and types of the WIT. An empty `world` selects
+the only world of the document:
+
+```v
+import wasm
+import wit
+
+fn main() {
+	mut m := wasm.Module{}
+	mut func := m.new_function('add_one', [.i32_t], [.i32_t])
+	func.local_get(0)
+	func.i32_const(1)
+	func.add(.i32_t)
+	m.commit(func, true)
+
+	doc := wit.parse('
+package example:math;
+
+world calculator {
+	export add-one: func(x: u32) -> u32;
+}
+')!
+	component := wit.wrap_component(m.compile(), doc, 'calculator')!
+	assert wasm.is_component(component)
+}
+```
+
+- The core function of the export `add-one` is named `add-one`, or else `add_one`. Its signature
+  has to match the WIT. Other exports of the core module do not become part of the component.
+- Parameters and results can have primitive types, `string`, and aliases of these.
+- Strings need an exported memory, and string parameters also need an exported `cabi_realloc`.
+  `v -b wasm -d wasm_cabi` provides both.
+- The imports of the core module are not in the WIT. They become component imports with names like
+  `imp0-wasi-snapshot-preview1-fd-write`, which only pass numbers. Tools that compare the
+  component with the world, like `wasm-tools component targets`, report them.
+
+These give an error, as the component would not have the interface that the WIT describes:
+
+- other types in exported functions, including `enum` and `flags`
+- `async` functions, and functions that need more than 16 core parameters, where a string needs two
+- `include`, and imports and exports of interfaces
+- imports of functions
+- core functions that are missing or have another signature
+
+## Layouts
+
+`wit_cabi_size_align(doc, scope, t)` returns the size and the alignment that the Canonical ABI
+gives a type in 32-bit memory. `scope` is the interface or world that declares or uses the type:
+
+```v
+import wit
+
+fn main() {
+	doc := wit.parse('
+package example:shapes;
+
+interface shapes {
+	record point { x: u32, y: u32, visible: bool }
+	type triangle = list<point, 3>;
+}
+')!
+	size, align := wit.wit_cabi_size_align(doc, 'shapes', wit.named_type('triangle'))!
+	assert size == 36
+	assert align == 4
+}
+```
+
+Types of interfaces that are not in the document, empty records, tuples and `flags`, `flags` with
+more than 32 members, and types of 2 GB or more have no layout and give an `error_no_layout` error.
 
 [WIT]: https://github.com/WebAssembly/component-model/blob/main/design/mvp/WIT.md
