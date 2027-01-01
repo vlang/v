@@ -41,6 +41,7 @@ println(stack)
 - [x] SlotMap (generational arena)
 - [x] Quadtree
 - [x] Bloom filter
+- [x] Cuckoo filter (probabilistic set with deletion)
 - [x] CRDT Conflict-free replicated data types (`datatypes.crdt`)
 - [ ] ...
 
@@ -146,6 +147,22 @@ reused by later inserts with an incremented generation, so stale handles never
 resolve to new values. `clear()` invalidates every existing handle while keeping
 the map reusable. `keys()` and `values()` return live entries in slot order, and
 `len()`/`is_empty()` inspect the size.
+
+## Cuckoo filter
+
+`new_cuckoo_filter[T](hash_func, capacity)!` creates an empty probabilistic set
+using `hash_func` to hash elements of type `T`, like `BloomFilter`. The bucket
+count is rounded up to a power of two so that `capacity()` is at least
+`capacity`; `capacity()` reports `bucket_count * 4` slots. Each stored element
+uses a 16-bit fingerprint in one of two candidate buckets, allowing deletion
+that a Bloom filter cannot support. `add(element)` returns `false` and leaves
+the filter unchanged if no free slot is found after a bounded number of cuckoo
+kicks; successful adds increment `len()` even for duplicate elements.
+`contains(element)` may return false positives but never false negatives for
+elements that were added and not removed. `remove(element)` deletes one
+matching fingerprint and returns whether a match was found; a false-positive
+lookup can also remove another element with the same fingerprint. `len()`,
+`is_empty()`, `capacity()`, and `clear()` complete the API.
 
 ## Segment tree
 
