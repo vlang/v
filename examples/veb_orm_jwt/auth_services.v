@@ -1,91 +1,82 @@
 module main
 
-import crypto.hmac
-import crypto.sha256
-import crypto.bcrypt
-import encoding.base64
-import json2 as json
-import databases
+import strconv
 import time
-import os
+import veb.auth
+import x.crypto.jwt
 
-struct JwtHeader {
-	alg string
-	typ string
-}
+const jwt_issuer = 'veb_orm_jwt'
+const jwt_ttl_seconds = 3600
+// A fixed verifier used to equalize login timing when the username is unknown.
+const dummy_password_hash = 'pbkdf2-sha256$v1$600000$766c616e672d64756d6d792d70617373776f72642d73616c74$84073472e34c1db40fc75b61455a6be5bc505c84804af6359fcf9e471c81b67c'
 
-struct JwtPayload {
-	sub         string    // (subject) = Entity to whom the token belongs, usually the user ID;
-	iss         string    // (issuer) = Token issuer;
-	exp         string    // (expiration) = Timestamp of when the token will expire;
-	iat         time.Time // (issued at) = Timestamp of when the token was created;
-	aud         string    // (audience) = Token recipient, represents the application that will use it.
+struct UserClaims {
+	jwt.StandardClaims
+pub mut:
 	name        string
 	roles       string
 	permissions string
 }
 
-fn (mut app App) service_auth(username string, password string) !string {
-	mut db := databases.create_db_connection() or {
-		eprintln(err)
-		panic(err)
+fn (ctx &Context) bearer_token() string {
+	auth_header := ctx.get_custom_header('Authorization') or { '' }
+	if auth_header.starts_with('Bearer ') {
+		return auth_header['Bearer '.len..].trim_space()
 	}
+	return ''
+}
 
-	users := sql db {
+fn (mut app App) make_token(user User) !string {
+	now := time.now().unix()
+	claims := UserClaims{
+		StandardClaims: jwt.StandardClaims{
+			sub: user.id.str()
+			iss: jwt_issuer
+			iat: now
+			exp: now + jwt_ttl_seconds
+		}
+		name:           user.username
+	}
+	return jwt.sign_with_secret(claims, app.jwt_secret, jwt.SignOptions{
+		algorithm: .hs256
+	})
+}
+
+fn (mut app App) verify_token(token string) !UserClaims {
+	if token == '' {
+		return error('missing token')
+	}
+	verified := jwt.verify_with_secret[UserClaims](token, app.jwt_secret, jwt.VerifyOptions{
+		algorithm:       .hs256
+		expected_issuer: jwt_issuer
+	})!
+	return verified.claims
+}
+
+fn claim_user_id(claims UserClaims) !int {
+	sub := claims.sub or { return error('token has no subject') }
+	return strconv.atoi(sub)
+}
+
+fn (mut app App) user_id_from_bearer(mut ctx Context) !int {
+	claims := app.verify_token(ctx.bearer_token())!
+	return claim_user_id(claims)
+}
+
+fn (mut app App) service_auth(username string, password string) !string {
+	users := sql app.db {
 		select from User where username == username
 	}!
-
 	if users.len == 0 {
-		return error('user not found')
+		auth.compare_password_with_hash(password, '', dummy_password_hash)
+		return error('invalid username or password')
 	}
-
-	user := users.first()
+	user := users[0]
+	if !auth.compare_password_with_hash(password, '', user.password_hash) {
+		return error('invalid username or password')
+	}
 	if !user.active {
 		return error('user is not active')
 	}
-
-	db.close()!
-
-	bcrypt.compare_hash_and_password(password.bytes(), user.password.bytes()) or {
-		return error('Failed to auth user, ${err}')
-	}
-
-	token := make_token(user)
-
-	return token
-}
-
-fn make_token(user User) string {
-	secret := os.getenv('SECRET_KEY')
-
-	jwt_header := JwtHeader{'HS256', 'JWT'}
-	jwt_payload := JwtPayload{
-		sub:  '${user.id}'
-		name: '${user.username}'
-		iat:  time.now()
-	}
-
-	header := base64.url_encode(json.encode(jwt_header).bytes())
-	payload := base64.url_encode(json.encode(jwt_payload).bytes())
-	signature := base64.url_encode(hmac.new(secret.bytes(), '${header}.${payload}'.bytes(),
-		sha256.sum, sha256.block_size).bytestr().bytes())
-
-	jwt := '${header}.${payload}.${signature}'
-
-	return jwt
-}
-
-fn auth_verify(token string) bool {
-	if token == '' {
-		return false
-	}
-	secret := os.getenv('SECRET_KEY')
-	token_split := token.split('.')
-
-	signature_mirror := hmac.new(secret.bytes(), '${token_split[0]}.${token_split[1]}'.bytes(),
-		sha256.sum, sha256.block_size).bytestr().bytes()
-
-	signature_from_token := base64.url_decode(token_split[2])
-
-	return hmac.equal(signature_from_token, signature_mirror)
+	return app.make_token(user)
 }
