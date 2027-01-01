@@ -643,6 +643,32 @@ fn test_reverse_proxy_preserves_host_and_uses_incoming_protocol() ! {
 	assert (req.header.get(.x_forwarded_proto) or { '' }) == 'http'
 }
 
+fn test_reverse_proxy_keeps_consecutive_slashes_at_the_start_of_the_path() ! {
+	for target, expected in {
+		'//a/b':          '//a/b'
+		'//a':            '//a'
+		'//a:x/b':        '//a:x/b'
+		'//a%20b?x=1':    '//a%20b?x=1'
+		'///a':           '///a'
+		'//a/b#fragment': '//a/b'
+		'':               '/'
+		'http://h//a/b':  '//a/b'
+	} {
+		for base in ['', '/base', '/base/'] {
+			mut rp := new_single_host_reverse_proxy('http://127.0.0.1:1${base}')!
+			mut req := Request{
+				url: target
+			}
+			if _ := rp.proxy(mut req) {
+				assert false, 'the reserved closed upstream should refuse the request'
+			}
+			prefix := base.trim_right('/')
+			path := if target == '' && base == '/base' { '' } else { expected }
+			assert req.url == 'http://127.0.0.1:1${prefix}${path}'
+		}
+	}
+}
+
 fn test_reverse_proxy_error_handler_on_unreachable_upstream() {
 	mut rp := new_single_host_reverse_proxy('http://127.0.0.1:1')! // Unreachable port
 	req := Request{
