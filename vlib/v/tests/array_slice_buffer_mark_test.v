@@ -4,6 +4,8 @@
 // live slice still references. The marking was made cheaper (inlined header lookup,
 // store only when not already set); this test guards that the behavior is unchanged.
 
+import sync
+
 fn test_live_slice_survives_parent_grow() {
 	mut a := [1, 2, 3, 4, 5]
 	s := a[1..4]
@@ -41,4 +43,40 @@ fn test_slice_of_slice() {
 	s := a[1..5] // [20,30,40,50]
 	b := s[1..3] // [30,40]
 	assert b == [30, 40]
+}
+
+fn slice_shared_array_worker(data []int, start &sync.WaitGroup, ready &sync.WaitGroup) int {
+	ready.done()
+	start.wait()
+	s := unsafe { data[1..data.len - 1] }
+	return s[0] + s[s.len - 1]
+}
+
+// Regression test for https://github.com/vlang/v/issues/39508
+// Concurrent first sub-slices of a shared read-only array must not race on
+// `ArrayDataHeader.has_slices`.
+fn test_concurrent_slices_of_shared_buffer() {
+	for iter in 0 .. 128 {
+		data := []int{len: 64, init: index + iter}
+		mut ready := sync.new_waitgroup()
+		mut start := sync.new_waitgroup()
+		ready.add(8)
+		start.add(1)
+		mut threads := []thread int{cap: 8}
+		for _ in 0 .. 8 {
+			threads << spawn slice_shared_array_worker(data, start, ready)
+		}
+		ready.wait()
+		start.done()
+		results := threads.wait()
+		expected := (1 + iter) + (62 + iter)
+		for r in results {
+			assert r == expected
+		}
+		unsafe {
+			results.free()
+			threads.free()
+			data.free()
+		}
+	}
 }
