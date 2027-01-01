@@ -42,7 +42,7 @@ fn (algorithm SignatureAlgorithm) key_oid() string {
 fn (algorithm SignatureAlgorithm) key_parameters() ![]u8 {
 	return match algorithm {
 		.ed25519 { []u8{} }
-		.ecdsa_with_sha256 { encode_oid(oid_secp256r1)! }
+		.ecdsa_with_sha256 { encode_oid_checked(oid_secp256r1)! }
 		.sha256_with_rsa { encode_tlv(tag_null, []u8{}) }
 	}
 }

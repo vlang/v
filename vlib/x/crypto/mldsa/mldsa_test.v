@@ -240,7 +240,7 @@ fn has_nonzero_ntt(elems []NttElement) bool {
 }
 
 fn test_private_key_zeroize() ! {
-	for kind in [Kind.ml_dsa_44, .ml_dsa_65, .ml_dsa_87] {
+	for index, kind in [Kind.ml_dsa_44, .ml_dsa_65, .ml_dsa_87] {
 		seed := []u8{len: 32, init: u8(index + 1)}
 		mut sk := PrivateKey.from_seed(seed, kind)!
 		msg := 'zeroize test'.bytes()

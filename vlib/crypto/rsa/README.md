@@ -78,3 +78,10 @@ longest salt the key allows, and verifies signatures with any salt length.
   from their numbers, as big-endian bytes, for instance from a JSON Web Key.
   `PrivateKey.new` checks that the numbers are consistent, and computes `dp`,
   `dq` and `qinv` when they are missing.
+- `PrivateKey.validate` re-checks those numbers on an existing key.
+- `encrypt` and `decrypt` are the raw RSA primitives (RSAEP and RSADP) on
+  `math.big` integers: they do no padding, and reject representatives that are
+  not below the modulus.
+
+`generate_self_signed(options, key)` builds a SHA-256 self-signed X.509
+certificate for a key, returning the parsed certificate and its DER encoding.

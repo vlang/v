@@ -347,3 +347,31 @@ fn magnitude(x big.Integer) []u8 {
 	b, _ := x.bytes()
 	return b
 }
+
+// validate checks the internal consistency of the key: n == p*q, e*d == 1
+// modulo lambda(n), and the CRT values dp, dq and qinv. It does not assess
+// prime quality.
+pub fn (k &PrivateKey) validate() ! {
+	_ := PrivateKey.new(k.components())!
+}
+
+// encrypt performs the raw RSA encryption primitive (RSAEP): m^e mod n. The
+// message representative must satisfy 0 <= m < n; padding (e.g. PKCS #1 v1.5
+// or OAEP) is the caller's job.
+pub fn (k &PublicKey) encrypt(m big.Integer) !big.Integer {
+	if m.signum < 0 || m.abs_cmp(big.integer_from_bytes(k.n_bytes)) >= 0 {
+		return error('crypto.rsa: message representative out of range')
+	}
+	b, _ := m.bytes()
+	return big.integer_from_bytes(k.public_op(left_pad(b, k.size()))!)
+}
+
+// decrypt performs the raw RSA decryption primitive (RSADP): c^d mod n. The
+// ciphertext representative must satisfy 0 <= c < n.
+pub fn (k &PrivateKey) decrypt(c big.Integer) !big.Integer {
+	if c.signum < 0 || c.abs_cmp(big.integer_from_bytes(k.public_key.n_bytes)) >= 0 {
+		return error('crypto.rsa: ciphertext representative out of range')
+	}
+	b, _ := c.bytes()
+	return big.integer_from_bytes(k.private_op(left_pad(b, k.public_key.size()))!)
+}
