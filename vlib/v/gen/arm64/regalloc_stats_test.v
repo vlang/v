@@ -179,3 +179,115 @@ fn test_loop_weighted_spill_cost_protects_loop_values() {
 	assert g.value_home_reg(cold) == 0
 	assert g.value_home_reg(third) != 0
 }
+
+// PressureLoop is a function with one more value live across a loop than there
+// are callee-saved registers. The loop calls a function, so that no value can
+// stay in a caller-saved register.
+struct PressureLoop {
+mut:
+	m      &ssa.Module = unsafe { nil }
+	header int
+	body   int
+	exit   int
+	hot    int
+	cold   int
+	warm   []int
+}
+
+// pressure_loop builds the blocks and values of a PressureLoop without their
+// uses. The hot value is the parameter if `hot_param` is set, or else a local.
+fn pressure_loop(hot_param bool) PressureLoop {
+	mut m := ssa.Module.new()
+	i64_type := m.type_store.get_int(64)
+	func_id := m.new_function('pressure', i64_type)
+	one := m.get_or_add_const(i64_type, '1')
+	mut hot := 0
+	if hot_param {
+		hot = int(m.add_value(.argument, i64_type, 'hot', 0))
+		m.func_add_param(func_id, hot)
+	}
+	entry := m.add_block(func_id, 'entry')
+	header := m.add_block(func_id, 'header')
+	body := m.add_block(func_id, 'body')
+	exit := m.add_block(func_id, 'exit')
+	if !hot_param {
+		hot = int(m.add_instr(.add, entry, i64_type, [one, one]))
+	}
+	cold := m.add_instr(.add, entry, i64_type, [one, one])
+	mut warm := []int{}
+	for _ in 0 .. last_allocatable_reg - first_allocatable_reg {
+		warm << int(m.add_instr(.add, entry, i64_type, [one, one]))
+	}
+	m.add_instr(.jmp, entry, ssa.TypeID(0), [ssa.ValueID(header)])
+	cond := m.add_instr(.eq, header, m.type_store.get_int(1), [one, one])
+	m.add_instr(.br, header, ssa.TypeID(0), [cond, ssa.ValueID(body), ssa.ValueID(exit)])
+	callee := m.add_value(.func_ref, i64_type, 'leaf', 0)
+	m.add_instr(.call, body, i64_type, [callee])
+	return PressureLoop{
+		m:      m
+		header: header
+		body:   body
+		exit:   exit
+		hot:    hot
+		cold:   cold
+		warm:   warm
+	}
+}
+
+// read adds `count` reads of a value to a block.
+fn (mut l PressureLoop) read(block int, value int, count int) {
+	i64_type := l.m.type_store.get_int(64)
+	one := l.m.get_or_add_const(i64_type, '1')
+	for _ in 0 .. count {
+		l.m.add_instr(.add, block, i64_type, [ssa.ValueID(value), one])
+	}
+}
+
+// allocate terminates the blocks and allocates registers for the function.
+fn (mut l PressureLoop) allocate() &Gen {
+	i64_type := l.m.type_store.get_int(64)
+	l.m.add_instr(.jmp, l.body, ssa.TypeID(0), [ssa.ValueID(l.header)])
+	l.m.add_instr(.ret, l.exit, i64_type, [l.m.get_or_add_const(i64_type, '1')])
+	mut g := prepared_gen(l.m)
+	g.cur_func_index = 0
+	func := l.m.funcs[0]
+	g.regalloc_function(&func)
+	return g
+}
+
+fn is_saved_register(home int) bool {
+	return home >= first_allocatable_reg && home <= last_allocatable_reg
+}
+
+fn test_regalloc_function_keeps_local_read_in_loop() {
+	mut l := pressure_loop(false)
+	// The hot value has the fewest reads, but the only ones inside the loop.
+	l.read(l.body, l.hot, 1)
+	l.read(l.exit, l.cold, 2)
+	for value in l.warm {
+		l.read(l.exit, value, 4)
+	}
+	g := l.allocate()
+	assert is_saved_register(g.value_home_reg(l.hot))
+	assert g.value_home_reg(l.cold) == 0
+	for value in l.warm {
+		assert is_saved_register(g.value_home_reg(value))
+	}
+}
+
+fn test_regalloc_function_keeps_parameter_read_in_loop() {
+	mut l := pressure_loop(true)
+	// The parameter needs the same loop weight as the locals: by plain counts
+	// it has fewer reads than the cold value.
+	l.read(l.body, l.hot, 4)
+	l.read(l.exit, l.cold, 5)
+	for value in l.warm {
+		l.read(l.body, value, 2)
+	}
+	g := l.allocate()
+	assert is_saved_register(g.value_home_reg(l.hot))
+	assert g.value_home_reg(l.cold) == 0
+	for value in l.warm {
+		assert is_saved_register(g.value_home_reg(value))
+	}
+}
