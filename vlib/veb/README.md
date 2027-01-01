@@ -1378,6 +1378,67 @@ thread, and no more requests than there are worker threads run handlers at once.
 `max_concurrent` below the worker count for the cap to matter, and use `max_waiting: 0` to
 refuse at once instead of queueing.
 
+## HTTP metrics
+
+`veb.http_metrics[T]` records one request count and one latency observation per
+response in a [`metrics`](../metrics/README.md) registry. It is a pair of middleware
+halves: register `start` before the handler and `finish` after it. Both series carry
+`method`, `route` and `status` labels; `route` is the matched route pattern such as
+`/users/:id`, or `unmatched` for a response that did not match a route (for example a
+static file). The default metric names are `veb_http_requests_total` and
+`veb_http_request_duration_seconds`; `HttpMetricsOptions` changes the namespace and the
+duration histogram buckets.
+
+`ctx.prometheus(registry)` sends the registry in Prometheus text exposition format, ready
+for a `/metrics` handler:
+
+```v ignore
+import metrics
+import veb
+import veb.request_id
+
+pub struct Context {
+	veb.Context
+	request_id.RequestIdContext
+}
+
+struct App {
+	veb.Middleware[Context]
+pub mut:
+	registry &metrics.Registry
+}
+
+@['/users/:id'; get]
+fn (app &App) user(mut ctx Context, id string) veb.Result {
+	return ctx.text('user ${id}')
+}
+
+@['/metrics'; get]
+fn (app &App) metrics_page(mut ctx Context) veb.Result {
+	return ctx.prometheus(app.registry)
+}
+
+fn main() {
+	mut registry := metrics.new_registry()
+	http_metrics := veb.http_metrics[Context](mut registry)
+	mut app := &App{
+		registry: registry
+	}
+	app.use(request_id.middleware[Context](request_id.Config{}))
+	app.use(http_metrics.start())
+	app.use(http_metrics.finish())
+	access_log := veb.access_log[Context]()
+	app.use(access_log.stamp())
+	app.use(access_log.finish())
+	veb.run[App, Context](mut app, 8080)
+}
+```
+
+Register `request_id` before `access_log` so every log line carries the same request id
+returned in the `X-Request-ID` response header. Like `access_log`, the `finish` half runs
+only for responses that reach after-middleware, so 404s, early responses sent by
+before-middleware and deferred responses are not recorded.
+
 ## Controllers
 
 Controllers can be used to split up your app logic so you are able to have one struct

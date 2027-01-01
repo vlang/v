@@ -108,11 +108,15 @@ mut:
 	// field on the app struct into every request context; an app that does not
 	// declare one gets the empty list, so `ip()` answers the socket peer.
 	trusted_proxies []string
-	// access_log_start_ns is the monotonic clock reading (`time.sys_mono_now()`)
-	// the access-log middleware stamped when the request arrived, so its finish
-	// half can log the latency. Zero means unstamped.
-	access_log_start_ns i64
-	pending_json_form   bool
+	// request_start_ns is the monotonic clock reading (`time.sys_mono_now()`)
+	// access-log or metrics middleware stamped when the request arrived, so its
+	// finish half can measure the latency. Zero means unstamped.
+	request_start_ns i64
+	// matched_route_path is the route pattern the router matched for this
+	// request (`/users/:id`), or empty when no route matched (for example a
+	// static file).
+	matched_route_path string
+	pending_json_form  bool
 pub:
 	// TODO: move this to `handle_request`
 	// time.ticks() from start of veb connection handle.
