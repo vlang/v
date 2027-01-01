@@ -288,6 +288,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   binds `it`. For an empty array, `.any()` returns false and `.all()` returns true.
   Use `names.filter(it.ends_with('.v'))` to keep matching elements in their original order.
   Filtering a dynamic or fixed array returns a new dynamic array, empty if nothing matches.
+  Use `names.map(place(it))` to build a new dynamic array from the value of an expression for
+  each element, including an `if` expression, a call with `!` or `or`, or a nested `.map()`. Pass
+  an expression with `it` rather than a bare function name, as in `names.map(place)`.
   Pass a local dynamic array to a read-only parameter such as `chunks &[][]Item` with
   `process(chunks)` or `process(&chunks)`. A reference points to the array variable, so
   appending to the variable before reading the reference exposes the updated array.

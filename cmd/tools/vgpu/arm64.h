@@ -173,7 +173,7 @@ GPU_NOINLINE void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, StringArgument, ArrayAny, ArrayAll, ArrayFilter, SpreadArray, SpreadWords, ArrayLiteral, Fallback, ErrorFallback, FallbackPrint, FallbackDiagnostic, FallbackExit, FallbackReturn, MakeError, RequiredFields, NamedFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
+enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, StringArgument, ArrayAny, ArrayAll, ArrayMap, ArrayFilter, SpreadArray, SpreadWords, ArrayLiteral, Fallback, ErrorFallback, FallbackPrint, FallbackDiagnostic, FallbackExit, FallbackReturn, MakeError, RequiredFields, NamedFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -3580,7 +3580,7 @@ GPU_NOINLINE uint begin_predicate(LOCAL Builder &c, uint kind) {
     emit(c, 0xf9400001); // ldr x1, [x0]
     emit(c, 0x91002002); // add x2, x0, #8
     emit(c, 0xd10083ff); // sub sp, sp, #32
-    if (kind == ArrayFilter) {
+    if (kind == ArrayFilter || kind == ArrayMap) {
         // Reserve one slot per input plus the length. The predicate may
         // have side effects, so never run it a second time to size the result.
         emit(c, 0xa90007e2); // stp x2, x1, [sp]
@@ -3600,14 +3600,30 @@ GPU_NOINLINE uint begin_predicate(LOCAL Builder &c, uint kind) {
     return done;
 }
 
+// Types with an ordinary eight-byte slot in a dynamic array. A bare function
+// name has a callback type, but V calls it for each element instead.
+GPU bool mapped_element(LOCAL Builder &c, uint type) {
+    return type && type < 32 * ArrayUnit && type != Nil && type != NoneValue && type != TypeParam &&
+           type != Timespec && !native_record(type) && !fixed_length(type) && !callback_type(type) &&
+           !handler_type(type) && !optional_payload(c.b.functions, type);
+}
+
 // As in V's array lowering, evaluate the predicate for every element.
 GPU_NOINLINE uint finish_predicate(LOCAL Builder &c, Operator op) {
-    if (c.type != Bool) return 18;
+    bool map = op.kind == ArrayMap;
+    if (map && c.type == Opaque) c.type = OpaqueSlot;
+    if (map ? !mapped_element(c, c.type) : c.type != Bool) return 18;
     c.locals = op.commas;
     pop_value(c, 0);
     emit(c, 0xf9400be1); // ldr x1, [sp, #16]
     uint loop = op.target;
-    if (op.kind == ArrayFilter) {
+    if (map) {
+        emit(c, 0xf9400022); // ldr x2, [x1]
+        emit(c, 0x91000442); // add x2, x2, #1
+        emit(c, 0xf8227820); // str x0, [x1, x2, lsl #3]
+        emit(c, 0xf9000022); // str x2, [x1]
+        c.type = array_of(c.type);
+    } else if (op.kind == ArrayFilter) {
         // x1 still points to the result. Copy the saved 'it' into the next
         // eight-byte slot, including sign-extended fixed i32 elements.
         emit(c, 0x340000c0); // cbz w0, skip
@@ -4546,7 +4562,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         }
         if (k == '.' && array_type(c.type) && t[c.i+2].kind == '(') {
             uint kind = word(c.b, c.i+1, "all") ? ArrayAll : word(c.b, c.i+1, "any") ? ArrayAny :
-                        word(c.b, c.i+1, "filter") ? ArrayFilter : 0;
+                        word(c.b, c.i+1, "filter") ? ArrayFilter : word(c.b, c.i+1, "map") ? ArrayMap : 0;
             if (kind) {
                 if (depth == 64 || c.locals == 64) return 11;
                 uint slot = c.locals;
