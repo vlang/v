@@ -1196,3 +1196,130 @@ fn test_vup_says_whether_tcc_changed() ! {
 	assert unknown.exit_code == 0, unknown.output
 	assert os.read_file(log)!.contains('v wipe-cache\n')
 }
+
+fn test_vup_git_command_uses_retry_result_after_install_git() ! {
+	source := os.read_file(os.join_path(os.dir(@FILE), 'vup.v'))!.replace('\r\n', '\n')
+	vprintln_start := source.index('\nfn (app App) vprintln(') or {
+		return error('vup.v has no App.vprintln')
+	}
+	vprintln_len := source[vprintln_start + 1..].index('\n}\n') or {
+		return error('App.vprintln has no end')
+	}
+	vprintln_fn := source[vprintln_start..vprintln_start + 1 + vprintln_len + 3]
+
+	git_cmd_start := source.index('\nfn (app App) git_command(') or {
+		return error('vup.v has no App.git_command')
+	}
+	git_cmd_len := source[git_cmd_start + 1..].index('\n}\n') or {
+		return error('App.git_command has no end')
+	}
+	git_cmd_fn := source[git_cmd_start..git_cmd_start + 1 + git_cmd_len + 3]
+
+	test_root := os.join_path(os.abs_path(os.vtmp_dir()), 'vup_git_retry_${os.getpid()}')
+	os.rmdir_all(test_root) or {}
+	os.mkdir_all(test_root)!
+	defer {
+		os.rmdir_all(test_root) or {}
+	}
+
+	fake_name := $if windows { 'fake_git.exe' } $else { 'fake_git' }
+	fake_git := os.join_path(test_root, fake_name)
+	calls_log := os.join_path(test_root, 'calls.log')
+	install_log := os.join_path(test_root, 'install.log')
+	installed_marker := os.join_path(test_root, 'installed')
+
+	$if windows {
+		stub_src := os.join_path(test_root, 'fake_git.v')
+		os.write_file(stub_src, [
+			'import os',
+			'fn main() {',
+			'\tdir := os.dir(os.executable())',
+			"\tcalls_path := os.join_path(dir, 'calls.log')",
+			"\tprev := os.read_file(calls_path) or { '' }",
+			"\tos.write_file(calls_path, prev + 'call\\n') or { exit(2) }",
+			"\tif os.exists(os.join_path(dir, 'installed')) {",
+			"\t\tprintln('retry ok')",
+			'\t\texit(0)',
+			'\t}',
+			'\texit(-1)',
+			'}',
+		].join('\n'))!
+		stub_build := os.exec([vexe, '-o', fake_git, stub_src])
+		assert stub_build.exit_code == 0, stub_build.output
+	}
+
+	install_git_fn := $if windows {
+		'fn (app App) install_git() {\n' +
+			"\tdir := os.getenv('VUP_TEST_DIR')\n" +
+			"\tinstall_path := os.join_path(dir, 'install.log')\n" +
+			"\tprev := os.read_file(install_path) or { '' }\n" +
+			"\tos.write_file(install_path, prev + 'install\\n') or { panic(err) }\n" +
+			"\tos.write_file(os.join_path(dir, 'installed'), '1') or { panic(err) }\n" +
+			'}\n'
+	} $else {
+		'fn (app App) install_git() {\n' +
+			"\tdir := os.getenv('VUP_TEST_DIR')\n" +
+			"\tinstall_path := os.join_path(dir, 'install.log')\n" +
+			"\tprev := os.read_file(install_path) or { '' }\n" +
+			"\tos.write_file(install_path, prev + 'install\\n') or { panic(err) }\n" +
+			"\tfake_path := os.join_path(dir, 'fake_git')\n" +
+			"\tcalls_path := os.join_path(dir, 'calls.log')\n" +
+			'\tscript := \'#!/bin/sh\\nprintf "call\\\\n" >> "\' + calls_path + \'"\\necho "retry ok"\\n\'\n' +
+			'\tos.write_file(fake_path, script) or { panic(err) }\n' +
+			'\tos.chmod(fake_path, 0o755) or { panic(err) }\n' +
+			'}\n'
+	}
+
+	harness_src := os.join_path(test_root, 'harness.v')
+	os.write_file(harness_src, 'import os\n' +
+		'struct App {\n\tis_verbose bool\n}\n' +
+		vprintln_fn +
+		git_cmd_fn +
+		install_git_fn +
+		'fn main() {\n' +
+		"\tapp := App{is_verbose: os.args[1] == '-v'}\n" +
+		'\tcmd := "\'" + os.args[2] + "\'"\n' +
+		'\tapp.git_command(cmd)\n' +
+		'}\n')!
+	harness_name := $if windows { 'harness.exe' } $else { 'harness' }
+	harness := os.join_path(test_root, harness_name)
+	build := os.exec([vexe, '-o', harness, harness_src])
+	assert build.exit_code == 0, build.output
+
+	prev_test_dir := os.getenv_opt('VUP_TEST_DIR')
+	os.setenv('VUP_TEST_DIR', test_root, true)
+	defer {
+		if val := prev_test_dir {
+			os.setenv('VUP_TEST_DIR', val, true)
+		} else {
+			os.unsetenv('VUP_TEST_DIR')
+		}
+	}
+
+	// Run both non-verbose and verbose modes to verify exit status and retry output handling.
+	for flag in ['-q', '-v'] {
+		os.rm(calls_log) or {}
+		os.rm(install_log) or {}
+		$if windows {
+			os.rm(installed_marker) or {}
+		} $else {
+			os.rm(fake_git) or {}
+		}
+		res := os.exec([harness, flag, fake_git])
+		assert res.exit_code == 0, '${flag}: ${res.output}'
+		assert !res.output.contains('Failed git command:'), '${flag}: ${res.output}'
+		installs := os.read_file(install_log)!.split_into_lines()
+		assert installs == ['install'], '${flag}: ${installs}'
+		calls := os.read_file(calls_log)!.split_into_lines()
+		$if windows {
+			assert calls == ['call', 'call'], '${flag}: ${calls}'
+		} $else {
+			assert calls == ['call'], '${flag}: ${calls}'
+		}
+		if flag == '-v' {
+			assert res.output.contains('retry ok'), '${flag}: ${res.output}'
+		} else {
+			assert !res.output.contains('retry ok'), '${flag}: ${res.output}'
+		}
+	}
+}

@@ -628,11 +628,11 @@ fn (app App) backup(file string) {
 
 fn (app App) git_command(command string) {
 	println('> git_command: ${command}')
-	git_result := os.exec(os.split_args(command) or { panic(err) })
+	mut git_result := os.exec(os.split_args(command) or { panic(err) })
 	if git_result.exit_code < 0 {
 		app.install_git()
 		// Try it again with (maybe) git installed
-		os.exec_or_exit(os.split_args(command) or { panic(err) })
+		git_result = os.exec_or_exit(os.split_args(command) or { panic(err) })
 	}
 	if git_result.exit_code != 0 {
 		eprintln('Failed git command: ${command}')
