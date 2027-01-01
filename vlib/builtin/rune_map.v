@@ -7,7 +7,10 @@ enum MapMode {
 }
 
 // vfmt off
-// Quotes from golang source code `src/unicode/tables.go`
+// Derived from Go's src/unicode/tables.go. The simple uppercase and lowercase
+// mappings match Unicode 15.0.0 (including ASCII, handled separately in rune.v).
+// Reference: https://www.unicode.org/Public/15.0.0/ucd/UnicodeData.txt
+// Cross-checked against https://github.com/golang/go/blob/go1.23.0/src/unicode/tables.go
 /*
 struct RuneMap {
 	s int // start
