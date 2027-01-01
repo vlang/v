@@ -79,7 +79,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Lists such as `kind, path := fields[0], fields[1]` declare up to eight locals, and
   `mut lo, mut hi := 0, items.len` makes them mutable. Assign existing mutable locals with
   `a, b = b, a` or `a, b = pair()`. All values are evaluated before any local changes.
-  Use `_` to ignore a value.
+  Use `_` to ignore a value. An `or` block after the call exits or gives a value for each name,
+  as in `name, size := parse(text) or { '', 0 }`, and must end the statement.
 - `spawn work(arg)` launches a named V function on a Darwin pthread. The target can take
   immutable parameters and return either no result or one ordinary value. Spawned functions
   cannot be variadic, generic, unsafe or fallible. Call `.wait()` once on a thread handle

@@ -5973,6 +5973,186 @@ fn main() {
 	}
 }
 
+fn test_metal_multiple_result_fallbacks() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_multi_or_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'fallbacks.v')
+		program := os.join_path(dir, 'fallbacks')
+		os.write_file(input, "module main
+
+struct Names {
+mut:
+	seen []string
+}
+
+fn (mut n Names) split(s string, sep string) !([]string, int) {
+	n.seen << s
+	parts := s.split(sep)
+	if parts.len < 2 {
+		return error('no \${sep} in \${s}')
+	}
+	return parts, parts.len
+}
+
+fn pair(n int) ?(int, string) {
+	if n > 2 {
+		return none
+	}
+	return n * 2, 'p\${n}'
+}
+
+fn three(n int) !(string, u32, bool) {
+	if n == 0 {
+		return error('zero')
+	}
+	return 't\${n}', u32(n + 1), n > 1
+}
+
+fn wipe(mut n Names, s string, mut lines []string) ! {
+	entries, others := n.split(s, '/') or {
+		return error('could not list \${s}: \${err}')
+	}
+	lines << '\${entries.len} \${others} \${entries.join('+')}'
+}
+
+fn first(n int) int {
+	a, b := pair(n) or { return -1 }
+	return a + b.len
+}
+
+fn text(n int) string {
+	_, s := pair(n) or { return 'none' }
+	return s
+}
+
+fn maybe(n int) ?string {
+	a, _ := pair(n) or { return none }
+	return 'm\${a}'
+}
+
+fn scan(limit int) []string {
+	mut out := []string{}
+	for i in 0 .. limit {
+		name, size, big := three(i) or {
+			out << 'skip \${err.msg()}'
+			continue
+		}
+		a, b := pair(i) or {
+			if i == 4 {
+				out << 'stop'
+				break
+			}
+			0, name
+		}
+		out << '\${name}:\${size}:\${big}:\${a}:\${b}'
+	}
+	return out
+}
+
+fn assign(n int) string {
+	mut a := 1
+	mut b := 'start'
+	a, b = pair(n) or { -a, b + '!' }
+	a, _ = pair(n + 1) or {
+		b += '?'
+		if b.len > 7 {
+			b += '#'
+		}
+		a, b
+	}
+	return '\${a}\${b}'
+}
+
+fn nested(n int) int {
+	mut a, mut b := pair(n) or {
+		x, y := pair(n - 3) or { return 100 }
+		x + 1, y + 'n'
+	}
+	a += b.len
+	b += 'z'
+	return a * 10 + b.len
+}
+
+fn saved(n int, mut log []string) int {
+	defer {
+		log << 'left \${n}'
+	}
+	a, b := pair(n) or {
+		log << 'failed \${n}'
+		return 0
+	}
+	return a + b.len
+}
+
+fn main() {
+	mut n := Names{}
+	mut lines := []string{}
+	wipe(mut n, 'a/b/c', mut lines) or { lines << 'bad' }
+	wipe(mut n, 'abc', mut lines) or { lines << err.msg() }
+	for s in lines {
+		println(s)
+	}
+	println(n.seen.join(','))
+	println('\${first(1)} \${first(3)} \${text(2)} \${text(3)}')
+	println('\${maybe(2) or { 'no' }} \${maybe(3) or { 'no' }}')
+	println(scan(9).join(' '))
+	println('\${assign(1)} \${assign(2)} \${assign(3)}')
+	println('\${nested(1)} \${nested(4)} \${nested(9)}')
+	mut log := []string{}
+	println('\${saved(1, mut log)} \${saved(5, mut log)} \${log.join(';')}')
+	n.split('q', ':') or {
+		lines << 'z'
+		println('\${err} \${lines.len}')
+		return
+	}
+	println('unreachable')
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == [
+			'3 3 a+b+c',
+			'could not list abc: no / in abc',
+			'a/b/c,abc',
+			'4 -1 p2 none',
+			'm4 no',
+			'skip zero t1:2:false:2:p1 t2:3:true:4:p2 t3:4:true:0:t3 stop',
+			'4p1 4p2? -1start!?',
+			'43 64 100',
+			'4 0 left 1;failed 5;left 5',
+			'no : in q 3',
+		]
+		helpers := "fn two(n int) !(int, string) { if n > 1 { return error('e') } return n, 's' } fn one(n int) !int { if n > 1 { return error('e') } return n }"
+		// The helpers and a valid block compile, so each rejection below comes from the statement.
+		for valid in ["a, b := two(n) or { 5, 'x' }\nprintln(a) println(b)",
+			'n, p = two(n) or { return }', 'two(n) or { return }', 'one(n) or { return }'] {
+			os.write_file(input, "${helpers} fn main() { mut n := 1 mut p := 'p'\n${valid}\nprintln(n) println(p) }")!
+			build(input, program)!
+		}
+		for invalid in [
+			'a, b := two(n) or { 5 }',
+			"a, b := two(n) or { 'x', 5 }",
+			"a, b := two(n) or { 5, 'x', 6 }",
+			'a, b := two(n) or { }',
+			'a, b := two(n) or { n++ }',
+			"a, b := two(n) or { a, 'x' }",
+			'a, b := one(n) or { return }',
+			'a, b, c := two(n) or { return }',
+			'a := two(n) or { return }',
+			'two(n) or { 5 }',
+			'p, n = two(n) or { return }',
+			"p, n = two(n) or { 'x', 5 }",
+		] {
+			os.write_file(input, "${helpers} fn main() { mut n := 1 mut p := 'p'\n${invalid}\nprintln(n) println(p) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
