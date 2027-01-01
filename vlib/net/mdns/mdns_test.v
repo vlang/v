@@ -179,3 +179,20 @@ fn test_txt_entries_ignores_empty_keys() ! {
 	assert 'flag' in entries && entries['flag'] == ''
 	assert 'c' in entries && entries['c'] == ''
 }
+
+fn test_txt_entries_first_value_wins_case_insensitively() ! {
+	record := Record{
+		rtype: rtype_txt
+		data:  '\x02=x\x08Path=/v1\x08path=/v2\x08PATH=/v3\x04flag\x08Flag=val\x05flag=\x04a=12\x03a=9\x04b=ok\x01b\x06empty=\x09EMPTY=val\x05Empty\x07Caf\xc3\xa9=1\x07caf\xc3\xa9=2\x07CAF\xc3\x89=3'.bytes()
+	}
+	entries := record.txt_entries()!
+	assert entries == {
+		'Path':        '/v1'
+		'flag':        ''
+		'a':           '12'
+		'b':           'ok'
+		'empty':       ''
+		'Caf\xc3\xa9': '1'
+		'CAF\xc3\x89': '3'
+	}
+}
