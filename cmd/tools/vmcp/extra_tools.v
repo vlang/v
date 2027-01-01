@@ -319,11 +319,19 @@ fn tool_affected(ws &Workspace, arguments string) string {
 }
 
 fn affected_changed_files(ws &Workspace, base string) ![]string {
-	root := os.exec(['git', '-C', ws.project_root, 'rev-parse', '--show-toplevel'])
-	if root.exit_code != 0 {
+	cdup := os.exec(['git', '-C', ws.project_root, 'rev-parse', '--show-cdup'])
+	if cdup.exit_code != 0 {
 		return error('`${ws.relative(ws.project_root)}` is not a git checkout: pass `path` explicitly')
 	}
-	repo_root := root.output.trim_right('\r\n')
+	// `--show-cdup` prints only `../` steps, or an empty line at the repository root.
+	// Unlike an absolute path, they cannot be confused with the Git warnings that
+	// `os.exec` merges into the output.
+	up := cdup.output.split_into_lines().filter(it != '' && it.replace('../', '') == '')
+	repo_root := if up.len > 0 {
+		os.real_path(os.join_path_single(ws.project_root, up[0]))
+	} else {
+		ws.project_root
+	}
 	// `status --porcelain` covers staged, unstaged and untracked files at once,
 	// which is what `diff --name-only` misses. A non-default base still goes
 	// through `diff`, which only sees tracked files.
@@ -376,7 +384,7 @@ fn affected_changed_files(ws &Workspace, base string) ![]string {
 			out << canon
 		}
 	}
-	return out.filter(is_inside(ws.project_root, it))
+	return out
 }
 
 // changed_path_from_status reads the path out of one `git status --porcelain`
