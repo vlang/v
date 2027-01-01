@@ -4,6 +4,7 @@ import json2 as json
 import net
 import net.http
 import os
+import sync.stdatomic
 import time
 
 pub const jsonrpc_version = '2.0'
@@ -1948,6 +1949,12 @@ struct HttpPostOutcome {
 	failure  ?IError
 }
 
+// HttpPostAbandoned carries the atomic flag a deadline sets to abandon a POST.
+struct HttpPostAbandoned {
+mut:
+	value u32
+}
+
 // post sends one POST and returns its response. With a timeout armed, the
 // client stops waiting at the deadline, whatever the server streams until
 // then: the POST runs on a thread of its own, which drops the connection at
@@ -1967,14 +1974,19 @@ fn (transport &HttpTransport) post(message string, header http.Header) !http.Res
 		) or { return transport.post_failure(err) }
 	}
 	outcome := chan HttpPostOutcome{cap: 1}
+	// A deadline sets this atomic flag instead of closing `outcome`: the spawned
+	// thread still pushes its outcome, and closing the channel would race with
+	// that push.
+	flag := &HttpPostAbandoned{}
+	abandoned := &flag.value
 	spawn post_until_abandoned(http.FetchConfig{
 		method:       .post
 		url:          transport.url
 		data:         message
 		header:       header
 		read_timeout: i64(transport.timeout)
-		on_progress:  fn [outcome] (_ &http.Request, _ []u8, _ u64) ! {
-			if outcome.closed {
+		on_progress:  fn [abandoned] (_ &http.Request, _ []u8, _ u64) ! {
+			if stdatomic.load_u32(abandoned) != 0 {
 				return error('mcp.http: the client stopped waiting')
 			}
 		}
@@ -1989,8 +2001,8 @@ fn (transport &HttpTransport) post(message string, header http.Header) !http.Res
 		transport.timeout {
 		}
 	}
-	// Closing the channel is what tells the thread to drop the connection.
-	outcome.close()
+	// Setting the flag is what tells the thread to drop the connection.
+	stdatomic.store_u32(abandoned, 1)
 	return TransportTimeoutError{}
 }
 

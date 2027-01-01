@@ -1148,13 +1148,16 @@ mut:
 	skill_uris            []string
 	skill_dirs            map[string]bool
 	skill_file_digests    map[string]string
-	http_server           &http.Server = unsafe { nil }
-	http_workers          int
-	tools                 map[string]RegisteredTool
-	tool_names            []string
-	resources             map[string]RegisteredResource
-	resource_uris         []string
-	resource_templates    map[string]ResourceTemplate
+	// http_server_mu protects http_server: serve_http publishes it from its own
+	// thread while wait_till_running and close read it from the caller's thread.
+	http_server_mu     &sync.Mutex  = sync.new_mutex()
+	http_server        &http.Server = unsafe { nil }
+	http_workers       int
+	tools              map[string]RegisteredTool
+	tool_names         []string
+	resources          map[string]RegisteredResource
+	resource_uris      []string
+	resource_templates map[string]ResourceTemplate
 	// resource_template_handlers serves URIs matched by a template instead of
 	// an enumerated resource.
 	resource_template_handlers map[string]ResourceTemplateHandler
@@ -1841,8 +1844,24 @@ pub fn (mut s Server) serve_http(addr string) ! {
 	}
 	// Listen streams stay open, so they must leave workers for the requests.
 	s.max_sse_listeners = if s.http_workers > 1 { s.http_workers / 2 } else { 1 }
-	s.http_server = http_server
+	s.set_http_server(http_server)
 	http_server.listen_and_serve()
+}
+
+// set_http_server publishes the HTTP server started by serve_http.
+fn (mut s Server) set_http_server(http_server &http.Server) {
+	s.http_server_mu.lock()
+	s.http_server = http_server
+	s.http_server_mu.unlock()
+}
+
+// get_http_server returns the HTTP server published by serve_http, if any.
+fn (s &Server) get_http_server() &http.Server {
+	s.http_server_mu.lock()
+	defer {
+		s.http_server_mu.unlock()
+	}
+	return s.http_server
 }
 
 // http_handler returns an `http.Handler` that serves MCP requests, so the
@@ -1862,26 +1881,28 @@ pub fn (mut s Server) http_handler() http.Handler {
 pub fn (mut s Server) close() {
 	s.cancel_all_tasks()
 	s.end_sse_listeners()
-	if !isnil(s.http_server) {
-		s.http_server.close()
+	mut http_server := s.get_http_server()
+	if !isnil(http_server) {
+		http_server.close()
 	}
 }
 
 // wait_till_running waits until the HTTP server transitions to the running state.
 pub fn (mut s Server) wait_till_running(params http.WaitTillRunningParams) !int {
 	mut retries := 0
-	for isnil(s.http_server) && retries < params.max_retries {
+	for isnil(s.get_http_server()) && retries < params.max_retries {
 		time.sleep(params.retry_period_ms * time.millisecond)
 		retries++
 	}
-	if isnil(s.http_server) {
+	mut http_server := s.get_http_server()
+	if isnil(http_server) {
 		return error('mcp.Server.wait_till_running: HTTP server is not running')
 	}
 	remaining_retries := if params.max_retries > retries { params.max_retries - retries } else { 0 }
 	if remaining_retries == 0 {
 		return error('mcp.Server.wait_till_running: HTTP server is not running')
 	}
-	retry_count := s.http_server.wait_till_running(
+	retry_count := http_server.wait_till_running(
 		max_retries:     remaining_retries
 		retry_period_ms: params.retry_period_ms
 	)!

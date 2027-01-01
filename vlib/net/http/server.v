@@ -144,6 +144,10 @@ fn (mut s Server) listen_and_serve_with_head_observer(head_observer fn (string))
 	s.addr = l.str()
 	s.listener_opened = true
 	s.listener.set_accept_timeout(s.accept_timeout)
+	// The accept loop uses its own snapshot of the listener: close and shutdown
+	// clear `s.listener.sock.handle` so the server can listen again, and that
+	// write must not race with the accept loop reading the same field.
+	mut listener := s.listener
 
 	// Create tcp connection channel
 	s.worker_ch = chan &net.TcpConn{cap: s.pool_channel_slots}
@@ -167,7 +171,7 @@ fn (mut s Server) listen_and_serve_with_head_observer(head_observer fn (string))
 		s.on_running(mut s)
 	}
 	for s.status() == .running {
-		mut conn := s.listener.accept_only() or {
+		mut conn := listener.accept_only() or {
 			if err.code() == net.err_timed_out_code {
 				// Skip network timeouts, they are normal
 				continue
