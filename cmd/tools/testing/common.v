@@ -1966,9 +1966,9 @@ fn least_free_memory(done chan bool) u64 {
 				return least
 			}
 			time.second {
-				free := u64(runtime.free_memory() or { continue })
-				if free < least {
-					least = free
+				free_now := u64(runtime.free_memory() or { continue })
+				if free_now < least {
+					least = free_now
 				}
 			}
 		}
