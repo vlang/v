@@ -731,6 +731,23 @@ fn prealloc_advise_hugepage(start voidptr, block_size int, main_thread bool) {
 	}
 }
 
+// prealloc_block_set_main_thread moves a block of a reused scope to the huge page
+// policy of the arena that the scope now belongs to. Storage from libc's
+// allocator is left alone: its pages outlive the block and hold other data.
+@[inline; unsafe]
+fn prealloc_block_set_main_thread(block &VMemoryBlock, main_thread bool) {
+	unsafe {
+		mut mb := block
+		if mb.main_thread == main_thread {
+			return
+		}
+		mb.main_thread = main_thread
+		if mb.mmap_allocated {
+			prealloc_advise_hugepage(mb.start, int(vmemory_block_size(mb)), main_thread)
+		}
+	}
+}
+
 @[unsafe]
 fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_block_size int, report_limit bool) &VMemoryBlock {
 	vmem_block_size := sizeof(VMemoryBlock)
@@ -1533,9 +1550,6 @@ pub fn prealloc_scope_reenter(scope_ptr voidptr, keep_bytes int) bool {
 				return false
 			}
 			parent := vmemory_block_current_or_new()
-			// A scope reentered from another arena, typically a worker thread's,
-			// takes that arena's huge page policy for the blocks it keeps.
-			reenter_main_thread := parent.main_thread
 			// Pointers from the previous batch are invalid after rewind, so any
 			// registered callbacks would reference dead values.
 			prealloc_scope_clear_cleanup(scope)
@@ -1553,10 +1567,7 @@ pub fn prealloc_scope_reenter(scope_ptr voidptr, keep_bytes int) bool {
 				// Rewound storage may be dirty, so calloc must zero it again.
 				mb.zero_until = mb.start
 				mb.floor = mb.start
-				if mb.main_thread != reenter_main_thread {
-					mb.main_thread = reenter_main_thread
-					prealloc_advise_hugepage(mb.start, size, reenter_main_thread)
-				}
+				prealloc_block_set_main_thread(mb, parent.main_thread)
 				kept += size
 				last_kept = mb
 				mb = mb.next
@@ -1602,13 +1613,9 @@ fn prealloc_scope_rejoin(scope_ptr voidptr) bool {
 				return false
 			}
 			parent := vmemory_block_current_or_new()
-			rejoin_main_thread := parent.main_thread
 			mut mb := scope.first
 			for mb != 0 && mb.is_scope && mb.scope == scope {
-				if mb.main_thread != rejoin_main_thread {
-					mb.main_thread = rejoin_main_thread
-					prealloc_advise_hugepage(mb.start, int(vmemory_block_size(mb)), rejoin_main_thread)
-				}
+				prealloc_block_set_main_thread(mb, parent.main_thread)
 				mb = mb.next
 			}
 			scope.previous = parent

@@ -44,8 +44,13 @@ fn hugepage_parse_hex(value string) u64 {
 }
 
 // hugepage_vmflags returns the VmFlags of the mapping that contains `addr`, or
-// an empty string when /proc/self/smaps is unavailable or has no match.
+// an empty string when the kernel has no transparent huge page support, or when
+// /proc/self/smaps is unavailable or has no match.
 fn hugepage_vmflags(addr u64) string {
+	if !os.exists('/sys/kernel/mm/transparent_hugepage/enabled') {
+		// madvise rejects both hints on such kernels, so the flags never appear.
+		return ''
+	}
 	smaps := os.read_file('/proc/self/smaps') or { return '' }
 	lines := smaps.split_into_lines()
 	mut matched := false
@@ -153,6 +158,49 @@ fn test_prealloc_hugepage_hint_follows_scope_reenter() {
 			assert worker_flags.contains(' nh')
 		}
 		// The worker left the scope behind; free it from the main thread.
+		unsafe { prealloc_scope_free_after(scope) }
+	}
+}
+
+fn hugepage_rejoin_worker_probe(p &HugepageReenterProbe) {
+	if unsafe { prealloc_scope_rejoin(p.scope) } {
+		start := u64(unsafe { g_memory_block.start })
+		unsafe { prealloc_scope_leave(p.scope) }
+		p.start <- start
+	} else {
+		p.start <- 0
+	}
+	_ = <-p.done
+}
+
+fn test_prealloc_hugepage_hint_follows_scope_rejoin() {
+	$if prealloc && linux && !freestanding && !vinix {
+		scope := unsafe { prealloc_scope_begin() }
+		payload := []u8{len: 4 * 1024 * 1024, init: 3}
+		main_start := u64(unsafe { g_memory_block.start })
+		unsafe { prealloc_scope_leave(scope) }
+		main_flags := hugepage_vmflags(main_start)
+		if main_flags != '' {
+			assert main_flags.contains(' hg')
+			mut probe := &HugepageReenterProbe{
+				scope: scope
+				start: chan u64{cap: 1}
+				done:  chan bool{cap: 1}
+			}
+			worker := spawn hugepage_rejoin_worker_probe(probe)
+			worker_start := <-probe.start
+			worker_flags := hugepage_vmflags(worker_start)
+			probe.done <- true
+			worker.wait()
+			// Rejoining keeps the scope's blocks and their contents.
+			assert worker_start == main_start
+			assert payload[0] == 3 && payload.last() == 3
+			assert worker_flags.contains(' nh')
+			// Back on the main thread, the same block requests huge pages again.
+			assert unsafe { prealloc_scope_rejoin(scope) }
+			unsafe { prealloc_scope_leave(scope) }
+			assert hugepage_vmflags(main_start).contains(' hg')
+		}
 		unsafe { prealloc_scope_free_after(scope) }
 	}
 }
