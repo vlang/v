@@ -103,22 +103,110 @@ echo "data companion" > "$stem.data"
 	}
 }
 
+// set_test_env sets the variable `name` for the child processes of a test and returns
+// a function that restores it.
+fn set_test_env(name string, value string) fn () {
+	previous := os.getenv_opt(name)
+	os.setenv(name, value, true)
+	return fn [name, previous] () {
+		if old := previous {
+			os.setenv(name, old, true)
+		} else {
+			os.unsetenv(name)
+		}
+	}
+}
+
 fn test_emscripten_missing_emcc_suggests_native_wasm() ! {
 	root := os.join_path(os.vtmp_dir(), 'emscripten_missing_emcc_${os.getpid()}')
-	os.mkdir_all(root)!
+	bin := os.join_path(root, 'bin')
+	os.mkdir_all(bin)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'fn main() { println(1) }\n')!
-	// `emcc` is intentionally not on PATH in the test environment; the driver
-	// must report actionable guidance before trying to invoke it.
-	linked := os.exec([@VEXE, '-gc', 'none', '-os', 'wasm32_emscripten', '-cc', 'emcc', '-o',
-		os.join_path(root, 'app.html'), source])
-	assert linked.exit_code != 0
-	assert linked.output.contains('Install the Emscripten SDK'), linked.output
-	assert linked.output.contains('v -b wasm'), linked.output
-	c_only := os.exec([@VEXE, '-gc', 'none', '-os', 'wasm32_emscripten', '-cc', 'emcc', '-o',
-		os.join_path(root, 'app.c'), source])
-	assert c_only.exit_code == 0, c_only.output
+	broken := os.join_path(root, 'broken.v')
+	os.write_file(broken, 'fn main() { println(missing_name) }\n')!
+	html := os.join_path(root, 'app.html')
+	c_file := os.join_path(root, 'app.c')
+	project := os.join_path(root, 'project')
+	missing := os.join_path(root, 'missing', 'emcc')
+	// The host may have an Emscripten SDK, and VFLAGS may name another compiler. V itself
+	// needs no other program before the C compiler, so an empty directory is enough.
+	restore_path := set_test_env('PATH', bin)
+	defer { restore_path() }
+	restore_vflags := set_test_env('VFLAGS', '')
+	defer { restore_vflags() }
+	base := [@VEXE, '-gc', 'none', '-os', 'wasm32_emscripten']
+	for args in [
+		['-cc', 'emcc', '-o', html, source],
+		['-cc', 'em++', '-o', html, source],
+		['-cc', missing, '-o', html, source],
+		['-cc', 'emcc', '-shared', '-o', html, source],
+		['-cc', 'emcc', '-o', os.join_path(root, 'app.o'), source],
+		['-cc', 'emcc', 'run', source],
+		// V selects emcc itself for this target.
+		['-o', html, source],
+		['run', source],
+	] {
+		mut command := base.clone()
+		command << args
+		result := os.exec(command)
+		assert result.exit_code == 1, '${args}: ${result.output}'
+		compiler := if args[0] == '-cc' { args[1] } else { 'emcc' }
+		assert result.output.contains('C compiler `${compiler}` was not found'), '${args}: ${result.output}'
+		assert result.output.contains('Install the Emscripten SDK'), '${args}: ${result.output}'
+		assert result.output.contains('v -b wasm'), '${args}: ${result.output}'
+		assert !os.exists(html), args.str()
+	}
+	// These never run a C compiler.
+	for args in [
+		['-check', source],
+		['-check-syntax', source],
+		['-print-v-files', source],
+		['-print-watched-files', source],
+		['-o', c_file, source],
+		['-o', '-', source],
+		['-generate-c-project', project, source],
+	] {
+		for cc in [[]string{}, ['-cc', 'emcc']] {
+			mut command := base.clone()
+			command << cc
+			command << args
+			result := os.exec(command)
+			assert result.exit_code == 0, '${cc} ${args}: ${result.output}'
+			assert !result.output.contains('Install the Emscripten SDK'), '${cc} ${args}'
+		}
+	}
+	assert os.is_file(c_file)
+	assert os.is_dir(project)
+	// An error in the program is reported first, as with any other C compiler.
+	mut command := base.clone()
+	command << ['-o', html, broken]
+	result := os.exec(command)
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('missing_name'), result.output
+	assert !result.output.contains('Install the Emscripten SDK'), result.output
+}
+
+fn test_require_emscripten_compiler_is_limited_to_its_own_drivers() ! {
+	root := os.join_path(os.vtmp_dir(), 'emscripten_require_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	restore_path := set_test_env('PATH', root)
+	defer { restore_path() }
+	for cc in ['clang', 'ccache emcc', 'emcc.py', os.join_path(root, 'clang')] {
+		v_require_emscripten_compiler('wasm32_emscripten', cc)!
+	}
+	v_require_emscripten_compiler('linux', 'emcc')!
+	mut failed := false
+	v_require_emscripten_compiler('wasm32_emscripten', 'emcc') or { failed = true }
+	assert failed
+	// An installed SDK passes, by name and by path.
+	installed := os.join_path(root, $if windows { 'emcc.bat' } $else { 'emcc' })
+	os.write_file(installed, '')!
+	os.chmod(installed, 0o755)!
+	v_require_emscripten_compiler('wasm32_emscripten', 'emcc')!
+	v_require_emscripten_compiler('wasm32_emscripten', installed)!
 }
 
 fn test_late_directory_collision_preserves_previous_wasm() ! {

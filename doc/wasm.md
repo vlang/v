@@ -236,13 +236,14 @@ callbacks, missing imports, memory growth, and allocations shared with V code.
 
 The native backend above emits a standalone `.wasm` module and never invokes Emscripten.
 If you instead need Emscripten's JavaScript shell or HTML page, target `wasm32_emscripten`
-explicitly and compile the generated C with `emcc` from an activated
-[Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html) on your `PATH`:
+explicitly. V then compiles the generated C with `emcc` from an activated
+[Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html) on your `PATH`;
+`-cc emcc` is the default for this target, and `-cc` can name another path to it:
 
 ```sh
-./v -os wasm32_emscripten -cc emcc -o hello.html examples/hello_world.v
+./v -os wasm32_emscripten -o hello.html examples/hello_world.v
 ```
 
-Without `emcc` on `PATH`, that combination fails with a message pointing back here.
-Emitting only C (`-o hello.c`) never invokes a C compiler, so it works without Emscripten
-installed.
+Without `emcc`, such a build fails with a message about installing the SDK. Checking a program
+(`-check`) and emitting only C (`-o hello.c`) run no C compiler, so they work without
+Emscripten installed.
