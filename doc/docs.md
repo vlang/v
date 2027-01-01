@@ -14660,6 +14660,11 @@ For `[live] incompatible program layout or imports, restart required`, stop the 
 **rerun the build command** and launch the new executable. Check for changes in other
 watched files too. Launching the old executable again preserves its old layout.
 
+The watcher reports `[live] compiler ready` only after it confirms that the resident
+compiler parsed the same source snapshot as the executable. If you see
+`[live] compiler sources differ from executable`, check for files added or edited
+since the build. Rebuild and restart to restore incremental compilation.
+
 To include the ARM64 backend in an optimized compiler, run
 `./v -prod -cc clang -compile-backend arm64 -o vprod cmd/v` from the V source tree.
 Use that same `vprod` executable to build the game with `-b arm64 -live`.

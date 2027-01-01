@@ -1577,6 +1577,7 @@ pub mut:
 	explicit_warns_are_errors     bool
 	notes_are_errors              bool
 	is_prod                       bool
+	arm64_live                    bool
 	cross_target_prefs            &pref.Preferences = unsafe { nil }
 	// orm_schema is the database snapshot behind `-orm-schema`, when it is given.
 	orm_schema                ?orm_schema.Schema
@@ -2110,6 +2111,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		explicit_warns_are_errors:             tc.explicit_warns_are_errors
 		notes_are_errors:                      tc.notes_are_errors
 		is_prod:                               tc.is_prod
+		arm64_live:                            tc.arm64_live
 		suppress_dump_output:                  tc.suppress_dump_output
 		diagnostic_files:                      tc.diagnostic_files
 		shadow_diagnostic_root:                tc.shadow_diagnostic_root

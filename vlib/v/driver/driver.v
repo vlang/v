@@ -18100,6 +18100,7 @@ pub fn run(args []string) {
 			}
 		}
 
+		pre_tc.arm64_live = arm64_live && !is_prod
 		// Checking is complete: from here on, resolve_type may serve unmodified
 		// source nodes straight from the checker's dense per-node cache
 		// (transform invalidates every id it rewrites).
