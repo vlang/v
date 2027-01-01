@@ -2857,6 +2857,84 @@ fn main() {
 	}
 }
 
+fn test_metal_byte_tests() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_chars_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'chars.v')
+		program := os.join_path(dir, 'chars')
+		os.write_file(input, "module main
+
+fn bits(a bool, b bool, c bool, d bool) string {
+	mut s := ''
+	for v in [a, b, c, d] {
+		s += if v { '1' } else { '0' }
+	}
+	return s
+}
+
+fn is_hash(text string) bool {
+	if text.len < 8 {
+		return false
+	}
+	for character in text[..8] {
+		if !character.is_hex_digit() {
+			return false
+		}
+	}
+	return true
+}
+
+fn words(text string) int {
+	mut count := 0
+	mut inside := false
+	for i := 0; i < text.len; i++ {
+		if text[i].is_space() {
+			inside = false
+		} else if !inside {
+			inside = true
+			count++
+		}
+	}
+	return count
+}
+
+fn main() {
+	for i in 0 .. 256 {
+		c := u8(i)
+		println(bits(c.is_space(), c.is_digit(), c.is_hex_digit(), c.is_oct_digit()) +
+			bits(c.is_bin_digit(), c.is_letter(), c.is_alnum(), c.is_capital()))
+	}
+	println(is_hash('0123abCD-rest'))
+	println(is_hash('0123abCG'))
+	println(is_hash('0123'))
+	println(words(' one two\\t\\nthree '))
+	name := 'x_1'
+	println(name[0].is_letter() && (name[1].is_alnum() || name[1] == `_`) && !name[2].is_letter())
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		lines := run.output.trim_space().split_into_lines()
+		assert lines.len == 261
+		for i in 0 .. 256 {
+			c := u8(i)
+			tests := [c.is_space(), c.is_digit(), c.is_hex_digit(), c.is_oct_digit(), c.is_bin_digit(),
+				c.is_letter(), c.is_alnum(), c.is_capital()]
+			assert lines[i] == tests.map(if it { '1' } else { '0' }).join(''), 'byte ${i}'
+		}
+		assert lines[256..] == ['true', 'false', 'false', '3', 'true']
+		for invalid in ["'a'.is_letter()", "'a'[0].is_letter(1)", '5.is_space()', "'a'[0].is_vowel()",
+			"'a'[0].is_alnum"] {
+			os.write_file(input, 'fn main() { println(${invalid}) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')

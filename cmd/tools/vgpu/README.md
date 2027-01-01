@@ -239,9 +239,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
   On a `[]u8` array, `.hex()` produces two lowercase hexadecimal digits per byte, including
   `00` for a zero byte.
-  Use `.trim_space()` to remove surrounding ASCII whitespace and `byte_value.is_digit()` to
-  check for an ASCII digit. For strings, `.contains(part)` checks for a substring and
-  `.index(part)` returns its first byte offset as `?int`. An empty substring matches at zero.
+  Use `.trim_space()` to remove surrounding ASCII whitespace. Test a `u8` with `.is_space()`,
+  `.is_letter()`, `.is_alnum()`, `.is_capital()`, `.is_digit()`, `.is_hex_digit()`,
+  `.is_oct_digit()` or `.is_bin_digit()`. For strings, `.contains(part)` checks for a substring
+  and `.index(part)` returns its first byte offset as `?int`. An empty substring matches at zero.
   Use `.all_before()`, `.all_after()` or `.all_after_first()` for the first occurrence of a
   string delimiter, and `.all_before_last()` or `.all_after_last()` for the last occurrence.
   An empty or absent delimiter leaves the input unchanged.
