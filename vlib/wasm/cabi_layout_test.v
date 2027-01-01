@@ -13,6 +13,8 @@ fn test_cabi_primitive_layouts() {
 	assert szf == 4 && alf == 4
 	szb, alb := cabi_primitive_size_align('bool')
 	assert szb == 1 && alb == 1
+	sze, ale := cabi_primitive_size_align('error-context')
+	assert sze == 4 && ale == 4
 	bad, bada := cabi_primitive_size_align('string')
 	assert bad == -1 && bada == -1
 }
@@ -24,19 +26,33 @@ fn test_cabi_string_and_list_layouts() {
 	assert lsz == 8 && lal == 4
 }
 
-fn test_cabi_enum_and_flags_layouts() {
+fn test_cabi_enum_layouts() {
 	esz, eal := cabi_enum_layout(3)
 	assert esz == 1 && eal == 1
 	esz2, _ := cabi_enum_layout(300)
 	assert esz2 == 2
 	esz3, _ := cabi_enum_layout(70000)
 	assert esz3 == 4
-	fsz, fal := cabi_flags_layout(3)
-	assert fsz == 1 && fal == 1
-	fsz2, _ := cabi_flags_layout(9)
-	assert fsz2 == 2
-	fsz3, _ := cabi_flags_layout(17)
-	assert fsz3 == 4
+}
+
+fn test_cabi_flags_layout_boundaries() {
+	// label count -> size and align; only 1 to 32 labels are valid.
+	expected := {
+		-1: -1
+		0:  -1
+		1:  1
+		8:  1
+		9:  2
+		16: 2
+		17: 4
+		32: 4
+		33: -1
+	}
+	for nflags, want in expected {
+		size, align := cabi_flags_layout(nflags)
+		assert size == want, 'size of ${nflags} flags'
+		assert align == want, 'align of ${nflags} flags'
+	}
 }
 
 fn test_cabi_record_layout_flat() {

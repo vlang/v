@@ -4,11 +4,12 @@ module wasm
 // (size, align) in bytes, following the Component Model Canonical ABI
 // element-size table. Returns (-1, -1) for non-primitive names
 // ('string' is not a primitive here; use cabi_string_layout).
+// 'error-context' is a handle, stored like a u32.
 pub fn cabi_primitive_size_align(prim string) (int, int) {
 	match prim {
 		'bool', 'u8', 's8' { return 1, 1 }
 		'u16', 's16' { return 2, 2 }
-		'u32', 's32', 'char', 'f32' { return 4, 4 }
+		'u32', 's32', 'char', 'f32', 'error-context' { return 4, 4 }
 		'u64', 's64', 'f64' { return 8, 8 }
 		else { return -1, -1 }
 	}
@@ -30,7 +31,7 @@ pub fn cabi_string_layout() (int, int) {
 
 // cabi_list_layout is the canonical list layout: (ptr, len), 8 bytes,
 // align 4, regardless of element type. Element bytes live in linear memory
-// allocated via cabi_realloc; the pair itself travels inline.
+// allocated with the `realloc` canonical option; the pair itself travels inline.
 pub fn cabi_list_layout() (int, int) {
 	return 8, 4
 }
@@ -52,14 +53,15 @@ pub fn cabi_enum_layout(ncases int) (int, int) {
 	return cabi_discriminant_size_align(ncases)
 }
 
-// cabi_flags_layout sizes a WIT flags set with nflags bits: the bitfield is
-// rounded up to a whole number of bytes, then to 1, 2, or 4 (align equals
-// size). A zero-flag set still occupies one byte.
+// cabi_flags_layout sizes a WIT flags set with nflags labels as a bitfield of
+// 1, 2, or 4 bytes (align equals size). The Canonical ABI only allows 1 to 32
+// labels; returns (-1, -1) for any other count.
 pub fn cabi_flags_layout(nflags int) (int, int) {
-	nbytes := if nflags <= 0 { 1 } else { (nflags + 7) / 8 }
-	if nbytes <= 1 {
+	if nflags < 1 || nflags > 32 {
+		return -1, -1
+	} else if nflags <= 8 {
 		return 1, 1
-	} else if nbytes == 2 {
+	} else if nflags <= 16 {
 		return 2, 2
 	}
 	return 4, 4
