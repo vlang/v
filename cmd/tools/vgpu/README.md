@@ -660,6 +660,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   The Darwin constants `C.memory_order_relaxed`, `C.memory_order_acquire` and
   `C.memory_order_release` are available as `i32` values.
   Linking requires the objects and archives to exist. The compiler does not build C sources.
+- A comparison can mix an `int` with a `u32` or a narrower integer, as in
+  `u32(information.st_uid) != os.getuid()`. A negative literal cannot be compared with an
+  unsigned value. Masking an unsigned 8-bit or 16-bit value with a C constant gives an `int`.
 - Explicit `fn C.name(...)` declarations accept named or unnamed parameters.
   C calls support up to 16 arguments including an optional `...int` or `...voidptr` tail.
   Darwin arm64 passes the first eight fixed arguments in registers. Additional fixed arguments
@@ -724,6 +727,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `C.mach_timebase_info_data_t`. Their V declarations must match the field names, order and
   widths in `vlib/time`. Named initializers zero omitted fields. V functions can pass and return
   these records and `C.timespec` by value. C functions take pointers to the records.
+  `C.stat{}` works the same way with the field names in `vlib/os`, for `C.stat`, `C.lstat` and
+  `C.fstat`. Its fields are read-only.
   Use `&local` for a borrowed record and `voidptr(&seconds)` for the `i64` input to
   `C.gmtime_r` or `C.localtime_r`. The target defines `C.CLOCK_REALTIME` and
   `C.CLOCK_MONOTONIC`. A constant can call a zero-argument C function at startup.
