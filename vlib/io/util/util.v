@@ -61,7 +61,7 @@ pub fn temp_dir(tdo TempDirOptions) !string {
 	prefix, suffix := prefix_and_suffix(tdo.pattern) or { return error(@FN + ' ${err.msg()}') }
 	for retry := 0; retry < retries; retry++ {
 		path := os.join_path(d, prefix + random_number() + suffix)
-		os.mkdir_all(path) or { continue }
+		os.mkdir(path, mode: 0o700) or { continue }
 		if os.is_dir(path) && os.exists(path) {
 			os.ensure_folder_is_writable(path) or { return error_for_temporary_folder(@FN, d) }
 			return path
