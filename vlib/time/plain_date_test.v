@@ -58,6 +58,54 @@ fn test_plain_date_until_balances_months_from_leap_day() ! {
 	assert start.add(longer)! == after
 }
 
+fn test_plain_date_until_honors_largest() ! {
+	start := parse_plain_date('2023-01-01')!
+	end := parse_plain_date('2024-03-01')!
+	for unit, expected in {
+		DateUnit.year:  CalendarDuration{
+			years:  1
+			months: 2
+		}
+		DateUnit.month: CalendarDuration{
+			months: 14
+		}
+		DateUnit.week:  CalendarDuration{
+			weeks: 60
+			days:  5
+		}
+		DateUnit.day:   CalendarDuration{
+			days: 425
+		}
+	} {
+		assert start.until(end, unit)! == expected
+		assert end.until(start, unit)! == expected.negated()
+		assert start.add(expected)! == end
+	}
+	from := parse_plain_date('2023-01-01')!.to_plain_year_month()!
+	to := parse_plain_date('2024-03-01')!.to_plain_year_month()!
+	assert from.until(to, .year)! == CalendarDuration{
+		years:  1
+		months: 2
+	}
+	assert from.until(to, .month)! == CalendarDuration{
+		months: 14
+	}
+}
+
+fn test_plain_date_time_until_with_an_incomplete_last_day() ! {
+	start := parse_plain_date_time('2023-01-15T12:00:00')!
+	end := parse_plain_date_time('2023-02-15T06:00:00')!
+	for unit in [DateUnit.year, .month] {
+		diff := start.until(end, unit)!
+		assert diff == CalendarDuration{
+			days:  30
+			hours: 18
+		}
+		assert start.add(diff)! == end
+		assert end.until(start, unit)! == diff.negated()
+	}
+}
+
 fn test_plain_time_parse_and_format() {
 	t := plain_time(12, 34, 56, 789_000_000)!
 	assert t.hour() == 12

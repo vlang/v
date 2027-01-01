@@ -235,6 +235,13 @@ pub fn (d PlainDate) until(other PlainDate, largest DateUnit) !CalendarDuration 
 			days: other.iso_days - d.iso_days
 		}
 	}
+	if largest == .week {
+		total := other.iso_days - d.iso_days
+		return CalendarDuration{
+			weeks: total / 7
+			days:  total % 7
+		}
+	}
 	sign := if other.iso_days >= d.iso_days { i64(1) } else { i64(-1) }
 	start := if sign > 0 { d } else { other }
 	end := if sign > 0 { other } else { d }
@@ -243,7 +250,7 @@ pub fn (d PlainDate) until(other PlainDate, largest DateUnit) !CalendarDuration 
 	}
 	sf := start.fields()!
 	ef := end.fields()!
-	mut years := i64(ef.year - sf.year)
+	mut years := if largest == .year { i64(ef.year - sf.year) } else { i64(0) }
 	if years < 0 {
 		years = 0
 	}
