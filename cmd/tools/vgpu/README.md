@@ -174,9 +174,11 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `${format(name, n)}` can pass up to 16 arguments by value, including the receiver for a
   method. Chain fields and non-mutating struct methods as in `${time.now().unix()}` and
   `${item.stamp.label('id=', suffix)}`.
-  Arguments can be locals, parameters, string literals or same-module string constants
-  defined by a single literal. Each argument must match its declared type. Optional and
-  fallible calls are unsupported. Use `.hex()` on a byte array or a call that returns one,
+  Arguments can be locals, parameters, their struct fields, string literals or same-module
+  string constants defined by a single literal. Each argument must match its declared type.
+  A variadic function takes any number of trailing arguments, as in
+  `${join_path(locks.root, name, 'lock')}`, but not a spread array. Optional and fallible
+  calls are unsupported. Use `.hex()` on a byte array or a call that returns one,
   as in `${data.hex()}` or `${encode(text).hex()}`.
   A `[]string` local, constant or field can use `.join()` with a string argument, as in
   `${backends.join(', ')}` or `${args.join(separator)}`.
