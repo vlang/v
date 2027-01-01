@@ -635,8 +635,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			if (left_index >= 0 && left_index <= bi) || (right_index >= 0 && right_index <= bi) {
 				has_back_edge = true
 			}
-		}
-		if !g.regalloc_flow_is_modeled(blk_id) {
+		} else if !g.regalloc_flow_is_modeled(blk_id) {
 			has_unmodeled_flow = true
 		}
 	}
@@ -653,9 +652,10 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		}
 	}
 	// Uses inside loops run repeatedly, so they weigh more. All uses weigh the
-	// same if the terminators hide edges. Nothing below changes the
-	// predecessor table.
+	// same if the terminators hide edges, or if too few values compete for
+	// registers to evict one. Nothing below changes the predecessor table.
 	has_loop_weights := has_back_edge && !has_unmodeled_flow
+		&& g.ra_list.len + func.params.len > last_float_reg - first_float_reg + 1
 	if has_loop_weights {
 		g.regalloc_build_predecessors(func)
 		g.regalloc_weight_loops(func.blocks.len)
@@ -1437,6 +1437,7 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			g.ra_list[index].loop_cost += loop_weight
 		}
 		if g.ra_list[index].folded_home == lookup_key_home { continue }
+		start := g.ra_list[index].start
 		address_use := (instr.op == .load && i == 0) || (instr.op == .store && i == 1
 			&& instr.operands[0] != operand_id)
 		if address_use && !incoming_live { g.ra_list[index].after_clobber = true }
@@ -1444,7 +1445,7 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			&& (!address_use || !g.can_fold_address(operand, instr)) {
 			g.ra_list[index].folded_home = 0
 		}
-		if g.ra_list[index].folded_home !in [folded_copy_home, return_buffer_home] && g.ra_list[index].start == pos - 1
+		if g.ra_list[index].folded_home !in [folded_copy_home, return_buffer_home] && start == pos - 1
 			&& instr.op in [.br, .ret, .load, .store, .get_element_ptr, .bitcast, .trunc, .zext,
 				.sext, .add, .sub, .and_, .or_, .xor, .eq, .ne, .lt, .gt, .le, .ge, .ult, .ugt,
 				.ule, .uge, .assign] {
@@ -1466,20 +1467,20 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			if g.can_fold_address(operand, instr) {
 				g.ra_list[index].folded_home = folded_address_home
 			}
-		} else if i == 0 && instr.op in [.eq, .ne] && g.ra_list[index].start == pos - 1
+		} else if i == 0 && instr.op in [.eq, .ne] && start == pos - 1
 			&& g.is_zero_const(instr.operands[1]) {
 			value := g.m.values[operand]
 			if value.kind == .instruction && g.can_test_mask(g.m.instrs[value.index]) {
 				g.ra_list[index].folded_home = flags_home_base + int(cond_ne)
 			}
-		} else if instr.op in [.zext, .sext] && g.ra_list[index].start == pos - 1 {
+		} else if instr.op in [.zext, .sext] && start == pos - 1 {
 			src := g.m.values[operand]
 			if src.kind == .instruction && g.m.instrs[src.index].op == .load
 				&& g.narrow_int_width(src.typ) != 0
 				&& g.m.instrs[src.index].operands.len == 1 {
 				g.ra_list[index].folded_home = extended_load_home
 			}
-		} else if instr.op in [.add, .sub, .and_, .or_, .xor] && g.ra_list[index].start == pos - 1
+		} else if instr.op in [.add, .sub, .and_, .or_, .xor] && start == pos - 1
 			&& instr.operands[0] != instr.operands[1] && (i == 1 || instr.op != .sub)
 			&& !g.is_float_type(instr.typ) {
 			// Narrow results must wrap before a wider operation reads them.
