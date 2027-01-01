@@ -103,6 +103,24 @@ echo "data companion" > "$stem.data"
 	}
 }
 
+fn test_emscripten_missing_emcc_suggests_native_wasm() ! {
+	root := os.join_path(os.vtmp_dir(), 'emscripten_missing_emcc_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'fn main() { println(1) }\n')!
+	// `emcc` is intentionally not on PATH in the test environment; the driver
+	// must report actionable guidance before trying to invoke it.
+	linked := os.exec([@VEXE, '-gc', 'none', '-os', 'wasm32_emscripten', '-cc', 'emcc', '-o',
+		os.join_path(root, 'app.html'), source])
+	assert linked.exit_code != 0
+	assert linked.output.contains('Install the Emscripten SDK'), linked.output
+	assert linked.output.contains('v -b wasm'), linked.output
+	c_only := os.exec([@VEXE, '-gc', 'none', '-os', 'wasm32_emscripten', '-cc', 'emcc', '-o',
+		os.join_path(root, 'app.c'), source])
+	assert c_only.exit_code == 0, c_only.output
+}
+
 fn test_late_directory_collision_preserves_previous_wasm() ! {
 	root := os.join_path(os.vtmp_dir(), 'emscripten_previous_${os.getpid()}')
 	stage := os.join_path(root, 'build')
