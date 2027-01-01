@@ -14827,7 +14827,7 @@ fn (mut g FlatGen) gen_expr_as_string(id flat.NodeId) {
 	if g.gen_map_str_expr(id, typ) {
 		return
 	}
-	if typ is types.Pointer && typ.base_type is types.String {
+	if typ is types.Pointer && unalias_type(typ.base_type) is types.String {
 		if g.gen_current_mut_param_value_read(id, typ.base_type) {
 			return
 		}
@@ -14840,6 +14840,42 @@ fn (mut g FlatGen) gen_expr_as_string(id flat.NodeId) {
 		return
 	}
 	g.gen_expr(id)
+}
+
+// is_string_infix_operand reports whether an infix operand is a string value,
+// including a `mut` parameter whose type or alias target is string.
+fn (g &FlatGen) is_string_infix_operand(id flat.NodeId, typ types.Type) bool {
+	if unalias_type(typ) is types.String {
+		return true
+	}
+	if base := g.mut_param_scalar_value_base(id) {
+		return unalias_type(base) is types.String
+	}
+	return false
+}
+
+// mut_param_scalar_value_base returns the scalar value type of a `mut` parameter
+// stored as one C pointer (`mut a Name` for `type Name = string` is `string* a`,
+// a generic `mut a T` specialized to `int` is `i64* a`), or none for aggregate
+// and pointer values whose pointer is the value itself.
+fn (g &FlatGen) mut_param_scalar_value_base(id flat.NodeId) ?types.Type {
+	if int(id) < 0 || int(id) >= g.a.nodes.len {
+		return none
+	}
+	node := g.a.nodes[int(id)]
+	if node.kind != .ident || !g.current_param_is_mut(node.value) {
+		return none
+	}
+	param_type := g.current_param_type(node.value) or { return none }
+	if param_type !is types.Pointer {
+		return none
+	}
+	base := unalias_type(param_type.base_type)
+	if base is types.String || base is types.Primitive || base is types.Rune
+		|| base is types.Char || base is types.Enum {
+		return *param_type.base_type
+	}
+	return none
 }
 
 fn (mut g FlatGen) gen_map_str_expr(id flat.NodeId, typ types.Type) bool {
@@ -15292,6 +15328,9 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
 		}
 	}
 	actual := g.expected_expr_actual_type(id, node, has_known_actual, known_actual)
+	if g.gen_current_mut_param_value_read(id, semantic_expected) {
+		return
+	}
 	if expected is types.String && actual is types.Pointer && g.pointer_stringifies_as_address(actual.base_type) && !g.type_names_match(actual.base_type, expected) {
 		g.write('ptr_str(')
 		g.gen_expr(id)
@@ -16414,6 +16453,12 @@ fn (mut g FlatGen) gen_expr_with_possible_enum_type(id flat.NodeId, expected typ
 		|| (is_f32_primitive(unalias_type(expected)) && g.is_untyped_float_literal_expr(id)) {
 		g.gen_expr_with_expected_type(id, expected)
 		return
+	}
+	if base := g.mut_param_scalar_value_base(id) {
+		// Operands of a scalar-backed `mut` parameter read through its pointer.
+		if g.gen_current_mut_param_value_read(id, base) {
+			return
+		}
 	}
 	g.gen_expr(id)
 }
@@ -19276,7 +19321,8 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 				g.expected_enum = old_expected_enum
 				return
 			}
-			if lhs_type is types.String || rhs_type is types.String {
+			if g.is_string_infix_operand(lhs_id, lhs_type)
+				|| g.is_string_infix_operand(rhs_id, rhs_type) {
 				if g.gen_string_infix_fallback(node, lhs_id, rhs_id) {
 					g.expected_enum = old_expected_enum
 					return
