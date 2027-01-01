@@ -5,9 +5,6 @@ import veb
 @['/auth/login'; post]
 pub fn (mut app App) controller_auth(mut ctx Context) veb.Result {
 	input := ctx.bind[AuthRequestDto]() or { return ctx.request_error(err.msg()) }
-	token := app.service_auth(input.username, input.password) or {
-		ctx.res.set_status(.unauthorized)
-		return ctx.text(err.msg())
-	}
+	token := app.service_auth(input.username, input.password) or { return ctx.fail(err) }
 	return ctx.json(token)
 }

@@ -1,6 +1,5 @@
 module main
 
-import strconv
 import time
 import veb.auth
 import x.crypto.jwt
@@ -13,9 +12,7 @@ const dummy_password_hash = 'pbkdf2-sha256$v1$600000$766c616e672d64756d6d792d706
 struct UserClaims {
 	jwt.StandardClaims
 pub mut:
-	name        string
-	roles       string
-	permissions string
+	name string
 }
 
 fn (ctx &Context) bearer_token() string {
@@ -30,7 +27,7 @@ fn (mut app App) make_token(user User) !string {
 	now := time.now().unix()
 	claims := UserClaims{
 		StandardClaims: jwt.StandardClaims{
-			sub: user.id.str()
+			sub: user.subject
 			iss: jwt_issuer
 			iat: now
 			exp: now + jwt_ttl_seconds
@@ -50,17 +47,23 @@ fn (mut app App) verify_token(token string) !UserClaims {
 		algorithm:       .hs256
 		expected_issuer: jwt_issuer
 	})!
+	// `jwt` only checks `exp` when it is present, without it a token would never expire.
+	if verified.claims.exp == none {
+		return error('token has no expiration time')
+	}
 	return verified.claims
 }
 
-fn claim_user_id(claims UserClaims) !int {
-	sub := claims.sub or { return error('token has no subject') }
-	return strconv.atoi(sub)
-}
-
-fn (mut app App) user_id_from_bearer(mut ctx Context) !int {
-	claims := app.verify_token(ctx.bearer_token())!
-	return claim_user_id(claims)
+// authenticate returns the active user that the bearer token of the request belongs to.
+fn (mut app App) authenticate(ctx &Context) !User {
+	claims := app.verify_token(ctx.bearer_token()) or {
+		return http_error(.unauthorized, 'invalid token: ${err.msg()}')
+	}
+	subject := claims.sub or { return http_error(.unauthorized, 'invalid token: no subject') }
+	users := sql app.db {
+		select from User where subject == subject && active == true
+	}!
+	return users[0] or { return http_error(.unauthorized, 'invalid token: unknown user') }
 }
 
 fn (mut app App) service_auth(username string, password string) !string {
@@ -69,14 +72,14 @@ fn (mut app App) service_auth(username string, password string) !string {
 	}!
 	if users.len == 0 {
 		auth.compare_password_with_hash(password, '', dummy_password_hash)
-		return error('invalid username or password')
+		return http_error(.unauthorized, 'invalid username or password')
 	}
 	user := users[0]
 	if !auth.compare_password_with_hash(password, '', user.password_hash) {
-		return error('invalid username or password')
+		return http_error(.unauthorized, 'invalid username or password')
 	}
 	if !user.active {
-		return error('user is not active')
+		return http_error(.forbidden, 'user is not active')
 	}
 	return app.make_token(user)
 }

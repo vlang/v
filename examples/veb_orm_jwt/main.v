@@ -1,5 +1,6 @@
 module main
 
+import crypto.rand
 import db.sqlite
 import orm.migration
 import os
@@ -25,9 +26,10 @@ fn main() {
 	os.chdir(os.dir(@FILE))!
 	// In production, set JWT_SECRET to a long random value, for example
 	// `openssl rand -hex 32`.
-	secret := os.getenv_opt('JWT_SECRET') or {
-		eprintln('warning: JWT_SECRET is not set, using an insecure dev secret')
-		'dev-only-insecure-secret-change-me'
+	mut secret := os.getenv('JWT_SECRET')
+	if secret == '' {
+		eprintln('warning: JWT_SECRET is not set, using a random secret: all tokens stop working on restart')
+		secret = rand.bytes(32)!.hex()
 	}
 	mut db := sqlite.connect('app.db')!
 	migration.up(mut db, db_migrations()) or { panic(err) }
