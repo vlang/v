@@ -5696,7 +5696,7 @@ fn source_type_syntax_postfix(text string) (u32, []u32) {
 }
 
 fn source_type_syntax_parameter_name(head string, tail string) bool {
-	if head.len == 0 || tail.len == 0 || head.starts_with('fn') || head.starts_with('&') || head.starts_with('[') {
+	if head.len == 0 || tail.len == 0 || head.starts_with('fn') || head.starts_with('&') || head.contains('[') {
 		return false
 	}
 	if head in ['shared', 'atomic', 'chan', 'thread', 'map'] || head.contains('.') || source_type_syntax_builtin(head) {
