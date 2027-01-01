@@ -254,6 +254,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
   On a `[]u8` array, `.hex()` produces two lowercase hexadecimal digits per byte, including
   `00` for a zero byte.
+  Use `.trim(cutset)`, `.trim_left()` or `.trim_right()` to strip any of the given characters,
+  and `.trim_string_left(part)` or `.trim_string_right(part)` to strip one prefix or suffix.
+  A cutset can contain multibyte characters if the string is valid UTF-8.
   Use `.trim_space()` to remove surrounding ASCII whitespace. Test a `u8` with `.is_space()`,
   `.is_letter()`, `.is_alnum()`, `.is_capital()`, `.is_digit()`, `.is_hex_digit()`,
   `.is_oct_digit()` or `.is_bin_digit()`. For strings, `.contains(part)` checks for a substring

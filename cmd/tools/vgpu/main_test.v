@@ -4869,6 +4869,128 @@ fn main() {
 	}
 }
 
+fn test_metal_string_trimming() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_trim_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'trim.v')
+		program := os.join_path(dir, 'trim')
+		os.write_file(input, "module main
+
+const separator = '/'
+
+struct Path {
+	text string
+}
+
+fn show(s string) {
+	println('[' + s + '] \${s.len}')
+}
+
+fn sides(s string, cutset string) {
+	show(s.trim(cutset))
+	show(s.trim_left(cutset))
+	show(s.trim_right(cutset))
+}
+
+fn affixes(s string, part string) {
+	show(s.trim_string_left(part))
+	show(s.trim_string_right(part))
+}
+
+fn (p Path) join(name string) string {
+	return p.text.trim_right(separator) + separator + name.trim_left(separator)
+}
+
+fn next(s string) string {
+	println('next \${s}')
+	return s
+}
+
+fn main() {
+	sides('//a/b//', '/')
+	sides('  ffHello V ffff', ' f')
+	sides('xyzzy', 'zyx')
+	sides('abc', '')
+	sides('', 'abc')
+	sides('abc', 'q')
+	sides('aXa', 'a')
+	sides('a', 'a')
+	sides('.-.', '.-')
+	sides('-.-.keep me.-', '.-')
+	sides('ééàbcéa', 'é')
+	sides('猫é🙂x🙂猫', '猫🙂')
+	sides('éa', 'è')
+	sides('©a©', '穩©')
+	sides('a猫', 'a')
+	affixes('prefix.v.v', '.v')
+	affixes('.v.v', '.v')
+	affixes('.v', '.v')
+	affixes('v', '.v')
+	affixes('abc', '')
+	affixes('', 'abc')
+	affixes('', '')
+	affixes('aaa', 'aa')
+	affixes('abcab', 'ab')
+	affixes('猫a猫', '猫')
+	affixes('xabc', 'yabc')
+	affixes('abcx', 'abcy')
+	p := Path{
+		text: '/usr/lib///'
+	}
+	println(p.join('//bin'))
+	println(next('..a..').trim(next('.')))
+	source := 'keep  '
+	trimmed := source.trim_right(' ')
+	show(source)
+	show(trimmed + '!')
+	println(['-a', '--b', 'c'].map(it.trim_left('-')).join(','))
+	mut text := 'a,b,;'
+	for text != text.trim_string_right(',') || text.ends_with(';') {
+		text = text.trim_right(';').trim_string_right(',')
+	}
+	show(text)
+	show('x'.trim('x').trim('x'))
+	if 'name.v'.trim_string_right('.v') == 'name' && 'v0.5'.trim_left('v') == '0.5' {
+		println('ok')
+	}
+	mut long := ''
+	for _ in 0 .. 2000 {
+		long += '- '
+	}
+	println((long + 'z' + long).trim(' -'))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == '[a/b] 3~[a/b//] 5~[//a/b] 5~[Hello V] 7~[Hello V ffff] 12~[  ffHello V] 11~[] 0~' +
+			'[] 0~[] 0~[abc] 3~[abc] 3~[abc] 3~[] 0~[] 0~[] 0~[abc] 3~[abc] 3~[abc] 3~[X] 1~[' +
+			'Xa] 2~[aX] 2~[] 0~[] 0~[] 0~[] 0~[] 0~[] 0~[keep me] 7~[keep me.-] 9~[-.-.keep m' +
+			'e] 11~[àbcéa] 7~[àbcéa] 7~[ééàbcéa] 11~[é🙂x] 7~[é🙂x🙂猫] 14~[猫é🙂x] 10~[éa] 3~[éa] ' +
+			'3~[éa] 3~[a] 1~[a©] 3~[©a] 3~[猫] 3~[猫] 3~[a猫] 4~[prefix.v.v] 10~[prefix.v] 8~[.v' +
+			'] 2~[.v] 2~[] 0~[] 0~[v] 1~[v] 1~[abc] 3~[abc] 3~[] 0~[] 0~[] 0~[] 0~[a] 1~[a] 1' +
+			'~[cab] 3~[abc] 3~[a猫] 4~[猫a] 4~[xabc] 4~[xabc] 4~[abcx] 4~[abcx] 4~/usr/lib/bin~' +
+			'next ..a..~next .~a~[keep  ] 6~[keep!] 5~a,b,c~[a,b] 3~[] 0~ok~z'
+		for invalid in [
+			's.trim()',
+			's.trim(1)',
+			's.trim_left(`a`)',
+			"s.trim_right('a', 'b')",
+			's.trim_string_left()',
+			's.trim_string_right(1)',
+			"[s].trim('a')",
+			"s.len.trim_left('a')",
+			"s.trim('a') + 1",
+		] {
+			os.write_file(input, "fn main() { s := 'a' println(${invalid}) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
