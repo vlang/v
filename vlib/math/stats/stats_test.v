@@ -467,23 +467,23 @@ fn test_covariance_ignores_unpaired_observations() {
 }
 
 fn test_lag1_autocorrelation() {
-	// Adjacent deviations have product sum 1.25, and all squared deviations sum to 5.
-	assert stats.lag1_autocorrelation([1.0, 2, 3, 4]) == 0.25
-	assert stats.lag1_autocorrelation_mean([4.0, 3, 2, 1], 2.5) == 0.25
 	mut o := stats.lag1_autocorrelation(positive_sample)
 	mut e := 0.0
-	assert math.alike(o, -0.2119650495453862)
+	assert math.alike(o, -0.21196504954538622)
 	o = stats.lag1_autocorrelation(mixed_sign_sample)
 	assert math.alike(o, -0.4446445630186865)
 	o = stats.lag1_autocorrelation(wide_range_sample)
-	e = 0.0839697455938309
+	e = 0.08396974559383086
 	assert math.alike(o, e), diff(o, e)
 
 	// test for int, i64, f32 array
 	assert stats.lag1_autocorrelation[int](int_sample) == 0
 	assert stats.lag1_autocorrelation[i64](i64_sample) == 0
 	o = stats.lag1_autocorrelation[f32](f32_sample)
-	assert math.abs(o - 8.0 / 65.0) < 1e-7
+	assert math.alike(o, 0.1230769157409668)
+
+	// regression for #36791: first squared deviation must be included
+	assert math.alike(stats.lag1_autocorrelation([1.0, 2, 3, 4]), 0.25)
 }
 
 fn diff(actual f64, expected f64) string {

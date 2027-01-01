@@ -528,21 +528,23 @@ pub fn covariance_mean[T](data1 []T, data2 []T, mean1 T, mean2 T) T {
 	return cov
 }
 
-// lag1_autocorrelation computes the lag-one autocorrelation using the sample mean.
+// lag1_autocorrelation_mean calculates the correlation between values that are one time period apart
+// of a dataset, based on the mean
 @[inline]
 pub fn lag1_autocorrelation[T](data []T) T {
 	data_mean := mean[T](data)
 	return lag1_autocorrelation_mean[T](data, data_mean)
 }
 
-// lag1_autocorrelation_mean computes the lag-one autocorrelation using the supplied mean.
+// lag1_autocorrelation_mean calculates the correlation between values that are one time period apart
+// of a dataset, using
+// the recurrence relation
 pub fn lag1_autocorrelation_mean[T](data []T, mean T) T {
 	if data.len == 0 {
 		return T(0)
 	}
 	mut q := T(0)
-	first := data[0] - mean
-	mut v := first * first
+	mut v := (data[0] - mean) * (data[0] - mean)
 	for i := 1; i < data.len; i++ {
 		delta0 := data[i - 1] - mean
 		delta1 := data[i] - mean

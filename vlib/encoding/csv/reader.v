@@ -52,11 +52,14 @@ pub:
 }
 
 // new_reader initializes a Reader with string data to parse and,
-// optionally, a custom delimiter. It skips one leading UTF-8 byte order mark.
-// The final record may omit its line ending.
+// optionally, a custom delimiter. The final record may omit its line ending.
 pub fn new_reader(data string, config ReaderConfig) &Reader {
+	mut d := data
+	if d.starts_with('\xEF\xBB\xBF') {
+		d = d[3..]
+	}
 	return &Reader{
-		data:      if data.starts_with('\xEF\xBB\xBF') { data[3..] } else { data }
+		data:      d
 		delimiter: config.delimiter
 		comment:   config.comment
 	}
