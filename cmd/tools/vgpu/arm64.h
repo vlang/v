@@ -1655,6 +1655,44 @@ LITERAL uint FindSubstring[] = {
     0x35fffe28, // cbnz w8, Lnext
 };
 
+// Replace each non-overlapping match, scanning left to right. The stack holds
+// the replacement, the needle and the input. The first pass (x0 = 0) measures
+// the result, the second one writes it. An empty needle matches nothing.
+LITERAL uint ReplaceString[] = {
+    0xd2800000, // mov x0, #0
+    0xf94013e1, // Lpass: ldr x1, [sp, #32]
+    0xd2800005, // mov x5, #0
+    0xf9400be2, // Lnext: ldr x2, [sp, #16]
+    0xd2800007, // mov x7, #0
+    0x38676846, // Lmatch: ldrb w6, [x2, x7]
+    0x34000166, // cbz w6, Lhit
+    0x38676828, // ldrb w8, [x1, x7]
+    0x910004e7, // add x7, x7, #1
+    0x6b06011f, // cmp w8, w6
+    0x54ffff60, // b.eq Lmatch
+    0x38401428, // Lbyte: ldrb w8, [x1], #1
+    0xb4000040, // cbz x0, Lcounted
+    0x38256808, // strb w8, [x0, x5]
+    0x910004a5, // Lcounted: add x5, x5, #1
+    0x35fffe88, // cbnz w8, Lnext
+    0x1400000a, // b Ldone
+    0xb4ffff47, // Lhit: cbz x7, Lbyte
+    0x8b070021, // add x1, x1, x7
+    0xf94003e3, // ldr x3, [sp]
+    0x38401468, // Lwith: ldrb w8, [x3], #1
+    0x34fffdc8, // cbz w8, Lnext
+    0xb4000040, // cbz x0, Lskip
+    0x38256808, // strb w8, [x0, x5]
+    0x910004a5, // Lskip: add x5, x5, #1
+    0x17fffffb, // b Lwith
+    0xb50000a0, // Ldone: cbnz x0, Lreturn
+    0xaa0503e0, // mov x0, x5
+    CallMalloc,
+    0xb5fffc80, // cbnz x0, Lpass
+    0xd4200020, // brk #1
+    0x9100c3ff, // Lreturn: add sp, sp, #48
+};
+
 // Parse the string in x0 with V's integer conversion rules. x1 holds the
 // largest unsigned value of the target width and w2 is set for signed types.
 // An optional 0b, 0o or 0x prefix selects the base (x5). Parsing stops at the
@@ -1738,13 +1776,14 @@ LITERAL uint ParseInteger[] = {
 GPU_NOINLINE void copy_slice(LOCAL Builder &c, bool bytes, bool words);
 
 // Save the method on the operator stack while evaluating its string argument.
-enum { StartsWith = 1, EndsWith, JoinArray, IndexString, Split, StringContains,
+enum { StartsWith = 1, EndsWith, JoinArray, IndexString, Split, Replace, StringContains,
        StringBefore, StringAfter, BeforeLast, AfterLast, StringIndex };
 GPU_NOINLINE uint string_method(LOCAL Builder &c) {
     if (c.type == Str) {
         if (word(c.b, c.i+1, "starts_with")) return StartsWith;
         if (word(c.b, c.i+1, "ends_with")) return EndsWith;
         if (word(c.b, c.i+1, "split")) return Split;
+        if (word(c.b, c.i+1, "replace")) return Replace;
         if (word(c.b, c.i+1, "contains")) return StringContains;
         if (word(c.b, c.i+1, "index")) return StringIndex;
         if (word(c.b, c.i+1, "all_before")) return StringBefore;
@@ -1785,6 +1824,11 @@ GPU_NOINLINE void finish_string_method(LOCAL Builder &c, uint method) {
             copy_slice(c, true, false);
             if (!c.error) c.b.code[miss] |= (c.pc - miss) << 5;
         }
+        return;
+    }
+    if (method == Replace) {
+        c.reloc_count++; // CallMalloc in ReplaceString
+        emit_block(c, ReplaceString, sizeof(ReplaceString) / sizeof(uint));
         return;
     }
     if (method == Split) {
@@ -4416,11 +4460,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         if (c.type == Str && byte_replace(c.b, c.i)) {
             uint from = replacement_bytes(c.b, t[c.i+3], 2);
             uint to = replacement_bytes(c.b, t[c.i+5], 1);
-            if (!from || !to) return 18;
-            copy_string(c, from, to);
-            emit(c, Push);
-            c.i += 7;
-            continue;
+            if (from && to) {
+                copy_string(c, from, to);
+                emit(c, Push);
+                c.i += 7;
+                continue;
+            }
         }
         if (k == '.' && (c.type == Str || c.type == Rune) &&
             t[c.i+2].kind == '(' && t[c.i+3].kind == ')') {
@@ -5194,8 +5239,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         } else if (k == ')' && depth && ops[depth-1].kind >= ArrayAny && ops[depth-1].kind <= ArrayFilter) {
             uint err = finish_predicate(c, ops[--depth]);
             if (err) return err;
+        } else if (k == ',' && depth && ops[depth-1].kind == StringArgument) {
+            if (c.type != Str || ops[depth-1].target != Replace || ops[depth-1].commas++) return 18;
+            operand = true;
         } else if (k == ')' && depth && ops[depth-1].kind == StringArgument) {
-            if (c.type != Str) return 18;
+            if (c.type != Str || (ops[depth-1].target == Replace && !ops[depth-1].commas)) return 18;
             uint method = ops[--depth].target;
             finish_string_method(c, method);
             if (method == StringIndex) {

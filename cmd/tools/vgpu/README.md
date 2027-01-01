@@ -176,9 +176,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
   as in `${data.hex()}` or `${encode(text).hex()}`.
   A `[]string` local, constant or field can use `.join()` with a string argument, as in
   `${backends.join(', ')}` or `${args.join(separator)}`.
-  A local string can use `.replace()` with the same literal arguments as outside
-  interpolation, for example `${path.replace('\\', '/')}`. Use `${name.len}` for the decimal byte
-  length of a local string or `${items.len}` for the element count of a local array or map.
+  A local string can use `.replace()` with a one- or two-byte ASCII search literal and a
+  single-byte ASCII replacement, for example `${path.replace('\\', '/')}`. Use `${name.len}` for
+  the decimal byte length of a local string or `${items.len}` for the element count of a local
+  array or map.
   `'${module_name}/${name}'` combines the runtime parts in a single allocation. The scanner
   recognizes nested quotes and braces inside interpolation so skipped branches cannot hide
   later declarations.
@@ -248,8 +249,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `.u32()` or `.u64()`. Conversions accept `0b`, `0o` and `0x` prefixes and underscores between
   digits, stop at the first invalid character and saturate at the limits of the type.
   Without leading digits the result is zero. Signed types also accept a leading `+` or `-`.
-  Concatenate strings with `+`. The `.replace()` method accepts a one- or two-byte ASCII search
-  literal and a single-byte ASCII replacement, as in `name.replace('__', '.')`.
+  Concatenate strings with `+`. The `.replace()` method accepts any two strings, as in
+  `path.replace('@vroot', root)`, and replaces non-overlapping matches from left to right.
+  An empty search string leaves the input unchanged.
   A constant initializer can append literal suffixes to a local or imported string constant,
   as in `shared_object_cache + '.shared'`. It can also replace bytes before appending
   literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.
