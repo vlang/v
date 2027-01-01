@@ -10154,7 +10154,8 @@ fn mut_param_type_is_allowed(typ &Type) bool {
 }
 
 fn mut_param_base_type(typ Type) Type {
-	if typ is Pointer {
+	// A `voidptr` is the value itself: no parameter has the type `void`.
+	if typ is Pointer && typ.base_type !is Void {
 		return *typ.base_type
 	}
 	return typ
@@ -12309,7 +12310,7 @@ fn (mut tc TypeChecker) insert_mut_loop_var_with_source(id flat.NodeId, typ Type
 	v := *(tc.binding_ident(id) or { return })
 	tc.prepare_mut_local_owner_write()
 	tc.fn_context.mut_local_owners[v.value] = owner
-	if typ is Pointer && !source_yields_ref {
+	if typ is Pointer && typ.base_type !is Void && !source_yields_ref {
 		tc.fn_context.mut_param_base_types[v.value] = typ.base_type
 	} else {
 		tc.fn_context.mut_param_base_types.delete(v.value)
