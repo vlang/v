@@ -80,10 +80,11 @@ one non-test `.v` file. The file name need not match the directory name.
 
 `v_test_run` accepts `cache`, `cache_refresh`, `cache_dir`, `salt` and `seed`
 for the recent `v test --cache`, `--cache-refresh` and `-seed` options. Verdicts
-live in the user cache directory by default, or in `cache_dir` when given;
-`salt` sets `VTEST_CACHE_SALT` for the call only, and `seed` pins random inputs.
-Combining `changed` with `cache` rebuilds and re-runs only what a change can
-reach.
+live in the user cache directory, outside the workspace, unless `cache_dir`
+names another directory. `salt` sets `VTEST_CACHE_SALT` for the call only. A
+numeric `seed` fixes random inputs while `random` or `0` draws one for the
+session. Combining `changed` with `cache` rebuilds and re-runs only what a
+change can reach.
 
 Compiler flags for `v_run`, `v_check` and `v_test_run` are placed before the
 command and target. Program arguments keep their original boundaries, including

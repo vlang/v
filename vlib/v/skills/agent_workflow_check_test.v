@@ -11,12 +11,25 @@ fn test_agent_workflow_skills_match_current_compiler() {
 		'vlib/v/skills/v-workflow/references/COMPILER-WORKFLOW.md',
 		'vlib/v/skills/v-workflow/references/V-MOD.md',
 		'vlib/v/skills/v-mcp/SKILL.md',
+		'vlib/v/skills/v-mcp/references/TOOLS.md',
 		'vlib/v/skills/v-lang/SKILL.md',
+		'vlib/v/skills/v-testing/SKILL.md',
+		'vlib/v/skills/v-testing/references/PATTERNS.md',
 	]
 	for rel in docs {
 		text := os.read_file(os.join_path(root, rel))!
-		assert text.contains('./vnew') || text.contains('vnew'), '${rel} must teach the vnew workflow'
 		assert !text.contains('./v self'), '${rel} must not teach overwriting ./v'
+		for stale in ['./v -check', './v -silent', './v fmt', './v test'] {
+			assert !text.contains(stale), '${rel} still teaches `${stale}`'
+		}
+	}
+	for rel in [
+		'vlib/v/skills/v-workflow/SKILL.md',
+		'vlib/v/skills/v-workflow/references/COMPILER-WORKFLOW.md',
+		'vlib/v/skills/v-workflow/references/V-MOD.md',
+	] {
+		text := os.read_file(os.join_path(root, rel))!
+		assert text.contains('./v -g -keepc -o ./vnew cmd/v'), '${rel} must teach the vnew build'
 	}
 	workflow := os.read_file(os.join_path(root, 'vlib/v/skills/v-workflow/SKILL.md'))!
 	assert workflow.contains('-g -keepc -o ./vnew cmd/v'), workflow
@@ -34,6 +47,24 @@ fn test_agent_workflow_skills_match_current_compiler() {
 
 // Exercise the --cache and --cache-refresh options documented by the skills.
 fn test_agent_test_cache_and_refresh() {
+	// Nested test runs must not inherit a selection filter from the outer
+	// invocation, e.g. VTEST_ONLY or v_test_run's `only` argument.
+	saved_only := os.getenv_opt('VTEST_ONLY')
+	saved_only_fn := os.getenv_opt('VTEST_ONLY_FN')
+	os.unsetenv('VTEST_ONLY')
+	os.unsetenv('VTEST_ONLY_FN')
+	defer {
+		if val := saved_only {
+			os.setenv('VTEST_ONLY', val, true)
+		} else {
+			os.unsetenv('VTEST_ONLY')
+		}
+		if val := saved_only_fn {
+			os.setenv('VTEST_ONLY_FN', val, true)
+		} else {
+			os.unsetenv('VTEST_ONLY_FN')
+		}
+	}
 	root := os.join_path(os.vtmp_dir(), 'skill_test_cache_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer {
@@ -53,4 +84,10 @@ fn test_agent_test_cache_and_refresh() {
 	reused := os.exec([@VEXE, '-silent', 'test', '--cache=${cache}', src])
 	assert reused.exit_code == 0, reused.output
 	assert reused.output.contains('passed from cache'), reused.output
+	// A fixed -seed must reach the test process through VTEST_SEED.
+	seeded_src := os.join_path(root, 'seeded_test.v')
+	os.write_file(seeded_src,
+		"module seeded\n\nimport os\n\nfn test_seed_reaches_process() {\n\tassert os.getenv('VTEST_SEED') == '42'\n}\n")!
+	seeded := os.exec([@VEXE, '-silent', 'test', '-seed', '42', seeded_src])
+	assert seeded.exit_code == 0, seeded.output
 }

@@ -36,7 +36,7 @@ all builds, runs, tests and tools; `./v` exists only to build `./vnew`.
 | Diagnostics text | `./vnew -silent vlib/v/slow_tests/inout/compiler_test.v` |
 | The test runner | `./vnew -silent test vlib/v/tests/` |
 | The formatter | `./vnew -silent test vlib/v/gen/v/gen_test.v` |
-| `vlib/` or `cmd/v/` formatting | `./v fmt -verify cmd/ vlib/v/` |
+| `vlib/` or `cmd/v/` formatting | `./vnew fmt -verify cmd/ vlib/v/` |
 
 **Change a diagnostic and you own `compiler_errors_test.v`.** That file asserts the
 exact text, line and column of every error the checker reports. A wording change

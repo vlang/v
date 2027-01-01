@@ -40,10 +40,15 @@ pub fn changed_files(base string) ![]string {
 	mut commands := [][]string{}
 	// Ask Git for raw paths relative to the root, even when the caller is
 	// in a subdirectory. A rename must include the path that disappeared.
-	commands << ['git', '-C', root, 'diff', '--name-only', '--no-renames', '-z', '--end-of-options',
-		'${ref}...HEAD', '--']
-	commands << ['git', '-C', root, 'diff', '--name-only', '--no-renames', '-z', 'HEAD', '--']
-	commands << ['git', '-C', root, 'ls-files', '-z', '--others', '--exclude-standard']
+	// `core.safecrlf=false` suppresses Git's LF/CRLF warning on stderr, which
+	// os.exec_opt merges into stdout and would otherwise prepend to the first
+	// NUL-delimited path.
+	commands << ['git', '-c', 'core.safecrlf=false', '-C', root, 'diff', '--name-only', '--no-renames',
+		'-z', '--end-of-options', '${ref}...HEAD', '--']
+	commands << ['git', '-c', 'core.safecrlf=false', '-C', root, 'diff', '--name-only', '--no-renames',
+		'-z', 'HEAD', '--']
+	commands << ['git', '-c', 'core.safecrlf=false', '-C', root, 'ls-files', '-z', '--others',
+		'--exclude-standard']
 	mut changed := []string{}
 	for command in commands {
 		result := os.exec_opt(command)!

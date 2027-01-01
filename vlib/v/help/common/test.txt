@@ -1,7 +1,7 @@
 Runs test functions in the given FILEs and DIRECTORYs.
 Usage:
   v   [-stats]   test    [--changed[=base]]   [--cache[=dir]]   [--cache-refresh]
-                         [-run-only GPATTERN1[,...]]
+                         [-seed SEED]   [-run-only GPATTERN1[,...]]
                          [-timeout SECONDS]   FILE|DIRECTORY[...]
 
 If '-stats' is given, more statistics about the tests are printed along
@@ -50,6 +50,11 @@ compiler version and flags. `--cache=DIR` picks a directory instead of
 `v/test-verdicts` under the user cache directory. `--cache-refresh` removes
 matching results before the run and stores fresh passes. Change
 VTEST_CACHE_SALT when a test depends on other inputs that changed.
+
+If you give `-seed SEED`, seeded tests use that seed: a positive u64 fixes it,
+while `random` or `0` draws one seed for the whole session (VTEST_SEED sets it
+too). A failure prints the seed needed to repeat it. The seed is part of the
+verdict cache key.
 
 NB 1: very frequently, when you work on a module you can cd into its folder,
 and then you can perform:

@@ -282,11 +282,12 @@ not test functions. The run is always silent, whatever `silent` says.
 the whole target. `v_affected` lists a similar selection without running it.
 
 `cache: true` passes `--cache` to reuse passing verdicts from the user cache
-directory; `cache_dir` passes `--cache=DIR` to pick another directory, and
-`cache_refresh: true` passes `--cache-refresh` to discard matching verdicts
-first. `salt` sets `VTEST_CACHE_SALT` for the call when a test depends on
-inputs outside its V sources. `seed` passes `-seed` to pin random inputs
-(`u64`, `random` or `0`), as `VTEST_SEED` does.
+directory, outside the workspace; `cache_dir` passes `--cache=DIR` to pick
+another directory, and `cache_refresh: true` also passes `--cache-refresh` to
+discard matching verdicts first. `salt` sets `VTEST_CACHE_SALT` for the call
+when a test depends on inputs outside its V sources. `seed` passes `-seed` to
+choose a test seed: a `u64` fixes it, while `random` or `0` draws one for the
+session (`VTEST_SEED` is the fallback).
 
 ### `v_doctor`
 

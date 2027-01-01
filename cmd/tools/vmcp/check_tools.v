@@ -106,7 +106,7 @@ fn count_by_kind(items []Diagnostic, kind string) int {
 fn spec_test_run() ToolSpec {
 	return read_only_spec('v_test_run',
 		'Run V tests of a file or directory and report passes and failures. Supports
-`--changed`, `--cache` and `-seed`.',
+`--changed`, `--cache`, `--cache-refresh` and `-seed`.',
 		input_schema([], {
 			'path':            SchemaProperty{
 				kind:        'string'
@@ -138,7 +138,7 @@ fn spec_test_run() ToolSpec {
 			}
 			'seed':            SchemaProperty{
 				kind:        'string'
-				description: 'Fixed test seed (`-seed`).'
+				description: 'Test seed (`-seed`): a u64 fixes it; `random` or `0` draws one.'
 			}
 			'silent':          SchemaProperty{
 				kind:        'boolean'
