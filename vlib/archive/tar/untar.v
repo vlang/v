@@ -55,6 +55,9 @@ pub fn (mut u Untar) read_all_blocks(blocks []u8) !ReadResult {
 			return result
 		}
 	}
+	if u.state != .header {
+		return error('tar: truncated entry')
+	}
 	return .end_of_file
 }
 
