@@ -209,6 +209,65 @@ fn test_require_emscripten_compiler_is_limited_to_its_own_drivers() ! {
 	v_require_emscripten_compiler('wasm32_emscripten', installed)!
 }
 
+fn test_emscripten_accepts_every_compiler_that_can_be_started() ! {
+	$if windows {
+		// The compiler is a shell script, and a file has no executable bit.
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'emscripten_lookup_${os.getpid()}')
+	tools := os.join_path(root, 'tools')
+	empty := os.join_path(root, 'empty')
+	os.mkdir_all(tools)!
+	os.mkdir_all(empty)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), 'fn main() { println(1) }\n')!
+	// Only shell builtins: PATH has no other program.
+	script := '#!/bin/sh\n' + r'output=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --version) echo "emcc (Emscripten)"; exit 0 ;;
+    -o) shift; output="$1" ;;
+  esac
+  shift
+done
+[ -n "$output" ] || exit 1
+echo launcher > "$output"
+'
+	for path in [os.join_path(root, 'emcc'), os.join_path(tools, 'emcc')] {
+		os.write_file(path, script)!
+		os.chmod(path, 0o755)!
+	}
+	old_folder := os.getwd()
+	os.chdir(root)!
+	defer { os.chdir(old_folder) or { panic(err) } }
+	restore_path := set_test_env('PATH', empty)
+	defer { restore_path() }
+	restore_vflags := set_test_env('VFLAGS', '')
+	defer { restore_vflags() }
+	base := [@VEXE, '-gc', 'none', '-os', 'wasm32_emscripten', '-o', 'app.html']
+	// A bare name is also found in the current folder, and a path is relative to it.
+	for cc in [[]string{}, ['-cc', 'emcc'], ['-cc', './emcc'], ['-cc', 'tools/emcc']] {
+		mut command := base.clone()
+		command << cc
+		command << 'main.v'
+		result := os.exec(command)
+		assert result.exit_code == 0, '${cc}: ${result.output}'
+		assert os.is_file('app.html'), cc.str()
+		os.rm('app.html')!
+	}
+	// A compiler that exists but cannot be started is not reported as missing. Without any
+	// executable bit, this holds for root too.
+	os.chmod(os.join_path(tools, 'emcc'), 0o644)!
+	for cc in ['tools/emcc', os.join_path(tools, 'emcc')] {
+		mut command := base.clone()
+		command << ['-cc', cc, 'main.v']
+		result := os.exec(command)
+		assert result.exit_code == 1, '${cc}: ${result.output}'
+		assert result.output.contains('failed to execute'), '${cc}: ${result.output}'
+		assert !result.output.contains('Install the Emscripten SDK'), '${cc}: ${result.output}'
+	}
+}
+
 fn test_late_directory_collision_preserves_previous_wasm() ! {
 	root := os.join_path(os.vtmp_dir(), 'emscripten_previous_${os.getpid()}')
 	stage := os.join_path(root, 'build')

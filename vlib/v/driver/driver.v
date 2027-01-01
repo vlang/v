@@ -3640,7 +3640,7 @@ fn v_require_emscripten_compiler(target_os string, c_compiler string) ! {
 	}
 	driver_name := os.file_name(c_compiler).to_lower_ascii()
 	if driver_name !in ['emcc', 'emcc.bat', 'emcc.exe', 'em++', 'em++.bat', 'em++.exe']
-		|| os.exists_in_system_path(c_compiler) {
+		|| cmdexec.program_exists(c_compiler) {
 		return
 	}
 	return error('error: cannot build for target `wasm32_emscripten`: C compiler `${c_compiler}` was not found.
