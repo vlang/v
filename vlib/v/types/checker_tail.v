@@ -6876,9 +6876,11 @@ fn (mut tc TypeChecker) resolve_generic_compile_error_instantiation(call flat.No
 		tc.infer_type_params_from_constraints(*fn_node, mut inferred)
 		for param in generic_params {
 			arg_source_id := inferred[param] or { return none }
-
-			concrete_args << arg_source_id
-			symbol_types[flat.source_type_name(param)] = tc.generic_diagnostic_symbol_type(arg_source_id)
+			// A bare program-owned type must keep its `main.` prefix where the
+			// generic body is parsed in the declaration's module.
+			locked_arg := tc.generic_diagnostic_symbol_type(arg_source_id)
+			concrete_args << locked_arg
+			symbol_types[flat.source_type_name(param)] = locked_arg
 		}
 	}
 	return GenericCompileErrorInstantiation{

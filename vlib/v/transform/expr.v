@@ -1747,22 +1747,25 @@ fn (t &Transformer) has_struct_operator_fn(struct_type_id u32, op_name string) b
 
 // struct_operator_return_type supports struct operator return type handling for Transformer.
 fn (t &Transformer) struct_operator_return_type(fn_name string) u32 {
+	mut ret_type := u32(0)
 	if ret_id := t.fn_ret_types.type_id(fn_name) {
-		return t.normalize_type_alias(ret_id)
+		ret_type = t.lock_colliding_main_generic_type_text(ret_id, t.cur_module)
+	} else if !isnil(t.tc) {
+		if ret := t.tc.fn_ret_types[fn_name] {
+			ret_type = t.lock_colliding_main_generic_type_text(ret.source_type_id(), t.cur_module)
+		}
 	}
-	if !isnil(t.tc) {
-		if ret := t.tc.fn_ret_types[fn_name] { return t.normalize_type_alias(ret.source_type_id()) }
-	}
-	if fn_name.contains('.') {
+	if ret_type == 0 && fn_name.contains('.') {
 		receiver := fn_name.all_before_last('.')
 		op_name := fn_name.all_after_last('.')
 		if _ := struct_operator_name_to_op(op_name) {
 			if ret_id := t.generic_struct_operator_return_type_by_name(source_type_id(receiver), op_name) {
-				return ret_id
+				ret_type = ret_id
 			}
 		}
 	}
-	return 0
+	if ret_type == 0 { return 0 }
+	return t.normalize_type_alias(t.lock_colliding_main_generic_type_text(ret_type, t.cur_module))
 }
 
 // infix_struct_operator_result_type
