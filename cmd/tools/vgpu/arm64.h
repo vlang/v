@@ -996,6 +996,7 @@ GPU bool finish_literal(LOCAL Builder &c, uint branch, uint data, uint shift, bo
 }
 
 GPU_NOINLINE void error_property(LOCAL Builder &c, bool message);
+GPU_NOINLINE bool ascii_case(LOCAL Builder &c, Token name, bool loaded = false);
 GPU_NOINLINE void error_text(LOCAL Builder &c);
 
 GPU_NOINLINE bool sequence_length(LOCAL Builder &c, uint type) {
@@ -1221,6 +1222,8 @@ GPU_NOINLINE uint interpolate_value(LOCAL Builder &c, uint slot, uint callee, LO
         if (p+2 >= end || b.src[p++] != '(' || b.src[p++] != ')') return 15;
         error_property(c, false);
         decimal_string(c, true);
+    } else if (type == Str && ascii_case(c, property, true)) {
+        if (p+2 >= end || b.src[p++] != '(' || b.src[p++] != ')') return 15;
     } else if (type == Str && token_word(b, property, "replace")) {
         if (p >= end || b.src[p++] != '(') return 15;
         uint from = interpolation_bytes(b, p, end, 2);
@@ -1880,6 +1883,35 @@ LITERAL uint ParseInteger[] = {
 };
 
 GPU_NOINLINE void copy_slice(LOCAL Builder &c, bool bytes, bool words);
+
+// Copy the string on the expression stack into x0 as a fresh string.
+GPU_NOINLINE void clone_string(LOCAL Builder &c) {
+    string_lengths(c, false);
+    emit(c, 0xaa0003e2); // mov x2, x0
+    emit(c, 0xd2800001); // mov x1, #0
+    emit(c, Pop);
+    copy_slice(c, true, false);
+}
+
+// Handle to_lower_ascii() and to_upper_ascii(). Clone the string on the expression
+// stack, or in x0 when loaded, into x0. Then switch the case of its ASCII letters in
+// place. Other bytes are kept.
+GPU_NOINLINE bool ascii_case(LOCAL Builder &c, Token name, bool loaded) {
+    bool lower = token_word(c.b, name, "to_lower_ascii");
+    if (!lower && !token_word(c.b, name, "to_upper_ascii")) return false;
+    if (loaded) emit(c, Push);
+    clone_string(c);
+    emit(c, 0xaa0003e1); // mov x1, x0
+    emit(c, 0x39400022); // loop: ldrb w2, [x1]
+    emit(c, 0x340000e2); // cbz w2, done
+    emit(c, lower ? 0x51010443 : 0x51018443); // sub w3, w2, #'A' or #'a'
+    emit(c, 0x521b0044); // eor w4, w2, #32
+    emit(c, 0x7100687f); // cmp w3, #26
+    emit(c, 0x1a823082); // csel w2, w4, w2, lo
+    emit(c, 0x38001422); // strb w2, [x1], #1
+    emit(c, 0x17fffff9); // b loop
+    return true;
+}
 
 // Replace the byte on the expression stack with the result of a character test.
 // Each test is a union of byte ranges. ccmp skips the remaining ranges after a
@@ -4608,11 +4640,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             t[c.i+3].kind == ')' && (c.type == Str || array_type(c.type) || map_type(c.type))) {
             if (map_type(c.type)) clone_map(c);
             else if (c.type == Str) {
-                string_lengths(c, false);
-                emit(c, 0xaa0003e2); // mov x2, x0
-                emit(c, 0xd2800001); // mov x1, #0
-                emit(c, Pop);
-                copy_slice(c, true, false);
+                clone_string(c);
                 emit(c, Push);
             }
             else if (!fixed_length(c.type)) {
@@ -4645,6 +4673,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         }
         if (k == '.' && t[c.i+2].kind == '(' && t[c.i+3].kind == ')') {
             if (c.type == U8 && byte_test(c)) {
+                c.i += 4;
+                continue;
+            }
+            if (c.type == Str && ascii_case(c, t[c.i+1])) {
+                emit(c, Push);
                 c.i += 4;
                 continue;
             }
