@@ -86,7 +86,8 @@ pub fn (pr &HttpProxy) str() string {
 // host format - ip:port
 fn (pr &HttpProxy) build_proxy_headers(host string) string {
 	mut uheaders := []string{}
-	address := host.all_before_last(':')
+	address := authority_host(host.all_before_last(':'))
+	port := host.all_after_last(':')
 	uheaders << 'Proxy-Connection: Keep-Alive\r\n'
 	if pr.username != '' {
 		mut authinfo := ''
@@ -103,7 +104,7 @@ fn (pr &HttpProxy) build_proxy_headers(host string) string {
 
 	version := Version.v1_1
 
-	return 'CONNECT ${host} ${version}\r\nHost: ${address}\r\n' + uheaders.join('') + '\r\n'
+	return 'CONNECT ${address}:${port} ${version}\r\nHost: ${address}\r\n' + uheaders.join('') + '\r\n'
 }
 
 fn read_proxy_connect_response(mut tcp net.TcpConn) !string {
@@ -133,12 +134,19 @@ fn validate_proxy_connect_response(response string) ! {
 	}
 }
 
+fn (pr &HttpProxy) open_tunnel(mut tcp net.TcpConn, host string) ! {
+	tcp.write(pr.build_proxy_headers(host).bytes())!
+	response := read_proxy_connect_response(mut tcp)!
+	validate_proxy_connect_response(response)!
+}
+
 fn (pr &HttpProxy) connect_tcp(host string) !&net.TcpConn {
 	if pr.scheme in ['http', 'https'] {
 		mut tcp := net.dial_tcp(pr.host)!
-		tcp.write(pr.build_proxy_headers(host).bytes())!
-		response := read_proxy_connect_response(mut tcp)!
-		validate_proxy_connect_response(response)!
+		pr.open_tunnel(mut tcp, host) or {
+			tcp.close() or {}
+			return err
+		}
 		return tcp
 	} else if pr.scheme == 'socks5' {
 		return socks.socks5_dial(pr.host, host, pr.username, pr.password)!
@@ -220,7 +228,10 @@ fn (pr &HttpProxy) ssl_dial(host string, req &Request) !&ssl.SSLConn {
 	tls_config := request_ssl_connect_config(req)
 	if pr.scheme in ['http', 'https'] {
 		mut tcp := pr.connect_tcp(host)!
-		mut ssl_conn := ssl.new_ssl_conn(tls_config)!
+		mut ssl_conn := ssl.new_ssl_conn(tls_config) or {
+			tcp.close() or {}
+			return err
+		}
 		ssl_conn.connect(mut tcp, host.all_before_last(':')) or {
 			tcp.close() or {}
 			return err
