@@ -4435,6 +4435,247 @@ fn main() { g(R{}) }
 	}
 }
 
+fn test_metal_mutable_array_loops() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_mutable_loops_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'loops.v')
+		program := os.join_path(dir, 'loops')
+		os.write_file(input, "module main
+
+struct Lock {
+	name string
+mut:
+	open bool
+	n    int
+	tags []string
+}
+
+struct Inner {
+mut:
+	rows [][]int
+}
+
+struct Locks {
+	label string
+mut:
+	held  []Lock
+	names []string
+	inner Inner
+	count int
+}
+
+fn (mut l Lock) release() {
+	l.open = false
+	l.n += 10
+	l.tags << 'released'
+}
+
+fn (mut locks Locks) release() int {
+	for mut held in locks.held {
+		held.release()
+		locks.count++
+	}
+	total := locks.held.len
+	locks.held = []
+	locks.names = []
+	return total
+}
+
+fn touch(mut l Lock, by int) {
+	l.n += by
+}
+
+fn double(mut items []int) {
+	for mut item in items {
+		item += 2
+	}
+}
+
+fn show(locks []Lock) {
+	for i, l in locks {
+		println('\${i} \${l.name} \${l.n} \${l.tags.join('/')}')
+		println(l.open)
+	}
+}
+
+struct Ref {
+mut:
+	v int
+}
+
+fn (mut r Ref) bump() {
+	r.v++
+}
+
+fn main() {
+	mut items := [Lock{
+		name: 'a'
+		open: true
+	}, Lock{
+		name: 'b'
+		open: true
+		n:    1
+	}]
+	first := items[0]
+	for mut item in items {
+		item.n += 5
+		item.tags << 'x'
+		touch(mut item, 2)
+	}
+	show(items)
+	println('\${first.n} \${first.tags.len}')
+	mut locks := Locks{
+		held:  items.clone()
+		names: ['p', 'q']
+	}
+	for i, mut held in locks.held {
+		if i == 0 {
+			continue
+		}
+		held.n = 50 + i
+		held = Lock{
+			name: 'new'
+			n:    held.n
+		}
+	}
+	show(locks.held)
+	println(items[1].name)
+	for mut name in locks.names {
+		name += '!'
+		if name == 'p!' {
+			name = name + name
+		} else {
+			break
+		}
+	}
+	println(locks.names.join(','))
+	println(locks.release())
+	println('\${locks.held.len} \${locks.names.len} \${locks.count}')
+	mut nums := [1, 2, 3]
+	double(mut nums)
+	for mut n in nums {
+		n++
+	}
+	println(nums[0])
+	println(nums[1])
+	println(nums[2])
+	locks.inner = Inner{
+		rows: [[1], [2, 3]]
+	}
+	for mut row in locks.inner.rows {
+		for mut cell in row {
+			cell += 1
+		}
+		row << 9
+		row[0] = row[0] * 3
+	}
+	for row in locks.inner.rows {
+		println(row.len)
+		println(row[0])
+		println(row.last())
+	}
+	mut small := [u8(250), 7]
+	for mut b in small {
+		b += 10
+	}
+	println(small[0])
+	println(small[1])
+	mut flags := [true, false]
+	for mut f in flags {
+		f = !f
+	}
+	println(flags[0])
+	println(flags[1])
+	// The array is read again in every iteration.
+	mut q := [1, 2, 3]
+	old := q
+	for i, mut x in q {
+		if i == 0 {
+			q = [7, 8]
+		}
+		x += 10
+	}
+	println(q.len)
+	println(q[0])
+	println(q[1])
+	println(old[0])
+	println(old[1])
+	mut empty := []int{}
+	for mut x in empty {
+		x = 1
+	}
+	println(empty.len)
+	mut grow := [1]
+	mut passes := 0
+	for mut _ in grow {
+		passes++
+		if passes < 4 {
+			grow << passes
+		}
+	}
+	println('\${passes} \${grow.len}')
+	nums = []
+	println(nums.len)
+	nums << 4
+	println(nums[0])
+	mut fixed := [3, 4]!
+	for mut x in fixed {
+		x += 3
+	}
+	println(fixed[0] + fixed[1])
+	mut refs := [&Ref{1}, &Ref{2}]
+	for mut r in refs {
+		r.bump()
+	}
+	println(refs[0].v + refs[1].v)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == '0 a 7 x~true~1 b 8 x~true~0 0~0 a 7 x~true~1 new 51 ~false~b~p!p!,q!~2~0 0 2~4~5' +
+			'~6~2~6~9~3~9~9~4~17~false~true~2~7~18~11~2~0~4 4~0~4~13~5'
+		for invalid in [
+			"for mut x in q.names { x = 'a' }",
+			"for mut x in k.names { x = 'a' }",
+			'for mut x in l.num { x = 1 }',
+			'for mut x in l.text { x = 1 }',
+			'for mut x in 0 .. 3 { x = 1 }',
+			'for mut x in l.names { x = 1 }',
+			"for mut l in l.names { l = 'a' }",
+			'for mut x, y in l.names { println(y) }',
+			'for i, mut y in l.names { i = 2 }',
+			"for x in l.names { x = 'a' }",
+			'l.num = []',
+			'l.text = []',
+			'q.names = []',
+		] {
+			os.write_file(input, "struct R {
+	frozen []string
+mut:
+	names []string
+	num int
+	text string
+	fixed [3]int
+	rows [][]int
+}
+fn f() !string { return 'x' }
+fn g(k R) {
+	q := R{}
+	mut l := R{}
+	l.num = q.num
+	${invalid}
+}
+fn main() { g(R{}) }
+")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
