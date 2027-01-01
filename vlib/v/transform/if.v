@@ -3167,6 +3167,16 @@ fn (t &Transformer) extract_is_expr(cond_id NodeId) IsExprInfo {
 // for branch smartcasts.
 fn (t &Transformer) is_expr_subject_type(expr_id NodeId, pattern_id u32) u32 {
 	if sc := t.find_smartcast_for_expr(expr_id) {
+		if sc.sum_type_name == option_unwrap_marker_id {
+			// An unwrapped option tests its payload; the `?T` wrapper has no tag.
+			narrowed := t.smartcast_target_type(sc)
+			if t.is_pattern_tested_on_narrowed_interface(pattern_id, narrowed) {
+				return narrowed
+			}
+			if _ := t.resolve_sum_variant_pattern_for_subject(t.trim_pointer_type(narrowed), pattern_id) {
+				return narrowed
+			}
+		}
 		if sum_type := t.smartcasted_sum_is_subject_type_in(expr_id, sc, pattern_id) {
 			return sum_type
 		}
@@ -3191,6 +3201,16 @@ fn (t &Transformer) chained_is_expr_subject_type(expr_id NodeId, key string, pat
 			expr_name:     info.expr_name
 			variant_name:  info.variant_name
 			sum_type_name: info.sum_type_name
+		}
+		if sc.sum_type_name == option_unwrap_marker_id {
+			// An unwrapped option tests its payload; the `?T` wrapper has no tag.
+			narrowed := t.smartcast_target_type(sc)
+			if t.is_pattern_tested_on_narrowed_interface(pattern_id, narrowed) {
+				return narrowed
+			}
+			if _ := t.resolve_sum_variant_pattern_for_subject(t.trim_pointer_type(narrowed), pattern_id) {
+				return narrowed
+			}
 		}
 		if sum_type := t.smartcasted_sum_is_subject_type_in(expr_id, sc, pattern_id) {
 			return sum_type
