@@ -175,6 +175,170 @@ fn test_invalid_origin() {
 	assert valid == false
 }
 
+fn test_protect_header_token_and_precedence() {
+	session_id := 'header-session'
+	token, cookie := get_token_cookie(session_id)
+
+	// Valid DELETE with default header, lowercase header, and mixed-case header.
+	for header_key in [csrf_config_origin.header_name, 'x-csrf-token', 'X-Csrf-Token'] {
+		mut req := http.Request{
+			method: .delete
+		}
+		req.add_cookie(name: csrf_config_origin.cookie_name, value: cookie)
+		req.add_cookie(name: session_id_cookie_name, value: session_id)
+		req.add_header(.origin, 'http://${allowed_origin}')
+		req.add_header(.referer, 'http://${allowed_origin}/items/1')
+		req.add_custom_header(header_key, token) or { panic(err) }
+		mut ctx := veb.Context{
+			req: req
+		}
+		assert csrf.protect(mut ctx, csrf_config_origin)
+	}
+
+	// DELETE with missing, empty, or invalid header token is rejected with 403.
+	for bad_header in ['', 'invalid-token', token + 'x'] {
+		mut req := http.Request{
+			method: .delete
+		}
+		req.add_cookie(name: csrf_config_origin.cookie_name, value: cookie)
+		req.add_cookie(name: session_id_cookie_name, value: session_id)
+		req.add_header(.origin, 'http://${allowed_origin}')
+		req.add_header(.referer, 'http://${allowed_origin}/items/1')
+		if bad_header != '' {
+			req.add_custom_header(csrf_config_origin.header_name, bad_header) or { panic(err) }
+		}
+		mut ctx := veb.Context{
+			req: req
+		}
+		assert !csrf.protect(mut ctx, csrf_config_origin)
+		assert ctx.res.status() == .forbidden
+	}
+
+	// Valid header does not bypass Origin/Referer, session binding, or cookie HMAC checks.
+	mut bad_origin_req := http.Request{
+		method: .delete
+	}
+	bad_origin_req.add_cookie(name: csrf_config_origin.cookie_name, value: cookie)
+	bad_origin_req.add_cookie(name: session_id_cookie_name, value: session_id)
+	bad_origin_req.add_header(.origin, 'http://evil.com')
+	bad_origin_req.add_header(.referer, 'http://${allowed_origin}/items/1')
+	bad_origin_req.add_custom_header(csrf_config_origin.header_name, token) or { panic(err) }
+	mut bad_origin_ctx := veb.Context{
+		req: bad_origin_req
+	}
+	assert !csrf.protect(mut bad_origin_ctx, csrf_config_origin)
+	assert bad_origin_ctx.res.status() == .forbidden
+
+	mut bad_session_req := http.Request{
+		method: .delete
+	}
+	bad_session_req.add_cookie(name: csrf_config_origin.cookie_name, value: cookie)
+	bad_session_req.add_cookie(name: session_id_cookie_name, value: 'altered')
+	bad_session_req.add_header(.origin, 'http://${allowed_origin}')
+	bad_session_req.add_header(.referer, 'http://${allowed_origin}/items/1')
+	bad_session_req.add_custom_header(csrf_config_origin.header_name, token) or { panic(err) }
+	mut bad_session_ctx := veb.Context{
+		req: bad_session_req
+	}
+	assert !csrf.protect(mut bad_session_ctx, csrf_config_origin)
+	assert bad_session_ctx.res.status() == .forbidden
+
+	mut no_cookie_req := http.Request{
+		method: .delete
+	}
+	no_cookie_req.add_cookie(name: session_id_cookie_name, value: session_id)
+	no_cookie_req.add_header(.origin, 'http://${allowed_origin}')
+	no_cookie_req.add_header(.referer, 'http://${allowed_origin}/items/1')
+	no_cookie_req.add_custom_header(csrf_config_origin.header_name, token) or { panic(err) }
+	mut no_cookie_ctx := veb.Context{
+		req: no_cookie_req
+	}
+	assert !csrf.protect(mut no_cookie_ctx, csrf_config_origin)
+	assert no_cookie_ctx.res.status() == .forbidden
+
+	// Expired token in header is rejected.
+	expired_config := csrf.CsrfConfig{
+		...*csrf_config
+		max_age: -1
+	}
+	mut exp_setup := veb.Context{}
+	exp_token := csrf.set_token(mut exp_setup, &expired_config)
+	exp_cookies := exp_setup.res.cookies()
+	mut exp_req := http.Request{
+		method: .delete
+	}
+	exp_req.add_cookie(exp_cookies[0])
+	exp_req.add_custom_header(csrf_config.header_name, exp_token) or { panic(err) }
+	mut exp_ctx := veb.Context{
+		req: exp_req
+	}
+	assert !csrf.protect(mut exp_ctx, csrf_config)
+	assert exp_ctx.res.status() == .forbidden
+
+	// Invalid non-empty form token takes precedence over a valid header token.
+	mut precedence_req := http.Request{
+		method: .post
+	}
+	precedence_req.add_cookie(name: csrf_config_origin.cookie_name, value: cookie)
+	precedence_req.add_cookie(name: session_id_cookie_name, value: session_id)
+	precedence_req.add_header(.origin, 'http://${allowed_origin}')
+	precedence_req.add_header(.referer, 'http://${allowed_origin}/items/1')
+	precedence_req.add_custom_header(csrf_config_origin.header_name, token) or { panic(err) }
+	mut precedence_ctx := veb.Context{
+		form: {
+			csrf_config_origin.token_name: 'invalid-form-token'
+		}
+		req:  precedence_req
+	}
+	assert !csrf.protect(mut precedence_ctx, csrf_config_origin)
+	assert precedence_ctx.res.status() == .forbidden
+
+	// Empty form token falls back to a valid header token.
+	mut empty_form_ctx := veb.Context{
+		form: {
+			csrf_config_origin.token_name: ''
+		}
+		req:  precedence_req
+	}
+	assert csrf.protect(mut empty_form_ctx, csrf_config_origin)
+
+	// Custom header_name is honored and ignores the default header.
+	custom_config := csrf.CsrfConfig{
+		...csrf_config_origin
+		header_name: 'X-Custom-CSRF'
+	}
+	mut custom_req := http.Request{
+		method: .delete
+	}
+	custom_req.add_cookie(name: custom_config.cookie_name, value: cookie)
+	custom_req.add_cookie(name: session_id_cookie_name, value: session_id)
+	custom_req.add_header(.origin, 'http://${allowed_origin}')
+	custom_req.add_header(.referer, 'http://${allowed_origin}/items/1')
+	custom_req.add_custom_header('X-CSRF-Token', token) or { panic(err) }
+	mut wrong_header_ctx := veb.Context{
+		req: custom_req
+	}
+	assert !csrf.protect(mut wrong_header_ctx, &custom_config)
+	assert wrong_header_ctx.res.status() == .forbidden
+
+	custom_req.add_custom_header('x-custom-csrf', token) or { panic(err) }
+	mut custom_header_ctx := veb.Context{
+		req: custom_req
+	}
+	assert csrf.protect(mut custom_header_ctx, &custom_config)
+
+	// Setting header_name to '' disables header lookup.
+	disabled_config := csrf.CsrfConfig{
+		...csrf_config_origin
+		header_name: ''
+	}
+	mut disabled_ctx := veb.Context{
+		req: precedence_req
+	}
+	assert !csrf.protect(mut disabled_ctx, &disabled_config)
+	assert disabled_ctx.res.status() == .forbidden
+}
+
 // 			Testing App
 // ================================
 
@@ -215,6 +379,11 @@ fn (app &App) auth(mut ctx Context) veb.Result {
 	return ctx.ok('authenticated')
 }
 
+@[delete]
+fn (app &App) item(mut ctx Context) veb.Result {
+	return ctx.ok('deleted')
+}
+
 // 			App cleanup function
 // ======================================
 
@@ -244,6 +413,7 @@ fn exit_after_timeout(mut app App, timeout_in_ms int) {
 fn test_run_app_in_background() {
 	mut app := &App{}
 	app.route_use('/auth', csrf.middleware[Context](csrf_config))
+	app.route_use('/item', csrf.middleware[Context](csrf_config))
 
 	spawn exit_after_timeout(mut app, exit_after_time)
 	spawn veb.run_at[App, Context](mut app, port: sport, family: .ip)
@@ -361,6 +531,52 @@ fn protect_route_util(path string) {
 
 fn test_protect_app() {
 	protect_route_util('/auth')
+}
+
+fn test_delete_and_json_post_with_header_token() {
+	session_id := 'header_roundtrip_session'
+	token, cookie := get_token_cookie(session_id)
+
+	// DELETE without token header is forbidden even with cookies.
+	mut delete_req := http.Request{
+		method: .delete
+		url:    'http://${localserver}/item'
+	}
+	delete_req.add_cookie(name: csrf_config.cookie_name, value: cookie)
+	delete_req.add_cookie(name: session_id_cookie_name, value: session_id)
+	mut res := delete_req.do() or { panic(err) }
+	assert res.status() == .forbidden
+
+	// DELETE with invalid header token is forbidden.
+	delete_req.add_custom_header(csrf_config.header_name, 'wrong-token') or { panic(err) }
+	res = delete_req.do() or { panic(err) }
+	assert res.status() == .forbidden
+
+	// DELETE with valid header token succeeds.
+	mut valid_delete_req := http.Request{
+		method: .delete
+		url:    'http://${localserver}/item'
+	}
+	valid_delete_req.add_cookie(name: csrf_config.cookie_name, value: cookie)
+	valid_delete_req.add_cookie(name: session_id_cookie_name, value: session_id)
+	valid_delete_req.add_custom_header('x-csrf-token', token) or { panic(err) }
+	res = valid_delete_req.do() or { panic(err) }
+	assert res.status() == .ok
+	assert res.body == 'deleted'
+
+	// POST JSON request without form token succeeds when X-CSRF-Token header is valid.
+	mut json_post_req := http.Request{
+		method: .post
+		url:    'http://${localserver}/auth'
+		data:   '{"action":"login"}'
+	}
+	json_post_req.add_header(.content_type, 'application/json')
+	json_post_req.add_cookie(name: csrf_config.cookie_name, value: cookie)
+	json_post_req.add_cookie(name: session_id_cookie_name, value: session_id)
+	json_post_req.add_custom_header(csrf_config.header_name, token) or { panic(err) }
+	res = json_post_req.do() or { panic(err) }
+	assert res.status() == .ok
+	assert res.body == 'authenticated'
 }
 
 fn testsuite_end() {
