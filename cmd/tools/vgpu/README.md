@@ -230,8 +230,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   arm that produces a value are not supported.
 - On a `[]string`, `names.index(name)` returns the first matching position (starting at zero)
   or `-1` if there is no match. Use `rows[i] << item` to append one item to a dynamic array
-  stored in a mutable array. Appending a matching array adds all its elements. The row index
-  is bounds checked.
+  stored in a mutable array, and `locks.names << name` for a mutable array field of a mutable
+  struct. Appending a matching array adds all its elements. The row index is bounds checked.
+  Nested fields as in `a.b.items << item` are unsupported.
 - Split a string with a string delimiter, as in `path.split('|')`. Matches do not overlap.
   Leading, adjacent and trailing delimiters preserve empty fields. An empty delimiter splits
   the input into individual UTF-8 runes and produces an empty array for an empty input.

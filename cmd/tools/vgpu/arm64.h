@@ -6085,7 +6085,10 @@ GPU_NOINLINE uint map_assignment(LOCAL Builder &c, uint slot, uint type, uint fi
 GPU_NOINLINE void compound_field(LOCAL Builder &c, uint type, uint op, uint offset) {
     emit(c, Push);
     emit(c, 0xf9400002 | (offset << 10)); // ldr x2, [x0, #field]
-    if (type == Str) {
+    if (op == Append) {
+        emit(c, 0xaa0103e0); // mov x0, x1
+        append_array(c, type);
+    } else if (type == Str) {
         emit(c, Push | 2);
         emit(c, Push | 1);
         copy_string(c);
@@ -6128,7 +6131,10 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
         return storage_assignment(c, type, true, 0);
     }
     if (op == '[' || op == '.') return map_type(type) ? map_assignment(c, slot, type, offset) : 13;
-    if (op == AndAssign) {
+    if (op == Append) {
+        if (offset >= MaxFields) return 13;
+        if (!array_type(type) || fixed_length(type)) return 18;
+    } else if (op == AndAssign) {
         if (native_record(record) || !unsigned_type(type)) return 13;
     } else if (op != '=' && record != CTimespec) {
         if (native_record(record) || offset >= MaxFields || (op != Inc && op != Dec && op != AddAssign && op != SubAssign))
@@ -6137,7 +6143,11 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
     }
     c.i++;
     if (op == Inc || op == Dec) emit(c, 0x52800020);
-    else {
+    else if (op == Append) {
+        uint err = expression(c, false, false, 1, element_type(type));
+        if (err) return err;
+        if (c.type != type && c.type != element_type(type)) return 18;
+    } else {
         uint err = value_expression(c, type);
         if (err) return err;
         if (!assignable(c.b, type, c.type)) return 18;
@@ -6535,10 +6545,19 @@ GPU_NOINLINE bool arm_statement(Input b, uint start) {
     return t[i].kind != '}' && statement_end(b, i);
 }
 
+// Tell 'record.items << value' at the start of an arm from a shift.
+GPU_NOINLINE bool field_append(LOCAL Builder &c) {
+    GLOBAL Token *t = c.b.tokens;
+    if (t[c.i].kind != Name || t[c.i+1].kind != '.' || t[c.i+2].kind != Name || t[c.i+3].kind != Append) return false;
+    int slot = lookup(c, c.i);
+    uint offset = 0;
+    return slot >= 0 && array_type(field_type(c.b, c.types[slot], c.i+2, offset));
+}
+
 GPU_NOINLINE uint arm_value(LOCAL Builder &c, LOCAL Block &arm) {
     GLOBAL Token *t = c.b.tokens;
     if (arm.finished) return 7;
-    if (arm_statement(c.b, c.i)) return 0;
+    if (arm_statement(c.b, c.i) || field_append(c)) return 0;
     uint type = c.types[arm.locals-1];
     bool fallback = arm.kind == OrBlock;
     uint err = expression(c, false, false, 1, fallback ? type : uint(Void), !fallback);
@@ -7044,6 +7063,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         if (t[c.i].kind == Name && t[c.i+1].kind == '.' && t[c.i+2].kind == Name &&
             (t[c.i+3].kind == '=' || t[c.i+3].kind == Inc || t[c.i+3].kind == Dec ||
              t[c.i+3].kind == AddAssign || t[c.i+3].kind == SubAssign || t[c.i+3].kind == AndAssign ||
+             t[c.i+3].kind == Append ||
              (t[c.i+3].kind == '[' && !generic_call(c.b, c.i+2)) ||
              (t[c.i+3].kind == '.' && (word(c.b, c.i+4, "delete") ||
               word(c.b, c.i+4, "clear")) && t[c.i+5].kind == '('))) {
