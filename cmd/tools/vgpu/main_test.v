@@ -2143,6 +2143,241 @@ fn main() {
 	}
 }
 
+fn test_metal_loop_exits_in_fallbacks() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_exits_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'exits')
+		os.write_file(input, r"module main
+
+struct Item {
+	name string
+	n    int
+}
+
+fn positive(n int) ?int {
+	if n <= 0 {
+		return none
+	}
+	return n
+}
+
+fn checked(n int) !int {
+	if n % 3 == 0 {
+		return error('bad ${n}')
+	}
+	return n
+}
+
+fn save(n int) ! {
+	if n == 2 {
+		return error('full')
+	}
+}
+
+fn items(n int) ?[]int {
+	if n == 2 {
+		return none
+	}
+	return [n, n + 1]
+}
+
+fn names(details string) []string {
+	marker := 'import @'
+	mut found := map[string]bool{}
+	mut rest := details
+	for {
+		index := rest.index(marker) or { break }
+		rest = rest[index + marker.len..]
+		end := rest.index('@') or { break }
+		name := rest[..end].trim_space()
+		rest = rest[end + 1..]
+		if name.len > 0 {
+			found[name] = true
+		}
+	}
+	mut result := found.keys()
+	result.sort()
+	return result
+}
+
+fn add(a int, b int, c int) int {
+	return a * 100 + b * 10 + c
+}
+
+fn total(values []int) int {
+	mut sum := 0
+	for v in values {
+		sum += positive(v) or { continue }
+	}
+	return sum
+}
+
+fn first_bad(values []int) string {
+	mut message := 'none'
+	for i, v in values {
+		checked(v) or {
+			println(err.msg())
+			break
+		}
+		message = 'passed'
+		if i > 9 {
+			return 'long'
+		}
+	}
+	return message
+}
+
+fn nested() int {
+	mut count := 0
+	for i in 0 .. 5 {
+		for j := 0; j < 5; j++ {
+			count += add(i, j, checked(i + j) or { continue }) * 2 + add(1, positive(3 - j) or { break },
+				2)
+		}
+		for v in items(i) or { continue } {
+			count += v
+		}
+		count += 1000
+	}
+	return count
+}
+
+fn search(values []int, wanted int) int {
+	mut i := 0
+	for {
+		if values[i] == wanted {
+			return i
+		}
+		i++
+	}
+}
+
+fn collatz(start int) int {
+	mut n, mut steps := start, 0
+	for {
+		if n == 1 {
+			break
+		}
+		steps++
+		if n % 2 == 0 {
+			n = n / 2
+			continue
+		}
+		n = 3 * n + 1
+	}
+	return steps
+}
+
+fn choose(kind string) string {
+	match kind {
+		'loop' {
+			for {
+				return 'looped'
+			}
+		}
+		else {
+			return 'other'
+		}
+	}
+}
+
+fn main() {
+	println(search([4, 5, 6], 6))
+	println(collatz(27))
+	println(choose('loop') + choose('x'))
+	mut rounds := 0
+	for {
+		for {
+			rounds++
+			if rounds % 4 == 0 {
+				break
+			}
+		}
+		positive(12 - rounds) or { break }
+	}
+	println(rounds)
+	println(names('import @b@ x import @a@ import @ @ import @b@ import @c').join(','))
+	println(names('nothing').len)
+	println(total([1, -2, 3, 0, 5]))
+	println(first_bad([1, 2, 3, 4]))
+	println(first_bad([1, 2]))
+	println(nested())
+	mut n := 0
+	mut log := []string{}
+	for n < 6 {
+		n++
+		save(n) or { continue }
+		log << 'saved'
+		label := if n > 4 { 'big' } else { 'small' }
+		n += ['x', 'yy', 'zzz'][n] or { break }.len
+		log << label
+	}
+	println(n)
+	println(log.join(' '))
+	mut lookup := map[string]int{}
+	lookup['a'] = 1
+	lookup['c'] = 3
+	mut sum := 0
+	for key in ['a', 'b', 'c', 'd'] {
+		sum = sum * 10 + lookup[key] or { continue }
+	}
+	println(sum)
+	mut kept := 0
+	for v in [1, 2, 3, 4] {
+		a, b := v, checked(v) or { continue }
+		if v > 0 {
+			kept += positive(b - 1) or {
+				println('skip')
+				continue
+			}
+		}
+		kept += a
+	}
+	println(kept)
+	for v in 0 .. 4 {
+		item := Item{'x${v}', checked(v + 1) or { break }}
+		println(item.name)
+		kind := if v == 0 { 'zero' } else { 'more' }
+		match kind {
+			'zero' { println(checked(0) or { continue }) }
+			else { println(checked(v) or { break }) }
+		}
+		println('end')
+	}
+	for ch in 'a1b' {
+		d := positive(int(ch) - 96) or { continue }
+		println(d)
+	}
+	mut depth := 0
+	for depth < 200000 {
+		depth++
+		add(1, 2, positive(0) or { continue })
+	}
+	println(depth)
+}
+".replace('@', '"'))!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('|') == '2|111|loopedother|12|a,b|0|9|bad 3|passed|passed|9500|4|saved small saved|13|ski' +
+			'p|10|x0|x1|1|end|1|2|200000'
+		for invalid in ['f(1) or { break }', 'f(1) or { continue }', 'for f(1) or { break } > 0 { }',
+			'for i := 0; i < f(1) or { break }; i++ { }',
+			'for { a := [1].filter(f(it) or { break } > 0) }', 'for { f(1) or { break 2 } }',
+			'for v in [f(1) or { break }] { println(v) }'] {
+			os.write_file(input, 'fn f(n int) ?int { return n } fn main() { ${invalid} }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		os.write_file(input, 'fn f() int { for { break } } fn main() { println(f()) }')!
+		build(input, program) or { return }
+		assert false, 'accepted a missing return after break'
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
