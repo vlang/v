@@ -5,6 +5,13 @@ import os
 import v.pref
 import v.util.version
 
+$if vgpu_job ? {
+	import compute.job
+	$if macos && arm64 {
+		import compute.job.metal
+	}
+}
+
 // Bindings shared by the GPU passes, in device argument order.
 enum Buffer {
 	source
@@ -133,18 +140,18 @@ mut:
 }
 
 fn compile(mut batch Batch) ![]u8 {
-	mut job := dispatch(batch)!
-	for job.state[0] in [u32(16), need_embed, need_revision] {
-		if job.state[0] == need_revision {
+	mut current := dispatch(batch)!
+	for current.state[0] in [u32(16), need_embed, need_revision] {
+		if current.state[0] == need_revision {
 			hash := version.githash(@VMODROOT) or { '' }
 			batch.revision = if hash.bytes().all(it.is_hex_digit()) { hash } else { '' }
-			job = dispatch(batch)!
+			current = dispatch(batch)!
 			continue
 		}
 		// The device supplies the literal path span and a stable input tag.
-		if job.state[0] == need_embed {
-			start := job.state[1]
-			name := batch.bytes[start..start + job.state[2]].bytestr()
+		if current.state[0] == need_embed {
+			start := current.state[1]
+			name := batch.bytes[start..start + current.state[2]].bytestr()
 			mut file := 0
 			for batch.offsets[file + 1] <= start {
 				file++
@@ -157,21 +164,21 @@ fn compile(mut batch Batch) ![]u8 {
 			if os.is_abs_path(name) || !os.is_file(path) {
 				return batch.diagnostic(need_embed, start)
 			}
-			batch.append_file(path, job.state[3])!
-			job = dispatch(batch)!
+			batch.append_file(path, current.state[3])!
+			current = dispatch(batch)!
 			continue
 		}
 		// The GPU returns a batch of source spans and module identities.
-		count := int(job.state[7])
-		if count == 0 || count > job.object.len / 12 {
+		count := int(current.state[7])
+		if count == 0 || count > current.object.len / 12 {
 			return error('invalid import list returned by GPU')
 		}
 		source_size := batch.bytes.len
 		for i in 0 .. count {
 			pos := i * 12
-			start := binary.little_endian_u32_at(job.object, pos)
-			length := binary.little_endian_u32_at(job.object, pos + 4)
-			id := binary.little_endian_u32_at(job.object, pos + 8)
+			start := binary.little_endian_u32_at(current.object, pos)
+			length := binary.little_endian_u32_at(current.object, pos + 4)
+			id := binary.little_endian_u32_at(current.object, pos + 8)
 			// A case conversion requests the builtin table and its V helpers together.
 			if length == 0 && count == 1 && id == source_size + 1 {
 				batch.append_file(os.join_path(@VMODROOT, 'vlib', 'builtin', 'rune_map.v'), id)!
@@ -195,22 +202,22 @@ fn compile(mut batch Batch) ![]u8 {
 			}
 			batch.append_sources(dir, id)!
 		}
-		job = dispatch(batch)!
+		current = dispatch(batch)!
 	}
-	if job.state[0] != 0 {
-		return batch.diagnostic(job.state[0], job.state[1])
+	if current.state[0] != 0 {
+		return batch.diagnostic(current.state[0], current.state[1])
 	}
-	if job.state[2] == 0 || job.state[2] > job.object.len {
+	if current.state[2] == 0 || current.state[2] > current.object.len {
 		return error('invalid object size returned by GPU')
 	}
 	// The GPU appends source spans for linker inputs after the object.
-	mut cursor := int(job.state[2])
-	if job.state[1] > (job.object.len - cursor) / 8 {
+	mut cursor := int(current.state[2])
+	if current.state[1] > (current.object.len - cursor) / 8 {
 		return error('invalid link input count')
 	}
-	for _ in 0 .. int(job.state[1]) {
-		start := int(binary.little_endian_u32_at(job.object, cursor))
-		end := int(binary.little_endian_u32_at(job.object, cursor + 4))
+	for _ in 0 .. int(current.state[1]) {
+		start := int(binary.little_endian_u32_at(current.object, cursor))
+		end := int(binary.little_endian_u32_at(current.object, cursor + 4))
 		if start >= end || end > batch.bytes.len {
 			return error('invalid link input span')
 		}
@@ -225,7 +232,21 @@ fn compile(mut batch Batch) ![]u8 {
 		}
 		cursor += 8
 	}
-	return job.object[..int(job.state[2])]
+	return current.object[..int(current.state[2])]
+}
+
+$if vgpu_job ? {
+	// new_vgpu_job_device constructs a JobDevice backed by the Metal job
+	// backend on arm64 macOS. It is the adoption seam for compute.job by
+	// vgpu; the dispatch path still uses the native Metal backend.
+	fn new_vgpu_job_device() !job.JobDevice {
+		$if macos && arm64 {
+			backend := metal.new_metal_job_backend()!
+			return job.new_job_device(backend)
+		} $else {
+			return error('vgpu_job requires Metal on arm64 macOS')
+		}
+	}
 }
 
 fn dispatch(batch Batch) !Dispatch {
@@ -247,19 +268,22 @@ fn dispatch(batch Batch) !Dispatch {
 		sizes[Buffer.object] = 256 * 1024 * 1024
 	}
 	threads := [u32(batch.paths.len), 32, capacity, 32, capacity]!
-	mut job := Dispatch{
+	mut current := Dispatch{
 		sizes:   sizes
 		threads: threads
 	}
-	job.state[4] = u32(batch.paths.len)
-	job.state[5] = capacity
-	job.state[6] = sizes[Buffer.object]
+	current.state[4] = u32(batch.paths.len)
+	current.state[5] = capacity
+	current.state[6] = sizes[Buffer.object]
+	$if vgpu_job ? {
+		_ := new_vgpu_job_device() or { return err }
+	}
 	$if macos && arm64 {
-		dispatch_metal(batch, mut job)!
+		dispatch_metal(batch, mut current)!
 	} $else {
 		return error('vgpu requires Metal on arm64 macOS')
 	}
-	return job
+	return current
 }
 
 fn compile_input(input string, output string) !([]u8, []string) {
