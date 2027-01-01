@@ -82,6 +82,31 @@ fn test_a_fresh_daily_job_does_not_replay_a_missed_run_on_boot() {
 	assert job.is_due(t(2026, 10, 16, 9, 30, 0))
 }
 
+fn test_daily_at_rejects_invalid_times() {
+	mut sa := &Scheduler{}
+	sa.daily_at('neg_hour', -1, 0, fn () {})
+	mut ran_a := 0
+	for i in 0 .. 5 {
+		ran_a += sa.run_pending(t(2026, 10, 15, 0, 0, i))
+	}
+	assert ran_a == 0
+	assert sa.jobs.len == 0
+
+	mut sb := &Scheduler{}
+	sb.daily_at('hour_24', 24, 0, fn () {})
+	mut ran_b := 0
+	for i in 0 .. 3 * 86400 / 30 {
+		ran_b += sb.run_pending(1700000000 + i * 30)
+	}
+	assert ran_b == 0
+	assert sb.jobs.len == 0
+
+	mut sc := &Scheduler{}
+	sc.daily_at('bad_min', 10, 60, fn () {})
+	sc.daily_at('neg_min', 10, -1, fn () {})
+	assert sc.jobs.len == 0
+}
+
 fn test_run_pending_starts_due_jobs_and_counts_them() {
 	mut s := &Scheduler{}
 	s.every('a', time.second, fn () {})
