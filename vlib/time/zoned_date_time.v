@@ -170,8 +170,8 @@ pub fn (z ZonedDateTime) until(other ZonedDateTime, largest DateUnit) !CalendarD
 	mut days := i64(0)
 	if largest == .year {
 		for years < 1_000_000 {
-			next := cursor.add(CalendarDuration{
-				years: 1
+			next := start.add(CalendarDuration{
+				years: years + 1
 			}) or { break }
 			if next.instant.compare(end.instant) > 0 {
 				break
@@ -182,8 +182,11 @@ pub fn (z ZonedDateTime) until(other ZonedDateTime, largest DateUnit) !CalendarD
 	}
 	if largest == .year || largest == .month {
 		for months < 1_000_000 {
-			next := cursor.add(CalendarDuration{
-				months: 1
+			// Count from start, as add does: a step through a shorter month
+			// would lose the end of the month.
+			next := start.add(CalendarDuration{
+				years:  years
+				months: months + 1
 			}) or { break }
 			if next.instant.compare(end.instant) > 0 {
 				break
@@ -194,8 +197,8 @@ pub fn (z ZonedDateTime) until(other ZonedDateTime, largest DateUnit) !CalendarD
 	}
 	if largest == .week {
 		for weeks < 1_000_000 {
-			next := cursor.add(CalendarDuration{
-				weeks: 1
+			next := start.add(CalendarDuration{
+				weeks: weeks + 1
 			}) or { break }
 			if next.instant.compare(end.instant) > 0 {
 				break
@@ -205,8 +208,11 @@ pub fn (z ZonedDateTime) until(other ZonedDateTime, largest DateUnit) !CalendarD
 		}
 	}
 	for days < 1_000_000 {
-		next := cursor.add(CalendarDuration{
-			days: 1
+		next := start.add(CalendarDuration{
+			years:  years
+			months: months
+			weeks:  weeks
+			days:   days + 1
 		}) or { break }
 		if next.instant.compare(end.instant) > 0 {
 			break

@@ -29,6 +29,36 @@ fn assert_wall(z time.ZonedDateTime, year int, month int, day int, hour int, min
 	assert t.nanosecond == nanosecond
 }
 
+fn test_end_of_span_when_the_day_starts_after_midnight() {
+	// On 2024-03-10 the clocks in Havana went from 00:00 to 01:00.
+	havana := time.load_location('America/Havana')!
+	z := zoned_local(havana, 2024, 3, 10, 12, 0)
+	assert_wall(z.start_of_day()!, 2024, 3, 10, 1, 0, 0, 0)
+	assert_wall(z.end_of_day()!, 2024, 3, 10, 23, 59, 59, 999_999_999)
+	assert_wall(z.end_of_week(.sunday)!, 2024, 3, 16, 23, 59, 59, 999_999_999)
+	assert_wall(z.end_of_month()!, 2024, 3, 31, 23, 59, 59, 999_999_999)
+}
+
+fn test_zoned_until_keeps_the_end_of_the_month() {
+	utc := time.load_location('UTC')!
+	start := zoned_local(utc, 2023, 1, 31, 12, 0)
+	end := zoned_local(utc, 2023, 3, 31, 12, 0)
+	assert start.until(end, .month)! == time.CalendarDuration{
+		months: 2
+	}
+	assert end.until(start, .month)! == time.CalendarDuration{
+		months: -2
+	}
+	leap_day := zoned_local(utc, 2020, 2, 29, 12, 0)
+	later := zoned_local(utc, 2024, 3, 1, 12, 0)
+	diff := leap_day.until(later, .year)!
+	assert diff == time.CalendarDuration{
+		years: 4
+		days:  1
+	}
+	assert leap_day.add(diff)!.to_instant() == later.to_instant()
+}
+
 fn test_transition_lookup() {
 	ny := time.load_location('America/New_York')!
 	at := ny.transition_at(i64(1_710_054_000)) or { panic('missing transition') }

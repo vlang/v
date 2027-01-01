@@ -3,10 +3,9 @@ module time
 // end_of_day returns the last nanosecond of the local day.
 // A day with a DST change can be shorter or longer than 24 hours.
 pub fn (z ZonedDateTime) end_of_day() !ZonedDateTime {
-	next := (z.start_of_day()!).add(CalendarDuration{
+	return (z.start_of_day()!).end_of_span(CalendarDuration{
 		days: 1
-	})!
-	return next.previous_nanosecond()
+	})
 }
 
 // start_of_week returns midnight of the first day of the week that starts on
@@ -21,10 +20,9 @@ pub fn (z ZonedDateTime) start_of_week(first_day Weekday) !ZonedDateTime {
 // end_of_week returns the last nanosecond of the week that starts on
 // `first_day`.
 pub fn (z ZonedDateTime) end_of_week(first_day Weekday) !ZonedDateTime {
-	next := (z.start_of_week(first_day)!).add(CalendarDuration{
+	return (z.start_of_week(first_day)!).end_of_span(CalendarDuration{
 		days: 7
-	})!
-	return next.previous_nanosecond()
+	})
 }
 
 // start_of_month returns midnight of the first day of the local month.
@@ -41,10 +39,9 @@ pub fn (z ZonedDateTime) start_of_month() !ZonedDateTime {
 
 // end_of_month returns the last nanosecond of the local month.
 pub fn (z ZonedDateTime) end_of_month() !ZonedDateTime {
-	next := (z.start_of_month()!).add(CalendarDuration{
+	return (z.start_of_month()!).end_of_span(CalendarDuration{
 		months: 1
-	})!
-	return next.previous_nanosecond()
+	})
 }
 
 // start_of_year returns midnight of the first day of the local year.
@@ -61,10 +58,9 @@ pub fn (z ZonedDateTime) start_of_year() !ZonedDateTime {
 
 // end_of_year returns the last nanosecond of the local year.
 pub fn (z ZonedDateTime) end_of_year() !ZonedDateTime {
-	next := (z.start_of_year()!).add(CalendarDuration{
+	return (z.start_of_year()!).end_of_span(CalendarDuration{
 		years: 1
-	})!
-	return next.previous_nanosecond()
+	})
 }
 
 // next_transition returns the next offset change after the instant.
@@ -91,6 +87,13 @@ pub fn (z ZonedDateTime) round(opts RoundOptions) !ZonedDateTime {
 
 fn (z ZonedDateTime) start_of_date(date PlainDate) !ZonedDateTime {
 	return zoned_date_time_from_plain(plain_date_time(date, PlainTime{}), z.loc, .compatible)
+}
+
+// end_of_span returns the last nanosecond before the day that is `span` after the
+// day of z. It adds to the date, because a day can start later than midnight.
+fn (z ZonedDateTime) end_of_span(span CalendarDuration) !ZonedDateTime {
+	next := z.start_of_date((z.plain_date()!).add(span)!)!
+	return next.previous_nanosecond()
 }
 
 fn (z ZonedDateTime) previous_nanosecond() !ZonedDateTime {
