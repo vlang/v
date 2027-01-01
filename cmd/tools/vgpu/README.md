@@ -230,6 +230,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
 - Split a string with a string delimiter, as in `path.split('|')`. Matches do not overlap.
   Leading, adjacent and trailing delimiters preserve empty fields. An empty delimiter splits
   the input into individual UTF-8 runes and produces an empty array for an empty input.
+  `line.split_nth(' ', 3)` returns at most three parts, and the last one keeps the rest of the
+  input. A limit below one means no limit. `.split_n()` is the same method.
   Use `.split_into_lines()` for LF, CRLF or CR line endings. It keeps empty lines but adds
   no extra line after a final line ending. Empty input gives an empty array.
 - Join a `[]string` with a string separator, as in `roots.join('|')`. Joining an empty array
@@ -600,6 +602,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   several values or none, as in `return dir.open(name)`. Inside the returned value this also works
   at the end of an `or` or `unsafe` block and in the arms of an `if` or `match` with a value.
   `return text.index(part)` works the same way in a function that returns `?int`.
+  An arm of a returned `if` or `match` can be `none` in a function with a `?` result or an
+  error with a `!` result, as in `return if path != '' { path } else { none }`.
   A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.
   Its public `.msg()` and `.code()` methods override the empty message and zero code.
   `err.str()`, `${err}`, `println(err)` and `eprintln(err)` give the message, followed by

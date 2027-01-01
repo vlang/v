@@ -6414,6 +6414,365 @@ fn main() {
 	}
 }
 
+fn test_metal_string_split_limit() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_split_limit_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'split.v')
+		program := os.join_path(dir, 'split')
+		os.write_file(input, "module main
+
+fn show(s string, sep string, n int) {
+	parts := s.split_nth(sep, n)
+	println('\${n} \${parts.len} \${parts.join('/')}')
+}
+
+fn limit(mut log []string, n int) int {
+	log << 'n\${n}'
+	return n
+}
+
+fn all(s string, sep string) {
+	for n in [-5, 0, 1, 2, 3, 4, 9] {
+		show(s, sep, n)
+	}
+}
+
+fn rows(lines []string) ?int {
+	mut total := 0
+	for line in lines {
+		parts := line.split_nth(' ', 3)
+		if parts.len != 3 || parts[2] == '' || '..' in parts[2].split('/') {
+			return none
+		}
+		total += parts[2].len
+	}
+	return total
+}
+
+fn main() {
+	all('', '|')
+	all('', '')
+	all('', 'ab')
+	all('a', '|')
+	all('|a||b|', '|')
+	all('aaaaa', 'aa')
+	all('a::b::c::', '::')
+	all('::', '::')
+	all('Aα猫🙂z', '')
+	all('a猫b猫c', '猫')
+	line := 'f hash path with spaces'
+	println(line.split_nth(' ', 3)[2])
+	println(line.split_n(' ', 2).join('|'))
+	println(line.split(' ').len)
+	key, value := line.split_nth(' ', 2)[0], line.split_nth(' ', 2)[1].split_n(' ', 2)[1]
+	println(key + '=' + value)
+	mut log := []string{}
+	n := 1
+	println('a,b,c,d'.split_nth(if n > 0 { ',' } else { ';' }, limit(mut log, n + 1) + n).join(' ') + log[0])
+	println(['x=1=2', 'y=3'].map(it.split_nth('=', 2)[1]).join(' '))
+	println('\${line.split_nth(' ', 2)[1]}')
+	println('a b c'.split_nth(' ', 9223372036854775807).len)
+	println('a b c'.split_nth(' ', 2305843009213693953).len)
+	println(rows(['f h a/b', 'd h c d']) or { -1 })
+	println(rows(['f h a/../b']) or { -1 })
+	println(rows(['f h']) or { -1 })
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.split_into_lines() == [
+			'-5 1 ',
+			'0 1 ',
+			'1 1 ',
+			'2 1 ',
+			'3 1 ',
+			'4 1 ',
+			'9 1 ',
+			'-5 0 ',
+			'0 0 ',
+			'1 0 ',
+			'2 0 ',
+			'3 0 ',
+			'4 0 ',
+			'9 0 ',
+			'-5 1 ',
+			'0 1 ',
+			'1 1 ',
+			'2 1 ',
+			'3 1 ',
+			'4 1 ',
+			'9 1 ',
+			'-5 1 a',
+			'0 1 a',
+			'1 1 a',
+			'2 1 a',
+			'3 1 a',
+			'4 1 a',
+			'9 1 a',
+			'-5 5 /a//b/',
+			'0 5 /a//b/',
+			'1 1 |a||b|',
+			'2 2 /a||b|',
+			'3 3 /a/|b|',
+			'4 4 /a//b|',
+			'9 5 /a//b/',
+			'-5 3 //a',
+			'0 3 //a',
+			'1 1 aaaaa',
+			'2 2 /aaa',
+			'3 3 //a',
+			'4 3 //a',
+			'9 3 //a',
+			'-5 4 a/b/c/',
+			'0 4 a/b/c/',
+			'1 1 a::b::c::',
+			'2 2 a/b::c::',
+			'3 3 a/b/c::',
+			'4 4 a/b/c/',
+			'9 4 a/b/c/',
+			'-5 2 /',
+			'0 2 /',
+			'1 1 ::',
+			'2 2 /',
+			'3 2 /',
+			'4 2 /',
+			'9 2 /',
+			'-5 5 A/α/猫/🙂/z',
+			'0 5 A/α/猫/🙂/z',
+			'1 1 Aα猫🙂z',
+			'2 2 A/α猫🙂z',
+			'3 3 A/α/猫🙂z',
+			'4 4 A/α/猫/🙂z',
+			'9 5 A/α/猫/🙂/z',
+			'-5 3 a/b/c',
+			'0 3 a/b/c',
+			'1 1 a猫b猫c',
+			'2 2 a/b猫c',
+			'3 3 a/b/c',
+			'4 3 a/b/c',
+			'9 3 a/b/c',
+			'path with spaces',
+			'f|hash path with spaces',
+			'5',
+			'f=path with spaces',
+			'a b c,dn2',
+			'1=2 3',
+			'hash path with spaces',
+			'3',
+			'3',
+			'6',
+			'-1',
+			'-1',
+		]
+		for valid in [
+			"s.split_nth(' ', 2)",
+			"s.split_n(' ', 2)",
+			"s.replace('a', 'c')",
+		] {
+			os.write_file(input, "fn main() { s := 'a b' println(${valid}.len) }")!
+			build(input, program)!
+		}
+		for invalid in [
+			's.split_nth()',
+			"s.split_nth(' ')",
+			's.split_nth(2)',
+			"s.split_nth(2, ' ')",
+			"s.split_nth(' ', ' ')",
+			"s.split_nth(' ', 2, 3)",
+			"s.split_nth(' ', 2, ' ')",
+			"s.split(' ', 2)",
+			"s.split_n(' ')",
+			"[s].split_nth(' ', 2)",
+			"s.replace('a', 2)",
+			"s.replace('a')",
+		] {
+			os.write_file(input, "fn main() { s := 'a b' println(${invalid}.len) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_returned_failure_arms() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_failure_arms_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'nonearm.v')
+		program := os.join_path(dir, 'nonearm')
+		os.write_file(input, "module main
+
+struct Item {
+	n int
+}
+
+enum Color {
+	red
+	green
+	blue
+}
+
+fn opt(n int) ?int {
+	if n > 5 {
+		return none
+	}
+	return n
+}
+
+fn res(n int) !int {
+	if n > 5 {
+		return error('big \${n}')
+	}
+	return n
+}
+
+fn index(args []string) ?int {
+	for i, arg in args {
+		if arg.starts_with('-') {
+			continue
+		}
+		if arg == 'run' && i + 1 < args.len {
+			return if args[i + 1].ends_with('.wasm') { i + 1 } else { none }
+		}
+		return if arg.ends_with('.wasm') { i } else { none }
+	}
+	return none
+}
+
+fn chain(n int) ?int {
+	defer {
+		println('left \${n}')
+	}
+	return if n > 2 { none } else if n == 1 { n * 10 } else { opt(n) }
+}
+
+fn never(n int) ?int {
+	return if n > 1 { none } else { none }
+}
+
+fn color(c Color) ?string {
+	return match c {
+		.red { 'r' }
+		.green { none }
+		.blue { 'b' }
+	}
+}
+
+fn name(s string) !&Item {
+	return match s {
+		'one' { &Item{1} }
+		'two' { error('no \${s}') }
+		else { error_with_code('other', 3) }
+	}
+}
+
+fn list(n int) ?[]string {
+	return if n > 1 { ['a', 'b'] } else if n == 1 { [] } else { none }
+}
+
+fn both(n int) !int {
+	return if n > 1 { res(n) } else if n == 1 { error('one') } else { res(n + 7)! }
+}
+
+fn main() {
+	println(index(['-g', 'run', 'x.wasm']) or { -1 })
+	println(index(['run', 'x.v']) or { -1 })
+	println(index(['x.wasm']) or { -1 })
+	println(index(['x.v']) or { -1 })
+	for n in 0 .. 4 {
+		println(chain(n) or { -1 })
+		println(never(n) or { -2 })
+		if l := list(n) {
+			println(l.len)
+		} else {
+			println('no list')
+		}
+	}
+	for c in [Color.red, .green, .blue] {
+		println(color(c) or { 'none' })
+	}
+	for s in ['one', 'two', 'three'] {
+		item := name(s) or {
+			println('\${err.msg()} \${err.code()}')
+			continue
+		}
+		println(item.n)
+	}
+	for n in [0, 1, 2, 9] {
+		println(both(n) or {
+			println(err.msg())
+			-3
+		})
+	}
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.split_into_lines() == [
+			'2',
+			'-1',
+			'0',
+			'-1',
+			'left 0',
+			'0',
+			'-2',
+			'no list',
+			'left 1',
+			'10',
+			'-2',
+			'0',
+			'left 2',
+			'2',
+			'-2',
+			'2',
+			'left 3',
+			'-1',
+			'-2',
+			'2',
+			'r',
+			'none',
+			'b',
+			'1',
+			'no two 0',
+			'other 3',
+			'big 7',
+			'-3',
+			'one',
+			'-3',
+			'2',
+			'big 9',
+			'-3',
+		]
+		for valid in [
+			'?int { return if n > 1 { n } else { none } }',
+			"!int { return if n > 1 { n } else { error('x') } }",
+		] {
+			os.write_file(input, "fn e(n int) !int { if n > 1 { return error('e') } return n } fn f(n int) ${valid} fn main() { println(1) }")!
+			build(input, program)!
+		}
+		for invalid in [
+			"?int { return if n > 1 { 'x' } else { none } }",
+			'?int { return if n > 1 { none } }',
+			'?int { return if n > 1 { n } else { none } + 1 }',
+			'?int { return if n > 1 { n } else { none + 1 } }',
+			"?int { return if n > 1 { n } else { error('x') } }",
+			'!int { return if n > 1 { n } else { none } }',
+			'int { return if n > 1 { n } else { none } }',
+			"int { return if n > 1 { n } else { error('x') } }",
+			'?int { return e(if n > 1 { n } else { none }) or { 2 } }',
+			"?(int, string) { return if n > 1 { n } else { none }, 'x' }",
+		] {
+			os.write_file(input, "fn e(n int) !int { if n > 1 { return error('e') } return n } fn f(n int) ${invalid} fn main() { println(1) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
