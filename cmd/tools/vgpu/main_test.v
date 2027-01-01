@@ -4,6 +4,16 @@ import math
 import os
 import v.util.version
 
+fn testsuite_begin() {
+	$if macos {
+		// Metal in a virtual machine has a paravirtual GPU, whose driver cannot compile the kernels.
+		if os.exec(['sysctl', '-n', 'kern.hv_vmm_present']).output.trim_space() == '1' {
+			eprintln('> skipping: the GPU of a macOS virtual machine cannot run the compiler')
+			exit(0)
+		}
+	}
+}
+
 fn test_batch_file_boundaries() ! {
 	dir := os.join_path(os.temp_dir(), 'vgpu_batch_${os.getpid()}')
 	os.mkdir(dir)!
