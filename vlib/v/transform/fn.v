@@ -12879,9 +12879,12 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 				t.fixed_array_param_values[param.value] = true
 			}
 			if param.is_mut || param.op == .amp || has_shape(param.typ, .mutable_type) {
-				t.mut_param_values[param.value] = true
+				scalar_value := t.bind_mut_scalar_param(param)
+				if !scalar_value {
+					t.mut_param_values[param.value] = true
+				}
 				t.pointer_value_lvalues[param.value] = true
-				if param.op == .amp || mut_param_has_builtin_pointer_value(param) {
+				if param.op == .amp || scalar_value || mut_param_has_builtin_pointer_value(param) {
 					t.pointer_value_rvalues[param.value] = true
 				}
 			}

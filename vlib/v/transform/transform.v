@@ -13250,6 +13250,28 @@ fn mut_param_has_builtin_pointer_value(param Node) bool {
 	return param.is_mut_builtin_pointer_param()
 }
 
+// bind_mut_scalar_param gives a `mut` parameter that holds a string, a number, a bool, a rune
+// or an enum (`mut a Name` for `type Name = string`, `mut a T` specialized to `int`) the
+// storage type `&T`, and reports whether `param` is one. Like a `for mut` binding, it is a
+// value read through the address that the caller passes, not a pointer value.
+fn (mut t Transformer) bind_mut_scalar_param(param Node) bool {
+	if !param.is_mut || param.op == .amp || mut_param_has_builtin_pointer_value(param) {
+		return false
+	}
+	declared := if is_pointer_type(param.typ) { raw_base(param.typ) } else { param.typ }
+	value_type := t.comptime_normalize_type_alias_chain(declared)
+	if value_type !in [flat.source_type_string, flat.source_type_bool, flat.source_type_i32,
+		flat.source_type_u32, flat.source_type_usize] && !is_numeric_type_name(value_type)
+		&& (is_pointer_type(value_type) || !t.is_enum_stringify_type(value_type)) {
+		return false
+	}
+	name := param.value_text()
+	typ := t.var_type(name)
+	raw_type := t.raw_var_type(name)
+	t.set_var_type_with_raw(name, pointer_to(t.trim_pointer_type(typ)), pointer_to(t.trim_pointer_type(raw_type)))
+	return true
+}
+
 // heap_fixed_array_view_params moves an escaping by-value parameter's local copy at
 // function entry: one exposed as a fixed array view, or, like V1, one whose address
 // escapes (`return Node{parent: &param}`). Reference, mut and shared parameters keep sharing
@@ -13527,9 +13549,12 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 			}
 		}
 		if child.is_mut || child.op == .amp || child_type_shape.has(.mutable_type) {
-			t.mut_param_values[child.value_text()] = true
+			scalar_value := t.bind_mut_scalar_param(child)
+			if !scalar_value {
+				t.mut_param_values[child.value_text()] = true
+			}
 			source_mut_params << child.value_text()
-			if child.op == .amp || mut_param_has_builtin_pointer_value(child) {
+			if child.op == .amp || scalar_value || mut_param_has_builtin_pointer_value(child) {
 				source_pointer_value_params << child.value_text()
 			}
 		}
@@ -19594,6 +19619,12 @@ fn (mut t Transformer) pointer_storage_expr_for_value_target(id NodeId, target_t
 	value := t.make_ident_typed(source.value_text(), storage_type)
 	if t.is_optional_type_name(t.normalize_type_alias(target_type_id)) {
 		// C generation would take the pointer for a payload and wrap it in another option.
+		return t.make_deref(value, target_type_id)
+	}
+	if t.normalize_type_alias(target_type_id) == flat.source_type_string
+		&& t.trim_pointer_type(t.raw_var_type(source.value_text())) != target_type_id {
+		// Where `Name` and its alias target `string` meet, C generation would take the
+		// pointer for a value to print as an address.
 		return t.make_deref(value, target_type_id)
 	}
 	return value
@@ -29748,7 +29779,8 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
 					return id
 				}
 			}
-			if t.mut_value_ident_nodes[int(id)] && is_pointer_type(typ) {
+			if t.mut_value_ident_nodes[int(id)] && is_pointer_type(typ)
+				&& !(t.pointer_value_rvalues[node.value_text()] && !has_shape(typ, .pointer_chain)) {
 				// A `mut T` parameter is stored as `&T`, but ordinary identifier uses
 				// still have the language-level type `T`. Keep that distinction stable
 				// across repeated transform/monomorphize scans.

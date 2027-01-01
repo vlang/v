@@ -23,9 +23,9 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 	if node.op in [.eq, .ne] && (t.expr_is_char_const(lhs_id) || t.expr_is_char_const(rhs_id)) {
 		return none
 	}
-	lhs_raw_type := t.node_type(lhs_id)
+	lhs_raw_type := t.string_operand_read_type(lhs_id)
 
-	rhs_raw_type := t.node_type(rhs_id)
+	rhs_raw_type := t.string_operand_read_type(rhs_id)
 
 	lhs_clean_type := t.normalize_type_alias(lhs_raw_type)
 
@@ -42,7 +42,8 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 	}
 
 	is_string := t.is_string_type(lhs_id) || t.is_string_type(rhs_id) || lhs_is_string_ptr
-		|| rhs_is_string_ptr
+		|| rhs_is_string_ptr || lhs_clean_type == flat.source_type_string
+		|| rhs_clean_type == flat.source_type_string
 
 	if !is_string { return none }
 	if result := t.lower_immediate_string_slice_comparison(_id, node) { return result }
@@ -128,6 +129,20 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 		return t.make_ident(tmp_name)
 	}
 	return result
+}
+
+// string_operand_read_type returns the type of an infix operand as it is read. A string
+// stored behind a pointer, such as a `mut` parameter or a `for mut` binding, is a string:
+// transform_expr already adds its dereference.
+fn (t &Transformer) string_operand_read_type(id NodeId) u32 {
+	typ := t.node_type(id)
+	if !is_pointer_type(typ) { return typ }
+	node := t.node_value(id)
+	if node.kind == .ident && t.pointer_value_rvalues[node.value]
+		&& t.normalize_type_alias(raw_base(typ)) == flat.source_type_string {
+		return raw_base(typ)
+	}
+	return typ
 }
 
 fn (t &Transformer) expr_is_char_const(id NodeId) bool {
@@ -897,10 +912,10 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 		} else {
 			t.transform_expr(lhs_id)
 		}
-		loaded_heap_value := lhs_node.kind == .ident && lhs_node.value in t.heaped_amp_locals
-			&& !t.infix_operand_is_pointer(lhs)
-		if lhs_is_pointer && !loaded_heap_value {
-			// Ordinary reads already load heap storage. A source-level pointer
+		loaded_storage_value := lhs_node.kind == .ident && (lhs_node.value in t.heaped_amp_locals
+			|| t.infix_pointer_has_value_semantics(lhs_id)) && !t.infix_operand_is_pointer(lhs)
+		if lhs_is_pointer && !loaded_storage_value {
+			// Ordinary reads already load heap storage and value bindings. A source-level pointer
 			// still needs its own pointee load before the value operator call.
 			lhs = t.make_prefix(.mul, lhs)
 			t.annotate(lhs, lhs_type)
@@ -1393,7 +1408,16 @@ fn (t &Transformer) raw_alias_type_for_expr(id NodeId) u32 {
 
 	if t.is_type_alias_name(clean_id) { return raw_type_id }
 	if node.kind == .infix && node.children_count > 0 {
-		if lhs_type := t.raw_var_type_for_expr(t.first_child(node)) {
+		lhs_id := t.first_child(node)
+		if raw_lhs_type := t.raw_var_type_for_expr(lhs_id) {
+			lhs_node := t.node_value(lhs_id)
+			lhs_type := if lhs_node.kind == .ident && t.pointer_value_rvalues[lhs_node.value]
+				&& is_pointer_type(raw_lhs_type) {
+				// The operand is the value read through the binding's storage pointer.
+				raw_base(raw_lhs_type)
+			} else {
+				raw_lhs_type
+			}
 			clean_lhs_type := t.trim_pointer_type(lhs_type)
 
 			if t.is_type_alias_name(clean_lhs_type)
