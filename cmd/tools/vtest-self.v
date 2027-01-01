@@ -316,6 +316,7 @@ const skip_with_fsanitize_memory = [
 	'vlib/orm/orm_func_test.v',
 	'vlib/db/driver_test.v', // MSan flags uninstrumented sqlite3BtreeOpen in libsqlite3.so
 	'cmd/tools/vorm_test.v', // same uninstrumented libsqlite3.so path, through sqlite.connect
+	'cmd/tools/vorm_migrate_test.v', // same uninstrumented libsqlite3.so path, through sqlite.connect
 	'vlib/db/sqlite/sqlite_test.v',
 	'vlib/db/sqlite/sqlite_orm_test.v',
 	'vlib/db/sqlite/sqlite_comptime_field_test.v',
@@ -426,6 +427,7 @@ const skip_on_ubuntu_musl = [
 	'vlib/net/quic/varint_test.v', // pure V, no OpenSSL of its own -- but V compiles net.quic as one package, so a sibling file's #include failure still fails this file's build
 	'vlib/db/pg_sqlite_consistency_test.v', // pg + sqlite dev headers pull in glibc-only sys/cdefs.h on musl-gcc
 	'cmd/tools/vorm_test.v', // imports db.sqlite; the musl image has no thirdparty/sqlite/sqlite3.c
+	'cmd/tools/vorm_migrate_test.v', // imports db.sqlite; the musl image has no thirdparty/sqlite/sqlite3.c
 	'vlib/db/sqlite/sqlite_test.v',
 	'vlib/db/sqlite/sqlite_orm_test.v',
 	'vlib/db/sqlite/sqlite_comptime_field_test.v',
