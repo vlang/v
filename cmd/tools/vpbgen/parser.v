@@ -258,20 +258,38 @@ pub fn (mut p Parser) skip_option() ! {
 // read_option consumes a standard or custom option through its semicolon.
 // It returns the option name and scalar value, or an empty value for aggregates.
 pub fn (mut p Parser) read_option() !(string, string) {
+	name, value, _ := p.read_option_with_kind()!
+	return name, value
+}
+
+fn (mut p Parser) read_option_with_kind() !(string, string, TokenKind) {
 	p.advance() // option
 	name := p.parse_option_name()!
 	p.expect('=')!
 	// A value can be a scalar, a message literal in braces, or a dotted name.
 	mut value := ''
+	kind := p.cur.kind
 	if p.is_cur('{') {
 		p.skip_balanced('{', '}')!
-	} else if p.cur.kind in [.str, .number, .float_literal] {
+	} else if p.cur.kind == .str {
+		value = p.read_option_string()
+	} else if p.cur.kind in [.number, .float_literal] {
 		value = p.advance().text
 	} else {
 		value = p.parse_dotted_name()!
 	}
 	p.expect(';')!
-	return name, value
+	return name, value, kind
+}
+
+// read_option_string reads one or more adjacent quoted string literals in an
+// option value and joins their decoded text, matching protobuf grammar.
+fn (mut p Parser) read_option_string() string {
+	mut out := p.advance().text
+	for p.cur.kind == .str {
+		out += p.advance().text
+	}
+	return out
 }
 
 // parse_option_name reads a dotted option name, keeping parentheses so custom
@@ -567,16 +585,16 @@ fn (mut p Parser) parse_field_options() !string {
 		if p.is_cur('=') {
 			p.advance()
 		}
-		mut value := p.cur.text
-		if value == 'true' || value == 'false' {
+		value := p.cur.text
+		if p.cur.kind == .ident && (value == 'true' || value == 'false') {
 			p.advance()
+			if name == 'packed' {
+				packed = value
+			}
 		} else {
 			// A value the generator has no opinion about, such as
 			// `[default = 5]` or an aggregate, is skipped rather than guessed at.
 			p.skip_option_value()!
-		}
-		if name == 'packed' {
-			packed = value
 		}
 		// Only a comma continues the list. Going on without one would never end
 		// when the closing bracket is missing, since a failed read consumes nothing.
@@ -595,7 +613,11 @@ fn (mut p Parser) skip_option_value() ! {
 		p.skip_balanced('{', '}')!
 		return
 	}
-	if p.cur.kind in [.str, .number, .float_literal] {
+	if p.cur.kind == .str {
+		p.read_option_string()
+		return
+	}
+	if p.cur.kind in [.number, .float_literal] {
 		p.advance()
 		return
 	}
@@ -645,8 +667,8 @@ pub fn (mut p Parser) parse_enum(comments []string) !EnumDecl {
 		if p.cur.text == 'option' {
 			// `allow_alias` is the one enum option that changes what is legal:
 			// it lets two values share a number.
-			option_name, option_value := p.read_option()!
-			if option_name == 'allow_alias' {
+			option_name, option_value, value_kind := p.read_option_with_kind()!
+			if option_name == 'allow_alias' && value_kind == .ident {
 				e.allow_alias = option_value == 'true'
 			}
 			continue
