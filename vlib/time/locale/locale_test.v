@@ -55,6 +55,24 @@ fn test_fa_persian_long_date() {
 	assert f.format_fields(fields, 0, 0, 0, 0, 0) == '۱ فروردین ۱۴۰۳'
 }
 
+// The expected texts are those of `Intl.DateTimeFormat`.
+fn test_dates_are_converted_to_the_calendar_of_the_format() {
+	date := time.parse_plain_date('2024-02-29')!
+	fa := locale.date_time_format(locale.locale_from_id('fa')!, date_style: .long)!
+	assert fa.format_plain_date(date)! == '۱۰ اسفند ۱۴۰۲'
+	th := locale.date_time_format(locale.locale_from_id('th')!, date_style: .long)!
+	assert th.format_plain_date(date)! == '29 กุมภาพันธ์ 2567'
+	assert th.format_plain_date(date.with_calendar(.buddhist))! == '29 กุมภาพันธ์ 2567'
+
+	en := locale.date_time_format(locale.locale_from_id('en')!, date_style: .long)!
+	assert en.format_plain_date(date.with_calendar(.persian))! == 'February 29, 2024'
+	date_time := time.plain_date_time(date, time.parse_plain_time('23:30:00')!)
+	assert fa.format_plain_date_time(date_time)! == '۱۰ اسفند ۱۴۰۲'
+	zoned := time.zoned_date_time(time.parse_instant('2024-02-28T22:30:00Z')!,
+		time.fixed_zone('', 7200), .gregory)
+	assert fa.format_zoned_date_time(zoned)! == '۱۰ اسفند ۱۴۰۲'
+}
+
 fn test_time_12h_and_24h() {
 	en := locale.locale_from_id('en')!
 	f12 := locale.date_time_format(en, locale.DateTimeFormatOptions{

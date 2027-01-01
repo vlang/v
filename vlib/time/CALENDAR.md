@@ -164,6 +164,8 @@ extensions. Patterns support the LDML fields used by these locales, `latn`,
 `arabext`, `arab`, `thai`, `deva` and `hanidec` digits, hour cycles,
 `format_to_parts`, `format_range`, `resolved_options`, `week_info` and
 relative time.
+The `format_plain_*` and `format_zoned_date_time` methods convert a date to the
+calendar of the format. `format_fields` expects fields in that calendar.
 
 ## Duration math and intervals
 
