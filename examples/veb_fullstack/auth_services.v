@@ -47,7 +47,8 @@ fn (mut app App) verify_token(token string) !jwt.StandardClaims {
 }
 
 // authenticate returns the active user that the token belongs to. Loading the user on each
-// request makes tokens stop working as soon as their user is removed or deactivated.
+// request makes tokens stop working as soon as their user is deactivated. Deactivate users
+// instead of deleting their rows, because SQLite can reuse the id of a deleted row.
 fn (mut app App) authenticate(token string) !User {
 	claims := app.verify_token(token) or {
 		return http_error(.unauthorized, 'invalid token: ${err.msg()}')

@@ -41,7 +41,10 @@ in a cookie for the `/products` page and sends the same token as a bearer header
 for API calls. Credentials are validated with `ctx.bind` attributes for both
 JSON and form bodies, and password hashes never leave the server.
 
-Tokens expire after an hour, and only work while their user exists and is active.
+Tokens expire after an hour, and stop working when their user is deactivated.
+Deactivate users rather than delete them: SQLite can reuse the id of a deleted
+row, and an old token would then belong to the new user.
+
 The token cookie is readable from JavaScript, because the scripts of the page send
 it as a bearer header. A production app should prefer an `HttpOnly`, `Secure`
 cookie that is set by the server.
