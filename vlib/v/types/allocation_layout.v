@@ -106,3 +106,102 @@ fn (tc &TypeChecker) struct_allocation_layout(name_id u32,
 	}
 	return layout
 }
+
+// upper_word_bound returns a conservative upper bound, in pointer-sized words,
+// for the storage of typ on a target with pointer_bits bits. Each field is
+// rounded up to a whole word, so the sum overestimates actual offsets: a result
+// below 64 words proves every pointer offset is representable in the u64 map.
+// Unknown or unbounded layouts return 128 to force conservative scanning.
+pub fn (tc &TypeChecker) upper_word_bound(typ &Type, pointer_bits int, mut seen map[u32]bool) int {
+	// On a non-64-bit target a u64 or f64 field spans several pointer words
+	// and alignment padding can push later fields even further, so the word
+	// count cannot be bounded cheaply. Conservative scanning is always safe.
+	if pointer_bits != 64 {
+		return 128
+	}
+	clean := unalias_type(typ)
+	match clean {
+		Pointer {
+			return 1
+		}
+		String {
+			// A V string is 24 bytes (pointer, length, capacity): three
+			// pointer-sized words on a 64-bit target.
+			return 3
+		}
+		Primitive {
+			// size is in bits; size 0 is the platform int. Round up to words.
+			if clean.size == 0 {
+				return 1
+			}
+			return (int(clean.size) + 63) / 64
+		}
+		Char, Rune, ISize, USize, Enum {
+			return 1
+		}
+		ArrayFixed {
+			elem_w := tc.upper_word_bound(clean.elem_type, pointer_bits, mut seen)
+			if elem_w < 0 || clean.len < 0 {
+				return 128
+			}
+			total := elem_w * clean.len
+			return if total > 128 { 128 } else { total }
+		}
+		Struct {
+			sid := clean.source_type_id()
+			if sid in seen {
+				return 128
+			}
+			seen[sid] = true
+			fields := tc.structs[sid] or {
+				tc.structs[flat.source_type_syntax(sid).unqualified()] or { []StructField{} }
+			}
+			mut total := 0
+			for f in fields {
+				w := tc.upper_word_bound(f.typ, pointer_bits, mut seen)
+				if w < 0 || total + w > 128 {
+					seen.delete(sid)
+					return 128
+				}
+				total += w
+			}
+			seen.delete(sid)
+			return total
+		}
+		Alias {
+			return tc.upper_word_bound(clean.base_type, pointer_bits, mut seen)
+		}
+		OptionType, ResultType {
+			return 128
+		}
+		else {
+			// Dynamic arrays, maps, interfaces, sums, channels and anything
+			// unrecognized: bound by the header alone when used for offset
+			// tracking, but such fields already force conservative scanning
+			// as non-direct references. Return a small header bound.
+			return 4
+		}
+	}
+}
+
+// cached_upper_word_bound caches upper_word_bound for nominal structs so the
+// vgc pointer-map pass does not walk the same type graph for every field.
+pub fn (tc &TypeChecker) cached_upper_word_bound(typ &Type, pointer_bits int) int {
+	clean := unalias_type(typ)
+	if clean is Struct {
+		sid := clean.source_type_id()
+		mut cache := tc.type_cache
+		if !isnil(cache) {
+			if bound := cache.upper_word_bounds[sid] {
+				return bound
+			}
+		}
+		mut seen := map[u32]bool{}
+		bound := tc.upper_word_bound(clean, pointer_bits, mut seen)
+		if !isnil(cache) {
+			cache.upper_word_bounds[sid] = bound
+		}
+		return bound
+	}
+	return tc.upper_word_bound(clean, pointer_bits, mut map[u32]bool{})
+}

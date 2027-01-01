@@ -2359,85 +2359,6 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 	g.cpp_order_struct_initializer(cpp_start, name, lookup_name)
 }
 
-// vgc_upper_words returns an upper bound, in pointer-sized words, for the
-// storage of typ. Each field is rounded up to a whole word, so the sum
-// overestimates actual offsets: a result below 64 words proves every pointer
-// offset is representable in the u64 map. Unknown or unbounded layouts
-// return 128 to force conservative scanning.
-fn (g &FlatGen) vgc_upper_words(typ &types.Type, mut seen map[u32]bool) int {
-	// On a non-64-bit target a u64 or f64 field spans several pointer words
-	// and alignment padding can push later fields even further, so the word
-	// count cannot be bounded cheaply. Conservative scanning is always safe.
-	if g.target.pointer_bits != 64 {
-		return 128
-	}
-	clean := unalias_type(typ)
-	match clean {
-		types.Pointer {
-			return 1
-		}
-		types.String {
-			// A V string is 24 bytes (pointer, length, capacity): three
-			// pointer-sized words on a 64-bit target. Counting only two
-			// would underestimate later pointer offsets and emit a 64-bit
-			// map that cannot name them (for example `1ULL << 66`).
-			return 3
-		}
-		types.Primitive {
-			// size is in bits; size 0 is the platform int. Round up to words.
-			if clean.size == 0 {
-				return 1
-			}
-			return (int(clean.size) + 63) / 64
-		}
-		types.Char, types.Rune, types.ISize, types.USize, types.Enum {
-			return 1
-		}
-		types.ArrayFixed {
-			elem_w := g.vgc_upper_words(clean.elem_type, mut seen)
-			if elem_w < 0 || clean.len < 0 {
-				return 128
-			}
-			total := elem_w * clean.len
-			return if total > 128 { 128 } else { total }
-		}
-		types.Struct {
-			sid := clean.source_type_id()
-			if sid in seen {
-				return 128
-			}
-			seen[sid] = true
-			fields := g.tc.structs[sid] or {
-				g.tc.structs[flat.source_type_syntax(sid).unqualified()] or { []types.StructField{} }
-			}
-			mut total := 0
-			for f in fields {
-				w := g.vgc_upper_words(f.typ, mut seen)
-				if w < 0 || total + w > 128 {
-					seen.delete(sid)
-					return 128
-				}
-				total += w
-			}
-			seen.delete(sid)
-			return total
-		}
-		types.Alias {
-			return g.vgc_upper_words(clean.base_type, mut seen)
-		}
-		types.OptionType, types.ResultType {
-			return 128
-		}
-		else {
-			// Dynamic arrays, maps, interfaces, sums, channels and anything
-			// unrecognized: bound by the header alone when used for offset
-			// tracking, but such fields already force conservative scanning
-			// as non-direct references. Return a small header bound.
-			return 4
-		}
-	}
-}
-
 // vgc_struct_ptrmap_expr builds a C expression with one bit per pointer word
 // of a struct, using offsetof so the compiler, not the V code generator, owns
 // the target's field layout. Only direct pointer/string fields are precise;
@@ -2458,8 +2379,7 @@ fn (g &FlatGen) vgc_struct_ptrmap_expr(source_id u32, c_name string) (string, in
 		direct := typ is types.Pointer || typ is types.String
 		mut seen := map[u32]bool{}
 		if !g.type_is_reftype(field.typ, mut seen) {
-			mut wsz := map[u32]bool{}
-			off_words += g.vgc_upper_words(field.typ, mut wsz)
+			off_words += g.tc.cached_upper_word_bound(field.typ, g.target.pointer_bits)
 			continue
 		}
 		if !direct {
@@ -2480,7 +2400,7 @@ fn (g &FlatGen) vgc_struct_ptrmap_expr(source_id u32, c_name string) (string, in
 		terms << '((u64)1 << ((offsetof(${c_name}, ${cfield})) / sizeof(voidptr)))'
 		words++
 		off_words += if typ is types.String {
-			// Three words per string: see vgc_upper_words above. A 22-string
+			// Three words per string: see upper_word_bound in types/allocation_layout.v. A 22-string
 			// prefix already reaches word 66, past the 64-bit map, so the
 			// off_words >= 64 guard falls back to conservative scanning.
 			3

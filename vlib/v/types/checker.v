@@ -615,7 +615,9 @@ mut:
 	alias_parse_stack  []u32
 	c_entries          map[TypeId]u32
 	allocation_layouts map[TypeId]AllocationLayout
-	c_name_entries     map[string]string
+	// Conservative upper word bounds used by the vgc pointer-map pass.
+	upper_word_bounds map[TypeId]int
+	c_name_entries    map[string]string
 	// Lock-free recent slots for c_type keyed by the interned semantic TypeId.
 	// A textual name would fold distinct semantic types that share a spelling
 	// (`[size]int` with different resolved `size`, or same-named aliases over
@@ -696,6 +698,7 @@ fn new_type_cache(parse_enabled bool) &TypeCache {
 	cache.alias_parse_stack = []u32{}
 	cache.c_entries = map[TypeId]u32{}
 	cache.allocation_layouts = map[TypeId]AllocationLayout{}
+	cache.upper_word_bounds = map[TypeId]int{}
 	cache.c_name_entries = map[string]string{}
 	cache.struct_field_entries = map[u32]&StructFieldTypeEntries{}
 	cache.struct_field_misses = map[u32]&StructFieldMissEntries{}
@@ -768,6 +771,7 @@ fn (mut cache TypeCache) clear_c_type_entries() {
 	cache.indexed_types = unsafe { nil }
 	cache.c_entries.clear()
 	cache.allocation_layouts.clear()
+	cache.upper_word_bounds.clear()
 	cache.c_name_entries.clear()
 	for i in 0 .. cache.c_recent_set.len {
 		cache.c_recent_set[i] = false
@@ -2591,6 +2595,7 @@ pub fn (mut tc TypeChecker) set_fresh_type_cache(parse_enabled bool) {
 		cache.clear_c_type_entries()
 		cache.clear_struct_field_entries()
 		cache.allocation_layouts.clear()
+		cache.upper_word_bounds.clear()
 		cache.struct_field_shared = map[u32]&StructFieldTypeEntries{}
 		cache.struct_field_complete = map[u32]bool{}
 		cache.struct_field_recent_states = [256]i8{}
@@ -2659,6 +2664,7 @@ pub fn (tc &TypeChecker) clear_field_lookup_cache() {
 	}
 	cache.clear_struct_field_entries()
 	cache.allocation_layouts.clear()
+	cache.upper_word_bounds.clear()
 	cache.struct_field_shared = map[u32]&StructFieldTypeEntries{}
 	cache.struct_field_complete = map[u32]bool{}
 	cache.struct_field_recent_states = [256]i8{}
