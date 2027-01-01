@@ -86,6 +86,8 @@ non-zero code as a plain failure. See [v-verify](../v-verify/SKILL.md).
 | Affected by explicit path | `v test --changed-path src/lib.v dir/` |
 | Preview selected tests | `v test --dry-run dir/` |
 | Reuse passed tests | `v test --cache[=dir] dir/` |
+| Only changed, cached | `v test --changed --cache dir/` |
+| Re-run cached tests | `v test --cache-refresh dir/` |
 | Does the V repo pass its fmt and vet gate? | `v -silent test-cleancode` |
 | Anything suspicious? | `v vet -W file.v` |
 | What does this symbol resolve to? | `v where Symbol` |
@@ -121,10 +123,14 @@ The rules change when the change is inside the compiler itself. A compiler chang
 means a rebuild before anything else, or you test a stale binary:
 
 ```bash
-./v self                      # rebuild ./v from the current sources
-./v -silent test vlib/v/      # the compiler's own tests
-./v -silent vlib/v/compiler_errors_test.v
+./v -g -keepc -o ./vnew cmd/v # build ./vnew from the current sources, never overwrite ./v
+./vnew -silent test vlib/v/   # the compiler's own tests
+./vnew -silent vlib/v/compiler_errors_test.v
 ```
+
+On Windows the binary is `vnew.exe`. Use `./v` only to build `./vnew`; use `./vnew`
+for all other builds, runs, tests and tools. Rebuild `./vnew` whenever `vlib/v/`,
+`cmd/v/` or core modules (`builtin`, `strings`, `os`, `strconv`, `time`) change.
 
 `vlib/v/` and `cmd/v/` changes additionally mean the test runner, the formatter
 and the language server should be tested too. See `references/COMPILER-WORKFLOW.md`

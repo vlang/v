@@ -50,6 +50,7 @@ fn test_changed_files_in_a_temporary_git_repo() {
 	}
 	os.chdir(root)!
 	os.exec_opt(['git', 'init', '-q'])!
+	os.exec_opt(['git', 'config', 'core.autocrlf', 'true'])!
 	tracked := os.join_path(root, 'één.v')
 	os.write_file(tracked, 'const a = 1\n')!
 	os.exec_opt(['git', 'add', 'één.v'])!
@@ -64,11 +65,13 @@ fn test_changed_files_in_a_temporary_git_repo() {
 	changed := changed_files('HEAD')!
 	assert changed.any(path_key(it) == path_key(tracked)), changed.str()
 	assert changed.any(path_key(it) == path_key(untracked)), changed.str()
+	assert changed.all(!it.contains('warning:')), changed.str()
 	renamed := os.join_path(sub, 'renamed.v')
 	os.exec_opt(['git', 'mv', tracked, renamed])!
 	after := changed_files('HEAD')!
 	assert after.any(path_key(it) == path_key(tracked)), after.str()
 	assert after.any(path_key(it) == path_key(renamed)), after.str()
+	assert after.all(!it.contains('warning:')), after.str()
 }
 
 // On Windows, system core.autocrlf=true makes Git warn when an LF file is read

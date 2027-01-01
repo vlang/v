@@ -1833,6 +1833,15 @@ fn test_instructions_describe_the_working_order() {
 	assert text.contains('expected_old'), 'the instructions must name the guard'
 	assert text.contains(ws.root), 'the instructions must name the workspace'
 	assert text.contains('read-only'), 'the instructions must report the mode'
+	assert text.contains('cache: true'), 'the instructions must teach verdict reuse'
+	// Verdict reuse is safe advice only together with what the key leaves out.
+	for limit in ['only V sources', '`salt`', '`cache_refresh: true`', 'rebuilt compiler'] {
+		assert text.contains(limit), 'the instructions must limit verdict reuse: ${limit}'
+	}
+	if ws.is_v_checkout {
+		assert text.contains('-g -keepc -o ./vnew cmd/v'), 'the instructions must teach the vnew build'
+		assert !text.contains('./v self'), 'the instructions must not teach overwriting ./v'
+	}
 }
 
 struct WireTool {
@@ -3384,6 +3393,196 @@ fn test_test_run_changed_runs_only_affected_tests() {
 	answer := call_tool_on(ws, 'v_test_run', '{"path": "changed", "changed": ""}')
 	flat := replace_all(answer, '\t', '')
 	assert field(flat, 'exit_code') == '0', answer
+}
+
+// test_run_arguments places compiler options before `test` and runner options
+// after it, and preserves the difference between an omitted and empty `changed`.
+fn test_test_run_arguments_order_cache_and_seed() {
+	mut got := test_run_arguments(['-cc', 'tcc'], 'src', false, '', false, false, '', '')
+	assert got == ['-cc', 'tcc', '-silent', 'test', 'src'], '${got}'
+	got = test_run_arguments([], 'src', true, '', true, false, '', '42')
+	assert got == ['-silent', 'test', '-seed', '42', '--changed', '--cache', 'src'], '${got}'
+	got = test_run_arguments([], 'src', true, 'HEAD~1', false, true, '', 'random')
+	assert got == ['-silent', 'test', '-seed', 'random', '--changed=HEAD~1', '--cache',
+		'--cache-refresh', 'src'], '${got}'
+	got = test_run_arguments([], 'src', false, '', false, true, 'verdicts', '')
+	assert got == ['-silent', 'test', '--cache=verdicts', '--cache-refresh', 'src'], '${got}'
+}
+
+// Settings of an outer `v test`, or of `ci/common/runner.v`, that narrow what a
+// nested runner selects, turn its verdict cache off or change its verdict keys.
+const outer_runner_settings = ['VTEST_ONLY', 'VTEST_ONLY_FN', 'VTEST_RESUME_DIR', 'VTEST_CACHE_SALT']
+
+// unset_outer_runner_settings clears those settings and returns the ones that
+// were set, for `restore_outer_runner_settings`.
+fn unset_outer_runner_settings() map[string]string {
+	mut saved := map[string]string{}
+	for name in outer_runner_settings {
+		if value := os.getenv_opt(name) {
+			saved[name] = value
+		}
+		os.unsetenv(name)
+	}
+	return saved
+}
+
+// restore_outer_runner_settings puts the settings back. One that was not set
+// is unset again, which is not the same as setting it to an empty string.
+fn restore_outer_runner_settings(saved map[string]string) {
+	for name in outer_runner_settings {
+		if name in saved {
+			os.setenv(name, saved[name], true)
+		} else {
+			os.unsetenv(name)
+		}
+	}
+}
+
+// `v_test_run` forwards cache and seed options to the test runner.
+fn test_test_run_forwards_cache_and_seed() {
+	root := probe_root() or { panic(err) }
+	os.mkdir_all(os.join_path(root, 'seeded'))!
+	os.write_file(os.join_path(root, 'seeded', 'one_test.v'),
+		'module seeded\n\nfn test_one() {\n\tassert true\n}\n')!
+	ws := new_workspace(@VEXEROOT, root, false)
+	saved := unset_outer_runner_settings()
+	defer {
+		restore_outer_runner_settings(saved)
+	}
+	answer := call_tool_on(ws, 'v_test_run',
+		'{"path": "seeded", "cache": true, "cache_refresh": true, "seed": "42"}')
+	flat := replace_all(answer, '\t', '')
+	assert field(flat, 'exit_code') == '0', answer
+	command := json.decode[map[string]json.Any](answer)!['command']!.str()
+	expected := [
+		os.quoted_path('-silent'),
+		os.quoted_path('test'),
+		os.quoted_path('-seed'),
+		os.quoted_path('42'),
+		os.quoted_path('--cache'),
+		os.quoted_path('--cache-refresh'),
+		os.quoted_path(ws.resolve('seeded')!),
+	].join(' ')
+	assert command.ends_with(expected), command
+}
+
+// v_test_run must declare the cache and seed arguments in its input schema so
+// MCP clients can discover what TOOLS.md documents.
+fn test_test_run_declares_cache_and_seed_in_input_schema() {
+	for spec in tool_specs() {
+		if spec.tool.name != 'v_test_run' {
+			continue
+		}
+		schema := json.decode[SchemaArguments](spec.tool.input_schema, strict: true)!
+		for name in ['cache', 'cache_refresh', 'cache_dir', 'salt', 'seed'] {
+			assert name in schema.properties, 'v_test_run omits `${name}` from input_schema'
+		}
+		return
+	}
+	assert false, 'v_test_run is missing from the tool catalogue'
+}
+
+// `cache_dir` and `salt` control where verdicts are stored and which external
+// inputs they depend on, and the reply says how many verdicts were reused.
+fn test_test_run_cache_dir_and_salt() {
+	root := probe_root()!
+	os.mkdir_all(os.join_path(root, 'salted'))!
+	// The test reads a file the verdict key does not know about.
+	data := os.join_path(root, 'salted', 'data.txt')
+	os.write_file(data, 'good')!
+	os.write_file(os.join_path(root, 'salted', 'one_test.v'),
+		"module salted\n\nimport os\n\nfn test_one() {\n\tassert os.read_file(os.join_path(@VMODROOT, 'salted', 'data.txt'))! == 'good'\n}\n")!
+	ws := new_workspace(@VEXEROOT, root, false)
+	saved := unset_outer_runner_settings()
+	defer {
+		restore_outer_runner_settings(saved)
+	}
+	// A salt from the environment applies to calls without `salt`; one from a
+	// call must not leak into the long-lived MCP server.
+	os.setenv('VTEST_CACHE_SALT', 'outer', true)
+	first := call_tool_on(ws, 'v_test_run',
+		'{"path": "salted", "cache_dir": "build/verdicts", "salt": "one"}')
+	assert field(first, 'exit_code') == '0', first
+	assert field(first, 'passed_from_cache') == '0', first
+	assert os.getenv('VTEST_CACHE_SALT') == 'outer', 'salt leaked into the server'
+	// A relative directory is below the workspace root, not the server's own.
+	assert os.walk_ext(os.join_path(root, 'build', 'verdicts'), '.verdict').len == 1, first
+	// The same salt reuses the verdict, also after the data file changed.
+	os.write_file(data, 'bad')!
+	same := call_tool_on(ws, 'v_test_run',
+		'{"path": "salted", "cache_dir": "build/verdicts", "salt": "one"}')
+	assert field(same, 'exit_code') == '0', same
+	assert field(same, 'passed_from_cache') == '1', same
+	// Another salt, or a refresh, runs the test again.
+	for arguments in ['"salt": "two"', '"salt": "one", "cache_refresh": true'] {
+		again := call_tool_on(ws, 'v_test_run',
+			'{"path": "salted", "cache_dir": "build/verdicts", ${arguments}}')
+		assert field(again, 'exit_code') == '1', again
+		assert field(again, 'passed_from_cache') == '0', again
+	}
+}
+
+// Without a cache option there is no count to report.
+fn test_cached_test_files_reads_only_the_runner_report() {
+	assert cached_test_files('cache: 3 test file(s) passed from cache\n') == 3
+	assert cached_test_files('cache: 3 test file(s) passed from cache\r\n---- Testing... ----\r\n') == 3
+	assert cached_test_files('cache: could not prepare a_test.v: x\ncache: 2 test file(s) passed from cache\n') == 2
+	assert cached_test_files('') == 0
+	// A failing test can print anything, but only after the session started.
+	assert cached_test_files('---- Testing... ----\ncache: 7 test file(s) passed from cache\n') == 0
+	ws := probe_workspace()
+	plain := check_json(ws, ws.root, CompilerRun{}, [], '', 0)
+	assert !plain.contains('passed_from_cache'), plain
+}
+
+// `cache_dir` is confined to the workspace like every other path, also when the
+// directory does not exist yet or a symlink leads out.
+fn test_test_run_cache_dir_stays_inside_the_workspace() {
+	root := probe_root()!
+	outside := os.join_path(os.dir(root), 'escaped')
+	os.write_file(os.join_path(root, 'one_test.v'), 'module main\n\nfn test_one() {\n\tassert true\n}\n')!
+	ws := new_workspace(@VEXEROOT, root, false)
+	mut escapes := ['../escaped', 'build/../../escaped', outside]
+	$if !windows {
+		target := os.join_path(os.dir(root), 'link_target')
+		os.mkdir_all(target)!
+		os.symlink(target, os.join_path(root, 'link'))!
+		escapes << ['link', 'link/new/verdicts']
+	}
+	for cache_dir in escapes {
+		answer := call_tool_on(ws, 'v_test_run',
+			'{"path": "one_test.v", "cache_dir": ${json.encode(cache_dir)}}')
+		message := field(answer, 'error')
+		assert message.contains('outside the workspace root') || message.contains('cannot resolve'), '${cache_dir}: ${answer}'
+	}
+	assert !os.exists(outside)
+	assert os.walk_ext(os.dir(root), '.verdict') == []
+}
+
+// A read-only server promises that no tool writes into the project, so it takes
+// no `cache_dir`; the user cache directory keeps working.
+fn test_test_run_read_only_refuses_cache_dir() {
+	root := probe_root()!
+	os.mkdir_all(os.join_path(root, 'kept'))!
+	os.write_file(os.join_path(root, 'kept', 'one_test.v'), 'module kept\n\nfn test_one() {\n\tassert true\n}\n')!
+	ws := new_workspace(@VEXEROOT, root, true)
+	saved := unset_outer_runner_settings()
+	defer {
+		restore_outer_runner_settings(saved)
+	}
+	refused := call_tool_on(ws, 'v_test_run', '{"path": "kept", "cache_dir": "verdicts"}')
+	assert field(refused, 'error').contains('read-only'), refused
+	assert !os.exists(os.join_path(root, 'verdicts'))
+	// The first run refreshes, so an entry of an earlier process cannot be hit.
+	for refresh, expected in {
+		'true':  '0'
+		'false': '1'
+	} {
+		answer := call_tool_on(ws, 'v_test_run',
+			'{"path": "kept", "cache": true, "cache_refresh": ${refresh}}')
+		assert field(answer, 'exit_code') == '0', answer
+		assert field(answer, 'passed_from_cache') == expected, answer
+	}
 }
 
 // verify_spec returns the catalogue entry for `v_verify`.
