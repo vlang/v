@@ -22,6 +22,9 @@ Options:
   -t, --terse                terse output, only with tree node names
                              (AST structure), no details
   -s, --skip-defaults        skip properties that have default values like [], {}, false, 0, ""
+  -k, --check                type check the input before dumping its AST; in -w
+                             and -c modes, re-check on every change and keep
+                             watching on errors
   --hide <multiple strings>  Hide the specified fields. You can give several, by
                              separating them with `,`
   -h, --help                 Display this help and exit

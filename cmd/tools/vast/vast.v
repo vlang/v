@@ -58,13 +58,16 @@ fn main() {
 	for file in files { ctx.write_file_or_print(file, check) }
 }
 
-fn (ctx Context) write_file_or_print(file string, check bool) {
+fn (ctx Context) write_file_or_print(file string, check bool) bool {
 	if check {
 		compiler := os.getenv_opt('VEXE') or { 'v' }
 		result := os.exec([compiler, '-check', file])
 		if result.exit_code != 0 {
 			eprint(result.output)
-			exit(result.exit_code)
+			if !ctx.is_watch && !ctx.is_compile {
+				exit(result.exit_code)
+			}
+			return false
 		}
 	}
 	a := astjson.parse(file)
@@ -76,6 +79,7 @@ fn (ctx Context) write_file_or_print(file string, check bool) {
 		os.write_file(out_file, ast_json) or { panic(err) }
 		println('${time.now()}: AST written to: ${out_file}')
 	}
+	return true
 }
 
 fn (ctx Context) watch_for_changes(files []string, check bool) {
@@ -85,8 +89,7 @@ fn (ctx Context) watch_for_changes(files []string, check bool) {
 		for file in files {
 			new_timestamp := os.file_last_mod_unix(file)
 			if file !in timestamps || timestamps[file] != new_timestamp {
-				ctx.write_file_or_print(file, check && file !in timestamps)
-				if ctx.is_compile {
+				if ctx.write_file_or_print(file, check) && ctx.is_compile {
 					compiler := os.getenv_opt('VEXE') or { 'v' }
 					file_name := file[..file.len - os.file_ext(file).len]
 					os.system_args([compiler, '-o', '${file_name + '.c'}', file])
