@@ -1393,3 +1393,156 @@ fn test_wrapping_preserves_oversized_word_and_remaining_words() {
 		assert bmp.get_raw_bytes() == expected.get_raw_bytes(), input
 	}
 }
+
+fn synthetic_put_u16(mut buf []u8, v u16) {
+	buf << u8(v >> 8)
+	buf << u8(v & 0xff)
+}
+
+fn synthetic_simple_glyph(x u8, y u8) []u8 {
+	mut g := []u8{}
+	synthetic_put_u16(mut g, u16(1))
+	for _ in 0 .. 4 {
+		synthetic_put_u16(mut g, 0)
+	}
+	synthetic_put_u16(mut g, 0)
+	synthetic_put_u16(mut g, 0)
+	g << u8(tfk_on_curve | tfk_x_is_byte | tfk_x_delta | tfk_y_is_byte | tfk_y_delta)
+	g << x
+	g << y
+	g << 0
+	return g
+}
+
+fn synthetic_compound_glyph(components [][]u16) []u8 {
+	mut g := []u8{}
+	synthetic_put_u16(mut g, u16(i16(-1)))
+	for _ in 0 .. 4 {
+		synthetic_put_u16(mut g, 0)
+	}
+	for i, comp in components {
+		mut flags := u16(tfkc_args_are_xy_values)
+		if i + 1 < components.len {
+			flags |= u16(tfkc_more_components)
+		}
+		synthetic_put_u16(mut g, flags)
+		synthetic_put_u16(mut g, comp[0])
+		g << u8(comp[1])
+		g << u8(comp[2])
+	}
+	return g
+}
+
+fn synthetic_glyph_font(glyphs [][]u8) TTF_File {
+	mut loca := []u8{}
+	mut glyf := []u8{}
+	for g in glyphs {
+		synthetic_put_u16(mut loca, u16(glyf.len >> 1))
+		glyf << g
+	}
+	synthetic_put_u16(mut loca, u16(glyf.len >> 1))
+	mut buf := []u8{}
+	buf << loca
+	buf << glyf
+	return TTF_File{
+		buf:          buf
+		units_per_em: 2048
+		tables:       {
+			'loca': Offset_Table{
+				offset: 0
+				length: u32(loca.len)
+			}
+			'glyf': Offset_Table{
+				offset: u32(loca.len)
+				length: u32(glyf.len)
+			}
+		}
+	}
+}
+
+fn test_compound_glyph_self_cycle_returns_invalid_without_caching() {
+	mut font := synthetic_glyph_font([
+		synthetic_compound_glyph([[u16(0), 0, 0]]),
+	])
+	g := font.read_glyph(0)
+	assert !g.valid_glyph
+	assert g.points.len == 0
+	assert g.contour_ends.len == 0
+	assert 0 !in font.glyph_cache
+	mut bmp := new_bmp(&font, 8, 8)
+	bmp.init_filler()
+	x_min, x_max := bmp.draw_glyph(0)
+	assert x_min == 0
+	assert x_max == 0
+}
+
+fn test_compound_glyph_mutual_cycle_returns_invalid_without_caching() {
+	mut font := synthetic_glyph_font([
+		// Glyph 0 mixes a valid simple component (2) with cyclic component (1 -> 0).
+		synthetic_compound_glyph([[u16(2), 1, 2], [u16(1), 0, 0]]),
+		synthetic_compound_glyph([[u16(0), 0, 0]]),
+		synthetic_simple_glyph(3, 4),
+	])
+	g0 := font.read_glyph(0)
+	assert !g0.valid_glyph
+	assert 0 !in font.glyph_cache
+	assert 1 !in font.glyph_cache
+	assert 2 in font.glyph_cache
+	g1 := font.read_glyph(1)
+	assert !g1.valid_glyph
+	assert 0 !in font.glyph_cache
+	assert 1 !in font.glyph_cache
+}
+
+fn test_compound_glyph_valid_nesting_and_dag_reuse() {
+	mut font := synthetic_glyph_font([
+		synthetic_simple_glyph(2, 3),
+		synthetic_compound_glyph([[u16(0), 10, 20]]),
+		synthetic_compound_glyph([[u16(1), 1, 2]]),
+		synthetic_compound_glyph([[u16(2), 3, 4]]),
+		// Diamond DAG: 4 -> 5, 6; both 5 and 6 -> 1 -> 0.
+		synthetic_compound_glyph([[u16(5), 1, 0], [u16(6), 2, 0]]),
+		synthetic_compound_glyph([[u16(1), 3, 0]]),
+		synthetic_compound_glyph([[u16(1), 4, 0]]),
+		// Repeated sibling reference to the same glyph.
+		synthetic_compound_glyph([[u16(1), 5, 0], [u16(1), 7, 0]]),
+	])
+	nested := font.read_glyph(3)
+	assert nested.valid_glyph
+	assert nested.contour_ends == [u16(0)]
+	assert nested.points.map(it.x) == [16]
+	assert nested.points.map(it.y) == [29]
+	assert 3 in font.glyph_cache
+
+	diamond := font.read_glyph(4)
+	assert diamond.valid_glyph
+	assert diamond.contour_ends == [u16(0), 1]
+	assert diamond.points.map(it.x) == [16, 18]
+	assert diamond.points.map(it.y) == [23, 23]
+
+	repeated := font.read_glyph(7)
+	assert repeated.valid_glyph
+	assert repeated.contour_ends == [u16(0), 1]
+	assert repeated.points.map(it.x) == [17, 19]
+	assert repeated.points.map(it.y) == [23, 23]
+}
+
+fn test_compound_glyph_depth_limit_aborts_without_poisoning_cache() {
+	mut glyphs := [][]u8{}
+	// Glyphs 0..64 are compound chains leading to simple glyph 65.
+	for i in 0 .. max_compound_glyph_depth + 1 {
+		glyphs << synthetic_compound_glyph([[u16(i + 1), 1, 0]])
+	}
+	glyphs << synthetic_simple_glyph(5, 7)
+	mut font := synthetic_glyph_font(glyphs)
+	// Depth 65 exceeds max_compound_glyph_depth (64).
+	too_deep := font.read_glyph(0)
+	assert !too_deep.valid_glyph
+	assert 0 !in font.glyph_cache
+	assert max_compound_glyph_depth !in font.glyph_cache
+	// Reading from glyph 1 yields depth 64, which is valid when not nested deeper.
+	at_limit := font.read_glyph(1)
+	assert at_limit.valid_glyph
+	assert at_limit.points.map(it.x) == [5 + max_compound_glyph_depth]
+	assert at_limit.points.map(it.y) == [7]
+}
