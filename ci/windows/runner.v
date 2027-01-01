@@ -24,8 +24,15 @@ fn read_job(root string, compiler string) !Job {
 	}
 	doc := yaml.parse_file(os.join_path(root, '.github', 'workflows', 'windows_ci_${compiler}.yml'))!
 	job := doc.value_opt('jobs.${compiler}-windows')!
+	mut values := job.value('steps').array()
+	if compiler in ['gcc', 'msvc'] {
+		// The gg and x.multiwindow tests of GCC and MSVC have a job of their own, with the same
+		// environment.
+		multiwindow := doc.value_opt('jobs.${compiler}-multiwindow')!
+		values << multiwindow.value('steps').array()
+	}
 	mut steps := []Step{}
-	for value in job.value('steps').array() {
+	for value in values {
 		step := value.as_map()
 		if 'run' !in step || 'id' !in step {
 			continue
