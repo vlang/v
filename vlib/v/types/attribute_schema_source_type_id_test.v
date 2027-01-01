@@ -50,9 +50,44 @@ fn test_attribute_schema_field_ids_keep_alias_and_wrapper_classification() {
 	assert tc.attribute_field_kind(flat.source_type_id('Count')) == .integer
 	assert tc.attribute_field_kind(flat.source_type_bool) == .boolean
 	assert tc.attribute_field_kind(flat.source_type_id('Method')) == .enum_
-	for spelling in ['?int', '&int', '[]int', 'map[string]int'] {
+	assert tc.attribute_field_kind(flat.source_type_id('[]int')) == .array_
+	for spelling in ['?int', '&int', 'map[string]int'] {
 		assert tc.attribute_field_kind(flat.source_type_id(spelling)) == .unsupported
 	}
+}
+
+fn test_attribute_array_token_boundaries() {
+	assert attribute_array_parts("c'abc'") == ["c'abc'"]
+	assert attribute_array_parts('1 2\n3, - /* sign */ 4') == ['1', '2', '3', '-4']
+	assert attribute_array_parts('.none .read .write') == ['.none', '.read', '.write']
+	assert attribute_array_parts('1 -2; 3') == ['1', '-2', '3']
+	assert attribute_array_parts("'a'\n'b'") == ["'a'", "'b'"]
+	assert attribute_array_parts("'a' 'b'") == ["'a' 'b'"]
+	assert attribute_array_parts('1 - 2') == ['1 - 2']
+	assert attribute_array_parts('\n  1\n    - 2\n') == ['1\n    - 2']
+	assert attribute_array_parts('\n  1\n  - 2\n') == ['1', '-2']
+	assert attribute_array_parts('\n  1\n    -2\n') == ['1', '-2']
+	assert attribute_array_parts('-\n  1\n - 2') == ['-1\n - 2']
+	assert attribute_array_parts('-\n  1\n- 2') == ['-1', '-2']
+}
+
+fn test_attribute_array_integer_bounds() {
+	signed := IntegerTypeRange{
+		bits: 128
+	}
+	unsigned := IntegerTypeRange{
+		bits:        128
+		is_unsigned: true
+	}
+	assert !attribute_integer_outside_range('9223372036854775808', signed)
+	assert !attribute_integer_outside_range('-170141183460469231731687303715884105728', signed)
+	assert attribute_integer_outside_range('170141183460469231731687303715884105728', signed)
+	assert !attribute_integer_outside_range('0x10000000000000000', unsigned)
+	assert attribute_integer_outside_range('0x100000000000000000000000000000000', unsigned)
+	assert attribute_integer_outside_range('-1', unsigned)
+	assert !attribute_integer_outside_range('-18446744073709551616', IntegerTypeRange{ bits: 65 })
+	assert attribute_integer_outside_range('18446744073709551616', IntegerTypeRange{ bits: 65 })
+	assert !attribute_integer_outside_range('0x1' + '0'.repeat(64), IntegerTypeRange{ bits: 257, is_unsigned: true })
 }
 
 fn test_attribute_schema_enum_id_keeps_written_module_and_short_lookup_order() {

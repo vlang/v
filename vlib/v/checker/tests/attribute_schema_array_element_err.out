@@ -1,0 +1,24 @@
+vlib/v/checker/tests/attribute_schema_array_element_err.vv:12:3: error: `.unknown` is not a value of enum `Mode`
+   10 | }
+   11 |
+   12 | @[Rules(names: [1, 'a' + 'b'], flags: [42], modes: [.unknown])]
+      |   ~~~~~
+   13 | fn main() {}
+vlib/v/checker/tests/attribute_schema_array_element_err.vv:12:3: error: expected a single string literal in attribute array
+   10 | }
+   11 |
+   12 | @[Rules(names: [1, 'a' + 'b'], flags: [42], modes: [.unknown])]
+      |   ~~~~~
+   13 | fn main() {}
+vlib/v/checker/tests/attribute_schema_array_element_err.vv:12:3: error: field `flags` in attribute `Rules` expects a boolean, got `42`
+   10 | }
+   11 |
+   12 | @[Rules(names: [1, 'a' + 'b'], flags: [42], modes: [.unknown])]
+      |   ~~~~~
+   13 | fn main() {}
+vlib/v/checker/tests/attribute_schema_array_element_err.vv:12:3: error: field `names` in attribute `Rules` expects a string, got `1`
+   10 | }
+   11 |
+   12 | @[Rules(names: [1, 'a' + 'b'], flags: [42], modes: [.unknown])]
+      |   ~~~~~
+   13 | fn main() {}

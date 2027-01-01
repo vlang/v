@@ -1,0 +1,13 @@
+enum Mode {
+	read
+}
+
+@[attribute]
+struct Rules {
+	names []string
+	flags []bool
+	modes []Mode
+}
+
+@[Rules(names: [1, 'a' + 'b'], flags: [42], modes: [.unknown])]
+fn main() {}

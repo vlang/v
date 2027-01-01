@@ -1,5 +1,6 @@
 import attrscomposition as left
 import attrscomposition as right
+import attrscomposition { Color }
 
 // Typed custom attribute materialization (vlang/rfcs#35): a use whose name
 // matches a registered `@[attribute]` schema exposes its fields in
@@ -674,4 +675,188 @@ fn test_comptime_method_attributes_are_structured() {
 	}
 	assert saw_endpoint
 	assert saw_no_attrs
+}
+
+@[attribute]
+struct TestArraySchema {
+	paths []string
+	nums  []int
+}
+
+@[TestArraySchema(paths: ['/a', '/b', '\101'], nums: [1 -010, - 0o10])]
+fn test_array_schema_fn() {}
+
+fn test_attribute_schema_array_values() {
+	mut seen := false
+	$for attr in test_array_schema_fn.attributes {
+		$if attr is TestArraySchema {
+			assert attr.paths == ['/a', '/b', 'A']
+			assert attr.nums == [1, -10, -8]
+			seen = true
+		}
+	}
+	assert seen
+}
+
+enum TestArrayEdgeMode {
+	read
+	write
+}
+
+@[attribute]
+struct TestArrayEdgesSchema {
+	tags  []string
+	empty []string
+	modes []TestArrayEdgeMode
+}
+
+@[TestArrayEdgesSchema(tags: ['a,b', 'c]d', 'it\'s', '[x]'], empty: [], modes: [.read, .write])]
+fn test_array_edges_schema_fn() {}
+
+fn test_attribute_schema_array_edge_values() {
+	mut seen := false
+	$for attr in test_array_edges_schema_fn.attributes {
+		$if attr is TestArrayEdgesSchema {
+			assert attr.tags == ['a,b', 'c]d', "it's", '[x]']
+			assert attr.empty.len == 0
+			assert attr.modes.len == 2
+			assert attr.modes[0] == TestArrayEdgeMode.read
+			assert attr.modes[1] == TestArrayEdgeMode.write
+			seen = true
+		}
+	}
+	assert seen
+}
+
+@[attribute]
+struct TestArrayCommentSchema {
+	flags []bool
+}
+
+@[TestArrayCommentSchema(flags: [true /* outer /* nested */ still a comment */, false, /* trailing */ ])]
+fn test_array_comment_schema_fn() {}
+
+fn test_attribute_schema_array_strips_comments() {
+	mut seen := false
+	$for attr in test_array_comment_schema_fn.attributes {
+		$if attr is TestArrayCommentSchema {
+			assert attr.flags == [true, false]
+			seen = true
+		}
+	}
+	assert seen
+}
+
+@[attribute]
+struct TestArrayRawSchema {
+	labels []string
+}
+
+@[TestArrayRawSchema(labels: [r'a\', 'b', r'${raw}', '\${escaped}'])]
+fn test_array_raw_schema_fn() {}
+
+fn test_attribute_schema_array_honors_raw_strings() {
+	mut seen := false
+	$for attr in test_array_raw_schema_fn.attributes {
+		$if attr is TestArrayRawSchema {
+			assert attr.labels == ['a\\', 'b', r'${raw}', r'${escaped}']
+			seen = true
+		}
+	}
+	assert seen
+}
+
+type TestArrayModeAlias = TestArrayEdgeMode
+type TestArraySecondAlias = TestArrayModeAlias
+
+@[attribute]
+struct TestArrayMetadataSchema {
+	arg  []int
+	name []string
+	kind []TestArrayModeAlias
+}
+
+@[TestArrayMetadataSchema(arg: [1 2 /* second */, 0x10, -3], name: [r'a,b', '0x10'], kind: [.write])]
+fn test_array_metadata_schema_fn() {}
+
+fn test_attribute_array_membership_in_narrowed_conditions() {
+	mut seen := false
+	$for attr in test_array_metadata_schema_fn.attributes {
+		$if attr is TestArrayMetadataSchema {
+			assert 2 in attr.arg
+			assert 16 in attr.arg
+			assert 'a,b' in attr.name
+			$if 2 in attr.arg && 16 in attr.arg && 0x10 in attr.arg && 'a,b' in attr.name && '16' !in attr.name {
+				$if -3 in attr.arg && 3 !in attr.arg && -2 !in attr.arg {
+					$if TestArrayEdgeMode.write in attr.kind && TestArrayEdgeMode.read !in attr.kind {
+						$if .write in attr.kind && TestArraySecondAlias.write in attr.kind {
+							seen = true
+						}
+					}
+				}
+			}
+		}
+	}
+	assert seen
+}
+
+@[attribute]
+struct TestArrayImportSchema {
+	arg []Color
+}
+
+@[TestArrayImportSchema(arg: [.first])]
+fn test_array_import_schema_fn() {}
+
+fn test_attribute_array_selective_import_membership() {
+	mut seen := false
+	$for attr in test_array_import_schema_fn.attributes {
+		$if attr is TestArrayImportSchema {
+			assert Color.first in attr.arg
+			$if Color.first in attr.arg && Color.plain !in attr.arg {
+				seen = true
+			}
+		}
+	}
+	assert seen
+}
+
+enum TestArrayMetadataName {
+	typ
+	unaliased_typ
+	other
+}
+
+@[attribute]
+struct TestArrayDefaults {
+	arg   []TestArrayMetadataName
+	nums  []int    = [-2, 0x10]
+	names []string = ['a,b', 'c', r'${raw}']
+	count int      = 1
+}
+
+fn (a TestArrayDefaults) total() int {
+	return a.nums[1] + a.count + a.arg.len
+}
+
+@[TestArrayDefaults(arg: [.typ, .unaliased_typ])]
+fn test_array_defaults_fn() {}
+
+fn test_attribute_array_defaults_and_metadata_like_members() {
+	mut seen := false
+	$for attr in test_array_defaults_fn.attributes {
+		$if attr is TestArrayDefaults {
+			assert attr.nums == [-2, 16]
+			assert attr.names == ['a,b', 'c', r'${raw}']
+			assert attr.total() == 19
+			$if .typ in attr.arg && TestArrayMetadataName.typ in attr.arg {
+				$if .unaliased_typ in attr.arg && TestArrayMetadataName.unaliased_typ in attr.arg {
+					$if TestArrayMetadataName.other !in attr.arg {
+						seen = true
+					}
+				}
+			}
+		}
+	}
+	assert seen
 }
