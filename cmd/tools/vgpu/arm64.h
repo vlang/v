@@ -31,7 +31,11 @@ struct Builder {
     // Lets expression() hand an 'or' block to statements(). One allows it. A larger
     // value holds the branch to patch, shifted left by one, and whether err has a slot.
     uint or_site;
+    // Set while a return statement compiles its value. A call that forwards all its
+    // results, or an error without a value, replaces it.
+    uint tail;
 };
+enum { TailValue = 1, TailVoid, TailResults };
 
 // Inlining the capacity check at every instruction site makes the Metal
 // compiler optimize thousands of extra branches in the body kernel.
@@ -2884,6 +2888,39 @@ GPU bool in_fallback(LOCAL Operator *ops, uint depth) {
     return depth && (ops[depth-1].kind == Fallback || ops[depth-1].kind == ErrorFallback);
 }
 
+// A call that is the entire value of a return passes its error on without a marker. It
+// can end an 'or' or unsafe block in that value. The cursor is at the closing parenthesis.
+GPU_NOINLINE bool tail_call(LOCAL Builder &c, LOCAL Operator *ops, uint depth) {
+    GLOBAL Token *t = c.b.tokens;
+    uint i = c.i+1;
+    while (depth) {
+        uint op = ops[--depth].kind;
+        if (op == FallbackReturn) return t[i].kind == ';' || t[i].kind == '}';
+        if (op != Fallback && op != ErrorFallback && op != UnsafeExpr) return false;
+        i += t[i].kind == ';';
+        if (t[i++].kind != '}') return false;
+    }
+    return c.tail && (t[i].kind == ';' || t[i].kind == '}');
+}
+
+// Return all results of a call in x0..x7. Their types must be those of this function.
+GPU_NOINLINE uint forward_results(LOCAL Builder &c, uint fn) {
+    Function from = c.b.functions[fn], to = c.b.functions[c.function_id];
+    if (!to.second || c.type != to.result) return 18;
+    uint i = from.name + from.second, j = to.name + to.second;
+    for (;;) {
+        uint type = read_type(c.b, i, false, from.file);
+        if (!type || type != read_type(c.b, j, false, c.file) ||
+            c.b.tokens[i].kind != c.b.tokens[j].kind) return 18;
+        if (c.b.tokens[i].kind == ')') break;
+        i++;
+        j++;
+    }
+    pop_value(c, 0);
+    c.tail = TailResults;
+    return c.error;
+}
+
 // The internal calling convention reserves x0..x7 for results and x8 for
 // the optional error. Propagation unwinds directly from the current frame.
 GPU_NOINLINE uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint &depth,
@@ -2989,8 +3026,10 @@ GPU_NOINLINE uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LO
         c.i += 3;
         return c.error;
     }
-    if (c.fallible != kind || c.b.tokens[c.i+1].kind != kind) return 19;
-    c.i++;
+    if (c.fallible != kind) return 19;
+    if (c.b.tokens[c.i+1].kind == kind) c.i++;
+    else if (!tail_call(c, ops, depth)) return 19;
+    else if (!c.b.functions[fn].result && !depth) c.tail = TailVoid;
     uint success = c.pc;
     emit(c, 0xb4000008); // cbz x8, success
     emit(c, 0x52800020); // exit status 1 for a failing main
@@ -4676,6 +4715,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             continue;
         }
         if (tuple) {
+            if (c.tail && !depth && word(c.b, first-1, "return") && (k == ';' || k == '}'))
+                return forward_results(c, tuple-1);
             if (depth || result_count == 1 || precedence(k) || k == '.' || k == '[' || k == ',') return 18;
             Function f = c.b.functions[tuple-1];
             uint i = f.name + f.second;
@@ -4769,8 +4810,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (err) return err;
             if (before != depth) { operand = true; continue; }
             c.i++;
-            if (call_statement && !depth) return c.error;
             c.type = sig.result;
+            if (call_statement && !depth) return c.error;
             if (c.type) emit(c, Push);
             continue;
         }
@@ -4841,8 +4882,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (err) return err;
                 if (before != depth) { operand = true; continue; }
                 c.i++;
-                if (call_statement && !depth) return c.error;
                 c.type = f.result;
+                if (call_statement && !depth) return c.error;
                 if (f.second) tuple = fn+1;
                 if (c.type) emit(c, Push);
                 continue;
@@ -5735,8 +5776,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     c.i += 3;
                     operand = true;
                     continue;
-                } else if (c.fallible == '?' && t[c.i+1].kind == '?') {
-                    c.i++;
+                } else if (c.fallible == '?' && (t[c.i+1].kind == '?' || tail_call(c, ops, depth))) {
+                    if (t[c.i+1].kind == '?') c.i++;
                     uint success = c.pc;
                     emit(c, 0xb5000001); // cbnz x1, success
                     emit(c, 0xd2800028); // mov x8, #1
@@ -7344,10 +7385,15 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 continue;
             }
             bool bare = c.i == end || t[c.i].kind == '}' || t[c.i].kind == ';';
-            if (result || (c.fallible == '!' && !bare)) {
-                uint err = value_expression(c, result);
+            if (result || (c.fallible && !bare)) {
+                c.tail = TailValue;
+                uint err = result ? value_expression(c, result) : expression(c, false, true);
                 if (err) return err;
-                if (!assignable(c.b, result, c.type)) {
+                uint tail = c.tail;
+                c.tail = 0;
+                if (!result && !c.type) {
+                    if (tail != TailVoid) return 18;
+                } else if (!assignable(c.b, result, c.type)) {
                     if (result != ErrorValue && c.fallible != '!') return 18;
                     if (c.type != ErrorValue) {
                         err = box_error(c);
@@ -7361,7 +7407,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                         continue;
                     }
                 }
-                if (second) {
+                if (second && tail != TailResults) {
                     uint i = second, n = 0;
                     for (;;) {
                         if (t[c.i].kind != ',') return 18;

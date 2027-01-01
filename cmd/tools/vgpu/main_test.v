@@ -5186,6 +5186,268 @@ fn main() {
 	}
 }
 
+fn test_metal_returned_call_results() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_return_results_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'results.v')
+		program := os.join_path(dir, 'results')
+		os.write_file(input, "struct Dir {
+	name string
+}
+
+struct Spot {
+	dir Dir
+	name string
+	inside bool
+}
+
+interface Opener {
+	child(name string) !Dir
+}
+
+enum Mode {
+	first
+	second
+	third
+}
+
+fn (d Dir) child(name string) !Dir {
+	if name == '' {
+		return error('empty name')
+	}
+	return Dir{d.name + '/' + name}
+}
+
+fn (d Dir) check(limit int) ! {
+	if d.name.len > limit {
+		return error_with_code('too long', limit)
+	}
+}
+
+fn (d Dir) size() ?int {
+	if d.name == '' {
+		return none
+	}
+	return d.name.len
+}
+
+fn open_dir(name string) !Dir {
+	if name == 'bad' {
+		return error('bad dir')
+	}
+	return Dir{name}
+}
+
+fn (s Spot) open() !Dir {
+	if s.inside {
+		return s.dir.child(s.name)
+	}
+	return open_dir(s.name)
+}
+
+fn (s Spot) check(limit int) ! {
+	defer {
+		println('checked ' + s.name)
+	}
+	return s.dir.check(limit)
+}
+
+fn (s Spot) size() ?int {
+	defer {
+		println('sized ' + s.name)
+	}
+	return s.dir.size()
+}
+
+fn visit(n int) ? {
+	if n > 2 {
+		return none
+	}
+	println(n)
+}
+
+fn visit_next(n int) ? {
+	return visit(n + 1)
+}
+
+fn position(text string, part string) ?int {
+	return text.index(part)
+}
+
+fn last_position(text string, part string) ?int {
+	if text.len > 3 {
+		return text.last_index(part)
+	}
+	return none
+}
+
+fn pair(n int) !(int, string) {
+	if n < 0 {
+		return error('negative')
+	}
+	return n * 2, 'n\${n}'
+}
+
+fn next_pair(n int) !(int, string) {
+	defer {
+		println('pair done')
+	}
+	return pair(n + 1)
+}
+
+fn split(text string) (string, int, bool) {
+	return text, text.len, text.len > 2
+}
+
+fn split_again(text string) (string, int, bool) {
+	return split(text + '!')
+}
+
+fn split_checked(text string) !(string, int, bool) {
+	if text == '' {
+		return error('nothing')
+	}
+	return split(text)
+}
+
+fn pick(mode Mode, name string) !Dir {
+	return match mode {
+		.first { open_dir(name) }
+		.second { Dir{'x'}.child(name) }
+		.third { Dir{'plain'} }
+	}
+}
+
+fn choose(inside bool, name string) !Dir {
+	return if inside { open_dir(name) } else { Dir{'other'} }
+}
+
+fn retry(name string) !Dir {
+	return open_dir(name) or { Dir{'retry'}.child('') }
+}
+
+fn fallback(name string) !Dir {
+	dir := open_dir(name) or { return Dir{'fallback'}.child(name) }
+	return dir.child('ok')
+}
+
+fn through(opener Opener, name string) !Dir {
+	return opener.child(name)
+}
+
+fn apply(f fn (string) !Dir, name string) !Dir {
+	return f(name)
+}
+
+fn quiet(name string) !Dir {
+	return unsafe { open_dir(name) }
+}
+
+fn show(dir Dir) {
+	println(dir.name)
+}
+
+fn failed(err IError) Dir {
+	return Dir{'error: ' + err.msg()}
+}
+
+fn main() {
+	root := Dir{'root'}
+	show(Spot{root, 'a', true}.open() or { failed(err) })
+	show(Spot{root, '', true}.open() or { failed(err) })
+	show(Spot{root, 'b', false}.open() or { failed(err) })
+	show(Spot{root, 'bad', false}.open() or { failed(err) })
+	spot := Spot{root, 'spot', true}
+	spot.check(9) or { println(err.msg()) }
+	spot.check(2) or { println('\${err.msg()} \${err.code()}') }
+	println(spot.size() or { -1 })
+	println(Spot{Dir{''}, 'none', true}.size() or { -1 })
+	visit_next(0) or { println('no visit') }
+	visit_next(2) or { println('no visit') }
+	println(position('abcabc', 'b') or { -1 })
+	println(position('abcabc', 'a') or { -1 })
+	println(position('abcabc', 'x') or { -1 })
+	println(last_position('abcabc', 'b') or { -1 })
+	println(last_position('abc', 'b') or { -1 })
+	for i := -3; i < 2; i++ {
+		println(number(i) or { -100 })
+	}
+	a, b, long := split_again('ab')
+	println('\${a} \${b}')
+	if long {
+		println(a)
+	}
+	show(pick(.first, 'one') or { failed(err) })
+	show(pick(.second, '') or { failed(err) })
+	show(pick(.third, '') or { failed(err) })
+	show(choose(true, 'bad') or { failed(err) })
+	show(choose(false, 'bad') or { failed(err) })
+	show(retry('kept') or { failed(err) })
+	show(retry('bad') or { failed(err) })
+	show(fallback('good') or { failed(err) })
+	show(fallback('bad') or { failed(err) })
+	show(through(Opener(root), 'via') or { failed(err) })
+	show(through(Opener(root), '') or { failed(err) })
+	show(apply(open_dir, 'call') or { failed(err) })
+	show(apply(open_dir, 'bad') or { failed(err) })
+	show(quiet('quiet') or { failed(err) })
+	show(quiet('bad') or { failed(err) })
+}
+
+fn number(n int) !int {
+	value, text := next_pair(n)!
+	name, size, long := split_checked(text)!
+	println('\${name} \${size}')
+	if long {
+		println('long')
+	}
+	return value
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == 'root/a~error: empty name~b~error: bad dir~checked spot~checked spot~too long 2~s' +
+			'ized spot~4~sized none~-1~1~no visit~1~0~-1~4~-1~pair done~-100~pair done~-100~p' +
+			'air done~n0 2~0~pair done~n1 2~2~pair done~n2 2~4~ab! 3~ab!~one~error: empty nam' +
+			'e~plain~error: bad dir~other~kept~error: empty name~good/ok~fallback/bad~root/vi' +
+			'a~error: empty name~call~error: bad dir~quiet~error: bad dir'
+		helpers := "fn num(n int) !int { return n } fn opt(n int) ?int { return n } fn check(n int) ! { if n > 1 { return error('e') } } fn plain(n int) int { return n } fn two(n int) !(int, int) { return n, n }"
+		// The helpers themselves compile, so each rejection below comes from the body.
+		os.write_file(input,
+			'${helpers} fn good() !int { return num(1) } fn main() { good() or { return } }')!
+		build(input, program)!
+		for invalid in [
+			'!int { return num(1) + 1 }',
+			'!int { return -num(1) }',
+			'!int { return plain(num(1)) }',
+			'!int { return opt(1) }',
+			'?int { return num(1) }',
+			'!int { return check(1) }',
+			'! { return num(1) }',
+			'! { return plain(1) }',
+			'! { return check(1) or {} }',
+			'!int { return num(1).str() }',
+			'![]int { return [num(1)] }',
+			'!int { y := num(1) return y }',
+			'!int { y := num(1) or { num(2) } return y }',
+			'!int { return num(1) or { num(2) } + 1 }',
+			'!int { return two(1) }',
+			'!(int, int) { return two(1), 1 }',
+			'!(int, int) { return num(1), 1 }',
+			'!(int, string) { return two(1) }',
+			'!string { return num(1) }',
+			'int { return num(1) }',
+		] {
+			os.write_file(input, '${helpers} fn bad() ${invalid} fn main() { bad() or { return } }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')

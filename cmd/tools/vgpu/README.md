@@ -603,6 +603,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
   structs or sum types, like `?[]types.Type`, distinguish a present empty array from `none`.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
+  A `return` can pass on the result of a call that has the same `!` or `?` marker, with a value,
+  several values or none, as in `return dir.open(name)`. Inside the returned value this also works
+  at the end of an `or` or `unsafe` block and in the arms of an `if` or `match` with a value.
+  `return text.index(part)` works the same way in a function that returns `?int`.
   A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.
   Its public `.msg()` and `.code()` methods override the empty message and zero code.
   `err.str()`, `${err}`, `println(err)` and `eprintln(err)` give the message, followed by
