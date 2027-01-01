@@ -996,8 +996,16 @@ fn (t &Transformer) struct_default_expr_needs_lowering_with_seen(id NodeId, mut 
 		callee := t.first_child_node(node)
 		if callee.kind == .selector && callee.value == 'sorted' { return true }
 	}
-	if node.kind == .struct_init && t.struct_defaults_need_lowering(t.node_type(id), mut visited) {
-		return true
+	if node.kind == .struct_init {
+		node_type := t.node_type(id)
+		if node.source_value_id() != 0 && !has_shape(node.source_value_id(), .bracketed)
+			&& source_type_syntax(node_type).generic_app_valid()
+			&& unqualified_type(source_type_syntax(node_type).generic_app_base()) == unqualified_type(node.source_value_id()) {
+			return true
+		}
+		if t.struct_defaults_need_lowering(node_type, mut visited) {
+			return true
+		}
 	}
 	for i in 0 .. node.children_count {
 		if t.struct_default_expr_needs_lowering_with_seen(t.child(node, i), mut visited) {

@@ -5502,6 +5502,11 @@ fn (c &CallCollector) node_tree_uses_generics(root flat.NodeId, cur_module strin
 		if c.node_uses_generics(node, cur_module, imports) {
 			return true
 		}
+		if node.kind == .struct_init
+			&& c.generic_type_base_is_known(node.source_value_id(), cur_module, imports)
+			&& c.parsed_type_uses_concrete_generics(c.tc.resolve_type(id), 0) {
+			return true
+		}
 		if node.kind == .call {
 			if name := c.tc.resolved_call_name(id) {
 				if c.generic_fn_name_is_known(name, cur_module) {
@@ -7066,6 +7071,7 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
 				}
 				c.collect_index_operator_method(child_id, '[]', cur_module, imports, local_values, local_types, mut calls)
 				c.collect_index_overload_getter_method(child, cur_module, local_types, mut calls)
+				c.collect_map_index_default_calls(child, cur_module, imports, local_types, mut calls)
 			}
 			.assign, .selector_assign, .index_assign {
 				if resolved := c.tc.resolved_call_name(child_id) {
@@ -8569,6 +8575,7 @@ fn (c &CallCollector) collect_top_level_expr_calls(id flat.NodeId, cur_module st
 			}
 			.index {
 				c.collect_index_overload_getter_method(child, cur_module, local_types, mut calls)
+				c.collect_map_index_default_calls(child, cur_module, imports, local_types, mut calls)
 			}
 			.infix {
 				if child.op == .plus {
@@ -11808,12 +11815,33 @@ fn (c &CallCollector) collect_zero_struct_default_calls(typ types.Type, cur_modu
 	c.collect_struct_default_calls_for_type(type_name_source_id_13, cur_module, imports, mut calls)
 }
 
+fn (c &CallCollector) collect_map_index_default_calls(node &flat.Node, cur_module string, imports map[string]string, local_types flat.TypeTextBindings, mut calls []string) {
+	if node.value == 'range' || node.children_count < 2 {
+		return
+	}
+	mut base_type := types.unwrap_pointer(c.operator_lhs_type(c.a.child(node, 0), local_types))
+	for _ in 0 .. 8 {
+		if base_type is types.Alias {
+			base_type = types.unwrap_pointer(base_type.base_type)
+			continue
+		}
+		break
+	}
+	if base_type is types.Map {
+		c.collect_zero_struct_default_calls(base_type.value_type, cur_module, imports, mut calls)
+	}
+}
+
 // zero_value_struct_type_name supports zero value struct type name handling for markused.
 fn zero_value_struct_type_name(typ types.Type) u32 {
 	mut clean := typ
 	for _ in 0 .. 8 {
 		if clean is types.Alias {
 			clean = clean.base_type
+			continue
+		}
+		if clean is types.ArrayFixed {
+			clean = clean.elem_type
 			continue
 		}
 		if clean is types.OptionType {
