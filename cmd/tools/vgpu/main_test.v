@@ -2935,6 +2935,364 @@ fn main() {
 	}
 }
 
+fn test_metal_defer() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_defer_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'defer.v')
+		program := os.join_path(dir, 'defer')
+		os.write_file(input, r"module main
+
+struct Entry {
+mut:
+	n    int
+	name string
+}
+
+fn log(s string) {
+	println(s)
+}
+
+fn value(s string, n int) int {
+	println(s)
+	return n
+}
+
+fn fail(n int) !int {
+	if n > 2 {
+		return error('bad')
+	}
+	return n * 10
+}
+
+fn maybe(n int) ?int {
+	if n < 0 {
+		return none
+	}
+	return n + 1
+}
+
+fn exits(n int) int {
+	defer {
+		log('first')
+	}
+	if n == 0 {
+		return value('early', 100)
+	}
+	defer {
+		log('second')
+	}
+	if n == 1 {
+		defer {
+			log('inner')
+		}
+		log('body')
+		return value('middle', 200)
+	}
+	log('end')
+	return 300
+}
+
+fn propagate(n int) !int {
+	mut steps := 1
+	defer {
+		log('cleanup ${steps}')
+	}
+	a := 5 + fail(n)!
+	steps++
+	defer {
+		log('later')
+	}
+	b := fail(n + 1)! + a
+	steps++
+	return b
+}
+
+fn optional(n int) ?int {
+	defer {
+		log('optional')
+	}
+	v := maybe(n)? + 1
+	if v == 3 {
+		return none
+	}
+	return v
+}
+
+fn fallback(n int) int {
+	defer {
+		log('fallback')
+	}
+	v := 1 + fail(n) or {
+		log(err.msg())
+		return -1
+	}
+	return v
+}
+
+fn pair(n int) (int, string) {
+	defer {
+		log('pair')
+		x := [1, 2, 3]
+		log('len ${x.len}')
+	}
+	if n == 0 {
+		return 7, 'zero'
+	}
+	return n, 'other'
+}
+
+fn nothing(quiet bool) {
+	defer {
+		log('nothing')
+	}
+	if quiet {
+		return
+	}
+	log('loud')
+}
+
+fn loops() {
+	defer {
+		log('loops done')
+	}
+	for i in 0 .. 5 {
+		defer {
+			log('outer ${i}')
+		}
+		if i == 1 {
+			continue
+		}
+		for name in ['a', 'b', 'c'] {
+			defer {
+				log('one ${name}')
+			}
+			if name == 'b' {
+				defer {
+					log('two ${name}')
+				}
+				break
+			}
+			log('step ${name}')
+		}
+		v := fail(i) or { break }
+		w := maybe(v - 10) or { continue }
+		log('w ${w}')
+	}
+}
+
+fn endless() int {
+	mut n := 0
+	for {
+		defer {
+			n++
+			log('turn ${n}')
+		}
+		if n == 2 {
+			return n
+		}
+	}
+}
+
+fn scopes(name string) string {
+	$if macos {
+		defer {
+			log('comptime end')
+		}
+		log('comptime')
+	}
+	unsafe {
+		defer {
+			log('unsafe end')
+		}
+		log('unsafe')
+	}
+	match name {
+		'x' {
+			defer {
+				log('arm end')
+			}
+			log('arm')
+		}
+		'y' {
+			defer {
+				log('arm return')
+			}
+			return 'from arm'
+		}
+		else {
+			log('other')
+		}
+	}
+	return 'tail'
+}
+
+fn busy(n int) int {
+	mut total := 0
+	defer {
+		mut seen := 0
+		for i in 0 .. 10 {
+			if i == 7 {
+				break
+			}
+			v := fail(i) or { continue }
+			seen += v
+		}
+		for v in [1, 2] {
+			if v == 2 {
+				log('seen ${seen}')
+			}
+		}
+		fail(9) or { log('handled') }
+		fail(9) or {}
+		total += seen
+		log('total ${total}')
+	}
+	total = n
+	return total
+}
+
+fn (mut e Entry) take() Entry {
+	defer {
+		e.n = 9
+		e.name += '!'
+	}
+	return e
+}
+
+fn recurse(n int) int {
+	defer {
+		log('depth ${n}')
+	}
+	if n == 0 {
+		return 0
+	}
+	return recurse(n - 1) + n
+}
+
+fn late(limit int) !(int, string) {
+	for i in 0 .. 4 {
+		for j in 0 .. 2 {
+			defer {
+				log('late ${i} ${j}')
+			}
+			if i * 2 + j == limit {
+				return i, 'found'
+			}
+		}
+		defer {
+			log('row ${i}')
+		}
+		fail(i)!
+	}
+	return error('unreachable')
+}
+
+fn found(limit int) !string {
+	defer {
+		log('found')
+	}
+	n, s := late(limit)!
+	return '${n} ${s}'
+}
+
+fn offset(text string) ?int {
+	if text.len > 0 {
+		defer {
+			log('offset')
+		}
+		return text.index(':')? + 10
+	}
+	defer {
+		log('empty')
+	}
+	return none
+}
+
+fn same[T](v T) T {
+	defer {
+		log('generic')
+	}
+	return v
+}
+
+fn main() {
+	defer {
+		log('main done')
+	}
+	for i in 0 .. 3 {
+		println(exits(i))
+	}
+	for i in 1 .. 4 {
+		println(propagate(i) or { -5 })
+	}
+	for i in -1 .. 3 {
+		println(optional(i) or { -6 })
+	}
+	println(fallback(2))
+	println(fallback(3))
+	for i in 0 .. 2 {
+		n, s := pair(i)
+		println('${n} ${s}')
+	}
+	nothing(true)
+	nothing(false)
+	loops()
+	println(endless())
+	for name in ['x', 'y', 'z'] {
+		println(scopes(name))
+	}
+	println(busy(4))
+	mut e := Entry{3, 'e'}
+	old := e.take()
+	println(old.n)
+	println(old.name)
+	println(e.n)
+	println(e.name)
+	println(recurse(3))
+	for limit in [3, 9] {
+		println(found(limit) or { err.msg() })
+	}
+	println(offset('ab:c') or { -1 })
+	println(offset('abc') or { -2 })
+	println(offset('') or { -3 })
+	println(same[int](5) + same[int](6))
+	println(same[string]('text'))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == 'early~first~100~body~middle~inner~second~first~200~end~second~first~300~later~cl' +
+			'eanup 3~35~later~cleanup 2~-5~cleanup 1~-5~optional~-6~optional~2~optional~-6~op' +
+			'tional~4~fallback~21~bad~fallback~-1~pair~len 3~7 zero~pair~len 3~1 other~nothin' +
+			'g~loud~nothing~step a~one a~two b~one b~outer 0~outer 1~step a~one a~two b~one b' +
+			'~w 11~outer 2~step a~one a~two b~one b~outer 3~loops done~turn 1~turn 2~turn 3~2' +
+			'~comptime~comptime end~unsafe~unsafe end~arm~arm end~tail~comptime~comptime end~' +
+			'unsafe~unsafe end~arm return~from arm~comptime~comptime end~unsafe~unsafe end~ot' +
+			'her~tail~seen 30~handled~total 34~4~3~e~9~e!~depth 0~depth 1~depth 2~depth 3~6~l' +
+			'ate 0 0~late 0 1~row 0~late 1 0~late 1 1~found~1 found~late 0 0~late 0 1~row 0~l' +
+			'ate 1 0~late 1 1~row 1~late 2 0~late 2 1~row 2~late 3 0~late 3 1~row 3~found~bad' +
+			'~offset~12~offset~-2~empty~-3~generic~generic~11~generic~text~main done'
+		// exit() ends the program without running deferred blocks.
+		os.write_file(input, "fn main() { defer { println('deferred') } println('before') exit(3) }")!
+		build(input, program)!
+		stopped := os.exec([program])
+		assert stopped.exit_code == 3 && stopped.output.trim_space() == 'before', stopped.output
+		for invalid in ['defer { return }', 'defer { f()! }', 'for { defer { break } }',
+			'for i in 0 .. 2 { defer { continue } }', 'for { defer { f() or { break } } break }',
+			'defer { defer { println(1) } }', 'defer { f() or { return } }',
+			'defer { println(y) } y := 2 println(y)', 'defer { y := 2 } println(y)',
+			'defer { println(1)', 'defer(fn) { println(1) }',
+			'x := if 1 > 0 { defer { println(1) } 2 } else { 3 } println(x)'] {
+			os.write_file(input, "fn f() ! { return error('x') } fn g() ! { ${invalid} } fn main() { g() or {} }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
