@@ -1,12 +1,7 @@
 // Reading the routes a veb web application registers.
 //
-// A route is a method decorated with an attribute naming an HTTP method:
-//
-//	@[get]
-//	pub fn (mut app App) index(mut ctx Context) veb.Result { ... }
-//
-//	@[post; /submit]
-//	pub fn (mut app App) submit(mut ctx Context) veb.Result { ... }
+// veb registers receiver methods returning `veb.Result` or `!veb.Result`.
+// Attributes can override the default GET method and `/<name>` path.
 //
 // The parser keeps the attribute list in a `.directive` node whose value names the
 // node it belongs to (`@attributes:<node index>`), and the attribute text itself in
@@ -70,30 +65,41 @@ fn routes_json(routes []Route) string {
 fn veb_routes(path string) []Route {
 	a := astquery.parse(path)
 	attributes := attributes_by_target(a)
+	result_types := veb_result_types(a)
 	mut out := []Route{}
 	for decl in astquery.declarations(a) {
-		if decl.kind != .fn && decl.kind != .method {
+		if decl.kind != .method || decl.type_name.trim_string_left('!') !in result_types {
 			continue
 		}
 		index := fn_node_index(a, decl) or { continue }
-		list := attributes[index] or { continue }
-		if !list.any(is_http_method) {
-			continue
-		}
-		out << routes_from_attributes(list, decl)
+		out << routes_from_attributes(attributes[index], decl)
 	}
 	return out
+}
+
+// veb_result_types returns the names by which this file refers to veb.Result.
+fn veb_result_types(a &flat.FlatAst) []string {
+	for node in a.nodes {
+		if node.kind == .module_decl && node.value == 'veb' {
+			return ['Result', 'veb.Result']
+		}
+		if node.kind == .import_decl && node.value == 'veb' {
+			mut names := ['${node.typ_text()}.Result']
+			if a.children_of(&node).any(a.node(it).value == 'Result') {
+				names << 'Result'
+			}
+			return names
+		}
+	}
+	return []
 }
 
 // fn_node_index returns the node index of the function declaration `decl`
 // describes, matched on the name the AST gives the function.
 fn fn_node_index(a &flat.FlatAst, decl astquery.Declaration) ?int {
-	target := if decl.receiver != '' { '${decl.receiver}.${decl.name}' } else { decl.name }
+	target := '${decl.receiver}.${decl.name}'
 	for index, node in a.nodes {
-		if node.kind != .fn_decl && node.kind != .c_fn_decl {
-			continue
-		}
-		if node.value == target {
+		if node.kind == .fn_decl && node.value == target {
 			return index
 		}
 	}
@@ -132,37 +138,24 @@ fn routes_from_attributes(attributes []string, decl astquery.Declaration) []Rout
 	mut methods := []string{}
 	mut path := ''
 	for entry in attributes {
-		lower := entry.to_lower()
 		if is_http_method(entry) {
-			methods << lower
-			continue
-		}
-		if entry.starts_with('/') {
-			if path == '' {
-				path = entry
-			}
-			continue
-		}
-		attr_name := entry.all_before(':').all_after_last('.').to_lower()
-		if attr_name == 'mcptool' || attr_name.starts_with('mcptool_') {
-			continue
-		}
-		if lower == 'unsafe' || entry.contains(': ') {
-			continue
-		}
-		if path == '' {
-			path = '/' + entry
+			methods << entry.to_lower()
+		} else if path == '' && entry.starts_with('/') {
+			path = entry
 		}
 	}
+	if methods.len == 0 {
+		methods << 'get'
+	}
 	if path == '' {
-		path = '/' + decl.name.all_after_last('.')
+		path = '/' + decl.name
 	}
 	mut routes := []Route{cap: methods.len}
 	for method in methods {
 		routes << Route{
 			method:  method
 			path:    path
-			handler: if decl.receiver != '' { '${decl.receiver}.${decl.name}' } else { decl.name }
+			handler: '${decl.receiver}.${decl.name}'
 			line:    decl.line
 			column:  decl.column
 		}
