@@ -27,15 +27,9 @@ const expm1_q4 = 4.00821782732936239552e-06 // 0x3ED0CFCA86E65239
 
 const expm1_q5 = -2.01099218183624371326e-07
 
-// exp returns e**x, the base-e exponential of x.
-//
-// special cases are:
-// - `exp(+inf) = +inf`
-// - `exp(nan) = nan`
-//
-// Very large values overflow to 0 or +inf.
-// Very small values underflow to 1.
-pub fn exp(x f64) f64 {
+// exp_pure computes e**x entirely in pure V using range reduction by ln(2)
+// and a degree-5 polynomial for the residual.
+fn exp_pure(x f64) f64 {
 	log2e := 1.44269504088896338700e+00
 	overflow := 7.09782712893383973096e+02
 	underflow := -7.45133219101941108420e+02
@@ -70,10 +64,8 @@ pub fn exp(x f64) f64 {
 	return expmulti(hi, lo, k)
 }
 
-// exp2 returns 2**x, the base-2 exponential of x.
-//
-// special cases are the same as exp.
-pub fn exp2(x f64) f64 {
+// exp2_pure computes 2**x entirely in pure V.
+fn exp2_pure(x f64) f64 {
 	overflow := 1.0239999999999999e+03
 	underflow := -1.0750e+03
 	if is_nan(x) || is_inf(x, 1) {
@@ -212,4 +204,34 @@ fn expmulti(hi f64, lo f64, k int) f64 {
 	y := 1 - ((lo - (r * c) / (2 - c)) - hi)
 	// TODO(rsc): make sure ldexp can handle boundary k
 	return ldexp(y, k)
+}
+
+// pure_exp returns e**x computed entirely in pure V, without libm.
+// It is linked even in hosted builds where exp uses libm. Very large values
+// overflow to +inf, very small values underflow to 0, exp(+inf) = +inf,
+// exp(-inf) = 0, and exp(nan) = nan.
+pub fn pure_exp(x f64) f64 {
+	return exp_pure(x)
+}
+
+// pure_exp2 returns 2**x computed entirely in pure V, without libm.
+pub fn pure_exp2(x f64) f64 {
+	return exp2_pure(x)
+}
+
+// exp returns e**x, the base-e exponential of x.
+//
+// special cases are:
+// - `exp(+inf) = +inf`
+// - `exp(-inf) = 0`
+// - `exp(nan) = nan`
+pub fn exp(x f64) f64 {
+	return exp_pure(x)
+}
+
+// exp2 returns 2**x, the base-2 exponential of x.
+//
+// special cases are the same as exp.
+pub fn exp2(x f64) f64 {
+	return exp2_pure(x)
 }

@@ -227,3 +227,15 @@ fn pow_software(x f64, y f64) f64 {
 	}
 	return ldexp(a1 + a1_low, ae)
 }
+
+// pure_pow returns x**y computed entirely in pure V, without libm.
+// It is linked even in hosted builds where pow uses libm. Its error is bounded
+// by a few ulp on normal finite inputs; special cases follow IEEE 754 pow.
+pub fn pure_pow(x f64, y f64) f64 {
+	return pow_software(x, y)
+}
+
+// pure_powf returns x**y computed entirely in pure V for binary32 inputs.
+pub fn pure_powf(x f32, y f32) f32 {
+	return f32(pow_software(f64(x), f64(y)))
+}

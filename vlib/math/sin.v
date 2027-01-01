@@ -42,8 +42,9 @@ const cos_cs = ChebSeries{
 	b:     1
 }
 
-// sin calculates the sine of the angle in radians
-pub fn sin(x f64) f64 {
+// sin_pure computes the sine of the angle in radians entirely in pure V.
+// Large finite angles are reduced with multiword Payne-Hanek arithmetic.
+fn sin_pure(x f64) f64 {
 	p1 := 7.85398125648498535156e-1
 	p2 := 3.77489470793079817668e-8
 	p3 := 2.69515142907905952645e-15
@@ -87,8 +88,8 @@ pub fn sin(x f64) f64 {
 	}
 }
 
-// cos calculates the cosine of the angle in radians
-pub fn cos(x f64) f64 {
+// cos_pure computes the cosine of the angle in radians entirely in pure V.
+fn cos_pure(x f64) f64 {
 	p1 := 7.85398125648498535156e-1
 	p2 := 3.77489470793079817668e-8
 	p3 := 2.69515142907905952645e-15
@@ -137,13 +138,13 @@ pub fn cos(x f64) f64 {
 // cosf calculates cosine in radians (float32).
 @[inline]
 pub fn cosf(a f32) f32 {
-	return f32(cos(a))
+	return f32(cos_pure(f64(a)))
 }
 
 // sinf calculates sine in radians (float32)
 @[inline]
 pub fn sinf(a f32) f32 {
-	return f32(sin(a))
+	return f32(sin_pure(f64(a)))
 }
 
 // sincos calculates the sine and cosine of the angle in radians
@@ -201,4 +202,33 @@ pub fn sincos(x f64) (f64, f64) {
 		result_cos *= sgn_result_cos
 		return result_sin, result_cos
 	}
+}
+
+// pure_sin calculates the sine of the angle in radians entirely in pure V.
+// It is linked even in hosted builds where sin uses libm, so freestanding code
+// and reference tests can call it directly. Infinite angles return NaN.
+pub fn pure_sin(x f64) f64 {
+	return sin_pure(x)
+}
+
+// pure_cos calculates the cosine of the angle in radians entirely in pure V.
+// Infinite angles return NaN.
+pub fn pure_cos(x f64) f64 {
+	return cos_pure(x)
+}
+
+// pure_sincos calculates the sine and cosine of the angle in radians entirely
+// in pure V. Infinite angles return NaN, NaN.
+pub fn pure_sincos(x f64) (f64, f64) {
+	return sincos(x)
+}
+
+// sin calculates the sine of the angle in radians.
+pub fn sin(x f64) f64 {
+	return sin_pure(x)
+}
+
+// cos calculates the cosine of the angle in radians.
+pub fn cos(x f64) f64 {
+	return cos_pure(x)
 }
