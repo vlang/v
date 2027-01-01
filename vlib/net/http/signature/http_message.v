@@ -375,7 +375,7 @@ fn validate_request_component_coverage(req http.Request, components []string, de
 	if !req.enable_http2 {
 		return
 	}
-	parsed := urllib.parse(req.url) or {
+	parsed := parse_request_target(req.url) or {
 		return MalformedMessage{
 			reason: 'request url "${req.url}" is not a valid URL: ${err.msg()}'
 		}
@@ -455,7 +455,7 @@ fn request_components(req http.Request, default_scheme string, mode RequestCompo
 	is_authority_form := mode == .incoming && req.method == .connect
 	is_asterisk_form := mode == .incoming && req.method == .options && req.url == '*'
 	parse_target := if is_authority_form || is_asterisk_form { '/' } else { req.url }
-	parsed := urllib.parse(parse_target) or {
+	parsed := parse_request_target(parse_target) or {
 		return MalformedMessage{
 			reason: 'request url "${req.url}" is not a valid URL: ${err.msg()}'
 		}
@@ -501,9 +501,10 @@ fn request_components(req http.Request, default_scheme string, mode RequestCompo
 	} else {
 		'/'
 	}
-	// Keep this in sync with Request.method_and_url_to_response: it removes
-	// duplicate leading slashes and re-encodes query values before sending.
-	transport_path := '/' + escaped_path.trim_left('/')
+	// Keep this in sync with Request.method_and_url_to_response: it sends an
+	// empty path as `/`, keeps consecutive leading slashes, and re-encodes
+	// query values before sending.
+	transport_path := '/' + escaped_path.trim_string_left('/')
 	transport_query := parsed.query().encode()
 	origin_target := if transport_query != '' {
 		'${transport_path}?${transport_query}'
@@ -570,6 +571,16 @@ fn request_components(req http.Request, default_scheme string, mode RequestCompo
 		}
 	}
 	return c
+}
+
+// parse_request_target parses an absolute URL or a request target. An
+// origin-form target has no authority, so the leading `//` of `//a/b` belongs
+// to its path. As in urllib.parse, a fragment is not part of the path or query.
+fn parse_request_target(target string) !urllib.URL {
+	if target.starts_with('/') {
+		return urllib.parse_request_uri(target.all_before('#'))!
+	}
+	return urllib.parse(target)!
 }
 
 fn transport_authority(url urllib.URL) string {

@@ -12,41 +12,40 @@
     <!-- Material UI icons -->
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
 
-    <title>Login</title>
-    @css 'src/templates/products.css'
+    <title>Products</title>
+    @css '/assets/products.css'
 </head>
 <body>
     <div>@include 'header_component.html'</div>
-    <h1 class="title">Hi, ${user.username}! you are online</h1>
+    <h1 class="title">Hi, @{user.username}! you are online</h1>
       <form id="product_form" method='post' action=''>
         <div class="row">
             <div class="input-field col s2">
-              <input id="product_name" name='product_name'  type="text" class="validate">
+              <input id="product_name" name='product_name' type="text" class="validate" required>
               <label class="active" for="product_name">product name</label>
             </div>
             <div style="margin-top: 10px;">
-               <input class="waves-effect waves-light btn-small" type='submit' onclick="addProduct()" formaction="javascript:void(0);" value='Register' required autofocus>
+               <input class="waves-effect waves-light btn-small" type='submit' onclick="addProduct()" formaction="javascript:void(0);" value='Create' autofocus>
             </div>
           </div>
       </form>
       <script type="text/javascript">
         function getCookie(cookieName) {
-            let cookie = {};
-            document.cookie.split(';').forEach(function(el) {
-                let [key,value] = el.split('=');
-                cookie[key.trim()] = value;
-            })
-            return cookie[cookieName];
+            for (const cookie of document.cookie.split('; ')) {
+                if (cookie.startsWith(cookieName + '=')) {
+                    return cookie.slice(cookieName.length + 1);
+                }
+            }
+            return '';
         }
          async function addProduct() {
             const form = document.querySelector('#product_form');
             const formData = new FormData(form);
-            console.log(getCookie("token"));
             await fetch('/controller/product/create', {
                  method: 'POST',
                  body: formData,
                  headers :{
-                    token: getCookie("token")
+                    Authorization: 'Bearer ' + getCookie('token')
                  }
              })
              .then( async (response) => {
@@ -76,9 +75,9 @@
             <tbody>
                 @for product in user.products
                 <tr>
-                    <td>${product.id}</td>
-                    <td>${product.name}</td>
-                    <td>${product.created_at}</td>
+                    <td>@{product.id}</td>
+                    <td>@{product.name}</td>
+                    <td>@{product.created_at}</td>
                 </tr>
                 @end
             </tbody>

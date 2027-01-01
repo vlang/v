@@ -43,6 +43,45 @@ fn test_mcp_veb_route_method_order() ! {
 	}
 }
 
+fn test_mcp_veb_routes_default_to_get_for_handler_methods() ! {
+	dir := os.join_path(os.vtmp_dir(), 'mcp_routes_' + rand.uuid_v4())
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	os.write_file(os.join_path(dir, 'main.v'), "module main
+import veb as web { Result }
+
+struct App {}
+
+struct Context { web.Context }
+
+fn (mut ctx Context) not_found() web.Result { return ctx.text('404') }
+
+fn (app &App) index(mut ctx Context) web.Result { return ctx.text('home') }
+
+@['/foo']
+fn (app &App) custom(mut ctx Context) !Result { return ctx.text('foo') }
+
+@[get]
+fn helper(mut ctx Context) web.Result { return ctx.text('helper') }
+
+@[post]
+fn (app &App) label() string { return 'helper' }
+
+fn (app &App) optional() ?Result { return none }
+")!
+	response := call_skill_tool('v_veb_routes', '{"path":"main.v"}', dir)!
+	routes := response['routes']!.as_array()
+	assert routes.len == 2, routes.str()
+	index := routes[0].as_map()
+	assert index['method']!.str() == 'get'
+	assert index['path']!.str() == '/index'
+	assert index['handler']!.str() == 'App.index'
+	custom := routes[1].as_map()
+	assert custom['method']!.str() == 'get'
+	assert custom['path']!.str() == '/foo'
+	assert custom['handler']!.str() == 'App.custom'
+}
+
 fn test_mcp_verify_agent_selection() ! {
 	if os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) == none { return }
 	dir := os.join_path(os.vtmp_dir(), 'mcp_verify_' + rand.uuid_v4())

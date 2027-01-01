@@ -799,7 +799,7 @@ fn main() {
 		shadow_path := os.join_path(root, 'shadow.v')
 		shadow := r'module main
 fn (mut s State) cast_hero() {
-    amount := 7*8
+    amount := 56
     if amount != 56 { println(amount) }
     if true {
         //unused := 12*4*211
@@ -916,7 +916,7 @@ done
 		}
 		assert os.read_file(log)!.contains('[live] compiler ready')
 		for i, body in [shadow.replace('// return', 'return'), hidden,
-			shadow.replace('12*4*5', '10+3*4'), shadow.replace('7*8', '23+5*9')] {
+			shadow.replace('12*4*5', '10+3*4'), shadow.replace('amount := 56', 'amount := 23+5*9')] {
 			start := os.read_file(log)!.len
 			os.write_file(shadow_path, body)!
 			expected := ['shadow hidden', 'shadow hidden', 'before', '\n68\n'][i]
@@ -1132,6 +1132,26 @@ fn main() {
 		built := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-b', 'arm64', '-live', '-cc',
 			'clang', '-o', output, root])
 		assert built.exit_code == 0, built.output
+		// A new file is invisible to the executable's original watcher. The
+		// resident compiler must report the mismatch before the first edit.
+		extra := os.join_path(root, 'extra.v')
+		log := os.join_path(root, 'launch.log')
+		os.write_file(extra, 'module main\nfn extra() {}\n')!
+		mut process := os.new_process('/bin/sh')
+		process.set_args(['-c', 'exec ${os.quoted_path(output)} > ${os.quoted_path(log)} 2>&1'])
+		process.run()
+		mut messages := ''
+		for _ in 0 .. 1200 {
+			messages = os.read_file(log) or { '' }
+			if messages.contains('[live] compiler') || !process.is_alive() { break }
+			time.sleep(50 * time.millisecond)
+		}
+		if process.is_alive() { process.signal_kill() }
+		process.wait()
+		process.close()
+		assert messages.contains('[live] compiler sources differ from executable'), messages
+		assert !messages.contains('[live] compiler ready'), messages
+		os.rm(extra)!
 		os.write_file(path, source.replace('return false', 'return true'))!
 		result := os.exec([output])
 		assert result.exit_code == 0, result.output

@@ -77,7 +77,7 @@ fn check_float_formatting() {
 	if v_f64_fixed(1.125, 2) != "1.13" { C.exit(16) }
 	if v_f64_fixed(2.15, 1) != "2.1" { C.exit(17) }
 	if v_f64_fixed(2.675, 2) != "2.67" { C.exit(18) }
-	if v_f64_fixed(9.995, 2) != "10.00" { C.exit(19) }
+	if v_f64_fixed(9.995, 2) != "9.99" { C.exit(19) }
 	if v_f64_fixed(0.1, 20) != "0.10000000000000000000" { C.exit(20) }
 	if v_f64_fixed(1e23, 2) != "100000000000000000000000.00" { C.exit(21) }
 	if v_f64_trimmed(0.0, 40) != "0" { C.exit(22) }

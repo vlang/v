@@ -88,7 +88,8 @@ fn main() {\n${c.body}\n}\n')!
 				binary, source]
 			compiled := native_fixture.run('amd64', @VEXE, compiler, args)
 			assert compiled.exit_code == 0, '${c.name}: ${compiled.output}'
-			assert compiled.output.contains('manual memory checks'), '${c.name}: ${compiled.output}'
+			// All the checks are active, so there is no warning about missing ones.
+			assert !compiled.output.contains('manual memory'), '${c.name}: ${compiled.output}'
 			result := os.exec(['/bin/sh', '-c', r'"$1" < "$2"', 'sh', binary, input])
 			assert result.exit_code == c.exit_code, '${c.name}: ${result.output}'
 			assert result.output.contains(c.expected), '${c.name}: ${result.output}'

@@ -690,8 +690,9 @@ ${calls.join('\n')}
 fn test_main_and_imported_fn_values_keep_callable_types() {
 	bin := fn_value_runtime_binary()
 	generated := os.read_file(bin + '.c') or { panic(err) }
-	assert !generated.contains('i64 f = worker__inc'), generated
-	assert !generated.contains('i64 loader = worker__read_ok'), generated
+	// The type names of function pointers end with `i64` too.
+	assert !generated.contains('\ti64 f = worker__inc'), generated
+	assert !generated.contains('\ti64 loader = worker__read_ok'), generated
 	assert !generated.contains(' f = main__inc'), generated
 	assert generated.contains('i64 local_f = local_worker.inc'), generated
 	declaration, _ := generated.split_once(' f = worker__inc;') or {

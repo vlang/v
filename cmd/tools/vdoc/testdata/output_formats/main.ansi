@@ -8,37 +8,37 @@ Examples
 Functions that return different literals:
 Example of a function returning boolean:
 fn is_odd(x int) bool {
-    if x % 2 == 0 {
-        return false
-    }
-    return true
+	if x % 2 == 0 {
+		return false
+	}
+	return true
 }
 
 Another example of a function returning a string:
 fn answer() string {
-    return '42'
+	return '42'
 }
 
 This example shows a function returning a string with interpolation:
 fn str_with_interplation() string {
-    return 'this string has ${42:6} interpolation in it.'
+	return 'this string has ${42:6} interpolation in it.'
 }
 
 Processing command line args
 import os
 
 fn main() {
-    dump(os.args)
-    dump(os.args.len)
-    assert os.args.len > 0
+	dump(os.args)
+	dump(os.args.len)
+	assert os.args.len > 0
 
-    // Test escape characters like for `&` and `<`
-    mut arr := [1, 2, 3]
-    mut ref := &arr
-    arr << 4
+	// Test escape characters like for `&` and `<`
+	mut arr := [1, 2, 3]
+	mut ref := &arr
+	arr << 4
 
-    ch := chan bool{cap: 1}
-    ch <- true
+	ch := chan bool{cap: 1}
+	ch <- true
 }
 
 A JWT example (test syntax highlighting)
@@ -49,42 +49,42 @@ import json2
 import time
 
 struct JwtHeader {
-    alg string
-    typ string
+	alg string
+	typ string
 }
 
 struct JwtPayload {
-    sub  string
-    name string
-    iat  int
+	sub  string
+	name string
+	iat  int
 }
 
 fn main() {
-    sw := time.new_stopwatch()
-    secret := 'your-256-bit-secret'
-    token := make_token(secret)
-    ok := auth_verify(secret, token)
-    dt := sw.elapsed().microseconds()
-    println('token: ${token}')
-    println('auth_verify(secret, token): ${ok}')
-    println('Elapsed time: ${dt} uS')
+	sw := time.new_stopwatch()
+	secret := 'your-256-bit-secret'
+	token := make_token(secret)
+	ok := auth_verify(secret, token)
+	dt := sw.elapsed().microseconds()
+	println('token: ${token}')
+	println('auth_verify(secret, token): ${ok}')
+	println('Elapsed time: ${dt} uS')
 }
 
 fn make_token(secret string) string {
-    header := base64.url_encode(json2.encode(JwtHeader{'HS256', 'JWT'}).bytes())
-    payload := base64.url_encode(json2.encode(JwtPayload{'1234567890', 'John Doe', 1516239022}).bytes())
-    signature := base64.url_encode(hmac.new(secret.bytes(), '${header}.${payload}'.bytes(),
-        sha256.sum, sha256.block_size))
-    jwt := '${header}.${payload}.${signature}'
-    return jwt
+	header := base64.url_encode(json2.encode(JwtHeader{'HS256', 'JWT'}).bytes())
+	payload := base64.url_encode(json2.encode(JwtPayload{'1234567890', 'John Doe', 1516239022}).bytes())
+	signature := base64.url_encode(hmac.new(secret.bytes(), '${header}.${payload}'.bytes(),
+		sha256.sum, sha256.block_size))
+	jwt := '${header}.${payload}.${signature}'
+	return jwt
 }
 
 fn auth_verify(secret string, token string) bool {
-    token_split := token.split('.')
-    signature_mirror := hmac.new(secret.bytes(), '${token_split[0]}.${token_split[1]}'.bytes(),
-        sha256.sum, sha256.block_size)
-    signature_from_token := base64.url_decode(token_split[2])
-    return hmac.equal(signature_from_token, signature_mirror)
+	token_split := token.split('.')
+	signature_mirror := hmac.new(secret.bytes(), '${token_split[0]}.${token_split[1]}'.bytes(),
+		sha256.sum, sha256.block_size)
+	signature_from_token := base64.url_decode(token_split[2])
+	return hmac.equal(signature_from_token, signature_mirror)
 }
 
 Other language specifiers
@@ -92,12 +92,12 @@ Other language specifiers
 #include <map>
 
 std::map<std::string, int> my_map {
-    {"KEY_1", 0},
-    {"KEY_2", 10},
+	{"KEY_1", 0},
+	{"KEY_2", 10},
 };
 
 for (const auto &[key, value] : my_map) {
-    std::cout << key << ": " << value << ", ";
+	std::cout << key << ": " << value << ", ";
 }
 std::cout << "\n";
 

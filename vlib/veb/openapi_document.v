@@ -472,7 +472,7 @@ pub fn (mut doc OpenApiDocument) request[T](path string, method http.Method, opt
 						'name':     json2.Any(field.name)
 						'in':       json2.Any('query')
 						'required': json2.Any('required' in field.attrs)
-						'schema':   json2.Any(doc.schema_field($zero(field.typ), field.attrs))
+						'schema':   json2.Any(doc.schema_field($zero(field.typ), field.attrs, .query))
 					}
 				}
 			}

@@ -1,7 +1,7 @@
 // Q: What's this?
 // A: A simple arithmetic calculator, similar to examples/mini_calculator.v,
 // but *without* an explicit stack. Instead, it re-uses the one from the host language.
-// It also demonstrates how to use textscanner.TextScanner from the V standart library.
+// It also demonstrates how to use textscanner.TextScanner from the V standard library.
 // See https://modules.vlang.io/strings.textscanner.html ,
 // and also https://en.wikipedia.org/wiki/Recursive_descent_parser .
 module main

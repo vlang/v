@@ -476,6 +476,7 @@ Even with uncertain storage width, built-in `pop()` and `pop_left()` shorten
 a fresh local numeric array alias by one. The verifier checks later reads
 against the new length. On little-endian hosts it can also recover the removed
 byte from a fresh `[]u8` alias initialized with bare integer literals from 0 to 255.
+For lists of up to 16 elements it tracks successive pops from either end.
 It uses the original list only before a possible write or escape. Direct indexing
 can use a different element size, so indexed values remain unknown in this case.
 The verifier retains the alias to resolve user methods,
