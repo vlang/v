@@ -64,12 +64,21 @@ or the test file itself, intersects the files changed since `HEAD`; use
 committed range, the index, the working tree and untracked files. A test file
 whose cone cannot be computed is kept, never silently skipped.
 
-`v test --fast-cones folder` computes conservative dependency cones for all
-selected test files in a single `-print-v-files-manifest` compiler call,
-avoiding one compiler process per test file. A cone is a safe superset: the
-input, every file in each locally imported module directory, and builtin. It
-applies to `--changed` and `--cache`, and falls back to exact `-print-v-files`
-cones if the batch call fails.
+`v test --fast-cones --changed folder` - same selection, but the dependency cones of all
+test files come from one `-print-v-files-manifest` compiler process instead of one
+`-print-v-files` process per file. It applies to `--cache` too, and does nothing without one
+of the two. The compiler resolves the imports as in a build with the same flags, but it only
+scans the sources for imports. So a cone is a superset of the exact one: it follows the
+imports of every `$if` branch, and always holds the modules that the compiler can import by
+itself, such as `sync`, `time` and `os`. A change there selects more tests than without the
+option, never fewer. A test file that gets no cone this way, for example because an import in
+some `$if` branch resolves to no module, is asked for with `-print-v-files`. That also happens
+for all files when the flags are not supported: another backend than C, profiling, call
+tracing, live reloading, or a target manifest with preludes.
+
+With or without `--fast-cones`, a cone only has V sources. Files that a build reads besides
+them (`$embed_file` data, templates, C files) do not count as changes, and neither do sources
+that only the `// vtest vflags:` of a test file select.
 
 `v test --cache[=dir] folder` reuses a passing verdict for the same compiler,
 flags, test and imported V sources. `--cache-refresh` discards the matching

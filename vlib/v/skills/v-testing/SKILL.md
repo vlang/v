@@ -194,11 +194,15 @@ than skipped, and with nothing changed, nothing runs.
 
 It runs the compiler named by `VEXE` when that is set, and `v` from `PATH` otherwise.
 
-On large trees, add `--fast-cones` to compute dependency cones for all selected
-test files in one `-print-v-files-manifest` compiler call. Its cones are a
-conservative superset (the input, all files in locally imported module
-directories, and builtin), so no affected test is skipped; if the batch call
-fails, `v test` falls back to exact `-print-v-files` cones.
+On large trees, add `--fast-cones` to `--changed` or `--cache`. All dependency cones
+then come from one `-print-v-files-manifest` compiler process instead of one
+`-print-v-files` process per test file. Each is a superset of the exact cone: it
+follows the imports of every `$if` branch, and always holds modules that the compiler
+can import by itself, such as `sync`, `time` and `os`. A change can select more tests,
+never fewer. Files without such a cone are asked for with `-print-v-files`.
+
+With or without it, a cone only has V sources: after a change of `$embed_file` data, a
+template or a C file, run the tests that use it without `--changed` and `--cache`.
 
 See `references/TROUBLESHOOTING.md` for other causes of tests not running.
 

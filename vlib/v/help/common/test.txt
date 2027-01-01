@@ -45,11 +45,15 @@ cone cannot be computed is kept rather than skipped. With nothing changed,
 nothing is run. Example:
       v test --changed vlib/
 
-`--fast-cones` computes conservative dependency cones for all selected test
-files in one `-print-v-files-manifest` compiler call instead of one compiler
-process per file. Cones include the input, every file in each locally imported
-module directory and builtin, so affected-test selection is a safe superset.
-It applies to `--changed` and `--cache`, and falls back to exact cones on error.
+`--fast-cones` gets the dependency cones for `--changed` and `--cache` from one
+`-print-v-files-manifest` compiler process, instead of one `-print-v-files`
+process per test file. It does nothing without one of these options. Such a cone
+is a superset of the exact one: it follows the imports of every `$if` branch,
+and always holds the modules that the compiler can import by itself (`sync`,
+`time`, `os` and others). So a change can select more tests, but never fewer. A
+test file that gets no cone this way is asked for with `-print-v-files`. Either
+way a cone only has V sources, not embedded files, templates or C files. Example:
+      v test --fast-cones --changed vlib/
 
 `--cache` reuses passing results for unchanged V sources, compiler path,
 compiler version and flags. `--cache=DIR` picks a directory instead of
