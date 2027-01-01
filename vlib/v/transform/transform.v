@@ -3677,6 +3677,17 @@ fn (mut t Transformer) rebuild_non_main_type_short_names() {
 				t.non_main_type_short_names[syntax.unqualified()] = true
 			}
 		}
+		// Imported aliases collide with program types the same way.
+		for candidate_id, _ in t.tc.type_aliases.ids {
+			if !flat.source_type_shape(candidate_id).has(.dotted) {
+				continue
+			}
+			syntax := flat.source_type_syntax(candidate_id)
+			if syntax.qualifier() !in [u32(0), transform_source_type_main,
+				transform_source_type_builtin] {
+				t.non_main_type_short_names[syntax.unqualified()] = true
+			}
+		}
 	}
 	t.non_main_type_index_ready = true
 }
