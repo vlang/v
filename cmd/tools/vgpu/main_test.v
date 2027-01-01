@@ -6773,6 +6773,110 @@ fn main() {
 	}
 }
 
+fn test_metal_borrowed_string_bytes() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_string_bytes_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'bytes.v')
+		program := os.join_path(dir, 'bytes')
+		os.write_file(input, "module main
+
+fn C.strlen(&char) uint
+fn C.open(&char, i32, ...int) i32
+fn C.openat(i32, &char, i32, ...int) i32
+fn C.close(i32) i32
+fn C.write(i32, voidptr, uint) int
+
+struct Dir {
+	fd int
+}
+
+fn size(p &char) int {
+	return int(C.strlen(p))
+}
+
+fn open(path string) !Dir {
+	fd := C.open(&char(path.str), C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW, 0)
+	if fd < 0 {
+		return error('cannot open \${path}')
+	}
+	return Dir{
+		fd: fd
+	}
+}
+
+fn (d Dir) close() {
+	C.close(d.fd)
+}
+
+fn main() {
+	s := 'hello'
+	bytes := s.str
+	p := &char(s.str)
+	q := voidptr(s.str)
+	println(size(p) + size(&char(bytes)) + unsafe { size(&char(q)) + size(&char(&u8(q))) })
+	println(size(&char((s + s).str)))
+	println(C.write(1, s.str, uint(0)))
+	for path in ['/', '/dev/null', '/nope'] {
+		if dir := open(path) {
+			println('opened \${path}')
+			dir.close()
+		} else {
+			println(err)
+		}
+	}
+	fd := C.openat(C.AT_FDCWD, c'.', C.O_RDONLY | C.O_CLOEXEC)
+	println(fd >= 0)
+	println(C.close(fd))
+	println(int(C.AT_FDCWD))
+	println(int(C.O_NOFOLLOW | C.O_DIRECTORY | C.O_CLOEXEC))
+	println(int(C.S_IFMT | C.AT_REMOVEDIR))
+	println(int(C.S_IFREG + C.S_IFDIR + C.S_IFLNK + C.S_IFIFO))
+	println(int(C.S_IRUSR | C.S_IWUSR | C.S_IXUSR))
+	println(int(C._SC_PAGESIZE))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.split_into_lines() == [
+			'20',
+			'10',
+			'0',
+			'opened /',
+			'cannot open /dev/null',
+			'cannot open /nope',
+			'true',
+			'0',
+			'-2',
+			'17826048',
+			'61568',
+			'94208',
+			'448',
+			'29',
+		]
+		for valid in ['&char(s.str)', 'unsafe { &char(s.str + 1) }', 'unsafe { &char(q) }'] {
+			os.write_file(input, "fn C.strlen(&char) uint fn main() { n := 1 s := 'ab' q := voidptr(s.str) println(C.strlen(${valid})) println(n + s.len) println(isnil(q)) }")!
+			build(input, program)!
+		}
+		for invalid in [
+			'&char(n)',
+			'&char(1)',
+			'&char(s)',
+			'&char(q)',
+			'&char(s.str + 1)',
+			'&char(s.str[0])',
+			'&char(&u8(n))',
+			'&char(&u8(q))',
+		] {
+			os.write_file(input, "fn C.strlen(&char) uint fn main() { n := 1 s := 'ab' q := voidptr(s.str) println(C.strlen(${invalid})) println(n + s.len) println(isnil(q)) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
@@ -7241,7 +7345,6 @@ fn main() ! {
 			'enum Bad { a = 2147483647 b } fn main() {}',
 			'enum Bad { a = 1 a = 2 } fn main() {}',
 			"fn C.atoi(&char) int fn main() { println(C.atoi('123')) }",
-			"fn C.atoi(&char) int fn main() { s := '123' println(C.atoi(&char(s.str))) }",
 			r'fn main() { $if (macos && arm64 { println(1) } }',
 			'module main\n#flag @VEXEROOT/../bad.o\nfn main() {}',
 			'module main\n#flag @VEXEROOT/input.c\nfn main() {}',

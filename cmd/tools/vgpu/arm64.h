@@ -4127,7 +4127,6 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (k == '&' && word(c.b, c.i+1, "char") && t[c.i+2].kind == '(') {
-                if (!c.unsafe_depth && !nil_literal(c.b, c.i+3)) return 21;
                 ops[depth++] = Operator{CastValue, CStr, 0};
                 c.i += 3;
                 continue;
@@ -4256,7 +4255,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint dest = read_type(c.b, next, false, c.file);
                 if ((dest == I32Pointer || dest == IntPointer || dest == U8Pointer || dest >= TimespecPointer) &&
                     t[next].kind == '(') {
-                    if ((dest == U8Pointer || dest >= TimespecPointer) && !c.unsafe_depth) return 21;
+                    if (dest >= TimespecPointer && !c.unsafe_depth) return 21;
                     ops[depth++] = Operator{CastValue, dest, 0};
                     c.i = next+1;
                     continue;
@@ -4301,6 +4300,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         if (code == ~0u) return 9;
                         emit(c, 0x52800000 | ((code & 0xffff) << 5));
                         if (code >> 16) emit(c, 0x72a00000 | ((code >> 16) << 5));
+                        if (code >> 31) emit(c, 0x93407c00); // sxtw x0, w0
                         c.type = order == ~0u ? Int : I32;
                     }
                     emit(c, Push);
@@ -4912,7 +4912,6 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             continue;
         }
         if (k == '.' && c.type == Str && word(c.b, c.i+1, "str")) {
-            if (!c.unsafe_depth) return 21;
             c.type = U8Pointer;
             c.i += 2;
             continue;
@@ -5590,6 +5589,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
         } else if (k == ')' && depth && ops[depth-1].kind == CastValue) {
             uint dest = ops[--depth].target;
+            if ((dest == U8Pointer || dest == CStr) && c.type == Opaque && !c.unsafe_depth) return 21;
             if (sum_value(dest) || interface_type(dest)) {
                 uint err = box_value(c, dest, true);
                 if (err) return err;
@@ -5616,7 +5616,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (dest >= Opaque) {
                 if (dest == Opaque) {
-                    if (!c.unsafe_depth && !record_ref(c.type) && !sum_ref(c.type)) return 21;
+                    if (!c.unsafe_depth && c.type != U8Pointer && !record_ref(c.type) && !sum_ref(c.type)) return 21;
                     if (!pointer_type(c.type)) return 18;
                 } else if (c.type != Nil && !(c.type == Opaque &&
                            (dest == U8Pointer || dest >= TimespecPointer))) return 18;
@@ -5638,7 +5638,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     emit(c, Push);
                     slice_sequence(c, true, false);
                     emit(c, Push);
-                } else if (c.type != U8Pointer && c.type != Nil) return 18;
+                } else if (c.type != U8Pointer && c.type != Opaque && c.type != Nil) return 18;
                 c.type = dest;
                 c.i++;
                 continue;

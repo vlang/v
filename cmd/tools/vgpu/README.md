@@ -669,7 +669,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Native functions returning `int` or `i32` use the 32-bit C ABI. Use `i64` for signed 64-bit
   native results.
   Pass C literals such as `c'abc'` to `&char` parameters.
-  In an `unsafe` block, `&char(s.str)` borrows a V string's bytes and
+  `&char(s.str)` borrows a V string's bytes. In an `unsafe` block,
   `cstring_to_vstring(ptr)` copies a non-null C string into new storage.
   Append C string pointers to `[]&char{}` and terminate the vector with `&char(unsafe { nil })`.
   Its `.data` supplies a native `&&char` argument.
@@ -697,6 +697,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `<sys/wait.h>` and `<unistd.h>` directives without reading the headers.
   It also accepts the Darwin random source's `<sys/random.h>` directive.
   The evaluator can use `<stdio.h>` with Darwin's `C.SEEK_SET`, `C.SEEK_CUR` and `C.SEEK_END`.
+  Darwin's values for the `C.O_*` flags, `C.AT_FDCWD`, `C.AT_REMOVEDIR`, `C.S_IFMT`, the
+  common file types, owner permissions and job-control signals are also available.
   Its file operations also recognize `C.EBADF`, `C.EIO`, `C.EAGAIN` and `C.ENOMEM`.
 - Darwin's `C.proc_pid_rusage` can write to a mutable local of the `V3RusageInfo` type in
   `v.bench`. Use a literal or a same-module integer constant for flavor 0 or 4. The native
