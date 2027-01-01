@@ -1,0 +1,25 @@
+@[sendable]
+struct Parcel[T] {
+	value T
+}
+
+fn launch(replace bool) {
+	mut value := 42
+	p := Parcel[&int]{
+		value: &value
+	}
+	mut f := fn [p] () int {
+		return *p.value
+	}
+	if replace {
+		f = fn () int {
+			return 0
+		}
+	}
+	h := spawn f()
+	println(h.wait())
+}
+
+fn main() {
+	launch(false)
+}

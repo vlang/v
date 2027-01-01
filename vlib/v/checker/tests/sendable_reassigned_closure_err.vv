@@ -1,0 +1,19 @@
+@[sendable]
+struct Parcel[T] {
+	value T
+}
+
+fn main() {
+	mut value := 42
+	p := Parcel[&int]{
+		value: &value
+	}
+	mut f := fn () int {
+		return 0
+	}
+	f = fn [p] () int {
+		return *p.value
+	}
+	h := spawn f()
+	println(h.wait())
+}
