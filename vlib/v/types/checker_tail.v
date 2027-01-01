@@ -6938,7 +6938,8 @@ fn (tc &TypeChecker) instantiated_compile_warning_message(id flat.NodeId, instan
 		}
 		// The message is source text that spells the type parameter.
 		param := flat.source_type_name(param_id)
-		concrete := instantiation.concrete_args.at(i)
+		// The `main.` lock of a program type is not part of its name.
+		concrete := strip_main_module_qualifier(instantiation.concrete_args.at(i))
 		message = message.replace(r'${' + param + '.name}', concrete)
 		idx := legacy_comptime_type_index(instantiation.concrete_args.ids[i]) or { continue }
 		message = message.replace(r'${' + param + '.idx}', idx.str())
