@@ -4083,6 +4083,157 @@ fn main() {
 	}
 }
 
+fn test_metal_interpolated_variadic_calls() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_interpolated_variadic_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'calls.v')
+		program := os.join_path(dir, 'calls')
+		os.write_file(input, "module main
+
+fn join_path(base string, dirs ...string) string {
+	mut out := base
+	for dir in dirs {
+		out += '/' + dir
+	}
+	return out
+}
+
+struct Inner {
+	label string
+	count int
+	small u8
+}
+
+struct Lock {
+	pad  int
+	root string
+	sub  Inner
+	list []string
+}
+
+struct Base {
+	sep string
+}
+
+fn (b Base) glue(first string, rest ...string) string {
+	mut out := first
+	for r in rest {
+		out += b.sep + r
+	}
+	return out
+}
+
+fn (l Lock) describe(name string) string {
+	return '\${join_path(l.root, name)}|\${show(l.sub.label, l.sub.count)}'
+}
+
+fn show(s string, n int) string {
+	return '\${s}=\${n}'
+}
+
+fn tiny(a u8, b int) int {
+	return int(a) * 10 + b
+}
+
+fn count(parts ...string) int {
+	return parts.len
+}
+
+fn all(parts ...string) string {
+	return parts.join('+')
+}
+
+fn sum(scale int, xs ...int) int {
+	mut t := 0
+	for x in xs {
+		t += x * scale
+	}
+	return t
+}
+
+fn fail() !int {
+	return error('broken')
+}
+
+const tail = 'const'
+
+fn changed(mut l Lock, name string) string {
+	return '\${join_path(l.root, name, tail)}'
+}
+
+fn main() {
+	mut locks := Lock{
+		pad:  7
+		root: 'top'
+		sub:  Inner{
+			label: 'in'
+			count: -3
+			small: 200
+		}
+		list: ['a', 'b']
+	}
+	name := 'file'
+	dash := Base{
+		sep: '-'
+	}
+	n := 5
+	println('path \${join_path(locks.root, name)}: end')
+	println('\${join_path(locks.root)}')
+	println('\${join_path(locks.root, 'x', name, locks.sub.label, tail)}')
+	println('\${join_path('lit', 'q')}/\${join_path(name, 'z')}')
+	println('\${count()} \${count(name)} \${count('a', 'b', 'c')}')
+	println('[\${all()}] [\${all('one')}] [\${all('one', locks.root, name)}]')
+	println('\${sum(n)} \${sum(n, n)} \${sum(locks.pad, n, locks.sub.count, locks.pad)}')
+	println('\${dash.glue('a')} \${dash.glue(name, 'b', locks.root)} \${dash.glue(locks.root, name).len}')
+	println('\${show(locks.sub.label, locks.sub.count)} \${tiny(locks.sub.small, n)}')
+	println(locks.describe('d'))
+	println(changed(mut locks, 'm'))
+	println('\${all( name , 'sp' )} \${show( locks.root , n )}')
+	fail() or { println('cannot repair \${join_path(locks.root, name)}: \${err.msg()}') }
+	mut total := 0
+	for i in 0 .. 2000 {
+		total += '\${i}\${join_path(locks.root, name, 'k')}\${sum(i, i, n)}'.len
+	}
+	println(total)
+}
+")!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space().split_into_lines().join('~') == 'path top/file: end~top~top/x/file/in/const~lit/q/file/z~0 1 3~[] [one] [one+top+' +
+			'file]~0 25 63~a file-b-top 8~in=-3 2005~top/d|in=-3~top/m/const~file+sp top=5~ca' +
+			'nnot repair top/file: broken~39440'
+		for call in [
+			"glue('a', n)",
+			"glue('a', 'b', n)",
+			"glue('a', l.num)",
+			"glue('a', l.missing)",
+			"glue('a', l.list)",
+			'glue()',
+			'glue(l.root.x)',
+			'sum(n, l.root)',
+		] {
+			os.write_file(input, "struct L {
+	num int
+	root string
+	list []string
+}
+fn glue(a string, rest ...string) string { return a }
+fn sum(a int, rest ...int) int { return a }
+fn main() {
+	n := 1
+	l := L{}
+	println('\${${call}}')
+}
+")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${call}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
