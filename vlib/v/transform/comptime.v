@@ -2198,6 +2198,8 @@ fn (t &Transformer) comptime_param_metas(fn_name string) []ParamMeta {
 	mut module_name := ''
 	mut file_name := ''
 	mut signature_fallback := []ParamMeta{}
+	mut has_static_match := false
+	mut static_match := []ParamMeta{}
 	for node_id in 0 .. t.a.nodes.len {
 		// This read-only scan keeps the borrowed AST node valid.
 		node := unsafe { &t.a.nodes[node_id] }
@@ -2216,10 +2218,12 @@ fn (t &Transformer) comptime_param_metas(fn_name string) []ParamMeta {
 		} else {
 			node.value
 		}
-		reflection_name := qualified.replace('@static@', '.')
-		is_scoped_match := qualified == wanted || reflection_name == wanted
-			|| (module_name == t.cur_module
-				&& (node.value == wanted || reflection_name == wanted))
+		is_scoped_match := qualified == wanted
+			|| (module_name == t.cur_module && node.value == wanted)
+		// A receiver method `P.at` wins over a static method `P@static@at` in any declaration order.
+		is_static_match := !is_scoped_match && !has_static_match
+			&& node.value.contains(flat.static_type_method_name_marker)
+			&& qualified.replace(flat.static_type_method_name_marker, '.') == wanted
 		mut params := []ParamMeta{}
 		for i in 0 .. node.children_count {
 			param := t.a.child_node(node, i)
@@ -2235,6 +2239,11 @@ fn (t &Transformer) comptime_param_metas(fn_name string) []ParamMeta {
 			}
 		}
 		if is_scoped_match { return params }
+		if is_static_match {
+			has_static_match = true
+			static_match = params.clone()
+			continue
+		}
 		if wanted_syntax.function_closed() {
 			if !comptime_params_match_signature(params, node.typ, wanted_syntax.function_params(), wanted_syntax.function_result()) {
 				continue
@@ -2250,6 +2259,7 @@ fn (t &Transformer) comptime_param_metas(fn_name string) []ParamMeta {
 		}
 		return params
 	}
+	if has_static_match { return static_match }
 	return signature_fallback
 }
 

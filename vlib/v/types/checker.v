@@ -24142,6 +24142,7 @@ fn (tc &TypeChecker) comptime_static_param_cases(source string) ComptimeStaticVa
 		return ComptimeStaticValueCases{}
 	}
 	mut module_name := ''
+	mut decl_id := -1
 	for idx in tc.top_level_idx {
 		candidate := tc.a.nodes[idx]
 		if candidate.kind == .file {
@@ -24156,26 +24157,36 @@ fn (tc &TypeChecker) comptime_static_param_cases(source string) ComptimeStaticVa
 			continue
 		}
 		candidate_module := if module_name.len > 0 { module_name } else { 'main' }
-		if candidate_module != wanted.module_name
-			|| (candidate.value != wanted.decl_name
-				&& comptime_decl_reflection_name(candidate.value) != wanted.decl_name) {
+		if candidate_module != wanted.module_name {
 			continue
 		}
-		param_start := if tc.fn_has_receiver_param(candidate) { 1 } else { 0 }
-		mut cases := []ComptimeStaticValueCase{}
-		for i in param_start .. candidate.children_count {
-			param := tc.child_of_kind(&candidate, i, .param) or { continue }
-			cases << ComptimeStaticValueCase{
-				name: param.value
-				typ:  param.typ
-			}
+		if candidate.value == wanted.decl_name {
+			decl_id = idx
+			break
 		}
-		return ComptimeStaticValueCases{
-			known: true
-			cases: cases
+		// A receiver method `P.at` wins over a static method `P@static@at` in any declaration order.
+		if decl_id < 0 && candidate.value.contains(flat.static_type_method_name_marker)
+			&& comptime_decl_reflection_name(candidate.value) == wanted.decl_name {
+			decl_id = idx
 		}
 	}
-	return ComptimeStaticValueCases{}
+	if decl_id < 0 {
+		return ComptimeStaticValueCases{}
+	}
+	decl := tc.a.nodes[decl_id]
+	param_start := if tc.fn_has_receiver_param(decl) { 1 } else { 0 }
+	mut cases := []ComptimeStaticValueCase{}
+	for i in param_start .. decl.children_count {
+		param := tc.child_of_kind(&decl, i, .param) or { continue }
+		cases << ComptimeStaticValueCase{
+			name: param.value
+			typ:  param.typ
+		}
+	}
+	return ComptimeStaticValueCases{
+		known: true
+		cases: cases
+	}
 }
 
 fn (tc &TypeChecker) comptime_static_attribute_cases(source string) ComptimeStaticValueCases {
