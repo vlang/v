@@ -1450,37 +1450,52 @@ GPU_NOINLINE void join_string_array(LOCAL Builder &c) {
 // Both passes scan the same input and separator on the operand stack.
 // First count the table bytes (x4, including length) and NUL-terminated bytes
 // (x5). After one allocation, x0 holds the table and x5 its trailing storage.
+// The unused half of the input slot holds the largest part count (x11), where
+// values below one mean no limit. x4 / 8 is the number of the current part.
 LITERAL uint SplitString[] = {
     0xd2800000, // mov x0, #0
     0xd2800005, // mov x5, #0
-    0xf9400be1, // Lscan: ldr x1, [sp, #16]
+    0xa9412fe1, // Lscan: ldp x1, x11, [sp, #16]
     0xf94003e2, // ldr x2, [sp]
     0xd2800104, // mov x4, #8
     0x39400043, // ldrb w3, [x2]
-    0x34000263, // cbz w3, Lrune
+    0x34000343, // cbz w3, Lrune
     0xaa0103e6, // Lfield: mov x6, x1
+    0xd343fc8c, // lsr x12, x4, #3
+    0xeb0b019f, // cmp x12, x11
+    0x540001c0, // b.eq Lrest
     0x39400027, // Lnext: ldrb w7, [x1]
-    0x340001c7, // cbz w7, Llast
+    0x34000247, // cbz w7, Llast
     0x6b0300ff, // cmp w7, w3
     0x54000101, // b.ne Ladvance
     0xd2800028, // mov x8, #1
     0x38686847, // Lmatch: ldrb w7, [x2, x8]
-    0x340000e7, // cbz w7, Lfound
+    0x34000167, // cbz w7, Lfound
     0x38686829, // ldrb w9, [x1, x8]
     0x91000508, // add x8, x8, #1
     0x6b0900ff, // cmp w7, w9
     0x54ffff60, // b.eq Lmatch
     0x91000421, // Ladvance: add x1, x1, #1
     0x17fffff4, // b Lnext
+
+    // The last part that the limit allows takes the remaining input.
+    0x39400027, // Lrest: ldrb w7, [x1]
+    0x340000a7, // cbz w7, Llast
+    0x91000421, // add x1, x1, #1
+    0x17fffffd, // b Lrest
+
     0x8b080029, // Lfound: add x9, x1, x8
-    0x1400002a, // b Lpart
+    0x1400002d, // b Lpart
     0xd2800009, // Llast: mov x9, #0
-    0x14000028, // b Lpart
+    0x1400002b, // b Lpart
 
     // Empty delimiter: consume one UTF-8 scalar, or one byte on malformed input.
     0xaa0103e6, // Lrune: mov x6, x1
     0x38401427, // ldrb w7, [x1], #1
-    0x340006e7, // cbz w7, Ldone
+    0x34000747, // cbz w7, Ldone
+    0xd343fc8c, // lsr x12, x4, #3
+    0xeb0b019f, // cmp x12, x11
+    0x54fffe60, // b.eq Lrest
     0x510308e8, // sub w8, w7, #0xc2
     0x7100cd1f, // cmp w8, #0x33
     0x54000422, // b.hs Lsingle
@@ -1535,8 +1550,8 @@ LITERAL uint SplitString[] = {
     0x910004a5, // add x5, x5, #1
     0xaa0903e1, // mov x1, x9
     0xb4000061, // cbz x1, Ldone
-    0x35fff6e3, // cbnz w3, Lfield
-    0x17ffffc8, // b Lrune
+    0x35fff5a3, // cbnz w3, Lfield
+    0x17ffffc5, // b Lrune
 
     // Preserve the pointer table size in the unused half of the separator slot.
     0xb5000120, // Ldone: cbnz x0, Lreturn
@@ -1547,7 +1562,7 @@ LITERAL uint SplitString[] = {
     0xd4200020, // brk #1
     0xf94007e4, // Lallocated: ldr x4, [sp, #8]
     0x8b040005, // add x5, x0, x4
-    0x17ffffa8, // b Lscan
+    0x17ffff9e, // b Lscan
     0xd1002084, // Lreturn: sub x4, x4, #8
     0xd343fc84, // lsr x4, x4, #3
     0xf9000004, // str x4, [x0]
@@ -1918,7 +1933,7 @@ GPU_NOINLINE bool byte_test(LOCAL Builder &c) {
 }
 
 // Save the method on the operator stack while evaluating its string argument.
-enum { StartsWith = 1, EndsWith, JoinArray, IndexString, Split, Replace,
+enum { StartsWith = 1, EndsWith, JoinArray, IndexString, Split, SplitLimit, Replace,
        TrimLeft, TrimRight, TrimBoth, TrimStringLeft, TrimStringRight, StringContains,
        StringBefore, StringAfter, BeforeLast, AfterLast, StringIndex, LastIndex };
 GPU_NOINLINE uint trim_method(Input b, uint name) {
@@ -1934,6 +1949,7 @@ GPU_NOINLINE uint string_method(LOCAL Builder &c) {
         if (word(c.b, c.i+1, "starts_with")) return StartsWith;
         if (word(c.b, c.i+1, "ends_with")) return EndsWith;
         if (word(c.b, c.i+1, "split")) return Split;
+        if (word(c.b, c.i+1, "split_nth") || word(c.b, c.i+1, "split_n")) return SplitLimit;
         if (word(c.b, c.i+1, "replace")) return Replace;
         if (word(c.b, c.i+1, "contains")) return StringContains;
         if (word(c.b, c.i+1, "index")) return StringIndex;
@@ -2013,7 +2029,9 @@ GPU_NOINLINE void finish_string_method(LOCAL Builder &c, uint method) {
         emit_block(c, ReplaceString, sizeof(ReplaceString) / sizeof(uint));
         return;
     }
-    if (method == Split) {
+    if (method == Split || method == SplitLimit) {
+        if (method == SplitLimit) pop_value(c, 0);
+        emit(c, method == SplitLimit ? 0xf9000fe0 : 0xf9000fff); // str x0 or xzr, [sp, #24]
         c.reloc_count++; // CallMalloc in SplitString
         emit_block(c, SplitString, sizeof(SplitString) / sizeof(uint));
         c.type = ArrayUnit + Str;
@@ -4109,7 +4127,6 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (k == '&' && word(c.b, c.i+1, "char") && t[c.i+2].kind == '(') {
-                if (!c.unsafe_depth && !nil_literal(c.b, c.i+3)) return 21;
                 ops[depth++] = Operator{CastValue, CStr, 0};
                 c.i += 3;
                 continue;
@@ -4238,7 +4255,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint dest = read_type(c.b, next, false, c.file);
                 if ((dest == I32Pointer || dest == IntPointer || dest == U8Pointer || dest >= TimespecPointer) &&
                     t[next].kind == '(') {
-                    if ((dest == U8Pointer || dest >= TimespecPointer) && !c.unsafe_depth) return 21;
+                    if (dest >= TimespecPointer && !c.unsafe_depth) return 21;
                     ops[depth++] = Operator{CastValue, dest, 0};
                     c.i = next+1;
                     continue;
@@ -4283,6 +4300,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         if (code == ~0u) return 9;
                         emit(c, 0x52800000 | ((code & 0xffff) << 5));
                         if (code >> 16) emit(c, 0x72a00000 | ((code >> 16) << 5));
+                        if (code >> 31) emit(c, 0x93407c00); // sxtw x0, w0
                         c.type = order == ~0u ? Int : I32;
                     }
                     emit(c, Push);
@@ -4894,7 +4912,6 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             continue;
         }
         if (k == '.' && c.type == Str && word(c.b, c.i+1, "str")) {
-            if (!c.unsafe_depth) return 21;
             c.type = U8Pointer;
             c.i += 2;
             continue;
@@ -5572,6 +5589,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
         } else if (k == ')' && depth && ops[depth-1].kind == CastValue) {
             uint dest = ops[--depth].target;
+            if ((dest == U8Pointer || dest == CStr) && c.type == Opaque && !c.unsafe_depth) return 21;
             if (sum_value(dest) || interface_type(dest)) {
                 uint err = box_value(c, dest, true);
                 if (err) return err;
@@ -5598,7 +5616,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (dest >= Opaque) {
                 if (dest == Opaque) {
-                    if (!c.unsafe_depth && !record_ref(c.type) && !sum_ref(c.type)) return 21;
+                    if (!c.unsafe_depth && c.type != U8Pointer && !record_ref(c.type) && !sum_ref(c.type)) return 21;
                     if (!pointer_type(c.type)) return 18;
                 } else if (c.type != Nil && !(c.type == Opaque &&
                            (dest == U8Pointer || dest >= TimespecPointer))) return 18;
@@ -5620,7 +5638,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     emit(c, Push);
                     slice_sequence(c, true, false);
                     emit(c, Push);
-                } else if (c.type != U8Pointer && c.type != Nil) return 18;
+                } else if (c.type != U8Pointer && c.type != Opaque && c.type != Nil) return 18;
                 c.type = dest;
                 c.i++;
                 continue;
@@ -5656,11 +5674,14 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             uint err = finish_predicate(c, ops[--depth]);
             if (err) return err;
         } else if (k == ',' && depth && ops[depth-1].kind == StringArgument) {
-            if (c.type != Str || ops[depth-1].target != Replace || ops[depth-1].commas++) return 18;
+            if (c.type != Str || (ops[depth-1].target != Replace && ops[depth-1].target != SplitLimit) ||
+                ops[depth-1].commas++) return 18;
             operand = true;
         } else if (k == ')' && depth && ops[depth-1].kind == StringArgument) {
-            if (c.type != Str || (ops[depth-1].target == Replace && !ops[depth-1].commas)) return 18;
-            uint method = ops[--depth].target;
+            uint method = ops[depth-1].target;
+            if (c.type != (method == SplitLimit ? uint(Int) : uint(Str))) return 18;
+            if ((method == Replace || method == SplitLimit) && !ops[depth-1].commas) return 18;
+            depth--;
             finish_string_method(c, method);
             if (method >= StringIndex) {
                 // A zero offset is valid. Use the match pointer in x1 for
@@ -5923,18 +5944,42 @@ GPU_NOINLINE uint finish_arm(LOCAL Builder &c, LOCAL MatchState &m, LOCAL bool &
     return 0;
 }
 
+// In a returned 'if' or 'match', an arm can be 'none' or an error instead of a value.
+// It leaves the function directly and contributes no type to the join.
+GPU_NOINLINE bool failed_arm(LOCAL Builder &c, bool none) {
+    Function fn = c.b.functions[c.function_id];
+    if (!c.tail || fn.second) return false;
+    if (none) {
+        if (c.fallible != '?' || !word(c.b, c.i, "none") || c.b.tokens[c.i+1].kind != '}') return false;
+        c.i++;
+        emit(c, 0xd2800028); // mov x8, #1
+        emit(c, 0x52800000);
+    } else {
+        if (c.fallible != '!' || c.type != ErrorValue || fn.result == ErrorValue) return false;
+        emit(c, 0xaa0003e8); // mov x8, x0
+        emit(c, 0x52800020);
+    }
+    leave(c);
+    return true;
+}
+
 GPU_NOINLINE uint match_value(LOCAL Builder &c, uint expected) {
     MatchState m;
     uint err = begin_match(c, m);
     uint type = Void;
     bool finished = false;
     while (!err && !finished) {
-        err = expression(c, false, false, 1, expected);
-        if (err) return err;
-        if (type && c.type != type) return 18;
-        type = c.type;
+        if (!failed_arm(c, true)) {
+            err = expression(c, false, false, 1, expected);
+            if (err) return err;
+            if (!failed_arm(c, false)) {
+                if (type && c.type != type) return 18;
+                type = c.type;
+            }
+        }
         err = finish_arm(c, m, finished);
     }
+    c.type = type ? type : expected; // no arm has a value
     return err;
 }
 
@@ -6032,10 +6077,14 @@ GPU_NOINLINE uint if_value(LOCAL Builder &c, uint expected) {
             emit(c, 0x34000000);
         }
         c.i++;
-        uint err = expression(c, false, false, 1, expected, expected == Void);
-        if (err) return err;
-        if (type && c.type != type) return 18;
-        type = c.type;
+        if (!failed_arm(c, true)) {
+            uint err = expression(c, false, false, 1, expected, expected == Void);
+            if (err) return err;
+            if (!failed_arm(c, false)) {
+                if (type && c.type != type) return 18;
+                type = c.type;
+            }
+        }
         if (t[c.i].kind != '}') return 7;
         if (last) break;
         last = t[c.i+2].kind == '{';
@@ -6054,6 +6103,7 @@ GPU_NOINLINE uint if_value(LOCAL Builder &c, uint expected) {
         exits = c.b.code[site];
         c.b.code[site] = Branch | (c.pc - site);
     }
+    c.type = type ? type : expected; // no arm has a value
     return c.error;
 }
 
