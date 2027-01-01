@@ -1,0 +1,11 @@
+@[range: '1..65535']
+type Port = u16
+
+fn take(p Port) u16 {
+	return u16(p)
+}
+
+fn main() {
+	raw := u16(80)
+	_ := take(raw)
+}

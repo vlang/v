@@ -1,0 +1,6 @@
+@[range: '0..10']
+type Level = u8
+
+fn main() {
+	_ := Level(-1)
+}

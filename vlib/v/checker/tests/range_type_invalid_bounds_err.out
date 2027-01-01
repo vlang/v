@@ -1,0 +1,6 @@
+vlib/v/checker/tests/range_type_invalid_bounds_err.vv:2:12: error: invalid @[range] bounds `1-10`; expected `low..high` decimal integers fitting a 32-bit signed integer
+    1 | @[range: '1-10']
+    2 | type Bad = u8
+      |            ~~
+    3 | 
+    4 | fn main() {

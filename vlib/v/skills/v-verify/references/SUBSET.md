@@ -30,6 +30,11 @@ on a `Percent` parameter at function entry. It checks that arguments and convers
 such as `Percent(n)` satisfy those bounds. For an unrestricted `int` input, guard
 the conversion or add `requires n >= 0 && n <= 100` to the converting function.
 
+The compiler also accepts distinct range aliases such as
+`@[range: '1..65535'] type Port = u16`; see `doc/docs.md` for their compiler checks,
+runtime representation and fallible `Port.from` constructor. These distinct aliases
+do not share the `in` form's verifier rules.
+
 ## Examples of supported features
 
 | Area | Supported |

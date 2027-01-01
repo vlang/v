@@ -1,0 +1,6 @@
+@[range: '1..65535']
+type Port = u16
+
+fn main() {
+	_ := Port(70000)
+}

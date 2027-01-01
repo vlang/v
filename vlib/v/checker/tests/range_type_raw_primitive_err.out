@@ -1,0 +1,6 @@
+vlib/v/checker/tests/range_type_raw_primitive_err.vv:10:12: error: cannot implicitly convert `u16` to `Port`
+    8 | fn main() {
+    9 |     raw := u16(80)
+   10 |     _ := take(raw)
+      |               ~~~
+   11 | }

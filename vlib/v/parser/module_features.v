@@ -126,24 +126,48 @@ pub fn (mut p Parser) lower_imported_features() {
 			} else {
 				imp.typ_text()
 			}
+			mut selective := map[string]bool{}
+			for selected_id in p.a.children_of(imp) {
+				selected := p.a.node(selected_id)
+				if selected.kind == .ident && selected.value.len > 0 {
+					selective[selected.value] = true
+				}
+			}
 			for index in by_dir[dir] {
 				for id in p.a.children_of(p.a.node(flat.NodeId(index))) {
 					decl := p.a.node(id)
 					if decl.op != .arrow { continue }
 					key := alias + '.' + decl.value
+					unqualified := decl.value in selective
 					if decl.kind == .fn_decl && !decl.is_static_type_method() {
 						if named { scope.functions[key] = *decl }
 						if constrained[dir] && !decl.value.contains('.') {
 							ranges.functions[key] = *decl
+							if unqualified {
+								ranges.functions[decl.value] = *decl
+							}
 						}
 					} else if decl.kind == .enum_decl && named {
 						scope.enums[key] = *decl
 					} else if decl.kind == .type_decl && decl.integer_range() != '' {
 						ranges.bounds[key] = decl.integer_range()
+						is_distinct := decl.flags & flat.node_flag_distinct != 0
+						if is_distinct {
+							ranges.distinct[key] = true
+						}
+						if unqualified {
+							ranges.bounds[decl.value] = decl.integer_range()
+							if is_distinct {
+								ranges.distinct[decl.value] = true
+							}
+						}
 					} else if decl.kind == .struct_decl {
 						if named { scope.records[key] = *decl }
 						if !constrained[dir] { continue }
 						p.collect_range_fields(*decl, alias + '.', mut ranges)
+						if unqualified {
+							p.collect_range_fields(*decl, '', mut ranges)
+						}
 						if id in p.public_predicates { predicates[key] = p.public_predicates[id] }
 					}
 				}

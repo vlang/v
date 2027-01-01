@@ -1,0 +1,6 @@
+vlib/v/checker/tests/range_type_attr_on_fn_err.vv:2:4: error: @[range] is only supported on type declarations
+    1 | @[range: '1..10']
+    2 | fn take() {
+      |    ^
+    3 | }
+    4 |

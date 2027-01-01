@@ -1,0 +1,6 @@
+vlib/v/checker/tests/range_type_reversed_bounds_err.vv:2:12: error: invalid @[range] bounds `10..5`; lower bound must not exceed upper bound
+    1 | @[range: '10..5']
+    2 | type Bad = u8
+      |            ~~
+    3 | 
+    4 | fn main() {

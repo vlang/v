@@ -1,0 +1,6 @@
+vlib/v/checker/tests/range_type_negative_literal_err.vv:5:13: error: value -1 outside Level range 0..10
+    3 | 
+    4 | fn main() {
+    5 |     _ := Level(-1)
+      |                ~~
+    6 | }

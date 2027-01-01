@@ -1,0 +1,8 @@
+@[range: '1..65535']
+type Port = u16
+
+const raw = 70000
+
+fn main() {
+	_ := Port(raw)
+}
