@@ -49,6 +49,15 @@ pub fn rational[T](n T, d T) Rational[T] {
 		panic('Denominator cannot be zero')
 	}
 	if is_negative_value[T](d) {
+		$if T !is big.Integer {
+			if is_min_int_value[T](d) || is_min_int_value[T](n) {
+				two := T(2)
+				if n % two == zero_value[T]() && d % two == zero_value[T]() {
+					return rational[T](n / two, d / two)
+				}
+				panic('cannot negate minimum integer value in fraction')
+			}
+		}
 		return rational[T](negate_value[T](n), negate_value[T](d))
 	}
 	return Rational[T]{
@@ -327,6 +336,29 @@ fn is_negative_value[T](value T) bool {
 		return value < big.zero_int
 	} $else {
 		return value < 0
+	}
+}
+
+@[inline]
+fn is_min_int_value[T](value T) bool {
+	$if T is i8 {
+		return value == min_i8
+	} $else $if T is i16 {
+		return value == min_i16
+	} $else $if T is i32 {
+		return value == min_i32
+	} $else $if T is int {
+		return value == min_int
+	} $else $if T is i64 {
+		return value == min_i64
+	} $else $if T is isize {
+		$if x64 {
+			return i64(value) == min_i64
+		} $else {
+			return i32(value) == min_i32
+		}
+	} $else {
+		return false
 	}
 }
 
