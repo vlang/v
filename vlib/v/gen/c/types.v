@@ -237,13 +237,27 @@ fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 		entry := unsafe { &memo.optional_names[slot] }
 		if entry.generation == memo.generation && entry.hash == hash
 			&& types.semantic_types_equal(&entry.typ, clean_type) {
+			// Function-pointer optionals must re-run `optional_result_type_name`
+			// so the underlying `_fn_ptr_*` typedef is registered: the memo
+			// cache only stores the payload id and skips registration, which
+			// leaves a `__Vo__fn_ptr_*` wrapper referencing an un-emitted
+			// typedef in parallel C-gen.
+			mut is_fn_ptr_optional := false
 			if entry.payload_id != 0 {
-				g.needed_optional_types.set_id(entry.name, entry.payload_id)
+				pn := flat.source_type_name(entry.payload_id)
+				if pn.starts_with('_fn_ptr_') {
+					is_fn_ptr_optional = true
+				}
 			}
-			if entry.pointer_ct.len > 0 {
-				g.optional_pointer_struct_tags[entry.pointer_ct] = entry.pointer_tag
+			if !is_fn_ptr_optional {
+				if entry.payload_id != 0 {
+					g.needed_optional_types.set_id(entry.name, entry.payload_id)
+				}
+				if entry.pointer_ct.len > 0 {
+					g.optional_pointer_struct_tags[entry.pointer_ct] = entry.pointer_tag
+				}
+				return entry.name
 			}
-			return entry.name
 		}
 	}
 	mut query := BodyOptionalTypeQuery{}
@@ -272,11 +286,20 @@ fn (mut g FlatGen) optional_result_type_name(clean_type &types.Type, base_type t
 	mut inner_ct := g.optional_payload_c_type(base_type)
 	if inner_ct.starts_with('fn_ptr:') {
 		inner_ct = g.resolve_fn_ptr_type(inner_ct)
+	} else if inner_ct.starts_with('_fn_ptr_') {
+		clean_base := unalias_type(base_type)
+		if clean_base is types.FnType {
+			encoded := g.fn_ptr_signature_type(base_type) or { g.fn_ptr_type_key(clean_base) }
+
+			g.resolve_fn_ptr_type(encoded)
+		} else {
+		}
 	}
 	if inner_ct == 'int' {
 		return prefix
 	}
 	opt_name := naming.optional_payload_name(inner_ct, is_result)
+
 	payload_id := flat.source_type_id(inner_ct)
 	g.needed_optional_types.set_id(opt_name, payload_id)
 	query.payload_id = payload_id
@@ -1873,6 +1896,8 @@ fn (mut g FlatGen) collect_concrete_optional_typedef_type(t types.Type) {
 			g.collect_concrete_optional_typedef_type(t.base_type)
 		}
 		types.FnType {
+			// Reserve the name for optional payloads without marking unused signatures as used.
+			g.register_fn_ptr_type(g.fn_ptr_type_key(t))
 			for parameter in t.params {
 				param := parameter.typ
 				g.collect_concrete_optional_typedef_type(param)
@@ -2074,7 +2099,11 @@ fn (mut g FlatGen) emit_optional_typedef(opt_name string, val_type string) bool 
 	// `fn_ptr:void|i64` once `int` widens to i64). Emit the referenced fn-ptr typedef
 	// now so this wrapper never references an undefined type.
 	if bare_val_type.starts_with('_fn_ptr_') {
-		g.ensure_fn_ptr_typedef_by_name(bare_val_type)
+		// A later batch may still register the signature. Leave this wrapper
+		// pending until its payload typedef is available.
+		if !g.ensure_fn_ptr_typedef_by_name(bare_val_type) {
+			return false
+		}
 	}
 	// An option payload of an option or a result (`?T` of an option alias `T`)
 	// is emitted first: sorted by name, `__Vo___Vo_i64` would come
@@ -2084,6 +2113,10 @@ fn (mut g FlatGen) emit_optional_typedef(opt_name string, val_type string) bool 
 			inner_val_type := flat.source_type_name(inner_val_type_source_id)
 
 			g.emit_optional_typedef(val_type, inner_val_type)
+			// A deferred inner wrapper cannot yet be stored by value.
+			if val_type !in g.emitted_optional_types {
+				return false
+			}
 		}
 	}
 	g.write_optional_typedef(opt_name, val_type)
@@ -2239,13 +2272,14 @@ fn (g &FlatGen) is_known_sum_c_type(c_type string) bool {
 // ensure_fn_ptr_typedef_by_name emits the `_fn_ptr_<hash>` typedef registered under
 // `name` when it has not been emitted yet. Used when an emitted type references a
 // fn-ptr typedef that was only registered (name reserved) but never resolved/used.
-fn (mut g FlatGen) ensure_fn_ptr_typedef_by_name(name string) {
+fn (mut g FlatGen) ensure_fn_ptr_typedef_by_name(name string) bool {
 	for encoded, registered_name in g.fn_ptr_types {
 		if registered_name == name {
 			g.emit_fn_ptr_typedef(encoded, name, mut g.emitted_fn_ptr_typedefs)
-			return
+			return g.emitted_fn_ptr_typedefs[encoded]
 		}
 	}
+	return false
 }
 
 // enum_decls supports enum decls handling for FlatGen.

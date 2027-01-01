@@ -784,6 +784,59 @@ fn test_parallel_type_declarations_include_body_discovered_fn_ptr_types() {
 	assert g.emitted_fn_ptr_typedefs[encoded]
 }
 
+fn test_parallel_type_declarations_retry_optional_callbacks_once() {
+	mut g, _ := parallel_worker_test_gen(true)
+	mut worker := FlatGen.new()
+	encoded := 'fn_ptr:int|int'
+	name := worker.resolve_fn_ptr_type(encoded)
+	wrapper := '__Vo_${name}'
+	g.needed_optional_types.set_id(wrapper, flat.source_type_id(name))
+	assert !g.emit_optional_typedef(wrapper, name)
+	assert wrapper !in g.emitted_optional_types
+	// A different callback was already emitted by the declaration task.
+	early := g.resolve_fn_ptr_type('fn_ptr:i64|i64')
+	early_wrapper := '__Vo_${early}'
+	g.needed_optional_types.set_id(early_wrapper, flat.source_type_id(early))
+	assert g.emit_optional_typedef(early_wrapper, early)
+	g.parallel_type_decls = cgen_take_builder_text(mut g.sb)
+	g.sb = strings.new_builder(4096)
+	assert g.resolve_fn_ptr_type(encoded) == name
+	g.write_type_declaration_block('', '')
+	source := g.sb.str()
+	typedef_idx := source.index('typedef int (*${name})(int);') or { -1 }
+	wrapper_idx := source.index('typedef struct ${wrapper} ') or { -1 }
+	assert typedef_idx >= 0 && wrapper_idx > typedef_idx, source
+	assert source.count('typedef struct ${early_wrapper} ') == 1, source
+	assert source.count('typedef struct ${wrapper} ') == 1, source
+}
+
+fn test_parallel_type_declarations_defer_nested_callback_wrappers() {
+	mut g, _ := parallel_worker_test_gen(true)
+	mut worker := FlatGen.new()
+	encoded := 'fn_ptr:int|int'
+	name := worker.resolve_fn_ptr_type(encoded)
+	// The outer option sorts before the result it embeds.
+	inner := '__Vr_${name}'
+	outer := '__Vo_${inner}'
+	g.needed_optional_types.set(inner, name)
+	g.needed_optional_types.set(outer, inner)
+	g.sb.writeln('/* precomputed declarations */')
+	assert !g.emit_optional_typedef(outer, inner)
+	assert inner !in g.emitted_optional_types
+	assert outer !in g.emitted_optional_types
+	g.parallel_type_decls = cgen_take_builder_text(mut g.sb)
+	g.sb = strings.new_builder(4096)
+	assert g.resolve_fn_ptr_type(encoded) == name
+	g.write_type_declaration_block('', '')
+	source := g.sb.str()
+	callback_idx := source.index('typedef int (*${name})(int);') or { -1 }
+	inner_idx := source.index('typedef struct ${inner} ') or { -1 }
+	outer_idx := source.index('typedef struct ${outer} ') or { -1 }
+	assert callback_idx >= 0 && inner_idx > callback_idx && outer_idx > inner_idx, source
+	assert source.count('typedef struct ${inner} ') == 1, source
+	assert source.count('typedef struct ${outer} ') == 1, source
+}
+
 fn test_parallel_type_declarations_preseed_function_type_aliases() {
 	mut g, mut tc := parallel_worker_test_gen(true)
 	tc.type_aliases.set_id(flat.source_type_id('Callback'), flat.source_type_id('fn (int)'))

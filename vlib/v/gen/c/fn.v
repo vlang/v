@@ -18796,6 +18796,21 @@ fn (mut g FlatGen) forward_decl_batches(items []FlatFnGenItem, lo int, hi int) {
 		g.cur_concrete_optional_params = master_concrete_optional_params.move()
 		g.needed_optional_types = master_needed_optional_types.move()
 		g.optional_pointer_struct_tags = master_optional_pointer_struct_tags.move()
+		// Merge function-pointer registrations made by this batch into the
+		// master table: a batch runs on a clone of `master_fn_ptr_types`, so
+		// registrations it performs are otherwise discarded, leaving
+		// `__Vo__fn_ptr_*` wrappers in `optional_typedefs` referencing a
+		// typedef that was never emitted.
+		for encoded, name in g.fn_ptr_types {
+			if encoded !in master_fn_ptr_types {
+				master_fn_ptr_types[encoded.clone()] = name.clone()
+			}
+		}
+		for encoded, used in g.used_fn_ptr_types {
+			if used && !master_used_fn_ptr_types[encoded] {
+				master_used_fn_ptr_types[encoded] = true
+			}
+		}
 		g.fn_ptr_types = master_fn_ptr_types.move()
 		g.used_fn_ptr_types = master_used_fn_ptr_types.move()
 		unsafe { g.sb.write_ptr(batch_output.data, batch_output.len) }

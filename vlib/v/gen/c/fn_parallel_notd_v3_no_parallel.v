@@ -2402,11 +2402,9 @@ fn (mut g FlatGen) absorb_scoped_cgen_batch(batch &FlatGen, output_streamed bool
 	unsafe { b.sb.free() }
 	// A batch starts from a copy of these tables and only adds to them, so a
 	// table of unchanged size holds nothing new.
-	if batch.needed_optional_types.ids.len != g.needed_optional_types.ids.len {
-		for opt_name, val_type_id in batch.needed_optional_types.ids {
-			if !g.needed_optional_types.contains(opt_name) {
-				g.needed_optional_types.set_id(opt_name.clone(), val_type_id)
-			}
+	for opt_name, val_type_id in batch.needed_optional_types.ids {
+		if !g.needed_optional_types.contains(opt_name) {
+			g.needed_optional_types.set_id(opt_name.clone(), val_type_id)
 		}
 	}
 	if batch.optional_pointer_struct_tags.len != g.optional_pointer_struct_tags.len {
@@ -2416,11 +2414,13 @@ fn (mut g FlatGen) absorb_scoped_cgen_batch(batch &FlatGen, output_streamed bool
 			}
 		}
 	}
-	if batch.fn_ptr_types.len != g.fn_ptr_types.len {
-		for encoded, name in batch.fn_ptr_types {
-			if encoded !in g.fn_ptr_types {
-				g.fn_ptr_types[encoded.clone()] = name.clone()
-			}
+	// Merge unconditionally: a batch may add a registration whose count
+	// coincides with the main table (e.g. when another entry was removed),
+	// so a size check alone misses new entries and leaves `__Vo__fn_ptr_*`
+	// wrappers referencing an un-emitted typedef.
+	for encoded, name in batch.fn_ptr_types {
+		if encoded !in g.fn_ptr_types {
+			g.fn_ptr_types[encoded.clone()] = name.clone()
 		}
 	}
 	// Batches of one dispatcher keep reporting the same names; copy a key only

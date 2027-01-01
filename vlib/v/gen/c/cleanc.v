@@ -5711,6 +5711,31 @@ fn (mut g FlatGen) write_type_declaration_block(fn_code string, const_code strin
 	// The parallel declaration task finishes before body-worker state is merged.
 	// fn_ptr_typedefs deduplicates the precomputed set and emits only late types.
 	g.fn_ptr_typedefs()
+	// The declaration task used this generator. Its emitted set excludes
+	// wrappers deferred until a body worker supplied their signature.
+	mut pending := []string{}
+	for name, payload_id in g.needed_optional_types.ids {
+		if name in g.emitted_optional_types {
+			continue
+		}
+		// Retry only callback chains. Other payloads may have been skipped
+		// intentionally, for example unused generic specializations.
+		mut payload := flat.source_type_name(payload_id)
+		for is_wrapped_c_type(payload) {
+			inner := g.needed_optional_types.get(payload) or { break }
+			if inner.len >= payload.len {
+				break
+			}
+			payload = inner
+		}
+		if payload.starts_with('_fn_ptr_') {
+			pending << name
+		}
+	}
+	pending.sort()
+	for name in pending {
+		g.emit_optional_typedef(name, flat.source_type_name(g.needed_optional_types.value_id(name)))
+	}
 }
 
 fn (mut g FlatGen) gen_vgc_global_array_roots() {
