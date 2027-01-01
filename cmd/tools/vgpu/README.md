@@ -168,28 +168,14 @@ It assumes no optional build defines. Use explicit files for other build selecto
   the 32 MiB input limit. NUL bytes, path interpolation and path escapes are unsupported.
   A string constant can join literal fragments with `+` across lines. The GPU emits one
   string for the whole constant, including when it appears in a braced interpolation.
-  Braced interpolation accepts string constants such as `${module_name.flag}`, local
-  strings and integers (including parameters), `${err}`, `${err.msg()}` and `${err.code()}`.
-  Local integers use decimal notation. Calls such as `${label()}`, `${os.dir(path)}` and
-  `${format(name, n)}` can pass up to 16 arguments by value, including the receiver for a
-  method. Chain fields and non-mutating struct methods as in `${time.now().unix()}` and
-  `${item.stamp.label('id=', suffix)}`.
-  Arguments can be locals, parameters, their struct fields, string literals or same-module
-  string constants defined by a single literal. Each argument must match its declared type.
-  A variadic function takes any number of trailing arguments, as in
-  `${join_path(locks.root, name, 'lock')}`, but not a spread array. Optional and fallible
-  calls are unsupported. Use `.hex()` on a byte array or a call that returns one,
-  as in `${data.hex()}` or `${encode(text).hex()}`.
-  A `[]string` local, constant or field can use `.join()` with a string argument, as in
-  `${backends.join(', ')}` or `${args.join(separator)}`.
-  A local string can use `.replace()` with a one- or two-byte ASCII search literal and a
-  single-byte ASCII replacement, for example `${path.replace('\\', '/')}`. Use `${name.len}` for
-  the decimal byte length of a local string or `${items.len}` for the element count of a local
-  array or map.
+  Braced interpolation accepts any supported expression whose value is a string, integer,
+  boolean, rune or error, as in `${n + 1}`, `${names[i]}`, `${wrap([], names.len)}`,
+  `${err.msg()}`, `${parse(text) or { 0 }}` and `${if ok { 'yes' } else { 'no' }}`. Strings nested
+  in an expression can have interpolations of their own. Format specifiers such as `${n:04d}`,
+  calls to generic functions, function literals and values of other types are unsupported.
   `'${module_name}/${name}'` combines the runtime parts in a single allocation. The scanner
   recognizes nested quotes and braces inside interpolation so skipped branches cannot hide
   later declarations.
-  This does not enable arbitrary expressions in emitted interpolations.
   Decimal, octal and hexadecimal integers default to signed 64-bit `int` on Darwin arm64.
   Use underscores between digits in any of these bases, as in `1_000_000`, `0o7_55` or
   `0x7f80_0000`.
