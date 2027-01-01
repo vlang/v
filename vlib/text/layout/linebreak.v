@@ -114,7 +114,8 @@ pub fn break_opportunities(ctx &shape.Context, cps []rune, mandatory_first bool)
 
 	// The East Asian widths are read once for the same reason: LB30, LB19a and LB21a are the
 	// only rules that refine a pair by width, and they ask about brackets and quotation marks.
-	ea := ucd.east_asian_ranges()
+	// This table is too long to decode per call, so the context holds it.
+	ea := ctx.east_asian_ranges
 
 	// The unassigned pictographs are read once for the same reason: LB30b is the only rule
 	// that asks, and it asks about an emoji modifier's neighbour.
