@@ -13065,6 +13065,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 		}
 		// function call
 		if p.tok == .lpar {
+			lhs = p.paren_index_callee_base(lhs)
 			mut lhs_node := p.a.nodes[int(lhs)]
 			// On the C backend vfmt writes `'text'.str()` as `c'text'()`.
 			// Restore the semantic receiver/method shape before checking; formatter
@@ -15323,6 +15324,38 @@ fn (mut p Parser) pointer_cast_expr_from_current_depth(depth int, start int) ?fl
 	p.peek_end = saved_peek_end
 	p.has_peek = saved_has_peek
 	return none
+}
+
+// paren_index_callee_base drops the parentheses around a generic call callee, so
+// `(kind[int])()` and `(h.names[int])(1)` are the same tree as the unparenthesized forms.
+fn (mut p Parser) paren_index_callee_base(callee flat.NodeId) flat.NodeId {
+	if p.prefs.is_fmt || int(callee) < 0 || p.a.nodes[int(callee)].kind != .paren {
+		return callee
+	}
+	mut base := callee
+	for {
+		node := p.a.node(base)
+		if node.kind != .paren || node.children_count != 1 || node.value_text().len > 0 {
+			break
+		}
+		base = p.a.child(node, 0)
+	}
+	if base == callee || p.a.nodes[int(base)].kind != .index {
+		return callee
+	}
+	start_pos := p.a.nodes[int(callee)].pos
+	base_node := p.a.nodes[int(base)]
+	p.a.nodes[int(base)].pos = token.new_span(start_pos.id, start_pos.offset, base_node.pos.end)
+	mut paren := callee
+	for paren != base {
+		inner := p.a.child(p.a.node(paren), 0)
+		p.a.nodes[int(paren)] = flat.Node{
+			kind: .empty
+			pos:  p.a.nodes[int(paren)].pos
+		}
+		paren = inner
+	}
+	return base
 }
 
 // selector_base returns the base of `receiver.name`: `receiver` without the parentheses around
