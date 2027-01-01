@@ -42,7 +42,12 @@ pub fn changed_files(base string) ![]string {
 	// in a subdirectory. A rename must include the path that disappeared.
 	commands << ['git', '-C', root, 'diff', '--name-only', '--no-renames', '-z', '--end-of-options',
 		'${ref}...HEAD', '--']
-	commands << ['git', '-C', root, 'diff', '--name-only', '--no-renames', '-z', 'HEAD', '--']
+	// Only this command reads the working tree contents, so only it can warn about
+	// an LF->CRLF conversion, e.g. with core.autocrlf=true on Windows. V's os.exec
+	// merges stderr into stdout, so the warning would corrupt the first path.
+	// `-c core.safecrlf=false` disables the warning, not the conversion.
+	commands << ['git', '-c', 'core.safecrlf=false', '-C', root, 'diff', '--name-only', '--no-renames',
+		'-z', 'HEAD', '--']
 	commands << ['git', '-C', root, 'ls-files', '-z', '--others', '--exclude-standard']
 	mut changed := []string{}
 	for command in commands {
