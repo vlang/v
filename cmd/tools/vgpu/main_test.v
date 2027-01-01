@@ -226,7 +226,7 @@ fn main() {
 			'fn main() { x := if true { 1 } println(x) }',
 			'fn main() { x := if true { y := 1 y } else { y } println(x) }',
 			'fn main() { a := [1] println(a[0] or { return false }) }',
-			"fn main() { println('a'.all_before('ab')) }",
+			"fn main() { println('a'.all_before(1)) }",
 		] {
 			os.write_file(input, invalid)!
 			build(input, program + '.o') or { continue }
@@ -1816,6 +1816,120 @@ fn main() {
 		files := os.exec([program])
 		assert files.exit_code == 0, files.output
 		assert files.output == 'src/lib/item.v|src/main.v|src/a\n'
+	}
+}
+
+fn test_metal_split_into_lines_and_substrings() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_lines_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'lines')
+		os.write_file(input, r"module main
+
+fn show(s string) {
+	lines := s.split_into_lines()
+	println(lines.len)
+	println(lines.join('|'))
+}
+
+fn main() {
+	show('')
+	show('abc')
+	show('\r\n')
+	show('\n\n')
+	show('\r\r\n\n')
+	show('abc\nxyz\r\ndef\r')
+	show('a\r\nb\r\n\r\nc')
+	show('\n猫\r🙂\n\nlast')
+	text := 'one\ntwo'
+	println((text + '\rthree').split_into_lines()[2])
+	println(text.len)
+}
+")!
+		build(input, program)!
+		lines := os.exec([program])
+		assert lines.exit_code == 0, lines.output
+		assert lines.output == '0\n\n1\nabc\n1\n\n2\n|\n3\n||\n3\nabc|xyz|def\n4\na|b||c\n5\n|猫|🙂||last\nthree\n7\n'
+
+		os.write_file(input, r"module main
+
+fn offset(s string) ?int {
+	idx := s.index('::')?
+	return idx
+}
+
+fn find(s string, part string) {
+	println(s.contains(part))
+	println(s.index(part) or { -1 })
+	println(s.all_before(part))
+	println(s.all_after_first(part))
+	println(s.all_before_last(part))
+	println(s.all_after_last(part))
+}
+
+fn main() {
+	find('ababa', 'aba')
+	find('abc', 'abcd')
+	find('猫one猫two', '猫')
+	find('aaaab', 'aaab')
+	find('xyz', '')
+	find('', '')
+	println('a'.all_before('ab'))
+	println('ab::cd::ef'.all_after('::'))
+	println(offset('::x') or { -1 })
+	println(offset('x') or { -1 })
+	maybe := 'abc'.index('a')
+	println(maybe or { -1 })
+	missing := 'abc'.index('z')
+	println(missing or { -1 })
+}
+")!
+		build(input, program)!
+		search := os.exec([program])
+		assert search.exit_code == 0, search.output
+		assert search.output == 'true\n0\n\nba\nab\n\nfalse\n-1\nabc\nabc\nabc\nabc\n' +
+			'true\n0\n\none猫two\n猫one\ntwo\ntrue\n1\na\n\na\n\n' +
+			'true\n0\nxyz\nxyz\nxyz\nxyz\ntrue\n0\n\n\n\n\n' +
+			'a\ncd::ef\n0\n-1\n0\n-1\n'
+
+		for invalid in ["'a'.split_into_lines(1).len", "'a'.contains(1)", "'a'.index(2) or { 0 }",
+			"'a'.all_after_last()", "'a'.all_before_last('a', 'b')", "'a'.is_digit()"] {
+			os.write_file(input, 'fn main() { println(${invalid}) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_tool_cache_diagnostics() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_diagnostics_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'diagnostics')
+		cache := os.read_file(os.join_path(@VMODROOT, 'cmd', 'v', 'toolcache.v'))!
+		start := cache.index('const c_stage_failure_markers =') or { return error('missing markers') }
+		end := cache.index('// build_failure_is_source_dependent ') or { return error('missing classifier') }
+		source := cache[start..end] + source_block(cache, 'fn build_failure_is_source_dependent(')! +
+			source_block(cache, 'fn line_is_v_diagnostic(')! + source_block(cache, 'fn is_all_digits(')!
+		os.write_file(input, 'module main\n' + source + r"fn main() {
+	println(build_failure_is_source_dependent('banner\r\nv.v:10:2: error: oops\n'))
+	println(build_failure_is_source_dependent('a.v:5:0: builder error: bad\r'))
+	println(build_failure_is_source_dependent('C compilation failed:\nv.v:2:3: error: bad'))
+	println(build_failure_is_source_dependent('output\rv.v:42:6: error: bad'))
+	println(line_is_v_diagnostic('v.v:1:a: error: bad'))
+	println(line_is_v_diagnostic('v.v::2: error: bad'))
+	println(line_is_v_diagnostic('v.v:1: error: bad'))
+	println(line_is_v_diagnostic(': error: bad'))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'true\ntrue\nfalse\ntrue\nfalse\nfalse\nfalse\nfalse\n'
 	}
 }
 

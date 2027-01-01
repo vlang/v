@@ -219,6 +219,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
 - Split a string with a string delimiter, as in `path.split('|')`. Matches do not overlap.
   Leading, adjacent and trailing delimiters preserve empty fields. An empty delimiter splits
   the input into individual UTF-8 runes and produces an empty array for an empty input.
+  Use `.split_into_lines()` for LF, CRLF or CR line endings. It keeps empty lines but adds
+  no extra line after a final line ending. Empty input gives an empty array.
 - Join a `[]string` with a string separator, as in `roots.join('|')`. Joining an empty array
   produces an empty string. Use `files.sort()` on a mutable `[]string` variable to sort it
   in place in ascending byte order.
@@ -231,8 +233,12 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
   On a `[]u8` array, `.hex()` produces two lowercase hexadecimal digits per byte, including
   `00` for a zero byte.
-  Use `.trim_space()` to remove surrounding ASCII whitespace. The methods `.contains()`,
-  `.all_before()`, `.all_after()` and `.all_after_first()` accept a single ASCII byte as a literal.
+  Use `.trim_space()` to remove surrounding ASCII whitespace and `byte_value.is_digit()` to
+  check for an ASCII digit. For strings, `.contains(part)` checks for a substring and
+  `.index(part)` returns its first byte offset as `?int`. An empty substring matches at zero.
+  Use `.all_before()`, `.all_after()` or `.all_after_first()` for the first occurrence of a
+  string delimiter, and `.all_before_last()` or `.all_after_last()` for the last occurrence.
+  An empty or absent delimiter leaves the input unchanged.
   Concatenate strings with `+`. The `.replace()` method accepts a one- or two-byte ASCII search
   literal and a single-byte ASCII replacement, as in `name.replace('__', '.')`.
   A constant initializer can append literal suffixes to a local or imported string constant,
