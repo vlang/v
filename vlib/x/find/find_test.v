@@ -70,6 +70,39 @@ fn test_ignore_rules_double_star_before_other_text_stays_in_its_directory() {
 	}
 }
 
+// The expected values are the answers of `git check-ignore` for the same patterns.
+fn test_ignore_rules_star_runs_cross_directories_only_where_git_allows() {
+	for pattern, paths in {
+		'a/?**/b':  ['a/xb/b']
+		'a**/b':    ['a/x/b', 'a/x/y/b']
+		'a/****/b': ['a/b', 'a/x/b', 'a/x/y/b']
+		'***/b':    ['b', 'a/x/b']
+		'/logs/*g': ['logs/a.log']
+		'*~':       ['a~', 'a/b~']
+	} {
+		rules := parse_ignore(pattern)
+		for path in paths {
+			assert rules.ignored(path, false), '${pattern} ${path}'
+		}
+	}
+	for pattern, paths in {
+		'a/?**/b':   ['a/x/y/b', 'a/bb']
+		'?**/b':     ['a/x/y/b']
+		'*x**/b':    ['axb/c']
+		'**/a**/b':  ['a/x/y/b']
+		'?***/?b':   ['axb/c']
+		'a/\\***/b': ['a/*x/y/b']
+		'x**\n!xy':  ['xy/a.log']
+		'/logs/*g':  ['logs/e.txt']
+		'*~':        ['main.v']
+	} {
+		rules := parse_ignore(pattern)
+		for path in paths {
+			assert !rules.ignored(path, false), '${pattern} ${path}'
+		}
+	}
+}
+
 fn test_ignore_rules_glob_negation_anchored_dir_only() {
 	rules := parse_ignore('
 		# comment
