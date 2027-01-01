@@ -45,6 +45,9 @@ returned; smaller trees keep their normal AST object.
 
 `v_veb_routes` lists each explicit HTTP method in attribute order. For example,
 `@['/login'; get; post]` produces two entries with the same path and handler.
+A handler without an HTTP method attribute gets one `get` entry. Its path defaults
+to `/<method name>` unless a path attribute overrides it. Methods of the request
+context, for example `not_found`, are left out: veb does not register them.
 
 Use `v_stdlib_doc` with a receiver name to select a method, for example
 `strings.Builder.write_string`. The shorter `strings.write_string` query matches

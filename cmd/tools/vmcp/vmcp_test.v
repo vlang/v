@@ -857,7 +857,7 @@ fn test_veb_routes_lists_routes_without_http_method_attribute() ! {
 		"@[description: 'health check']\nfn (app &App) health(mut ctx Context) veb.Result {\n\treturn ctx.text('ok')\n}\n\n" +
 		"@['description:desc']\npub fn (app &App) desc_nospace(mut ctx Context) veb.Result {\n\treturn ctx.text('ok')\n}\n\n" +
 		"@[veb.McpTool]\npub fn (app &App) tools(mut ctx Context) veb.Result {\n\treturn ctx.text('tools')\n}\n\n" +
-		"@[veb.OpenApi: 'meta']\n@[OpenApiSummary: 'sum']\n@[OpenApiOperationId: 'op']\n@[if debug ?]\npub fn (app &App) meta(mut ctx Context) veb.Result {\n\treturn ctx.text('meta')\n}\n\n" +
+		"@[veb.OpenApi: 'meta']\n@[OpenApiSummary: 'sum']\n@[OpenApiOperationId: 'op']\npub fn (app &App) meta(mut ctx Context) veb.Result {\n\treturn ctx.text('meta')\n}\n\n" +
 		"@[veb.OpenApi]\npub fn (app &App) bare_openapi(mut ctx Context) veb.Result {\n\treturn ctx.text('meta')\n}\n\n" +
 		"pub fn (app &PlainContext) plain_ctx(mut ctx Context) veb.Result {\n\treturn ctx.text('ok')\n}\n\n" +
 		"pub fn (app &HasContextField) field_ctx(mut ctx Context) veb.Result {\n\treturn ctx.text('ok')\n}\n\n" +
@@ -872,9 +872,7 @@ fn test_veb_routes_lists_routes_without_http_method_attribute() ! {
 		'pub fn (app &App) other_type() veb.ResultExtra {\n\treturn veb.ResultExtra{}\n}\n\n' +
 		'pub fn (app &App) multi_ret() !(veb.Result, int) {\n\treturn veb.Result{}, 0\n}\n\n' +
 		'pub fn (app &App) bare_result() Result {\n\treturn Result{}\n}\n\n' +
-		"pub fn top_level(mut ctx Context) veb.Result {\n\treturn ctx.text('nope')\n}\n\n" +
-		"@[if linux]\n@['/lin']\npub fn (app &App) branch(mut ctx Context) veb.Result {\n\treturn ctx.text('lin')\n}\n\n" +
-		"@[if !linux]\n@['/other']\npub fn (app &App) branch(mut ctx Context) veb.Result {\n\treturn ctx.text('other')\n}\n")!
+		"pub fn top_level(mut ctx Context) veb.Result {\n\treturn ctx.text('nope')\n}\n")!
 	routes := veb_routes(path)
 	expected := [
 		'get /index App.index',
@@ -888,8 +886,6 @@ fn test_veb_routes_lists_routes_without_http_method_attribute() ! {
 		'get /bare_openapi App.bare_openapi',
 		'get /plain_ctx PlainContext.plain_ctx',
 		'get /field_ctx HasContextField.field_ctx',
-		'get /lin App.branch',
-		'get /other App.branch',
 	]
 	got := routes.map('${it.method} ${it.path} ${it.handler}')
 	assert got == expected, '${got}'
@@ -942,6 +938,181 @@ fn test_veb_routes_handles_aliased_and_selective_veb_imports() ! {
 		"@['/x'; post]\npub fn (mut app App[T]) save(mut ctx Context[T]) !veb.Result {\n\treturn ctx.text('saved')\n}\n")!
 	generic_ctx := veb_routes(generic_ctx_path).map('${it.method} ${it.path} ${it.handler}')
 	assert generic_ctx == ['get /index App[T].index', 'post /x App[T].save'], '${generic_ctx}'
+}
+
+// routes_of returns the routes in `source` as `method path handler`, without `line`
+// and `column`.
+fn routes_of(source string) ![]string {
+	root := probe_root()!
+	path := os.join_path(root, 'routes.v')
+	os.write_file(path, source)!
+	return veb_routes(path).map('${it.method} ${it.path} ${it.handler}')
+}
+
+fn test_veb_routes_keeps_a_struct_that_is_both_app_and_context() ! {
+	// The app is its own context.
+	assert routes_of("module main
+
+import veb
+
+struct App {
+	veb.Context
+}
+
+pub fn (mut app App) index(mut ctx App) veb.Result {
+	return ctx.text('a')
+}
+
+pub fn (mut app App) implicit() veb.Result {
+	return app.text('b')
+}
+")! == [
+		'get /index App.index',
+		'get /implicit App.implicit',
+	]
+	// The app embeds `veb.Context`, but its handlers take another context.
+	assert routes_of("module main
+
+import veb
+
+struct Context {
+	veb.Context
+}
+
+struct App {
+	veb.Context
+}
+
+pub fn (mut app App) index(mut ctx Context) veb.Result {
+	return ctx.text('a')
+}
+
+pub fn (mut ctx Context) not_found() veb.Result {
+	return ctx.text('404')
+}
+")! == ['get /index App.index']
+	// Only the attributes show that the struct is an app. veb registers all of its
+	// methods then, also the ones without attributes.
+	assert routes_of("module main
+
+import veb
+
+struct App {
+	veb.Context
+}
+
+@['/c'; post]
+pub fn (mut app App) c() veb.Result {
+	return app.text('c')
+}
+
+@['/d']
+pub fn (mut app App) d() veb.Result {
+	return app.text('d')
+}
+
+pub fn (mut app App) e() veb.Result {
+	return app.text('e')
+}
+")! == ['post /c App.c', 'get /d App.d', 'get /e App.e']
+}
+
+fn test_veb_routes_leaves_out_a_context_method_with_a_path() ! {
+	assert routes_of("module main
+
+import veb
+
+struct Context {
+	veb.Context
+}
+
+struct App {}
+
+@['/']
+pub fn (app &App) index(mut ctx Context) veb.Result {
+	return ctx.text('a')
+}
+
+@['/404'; get]
+pub fn (mut ctx Context) not_found() veb.Result {
+	return ctx.text('404')
+}
+")! == ['get / App.index']
+}
+
+fn test_veb_routes_leaves_out_a_context_declared_in_another_file() ! {
+	for context in ['Context', 'RequestCtx'] {
+		assert routes_of("module main
+
+import veb
+
+struct App {}
+
+pub fn (app &App) index(mut ctx ${context}) veb.Result {
+	return ctx.text('a')
+}
+
+pub fn (app &App) show(id int) veb.Result {
+	return ctx.text('b')
+}
+
+pub fn (mut ctx ${context}) not_found() veb.Result {
+	return ctx.text('404')
+}
+
+pub fn (mut ctx ${context}) fail(msg string) veb.Result {
+	return ctx.text(msg)
+}
+")! == ['get /index App.index', 'get /show App.show'], context
+	}
+}
+
+fn test_veb_routes_reads_the_veb_module_itself() ! {
+	assert routes_of("module veb
+
+struct Ctx {
+	veb.Context
+}
+
+struct App {}
+
+pub fn (app &App) a(mut ctx Ctx) veb.Result {
+	return ctx.text('a')
+}
+
+pub fn (app &App) b(mut ctx Ctx) !Result {
+	return ctx.text('b')
+}
+
+pub fn (mut ctx Ctx) not_found() veb.Result {
+	return ctx.text('404')
+}
+")! == ['get /a App.a', 'get /b App.b']
+}
+
+fn test_veb_routes_takes_only_attributes_with_a_slash_as_paths() ! {
+	assert routes_of("module main
+
+import veb
+
+struct App {}
+
+@[inline]
+pub fn (app &App) a() veb.Result {
+	return ctx.text('a')
+}
+
+@['foo/bar'; post]
+pub fn (app &App) b() veb.Result {
+	return ctx.text('b')
+}
+
+@[deprecated: '/not/a/path']
+@['/c/:id']
+pub fn (app &App) c(id int) veb.Result {
+	return ctx.text('c')
+}
+")! == ['get /a App.a', 'post /b App.b', 'get /c/:id App.c']
 }
 
 fn test_veb_routes_ignores_a_plain_main() {

@@ -71,141 +71,101 @@ fn routes_json(routes []Route) string {
 
 // veb_routes returns every route registered in `path`, in source order.
 //
-// The file is parsed once: the same AST answers both which functions exist and
-// which attributes each one carries.
+// veb registers the methods of the app and controller structs, but a file does not
+// say which structs those are. The request context has methods returning
+// `veb.Result` too, for example `not_found`; those are not routes.
 fn veb_routes(path string) []Route {
 	a := astquery.parse(path)
-	result_types, context_types := veb_type_names(a)
-	if result_types.len == 0 {
-		return []Route{}
-	}
+	handlers := veb_result_methods(a)
 	attributes := attributes_by_target(a)
+	contexts := context_types(a, handlers, attributes)
 	mut out := []Route{}
-	for decl in astquery.declarations(a) {
-		if decl.kind != .method {
-			continue
+	for index in handlers {
+		if receiver_name(a.nodes[index]) !in contexts {
+			out << routes_from_attributes(a, attributes[index], a.nodes[index])
 		}
-		if decl.receiver.all_before('[') in context_types {
-			continue
-		}
-		if !is_veb_result_type(decl.type_name, result_types) {
-			continue
-		}
-		index := fn_node_index(a, decl) or { continue }
-		list := attributes[index] or { []string{} }
-		out << routes_from_attributes(list, decl)
 	}
 	return out
 }
 
-// is_veb_result_type reports whether `type_name` is `veb.Result` or `!veb.Result`
-// under the imports and module declaration in the file.
-fn is_veb_result_type(type_name string, result_types []string) bool {
-	base := if type_name.starts_with('!') { type_name[1..] } else { type_name }
-	return base in result_types
-}
-
-// veb_type_names returns the spellings of `veb.Result` and `veb.Context` (plus
-// structs that embed `veb.Context`, directly or transitively) used in `a`.
-fn veb_type_names(a &flat.FlatAst) ([]string, []string) {
+// veb_result_methods returns the node indexes of the methods in `a` that return
+// `veb.Result` or `!veb.Result`, under any name the file has for that type.
+fn veb_result_methods(a &flat.FlatAst) []int {
 	mut result_types := []string{}
-	mut context_types := []string{}
-	mut shadowed_aliases := []string{}
-	for node in a.nodes {
-		if node.kind == .import_decl && node.value != 'veb' {
-			alias := node.typ_text()
-			if alias != '' && alias !in shadowed_aliases {
-				shadowed_aliases << alias
-			}
-		}
-	}
 	for node in a.nodes {
 		if node.kind == .module_decl && node.value == 'veb' {
-			if 'Result' !in result_types {
+			result_types << ['Result', 'veb.Result']
+		} else if node.kind == .import_decl && node.value == 'veb' {
+			result_types << '${node.typ_text()}.Result'
+			if a.children_of(node).any(a.node(it).value == 'Result') {
 				result_types << 'Result'
 			}
-			if 'Context' !in context_types {
-				context_types << 'Context'
-			}
-			continue
-		}
-		if node.kind != .import_decl || node.value != 'veb' {
-			continue
-		}
-		alias := if node.typ_text() != '' { node.typ_text() } else { 'veb' }
-		if alias !in shadowed_aliases {
-			res := '${alias}.Result'
-			if res !in result_types {
-				result_types << res
-			}
-			ctx := '${alias}.Context'
-			if ctx !in context_types {
-				context_types << ctx
-			}
-		}
-		for child_id in a.children_of(node) {
-			child := a.node(child_id)
-			if child.kind != .ident {
-				continue
-			}
-			if child.value == 'Result' && 'Result' !in result_types {
-				result_types << 'Result'
-			} else if child.value == 'Context' && 'Context' !in context_types {
-				context_types << 'Context'
-			}
 		}
 	}
-	if result_types.len == 0 {
-		return result_types, context_types
-	}
-	mut changed := true
-	for changed {
-		changed = false
-		for node in a.nodes {
-			if node.kind != .struct_decl {
-				continue
-			}
-			struct_name := node.value.all_before('[')
-			if struct_name in context_types {
-				continue
-			}
-			for child_id in a.children_of(node) {
-				child := a.node(child_id)
-				if child.kind != .field_decl {
-					continue
-				}
-				params := child.generic_params()
-				if params.len > 0 && params[0].contains('e')
-					&& child.typ_text().all_before('[') in context_types {
-					context_types << struct_name
-					changed = true
-					break
-				}
-			}
+	mut out := []int{}
+	for index, node in a.nodes {
+		// The parser marks a method receiver with `.dot`; a static method has none.
+		if node.kind == .fn_decl && a.child_node(node, 0).op == .dot
+			&& node.typ_text().trim_string_left('!') in result_types {
+			out << index
 		}
 	}
-	return result_types, context_types
+	return out
 }
 
-// fn_node_index returns the node index of the function declaration `decl`
-// describes, matched on both its AST name and source position.
-fn fn_node_index(a &flat.FlatAst, decl astquery.Declaration) ?int {
-	target := if decl.receiver != '' { '${decl.receiver}.${decl.name}' } else { decl.name }
-	for index, node in a.nodes {
-		if node.kind != .fn_decl || node.value != target {
-			continue
-		}
-		if file := a.source_files[node.pos.id] {
-			position := file.position(node.pos)
-			if file.name == decl.file && position.line == decl.line
-				&& position.column == decl.column {
-				return index
+// context_types returns the structs that are request contexts and not also apps.
+fn context_types(a &flat.FlatAst, handlers []int, attributes map[int][]string) []string {
+	mut contexts := ['Context']
+	// A context embeds `veb.Context`, or another context declared before or after it.
+	for known := 0; known < contexts.len; {
+		known = contexts.len
+		for node in a.nodes {
+			if node.kind == .struct_decl && struct_name(node.value) !in contexts
+				&& a.children_of(node).any(is_embed_of(a.node(it), contexts)) {
+				contexts << struct_name(node.value)
 			}
-		} else if decl.line == 0 && decl.column == 0 {
-			return index
 		}
 	}
-	return none
+	mut apps := []string{}
+	for index in handlers {
+		receiver := receiver_name(a.nodes[index])
+		// An app can embed `veb.Context` too. Its route attributes tell it apart, but
+		// the compiler never takes a struct named `Context` for an app by itself.
+		if receiver != 'Context'
+			&& attributes[index].any(is_http_method(it) || it.starts_with('/')) {
+			apps << receiver
+		}
+		// The context is the first parameter after the receiver, and always `mut`.
+		param := a.child_node(a.nodes[index], 1)
+		if param.kind != .param || !param.is_mut {
+			continue
+		}
+		context := struct_name(param.typ_text())
+		if context == receiver || context in contexts {
+			apps << receiver
+		} else if receiver !in contexts {
+			// The context struct is declared in another file.
+			contexts << context
+		}
+	}
+	return contexts.filter(it !in apps)
+}
+
+// is_embed_of reports whether `field` embeds one of the structs in `names`.
+fn is_embed_of(field &flat.Node, names []string) bool {
+	flags := field.generic_params()
+	return field.kind == .field_decl && flags.len > 0 && flags[0].contains('e')
+		&& struct_name(field.typ_text()) in names
+}
+
+// receiver_name returns the name of the struct that `method` belongs to.
+fn receiver_name(method &flat.Node) string {
+	return struct_name(method.value.all_before_last('.'))
+}
+
+// struct_name returns the name in `typ`, without `&`, type arguments and module.
+fn struct_name(typ string) string {
+	return typ.trim_left('&').all_before('[').all_after_last('.')
 }
 
 // is_http_method reports whether an attribute names an HTTP method.
@@ -235,53 +195,30 @@ fn attributes_by_target(a &flat.FlatAst) map[int][]string {
 }
 
 // routes_from_attributes emits one route per method in attribute order.
-// All methods on the declaration share a path, defaulting to `/<name>`.
-fn routes_from_attributes(attributes []string, decl astquery.Declaration) []Route {
+// All methods on the handler share a path, defaulting to `/<name>`.
+fn routes_from_attributes(a &flat.FlatAst, attributes []string, handler &flat.Node) []Route {
 	mut methods := []string{}
 	mut path := ''
 	for entry in attributes {
-		lower := entry.to_lower()
 		if is_http_method(entry) {
-			methods << lower
-			continue
-		}
-		if entry.starts_with('/') {
-			if path == '' {
-				path = entry
-			}
-			continue
-		}
-		attr_name := entry.all_before(':').all_after_last('.').to_lower()
-		if attr_name == 'mcptool' || attr_name.starts_with('mcptool_') {
-			continue
-		}
-		if attr_name in ['openapi', 'openapi_handler', 'openapisummary', 'openapisummary_value',
-			'openapioperationid', 'openapioperationid_value'] {
-			continue
-		}
-		if lower == 'unsafe' || lower.starts_with('if ') || lower.starts_with('description:')
-			|| lower.starts_with('host:') || entry.contains(': ') {
-			continue
-		}
-		if path == '' {
-			path = '/' + entry
+			methods << entry.to_lower()
+		} else if path == '' && entry.starts_with('/') {
+			path = entry
 		}
 	}
 	if methods.len == 0 {
-		methods = ['get']
+		methods << 'get'
 	}
 	if path == '' {
-		path = '/' + decl.name.all_after_last('.')
+		path = '/' + handler.value.all_after_last('.')
 	}
-	mut routes := []Route{cap: methods.len}
-	for method in methods {
-		routes << Route{
-			method:  method
-			path:    path
-			handler: if decl.receiver != '' { '${decl.receiver}.${decl.name}' } else { decl.name }
-			line:    decl.line
-			column:  decl.column
-		}
-	}
-	return routes
+	file := a.source_files[handler.pos.id] or { return [] }
+	position := file.position(handler.pos)
+	return methods.map(Route{
+		method:  it
+		path:    path
+		handler: handler.value
+		line:    position.line
+		column:  position.column
+	})
 }
