@@ -627,23 +627,24 @@ fn (mut p Packer) pack_map_canonical(pairs []MapPair) ! {
 	}
 }
 
-// compare_canonical_keys orders byte slices by length first, then
-// bytewise; this matches RFC 8949 §4.2.1 "Core Deterministic Encoding".
+// compare_canonical_keys orders byte slices bytewise lexicographically;
+// this matches RFC 8949 §4.2.1 "Core Deterministic Encoding".
 @[direct_array_access]
 fn compare_canonical_keys(a []u8, b []u8) int {
-	if a.len != b.len {
-		return if a.len < b.len { -1 } else { 1 }
-	}
-	for i in 0 .. a.len {
+	min_len := if a.len < b.len { a.len } else { b.len }
+	for i in 0 .. min_len {
 		if a[i] != b[i] {
 			return if a[i] < b[i] { -1 } else { 1 }
 		}
+	}
+	if a.len != b.len {
+		return if a.len < b.len { -1 } else { 1 }
 	}
 	return 0
 }
 
 // sort_canonical_indices returns indices into `keys` ordered by RFC
-// 8949 §4.2.1 (length-first lexicographic on the encoded key bytes).
+// 8949 §4.2.1 (bytewise lexicographic on the encoded key bytes).
 // Shared by the three canonical-emit paths (Value Map, generic $map,
 // generic $struct) so the closure literal lives in one place.
 fn sort_canonical_indices(keys [][]u8) []int {
