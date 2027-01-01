@@ -2482,6 +2482,116 @@ fn main() {
 	}
 }
 
+fn test_metal_array_first_last() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_last_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'last.v')
+		program := os.join_path(dir, 'last')
+		os.write_file(input, "module main
+
+struct Point {
+mut:
+	x    int
+	name string
+}
+
+enum Color {
+	red
+	green
+}
+
+struct Path {
+	parts []string
+	point Point
+}
+
+fn make(n int) []int {
+	println('make')
+	mut a := []int{}
+	for i in 0 .. n {
+		a << i * 10
+	}
+	return a
+}
+
+fn ends(words []string) string {
+	return words.first() + '..' + words.last()
+}
+
+fn main() {
+	println(make(1).last())
+	println(make(5).last())
+	println(make(5).first())
+	println(make(3).last() + make(4).last() * 2)
+	words := 'one,two,three'.split(',')
+	println(ends(words))
+	println(words.last().len)
+	println(words[..2].last().replace('w', 'W') + '!')
+	println(words.last() == 'three' && words.first() != 'three')
+	fixed := [4, 5, 6]!
+	println(fixed.first() + fixed.last())
+	narrow := [i32(-7), 8, -9]!
+	println(narrow.first())
+	println(narrow.last())
+	bytes := [u8(1), 255]
+	println(bytes.last())
+	floats := [1.5, 2.5]
+	println(floats.last() > floats.first())
+	rows := [[1, 2], [3, 4, 5]]
+	println(rows.last().last())
+	println(rows.last().len)
+	println(rows.first().last())
+	colors := [Color.red, .green]
+	println(colors.last() == .green)
+	mut points := [Point{1, 'a'}, Point{2, 'b'}]
+	println(points.last().name)
+	println(points.last().x + points.first().x)
+	mut copied := points.last()
+	copied.x = 50
+	copied.name = 'changed'
+	println(points.last().x)
+	println(points[1].name + copied.name)
+	p := Path{
+		parts: words
+	}
+	println(p.parts.last())
+	if p.parts.len == 0 || !p.parts.last().starts_with('x') {
+		println('guarded')
+	}
+	mut stack := []int{}
+	for i in 0 .. 3 {
+		stack << i
+		if stack.last() == 1 {
+			stack << 100
+		}
+	}
+	println(stack.len)
+	println(stack[stack.last()])
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('|') == 'make|0|make|40|make|0|make|make|80|one..three|5|tWo!|true|10' +
+			'|-7|-9|255|true|5|3|2|true|b|3|2|bchanged|three|guarded|4|100'
+		for method in ['first', 'last'] {
+			os.write_file(input, "fn main() { a := []int{} eprintln('before') println(a.${method}()) }")!
+			build(input, program)!
+			empty := os.exec([program])
+			assert empty.exit_code != 0
+			assert empty.output.trim_space() == 'before'
+			for invalid in ['[1].${method}(1)', '5.${method}()', "'a'.${method}()", '[1].${method}',
+				'&[1].${method}()', 'map[string]int{}.${method}()'] {
+				os.write_file(input, 'fn main() { a := ${invalid} println(a) }')!
+				build(input, program) or { continue }
+				assert false, 'accepted ${invalid}'
+			}
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')

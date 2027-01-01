@@ -964,6 +964,22 @@ GPU_NOINLINE bool sequence_length(LOCAL Builder &c, uint type) {
     return true;
 }
 
+// Replace the array on the expression stack with its first or last element.
+// Elements follow the 8-byte length, so the last slot ends at length + 1 slots.
+GPU_NOINLINE void array_end(LOCAL Builder &c, bool last) {
+    bool words = fixed_i32(c.type);
+    pop_value(c, 0);
+    emit(c, 0xf9400001); // ldr x1, [x0]
+    emit(c, 0xb5000041); // cbnz x1, not_empty
+    emit(c, 0xd4200020); // brk #1
+    if (last) {
+        emit(c, words ? 0x8b010800 : 0x8b010c00); // add x0, x0, x1, lsl #2 or #3
+        emit(c, words ? 0xb9800400 : 0xf9400000); // ldrsw x0, [x0, #4] or ldr x0, [x0]
+    } else emit(c, words ? 0xb9800800 : 0xf9400400); // ldrsw or ldr at offset 8
+    emit(c, Push);
+    c.type = element_type(c.type);
+}
+
 // Write digits backwards. A 64-bit integer needs at most 20 characters
 // including its sign. Unsigned division also handles the magnitude of min_i64.
 GPU_NOINLINE void decimal_string(LOCAL Builder &c, bool negative_allowed) {
@@ -4569,6 +4585,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             } else return 9;
             emit(c, Push);
             c.i += 2;
+            continue;
+        }
+        if (k == '.' && array_type(c.type) && t[c.i+2].kind == '(' && t[c.i+3].kind == ')' &&
+            (word(c.b, c.i+1, "last") || word(c.b, c.i+1, "first"))) {
+            if (depth && ops[depth-1].kind == TakeAddress) return 18;
+            array_end(c, word(c.b, c.i+1, "last"));
+            c.i += 4;
             continue;
         }
         if (k == '.' && word(c.b, c.i+1, "len")) {
