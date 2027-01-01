@@ -39,9 +39,11 @@ fn test_filter_changed_files_with_keeps_a_file_on_cone_error() {
 
 fn test_changed_files_in_a_temporary_git_repo() {
 	original := os.getwd()
-	root := os.join_path(os.temp_dir(), 'vtest_changed_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(root)!
+	temp_root := os.join_path(os.temp_dir(), 'vtest_changed_${os.getpid()}')
+	os.rmdir_all(temp_root) or {}
+	os.mkdir_all(temp_root)!
+	// Git reports the resolved root, e.g. /private/tmp instead of /tmp on macOS.
+	root := os.real_path(temp_root)
 	defer {
 		os.chdir(original) or {}
 		os.rmdir_all(root) or {}
@@ -51,8 +53,8 @@ fn test_changed_files_in_a_temporary_git_repo() {
 	tracked := os.join_path(root, 'één.v')
 	os.write_file(tracked, 'const a = 1\n')!
 	os.exec_opt(['git', 'add', 'één.v'])!
-	os.exec_opt(['git', '-c', 'user.email=test@example.com', '-c', 'user.name=test', 'commit',
-		'-q', '-m', 'init'])!
+	os.exec_opt(['git', '-c', 'user.email=test@example.com', '-c', 'user.name=test', '-c',
+		'commit.gpgsign=false', 'commit', '-q', '-m', 'init'])!
 	os.write_file(tracked, 'const a = 2\n')!
 	sub := os.join_path(root, 'sub')
 	os.mkdir_all(sub)!
@@ -74,9 +76,11 @@ fn test_changed_files_in_a_temporary_git_repo() {
 // inside the NUL-separated changed-file list.
 fn test_changed_files_ignores_git_crlf_warnings() {
 	original := os.getwd()
-	root := os.join_path(os.temp_dir(), 'vtest_crlf_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(root)!
+	temp_root := os.join_path(os.temp_dir(), 'vtest_crlf_${os.getpid()}')
+	os.rmdir_all(temp_root) or {}
+	os.mkdir_all(temp_root)!
+	// Git reports the resolved root, e.g. /private/tmp instead of /tmp on macOS.
+	root := os.real_path(temp_root)
 	defer {
 		os.chdir(original) or {}
 		os.rmdir_all(root) or {}
@@ -88,8 +92,8 @@ fn test_changed_files_ignores_git_crlf_warnings() {
 	tracked := os.join_path(root, 'één.v')
 	os.write_file(tracked, 'const a = 1\n')!
 	os.exec_opt(['git', 'add', 'één.v'])!
-	os.exec_opt(['git', '-c', 'user.email=test@example.com', '-c', 'user.name=test', 'commit',
-		'-q', '-m', 'init'])!
+	os.exec_opt(['git', '-c', 'user.email=test@example.com', '-c', 'user.name=test', '-c',
+		'commit.gpgsign=false', 'commit', '-q', '-m', 'init'])!
 	os.write_file(tracked, 'const a = 2\n')!
 	changed := changed_files('HEAD')!
 	assert changed.len == 1 && path_key(changed[0]) == path_key(tracked), changed.str()
