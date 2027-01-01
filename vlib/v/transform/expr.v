@@ -23,9 +23,19 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 	if node.op in [.eq, .ne] && (t.expr_is_char_const(lhs_id) || t.expr_is_char_const(rhs_id)) {
 		return none
 	}
-	lhs_raw_type := t.string_operand_read_type(lhs_id)
+	lhs_is_string_binding := t.is_string_pointer_binding(lhs_id)
+	lhs_raw_type := if lhs_is_string_binding {
+		flat.source_type_string
+	} else {
+		t.node_type(lhs_id)
+	}
 
-	rhs_raw_type := t.string_operand_read_type(rhs_id)
+	rhs_is_string_binding := t.is_string_pointer_binding(rhs_id)
+	rhs_raw_type := if rhs_is_string_binding {
+		flat.source_type_string
+	} else {
+		t.node_type(rhs_id)
+	}
 
 	lhs_clean_type := t.normalize_type_alias(lhs_raw_type)
 
@@ -42,8 +52,7 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 	}
 
 	is_string := t.is_string_type(lhs_id) || t.is_string_type(rhs_id) || lhs_is_string_ptr
-		|| rhs_is_string_ptr || lhs_clean_type == flat.source_type_string
-		|| rhs_clean_type == flat.source_type_string
+		|| rhs_is_string_ptr || lhs_is_string_binding || rhs_is_string_binding
 
 	if !is_string { return none }
 	if result := t.lower_immediate_string_slice_comparison(_id, node) { return result }
@@ -131,18 +140,14 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 	return result
 }
 
-// string_operand_read_type returns the type of an infix operand as it is read. A string
-// stored behind a pointer, such as a `mut` parameter or a `for mut` binding, is a string:
-// transform_expr already adds its dereference.
-fn (t &Transformer) string_operand_read_type(id NodeId) u32 {
+// is_string_pointer_binding reports whether `id` names a string that is stored behind a
+// pointer, such as a `mut` parameter or a `for mut` binding. It reads as a string, since
+// transform_expr already adds the dereference.
+fn (t &Transformer) is_string_pointer_binding(id NodeId) bool {
+	node := t.checked_node(id) or { return false }
+	if node.kind != .ident || !t.pointer_value_rvalues[node.value] { return false }
 	typ := t.node_type(id)
-	if !is_pointer_type(typ) { return typ }
-	node := t.node_value(id)
-	if node.kind == .ident && t.pointer_value_rvalues[node.value]
-		&& t.normalize_type_alias(raw_base(typ)) == flat.source_type_string {
-		return raw_base(typ)
-	}
-	return typ
+	return is_pointer_type(typ) && t.normalize_type_alias(raw_base(typ)) == flat.source_type_string
 }
 
 fn (t &Transformer) expr_is_char_const(id NodeId) bool {
