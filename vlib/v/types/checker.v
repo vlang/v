@@ -1755,7 +1755,7 @@ pub mut:
 	// uses resolve V-strict, see check_custom_attribute_uses.
 	attribute_schemas map[string][]AttributeSchema
 	// max_generic_instances is the `-max-generic-instances` cap passed to transform.
-	max_generic_instances u64 = 4096
+	max_generic_instances u64 = 16384
 mut:
 	checked_library_body_count int
 	// Used only by the sequential allocator argument materialization pass.

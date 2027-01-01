@@ -435,7 +435,7 @@ can track V inputs without parsing V source. C compiler dependency flags remain 
 `-cflags`.
 
 `-max-generic-instances <n>` caps the distinct generic function, struct and sum specializations
-of one compilation at `<n>` (default `4096`). When a program exceeds the cap, V reports a
+of one compilation at `<n>` (default `16384`). When a program exceeds the cap, V reports a
 diagnostic naming the limit and stops instead of exhausting time and memory on runaway
 monomorphization; raise the cap for programs that legitimately need more instances.
 

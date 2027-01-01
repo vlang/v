@@ -13103,7 +13103,7 @@ pub fn run(args []string) {
 	mut building_v := false
 	mut ownership_mode := false
 	mut meta_limit := u64(1_000_000)
-	mut max_generic_instances := u64(4096)
+	mut max_generic_instances := u64(16384)
 	mut verbose := false
 	mut partial_eval := false
 	mut show_timings := false
