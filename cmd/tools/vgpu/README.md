@@ -144,6 +144,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Unicode `rune` values. String indexing and iteration use bytes. Use `s.bytes()` to copy the
   bytes into a new `[]u8` or `s.runes()` to decode UTF-8 into `[]rune`. Use `rs.string()` to
   encode a rune array and `r.str()` to encode a single rune.
+  Integers support `n.str()` for decimal text, including in braced interpolation.
   Strings and runes support `.to_lower()` and `.to_upper()` using V's single-rune Unicode
   mappings. When needed, the GPU requests `vlib/builtin/rune_map.v` and
   `cmd/tools/vgpu/builtin/case.v` together. These files must be available under the bootstrap

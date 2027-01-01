@@ -3883,6 +3883,104 @@ fn g(c bool) int { mut n := 0 ${invalid} return n } fn main() { println(g(true))
 	}
 }
 
+fn test_metal_integer_str() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_integer_str_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'integer_str.v')
+		program := os.join_path(dir, 'integer_str')
+		os.write_file(input, "module main
+
+struct Item {
+	id    int
+	total u64
+}
+
+enum Color {
+	red
+	green = 7
+}
+
+const limit = 42
+
+fn size(n int) i64 {
+	return i64(n) * 10000000000
+}
+
+fn user_id(text string) ?u32 {
+	value := text.u64()
+	if value > 0xffffffff || value.str() != text {
+		return none
+	}
+	return u32(value)
+}
+
+fn half(n int) !int {
+	if n % 2 == 1 {
+		return error('odd ' + n.str())
+	}
+	return n / 2
+}
+
+fn main() {
+	a := i8(-128)
+	b := i16(-32768)
+	c := i32(-2147483647 - 1)
+	d := i64(-9223372036854775807 - 1)
+	println(a.str() + ' ' + b.str() + ' ' + c.str() + ' ' + d.str())
+	e := u8(255)
+	f := u16(65535)
+	g := u32(4294967295)
+	h := u64(18446744073709551615)
+	println(e.str() + ' ' + f.str() + ' ' + g.str() + ' ' + h.str())
+	n := 0
+	println(n.str() + (n - 1).str() + (n + 10).str())
+	println(n.str().len)
+	println(limit.str())
+	println(int(Color.green).str() + u8(65).str())
+	item := Item{12, u64(99999999999)}
+	println(item.id.str() + '/' + item.total.str())
+	println('\${item.id.str()} \${d.str()} \${h.str()}!')
+	values := [3, -20, 100]
+	println(values[1].str())
+	println(size(3).str().len.str())
+	println('abc'.len.str() == '3')
+	mut out := ''
+	for i, v in values {
+		out += i.str() + ':' + v.str() + ';'
+	}
+	println(out)
+	println(out.contains(values[2].str()))
+	println(user_id('501') or { u32(1) })
+	println(user_id('0501') or { u32(2) })
+	println(user_id('4294967296') or { u32(3) })
+	println(half(7) or {
+		println(err)
+		-1
+	})
+	println((half(8) or { 0 }).str() + 'x')
+	println(half(10) or { 0 })
+	words := [n.str(), e.str(), 'z']
+	println(words.len)
+	println(words[1])
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == '-128 -32768 -2147483648 -9223372036854775808~255 65535 4294967295 18446744073709' +
+			'551615~0-110~1~42~765~12/99999999999~12 -9223372036854775808 1844674407370955161' +
+			'5!~-20~11~true~0:3;1:-20;2:100;~true~501~2~3~odd 7~-1~4x~5~3~255'
+		for invalid in ['println(n.str(1))', 'println(n.str)', "println('\${n.str}')",
+			"println('\${n.str(2)}')", 'println(n.str() + 1)', 'n = n.str()', 'println(-n.str())'] {
+			os.write_file(input, 'fn main() { mut n := 1 n = 2 println(n) ${invalid} }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')

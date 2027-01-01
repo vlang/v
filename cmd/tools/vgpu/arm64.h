@@ -1026,6 +1026,11 @@ GPU_NOINLINE void array_end(LOCAL Builder &c, bool last) {
     c.type = element_type(c.type);
 }
 
+// An alias can define its own str() method, and a rune converts to its character.
+GPU_NOINLINE bool plain_integer(uint type) {
+    return type != Rune && !integer_alias(type) && (signed_type(type) || unsigned_type(type));
+}
+
 // Write digits backwards. A 64-bit integer needs at most 20 characters
 // including its sign. Unsigned division also handles the magnitude of min_i64.
 GPU_NOINLINE void decimal_string(LOCAL Builder &c, bool negative_allowed) {
@@ -1152,6 +1157,20 @@ GPU_NOINLINE uint interpolation_arguments(LOCAL Builder &c, Function f, LOCAL ui
     return c.error;
 }
 
+// Replace the value in x0 with the text from a method without arguments.
+GPU_NOINLINE bool text_method(LOCAL Builder &c, uint type, Token name) {
+    if (type == Str) return ascii_case(c, name, true);
+    if (type == ErrorValue) {
+        bool message = token_word(c.b, name, "msg");
+        if (!message && !token_word(c.b, name, "code")) return false;
+        error_property(c, message);
+        if (!message) decimal_string(c, true);
+    } else if (type == ArrayUnit + U8 && token_word(c.b, name, "hex")) hex_bytes(c);
+    else if (plain_integer(type) && token_word(c.b, name, "str")) decimal_string(c, signed_type(type));
+    else return false;
+    return true;
+}
+
 GPU_NOINLINE uint interpolate_value(LOCAL Builder &c, uint slot, uint callee, LOCAL uint &p, uint end) {
     Input b = c.b;
     uint type;
@@ -1196,7 +1215,7 @@ GPU_NOINLINE uint interpolate_value(LOCAL Builder &c, uint slot, uint callee, LO
     if (b.src[p] == '}') {
         if (type == ErrorValue) error_text(c);
         if (type == Str || type == ErrorValue) return c.error;
-        if (type == Rune || integer_alias(type) || (!signed_type(type) && !unsigned_type(type))) return 15;
+        if (!plain_integer(type)) return 15;
         decimal_string(c, signed_type(type));
         return c.error;
     }
@@ -1215,17 +1234,7 @@ GPU_NOINLINE uint interpolate_value(LOCAL Builder &c, uint slot, uint callee, LO
     } else if (token_word(b, property, "len")) {
         if (!sequence_length(c, type)) return 15;
         decimal_string(c, false);
-    } else if (type == ArrayUnit + U8 && token_word(b, property, "hex")) {
-        if (p+2 >= end || b.src[p++] != '(' || b.src[p++] != ')') return 15;
-        hex_bytes(c);
-    } else if (type == ErrorValue && token_word(b, property, "msg")) {
-        if (p+2 >= end || b.src[p++] != '(' || b.src[p++] != ')') return 15;
-        error_property(c, true);
-    } else if (type == ErrorValue && token_word(b, property, "code")) {
-        if (p+2 >= end || b.src[p++] != '(' || b.src[p++] != ')') return 15;
-        error_property(c, false);
-        decimal_string(c, true);
-    } else if (type == Str && ascii_case(c, property, true)) {
+    } else if (text_method(c, type, property)) {
         if (p+2 >= end || b.src[p++] != '(' || b.src[p++] != ')') return 15;
     } else if (type == Str && token_word(b, property, "replace")) {
         if (p >= end || b.src[p++] != '(') return 15;
@@ -3495,12 +3504,16 @@ GPU_NOINLINE uint mutable_receiver(LOCAL Builder &c, Function f) {
 
 GPU_NOINLINE bool convert_sequence(LOCAL Builder &c) {
     bool bytes = c.type == Str && word(c.b, c.i+1, "bytes");
-    if (!bytes && !(c.type == Str && word(c.b, c.i+1, "runes")) &&
+    bool number = plain_integer(c.type) && word(c.b, c.i+1, "str");
+    if (!bytes && !number && !(c.type == Str && word(c.b, c.i+1, "runes")) &&
         !(c.type == ArrayUnit + Rune && word(c.b, c.i+1, "string")) &&
         !(c.type == Rune && word(c.b, c.i+1, "str")) &&
         !(c.type == ArrayUnit + U8 && word(c.b, c.i+1, "hex"))) return false;
     pop_value(c, 0);
-    if (c.type == Str) string_array(c, bytes);
+    if (number) {
+        decimal_string(c, signed_type(c.type));
+        c.type = Str;
+    } else if (c.type == Str) string_array(c, bytes);
     else if (c.type == ArrayUnit + U8) hex_bytes(c);
     else encode_runes(c);
     emit(c, Push);
