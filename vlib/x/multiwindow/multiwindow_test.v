@@ -4461,6 +4461,7 @@ fn all_input_event_kinds_for_test() []InputEventKind {
 		.quit_requested,
 		.clipboard_pasted,
 		.files_dropped,
+		.ime,
 	]
 }
 

@@ -1733,6 +1733,7 @@ fn input_event_type_from_core(kind multiwindow.InputEventKind) sapp.EventType {
 		.quit_requested { .quit_requested }
 		.clipboard_pasted { .clipboard_pasted }
 		.files_dropped { .files_dropped }
+		.ime { .ime }
 	}
 }
 
@@ -1821,6 +1822,7 @@ $if test {
 			.quit_requested { .quit_requested }
 			.clipboard_pasted { .clipboard_pasted }
 			.files_dropped { .files_dropped }
+			.ime { .ime }
 			else { .invalid }
 		}
 	}

@@ -1265,6 +1265,7 @@ fn multiwindow_real_sokol_event_types() []sapp.EventType {
 		.quit_requested,
 		.clipboard_pasted,
 		.files_dropped,
+		.ime,
 	]
 }
 

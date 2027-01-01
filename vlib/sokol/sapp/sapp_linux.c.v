@@ -73,6 +73,10 @@ $if sokol_wayland ? {
 	fn C.wl_display_dispatch_pending(display &C.wl_display) int
 	fn C.wl_display_roundtrip(display &C.wl_display) int
 	fn C.wl_display_flush(display &C.wl_display) int
+	fn C.wl_display_get_fd(display &C.wl_display) int
+	fn C.wl_display_prepare_read(display &C.wl_display) int
+	fn C.wl_display_read_events(display &C.wl_display) int
+	fn C.wl_display_cancel_read(display &C.wl_display)
 	fn C.wl_display_get_registry(display &C.wl_display) &C.wl_registry
 
 	fn C.wl_registry_bind(registry &C.wl_registry, name u32, iface &C.wl_interface, version u32) voidptr
@@ -84,6 +88,9 @@ $if sokol_wayland ? {
 	fn C.wl_surface_destroy(surface &C.wl_surface)
 	fn C.wl_surface_commit(surface &C.wl_surface)
 	fn C.wl_surface_set_buffer_scale(surface &C.wl_surface, scale i32)
+	fn C.wl_surface_add_listener(surface &C.wl_surface, listener voidptr, data voidptr) int
+	fn C.wl_output_destroy(output &C.wl_output)
+	fn C.wl_output_add_listener(output &C.wl_output, listener voidptr, data voidptr) int
 
 	fn C.wl_seat_get_pointer(seat &C.wl_seat) &C.wl_pointer
 	fn C.wl_seat_get_keyboard(seat &C.wl_seat) &C.wl_keyboard
@@ -164,6 +171,7 @@ $if sokol_wayland ? {
 	#include "cursor-shape-v1-client-protocol.h"
 	#include "pointer-constraints-unstable-v1-client-protocol.h"
 	#include "relative-pointer-unstable-v1-client-protocol.h"
+	#include "text-input-unstable-v3-client-protocol.h"
 	#include "viewporter-client-protocol.h"
 	#include "xdg-decoration-unstable-v1-client-protocol.h"
 
@@ -198,6 +206,10 @@ $if sokol_wayland ? {
 
 	pub struct C.zxdg_toplevel_decoration_v1 {}
 
+	pub struct C.zwp_text_input_manager_v3 {}
+
+	pub struct C.zwp_text_input_v3 {}
+
 	// Protocol interface globals (extern const struct wl_interface defined in generated .c and system headers)
 	__global C.wl_compositor_interface C.wl_interface
 	__global C.wl_seat_interface C.wl_interface
@@ -212,6 +224,7 @@ $if sokol_wayland ? {
 	__global C.zwp_pointer_constraints_v1_interface C.wl_interface
 	__global C.zwp_relative_pointer_manager_v1_interface C.wl_interface
 	__global C.zxdg_decoration_manager_v1_interface C.wl_interface
+	__global C.zwp_text_input_manager_v3_interface C.wl_interface
 
 	// Protocol functions (static inline in generated headers)
 	fn C.xdg_wm_base_get_xdg_surface(wm_base &C.xdg_wm_base, surface &C.wl_surface) &C.xdg_surface
@@ -260,6 +273,15 @@ $if sokol_wayland ? {
 	fn C.zxdg_decoration_manager_v1_destroy(manager &C.zxdg_decoration_manager_v1)
 	fn C.zxdg_toplevel_decoration_v1_set_mode(decoration &C.zxdg_toplevel_decoration_v1, mode u32)
 	fn C.zxdg_toplevel_decoration_v1_destroy(decoration &C.zxdg_toplevel_decoration_v1)
+
+	fn C.zwp_text_input_manager_v3_get_text_input(manager &C.zwp_text_input_manager_v3, seat &C.wl_seat) &C.zwp_text_input_v3
+	fn C.zwp_text_input_manager_v3_destroy(manager &C.zwp_text_input_manager_v3)
+	fn C.zwp_text_input_v3_destroy(text_input &C.zwp_text_input_v3)
+	fn C.zwp_text_input_v3_enable(text_input &C.zwp_text_input_v3)
+	fn C.zwp_text_input_v3_disable(text_input &C.zwp_text_input_v3)
+	fn C.zwp_text_input_v3_set_cursor_rectangle(text_input &C.zwp_text_input_v3, x i32, y i32, width i32, height i32)
+	fn C.zwp_text_input_v3_commit(text_input &C.zwp_text_input_v3)
+	fn C.zwp_text_input_v3_add_listener(text_input &C.zwp_text_input_v3, listener voidptr, data voidptr) int
 
 	// === xkbcommon ===
 
@@ -368,6 +390,7 @@ $if sokol_wayland ? {
 
 	fn C.timerfd_create(clockid int, flags int) int
 	fn C.timerfd_settime(fd int, flags int, new_value &C.itimerspec, old_value &C.itimerspec) int
+	fn C.clock_gettime(clockid int, tp &C.timespec) int
 
 	const clock_monotonic = 1
 	const tfd_cloexec = 0o2000000
@@ -433,17 +456,25 @@ const gl_framebuffer_binding = u32(0x8CA6)
 
 // === Linux syscalls (shared) ===
 
+#include <fcntl.h>
+
 fn C.mmap(addr voidptr, length uint, prot int, flags int, fd int, offset i64) voidptr
 fn C.munmap(addr voidptr, length uint) int
 fn C.close(fd int) int
 fn C.read(fd int, buf voidptr, count uint) C.ptrdiff_t
+fn C.write(fd int, buf voidptr, count uint) C.ptrdiff_t
 fn C.pipe(fds &i32) i32
+fn C.fcntl(fd i32, cmd i32, arg ...voidptr) i32
 fn C.strcmp(s1 &char, s2 &char) int
 fn C.strncmp(s1 &char, s2 &char, n uint) int
 fn C.strlen(s &char) uint
+fn C.strdup(s &char) &char
 fn C.strtok(str &char, delim &char) &char
 fn C.strtol(str &char, endptr &&char, base int) i64
+
+@[noalloc]
 fn C.memset(s voidptr, c int, n uint) voidptr
+
 fn C.atof(s &char) f64
 
 // mmap constants

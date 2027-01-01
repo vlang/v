@@ -951,7 +951,7 @@ fn x11_query_system_dpi() {
 			mut value := C.XrmValue{}
 			mut @type := &char(unsafe { nil })
 			if C.XrmGetResource(db, c'Xft.dpi', c'Xft.Dpi', &@type, &value) != 0 {
-				if @type != unsafe { nil } && C.strcmp(@type, c'String') == 0 {
+				if @type != unsafe { nil } && unsafe { C.strcmp(@type, c'String') } == 0 {
 					g_sapp_state.x11.dpi = f32(C.atof(value.addr))
 					dpi_ok = true
 				}

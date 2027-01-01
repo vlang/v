@@ -41,6 +41,14 @@ fn linux_translate_navigation_or_keypad_keysym(keysym u32) KeyCode {
 
 // Wayland-specific state (only compiled when -d sokol_wayland is used)
 $if sokol_wayland ? {
+	struct SappWaylandOutput {
+	mut:
+		name    u32
+		output  &C.wl_output = unsafe { nil }
+		scale   i32          = 1
+		entered bool
+	}
+
 	struct SappWayland {
 	mut:
 		// Core Wayland objects
@@ -60,6 +68,24 @@ $if sokol_wayland ? {
 		keyboard     &C.wl_keyboard = unsafe { nil }
 		touch        &C.wl_touch    = unsafe { nil }
 		seat_version u32
+		// Text input (IME)
+		text_input_mgr                 &C.zwp_text_input_manager_v3 = unsafe { nil }
+		text_input                     &C.zwp_text_input_v3         = unsafe { nil }
+		ime_focused                    bool
+		ime_enabled                    bool
+		ime_has_cursor_rect            bool
+		ime_cursor_x                   i32
+		ime_cursor_y                   i32
+		ime_cursor_w                   i32
+		ime_cursor_h                   i32
+		ime_active_preedit             bool
+		ime_has_pending_preedit        bool
+		ime_pending_preedit            &char = unsafe { nil }
+		ime_pending_preedit_cursor_beg i32
+		ime_pending_preedit_cursor_end i32
+		ime_has_pending_commit         bool
+		ime_pending_commit             &char = unsafe { nil }
+		ime_commit_serial              u32
 		// Pointer constraints
 		pointer_constraints  &C.zwp_pointer_constraints_v1      = unsafe { nil }
 		locked_pointer       &C.zwp_locked_pointer_v1           = unsafe { nil }
@@ -82,6 +108,8 @@ $if sokol_wayland ? {
 		fractional_scale_mgr &C.wp_fractional_scale_manager_v1 = unsafe { nil }
 		fractional_scale     &C.wp_fractional_scale_v1         = unsafe { nil }
 		scale_numerator      u32
+		output_scale         i32 = 1
+		outputs              [8]SappWaylandOutput
 		// Viewporter
 		viewporter &C.wp_viewporter = unsafe { nil }
 		viewport   &C.wp_viewport   = unsafe { nil }
@@ -110,11 +138,13 @@ $if sokol_wayland ? {
 		pointer_x            f32
 		pointer_y            f32
 		pointer_enter_serial u32
-		// Key repeat
+		// Key repeat & idle wakeup
 		key_repeat_rate     int = 25
 		key_repeat_delay    int = 600
 		key_repeat_timer_fd int = -1
 		key_repeat_keycode  u32
+		wakeup_fd           [2]i32          = [i32(-1), i32(-1)]!
+		frame_deadline_cb   FnFrameDeadline = unsafe { nil }
 	}
 } $else {
 	// Dummy struct for non-Wayland builds
@@ -204,6 +234,8 @@ mut:
 	cleanup_called          bool
 	quit_requested          bool
 	quit_ordered            bool
+	present_on_demand       bool
+	present_requested       bool
 	event_consumed          bool
 	html5_ask_leave_site    bool
 	onscreen_keyboard_shown bool
