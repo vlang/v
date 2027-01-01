@@ -83,11 +83,14 @@ pub fn (pr &HttpProxy) str() string {
 	return pr.url
 }
 
-// host format - ip:port
+// build_proxy_headers expects `host` as `ip:port`. A target without a port is sent unchanged.
 fn (pr &HttpProxy) build_proxy_headers(host string) string {
 	mut uheaders := []string{}
-	address := authority_host(host.all_before_last(':'))
-	port := host.all_after_last(':')
+	mut target := host
+	if !host.starts_with('[') && host.count(':') > 1 {
+		target = '[${host.all_before_last(':')}]:${host.all_after_last(':')}'
+	}
+	address := if target.ends_with(']') { target } else { target.all_before_last(':') }
 	uheaders << 'Proxy-Connection: Keep-Alive\r\n'
 	if pr.username != '' {
 		mut authinfo := ''
@@ -104,7 +107,7 @@ fn (pr &HttpProxy) build_proxy_headers(host string) string {
 
 	version := Version.v1_1
 
-	return 'CONNECT ${address}:${port} ${version}\r\nHost: ${address}\r\n' + uheaders.join('') + '\r\n'
+	return 'CONNECT ${target} ${version}\r\nHost: ${address}\r\n' + uheaders.join('') + '\r\n'
 }
 
 fn read_proxy_connect_response(mut tcp net.TcpConn) !string {
