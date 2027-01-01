@@ -2378,6 +2378,52 @@ fn main() {
 	}
 }
 
+fn test_metal_string_replace() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_replace_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'replace.v')
+		os.write_file(input, "module main
+struct Entry { name string }
+fn pick(s string) string {
+	println(s)
+	return s
+}
+fn main() {
+	for s in ['', 'aaaaa', 'xababx', 'é猫é', 'none'] {
+		for from in ['', 'a', 'aa', 'ab', '猫', 'longer needle'] {
+			for to in ['', 'b', '猫猫'] {
+				println(s.replace(from, to))
+			}
+		}
+	}
+	e := Entry{ name: 'one.two' }
+	println(e.name.replace('.', '::').replace('two', e.name) + '!')
+	println(pick('a-b').replace(pick('-'), pick('+')))
+	println('a,b'.replace(',', 'x'.replace('x', '<,>')) + e.name)
+	mut text := 'x'
+	for _ in 0 .. 12 { text = text.replace('x', 'xyx') }
+	println(text.len)
+}
+")!
+		program := os.join_path(dir, 'replace')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		mut expected := []string{}
+		for s in ['', 'aaaaa', 'xababx', 'é猫é', 'none'] {
+			for from in ['', 'a', 'aa', 'ab', '猫', 'longer needle'] {
+				for to in ['', 'b', '猫猫'] {
+					expected << s.replace(from, to)
+				}
+			}
+		}
+		expected << ['one::one.two!', 'a-b', '-', '+', 'a+b', 'a<,>bone.two', '8191']
+		assert run.output == expected.join('\n') + '\n'
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
@@ -5330,8 +5376,8 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'a/b/c/\na\\b\\c\nabc123\nA:b:c:\nok\na-b\ntrue'
-		for invalid in ["'s' + 2", "'s'.replace('', 'x')", "'s'.replace('s', 'xx')",
-			"'s'.replace('abc', 'x')", "5.replace('s', 'x')"] {
+		for invalid in ["'s' + 2", "'s'.replace('s')", "'s'.replace('s', 5)", "'s'.replace(5, 's')",
+			"'s'.replace('s', 'x', 'y')", "'s'.split('s', 'x')", "5.replace('s', 'x')"] {
 			os.write_file(input, 'module main\nfn main() { println(${invalid}) }')!
 			build(input, program + '.o') or { continue }
 			assert false, 'accepted ${invalid}'
