@@ -1385,9 +1385,12 @@ response in a [`metrics`](../metrics/README.md) registry. It is a pair of middle
 halves: register `start` before the handler and `finish` after it. Both series carry
 `method`, `route` and `status` labels; `route` is the matched route pattern such as
 `/users/:id`, or `unmatched` for a response that did not match a route (for example a
-static file). The default metric names are `veb_http_requests_total` and
-`veb_http_request_duration_seconds`; `HttpMetricsOptions` changes the namespace and the
-duration histogram buckets.
+static file). The pattern includes the paths of the controllers the route is mounted in:
+`/:id` in a controller at `/admin` is `/admin/:id`. The host of a
+[host controller](#controller-with-hostname) is not in any label, so host controllers
+mounted at the same path share their series. The default metric names are
+`veb_http_requests_total` and `veb_http_request_duration_seconds`; `HttpMetricsOptions`
+changes the namespace and the duration histogram buckets.
 
 `ctx.prometheus(registry)` sends the registry in Prometheus text exposition format, ready
 for a `/metrics` handler:
@@ -1436,8 +1439,17 @@ fn main() {
 
 Register `request_id` before `access_log` so every log line carries the same request id
 returned in the `X-Request-ID` response header. Like `access_log`, the `finish` half runs
-only for responses that reach after-middleware, so 404s, early responses sent by
-before-middleware and deferred responses are not recorded.
+only for responses that reach after-middleware. These are not recorded:
+
+- 404s for a path that matches no route
+- early responses sent by before-middleware
+- the 500 sent when a handler panics
+- deferred responses
+- connections the handler took over, for example for SSE or WebSocket
+- handlers that neither send a response nor set its status
+
+Middleware belongs to the app or controller it is registered on. To measure a controller,
+register both halves on it too; several pairs can share one registry.
 
 ## Controllers
 

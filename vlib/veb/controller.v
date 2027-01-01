@@ -59,6 +59,14 @@ pub fn controller[A, X](path string, mut global_app A) !&ControllerPath {
 		documented_routes: documented_routes
 		handler:           fn [mut global_app, path, routes, controllers_sorted] [A, X](ctx &Context, mut url urllib.URL, host string) &Context {
 			strip_controller_prefix(mut url, path)
+			// Nested controllers and the user context below read the mount from the
+			// request's base context, which is mutated here like after the dispatch.
+			mut ctx_mut := unsafe { &Context(ctx) }
+			if ctx_mut.controller_mount_path == '' {
+				ctx_mut.controller_mount_path = path
+			} else {
+				ctx_mut.controller_mount_path += path
+			}
 
 			// match controller paths
 			$if A is ControllerInterface {
@@ -75,7 +83,6 @@ pub fn controller[A, X](path string, mut global_app A) !&ControllerPath {
 
 			handle_route[A, X](mut global_app, mut user_context, url, host, &routes)
 			// Preserve the handled context on the heap before the stack-local user context goes away.
-			mut ctx_mut := unsafe { &Context(ctx) }
 			ctx_mut.preserve_for_response_writer(mut user_context.Context)
 			return ctx
 		}

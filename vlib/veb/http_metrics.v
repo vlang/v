@@ -22,14 +22,17 @@ pub:
 // HttpMetrics records one request count and one latency observation per
 // response in a `metrics.Registry`: `${namespace}_requests_total` and
 // `${namespace}_request_duration_seconds`, both labeled with `method`, `route`
-// and `status`. `route` is the matched route pattern such as `/users/:id`, or
-// `unmatched` for a response that did not match a route (for example a static
-// file).
+// and `status`. `route` is the matched route pattern such as `/users/:id`,
+// including the paths its controllers are mounted at, or `unmatched` for a
+// response that did not match a route (for example a static file). No label
+// carries the host: host controllers mounted at the same path share series.
 //
 // Like `access_log`, it has a before and an after half: register `start` before
 // the handler and `finish` after it. `finish` runs only for responses that reach
-// after-middleware, so 404s, early responses sent by before-middleware and
-// deferred responses are not recorded.
+// after-middleware, so 404s, early responses sent by before-middleware, the 500
+// sent for a panicking handler and deferred responses are not recorded. Neither
+// are connections the handler took over, nor handlers that neither send a
+// response nor set its status.
 pub struct HttpMetrics[T] {
 	counter  &metrics.Counter
 	duration &metrics.Histogram
@@ -59,7 +62,8 @@ pub fn http_metrics[T](mut registry metrics.Registry, options HttpMetricsOptions
 pub fn (m &HttpMetrics[T]) start() MiddlewareOptions[T] {
 	return MiddlewareOptions[T]{
 		handler: fn [T](mut ctx T) bool {
-			ctx.request_start_ns = i64(time.sys_mono_now())
+			// An application context may declare its own `middleware_start_ns`.
+			ctx.Context.middleware_start_ns = i64(time.sys_mono_now())
 			return true
 		}
 	}
@@ -73,12 +77,18 @@ pub fn (m &HttpMetrics[T]) finish() MiddlewareOptions[T] {
 	return MiddlewareOptions[T]{
 		after:   true
 		handler: fn [counter, duration] [T](mut ctx T) bool {
+			// Name the embedded context: an application context may shadow its fields.
+			base := &ctx.Context
+			if base.takeover_mode != .none || base.res.status_code == 0 {
+				return true
+			}
 			mut labels := map[string]string{}
-			labels['method'] = ctx.req.method.str()
-			labels['route'] = http_metrics_route(ctx.matched_route_path)
-			labels['status'] = ctx.res.status_code.str()
+			labels['method'] = base.req.method.str()
+			labels['route'] = http_metrics_route(base.controller_mount_path,
+				base.matched_route_path)
+			labels['status'] = base.res.status_code.str()
 			counter.add(1.0, labels)
-			start := ctx.request_start_ns
+			start := base.middleware_start_ns
 			if start > 0 {
 				seconds := f64(time.sys_mono_now() - start) / 1_000_000_000.0
 				duration.record(seconds, labels)
@@ -88,8 +98,14 @@ pub fn (m &HttpMetrics[T]) finish() MiddlewareOptions[T] {
 	}
 }
 
-fn http_metrics_route(matched_route_path string) string {
-	return if matched_route_path == '' { 'unmatched' } else { matched_route_path }
+fn http_metrics_route(mount_path string, route_path string) string {
+	if route_path == '' {
+		return 'unmatched'
+	}
+	if mount_path == '' {
+		return route_path
+	}
+	return openapi_join_path(mount_path, route_path)
 }
 
 // prometheus sends the registry's samples in Prometheus text exposition format

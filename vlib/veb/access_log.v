@@ -52,7 +52,8 @@ pub fn access_log[T](options AccessLogOptions) AccessLog[T] {
 pub fn (l &AccessLog[T]) stamp() MiddlewareOptions[T] {
 	return MiddlewareOptions[T]{
 		handler: fn [T](mut ctx T) bool {
-			ctx.request_start_ns = i64(time.sys_mono_now())
+			// An application context may declare its own `middleware_start_ns`.
+			ctx.Context.middleware_start_ns = i64(time.sys_mono_now())
 			return true
 		}
 	}
@@ -69,14 +70,10 @@ pub fn (l &AccessLog[T]) finish() MiddlewareOptions[T] {
 	return MiddlewareOptions[T]{
 		after:   true
 		handler: fn [options, write] [T](mut ctx T) bool {
-			write(ctx.access_log_line(options))
+			write(format_access_log(options, &ctx.Context))
 			return true
 		}
 	}
-}
-
-fn (ctx &Context) access_log_line(o AccessLogOptions) string {
-	return format_access_log(o, ctx)
 }
 
 fn print_access_log_line(line string) {
@@ -87,7 +84,7 @@ fn print_access_log_line(line string) {
 // function of the finished context so the format is testable without a
 // server, a clock, or stdout.
 pub fn format_access_log(o AccessLogOptions, ctx &Context) string {
-	start := ctx.request_start_ns
+	start := ctx.middleware_start_ns
 	latency_ms := if start > 0 {
 		(i64(time.sys_mono_now()) - start) / 1_000_000
 	} else {
