@@ -58,8 +58,12 @@ pub fn (mut c Client) request[T](method string, params T, id string) !Response {
 // batch sends requests and reads the full response array across stream reads.
 pub fn (mut c Client) batch(reqs []Request) ![]Response {
 	mut reqs_str := '['
+	mut has_non_notification := false
 	for req in reqs {
 		intercept_request(c.interceptors.request, &req) or { return err }
+		if req.id != '' {
+			has_non_notification = true
+		}
 		reqs_str = reqs_str + req.encode() + ', '
 	}
 
@@ -68,6 +72,10 @@ pub fn (mut c Client) batch(reqs []Request) ![]Response {
 	intercept_encoded_request(c.interceptors.encoded_request, enc_reqs) or { return err }
 
 	c.stream.write(enc_reqs) or { return err }
+
+	if !has_non_notification {
+		return []Response{}
+	}
 
 	enc_resp := read_message(mut c.stream, mut c.pending)!
 
