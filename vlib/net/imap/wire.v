@@ -541,6 +541,9 @@ fn (mut d Decoder) skip_value() ! {
 	}
 	for {
 		d.skip_value()!
+		if d.peek_byte()! == `(` {
+			continue
+		}
 		if !d.more_in_list()! {
 			return
 		}
