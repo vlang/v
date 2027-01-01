@@ -1,20 +1,15 @@
 module main
 
 import veb
-import encoding.base64
-import json2 as json
 
 @['/controller/users'; get]
 pub fn (mut app App) controller_get_all_user(mut ctx Context) veb.Result {
-	token := ctx.req.header.get_custom('token') or { '' }
-
-	if !auth_verify(token) {
+	app.user_id_from_bearer(mut ctx) or {
 		ctx.res.set_status(.unauthorized)
-		return ctx.text('Not valid token')
+		return ctx.text('invalid token: ${err.msg()}')
 	}
-
 	response := app.service_get_all_user() or {
-		ctx.res.set_status(.bad_request)
+		ctx.res.set_status(.internal_server_error)
 		return ctx.text('${err}')
 	}
 	return ctx.json(response)
@@ -22,42 +17,23 @@ pub fn (mut app App) controller_get_all_user(mut ctx Context) veb.Result {
 
 @['/controller/user'; get]
 pub fn (mut app App) controller_get_user(mut ctx Context) veb.Result {
-	token := ctx.req.header.get_custom('token') or { '' }
-
-	if !auth_verify(token) {
+	user_id := app.user_id_from_bearer(mut ctx) or {
 		ctx.res.set_status(.unauthorized)
-		return ctx.text('Not valid token')
+		return ctx.text('invalid token: ${err.msg()}')
 	}
-
-	jwt_payload_stringify := base64.url_decode_str(token.split('.')[1])
-
-	jwt_payload := json.decode[JwtPayload](jwt_payload_stringify) or {
-		ctx.res.set_status(.internal_server_error)
-		return ctx.text('jwt decode error')
-	}
-
-	user_id := jwt_payload.sub
-
-	response := app.service_get_user(user_id.int()) or {
-		ctx.res.set_status(.bad_request)
+	response := app.service_get_user(user_id) or {
+		ctx.res.set_status(.not_found)
 		return ctx.text('${err}')
 	}
 	return ctx.json(response)
 }
 
 @['/controller/user/create'; post]
-pub fn (mut app App) controller_create_user(mut ctx Context, username string, password string) veb.Result {
-	if username == '' {
+pub fn (mut app App) controller_create_user(mut ctx Context) veb.Result {
+	input := ctx.bind[AuthRequestDto]() or { return ctx.request_error(err.msg()) }
+	app.service_add_user(input.username, input.password) or {
 		ctx.res.set_status(.bad_request)
-		return ctx.text('username cannot be empty')
-	}
-	if password == '' {
-		ctx.res.set_status(.bad_request)
-		return ctx.text('password cannot be empty')
-	}
-	app.service_add_user(username, password) or {
-		ctx.res.set_status(.bad_request)
-		return ctx.text('error: ${err}')
+		return ctx.text('error: ${err.msg()}')
 	}
 	ctx.res.set_status(.created)
 	return ctx.text('User created successfully')

@@ -58,7 +58,7 @@
                  return response.json()
              })
              .then((data) => {
-                document.cookie = 'token='+data+';';
+                document.cookie = 'token='+data+'; path=/; SameSite=Lax';
                 window.location.href = '/products'
              })
              .catch((error) => {
