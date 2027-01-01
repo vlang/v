@@ -155,6 +155,20 @@ fn test_install_warns_about_normalized_module_name() {
 	assert os.exists(os.join_path(vmodules_path, 'my_mod', 'v.mod'))
 }
 
+// Regression for https://github.com/vlang/v/issues/38814
+fn test_install_once_skips_normalized_installed_module() {
+	vmodules_path := os.join_path(test_path, 'vmodules_install_once_norm')
+	test_utils.set_test_env(vmodules_path)
+	repo_path := os.join_path(test_path, 'once_norm_repo')
+	create_local_git_module(repo_path, 'my-mod')
+
+	mut res := cmd_ok_args(@LOCATION, [local_vpm, 'install', repo_path])
+	assert 'my_mod' in get_installed_modules_in(vmodules_path)
+
+	res = cmd_ok_args(@LOCATION, [local_vpm, 'install', '--once', repo_path])
+	assert res.output.contains('All modules are already installed.'), res.output
+}
+
 fn test_install_maps_manifest_dots_to_import_directories() {
 	vmodules_path := os.join_path(test_path, 'vmodules_dotted_name')
 	test_utils.set_test_env(vmodules_path)
