@@ -135,8 +135,12 @@ fn make_shared(writer io.Writer, opts HandlerOptions, level Level) &HandlerShare
 // `groups`, would collide with a built-in top level record field. Such user
 // fields are ignored so a record cannot spoof its metadata. Keys inside a
 // group cannot collide, so they are always kept.
-fn is_reserved_key(groups []string, key string) bool {
-	return groups.len == 0 && key in ['time', 'level', 'msg']
+fn is_reserved_key(groups []string, key string, has_source bool, has_logger bool) bool {
+	if groups.len != 0 {
+		return false
+	}
+	return key in ['time', 'level', 'msg'] || (has_source && key == 'source')
+		|| (has_logger && key == 'logger')
 }
 
 fn make_config(st &HandlerShared) HandlerConfig {

@@ -64,9 +64,25 @@ fn (h &TextHandler) render_and_write(r Record, batches []AttrBatch) {
 	append_byte(mut s.buf, ' ')
 	append_str(mut s.buf, r.msg)
 
+	has_logger := r.logger != ''
+	if has_logger {
+		append_str(mut s.buf, ' logger=')
+		append_str(mut s.buf, r.logger)
+	}
+
+	has_source := opts.add_source && r.source != none
+	if opts.add_source {
+		if src := r.source {
+			append_str(mut s.buf, ' source=')
+			append_str(mut s.buf, src.file)
+			append_byte(mut s.buf, ':')
+			append_str(mut s.buf, src.line.str())
+		}
+	}
+
 	for b in batches {
 		for a in b.attrs {
-			if !is_reserved_key(b.groups, a.key) {
+			if !is_reserved_key(b.groups, a.key, has_source, has_logger) {
 				append_attr(mut s.buf, b.groups, a)
 			}
 		}
