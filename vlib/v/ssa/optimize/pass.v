@@ -1,5 +1,6 @@
 module optimize
 
+import os
 import v.ssa
 
 // Pass is a single optimizer step. Implementations are stateless; shared
@@ -49,8 +50,12 @@ pub fn (mut pm PassManager) run(mut m ssa.Module, opts OptimizeOptions) {
 	mut ctx := PassContext{
 		opts: opts
 	}
+	disabled_parts := os.getenv('V3_SSA_O3_DISABLE').split(',').map(it.trim_space())
 	for i in 0 .. pm.passes.len {
 		mut p := pm.passes[i]
+		if p.label() != '' && p.label() in disabled_parts {
+			continue
+		}
 		p.run(mut m, mut ctx)
 		if p.label() != '' && (opts.verify_each_pass || opts.strict_verify) {
 			verify_and_panic_with_options(m, p.label(), VerifyPanicOptions{
@@ -70,6 +75,9 @@ pub fn default_pipeline(opts OptimizeOptions) []Pass {
 		passes << InlinePass{}
 	}
 	passes << FoldPass{}
+	if opts.o3 {
+		passes << SccpPass{}
+	}
 	passes << BranchPass{}
 	if opts.mem2reg {
 		passes << PreSsaPass{}
@@ -343,4 +351,23 @@ fn (p FinalizePass) label() string {
 fn (p FinalizePass) run(mut m ssa.Module, mut _ctx PassContext) {
 	order_blocks_rpo(mut m)
 	verify_ssa(m, 'optimization')
+}
+
+// o3_refresh restores the use lists and CFG after a pass that rewrote the IR.
+fn o3_refresh(mut m ssa.Module) {
+	rebuild_use_lists(mut m)
+	build_cfg(mut m)
+}
+
+// SccpPass propagates constants and CFG reachability across phis and branches.
+struct SccpPass {}
+
+fn (p SccpPass) label() string {
+	return 'sccp'
+}
+
+fn (p SccpPass) run(mut m ssa.Module, mut _ctx PassContext) {
+	if sccp_optimize(mut m) {
+		o3_refresh(mut m)
+	}
 }
