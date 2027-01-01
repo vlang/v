@@ -3437,6 +3437,78 @@ fn main() {
 	}
 }
 
+fn test_metal_ascii_case() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_ascii_case_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'ascii_case.v')
+		program := os.join_path(dir, 'ascii_case')
+		os.write_file(input, "module main
+
+const title = 'Mixed CONST'
+
+struct Item {
+	name string
+}
+
+fn label(s string) string {
+	return s.to_lower_ascii() + '/' + s.to_upper_ascii()
+}
+
+fn base(path string) string {
+	return path.all_after_last('/')
+}
+
+fn show(s string, item Item) {
+	println('.\${s.to_lower_ascii()}. \${s.to_upper_ascii()}!')
+	println(item.name.to_upper_ascii())
+}
+
+fn main() {
+	every := '@AZ[`az{ 09_~\\t'
+	println(label(every))
+	println(label('abcdefghijklmnopqrstuvwxyz'))
+	println(label('ABCDEFGHIJKLMNOPQRSTUVWXYZ'))
+	println(label('Ünï ÉCOLE 猫Cat'))
+	println(''.to_lower_ascii() + '|' + ''.to_upper_ascii() + '|')
+	println(''.to_lower_ascii().len)
+	is_updater := base('C:/tools/VUP.exe').to_lower_ascii() == 'vup.exe'
+	println(is_updater)
+	original := 'Keep Me'
+	mut changed := original.to_lower_ascii()
+	changed += original
+	println(changed + ' ' + original)
+	println(title.to_lower_ascii())
+	println(title)
+	println('Abc'.to_upper_ascii().to_lower_ascii().len)
+	println('aXbX'.to_lower_ascii().split('x').len)
+	println('A'.to_lower_ascii() in ['a', 'b'])
+	names := ['One', 'TWO']
+	for name in names {
+		println(name.to_lower_ascii())
+	}
+	println(names[0].to_upper_ascii()[1] == `N`)
+	show('Win-32', Item{'field'})
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == '@az[`az{ 09_~\t/@AZ[`AZ{ 09_~\t~abcdefghijklmnopqrstuvwxyz/ABCDEFGHIJKLMNOPQRSTUVW' +
+			'XYZ~abcdefghijklmnopqrstuvwxyz/ABCDEFGHIJKLMNOPQRSTUVWXYZ~Ünï École 猫cat/ÜNï ÉCO' +
+			'LE 猫CAT~||~0~true~keep meKeep Me Keep Me~mixed const~Mixed CONST~3~3~true~one~tw' +
+			'o~true~.win-32. WIN-32!~FIELD'
+		for invalid in ["'a'.to_lower_ascii(1)", '`a`.to_lower_ascii()', "['a'].to_upper_ascii()",
+			"'a'.to_lower_ascii", "'a'.to_title_ascii()", "'\${s.to_lower_ascii}'",
+			"'\${n.to_lower_ascii()}'"] {
+			os.write_file(input, "fn main() { s := 'A' n := 1 println(s) println(n) println(${invalid}) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')

@@ -148,6 +148,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   mappings. When needed, the GPU requests `vlib/builtin/rune_map.v` and
   `cmd/tools/vgpu/builtin/case.v` together. These files must be available under the bootstrap
   tool's V repository root or the standalone compiler's working directory.
+  Strings also support `.to_lower_ascii()` and `.to_upper_ascii()`, including in braced
+  interpolation. They change only ASCII letters and need no extra files.
   Invalid UTF-8 consumes one byte per replacement character. Encoding replaces invalid scalars
   and U+0000 with U+FFFD because strings are NUL-terminated.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
