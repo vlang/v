@@ -19324,6 +19324,7 @@ const builtin_attribute_names = [
 	'export',
 	'flag',
 	'footer',
+	'fp_contract',
 	'freed',
 	'fkey',
 	'generated',
@@ -20158,6 +20159,20 @@ fn (mut tc TypeChecker) check_targeted_builtin_attribute_uses(node_id flat.NodeI
 				tc.record_error_at(.assignment_mismatch, 'attribute `no_trace` can only be applied to functions and methods', node_id, pos)
 			} else if piece != 'no_trace' {
 				tc.record_error_at(.assignment_mismatch, 'attribute `no_trace` does not accept arguments', node_id, pos)
+			}
+		} else if attribute_name_is(piece, 'fp_contract') {
+			pos := tc.attribute_use_pos(node, 'fp_contract', lo, hi)
+			if node.kind !in [.fn_decl, .module_decl] {
+				tc.record_error_at(.assignment_mismatch, 'attribute `fp_contract` can only be applied to functions and modules', node_id, pos)
+			} else {
+				value := if piece.contains(':') {
+					piece.all_after(':').trim_space().trim('\'"')
+				} else {
+					''
+				}
+				if value !in ['off', 'on', 'fast'] {
+					tc.record_error_at(.assignment_mismatch, 'attribute `fp_contract` expects `off`, `on` or `fast`', node_id, pos)
+				}
 			}
 		}
 	}

@@ -2913,6 +2913,77 @@ fn (g &FlatGen) fn_decl_attributes(node_id flat.NodeId) []string {
 	return []string{}
 }
 
+// cgen_fp_contract_target reports which compiler dialect should receive local
+// `@[fp_contract]` hints. TinyCC never fuses FMA, so it needs no hint.
+fn (g &FlatGen) cgen_fp_contract_target() string {
+	cc := g.ccompiler.to_lower()
+	if cc == 'msvc' || cc.ends_with('cl.exe') {
+		return 'msvc'
+	}
+	if g.tcc_program_unit || cc == 'tcc' || cc == 'tinyc' || cc.contains('tcc') {
+		return 'tinyc'
+	}
+	if cc == 'clang' || cc.contains('clang') {
+		return 'clang'
+	}
+	return 'gcc'
+}
+
+// fn_decl_fp_contract_mode returns the effective contraction mode
+// (`off`, `on`, `fast`, or '' for the compiler default) for a declaration.
+// A function-level `@[fp_contract]` overrides the enclosing module's setting.
+fn (g &FlatGen) fn_decl_fp_contract_mode(node_id flat.NodeId, module_name string) string {
+	if int(node_id) >= 0 {
+		if value := cgen_decl_attr_arg(g.fn_decl_attributes(node_id), 'fp_contract') {
+			return value
+		}
+	}
+	return g.fp_contract_modules[module_name]
+}
+
+// fn_decl_fp_contract_c_attribute returns GCC's function-scoped optimization
+// attribute for `@[fp_contract]`. Clang ignores GCC's optimize attribute,
+// and MSVC uses pragmas instead.
+fn (g &FlatGen) fn_decl_fp_contract_c_attribute(node_id flat.NodeId, module_name string) string {
+	mode := g.fn_decl_fp_contract_mode(node_id, module_name)
+	if mode == '' || g.cgen_fp_contract_target() != 'gcc' {
+		return ''
+	}
+	return '__attribute__((optimize("fp-contract=${mode}"))) '
+}
+
+// fn_decl_fp_contract_prefix returns compiler pragmas that must precede a
+// function definition with an explicit contraction mode on MSVC, whose
+// `#pragma fp_contract` only distinguishes `on` and `off`.
+fn (g &FlatGen) fn_decl_fp_contract_prefix(node_id flat.NodeId, module_name string) string {
+	mode := g.fn_decl_fp_contract_mode(node_id, module_name)
+	if mode == '' || g.cgen_fp_contract_target() != 'msvc' {
+		return ''
+	}
+	contract := if mode == 'off' { 'off' } else { 'on' }
+	return '#pragma float_control(push)\n#pragma fp_contract(${contract})\n'
+}
+
+// fn_decl_fp_contract_suffix restores the contraction settings pushed before a
+// function definition on MSVC.
+fn (g &FlatGen) fn_decl_fp_contract_suffix(node_id flat.NodeId, module_name string) string {
+	mode := g.fn_decl_fp_contract_mode(node_id, module_name)
+	if mode == '' || g.cgen_fp_contract_target() != 'msvc' {
+		return ''
+	}
+	return '#pragma float_control(pop)\n'
+}
+
+// fn_body_fp_contract_pragma returns Clang's function-scoped contraction pragma,
+// which must be the first line inside the function's compound statement.
+fn (g &FlatGen) fn_body_fp_contract_pragma(node_id flat.NodeId, module_name string) string {
+	mode := g.fn_decl_fp_contract_mode(node_id, module_name)
+	if mode == '' || g.cgen_fp_contract_target() != 'clang' {
+		return ''
+	}
+	return '#pragma clang fp contract(${mode})\n'
+}
+
 // fn_decl_section_c_attribute returns the `section("...")` C attribute of a
 // function, used by ISRs and vector tables that the linker must place at a
 // fixed address. MSVC has no equivalent, so it gets nothing.
@@ -6338,8 +6409,14 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	mut is_naked_fn := false
 	object_export_linkage := g.begin_object_export_linkage(generated_fn_name)
 	g.write_fn_line_directive(node)
+	g.write(g.fn_decl_fp_contract_prefix(node_id, module_name))
 	if is_entry_main {
 		force_main_console := g.tc.declaration_has_attribute(node_id, 'console')
+		mode := g.fn_decl_fp_contract_mode(node_id, module_name)
+		if mode != '' && g.cgen_fp_contract_target() == 'clang' {
+			g.writeln('#pragma clang fp contract(${mode})')
+		}
+		g.write(g.fn_decl_fp_contract_c_attribute(node_id, module_name))
 		g.writeln(g.c_main_declaration(force_main_console))
 		if g.has_builtins {
 			g.writeln('\tg_main_argc = argc;')
@@ -6378,6 +6455,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 		is_naked_fn = naked_prefix.len > 0
 		g.cur_fn_is_naked = is_naked_fn
 		g.write(naked_prefix)
+		g.write(g.fn_decl_fp_contract_c_attribute(node_id, module_name))
 		g.write(g.fn_decl_c_attribute(node_id))
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
@@ -6392,6 +6470,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 		g.write('(')
 		g.write_fn_node_params(node)
 		g.writeln(') {')
+		g.write(g.fn_body_fp_contract_pragma(node_id, module_name))
 	}
 	// All generated temporary identifiers are function-local. Reset immediately
 	// before emitting the body so lookup/preparation work cannot affect spelling.
@@ -6492,6 +6571,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	}
 	g.indent--
 	g.writeln('}')
+	g.write(g.fn_decl_fp_contract_suffix(node_id, module_name))
 	g.writeln('')
 	g.end_fn_line_directives()
 	if g.is_live_function(node_id, module_name) {
@@ -18847,6 +18927,7 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 		// Keep the prototype consistent with the definition for firmware
 		// attributes; both are valid on a C declaration.
 		g.write(g.fn_decl_naked_prefix(item.node_id))
+		g.write(g.fn_decl_fp_contract_c_attribute(item.node_id, item.module))
 		if section := g.fn_decl_section_c_attribute(item.node_id) {
 			g.write('__attribute__((${section})) ')
 		}
