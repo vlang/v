@@ -249,8 +249,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `.u32()` or `.u64()`. Conversions accept `0b`, `0o` and `0x` prefixes and underscores between
   digits, stop at the first invalid character and saturate at the limits of the type.
   Without leading digits the result is zero. Signed types also accept a leading `+` or `-`.
-  Concatenate strings with `+`. The `.replace()` method accepts any two strings, as in
-  `path.replace('@vroot', root)`, and replaces non-overlapping matches from left to right.
+  Concatenate strings with `+`, or append to a mutable local or struct field with `+=`.
+  The `.replace()` method accepts any two strings, as in `path.replace('@vroot', root)`, and
+  replaces non-overlapping matches from left to right.
   An empty search string leaves the input unchanged. Use `.clone()` to copy a string.
   A constant initializer can append literal suffixes to a local or imported string constant,
   as in `shared_object_cache + '.shared'`. It can also replace bytes before appending
@@ -487,7 +488,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `int` and `u8` fields also accept rune literals directly. A `u8` default must fit in one byte.
   Dynamic array fields accept nonempty array literals such as `line_offsets []i32 = [i32(0)]`.
   Each instance gets its own array.
-  Mutable unsigned integer fields also accept `&=` to clear bits using a mask.
+  Mutable integer fields accept `+=`, `-=`, `++` and `--`. Unsigned ones also accept `&=` to
+  clear bits using a mask.
   Structs support up to 4096 fields. Only the first 64 can be marked `@[required]`.
   Struct literals must supply each required field. In a `.c.v` file,
   record and sum type references, typed pointers and `voidptr` fields can default to `nil`.
