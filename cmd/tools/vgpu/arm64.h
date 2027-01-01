@@ -2512,6 +2512,10 @@ GPU uint collected_array(uint elem) {
     return map_pointer(elem) ? MapPointerList + (elem - MapPointer) : array_of(elem);
 }
 
+// Flags beside the element count of an array literal. The next element is a spread, or
+// the array on the stack already belongs to the literal and needs no copy.
+enum { SpreadNext = 1u << 16, OwnedPrefix = 1u << 17 };
+
 GPU bool array_literal(uint kind) {
     return kind >= SpreadArray && kind <= ArrayLiteral;
 }
@@ -2543,7 +2547,7 @@ GPU_NOINLINE void spread_array(LOCAL Builder &c, uint count, bool words) {
 
 // x0 holds the right operand and x2 the destination array. An indexed
 // destination keeps its slot address below these operands for writeback.
-GPU_NOINLINE void append_array(LOCAL Builder &c, uint dest) {
+GPU_NOINLINE void append_array(LOCAL Builder &c, uint dest, bool words = false) {
     bool many = c.type == dest;
     emit(c, 0xa9bf0be0); // stp x0, x2, [sp, #-16]!
     emit(c, 0xf9400040); // ldr x0, [x2]
@@ -2564,9 +2568,21 @@ GPU_NOINLINE void append_array(LOCAL Builder &c, uint dest) {
     copy_elements(c, 2);
     if (many) {
         emit(c, 0xf9400024);
-        copy_elements(c, 1);
+        copy_elements(c, 1, words);
     } else emit(c, 0xf9000461);
     c.type = dest;
+}
+
+// Collect the elements so far before the operand of a later spread.
+GPU_NOINLINE void spread_prefix(LOCAL Builder &c, LOCAL Operator &array) {
+    uint count = array.commas & 4095;
+    if (array.kind == ArrayLiteral) make_array(c, count);
+    if (array.kind != ArrayLiteral && (count || array.kind == SpreadWords))
+        spread_array(c, count, array.kind == SpreadWords);
+    else if (array.kind != ArrayLiteral) pop_value(c, 0);
+    emit(c, Push);
+    array.kind = SpreadArray;
+    array.commas = SpreadNext;
 }
 
 GPU_NOINLINE uint numeric_literal(LOCAL Builder &c, uint type, bool negative) {
@@ -3715,9 +3731,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         (t[c.i+2].kind != ',' && t[c.i+2].kind != ')')) return 10;
                     int slot = lookup(c, c.i+1);
                     if (slot < 0 || !c.writable[slot]) return 13;
-                    if (c.types[slot] != param_type(c.b, target, call.commas)) return 10;
+                    uint param = param_type(c.b, target, call.commas);
                     c.type = c.types[slot];
-                    local_address(c, uint(slot));
+                    if (record_ref(c.type) && param >= Record && param < Reference &&
+                        record_id(c.type) == record_id(param)) {
+                        load_local(c, uint(slot), 0);
+                        emit(c, 0xb2400000); // orr x0, x0, #1, as in mutable_receiver()
+                        c.type = param;
+                    } else if (c.type == param) local_address(c, uint(slot));
+                    else return 10;
                     c.i += 2;
                     emit(c, Push);
                     operand = false;
@@ -5301,14 +5323,33 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (fixed_i32(c.type)) array.kind = SpreadWords;
                 array.target = element_type(c.type);
                 if (array.target == Opaque) array.target = OpaqueSlot;
+            } else if (array.commas & SpreadNext) {
+                if (!array_type(c.type)) return 18;
+                uint elem = element_type(c.type);
+                if ((elem == Opaque ? uint(OpaqueSlot) : elem) != array.target) return 18;
+                bool words = fixed_i32(c.type);
+                pop_value(c, 0);
+                emit(c, Pop | 2);
+                c.type = collected_array(array.target);
+                append_array(c, c.type, words);
+                emit(c, Push);
+                array.commas = OwnedPrefix;
             } else {
                 if (c.type == Opaque) c.type = OpaqueSlot;
                 if (c.type >= 32 * ArrayUnit || !c.type) return 18;
                 if (interface_type(array.target) && box_interface(c, array.target, true)) return 18;
                 if (array.target && array.target != c.type) return 18;
                 array.target = c.type;
-                if (++array.commas > 4095) return 11;
+                if ((++array.commas & 65535) > 4095) return 11;
             }
+            uint next = c.i + uint(k == ',');
+            if (k != ']' && t[next].kind == '.' && t[next+1].kind == '.' && t[next+2].kind == '.') {
+                spread_prefix(c, array);
+                c.i = next+3;
+                operand = true;
+                continue;
+            }
+            uint count = array.commas & 65535;
             if (k != ',' && k != ']') {
                 operand = true;
                 continue; // the current token starts the next element
@@ -5318,8 +5359,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (k == ',') c.i++;
                 if (spread) {
                     if (t[c.i+1].kind == '!') return 18;
-                    spread_array(c, array.commas, array.kind == SpreadWords);
-                } else make_array(c, array.commas, array.target == I32 && t[c.i+1].kind == '!');
+                    if (array.commas == OwnedPrefix) pop_value(c, 0);
+                    else spread_array(c, count, array.kind == SpreadWords);
+                } else make_array(c, count, array.target == I32 && t[c.i+1].kind == '!');
                 c.type = collected_array(array.target);
                 if (t[c.i+1].kind == '!') {
                     uint tag = fixed_tag(array.target);
