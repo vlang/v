@@ -470,6 +470,9 @@ fn (mut p Process) unix_spawn_process_libc(start_stopped bool) int {
 }
 
 fn (mut p Process) unix_stop_process() {
+	if p.pid <= 0 {
+		return
+	}
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal($if macos { 17 } $else { 19 }, false)
 	} $else {
@@ -482,6 +485,9 @@ fn (mut p Process) unix_stop_process() {
 }
 
 fn (mut p Process) unix_resume_process() {
+	if p.pid <= 0 {
+		return
+	}
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal($if macos { 19 } $else { 18 }, false)
 	} $else {
@@ -494,6 +500,9 @@ fn (mut p Process) unix_resume_process() {
 }
 
 fn (mut p Process) unix_term_process() {
+	if p.pid <= 0 {
+		return
+	}
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal(15, false)
 	} $else {
@@ -506,6 +515,9 @@ fn (mut p Process) unix_term_process() {
 }
 
 fn (mut p Process) unix_kill_process() {
+	if p.pid <= 0 {
+		return
+	}
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal(9, false)
 	} $else {
@@ -518,6 +530,9 @@ fn (mut p Process) unix_kill_process() {
 }
 
 fn (mut p Process) unix_kill_pgroup() {
+	if p.pid <= 0 {
+		return
+	}
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal(9, true)
 	} $else {
