@@ -76,6 +76,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
 - Functions with up to 32 named parameters including the receiver, mutable arguments,
   and up to eight results. Forward calls and recursion work. Value-returning functions need
   a top-level return. Bind multiple results with a matching declaration, e.g. `a, b := pair()!`.
+  Lists such as `kind, path := fields[0], fields[1]` declare up to eight locals, and
+  `mut lo, mut hi := 0, items.len` makes them mutable. Assign existing mutable locals with
+  `a, b = b, a` or `a, b = pair()`. All values are evaluated before any local changes.
+  Use `_` to ignore a value.
 - `spawn work(arg)` launches a named V function on a Darwin pthread. The target can take
   immutable parameters and return either no result or one ordinary value. Spawned functions
   cannot be variadic, generic, unsafe or fallible. Call `.wait()` once on a thread handle
@@ -239,6 +243,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Use `.all_before()`, `.all_after()` or `.all_after_first()` for the first occurrence of a
   string delimiter, and `.all_before_last()` or `.all_after_last()` for the last occurrence.
   An empty or absent delimiter leaves the input unchanged.
+  Convert a string with `.int()`, `.i8()`, `.i16()`, `.i32()`, `.i64()`, `.u8()`, `.u16()`,
+  `.u32()` or `.u64()`. Conversions accept `0b`, `0o` and `0x` prefixes and underscores between
+  digits, stop at the first invalid character and saturate at the limits of the type.
+  Without leading digits the result is zero. Signed types also accept a leading `+` or `-`.
   Concatenate strings with `+`. The `.replace()` method accepts a one- or two-byte ASCII search
   literal and a single-byte ASCII replacement, as in `name.replace('__', '.')`.
   A constant initializer can append literal suffixes to a local or imported string constant,
