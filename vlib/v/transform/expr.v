@@ -1469,6 +1469,12 @@ fn (t &Transformer) alias_eq_operator_handles_infix(lhs_id NodeId, rhs_id NodeId
 
 fn (t &Transformer) operator_alias_type_for_operand(id NodeId, op Op) ?u32 {
 	if id < 0 { return none }
+	if sc := t.find_smartcast_for_expr(id) {
+		sc_type := t.smartcast_target_type(sc)
+		if sc_type != 0 {
+			return t.operator_alias_type_in_chain(sc_type, op)
+		}
+	}
 	node := t.node_value(id)
 	if is_index(node) {
 		if raw_base_id := t.raw_var_type_for_expr(t.first_child(node)) {
@@ -1481,7 +1487,52 @@ fn (t &Transformer) operator_alias_type_for_operand(id NodeId, op Op) ?u32 {
 				elem = source_type_syntax(raw_base(elem)).trimmed()
 				is_pointer_element = true
 			}
-			shape := source_type_shape(elem)
+			mut shape := source_type_shape(elem)
+			if !shape.has(.array_type) && !shape.has(.map_type) && !shape.has(.leading_bracket) {
+				if first_base := t.alias_target_type_preserving_main_lock(elem) {
+					mut candidate := source_type_syntax(first_base).trimmed()
+					mut ptr_seen := is_pointer_element
+					for has_shape(candidate, .mutable_type) || is_pointer_type(candidate) {
+						if is_pointer_type(candidate) {
+							ptr_seen = true
+						}
+						candidate = source_type_syntax(raw_base(candidate)).trimmed()
+					}
+					candidate_shape := source_type_shape(candidate)
+					if candidate_shape.has(.array_type) || candidate_shape.has(.map_type)
+						|| candidate_shape.has(.leading_bracket) {
+						elem = candidate
+						shape = candidate_shape
+						is_pointer_element = ptr_seen
+					} else if candidate != 0 && candidate != elem {
+						mut seen_base := map[u32]bool{}
+						seen_base[elem] = true
+						for candidate != 0 && candidate !in seen_base {
+							seen_base[candidate] = true
+							next_base := t.alias_target_type_preserving_main_lock(candidate) or {
+								break
+							}
+							mut next_candidate := source_type_syntax(next_base).trimmed()
+							for has_shape(next_candidate, .mutable_type)
+								|| is_pointer_type(next_candidate) {
+								if is_pointer_type(next_candidate) {
+									ptr_seen = true
+								}
+								next_candidate = source_type_syntax(raw_base(next_candidate)).trimmed()
+							}
+							next_shape := source_type_shape(next_candidate)
+							if next_shape.has(.array_type) || next_shape.has(.map_type)
+								|| next_shape.has(.leading_bracket) {
+								elem = next_candidate
+								shape = next_shape
+								is_pointer_element = ptr_seen
+								break
+							}
+							candidate = next_candidate
+						}
+					}
+				}
+			}
 			if shape.has(.array_type) {
 				elem = source_type_syntax(raw_base(elem)).trimmed()
 			} else if shape.has(.map_type) || shape.has(.leading_bracket) {
@@ -1493,16 +1544,24 @@ fn (t &Transformer) operator_alias_type_for_operand(id NodeId, op Op) ?u32 {
 				return none
 			}
 			clean_id := t.trim_pointer_type(elem)
-			for candidate in [clean_id, t.normalize_type_alias(clean_id)]! {
-				if candidate != 0 && t.is_type_alias_name(candidate) {
-					if _ := t.struct_operator_call_info(candidate, op) { return candidate }
-				}
-			}
-			return none
+			return t.operator_alias_type_in_chain(clean_id, op)
 		}
 	}
-	mut candidates := [3]u32{}
+	mut candidates := [5]u32{}
 	mut candidate_count := 0
+	if node.kind == .ident {
+		raw_var_type := t.raw_var_type(node.value)
+		if raw_var_type != 0 {
+			candidates[candidate_count] = raw_var_type
+			candidate_count++
+		}
+	}
+	if raw_const_type := t.raw_const_type_name_for_expr(id) {
+		if raw_const_type != 0 {
+			candidates[candidate_count] = raw_const_type
+			candidate_count++
+		}
+	}
 	raw_type := t.raw_checker_node_type(id)
 	if raw_type != 0 {
 		candidates[candidate_count] = raw_type
@@ -1520,10 +1579,35 @@ fn (t &Transformer) operator_alias_type_for_operand(id NodeId, op Op) ?u32 {
 		}
 	}
 	for i in 0 .. candidate_count {
-		clean_type := t.trim_pointer_type(candidates[i])
+		if alias_type := t.operator_alias_type_in_chain(candidates[i], op) {
+			return alias_type
+		}
+	}
+	return none
+}
 
-		if clean_type == 0 || !t.is_type_alias_name(clean_type) { continue }
-		if _ := t.struct_operator_call_info(clean_type, op) { return clean_type }
+// operator_alias_type_in_chain walks alias definitions one hop at a time so
+// dotted or imported aliases are checked before their targets.
+fn (t &Transformer) operator_alias_type_in_chain(start_id u32, op Op) ?u32 {
+	mut current := t.trim_pointer_type(start_id)
+	if current == 0 || !t.is_type_alias_name(current) { return none }
+	if _ := t.struct_operator_call_info(current, op) { return current }
+	mut next := t.trim_pointer_type(t.alias_target_type_preserving_main_lock(current) or {
+		t.normalize_type_alias(current)
+	})
+	if next == 0 || next == current || !t.is_type_alias_name(next) { return none }
+	mut seen := map[u32]bool{}
+	seen[current] = true
+	current = next
+	for {
+		if current in seen { return none }
+		seen[current] = true
+		if _ := t.struct_operator_call_info(current, op) { return current }
+		next = t.trim_pointer_type(t.alias_target_type_preserving_main_lock(current) or {
+			t.normalize_type_alias(current)
+		})
+		if next == 0 || next == current || !t.is_type_alias_name(next) { return none }
+		current = next
 	}
 	return none
 }
