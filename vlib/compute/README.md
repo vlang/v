@@ -98,6 +98,50 @@ dispatches instead of pretending to run shaders.
 compiled only with `-d vulkan` and needs the Vulkan headers and loader; see its
 README for the required `CFLAGS`/`LDFLAGS`.
 
+## Multi-pass jobs (`compute.job`)
+
+`compute.job` (in `job/`) is a general, multi-pass job abstraction on top of
+the host API. A `JobMetadata` document declares the buffers a job needs, the
+passes that run in order, and the capabilities the host must provide. It does
+not describe a shader format or a specific device: the same metadata can be
+run against any backend that implements the job protocol.
+
+`JobBackend` is the implementation contract behind a `JobDevice`: it allocates
+and stages buffers, begins and ends jobs, and launches one pass at a time.
+`launch_pass` returns a `JobStep`: `.done`, `.failed` with a message, or
+`.need_input` with a `HostRequest` when the pass needs host-supplied buffer
+data before it can continue. `JobDevice` wraps a backend, validates metadata,
+allocates and stages buffers, launches passes in order, drives host feedback
+through a caller-supplied `Resolver`, and reads every buffer back into a
+`JobResult`.
+
+Backends are provided behind feature flags and cross-platform stubs:
+
+- `new_software_job_backend()` — host-memory backend for tests and tooling
+  (always available; never executes).
+- `compute.job.metal` — Metal, gated `macos && arm64` (no flag required).
+- `compute.job.cuda` — CUDA, gated `-d cuda`.
+- `compute.job.vulkan` — Vulkan, gated `-d vulkan` (reuses `compute.vulkan`;
+  single pass, no host feedback in v1).
+
+`JobMetadata` carries three additive, backend-facing fields beyond the core
+schema: `source` (backend program source, e.g. a Metal shader), `profile`
+(target profile/architecture hint, e.g. `sm_80`), and `target` (target format
+hint, e.g. `spirv`). All are optional and default to empty.
+
+`new_software_job_backend()` reports `multi_pass` and `host_feedback` but never
+executes passes or modifies buffer contents.
+
+### General-purpose v2 layer
+
+`JobMetadataV2`, `JobBackendV2`, and `JobDeviceV2` extend the job contract for
+all computational workloads, including latency-sensitive text rendering:
+first-class textures/samplers/uniforms, async `run_async` with pass fences,
+ring-buffer streaming with partial updates, priority/prefetch host feedback,
+SDF/atlas templates with a host-memory text executor, and explicit pass DAGs.
+See `job/README.md` for the phase-by-phase description. Schema v1 and the v1
+API remain unchanged.
+
 ## Limits
 
 This is an early contract, not a complete GPU programming model. The default
