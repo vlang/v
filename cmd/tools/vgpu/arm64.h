@@ -28,6 +28,9 @@ struct Builder {
     // innermost loop began selects the ones that a break or continue must run.
     uint defer_top, defer_saves, loop_base;
     bool in_defer;
+    // Lets expression() hand an 'or' block to statements(). One allows it. A larger
+    // value holds the branch to patch, shifted left by one, and whether err has a slot.
+    uint or_site;
 };
 
 // Inlining the capacity check at every instruction site makes the Metal
@@ -3377,6 +3380,63 @@ GPU_NOINLINE uint loop_exit(LOCAL Builder &c, LOCAL Operator *ops, uint depth) {
     return c.error ? c.error : uint(Accepted);
 }
 
+// A statement ends before a closing brace, a literal or a name on the next line.
+GPU bool statement_end(Input b, uint i) {
+    uint k = b.tokens[i].kind;
+    return !k || k == '}' || k == ';' || k == '$' ||
+           (k >= FloatLit && k <= RuneLit) || array_line_break(b, i);
+}
+
+GPU bool assignment(uint k) {
+    return k == Inc || k == Dec || k == Declare || k == '=' || k == AddAssign ||
+           k == SubAssign || k == OrAssign || k == AndAssign || k == Append || k == Arrow;
+}
+
+// Skip a bracketed group that starts at i.
+GPU_NOINLINE uint skip_group(Input b, uint i) {
+    uint depth = 0;
+    for (;; i++) {
+        uint k = b.tokens[i].kind;
+        if (!k) return i;
+        if (k == '{' || k == '(' || k == '[') depth++;
+        if ((k == '}' || k == ')' || k == ']') && !--depth) return i+1;
+    }
+}
+
+// Hand an 'or' block over to statements() if it ends its statement and needs more than
+// the calls, prints and exits that expression() compiles.
+GPU_NOINLINE bool statement_fallback(LOCAL Builder &c, Operator op) {
+    Input b = c.b;
+    if (c.or_site != 1 || (op.kind != Fallback && op.kind != ErrorFallback)) return false;
+    c.or_site = 0;
+    if (b.tokens[c.i-1].kind != '{' || !statement_end(b, skip_group(b, c.i-1))) return false;
+    uint depth = 1;
+    for (uint i = c.i; depth; i++) {
+        uint k = b.tokens[i].kind;
+        if (!k) return false;
+        if (k == '{') depth++;
+        if (k == '}') depth--;
+        bool found = assignment(k);
+        if (k == Name) {
+            if (depth == 1) {
+                found = word(b, i, "for") || word(b, i, "defer") || word(b, i, "match");
+                if (word(b, i, "if") && (i == c.i || array_line_break(b, i))) {
+                    uint j = i;
+                    while (b.tokens[j].kind && b.tokens[j].kind != '{') j++;
+                    found = !word(b, skip_group(b, j), "else");
+                }
+            } else found = word(b, i, "return") || word(b, i, "continue") || word(b, i, "break") ||
+                           word(b, i, "println") || word(b, i, "eprintln");
+        }
+        if (found) {
+            c.type = op.target;
+            c.or_site = (op.commas << 1) | uint(op.kind == ErrorFallback);
+            return true;
+        }
+    }
+    return false;
+}
+
 // On success the payload is already in x0. A terminating failure path
 // needs no replacement value and must not change the type at the join.
 GPU_NOINLINE uint finish_fallback(LOCAL Builder &c, Operator fallback, bool terminal) {
@@ -3523,6 +3583,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         uint k = t[c.i].kind;
         if (operand) {
             if (depth == 64) return 11;
+            if (c.or_site && depth == 1 && statement_fallback(c, ops[0])) return c.error;
             if (k == Name && in_fallback(ops, depth)) {
                 uint err = loop_exit(c, ops, depth);
                 if (err == Accepted) {
@@ -6071,7 +6132,7 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
 
 // A body worker tracks up to 32 nested blocks. The local count never exceeds
 // 64, and a loop and an else branch cannot occupy the same stack entry.
-enum BlockKind : uchar { RegularBlock, LoopBlock, ElseBlock, DeferBlock };
+enum BlockKind : uchar { RegularBlock, LoopBlock, ElseBlock, DeferBlock, OrBlock };
 enum { EndlessLoop = 0xb400001d }; // cbz x29, end
 struct Block {
     uint start, patch;
@@ -6391,16 +6452,36 @@ GPU_NOINLINE bool statement_arms(Input b, uint start, uint end) {
     return false;
 }
 
+// Tell an assignment or a call whose result is unused from the value of an arm.
+GPU_NOINLINE bool arm_statement(Input b, uint start) {
+    GLOBAL Token *t = b.tokens;
+    if (t[start].kind != Name) return false;
+    if (word(b, start, "mut")) return true;
+    bool call = false;
+    uint i = start+1;
+    for (;;) {
+        uint k = t[i].kind;
+        if (k == '.' && t[i+1].kind == Name) { i += 2; call = false; }
+        else if (k == '(' || k == '[') { i = skip_group(b, i); call = k == '('; }
+        else break;
+    }
+    if (t[i].kind == Append) return i == start+1; // otherwise a shift
+    if (assignment(t[i].kind) || t[i].kind == ',') return true;
+    if (!call) return false;
+    if (t[i].kind == '!' || t[i].kind == '?') i++;
+    else if (word(b, i, "or") && t[i+1].kind == '{') i = skip_group(b, i+1);
+    return t[i].kind != '}' && statement_end(b, i);
+}
+
 GPU_NOINLINE uint arm_value(LOCAL Builder &c, LOCAL Block &arm) {
     GLOBAL Token *t = c.b.tokens;
-    uint op = t[c.i+1].kind;
     if (arm.finished) return 7;
-    if (word(c.b, c.i, "mut") || op == Declare || op == '=' || op == Inc ||
-        op == Dec || op == AddAssign || op == SubAssign || op == OrAssign || op == Append || op == ',') return 0;
-    uint err = expression(c, false, false, 1, Void, true);
+    if (arm_statement(c.b, c.i)) return 0;
+    uint type = c.types[arm.locals-1];
+    bool fallback = arm.kind == OrBlock;
+    uint err = expression(c, false, false, 1, fallback ? type : uint(Void), !fallback);
     if (err) return err;
     if (t[c.i].kind != '}') return 7;
-    uint type = c.types[arm.locals-1];
     if (!c.type || c.type == NoneValue || (type && type != c.type)) return 18;
     c.types[arm.locals-1] = c.type;
     arm.finished = true;
@@ -6496,6 +6577,49 @@ GPU_NOINLINE uint collection_statement(LOCAL Builder &c) {
     if (!c.writable[slot]) return 13;
     c.i++;
     return map_assignment(c, slot, c.types[slot], MaxFields);
+}
+
+// Open the scope of an 'or' block that expression() left to statements(). The success
+// path jumps over it with the payload in x0. With a name, the block must also leave a
+// value there or exit. As in an if initializer, the destination is hidden until the end.
+GPU_NOINLINE uint begin_or(LOCAL Builder &c, LOCAL Block &block, uint name, bool writable) {
+    uint site = c.or_site;
+    c.or_site = 0;
+    block = Block{c.locals - (site & 1), site >> 1, 0, OrBlock, name != 0, false, name};
+    if (name) {
+        if (!c.type || c.type == ErrorValue) return 18;
+        if (c.locals == 64) return 11;
+        c.names[c.locals] = name+1;
+        c.types[c.locals] = c.type;
+        c.writable[c.locals++] = writable;
+    }
+    block.locals = uchar(c.locals);
+    return c.error;
+}
+
+GPU_NOINLINE uint end_or(LOCAL Builder &c, Block block) {
+    if (block.binding && !block.finished) return 7;
+    c.i++;
+    c.locals = block.start;
+    if (c.error || c.pc - block.patch >= (1u << 18)) return 11;
+    c.b.code[block.patch] |= (c.pc - block.patch) << 5;
+    if (!block.binding) return 0;
+    uint name = block.breaks;
+    int slot = int(c.locals);
+    c.type = c.types[block.locals-1];
+    if (c.b.tokens[name+1].kind == Declare) {
+        c.names[slot] = name;
+        c.types[slot] = c.type;
+        c.writable[slot] = c.writable[block.locals-1];
+        c.locals++;
+    } else {
+        slot = lookup(c, name);
+        uint err = box_value(c, c.types[slot], false);
+        if (err) return err;
+        if (!assignable(c.b, c.types[slot], c.type)) return 18;
+    }
+    store_local(c, uint(slot));
+    return c.error;
 }
 
 // Compile the body where it is declared and skip it. Every exit from the scope calls it.
@@ -6615,6 +6739,11 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 continue;
             }
             close_scope(c, block.patch == match_block ? matches[depth].base+1 : block.locals);
+            if (block.kind == OrBlock) {
+                uint err = end_or(c, block);
+                if (err) return err;
+                continue;
+            }
             if (block.patch == match_block) {
                 bool finished = false;
                 uint err = finish_arm(c, matches[depth], finished);
@@ -6832,6 +6961,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             c.i++;
             library_call(c, CallExit);
             if (depth == selected) returned = true;
+            if (depth && blocks[depth-1].kind == OrBlock) blocks[depth-1].finished = true;
             if (depth && blocks[depth-1].patch == match_block)
                 matches[depth-1].arm_returned = true;
             continue;
@@ -6885,8 +7015,15 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         if (t[c.i].kind == Name && (word(c.b, c.i, "spawn") ||
             t[c.i+1].kind == '(' || qualified_name(c.b, c.i) ||
             generic_call(c.b, c.i))) {
+            c.or_site = 1;
             uint err = expression(c, false, true);
             if (err) return err;
+            if (c.or_site > 1) {
+                if (depth == 32) return 11;
+                err = begin_or(c, blocks[depth++], 0, false);
+                if (err) return err;
+            }
+            c.or_site = 0;
             continue;
         }
         bool writable = word(c.b, c.i, "mut");
@@ -6962,8 +7099,16 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 blocks[depth++] = arm;
                 continue;
             }
+            c.or_site = !word(c.b, c.i, "if") && !word(c.b, c.i, "match");
             uint err = value_expression(c);
             if (err) return err;
+            if (c.or_site > 1) {
+                if (depth == 32) return 11;
+                err = begin_or(c, blocks[depth++], name, writable);
+                if (err) return err;
+                continue;
+            }
+            c.or_site = 0;
             if (c.type == NoneValue) return 18;
             slot = int(c.locals++);
             c.names[slot] = name;
@@ -6984,8 +7129,16 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 c.type = c.types[slot];
                 emit(c, 0x52800020);
             } else if (op == '=' || op == AddAssign || op == SubAssign || op == OrAssign) {
+                c.or_site = op == '=' && !word(c.b, c.i, "if") && !word(c.b, c.i, "match");
                 uint err = value_expression(c, c.types[slot]);
                 if (err) return err;
+                if (c.or_site > 1) {
+                    if (depth == 32) return 11;
+                    err = begin_or(c, blocks[depth++], name, false);
+                    if (err) return err;
+                    continue;
+                }
+                c.or_site = 0;
             } else return 7;
             if (!assignable(c.b, c.types[slot], c.type)) return 18;
             if (op == AddAssign && c.types[slot] == Str) {

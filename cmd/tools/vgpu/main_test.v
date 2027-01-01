@@ -3509,6 +3509,380 @@ fn main() {
 	}
 }
 
+fn test_metal_or_block_bodies() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_or_statements_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'or_statements.v')
+		program := os.join_path(dir, 'or_statements')
+		os.write_file(input, "module main
+
+struct Item {
+mut:
+	n    int
+	name string
+}
+
+struct Counter {
+mut:
+	total int
+}
+
+fn (mut c Counter) bump(n int) {
+	c.total += n
+}
+
+fn list(n int) ![]string {
+	if n < 3 {
+		return error('try \${n}')
+	}
+	return ['a', 'b']
+}
+
+fn num(s string) !int {
+	if s == '' {
+		return error_with_code('empty', 7)
+	}
+	return s.len
+}
+
+fn maybe(n int) ?string {
+	if n > 0 {
+		return 'n\${n}'
+	}
+	return none
+}
+
+fn check(n int) ! {
+	if n % 2 == 1 {
+		return error('odd \${n}')
+	}
+}
+
+fn wide(n int) !i64 {
+	if n == 0 {
+		return error('zero')
+	}
+	return i64(n) * 10000000000
+}
+
+fn item(n int) !Item {
+	if n < 0 {
+		return error('negative')
+	}
+	return Item{n, 'item'}
+}
+
+fn log(s string) {
+	println('log \${s}')
+}
+
+// The loop in cmd/v that retries a failing call.
+fn retry(limit int) int {
+	mut lines := []string{}
+	mut attempt := 0
+	for {
+		lines = list(attempt) or {
+			attempt++
+			if attempt < limit {
+				continue
+			}
+			println('giving up: \${err}')
+			return 1
+		}
+		break
+	}
+	for line in lines {
+		println(line)
+	}
+	return attempt * 10
+}
+
+fn declared(s string) int {
+	mut failures := 0
+	n := num(s) or {
+		failures++
+		code := err.code()
+		log('failed \${code}')
+		code * 2 + failures
+	}
+	mut m := num(s) or {
+		failures += 11
+		failures - 13
+	}
+	m += failures
+	return n * 100 + m
+}
+
+fn optional(n int) string {
+	mut seen := 0
+	name := maybe(n) or {
+		seen++
+		if seen > 5 {
+			return 'never'
+		}
+		'none \${seen}'
+	}
+	return name + '!'
+}
+
+fn leaves(n int) string {
+	mut steps := 0
+	s := maybe(n) or {
+		steps++
+		return 'left \${steps}'
+	}
+	return s
+}
+
+fn statement(n int) int {
+	mut c := Counter{}
+	check(n) or {
+		c.bump(5)
+		text := err.msg()
+		c.total += text.len
+		for i in 0 .. 3 {
+			if i == 1 {
+				continue
+			}
+			c.bump(i)
+		}
+	}
+	num('') or {
+		if n > 2 {
+			log('big')
+		}
+		c.total++
+	}
+	return c.total
+}
+
+fn guarded(n int) !int {
+	mut tries := 0
+	check(n) or {
+		tries++
+		if n > 3 {
+			return err
+		}
+		if n == 3 {
+			log('three')
+		} else {
+			log('other')
+		}
+	}
+	return tries
+}
+
+fn loops() int {
+	mut sum := 0
+	mut skipped := 0
+	for s in ['a', '', 'bcd', '', 'x'] {
+		n := num(s) or {
+			skipped++
+			if skipped == 2 {
+				break
+			}
+			continue
+		}
+		sum += n
+	}
+	return sum * 10 + skipped
+}
+
+fn nested(s string) int {
+	mut depth := 0
+	a := num(s) or {
+		depth++
+		b := num(s + s) or {
+			depth++
+			c := num('abc') or {
+				depth = 100
+				0
+			}
+			c + depth
+		}
+		b * 10 + depth
+	}
+	return a
+}
+
+fn n_missing() int {
+	return 1
+}
+
+fn lookups(key string, i int) string {
+	mut m := map[string]int{}
+	m['a'] = 1
+	m['b'] = 0
+	names := ['x', 'y']
+	mut missing := ''
+	n := m[key] or {
+		missing += 'key '
+		n_missing() - 2
+	}
+	name := names[i] or {
+		missing += 'index '
+		log(missing)
+		'?'
+	}
+	at := 'hello'.index(key) or {
+		missing += 'text'
+		9
+	}
+	return '\${n} \${name} \${at} \${missing}'
+}
+
+fn scopes(n int) int {
+	mut out := 0
+	x := num('') or {
+		defer_note(n)
+		tmp := n * 2
+		out = tmp
+		tmp + 1
+	}
+	check(1) or {
+		defer {
+			out += 1000
+		}
+		tmp := 'text'
+		out += tmp.len
+	}
+	tmp := out
+	return tmp * 10 + x
+}
+
+fn defer_note(n int) {
+	println('note \${n}')
+}
+
+fn records(n int) int {
+	mut bad := 0
+	mut it := item(n) or {
+		bad++
+		Item{bad, 'fallback'}
+	}
+	it.n += 4
+	println(it.name)
+	it = item(-n) or {
+		bad++
+		log(err.msg())
+		Item{
+			n:    bad
+			name: 'second'
+		}
+	}
+	println(it.name)
+	return it.n + bad
+}
+
+fn matched(n int, s string) int {
+	match s {
+		'x' {
+			mut k := 1
+			v := num('') or {
+				k++
+				return k + n
+			}
+			return v
+		}
+		else {
+			mut big := i64(1)
+			big = wide(n) or {
+				log('wide')
+				big += 2
+				5
+			}
+			println(big)
+			return 0
+		}
+	}
+}
+
+fn shifts(n int) int {
+	k := if n == 3 {
+		log('shift')
+		int(n) << 4
+	} else {
+		n
+	}
+	mut extra := 0
+	m := num('') or {
+		extra++
+		k * 2 + (int(k) << extra)
+	}
+	return m
+}
+
+fn arms(c bool) int {
+	mut hits := 0
+	v := if c {
+		log('arm')
+		hits++
+		hits + 5
+	} else {
+		hits = 40
+		hits
+	}
+	return v
+}
+
+fn main() {
+	println(retry(2))
+	println(retry(9))
+	println(declared(''))
+	println(declared('abcd'))
+	println(optional(0))
+	println(optional(4))
+	println(leaves(0) + leaves(2))
+	for i in 0 .. 5 {
+		println(statement(i))
+		println(guarded(i) or { -1 })
+	}
+	println(loops())
+	println(nested(''))
+	println(nested('ab'))
+	println(lookups('a', 1))
+	println(lookups('b', 5))
+	println(lookups('h', 0))
+	println(lookups('q', -1))
+	println(scopes(3))
+	println(records(1))
+	println(records(-1))
+	println(matched(3, 'x'))
+	println(matched(0, 'y'))
+	println(matched(2, 'y'))
+	println(arms(true) + arms(false))
+	println(shifts(3) + shifts(4))
+	mut stop := 0
+	num('') or {
+		stop++
+		println('stop \${stop} \${err}')
+		exit(stop + 2)
+	}
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 3, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == 'giving up: try 1~1~a~b~30~log failed 7~1511~404~none 1!~n4!~left 1n2~1~0~13~log ' +
+			'other~1~1~0~log big~13~log three~1~log big~1~0~42~52~2~1 y 9 text~log index ~0 ?' +
+			' 9 index text~-1 x 0 key ~log key index ~-1 ? 9 key index text~note 3~10107~item' +
+			'~log negative~second~2~fallback~item~2~5~log wide~5~0~20000000000~0~log arm~46~l' +
+			'og shift~208~stop 1 empty; code: 7'
+		for invalid in ['x := f() or { n++ } n = x', "x := f() or { n++ 'a' } n = x",
+			'x := f() or { n++ x } n = x', 'x := f() or { if c { return 1 } } n = x',
+			'x := f() or { n++ 3 n++ } n = x', 'v() or { n++ err = 1 }',
+			'v() or { q := 1 n += q } n = q', 'v() or { n++ } println(err)', "n = f() or { n++ 'a' }",
+			'n = f() or { n++ break }', 'v() or { n++ continue }'] {
+			os.write_file(input, "fn f() !int { return error('x') } fn v() ! { return error('x') }
+fn g(c bool) int { mut n := 0 ${invalid} return n } fn main() { println(g(true)) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
