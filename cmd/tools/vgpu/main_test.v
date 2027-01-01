@@ -2711,6 +2711,152 @@ fn main() {
 	}
 }
 
+fn test_metal_compound_assignment() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_append_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'append.v')
+		program := os.join_path(dir, 'append')
+		os.write_file(input, "module main
+
+struct Inner {
+	n int
+}
+
+struct Entry {
+mut:
+	name  string
+	count int
+	small u8
+	low   i16
+	wide  u32
+	half  i32
+	big   u64
+	inner Inner
+}
+
+fn (mut e Entry) add(s string, n int) {
+	e.name += s
+	e.count += n
+	e.small++
+}
+
+fn extend(start string, times int) string {
+	mut text := start
+	for _ in 0 .. times {
+		text += text
+	}
+	return text
+}
+
+fn part(n int) string {
+	println(n)
+	return if n % 2 == 0 { '<even>' } else { '<odd>' }
+}
+
+fn grow(mut e Entry) {
+	e.name += '!'
+	e.count--
+}
+
+fn main() {
+	mut s := ''
+	s += ''
+	println('[' + s + ']')
+	s += 'a'
+	s += 'é猫'
+	before := s
+	s += s
+	println(s)
+	println(before)
+	println(s.len)
+	for i in 0 .. 4 {
+		s += part(i)
+	}
+	println(s)
+	s += if s.len > 3 { 'long' } else { 'short' }
+	s += 'x' + 'y'
+	println(s)
+	t := extend('ab', 5)
+	println(t.len)
+	println(t)
+	mut e := Entry{
+		name:  'one'
+		count: 5
+	}
+	saved := e
+	e.name += ' two'
+	e.name += e.name
+	e.count += 7
+	e.count -= 20
+	println(e.name)
+	println(e.count)
+	println(saved.name)
+	println(saved.count)
+	e.add('/added', 100)
+	e.add('/again', -3)
+	grow(mut e)
+	println(e.name)
+	println(e.count)
+	println(e.small)
+	e.small += 253
+	println(e.small)
+	e.small += 2
+	println(e.small)
+	e.small--
+	println(e.small)
+	e.low -= 32767
+	e.low--
+	println(e.low)
+	e.low--
+	println(e.low)
+	e.wide--
+	println(e.wide)
+	e.wide += 2
+	println(e.wide)
+	e.half -= 2147483647
+	println(e.half)
+	e.big--
+	println(e.big)
+	e.big++
+	println(e.big)
+	mut big := ''
+	for i in 0 .. 3000 {
+		if i % 3 == 0 {
+			big += 'abc'
+		} else {
+			big += '-'
+		}
+	}
+	println(big.len)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == '[]~aé猫aé猫~aé猫~12~0~1~2~3~aé猫aé猫<even><odd><even><odd>~aé猫aé猫<even><odd><even><od' +
+			'd>longxy~64~abababababababababababababababababababababababababababababababab~one' +
+			' twoone two~-8~one~5~one twoone two/added/again!~88~2~255~1~0~-32768~32767~42949' +
+			'67295~1~-2147483647~18446744073709551615~0~5000'
+		defs := 'struct Inner { n int } struct E { mut: name string n int inner Inner names []string on bool } '
+		for invalid in ["s -= 'x'", 's++', 's += 1', "fixed += 'x'", "n += 'x'", 'e.name += 1',
+			"e.name -= 'x'", 'e.name++', "e.n += 'x'", 'e.inner += 1', "e.names += 'x'", 'e.on++',
+			"frozen.name += 'x'", 'frozen.n++', 'e.missing += 1'] {
+			os.write_file(input, defs + "fn main() { mut s := 'a' fixed := 'b' mut n := 1 mut e := E{} frozen := E{} ${invalid} println(s + fixed + e.name + frozen.name) println(n) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		os.write_file(input, defs + "fn main() { mut s := 'a' mut e := E{} s += 'b' e.name += s e.n++ println(e.name) println(e.n) }")!
+		build(input, program)!
+		valid := os.exec([program])
+		assert valid.exit_code == 0 && valid.output.trim_space().split_into_lines() == [
+			'ab',
+			'1',
+		], valid.output
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')

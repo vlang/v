@@ -5788,6 +5788,24 @@ GPU_NOINLINE uint map_assignment(LOCAL Builder &c, uint slot, uint type, uint fi
     return c.error;
 }
 
+// Combine the field of the record in x0 with the value in x1. Keep the record
+// in x0 and leave the result in x1.
+GPU_NOINLINE void compound_field(LOCAL Builder &c, uint type, uint op, uint offset) {
+    emit(c, Push);
+    emit(c, 0xf9400002 | (offset << 10)); // ldr x2, [x0, #field]
+    if (type == Str) {
+        emit(c, Push | 2);
+        emit(c, Push | 1);
+        copy_string(c);
+    } else {
+        uint inst = op == Inc || op == AddAssign ? 0x0b010040 : 0x4b010040; // add or sub w0, w2, w1
+        emit(c, (is_wide(type) ? 0x80000000 : 0) | inst);
+        narrow_integer(c, type);
+    }
+    emit(c, 0xaa0003e1); // mov x1, x0
+    emit(c, Pop);
+}
+
 GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
     uint record = c.types[slot], offset = 0;
     bool stack = record == Timespec;
@@ -5820,7 +5838,11 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
     if (op == '[' || op == '.') return map_type(type) ? map_assignment(c, slot, type, offset) : 13;
     if (op == AndAssign) {
         if (native_record(record) || !unsigned_type(type)) return 13;
-    } else if (op != '=' && record != CTimespec) return 13;
+    } else if (op != '=' && record != CTimespec) {
+        if (native_record(record) || offset >= MaxFields || (op != Inc && op != Dec && op != AddAssign && op != SubAssign))
+            return 13;
+        if (type == Str ? op != AddAssign : !signed_type(type) && !unsigned_type(type)) return 18;
+    }
     c.i++;
     if (op == Inc || op == Dec) emit(c, 0x52800020);
     else {
@@ -5869,7 +5891,7 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
     if (op == AndAssign) {
         emit(c, 0xf9400002 | (offset << 10)); // ldr x2, [x0, #field]
         emit(c, 0x8a010041); // and x1, x2, x1
-    }
+    } else if (op != '=') compound_field(c, type, op, offset);
     if (byte_index) {
         emit(c, Pop | 2);
         emit(c, 0x38226801); // strb w1, [x0, x2]
@@ -6734,7 +6756,12 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 if (err) return err;
             } else return 7;
             if (!assignable(c.b, c.types[slot], c.type)) return 18;
-            if (op != '=' && op != Append) {
+            if (op == AddAssign && c.types[slot] == Str) {
+                load_local(c, uint(slot), 1);
+                emit(c, Push | 1);
+                emit(c, Push);
+                copy_string(c);
+            } else if (op != '=' && op != Append) {
                 c.type = c.types[slot];
                 if (!signed_type(c.type) && !unsigned_type(c.type)) return 18;
                 load_local(c, uint(slot), 1);
