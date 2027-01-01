@@ -1593,7 +1593,8 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 	mut test_succeeded := true
 	mut compile_cmd_duration := time.Duration(0)
 	mut cmd_duration := time.Duration(0)
-	if ts.show_stats {
+	// With statistics, the compiler runs the test too, but it only writes the script of a JS one.
+	if ts.show_stats && !run_js {
 		ts.append_message(.cmd_begin, cmd, mtc)
 		d_cmd := time.new_stopwatch()
 		mut res, stats_run_timed_out := ts.exec_timed(compile_argv, exec_env, mtc)
