@@ -6887,6 +6887,232 @@ fn main() {
 	}
 }
 
+fn test_metal_file_status() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_file_status_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'stat.v')
+		program := os.join_path(dir, 'stat')
+		os.write_file(input, "module main
+
+fn C.open(&char, i32, ...int) i32
+fn C.close(i32) i32
+fn C.fstat(i32, &C.stat) i32
+fn C.lstat(&char, &C.stat) i32
+fn C.fchmod(i32, u32) i32
+fn C.getuid() u32
+
+pub struct C.stat {
+	st_dev           i32
+	st_mode          u16
+	st_nlink         u16
+	st_ino           u64
+	st_uid           u32
+	st_gid           u32
+	st_rdev          i32
+	st_atime         i64
+	st_atimensec     i64
+	st_mtime         i64
+	st_mtimensec     i64
+	st_ctime         i64
+	st_ctimensec     i64
+	st_birthtime     i64
+	st_birthtimensec i64
+	st_size          i64
+	st_blocks        i64
+	st_blksize       i32
+	st_flags         u32
+	st_gen           u32
+	st_lspare        i32
+	st_qspare        [2]i64
+}
+
+struct Info {
+	folder bool
+	mode   u32
+	text   string
+}
+
+fn info_from(s &C.stat) Info {
+	return Info{
+		folder: s.st_mode & C.S_IFMT == C.S_IFDIR
+		mode:   u32(s.st_mode) & 0o7777
+		text:   '\${s.st_dev} \${s.st_ino} \${s.st_nlink} \${s.st_uid} \${s.st_gid} \${s.st_rdev} \${s.st_size}'
+	}
+}
+
+fn info(path string) !Info {
+	mut s := C.stat{}
+	if C.lstat(&char(path.str), &s) != 0 {
+		return error('nothing at \${path}')
+	}
+	return info_from(&s)
+}
+
+fn uid() int {
+	return int(C.getuid())
+}
+
+fn add(a u16, b u32) u32 {
+	return u32(a) + b
+}
+
+fn main() {
+	for path in ['/', '/bin/sh', '/dev/null', '/nope'] {
+		i := info(path) or {
+			println(err)
+			continue
+		}
+		println('\${i.folder} \${i.mode} \${i.text}')
+	}
+	fd := C.open(c'/bin/sh', C.O_RDONLY, 0)
+	mut s := C.stat{}
+	println(s.st_mode)
+	println(C.fstat(fd, &s))
+	before := s
+	println('\${s.st_mtime} \${s.st_ctime}')
+	println(s.st_birthtime > 0 && s.st_blksize >= 512)
+	println(C.lstat(c'/', &s))
+	println(s.st_mode & C.S_IFMT != C.S_IFREG && before.st_mode & C.S_IFMT == C.S_IFREG)
+	println(u32(s.st_uid) == uid())
+	println(C.close(fd))
+	println(C.fchmod(-1, 0o700))
+	println(C.errno)
+	big := u32(0xffffffff)
+	minus := -1
+	println(big == minus || minus > big)
+	println(minus < big && big > uid())
+	println(add(65535, 4294901760))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		mut expected := []string{}
+		for path in ['/', '/bin/sh', '/dev/null'] {
+			s := os.lstat(path)!
+			expected << '${s.mode & 0o170000 == 0o040000} ${s.mode & 0o7777} ${i32(s.dev)} ${s.inode} ${s.nlink} ${s.uid} ${s.gid} ${s.rdev} ${s.size}'
+		}
+		shell := os.stat('/bin/sh')!
+		expected << ['nothing at /nope', '0', '0', '${shell.mtime} ${shell.ctime}', 'true', '0',
+			'true', '${os.getuid() == 0}', '0', '-1', '9', 'false', 'true', '4294967295']
+		assert run.output.split_into_lines() == expected
+		for valid in [
+			'u < n',
+			'n == u',
+			'h & C.S_IFMT',
+			'C.fchmod(-1, n)',
+			'C.fchmod(-1, 0o600)',
+			'set(7)',
+			's.st_mode & C.S_IFMT == C.S_IFREG',
+		] {
+			os.write_file(input, "fn C.fstat(i32, &C.stat) i32 fn C.fchmod(i32, u32) i32 fn set(a u32) u32 { return a }
+pub struct C.stat {
+	st_dev           i32
+	st_mode          u16
+	st_nlink         u16
+	st_ino           u64
+	st_uid           u32
+	st_gid           u32
+	st_rdev          i32
+	st_atime         i64
+	st_atimensec     i64
+	st_mtime         i64
+	st_mtimensec     i64
+	st_ctime         i64
+	st_ctimensec     i64
+	st_birthtime     i64
+	st_birthtimensec i64
+	st_size          i64
+	st_blocks        i64
+	st_blksize       i32
+	st_flags         u32
+	st_gen           u32
+	st_lspare        i32
+	st_qspare        [2]i64
+}
+fn main() { mut s := C.stat{} n := 7 u := u32(7) h := u16(7) println(${valid}) println(n + int(u) + int(h) + int(C.fstat(-1, &s))) }")!
+			build(input, program)!
+		}
+		for invalid in [
+			's.st_nope',
+			'u < -1',
+			'-1 < u',
+			'h == -1',
+			'C.fchmod(-1, -1)',
+			"C.fchmod(-1, 'x')",
+			'C.fstat(-1, s)',
+			'C.fstat(-1, &n)',
+			'set(-1)',
+			"set('x')",
+		] {
+			os.write_file(input, "fn C.fstat(i32, &C.stat) i32 fn C.fchmod(i32, u32) i32 fn set(a u32) u32 { return a }
+pub struct C.stat {
+	st_dev           i32
+	st_mode          u16
+	st_nlink         u16
+	st_ino           u64
+	st_uid           u32
+	st_gid           u32
+	st_rdev          i32
+	st_atime         i64
+	st_atimensec     i64
+	st_mtime         i64
+	st_mtimensec     i64
+	st_ctime         i64
+	st_ctimensec     i64
+	st_birthtime     i64
+	st_birthtimensec i64
+	st_size          i64
+	st_blocks        i64
+	st_blksize       i32
+	st_flags         u32
+	st_gen           u32
+	st_lspare        i32
+	st_qspare        [2]i64
+}
+fn main() { mut s := C.stat{} n := 7 u := u32(7) h := u16(7) println(${invalid}) println(n + int(u) + int(h) + int(C.fstat(-1, &s))) }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+		// The declaration must match the native layout.
+		for change in [['st_mode          u16', 'st_mode          u32'], ['st_uid ', 'st_owner '],
+			['[2]i64', '[3]i64'], ['st_gen           u32', '']] {
+			valid := 'n'
+			source := "fn C.fstat(i32, &C.stat) i32 fn C.fchmod(i32, u32) i32 fn set(a u32) u32 { return a }
+pub struct C.stat {
+	st_dev           i32
+	st_mode          u16
+	st_nlink         u16
+	st_ino           u64
+	st_uid           u32
+	st_gid           u32
+	st_rdev          i32
+	st_atime         i64
+	st_atimensec     i64
+	st_mtime         i64
+	st_mtimensec     i64
+	st_ctime         i64
+	st_ctimensec     i64
+	st_birthtime     i64
+	st_birthtimensec i64
+	st_size          i64
+	st_blocks        i64
+	st_blksize       i32
+	st_flags         u32
+	st_gen           u32
+	st_lspare        i32
+	st_qspare        [2]i64
+}
+fn main() { mut s := C.stat{} n := 7 u := u32(7) h := u16(7) println(${valid}) println(n + int(u) + int(h) + int(C.fstat(-1, &s))) }"
+			os.write_file(input, source.replace_once(change[0], change[1]))!
+			build(input, program) or { continue }
+			assert false, 'accepted ${change}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')

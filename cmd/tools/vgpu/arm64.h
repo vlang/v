@@ -591,6 +591,15 @@ GPU void read_array_slot(LOCAL Builder &c) {
     c.type = array_pointee(c.type);
 }
 
+// Whether the operand before the cursor is a negative literal. V rejects one as an unsigned
+// argument or next to an unsigned value in a comparison.
+GPU bool negative_literal(LOCAL Builder &c) {
+    GLOBAL Token *t = c.b.tokens;
+    if (t[c.i-1].kind != Number || t[c.i-2].kind != '-') return false;
+    uint before = t[c.i-3].kind;
+    return before != Name && before != Number && before != ')' && before != ']';
+}
+
 GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
     uint op = pending.kind;
     if ((op == Contains || op == NotContains) && map_pointer(c.type)) c.type = map_pointee(c.type);
@@ -733,6 +742,7 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         if (err) return err;
     } else {
         bool compare = precedence(op) == 3;
+        if (compare && pending.commas && unsigned_type(underlying_integer(c.type))) return 18;
         uint left = pending.target;
         pending.target = underlying_integer(pending.target);
         c.type = underlying_integer(c.type);
@@ -741,6 +751,12 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
             // Narrow operands already fit in a signed int.
             pending.target = c.type = Int;
         }
+        // A u32 is zero-extended, so a comparison with an int keeps both values. Masking a
+        // narrow value with a C constant such as 'C.S_IFMT' gives an int within its range.
+        if ((compare && ((pending.target == U32 && c.type == Int) || (pending.target == Int && c.type == U32))) ||
+            (op == '&' && narrow_type(pending.target) && unsigned_type(pending.target) &&
+             c.type == Int && c.b.tokens[c.i-2].kind == '.' &&
+             word(c.b, c.i-3, "C"))) pending.target = c.type = Int;
         // Mach ticks are u64 and the timebase numerator and denominator are u32.
         if ((pending.target == U64 && c.type == U32) || (pending.target == U32 && c.type == U64))
             pending.target = c.type = U64;
@@ -3165,7 +3181,7 @@ GPU_NOINLINE void native_storage(LOCAL Builder &c, uint type, bool copy) {
     // Darwin arm64 pthread storage is eight-byte aligned. The constructor
     // allocates it once and libSystem initializes it through a borrowed address.
     uint bytes = type == CMutex ? 64 : type == CCond ? 48 : type == CRwLock ? 200 :
-                 type == CRwLockAttr ? 24 : type == CTm ? 56 : type == CTimebase ? 8 : 16;
+                 type == CRwLockAttr ? 24 : type == CTm ? 56 : type == CTimebase ? 8 : type == CStat ? 144 : 16;
     if (copy) emit(c, Push);
     emit(c, 0x52800000 | (bytes << 5));
     library_call(c, CallMalloc);
@@ -4396,13 +4412,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         (op.kind == CastValue && op.target == OptionalU32))) type = U32;
                     hint = underlying_integer(context);
                     if (hint == I8 || hint == I32 || hint == Wide || (hint == U8 && !negative) ||
-                        ((hint == U16 || hint == U32) && !negative && op.kind == Instance)) type = context;
+                        ((hint == U16 || hint == U32) && !negative &&
+                         (op.kind == Instance || op.kind == Invoke))) type = context;
                     if (!negative && op.kind == FillArray && unsigned_type(hint)) type = context;
                     if (op.kind == Index && map_type(op.target)) {
                         uint key = map_key(c.b, op.target);
                         if (signed_type(key) || (!negative && unsigned_type(key))) type = key;
                     }
                     uint left = underlying_integer(op.target);
+                    if (negative && precedence(op.kind) == 3 && unsigned_type(left)) return 18;
                     if (precedence(op.kind) && (left == U32 || left == U64) && !negative) type = op.target;
                 }
                 uint err = numeric_literal(c, type, negative);
@@ -4693,8 +4711,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (!c.type) return 9;
             pop_value(c, 0);
             // ldrsw sign-extends signed fields. ldr w0 zero-extends the timebase.
-            uint load = c.type == I32 ? 0xb9800000 : c.type == U32 ? 0xb9400000 : 0xf9400000;
-            emit(c, load | ((offset / (is_wide(c.type) ? 8 : 4)) << 10));
+            uint load = c.type == I32 ? 0xb9800000 : c.type == U32 ? 0xb9400000 :
+                        c.type == U16 ? 0x79400000 : 0xf9400000;
+            emit(c, load | ((offset / (is_wide(c.type) ? 8 : c.type == U16 ? 2 : 4)) << 10));
             emit(c, Push);
             c.i += 2;
             continue;
@@ -5080,6 +5099,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 patch = c.pc;
                 emit(c, k == And ? 0x34000000 : 0x35000000);
             }
+            if (prec == 3) patch = negative_literal(c);
             ops[depth++] = Operator{k, c.type, patch};
             operand = true;
         } else if (k == '{' && depth && ops[depth-1].kind == IfTest) {
@@ -5526,6 +5546,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (box_value(c, param, true)) return 18;
             if (f.kind == WorkerCreate && (call.commas == 0 || call.commas == 2) && c.type == Nil) return 10;
             bool native_arg = f.external && ((param == I32 && c.type == Int) ||
+                (param == U32 && c.type == Int && !negative_literal(c)) ||
                 (f.external == JoinSymbol && !call.commas && ((param == Opaque && c.type == Pthread) ||
                                                     (param == Pthread && c.type == Opaque))) ||
                 (param == Opaque && (c.type == IntPointer || c.type == I32Pointer || c.type == U8Pointer)));
