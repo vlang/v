@@ -24755,6 +24755,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 	}
 	if node.kind in [.assign, .selector_assign, .index_assign] {
 		tc.check_children_for_global_shadowing(&node)
+		tc.resolve_comptime_static_method_values(id, var_name)
 		tc.check_comptime_static_assignment(node, var_name, field_cases)
 		return
 	}
@@ -24776,6 +24777,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			// The initializer itself is not semantically checked when it depends on
 			// reflection metadata, but nested source bindings still need diagnostics.
 			tc.check_generic_body_node_global_shadowing(rhs_id)
+			tc.resolve_comptime_static_method_values(rhs_id, var_name)
 			lhs_id := tc.a.child(&node, i)
 			_ := tc.binding_ident(lhs_id) or { continue }
 			rhs_typ := tc.comptime_static_method_call_return_type(rhs_id, var_name, loop_kind, value_cases) or { tc.resolve_type(rhs_id) }
@@ -24800,6 +24802,29 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 	// Reflection-dependent nodes without dedicated semantic handling are still
 	// unrolled later, so inspect all source bindings they contain.
 	tc.check_generic_body_node_global_shadowing(id)
+	tc.resolve_comptime_static_method_values(id, var_name)
+}
+
+// resolve_comptime_static_method_values resolves the generic method values that the expression `id`
+// of a `$for` body contains, such as `h.names[int]` in `'${field.name} ${a.map(h.names[int])}'`.
+// The expression itself depends on the loop variable and is not checked before the loop is
+// unrolled, but the transformer binds a method value by the record the check leaves on it. Function
+// literals are left out, as their parameters are not declared here and can hide an outer name.
+fn (mut tc TypeChecker) resolve_comptime_static_method_values(id flat.NodeId, var_name string) {
+	node := *(tc.checked_node(id) or { return })
+	if node.kind in [.fn_literal, .lambda_expr, .comptime_if, .comptime_for] { return }
+	if node.kind == .index && node.children_count > 1
+		&& tc.a.child_node(&node, 0).kind == .selector
+		&& !tc.ident_is_call_callee_or_generic_base(id)
+		&& !tc.comptime_subtree_references_var(id, var_name) {
+		if method_type := tc.check_generic_method_value(id, node) {
+			tc.register_synth_type(id, method_type)
+			return
+		}
+	}
+	for i in 0 .. node.children_count {
+		tc.resolve_comptime_static_method_values(tc.a.child(&node, i), var_name)
+	}
 }
 
 fn (tc &TypeChecker) comptime_field_access_pos(pos token.Pos) token.Pos {
