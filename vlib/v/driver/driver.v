@@ -11728,6 +11728,18 @@ fn native_checked_unsafe_warning(user_defines []string) string {
 	return 'warning: -checked-unsafe on the native backend keeps index bounds checks only in this build; manual memory, pointer and C buffer checks are disabled by a garbage collector, -prealloc or -freestanding (native Boehm support is currently macOS arm64 only)'
 }
 
+// c_checked_unsafe_warning reports the checks missing from a C backend
+// -checked-unsafe build whose checked allocator is inactive, or '' when manual
+// memory management is tracked. Builtin's checked allocator is only wired in
+// when no collector, arena or freestanding runtime owns the heap.
+fn c_checked_unsafe_warning(user_defines []string) string {
+	if !user_defines.any(it.all_before('=').trim_space() in ['gcboehm', 'vgc', 'prealloc',
+		'freestanding', 'v_bare_libc']) {
+		return ''
+	}
+	return 'warning: -checked-unsafe on the C backend keeps index bounds checks only in this build; manual memory and pointer checks are disabled by a garbage collector, -prealloc or -freestanding'
+}
+
 fn input_uses_minimal_literal_output_builtin(input_file string, prefs &pref.Preferences, is_test_command bool, is_checker_fixture bool) bool {
 	if prefs.backend != 'c' && !is_native_ssa_backend(prefs.backend) {
 		return false
@@ -15137,6 +15149,12 @@ pub fn run(args []string) {
 	}
 	if checked_unsafe && is_native_ssa_backend(backend) {
 		warning := native_checked_unsafe_warning(user_defines)
+		if warning.len > 0 {
+			eprintln(warning)
+		}
+	}
+	if checked_unsafe && backend == 'c' {
+		warning := c_checked_unsafe_warning(user_defines)
 		if warning.len > 0 {
 			eprintln(warning)
 		}
