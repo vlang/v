@@ -190,7 +190,9 @@ pub fn (mut c ConeCache) prefetch(files []string, workers int) {
 		}
 	}
 	nworkers := cone_worker_count(pending.len, workers)
-	if nworkers < 2 || isnil(c.cone_fn) {
+	// Injected cone functions may capture non-thread-safe state, so only the
+	// compiler-backed path uses parallel workers.
+	if nworkers < 2 || !isnil(c.cone_fn) {
 		for file in pending {
 			c.cone_for(file) or {}
 		}

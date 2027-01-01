@@ -165,6 +165,31 @@ fn test_cone_cache_prefetch_populates_all_files() {
 
 // `--changed` and `--cache` together must select affected tests and then reuse
 // their passing verdicts on the next run.
+fn test_cone_worker_drains_channel() {
+	root := os.join_path(os.vtmp_dir(), 'vtest_cone_worker_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	dep := os.join_path(root, 'dep.v')
+	a := os.join_path(root, 'a_test.v')
+	b := os.join_path(root, 'b_test.v')
+	os.write_file(dep, 'module dep\n')!
+	os.write_file(a, 'import dep\n')!
+	os.write_file(b, 'import dep\n')!
+	jobs := chan string{cap: 2}
+	jobs <- a
+	jobs <- b
+	jobs.close()
+	results := cone_worker(jobs, @VEXE, [])
+	assert results.len == 2, results.str()
+	for item in results {
+		assert item.result.err == '', item.result.err
+		assert item.result.files.any(path_key(it) == path_key(dep))
+	}
+}
+
 fn test_changed_and_cache_select_and_reuse_verdicts() {
 	original := os.getwd()
 	root := os.join_path(os.vtmp_dir(), 'vtest_changed_cache_${os.getpid()}')
