@@ -113,7 +113,12 @@ fn (mut p Pool) acquire() !&Conn {
 			slot := connect_slot(conninfo) or {
 				p.mu.lock()
 				p.open_count--
+				extras := p.waiters.clone()
+				p.waiters = []chan IdleSlot{}
 				p.mu.unlock()
+				for w in extras {
+					w.close()
+				}
 				return err
 			}
 			// close() may have run while we were dialing outside the lock.
