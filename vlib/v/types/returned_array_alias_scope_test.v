@@ -31,8 +31,8 @@ fn nested_borrowed_argument(values []int) []int { return borrowed(values) }
 fn check_borrowed_argument() { original := [1, 2]; mut alias := nested_borrowed_argument(original); alias[0] = 9 }
 '
 	'caller_smartcast':            'type Source = []int | string
-fn borrowed_reverse(values []int) []int { return values.reverse() }
-fn check_caller_smartcast() { values := Source("text"); if values is string { original := [1]; mut alias := borrowed_reverse(original); alias[0] = 9 } }
+fn borrowed_slice(values []int) []int { return values[..] }
+fn check_caller_smartcast() { values := Source("text"); if values is string { original := [1]; mut alias := borrowed_slice(original); alias[0] = 9 } }
 '
 	'callee_local_receiver':       'struct Passthrough {}
 fn (p Passthrough) borrow(values []int) []int { return values }

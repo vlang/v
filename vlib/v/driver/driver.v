@@ -4641,8 +4641,8 @@ fn input_owns_builtin_bundle_module(input_file string, vroot string) bool {
 
 // compiler_pool_modules are the modules of the compiler that import `v.workers`, directly or
 // not. The native interface of that module has no place in the objects of a module cache.
-const compiler_pool_modules = ['v.astjson', 'v.astquery', 'v.diagserver', 'v.driver', 'v.errors',
-	'v.eval', 'v.fastcdriver', 'v.flat', 'v.fuzz', 'v.gen.amd64', 'v.gen.arm64', 'v.gen.c',
+const compiler_pool_modules = ['v.astjson', 'v.astquery', 'v.backend', 'v.diagserver', 'v.driver',
+	'v.errors', 'v.eval', 'v.fastcdriver', 'v.flat', 'v.fuzz', 'v.gen.amd64', 'v.gen.arm64', 'v.gen.c',
 	'v.gen.fastc', 'v.gen.js', 'v.gen.ts', 'v.gen.v', 'v.gen.wasm', 'v.insel', 'v.markused', 'v.meta',
 	'v.mir', 'v.modulecache', 'v.parser', 'v.ssa', 'v.ssa.optimize', 'v.transform', 'v.types',
 	'v.util', 'v.verify', 'v.workers']
@@ -6369,7 +6369,7 @@ fn js_prepare_integer_statements(a &flat.FlatAst, files []int, es_version jsgen.
 						if !es_version.at_least(.es2020) {
 							return error('custom-width integers require -es 2020 or later for BigInt support')
 						}
-						statements[jsgen.integer_statement_key(stmt.pos)] = 'console.log((${integer.code}).toString());'
+						statements[jsgen.integer_statement_key(stmt)] = 'console.log((${integer.code}).toString());'
 						continue
 					}
 				}
@@ -6383,7 +6383,7 @@ fn js_prepare_integer_statements(a &flat.FlatAst, files []int, es_version jsgen.
 			code := packed.statement(stmt) or {
 				return error('${backend_node_location(a, *stmt)}error: unsupported statement in a packed array program')
 			}
-			statements[jsgen.integer_statement_key(stmt.pos)] = prelude + code
+			statements[jsgen.integer_statement_key(stmt)] = prelude + code
 			prelude = ''
 		}
 	}
@@ -13103,7 +13103,7 @@ pub fn run(args []string) {
 	mut building_v := false
 	mut ownership_mode := false
 	mut meta_limit := u64(1_000_000)
-	mut max_generic_instances := u64(4096)
+	mut max_generic_instances := u64(16384)
 	mut verbose := false
 	mut partial_eval := false
 	mut show_timings := false
@@ -14941,6 +14941,7 @@ pub fn run(args []string) {
 		eprintln('fastc-phase driver.prefs ${driver_sw.elapsed().microseconds()}us')
 	}
 	prefs.target = target
+	prefs.wasm_cabi = 'wasm_cabi' in user_defines
 	prefs.output_cross_c = output_cross_c
 	prefs.thread_stack_size = if thread_stack_size_set {
 		thread_stack_size
@@ -18909,6 +18910,8 @@ pub fn run(args []string) {
 			}
 			m.release_codegen_analysis_metadata()
 			mut g := wasmgen.SSAGen.new(m)
+			g.set_wasm_cabi(prefs.wasm_cabi)
+			g.declare_explicit_exports(a.export_fn_names.values())
 			mut main_fn := config.main_fn
 			mut exports := config.exports.clone()
 			if main_fn.len == 0 {

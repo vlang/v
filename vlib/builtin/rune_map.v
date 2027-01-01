@@ -7,7 +7,9 @@ enum MapMode {
 }
 
 // vfmt off
-// Quotes from golang source code `src/unicode/tables.go`
+// Simple case mappings from Unicode 15.0.0. Source: UnicodeData.txt
+// (fields 12 and 13): https://www.unicode.org/Public/15.0.0/ucd/UnicodeData.txt
+// Regenerate: v run vlib/builtin/gen/make_rune_map.v -- <ucd-dir> 15.0.0
 /*
 struct RuneMap {
 	s int // start

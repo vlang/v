@@ -419,7 +419,8 @@ fn test_par_map_first_error_cancels_and_joins() {
 				observed <- true
 				return ctx.err()
 			}
-			combinator_signal_timeout() {}
+			combinator_signal_timeout() {
+			}
 		}
 		return error('par_map sibling was not canceled')
 	}) or {

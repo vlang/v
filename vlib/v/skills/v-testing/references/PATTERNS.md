@@ -145,8 +145,8 @@ Tests for `vlib` live beside the code. Most declare the module they test, so
 they can reach its private functions:
 
 ```bash
-./v -silent test vlib/v/skills/
-./v -silent vlib/v/compiler_errors_test.v   # output tests, compared exactly
+./vnew -silent test vlib/v/skills/
+./vnew -silent vlib/v/compiler_errors_test.v   # output tests, compared exactly
 ```
 
 A `.out` file is compared byte for byte, and a mismatch fails the test. When the

@@ -64,7 +64,7 @@ fn test_iso_month_day_json_omits_reference_year() {
 		decoded := plain_month_day_from_json_string(encoded)!
 		assert decoded.to_string() == date[5..]
 		assert decoded.fields()!.year == year
-		assert decoded != original
+		assert decoded == original
 	}
 }
 

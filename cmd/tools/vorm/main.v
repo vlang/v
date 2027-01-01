@@ -12,16 +12,21 @@ import orm.schema as orm_schema
 const usage = 'Usage: v orm <command> [options]
 
 Commands:
-  dump   Read a SQLite database schema and print or write a snapshot.
-  check  Dump a SQLite database schema, then run the compiler with -orm-schema.
-         With -orm-schema, check against an existing snapshot of any dialect.
+  dump     Read a SQLite database schema and print or write a snapshot.
+  check    Dump a SQLite database schema, then run the compiler with -orm-schema.
+           With -orm-schema, check against an existing snapshot of any dialect.
+  migrate  Create migration files or run the project db/migrate.vsh hook.
 
 dump:
   v orm dump --sqlite <file> [-o <snapshot>]
 
 check:
   v orm check --sqlite <file> [v options] [files]
-  v orm check -orm-schema <snapshot> [v options] [files]'
+  v orm check -orm-schema <snapshot> [v options] [files]
+
+migrate:
+  v orm migrate create <name>
+  v orm migrate up|down|status [args...]'
 
 fn main() {
 	// When launched via `v orm`, os.args[1] is the subcommand name 'orm'.
@@ -34,6 +39,7 @@ fn main() {
 	match args[0] {
 		'dump' { dump_command(args[1..]) }
 		'check' { check_command(args[1..]) }
+		'migrate' { migrate_command(args[1..]) }
 		else {
 			eprintln('unknown `orm` command `${args[0]}`')
 			eprintln(usage)

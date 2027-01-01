@@ -10,7 +10,7 @@ enum Insn : uint {
     CallDprintf, CallExit
 };
 
-// A mutable map iteration variable holds the address of the node's value.
+// A mutable iteration variable holds the address of the map value or array element.
 // Keep this in the local slot so leaving the loop also ends the borrow.
 enum { MapValueSlot = 2 };
 struct Builder {
@@ -24,7 +24,18 @@ struct Builder {
     // Open loops and the unresolved exits from 'or' blocks in this statement.
     // Each exit site holds the previous one until attach_exits() runs.
     uint loops, breaks, continues;
+    // The newest pending defer is in slot defer_top-1. The local count where the
+    // innermost loop began selects the ones that a break or continue must run.
+    uint defer_top, defer_saves, loop_base;
+    bool in_defer;
+    // Lets expression() hand an 'or' block to statements(). One allows it. A larger
+    // value holds the branch to patch, shifted left by one, and whether err has a slot.
+    uint or_site;
+    // Set while a return statement compiles its value. A call that forwards all its
+    // results, or an error without a value, replaces it.
+    uint tail;
 };
+enum { TailValue = 1, TailVoid, TailResults };
 
 // Inlining the capacity check at every instruction site makes the Metal
 // compiler optimize thousands of extra branches in the body kernel.
@@ -46,6 +57,43 @@ GPU void epilogue(LOCAL Builder &c) {
     emit(c, 0x910803bf); // add sp, x29, #512 (also discard pending operands)
     emit(c, 0xa8c17bfd); // ldp x29, x30, [sp], #16
     emit(c, 0xd65f03c0); // ret
+}
+
+// A defer body is a subroutine in the frame of its function. Its hidden slot keeps
+// the code position in types, the previous defer_top in writable and, while the body
+// runs, the return address. Call those declared since the local count was base, newest
+// first. ADR and a branch replace BL, whose target would be read as a function id.
+GPU_NOINLINE void run_defers(LOCAL Builder &c, uint base) {
+    for (uint top = c.defer_top; top > base; top = c.writable[top-1]) {
+        emit(c, 0x1000005e); // adr x30, .+8
+        emit(c, Branch | ((c.types[top-1] - c.pc) & 0x3ffffff));
+    }
+}
+
+// Run and forget the defers of a scope that ends here.
+GPU void close_scope(LOCAL Builder &c, uint base) {
+    if (c.defer_top <= base) return;
+    run_defers(c, base);
+    while (c.defer_top > base) c.defer_top = c.writable[c.defer_top-1];
+}
+
+// Return from the function with the results in x0..x7 and the error in x8. The oldest
+// pending defer reserved slots for them, as the bodies can use every register.
+GPU_NOINLINE void leave(LOCAL Builder &c) {
+    if (c.in_defer) c.error = 18;
+    if (c.defer_top && !c.error) {
+        uint oldest = c.defer_top;
+        while (c.writable[oldest-1]) oldest = c.writable[oldest-1];
+        emit(c, 0x910003bf); // mov sp, x29 (discard pending operands)
+        for (uint pass = 0; pass < 2; pass++) {
+            for (uint j = 0; j < c.defer_saves; j++) {
+                uint reg = c.fallible && j+1 == c.defer_saves ? 8 : j;
+                emit(c, (pass ? Load : Store) | ((oldest-2-j) << 10) | reg);
+            }
+            if (!pass) run_defers(c, 0);
+        }
+    }
+    epilogue(c);
 }
 
 // A method dot cannot name a user local. It binds 'it' for the
@@ -129,7 +177,7 @@ GPU_NOINLINE void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, StringArgument, ArrayAny, ArrayAll, ArrayFilter, SpreadArray, SpreadWords, ArrayLiteral, Fallback, ErrorFallback, FallbackPrint, FallbackDiagnostic, FallbackExit, FallbackReturn, MakeError, RequiredFields, NamedFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
+enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, IfChain, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, StringArgument, ArrayAny, ArrayAll, ArrayMap, ArrayFilter, SpreadArray, SpreadWords, ArrayLiteral, Fallback, ErrorFallback, FallbackPrint, FallbackDiagnostic, FallbackExit, FallbackReturn, MakeError, RequiredFields, NamedFields, PayloadFields, Instance, CastValue, Interpolation, Contains, NotContains, IsNil };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -787,15 +835,10 @@ GPU_NOINLINE int expression_local(LOCAL Builder &c, Token name) {
     return -1;
 }
 
-// Interpolated calls use only the by-value V register convention.
-GPU bool interpolation_call(Function f) {
-    return f.argc <= 16 && !f.mut_args && !f.second && !f.external &&
-           !f.attributes && !f.specialization && !error_kind(f);
-}
-
-// Resolve locals before constants so a shadowed name uses its runtime value.
+// Name the runtime local or the constant text of a simple interpolation. Return
+// an error without emitting code for anything that needs expression().
 GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &value,
-                                LOCAL uint &next, LOCAL uint &end, LOCAL uint &slot_id, LOCAL uint &callee) {
+                                LOCAL uint &next, LOCAL uint &end, LOCAL uint &slot_id) {
     Input b = c.b;
     uint mod = file_module(b, c.file);
     if (b.src[++p] != '{') return 15;
@@ -809,10 +852,11 @@ GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL To
     uint first = p;
     while (letter(b.src[p]) || digit(b.src[p])) p++;
     Token name = {first, p, Name};
+    // Resolve locals before constants so a shadowed name uses its runtime value.
     int local_id = expression_local(c, name);
     if (local_id >= 0) {
         slot_id = local_id;
-        return 0;
+        return b.src[p] == '}' ? 0 : 15;
     }
     bool qualified = b.src[p] == '.';
     if (qualified) {
@@ -825,36 +869,18 @@ GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL To
             value = b.tokens[caller.reloc_start];
             return 0;
         }
-        uint imported = qualifier_module(b, c.file, name);
-        // Without an import, leave the dot for a constant array receiver.
-        qualified = imported != 0;
-        if (qualified) {
-            mod = imported;
-            if (!letter(b.src[++p])) return 9;
-            first = p;
-            while (letter(b.src[p]) || digit(b.src[p])) p++;
-            name = Token{first, p, Name};
-        }
+        mod = qualifier_module(b, c.file, name);
+        if (!mod || !letter(b.src[++p])) return 9;
+        first = p;
+        while (letter(b.src[p]) || digit(b.src[p])) p++;
+        name = Token{first, p, Name};
     }
-    bool call = b.src[p] == '(';
-    bool receiver = b.src[p] == '.';
-    if (!call && !receiver && b.src[p] != '}') return 15;
+    if (b.src[p] != '}') return 15;
     uint slot = function_slot(b, name, mod, false);
     if (slot == table_size(b) || !b.object[slot]) return 9;
     Function f = b.functions[b.object[slot]-1];
     if (qualified && !is_exported(f)) return 9;
-    if (call) {
-        if (f.kind != Plain || !interpolation_call(f)) return 15;
-        callee = b.object[slot]-1;
-        return 0;
-    }
-    if (f.kind != ConstantDecl) return 15;
-    if (receiver) {
-        if (f.result != ArrayUnit + Str) return 15;
-        callee = b.object[slot]-1;
-        return 0;
-    }
-    if (f.result != Str) return 15;
+    if (f.kind != ConstantDecl || f.result != Str) return 15;
     value = b.tokens[f.body];
     if (value.kind == '$') {
         uint file = embedded_file(b, f.body);
@@ -865,6 +891,9 @@ GPU_NOINLINE uint string_interpolation(LOCAL Builder &c, LOCAL uint &p, LOCAL To
     if (value.kind == '@') return compiler_literal(b, f.body, f.end-1, value);
     next = f.body+2;
     end = f.end;
+    // The text of a constant with its own interpolations is not in the source.
+    for (uint j = value.start; j < b.tokens[end-1].end; j++)
+        if (b.src[j] == '$' && b.src[j+1] == '{') return 15;
     return 0;
 }
 
@@ -955,6 +984,9 @@ GPU bool finish_literal(LOCAL Builder &c, uint branch, uint data, uint shift, bo
 }
 
 GPU_NOINLINE void error_property(LOCAL Builder &c, bool message);
+GPU_NOINLINE bool ascii_case(LOCAL Builder &c, Token name, bool loaded = false);
+GPU_NOINLINE void error_text(LOCAL Builder &c);
+GPU_NOINLINE void make_array(LOCAL Builder &c, uint count, bool words = false);
 
 GPU_NOINLINE bool sequence_length(LOCAL Builder &c, uint type) {
     if (type == Str) library_call(c, CallStrlen);
@@ -962,6 +994,30 @@ GPU_NOINLINE bool sequence_length(LOCAL Builder &c, uint type) {
     else if (map_type(type) || map_pointer(type)) emit(c, 0xf9400400);
     else return false;
     return true;
+}
+
+// Replace the array on the expression stack with its first or last element.
+// Elements follow the 8-byte length, so the last slot ends at length + 1 slots.
+GPU_NOINLINE void array_end(LOCAL Builder &c, bool last) {
+    bool words = fixed_i32(c.type);
+    pop_value(c, 0);
+    emit(c, 0xf9400001); // ldr x1, [x0]
+    emit(c, 0xb5000041); // cbnz x1, not_empty
+    emit(c, 0xd4200020); // brk #1
+    if (last) {
+        emit(c, words ? 0x8b010800 : 0x8b010c00); // add x0, x0, x1, lsl #2 or #3
+        emit(c, words ? 0xb9800400 : 0xf9400000); // ldrsw x0, [x0, #4] or ldr x0, [x0]
+    } else emit(c, words ? 0xb9800800 : 0xf9400400); // ldrsw or ldr at offset 8
+    emit(c, Push);
+    c.type = element_type(c.type);
+}
+
+GPU_NOINLINE void reverse_array(LOCAL Builder &c);
+GPU_NOINLINE bool pop_element(LOCAL Builder &c);
+
+// An alias can define its own str() method, and a rune converts to its character.
+GPU_NOINLINE bool plain_integer(uint type) {
+    return type != Rune && !integer_alias(type) && (signed_type(type) || unsigned_type(type));
 }
 
 // Write digits backwards. A 64-bit integer needs at most 20 characters
@@ -992,29 +1048,6 @@ GPU_NOINLINE void decimal_string(LOCAL Builder &c, bool negative_allowed) {
     }
 }
 
-// Interpolation is one token. Locate quoted arguments for replace and join.
-GPU_NOINLINE bool interpolation_literal(Input b, LOCAL uint &p, uint end, LOCAL Token &literal) {
-    while (p < end && (b.src[p] == ' ' || b.src[p] == '\t')) p++;
-    uint start = p;
-    bool raw = p < end && b.src[p] == 'r';
-    if (raw) p++;
-    if (p >= end || (b.src[p] != '\'' && b.src[p] != '"')) return false;
-    uint quote = b.src[p++];
-    while (p < end && b.src[p] != quote) {
-        if (!raw && b.src[p] == '\\') p++;
-        p++;
-    }
-    if (p >= end) return false;
-    literal = Token{start, ++p, StringLit};
-    while (p < end && (b.src[p] == ' ' || b.src[p] == '\t')) p++;
-    return true;
-}
-
-GPU uint interpolation_bytes(Input b, LOCAL uint &p, uint end, uint limit) {
-    Token literal;
-    return interpolation_literal(b, p, end, literal) ? replacement_bytes(b, literal, limit) : 0;
-}
-
 GPU_NOINLINE void join_string_array(LOCAL Builder &c);
 
 // Enter with p on the backslash and leave it on the last escape byte.
@@ -1027,160 +1060,50 @@ GPU uint string_escape(Input b, LOCAL uint &p, uint end) {
     return hi > 15 || lo > 15 ? 256 : hi * 16 + lo;
 }
 
-// Interpolation is a single token. Read a local directly into its argument
-// register or emit a string literal without recursing into string_literal.
-GPU_NOINLINE uint interpolation_argument(LOCAL Builder &c, LOCAL uint &p, uint end, uint type, uint reg) {
-    Input b = c.b;
-    while (p < end && (b.src[p] == ' ' || b.src[p] == '\t')) p++;
-    if (p >= end) return 15;
-    Token literal;
-    if (letter(b.src[p]) && !(b.src[p] == 'r' && (b.src[p+1] == '\'' || b.src[p+1] == '"'))) {
-        uint start = p++;
-        while (p < end && (letter(b.src[p]) || digit(b.src[p]))) p++;
-        Token name = {start, p, Name};
-        int id = expression_local(c, name);
-        while (p < end && (b.src[p] == ' ' || b.src[p] == '\t')) p++;
-        if (id >= 0) {
-            if (c.types[id] != type) return 10;
-            load_local(c, uint(id), reg);
-            return c.error;
-        }
-        uint slot = function_slot(b, name, file_module(b, c.file), false);
-        if (slot == table_size(b) || !b.object[slot]) return 9;
-        Function f = b.functions[b.object[slot]-1];
-        if (f.kind != ConstantDecl || f.result != Str || f.end != f.body+1) return 15;
-        literal = b.tokens[f.body];
-        if (literal.kind != StringLit) return 15;
-    } else if (!interpolation_literal(b, p, end, literal)) return 15;
-    if (type != Str) return 10;
-    // The object writer recognizes the ADR x0 literal marker. Preserve
-    // an earlier argument (or method receiver) while materializing the text.
-    if (reg) emit(c, Push);
-    emit(c, Literal);
-    uint branch = c.pc, data = 0, shift = 0;
-    emit(c, Branch);
-    bool raw = b.src[literal.start] == 'r';
-    for (uint i = literal.start+1+uint(raw); i < literal.end-1; i++) {
-        uint ch = b.src[i];
-        if (!raw && ch == '$') return 15;
-        if (!raw && ch == '\\') ch = string_escape(b, i, literal.end-1);
-        if (!ch || ch > 255) return 15;
-        literal_byte(c, ch, data, shift);
-    }
-    finish_literal(c, branch, data, shift, true);
-    if (reg) {
-        emit(c, 0xaa0003e0 | reg); // mov xN, x0
-        emit(c, Pop);
-    }
-    return c.error;
-}
-
 GPU_NOINLINE void hex_bytes(LOCAL Builder &c);
 
-GPU_NOINLINE uint interpolation_arguments(LOCAL Builder &c, Function f, LOCAL uint &p, uint end) {
-    Input b = c.b;
-    p++; // opening parenthesis
-    uint first = f.kind == Method ? 1 : 0;
-    for (uint j = first; j < f.argc; j++) {
-        if (j != first && (p >= end || b.src[p++] != ',')) return 10;
-        uint err = interpolation_argument(c, p, end, param_type(b, f, j), j);
-        if (err) return err;
-    }
-    if (p >= end || b.src[p++] != ')') return 10;
-    return c.error;
+GPU_NOINLINE void encode_runes(LOCAL Builder &c);
+
+GPU_NOINLINE void bool_text(LOCAL Builder &c) {
+    emit(c, 0x340000c0); // cbz w0, false
+    emit(c, Literal);
+    emit(c, Branch | 3);
+    emit(c, 0x65757274); // true
+    emit(c, 0);
+    emit(c, Branch | 5);
+    emit(c, Literal);
+    emit(c, Branch | 3);
+    emit(c, 0x736c6166); // false
+    emit(c, 0x65);
 }
 
-GPU_NOINLINE uint interpolate_value(LOCAL Builder &c, uint slot, uint callee, LOCAL uint &p, uint end) {
-    Input b = c.b;
-    uint type;
-    if (callee != ~0u) {
-        Function f = b.functions[callee];
-        if (f.kind == Plain) {
-            uint err = interpolation_arguments(c, f, p, end);
-            if (err) return err;
-        }
-        type = f.result;
-        emit_call(c, callee);
-    } else {
-        type = c.types[slot];
-        load_local(c, slot, 0);
-    }
-    // Keep the receiver in x0 across a chain of fields and method calls.
-    while (type >= Record && type < ArrayUnit && p < end && b.src[p] == '.') {
-        if (++p >= end || !letter(b.src[p])) return 15;
-        uint start = p++, owner = record_id(type);
-        while (p < end && (letter(b.src[p]) || digit(b.src[p]))) p++;
-        Token name = {start, p, Name};
-        if (p < end && b.src[p] == '(') {
-            uint entry = function_slot(b, name, MethodScope + owner, false);
-            if (entry == table_size(b) || !b.object[entry]) return 9;
-            uint id = b.object[entry]-1;
-            Function method = b.functions[id];
-            if (!is_exported(method) && file_module(b, method.file) != file_module(b, c.file)) return 9;
-            if (!interpolation_call(method)) return 15;
-            uint err = interpolation_arguments(c, method, p, end);
-            if (err) return err;
-            emit_call(c, id);
-            type = method.result;
-        } else {
-            Function f = b.functions[record_origin(b, owner)];
-            if (f.kind != StructDecl) return 15;
-            uint offset = 0;
-            type = direct_field(b, f, name, offset, false, file_module(b, f.file) != file_module(b, c.file));
-            if (!type || offset >= MaxFields) return 9;
-            emit(c, 0xf9400000 | (offset << 10)); // ldr x0, [x0, #field]
-        }
-    }
-    if (b.src[p] == '}') {
-        if (type == Str) return c.error;
-        if (type == Rune || integer_alias(type) || (!signed_type(type) && !unsigned_type(type))) return 15;
-        decimal_string(c, signed_type(type));
-        return c.error;
-    }
-    if (b.src[p++] != '.') return 15;
-    uint start = p;
-    while (p < end && letter(b.src[p])) p++;
-    Token property = {start, p, Name};
-    if (type == ArrayUnit + Str && token_word(b, property, "join")) {
-        if (p >= end || b.src[p++] != '(') return 15;
-        emit(c, Push);
-        uint err = interpolation_argument(c, p, end, Str, 0);
-        if (err) return err;
-        if (p >= end || b.src[p++] != ')') return 15;
-        emit(c, Push);
-        join_string_array(c);
-    } else if (token_word(b, property, "len")) {
-        if (!sequence_length(c, type)) return 15;
-        decimal_string(c, false);
-    } else if (type == ArrayUnit + U8 && token_word(b, property, "hex")) {
-        if (p+2 >= end || b.src[p++] != '(' || b.src[p++] != ')') return 15;
-        hex_bytes(c);
-    } else if (type == ErrorValue && token_word(b, property, "msg")) {
-        if (p+2 >= end || b.src[p++] != '(' || b.src[p++] != ')') return 15;
-        error_property(c, true);
-    } else if (type == Str && token_word(b, property, "replace")) {
-        if (p >= end || b.src[p++] != '(') return 15;
-        uint from = interpolation_bytes(b, p, end, 2);
-        if (!from || p >= end || b.src[p++] != ',') return 15;
-        uint to = interpolation_bytes(b, p, end, 1);
-        if (!to || p >= end || b.src[p++] != ')') return 15;
-        emit(c, Push);
-        copy_string(c, from, to);
-    } else return 15;
-    return p < end && b.src[p] == '}' ? c.error : 15;
+// Replace the interpolated value in x0 with its text.
+GPU_NOINLINE uint text_value(LOCAL Builder &c, uint type) {
+    if (type == ErrorValue) error_text(c);
+    else if (type == Bool) bool_text(c);
+    else if (type == Rune) {
+        c.type = Rune;
+        encode_runes(c);
+    } else if (plain_integer(type)) decimal_string(c, signed_type(type));
+    else if (type != Str) return 15;
+    emit(c, Push);
+    return c.error;
 }
 
 // ADR x0, .+8, followed by a branch over a padded NUL-terminated literal.
 // The object pass recognizes this pair and skips data when resolving BLs.
-GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = true, uint end = 0) {
+// Stop with the tokens of an interpolation that needs expression() in group, and the
+// number of strings on the stack in pieces. Continue after its text with resumed set.
+GPU_NOINLINE uint string_pieces(LOCAL Builder &c, Token s, bool interpolate, uint end,
+                                LOCAL uint &pieces, LOCAL uint &group, uint resumed = 0) {
     emit(c, Literal);
     uint branch = c.pc;
     emit(c, Branch);
     uint data = 0, shift = 0, resume = 0;
-    uint inner_next = 0, inner_end = 0, pieces = 0;
+    uint inner_next = 0, inner_end = 0;
     Token part = s;
     bool raw = false;
-    uint p = begin_string(c, part, raw, data, shift);
+    uint p = resumed ? resumed : begin_string(c, part, raw, data, shift);
     while (!c.error) {
         if (p == part.end-1) {
             // Pack each literal into the same payload, including the remaining
@@ -1209,17 +1132,21 @@ GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = t
             if (!ch || ch > 255) return 15;
         } else if (!raw && ch == '$') {
             if (!interpolate || resume) return 15;
-            uint slot = ~0u, callee = ~0u;
-            uint err = string_interpolation(c, p, part, inner_next, inner_end, slot, callee);
-            if (err) return err;
-            if (slot != ~0u || callee != ~0u) {
+            uint slot = ~0u, brace = p+1;
+            uint err = string_interpolation(c, p, part, inner_next, inner_end, slot);
+            if (err && c.b.src[brace] != '{') return err;
+            if (err || slot != ~0u) {
                 if (finish_literal(c, branch, data, shift, false)) {
                     emit(c, Push);
                     pieces++;
                 }
-                err = interpolate_value(c, slot, callee, p, part.end-1);
+                if (err) {
+                    group = interpolation_group(c.b, c.file, brace);
+                    return group ? c.error : 15;
+                }
+                load_local(c, slot, 0);
+                err = text_value(c, c.types[slot]);
                 if (err) return err;
-                emit(c, Push);
                 pieces++;
                 emit(c, Literal);
                 branch = c.pc;
@@ -1248,6 +1175,12 @@ GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = t
     if (pieces == 1) pop_value(c, 0);
     else if (pieces) join_strings(c, pieces);
     return c.error;
+}
+
+GPU uint string_literal(LOCAL Builder &c, Token s, bool interpolate = true, uint end = 0) {
+    uint pieces = 0, group = 0;
+    uint err = string_pieces(c, s, interpolate, end, pieces, group);
+    return group ? 15 : err;
 }
 
 GPU bool qualified_name(Input b, uint i) {
@@ -1280,6 +1213,49 @@ GPU_NOINLINE void error_property(LOCAL Builder &c, bool message) {
     emit(c, message ? 0xf9400000 : 0xf9400400); // receiver or value
     emit(c, 0xb4000041); // cbz x1, done
     emit(c, 0xd63f0020); // blr x1
+}
+
+// Turn the error in x0 into the text of IError.str(): the message, followed by
+// '; code: N' for a positive code. A field initialized with none gives 'none'.
+GPU_NOINLINE void error_text(LOCAL Builder &c) {
+    emit(c, 0xb50000c0); // cbnz x0, present
+    emit(c, Literal);
+    emit(c, Branch | 3);
+    emit(c, 0x656e6f6e); // none
+    emit(c, 0);
+    uint none = c.pc;
+    emit(c, Branch);
+    emit(c, Push);
+    error_property(c, false);
+    emit(c, 0xf100001f); // cmp x0, #0
+    uint coded = c.pc;
+    emit(c, 0x5400000c); // b.gt coded
+    emit(c, Pop);
+    error_property(c, true);
+    uint plain = c.pc;
+    emit(c, Branch);
+    if (c.error) return;
+    c.b.code[coded] |= (c.pc - coded) << 5;
+    decimal_string(c, false);
+    emit(c, Pop | 1);
+    emit(c, Push); // digits
+    emit(c, 0xaa0103e0); // mov x0, x1
+    error_property(c, true);
+    emit(c, Push);
+    emit(c, Literal);
+    emit(c, Branch | 4);
+    emit(c, 0x6f63203b); // "; code: "
+    emit(c, 0x203a6564);
+    emit(c, 0);
+    emit(c, Push);
+    copy_string(c);
+    emit(c, Pop | 1);
+    emit(c, Push);
+    emit(c, Push | 1);
+    copy_string(c);
+    if (c.error) return;
+    c.b.code[none] |= c.pc - none;
+    c.b.code[plain] |= c.pc - plain;
 }
 
 // An IError holds two values and two optional method addresses. For an
@@ -1327,7 +1303,7 @@ GPU void local_address(LOCAL Builder &c, uint slot) {
 
 // Arrays are a count followed by pointers to strings or other arrays.
 // Elements are evaluated left to right and consumed from the stack in reverse.
-GPU_NOINLINE void make_array(LOCAL Builder &c, uint count, bool words = false) {
+GPU_NOINLINE void make_array(LOCAL Builder &c, uint count, bool words) {
     emit(c, 0x52800000 | ((8 + count * (words ? 4 : 8)) << 5));
     library_call(c, CallMalloc);
     emit(c, 0x52800001 | (count << 5));
@@ -1474,37 +1450,52 @@ GPU_NOINLINE void join_string_array(LOCAL Builder &c) {
 // Both passes scan the same input and separator on the operand stack.
 // First count the table bytes (x4, including length) and NUL-terminated bytes
 // (x5). After one allocation, x0 holds the table and x5 its trailing storage.
+// The unused half of the input slot holds the largest part count (x11), where
+// values below one mean no limit. x4 / 8 is the number of the current part.
 LITERAL uint SplitString[] = {
     0xd2800000, // mov x0, #0
     0xd2800005, // mov x5, #0
-    0xf9400be1, // Lscan: ldr x1, [sp, #16]
+    0xa9412fe1, // Lscan: ldp x1, x11, [sp, #16]
     0xf94003e2, // ldr x2, [sp]
     0xd2800104, // mov x4, #8
     0x39400043, // ldrb w3, [x2]
-    0x34000263, // cbz w3, Lrune
+    0x34000343, // cbz w3, Lrune
     0xaa0103e6, // Lfield: mov x6, x1
+    0xd343fc8c, // lsr x12, x4, #3
+    0xeb0b019f, // cmp x12, x11
+    0x540001c0, // b.eq Lrest
     0x39400027, // Lnext: ldrb w7, [x1]
-    0x340001c7, // cbz w7, Llast
+    0x34000247, // cbz w7, Llast
     0x6b0300ff, // cmp w7, w3
     0x54000101, // b.ne Ladvance
     0xd2800028, // mov x8, #1
     0x38686847, // Lmatch: ldrb w7, [x2, x8]
-    0x340000e7, // cbz w7, Lfound
+    0x34000167, // cbz w7, Lfound
     0x38686829, // ldrb w9, [x1, x8]
     0x91000508, // add x8, x8, #1
     0x6b0900ff, // cmp w7, w9
     0x54ffff60, // b.eq Lmatch
     0x91000421, // Ladvance: add x1, x1, #1
     0x17fffff4, // b Lnext
+
+    // The last part that the limit allows takes the remaining input.
+    0x39400027, // Lrest: ldrb w7, [x1]
+    0x340000a7, // cbz w7, Llast
+    0x91000421, // add x1, x1, #1
+    0x17fffffd, // b Lrest
+
     0x8b080029, // Lfound: add x9, x1, x8
-    0x1400002a, // b Lpart
+    0x1400002d, // b Lpart
     0xd2800009, // Llast: mov x9, #0
-    0x14000028, // b Lpart
+    0x1400002b, // b Lpart
 
     // Empty delimiter: consume one UTF-8 scalar, or one byte on malformed input.
     0xaa0103e6, // Lrune: mov x6, x1
     0x38401427, // ldrb w7, [x1], #1
-    0x340006e7, // cbz w7, Ldone
+    0x34000747, // cbz w7, Ldone
+    0xd343fc8c, // lsr x12, x4, #3
+    0xeb0b019f, // cmp x12, x11
+    0x54fffe60, // b.eq Lrest
     0x510308e8, // sub w8, w7, #0xc2
     0x7100cd1f, // cmp w8, #0x33
     0x54000422, // b.hs Lsingle
@@ -1559,8 +1550,8 @@ LITERAL uint SplitString[] = {
     0x910004a5, // add x5, x5, #1
     0xaa0903e1, // mov x1, x9
     0xb4000061, // cbz x1, Ldone
-    0x35fff6e3, // cbnz w3, Lfield
-    0x17ffffc8, // b Lrune
+    0x35fff5a3, // cbnz w3, Lfield
+    0x17ffffc5, // b Lrune
 
     // Preserve the pointer table size in the unused half of the separator slot.
     0xb5000120, // Ldone: cbnz x0, Lreturn
@@ -1571,7 +1562,7 @@ LITERAL uint SplitString[] = {
     0xd4200020, // brk #1
     0xf94007e4, // Lallocated: ldr x4, [sp, #8]
     0x8b040005, // add x5, x0, x4
-    0x17ffffa8, // b Lscan
+    0x17ffff9e, // b Lscan
     0xd1002084, // Lreturn: sub x4, x4, #8
     0xd343fc84, // lsr x4, x4, #3
     0xf9000004, // str x4, [x0]
@@ -1655,6 +1646,44 @@ LITERAL uint FindSubstring[] = {
     0x35fffe28, // cbnz w8, Lnext
 };
 
+// Replace each non-overlapping match, scanning left to right. The stack holds
+// the replacement, the needle and the input. The first pass (x0 = 0) measures
+// the result, the second one writes it. An empty needle matches nothing.
+LITERAL uint ReplaceString[] = {
+    0xd2800000, // mov x0, #0
+    0xf94013e1, // Lpass: ldr x1, [sp, #32]
+    0xd2800005, // mov x5, #0
+    0xf9400be2, // Lnext: ldr x2, [sp, #16]
+    0xd2800007, // mov x7, #0
+    0x38676846, // Lmatch: ldrb w6, [x2, x7]
+    0x34000166, // cbz w6, Lhit
+    0x38676828, // ldrb w8, [x1, x7]
+    0x910004e7, // add x7, x7, #1
+    0x6b06011f, // cmp w8, w6
+    0x54ffff60, // b.eq Lmatch
+    0x38401428, // Lbyte: ldrb w8, [x1], #1
+    0xb4000040, // cbz x0, Lcounted
+    0x38256808, // strb w8, [x0, x5]
+    0x910004a5, // Lcounted: add x5, x5, #1
+    0x35fffe88, // cbnz w8, Lnext
+    0x1400000a, // b Ldone
+    0xb4ffff47, // Lhit: cbz x7, Lbyte
+    0x8b070021, // add x1, x1, x7
+    0xf94003e3, // ldr x3, [sp]
+    0x38401468, // Lwith: ldrb w8, [x3], #1
+    0x34fffdc8, // cbz w8, Lnext
+    0xb4000040, // cbz x0, Lskip
+    0x38256808, // strb w8, [x0, x5]
+    0x910004a5, // Lskip: add x5, x5, #1
+    0x17fffffb, // b Lwith
+    0xb50000a0, // Ldone: cbnz x0, Lreturn
+    0xaa0503e0, // mov x0, x5
+    CallMalloc,
+    0xb5fffc80, // cbnz x0, Lpass
+    0xd4200020, // brk #1
+    0x9100c3ff, // Lreturn: add sp, sp, #48
+};
+
 // Parse the string in x0 with V's integer conversion rules. x1 holds the
 // largest unsigned value of the target width and w2 is set for signed types.
 // An optional 0b, 0o or 0x prefix selects the base (x5). Parsing stops at the
@@ -1735,39 +1764,247 @@ LITERAL uint ParseInteger[] = {
     0xda800400, // cneg x0, x0, ne
 };
 
+// Strip the characters in x1 from the string in x0. Bit 0 of w8 selects the left
+// side and bit 1 the right side. Leave the start in x0 and the end in x2. Compare
+// whole UTF-8 sequences, so a cutset can contain characters of several bytes.
+LITERAL uint TrimString[] = {
+    0xaa0003e2, // Lbegin: mov x2, x0
+    0x38401443, // Lend: ldrb w3, [x2], #1
+    0x35ffffe3, // cbnz w3, Lend
+    0xd1000442, // sub x2, x2, #1
+    0xeb02001f, // Lloop: cmp x0, x2
+    0x54000642, // b.hs Ldone
+    0xaa0003e6, // mov x6, x0
+    0x91000407, // add x7, x0, #1
+    0x36000188, // tbz w8, #0, Lright
+    0x39400003, // ldrb w3, [x0]
+    0x7103007f, // cmp w3, #0xc0
+    0x54000223, // b.lo Lmatch
+    0xeb0200ff, // Lnext: cmp x7, x2
+    0x540001e2, // b.hs Lmatch
+    0x394000e3, // ldrb w3, [x7]
+    0x121a0463, // and w3, w3, #0xc0
+    0x7102007f, // cmp w3, #0x80
+    0x54000161, // b.ne Lmatch
+    0x910004e7, // add x7, x7, #1
+    0x17fffff9, // b Lnext
+    0xaa0203e7, // Lright: mov x7, x2
+    0xaa0203e6, // mov x6, x2
+    0x385ffcc3, // Lback: ldrb w3, [x6, #-1]!
+    0x121a0463, // and w3, w3, #0xc0
+    0x7102007f, // cmp w3, #0x80
+    0x54000061, // b.ne Lmatch
+    0xeb0000df, // cmp x6, x0
+    0x54ffff68, // b.hi Lback
+    0xaa0103e5, // Lmatch: mov x5, x1
+    0x394000a3, // Lset: ldrb w3, [x5]
+    0x340002c3, // cbz w3, Lmiss
+    0x121a0463, // and w3, w3, #0xc0
+    0x7102007f, // cmp w3, #0x80
+    0x54000220, // b.eq Lskip
+    0xaa0503e9, // mov x9, x5
+    0xaa0603ea, // mov x10, x6
+    0x38401523, // Lbyte: ldrb w3, [x9], #1
+    0x38401544, // ldrb w4, [x10], #1
+    0x6b04007f, // cmp w3, w4
+    0x54000161, // b.ne Lskip
+    0xeb07015f, // cmp x10, x7
+    0x54ffff63, // b.lo Lbyte
+    0x39400123, // ldrb w3, [x9]
+    0x121a0463, // and w3, w3, #0xc0
+    0x7102007f, // cmp w3, #0x80
+    0x540000a0, // b.eq Lskip
+    0x7200011f, // tst w8, #1
+    0x9a8010e0, // csel x0, x7, x0, ne
+    0x9a861042, // csel x2, x2, x6, ne
+    0x17ffffd3, // b Lloop
+    0x910004a5, // Lskip: add x5, x5, #1
+    0x17ffffea, // b Lset
+    0x36000068, // Lmiss: tbz w8, #0, Ldone
+    0x121f0108, // and w8, w8, #2
+    0x35fff9c8, // cbnz w8, Lloop
+};
+
+// Skip the prefix x1 of the string in x0.
+LITERAL uint TrimPrefix[] = {
+    0xaa0003e2, // mov x2, x0
+    0x38401423, // Lloop: ldrb w3, [x1], #1
+    0x340000a3, // cbz w3, Lhit
+    0x38401444, // ldrb w4, [x2], #1
+    0x6b04007f, // cmp w3, w4
+    0x54ffff80, // b.eq Lloop
+    0x14000002, // b Ldone
+    0xaa0203e0, // Lhit: mov x0, x2
+};
+
+// Set x2 to the end of the string in x0 without the suffix x1.
+LITERAL uint TrimSuffix[] = {
+    0xaa0003e2, // mov x2, x0
+    0x38401443, // Lend: ldrb w3, [x2], #1
+    0x35ffffe3, // cbnz w3, Lend
+    0xd1000442, // sub x2, x2, #1
+    0xaa0203e5, // mov x5, x2
+    0xaa0103e6, // mov x6, x1
+    0x384014c3, // Ltail: ldrb w3, [x6], #1
+    0x35ffffe3, // cbnz w3, Ltail
+    0xd10004c6, // sub x6, x6, #1
+    0xeb0100df, // Lloop: cmp x6, x1
+    0x54000100, // b.eq Lhit
+    0xeb0000bf, // cmp x5, x0
+    0x540000e0, // b.eq Ldone
+    0x385ffca3, // ldrb w3, [x5, #-1]!
+    0x385ffcc4, // ldrb w4, [x6, #-1]!
+    0x6b04007f, // cmp w3, w4
+    0x54ffff20, // b.eq Lloop
+    0x14000002, // b Ldone
+    0xaa0503e2, // Lhit: mov x2, x5
+};
+
 GPU_NOINLINE void copy_slice(LOCAL Builder &c, bool bytes, bool words);
 
+// Copy the string on the expression stack into x0 as a fresh string.
+GPU_NOINLINE void clone_string(LOCAL Builder &c) {
+    string_lengths(c, false);
+    emit(c, 0xaa0003e2); // mov x2, x0
+    emit(c, 0xd2800001); // mov x1, #0
+    emit(c, Pop);
+    copy_slice(c, true, false);
+}
+
+// Handle to_lower_ascii() and to_upper_ascii(). Clone the string on the expression
+// stack, or in x0 when loaded, into x0. Then switch the case of its ASCII letters in
+// place. Other bytes are kept.
+GPU_NOINLINE bool ascii_case(LOCAL Builder &c, Token name, bool loaded) {
+    bool lower = token_word(c.b, name, "to_lower_ascii");
+    if (!lower && !token_word(c.b, name, "to_upper_ascii")) return false;
+    if (loaded) emit(c, Push);
+    clone_string(c);
+    emit(c, 0xaa0003e1); // mov x1, x0
+    emit(c, 0x39400022); // loop: ldrb w2, [x1]
+    emit(c, 0x340000e2); // cbz w2, done
+    emit(c, lower ? 0x51010443 : 0x51018443); // sub w3, w2, #'A' or #'a'
+    emit(c, 0x521b0044); // eor w4, w2, #32
+    emit(c, 0x7100687f); // cmp w3, #26
+    emit(c, 0x1a823082); // csel w2, w4, w2, lo
+    emit(c, 0x38001422); // strb w2, [x1], #1
+    emit(c, 0x17fffff9); // b loop
+    return true;
+}
+
+// Replace the byte on the expression stack with the result of a character test.
+// Each test is a union of byte ranges. ccmp skips the remaining ranges after a
+// match, so cset always tests the lo condition.
+GPU_NOINLINE bool byte_test(LOCAL Builder &c) {
+    uint name = c.i+1, first = 48, count = 0;
+    bool hex = word(c.b, name, "is_hex_digit"), alnum = word(c.b, name, "is_alnum");
+    bool letter = word(c.b, name, "is_letter"), space = word(c.b, name, "is_space");
+    if (word(c.b, name, "is_digit")) count = 10;
+    else if (word(c.b, name, "is_oct_digit")) count = 8;
+    else if (word(c.b, name, "is_bin_digit")) count = 2;
+    else if (word(c.b, name, "is_capital")) {
+        first = 65;
+        count = 26;
+    } else if (!hex && !alnum && !letter && !space) return false;
+    pop_value(c, 0);
+    if (count) {
+        emit(c, 0x51000001 | (first << 10)); // sub w1, w0, #first
+        emit(c, 0x7100003f | (count << 10)); // cmp w1, #count
+    } else if (space) {
+        emit(c, 0x51002401); // sub w1, w0, #9
+        emit(c, 0x7100143f); // cmp w1, #5
+        emit(c, 0x12001802); // and w2, w0, #0x7f
+        emit(c, 0x51008042); // sub w2, w2, #32 (space or no-break space)
+        emit(c, 0x7a412840); // ccmp w2, #1, #0, hs
+        emit(c, 0x51021402); // sub w2, w0, #133 (next line)
+        emit(c, 0x7a412840); // ccmp w2, #1, #0, hs
+    } else {
+        emit(c, 0x321b0001); // orr w1, w0, #0x20 (lower case)
+        emit(c, 0x51018421); // sub w1, w1, #'a'
+        emit(c, hex ? 0x7100183f : 0x7100683f); // cmp w1, #6 or #26
+        if (!letter) {
+            emit(c, 0x5100c002); // sub w2, w0, #'0'
+            emit(c, 0x7a4a2840); // ccmp w2, #10, #0, hs
+        }
+    }
+    emit(c, 0x1a9f27e0); // cset w0, lo
+    emit(c, Push);
+    c.type = Bool;
+    return true;
+}
+
 // Save the method on the operator stack while evaluating its string argument.
-enum { StartsWith = 1, EndsWith, JoinArray, IndexString, Split, StringContains,
-       StringBefore, StringAfter, BeforeLast, AfterLast, StringIndex };
+enum { StartsWith = 1, EndsWith, JoinArray, IndexString, Split, SplitLimit, Replace,
+       TrimLeft, TrimRight, TrimBoth, TrimStringLeft, TrimStringRight, StringContains,
+       StringBefore, StringAfter, BeforeLast, AfterLast, StringIndex, LastIndex };
+GPU_NOINLINE uint trim_method(Input b, uint name) {
+    if (word(b, name, "trim")) return TrimBoth;
+    if (word(b, name, "trim_left")) return TrimLeft;
+    if (word(b, name, "trim_right")) return TrimRight;
+    if (word(b, name, "trim_string_left")) return TrimStringLeft;
+    return word(b, name, "trim_string_right") ? TrimStringRight : 0;
+}
+
 GPU_NOINLINE uint string_method(LOCAL Builder &c) {
     if (c.type == Str) {
         if (word(c.b, c.i+1, "starts_with")) return StartsWith;
         if (word(c.b, c.i+1, "ends_with")) return EndsWith;
         if (word(c.b, c.i+1, "split")) return Split;
+        if (word(c.b, c.i+1, "split_nth") || word(c.b, c.i+1, "split_n")) return SplitLimit;
+        if (word(c.b, c.i+1, "replace")) return Replace;
         if (word(c.b, c.i+1, "contains")) return StringContains;
         if (word(c.b, c.i+1, "index")) return StringIndex;
+        if (word(c.b, c.i+1, "last_index")) return LastIndex;
         if (word(c.b, c.i+1, "all_before")) return StringBefore;
         if (word(c.b, c.i+1, "all_after") || word(c.b, c.i+1, "all_after_first")) return StringAfter;
         if (word(c.b, c.i+1, "all_before_last")) return BeforeLast;
-        return word(c.b, c.i+1, "all_after_last") ? AfterLast : 0;
+        if (word(c.b, c.i+1, "all_after_last")) return AfterLast;
+        return trim_method(c.b, c.i+1);
     }
     if (c.type != ArrayUnit + Str) return 0;
     if (word(c.b, c.i+1, "join")) return JoinArray;
     return word(c.b, c.i+1, "index") ? IndexString : 0;
 }
 
+GPU_NOINLINE void finish_trim(LOCAL Builder &c, uint method) {
+    pop_value(c, 1);
+    pop_value(c, 0);
+    if (method == TrimStringLeft) emit_block(c, TrimPrefix, sizeof(TrimPrefix) / sizeof(uint));
+    else if (method == TrimStringRight) emit_block(c, TrimSuffix, sizeof(TrimSuffix) / sizeof(uint));
+    else {
+        emit(c, 0x52800008 | ((method - TrimLeft + 1) << 5)); // mov w8, #sides
+        emit_block(c, TrimString, sizeof(TrimString) / sizeof(uint));
+    }
+    // A string without its start still has its terminator. Copy a shortened end.
+    if (method == TrimLeft || method == TrimStringLeft) return;
+    emit(c, 0xaa0003e1); // mov x1, x0
+    copy_slice(c, true, false);
+}
+
 GPU_NOINLINE void finish_string_method(LOCAL Builder &c, uint method) {
+    if (method >= TrimLeft && method <= TrimStringRight) {
+        finish_trim(c, method);
+        return;
+    }
     if (method >= StringContains) {
         pop_value(c, 1);
         pop_value(c, 0);
-        emit(c, method == BeforeLast || method == AfterLast ? 0x52800028 : 0x52800008); // mov w8, #last
+        bool last = method == BeforeLast || method == AfterLast || method == LastIndex;
+        emit(c, last ? 0x52800028 : 0x52800008); // mov w8, #last
         emit_block(c, FindSubstring, sizeof(FindSubstring) / sizeof(uint));
-        if (method == StringContains || method == StringIndex) {
-            // An empty needle matches at byte zero for contains and index.
-            emit(c, 0x710000bf); // cmp w5, #0
-            emit(c, 0x9a820002); // csel x2, x0, x2, eq
-            if (method == StringIndex) {
+        if (method == StringContains || method >= StringIndex) {
+            // An empty needle matches at byte zero for contains and index, and at
+            // the end of the string for last_index.
+            if (method == LastIndex) {
+                emit(c, 0x350000a5); // cbnz w5, done
+                emit(c, 0xaa0003e2); // mov x2, x0
+                emit(c, 0x38401446); // end: ldrb w6, [x2], #1
+                emit(c, 0x35ffffe6); // cbnz w6, end
+                emit(c, 0xd1000442); // sub x2, x2, #1
+            } else {
+                emit(c, 0x710000bf); // cmp w5, #0
+                emit(c, 0x9a820002); // csel x2, x0, x2, eq
+            }
+            if (method >= StringIndex) {
                 emit(c, 0xaa0203e1); // mov x1, x2 (presence)
                 emit(c, 0xcb000040); // sub x0, x2, x0
                 c.type = Int;
@@ -1787,7 +2024,14 @@ GPU_NOINLINE void finish_string_method(LOCAL Builder &c, uint method) {
         }
         return;
     }
-    if (method == Split) {
+    if (method == Replace) {
+        c.reloc_count++; // CallMalloc in ReplaceString
+        emit_block(c, ReplaceString, sizeof(ReplaceString) / sizeof(uint));
+        return;
+    }
+    if (method == Split || method == SplitLimit) {
+        if (method == SplitLimit) pop_value(c, 0);
+        emit(c, method == SplitLimit ? 0xf9000fe0 : 0xf9000fff); // str x0 or xzr, [sp, #24]
         c.reloc_count++; // CallMalloc in SplitString
         emit_block(c, SplitString, sizeof(SplitString) / sizeof(uint));
         c.type = ArrayUnit + Str;
@@ -2286,6 +2530,10 @@ GPU uint collected_array(uint elem) {
     return map_pointer(elem) ? MapPointerList + (elem - MapPointer) : array_of(elem);
 }
 
+// Flags beside the element count of an array literal. The next element is a spread, or
+// the array on the stack already belongs to the literal and needs no copy.
+enum { SpreadNext = 1u << 16, OwnedPrefix = 1u << 17 };
+
 GPU bool array_literal(uint kind) {
     return kind >= SpreadArray && kind <= ArrayLiteral;
 }
@@ -2317,7 +2565,7 @@ GPU_NOINLINE void spread_array(LOCAL Builder &c, uint count, bool words) {
 
 // x0 holds the right operand and x2 the destination array. An indexed
 // destination keeps its slot address below these operands for writeback.
-GPU_NOINLINE void append_array(LOCAL Builder &c, uint dest) {
+GPU_NOINLINE void append_array(LOCAL Builder &c, uint dest, bool words = false) {
     bool many = c.type == dest;
     emit(c, 0xa9bf0be0); // stp x0, x2, [sp, #-16]!
     emit(c, 0xf9400040); // ldr x0, [x2]
@@ -2338,9 +2586,21 @@ GPU_NOINLINE void append_array(LOCAL Builder &c, uint dest) {
     copy_elements(c, 2);
     if (many) {
         emit(c, 0xf9400024);
-        copy_elements(c, 1);
+        copy_elements(c, 1, words);
     } else emit(c, 0xf9000461);
     c.type = dest;
+}
+
+// Collect the elements so far before the operand of a later spread.
+GPU_NOINLINE void spread_prefix(LOCAL Builder &c, LOCAL Operator &array) {
+    uint count = array.commas & 4095;
+    if (array.kind == ArrayLiteral) make_array(c, count);
+    if (array.kind != ArrayLiteral && (count || array.kind == SpreadWords))
+        spread_array(c, count, array.kind == SpreadWords);
+    else if (array.kind != ArrayLiteral) pop_value(c, 0);
+    emit(c, Push);
+    array.kind = SpreadArray;
+    array.commas = SpreadNext;
 }
 
 GPU_NOINLINE uint numeric_literal(LOCAL Builder &c, uint type, bool negative) {
@@ -2472,6 +2732,39 @@ GPU bool in_fallback(LOCAL Operator *ops, uint depth) {
     return depth && (ops[depth-1].kind == Fallback || ops[depth-1].kind == ErrorFallback);
 }
 
+// A call that is the entire value of a return passes its error on without a marker. It
+// can end an 'or' or unsafe block in that value. The cursor is at the closing parenthesis.
+GPU_NOINLINE bool tail_call(LOCAL Builder &c, LOCAL Operator *ops, uint depth) {
+    GLOBAL Token *t = c.b.tokens;
+    uint i = c.i+1;
+    while (depth) {
+        uint op = ops[--depth].kind;
+        if (op == FallbackReturn) return t[i].kind == ';' || t[i].kind == '}';
+        if (op != Fallback && op != ErrorFallback && op != UnsafeExpr) return false;
+        i += t[i].kind == ';';
+        if (t[i++].kind != '}') return false;
+    }
+    return c.tail && (t[i].kind == ';' || t[i].kind == '}');
+}
+
+// Return all results of a call in x0..x7. Their types must be those of this function.
+GPU_NOINLINE uint forward_results(LOCAL Builder &c, uint fn) {
+    Function from = c.b.functions[fn], to = c.b.functions[c.function_id];
+    if (!to.second || c.type != to.result) return 18;
+    uint i = from.name + from.second, j = to.name + to.second;
+    for (;;) {
+        uint type = read_type(c.b, i, false, from.file);
+        if (!type || type != read_type(c.b, j, false, c.file) ||
+            c.b.tokens[i].kind != c.b.tokens[j].kind) return 18;
+        if (c.b.tokens[i].kind == ')') break;
+        i++;
+        j++;
+    }
+    pop_value(c, 0);
+    c.tail = TailResults;
+    return c.error;
+}
+
 // The internal calling convention reserves x0..x7 for results and x8 for
 // the optional error. Propagation unwinds directly from the current frame.
 GPU_NOINLINE uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint &depth,
@@ -2561,7 +2854,8 @@ GPU_NOINLINE uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LO
             c.i += 3; // Discard both success and failure for a statement with or {}.
             return c.error;
         }
-        if (depth == 64 || c.b.functions[fn].second ||
+        // statements() compiles the block after a call with several results.
+        if (depth == 64 || (c.b.functions[fn].second && (depth || c.or_site != 1)) ||
             (!c.b.functions[fn].result && !discard)) return 19;
         uint op = kind == '!' ? ErrorFallback : Fallback;
         ops[depth++] = Operator{op, c.b.functions[fn].result, c.pc};
@@ -2577,11 +2871,15 @@ GPU_NOINLINE uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LO
         c.i += 3;
         return c.error;
     }
-    if (c.fallible != kind || c.b.tokens[c.i+1].kind != kind) return 19;
-    c.i++;
-    emit(c, 0xb40000a8); // cbz x8, success
+    if (c.fallible != kind) return 19;
+    if (c.b.tokens[c.i+1].kind == kind) c.i++;
+    else if (!tail_call(c, ops, depth)) return 19;
+    else if (!c.b.functions[fn].result && !depth) c.tail = TailVoid;
+    uint success = c.pc;
+    emit(c, 0xb4000008); // cbz x8, success
     emit(c, 0x52800020); // exit status 1 for a failing main
-    epilogue(c);
+    leave(c);
+    if (!c.error) c.b.code[success] |= (c.pc - success) << 5;
     return c.error;
 }
 
@@ -3067,7 +3365,7 @@ GPU_NOINLINE uint rusage_call(LOCAL Builder &c, Operator call) {
 // Comparisons use int so that an upper bound such as 256 stays representable.
 GPU_NOINLINE uint literal_context(LOCAL Builder &c, Operator op) {
     if (op.kind == FillArray) return element_type(op.target);
-    if (op.kind == IfThen || op.kind == IfElse || op.kind == FallbackExit ||
+    if (op.kind == IfThen || op.kind == IfElse || op.kind == IfChain || op.kind == FallbackExit ||
         op.kind == FallbackReturn) return op.target;
     if (op.kind == Invoke || op.kind == SpawnInvoke || op.kind == InvokePointer)
         return param_type(c.b, c.b.functions[op.target], op.commas);
@@ -3107,7 +3405,7 @@ GPU_NOINLINE uint fallback_return(LOCAL Builder &c) {
         pop_value(c, 0);
         if (c.fallible == '?' && c.type == NoneValue) {
             emit(c, 0xd2800028); // mov x8, #1
-            epilogue(c);
+            leave(c);
             return c.error;
         }
         if (c.type != ArrayUnit + caller.result && c.type != ErrorValue) {
@@ -3120,13 +3418,13 @@ GPU_NOINLINE uint fallback_return(LOCAL Builder &c) {
             if (caller.result != ErrorValue) {
                 emit(c, 0xaa0003e8); // mov x8, x0
                 emit(c, 0x52800020);
-                epilogue(c);
+                leave(c);
                 return c.error;
             }
         }
     }
     if (c.fallible) emit(c, 0xd2800008);
-    epilogue(c);
+    leave(c);
     return c.error;
 }
 
@@ -3144,11 +3442,69 @@ GPU_NOINLINE uint loop_exit(LOCAL Builder &c, LOCAL Operator *ops, uint depth) {
     while (depth--)
         if (ops[depth].kind >= ArrayAny && ops[depth].kind <= ArrayFilter) return 7;
     emit(c, 0x910003bf); // mov sp, x29
+    run_defers(c, c.loop_base);
     uint site = c.pc;
     emit(c, next ? c.continues : c.breaks);
     if (next) c.continues = site;
     else c.breaks = site;
     return c.error ? c.error : uint(Accepted);
+}
+
+// A statement ends before a closing brace, a literal or a name or bracket on the next line.
+GPU bool statement_end(Input b, uint i) {
+    uint k = b.tokens[i].kind;
+    return !k || k == '}' || k == ';' || k == '$' ||
+           (k >= FloatLit && k <= RuneLit) || array_line_break(b, i) || (k == '[' && starts_line(b, i));
+}
+
+GPU bool assignment(uint k) {
+    return k == Inc || k == Dec || k == Declare || k == '=' || k == AddAssign ||
+           k == SubAssign || k == OrAssign || k == AndAssign || k == Append || k == Arrow;
+}
+
+// Skip a bracketed group that starts at i.
+GPU_NOINLINE uint skip_group(Input b, uint i) {
+    uint depth = 0;
+    for (;; i++) {
+        uint k = b.tokens[i].kind;
+        if (!k) return i;
+        if (k == '{' || k == '(' || k == '[') depth++;
+        if ((k == '}' || k == ')' || k == ']') && !--depth) return i+1;
+    }
+}
+
+// Hand an 'or' block over to statements() if it ends its statement and needs more than
+// the calls, prints and exits that expression() compiles.
+GPU_NOINLINE bool statement_fallback(LOCAL Builder &c, Operator op, bool needed) {
+    Input b = c.b;
+    if (c.or_site != 1 || (op.kind != Fallback && op.kind != ErrorFallback)) return false;
+    c.or_site = 0;
+    if (b.tokens[c.i-1].kind != '{' || !statement_end(b, skip_group(b, c.i-1))) return false;
+    uint depth = 1;
+    for (uint i = c.i; depth; i++) {
+        uint k = b.tokens[i].kind;
+        if (!k) return false;
+        if (k == '{') depth++;
+        if (k == '}') depth--;
+        bool found = needed || assignment(k);
+        if (!found && k == Name) {
+            if (depth == 1) {
+                found = word(b, i, "for") || word(b, i, "defer") || word(b, i, "match");
+                if (word(b, i, "if") && (i == c.i || array_line_break(b, i))) {
+                    uint j = i;
+                    while (b.tokens[j].kind && b.tokens[j].kind != '{') j++;
+                    found = !word(b, skip_group(b, j), "else");
+                }
+            } else found = word(b, i, "return") || word(b, i, "continue") || word(b, i, "break") ||
+                           word(b, i, "println") || word(b, i, "eprintln");
+        }
+        if (found) {
+            c.type = op.target;
+            c.or_site = (op.commas << 1) | uint(op.kind == ErrorFallback);
+            return true;
+        }
+    }
+    return false;
 }
 
 // On success the payload is already in x0. A terminating failure path
@@ -3209,12 +3565,16 @@ GPU_NOINLINE uint mutable_receiver(LOCAL Builder &c, Function f) {
 
 GPU_NOINLINE bool convert_sequence(LOCAL Builder &c) {
     bool bytes = c.type == Str && word(c.b, c.i+1, "bytes");
-    if (!bytes && !(c.type == Str && word(c.b, c.i+1, "runes")) &&
+    bool number = plain_integer(c.type) && word(c.b, c.i+1, "str");
+    if (!bytes && !number && !(c.type == Str && word(c.b, c.i+1, "runes")) &&
         !(c.type == ArrayUnit + Rune && word(c.b, c.i+1, "string")) &&
         !(c.type == Rune && word(c.b, c.i+1, "str")) &&
         !(c.type == ArrayUnit + U8 && word(c.b, c.i+1, "hex"))) return false;
     pop_value(c, 0);
-    if (c.type == Str) string_array(c, bytes);
+    if (number) {
+        decimal_string(c, signed_type(c.type));
+        c.type = Str;
+    } else if (c.type == Str) string_array(c, bytes);
     else if (c.type == ArrayUnit + U8) hex_bytes(c);
     else encode_runes(c);
     emit(c, Push);
@@ -3232,7 +3592,7 @@ GPU_NOINLINE uint begin_predicate(LOCAL Builder &c, uint kind) {
     emit(c, 0xf9400001); // ldr x1, [x0]
     emit(c, 0x91002002); // add x2, x0, #8
     emit(c, 0xd10083ff); // sub sp, sp, #32
-    if (kind == ArrayFilter) {
+    if (kind == ArrayFilter || kind == ArrayMap) {
         // Reserve one slot per input plus the length. The predicate may
         // have side effects, so never run it a second time to size the result.
         emit(c, 0xa90007e2); // stp x2, x1, [sp]
@@ -3252,14 +3612,30 @@ GPU_NOINLINE uint begin_predicate(LOCAL Builder &c, uint kind) {
     return done;
 }
 
+// Types with an ordinary eight-byte slot in a dynamic array. A bare function
+// name has a callback type, but V calls it for each element instead.
+GPU bool mapped_element(LOCAL Builder &c, uint type) {
+    return type && type < 32 * ArrayUnit && type != Nil && type != NoneValue && type != TypeParam &&
+           type != Timespec && !native_record(type) && !fixed_length(type) && !callback_type(type) &&
+           !handler_type(type) && !optional_payload(c.b.functions, type);
+}
+
 // As in V's array lowering, evaluate the predicate for every element.
 GPU_NOINLINE uint finish_predicate(LOCAL Builder &c, Operator op) {
-    if (c.type != Bool) return 18;
+    bool map = op.kind == ArrayMap;
+    if (map && c.type == Opaque) c.type = OpaqueSlot;
+    if (map ? !mapped_element(c, c.type) : c.type != Bool) return 18;
     c.locals = op.commas;
     pop_value(c, 0);
     emit(c, 0xf9400be1); // ldr x1, [sp, #16]
     uint loop = op.target;
-    if (op.kind == ArrayFilter) {
+    if (map) {
+        emit(c, 0xf9400022); // ldr x2, [x1]
+        emit(c, 0x91000442); // add x2, x2, #1
+        emit(c, 0xf8227820); // str x0, [x1, x2, lsl #3]
+        emit(c, 0xf9000022); // str x2, [x1]
+        c.type = array_of(c.type);
+    } else if (op.kind == ArrayFilter) {
         // x1 still points to the result. Copy the saved 'it' into the next
         // eight-byte slot, including sign-extended fixed i32 elements.
         emit(c, 0x340000c0); // cbz w0, skip
@@ -3281,6 +3657,21 @@ GPU_NOINLINE uint finish_predicate(LOCAL Builder &c, Operator op) {
     return c.error;
 }
 
+// Give the slots after the locals the types of a call's results.
+GPU_NOINLINE uint result_types(LOCAL Builder &c, uint fn, uint count) {
+    if (count == 1) return 18;
+    if (c.locals + count > 64) return 11;
+    Function f = c.b.functions[fn];
+    uint i = f.name + f.second;
+    for (uint j = 1; j < count; j++) {
+        uint type = read_type(c.b, i, false, f.file);
+        if (!type || c.b.tokens[i].kind != (j+1 == count ? ')' : ',')) return 18;
+        i++;
+        c.types[c.locals+j] = type;
+    }
+    return c.error;
+}
+
 // Iterative operator precedence parser. GPU kernels cannot recurse, but
 // generated functions can, including mutually recursive forward references.
 GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_statement = false,
@@ -3297,6 +3688,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         uint k = t[c.i].kind;
         if (operand) {
             if (depth == 64) return 11;
+            if (c.or_site && depth == 1 && statement_fallback(c, ops[0], tuple)) {
+                if (tuple && !call_statement) return result_types(c, tuple-1, result_count);
+                if (tuple) c.type = Void;
+                return result_count == 1 ? c.error : 18;
+            }
+            if (tuple) return 19;
             if (k == Name && in_fallback(ops, depth)) {
                 uint err = loop_exit(c, ops, depth);
                 if (err == Accepted) {
@@ -3352,9 +3749,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         (t[c.i+2].kind != ',' && t[c.i+2].kind != ')')) return 10;
                     int slot = lookup(c, c.i+1);
                     if (slot < 0 || !c.writable[slot]) return 13;
-                    if (c.types[slot] != param_type(c.b, target, call.commas)) return 10;
+                    uint param = param_type(c.b, target, call.commas);
                     c.type = c.types[slot];
-                    local_address(c, uint(slot));
+                    if (record_ref(c.type) && param >= Record && param < Reference &&
+                        record_id(c.type) == record_id(param)) {
+                        load_local(c, uint(slot), 0);
+                        emit(c, 0xb2400000); // orr x0, x0, #1, as in mutable_receiver()
+                        c.type = param;
+                    } else if (c.type == param) local_address(c, uint(slot));
+                    else return 10;
                     c.i += 2;
                     emit(c, Push);
                     operand = false;
@@ -3578,9 +3981,16 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (k == '[') {
-                // A bare [] at the end of a block takes the expected dynamic array type.
-                uint hint = !depth ? expected : ops[depth-1].kind == FallbackReturn ? ops[depth-1].target : Void;
-                if (t[c.i+1].kind == ']' && t[c.i+2].kind == '}' && array_type(hint) && !fixed_length(hint)) {
+                // A bare [] takes its dynamic array type from the context. The next token or line
+                // separates it from a type such as []int. Operators and the elements of an
+                // outer literal do not provide a context.
+                uint after = t[c.i+1].kind == ']' ? t[c.i+2].kind : 0;
+                uint hint = Void;
+                if (!depth) hint = after && statement_end(c.b, c.i+2) ? expected : Void;
+                else if ((after == '}' || after == ')' || after == ',') && ops[depth-1].kind > Negate &&
+                         ops[depth-1].kind != FillArray && !array_literal(ops[depth-1].kind))
+                    hint = literal_context(c, ops[depth-1]);
+                if (array_type(hint) && !fixed_length(hint)) {
                     c.type = hint;
                     make_array(c, 0);
                     emit(c, Push);
@@ -3717,7 +4127,6 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (k == '&' && word(c.b, c.i+1, "char") && t[c.i+2].kind == '(') {
-                if (!c.unsafe_depth && !nil_literal(c.b, c.i+3)) return 21;
                 ops[depth++] = Operator{CastValue, CStr, 0};
                 c.i += 3;
                 continue;
@@ -3846,7 +4255,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint dest = read_type(c.b, next, false, c.file);
                 if ((dest == I32Pointer || dest == IntPointer || dest == U8Pointer || dest >= TimespecPointer) &&
                     t[next].kind == '(') {
-                    if ((dest == U8Pointer || dest >= TimespecPointer) && !c.unsafe_depth) return 21;
+                    if (dest >= TimespecPointer && !c.unsafe_depth) return 21;
                     ops[depth++] = Operator{CastValue, dest, 0};
                     c.i = next+1;
                     continue;
@@ -3891,6 +4300,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         if (code == ~0u) return 9;
                         emit(c, 0x52800000 | ((code & 0xffff) << 5));
                         if (code >> 16) emit(c, 0x72a00000 | ((code >> 16) << 5));
+                        if (code >> 31) emit(c, 0x93407c00); // sxtw x0, w0
                         c.type = order == ~0u ? Int : I32;
                     }
                     emit(c, Push);
@@ -3937,8 +4347,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     if (status) return status;
                     c.i = last;
                 }
-                uint err = string_literal(c, literal);
+                uint pieces = 0, group = 0;
+                uint err = string_pieces(c, literal, true, 0, pieces, group);
                 if (err) return err;
+                if (group) {
+                    // Its braces hold tokens outside the main stream.
+                    ops[depth++] = Operator{Interpolation, c.i, pieces};
+                    c.i = group+1;
+                    continue;
+                }
                 c.type = Str;
             } else if (word(c.b, c.i, "true") || word(c.b, c.i, "false")) {
                 emit(c, word(c.b, c.i, "true") ? 0x52800020 : 0x52800000);
@@ -4121,6 +4538,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (before != depth) continue;
                 if (call_statement && !depth) { c.i++; return c.error; }
             } else if (k == Name) {
+                if (t[c.i+1].kind == '.' && pop_element(c)) {
+                    if (depth && ops[depth-1].kind == TakeAddress) return 18;
+                    operand = false;
+                    continue;
+                }
                 int slot = lookup(c, c.i);
                 if (slot < 0) return 9;
                 c.type = c.types[slot];
@@ -4171,18 +4593,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             continue;
         }
         if (tuple) {
+            if (c.tail && !depth && word(c.b, first-1, "return") && (k == ';' || k == '}'))
+                return forward_results(c, tuple-1);
             if (depth || result_count == 1 || precedence(k) || k == '.' || k == '[' || k == ',') return 18;
-            Function f = c.b.functions[tuple-1];
-            uint i = f.name + f.second;
             pop_value(c, 0);
-            for (uint j = 1; j < result_count; j++) {
-                uint type = read_type(c.b, i, false, f.file);
-                if (!type || t[i].kind != (j+1 == result_count ? ')' : ',')) return 18;
-                i++;
-                c.types[c.locals+j] = type;
-                emit(c, Store | ((c.locals+j) << 10) | j);
-            }
-            return c.error;
+            uint err = result_types(c, tuple-1, result_count);
+            for (uint j = 1; j < result_count; j++) emit(c, Store | ((c.locals+j) << 10) | j);
+            return err ? err : c.error;
         }
         if (array_pointer(c.type) && (k == '.' || k == '[')) {
             if (k == '[' && !c.unsafe_depth) return 21;
@@ -4190,7 +4607,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         }
         if (k == '.' && array_type(c.type) && t[c.i+2].kind == '(') {
             uint kind = word(c.b, c.i+1, "all") ? ArrayAll : word(c.b, c.i+1, "any") ? ArrayAny :
-                        word(c.b, c.i+1, "filter") ? ArrayFilter : 0;
+                        word(c.b, c.i+1, "filter") ? ArrayFilter : word(c.b, c.i+1, "map") ? ArrayMap : 0;
             if (kind) {
                 if (depth == 64 || c.locals == 64) return 11;
                 uint slot = c.locals;
@@ -4237,10 +4654,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             continue;
         }
         if (k == '.' && c.type == ErrorValue && t[c.i+2].kind == '(' && t[c.i+3].kind == ')') {
-            bool message = word(c.b, c.i+1, "msg");
+            bool text = word(c.b, c.i+1, "str"), message = text || word(c.b, c.i+1, "msg");
             if (!message && !word(c.b, c.i+1, "code")) return 9;
             pop_value(c, 0);
-            error_property(c, message);
+            if (text) error_text(c);
+            else error_property(c, message);
             emit(c, Push);
             c.type = message ? Str : Int;
             c.i += 4;
@@ -4263,8 +4681,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (err) return err;
             if (before != depth) { operand = true; continue; }
             c.i++;
-            if (call_statement && !depth) return c.error;
             c.type = sig.result;
+            if (call_statement && !depth) return c.error;
             if (c.type) emit(c, Push);
             continue;
         }
@@ -4330,14 +4748,14 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     emit(c, 0xaa0003e1); // mov x1, x0
                 }
                 pop_value(c, 0);
+                if (f.second) tuple = fn+1;
                 uint before = depth;
                 uint err = finish_call(c, fn, ops, depth, call_statement);
                 if (err) return err;
                 if (before != depth) { operand = true; continue; }
                 c.i++;
-                if (call_statement && !depth) return c.error;
                 c.type = f.result;
-                if (f.second) tuple = fn+1;
+                if (call_statement && !depth) return c.error;
                 if (c.type) emit(c, Push);
                 continue;
             }
@@ -4373,7 +4791,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i += 2;
                 continue;
             }
-            c.type = field_type(c.b, c.type, c.i+1, offset);
+            c.type = field_type(c.b, c.type, c.i+1, offset, false, c.file);
             if (!c.type) return 9;
             if (c.type == AtomicSlot || pthread_slot(c.type)) return 18;
             pop_value(c, 0);
@@ -4403,8 +4821,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             continue;
         }
         if (k == '.' && word(c.b, c.i+1, "clone") && t[c.i+2].kind == '(' &&
-            t[c.i+3].kind == ')' && (array_type(c.type) || map_type(c.type))) {
+            t[c.i+3].kind == ')' && (c.type == Str || array_type(c.type) || map_type(c.type))) {
             if (map_type(c.type)) clone_map(c);
+            else if (c.type == Str) {
+                clone_string(c);
+                emit(c, Push);
+            }
             else if (!fixed_length(c.type)) {
                 emit(c, Push | 31); // start at zero
                 slice_sequence(c, false, false);
@@ -4416,11 +4838,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         if (c.type == Str && byte_replace(c.b, c.i)) {
             uint from = replacement_bytes(c.b, t[c.i+3], 2);
             uint to = replacement_bytes(c.b, t[c.i+5], 1);
-            if (!from || !to) return 18;
-            copy_string(c, from, to);
-            emit(c, Push);
-            c.i += 7;
-            continue;
+            if (from && to) {
+                copy_string(c, from, to);
+                emit(c, Push);
+                c.i += 7;
+                continue;
+            }
         }
         if (k == '.' && (c.type == Str || c.type == Rune) &&
             t[c.i+2].kind == '(' && t[c.i+3].kind == ')') {
@@ -4433,13 +4856,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
         }
         if (k == '.' && t[c.i+2].kind == '(' && t[c.i+3].kind == ')') {
-            if (c.type == U8 && word(c.b, c.i+1, "is_digit")) {
-                pop_value(c, 0);
-                emit(c, 0x5100c000); // sub w0, w0, #'0'
-                emit(c, 0x7100281f); // cmp w0, #10
-                emit(c, 0x1a9f27e0); // cset w0, lo
+            if (c.type == U8 && byte_test(c)) {
+                c.i += 4;
+                continue;
+            }
+            if (c.type == Str && ascii_case(c, t[c.i+1])) {
                 emit(c, Push);
-                c.type = Bool;
                 c.i += 4;
                 continue;
             }
@@ -4490,7 +4912,6 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             continue;
         }
         if (k == '.' && c.type == Str && word(c.b, c.i+1, "str")) {
-            if (!c.unsafe_depth) return 21;
             c.type = U8Pointer;
             c.i += 2;
             continue;
@@ -4518,6 +4939,20 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             c.i += 2;
             continue;
         }
+        if (k == '.' && array_type(c.type) && t[c.i+2].kind == '(' && t[c.i+3].kind == ')' &&
+            (word(c.b, c.i+1, "last") || word(c.b, c.i+1, "first"))) {
+            if (depth && ops[depth-1].kind == TakeAddress) return 18;
+            array_end(c, word(c.b, c.i+1, "last"));
+            c.i += 4;
+            continue;
+        }
+        if (k == '.' && array_type(c.type) && !fixed_length(c.type) && word(c.b, c.i+1, "reverse") &&
+            t[c.i+2].kind == '(') {
+            if (t[c.i+3].kind != ')') return 10;
+            reverse_array(c);
+            c.i += 4;
+            continue;
+        }
         if (k == '.' && word(c.b, c.i+1, "len")) {
             pop_value(c, 0);
             if (!sequence_length(c, c.type)) return 18;
@@ -4526,7 +4961,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             c.i += 2;
             continue;
         }
-        if (k == '[') {
+        // A bracket on the next line starts an array, not an index.
+        if (k == '[' && (depth || !starts_line(c.b, c.i))) {
             if (alias_pointer(c.type)) {
                 if (!c.unsafe_depth) return 21;
             } else if (c.type != Str && !array_type(c.type) && !map_type(c.type)) return 18;
@@ -4585,7 +5021,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (op == Group || op == IsNil || op == Selected || op == UnsafeExpr || op == Invoke || op == SpawnInvoke ||
                 op == InvokePointer || op == Spread || op == Index || op == StringArgument ||
                 (op >= ArrayAny && op <= ArrayLiteral) || (op >= Fallback && op <= FallbackReturn) ||
-                op == MakeError || op == Instance || op == CastValue) break;
+                op == MakeError || op == Instance || op == CastValue || op == Interpolation) break;
             if (op != Negate && op != Not && op != Complement && op != Deref && precedence(op) < prec) break;
             uint err = reduce_op(c, ops[--depth]);
             if (err) return err;
@@ -4670,18 +5106,40 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (!c.type) return 18;
             pop_value(c, 0);
             if (arm.kind == IfThen) {
-                if (!word(c.b, c.i+1, "else") || t[c.i+2].kind != '{') return 7;
-                ops[depth-1] = Operator{IfElse, c.type, c.pc};
+                // An 'else if' stays below the operator of the next condition.
+                bool chain = word(c.b, c.i+2, "if");
+                if (!word(c.b, c.i+1, "else") || (!chain && t[c.i+2].kind != '{')) return 7;
+                ops[depth-1] = Operator{chain ? IfChain : IfElse, c.type, c.pc};
                 emit(c, Branch);
                 if (c.error || c.pc - arm.commas >= (1u << 18)) return 11;
                 c.b.code[arm.commas] |= (c.pc - arm.commas) << 5;
-                c.i += 2;
+                c.i += chain ? 1 : 2;
                 operand = true;
             } else {
-                if (c.type != arm.target) return 18;
-                depth--;
-                c.b.code[arm.commas] |= c.pc - arm.commas;
+                do {
+                    arm = ops[--depth];
+                    if (c.type != arm.target) return 18;
+                    c.b.code[arm.commas] |= c.pc - arm.commas;
+                } while (depth && ops[depth-1].kind == IfChain);
                 // Join in x0 before pushing so pop_value can elide the push on both paths.
+                emit(c, Push);
+            }
+        } else if (k == '}' && depth && ops[depth-1].kind == Interpolation) {
+            LOCAL Operator &string = ops[depth-1];
+            pop_value(c, 0);
+            uint err = text_value(c, c.type);
+            if (err) return err;
+            uint group = 0;
+            string.commas++;
+            err = string_pieces(c, t[string.target], true, 0, string.commas, group, t[c.i].end);
+            if (err) return err;
+            if (group) {
+                c.i = group;
+                operand = true;
+            } else {
+                c.i = string.target;
+                depth--;
+                c.type = Str;
                 emit(c, Push);
             }
         } else if (k == '}' && depth && ops[depth-1].kind == FillArray) {
@@ -4882,14 +5340,33 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (fixed_i32(c.type)) array.kind = SpreadWords;
                 array.target = element_type(c.type);
                 if (array.target == Opaque) array.target = OpaqueSlot;
+            } else if (array.commas & SpreadNext) {
+                if (!array_type(c.type)) return 18;
+                uint elem = element_type(c.type);
+                if ((elem == Opaque ? uint(OpaqueSlot) : elem) != array.target) return 18;
+                bool words = fixed_i32(c.type);
+                pop_value(c, 0);
+                emit(c, Pop | 2);
+                c.type = collected_array(array.target);
+                append_array(c, c.type, words);
+                emit(c, Push);
+                array.commas = OwnedPrefix;
             } else {
                 if (c.type == Opaque) c.type = OpaqueSlot;
                 if (c.type >= 32 * ArrayUnit || !c.type) return 18;
                 if (interface_type(array.target) && box_interface(c, array.target, true)) return 18;
                 if (array.target && array.target != c.type) return 18;
                 array.target = c.type;
-                if (++array.commas > 4095) return 11;
+                if ((++array.commas & 65535) > 4095) return 11;
             }
+            uint next = c.i + uint(k == ',');
+            if (k != ']' && t[next].kind == '.' && t[next+1].kind == '.' && t[next+2].kind == '.') {
+                spread_prefix(c, array);
+                c.i = next+3;
+                operand = true;
+                continue;
+            }
+            uint count = array.commas & 65535;
             if (k != ',' && k != ']') {
                 operand = true;
                 continue; // the current token starts the next element
@@ -4899,8 +5376,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (k == ',') c.i++;
                 if (spread) {
                     if (t[c.i+1].kind == '!') return 18;
-                    spread_array(c, array.commas, array.kind == SpreadWords);
-                } else make_array(c, array.commas, array.target == I32 && t[c.i+1].kind == '!');
+                    if (array.commas == OwnedPrefix) pop_value(c, 0);
+                    else spread_array(c, count, array.kind == SpreadWords);
+                } else make_array(c, count, array.target == I32 && t[c.i+1].kind == '!');
                 c.type = collected_array(array.target);
                 if (t[c.i+1].kind == '!') {
                     uint tag = fixed_tag(array.target);
@@ -5111,6 +5589,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
         } else if (k == ')' && depth && ops[depth-1].kind == CastValue) {
             uint dest = ops[--depth].target;
+            if ((dest == U8Pointer || dest == CStr) && c.type == Opaque && !c.unsafe_depth) return 21;
             if (sum_value(dest) || interface_type(dest)) {
                 uint err = box_value(c, dest, true);
                 if (err) return err;
@@ -5137,7 +5616,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (dest >= Opaque) {
                 if (dest == Opaque) {
-                    if (!c.unsafe_depth && !record_ref(c.type) && !sum_ref(c.type)) return 21;
+                    if (!c.unsafe_depth && c.type != U8Pointer && !record_ref(c.type) && !sum_ref(c.type)) return 21;
                     if (!pointer_type(c.type)) return 18;
                 } else if (c.type != Nil && !(c.type == Opaque &&
                            (dest == U8Pointer || dest >= TimespecPointer))) return 18;
@@ -5159,7 +5638,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     emit(c, Push);
                     slice_sequence(c, true, false);
                     emit(c, Push);
-                } else if (c.type != U8Pointer && c.type != Nil) return 18;
+                } else if (c.type != U8Pointer && c.type != Opaque && c.type != Nil) return 18;
                 c.type = dest;
                 c.i++;
                 continue;
@@ -5194,11 +5673,17 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         } else if (k == ')' && depth && ops[depth-1].kind >= ArrayAny && ops[depth-1].kind <= ArrayFilter) {
             uint err = finish_predicate(c, ops[--depth]);
             if (err) return err;
+        } else if (k == ',' && depth && ops[depth-1].kind == StringArgument) {
+            if (c.type != Str || (ops[depth-1].target != Replace && ops[depth-1].target != SplitLimit) ||
+                ops[depth-1].commas++) return 18;
+            operand = true;
         } else if (k == ')' && depth && ops[depth-1].kind == StringArgument) {
-            if (c.type != Str) return 18;
-            uint method = ops[--depth].target;
+            uint method = ops[depth-1].target;
+            if (c.type != (method == SplitLimit ? uint(Int) : uint(Str))) return 18;
+            if ((method == Replace || method == SplitLimit) && !ops[depth-1].commas) return 18;
+            depth--;
             finish_string_method(c, method);
-            if (method == StringIndex) {
+            if (method >= StringIndex) {
                 // A zero offset is valid. Use the match pointer in x1 for
                 // guards and or blocks without allocating a boxed integer.
                 if (!depth && c.guard == 1 && t[c.i+1].kind == '{') c.guard = '[';
@@ -5208,12 +5693,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     c.i += 3;
                     operand = true;
                     continue;
-                } else if (c.fallible == '?' && t[c.i+1].kind == '?') {
-                    c.i++;
-                    emit(c, 0xb50000c1); // cbnz x1, success
+                } else if (c.fallible == '?' && (t[c.i+1].kind == '?' || tail_call(c, ops, depth))) {
+                    if (t[c.i+1].kind == '?') c.i++;
+                    uint success = c.pc;
+                    emit(c, 0xb5000001); // cbnz x1, success
                     emit(c, 0xd2800028); // mov x8, #1
                     emit(c, 0x52800020); // mov w0, #1
-                    epilogue(c);
+                    leave(c);
+                    if (c.error) return c.error;
+                    c.b.code[success] |= (c.pc - success) << 5;
                 } else {
                     emit(c, 0xaa0003e2); // mov x2, x0
                     emit(c, 0xd2800000); // mov x0, #0 (none)
@@ -5249,6 +5737,21 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         c.i++;
     }
     return c.error;
+}
+
+// Keep a constant's fragments in a single literal unless one needs expression().
+GPU_NOINLINE uint constant_string(LOCAL Builder &c, uint end) {
+    uint first = c.i, pc = c.pc, relocs = c.reloc_count, pieces = 0, group = 0;
+    uint err = string_pieces(c, c.b.tokens[c.i], true, end, pieces, group);
+    if (group) {
+        c.i = first;
+        c.pc = pc;
+        c.reloc_count = relocs;
+        return expression(c, false);
+    }
+    c.i++;
+    c.type = Str;
+    return err;
 }
 
 struct MatchState {
@@ -5441,18 +5944,42 @@ GPU_NOINLINE uint finish_arm(LOCAL Builder &c, LOCAL MatchState &m, LOCAL bool &
     return 0;
 }
 
+// In a returned 'if' or 'match', an arm can be 'none' or an error instead of a value.
+// It leaves the function directly and contributes no type to the join.
+GPU_NOINLINE bool failed_arm(LOCAL Builder &c, bool none) {
+    Function fn = c.b.functions[c.function_id];
+    if (!c.tail || fn.second) return false;
+    if (none) {
+        if (c.fallible != '?' || !word(c.b, c.i, "none") || c.b.tokens[c.i+1].kind != '}') return false;
+        c.i++;
+        emit(c, 0xd2800028); // mov x8, #1
+        emit(c, 0x52800000);
+    } else {
+        if (c.fallible != '!' || c.type != ErrorValue || fn.result == ErrorValue) return false;
+        emit(c, 0xaa0003e8); // mov x8, x0
+        emit(c, 0x52800020);
+    }
+    leave(c);
+    return true;
+}
+
 GPU_NOINLINE uint match_value(LOCAL Builder &c, uint expected) {
     MatchState m;
     uint err = begin_match(c, m);
     uint type = Void;
     bool finished = false;
     while (!err && !finished) {
-        err = expression(c, false, false, 1, expected);
-        if (err) return err;
-        if (type && c.type != type) return 18;
-        type = c.type;
+        if (!failed_arm(c, true)) {
+            err = expression(c, false, false, 1, expected);
+            if (err) return err;
+            if (!failed_arm(c, false)) {
+                if (type && c.type != type) return 18;
+                type = c.type;
+            }
+        }
         err = finish_arm(c, m, finished);
     }
+    c.type = type ? type : expected; // no arm has a value
     return err;
 }
 
@@ -5469,19 +5996,12 @@ GPU uint println_call(LOCAL Builder &c, bool diagnostic) {
 
 GPU_NOINLINE uint print_value(LOCAL Builder &c, bool diagnostic) {
     if (c.type == Rune) encode_runes(c);
+    if (c.type == ErrorValue) {
+        error_text(c);
+        c.type = Str;
+    }
     if (c.type == Str || string_alias(c.type) || c.type == Bool) {
-        if (c.type == Bool) {
-            emit(c, 0x340000c0); // cbz w0, false
-            emit(c, Literal);
-            emit(c, Branch | 3);
-            emit(c, 0x65757274); // true
-            emit(c, 0);
-            emit(c, Branch | 5);
-            emit(c, Literal);
-            emit(c, Branch | 3);
-            emit(c, 0x736c6166); // false
-            emit(c, 0x65);
-        }
+        if (c.type == Bool) bool_text(c);
         if (!diagnostic) {
             library_call(c, CallPuts);
             return c.error;
@@ -5539,36 +6059,58 @@ GPU_NOINLINE uint print_value(LOCAL Builder &c, bool diagnostic) {
     return c.error;
 }
 
-// Both arms leave a value of the same type in x0 at the join.
+// All arms leave a value of the same type in x0 at the join. Link the branches to it
+// through their sites until the last arm ends.
+// This is not part of value_expression(), whose frame is also below the one of match_value().
+GPU_NOINLINE uint if_value(LOCAL Builder &c, uint expected) {
+    GLOBAL Token *t = c.b.tokens;
+    uint locals = c.locals, type = Void, exits = 0;
+    bool last = false;
+    for (;;) {
+        uint cond = c.pc;
+        if (!last) {
+            c.i++;
+            uint err = expression(c, true);
+            if (err) return err;
+            if (t[c.i].kind != '{') return 7;
+            cond = c.pc;
+            emit(c, 0x34000000);
+        }
+        c.i++;
+        if (!failed_arm(c, true)) {
+            uint err = expression(c, false, false, 1, expected, expected == Void);
+            if (err) return err;
+            if (!failed_arm(c, false)) {
+                if (type && c.type != type) return 18;
+                type = c.type;
+            }
+        }
+        if (t[c.i].kind != '}') return 7;
+        if (last) break;
+        last = t[c.i+2].kind == '{';
+        if (!word(c.b, c.i+1, "else") || (!last && !word(c.b, c.i+2, "if"))) return 7;
+        c.i += 2;
+        uint done = c.pc;
+        emit(c, exits);
+        exits = done;
+        if (c.error || c.pc - cond >= (1u << 18)) return 11;
+        c.b.code[cond] |= (c.pc - cond) << 5;
+        c.locals = locals;
+    }
+    c.i++;
+    while (exits && !c.error) {
+        uint site = exits;
+        exits = c.b.code[site];
+        c.b.code[site] = Branch | (c.pc - site);
+    }
+    c.type = type ? type : expected; // no arm has a value
+    return c.error;
+}
+
 GPU_NOINLINE uint value_expression(LOCAL Builder &c, uint expected = Void) {
     if (word(c.b, c.i, "match")) return match_value(c, expected);
-    if (!word(c.b, c.i, "if")) return expression(c, false, false, 1, expected);
-    GLOBAL Token *t = c.b.tokens;
-    uint locals = c.locals;
-    c.i++;
-    uint err = expression(c, true);
-    if (err) return err;
-    if (t[c.i].kind != '{') return 7;
-    c.i++;
-    uint cond = c.pc;
-    emit(c, 0x34000000);
-    err = expression(c, false, false, 1, expected, expected == Void);
-    if (err) return err;
-    if (t[c.i].kind != '}' || !word(c.b, c.i+1, "else") || t[c.i+2].kind != '{') return 7;
-    c.i += 3;
-    uint type = c.type;
-    uint done = c.pc;
-    emit(c, Branch);
-    if (c.error || c.pc - cond >= (1u << 18)) return 11;
-    c.b.code[cond] |= (c.pc - cond) << 5;
-    c.locals = locals;
-    err = expression(c, false, false, 1, expected, expected == Void);
-    if (err) return err;
-    if (c.type != type) return 18;
-    if (t[c.i].kind != '}') return 7;
-    c.i++;
-    c.b.code[done] |= c.pc - done;
-    return c.error;
+    if (word(c.b, c.i, "if")) return if_value(c, expected);
+    return expression(c, false, false, 1, expected);
 }
 
 // A typed global has a type directly after its name and uses default initialization.
@@ -5614,7 +6156,7 @@ GPU_NOINLINE uint storage_assignment(LOCAL Builder &c, uint dest, bool indexed, 
     }
     bool append = c.b.tokens[c.i++].kind == Append;
     if (append) {
-        uint err = expression(c, false, false, 1, element_type(type));
+        uint err = value_expression(c, element_type(type));
         if (err) return err;
         if (c.type != type && c.type != element_type(type)) return 18;
         emit(c, 0xf94003e2); // ldr x2, [sp]
@@ -5702,6 +6244,62 @@ GPU_NOINLINE uint map_assignment(LOCAL Builder &c, uint slot, uint type, uint fi
     return c.error;
 }
 
+// Combine the field of the record in x0 with the value in x1. Keep the record
+// in x0 and leave the result in x1.
+GPU_NOINLINE void compound_field(LOCAL Builder &c, uint type, uint op, uint offset) {
+    emit(c, Push);
+    emit(c, 0xf9400002 | (offset << 10)); // ldr x2, [x0, #field]
+    if (op == Append) {
+        emit(c, 0xaa0103e0); // mov x0, x1
+        append_array(c, type);
+    } else if (type == Str) {
+        emit(c, Push | 2);
+        emit(c, Push | 1);
+        copy_string(c);
+    } else {
+        uint inst = op == Inc || op == AddAssign ? 0x0b010040 : 0x4b010040; // add or sub w0, w2, w1
+        emit(c, (is_wide(type) ? 0x80000000 : 0) | inst);
+        narrow_integer(c, type);
+    }
+    emit(c, 0xaa0003e1); // mov x1, x0
+    emit(c, Pop);
+}
+
+// Store the value in x0 in a field of a record variable, or combine both with op. A byte
+// index into a union field is on the expression stack.
+GPU_NOINLINE void store_field(LOCAL Builder &c, uint slot, uint type, uint op, uint offset, bool byte_index) {
+    bool overlay = offset == UnionOffset;
+    if (overlay) offset = 0;
+    // A reference owns writable storage. Ordinary values need a private
+    // copy before writing, even when passed through a mut parameter.
+    emit(c, Push);
+    uint direct = 0;
+    if (mutable_record(c, slot)) {
+        emit(c, Load | (slot << 10));
+        emit(c, 0x36000060); // tbz w0, #0, value
+        emit(c, 0xd1000400); // sub x0, x0, #1
+        direct = c.pc;
+        emit(c, Branch);
+        emit(c, 0xf9400000); // value: ldr x0, [x0]
+    } else load_local(c, slot, 0);
+    copy_record(c, c.types[slot]);
+    if (direct) {
+        emit(c, Load | (slot << 10) | 9);
+        emit(c, 0xf9000120); // str x0, [x9]
+        if (!c.error) c.b.code[direct] |= c.pc - direct;
+    } else store_local(c, slot);
+    emit(c, Pop | 1);
+    if (op == AndAssign) {
+        emit(c, 0xf9400002 | (offset << 10)); // ldr x2, [x0, #field]
+        emit(c, 0x8a010041); // and x1, x2, x1
+    } else if (op != '=') compound_field(c, type, op, offset);
+    if (byte_index) {
+        emit(c, Pop | 2);
+        emit(c, 0x38226801); // strb w1, [x0, x2]
+    } else if (overlay) union_store(c, type);
+    else emit(c, 0xf9000001 | (offset << 10));
+}
+
 GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
     uint record = c.types[slot], offset = 0;
     bool stack = record == Timespec;
@@ -5732,12 +6330,23 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
         return storage_assignment(c, type, true, 0);
     }
     if (op == '[' || op == '.') return map_type(type) ? map_assignment(c, slot, type, offset) : 13;
-    if (op == AndAssign) {
+    if (op == Append) {
+        if (offset >= MaxFields) return 13;
+        if (!array_type(type) || fixed_length(type)) return 18;
+    } else if (op == AndAssign) {
         if (native_record(record) || !unsigned_type(type)) return 13;
-    } else if (op != '=' && record != CTimespec) return 13;
+    } else if (op != '=' && record != CTimespec) {
+        if (native_record(record) || offset >= MaxFields || (op != Inc && op != Dec && op != AddAssign && op != SubAssign))
+            return 13;
+        if (type == Str ? op != AddAssign : !signed_type(type) && !unsigned_type(type)) return 18;
+    }
     c.i++;
     if (op == Inc || op == Dec) emit(c, 0x52800020);
-    else {
+    else if (op == Append) {
+        uint err = value_expression(c, element_type(type));
+        if (err) return err;
+        if (c.type != type && c.type != element_type(type)) return 18;
+    } else {
         uint err = value_expression(c, type);
         if (err) return err;
         if (!assignable(c.b, type, c.type)) return 18;
@@ -5759,42 +6368,13 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
         native_store(c, type, offset);
         return c.error;
     }
-    bool overlay = offset == UnionOffset;
-    if (overlay) offset = 0;
-    // A reference owns writable storage. Ordinary values need a private
-    // copy before writing, even when passed through a mut parameter.
-    emit(c, Push);
-    uint direct = 0;
-    if (mutable_record(c, slot)) {
-        emit(c, Load | (slot << 10));
-        emit(c, 0x36000060); // tbz w0, #0, value
-        emit(c, 0xd1000400); // sub x0, x0, #1
-        direct = c.pc;
-        emit(c, Branch);
-        emit(c, 0xf9400000); // value: ldr x0, [x0]
-    } else load_local(c, slot, 0);
-    copy_record(c, record);
-    if (direct) {
-        emit(c, Load | (slot << 10) | 9);
-        emit(c, 0xf9000120); // str x0, [x9]
-        if (!c.error) c.b.code[direct] |= c.pc - direct;
-    } else store_local(c, slot);
-    emit(c, Pop | 1);
-    if (op == AndAssign) {
-        emit(c, 0xf9400002 | (offset << 10)); // ldr x2, [x0, #field]
-        emit(c, 0x8a010041); // and x1, x2, x1
-    }
-    if (byte_index) {
-        emit(c, Pop | 2);
-        emit(c, 0x38226801); // strb w1, [x0, x2]
-    } else if (overlay) union_store(c, type);
-    else emit(c, 0xf9000001 | (offset << 10));
+    store_field(c, slot, type, op, offset, byte_index);
     return c.error;
 }
 
 // A body worker tracks up to 32 nested blocks. The local count never exceeds
 // 64, and a loop and an else branch cannot occupy the same stack entry.
-enum BlockKind : uchar { RegularBlock, LoopBlock, ElseBlock };
+enum BlockKind : uchar { RegularBlock, LoopBlock, ElseBlock, DeferBlock, OrBlock };
 enum { EndlessLoop = 0xb400001d }; // cbz x29, end
 struct Block {
     uint start, patch;
@@ -5824,13 +6404,35 @@ GPU_NOINLINE void attach_exits(LOCAL Builder &c, LOCAL Block *blocks, uint depth
     }
 }
 
-// Save the bound or sequence once. Both the back edge and continue target
-// the increment, while the first iteration jumps straight to the test.
+// Load the array of a 'for mut' loop from a mutable local or from a chain of its
+// mutable fields into x0. The body can replace the array, so each iteration loads it.
+GPU_NOINLINE uint mutable_source(LOCAL Builder &c, uint i, uint end) {
+    GLOBAL Token *t = c.b.tokens;
+    int slot = t[i].kind == Name ? lookup(c, i) : -1;
+    if (slot < 0 || !c.writable[slot]) return 13;
+    uint type = c.types[slot];
+    load_local(c, uint(slot), 0);
+    while (++i < end) {
+        uint offset = 0;
+        if (t[i].kind != '.' || t[i+1].kind != Name || native_record(type)) return 13;
+        type = field_type(c.b, type, ++i, offset, true);
+        if (!type || offset >= MaxFields) return 13;
+        emit(c, 0xf9400000 | (offset << 10)); // ldr x0, [x0, #field]
+    }
+    // Fixed i32 arrays have four-byte elements, but storing a local writes eight.
+    return array_type(type) && !fixed_i32(type) ? c.error : 18;
+}
+
+// Save the bound or sequence once, except for the array of a 'for mut' loop.
+// Both the back edge and continue target the increment, while the first
+// iteration jumps straight to the test.
 GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
     GLOBAL Token *t = c.b.tokens;
+    bool writable = word(c.b, c.i, "mut");
+    if (writable) c.i++;
+    if (t[c.i].kind != Name) return 7;
     uint first = c.i++, second = 0;
-    bool writable = false;
-    if (t[c.i].kind == ',') {
+    if (!writable && t[c.i].kind == ',') {
         c.i++;
         writable = word(c.b, c.i, "mut");
         if (writable) c.i++;
@@ -5842,7 +6444,8 @@ GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
     uint err = expression(c, false);
     if (err) return err;
     uint type = map_pointer(c.type) ? map_pointee(c.type) : c.type, base = c.locals;
-    if (writable) {
+    uint source_end = c.i;
+    if (writable && !array_type(type)) {
         int slot = lookup(c, hidden+1);
         if (slot < 0 || c.i != hidden+2 || !map_type(c.type) || !c.writable[slot]) return 13;
     }
@@ -5903,7 +6506,10 @@ GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
     emit(c, 0x91000400);
     store_local(c, base);
     load_local(c, base, 1);
-    load_local(c, base+1, 0);
+    if (writable) {
+        err = mutable_source(c, hidden+1, source_end);
+        if (err) return err;
+    } else load_local(c, base+1, 0);
     if (type == Str) {
         emit(c, 0x38616800); // ldrb w0, [x0, x1]
         block.patch = c.pc;
@@ -5915,14 +6521,14 @@ GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
         emit(c, 0x5400000a); // b.ge end
         if (!range) {
             emit(c, fixed_i32(type) ? 0x8b010800 : 0x8b010c00);
-            emit(c, fixed_i32(type) ? 0xb9800800 : 0xf9400400);
+            emit(c, writable ? 0x91002000 : fixed_i32(type) ? 0xb9800800 : 0xf9400400); // add, ldrsw or ldr
         }
     }
     if (!range) {
         c.names[c.locals] = second ? second : first;
         c.types[c.locals] = type == Str ? U8 : element_type(type);
-        c.writable[c.locals++] = false;
         store_local(c, base+2);
+        c.writable[c.locals++] = writable ? MapValueSlot : 0;
     }
     return c.error;
 }
@@ -6114,18 +6720,73 @@ GPU_NOINLINE bool statement_arms(Input b, uint start, uint end) {
     return false;
 }
 
+// Tell an assignment or a call whose result is unused from the value of an arm. In a
+// discarded block, this includes a call at the end.
+GPU_NOINLINE bool arm_statement(Input b, uint start, bool discarded) {
+    GLOBAL Token *t = b.tokens;
+    if (t[start].kind != Name) return false;
+    if (word(b, start, "mut")) return true;
+    bool call = false;
+    uint i = start+1;
+    for (;;) {
+        uint k = t[i].kind;
+        if (k == '.' && t[i+1].kind == Name) { i += 2; call = false; }
+        else if (k == '(' || (k == '[' && !starts_line(b, i))) { i = skip_group(b, i); call = k == '('; }
+        else break;
+    }
+    if (t[i].kind == Append) return i == start+1; // otherwise a shift
+    if (t[i].kind == ',') {
+        // Names before ':=' or '=', or the values for several destinations.
+        while (t[i].kind == ',' || t[i].kind == Name) i++;
+        return t[i].kind == Declare || t[i].kind == '=';
+    }
+    if (assignment(t[i].kind)) return true;
+    if (!call) return false;
+    if (t[i].kind == '!' || t[i].kind == '?') i++;
+    else if (word(b, i, "or") && t[i+1].kind == '{') i = skip_group(b, i+1);
+    return (discarded || t[i].kind != '}') && statement_end(b, i);
+}
+
+// Tell 'record.items << value' at the start of an arm from a shift.
+GPU_NOINLINE bool field_append(LOCAL Builder &c) {
+    GLOBAL Token *t = c.b.tokens;
+    if (t[c.i].kind != Name || t[c.i+1].kind != '.' || t[c.i+2].kind != Name || t[c.i+3].kind != Append) return false;
+    int slot = lookup(c, c.i);
+    uint offset = 0;
+    return slot >= 0 && array_type(field_type(c.b, c.types[slot], c.i+2, offset));
+}
+
+// Count the names on the left of a declaration or an assignment.
+GPU uint target_count(Input b, uint name) {
+    uint count = 1;
+    for (uint i = name+1; b.tokens[i].kind == ',' || b.tokens[i].kind == Name; i++)
+        count += b.tokens[i].kind == ',';
+    return count;
+}
+
 GPU_NOINLINE uint arm_value(LOCAL Builder &c, LOCAL Block &arm) {
     GLOBAL Token *t = c.b.tokens;
-    uint op = t[c.i+1].kind;
     if (arm.finished) return 7;
-    if (word(c.b, c.i, "mut") || op == Declare || op == '=' || op == Inc ||
-        op == Dec || op == AddAssign || op == SubAssign || op == OrAssign || op == Append || op == ',') return 0;
-    uint err = expression(c, false, false, 1, Void, true);
-    if (err) return err;
+    bool fallback = arm.kind == OrBlock;
+    if (arm_statement(c.b, c.i, !arm.binding) || field_append(c)) return 0;
+    uint count = fallback && arm.binding ? target_count(c.b, arm.breaks) : 1;
+    for (uint j = 0; j < count; j++) {
+        if (j) {
+            if (t[c.i++].kind != ',') return 18;
+            emit(c, Push);
+        }
+        uint slot = arm.locals-count+j;
+        uint type = arm.binding ? c.types[slot] : arm.breaks;
+        uint err = expression(c, false, false, 1, fallback ? type : uint(Void), !fallback);
+        if (err) return err;
+        if (!c.type || c.type == NoneValue || (type && type != c.type)) return 18;
+        if (arm.binding) c.types[slot] = c.type;
+    }
     if (t[c.i].kind != '}') return 7;
-    uint type = c.types[arm.locals-1];
-    if (!c.type || c.type == NoneValue || (type && type != c.type)) return 18;
-    c.types[arm.locals-1] = c.type;
+    if (count > 1) {
+        emit(c, 0xaa0003e0 | (count-1)); // mov xN, x0
+        while (--count) emit(c, Pop | (count-1));
+    }
     arm.finished = true;
     return 0;
 }
@@ -6133,7 +6794,9 @@ GPU_NOINLINE uint arm_value(LOCAL Builder &c, LOCAL Block &arm) {
 // Declare or assign several locals from a call with multiple results or a
 // list of values. Keep the listed values on the stack until all of them have
 // been evaluated, so 'a, b = b, a' swaps and a later value sees the old locals.
-GPU_NOINLINE uint multiple_values(LOCAL Builder &c, uint name, bool writable) {
+// A call can leave its 'or' block to statements(). Once that is closed, called finds the
+// results in registers and their types in the slots after the locals.
+GPU_NOINLINE uint multiple_values(LOCAL Builder &c, uint name, bool writable, bool called = false) {
     GLOBAL Token *t = c.b.tokens;
     uint names[8], types[8], count = 0, muts = 0;
     for (;;) {
@@ -6166,11 +6829,20 @@ GPU_NOINLINE uint multiple_values(LOCAL Builder &c, uint name, bool writable) {
     bool list = true;
     for (uint j = 0; list && j < count; j++) {
         if (j && t[c.i++].kind != ',') return 18;
-        bool first = !j && !word(c.b, c.i, "if") && !word(c.b, c.i, "match");
-        uint err = first ? expression(c, false, false, count, types[j]) : value_expression(c, types[j]);
+        bool first = called || (!j && !word(c.b, c.i, "if") && !word(c.b, c.i, "match"));
+        uint err = 0;
+        if (called) {
+            c.type = c.types[c.locals];
+            for (uint n = 1; n < count; n++) emit(c, Store | ((c.locals+n) << 10) | n);
+        } else if (first) {
+            c.or_site = 1;
+            err = expression(c, false, false, count, types[j]);
+            if (c.or_site > 1) return err;
+            c.or_site = 0;
+        } else err = value_expression(c, types[j]);
         if (err) return err;
         // After a call, x0 holds the first result and the free slots the rest.
-        list = !first || t[c.i].kind == ',';
+        list = !called && (!first || t[c.i].kind == ',');
         for (uint n = j; n < (list ? j+1 : count); n++) {
             uint type = n == j ? c.type : c.types[c.locals+n];
             if (!type || type == NoneValue || type == Timespec) return 18;
@@ -6199,13 +6871,178 @@ GPU_NOINLINE uint multiple_values(LOCAL Builder &c, uint name, bool writable) {
     return c.error;
 }
 
+// Build an array from x2 with x4 elements removed at index x1 and the elements of array x3
+// inserted there. Other holders of the original array keep their contents.
+LITERAL uint SpliceArray[] = {
+    0xf9400045, // ldr x5, [x2]
+    0xeb0400a6, // subs x6, x5, x4
+    0x54000063, // b.lo Ltrap
+    0xeb06003f, // cmp x1, x6
+    0x54000049, // b.ls Lvalid
+    0xd4200020, // Ltrap: brk #1
+    0xa9be0be1, // Lvalid: stp x1, x2, [sp, #-32]!
+    0xa90113e3, // stp x3, x4, [sp, #16]
+    0xf9400060, // ldr x0, [x3]
+    0x8b060000, // add x0, x0, x6
+    0x91000400, // add x0, x0, #1
+    0xd37df000, // lsl x0, x0, #3
+    CallMalloc, // bl _malloc
+    0xa94113e3, // ldp x3, x4, [sp, #16]
+    0xa8c20be1, // ldp x1, x2, [sp], #32
+    0xaa0003e7, // mov x7, x0
+    0xf9400065, // ldr x5, [x3]
+    0xf9400046, // ldr x6, [x2]
+    0xcb0400c6, // sub x6, x6, x4
+    0x8b0600a9, // add x9, x5, x6
+    0xf9000009, // str x9, [x0]
+    0xcb0100c6, // sub x6, x6, x1
+    0xb40000a1, // Lhead: cbz x1, Linsert
+    0xf8408c49, // ldr x9, [x2, #8]!
+    0xf8008ce9, // str x9, [x7, #8]!
+    0xd1000421, // sub x1, x1, #1
+    0x17fffffc, // b Lhead
+    0xb40000a5, // Linsert: cbz x5, Lskip
+    0xf8408c69, // ldr x9, [x3, #8]!
+    0xf8008ce9, // str x9, [x7, #8]!
+    0xd10004a5, // sub x5, x5, #1
+    0x17fffffc, // b Linsert
+    0x8b040c42, // Lskip: add x2, x2, x4, lsl #3
+    0xb40000a6, // Ltail: cbz x6, Ldone
+    0xf8408c49, // ldr x9, [x2, #8]!
+    0xf8008ce9, // str x9, [x7, #8]!
+    0xd10004c6, // sub x6, x6, #1
+    0x17fffffc, // b Ltail
+};
+
+// Replace the array on the expression stack with a reversed copy.
+LITERAL uint ReverseArray[] = {
+    0xf94003e0, // ldr x0, [sp]
+    0xf9400000, // ldr x0, [x0]
+    0x91000400, // add x0, x0, #1
+    0xd37df000, // lsl x0, x0, #3
+    CallMalloc, // bl _malloc
+    0xf94003e1, // ldr x1, [sp]
+    0xf9400022, // ldr x2, [x1]
+    0xf90003e0, // str x0, [sp]
+    0xf9000002, // str x2, [x0]
+    0x8b020c21, // add x1, x1, x2, lsl #3
+    0xb40000a2, // Lloop: cbz x2, Ldone
+    0xf85f8423, // ldr x3, [x1], #-8
+    0xf8008c03, // str x3, [x0, #8]!
+    0xd1000442, // sub x2, x2, #1
+    0x17fffffc, // b Lloop
+};
+
+GPU_NOINLINE void reverse_array(LOCAL Builder &c) {
+    c.reloc_count++;
+    emit_block(c, ReverseArray, sizeof(ReverseArray) / sizeof(uint));
+}
+
+// Return the type of the array in a local, or in a field of one when field is set.
+GPU uint editable_array(LOCAL Builder &c, uint slot, bool field, LOCAL uint &offset) {
+    uint type = c.types[slot];
+    offset = MaxFields;
+    if (field) type = record_ref(type) || native_record(type) ? uint(Void) : field_type(c.b, type, c.i+2, offset, true);
+    return array_type(type) && !fixed_length(type) && (!field || offset < MaxFields) ? type : uint(Void);
+}
+
+// Write the edited array back. An added value is in x0 and the index in x1. Parse nothing
+// here, because expression() also gets here through pop_element().
+GPU_NOINLINE void store_edit(LOCAL Builder &c, uint slot, uint type, uint offset, bool add, bool remove,
+                             bool many, bool clear) {
+    if (clear) make_array(c, 0);
+    else {
+        load_local(c, slot, 2);
+        if (offset < MaxFields) emit(c, 0xf9400042 | (offset << 10)); // ldr x2, [x2, #field]
+        if (!add && !remove) { // the last element
+            emit(c, 0xf9400041); // ldr x1, [x2]
+            emit(c, 0xd1000421); // sub x1, x1, #1
+        }
+        if (many) emit(c, 0xaa0003e3); // mov x3, x0
+        else {
+            emit(c, 0xd2800003 | (uint(add) << 5)); // mov x3, #length
+            emit(c, 0xa9bf03e3); // stp x3, x0, [sp, #-16]!
+            emit(c, 0x910003e3); // mov x3, sp
+        }
+        emit(c, 0xd2800004 | (uint(!add) << 5)); // mov x4, #removed
+        c.reloc_count++;
+        emit_block(c, SpliceArray, sizeof(SpliceArray) / sizeof(uint));
+        if (!many) emit(c, 0x910043ff); // add sp, sp, #16
+    }
+    if (offset < MaxFields) store_field(c, slot, type, '=', offset, false);
+    else store_local(c, slot);
+}
+
+// Edit the array in a local or a field. The cursor is at the method name.
+GPU uint edit_array(LOCAL Builder &c, uint slot, uint type, uint offset) {
+    GLOBAL Token *t = c.b.tokens;
+    bool prepend = word(c.b, c.i, "prepend"), add = prepend || word(c.b, c.i, "insert");
+    bool remove = word(c.b, c.i, "delete"), clear = word(c.b, c.i, "clear"), many = false;
+    if (!c.writable[slot]) return 13;
+    c.i += 2;
+    if (remove || (add && !prepend)) {
+        uint err = expression(c, false, false, 1, Int);
+        if (err) return err;
+        if (!sequence_index(c.type)) return 18;
+        if (add) {
+            if (t[c.i++].kind != ',') return 10;
+            emit(c, Push);
+        } else emit(c, 0xaa0003e1); // mov x1, x0
+    }
+    if (add) {
+        uint err = value_expression(c, element_type(type));
+        if (err) return err;
+        many = c.type == type;
+        if (!many && c.type != element_type(type)) return 18;
+        if (prepend) emit(c, 0xd2800001); // mov x1, #0
+        else emit(c, Pop | 1);
+    }
+    if (t[c.i].kind != ')') return 10;
+    c.i++;
+    store_edit(c, slot, type, offset, add, remove, many, clear);
+    return c.error;
+}
+
+// Push the last element of a local or field array and remove it from the array.
+// Return false for other expressions, including a method that a record declares.
+GPU_NOINLINE bool pop_element(LOCAL Builder &c) {
+    bool field = c.b.tokens[c.i+3].kind == '.';
+    uint name = c.i + (field ? 4 : 2), offset;
+    if (!word(c.b, name, "pop") || c.b.tokens[name+1].kind != '(') return false;
+    int slot = lookup(c, c.i);
+    if (slot < 0) return false;
+    uint type = editable_array(c, uint(slot), field, offset);
+    if (!type) return false;
+    load_local(c, uint(slot), 0);
+    if (field) emit(c, 0xf9400000 | (offset << 10)); // ldr x0, [x0, #field]
+    emit(c, Push);
+    c.type = type;
+    array_end(c, true);
+    c.i = name + 3;
+    if (!c.writable[slot]) c.error = 13;
+    else if (c.b.tokens[c.i-1].kind != ')') c.error = 10;
+    else store_edit(c, uint(slot), type, offset, false, false, false, false);
+    c.type = element_type(type);
+    return true;
+}
+
 // Handle mutating collection methods without adding more name and type
 // checks to the statement loop. Leave ordinary methods for expression().
 GPU_NOINLINE uint collection_statement(LOCAL Builder &c) {
-    bool sort = word(c.b, c.i+2, "sort");
-    if (!sort && !word(c.b, c.i+2, "delete") && !word(c.b, c.i+2, "clear")) return 0;
+    bool field = c.b.tokens[c.i+3].kind == '.';
+    uint name = c.i + (field ? 4 : 2), offset;
+    bool sort = !field && word(c.b, name, "sort");
+    bool shared = word(c.b, name, "delete") || word(c.b, name, "clear"); // with maps
+    if (!sort && !shared && !word(c.b, name, "insert") && !word(c.b, name, "prepend") &&
+        !word(c.b, name, "pop") && !word(c.b, name, "delete_last")) return 0;
     int slot = lookup(c, c.i);
     if (slot < 0) return 0;
+    uint type = editable_array(c, uint(slot), field, offset);
+    if (type && !sort) {
+        c.i = name;
+        return edit_array(c, uint(slot), type, offset);
+    }
+    if (field) return 0;
     if (sort) {
         if (c.types[slot] != ArrayUnit + Str) return 0;
         if (!c.writable[slot]) return 13;
@@ -6219,6 +7056,104 @@ GPU_NOINLINE uint collection_statement(LOCAL Builder &c) {
     if (!c.writable[slot]) return 13;
     c.i++;
     return map_assignment(c, slot, c.types[slot], MaxFields);
+}
+
+// Open the scope of an 'or' block that expression() left to statements(). The success
+// path jumps over it with the results in registers. Without a name, the block can end in a
+// value of the same type, which is discarded. With one, it must leave a value for each
+// destination or exit. As in an if initializer, these are hidden until the end.
+GPU_NOINLINE uint begin_or(LOCAL Builder &c, LOCAL Block &block, uint name, bool writable) {
+    uint site = c.or_site;
+    c.or_site = 0;
+    block = Block{c.locals - (site & 1), site >> 1, 0, OrBlock, name != 0, false, name ? name : c.type};
+    if (name) {
+        if (!c.type || c.type == ErrorValue) return 18;
+        uint count = target_count(c.b, name);
+        if (c.locals + count > 64) return 11;
+        c.types[c.locals] = c.type;
+        while (count--) {
+            c.names[c.locals] = name+1;
+            c.writable[c.locals++] = writable;
+        }
+    }
+    block.locals = uchar(c.locals);
+    return c.error;
+}
+
+GPU_NOINLINE uint end_or(LOCAL Builder &c, Block block) {
+    if (block.binding && !block.finished) return 7;
+    c.i++;
+    c.locals = block.start;
+    if (c.error || c.pc - block.patch >= (1u << 18)) return 11;
+    c.b.code[block.patch] |= (c.pc - block.patch) << 5;
+    if (!block.binding) return 0;
+    uint name = block.breaks;
+    uint count = target_count(c.b, name);
+    if (count > 1) {
+        for (uint j = 0; j < count; j++) c.types[c.locals+j] = c.types[block.locals-count+j];
+        uint next = c.i;
+        c.i = name+1;
+        uint err = multiple_values(c, name, c.writable[block.locals-1], true);
+        c.i = next;
+        return err;
+    }
+    int slot = int(c.locals);
+    c.type = c.types[block.locals-1];
+    if (c.b.tokens[name+1].kind == Declare) {
+        c.names[slot] = name;
+        c.types[slot] = c.type;
+        c.writable[slot] = c.writable[block.locals-1];
+        c.locals++;
+    } else {
+        slot = lookup(c, name);
+        uint err = box_value(c, c.types[slot], false);
+        if (err) return err;
+        if (!assignable(c.b, c.types[slot], c.type)) return 18;
+    }
+    store_local(c, uint(slot));
+    return c.error;
+}
+
+// Compile the body where it is declared and skip it. Every exit from the scope calls it.
+GPU_NOINLINE uint begin_defer(LOCAL Builder &c, LOCAL Block &block, uint second) {
+    if (c.in_defer) return 7;
+    uint slots = 1;
+    if (!c.defer_top) {
+        c.defer_saves = 1 + uint(c.fallible != 0);
+        for (uint i = second; i;) {
+            read_type(c.b, i, false, c.file);
+            c.defer_saves++;
+            if (c.b.tokens[i++].kind == ')') break;
+        }
+        slots += c.defer_saves;
+    }
+    if (c.locals + slots > 64) return 11;
+    for (uint j = 0; j < slots; j++) {
+        c.names[c.locals] = c.i; // the keyword cannot name a local
+        c.types[c.locals] = Opaque;
+        c.writable[c.locals++] = 0;
+    }
+    block = Block{c.loops, c.pc, uchar(c.locals), DeferBlock, false, false, 0};
+    emit(c, Branch);
+    emit(c, Store | ((c.locals-1) << 10) | 30);
+    c.loops = 0;
+    c.in_defer = true;
+    c.i += 2;
+    return c.error;
+}
+
+GPU_NOINLINE void end_defer(LOCAL Builder &c, Block block) {
+    uint slot = block.locals-1;
+    emit(c, Load | (slot << 10) | 30);
+    emit(c, 0xd65f03c0); // ret
+    c.locals = block.locals;
+    c.types[slot] = block.patch+1;
+    c.writable[slot] = uchar(c.defer_top);
+    c.defer_top = block.locals;
+    c.loops = block.start;
+    c.in_defer = false;
+    c.i++;
+    if (!c.error) c.b.code[block.patch] |= c.pc - block.patch;
 }
 
 GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool noreturn) {
@@ -6259,6 +7194,15 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             scalar_store(c, record_ref(dest) ? Opaque : underlying_integer(dest), 1);
             continue;
         }
+        if (word(c.b, c.i, "defer") && t[c.i+1].kind == '{') {
+            if (depth == 32) return 11;
+            // Running a body at the end of an arm would replace the value of the arm.
+            if (depth && blocks[depth-1].binding) return 7;
+            uint err = begin_defer(c, blocks[depth], second);
+            if (err) return err;
+            depth++;
+            continue;
+        }
         if (word(c.b, c.i, "unsafe") && t[c.i+1].kind == '{') {
             if (depth == 32) return 11;
             // An unconditional scope has no branch to patch or tokens to skip.
@@ -6282,6 +7226,16 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         if (t[c.i].kind == '}') {
             if (!depth) return 6;
             Block block = blocks[--depth];
+            if (block.kind == DeferBlock) {
+                end_defer(c, block);
+                continue;
+            }
+            close_scope(c, block.patch == match_block ? matches[depth].base+1 : block.locals);
+            if (block.kind == OrBlock) {
+                uint err = end_or(c, block);
+                if (err) return err;
+                continue;
+            }
             if (block.patch == match_block) {
                 bool finished = false;
                 uint err = finish_arm(c, matches[depth], finished);
@@ -6309,6 +7263,9 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (block.kind == LoopBlock) {
                 emit(c, Branch | ((block.start - c.pc) & 0x3ffffff));
                 c.loops--;
+                c.loop_base = 0;
+                for (uint d = depth; d && !c.loop_base; d--)
+                    if (blocks[d-1].kind == LoopBlock) c.loop_base = blocks[d-1].locals;
                 // Nothing follows an endless loop that has no break.
                 if (!c.error && c.b.code[block.patch] == EndlessLoop && !block.breaks) {
                     if (depth == selected) returned = true;
@@ -6366,10 +7323,11 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         }
         if (word(c.b, c.i, "continue") || word(c.b, c.i, "break")) {
             uint d = depth;
-            while (d && blocks[d-1].kind != LoopBlock) d--;
-            if (!d) return 7;
+            while (d && blocks[d-1].kind != LoopBlock && blocks[d-1].kind != DeferBlock) d--;
+            if (!d || blocks[d-1].kind == DeferBlock) return 7;
             if (blocks[depth-1].binding) blocks[depth-1].finished = true;
             LOCAL Block &loop = blocks[d-1];
+            run_defers(c, loop.locals);
             if (word(c.b, c.i++, "continue")) emit(c, Branch | ((loop.start - c.pc) & 0x3ffffff));
             else {
                 uint previous = loop.breaks;
@@ -6397,11 +7355,12 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 emit(c, EndlessLoop);
                 blocks[depth++] = Block{start+1, start, uchar(c.locals), LoopBlock, false, false, 0};
                 c.loops++;
+                c.loop_base = c.locals;
                 c.i++;
                 continue;
             }
             if (loop && t[c.i].kind == Name && (t[c.i+1].kind == Declare ||
-                word(c.b, c.i+1, "in") || t[c.i+1].kind == ',')) {
+                word(c.b, c.i+1, "in") || t[c.i+1].kind == ',' || word(c.b, c.i, "mut"))) {
                 Block block = {0, 0, uchar(c.locals), LoopBlock, false, false, 0};
                 bool counter = t[c.i+1].kind == Declare;
                 uint err = counter ? counter_loop(c, block) : iteration(c, block);
@@ -6412,6 +7371,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                     attach_exits(c, blocks, depth);
                 }
                 c.loops++;
+                c.loop_base = block.locals;
                 blocks[depth++] = block;
                 continue;
             }
@@ -6421,6 +7381,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (loop) {
                 if (c.breaks || c.continues) return 7;
                 c.loops++;
+                c.loop_base = block.locals;
             }
             c.i++;
             blocks[depth++] = block;
@@ -6436,15 +7397,20 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 c.i++;
                 emit(c, 0xd2800028); // mov x8, #1
                 emit(c, 0x52800000);
-                epilogue(c);
+                leave(c);
                 if (depth == selected) returned = true;
                 continue;
             }
             bool bare = c.i == end || t[c.i].kind == '}' || t[c.i].kind == ';';
-            if (result || (c.fallible == '!' && !bare)) {
-                uint err = value_expression(c, result);
+            if (result || (c.fallible && !bare)) {
+                c.tail = TailValue;
+                uint err = result ? value_expression(c, result) : expression(c, false, true);
                 if (err) return err;
-                if (!assignable(c.b, result, c.type)) {
+                uint tail = c.tail;
+                c.tail = 0;
+                if (!result && !c.type) {
+                    if (tail != TailVoid) return 18;
+                } else if (!assignable(c.b, result, c.type)) {
                     if (result != ErrorValue && c.fallible != '!') return 18;
                     if (c.type != ErrorValue) {
                         err = box_error(c);
@@ -6453,12 +7419,12 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                     if (result != ErrorValue) {
                         emit(c, 0xaa0003e8); // mov x8, x0
                         emit(c, 0x52800020);
-                        epilogue(c);
+                        leave(c);
                         if (depth == selected) returned = true;
                         continue;
                     }
                 }
-                if (second) {
+                if (second && tail != TailResults) {
                     uint i = second, n = 0;
                     for (;;) {
                         if (t[c.i].kind != ',') return 18;
@@ -6480,7 +7446,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 emit(c, 0x52800000);
             }
             if (c.fallible) emit(c, 0xd2800008); // mov x8, #0
-            epilogue(c);
+            leave(c);
             if (depth == selected) returned = true;
             continue;
         }
@@ -6492,6 +7458,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             c.i++;
             library_call(c, CallExit);
             if (depth == selected) returned = true;
+            if (depth && blocks[depth-1].kind == OrBlock && blocks[depth-1].binding) blocks[depth-1].finished = true;
             if (depth && blocks[depth-1].patch == match_block)
                 matches[depth-1].arm_returned = true;
             continue;
@@ -6504,7 +7471,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         }
         // Let ordinary statements update locals before the final value. An
         // exiting arm has no value and contributes no type to the join.
-        if (depth && blocks[depth-1].binding) {
+        if (depth && (blocks[depth-1].binding || (blocks[depth-1].kind == OrBlock && blocks[depth-1].breaks))) {
             uint err = arm_value(c, blocks[depth-1]);
             if (err) return err;
             if (blocks[depth-1].finished) continue;
@@ -6512,20 +7479,27 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         if (t[c.i].kind == Name && t[c.i+1].kind == '.' && t[c.i+2].kind == Name &&
             (t[c.i+3].kind == '=' || t[c.i+3].kind == Inc || t[c.i+3].kind == Dec ||
              t[c.i+3].kind == AddAssign || t[c.i+3].kind == SubAssign || t[c.i+3].kind == AndAssign ||
-             (t[c.i+3].kind == '[' && !generic_call(c.b, c.i+2)) ||
-             (t[c.i+3].kind == '.' && (word(c.b, c.i+4, "delete") ||
-              word(c.b, c.i+4, "clear")) && t[c.i+5].kind == '('))) {
+             t[c.i+3].kind == Append ||
+             (t[c.i+3].kind == '[' && !generic_call(c.b, c.i+2)))) {
             int slot = lookup(c, c.i);
             if (slot < 0) return 9;
             uint err = field_assignment(c, slot);
             if (err) return err;
             continue;
         }
-        if (t[c.i].kind == Name && t[c.i+1].kind == '.' && t[c.i+3].kind == '(') {
+        if (t[c.i].kind == Name && t[c.i+1].kind == '.' &&
+            t[c.i + (t[c.i+3].kind == '.' ? 5 : 3)].kind == '(') {
             uint start = c.i;
             uint err = collection_statement(c);
             if (err) return err;
             if (c.i != start) continue;
+            if (t[start+3].kind == '.' && (word(c.b, start+4, "delete") || word(c.b, start+4, "clear"))) {
+                int slot = lookup(c, start);
+                if (slot < 0) return 9;
+                err = field_assignment(c, slot);
+                if (err) return err;
+                continue;
+            }
         }
         if (t[c.i].kind == Name && (t[c.i+1].kind == Arrow ||
             (qualified_name(c.b, c.i) && t[c.i+3].kind == Arrow))) {
@@ -6545,8 +7519,15 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         if (t[c.i].kind == Name && (word(c.b, c.i, "spawn") ||
             t[c.i+1].kind == '(' || qualified_name(c.b, c.i) ||
             generic_call(c.b, c.i))) {
+            c.or_site = 1;
             uint err = expression(c, false, true);
             if (err) return err;
+            if (c.or_site > 1) {
+                if (depth == 32) return 11;
+                err = begin_or(c, blocks[depth++], 0, false);
+                if (err) return err;
+            }
+            c.or_site = 0;
             continue;
         }
         bool writable = word(c.b, c.i, "mut");
@@ -6600,6 +7581,10 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         }
         if (op == ',') {
             uint err = multiple_values(c, name, writable);
+            if (!err && c.or_site > 1) {
+                if (depth == 32) return 11;
+                err = begin_or(c, blocks[depth++], name, writable);
+            }
             if (err) return err;
             continue;
         }
@@ -6622,8 +7607,16 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 blocks[depth++] = arm;
                 continue;
             }
+            c.or_site = !word(c.b, c.i, "if") && !word(c.b, c.i, "match");
             uint err = value_expression(c);
             if (err) return err;
+            if (c.or_site > 1) {
+                if (depth == 32) return 11;
+                err = begin_or(c, blocks[depth++], name, writable);
+                if (err) return err;
+                continue;
+            }
+            c.or_site = 0;
             if (c.type == NoneValue) return 18;
             slot = int(c.locals++);
             c.names[slot] = name;
@@ -6635,7 +7628,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (op == Append) {
                 uint dest = c.types[slot];
                 if (!array_type(dest) || fixed_length(dest)) return 18;
-                uint err = expression(c, false, false, 1, element_type(dest));
+                uint err = value_expression(c, element_type(dest));
                 if (err) return err;
                 if (c.type != dest && c.type != element_type(dest)) return 18;
                 load_local(c, uint(slot), 2);
@@ -6644,11 +7637,24 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 c.type = c.types[slot];
                 emit(c, 0x52800020);
             } else if (op == '=' || op == AddAssign || op == SubAssign || op == OrAssign) {
+                c.or_site = op == '=' && !word(c.b, c.i, "if") && !word(c.b, c.i, "match");
                 uint err = value_expression(c, c.types[slot]);
                 if (err) return err;
+                if (c.or_site > 1) {
+                    if (depth == 32) return 11;
+                    err = begin_or(c, blocks[depth++], name, false);
+                    if (err) return err;
+                    continue;
+                }
+                c.or_site = 0;
             } else return 7;
             if (!assignable(c.b, c.types[slot], c.type)) return 18;
-            if (op != '=' && op != Append) {
+            if (op == AddAssign && c.types[slot] == Str) {
+                load_local(c, uint(slot), 1);
+                emit(c, Push | 1);
+                emit(c, Push);
+                copy_string(c);
+            } else if (op != '=' && op != Append) {
                 c.type = c.types[slot];
                 if (!signed_type(c.type) && !unsigned_type(c.type)) return 18;
                 load_local(c, uint(slot), 1);
@@ -6667,7 +7673,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
     else if (!returned) {
         emit(c, 0x52800000);
         if (c.fallible) emit(c, 0xd2800008);
-        epilogue(c);
+        leave(c);
     }
     return c.error;
 }
@@ -6742,7 +7748,8 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             uint err = numeric_literal(c, type, negative);
             if (err) return err;
         } else if (next != c.i && type == Str) {
-            uint err = string_literal(c, c.b.tokens[c.i+1]);
+            c.i++;
+            uint err = constant_string(c, 0);
             if (err) return err;
         } else if (type == Str || string_alias(type)) {
             emit(c, Literal);
@@ -6876,9 +7883,7 @@ GPU void compile_body(Input b, uint id) {
             c.i = f.end;
             c.type = f.result;
         } else if (f.kind == ConstantDecl && f.result == Str && b.tokens[f.body].kind == StringLit) {
-            f.error = string_literal(c, b.tokens[f.body], true, f.end);
-            c.i++;
-            c.type = Str;
+            f.error = constant_string(c, f.end);
         } else if (typed_storage(f)) {
             if (f.result == CMutex) {
                 // Darwin arm64 pthread_mutex_t occupies 64 bytes. Let libSystem
