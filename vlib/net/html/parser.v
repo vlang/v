@@ -56,6 +56,37 @@ fn (parser Parser) builder_str() string {
 	return parser.lexical_attributes.lexeme_builder.after(0)
 }
 
+fn code_end_tag_start(b &strings.Builder, name string) int {
+	mut end := b.len - 1
+	for end > 0 && b.byte_at(end - 1) in [u8(` `), `\t`, `\n`, `\r`, `\f`] {
+		end--
+	}
+	start := end - name.len - 2
+	if start < 0 || b.byte_at(start) != `<` || b.byte_at(start + 1) != `/` {
+		return -1
+	}
+	if name.is_pure_ascii() {
+		for i in 0 .. name.len {
+			mut ch := b.byte_at(start + 2 + i)
+			if ch >= `A` && ch <= `Z` {
+				ch += `a` - `A`
+			}
+			if ch != name[i] {
+				return -1
+			}
+		}
+		return start
+	}
+	mut tail := []u8{len: end - start}
+	for i in 0 .. tail.len {
+		tail[i] = b.byte_at(start + i)
+	}
+	if tail.bytestr().to_lower() == '</${name}' {
+		return start
+	}
+	return -1
+}
+
 @[if debug_html ?]
 fn (mut parser Parser) print_debug(data string) {
 	if data.len > 0 {
@@ -195,13 +226,11 @@ pub fn (mut parser Parser) split_parse(data string) {
 				parser.lexical_attributes.open_string = 0
 			} else if chr == `>` { // code tag is finished
 				name := parser.lexical_attributes.opened_code_type
-				body := parser.builder_str()
-				mut end := body.len - 1
-				for end > 0 && body[end - 1] in [` `, `\t`, `\n`, `\r`, `\f`] { end-- }
-				start := end - name.len - 2
-				if start >= 0 && body[start..end].to_lower() == '</${name}' {
+				start := code_end_tag_start(&parser.lexical_attributes.lexeme_builder, name)
+				if start >= 0 {
 					parser.lexical_attributes.open_code = false
-					parser.lexical_attributes.current_tag.content = body[..start]
+					parser.lexical_attributes.lexeme_builder.go_back_to(start)
+					parser.lexical_attributes.current_tag.content = parser.builder_str()
 					parser.lexical_attributes.lexeme_builder.go_back_to(0)
 					if name in ['title', 'textarea'] {
 						parser.generate_tag()
