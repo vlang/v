@@ -1652,6 +1652,86 @@ LITERAL uint FindSubstring[] = {
     0x35fffe28, // cbnz w8, Lnext
 };
 
+// Parse the string in x0 with V's integer conversion rules. x1 holds the
+// largest unsigned value of the target width and w2 is set for signed types.
+// An optional 0b, 0o or 0x prefix selects the base (x5). Parsing stops at the
+// first invalid digit, a misplaced underscore yields zero (w9 is set until the
+// first digit) and values outside the target range saturate.
+LITERAL uint ParseInteger[] = {
+    0xaa0003e3, // mov x3, x0
+    0x52800004, // mov w4, #0
+    0xd2800145, // mov x5, #10
+    0xd2800000, // mov x0, #0
+    0x52800029, // mov w9, #1
+    0x340000e2, // cbz w2, Lprefix
+    0x39400066, // ldrb w6, [x3]
+    0x5100acc6, // sub w6, w6, #43
+    0x710008df, // cmp w6, #2
+    0x1a9f17e4, // cset w4, eq
+    0x7a4018c4, // ccmp w6, #0, #4, ne
+    0x9a831463, // cinc x3, x3, eq
+    0x39400066, // Lprefix: ldrb w6, [x3]
+    0x7100c0df, // cmp w6, #48
+    0x54000261, // b.ne Lloop
+    0x39400466, // ldrb w6, [x3, #1]
+    0x34000226, // cbz w6, Lloop
+    0x39400867, // ldrb w7, [x3, #2]
+    0x340001e7, // cbz w7, Lloop
+    0x321b00c6, // orr w6, w6, #32
+    0x52800048, // mov w8, #2
+    0x710188df, // cmp w6, #98
+    0x540000e0, // b.eq Lbase
+    0x52800108, // mov w8, #8
+    0x7101bcdf, // cmp w6, #111
+    0x54000080, // b.eq Lbase
+    0x52800208, // mov w8, #16
+    0x7101e0df, // cmp w6, #120
+    0x540000a1, // b.ne Lloop
+    0xaa0803e5, // Lbase: mov x5, x8
+    0x91000863, // add x3, x3, #2
+    0x71017cff, // cmp w7, #95
+    0x9a831463, // cinc x3, x3, eq
+    0x38401466, // Lloop: ldrb w6, [x3], #1
+    0x340003e6, // cbz w6, Ldone
+    0x71017cdf, // cmp w6, #95
+    0x54000101, // b.ne Ldigit
+    0x350000a9, // cbnz w9, Lzero
+    0x39400067, // ldrb w7, [x3]
+    0x34000067, // cbz w7, Lzero
+    0x71017cff, // cmp w7, #95
+    0x54ffff01, // b.ne Lloop
+    0xd2800000, // Lzero: mov x0, #0
+    0x14000016, // b Ldone
+    0x52800009, // Ldigit: mov w9, #0
+    0x5100c0c7, // sub w7, w6, #48
+    0x710028ff, // cmp w7, #10
+    0x540000c3, // b.lo Lhave
+    0x321b00c7, // orr w7, w6, #32
+    0x510184e7, // sub w7, w7, #97
+    0x710018ff, // cmp w7, #6
+    0x540001c2, // b.hs Ldone
+    0x110028e7, // add w7, w7, #10
+    0x6b0500ff, // Lhave: cmp w7, w5
+    0x54000162, // b.hs Ldone
+    0x9bc57c08, // umulh x8, x0, x5
+    0xb5000108, // cbnz x8, Lmax
+    0x9b057c08, // mul x8, x0, x5
+    0xab070108, // adds x8, x8, x7
+    0x540000a2, // b.hs Lmax
+    0xeb01011f, // cmp x8, x1
+    0x54000068, // b.hi Lmax
+    0xaa0803e0, // mov x0, x8
+    0x17ffffe2, // b Lloop
+    0xaa0103e0, // Lmax: mov x0, x1
+    0x340000e2, // Ldone: cbz w2, Lend
+    0xd341fc21, // lsr x1, x1, #1
+    0x8b040021, // add x1, x1, x4
+    0xeb01001f, // cmp x0, x1
+    0x9a819000, // csel x0, x0, x1, ls
+    0x7100009f, // cmp w4, #0
+    0xda800400, // cneg x0, x0, ne
+};
+
 GPU_NOINLINE void copy_slice(LOCAL Builder &c, bool bytes, bool words);
 
 // Save the method on the operator stack while evaluating its string argument.
@@ -4056,7 +4136,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             continue;
         }
         if (tuple) {
-            if (depth || result_count == 1 || precedence(k) || k == '.' || k == '[') return 18;
+            if (depth || result_count == 1 || precedence(k) || k == '.' || k == '[' || k == ',') return 18;
             Function f = c.b.functions[tuple-1];
             uint i = f.name + f.second;
             pop_value(c, 0);
@@ -4330,6 +4410,21 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (c.type == Str && word(c.b, c.i+1, "trim_space")) {
                 trim_space(c);
+                c.i += 4;
+                continue;
+            }
+            // V has no string conversions named after the isize and uint types.
+            uint number = c.type == Str ? integer_type(c.b, c.i+1) : Void;
+            if (number && number != ISize && number != USize) {
+                uint bits = is_wide(number) ? 64 : number == I32 || number == U32 ? 32 :
+                            number == I16 || number == U16 ? 16 : 8;
+                pop_value(c, 0);
+                emit(c, 0x92800001); // mov x1, #-1
+                emit(c, 0xd340fc21 | ((64 - bits) << 16)); // lsr x1, x1, #(64-bits)
+                emit(c, 0x52800002 | (uint(signed_type(number)) << 5)); // mov w2, #signed
+                emit_block(c, ParseInteger, sizeof(ParseInteger) / sizeof(uint));
+                emit(c, Push);
+                c.type = number;
                 c.i += 4;
                 continue;
             }
@@ -5106,7 +5201,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             depth--;
         } else {
             if (depth) return 8;
-            if (result_count != 1) return 18;
+            if (result_count != 1 && k != ',') return 18; // a value list continues in multiple_values
             if (condition && c.type != Bool) return 14;
             if (!condition) c.locals = locals;
             pop_value(c, 0);
@@ -5967,7 +6062,7 @@ GPU_NOINLINE uint arm_value(LOCAL Builder &c, LOCAL Block &arm) {
     uint op = t[c.i+1].kind;
     if (arm.finished) return 7;
     if (word(c.b, c.i, "mut") || op == Declare || op == '=' || op == Inc ||
-        op == Dec || op == AddAssign || op == SubAssign || op == OrAssign || op == Append) return 0;
+        op == Dec || op == AddAssign || op == SubAssign || op == OrAssign || op == Append || op == ',') return 0;
     uint err = expression(c, false, false, 1, Void, true);
     if (err) return err;
     if (t[c.i].kind != '}') return 7;
@@ -5976,6 +6071,75 @@ GPU_NOINLINE uint arm_value(LOCAL Builder &c, LOCAL Block &arm) {
     c.types[arm.locals-1] = c.type;
     arm.finished = true;
     return 0;
+}
+
+// Declare or assign several locals from a call with multiple results or a
+// list of values. Keep the listed values on the stack until all of them have
+// been evaluated, so 'a, b = b, a' swaps and a later value sees the old locals.
+GPU_NOINLINE uint multiple_values(LOCAL Builder &c, uint name, bool writable) {
+    GLOBAL Token *t = c.b.tokens;
+    uint names[8], types[8], count = 0, muts = 0;
+    for (;;) {
+        names[count] = name;
+        muts |= uint(writable) << count++;
+        if (t[c.i].kind != ',') break;
+        if (count == 8) return 11;
+        c.i++;
+        writable = word(c.b, c.i, "mut");
+        if (writable) c.i++;
+        if (t[c.i].kind != Name) return 13;
+        name = c.i++;
+    }
+    bool declare = t[c.i].kind == Declare;
+    if (!declare && (t[c.i].kind != '=' || muts)) return 13;
+    if (c.locals + count > 64) return 11;
+    for (uint j = 0; j < count; j++) {
+        types[j] = Void;
+        if (word(c.b, names[j], "_")) continue;
+        int slot = lookup(c, names[j]);
+        if (declare ? slot >= 0 : slot < 0 || !c.writable[slot]) return 13;
+        for (uint n = 0; n < j; n++)
+            if (same(c.b, names[n], names[j])) return 13;
+        if (!declare) {
+            types[j] = c.types[slot];
+            if (types[j] == Timespec) return 18; // occupies two slots
+        }
+    }
+    c.i++;
+    bool list = true;
+    for (uint j = 0; list && j < count; j++) {
+        if (j && t[c.i++].kind != ',') return 18;
+        bool first = !j && !word(c.b, c.i, "if") && !word(c.b, c.i, "match");
+        uint err = first ? expression(c, false, false, count, types[j]) : value_expression(c, types[j]);
+        if (err) return err;
+        // After a call, x0 holds the first result and the free slots the rest.
+        list = !first || t[c.i].kind == ',';
+        for (uint n = j; n < (list ? j+1 : count); n++) {
+            uint type = n == j ? c.type : c.types[c.locals+n];
+            if (!type || type == NoneValue || type == Timespec) return 18;
+            // Results arrive unconverted, so they cannot fill an optional local.
+            if (types[n] && types[n] != type && (!assignable(c.b, types[n], type) ||
+                (!list && optional_payload(c.b.functions, types[n])))) return 18;
+            if (!types[n]) types[n] = type;
+        }
+        if (list) emit(c, Push);
+    }
+    if (list && t[c.i].kind == ',') return 18;
+    for (uint j = count; j--;) {
+        uint n = list ? j : count-1-j; // save the call's first result before reusing x0
+        if (list) pop_value(c, 0);
+        else if (n) emit(c, Load | ((c.locals+n) << 10));
+        if (declare) emit(c, Store | ((c.locals+n) << 10));
+        else if (!word(c.b, names[n], "_")) store_local(c, uint(lookup(c, names[n])));
+    }
+    if (!declare) return c.error;
+    for (uint j = 0; j < count; j++) {
+        // The token after a blank name cannot be looked up as a local.
+        c.names[c.locals] = names[j] + uint(word(c.b, names[j], "_"));
+        c.types[c.locals] = types[j];
+        c.writable[c.locals++] = (muts >> j) & 1;
+    }
+    return c.error;
 }
 
 // Handle mutating collection methods without adding more name and type
@@ -6348,27 +6512,11 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             continue;
         }
         if (op == ',') {
-            if (writable || slot >= 0) return 13;
-            uint count = 1;
-            while (t[c.i].kind == ',') {
-                if (++count > 8 || c.locals + count > 64) return 11;
-                c.i++;
-                if (t[c.i].kind != Name || lookup(c, c.i) >= 0) return 13;
-                for (uint j = 0; j < count-1; j++)
-                    if (same(c.b, name + 2*j, c.i)) return 13;
-                c.i++;
-            }
-            if (t[c.i].kind != Declare) return 13;
-            c.i++;
-            uint err = expression(c, false, false, count);
+            uint err = multiple_values(c, name, writable);
             if (err) return err;
-            slot = int(c.locals);
-            c.types[slot] = c.type;
-            for (uint j = 0; j < count; j++) {
-                c.names[c.locals] = name + 2*j;
-                c.writable[c.locals++] = false;
-            }
-        } else if (op == Declare) {
+            continue;
+        }
+        if (op == Declare) {
             if (slot >= 0) return 13;
             if (c.locals == 64) return 11;
             c.i++;

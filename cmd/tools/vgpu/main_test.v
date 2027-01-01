@@ -1933,6 +1933,216 @@ fn test_metal_tool_cache_diagnostics() ! {
 	}
 }
 
+fn test_metal_string_integer_conversions() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_integers_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'integers')
+		os.write_file(input, r"module main
+
+fn show(s string) {
+	println(s.i64())
+	println(s.u64())
+	println(s.i8())
+	println(s.u8())
+}
+
+fn main() {
+	for s in ['', '007', '-42', '+42', '+-5', '12abc', '128', '-129', '9223372036854775808',
+		'-9223372036854775809', '18446744073709551616', '1_000', '1__0', '1_', '_1', '0x',
+		'0xfF', '-0x80', '0x_1', '0b101', '0o17', '08', '0xg', '1:'] {
+		show(s)
+	}
+	println('-32769'.i16())
+	println('65536'.u16())
+	println('2147483648'.i32())
+	println('4294967296'.u32())
+	println('12'.int() * 3 + '-4'.int())
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join(' ') == '0 0 0 0 7 7 7 7 -42 0 -42 0 42 0 42 0 0 0 0 0 12 12 12 12 128 128 127 128 -129 0 ' +
+			'-128 0 9223372036854775807 9223372036854775808 127 255 -9223372036854775808 0 ' +
+			'-128 0 9223372036854775807 18446744073709551615 127 255 1000 1000 127 255 0 0 0 ' +
+			'0 0 0 0 0 0 0 0 0 0 0 0 0 255 255 127 255 -128 0 -128 0 1 1 1 1 5 5 5 5 15 15 15 ' +
+			'15 8 8 8 8 0 0 0 0 1 1 1 1 -32768 65535 2147483647 4294967295 32'
+		for invalid in ["'1'.i64(2)", "'1'.uint()", "'1'.isize()", '1.i64()'] {
+			os.write_file(input, 'fn main() { println(${invalid}) }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_multiple_value_lists() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_values_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'values')
+		os.write_file(input, r"module main
+
+enum Kind {
+	pointer
+	option
+	variadic
+}
+
+struct Item {
+	name string
+	n    int
+}
+
+fn pair(a int) (int, string) {
+	return a + 1, 'p${a}'
+}
+
+fn try_pair(ok bool) !(int, int) {
+	if !ok {
+		return error('no pair')
+	}
+	return 5, 6
+}
+
+fn side(mut log []string, s string) string {
+	log << s
+	return s + '!'
+}
+
+fn classify(c u8) int {
+	mut n, mut kind := 0, Kind.variadic
+	if c == `&` {
+		n, kind = 1, .pointer
+	} else if c == `?` {
+		n, kind = 2, .option
+	}
+	return match kind {
+		.pointer { n * 10 }
+		.option { n * 100 }
+		.variadic { -1 }
+	}
+}
+
+fn bound(items []int, v int) int {
+	mut lo, mut hi := 0, items.len
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if items[mid] < v {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
+fn early(ok bool) int {
+	a, b := 1, try_pair_sum(ok) or { return -7 }
+	return a + b
+}
+
+fn try_pair_sum(ok bool) !int {
+	a, b := try_pair(ok)!
+	return a + b
+}
+
+fn main() {
+	fields := 'f|path/x.v|one|two'.split('|')
+	kind, path, recorded := fields[0], fields[1], fields[2..].join('|')
+	println(kind)
+	println(path)
+	println(recorded)
+	mut a, mut b, mut c := 1, 2, 3
+	a, b, c = c, a, b
+	println(a)
+	println(b)
+	println(c)
+	a, b = b, a + b
+	println(a)
+	println(b)
+	mut s, mut t := 'left', 'right'
+	s, t = t, s
+	println(s + t)
+	mut x, mut y := [1, 2], [3]
+	x, y = y.clone(), x.clone()
+	x[0] = 9
+	y << 4
+	println(x[0])
+	println(x.len)
+	println(y.len)
+	println(y[0])
+	mut log := []string{}
+	p, q, r := side(mut log, 'a'), side(mut log, 'b'), side(mut log, 'c')
+	println(p + q + r + log.join(''))
+	n, label := pair(4)
+	println(n)
+	println(label)
+	mut m, mut text := pair(7)
+	m, text = pair(m)
+	println(m)
+	println(text)
+	_, only := pair(1)
+	println(only)
+	_, last := 1, 'z'
+	first, _ := pair(20)
+	_, _ := 1, 2
+	println(last)
+	println(first)
+	_, text = pair(30)
+	println(text)
+	m, _ = pair(40)
+	println(m)
+	flag, v := if m > 3 { 'big' } else { 'small' }, u8(200)
+	println(flag)
+	println(v + 100)
+	i, item := Item{'it', 3}, 2
+	println(i.name)
+	println(i.n + item)
+	println(classify(`&`))
+	println(classify(`?`))
+	println(classify(`x`))
+	println(bound([1, 3, 5, 7], 5))
+	println(bound([1, 3, 5, 7], 8))
+	println(early(true))
+	println(early(false))
+	mut w, mut z := i32(-1), i64(1) << 40
+	w, z = i32(7), z + 1
+	println(w)
+	println(z)
+	chosen := if m == 41 {
+		lo, hi := 3, 4
+		lo * hi
+	} else {
+		0
+	}
+	println(chosen)
+	has, count := fields.any(it == 'one'), fields.filter(it.len == 3).len
+	println(has)
+	println(count)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join(' ') == 'f path/x.v one|two 3 1 2 1 4 rightleft 9 1 3 1 a!b!c!abc 5 p4 9 p8 p1 z 21 p30 ' +
+			'41 big 44 it 5 10 200 -1 2 4 12 -7 7 1099511627777 12 true 2'
+		for invalid in ['a, b := 1', 'a, b := 1, 2, 3', 'a, b, c := 1, 2', 'a, a := 1, 2',
+			'a, b := pair(), 3', 'a, b := 1, none', 'a, b := 1, 2 a, b = b, a',
+			'mut a, b := 1, 2 a, b = b, a', "mut a, mut b := 1, 2 a, b = 'x', 1",
+			'mut a, mut b := 1, 2 a, a = b, a', 'mut a := 1 a, b = 1, 2', 'a := 1 a, b := 2, 3',
+			'mut a, mut b := 1, 2 mut a, b = 3, 4', "mut a, mut b := 1, 'x' a, b = pair()"] {
+			os.write_file(input, 'fn pair() (int, int) { return 1, 2 } fn main() { ${invalid} }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
