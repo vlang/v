@@ -344,13 +344,7 @@ fn (mut t Transformer) prove_call_provenance_pending(decls []int, pending []Call
 			summary[pending[j].index] = true
 			t.call_provenance_borrow_params[decls[j]] = summary
 		}
-		for dependent in dependents[j] {
-			if remaining[dependent] <= 0 { continue }
-			remaining[dependent]--
-			if remaining[dependent] == 0 {
-				queue << dependent
-			}
-		}
+		release_borrow_dependents(dependents, mut remaining, j, mut queue)
 	}
 }
 
