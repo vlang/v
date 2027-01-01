@@ -20670,6 +20670,21 @@ fn (tc &TypeChecker) direct_call_return_type(node flat.Node) ?Type {
 	return none
 }
 
+// spawn_child_call_resolved_return_type returns the spawned call's return type
+// after specializing an implicit generic call, mirroring normal call checking.
+fn (mut tc TypeChecker) spawn_child_call_resolved_return_type(id flat.NodeId, node flat.Node) ?Type {
+	if info0 := tc.resolve_call_info(id, node) {
+		if tc.call_generic_params(info0.name).len > 0 {
+			info := tc.specialized_plain_generic_call_info(node, info0)
+			if info.return_type !is Void && !type_contains_unknown(info.return_type) {
+				tc.remember_expr_type(id, info.return_type)
+				return info.return_type
+			}
+		}
+	}
+	return tc.spawn_child_call_return_type(node)
+}
+
 fn (tc &TypeChecker) spawn_child_call_return_type(node flat.Node) ?Type {
 	if ret := tc.direct_call_return_type(node) {
 		return ret

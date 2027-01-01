@@ -77,3 +77,30 @@ fn test_explicit_thread_still_works() {
 	t := spawn work_string()
 	assert wait_it[string](t) == 'w'
 }
+
+// Regression test for https://github.com/vlang/v/issues/39222
+// `spawn` of an implicit generic call used to pass the open declared return
+// type (`T`, `[]T`) to the enclosing generic call instead of the specialized
+// return type from the spawned call's own arguments.
+
+fn double_generic[T](x T) T {
+	return x + x
+}
+
+fn twice_generic[T](x T) []T {
+	return [x, x]
+}
+
+fn wait_thread[T](t thread T) T {
+	return t.wait()
+}
+
+fn test_spawn_implicit_generic_thread_payload() {
+	assert wait_thread(spawn double_generic('a')) == 'aa'
+	assert wait_thread(spawn double_generic(2)) == 4
+}
+
+fn test_spawn_implicit_generic_thread_array_payload() {
+	assert wait_thread(spawn twice_generic(5)) == [5, 5]
+	assert wait_thread(spawn twice_generic('a')) == ['a', 'a']
+}

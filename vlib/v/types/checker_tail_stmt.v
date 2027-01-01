@@ -20968,7 +20968,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			child_id := tc.first_child_id(node) or { return *tc.parse_type(checker_source_thread) }
 			child_node := tc.a.nodes[int(child_id)]
 			mut spawn_ret := if child_node.kind == .call {
-				tc.spawn_child_call_return_type(child_node) or { tc.resolve_type(child_id) }
+				mut checker := unsafe { tc }
+				checker.spawn_child_call_resolved_return_type(child_id, child_node) or {
+					tc.resolve_type(child_id)
+				}
 			} else {
 				tc.resolve_type(child_id)
 			}
