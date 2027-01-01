@@ -136,6 +136,9 @@ pub mut:
 // what the caller set there.
 pub struct DialParams {
 pub:
+	// server_name is the name the caller dials: one pair of brackets and one trailing dot are
+	// removed, and an IP literal is sent in no server_name extension but still checked against
+	// the certificate (see normalise_client_server_name).
 	server_name          string
 	ca_bundle_pem        string
 	alpn_protocols       []string
