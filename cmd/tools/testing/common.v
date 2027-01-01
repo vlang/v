@@ -102,11 +102,14 @@ pub const test_timeout_env = 'VTEST_TIMEOUT'
 pub const retry_timeout_env = 'VTEST_RETRY_TIMEOUT'
 
 // Each worker compiles a separate test program, so bound automatic parallelism
-// by a memory budget per worker, and by the CPU count. Test builds of the
-// compiler's own modules peak at 0.4-1.5 GiB of RSS, a median of 0.6 GiB, and
-// the test programs at under 0.7 GiB (`/usr/bin/time -l` on macOS arm64, for
-// `vlib/v/{types,transform,gen/c,modulecache,driver}`), so 2 GiB leaves room for
-// the occasional larger build. VJOBS remains an explicit override.
+// by a memory budget per worker, and by the CPU count. On Linux and Windows
+// the budget uses memory available now, not installed RAM: a desktop with most
+// of its memory already in use cannot host one worker per 2 GiB of total
+// memory. Test builds of the compiler's own modules peak at 0.4-1.5 GiB of RSS,
+// a median of 0.6 GiB, and the test programs at under 0.7 GiB (`/usr/bin/time -l`
+// on macOS arm64, for `vlib/v/{types,transform,gen/c,modulecache,driver}`), so
+// 2 GiB leaves room for the occasional larger build. VJOBS remains an explicit
+// override.
 const test_job_memory_budget = u64(2) * 1024 * 1024 * 1024
 
 // get_test_timeout_s returns the per-test wall limit in seconds. It reads VTEST_TIMEOUT,
@@ -346,11 +349,72 @@ fn effective_test_memory(physical_memory u64, cgroup_memory_limit u64) u64 {
 
 fn test_runner_memory() !u64 {
 	physical_memory := u64(runtime.total_memory()!)
+	mut cgroup_memory_limit := ?u64(none)
 	$if linux {
-		cgroup_memory_limit := cgroup_memory_limit_from_contents(os.read_file('/proc/self/cgroup')!, os.read_file('/proc/self/mountinfo')!) or { return physical_memory }
-		return effective_test_memory(physical_memory, cgroup_memory_limit)
+		cgroup_contents := os.read_file('/proc/self/cgroup')!
+		mountinfo_contents := os.read_file('/proc/self/mountinfo')!
+		if limit := cgroup_memory_limit_from_contents(cgroup_contents, mountinfo_contents) {
+			cgroup_memory_limit = limit
+		}
 	}
-	return physical_memory
+	return test_memory_budget(physical_memory, cgroup_memory_limit, test_runner_available_memory())
+}
+
+// test_memory_budget is the lowest of the physical memory, the cgroup memory limit,
+// and the memory available now. A missing limit or reading does not lower the budget.
+fn test_memory_budget(physical_memory u64, cgroup_memory_limit ?u64, available_memory ?u64) u64 {
+	mut budget := physical_memory
+	if limit := cgroup_memory_limit {
+		budget = effective_test_memory(physical_memory, limit)
+	}
+	return capped_test_memory(budget, available_memory)
+}
+
+// capped_test_memory lowers a total-memory budget to memory available now.
+// A missing available reading leaves the budget unchanged. Zero available
+// memory is kept, so the worker count falls back to one.
+fn capped_test_memory(budget u64, available_memory ?u64) u64 {
+	if available := available_memory {
+		if available < budget {
+			return available
+		}
+	}
+	return budget
+}
+
+// test_runner_available_memory is the memory a new worker can still take.
+// Linux reports that as MemAvailable. Windows reports available physical
+// memory. macOS and the BSDs report only free pages, which stay low while
+// reclaimable cache is still usable, so those hosts keep the total-memory
+// budget. A failed read also leaves that budget unchanged.
+fn test_runner_available_memory() ?u64 {
+	$if linux {
+		contents := os.read_file('/proc/meminfo') or { return none }
+		return mem_available_bytes_from_meminfo(contents)
+	}
+	$if windows {
+		free_bytes := runtime.free_memory() or { return none }
+		return u64(free_bytes)
+	}
+	return none
+}
+
+// mem_available_bytes_from_meminfo reads Linux MemAvailable, in bytes.
+fn mem_available_bytes_from_meminfo(contents string) ?u64 {
+	for line in contents.split_into_lines() {
+		if !line.starts_with('MemAvailable:') {
+			continue
+		}
+		fields := line.fields()
+		if fields.len < 2 {
+			return none
+		}
+		if !fields[1].bytes().all(it.is_digit()) {
+			return none
+		}
+		return fields[1].u64() * 1024
+	}
+	return none
 }
 
 fn test_session_jobs(will_compile bool, cpu_jobs int, total_memory u64, configured_jobs int) int {
