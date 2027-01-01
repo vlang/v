@@ -90,10 +90,14 @@ fn (mut s Server) parse_client_handshake(client_handshake string, mut c Client) 
 		}
 		match keys[0].to_lower() {
 			'upgrade' {
-				flags << .has_upgrade
+				if keys[1].to_lower() == 'websocket' {
+					flags << .has_upgrade
+				}
 			}
 			'connection' {
-				flags << .has_connection
+				if connection_has_upgrade(keys[1]) {
+					flags << .has_connection
+				}
 			}
 			'sec-websocket-version' {
 				if version != '' || keys[1] == '' {
@@ -187,10 +191,14 @@ fn (mut ws Client) check_handshake_response(handshake_response string, seckey st
 		}
 		match keys[0].to_lower() {
 			'upgrade' {
-				ws.flags << .has_upgrade
+				if keys[1].to_lower() == 'websocket' {
+					ws.flags << .has_upgrade
+				}
 			}
 			'connection' {
-				ws.flags << .has_connection
+				if connection_has_upgrade(keys[1]) {
+					ws.flags << .has_connection
+				}
 			}
 			'sec-websocket-accept' {
 				ws.debug_log('seckey: ${seckey}')
@@ -208,4 +216,13 @@ fn (mut ws Client) check_handshake_response(handshake_response string, seckey st
 	if .has_upgrade !in ws.flags || .has_connection !in ws.flags || .has_accept !in ws.flags {
 		return error_with_code('invalid websocket HTTP headers', 8)
 	}
+}
+
+fn connection_has_upgrade(value string) bool {
+	for token in value.split(',') {
+		if token.trim_space().to_lower() == 'upgrade' {
+			return true
+		}
+	}
+	return false
 }
