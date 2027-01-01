@@ -9628,11 +9628,11 @@ project that locks other revisions of the same packages switches them back. Use
 
    The name of your package should be used with the `module` directive
    at the top of all files in your package. For `mypackage.v`:
-   ```v
+   ```v oksyntax
    module mypackage
 
    pub fn hello_world() {
-       println('Hello World!')
+   	println('Hello World!')
    }
    ```
 
