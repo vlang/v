@@ -134,16 +134,35 @@ pub fn (d CalendarDuration) str() string {
 		sb.write_u8(`T`)
 		duration_field(mut sb, a.hours, 'H')
 		duration_field(mut sb, a.minutes, 'M')
-		frac := a.milliseconds * 1_000_000 + a.microseconds * 1_000 + a.nanoseconds
-		if a.seconds != 0 || frac != 0 {
+		mut secs := u64(0)
+		mut frac := u64(0)
+		for part in [
+			[d.seconds, i64(1), i64(0)]!,
+			[d.milliseconds, i64(1_000), i64(1_000_000)]!,
+			[d.microseconds, i64(1_000_000), i64(1_000)]!,
+			[d.nanoseconds, i64(1_000_000_000), i64(1)]!,
+		]! {
+			v := part[0]
+			if v == 0 {
+				continue
+			}
+			// The minimum i64 magnitude fits in u64, but cannot be negated as i64.
+			mag := if v < 0 { u64(-(v + 1)) + 1 } else { u64(v) }
+			div := u64(part[1])
+			secs += mag / div
+			frac += (mag % div) * u64(part[2])
+		}
+		secs += frac / 1_000_000_000
+		frac %= 1_000_000_000
+		if secs != 0 || frac != 0 {
 			if frac == 0 {
-				sb.write_string('${a.seconds}S')
+				sb.write_string('${secs}S')
 			} else {
 				mut fs := '${frac:09}'
 				for fs.len > 1 && fs.ends_with('0') {
 					fs = fs[..fs.len - 1]
 				}
-				sb.write_string('${a.seconds}.${fs}S')
+				sb.write_string('${secs}.${fs}S')
 			}
 		}
 	}
