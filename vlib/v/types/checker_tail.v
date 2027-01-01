@@ -5682,7 +5682,12 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			// Only thread handles and arrays of them have `.wait()`. On any other
 			// array the call resolves silently, so report it here like V1 does.
 			receiver_id := tc.a.child(callee, 0)
-			raw_receiver_type := tc.resolve_type(receiver_id)
+			raw_receiver_type := if tc.a.node(receiver_id).kind == .array_literal {
+				// Specialize the spawned generic calls in `[spawn f(x)].wait()` first.
+				tc.resolve_generic_call_arg_type(receiver_id)
+			} else {
+				tc.resolve_type(receiver_id)
+			}
 			receiver_type := unalias_and_unwrap_pointer_type(raw_receiver_type)
 			receiver_name := receiver_type.name()
 			if !unresolved_generic_receiver_type(receiver_type) && receiver_type is Array
@@ -6535,7 +6540,10 @@ fn (mut tc TypeChecker) record_uninferable_generic_function_type(id flat.NodeId,
 	param_texts := tc.fn_param_type_texts.type_ids(info.name) or { return }
 	return_text := tc.fn_ret_type_texts.type_id(info.name) or { u32(0) }
 	for param in generic_params {
-		if param in flat.source_type_syntax(return_text).symbols()
+		// A direct call can take a result-only parameter from its context, but the
+		// handle of a spawned call has no context to take it from.
+		if (param in flat.source_type_syntax(return_text).symbols()
+			&& !tc.call_is_direct_spawn_child(id))
 			|| param_texts.any(param in flat.source_type_syntax(it).symbols())
 			|| (info.is_variadic && param_texts.len > 0
 				&& param in flat.source_type_syntax(generic_variadic_elem_param_text(param_texts.last())).symbols()) {
@@ -7920,6 +7928,11 @@ fn (tc &TypeChecker) call_receiver_is_open_generic(base_id flat.NodeId, base_typ
 		}
 	}
 	return false
+}
+
+// type_contains_open_part reports whether `typ` still has an unknown or generic part.
+fn (tc &TypeChecker) type_contains_open_part(typ &Type) bool {
+	return type_contains_unknown(typ) || tc.type_contains_open_generic_placeholder(typ)
 }
 
 fn (tc &TypeChecker) type_contains_open_generic_placeholder(typ &Type) bool {
@@ -18665,6 +18678,11 @@ fn (mut tc TypeChecker) resolve_generic_call_arg_type(id flat.NodeId) Type {
 			return child_type
 		}
 	}
+	if node.kind == .spawn_expr && node.children_count > 0 {
+		// Specialize the spawned call first, as for a nested call argument: the
+		// handle type below takes its payload from the recorded call type.
+		tc.resolve_generic_call_arg_type(tc.a.child(node, 0))
+	}
 	mut typ := tc.resolve_type(id)
 	if type_contains_unknown(typ) && node.kind == .selector && node.children_count > 0 {
 		base := tc.a.child_node(node, 0)
@@ -20668,21 +20686,6 @@ fn (tc &TypeChecker) direct_call_return_type(node flat.Node) ?Type {
 		}
 	}
 	return none
-}
-
-// spawn_child_call_resolved_return_type returns the spawned call's return type
-// after specializing an implicit generic call, mirroring normal call checking.
-fn (mut tc TypeChecker) spawn_child_call_resolved_return_type(id flat.NodeId, node flat.Node) ?Type {
-	if info0 := tc.resolve_call_info(id, node) {
-		if tc.call_generic_params(info0.name).len > 0 {
-			info := tc.specialized_plain_generic_call_info(node, info0)
-			if info.return_type !is Void && !type_contains_unknown(info.return_type) {
-				tc.remember_expr_type(id, info.return_type)
-				return info.return_type
-			}
-		}
-	}
-	return tc.spawn_child_call_return_type(node)
 }
 
 fn (tc &TypeChecker) spawn_child_call_return_type(node flat.Node) ?Type {
