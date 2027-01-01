@@ -99,6 +99,12 @@ pub fn cp_all(src string, dst string, overwrite bool) ! {
 		cp(source_path, adjusted_path)!
 		return
 	}
+	trimmed_src := source_path.trim_right(path_separator)
+	trimmed_dst := dest_path.trim_right(path_separator)
+	src_prefix := if trimmed_src == '' { path_separator } else { trimmed_src + path_separator }
+	if trimmed_dst == trimmed_src || trimmed_dst.starts_with(src_prefix) {
+		return error('cannot copy a directory into itself: ${src} -> ${dst}')
+	}
 	if !exists(dest_path) {
 		mkdir(dest_path)!
 	}
