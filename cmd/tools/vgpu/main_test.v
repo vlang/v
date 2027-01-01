@@ -5796,6 +5796,183 @@ fn main() {
 	}
 }
 
+fn test_metal_interpolated_expressions() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_interpolated_expr_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'expressions.v')
+		program := os.join_path(dir, 'expressions')
+		os.write_file(input, "module main
+
+
+struct Stamp {
+	id   int
+	name string
+}
+
+struct Item {
+mut:
+	stamp Stamp
+	tags  []string
+	hits  int
+}
+
+fn (s Stamp) label(prefix string, extra string) string {
+	return prefix + s.name + extra
+}
+
+fn (i Item) first() Stamp {
+	return i.stamp
+}
+
+fn (mut i Item) bump() int {
+	i.hits++
+	return i.hits
+}
+
+const limit = 7
+const names = ['x', 'y']
+const title = 'v\${limit + 1}'
+const pair = 'a' + 'b\${join(names, 2)}' + 'c'
+
+struct Defaults {
+	text string = 'd\${limit - 2}'
+	n    int
+}
+
+fn join(parts []string, n int) string {
+	return parts.join('+') + n.str()
+}
+
+fn except(a []string, b []string, c []string, n int) string {
+	if n == 0 {
+		return ''
+	}
+	return ' except \${a.len + b.len + c.len + n} (\${join(b, n - 1)})'
+}
+
+fn total(ns ...int) int {
+	mut sum := 0
+	for n in ns {
+		sum += n
+	}
+	return sum
+}
+
+fn wrap(s string) string {
+	return '<' + s + '>'
+}
+
+fn half(n int) ?int {
+	if n % 2 == 1 {
+		return none
+	}
+	return n / 2
+}
+
+fn parse(s string) !int {
+	if s == '' {
+		return error('empty \${wrap(s + '!')}')
+	}
+	return s.len
+}
+
+fn outer(s string) !string {
+	return 'parsed \${parse(s)! + 1}'
+}
+
+fn describe[T](v T) string {
+	return '\${T.name}:\${wrap('\${v}')}'
+}
+
+fn main() {
+	mut lines := []string{}
+	others := ['p', 'q', 'r']
+	nums := [4, 5, 6]
+	path := '/tmp/a b'
+	n := 3
+	lines << 'Would wipe \${path} folder \${path}\${except([], [], [], others.len)}.'
+	lines << '\${except(['a'], ['b', 'c'], []string{}, n + 1)}|\${except([], [], [], 0)}|'
+	lines << '\${n + 1}\${n * 2 - 1} \${-n} \${(n + 1) * 2} \${limit} \${limit + n}'
+	lines << '\${others[0]}\${others[n - 1]} \${nums[1]} \${nums[n - 1] + 1} \${others.last()}'
+	lines << '\${wrap(wrap('a'))} \${wrap('b' + 'c')} \${wrap('q\${wrap('z\${n}')}')}'
+	lines << '\${total()} \${total(1, 2, n)} \${total(...nums)} \${join(names, -1)}'
+	lines << '\${if n > 2 { 'big' } else { 'small' }} \${if n > 5 { 1 } else { 2 }}'
+	lines << '\${half(n) or { 9 }} \${half(8) or { 9 }} \${parse('') or { 0 - 1 }}'
+	lines << '\${path.replace(' ', '_')} \${path.split(' ').len} \${path[1..4]} \${path.to_upper()}'
+	lines << '\${others.map(it + '!').join(',')} \${nums.filter(it > 4).len}'
+	lines << '\${unsafe { nums[0] }} \${int(u8(7)) + 1} \${u64(1) << 40}'
+	lines << '\${title} \${pair} \${Defaults{}.text} \${Defaults{ n: 4 }.n}'
+	mut item := Item{
+		stamp: Stamp{
+			id:   n
+			name: 'nm'
+		}
+		tags:  ['t', 'u']
+	}
+	lines << '\${item.stamp.label('id=', others[1])} \${item.first().id + 1} \${item.tags[1]}'
+	lines << '\${item.bump()} \${item.bump()} \${item.hits} \${item.tags.len}'
+	lines << outer('abc') or { 'bad' }
+	lines << outer('') or { 'failed: \${err} \${err.msg().len} \${wrap(err.msg())}' }
+	lines << describe[int](12) + describe[string]('s')
+	lines << '{\${n}} {\${n + 1}} \${n > 2}\${!(n > 2)} \${n in nums} \${'é→'.runes()[1]} \${'}'} \${ n } \${/* note } */ n + 2}'
+	for i, line in lines {
+		println('\${i + 1}: \${line}')
+	}
+	mut m := map[string]int{}
+	m['k\${n + 1}'] = 5
+	println('\${m['k4']} \${m.len} \${'k4' in m && n == 3}'.len.str())
+	s := if n > 1 { 'yes \${n + 1}' } else { 'no \${n - 1}' }
+	println(s + ' \${s.len}')
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == [
+			'1: Would wipe /tmp/a b folder /tmp/a b except 3 (2).',
+			'2:  except 7 (b+c3)||',
+			'3: 45 -3 8 7 10',
+			'4: pr 5 7 r',
+			'5: <<a>> <bc> <q<z3>>',
+			'6: 0 6 15 x+y-1',
+			'7: big 2',
+			'8: 9 4 -1',
+			'9: /tmp/a_b 2 tmp /TMP/A B',
+			'10: p!,q!,r! 2',
+			'11: 4 8 1099511627776',
+			'12: v8 abx+y2c d5 4',
+			'13: id=nmq 4 u',
+			'14: 1 2 2 2',
+			'15: parsed 4',
+			'16: failed: empty <!> 9 <empty <!>>',
+			'17: int:<12>string:<s>',
+			'18: {3} {4} truefalse false → } 3 5',
+			'8',
+			'yes 4 5',
+		]
+		source := r"fn same(n int, s string) string { return s }
+fn nothing() {}
+fn main() {
+	n := 3
+	nums := [1, 2]
+	println('${n + 1}\'${same(n, 'q${nums[n - 2]}')}\n\\${nums.len * 2} \${n}')
+}
+"
+		os.write_file(input, source)!
+		build(input, program)!
+		assert os.exec([program]).output == "4'q2\n\\4 \${n}\n"
+		for invalid in ['', ' ', 'n +', 'n n', 'n, n', '(n', 'n)', 'n = 4', 'nope', 'nope(1)',
+			'n.nope', 'nothing()', "n + 'a'", "nums['a']", 'same(n)', 'same(n, 1)', "same('a', 'b')",
+			"same(n, 'a', 'b')", 'return', 'nums'] {
+			os.write_file(input, source.replace('n + 1', invalid))!
+			build(input, program) or { continue }
+			assert false, 'accepted interpolation of ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
@@ -8017,17 +8194,15 @@ fn main() {
 		assert run.exit_code == 0, run.output
 		assert run.output.split_into_lines() == ['alias=A/B/é', 'module backend', '-2147483648',
 			r'A\B\é', '-9223372036854775808:18446744073709551615:-128:65535', '--c-:!!c!:7', '0']
-		for invalid in [
-			r"println('${s.replace('', 'x')}')",
-			r"println('${s.replace('abc', 'x')}')",
-			r"println('${s.replace('a', 'bc')}')",
-			r"println('${s.replace(s, 'x')}')",
-			r"println('${s.replace('a', 'x').len}')",
-		] {
-			os.write_file(input, "fn main() { s := 'abc' ${invalid} }")!
-			build(input, program) or { continue }
-			assert false, 'accepted ${invalid}'
-		}
+		// Interpolated calls accept the same arguments as any other call.
+		os.write_file(input, r"fn main() {
+	s := 'abcab'
+	println('${s.replace('', 'x')} ${s.replace('abc', 'x')} ${s.replace('a', 'bc')}')
+	println('${s.replace(s, 'x')} ${s.replace('ab', 'x').len}')
+}
+")!
+		build(input, program)!
+		assert os.exec([program]).output == 'abcab xab bcbcbcb\nx 3\n'
 	}
 }
 
@@ -9671,7 +9846,6 @@ fn main() {
 			r"fn main() { println('\x00') }",
 			r"fn main() { println('\xg1') }",
 			r"fn main() { println('\x1') }",
-			r"fn main() { n := 1 println('${n + 1}') }",
 		] {
 			os.write_file(input, 'module main\n' + make_key + invalid)!
 			build(input, program + '.o') or { continue }
@@ -9855,6 +10029,7 @@ fn (c Counter) read() !int { return c.n }
 fn (c Counter) add(n int) int { return c.n + n }
 fn main() {
 	mut a := Counter{}
+	fixed := Counter{}
 	s := 'x'
 	n := 2
 	parts := ['one', 'two']
@@ -9865,8 +10040,8 @@ fn main() {
 		build(input, program)!
 		assert os.exec([program]).output == '2\n'
 		for invalid in ['time.now().hidden()', 'time.now().unix', 'time.now().unix(s)',
-			'time.now().missing()', 'a.change()', 'a.read()', "a.add('wrong')", 'a.add()', 'a.add(n, n)',
-			'a.add(n)extra', 'parts.join(n)', r"parts.join('\x00')", r"parts.join('\xzz')"] {
+			'time.now().missing()', 'fixed.change()', 'a.read()', "a.add('wrong')", 'a.add()',
+			'a.add(n, n)', 'a.add(n)extra', 'parts.join(n)', r"parts.join('\x00')", r"parts.join('\xzz')"] {
 			os.write_file(input, source.replace('a.add(n)', invalid))!
 			build(input, program) or { continue }
 			assert false, 'accepted ${invalid}'
