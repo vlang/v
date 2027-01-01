@@ -19289,11 +19289,21 @@ fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
 	for arg in syntax.application_args() {
 		arg_id := trimmed_source_type_id(arg)
 		arg_syntax := flat.source_type_syntax(arg_id)
-		preserved_parts << if arg_syntax.named_type() && flat.source_type_syntax(arg_syntax.unqualified()).bare_generic() {
-			arg_syntax.unqualified()
-		} else {
-			arg_id
+		if arg_syntax.named_type() && flat.source_type_syntax(arg_syntax.unqualified()).bare_generic() {
+			preserved_parts << arg_syntax.unqualified()
+			continue
 		}
+		// Qualify the concrete names inside an argument that contains a type
+		// parameter, so `Pair[T, map[Mode]T]` declared in a module keeps that
+		// module's `Mode` and matches `Pair[int, map[mid.Mode]int]` from a caller.
+		// Leave the active type parameters and unknown single-letter placeholders bare.
+		mut leave_params := tc.fn_context.generic_params.clone()
+		for mention in arg_syntax.generic_mentions() {
+			if mention !in leave_params && !tc.is_known_type_text(mention) {
+				leave_params << mention
+			}
+		}
+		preserved_parts << tc.qualify_type_text_impl(arg_id, false, leave_params)
 	}
 	return make_struct_type(flat.source_type_composition(.generic, preserved_parts))
 }
