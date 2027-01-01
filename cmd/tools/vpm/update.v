@@ -185,15 +185,20 @@ fn update_module(mut pp pool.PoolProcessor, idx int, _wid int) &UpdateResult {
 		// previous revision's library. The Git work guard ran before updating.
 		if vcs == .git && !update_committed && old_revision != ''
 			&& head_revision(install_path) != old_revision {
-			os.exec_opt(['git', '-C', install_path, 'reset', '--hard', '--recurse-submodules',
-				old_revision]) or {
+			os.exec_opt(git_cmd(['-C', install_path, 'reset', '--hard', '--recurse-submodules',
+				old_revision])) or {
 				vpm_error('failed to restore `${name}` after its unsuccessful update: ${err.msg()}')
 			}
 		}
 	}
 	for update in commands {
 		vpm_log(@FILE_LINE, @FN, 'update command: ${update}')
-		os.exec_opt([vcs.str(), args.path, install_path, ...update]) or {
+		update_cmd := if vcs == .git {
+			git_cmd([args.path, install_path, ...update])
+		} else {
+			[vcs.str(), args.path, install_path, ...update]
+		}
+		os.exec_opt(update_cmd) or {
 			vpm_error('failed to update module `${name}` in `${install_path}`.',
 				details: err.msg()
 			)
