@@ -2939,6 +2939,31 @@ fn git_commit_all(root string) {
 	assert commit.exit_code == 0, commit.output
 }
 
+fn test_affected_limits_git_changes_to_the_project_subfolder() {
+	root := git_affected_root('subfolder')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	project := os.join_path(root, 'backend')
+	dep := os.join_path(project, 'dep', 'dep.v')
+	outside := os.join_path(root, 'backend_extra.v')
+	os.mkdir_all(os.dir(dep))!
+	os.write_file(os.join_path(project, 'v.mod'), sample_manifest)!
+	os.write_file(dep, 'module dep\npub const value = 1\n')!
+	os.write_file(os.join_path(project, 'main_test.v'), 'module main\nimport dep\nfn test_dep() { assert dep.value > 0 }\n')!
+	os.write_file(outside, 'module main\n')!
+	git_commit_all(root)
+	os.write_file(dep, 'module dep\npub const value = 2\n')!
+	os.rm(outside)!
+	ws := new_workspace(@VEXEROOT, project, false)
+	for args in ['{}', '{"base":"HEAD~0"}'] {
+		answer := call_tool_on(ws, 'v_affected', args)
+		data := json.decode[map[string]json.Any](answer)!
+		assert data['changed']!.as_array().map(it.str()) == ['dep/dep.v'], answer
+		assert data['affected_tests']!.as_array().map(it.str()) == ['main_test.v'], answer
+	}
+}
+
 fn test_affected_keeps_deleted_sources_in_the_seeds() {
 	root := git_affected_root('deleted')
 	defer {
