@@ -937,7 +937,7 @@ fn marker_has_content(t string) bool {
 // nested parse keeps it as literal text: a setext underline cannot form a
 // heading from a lazy continuation line, but the line stays in the paragraph.
 fn escape_setext_underline(s string) string {
-	idx := s.index('=') or { return s }
+	idx := s.index_any('=-')
 	return s[..idx] + '\\' + s[idx..]
 }
 
@@ -1024,7 +1024,7 @@ fn (mut p BlockParser) parse_blockquote(indent int) &Node {
 		if bq_lines.len == 0 || !is_para_text_line(bq_lines[bq_lines.len - 1]) {
 			break
 		}
-		lazy_line := if setext_underline_level(stripped) == 1 {
+		lazy_line := if is_setext_underline(stripped) {
 			escape_setext_underline(stripped)
 		} else {
 			stripped
@@ -1355,7 +1355,7 @@ fn (mut p BlockParser) parse_list_item(base_indent int) (&Node, bool) {
 		if item_lines.len == 0 || !is_para_text_line(item_lines[item_lines.len - 1]) {
 			break
 		}
-		lazy_line := if setext_underline_level(stripped_base) == 1 {
+		lazy_line := if is_setext_underline(stripped_base) {
 			escape_setext_underline(stripped_base)
 		} else {
 			stripped_base
