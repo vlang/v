@@ -1,0 +1,6 @@
+[vlib/v/slow_tests/inout/dump_in_const.vv:2] 2 + 2: 4
+[vlib/v/slow_tests/inout/dump_in_const.vv:3] ['a', 'b']: ['a', 'b']
+[vlib/v/slow_tests/inout/dump_in_const.vv:4] sum: 4
+4
+['a', 'b']
+5
