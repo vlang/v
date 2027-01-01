@@ -1,0 +1,63 @@
+module metal
+
+import compute
+import compute.job
+
+fn test_new_metal_job_backend() {
+	backend := new_metal_job_backend() or { panic(err) }
+	assert backend.name() == 'metal'
+}
+
+fn test_metal_backend_reports_capabilities() {
+	backend := new_metal_job_backend() or { panic(err) }
+	info := backend.info()
+	assert info.backend == 'metal'
+	assert compute.Capability.execute in info.capabilities
+	caps := backend.job_capabilities()
+	assert job.JobCapability.multi_pass in caps
+	assert job.JobCapability.host_feedback in caps
+}
+
+fn test_unsupported_platform_returns_requires_metal() {
+	$if !macos || !arm64 {
+		backend := new_metal_job_backend() or { panic(err) }
+		meta := job.JobMetadata{
+			schema_version: job.job_metadata_schema_version
+			name:           't'
+			buffers:        [
+				job.BufferSpec{
+					name:  'b'
+					size:  4
+					usage: compute.BufferUsage.storage
+				},
+			]
+			passes:         [
+				job.PassDesc{
+					name:     'p'
+					entry:    'e'
+					bindings: []
+					threads:  [u32(1)]
+				},
+			]
+		}
+		if _ := backend.begin_job(meta) {
+			assert false, 'begin_job should fail without Metal'
+		} else {
+			assert err.msg().contains('requires Metal')
+		}
+		if _ := backend.launch_pass(1, 0, [], [u32(1)]) {
+			assert false, 'launch_pass should fail without Metal'
+		} else {
+			assert err.msg().contains('requires Metal')
+		}
+	}
+}
+
+fn test_real_launch_requires_macos_arm64() {
+	$if macos && arm64 {
+		// Real launch tests require Metal hardware and are intentionally
+		// not run in CI on this platform probe.
+		backend := new_metal_job_backend() or { panic(err) }
+		assert backend.name() == 'metal'
+	}
+}
