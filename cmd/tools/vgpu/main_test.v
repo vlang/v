@@ -4234,6 +4234,207 @@ fn main() {
 	}
 }
 
+fn test_metal_appends_to_array_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_field_append_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'append.v')
+		program := os.join_path(dir, 'append')
+		os.write_file(input, "module main
+
+enum State {
+	absent
+	held
+}
+
+struct Lock {
+	name  string
+	state State
+mut:
+	tags []string
+}
+
+struct Locks {
+	dry bool
+mut:
+	held   []Lock
+	names  []string
+	nums   []int
+	small  []u8
+	states []State
+	rows   [][]int
+	flags  []bool
+	count  int
+	wide   []u64
+}
+
+fn note(s string) string {
+	println('note \${s}')
+	return s
+}
+
+fn (locks &Locks) attempt(name string) Lock {
+	return Lock{
+		name:  name
+		state: .held
+	}
+}
+
+fn (mut locks Locks) claim(name string) State {
+	mut taken := locks.attempt(name)
+	if taken.state == .held {
+		if locks.dry {
+			taken.tags << 'dry'
+		} else {
+			taken.tags << note('kept')
+			locks.held << taken
+			locks.names << name
+		}
+	}
+	taken.tags << 'late'
+	return taken.state
+}
+
+fn fill(mut locks Locks, n int) {
+	for i in 0 .. n {
+		locks.nums << i * i
+		if i % 2 == 0 {
+			locks.flags << i > 3
+		}
+	}
+}
+
+fn pick(mut locks Locks, ok bool) int {
+	n := if ok {
+		locks.names << 'arm'
+		locks.names.len
+	} else {
+		locks.count << 2
+	}
+	return n
+}
+
+fn parse(s string) !int {
+	if s == '' {
+		return error('empty')
+	}
+	return s.int()
+}
+
+fn grow(mut locks Locks) string {
+	locks.nums << 77
+	return 'len \${locks.nums.len}'
+}
+
+fn main() {
+	mut locks := Locks{
+		count: 5
+	}
+	println(locks.claim('one') == .held)
+	println(locks.claim('two') == .held)
+	println(locks.held.len)
+	println(locks.names.join(','))
+	for l in locks.held {
+		println('\${l.name} \${l.tags.len} \${l.tags.join('/')}')
+	}
+	saved := locks
+	locks.names << 'three'
+	locks.names << ['four', 'five']
+	locks.names << locks.names
+	locks.names << 'a' + 'b'
+	println('\${saved.names.len} \${locks.names.len}')
+	println(locks.names.join(','))
+	fill(mut locks, 6)
+	println(locks.nums.len)
+	println(locks.nums[5])
+	println(locks.flags.len)
+	println(locks.flags[1])
+	println(locks.flags[2])
+	locks.small << 250
+	locks.small << u8(7)
+	println(locks.small[0] + locks.small[1])
+	locks.states << .held
+	locks.states << State.absent
+	println(locks.states[0] == .held)
+	println(locks.states[1] == .held)
+	locks.rows << [1, 2]
+	locks.rows << locks.nums
+	locks.rows << [[9], [8, 7]]
+	println(locks.rows.len)
+	println(locks.rows[1].len)
+	println(locks.rows[3][1])
+	locks.wide << u64(1) << 40
+	println(locks.wide[0])
+	println(pick(mut locks, true))
+	println(pick(mut locks, false))
+	n := parse('') or {
+		locks.names << err.msg()
+		locks.names.len
+	}
+	println(n)
+	println(locks.names.last())
+	locks.names << grow(mut locks)
+	println(locks.names.last())
+	locks.names << if n > 3 { 'big' } else { 'little' }
+	println(locks.names.last())
+	dry := Locks{
+		dry: true
+	}
+	mut other := dry
+	println(other.claim('three') == .held)
+	println(other.held.len + dry.held.len)
+	for i in 0 .. 1000 {
+		other.names << '\${i}'
+	}
+	println(other.names.len)
+	println(other.names[999])
+	println(dry.names.len)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == 'note kept~true~note kept~true~2~one,two~one 1 kept~two 1 kept~2 11~one,two,three' +
+			',four,five,one,two,three,four,five,ab~6~25~3~false~true~1~true~false~4~6~7~10995' +
+			'11627776~12~20~13~empty~len 7~big~true~0~1000~999~0'
+		for invalid in [
+			'l.names << 1',
+			"l.frozen << 'a'",
+			"q.names << 'a'",
+			"k.names << 'a'",
+			'l.num << 2',
+			"l.text << 'a'",
+			'l.fixed << 2',
+			"l.missing << 'a'",
+			'l.names << l.rows',
+			"l.rows << ['a']",
+			'l.names << f()',
+		] {
+			os.write_file(input, "struct R {
+	frozen []string
+mut:
+	names []string
+	num int
+	text string
+	fixed [3]int
+	rows [][]int
+}
+fn f() !string { return 'x' }
+fn g(k R) {
+	q := R{}
+	mut l := R{}
+	l.num = q.num
+	${invalid}
+}
+fn main() { g(R{}) }
+")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
