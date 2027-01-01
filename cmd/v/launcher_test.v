@@ -107,6 +107,7 @@ fn test_native_backend_aliases_reach_self_and_test_without_targeting_the_helper(
 
 fn test_external_tool_build_args_drop_non_binary_modes() {
 	assert external_tool_build_args('vfmt', ['-cross', '-os', 'windows', '-arch', 'x64']) == []string{}
+	assert external_tool_build_args('vtest', ['-b', 'wasm', '-component', '-wit', 'a.wit']) == []string{}
 	assert external_tool_build_args('vfmt', ['-silent', '-N', '-W', '-check', '-check-syntax']) == [
 		'-silent',
 		'-N',

@@ -1057,11 +1057,11 @@ fn external_tool_args_without_target(args []string) []string {
 			value_follows = false
 			continue
 		}
-		if arg in ['-os', '-arch'] {
+		if arg in ['-os', '-arch', '-wit'] {
 			skip_target_value = true
 			continue
 		}
-		if arg == '-cross' || arg.starts_with('-os=') || arg.starts_with('-arch=') {
+		if arg in ['-cross', '-component'] || arg.starts_with('-os=') || arg.starts_with('-arch=') {
 			continue
 		}
 		result << arg

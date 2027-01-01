@@ -12068,7 +12068,21 @@ fn v_driver_option_requires_value(option string) bool {
 		'-printfn', '-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns',
 		'-subsystem', '-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon',
 		'-line-info', '-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
-		'-max-generic-instances', '-std', '-c-extensions', '-cxx-std']
+		'-max-generic-instances', '-std', '-c-extensions', '-cxx-std', '-wit']
+}
+
+// read_component_wit returns the source of the WIT file of `-component`, which has to be valid
+// and to declare exactly one world.
+fn read_component_wit(path string) !string {
+	source := os.read_file(path) or { return error('cannot read `${path}`: ${err.msg()}') }
+	$if !skip_wasm ? {
+		doc := wit.parse(source) or { return error('${path}:${err.msg()}') }
+		wit.validate(doc) or { return error('${path}:${err.msg()}') }
+		if doc.worlds.len != 1 {
+			return error('${path}: -component needs a WIT file with exactly one world, but this one has ${doc.worlds.len}')
+		}
+	}
+	return source
 }
 
 // format_v_dumped_c_flags keeps value-taking flags on one line with their value, as V 0.5.2
@@ -13082,8 +13096,9 @@ pub fn run(args []string) {
 	mut is_livemain := false
 	mut is_liveshared := false
 	mut hot_fn := ''
-	mut component_flag := false
-	mut wit_file_path := ''
+	mut is_component := false
+	mut wit_file := ''
+	mut wit_source := ''
 	mut subsystem := pref.Subsystem.auto
 	mut icon_path := ''
 	mut is_strict := false
@@ -13289,10 +13304,10 @@ pub fn run(args []string) {
 			backend_explicit = !backend_from_project
 			i++
 		} else if args[i] == '-component' {
-			component_flag = true
+			is_component = true
 			i++
 		} else if args[i] == '-wit' && i + 1 < args.len {
-			wit_file_path = args[i + 1]
+			wit_file = args[i + 1]
 			i += 2
 		} else if args[i] in ['-es', '--es'] && i + 1 < args.len {
 			es_version = jsgen.parse_es_version(args[i + 1]) or {
@@ -14255,6 +14270,31 @@ pub fn run(args []string) {
 		no_cache = true
 	}
 	should_run = should_run && !skip_running
+	if is_component || wit_file != '' {
+		problem := if !is_component {
+			'-wit requires -component'
+		} else if wit_file == '' {
+			'-component requires -wit <file.wit>'
+		} else if backend != 'wasm' {
+			'-component requires -b wasm'
+		} else if should_run || is_test_command || is_v_test_file(input_file, backend, pref.host_target()) {
+			'-component cannot be used with run, crun or test'
+		} else if is_shared {
+			'-component cannot be used with -shared'
+		} else if output_file == '-' {
+			'-component cannot write to standard output'
+		} else {
+			''
+		}
+		if problem != '' {
+			eprintln('error: ${problem}')
+			exit(1)
+		}
+		wit_source = read_component_wit(wit_file) or {
+			eprintln('error: ${err.msg()}')
+			exit(1)
+		}
+	}
 	if c_opt_level != '' {
 		// A first-class -O level and an -O smuggled through -cflags or CFLAGS
 		// cannot both apply: refuse rather than letting the C compiler's
@@ -14950,19 +14990,7 @@ pub fn run(args []string) {
 		eprintln('fastc-phase driver.prefs ${driver_sw.elapsed().microseconds()}us')
 	}
 	prefs.target = target
-	prefs.component = component_flag
-	prefs.wit_file = wit_file_path
-	prefs.wasm_cabi = component_flag || 'wasm_cabi' in user_defines
-	if prefs.component {
-		if prefs.wit_file == '' {
-			eprintln('error: -component requires -wit <file.wit>')
-			exit(1)
-		}
-		if backend != 'wasm' {
-			eprintln('error: -component requires -b wasm')
-			exit(1)
-		}
-	}
+	prefs.wasm_cabi = is_component || 'wasm_cabi' in user_defines
 	prefs.output_cross_c = output_cross_c
 	prefs.thread_stack_size = if thread_stack_size_set {
 		thread_stack_size
@@ -18932,6 +18960,7 @@ pub fn run(args []string) {
 			m.release_codegen_analysis_metadata()
 			mut g := wasmgen.SSAGen.new(m)
 			g.set_wasm_cabi(prefs.wasm_cabi)
+			g.set_start_on_instantiation(is_component) // a component does not export `_start`
 			g.declare_explicit_exports(a.export_fn_names.values())
 			mut main_fn := config.main_fn
 			mut exports := config.exports.clone()
@@ -18952,41 +18981,21 @@ pub fn run(args []string) {
 				eprintln(err.msg())
 				exit(1)
 			}
-			wasm_existed_before := os.exists(output_file)
-			g.write(output_file) or {
-				eprintln('error writing ${output_file}')
-				exit(1)
-			}
-			if prefs.component {
-				// Invoke WIT parser + component wrapper (native flow).
-				wit_src := os.read_file(prefs.wit_file) or {
-					eprintln('error reading wit file ${prefs.wit_file}')
-					exit(1)
-				}
-				doc := wit.parse(wit_src) or {
-					eprintln('error parsing wit file ${prefs.wit_file}: ${err}')
-					exit(1)
-				}
-				core := os.read_file(output_file) or {
-					eprintln('error reading ${output_file}')
-					exit(1)
-				}
-				// Component output path
-				comp_out := output_file.all_before_last('.wasm') + '.component.wasm'
-				// Wrap with WIT-aware canonical lifting (string params lift via
-				// memory + realloc); falls back to plain wrapping.
-				wrapped := wit.wrap_component(core.bytes(), doc, '') or {
-					eprintln('error: ${err}')
-					exit(1)
-				}
-				os.write_file_array(comp_out, wrapped) or {
-					eprintln('error writing ${comp_out}')
-					exit(1)
-				}
-				eprintln('component: wrote ${comp_out}')
-			}
 			for warning in g.warnings_list() {
 				eprintln('wasm: ${warning}')
+			}
+			mut wasm_bytes := g.compile()
+			if is_component {
+				doc := wit.parse(wit_source) or { panic(err) } // read_component_wit checked it
+				wasm_bytes = wit.wrap_component(wasm_bytes, doc, '') or {
+					eprintln('error: ${wit_file}:${err.msg()}')
+					exit(1)
+				}
+			}
+			wasm_existed_before := os.exists(output_file)
+			os.write_file_array(output_file, wasm_bytes) or {
+				eprintln('error writing ${output_file}')
+				exit(1)
 			}
 			b.step('wasm gen')
 			if should_run {
@@ -27970,6 +27979,7 @@ fn skipped_backend_modules(prefs &pref.Preferences) map[string]bool {
 	}
 	if 'skip_wasm' in prefs.user_defines {
 		skipped['v.gen.wasm'] = true
+		skipped['wit'] = true
 	}
 	if 'skip_ssa' in prefs.user_defines {
 		skipped['v.ssa'] = true
