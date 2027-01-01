@@ -82,8 +82,11 @@ as `-b arm64` apply to the test programs it compiles. Architecture-suffixed test
 uses the requested `-arch`, including when it differs from the runner's host architecture.
 
 By default, `v test` uses one parallel worker per CPU and budgets one worker per 2 GiB of
-memory, whichever is lower. On Linux it uses the lower of physical memory and the active
-cgroup memory limit, and the lower of the CPU count and the cgroup CPU quota.
+memory, whichever is lower. The memory budget is read once at startup. On Linux it is the
+lowest of `MemAvailable`, physical memory, and the active cgroup memory limit. On Windows
+it is the lowest of available physical memory and physical memory. macOS and the BSDs keep
+the physical-memory budget. Every host also uses the lower of the CPU count and the cgroup
+CPU quota.
 Set `VJOBS` to a positive value to explicitly choose a different worker count when your test
 workload and machine capacity are known.
 

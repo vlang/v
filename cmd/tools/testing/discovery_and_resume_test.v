@@ -659,6 +659,35 @@ fn test_effective_test_memory_uses_lower_cgroup_limit() {
 	assert effective_test_memory(cgroup_memory_limit, physical_memory) == cgroup_memory_limit
 }
 
+fn test_mem_available_bytes_from_meminfo_reads_linux_available_memory() {
+	contents := 'MemTotal:       32000000 kB\nMemFree:         4000000 kB\nMemAvailable:    8000000 kB\n'
+	available := mem_available_bytes_from_meminfo(contents) or { panic('MemAvailable missing') }
+	assert available == u64(8000000) * 1024
+	zero := mem_available_bytes_from_meminfo('MemAvailable: 0 kB\n') or { panic('MemAvailable zero missing') }
+	assert zero == 0
+	assert mem_available_bytes_from_meminfo('MemTotal: 1000 kB\n') == none
+	assert mem_available_bytes_from_meminfo('MemAvailable: nope kB\n') == none
+}
+
+fn test_capped_test_memory_uses_available_memory_when_it_is_lower() {
+	total := u64(32) * 1024 * 1024 * 1024
+	available := u64(8) * 1024 * 1024 * 1024
+	cgroup := u64(16) * 1024 * 1024 * 1024
+	assert capped_test_memory(total, available) == available
+	assert capped_test_memory(total, total + available) == total
+	assert capped_test_memory(total, none) == total
+	assert capped_test_memory(total, u64(0)) == 0
+	assert capped_test_memory(effective_test_memory(total, cgroup), available) == available
+	assert automatic_test_jobs(18, capped_test_memory(total, available), 0) == 4
+	assert automatic_test_jobs(18, capped_test_memory(total, u64(0)), 0) == 1
+	assert automatic_test_jobs(18, total, 0) == 16
+}
+
+fn test_test_runner_memory_stays_within_physical_memory() ! {
+	budget := test_runner_memory()!
+	assert budget <= u64(runtime.total_memory()!)
+}
+
 fn test_cgroup_v2_cpu_limit_uses_lowest_quota_in_parents() {
 	mount_point := os.join_path(os.vtmp_dir(), 'testing_cgroup_cpu_limit_${os.getpid()}')
 	defer {
