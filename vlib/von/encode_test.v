@@ -32,6 +32,27 @@ struct VonEncodeCfg {
 	renamed string @[von.Von('custom_name')]
 }
 
+fn (c &VonEncodeCfg) clone() VonEncodeCfg {
+	return VonEncodeCfg{
+		name:    c.name.clone()
+		debug:   c.debug
+		count:   c.count
+		whole:   c.whole
+		ratio:   c.ratio
+		color:   c.color
+		inner:   VonEncodeInner{ host: c.inner.host.clone(), port: c.inner.port }
+		hosts:   c.hosts.clone()
+		labels:  c.labels.clone()
+		opt:     c.opt
+		skipped: c.skipped.clone()
+		renamed: c.renamed.clone()
+	}
+}
+
+fn (s &VonEncodeSimple) clone() VonEncodeSimple {
+	return VonEncodeSimple{ label: s.label.clone(), count: s.count }
+}
+
 fn test_encode_produces_deterministic_parseable_text() {
 	cfg := VonEncodeCfg{
 		name:    'my-service'
@@ -49,14 +70,14 @@ fn test_encode_produces_deterministic_parseable_text() {
 		skipped: 'do not write'
 		renamed: 'alias'
 	}
-	text := encode(cfg)
+	text := encode(cfg.clone())
 	assert text.starts_with('VonEncodeCfg {')
 	assert !text.contains('skipped')
 	assert !text.contains('do not write')
 	assert text.contains("custom_name: 'alias'")
 	assert text.contains('opt:') == false
 	assert text.contains("env: 'prod'")
-	assert encode(cfg) == text
+	assert encode(cfg.clone()) == text
 
 	decoded := decode[VonEncodeCfg](text)!
 	assert decoded.name == cfg.name
@@ -77,7 +98,7 @@ fn test_encode_produces_deterministic_parseable_text() {
 
 fn test_encode_custom_root_and_quotes() {
 	struct_cfg := VonEncodeSimple{ label: 'it\'s a "quoted" value' }
-	text := encode(struct_cfg, root: 'Settings')
+	text := encode(struct_cfg.clone(), root: 'Settings')
 	assert text.starts_with('Settings {')
 	decoded := decode[VonEncodeSimple](text, root: 'Settings')!
 	assert decoded.label == struct_cfg.label
@@ -91,8 +112,8 @@ fn test_to_file_writes_valid_von() {
 	}
 	path := os.join_path(dir, 'cfg.von')
 	cfg := VonEncodeSimple{ label: 'written', count: 12 }
-	to_file(path, cfg)!
-	loaded := from_file[VonEncodeSimple](path)!
+	to_file(path.clone(), cfg.clone())!
+	loaded := from_file[VonEncodeSimple](path.clone())!
 	assert loaded.label == 'written'
 	assert loaded.count == 12
 	assert os.read_file(path)! == encode(cfg)

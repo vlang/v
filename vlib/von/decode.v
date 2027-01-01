@@ -13,8 +13,8 @@ pub fn decode[T](text string, opts Options) !T {
 	$if T !is $struct {
 		$compile_error('von.decode: expected struct')
 	}
-	doc, positions := parse_with_positions(text, '')!
-	return decode_document[T](doc, positions, opts, '')
+	doc := parse_document_at(text, '')!
+	return decode_document[T](doc, opts, '')
 }
 
 // from_file reads a VON file and decodes it into T.
@@ -27,11 +27,11 @@ pub fn from_file[T](path string, opts Options) !T {
 			detail: 'cannot read file: ${err.msg()}'
 		}
 	}
-	doc, positions := parse_with_positions(contents, path)!
-	return decode_document[T](doc, positions, opts, path)
+	doc := parse_document_at(contents, path)!
+	return decode_document[T](doc, opts, path)
 }
 
-fn decode_document[T](doc Document, positions map[string]Pos, opts Options, path string) !T {
+fn decode_document[T](doc Document, opts Options, path string) !T {
 	expected_root := if opts.root != '' { opts.root } else { T.name.all_after_last('.') }
 	if doc.root != expected_root {
 		return Error{
@@ -47,7 +47,7 @@ fn decode_document[T](doc Document, positions map[string]Pos, opts Options, path
 	}
 	mut result := $zero(T)
 	decode_struct(mut result, fields, '', DecodeCtx{
-		positions: positions
+		positions: doc.positions
 		strict:    opts.strict
 		path:      path
 	})!
@@ -78,17 +78,16 @@ fn attr_arg(attrs []VAttribute, name string) ?string {
 fn decode_struct[T](mut dst T, fields map[string]Value, prefix string, ctx DecodeCtx) ! {
 	mut used := map[string]bool{}
 	$for field in T.fields {
-		if !has_attr(field.attributes, 'skip') {
+		if has_attr(field.attributes, 'skip') {
+			// A skipped key still belongs to the schema, so strict mode accepts it.
+			used[attr_arg(field.attributes, 'von') or { field.name }] = true
+		} else {
 			key := attr_arg(field.attributes, 'von') or { field.name }
 			full_key := if prefix == '' { key } else { '${prefix}.${key}' }
 			if key in fields {
 				used[key] = true
 				value := fields[key]
-				$if field.typ is $option {
-					decode_optional(mut dst.$(field.name), value, full_key, ctx)!
-				} $else {
-					decode_into(mut dst.$(field.name), value, full_key, ctx)!
-				}
+				decode_into(mut dst.$(field.name), value, full_key, ctx)!
 			} else if has_attr(field.attributes, 'required') {
 				return error_at(ctx.path, position_of(ctx.positions, full_key),
 					'missing required field "${full_key}"')
@@ -110,15 +109,30 @@ fn option_payload[T](val ?T) T {
 	return val or { T{} }
 }
 
-fn decode_optional[T](mut dst ?T, value Value, name string, ctx DecodeCtx) ! {
-	mut inner := option_payload(dst)
-	decode_into(mut inner, value, name, ctx)!
-	dst = inner
+fn none_value[T](val ?T) ?T {
+	_ = val // infers the optional's payload type
+	return none
 }
 
 fn decode_into[T](mut dst T, value Value, name string, ctx DecodeCtx) ! {
 	pos := position_of(ctx.positions, name)
-	$if T is string {
+	$if T is $struct || T is $enum {
+		$for method in T.methods {
+			$if method.name == 'from_von' {
+				dst.$method(value)!
+				return
+			}
+		}
+	}
+	$if T is $option {
+		if value is Null {
+			dst = none_value(dst)
+		} else {
+			mut inner := option_payload(dst)
+			decode_into(mut inner, value, name, ctx)!
+			dst = inner
+		}
+	} $else $if T is string {
 		match value {
 			string { dst = value }
 			else { return type_error(name, 'string', value, pos, ctx.path) }
@@ -156,6 +170,13 @@ fn decode_into[T](mut dst T, value Value, name string, ctx DecodeCtx) ! {
 	} $else $if T is $struct {
 		match value {
 			map[string]Value { decode_struct(mut dst, value, name, ctx)! }
+			[]Field {
+				mut obj := map[string]Value{}
+				for field in value {
+					obj[field.name] = field.value
+				}
+				decode_struct(mut dst, obj, name, ctx)!
+			}
 			else { return type_error(name, 'object', value, pos, ctx.path) }
 		}
 	} $else {
@@ -186,17 +207,22 @@ fn decode_map_value[K, V](current map[K]V, value Value, name string, ctx DecodeC
 		$compile_error('von: map keys must be string')
 	}
 	mut out := map[K]V{}
+	mut entries := map[string]Value{}
 	match value {
-		map[string]Value {
-			for key, item in value {
-				mut elem := V{}
-				decode_into(mut elem, item, '${name}.${key}', ctx)!
-				out[K(key)] = elem
+		map[string]Value { entries = value }
+		[]Field {
+			for field in value {
+				entries[field.name] = field.value
 			}
 		}
 		else {
 			return type_error(name, 'object', value, position_of(ctx.positions, name), ctx.path)
 		}
+	}
+	for key, item in entries {
+		mut elem := V{}
+		decode_into(mut elem, item, '${name}.${key}', ctx)!
+		out[K(key)] = elem
 	}
 	return out
 }
@@ -253,7 +279,9 @@ fn type_error(name string, expected string, value Value, pos Pos, path string) E
 		i64 { 'integer' }
 		u64 { 'unsigned integer' }
 		f64 { 'float' }
+		Null { 'null' }
 		[]Value { 'array' }
+		[]Field { 'object' }
 		map[string]Value { 'object' }
 	}
 	return error_at(path, pos, '${name}: expected ${expected}, got ${actual}')

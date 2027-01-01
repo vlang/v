@@ -7,9 +7,10 @@ compiler's module lookup, so `.von` files can live beside V sources.
 ## Format
 
 ```
+// application config
 App {
-	// line comments are allowed
-	name: 'my-service'
+	// server settings
+	name: 'my-service' // service name
 	port: 8080
 	ratio: 0.75
 	debug: true
@@ -28,10 +29,15 @@ App {
 - Fields are written as `name: value`. Commas between fields are optional and
   a trailing comma is allowed. `//` comments run to the end of the line.
 - Values are quoted strings (`'...'` or `"..."` with `\\`, `\'`, `\"`, `\n`,
-  `\r`, `\t` escapes), bare words (strings), `true`/`false`, signed decimal
-  integers, decimal floats, `[ ... ]` arrays, and `{ ... }` nested objects.
+  `\r`, `\t`, `\u00XX` escapes), triple-quoted raw multiline strings
+  (`'''...'''` or `"""..."""`), bare words (strings), `true`/`false`, `null`,
+  decimal integers, radix integers (`0x`, `0o`, `0b` with `_` separators),
+  V-style backtick char literals (`` `A` ``), decimal floats, `.Variant` enum
+  literals, `[ ... ]` arrays, and `{ ... }` nested objects.
 - `encode` produces deterministic text: struct fields in declaration order,
-  sorted map keys, and tab indentation. `//` comments are not written back.
+  sorted map keys, and tab indentation. Typed `encode[T]` does not write
+  comments; `encode_document` preserves header, leading, and trailing comments
+  captured by `parse`. Comments after the last field of an object are dropped.
 
 ## Typed read and write
 
@@ -39,14 +45,18 @@ App {
 `to_file[T]` write it back. Native field initializers are kept when a key is
 absent. `@[skip]` ignores a field, `@[von.Von('key')]` renames it (or
 `import von { Von }` and `@[Von('key')]`), and `@[required]` rejects a missing
-key. `strict: true` rejects unknown keys.
+key. `strict: true` rejects unknown keys, while still accepting `@[skip]` keys.
 
 Supported field types are `string`, `bool`, signed and unsigned integer widths,
-`f32`, `f64`, integer-backed enums (decoded
-from an integer), `?T` optional values (omitted when `none`), arrays, maps
-with `string` keys, and nested structs. Type mismatches, duplicate keys, and
-integer overflow return `von.Error` carrying the path, line, column, and
-expected type; values are never silently coerced.
+`f32`, `f64`, integer-backed enums, `?T` optional values (omitted when `none`
+as a struct field, written as `null` in arrays and maps), arrays, maps with
+`string` keys, and nested structs. `from_von(value von.Value) !` and
+`to_von() von.Value` methods on a struct or enum override its representation,
+for example to map `.Variant` literals to enum members.
+
+Type mismatches, duplicate keys, and integer overflow return `von.Error`
+carrying the path, line, column, and expected type; values are never silently
+coerced. Encoding a non-finite float panics instead of writing `nan` or `inf`.
 
 ```v
 import os
@@ -89,18 +99,26 @@ fn main() {
 }
 ```
 
-## Untyped documents
+## Documents and comments
 
-`parse` returns a `Document` with an ordered list of `Field`s and recursive
-`Value`s for dynamic inspection or editing; `encode_document` renders it.
+`parse` returns a `Document` with ordered `Field`s, recursive `Value`s,
+`header_comments`, and per-field `leading_comments`/`trailing_comment`.
+`encode_document` renders it back with comments intact; `value(path)` and
+`set(path, value)` read and update dotted paths, creating missing objects.
 
 ```v
 import von
 
 fn main() {
-	doc := von.parse("Settings { timeout: 30 tags: ['a', 'b'] }")!
-	assert doc.root == 'Settings'
-	assert doc.fields.len == 2
-	println(von.encode_document(doc))
+	mut doc := von.parse("// config
+	Settings {
+		// server port
+		port: 8080 // listening
+		db: { host: 'localhost' }
+	}")!
+	assert (doc.value('port') or { von.Value(i64(0)) } as i64) == 8080
+	doc.set('port', von.Value(i64(9090)))!
+	doc.set('db.options.timeout', von.Value(i64(30)))!
+	println(von.encode_document(&doc))
 }
 ```

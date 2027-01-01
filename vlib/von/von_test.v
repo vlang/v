@@ -17,6 +17,19 @@ struct VonTestApp {
 	secret string @[skip]
 }
 
+fn (v &VonTestApp) clone() VonTestApp {
+	return VonTestApp{
+		name:   v.name.clone()
+		port:   v.port
+		debug:  v.debug
+		hosts:  v.hosts.clone()
+		db:     VonTestDb{ host: v.db.host.clone(), port: v.db.port }
+		labels: v.labels.clone()
+		token:  v.token
+		secret: v.secret.clone()
+	}
+}
+
 fn test_round_trip_file() {
 	dir := os.join_path(os.vtmp_dir(), '${@FN}_${os.getpid()}')
 	os.mkdir_all(dir)!
@@ -36,7 +49,7 @@ fn test_round_trip_file() {
 		}
 		secret: 'not written'
 	}
-	von.to_file(path, original)!
+	von.to_file(path.clone(), original.clone())!
 	text := os.read_file(path)!
 	assert text.starts_with('VonTestApp {')
 	assert !text.contains('not written')
@@ -98,7 +111,7 @@ fn test_comments_and_defaults() {
 	assert cfg.db.host == "it's db.local"
 	assert cfg.db.port == 5432
 	assert cfg.token == none
-	encoded := von.encode(cfg)
+	encoded := von.encode(cfg.clone())
 	again := von.decode[VonTestApp](encoded)!
 	assert again.name == cfg.name
 	assert again.port == cfg.port

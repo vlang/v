@@ -53,7 +53,7 @@ fn test_decode_all_types() {
 		skipped: 'ignored'
 		unknown: 'allowed'
 	}"
-	cfg := decode[VonAllTypes](source)!
+	cfg := decode[VonAllTypes](source.clone())!
 	assert cfg.name == 'app'
 	assert cfg.flag
 	assert cfg.small == -12
@@ -79,7 +79,7 @@ fn test_decode_strict_rejects_unknown_keys() {
 		label: 'ok'
 		extra: 1
 	}"
-	decode[VonInner](source, strict: true) or {
+	decode[VonInner](source.clone(), strict: true) or {
 		e := err as Error
 		assert e.detail.contains('extra')
 		return
@@ -131,14 +131,14 @@ fn test_decode_type_and_range_errors() {
 	]
 	for source in cases {
 		mut failed := false
-		decode[VonAllTypes](source) or {
+		decode[VonAllTypes](source.clone()) or {
 			assert err is Error
 			assert err.line >= 1
 			assert err.column >= 1
 			failed = true
 		}
 		if source.starts_with('VonInner') {
-			decode[VonInner](source) or {
+			decode[VonInner](source.clone()) or {
 				assert err is Error
 				failed = true
 			}
@@ -161,6 +161,16 @@ fn test_decode_option_error_position() {
 	assert false
 }
 
+fn test_decode_strict_allows_skipped_keys() {
+	source := "VonAllTypes {
+		name: 'app'
+		skipped: 'present'
+	}"
+	cfg := decode[VonAllTypes](source.clone(), strict: true)!
+	assert cfg.name == 'app'
+	assert cfg.skipped == ''
+}
+
 fn test_decode_strict_propagates_to_nested_structs() {
 	source := "VonAllTypes {
 		inner: {
@@ -168,13 +178,13 @@ fn test_decode_strict_propagates_to_nested_structs() {
 			extra: 1
 		}
 	}"
-	decode[VonAllTypes](source, strict: true) or {
+	decode[VonAllTypes](source.clone(), strict: true) or {
 		e := err as Error
 		assert e.detail.contains('inner.extra')
 		return
 	}
 	assert false
-	cfg := decode[VonAllTypes](source)!
+	cfg := decode[VonAllTypes](source.clone())!
 	assert cfg.inner.label == 'ok'
 	assert cfg.inner.count == 7
 }
@@ -203,8 +213,8 @@ fn test_from_file_reads_and_reports_path() {
 		os.rmdir_all(dir) or {}
 	}
 	path := os.join_path(dir, 'inner.von')
-	os.write_file(path, "VonInner { label: 'from disk' count: 9 }")!
-	cfg := from_file[VonInner](path)!
+	os.write_file(path.clone(), "VonInner { label: 'from disk' count: 9 }")!
+	cfg := from_file[VonInner](path.clone())!
 	assert cfg.label == 'from disk'
 	assert cfg.count == 9
 

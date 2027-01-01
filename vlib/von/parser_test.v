@@ -34,9 +34,12 @@ fn test_parse_all_value_kinds() {
 	hosts := doc.fields[9].value as []Value
 	assert hosts.len == 2
 	assert (hosts[0] as string) == 'localhost'
-	db := doc.fields[10].value as map[string]Value
-	assert (db['quoted key'] or { Value('') } as string) == 'v'
-	assert (db['port'] or { Value('') } as i64) == 5432
+	db := doc.fields[10].value as []Field
+	assert db.len == 2
+	assert db[0].name == 'quoted key'
+	assert (db[0].value as string) == 'v'
+	assert db[1].name == 'port'
+	assert (db[1].value as i64) == 5432
 }
 
 fn test_parse_escapes_and_utf8() {
@@ -53,12 +56,24 @@ fn test_parse_escapes_and_utf8() {
 	assert (doc.fields[2].value as string) == 'both \' and " quotes'
 	assert (doc.fields[3].value as string) == 'café 🎼'
 	assert (doc.fields[4].value as string) == 'slash\\here'
-	roundtrip := parse(encode_document(doc))!
+	roundtrip := parse(encode_document(&doc))!
 	assert (roundtrip.fields[0].value as string) == (doc.fields[0].value as string)
 	assert (roundtrip.fields[1].value as string) == (doc.fields[1].value as string)
 	assert (roundtrip.fields[2].value as string) == (doc.fields[2].value as string)
 	assert (roundtrip.fields[3].value as string) == (doc.fields[3].value as string)
 	assert (roundtrip.fields[4].value as string) == (doc.fields[4].value as string)
+}
+
+fn test_parse_control_character_escapes() {
+	source := "App { a: 'nul\\u0000 esc\\u001b del\\u007f' }"
+	doc := parse(source)!
+	value := doc.fields[0].value as string
+	assert value == 'nul\x00 esc\x1b del\x7f'
+	encoded := encode_document(&doc)
+	assert encoded.contains('\\u0000')
+	assert encoded.contains('\\u001b')
+	assert encoded.contains('\\u007f')
+	assert (parse(encoded)!.fields[0].value as string) == value
 }
 
 fn test_parse_optional_commas() {
@@ -77,6 +92,9 @@ fn test_parse_errors_report_line_and_column() {
 		'App { a: [1, 2 }',
 		'App { a: { x: 1 }',
 		'App { a: @ }',
+		"App { a: '\\u12' }",
+		"App { a: '\\u00zz' }",
+		"App { a: '\\u0100' }",
 		'App { a: 99999999999999999999999 }',
 		'App { a: 1e }',
 		'App { a: 1 } trailing',
@@ -85,7 +103,7 @@ fn test_parse_errors_report_line_and_column() {
 	]
 	for source in cases {
 		mut failed := false
-		parse(source) or {
+		parse(source.clone()) or {
 			assert err is Error
 			assert err.line >= 1
 			assert err.column >= 1
@@ -118,12 +136,40 @@ fn test_parse_depth_limit() {
 		source += ' }'
 	}
 	source += ' }'
-	parse(source) or {
+	parse(source.clone()) or {
 		e := err as Error
 		assert e.detail.contains('nesting depth')
 		return
 	}
 	assert false
+}
+
+fn test_comments_preserved_on_round_trip() {
+	source := "// header comment
+	// second header
+	App {
+		// leading for name
+		name: 'demo' // trailing for name
+		db: {
+			// nested comment
+			port: 5432 // nested trailing
+		}
+		port: 8080
+	}"
+	doc1 := parse(source)!
+	assert doc1.header_comments == [' header comment', ' second header']
+	assert doc1.fields[0].leading_comments == [' leading for name']
+	assert doc1.fields[0].trailing_comment == ' trailing for name'
+	text := encode_document(&doc1)
+	doc2 := parse(text)!
+	assert doc2.header_comments == doc1.header_comments
+	assert doc2.fields[0].leading_comments == doc1.fields[0].leading_comments
+	assert doc2.fields[0].trailing_comment == doc1.fields[0].trailing_comment
+	nested1 := doc1.fields[1].value as []Field
+	nested2 := doc2.fields[1].value as []Field
+	assert nested1[0].leading_comments == nested2[0].leading_comments
+	assert nested1[0].trailing_comment == nested2[0].trailing_comment
+	assert encode_document(&doc2) == text
 }
 
 fn test_encode_document_is_deterministic() {
@@ -151,8 +197,8 @@ fn test_encode_document_is_deterministic() {
 	map: { a: 1, b: 2 }
 	items: ['x', 'y']
 }"
-	assert encode_document(doc) == expected
-	assert encode_document(doc) == encode_document(doc)
+	assert encode_document(&doc) == expected
+	assert encode_document(&doc) == encode_document(&doc)
 }
 
 fn test_encode_document_multiline_containers() {
@@ -164,7 +210,7 @@ fn test_encode_document_multiline_containers() {
 		root:   'App'
 		fields: [Field{ name: 'items', value: Value(items), line: 1, column: 1 }]
 	}
-	text := encode_document(doc)
+	text := encode_document(&doc)
 	assert text.contains('[\n')
 	assert text.contains("\t\t'long-item-number-0',")
 	assert parse(text)!.fields.len == 1

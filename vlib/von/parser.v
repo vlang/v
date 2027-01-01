@@ -7,15 +7,18 @@ enum TokenKind {
 	ident
 	str
 	boolean
+	null
 	integer
 	uinteger
 	number
+	enum_lit
 	colon
 	comma
 	lcbr
 	rcbr
 	labr
 	rabr
+	comment
 	eof
 }
 
@@ -66,16 +69,30 @@ fn (mut s Scanner) scan_all() ![]Token {
 			s.advance()
 			continue
 		}
+		start_line, start_col := s.line, s.column
 		if c == `/` && s.pos + 1 < s.text.len && s.text[s.pos + 1] == `/` {
+			s.advance()
+			s.advance()
+			start := s.pos
 			for s.pos < s.text.len && s.text[s.pos] != `\n` {
 				s.advance()
 			}
+			tokens << Token{.comment, s.text[start..s.pos], 0, 0, 0, start_line, start_col}
 			continue
 		}
-		start_line, start_col := s.line, s.column
 		if c == `'` || c == `"` {
-			val := s.scan_string()!
-			tokens << Token{.str, val, 0, 0, 0, start_line, start_col}
+			if s.pos + 2 < s.text.len && s.text[s.pos + 1] == c && s.text[s.pos + 2] == c {
+				val := s.scan_multiline_string()!
+				tokens << Token{.str, val, 0, 0, 0, start_line, start_col}
+			} else {
+				val := s.scan_string()!
+				tokens << Token{.str, val, 0, 0, 0, start_line, start_col}
+			}
+			continue
+		}
+		if c == u8(96) { // ASCII backtick
+			val := s.scan_char_literal()!
+			tokens << Token{.integer, '`${val.ascii_str()}`', i64(val), 0, 0, start_line, start_col}
 			continue
 		}
 		if (c >= `0` && c <= `9`)
@@ -86,11 +103,19 @@ fn (mut s Scanner) scan_all() ![]Token {
 			tokens << tok
 			continue
 		}
+		if c == `.` && s.pos + 1 < s.text.len
+			&& (s.text[s.pos + 1].is_letter() || s.text[s.pos + 1] == `_`) {
+			val := s.scan_ident()
+			tokens << Token{.enum_lit, val, 0, 0, 0, start_line, start_col}
+			continue
+		}
 		if c.is_letter() || c == `_` {
 			val := s.scan_ident()
 			mut kind := TokenKind(.ident)
 			if val == 'true' || val == 'false' {
 				kind = .boolean
+			} else if val == 'null' {
+				kind = .null
 			}
 			tokens << Token{kind, val, 0, 0, 0, start_line, start_col}
 			continue
@@ -144,6 +169,26 @@ fn (mut s Scanner) scan_string() !string {
 				`n` { out.write_u8(`\n`) }
 				`r` { out.write_u8(`\r`) }
 				`t` { out.write_u8(`\t`) }
+				`u` {
+					if s.pos + 4 >= s.text.len {
+						return s.err('incomplete \\u escape sequence')
+					}
+					hex := s.text[s.pos + 1..s.pos + 5]
+					for h in hex.bytes() {
+						if !((h >= `0` && h <= `9`) || (h >= `a` && h <= `f`)
+							|| (h >= `A` && h <= `F`)) {
+							return s.err('invalid \\u escape sequence "\\u${hex}"')
+						}
+					}
+					cp := strconv.parse_uint(hex, 16, 16) or {
+						return s.err('invalid \\u escape sequence "\\u${hex}"')
+					}
+					if cp > 255 {
+						return s.err('\\u escape must be <= 0x00ff, got "\\u${hex}"')
+					}
+					out.write_u8(u8(cp))
+					s.pos += 4
+				}
 				else { return s.err('unknown escape sequence "\\${esc.ascii_str()}"') }
 			}
 			s.advance()
@@ -156,6 +201,39 @@ fn (mut s Scanner) scan_string() !string {
 		s.advance()
 	}
 	return s.err('unterminated string')
+}
+
+fn (mut s Scanner) scan_multiline_string() !string {
+	delim := s.text[s.pos]
+	s.advance()
+	s.advance()
+	s.advance()
+	start := s.pos
+	for s.pos + 2 < s.text.len {
+		if s.text[s.pos] == delim && s.text[s.pos + 1] == delim && s.text[s.pos + 2] == delim {
+			val := s.text[start..s.pos]
+			s.advance()
+			s.advance()
+			s.advance()
+			return val
+		}
+		s.advance()
+	}
+	return s.err('unterminated multiline string')
+}
+
+fn (mut s Scanner) scan_char_literal() !u8 {
+	s.advance()
+	if s.pos >= s.text.len {
+		return s.err('unterminated char literal')
+	}
+	ch := s.text[s.pos]
+	s.advance()
+	if s.pos >= s.text.len || s.text[s.pos] != u8(96) {
+		return s.err('unterminated char literal')
+	}
+	s.advance()
+	return ch
 }
 
 fn (mut s Scanner) scan_ident() string {
@@ -174,8 +252,30 @@ fn (mut s Scanner) scan_ident() string {
 
 fn (mut s Scanner) scan_number() !Token {
 	start := s.pos
+	mut negative := false
 	if s.text[s.pos] == `-` {
+		negative = true
 		s.advance()
+	}
+	if s.text[s.pos] == `0` && s.pos + 1 < s.text.len
+		&& s.text[s.pos + 1] in [`x`, `X`, `o`, `O`, `b`, `B`] {
+		if negative {
+			return s.err('radix literals cannot be negative')
+		}
+		s.advance()
+		s.advance()
+		digits_start := s.pos
+		for s.pos < s.text.len && (s.text[s.pos].is_hex_digit() || s.text[s.pos] == `_`) {
+			s.advance()
+		}
+		if s.pos == digits_start {
+			return s.err('invalid radix literal')
+		}
+		val := s.text[start..s.pos]
+		u := strconv.parse_uint(val.replace('_', ''), 0, 64) or {
+			return s.err('invalid integer "${val}"')
+		}
+		return Token{.uinteger, val, 0, u, 0, 0, 0}
 	}
 	for s.pos < s.text.len && s.text[s.pos].is_digit() {
 		s.advance()
@@ -207,10 +307,10 @@ fn (mut s Scanner) scan_number() !Token {
 		f := strconv.atof64(val) or { return s.err('invalid float "${val}"') }
 		return Token{.number, val, 0, 0, f, 0, 0}
 	}
-	if n := strconv.atoi64(val) {
+	if n := strconv.atoi64(val.clone()) {
 		return Token{.integer, val, n, 0, 0, 0, 0}
 	}
-	if u := strconv.parse_uint(val, 10, 64) {
+	if u := strconv.parse_uint(val.clone(), 10, 64) {
 		return Token{.uinteger, val, 0, u, 0, 0, 0}
 	}
 	return s.err('invalid integer "${val}"')
@@ -224,10 +324,10 @@ pub:
 
 struct Parser {
 mut:
-	path      string
 	tokens    []Token
 	pos       int
-	positions map[string]Pos
+	last_line int
+	doc       Document
 }
 
 fn (mut p Parser) peek() Token {
@@ -239,12 +339,14 @@ fn (mut p Parser) next() Token {
 	if p.pos + 1 < p.tokens.len {
 		p.pos++
 	}
+	if tok.kind != .comment {
+		p.last_line = tok.line
+	}
 	return tok
 }
 
-fn (p &Parser) err_at(tok Token, detail string) Error {
+fn err_at(tok Token, detail string) Error {
 	return Error{
-		path:   p.path
 		line:   tok.line
 		column: tok.column
 		detail: detail
@@ -253,47 +355,64 @@ fn (p &Parser) err_at(tok Token, detail string) Error {
 
 // parse parses VON text into a Document.
 pub fn parse(text string) !Document {
-	doc, _ := parse_with_positions(text, '')!
-	return doc
+	return parse_document_at(text, '')
 }
 
-fn parse_with_positions(text string, path string) !(Document, map[string]Pos) {
+fn parse_document_at(text string, path string) !Document {
 	mut scanner := Scanner{ text: text }
-	tokens := scanner.scan_all()!
-	mut p := Parser{
-		path:      path
-		tokens:    tokens
-		positions: map[string]Pos{}
+	tokens := scanner.scan_all() or {
+		mut e := err as Error
+		e.path = path.clone()
+		return e
 	}
-	doc := p.parse_document()!
-	return doc, p.positions
+	mut p := Parser{ tokens: tokens }
+	return parse_document(mut p) or {
+		mut e := err as Error
+		e.path = path.clone()
+		return e
+	}
 }
 
-fn (mut p Parser) parse_document() !Document {
+fn parse_document(mut p Parser) !Document {
+	for p.peek().kind == .comment {
+		p.doc.header_comments << p.next().val
+	}
 	root := p.peek()
 	if root.kind != .ident || !is_plain_ident(root.val) {
-		return p.err_at(root, 'expected root identifier')
+		return err_at(root, 'expected root identifier')
 	}
 	p.next()
 	open := p.next()
 	if open.kind != .lcbr {
-		return p.err_at(open, 'expected "{" after root "${root.val}"')
+		return err_at(open, 'expected "{" after root "${root.val}"')
 	}
 	fields := p.parse_fields('', 1)!
+	for p.peek().kind == .comment {
+		p.next()
+	}
 	if p.peek().kind != .eof {
-		return p.err_at(p.peek(), 'unexpected token "${p.peek().val}" after document')
+		return err_at(p.peek(), 'unexpected token "${p.peek().val}" after document')
 	}
-	return Document{
-		root:   root.val
-		fields: fields
-	}
+	p.doc.root = root.val
+	p.doc.fields = fields
+	return p.doc
 }
 
 fn (mut p Parser) parse_fields(prefix string, depth int) ![]Field {
 	mut fields := []Field{}
 	mut seen := map[string]bool{}
+	mut leading := []string{}
 	for {
 		tok := p.peek()
+		if tok.kind == .comment {
+			p.next()
+			if tok.line == p.last_line && fields.len > 0 {
+				fields[fields.len - 1].trailing_comment = tok.val
+			} else {
+				leading << tok.val
+			}
+			continue
+		}
 		if tok.kind == .comma {
 			p.next()
 			continue
@@ -303,62 +422,68 @@ fn (mut p Parser) parse_fields(prefix string, depth int) ![]Field {
 			return fields
 		}
 		if tok.kind == .eof {
-			return p.err_at(tok, 'unterminated object')
+			return err_at(tok, 'unterminated object')
 		}
 		if tok.kind !in [.ident, .str] {
-			return p.err_at(tok, 'expected field name')
+			return err_at(tok, 'expected field name')
 		}
 		key_tok := p.next()
 		colon := p.next()
 		if colon.kind != .colon {
-			return p.err_at(colon, 'expected ":" after field "${key_tok.val}"')
+			return err_at(colon, 'expected ":" after field "${key_tok.val}"')
 		}
 		if key_tok.val == '' {
-			return p.err_at(key_tok, 'empty field name')
+			return err_at(key_tok, 'empty field name')
 		}
 		if key_tok.val in seen {
-			return p.err_at(key_tok, 'duplicate field "${key_tok.val}"')
+			return err_at(key_tok, 'duplicate field "${key_tok.val}"')
 		}
 		seen[key_tok.val] = true
 		field_path := if prefix == '' { key_tok.val } else { '${prefix}.${key_tok.val}' }
 		val := p.parse_value(field_path, depth)!
 		fields << Field{
-			name:   key_tok.val
-			value:  val
-			line:   key_tok.line
-			column: key_tok.column
+			name:             key_tok.val
+			value:            val
+			line:             key_tok.line
+			column:           key_tok.column
+			leading_comments: leading.clone()
 		}
+		leading = []string{}
 		after := p.peek()
-		if after.kind == .comma || after.kind == .rcbr {
+		if after.kind == .comma || after.kind == .rcbr || after.kind == .comment {
 			continue
 		}
 		if after.kind == .eof {
-			return p.err_at(after, 'unterminated object')
+			return err_at(after, 'unterminated object')
 		}
 		if after.kind !in [.ident, .str] {
-			return p.err_at(after, 'expected "," or "}" after field "${key_tok.val}"')
+			return err_at(after, 'expected "," or "}" after field "${key_tok.val}"')
 		}
 	}
 }
 
 fn (mut p Parser) parse_value(path string, depth int) !Value {
 	if depth > max_depth {
-		return p.err_at(p.peek(), 'exceeded maximum nesting depth ${max_depth}')
+		return err_at(p.peek(), 'exceeded maximum nesting depth ${max_depth}')
 	}
 	tok := p.peek()
-	p.positions[path] = Pos{tok.line, tok.column}
+	p.doc.positions[path] = Pos{tok.line, tok.column}
 	match tok.kind {
 		.str {
 			p.next()
 			return Value(tok.val)
 		}
-		.ident {
+		.ident, .enum_lit {
 			p.next()
 			return Value(tok.val)
 		}
 		.boolean {
 			p.next()
 			return Value(tok.val == 'true')
+		}
+		.null {
+			p.next()
+			return Value(null)
 		}
 		.integer {
 			p.next()
@@ -378,15 +503,10 @@ fn (mut p Parser) parse_value(path string, depth int) !Value {
 		}
 		.lcbr {
 			p.next()
-			fields := p.parse_fields(path, depth + 1)!
-			mut obj := map[string]Value{}
-			for f in fields {
-				obj[f.name] = f.value
-			}
-			return Value(obj)
+			return Value(p.parse_fields(path, depth + 1)!)
 		}
 		else {
-			return p.err_at(tok, 'expected a value')
+			return err_at(tok, 'expected a value')
 		}
 	}
 }
@@ -404,7 +524,7 @@ fn (mut p Parser) parse_array(path string, depth int) !Value {
 			return Value(items)
 		}
 		if tok.kind == .eof {
-			return p.err_at(tok, 'unterminated array')
+			return err_at(tok, 'unterminated array')
 		}
 		elem_path := '${path}[${items.len}]'
 		items << p.parse_value(elem_path, depth)!
@@ -413,8 +533,8 @@ fn (mut p Parser) parse_array(path string, depth int) !Value {
 			continue
 		}
 		if after.kind == .eof {
-			return p.err_at(after, 'unterminated array')
+			return err_at(after, 'unterminated array')
 		}
-		return p.err_at(after, 'expected "," or "]" in array')
+		return err_at(after, 'expected "," or "]" in array')
 	}
 }

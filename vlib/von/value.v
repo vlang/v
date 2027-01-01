@@ -4,9 +4,11 @@ import strings
 
 pub const max_depth = 256
 
+const hex_digits = '0123456789abcdef'
+
 // Error describes a VON parse or decode failure with its source location.
 pub struct Error {
-pub:
+pub mut:
 	path   string
 	line   int
 	column int
@@ -43,45 +45,91 @@ pub:
 	name string
 }
 
+// Null is the representation of a missing optional value (`null` in VON).
+pub struct Null {}
+
+// null is the singleton Null value.
+pub const null = Null{}
+
 @[markused]
-pub type Value = []Value
+pub type Value = []Field
+	| []Value
 	| bool
 	| f64
 	| i64
 	| map[string]Value
+	| Null
 	| string
 	| u64
 
 // Field is one named entry in a VON document or object.
 pub struct Field {
-pub:
+pub mut:
 	name   string
 	value  Value
 	line   int
 	column int
+	// leading_comments are `//` lines appearing before the field.
+	leading_comments []string
+	// trailing_comment is a `//` comment on the same line as the field's value.
+	trailing_comment string
 }
 
 // Document holds the root keyword and ordered fields of a parsed VON file.
 pub struct Document {
-pub:
+pub mut:
 	root   string
 	fields []Field
+	// header_comments are `//` lines before the root keyword.
+	header_comments []string
+mut:
+	// positions maps dotted setting paths to value token positions.
+	positions map[string]Pos
 }
 
-// encode_document renders a document to deterministic VON text.
-pub fn encode_document(doc Document) string {
+// encode_document renders a document to VON text, preserving field comments.
+pub fn encode_document(doc &Document) string {
 	mut b := strings.new_builder(256)
-	b.write_string(doc.root)
-	b.write_string(' {\n')
-	for field in doc.fields {
-		b.write_string('\t')
-		b.write_string(encode_key(field.name))
-		b.write_string(': ')
-		encode_value(mut b, field.value, 1)
+	for comment in doc.header_comments {
+		b.write_string('//')
+		b.write_string(comment)
 		b.write_string('\n')
 	}
+	b.write_string(doc.root)
+	b.write_string(' {\n')
+	write_fields(mut b, doc.fields, 1)
 	b.write_string('}')
 	return b.str()
+}
+
+fn write_indent(mut b strings.Builder, depth int) {
+	for _ in 0 .. depth {
+		b.write_u8(`\t`)
+	}
+}
+
+fn write_comment_lines(mut b strings.Builder, comments []string, depth int) {
+	for comment in comments {
+		write_indent(mut b, depth)
+		b.write_string('//')
+		b.write_string(comment)
+		b.write_string('\n')
+	}
+}
+
+fn write_fields(mut b strings.Builder, fields []Field, depth int) {
+	for field in fields {
+		write_comment_lines(mut b, field.leading_comments, depth)
+		write_indent(mut b, depth)
+		b.write_string(encode_key(field.name))
+		b.write_string(': ')
+		encode_value(mut b, field.value, depth)
+		if field.trailing_comment != '' {
+			b.write_string(' //')
+			b.write_string(field.trailing_comment)
+		}
+		b.write_string('\n')
+	}
 }
 
 fn is_plain_ident(name string) bool {
@@ -95,6 +143,10 @@ fn is_plain_ident(name string) bool {
 		}
 	}
 	return true
+}
+
+fn is_enum_literal(s string) bool {
+	return s.len >= 2 && s[0] == `.` && is_plain_ident(s[1..])
 }
 
 fn encode_key(name string) string {
@@ -118,10 +170,14 @@ fn quote_von(input string) string {
 			`\r` { out.write_string('\\r') }
 			`\t` { out.write_string('\\t') }
 			else {
-				if chr == delim {
-					out.write_u8(`\\`)
+				if chr < 0x20 || chr == 0x7f {
+					out.write_string('\\u00${hex_digits[chr >> 4].ascii_str()}${hex_digits[chr & 0xf].ascii_str()}')
+				} else {
+					if chr == delim {
+						out.write_u8(`\\`)
+					}
+					out.write_u8(chr)
 				}
-				out.write_u8(chr)
 			}
 		}
 	}
@@ -137,6 +193,15 @@ fn format_float(value f64) string {
 	return s
 }
 
+fn has_comments(fields []Field) bool {
+	for field in fields {
+		if field.leading_comments.len > 0 || field.trailing_comment != '' {
+			return true
+		}
+	}
+	return false
+}
+
 fn render_value_inline(value Value) string {
 	mut b := strings.new_builder(64)
 	write_value_inline(mut b, value)
@@ -146,7 +211,11 @@ fn render_value_inline(value Value) string {
 fn write_value_inline(mut b strings.Builder, value Value) {
 	match value {
 		string {
-			b.write_string(quote_von(value))
+			if is_enum_literal(value) {
+				b.write_string(value)
+			} else {
+				b.write_string(quote_von(value))
+			}
 		}
 		bool {
 			b.write_string(if value { 'true' } else { 'false' })
@@ -159,6 +228,9 @@ fn write_value_inline(mut b strings.Builder, value Value) {
 		}
 		f64 {
 			b.write_string(format_float(value))
+		}
+		Null {
+			b.write_string('null')
 		}
 		[]Value {
 			b.write_u8(`[`)
@@ -176,9 +248,22 @@ fn write_value_inline(mut b strings.Builder, value Value) {
 				if i > 0 {
 					b.write_string(', ')
 				}
+				item := value[key] or { Value('') }
 				b.write_string(encode_key(key))
 				b.write_string(': ')
-				write_value_inline(mut b, value[key] or { Value('') })
+				write_value_inline(mut b, item)
+			}
+			b.write_string(' }')
+		}
+		[]Field {
+			b.write_string('{ ')
+			for i, field in value {
+				if i > 0 {
+					b.write_string(', ')
+				}
+				b.write_string(encode_key(field.name))
+				b.write_string(': ')
+				write_value_inline(mut b, field.value)
 			}
 			b.write_string(' }')
 		}
@@ -187,6 +272,19 @@ fn write_value_inline(mut b strings.Builder, value Value) {
 
 fn encode_value(mut b strings.Builder, value Value, depth int) {
 	match value {
+		[]Field {
+			if !has_comments(value) {
+				inline := render_value_inline(value)
+				if inline.len <= 60 {
+					b.write_string(inline)
+					return
+				}
+			}
+			b.write_string('{\n')
+			write_fields(mut b, value, depth + 1)
+			write_indent(mut b, depth)
+			b.write_u8(`}`)
+		}
 		[]Value {
 			inline := render_value_inline(value)
 			if inline.len <= 60 {
@@ -210,10 +308,11 @@ fn encode_value(mut b strings.Builder, value Value, depth int) {
 			}
 			b.write_string('{\n')
 			for key in value.keys().sorted() {
+				item := value[key] or { Value('') }
 				write_indent(mut b, depth + 1)
 				b.write_string(encode_key(key))
 				b.write_string(': ')
-				encode_value(mut b, value[key] or { Value('') }, depth + 1)
+				encode_value(mut b, item, depth + 1)
 				b.write_string(',\n')
 			}
 			write_indent(mut b, depth)
@@ -222,11 +321,5 @@ fn encode_value(mut b strings.Builder, value Value, depth int) {
 		else {
 			write_value_inline(mut b, value)
 		}
-	}
-}
-
-fn write_indent(mut b strings.Builder, depth int) {
-	for _ in 0 .. depth {
-		b.write_u8(`\t`)
 	}
 }

@@ -1,5 +1,6 @@
 module von
 
+import math
 import os
 
 // encode serializes val to VON text.
@@ -8,7 +9,7 @@ pub fn encode[T](val T, opts Options) string {
 		$compile_error('von.encode: expected struct')
 	}
 	root := if opts.root != '' { opts.root } else { T.name.all_after_last('.') }
-	return encode_document(Document{
+	return encode_document(&Document{
 		root:   root
 		fields: struct_fields(val)
 	})
@@ -54,7 +55,19 @@ fn struct_map[T](val T) map[string]Value {
 }
 
 fn to_value[T](val T) Value {
-	$if T is string {
+	$if T is $struct || T is $enum {
+		$for method in T.methods {
+			$if method.name == 'to_von' {
+				return val.$method()
+			}
+		}
+	}
+	$if T is $option {
+		if val == none {
+			return Value(null)
+		}
+		return to_value(option_payload(val))
+	} $else $if T is string {
 		return Value(string(val))
 	} $else $if T is bool {
 		return Value(bool(val))
@@ -63,7 +76,11 @@ fn to_value[T](val T) Value {
 	} $else $if T is int || T is i8 || T is i16 || T is i32 || T is i64 || T is u8 || T is u16 || T is u32 || T is uint {
 		return Value(i64(val))
 	} $else $if T is f32 || T is f64 {
-		return Value(f64(val))
+		f := f64(val)
+		if !math.is_finite(f) {
+			panic('von: cannot encode non-finite float ${f}')
+		}
+		return Value(f)
 	} $else $if T is $enum {
 		return Value(i64(int(val)))
 	} $else $if T is $array {
