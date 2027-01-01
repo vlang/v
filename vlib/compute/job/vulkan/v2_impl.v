@@ -36,6 +36,7 @@ $if vulkan ? {
 		id := b.next_texture
 		b.next_texture++
 		b.textures[id] = tex
+		b.texture_names[spec.name] = id
 		return id
 	}
 
@@ -43,6 +44,12 @@ $if vulkan ? {
 	pub fn (mut b VulkanJobBackend) destroy_texture(id int) ! {
 		mut tex := b.textures[id] or { return error('compute.job.vulkan: unknown texture id ${id}') }
 		tex.release()!
+		for name, tid in b.texture_names {
+			if tid == id {
+				b.texture_names.delete(name)
+				break
+			}
+		}
 		b.textures.delete(id)
 	}
 
@@ -68,6 +75,7 @@ $if vulkan ? {
 		id := b.next_sampler
 		b.next_sampler++
 		b.samplers[id] = sampler
+		b.sampler_names[spec.name] = id
 		return id
 	}
 
@@ -77,6 +85,12 @@ $if vulkan ? {
 			return error('compute.job.vulkan: unknown sampler id ${id}')
 		}
 		sampler.release()!
+		for name, sid in b.sampler_names {
+			if sid == id {
+				b.sampler_names.delete(name)
+				break
+			}
+		}
 		b.samplers.delete(id)
 	}
 }

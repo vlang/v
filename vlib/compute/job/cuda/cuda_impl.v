@@ -18,6 +18,7 @@ $if cuda ? {
 		fences       map[string]bool
 		ring_offsets map[string]int
 		staged       job.StagedResourceStore
+		jobs_v2      map[int]job.JobMetadataV2
 	}
 
 	// new_cuda_job_backend returns an empty CUDA job backend. No device
@@ -33,6 +34,7 @@ $if cuda ? {
 			fences:       map[string]bool{}
 			ring_offsets: map[string]int{}
 			staged:       job.new_staged_resource_store()
+			jobs_v2:      map[int]job.JobMetadataV2{}
 		}
 	}
 
@@ -127,6 +129,42 @@ $if cuda ? {
 			return error('job: unknown job id ${job_id}')
 		}
 		b.jobs.delete(job_id)
+		b.jobs_v2.delete(job_id)
+	}
+
+	fn (b &CudaJobBackend) v2_pass_resources(job_id int, pass_index int) !([][]u8, []u32) {
+		mut tex_data := [][]u8{}
+		mut sampler_meta := []u32{}
+		v2 := b.jobs_v2[job_id] or { return tex_data, sampler_meta }
+		if pass_index >= v2.passes.len {
+			return tex_data, sampler_meta
+		}
+		for resource in v2.passes[pass_index].resources {
+			match resource.kind {
+				.texture {
+					id := b.staged.texture_names[resource.name] or {
+						return error('cuda: unknown v2 texture ${resource.name}')
+					}
+					tex_data << b.staged.read_texture(id)!
+				}
+				.sampler {
+					id := b.staged.sampler_names[resource.name] or {
+						return error('cuda: unknown v2 sampler ${resource.name}')
+					}
+					spec := b.staged.samplers[id]
+					filter_code := if spec.filter == .nearest { u32(0) } else { u32(1) }
+					address_code := match spec.address {
+						.clamp_to_edge { u32(0) }
+						.repeat { u32(1) }
+						.mirror_repeat { u32(2) }
+					}
+					sampler_meta << filter_code
+					sampler_meta << address_code
+				}
+				.uniform {}
+			}
+		}
+		return tex_data, sampler_meta
 	}
 
 	// launch_pass runs one pass of an open job through the CUDA bridge.
@@ -156,8 +194,10 @@ $if cuda ? {
 			check_job_range('slice', offset, size, buf.len)!
 			buffers << buf[offset..offset + size]
 		}
+		tex_data, sampler_meta := b.v2_pass_resources(job_id, pass_index)!
 		mut state := []u32{len: 1024}
-		cuda_launch(meta.source, pass.entry, buffers, pass.threads, mut state)!
+		cuda_launch(meta.source, pass.entry, buffers, pass.threads, mut state, tex_data,
+			sampler_meta)!
 		status := state[0]
 		payload_len := int(state[1])
 		mut actual_len := payload_len
@@ -203,6 +243,7 @@ $if cuda ? {
 	pub fn (mut b CudaJobBackend) close() ! {
 		b.buffers.clear()
 		b.jobs.clear()
+		b.jobs_v2.clear()
 		b.closed = true
 		b.staged.close()
 		b.uniforms.clear()

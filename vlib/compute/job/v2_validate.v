@@ -1,6 +1,7 @@
 module job
 
-fn (m JobMetadataV2) v1_view() JobMetadata {
+// v1_view returns the v1-compatible view of a v2 metadata document.
+pub fn (m JobMetadataV2) v1_view() JobMetadata {
 	mut passes := []PassDesc{cap: m.passes.len}
 	for pass in m.passes {
 		passes << PassDesc{

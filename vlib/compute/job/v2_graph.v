@@ -184,7 +184,7 @@ mut:
 fn allocate_v2_resources(backend JobBackendV2, meta JobMetadataV2,
 	inputs map[string][]u8) !V2Resources {
 	mut b := backend
-	job_id := b.begin_job(meta.v1_view())!
+	job_id := b.begin_job_v2(meta)!
 	mut res := V2Resources{
 		job_id:      job_id
 		buffer_ids:  map[string]int{}

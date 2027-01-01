@@ -18,6 +18,7 @@ $if !macos || !arm64 {
 		fences       map[string]bool
 		ring_offsets map[string]int
 		staged       job.StagedResourceStore
+		jobs_v2      map[int]job.JobMetadataV2
 	}
 
 	// new_metal_job_backend returns an empty (stub) backend.
@@ -32,6 +33,7 @@ $if !macos || !arm64 {
 			fences:       map[string]bool{}
 			ring_offsets: map[string]int{}
 			staged:       job.new_staged_resource_store()
+			jobs_v2:      map[int]job.JobMetadataV2{}
 		}
 	}
 

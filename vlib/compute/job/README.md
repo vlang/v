@@ -68,16 +68,19 @@ The v2 layer is additive on top of the v1 contract: `JobMetadata`,
   `ResourceBinding` are first-class in metadata and in `JobBackendV2`.
   `SoftwareJobBackendV2` stages RGBA8/RGBA32F/R32UINT textures, samplers,
   uniforms, and pass fences in host memory. The Vulkan backend stages
-  textures and samplers as Vulkan images via `compute.Device`; Metal and
-  CUDA use `StagedResourceStore` for host-staged texture/sampler objects
-  and track v2 fences, uniforms and ring offsets. Kernel binding of
-  staged textures in Metal/CUDA still requires extending their native
-  bridges and is not claimed here.
+  textures and samplers as Vulkan images via `compute.Device` and binds
+  them through `CommandBuffer.bind_texture`/`bind_sampler`; Metal and
+  CUDA use `StagedResourceStore` and pass staged texture bytes and
+  sampler descriptors as additional kernel arguments after the state
+  buffer (v1 kernels ignore extra arguments). Native GPU binding paths
+  are type-checked across targets but are not validated on hardware here.
 - **B — async & fences:** `JobDeviceV2.run_async` returns a `JobFuture`
   immediately without blocking the host thread. Callers wait on the whole
   job (`future.wait()`), a pass index (`wait_pass`), or a named fence
   (`wait_fence`). Backends see explicit `set_fence`/`wait_fence` calls and
-  an optional `pre_pass` hook that runs outside the device lock.
+  an optional `pre_pass` hook that runs outside the device lock. All three
+  hardware bridges wait for device completion before `launch_pass`
+  returns, so backend fences signal real device completion.
 - **C — streaming:** `StreamSpec` declares ring-buffer slots, stride,
   and partial updates. `begin_session`/`submit_frame`/`end_session` reuse
   backend allocations across frames; `BufferSlice` writes only changed

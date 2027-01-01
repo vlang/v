@@ -10,38 +10,44 @@ $if vulkan ? {
 	// a map keyed by an integer id.
 	pub struct VulkanJobBackend {
 	mut:
-		device       compute.Device
-		buffers      map[int]compute.Buffer
-		next_id      int
-		jobs         map[int]job.JobMetadata
-		next_job     int
-		closed       bool
-		textures     map[int]compute.Texture
-		samplers     map[int]compute.Sampler
-		uniforms     map[string][]u8
-		fences       map[string]bool
-		ring_offsets map[string]int
-		next_texture int
-		next_sampler int
+		device        compute.Device
+		buffers       map[int]compute.Buffer
+		next_id       int
+		jobs          map[int]job.JobMetadata
+		next_job      int
+		closed        bool
+		textures      map[int]compute.Texture
+		samplers      map[int]compute.Sampler
+		uniforms      map[string][]u8
+		fences        map[string]bool
+		ring_offsets  map[string]int
+		next_texture  int
+		next_sampler  int
+		texture_names map[string]int
+		sampler_names map[string]int
+		jobs_v2       map[int]job.JobMetadataV2
 	}
 
 	// new_vulkan_job_backend creates a Vulkan device and stores it.
 	pub fn new_vulkan_job_backend() !&VulkanJobBackend {
 		device := compute.vulkan.new_device()!
 		return &VulkanJobBackend{
-			device:       device
-			buffers:      map[int]compute.Buffer{}
-			next_id:      1
-			jobs:         map[int]job.JobMetadata{}
-			next_job:     1
-			closed:       false
-			textures:     map[int]compute.Texture{}
-			samplers:     map[int]compute.Sampler{}
-			uniforms:     map[string][]u8{}
-			fences:       map[string]bool{}
-			ring_offsets: map[string]int{}
-			next_texture: 1
-			next_sampler: 1
+			device:        device
+			buffers:       map[int]compute.Buffer{}
+			next_id:       1
+			jobs:          map[int]job.JobMetadata{}
+			next_job:      1
+			closed:        false
+			textures:      map[int]compute.Texture{}
+			samplers:      map[int]compute.Sampler{}
+			uniforms:      map[string][]u8{}
+			fences:        map[string]bool{}
+			ring_offsets:  map[string]int{}
+			next_texture:  1
+			next_sampler:  1
+			texture_names: map[string]int{}
+			sampler_names: map[string]int{}
+			jobs_v2:       map[int]job.JobMetadataV2{}
 		}
 	}
 
@@ -133,6 +139,7 @@ $if vulkan ? {
 			return error('job: unknown job id ${job_id}')
 		}
 		b.jobs.delete(job_id)
+		b.jobs_v2.delete(job_id)
 	}
 
 	fn pad_threads(threads []u32) []u32 {
@@ -177,6 +184,38 @@ $if vulkan ? {
 				group_or_set: 0
 				binding:      i
 				minimum_size: binding.size
+			}
+		}
+		v2 := b.jobs_v2[job_id]
+		if pass_index < v2.passes.len {
+			for i, resource in v2.passes[pass_index].resources {
+				match resource.kind {
+					.texture {
+						if resource.name !in b.texture_names {
+							return job.JobStep{ kind: .failed, message: 'vulkan: unknown v2 texture ${resource.name}' }
+						}
+						resources << compute.ResourceInfo{
+							name:         resource.name
+							kind:         'storageTexture'
+							access:       'readWrite'
+							group_or_set: 0
+							binding:      pass.bindings.len + i
+						}
+					}
+					.sampler {
+						if resource.name !in b.sampler_names {
+							return job.JobStep{ kind: .failed, message: 'vulkan: unknown v2 sampler ${resource.name}' }
+						}
+						resources << compute.ResourceInfo{
+							name:         resource.name
+							kind:         'sampler'
+							access:       'read'
+							group_or_set: 0
+							binding:      pass.bindings.len + i
+						}
+					}
+					.uniform {}
+				}
 			}
 		}
 		padded := pad_threads(pass.threads)
@@ -230,6 +269,23 @@ $if vulkan ? {
 			buf := b.buffers[binding.buffer_id]
 			cb.bind_buffer(binding_desc.buffer, buf) or {
 				return job.JobStep{ kind: .failed, message: err.msg() }
+			}
+		}
+		if pass_index < v2.passes.len {
+			for resource in v2.passes[pass_index].resources {
+				match resource.kind {
+					.texture {
+						cb.bind_texture(resource.name, b.textures[b.texture_names[resource.name]]) or {
+							return job.JobStep{ kind: .failed, message: err.msg() }
+						}
+					}
+					.sampler {
+						cb.bind_sampler(resource.name, b.samplers[b.sampler_names[resource.name]]) or {
+							return job.JobStep{ kind: .failed, message: err.msg() }
+						}
+					}
+					.uniform {}
+				}
 			}
 		}
 		cb.dispatch(pad_threads(threads)) or {

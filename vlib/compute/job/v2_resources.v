@@ -176,6 +176,7 @@ pub fn (m JobMetadataV2) to_v1() !JobMetadata {
 pub interface JobBackendV2 {
 	JobBackend
 mut:
+	begin_job_v2(meta JobMetadataV2) !int
 	create_texture(spec TextureSpec) !int
 	destroy_texture(id int) !
 	write_texture(id int, offset int, data []u8) !
@@ -195,21 +196,25 @@ mut:
 // and downloads without changing the v1 kernel ABI.
 pub struct StagedResourceStore {
 pub mut:
-	textures     map[int]TextureSpec
-	texture_data map[int][]u8
-	samplers     map[int]SamplerSpec
-	next_texture int
-	next_sampler int
+	textures      map[int]TextureSpec
+	texture_names map[string]int
+	texture_data  map[int][]u8
+	samplers      map[int]SamplerSpec
+	sampler_names map[string]int
+	next_texture  int
+	next_sampler  int
 }
 
 // new_staged_resource_store returns an empty host-staged resource store.
 pub fn new_staged_resource_store() StagedResourceStore {
 	return StagedResourceStore{
-		textures:     map[int]TextureSpec{}
-		texture_data: map[int][]u8{}
-		samplers:     map[int]SamplerSpec{}
-		next_texture: 1
-		next_sampler: 1
+		textures:      map[int]TextureSpec{}
+		texture_names: map[string]int{}
+		texture_data:  map[int][]u8{}
+		samplers:      map[int]SamplerSpec{}
+		sampler_names: map[string]int{}
+		next_texture:  1
+		next_sampler:  1
 	}
 }
 
@@ -219,6 +224,7 @@ pub fn (mut s StagedResourceStore) create_texture(spec TextureSpec) !int {
 	id := s.next_texture
 	s.next_texture++
 	s.textures[id] = spec
+	s.texture_names[spec.name] = id
 	s.texture_data[id] = []u8{len: size}
 	return id
 }
@@ -228,6 +234,7 @@ pub fn (mut s StagedResourceStore) destroy_texture(id int) ! {
 	if id !in s.textures {
 		return error('job: unknown texture id ${id}')
 	}
+	s.texture_names.delete(s.textures[id].name)
 	s.textures.delete(id)
 	s.texture_data.delete(id)
 }
@@ -254,6 +261,7 @@ pub fn (mut s StagedResourceStore) create_sampler(spec SamplerSpec) !int {
 	id := s.next_sampler
 	s.next_sampler++
 	s.samplers[id] = spec
+	s.sampler_names[spec.name] = id
 	return id
 }
 
@@ -262,14 +270,17 @@ pub fn (mut s StagedResourceStore) destroy_sampler(id int) ! {
 	if id !in s.samplers {
 		return error('job: unknown sampler id ${id}')
 	}
+	s.sampler_names.delete(s.samplers[id].name)
 	s.samplers.delete(id)
 }
 
 // close drops every staged texture and sampler.
 pub fn (mut s StagedResourceStore) close() {
 	s.textures.clear()
+	s.texture_names.clear()
 	s.texture_data.clear()
 	s.samplers.clear()
+	s.sampler_names.clear()
 }
 
 // byte_size returns the number of bytes one texel of `format` occupies.

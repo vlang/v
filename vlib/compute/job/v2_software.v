@@ -102,6 +102,12 @@ pub fn (mut b SoftwareJobBackendV2) set_uniform(name string, data []u8) ! {
 	b.uniforms[name] = data.clone()
 }
 
+// begin_job_v2 validates v2 metadata and starts a job using its v1 view.
+pub fn (mut b SoftwareJobBackendV2) begin_job_v2(meta JobMetadataV2) !int {
+	validate_job_metadata_v2(meta)!
+	return b.SoftwareJobBackend.begin_job(meta.v1_view())
+}
+
 // pre_pass runs outside the device lock so independent passes can overlap.
 // When `pass_delay_ms` is positive, it sleeps before the first launch of each
 // pass so async and parallel-DAG tests can observe real overlap.
