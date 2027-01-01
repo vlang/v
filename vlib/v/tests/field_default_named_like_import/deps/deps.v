@@ -17,6 +17,14 @@ pub fn twice(n int) int {
 pub enum Kind {
 	small
 	large
+	pick
+}
+
+pub type Alias = Kind
+
+// Kind.pick has the name of a value of the enum.
+pub fn Kind.pick() Kind {
+	return .large
 }
 
 pub struct Item {
