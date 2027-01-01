@@ -21,6 +21,9 @@ struct Builder {
     uint types[64];
     uint type, mut_args;
     uint fallible, unsafe_depth, guard, function_id;
+    // Open loops and the unresolved exits from 'or' blocks in this statement.
+    // Each exit site holds the previous one until attach_exits() runs.
+    uint loops, breaks, continues;
 };
 
 // Inlining the capacity check at every instruction site makes the Metal
@@ -3127,6 +3130,27 @@ GPU_NOINLINE uint fallback_return(LOCAL Builder &c) {
     return c.error;
 }
 
+// Leave the innermost loop from an 'or' block. The statement may have operands
+// on the stack, but x29 still marks where the stack pointer was when it began.
+// Return Accepted for an exit and zero if this is not one.
+enum { Accepted = ~0u };
+GPU_NOINLINE uint loop_exit(LOCAL Builder &c, LOCAL Operator *ops, uint depth) {
+    bool next = word(c.b, c.i, "continue");
+    if (!next && !word(c.b, c.i, "break")) return 0;
+    c.i++;
+    if (c.b.tokens[c.i].kind == ';') c.i++;
+    if (!c.loops || c.b.tokens[c.i].kind != '}') return 7;
+    // A predicate has its own loop, which V does not let the block leave.
+    while (depth--)
+        if (ops[depth].kind >= ArrayAny && ops[depth].kind <= ArrayFilter) return 7;
+    emit(c, 0x910003bf); // mov sp, x29
+    uint site = c.pc;
+    emit(c, next ? c.continues : c.breaks);
+    if (next) c.continues = site;
+    else c.breaks = site;
+    return c.error ? c.error : uint(Accepted);
+}
+
 // On success the payload is already in x0. A terminating failure path
 // needs no replacement value and must not change the type at the join.
 GPU_NOINLINE uint finish_fallback(LOCAL Builder &c, Operator fallback, bool terminal) {
@@ -3264,6 +3288,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
     GLOBAL Token *t = c.b.tokens;
     uint first = c.i, locals = c.locals;
     uint start_pc = c.pc, start_relocs = c.reloc_count;
+    uint start_breaks = c.breaks, start_continues = c.continues;
     Operator ops[64];
     uint depth = 0;
     bool operand = true;
@@ -3273,6 +3298,16 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         if (operand) {
             if (depth == 64) return 11;
             if (k == Name && in_fallback(ops, depth)) {
+                uint err = loop_exit(c, ops, depth);
+                if (err == Accepted) {
+                    err = finish_fallback(c, ops[--depth], true);
+                    if (err) return err;
+                    c.i++;
+                    if (!c.type && !depth) return c.error;
+                    operand = false;
+                    continue;
+                }
+                if (err) return err;
                 uint action = fallback_statement(c);
                 if (action) {
                     uint hint = action == FallbackReturn ? c.b.functions[c.function_id].result :
@@ -5044,6 +5079,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     if (!call_statement || depth || call.kind != Invoke) return 18;
                     c.pc = start_pc;
                     c.reloc_count = start_relocs;
+                    c.breaks = start_breaks;
+                    c.continues = start_continues;
                     c.i++;
                     return c.error;
                 }
@@ -5758,6 +5795,7 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
 // A body worker tracks up to 32 nested blocks. The local count never exceeds
 // 64, and a loop and an else branch cannot occupy the same stack entry.
 enum BlockKind : uchar { RegularBlock, LoopBlock, ElseBlock };
+enum { EndlessLoop = 0xb400001d }; // cbz x29, end
 struct Block {
     uint start, patch;
     uchar locals;
@@ -5766,6 +5804,25 @@ struct Block {
     uint breaks;
 };
 static_assert(sizeof(Block) == 16 && sizeof(MatchState) == 48, "body worker stack layout");
+
+// Attach the exits from a statement's 'or' blocks to the innermost loop.
+GPU_NOINLINE void attach_exits(LOCAL Builder &c, LOCAL Block *blocks, uint depth) {
+    if (c.error) return;
+    while (depth && blocks[depth-1].kind != LoopBlock) depth--;
+    if (!depth) { c.error = 7; return; }
+    LOCAL Block &loop = blocks[depth-1];
+    while (c.continues) {
+        uint site = c.continues;
+        c.continues = c.b.code[site];
+        c.b.code[site] = Branch | ((loop.start - site) & 0x3ffffff);
+    }
+    while (c.breaks) {
+        uint site = c.breaks;
+        c.breaks = c.b.code[site];
+        c.b.code[site] = loop.breaks;
+        loop.breaks = site;
+    }
+}
 
 // Save the bound or sequence once. Both the back edge and continue target
 // the increment, while the first iteration jumps straight to the test.
@@ -6172,6 +6229,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
     uint depth = 0, selected = 0;
     bool returned = false;
     while (c.i < end && !c.error) {
+        if (c.breaks || c.continues) attach_exits(c, blocks, depth);
         if (t[c.i].kind == ';') { c.i++; continue; }
         if (word(c.b, c.i, "C") && t[c.i+1].kind == '.' && word(c.b, c.i+2, "errno") &&
             t[c.i+3].kind == '=') {
@@ -6248,7 +6306,16 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             }
             c.locals = block.locals;
             c.i++;
-            if (block.kind == LoopBlock) emit(c, Branch | ((block.start - c.pc) & 0x3ffffff));
+            if (block.kind == LoopBlock) {
+                emit(c, Branch | ((block.start - c.pc) & 0x3ffffff));
+                c.loops--;
+                // Nothing follows an endless loop that has no break.
+                if (!c.error && c.b.code[block.patch] == EndlessLoop && !block.breaks) {
+                    if (depth == selected) returned = true;
+                    else if (depth && blocks[depth-1].patch == match_block)
+                        matches[depth-1].arm_returned = true;
+                }
+            }
             bool alt = block.kind == RegularBlock && word(c.b, c.i, "else");
             if (block.binding && (!block.finished || (!alt && block.kind != ElseBlock))) return 7;
             if (alt) {
@@ -6324,17 +6391,37 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             uint start = c.pc;
             c.i++;
             if (!loop && fold_capacity_guard(c, end)) continue;
+            if (loop && t[c.i].kind == '{') {
+                // Patch a branch outside the loop that is never taken, as x29
+                // is never null. Other loops patch the exit from their test.
+                emit(c, EndlessLoop);
+                blocks[depth++] = Block{start+1, start, uchar(c.locals), LoopBlock, false, false, 0};
+                c.loops++;
+                c.i++;
+                continue;
+            }
             if (loop && t[c.i].kind == Name && (t[c.i+1].kind == Declare ||
                 word(c.b, c.i+1, "in") || t[c.i+1].kind == ',')) {
                 Block block = {0, 0, uchar(c.locals), LoopBlock, false, false, 0};
-                uint err = t[c.i+1].kind == Declare ? counter_loop(c, block) : iteration(c, block);
+                bool counter = t[c.i+1].kind == Declare;
+                uint err = counter ? counter_loop(c, block) : iteration(c, block);
                 if (err) return err;
+                // The sequence is evaluated once, so its exits leave an outer loop.
+                if (c.breaks || c.continues) {
+                    if (counter) return 7;
+                    attach_exits(c, blocks, depth);
+                }
+                c.loops++;
                 blocks[depth++] = block;
                 continue;
             }
             Block block = {loop ? start : 0, 0, uchar(c.locals), loop ? LoopBlock : RegularBlock, false, false, 0};
             uint err = branch_condition(c, block);
             if (err) return err;
+            if (loop) {
+                if (c.breaks || c.continues) return 7;
+                c.loops++;
+            }
             c.i++;
             blocks[depth++] = block;
             continue;

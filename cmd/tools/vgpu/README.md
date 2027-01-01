@@ -214,6 +214,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   assignment must produce the same type.
   Loops support conditions, integer ranges,
   and array or string iteration with an optional index, including `break` and `continue`.
+  Use `for { ... }` for an endless loop. A function can end with one that has no `break`.
   Three-clause loops such as `for i := 0; i < args.len; i++ { ... }` declare a mutable
   `int` counter. The final clause can increment or decrement that counter with `++` or `--`.
 - On a `[]string`, `names.index(name)` returns the first matching position (starting at zero)
@@ -576,6 +577,10 @@ It assumes no optional build defines. Use explicit files for other build selecto
   such as `save() or { if strict { return err } }`. If the condition is false, execution
   resumes after the call unless the block has a final unconditional return, as in
   `save() or { if strict { return err } return }`.
+  Inside a loop, a block can end with `break` or `continue`, as in
+  `end := rest.index(',') or { break }`. It applies to the innermost loop. In the sequence of
+  a `for` statement, it applies to the surrounding loop. Loop conditions and array predicates
+  do not accept these exits.
   Only the failure path runs the block. Result fallbacks can inspect `err`, for example
   `read() or { eprintln(err.msg()) return err }` in a function returning a result.
   Use `if value := call() { ... }` to bind an option or result on success.
