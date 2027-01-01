@@ -2,6 +2,17 @@ module wit
 
 import os
 
+const fixtures = os.join_path(@DIR, 'testdata', 'wasi')
+const tmp_dir = os.join_path(os.vtmp_dir(), 'wit_basic_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.mkdir_all(tmp_dir) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(tmp_dir) or {}
+}
+
 fn test_parse_basic() {
 	src := '
 package example:demo@0.1.0;
@@ -51,12 +62,13 @@ world app {
 }
 
 fn test_wasi_fs_types_codegen_compiles() {
-	src := os.read_file('vlib/wasm/wit/testdata/wasi/fs_types.wit') or { panic(err) }
+	src := os.read_file(os.join_path(fixtures, 'fs_types.wit')) or { panic(err) }
 	doc := parse(src) or { panic(err) }
 	generated := doc.to_v()
 	assert generated.len > 0
-	os.write_file('vlib/wasm/wit/testdata/wasi/fs_types_generated.v', generated) or { panic(err) }
-	res := os.exec(['v', '-check', 'vlib/wasm/wit/testdata/wasi/fs_types_generated.v'])
+	path := os.join_path(tmp_dir, 'fs_types.v')
+	os.write_file(path, generated) or { panic(err) }
+	res := os.exec([@VEXE, '-check', path])
 	assert res.exit_code == 0, res.output
 }
 
@@ -85,9 +97,9 @@ interface api {
 	assert generated.contains('type_ string')
 	assert generated.contains('none_')
 	assert generated.contains('interface_')
-	path := os.join_path(os.vtmp_dir(), 'wit_keyword_idents.v')
+	path := os.join_path(tmp_dir, 'keyword_idents.v')
 	os.write_file(path, generated) or { panic(err) }
-	res := os.exec(['v', '-check', path])
+	res := os.exec([@VEXE, '-check', path])
 	assert res.exit_code == 0, res.output
 }
 

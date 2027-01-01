@@ -2,6 +2,16 @@ module wit
 
 import os
 
+const tmp_dir = os.join_path(os.vtmp_dir(), 'wit_grammar_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.mkdir_all(tmp_dir) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(tmp_dir) or {}
+}
+
 fn grammar_roundtrip(src string) string {
 	doc := parse(src) or { panic(err) }
 	printed := doc.str()
@@ -15,9 +25,9 @@ fn grammar_codegen_compiles(name string, src string) string {
 	doc := parse(src) or { panic(err) }
 	gen := doc.to_v()
 	assert gen.len > 0
-	path := os.join_path(os.vtmp_dir(), 'wit_grammar_${name}.v')
+	path := os.join_path(tmp_dir, '${name}.v')
 	os.write_file(path, gen) or { panic(err) }
-	res := os.exec(['v', '-check', path])
+	res := os.exec([@VEXE, '-check', path])
 	assert res.exit_code == 0, res.output
 	return gen
 }
