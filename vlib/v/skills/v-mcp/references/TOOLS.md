@@ -225,8 +225,10 @@ Run `v vet` and return its warnings. Read-only, changes nothing.
 The test files a change can reach through the local import graph. Pass a file
 or directory, or omit it to use the git worktree (staged, unstaged and
 untracked files). Same-module tests count via their directory. Only modules
-under the project root are followed, and a project that is not a git checkout
-needs an explicit `path`.
+under the project root are followed. A project outside a git checkout needs an
+explicit `path`. See the [subfolder example][affected-tests].
+
+[affected-tests]: https://github.com/vlang/v/blob/master/cmd/tools/vmcp/README.md#affected-tests
 
 ```json
 {"path": "src/parser.v"}

@@ -115,6 +115,13 @@ untouched, including when `write: true` is requested.
 It includes named struct initializer and update keys, so renaming a
 field also updates values initialized with that field name.
 
+## Affected tests
+
+`v_affected` considers Git changes under the project root, even when the project lives in a
+repository subfolder. For example, with a project rooted at `backend`, a change to
+`backend/dep/dep.v` appears as `dep/dep.v` in `changed`. Tests in `dep` and its importers
+appear in `affected_tests`.
+
 ## Resources
 
 `v mcp serve` publishes MCP resources beside its tools. `--resource SPEC`

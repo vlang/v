@@ -2939,6 +2939,93 @@ fn git_commit_all(root string) {
 	assert commit.exit_code == 0, commit.output
 }
 
+fn test_affected_limits_git_changes_to_the_project_subfolder() {
+	root := git_affected_root('subfolder')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	project := os.join_path(root, 'backend')
+	dep := os.join_path(project, 'dep', 'dep.v')
+	outside := os.join_path(root, 'backend_extra.v')
+	os.mkdir_all(os.dir(dep))!
+	os.write_file(os.join_path(project, 'v.mod'), sample_manifest)!
+	os.write_file(dep, 'module dep\npub const value = 1\n')!
+	os.write_file(os.join_path(project, 'main_test.v'), 'module main\nimport dep\nfn test_dep() { assert dep.value > 0 }\n')!
+	os.write_file(outside, 'module main\n')!
+	git_commit_all(root)
+	os.write_file(dep, 'module dep\npub const value = 2\n')!
+	os.rm(outside)!
+	ws := new_workspace(@VEXEROOT, project, false)
+	for args in ['{}', '{"base":"HEAD~0"}'] {
+		answer := call_tool_on(ws, 'v_affected', args)
+		data := json.decode[map[string]json.Any](answer)!
+		assert data['changed']!.as_array().map(it.str()) == ['dep/dep.v'], answer
+		assert data['affected_tests']!.as_array().map(it.str()) == ['main_test.v'], answer
+	}
+}
+
+// Git prints warnings to stderr, and `os.exec` merges them into the output.
+fn test_affected_ignores_git_warnings_when_locating_the_repository() {
+	root := git_affected_root('warnings')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	project := os.join_path(root, 'backend')
+	for dir in [root, project] {
+		source := os.join_path(dir, 'dep', 'dep.v')
+		os.mkdir_all(os.dir(source))!
+		os.write_file(os.join_path(dir, 'v.mod'), sample_manifest)!
+		os.write_file(source, 'module dep\n')!
+		os.write_file(os.join_path(dir, 'main_test.v'), 'module main\nimport dep\n')!
+	}
+	git_commit_all(root)
+	assert os.exec(['git', '-C', root, 'config', 'core.fsyncMethod', 'bogus']).exit_code == 0
+	// A deleted module directory is matched to its importers by path alone.
+	os.rmdir_all(os.join_path(root, 'dep'))!
+	os.rmdir_all(os.join_path(project, 'dep'))!
+	for dir, expected in {
+		root:    ['backend/dep/dep.v', 'dep/dep.v']
+		project: ['dep/dep.v']
+	} {
+		ws := new_workspace(@VEXEROOT, dir, false)
+		for args in ['{}', '{"base":"HEAD~0"}'] {
+			answer := call_tool_on(ws, 'v_affected', args)
+			data := json.decode[map[string]json.Any](answer)!
+			assert data['changed']!.as_array().map(it.str()) == expected, answer
+			tests := data['affected_tests']!.as_array().map(it.str())
+			assert tests == expected.map(it.replace('dep/dep.v', 'main_test.v')), answer
+		}
+	}
+}
+
+fn test_affected_follows_a_module_linked_from_outside_the_project() {
+	$if windows {
+		return
+	}
+	root := git_affected_root('linked_module')
+	outside := root + '_outside'
+	defer {
+		os.rmdir_all(root) or {}
+		os.rmdir_all(outside) or {}
+	}
+	os.rmdir_all(outside) or {}
+	os.mkdir_all(outside)!
+	os.write_file(os.join_path(outside, 'lib.v'), 'module lib\n')!
+	os.write_file(os.join_path(root, 'main_test.v'), 'module main\nimport lib\n')!
+	git_commit_all(root)
+	os.symlink(outside, os.join_path(root, 'lib'))!
+	ws := new_workspace(@VEXEROOT, root, false)
+	for staged in [false, true] {
+		if staged {
+			assert os.exec(['git', '-C', root, 'add', 'lib']).exit_code == 0
+		}
+		answer := call_tool_on(ws, 'v_affected', '{}')
+		data := json.decode[map[string]json.Any](answer)!
+		assert data['changed']!.as_array().len == 1, answer
+		assert data['affected_tests']!.as_array().map(it.str()) == ['main_test.v'], answer
+	}
+}
+
 fn test_affected_keeps_deleted_sources_in_the_seeds() {
 	root := git_affected_root('deleted')
 	defer {
