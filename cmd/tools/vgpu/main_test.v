@@ -4676,6 +4676,199 @@ fn main() { g(R{}) }
 	}
 }
 
+fn test_metal_array_element_mapping() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_array_mapping_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'mapping.v')
+		program := os.join_path(dir, 'mapping')
+		os.write_file(input, "module main
+
+enum Color {
+	red
+	green
+}
+
+struct Inner {
+	id int
+}
+
+struct Item {
+	name  string
+	count int
+	color Color
+	inner Inner
+mut:
+	tags []string
+}
+
+struct Names {
+	prefix string
+	items  []Item
+}
+
+fn candidates() []string {
+	println('candidates')
+	return ['b', 'aa', '']
+}
+
+fn place(path string) string {
+	println('place \${path}')
+	return '/' + path
+}
+
+fn absolute(path string) string {
+	return if path == '' { 'cwd' } else { path }
+}
+
+fn make(name string, n int) Item {
+	return Item{
+		name:  name
+		count: n
+		color: if n > 1 { .green } else { .red }
+		tags:  [name]
+	}
+}
+
+fn (i Item) text() string {
+	return '\${i.name}=\${i.count}'
+}
+
+fn (n Names) full(s string) string {
+	return n.prefix + s
+}
+
+fn (n Names) all() []string {
+	return n.items.map(n.full(it.name))
+}
+
+fn total(ns []int) int {
+	mut sum := 0
+	for n in ns {
+		sum += n
+	}
+	return sum
+}
+
+fn parse(s string) !int {
+	if s == '' {
+		return error('empty')
+	}
+	return s.len * 10
+}
+
+fn sizes(names []string) ![]int {
+	return names.map(parse(it)!)
+}
+
+fn main() {
+	places := candidates().map(place(absolute(it)))
+	println(places.len)
+	println(places.join('|'))
+	items := places.map(make(it, it.len))
+	for item in items {
+		println(item.text())
+	}
+	names := Names{
+		prefix: '#'
+		items:  items
+	}
+	println(names.all().join(','))
+	println(items.map(it.name).join(','))
+	println(total(items.map(it.count)))
+	println(items.map(it.text()).join(' '))
+	println(items.map(it.color == .green)[0])
+	println(items.map(it.color)[1] == .green)
+	println(items.map(it.inner)[0].id)
+	empty := []string{}
+	println(empty.map(it.len).len)
+	nums := [3, 1, 2]
+	println(nums.map(it * 2 + 1).map('<\${it}>').join(''))
+	println(nums.map(it.str()).join('+'))
+	println(nums.filter(it > 1).map(it * it).len)
+	println(total(nums.map(if it > 2 { it } else { -it })))
+	println(nums.map(it > 1).filter(it).len)
+	rows := [[1, 2], [3], []int{}]
+	println(rows.map(it.len).map(it.str()).join(','))
+	println(rows.map(total(it.map(it + 1))).map(it.str()).join(','))
+	println(rows.map(it.map(it * 10)).map(it.len).len)
+	println(rows.map(it.map(it * 10))[0][1])
+	println(nums.any(nums.map(it + 1).len == it))
+	bytes := nums.map(u8(it + 254))
+	println(bytes[0])
+	println(bytes[1])
+	words := [u8(1), 255].map(int(it) + 1)
+	println(words[1])
+	fixed := [i32(-7), 4]!
+	small := fixed.map(it)
+	println(small[0])
+	println(small[1])
+	wide := [u64(1), u64(2)].map(it << 40)
+	println(wide[1])
+	println([1.5, 2.5].map(it * 2.0)[1])
+	println(['a', ''].map(parse(it) or { -1 }).map(it.str()).join(','))
+	println(total(sizes(['x', 'yz']) or { [0] }))
+	sizes(['x', '']) or { println(err) }
+	mut copied := items.map(it).clone()
+	copied[0] = make('changed', 9)
+	for mut item in copied {
+		item.tags << 'more'
+	}
+	println(items[0].name)
+	println(items[1].tags.len)
+	println(copied[0].name)
+	mut sum := 0
+	for n in nums.map(it + sum) {
+		sum += n
+	}
+	println(sum)
+	mut many := []int{}
+	for i in 0 .. 5000 {
+		many << i
+	}
+	println(total(many.map(it * 2)))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines().join('~') == 'candidates~place b~place aa~place cwd~3~/b|/aa|/cwd~/b=2~/aa=3~/cwd=4~#/b,#/aa,#' +
+			'/cwd~/b,/aa,/cwd~9~/b=2 /aa=3 /cwd=4~true~true~0~0~<7><3><5>~3+1+2~2~0~2~2,1,0~5' +
+			',4,0~3~20~true~1~255~256~-7~4~2199023255552~5.0~10,-1~30~empty~/b~1~changed~6~24' +
+			'995000'
+		for invalid in [
+			'nums.map()',
+			'nums.map(v(it))',
+			'nums.map(none)',
+			'nums.map(two(it))',
+			'nums.map(it, 2)',
+			"nums.map(it + 'a')",
+			'nums.map(it).len + it',
+			'nums.map(f())',
+			'nums.map(h)',
+			'nums.map(n++)',
+			'n.map(it)',
+			"'a'.map(it)",
+			'nums.map(it == 1).filter(it > 1)',
+		] {
+			os.write_file(input, "fn f() !int { return 1 }
+fn v(n int) { println(n) }
+fn h(n int) int { return n }
+fn two(n int) (int, int) { return n, n }
+fn main() {
+	nums := [1, 2]
+	mut n := h(1)
+	n = 2
+	x := ${invalid}
+}
+")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
