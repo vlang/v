@@ -35,6 +35,8 @@ builtin.
 | Only some files | `VTEST_ONLY='http' v test dir/` |
 | Only some functions | `VTEST_ONLY_FN='test_login' v test dir/` |
 | Only affected tests | `v test --changed[=base] dir/` |
+| Affected by explicit path | `v test --changed-path src/lib.v dir/` |
+| Preview selected tests | `v test --dry-run dir/` |
 | Reuse passed tests | `v test --cache[=dir] dir/` |
 | Hide passing tests | `v -silent test dir/` |
 | Timings | `v -stats test dir/` |
@@ -192,6 +194,12 @@ real imports. A test whose dependency cone cannot be computed is kept rather
 than skipped, and with nothing changed, nothing runs.
 
 It runs the compiler named by `VEXE` when that is set, and `v` from `PATH` otherwise.
+
+Outside a Git checkout, pass `--changed-path PATH` (repeatable) to name the
+files or directories that changed; `--changed-path` can also be combined with
+`--changed`. Add `--dry-run` to print the selected test files, one path per
+line, without compiling or running them. It respects `--changed`,
+`--changed-path`, `VTEST_ONLY` and `--cache`.
 
 See `references/TROUBLESHOOTING.md` for other causes of tests not running.
 

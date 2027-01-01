@@ -255,6 +255,38 @@ fn test_changed_runs_only_affected_tests() {
 	assert_selection_summary(result, 0, '1 passed, 1 total')
 }
 
+// `--changed-path` selects affected tests without needing a Git checkout.
+fn test_changed_path_selects_without_git() {
+	root := os.join_path(os.vtmp_dir(), 'vtest.changed_path.${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(os.join_path(root, 'lib'))!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'v.mod'), "name: 'explicit'\nversion: '0.1.0'\n")!
+	lib := os.join_path(root, 'lib', 'lib.v')
+	os.write_file(lib, 'module lib\n\npub fn value() int { return 1 }\n')!
+	passing := "import os\nimport lib\nfn test_selected() { assert lib.value() == 1; os.write_file(@FILE + '.executed', 'passed')! }\n"
+	other := "import os\nfn test_other() { os.write_file(@FILE + '.executed', 'passed')! }\n"
+	os.write_file(os.join_path(root, 'a_test.v'), passing)!
+	os.write_file(os.join_path(root, 'b_test.v'), other)!
+	result := run_selection(['test', '--changed-path', lib, root])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('1 passed, 1 total'), result.output
+	assert os.is_file(os.join_path(root, 'a_test.v.executed')), result.output
+	assert !os.is_file(os.join_path(root, 'b_test.v.executed')), result.output
+}
+
+// `--dry-run` lists the selected tests without compiling or executing them.
+fn test_dry_run_lists_selection_without_running() {
+	os.chdir(selection_root)!
+	result := run_selection(['test', '--dry-run', 'explicit/multiwindow_fail_test.v'])
+	assert result.exit_code == 0, result.output
+	assert result.output.replace('\\', '/').contains('explicit/multiwindow_fail_test.v'), result.output
+	assert !result.output.contains(selection_failure_marker), result.output
+	assert os.walk_ext(selection_root, '.executed').len == 0, result.output
+}
+
 fn test_cache_skips_a_passing_test_on_the_second_run() {
 	os.chdir(selection_root)!
 	cache_dir := os.join_path(selection_root, 'verdict cache')

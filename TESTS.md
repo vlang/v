@@ -64,6 +64,12 @@ or the test file itself, intersects the files changed since `HEAD`; use
 committed range, the index, the working tree and untracked files. A test file
 whose cone cannot be computed is kept, never silently skipped.
 
+`v test --changed-path PATH folder` selects the tests affected by an explicit
+file or directory instead of a Git diff, so it works outside Git checkouts. The
+flag is repeatable and can be combined with `--changed`. `v test --dry-run`
+prints the selected test files, one path per line, without compiling or running
+them; it respects `--changed`, `--changed-path`, `VTEST_ONLY` and `--cache`.
+
 `v test --cache[=dir] folder` reuses a passing verdict for the same compiler,
 flags, test and imported V sources. `--cache-refresh` discards the matching
 entries before running the tests. Only successful runs with unchanged inputs

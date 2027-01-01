@@ -28,6 +28,8 @@ fn main() {
 	ctx.verbose = extract_flag_bool('-v', mut args_after, false)
 	ctx.run_only = extract_flag_string_array('-run-only', mut args_after, testing.test_only_fn)
 	changed, changed_base := extract_flag_optional_value('--changed', mut args_after)
+	changed_paths := extract_flag_repeated('--changed-path', mut args_after)
+	dry_run := extract_flag_bool('--dry-run', mut args_after, false)
 	cache_requested, cache_dir := extract_flag_optional_value('--cache', mut args_after)
 	cache_refresh := extract_flag_bool('--cache-refresh', mut args_after, false)
 	// A resume or a request to list units needs the complete selection.
@@ -116,12 +118,16 @@ fn main() {
 	// Overlapping arguments (`v test dir dir/sub`) name a file more than once. Run it once:
 	// a batch with the same file twice does not even compile.
 	ts.files = unique_test_files(ts.files)
-	if changed {
-		changed_files := testing.changed_files(changed_base) or {
-			eprintln('--changed: ${err}')
-			ts.discard()
-			exit(1)
+	if changed || changed_paths.len > 0 {
+		mut changed_files := []string{}
+		if changed {
+			changed_files = testing.changed_files(changed_base) or {
+				eprintln('--changed: ${err}')
+				ts.discard()
+				exit(1)
+			}
 		}
+		changed_files << expand_changed_paths(changed_paths)
 		if changed_files.len == 0 {
 			eprintln('No files changed; nothing to test.')
 			ts.discard()
@@ -133,6 +139,9 @@ fn main() {
 			ts.discard()
 			return
 		}
+	}
+	if dry_run {
+		ts.files = vtest.filter_vtest_only(ts.files, fix_slashes: false)
 	}
 	mut verdict_cache := testing.VerdictCache{}
 	mut verdict_ctx := testing.VerdictContext{}
@@ -179,6 +188,15 @@ fn main() {
 			ts.discard()
 			return
 		}
+	}
+	if dry_run {
+		// One relative path per line: the exact selection that would be built
+		// and run, with no compilation and no verdicts written.
+		for file in ts.files {
+			println(file)
+		}
+		ts.discard()
+		return
 	}
 	ts.session_start('Testing...')
 	ts.test()
@@ -283,6 +301,8 @@ fn show_usage() {
 	println('   v test -timeout 60 folder/ : kill a test that runs longer than 60 seconds, and report it as failed')
 	println('      (the default is ${testing.default_test_timeout_s} seconds; `0` means no limit; VTEST_TIMEOUT sets it too).')
 	println('   v test --changed[=base] folder/ : run only the tests affected by files changed since base (default HEAD).')
+	println('   v test --changed-path PATH folder/ : select tests affected by PATH (repeatable; works without Git).')
+	println('   v test --dry-run folder/ : print the selected test files without compiling or running them.')
 	println('   v test --cache[=dir] folder/ : reuse passing verdicts keyed by the full dependency cone.')
 	println('   v test -seed 42 folder/ : run seeded/randomized tests with seed 42; `random` or 0 draws one')
 	println('      (VTEST_SEED sets it too; a failure prints the seed to repeat it).')
@@ -448,6 +468,45 @@ fn extract_flag_string_array(flag_name string, mut after []string, flag_default 
 		after.delete(found)
 	}
 	return res
+}
+
+// extract_flag_repeated removes every `--flag VALUE` or `--flag=VALUE` pair
+// from `after` and returns the values in order. Unlike extract_flag_string_array
+// it does not split on commas, so file paths are preserved verbatim.
+fn extract_flag_repeated(flag_name string, mut after []string) []string {
+	mut res := []string{}
+	mut i := 0
+	for i < after.len {
+		arg := after[i]
+		if arg == flag_name && i + 1 < after.len {
+			res << after[i + 1]
+			after.delete(i)
+			after.delete(i)
+			continue
+		}
+		if arg.starts_with('${flag_name}=') {
+			res << arg.all_after('=')
+			after.delete(i)
+			continue
+		}
+		i++
+	}
+	return res
+}
+
+// expand_changed_paths turns explicit `--changed-path` arguments into V source
+// paths, expanding directories so a changed module directory selects its tests.
+fn expand_changed_paths(paths []string) []string {
+	mut out := []string{}
+	for path in paths {
+		if os.is_dir(path) {
+			out << os.walk_ext(path, '.v')
+			out << os.walk_ext(path, '.vsh')
+		} else {
+			out << path
+		}
+	}
+	return out
 }
 
 // extract_flag_optional_value removes `flag` or `flag=value` from `after`,

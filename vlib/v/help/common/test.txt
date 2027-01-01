@@ -45,6 +45,15 @@ cone cannot be computed is kept rather than skipped. With nothing changed,
 nothing is run. Example:
       v test --changed vlib/
 
+`--changed-path PATH` selects the tests affected by an explicit file or
+directory, without requiring Git. It may be repeated, and can be combined with
+`--changed`. Example:
+      v test --changed-path src/lib.v --dry-run src/
+
+`--dry-run` prints the selected test files, one path per line, without
+compiling or running them. It respects `--changed`, `--changed-path`,
+`VTEST_ONLY` and `--cache`.
+
 `--cache` reuses passing results for unchanged V sources, compiler path,
 compiler version and flags. `--cache=DIR` picks a directory instead of
 `v/test-verdicts` under the user cache directory. `--cache-refresh` removes
