@@ -17110,6 +17110,7 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		owner := tc.insert_decl_lhs(lhs_id, expected, lhs_is_mut)
 		tc.record_bool_condition_binding(owner, rhs_id, expected, lhs_is_mut)
 		tc.record_pointer_binding_alias(owner, rhs_id, expected)
+		tc.record_struct_init_immutable_pointer_field_sources(lhs_node.value, rhs_id)
 		clean_decl_type := unalias_type(expected)
 		// A collection alias created with `unsafe` shares its source's storage: a map
 		// reference (`m2 := unsafe { m1 }`) or an array slice (`view := unsafe { a[..] }`).
@@ -17743,6 +17744,11 @@ fn (mut tc TypeChecker) call_returned_alias_arguments(id flat.NodeId, mut visiti
 		binding_index++
 	}
 	visiting[decl.idx] = true
+	mut caller_sources := tc.caller_immutable_pointer_field_sources
+	if caller_sources.len == 0 {
+		caller_sources = tc.fn_context.immutable_pointer_field_sources
+	}
+	callee_view.caller_immutable_pointer_field_sources = caller_sources
 	mut sources := []flat.NodeId{}
 	for child_id in tc.a.children_of(fn_node) {
 		if tc.a.node(child_id).kind != .param {
@@ -18008,8 +18014,18 @@ fn (mut tc TypeChecker) returned_alias_arguments(id flat.NodeId, args_by_param m
 		return [args_by_param[node.value]]
 	}
 	// Returning a stored pointer does not borrow the containing struct's storage.
-	// Taking the field's address still aliases that storage.
+	// Taking the field's address still aliases that storage. The pointer stored in
+	// the field can itself be an immutable reference, though: that origin must
+	// travel with the returned value so the caller cannot bind it as mutable.
 	if node.kind == .selector && !addressed && unalias_type(tc.resolve_type(id)) is Pointer {
+		if node.children_count > 0 {
+			base := tc.a.node(tc.a.child(node, 0))
+			if base.kind == .ident && base.value in args_by_param {
+				if source_id := tc.ident_immutable_pointer_field_source(args_by_param[base.value], node.value) {
+					return [source_id]
+				}
+			}
+		}
 		return []flat.NodeId{}
 	}
 	if node.kind in [.index, .selector, .prefix, .paren, .cast_expr, .as_expr, .expr_stmt]
@@ -18150,6 +18166,9 @@ fn (mut tc TypeChecker) immutable_reference_source(id flat.NodeId, typ Type) ?fl
 		&& tc.const_key_for_name(node.value) == none {
 		return id
 	}
+	if node.kind == .selector {
+		return tc.selector_immutable_pointer_source(id)
+	}
 	if node.kind != .call {
 		return none
 	}
@@ -18157,6 +18176,57 @@ fn (mut tc TypeChecker) immutable_reference_source(id flat.NodeId, typ Type) ?fl
 	// returning an alias of them. Inspect the callee's return paths instead of
 	// conservatively tainting every such result.
 	return tc.call_immutable_alias_source(id)
+}
+
+// record_struct_init_immutable_pointer_field_sources remembers where a pointer
+// stored in a local's field came from, so reading that field (directly or through
+// a method returning it) cannot turn an immutable referent into a mutable one.
+fn (mut tc TypeChecker) record_struct_init_immutable_pointer_field_sources(lhs_name string, rhs_id flat.NodeId) {
+	if lhs_name.len == 0 || lhs_name == '_' || !tc.valid_node_id(rhs_id) {
+		return
+	}
+	init := tc.checked_node(rhs_id) or { return }
+	if init.kind != .struct_init {
+		return
+	}
+	for field_id in tc.a.children_of(init) {
+		field := tc.a.node(field_id)
+		if field.kind != .field_init || field.children_count == 0 || field.value.len == 0 {
+			continue
+		}
+		value_id := tc.a.child(field, 0)
+		if unalias_type(tc.resolve_type(value_id)) !is Pointer {
+			continue
+		}
+		source_id := tc.immutable_alias_argument(value_id) or {
+			tc.call_immutable_alias_source(value_id) or { continue }
+		}
+		tc.fn_context.immutable_pointer_field_sources['${lhs_name}\x01${field.value}'] = source_id
+	}
+}
+
+fn (tc &TypeChecker) selector_immutable_pointer_source(id flat.NodeId) ?flat.NodeId {
+	node := tc.checked_node(id)?
+	if node.kind != .selector || node.value.len == 0 || node.children_count == 0 {
+		return none
+	}
+	base_id := tc.unwrap_paren_expr_id(tc.a.child(node, 0))
+	return tc.ident_immutable_pointer_field_source(base_id, node.value)
+}
+
+fn (tc &TypeChecker) ident_immutable_pointer_field_source(id flat.NodeId, field string) ?flat.NodeId {
+	node := tc.checked_node(id)?
+	if node.kind != .ident || node.value == '_' {
+		return none
+	}
+	key := '${node.value}\x01${field}'
+	if key in tc.caller_immutable_pointer_field_sources {
+		return tc.caller_immutable_pointer_field_sources[key]
+	}
+	if key in tc.fn_context.immutable_pointer_field_sources {
+		return tc.fn_context.immutable_pointer_field_sources[key]
+	}
+	return none
 }
 
 fn (mut tc TypeChecker) record_invalid_decl_assign_lhs(node flat.Node, lhs_id flat.NodeId, rhs_id flat.NodeId) bool {
@@ -19744,6 +19814,12 @@ fn (mut tc TypeChecker) insert_decl_lhs(lhs_id flat.NodeId, typ Type, is_mut boo
 			// a finished sibling scope must not taint this one. check_decl_assign sets
 			// it again when this binding's own value aliases an immutable one.
 			tc.fn_context.immutable_reference_aliases.delete(lhs.value)
+			field_prefix := '${lhs.value}\x01'
+			for key, _ in tc.fn_context.immutable_pointer_field_sources {
+				if key.starts_with(field_prefix) {
+					tc.fn_context.immutable_pointer_field_sources.delete(key)
+				}
+			}
 		}
 		if is_mut && lhs.value != '_' {
 			if previous_owner := tc.fn_context.mut_local_owners[lhs.value] {

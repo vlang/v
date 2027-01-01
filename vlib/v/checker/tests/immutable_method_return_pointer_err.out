@@ -1,0 +1,14 @@
+vlib/v/checker/tests/immutable_method_return_pointer_err.vv:16:35: notice: `o` is immutable, cannot have a mutable reference to an immutable object
+   14 | fn main() {
+   15 |     o := MyObject{ age: 5 }
+   16 |     mut b := Box[&MyObject]{ value: &o }
+      |                                      ^
+   17 |     mut oo := b.get()
+   18 |     oo.age = 6
+vlib/v/checker/tests/immutable_method_return_pointer_err.vv:18:5: error: `oo.age` aliases mutable data from an immutable value
+   16 |     mut b := Box[&MyObject]{ value: &o }
+   17 |     mut oo := b.get()
+   18 |     oo.age = 6
+      |        ~~~
+   19 |     println(o.age)
+   20 | }

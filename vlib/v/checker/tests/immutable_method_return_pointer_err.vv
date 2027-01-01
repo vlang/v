@@ -1,0 +1,20 @@
+struct MyObject {
+	mut
+	age int
+}
+
+struct Box[T] {
+	value T
+}
+
+fn (b Box[T]) get() T {
+	return b.value
+}
+
+fn main() {
+	o := MyObject{ age: 5 }
+	mut b := Box[&MyObject]{ value: &o }
+	mut oo := b.get()
+	oo.age = 6
+	println(o.age)
+}

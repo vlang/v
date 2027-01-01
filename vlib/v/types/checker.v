@@ -902,6 +902,12 @@ mut:
 	pointer_alias_backward_goto_targets      map[string]bool
 	closure_forbidden_captures               map[string]bool
 	local_decl_rhs_by_name                   map[string][]LocalDeclRhs
+
+	// Immutable pointer origins stored in a local's fields, keyed by
+	// `<variable name>\x01<field name>`. A pointer read out of such a field may
+	// not be bound as a mutable reference, even when the containing variable is
+	// mutable and the field itself is not.
+	immutable_pointer_field_sources map[string]flat.NodeId
 	// prealloc/arena scope epoch lint state
 	scope_alloc_locals               map[string]int // local name -> allocation epoch
 	scope_epoch_stack                []int          // open allocation epochs, innermost last
@@ -968,6 +974,7 @@ fn (mut ctx FunctionCheckContext) reset_for_sibling_check() {
 	}
 	ctx.pointer_binding_values_shared = false
 	ctx.immutable_reference_aliases.clear()
+	ctx.immutable_pointer_field_sources.clear()
 	ctx.fresh_map_fields.clear()
 	if ctx.unsafe_alias_owners_shared {
 		ctx.unsafe_reference_alias_owners = map[string]bool{}
@@ -1035,6 +1042,7 @@ fn clone_function_check_context(src FunctionCheckContext) FunctionCheckContext {
 		locked_shared_base_names:                 src.locked_shared_base_names.clone()
 		pointer_binding_value_keys:               clone_pointer_binding_value_keys(src.pointer_binding_value_keys)
 		immutable_reference_aliases:              src.immutable_reference_aliases.clone()
+		immutable_pointer_field_sources:          src.immutable_pointer_field_sources.clone()
 		fresh_map_fields:                         src.fresh_map_fields.clone()
 		unsafe_reference_alias_owners:            src.unsafe_reference_alias_owners.clone()
 		unsafe_alias_break_states:                clone_unsafe_alias_break_states(src.unsafe_alias_break_states)
@@ -1855,6 +1863,10 @@ mut:
 	first_type_declaration_ids     map[u32]int
 	// Immutable attribute-kind sidecars collected with declaration_attributes.
 	declaration_attribute_kinds map[int]u32
+
+	// Borrowed from the caller's fn_context while a callee's return expressions
+	// are inspected for returned immutable pointer fields. Views do not own it.
+	caller_immutable_pointer_field_sources map[string]flat.NodeId
 }
 
 fn (tc &TypeChecker) timing_profile(message string) {
