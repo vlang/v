@@ -33,3 +33,88 @@ fn test_import_quotes_headers_and_table() ! {
 		assert rows[0].vals == ['1', '2', 'Ada', '3']
 	}
 }
+
+fn test_import_savepoint_outside_transaction() ! {
+	mut app := App{
+		db: sqlite.connect(':memory:')!
+	}
+	defer { app.db.close() or {} }
+	app.db.exec('CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT NOT NULL)')!
+
+	good_file := os.join_path(os.vtmp_dir(), 'vsqlite-good-outside-${os.getpid()}.csv')
+	os.write_file(good_file, 'id,name\n1,Ada\n2,Grace\n')!
+	defer { os.rm(good_file) or {} }
+	assert app.import_csv(good_file, 't')
+	assert app.db.exec('SELECT id, name FROM t ORDER BY id')!.map(it.vals) == [
+		['1', 'Ada'],
+		['2', 'Grace'],
+	]
+	// The savepoint committed and left no open transaction.
+	app.db.exec('BEGIN')!
+	app.db.exec('ROLLBACK')!
+
+	bad_file := os.join_path(os.vtmp_dir(), 'vsqlite-bad-outside-${os.getpid()}.csv')
+	os.write_file(bad_file, 'id,name\n3,Linus\n1,Duplicate\n')!
+	defer { os.rm(bad_file) or {} }
+	assert !app.import_csv(bad_file, 't')
+	assert app.db.exec('SELECT id, name FROM t ORDER BY id')!.map(it.vals) == [
+		['1', 'Ada'],
+		['2', 'Grace'],
+	]
+	// Failed import rolled back and released the savepoint, leaving no open transaction.
+	app.db.exec('BEGIN')!
+	app.db.exec('ROLLBACK')!
+}
+
+fn test_import_savepoint_inside_transaction_failure() ! {
+	mut app := App{
+		db: sqlite.connect(':memory:')!
+	}
+	defer { app.db.close() or {} }
+	app.db.exec('CREATE TABLE other(x INTEGER)')!
+	app.db.exec('CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT NOT NULL)')!
+
+	bad_file := os.join_path(os.vtmp_dir(), 'vsqlite-bad-inside-${os.getpid()}.csv')
+	os.write_file(bad_file, 'id,name\n1,Ada\n1,Duplicate\n')!
+	defer { os.rm(bad_file) or {} }
+
+	app.db.exec('BEGIN')!
+	app.db.exec('INSERT INTO other VALUES (1)')!
+	assert !app.import_csv(bad_file, 't')
+	app.db.exec('COMMIT')!
+
+	assert app.db.exec('SELECT x FROM other')!.map(it.vals) == [['1']]
+	assert app.db.exec('SELECT id, name FROM t')!.len == 0
+}
+
+fn test_import_savepoint_inside_transaction_success() ! {
+	mut app := App{
+		db: sqlite.connect(':memory:')!
+	}
+	defer { app.db.close() or {} }
+	app.db.exec('CREATE TABLE other(x INTEGER)')!
+	app.db.exec('CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT NOT NULL)')!
+
+	good_file := os.join_path(os.vtmp_dir(), 'vsqlite-good-inside-${os.getpid()}.csv')
+	os.write_file(good_file, 'id,name\n1,Ada\n2,Grace\n')!
+	defer { os.rm(good_file) or {} }
+
+	app.db.exec('BEGIN')!
+	app.db.exec('INSERT INTO other VALUES (1)')!
+	assert app.import_csv(good_file, 't')
+	app.db.exec('ROLLBACK')!
+
+	assert app.db.exec('SELECT x FROM other')!.len == 0
+	assert app.db.exec('SELECT id, name FROM t')!.len == 0
+
+	app.db.exec('BEGIN')!
+	app.db.exec('INSERT INTO other VALUES (2)')!
+	assert app.import_csv(good_file, 't')
+	app.db.exec('COMMIT')!
+
+	assert app.db.exec('SELECT x FROM other')!.map(it.vals) == [['2']]
+	assert app.db.exec('SELECT id, name FROM t ORDER BY id')!.map(it.vals) == [
+		['1', 'Ada'],
+		['2', 'Grace'],
+	]
+}

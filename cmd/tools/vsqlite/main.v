@@ -60,6 +60,8 @@ Interactive mode commands:
 
 const history_file = os.join_path(os.home_dir(), '.vsqlite_history')
 
+const import_savepoint = 'vsqlite_import'
+
 struct App {
 mut:
 	db           sqlite.DB
@@ -1027,7 +1029,7 @@ fn (mut app App) import_csv(file string, table string) bool {
 	}
 	target := quote_import_target(table)
 	col_list := headers.map(quote_identifier(it)).join(',')
-	app.db.exec('BEGIN TRANSACTION') or {
+	app.db.exec('SAVEPOINT ${import_savepoint}') or {
 		eprintln('Error: ${err}')
 		return false
 	}
@@ -1036,14 +1038,16 @@ fn (mut app App) import_csv(file string, table string) bool {
 		quoted := vals.map("'${it.replace("'", "''")}'")
 		code := app.db.exec_none('INSERT INTO ${target} (${col_list}) VALUES (${quoted.join(',')})')
 		if code != 101 && code != 100 {
-			app.db.exec_none('ROLLBACK')
+			app.db.exec_none('ROLLBACK TO SAVEPOINT ${import_savepoint}')
+			app.db.exec_none('RELEASE SAVEPOINT ${import_savepoint}')
 			eprintln('Error: import failed on row ${imported + 1} (code ${code})')
 			return false
 		}
 		imported++
 	}
-	app.db.exec('COMMIT') or {
-		app.db.exec_none('ROLLBACK')
+	app.db.exec('RELEASE SAVEPOINT ${import_savepoint}') or {
+		app.db.exec_none('ROLLBACK TO SAVEPOINT ${import_savepoint}')
+		app.db.exec_none('RELEASE SAVEPOINT ${import_savepoint}')
 		eprintln('Error: ${err}')
 		return false
 	}
