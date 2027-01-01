@@ -1,12 +1,18 @@
 // Reading the routes a veb web application registers.
 //
-// A route is a method decorated with an attribute naming an HTTP method:
+// In veb, a route is a method on an app or controller struct that returns
+// `veb.Result` or `!veb.Result`:
 //
-//	@[get]
 //	pub fn (mut app App) index(mut ctx Context) veb.Result { ... }
+//
+//	@['/foo']
+//	pub fn (app &App) foo(mut ctx Context) veb.Result { ... }
 //
 //	@[post; /submit]
 //	pub fn (mut app App) submit(mut ctx Context) veb.Result { ... }
+//
+// When a handler omits an HTTP method attribute (or has no attributes at all),
+// veb registers it as `get` at `/<method>` unless a path attribute overrides it.
 //
 // The parser keeps the attribute list in a `.directive` node whose value names the
 // node it belongs to (`@attributes:<node index>`), and the attribute text itself in
@@ -69,31 +75,133 @@ fn routes_json(routes []Route) string {
 // which attributes each one carries.
 fn veb_routes(path string) []Route {
 	a := astquery.parse(path)
+	result_types, context_types := veb_type_names(a)
+	if result_types.len == 0 {
+		return []Route{}
+	}
 	attributes := attributes_by_target(a)
 	mut out := []Route{}
 	for decl in astquery.declarations(a) {
-		if decl.kind != .fn && decl.kind != .method {
+		if decl.kind != .method {
+			continue
+		}
+		if decl.receiver.all_before('[') in context_types {
+			continue
+		}
+		if !is_veb_result_type(decl.type_name, result_types) {
 			continue
 		}
 		index := fn_node_index(a, decl) or { continue }
-		list := attributes[index] or { continue }
-		if !list.any(is_http_method) {
-			continue
-		}
+		list := attributes[index] or { []string{} }
 		out << routes_from_attributes(list, decl)
 	}
 	return out
 }
 
+// is_veb_result_type reports whether `type_name` is `veb.Result` or `!veb.Result`
+// under the imports and module declaration in the file.
+fn is_veb_result_type(type_name string, result_types []string) bool {
+	base := if type_name.starts_with('!') { type_name[1..] } else { type_name }
+	return base in result_types
+}
+
+// veb_type_names returns the spellings of `veb.Result` and `veb.Context` (plus
+// structs that embed `veb.Context`, directly or transitively) used in `a`.
+fn veb_type_names(a &flat.FlatAst) ([]string, []string) {
+	mut result_types := []string{}
+	mut context_types := []string{}
+	mut shadowed_aliases := []string{}
+	for node in a.nodes {
+		if node.kind == .import_decl && node.value != 'veb' {
+			alias := node.typ_text()
+			if alias != '' && alias !in shadowed_aliases {
+				shadowed_aliases << alias
+			}
+		}
+	}
+	for node in a.nodes {
+		if node.kind == .module_decl && node.value == 'veb' {
+			if 'Result' !in result_types {
+				result_types << 'Result'
+			}
+			if 'Context' !in context_types {
+				context_types << 'Context'
+			}
+			continue
+		}
+		if node.kind != .import_decl || node.value != 'veb' {
+			continue
+		}
+		alias := if node.typ_text() != '' { node.typ_text() } else { 'veb' }
+		if alias !in shadowed_aliases {
+			res := '${alias}.Result'
+			if res !in result_types {
+				result_types << res
+			}
+			ctx := '${alias}.Context'
+			if ctx !in context_types {
+				context_types << ctx
+			}
+		}
+		for child_id in a.children_of(node) {
+			child := a.node(child_id)
+			if child.kind != .ident {
+				continue
+			}
+			if child.value == 'Result' && 'Result' !in result_types {
+				result_types << 'Result'
+			} else if child.value == 'Context' && 'Context' !in context_types {
+				context_types << 'Context'
+			}
+		}
+	}
+	if result_types.len == 0 {
+		return result_types, context_types
+	}
+	mut changed := true
+	for changed {
+		changed = false
+		for node in a.nodes {
+			if node.kind != .struct_decl {
+				continue
+			}
+			struct_name := node.value.all_before('[')
+			if struct_name in context_types {
+				continue
+			}
+			for child_id in a.children_of(node) {
+				child := a.node(child_id)
+				if child.kind != .field_decl {
+					continue
+				}
+				params := child.generic_params()
+				if params.len > 0 && params[0].contains('e')
+					&& child.typ_text().all_before('[') in context_types {
+					context_types << struct_name
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	return result_types, context_types
+}
+
 // fn_node_index returns the node index of the function declaration `decl`
-// describes, matched on the name the AST gives the function.
+// describes, matched on both its AST name and source position.
 fn fn_node_index(a &flat.FlatAst, decl astquery.Declaration) ?int {
 	target := if decl.receiver != '' { '${decl.receiver}.${decl.name}' } else { decl.name }
 	for index, node in a.nodes {
-		if node.kind != .fn_decl && node.kind != .c_fn_decl {
+		if node.kind != .fn_decl || node.value != target {
 			continue
 		}
-		if node.value == target {
+		if file := a.source_files[node.pos.id] {
+			position := file.position(node.pos)
+			if file.name == decl.file && position.line == decl.line
+				&& position.column == decl.column {
+				return index
+			}
+		} else if decl.line == 0 && decl.column == 0 {
 			return index
 		}
 	}
@@ -147,12 +255,20 @@ fn routes_from_attributes(attributes []string, decl astquery.Declaration) []Rout
 		if attr_name == 'mcptool' || attr_name.starts_with('mcptool_') {
 			continue
 		}
-		if lower == 'unsafe' || entry.contains(': ') {
+		if attr_name in ['openapi', 'openapi_handler', 'openapisummary', 'openapisummary_value',
+			'openapioperationid', 'openapioperationid_value'] {
+			continue
+		}
+		if lower == 'unsafe' || lower.starts_with('if ') || lower.starts_with('description:')
+			|| lower.starts_with('host:') || entry.contains(': ') {
 			continue
 		}
 		if path == '' {
 			path = '/' + entry
 		}
+	}
+	if methods.len == 0 {
+		methods = ['get']
 	}
 	if path == '' {
 		path = '/' + decl.name.all_after_last('.')
