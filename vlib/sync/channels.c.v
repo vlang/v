@@ -168,11 +168,11 @@ pub fn (mut ch Channel) close(errs ...IError) {
 		ch.close_err = errs[0]
 	}
 	$if race ? {
-		// Like Go: close is a write of the channel that races with unsynchronized sends,
-		// and it happens before a receive that returns because the channel is closed. The
-		// release covers `close_err`, and comes before `closed` is set, which a receiver can
-		// see right away.
-		racewrite(ch.race_addr())
+		// Unlike Go, V's close is coordinated with sends and receives through
+		// `close_claimed`, `closed` and the channel semaphores, so a concurrent send
+		// that succeeds or finds the channel closed is not a data race. Model only the
+		// happens-before edge: the release covers `close_err` and comes before `closed`
+		// is set, so any send, receive or select that observes closed can acquire it.
 		racerelease(ch.race_addr())
 		racedisable()
 	}
@@ -251,8 +251,8 @@ pub fn (mut ch Channel) closed() bool {
 	return C.atomic_load_u16(&ch.closed) != 0
 }
 
-// race_addr is the address that stands for the channel itself in the race detector, like
-// `c.raceaddr()` in Go's runtime: sends read it, close writes it.
+// race_addr is the address that carries the close release/acquire edge in the race
+// detector, so a send, receive or select that observes `closed` happens after the close.
 @[inline]
 fn (ch &Channel) race_addr() voidptr {
 	return voidptr(&ch.ringbuf)
@@ -348,11 +348,9 @@ fn (mut ch Channel) try_push_to_select(src voidptr) bool {
 
 fn (mut ch Channel) try_push_priv(src voidptr, no_block bool) ChanState {
 	$if race ? {
-		// Like Go: a send is a read of the channel, which races with an unsynchronized close.
-		raceread(ch.race_addr())
+		// The implementation is hidden, but the sent value is the caller's memory. Like Go,
+		// read it before the send, which the receive happens after.
 		if src != nil {
-			// The implementation is hidden, but the sent value is the caller's memory. Like Go,
-			// read it before the send, which the receive happens after.
 			racereadrange(src, int(ch.objsize))
 		}
 		racedisable()
@@ -940,13 +938,6 @@ fn channel_select_priv(mut channels []&Channel, dir []Direction, mut objrefs []v
 			mut i := j + rnd
 			if i >= channels.len {
 				i -= channels.len
-			}
-			$if race ? {
-				if dir[i] == .push {
-					raceenable()
-					raceread(channels[i].race_addr())
-					racedisable()
-				}
 			}
 			stat := if dir[i] == .push {
 				channels[i].try_push_impl(objrefs[i], true)

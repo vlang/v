@@ -1,5 +1,7 @@
 module sync
 
+import time
+
 // Cond is a condition variable: waiters block on `wait` and are woken by
 // `signal` (one waiter) or `broadcast` (all waiters). It is associated with
 // an external Mutex, which `wait` releases while it blocks and reacquires
@@ -25,7 +27,8 @@ pub fn new_cond(m &Mutex) &Cond {
 	return c
 }
 
-// wait waits for condition notification.
+// wait waits indefinitely for condition notification, holding no external
+// lock while suspended and reacquiring it before returning.
 // NOTE: Spurious wakeups are possible; always use in a loop:
 // mutex.lock()
 // for !condition {
@@ -34,6 +37,24 @@ pub fn new_cond(m &Mutex) &Cond {
 // mutex.unlock()
 @[direct_array_access]
 pub fn (mut c Cond) wait() {
+	c.wait_priv(-1)
+}
+
+// timed_wait waits for condition notification for at most `timeout`
+// nanoseconds and reports whether a signal arrived. A non-positive timeout
+// does not wait. Like `wait`, it releases the external mutex while waiting
+// and reacquires it before returning. Check the condition in a loop to handle
+// spurious wakeups.
+@[direct_array_access]
+pub fn (mut c Cond) timed_wait(timeout i64) bool {
+	return c.wait_priv(timeout)
+}
+
+// wait_priv shares the waiter queue between the unbounded and bounded waits.
+// A negative timeout blocks without a deadline; otherwise it waits up to
+// `timeout` nanoseconds.
+@[direct_array_access]
+fn (mut c Cond) wait_priv(timeout i64) bool {
 	// Create a channel for this waiting operation with capacity 1
 	ch := chan bool{cap: 1}
 	defer {
@@ -47,7 +68,19 @@ pub fn (mut c Cond) wait() {
 
 	// Release external lock and suspend
 	c.mutex.unlock()
-	_ := <-ch // Block until signaled
+	mut signaled := false
+	if timeout < 0 {
+		_ := <-ch // Block until signaled
+		signaled = true
+	} else {
+		select {
+			_ := <-ch {
+				signaled = true
+			}
+			time.Duration(timeout) {
+			}
+		}
+	}
 
 	c.inner_mutex.lock()
 	for i := c.waiters.len - 1; i >= 0; i-- {
@@ -59,6 +92,7 @@ pub fn (mut c Cond) wait() {
 	c.inner_mutex.unlock()
 	// Re-acquire external lock before returning
 	c.mutex.lock()
+	return signaled
 }
 
 // signal wakes one waiting thread.

@@ -38,15 +38,46 @@ pub fn (mut l Latch) count_down() {
 	}
 }
 
-// wait blocks until the counter reaches zero, then returns immediately.
+// wait blocks indefinitely until the counter reaches zero, then returns
+// immediately.
 pub fn (mut l Latch) wait() {
+	l.wait_priv(-1)
+}
+
+// try_wait reports whether the latch is already open, without blocking on a
+// countdown. It shares the latch's mutex with `wait`.
+pub fn (mut l Latch) try_wait() bool {
+	return l.wait_priv(0)
+}
+
+// timed_wait blocks until the counter reaches zero or `timeout` nanoseconds
+// elapse, and reports whether the latch opened. A non-positive timeout checks
+// without waiting.
+pub fn (mut l Latch) timed_wait(timeout i64) bool {
+	return l.wait_priv(timeout)
+}
+
+// wait_priv shares the countdown check between the blocking and bounded waits.
+// A negative timeout waits indefinitely; a non-positive timeout does not wait.
+fn (mut l Latch) wait_priv(timeout i64) bool {
 	l.mutex.lock()
 	defer {
 		l.mutex.unlock()
 	}
-	for l.count > 0 {
-		l.cond.wait()
+	if l.count == 0 {
+		return true
 	}
+	if timeout == 0 {
+		return false
+	}
+	if timeout < 0 {
+		for l.count > 0 {
+			l.cond.wait()
+		}
+		return true
+	}
+	l.cond.timed_wait(timeout)
+	return l.count == 0
 }
 
 // count returns the current counter value.

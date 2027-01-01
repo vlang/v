@@ -29,8 +29,7 @@ pub fn new_parker() &Parker {
 pub fn (mut p Parker) park() {
 	tid := thread_id()
 	p.mutex.lock()
-	if tid in p.permits {
-		p.permits.delete(tid)
+	if p.take_permit(tid) {
 		p.mutex.unlock()
 		return
 	}
@@ -44,6 +43,27 @@ pub fn (mut p Parker) park() {
 	waiter.destroy()
 	// The waker removed this private semaphore before posting.
 	unsafe { free(waiter) }
+}
+
+// try_park consumes a stored permit for the calling thread without waiting,
+// and reports whether one was available. It shares the permit state and mutex
+// with `park`.
+pub fn (mut p Parker) try_park() bool {
+	tid := thread_id()
+	p.mutex.lock()
+	defer {
+		p.mutex.unlock()
+	}
+	return p.take_permit(tid)
+}
+
+// take_permit consumes a permit for `tid` under `p.mutex`.
+fn (mut p Parker) take_permit(tid u64) bool {
+	if tid in p.permits {
+		p.permits.delete(tid)
+		return true
+	}
+	return false
 }
 
 // unpark wakes the thread currently parked with the given thread id. If no

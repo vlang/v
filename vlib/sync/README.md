@@ -247,6 +247,38 @@ lock algorithms as Linux freestanding, parking with XNU ULock word waits instead
 of pthreads. Timed waits retain their original monotonic deadline across signals
 and spurious wakes. Hosted builds and ARM64 macOS retain their native synchronization backend.
 
+## Blocking contracts
+
+Operations that can wait indefinitely are blocking by default; use a bounded
+variant when a wait must not be unbounded:
+
+- `Mutex` / `RwMutex` / `SpinLock`: `lock`, `rlock` block; `try_lock`,
+  `try_rlock`, `try_wlock` do not.
+- `Semaphore`: `wait` blocks; `try_wait` and `timed_wait(timeout)` are bounded.
+  `timeout` is in nanoseconds.
+- `Channel`: `push` / `pop` and `<-` / `chan <-` block; `try_push`, `try_pop`,
+  and `channel_select(..., timeout)` are bounded.
+- `Cond`: `wait` blocks indefinitely; `timed_wait(timeout)` waits at most
+  `timeout` nanoseconds and reports whether a signal arrived. Both release the
+  associated mutex while suspended and reacquire it before returning.
+- `Latch`: `wait` blocks indefinitely; `try_wait` checks without waiting and
+  `timed_wait(timeout)` waits at most `timeout` nanoseconds. Both report
+  whether the latch is open.
+- `StampedLock`: `read_lock` / `write_lock` block; `try_read_lock` /
+  `try_write_lock` and `try_optimistic_read` do not wait for a conflict.
+- `Parker`: `park` blocks until unparked; `try_park` only consumes an already
+  stored permit.
+
+`Once.do`, `Once.do_with_param`, `ManyTimes.do`, `WaitGroup.wait`,
+`TaskGroup.wait`, `with_task_group`, `Barrier.wait`, `Phaser.arrive_and_wait`,
+`OnceLock.get_or_init`, and `LazyLock.get` are inherently blocking rendezvous
+or initializer waits and intentionally have no `try_` variant.
+
+`@[nosuspend]` is not applied to `vlib/sync` functions: the conservative check
+requires every reachable C declaration to carry a verified contract, and the
+ownership mode rejects compiler-generated ownership operations, so even simple
+accessors cannot satisfy the contract in all supported build modes.
+
 ## Reference-counted atomics
 
 With ownership checking enabled, `sync.arc.new_atomic(value)` creates an

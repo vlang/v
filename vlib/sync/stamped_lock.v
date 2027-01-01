@@ -58,6 +58,20 @@ pub fn (mut l StampedLock) read_lock() {
 	l.readers++
 }
 
+// try_read_lock acquires shared read access only if no writer is active,
+// without waiting. It returns true when the read hold was acquired.
+pub fn (mut l StampedLock) try_read_lock() bool {
+	l.mutex.lock()
+	defer {
+		l.mutex.unlock()
+	}
+	if l.writing {
+		return false
+	}
+	l.readers++
+	return true
+}
+
 // read_unlock releases one shared read hold.
 pub fn (mut l StampedLock) read_unlock() {
 	l.mutex.lock()
@@ -81,6 +95,20 @@ pub fn (mut l StampedLock) write_lock() {
 		l.cond.wait()
 	}
 	l.writing = true
+}
+
+// try_write_lock acquires exclusive access only if no readers or writer are
+// active, without waiting. It returns true when the write hold was acquired.
+pub fn (mut l StampedLock) try_write_lock() bool {
+	l.mutex.lock()
+	defer {
+		l.mutex.unlock()
+	}
+	if l.writing || l.readers > 0 {
+		return false
+	}
+	l.writing = true
+	return true
 }
 
 // write_unlock releases exclusive access, invalidating outstanding optimistic
