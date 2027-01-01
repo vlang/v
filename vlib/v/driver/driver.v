@@ -3631,6 +3631,23 @@ fn ensure_v_linux_cross_sysroot() !string {
 	return sysroot
 }
 
+// v_require_emscripten_compiler returns an error with installation guidance when a build
+// for Emscripten is about to run a compiler driver of its SDK that is not installed.
+// Any other compiler (`clang`, `ccache emcc`) is left to report its own failure.
+fn v_require_emscripten_compiler(target_os string, c_compiler string) ! {
+	if target_os != 'wasm32_emscripten' {
+		return
+	}
+	driver_name := os.file_name(c_compiler).to_lower_ascii()
+	if driver_name !in ['emcc', 'emcc.bat', 'emcc.exe', 'em++', 'em++.bat', 'em++.exe']
+		|| cmdexec.program_exists(c_compiler) {
+		return
+	}
+	return error('error: cannot build for target `wasm32_emscripten`: C compiler `${c_compiler}` was not found.
+Install the Emscripten SDK (https://emscripten.org/docs/getting_started/downloads.html) and activate it so `emcc` is on PATH,
+or build a native WebAssembly module instead, which needs no Emscripten: `v -b wasm -o out.wasm input.v`.')
+}
+
 fn c_compiler_target_args(target pref.Target, c_compiler string, compiler_explicit bool, linux_cross_sysroot string) ![]string {
 	host := pref.host_target()
 	if target.os == host.os && target.arch == host.arch {
@@ -20205,6 +20222,13 @@ pub fn run(args []string) {
 				early_dumped_flags << target_args
 				early_dumped_flags << resolved_c_flags
 				write_v_c_flags_dump(dump_c_flags, early_dumped_flags, cc_dir)
+			}
+			// Every mode that needs no C compiler, and every error in the V program, is done
+			// by now: the object files below are the first use of the selected compiler.
+			v_require_emscripten_compiler(prefs.normalized_target_os(), c_compiler) or {
+				eprintln(err.msg())
+				cleanup_c_build_dir(cc_dir)
+				exit(1)
 			}
 			c_object_cache_stats.vroot = prefs.vroot
 			if race && !c_only && !is_o && generate_c_project.len == 0 {

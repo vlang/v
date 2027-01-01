@@ -255,3 +255,19 @@ V3_TEST_WASM=1 ./v vlib/v/compiler_tests/wasm_codegen_test.v
 
 The compiler tests also run the add example under Wasmer when it is installed, and check host
 callbacks, missing imports, memory growth, and allocations shared with V code.
+
+## Emscripten output (needs the Emscripten SDK)
+
+The native backend above emits a standalone `.wasm` module and never invokes Emscripten.
+If you instead need Emscripten's JavaScript shell or HTML page, target `wasm32_emscripten`
+explicitly. V then compiles the generated C with `emcc` from an activated
+[Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html) on your `PATH`;
+`-cc emcc` is the default for this target, and `-cc` can name another path to it:
+
+```sh
+./v -os wasm32_emscripten -o hello.html examples/hello_world.v
+```
+
+Without `emcc`, such a build fails with a message about installing the SDK. Checking a program
+(`-check`) and emitting only C (`-o hello.c`) run no C compiler, so they work without
+Emscripten installed.
