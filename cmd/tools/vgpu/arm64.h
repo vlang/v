@@ -1791,6 +1791,47 @@ LITERAL uint ParseInteger[] = {
 
 GPU_NOINLINE void copy_slice(LOCAL Builder &c, bool bytes, bool words);
 
+// Replace the byte on the expression stack with the result of a character test.
+// Each test is a union of byte ranges. ccmp skips the remaining ranges after a
+// match, so cset always tests the lo condition.
+GPU_NOINLINE bool byte_test(LOCAL Builder &c) {
+    uint name = c.i+1, first = 48, count = 0;
+    bool hex = word(c.b, name, "is_hex_digit"), alnum = word(c.b, name, "is_alnum");
+    bool letter = word(c.b, name, "is_letter"), space = word(c.b, name, "is_space");
+    if (word(c.b, name, "is_digit")) count = 10;
+    else if (word(c.b, name, "is_oct_digit")) count = 8;
+    else if (word(c.b, name, "is_bin_digit")) count = 2;
+    else if (word(c.b, name, "is_capital")) {
+        first = 65;
+        count = 26;
+    } else if (!hex && !alnum && !letter && !space) return false;
+    pop_value(c, 0);
+    if (count) {
+        emit(c, 0x51000001 | (first << 10)); // sub w1, w0, #first
+        emit(c, 0x7100003f | (count << 10)); // cmp w1, #count
+    } else if (space) {
+        emit(c, 0x51002401); // sub w1, w0, #9
+        emit(c, 0x7100143f); // cmp w1, #5
+        emit(c, 0x12001802); // and w2, w0, #0x7f
+        emit(c, 0x51008042); // sub w2, w2, #32 (space or no-break space)
+        emit(c, 0x7a412840); // ccmp w2, #1, #0, hs
+        emit(c, 0x51021402); // sub w2, w0, #133 (next line)
+        emit(c, 0x7a412840); // ccmp w2, #1, #0, hs
+    } else {
+        emit(c, 0x321b0001); // orr w1, w0, #0x20 (lower case)
+        emit(c, 0x51018421); // sub w1, w1, #'a'
+        emit(c, hex ? 0x7100183f : 0x7100683f); // cmp w1, #6 or #26
+        if (!letter) {
+            emit(c, 0x5100c002); // sub w2, w0, #'0'
+            emit(c, 0x7a4a2840); // ccmp w2, #10, #0, hs
+        }
+    }
+    emit(c, 0x1a9f27e0); // cset w0, lo
+    emit(c, Push);
+    c.type = Bool;
+    return true;
+}
+
 // Save the method on the operator stack while evaluating its string argument.
 enum { StartsWith = 1, EndsWith, JoinArray, IndexString, Split, Replace, StringContains,
        StringBefore, StringAfter, BeforeLast, AfterLast, StringIndex };
@@ -4509,13 +4550,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
         }
         if (k == '.' && t[c.i+2].kind == '(' && t[c.i+3].kind == ')') {
-            if (c.type == U8 && word(c.b, c.i+1, "is_digit")) {
-                pop_value(c, 0);
-                emit(c, 0x5100c000); // sub w0, w0, #'0'
-                emit(c, 0x7100281f); // cmp w0, #10
-                emit(c, 0x1a9f27e0); // cset w0, lo
-                emit(c, Push);
-                c.type = Bool;
+            if (c.type == U8 && byte_test(c)) {
                 c.i += 4;
                 continue;
             }
