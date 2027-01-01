@@ -89,6 +89,7 @@ fn test_builtin_names() {
 	println: func(); error: func() -> u32; panic: func(); exit: func(); copy: func(); init: func();
 	main: func(); %u32: func(); %string: func(); map: func(); malloc: func(); new-node: func();
 	size-t: func(); gc-collect: func(); array: func();
+	uint: func(); u7: func(); i1: func(); i24: func(uint: u32, u7: u32);
 }
 interface types {
 	record %option { a: %error }
@@ -100,6 +101,7 @@ interface types {
 }')
 	expect_lines(gen, 'pub fn print_(panic_ string, string_ u32, map_ u32, u8_ u32, error string, rune_ u32, int_ u32) {',
 		'pub fn init_() {', 'pub fn main_() {', 'pub fn string_() {', 'pub fn new_node_() {',
+		'pub fn uint_() {', 'pub fn u7_() {', 'pub fn i1_() {', 'pub fn i24_(uint_ u32, u7 u32) {',
 		'pub type Error_ = String', 'pub struct Option_ {', 'pub struct String {')
 }
 
@@ -179,6 +181,8 @@ fn test_options_and_results() {
 	h: func(x: result<u32, code>, y: result, z: res, w: opt) -> res;
 	i: func() -> option<result<_, code>>;
 	j: func() -> list<result<u32>>;
+	k: func() -> result<u32, list<u8, 4>>;
+	l: func(x: result<list<u8, 4>, map<string, u8>>);
 	record r1 { a: result<u32, code>, b: option<option<u8>>, c: res }
 	variant v1 { a(option<u32>), b(result) }
 }')
@@ -187,7 +191,8 @@ fn test_options_and_results() {
 		'pub fn c() !u32 {', '// d fails with a `String_error`.', 'pub fn d() ! {', 'pub fn e() ! {',
 		'pub fn f() !Option_u32 {', 'pub fn g() !Result_u32_code {', '// h fails with a `Code_error`.',
 		'pub fn h(x Result_u32_code, y Result, z Res, w Opt) !u32 {', 'pub fn i() ?Result_void_code {',
-		'pub fn j() []Result_u32 {', 'pub struct Code_error {', '\tvalue Code',
+		'pub fn j() []Result_u32 {', '// k fails with a `Array_4_u8_error`.', 'pub struct Array_4_u8_error {',
+		'pub fn l(x Result_array_4_u8_map_string_u8) {', 'pub struct Code_error {', '\tvalue Code',
 		'pub type Result_u32_code = Result_u32_code_ok | Result_u32_code_err')
 	assert !gen.contains('voidptr')
 }

@@ -13,7 +13,7 @@ const v_keywords = ['as', 'asm', 'assert', 'atomic', 'break', 'const', 'continue
 // v_builtin_types cannot be used as names of values or functions.
 const v_builtin_types = ['any', 'array', 'bool', 'byte', 'byteptr', 'char', 'charptr', 'f32', 'f64',
 	'i128', 'i16', 'i32', 'i64', 'i8', 'int', 'isize', 'map', 'rune', 'string', 'thread', 'u128',
-	'u16', 'u32', 'u64', 'u8', 'usize', 'void', 'voidptr']
+	'u16', 'u32', 'u64', 'u8', 'uint', 'usize', 'void', 'voidptr']
 
 // v_builtin_functions are the functions of `builtin`, which a file without a `module` clause
 // cannot declare again, and the functions that V calls or declares itself.
@@ -89,6 +89,7 @@ fn (kind NameKind) is_reserved(name string) bool {
 		.function {
 			name in v_keywords || name in v_builtin_types || name in v_builtin_functions
 				|| name in ['errno', 'offsetof'] // C macros
+				|| is_integer_type_name(name)
 				|| name.ends_with('_t') // C types, like `size_t`
 				|| v_runtime_prefixes.any(name.starts_with(it))
 		}
@@ -100,6 +101,12 @@ fn (kind NameKind) is_reserved(name string) bool {
 				'panic_debug']
 		}
 	}
+}
+
+// is_integer_type_name reports whether `name` is `i` or `u` followed by digits. V reserves
+// these names for integers of any width, like `u7`.
+fn is_integer_type_name(name string) bool {
+	return name.len > 1 && name[0] in [`i`, `u`] && name[1..].bytes().all(it.is_digit())
 }
 
 // Names allocates the names of one V scope.

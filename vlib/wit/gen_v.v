@@ -362,7 +362,8 @@ fn (mut g VGen) plain_type(scope int, t WitType) string {
 
 // type_words turns a V type like `[]?u32` into a part of a name.
 fn type_words(typ string) string {
-	return typ.replace_each(['[]', 'list_', '[', '_', ']', '_', '?', 'option_', '&', 'borrow_']).trim('_')
+	return typ.replace_each(['[]', 'list_', 'map[', 'map_', '[', 'array_', ']', '_', '?', 'option_',
+		'&', 'borrow_']).trim('_')
 }
 
 // helper returns the name of the helper type `key`, and whether it has to be declared.
