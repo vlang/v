@@ -202,6 +202,11 @@ inline schemas avoid discriminator mappings to the custom top-level component.
 
 Field attributes `description: '...'` and `example: '...'` supply schema metadata. Examples
 are decoded as JSON, including objects and arrays; invalid JSON becomes a string example.
+Validation attributes understood by `ctx.bind` are reflected as well: `required` strings get
+`minLength: 1` (or their larger `min`), string `min`/`max` become `minLength`/`maxLength`,
+signed and unsigned integer `min`/`max` become `minimum`/`maximum`, and `email` sets
+`format: 'email'`. Optional fields and non-string/non-integer fields are skipped because
+`ctx.bind` does not validate them.
 Use `@[example: '"true"']` for the string `true`, or `@[example: 'true']` for the boolean.
 Default component names use the reflected module-qualified type name. Map these names
 with `schema_names` (names allow letters, digits, `.`, `_` and `-`), or call

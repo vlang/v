@@ -284,6 +284,47 @@ fn (mut doc OpenApiDocument) schema_field[T](value T, attrs []string) OpenApiSch
 			schema['example'] = json2.decode[json2.Any](example) or { json2.Any(example) }
 		}
 	}
+	// Mirror the validation vocabulary ctx.bind understands. Option fields and
+	// non-string/non-integer fields are skipped because bind does not validate them.
+	$if T is string {
+		mut min_len := if bind_has_attr(attrs, 'required') { 1 } else { 0 }
+		if min := bind_int_attr(attrs, 'min') {
+			if min > min_len { min_len = min }
+		}
+		if min_len > 0 {
+			schema['minLength'] = json2.Any(min_len)
+		}
+		if max := bind_int_attr(attrs, 'max') {
+			if max >= 0 {
+				schema['maxLength'] = json2.Any(max)
+			}
+		}
+		if bind_has_attr(attrs, 'email') {
+			schema['format'] = json2.Any('email')
+		}
+	} $else $if T is u8 || T is u16 || T is u32 || T is u64 || T is uint || T is usize {
+		if min := bind_unsigned_attr(attrs, 'min') {
+			if !min.negative {
+				schema['minimum'] = json2.Any(min.magnitude)
+			}
+		}
+		if max := bind_unsigned_attr(attrs, 'max') {
+			if max.negative {
+				// Unsigned values are >= 0, so a negative maximum rejects every value.
+				schema['minimum'] = json2.Any(0)
+				schema['maximum'] = json2.Any(-1)
+			} else {
+				schema['maximum'] = json2.Any(max.magnitude)
+			}
+		}
+	} $else $if T is i8 || T is i16 || T is int || T is i32 || T is i64 || T is isize {
+		if min := bind_signed_attr(attrs, 'min') {
+			schema['minimum'] = json2.Any(min)
+		}
+		if max := bind_signed_attr(attrs, 'max') {
+			schema['maximum'] = json2.Any(max)
+		}
+	}
 	return schema
 }
 

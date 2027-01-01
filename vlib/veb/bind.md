@@ -8,3 +8,5 @@ attributes and returns an error when decoding or validation fails.
 
 For strings, `min` and `max` count Unicode code points. For example, `Žofie` satisfies
 both `min: 5` and `max: 5`. For integers, these bounds apply to the numeric value.
+`OpenApiDocument` reflects the same attributes into schema constraints (`minLength`,
+`maxLength`, `minimum`, `maximum` and `format: 'email'`).
