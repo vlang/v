@@ -2209,6 +2209,9 @@ fn test_a_missing_embedded_asset_is_recorded_and_invalidates_the_cache() {
 	assert unbuildable_tool_failure(entry) == none, 'restoring the asset must retry the failed production build'
 	rebuilt := os.exec([...build_args, '-dump-files', dumped, '-o', binary, source])
 	assert rebuilt.exit_code == 0, rebuilt.output
+	// A production binary carries the payload without its path, and still depends on the file.
+	rebuilt_recorded := os.read_file(dumped)!.split_into_lines()
+	assert os.real_path(asset) in rebuilt_recorded || asset in rebuilt_recorded
 	ran := os.exec([binary])
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.trim_space() == '14', ran.output
