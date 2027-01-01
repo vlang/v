@@ -1999,6 +1999,13 @@ An iteration can also change the variable or the bound of a range, through a poi
 `unsafe` block. The goal `the loop variable keeps its value` fails for the first; the verifier
 skips a function with the second.
 
+After `if line.starts_with(prefix)` or `ends_with`, the verifier knows that `line.len >=
+prefix.len`, so `line[prefix.len..]` is in range. The argument must be a literal, a constant of
+the module with a literal value, or a local string. The results of `trim_space`, `all_before`,
+`all_after` and similar methods are not longer than the string, and `s.split(',')` has at least
+one element. These facts about `builtin` are trusted, like its signatures;
+`vlib/v/verify/text_calls_test.v` compares them with the functions.
+
 The length of an array constant, such as `os.args.len`, is the same in all of a function, also
 after calls whose effects are unknown.
 

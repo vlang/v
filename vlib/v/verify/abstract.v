@@ -1864,6 +1864,7 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 			return result
 		}
 	}
+	facts := if named { TextCall{} } else { g.text_call(node, target, value, state) }
 	mut argument_ids := [receiver_id]
 	argument_ids << g.a.children_of(node)[1..]
 	if named {
@@ -1885,7 +1886,9 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 				value: Value{ ...value, type_name: g.type_name_in(signature.module_name, typ) }
 			}
 		}
-		return g.abstract_call(node, target, argument_ids, mut state)
+		result := g.abstract_call(node, target, argument_ids, mut state)!
+		g.assume_text_result(facts, result, mut state)
+		return result
 	}
 	// The receiver was evaluated above; pass the remaining arguments only.
 	signature := g.signatures[target]
@@ -1907,11 +1910,13 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		g.expose_place(callee, receiver_id, state)!
 	}
 	g.receiver_carries_pointers = g.carries_pointers(value) || unmodeled_global || by_address
-	return g.abstract_call_with(node, target, Signature{
+	result := g.abstract_call_with(node, target, Signature{
 		...signature
 		parameters:  signature.parameters[1..]
 		result_from: signature.result_from - 1
-	}, argument_ids[1..], mut state)
+	}, argument_ids[1..], mut state)!
+	g.assume_text_result(facts, result, mut state)
+	return result
 }
 
 // expose_place records that a call receives the address of `id`, such as
