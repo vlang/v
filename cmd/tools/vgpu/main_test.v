@@ -6153,6 +6153,267 @@ fn main() {
 	}
 }
 
+fn test_metal_array_spread() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_spread_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'spread.v')
+		program := os.join_path(dir, 'spread')
+		os.write_file(input, "module main
+
+struct Point {
+	x int
+	y int
+}
+
+fn tail(args []string, n int) []string {
+	return ['self', ...args[..n]]
+}
+
+fn command(exe string, flags []string, mode []string, src string) []string {
+	return [exe, '-nocache', ...flags, ...mode, '-o', 'out', src, ...flags.map(it + '!')]
+}
+
+fn total(ns ...int) int {
+	mut sum := 0
+	for n in ns {
+		sum = sum * 10 + n
+	}
+	return sum
+}
+
+fn trace(s string, mut log []string) []string {
+	log << s
+	return [s, s]
+}
+
+fn main() {
+	args := ['a', 'b', 'c']
+	empty := []string{}
+	println(tail(args, 2).join(' '))
+	println(tail(args, 0).len)
+	println(command('v', ['-g', '-w'], empty, 'x.v').join(' '))
+	println(command('v', empty, ['-prod'], 'x.v').join(' '))
+	nums := [1, 2, 3]
+	small := [i32(-4), 5]!
+	wide := [i32(7), ...small, 8, ...small]
+	println(wide.len)
+	for w in wide {
+		println(w)
+	}
+	println([0, ...nums, 9, ...nums].len)
+	println(total(...[0, ...nums, 9, ...nums]))
+	mut copy := ['z', ...args]
+	copy[1] = 'changed'
+	copy << 'end'
+	println(copy.join(',') + ' ' + args.join(','))
+	both := [...args, ...args, 'x', ...empty, ...args]
+	println(both.join(''))
+	same := [...args, ...empty]
+	println(same.join('') + '\${same.len}')
+	points := [Point{1, 2}, ...[Point{3, 4}, Point{5, 6}], Point{7, 8}]
+	mut area := 0
+	for p in points {
+		area += p.x * p.y
+	}
+	println('\${points.len} \${area}')
+	nested := [[1], ...[[2, 3], [4]], nums]
+	println('\${nested.len} \${nested[1][1]} \${nested[3].len}')
+	mut log := []string{}
+	order := [trace('p', mut log)[0], ...trace('q', mut log), trace('r', mut log)[1],
+		...trace('s', mut log)]
+	println(order.join('') + ' ' + log.join(''))
+	flag := nums.len > 2
+	println([if flag { 'yes' } else { 'no' }, ...if flag { args } else { empty }, 'k\${nums.len}'].join(' '))
+	println(['\${['in', ...args].join('/')}', ...'a b'.split(' ')].join('|'))
+	many := [
+		'one',
+		...args,
+		// a comment
+		'two',
+		...args,
+	]
+	println(many.len)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == [
+			'self a b',
+			'1',
+			'v -nocache -g -w -o out x.v -g! -w!',
+			'v -nocache -prod -o out x.v',
+			'6',
+			'7',
+			'-4',
+			'5',
+			'8',
+			'-4',
+			'5',
+			'8',
+			'1239123',
+			'z,changed,b,c,end a,b,c',
+			'abcabcxabc',
+			'abc3',
+			'4 100',
+			'4 3 3',
+			'pqqrss pqrs',
+			'yes a b c k3',
+			'in/a/b/c|a|b',
+			'8',
+		]
+		helpers := 'fn none() {} fn sum(ns ...int) int { return ns.len }'
+		// The helpers and a valid statement compile, so each rejection below comes from the statement.
+		for valid in [
+			"println(['y', ...a, 'z', ...a].len)",
+			"println([...a, 'z'].len)",
+			'println(sum(...[0, ...n]))',
+		] {
+			os.write_file(input, "${helpers} fn main() { a := ['x'] n := [1] s := 'x'\n${valid} }")!
+			build(input, program)!
+		}
+		for invalid in [
+			"println(['y', ...n].len)",
+			'println([1, ...a].len)',
+			'println([...a, 1].len)',
+			'println([...a, ...n].len)',
+			"println(['y', ...s].len)",
+			'println([1, ...1].len)',
+			"println(['y', ...].len)",
+			"println(['y', ......a].len)",
+			"println(['y', ...none()].len)",
+			"println(['y' ...a 'z'].len + )",
+			"println(['y', ...a)",
+		] {
+			os.write_file(input, "${helpers} fn main() { a := ['x'] n := [1] s := 'x'\n${invalid} }")!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
+fn test_metal_mutable_reference_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_mutref_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'mutref.v')
+		program := os.join_path(dir, 'mutref')
+		os.write_file(input, "module main
+
+struct Item {
+mut:
+	n    int
+	tags []string
+}
+
+fn (mut i Item) bump() int {
+	i.n++
+	return i.n
+}
+
+fn grow(mut i Item, by int) int {
+	i.n += by
+	i.tags << 't\${i.n}'
+	return i.bump()
+}
+
+fn outer(mut i Item) int {
+	return grow(mut i, 10) + i.n
+}
+
+fn replace(mut i Item) {
+	i = Item{
+		n: 77
+	}
+}
+
+fn two(mut a Item, mut b Item) {
+	a.n++
+	b.n += 2
+}
+
+fn through(i &Item) int {
+	return i.n
+}
+
+fn copied(mut i Item) Item {
+	mut c := i
+	c.n = 1000
+	return c
+}
+
+fn make() &Item {
+	return &Item{
+		n: 1
+	}
+}
+
+fn main() {
+	mut r := make()
+	same := r
+	mut v := Item{}
+	println(grow(mut r, 3))
+	println(grow(mut v, 3))
+	println(outer(mut r))
+	println(grow(mut r, r.bump()))
+	two(mut r, mut v)
+	println('\${r.n} \${same.n} \${v.n}')
+	two(mut r, mut r)
+	println(copied(mut r).n)
+	println('\${r.n} \${same.n} \${v.n} \${r.tags.join(',')} \${same.tags.len}')
+	for _ in 0 .. 3 {
+		grow(mut r, 1)
+	}
+	if r.n > 1 {
+		mut q := r
+		println(grow(mut q, 4) + outer(mut q))
+	}
+	println('\${r.n} \${through(same)} \${same.tags.len}')
+	replace(mut r)
+	println('\${r.n} \${same.n} \${r.tags.len}')
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == [
+			'5',
+			'4',
+			'32',
+			'35',
+			'36 36 6',
+			'1000',
+			'39 39 6 t4,t15,t34 3',
+			'172',
+			'61 61 8',
+			'77 77 0',
+		]
+		helpers := 'struct A { mut: n int } struct B { mut: n int } fn set(mut a A, n int) { a.n = n }'
+		// The helpers and a valid statement compile, so each rejection below comes from the statement.
+		for valid in [
+			'set(mut a, 1)\nprintln(a.n + b.n + v.n + c.n)',
+		] {
+			os.write_file(input, '${helpers} fn main() { mut a := &A{} mut b := &B{} mut v := B{} c := &A{}\n${valid} }')!
+			build(input, program)!
+		}
+		for invalid in [
+			'set(mut b, 1)',
+			'set(mut v, 1)',
+			'set(mut c, 1)',
+			'set(a, 1)',
+			'set(mut a)',
+			'set(mut a, 1, 2)',
+		] {
+			os.write_file(input, '${helpers} fn main() { mut a := &A{} mut b := &B{} mut v := B{} c := &A{}\n${invalid} }')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_string_split() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_split_${os.getpid()}')
