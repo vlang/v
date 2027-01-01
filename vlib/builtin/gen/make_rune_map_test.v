@@ -2,6 +2,33 @@ module main
 
 import os
 
+const tmp_dir = os.join_path(os.vtmp_dir(), 'make_rune_map_test_${os.getpid()}')
+const last_row = '10FFFD;<Plane 16 Private Use, Last>;Co;0;L;;;;;N;;;;;\n'
+const a_grave_rows = '00C0;LATIN CAPITAL LETTER A WITH GRAVE;Lu;0;L;0041 0300;;;;N;;;;00E0;\n' +
+	'00E0;LATIN SMALL LETTER A WITH GRAVE;Ll;0;L;0061 0300;;;;N;;;00C0;;00C0\n'
+
+fn testsuite_begin() {
+	os.mkdir_all(tmp_dir)!
+}
+
+fn testsuite_end() {
+	os.rmdir_all(tmp_dir) or {}
+}
+
+// write_ucd creates a UCD directory with the given UnicodeData.txt content.
+fn write_ucd(name string, content string) !string {
+	dir := os.join_path(tmp_dir, name)
+	os.mkdir_all(dir)!
+	os.write_file(os.join_path(dir, 'UnicodeData.txt'), content)!
+	return dir
+}
+
+fn parse_error(name string, content string) !string {
+	dir := write_ucd(name, content)!
+	parse_unicode_data(os.join_path(dir, 'UnicodeData.txt')) or { return err.msg() }
+	return ''
+}
+
 fn map_rune(rows []CaseRange, c u32, lower bool) u32 {
 	mut start := 0
 	mut end := rows.len
@@ -54,7 +81,7 @@ fn test_build_ranges_special_and_constant_modes() {
 	// Single isolated mapping.
 	m.lowers[0x300] = 0x301
 
-	rows := build_ranges(m)
+	rows := build_ranges(m)!
 	assert rows == [
 		CaseRange{ s: 0x100, e: 0x103, u: rune_maps_ul, l: rune_maps_ul },
 		CaseRange{ s: 0x1C4, e: 0x1C6, u: rune_maps_utl, l: rune_maps_utl },
@@ -86,19 +113,90 @@ fn test_render_stamps_unicode_version_and_format() {
 }
 
 fn test_parse_unicode_data_simple_mappings() {
-	path := os.join_path(os.temp_dir(), 'make_rune_map_test_UnicodeData.txt')
 	content := '0041;LATIN CAPITAL LETTER A;Lu;0;L;;;;;N;;;;0061;\n' +
 		'0061;LATIN SMALL LETTER A;Ll;0;L;;;;;N;;;0041;;0041\n' +
-		'0130;LATIN CAPITAL LETTER I WITH DOT ABOVE;Lu;0;L;0049 0307;;;;N;LATIN CAPITAL LETTER I DOT;;;0069;\n'
-	os.write_file(path, content)!
-	defer {
-		os.rm(path) or {}
-	}
-	m := parse_unicode_data(path)!
+		'0130;LATIN CAPITAL LETTER I WITH DOT ABOVE;Lu;0;L;0049 0307;;;;N;LATIN CAPITAL LETTER I DOT;;;0069;\n' + last_row
+	dir := write_ucd('simple', content)!
+	m := parse_unicode_data(os.join_path(dir, 'UnicodeData.txt'))!
 	assert m.uppers.len == 1
 	assert m.lowers.len == 2
 	assert upper_of(m, 0x41) == 0x41
 	assert lower_of(m, 0x41) == 0x61
 	assert upper_of(m, 0x61) == 0x41
 	assert lower_of(m, 0x130) == 0x69
+}
+
+fn test_parse_unicode_data_rejects_malformed_rows() {
+	short := '00E0;LATIN SMALL LETTER A WITH GRAVE;Ll;0;L;0061 0300;;;;N;;;00C0;\n'
+	assert parse_error('short', a_grave_rows + short + last_row)!.ends_with('UnicodeData.txt:3: expected 15 fields, got 14')
+	long := last_row.trim_space() + ';\n'
+	assert parse_error('long', a_grave_rows + long)!.ends_with('UnicodeData.txt:3: expected 15 fields, got 16')
+	bad := a_grave_rows.replace(';00E0;\n', ';00G0;\n')
+	assert parse_error('bad', bad + last_row)!.ends_with('UnicodeData.txt:1: invalid code point `00G0`')
+	big := a_grave_rows.replace(';00E0;\n', ';110000;\n')
+	assert parse_error('big', big + last_row)!.ends_with('UnicodeData.txt:1: code point `110000` is out of range')
+}
+
+fn test_parse_unicode_data_rejects_incomplete_files() {
+	assert parse_error('no_last_row', a_grave_rows)!.ends_with('UnicodeData.txt:2: incomplete file: the last code point is 00E0, expected 10FFFD')
+	assert parse_error('empty', '')!.contains('incomplete file')
+}
+
+fn test_build_ranges_rejects_offsets_used_as_markers() {
+	for off in [rune_maps_ul, rune_maps_utl] {
+		for lower in [false, true] {
+			mut m := CaseMaps{}
+			target := u32(0x300 + off)
+			if lower {
+				m.lowers[0x300] = target
+			} else {
+				m.uppers[0x300] = target
+			}
+			mut msg := ''
+			build_ranges(m) or { msg = err.msg() }
+			assert msg == 'U+0300: case offset ${off} is reserved as a sequence marker in rune_maps', 'lower: ${lower}'
+		}
+	}
+}
+
+struct CliFailure {
+	args     []string
+	expected string
+}
+
+fn test_cli() {
+	exe := os.join_path(tmp_dir, 'make_rune_map.exe')
+	build := os.exec([@VEXE, '-o', exe, os.join_path(@DIR, 'make_rune_map.v')])
+	assert build.exit_code == 0, build.output
+
+	good := write_ucd('cli_good', a_grave_rows + last_row)!
+	short := write_ucd('cli_short', a_grave_rows + '0100;A\n' + last_row)!
+	truncated := write_ucd('cli_truncated', a_grave_rows)!
+	missing := os.join_path(tmp_dir, 'missing')
+	target := os.join_path(tmp_dir, 'rune_map.v')
+
+	for failure in [
+		CliFailure{[good, '1.0.0', '-o', target, '--check'], 'unknown option `--check`'},
+		CliFailure{[good, '1.0.0', target], 'usage:'},
+		CliFailure{[good, '1.0.0', '-o', '-check'], 'usage:'},
+		CliFailure{[short, '1.0.0', '-o', target], ':3: expected 15 fields, got 2'},
+		CliFailure{[truncated, '1.0.0', '-o', target], 'incomplete file'},
+		CliFailure{[missing, '1.0.0', '-o', target], 'error: '},
+		CliFailure{[good, '1.0.0', '-o', target, '-check'], 'does NOT match'},
+	] {
+		os.write_file(target, 'untouched')!
+		mut cmd := [exe]
+		cmd << failure.args
+		res := os.exec(cmd)
+		assert res.exit_code == 1, '${failure.args}: ${res.output}'
+		assert res.output.contains(failure.expected), '${failure.args}: ${res.output}'
+		assert !res.output.contains('panic'), '${failure.args}: ${res.output}'
+		assert os.read_file(target)! == 'untouched', '${failure.args}'
+	}
+
+	written := os.exec([exe, good, '1.0.0', '-o', target])
+	assert written.exit_code == 0, written.output
+	assert os.read_file(target)!.contains('i32(0xC0), 0xC0, 0, 32,')
+	checked := os.exec([exe, good, '1.0.0', '-o', target, '-check'])
+	assert checked.exit_code == 0, checked.output
 }

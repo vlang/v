@@ -10,10 +10,14 @@ import strings
 // <ucd-dir> must contain UnicodeData.txt from the release named by <version>,
 // e.g. https://www.unicode.org/Public/15.0.0/ucd/UnicodeData.txt
 // No network access is required. -check compares the generated table with the
-// existing vlib/builtin/rune_map.v without writing anything.
+// existing vlib/builtin/rune_map.v without writing anything. -o selects another
+// file to write, or to compare with when used together with -check.
 
 const max_rune = 0x10FFFF
 const first_non_ascii = 0x80
+const unicode_data_fields = 15
+// UnicodeData.txt always ends with the last code point of the Plane 16 Private Use range.
+const last_unicode_data_rune = 0x10FFFD
 const rune_maps_ul = -3
 const rune_maps_utl = -2
 
@@ -50,23 +54,37 @@ fn lower_of(m CaseMaps, c u32) u32 {
 	return c
 }
 
+fn parse_code_point(s string) !u32 {
+	cp := u32(s.parse_uint(16, 32) or { return error('invalid code point `${s}`') })
+	if cp > max_rune {
+		return error('code point `${s}` is out of range')
+	}
+	return cp
+}
+
 fn parse_unicode_data(path string) !CaseMaps {
 	mut m := CaseMaps{}
-	for line in os.read_lines(path)! {
+	mut last := u32(0)
+	lines := os.read_lines(path)!
+	for i, line in lines {
 		if line == '' || line.starts_with('#') {
 			continue
 		}
 		f := line.split(';')
-		if f.len < 14 {
-			continue
+		if f.len != unicode_data_fields {
+			return error('${path}:${i + 1}: expected ${unicode_data_fields} fields, got ${f.len}')
 		}
-		cp := u32(f[0].parse_uint(16, 32)!)
+		cp := parse_code_point(f[0]) or { return error('${path}:${i + 1}: ${err}') }
 		if f[12] != '' {
-			m.uppers[cp] = u32(f[12].parse_uint(16, 32)!)
+			m.uppers[cp] = parse_code_point(f[12]) or { return error('${path}:${i + 1}: ${err}') }
 		}
 		if f[13] != '' {
-			m.lowers[cp] = u32(f[13].parse_uint(16, 32)!)
+			m.lowers[cp] = parse_code_point(f[13]) or { return error('${path}:${i + 1}: ${err}') }
 		}
+		last = cp
+	}
+	if last != last_unicode_data_rune {
+		return error('${path}:${lines.len}: incomplete file: the last code point is ${last:04X}, expected ${last_unicode_data_rune:X}')
 	}
 	return m
 }
@@ -119,7 +137,9 @@ fn offsets(start u32, mode OffsetMode, m CaseMaps) (i32, i32) {
 	}
 }
 
-fn build_ranges(m CaseMaps) []CaseRange {
+// build_ranges converts the mappings to rune_maps rows. It fails for a constant
+// offset equal to one of the sequence markers, since map_to would misread it.
+fn build_ranges(m CaseMaps) ![]CaseRange {
 	mut rows := []CaseRange{}
 	mut c := u32(first_non_ascii)
 	for c <= max_rune {
@@ -133,6 +153,13 @@ fn build_ranges(m CaseMaps) []CaseRange {
 		}
 		mode := classify(c, m)
 		uoff, loff := offsets(c, mode, m)
+		if mode == .constant {
+			for off in [uoff, loff] {
+				if off in [rune_maps_ul, rune_maps_utl] {
+					return error('U+${c:04X}: case offset ${off} is reserved as a sequence marker in rune_maps')
+				}
+			}
+		}
 		mut e := c
 		for e + 1 <= max_rune && !(e + 1 >= 0xD800 && e + 1 <= 0xDFFF)
 			&& matches(e + 1, c, mode, m) {
@@ -180,6 +207,11 @@ fn usage() {
 	eprintln('usage: make_rune_map <ucd-dir> <version> [-check] [-o <path>]')
 }
 
+fn fail(msg string) {
+	eprintln('error: ${msg}')
+	exit(1)
+}
+
 fn main() {
 	mut positional := []string{}
 	mut check := false
@@ -194,7 +226,7 @@ fn main() {
 				check = true
 			}
 			'-o' {
-				if i + 1 >= args.len {
+				if i + 1 >= args.len || args[i + 1].starts_with('-') {
 					usage()
 					exit(1)
 				}
@@ -202,44 +234,50 @@ fn main() {
 				output = args[i]
 			}
 			else {
+				if args[i].starts_with('-') {
+					eprintln('error: unknown option `${args[i]}`')
+					usage()
+					exit(1)
+				}
 				positional << args[i]
 			}
 		}
 	}
-	if positional.len < 2 || positional.len > 3 {
+	if positional.len != 2 {
 		usage()
 		exit(1)
 	}
 	ucd_dir := positional[0]
 	version := positional[1]
-	if positional.len == 3 {
-		output = positional[2]
-	}
-	m := parse_unicode_data(os.join_path(ucd_dir, 'UnicodeData.txt'))!
-	rows := build_ranges(m)
-	if rows.len == 0 {
-		eprintln('error: no non-ASCII case mappings found in ${ucd_dir}')
-		exit(1)
-	}
-	generated := render(version, rows)
-	if check {
-		path := if output != '' {
-			output
-		} else {
-			os.join_path(@VMODROOT, 'vlib', 'builtin', 'rune_map.v')
-		}
-		existing := os.read_file(path)!
-		if existing.replace('\r\n', '\n') == generated {
-			println('rune_map.v matches Unicode ${version} UCD data (${rows.len} ranges)')
-		} else {
-			eprintln('rune_map.v does NOT match Unicode ${version} UCD data')
-			exit(1)
-		}
-		return
-	}
 	if output == '' {
 		output = os.join_path(@VMODROOT, 'vlib', 'builtin', 'rune_map.v')
 	}
-	os.write_file(output, generated)!
+	m := parse_unicode_data(os.join_path(ucd_dir, 'UnicodeData.txt')) or {
+		fail(err.msg())
+		return
+	}
+	rows := build_ranges(m) or {
+		fail(err.msg())
+		return
+	}
+	if rows.len == 0 {
+		fail('no non-ASCII case mappings found in ${ucd_dir}')
+	}
+	generated := render(version, rows)
+	if check {
+		existing := os.read_file(output) or {
+			fail('${output}: ${err}')
+			return
+		}
+		if existing.replace('\r\n', '\n') != generated {
+			fail('${output} does NOT match Unicode ${version} UCD data')
+		}
+		println('${output} matches Unicode ${version} UCD data (${rows.len} ranges)')
+		return
+	}
+	os.write_file(output, generated) or {
+		fail('${output}: ${err}')
+		return
+	}
 	println('wrote ${output} from Unicode ${version} UCD data')
 }
