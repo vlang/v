@@ -1116,7 +1116,8 @@ proves `a.len == 1` after `x := a.pop()`. On little-endian hosts it also proves
 `x == 255`. The first byte of each stored integer holds its low eight bits.
 This rule applies to a fresh local byte array alias initialized with bare integer
 literals from 0 to 255, before a possible write or escape. Otherwise the verifier
-still knows the result is a `u8`.
+still knows the result is a `u8`. For lists of up to 16 elements, successive pops
+can use either end. In the example above, a following `a.pop_left()` returns 1.
 
 For an array alias parameter or a local initialized with a fresh alias constructor,
 the verifier can use a method's single unconditional return. The method must take
