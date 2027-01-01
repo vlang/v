@@ -15,6 +15,9 @@ Interactive mode supports the usual dot commands: .tables, .schema,
 formatted as tables, csv, json, html, markdown and more, with .mode
 and .headers.
 
+Put a dot command argument that contains spaces, such as a file name, in single or
+double quotes. .print, .explain and .shell use their text as typed.
+
 The complete list of commands and settings is printed by
 `v sqlite --help`.
 
