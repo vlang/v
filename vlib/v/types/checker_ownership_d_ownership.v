@@ -12123,6 +12123,18 @@ fn (mut tc TypeChecker) ownership_prescan_assign_for_owned_calls(node flat.Node,
 		lhs_id := tc.a.child(&node, i)
 		rhs_id := tc.a.child(&node, i + 1)
 		lhs_name := tc.ownership_lhs_name(lhs_id)
+		// A global outlives the call, so its elements are not locals that the
+		// function can move into a callee's by-value parameter.
+		if lhs_name.len > 0 && lhs_name != '_'
+			&& tc.ownership_prescan_reads_global(lhs_id, lhs_name.all_before('.').all_before('[')) {
+			rhs_owned := tc.ownership_prescan_expr_for_owned_calls(rhs_id, mut owned_locals, mut local_types)
+			rhs_name := tc.ownership_expr_ident_name(rhs_id)
+			if rhs_owned && rhs_name.len > 0 {
+				owned_locals.delete(rhs_name)
+			}
+			i += 2
+			continue
+		}
 		if lhs_name.len > 0 && lhs_name != '_'
 			&& tc.ownership_prescan_assign_literal_to_name(lhs_name, rhs_id, mut owned_locals, mut local_types) {
 			tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
@@ -21250,8 +21262,13 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 			return true
 		}
 		if node.kind == .index && tc.ownership_type_requires_destruction(source_type) {
-			if tc.autofree_mode && tc.ownership_mark_branch_index_copy(lhs_name, expr_id,
-				id, source_type, pos) {
+			// An element of storage the function doesn't own, such as a borrowed
+			// by-value parameter or a global, stays in its container: copy it like a
+			// branch index read instead of clearing the caller's slot.
+			root := name.all_before('.').all_before('[')
+			container_owned := root.len > 0 && root in tc.ownership_state().owned_vars
+			if (tc.autofree_mode || !container_owned) && tc.ownership_mark_branch_index_copy(lhs_name,
+				expr_id, id, source_type, pos) {
 				return true
 			}
 			tc.ownership_mark_owned(name, source_type, pos)
