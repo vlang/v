@@ -4,11 +4,13 @@
 @[has_globals]
 module builtin
 
-#include <io.h>
-#include <fcntl.h>
-#include "@VEXEROOT/vlib/builtin/core_windows.h"
+$if !freestanding {
+	#include <io.h>
+	#include <fcntl.h>
+	#include "@VEXEROOT/vlib/builtin/core_windows.h"
 
-#flag @VEXEROOT/vlib/builtin/core_windows.o
+	#flag @VEXEROOT/vlib/builtin/core_windows.o
+}
 
 // See https://learn.microsoft.com/en-us/windows/win32/winprog/windows-data-types
 // See https://www.codeproject.com/KB/string/cppstringguide1.aspx
@@ -62,19 +64,21 @@ fn C.HeapFree(voidptr, u32, voidptr) bool
 fn C.CreateThread(attributes voidptr, stack_size uint, start_routine voidptr, arg voidptr, flags u32, thread_id &u32) voidptr
 fn C.v_builtin_windows_stream(index u32) voidptr
 
-fn C._setmode(int, int) int
+$if !freestanding {
+	fn C._setmode(int, int) int
 
-// set_stream_binary_mode disables CRT newline translation for redirected stdio streams.
-fn set_stream_binary_mode(stream &C.FILE) {
-	fd := C._fileno(stream)
-	if fd >= 0 {
-		C._setmode(fd, C._O_BINARY)
+	// set_stream_binary_mode disables CRT newline translation for redirected stdio streams.
+	fn set_stream_binary_mode(stream &C.FILE) {
+		fd := C._fileno(stream)
+		if fd >= 0 {
+			C._setmode(fd, C._O_BINARY)
+		}
 	}
 }
 
 fn is_terminal(fd int) int {
 	mut mode := C.DWORD(0)
-	$if v2_native_windows_pe_minimal ? {
+	$if v2_native_windows_pe_minimal ?|| freestanding {
 		if fd != 0 && fd != 1 && fd != 2 {
 			return 0
 		}
@@ -290,7 +294,7 @@ fn write_buf_to_fd_kernel32_or_exit(fd int, buf &u8, buf_len int) {
 
 @[markused]
 fn builtin_init() {
-	$if v2_native_windows_pe_minimal ? {
+	$if freestanding || v2_native_windows_pe_minimal ? {
 		return
 	} $else {
 		install_windows_stack_overflow_handler()
