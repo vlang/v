@@ -177,7 +177,7 @@ GPU_NOINLINE void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, StringArgument, ArrayAny, ArrayAll, ArrayMap, ArrayFilter, SpreadArray, SpreadWords, ArrayLiteral, Fallback, ErrorFallback, FallbackPrint, FallbackDiagnostic, FallbackExit, FallbackReturn, MakeError, RequiredFields, NamedFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
+enum { Negate = 512, Not, Complement, Deref, Receive, Capacity, FillArray, Group, IfTest, IfThen, IfElse, IfChain, Selected, UnsafeExpr, TakeAddress, FieldAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, StringArgument, ArrayAny, ArrayAll, ArrayMap, ArrayFilter, SpreadArray, SpreadWords, ArrayLiteral, Fallback, ErrorFallback, FallbackPrint, FallbackDiagnostic, FallbackExit, FallbackReturn, MakeError, RequiredFields, NamedFields, PayloadFields, Instance, CastValue, Contains, NotContains, IsNil };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -3520,7 +3520,7 @@ GPU_NOINLINE uint rusage_call(LOCAL Builder &c, Operator call) {
 // Comparisons use int so that an upper bound such as 256 stays representable.
 GPU_NOINLINE uint literal_context(LOCAL Builder &c, Operator op) {
     if (op.kind == FillArray) return element_type(op.target);
-    if (op.kind == IfThen || op.kind == IfElse || op.kind == FallbackExit ||
+    if (op.kind == IfThen || op.kind == IfElse || op.kind == IfChain || op.kind == FallbackExit ||
         op.kind == FallbackReturn) return op.target;
     if (op.kind == Invoke || op.kind == SpawnInvoke || op.kind == InvokePointer)
         return param_type(c.b, c.b.functions[op.target], op.commas);
@@ -5235,17 +5235,21 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (!c.type) return 18;
             pop_value(c, 0);
             if (arm.kind == IfThen) {
-                if (!word(c.b, c.i+1, "else") || t[c.i+2].kind != '{') return 7;
-                ops[depth-1] = Operator{IfElse, c.type, c.pc};
+                // An 'else if' stays below the operator of the next condition.
+                bool chain = word(c.b, c.i+2, "if");
+                if (!word(c.b, c.i+1, "else") || (!chain && t[c.i+2].kind != '{')) return 7;
+                ops[depth-1] = Operator{chain ? IfChain : IfElse, c.type, c.pc};
                 emit(c, Branch);
                 if (c.error || c.pc - arm.commas >= (1u << 18)) return 11;
                 c.b.code[arm.commas] |= (c.pc - arm.commas) << 5;
-                c.i += 2;
+                c.i += chain ? 1 : 2;
                 operand = true;
             } else {
-                if (c.type != arm.target) return 18;
-                depth--;
-                c.b.code[arm.commas] |= c.pc - arm.commas;
+                do {
+                    arm = ops[--depth];
+                    if (c.type != arm.target) return 18;
+                    c.b.code[arm.commas] |= c.pc - arm.commas;
+                } while (depth && ops[depth-1].kind == IfChain);
                 // Join in x0 before pushing so pop_value can elide the push on both paths.
                 emit(c, Push);
             }
@@ -6114,36 +6118,53 @@ GPU_NOINLINE uint print_value(LOCAL Builder &c, bool diagnostic) {
     return c.error;
 }
 
-// Both arms leave a value of the same type in x0 at the join.
+// All arms leave a value of the same type in x0 at the join. Link the branches to it
+// through their sites until the last arm ends.
+// This is not part of value_expression(), whose frame is also below the one of match_value().
+GPU_NOINLINE uint if_value(LOCAL Builder &c, uint expected) {
+    GLOBAL Token *t = c.b.tokens;
+    uint locals = c.locals, type = Void, exits = 0;
+    bool last = false;
+    for (;;) {
+        uint cond = c.pc;
+        if (!last) {
+            c.i++;
+            uint err = expression(c, true);
+            if (err) return err;
+            if (t[c.i].kind != '{') return 7;
+            cond = c.pc;
+            emit(c, 0x34000000);
+        }
+        c.i++;
+        uint err = expression(c, false, false, 1, expected, expected == Void);
+        if (err) return err;
+        if (type && c.type != type) return 18;
+        type = c.type;
+        if (t[c.i].kind != '}') return 7;
+        if (last) break;
+        last = t[c.i+2].kind == '{';
+        if (!word(c.b, c.i+1, "else") || (!last && !word(c.b, c.i+2, "if"))) return 7;
+        c.i += 2;
+        uint done = c.pc;
+        emit(c, exits);
+        exits = done;
+        if (c.error || c.pc - cond >= (1u << 18)) return 11;
+        c.b.code[cond] |= (c.pc - cond) << 5;
+        c.locals = locals;
+    }
+    c.i++;
+    while (exits && !c.error) {
+        uint site = exits;
+        exits = c.b.code[site];
+        c.b.code[site] = Branch | (c.pc - site);
+    }
+    return c.error;
+}
+
 GPU_NOINLINE uint value_expression(LOCAL Builder &c, uint expected = Void) {
     if (word(c.b, c.i, "match")) return match_value(c, expected);
-    if (!word(c.b, c.i, "if")) return expression(c, false, false, 1, expected);
-    GLOBAL Token *t = c.b.tokens;
-    uint locals = c.locals;
-    c.i++;
-    uint err = expression(c, true);
-    if (err) return err;
-    if (t[c.i].kind != '{') return 7;
-    c.i++;
-    uint cond = c.pc;
-    emit(c, 0x34000000);
-    err = expression(c, false, false, 1, expected, expected == Void);
-    if (err) return err;
-    if (t[c.i].kind != '}' || !word(c.b, c.i+1, "else") || t[c.i+2].kind != '{') return 7;
-    c.i += 3;
-    uint type = c.type;
-    uint done = c.pc;
-    emit(c, Branch);
-    if (c.error || c.pc - cond >= (1u << 18)) return 11;
-    c.b.code[cond] |= (c.pc - cond) << 5;
-    c.locals = locals;
-    err = expression(c, false, false, 1, expected, expected == Void);
-    if (err) return err;
-    if (c.type != type) return 18;
-    if (t[c.i].kind != '}') return 7;
-    c.i++;
-    c.b.code[done] |= c.pc - done;
-    return c.error;
+    if (word(c.b, c.i, "if")) return if_value(c, expected);
+    return expression(c, false, false, 1, expected);
 }
 
 // A typed global has a type directly after its name and uses default initialization.
@@ -6189,7 +6210,7 @@ GPU_NOINLINE uint storage_assignment(LOCAL Builder &c, uint dest, bool indexed, 
     }
     bool append = c.b.tokens[c.i++].kind == Append;
     if (append) {
-        uint err = expression(c, false, false, 1, element_type(type));
+        uint err = value_expression(c, element_type(type));
         if (err) return err;
         if (c.type != type && c.type != element_type(type)) return 18;
         emit(c, 0xf94003e2); // ldr x2, [sp]
@@ -6376,7 +6397,7 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
     c.i++;
     if (op == Inc || op == Dec) emit(c, 0x52800020);
     else if (op == Append) {
-        uint err = expression(c, false, false, 1, element_type(type));
+        uint err = value_expression(c, element_type(type));
         if (err) return err;
         if (c.type != type && c.type != element_type(type)) return 18;
     } else {
@@ -6986,7 +7007,7 @@ GPU uint edit_array(LOCAL Builder &c, uint slot, uint type, uint offset) {
         } else emit(c, 0xaa0003e1); // mov x1, x0
     }
     if (add) {
-        uint err = expression(c, false, false, 1, element_type(type));
+        uint err = value_expression(c, element_type(type));
         if (err) return err;
         many = c.type == type;
         if (!many && c.type != element_type(type)) return 18;
@@ -7607,7 +7628,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (op == Append) {
                 uint dest = c.types[slot];
                 if (!array_type(dest) || fixed_length(dest)) return 18;
-                uint err = expression(c, false, false, 1, element_type(dest));
+                uint err = value_expression(c, element_type(dest));
                 if (err) return err;
                 if (c.type != dest && c.type != element_type(dest)) return 18;
                 load_local(c, uint(slot), 2);

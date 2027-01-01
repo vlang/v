@@ -216,6 +216,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `#flag -lm` through libSystem.
 - Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
   `if` expressions in assignments, returns and call arguments. Only the selected arm runs.
+  They can chain `else if` arms in any of these places, and after `<<` as in
+  `lines << if dry { 'keep' } else if old { 'drop' } else { 'wipe' }`. An append also takes a
+  `match` value. In call arguments, an `is` condition does not narrow its variable.
   A local declaration such as `value := if ok { i++ args[i] } else { continue }` can use
   statements before the final value and chain `else if` arms. All arms that reach the
   assignment must produce the same type.
