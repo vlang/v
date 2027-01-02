@@ -143,9 +143,9 @@ fn test_lower_block_ending_in_none_marks_the_return_with_its_source() {
 	lowered_node := a.nodes[int(lowered)]
 	last := a.nodes[int(a.child(&lowered_node, lowered_node.children_count - 1))]
 	assert last.kind == .return_stmt
-	marked := transformed_return_source_id(last.value) or {
+	marked := transformed_return_source(last.value) or {
 		assert false, 'the lowered return has no source mark: `${last.value}`'
 		return
 	}
-	assert marked == source
+	assert marked == int(source).str()
 }

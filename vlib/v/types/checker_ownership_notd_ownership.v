@@ -48,7 +48,7 @@ pub fn (tc &TypeChecker) ownership_drop_entries_at_return(_ string, _ string, _ 
 }
 
 // ownership_drop_entries_at_return_node returns no destructor entries when ownership checking is disabled.
-pub fn (tc &TypeChecker) ownership_drop_entries_at_return_node(_ string, _ string, _ flat.NodeId) []OwnershipDropEntry {
+pub fn (tc &TypeChecker) ownership_drop_entries_at_return_node(_ string, _ string, _ string) []OwnershipDropEntry {
 	return []OwnershipDropEntry{}
 }
 
@@ -224,6 +224,11 @@ pub fn (tc &TypeChecker) ownership_guard_copied_parts(_ flat.NodeId) []string {
 
 // ownership_copies_own_clone_receiver_fields reports no implicit copies when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_copies_own_clone_receiver_fields(_ int, _ flat.NodeId, _ Type) bool {
+	return false
+}
+
+// match_branch_is_checked_per_type reports no per-type drop lists when ownership checking is disabled.
+pub fn (tc &TypeChecker) match_branch_is_checked_per_type(_ flat.NodeId) bool {
 	return false
 }
 

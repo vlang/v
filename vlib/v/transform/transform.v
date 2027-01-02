@@ -15521,23 +15521,22 @@ fn (mut t Transformer) make_array_accessor_index(base NodeId, index NodeId, elem
 fn (mut t Transformer) transform_return_stmt(id NodeId, node Node) []NodeId {
 	if node.children_count == 0 { return [id] }
 	if !t.validate_specialized_return_wrapper(node) { return [t.make_empty()] }
-	source_return_id := t.return_drop_source_id(id, node)
-	if lowered := t.return_block_ending_in_none(node, source_return_id) { return lowered }
-	if rewritten := t.return_or_result_tail_as_return(node, source_return_id) {
+	if lowered := t.return_block_ending_in_none(node, id) { return lowered }
+	if rewritten := t.return_or_result_tail_as_return(node, id) {
 		return t.transform_return_stmt(rewritten, t.a.nodes[rewritten])
 	}
-	if expanded := t.try_expand_return_if(source_return_id, node) { return expanded }
-	if expanded := t.try_expand_return_match(source_return_id, node) { return expanded }
+	if expanded := t.try_expand_return_if(id, node) { return expanded }
+	if expanded := t.try_expand_return_match(id, node) { return expanded }
 	if direct := t.try_return_direct_optional_expr(node) { return direct }
-	if expanded := t.try_expand_return_optional_expr(source_return_id, node) { return expanded }
-	if expanded := t.try_expand_forwarded_multi_return(source_return_id, node) { return expanded }
+	if expanded := t.try_expand_return_optional_expr(id, node) { return expanded }
+	if expanded := t.try_expand_forwarded_multi_return(id, node) { return expanded }
 	if node.children_count == 1 && has_shape(t.normalize_type_alias(t.cur_fn_ret_type), .result_type) {
 		child_id := t.first_child(node)
 		payload_type := t.qualified_optional_base(t.cur_fn_ret_type)
 
 		if t.return_expr_is_propagated_err(child_id, payload_type) {
 			ret := t.make_none_return_stmt_with_err_expr(t.transform_returned_error(child_id))
-			t.mark_transformed_return(ret, source_return_id)
+			t.mark_transformed_return(ret, id)
 			return t.with_pending_before(ret)
 		}
 	}
@@ -15550,7 +15549,7 @@ fn (mut t Transformer) transform_return_stmt(id NodeId, node Node) []NodeId {
 	start := t.a.children.len
 	t.a.children << new_children
 	new_id := t.rebuild_expr(node, .return_stmt, node.typ, start, node.children_count)
-	t.mark_transformed_return(new_id, source_return_id)
+	t.mark_transformed_return(new_id, id)
 	return t.with_pending_before(new_id)
 }
 
@@ -32442,11 +32441,23 @@ fn (mut t Transformer) build_variant_chain(subject NodeId, original NodeId, bran
 		0
 	}
 
+	// The checker recorded a drop list for each type when it checked the body for each of them.
+	pass := if !isnil(t.tc) && t.tc.match_branch_is_checked_per_type(branches[idx]) {
+		';${arm}'
+	} else {
+		''
+	}
+	mut body_branch := branch
 	mut ids := []NodeId{}
-	if target.use_kind != .return_value {
+	if target.use_kind == .return_value {
+		if pass.len > 0 {
+			body_branch = t.node_value(t.instantiate_match_variant_body(branches[idx], key,
+				orig_key, variant, arm + 1 < count, pass))
+		}
+	} else {
 		for i in count .. branch.children_count {
 			id := t.child(branch, i)
-			ids << t.instantiate_match_variant_body(id, key, orig_key, variant, arm + 1 < count)
+			ids << t.instantiate_match_variant_body(id, key, orig_key, variant, arm + 1 < count, pass)
 		}
 	}
 	// Arms share their source nodes. A later variant must see the original subtree.
@@ -32456,7 +32467,7 @@ fn (mut t Transformer) build_variant_chain(subject NodeId, original NodeId, bran
 		.statement { t.make_block(t.transform_scope_stmts(ids)) }
 		.value { t.if_value_branch_block(t.make_block(ids), target.name, target.typ) }
 		.return_value {
-			t.match_branch_return_block(branch, count, target.typ, target.source_return, ids,
+			t.match_branch_return_block(body_branch, count, target.typ, target.source_return, ids,
 				target.extra_return_vals)
 		}
 	}
@@ -32535,7 +32546,7 @@ fn (t &Transformer) debugger_multi_match_type(match_expr_id NodeId, branch Node,
 	return '(${variants.join(' | ')})'
 }
 
-fn (mut t Transformer) instantiate_match_variant_body(id NodeId, subject string, original_subject string, variant_name_id u32, copy bool) NodeId {
+fn (mut t Transformer) instantiate_match_variant_body(id NodeId, subject string, original_subject string, variant_name_id u32, copy bool, pass string) NodeId {
 	if id < 0 { return id }
 	mut node := t.node_value(id)
 	if node.kind == .sizeof_expr {
@@ -32560,17 +32571,18 @@ fn (mut t Transformer) instantiate_match_variant_body(id NodeId, subject string,
 	for i in 0 .. node.children_count {
 		child := t.a.children[node.children_start + i]
 		instantiated := t.instantiate_match_variant_body(child, subject,
-			original_subject, variant_name_id, copy)
+			original_subject, variant_name_id, copy, pass)
 		if copy {
 			t.a.children[node.children_start + i] = instantiated
 		}
 	}
-	if !copy { return id }
-	copied := t.a.add_node(node)
-	// The checker recorded the values that a return frees for the source node.
-	if node.kind == .return_stmt {
-		t.mark_transformed_return(copied, t.return_drop_source_id(id, node))
+	copied := if copy { t.a.add_node(node) } else { id }
+	// The checker recorded the values that a return frees for the source node, once for each
+	// `pass` over the branch.
+	if node.kind == .return_stmt && (copy || pass.len > 0) {
+		t.set_node_value(int(copied), t.transformed_return_value(id) + pass)
 	}
+	if !copy { return id }
 	// The checker marked the reads that need an independent copy on the source nodes.
 	if !isnil(t.tc) {
 		t.tc.note_generated_ownership_copy(id, copied)

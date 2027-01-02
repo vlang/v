@@ -406,9 +406,14 @@ mut:
 	pending_loop_label             string
 	deferred_aggregate_consumption map[int]int
 	index_move_reads               map[int]bool
-	owned_sum_drop_reads           map[int]bool
-	receiver_alias_clone_reads     map[int]bool
-	borrowed_projection_actions    map[int]OwnershipBorrowedProjectionAction
+	// Match branches whose body was checked once for each of their types, and the patterns of
+	// such branches around the current statement: `;1;0` is the second type of the outer branch
+	// and the first type of the inner one.
+	typed_match_branches        map[int]bool
+	match_arm_path              string
+	owned_sum_drop_reads        map[int]bool
+	receiver_alias_clone_reads  map[int]bool
+	borrowed_projection_actions map[int]OwnershipBorrowedProjectionAction
 	// copied_guard_parts has the parts of each guard variable that are copied, separated by a
 	// comma: see ownership_copy_changed_guard.
 	copied_guard_parts map[int]string
@@ -667,6 +672,7 @@ fn new_ownership_state() &OwnershipState {
 		pending_loop_label:               ''
 		deferred_aggregate_consumption:   map[int]int{}
 		index_move_reads:                 map[int]bool{}
+		typed_match_branches:             map[int]bool{}
 		owned_sum_drop_reads:             map[int]bool{}
 		receiver_alias_clone_reads:       map[int]bool{}
 		borrowed_projection_actions:      map[int]OwnershipBorrowedProjectionAction{}
@@ -873,6 +879,8 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		pending_loop_label:               ''
 		deferred_aggregate_consumption:   map[int]int{}
 		index_move_reads:                 map[int]bool{}
+		typed_match_branches:             map[int]bool{}
+		match_arm_path:                   src.match_arm_path
 		owned_sum_drop_reads:             map[int]bool{}
 		receiver_alias_clone_reads:       map[int]bool{}
 		borrowed_projection_actions:      map[int]OwnershipBorrowedProjectionAction{}
@@ -1540,6 +1548,9 @@ fn (mut tc TypeChecker) ownership_merge_generated_index_moves(w &TypeChecker) {
 			dst.index_move_reads[id] = true
 		}
 	}
+	for id, _ in src.typed_match_branches {
+		dst.typed_match_branches[id] = true
+	}
 }
 
 fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
@@ -1739,6 +1750,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 		if moved {
 			dst.index_move_reads[id] = true
 		}
+	}
+	for id, _ in src.typed_match_branches {
+		dst.typed_match_branches[id] = true
 	}
 	for id, cloned in src.receiver_alias_clone_reads {
 		if cloned {
@@ -23245,7 +23259,11 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 	st.drop_return_counts[st.cur_fn] = return_index + 1
 	// Record every return, empty or not: presence is what lets cgen tell "no drops here"
 	// from "this return is not one the checker saw".
-	st.drop_at_return_nodes['${st.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${int(id)}'] = entries
+	return_key := '${st.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${int(id)}'
+	st.drop_at_return_nodes[return_key] = entries
+	if st.match_arm_path.len > 0 {
+		st.drop_at_return_nodes[return_key + st.match_arm_path] = entries
+	}
 	if entries.len > 0 {
 		st.drop_at_returns['${st.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${return_index}'] = entries
 		tc.ownership_note_drop_types(st.cur_fn, entries)
@@ -27415,6 +27433,53 @@ pub fn (tc &TypeChecker) ownership_index_read_moves_value(id flat.NodeId) bool {
 		&& tc.type_cache.generated_ownership_copies.index_move_reads[int(id)]
 }
 
+// ownership_check_match_arm checks the body of a match branch for its pattern `arm`. The types
+// and copies that the pass for the previous pattern recorded for the nodes of the body must not
+// decide which locals own their value in this one.
+fn (mut tc TypeChecker) ownership_check_match_arm(branch_id flat.NodeId, branch &flat.Node, arm int, start int, value_context bool) {
+	mut st := tc.ownership_state()
+	outer := st.match_arm_path
+	st.typed_match_branches[int(branch_id)] = true
+	st.match_arm_path = '${outer};${arm}'
+	mut actions := map[int]OwnershipBorrowedProjectionAction{}
+	if arm > 0 {
+		tc.ownership_forget_checked_subtree(branch_id, mut actions)
+	}
+	tc.check_statement_sequence(branch, start, value_context)
+	st = tc.ownership_state()
+	// Lowering uses one action for all the copies of a node. A copy that no local owns leaks.
+	for id, action in actions {
+		if action == .clone_value || id !in st.borrowed_projection_actions {
+			st.borrowed_projection_actions[id] = action
+		}
+	}
+	st.match_arm_path = outer
+}
+
+fn (mut tc TypeChecker) ownership_forget_checked_subtree(id flat.NodeId, mut actions map[int]OwnershipBorrowedProjectionAction) {
+	if !tc.valid_node_id(id) { return }
+	tc.invalidate_checked_expr_type(int(id))
+	mut st := tc.ownership_state()
+	if action := st.borrowed_projection_actions[int(id)] {
+		actions[int(id)] = action
+		st.borrowed_projection_actions.delete(int(id))
+	}
+	for child in tc.a.children_of(tc.a.node(id)) {
+		tc.ownership_forget_checked_subtree(child, mut actions)
+	}
+}
+
+// match_branch_is_checked_per_type reports whether the body of a match branch was checked once
+// for each of its types. Its returns then have a drop list for each type.
+pub fn (tc &TypeChecker) match_branch_is_checked_per_type(id flat.NodeId) bool {
+	if tc.ownership == unsafe { nil } || tc.ownership.typed_match_branches.len == 0 {
+		return false
+	}
+	return tc.ownership.typed_match_branches[int(id)] || (!isnil(tc.type_cache)
+		&& !isnil(tc.type_cache.generated_ownership_copies)
+		&& tc.type_cache.generated_ownership_copies.typed_match_branches[int(id)])
+}
+
 // ownership_sum_drop_consumes_storage reports whether a verified builtin drop call
 // consumed the complete named sum owner at `id`, rather than a smartcast payload copy.
 pub fn (tc &TypeChecker) ownership_sum_drop_consumes_storage(id flat.NodeId) bool {
@@ -27463,6 +27528,14 @@ fn (tc &TypeChecker) ownership_generated_projection_is_borrowed(id flat.NodeId) 
 // shared ownership state.
 pub fn (tc &TypeChecker) note_generated_ownership_copy(source flat.NodeId, generated flat.NodeId) {
 	if isnil(tc.type_cache) {
+		return
+	}
+	if tc.match_branch_is_checked_per_type(source) {
+		mut cache := tc.type_cache
+		if isnil(cache.generated_ownership_copies) {
+			cache.generated_ownership_copies = &GeneratedOwnershipCopies{}
+		}
+		cache.generated_ownership_copies.typed_match_branches[int(generated)] = true
 		return
 	}
 	moves_index_value := tc.ownership_index_read_moves_value(source)
@@ -29960,12 +30033,14 @@ pub fn (tc &TypeChecker) ownership_has_return_node(fn_name string, source_file s
 }
 
 // ownership_drop_entries_at_return_node returns the destructor snapshot recorded
-// for the original return node, used by transformer-expanded return paths.
-pub fn (tc &TypeChecker) ownership_drop_entries_at_return_node(fn_name string, source_file string, id flat.NodeId) []OwnershipDropEntry {
+// for the original return node, used by transformer-expanded return paths. `source` is the id
+// of the node, and for a return in a match branch checked once for each of its types, the
+// patterns that it was copied for: `12;1`.
+pub fn (tc &TypeChecker) ownership_drop_entries_at_return_node(fn_name string, source_file string, source string) []OwnershipDropEntry {
 	if tc.ownership == unsafe { nil } {
 		return []OwnershipDropEntry{}
 	}
-	return (tc.ownership.drop_at_return_nodes['${tc.fn_ownership_names[fn_name] or { fn_name }}\x01${source_file}\x01${int(id)}'] or {
+	return (tc.ownership.drop_at_return_nodes['${tc.fn_ownership_names[fn_name] or { fn_name }}\x01${source_file}\x01${source}'] or {
 		[]OwnershipDropEntry{}
 	}).clone()
 }

@@ -1821,8 +1821,10 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 				tc.push_scope()
 				$if ownership ? {
 					tc.ownership_mark_scope_node(branch_id)
+					tc.ownership_check_match_arm(branch_id, branch, j, n_conds, value_context)
+				} $else {
+					tc.check_statement_sequence(branch, n_conds, value_context)
 				}
-				tc.check_statement_sequence(branch, n_conds, value_context)
 				tc.pop_scope()
 				if value_context && !missing_value && tc.match_branch_missing_value(branch_id, branch, has_value_tail) {
 					missing_value = true
