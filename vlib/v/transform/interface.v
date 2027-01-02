@@ -502,6 +502,10 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id NodeId, targ
 		t.annotate(cloned, source_type)
 		return t.transform_interface_value_for_type_scoped(cloned, target_type_id, false, call_scoped)
 	}
+	if !target_is_ptr && source_iface_id == iface_name_id && node.kind == .match_stmt {
+		// Each branch can need statements of its own, such as a copy of a borrowed value.
+		if lowered := t.transform_match_expr_for_type(id, node, target_type_id) { return lowered }
+	}
 	if source_iface_id == iface_name_id {
 		// The target needs the complete interface value, including its type tag,
 		// rather than the concrete payload selected by a smartcast.

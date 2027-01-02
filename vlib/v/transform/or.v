@@ -3115,6 +3115,9 @@ fn (value &EnumFromInfo) enum_type_text() string {
 // Rebox the cloned concrete value so both method dispatch and cached interface
 // fields refer to independent storage. The caller already tested the option.
 fn (mut t Transformer) clone_unwrapped_interface(value flat.NodeId, iface u32) flat.NodeId {
+	if t.default_clone_type_is_interface(iface) {
+		return t.request_default_clone_helper(value, iface)
+	}
 	result := t.new_temp('cloned_iface')
 	// A typed nil has no object to clone, but keeps its dispatch tag.
 	t.pending_stmts << t.make_stack_value_decl_assign_typed(result, value, iface)
@@ -3123,24 +3126,8 @@ fn (mut t Transformer) clone_unwrapped_interface(value flat.NodeId, iface u32) f
 	index := t.interface_impl_index_for_transform(iface)
 	for impl in index.names.ids {
 		type_id := index.ids[impl]
-		ptr := flat.source_type_composition_one(.pointer, impl)
-		payload := t.make_prefix(.mul, t.make_cast(ptr, object, ptr))
-		t.set_node_typ(int(payload), impl)
 		start := t.pending_stmts.len
-		cloned := t.make_compiler_default_borrowed_clone_value(payload, impl, true)
-		tmp := t.new_temp('cloned_impl')
-		t.pending_stmts << t.make_stack_value_decl_assign_typed(tmp, cloned, impl)
-		dup := t.make_memdup_call_for_type(t.make_prefix(.amp, t.make_ident(tmp)), impl)
-		mut fields := [
-			t.make_sum_literal_field('_typ', tag, flat.source_type_int),
-			t.make_sum_literal_field('_object', dup, flat.source_type_voidptr),
-			t.make_sum_literal_field('_object_is_boxed', t.make_bool_literal(true), flat.source_type_bool),
-		]
-		for field in t.interface_runtime_field_list(iface) {
-			field_type := t.normalize_type_alias(field.typ.source_type_id())
-			fields << t.make_sum_literal_field(field.name, t.make_selector(t.make_ident(tmp), field.name, field_type), field_type)
-		}
-		box := t.make_interface_conversion_init(iface, fields)
+		box := t.clone_interface_object(impl, iface, tag, object)
 		mut body := t.take_pending_since(start)
 		body << t.make_assign_without_ownership_drop(t.make_ident(result), box)
 		cond := t.make_infix(.logical_and, t.make_infix(.eq, tag, t.make_int_literal(type_id)),
@@ -3154,6 +3141,27 @@ fn (mut t Transformer) clone_unwrapped_interface(value flat.NodeId, iface u32) f
 	fail := t.make_expr_stmt(t.make_call('panic', [t.make_string_literal('unknown borrowed interface implementation')]))
 	t.pending_stmts << t.make_if_with_skip_ownership_drops(unmatched, t.make_block_skip_scope_drops([fail]), t.make_empty())
 	return t.make_ident(result)
+}
+
+// clone_interface_object returns a value of `iface` with a copy of the `impl` at `object`.
+fn (mut t Transformer) clone_interface_object(impl u32, iface u32, tag NodeId, object NodeId) NodeId {
+	ptr := flat.source_type_composition_one(.pointer, impl)
+	payload := t.make_prefix(.mul, t.make_cast(ptr, object, ptr))
+	t.set_node_typ(int(payload), impl)
+	cloned := t.make_compiler_default_borrowed_clone_value(payload, impl, true)
+	tmp := t.new_temp('cloned_impl')
+	t.pending_stmts << t.make_stack_value_decl_assign_typed(tmp, cloned, impl)
+	dup := t.make_memdup_call_for_type(t.make_prefix(.amp, t.make_ident(tmp)), impl)
+	mut fields := [
+		t.make_sum_literal_field('_typ', tag, flat.source_type_int),
+		t.make_sum_literal_field('_object', dup, flat.source_type_voidptr),
+		t.make_sum_literal_field('_object_is_boxed', t.make_bool_literal(true), flat.source_type_bool),
+	]
+	for field in t.interface_runtime_field_list(iface) {
+		field_type := t.normalize_type_alias(field.typ.source_type_id())
+		fields << t.make_sum_literal_field(field.name, t.make_selector(t.make_ident(tmp), field.name, field_type), field_type)
+	}
+	return t.make_interface_conversion_init(iface, fields)
 }
 
 // subtree_mentions_err reports whether `err` is named under `id`, outside nested

@@ -3439,12 +3439,32 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, requ
 			if is_ierror_type(typ) {
 				return tc.ownership_default_clone_missing_ierror_method(true)
 			}
-			return typ.source_type_id()
+			name_id := typ.source_type_id()
+			if !tc.autofree_mode || tc.type_text_has_generic_placeholder(name_id)
+				|| tc.ownership_interface_can_change_object(name_id) {
+				return name_id
+			}
+			// The clone copies the object that the interface owns. It shares an object of a
+			// type that has no clone, and the original keeps that object.
+			return none
 		}
 		else {
 			return none
 		}
 	}
+}
+
+// ownership_interface_can_change_object reports an interface with a `mut` method or field. Two
+// values of it can refer to one object, and a change through one of them shows in the other,
+// so a clone would change what the program does.
+fn (tc &TypeChecker) ownership_interface_can_change_object(name_id u32) bool {
+	if tc.interface_field_list(name_id).any(it.is_mut) { return true }
+	for method in tc.interface_method_names(name_id) {
+		key := tc.interface_method_signature_key(name_id, method) or { return true }
+		mutability := tc.declaration_param_mutability[key] or { return true }
+		if mutability.len == 0 || mutability[0] { return true }
+	}
+	return false
 }
 
 // ownership_ierror_clone_fields lists the fields that the dynamic IError clone duplicates in an
@@ -17287,6 +17307,14 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	if lhs_name != rhs_name {
 		tc.ownership_clear_descendant_state(lhs_name)
 	}
+	// `y := x` after `if x is Square` refers to the object of the interface value `x`, which still
+	// owns it.
+	if tc.autofree_mode && !lhs_name.contains_any('.[') && unalias_type(lhs_type) is Pointer
+		&& tc.is_interface_value_smartcast_reference(tc.ownership_unwrap_expr(rhs_id)) {
+		st.owned_vars.delete(lhs_name)
+		st.owned_var_types.delete(lhs_name)
+		return
+	}
 	if tc.ownership_reject_sum_aggregate_store(lhs_name, rhs_id, lhs_type, assign_id) { return }
 	if tc.ownership_transfer_inner_sum_local(lhs_name, rhs_id, lhs_type, assign_id) { return }
 	if tc.ownership_mark_sum_borrow(lhs_name, rhs_id, lhs_type, assign_id) { return }
@@ -21306,8 +21334,11 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 		// A local that only some branches yield stays the owner on the other paths. Under
 		// `-autofree` its branch gives the result a copy, so the local is still dropped
 		// after the paths join.
+		// An interface can be known only by the values that its object owns (`t.next`).
 		if tc.autofree_mode && !tc.ownership_cur_fn_is_manualfree() && node.kind == .ident
-			&& name in tc.ownership_state().owned_vars
+			&& (name in tc.ownership_state().owned_vars
+				|| (unalias_type(source_type) is Interface
+					&& tc.ownership_owned_descendant_names(name).len > 0))
 			&& !tc.ownership_conditional_yields_name(tc.ownership_state().conditional_result_root,
 				name, 0) && !tc.ownership_type_has_uncloned_drop(source_type)
 			&& tc.ownership_autofree_clone_branch_name(expr_id, id, source_type) {
@@ -24586,6 +24617,12 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 		return true
 	}
 	if tc.ownership_mark_return_descendants_from_call(lhs_name, fn_name, 0, pos) {
+		result_type := tc.resolve_type(call_id)
+		if tc.autofree_mode && unalias_type(result_type) is Interface
+			&& !is_ierror_type(result_type) {
+			// The interface also owns the object that holds these values. An error has its own rules.
+			tc.ownership_mark_owned(lhs_name, result_type, pos)
+		}
 		return true
 	}
 	if fn_name in tc.ownership_state().ownership_fns {

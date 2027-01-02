@@ -10462,6 +10462,12 @@ fn (mut t Transformer) make_compiler_default_clone_value(source NodeId, typ_id u
 			}
 		}
 	}
+	if t.default_clone_type_is_interface(clean_id) {
+		if t.tc.ownership_default_clone_missing_method(t.tc.parse_type(clean_id)) != none {
+			return source
+		}
+		return t.request_default_clone_helper(source, clean_id)
+	}
 	// Without a `clone()` of its own (dispatched above), a union is copied bitwise.
 	if t.type_is_union(clean_id) { return source }
 	// A sum type is cloned variant by variant (make_compiler_default_sum_clone_value), and
@@ -10612,6 +10618,49 @@ fn compare_default_clone_keys(a &u64, b &u64) int {
 	return int(default_clone_key_shares_literals(*a)) - int(default_clone_key_shares_literals(*b))
 }
 
+// default_clone_type_is_interface reports an interface whose values -autofree copies with
+// make_compiler_default_interface_clone_value. An error has its own dynamic clone.
+fn (t &Transformer) default_clone_type_is_interface(typ_id u32) bool {
+	return !isnil(t.tc) && t.tc.autofree_mode && !source_type_shape(typ_id).has(.pointer)
+		&& types.unalias_type(t.tc.parse_type(typ_id)) is types.Interface
+		&& typ_id !in [transform_identity_ierror, transform_identity_builtin_ierror]
+}
+
+// make_compiler_default_interface_clone_value copies an interface value with the object that it
+// owns. A value that only refers to an object, such as `Shape(&square)`, still shares it.
+fn (mut t Transformer) make_compiler_default_interface_clone_value(source NodeId, typ_id u32) NodeId {
+	iface := t.resolve_interface_type_name(typ_id)
+	if iface == 0 { return source }
+	value := t.stable_transformed_expr_for_reuse(source, typ_id, 'derived_clone_iface_source')
+	result := t.new_temp('derived_clone_iface')
+	t.pending_stmts << t.make_stack_value_decl_assign_typed(result, value, typ_id)
+	tag := t.make_selector(value, '_typ', flat.source_type_int)
+	object := t.make_selector(value, '_object', flat.source_type_voidptr)
+	is_boxed := t.make_selector(value, '_object_is_boxed', flat.source_type_bool)
+	index := t.interface_impl_index_for_transform(iface)
+	for impl in index.names.ids {
+		impl_type := t.tc.parse_type(impl)
+		// An opaque C struct can't be an object of an interface.
+		if !t.compiler_default_clone_can_copy_pointee(impl_type) { continue }
+		start := t.pending_stmts.len
+		mut assignment := flat.empty_node
+		if t.tc.ownership_default_clone_missing_method(impl_type) == none {
+			box := t.clone_interface_object(impl, iface, tag, object)
+			assignment = t.make_assign_without_ownership_drop(t.make_ident(result), box)
+		} else {
+			// The original keeps the object.
+			assignment = t.make_assign_without_ownership_drop(t.make_selector(t.make_ident(result),
+				'_object_is_boxed', flat.source_type_bool), t.make_bool_literal(false))
+		}
+		mut body := t.take_pending_since(start)
+		body << assignment
+		cond := t.make_infix(.logical_and, is_boxed, t.make_infix(.logical_and, t.make_infix(.eq,
+			tag, t.make_int_literal(index.ids[impl])), t.make_infix(.ne, object, t.make_int_literal(0))))
+		t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block_skip_scope_drops(body), t.make_empty())
+	}
+	return t.make_ident_typed(result, typ_id)
+}
+
 fn default_clone_helper_name(typ_id u32) string {
 	return '__v_default_clone_${c_name(flat.source_type_name(typ_id))}'
 }
@@ -10730,6 +10779,8 @@ fn (mut t Transformer) build_default_clone_helper_fn(key u64) {
 	// helper, keeping every use site compact.
 	cloned := if t.is_sum_type_name(typ_id) {
 		t.make_compiler_default_sum_clone_value(source, typ_id)
+	} else if t.default_clone_type_is_interface(typ_id) {
+		t.make_compiler_default_interface_clone_value(source, typ_id)
 	} else {
 		t.make_compiler_default_clone_value(source, typ_id, false)
 	}
