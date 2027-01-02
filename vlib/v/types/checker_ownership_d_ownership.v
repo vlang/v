@@ -7762,6 +7762,10 @@ fn (tc &TypeChecker) ownership_prescan_param_interp_allocates(fn_node flat.Node,
 		part_id = tc.a.child(part, 0)
 	}
 	typ := tc.ownership_prescan_param_value_type(fn_node, part_id, 0) or { return false }
+	if typ is String && part_id == tc.a.child(node, 0)
+		&& tc.ownership_string_interp_is_stored(cur) {
+		return true
+	}
 	return tc.ownership_interp_part_str_is_new(typ, 0)
 }
 
@@ -25683,6 +25687,9 @@ pub fn (tc &TypeChecker) ownership_string_interp_allocates(id flat.NodeId) bool 
 			part = tc.a.node(part_id)
 		}
 		if part.kind in [.string_literal, .directive] { return false }
+		if part_id == tc.a.child(node, 0) && tc.ownership_stored_string_part_is_cloned(id, part_id) {
+			return true
+		}
 		return tc.ownership_interp_part_str_is_new(tc.resolve_type(part_id), 0)
 	}
 	for i in 0 .. node.children_count {
@@ -25690,6 +25697,30 @@ pub fn (tc &TypeChecker) ownership_string_interp_allocates(id flat.NodeId) bool 
 		if part.kind == .string_literal && part.value_text().contains('\${') { return false }
 	}
 	return true
+}
+
+// ownership_stored_string_part_is_cloned reports `'${s}'` of a string `s` that a declaration, a
+// struct field, an array literal or a return keeps. Lowering copies `s` there (see
+// string_interp_result_is_stored in the transformer). Anywhere else, `'${s}'` is `s` itself.
+fn (tc &TypeChecker) ownership_stored_string_part_is_cloned(id flat.NodeId, part_id flat.NodeId) bool {
+	if !tc.autofree_mode || tc.resolve_type(part_id) !is String {
+		return false
+	}
+	part := tc.a.node(part_id)
+	if part.kind !in [.ident, .selector] && !(part.kind == .index && part.value != 'range') {
+		return false
+	}
+	return tc.ownership_string_interp_is_stored(id)
+}
+
+fn (tc &TypeChecker) ownership_string_interp_is_stored(id flat.NodeId) bool {
+	parent_id := tc.direct_parent_id(id)
+	if !tc.autofree_mode || !tc.valid_node_id(parent_id) {
+		return false
+	}
+	parent := tc.a.node(parent_id)
+	return parent.kind in [.decl_assign, .field_init, .return_stmt, .array_literal]
+		|| (parent.kind == .assign && parent.op == .assign)
 }
 
 // ownership_interp_part_str_is_new reports whether interpolating a single value of `typ` calls a
