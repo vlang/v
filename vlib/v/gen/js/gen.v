@@ -717,7 +717,8 @@ fn (mut g Gen) is_intercepted_call(name string, cur_mod string) bool {
 	if !ok {
 		return false
 	}
-	if method == 'plus' && typepart in ['string', 'array'] {
+	if (method == 'plus' && typepart in ['string', 'array'])
+		|| (method == '+' && typepart == 'string') {
 		return true
 	}
 	if method == 'autostr' {
@@ -1045,7 +1046,7 @@ fn (mut g Gen) named_assignment(node &flat.Node, name string, value string, decl
 		g.warn('unsupported assignment operator: ${node.op}')
 		return 'undefined = undefined'
 	}
-	if node.op == .div_assign && g.tc.resolve_type(g.a.child(node, 0)).is_integer() {
+	if node.op == .div_assign && g.is_integer_type(g.a.child(node, 0)) {
 		return '${name} = ${integer_quotient(name, value)}'
 	}
 	if g.is_typescript && declare && op == '=' {
@@ -1150,7 +1151,7 @@ fn (mut g Gen) gen_index_assign(node flat.Node) string {
 	base := g.gen_expr(g.a.child(target, 0))
 	index := g.gen_expr(g.a.child(target, 1))
 	value := g.gen_expr(g.a.child(&node, node.children_count - 1))
-	if node.op == .div_assign && g.tc.resolve_type(g.a.child(&node, 0)).is_integer() {
+	if node.op == .div_assign && g.is_integer_type(g.a.child(&node, 0)) {
 		arr := '\$arr${g.for_temp}'
 		idx := '\$idx${g.for_temp}'
 		g.for_temp++
@@ -1662,7 +1663,7 @@ fn (mut g Gen) gen_infix(id flat.NodeId, node flat.Node) string {
 	}
 	left := g.gen_expr(g.a.child(&node, 0))
 	right := g.gen_expr(g.a.child(&node, 1))
-	if node.op == .div && g.tc.resolve_type(id).is_integer() {
+	if node.op == .div && g.is_integer_type(id) {
 		return integer_quotient(left, right)
 	}
 	if node.op == .power && !g.es_version.at_least(.es2016) {
@@ -1903,7 +1904,8 @@ fn (mut g Gen) builtin_qualified_call(node flat.Node, name string) ?string {
 		}
 		return none
 	}
-	if method == 'plus' && typepart in ['string', 'array'] {
+	if (method == 'plus' && typepart in ['string', 'array'])
+		|| (method == '+' && typepart == 'string') {
 		if node.children_count < 3 {
 			return none
 		}
@@ -2525,6 +2527,12 @@ fn (mut g Gen) is_string_type(id flat.NodeId) bool {
 		return false
 	}
 	return g.base_type_name(id) == 'string'
+}
+
+// is_integer_type reports whether an expression is an integer, also one of an alias type or
+// one that a `mut` parameter holds by reference.
+fn (mut g Gen) is_integer_type(id flat.NodeId) bool {
+	return types.unalias_type(types.unwrap_pointer(g.tc.resolve_type(id))).is_integer()
 }
 
 // js_name escapes ECMAScript reserved words the way V1 did.
