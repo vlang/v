@@ -312,3 +312,66 @@ pub fn (w &World) first() int {
 ") == ['4', 'true', 'shape', '7']
 	}
 }
+
+// `p += n`, `p++` and `p - q` used bytes, and `p++` changed the value behind a
+// pointer variable instead of the pointer.
+fn test_pointers_move_by_whole_elements() {
+	$if macos && arm64 {
+		assert run_arm64('pointer_steps', 'struct Pair {
+mut:
+	a int
+	b f64
+}
+
+struct Cursor {
+mut:
+	at &u32
+}
+
+fn bump(mut items []int) {
+	for mut item in items {
+		item++
+	}
+	items[0]++
+}
+
+fn main() {
+	mut values := [u32(10), 11, 12, 13, 14, 15]
+	mut pairs := [Pair{1, 1}, Pair{2, 2}, Pair{3, 3}]
+	unsafe {
+		mut p := &u32(values.data)
+		p += 3
+		println(*p)
+		p -= 2
+		println(*p)
+		p++
+		println(*p)
+		p--
+		println(*p)
+		mut q := &Pair(pairs.data)
+		q += 2
+		println(q.a)
+		q--
+		println(q.a)
+		println(q - &Pair(pairs.data))
+		mut cursor := Cursor{&u32(values.data)}
+		cursor.at += 4
+		cursor.at++
+		println(*cursor.at)
+		println(cursor.at - p)
+		mut triangle := &u32(values.data)
+		for _ in 0 .. 2 {
+			triangle[1], triangle[2] = triangle[2], triangle[1]
+			triangle += 3
+		}
+	}
+	println(values)
+	println(pairs.map(it.a))
+	mut items := [1, 2]
+	bump(mut items)
+	println(items)
+}
+') == ['13', '11', '12', '11', '3', '2', '1', '15', '4', '[10, 12, 11, 13, 15, 14]', '[1, 2, 3]',
+			'[3, 3]']
+	}
+}

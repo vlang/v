@@ -14826,24 +14826,21 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 	}
 	if node.op in [.plus, .minus] {
 		if b.is_pointer_type(lhs_infix_type) && b.is_int_type(rhs_infix_type) {
-			elem_size := b.m.type_size(b.deref_type(lhs))
-			mut offset := b.coerce_int_value(rhs, b.i64_type)
-			if elem_size > 1 {
-				size := b.m.get_or_add_const(b.i64_type, '${elem_size}')
-				offset = b.emit2(.mul, b.i64_type, offset, size)
-			}
-			op := if node.op == .plus { OpCode.add } else { OpCode.sub }
-			return b.emit2(op, lhs_infix_type, lhs, offset)
+			return b.move_pointer(if node.op == .plus { OpCode.add } else { OpCode.sub }, lhs, rhs)
 		}
 		if node.op == .plus && b.is_int_type(lhs_infix_type)
 			&& b.is_pointer_type(rhs_infix_type) {
-			elem_size := b.m.type_size(b.deref_type(rhs))
-			mut offset := b.coerce_int_value(lhs, b.i64_type)
-			if elem_size > 1 {
-				size := b.m.get_or_add_const(b.i64_type, '${elem_size}')
-				offset = b.emit2(.mul, b.i64_type, offset, size)
+			return b.move_pointer(.add, rhs, lhs)
+		}
+		if node.op == .minus && b.is_pointer_type(lhs_infix_type)
+			&& b.is_pointer_type(rhs_infix_type) {
+			distance := b.emit2(.sub, b.i64_type, lhs, rhs)
+			elem_size := b.m.type_size(b.deref_type(lhs))
+			if elem_size <= 1 {
+				return distance
 			}
-			return b.emit2(.add, rhs_infix_type, rhs, offset)
+			size := b.m.get_or_add_const(b.i64_type, '${elem_size}')
+			return b.emit2(.sdiv, b.i64_type, distance, size)
 		}
 	}
 	if b.tc != unsafe { nil } {
@@ -16499,7 +16496,7 @@ fn (mut b Builder) build_postfix(node flat.Node) ValueID {
 			return value
 		}
 	}
-	addr := b.build_lvalue_addr(child_id)
+	addr := b.pointer_variable_addr(child_id) or { b.build_lvalue_addr(child_id) }
 	value_type := b.deref_type(addr)
 	if value_type <= 0 {
 		return b.m.get_or_add_const(b.i64_type, '0')
@@ -16519,6 +16516,12 @@ fn (mut b Builder) build_postfix(node flat.Node) ValueID {
 		return cur
 	}
 	cur := b.emit1(.load, value_type, addr)
+	if b.is_pointer_type(value_type) {
+		one := b.m.get_or_add_const(b.i64_type, '1')
+		next := b.move_pointer(if node.op == .inc { OpCode.add } else { OpCode.sub }, cur, one)
+		b.emit2(.store, b.void_type, next, addr)
+		return cur
+	}
 	one := b.m.get_or_add_const(value_type, '1')
 	op := if b.is_float_type(value_type) {
 		if node.op == .inc { OpCode.fadd } else { OpCode.fsub }
@@ -16529,6 +16532,20 @@ fn (mut b Builder) build_postfix(node flat.Node) ValueID {
 	narrowed := b.narrow_integer(result, b.checked_expr_type_name(child_id))
 	b.emit2(.store, b.void_type, narrowed, addr)
 	return cur
+}
+
+// pointer_variable_addr returns the storage of a pointer variable. build_lvalue_addr returns the
+// address inside it, which is the right target for a `mut` parameter only.
+fn (b &Builder) pointer_variable_addr(id flat.NodeId) ?ValueID {
+	node := b.a.nodes[int(id)]
+	if node.kind == .paren {
+		return b.pointer_variable_addr(b.a.child(&node, 0))
+	}
+	if node.kind != .ident || node.value_text() in b.mut_param_names {
+		return none
+	}
+	addr := b.vars.get(node.value_text()) or { return none }
+	return if b.is_pointer_type(b.deref_type(addr)) { addr } else { none }
 }
 
 fn (mut b Builder) build_lvalue_addr(id flat.NodeId) ValueID {
@@ -22382,7 +22399,21 @@ fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs 
 		value := b.emit2(b.compound_to_op(op, common), common, left, right)
 		return b.narrow_integer(b.coerce_numeric_value(value, typ), lhs_type_source_id)
 	}
+	if b.is_pointer_type(typ) && b.is_int_type(rhs_type) && op in [.plus_assign, .minus_assign] {
+		return b.move_pointer(b.compound_to_op(op, typ), current, rhs)
+	}
 	return b.emit2(b.compound_to_op(op, typ), typ, current, rhs)
+}
+
+// move_pointer adds a number of elements to a pointer, or subtracts it.
+fn (mut b Builder) move_pointer(op OpCode, pointer ValueID, count ValueID) ValueID {
+	elem_size := b.m.type_size(b.deref_type(pointer))
+	mut offset := b.coerce_int_value(count, b.i64_type)
+	if elem_size > 1 {
+		size := b.m.get_or_add_const(b.i64_type, '${elem_size}')
+		offset = b.emit2(.mul, b.i64_type, offset, size)
+	}
+	return b.emit2(op, b.value_type(pointer), pointer, offset)
 }
 
 // build_wide_integer_compound applies the operator of a compound assignment to
