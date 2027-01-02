@@ -9533,8 +9533,16 @@ fn scan_source_line_starts(source string) ([]int, bool) {
 					&& source[at + 3] == `n` && source[at + 4] == `t`)
 			}
 		}
-		newline := source.index_after_('\n', at)
-		line_end := if newline < 0 { source.len } else { newline }
+		mut line_end := source.len
+		if at < source.len {
+			// A view of the rest of the text, so that the byte search of the C
+			// library finds the end of the line: it reads nothing past the text.
+			rest := unsafe { tos(source.str + at, source.len - at) }
+			newline := rest.index_u8(`\n`)
+			if newline >= 0 {
+				line_end = at + newline
+			}
+		}
 		if is_import && source_line_has_multiple_module_imports(source[line_start..line_end]) {
 			lines << line_number
 		}
