@@ -9781,7 +9781,7 @@ fn (mut t Transformer) escape_arg_value_contains_fixed_array(arg_id NodeId) bool
 // escape_arg_may_mark_fixed_array_view mirrors the final test of
 // mark_fixed_array_reference_argument_escape: the referenced value must be
 // stack-local storage that holds an inline fixed array.
-fn (mut t Transformer) escape_arg_may_mark_fixed_array_view(arg_id NodeId, local_stack_names map[string]bool, amp_ptrs map[string]bool, ptr_aliases map[string]string) bool {
+fn (mut t Transformer) escape_arg_may_mark_fixed_array_view(arg_id NodeId, local_stack_names map[string]bool, amp_ptrs map[string]bool, amp_sources map[string][]string, ptr_aliases map[string]string) bool {
 	mut value_id := arg_id
 	for t.valid_node_id(value_id) {
 		node := t.node_value(value_id)
@@ -9795,6 +9795,17 @@ fn (mut t Transformer) escape_arg_may_mark_fixed_array_view(arg_id NodeId, local
 	value := t.checked_node(value_id) or { return false }
 	if value.kind == .index && value.value == 'range' && value.children_count > 0 {
 		value_id = t.first_child(value)
+	}
+	if t.escaping_fixed_array_view_sources.len > 0 {
+		// The mark is an entry for every source of the value's root. A root without
+		// recorded address sources or aliases is its own only source (see
+		// escape_address_sources): once it is marked, this argument adds nothing.
+		if root := t.escape_address_root_name(value_id) {
+			if root in t.escaping_fixed_array_view_sources && root !in amp_sources
+				&& root !in ptr_aliases {
+				return false
+			}
+		}
 	}
 	if !t.escape_address_expr_is_stack_local(value_id, local_stack_names, amp_ptrs, ptr_aliases) {
 		return false
@@ -12264,7 +12275,7 @@ fn (mut t Transformer) mark_fixed_array_reference_argument_escapes(call_id NodeI
 	// fixed array; check that before resolving the callee signature.
 	callee := t.first_child_node(call)
 	recv_may_mark := is_selector(callee)
-		&& t.escape_arg_may_mark_fixed_array_view(t.first_child(callee), local_stack_names, amp_ptrs, ptr_aliases)
+		&& t.escape_arg_may_mark_fixed_array_view(t.first_child(callee), local_stack_names, amp_ptrs, amp_sources, ptr_aliases)
 	mut arg_mask := u64(0)
 	for i in 1 .. call.children_count {
 		if i > 63 {
@@ -12272,7 +12283,7 @@ fn (mut t Transformer) mark_fixed_array_reference_argument_escapes(call_id NodeI
 			arg_mask = max_u64
 			break
 		}
-		if t.escape_arg_may_mark_fixed_array_view(t.child(call, i), local_stack_names, amp_ptrs, ptr_aliases) {
+		if t.escape_arg_may_mark_fixed_array_view(t.child(call, i), local_stack_names, amp_ptrs, amp_sources, ptr_aliases) {
 			arg_mask |= u64(1) << u64(i)
 		}
 	}
