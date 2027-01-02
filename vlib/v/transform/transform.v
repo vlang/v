@@ -9775,7 +9775,7 @@ fn escape_need_requires_scan(need int) bool {
 fn (mut t Transformer) escape_scan_may_be_needed(body_ids []NodeId) bool {
 	mut need := 0
 	for id in body_ids {
-		need |= t.escape_subtree_scan_need(id)
+		need |= t.escape_subtree_scan_need(id, false)
 		if escape_need_requires_scan(need) { return true }
 	}
 	return false
@@ -9925,19 +9925,26 @@ fn (mut t Transformer) escape_fixed_array_arg_need(arg_id NodeId) int {
 	return if storage == .frame { escape_need_hard } else { escape_need_soft }
 }
 
-// escape_call_fixed_array_arg_need checks the receiver and every argument of a call.
-fn (mut t Transformer) escape_call_fixed_array_arg_need(node Node) int {
+// escape_call_fixed_array_arg_need checks the receiver and every argument of a
+// call. `name` is the checked callee, or empty. As in
+// mark_fixed_array_reference_argument_escapes, a C function keeps no view, and a
+// receiver that the callee provably borrows is not marked.
+fn (mut t Transformer) escape_call_fixed_array_arg_need(name string, node Node) int {
 	if node.children_count == 0 { return 0 }
 	mut need := 0
 	callee := t.first_child_node(node)
 	if is_selector(callee) {
 		need |= t.escape_fixed_array_arg_need(t.first_child(callee))
-		if need & escape_need_hard != 0 { return need }
+		if need & escape_need_hard != 0 {
+			if name.len == 0 || !t.fixed_array_call_param_borrows(name, node, 0) { return need }
+			need = escape_need_soft
+		}
 	}
 	for i in 1 .. node.children_count {
 		need |= t.escape_fixed_array_arg_need(t.child(node, i))
-		if need & escape_need_hard != 0 { return need }
+		if need & escape_need_hard != 0 { break }
 	}
+	if need & escape_need_hard != 0 && name.starts_with('C.') { return escape_need_soft }
 	return need
 }
 
@@ -9966,8 +9973,9 @@ fn (t &Transformer) escape_call_has_implicit_reference_arg(call Node) bool {
 	return false
 }
 
-// escape_address_of_scan_need classifies an explicit `&expr`.
-fn (t &Transformer) escape_address_of_scan_need(node Node) int {
+// escape_address_of_scan_need classifies an explicit `&expr`. `flow` says whether
+// its value can reach a position that the walk reads address sources from.
+fn (mut t Transformer) escape_address_of_scan_need(id NodeId, node Node, flow bool) int {
 	operand_id := t.first_child(node)
 	root := t.escape_address_root_name(operand_id) or {
 		// `&Struct{}` or `&call()` addresses a temporary: it has no address source.
@@ -9978,48 +9986,55 @@ fn (t &Transformer) escape_address_of_scan_need(node Node) int {
 	if t.a.nodes[int(operand_id)].kind != .ident && t.escape_name_is_caller_storage(root) {
 		return escape_need_soft
 	}
+	// An address that no declaration, store, append or `return` receives is lent
+	// to a call or compared: only a view of inline fixed-array storage or an
+	// implicit `mut` reference can still be retained.
+	if !flow && !node.is_mut && !t.escape_arg_value_contains_fixed_array(id) {
+		return escape_need_soft
+	}
 	return escape_need_hard
 }
 
 // escape_unresolved_call_scan_need classifies a call that the checker did not
-// resolve to a declared function. Function values stay conservative. A method of
-// an enum, array, map or string is a compiler builtin (`flags.has(..)`,
-// `list.clone()`): it is classified from what the walk can derive for it.
-fn (mut t Transformer) escape_unresolved_call_scan_need(id NodeId, node Node) int {
+// resolve to a declared function: a compiler builtin method (`flags.has(..)`,
+// `list.clone()`, `value.str()`) or a function value held in a field. It is
+// classified from what the walk can derive for it without call provenance.
+fn (mut t Transformer) escape_unresolved_call_scan_need(id NodeId, node Node, flow bool) int {
 	callee := t.first_child_node(node)
 	if !is_selector(callee) { return escape_need_hard }
-	receiver_id := t.first_child(callee)
-	receiver_type := types.unalias_type(t.tc.resolve_type(receiver_id))
-	value_type := types.unalias_type(types.unwrap_all_pointers(receiver_type))
-	if value_type !is types.Enum && value_type !is types.Array && value_type !is types.ArrayFixed
-		&& value_type !is types.Map && value_type !is types.String {
-		return escape_need_hard
-	}
 	if t.escape_call_has_implicit_reference_arg(node)
-		|| t.escape_call_fixed_array_arg_need(node) & escape_need_hard != 0 {
+		|| t.escape_call_fixed_array_arg_need('', node) & escape_need_hard != 0 {
 		return escape_need_hard
 	}
 	// A value receiver passed by reference is an address source of the result.
-	if receiver_type !is types.Pointer && receiver_type !is types.Interface
-		&& t.escape_arg_storage(receiver_id) == .frame
-		&& t.method_receiver_is_reference(id, receiver_id, callee.value_text()) {
-		return escape_need_hard
+	if flow {
+		receiver_id := t.first_child(callee)
+		if t.escape_arg_storage(receiver_id) == .frame {
+			receiver_type := types.unalias_type(t.tc.resolve_type(receiver_id))
+			if receiver_type !is types.Pointer && receiver_type !is types.Interface
+				&& t.method_receiver_is_reference(id, receiver_id, callee.value_text()) {
+				return escape_need_hard
+			}
+		}
 	}
 	return escape_need_soft
 }
 
-// escape_call_scan_need classifies one call from its checked signature. The
-// second result reports a result that cannot carry an address into a value
-// position (no result, or scalars only).
+// escape_call_scan_need classifies one call from its checked signature. `flow`
+// says whether its result can reach a position that the walk reads address
+// sources from. The second result reports a result that cannot carry an address
+// there (no result, scalars only, or independent storage).
 @[direct_array_access]
-fn (mut t Transformer) escape_call_scan_need(id NodeId, node Node) (int, bool) {
+fn (mut t Transformer) escape_call_scan_need(id NodeId, node Node, flow bool) (int, bool) {
 	// Void pointers, mutable interface views, and references to inline fixed-array
 	// storage can outlive a local.
 	// Checked direct calls expose their exact signature here; unresolved function-value
 	// calls stay conservative and use the full escape walk.
-	name := t.tc.resolved_call_name(id) or { return t.escape_unresolved_call_scan_need(id, node), false }
+	name := t.tc.resolved_call_name(id) or {
+		return t.escape_unresolved_call_scan_need(id, node, flow), false
+	}
 	params := t.tc.fn_param_types[name] or {
-		return t.escape_unresolved_call_scan_need(id, node), false
+		return t.escape_unresolved_call_scan_need(id, node, flow), false
 	}
 	mut may_return_receiver_address := true
 	mut inert_result := false
@@ -10040,9 +10055,24 @@ fn (mut t Transformer) escape_call_scan_need(id NodeId, node Node) (int, bool) {
 		} else if storage == .frame {
 			// A receiver that already is a pointer or an interface is passed by
 			// value: it adds no address source (see escape_aggregate_address_sources).
-			receiver_type := types.unalias_type(t.tc.resolve_type(receiver_id))
-			if !inert_result && receiver_type !is types.Pointer && receiver_type !is types.Interface {
-				return escape_need_hard, inert_result
+			if flow && !inert_result {
+				receiver_type := types.unalias_type(t.tc.resolve_type(receiver_id))
+				if receiver_type !is types.Pointer && receiver_type !is types.Interface
+					&& !t.callee_base_is_not_a_runtime_value(receiver_id) {
+					// `mod.f(x)` has no receiver. Builder.str and memdup return
+					// independent storage, and a cloned array keeps only what its
+					// elements hold.
+					is_clone := if _ := t.escape_builtin_array_clone_receiver(id, node) {
+						true
+					} else {
+						false
+					}
+					if t.escape_call_is_allocation_helper(id, node) {
+						inert_result = true
+					} else if !is_clone {
+						return escape_need_hard, inert_result
+					}
+				}
 			}
 			need |= escape_need_soft
 		}
@@ -10069,7 +10099,7 @@ fn (mut t Transformer) escape_call_scan_need(id NodeId, node Node) (int, bool) {
 		need |= escape_need_soft
 	}
 	if has_reference_param {
-		need |= t.escape_call_fixed_array_arg_need(node)
+		need |= t.escape_call_fixed_array_arg_need(name, node)
 	}
 	return need, inert_result
 }
@@ -10077,15 +10107,19 @@ fn (mut t Transformer) escape_call_scan_need(id NodeId, node Node) (int, bool) {
 // escape_subtree_scan_need is the self-host prescreen of the escape walk: it
 // classifies the constructs under `id` that the walk can react to (see the
 // escape_need_* bits) and stops at the first one that requires the walk.
+// `flow` says whether the value of `id` can reach a position that the walk reads
+// address sources from: the right side of a declaration, an assignment or an
+// append, or a `return`, through the nodes that escape_aggregate_address_sources
+// looks through.
 @[direct_array_access]
-fn (mut t Transformer) escape_subtree_scan_need(id NodeId) int {
+fn (mut t Transformer) escape_subtree_scan_need(id NodeId, flow bool) int {
 	idx := int(id)
 	if idx < 0 || idx >= t.a.nodes.len { return 0 }
 	// A childless node takes no address and calls nothing.
 	if t.a.nodes[idx].children_count == 0 { return 0 }
 	node := t.a.nodes[idx]
 	mut need := 0
-	mut inert_call_result := false
+	mut child_flow := flow
 	match node.kind {
 		.fn_literal, .lambda_expr, .fn_decl {
 			return 0
@@ -10094,10 +10128,27 @@ fn (mut t Transformer) escape_subtree_scan_need(id NodeId) int {
 			// A spawned call can keep its arguments beyond this frame.
 			return escape_need_hard
 		}
+		.decl_assign, .assign, .selector_assign, .index_assign, .return_stmt {
+			child_flow = true
+		}
+		.infix {
+			// `a << v` stores `v`, pointer arithmetic keeps its operand's address; any
+			// other operator yields a fresh value.
+			child_flow = node.op == .left_shift || (flow && node.op in [.plus, .minus])
+		}
+		.is_expr, .in_expr {
+			child_flow = false
+		}
+		.postfix {
+			child_flow = flow && node.op == .not
+		}
 		.prefix {
 			if node.op == .amp {
-				need = t.escape_address_of_scan_need(node)
+				need = t.escape_address_of_scan_need(id, node, flow)
 			}
+			// `&expr` is read as the address of its root, and any other prefix
+			// operator yields a fresh value.
+			child_flow = false
 		}
 		.cast_expr, .or_expr {
 			if node.kind == .cast_expr && t.takes_storage_address(&node) { return escape_need_hard }
@@ -10107,25 +10158,17 @@ fn (mut t Transformer) escape_subtree_scan_need(id NodeId) int {
 		}
 		.call {
 			if isnil(t.tc) { return escape_need_hard }
-			need, inert_call_result = t.escape_call_scan_need(id, node)
+			mut inert_result := false
+			need, inert_result = t.escape_call_scan_need(id, node, flow)
+			if inert_result {
+				child_flow = false
+			}
 		}
 		else {}
 	}
 	if need & escape_need_hard != 0 { return need }
 	for i in 0 .. node.children_count {
-		mut child_id := t.child(node, i)
-		if inert_call_result && i > 0 && t.valid_node_id(child_id) {
-			arg := t.a.nodes[int(child_id)]
-			// `f(&local)` with a result that cannot carry the address: the callee
-			// borrows it for the call, unless it is a view of inline fixed-array
-			// storage or call provenance is on.
-			if arg.kind == .prefix && arg.op == .amp && !arg.is_mut && arg.children_count > 0
-				&& !t.escape_arg_value_contains_fixed_array(child_id) {
-				need |= escape_need_soft
-				child_id = t.first_child(arg)
-			}
-		}
-		need |= t.escape_subtree_scan_need(child_id)
+		need |= t.escape_subtree_scan_need(t.child(node, i), child_flow)
 		if escape_need_requires_scan(need) { return escape_need_hard }
 	}
 	if node.kind == .comptime_for && need & escape_need_soft != 0 {
