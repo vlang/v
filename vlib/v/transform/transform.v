@@ -17757,6 +17757,14 @@ fn (mut t Transformer) stabilize_autofree_index_destination(id flat.NodeId) flat
 	if shape.has(.pointer) {
 		// Even a pointer local can be reassigned by the RHS.
 		saved_base = t.spill_transformed_lvalue_component(base, 'drop_lvalue_base')
+		base_node := t.a.nodes[int(base)]
+		if base_node.kind == .ident && t.mut_param_values[base_node.value]
+			&& !t.pointer_value_rvalues[base_node.value] {
+			// A `mut` parameter is a pointer only in the lowered body. As below, index
+			// through `*tmp`, because the annotation pass checks this body again.
+			saved_base = t.make_prefix(.mul, saved_base)
+			t.set_node_typ(int(saved_base), raw_base(base_type))
+		}
 	} else if shape.has(.array_type) && t.a.nodes[int(base)].kind != .ident {
 		// Retain the array descriptor's identity, not a shallow copy of its data.
 		stable_base := t.stabilize_transformed_lvalue_for_reuse(base)
