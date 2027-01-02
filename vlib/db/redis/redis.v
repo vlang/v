@@ -795,7 +795,7 @@ fn (mut db DB) read_resp3_boolean_payload() !bool {
 // read_resp3_double_payload handles RESP3 double (,<double>)
 fn (mut db DB) read_resp3_double_payload() !f64 {
 	s := db.read_header()!
-	return s.f64()
+	return parse_f64(s, 'read_resp3_double_payload')
 }
 
 // read_resp3_bignum_payload handles RESP3 big number ((<number>) -> big.Integer)

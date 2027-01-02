@@ -328,8 +328,10 @@ rank := db.zrevrank('scores', 'Alice')!
 
 Single-value pops, missing indices, ranks, and scores return `NilError`. Methods ending in
 `_count` return collections and preserve empty results. `zmscore` preserves missing scores as
-nullable entries. Set iteration order is unspecified; scans can contain duplicate entries.
-`lmpop`, `blmpop`, `sintercard`, and `zintercard` require Redis 7.0 or later.
+nullable entries. Numeric replies accept `inf`, `+inf`, `-inf`, and `nan`, and return a
+`ProtocolError` for text that is not a number. Set iteration order is unspecified; scans can
+contain duplicate entries. `lmpop`, `blmpop`, `sintercard`, and `zintercard` require Redis 7.0 or
+later.
 
 ### Transactions
 
