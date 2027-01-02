@@ -14627,6 +14627,12 @@ pub fn (mut t Transformer) transform_expr(id NodeId) NodeId {
 			return t.transform_is_expr(id, node)
 		}
 		.match_stmt {
+			// A branch value that is copied needs a temporary of its type.
+			if !isnil(t.tc) && t.tc.ownership_match_copies_value(id) {
+				if value := t.transform_match_expr_for_type(id, node, t.match_expr_type(node)) {
+					return value
+				}
+			}
 			return t.lower_one_match(node)
 		}
 		.block {

@@ -2539,9 +2539,94 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 		}
 	}
 	if entries.len > 0 {
+		tc.ownership_copy_branch_local_value(frame.scope_id, entries)
 		st.drop_at_scope_exit['${frame.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${index}'] = entries
 		tc.ownership_note_drop_types(frame.cur_fn, entries)
 	}
+}
+
+// ownership_copy_branch_local_value copies the value of a branch that reads a local of the branch,
+// such as `if c { x := f(); x.name } else { '' }`. The branch frees `x` at its end, before the
+// value of the `if`, `match` or `or` is used.
+fn (mut tc TypeChecker) ownership_copy_branch_local_value(scope_id flat.NodeId, entries []OwnershipDropEntry) {
+	if !tc.autofree_mode { return }
+	mut parent_id := tc.direct_parent_id(scope_id)
+	if tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .match_branch {
+		parent_id = tc.direct_parent_id(parent_id)
+	}
+	if !tc.valid_node_id(parent_id)
+		|| tc.a.node(parent_id).kind !in [.if_expr, .match_stmt, .or_expr]
+		|| tc.is_statement_node(parent_id) {
+		return
+	}
+	tail_id := tc.branch_tail_expr_id(scope_id)
+	mut results := []flat.NodeId{}
+	if !tc.ownership_collect_branch_results(tc.ownership_unwrap_expr(tail_id), mut results) {
+		results << tail_id
+	}
+	mut values := []flat.NodeId{}
+	is_returned := tc.ownership_expr_is_returned_value(parent_id)
+	for result_id in results {
+		// `return if c { x } else { y }` has its own rule for `x`, but not for `T{x}`.
+		if is_returned && tc.a.node(tc.ownership_unwrap_expr(result_id)).kind in [.ident, .selector,
+			.index] {
+			continue
+		}
+		tc.ownership_collect_literal_parts(result_id, mut values)
+	}
+	for value_id in values {
+		clean_id := tc.ownership_unwrap_expr(value_id)
+		if !tc.valid_node_id(clean_id)
+			|| tc.a.node(clean_id).kind !in [.ident, .selector, .index] {
+			continue
+		}
+		root := tc.ownership_expr_ident_name(clean_id).all_before('.').all_before('[')
+		typ := tc.resolve_type(clean_id)
+		if !entries.any(it.name == root) || unalias_type(typ) is Pointer
+			|| !tc.ownership_type_requires_destruction(typ)
+			|| tc.ownership_expr_is_owned_string_range(clean_id)
+			|| tc.ownership_borrowed_copy_missing_clone(clean_id, typ) != none {
+			continue
+		}
+		mut st := tc.ownership_state()
+		st.borrowed_projection_actions[int(value_id)] = .clone_value
+		st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	}
+}
+
+// ownership_collect_literal_parts adds the expressions to `parts` that become a part of the value
+// of `id`: the fields, elements and base of a literal, or `id` itself.
+fn (tc &TypeChecker) ownership_collect_literal_parts(id flat.NodeId, mut parts []flat.NodeId) {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) { return }
+	node := tc.a.node(clean_id)
+	if node.kind !in [.struct_init, .assoc, .field_init, .array_literal, .map_init, .cast_expr] {
+		mut results := []flat.NodeId{}
+		if !tc.ownership_collect_branch_results(clean_id, mut results) {
+			parts << id
+			return
+		}
+		for result_id in results {
+			tc.ownership_collect_literal_parts(result_id, mut parts)
+		}
+		return
+	}
+	for i in 0 .. node.children_count {
+		tc.ownership_collect_literal_parts(tc.a.child(node, i), mut parts)
+	}
+}
+
+// ownership_match_copies_value is true if a branch of the `match` expression `id` gives a copy
+// of a variable or of a part of it.
+pub fn (tc &TypeChecker) ownership_match_copies_value(id flat.NodeId) bool {
+	if !tc.autofree_mode || tc.ownership == unsafe { nil } { return false }
+	mut values := []flat.NodeId{}
+	tc.ownership_collect_branch_results(id, mut values)
+	for value_id in values {
+		action := tc.ownership.borrowed_projection_actions[int(value_id)] or { continue }
+		if action == .clone_value { return true }
+	}
+	return false
 }
 
 // ownership_comma_exprs_is_inline_value_list reports whether the `comma_exprs`
@@ -18761,6 +18846,14 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 			continue
 		}
 		decl := tc.visible_mutation_fn_decl(call_name, '') or { return }
+		// A copied branch makes a temporary that the caller must drop. Give a
+		// borrowed string in a sibling branch the same independent lifetime.
+		if value_type is String && tc.a.node(value_id).kind in [.if_expr, .match_stmt]
+			&& tc.ownership_match_copies_value(value_id)
+			&& !tc.ownership_fresh_string_conditional(value_id) {
+			tc.ownership_autofree_copy_retained_value(value_id, none)
+			tc.ownership_autofree_copy_retained_projection(value_id)
+		}
 		if value_type is String && !info.has_receiver && info.name != ''
 			&& node.children_count == 2 && callee.kind == .ident
 			&& tc.ownership_frees_string_argument(decl.idx)
@@ -25475,6 +25568,12 @@ fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
 		.block {
 			return node.children_count > 0
 				&& tc.ownership_fresh_string_branch(tc.a.child(node, node.children_count - 1))
+		}
+		.ident, .selector, .index {
+			// See ownership_copy_branch_local_value.
+			if tc.ownership == unsafe { nil } { return false }
+			action := tc.ownership.borrowed_projection_actions[int(clean_id)] or { return false }
+			return action == .clone_value && unalias_type(tc.resolve_type(clean_id)) is String
 		}
 		.if_expr, .match_stmt { return tc.ownership_fresh_string_conditional(clean_id) }
 		.call {
