@@ -3619,8 +3619,10 @@ fn (t &Transformer) type_needs_semantic_eq(typ_id u32) bool {
 // comparison, in a variable that is freed after the comparison. A literal of scalars that the C
 // generator can write on the stack needs no variable. Nothing else frees it with -autofree.
 // A failed assert prints its operands, so a literal that is one of them is freed after the assert.
+// A comparison in an assert that the build removes stays in its condition, which never runs.
 fn (mut t Transformer) free_compared_scalar_literal(source_id NodeId, value NodeId, elem_type u32, typ u32, mut drops []NodeId) NodeId {
-	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || !is_array_type(typ) {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_removed_assert
+		|| !is_array_type(typ) {
 		return value
 	}
 	source := t.node_value(t.unwrap_parens(source_id))

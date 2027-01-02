@@ -87,3 +87,72 @@ fn test_autofree_compared_array_literal() {
 		}
 	}
 }
+
+// -prod removes the asserts, with the operands of their comparisons.
+const autofree_removed_assert_source = "struct Counter {
+mut:
+	n int
+}
+
+fn (mut c Counter) bytes() []u8 {
+	c.n++
+	return [u8(1), 2]
+}
+
+fn bad() []u8 {
+	panic('evaluated')
+}
+
+fn is_true(value bool) bool {
+	return value
+}
+
+fn removed(mut c Counter) {
+	assert bad() == [u8(1), 2]
+	assert [u8(1), 2] == bad()
+	assert c.bytes() == [u8(1), 2]
+	assert [u8(1), 2] == c.bytes()
+	assert c.bytes() != [u8(1), 3]
+	assert c.n >= 0 && c.bytes() == [u8(1), 2]
+	assert c.n < 0 || [u8(1), 2] == c.bytes()
+	assert !(c.bytes() == [u8(1), 3])
+	assert is_true(c.bytes() == [u8(1), 2])
+	assert c.n == 0, 'message \${c.bytes() == [u8(1), 2]}'
+}
+
+fn kept(list []u8) bool {
+	assert list == [u8(1), 2]
+	same := list == [u8(1), 2]
+	// The body of a function literal is not a part of the assert.
+	call := fn (list []u8) bool {
+		return list != [u8(1), 3]
+	}
+	assert call(list)
+	return same && call(list)
+}
+
+fn main() {
+	mut c := Counter{}
+	list := [u8(1), 2]
+	removed(mut c)
+	eprintln('BEGIN kept')
+	same := kept(list)
+	eprintln('END kept')
+	println('calls: \${c.n}, same: \${same}')
+}
+"
+
+fn test_autofree_does_not_evaluate_operands_of_removed_assert() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_removed_assert_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_removed_assert_source) or { panic(err) }
+	out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-prod', '-autofree',
+		'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', '-d', 'trace_vcalloc', 'run',
+		source])
+	assert out.exit_code == 0, out.output
+	assert out.output.contains('calls: 0, same: true'), out.output
+	// The literal of `same` and the one in the function literal.
+	assert region(out.output, 'kept').count('free ptr:') == 2, out.output
+}
