@@ -15518,6 +15518,8 @@ fn (mut tc TypeChecker) ownership_end_branch_group() {
 // a new value. Pending moves are merged after the assignment, and would mark the new value as
 // moved: `s` in `arr << s; s = f() or { d }` would stay a moved name, so the next `arr << s`
 // would not record its move, and the assignment after it would free the element of `arr`.
+// The same goes for the parts of `name`: a move of `s` marks the `s.name` that it owns as well.
+// If only a part was moved, its move is kept: the assignment drops the whole old value.
 // A move inside a branch, as in `s = if c { eat(s) } else { d }`, is kept: the assignment
 // drops the old value on every path, so later uses of `s` must stay rejected.
 fn (mut tc TypeChecker) ownership_drop_pending_branch_moves(name string) {
@@ -15526,8 +15528,13 @@ fn (mut tc TypeChecker) ownership_drop_pending_branch_moves(name string) {
 		if name !in group.base.moved_vars {
 			continue
 		}
-		for mut branch in group.branches {
-			branch.moved_vars.delete(name)
+		for moved, _ in group.base.moved_vars {
+			if moved != name && !ownership_storage_key_is_descendant(moved, name) {
+				continue
+			}
+			for mut branch in group.branches {
+				branch.moved_vars.delete(moved)
+			}
 		}
 	}
 }
