@@ -277,3 +277,85 @@ fn test_alias_rebound_to_fresh_storage() {
 	assert a.hits == 6
 	assert old.hits == 0
 }
+
+fn (s &Slot) set_by_reference(value &Component) {
+	unsafe {
+		s.value = value
+	}
+}
+
+fn (s &Slot) set_through_copy(value &Component) {
+	copy := unsafe { s }
+	unsafe {
+		copy.value = value
+	}
+}
+
+fn (s &Slot) set_indirectly(value &Component) {
+	s.set_by_reference(value)
+}
+
+fn fill_by_reference(slot &Slot, value &Component) {
+	unsafe {
+		slot.value = value
+	}
+}
+
+fn apply(f fn (&Component), value &Component) {
+	f(value)
+}
+
+fn test_field_rebound_by_method_value() {
+	old := &Component{}
+	mut fresh := &Component{}
+	mut called := Slot{
+		value: old
+	}
+	f := called.set
+	f(fresh)
+	mut a := called.value
+	a.hits = 1
+	assert called.value.hits == 1
+	mut passed := Slot{
+		value: old
+	}
+	apply(passed.set, fresh)
+	mut b := passed.get()
+	b.hits = 2
+	assert passed.value.hits == 2
+	assert old.hits == 0
+}
+
+fn test_field_rebound_through_reference() {
+	old := &Component{}
+	mut fresh := &Component{}
+	mut first := Slot{
+		value: old
+	}
+	first.set_by_reference(fresh)
+	mut a := first.value
+	a.hits = 1
+	assert fresh.hits == 1
+	mut second := Slot{
+		value: old
+	}
+	second.set_through_copy(fresh)
+	mut b := second.value
+	b.hits = 2
+	assert fresh.hits == 2
+	mut third := Slot{
+		value: old
+	}
+	third.set_indirectly(fresh)
+	mut c := third.value
+	c.hits = 3
+	assert fresh.hits == 3
+	mut fourth := Slot{
+		value: old
+	}
+	fill_by_reference(fourth, fresh)
+	mut d := fourth.value
+	d.hits = 4
+	assert fresh.hits == 4
+	assert old.hits == 0
+}
