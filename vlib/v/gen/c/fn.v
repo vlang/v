@@ -8253,9 +8253,14 @@ fn (mut g FlatGen) gen_deferred_stmts(body_id flat.NodeId) {
 	body := g.a.nodes[int(body_id)]
 	exit_scope := g.tc.cur_scope
 	g.tc.cur_scope = g.deferred_err_scope(body_id)
+	defer_start := g.defers.len
 	for i in 0 .. body.children_count {
 		g.gen_node(g.a.child(&body, i))
 	}
+	// The cleanup of a temporary of this block must not run at a later exit, where the
+	// temporary is not in scope.
+	g.gen_defers_from(defer_start)
+	g.trim_defers(defer_start)
 	g.tc.cur_scope = exit_scope
 }
 
