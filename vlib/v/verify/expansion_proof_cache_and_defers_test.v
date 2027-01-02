@@ -121,7 +121,7 @@ fn range_with_break() {
 fn long(a u32) u32 {
 	mut q := a
 	mut n := u32(0)
-	for q > 0 {
+	for q != 0 {
 		q = q >> 1
 		n++
 	}

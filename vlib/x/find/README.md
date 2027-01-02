@@ -24,6 +24,8 @@ before reading ignored directories, and confines symlink descent to `root`.
   in the middle are also anchored, as in gitignore
 - `*` and `?` match within one path component, `**/` matches zero or more
   whole directories, and `[abc]`, `[a-z]`, `[!a-z]` match character classes
+- `**` before other text, as in `logs/**.log`, or after a wildcard in the same
+  component, as in `a/?**/b`, means the same as `*` and does not cross `/`
 
 `load_ignore_file(path string) !IgnoreRules` reads a file and parses it.
 `ignored(path string, is_dir bool) bool` takes a `/`-separated path relative to

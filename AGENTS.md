@@ -22,8 +22,13 @@ The local `./vnew` workflow and test requirements below take precedence over exa
 - Update relevant README, module docs, `doc/`, or `tutorials/` for public API or behavior changes,
   including compiler flags, diagnostics, CLI output, and output ordering. Internal refactors need no
   doc changes. Ask if unsure whether behavior is public.
-- Update a bundled skill under `vlib/v/skills/` in the same change as behavior it describes. Search
-  the skills for the affected flag, command, diagnostic, API, or construct.
+- Update the agent-facing surfaces in the same PR when the change affects behavior they describe:
+  bundled skills under `vlib/v/skills/` (including `v-mcp/SKILL.md` and
+  `v-mcp/references/TOOLS.md`), the `v mcp` tool catalog, argument schemas, and instructions under
+  `cmd/tools/vmcp/`, and `v mcp` / `v skills` help, READMEs, or `doc/docs.md` when their CLI
+  behavior changes. Search those surfaces for the affected flag, command, diagnostic, API, or
+  construct before deciding what needs an update. Internal refactors with no described behavior
+  change need no update.
 - Edit `CHANGELOG.md` and `ROADMAP.md` only when explicitly requested.
 
 ## Build and format
@@ -40,8 +45,9 @@ The local `./vnew` workflow and test requirements below take precedence over exa
    `./vnew check-md file.md` before committing; keep lines at most 100 characters. Preserve existing
    formatting in other files.
 
-Back every factual claim added to a skill under `vlib/v/skills/` with a `v` example that `check-md`
-compiles, a `v failcompile` example for a rejected form, or a test under `vlib/v/skills/`.
+Back every factual claim added to a skill or `v mcp` tool catalog/instructions with a `v` example
+that `check-md` compiles, a `v failcompile` example for a rejected form, or a test under
+`vlib/v/skills/` or `cmd/tools/vmcp/` (including its catalog byte-budget checks).
 
 If `./vnew` breaks, rebuild it as in step 3.
 If `./v` becomes unusable, check `git status` before recovery. Only stash for recovery when
@@ -83,6 +89,8 @@ Additional checks by scope:
   in `vlib/v/types/`.
   `test-fmt` checks that formatting eligible `.v` files under the current directory succeeds; use
   `./vnew fmt -verify <files>` to check that files are already formatted.
+- For `v mcp`, `v skills`, or bundled skill changes, run `./vnew -silent test vlib/v/skills/`,
+  `./vnew -silent test cmd/tools/vmcp/`, and `./vnew -silent test cmd/tools/vskills/`.
 - Ask if test selection is unclear. When time-constrained, prioritize compiler error tests and
   focused regressions; report skipped coverage. Docs-only work still requires `check-md`.
 - Output tests normalize line endings and trailing spaces before comparing `.vv` + `.out` or

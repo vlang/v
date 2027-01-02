@@ -161,6 +161,8 @@ The arena block sizes are tunable at compile time with `-d prealloc_block_size=<
 first scope block). Larger blocks reduce mmap/refill frequency at the cost of memory footprint.
 On non-Windows targets, freed blocks are kept in a process-wide pool of power-of-two size
 classes, so a later request reuses the smallest fitting block instead of mapping a new one.
+On Linux, only the main thread's arena requests transparent huge pages; worker arenas and
+blocks handed to them ask the kernel for regular pages instead.
 
 With `-d prealloc_stats`, the exit report also prints the mapped bytes, the `-d prealloc_limits`
 cap when one is set, and a suggested cap with 25% headroom rounded up to 4 KiB. Before a

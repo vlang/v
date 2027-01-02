@@ -24,6 +24,10 @@ pub:
 	// here and travel with the caller-owned tables beside them.
 	indic_syl_ranges []ucd.CodeRange
 	indic_pos_ranges []ucd.CodeRange
+	// east_asian_ranges is the decoded East Asian width table. Line breaking
+	// reads it for every string it is given, and its 1200 or so rows cost more to
+	// decode than the breaks themselves, so it decodes once here as well.
+	east_asian_ranges []ucd.CodeRange
 }
 
 // new_context decodes every table. The caller owns the result and keeps it for the
@@ -31,11 +35,12 @@ pub:
 pub fn new_context() &Context {
 	tables := ucd.new_properties()
 	return &Context{
-		properties:       tables
-		normalizer:       new_normalizer(*tables)
-		shaper:           new_shaper()
-		indic_syl_ranges: indic_syllabic_ranges()
-		indic_pos_ranges: indic_positional_ranges()
+		properties:        tables
+		normalizer:        new_normalizer(*tables)
+		shaper:            new_shaper()
+		indic_syl_ranges:  indic_syllabic_ranges()
+		indic_pos_ranges:  indic_positional_ranges()
+		east_asian_ranges: ucd.east_asian_ranges()
 	}
 }
 

@@ -2136,7 +2136,7 @@ fn test_a_new_vmodules_folder_reuses_the_tools_that_import_only_vlib() {
 		}
 	}
 	folder := os.join_path(directory, 'elsewhere')
-	for tool in ['vfmt', 'vrepl', 'vtest', 'vtest-self', 'vdemo'] {
+	for tool in ['vfmt', 'vpm', 'vrepl', 'vtest', 'vtest-self', 'vdemo'] {
 		for args in [[]string{}, ['-path', '@vmodules|@vlib']] {
 			os.setenv('VMODULES', '', true)
 			baseline := tool_cache_key(vexe, tool, [source], args)
@@ -3277,11 +3277,11 @@ fn test_lock_names_are_taken_apart_exactly() {
 		'.vfmt..toolcache.lock', '.vfmt.x7.toolcache.lock', '.vfmt.7x.toolcache.lock',
 		'.vfmt.-7.toolcache.lock', '.vfmt.007.toolcache.lock', '.vfmt.4294967296.toolcache.lock',
 		'.vfmt.99999999999.toolcache.lock', 'vfmt.7.toolcache.lock', '.vfmt.7.toolcache.lock.bak',
-		'.vfmt.7.toolcache.locks', '.vfmt.7.toolcache', '', 
+		'.vfmt.7.toolcache.locks', '.vfmt.7.toolcache', '',
 		// A sign that no number follows, a second sign, a plus sign.
 		'.vfmt.-.toolcache.lock', '.vfmt.--7.toolcache.lock', '.vfmt.+7.toolcache.lock',
 		// An empty tool before a user id, in a name long enough to hold both.
-		'..1000.toolcache.lock', 
+		'..1000.toolcache.lock',
 		// Another ending of the same length, after a tool and a user id.
 		'.vfmt.7' + 'x'.repeat(tool_cache_lock_ending.len)] {
 		if _ := tool_cache_lock_name_parts(name) {
