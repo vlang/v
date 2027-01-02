@@ -1673,16 +1673,10 @@ fn (tc &TypeChecker) mut_param_binding_matches_lvalue(name string) bool {
 		return false
 	}
 	if param_owner := tc.fn_context.mut_param_owners[name] {
-		if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) {
-			return voidptr(owner.scope) == voidptr(param_owner.scope)
-				&& owner.index == param_owner.index && owner.generation == param_owner.generation
-		}
+		return tc.cur_scope.nearest_binding_owned_by_id(flat.source_type_id(name), param_owner)
 	}
 	if local_owner := tc.fn_context.mut_local_owners[name] {
-		if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) {
-			return voidptr(owner.scope) == voidptr(local_owner.scope)
-				&& owner.index == local_owner.index && owner.generation == local_owner.generation
-		}
+		return tc.cur_scope.nearest_binding_owned_by_id(flat.source_type_id(name), local_owner)
 	}
 	return false
 }
@@ -1692,9 +1686,7 @@ fn (tc &TypeChecker) mut_value_param_binding_matches_lvalue(name string) bool {
 		return false
 	}
 	param_owner := tc.fn_context.mut_param_owners[name] or { return false }
-	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return false }
-	if voidptr(owner.scope) != voidptr(param_owner.scope) || owner.index != param_owner.index
-		|| owner.generation != param_owner.generation {
+	if !tc.cur_scope.nearest_binding_owned_by_id(flat.source_type_id(name), param_owner) {
 		return false
 	}
 	fn_node := tc.checked_node(flat.NodeId(tc.fn_context.node_id)) or { return false }
