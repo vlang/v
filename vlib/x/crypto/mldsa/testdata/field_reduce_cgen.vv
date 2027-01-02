@@ -1,0 +1,5 @@
+import x.crypto.mldsa
+
+sk := mldsa.PrivateKey.generate(.ml_dsa_44)!
+sig := sk.sign([u8(1), 2, 3], mldsa.SignerOpts{})!
+println(sig.len)

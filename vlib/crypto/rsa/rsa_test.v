@@ -259,3 +259,162 @@ fn test_generate_key() {
 		assert false, '1024-bit keys are below the minimum'
 	}
 }
+
+// c_definition returns the lines of the definition of the C function `name` in the generated
+// C `c`: from the line that starts in column 0, holds ` name(` and ends in `{`, to the first
+// line after it that is `}`, both included. It returns no lines when there is no such pair.
+fn c_definition(c string, name string) []string {
+	lines := c.split_into_lines()
+	for i, line in lines {
+		if line == '' || line[0] in [` `, `\t`] || !line.ends_with('{') || !line.contains(' ${name}(') {
+			continue
+		}
+		for j in i + 1 .. lines.len {
+			if lines[j] == '}' {
+				return lines[i..j + 1]
+			}
+		}
+	}
+	return []string{}
+}
+
+// first_difference returns '' when `got` and `saved` hold the same lines. Otherwise it returns a
+// sentence about the first line that differs, or the first line that only one of them holds.
+fn first_difference(got []string, saved []string) string {
+	for i, line in got {
+		if i >= saved.len {
+			return 'line ${i + 1} is not in the saved text: ${line}'
+		}
+		if line != saved[i] {
+			return 'line ${i + 1} is `${line}`, the saved text has `${saved[i]}`'
+		}
+	}
+	if saved.len > got.len {
+		return 'line ${got.len + 1} is only in the saved text: ${saved[got.len]}'
+	}
+	return ''
+}
+
+// test_first_difference runs first_difference on lists written here and compares what it
+// returns.
+fn test_first_difference() {
+	assert first_difference([]string{}, []string{}) == ''
+	assert first_difference(['a', 'b'], ['a', 'b']) == ''
+	assert first_difference(['a', 'b'], ['a', 'c']) == 'line 2 is `b`, the saved text has `c`'
+	assert first_difference(['a', 'b', 'x'], ['a', 'b']) == 'line 3 is not in the saved text: x'
+	assert first_difference(['a', 'b'], ['a', 'b', 'y']) == 'line 3 is only in the saved text: y'
+}
+
+// test_c_definition runs c_definition on C written here and compares what it returns.
+fn test_c_definition() {
+	c := [
+		'u64 m__f(u64 x);',
+		'u64 m__f_other(u64 x) {',
+		'\treturn m__f(x);',
+		'}',
+		'',
+		'inline u64 m__f(u64 x) {',
+		'\tif (x) {',
+		'\t\treturn m__g(',
+		'\t\t\tx);',
+		'\t}',
+		'\treturn x;',
+		'}',
+		'u64 m__loop(u64 x) {',
+		'\tfor (u64 i = 0; i < m__n(x); i++) {',
+		'\t\tx++;',
+		'\t}',
+		'\treturn x;',
+		'}',
+		'u64 other_m__h(u64 x) {',
+		'\treturn x;',
+		'}',
+		'u64 m__open(u64 x) {',
+		'\treturn x;',
+	].join('\n')
+	assert c_definition(c, 'm__f') == ['inline u64 m__f(u64 x) {', '\tif (x) {', '\t\treturn m__g(',
+		'\t\t\tx);', '\t}', '\treturn x;', '}']
+	assert c_definition(c, 'm__f_other') == ['u64 m__f_other(u64 x) {', '\treturn m__f(x);', '}']
+	// A name that is only called, also in an indented line that ends in `{`; a name that is only
+	// the end of another name; a name that is not there; and a definition that is not closed.
+	assert c_definition(c, 'm__g') == []string{}
+	assert c_definition(c, 'm__n') == []string{}
+	assert c_definition(c, 'm__h') == []string{}
+	assert c_definition(c, 'm__none') == []string{}
+	assert c_definition(c, 'm__open') == []string{}
+	// Lines that end in `\r\n` give the same lines.
+	assert c_definition(c.replace('\n', '\r\n'), 'm__f_other') == [
+		'u64 m__f_other(u64 x) {',
+		'\treturn m__f(x);',
+		'}',
+	]
+}
+
+// mask_definitions generates the C of the fixture for Linux on amd64 with `-cc gcc` and the
+// flags in `more`, and returns the lines of the definitions of ct_mask, ct_is_zero, ct_select,
+// Modulus.reduce_once and ct_lookup, each followed by an empty line.
+fn mask_definitions(more []string) []string {
+	src := os.join_path(@DIR, 'testdata', 'ct_mask_cgen.vv')
+	mut args := more.clone()
+	args << ['-os', 'linux', '-arch', 'amd64', '-cc', 'gcc', '-o', '-', src]
+	res := run_compiler(args)
+	assert res.exit_code == 0, res.output
+	mut got := []string{}
+	for name in ['ct_mask', 'ct_is_zero', 'ct_select', 'Modulus__reduce_once', 'ct_lookup'] {
+		got << c_definition(res.output, 'rsa__${name}')
+		got << ''
+	}
+	return got
+}
+
+// saved_c returns the lines of a file in `testdata`.
+fn saved_c(name string) []string {
+	return os.read_file(os.join_path(@DIR, 'testdata', name)) or { panic(err) }.split_into_lines()
+}
+
+// test_mask_definitions_match_the_saved_c compares mask_definitions, without more flags and
+// with `-prod`, line by line, with `testdata/ct_mask_cgen.expected` or, when those two differ,
+// with `testdata/ct_mask_cgen.ownership.expected`.
+fn test_mask_definitions_match_the_saved_c() {
+	for more in [[]string{}, ['-prod']] {
+		got := mask_definitions(more)
+		difference := first_difference(got, saved_c('ct_mask_cgen.expected'))
+		if difference != '' {
+			assert first_difference(got, saved_c('ct_mask_cgen.ownership.expected')) == '', '${more}: ${difference}'
+		}
+	}
+}
+
+// test_mask_definitions_match_the_saved_c_with_ownership compares mask_definitions with
+// `-ownership`, line by line, with `testdata/ct_mask_cgen.ownership.expected`.
+fn test_mask_definitions_match_the_saved_c_with_ownership() {
+	got := mask_definitions(['-ownership'])
+	assert first_difference(got, saved_c('ct_mask_cgen.ownership.expected')) == ''
+}
+
+// run_compiler starts the compiler under test with `args`, after removing VFLAGS, CFLAGS and
+// LDFLAGS from the environment.
+fn run_compiler(args []string) os.Result {
+	os.unsetenv('VFLAGS')
+	os.unsetenv('CFLAGS')
+	os.unsetenv('LDFLAGS')
+	mut cmd := [@VEXE]
+	cmd << args
+	return os.exec(cmd)
+}
+
+// test_run_compiler_hides_the_callers_flags sets the three variables, runs a program through
+// run_compiler, and checks that the program prints all three as empty.
+fn test_run_compiler_hides_the_callers_flags() ! {
+	src := os.join_path(os.vtmp_dir(), 'run_compiler_flags_${os.getpid()}.v')
+	os.write_file(src, "import os\n\nprintln('[' + os.getenv('VFLAGS') + '|' + os.getenv('CFLAGS') + '|' + os.getenv('LDFLAGS') + ']')\n")!
+	defer {
+		os.rm(src) or {}
+	}
+	os.setenv('VFLAGS', '-d set_by_the_test', true)
+	os.setenv('CFLAGS', '-DSET_BY_THE_TEST', true)
+	os.setenv('LDFLAGS', '-L/set_by_the_test', true)
+	res := run_compiler(['run', src])
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space() == '[||]'
+}

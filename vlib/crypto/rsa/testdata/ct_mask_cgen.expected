@@ -1,0 +1,59 @@
+inline u64 rsa__ct_mask(u64 bit) {
+	return subtle__value_barrier((u64)(0) - bit);
+}
+
+inline u64 rsa__ct_is_zero(u64 x) {
+	return ((u64)(((u64)(	(x | ((u64)(0) - x)))) >> (63))) ^ 1;
+}
+
+void rsa__ct_select(Array* dst, u64 bit, Array a, Array b) {
+	u64 mask = rsa__ct_mask(bit);
+	{
+		i64 i = 0;
+		for (; i < dst->len; i++) {
+			{ Array* __internal_symbol_ab_0 = dst; i64 __internal_symbol_ai_0 = i; u64 __internal_symbol_av_0 = ((*((u64*)((a).data) + (i))) & mask) | ((*((u64*)((b).data) + (i))) & ~mask); (*((u64*)((__internal_symbol_ab_0)->data) + (__internal_symbol_ai_0))) = __internal_symbol_av_0; }
+		}
+	}
+}
+
+void rsa__Modulus__reduce_once(rsa__Modulus* m, Array* x, u64 extra, Array* scratch) {
+	u64 borrow = (u64)(0);
+	{
+		i64 i = 0;
+		for (; i < x->len; i++) {
+			multi_return_u64_u64 __Mr_0 = bits__sub_64((*((u64*)((x)->data) + (i))), (*((u64*)((m->n).data) + (i))), borrow);
+			{ Array* __internal_symbol_ab_0 = scratch; i64 __internal_symbol_ai_0 = i; u64 __internal_symbol_av_0 = __Mr_0.arg0; (*((u64*)((__internal_symbol_ab_0)->data) + (__internal_symbol_ai_0))) = __internal_symbol_av_0; }
+			borrow = __Mr_0.arg1;
+		}
+	}
+	u64 mask = rsa__ct_mask(extra | (borrow ^ 1));
+	{
+		i64 i = 0;
+		for (; i < x->len; i++) {
+			{ Array* __internal_symbol_ab_1 = x; i64 __internal_symbol_ai_1 = i; u64 __internal_symbol_av_1 = ((*((u64*)((scratch)->data) + (i))) & mask) | ((*((u64*)((x)->data) + (i))) & ~mask); (*((u64*)((__internal_symbol_ab_1)->data) + (__internal_symbol_ai_1))) = __internal_symbol_av_1; }
+		}
+	}
+}
+
+void rsa__ct_lookup(Array* dst, Array table, u64 v_index) {
+	{
+		i64 i = 0;
+		for (; i < dst->len; i++) {
+			{ Array* __internal_symbol_ab_0 = dst; i64 __internal_symbol_ai_0 = i; u64 __internal_symbol_av_0 = 0; (*((u64*)((__internal_symbol_ab_0)->data) + (__internal_symbol_ai_0))) = __internal_symbol_av_0; }
+		}
+	}
+	{
+		i64 i = 0;
+		for (; i < table.len; i++) {
+			Array entry = (*((Array*)((table).data) + (i)));
+			u64 mask = rsa__ct_mask(rsa__ct_is_zero((u64)(i) ^ v_index));
+			{
+				i64 j = 0;
+				for (; j < dst->len; j++) {
+					{ Array* __internal_symbol_ab_1 = dst; i64 __internal_symbol_ai_1 = j; u64 __internal_symbol_av_1 = (*((u64*)((__internal_symbol_ab_1)->data) + (__internal_symbol_ai_1))); __internal_symbol_av_1 |= ((*((u64*)((entry).data) + (j))) & mask); (*((u64*)((__internal_symbol_ab_1)->data) + (__internal_symbol_ai_1))) = __internal_symbol_av_1; }
+				}
+			}
+		}
+	}
+}
+

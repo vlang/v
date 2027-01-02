@@ -1,0 +1,29 @@
+import crypto.subtle
+import os
+
+// Each wrapper is never inlined, so that it stays a function of its own in an optimized
+// build, and takes its arguments at run time, so that the C compiler knows none of them.
+
+@[noinline]
+fn secret_pick(v int, x int, y int) int {
+	return subtle.constant_time_select(v, x, y)
+}
+
+@[noinline]
+fn secret_pick_eq(a int, b int, x int, y int) int {
+	return subtle.constant_time_select(subtle.constant_time_eq(a, b), x, y)
+}
+
+@[noinline]
+fn secret_pick_leq(a int, b int, x int, y int) int {
+	return subtle.constant_time_select(subtle.constant_time_less_or_eq(a, b), x, y)
+}
+
+@[noinline]
+fn secret_pick_byte_eq(a u8, b u8, x int, y int) int {
+	return subtle.constant_time_select(subtle.constant_time_byte_eq(a, b), x, y)
+}
+
+n := os.args.len
+println(secret_pick(n & 1, n + 10, n + 20) + secret_pick_eq(n, n ^ 1, n + 30, n + 40) +
+	secret_pick_leq(n, n ^ 1, n + 50, n + 60) + secret_pick_byte_eq(u8(n), u8(n ^ 1), n + 70, n + 80))

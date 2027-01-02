@@ -12,10 +12,14 @@ Both work with SHA-256, SHA-384 and SHA-512. The module is written in V, with no
 C dependency. Signing uses the Chinese remainder theorem, and checks each
 signature with the public key before returning it.
 
-Signing is written to run in constant time: it never branches on, or indexes
-memory with, secret values. On amd64 and arm64 with GCC or Clang, an assembly
-barrier keeps the C compiler from turning its masked selections back into
-branches; with other compilers and architectures, this relies on the compiler.
+Signing is written to run in constant time: its source never branches on, or indexes
+memory with, secret values. Each mask of its selections passes through
+`value_barrier` of `crypto.subtle`, a function that `v` marks against inlining when it builds
+with GCC, Clang or MSVC.
+Tests in `rsa_test.v` compare generated C with saved texts for one target only, Linux on amd64;
+their comments say which functions they read. No test reads the machine code of RSA signing.
+The "Limits" section of the README of `crypto.subtle` says what was checked for the barrier
+itself, and what is not promised.
 Key generation and the consistency checks of `PrivateKey.new`, which also run
 when a key is parsed, use `math.big`, which is not constant time: parse a key
 once, and keep the `PrivateKey`.

@@ -1,0 +1,51 @@
+i64 subtle__constant_time_byte_eq(u8 x, u8 y) {
+	return (i64)(subtle__value_barrier((u64)((u32)(((u32)(	((u32)(x ^ y) - 1))) >> (31)))));
+}
+
+i64 subtle__constant_time_compare(Array x, Array y) {
+	if (x.len != y.len) {
+		return 0;
+	}
+	u8 v = (u8)(0);
+	{
+		i64 i = 0;
+		for (; i < x.len; i++) {
+			v |= (*((u8*)((x).data) + (i))) ^ (*(u8*)array_get(y, i));
+		}
+	}
+	return subtle__constant_time_byte_eq(v, 0);
+}
+
+void subtle__constant_time_copy(i64 v, Array* x, Array y) {
+	if (x->len != y.len) {
+		v_panic(_sN);
+	}
+	u8 xmask = (u8)(subtle__value_barrier((u64)(v - 1)));
+	u8 ymask = (u8)(~xmask);
+	{
+		i64 i = 0;
+		for (; i < x->len; i++) {
+			__internal_symbol_scalar_store(u8, 0, (x), (i), (((*(u8*)array_get(*x, i)) & xmask) | ((*(u8*)array_get(y, i)) & ymask)));
+		}
+	}
+}
+
+i64 subtle__constant_time_eq(i64 x, i64 y) {
+	u64 n = (u64)(x ^ y);
+	return (i64)(subtle__value_barrier(((u64)(((u64)(	(n | ((u64)(0) - n)))) >> (63))) ^ 1));
+}
+
+i64 subtle__constant_time_less_or_eq(i64 x, i64 y) {
+	return (i64)(subtle__value_barrier((u64)(((i64)(((i64)(	(((i64)(x) - (i64)(y)) - 1))) >> (63))) & 1)));
+}
+
+i64 subtle__constant_time_select(i64 v, i64 x, i64 y) {
+	i64 mask = (i64)(subtle__value_barrier((u64)(v - 1)));
+	return (~mask & x) | (mask & y);
+}
+
+V_NOINLINE u64 subtle__value_barrier(u64 x) {
+	volatile u64 r = x;
+	return r;
+}
+

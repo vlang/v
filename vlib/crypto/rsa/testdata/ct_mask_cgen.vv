@@ -1,0 +1,7 @@
+import crypto.rsa
+import crypto.sha256
+
+k := rsa.generate_key(2048) or { panic(err) }
+d := sha256.sum256([u8(1), 2, 3])
+sig := k.sign_pkcs1v15(.sha256, d) or { panic(err) }
+println(sig.len)
