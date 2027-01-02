@@ -68,7 +68,8 @@ fn (mut t Transformer) shared_map_rlock_expr(id NodeId, base_id NodeId) NodeId {
 	if !decl_type_is_usable(typ) {
 		typ = t.checker_expr_type_name(id) or { u32(0) }
 	}
-	body := t.make_block([t.make_expr_stmt(id)])
+	// The checker did not see this block, so it must not take the drops of a source scope.
+	body := t.make_block_skip_scope_drops([t.make_expr_stmt(id)])
 	start := t.a.children.len
 	t.a.children << base_id
 	t.a.children << body

@@ -20197,12 +20197,14 @@ fn (mut t Transformer) transform_field_init_for_struct_type(id NodeId, target_ty
 // the block's statement expression, which the caller may also discard.
 fn (mut t Transformer) transform_block_expr_for_type(id NodeId, node Node, target_type_id u32) ?NodeId {
 	outer_pending := t.take_pending()
-	result := t.transform_block_expr_for_type_in_own_scope(id, node, target_type_id)
+	result := t.transform_block_expr_for_type_in_own_scope(id, node, target_type_id, false)
 	t.restore_outer_pending(outer_pending)
 	return result
 }
 
-fn (mut t Transformer) transform_block_expr_for_type_in_own_scope(id NodeId, node Node, target_type_id u32) ?NodeId {
+// transform_block_expr_for_type_in_own_scope lowers the block. `copies_borrow` is true for the
+// body of a `lock` value, whose borrowed value gets the copy that the checker recorded.
+fn (mut t Transformer) transform_block_expr_for_type_in_own_scope(id NodeId, node Node, target_type_id u32, copies_borrow bool) ?NodeId {
 	heaped_state := t.save_heaped_local_state()
 	defer {
 		t.restore_heaped_local_state(heaped_state)
@@ -20260,7 +20262,11 @@ fn (mut t Transformer) transform_block_expr_for_type_in_own_scope(id NodeId, nod
 	}
 	mut new_children := t.transform_stmts(prefix)
 	outer_pending_len := t.pending_stmts.len
-	tail_expr := t.transform_expr_for_type(tail_expr_id, target_type_id)
+	tail_expr := if copies_borrow {
+		t.transform_if_branch_value(tail_expr_id, target_type_id)
+	} else {
+		t.transform_expr_for_type(tail_expr_id, target_type_id)
+	}
 	tail_stmt := t.make_expr_stmt(tail_expr)
 	if node.value_text() == 'unsafe' && prefix.len == 0 && t.is_map_entry_address(tail_expr_id) {
 		// The pointer can refer to the default of a missing key, so the statements that make
@@ -24191,7 +24197,7 @@ fn (mut t Transformer) transform_block_expr_in_own_scope(id NodeId, node Node) N
 			&& t.node_value(t.first_child(last)).kind == .or_expr {
 			typ := t.checker_expr_type_name(id) or { t.stmt_value_type(last_id) }
 			if decl_type_is_usable(typ) && typ != flat.source_type_void {
-				if lowered := t.transform_block_expr_for_type_in_own_scope(id, node, typ) {
+				if lowered := t.transform_block_expr_for_type_in_own_scope(id, node, typ, false) {
 					return lowered
 				}
 			}
@@ -24264,7 +24270,9 @@ fn (mut t Transformer) transform_lock_node(id NodeId, node Node) NodeId {
 	t.autolock_depth++
 	new_body := if body.kind == .block {
 		mut new_block := if is_nonvoid_type(lock_target_type) {
-			t.transform_block_expr_for_type(body_id, body, lock_target_type) or {
+			// The reader of an autolocked map entry makes the copy, not the generated lock.
+			copies_borrow := body.value != skip_scope_drops_block_value
+			t.transform_block_expr_for_type_in_own_scope(body_id, body, lock_target_type, copies_borrow) or {
 				t.transform_block_expr(body_id, body)
 			}
 		} else {

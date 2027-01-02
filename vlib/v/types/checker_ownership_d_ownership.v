@@ -21089,7 +21089,7 @@ fn (mut tc TypeChecker) ownership_mark_from_conditional_expr(lhs_name string, rh
 		return false
 	}
 	node := tc.a.nodes[int(cond_id)]
-	if node.kind !in [.if_expr, .match_stmt, .or_expr] {
+	if node.kind !in [.if_expr, .match_stmt, .or_expr, .lock_expr] {
 		return false
 	}
 	prev_option_strings := tc.ownership_state().option_strings_owned
@@ -21238,6 +21238,12 @@ fn (mut tc TypeChecker) ownership_collect_conditional_branches(lhs_name string, 
 				marked = true
 			}
 			return marked
+		}
+		.lock_expr {
+			// `x := rlock m { m[k] }`: the value must be a copy, because the shared variable
+			// keeps its own value, and another thread can change it after the lock ends.
+			tail := tc.branch_tail_expr_id(tc.a.child(&node, node.children_count - 1))
+			return tc.ownership_collect_expr_result(lhs_name, tail, lhs_type, pos, mut moved_sources)
 		}
 		else {}
 	}
@@ -21506,7 +21512,7 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 				if node.kind == .call {
 					_ = tc.ownership_mark_return_param_descendants_from_call(lhs_name, id, node,
 						tc.ownership_call_name(id), 0, pos)
-				} else if node.kind in [.if_expr, .match_stmt, .or_expr] {
+				} else if node.kind in [.if_expr, .match_stmt, .or_expr, .lock_expr] {
 					_ = tc.ownership_collect_conditional_result(lhs_name, id, lhs_type, pos, mut moved_sources)
 				}
 			}
@@ -21538,7 +21544,7 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 		.not_borrowed {}
 	}
 	node := tc.a.nodes[int(id)]
-	if node.kind in [.if_expr, .match_stmt, .or_expr] {
+	if node.kind in [.if_expr, .match_stmt, .or_expr, .lock_expr] {
 		return tc.ownership_collect_conditional_result(lhs_name, id, lhs_type, pos, mut moved_sources)
 	}
 	if tc.ownership_mark_aggregate_literal_storage(lhs_name, id, pos, false) {
@@ -21913,7 +21919,7 @@ fn (mut tc TypeChecker) ownership_consume_conditional_call_arg(fn_name string, p
 		return false
 	}
 	node := tc.a.nodes[int(id)]
-	if node.kind !in [.if_expr, .match_stmt, .or_expr] {
+	if node.kind !in [.if_expr, .match_stmt, .or_expr, .lock_expr] {
 		return false
 	}
 	tmp_name := '${fn_name}__conditional_arg_${param_idx}_${int(pos)}'
@@ -23845,7 +23851,7 @@ fn (mut tc TypeChecker) ownership_move_conditional_return_sources(fn_name string
 		return false
 	}
 	cond_node := tc.a.nodes[int(cond_id)]
-	if cond_node.kind !in [.if_expr, .match_stmt, .or_expr] {
+	if cond_node.kind !in [.if_expr, .match_stmt, .or_expr, .lock_expr] {
 		return false
 	}
 	tmp_name := '${fn_name}__return_conditional_${slot_idx}_${int(pos)}'
@@ -24209,7 +24215,7 @@ fn (mut tc TypeChecker) ownership_consume_conditional_expr(expr_id flat.NodeId, 
 		return false
 	}
 	node := tc.a.nodes[int(id)]
-	if node.kind !in [.if_expr, .match_stmt, .or_expr] {
+	if node.kind !in [.if_expr, .match_stmt, .or_expr, .lock_expr] {
 		return false
 	}
 	tmp_name := '${tc.ownership_state().cur_fn}__conditional_sink_${int(at)}'
@@ -25743,6 +25749,9 @@ fn (tc &TypeChecker) ownership_fresh_string_conditional(id flat.NodeId) bool {
 	if node.kind == .match_stmt {
 		return tc.ownership_fresh_string_match(node)
 	}
+	if node.kind == .lock_expr && node.children_count > 0 {
+		return tc.ownership_fresh_string_branch(tc.a.child(node, node.children_count - 1))
+	}
 	if node.kind != .if_expr || node.children_count < 3 { return false }
 	return tc.ownership_fresh_string_branch(tc.a.child(node, 1))
 		&& tc.ownership_fresh_string_branch(tc.a.child(node, 2))
@@ -25787,7 +25796,9 @@ fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
 			return node.children_count > 0
 				&& tc.ownership_fresh_string_branch(tc.a.child(node, node.children_count - 1))
 		}
-		.if_expr, .match_stmt { return tc.ownership_fresh_string_conditional(clean_id) }
+		.if_expr, .match_stmt, .lock_expr {
+			return tc.ownership_fresh_string_conditional(clean_id)
+		}
 		.call {
 			if tc.ownership != unsafe { nil } && tc.ownership.fresh_string_prescan_fn != '' {
 				return tc.ownership_prescan_fresh_string_branch_call(node)

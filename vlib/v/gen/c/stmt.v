@@ -2916,6 +2916,10 @@ fn (mut g FlatGen) gen_lock_expr(id flat.NodeId, node flat.Node) {
 					g.gen_lock_expr_result_assign(tmp, result_type, last_id)
 				}
 				g.gen_defers_from(defer_start)
+				// The checker recorded the locals of this block as those of any other scope.
+				if g.block_consumes_scope_ownership_drops(body) {
+					g.gen_scope_ownership_drops()
+				}
 				g.trim_defers(defer_start)
 			} else {
 				g.gen_lock_expr_result_assign(tmp, result_type, body_id)
