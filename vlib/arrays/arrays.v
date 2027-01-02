@@ -552,7 +552,9 @@ pub fn binary_search[T](array []T, target T) !int {
 // println(x) // [3, 4, 5, 6, 1, 2]
 // ```
 pub fn rotate_left[T](mut array []T, mid int) {
-	assert mid <= array.len && mid >= 0
+	if mid < 0 || mid > array.len {
+		panic('arrays.rotate_left: mid ${mid} out of range [0..${array.len}]')
+	}
 	k := array.len - mid
 	p := unsafe { &T(array.data) }
 	unsafe {
@@ -571,7 +573,9 @@ pub fn rotate_left[T](mut array []T, mid int) {
 // println(x) // [5, 6, 1, 2, 3, 4]
 // ```
 pub fn rotate_right[T](mut array []T, k int) {
-	assert k <= array.len && k >= 0
+	if k < 0 || k > array.len {
+		panic('arrays.rotate_right: k ${k} out of range [0..${array.len}]')
+	}
 	mid := array.len - k
 	p := unsafe { &T(array.data) }
 	unsafe {

@@ -395,6 +395,24 @@ fn test_malformed_missing_idat() ! {
 	expect_fail('missing_idat', data)!
 }
 
+fn test_malformed_negative_chunk_length() ! {
+	// Declared lengths are u32 on the wire; a value with the high bit set
+	// must never become a negative int before the bounds check.
+	// -12 leaves the parser position unchanged (infinite loop), -16 walks
+	// backwards, and 0x80000000 produces a negative slice bound.
+	for len_bytes in [[u8(0xf4), 0xff, 0xff, 0xff], [u8(0xf0), 0xff, 0xff, 0xff],
+		[0x80, 0x00, 0x00, 0x00]] {
+		mut data := png_sig()
+		data << len_bytes
+		data << 'IDAT'.bytes()
+		decode(data) or {
+			assert err.msg().contains('exceeds maximum chunk length'), err.msg()
+			continue
+		}
+		return error('negative PNG chunk length should be rejected')
+	}
+}
+
 fn test_malformed_dimensions_do_not_overflow_decode_buffers() ! {
 	mut data := png_sig()
 	data << make_chunk('IHDR', ihdr_payload(0x7fffffff, 0x7fffffff, 8, 6, 0))

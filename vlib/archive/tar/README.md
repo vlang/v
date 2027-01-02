@@ -14,10 +14,16 @@ Header checksums are verified for files, directories, links, devices, and FIFOs.
 
 ### Read Efficiency
 
-An entire tar file can be read in memory or by chunks. Keeps in memory a single decompressed 
-[chunk](https://modules.vlang.io/compress.gzip.html#decompress_with_callback) of 32 KB at a time 
-and also keeps in memory a single tar block of 512 bytes at a time. Convert paths to strings until 
+An entire tar file can be read in memory or by chunks. The chunked path keeps in memory a single
+decompressed [chunk](https://modules.vlang.io/compress.gzip.html#decompress_with_callback) of 32 KB at a time
+and also keeps in memory a single tar block of 512 bytes at a time. Convert paths to strings until
 needed and the user reader implementation can stop early the reading process.
+
+To protect against decompression bombs, `read_tar_gz_file`, `read_tar_gz_bytes` and
+`Decompressor.read_all` bound decompressed output to `default_max_decompressed_size` (1 GiB);
+the `*_bounded` and `read_chunks_bounded` variants accept an explicit limit. GNU long-name
+headers are capped at `max_long_name_size` (4096 bytes) and entry sizes at `max_entry_size`
+(2 GiB), before any allocation is made.
 
 `Reader.data_block()` receives a borrowed view of the reusable parser buffer.
 Consume it during the callback, or clone it to retain the bytes after the callback returns.
@@ -80,7 +86,9 @@ symbolic link, Windows reserved device names and alternate data streams are reje
 links, devices and FIFOs are skipped. Extraction creates files exclusively using `file_mode`
 and fails if a file already exists. Use a private destination directory so another process
 cannot replace paths during extraction. The limits cover bytes written and entry counts,
-including skipped files. The file readers load the entire decompressed archive into memory.
+including skipped files. For `.tar.gz` extraction the decompression is streamed in chunks
+and bounded by a limit derived from `max_total_size` and `max_entries`, so a compressed bomb
+is never fully expanded in memory.
 
 ```v
 import archive.tar

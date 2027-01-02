@@ -715,7 +715,15 @@ pub fn (a array) repeat_to_depth(count int, depth int) array {
 	if count < 0 {
 		panic_n('array.repeat: count is negative:', count)
 	}
-	mut size := u64(count) * u64(a.len) * u64(a.element_size)
+	if a.len > 0 && count > max_int / a.len {
+		panic('array.repeat: result is too large')
+	}
+	new_len := count * a.len
+	a_total_size := u64(a.len) * u64(a.element_size)
+	if a_total_size > 0 && u64(count) > (u64(max_int) - 1) / a_total_size {
+		panic('array.repeat: result is too large')
+	}
+	mut size := u64(new_len) * u64(a.element_size)
 	if size == 0 {
 		size = u64(a.element_size)
 	}
@@ -724,12 +732,11 @@ pub fn (a array) repeat_to_depth(count int, depth int) array {
 	arr := array{
 		element_size: a.element_size
 		data:         data
-		len:          count * a.len
-		cap:          count * a.len
+		len:          new_len
+		cap:          new_len
 		flags:        a.storage_flags(use_noscan_data)
 	}
 	if a.len > 0 {
-		a_total_size := u64(a.len) * u64(a.element_size)
 		arr_step_size := u64(a.len) * u64(arr.element_size)
 		mut eptr := &u8(arr.data)
 		unsafe {
@@ -902,9 +909,13 @@ pub fn (mut a array) delete(i int) {
 // dump(b) // b: [1, 2, 3, 4, 5, 6, 7, 8, 9] // `b` is still the same
 // ```
 pub fn (mut a array) delete_many(i int, size int) {
+	if size < 0 {
+		panic_n('array.delete_many: negative size:', size)
+	}
 	if i < 0 || i64(i) + i64(size) > i64(a.len) {
 		if size > 1 {
-			panic_n3('array.delete: index out of range (i,i+size,a.len):', i, i + size, a.len)
+			panic_n3('array.delete: index out of range (i,i+size,a.len):', i, i64(i) + i64(size),
+				a.len)
 		} else {
 			panic_n2('array.delete: index out of range (i,a.len):', i, a.len)
 		}

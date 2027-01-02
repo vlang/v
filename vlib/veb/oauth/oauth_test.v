@@ -106,8 +106,9 @@ fn run_token_probe(post_type string) ! {
 		client_secret:   secret_probe
 		redirect_uri:    'http://127.0.0.1/callback'
 		token_post_type: if post_type == 'json' { .json } else { .form }
+		state:           'probe-state'
 	}
-	token := ctx.get_token('authorization-code')
+	token := ctx.get_token_with_state('authorization-code', 'probe-state')
 	assert token == expected_body
 	// Deliberately print only the length: any token rendering on stdout fails
 	// the parent's assertion.
@@ -138,6 +139,77 @@ fn test_get_token_does_not_print_the_response_or_secret() {
 	}
 }
 
+fn test_try_get_token_rejects_exchange_without_state_validation() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := listener.addr()!
+	spawn fn [mut listener] () {
+		mut conn := listener.accept() or { return }
+		defer {
+			conn.close() or {}
+		}
+		mut req := []u8{len: 4096}
+		_ := conn.read(mut req) or { 0 }
+		response := 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${expected_body.len}\r\nConnection: close\r\n\r\n${expected_body}'
+		conn.write_string(response) or {}
+	}()
+	ctx := Context{
+		token_url:     'http://127.0.0.1:${addr.port()!}/token'
+		client_id:     'client-id'
+		client_secret: secret_probe
+		redirect_uri:  'http://127.0.0.1/callback'
+	}
+	if _ := ctx.try_get_token('authorization-code') {
+		assert false, 'exchanged an authorization code without validating OAuth state'
+	}
+}
+
+@[heap]
+struct TokenRequestCapture {
+mut:
+	raw string
+}
+
+fn test_try_get_token_with_state_requires_matching_state() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := listener.addr()!
+	mut capture := &TokenRequestCapture{}
+	spawn fn [mut listener, mut capture] () {
+		mut conn := listener.accept() or { return }
+		defer {
+			conn.close() or {}
+		}
+		mut req := []u8{len: 4096}
+		n := conn.read(mut req) or { 0 }
+		response := 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${expected_body.len}\r\nConnection: close\r\n\r\n${expected_body}'
+		conn.write_string(response) or {}
+		capture.raw = req[..n].bytestr()
+	}()
+	expected_state := new_state()
+	assert expected_state.len > 0
+	assert expected_state != new_state()
+	ctx := Context{
+		token_url:     'http://127.0.0.1:${addr.port()!}/token'
+		client_id:     'client-id'
+		client_secret: secret_probe
+		redirect_uri:  'http://127.0.0.1/callback'
+		state:         expected_state
+	}
+	ctx.verify_state(expected_state)!
+	for bad in ['', 'wrong-state', expected_state + 'x', expected_state[..expected_state.len - 1]] {
+		ctx.verify_state(bad) or {
+			assert err.msg().len > 0
+			continue
+		}
+		assert false, 'accepted mismatched OAuth state "${bad}"'
+		if _ := ctx.try_get_token_with_state('authorization-code', bad) {
+			assert false, 'exchanged a code with mismatched OAuth state "${bad}"'
+		}
+	}
+	assert ctx.try_get_token_with_state('authorization-code', expected_state)! == expected_body
+	assert capture.raw.contains('state=${expected_state}')
+		|| capture.raw.contains('"state":"${expected_state}"'), 'state was not sent to the token endpoint: ${capture.raw}'
+}
+
 fn test_try_get_token_propagates_request_errors() {
 	for post_type in [TokenPostType.form, TokenPostType.json] {
 		ctx := Context{
@@ -146,9 +218,10 @@ fn test_try_get_token_propagates_request_errors() {
 			client_secret:   secret_probe
 			redirect_uri:    'http://127.0.0.1/callback'
 			token_post_type: post_type
+			state:           'csrf-state'
 		}
-		assert ctx.get_token('authorization-code') == ''
-		ctx.try_get_token('authorization-code') or {
+		assert ctx.get_token_with_state('authorization-code', 'csrf-state') == ''
+		ctx.try_get_token_with_state('authorization-code', 'csrf-state') or {
 			assert err.msg().len > 0
 			continue
 		}

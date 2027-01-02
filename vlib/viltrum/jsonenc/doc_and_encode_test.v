@@ -410,6 +410,22 @@ fn test_keys_at_the_limit_decode() {
 	assert m['user-${jsondoc.max_decoded_map_keys - 1}'] == 1
 }
 
+struct JsonNode {
+	children []JsonNode @[json: 'c']
+}
+
+// The parser caps nesting, and the decoder must cap its own recursion independently.
+fn test_deeply_nested_decode_is_refused() {
+	depth := 255
+	src := '{"c":['.repeat(depth) + ']}'.repeat(depth)
+	mut d := jsondoc.Doc{}
+	v := d.parse(src.bytes()) or { panic('not JSON') }
+	mut node := JsonNode{}
+	if _ := v.decode(mut node) {
+		assert false, 'decoded a deeply nested document'
+	}
+}
+
 struct Rating {
 	score int
 	count int

@@ -95,5 +95,8 @@ atomic file replacement and does not guarantee durability after power loss.
 - The image is authenticated with Ed25519 before anything is written to a
   slot, so a bad download never replaces a working image.
 - The size is checked before hashing, and the digest before the signature.
+- The download is capped at the manifest's declared size (plus one byte) and a
+  larger `Content-Length` is rejected, so an oversized response cannot exhaust
+  memory before verification.
 - Keys are supplied by the caller; a device should ship with the vendor's
   public key baked into read-only storage.

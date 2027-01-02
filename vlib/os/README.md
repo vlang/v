@@ -7,7 +7,9 @@ handling processes etc.
 `os.vtmp_dir()` honors `VTMP` first. Unix builds prefer an absolute `XDG_CACHE_HOME`
 with `v/tmp` appended. Otherwise they try `~/.cache/v/tmp` for an existing home or
 `/var/cache/v/tmp` for root. Windows and systems without a usable cache use
-`v_<uid>` under `os.temp_dir()`.
+`v_<uid>` under `os.temp_dir()`. Existing paths are checked before use: symbolic
+links and junctions are rejected, and on Unix an existing directory must be owned by
+the current user (its permissions are tightened to `0700` if needed).
 
 `VMODULES` overrides the global module directory. The default is `~/.vmodules` for an
 existing home or `.vmodules` under `os.vtmp_dir()` otherwise. Unix root uses
@@ -339,6 +341,10 @@ A shell still interprets its script as code: use a fixed script with positional
 arguments for data, and never interpolate untrusted values into the script.
 On Windows, shell builtins and batch scripts likewise require an explicit shell.
 For example, `os.exec(['cmd', '/d', '/c', 'echo', 'hello'])` runs the `echo` builtin.
+When starting a `.bat`/`.cmd` file directly, `os.exec` and `os.Process` invoke the
+system `cmd.exe` with cmd.exe-safe quoting: every argument is quoted, `%` expansion is
+neutralized, command metacharacters (`& | < > ( ) ^ ! "` and line breaks/NUL) are
+rejected, and script paths containing `"`, `^` or `%` are rejected.
 
 ---
 

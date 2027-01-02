@@ -72,6 +72,10 @@ fn http_ok(body string) string {
 	return http_response('200 OK', body)
 }
 
+fn http_ok_without_content_length(body string) string {
+	return 'HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n${body}'
+}
+
 // serve_responses answers `responses.len` sequential HTTP requests, one
 // response per connection, then exits.
 fn serve_responses(mut listener net.TcpListener, responses []string) {
@@ -228,6 +232,30 @@ fn test_update_rejects_wrong_key() ! {
 	assert err_msg.contains('signature is invalid'), err_msg
 	assert slot.state() == .active
 	assert slot.read_image()! == 'old firmware'.bytes()
+}
+
+fn test_update_rejects_oversized_download() ! {
+	manifest := signed_sample.manifest
+	oversized := []u8{len: 4096, init: u8(index)}
+	for i, make_response in [http_ok, http_ok_without_content_length] {
+		dir := temp_slot_dir('oversized_${i}')
+		defer { os.rmdir_all(dir) or {} }
+		mut slot := prepare_active_slot(dir)!
+		mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+		defer { listener.close() or {} }
+		port := listener.addr()!.port()!
+		image_url := 'http://127.0.0.1:${port}/image.bin'
+		text := manifest_text(image_url, manifest.sha256, manifest.signature,
+			signed_sample.image.len)
+		spawn serve_responses(mut listener, [http_ok(text), make_response(oversized.bytestr())])
+		mut err_msg := ''
+		update('http://127.0.0.1:${port}/manifest.json', signed_sample.public_key, mut slot) or {
+			err_msg = err.msg()
+		}
+		assert err_msg.contains('exceeds'), err_msg
+		assert slot.state() == .active
+		assert slot.read_image()! == expected_old_firmware
+	}
 }
 
 fn test_update_rejects_truncated_download() ! {

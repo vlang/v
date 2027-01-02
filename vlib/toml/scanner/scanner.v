@@ -456,7 +456,9 @@ fn (mut s Scanner) extract_string() !string {
 	quote := u8(s.at())
 	start := s.pos
 
-	is_multiline := s.text[s.pos + 1] == quote && s.text[s.pos + 2] == quote
+	// Guard the multiline probe: a trailing quote has fewer than two bytes
+	// after it, and extract_string runs with direct array access.
+	is_multiline := s.pos + 2 < s.text.len && s.text[s.pos + 1] == quote && s.text[s.pos + 2] == quote
 	// Check for escaped multiline quote
 	if is_multiline {
 		return s.extract_multiline_string()

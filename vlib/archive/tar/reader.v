@@ -1,8 +1,15 @@
 module tar
 
+import compress.deflate
 import compress.gzip
 import io
 import os
+
+// default_max_decompressed_size bounds the decompressed output of tar.gz
+// readers so a small compressed bomb cannot exhaust memory before the tar
+// extractor's own limits are reached. Use the `*_bounded` variants to set a
+// different limit.
+pub const default_max_decompressed_size = 1 << 30
 
 // read_tar_file reads a given local .tar file and parses all blocks with a
 // given reader.
@@ -11,12 +18,17 @@ pub fn read_tar_file(path string, reader Reader) ! {
 	read_tar_blocks(all_blocks, reader)!
 }
 
-// read_tar_gz_file decompresses a given local file and reads all the blocks
-// with a given reader.
+// read_tar_gz_file decompresses a given local file with a 1 GiB output limit
+// and reads all the blocks with a given reader.
 pub fn read_tar_gz_file(path string, reader Reader) ! {
+	read_tar_gz_file_bounded(path, reader, default_max_decompressed_size)!
+}
+
+// read_tar_gz_file_bounded is like read_tar_gz_file, but fails when the
+// decompressed archive exceeds `max_decompressed_size` bytes.
+pub fn read_tar_gz_file_bounded(path string, reader Reader, max_decompressed_size int) ! {
 	tar_gz := os.read_bytes(path)!
-	all_blocks := gzip.decompress(tar_gz)!
-	read_tar_blocks(all_blocks, reader)!
+	read_tar_gz_bytes_bounded(tar_gz, reader, max_decompressed_size)!
 }
 
 // read_tar_bytes reads all the blocks of the tar archive in `data` with a given
@@ -25,11 +37,41 @@ pub fn read_tar_bytes(data []u8, reader Reader) ! {
 	read_tar_blocks(data, reader)!
 }
 
-// read_tar_gz_bytes decompresses the tar.gz archive in `data` and reads all
-// the blocks with a given reader, without reading a file first.
+// read_tar_gz_bytes decompresses the tar.gz archive in `data` with a 1 GiB
+// output limit and reads all the blocks with a given reader.
 pub fn read_tar_gz_bytes(data []u8, reader Reader) ! {
-	all_blocks := gzip.decompress(data)!
+	read_tar_gz_bytes_bounded(data, reader, default_max_decompressed_size)!
+}
+
+// read_tar_gz_bytes_bounded is like read_tar_gz_bytes, but fails when the
+// decompressed archive exceeds `max_decompressed_size` bytes.
+pub fn read_tar_gz_bytes_bounded(data []u8, reader Reader, max_decompressed_size int) ! {
+	all_blocks := decompress_tar_gz_bounded(data, max_decompressed_size)!
 	read_tar_blocks(all_blocks, reader)!
+}
+
+// read_tar_gz_file_streaming_bounded decompresses a local tar.gz file in
+// chunks, never holding the whole uncompressed archive in memory, and fails
+// when the cumulative decompressed output exceeds `max_decompressed_size`.
+pub fn read_tar_gz_file_streaming_bounded(path string, reader Reader, max_decompressed_size int) ! {
+	tar_gz := os.read_bytes(path)!
+	read_tar_gz_bytes_streaming_bounded(tar_gz, reader, max_decompressed_size)!
+}
+
+// read_tar_gz_bytes_streaming_bounded is like
+// read_tar_gz_file_streaming_bounded, for an in-memory compressed buffer.
+pub fn read_tar_gz_bytes_streaming_bounded(data []u8, reader Reader, max_decompressed_size int) ! {
+	mut d := new_decompressor(new_untar(reader))
+	d.read_chunks_bounded(data, max_decompressed_size)!
+}
+
+fn decompress_tar_gz_bounded(data []u8, max_decompressed_size int) ![]u8 {
+	return gzip.decompress_bounded(data, max_decompressed_size) or {
+		if err is deflate.OutputLimitExceeded {
+			return error('tar: decompressed archive exceeds the limit (${max_decompressed_size} bytes)')
+		}
+		return err
+	}
 }
 
 // read_tar_reader reads a tar archive streamed through `r`, one 512-byte
@@ -256,11 +298,16 @@ pub fn new_decompressor(untar &Untar) &Decompressor {
 	}
 }
 
-// read_all decompresses the given `tar_gz` array with all the tar blocks.
-// Then calls untar method `read_all` to read all the blocks at once.
-// A read result is returned which can be of the type stop early or an error.
+// read_all decompresses the given `tar_gz` array with a 1 GiB output limit
+// and calls the untar method to read all the blocks at once.
 pub fn (mut d Decompressor) read_all(tar_gz []u8) !ReadResult {
-	all_blocks := gzip.decompress(tar_gz)!
+	return d.read_all_bounded(tar_gz, default_max_decompressed_size)
+}
+
+// read_all_bounded is like read_all, but fails when the decompressed archive
+// exceeds `max_decompressed_size` bytes.
+pub fn (mut d Decompressor) read_all_bounded(tar_gz []u8, max_decompressed_size int) !ReadResult {
+	all_blocks := decompress_tar_gz_bounded(tar_gz, max_decompressed_size)!
 	return d.untar.read_all_blocks(all_blocks)!
 }
 
@@ -269,8 +316,16 @@ pub fn (mut d Decompressor) read_all(tar_gz []u8) !ReadResult {
 // Then calls untar method read_block with ChunksReader dispatcher.
 // A read result is returned which can be of the type stop early or an error.
 pub fn (mut d Decompressor) read_chunks(tar_gz []u8) !ReadResult {
+	return d.read_chunks_bounded(tar_gz, 0)
+}
+
+// read_chunks_bounded is like read_chunks, but stops with an error once the
+// cumulative decompressed output exceeds `max_decompressed_size` (0 means no
+// additional limit). The whole gzip stream is never held in memory.
+pub fn (mut d Decompressor) read_chunks_bounded(tar_gz []u8, max_decompressed_size int) !ReadResult {
 	mut reader := &ChunksReader{
 		read_block_fn: d.untar.read_single_block
+		max_bytes:     u64(max_decompressed_size)
 	}
 	callback := fn (chunk []u8, mut reader ChunksReader) int {
 		result := reader.read_blocks(chunk)
@@ -280,10 +335,16 @@ pub fn (mut d Decompressor) read_chunks(tar_gz []u8) !ReadResult {
 		return 0 // suspend
 	}
 	gzip.decompress_with_callback(tar_gz, callback, reader) or {
+		if reader.err != '' {
+			return error(reader.err)
+		}
 		if reader.result == .continue {
 			return err
 		}
 		return reader.result
+	}
+	if reader.err != '' {
+		return error(reader.err)
 	}
 	return reader.result
 }
@@ -297,6 +358,9 @@ mut:
 	chunks_counter int
 	pending        int // position of the last not sent buffer byte
 	result         ReadResult
+	err            string
+	total_bytes    u64
+	max_bytes      u64 // 0 means unbounded
 }
 
 // read_blocks receives a chunk like those of 32k from a gzip decompressor. The chunk is
@@ -306,9 +370,14 @@ mut:
 // block and will be send to the untar reader prepended to a next chunk cuts.
 fn (mut d ChunksReader) read_blocks(chunk []u8) ReadResult {
 	d.chunks_counter++
+	d.total_bytes += u64(chunk.len)
+	if d.max_bytes > 0 && d.total_bytes > d.max_bytes {
+		d.err = 'tar: decompressed archive exceeds the limit (${d.max_bytes} bytes)'
+		return .overflow
+	}
 	total := d.pending + chunk.len
 	if total > d.buffer.len {
-		assert false, 'Should not occur buffer overflow ${total}'
+		d.err = 'tar: chunk overflows the reader buffer (${total} > ${d.buffer.len})'
 		return .overflow
 	}
 
@@ -335,7 +404,7 @@ fn (mut d ChunksReader) read_blocks(chunk []u8) ReadResult {
 		block := unsafe { (&d.buffer[cut]).vbytes(512) }
 		cut += 512
 		d.result = d.read_block_fn(block) or {
-			assert false, 'Should not occur buffer overflow'
+			d.err = err.msg()
 			return .overflow
 		}
 		match d.result {

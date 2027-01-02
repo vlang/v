@@ -791,6 +791,36 @@ fn test_malformed_too_short() ! {
 	expect_fail([u8(0x52), u8(49), u8(70), u8(70)], 'too short')!
 }
 
+fn test_malformed_negative_chunk_size() ! {
+	// Chunk sizes are u32 on the wire; a high-bit value must never become a
+	// negative int before the bounds check and slice.
+	mut d := []u8{}
+	d << 'RIFF'.bytes()
+	d << le32(12)
+	d << 'WEBP'.bytes()
+	d << 'VP8 '.bytes()
+	d << [u8(0xf8), 0xff, 0xff, 0xff]
+	mut failed := false
+	decode(d) or {
+		assert err.msg().contains('exceeds maximum supported size'), err.msg()
+		failed = true
+	}
+	assert failed, 'negative chunk size should be rejected'
+
+	// A negative RIFF size must be rejected too, not silently treated as a
+	// tiny container.
+	mut r := []u8{}
+	r << 'RIFF'.bytes()
+	r << [u8(0xf8), 0xff, 0xff, 0xff]
+	r << 'WEBP'.bytes()
+	failed = false
+	decode(r) or {
+		assert err.msg().contains('exceeds maximum supported size'), err.msg()
+		failed = true
+	}
+	assert failed, 'negative RIFF size should be rejected'
+}
+
 fn test_malformed_riff_size_exceeds() ! {
 	mut d := []u8{cap: 12}
 	d << 'RIFF'.bytes()

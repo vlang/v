@@ -10,7 +10,10 @@ force expensive.
 - `argon2.generate_from_password_with_params(password, params) !string` lets
   you choose `Params{time, memory, threads, key_len, salt_len}`.
 - `argon2.compare_hash_and_password(password, encoded_hash) !` verifies a
-  password against an encoded hash.
+  password against an encoded hash. To protect against crafted hash strings
+  that request unbounded work, verification rejects parameters exceeding
+  `max_verify_time`, `max_verify_memory` (in KiB), `max_verify_threads`,
+  `max_verify_salt_len` or `max_verify_key_len`.
 - `argon2.key`, `argon2.id_key` and `argon2.d_key` derive raw keys for the
   Argon2i, Argon2id and Argon2d variants from a password, salt and cost
   parameters.

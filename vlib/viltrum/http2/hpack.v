@@ -207,21 +207,21 @@ fn (t &Table) ring_eq(off int, n int, s string, fold bool) bool {
 // value and the position after it, or a position of -1 when it is cut short or too large.
 fn read_int(src []u8, p int, n int) (int, int) {
 	mask := (1 << n) - 1
-	mut v := int(src[p]) & mask
+	mut v := u64(int(src[p]) & mask)
 	mut i := p + 1
-	if v < mask {
-		return v, i
+	if v < u64(mask) {
+		return int(v), i
 	}
-	mut shift := 0
+	mut shift := u32(0)
 	for i < src.len && shift <= 21 {
 		b := src[i]
 		i++
-		v += int(u32(b & 0x7f) << u32(shift))
-		if v > max_int {
-			break
+		v += u64(b & 0x7f) << shift
+		if v > u64(max_int) {
+			return 0, -1
 		}
 		if b & 0x80 == 0 {
-			return v, i
+			return int(v), i
 		}
 		shift += 7
 	}
@@ -252,7 +252,7 @@ fn read_str(src []u8, p int, mut out []u8) int {
 	}
 	huff := src[p] & 0x80 != 0
 	n, q := read_int(src, p, 7)
-	if q < 0 || n > src.len - q {
+	if q < 0 || n < 0 || n > src.len - q {
 		return -1
 	}
 	if huff {
@@ -313,6 +313,9 @@ pub fn (d &Decoder) generation() u32 {
 // name_of appends the name of table entry idx (static or dynamic) to out; false when
 // there is no such entry.
 fn (d &Decoder) name_of(idx int, mut out []u8) bool {
+	if idx <= 0 {
+		return false
+	}
 	if idx <= static_len {
 		name := static_names[idx]
 		unsafe { out.push_many(name.str, name.len) }
@@ -330,6 +333,9 @@ fn (d &Decoder) name_of(idx int, mut out []u8) bool {
 // entry_lens is the name and value lengths of table entry idx; a name length of -1
 // when there is no such entry.
 fn (d &Decoder) entry_lens(idx int) (int, int) {
+	if idx <= 0 {
+		return -1, 0
+	}
 	if idx <= static_len {
 		return static_names[idx].len, static_values[idx].len
 	}
@@ -388,7 +394,7 @@ pub fn (mut d Decoder) decode(src []u8, mut out []u8, mut fs Fields, max_size in
 		if b & 0x80 != 0 {
 			// indexed field: sized from the table, copied only when it is kept
 			idx, q := read_int(src, p, 7)
-			if q < 0 || idx == 0 {
+			if q < 0 || idx <= 0 {
 				return hpack_bad
 			}
 			nl, vl := d.entry_lens(idx)

@@ -221,6 +221,26 @@ fn test_integers() {
 	assert p3 == -1
 }
 
+// read_int must never yield a negative value that could become a table index or length.
+fn test_read_int_rejects_negative_and_oversized_values() {
+	big := [u8(0xff), 0xff, 0xff, 0xff, 0x7f]
+	v, q := read_int(big, 0, 7)
+	assert q == -1 || (v >= 0 && v <= max_int)
+	mut d := new_decoder(default_table_size)
+	mut out := []u8{}
+	mut fs := Fields{}
+	mut blocks := [][]u8{len: 4, init: []u8{}}
+	blocks[0] = big // indexed field with an oversized index
+	blocks[1] = [u8(0x3f), 0xff, 0xff, 0xff, 0x7f] // size update past the cap
+	blocks[2] = [u8(0x7f), 0xff, 0xff, 0xff, 0x7f, `a`] // literal name index past the tables
+	blocks[3] = [u8(0x40), 0xff, 0xff, 0xff, 0x7f] // literal name length past the input
+	for block in blocks {
+		d.reset()
+		out.clear()
+		assert d.decode(block, mut out, mut fs, 1 << 20) == hpack_bad, block.hex()
+	}
+}
+
 fn check_decode(mut d Decoder, v RfcVector, mut out []u8, mut fs Fields) {
 	out.clear()
 	assert d.decode(v.block, mut out, mut fs, 1 << 20) == hpack_ok, v.id

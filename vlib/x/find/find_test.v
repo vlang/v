@@ -491,6 +491,37 @@ fn test_ignore_class_stays_inside_a_path_segment() {
 	assert !rules.ignored('a/b', false)
 }
 
+fn test_ignore_patterns_are_bounded() {
+	// Oversized patterns and too many rules are ignored rather than compiled.
+	long := 'a'.repeat(4096)
+	long_rules := parse_ignore('${long}\n')
+	assert !long_rules.ignored(long, false)
+	many_rules := parse_ignore('*.log\n'.repeat(5000))
+	assert many_rules.rules.len <= 4096
+
+	root := temp_root('ignore_limit')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	big := os.join_path(root, '.bigignore')
+	os.write_file(big, '*.log\n'.repeat(100000))!
+	load_ignore_file(big) or {
+		assert err.msg().contains('ignore')
+		return
+	}
+	assert false, 'load_ignore_file must reject an oversized ignore file'
+}
+
+fn test_ignore_glob_match_depth_and_steps_are_bounded() {
+	mut budget := &GlobBudget{ steps: max_glob_steps }
+	assert !glob_match_depth([`*`, `*`, `/`], [`a`, `/`, `b`], max_glob_depth, mut budget)
+
+	// Many `**/` segments must terminate quickly instead of backtracking exponentially.
+	pat := ('**/'.repeat(100) + 'never').runes()
+	txt := ('a/'.repeat(60) + 'b').runes()
+	assert !glob_match(pat, txt)
+}
+
 fn test_walk_preserves_literal_backslashes() ! {
 	$if windows {
 		return

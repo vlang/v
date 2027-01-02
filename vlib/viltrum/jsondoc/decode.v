@@ -2,6 +2,10 @@ module jsondoc
 
 import time
 
+// max_decode_depth bounds the recursion of decode independently of the parser's
+// max_depth, since a decoder frame is much larger than a parser frame.
+pub const max_decode_depth = 100
+
 // decode fills out from the value, reading what viltrum.jsonenc writes:
 //
 // - struct fields from object members by name, or the field's @[json: 'name'];
@@ -20,10 +24,13 @@ import time
 // shortcut: no pointer fields and no @[raw] strings (the Doc keeps no source text);
 // add them when someone needs them.
 pub fn (v Value) decode[T](mut out T) ! {
-	decode_value(v, mut out, '')!
+	decode_value(v, mut out, '', 0)!
 }
 
-fn decode_value[T](v Value, mut out T, path string) ! {
+fn decode_value[T](v Value, mut out T, path string, depth int) ! {
+	if depth > max_decode_depth {
+		return error(at(path, 'nesting too deep: ${depth} > ${max_decode_depth}'))
+	}
 	k := v.kind()
 	// options and pointers first: the checks below also hold for them
 	$if T is $option || T is $pointer {
@@ -69,25 +76,25 @@ fn decode_value[T](v Value, mut out T, path string) ! {
 		if k != .array {
 			return mismatch(path, 'an array', k)
 		}
-		decode_array(v, mut out, path)!
+		decode_array(v, mut out, path, depth)!
 	} $else $if T is $map {
 		if k != .object {
 			return mismatch(path, 'an object', k)
 		}
-		decode_map(v, mut out, path)!
+		decode_map(v, mut out, path, depth)!
 	} $else $if T is $sumtype {
-		decode_sum(v, mut out, path)!
+		decode_sum(v, mut out, path, depth)!
 	} $else $if T is $struct {
 		if k != .object {
 			return mismatch(path, 'an object', k)
 		}
-		decode_fields(v, mut out, path)!
+		decode_fields(v, mut out, path, depth)!
 	} $else {
 		return error(at(path, 'unsupported field type ${T.name}')) // cold: an error
 	}
 }
 
-fn decode_fields[T](v Value, mut out T, path string) ! {
+fn decode_fields[T](v Value, mut out T, path string, depth int) ! {
 	$for field in T.fields {
 		mut name := ''
 		mut required := false
@@ -104,7 +111,7 @@ fn decode_fields[T](v Value, mut out T, path string) ! {
 			name = json_name(field.name, field.attrs)
 		}
 		$if field.is_embed {
-			decode_value(v, mut out.$(field.name), path)!
+			decode_value(v, mut out.$(field.name), path, depth + 1)!
 		} $else {
 			if name != '' {
 				fpath := if path == '' { name } else { path + '.' + name } // cold: decode is opt-in
@@ -114,12 +121,12 @@ fn decode_fields[T](v Value, mut out T, path string) ! {
 							out.$(field.name) = none
 						} else {
 							mut x := $zero(field.typ.payload_type)
-							decode_value(fv, mut x, fpath)!
+							decode_value(fv, mut x, fpath, depth + 1)!
 							out.$(field.name) = x
 						}
 					} $else {
 						if fv.kind() != .null {
-							decode_value(fv, mut out.$(field.name), fpath)!
+							decode_value(fv, mut out.$(field.name), fpath, depth + 1)!
 						}
 					}
 				} else {
@@ -135,13 +142,13 @@ fn decode_fields[T](v Value, mut out T, path string) ! {
 	}
 }
 
-fn decode_array[E](v Value, mut out []E, path string) ! {
+fn decode_array[E](v Value, mut out []E, path string, depth int) ! {
 	n := v.len()
 	mut items := []E{cap: n} // cold: decode builds what it returns
 	for i in 0 .. n {
 		// into a local, not mut items[i]: V 0.5.2 writes a sum type item to a copy
 		mut item := $zero(E)
-		decode_value(v.at(i), mut item, '${path}[${i}]')! // cold: decode is opt-in
+		decode_value(v.at(i), mut item, '${path}[${i}]', depth + 1)! // cold: decode is opt-in
 		items << item
 	}
 	unsafe {
@@ -154,7 +161,7 @@ fn decode_array[E](v Value, mut out []E, path string) ! {
 // large trusted objects into a map? Raise it at build time: `-d viltrum_max_map_keys=<n>`.
 pub const max_decoded_map_keys = int($d('viltrum_max_map_keys', 252))
 
-fn decode_map[K, E](v Value, mut out map[K]E, path string) ! {
+fn decode_map[K, E](v Value, mut out map[K]E, path string, depth int) ! {
 	if v.len() > max_decoded_map_keys {
 		return error(at(path, 'object has too many keys: ${v.len()} > ${max_decoded_map_keys} (raise -d viltrum_max_map_keys)')) // cold: an error
 	}
@@ -163,7 +170,7 @@ fn decode_map[K, E](v Value, mut out map[K]E, path string) ! {
 		name := v.key(i)
 		ipath := if path == '' { name } else { path + '.' + name } // cold: decode is opt-in
 		mut item := $zero(E)
-		decode_value(v.value(i), mut item, ipath)!
+		decode_value(v.value(i), mut item, ipath, depth + 1)!
 		$if K is string {
 			m[name.clone()] = item // cold: decode copies, so the key outlives the Doc
 		} $else $if K is $int {
@@ -222,7 +229,7 @@ fn decode_enum[T](v Value, mut out T, path string) ! {
 
 // decode_sum picks the variant as jsonenc writes them: a struct with its type name in
 // "_type", any other value as it is.
-fn decode_sum[T](v Value, mut out T, path string) ! {
+fn decode_sum[T](v Value, mut out T, path string, depth int) ! {
 	k := v.kind()
 	mut tname := ''
 	if k == .object {
@@ -235,7 +242,7 @@ fn decode_sum[T](v Value, mut out T, path string) ! {
 	$for variant in T.variants {
 		mut x := $zero(variant.typ)
 		if fits(x, k, tname) {
-			decode_value(v, mut x, path)!
+			decode_value(v, mut x, path, depth + 1)!
 			out = T(x)
 			return
 		}

@@ -83,13 +83,22 @@ fn test_request_body_limit_error_message() {
 	assert err.msg() == 'the request body is too large'
 }
 
-fn test_transfer_encoding_is_chunked_ignores_other_codings() {
-	assert transfer_encoding_is_chunked(http.new_header()) == false
-	assert transfer_encoding_is_chunked(http.new_header(key: .transfer_encoding, value: 'gzip')) == false
-	assert transfer_encoding_is_chunked(http.new_header(
+fn test_validate_transfer_encoding_rejects_unsupported_codings() {
+	assert validate_transfer_encoding(http.new_header())! == false
+	assert validate_transfer_encoding(http.new_header(
 		key:   .transfer_encoding
-		value: 'gzip, chunked'
-	)) == true
+		value: 'CHUNKED'
+	))! == true
+	for value in ['gzip', 'identity', 'gzip, chunked', 'chunked, gzip'] {
+		header := http.new_header(key: .transfer_encoding, value: value)
+		validate_transfer_encoding(header) or { continue }
+		assert false, 'accepted unsupported transfer encoding "${value}"'
+	}
+	mut repeated := http.new_header()
+	repeated.add(.transfer_encoding, 'chunked')
+	repeated.add(.transfer_encoding, 'chunked')
+	validate_transfer_encoding(repeated) or { return }
+	assert false, 'accepted repeated transfer encoding'
 }
 
 fn test_read_request_body_bytes_with_nonpositive_length_is_noop() {

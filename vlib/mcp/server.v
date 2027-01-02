@@ -12,6 +12,8 @@ const default_server_name = 'v.mcp.server'
 const default_server_version = 'dev'
 const default_http_path = '/mcp'
 const default_list_page_size = 50
+const default_max_sessions = 4096
+const default_session_ttl_ms = 30 * 60 * 1000
 const completion_values_limit = 100
 const stdio_session_id = 'stdio'
 const event_log_capacity = 1024
@@ -804,6 +806,14 @@ pub:
 	// `subscriptions/listen` streams may take at most half of them.
 	// Nonpositive values use 64.
 	http_workers int
+	// max_sessions caps the number of live HTTP sessions that `initialize` may
+	// create. Nonpositive values use `default_max_sessions` (4096). New
+	// initialize requests are rejected with HTTP 503 once the cap is reached.
+	max_sessions int = default_max_sessions
+	// session_ttl_ms is the idle lifetime of an HTTP session in milliseconds.
+	// Expired sessions are reaped before a new session is allocated. 0 disables
+	// idle expiry; negative values panic in `new_server`.
+	session_ttl_ms int = default_session_ttl_ms
 }
 
 struct RegisteredTool {
@@ -956,6 +966,9 @@ mut:
 	// stateless path. It is never handed to a client and never outlives the
 	// request that created it.
 	ephemeral bool
+	// last_active_ms is the epoch millisecond of the last request or state
+	// update for this session, used for idle session expiry.
+	last_active_ms i64
 }
 
 struct ServerState {
@@ -1165,7 +1178,19 @@ mut:
 	// max_sse_listeners caps the open HTTP listen streams when `serve_http`
 	// owns the listener, 0 otherwise.
 	max_sse_listeners int
+	max_sessions      int
+	session_ttl_ms    int
 	state             shared ServerState
+}
+
+// SessionLimitError signals that the server cannot allocate another HTTP
+// session because `ServerConfig.max_sessions` has been reached.
+struct SessionLimitError {
+	Error
+}
+
+fn (err SessionLimitError) msg() string {
+	return 'Too many active MCP sessions.'
 }
 
 // new_server constructs a new MCP server.
@@ -1178,6 +1203,9 @@ pub fn new_server(config ServerConfig) Server {
 	check_cache_hints(config.cache_ttl_ms, config.cache_scope) or { panic(err) }
 	if config.task_ttl_ms < 0 || config.task_poll_interval_ms < 0 {
 		panic('mcp.new_server: task_ttl_ms and task_poll_interval_ms must be >= 0')
+	}
+	if config.session_ttl_ms < 0 {
+		panic('mcp.new_server: session_ttl_ms must be >= 0')
 	}
 	return Server{
 		server_info:                normalize_server_info(config)
@@ -1205,6 +1233,12 @@ pub fn new_server(config ServerConfig) Server {
 		} else {
 			default_http_workers
 		}
+		max_sessions:               if config.max_sessions > 0 {
+			config.max_sessions
+		} else {
+			default_max_sessions
+		}
+		session_ttl_ms:             config.session_ttl_ms
 		tools:                      map[string]RegisteredTool{}
 		resources:                  map[string]RegisteredResource{}
 		resource_templates:         map[string]ResourceTemplate{}
@@ -2768,7 +2802,7 @@ fn (mut s Server) dispatch_envelope_on(envelope MessageEnvelope, session_id stri
 		method: envelope.method
 		params: envelope.params
 	}
-	mut handled := s.handle_request(req, scope)
+	mut handled := s.handle_request(req, scope)!
 	if handled.no_response {
 		// A stdio `subscriptions/listen` keeps its stream open: the
 		// acknowledgement is queued on the shared outbox instead.
@@ -2793,11 +2827,16 @@ fn (mut s Server) dispatch_envelope_on(envelope MessageEnvelope, session_id stri
 	return result
 }
 
-fn (mut s Server) handle_request(req Request, scope RequestScope) HandledRequest {
+fn (mut s Server) handle_request(req Request, scope RequestScope) !HandledRequest {
 	defer {
 		s.clear_request_state(scope.session_id, req.id)
 	}
 	return s.handle_request_impl(req, scope) or {
+		// Session exhaustion is a server capacity failure, not a JSON-RPC
+		// method error: let the HTTP layer answer 503 with a clear message.
+		if err is SessionLimitError {
+			return err
+		}
 		if scope.is_2026() && err is InputRequired {
 			// 2026-07-28 replaces server-initiated requests with a result that
 			// asks for input, so this is a success, not a failure, once the
@@ -2957,7 +2996,7 @@ fn (mut s Server) handle_initialize(req Request, session_id string, transport Se
 			request_id:     req.id
 		}
 	}
-	mut session := s.ensure_session_for_initialize(session_id, transport)
+	mut session := s.ensure_session_for_initialize(session_id, transport)!
 	if session.initialize_complete {
 		return ProtocolError{
 			response_error: invalid_request
@@ -4252,14 +4291,14 @@ fn (s &Server) negotiated_version_for(session_id string, transport SessionTransp
 	return s.protocol_version
 }
 
-fn (mut s Server) ensure_session_for_initialize(session_id string, transport SessionTransport) Session {
+fn (mut s Server) ensure_session_for_initialize(session_id string, transport SessionTransport) !Session {
 	if transport == .stdio {
 		return s.ensure_session(stdio_session_id, .stdio)
 	}
 	if session_id != '' {
 		return s.ensure_session(session_id, .http)
 	}
-	return s.create_http_session()
+	return s.create_http_session()!
 }
 
 fn (mut s Server) ensure_session(session_id string, transport SessionTransport) Session {
@@ -4275,27 +4314,77 @@ fn (mut s Server) ensure_session(session_id string, transport SessionTransport) 
 	return session
 }
 
-fn (mut s Server) create_http_session() Session {
-	for {
+// reap_expired_sessions removes idle HTTP sessions older than `session_ttl_ms`.
+// Callers must hold `lock s.state`.
+fn reap_expired_sessions(mut state ServerState, session_ttl_ms int, now_ms i64) {
+	if session_ttl_ms <= 0 {
+		return
+	}
+	mut expired := []string{}
+	for id, session in state.sessions {
+		if session.transport != .http || session.ephemeral {
+			continue
+		}
+		if now_ms - session.last_active_ms < session_ttl_ms {
+			continue
+		}
+		// Sessions with an open SSE stream or an in-flight server request
+		// are still active even if no new request has updated them.
+		if id in state.sse_streams || session.pending_responses.len > 0 {
+			continue
+		}
+		expired << id
+	}
+	for id in expired {
+		state.sessions.delete(id)
+	}
+}
+
+fn (mut s Server) create_http_session() !Session {
+	now_ms := time.now().unix_milli()
+	for tries := 0; tries < 8; tries++ {
 		session := Session{
 			id:               uuid.new_v7().str()
 			transport:        .http
 			protocol_version: s.protocol_version
+			last_active_ms:   now_ms
 		}
+		mut limited := false
 		mut stored := false
 		lock s.state {
-			// The existence check and the insert share one lock section, so two
-			// concurrent requests can never receive the same session id.
-			if session.id !in s.state.sessions {
+			// The expiry sweep, the cap check, the existence check and the
+			// insert share one lock section, so concurrent requests can never
+			// exceed the cap or receive the same session id.
+			reap_expired_sessions(mut s.state, s.session_ttl_ms, now_ms)
+			if s.max_sessions > 0 && s.state.sessions.len >= s.max_sessions {
+				limited = true
+			} else if session.id !in s.state.sessions {
 				s.state.sessions[session.id] = session
 				stored = true
 			}
+		}
+		if limited {
+			return SessionLimitError{}
 		}
 		if stored {
 			return session
 		}
 	}
-	return Session{}
+	return error('mcp.Server: could not allocate a unique session id')
+}
+
+fn (mut s Server) touch_session(session_id string) {
+	if session_id == '' {
+		return
+	}
+	now_ms := time.now().unix_milli()
+	lock s.state {
+		if session_id in s.state.sessions {
+			mut session := s.state.sessions[session_id]
+			session.last_active_ms = now_ms
+			s.state.sessions[session_id] = session
+		}
+	}
 }
 
 fn (s &Server) session_for_request(session_id string, transport SessionTransport) ?Session {
@@ -4309,8 +4398,10 @@ fn (s &Server) session_for_request(session_id string, transport SessionTransport
 }
 
 fn (mut s Server) store_session(session Session) {
+	mut updated := session
+	updated.last_active_ms = time.now().unix_milli()
 	lock s.state {
-		s.state.sessions[session.id] = session
+		s.state.sessions[updated.id] = updated
 	}
 }
 
@@ -4917,6 +5008,7 @@ fn (mut s Server) handle_http_get(req http.Request, session_id string) http.Resp
 	if !s.session_exists(session_id) {
 		return json_http_response(.not_found, '', '')
 	}
+	s.touch_session(session_id)
 	accept := parse_accept(req.header)
 	if !accept.sse {
 		return error_http_response(.not_acceptable, '', ResponseError{
@@ -5059,8 +5151,15 @@ fn (mut s Server) serve_http_request(req http.Request, streaming bool) http.Resp
 	}
 	dispatch_result := s.dispatch_envelope_on(envelope, session_id, .http, unsafe { nil }, '',
 		s.caller_of(req)) or {
+		if err is SessionLimitError {
+			return error_http_response(.service_unavailable, id, ResponseError{
+				code:    internal_error.code
+				message: err.msg()
+			})
+		}
 		return error_http_response(.bad_request, id, normalize_response_error(err))
 	}
+	s.touch_session(session_id)
 	if !dispatch_result.has_response {
 		return json_http_response(.accepted, '', '')
 	}

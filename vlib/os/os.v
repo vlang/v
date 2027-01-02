@@ -1521,17 +1521,21 @@ fn split_network_root(path string) (string, string) {
 	return '', path.clone()
 }
 
-fn create_folder_when_it_does_not_exist(path string) {
-	if is_dir(path) || is_link(path) {
+fn create_folder_when_it_does_not_exist(path string) ! {
+	if is_link(path) {
+		return error('os: refusing symbolic link at ${path}')
+	}
+	if is_dir(path) {
 		return
 	}
 	mut error_msg := ''
 	for _ in 0 .. 10 {
 		mkdir_all(path, mode: 0o700) or {
-			if is_dir(path) || is_link(path) {
+			if is_link(path) {
+				return error('os: refusing symbolic link at ${path}')
+			}
+			if is_dir(path) {
 				// A race had been won, and the `path` folder had been created, by another concurrent V program.
-				// We are fine with that, since the folder now exists, even though this process did not create it.
-				// We can just use it too  ¯\_(ツ)_/¯ .
 				return
 			}
 			error_msg = err.msg()
@@ -1540,12 +1544,44 @@ fn create_folder_when_it_does_not_exist(path string) {
 		}
 		break
 	}
-	if is_dir(path) || is_link(path) {
+	if is_link(path) {
+		return error('os: refusing symbolic link at ${path}')
+	}
+	if is_dir(path) {
 		return
 	}
-	// There was something wrong, that could not be solved, by just retrying
-	// There is no choice, but to report it back :-\
-	panic(error_msg)
+	return error('os: cannot create ${path}: ${error_msg}')
+}
+
+// check_private_vtmp_dir verifies that an existing V temporary directory is a
+// real directory owned by the current user and not accessible to others.
+fn check_private_vtmp_dir(path string) ! {
+	if is_link(path) {
+		return error('os: refusing symbolic link at temporary directory ${path}')
+	}
+	st := lstat(path)!
+	$if !windows {
+		if st.mode & 0o170000 == 0o120000 {
+			return error('os: refusing symbolic link at temporary directory ${path}')
+		}
+		if st.mode & 0o170000 != 0o040000 {
+			return error('os: temporary directory ${path} is not a directory')
+		}
+		if st.uid != u32(getuid()) {
+			return error('os: temporary directory ${path} is owned by another user')
+		}
+		if st.mode & 0o077 != 0 {
+			chmod(path, 0o700) or {
+				return error('os: cannot make temporary directory ${path} private: ${err}')
+			}
+		}
+	} $else {
+		// On Windows is_link covers both symbolic links and NTFS junctions
+		// (FILE_ATTRIBUTE_REPARSE_POINT); TEMP is per-user by default.
+		if st.mode & 0o170000 != 0 && st.mode & 0o170000 != 0o040000 {
+			return error('os: temporary directory ${path} is not a directory')
+		}
+	}
 }
 
 fn xdg_home_folder(ename string, lpath string) string {
@@ -1555,7 +1591,7 @@ fn xdg_home_folder(ename string, lpath string) string {
 	} else {
 		join_path_single(home_dir(), lpath)
 	}
-	create_folder_when_it_does_not_exist(xdg_dir)
+	create_folder_when_it_does_not_exist(xdg_dir) or { panic(err.msg()) }
 	return xdg_dir
 }
 
@@ -1582,13 +1618,13 @@ pub fn data_dir() string {
 	$if windows {
 		local_app_data := getenv('LocalAppData')
 		if local_app_data != '' {
-			create_folder_when_it_does_not_exist(local_app_data)
+			create_folder_when_it_does_not_exist(local_app_data) or { panic(err.msg()) }
 			return local_app_data
 		}
 		home := home_dir()
 		if home != '' {
 			path := join_path(home, 'AppData', 'Local')
-			create_folder_when_it_does_not_exist(path)
+			create_folder_when_it_does_not_exist(path) or { panic(err.msg()) }
 			return path
 		}
 	}
@@ -1659,13 +1695,26 @@ pub fn temp_dir() string {
 	return path
 }
 
-// vtmp_dir returns the path to a folder, that is writable to V programs, *and* specific to the OS user.
-// Set `VTMP` to override cache and temporary directory defaults.
-// Note: This function ensures that the returned directory exists and panics if directory creation fails.
-pub fn vtmp_dir() string {
+fn vtmp_from_shared_temp(uid int) !string {
+	tmp := temp_dir()
+	name := 'v_${uid}'
+	vtmp := join_path_single(tmp, name)
+	// Without a GC nothing else releases the parts of the joined path.
+	unsafe {
+		tmp.free()
+		name.free()
+	}
+	create_folder_when_it_does_not_exist(vtmp)!
+	check_private_vtmp_dir(vtmp)!
+	return vtmp
+}
+
+// vtmp_dir_checked is vtmp_dir returning an error instead of panicking when the
+// temporary directory is missing, a symbolic link, or owned by another user.
+fn vtmp_dir_checked() !string {
 	mut vtmp := getenv('VTMP')
 	if vtmp.len > 0 {
-		create_folder_when_it_does_not_exist(vtmp)
+		create_folder_when_it_does_not_exist(vtmp)!
 		return vtmp
 	}
 	uid := getuid()
@@ -1675,6 +1724,11 @@ pub fn vtmp_dir() string {
 			// A read-only home or cache must not prevent compilation.
 			mkdir_all(cache, mode: 0o700) or {}
 			if is_dir(cache) && is_writable(cache) {
+				check_private_vtmp_dir(cache) or {
+					// This temporary path was not returned.
+					unsafe { cache.free() }
+					return vtmp_from_shared_temp(uid)
+				}
 				setenv('VTMP', cache, true)
 				return cache
 			}
@@ -1682,17 +1736,18 @@ pub fn vtmp_dir() string {
 			unsafe { cache.free() }
 		}
 	}
-	tmp := temp_dir()
-	name := 'v_${uid}'
-	vtmp = join_path_single(tmp, name)
-	// Without a GC nothing else releases the parts of the joined path.
-	unsafe {
-		tmp.free()
-		name.free()
-	}
-	create_folder_when_it_does_not_exist(vtmp)
+	vtmp = vtmp_from_shared_temp(uid)!
 	setenv('VTMP', vtmp, true)
 	return vtmp
+}
+
+// vtmp_dir returns the path to a folder, that is writable to V programs, *and* specific to the OS user.
+// Set `VTMP` to override cache and temporary directory defaults.
+// Existing directories must not be symbolic links, and on Unix must be owned by
+// the current user with no group/other access.
+// Note: This function ensures that the returned directory exists and panics if directory creation fails.
+pub fn vtmp_dir() string {
+	return vtmp_dir_checked() or { panic(err.msg()) }
 }
 
 fn vtmp_cache_path(uid int) string {

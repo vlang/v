@@ -52,11 +52,36 @@ pub:
 	config   OciImageConfig
 }
 
-// blob_path returns the filesystem path of a descriptor digest.
-pub fn blob_path(root string, digest string) string {
+// blob_path returns the filesystem path of a descriptor digest, validating
+// `<algorithm>:<hex>` and confining the resolved path to `root`.
+pub fn blob_path(root string, digest string) !string {
 	algorithm := digest.all_before(':')
+	if algorithm == '' || algorithm == digest {
+		return error('container: invalid OCI digest')
+	}
 	hex := digest.all_after(':')
-	return os.join_path(root, 'blobs', algorithm, hex)
+	expected_len := match algorithm {
+		'sha256' { 64 }
+		'sha384' { 96 }
+		'sha512' { 128 }
+		else { return error('container: unsupported OCI digest algorithm') }
+	}
+	if hex.len != expected_len {
+		return error('container: invalid OCI digest')
+	}
+	for c in hex {
+		if !((c >= `0` && c <= `9`) || (c >= `a` && c <= `f`)) {
+			return error('container: invalid OCI digest')
+		}
+	}
+	real_root := os.real_path(root)
+	blob := os.join_path(real_root, 'blobs', algorithm, hex)
+	resolved := os.real_path(blob)
+	prefix := real_root.trim_right(os.path_separator) + os.path_separator
+	if !resolved.starts_with(prefix) {
+		return error('container: OCI blob path escapes layout root')
+	}
+	return resolved
 }
 
 // read_oci_layout parses oci-layout, index.json, the first manifest, and its
@@ -69,8 +94,10 @@ pub fn read_oci_layout(root string) !OciLayout {
 	if index.manifests.len == 0 {
 		return error('container: OCI index has no manifests in ${root}')
 	}
-	manifest := json2.decode[OciManifest](os.read_file(blob_path(root, index.manifests[0].digest))!)!
-	config := json2.decode[OciImageConfig](os.read_file(blob_path(root, manifest.config.digest))!)!
+	manifest_path := blob_path(root, index.manifests[0].digest)!
+	manifest := json2.decode[OciManifest](os.read_file(manifest_path)!)!
+	config_path := blob_path(root, manifest.config.digest)!
+	config := json2.decode[OciImageConfig](os.read_file(config_path)!)!
 	return OciLayout{
 		root:     root
 		index:    index

@@ -274,6 +274,26 @@ fn (mut p Process) win_spawn_process() int {
 	// same directories, using the parent's PATH) before the spawn is reported
 	// as failed.
 	p.filename = p.win_resolve_filename() or { p.filename }
+	mut cmd := win_build_command_line(p.filename, p.args) or {
+		p.err = err.msg()
+		p.code = -1
+		p.status = .aborted
+		p.reaped = true
+		return -1
+	}
+	// Bind batch invocations to the system cmd.exe and prefix the command line
+	// with its absolute path so cmd.exe cannot be preloaded from the app directory.
+	mut system_cmd := ''
+	if is_batch_file(p.filename) {
+		system_cmd = win_system_dll_path('cmd.exe') or {
+			p.err = err.msg()
+			p.code = -1
+			p.status = .aborted
+			p.reaped = true
+			return -1
+		}
+		cmd = '"${system_cmd}" ' + cmd['cmd.exe'.len..]
+	}
 	mut wdata := &WProcess{
 		child_stdin_read:   unsafe { nil }
 		child_stdin_write:  unsafe { nil }
@@ -350,10 +370,6 @@ fn (mut p Process) win_spawn_process() int {
 		start_info.h_std_error = C.GetStdHandle(C.STD_ERROR_HANDLE)
 		start_info.dw_flags = u32(C.STARTF_USESTDHANDLES)
 	}
-	mut cmd := requote_arg(p.filename)
-	if p.args.len > 0 {
-		cmd += ' ' + requote_args(p.args)
-	}
 	cmd_wide_ptr := cmd.to_wide()
 	to_be_freed << cmd_wide_ptr
 	if p.expand_environment {
@@ -377,8 +393,10 @@ fn (mut p Process) win_spawn_process() int {
 	}
 
 	mut application_name_ptr := &u16(unsafe { nil })
-	filename_lc := p.filename.to_lower_ascii()
-	if is_abs_path(p.filename) && !filename_lc.ends_with('.bat') && !filename_lc.ends_with('.cmd') {
+	if system_cmd != '' {
+		application_name_ptr = system_cmd.to_wide()
+		to_be_freed << application_name_ptr
+	} else if is_abs_path(p.filename) {
 		// Bind CreateProcessW to the exact executable path, instead of relying only on
 		// command-line parsing. That avoids accidental prefix matches for spaced paths like
 		// `C:\work\testing v\program.exe`, where Windows may otherwise resolve a stale

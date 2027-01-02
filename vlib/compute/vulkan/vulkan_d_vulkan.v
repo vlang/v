@@ -324,7 +324,7 @@ fn check_range(kind string, offset int, size int, capacity int) ! {
 	if size < 0 {
 		return error('compute.vulkan: ${kind} size ${size} is negative')
 	}
-	if offset + size > capacity {
+	if offset > capacity || size > capacity - offset {
 		return error('compute.vulkan: ${kind} of ${size} bytes at offset ${offset} ' +
 			'exceeds buffer size ${capacity}')
 	}
@@ -689,9 +689,7 @@ fn image_copy_region(image VulkanImage) C.VkBufferImageCopy {
 // creates a color view for it. The image contents start undefined.
 pub fn (mut b VulkanBackend) create_texture(width int, height int,
 	format compute.TextureFormat) !int {
-	if width <= 0 || height <= 0 {
-		return error('compute.vulkan: texture dimensions must be positive, got ${width}x${height}')
-	}
+	_ := compute.checked_texture_size(width, height, format)!
 	format_value := match format {
 		.rgba8_unorm { vk_format_r8g8b8a8_unorm }
 		.r32_float { vk_format_r32_sfloat }
@@ -798,7 +796,7 @@ pub fn (mut b VulkanBackend) destroy_texture(id int) ! {
 // and leaves the texture readable by shaders.
 pub fn (mut b VulkanBackend) write_texture(id int, data []u8) ! {
 	mut image := b.image_at(id)!
-	expected := image.width * image.height * image.format.bytes_per_texel()
+	expected := compute.checked_texture_size(image.width, image.height, image.format)!
 	if data.len != expected {
 		return error('compute.vulkan: texture ${id} upload has ${data.len} bytes, ' +
 			'expected ${expected}')
@@ -840,7 +838,7 @@ pub fn (mut b VulkanBackend) write_texture(id int, data []u8) ! {
 // and restores the layout it found.
 pub fn (b &VulkanBackend) read_texture(id int) ![]u8 {
 	image := b.image_at(id)!
-	size := image.width * image.height * image.format.bytes_per_texel()
+	size := compute.checked_texture_size(image.width, image.height, image.format)!
 	staging := b.create_staging_buffer(size)!
 	defer {
 		b.destroy_staging_buffer(staging)
@@ -984,7 +982,13 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 	target := program.metadata.target('spirv') or {
 		return error('compute.vulkan: program ${program_id} has no spirv target')
 	}
-	path := os.join_path(program.metadata.base_dir, target.artifact_path)
+	if target.artifact_hash == '' {
+		return error('compute.vulkan: program ${program_id} spirv target has no artifact hash')
+	}
+	// Verify the declared SHA-256 and confine the resolved path under base_dir
+	// before passing shader bytes to the GPU.
+	compute.verify_artifact(program.metadata.base_dir, target)!
+	path := compute.artifact_path(program.metadata.base_dir, target)!
 	source := os.read_file(path) or {
 		return error('compute.vulkan: cannot read SPIR-V artifact ${path}: ${err.msg()}')
 	}
@@ -1000,11 +1004,12 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 		if resource.binding < 0 {
 			return error('compute.vulkan: resource ${resource.name} has negative binding')
 		}
-		if resource.group_or_set < 0 {
-			return error('compute.vulkan: resource ${resource.name} has negative descriptor set')
+		if resource.group_or_set < 0 || resource.group_or_set >= compute.max_descriptor_sets {
+			return error('compute.vulkan: resource ${resource.name} has descriptor set ' +
+				'${resource.group_or_set} outside 0..${compute.max_descriptor_sets - 1}')
 		}
-		if int(resource.group_or_set) + 1 > group_count {
-			group_count = int(resource.group_or_set) + 1
+		if resource.group_or_set + 1 > group_count {
+			group_count = resource.group_or_set + 1
 		}
 	}
 	mut bindings := [][]C.VkDescriptorSetLayoutBinding{len: group_count, init: []C.VkDescriptorSetLayoutBinding{}}

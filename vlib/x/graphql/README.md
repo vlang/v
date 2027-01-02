@@ -53,7 +53,8 @@ for def in doc.definitions {
 
 ### Parser options
 
-You can control token limits and source location tracking via `ParserOptions`:
+You can control token limits, nesting depth and source location tracking via
+`ParserOptions`:
 
 ```v
 import x.graphql
@@ -61,6 +62,11 @@ import x.graphql
 options := graphql.ParserOptions{
 	no_location: true
 	max_tokens:  10_000
+	max_depth:   128
 }
 doc := graphql.parse('{ ping }', options)!
 ```
+
+`max_depth` (128 by default; nonpositive values use the default) caps recursive
+nesting of selection sets, value literals and type references so deeply nested
+documents return an error instead of exhausting the stack.

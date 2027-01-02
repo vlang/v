@@ -455,6 +455,10 @@ fn (mut d PngDecoder) parse_signature() ! {
 // the trailer chunk without allocating a string during the counting pass.
 const iend_tag = u32(0x49454e44)
 
+// PNG limits a chunk's data length to 2^31 - 1 bytes. Keeping the limit
+// unsigned avoids a negative int when int is 32-bit.
+const max_chunk_length = u32(0x7fffffff)
+
 // png_crc is a cached IEEE CRC-32 instance used for streaming the chunk CRC
 // over (ctype bytes + chunk data) without building a combined scratch array.
 // Allocated once at program init (a single 256-word table), never per decode.
@@ -469,13 +473,18 @@ fn (mut d PngDecoder) parse_chunks() ! {
 	mut count := 0
 	mut p := 8
 	for p + 8 <= d.data.len {
-		length := int(be_u32(d.data, p))
-		if p + 12 + length > d.data.len {
-			ctype := d.data[p + 4..p + 8].bytestr()
+		length := be_u32(d.data, p)
+		ctype := d.data[p + 4..p + 8].bytestr()
+		if length > max_chunk_length {
+			return error('Invalid PNG chunk ${ctype}: declared ${length} exceeds maximum chunk length')
+		}
+		// Compare in u64 before narrowing `length` to int, so a 32-bit int
+		// cannot turn a large u32 into a negative length.
+		if u64(length) + 12 > u64(d.data.len - p) {
 			return error('Truncated PNG chunk ${ctype}: declared ${length} bytes')
 		}
 		count++
-		p += 12 + length
+		p += 12 + int(length)
 		if be_u32(d.data, p - 8) == iend_tag {
 			break
 		}
@@ -484,16 +493,19 @@ fn (mut d PngDecoder) parse_chunks() ! {
 	mut idx := 0
 	d.pos = 8
 	for d.pos + 8 <= d.data.len {
-		length := int(be_u32(d.data, d.pos))
+		length := be_u32(d.data, d.pos)
 		ctype := d.data[d.pos + 4..d.pos + 8].bytestr()
-		if d.pos + 12 + length > d.data.len {
+		if length > max_chunk_length {
+			return error('Invalid PNG chunk ${ctype}: declared ${length} exceeds maximum chunk length')
+		}
+		if u64(length) + 12 > u64(d.data.len - d.pos) {
 			return error('Truncated PNG chunk ${ctype}: declared ${length} bytes')
 		}
 		// chunk_data aliases the caller-owned `d.data` (no copy); it is read
 		// only for the CRC check and by the per-chunk parsers, and is never
 		// freed here.
-		chunk_data := unsafe { d.data[d.pos + 8..d.pos + 8 + length] }
-		crc := be_u32(d.data, d.pos + 8 + length)
+		chunk_data := unsafe { d.data[d.pos + 8..d.pos + 8 + int(length)] }
+		crc := be_u32(d.data, d.pos + 8 + int(length))
 		// Stream the CRC over the ctype bytes and the chunk data directly from
 		// d.data (no combined scratch array, so nothing to free).
 		ctype_bytes := unsafe { d.data[d.pos + 4..d.pos + 8] }
@@ -507,7 +519,7 @@ fn (mut d PngDecoder) parse_chunks() ! {
 			data:  chunk_data
 		}
 		idx++
-		d.pos += 12 + length
+		d.pos += 12 + int(length)
 		if ctype == chunk_iend {
 			break
 		}

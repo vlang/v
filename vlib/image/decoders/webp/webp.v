@@ -26,6 +26,10 @@ const chunk_xmp = 'XMP '
 const chunk_anim = 'ANIM'
 const chunk_anmf = 'ANMF'
 
+// Largest RIFF/chunk size that fits in a signed 32-bit int, so narrowing to
+// int cannot produce a negative length on 32-bit int targets.
+const max_riff_size = u32(0x7fffffff)
+
 const vp8x_flag_anim = 0x02
 const vp8x_flag_xmp = 0x04
 const vp8x_flag_exif = 0x08
@@ -5035,22 +5039,30 @@ fn (mut d WebpDecoder) parse_container() ! {
 	if !fc_eq(data[8..12], 'WEBP') {
 		return error('Invalid WEBP FourCC')
 	}
-	riff_size := int(data[4]) | (int(data[5]) << 8) | (int(data[6]) << 16) | (int(data[7]) << 24)
-	if riff_size + 8 > data.len {
+	// RIFF sizes are u32 on the wire. Keep them unsigned until after the
+	// bounds check so a 32-bit int cannot become negative before slicing.
+	riff_size := u32(data[4]) | (u32(data[5]) << 8) | (u32(data[6]) << 16) | (u32(data[7]) << 24)
+	if riff_size > max_riff_size {
+		return error('WEBP RIFF size ${riff_size} exceeds maximum supported size')
+	}
+	if u64(riff_size) + 8 > u64(data.len) {
 		return error('WEBP RIFF size ${riff_size} exceeds file length ${data.len - 8}')
 	}
-	end := riff_size + 8
+	end := int(riff_size) + 8
 	mut pos := 12
 	mut chunks := []Chunk{}
 	for pos + 8 <= end {
 		fourcc := data[pos..pos + 4]
-		size := int(data[pos + 4]) | (int(data[pos + 5]) << 8) | (int(data[pos + 6]) << 16) | (int(data[pos + 7]) << 24)
+		size := u32(data[pos + 4]) | (u32(data[pos + 5]) << 8) | (u32(data[pos + 6]) << 16) | (u32(data[pos + 7]) << 24)
+		if size > max_riff_size {
+			return error('WEBP chunk size ${size} exceeds maximum supported size')
+		}
 		pos += 8
-		if pos + size > end {
+		if u64(size) > u64(end - pos) {
 			return error('WEBP chunk extends beyond EOF')
 		}
-		payload := data[pos..pos + size]
-		pos += size
+		payload := data[pos..pos + int(size)]
+		pos += int(size)
 		if size % 2 == 1 && pos < end {
 			pos++
 		}

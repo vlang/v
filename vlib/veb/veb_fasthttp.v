@@ -273,8 +273,15 @@ fn parallel_append_handler[A, X](req fasthttp.HttpRequest, mut out []u8, worker_
 	if req.body.len > 0 {
 		req2.data = req.buffer[req.body.start..req.body.start + req.body.len].bytestr()
 	}
-	// If the request uses chunked transfer encoding, decode the chunked body.
-	if transfer_encoding_is_chunked(req2.header) {
+	// Reject unsupported transfer codings, and decode a single `chunked` body.
+	chunked := validate_transfer_encoding(req2.header) or {
+		va_scope_leave(arena)
+		out << http_400_response
+		va_scope_free_after(arena)
+		ctl.should_close = true
+		return .close
+	}
+	if chunked {
 		req2.data = decode_chunked_body(req2.data) or {
 			va_scope_leave(arena)
 			out << http_400_response

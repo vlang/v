@@ -18,6 +18,11 @@ fn v_v_string_literal(s string) string {
 			out += '\\r'
 		} else if ch == `\t` {
 			out += '\\t'
+		} else if ch < ` ` {
+			// Escape NUL and other control bytes so untrusted option values can
+			// never terminate or break out of a generated V string literal.
+			hex := ch.hex()
+			out += '\\x${hex}'
 		} else {
 			out += ch.ascii_str()
 		}
@@ -67,7 +72,10 @@ fn v_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuild
 		source_files << os.real_path(input_file)
 	}
 	source_file := source_files[0]
-	opts_str := rebuild_opts.map(os.quoted_path(it)).join(' ') + ' -enable-globals'
+	// Keep the rebuild command as an exact argv vector. Quoting it into a shell
+	// string for C.system lets cmd.exe (and /bin/sh) re-parse option values,
+	// vexe and source paths as shell syntax.
+	live_args := [vexe, ...rebuild_opts, '-enable-globals']
 
 	mut live_param_types := [][]string{}
 	mut live_return_types := []string{}
@@ -101,7 +109,6 @@ fn v_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuild
 	out += 'fn C.fseek(f voidptr, offset i64, whence int) int\n'
 	out += 'fn C.ftell(f voidptr) i64\n'
 	out += 'fn C.fclose(f voidptr) int\n'
-	out += 'fn C.system(cmd &u8) int\n'
 	out += 'fn C.puts(s &u8) int\n'
 	out += 'fn C.remove(path &u8) int\n'
 	out += 'fn C.fflush(f voidptr) int\n'
@@ -127,8 +134,8 @@ fn v_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuild
 		}
 		out += '\n__global live_${storage} LiveFn_${m} = ${live_source_names[idx]}\n'
 	}
-	out += 'const live_command_prefix = ${v_v_string_literal(os.quoted_path(vexe) + ' ' + opts_str)}\n'
-	out += 'const live_quoted_source = ${v_v_string_literal(os.quoted_path(source_file))}\n'
+	out += 'const live_command_args = [${live_args.map(v_v_string_literal).join(', ')}]\n'
+	out += 'const live_source = ${v_v_string_literal(source_file)}\n'
 	hot_prefix := os.join_path(hot_dir, '_hot_')
 	out += 'const live_hot_prefix = ${v_v_string_literal(hot_prefix)}\n\n'
 	out += 'fn live_reload_check() {\n'
@@ -147,11 +154,13 @@ fn v_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuild
 		storage := m.bytes().hex()
 		out += '\t{\n'
 		out += '\t\tbin := "' + '$' + '{live_hot_prefix}' + '$' + '{C.getpid()}_${m}.bin"\n'
-		out += '\t\tcmd := "' + '$' + '{live_command_prefix} -hot-fn ${m} -o ' + '$' + '{os.quoted_path(bin)} ' + '$' + '{live_quoted_source}"\n'
+		out += '\t\tmut live_cmd := live_command_args.clone()\n'
+		out += "\t\tlive_cmd << ['-hot-fn', '${m}', '-o', bin, live_source]\n"
 		out += '\t\tC.remove(bin.str)\n'
-		out += '\t\tbuild_rc := C.system(cmd.str)\n'
-		out += '\t\tif build_rc != 0 {\n'
+		out += '\t\tbuild_result := os.exec(live_cmd)\n'
+		out += '\t\tif build_result.exit_code != 0 {\n'
 		out += '\t\t\tC.puts(c"[live] rebuild failed for ${m}; will retry")\n'
+		out += "\t\t\tif build_result.output != '' { println(build_result.output) }\n"
 		out += '\t\t\tlive_ok = false\n'
 		out += '\t\t} else {\n'
 		out += '\t\t\tf := C.fopen(bin.str, c"rb")\n'

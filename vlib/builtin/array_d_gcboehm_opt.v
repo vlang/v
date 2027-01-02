@@ -204,7 +204,15 @@ fn (a array) repeat_to_depth_noscan(count int, depth int) array {
 	if count < 0 {
 		panic_n('array.repeat: count is negative:', count)
 	}
-	mut size := u64(count) * u64(a.len) * u64(a.element_size)
+	if a.len > 0 && count > max_int / a.len {
+		panic('array.repeat: result is too large')
+	}
+	new_len := count * a.len
+	a_total_size := u64(a.len) * u64(a.element_size)
+	if a_total_size > 0 && u64(count) > (u64(max_int) - 1) / a_total_size {
+		panic('array.repeat: result is too large')
+	}
+	mut size := u64(new_len) * u64(a.element_size)
 	if size == 0 {
 		size = u64(a.element_size)
 	}
@@ -217,12 +225,11 @@ fn (a array) repeat_to_depth_noscan(count int, depth int) array {
 	arr := array{
 		element_size: a.element_size
 		data:         data
-		len:          count * a.len
-		cap:          count * a.len
+		len:          new_len
+		cap:          new_len
 		flags:        if depth == 0 { .managed | .noscan_data } else { .managed }
 	}
 	if a.len > 0 {
-		a_total_size := u64(a.len) * u64(a.element_size)
 		arr_step_size := u64(a.len) * u64(arr.element_size)
 		mut eptr := &u8(arr.data)
 		unsafe {

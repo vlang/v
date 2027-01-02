@@ -11,6 +11,11 @@ mut:
 	params   []Primitive
 }
 
+fn quote_sql_ident(name string, q string) string {
+	// SQL standard identifier quoting: an embedded quote is escaped by doubling it.
+	return '${q}${name.replace(q, q + q)}${q}'
+}
+
 fn render_qname(name string, q string) string {
 	if name.contains(table_qualified_field_separator) {
 		return gen_qualified_field(name, q)
@@ -18,18 +23,18 @@ fn render_qname(name string, q string) string {
 	// The common case is a plain identifier with no qualification; avoid the
 	// split + join allocations (same output as the dotted path for one part).
 	if !name.contains('.') {
-		return '${q}${name}${q}'
+		return quote_sql_ident(name, q)
 	}
 	// Two-part qualified names (alias.field) are the common dotted case in
 	// subqueries and joins; avoid the split + join allocations for them.
 	if dot := name.index('.') {
 		if !name[dot + 1..].contains('.') {
-			return '${q}${name[..dot]}${q}.${q}${name[dot + 1..]}${q}'
+			return '${quote_sql_ident(name[..dot], q)}.${quote_sql_ident(name[dot + 1..], q)}'
 		}
 	}
 	mut parts := name.split('.')
 	for i, part in parts {
-		parts[i] = '${q}${part}${q}'
+		parts[i] = quote_sql_ident(part, q)
 	}
 	return parts.join('.')
 }

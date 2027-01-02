@@ -198,6 +198,17 @@ fn main() {
 }
 ```
 
+### HTTP session limits
+
+`ServerConfig.max_sessions` bounds the number of live HTTP sessions that
+`initialize` can create (4096 by default; nonpositive values use the default).
+Once the cap is reached, new `initialize` requests are rejected with HTTP 503
+and `"Too many active MCP sessions."` until a session is deleted or reaped.
+`ServerConfig.session_ttl_ms` (30 minutes by default; 0 disables expiry) bounds
+how long an idle HTTP session survives: expired sessions are reaped before a
+new session is allocated, skipping sessions with an open SSE stream or pending
+responses.
+
 ### Exposing veb routes as tools
 
 A veb route handler marked with `@[McpTool(...)]` can be registered as a

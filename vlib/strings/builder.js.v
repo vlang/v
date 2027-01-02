@@ -76,9 +76,10 @@ pub fn (mut b Builder) write(data []u8) ?int {
 }
 
 pub fn (b &Builder) byte_at(n int) u8 {
-	unsafe {
-		return b[n]
+	if n < 0 || n >= b.len {
+		panic('strings.Builder.byte_at: index ${n} out of range [0..${b.len})')
 	}
+	return unsafe { b[n] }
 }
 
 pub fn (mut b Builder) write_string(s string) {

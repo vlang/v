@@ -16,6 +16,18 @@ import v.util
 
 const max_parse_diagnostics = 100
 const max_expr_depth = 100
+// Parse-time cap on nested expression recursion, before the AST exists. The
+// post-parse `max_expr_depth` check cannot stop a recursive descent parser from
+// overflowing the stack on deeply nested parens, prefix operators or calls.
+const max_expr_parse_depth = 512
+// Cap on iterative expression continuations in vfmt, which disables the
+// post-parse depth check and otherwise walks a left-deep tree recursively.
+// Longer chains are kept verbatim as formatter raw source instead of building
+// a tree that would cost quadratic time and stack depth to format.
+const max_fmt_expr_chain = 4096
+// Bound compile-time file embedding so a single directive cannot allocate an
+// unbounded payload or truncate its length to a negative 32-bit int.
+const max_embed_file_size = u64(256 * 1024 * 1024)
 const parser_invalid_source_type = flat.source_type_id('invalid')
 
 const inline_sum_type_deprecation = 'inline sum types have been deprecated and will be removed on January 1, 2023 due to complicating the language and the compiler too much; define named sum types with `type Foo = Bar | Baz` instead'
@@ -143,6 +155,7 @@ mut:
 	defer_unsafe_depth           int      // `unsafe_depth` at the start of the innermost `defer` body
 	nested_block_depth           int      // lexical block depth below the current function body's outer scope
 	in_assign_rhs                bool     // the RHS of an assignment is depth-checked as a whole after parsing
+	expr_recursion_depth         int      // active nested expression parses, bounded by max_expr_parse_depth
 	comptime_for_vars            []string // active `$for` loop variables; a `$if` that reads one is deferred to unroll time
 	comptime_method_var          string   // innermost active `$for method in Type.methods` loop variable
 	comptime_const_values        map[string]string
@@ -4898,6 +4911,11 @@ fn (mut p Parser) directive() flat.NodeId {
 	if name == 'flag' && value.len == 0 {
 		p.record_diagnostic_span('no argument(s) provided for #flag', directive_start, directive_end)
 	}
+	if name == 'include' && !p.prefs.is_fmt && !include_directive_is_safe(value) {
+		p.record_diagnostic_span('invalid or unsafe `#include` directive', directive_start,
+			directive_end)
+		return flat.empty_node
+	}
 	if full == 'line' || (full.len > 4 && full.starts_with('line') && full[4] in [` `, `\t`]) {
 		// The scanner already recorded a valid directive in the line table of the file.
 		// It only remaps positions, so later stages never see it; vfmt keeps it.
@@ -4937,6 +4955,60 @@ fn (mut p Parser) directive() flat.NodeId {
 		typ:   flat.source_type_id(value)
 		pos:   token.new_span(p.cur_file_id, directive_start, directive_end)
 	})
+}
+
+// include_directive_is_safe validates the argument of a V `#include` directive
+// before it reaches the C compiler. Quoted includes must stay inside the project
+// roots (or use `@VMODROOT`/`@VEXEROOT`); absolute paths, `..` traversal and
+// tokens after the closing delimiter are rejected.
+fn include_directive_is_safe(raw string) bool {
+	arg := raw.trim_space()
+	open_idx := arg.index_any('"<')
+	if open_idx < 0 {
+		return false
+	}
+	prefix := arg[..open_idx].trim_space()
+	if prefix.len > 0
+		&& pref.directive_target_os(prefix) == none
+		&& pref.directive_target_arch(prefix) == none {
+		return false
+	}
+	quote := arg[open_idx]
+	close_ch := if quote == `"` { `"` } else { `>` }
+	rel_close := arg[open_idx + 1..].index_u8(close_ch)
+	if rel_close < 1 {
+		return false
+	}
+	close_idx := open_idx + 1 + rel_close
+	tail := arg[close_idx + 1..].trim_space()
+	if tail.len > 0 && !tail.starts_with('//') && !tail.starts_with('#') && !tail.starts_with('/*') {
+		return false
+	}
+	inner := arg[open_idx + 1..close_idx]
+	if inner.len == 0 || inner.contains_any('"\n\r\0') {
+		return false
+	}
+	if quote == `"` {
+		if inner.starts_with('@VMODROOT/') {
+			return !include_path_has_parent(inner['@VMODROOT/'.len..])
+		}
+		if inner.starts_with('@VEXEROOT/') {
+			return !include_path_has_parent(inner['@VEXEROOT/'.len..])
+		}
+		if os.is_abs_path(inner) {
+			return false
+		}
+	}
+	return !include_path_has_parent(inner)
+}
+
+fn include_path_has_parent(path string) bool {
+	for part in path.replace('\\', '/').split('/') {
+		if part == '..' {
+			return true
+		}
+	}
+	return false
 }
 
 fn (mut p Parser) skip_attrs() {
@@ -9618,27 +9690,43 @@ fn (mut p Parser) parse_embed_file_expr(embed_start int) flat.NodeId {
 		p.next()
 	}
 	p.check(.rpar)
-	apath := p.embed_file_abs_path(rel_path)
-	len := if apath.len > 0 && os.is_file(apath) { int(os.file_size(apath)) } else { 0 }
+	apath := p.embed_file_abs_path(rel_path, embed_start)
 	path_value := if int(path_expr) >= 0 { path_expr } else { p.add_val_id(5, rel_path) }
 	// An embedded payload is never re-read from disk, so its absolute path would
 	// only leak the build machine's layout into the binary.
 	needs_runtime_path := !p.embed_file_payload_is_embedded()
-	mut field_ids := [
-		p.embed_file_field('path', path_value),
-		p.embed_file_field('apath', p.add_val_id(5, if needs_runtime_path { apath } else { '' })),
-		p.embed_file_field('len', p.add_val_id(1, len.str())),
-	]
+	if apath.len == 0 {
+		return p.embed_file_data_node(embed_start, path_value, '', 0, [])
+	}
+	file_size := os.file_size(apath)
+	if file_size > max_embed_file_size {
+		p.record_diagnostic_span('cannot embed file "${apath}": file exceeds the ${max_embed_file_size} byte limit',
+			embed_start, p.prev_tok_end)
+		return p.embed_file_data_node(embed_start, path_value, '', 0, [])
+	}
+	len := if os.is_file(apath) { int(file_size) } else { 0 }
+	mut extra_fields := []flat.NodeId{}
 	if payload := p.embed_file_payload(apath, compression_type, embed_start) {
-		field_ids << p.embed_payload_fields(payload)
+		extra_fields << p.embed_payload_fields(payload)
 	}
 	if compression_type !in ['none', 'zlib', 'gzip'] {
-		field_ids << p.a.add_node(flat.Node{
+		extra_fields << p.a.add_node(flat.Node{
 			kind:  .directive
 			value: 'embed_invalid_compression:${compression_type}'
 			pos:   p.span_to(embed_start)
 		})
 	}
+	return p.embed_file_data_node(embed_start, path_value,
+		if needs_runtime_path { apath } else { '' }, len, extra_fields)
+}
+
+fn (mut p Parser) embed_file_data_node(embed_start int, path_value flat.NodeId, apath string, len int, extra_fields []flat.NodeId) flat.NodeId {
+	mut field_ids := [
+		p.embed_file_field('path', path_value),
+		p.embed_file_field('apath', p.add_val_id(5, apath)),
+		p.embed_file_field('len', p.add_val_id(1, len.str())),
+	]
+	field_ids << extra_fields
 	return p.a.add_node(flat.Node{
 		kind:           .struct_init
 		source_value:   flat.source_type_id('embed_file.EmbedFileData')
@@ -9713,6 +9801,11 @@ fn (mut p Parser) embed_file_payload(apath string, compression_type string, sour
 		p.record_diagnostic_span('cannot embed file "${apath}": not a regular file', source_start, p.prev_tok_end)
 		return none
 	}
+	if os.file_size(apath) > max_embed_file_size {
+		p.record_diagnostic_span('cannot embed file "${apath}": file exceeds the ${max_embed_file_size} byte limit',
+			source_start, p.prev_tok_end)
+		return none
+	}
 	mut bytes := os.read_bytes(apath) or {
 		p.record_diagnostic_span('cannot embed file "${apath}": ${err.msg()}', source_start, p.prev_tok_end)
 		return none
@@ -9781,7 +9874,11 @@ fn (mut p Parser) embed_file_field(name string, val flat.NodeId) flat.NodeId {
 	})
 }
 
-fn (p &Parser) embed_file_abs_path(path string) string {
+// embed_file_abs_path resolves a `$embed_file`/`$embed_dir` path and confines it
+// to the current module/project root or V's root. Absolute paths other than the
+// current source file (`@FILE`) and paths escaping those roots are rejected with
+// a diagnostic, so untrusted source cannot read arbitrary host files.
+fn (mut p Parser) embed_file_abs_path(path string, embed_start int) string {
 	if path.len == 0 {
 		return ''
 	}
@@ -9794,13 +9891,49 @@ fn (p &Parser) embed_file_abs_path(path string) string {
 		full_path = os.join_path_single(vmod_root_for_file(p.cur_file), full_path['@VMODROOT/'.len..])
 	} else if full_path == '@VMODROOT' {
 		full_path = vmod_root_for_file(p.cur_file)
-	} else if !os.is_abs_path(full_path) {
+	} else if os.is_abs_path(full_path) {
+		cur := if os.exists(p.cur_file) {
+			os.real_path(p.cur_file)
+		} else {
+			os.norm_path(p.cur_file)
+		}
+		if os.norm_path(full_path) != cur {
+			p.record_diagnostic_span('cannot embed "${path}": absolute paths are not allowed',
+				embed_start, p.prev_tok_end)
+			return ''
+		}
+	} else {
 		full_path = os.join_path_single(os.dir(p.cur_file), full_path)
 	}
-	if os.exists(full_path) {
-		return os.real_path(full_path)
+	real := if os.exists(full_path) { os.real_path(full_path) } else { os.norm_path(full_path) }
+	if !p.embed_path_is_allowed(real) {
+		p.record_diagnostic_span('cannot embed "${path}": path escapes the project root',
+			embed_start, p.prev_tok_end)
+		return ''
 	}
-	return full_path
+	return real
+}
+
+fn (p &Parser) embed_path_is_allowed(abs_path string) bool {
+	norm := os.norm_path(abs_path)
+	mut roots := []string{}
+	if p.prefs.vroot.len > 0 {
+		roots << os.norm_path(p.prefs.vroot)
+	}
+	roots << os.norm_path(vmod_root_for_file(p.cur_file))
+	if p.cur_file.len > 0 {
+		roots << os.norm_path(os.dir(p.cur_file))
+	}
+	for root in roots {
+		clean_root := root.trim_right(os.path_separator)
+		if clean_root.len == 0 {
+			continue
+		}
+		if norm == clean_root || norm.starts_with(clean_root + os.path_separator) {
+			return true
+		}
+	}
+	return false
 }
 
 fn (mut p Parser) parse_comptime_if_expr() flat.NodeId {
@@ -12886,8 +13019,15 @@ fn (mut p Parser) expr(min_bp token.BindingPower) flat.NodeId {
 // A field boundary follows only this expression's unary and infix operands.
 // Delimited expressions and nested function bodies start with a fresh context.
 fn (mut p Parser) expr_with_context(min_bp token.BindingPower, stop_at_struct_field bool) flat.NodeId {
+	if p.expr_recursion_depth >= max_expr_parse_depth {
+		p.record_diagnostic_span('expr level > ${max_expr_depth}', p.tok_pos, p.tok_end)
+		return p.add(flat.NodeKind.empty)
+	}
+	p.expr_recursion_depth++
 	lhs := p.prefix_expr(stop_at_struct_field)
-	return p.expr_with_lhs_context(lhs, min_bp, false, false, false, stop_at_struct_field)
+	mut result := p.expr_with_lhs_context(lhs, min_bp, false, false, false, stop_at_struct_field)
+	p.expr_recursion_depth--
+	return result
 }
 
 fn (mut p Parser) array_element_expr() flat.NodeId {
@@ -12897,6 +13037,51 @@ fn (mut p Parser) array_element_expr() flat.NodeId {
 
 fn (mut p Parser) expr_with_lhs(first flat.NodeId, min_bp token.BindingPower) flat.NodeId {
 	return p.expr_with_lhs_context(first, min_bp, false, false, false, false)
+}
+
+// formatter_raw_expr preserves an overlong expression's original source for
+// vfmt instead of building a deeply nested tree that would be slow and could
+// overflow the stack of the formatter's recursive expression walk.
+fn (mut p Parser) formatter_raw_expr(start int, end int) flat.NodeId {
+	s := clamp_source_offset(start, p.s.src.len)
+	mut e := clamp_source_offset(end, p.s.src.len)
+	if e < s {
+		e = s
+	}
+	source := p.s.src[s..e]
+	id := p.a.add_node(flat.Node{
+		kind:  .ident
+		value: source
+		typ:   flat.source_type_id('__v_formatter_raw')
+		pos:   token.new_span(p.cur_file_id, s, e)
+	})
+	p.a.formatter_sources[int(id)] = source
+	return id
+}
+
+// skip_oversized_expr_tail consumes the rest of an overlong expression after
+// vfmt has stopped building its AST, so the caller sees the same delimiter it
+// would have seen for a normal expression and the parser recovers in one pass.
+fn (mut p Parser) skip_oversized_expr_tail() {
+	mut depth := 0
+	for p.tok != .eof {
+		if depth == 0 && p.tok in [.semicolon, .comma, .rpar, .rsbr, .rcbr] {
+			break
+		}
+		match p.tok {
+			.lpar, .lsbr, .lcbr {
+				depth++
+			}
+			.rpar, .rsbr, .rcbr {
+				if depth == 0 {
+					break
+				}
+				depth--
+			}
+			else {}
+		}
+		p.next()
+	}
 }
 
 // A statement starting with an identifier treats `<<` as append, whose right
@@ -12963,7 +13148,21 @@ fn (mut p Parser) stmt_expr() flat.NodeId {
 fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingPower, is_stmt_ident bool, stop_before_or bool, stop_at_array_element bool, stop_at_struct_field bool) flat.NodeId {
 	nodes_before := p.a.nodes.len
 	mut lhs := first
+	mut chain_steps := 0
 	for {
+		if p.prefs.is_fmt {
+			chain_steps++
+			if chain_steps > max_fmt_expr_chain {
+				p.skip_oversized_expr_tail()
+				lhs = p.formatter_raw_expr(if int(first) >= 0 {
+					p.a.node(first).pos.offset
+				} else {
+					p.tok_pos
+				},
+					clamp_source_offset(p.prev_tok_end, p.s.src.len))
+				break
+			}
+		}
 		// C translations can start a dereference assignment immediately after a
 		// postfix increment. Keep the next line out of the previous expression.
 		if p.is_translated && p.prev_tok_end >= 2
@@ -14272,6 +14471,17 @@ fn (mut p Parser) pseudo_variable_expr(name string, name_pos int) ?flat.NodeId {
 }
 
 fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
+	if p.expr_recursion_depth >= max_expr_parse_depth {
+		p.record_diagnostic_span('expr level > ${max_expr_depth}', p.tok_pos, p.tok_end)
+		return p.add(flat.NodeKind.empty)
+	}
+	p.expr_recursion_depth++
+	mut result := p.prefix_expr_inner(stop_at_struct_field)
+	p.expr_recursion_depth--
+	return result
+}
+
+fn (mut p Parser) prefix_expr_inner(stop_at_struct_field bool) flat.NodeId {
 	// Capture the leading token's span before consuming it so leaf literals keep
 	// their own location and prefix operators can span from here to the operand.
 	start_pos := p.current_pos()

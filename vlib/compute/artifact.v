@@ -15,19 +15,36 @@ fn is_lowercase_hex(text string) bool {
 }
 
 // artifact_path resolves the artifact of `target` against `base_dir` and
-// returns it after checking that it exists. The artifact path must be
-// relative: metadata travels with its artifacts, so an absolute path would
-// escape the directory the metadata was loaded from.
+// returns it after checking that it exists and resolves inside `base_dir`.
+// The artifact path must be relative: metadata travels with its artifacts, so
+// an absolute path would escape the directory the metadata was loaded from.
+// Symlinks inside `base_dir` are resolved and confined the same way.
 pub fn artifact_path(base_dir string, target TargetInfo) !string {
 	if os.is_abs_path(target.artifact_path) {
 		return error('compute artifact: target ${target.format} artifact path must be relative: ' +
 			target.artifact_path)
 	}
-	path := os.join_path(base_dir, target.artifact_path)
+	if target.artifact_path.contains('\x00') {
+		return error('compute artifact: target ${target.format} artifact path contains NUL')
+	}
+	base := os.real_path(base_dir)
+	path := os.join_path(base, target.artifact_path)
 	if !os.exists(path) {
 		return error('compute artifact: target ${target.format} artifact does not exist: ${path}')
 	}
-	return path
+	resolved := os.real_path(path)
+	prefix := base.trim_right(os.path_separator) + os.path_separator
+	mut under_base := false
+	$if windows {
+		under_base = resolved.to_lower().starts_with(prefix.to_lower())
+	} $else {
+		under_base = resolved.starts_with(prefix)
+	}
+	if !under_base {
+		return error('compute artifact: target ${target.format} artifact path escapes base ' +
+			'directory: ${target.artifact_path}')
+	}
+	return resolved
 }
 
 // verify_artifact checks the artifact of `target` under `base_dir` against

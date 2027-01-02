@@ -94,6 +94,55 @@ fn url_encode(s string) string {
 	return sb.str()
 }
 
+// safe_url returns url for rendering, or an empty string when its scheme is
+// not in the safe allowlist. Relative and fragment URLs are allowed. Browsers
+// strip leading ASCII whitespace and control characters before reading a
+// scheme, so those are skipped too. Set allow_dangerous_urls to opt out.
+fn safe_url(url string, allow_dangerous_urls bool) string {
+	if allow_dangerous_urls {
+		return url
+	}
+	mut start := 0
+	for start < url.len && url[start] <= 0x20 {
+		start++
+	}
+	trimmed := url[start..]
+	for i := 0; i < trimmed.len; i++ {
+		c := trimmed[i]
+		if c == `:` {
+			if i == 0 || !is_safe_scheme(trimmed[..i]) {
+				return ''
+			}
+			scheme := trimmed[..i].to_lower()
+			return if scheme in ['http', 'https', 'mailto', 'ftp'] { url } else { '' }
+		}
+		// A colon after a path, query or fragment separator is not a scheme.
+		if c == `/` || c == `?` || c == `#` {
+			return url
+		}
+	}
+	// No scheme: relative or fragment URL.
+	return url
+}
+
+fn is_safe_scheme(s string) bool {
+	if s.len == 0 {
+		return false
+	}
+	first := s[0]
+	if !((first >= `A` && first <= `Z`) || (first >= `a` && first <= `z`)) {
+		return false
+	}
+	for i := 1; i < s.len; i++ {
+		c := s[i]
+		if !((c >= `A` && c <= `Z`) || (c >= `a` && c <= `z`) || (c >= `0` && c <= `9`)
+			|| c == `+` || c == `-` || c == `.`) {
+			return false
+		}
+	}
+	return true
+}
+
 // normalize_label normalises a link reference label per CommonMark spec:
 // strip leading/trailing Unicode whitespace, collapse internal whitespace runs
 // to a single space, and fold to lower case.

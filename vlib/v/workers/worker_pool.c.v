@@ -17,6 +17,10 @@ const compiler_worker_stack_size = 64 * 1024 * 1024
 // a mistuned setting cannot hand the recursive phases a too-small stack.
 const min_worker_stack_size = 4 * 1024 * 1024
 
+// Clamping the MiB override before multiplying keeps the byte count well below
+// the 32-bit uint range when worker_thread_create takes a uint stack size.
+const max_worker_stack_mb = 1024
+
 // A completion push normally leaves Channel.push within a few instructions of
 // its value becoming receivable, so Pool.run spins briefly before yielding.
 const completion_push_spins = 100
@@ -59,9 +63,12 @@ fn worker_stack_size() uint {
 	if requested_mb.len == 0 {
 		return uint(compiler_worker_stack_size)
 	}
-	mb := requested_mb.int()
+	mut mb := requested_mb.int()
 	if mb <= 0 {
 		return uint(compiler_worker_stack_size)
+	}
+	if mb > max_worker_stack_mb {
+		mb = max_worker_stack_mb
 	}
 	mut bytes := i64(mb) * 1024 * 1024
 	if bytes < min_worker_stack_size {

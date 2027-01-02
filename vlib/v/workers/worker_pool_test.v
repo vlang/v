@@ -73,6 +73,13 @@ fn test_worker_stack_size_env_override_and_clamp() {
 	os.setenv('V3_WORKER_STACK_MB', '0', true)
 	assert worker_stack_size() == uint(compiler_worker_stack_size)
 
+	// Large values must be clamped before narrowing to uint, never wrapping to
+	// a tiny stack (4097 MiB wraps to 1 MiB when truncated to 32 bits).
+	os.setenv('V3_WORKER_STACK_MB', '4097', true)
+	assert worker_stack_size() == uint(1024 * 1024 * 1024)
+	os.setenv('V3_WORKER_STACK_MB', '100000', true)
+	assert worker_stack_size() == uint(1024 * 1024 * 1024)
+
 	os.unsetenv('V3_WORKER_STACK_MB')
 }
 

@@ -1,6 +1,7 @@
 module graphql
 
 import os
+import strings
 
 fn test_nested_nullability_assertion_nodes() {
 	inner := &NullabilityAssertionNode(NonNullAssertionNode{})
@@ -339,6 +340,63 @@ fn test_print_block_string_splits_on_actual_line_endings() ! {
 fn test_print_block_string_handles_empty_value() ! {
 	assert print_block_string('', BlockStringOptions{})? == '""""""'
 	assert print_block_string('', BlockStringOptions{ minimize: true })? == '""""""'
+}
+
+fn test_deeply_nested_selection_sets_are_rejected() {
+	mut query := strings.new_builder(0)
+	query.write_string('{ a')
+	for _ in 0 .. 200 {
+		query.write_string(' { a')
+	}
+	for _ in 0 .. 201 {
+		query.write_string(' }')
+	}
+	if _ := parse(query.str(), ParserOptions{ max_tokens: 100000 }) {
+		assert false, 'accepted a 200-level nested selection set'
+	} else {
+		assert err.msg().to_lower().contains('depth'), 'unexpected error: ${err}'
+	}
+	// A modest document well within the default limit still parses.
+	moderate := '{ a' + ' { a'.repeat(8) + ' }'.repeat(9)
+	parse(moderate, none) or { assert false, 'rejected a shallow document: ${err}' }
+}
+
+fn test_deeply_nested_value_literals_and_types_are_rejected() {
+	mut nested_list := strings.new_builder(0)
+	nested_list.write_string('{ f(v: ')
+	nested_list.write_string('['.repeat(200))
+	nested_list.write_string('1')
+	nested_list.write_string(']'.repeat(200))
+	nested_list.write_string(') { id } }')
+	if _ := parse(nested_list.str(), ParserOptions{ max_tokens: 100000 }) {
+		assert false, 'accepted a 200-level nested list literal'
+	} else {
+		assert err.msg().to_lower().contains('depth'), 'unexpected error: ${err}'
+	}
+
+	mut nested_object := strings.new_builder(0)
+	nested_object.write_string('{ f(v: ')
+	nested_object.write_string('{ k: '.repeat(200))
+	nested_object.write_string('1')
+	nested_object.write_string(' }'.repeat(200))
+	nested_object.write_string(') { id } }')
+	if _ := parse(nested_object.str(), ParserOptions{ max_tokens: 100000 }) {
+		assert false, 'accepted a 200-level nested object literal'
+	} else {
+		assert err.msg().to_lower().contains('depth'), 'unexpected error: ${err}'
+	}
+
+	mut nested_type := strings.new_builder(0)
+	nested_type.write_string('type Query { f: ')
+	nested_type.write_string('['.repeat(200))
+	nested_type.write_string('Int')
+	nested_type.write_string(']'.repeat(200))
+	nested_type.write_string(' }')
+	if _ := parse(nested_type.str(), ParserOptions{ max_tokens: 100000 }) {
+		assert false, 'accepted a 200-level nested type reference'
+	} else {
+		assert err.msg().to_lower().contains('depth'), 'unexpected error: ${err}'
+	}
 }
 
 fn test_get_location_with_lf_crlf_and_cr() ! {

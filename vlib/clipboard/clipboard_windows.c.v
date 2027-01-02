@@ -147,19 +147,38 @@ const cp_utf8 = 65001
 
 // the string.to_wide doesn't work with SetClipboardData, don't know why
 fn to_wide(text string) C.HGLOBAL {
-	len_required := C.MultiByteToWideChar(cp_utf8, C.MB_ERR_INVALID_CHARS, voidptr(text.str),
-
-		text.len + 1, unsafe { nil }, 0)
-	buf := C.GlobalAlloc(C.GMEM_MOVEABLE, i64(sizeof(u16)) * len_required)
-	if buf != unsafe { nil } {
-		mut locked := &u16(C.GlobalLock(buf))
-		C.MultiByteToWideChar(cp_utf8, C.MB_ERR_INVALID_CHARS, voidptr(text.str), text.len + 1,
-			locked, len_required)
-		unsafe {
-			locked[len_required - 1] = u16(0)
-		}
-		C.GlobalUnlock(buf)
+	// Guard against `text.len + 1` overflowing `int` before calling the Win32 API.
+	if text.len >= max_int {
+		return unsafe { nil }
 	}
+	// MB_ERR_INVALID_CHARS makes MultiByteToWideChar return 0 for malformed UTF-8.
+	// Never allocate or index with a non-positive length_required.
+	len_required := C.MultiByteToWideChar(cp_utf8, C.MB_ERR_INVALID_CHARS, voidptr(text.str),
+		text.len + 1, unsafe { nil }, 0)
+	if len_required <= 0 {
+		return unsafe { nil }
+	}
+	buf := C.GlobalAlloc(C.GMEM_MOVEABLE, i64(sizeof(u16)) * len_required)
+	if buf == unsafe { nil } {
+		return unsafe { nil }
+	}
+	locked := &u16(C.GlobalLock(buf))
+	if locked == unsafe { nil } {
+		C.GlobalFree(buf)
+		return unsafe { nil }
+	}
+	written := C.MultiByteToWideChar(cp_utf8, C.MB_ERR_INVALID_CHARS, voidptr(text.str),
+		text.len + 1, locked, len_required)
+	if written <= 0 || written > len_required {
+		C.GlobalUnlock(buf)
+		C.GlobalFree(buf)
+		return unsafe { nil }
+	}
+	// The input length included the terminating NUL, so `written` is at least 1.
+	unsafe {
+		locked[written - 1] = u16(0)
+	}
+	C.GlobalUnlock(buf)
 	return buf
 }
 
@@ -168,18 +187,20 @@ fn to_wide(text string) C.HGLOBAL {
 pub fn (mut cb Clipboard) set_text(text string) bool {
 	cb.foo = 0
 	buf := to_wide(text)
+	if buf == unsafe { nil } {
+		return false
+	}
 	if !cb.get_clipboard_lock() {
 		C.GlobalFree(buf)
 		return false
-	} else {
-		// EmptyClipboard must be called to properly update clipboard ownership
-		C.EmptyClipboard()
-		if C.SetClipboardData(C.CF_UNICODETEXT, buf) == unsafe { nil } {
-			eprintln('SetClipboardData: Failed.')
-			C.CloseClipboard()
-			C.GlobalFree(buf)
-			return false
-		}
+	}
+	// EmptyClipboard must be called to properly update clipboard ownership
+	C.EmptyClipboard()
+	if C.SetClipboardData(C.CF_UNICODETEXT, buf) == unsafe { nil } {
+		eprintln('SetClipboardData: Failed.')
+		C.CloseClipboard()
+		C.GlobalFree(buf)
+		return false
 	}
 	// CloseClipboard appears to change the sequence number...
 	C.CloseClipboard()
@@ -200,7 +221,11 @@ pub fn (mut cb Clipboard) get_text() string {
 	if h_data == unsafe { nil } {
 		return ''
 	}
-	str := unsafe { string_from_wide(&u16(C.GlobalLock(C.HGLOBAL(h_data)))) }
+	locked := C.GlobalLock(C.HGLOBAL(h_data))
+	if locked == unsafe { nil } {
+		return ''
+	}
+	str := unsafe { string_from_wide(&u16(locked)) }
 	C.GlobalUnlock(C.HGLOBAL(h_data))
 	return str
 }

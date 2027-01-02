@@ -385,11 +385,17 @@ fn (mut st Cff2Run) blend() ! {
 	data := st.c.var_store.datas[st.vsindex]
 	m := data.region_indexes.len
 	// n was already popped, so the remaining stack must hold n defaults and
-	// n*M deltas — n*(M+1) values, not one more.
-	need := n * (m + 1)
-	if st.stack.len < need {
-		return error('cff2: blend needs ${need} values after n, the stack has ${st.stack.len}')
+	// n*M deltas — n*(M+1) values, not one more. Check the operands against
+	// the stack before multiplying: n comes from the charstring and can be
+	// near max_i64, so n*(m+1) would wrap around in int arithmetic.
+	if n > st.stack.len || m > st.stack.len {
+		return error('cff2: blend needs more values than the stack holds (${st.stack.len})')
 	}
+	need64 := i64(n) * i64(m + 1)
+	if need64 > i64(st.stack.len) {
+		return error('cff2: blend needs ${need64} values after n, the stack has ${st.stack.len}')
+	}
+	need := int(need64)
 	if st.blended.len != st.c.var_store.axis_count {
 		return error('cff2: ${st.blended.len} blend coordinates for ${st.c.var_store.axis_count} store axes')
 	}

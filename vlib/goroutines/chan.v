@@ -37,12 +37,24 @@ pub mut:
 // If buf_size > 0, creates a buffered channel.
 // Translated from Go's makechan() in chan.go.
 pub fn chan_make(elem_size int, buf_size int) &Chan {
+	if elem_size <= 0 || buf_size < 0 {
+		panic('goroutines.chan_make: invalid element or buffer size')
+	}
+	if u64(elem_size) > u64(max_u32) || u64(buf_size) > u64(max_u32) {
+		panic('goroutines.chan_make: element or buffer size exceeds max_u32')
+	}
+	// Compute in u64 with an explicit cap so neither the u32 fields nor the
+	// allocation size can truncate.
+	total_bytes := u64(elem_size) * u64(buf_size)
+	if total_bytes > u64(max_int) || total_bytes > u64(max_u32) {
+		panic('goroutines.chan_make: channel buffer size overflow')
+	}
 	mut c := &Chan{
 		elemsize: u32(elem_size)
 		dataqsiz: u32(buf_size)
 	}
 	if buf_size > 0 {
-		c.buf = unsafe { malloc(elem_size * buf_size) }
+		c.buf = unsafe { malloc(int(total_bytes)) }
 	}
 	return c
 }

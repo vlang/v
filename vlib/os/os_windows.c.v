@@ -1470,13 +1470,24 @@ pub fn exec(args []string) Result {
 			output:    'exec requires at least one argument'
 		}
 	}
-	mut command_line := requote_arg(args[0])
-	if args.len > 1 {
-		command_line += ' ' + requote_args(args[1..])
+	mut command_line := win_build_command_line(args[0], args[1..]) or {
+		return Result{
+			exit_code: -1
+			output:    err.msg()
+		}
 	}
 	mut application_name := ''
-	filename_lc := args[0].to_lower_ascii()
-	if is_abs_path(args[0]) && !filename_lc.ends_with('.bat') && !filename_lc.ends_with('.cmd') {
+	if is_batch_file(args[0]) {
+		// Bind to the system cmd.exe, avoiding cmd.exe preloading from the app directory.
+		system_cmd := win_system_dll_path('cmd.exe') or {
+			return Result{
+				exit_code: -1
+				output:    err.msg()
+			}
+		}
+		command_line = '"${system_cmd}" ' + command_line['cmd.exe'.len..]
+		application_name = system_cmd
+	} else if is_abs_path(args[0]) {
 		application_name = win_exec_application_name(args[0])
 	}
 	return windows_execute_command_line(command_line, application_name, args.join(' '), false)

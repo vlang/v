@@ -103,6 +103,11 @@ Plain `ws://` clients and accepted server connections do not create TLS contexts
 Only `wss://` clients allocate them, including the fresh context retained for reconnection
 after `close`.
 
+`wss://` clients verify the server certificate by default using the platform's default
+trust store. To trust a specific CA bundle, pass `verify: '/path/to/ca.pem'` in
+`websocket.ClientOpt`. To disable certificate verification explicitly (insecure; suitable
+only for tests or controlled environments), pass `insecure_skip_verify: true`.
+
 `client.connect_with_dialer(dialer)` accepts a callback with the signature
 `fn (address string) !&net.TcpConn`. The callback returns a connected TCP socket and releases
 any failed candidates itself. After it returns successfully, the WebSocket client owns the

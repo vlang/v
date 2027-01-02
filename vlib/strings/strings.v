@@ -181,6 +181,9 @@ pub fn repeat_string(s string, n int) string {
 		return ''
 	}
 	slen := s.len
+	if n > (max_int - 1) / slen {
+		panic('strings.repeat_string(): result is too large')
+	}
 	blen := slen * n
 	$if js || wasm32 {
 		mut buf := []u8{len: blen}
@@ -194,6 +197,9 @@ pub fn repeat_string(s string, n int) string {
 	} $else {
 		// The direct allocation avoids the intermediate byte array.
 		mut bytes := unsafe { malloc_noscan(blen + 1) }
+		if bytes == nil {
+			panic('strings.repeat_string(): out of memory')
+		}
 		for bi in 0 .. n {
 			bislen := bi * slen
 			for si in 0 .. slen {

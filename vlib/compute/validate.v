@@ -2,6 +2,10 @@ module compute
 
 import os
 
+// max_descriptor_sets bounds descriptor set indices so group_count arithmetic
+// in the Vulkan backend cannot overflow.
+pub const max_descriptor_sets = 32
+
 // validate checks that the metadata is complete enough for a host to load
 // artifacts and bind resources safely.
 pub fn (m ProgramMetadata) validate() ! {
@@ -60,6 +64,10 @@ pub fn (m ProgramMetadata) validate() ! {
 		for r in e.resources {
 			if r.name == '' {
 				return error('compute metadata: entry point ${e.name} has an unnamed resource')
+			}
+			if r.group_or_set < 0 || r.group_or_set >= max_descriptor_sets {
+				return error('compute metadata: entry point ${e.name} resource ${r.name} has ' +
+					'descriptor set ${r.group_or_set} outside 0..${max_descriptor_sets - 1}')
 			}
 			if r.name in resource_names {
 				return error('compute metadata: entry point ${e.name} has duplicate resource ${r.name}')

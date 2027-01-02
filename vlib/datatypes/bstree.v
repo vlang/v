@@ -45,6 +45,15 @@ fn new_none_node[T](init bool) &BSTreeNode[T] {
 	}
 }
 
+// bind to an actual instance of a node.
+fn (mut node BSTreeNode[T]) bind(mut to_bind BSTreeNode[T], _left bool) {
+	node.left = to_bind.left
+	node.right = to_bind.right
+	node.value = to_bind.value
+	node.is_init = to_bind.is_init
+	to_bind = *new_none_node[T](false)
+}
+
 // Pure Binary Seach Tree implementation
 //
 // Pure V implementation of the Binary Search Tree
@@ -52,6 +61,9 @@ fn new_none_node[T](init bool) &BSTreeNode[T] {
 // Space complexity O(N)
 // With -gc none, ownership and autofree cannot reclaim the nodes and values.
 // The compiler warns about this when adding elements.
+// All tree walks are iterative: the tree is unbalanced, so sorted input makes
+// its depth linear in the number of nodes and recursion would overflow the
+// native stack.
 pub struct BSTree[T] {
 mut:
 	root &BSTreeNode[T] = unsafe { 0 }
@@ -66,25 +78,25 @@ pub fn (mut bst BSTree[T]) insert(value T) bool {
 		bst.root = new_root_node(value)
 		return true
 	}
-	return bst.insert_helper(mut bst.root, value)
-}
-
-// insert_helper walks the tree and inserts the given node.
-fn (mut bst BSTree[T]) insert_helper(mut node BSTreeNode[T], value T) bool {
-	if node.value < value {
-		if node.right != 0 && node.right.is_init {
-			return bst.insert_helper(mut node.right, value)
+	mut cur := bst.root
+	for {
+		if cur.value < value {
+			if cur.right != 0 && cur.right.is_init {
+				cur = cur.right
+				continue
+			}
+			cur.right = new_node(cur, value)
+			return true
+		} else if cur.value > value {
+			if cur.left != 0 && cur.left.is_init {
+				cur = cur.left
+				continue
+			}
+			cur.left = new_node(cur, value)
+			return true
 		}
-		node.right = new_node(node, value)
-		return true
-	} else if node.value > value {
-		if node.left != 0 && node.left.is_init {
-			return bst.insert_helper(mut node.left, value)
-		}
-		node.left = new_node(node, value)
-		return true
+		return false
 	}
-	return false
 }
 
 // contains checks if an element with a given `value` is inside the BST.
@@ -92,157 +104,171 @@ pub fn (bst &BSTree[T]) contains(value T) bool {
 	return bst.contains_helper(bst.root, value)
 }
 
-// contains_helper is a helper function to walk the tree, and return
-// the absence or presence of the `value`.
+// contains_helper walks the tree, and returns the absence or presence of `value`.
 fn (bst &BSTree[T]) contains_helper(node &BSTreeNode[T], value T) bool {
-	if node == 0 || !node.is_init {
-		return false
+	mut cur := node
+	for cur != 0 && cur.is_init {
+		if cur.value < value {
+			cur = cur.right
+		} else if cur.value > value {
+			cur = cur.left
+		} else {
+			assert cur.value == value
+			return true
+		}
 	}
-	if node.value < value {
-		return bst.contains_helper(node.right, value)
-	} else if node.value > value {
-		return bst.contains_helper(node.left, value)
-	}
-	assert node.value == value
-	return true
+	return false
 }
 
-// remove deletes a key while preserving the remaining subtrees. Missing keys return false.
+// remove removes an element with `value` from the BST.
 pub fn (mut bst BSTree[T]) remove(value T) bool {
 	if bst.is_empty() {
 		return false
 	}
-	return bst.remove_helper(mut bst.root, value)
-}
-
-fn (mut bst BSTree[T]) remove_helper(mut node BSTreeNode[T], value T) bool {
-	if node.value < value {
-		return node.right != 0 && node.right.is_init && bst.remove_helper(mut node.right, value)
+	mut parent := bst.root.parent
+	mut cur := bst.root
+	mut from_left := false
+	for cur != 0 && cur.is_init {
+		if cur.value == value {
+			if cur.left != 0 && cur.left.is_init {
+				// In order to remove the element we need to bring up as parent the max of the
+				// left sub-tree.
+				mut max_node := bst.get_max_from_right(cur.left)
+				cur.bind(mut max_node, true)
+			} else if cur.right != 0 && cur.right.is_init {
+				// Bring up the element with the minimum value in the right sub-tree.
+				mut min_node := bst.get_min_from_left(cur.right)
+				cur.bind(mut min_node, false)
+			} else {
+				if from_left {
+					parent.left = new_none_node[T](false)
+				} else {
+					parent.right = new_none_node[T](false)
+				}
+				*cur = *new_none_node[T](false)
+			}
+			return true
+		}
+		parent = cur
+		if cur.value < value {
+			from_left = false
+			cur = cur.right
+		} else {
+			from_left = true
+			cur = cur.left
+		}
 	}
-	if node.value > value {
-		return node.left != 0 && node.left.is_init && bst.remove_helper(mut node.left, value)
-	}
-	if node.value != value { return false }
-	has_left := node.left != 0 && node.left.is_init
-	has_right := node.right != 0 && node.right.is_init
-	if has_left && has_right {
-		// Only move the predecessor's value. Its left subtree stays in the left branch.
-		node.value = bst.get_max_from_right(node.left).value
-		return bst.remove_helper(mut node.left, node.value)
-	}
-	if !has_left && !has_right {
-		node = BSTreeNode[T]{}
-		return true
-	}
-	child := if has_left { node.left } else { node.right }
-	node.value = child.value
-	node.left = child.left
-	node.right = child.right
-	if node.left != 0 {
-		node.left.parent = node
-	}
-	if node.right != 0 {
-		node.right.parent = node
-	}
-	return true
+	return false
 }
 
 // get_max_from_right returns the max element of the BST following the right branch.
 fn (bst &BSTree[T]) get_max_from_right(node &BSTreeNode[T]) &BSTreeNode[T] {
-	if node == 0 {
+	mut cur := node
+	if cur == 0 {
 		return new_none_node[T](false)
 	}
-	right_node := node.right
-	if right_node == 0 || !right_node.is_init {
-		return node
+	for cur.right != 0 && cur.right.is_init {
+		cur = cur.right
 	}
-	return bst.get_max_from_right(right_node)
+	return cur
 }
 
 // get_min_from_left returns the min element of the BST by following the left branch.
 fn (bst &BSTree[T]) get_min_from_left(node &BSTreeNode[T]) &BSTreeNode[T] {
-	if node == 0 {
+	mut cur := node
+	if cur == 0 {
 		return new_none_node[T](false)
 	}
-	left_node := node.left
-	if left_node == 0 || !left_node.is_init {
-		return node
+	for cur.left != 0 && cur.left.is_init {
+		cur = cur.left
 	}
-	return bst.get_min_from_left(left_node)
+	return cur
 }
 
-// is_empty reports whether the tree has any keys.
+// is_empty checks if the BST is empty
 pub fn (bst &BSTree[T]) is_empty() bool {
-	return bst.root == 0 || !bst.root.is_init
+	return bst.root == 0
 }
 
 // in_order_traversal traverses the BST in order, and returns the result as an array.
 pub fn (bst &BSTree[T]) in_order_traversal() []T {
 	mut result := []T{}
-	bst.in_order_traversal_helper(bst.root, mut result)
-	return result
-}
-
-// in_order_traversal_helper helps traverse the BST, and accumulates the result in the `result` array.
-fn (bst &BSTree[T]) in_order_traversal_helper(node &BSTreeNode[T], mut result []T) {
-	if node == 0 || !node.is_init {
-		return
+	mut stack := []&BSTreeNode[T]{}
+	mut cur := bst.root
+	for (cur != 0 && cur.is_init) || stack.len > 0 {
+		for cur != 0 && cur.is_init {
+			stack << cur
+			cur = cur.left
+		}
+		if stack.len > 0 {
+			cur = stack.pop()
+			result << cur.value
+			cur = cur.right
+		}
 	}
-	bst.in_order_traversal_helper(node.left, mut result)
-	result << node.value
-	bst.in_order_traversal_helper(node.right, mut result)
+	return result
 }
 
 // post_order_traversal traverses the BST in post order, and returns the result in an array.
 pub fn (bst &BSTree[T]) post_order_traversal() []T {
 	mut result := []T{}
-	bst.post_order_traversal_helper(bst.root, mut result)
-	return result
-}
-
-// post_order_traversal_helper is a helper function that traverses the BST in post order,
-// accumulating the result in an array.
-fn (bst &BSTree[T]) post_order_traversal_helper(node &BSTreeNode[T], mut result []T) {
-	if node == 0 || !node.is_init {
-		return
+	mut stack := []&BSTreeNode[T]{}
+	mut cur := bst.root
+	mut last_visited := unsafe { &BSTreeNode[T](0) }
+	for (cur != 0 && cur.is_init) || stack.len > 0 {
+		for cur != 0 && cur.is_init {
+			stack << cur
+			cur = cur.left
+		}
+		peek := stack[stack.len - 1]
+		if peek.right != 0 && peek.right.is_init && last_visited != peek.right {
+			cur = peek.right
+		} else {
+			result << peek.value
+			last_visited = stack.pop()
+		}
 	}
-
-	bst.post_order_traversal_helper(node.left, mut result)
-	bst.post_order_traversal_helper(node.right, mut result)
-	result << node.value
+	return result
 }
 
 // pre_order_traversal traverses the BST in pre order, and returns the result as an array.
 pub fn (bst &BSTree[T]) pre_order_traversal() []T {
 	mut result := []T{}
-	bst.pre_order_traversal_helper(bst.root, mut result)
-	return result
-}
-
-// pre_order_traversal_helper is a helper function to traverse the BST
-// in pre order and accumulates the results in an array.
-fn (bst &BSTree[T]) pre_order_traversal_helper(node &BSTreeNode[T], mut result []T) {
-	if node == 0 || !node.is_init {
-		return
+	if bst.root == 0 || !bst.root.is_init {
+		return result
 	}
-	result << node.value
-	bst.pre_order_traversal_helper(node.left, mut result)
-	bst.pre_order_traversal_helper(node.right, mut result)
+	mut stack := []&BSTreeNode[T]{cap: 64}
+	stack << bst.root
+	for stack.len > 0 {
+		cur := stack.pop()
+		if cur == 0 || !cur.is_init {
+			continue
+		}
+		result << cur.value
+		if cur.right != 0 && cur.right.is_init {
+			stack << cur.right
+		}
+		if cur.left != 0 && cur.left.is_init {
+			stack << cur.left
+		}
+	}
+	return result
 }
 
 // get_node is a helper method to ge the internal representation of the node with the `value`.
 fn (bst &BSTree[T]) get_node(node &BSTreeNode[T], value T) &BSTreeNode[T] {
-	if node == 0 || !node.is_init {
-		return new_none_node[T](false)
+	mut cur := node
+	for cur != 0 && cur.is_init {
+		if cur.value == value {
+			return cur
+		}
+		if cur.value < value {
+			cur = cur.right
+		} else {
+			cur = cur.left
+		}
 	}
-	if node.value == value {
-		return node
-	}
-
-	if node.value < value {
-		return bst.get_node(node.right, value)
-	}
-	return bst.get_node(node.left, value)
+	return new_none_node[T](false)
 }
 
 // to_left returns the value of the node to the left of the node with `value` specified if it exists

@@ -45,6 +45,7 @@ mut:
 	read_start        int
 	read_end          int
 	ssl_conn          &ssl.SSLConn = unsafe { nil } // secure connection used when wss is used
+	ssl_config        ssl.SSLConnectConfig // TLS policy retained across reconnects
 	proxy_url         string
 	flags             []Flag     // flags used in handshake
 	fragments         []Fragment // current fragments
@@ -114,17 +115,33 @@ pub:
 	// Maximum incoming message size in bytes, including all fragments.
 	max_message_bytes int = default_max_message_bytes
 	proxy_url         string // optional proxy URL used to open the websocket TCP tunnel
+	// verify is the path to a PEM file containing trusted CA certificates for
+	// wss:// connections. When empty, the platform's default trust store is used.
+	verify string
+	// insecure_skip_verify disables TLS certificate verification for wss://.
+	// INSECURE: only use for tests or controlled environments where the peer
+	// cannot be authenticated against a trusted CA.
+	insecure_skip_verify bool
+}
+
+fn (opt ClientOpt) ssl_connect_config() ssl.SSLConnectConfig {
+	return ssl.SSLConnectConfig{
+		verify:   opt.verify
+		validate: !opt.insecure_skip_verify
+	}
 }
 
 // new_client creates a client and selects TLS for the case-insensitive wss scheme.
 pub fn new_client(address string, opt ClientOpt) !&Client {
 	uri := parse_uri(address)!
-	is_ssl := uri.scheme == 'wss'
+	is_ssl := uri.scheme == 'wss' || uri.scheme == 'WSS'
+	ssl_config := opt.ssl_connect_config()
 	return &Client{
 		conn:              unsafe { nil }
 		is_server:         false
 		max_message_bytes: opt.max_message_bytes
-		ssl_conn:          if is_ssl { ssl.new_ssl_conn()! } else { nil }
+		ssl_config:        ssl_config
+		ssl_conn:          if is_ssl { ssl.new_ssl_conn(ssl_config)! } else { nil }
 		is_ssl:            is_ssl
 		logger:            opt.logger
 		uri:               uri
@@ -635,7 +652,7 @@ pub fn (mut ws Client) reset_state() ! {
 	lock ws.client_state {
 		ws.client_state.state = .closed
 		if ws.is_ssl && ws.transport == none {
-			ws.ssl_conn = ssl.new_ssl_conn()!
+			ws.ssl_conn = ssl.new_ssl_conn(ws.ssl_config)!
 		}
 		ws.flags = []
 		ws.clear_fragments()

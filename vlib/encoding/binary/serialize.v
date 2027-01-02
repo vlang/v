@@ -196,6 +196,8 @@ fn encode_map[K, V](mut s EncodeState, m map[K]V) ! {
 	}
 }
 
+const default_decode_max_depth = 256
+
 struct DecodeState {
 mut:
 	b          []u8
@@ -204,6 +206,8 @@ mut:
 	b8         []u8 = [u8(0), 0, 0, 0, 0, 0, 0, 0]
 	offset     int
 	big_endian bool
+	depth      int
+	max_depth  int
 }
 
 @[params]
@@ -211,15 +215,32 @@ pub struct DecodeConfig {
 pub mut:
 	buffer_len int = 1024
 	big_endian bool // use big endian decode the data
+	// max_depth bounds recursive decoding of nested structs, arrays and maps.
+	max_depth int = default_decode_max_depth
+}
+
+// enter_depth records one level of recursive decoding and rejects input that
+// exceeds the configured depth limit.
+fn (mut s DecodeState) enter_depth() ! {
+	s.depth++
+	if s.depth > s.max_depth {
+		return error('${@FN}(): maximum decode depth ${s.max_depth} exceeded')
+	}
+}
+
+fn (mut s DecodeState) leave_depth() {
+	s.depth--
 }
 
 // decode_binary decode a u8 array into T type data.
 // for decoding struct, you can use `@[serialize: '-']` to skip field.
 // Note: `shared` fields in struct will be skipped.
 pub fn decode_binary[T](b []u8, config DecodeConfig) !T {
+	max_depth := if config.max_depth > 0 { config.max_depth } else { default_decode_max_depth }
 	mut s := DecodeState{
 		b:          b
 		big_endian: config.big_endian
+		max_depth:  max_depth
 	}
 	$if T is $array {
 		return decode_array(mut s, T{})!
@@ -235,6 +256,10 @@ pub fn decode_binary[T](b []u8, config DecodeConfig) !T {
 }
 
 fn decode_struct[T](mut s DecodeState, _ T) !T {
+	s.enter_depth()!
+	defer {
+		s.leave_depth()
+	}
 	mut obj := T{}
 
 	$for field in T.fields {
@@ -327,6 +352,10 @@ fn decode_primitive[T](mut s DecodeState, value T) !T {
 }
 
 fn decode_array[T](mut s DecodeState, _ []T) ![]T {
+	s.enter_depth()!
+	defer {
+		s.leave_depth()
+	}
 	n := s.get_u64()!
 	// validated as u64 before the cast: `int` could overflow or, on 32-bit targets, truncate to 0
 	if n > u64(s.b.len - s.offset) {
@@ -372,6 +401,10 @@ fn decode_string(mut s DecodeState) !string {
 }
 
 fn decode_map[K, V](mut s DecodeState, _ map[K]V) !map[K]V {
+	s.enter_depth()!
+	defer {
+		s.leave_depth()
+	}
 	n := s.get_u64()!
 	// validated as u64 before the cast: `int` could overflow or, on 32-bit targets, truncate to 0
 	if n > u64(s.b.len - s.offset) {

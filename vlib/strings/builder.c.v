@@ -516,6 +516,9 @@ pub fn (mut b Builder) write_repeated_rune(r rune, count int) {
 	res := unsafe { utf32_to_str_no_malloc(u32(r), mut &buffer[0]) }
 
 	if res.len == 1 {
+		if count > max_int - 1 - b.len {
+			panic('strings.Builder.write_repeated_rune(): result is too large')
+		}
 		b.ensure_cap(b.len + count)
 		unsafe {
 			vmemset(&u8(b.data) + b.len, buffer[0], count)
@@ -523,6 +526,9 @@ pub fn (mut b Builder) write_repeated_rune(r rune, count int) {
 		}
 		return
 	} else {
+		if count > (max_int - 1 - b.len) / res.len {
+			panic('strings.Builder.write_repeated_rune(): result is too large')
+		}
 		total_needed := count * res.len
 		b.ensure_cap(b.len + total_needed)
 

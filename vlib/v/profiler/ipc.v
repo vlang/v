@@ -6,8 +6,63 @@ module profiler
 import os
 import time
 
+// Per-user private directory for profiler IPC. Using a user-specific component
+// keeps the snapshot out of the shared part of the system temp directory.
+pub const profiler_data_dir = os.join_path(os.temp_dir(), 'v_profiler_${profiler_user_tag()}')
+
 // Default path for profiler data exchange
-pub const profiler_data_path = os.join_path(os.temp_dir(), 'v_profiler.dat')
+pub const profiler_data_path = os.join_path(profiler_data_dir, 'v_profiler.dat')
+
+const max_profiler_snapshot_size = 16 * 1024 * 1024
+
+// profiler_user_tag returns a filesystem-safe, stable per-user directory tag.
+fn profiler_user_tag() string {
+	$if windows {
+		home := os.user_home_dir() or { os.temp_dir() }
+		mut hash := u64(14695981039346656037)
+		for b in home.bytes() {
+			hash ^= u64(b)
+			hash *= 1099511628211
+		}
+		return 'u${u32(hash)}'
+	} $else {
+		return 'u${os.getuid()}'
+	}
+}
+
+// profiler_snapshot_stat_is_safe reports whether st describes a regular file
+// with no group/world access owned by the current user (on POSIX).
+fn profiler_snapshot_stat_is_safe(st os.Stat) bool {
+	if st.get_filetype() != .regular || st.size > max_profiler_snapshot_size {
+		return false
+	}
+	$if windows {
+	} $else {
+		if int(st.uid) != os.getuid() || st.mode & 0o077 != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// profiler_private_dir_is_safe reports whether path is a private 0700 directory
+// owned by the current user and is not a symlink.
+fn profiler_private_dir_is_safe(path string) bool {
+	if os.is_link(path) {
+		return false
+	}
+	st := os.lstat(path) or { return false }
+	if st.get_filetype() != .directory {
+		return false
+	}
+	$if windows {
+	} $else {
+		if int(st.uid) != os.getuid() || st.mode & 0o077 != 0 {
+			return false
+		}
+	}
+	return true
+}
 
 // Snapshot represents a point-in-time view of profiler state for IPC
 pub struct Snapshot {
@@ -83,11 +138,39 @@ pub fn write_snapshot_to(path string) {
 
 	sb << 'END\n'.bytes()
 
-	// Write atomically by writing to a per-writer temp file then renaming. The
-	// name must be unique per writer so concurrent snapshot writers do not
-	// clobber one another's temp file mid-write.
-	tmp_path := '${path}.tmp.${os.getpid()}.${time.sys_mono_now()}'
-	os.write_file(tmp_path, sb.bytestr()) or { return }
+	mut parent := os.dir(path)
+	if parent == '' {
+		parent = '.'
+	}
+	if parent == profiler_data_dir && !profiler_private_dir_is_safe(parent) {
+		os.mkdir_all(parent, mode: 0o700) or { return }
+		if !profiler_private_dir_is_safe(parent) {
+			return
+		}
+	}
+
+	// Write atomically through a uniquely named, exclusively created 0600 file:
+	// O_EXCL refuses an existing file or symlink at the temp path, and the
+	// random suffix prevents temp-file squishing.
+	tmp_path, mut file := os.create_temp_file(parent) or { return }
+	file.write(sb) or {
+		file.close()
+		os.rm(tmp_path) or {}
+		return
+	}
+	file.close()
+
+	// Never replace a symlink, a directory, or a file belonging to another user.
+	if os.exists(path) {
+		mut safe := false
+		if st := os.lstat(path) {
+			safe = !os.is_link(path) && profiler_snapshot_stat_is_safe(st)
+		}
+		if !safe {
+			os.rm(tmp_path) or {}
+			return
+		}
+	}
 	os.rename(tmp_path, path) or {
 		os.rm(tmp_path) or {}
 		return
@@ -102,7 +185,20 @@ pub fn read_snapshot() ?Snapshot {
 
 // read_snapshot_from reads profiler state from a specific path
 pub fn read_snapshot_from(path string) ?Snapshot {
-	content := os.read_file(path) or { return none }
+	if os.is_link(path) {
+		return none
+	}
+	st := os.lstat(path) or { return none }
+	if !profiler_snapshot_stat_is_safe(st) {
+		return none
+	}
+	mut file := os.open_file_opts(path, os.OpenOptions{ mode: 'r', no_follow: true }) or {
+		return none
+	}
+	defer {
+		file.close()
+	}
+	content := file.read_bytes(int(st.size)).bytestr()
 	lines := content.split_into_lines()
 
 	if lines.len < 7 || lines[0] != 'V3PROF1' {

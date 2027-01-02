@@ -6,6 +6,10 @@ import crypto.subtle
 
 pub const min_cost = 4
 pub const max_cost = 31
+// Maximum cost accepted from a hash string during verification. A crafted hash
+// with a higher cost would trigger 2^cost key-expansion rounds and hang the
+// verifier; calls generating new hashes may still use up to max_cost.
+pub const max_verify_cost = 16
 pub const default_cost = 10
 pub const salt_length = 16
 pub const max_crypted_hash_size = 23
@@ -201,9 +205,13 @@ fn (mut h Hashed) decode_version(sbytes []u8) !int {
 }
 
 // decode_cost extracts the value of cost and returns the next index in the array.
+// It enforces max_verify_cost so that untrusted hash strings cannot request
+// unbounded key expansion work.
 fn (mut h Hashed) decode_cost(sbytes []u8) !int {
 	cost := sbytes[0..2].bytestr().int()
-	check_cost(cost) or { return err }
+	if cost < min_cost || cost > max_verify_cost {
+		return error('invalid cost: verification cost must be between ${min_cost} and ${max_verify_cost}')
+	}
 	h.cost = cost
 	return 3
 }

@@ -799,8 +799,14 @@ pub fn (s string) replace_char(rep u8, with u8, repeat int) string {
 		return s.clone()
 	}
 	// Now we know the number of replacements we need to do and we can calc the len of the new string
+	if repeat > 1 && idxs.len > (max_int - 1 - s.len) / (repeat - 1) {
+		panic('string.replace_char(): result is too large')
+	}
 	new_len := s.len + idxs.len * (repeat - 1)
 	mut b := unsafe { malloc_string_buffer(new_len + 1) } // add space for the null byte at the end
+	if b == nil {
+		panic('string.replace_char(): out of memory')
+	}
 	// Fill the new string
 	mut b_i := 0
 	mut s_idx := 0
@@ -1107,6 +1113,9 @@ fn (s string) + (a string) string {
 fn string_concat_pair(s string, a string) string {
 	slen := if s.len > 0 { s.len } else { 0 }
 	alen := if a.len > 0 { a.len } else { 0 }
+	if alen > max_int - 1 - slen {
+		panic('string concat: result is too large')
+	}
 	new_len := alen + slen
 	mut res := string{
 		str: unsafe { malloc_string_buffer(new_len + 1) }
@@ -1140,11 +1149,16 @@ fn string_plus_many(data_len int, input_base &string) string {
 
 @[direct_array_access]
 fn string_plus_many_general(data_len int, input_base &string) string {
-	mut new_len := 0
+	mut total := u64(0)
 	for i := 0; i < data_len; i++ {
 		part := unsafe { input_base[i] }
-		new_len += if part.len > 0 { part.len } else { 0 }
+		part_len := u64(if part.len > 0 { part.len } else { 0 })
+		if part_len > u64(max_int - 1) - total {
+			panic('string concat: result is too large')
+		}
+		total += part_len
 	}
+	new_len := int(total)
 	mut res := string{
 		str: unsafe { malloc_string_buffer(new_len + 1) }
 		len: new_len
@@ -1172,7 +1186,16 @@ fn (s string) plus_two(a string, b string) string {
 	slen := if s.len > 0 { s.len } else { 0 }
 	alen := if a.len > 0 { a.len } else { 0 }
 	blen := if b.len > 0 { b.len } else { 0 }
-	new_len := alen + blen + slen
+	mut total := slen
+	if alen > max_int - 1 - total {
+		panic('string concat: result is too large')
+	}
+	total += alen
+	if blen > max_int - 1 - total {
+		panic('string concat: result is too large')
+	}
+	total += blen
+	new_len := total
 	mut res := string{
 		str: unsafe { malloc_string_buffer(new_len + 1) }
 		len: new_len
@@ -3124,11 +3147,22 @@ pub fn (a []string) join(sep string) string {
 	if a.len == 0 {
 		return ''
 	}
-	mut len := 0
-	for val in a {
-		len += val.len + sep.len
+	mut total := u64(0)
+	for i, val in a {
+		if i > 0 {
+			sep_len := u64(sep.len)
+			if sep_len > u64(max_int - 1) - total {
+				panic('string.join(): result is too large')
+			}
+			total += sep_len
+		}
+		val_len := u64(val.len)
+		if val_len > u64(max_int - 1) - total {
+			panic('string.join(): result is too large')
+		}
+		total += val_len
 	}
-	len -= sep.len
+	len := int(total)
 	// Allocate enough memory
 	mut res := string{
 		str: unsafe { malloc_string_buffer(len + 1) }
@@ -3232,13 +3266,19 @@ pub fn (s string) repeat(count int) string {
 	} else if count == 1 {
 		return s.clone()
 	}
-	mut ret := unsafe { malloc_string_buffer(s.len * count + 1) }
+	if s.len > 0 && count > (max_int - 1) / s.len {
+		panic('string.repeat(): result is too large')
+	}
+	new_len := s.len * count
+	mut ret := unsafe { malloc_string_buffer(new_len + 1) }
+	if ret == nil {
+		panic('string.repeat(): out of memory')
+	}
 	for i in 0 .. count {
 		unsafe {
 			vmemcpy(ret + i * s.len, s.str, s.len)
 		}
 	}
-	new_len := s.len * count
 	unsafe {
 		ret[new_len] = 0
 	}

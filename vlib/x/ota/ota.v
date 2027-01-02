@@ -8,8 +8,11 @@ import encoding.hex
 import json2
 import net.http
 import os
+import strconv
 
 const image_file_name = 'image.bin'
+// Extra bytes allowed in the response read loop for status line and headers.
+const max_download_header_margin = 16 * 1024
 const state_file_name = 'state.json'
 const state_temp_file_name = 'state.json.tmp'
 const previous_file_name = 'previous.bin'
@@ -102,10 +105,42 @@ pub fn parse_manifest(text string) !Manifest {
 }
 
 // download_image downloads a firmware image from `url` and returns its bytes.
-pub fn download_image(url string) ![]u8 {
-	response := http.get(url)!
+// `expected_size` is the size declared by the manifest: a response whose
+// Content-Length exceeds it is rejected, and the body read is capped at
+// `expected_size + 1` bytes so a malicious server cannot exhaust memory before
+// the size is verified.
+pub fn download_image(url string, expected_size u64) ![]u8 {
+	if expected_size == 0 {
+		return error('ota: expected image size must be greater than zero')
+	}
+	if expected_size > u64(max_int) {
+		return error('ota: image size ${expected_size} exceeds supported limit')
+	}
+	// One extra byte makes an oversized body distinguishable from a truncated one
+	// even when the server omits Content-Length.
+	body_limit := i64(expected_size) + 1
+	response := http.fetch(
+		method:               .get
+		url:                  url
+		stop_copying_limit:   body_limit
+		stop_receiving_limit: body_limit + max_download_header_margin
+	)!
 	if response.status_code != 200 {
 		return error('ota: failed to download image from ${url}: HTTP ${response.status_code} ${response.status_msg}')
+	}
+	if declared := response.header.get(.content_length) {
+		declared_size := strconv.atou64(declared) or {
+			return error('ota: invalid Content-Length in image response: ${declared}')
+		}
+		if declared_size > expected_size {
+			return error('ota: image download exceeds declared size ${expected_size} bytes (Content-Length: ${declared_size})')
+		}
+	}
+	if u64(response.body.len) > expected_size {
+		return error('ota: image download exceeds declared size ${expected_size} bytes')
+	}
+	if u64(response.body.len) != expected_size {
+		return error('ota: image size mismatch: expected ${expected_size} bytes, got ${response.body.len}')
 	}
 	return response.body.bytes()
 }
@@ -144,7 +179,7 @@ pub fn verify_image(image []u8, manifest Manifest, public_key []u8) ! {
 // image fails, the slot is rolled back and the original error is returned.
 pub fn update(manifest_url string, public_key []u8, mut slot Slot) !UpdateResult {
 	manifest := parse_manifest(fetch_text(manifest_url)!)!
-	image := download_image(manifest.url)!
+	image := download_image(manifest.url, manifest.size)!
 	verify_image(image, manifest, public_key)!
 	slot.write_image(image) or { return rollback_after_failure(mut slot, err) }
 	slot.mark_bootable() or { return rollback_after_failure(mut slot, err) }

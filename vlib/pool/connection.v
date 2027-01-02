@@ -64,6 +64,8 @@ mut:
 	wait_queue_mutex &sync.RwMutex              @[required] // Protects wait queue
 	is_closed        &stdatomic.AtomicVal[bool] @[required] // Pool shutdown flag
 	stop_ch          chan bool             // Signals maintenance thread to stop
+	eviction_mutex   &sync.Mutex           // Serializes eviction sends with eviction_ch.close()
+	eviction_closed  bool                  // Protected by eviction_mutex
 	eviction_ch      chan EvictionPriority // Eviction event channel
 	cleanup_thread   thread                // Background maintenance thread
 	wait_queue       []chan bool           // Client wait queue for connection acquisition
@@ -92,6 +94,7 @@ pub fn new_connection_pool(conn_factory fn () !&ConnectionPoolable, config Conne
 		wait_queue_mutex: sync.new_rwmutex()
 		is_closed:        new_atomic(false)
 		stop_ch:          chan bool{cap: 1}
+		eviction_mutex:   sync.new_mutex()
 		eviction_ch:      chan EvictionPriority{cap: eviction_ch_cap}
 		active_count:     new_atomic(0)
 		creation_errors:  new_atomic(0)
@@ -234,6 +237,21 @@ fn (mut p ConnectionPool) can_create() bool {
 		&& total_conns < max_conns
 }
 
+// try_send_eviction posts an eviction event without blocking. The send is
+// serialized with close() by eviction_mutex so eviction_ch is never sent to
+// after it is closed, and never blocks while the maintenance thread is waiting
+// for idle_pool_mutex (which would invert the lock order).
+fn (mut p ConnectionPool) try_send_eviction(priority EvictionPriority) {
+	p.eviction_mutex.lock()
+	defer {
+		p.eviction_mutex.unlock()
+	}
+	if p.eviction_closed || p.is_closed.load() {
+		return
+	}
+	p.eviction_ch.try_push(&priority)
+}
+
 // get acquires a connection from the pool with timeout
 pub fn (mut p ConnectionPool) get() !&ConnectionPoolable {
 	p.config_mutex.rlock()
@@ -247,7 +265,7 @@ pub fn (mut p ConnectionPool) get() !&ConnectionPoolable {
 
 		// Try immediate acquisition
 		if conn := p.try_get() {
-			p.eviction_ch <- .medium
+			p.try_send_eviction(.medium)
 			return conn
 		}
 
@@ -363,12 +381,7 @@ fn (mut p ConnectionPool) try_get() ?&ConnectionPoolable {
 	} else {
 		EvictionPriority.medium
 	}
-	defer {
-		p.idle_pool_mutex.unlock()
-		// Maintenance may need this mutex to drain the event queue.
-		p.eviction_ch <- priority
-	}
-
+	mut result := ?&ConnectionPoolable(none)
 	// Process idle connections
 	for p.idle_pool.len > 0 {
 		mut wrapper := p.idle_pool.pop()
@@ -403,9 +416,14 @@ fn (mut p ConnectionPool) try_get() ?&ConnectionPoolable {
 		p.all_conns_mutex.unlock()
 		wrapper.last_used_at = time.utc()
 		wrapper.usage_count++
-		return wrapper.conn
+		result = wrapper.conn
+		break
 	}
-	return none
+	p.idle_pool_mutex.unlock()
+	// Maintenance may need idle_pool_mutex to drain the event queue, so send
+	// only after releasing it.
+	p.try_send_eviction(priority)
+	return result
 }
 
 // put returns a connection to the pool
@@ -458,7 +476,7 @@ pub fn (mut p ConnectionPool) put(conn &ConnectionPoolable) ! {
 
 	// Trigger eviction if needed
 	priority := if low_eviction { EvictionPriority.low } else { EvictionPriority.urgent }
-	p.eviction_ch <- priority
+	p.try_send_eviction(priority)
 }
 
 // close shuts down the connection pool and cleans up resources
@@ -493,7 +511,12 @@ pub fn (mut p ConnectionPool) close() {
 	p.wait_queue.clear()
 	p.wait_queue_mutex.unlock()
 
+	// Serialize the close with all eviction sends so no caller can send on a
+	// closed channel during shutdown.
+	p.eviction_mutex.lock()
+	p.eviction_closed = true
 	p.eviction_ch.close()
+	p.eviction_mutex.unlock()
 
 	// Reset all counters
 	p.active_count.store(0)
@@ -725,17 +748,17 @@ pub fn (mut p ConnectionPool) update_config(config ConnectionPoolConfig) ! {
 	p.config_mutex.unlock()
 
 	// Trigger maintenance
-	p.eviction_ch <- .high
+	p.try_send_eviction(.high)
 }
 
 // signal_recovery_event notifies the pool of recovery event
 pub fn (mut p ConnectionPool) signal_recovery_event() {
-	p.eviction_ch <- .urgent
+	p.try_send_eviction(.urgent)
 }
 
 // send_eviction triggers a cleanup event
 pub fn (mut p ConnectionPool) send_eviction(priority EvictionPriority) {
-	p.eviction_ch <- priority
+	p.try_send_eviction(priority)
 }
 
 // ConnectionPoolStats holds statistics about the pool

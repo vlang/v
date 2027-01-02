@@ -1045,11 +1045,15 @@ fn (mut c H2MuxConn) wait_response(mut s H2MuxStream, req H2ClientRequest) !H2Cl
 			resp.status = s.status
 			for f in s.resp_headers {
 				resp.headers << f
-				// on_response_headers already rejects a non-numeric Content-Length,
+				// on_response_headers already rejects a malformed Content-Length,
 				// but guard the lenient u64() at the parse site too so this stays
 				// correct even if that upstream check is ever changed.
-				if f.name == 'content-length' && all_digits(f.value) {
-					body_expected = f.value.u64()
+				if f.name == 'content-length' {
+					body_expected = parse_response_content_length(f.value) or {
+						s.mu.unlock()
+						c.cancel_stream(mut s)
+						return error('h2: malformed Content-Length: ${f.value}')
+					}
 					has_content_length = true
 				}
 			}
@@ -1760,11 +1764,15 @@ fn (mut c H2MuxConn) on_response_headers(frame H2HeadersFrame) ! {
 				// the message malformed (a stream-level PROTOCOL_ERROR). u64() is
 				// lenient ('12junk' -> 12, '0x10' -> 16), so validate it strictly
 				// here before wait_response trusts it for the body-length check.
-				if f.name == 'content-length' && !all_digits(f.value) {
-					s.mu.unlock()
-					c.reset_stream(frame.stream_id, .protocol_error,
-						'malformed Content-Length in response')
-					return
+				if f.name == 'content-length' {
+					if _ := parse_response_content_length(f.value) {
+						// syntactically valid and within u64 range
+					} else {
+						s.mu.unlock()
+						c.reset_stream(frame.stream_id, .protocol_error,
+							'malformed Content-Length in response')
+						return
+					}
 				}
 				s.resp_headers << f
 			}

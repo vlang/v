@@ -65,6 +65,11 @@ import encoding.utf8
 import strconv
 import strings
 
+// Bound the recursion of the AST parser and bytecode emitter on patterns with
+// deeply nested groups, which otherwise exhaust the call stack at compile time.
+const max_parse_depth = 128
+const max_compile_depth = 256
+
 /******************************************************************************
 *
 * VM Instruction Definition
@@ -271,7 +276,7 @@ pub fn compile(pattern string) !Regex {
 	initial_flags := Flags{false, false, false}
 
 	// Phase 1: AST Parsing
-	nodes, _, final_group_count := parse_nodes(pattern, 0, false, 0, initial_flags, mut group_map)!
+	nodes, _, final_group_count := parse_nodes(pattern, 0, false, 0, initial_flags, 0, mut group_map)!
 
 	root := Node{
 		typ:   .group
@@ -284,7 +289,7 @@ pub fn compile(pattern string) !Regex {
 		prog:      []Inst{cap: 128}
 		slot_base: final_group_count * 2
 	}
-	compiler.emit_node(root)
+	compiler.emit_node(root)!
 	compiler.emit(Inst{ typ: .match })
 
 	// Phase 3: Optimization
@@ -348,6 +353,7 @@ mut:
 	prog       []Inst
 	slot_base  int // First capture index used for loop start positions
 	loop_slots int
+	depth      int // Current AST emission nesting depth
 }
 
 // emit appends an instruction to the program and returns its index.
@@ -521,9 +527,9 @@ fn (mut c Compiler) emit_class(node Node) {
 }
 
 // emit_node handles quantifiers and loops, delegating the actual logic to emit_logic.
-fn (mut c Compiler) emit_node(node Node) {
+fn (mut c Compiler) emit_node(node Node) ! {
 	for _ in 0 .. node.quant.min {
-		c.emit_logic(node)
+		c.emit_logic(node)!
 	}
 
 	if node.quant.max == -1 {
@@ -534,11 +540,11 @@ fn (mut c Compiler) emit_node(node Node) {
 			slot := c.slot_base + c.loop_slots
 			c.loop_slots++
 			c.emit(Inst{ typ: .save, group_idx: slot })
-			c.emit_logic(node)
+			c.emit_logic(node)!
 			check_idx := c.emit(Inst{ typ: .loop_check, group_idx: slot, target_x: split_idx })
 			c.prog[check_idx].target_y = c.prog.len
 		} else {
-			c.emit_logic(node)
+			c.emit_logic(node)!
 			c.emit(Inst{ typ: .jmp, target_x: split_idx })
 		}
 		if node.quant.greedy {
@@ -559,7 +565,7 @@ fn (mut c Compiler) emit_node(node Node) {
 			} else {
 				c.prog[idx].target_y = match_pc
 			}
-			c.emit_logic(node)
+			c.emit_logic(node)!
 			splits << idx
 		}
 		end_pc := c.prog.len
@@ -584,7 +590,14 @@ fn can_match_empty(node Node) bool {
 }
 
 // emit_logic generates instructions for specific node types (char, group, alternation).
-fn (mut c Compiler) emit_logic(node Node) {
+fn (mut c Compiler) emit_logic(node Node) ! {
+	if c.depth >= max_compile_depth {
+		return error('regex: compilation nesting depth exceeds ${max_compile_depth}')
+	}
+	c.depth++
+	defer {
+		c.depth--
+	}
 	match node.typ {
 		.chr {
 			c.emit(Inst{ typ: .char, val: node.chr, ignore_case: node.ignore_case })
@@ -597,7 +610,7 @@ fn (mut c Compiler) emit_logic(node Node) {
 				c.emit(Inst{ typ: .save, group_idx: node.group_capture_index * 2 })
 			}
 			for child in node.nodes {
-				c.emit_node(child)
+				c.emit_node(child)!
 			}
 			if node.group_capture_index != -1 {
 				c.emit(Inst{ typ: .save, group_idx: node.group_capture_index * 2 + 1 })
@@ -612,13 +625,13 @@ fn (mut c Compiler) emit_logic(node Node) {
 				split_idx := c.emit(Inst{ typ: .split })
 				c.prog[split_idx].target_x = c.prog.len
 				for child in node.alternatives[i] {
-					c.emit_node(child)
+					c.emit_node(child)!
 				}
 				end_jumps << c.emit(Inst{ typ: .jmp })
 				c.prog[split_idx].target_y = c.prog.len
 			}
 			for child in node.alternatives.last() {
-				c.emit_node(child)
+				c.emit_node(child)!
 			}
 			for idx in end_jumps {
 				c.prog[idx].target_x = c.prog.len
@@ -736,7 +749,10 @@ fn repetition_count(digits string) !int {
 }
 
 // parse_nodes implements a recursive descent parser to construct the AST from the pattern string.
-fn parse_nodes(pattern string, pos_start int, in_group bool, group_counter_start int, passed_flags Flags, mut group_map map[string]int) !([]Node, int, int) {
+fn parse_nodes(pattern string, pos_start int, in_group bool, group_counter_start int, passed_flags Flags, depth int, mut group_map map[string]int) !([]Node, int, int) {
+	if depth > max_parse_depth {
+		return error('regex: group nesting depth exceeds ${max_parse_depth}')
+	}
 	mut pos := pos_start
 	mut group_counter := group_counter_start
 	mut current_flags := passed_flags
@@ -821,7 +837,7 @@ fn parse_nodes(pattern string, pos_start int, in_group bool, group_counter_start
 							cap = false
 							pos++
 							sub, new_p, new_c := parse_nodes(pattern, pos, true, group_counter,
-								scoped_flags, mut group_map)!
+								scoped_flags, depth + 1, mut group_map)!
 							pos = new_p
 							group_counter = new_c
 							parsed_nodes << Node{
@@ -868,7 +884,7 @@ fn parse_nodes(pattern string, pos_start int, in_group bool, group_counter_start
 						group_counter++
 					}
 					sub, new_p, new_c := parse_nodes(pattern, pos, true, group_counter,
-						current_flags, mut group_map)!
+						current_flags, depth + 1, mut group_map)!
 					pos = new_p
 					group_counter = new_c
 					parsed_nodes << Node{

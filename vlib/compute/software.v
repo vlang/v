@@ -73,7 +73,7 @@ fn check_range(kind string, offset int, size int, capacity int) ! {
 	if size < 0 {
 		return error('compute: ${kind} size ${size} is negative')
 	}
-	if offset + size > capacity {
+	if offset > capacity || size > capacity - offset {
 		return error('compute: ${kind} of ${size} bytes at offset ${offset} ' +
 			'exceeds buffer size ${capacity}')
 	}
@@ -122,16 +122,14 @@ fn (b &SoftwareBackend) texture_at(id int) !SoftwareTexture {
 
 // create_texture allocates a zeroed host-memory image and returns its id.
 pub fn (mut b SoftwareBackend) create_texture(width int, height int, format TextureFormat) !int {
-	if width <= 0 || height <= 0 {
-		return error('compute: texture dimensions must be positive, got ${width}x${height}')
-	}
+	size := checked_texture_size(width, height, format)!
 	id := b.next_id
 	b.next_id++
 	b.textures[id] = SoftwareTexture{
 		width:  width
 		height: height
 		format: format
-		data:   []u8{len: width * height * format.bytes_per_texel()}
+		data:   []u8{len: size}
 	}
 	return id
 }
@@ -147,7 +145,7 @@ pub fn (mut b SoftwareBackend) destroy_texture(id int) ! {
 // write_texture copies one image of pixel data into the texture with `id`.
 pub fn (mut b SoftwareBackend) write_texture(id int, data []u8) ! {
 	texture := b.texture_at(id)!
-	expected := texture.width * texture.height * texture.format.bytes_per_texel()
+	expected := checked_texture_size(texture.width, texture.height, texture.format)!
 	if data.len != expected {
 		return error('compute: texture upload has ${data.len} bytes, expected ${expected}')
 	}

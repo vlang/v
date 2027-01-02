@@ -106,6 +106,9 @@ pub fn (mut q SqlQuery) having_expr(expr SqlExpr) &SqlQuery {
 	return q
 }
 
+// order appends an ORDER BY expression that is emitted verbatim into the SQL.
+// Only pass trusted, developer-authored SQL text (e.g. a fixed column name or
+// expression); never pass untrusted request data here.
 pub fn (mut q SqlQuery) order(expr string, desc bool) &SqlQuery {
 	q.order_by << SqlOrderItem{ expr: expr, desc: desc }
 	return q
@@ -202,11 +205,15 @@ pub fn sql_query_from_select(cfg SelectConfig, where QueryData, data QueryData) 
 	}
 	if cfg.has_order {
 		is_function := cfg.order.contains('(')
-		normalized := if !is_function && cfg.preloads.len > 0 && !cfg.order.contains('.')
+		normalized := if is_function {
+			cfg.order
+		} else if cfg.preloads.len > 0 && !cfg.order.contains('.')
 			&& !cfg.order.contains(table_qualified_field_separator) {
 			table_qualified_field(cfg.table.name, cfg.order)
-		} else {
+		} else if cfg.order.contains('.') || cfg.order.contains(table_qualified_field_separator) {
 			cfg.order
+		} else {
+			render_qname(cfg.order, '"')
 		}
 		q.order_by << SqlOrderItem{
 			expr:   normalized

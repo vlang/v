@@ -172,9 +172,10 @@ pub mut:
 ```v oksyntax
 pub struct RendererOptions {
 pub mut:
-	unsafe_    bool // Allow raw HTML (default: false)
-	hard_wraps bool // Convert all \n to <br> (default: false)
-	xhtml      bool // Output XHTML self-closing tags (default: false)
+	unsafe_              bool // Allow raw HTML (default: false)
+	allow_dangerous_urls bool // Allow arbitrary URL schemes in links/images (default: false)
+	hard_wraps           bool // Convert all \n to <br> (default: false)
+	xhtml                bool // Output XHTML self-closing tags (default: false)
 }
 ```
 

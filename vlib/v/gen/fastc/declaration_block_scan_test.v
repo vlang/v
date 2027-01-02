@@ -45,6 +45,33 @@ fn fastc_probe_declaration_blocks(source string, prefs &pref.Preferences, accele
 	return result
 }
 
+fn test_fastc_declaration_attribute_rejects_injected_c_symbols() {
+	prefs := pref.new_preferences()
+	for source in ["@[export: 'safe_name']", "@[c: 'real_symbol']"] {
+		file := token.File.unindexed('attr.v', source.len)
+		mut scan := scanner.new_scanner(prefs, .normal)
+		scan.init(file, source)
+		assert scan.scan() == .attribute
+		attribute := fastc_scan_declaration_attribute(mut scan, 'attr.v', prefs)!
+		assert attribute.export_name == 'safe_name' || attribute.c_symbol == 'real_symbol'
+	}
+	invalid_cases := [
+		"@[export: 'evil(void);\nstatic void pwn(void) {}']",
+		"@[c: 'victim) { puts(1); } /*']",
+		"@[c: 'foo\nbar']",
+		"@[export: '9bad']",
+	]
+	for source in invalid_cases {
+		file := token.File.unindexed('attr.v', source.len)
+		mut scan := scanner.new_scanner(prefs, .normal)
+		scan.init(file, source)
+		assert scan.scan() == .attribute
+		if _ := fastc_scan_declaration_attribute(mut scan, 'attr.v', prefs) {
+			assert false, 'expected invalid attribute to be rejected: ${source}'
+		}
+	}
+}
+
 fn test_fastc_declaration_block_skip_matches_previous_results_and_errors_on_prefixes() {
 	seeds := [
 		r'module sample

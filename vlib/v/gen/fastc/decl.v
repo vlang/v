@@ -3247,6 +3247,20 @@ fn fastc_declaration_attribute_texts(source string) []string {
 	return texts
 }
 
+// fastc_is_valid_c_symbol_name reports whether name is a plain ASCII C
+// identifier safe to emit as an export or `@[c: ...]` ABI name.
+fn fastc_is_valid_c_symbol_name(name string) bool {
+	if name.len == 0 || !fastc_c_identifier_start_byte(name[0]) {
+		return false
+	}
+	for i in 1 .. name.len {
+		if !fastc_identifier_byte(name[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 fn fastc_scan_declaration_attribute(mut scan scanner.Scanner, path string, prefs &pref.Preferences) !FastcDeclarationAttribute {
 	mut tok := scan.scan()
 	mut depth := 1
@@ -3322,8 +3336,18 @@ fn fastc_scan_declaration_attribute(mut scan scanner.Scanner, path string, prefs
 					return error('fastc parser does not support attribute `${name}` value in ${path}')
 				}
 				match name {
-					'export' { export_name = fastc_string_literal_content(scan.lit) }
-					'c' { c_symbol = fastc_string_literal_content(scan.lit) }
+					'export' {
+						export_name = fastc_string_literal_content(scan.lit)
+						if !fastc_is_valid_c_symbol_name(export_name) {
+							return error('fastc parser requires a valid C identifier for `@[${name}: ...]` in ${path}')
+						}
+					}
+					'c' {
+						c_symbol = fastc_string_literal_content(scan.lit)
+						if !fastc_is_valid_c_symbol_name(c_symbol) {
+							return error('fastc parser requires a valid C identifier for `@[${name}: ...]` in ${path}')
+						}
+					}
 					'_linker_section' { linker_section = fastc_string_literal_content(scan.lit) }
 					else { alignment = scan.lit }
 				}

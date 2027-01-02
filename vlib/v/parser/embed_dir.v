@@ -214,7 +214,7 @@ fn (mut p Parser) embed_empty_fs(embed_start int) flat.NodeId {
 // embed_dir_node expands one directory into an EmbeddedFS.
 fn (mut p Parser) embed_dir_node(embed_start int, dir string, options EmbedDirOptions) flat.NodeId {
 	display_root := dir.trim_right('/\\')
-	abs_root := p.embed_file_abs_path(display_root)
+	abs_root := p.embed_file_abs_path(display_root, embed_start)
 	if abs_root.len == 0 || !os.is_dir(abs_root) {
 		p.record_diagnostic_span('cannot embed directory `${dir}`: not a directory', embed_start,
 			p.prev_tok_end)
@@ -236,7 +236,7 @@ fn (mut p Parser) embed_files_node(embed_start int, patterns []string, options E
 		mut abs_prefix := if prefix == '' {
 			os.real_path(os.dir(p.cur_file))
 		} else {
-			p.embed_file_abs_path(prefix)
+			p.embed_file_abs_path(prefix, embed_start)
 		}
 		mut remainder := rest
 		mut display_prefix := prefix
@@ -359,7 +359,13 @@ fn (mut p Parser) embed_fs_node(embed_start int, root string, abs_root string, f
 
 // embed_file_entry_node builds one `EmbeddedFile{ name: ..., file: EmbedFileData{...} }`.
 fn (mut p Parser) embed_file_entry_node(embed_start int, abs_path string, rel_name string, source_path string, compression_type string, needs_runtime_path bool) flat.NodeId {
-	size := int(os.file_size(abs_path))
+	mut file_size := os.file_size(abs_path)
+	if file_size > max_embed_file_size {
+		p.record_diagnostic_span('cannot embed file "${abs_path}": file exceeds the ${max_embed_file_size} byte limit',
+			embed_start, p.prev_tok_end)
+		file_size = 0
+	}
+	size := int(file_size)
 	mut hash := u64(0)
 	mut data_fields := [
 		p.embed_file_field('path', p.add_val_id(5, source_path)),

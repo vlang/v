@@ -9,7 +9,9 @@ Hashes use the standard `$2a$<cost>$<salt><hash>` encoding.
   below `bcrypt.min_cost` selects `bcrypt.default_cost`. A cost above
   `bcrypt.max_cost` returns an error.
 - `bcrypt.compare_hash_and_password(password, hashed_password) !` returns
-  successfully only when the password matches the hash.
+  successfully only when the password matches the hash. To protect against
+  crafted hash strings that request unbounded work, verification rejects costs
+  above `bcrypt.max_verify_cost` (16).
 - `bcrypt.generate_salt() string` returns 16 raw random bytes as a string.
 
 ```v

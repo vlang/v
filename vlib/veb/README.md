@@ -529,8 +529,9 @@ not limit the body.
 The limit applies to both plain HTTP and HTTPS. Chunked bodies count the combined payload of
 all chunks. Invalid or overflowing `Content-Length` values and malformed chunk sizes are rejected
 with `400` before allocating their declared body; TLS reads also reject truncated bodies.
-Conflicting lengths and requests containing both `Transfer-Encoding` and `Content-Length`
-are rejected with `400`.
+Conflicting lengths, requests containing both `Transfer-Encoding` and `Content-Length`, and
+unsupported `Transfer-Encoding` values (anything other than a single `chunked` coding) are
+rejected with `400`.
 
 To give some routes a lower limit, register `veb.body_limit` on them with `route_use`. It
 answers a larger body with `413` without closing the connection. It runs after veb has read
@@ -1529,7 +1530,8 @@ pub fn (app &Admin) path(mut ctx Context) veb.Result {
 When we registered the controller with
 `app.register_controller[Admin, Context]('/admin', mut admin_app)!`
 we told veb that the namespace of that controller is `'/admin'` so in this example we would
-see the text "Admin" if we navigate to the url `'/admin/path'`.
+see the text "Admin" if we navigate to the url `'/admin/path'`. The prefix is matched at a path
+boundary, so `/admin` and `/admin/...` reach the controller while `/administrator` does not.
 
 veb doesn't support duplicate routes, so if we add the following
 route to the example the code will produce an error.

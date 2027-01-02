@@ -1,6 +1,8 @@
 module imp
 
+import crypto.rand
 import os
+import crypto
 
 // CheckOpts configures a check.
 @[params]
@@ -80,18 +82,57 @@ fn c_compiler() []string {
 	return ['cc']
 }
 
+// valid_c_header reports whether `header` is a safe C header name. Only
+// characters that cannot break out of a `#include <...>` directive are allowed.
+fn valid_c_header(header string) bool {
+	if header.len == 0 || header.len > 512 {
+		return false
+	}
+	for c in header {
+		if !((c >= `A` && c <= `Z`) || (c >= `a` && c <= `z`) || (c >= `0` && c <= `9`)
+			|| c == `_` || c == `.` || c == `/` || c == `-`) {
+			return false
+		}
+	}
+	return true
+}
+
+// private_check_dir creates a fresh, owner-only temporary directory for a link
+// check. The random suffix and atomic mkdir prevent predictable-name attacks.
+fn private_check_dir() !string {
+	base := os.vtmp_dir()
+	for _ in 0 .. 8 {
+		dir := os.join_path(base, 'imp_check_${os.getpid()}_${crypto.rand.bytes(16)!.hex()}')
+		os.mkdir(dir, mode: 0o700) or {
+			continue
+		}
+		return dir
+	}
+	return error('imp: could not create a private check directory')
+}
+
 // header_links builds a program that includes the header, leaving the search
 // for both the header and the libraries to the compiler.
 fn header_links(cc []string, header string, flags []string) bool {
-	base := os.join_path(os.vtmp_dir(), 'imp_check_${os.getpid()}')
-	source, output := base + '.c', base + '.out'
-	defer {
-		os.rm(source) or {}
-		os.rm(output) or {}
-	}
-	os.write_file(source, '#include <${header}>\nint main(void) { return 0; }\n') or {
+	if !valid_c_header(header) {
 		return false
 	}
+	dir := private_check_dir() or { return false }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	source := os.join_path(dir, 'check.c')
+	output := os.join_path(dir, 'check.out')
+	mut f := os.open_file_opts(source, os.OpenOptions{ mode: 'wx', no_follow: true }) or {
+		return false
+	}
+	defer {
+		f.close()
+	}
+	f.write_string('#include <${header}>\nint main(void) { return 0; }\n') or {
+		return false
+	}
+	f.close()
 	mut argv := cc.clone()
 	argv << [source, '-o', output]
 	argv << flags // after the source, as linkers resolve libraries in order

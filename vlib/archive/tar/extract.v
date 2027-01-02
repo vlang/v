@@ -75,11 +75,27 @@ pub fn extract_tar_file(tar_path string, dest string, options ExtractOptions) ![
 	return e.extracted
 }
 
+// extraction_decompress_limit derives a bound on decompressed tar bytes from
+// the extractor's own limits: file contents plus tar headers and padding.
+fn extraction_decompress_limit(options ExtractOptions) int {
+	max := u64(max_int)
+	entry_budget := if u64(options.max_entries) > max / 1024 {
+		max
+	} else {
+		u64(options.max_entries) * 1024
+	}
+	content_budget := options.max_total_size
+	if content_budget >= max - 4096 || entry_budget > max - 4096 - content_budget {
+		return max_int
+	}
+	return int(content_budget + entry_budget + 4096)
+}
+
 // extract_tar_gz_file extracts `tar_gz_path` below `dest` and returns the
 // written files. See Extractor for the safety rules.
 pub fn extract_tar_gz_file(tar_gz_path string, dest string, options ExtractOptions) ![]string {
 	mut e := new_extractor(dest, options)
-	read_tar_gz_file(tar_gz_path, e) or {
+	read_tar_gz_file_streaming_bounded(tar_gz_path, e, extraction_decompress_limit(options)) or {
 		e.fail(err.msg())
 	}
 	e.finish()!
@@ -101,7 +117,7 @@ pub fn extract_tar_bytes(data []u8, dest string, options ExtractOptions) ![]stri
 // returns the written files. See Extractor for the safety rules.
 pub fn extract_tar_gz_bytes(data []u8, dest string, options ExtractOptions) ![]string {
 	mut e := new_extractor(dest, options)
-	read_tar_gz_bytes(data, e) or {
+	read_tar_gz_bytes_streaming_bounded(data, e, extraction_decompress_limit(options)) or {
 		e.fail(err.msg())
 	}
 	e.finish()!

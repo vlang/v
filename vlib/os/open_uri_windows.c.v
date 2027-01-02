@@ -4,6 +4,19 @@ import dl
 
 type ShellExecuteWin = fn (voidptr, &u16, &u16, &u16, &u16, int)
 
+// win_system_dll_path resolves a system DLL to an absolute path under
+// GetSystemDirectoryW so that loading it cannot pick up a DLL planted in the
+// application or current working directory.
+fn win_system_dll_path(name string) !string {
+	mut buf := [max_path_buffer_size]u16{}
+	sys_len := C.GetSystemDirectoryW(&buf[0], max_path_buffer_size)
+	if sys_len == 0 || sys_len >= u32(max_path_buffer_size) {
+		return error('os.open_uri: cannot determine the Windows system directory')
+	}
+	sys_dir := unsafe { string_from_wide2(&buf[0], int(sys_len)) }
+	return join_path(sys_dir, name)
+}
+
 // open_uri opens a given uri.
 pub fn open_uri(uri string) ! {
 	mut vopen_uri_cmd := getenv('VOPEN_URI_CMD')
@@ -14,7 +27,9 @@ pub fn open_uri(uri string) ! {
 		}
 		return
 	}
-	handle := dl.open_opt('shell32', dl.rtld_now)!
+	// Load shell32 by absolute system path to avoid DLL preloading from the
+	// executable or working directory.
+	handle := dl.open_opt(win_system_dll_path('shell32.dll')!, dl.rtld_now)!
 	// https://docs.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shellexecutew
 	func := ShellExecuteWin(dl.sym_opt(handle, 'ShellExecuteW')!)
 	// ShellExecuteW starts the handler program through CreateProcessW.

@@ -15,6 +15,14 @@ fn cgen_attribute_test_gen() &FlatGen {
 	return &g
 }
 
+fn test_cgen_decl_attr_arg_rejects_invalid_c_abi_name() {
+	assert cgen_decl_attr_arg(["c: 'real_symbol'"], 'c') or { '' } == 'real_symbol'
+	assert cgen_decl_attr_arg(["c: 'victim) { puts(1); } /*'"], 'c') == none
+	assert cgen_decl_attr_arg(["c: 'foo\nbar'"], 'c') == none
+	assert cgen_decl_attr_arg(["c: '9bad'"], 'c') == none
+	assert cgen_decl_attr_arg(["callconv: 'stdcall'"], 'callconv') or { '' } == 'stdcall'
+}
+
 fn test_noinline_attribute_is_preserved_for_generic_specialization() {
 	mut g := cgen_attribute_test_gen()
 	g.ccompiler = 'clang'

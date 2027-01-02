@@ -48,6 +48,9 @@ pub fn sql_predicate(field string, op OperationKind, value Primitive) SqlExpr {
 	}
 }
 
+// sql_raw returns a raw SQL expression that is emitted verbatim, without
+// identifier quoting or parameter binding. Only pass trusted, developer-authored
+// SQL text; never interpolate untrusted request data into it.
 pub fn sql_raw(text string) SqlExpr {
 	return SqlExpr{
 		kind: .raw

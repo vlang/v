@@ -1193,10 +1193,11 @@ fn test_tc22_too_big_value_oid() ! {
 		0x85, 0x03, 0x02, 0x02, 0x03]
 
 	_, _ := ObjectIdentifier.decode(data) or {
-		assert err == error('ObjectIdentifier: failed to validate')
+		// An oversized base-128 arc must be rejected rather than wrapping.
+		assert err == error('base 128 integer too large')
 		return
 	}
-	assert false, 'an oversized arc that wraps to a negative value must be rejected'
+	assert false, 'oversized OID arc should have been rejected'
 }
 
 // Taken from https://letsencrypt.org/id/docs/a-warm-welcome-to-asn1-and-der/

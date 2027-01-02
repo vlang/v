@@ -1532,21 +1532,24 @@ fn x11_keyrelease_repeat(keycode int) {
 
 // === Window property helpers ===
 
-fn x11_get_window_property(window Window, property Atom, req_type Atom, value &&u8) uint {
+// x11_get_window_property returns the property's item count and its size in bytes.
+fn x11_get_window_property(window Window, property Atom, req_type Atom, value &&u8) (uint, u64) {
 	mut actual_type := Atom(0)
 	mut actual_format := 0
 	mut item_count := XlibULong(0)
 	mut bytes_after := XlibULong(0)
 	C.XGetWindowProperty(g_sapp_state.x11.display, window, property, 0, 0x7fffffff, x_false,
 		req_type, &actual_type, &actual_format, &item_count, &bytes_after, value)
-	return uint(item_count)
+	byte_count := u64(item_count) * (u64(actual_format) / 8)
+	return uint(item_count), byte_count
 }
 
 fn x11_get_window_state() int {
 	mut result := withdrawn_state
 	mut state := &u8(unsafe { nil })
-	if x11_get_window_property(g_sapp_state.x11.window, g_sapp_state.x11.wm_state,
-		g_sapp_state.x11.wm_state, &&u8(&state)) >= 2 {
+	count, _ := x11_get_window_property(g_sapp_state.x11.window, g_sapp_state.x11.wm_state,
+		g_sapp_state.x11.wm_state, &&u8(&state))
+	if count >= 2 {
 		unsafe {
 			result = int(*(&u32(state)))
 		}
@@ -1559,7 +1562,9 @@ fn x11_get_window_state() int {
 
 // === Dropped files ===
 
-fn x11_parse_dropped_files_list(src &char) bool {
+// x11_parse_dropped_files_list parses up to src_len bytes of an X11 selection
+// property, which XGetWindowProperty does not guarantee to be NUL-terminated.
+fn x11_parse_dropped_files_list(src &char, src_len u64) bool {
 	if src == unsafe { nil } || g_sapp_state.drop.buffer == unsafe { nil } {
 		return false
 	}
@@ -1569,15 +1574,17 @@ fn x11_parse_dropped_files_list(src &char) bool {
 
 	mut err := false
 	mut src_count := 0
+	mut remaining := src_len
 	mut dst_ptr := g_sapp_state.drop.buffer
 	dst_end_ptr := unsafe { g_sapp_state.drop.buffer + (g_sapp_state.drop.max_path_length - 1) }
 	mut p := unsafe { src }
-	for {
+	for remaining > 0 {
 		src_chr := u8(unsafe { *p })
 		if src_chr == 0 {
 			break
 		}
 		unsafe { p++ }
+		remaining--
 		src_count++
 		mut dst_chr := u8(0)
 		// Check leading 'file://'
@@ -1607,12 +1614,13 @@ fn x11_parse_dropped_files_list(src &char) bool {
 			}
 		} else if src_chr == `%` {
 			unsafe {
-				if *p != 0 && *(p + 1) != 0 {
+				if remaining >= 2 && *p != 0 && *(p + 1) != 0 {
 					mut digits := [3]u8{}
 					digits[0] = u8(*p)
 					digits[1] = u8(*(p + 1))
 					digits[2] = 0
-					p = &char(uint(p) + 2)
+					p += 2
+					remaining -= 2
 					dst_chr = u8(C.strtol(&char(&digits[0]), nil, 16))
 				}
 			}
@@ -1620,7 +1628,7 @@ fn x11_parse_dropped_files_list(src &char) bool {
 			dst_chr = src_chr
 		}
 		if dst_chr != 0 {
-			if uint(dst_ptr) < uint(dst_end_ptr) {
+			if u64(dst_ptr) < u64(dst_end_ptr) {
 				unsafe {
 					*dst_ptr = char(dst_chr)
 					dst_ptr++
@@ -1804,10 +1812,10 @@ fn x11_on_selectionnotify(event &C.XEvent) {
 	unsafe {
 		if event.xselection.property == g_sapp_state.x11.xdnd.xdnd_selection {
 			mut data := &u8(nil)
-			result := x11_get_window_property(event.xselection.requestor,
+			result, byte_count := x11_get_window_property(event.xselection.requestor,
 				event.xselection.property, event.xselection.target, &&u8(&data))
 			if g_sapp_state.drop.enabled && result > 0 {
-				if x11_parse_dropped_files_list(&char(data)) {
+				if x11_parse_dropped_files_list(&char(data), byte_count) {
 					g_sapp_state.mouse.dx = 0.0
 					g_sapp_state.mouse.dy = 0.0
 					if g_sapp_state.init_called && !g_sapp_state.cleanup_called {
@@ -1886,7 +1894,7 @@ fn x11_on_clientmessage(event &C.XEvent) {
 			mut count := uint(0)
 			mut formats := &Atom(nil)
 			if is_list {
-				count = x11_get_window_property(g_sapp_state.x11.xdnd.source,
+				count, _ = x11_get_window_property(g_sapp_state.x11.xdnd.source,
 					g_sapp_state.x11.xdnd.xdnd_type_list, xa_atom, &&u8(&formats))
 			} else {
 				count = 3

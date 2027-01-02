@@ -258,7 +258,8 @@ fn session_ids_worker(n int) []string {
 	)
 	mut ids := []string{}
 	for _ in 0 .. n {
-		ids << server.create_http_session().id
+		session := server.create_http_session() or { panic(err) }
+		ids << session.id
 	}
 	return ids
 }
@@ -3508,4 +3509,74 @@ fn test_empty_stateless_result_remains_a_json_object() {
 		assert fields['resultType']!.str() == 'complete'
 		assert '_meta' in fields
 	}
+}
+
+fn cap_test_initialize_request() http.Request {
+	return http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   Request{
+			id:     encode_id(1)
+			method: 'initialize'
+			params: encode_initialize_params(InitializeParams{
+				protocol_version: protocol_version
+				capabilities:     '{}'
+				client_info:      Implementation{
+					name:    'cap-test'
+					version: '0.0.1'
+				}
+			})
+		}.encode()
+		header: http.new_header(http.HeaderConfig{
+			key:   .content_type
+			value: 'application/json'
+		}, http.HeaderConfig{
+			key:   .accept
+			value: 'application/json, text/event-stream'
+		})
+	}
+}
+
+fn test_http_initialize_caps_unbounded_sessions() {
+	mut server := new_server(ServerConfig{
+		name:           'session-cap-server'
+		version:        '0.0.1'
+		max_sessions:   2
+		session_ttl_ms: 0
+	})
+	first := server.handle_http_request(cap_test_initialize_request())
+	assert first.status_code == 200
+	second := server.handle_http_request(cap_test_initialize_request())
+	assert second.status_code == 200
+	third := server.handle_http_request(cap_test_initialize_request())
+	assert third.status_code == 503
+	assert third.body.contains('Too many active MCP sessions'), third.body
+
+	// An explicit DELETE frees a slot again.
+	session_id := first.header.get_custom(mcp_session_id_header) or {
+		assert false, 'missing session id'
+		return
+	}
+	mut delete_req := http.Request{
+		method: .delete
+		url:    '/mcp'
+		header: http.new_header()
+	}
+	delete_req.header.set_custom(mcp_session_id_header, session_id)!
+	assert server.handle_http_request(delete_req).status_code == 200
+	assert server.handle_http_request(cap_test_initialize_request()).status_code == 200
+}
+
+fn test_idle_sessions_are_reaped_when_the_cap_is_reached() {
+	mut server := new_server(ServerConfig{
+		name:           'session-ttl-server'
+		version:        '0.0.1'
+		max_sessions:   1
+		session_ttl_ms: 1
+	})
+	assert server.handle_http_request(cap_test_initialize_request()).status_code == 200
+	time.sleep(5 * time.millisecond)
+	// The expired session is reaped before the cap is checked.
+	response := server.handle_http_request(cap_test_initialize_request())
+	assert response.status_code == 200
 }

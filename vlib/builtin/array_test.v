@@ -1,3 +1,5 @@
+import os
+
 fn test_pointer() {
 	mut arr := []&int{}
 	a := 1
@@ -2404,4 +2406,35 @@ fn test_try_insert_within_capacity() {
 	a << 5
 	assert a.try_insert(0, v4)
 	assert a == [4, 1, 2, 3, 5]
+}
+
+const delete_many_negative_size_source = '
+fn main() {
+	mut a := [1, 2, 3, 4]
+	a.delete_many(0, -1)
+	println("not reached")
+}
+'
+
+// A negative size must be rejected by the bounds guard before any length or
+// memset arithmetic is performed; otherwise new_len grows past the allocation
+// and u64(size) turns into a huge memset length.
+fn test_delete_many_negative_size_panics() ! {
+	dir := os.join_path(os.vtmp_dir(), 'v_delete_many_negative_size_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	src := os.join_path(dir, 'main.v')
+	os.write_file(src, delete_many_negative_size_source)!
+	mut bin := os.join_path(dir, 'main')
+	$if windows {
+		bin += '.exe'
+	}
+	compiled := os.exec([@VEXE, '-o', bin, src])
+	assert compiled.exit_code == 0, compiled.output
+	res := os.exec([bin])
+	assert res.exit_code == 1, res.output
+	assert res.output.contains('array.delete_many: negative size:-1'), res.output
+	assert !res.output.contains('not reached'), res.output
 }

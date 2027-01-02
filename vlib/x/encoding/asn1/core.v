@@ -261,9 +261,8 @@ fn Tag.read_tagnum_with_rule(bytes []u8, loc int, rule EncodingRule) !(int, int)
 		return error('Tag number: invalid pos')
 	}
 	mut pos := loc
-	mut ret := 0
+	mut ret := u64(0)
 	for s := 0; pos < bytes.len; s++ {
-		ret <<= 7
 		b := bytes[pos]
 
 		if s == 0 && b == 0x80 {
@@ -272,18 +271,21 @@ fn Tag.read_tagnum_with_rule(bytes []u8, loc int, rule EncodingRule) !(int, int)
 				return error('Tag number: integer is not minimally encoded')
 			}
 		}
-		ret |= b & 0x7f
+		// Check the accumulated value after each shift so long inputs can
+		// neither overflow nor exceed max_tag_number.
+		ret = (ret << 7) | u64(b & 0x7f)
+		if ret > u64(max_tag_number) {
+			return error('Tag number: base 128 integer too large')
+		}
+		// `max_tag_length` includes the leading tag byte, so at most
+		// `max_tag_length - 1` continuation octets are permitted.
+		if s >= max_tag_length - 1 {
+			return error('Tag: tag bytes is too long')
+		}
 		pos += 1
 
 		if b & 0x80 == 0 {
-			if ret > max_tag_number {
-				return error('Tag number: base 128 integer too large')
-			}
-			if ret < 0 {
-				return error('Negative tag number')
-			}
-
-			return ret, pos
+			return int(ret), pos
 		}
 	}
 	return error('Tag: truncated base 128 integer')

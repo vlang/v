@@ -31,6 +31,20 @@ pub fn (format TextureFormat) bytes_per_texel() int {
 	}
 }
 
+// checked_texture_size computes the pixel data size of a texture in u64 and
+// rejects dimensions or products that cannot be represented as an int.
+pub fn checked_texture_size(width int, height int, format TextureFormat) !int {
+	if width <= 0 || height <= 0 {
+		return error('compute: texture dimensions must be positive, got ${width}x${height}')
+	}
+	bpt := u64(format.bytes_per_texel())
+	// Divide before multiplying so even u64 cannot overflow for huge dimensions.
+	if u64(width) > (u64(max_int) / bpt) / u64(height) {
+		return error('compute: texture size exceeds limit ${max_int} bytes')
+	}
+	return int(u64(width) * u64(height) * bpt)
+}
+
 // SamplerFilter selects nearest or linear sampling.
 pub enum SamplerFilter {
 	nearest
@@ -159,9 +173,7 @@ pub fn (d Device) command_buffer() CommandBuffer {
 
 // texture allocates a 2D texture.
 pub fn (mut d Device) texture(width int, height int, format TextureFormat) !Texture {
-	if width <= 0 || height <= 0 {
-		return error('compute: texture dimensions must be positive, got ${width}x${height}')
-	}
+	_ := checked_texture_size(width, height, format)!
 	id := d.backend.create_texture(width, height, format)!
 	return Texture{
 		width:   width
@@ -281,16 +293,18 @@ mut:
 	destroyed bool
 }
 
-// size returns the texture's pixel data size in bytes.
+// size returns the texture's pixel data size in bytes, or 0 if its dimensions
+// overflow. Use checked_texture_size for a checked result.
 pub fn (t Texture) size() int {
-	return t.width * t.height * t.format.bytes_per_texel()
+	return checked_texture_size(t.width, t.height, t.format) or { 0 }
 }
 
 // upload copies one image of pixel data into the texture.
 pub fn (mut t Texture) upload(data []u8) ! {
 	t.check_live()!
-	if data.len != t.size() {
-		return error('compute: texture upload has ${data.len} bytes, expected ${t.size()}')
+	expected := checked_texture_size(t.width, t.height, t.format)!
+	if data.len != expected {
+		return error('compute: texture upload has ${data.len} bytes, expected ${expected}')
 	}
 	t.backend.write_texture(t.id, data)!
 }

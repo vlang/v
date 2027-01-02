@@ -983,13 +983,20 @@ fn quick_sum(buffer []u8, size int) u64 {
 	return vtoken.quick_sum(unsafe { &u8(buffer.data) }, size)
 }
 
+// max_watched_file_size bounds how much of a watched input the diagnostics
+// server will allocate and hash, keeping `info.size` safely within an int.
+const max_watched_file_size = u64(64 * 1024 * 1024)
+
 // read_whole reads the file `path` into `buffer`, which it makes larger than
 // the file when needed, and returns its size.
 fn read_whole(path string, mut buffer []u8) ?int {
 	info := os.stat(path) or { return none }
+	if info.size > max_watched_file_size {
+		return none
+	}
 	want := int(info.size)
 	if buffer.len <= want {
-		buffer = []u8{len: want * 2 + 4096}
+		buffer = []u8{len: want + 4096}
 	}
 	size := read_into(path, mut buffer)?
 	if size != want {

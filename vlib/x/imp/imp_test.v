@@ -1391,6 +1391,30 @@ fn test_check_system_c_links() {
 	assert !check_system_c_links(['stdio.h'], flags: ['-limp_no_such_lib'])
 }
 
+// test_check_system_c_links_rejects_invalid_headers checks that header names
+// cannot break out of the generated #include directive.
+fn test_check_system_c_links_rejects_invalid_headers() {
+	old := os.getenv_opt('CC')
+	defer {
+		restore_env('CC', old)
+	}
+	$if windows {
+		os.setenv('CC', 'cmd /c exit 0', true)
+	} $else {
+		os.setenv('CC', 'sh -c true', true)
+	}
+	for bad in [
+		'',
+		'stdio.h>\nint main(void){return 0;}\n/*',
+		'stdio.h";system("true");/*',
+		'stdio.h\n#include <evil.h>',
+		'stdio.h\\evil.h',
+		'stdlib.h\0',
+	] {
+		assert !check_system_c_links([bad]), 'invalid C header must be rejected: ${bad}'
+	}
+}
+
 // test_check_v_modules covers vmodules, vlib, dotted names and ./modules.
 fn test_check_v_modules() {
 	dir := sandbox('vmodules')

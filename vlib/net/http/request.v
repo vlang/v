@@ -317,8 +317,47 @@ fn is_request_cookie_name_writable(name string) bool {
 	return is_cookie_name_valid(name) && !name.contains_any(';=')
 }
 
+// cross_origin_redirect_safe_headers lists the fields that may be forwarded
+// when a redirect leaves the original origin (or downgrades HTTPS to HTTP).
+// Everything else is dropped: Authorization, Proxy-Authorization, Cookie,
+// caller-defined credential headers such as X-Api-Key, as well as Host,
+// Origin, Referer and hop-by-hop fields. Cookies held in Request.cookies are
+// cleared separately on a local copy of the request for the redirected leg.
+const cross_origin_redirect_safe_headers = [
+	'accept',
+	'accept-charset',
+	'accept-encoding',
+	'accept-language',
+	'cache-control',
+	'content-encoding',
+	'content-language',
+	'content-length',
+	'content-type',
+	'max-forwards',
+	'pragma',
+	'range',
+	'user-agent',
+]
+
+// strip_cross_origin_headers keeps only the hop-safe fields on a redirected
+// request, dropping credentials and origin-identifying headers so they cannot
+// leak to another origin.
+fn strip_cross_origin_headers(header Header) Header {
+	mut next := Header{}
+	for i := 0; i < header.cur_pos; i++ {
+		kv := header.data[i]
+		if kv.key.to_lower() in cross_origin_redirect_safe_headers {
+			next.append(kv.key, kv.value)
+		}
+	}
+	return next
+}
+
 // do will send the HTTP request and returns `http.Response` as soon as the response is received
-// It returns a `HeaderValueError` if `user_agent` contains CR, LF or NUL
+// It returns a `HeaderValueError` if `user_agent` contains CR, LF or NUL.
+// When following a redirect to another origin (or from HTTPS down to HTTP),
+// credentials from both `Request.header` and `Request.cookies` are dropped and
+// are not restored on later hops; the caller's Request is left unchanged.
 pub fn (req &Request) do() !Response {
 	mut rurl := urllib.parse(req.url) or { return error('http.Request.do: invalid url ${req.url}') }
 	mut resp := Response{}
@@ -326,6 +365,10 @@ pub fn (req &Request) do() !Response {
 	mut data := req.data
 	mut header := req.header
 	mut nredirects := 0
+	// Credentials are stripped on a local request copy so the caller's Request
+	// is not mutated and can be reused for other origins.
+	mut redirect_req := Request{}
+	mut using_redirect_req := false
 	// user_agent is sent as a field value by every protocol version, and it
 	// is not stored in a Header, which keeps CR, LF and NUL out of its values.
 	check_header_value('User-Agent', req.user_agent)!
@@ -333,7 +376,8 @@ pub fn (req &Request) do() !Response {
 		if nredirects == max_redirects {
 			return error('http.request.do: maximum number of redirects reached (${max_redirects})')
 		}
-		qresp := req.method_and_url_to_response(method, rurl, data, header) or {
+		cur_req := if using_redirect_req { &redirect_req } else { req }
+		qresp := cur_req.method_and_url_to_response(method, rurl, data, header) or {
 			if err is ProgressCallbackError { return err.cause }
 			return err
 		}
@@ -366,8 +410,15 @@ pub fn (req &Request) do() !Response {
 		if req.on_redirect != nil {
 			req.on_redirect(req, nredirects, redirect_url)!
 		}
-		if !same_origin(rurl, qrurl) {
-			header.delete(.authorization)
+		unsafe_redirect := !same_origin(rurl, qrurl)
+			|| (rurl.scheme.to_lower() == 'https' && qrurl.scheme.to_lower() != 'https')
+		if unsafe_redirect {
+			header = strip_cross_origin_headers(header)
+			if !using_redirect_req {
+				redirect_req = *req
+				redirect_req.cookies = map[string]string{}
+				using_redirect_req = true
+			}
 		}
 		method, data, header = redirected_request_parts(method, status, data, header)
 		rurl = qrurl
@@ -948,17 +999,8 @@ fn (req &Request) receive_all_data_from_cb_in_builder(mut content strings.Builde
 						low := line.to_lower()
 						if low.starts_with('content-length:') {
 							raw_cl := line.all_after(':').trim_space()
-							mut valid_cl := raw_cl.len > 0
-							for ch in raw_cl {
-								if !ch.is_digit() {
-									valid_cl = false
-									break
-								}
-							}
-							if valid_cl {
-								expected_size = raw_cl.u64()
-								has_content_length = true
-							}
+							expected_size = parse_response_content_length(raw_cl)!
+							has_content_length = true
 						} else if low.starts_with('transfer-encoding:')
 							&& has_header_token(line.all_after(':').trim_space(), 'chunked') {
 							is_chunked_transfer = true
@@ -1209,7 +1251,15 @@ fn parse_request_body_with_limit(mut reader io.BufferedReader, mut request Reque
 		mut body := []u8{len: body_size}
 		mut count := 0
 		for count < body.len {
-			count += reader.read(mut body[count..]) or { break }
+			// A short read, read error or zero-progress read means the peer did
+			// not send the declared Content-Length. Delivering the NUL-padded
+			// remainder as a complete body would let a handler trust truncated
+			// data, so reject the framing and let the server close the conn.
+			n := reader.read(mut body[count..]) or { return RequestFramingError{} }
+			if n <= 0 {
+				return RequestFramingError{}
+			}
+			count += n
 		}
 		request.data = body.bytestr()
 	}
@@ -1371,6 +1421,29 @@ fn parse_request_head_with_deadline(mut reader io.BufferedReader, mut conn Reque
 	}
 	conn.set_read_deadline(time.Time{})
 	return request
+}
+
+// parse_response_content_length parses a response Content-Length field as a
+// decimal u64, rejecting empty values, non-digits and values that overflow u64.
+// string.u64() saturates on overflow (or returns 0), which would misframe the
+// response and leave its real body unread on a pooled keep-alive connection
+// (HTTP response desynchronization).
+fn parse_response_content_length(value string) !u64 {
+	if value.len == 0 {
+		return error('http.request: invalid Content-Length: empty value')
+	}
+	mut size := u64(0)
+	for ch in value {
+		if ch < `0` || ch > `9` {
+			return error('http.request: invalid Content-Length: ${value}')
+		}
+		digit := u64(ch - `0`)
+		if size > (max_u64 - digit) / 10 {
+			return error('http.request: overflowing Content-Length: ${value}')
+		}
+		size = size * 10 + digit
+	}
+	return size
 }
 
 // parse_request_content_length rejects signs, invalid characters, and integer overflow.

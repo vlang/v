@@ -2,6 +2,15 @@ module tar
 
 import strconv
 
+// max_long_name_size bounds the GNU long-name (`L`) entry payload. Ustar paths
+// are at most 255 bytes; 4096 bytes leaves room for long absolute paths.
+pub const max_long_name_size = 4096
+
+// max_entry_size bounds the size field of a single tar header. It keeps the
+// remaining-size counter and callback `pending` values safe on 32-bit targets,
+// where a 12-digit octal field would otherwise truncate into a negative `int`.
+pub const max_entry_size = 1 << 30
+
 // Untar uses a reader to parse the contents of a unix tar file.
 // Reuses a fixed array of 512 bytes to parse each TAR block.
 @[heap]
@@ -123,8 +132,15 @@ pub fn (mut u Untar) read_single_block(block []u8) !ReadResult {
 
 fn (mut u Untar) read_header() ! {
 	u.read.long_path = unsafe { nil }
-	u.size = u.entry_size()!
+	entry_size := u.entry_size()!
+	if entry_size > max_entry_size {
+		return error('tar: entry size ${entry_size} exceeds the limit ${max_entry_size}')
+	}
+	u.size = entry_size
 	if override_size := u.pax_size {
+		if override_size > max_entry_size {
+			return error('tar: entry size ${override_size} exceeds the limit ${max_entry_size}')
+		}
 		u.size = override_size
 		u.pax_size = none
 	}
@@ -170,6 +186,9 @@ fn (mut u Untar) read_header() ! {
 			u.read.special = .long_name
 			u.reader.other_block(mut u.read, 'size:${u.size}')
 			if u.size > 0 {
+				if u.size > max_long_name_size {
+					return error('tar: GNU long name size ${u.size} exceeds the limit ${max_long_name_size}')
+				}
 				u.state = .long_path
 				if u.size > max_int { return error('tar: long name too large') }
 				u.long_path = new_long_path(int(u.size))

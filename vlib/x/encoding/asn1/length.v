@@ -150,13 +150,13 @@ fn Length.decode_with_rule(src []u8, loc int, rule EncodingRule) !(Length, int) 
 	mut pos := loc
 	mut b := src[pos]
 	pos += 1
-	mut length := 0
+	mut length := u64(0)
 	// check for the most bit is set or not
 	if b & 0x80 == 0 {
 		// for lengths between 0 and 127, the one-octet short form can be used.
 		// The bit 7 of the length octet is set to 0, and the length is encoded
 		// as an unsigned binary value in the octet's rightmost seven bits.
-		length = b & 0x7f
+		length = u64(b & 0x7f)
 	} else {
 		if pos > src.len {
 			return error('truncated tag or length')
@@ -181,13 +181,12 @@ fn Length.decode_with_rule(src []u8, loc int, rule EncodingRule) !(Length, int) 
 			b = src[pos]
 			pos += 1
 
-			// currently, we're only support limited length.
-			// The length is in int range
-			if length > max_definite_length_value {
+			// Accumulate in u64 and reject values outside the int range after
+			// each step, before narrowing to Length.
+			length = (length << 8) | u64(b)
+			if length > u64(max_definite_length_value) {
 				return error('Length: length exceed limit value')
 			}
-			length <<= 8
-			length |= b
 			if length == 0 {
 				// TODO: leading zeros is allowed in Long form of BER encoding, but
 				// not allowed in DER encoding
@@ -197,11 +196,11 @@ fn Length.decode_with_rule(src []u8, loc int, rule EncodingRule) !(Length, int) 
 			}
 		}
 		// do not allow values < 0x80 to be encoded in long form
-		if length < 0x80 {
+		if length < u64(0x80) {
 			// TODO: allow in BER
 			return error('Length: dont needed in long form')
 		}
 	}
-	ret := Length.new(length)!
+	ret := Length.new(int(length))!
 	return ret, pos
 }

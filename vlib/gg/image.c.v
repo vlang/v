@@ -94,6 +94,31 @@ pub fn (mut ctx Context) create_image(file string, cfg ImageConfig) !Image {
 	return img
 }
 
+// mipmap_buffer_size returns the byte size of all generated mip levels,
+// rejecting sums that could overflow or exceed what malloc(int) can allocate.
+fn mipmap_buffer_size(width int, height int, max_mipmaps int) !int {
+	mut size := u64(0)
+	mipmaps := if max_mipmaps < gfx.sg_max_mipmaps && max_mipmaps > 0 {
+		max_mipmaps
+	} else {
+		gfx.sg_max_mipmaps
+	}
+	for i in 1 .. mipmaps {
+		w := width >> i
+		h := height >> i
+		if w < 1 || h < 1 {
+			break
+		}
+		// 4 = img.nr_channels (RGBA); u64 prevents wrapping on 32-bit int.
+		level_size := u64(w) * u64(h) * 4
+		if level_size > u64(max_i32) - size {
+			return error('mipmap buffer size overflow')
+		}
+		size += level_size
+	}
+	return int(size)
+}
+
 // adapted from https://github.com/floooh/sokol/issues/102#issuecomment-2926566603
 // sokol_mipmap generates box-filtered mipmap levels 1..N for the base image
 // already stored in `simg_desc.data.subimage[0][0]`, and sets
@@ -104,8 +129,11 @@ pub fn (mut ctx Context) create_image(file string, cfg ImageConfig) !Image {
 // the pixel data synchronously during `gfx.make_image()` on every backend,
 // so the buffer is no longer needed afterwards.
 fn sokol_mipmap(mut simg_desc gfx.ImageDesc, max_mipmaps int) voidptr {
+	size := mipmap_buffer_size(simg_desc.width, simg_desc.height, max_mipmaps) or {
+		simg_desc.num_mipmaps = 1
+		return unsafe { nil }
+	}
 	mut levels := 0
-	mut size := 0
 	width := simg_desc.width
 	height := simg_desc.height
 	mipmaps := if max_mipmaps < gfx.sg_max_mipmaps && max_mipmaps > 0 {
@@ -119,7 +147,6 @@ fn sokol_mipmap(mut simg_desc gfx.ImageDesc, max_mipmaps int) voidptr {
 		if w < 1 || h < 1 {
 			break
 		}
-		size += w * h * 4 // 4 = img.nr_channels
 		levels++
 	}
 	total := levels + 1 // base level + generated levels
@@ -158,10 +185,11 @@ fn sokol_mipmap(mut simg_desc gfx.ImageDesc, max_mipmaps int) voidptr {
 		}
 		src_width = target_width
 		src_height = target_height
+		level_bytes := int(u64(target_width) * u64(target_height) * 4)
 		simg_desc.data.subimage[0][level].ptr = target
-		simg_desc.data.subimage[0][level].size = uint(target_width * target_height * 4)
+		simg_desc.data.subimage[0][level].size = uint(level_bytes)
 		unsafe {
-			target += target_width * target_height * 4
+			target += level_bytes
 		}
 	}
 	return base

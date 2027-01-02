@@ -2,6 +2,13 @@ module find
 
 import os
 
+// Bounds keep a hostile .gitignore from exhausting CPU, memory, or stack.
+const max_ignore_file_bytes = 256 * 1024
+const max_ignore_rule_count = 4096
+const max_ignore_pattern_bytes = 512
+const max_glob_depth = 64
+const max_glob_steps = 4096
+
 // IgnoreRule is one compiled `.gitignore`-style pattern.
 struct IgnoreRule {
 	pat      []rune
@@ -32,7 +39,13 @@ mut:
 // gitignore: such patterns match the full path relative to the search root.
 pub fn parse_ignore(data string) IgnoreRules {
 	mut res := IgnoreRules{}
+	if data.len > max_ignore_file_bytes {
+		return res
+	}
 	for raw_line in data.split('\n') {
+		if res.rules.len >= max_ignore_rule_count {
+			break
+		}
 		line := clean_ignore_line(raw_line)
 		if line == '' || line.starts_with('#') {
 			continue
@@ -59,7 +72,7 @@ pub fn parse_ignore(data string) IgnoreRules {
 			anchored = true
 		}
 		pat = pat.trim_left('/')
-		if pat == '' {
+		if pat == '' || pat.len > max_ignore_pattern_bytes {
 			continue
 		}
 		res.rules << IgnoreRule{
@@ -73,8 +86,16 @@ pub fn parse_ignore(data string) IgnoreRules {
 }
 
 // load_ignore_file reads an ignore file at `path` and parses its contents.
+// Files larger than max_ignore_file_bytes are rejected before being read.
 pub fn load_ignore_file(path string) !IgnoreRules {
+	size := os.file_size(path)
+	if size > max_ignore_file_bytes {
+		return error('find: ignore file exceeds ${max_ignore_file_bytes} bytes: ${path}')
+	}
 	data := os.read_file(path)!
+	if data.len > max_ignore_file_bytes {
+		return error('find: ignore file exceeds ${max_ignore_file_bytes} bytes: ${path}')
+	}
 	return parse_ignore(data)
 }
 
@@ -202,7 +223,23 @@ fn normalize_stars(pat []rune, anchored bool) []rune {
 	return out
 }
 
+struct GlobBudget {
+mut:
+	steps int
+}
+
 fn glob_match(pat []rune, txt []rune) bool {
+	mut budget := &GlobBudget{ steps: max_glob_steps }
+	return glob_match_depth(pat, txt, 0, mut budget)
+}
+
+// glob_match_depth bounds recursion depth and total `**/` branches so that a
+// hostile pattern cannot exhaust the stack or backtrack exponentially.
+fn glob_match_depth(pat []rune, txt []rune, depth int, mut budget &GlobBudget) bool {
+	if depth >= max_glob_depth || budget.steps <= 0 {
+		return false
+	}
+	budget.steps--
 	mut pi := 0
 	mut ti := 0
 	mut star_pi := -1
@@ -212,7 +249,7 @@ fn glob_match(pat []rune, txt []rune) bool {
 		if pi < pat.len {
 			// `**/` matches zero or more whole path segments.
 			if pi + 2 < pat.len && pat[pi] == `*` && pat[pi + 1] == `*` && pat[pi + 2] == `/` {
-				if glob_match(pat[pi + 3..], txt[ti..]) {
+				if glob_match_depth(pat[pi + 3..], txt[ti..], depth + 1, mut budget) {
 					return true
 				}
 				mut slash := -1
@@ -223,7 +260,7 @@ fn glob_match(pat []rune, txt []rune) bool {
 					}
 				}
 				if slash >= 0 {
-					return glob_match(pat[pi..], txt[slash + 1..])
+					return glob_match_depth(pat[pi..], txt[slash + 1..], depth + 1, mut budget)
 				}
 				return false
 			}

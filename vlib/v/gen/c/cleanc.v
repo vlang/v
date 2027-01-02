@@ -11783,7 +11783,7 @@ fn c_native_source_context_header_include(include_arg string, vroot string, sour
 }
 
 fn c_native_source_context_include(path string) string {
-	clean := os.real_path(path).replace('\\', '/').replace('"', '\\"')
+	clean := c_escape(os.real_path(path).replace('\\', '/'))
 	return '#include "${clean}"'
 }
 
@@ -14390,6 +14390,9 @@ fn cgen_decl_attr_arg(attrs []string, attr_name string) ?string {
 		}
 		value := raw_attr.all_after(':').trim_space().trim('\'"')
 		if value.len > 0 {
+			if attr_name == 'c' && !types.is_valid_c_identifier(value) {
+				continue
+			}
 			return value
 		}
 	}

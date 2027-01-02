@@ -51,6 +51,10 @@ pub mut:
 	// unsafe_ allows raw HTML from the source to be included in the output.
 	// When false (the default) raw HTML is replaced with an HTML comment.
 	unsafe_ bool
+	// allow_dangerous_urls permits arbitrary URL schemes in links and images.
+	// When false (the default), URLs with schemes other than http, https,
+	// mailto and ftp are replaced with an empty URL to prevent javascript: XSS.
+	allow_dangerous_urls bool
 	// hard_wraps converts every newline inside a paragraph to a <br> tag.
 	hard_wraps bool
 	// xhtml outputs XHTML-style self-closing tags (e.g. <br />).

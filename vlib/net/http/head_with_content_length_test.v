@@ -994,13 +994,175 @@ fn read_redirect_test_request(mut conn net.TcpConn) string {
 }
 
 fn authorization_values(request string) []string {
+	return header_values(request, 'authorization')
+}
+
+fn header_values(request string, name string) []string {
 	mut values := []string{}
 	for line in request.split('\r\n') {
-		if line.to_lower_ascii().starts_with('authorization:') {
-			values << line.all_after(':').trim_space()
+		colon := line.index(':') or { continue }
+		if header_key_eq(line[..colon], name) {
+			values << line[colon + 1..].trim_space()
 		}
 	}
 	return values
+}
+
+fn assert_cookie_pairs(request string, expected []string) {
+	mut got := []string{}
+	for value in header_values(request, 'cookie') {
+		got << value.split('; ')
+	}
+	assert got.len == expected.len
+	for pair in expected {
+		assert pair in got
+	}
+}
+
+fn test_cross_origin_redirect_strips_cookies_and_custom_credentials() ! {
+	mut first_listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	mut target_listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	first_port := first_listener.addr()!.port()!
+	target_port := target_listener.addr()!.port()!
+	first_requests := chan string{cap: 1}
+	target_requests := chan string{cap: 1}
+	first_thread := spawn serve_redirect_test_responses(mut first_listener, [RedirectTestReply{
+		status:   int(Status.found)
+		location: 'http://127.0.0.1:${target_port}/capture'
+		body:     ''
+	}], first_requests)
+	target_thread := spawn serve_redirect_test_responses(mut target_listener, [RedirectTestReply{}],
+		target_requests)
+	mut header := new_header(
+		key:   .authorization
+		value: 'Bearer secret'
+	)
+	header.add(.cookie, 'sid=header-secret')
+	header.add(.proxy_authorization, 'Basic proxy-secret')
+	header.add_custom('X-Api-Key', 'api-secret')!
+	header.add(.accept, 'application/json')
+	mut req := Request{
+		method: .post
+		url:    'http://127.0.0.1:${first_port}/start'
+		data:   'payload'
+		header: header
+	}
+	req.add_cookie(Cookie{
+		name:  'session'
+		value: 'map-secret'
+	})
+	response := req.do()!
+	first_request := <-first_requests
+	target_request := <-target_requests
+	first_thread.wait()
+	target_thread.wait()
+	assert response.status() == .ok
+	// The first origin received everything the caller configured.
+	assert authorization_values(first_request) == ['Bearer secret']
+	assert header_values(first_request, 'x-api-key') == ['api-secret']
+	assert header_values(first_request, 'proxy-authorization') == ['Basic proxy-secret']
+	assert_cookie_pairs(first_request, ['sid=header-secret', 'session=map-secret'])
+	assert header_values(first_request, 'accept') == ['application/json']
+	// The second origin must receive none of the credentials, from either
+	// req.header or req.cookies.
+	assert header_values(target_request, 'authorization').len == 0
+	assert header_values(target_request, 'x-api-key').len == 0
+	assert header_values(target_request, 'proxy-authorization').len == 0
+	assert header_values(target_request, 'cookie').len == 0
+	assert header_values(target_request, 'accept') == ['application/json']
+	// Redirects must not mutate the caller's Request, which can be reused.
+	assert req.cookies['session'] == 'map-secret'
+	assert req.header.get(.authorization) or { '' } == 'Bearer secret'
+	assert req.header.get_custom('X-Api-Key', HeaderQueryConfig{}) or { '' } == 'api-secret'
+	first_listener.close() or {}
+	target_listener.close() or {}
+}
+
+fn test_same_origin_redirect_preserves_cookies_and_custom_headers() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.port()!
+	requests := chan string{cap: 2}
+	server_thread := spawn serve_redirect_test_responses(mut listener, [
+		RedirectTestReply{
+			status:   int(Status.found)
+			location: '/next'
+			body:     ''
+		},
+		RedirectTestReply{},
+	], requests)
+	mut header := new_header(key: .authorization, value: 'Bearer same-origin')
+	header.add(.cookie, 'sid=same-origin')
+	header.add_custom('X-Api-Key', 'same-origin-key')!
+	mut req := Request{
+		url:    'http://127.0.0.1:${port}/start'
+		header: header
+	}
+	req.add_cookie(Cookie{
+		name:  'session'
+		value: 'same-origin-map'
+	})
+	response := req.do()!
+	first_request := <-requests
+	second_request := <-requests
+	server_thread.wait()
+	assert response.status() == .ok
+	for request in [first_request, second_request] {
+		assert authorization_values(request) == ['Bearer same-origin']
+		assert header_values(request, 'x-api-key') == ['same-origin-key']
+		assert_cookie_pairs(request, ['sid=same-origin', 'session=same-origin-map'])
+	}
+	listener.close() or {}
+}
+
+fn test_cross_origin_redirect_chain_does_not_restore_cookies_or_custom_headers() ! {
+	mut first_listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	mut second_listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	first_port := first_listener.addr()!.port()!
+	second_port := second_listener.addr()!.port()!
+	first_requests := chan string{cap: 2}
+	second_requests := chan string{cap: 1}
+	first_thread := spawn serve_redirect_test_responses(mut first_listener, [
+		RedirectTestReply{
+			status:   int(Status.found)
+			location: 'http://127.0.0.1:${second_port}/middle'
+			body:     ''
+		},
+		RedirectTestReply{},
+	], first_requests)
+	second_thread := spawn serve_redirect_test_responses(mut second_listener, [
+		RedirectTestReply{
+			status:   int(Status.found)
+			location: 'http://127.0.0.1:${first_port}/final'
+			body:     ''
+		},
+	], second_requests)
+	mut header := new_header(key: .authorization, value: 'Bearer chain')
+	header.add(.cookie, 'sid=chain')
+	header.add_custom('X-Api-Key', 'chain-key')!
+	mut req := Request{
+		url:    'http://127.0.0.1:${first_port}/start'
+		header: header
+	}
+	req.add_cookie(Cookie{
+		name:  'session'
+		value: 'chain-map'
+	})
+	response := req.do()!
+	first_request := <-first_requests
+	second_request := <-second_requests
+	final_request := <-first_requests
+	first_thread.wait()
+	second_thread.wait()
+	assert response.status() == .ok
+	assert_cookie_pairs(first_request, ['sid=chain', 'session=chain-map'])
+	assert header_values(first_request, 'x-api-key') == ['chain-key']
+	for request in [second_request, final_request] {
+		assert authorization_values(request).len == 0
+		assert header_values(request, 'cookie').len == 0
+		assert header_values(request, 'x-api-key').len == 0
+	}
+	first_listener.close() or {}
+	second_listener.close() or {}
 }
 
 // download_file_with_progress writes each body byte once. On Windows it used to

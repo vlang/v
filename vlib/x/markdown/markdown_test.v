@@ -531,26 +531,37 @@ const test_valid_uri_schemes = ['ab:', 'http:', 'a+.-:', 'abcdefghijklmnopqrstuv
 const test_invalid_uri_schemes = ['a:', 'abcdefghijklmnopqrstuvwxyzabcdefg:', '1a:', 'a_:', ':']!
 
 fn test_uri_autolinks_allow_empty_payload_and_validate_schemes() {
+	// Parser-level scheme validation is tested with arbitrary schemes enabled.
+	opts := Options{
+		renderer_opts: RendererOptions{
+			allow_dangerous_urls: true
+		}
+	}
 	for source in test_valid_uri_schemes {
-		assert to_html('<${source}>') == '<p><a href="${source}">${source}</a></p>\n', source
+		assert to_html('<${source}>', opts) == '<p><a href="${source}">${source}</a></p>\n', source
 	}
 	for source in test_invalid_uri_schemes {
-		assert to_html('<${source}>') == '<p>&lt;${source}&gt;</p>\n', source
+		assert to_html('<${source}>', opts) == '<p>&lt;${source}&gt;</p>\n', source
 	}
 }
 
 const test_autolink_controls = [u8(1), u8(11), u8(31), u8(127)]!
 
 fn test_uri_autolinks_reject_ascii_controls() {
+	opts := Options{
+		renderer_opts: RendererOptions{
+			allow_dangerous_urls: true
+		}
+	}
 	for c in 0 .. 33 {
 		assert try_autolink('<ab:${u8(c).ascii_str()}payload>') == -1, c.str()
 	}
 	assert try_autolink('<ab:${u8(127).ascii_str()}payload>') == -1
 	for c in test_autolink_controls {
 		control := c.ascii_str()
-		assert to_html('<ab:${control}payload>') == '<p>&lt;ab:${control}payload&gt;</p>\n'
+		assert to_html('<ab:${control}payload>', opts) == '<p>&lt;ab:${control}payload&gt;</p>\n'
 	}
-	assert to_html('<ab:foo>') == '<p><a href="ab:foo">ab:foo</a></p>\n'
+	assert to_html('<ab:foo>', opts) == '<p><a href="ab:foo">ab:foo</a></p>\n'
 }
 
 fn highlight_for_renderer_hook_test(lang string, code string) string {

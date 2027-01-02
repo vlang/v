@@ -121,6 +121,28 @@ fn test_sokol_mipmap_pixels_and_level_cap() {
 	}
 }
 
+fn test_sokol_mipmap_rejects_overflowing_level_size() {
+	// Level 1 is (1 << 29) * 2 * 4 = 4 GiB: with 32-bit int it wraps to zero,
+	// and even with 64-bit int it exceeds the max_i32 malloc argument.
+	if _ := mipmap_buffer_size(1073741824, 4, 0) {
+		assert false, '4 GiB mipmap buffer must be refused'
+	} else {
+		assert err.msg().contains('overflow'), err.msg()
+	}
+	size := mipmap_buffer_size(64, 64, 0)!
+	assert size == (32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1 * 1) * 4
+	mut desc := gfx.ImageDesc{
+		width:  1073741824
+		height: 4
+	}
+	mip_data := sokol_mipmap(mut desc, 0)
+	if mip_data != unsafe { nil } {
+		unsafe { free(mip_data) }
+	}
+	assert desc.num_mipmaps == 1
+	assert mip_data == unsafe { nil }
+}
+
 fn test_image_from_draw_config_accepts_first_cache_slot_and_checks_bounds() {
 	mut ctx := new_context(width: 100)
 	assert ctx.cache_image(Image{ width: 4, height: 4 }) == 0

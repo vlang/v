@@ -527,7 +527,8 @@ pub fn cp(src string, dst string, config CopyParams) ! {
 			}
 		}
 		from_attr := stat(src)!
-		if C.chmod(&char(w_dst.str), from_attr.mode) < 0 {
+		// Copy only the permission bits, not setuid/setgid/sticky from the source.
+		if C.chmod(&char(w_dst.str), from_attr.mode & 0o777) < 0 {
 			C.close(fp_to)
 			C.close(fp_from)
 			return error_with_code('failed to set permissions for ${w_dst}', int(-1))

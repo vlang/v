@@ -298,12 +298,10 @@ fn (mut c H2Conn) read_response(stream_id u32, req H2ClientRequest) !H2ClientRes
 					}
 					resp.headers << f
 					if f.name == 'content-length' {
-						if all_digits(f.value) {
-							body_expected = f.value.u64()
-							has_content_length = true
-						} else {
+						body_expected = parse_response_content_length(f.value) or {
 							return error('h2: malformed Content-Length: ${f.value}')
 						}
+						has_content_length = true
 					}
 				}
 				got_headers = true

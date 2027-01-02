@@ -1,9 +1,22 @@
 module c
 
 import os
+import strings
 import v.flat
 import v.pref
 import v.types
+
+fn test_c_escape_bytes_into_escapes_trigraph_question_marks() {
+	mut out := strings.new_builder(64)
+	c_escape_bytes_into(mut out, '??/ ??=', false)
+	assert out.str() == '\\?\\?/ \\?\\?='
+}
+
+fn test_c_native_source_context_include_escapes_control_bytes() {
+	result := c_native_source_context_include('/tmp/v_profiler\ninject.h')
+	assert !result.contains('\n')
+	assert result.contains('\\n')
+}
 
 fn test_used_function_lookup_preserves_source_and_c_spelling() {
 	mut a := flat.FlatAst.new()

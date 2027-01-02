@@ -16076,6 +16076,8 @@ fn (mut tc TypeChecker) attribute_module(node &flat.Node, current string) string
 }
 
 fn (mut tc TypeChecker) check_export_attrs() {
+	// Shared by serial, parallel and reachable-only semantic check paths.
+	tc.check_c_abi_attrs()
 	if tc.valid_diagnostic_fast {
 		return
 	}
@@ -16457,8 +16459,27 @@ fn export_natural_c_symbol(module_name string, name string) string {
 	return naming.c_name(name)
 }
 
-fn is_valid_export_c_name(name string) bool {
-	if name == '' || name in export_c_reserved_words || name in export_v_reserved_c_symbols {
+// check_c_abi_attrs validates `@[c: '...']` ABI rename attributes before any
+// backend can emit them as C identifiers or preprocessor tokens.
+fn (mut tc TypeChecker) check_c_abi_attrs() {
+	mut cur_module := ''
+	for i in tc.top_level_idx {
+		node := tc.a.nodes[i]
+		cur_module = tc.attribute_module(&node, cur_module)
+		if value := tc.declaration_attribute_value(flat.NodeId(i), 'c') {
+			if !is_valid_c_identifier(value) {
+				tc.record_error_unfiltered_at(.unsupported_generic,
+					'c ABI name `${value}` should be a valid C identifier', flat.NodeId(i),
+					tc.source_line_declaration_pos(flat.NodeId(i)))
+			}
+		}
+	}
+}
+
+// is_valid_c_identifier reports whether name is a plain ASCII C identifier,
+// without any C tokens, whitespace or preprocessor syntax.
+pub fn is_valid_c_identifier(name string) bool {
+	if name == '' || name in export_c_reserved_words {
 		return false
 	}
 	first := name[0]
@@ -16473,6 +16494,12 @@ fn is_valid_export_c_name(name string) bool {
 		return false
 	}
 	return true
+}
+
+// is_valid_export_c_name reports whether name is a plain C identifier that can
+// be emitted as an exported V function or constant symbol.
+fn is_valid_export_c_name(name string) bool {
+	return is_valid_c_identifier(name) && name !in export_v_reserved_c_symbols
 }
 
 fn (mut tc TypeChecker) insert_implicit_veb_ctx(node flat.Node) {

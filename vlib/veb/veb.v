@@ -275,7 +275,7 @@ fn read_request_body_from_buffered_reader(mut reader io.BufferedReader, mut req 
 		}
 		content_length_i = length
 	}
-	if transfer_encoding_is_chunked(req.header) {
+	if validate_transfer_encoding(req.header)! {
 		req.data = read_chunked_request_body(mut reader, max_request_body_size)!
 		return req
 	}
@@ -311,14 +311,19 @@ fn parse_request_content_length(value string) !int {
 	return length
 }
 
-fn transfer_encoding_is_chunked(header http.Header) bool {
-	transfer_encoding := header.get(.transfer_encoding) or { return false }
-	for word in transfer_encoding.to_lower().split(',') {
-		if word.trim_space() == 'chunked' {
-			return true
-		}
+// validate_transfer_encoding permits only a single `chunked` transfer coding
+// (RFC 9112 §6). It returns true for a chunked body, false when there is no
+// Transfer-Encoding header, and an error for any unknown, duplicated or chained
+// coding so a request is never silently framed as body-less.
+fn validate_transfer_encoding(header http.Header) !bool {
+	values := header.values(.transfer_encoding)
+	if values.len == 0 {
+		return false
 	}
-	return false
+	if values.len != 1 || values[0].trim(' \t').to_lower() != 'chunked' {
+		return error('unsupported transfer encoding')
+	}
+	return true
 }
 
 fn read_chunked_request_body(mut reader io.BufferedReader, max_request_body_size int) !string {

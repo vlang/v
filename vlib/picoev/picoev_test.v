@@ -1,5 +1,75 @@
 module picoev
 
+import net
+import pico_http_parser
+import time
+
+@[heap]
+struct RequestErrorCapture {
+mut:
+	message string
+}
+
+fn capture_request_error(data voidptr, _req pico_http_parser.Request, mut _res pico_http_parser.Response, err IError) {
+	mut capture := &RequestErrorCapture(data)
+	capture.message = err.msg()
+}
+
+fn test_request_buffer_limit_uses_max_read() {
+	mut probe := net.listen_tcp(.ip, '127.0.0.1:0') or { panic(err) }
+	port := probe.addr()!.port()!
+	probe.close() or {}
+	mut capture := &RequestErrorCapture{}
+	listen_fd := listen(Config{
+		port:         port
+		host:         '127.0.0.1'
+		family:       .ip
+		timeout_secs: 0
+	})!
+	defer {
+		close_socket(listen_fd)
+	}
+	mut pv := &Picoev{
+		max_read:       64
+		max_write:      64
+		timeout_secs:   0
+		error_callback: capture_request_error
+		user_data:      capture
+		timeouts:       map[int]i64{}
+	}
+	$if linux || termux {
+		pv.loop = create_epoll_loop(0)!
+	} $else $if freebsd || macos || openbsd {
+		pv.loop = create_kqueue_loop(0)!
+	} $else {
+		pv.loop = create_select_loop(0)!
+	}
+	pv.buf = unsafe { malloc_noscan(max_fds * pv.max_read + 1) }
+	pv.out = unsafe { malloc_noscan(max_fds * pv.max_write + 1) }
+	pv.init()
+	mut client := net.dial_tcp('127.0.0.1:${port}') or { panic(err) }
+	defer {
+		client.close() or {}
+	}
+	mut fd := -1
+	for _ in 0 .. 100 {
+		fd = accept(listen_fd)
+		if fd >= 0 {
+			break
+		}
+		time.sleep(time.millisecond)
+	}
+	assert fd >= 0, 'failed to accept test connection'
+	assert pv.add(fd, picoev_read, 0, raw_callback) == 0
+	client.write_string('GET /' + 'a'.repeat(120)) or { panic(err) }
+	time.sleep(20 * time.millisecond)
+	capture.message = ''
+	// The client sent more than max_read bytes of an incomplete request,
+	// so the buffer fills up and the too-long guard must fire.
+	raw_callback(fd, picoev_read, pv)
+	assert capture.message == 'RequestIsTooLongError', 'expected RequestIsTooLongError, got "${capture.message}"'
+}
+
 fn test_if_all_file_descriptors_are_properly_initialized() {
 	mut pv := &Picoev{}
 	pv.init()

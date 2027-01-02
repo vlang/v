@@ -143,6 +143,14 @@ one `Cookie` header as `name=value` pairs. A value goes through `sanitize_cookie
 cookie whose name is empty or contains `;`, `=`, a space, a control character or a non-ASCII
 byte is not sent. `Request.cookie_header_value` returns the header value that is sent.
 
+When `allow_redirect` follows a redirect to a different origin (scheme, host or
+effective port), or from HTTPS down to HTTP, only hop-safe fields such as
+`Accept`, `Content-Type`, `Content-Length` and `User-Agent` are kept. Credentials
+are dropped and are not restored on later hops: `Authorization`,
+`Proxy-Authorization`, `Cookie`, custom headers such as `X-Api-Key`, and cookies
+from `FetchConfig.cookies` / `Request.add_cookie`. Same-origin redirects keep
+them. The caller's `Request` is never mutated, so it can still be reused.
+
 A positive `stop_copying_limit` caps the stored HTTP/1.1, HTTP/2 or HTTP/3 response body in bytes,
 independently of response headers and network read boundaries. HTTP/1.1 preserves the full body
 for nonpositive limits. Chunked HTTP/1.1 responses count body bytes after removing chunk framing.
@@ -236,8 +244,10 @@ HTTP/1.1; HTTP/2 keeps its separate 8 MiB server limit. `parse_request` uses the
 needs to set a different limit. Use an unlimited setting only when all clients are trusted.
 Negative limits are rejected. Invalid, overflowing, or conflicting `Content-Length` fields,
 and unsupported `Transfer-Encoding` fields, receive `400 Bad Request` and close the
-connection. HTTP/1.1 accepts a single `Transfer-Encoding: chunked` without `Content-Length`.
-The parser decodes chunks into `Request.data` and discards trailers.
+connection. A body that ends before its declared `Content-Length`, or fails to make read
+progress, is rejected the same way instead of being padded with NUL bytes. HTTP/1.1 accepts
+a single `Transfer-Encoding: chunked` without `Content-Length`. The parser decodes chunks
+into `Request.data` and discards trailers.
 
 ## Identifying the client
 

@@ -670,4 +670,82 @@ $if vulkan ? {
 		assert wide.download()! == wide_pixels
 		wide.release()!
 	}
+
+	// test_vulkan_check_range_rejects_offset_size_overflow covers W9-4.
+	fn test_vulkan_check_range_rejects_offset_size_overflow() {
+		if _ := check_range('write', max_int, 2, 16) {
+			assert false, 'check_range accepted an overflowing range'
+		} else {
+			assert err.msg().contains('exceeds buffer size'), err.msg()
+		}
+		if _ := check_range('read', 12, max_int, 16) {
+			assert false, 'check_range accepted an overflowing size'
+		} else {
+			assert err.msg().contains('exceeds buffer size'), err.msg()
+		}
+	}
+
+	// test_vulkan_register_pipeline_checks_hash_and_sets covers W9-7 and W9-9.
+	fn test_vulkan_register_pipeline_checks_hash_and_sets() ! {
+		dir := os.join_path(os.temp_dir(), 'vulkan_hash_check_${os.getpid()}')
+		defer {
+			os.rmdir_all(dir) or {}
+		}
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, 'main.spv'), 'abcd')!
+		mut metadata := compute.ProgramMetadata{
+			schema_version: compute.metadata_schema_version
+			source:         compute.SourceInfo{
+				language: 'wgsl'
+				compiler: 'naga'
+			}
+			targets:        [
+				compute.TargetInfo{
+					format:        'spirv'
+					artifact_path: 'main.spv'
+				},
+			]
+			entry_points:   [
+				compute.EntryPointInfo{
+					name:  'main'
+					stage: 'compute'
+				},
+			]
+			base_dir:       dir
+		}
+		mut backend := VulkanBackend{
+			programs: {
+				1: VulkanProgram{ metadata: metadata }
+			}
+		}
+		// Missing hash must be rejected before shader bytes reach the GPU.
+		if _ := backend.register_pipeline(1, 'main') {
+			assert false, 'register_pipeline accepted an unhashed SPIR-V artifact'
+		} else {
+			assert err.msg().contains('no artifact hash'), err.msg()
+		}
+		// A wrong declared hash must be rejected.
+		metadata.targets[0].artifact_hash = sha256.hexhash('other bytes')
+		backend.programs[1] = VulkanProgram{ metadata: metadata }
+		if _ := backend.register_pipeline(1, 'main') {
+			assert false, 'register_pipeline accepted a mismatched SPIR-V hash'
+		} else {
+			assert err.msg().contains('hash mismatch'), err.msg()
+		}
+		// An oversized descriptor set must be rejected before group_count math.
+		metadata.targets[0].artifact_hash = sha256.hexhash(os.read_file(os.join_path(dir, 'main.spv'))!)
+		metadata.entry_points[0].resources = [
+			compute.ResourceInfo{
+				name:         'values'
+				group_or_set: max_int
+				binding:      0
+			},
+		]
+		backend.programs[1] = VulkanProgram{ metadata: metadata }
+		if _ := backend.register_pipeline(1, 'main') {
+			assert false, 'register_pipeline accepted an oversized descriptor set'
+		} else {
+			assert err.msg().contains('descriptor set'), err.msg()
+		}
+	}
 }

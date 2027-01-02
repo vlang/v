@@ -822,7 +822,7 @@ fn c_escape_bytes_into(mut out strings.Builder, s string, ascii_only bool) {
 	mut run_start := 0
 	for i in 0 .. s.len {
 		b := s[i]
-		if b >= 32 && b != 127 && b != `\\` && b != `"` && (!ascii_only || b < 128) {
+		if b >= 32 && b != 127 && b != `\\` && b != `"` && b != `?` && (!ascii_only || b < 128) {
 			continue
 		}
 		out.write_string(s[run_start..i])
@@ -833,6 +833,10 @@ fn c_escape_bytes_into(mut out strings.Builder, s string, ascii_only bool) {
 			}
 			`"` {
 				out.write_string('\\"')
+			}
+			`?` {
+				// `?` is escaped so that `??x` cannot be read back as a C trigraph.
+				out.write_string('\\?')
 			}
 			`\n` {
 				out.write_string('\\n')

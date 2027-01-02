@@ -38,6 +38,29 @@ fn test_snapshot_roundtrips_file_paths_with_commas() {
 	assert last.size == 64
 }
 
+fn test_profiler_default_path_is_user_private() {
+	assert os.dir(profiler_data_path) != os.temp_dir()
+	assert os.base(profiler_data_path) == 'v_profiler.dat'
+}
+
+fn test_profiler_snapshot_rejects_symlink_targets() {
+	dir := os.join_path(os.temp_dir(), 'v_profiler_symlink_test_${os.getpid()}_${time.sys_mono_now()}')
+	os.mkdir_all(dir, mode: 0o700) or { return }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	target := os.join_path(dir, 'victim.dat')
+	link := os.join_path(dir, 'link.dat')
+	os.write_file(target, 'DO_NOT_TOUCH') or { return }
+	os.symlink(target, link) or {
+		// Creating symlinks requires elevated privileges on some Windows hosts.
+		return
+	}
+	assert read_snapshot_from(link) == none
+	write_snapshot_to(link)
+	assert os.read_file(target) or { '' } == 'DO_NOT_TOUCH'
+}
+
 // init_profiler_state must be idempotent: repeated calls keep the same mutex and
 // do not wipe state out from under an active profiling session.
 fn test_init_profiler_state_is_idempotent() {

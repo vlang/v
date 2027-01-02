@@ -20,6 +20,15 @@ pub const default_threads = u8(4)
 pub const default_key_len = u32(32)
 pub const default_salt_len = 16
 
+// Verification caps for parameters decoded from a PHC hash string. A crafted
+// hash with larger values can make a single verification hang or exhaust memory.
+pub const max_verify_time = u32(10)
+// memory is measured in KiB (256 MiB of Argon2 blocks).
+pub const max_verify_memory = u32(256 * 1024)
+pub const max_verify_threads = u8(16)
+pub const max_verify_key_len = 128
+pub const max_verify_salt_len = 128
+
 const argon2_d = 0
 const argon2_i = 1
 const argon2_id = 2
@@ -632,6 +641,22 @@ fn decode_hash(encoded string) !DecodedHash {
 			reason: 'invalid argon2 parameters'
 		}
 	}
+	if time > max_verify_time {
+		return InvalidHashError{
+			reason: 'argon2 time parameter ${time} exceeds verification limit ${max_verify_time}'
+		}
+	}
+	if threads > max_verify_threads {
+		return InvalidHashError{
+			reason: 'argon2 threads parameter ${threads} exceeds verification limit ${max_verify_threads}'
+		}
+	}
+	effective_memory := normalize_memory(memory, u32(threads))
+	if effective_memory > max_verify_memory {
+		return InvalidHashError{
+			reason: 'argon2 memory parameter ${memory} exceeds verification limit ${max_verify_memory}'
+		}
+	}
 	salt := decode_base64(parts[4])
 	hash := decode_base64(parts[5])
 	if salt.len == 0 || hash.len == 0 {
@@ -639,10 +664,15 @@ fn decode_hash(encoded string) !DecodedHash {
 			reason: 'invalid argon2 hash payload'
 		}
 	}
+	if salt.len > max_verify_salt_len || hash.len > max_verify_key_len {
+		return InvalidHashError{
+			reason: 'argon2 hash payload exceeds verification limit'
+		}
+	}
 	return DecodedHash{
 		mode:    mode
 		time:    time
-		memory:  normalize_memory(memory, u32(threads))
+		memory:  effective_memory
 		threads: threads
 		salt:    salt
 		hash:    hash

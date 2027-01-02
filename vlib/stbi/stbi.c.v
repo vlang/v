@@ -203,7 +203,21 @@ pub fn resize_uint8(img &Image, output_w int, output_h int) !Image {
 		original_nr_channels: img.original_nr_channels // preserve the metadata of the original, during resizes
 	}
 
-	res.data = cb_malloc(uint(output_w * output_h * img.nr_channels))
+	// stbir only receives positive i32 dimensions, and cb_malloc forwards its
+	// uint size to malloc(int), so the product must fit in a positive int.
+	// Compute it in u64 with division checks to avoid overflow before malloc.
+	if output_w <= 0 || output_h <= 0 || img.nr_channels <= 0 || img.width <= 0 || img.height <= 0
+		|| output_w > max_i32 || output_h > max_i32 || img.width > max_i32 || img.height > max_i32
+		|| img.nr_channels > max_i32 {
+		return error('stbi_image failed to resize file: invalid dimensions or channel count')
+	}
+	w := u64(output_w)
+	h := u64(output_h)
+	ch := u64(img.nr_channels)
+	if w > u64(max_i32) / h / ch {
+		return error('stbi_image failed to resize file: destination size overflow')
+	}
+	res.data = cb_malloc(uint(w * h * ch))
 	if res.data == 0 {
 		return error('stbi_image failed to resize file')
 	}

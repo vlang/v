@@ -83,6 +83,13 @@ fn test_endpoint_allowlist() {
 		'https://api.example.com/v10/ask',
 		'http://api.example.com:8443/v1/ask',
 		'https://[::2]:9443/v1/items',
+		'https://api.example.com:8443/v1/../../admin',
+		'https://api.example.com:8443/v1/%2e%2e/admin',
+		'https://api.example.com:8443/v1/%2E%2E/admin',
+		'https://api.example.com:8443/v1/..%2fadmin',
+		'https://api.example.com:8443/v1/./admin',
+		'https://api.example.com:8443/v1/..\\admin',
+		'https://api.example.com:8443/v1/%5c..%5cadmin',
 	] {
 		replay.check_endpoint(bad) or {
 			assert err.msg().contains('not in allowlist')

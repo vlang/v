@@ -124,6 +124,34 @@ fn test_load_image_from_memory_with_channels_different_than_4() {
 	assert img3.original_nr_channels == 3
 }
 
+fn test_resize_uint8_rejects_output_size_overflow() {
+	mut img := stbi.Image{
+		ok:          true
+		width:       1
+		height:      1
+		nr_channels: 4
+		data:        unsafe { malloc(4) }
+	}
+	defer {
+		unsafe { free(img.data) }
+	}
+	// On 32-bit int, 65536 * 8192 * 4 wraps to -2^31 and 65536 * 65536 * 4
+	// wraps to 0; on 64-bit int the latter still exceeds what malloc(int) can
+	// take. Both must be rejected before any allocation reaches stbir.
+	for dims in [[65536, 8192], [65536, 65536]] {
+		if _ := stbi.resize_uint8(&img, dims[0], dims[1]) {
+			assert false, 'overflowing destination size should be refused'
+		} else {
+			assert err.msg().contains('overflow'), err.msg()
+		}
+	}
+	for dims in [[0, 16], [-1, 16], [16, 0], [16, -1]] {
+		if _ := stbi.resize_uint8(&img, dims[0], dims[1]) {
+			assert false, 'non-positive output dimension should be refused'
+		}
+	}
+}
+
 fn test_load_from_file_matches_memory_decode() {
 	background_bytes := os.read_bytes(background_path)!
 	img_from_file := stbi.load(background_path)!

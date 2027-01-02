@@ -149,7 +149,7 @@ fn owner_tls_peer(mut listener mbedtls.SSLListener) {
 }
 
 fn test_configured_tls_socket_is_owned_until_shutdown() ! {
-	cert_dir := @VEXEROOT + '/vlib/net/websocket/tests/autobahn/fuzzing_server_wss/config/'
+	cert_dir := @VEXEROOT + '/vlib/net/websocket/tests/tls_test_certs/'
 	mut reservation := net.listen_tcp(.ip, '127.0.0.1:0')!
 	port := reservation.addr()!.port()!
 	reservation.close()!
@@ -163,6 +163,7 @@ fn test_configured_tls_socket_is_owned_until_shutdown() ! {
 	mut client := new_client('wss://127.0.0.1:${port}',
 		read_timeout:  time.second
 		write_timeout: time.second
+		verify:        cert_dir + 'ca.crt'
 	)!
 	mut tcp := net.dial_tcp('127.0.0.1:${port}')!
 	client.conn = client.configure_socket(mut tcp)!

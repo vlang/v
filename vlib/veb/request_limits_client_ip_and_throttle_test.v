@@ -133,6 +133,24 @@ fn test_truncated_and_zero_progress_body_read_returns_error() {
 	}
 }
 
+fn test_unsupported_transfer_encoding_is_rejected() {
+	for framing in [
+		'Transfer-Encoding: gzip',
+		'Transfer-Encoding: identity',
+		'Transfer-Encoding: chunked, gzip',
+		'Transfer-Encoding: gzip, chunked',
+		'Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked',
+		'Transfer-Encoding: ',
+	] {
+		if _ := parse_limited_body(framing, 'a', 0, false) {
+			assert false, 'accepted unsupported transfer encoding: ${framing}'
+		} else {
+			assert request_read_error_response(err).status_code == 400
+		}
+	}
+	assert parse_limited_body('Transfer-Encoding: CHUNKED', '1\r\na\r\n0\r\n\r\n', 0, false)! == 'a'
+}
+
 fn test_conflicting_lengths_cannot_hide_an_oversized_body() {
 	for framing in ['Content-Length: 1\r\nContent-Length: 4', 'Content-Length: 1\r\nContent-Length: 4x',
 		'Content-Length: 1\r\nTransfer-Encoding: chunked', 'Content-Length: 1\r\nTransfer-Encoding: gzip',

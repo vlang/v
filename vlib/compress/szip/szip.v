@@ -1534,6 +1534,42 @@ fn restore_metadata(path string, e ZipEntry) ! {
 	}
 }
 
+// windows_reserved_device_names lists the DOS device names Windows reserves in
+// every directory, including with an extension or trailing spaces (e.g.
+// `CON`, `aux.txt`, `COM1 .log`).
+const windows_reserved_device_names = [
+	'CON',
+	'PRN',
+	'AUX',
+	'NUL',
+	'COM1',
+	'COM2',
+	'COM3',
+	'COM4',
+	'COM5',
+	'COM6',
+	'COM7',
+	'COM8',
+	'COM9',
+	'LPT1',
+	'LPT2',
+	'LPT3',
+	'LPT4',
+	'LPT5',
+	'LPT6',
+	'LPT7',
+	'LPT8',
+	'LPT9',
+]
+
+fn is_windows_reserved_path_component(part string) bool {
+	if part.ends_with(' ') || part.ends_with('.') {
+		return true
+	}
+	stem := part.split('.')[0].trim_right(' ').to_upper()
+	return stem in windows_reserved_device_names
+}
+
 fn extraction_path(root string, name string) !string {
 	// Treat both ZIP and Windows separators as path boundaries.
 	normalized := name.replace('\\', '/')
@@ -1547,8 +1583,7 @@ fn extraction_path(root string, name string) !string {
 	}
 	mut target := root
 	for part in normalized.trim_right('/').split('/') {
-		// Ordinary colons are valid on POSIX, but a drive prefix is not portable.
-		if part in ['', '.', '..'] || (part.len >= 2 && part[0].is_letter() && part[1] == `:`) {
+		if part in ['', '.', '..'] || is_windows_reserved_path_component(part) || (part.len >= 2 && part[0].is_letter() && part[1] == `:`) {
 			return error('szip: invalid extraction path')
 		}
 		target = os.join_path(target, part)

@@ -13,16 +13,25 @@ pub:
 	// To prevent this you can set a maximum number of tokens allowed within a document.
 	// @default 50K tokens
 	max_tokens int = 50_000
+	// max_depth bounds recursive nesting of selection sets, value literals and
+	// type references, so a deeply nested document cannot exhaust the stack.
+	// Nonpositive values use `default_max_depth`.
+	// @default 128
+	max_depth int = default_max_depth
 	// @deprecated
 	allow_legacy_fragment_variables            ?bool
 	experimental_client_controlled_nullability ?bool
 }
+
+pub const default_max_depth = 128
 
 pub struct Parser {
 	options ParserOptions
 mut:
 	lexer         Lexer
 	token_counter int
+	depth         int
+	max_depth     int
 }
 
 type SourceOrString = Source | string
@@ -37,11 +46,30 @@ fn Parser.new(source SourceOrString, options ?ParserOptions) !&Parser {
 		source_object = source as Source
 	}
 
+	opts := options or { ParserOptions{} }
+	mut effective_max_depth := opts.max_depth
+	if effective_max_depth <= 0 {
+		effective_max_depth = default_max_depth
+	}
 	return &Parser{
 		lexer:         Lexer.new(source_object)
-		options:       options or { ParserOptions{} }
+		options:       opts
 		token_counter: 0
+		max_depth:     effective_max_depth
 	}
+}
+
+// enter_nesting tracks recursion depth and rejects documents deeper than
+// `max_depth` before the call stack can be exhausted.
+fn (mut p Parser) enter_nesting() ! {
+	p.depth++
+	if p.depth > p.max_depth {
+		return error('document nesting exceeds maximum depth of ${p.max_depth}')
+	}
+}
+
+fn (mut p Parser) leave_nesting() {
+	p.depth--
 }
 
 pub fn parse(source SourceOrString, options ?ParserOptions) !DocumentNode {
@@ -161,6 +189,10 @@ fn (mut p Parser) parse_variable() !VariableNode {
 }
 
 fn (mut p Parser) parse_list(is_const bool) !ListValueNode {
+	p.enter_nesting()!
+	defer {
+		p.leave_nesting()
+	}
 	start := p.lexer.token
 	item := fn [mut p, is_const] () !ValueNode {
 		return p.parse_value_literal(is_const)!
@@ -175,6 +207,10 @@ fn (mut p Parser) parse_list(is_const bool) !ListValueNode {
 }
 
 fn (mut p Parser) parse_object(is_const bool) !ObjectValueNode {
+	p.enter_nesting()!
+	defer {
+		p.leave_nesting()
+	}
 	start := p.lexer.token
 	item := fn [mut p, is_const] () !ObjectFieldNode {
 		return p.parse_object_field(is_const)!
@@ -631,6 +667,10 @@ fn (mut parser Parser) parse_argument_defs() ![]InputValueDefinitionNode {
 }
 
 fn (mut parser Parser) parse_type_reference() !TypeNode {
+	parser.enter_nesting()!
+	defer {
+		parser.leave_nesting()
+	}
 	start := parser.lexer.token
 
 	mut named_type_node := ?NamedTypeNode{}
@@ -787,6 +827,10 @@ fn (mut parser Parser) parse_operation_definition() !OperationDefinitionNode {
 }
 
 fn (mut parser Parser) parse_selection_set() !SelectionSetNode {
+	parser.enter_nesting()!
+	defer {
+		parser.leave_nesting()
+	}
 	start := parser.lexer.token
 	parser.expect_token(TokenKind.brace_l)!
 

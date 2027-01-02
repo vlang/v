@@ -15,6 +15,10 @@ const wire_fixed64 = 1
 const wire_len = 2
 const wire_fixed32 = 5
 
+// max_decode_depth bounds how deeply nested messages a decode accepts, so a small
+// message of nested length prefixes cannot exhaust the stack.
+const max_decode_depth = 100
+
 // encode_into appends val's encoding to out and returns the number of bytes appended.
 // It allocates nothing once out has room.
 pub fn encode_into[T](mut out []u8, val T) int {
@@ -27,7 +31,7 @@ pub fn encode_into[T](mut out []u8, val T) int {
 // merges. A string or []u8 field is a view into b, valid as long as b is. false when b is
 // not a well-formed message for T; val may then be partly written.
 pub fn decode[T](b []u8, mut val T) bool {
-	return decode_message(b, 0, b.len, mut val)
+	return decode_message(b, 0, b.len, mut val, 0)
 }
 
 fn message[T](mut out []u8, val T) bool {
@@ -242,7 +246,10 @@ fn nested[T](mut out []u8, val T) bool {
 	return true
 }
 
-fn decode_message[T](b []u8, start int, end int, mut val T) bool {
+fn decode_message[T](b []u8, start int, end int, mut val T, depth int) bool {
+	if depth > max_decode_depth {
+		return false
+	}
 	mut p := start
 	for p < end {
 		key, q := uvarint(b, p, end)
@@ -273,7 +280,7 @@ fn decode_message[T](b []u8, start int, end int, mut val T) bool {
 			if !done && fnum == num {
 				done = true
 				mut v := val.$(field.name)
-				p = decode_field(b, p, end, wt, mut v)
+				p = decode_field(b, p, end, wt, mut v, depth)
 				val.$(field.name) = v
 			}
 		}
@@ -289,7 +296,7 @@ fn decode_message[T](b []u8, start int, end int, mut val T) bool {
 
 // decode_field reads one field's value at b[p] and returns the offset past it, -1 when
 // it is malformed or its wire type does not fit T.
-fn decode_field[T](b []u8, p int, end int, wt int, mut v T) int {
+fn decode_field[T](b []u8, p int, end int, wt int, mut v T, depth int) int {
 	$if T.unaliased_typ is []u8 {
 		q, l := span(b, p, end, wt)
 		if q >= 0 {
@@ -297,7 +304,7 @@ fn decode_field[T](b []u8, p int, end int, wt int, mut v T) int {
 		}
 		return if q < 0 { -1 } else { q + l }
 	} $else $if T.unaliased_typ is $array {
-		return decode_repeated(b, p, end, wt, mut v)
+		return decode_repeated(b, p, end, wt, mut v, depth)
 	} $else $if T.unaliased_typ is string {
 		q, l := span(b, p, end, wt)
 		if q >= 0 {
@@ -306,7 +313,7 @@ fn decode_field[T](b []u8, p int, end int, wt int, mut v T) int {
 		return if q < 0 { -1 } else { q + l }
 	} $else $if T.unaliased_typ is $struct {
 		q, l := span(b, p, end, wt)
-		if q < 0 || !decode_message(b, q, q + l, mut v) {
+		if q < 0 || !decode_message(b, q, q + l, mut v, depth + 1) {
 			return -1
 		}
 		return q + l
@@ -354,10 +361,10 @@ fn decode_scalar[T](b []u8, p int, end int, wt int, mut v T) int {
 }
 
 // decode_repeated adds one item, or with a packed record of numbers every item in it.
-fn decode_repeated[E](b []u8, p int, end int, wt int, mut arr []E) int {
+fn decode_repeated[E](b []u8, p int, end int, wt int, mut arr []E, depth int) int {
 	mut one := E{}
 	$if E is string || E is []u8 || E is $struct {
-		q := decode_field(b, p, end, wt, mut one)
+		q := decode_field(b, p, end, wt, mut one, depth)
 		if q >= 0 {
 			arr << one
 		}

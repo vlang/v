@@ -248,3 +248,32 @@ fn test_scalars_allocate_nothing() {
 	assert u64(gc_heap_usage().total_bytes) - before == 0
 	assert got.inner.a == 300
 }
+
+struct DeepNode {
+	children []DeepNode @[pb: 1]
+}
+
+fn nested_pb_message(depth int) []u8 {
+	mut b := []u8{}
+	for _ in 0 .. depth {
+		mut next := [u8(0x0a)] // field 1, wire_len
+		mut n := b.len
+		for n >= 0x80 {
+			next << u8(n) | 0x80
+			n >>= 7
+		}
+		next << u8(n)
+		for x in b {
+			next << x
+		}
+		b = next.clone()
+	}
+	return b
+}
+
+// Deeply nested length-delimited messages must fail rather than exhaust the stack.
+fn test_deeply_nested_message_is_refused() {
+	b := nested_pb_message(500)
+	mut node := DeepNode{}
+	assert !decode(b, mut node)
+}

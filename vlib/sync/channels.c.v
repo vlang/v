@@ -89,11 +89,25 @@ pub fn new_channel[T](n u32) &Channel {
 	}
 }
 
+// channel_buffer_sizes computes the ring and status buffer sizes in u64 so that
+// `cap * objsize` and `cap * 2` cannot wrap in u32 before allocation.
+fn channel_buffer_sizes(n u32, st u32) (int, int) {
+	ring_bytes := u64(n) * u64(st)
+	status_bytes := u64(n) * 2
+	// Both sizes are later narrowed to int, and channel fields use u32.
+	if ring_bytes > u64(max_u32) || status_bytes > u64(max_u32)
+		|| ring_bytes > u64(max_int) || status_bytes > u64(max_int) {
+		panic('sync: channel buffer size overflow (cap=${n}, objsize=${st})')
+	}
+	return int(ring_bytes), int(status_bytes)
+}
+
 fn new_channel_st(n u32, st u32) &Channel {
 	wsem := if n > 0 { n } else { 1 }
 	rsem := if n > 0 { u32(0) } else { 1 }
-	rbuf := if n > 0 { unsafe { malloc(int(n * st)) } } else { &u8(nil) }
-	sbuf := if n > 0 { vcalloc_noscan(int(n * 2)) } else { &u8(nil) }
+	ring_bytes, status_bytes := channel_buffer_sizes(n, st)
+	rbuf := if n > 0 { unsafe { malloc(ring_bytes) } } else { &u8(nil) }
+	sbuf := if n > 0 { vcalloc_noscan(status_bytes) } else { &u8(nil) }
 	mut ch := Channel{
 		objsize:          st
 		cap:              n
@@ -117,8 +131,9 @@ fn new_channel_st_noscan(n u32, st u32) &Channel {
 	$if gcboehm_opt ? {
 		wsem := if n > 0 { n } else { 1 }
 		rsem := if n > 0 { u32(0) } else { 1 }
-		rbuf := if n > 0 { unsafe { malloc_noscan(int(n * st)) } } else { &u8(nil) }
-		sbuf := if n > 0 { vcalloc_noscan(int(n * 2)) } else { &u8(nil) }
+		ring_bytes, status_bytes := channel_buffer_sizes(n, st)
+		rbuf := if n > 0 { unsafe { malloc_noscan(ring_bytes) } } else { &u8(nil) }
+		sbuf := if n > 0 { vcalloc_noscan(status_bytes) } else { &u8(nil) }
 		mut ch := Channel{
 			objsize:          st
 			cap:              n
