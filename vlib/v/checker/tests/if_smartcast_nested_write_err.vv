@@ -1,0 +1,43 @@
+struct NestedWritePoint {
+	z int
+	y int
+}
+
+type NestedWriteValue = NestedWritePoint | int
+
+fn nested_if_write(c bool) {
+	mut w := NestedWriteValue(NestedWritePoint{3, 4})
+	if mut w is NestedWritePoint {
+		if c {
+			w = NestedWriteValue(1)
+		}
+		println(w.z)
+	}
+}
+
+fn nested_block_write() {
+	mut w := NestedWriteValue(NestedWritePoint{3, 4})
+	if mut w is NestedWritePoint {
+		{
+			w = NestedWriteValue(1)
+		}
+		println(w.z)
+	}
+}
+
+fn match_branch_write(c int) {
+	mut w := NestedWriteValue(NestedWritePoint{3, 4})
+	if mut w is NestedWritePoint {
+		match c {
+			1 { w = NestedWriteValue(1) }
+			else {}
+		}
+		println(w.z)
+	}
+}
+
+fn main() {
+	nested_if_write(true)
+	nested_block_write()
+	match_branch_write(1)
+}
