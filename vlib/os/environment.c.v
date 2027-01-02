@@ -3,7 +3,8 @@
 // that can be found in the LICENSE file.
 module os
 
-fn C.getenv(&char) &char
+@[noescape: 'const_name']
+fn C.getenv(const_name &char) &char
 
 // C.GetEnvironmentStringsW & C.FreeEnvironmentStringsW are defined only on windows
 fn C.GetEnvironmentStringsW() &u16

@@ -6,8 +6,10 @@ $if !(freestanding && (linux || (macos && amd64)) && !native) {
 	// `os`: every program that imports `time` would otherwise have to compile `os`,
 	// and the modules it imports, too.
 
-	fn C.getenv(&char) &char
+	@[noescape: 'const_name']
+	fn C.getenv(const_name &char) &char
 
+	@[noescape: 'pathname']
 	fn C.readlink(pathname &char, buf &char, bufsiz uint) i32
 
 	@[typedef]
