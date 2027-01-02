@@ -775,6 +775,42 @@ parameters and loop temporaries, 32 nested statement blocks and 64 expression op
 The text section must fit the signed arm64 branch range of 128 MiB. Device compilation
 errors stop the build. There is no fallback to the standard compiler.
 
+## More of the language
+
+These additions take precedence over the limits named above.
+
+- `match` on integers, runes, booleans and any other values of strings and enums, with expressions
+  and inclusive ranges as patterns. A `match` statement on them needs no `else`.
+- `match` and `if` with any statements in their arms as values everywhere: arguments, struct
+  fields, operands, conditions, results.
+- Each arm of `return match` and `return if` returns like a separate `return`, including `none`
+  and errors.
+- A function whose `if` and `else` arms all return needs no `return` at the end.
+- A call that returns `?T` compares with `none` and can initialize a variable, field or parameter
+  of type `?T`.
+- `or` blocks and `unsafe` blocks with any statements before their value, at any position of an
+  expression.
+- Flag enum methods `has`, `all`, `is_empty`, `set`, `clear`, `toggle`, `set_all` and `clear_all`.
+- Functions and constants of `builtin`: `panic`, `panic_n`, `print`, `eprint`, `flush_stdout`,
+  `int_min`, `int_max`, `malloc`, `vcalloc`, `tos` and related ones, `vmemcpy`, `vmemcmp`,
+  `vmemset`, `max_int` and the other limits. The compiler loads `cmd/tools/vgpu/builtin/support.v`
+  for them, which also declares the C functions that `builtin` declares. A panic prints `V panic:
+  <message>` and exits with 1, without a stack trace. `free` does nothing. `tos` copies.
+- A call of a `@[noreturn]` function ends an `or` block, an `if` or `match` arm and a function
+  with a result.
+- Shifts of 8 and 16 bit integers and any expression as a shift count.
+- String methods such as `index_u8`, `index_after`, `contains_any`, `fields`, `split_any`,
+  `split_once`, `repeat`, `replace_each`, `match_glob`, `title` and `is_int`, and `max_int`,
+  `min_i32` and the other limits. They are V code in `cmd/tools/vgpu/builtin`, which is loaded
+  when a program uses one of them.
+- `return none` and `return error(...)` in an `or` block of a function with several results.
+- `$if` knows every target, compiler and build flag of V, also around declarations of a file
+  without a `module` line; `@BACKEND` is `metal`.
+- `@FN`, `@METHOD`, `@STRUCT`, `@MOD` (in the main module), `@LINE`, `@COLUMN`, `@OS`,
+  `@PLATFORM`, `@FILE`, `@DIR`, `@VMODROOT`, `@VROOT` and `@VHASH`.
+- `if a, mut b := f() {` for functions with several results, and `if mut x := f() {`.
+- Several `_` parameters.
+
 ## Execution
 
 The V driver reads files and passes the bytes and offsets to Metal. The Objective-C bridge

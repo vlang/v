@@ -1,0 +1,33 @@
+struct Foo { x int y string }
+struct Bar { y string x string }
+type Any = Bar | Foo | int | string
+struct W { mut: a Any }
+fn take(a Foo) int { return a.x }
+fn main() {
+	a := Any(Foo{1, 'q'})
+	mut m := Any(3)
+	mut w := W{ a: Any(3) }
+	b := m is int
+	BODY
+}
+---
+if a is Foo || b { println(a.x) }
+if !(a is Foo) { println('n') } else { println(a.x) }
+println(!(a is Foo) || a.x == 1)
+println(a !is Foo && a.x == 1)
+if a is Foo {} \n println(a.x)
+if a !is Foo { println('n') } \n println(a.x)
+if b { if a !is Foo { return } } \n println(a.x)
+if a is Foo { println(a.z) }
+if m is int { m = Any(4) println(m + 1) }
+if m is int { if b { m = Any('s') } println(m + 1) }
+if m is int { for b { m = Any('s') break } println(m + 1) }
+if w.a is int { w.a = Any('s') println(w.a + 1) }
+if w.a is int { w = W{ a: Any('s') } println(w.a + 1) }
+match a { Foo {} else { println(a.x) } }
+match m { int { m = Any('s') println(m + 1) } else {} }
+if a is Foo { a.x = 3 }
+println(a.x)
+println(take(a))
+if a is int { println(take(a)) }
+if a is bool { println(1) }
