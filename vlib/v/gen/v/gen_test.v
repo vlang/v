@@ -599,6 +599,14 @@ fn test_formatter_keeps_trailing_block_and_struct_update_comments_inside() {
 	assert vfmt('trailing_block_update_comments_twice', out) == out
 }
 
+fn test_formatter_leaves_no_space_between_an_operator_and_a_comment_line() {
+	source := 'fn both(a bool, b bool) bool {\n\treturn a &&\n\t\t// the other one\n\t\tb\n}\n'
+	out := vfmt('comment_after_operator', source)
+	assert out.contains('&&\n'), out
+	assert !out.contains(' \n'), out
+	assert vfmt('comment_after_operator_twice', out) == out
+}
+
 fn test_formatter_preserves_unsafe_and_defer_source_layout() {
 	source := 'fn foo() {}\n\nfn block_layouts() {\n\tunsafe { 6 }\n\tunsafe {}\n\tunsafe {\n\t}\n\tx := unsafe {\n\t\t5\n\t}\n\ty := unsafe { 7 }\n\tdefer {}\n\tdefer { foo() }\n\tdefer {\n\t\tfoo()\n\t}\n\t_ = x\n\t_ = y\n}\n'
 	out := vfmt('unsafe_defer_layout', source)

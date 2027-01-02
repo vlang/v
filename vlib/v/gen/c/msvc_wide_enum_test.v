@@ -36,6 +36,11 @@ enum Symbolic {
 	wide   = int(C.probe_one) + 2 ** 40
 }
 
+enum Lowest {
+	wide   = 1099511627776
+	lowest = -2147483648
+}
+
 enum Narrow {
 	a
 	b = 5
@@ -44,6 +49,7 @@ enum Narrow {
 
 fn main() {
 	println(int(Wide.big) + int(Wide.after) + int(Symbolic.wide) + int(Narrow.c))
+	println(i64(Lowest.lowest))
 }
 '
 		'cast': '#include "@VMODROOT/point.h"
@@ -135,6 +141,11 @@ fn test_plain_enum_values_wider_than_c_int_keep_64_bits_for_msvc() {
 #define Symbolic__narrow ((main__Symbolic)(((i64)(((i64)(probe_one)) + (2)))))
 #define Symbolic__wide ((main__Symbolic)(((i64)(((i64)(probe_one)) + (1099511627776)))))
 '
+	// `2147483648` is unsigned for MSVC, so its negation would stay positive.
+	lowest_decl := 'typedef i64 main__Lowest;
+#define Lowest__wide ((main__Lowest)(1099511627776))
+#define Lowest__lowest ((main__Lowest)((-2147483647 - 1)))
+'
 	narrow_decl := 'typedef enum {
 	Narrow__a = 0,
 	Narrow__b = 5,
@@ -143,6 +154,7 @@ fn test_plain_enum_values_wider_than_c_int_keep_64_bits_for_msvc() {
 '
 	assert msvc_c.contains(wide_decl)
 	assert msvc_c.contains(symbolic_decl)
+	assert msvc_c.contains(lowest_decl)
 	assert msvc_c.contains(narrow_decl)
 	native_c := c_abi_codegen(false)!
 	assert native_c.contains('\tWide__big = 1099511627776,\n')
@@ -153,9 +165,10 @@ fn test_plain_enum_values_wider_than_c_int_keep_64_bits_for_msvc() {
 	probe := os.join_path(c_abi_codegen_root, 'msvc', 'probe.c')
 	os.write_file(probe, 'typedef long long i64;
 #include "probe.h"
-${wide_decl}${symbolic_decl}${narrow_decl}_Static_assert(Wide__big == 1099511627776LL, "Wide.big");
+${wide_decl}${symbolic_decl}${lowest_decl}${narrow_decl}_Static_assert(Wide__big == 1099511627776LL, "Wide.big");
 _Static_assert(Wide__after == 1099511627777LL, "Wide.after");
 _Static_assert(Symbolic__wide == 1099511627777LL, "Symbolic.wide");
+_Static_assert(Lowest__lowest < 0, "Lowest.lowest");
 _Static_assert(Narrow__c == 6, "Narrow.c");
 ') or {
 		panic(err)

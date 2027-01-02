@@ -23,6 +23,10 @@ fn init() {
 pub const msg_nosignal = C.MSG_NOSIGNAL
 pub const msg_dontwait = C.MSG_DONTWAIT
 
+// The send() of macOS ignores MSG_DONTWAIT on a blocking socket, and only returns at once with
+// MSG_NBIO, which its headers hide from user code.
+const msg_send_dontwait = $if macos { C.MSG_DONTWAIT | 0x20000 } $else { C.MSG_DONTWAIT }
+
 pub const error_ewouldblock = int(C.EWOULDBLOCK)
 pub const error_einprogress = int(C.EINPROGRESS)
 pub const error_eagain = int(C.EAGAIN)

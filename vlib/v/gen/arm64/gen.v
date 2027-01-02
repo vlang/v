@@ -47,6 +47,7 @@ mut:
 	ra_preds         []int
 	ra_live_stamp    []int
 	ra_def_stamp     []int
+	ra_loop_weight   []int
 	ra_stamp         int
 	ra_list          []LiveInterval
 	ra_live          []LiveInterval

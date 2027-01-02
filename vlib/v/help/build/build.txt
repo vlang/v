@@ -117,7 +117,7 @@ NB: the build flags are shared with the run command too:
 
   -max-generic-instances <n>
     Cap the number of distinct generic specializations in one compilation at <n>
-    (default 4096). Exceeding the cap is a compile error that names the limit;
+    (default 16384). Exceeding the cap is a compile error that names the limit;
     raise it with a larger value when a program legitimately needs more instances.
 
   -M <file>

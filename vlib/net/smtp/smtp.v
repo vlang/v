@@ -8,6 +8,7 @@ module smtp
 import net
 import net.ssl
 import net.sasl
+import net.urllib
 import encoding.base64
 import strings
 import time
@@ -1055,13 +1056,19 @@ fn (a &Attachment) to_string() string {
 	// upload name) and are interpolated verbatim into the MIME headers below,
 	// so strip CR and LF the same way strip_crlf() does for other header
 	// values: otherwise they inject arbitrary headers or terminate DATA.
-	filename := quote_name(strip_crlf(a.filename))
+	name := strip_crlf(a.filename)
+	filename := if name.is_ascii() {
+		'filename=${quote_name(name)}'
+	} else {
+		// Header fields are ASCII, so other names use the form of RFC 2231.
+		"filename*=UTF-8''" + urllib.query_escape(name).replace('+', '%20')
+	}
 	cid := if a.cid != '' {
 		'Content-ID: <${strip_crlf(a.cid)}>${crlf}'
 	} else {
 		''
 	}
-	return 'Content-Type: application/octet-stream${crlf}${cid}Content-Transfer-Encoding: base64${crlf}Content-Disposition: attachment; filename=${filename}${crlf}${crlf}${fold_base64(base64.encode(a.bytes))}'
+	return 'Content-Type: application/octet-stream${crlf}${cid}Content-Transfer-Encoding: base64${crlf}Content-Disposition: attachment; ${filename}${crlf}${crlf}${fold_base64(base64.encode(a.bytes))}'
 }
 
 fn fold_base64(encoded string) string {

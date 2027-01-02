@@ -230,6 +230,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
 - Split a string with a string delimiter, as in `path.split('|')`. Matches do not overlap.
   Leading, adjacent and trailing delimiters preserve empty fields. An empty delimiter splits
   the input into individual UTF-8 runes and produces an empty array for an empty input.
+  `line.split_nth(' ', 3)` returns at most three parts, and the last one keeps the rest of the
+  input. A limit below one means no limit. `.split_n()` is the same method.
   Use `.split_into_lines()` for LF, CRLF or CR line endings. It keeps empty lines but adds
   no extra line after a final line ending. Empty input gives an empty array.
 - Join a `[]string` with a string separator, as in `roots.join('|')`. Joining an empty array
@@ -600,6 +602,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   several values or none, as in `return dir.open(name)`. Inside the returned value this also works
   at the end of an `or` or `unsafe` block and in the arms of an `if` or `match` with a value.
   `return text.index(part)` works the same way in a function that returns `?int`.
+  An arm of a returned `if` or `match` can be `none` in a function with a `?` result or an
+  error with a `!` result, as in `return if path != '' { path } else { none }`.
   A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.
   Its public `.msg()` and `.code()` methods override the empty message and zero code.
   `err.str()`, `${err}`, `println(err)` and `eprintln(err)` give the message, followed by
@@ -656,6 +660,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   The Darwin constants `C.memory_order_relaxed`, `C.memory_order_acquire` and
   `C.memory_order_release` are available as `i32` values.
   Linking requires the objects and archives to exist. The compiler does not build C sources.
+- A comparison can mix an `int` with a `u32` or a narrower integer, as in
+  `u32(information.st_uid) != os.getuid()`. A negative literal cannot be compared with an
+  unsigned value. Masking an unsigned 8-bit or 16-bit value with a C constant gives an `int`.
 - Explicit `fn C.name(...)` declarations accept named or unnamed parameters.
   C calls support up to 16 arguments including an optional `...int` or `...voidptr` tail.
   Darwin arm64 passes the first eight fixed arguments in registers. Additional fixed arguments
@@ -665,7 +672,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Native functions returning `int` or `i32` use the 32-bit C ABI. Use `i64` for signed 64-bit
   native results.
   Pass C literals such as `c'abc'` to `&char` parameters.
-  In an `unsafe` block, `&char(s.str)` borrows a V string's bytes and
+  `&char(s.str)` borrows a V string's bytes. In an `unsafe` block,
   `cstring_to_vstring(ptr)` copies a non-null C string into new storage.
   Append C string pointers to `[]&char{}` and terminate the vector with `&char(unsafe { nil })`.
   Its `.data` supplies a native `&&char` argument.
@@ -693,6 +700,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `<sys/wait.h>` and `<unistd.h>` directives without reading the headers.
   It also accepts the Darwin random source's `<sys/random.h>` directive.
   The evaluator can use `<stdio.h>` with Darwin's `C.SEEK_SET`, `C.SEEK_CUR` and `C.SEEK_END`.
+  Darwin's values for the `C.O_*` flags, `C.AT_FDCWD`, `C.AT_REMOVEDIR`, `C.S_IFMT`, the
+  common file types, owner permissions and job-control signals are also available.
   Its file operations also recognize `C.EBADF`, `C.EIO`, `C.EAGAIN` and `C.ENOMEM`.
 - Darwin's `C.proc_pid_rusage` can write to a mutable local of the `V3RusageInfo` type in
   `v.bench`. Use a literal or a same-module integer constant for flavor 0 or 4. The native
@@ -718,6 +727,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `C.mach_timebase_info_data_t`. Their V declarations must match the field names, order and
   widths in `vlib/time`. Named initializers zero omitted fields. V functions can pass and return
   these records and `C.timespec` by value. C functions take pointers to the records.
+  `C.stat{}` works the same way with the field names in `vlib/os`, for `C.stat`, `C.lstat` and
+  `C.fstat`. Its fields are read-only.
   Use `&local` for a borrowed record and `voidptr(&seconds)` for the `i64` input to
   `C.gmtime_r` or `C.localtime_r`. The target defines `C.CLOCK_REALTIME` and
   `C.CLOCK_MONOTONIC`. A constant can call a zero-argument C function at startup.

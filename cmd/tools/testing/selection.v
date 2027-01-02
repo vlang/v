@@ -6,7 +6,7 @@ import v.cmdexec
 
 // path_key normalizes a path for set membership: absolute, normalized
 // separators, and case-insensitive on Windows.
-pub fn path_key(path string) string {
+fn path_key(path string) string {
 	normalized := os.norm_path(os.abs_path(path))
 	return if os.user_os() == 'windows' { normalized.to_lower() } else { normalized }
 }
@@ -175,12 +175,56 @@ fn parse_cone_batch(output string, inputs []string) !map[string][]string {
 	return cones
 }
 
-// filter_changed_files keeps the test files whose dependency cone, or the test
-// file itself, intersects `changed`. A cone that cannot be computed keeps the
-// test: selection must fail open, never silently skip coverage.
-pub fn filter_changed_files(files []string, changed []string, vexe string, vargs []string) []string {
-	return filter_changed_files_with(files, changed, fn [vexe, vargs] (file string) ![]string {
-		return dependency_files(vexe, vargs, file)
+// ConeCache computes each test file's dependency cone at most once, so that
+// affected-test selection and verdict caching share one `-print-v-files` call.
+// A failed cone is remembered as a failure: selection keeps the test (fail open),
+// while the verdict cache neither reuses nor stores a pass for it (fail closed).
+@[heap]
+pub struct ConeCache {
+	cone_fn fn (string) ![]string @[required]
+mut:
+	cones  map[string][]string
+	failed map[string]IError
+}
+
+// new_cone_cache returns a cone cache backed by `vexe` and `vargs`.
+pub fn new_cone_cache(vexe string, vargs []string) &ConeCache {
+	return &ConeCache{
+		cone_fn: fn [vexe, vargs] (file string) ![]string {
+			return dependency_files(vexe, vargs, file)
+		}
+	}
+}
+
+// cone_for returns the dependency cone of `file`, or the error of its first computation.
+pub fn (mut c ConeCache) cone_for(file string) ![]string {
+	key := path_key(file)
+	if failure := c.failed[key] {
+		return failure
+	}
+	if cone := c.cones[key] {
+		return cone
+	}
+	cone := c.cone_fn(file) or {
+		c.failed[key] = err
+		return err
+	}
+	c.cones[key] = cone
+	return cone
+}
+
+// add_batch computes the cones of all `files` in one compiler invocation, see
+// batch_dependency_files. A file without an answer keeps its own `-print-v-files` call.
+pub fn (mut c ConeCache) add_batch(vexe string, vargs []string, files []string) ! {
+	for key, cone in batch_dependency_files(vexe, vargs, files)! {
+		c.cones[key] = cone
+	}
+}
+
+// filter_changed is filter_changed_files_with on the cones of this cache.
+pub fn (mut c ConeCache) filter_changed(files []string, changed []string) []string {
+	return filter_changed_files_with(files, changed, fn [mut c] (file string) ![]string {
+		return c.cone_for(file)
 	})
 }
 
@@ -204,8 +248,9 @@ fn (mut lookup ChangedLookup) is_affected(path string) bool {
 	return answer
 }
 
-// filter_changed_files_with is filter_changed_files with an injectable cone
-// function, so selection logic is testable without invoking the compiler.
+// filter_changed_files_with keeps the test files whose dependency cone, or the test
+// file itself, intersects `changed`. A cone that cannot be computed keeps the
+// test: selection must fail open, never silently skip coverage.
 pub fn filter_changed_files_with(files []string, changed []string, cone fn (string) ![]string) []string {
 	if changed.len == 0 {
 		return files

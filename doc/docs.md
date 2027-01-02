@@ -435,7 +435,7 @@ can track V inputs without parsing V source. C compiler dependency flags remain 
 `-cflags`.
 
 `-max-generic-instances <n>` caps the distinct generic function, struct and sum specializations
-of one compilation at `<n>` (default `4096`). When a program exceeds the cap, V reports a
+of one compilation at `<n>` (default `16384`). When a program exceeds the cap, V reports a
 diagnostic naming the limit and stops instead of exhausting time and memory on runaway
 monomorphization; raise the cap for programs that legitimately need more instances.
 
@@ -7918,13 +7918,23 @@ v test --cache=/tmp/vtests dir/
 v test --cache-refresh dir/   # discard matching entries and run again
 ```
 
-The key includes the compiler path and version, flags, test source, imported V
-sources and the V file names in their directories. Any missing input or invalid
-record causes the test to run again. A successful run saves a verdict only if
-the inputs still match and the test ran successfully. The runner bypasses
+The key includes the compiler path and version, flags, seed, test source,
+imported V sources and the V file names in their directories. Any missing input
+or invalid record causes the test to run again. A successful run saves a verdict
+only if the inputs still match and the test ran successfully. The runner bypasses
 the verdict cache when resuming a session with `VTEST_RESUME_DIR` or listing
 units with `VTEST_LIST_UNITS`. For tests that read other files or external services,
 use `--cache-refresh` or change `VTEST_CACHE_SALT` when those inputs change.
+
+To pin or draw the seed for seeded/randomized tests, pass `-seed`:
+
+```sh
+v test -seed 42 dir/      # fixed seed
+v test -seed random dir/  # draw one seed for the session (0 does the same)
+```
+
+`VTEST_SEED` sets the seed when `-seed` is absent; a failure prints the seed
+needed to repeat it.
 
 You can put additional test data, including .v source files in a folder, named
 `testdata`, right next to your _test.v files. V's test framework will *ignore*
@@ -13123,7 +13133,8 @@ This will make V produce the `file.c` then stop.
 If you want to see the generated C source code for *just* a single C function,
 for example `main`, you can use: `-printfn main -o file.c`.
 
-To debug the V executable itself you need to compile from src with `./v -g -o v cmd/v`.
+To debug the V executable itself you need to compile from src with
+`./v -g -keepc -o ./vnew cmd/v` (never overwrite `./v`).
 
 You can debug tests with for example `v -g -keepc prog_test.v`. The `-keepc` flag is needed,
 so that the executable is not deleted, after it was created and ran.
@@ -13463,7 +13474,7 @@ function, for example:
 
 **Example of C function redeclaration**
 ```v oksyntax
-fn C.name_of_the_C_function(param1 int, const_param2 &char, param3 f32) f64
+fn C.name_of_the_C_function(param1 i32, const_param2 &char, param3 f32) f64
 ```
 ... and then later, you will be able to call the same way you would V function:
 ```v oksyntax

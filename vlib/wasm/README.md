@@ -102,3 +102,7 @@ fn main() {
 
 `wrap_core_module_strings` lifts chosen exports under another name, with other parameter
 names and types, including `string`. See `CabiStringExport`.
+
+These functions leave out the exports that they cannot lift. `wrap_core_module_exports` exports
+exactly the functions that it is given, or returns an error. `wit.wrap_component` uses it to wrap
+a module for a world of a WIT document.

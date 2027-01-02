@@ -1019,7 +1019,10 @@ The verifier expands loops over immutable arrays and ranges with immutable `int`
 bounds when their length is known to be small, as after `requires n <= 8`.
 When it finds inputs that exceed the expansion budget, it can check one arbitrary
 iteration, as in `matching` below. A local that the loop changes is then unknown
-after it, apart from simple bounds on counters.
+after it, apart from simple bounds on counters, accumulators and the ends of a binary
+search, as in `first_word`, `parse_number` and `first_above`. Each of these bounds is a
+goal of its own. In `first_above`, another goal is that every iteration gets closer to the
+end of the loop. Use `lo + (hi - lo) / 2`, because `lo + hi` can overflow.
 Here the first loop visits a fixed array. The second exits on its first iteration
 even when the upper bound is large. Loops over string literals and checked string
 slices visit bytes, with indices starting at zero. A loop over a mutable string
@@ -1036,6 +1039,52 @@ length but treats elements as unknown when the loop might write shared memory.
 When a loop iterates `a[lo..hi]` directly, index zero refers to the original `a[lo]`.
 A dynamic array slice shares its buffer, so the same rule for writes applies.
 A fixed array slice copies the selected elements before the loop.
+
+```v
+fn first_above(sorted []int, limit int) int {
+	mut lo := 0
+	mut hi := sorted.len
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if sorted[mid] <= limit {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	assert lo >= 0 && lo <= sorted.len
+	return lo
+}
+
+fn first_word(text string) string {
+	mut i := 0
+	for i < text.len && text[i] != ` ` {
+		i++
+	}
+	assert i <= text.len
+	return text[..i]
+}
+
+fn parse_number(text string) i64 {
+	mut n := i64(0)
+	for c in text {
+		if !c.is_digit() {
+			return -1
+		}
+		n = n * 10 + i64(c - `0`)
+		if n > 1000000 {
+			return -1
+		}
+	}
+	assert n >= 0 && n <= 1000000
+	return n
+}
+
+fn main() {
+	println(first_word('ab c'))
+	println(parse_number('42'))
+}
+```
 
 ```v shared
 module properties

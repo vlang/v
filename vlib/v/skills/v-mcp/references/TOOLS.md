@@ -235,8 +235,9 @@ explicit `path`. See the [subfolder example][affected-tests].
 ```
 
 Run this before `v_test_run` to avoid the full suite after every small change, or
-pass `changed` to `v_test_run` to select and run in one call. The CLI equivalent
-of that selection is `v test --changed[=base]`.
+pass `changed` to `v_test_run` to select and run in one call. `v_affected` follows
+the local import graph; `v test --changed[=base]` uses the compiler's own
+dependency cone.
 
 ### `v_verify`
 
@@ -269,7 +270,9 @@ Run the tests of a file or directory and report what passed, what failed and wha
 the failures said.
 
 ```json
-{"path": "src", "only": "parser", "changed": "HEAD~1"}
+{"path": "src", "only": "parser", "changed": "HEAD~1",
+ "cache": true, "cache_dir": "build/verdicts", "cache_refresh": true,
+ "salt": "external-input-v1", "seed": "42"}
 ```
 
 `only` is what `VTEST_ONLY` takes: comma-separated fragments, and a test file
@@ -278,7 +281,27 @@ not test functions. The run is always silent, whatever `silent` says.
 
 `changed` runs only the tests affected by files changed since a Git ref, as
 `v test --changed[=base]` does: an empty string uses HEAD, and omitting it runs
-the whole target. `v_affected` lists the same selection without running it.
+the whole target. `v_affected` lists a similar selection without running it.
+
+`cache: true` passes `--cache` to reuse passing verdicts from the user cache
+directory. `cache_dir` passes `--cache=DIR` to use a directory of the project
+instead: it is relative to the workspace root, must stay inside it, and is
+refused with `--read-only`. `cache_refresh: true` passes `--cache-refresh` to
+discard matching verdicts first. Both imply `cache`. The reply to a call that
+uses the cache has `passed_from_cache`, the number of test files that were not
+run again.
+
+A reused verdict is only as good as its key, which covers the V sources of the
+test, the compiler path and version, and the flags:
+
+- A test that reads a data file at run time still passes from the cache after
+  that file changed. Change `salt`, which sets `VTEST_CACHE_SALT` for the call,
+  or pass `cache_refresh: true`.
+- A compiler rebuilt from the same commit, such as `./vnew` after an edit, has
+  the same version. Pass `cache_refresh: true` after every rebuild.
+
+`seed` passes `-seed` to choose a test seed: a `u64` fixes it, while `random` or
+`0` draws one for the session (`VTEST_SEED` is the fallback).
 
 ### `v_doctor`
 
@@ -293,6 +316,9 @@ to understand a web app you have not opened.
 
 For `@['/login'; get; post]`, expect two entries for `/login` in attribute order,
 first `get` and then `post`.
+An unannotated `index` handler yields `get /index`. A handler with only `@['/foo']`
+yields `get /foo`. Methods of the request context, for example `not_found`, are left
+out: veb does not register them.
 
 ```json
 {"path": "src/main.v"}

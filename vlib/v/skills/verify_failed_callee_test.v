@@ -17,7 +17,7 @@ fn promised(x int) int ensures result > x { return x }
 pub fn free(x int) { plain(x) assert x == x }
 pub fn blocked(x int) { promised(x) assert x == x }
 ')!
-	result := os.exec([@VEXE, 'verify', '--solver', solver, path])
+	result := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, path])
 	assert result.exit_code == 1, result.output
 	assert !result.output.contains('not proved in `free`'), result.output
 	assert result.output.contains('not proved in `blocked`'), result.output

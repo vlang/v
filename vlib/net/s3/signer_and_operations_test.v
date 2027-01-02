@@ -205,6 +205,22 @@ fn test_presign_rejects_invalid_expiry() {
 	}
 }
 
+fn test_client_presign_rejects_unsupported_method() {
+	c := new_client(Credentials{
+		access_key_id:     'KEY'
+		secret_access_key: 'secret'
+		region:            'us-east-1'
+		endpoint:          'https://s3.example.com'
+		bucket:            'bucket'
+	})
+	assert c.presign('key', method: .put)!.contains('X-Amz-Signature=')
+	if url := c.presign('key', method: .patch) {
+		assert false, 'PATCH must be rejected, got ${url}'
+	} else {
+		assert err.msg().contains('InvalidMethod')
+	}
+}
+
 fn test_presign_url_contains_required_query_params() {
 	creds := Credentials{
 		access_key_id:     'KEY'

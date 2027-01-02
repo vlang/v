@@ -380,6 +380,8 @@ mut:
 	loop_slice SliceLoop
 	// The operands captured by the innermost loop over a concatenation.
 	loop_join StringJoinLoop
+	// The range that the loop being checked makes smaller.
+	narrowed Narrowing
 	// The array whose `.len` bounds the innermost range loop being expanded.
 	loop_bound_owner string
 	// The number of `unsafe` blocks around the current statement.

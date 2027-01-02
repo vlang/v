@@ -11,7 +11,7 @@ fn test_cover_hotspots_rank_covered_lines_and_apply_file_filters() {
 	os.write_file(os.join_path(root, 'test.json'), '{"file":"z_test.v","points":[8]}')!
 	os.write_file(os.join_path(root, 'ctest.json'), '{"file":"z_test.c.v","points":[6]}')!
 	os.write_file(os.join_path(root, 'counts.csv'), 'meta,point,hits\na,0,2\na,1,2\nz,0,2\nz,1,8\ntest,0,10\nctest,0,11\n')!
-	args := [@VEXE, 'cover', '--hotspots', '-P', 'false']
+	args := [@VEXE, '-no-prod-options', 'cover', '--hotspots', '-P', 'false']
 	hits := os.exec([...args, root])
 	assert hits.exit_code == 0, hits.output
 	assert hits.output.split_into_lines().map(it.fields().join(' ')) == ['8 z.v:7:', '2 a.v:2:',

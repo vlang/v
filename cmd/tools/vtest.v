@@ -124,6 +124,9 @@ fn main() {
 	// Overlapping arguments (`v test dir dir/sub`) name a file more than once. Run it once:
 	// a batch with the same file twice does not even compile.
 	ts.files = unique_test_files(ts.files)
+	// `--changed` and `--cache` both need the same dependency cone per test
+	// file, so compute and cache it once for the whole session.
+	mut cones := testing.new_cone_cache(ts.vexe, session_args)
 	select_changed := changed || changed_paths.len > 0
 	mut changed_files := []string{}
 	if select_changed {
@@ -145,19 +148,13 @@ fn main() {
 			return
 		}
 	}
-	vexe := ts.vexe
-	mut batch_cones := map[string][]string{}
 	if fast_cones && (select_changed || cache_enabled) && ts.files.len > 1 {
-		batch_cones = testing.batch_dependency_files(vexe, session_args, ts.files) or {
+		cones.add_batch(ts.vexe, session_args, ts.files) or {
 			eprintln('--fast-cones: ${err}; falling back to exact cones')
-			map[string][]string{}
 		}
 	}
 	if select_changed {
-		ts.files = testing.filter_changed_files_with(ts.files, changed_files,
-			fn [vexe, session_args, batch_cones] (file string) ![]string {
-				return cone_lookup(vexe, session_args, batch_cones, file)
-			})
+		ts.files = cones.filter_changed(ts.files, changed_files)
 		if ts.files.len == 0 {
 			eprintln('No test files depend on the ${changed_files.len} changed file(s).')
 			ts.discard()
@@ -187,7 +184,7 @@ fn main() {
 				selected << file
 				continue
 			}
-			cone := cone_lookup(vexe, session_args, batch_cones, file) or {
+			cone := cones.cone_for(file) or {
 				selected << file
 				continue
 			}
@@ -242,15 +239,6 @@ fn main() {
 	if ts.has_failures() {
 		exit(1)
 	}
-}
-
-// cone_lookup returns a precomputed batch cone when available, and otherwise
-// asks the compiler for the exact `-print-v-files` cone of one test file.
-fn cone_lookup(vexe string, vargs []string, batch map[string][]string, file string) ![]string {
-	if deps := batch[testing.path_key(file)] {
-		return deps
-	}
-	return testing.dependency_files(vexe, vargs, file)
 }
 
 // unique_test_files keeps the first of the paths in `files` that name the same file.
