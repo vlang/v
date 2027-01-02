@@ -4744,6 +4744,11 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 		receiver_name_id = clean.source_type_id()
 		is_interface_receiver = true
 	} else if clean is types.Alias {
+		// The field rule below does not depend on the receiver: apply it before
+		// the method lookups that only name the receiver.
+		if _ := g.selector_declared_type(selector_id) {
+			return false
+		}
 		receiver_name_id = clean.source_type_id()
 		base_receiver_name_id := clean.base_type.source_type_id()
 		if g.resolve_method_name(receiver_name_id, method).len == 0
@@ -4757,6 +4762,10 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 		}
 	} else if clean is types.String || clean is types.Primitive || clean is types.Char
 		|| clean is types.Rune {
+		// As for an alias: `s.len` is a field access, whatever methods exist.
+		if _ := g.selector_declared_type(selector_id) {
+			return false
+		}
 		receiver_name_id = clean.source_type_id()
 		if g.resolve_method_name(receiver_name_id, method).len == 0 {
 			if alias_method := g.find_alias_method(receiver_name_id, method) {
