@@ -1202,6 +1202,25 @@ fn left() {
 	x := a.pop_left()
 	assert a.len == 1 && x == 128
 }
+fn alternating() {
+	mut a := More([5, 17, 128, 255])
+	x := a.pop_left()
+	y := a.pop()
+	z := a.pop_left()
+	w := a.pop()
+	assert x == 5 && y == 255 && z == 17 && w == 128 && a.len == 0
+}
+fn wrong_second() {
+	mut a := More([1, 255])
+	a.pop_left()
+	assert a.pop() == 1
+}
+fn changed_after_pop() {
+	mut a := More([1, 255])
+	a.pop()
+	a[0] = 2
+	assert a.pop_left() == 1
+}
 fn wrong() {
 	mut a := More([1, 255])
 	assert a.pop() == 1
@@ -1229,9 +1248,9 @@ fn appended() {
 	for bits in [32, 64] {
 		program := generate_partial('bytes.v', source, bits)!
 		assert program.skipped.len == 0, program.skipped.str()
-		assert program.obligations.count(it.description.starts_with('assertion:')) == 7
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 10
 		for goal in program.obligations {
-			exact := goal.function_name in ['left', 'right']
+			exact := goal.function_name in ['left', 'right', 'alternating']
 				&& comptime_fact('little_endian') == 'true'
 			expected := if !exact && goal.description.starts_with('assertion:') {
 				Status.disproved

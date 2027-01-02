@@ -43,4 +43,3 @@ jobs:
           use-prebuilt: 'false'
       - name: Run the bare runtime tests
         run: v run ci/bare_runtime_ci.vsh
-

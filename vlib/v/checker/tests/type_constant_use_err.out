@@ -1,0 +1,41 @@
+vlib/v/checker/tests/type_constant_use_err.vv:4:7: error: duplicate const `User.age`
+    2 | 
+    3 | const User.age = 1
+    4 | const User.age = 2
+      |       ~~~~~~~~~~~~
+    5 | const User.Big = 3
+    6 | const User.cycle = User.cycle + 1
+vlib/v/checker/tests/type_constant_use_err.vv:5:7: error: const names cannot contain uppercase letters, use snake_case instead
+    3 | const User.age = 1
+    4 | const User.age = 2
+    5 | const User.Big = 3
+      |       ~~~~~~~~~~~~
+    6 | const User.cycle = User.cycle + 1
+    7 |
+vlib/v/checker/tests/type_constant_use_err.vv:6:20: error: cycle in constant `User.cycle`
+    4 | const User.age = 2
+    5 | const User.Big = 3
+    6 | const User.cycle = User.cycle + 1
+      |                    ~~~~~~~~~~
+    7 | 
+    8 | fn main() {
+vlib/v/checker/tests/type_constant_use_err.vv:6:20: error: mismatched types `void` and `int literal`
+    4 | const User.age = 2
+    5 | const User.Big = 3
+    6 | const User.cycle = User.cycle + 1
+      |                    ~~~~~~~~~~~~~~
+    7 | 
+    8 | fn main() {
+vlib/v/checker/tests/type_constant_use_err.vv:9:2: error: cannot modify constant `User.age`
+    7 | 
+    8 | fn main() {
+    9 |     User.age = 5
+      |     ~~~~~~~~
+   10 |     println(User.nope)
+   11 | }
+vlib/v/checker/tests/type_constant_use_err.vv:10:15: error: unknown constant or static method `User.nope`
+    8 | fn main() {
+    9 |     User.age = 5
+   10 |     println(User.nope)
+      |                  ~~~~
+   11 | }

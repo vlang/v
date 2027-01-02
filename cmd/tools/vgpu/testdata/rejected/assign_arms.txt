@@ -1,0 +1,10 @@
+fn two() (int, int) { return 1, 2 }
+fn main() {
+	n := 0
+	BODY
+}
+---
+a, b := if n == 0 { 1, 2 } else { 3 }\nprintln(a + b)
+a, b := if n == 0 { 1, 2 } else { 3, 4, 5 }\nprintln(a + b)
+a, b := if n == 0 { 1, 'x' } else { 'y', 2 }\nprintln(b)
+a, b := match n { 0 { two() } else { 3 } }\nprintln(a + b)

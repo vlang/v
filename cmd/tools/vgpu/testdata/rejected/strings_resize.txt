@@ -1,0 +1,19 @@
+fn main() {
+	xs := [3, 1, 2]
+	mut ys := [3, 1, 2]
+	mut bytes := [u8(1)]
+	s := 'abc'
+	n := 5
+	BODY
+	println(xs.len + ys.len + bytes.len + s.len + n)
+}
+---
+ys.trim('a')
+ys.trim()
+ys.delete_many(0)
+ys.delete_many(0, 1, 2)
+println(xs.pop_left())
+ys.drop(true)
+println(n.ascii_str())
+println(s.hex_full())
+println(n.reverse())

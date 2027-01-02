@@ -88,6 +88,30 @@ unsigned char func_name(int * p, index int);
 fn C.func_name(p &i32, index i32) u8
 ```
 
+The type behind the pointer has to have the C width. A C `int` is 32 bits, while a V `int`
+is 64 bits on 64-bit targets, so give a parameter declared as `&i32` the address of an `i32`:
+
+```v ignore
+// int get_status(int *status);
+fn C.get_status(status &i32) i32
+
+mut status := i32(0)
+C.get_status(&status)
+```
+
+The address of a V `int` is wrong there. V does not report it. A C compiler can reject the
+call, or accept it and leave C to write half of the variable, so that `-1` reads back as
+`4294967295`.
+
+Declaring the parameter as `&int` works only when the argument is written directly as the address
+of an `int` variable or struct field, like `&x` or `&s.field`. V then passes C the address of a
+temporary C `int`, and copies the result back after the call. A pointer held in a variable, or the
+address of an array element, does not get this copy, and a pointer that C keeps is left pointing
+at the dead temporary. Use `i32` storage in those cases.
+
+Give a C function the same parameter types as its other declarations in the program,
+including any in `vlib`. V can reject modules that declare different ones.
+
 For a C output parameter, pass the address of the variable or struct field that C should update.
 A cast such as `voidptr(&handle)` preserves that address when passed to a C `void **`
 parameter declared as `&voidptr` in V. Writes by C update the original caller storage,

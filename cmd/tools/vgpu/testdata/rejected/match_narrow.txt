@@ -1,0 +1,25 @@
+type Ty = Ctx | int
+struct Ctx { name string n int }
+fn find(n int) ?Ctx { if n > 1 { return Ctx{'c', n} } return none }
+fn num(n int) ?int { if n > 1 { return n } return none }
+fn main() {
+	mut s := num(3)
+	c := find(3)
+	b := c == none
+	BODY
+}
+---
+println(s + 1)
+println(c.n)
+if c == none { println(c.n) }
+if c != none || b { println(c.n) }
+if c == none || b { } else { println(c.zz) }
+if s != none { x := s or { 0 } println(x) }
+if s != none { if x := s { println(x) } }
+if c == none && b { return } println(c.n)
+if c != none { } println(c.n)
+if c == none { println('n') } println(c.n)
+x := [Ty(1), true]
+x := [1, Ty(1)]
+x := if b { c } else { 1 }
+x := if b { none } else { none }

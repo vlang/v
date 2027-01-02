@@ -1,0 +1,42 @@
+vlib/v/checker/tests/type_constant_err.vv:17:7: error: `User.new` is already a static method
+   15 | }
+   16 | 
+   17 | const User.new = 1
+      |       ~~~~~~~~~~~~
+   18 | const User.limit = 2
+   19 | const User.name = 'x'
+vlib/v/checker/tests/type_constant_err.vv:18:7: error: `User.limit` is already a method
+   16 | 
+   17 | const User.new = 1
+   18 | const User.limit = 2
+      |       ~~~~~~~~~~~~~~
+   19 | const User.name = 'x'
+   20 | const Color.red = 1
+vlib/v/checker/tests/type_constant_err.vv:19:7: error: `User.name` cannot be a constant: `.name` is compile-time metadata of every type
+   17 | const User.new = 1
+   18 | const User.limit = 2
+   19 | const User.name = 'x'
+      |       ~~~~~~~~~~~~~~~
+   20 | const Color.red = 1
+   21 | const Percent.max = 3
+vlib/v/checker/tests/type_constant_err.vv:20:7: error: `Color.red` is already an enum value
+   18 | const User.limit = 2
+   19 | const User.name = 'x'
+   20 | const Color.red = 1
+      |       ~~~~~~~~~~~~~
+   21 | const Percent.max = 3
+   22 | const Nope.x = 1
+vlib/v/checker/tests/type_constant_err.vv:21:7: error: `Percent.max` is already a range member
+   19 | const User.name = 'x'
+   20 | const Color.red = 1
+   21 | const Percent.max = 3
+      |       ~~~~~~~~~~~~~~~
+   22 | const Nope.x = 1
+   23 |
+vlib/v/checker/tests/type_constant_err.vv:22:7: error: unknown type `Nope` of the constant `Nope.x`: a type constant is declared in the module of its type
+   20 | const Color.red = 1
+   21 | const Percent.max = 3
+   22 | const Nope.x = 1
+      |       ~~~~~~~~~~
+   23 | 
+   24 | fn main() {

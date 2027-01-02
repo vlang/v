@@ -148,6 +148,8 @@ pub:
 pub mut:
 	// hot_fn extracts raw machine code for a single function only (hot reload).
 	hot_fn string
+	// wasm_cabi enables canonical-ABI strings for wasm exports (`-d wasm_cabi`, `-component`).
+	wasm_cabi bool
 }
 
 // without_excluded returns files minus explicit exclusions and hosted math
@@ -432,9 +434,10 @@ pub fn option_may_consume_value(option string) bool {
 		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
 		'-message-limit', '-meta-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-std',
 		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
-		'-b', '-backend', '-es', '--es', '-compile-backend', '--compile-backend', '-backend-source', '-path',
-		'-bare-builtin-dir', '-target', '-platform', '-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain',
-		'-line-info', '-memory-limit', '--memory-limit', '-orm-schema']
+		'-b', '-backend', '-es', '--es', '-compile-backend', '--compile-backend', '-backend-source',
+		'-path', '-bare-builtin-dir', '-target', '-platform', '-custom-prelude', '-raw-vsh-tmp-prefix',
+		'-cmain', '-line-info', '-memory-limit', '--memory-limit', '-orm-schema',
+		'-print-v-files-manifest', '-wit']
 }
 
 fn two_digits(value int) string {

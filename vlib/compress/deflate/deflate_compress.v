@@ -555,7 +555,10 @@ fn (mut c Compressor) write_zlib_stream(data []u8) ! {
 // write_gzip_stream writes a complete RFC 1952 gzip stream into the prepared
 // writer, leaving the caller to finish or take the output.
 fn (mut c Compressor) write_gzip_stream(data []u8) ! {
-	c.w.put_bytes(gzip_header_prefix[..])
+	// Slicing the fixed array would copy it to the heap on every call.
+	for b in gzip_header_prefix {
+		c.w.put(b)
+	}
 	c.w.put(gzip_xfl(c.level))
 	c.w.put(0xff)
 	c.encode_raw(data)!

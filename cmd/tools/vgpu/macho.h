@@ -62,7 +62,7 @@ GPU_NOINLINE void order_startup(Input b, uint count, GLOBAL uint *order) {
             Function f = b.functions[work[--top]];
             for (uint j = 0; j < f.words; j++) {
                 uint v = b.code[f.base+j];
-                if (v == Literal) {
+                if (v == Literal || v == Text) {
                     j += b.code[f.base+j+1] & 0x3ffffff;
                     continue;
                 }
@@ -152,7 +152,7 @@ GPU_NOINLINE void select_functions(Input b) {
         if (f.error) continue;
         for (uint j = 0; j < f.words; j++) {
             uint op = b.code[f.base+j];
-            if (op == Literal) {
+            if (op == Literal || op == Text) {
                 j += b.code[f.base+j+1] & 0x3ffffff;
                 continue;
             }
@@ -164,6 +164,7 @@ GPU_NOINLINE void select_functions(Input b) {
             GLOBAL Function &target = b.functions[id];
             if (target.offset) continue;
             target.offset = 1;
+            if (target.specialization && target.second) target.error = target.second;
             work[top++] = id;
         }
     }
@@ -175,7 +176,7 @@ GPU_NOINLINE void select_functions(Input b) {
         if (!f.offset) {
             f.words = f.error = f.reloc_count = 0;
             f.external = 0;
-        } else if (f.external >= BuiltinSymbols && f.kind != AtomicPointerOp) {
+        } else if (f.external >= BuiltinSymbols && f.kind != IntrinsicOp) {
             f.external = ushort(symbol++);
         }
     }
@@ -195,9 +196,9 @@ GPU Layout measure_macho(Input b, uint begin, uint end) {
         GLOBAL Function &f = b.functions[id];
         if (f.kind == LinkInput) { part.inputs++; continue; }
         if (f.external) {
-            if (f.external < BuiltinSymbols || f.kind == AtomicPointerOp) continue;
+            if (f.external < BuiltinSymbols || f.kind == IntrinsicOp) continue;
             Token name = b.tokens[f.name];
-            part.strings += (f.kind == PollRevents || f.kind == CachePublish || f.kind == WorkerFree) ? 6 :
+            part.strings += f.kind == ExitBinding ? 14 : (f.kind == PollRevents || f.kind == CachePublish || f.kind == WorkerFree) ? 6 :
                             f.kind == SignalBinding ? 8 : name.end - name.start + 2;
             part.symbols++;
             continue;
@@ -228,8 +229,8 @@ GPU void layout_macho(Input b, Layout total) {
     GLOBAL State &st = *b.state;
     GLOBAL uint *out = b.object;
     uint initializers = st.size, nrel = total.relocs, symbols = BuiltinSymbols + total.symbols;
-    uint string_bytes = 54 + total.strings, inputs = total.inputs, words = total.words;
-    for (uint j = 7; j < BuiltinSymbols; j++) {
+    uint string_bytes = 7 + total.strings, inputs = total.inputs, words = total.words;
+    for (uint j = 1; j < BuiltinSymbols; j++) {
         LITERAL const char *name = runtime_symbol(j);
         string_bytes += 2;
         while (*name++) string_bytes++;
@@ -275,17 +276,11 @@ GPU void layout_macho(Input b, Layout total) {
 
     for (uint i = sym; i < str + string_bytes/4; i++) out[i] = 0;
     out[sym] = 1; out[sym+1] = 0x10f; // _main, N_SECT | N_EXT
-    out[sym+4] = 7; out[sym+5] = 1;
-    out[sym+8] = 13; out[sym+9] = 1;
-    out[sym+12] = 21; out[sym+13] = 1;
-    out[sym+16] = 29; out[sym+17] = 1;
-    out[sym+20] = 37; out[sym+21] = 1;
-    out[sym+24] = 45; out[sym+25] = 1;
-    LITERAL const char *names = "\0_main\0_puts\0_printf\0_malloc\0_strcmp\0_strlen\0___error";
+    LITERAL const char *names = "\0_main\0";
     GLOBAL uchar *bytes = (GLOBAL uchar *)(out+str);
-    for (uint i = 0; i < 54; i++) bytes[i] = names[i];
-    uint pos = 54;
-    for (uint j = 7; j < BuiltinSymbols; j++) {
+    for (uint i = 0; i < 7; i++) bytes[i] = names[i];
+    uint pos = 7;
+    for (uint j = 1; j < BuiltinSymbols; j++) {
         out[sym+4*j] = pos;
         out[sym+4*j+1] = 1;
         bytes[pos++] = '_';
@@ -295,14 +290,15 @@ GPU void layout_macho(Input b, Layout total) {
     }
     for (uint i = 0; i < st.count; i++) {
         Function f = b.functions[i];
-        if (f.external < BuiltinSymbols || f.kind == AtomicPointerOp) continue;
+        if (f.external < BuiltinSymbols || f.kind == IntrinsicOp) continue;
         Token name = b.tokens[f.name];
         out[sym+4*f.external] = pos;
         out[sym+4*f.external+1] = 1; // N_UNDF | N_EXT
         bytes[pos++] = '_';
-        if (f.kind == PollRevents || f.kind == CachePublish || f.kind == SignalBinding || f.kind == WorkerFree) {
+        if (f.kind == PollRevents || f.kind == CachePublish || f.kind == SignalBinding || f.kind == WorkerFree ||
+            f.kind == ExitBinding) {
             LITERAL const char *symbol = f.kind == PollRevents ? "poll" : f.kind == CachePublish ? "link" :
-                                         f.kind == WorkerFree ? "free" : "signal";
+                                         f.kind == WorkerFree ? "free" : f.kind == ExitBinding ? "__cxa_atexit" : "signal";
             while (*symbol) bytes[pos++] = *symbol++;
         } else for (uint j = name.start; j < name.end; j++) bytes[pos++] = b.src[j];
         bytes[pos++] = 0;
@@ -331,15 +327,15 @@ GPU void write_function(Input b, uint id) {
     for (uint j = 0; j < f.words; j++) {
         uint v = b.code[f.base+j], pc = f.offset + j;
         if (skip) skip--;
-        else if (v == Literal) skip = b.code[f.base+j+1] & 0x3ffffff;
+        else if (v == Literal || v == Text) skip = b.code[f.base+j+1] & 0x3ffffff;
         else if ((v & 0xffff0000) == AddressLow || (v & 0xffff0000) == AddressHigh) {
             bool high = (v & 0xffff0000) == AddressHigh;
             uint adr = pc - (high ? 2u : 1u);
             uint delta = (b.functions[v & 65535].offset - adr) * 4;
             uint part = high ? delta >> 16 : delta & 65535;
             v = (high ? 0x72a00009 : 0x52800009) | (part << 5); // movk/movz w9
-        } else if ((v & 0xfc000000) == Call || (v >= CallPuts && v <= CallExit)) {
-            uint symbol = v >= CallPuts ? v - CallPuts + 1 : b.functions[v-Call].external;
+        } else if ((v & 0xfc000000) == Call || (v >= CallWritev && v <= CallExit)) {
+            uint symbol = v >= CallWritev ? v - CallWritev + 1 : b.functions[v-Call].external;
             if (symbol) {
                 r -= 2;
                 out[r] = 4*pc;

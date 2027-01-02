@@ -45,6 +45,8 @@ tests running together on a three-CPU runner each get one compiler worker. Fewer
 tests or a memory-limited worker count leave more CPUs available per compilation.
 Test programs keep the original environment and runtime parallelism. Formatting and vetting
 keep their existing settings. So do `-stats` sessions, where the compiler launches the test program.
+`--changed`, `--changed-path` and `--cache` compute the dependency cones of the tests side by side,
+with as many compilers at once as there are test workers.
 
 Resume records replace the previous record only after the new contents are complete.
 On Windows, saving retries temporary sharing errors for about half a second. A refused

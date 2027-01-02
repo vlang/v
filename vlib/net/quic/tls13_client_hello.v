@@ -544,8 +544,10 @@ fn parse_signature_scheme_list_client(data []u8, extension_name string) ![]u16 {
 // a fixed signature_algorithms list).
 pub struct ClientHelloParams {
 pub:
-	random           []u8 // exactly 32 bytes; caller supplies so callers can use a real CSPRNG while tests stay deterministic
-	server_name      string
+	random      []u8 // exactly 32 bytes; caller supplies so callers can use a real CSPRNG while tests stay deterministic
+	server_name string
+	// omit_server_name leaves the server_name extension out (an IP literal, RFC 6066 §3).
+	omit_server_name bool
 	ecdhe_public_key []u8 // 65-byte uncompressed P-256 point or 32-byte X25519 key, matching `group`
 	// RFC 8446 §4.2.7 NamedGroup this ClientHello offers in both
 	// supported_groups and key_share. Defaults to secp256r1.
@@ -568,7 +570,7 @@ pub:
 
 // build_client_hello constructs a complete TLS 1.3 ClientHello handshake
 // message (RFC 8446 §4.1.2), framed via encode_handshake_message. Sends
-// exactly eight extensions: server_name, supported_versions,
+// exactly eight extensions (seven when `omit_server_name` is set): server_name, supported_versions,
 // supported_groups, signature_algorithms, signature_algorithms_cert, alpn,
 // key_share, and quic_transport_parameters (RFC 9001 §8.2) — order doesn't
 // matter per RFC 8446 §4.2 ("extensions MAY appear in any order") except
@@ -638,7 +640,9 @@ pub fn build_client_hello(p ClientHelloParams) ![]u8 {
 	body << u8(0)
 
 	mut extensions := []u8{}
-	extensions << encode_server_name_extension(p.server_name)!
+	if !p.omit_server_name {
+		extensions << encode_server_name_extension(p.server_name)!
+	}
 	extensions << encode_supported_versions_extension()!
 	groups := if p.supported_groups.len > 0 { p.supported_groups } else { [p.group] }
 	extensions << encode_supported_groups_extension_for(groups)!
@@ -799,4 +803,76 @@ pub fn parse_client_hello(body []u8) !ParsedClientHello {
 		cipher_suites: cipher_suites
 		extensions:    extensions
 	}
+}
+
+// ClientServerName is a dialled name after normalise_client_server_name: `name` is what the
+// certificate is verified against and what the extension carries; `send_extension` is false for
+// an IP literal.
+struct ClientServerName {
+	name           string
+	send_extension bool
+}
+
+// normalise_client_server_name turns the name a caller dials into the one name both the
+// ClientHello and the certificate check use. Three steps, in this order: one trailing dot after a
+// closing bracket is removed (`[::1].` gives `[::1]`), one bracket pair around an IPv6 literal is
+// removed, and one trailing dot is removed from what is left (`[a.]` and `a.` give `a`, `a..`
+// gives `a.`). An IP literal sends no server_name extension (RFC 6066 §3: the HostName has no
+// trailing dot, and literal IP addresses are not permitted). A name with nothing left stays
+// empty, and encode_server_name_extension refuses it.
+fn normalise_client_server_name(raw string) ClientServerName {
+	mut name := raw
+	if name.ends_with('].') {
+		name = name[..name.len - 1]
+	}
+	if name.starts_with('[') && name.ends_with(']') {
+		name = name[1..name.len - 1]
+	}
+	if name.ends_with('.') {
+		name = name[..name.len - 1]
+	}
+	return ClientServerName{
+		name:           name
+		send_extension: !is_ip_literal_name(name)
+	}
+}
+
+// is_ip_literal_name reports whether `name`, already stripped of brackets and the trailing dot,
+// reads as an IP address literal, which RFC 6066 §3 keeps out of server_name. An IPv4 literal is
+// four decimal labels of 1 to 3 digits, each at most 255. An IPv6 literal has at least two
+// colons and nothing but hex digits, colons and dots (for a dotted tail) before an optional
+// `%zone`, which must not be empty. This is a shape check, not a parse: a malformed address such
+// as `:::` also passes, and the certificate check still refuses it. A name with one colon
+// (`host:443`), a letter outside a-f, or surrounding whitespace is a name.
+fn is_ip_literal_name(name string) bool {
+	address := name.all_before('%')
+	if address.len + 1 == name.len {
+		return false
+	}
+	if address.contains(':') {
+		if address.count(':') < 2 {
+			return false
+		}
+		for c in address {
+			if !(c.is_hex_digit() || c == `:` || c == `.`) {
+				return false
+			}
+		}
+		return true
+	}
+	labels := address.split('.')
+	if labels.len != 4 || address.len < name.len {
+		return false
+	}
+	for label in labels {
+		if label.len == 0 || label.len > 3 || label.int() > 255 {
+			return false
+		}
+		for c in label {
+			if !c.is_digit() {
+				return false
+			}
+		}
+	}
+	return true
 }

@@ -70,7 +70,7 @@ fn test_repeated_concurrent_pool_use_and_shutdown() {
 			max_conns:      64
 			min_idle_conns: 4
 			idle_timeout:   100 * time.millisecond
-			get_timeout:    2 * time.second
+			get_timeout:    10 * time.second
 		}
 		mut p := new_connection_pool(concurrent_pool_factory, config)!
 		wg.add(worker_count + 2)

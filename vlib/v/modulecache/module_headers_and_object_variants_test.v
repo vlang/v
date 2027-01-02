@@ -60,6 +60,33 @@ pub interface Reader {
 	assert earliest < latest
 }
 
+// A header is parsed again as V source: it must not contain the internal names.
+fn test_header_spells_type_constants_as_the_source_does() ! {
+	root := os.join_path(os.vtmp_dir(), 'v_type_constant_header_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	path := os.join_path(root, 'limits.v')
+	os.write_file(path, "module limits
+pub struct Limits {}
+pub const Limits.max = 4
+pub const Limits.half = Limits.max / 2
+pub const Limits.text = 'x@of@Y'
+pub fn buffer() [Limits.max]int { return [Limits.max]int{} }
+")!
+	mut p := parser.Parser.new(pref.new_preferences())
+	mut a := p.parse_files([path])
+	p.lower_imported_features()
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	header := module_header(a, &tc, 'limits', root, map[string]string{})
+	assert header.contains('pub const Limits.max = 4'), header
+	assert header.contains('pub const Limits.half = Limits.max / 2'), header
+	assert header.contains('[Limits.max]int'), header
+	assert header.contains("'x@of@Y'"), header
+	assert !header.contains('@of@Limits'), header
+}
+
 fn test_header_const_order_keeps_stored_values_in_stable_declaration_slots() ! {
 	root := os.join_path(os.vtmp_dir(), 'v_header_const_slots_${os.getpid()}')
 	os.mkdir_all(root)!

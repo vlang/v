@@ -1,0 +1,31 @@
+const cc = 5
+
+fn f_int(x int) int {
+	return x
+}
+
+fn f_u32(x u32) u32 {
+	return x
+}
+
+fn f_f64(x f64) f64 {
+	return x
+}
+
+fn f_f32(x f32) f32 {
+	return x
+}
+
+fn main() {
+	BODY
+}
+---
+y := i64(5)\nprintln(f_int(y))
+y := 5\nprintln(f_u32(y))
+y := u32(5)\nprintln(f_int(y))
+y := f64(5)\nprintln(f_f32(y))
+println(f_u32(-1))
+println(u8(1) << 8)
+println(u32(1) << 32)
+println(i32(5) == u64(5))
+x := 1 + true\nprintln(x)

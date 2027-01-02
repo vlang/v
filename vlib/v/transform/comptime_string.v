@@ -252,7 +252,11 @@ fn (mut t Transformer) transform_comptime_scalar_decl(id NodeId, node Node) []No
 			if scalar := value {
 				// So can a source local of a generic function, whose body is not checked
 				// for assignments to immutable names.
-				if !t.later_stmts_assign_local(id, lhs.value) {
+				// A live edit replaces the initializer in the transformed tree.
+				// Keep its uses intact so comparisons see the replacement value.
+				live_int := scalar.typ == flat.source_type_int && !isnil(t.tc)
+					&& t.tc.arm64_live && t.cur_module == 'main'
+				if !live_int && !t.later_stmts_assign_local(id, lhs.value) {
 					t.detach_comptime_scalar_locals()
 					t.comptime_scalar_locals[lhs.value] = scalar
 				}

@@ -1,0 +1,23 @@
+enum Kind { a b c }
+type Any = int | string
+fn t(n int, k Kind, s string, b bool, a Any) int {
+	BODY
+}
+fn main() {
+	println(t(1, .a, '', true, Any(1)))
+}
+---
+return match n { 'a' { 2 } else { 3 } }
+return match s { 1 { 2 } else { 3 } }
+return match b { true { 2 } }
+return match b { true { 2 } true { 3 } else { 4 } }
+return match k { .a { 2 } .b { 3 } }
+return match k { .a { 2 } .d { 3 } else { 4 } }
+return match n { 1 { 'a' } else { 3 } }
+return match n { 1 { } else { 3 } }
+match n { 1 { return 2 } }
+if n == 1 { return 2 } else if n == 2 { return 3 }
+x := match n { 1 { 2 } else { 'b' } }\nreturn x
+x := match n { 1 { y := 2 } else { 3 } }\nreturn x
+x := if n == 1 { y := 2\n y } else { 'b' }\nreturn x
+x := if n == 1 { y := 2\n y }\nreturn x

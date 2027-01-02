@@ -63,6 +63,42 @@ fn main() {
 		'drop z', 'drop r2', '4'], out.output
 }
 
+// If only a field was moved, the assignment drops the whole old value with it, so the later use
+// of the field stays rejected.
+fn test_field_moved_before_or_value_is_rejected() {
+	out := run_reassign_after_move('field', "
+struct Plain {
+mut:
+	name string
+}
+
+fn plain(i int) ?Plain {
+	return if i == 1 { none } else { Plain{ name: 'p\${i}' } }
+}
+
+fn length(s string) int {
+	return s.len
+}
+
+fn use(i int) int {
+	mut p := Plain{
+		name: 'first'.clone()
+	}
+	n := length(p.name)
+	p = plain(i) or { Plain{
+		name: 'none'.clone()
+	} }
+	return n + p.name.len
+}
+
+fn main() {
+	println(use(0))
+}
+")
+	assert out.exit_code != 0
+	assert out.output.contains('use of moved value: `p.name`'), out.output
+}
+
 // The assignment drops the old value on every path, so a move inside one of the branches
 // still rejects later uses of the local.
 fn test_local_moved_inside_assigned_branch_is_rejected() {

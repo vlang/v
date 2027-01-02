@@ -235,6 +235,13 @@ pub fn (d PlainDate) until(other PlainDate, largest DateUnit) !CalendarDuration 
 			days: other.iso_days - d.iso_days
 		}
 	}
+	if largest == .week {
+		total := other.iso_days - d.iso_days
+		return CalendarDuration{
+			weeks: total / 7
+			days:  total % 7
+		}
+	}
 	sign := if other.iso_days >= d.iso_days { i64(1) } else { i64(-1) }
 	start := if sign > 0 { d } else { other }
 	end := if sign > 0 { other } else { d }
@@ -243,7 +250,7 @@ pub fn (d PlainDate) until(other PlainDate, largest DateUnit) !CalendarDuration 
 	}
 	sf := start.fields()!
 	ef := end.fields()!
-	mut years := i64(ef.year - sf.year)
+	mut years := if largest == .year { i64(ef.year - sf.year) } else { i64(0) }
 	if years < 0 {
 		years = 0
 	}
@@ -256,10 +263,25 @@ pub fn (d PlainDate) until(other PlainDate, largest DateUnit) !CalendarDuration 
 		}
 		years--
 	}
+	// Counting months from zero would make the work quadratic in the span, because
+	// every add walks all the years again. Start at the month that contains end.
+	mut months := if largest == .month { start.months_to_month_of(end)! } else { i64(0) }
+	for months > 0 {
+		candidate := start.add(CalendarDuration{
+			months: months
+		}) or {
+			months--
+			continue
+		}
+		if candidate.iso_days <= end.iso_days {
+			break
+		}
+		months--
+	}
 	mut cursor := start.add(CalendarDuration{
-		years: years
+		years:  years
+		months: months
 	})!
-	mut months := i64(0)
 	for {
 		// Apply both units from start, as add does. The year step alone
 		// may have constrained February 29 to February 28.
@@ -279,6 +301,24 @@ pub fn (d PlainDate) until(other PlainDate, largest DateUnit) !CalendarDuration 
 		months: months * sign
 		days:   days * sign
 	}
+}
+
+// months_to_month_of returns the number of month steps from the month of d to the
+// month that contains end, both in the calendar of d. d must not be after end.
+// Year lengths are summed, since some calendars have years with 13 months.
+// It returns an error when the calendar of d cannot represent the whole span.
+fn (d PlainDate) months_to_month_of(end PlainDate) !i64 {
+	sf := d.fields()!
+	ef := d.calendar.to_date(end.iso_days)!
+	mut months := i64(ef.month - sf.month)
+	for year in sf.year .. ef.year {
+		in_year := d.calendar.months_in_year(year)
+		if in_year == 0 {
+			return calendar_error(.out_of_range, '${d.calendar.id()} year out of range: ${year}')
+		}
+		months += in_year
+	}
+	return months
 }
 
 // equals compares both the day and the calendar, like Temporal.

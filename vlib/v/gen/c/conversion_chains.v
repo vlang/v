@@ -8,7 +8,7 @@ fn (mut g FlatGen) gen_temporary_bytes_chain(node &flat.Node, resolved string) b
 	$if ownership ? {
 		return false
 	}
-	if g.tc.autofree_enabled() || node.children_count != 2
+	if g.tc.autofree_mode || node.children_count != 2
 		|| (resolved != '' && resolved !in ['string.bytes', 'string__bytes']) {
 		return false
 	}

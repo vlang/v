@@ -76,6 +76,11 @@ It assumes no optional build defines. Use explicit files for other build selecto
 - Functions with up to 32 named parameters including the receiver, mutable arguments,
   and up to eight results. Forward calls and recursion work. Value-returning functions need
   a top-level return. Bind multiple results with a matching declaration, e.g. `a, b := pair()!`.
+  Lists such as `kind, path := fields[0], fields[1]` declare up to eight locals, and
+  `mut lo, mut hi := 0, items.len` makes them mutable. Assign existing mutable locals with
+  `a, b = b, a` or `a, b = pair()`. All values are evaluated before any local changes.
+  Use `_` to ignore a value. An `or` block after the call exits or gives a value for each name,
+  as in `name, size := parse(text) or { '', 0 }`, and must end the statement.
 - `spawn work(arg)` launches a named V function on a Darwin pthread. The target can take
   immutable parameters and return either no result or one ordinary value. Spawned functions
   cannot be variadic, generic, unsafe or fallible. Call `.wait()` once on a thread handle
@@ -95,8 +100,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `select` are unsupported. An array initializer such as `[]thread int{cap: n}` evaluates the
   capacity hint but still copies the array on append.
 - A direct function or method call can omit a final by-value `@[params]` struct argument.
-  The compiler uses the same defaults as an empty struct literal. Required fields still
-  need an explicit argument.
+  Pass named fields directly, as in `os.mkdir(path, mode: 0o700)`. The compiler applies
+  struct defaults, checks required fields and rejects duplicates. This shorthand supports
+  the first 64 fields of structs without embedded records. Imported fields must be public.
 - A final variadic parameter such as `dirs ...string` receives an array. Pass individual
   arguments, omit the tail or supply a single array with `...parts`. A `...voidptr` tail accepts
   pointers and can be forwarded as `[]voidptr`.
@@ -139,10 +145,13 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Unicode `rune` values. String indexing and iteration use bytes. Use `s.bytes()` to copy the
   bytes into a new `[]u8` or `s.runes()` to decode UTF-8 into `[]rune`. Use `rs.string()` to
   encode a rune array and `r.str()` to encode a single rune.
+  Integers support `n.str()` for decimal text, including in braced interpolation.
   Strings and runes support `.to_lower()` and `.to_upper()` using V's single-rune Unicode
   mappings. When needed, the GPU requests `vlib/builtin/rune_map.v` and
   `cmd/tools/vgpu/builtin/case.v` together. These files must be available under the bootstrap
   tool's V repository root or the standalone compiler's working directory.
+  Strings also support `.to_lower_ascii()` and `.to_upper_ascii()`, including in braced
+  interpolation. They change only ASCII letters and need no extra files.
   Invalid UTF-8 consumes one byte per replacement character. Encoding replaces invalid scalars
   and U+0000 with U+FFFD because strings are NUL-terminated.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
@@ -160,19 +169,14 @@ It assumes no optional build defines. Use explicit files for other build selecto
   the 32 MiB input limit. NUL bytes, path interpolation and path escapes are unsupported.
   A string constant can join literal fragments with `+` across lines. The GPU emits one
   string for the whole constant, including when it appears in a braced interpolation.
-  Braced interpolation accepts string constants such as `${module_name.flag}`, local
-  strings and integers (including parameters) and `${err.msg()}`. Local integers use decimal
-  notation. A zero-argument function returning a string or integer can also appear in
-  braces, as in `${label()}` or `${helper.id()}`. This excludes optional and fallible calls.
-  A direct struct field can supply a value, as in `${manifest.backend}`. A `[]string` local,
-  constant or field can use `.join()` with a literal separator, as in `${backends.join(', ')}`.
-  A local string can use `.replace()` with the same literal arguments as outside
-  interpolation, for example `${path.replace('\\', '/')}`. Use `${name.len}` for the decimal byte
-  length of a local string or `${items.len}` for the element count of a local array or map.
+  Braced interpolation accepts any supported expression whose value is a string, integer,
+  boolean, rune or error, as in `${n + 1}`, `${names[i]}`, `${wrap([], names.len)}`,
+  `${err.msg()}`, `${parse(text) or { 0 }}` and `${if ok { 'yes' } else { 'no' }}`. Strings nested
+  in an expression can have interpolations of their own. Format specifiers such as `${n:04d}`,
+  calls to generic functions, function literals and values of other types are unsupported.
   `'${module_name}/${name}'` combines the runtime parts in a single allocation. The scanner
   recognizes nested quotes and braces inside interpolation so skipped branches cannot hide
   later declarations.
-  This does not enable arbitrary expressions in emitted interpolations.
   Decimal, octal and hexadecimal integers default to signed 64-bit `int` on Darwin arm64.
   Use underscores between digits in any of these bases, as in `1_000_000`, `0o7_55` or
   `0x7f80_0000`.
@@ -199,43 +203,96 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `#flag -lm` through libSystem.
 - Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
   `if` expressions in assignments, returns and call arguments. Only the selected arm runs.
+  They can chain `else if` arms in any of these places, and after `<<` as in
+  `lines << if dry { 'keep' } else if old { 'drop' } else { 'wipe' }`. An append also takes a
+  `match` value. In call arguments, an `is` condition does not narrow its variable.
   A local declaration such as `value := if ok { i++ args[i] } else { continue }` can use
   statements before the final value and chain `else if` arms. All arms that reach the
   assignment must produce the same type.
   Loops support conditions, integer ranges,
   and array or string iteration with an optional index, including `break` and `continue`.
+  Use `for mut lock in locks.held { lock.release() }` to change the elements of a mutable
+  local array or array field, with an optional index before `mut`. Each iteration reads the
+  array again, so a loop sees elements that its body appends or an array that it assigns.
+  An append moves the array, so change the element before appending to the same array.
+  Use `for { ... }` for an endless loop. A function can end with one that has no `break`.
   Three-clause loops such as `for i := 0; i < args.len; i++ { ... }` declare a mutable
   `int` counter. The final clause can increment or decrement that counter with `++` or `--`.
+- `defer { ... }` runs its block when the surrounding scope ends, including by `return`, `break`,
+  `continue` or a failed call with `!` or `?`. Blocks run in reverse order, after the return value
+  has been evaluated. `exit()` skips them. `defer(fn)`, `$res()` and a `defer` directly in an `if`
+  arm that produces a value are not supported.
 - On a `[]string`, `names.index(name)` returns the first matching position (starting at zero)
   or `-1` if there is no match. Use `rows[i] << item` to append one item to a dynamic array
-  stored in a mutable array. Appending a matching array adds all its elements. The row index
-  is bounds checked.
+  stored in a mutable array, and `locks.names << name` for a mutable array field of a mutable
+  struct. Appending a matching array adds all its elements. The row index is bounds checked.
+  Nested fields as in `a.b.items << item` are unsupported.
 - Split a string with a string delimiter, as in `path.split('|')`. Matches do not overlap.
   Leading, adjacent and trailing delimiters preserve empty fields. An empty delimiter splits
   the input into individual UTF-8 runes and produces an empty array for an empty input.
+  `line.split_nth(' ', 3)` returns at most three parts, and the last one keeps the rest of the
+  input. A limit below one means no limit. `.split_n()` is the same method.
+  Use `.split_into_lines()` for LF, CRLF or CR line endings. It keeps empty lines but adds
+  no extra line after a final line ending. Empty input gives an empty array.
 - Join a `[]string` with a string separator, as in `roots.join('|')`. Joining an empty array
   produces an empty string. Use `files.sort()` on a mutable `[]string` variable to sort it
   in place in ascending byte order.
 - Array and string indices and slice bounds accept signed and unsigned integers.
   Bounds checks use the full index width and reject negative indices. For example, handle
   a missing element with `items[i] or { return false }` in a function returning `bool`.
-- String comparisons, `.len`, `.starts_with()`, indexing and slicing. String indices count
-  UTF-8 bytes. Indexing and iteration yield `u8` values. Slices copy their bytes.
+- String comparisons, `.len`, `.starts_with()`, `.ends_with()`, indexing and slicing.
+  String indices count UTF-8 bytes. Indexing and iteration yield `u8` values.
+  Slices copy their bytes.
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
   On a `[]u8` array, `.hex()` produces two lowercase hexadecimal digits per byte, including
   `00` for a zero byte.
-  Use `.trim_space()` to remove surrounding ASCII whitespace. The methods `.contains()`,
-  `.all_before()`, `.all_after()` and `.all_after_first()` accept a single ASCII byte as a literal.
-  Concatenate strings with `+`. The `.replace()` method accepts a one- or two-byte ASCII search
-  literal and a single-byte ASCII replacement, as in `name.replace('__', '.')`.
+  Use `.trim(cutset)`, `.trim_left()` or `.trim_right()` to strip any of the given characters,
+  and `.trim_string_left(part)` or `.trim_string_right(part)` to strip one prefix or suffix.
+  A cutset can contain multibyte characters if the string is valid UTF-8.
+  Use `.trim_space()` to remove surrounding ASCII whitespace. Test a `u8` with `.is_space()`,
+  `.is_letter()`, `.is_alnum()`, `.is_capital()`, `.is_digit()`, `.is_hex_digit()`,
+  `.is_oct_digit()` or `.is_bin_digit()`. For strings, `.contains(part)` checks for a substring
+  and `.index(part)` returns its first byte offset as `?int`. An empty substring matches at zero.
+  `.last_index(part)` returns the last byte offset, and the string length for an empty substring.
+  Use `.all_before()`, `.all_after()` or `.all_after_first()` for the first occurrence of a
+  string delimiter, and `.all_before_last()` or `.all_after_last()` for the last occurrence.
+  An empty or absent delimiter leaves the input unchanged.
+  Convert a string with `.int()`, `.i8()`, `.i16()`, `.i32()`, `.i64()`, `.u8()`, `.u16()`,
+  `.u32()` or `.u64()`. Conversions accept `0b`, `0o` and `0x` prefixes and underscores between
+  digits, stop at the first invalid character and saturate at the limits of the type.
+  Without leading digits the result is zero. Signed types also accept a leading `+` or `-`.
+  Concatenate strings with `+`, or append to a mutable local or struct field with `+=`.
+  The `.replace()` method accepts any two strings, as in `path.replace('@vroot', root)`, and
+  replaces non-overlapping matches from left to right.
+  An empty search string leaves the input unchanged. Use `.clone()` to copy a string.
   A constant initializer can append literal suffixes to a local or imported string constant,
   as in `shared_object_cache + '.shared'`. It can also replace bytes before appending
   literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.
 - Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
   `in` and `!in` for arrays of strings, integers or enums.
+  `.first()` and `.last()` return an element and stop the program if the array is empty.
+  Edit a mutable dynamic array with `.insert(i, x)`, `.prepend(x)`, `.delete(i)`, `.pop()`,
+  `.delete_last()` or `.clear()`. It can be a local or a struct field, as in
+  `table.names.delete(0)`. To insert several elements, pass an array of the same type.
+  An index out of range or an empty array stops the program.
+  Like an append, each edit copies the array, so a struct copied earlier keeps its elements.
+  `.reverse()` returns a reversed copy of a dynamic array.
+  A spread such as `['run', ...flags, '-o', out, ...files]` copies the elements of a dynamic or
+  fixed array into a new dynamic array. A literal can have spreads at any position, and every
+  spread array and plain element must have the same element type.
+  At the end of a block, `return []` uses the declared dynamic array return type.
+  An empty `[]` takes its type from an assigned variable or field, as in `locks.held = []`.
+  It also takes its type from a parameter, a struct field or the value that an `or`
+  block replaces, as in `manifest.unknown['subdirs'] or { [] }`. In an `if` expression it needs
+  a parameter, field or return type around the whole expression, not just a typed other arm.
   Array predicates such as `args.any(it == '-o')` and `names.all(it.len > 0)` evaluate the
   receiver once and the boolean expression once per element in order. The innermost predicate
   binds `it`. For an empty array, `.any()` returns false and `.all()` returns true.
+  Use `names.filter(it.ends_with('.v'))` to keep matching elements in their original order.
+  Filtering a dynamic or fixed array returns a new dynamic array, empty if nothing matches.
+  Use `names.map(place(it))` to build a new dynamic array from the value of an expression for
+  each element, including an `if` expression, a call with `!` or `or`, or a nested `.map()`. Pass
+  an expression with `it` rather than a bare function name, as in `names.map(place)`.
   Pass a local dynamic array to a read-only parameter such as `chunks &[][]Item` with
   `process(chunks)` or `process(&chunks)`. A reference points to the array variable, so
   appending to the variable before reading the reference exposes the updated array.
@@ -454,7 +511,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `int` and `u8` fields also accept rune literals directly. A `u8` default must fit in one byte.
   Dynamic array fields accept nonempty array literals such as `line_offsets []i32 = [i32(0)]`.
   Each instance gets its own array.
-  Mutable unsigned integer fields also accept `&=` to clear bits using a mask.
+  Mutable integer fields accept `+=`, `-=`, `++` and `--`. Unsigned ones also accept `&=` to
+  clear bits using a mask.
   Structs support up to 4096 fields. Only the first 64 can be marked `@[required]`.
   Struct literals must supply each required field. In a `.c.v` file,
   record and sum type references, typed pointers and `voidptr` fields can default to `nil`.
@@ -483,6 +541,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   reference. Initializing promoted fields such as `Unknown{reason: 'missing'}` creates a
   fresh payload. Supplying `UnknownDataRef: p` preserves `p` and excludes promoted fields.
   Methods accept value, read-only reference and mutable receivers.
+  A `mut` struct parameter accepts a mutable struct local or a mutable `&Struct` local, as in
+  `mut helper := new_process()` followed by `wait(mut helper)`.
   To call a mutable method on a struct value, declare the variable with `mut`. With a
   reference such as `p := &Item{}`, calling `p.reset()` updates the shared record even if
   the binding is immutable. Other references see the changes, while a value copied with
@@ -538,14 +598,36 @@ It assumes no optional build defines. Use explicit files for other build selecto
   structs or sum types, like `?[]types.Type`, distinguish a present empty array from `none`.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
+  A `return` can pass on the result of a call that has the same `!` or `?` marker, with a value,
+  several values or none, as in `return dir.open(name)`. Inside the returned value this also works
+  at the end of an `or` or `unsafe` block and in the arms of an `if` or `match` with a value.
+  `return text.index(part)` works the same way in a function that returns `?int`.
+  An arm of a returned `if` or `match` can be `none` in a function with a `?` result or an
+  error with a `!` result, as in `return if path != '' { path } else { none }`.
   A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.
   Its public `.msg()` and `.code()` methods override the empty message and zero code.
+  `err.str()`, `${err}`, `println(err)` and `eprintln(err)` give the message, followed by
+  `; code: N` when the code is positive. An `IError` field set to `none` gives `none`.
   Single values, array indexing and string indexing accept `or` blocks. A block can start with
   `println` or `eprintln` calls, then supply a replacement expression, return from the enclosing
   function or call `exit(code)`. A discarded result needs no replacement value.
   A block can also call functions and methods that return no value. For example,
   `save() or { remove(tmp) or {} return err }` discards the cleanup error and returns the
   original error. A nested `or` block has its own `err` while handling a failed result.
+  For a call returning `!` or `?` without a value, the block can end in a guarded return
+  such as `save() or { if strict { return err } }`. If the condition is false, execution
+  resumes after the call unless the block has a final unconditional return, as in
+  `save() or { if strict { return err } return }`.
+  Inside a loop, a block can end with `break` or `continue`, as in
+  `end := rest.index(',') or { break }`. It applies to the innermost loop. In the sequence of
+  a `for` statement, it applies to the surrounding loop. Loop conditions and array predicates
+  do not accept these exits.
+  When the call is a whole statement or the whole right side of `:=` or `=` to a local, the block
+  accepts any statement, as in `lines = read() or { n++ if n < 9 { continue } return err }`.
+  If the result is used, the block must end with a value, `return`, `break`, `continue` or `exit`.
+  If it is not, the block can still end with a value of the same type, as in
+  `store.put(n) or { failed << err.msg() true }`, or without one.
+  In other positions, such as call arguments and `return f() or { ... }`, only the forms above work.
   Only the failure path runs the block. Result fallbacks can inspect `err`, for example
   `read() or { eprintln(err.msg()) return err }` in a function returning a result.
   Use `if value := call() { ... }` to bind an option or result on success.
@@ -553,7 +635,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   and locals support `?IError(none)` or `?Item(none)`, comparison with `none`, guards
   and `or` fallbacks.
 - `println` writes to standard output and `eprintln` to standard error. Both accept integers,
-  floats, booleans and strings. Float formatting uses Darwin's printf family and can differ
+  floats, booleans, strings and errors. Float formatting uses Darwin's printf family and can differ
   from the standard compiler in precision and exponent notation. `exit(code)` terminates
   the program with an `int` status code.
 - Simple imports such as `import lib.maths` with calls to public functions like
@@ -578,6 +660,9 @@ It assumes no optional build defines. Use explicit files for other build selecto
   The Darwin constants `C.memory_order_relaxed`, `C.memory_order_acquire` and
   `C.memory_order_release` are available as `i32` values.
   Linking requires the objects and archives to exist. The compiler does not build C sources.
+- A comparison can mix an `int` with a `u32` or a narrower integer, as in
+  `u32(information.st_uid) != os.getuid()`. A negative literal cannot be compared with an
+  unsigned value. Masking an unsigned 8-bit or 16-bit value with a C constant gives an `int`.
 - Explicit `fn C.name(...)` declarations accept named or unnamed parameters.
   C calls support up to 16 arguments including an optional `...int` or `...voidptr` tail.
   Darwin arm64 passes the first eight fixed arguments in registers. Additional fixed arguments
@@ -587,7 +672,7 @@ It assumes no optional build defines. Use explicit files for other build selecto
   Native functions returning `int` or `i32` use the 32-bit C ABI. Use `i64` for signed 64-bit
   native results.
   Pass C literals such as `c'abc'` to `&char` parameters.
-  In an `unsafe` block, `&char(s.str)` borrows a V string's bytes and
+  `&char(s.str)` borrows a V string's bytes. In an `unsafe` block,
   `cstring_to_vstring(ptr)` copies a non-null C string into new storage.
   Append C string pointers to `[]&char{}` and terminate the vector with `&char(unsafe { nil })`.
   Its `.data` supplies a native `&&char` argument.
@@ -615,6 +700,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `<sys/wait.h>` and `<unistd.h>` directives without reading the headers.
   It also accepts the Darwin random source's `<sys/random.h>` directive.
   The evaluator can use `<stdio.h>` with Darwin's `C.SEEK_SET`, `C.SEEK_CUR` and `C.SEEK_END`.
+  Darwin's values for the `C.O_*` flags, `C.AT_FDCWD`, `C.AT_REMOVEDIR`, `C.S_IFMT`, the
+  common file types, owner permissions and job-control signals are also available.
   Its file operations also recognize `C.EBADF`, `C.EIO`, `C.EAGAIN` and `C.ENOMEM`.
 - Darwin's `C.proc_pid_rusage` can write to a mutable local of the `V3RusageInfo` type in
   `v.bench`. Use a literal or a same-module integer constant for flavor 0 or 4. The native
@@ -640,6 +727,8 @@ It assumes no optional build defines. Use explicit files for other build selecto
   `C.mach_timebase_info_data_t`. Their V declarations must match the field names, order and
   widths in `vlib/time`. Named initializers zero omitted fields. V functions can pass and return
   these records and `C.timespec` by value. C functions take pointers to the records.
+  `C.stat{}` works the same way with the field names in `vlib/os`, for `C.stat`, `C.lstat` and
+  `C.fstat`. Its fields are read-only.
   Use `&local` for a borrowed record and `voidptr(&seconds)` for the `i64` input to
   `C.gmtime_r` or `C.localtime_r`. The target defines `C.CLOCK_REALTIME` and
   `C.CLOCK_MONOTONIC`. A constant can call a zero-argument C function at startup.
@@ -685,6 +774,199 @@ The limits are 32 MiB of padded input, 65536 declarations, 64 locals per functio
 parameters and loop temporaries, 32 nested statement blocks and 64 expression operators.
 The text section must fit the signed arm64 branch range of 128 MiB. Device compilation
 errors stop the build. There is no fallback to the standard compiler.
+
+## More of the language
+
+These additions take precedence over the limits named above.
+
+- `match` on integers, runes, booleans and any other values of strings and enums, with expressions
+  and inclusive ranges as patterns. A `match` statement on them needs no `else`.
+- `match` and `if` with any statements in their arms as values everywhere: arguments, struct
+  fields, operands, conditions, results.
+- Each arm of `return match` and `return if` returns like a separate `return`, including `none`
+  and errors.
+- A function whose `if` and `else` arms all return needs no `return` at the end.
+- A call that returns `?T` compares with `none` and can initialize a variable, field or parameter
+  of type `?T`.
+- `or` blocks and `unsafe` blocks with any statements before their value, at any position of an
+  expression.
+- `is`, `!is` and `match` smart cast variables and field paths such as `w.a`, mutable ones too, in
+  `&&` and `||` chains, groups, `if` values, `else` blocks and after `if x !is T { return }`. An
+  assignment ends the smart cast.
+- Fields that all variants of a sum type share, also in an arm for several variants.
+- `==` and `!=` on structs with any fields, embedded structs, nested arrays, fixed arrays and sum
+  types, and `in` for arrays of these. A `==` method is used where the type has one.
+- `return x` for a variable of type `?T`, and `int(flag)` for a bool.
+- `a, b := if c { f() } else { 1, 'x' }`, the same with `match`, and `a, b := unsafe { f() }`.
+- A reference to a sum type converts to the sum in arguments, fields, elements and assignments,
+  and an argument of a sum type to a reference.
+- `err is E` and `err !is E` for a struct that embeds `Error` or has the methods `msg` and `code`,
+  with the smart cast of `err`. `msg` and `code` do not have to be public.
+- `x != none` and `x == none` cast an option to its payload in the code that runs only when it has
+  one, for variables and field paths, like a smart cast of a sum type.
+- Arms of a value `if` or `match` can mix an option with `none`, and an integer with an alias of
+  it.
+- Elements of an array of a sum type convert to the sum: `[Type(a), b]`, and `[a, b]` where the
+  context is `[]Type`.
+- Arms of a value `if` or `match` can hold different functions of one signature. A mutable
+  variable declared with `unsafe { nil }` is a `voidptr`.
+- `a << b` appends one element if the array `b` is a variant of the sum type of the elements and
+  is a literal or a variable, as in V.
+- A struct argument fits a `&Struct` parameter and a struct reference fits a `Struct` parameter,
+  as in `child(node, 0)`. References to variables, fields and elements (`&x`, `&x.f`,
+  `&x.items[i].f`) see later changes to them.
+- `mut` arguments accept fields and elements, such as `f(mut g.cache)` and `f(mut
+  items[i].names)`.
+- `*p` reads the value of a pointer to an integer, string, `voidptr` or C string.
+- A struct reference fills a variable, field, element or map value of its struct type with a copy,
+  and compares with a struct.
+- `&T(x)`, `&Sum(x)` and `voidptr(x)` convert between pointers and references. In `unsafe`, `p +
+  n`, `p[i]` and `&p[i]` work for pointers to integers, booleans, floats, strings and structs.
+- A `voidptr` parameter takes any pointer, a literal `0`, or a variable, which is passed by its
+  address.
+- A reference to a sum type fits a parameter of the sum type.
+- `sort_with_compare()` takes a comparison function for elements of any type. `mut *p` passes what
+  a reference points to.
+- Any pointer is stored as a `voidptr`, and a `voidptr` fits any pointer parameter of a C
+  function.
+- Assignments, all compound operators, `++`, `--` and `<<` accept any target: nested fields,
+  elements, map values, globals, embedded records and dereferenced pointers, also in multiple
+  assignments.
+- `mut` methods and the editing methods of arrays and maps accept nested receivers.
+- `>>>`, and `/` and `%` with any divisor.
+- C-style `for` loops with any clauses, which can all be empty.
+- Ranges over every integer type, `_` for any loop variable and `for _, mut v` over maps in
+  fields.
+- `assert`, with an optional message, and `return a, b` in `or` blocks.
+- `array.len` is assignable in an `unsafe` block.
+- `if` and `match` give several values to a multiple assignment.
+- Interface values keep a reference they were made from; `mut` methods are called on any interface
+  field.
+- A function can have up to 252 variables (64 before).
+- Integer aliases keep their type as `if` and `match` values, keys and values of map literals, and
+  after unary minus; `println` uses their `str` method.
+- `!` and `?` in `main` end the program with a panic when the call fails; `?` after an option
+  value and `!` after an index (`m[key]!`, `a[i]!`) pass a failure on.
+- A method with a reference receiver (`fn (g &T)`) works on the object of the caller: it can call
+  `mut` methods, write to fields in `unsafe` and return the receiver. Methods can change values
+  behind a reference in an immutable variable.
+- Statements continue after a call: `t.next().put(n)!`, `t.list()[1].show()`. `{ ... }` blocks
+  have a scope and defers of their own.
+- `mut x.y` and `mut x[i]` arguments also take the parts of an immutable `x`, as in V. The
+  captured values of a closure are an exception.
+- `$if 'text' == 'text'` compares string literals. Code after `exit()` in an `or` block is dropped
+  or compiled as unreachable code.
+- `[]T{len: n, cap: m, init: x}` with every element type; `init` runs for each element and can use
+  `index`, in fixed arrays too.
+- Struct spread `S{...old, x: 1}`.
+- Float literals round exactly like the standard compiler, including subnormal values; an overflow
+  is an error. Binary literals `0b1010`.
+- Implicit number conversions where standard V has them: any integer to any integer in
+  assignments, fields, returns and array elements; only widening in call arguments.
+- Arithmetic, bit and comparison operators between different integer types, with the result type
+  and the signedness rules of standard V. Shifts accept any integer count.
+- Every string and rune escape of V: `\a \b \f \v \e`, `\x41`, octal, `\u20ac`, `\U0001F600`, line
+  continuations. Strings can contain zero bytes.
+- Map literals `{'a': 1, ...m}` with the type of their first entry or of the context, also nested,
+  in constants and field defaults. Field defaults can be any expression.
+- `return f() or { none }` and `return f() or { error('x') }`.
+- Array dimensions can be any constant integer expression, `[size * 2]u8{}`, and the elements
+  `i64`, `i16`, `f32`, `rune`, enums and arrays of scalars.
+- Expressions end where the standard parser ends them: `[1 -2]` has two elements, and a `-` or `+`
+  on its own line begins a new value unless the line is indented further.
+- Casts of integers, floats and bools to enums in `unsafe`, and between enum types, including
+  `@[flag]` and `as u8` enums.
+- `trim`, `drop`, `delete_many`, `grow_len` and `grow_cap` of an array in any assignable place.
+- Clamped slices of strings and arrays: `s#[-3..]`, `a#[..-1]`, `s#[a..b]`.
+- Maps whose keys are integer aliases can hold lists of named types, and map literals take alias
+  keys and values.
+- A `mut t T` argument or receiver stands for a reference where one is expected, as in `Node{
+  parent: t }`, `items << t` or `&T(t)`, and `*t` copies it. `f(mut *p)` passes what a reference
+  or a pointer to an array points at.
+- Flag enum methods `has`, `all`, `is_empty`, `set`, `clear`, `toggle`, `set_all` and `clear_all`.
+- Functions and constants of `builtin`: `panic`, `panic_n`, `print`, `eprint`, `flush_stdout`,
+  `int_min`, `int_max`, `malloc`, `vcalloc`, `tos` and related ones, `vmemcpy`, `vmemcmp`,
+  `vmemset`, `max_int` and the other limits. The compiler loads `cmd/tools/vgpu/builtin/support.v`
+  for them, which also declares the C functions that `builtin` declares. A panic prints `V panic:
+  <message>` and exits with 1, without a stack trace. `free` does nothing. `tos` copies.
+- A call of a `@[noreturn]` function ends an `or` block, an `if` or `match` arm and a function
+  with a result.
+- Shifts of 8 and 16 bit integers and any expression as a shift count.
+- `C.atomic_*` of `sync.stdatomic`, `C.cpu_relax`, `C.__builtin_clz/ctz/popcount[ll]` and
+  `C.__atomic_fetch_*` become ARM64 instructions (LSE atomics).
+- `at_exit`, `_likely_`, `_unlikely_`, `IError(value)`, `copy`, comparisons with a plain `nil`,
+  `C.stdin/stdout/stderr/environ`, `C.SIG_IGN/SIG_DFL/EOF/WNOHANG`.
+- `Flag.zero()`, `~flags` and `unsafe { Enum(n) }`.
+- References to sum types: `&Typ(value)`, and a `&Typ` where a `Typ` is expected, as in
+  `walk(node.base)`.
+- Numbers, runes and booleans take their own size in arrays, as in V and C. `&a[i]` and `a.data`
+  (nil for an array without elements) therefore work with C functions, `vmemcpy` and pointer
+  indexing. Other elements still take eight bytes, and `a.data` of them can only be compared.
+- `a.element_size`, `a.push_many(ptr, n)` for any numeric element, `voidptr` arguments for `&T`
+  parameters, and `usize` as a name of `uint`.
+- Any `#include <...>` of a system header is accepted; C functions take `0`, `c'..'` literals and
+  pointers of other number types.
+- `f(mut *p)` and `f(mut &x)`.
+- `vstring`, `vstring_with_len`, `vstring_literal` of `&u8`/`&char`, `arguments()`,
+  `string_from_wide`, `utf32_to_str_no_malloc`, `map_clone_sharing_keys`, `v_gettid`,
+  `vcurrent_hash`.
+- String methods such as `index_u8`, `index_after`, `contains_any`, `fields`, `split_any`,
+  `split_once`, `repeat`, `replace_each`, `match_glob`, `title` and `is_int`, and `max_int`,
+  `min_i32` and the other limits. They are V code in `cmd/tools/vgpu/builtin`, which is loaded
+  when a program uses one of them.
+- `return none` and `return error(...)` in an `or` block of a function with several results.
+- Strings keep their length, so they can hold NUL bytes. `bytestr()`, `hex()` and `\0` work for
+  any bytes. `println` and `print` write their text with one system call.
+- Arrays have `sort()`, `sort(a.x < b.x)`, `sorted()`, `sort_with_compare()`, `index()`,
+  `last_index()`, `contains()`, `repeat()` and `reverse_in_place()`, and maps `values()`,
+  `move()`, `clear()`, `delete()` and `reserve()`, each on any receiver such as
+  `o.lists[name].sort()`.
+- Interpolations take format specifiers as in V (`${x:08.3f}`, `${n:-5}`, `${n:x}`, `${s:10}`,
+  `${p:p}`) and the types bool, rune, every integer and float, enums, aliases and types with a
+  `str()` method. Floats print their shortest text. `builtin/format.v` does the work in V.
+- Enums have a generated `str()`, and `println` takes any of these types.
+- Strings have `f64()`, `f32()`, `parse_int()`, `parse_uint()` and `reverse()`, integers `hex()`,
+  `hex2()` and `hex_full()`, and `u8` has `ascii_str()`.
+- Arrays have `trim()`, `drop()`, `delete_many()`, `pop_left()`, `grow_len()`, `push_many()` and
+  `cap`, which is always the length. `vbytes()` copies bytes from an address.
+- `s#[a..b]` and `a#[a..b]`, with negative and out of range bounds.
+- The remaining string methods: `rsplit`, `rsplit_any`, `rsplit_nth`, `trim_indent`,
+  `strip_margin`, `camel_to_snake`, `snake_to_camel`, `expand_tabs`, `format`, `substr_ni`,
+  `substr_or`, `u8_array`, `is_hex`, `is_bin`, `is_oct`, `lfill`, `rfill`, `len_utf8` and others;
+  `sort_by_len()` and `sort_ignore_case()`; `repeat()`, `bytes()`, `length_in_bytes()` of runes.
+  They are in `builtin/text.v`.
+- `$if` knows every target, compiler and build flag of V, also around declarations of a file
+  without a `module` line; `@BACKEND` is `metal`.
+- `@FN`, `@METHOD`, `@STRUCT`, `@MOD` (in the main module), `@LINE`, `@COLUMN`, `@OS`,
+  `@PLATFORM`, `@FILE`, `@DIR`, `@VMODROOT`, `@VROOT` and `@VHASH`.
+- `if a, mut b := f() {` for functions with several results, and `if mut x := f() {`.
+- Several `_` parameters.
+- Function literals, closures with copied and `mut` captures, and arrays, fields and results of
+  function values. A closure is a heap block whose address has the low bit set.
+- `spawn` with methods, function values, function literals, variadic functions and `mut` arguments
+  that are references.
+- Generic functions called without a type argument, `$if T is $int` and `$if T is $float`.
+- Casts of pointers such as `&Node(ptr)` and `&u32(ptr)`.
+- `select` with sending and receiving arms, `else` and a timeout; `close()`, `len`, `cap` and
+  `closed` of channels; `<-ch or {}`, `<-ch?` and `if x := <-ch`. The runtime of channels is
+  `builtin/channel.v`.
+- `sizeof` of pointers and of records of scalars and pointers, whose fields take eight bytes each.
+- Casts of integers to `voidptr` and of `bool` to numbers.
+- `mut static` variables with a literal value. Sends to channels in fields, elements and results.
+- `a, b := if c { x, y } else { z, w }`, also with `match`, statements and calls in the arms.
+- Structs that embed `Error` as `IError` values anywhere, and `IError(value)`.
+- Labels of loops with `break name` and `continue name`, and `goto` back to a label.
+- `value?` of an option in a variable.
+- A `mut` or `&` receiver and a `mut` parameter of a struct type can be returned, stored in a
+  field or appended to an array as a reference.
+- `mut a[i..j]` arguments for arrays of numbers, booleans, enums and strings. The callee gets a
+  copy whose elements go back after the call.
+- Plain `{ ... }` blocks, `$if 'a' == 'b'`, statements such as `f().g()!`, a `return` after
+  `exit()`, and calls with several results in an `or` block.
+- `?bool`, static references, `.5` literals, and `sort_with_compare()` with functions that take
+  references to numbers.
+- `f(a: 1)` for a last parameter of any struct type, with a field per line, `mut []T{}` arguments,
+  `*(p + n) = x`, channels compared with `==`, and pointers compared with `0`.
 
 ## Execution
 

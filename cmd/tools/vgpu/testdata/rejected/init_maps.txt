@@ -1,0 +1,88 @@
+struct P {
+	x int = 3
+	s string
+}
+
+struct H {
+	m map[string]int
+	n map[int]string = {
+		1: 'one'
+	}
+	p P
+}
+
+enum Color {
+	red
+	green
+}
+
+type Alias = int
+
+const cm = {
+	'a': 1
+	'b': 2
+}
+
+const cs = {
+	1: 'x'
+	2: 'y'
+}
+
+const key = 'k'
+
+fn show(m map[string]int) {
+	for k, v in m {
+		println(k)
+		println(v)
+	}
+	println(m.len)
+}
+
+fn count(m map[string]string) int {
+	return m.len
+}
+
+fn take(p P) {
+	println(p.x)
+	println(p.s)
+}
+
+fn side(x int) int {
+	println('side')
+	return x
+}
+
+fn ret() map[string]int {
+	return {
+		'r': 5
+	}
+}
+
+fn main() {
+	BODY
+}
+---
+show({'a': 1, 'a': 2})
+m := {'a': 1, 'b': 2.5}\nprintln(m['b'])
+m := {'a': 1, 'b': 'x'}\nprintln(m['b'])
+m := {'a': 1, 2: 3}\nprintln(m['a'])
+h := H{p: {x: 1}}\nprintln(h.p.x)
+h := H{p: {}}\nprintln(h.p.x)
+take({x: 1})
+take({\nx: 1\ns: 'q'\n})
+take({})
+take({...P{x: 2}, s: 'a'})
+mut p := P{}\np = {x: 1}\ntake(p)
+mut p := P{}\np = {}\ntake(p)
+p := [P{x: 1}, {x: 2}]\ntake(p[1])
+mut p := [P{x: 1}]\np << {x: 2}\ntake(p[1])
+mut p := [P{x: 1}]\np << {}\ntake(p[1])
+m := {}\nprintln(m.len)
+m := {1: 'a', 1: 'b'}\nprintln(m[1])
+m := {'a': none}\nprintln(m.len)
+m := {'a' 1}\nprintln(m.len)
+m := {'a': }\nprintln(m.len)
+mut m := map[string]?int{}\nm = {'a': 5, 'b': none}\nprintln(m.len)
+mut m := map[string]int{}\nm = {1: 5}\nprintln(m.len)
+mut m := map[string]string{}\nm = {'a': 5}\nprintln(m.len)
+a := P{x: 4}\nmut m := {'a': a}\nm['a'].x = 5\nprintln(a.x)\nprintln(m['a'].x)

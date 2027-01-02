@@ -20728,6 +20728,7 @@ const c_winapi_extern_symbols = {
 	'OpenProcess':                     true
 	'PeekNamedPipe':                   true
 	'PostQueuedCompletionStatus':      true
+	'PurgeComm':                       true
 	'ReadConsole':                     true
 	'ReadConsoleInput':                true
 	'ReadConsoleW':                    true
@@ -20766,6 +20767,7 @@ const c_winapi_extern_symbols = {
 	'SetHandleInformation':            true
 	'SetLastError':                    true
 	'SetUnhandledExceptionFilter':     true
+	'SetWaitableTimer':                true
 	'SetWindowLongW':                  true
 	'SetWindowPos':                    true
 	'Sleep':                           true
@@ -20808,15 +20810,18 @@ const c_winsock2_extern_symbols = {
 	'WSAIoctl':            true
 	'WSARecv':             true
 	'WSASend':             true
+	'WSASocketA':          true
 	'WSASocketW':          true
 	'WSAStartup':          true
 }
 
 // c_winapi_unlisted_symbols are WINAPI exports that keep V's prototype even under
 // windows.h, because a supported SDK header can omit them (see GetTickCount64 above).
+// TinyCC declares CreateWaitableTimerExW in synchapi.h, which its windows.h does not include.
 // Their prototype still needs the WINAPI calling convention.
 const c_winapi_unlisted_symbols = {
-	'GetTickCount64': true
+	'CreateWaitableTimerExW': true
+	'GetTickCount64':         true
 }
 
 // c_is_winapi_calling_convention_symbol reports whether V's prototype of `cfn`

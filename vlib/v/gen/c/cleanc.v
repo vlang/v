@@ -14461,6 +14461,18 @@ fn enum_int_c_text(val int) string {
 	return val.str()
 }
 
+// enum_wide_int_c_text is enum_int_c_text for a value with a C type wider than `int`. MSVC
+// gives `2147483648` the type `unsigned long` of 32 bits, so negating it does not change it.
+fn enum_wide_int_c_text(val i64) string {
+	if val == min_i64 {
+		return '(-9223372036854775807LL - 1)'
+	}
+	if val == i64(min_i32) {
+		return '(-2147483647 - 1)'
+	}
+	return val.str()
+}
+
 // enum_value_for_type supports enum value for type handling for FlatGen.
 fn (g &FlatGen) enum_value_for_type(type_name_id u32, field_name string) ?int {
 	type_name := flat.source_type_name(type_name_id)

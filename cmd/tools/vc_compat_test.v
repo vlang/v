@@ -408,7 +408,8 @@ fn test_vc_compat_make_uses_the_single_snapshot() {
 		result := os.exec(['${make}', '-n', '-C', @VEXEROOT, 'local=1', '_SYS=' + '${target}',
 			'TCCARCH=amd64', 'LEGACY=', 'VEXE=./v', 'all'])
 		assert result.exit_code == 0, result.output
-		assert result.output.contains('\nsh "./cmd/tools/vc_compat.sh" "./vc/v.c"'), result.output
+		// The recipe compiles through a shell function, so the command can be indented.
+		assert result.output.split_into_lines().any(it.trim_left(' \t').starts_with('sh "./cmd/tools/vc_compat.sh" "./vc/v.c"')), result.output
 		assert !result.output.contains('-o v1 ./vc/v.c'), result.output
 		if target == 'OpenBSD' {
 			assert result.output.contains('cmd/tools/openbsd_vc_compat.c'), result.output

@@ -188,7 +188,8 @@ fn collect_declarations(a &flat.FlatAst, node &flat.Node) []Declaration {
 			for child in a.children_of(node) {
 				child_node := a.node(child)
 				if child_node.kind in [.const_field, .ident] {
-					out << declaration(a, child_node, kind, child_node.value, '', '')
+					out << declaration(a, child_node, kind, flat.display_type_constants(child_node.value),
+						'', '')
 				}
 			}
 		}

@@ -10,32 +10,33 @@ until you rebuild it.
 ## Rebuild first, always
 
 ```bash
-./v self
+./v -g -keepc -o ./vnew cmd/v   # build ./vnew; never overwrite ./v
 ```
 
 Without this, every test below is testing the **previous** compiler. This is the
-single most common way to waste an hour on a compiler change.
+single most common way to waste an hour on a compiler change. Use `./vnew` for
+all builds, runs, tests and tools; `./v` exists only to build `./vnew`.
 
 ## The minimum set
 
 ```bash
-./v -silent vlib/v/compiler_errors_test.v   # error message and position changes
-./v -silent test vlib/v/                    # the compiler's own tests
+./vnew -silent vlib/v/compiler_errors_test.v  # error message and position changes
+./vnew -silent test vlib/v/                   # the compiler's own tests
 ```
 
 ## What else a change can break
 
 | Changed | Also run |
 | --- | --- |
-| Anything in `vlib/v/` or `cmd/v/` | `./v self` before anything else |
-| `vlib/v/parser/` | `./v -silent test vlib/v/parser/` |
-| `vlib/v/types/` | `./v -silent test vlib/v/types/` |
-| Comptime code | `./v -silent test vlib/v/tests/` |
-| C codegen (`vlib/v/gen/c/`) | `./v -silent test vlib/v/gen/c/` |
-| Diagnostics text | `./v -silent vlib/v/slow_tests/inout/compiler_test.v` |
-| The test runner | `./v -silent test vlib/v/tests/` |
-| The formatter | `./v -silent test vlib/v/gen/v/gen_test.v` |
-| `vlib/` or `cmd/v/` formatting | `./v fmt -verify cmd/ vlib/v/` |
+| Anything in `vlib/v/` or `cmd/v/` | `./v -g -keepc -o ./vnew cmd/v` before anything else |
+| `vlib/v/parser/` | `./vnew -silent test vlib/v/parser/` |
+| `vlib/v/types/` | `./vnew -silent test vlib/v/types/` |
+| Comptime code | `./vnew -silent test vlib/v/tests/` |
+| C codegen (`vlib/v/gen/c/`) | `./vnew -silent test vlib/v/gen/c/` |
+| Diagnostics text | `./vnew -silent vlib/v/slow_tests/inout/compiler_test.v` |
+| The test runner | `./vnew -silent test vlib/v/tests/` |
+| The formatter | `./vnew -silent test vlib/v/gen/v/gen_test.v` |
+| `vlib/` or `cmd/v/` formatting | `./vnew fmt -verify cmd/ vlib/v/` |
 
 **Change a diagnostic and you own `compiler_errors_test.v`.** That file asserts the
 exact text, line and column of every error the checker reports. A wording change
@@ -44,7 +45,7 @@ failure you did not look at.
 
 ## Do not update expectations to make a test pass
 
-`VAUTOFIX=1 ./v -silent vlib/v/compiler_errors_test.v` rewrites the expectations.
+`VAUTOFIX=1 ./vnew -silent vlib/v/compiler_errors_test.v` rewrites the expectations.
 Use it when you have decided the new output is correct. Using it because a test
 failed turns a signal into noise, and the signal is the whole point of the test.
 

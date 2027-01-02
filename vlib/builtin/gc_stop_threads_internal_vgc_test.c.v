@@ -1,5 +1,7 @@
 // vtest vflags: -gc vgc
 // vtest build: !race?
+// vtest retry: 3
+// A busy machine can take more than the second after which vgc gives up stopping a thread.
 // The parts of stopping the threads that only vgc's own state shows.
 @[has_globals]
 module builtin

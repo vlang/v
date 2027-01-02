@@ -100,6 +100,16 @@ fn test_source_type_syntax_parameter_normalization() {
 	}
 }
 
+fn test_map_parameter_keeps_nested_type_markers() {
+	for typ in ['map[string][]u8', 'map[int]&Dog', 'map[int]map[string]int'] {
+		for spelling in [typ, 'files ${typ}'] {
+			syntax := source_type_syntax(source_type_id(spelling))
+			assert syntax.parameter_type() == source_type_id(typ)
+			assert syntax.parameter_mut_type() == source_type_id(typ)
+		}
+	}
+}
+
 fn test_source_type_syntax_escaped_parameter_names_keep_the_payload_type() {
 	for name in ['@type', '@fn', '@shared', '@int', '@_value'] {
 		for payload in ['Kind', '&Owner', '[]Kind', 'fn (Kind) Status'] {

@@ -86,19 +86,6 @@ jobs:
           v retry -- git -C "$vsl_dir" submodule update --init --recursive --depth=1
           cd "$vsl_dir"
           v retry -- v install
-      - name: Patch VSL for the current V
-        # A separate step: cmd/tools/vtl_ci_test.py runs the install steps against fixture
-        # repositories that do not have the patched files.
-        run: |
-          vsl_dir="$HOME/.vmodules/vsl"
-          # Remove once VSL no longer returns null from the safe find_bin_by_index (an error since
-          # #34756) and no longer has a bare return in the generic typed_error (checked since #33412).
-          vsl_patch="$GITHUB_WORKSPACE/.github/vsl_current_v.patch"
-          if git -C "$vsl_dir" apply --check "$vsl_patch"; then
-            git -C "$vsl_dir" apply "$vsl_patch"
-          else
-            git -C "$vsl_dir" apply --reverse --check "$vsl_patch"
-          fi
       - name: Skip optional Vulkan examples on macOS
         if: runner.os == 'macOS'
         run: |
@@ -106,16 +93,6 @@ jobs:
             [ -e "$file" ] || continue
             mv "$file" "${file%.v}_not_ci.v"
           done
-      - name: Skip the CUDA benchmark on CPU runners
-        if: matrix.backend == 'pure'
-        run: |
-          # vlang/vsl d9d34b52 added this example. It imports vsl.cuda without `-d cuda`
-          # too, which links the CUDA libraries, and the runners do not have them.
-          file="$HOME/.vmodules/vsl/cuda/examples/layernorm_bench.v"
-          if [ -f "$file" ] && grep -Fxq 'import vsl.cuda' "$file"; then
-            echo "Skipping $file"
-            mv "$file" "${file%.v}_not_ci.v"
-          fi
       - name: Test with Pure V Backend
         if: matrix.backend == 'pure'
         run: ~/.vmodules/vsl/bin/test --skip-examples
@@ -245,23 +222,6 @@ jobs:
           v retry -- git -C "$vsl_dir" fetch --depth=1 origin "$VSL_CI_REVISION:refs/remotes/origin/ci-pinned"
           git -C "$vsl_dir" checkout --detach "$VSL_CI_REVISION"
           v retry -- git -C "$vsl_dir" submodule update --init --recursive --depth=1
-      - name: Patch VSL for the current V
-        # A separate step: cmd/tools/vtl_ci_test.py runs the install steps against fixture
-        # repositories that do not have the patched files.
-        run: |
-          vsl_dir="$HOME/.vmodules/vsl"
-          # Remove once VSL no longer returns null from the safe find_bin_by_index (an error since
-          # #34756) and no longer has a bare return in the generic typed_error (checked since #33412).
-          vsl_patch="$GITHUB_WORKSPACE/.github/vsl_current_v.patch"
-          if git -C "$vsl_dir" apply --check "$vsl_patch"; then
-            git -C "$vsl_dir" apply "$vsl_patch"
-          else
-            git -C "$vsl_dir" apply --reverse --check "$vsl_patch"
-          fi
-      - name: Adapt VTL to the unsafe PRNG release method
-        run: |
-          sed -i.bak 's/^\([[:space:]]*\)generator\.rng\.free()$/\1unsafe { generator.rng.free() }/' "$HOME/.vmodules/vtl/rand.v"
-          sed -i.bak 's/^\([[:space:]]*\)reference\.free()$/\1unsafe { reference.free() }/' "$HOME/.vmodules/vtl/rand_generator_state_test.v"
       - name: Skip optional Vulkan examples on macOS
         if: runner.os == 'macOS'
         run: |

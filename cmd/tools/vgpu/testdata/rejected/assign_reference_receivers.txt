@@ -1,0 +1,25 @@
+struct Sub { mut: n int list []int }
+struct Hold { mut: n int }
+struct Gt { ro Sub mut: n int sub Sub subs []Sub ref &Sub = unsafe { nil }
+ m map[string]Sub
+}
+fn (mut s Sub) inc() { s.n++ s.list << s.n }
+fn (mut g Gt) bump() { g.n++ }
+struct Nothing {}
+BODY
+fn main() {
+	mut s := Sub{}
+	mut g := Gt{subs: [Sub{}], ref: &s}
+	g.m['a'] = Sub{}
+	f(g)
+	println('${g.n} ${g.sub.n} ${g.subs[0].n} ${g.ro.n} ${s.n}')
+}
+---
+fn f(g Gt) { g.sub.inc() }
+fn f(g &Gt) { g.subs << Sub{} }
+fn f(g &Gt) { g.sub.n = 3 }
+fn f(g &Gt) { g.n++ }
+fn f(g &Gt) { for s in g.subs { s.inc() } }
+fn f(g &Gt) { s := g.subs[0]\ns.inc() }
+fn f(g Gt) { g.subs.clear() }
+fn f(g Gt) { g.bump() }

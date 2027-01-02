@@ -43,7 +43,8 @@ static int vgpu_submit(const char *shader, const char *const *names, const char 
             id<MTLFunction> fn = [lib newFunctionWithName:@(names[i])];
             id<MTLComputePipelineState> pipeline =
                 fn ? [gpu newComputePipelineStateWithFunction:fn error:&error] : nil;
-            id<MTLComputeCommandEncoder> encoder = [cmd computeCommandEncoder];
+            // Metal aborts when an encoder is released before it ended.
+            id<MTLComputeCommandEncoder> encoder = pipeline ? [cmd computeCommandEncoder] : nil;
             if (!pipeline || !encoder) {
                 snprintf(message, 4096, "Metal pipeline %s: %s", names[i],
                          error ? error.localizedDescription.UTF8String : "unavailable");

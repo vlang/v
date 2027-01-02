@@ -116,6 +116,14 @@ fn test_vtest_executable_compiles() {
 	assert os.is_file(tool), 'executable file: `${tool}` should exist'
 }
 
+fn test_vtest_compiles_with_warnings_and_notices_as_errors() {
+	out := os.join_path(tpath, 'vtest_w.exe')
+	source := os.join_path(vroot, 'cmd', 'tools', 'vtest.v')
+	res := os.exec([vexe, '-W', '-N', '-o', out, source])
+	assert res.exit_code == 0, res.output
+	assert os.is_file(out), res.output
+}
+
 fn test_vtest_accepts_windows_path_separators() {
 	$if windows {
 		windows_path := tpath_passing.replace('/', '\\')
@@ -420,7 +428,7 @@ fn test_js_tests_are_skipped() {
 	}
 	os.setenv('VTEST_HIDE_SKIP', '0', true)
 	js_test := os.join_path(tpath_js_runtime_error, 'runtime_error_test.js.v')
-	for options in ['', '-stats', '-b js', '-stats -b js'] {
+	for options in ['', '-stats'] {
 		for target in [js_test, tpath_js_runtime_error] {
 			res := os.exec([tool, ...(os.split_args(options) or { panic(err) }), 'test', '${target}'])
 			assert res.exit_code == 0, res.output
@@ -429,6 +437,12 @@ fn test_js_tests_are_skipped() {
 			assert !res.output.contains('TypeError: boom'), res.output
 			assert !res.output.contains('compilation failed'), res.output
 		}
+	}
+	// An explicit JS backend runs them. Where Node.js is missing, they fail too.
+	for options in ['-b js', '-stats -b js'] {
+		res := os.exec([tool, ...(os.split_args(options) or { panic(err) }), 'test', js_test])
+		assert res.exit_code != 0, res.output
+		assert !res.output.contains('SKIP'), res.output
 	}
 	// Recursive discovery must still run native tests alongside disabled JS tests.
 	mixed := os.join_path(tpath, 'mixed_js_skip')
@@ -545,6 +559,50 @@ fn test_compilation_completed() {
 		assert position >= 0 && position + 1 < forwarded.len, hints[0]
 		assert forwarded[position + 1] == cflags, hints[0]
 	}
+}
+
+// A `-gc none` session with ASan/LSan flags must instrument the test target, not the test
+// runner: the runner's own allocations are never freed and would fail LeakSanitizer.
+fn asan_leak_sanitizer_works() bool {
+	$if !linux {
+		return false
+	}
+	cc := os.find_abs_path_of_executable(@CCOMPILER) or {
+		os.find_abs_path_of_executable('gcc') or { return false }
+	}
+	dir := os.join_path(tpath, 'asan_probe')
+	os.mkdir_all(dir) or { return false }
+	source := os.join_path(dir, 'probe.c')
+	exe := os.join_path(dir, 'probe')
+	os.write_file(source, 'int main(void) { return 0; }\n') or { return false }
+	compiled := os.exec([cc, '-fsanitize=address,leak', '-o', exe, source])
+	if compiled.exit_code != 0 {
+		return false
+	}
+	mut environment := os.environ()
+	environment['ASAN_OPTIONS'] = 'detect_leaks=1'
+	ran := cmdexec.run_in_merged_with_env(exe, []string{}, dir, environment)
+	return ran.exit_code == 0
+}
+
+fn test_gc_none_session_with_asan_flags_does_not_instrument_the_test_runner() {
+	if !asan_leak_sanitizer_works() {
+		return
+	}
+	path := os.join_path(tpath, 'asan_leak_test.v')
+	os.write_file(path, 'module main
+
+fn test_empty() {
+	assert 1 + 1 == 2
+}
+')!
+	mut environment := os.environ()
+	environment['ASAN_OPTIONS'] = 'detect_leaks=1'
+	result := cmdexec.run_in_merged_with_env(vexe, ['-no-prod-options', '-g', '-cc', @CCOMPILER,
+		'-gc', 'none', '-cflags', '-O0 -fno-omit-frame-pointer -fsanitize=address,leak', 'test',
+		path], vroot, environment)
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('1 passed, 1 total'), result.output
 }
 
 // The first run of the batch does not finish. Its files then run one by one, and pass.

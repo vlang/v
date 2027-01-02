@@ -316,7 +316,8 @@ fn (tc &TypeChecker) vls_module_details(module_name string, source string) []Vls
 	}
 	mut consts := []VlsRankedDetail{}
 	for key, _ in tc.const_types {
-		if !key.starts_with(prefix) || key[prefix.len..].contains('.') || !tc.vls_visible(key) {
+		// A type constant completes after its type, not after the module.
+		if !key.starts_with(prefix) || key[prefix.len..].contains_any('.@') || !tc.vls_visible(key) {
 			continue
 		}
 		consts << VlsRankedDetail{
