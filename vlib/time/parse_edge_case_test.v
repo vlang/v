@@ -56,3 +56,23 @@ fn test_parse_format_numeric_weekday_ranges() {
 		}
 	}
 }
+
+fn test_temporal_parsers_reject_dates_that_do_not_exist() {
+	for date in ['2023-02-30', '2023-02-29', '2023-00-10', '2023-13-10', '2023-04-31', '2023-04-00',
+		'+002023-02-30'] {
+		if got := time.parse_plain_date(date) {
+			assert false, '${date} was read as ${got}'
+		}
+		if got := time.parse_plain_date_time('${date}T12:00:00') {
+			assert false, '${date} was read as ${got}'
+		}
+		if got := time.parse_instant('${date}T12:00:00Z') {
+			assert false, '${date} was read as ${got}'
+		}
+		if got := time.parse_zoned_date_time('${date}T12:00:00[UTC]') {
+			assert false, '${date} was read as ${got}'
+		}
+	}
+	assert time.parse_plain_date('2024-02-29')!.to_string() == '2024-02-29'
+	assert time.parse_plain_date('-000001-12-31')!.to_string() == '-000001-12-31'
+}
