@@ -558,6 +558,10 @@ fn (mut g Generator) loop_head(node &flat.Node, loop ArbitraryLoop, changes Loop
 				modeled['${leaf.key}#len'] = true
 				if changes.keys[key] || changes.keys['${key}#len'] {
 					g.store_fresh_leaf(mut fields, leaf, 'loop ${key}')
+					if relation := g.field_direction(loop, key, leaf.field.typ) {
+						head.path = g.path_and(head.path,
+							'(${relation} ${fields[leaf.key]} ${value.fields[leaf.key]})')
+					}
 				}
 				if changes.shared[key] { g.escaped_terms[fields[leaf.key]] = true }
 			}
@@ -731,7 +735,7 @@ fn (g &Generator) loop_facts(head State) LoopFacts {
 // to it only. The head then assumes that it is at least its value at entry, and
 // `check_counters` has every iteration prove that: this is only a guess.
 fn (g &Generator) counts_up(loop ArbitraryLoop, name string, typ Scalar) bool {
-	if !typ.is_integer() || typ.is_unsigned() { return false }
+	if !typ.is_integer() || typ.is_unsigned() || g.hands_out_owner(loop, name) { return false }
 	mut ids := loop.body.clone()
 	if loop.post != flat.empty_node { ids << loop.post }
 	return ids.any(g.adds_to(it, name)) && !ids.any(g.lowers(it, name))
@@ -740,9 +744,9 @@ fn (g &Generator) counts_up(loop ArbitraryLoop, name string, typ Scalar) bool {
 fn (g &Generator) adds_to(id flat.NodeId, name string) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
-	if node.children_count > 0 && g.a.child_node(node, 0).kind == .ident
-		&& g.a.child_node(node, 0).value == name && ((node.kind == .postfix && node.op == .inc)
-		|| (node.kind == .assign && node.op == .plus_assign)) {
+	if node.children_count > 0 && g.names(g.a.child(node, 0), name)
+		&& ((node.kind == .postfix && node.op == .inc)
+			|| (node.kind in [.assign, .selector_assign] && node.op == .plus_assign)) {
 		return true
 	}
 	return g.a.children_of(node).any(g.adds_to(it, name))
@@ -753,18 +757,18 @@ fn (g &Generator) adds_to(id flat.NodeId, name string) bool {
 fn (g &Generator) lowers(id flat.NodeId, name string) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
-	if node.kind == .ident && node.value == name && node.is_mut { return true }
-	if node.kind == .assign && node.children_count >= 2 {
+	if node.is_mut && g.names(id, name) { return true }
+	if node.kind in [.assign, .selector_assign] && node.children_count >= 2 {
 		if node.children_count > 2 {
-			if g.a.children_of(node).any(g.a.node(it).value == name) { return true }
-		} else if g.a.child_node(node, 0).value == name && (node.op != .plus_assign
+			if g.a.children_of(node).any(g.names(it, name)) { return true }
+		} else if g.names(g.a.child(node, 0), name) && (node.op != .plus_assign
 			|| g.a.child_node(node, 1).kind != .int_literal) {
 			return true
 		}
 	}
-	if node.children_count == 1 && g.a.child_node(node, 0).kind == .ident
-		&& g.a.child_node(node, 0).value == name && ((node.kind == .postfix && node.op == .dec)
-		|| (node.kind == .prefix && node.op == .amp)) {
+	if node.children_count == 1 && g.names(g.a.child(node, 0), name)
+		&& ((node.kind == .postfix && node.op == .dec)
+			|| (node.kind == .prefix && node.op == .amp)) {
 		return true
 	}
 	return g.a.children_of(node).any(g.lowers(it, name))
@@ -772,7 +776,7 @@ fn (g &Generator) lowers(id flat.NodeId, name string) bool {
 
 // counts_down is counts_up for a loop that only subtracts from `name`.
 fn (g &Generator) counts_down(loop ArbitraryLoop, name string, typ Scalar) bool {
-	if !typ.is_integer() || typ.is_unsigned() { return false }
+	if !typ.is_integer() || typ.is_unsigned() || g.hands_out_owner(loop, name) { return false }
 	mut ids := loop.body.clone()
 	if loop.post != flat.empty_node { ids << loop.post }
 	return ids.any(g.steps_down(it, name)) && !ids.any(g.moves_back(it, name, false))
@@ -787,6 +791,7 @@ fn (g &Generator) steps_down(id flat.NodeId, name string) bool {
 // check_counters proves that no iteration takes a counter below its value at
 // entry, or above it for one that counts down, which the head of the loop assumes.
 fn (mut g Generator) check_counters(node &flat.Node, loop ArbitraryLoop, changes LoopChanges, entry State, backs []State) {
+	g.check_field_counters(node, loop, changes, entry, backs)
 	for name, binding in entry.bindings {
 		if !changes.keys[name] { continue }
 		up := g.counts_up(loop, name, binding.value.typ)
@@ -970,14 +975,11 @@ fn (g &Generator) writes_operand(loop ArbitraryLoop, id flat.NodeId) bool {
 // step_direction tells how a statement moves the local `name` by a literal: 1 for up, -1
 // for down and 0 for anything else.
 fn (g &Generator) step_direction(node &flat.Node, name string) int {
-	if node.children_count == 0 || g.a.child_node(node, 0).kind != .ident
-		|| g.a.child_node(node, 0).value != name {
-		return 0
-	}
+	if node.children_count == 0 || !g.names(g.a.child(node, 0), name) { return 0 }
 	if node.kind == .postfix {
 		return if node.op == .inc { 1 } else { -1 }
 	}
-	if node.kind == .assign && node.children_count == 2
+	if node.kind in [.assign, .selector_assign] && node.children_count == 2
 		&& g.a.child_node(node, 1).kind == .int_literal && g.a.child_node(node, 1).value != '0' {
 		if node.op == .plus_assign { return 1 }
 		if node.op == .minus_assign { return -1 }
@@ -1000,13 +1002,12 @@ fn (g &Generator) moves_back(id flat.NodeId, name string, up bool) bool {
 	node := g.a.node(id)
 	step := g.step_direction(node, name)
 	if step != 0 { return (step > 0) != up }
-	if node.kind == .assign && g.a.children_of(node).any(g.a.node(it).value == name
-		&& g.a.node(it).kind == .ident) && (node.children_count > 2
-		|| g.a.child_node(node, 0).value == name) {
+	if node.kind in [.assign, .selector_assign] && g.a.children_of(node).any(g.names(it, name))
+		&& (node.children_count > 2 || g.names(g.a.child(node, 0), name)) {
 		return true
 	}
-	if node.kind == .ident && node.value == name && node.is_mut { return true }
-	if node.kind == .prefix && node.op == .amp && g.a.child_node(node, 0).value == name {
+	if node.is_mut && g.names(id, name) { return true }
+	if node.kind == .prefix && node.op == .amp && g.names(g.a.child(node, 0), name) {
 		return true
 	}
 	return g.a.children_of(node).any(g.moves_back(it, name, up))
