@@ -173,3 +173,10 @@ fn test_validate_accepts_valid_manifest() ! {
 	}
 	manifest.validate()!
 }
+
+fn test_validate_accepts_in_memory_target_bytes() ! {
+	mut metadata := validate_fixture()
+	metadata.targets[0].artifact_path = ''
+	metadata.targets[0].artifact_bytes = [u8(0x03), 0x02, 0x23, 0x07]
+	metadata.validate()!
+}
