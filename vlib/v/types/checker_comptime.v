@@ -70,28 +70,22 @@ fn (mut tc TypeChecker) initialize_unknown_pointer_binding(owner ScopeBindingOwn
 	}
 }
 
-fn (mut tc TypeChecker) check_comptime_static_metadata_if(node flat.Node, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases) {
-	if loop_kind == 'values' {
-		tc.check_comptime_static_value_metadata_if(node, var_name, loop_kind, field_cases, value_cases)
-		return
-	}
-	if !field_cases.known {
-		tc.check_comptime_static_children(node, var_name, loop_kind, field_cases, value_cases)
-		return
-	}
+fn (mut tc TypeChecker) split_comptime_static_field_cases(cond_text string, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases) (ComptimeStaticFieldCases, ComptimeStaticFieldCases) {
 	mut then_cases := []ComptimeStaticFieldCase{}
 	mut else_cases := []ComptimeStaticFieldCase{}
+	mut unresolved_guard := field_cases.has_unresolved_guard
 	for f in field_cases.cases {
 		cond := if loop_kind == 'variants' {
-			tc.comptime_static_subst_variant_cond(node.value, var_name, f)
+			tc.comptime_static_subst_variant_cond(cond_text, var_name, f)
 		} else {
-			tc.comptime_static_subst_field_cond(node.value, var_name, f)
+			tc.comptime_static_subst_field_cond(cond_text, var_name, f)
 		}
 		if loop_kind == 'variants' && tc.comptime_static_condition_needs_value(cond) {
 			// Earlier declarations are evaluated while the concrete loop body is unrolled.
 			continue
 		}
 		if comptime_text_references_var(cond, var_name) {
+			unresolved_guard = true
 			then_cases << f
 			else_cases << f
 			continue
@@ -101,6 +95,7 @@ fn (mut tc TypeChecker) check_comptime_static_metadata_if(node flat.Node, var_na
 				// Check dependent branches once their condition can be resolved by unrolling.
 				continue
 			}
+			unresolved_guard = true
 			then_cases << f
 			else_cases << f
 			continue
@@ -111,17 +106,32 @@ fn (mut tc TypeChecker) check_comptime_static_metadata_if(node flat.Node, var_na
 			else_cases << f
 		}
 	}
-	if then_cases.len > 0 && node.children_count > 0 {
-		tc.check_comptime_static_body(tc.a.child(&node, 0), var_name, loop_kind, ComptimeStaticFieldCases{
-			known: true
-			cases: then_cases
-		}, value_cases)
+	return ComptimeStaticFieldCases{
+		known:                true
+		cases:                then_cases
+		has_unresolved_guard: unresolved_guard
+	}, ComptimeStaticFieldCases{
+		known:                true
+		cases:                else_cases
+		has_unresolved_guard: unresolved_guard
 	}
-	if else_cases.len > 0 && node.children_count > 1 {
-		tc.check_comptime_static_body(tc.a.child(&node, 1), var_name, loop_kind, ComptimeStaticFieldCases{
-			known: true
-			cases: else_cases
-		}, value_cases)
+}
+
+fn (mut tc TypeChecker) check_comptime_static_metadata_if(node flat.Node, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases) {
+	if loop_kind == 'values' {
+		tc.check_comptime_static_value_metadata_if(node, var_name, loop_kind, field_cases, value_cases)
+		return
+	}
+	if !field_cases.known {
+		tc.check_comptime_static_children(node, var_name, loop_kind, field_cases, value_cases)
+		return
+	}
+	then_cases, else_cases := tc.split_comptime_static_field_cases(node.value, var_name, loop_kind, field_cases)
+	if then_cases.cases.len > 0 && node.children_count > 0 {
+		tc.check_comptime_static_body(tc.a.child(&node, 0), var_name, loop_kind, then_cases, value_cases)
+	}
+	if else_cases.cases.len > 0 && node.children_count > 1 {
+		tc.check_comptime_static_body(tc.a.child(&node, 1), var_name, loop_kind, else_cases, value_cases)
 	}
 }
 
@@ -754,15 +764,40 @@ fn comptime_text_references_var(cond string, var_name string) bool {
 
 fn (mut tc TypeChecker) comptime_static_field_cases(base_type_id u32) ComptimeStaticFieldCases {
 	source_type := tc.comptime_static_for_base_type(base_type_id)
-	struct_name := tc.comptime_static_type_name(source_type, .struct_decl) or {
-		return ComptimeStaticFieldCases{}
-	}
-	fields := tc.structs[struct_name] or {
-		return ComptimeStaticFieldCases{
-			known: true
+	mut fields := []StructField{}
+	mut decl_metas := map[string]ComptimeStaticFieldDeclMeta{}
+	if struct_name := tc.comptime_static_type_name(source_type, .struct_decl) {
+		fields = tc.structs[struct_name] or {
+			return ComptimeStaticFieldCases{
+				known: true
+			}
+		}
+		decl_metas = tc.comptime_static_field_decl_metas(struct_name)
+	} else {
+		parsed := unalias_and_unwrap_pointer_type(tc.parse_type(source_type))
+		if parsed is Struct && !tc.type_text_has_generic_placeholder(parsed.source_type_id()) {
+			parsed_id := parsed.source_type_id()
+			fields = tc.struct_fields_for_init(parsed_id)
+			if fields.len == 0 {
+				return ComptimeStaticFieldCases{}
+			}
+			syntax := flat.source_type_syntax(parsed_id)
+			if syntax.application_valid() {
+				if base_struct := tc.comptime_static_type_name(syntax.application_base(), .struct_decl) {
+					decl_metas = tc.comptime_static_field_decl_metas(base_struct)
+				}
+			}
+		} else if parsed is Interface {
+			iface_id := parsed.source_type_id()
+			fields = tc.interface_fields[iface_id] or {
+				tc.interface_fields[tc.qualify_type_name(iface_id)] or {
+					return ComptimeStaticFieldCases{}
+				}
+			}
+		} else {
+			return ComptimeStaticFieldCases{}
 		}
 	}
-	decl_metas := tc.comptime_static_field_decl_metas(struct_name)
 	mut cases := []ComptimeStaticFieldCase{cap: fields.len}
 	for field in fields {
 		typ := field.typ.source_type_id()

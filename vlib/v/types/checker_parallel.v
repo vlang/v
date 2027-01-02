@@ -3823,6 +3823,8 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 	for err in tc.errors[errors_start..] {
 		if err.kind == .thread_safety
 			|| (is_concrete_member_error(err.msg) && !tc.member_of_an_alias_argument(err.msg, args))
+			|| err.msg.starts_with('invalid compile-time field selector `')
+			|| err.msg.starts_with('invalid compile-time selector `')
 			|| (is_concrete_operator_error(err.msg) && tc.operator_operands_are_plain(err.node))
 			|| tc.is_concrete_ordering_error(err, fn_idx)
 			|| (is_concrete_return_error(err) && tc.operand_is_plain(err.node)

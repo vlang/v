@@ -1,0 +1,40 @@
+struct Bar {
+	x int
+}
+
+struct Foo {
+mut:
+	a int
+	b string
+}
+
+fn (f Foo) m1() int {
+	return f.a
+}
+
+fn main() {
+	mut foo := Foo{1, 'a'}
+	$for f in Foo.fields {
+		println(foo.$f)
+		foo.$f = 2
+		foo.$f()
+		$for _ in Bar.fields {
+			println(foo.$f)
+			foo.$f()
+		}
+		_ = if true {
+			match true {
+				true { foo.$f }
+				else { 0 }
+			}
+		} else {
+			0
+		}
+		_ = $if f.typ is int { foo.$f } $else { 0 }
+	}
+	$for m in Foo.methods {
+		$for method in Foo.fields {
+			println(foo.$method)
+		}
+	}
+}

@@ -23201,8 +23201,9 @@ struct ComptimeStaticFieldCase {
 }
 
 struct ComptimeStaticFieldCases {
-	known bool
-	cases []ComptimeStaticFieldCase
+	known                bool
+	cases                []ComptimeStaticFieldCase
+	has_unresolved_guard bool
 }
 
 struct ComptimeStaticValueCase {
@@ -24590,7 +24591,17 @@ fn (mut tc TypeChecker) check_comptime_static_if_branch(node flat.Node, i int, v
 	saved_smartcasts := clone_smartcasts(tc.smartcasts)
 	tc.apply_smartcasts(smartcasts)
 	tc.restore_comptime_variant_smartcasts(saved_smartcasts)
-	tc.check_comptime_static_body(branch_id, var_name, loop_kind, field_cases, value_cases)
+	branch_field_cases := if loop_kind == 'fields' && field_cases.known
+		&& !field_cases.has_unresolved_guard
+		&& tc.comptime_if_condition_may_guard_field(condition_id, var_name) {
+		ComptimeStaticFieldCases{
+			...field_cases
+			has_unresolved_guard: true
+		}
+	} else {
+		field_cases
+	}
+	tc.check_comptime_static_body(branch_id, var_name, loop_kind, branch_field_cases, value_cases)
 	tc.smartcasts = saved_smartcasts
 }
 
@@ -24675,7 +24686,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 		tc.record_deferred_comptime_field_errors(id, var_name)
 		return
 	}
-	if loop_kind == 'fields' && tc.check_comptime_static_field_selectors(id, var_name, field_cases) {
+	if tc.check_comptime_static_field_selectors(id, var_name, loop_kind, field_cases, true) {
 		return
 	}
 	if !tc.comptime_subtree_references_var(id, var_name) {
@@ -24776,6 +24787,16 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			subject_key = tc.expr_key(subject_id)
 			subject_type = unalias_and_unwrap_pointer_type(tc.resolve_type(subject_id))
 		}
+		match_field_cases := if loop_kind == 'fields' && field_cases.known
+			&& !field_cases.has_unresolved_guard && node.children_count > 0
+			&& tc.comptime_subtree_references_var(tc.a.child(&node, 0), var_name) {
+			ComptimeStaticFieldCases{
+				...field_cases
+				has_unresolved_guard: true
+			}
+		} else {
+			field_cases
+		}
 		for branch_id in tc.children_from(&node, 1) {
 			branch := tc.node_of_kind(branch_id, .match_branch) or { continue }
 			body_start := if branch.value == 'else' { 0 } else { branch.value.int() }
@@ -24785,7 +24806,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			saved_smartcasts := clone_smartcasts(tc.smartcasts)
 			tc.apply_match_branch_context_smartcasts(subject_key, subject_type, *branch)
 			tc.push_scope()
-			tc.check_comptime_static_statements(*branch, body_start, var_name, loop_kind, field_cases, value_cases)
+			tc.check_comptime_static_statements(*branch, body_start, var_name, loop_kind, match_field_cases, value_cases)
 			tc.pop_scope()
 			tc.smartcasts = saved_smartcasts
 		}
@@ -24966,6 +24987,13 @@ fn (tc &TypeChecker) comptime_field_access_pos(pos token.Pos) token.Pos {
 
 fn (mut tc TypeChecker) record_deferred_comptime_field_errors(id flat.NodeId, var_name string) bool {
 	node := tc.checked_node(id) or { return false }
+	if node.kind == .selector && node.value.starts_with('\$') && node.value.len > 1
+		&& node.value[1..] == var_name && node.children_count >= 1 {
+		receiver_text := tc.source_text_for_node(tc.a.child(node, 0))
+		tc.record_error_at(.unknown_field, 'invalid compile-time field selector `${receiver_text}.${node.value}`, use `${receiver_text}.\$(${var_name}.name)` instead', id, tc.selector_field_diagnostic_pos(id, node.value))
+		tc.register_synth_type(id, builtin_void_type)
+		return true
+	}
 	if node.kind == .selector && node.value == '\$' && node.children_count >= 2 {
 		field_expr := tc.a.child_node(node, 1)
 		if field_expr.kind == .selector && field_expr.value == 'name'
@@ -25040,15 +25068,662 @@ fn (mut tc TypeChecker) check_comptime_static_assignment(node flat.Node, var_nam
 	}
 }
 
-fn (mut tc TypeChecker) check_comptime_static_field_selectors(id flat.NodeId, var_name string, field_cases ComptimeStaticFieldCases) bool {
+fn (tc &TypeChecker) comptime_if_condition_may_guard_field(id flat.NodeId, var_name string) bool {
 	node := tc.checked_node(id) or { return false }
-	if node.kind == .selector && node.value == '\$' {
+	if node.kind == .selector && node.value in ['attrs', 'attributes'] && node.children_count > 0 {
+		base := tc.a.child_node(node, 0)
+		if base.kind == .ident && base.value == var_name {
+			return true
+		}
+	}
+	if node.kind in [.is_expr, .decl_assign] && tc.comptime_subtree_references_var(id, var_name) {
+		return true
+	}
+	if node.kind == .infix && node.op in [.eq, .ne] && node.children_count >= 2 {
+		lhs_id := tc.a.child(node, 0)
+		rhs_id := tc.a.child(node, 1)
+		lhs := tc.a.node(lhs_id)
+		rhs := tc.a.node(rhs_id)
+		if (lhs.kind == .none_expr && tc.comptime_subtree_references_var(rhs_id, var_name))
+			|| (rhs.kind == .none_expr && tc.comptime_subtree_references_var(lhs_id, var_name)) {
+			return true
+		}
+	}
+	for i in 0 .. node.children_count {
+		if tc.comptime_if_condition_may_guard_field(tc.a.child(node, i), var_name) {
+			return true
+		}
+	}
+	return false
+}
+
+fn (tc &TypeChecker) comptime_selector_is_call_callee(id flat.NodeId) bool {
+	parent_id := tc.direct_parent_id(id)
+	parent := tc.checked_node(parent_id) or { return false }
+	if parent.children_count == 0 || tc.a.child(parent, 0) != id {
+		return false
+	}
+	if parent.kind == .call {
+		return true
+	}
+	if parent.kind == .index {
+		grand_id := tc.direct_parent_id(parent_id)
+		grand := tc.checked_node(grand_id) or { return false }
+		return grand.kind == .call && grand.children_count > 0 && tc.a.child(grand, 0) == parent_id
+	}
+	return false
+}
+
+fn (tc &TypeChecker) comptime_field_selector_matches_var(node flat.Node, var_name string) bool {
+	if node.kind != .selector || node.value != '\$' || node.children_count < 2 {
+		return false
+	}
+	field_expr := tc.a.child_node(&node, 1)
+	if field_expr.kind != .selector || field_expr.value != 'name' || field_expr.children_count == 0 {
+		return false
+	}
+	field_var := tc.a.child_node(field_expr, 0)
+	return field_var.kind == .ident && field_var.value == var_name
+}
+
+fn comptime_field_type_is_callable(typ Type) bool {
+	clean := unalias_and_unwrap_pointer_type(typ)
+	return clean is FnType || clean is Unknown
+}
+
+fn (tc &TypeChecker) comptime_field_selector_chain_has_root(id flat.NodeId, var_name string) bool {
+	node := tc.checked_node(id) or { return false }
+	if tc.comptime_field_selector_matches_var(*node, var_name) {
+		return true
+	}
+	if node.kind in [.paren, .or_expr] && node.children_count > 0 {
+		return tc.comptime_field_selector_chain_has_root(tc.a.child(node, 0), var_name)
+	}
+	if node.kind == .postfix && (node.value == '?' || node.op == .not) && node.children_count > 0 {
+		return tc.comptime_field_selector_chain_has_root(tc.a.child(node, 0), var_name)
+	}
+	if node.kind == .index && node.children_count > 0 {
+		return tc.comptime_field_selector_chain_has_root(tc.a.child(node, 0), var_name)
+	}
+	if node.kind == .selector && !node.value.starts_with('\$') && node.children_count > 0 {
+		return tc.comptime_field_selector_chain_has_root(tc.a.child(node, 0), var_name)
+	}
+	if node.kind == .call && node.children_count > 0 {
+		callee := tc.a.child_node(node, 0)
+		if callee.kind == .selector && !callee.value.starts_with('\$') && callee.children_count > 0 {
+			return tc.comptime_field_selector_chain_has_root(tc.a.child(callee, 0), var_name)
+		}
+		if callee.kind == .index && callee.children_count > 0 {
+			inner := tc.a.child_node(callee, 0)
+			if inner.kind == .selector && !inner.value.starts_with('\$') && inner.children_count > 0 {
+				return tc.comptime_field_selector_chain_has_root(tc.a.child(inner, 0), var_name)
+			}
+		}
+	}
+	return false
+}
+
+fn (tc &TypeChecker) comptime_field_call_return_type(recv_type Type, method string) ?Type {
+	if recv_type is Unknown || unwrap_pointer(recv_type) is Unknown {
+		return Type(Unknown{})
+	}
+	member_type := tc.comptime_field_member_type(recv_type, method, true)?
+	if tc.alias_declares_method(recv_type, method) {
+		if member_type is FnType {
+			ret := *member_type.return_type
+			if type_contains_unknown(ret) || generic_semantic_type_has_placeholder(ret)
+				|| tc.type_text_has_generic_placeholder(ret.source_type_id())
+				|| tc.type_text_has_generic_struct_placeholder_application(ret.source_type_id()) {
+				return Type(Unknown{})
+			}
+			return ret
+		}
+		return member_type
+	}
+	clean := unalias_and_unwrap_pointer_type(recv_type)
+	if clean is Array || clean is ArrayFixed || clean is Map {
+		if info := tc.collection_receiver_method(clean, recv_type, method, .both) {
+			ret := info.return_type
+			if type_contains_unknown(ret) || generic_semantic_type_has_placeholder(ret)
+				|| tc.type_text_has_generic_placeholder(ret.source_type_id())
+				|| tc.type_text_has_generic_struct_placeholder_application(ret.source_type_id()) {
+				return Type(Unknown{})
+			}
+			return ret
+		}
+	}
+	if clean is Array {
+		if method in ['str', 'hex', 'join', 'bytestr'] {
+			return builtin_string_type
+		}
+		if method == 'clone' {
+			return recv_type
+		}
+		if method in ['first', 'last', 'pop', 'pop_left'] {
+			return *clean.elem_type
+		}
+		if method in ['contains', 'any', 'all'] {
+			return builtin_bool_type
+		}
+		if method in ['index', 'last_index', 'count'] {
+			return builtin_int_type
+		}
+		return Type(Unknown{})
+	}
+	if clean is ArrayFixed {
+		if method in ['str', 'hex', 'join', 'bytestr'] {
+			return builtin_string_type
+		}
+		if method == 'clone' {
+			return recv_type
+		}
+		if method in ['first', 'last'] {
+			return *clean.elem_type
+		}
+		if method in ['contains', 'any', 'all'] {
+			return builtin_bool_type
+		}
+		if method in ['index', 'last_index', 'count'] {
+			return builtin_int_type
+		}
+		return Type(Unknown{})
+	}
+	if clean is Map {
+		if method == 'str' {
+			return builtin_string_type
+		}
+		if method == 'clone' {
+			return recv_type
+		}
+		if method == 'keys' {
+			return tc.array_of(clean.key_type)
+		}
+		if method == 'values' {
+			return tc.array_of(clean.value_type)
+		}
+		return Type(Unknown{})
+	}
+	if member_type is FnType {
+		ret := *member_type.return_type
+		if type_contains_unknown(ret) || generic_semantic_type_has_placeholder(ret)
+			|| tc.type_text_has_generic_placeholder(ret.source_type_id())
+			|| tc.type_text_has_generic_struct_placeholder_application(ret.source_type_id()) {
+			return Type(Unknown{})
+		}
+		return ret
+	}
+	return member_type
+}
+
+fn (tc &TypeChecker) comptime_field_expr_type_for_case(id flat.NodeId, var_name string, field ComptimeStaticFieldCase) ?Type {
+	node := tc.checked_node(id) or { return none }
+	if node.kind == .paren && node.children_count > 0 {
+		return tc.comptime_field_expr_type_for_case(tc.a.child(node, 0), var_name, field)
+	}
+	if node.kind == .or_expr && node.children_count > 0 {
+		inner := tc.comptime_field_expr_type_for_case(tc.a.child(node, 0), var_name, field)?
+		return unwrap_option_or_result(inner)
+	}
+	if node.kind == .postfix && (node.value == '?' || node.op == .not) && node.children_count > 0 {
+		inner := tc.comptime_field_expr_type_for_case(tc.a.child(node, 0), var_name, field)?
+		return unwrap_option_or_result(inner)
+	}
+	if node.kind == .index && node.children_count > 0 {
+		inner := tc.comptime_field_expr_type_for_case(tc.a.child(node, 0), var_name, field)?
+		if node.value == 'range' {
+			if sliced_alias := range_slice_alias_type(inner) {
+				return sliced_alias
+			}
+		}
+		clean := unalias_type(inner)
+		if clean is OptionType {
+			return none
+		}
+		return tc.resolve_index_base_type(clean, *node)
+	}
+	if tc.comptime_field_selector_matches_var(*node, var_name) {
+		if smart := tc.smartcast_type(id) {
+			return smart
+		}
+		receiver_id := tc.a.child(node, 0)
+		receiver_type := unalias_and_unwrap_pointer_type(tc.resolve_type(receiver_id))
+		if receiver_type is Struct {
+			if ft := tc.struct_field_type(receiver_type.source_type_id(), field.name) {
+				return ft
+			}
+		} else if receiver_type is Interface {
+			if ft := tc.interface_field_type(receiver_type.source_type_id(), field.name) {
+				return ft
+			}
+		}
+		return *tc.parse_type(field.typ)
+	}
+	if node.kind == .selector && !node.value.starts_with('\$') && node.children_count > 0 {
+		if smart := tc.smartcast_type(id) {
+			return smart
+		}
+		inner := tc.comptime_field_expr_type_for_case(tc.a.child(node, 0), var_name, field)?
+		return tc.comptime_field_member_type(inner, node.value, false)
+	}
+	if node.kind == .call && node.children_count > 0 {
+		callee := tc.a.child_node(node, 0)
+		if callee.kind == .selector && !callee.value.starts_with('\$') && callee.children_count > 0 {
+			recv_type := tc.comptime_field_expr_type_for_case(tc.a.child(callee, 0), var_name, field)?
+			return tc.comptime_field_call_return_type(recv_type, callee.value)
+		}
+		if callee.kind == .index && callee.children_count > 0 {
+			return Type(Unknown{})
+		}
+	}
+	return none
+}
+
+fn (tc &TypeChecker) comptime_field_member_type(base_type Type, member string, is_call bool) ?Type {
+	if base_type is Unknown || unwrap_pointer(base_type) is Unknown
+		|| type_contains_unknown(base_type)
+		|| generic_semantic_type_has_placeholder(base_type)
+		|| tc.type_text_has_generic_placeholder(base_type.source_type_id())
+		|| tc.type_text_has_generic_struct_placeholder_application(base_type.source_type_id()) {
+		return Type(Unknown{})
+	}
+	if base_type is Void {
+		return none
+	}
+	if base_type is Pointer {
+		for mname in receiver_method_name_candidates(base_type, member, tc.cur_module) {
+			if mname in tc.fn_ret_types {
+				return tc.method_value_type(flat.source_type_id(mname.all_before_last('.')),
+					member) or { Type(Unknown{}) }
+			}
+		}
+	}
+	mut alias_cur := unwrap_pointer(base_type)
+	for alias_cur is Alias {
+		if typ := tc.method_value_type(alias_cur.source_type_id(), member) {
+			return typ
+		}
+		alias_cur = unwrap_pointer(alias_cur.base_type)
+	}
+	clean := unalias_and_unwrap_pointer_type(base_type)
+	if clean is OptionType {
+		if is_call && member == 'str' {
+			return builtin_string_type
+		}
+		return none
+	}
+	if clean is ResultType {
+		if typ := tc.builtin_selector_field_type(clean, member) {
+			if !is_call || comptime_field_type_is_callable(typ) {
+				return typ
+			}
+		}
+		if is_call && member == 'str' {
+			return builtin_string_type
+		}
+		return none
+	}
+	if typ := tc.builtin_selector_field_type(clean, member) {
+		if !is_call || comptime_field_type_is_callable(typ) {
+			return typ
+		}
+	}
+	if clean is Channel {
+		if !is_call {
+			if member == 'closed' {
+				return builtin_bool_type
+			}
+			if member in ['len', 'cap'] {
+				return builtin_int_type
+			}
+		}
+		if is_call && member in ['close', 'try_push', 'try_pop', 'str'] {
+			return Type(Unknown{})
+		}
+		return none
+	}
+	if clean is Struct {
+		clean_name_id := clean.source_type_id()
+		if flat.source_type_syntax(clean_name_id).unqualified() in [
+			checker_tail_source_struct,
+			checker_source_union,
+		] {
+			return Type(Unknown{})
+		}
+		if flat.source_type_query(clean_name_id).has(.c_prefix) && clean_name_id !in tc.structs {
+			return Type(Unknown{})
+		}
+		if typ := tc.struct_field_type(clean_name_id, member) {
+			if !is_call || comptime_field_type_is_callable(typ) {
+				return typ
+			}
+		}
+		if method_name := tc.c_struct_receiver_method_name(base_type, member) {
+			return tc.method_value_type(flat.source_type_id(method_name.all_before_last('.')),
+				method_name.all_after_last('.')) or { Type(Unknown{}) }
+		}
+		if typ := tc.method_value_type(clean_name_id, member) {
+			return typ
+		}
+		if is_call {
+			if member == 'str' {
+				return builtin_string_type
+			}
+			if member == 'wait' && tc.thread_wait_return_type(base_type) != none {
+				return Type(Unknown{})
+			}
+			if member == 'free' && type_has_runtime_value(clean) {
+				return builtin_void_type
+			}
+			if member == 'clone' && tc.type_has_compiler_default_clone(clean) {
+				return base_type
+			}
+			if member == 'hex' && tc.is_builtin_hex_receiver(base_type) {
+				return builtin_string_type
+			}
+		}
+		return none
+	}
+	if typ := tc.builtin_method_value_type(base_type, member) {
+		return typ
+	}
+	if clean is Interface {
+		if typ := tc.interface_field_type(clean.source_type_id(), member) {
+			if !is_call || comptime_field_type_is_callable(typ) {
+				return typ
+			}
+		}
+		if typ := tc.method_value_type(clean.source_type_id(), member) {
+			return typ
+		}
+		if is_call && member in ['str', 'type_name'] {
+			return builtin_string_type
+		}
+		return none
+	}
+	if clean is SumType {
+		if typ := tc.sum_shared_field_type(clean, member) {
+			if !is_call || comptime_field_type_is_callable(typ) {
+				return typ
+			}
+		}
+		if !is_call {
+			if typ := tc.lowered_sum_selector_type(clean, member) {
+				return typ
+			}
+		}
+		if typ := tc.method_value_type(clean.source_type_id(), member) {
+			return typ
+		}
+		if is_call && member in ['str', 'type_name'] {
+			return builtin_string_type
+		}
+		return none
+	}
+	if clean is Enum {
+		if typ := tc.method_value_type(clean.source_type_id(), member) {
+			return typ
+		}
+		if is_call && member in ['str', 'has', 'all', 'set', 'clear', 'toggle'] {
+			return Type(Unknown{})
+		}
+		return none
+	}
+	if clean is Array {
+		if is_call {
+			if member == 'str' {
+				return builtin_string_type
+			}
+			if member == 'free' {
+				return builtin_void_type
+			}
+			if member == 'hex' {
+				return if tc.is_builtin_hex_receiver(base_type) {
+					builtin_string_type
+				} else {
+					none
+				}
+			}
+			if tc.is_known_array_receiver_method(clean, member) {
+				return Type(Unknown{})
+			}
+		}
+		return none
+	}
+	if clean is ArrayFixed {
+		if is_call {
+			if member == 'str' {
+				return builtin_string_type
+			}
+			if member == 'free' {
+				return builtin_void_type
+			}
+			if member == 'hex' {
+				return if tc.is_builtin_hex_receiver(base_type) {
+					builtin_string_type
+				} else {
+					none
+				}
+			}
+			if tc.is_known_array_receiver_method(clean, member)
+				|| tc.fixed_array_dynamic_receiver_call_info(base_type, clean, member) != none
+				|| tc.is_known_array_receiver_method(make_array_type(clean.elem_type), member) {
+				return Type(Unknown{})
+			}
+		}
+		return none
+	}
+	if clean is Map {
+		if is_call && (member in ['clone', 'move', 'delete', 'clear', 'free', 'keys', 'values',
+			'reserve', 'try_put', 'str'] || 'map.${member}' in tc.fn_ret_types) {
+			return Type(Unknown{})
+		}
+		return none
+	}
+	if clean is String {
+		if is_call && 'string.${member}' in tc.fn_ret_types {
+			return Type(Unknown{})
+		}
+		return none
+	}
+	if is_call && member == 'str' {
+		return builtin_string_type
+	}
+	if clean is Primitive && is_call {
+		mname := '${prim_c_type_from(clean.props, clean.size)}.${member}'
+		if mname in tc.fn_ret_types {
+			return Type(Unknown{})
+		}
+	}
+	return none
+}
+
+fn (mut tc TypeChecker) check_comptime_field_member_selector(id flat.NodeId, node flat.Node, var_name string, field_cases ComptimeStaticFieldCases) bool {
+	if !field_cases.known || field_cases.cases.len == 0 || field_cases.has_unresolved_guard
+		|| !tc.should_diagnose(id) || node.children_count == 0 {
+		return false
+	}
+	base_id := tc.a.child(&node, 0)
+	if !tc.comptime_field_selector_chain_has_root(base_id, var_name) {
+		return false
+	}
+	is_call := tc.comptime_selector_is_call_callee(id)
+	for field in field_cases.cases {
+		base_type := tc.comptime_field_expr_type_for_case(base_id, var_name, field) or { continue }
+		if base_type is Unknown || unwrap_pointer(base_type) is Unknown {
+			continue
+		}
+		if tc.comptime_field_member_type(base_type, node.value, is_call) != none {
+			continue
+		}
+		pos := tc.selector_field_diagnostic_pos(id, node.value)
+		clean_base := unalias_and_unwrap_pointer_type(base_type)
+		if base_type is Void {
+			tc.record_value_error(.unknown_field, '`${tc.source_text_for_node(base_id)}` does not return a value', id)
+		} else if clean_base is OptionType {
+			tc.record_error_at(.unknown_field, 'cannot access fields of an Option, handle the error with `or {...}` or propagate it with `?`', id, pos)
+		} else if is_call {
+			tc.record_error_at(.unknown_fn, 'unknown method or field: `${base_type.name()}.${node.value}`', id, pos)
+		} else if clean_base is Interface {
+			tc.record_error_at(.unknown_field, 'type `${clean_base.name()}` has no field named `${node.value}`', id, pos)
+		} else if clean_base is Struct {
+			mut candidates := []string{}
+			for f in tc.struct_fields_for_init(clean_base.source_type_id()) {
+				if f.name.len > 0 && f.name !in candidates {
+					candidates << f.name
+				}
+			}
+			message := util.new_suggestion(node.value, candidates).say('type `${clean_base.name()}` has no field named `${node.value}`')
+			tc.record_error_at(.unknown_field, message, id, pos)
+		} else if clean_base is SumType {
+			tc.record_error_at(.unknown_field, 'field `${node.value}` does not exist or have the same type in these sumtype `${clean_base.name()}` variants:', id, pos)
+		} else {
+			tc.record_error_at(.unknown_field, '`${base_type.name()}` has no property `${node.value}`', id, pos)
+		}
+		tc.register_synth_type(id, builtin_void_type)
+		return true
+	}
+	return false
+}
+
+fn (mut tc TypeChecker) check_comptime_static_field_selectors(id flat.NodeId, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, top_level bool) bool {
+	node := tc.checked_node(id) or { return false }
+	if node.kind == .comptime_for {
+		return false
+	}
+	if node.kind == .comptime_if {
+		if top_level {
+			return false
+		}
+		mut found_error := false
+		if comptime_text_references_var(node.value, var_name) {
+			if loop_kind == 'fields' && field_cases.known {
+				then_cases, else_cases := tc.split_comptime_static_field_cases(node.value, var_name, loop_kind, field_cases)
+				if then_cases.cases.len > 0 && node.children_count > 0 {
+					if tc.check_comptime_static_field_selectors(tc.a.child(node, 0), var_name, loop_kind, then_cases, false) {
+						found_error = true
+					}
+				}
+				if else_cases.cases.len > 0 && node.children_count > 1 {
+					if tc.check_comptime_static_field_selectors(tc.a.child(node, 1), var_name, loop_kind, else_cases, false) {
+						found_error = true
+					}
+				}
+			} else {
+				guarded := ComptimeStaticFieldCases{
+					...field_cases
+					has_unresolved_guard: true
+				}
+				for i in 0 .. node.children_count {
+					if tc.check_comptime_static_field_selectors(tc.a.child(node, i), var_name, loop_kind, guarded, false) {
+						found_error = true
+					}
+				}
+			}
+			return found_error
+		}
+		if take_then := tc.comptime_type_condition_value(node.value) {
+			branch_idx := if take_then { 0 } else { 1 }
+			if branch_idx < node.children_count {
+				return tc.check_comptime_static_field_selectors(tc.a.child(node, branch_idx), var_name, loop_kind, field_cases, false)
+			}
+		}
+		return false
+	}
+	if top_level && node.kind == .select_stmt {
+		return false
+	}
+	if node.kind == .if_expr {
+		mut found_error := false
+		if node.children_count > 0 {
+			cond_id := tc.a.child(node, 0)
+			if tc.check_comptime_static_field_selectors(cond_id, var_name, loop_kind, field_cases, false) {
+				found_error = true
+			}
+			branch_field_cases := if loop_kind == 'fields' && field_cases.known
+				&& !field_cases.has_unresolved_guard
+				&& tc.comptime_if_condition_may_guard_field(cond_id, var_name) {
+				ComptimeStaticFieldCases{
+					...field_cases
+					has_unresolved_guard: true
+				}
+			} else {
+				field_cases
+			}
+			for i in 1 .. node.children_count {
+				if tc.check_comptime_static_field_selectors(tc.a.child(node, i), var_name, loop_kind, branch_field_cases, false) {
+					found_error = true
+				}
+			}
+		}
+		return found_error
+	}
+	if top_level && node.kind == .for_stmt {
+		mut found_error := false
+		for i in 0 .. int_min(3, int(node.children_count)) {
+			if tc.check_comptime_static_field_selectors(tc.a.child(node, i), var_name, loop_kind, field_cases, false) {
+				found_error = true
+			}
+		}
+		return found_error
+	}
+	if top_level && node.kind == .for_in_stmt {
+		if node.children_count >= 3 {
+			return tc.check_comptime_static_field_selectors(tc.a.child(node, 2), var_name, loop_kind, field_cases, false)
+		}
+		return false
+	}
+	if node.kind == .match_stmt {
+		mut found_error := false
+		if node.children_count >= 1 {
+			subject_id := tc.a.child(node, 0)
+			if tc.check_comptime_static_field_selectors(subject_id, var_name, loop_kind, field_cases, false) {
+				found_error = true
+			}
+			if !top_level {
+				branch_field_cases := if loop_kind == 'fields' && field_cases.known
+					&& !field_cases.has_unresolved_guard
+					&& tc.comptime_subtree_references_var(subject_id, var_name) {
+					ComptimeStaticFieldCases{
+						...field_cases
+						has_unresolved_guard: true
+					}
+				} else {
+					field_cases
+				}
+				for i in 1 .. node.children_count {
+					if tc.check_comptime_static_field_selectors(tc.a.child(node, i), var_name, loop_kind, branch_field_cases, false) {
+						found_error = true
+					}
+				}
+			}
+		}
+		return found_error
+	}
+	if node.kind == .selector && node.value.starts_with('\$') && node.value.len > 1
+		&& node.value[1..] == var_name && node.children_count >= 1 {
+		receiver_text := tc.source_text_for_node(tc.a.child(node, 0))
+		pos := tc.selector_field_diagnostic_pos(id, node.value)
+		if loop_kind == 'fields' {
+			tc.record_error_at(.unknown_field, 'invalid compile-time field selector `${receiver_text}.${node.value}`, use `${receiver_text}.\$(${var_name}.name)` instead', id, pos)
+		} else {
+			tc.record_error_at(.unknown_field, 'invalid compile-time selector `${receiver_text}.${node.value}`', id, pos)
+		}
+		tc.register_synth_type(id, builtin_void_type)
+		return true
+	}
+	if loop_kind == 'fields' && node.kind == .selector && node.value == '\$' {
 		return tc.check_comptime_field_selector(id, *node, var_name, field_cases)
 	}
 	mut found_error := false
 	for i in 0 .. node.children_count {
-		if tc.check_comptime_static_field_selectors(tc.a.child(node, i), var_name, field_cases) {
+		if tc.check_comptime_static_field_selectors(tc.a.child(node, i), var_name, loop_kind, field_cases, false) {
 			found_error = true
+		}
+	}
+	if !found_error && loop_kind == 'fields' && node.kind == .selector
+		&& !node.value.starts_with('\$') && node.children_count >= 1 {
+		if tc.check_comptime_field_member_selector(id, *node, var_name, field_cases) {
+			return true
 		}
 	}
 	return found_error
@@ -25062,6 +25737,13 @@ fn (mut tc TypeChecker) check_comptime_field_selector(id flat.NodeId, node flat.
 	field_expr_id := tc.a.child(&node, 1)
 	field_expr := tc.a.node(field_expr_id)
 	if field_expr.kind != .selector {
+		if field_expr.kind == .ident && field_expr.value != loop_var {
+			if var_typ := tc.cur_scope.lookup_id(field_expr.name_id()) {
+				if var_typ.source_type_id() == comptime_source_type_function_data {
+					return false
+				}
+			}
+		}
 		actual_type_id := if field_expr.kind == .ident && field_expr.value == loop_var
 			&& loop_var != '' {
 			comptime_source_type_field_data
@@ -25122,8 +25804,10 @@ fn (mut tc TypeChecker) check_comptime_field_selector(id flat.NodeId, node flat.
 		}
 		receiver_type := unalias_type(unwrap_pointer(tc.resolve_type(receiver_id)))
 		for field in field_cases.cases {
-			has_field := receiver_type is Struct
-				&& tc.struct_field_type(receiver_type.source_type_id(), field.name) != none
+			has_field := (receiver_type is Struct
+				&& tc.struct_field_type(receiver_type.source_type_id(), field.name) != none)
+				|| (receiver_type is Interface
+				&& tc.interface_field_type(receiver_type.source_type_id(), field.name) != none)
 			if !has_field {
 				tc.record_error_severity_at(.unknown_field, '`${tc.source_text_for_node(receiver_id)}` has no field named `${field.name}`', receiver_id, tc.a.node(receiver_id).pos, 'cgen error:')
 				tc.register_synth_type(id, unknown_type('unknown imported enum'))

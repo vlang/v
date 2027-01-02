@@ -7576,6 +7576,17 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		tc.check_comptime_field_selector(id, node, '', ComptimeStaticFieldCases{})
 		return
 	}
+	if node.value.starts_with('\$') && node.value.len > 1 {
+		name := node.value[1..]
+		if var_typ := tc.cur_scope.lookup_id(flat.source_type_id(name)) {
+			if var_typ.source_type_id() == comptime_source_type_field_data {
+				receiver_text := tc.source_text_for_node(tc.a.child(&node, 0))
+				tc.record_error_at(.unknown_field, 'invalid compile-time field selector `${receiver_text}.${node.value}`, use `${receiver_text}.\$(${name}.name)` instead', id, tc.selector_field_diagnostic_pos(id, node.value))
+				tc.register_synth_type(id, builtin_void_type)
+				return
+			}
+		}
+	}
 	if tc.check_unbound_instance_method_value(id, node) {
 		return
 	}

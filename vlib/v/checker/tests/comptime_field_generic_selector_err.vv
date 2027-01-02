@@ -1,0 +1,15 @@
+struct Foo {
+	a int
+	b string
+}
+
+fn inspect[T](val T) {
+	$for f in T.fields {
+		println(val.$f)
+		println(val.$(f.name).nope)
+	}
+}
+
+fn main() {
+	inspect(Foo{1, 'a'})
+}

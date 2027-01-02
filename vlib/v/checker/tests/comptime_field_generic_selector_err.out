@@ -1,0 +1,14 @@
+vlib/v/checker/tests/comptime_field_generic_selector_err.vv:8:15: error: invalid compile-time field selector `val.$f`, use `val.$(f.name)` instead
+    6 | fn inspect[T](val T) {
+    7 |     $for f in T.fields {
+    8 |         println(val.$f)
+      |                     ~~
+    9 |         println(val.$(f.name).nope)
+   10 |     }
+vlib/v/checker/tests/comptime_field_generic_selector_err.vv:9:25: error: `int` has no property `nope`
+    7 |     $for f in T.fields {
+    8 |         println(val.$f)
+    9 |         println(val.$(f.name).nope)
+      |                               ~~~~
+   10 |     }
+   11 | }

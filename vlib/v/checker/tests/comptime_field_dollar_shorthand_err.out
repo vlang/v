@@ -1,0 +1,70 @@
+vlib/v/checker/tests/comptime_field_dollar_shorthand_err.vv:35:7: warning: unused variable: `m`
+   33 |         _ = $if f.typ is int { foo.$f } $else { 0 }
+   34 |     }
+   35 |     $for m in Foo.methods {
+      |          ^
+   36 |         $for method in Foo.fields {
+   37 |             println(foo.$method)
+vlib/v/checker/tests/comptime_field_dollar_shorthand_err.vv:18:15: error: invalid compile-time field selector `foo.$f`, use `foo.$(f.name)` instead
+   16 |     mut foo := Foo{1, 'a'}
+   17 |     $for f in Foo.fields {
+   18 |         println(foo.$f)
+      |                     ~~
+   19 |         foo.$f = 2
+   20 |         foo.$f()
+vlib/v/checker/tests/comptime_field_dollar_shorthand_err.vv:19:7: error: invalid compile-time field selector `foo.$f`, use `foo.$(f.name)` instead
+   17 |     $for f in Foo.fields {
+   18 |         println(foo.$f)
+   19 |         foo.$f = 2
+      |             ~~
+   20 |         foo.$f()
+   21 |         $for _ in Bar.fields {
+vlib/v/checker/tests/comptime_field_dollar_shorthand_err.vv:20:7: error: invalid compile-time field selector `foo.$f`, use `foo.$(f.name)` instead
+   18 |         println(foo.$f)
+   19 |         foo.$f = 2
+   20 |         foo.$f()
+      |             ~~
+   21 |         $for _ in Bar.fields {
+   22 |             println(foo.$f)
+vlib/v/checker/tests/comptime_field_dollar_shorthand_err.vv:22:16: error: invalid compile-time field selector `foo.$f`, use `foo.$(f.name)` instead
+   20 |         foo.$f()
+   21 |         $for _ in Bar.fields {
+   22 |             println(foo.$f)
+      |                         ~~
+   23 |             foo.$f()
+   24 |         }
+vlib/v/checker/tests/comptime_field_dollar_shorthand_err.vv:22:4: error: `println` can not print void expressions
+   20 |         foo.$f()
+   21 |         $for _ in Bar.fields {
+   22 |             println(foo.$f)
+      |             ~~~~~~~~~~~~~~~
+   23 |             foo.$f()
+   24 |         }
+vlib/v/checker/tests/comptime_field_dollar_shorthand_err.vv:23:8: error: invalid compile-time field selector `foo.$f`, use `foo.$(f.name)` instead
+   21 |         $for _ in Bar.fields {
+   22 |             println(foo.$f)
+   23 |             foo.$f()
+      |                 ~~
+   24 |         }
+   25 |         _ = if true {
+vlib/v/checker/tests/comptime_field_dollar_shorthand_err.vv:27:16: error: invalid compile-time field selector `foo.$f`, use `foo.$(f.name)` instead
+   25 |         _ = if true {
+   26 |             match true {
+   27 |                 true { foo.$f }
+      |                            ~~
+   28 |                 else { 0 }
+   29 |             }
+vlib/v/checker/tests/comptime_field_dollar_shorthand_err.vv:33:30: error: invalid compile-time field selector `foo.$f`, use `foo.$(f.name)` instead
+   31 |             0
+   32 |         }
+   33 |         _ = $if f.typ is int { foo.$f } $else { 0 }
+      |                                    ~~
+   34 |     }
+   35 |     $for m in Foo.methods {
+vlib/v/checker/tests/comptime_field_dollar_shorthand_err.vv:37:16: error: invalid compile-time field selector `foo.$method`, use `foo.$(method.name)` instead
+   35 |     $for m in Foo.methods {
+   36 |         $for method in Foo.fields {
+   37 |             println(foo.$method)
+      |                         ~~~~~~~
+   38 |         }
+   39 |     }

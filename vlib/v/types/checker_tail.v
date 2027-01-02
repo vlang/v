@@ -7561,6 +7561,15 @@ fn (tc &TypeChecker) dynamic_comptime_method_var_pos(node flat.Node, name string
 
 fn (mut tc TypeChecker) check_dynamic_comptime_method_call(id flat.NodeId, node flat.Node, callee &flat.Node) {
 	name := callee.value[1..]
+	if var_typ := tc.cur_scope.lookup_id(flat.source_type_id(name)) {
+		if var_typ.source_type_id() == comptime_source_type_field_data && node.children_count > 0
+			&& callee.children_count > 0 {
+			callee_id := tc.a.child(&node, 0)
+			receiver_text := tc.source_text_for_node(tc.a.child(callee, 0))
+			tc.record_error_at(.unknown_field, 'invalid compile-time field selector `${receiver_text}.${callee.value}`, use `${receiver_text}.\$(${name}.name)` instead', callee_id, tc.selector_field_diagnostic_pos(callee_id, callee.value))
+			return
+		}
+	}
 	pos := tc.dynamic_comptime_method_var_pos(node, name)
 	rhs_id := tc.local_decl_rhs_before(name, id) or {
 		tc.record_error_at(.unknown_fn, 'unknown identifier `${name}`', id, pos)

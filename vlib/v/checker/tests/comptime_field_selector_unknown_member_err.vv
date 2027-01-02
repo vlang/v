@@ -1,0 +1,74 @@
+struct Bar {
+	sub int
+}
+
+fn (b Bar) get_bar() Bar {
+	return b
+}
+
+struct Box[T] {
+	val T
+}
+
+interface Iface {
+	a int
+}
+
+struct Impl {
+	a int
+}
+
+struct Foo {
+	a int
+	b string
+	c Bar
+}
+
+struct SliceHolder {
+	s   string
+	arr []int
+	fix [4]int
+}
+
+fn check_iface(x Iface) {
+	$for f in Iface.fields {
+		println(x.$(f.name).nope)
+	}
+}
+
+fn main() {
+	foo := Foo{1, 'a', Bar{2}}
+	$for f in Foo.fields {
+		println(foo.$(f.name).nope)
+		println(foo.$(f.name).nope())
+		println(foo.$(f.name).str().nope)
+		$if f.typ is Bar {
+			println(foo.$(f.name).sub)
+			println(foo.$(f.name).nope)
+			println(foo.$(f.name).sub.nope)
+			println(foo.$(f.name).sub())
+			println(foo.$(f.name).get_bar().nope)
+		}
+		$if f.typ is string {
+			println(foo.$(f.name).len())
+		}
+		_ = if true {
+			match true {
+				true { foo.$(f.name).nope }
+				else { 0 }
+			}
+		} else {
+			0
+		}
+		_ = $if f.typ is int { foo.$(f.name).nope } $else { 0 }
+	}
+	sh := SliceHolder{s: 'hello', arr: [1, 2, 3, 4], fix: [10, 20, 30, 40]!}
+	$for f in SliceHolder.fields {
+		println(sh.$(f.name)[0..2].nope)
+	}
+	b := Box[int]{42}
+	$for f in Box[int].fields {
+		println(b.$(f.name).nope)
+	}
+	check_iface(Impl{1})
+}

@@ -1,0 +1,93 @@
+vlib/v/checker/tests/comptime_field_selector_unknown_member_err.vv:35:23: error: `int` has no property `nope`
+   33 | fn check_iface(x Iface) {
+   34 |     $for f in Iface.fields {
+   35 |         println(x.$(f.name).nope)
+      |                             ~~~~
+   36 |     }
+   37 | }
+vlib/v/checker/tests/comptime_field_selector_unknown_member_err.vv:42:25: error: `int` has no property `nope`
+   40 |     foo := Foo{1, 'a', Bar{2}}
+   41 |     $for f in Foo.fields {
+   42 |         println(foo.$(f.name).nope)
+      |                               ~~~~
+   43 |         println(foo.$(f.name).nope())
+   44 |         println(foo.$(f.name).str().nope)
+vlib/v/checker/tests/comptime_field_selector_unknown_member_err.vv:43:25: error: unknown method or field: `int.nope`
+   41 |     $for f in Foo.fields {
+   42 |         println(foo.$(f.name).nope)
+   43 |         println(foo.$(f.name).nope())
+      |                               ~~~~
+   44 |         println(foo.$(f.name).str().nope)
+   45 |         $if f.typ is Bar {
+vlib/v/checker/tests/comptime_field_selector_unknown_member_err.vv:44:31: error: `string` has no property `nope`
+   42 |         println(foo.$(f.name).nope)
+   43 |         println(foo.$(f.name).nope())
+   44 |         println(foo.$(f.name).str().nope)
+      |                                     ~~~~
+   45 |         $if f.typ is Bar {
+   46 |             println(foo.$(f.name).sub)
+vlib/v/checker/tests/comptime_field_selector_unknown_member_err.vv:47:26: error: type `Bar` has no field named `nope`.
+1 possibility: `sub`.
+   45 |         $if f.typ is Bar {
+   46 |             println(foo.$(f.name).sub)
+   47 |             println(foo.$(f.name).nope)
+      |                                   ~~~~
+   48 |             println(foo.$(f.name).sub.nope)
+   49 |             println(foo.$(f.name).sub())
+vlib/v/checker/tests/comptime_field_selector_unknown_member_err.vv:48:30: error: `int` has no property `nope`
+   46 |             println(foo.$(f.name).sub)
+   47 |             println(foo.$(f.name).nope)
+   48 |             println(foo.$(f.name).sub.nope)
+      |                                       ~~~~
+   49 |             println(foo.$(f.name).sub())
+   50 |             println(foo.$(f.name).get_bar().nope)
+vlib/v/checker/tests/comptime_field_selector_unknown_member_err.vv:49:26: error: unknown method or field: `Bar.sub`
+   47 |             println(foo.$(f.name).nope)
+   48 |             println(foo.$(f.name).sub.nope)
+   49 |             println(foo.$(f.name).sub())
+      |                                   ~~~
+   50 |             println(foo.$(f.name).get_bar().nope)
+   51 |         }
+vlib/v/checker/tests/comptime_field_selector_unknown_member_err.vv:50:36: error: type `Bar` has no field named `nope`.
+1 possibility: `sub`.
+   48 |             println(foo.$(f.name).sub.nope)
+   49 |             println(foo.$(f.name).sub())
+   50 |             println(foo.$(f.name).get_bar().nope)
+      |                                             ~~~~
+   51 |         }
+   52 |         $if f.typ is string {
+vlib/v/checker/tests/comptime_field_selector_unknown_member_err.vv:53:26: error: unknown method or field: `string.len`
+   51 |         }
+   52 |         $if f.typ is string {
+   53 |             println(foo.$(f.name).len())
+      |                                   ~~~
+   54 |         }
+   55 |         _ = if true {
+vlib/v/checker/tests/comptime_field_selector_unknown_member_err.vv:57:26: error: `int` has no property `nope`
+   55 |         _ = if true {
+   56 |             match true {
+   57 |                 true { foo.$(f.name).nope }
+      |                                      ~~~~
+   58 |                 else { 0 }
+   59 |             }
+vlib/v/checker/tests/comptime_field_selector_unknown_member_err.vv:63:40: error: `int` has no property `nope`
+   61 |             0
+   62 |         }
+   63 |         _ = $if f.typ is int { foo.$(f.name).nope } $else { 0 }
+      |                                              ~~~~
+   64 |     }
+   65 |     sh := SliceHolder{s: 'hello', arr: [1, 2, 3, 4], fix: [10, 20, 30, 40]!}
+vlib/v/checker/tests/comptime_field_selector_unknown_member_err.vv:67:30: error: `string` has no property `nope`
+   65 |     sh := SliceHolder{s: 'hello', arr: [1, 2, 3, 4], fix: [10, 20, 30, 40]!}
+   66 |     $for f in SliceHolder.fields {
+   67 |         println(sh.$(f.name)[0..2].nope)
+      |                                    ~~~~
+   68 |     }
+   69 |     b := Box[int]{42}
+vlib/v/checker/tests/comptime_field_selector_unknown_member_err.vv:71:23: error: `int` has no property `nope`
+   69 |     b := Box[int]{42}
+   70 |     $for f in Box[int].fields {
+   71 |         println(b.$(f.name).nope)
+      |                             ~~~~
+   72 |     }
+   73 |     check_iface(Impl{1})

@@ -144,7 +144,8 @@ mut:
 	nested_block_depth           int      // lexical block depth below the current function body's outer scope
 	in_assign_rhs                bool     // the RHS of an assignment is depth-checked as a whole after parsing
 	comptime_for_vars            []string // active `$for` loop variables; a `$if` that reads one is deferred to unroll time
-	comptime_method_var          string   // innermost active `$for method in Type.methods` loop variable
+	comptime_method_var            string   // innermost active `$for method in Type.methods` loop variable
+	comptime_method_alias_shadowed bool     // whether an inner non-methods `$for` shadowed `method`
 	comptime_const_values        map[string]string
 	comptime_string_consts       map[string]bool
 	comptime_string_imports      map[string]string
@@ -5868,8 +5869,17 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
 	}
 	p.comptime_for_vars << val_var
 	previous_method_var := p.comptime_method_var
+	previous_method_alias_shadowed := p.comptime_method_alias_shadowed
 	if kind == 'methods' {
 		p.comptime_method_var = val_var
+		p.comptime_method_alias_shadowed = false
+	} else {
+		if val_var == p.comptime_method_var {
+			p.comptime_method_var = ''
+		}
+		if val_var == 'method' {
+			p.comptime_method_alias_shadowed = true
+		}
 	}
 	p.begin_comptime_value_scope()
 	p.begin_local_binding_scope()
@@ -5879,6 +5889,7 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
 	p.end_local_binding_scope()
 	p.end_comptime_value_scope()
 	p.comptime_method_var = previous_method_var
+	p.comptime_method_alias_shadowed = previous_method_alias_shadowed
 	p.comptime_for_vars.pop()
 	children := if is_string_source { [body, source_id] } else { [body] }
 	start := p.add_children(children)
@@ -15540,7 +15551,8 @@ fn (mut p Parser) selector_or_method(receiver flat.NodeId) flat.NodeId {
 				formatter_shorthand = '\$${name}'
 			}
 			valid_method_name := p.comptime_method_var.len > 0
-				&& name in ['method', p.comptime_method_var]
+				&& (name == p.comptime_method_var
+					|| (name == 'method' && !p.comptime_method_alias_shadowed))
 			if !valid_method_name {
 				selector_value = '\$${name}'
 			}
