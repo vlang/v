@@ -4375,8 +4375,9 @@ fn pointer_builtin_receiver_type_for_c(typ &types.Type) u32 {
 }
 
 fn (mut g FlatGen) gen_special_c_callback_arg(fn_name string, arg_idx int, arg_id flat.NodeId, expected_param types.Type) bool {
-	clean_name := fn_name.trim_string_left('C.').all_after_last('.')
-	if clean_name == 'mbedtls_ssl_conf_sni' && arg_idx == 1 {
+	// Only a name that ends like this one can be it: most arguments skip the cut.
+	if arg_idx == 1 && fn_name.ends_with('mbedtls_ssl_conf_sni')
+		&& fn_name.trim_string_left('C.').all_after_last('.') == 'mbedtls_ssl_conf_sni' {
 		g.write('(int (*)(void *, mbedtls_ssl_context *, const unsigned char *, size_t))')
 		if !g.gen_c_callback_closure_abi_adapter(arg_id, expected_param, false) {
 			g.gen_expr(arg_id)
