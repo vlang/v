@@ -671,8 +671,11 @@ fn test_vup_rebuilds_for_transitive_dependencies_and_honors_rebuild_options() ! 
 		os.mkdir_all(os.dir(file))!
 		os.write_file(file, 'original\n')!
 	}
+	// Without the setting, the commit leaves a background process behind, which adds and removes
+	// files below .git while the checkout is copied.
 	for arguments in [['init', '-q'], ['add', '.'], ['-c', 'user.name=V test', '-c',
-		'user.email=test@example.invalid', 'commit', '-qm', 'fixture']] {
+		'user.email=test@example.invalid', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', 'commit',
+		'-qm', 'fixture']] {
 		mut command := [git, '-C', sources]
 		command << arguments
 		result := os.exec(command)

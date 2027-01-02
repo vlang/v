@@ -987,7 +987,16 @@ fn test_listen_sends_the_status_changes_of_the_tasks_it_names() {
 	task_result(mut server, 'tasks/update', '${task_id_params(id)},"inputResponses":{"first":{"action":"accept"},"second":{"action":"accept"}}')!
 	wait_for_task(mut server, id, 'completed')!
 	mut statuses := []string{}
-	for message in server.drain_session_notifications(stdio_session_id) {
+	// The task is completed before the notification of that is there.
+	mut messages := server.drain_session_notifications(stdio_session_id)
+	for _ in 0 .. 1000 {
+		if messages.len >= 2 {
+			break
+		}
+		time.sleep(10 * time.millisecond)
+		messages << server.drain_session_notifications(stdio_session_id)
+	}
+	for message in messages {
 		notification := decode_notification(message)!
 		assert notification.method == 'notifications/tasks'
 		params := json.decode[json.Any](notification.params)!.as_map()
