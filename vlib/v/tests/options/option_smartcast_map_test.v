@@ -229,3 +229,244 @@ fn test_generic_smartcast_option_captured_in_map() {
 	assert generic_opt_map(10, [1, 2]) == [10, 10]
 	assert generic_opt_map(?int(none), [1, 2]) == [1, 2]
 }
+
+fn interpolate_opt_str(o ?string, xs []string) []string {
+	if o != none {
+		return xs.map('${o}${it}')
+	}
+	return xs
+}
+
+fn test_smartcast_option_interpolated_in_map() {
+	assert interpolate_opt_str('!', ['a', 'b']) == ['!a', '!b']
+}
+
+fn first_value(r []?int) int {
+	assert r.len == 1
+	return r[0] or { -1 }
+}
+
+fn test_option_written_later_in_loop_stays_optional_in_map() {
+	mut seen := []int{}
+	mut cur := ?int(1)
+	if cur != none {
+		for _ in 0 .. 2 {
+			r := [0].map(cur)
+			seen << first_value(r)
+			cur = none
+		}
+	}
+	assert seen == [1, -1]
+
+	seen.clear()
+	cur = 2
+	if cur != none {
+		for i := 0; i < 2; cur = none {
+			r := [0].map(cur)
+			seen << first_value(r)
+			i++
+		}
+	}
+	assert seen == [2, -1]
+
+	seen.clear()
+	cur = 3
+	if cur != none {
+		for i in 0 .. 2 {
+			for _ in 0 .. 1 {
+				r := [0].map(cur)
+				seen << first_value(r)
+			}
+			if i == 0 {
+				cur = none
+			}
+		}
+	}
+	assert seen == [3, -1]
+
+	seen.clear()
+	cur = 4
+	for cur != none {
+		for _ in 0 .. 2 {
+			r := [0].map(cur)
+			seen << first_value(r)
+			cur = none
+		}
+	}
+	assert seen == [4, -1]
+}
+
+fn write_after_guard_return(o ?int) []int {
+	mut seen := []int{}
+	mut cur := o
+	if cur == none {
+		return seen
+	}
+	for _ in 0 .. 2 {
+		r := [0].map(cur)
+		seen << first_value(r)
+		cur = none
+	}
+	return seen
+}
+
+fn write_after_guard_goto(o ?int) []int {
+	mut seen := []int{}
+	mut cur := o
+	if cur != none {
+		again:
+		r := [0].map(cur)
+		seen << first_value(r)
+		cur = none
+		if seen.len < 2 {
+			unsafe {
+				goto again
+			}
+		}
+	}
+	return seen
+}
+
+fn write_after_defer(mut seen []int) {
+	mut cur := ?int(1)
+	if cur == none {
+		return
+	}
+	defer {
+		r := [0].map(cur)
+		seen << first_value(r)
+	}
+	cur = none
+}
+
+fn map_in_defer(o ?int, mut seen []int) {
+	if o != none {
+		defer {
+			r := [10].map(it + o)
+			seen << r
+		}
+	}
+	mut cur := o
+	defer {
+		if cur != none {
+			r := [20].map(it + cur)
+			seen << r
+		}
+	}
+	cur = 3
+}
+
+fn test_option_narrowed_in_defer_is_unwrapped_in_map() {
+	mut seen := []int{}
+	map_in_defer(1, mut seen)
+	seen.sort()
+	assert seen == [11, 23]
+}
+
+fn test_option_written_before_repeated_or_deferred_map_stays_optional() {
+	assert write_after_guard_return(1) == [1, -1]
+	assert write_after_guard_return(none) == []
+	assert write_after_guard_goto(1) == [1, -1]
+	mut seen := []int{}
+	write_after_defer(mut seen)
+	assert seen == [-1]
+}
+
+fn generic_loop_write[T](o ?T, xs []T) string {
+	mut out := ''
+	mut cur := o
+	if cur != none {
+		for _ in 0 .. 2 {
+			out += '${xs.map(cur)}'
+			cur = none
+		}
+	}
+	return out
+}
+
+fn test_generic_option_written_later_in_loop_stays_optional_in_map() {
+	assert generic_loop_write(1, [1]) == '[Option(1)][Option(none)]'
+	assert generic_loop_write('a', ['b']) == "[Option('a')][Option(none)]"
+}
+
+fn test_loop_that_checks_the_option_again_keeps_the_narrowing() {
+	mut seen := []int{}
+	mut o := ?int(2)
+	for o != none {
+		r := [10].map(it + o)
+		seen << r
+		direct := [0].map(o)
+		seen << direct
+		o = if seen.len < 4 { ?int(1) } else { ?int(none) }
+	}
+	assert seen == [12, 2, 11, 1]
+
+	mut cur := ?int(5)
+	for {
+		if cur != none {
+			r := [0].map(cur)
+			seen << r
+			cur = none
+			continue
+		}
+		break
+	}
+	assert seen == [12, 2, 11, 1, 5]
+
+	cur = 6
+	if cur != none {
+		// The iterated container is evaluated once, before the write.
+		for x in [1].map(cur) {
+			seen << x
+			cur = none
+		}
+	}
+	assert seen == [12, 2, 11, 1, 5, 6]
+}
+
+fn double(i int) int {
+	return i * 2
+}
+
+fn above_one(i int) bool {
+	return i > 1
+}
+
+fn map_opt_fn(o ?fn (int) int, xs []int) []int {
+	if o != none {
+		return xs.map(o)
+	}
+	return []
+}
+
+fn map_opt_fn_guard(o ?fn (int) int, xs []int) []int {
+	if o == none {
+		return []
+	}
+	return xs.map(o)
+}
+
+fn filter_opt_fn(o ?fn (int) bool, xs []int) []int {
+	if o != none {
+		return xs.filter(o)
+	}
+	return []
+}
+
+fn test_smartcast_option_fn_as_array_callback() {
+	assert map_opt_fn(double, [1, 2]) == [2, 4]
+	assert map_opt_fn(none, [1, 2]) == []
+	assert map_opt_fn_guard(double, [1, 2]) == [2, 4]
+	k := 5
+	assert map_opt_fn(fn [k] (i int) int {
+		return i + k
+	}, [1, 2]) == [6, 7]
+	assert filter_opt_fn(above_one, [1, 2]) == [2]
+	assert filter_opt_fn(none, [1, 2]) == []
+	o := ?fn (int) bool(above_one)
+	if o != none {
+		assert [1, 2].any(o)
+		assert ![1, 2].all(o)
+		assert [1, 2, 3].count(o) == 2
+	}
+}
