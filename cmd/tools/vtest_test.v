@@ -116,6 +116,14 @@ fn test_vtest_executable_compiles() {
 	assert os.is_file(tool), 'executable file: `${tool}` should exist'
 }
 
+fn test_vtest_compiles_with_warnings_and_notices_as_errors() {
+	out := os.join_path(tpath, 'vtest_w.exe')
+	source := os.join_path(vroot, 'cmd', 'tools', 'vtest.v')
+	res := os.exec([vexe, '-W', '-N', '-o', out, source])
+	assert res.exit_code == 0, res.output
+	assert os.is_file(out), res.output
+}
+
 fn test_vtest_accepts_windows_path_separators() {
 	$if windows {
 		windows_path := tpath_passing.replace('/', '\\')
@@ -420,7 +428,7 @@ fn test_js_tests_are_skipped() {
 	}
 	os.setenv('VTEST_HIDE_SKIP', '0', true)
 	js_test := os.join_path(tpath_js_runtime_error, 'runtime_error_test.js.v')
-	for options in ['', '-stats', '-b js', '-stats -b js'] {
+	for options in ['', '-stats'] {
 		for target in [js_test, tpath_js_runtime_error] {
 			res := os.exec([tool, ...(os.split_args(options) or { panic(err) }), 'test', '${target}'])
 			assert res.exit_code == 0, res.output
@@ -429,6 +437,12 @@ fn test_js_tests_are_skipped() {
 			assert !res.output.contains('TypeError: boom'), res.output
 			assert !res.output.contains('compilation failed'), res.output
 		}
+	}
+	// An explicit JS backend runs them. Where Node.js is missing, they fail too.
+	for options in ['-b js', '-stats -b js'] {
+		res := os.exec([tool, ...(os.split_args(options) or { panic(err) }), 'test', js_test])
+		assert res.exit_code != 0, res.output
+		assert !res.output.contains('SKIP'), res.output
 	}
 	// Recursive discovery must still run native tests alongside disabled JS tests.
 	mixed := os.join_path(tpath, 'mixed_js_skip')

@@ -18,7 +18,8 @@ fn testsuite_begin() {
 	os.mkdir_all(selection_root)!
 	// Isolate discovery from the outer runner's filters, without discarding the
 	// C compiler or libc requested by VFLAGS in the CI lane.
-	for name in ['VTEST_ONLY', 'VTEST_ONLY_FN', 'VTEST_RUNNER', 'VTEST_RESUME_DIR', 'VTEST_LIST_UNITS'] {
+	for name in ['VTEST_ONLY', 'VTEST_ONLY_FN', 'VTEST_RUNNER', 'VTEST_RESUME_DIR', 'VTEST_LIST_UNITS',
+		'VTEST_FAILED_LIST', 'VTEST_KEEP_SESSION'] {
 		os.unsetenv(name)
 	}
 	os.setenv('VEXE', @VEXE, true)
@@ -253,6 +254,172 @@ fn test_changed_runs_only_affected_tests() {
 	os.write_file(os.join_path(selection_root, 'changed', 'one_test.v'), content + '// modified\n')!
 	result := run_selection(['test', '--changed', 'changed'])
 	assert_selection_summary(result, 0, '1 passed, 1 total')
+}
+
+// `--changed-path` selects affected tests without needing a Git checkout.
+fn test_changed_path_selects_without_git() {
+	root := os.join_path(os.vtmp_dir(), 'vtest.changed_path.${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(os.join_path(root, 'lib'))!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'v.mod'), "name: 'explicit'\nversion: '0.1.0'\n")!
+	lib := os.join_path(root, 'lib', 'lib.v')
+	os.write_file(lib, 'module lib\n\npub fn value() int { return 1 }\n')!
+	passing := "import os\nimport lib\nfn test_selected() { assert lib.value() == 1; os.write_file(@FILE + '.executed', 'passed')! }\n"
+	other := "import os\nfn test_other() { os.write_file(@FILE + '.executed', 'passed')! }\n"
+	os.write_file(os.join_path(root, 'a_test.v'), passing)!
+	os.write_file(os.join_path(root, 'b_test.v'), other)!
+	result := run_selection(['test', '--changed-path', lib, root])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('1 passed, 1 total'), result.output
+	assert os.is_file(os.join_path(root, 'a_test.v.executed')), result.output
+	assert !os.is_file(os.join_path(root, 'b_test.v.executed')), result.output
+}
+
+// `--dry-run` lists the selected tests without compiling or executing them.
+fn test_dry_run_lists_selection_without_running() {
+	os.chdir(selection_root)!
+	result := run_selection(['test', '--dry-run', 'explicit/multiwindow_fail_test.v'])
+	assert result.exit_code == 0, result.output
+	assert result.output.replace('\\', '/').contains('explicit/multiwindow_fail_test.v'), result.output
+	assert !result.output.contains(selection_failure_marker), result.output
+	assert os.walk_ext(selection_root, '.executed').len == 0, result.output
+}
+
+// run_dry_selection runs `v test --dry-run` and returns the lines of its stdout, and its stderr.
+fn run_dry_selection(args []string) ([]string, string) {
+	mut all_args := ['-gc', 'none', 'test', '--dry-run']
+	all_args << args
+	mut process := os.new_process(selection_tool)
+	defer { process.close() }
+	process.set_args(all_args)
+	process.set_redirect_stdio()
+	process.run()
+	process.wait()
+	stdout := process.stdout_slurp()
+	stderr := process.stderr_slurp()
+	assert process.code == 0, '${stdout}\n${stderr}'
+	return stdout.replace('\\', '/').split_into_lines(), stderr
+}
+
+// A file that a real run reports as skipped is not in the list.
+fn test_dry_run_skips_incompatible_files() {
+	os.chdir(selection_root)!
+	paths, _ := run_dry_selection(['incompatible', 'constraints/multiwindow_test.v', 'ordinary'])
+	assert paths == ['ordinary/pass_test.v']
+	skipped := run_selection(['test', 'incompatible', 'constraints/multiwindow_test.v'])
+	assert_selection_summary(skipped, 0, '5 skipped, 5 total')
+}
+
+fn test_dry_run_leaves_out_tests_that_a_resume_skips() {
+	os.chdir(selection_root)!
+	resume_dir := os.join_path(selection_root, 'progress')
+	os.setenv('VTEST_RESUME_DIR', resume_dir, true)
+	defer { os.unsetenv('VTEST_RESUME_DIR') }
+	args := ['explicit/multiwindow_fail_test.v', 'ordinary/pass_test.v']
+	all, _ := run_dry_selection(args)
+	assert all == args
+	assert !os.exists(resume_dir)
+	mut real_args := ['test']
+	real_args << args
+	assert_selection_summary(run_selection(real_args), 1, '1 failed, 1 passed, 2 total')
+	pending, _ := run_dry_selection(args)
+	assert pending == ['explicit/multiwindow_fail_test.v']
+}
+
+// A dry run neither removes verdicts nor touches the list of failed files, and only the
+// selected paths are on its stdout.
+fn test_dry_run_with_cache_changes_nothing() {
+	os.chdir(selection_root)!
+	cache_dir := os.join_path(selection_root, 'dry verdicts')
+	failed_list := os.join_path(selection_root, 'failed.txt')
+	cached := run_selection(['test', '--cache=${cache_dir}', 'ordinary/pass_test.v'])
+	assert_selection_summary(cached, 0, '1 passed, 1 total')
+	verdicts := os.walk_ext(cache_dir, '.verdict')
+	assert verdicts.len == 1
+	os.write_file(failed_list, 'earlier_test.v\n')!
+	os.setenv('VTEST_FAILED_LIST', failed_list, true)
+	defer { os.unsetenv('VTEST_FAILED_LIST') }
+
+	refreshed, _ := run_dry_selection(['--cache=${cache_dir}', '--cache-refresh', 'ordinary/pass_test.v'])
+	assert refreshed == ['ordinary/pass_test.v']
+	assert os.walk_ext(cache_dir, '.verdict') == verdicts
+
+	hit, notes := run_dry_selection(['--cache=${cache_dir}', 'ordinary/pass_test.v'])
+	assert hit == []
+	assert notes.contains('cache: 1 test file(s) passed from cache'), notes
+	assert os.read_file(failed_list)! == 'earlier_test.v\n'
+}
+
+fn test_dry_run_prints_only_paths_to_stdout() {
+	os.chdir(selection_root)!
+	os.setenv('VTEST_KEEP_SESSION', '1', true)
+	defer { os.unsetenv('VTEST_KEEP_SESSION') }
+	paths, notes := run_dry_selection(['-v', '-run-only', 'test_selected', 'ordinary'])
+	assert paths == ['ordinary/pass_test.v']
+	assert notes.contains('> compiling path: '), notes
+	assert notes.contains('> vtmp_dir: '), notes
+}
+
+fn test_changed_path_requires_a_value() {
+	os.chdir(selection_root)!
+	for args in [['--changed-path='], ['--changed-path', ''], ['--changed-path', '--dry-run'],
+		['--changed-path', '-v'], ['ordinary', '--changed-path']] {
+		mut all_args := ['test']
+		all_args << args
+		if args[0] != 'ordinary' {
+			all_args << 'ordinary'
+		}
+		result := run_selection(all_args)
+		assert result.exit_code == 2, '${args}: ${result.output}'
+		assert result.output.contains('`--changed-path` requires a value'), result.output
+		assert os.walk_ext(selection_root, '.executed').len == 0, result.output
+	}
+	// The `=` form can name a file that looks like an option.
+	paths, _ := run_dry_selection(['--changed-path=-x/deleted.v', 'ordinary'])
+	assert paths == []
+}
+
+fn test_changed_path_explains_paths_without_v_sources() {
+	os.chdir(selection_root)!
+	write_selection_fixture('assets/page.html', '<p></p>\n')
+	from_dir, dir_notes := run_dry_selection(['--changed-path', 'assets', 'ordinary'])
+	assert from_dir == []
+	assert dir_notes.contains('the directory `assets` has no V source files'), dir_notes
+	assert !dir_notes.contains('No files changed'), dir_notes
+	from_file, file_notes := run_dry_selection(['--changed-path', 'assets/page.html', 'ordinary'])
+	assert from_file == []
+	assert file_notes.contains('`assets/page.html` is not a V source file'), file_notes
+}
+
+// The compiler prints resolved paths, so both the changed paths and the tests can be named
+// through a link, also when the changed file is deleted.
+fn test_changed_path_follows_symlinks() {
+	$if windows {
+		return
+	}
+	os.chdir(selection_root)!
+	write_selection_fixture('linked/project/v.mod', "Module { name: 'linked' }\n")
+	write_selection_fixture('linked/project/lib/lib.v',
+		'module lib\n\npub fn value() int { return 1 }\n')
+	write_selection_fixture('linked/project/a_test.v',
+		'import lib\n\nfn test_lib() { assert lib.value() == 1 }\n')
+	write_selection_fixture('linked/project/b_test.v', 'fn test_other() { assert true }\n')
+	os.symlink('project', 'linked/link')!
+	for folder in ['linked/project', 'linked/link'] {
+		for changed in ['linked/project', 'linked/link'] {
+			for name in ['lib/lib.v', 'lib', 'lib/deleted.v'] {
+				for path in ['${changed}/${name}', os.join_path(selection_root, changed, name)] {
+					paths, notes := run_dry_selection(['--changed-path', path, folder])
+					assert paths == ['${folder}/a_test.v'], '${path}: ${notes}'
+				}
+			}
+			own, notes := run_dry_selection(['--changed-path', '${changed}/b_test.v', folder])
+			assert own == ['${folder}/b_test.v'], notes
+		}
+	}
 }
 
 fn test_cache_skips_a_passing_test_on_the_second_run() {

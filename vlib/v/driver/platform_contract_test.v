@@ -53,8 +53,8 @@ fn test_platform_dir_with_syscalls_compiles_to_c() ! {
 	platform := platform_contract_module(root)!
 	program := platform_contract_program(root, 'main.v')!
 	out := os.join_path(root, 'main.c')
-	res := os.exec([platform_contract_vexe, '-cc', 'gcc', '-os', 'linux', '-arch', 'arm32',
-		'-syscalls', '-platform', platform, '-o', out, program])
+	res := os.exec([platform_contract_vexe, '-cc', 'gcc', '-os', 'linux', '-arch', 'arm32', '-syscalls',
+		'-platform', platform, '-o', out, program])
 	assert res.exit_code == 0, res.output
 	c_source := os.read_file(out)!
 	assert c_source.contains('platform_contract_marker'), 'the platform module was not compiled'

@@ -630,16 +630,42 @@ fn (g &Generator) is_local_array_pop(node &flat.Node, state State) bool {
 		&& g.local_pop_type(owner, array, state) != none
 }
 
-fn (mut g Generator) opaque_pop_element(node &flat.Node, name string, array Value, result_type Scalar, index string) Value {
-	if result_type == .unsigned8 && !g.escaped[name] && !g.escaped_terms[array.term] {
-		if literal := g.snapshots[g.byte_pop_key(array.term)] {
-			if literal.length == array.length {
-				// The first byte of each little-endian integer is its low byte.
-				return g.define(g.resize(literal.element_at(index), .integer, .unsigned8), .unsigned8)
-			}
+// A direct pop advances the memory epoch once for the call and once for
+// the statement. Carry only the fresh remainder created by this call.
+fn (mut g Generator) keep_byte_pop_tail(node &flat.Node, before int, state State) {
+	call := match node.kind {
+		.decl_assign, .assign {
+			if node.children_count != 2 || g.a.child_node(node, 0).kind != .ident { return }
+			g.a.child_node(node, 1)
 		}
+		.expr_stmt {
+			if node.children_count != 1 { return }
+			g.a.child_node(node, 0)
+		}
+		.call { node }
+		else { return }
 	}
-	return g.fresh_scalar(g.source_text(node), result_type)
+	if call.kind != .call || call.children_count != 1 { return }
+	callee := g.a.child_node(call, 0)
+	if callee.kind != .selector || callee.value !in ['pop', 'pop_left'] || callee.children_count != 1 {
+		return
+	}
+	owner := g.a.node(g.unparenthesized(g.a.child(callee, 0)))
+	if owner.kind != .ident { return }
+	array := (state.bindings[owner.value] or { return }).value
+	if literal := g.snapshots['byte-tail|${before}|${array.term}'] {
+		g.snapshots[g.byte_pop_key(array.term)] = literal
+	}
+}
+
+fn (g &Generator) byte_pop_literal(name string, array Value, result_type Scalar) ?Value {
+	if result_type != .unsigned8 || array.element_type != .opaque || g.escaped[name]
+		|| g.escaped_terms[array.term] {
+		return none
+	}
+	literal := g.snapshots[g.byte_pop_key(array.term)] or { return none }
+	if literal.length != array.length { return none }
+	return literal
 }
 
 // Read the removed element before shortening the array. The old last
@@ -652,8 +678,13 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, resu
 		g.define('(bvsub ${array.length} (_ bv1 ${g.word_bits}))', .integer).term
 	}
 	index := if from_left { g.zero_term(.integer) } else { length }
-	item := if array.element_type == .opaque && result_type != .text {
-		g.opaque_pop_element(node, name, array, result_type, index)
+	literal := g.byte_pop_literal(name, array, result_type) or { Value{} }
+	item := if literal.term != '' {
+		// The head counts elements removed from the left of the original literal.
+		position := if literal.head == '' { index } else { '(bvadd ${literal.head} ${index})' }
+		g.define(g.resize(literal.element_at(position), .integer, .unsigned8), .unsigned8)
+	} else if array.element_type == .opaque && result_type != .text {
+		g.fresh_scalar(g.source_text(node), result_type)
 	} else {
 		g.read_element(node, array, index)
 	}
@@ -668,6 +699,9 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, resu
 		// Both length and capacity decrease by one.
 		if spare := g.array_spare[array.term] { g.array_spare[tail] = spare }
 		tail
+	} else if literal.term != '' && count > 1 {
+		// A different header on another path may still have the original length.
+		g.fresh_array(.opaque)
 	} else if g.shares_locals && array.element_type != .opaque
 		&& (g.escaped[name] || g.escaped_terms[array.term]) {
 		// The remaining prefix has the same elements whether pop detaches
@@ -680,6 +714,15 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, resu
 		// The same term now has a different length.
 		g.array_spare.delete(array.term)
 		array.term
+	}
+	if literal.term != '' && count > 1 {
+		head := if from_left {
+			offset := if literal.head == '' { 0 } else { constant_length(literal.head) }
+			'(_ bv${offset + 1} ${g.word_bits})'
+		} else {
+			literal.head
+		}
+		g.snapshots['byte-tail|${g.memory_epoch}|${term}'] = Value{ ...literal, head: head, length: length }
 	}
 	state.bindings[name] = Binding{
 		...state.bindings[name]

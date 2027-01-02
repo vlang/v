@@ -12,6 +12,10 @@ fn test_oldv_runs_shell_commands_in_the_old_checkout() {
 	executable_name := if os.user_os() == 'windows' { 'v.exe' } else { 'v' }
 	// An existing compiler skips cloning and bootstrapping in the old checkout.
 	os.cp(@VEXE, os.join_path(checkout, executable_name))!
+	// oldv reads the commit of an existing checkout.
+	git := ['git', '-C', checkout, '-c', 'user.name=V CI', '-c', 'user.email=ci@vlang.io']
+	os.exec_opt([...git, 'init', '-q'])!
+	os.exec_opt([...git, 'commit', '-q', '--allow-empty', '-m', 'fixture'])!
 	oldv := os.join_path(root, if os.user_os() == 'windows' { 'oldv.exe' } else { 'oldv' })
 	built := cmdexec.run_with_timeout(@VEXE, ['-o', oldv,
 		os.join_path(@VEXEROOT, 'cmd', 'tools', 'oldv.v')], 120_000)

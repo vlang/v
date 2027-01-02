@@ -120,6 +120,8 @@ jobs:
           chmod +x ./imgur.sh
           # Get regression images to test against
           v retry -- git clone https://github.com/Larpon/doom-regression-images
+          # The regions in that file have no commas between them, which is not valid TOML.
+          sed -i -E 's/^([[:space:]]*\{.*\})([[:space:]]+#.*)$/\1,\2/' doom-regression-images/vgret.doom.toml
       - name: Build original Chocolate Doom
         run: |
           v retry -- git clone --quiet --depth 1 https://github.com/vlang/doom ~/code/doom

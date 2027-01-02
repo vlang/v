@@ -501,12 +501,9 @@ fn tool_cache_key(vexe string, tool_name string, tool_sources []string, build_ar
 	parts << 'vexe${tool_cache_field_separator}${vexe}${tool_cache_field_separator}${file_stamp(vexe)}'
 	parts << 'tool${tool_cache_field_separator}${tool_name}'
 	parts << 'args${tool_cache_field_separator}${build_args.join(tool_cache_field_separator)}'
-	// Optional compilers and vfmt receive their build flags through build_args.
-	// tool_build_environment clears VFLAGS for compilation. The formatter reads the
-	// caller's target and path preferences at runtime, so they can share one binary.
-	if !options.optional_compiler && tool_name != 'vfmt' {
-		parts << 'vflags${tool_cache_field_separator}${os.getenv('VFLAGS')}'
-	}
+	// VFLAGS is not listed: merged_v_args puts its flags into `build_args`, and
+	// tool_build_environment clears it for the build. So `VFLAGS=-g v doc` and `v -g doc`
+	// share one binary, and flags that the tool is built without do not build it again.
 	// The child compiler inherits the environment, and the driver reads these directly from
 	// it rather than from `build_args`, so they change the produced binary without appearing
 	// anywhere else in the identity. A tool first built with a sanitizer, an extra macro or a
