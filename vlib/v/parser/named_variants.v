@@ -105,7 +105,7 @@ fn is_plain_capitalized_ident(name string) bool {
 // hidden struct, `Expr@variant@Count { payload int }`, and the sum type holds
 // those structs, so storage, tags, casts and matching reuse the regular sum type
 // machinery. The formatter keeps the source spelling of each variant instead.
-fn (mut p Parser) named_sum_type_decl(name string, is_pub bool, language_prefix string, generic_params []string, generic_constraints []u32, variants []ParsedSumVariant, type_start int) flat.NodeId {
+fn (mut p Parser) named_sum_type_decl(name string, is_pub bool, language_prefix string, generic_params []string, generic_constraints []u32, variants []ParsedSumVariant, type_start int, name_pos token.Pos) flat.NodeId {
 	if !p.prefs.is_fmt {
 		p.validate_named_sum_variants(name, language_prefix, variants)
 	}
@@ -114,7 +114,7 @@ fn (mut p Parser) named_sum_type_decl(name string, is_pub bool, language_prefix 
 	for variant in variants {
 		variant_pos := token.new_span(p.cur_file_id, variant.start, variant.end)
 		if p.prefs.is_fmt {
-			variant_ids << p.add_node(flat.Node{
+			vid := p.add_node(flat.Node{
 				kind:         .ident
 				source_value: if variant.has_payload {
 					flat.source_type_composition_two(.concat, variant.text, flat.source_type_composition_one(.multi_return, variant.payload))
@@ -123,6 +123,8 @@ fn (mut p Parser) named_sum_type_decl(name string, is_pub bool, language_prefix 
 				}
 				pos:          variant_pos
 			})
+			p.record_type_span_pos(vid, variant_pos)
+			variant_ids << vid
 			continue
 		}
 		hidden := flat.named_variant_type_name(name, variant.text_text())
@@ -176,6 +178,7 @@ fn (mut p Parser) named_sum_type_decl(name string, is_pub bool, language_prefix 
 		children_count: flat.child_count(variant_ids.len)
 		pos:            p.span_to(type_start)
 	})
+	p.record_name_span_pos(decl_id, name_pos)
 	if p.prefs.is_fmt {
 		return decl_id
 	}

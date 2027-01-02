@@ -235,3 +235,57 @@ fn main() {
 		assert checked.exit_code == 0, checked.output
 	}
 }
+
+fn test_rename_type_updates_parameters_return_types_and_fields_and_compiles() {
+	root := os.join_path(os.vtmp_dir(), 'vmcp_rename_type_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	path := os.join_path(root, 'main.v')
+	ws := Workspace{
+		...new_workspace(@VEXEROOT, root, false)
+		compiler: @VEXE
+	}
+	source := 'module main
+struct Host {
+	name string
+}
+struct Box {
+	inner Host
+	list []Host
+}
+fn show(h Host, box Box) Host {
+	return Host{
+		name: h.name
+	}
+}
+fn main() {
+	h := Host{
+		name: "x"
+	}
+	b := Box{
+		inner: h
+		list: [h]
+	}
+	println(show(h, b).name)
+}
+'
+	os.write_file(path, source)!
+	before := run_compiler(ws, ['-check', path])
+	assert before.exit_code == 0, before.output
+	refs := tool_references(ws, '{"path":"main.v","name":"Host"}')
+	assert refs.contains('"count":\t7') || refs.contains('"count": 7'), refs
+	plan := tool_rename_symbol(&ws, '{"name":"Host","new_name":"Server","paths":["main.v"]}')
+	assert !plan.contains('"error"'), plan
+	assert os.read_file(path)! == source
+	result := tool_rename_symbol(&ws, '{"name":"Host","new_name":"Server","paths":["main.v"],"dry_run":false}')
+	assert !result.contains('"error"'), result
+	after := os.read_file(path)!
+	assert after.contains('struct Server'), after
+	assert after.contains('inner Server'), after
+	assert after.contains('list []Server'), after
+	assert after.contains('fn show(h Server, box Box) Server'), after
+	assert after.contains('return Server{'), after
+	assert after.contains('h := Server{'), after
+	checked := run_compiler(ws, ['-check', path])
+	assert checked.exit_code == 0, checked.output
+}

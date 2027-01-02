@@ -347,22 +347,34 @@ pub fn references(a &flat.FlatAst, name string) []Occurrence {
 		return out
 	}
 	mut cache := map[int]string{}
+	mut seen := map[string]bool{}
 	for file_id in file_nodes(a) {
-		out << collect_references(a, a.node(file_id), name, mut cache)
+		mut file_refs := collect_references(a, file_id, name, mut cache, mut seen)
+		file_refs.sort_with_compare(fn (x &Occurrence, y &Occurrence) int {
+			if x.line != y.line {
+				return x.line - y.line
+			}
+			return x.column - y.column
+		})
+		out << file_refs
 	}
 	return out
 }
 
 // collect_references walks one subtree looking for `name`.
-fn collect_references(a &flat.FlatAst, node &flat.Node, name string, mut cache map[int]string) []Occurrence {
+fn collect_references(a &flat.FlatAst, id flat.NodeId, name string, mut cache map[int]string, mut seen map[string]bool) []Occurrence {
 	mut out := []Occurrence{}
+	node := a.node(id)
 	if mentions(node, name) {
-		if at := occurrence(a, node, name, mut cache) {
+		if at := occurrence(a, id, node, name, mut cache, mut seen) {
 			out << at
 		}
 	}
+	for span in a.formatter_type_spans[int(id)] or { []token.Pos{} } {
+		out << type_references(a, node, span, name, mut cache, mut seen)
+	}
 	for child in a.children_of(node) {
-		out << collect_references(a, a.node(child), name, mut cache)
+		out << collect_references(a, child, name, mut cache, mut seen)
 	}
 	return out
 }
@@ -396,15 +408,38 @@ const literal_kinds = [flat.NodeKind.string_literal, .char_literal, .string_inte
 // so a value offset walked into the signature; a selector spans `receiver.name`
 // while its value reads only `name`, so the offset stayed on the receiver. Both
 // landed the write on unrelated bytes.
-fn occurrence(a &flat.FlatAst, node &flat.Node, name string, mut cache map[int]string) ?Occurrence {
+fn occurrence(a &flat.FlatAst, id flat.NodeId, node &flat.Node, name string, mut cache map[int]string, mut seen map[string]bool) ?Occurrence {
+	is_decl := declares(node, name)
+	if is_decl {
+		if name_span := a.formatter_name_spans[int(id)] {
+			if name_span.is_valid() {
+				return add_occurrence(a, node, name, int(name_span.id), int(name_span.offset),
+					true, mut seen)
+			}
+		}
+	}
 	found := name_offset(source_text(a, int(node.pos.id), mut cache), node, name)
 	if found < 0 {
 		return none
 	}
+	return add_occurrence(a, node, name, int(node.pos.id), found, is_decl, mut seen)
+}
+
+// add_occurrence records one occurrence at `offset` in the file `file_id` unless
+// that exact position was already reported.
+fn add_occurrence(a &flat.FlatAst, node &flat.Node, name string, file_id int, offset int, declaration bool, mut seen map[string]bool) ?Occurrence {
+	if file_id <= 0 || offset < 0 {
+		return none
+	}
+	key := '${file_id}:${offset}'
+	if key in seen {
+		return none
+	}
+	seen[key] = true
 	pos := token.Pos{
-		offset: i32(found)
-		end:    i32(found + name.len)
-		id:     node.pos.id
+		offset: i32(offset)
+		end:    i32(offset + name.len)
+		id:     i32(file_id)
 	}
 	file, line, column := span_of(a, pos)
 	return Occurrence{
@@ -414,9 +449,44 @@ fn occurrence(a &flat.FlatAst, node &flat.Node, name string, mut cache map[int]s
 		line:        line
 		column:      column
 		end_column:  column + name.len
-		declaration: declares(node, name)
+		declaration: declaration
 		type_name:   node.typ_text()
 	}
+}
+
+// type_references returns every mention of `name` inside one type annotation span.
+//
+// The type spelling is not a node value: a parameter, field or return type keeps
+// its type in `typ`, and the source span the parser recorded for it is the only
+// place the type's name can be found.
+fn type_references(a &flat.FlatAst, node &flat.Node, span token.Pos, name string, mut cache map[int]string, mut seen map[string]bool) []Occurrence {
+	mut out := []Occurrence{}
+	if !span.is_valid() || name.len == 0 {
+		return out
+	}
+	source := source_text(a, int(span.id), mut cache)
+	start := int(span.offset)
+	end := int(span.end)
+	if source.len == 0 || start < 0 || start >= source.len || end <= start {
+		return out
+	}
+	limit := int_min(end, source.len)
+	mut s := scanner.new_scanner(&pref.Preferences{}, .normal)
+	s.init(unsafe { nil }, source[start..limit])
+	for {
+		tok := s.scan()
+		if tok == .eof {
+			break
+		}
+		escaped := s.lit.starts_with('@') && s.lit[1..] == name
+		if (tok == .name || tok.is_keyword()) && (s.lit == name || escaped) {
+			found := start + s.pos + if escaped { 1 } else { 0 }
+			if at := add_occurrence(a, node, name, int(span.id), found, false, mut seen) {
+				out << at
+			}
+		}
+	}
+	return out
 }
 
 // source_text returns the text of the file `id` names, or an empty string.
