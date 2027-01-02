@@ -3560,6 +3560,10 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 	} else {
 		tc.expr_type_set.len
 	}
+	// Nothing writes the sparse table during cgen. While it is empty, a node
+	// outside the checked range has a type only if it is a call, so the lookup
+	// below is skipped for every other such node (most nodes of a transformed body).
+	sparse_has_values := tc.sparse_expr_type_values.len != 0
 	// `stack` is a reusable buffer: `top` is the live depth, entries below the
 	// array length are overwritten in place and only a deeper tree appends, so no
 	// per-node push/pop bookkeeping runs. The visiting order is unchanged.
@@ -3596,13 +3600,16 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 			}
 		}
 		// Keep address-taken C names when transform represents them as qualified idents.
-		if node.kind == .ident && node.value.starts_with('C.') {
-			raw_cfn := naming.c_name(node.value)
-			c_extern_refs[node.value] = true
-			c_extern_refs[raw_cfn] = true
-			c_extern_refs[g.c_extern_export_name(raw_cfn)] = true
-		}
-		if node.kind == .selector && node.children_count > 0 && node.value.len > 0 {
+		// The `C.` prefix is tested in place: the length is checked first, so both
+		// bytes are inside the name.
+		if node.kind == .ident {
+			if node.value.len >= 2 && unsafe { node.value.str[0] == `C` && node.value.str[1] == `.` } {
+				raw_cfn := naming.c_name(node.value)
+				c_extern_refs[node.value] = true
+				c_extern_refs[raw_cfn] = true
+				c_extern_refs[g.c_extern_export_name(raw_cfn)] = true
+			}
+		} else if node.kind == .selector && node.children_count > 0 && node.value.len > 0 {
 			base_id := a.children[node.children_start]
 			if int(base_id) >= 0 {
 				base := unsafe { &a.nodes[int(base_id)] }
@@ -3644,7 +3651,7 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 					cands << FlatCgenPrepCandidate{ is_expr: true, typ: *typ, item_idx: item_idx }
 				}
 			}
-		} else if sparse || node.kind == .call {
+		} else if node.kind == .call || (sparse && sparse_has_values) {
 			if typ := g.parallel_call_or_sparse_type(id, node, sparse, mut resolved_call_cache) {
 				if type_may_hold_fn_type(typ) && type_seen.insert(typ) {
 					cands << FlatCgenPrepCandidate{ is_expr: true, typ: typ, item_idx: item_idx }
