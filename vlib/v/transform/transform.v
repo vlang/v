@@ -11968,6 +11968,10 @@ fn (mut t Transformer) mark_implicit_reference_argument_escapes(call_id NodeId, 
 	// local whose address is taken implicitly, so nothing below could be marked.
 	if !t.call_has_local_reference_value_arg(call, local_stack_names) { return }
 	call_name := t.call_name_for_node(call_id, call)
+	// These methods of an array copy the value that they get the address of.
+	if call_name in ['array.insert', 'array.prepend', 'array.try_insert', 'array.try_push'] {
+		return
+	}
 	mut params := t.call_param_types_for_node(call_name, call)
 	mut is_variadic := t.call_is_variadic_for_node(call_name, call)
 	if concrete := t.concrete_generic_call_param_types(call_id, call) {
@@ -25339,6 +25343,14 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, source_node Node) No
 					// transform_call_args groups them into the final struct argument.
 					arg_id
 				} else if t.is_value_match_or_if_operand(arg_id) {
+					// Let the fallible array call lower its final value. Replacing a
+					// branch with a plain local here loses ownership of its cloned result.
+					if is_method && i == node.children_count - 1
+						&& recv_fn.value_text() in ['try_push', 'try_insert'] && is_array_type(callback_base_type)
+						&& !isnil(t.tc) && t.tc.autofree_mode {
+						new_args << arg_id
+						continue
+					}
 					// A branch value takes its type from the first branch, which a generic
 					// specialization does not widen to an interface pointer parameter. Keep
 					// that parameter as the target, so each branch is boxed with its own type.

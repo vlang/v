@@ -2756,6 +2756,11 @@ fn (mut t Transformer) lower_array_try_push_call(node Node, fn_node Node, base_t
 		args << t.transform_expr_for_type(t.child(node, 1), flat.source_type_int)
 	}
 	value_id := t.child(node, value_slot)
+	// A branch can clone its result in the selected arm, before the call.
+	owns_value := t.borrowed_projection_clone_required(value_id, elem_type_id)
+		|| (!isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree
+			&& t.compiler_default_clone_type_needs_work(elem_type_id)
+			&& (t.node_value(t.unwrap_parens(value_id)).kind == .or_expr || t.expr_is_owned_temporary(value_id)))
 	value := t.clone_borrowed_storage_projection(value_id, t.transform_expr_for_type(value_id, elem_type_id),
 		elem_type_id)
 	value_name := t.new_temp(arr_val_temp_prefix)
@@ -2763,7 +2768,19 @@ fn (mut t Transformer) lower_array_try_push_call(node Node, fn_node Node, base_t
 	args << t.make_prefix(.amp, t.make_ident(value_name))
 	target := if insert { 'array__try_insert' } else { 'array__try_push' }
 	t.mark_fn_used(target)
-	return t.make_call_typed(target, args, flat.source_type_bool)
+	call := t.make_call_typed(target, args, flat.source_type_bool)
+	// Only a successful call transfers the copy to the array.
+	if !owns_value {
+		return call
+	}
+	ok_name := t.new_temp('array_try_ok')
+	t.set_var_type(ok_name, flat.source_type_bool)
+	t.pending_stmts << t.make_decl_assign_typed(ok_name, call, flat.source_type_bool)
+	failed := t.make_prefix(.not, t.make_ident_typed(ok_name, flat.source_type_bool))
+	drop := t.make_call_stmt('drop_owned', [t.make_ident_typed(value_name, elem_type_id)])
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(failed, t.make_block_skip_scope_drops([drop]),
+		t.make_empty())
+	return t.make_ident_typed(ok_name, flat.source_type_bool)
 }
 
 // pushed_local_copy returns the address of a copy of `s` for `a.push_many(&s, 1)`, when the

@@ -18736,6 +18736,9 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 				} else {
 					tc.ownership_autofree_copy_retained_value(value_id, none)
 					tc.ownership_autofree_copy_retained_projection(value_id)
+					if recv_type is Array {
+						tc.ownership_autofree_copy_inserted_variable(value_id)
+					}
 				}
 			}
 			return
@@ -19025,6 +19028,51 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_value(id flat.NodeId, c
 				st.borrowed_projection_actions[int(clean_id)] = action
 			}
 		}
+	}
+}
+
+// ownership_autofree_copy_inserted_variable copies a variable that `insert` or `prepend` puts in
+// an array, such as a struct or a map, also as the result of a branch. Its owner still frees it.
+fn (mut tc TypeChecker) ownership_autofree_copy_inserted_variable(id flat.NodeId) {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return
+	}
+	node := tc.a.nodes[int(clean_id)]
+	if node.kind == .or_expr {
+		if node.children_count > 1 && node.value !in ['!', '?'] {
+			fallback := tc.a.child(&node, 1)
+			tc.ownership_autofree_copy_inserted_variable(tc.branch_tail_expr_id(fallback))
+		}
+		return
+	}
+	if node.kind in [.if_expr, .match_stmt] {
+		for i in 1 .. node.children_count {
+			branch_id := tc.a.child(&node, i)
+			tc.ownership_autofree_copy_inserted_variable(if tc.a.node(branch_id).kind == .if_expr {
+				branch_id
+			} else {
+				tc.branch_tail_expr_id(branch_id)
+			})
+		}
+		return
+	}
+	// A sum constructor such as `Sum(x)` is lowered from the cast, which takes the copy.
+	source_id := tc.ownership_sum_constructor_payload(clean_id) or { clean_id }
+	source := tc.a.node(source_id)
+	if source.kind != .ident || !tc.name_has_local_binding(source.value)
+		|| tc.ident_is_global_binding(source.value) {
+		return
+	}
+	// A `for mut` variable reads the element through a pointer to its slot.
+	typ := tc.ownership_projection_value_type(source_id)
+	if !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_borrowed_copy_missing_clone(source_id, typ) != none {
+		return
+	}
+	mut st := tc.ownership_state()
+	for copied_id in [id, clean_id] {
+		st.borrowed_projection_actions[int(copied_id)] = .clone_value
 	}
 }
 

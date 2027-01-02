@@ -87,6 +87,9 @@ parameter sent to a channel, to the arguments of a spawned call, and to an argum
 or variadic parameter or a named argument (`f(name: s)`), unless the callee is proven to only
 read it. These copies share string literals, which are never freed.
 
+Array `insert` and `prepend` also copy a cloneable struct, array or map variable used as
+an element. This includes a variable returned by an `or` block when a lookup fails.
+
 ## Temporary call results
 
 Before lowering, the ownership checker records which parameters only borrow their
