@@ -21284,7 +21284,8 @@ fn (mut t Transformer) transform_decl_assign_body(id NodeId, node Node) []NodeId
 		// A dynamic array or map moves only if the address of its header escapes.
 		if src.kind == .ident && src.value_text() in t.escaping_amp_sources
 			&& (source_single_decl || src.value_text() !in t.heaped_amp_locals)
-			&& t.heapable_escape_source(src.value_text(), inferred_typ) {
+			&& t.heapable_escape_source(src.value_text(), inferred_typ)
+			&& !t.scalar_local_stays_on_stack(id, src.value_text(), inferred_typ) {
 			t.warn_alloc(node, t.child(node, 1), src.pos, 'local moved to the heap: its address escapes')
 			return t.heap_escaping_source_decl(node, src.value_text(), inferred_typ, inferred_raw_typ)
 		}
