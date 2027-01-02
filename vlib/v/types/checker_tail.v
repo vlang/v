@@ -9434,7 +9434,7 @@ mut:
 	read   bool
 	source string
 	lines  []int
-	// The text holds the misspelled keyword `cosnt` somewhere (see
+	// A line of the text starts with the misspelled keyword `cosnt` (see
 	// malformed_const_source_states).
 	has_cosnt bool
 	// run was called.
@@ -9479,28 +9479,7 @@ fn (mut scan ImportLineScan) run() {
 		scan.source = os.read_file(scan.name) or { return }
 	}
 	scan.read = true
-	scan.lines = module_import_lines(scan.source)
-	scan.has_cosnt = source_has_cosnt(scan.source)
-}
-
-// source_has_cosnt is `source.contains('cosnt')`. It looks for the pair `sn`,
-// which source code rarely has, and then at the letters around it: a search
-// from the first letter stops at every `c` of the text.
-@[direct_array_access]
-fn source_has_cosnt(source string) bool {
-	mut from := 2
-	for from < source.len {
-		at := source.index_after_('sn', from)
-		if at < 0 {
-			break
-		}
-		if at + 2 < source.len && source[at - 2] == `c` && source[at - 1] == `o`
-			&& source[at + 2] == `t` {
-			return true
-		}
-		from = at + 1
-	}
-	return false
+	scan.lines, scan.has_cosnt = scan_source_line_starts(scan.source)
 }
 
 struct ImportLineScanArgs {
@@ -9519,57 +9498,50 @@ fn import_line_scan_thread(arg voidptr) voidptr {
 }
 
 // module_import_lines returns the numbers of the lines of `source` that
-// source_line_has_multiple_module_imports holds. Only a line that starts with
-// `import ` can, so it looks at the lines where that word starts, not at each
-// line of the file.
-@[direct_array_access]
+// source_line_has_multiple_module_imports holds.
 fn module_import_lines(source string) []int {
-	mut lines := []int{}
-	mut line_number := 1
-	mut line_start := 0
-	// Every newline before `counted` is in `line_number` already.
-	mut counted := 0
-	// Search the rarer `p` first, then check the preceding `im` bytes.
-	mut from := 2
-	for {
-		tail := source.index_after_('port ', from)
-		if tail < 0 {
-			break
-		}
-		from = tail + 1
-		if source[tail - 2] != `i` || source[tail - 1] != `m` {
-			continue
-		}
-		at := tail - 2
-		for {
-			newline := source.index_after_('\n', counted)
-			if newline < 0 || newline >= at {
-				break
-			}
-			line_number++
-			line_start = newline + 1
-			counted = newline + 1
-		}
-		counted = at
-		mut indented := true
-		for i in line_start .. at {
-			if source[i] != ` ` && source[i] != `\t` {
-				indented = false
-				break
-			}
-		}
-		if indented {
-			line_end := source.index_after_('\n', at)
-			if source_line_has_multiple_module_imports(source[line_start..if line_end < 0 {
-				source.len
-			} else {
-				line_end
-			}]) {
-				lines << line_number
-			}
-		}
-	}
+	lines, _ := scan_source_line_starts(source)
 	return lines
+}
+
+// scan_source_line_starts looks at the first word of every line of `source`,
+// after its indentation. It returns the numbers of the lines that
+// source_line_has_multiple_module_imports holds, which start with `import `,
+// and whether a line starts with `cosnt`, the only place where
+// malformed_const_keyword_pos finds that misspelling. One search for the end
+// of each line replaces a search of the whole text for either word, which
+// stops at every `p` and every `s` of it.
+@[direct_array_access]
+fn scan_source_line_starts(source string) ([]int, bool) {
+	mut lines := []int{}
+	mut has_cosnt := false
+	mut line_number := 1
+	mut at := 0
+	for at < source.len {
+		line_start := at
+		for at < source.len && (source[at] == ` ` || source[at] == `\t`) {
+			at++
+		}
+		mut is_import := false
+		if at + 5 <= source.len {
+			if source[at] == `i` {
+				is_import = at + 7 <= source.len && source[at + 1] == `m` && source[at + 2] == `p`
+					&& source[at + 3] == `o` && source[at + 4] == `r` && source[at + 5] == `t`
+					&& source[at + 6] == ` `
+			} else if source[at] == `c` {
+				has_cosnt = has_cosnt || (source[at + 1] == `o` && source[at + 2] == `s`
+					&& source[at + 3] == `n` && source[at + 4] == `t`)
+			}
+		}
+		newline := source.index_after_('\n', at)
+		line_end := if newline < 0 { source.len } else { newline }
+		if is_import && source_line_has_multiple_module_imports(source[line_start..line_end]) {
+			lines << line_number
+		}
+		at = line_end + 1
+		line_number++
+	}
+	return lines, has_cosnt
 }
 
 fn (tc &TypeChecker) node_is_on_multiple_module_import_line(id flat.NodeId) bool {
