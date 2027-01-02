@@ -20,12 +20,37 @@ static int v_bare_preinitialized, v_bare_startup_running;
 static v_bare_finalizer v_bare_loader_fini;
 extern void v_bare_tls_init(void *);
 
+#if defined(__aarch64__)
+/* GCC and Clang read the stack canary of arm64 from this variable, while x86 keeps
+ * it in the TCB. Objects built by a distribution, such as the ones in libstdc++.a,
+ * refer to it. It is weak, so that a libc linked explicitly can supply its own. */
+uintptr_t __stack_chk_guard __attribute__((weak));
+
+/* No frame with a canary may be active here: the guard changes. The low byte stays
+ * zero, as in glibc, so that reading a string past its end cannot copy the canary. */
+static void v_bare_seed_stack_guard(char **envp) {
+    while (*envp) ++envp;
+    for (uintptr_t *entry = (uintptr_t *)(envp + 1); entry[0]; entry += 2) {
+        if (entry[0] == 25) { /* AT_RANDOM: the address of 16 random bytes. */
+            const unsigned char *random = (const unsigned char *)entry[1];
+            uintptr_t guard = 0;
+            for (int i = 1; i < 8; ++i) guard |= (uintptr_t)random[i] << (8 * i);
+            __stack_chk_guard = guard;
+            return;
+        }
+    }
+}
+#else
+static void v_bare_seed_stack_guard(char **envp) { (void)envp; }
+#endif
+
 /* The ELF loader calls the main preinit array before DSO constructors. Those
  * constructors already need the process environment and V's TLS ownership. */
 static void v_bare_preinitialize(int argc, char **argv, char **envp) {
     extern void v_freestanding_program_names(int32_t, uintptr_t);
     v_freestanding_program_names(argc, (uintptr_t)argv);
     if (!v_bare_startup_running) {
+        v_bare_seed_stack_guard(envp);
         v_freestanding_environment_startup(envp);
         v_bare_tls_init((uintptr_t *)argv - 1);
     }
@@ -163,7 +188,10 @@ void v_bare_run_initializers(int argc, char **argv, void (*loader_fini)(void)) {
     if (loaded) v_bare_loader_fini = loader_fini;
     char **envp = argv + argc + 1;
     extern char **environ;
-    if (!loaded) v_freestanding_environment_startup(envp);
+    if (!loaded) {
+        v_bare_seed_stack_guard(envp);
+        v_freestanding_environment_startup(envp);
+    }
     if (!loaded && __preinit_array_start != NULL && __preinit_array_end != NULL) {
         for (v_bare_initializer *entry = __preinit_array_start;
              entry != __preinit_array_end; ++entry) {

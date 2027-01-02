@@ -18,8 +18,8 @@ fn test_freestanding_native_review_regressions() ! {
 	fixture := os.join_path(@VEXEROOT, 'vlib/builtin/testdata/freestanding_compat')
 	// Compile native callers independently of V's C flags and compare against libc.
 	object := os.join_path(root, 'probe.o')
-	// Without libc there is no __stack_chk_guard, which Ubuntu's GCC uses by default.
-	review_findings_command(['gcc', '-O2', '-fno-builtin', '-fno-stack-protector', '-c',
+	// The stack protector, which Ubuntu's GCC enables by default, needs the canary of the runtime.
+	review_findings_command(['gcc', '-O2', '-fno-builtin', '-fstack-protector-strong', '-c',
 		os.join_path(fixture, 'review_findings_probe.c'), '-o', object])
 	host := os.join_path(root, 'host')
 	review_findings_command(['gcc', '-O2', '-fno-builtin', '-DHOSTED_REVIEW',
