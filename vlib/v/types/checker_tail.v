@@ -2627,7 +2627,7 @@ fn (mut tc TypeChecker) track_prealloc_scope_decl(lhs_name string, rhs_id flat.N
 	name := tc.resolved_call_name(rhs_id) or { return }
 	if scope_lint_name_is(name, 'malloc') || scope_lint_name_is(name, 'malloc_noscan')
 		|| scope_lint_name_is(name, 'vcalloc') || scope_lint_name_is(name, 'vcalloc_noscan') {
-		tc.fn_context.scope_alloc_locals[lhs_name] = tc.fn_context.scope_epoch_stack.last()
+		tc.record_prealloc_scope_local(lhs_name)
 	}
 }
 
@@ -2656,14 +2656,30 @@ fn (mut tc TypeChecker) track_prealloc_scope_assign(lhs_id flat.NodeId, rhs_id f
 	name := tc.resolved_call_name(rhs_id) or { return }
 	if scope_lint_name_is(name, 'malloc') || scope_lint_name_is(name, 'malloc_noscan')
 		|| scope_lint_name_is(name, 'vcalloc') || scope_lint_name_is(name, 'vcalloc_noscan') {
-		tc.fn_context.scope_alloc_locals[lhs.value] = tc.fn_context.scope_epoch_stack.last()
+		tc.record_prealloc_scope_local(lhs.value)
 	}
 }
+
+// record_prealloc_scope_local records `name` as allocated in the epoch that is
+// open now. While that epoch is suspended, the value comes from the allocator
+// behind it, which outlives the epoch.
+fn (mut tc TypeChecker) record_prealloc_scope_local(name string) {
+	epoch := tc.fn_context.scope_epoch_stack.last()
+	if epoch != scope_suspended_epoch {
+		tc.fn_context.scope_alloc_locals[name] = epoch
+	}
+}
+
+// scope_suspended_epoch stands on top of the epoch stack between a suspend call
+// and its resume call. The numbers of real epochs start at 1.
+const scope_suspended_epoch = 0
 
 const scope_lint_class_none = u8(1)
 const scope_lint_class_begins = u8(2)
 const scope_lint_class_ends = u8(3)
 const scope_lint_class_pops = u8(4)
+const scope_lint_class_suspends = u8(5)
+const scope_lint_class_resumes = u8(6)
 
 // prealloc_scope_call_class tells what a call of `name` does to the prealloc
 // scopes and arenas that track_prealloc_scope_call follows.
@@ -2680,13 +2696,22 @@ fn prealloc_scope_call_class(name string) u8 {
 	if name == 'arena.Arena.pop' || name == 'arena.Arena.temp_keep' {
 		return scope_lint_class_pops
 	}
+	if scope_lint_name_is(name, 'v_arena_suspend')
+		|| scope_lint_name_is(name, 'prealloc_scope_suspend') {
+		return scope_lint_class_suspends
+	}
+	if scope_lint_name_is(name, 'v_arena_resume')
+		|| scope_lint_name_is(name, 'prealloc_scope_resume') {
+		return scope_lint_class_resumes
+	}
 	return scope_lint_class_none
 }
 
 // track_prealloc_scope_call follows allocation epochs: beginning a prealloc
 // scope, pushing an arena or beginning an arena temp scope opens a new epoch.
 // Popping only stops routing (the memory stays live), while ending/freeing/
-// resetting releases it and marks the epoch dead. Deferred bodies are skipped:
+// resetting releases it and marks the epoch dead. Between a suspend call and its
+// resume call, no epoch gets the allocations. Deferred bodies are skipped:
 // they are checked where they are written, not where they run.
 fn (mut tc TypeChecker) track_prealloc_scope_call(name string, id flat.NodeId) {
 	// Only the few calls named below are followed: classify the name before
@@ -2698,6 +2723,19 @@ fn (mut tc TypeChecker) track_prealloc_scope_call(name string, id flat.NodeId) {
 	begins := class == scope_lint_class_begins
 	ends := class == scope_lint_class_ends
 	pops := class == scope_lint_class_pops
+	if class == scope_lint_class_suspends {
+		if tc.fn_context.scope_epoch_stack.len > 0 {
+			tc.fn_context.scope_epoch_stack << scope_suspended_epoch
+		}
+		return
+	}
+	if class == scope_lint_class_resumes {
+		if tc.fn_context.scope_epoch_stack.len > 0
+			&& tc.fn_context.scope_epoch_stack.last() == scope_suspended_epoch {
+			tc.fn_context.scope_epoch_stack.pop()
+		}
+		return
+	}
 	if begins {
 		tc.fn_context.scope_epoch_counter++
 		tc.fn_context.scope_epoch_stack << tc.fn_context.scope_epoch_counter
