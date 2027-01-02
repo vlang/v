@@ -2808,10 +2808,23 @@ fn (mut tc TypeChecker) reserve_node_indexes(a &flat.FlatAst) {
 	tc.comptime_methods_scan_ast = unsafe { nil }
 }
 
+// initialize_node_index_range gives the nodes of a range no parent and no use
+// as a value. Two fills do it: every byte of empty_node, which is -1, is 0xff,
+// and a bool that is false is a zero byte.
 fn (mut tc TypeChecker) initialize_node_index_range(start int, end int) {
-	for i in start .. end {
-		tc.parsed_parents[i] = flat.empty_node
-		tc.value_used_nodes[i] = false
+	count := end - start
+	if start < 0 || count <= 0 || end > tc.parsed_parents.len || end > tc.value_used_nodes.len
+		|| count > max_int / int(sizeof(flat.NodeId)) {
+		for i in start .. end {
+			tc.parsed_parents[i] = flat.empty_node
+			tc.value_used_nodes[i] = false
+		}
+		return
+	}
+	unsafe {
+		// The range was checked above to lie in both arrays.
+		vmemset(&tc.parsed_parents[start], 0xff, count * int(sizeof(flat.NodeId)))
+		vmemset(&tc.value_used_nodes[start], 0, count)
 	}
 }
 
@@ -2962,10 +2975,17 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 			}
 		}
 		value_used := kind_class & node_index_statement == 0
-		index_parents := collect_parents && node.children_start >= 0
+		index_children := node.children_start >= 0
 			&& int(node.children_start) + int(node.children_count) <= a.children.len
+		index_parents := collect_parents && index_children
 		for child_idx in 0 .. node.children_count {
-			child := a.child(node, child_idx)
+			// A node whose children lie in the tree reads them straight from
+			// it; the checked accessor answers for any other node.
+			child := if index_children {
+				a.children[int(node.children_start) + child_idx]
+			} else {
+				a.child(node, child_idx)
+			}
 			idx := int(child)
 			if idx < 0 || idx >= a.nodes.len {
 				continue
