@@ -26077,7 +26077,30 @@ fn (tc &TypeChecker) ownership_sum_value_creates_owner(id flat.NodeId, target_ty
 	payload_id := tc.ownership_sum_constructor_payload(id) or { tc.ownership_unwrap_expr(id) }
 	if tc.ownership_sum_payload_is_fresh_literal(payload_id) { return true }
 	if payload_id == id || tc.ownership_expr_ident_name(payload_id).len > 0 { return false }
+	if tc.autofree_mode && tc.ownership_or_expr_unwraps_call(payload_id) {
+		return tc.ownership_unwrapped_call_creates_owner(payload_id)
+	}
 	return tc.ownership_expr_creates_owned_value(payload_id)
+}
+
+// ownership_unwrapped_call_creates_owner reports whether `f()!`, `f()?` or `f() or { ... }`
+// gives a value that nothing else owns: f returns new values, and so does the fallback, unless
+// it leaves the block.
+fn (tc &TypeChecker) ownership_unwrapped_call_creates_owner(id flat.NodeId) bool {
+	node := tc.a.node(id)
+	if !tc.ownership_expr_creates_owned_value(tc.a.child(node, 0)) { return false }
+	if node.value in ['!', '?'] { return true }
+	if node.children_count < 2 { return false }
+	block_id := tc.a.child(node, 1)
+	block := tc.a.node(block_id)
+	if block.kind != .block || block.children_count == 0 { return false }
+	tail_id := tc.a.child(block, block.children_count - 1)
+	if tc.a.node(tail_id).kind in [.return_stmt, .break_stmt, .continue_stmt]
+		|| tc.branch_tail_never_returns(block_id) {
+		return true
+	}
+	tail := tc.ownership_unwrap_expr(tail_id)
+	return tc.ownership_sum_payload_is_fresh_literal(tail) || tc.ownership_expr_creates_owned_value(tail)
 }
 
 // ownership_fn_value_returns_owned reports whether invoking a function value produces a
