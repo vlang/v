@@ -1,0 +1,35 @@
+vlib/v/checker/tests/immutable_after_mut_in_prior_block_err.vv:17:3: error: `names` is immutable, declare it with `mut` to make it mutable
+   15 |     for i in 0 .. 1 {
+   16 |         names := ['b']
+   17 |         names << i.str()
+      |         ~~~~~
+   18 |         println(names)
+   19 |     }
+vlib/v/checker/tests/immutable_after_mut_in_prior_block_err.vv:30:3: error: `x` is immutable, declare it with `mut` to make it mutable
+   28 |     {
+   29 |         x := 1
+   30 |         x = 2
+      |         ^
+   31 |         _ = x
+   32 |     }
+vlib/v/checker/tests/immutable_after_mut_in_prior_block_err.vv:40:3: error: `y` is immutable, declare it with `mut` to make it mutable
+   38 |     {
+   39 |         y := 1
+   40 |         y++
+      |         ^
+   41 |         _ = y
+   42 |     }
+vlib/v/checker/tests/immutable_after_mut_in_prior_block_err.vv:49:3: error: `c` is immutable, declare it with `mut` to make it mutable
+   47 |     {
+   48 |         c := Counter{}
+   49 |         c.inc()
+      |         ^
+   50 |     }
+   51 |     {
+vlib/v/checker/tests/immutable_after_mut_in_prior_block_err.vv:62:3: error: `m` is immutable, declare it with `mut` to make it mutable
+   60 |             'a': 1
+   61 |         }
+   62 |         m['a'] = 2
+      |         ^
+   63 |         _ = m
+   64 |     }

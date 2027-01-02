@@ -1,0 +1,75 @@
+struct Counter {
+mut:
+	n int
+}
+
+fn (mut c Counter) inc() {
+	c.n++
+}
+
+fn check_for_loops() {
+	for i in 0 .. 1 {
+		mut names := ['a']
+		names << i.str()
+	}
+	for i in 0 .. 1 {
+		names := ['b']
+		names << i.str()
+		println(names)
+	}
+}
+
+fn check_plain_blocks() {
+	{
+		mut x := 1
+		x = 2
+		_ = x
+	}
+	{
+		x := 1
+		x = 2
+		_ = x
+	}
+	{
+		mut y := 1
+		y++
+		_ = y
+	}
+	{
+		y := 1
+		y++
+		_ = y
+	}
+	{
+		mut c := Counter{}
+		c.inc()
+	}
+	{
+		c := Counter{}
+		c.inc()
+	}
+	{
+		mut m := {
+			'a': 1
+		}
+		m['a'] = 2
+		_ = m
+	}
+	{
+		m := {
+			'a': 1
+		}
+		m['a'] = 2
+		_ = m
+	}
+	{
+		mut ok := ['a']
+		ok << 'b'
+		println(ok)
+	}
+}
+
+fn main() {
+	check_for_loops()
+	check_plain_blocks()
+}
