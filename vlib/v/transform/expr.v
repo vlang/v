@@ -4459,16 +4459,19 @@ pub fn (mut t Transformer) make_call(fn_name string, args []NodeId) NodeId {
 // make_call_typed builds make call typed data for transform.
 pub fn (mut t Transformer) make_call_typed(fn_name string, args []NodeId, typ_id u32) NodeId {
 	call_id := t.make_call_expr_typed(t.make_ident(fn_name), args, typ_id)
-	if args.len == 1 && (fn_name in ['drop_owned', 'builtin.drop_owned']
+	// The first byte tells most names apart from the few spellings handled here.
+	first := if fn_name.len > 0 { fn_name[0] } else { u8(0) }
+	if args.len == 1 && (first == `d` || first == `b`)
+		&& (fn_name in ['drop_owned', 'builtin.drop_owned']
 		|| fn_name.starts_with('drop_owned_T_') || fn_name.starts_with('builtin.drop_owned_T_')) {
 		t.mark_drop_owned_destructor_used(args[0])
 	}
 	// `__v_` calls are C-generator intrinsics, not declarations in the
 	// semantic function table. Keep them unresolved so Cgen recognizes them.
-	if !fn_name.starts_with('__v_') {
+	if first != `_` || !fn_name.starts_with('__v_') {
 		t.set_generated_resolved_call(call_id, fn_name)
 	}
-	if fn_name.starts_with('v_') {
+	if first == `v` && fn_name.starts_with('v_') {
 		t.mark_prelude_helper_callees(fn_name)
 	}
 	return call_id
