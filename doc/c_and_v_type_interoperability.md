@@ -101,8 +101,13 @@ C.get_status(&status)
 
 The address of a V `int` is wrong there. V does not report it. A C compiler can reject the
 call, or accept it and leave C to write half of the variable, so that `-1` reads back as
-`4294967295`. Declaring the parameter as `&int` also works, with an `int` variable: V then
-passes C an `int` of its own width and copies the result back.
+`4294967295`.
+
+Declaring the parameter as `&int` works only when the argument is written directly as the address
+of an `int` variable or struct field, like `&x` or `&s.field`. V then passes C the address of a
+temporary C `int`, and copies the result back after the call. A pointer held in a variable, or the
+address of an array element, does not get this copy, and a pointer that C keeps is left pointing
+at the dead temporary. Use `i32` storage in those cases.
 
 Give a C function the same parameter types as its other declarations in the program,
 including any in `vlib`. V can reject modules that declare different ones.
