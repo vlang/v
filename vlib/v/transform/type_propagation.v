@@ -1852,6 +1852,7 @@ fn (t &Transformer) node_type_uncached(id NodeId) u32 {
 		if bound_type != 0 { return bound_type }
 	}
 	node := t.node_value(id)
+	if clone_type := t.narrowed_default_clone_type(node) { return clone_type }
 	if node.kind == .fn_literal || node.kind == .lambda_expr {
 		if fn_type := t.fn_value_type_name(id) { return fn_type }
 	}
