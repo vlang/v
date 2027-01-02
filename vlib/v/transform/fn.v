@@ -139,10 +139,46 @@ fn (t &Transformer) local_fn_value_return_type_from_type(typ_id u32) ?u32 {
 	return fn_type_return_type_text(t.normalize_type_alias(typ_id))
 }
 
+// fn_value_call_no_return marks a memoized `none` of fn_value_call_return_type.
+const fn_value_call_no_return = u32(0xffff_ffff)
+
+// fn_value_call_return_type returns the return type of `node` when it calls a fn
+// value (a local, a field or another expression of a fn type) and not a declared
+// fn. The answer depends on the callee alone, under the bindings and the context
+// that node_type memoizes for, so it shares that memo's generations.
+@[direct_array_access]
 fn (t &Transformer) fn_value_call_return_type(node Node) ?u32 {
 	if !is_call(node) { return none }
 	callee_id := t.first_child(node)
 	if callee_id < 0 { return none }
+	if isnil(t.node_type_memo) { return t.fn_value_call_return_type_uncached(callee_id) }
+	mut memo := t.node_type_memo
+	idx := int(callee_id)
+	if !memo.active || idx < memo.lo || idx > memo.hi {
+		return t.fn_value_call_return_type_uncached(callee_id)
+	}
+	t.sync_node_type_memo_context()
+	slot := idx - memo.lo
+	if memo.fn_value_filled[slot] == memo.generation {
+		ret := memo.fn_value_rets[slot]
+		if ret == fn_value_call_no_return { return none }
+		return ret
+	}
+	generation := memo.generation
+	mut ret := fn_value_call_no_return
+	if found := t.fn_value_call_return_type_uncached(callee_id) {
+		ret = found
+	}
+	// Resolution can change the context; publish only an answer of this generation.
+	if memo.generation == generation {
+		memo.fn_value_rets[slot] = ret
+		memo.fn_value_filled[slot] = generation
+	}
+	if ret == fn_value_call_no_return { return none }
+	return ret
+}
+
+fn (t &Transformer) fn_value_call_return_type_uncached(callee_id NodeId) ?u32 {
 	callee := t.node_value(callee_id)
 	if callee.kind == .ident {
 		local_type := t.var_type(callee.value)
