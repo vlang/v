@@ -160,6 +160,17 @@ fn test_spaced_compile_time_calls_import_their_runtimes() {
 	}
 }
 
+// A copy of the rest of the source for each `$` would take gigabytes here, which the memory
+// limit of the compiler stops.
+fn test_a_source_with_many_dollars_stays_cheap() {
+	line := '\tprintln("${'x'.repeat(40)} \$ d \${1}")\n'
+	write_cone_source('dollars_test.v',
+		"const data = \$embed_file('data.txt')\n\nfn test_x() {\n" + line.repeat(12_000) + '}\n')
+	answer := cone_answer(cone_file('dollars_test.v'), ['-memory-limit', '1024'])
+	assert answer.reasons.len == 0
+	assert answer.cones[1].any(it.ends_with(os.join_path('embed_file', 'embed_file.v')))
+}
+
 fn test_every_branch_counts_but_no_comment_or_string() {
 	answer := assert_covers_exact_cones([cone_file('branches_test.v'), cone_file('text_test.v')], [])
 	assert cone_file('a/a.v') in answer.cones[1]

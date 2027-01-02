@@ -431,7 +431,7 @@ fn (mut batch ConeBatch) source(path string) ConeSource {
 		''
 	}
 	mut imports, unused := batch.scan_imports(text)
-	needs_embed, needs_debugger := batch.scan_runtime_calls(text)
+	needs_embed, needs_debugger := scan_runtime_calls(text)
 	if needs_embed {
 		imports << embed_file_import_node().value
 	}
@@ -451,25 +451,47 @@ fn (mut batch ConeBatch) source(path string) ConeSource {
 
 // scan_runtime_calls tells whether `text` can need the runtime of `$embed_file` and its
 // variants, and that of `$dbg`. Both are imported without an `import`. Every `$` counts,
-// also in a string, but what follows it is read by the scanner: blanks, lines and comments
-// can stand between `$` and the name.
-fn (mut batch ConeBatch) scan_runtime_calls(text string) (bool, bool) {
+// also in a string, which can only add files. It reads `text` in place, in one pass: a big
+// source can hold thousands of `$`.
+@[direct_array_access]
+fn scan_runtime_calls(text string) (bool, bool) {
 	// The literals of these types need the runtime as well.
 	mut embed := text.contains('EmbedFileData') || text.contains('EmbeddedFS')
 	mut debugger := false
-	if !text.contains('embed_') && !text.contains('dbg') && !text.contains('tmpl')
-		&& !text.contains('html') {
+	names_embed := text.contains('embed_')
+	names_debugger := text.contains('dbg')
+	names_template := text.contains('tmpl') || text.contains('html')
+	if !names_embed && !names_debugger && !names_template {
 		return embed, debugger
 	}
-	for i, c in text {
-		if c != `$` {
+	mut i := 0
+	for i < text.len {
+		if text[i] != `$` {
+			i++
 			continue
 		}
-		batch.scanner.init(unsafe { nil }, text[i + 1..])
-		if batch.scanner.scan() != .name {
+		i++
+		// The blanks that the scanner skips between two tokens.
+		for i < text.len && text[i] in [` `, `\t`, `\r`, `\n`] {
+			i++
+		}
+		if i + 1 < text.len && text[i] == `/` && text[i + 1] in [`/`, `*`] {
+			// A comment before the name. That is rare enough to take any name in the text
+			// for the one behind it.
+			return embed || names_embed || names_template, debugger || names_debugger
+				|| names_template
+		}
+		if i < text.len && text[i] == `@` {
+			i++
+		}
+		start := i
+		for i < text.len && (text[i].is_alnum() || text[i] == `_`) {
+			i++
+		}
+		if i - start < 3 || i - start > 'embed_files'.len {
 			continue
 		}
-		name := batch.scanner.lit
+		name := text[start..i]
 		// A template is V code as well, which can use both.
 		from_template := name in ['tmpl', 'html', 'veb', 'vweb']
 		embed = embed || from_template || name.starts_with('embed_')
