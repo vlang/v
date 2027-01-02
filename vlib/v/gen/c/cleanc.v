@@ -1874,6 +1874,17 @@ fn (mut g FlatGen) leave_conditional_branch() {
 	}
 }
 
+// tracks_ierror_pointer_alias reports whether any scope has an alias entry.
+@[direct_array_access]
+fn (g &FlatGen) tracks_ierror_pointer_alias() bool {
+	for i in 0 .. g.ierror_stack_pointer_aliases.len {
+		if g.ierror_stack_pointer_aliases[i].len > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 fn (mut g FlatGen) declare_ierror_pointer_alias(name string, needs_copy bool) {
 	if name.len == 0 {
 		return
@@ -1881,14 +1892,7 @@ fn (mut g FlatGen) declare_ierror_pointer_alias(name string, needs_copy bool) {
 	if !needs_copy {
 		// An absent entry already reads as "no copy needed". Only record the
 		// negative when an enclosing scope tracks an alias it must shadow.
-		mut any_tracked := false
-		for aliases in g.ierror_stack_pointer_aliases {
-			if aliases.len > 0 {
-				any_tracked = true
-				break
-			}
-		}
-		if !any_tracked {
+		if !g.tracks_ierror_pointer_alias() {
 			return
 		}
 	}

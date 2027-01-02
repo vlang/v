@@ -1147,6 +1147,10 @@ fn (g &FlatGen) ierror_pointer_payload_expr_needs_heap_copy(node flat.Node) bool
 	if g.ierror_pointer_payload_needs_heap_copy(clean) {
 		return true
 	}
+	if !g.tracks_ierror_pointer_alias() {
+		// The remaining rules only read the alias entries.
+		return false
+	}
 	if g.ierror_array_get_pointer_alias_needs_copy(clean) {
 		return true
 	}
