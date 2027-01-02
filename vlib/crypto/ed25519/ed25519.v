@@ -70,7 +70,8 @@ fn sign_generic(mut signature []u8, privatekey []u8, message []u8) ! {
 	if privatekey.len != private_key_size {
 		panic('ed25519: bad private key length: ${privatekey.len}')
 	}
-	seed, publickey := privatekey[..seed_size], privatekey[seed_size..]
+	// unsafe: a view, so that `-autofree` does not copy the seed and release the copy unwiped.
+	seed, publickey := unsafe { privatekey[..seed_size] }, privatekey[seed_size..]
 
 	// sum512 wipes its digest; the hash is wiped here.
 	mut h := sha512.sum512(seed)
