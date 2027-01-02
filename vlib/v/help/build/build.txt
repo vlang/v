@@ -133,9 +133,6 @@ NB: the build flags are shared with the run command too:
     (relative to the current working directory if not absolute).
     If <output> ends with a path separator, V treats it as a directory.
 
-  -obf, -obfuscate
-      Turn on obfuscation for the code being built. Currently only renames symbols.
-
   -path
     Specify the order of path V looks up in while searching for imported dependencies,
     separated by pipes (`|`). In addition to absolute paths, you can
