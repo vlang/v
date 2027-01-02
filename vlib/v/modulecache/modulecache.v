@@ -6577,9 +6577,7 @@ fn header_with_type_constants(header string, tc &types.TypeChecker) string {
 			names[name.all_after_last('.')] = true
 		}
 	}
-	return flat.type_constants_in_source_spelling(header, fn [names] (name string) bool {
-		return name in names
-	})
+	return flat.type_constants_in_source_spelling(header, names)
 }
 
 fn module_header_indexed(a &flat.FlatAst, tc &types.TypeChecker, module_name string, vroot string, import_paths map[string]string, const_order []string, index &ModuleHeaderIndex, mut source_cache map[string]string) string {

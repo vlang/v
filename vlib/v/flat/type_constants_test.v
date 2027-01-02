@@ -25,8 +25,9 @@ fn test_display_type_constants() {
 
 fn test_type_constants_in_source_spelling_keeps_unknown_names() {
 	text := "const b@of@A = 'x@of@Y'\nconst c@of@A2 = b@of@A"
-	shown := type_constants_in_source_spelling(text, fn (name string) bool {
-		return name in ['b@of@A', 'c@of@A2']
+	shown := type_constants_in_source_spelling(text, {
+		'b@of@A':  true
+		'c@of@A2': true
 	})
 	assert shown == "const A.b = 'x@of@Y'\nconst A2.c = A.b"
 }

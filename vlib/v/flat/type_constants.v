@@ -35,14 +35,16 @@ pub fn decode_type_constant_name(name string) ?(string, string) {
 // display_type_constants replaces the encoded type constant names in `text` with their
 // source spelling, so that diagnostics show `User.max_age`.
 pub fn display_type_constants(text string) string {
-	return type_constants_in_source_spelling(text, fn (_ string) bool {
-		return true
-	})
+	return spell_type_constants(text, map[string]bool{}, true)
 }
 
 // type_constants_in_source_spelling is display_type_constants for the unqualified encoded
-// names that `is_known` accepts: a generated V source also holds string literals.
-pub fn type_constants_in_source_spelling(text string, is_known fn (string) bool) string {
+// names in `known`: a generated V source also holds string literals.
+pub fn type_constants_in_source_spelling(text string, known map[string]bool) string {
+	return spell_type_constants(text, known, false)
+}
+
+fn spell_type_constants(text string, known map[string]bool, all bool) string {
 	mut marker := text.index(type_constant_marker) or { return text }
 	mut out := []u8{cap: text.len}
 	mut copied := 0
@@ -57,7 +59,7 @@ pub fn type_constants_in_source_spelling(text string, is_known fn (string) bool)
 			end++
 		}
 		out << text[copied..start].bytes()
-		if start < marker && owner_start < end && is_known(text[start..end]) {
+		if start < marker && owner_start < end && (all || text[start..end] in known) {
 			out << text[owner_start..end].bytes()
 			out << `.`
 			out << text[start..marker].bytes()
