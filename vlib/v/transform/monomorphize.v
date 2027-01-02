@@ -11215,6 +11215,15 @@ fn (t &Transformer) direct_generic_inference_alias_target(typ_id u32, module_nam
 			if name_source_id != typ_id && unqualified_type(name_source_id) != typ_id {
 				continue
 			}
+			// An imported alias must not claim a bare program type of the same short
+			// name (`units.Name` against main's struct `Name`).
+			if name_source_id != typ_id && t.tc.type_alias_modules[name_source_id] or { '' } !in [
+				'',
+				'main',
+				'builtin',
+			] {
+				continue
+			}
 			if unique_target != 0 && unique_target != target_id { return none }
 			unique_target = target_id
 		}
@@ -11969,6 +11978,48 @@ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_id
 	return clone_id
 }
 
+// cloned_array_literal_retargeted_elem fixes a cloned array literal whose type the
+// checker spelled with a callee-module alias element (`ways.Name`) while the cloned
+// element values are the colliding caller program type. It returns 0 when no
+// retargeting applies, so alias-preserving literals keep their exact type.
+fn (t &Transformer) cloned_array_literal_retargeted_elem(rhs_id NodeId, rhs_node Node, current_type u32) u32 {
+	if rhs_node.children_count == 0 || current_type == 0 || isnil(t.tc) { return 0 }
+	elem := transform_trimmed_type_id(raw_base(current_type))
+	if elem == current_type || !is_dotted_type(elem) { return 0 }
+	// Only a callee-module alias spelling (`units.Name`) is retargeted.
+	elem_syntax := source_type_syntax(elem)
+	if source_type_name(elem_syntax.qualifier()) != t.cur_module
+		|| !t.tc.type_aliases.contains(elem) {
+		return 0
+	}
+	retargeted := t.retarget_cloned_main_type(elem_syntax.unqualified())
+	if retargeted == elem_syntax.unqualified() { return 0 }
+	cloned := t.node_value(rhs_id)
+	for child_id in t.a.children_of(&cloned) {
+		child := t.a.nodes[int(child_id)]
+		if child.kind != .ident { return 0 }
+		if t.retarget_cloned_main_type(t.raw_var_type(child.value_text())) != retargeted {
+			return 0
+		}
+	}
+	return array_of(retargeted)
+}
+
+// retarget_cloned_main_type pins a bare program (main) type to `main.` when the
+// specialization's module declares an alias of the same short name.
+fn (t &Transformer) retarget_cloned_main_type(typ_id u32) u32 {
+	clean := transform_trimmed_type_id(typ_id)
+	if clean == 0 || is_dotted_type(clean) || isnil(t.tc) { return clean }
+	if t.cur_module in ['', 'main', 'builtin'] { return clean }
+	if info := t.structs[clean] {
+		if info.module !in ['', 'main'] { return clean }
+		if t.tc.type_aliases.contains(type_in_module(t.cur_module, clean)) {
+			return qualified_type(generic_main_module_id, clean)
+		}
+	}
+	return clean
+}
+
 // checked_array_literal_type returns the type that the checker has recorded for the array literal
 // `id`, or 0. The place of the literal can give it, as in `shapes []Shape = [Circle{}]`, and the
 // elements of a clone do not tell it. A type that depends on a type parameter is left out.
@@ -12626,6 +12677,12 @@ fn (mut t Transformer) clone_generic_node_from(source_id NodeId, node Node, args
 			})
 			if rhs_typ == 0 {
 				rhs_typ = t.node_type(children[1])
+			}
+			if rhs_node.kind == .array_literal && rhs_node.children_count > 0 && children.len >= 2 {
+				inferred_array := t.cloned_array_literal_retargeted_elem(children[1], rhs_node, rhs_typ)
+				if inferred_array != 0 {
+					rhs_typ = inferred_array
+				}
 			}
 			if !has_concrete_substituted_type && rhs_typ != 0
 				&& !t.generic_arg_is_unresolved(rhs_typ) {
@@ -15464,7 +15521,7 @@ fn (t &Transformer) lock_colliding_main_generic_type_text(typ_id u32, module_nam
 				alias_target_needs_lock = target != clean && t.lock_colliding_main_generic_type_text(target, module_name) != target
 			}
 		}
-		if qualified in t.structs || t.sum_types.contains(qualified) || qualified in t.enum_types || (!isnil(t.tc) && (qualified in t.tc.struct_generic_params || qualified in t.tc.sum_generic_params)) || t.type_short_name_has_non_main_owner(clean) || alias_target_needs_lock {
+		if qualified in t.structs || t.sum_types.contains(qualified) || qualified in t.enum_types || (!isnil(t.tc) && (qualified in t.tc.struct_generic_params || qualified in t.tc.sum_generic_params || t.tc.type_aliases.contains(qualified))) || t.type_short_name_has_non_main_owner(clean) || alias_target_needs_lock {
 			return main_name
 		}
 	}
@@ -15477,7 +15534,7 @@ fn (t &Transformer) lock_colliding_main_generic_type_text(typ_id u32, module_nam
 			if !isnil(t.tc) && clean in t.tc.struct_generic_params && qualified in t.tc.struct_generic_params {
 				return clean
 			}
-			if qualified in t.structs || t.sum_types.contains(qualified) || qualified in t.enum_types || t.type_short_name_has_non_main_owner(clean) {
+			if qualified in t.structs || t.sum_types.contains(qualified) || qualified in t.enum_types || (!isnil(t.tc) && t.tc.type_aliases.contains(qualified)) || t.type_short_name_has_non_main_owner(clean) {
 				return main_name
 			}
 			return clean
@@ -15492,7 +15549,8 @@ fn (t &Transformer) lock_colliding_main_generic_type_text(typ_id u32, module_nam
 			return clean
 		}
 	}
-	if qualified in t.structs || t.sum_types.contains(qualified) || qualified in t.enum_types {
+	if qualified in t.structs || t.sum_types.contains(qualified) || qualified in t.enum_types
+		|| (!isnil(t.tc) && t.tc.type_aliases.contains(qualified)) {
 		return main_name
 	}
 	return clean
@@ -15576,6 +15634,17 @@ fn (t &Transformer) type_short_name_has_non_main_owner(name_id u32) bool {
 	}
 	if !isnil(t.tc) {
 		for candidate_id, _ in t.tc.interface_names {
+			syntax := flat.source_type_syntax(candidate_id)
+			if flat.source_type_shape(candidate_id).has(.dotted) && syntax.unqualified() == name_id
+				&& syntax.qualifier() !in [
+					u32(0),
+					generic_main_module_id,
+					flat.source_type_id('builtin'),
+				] {
+				return true
+			}
+		}
+		for candidate_id, _ in t.tc.type_aliases.ids {
 			syntax := flat.source_type_syntax(candidate_id)
 			if flat.source_type_shape(candidate_id).has(.dotted) && syntax.unqualified() == name_id
 				&& syntax.qualifier() !in [
