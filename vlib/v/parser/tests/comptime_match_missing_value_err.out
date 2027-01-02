@@ -1,0 +1,33 @@
+vlib/v/parser/tests/comptime_match_missing_value_err.vv:2:7: error: `$match` expression needs a value in the selected branch or an `$else` fallback
+    1 | fn main() {
+    2 |     a := $match @OS {
+      |          ~~~~~~
+    3 |         'nope' { 1 }
+    4 |     }
+vlib/v/parser/tests/comptime_match_missing_value_err.vv:6:6: error: `$match` expression needs a value in the selected branch or an `$else` fallback
+    4 |     }
+    5 |     println(a)
+    6 |     _ = $match @OS {}
+      |         ~~~~~~
+    7 |     _ = $match @OS {
+    8 |         @OS {}
+vlib/v/parser/tests/comptime_match_missing_value_err.vv:7:6: error: `$match` expression needs a value in the selected branch or an `$else` fallback
+    5 |     println(a)
+    6 |     _ = $match @OS {}
+    7 |     _ = $match @OS {
+      |         ~~~~~~
+    8 |         @OS {}
+    9 |     }
+vlib/v/parser/tests/comptime_match_missing_value_err.vv:10:6: error: `$match` expression needs a value in the selected branch or an `$else` fallback
+    8 |         @OS {}
+    9 |     }
+   10 |     _ = $match @OS {
+      |         ~~~~~~
+   11 |         $else {}
+   12 |     }
+vlib/v/parser/tests/comptime_match_missing_value_err.vv:13:6: error: `$match` expression needs a value in the selected branch or an `$else` fallback
+   11 |         $else {}
+   12 |     }
+   13 |     _ = $match unknown_subj {}
+      |         ~~~~~~
+   14 | }

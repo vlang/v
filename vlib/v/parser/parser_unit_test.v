@@ -258,6 +258,37 @@ fn test_selected_comptime_if_expression_without_else() {
 	assert a.child_node(&assign, 1).kind == .int_literal
 }
 
+fn test_comptime_match_expression_missing_value_diagnostics() {
+	cases := [
+		"fn main() {\n\tx := \$match @OS {\n\t\t'nope' { 1 }\n\t}\n\tprintln(x)\n}",
+		'fn main() {\n\tx := \$match @OS {}\n\tprintln(x)\n}',
+		'fn main() {\n\tx := \$match @OS {\n\t\t@OS {}\n\t}\n\tprintln(x)\n}',
+		'fn main() {\n\tx := \$match @OS {\n\t\t\$else {}\n\t}\n\tprintln(x)\n}',
+		'fn main() {\n\tx := \$match unknown_subj {}\n\tprintln(x)\n}',
+	]
+	for src in cases {
+		mut p := Parser.new(pref.new_preferences())
+		p.parse_text('parser_unit_test.v', src)
+		assert p.diagnostics.any(it.message == '`\$match` expression needs a value in the selected branch or an `\$else` fallback'), '${src}\n${p.diagnostics}'
+		assign := unit_node(p.a, .decl_assign)
+		assert p.a.child_node(&assign, 1).kind == .empty
+	}
+}
+
+fn test_comptime_match_stmt_without_match_and_expr_with_else() {
+	for src in [
+		'fn main() {\n\t\$match @OS {}\n}',
+		"fn main() {\n\t\$match @OS {\n\t\t'nope' { println(1) }\n\t}\n}",
+	] {
+		mut p := Parser.new(pref.new_preferences())
+		p.parse_text('parser_unit_test.v', src)
+		assert !p.diagnostics.any(it.severity == 'error:'), '${src}\n${p.diagnostics}'
+	}
+	a := parse_unit_source('fn main() {\n\tx := \$match @OS {\n\t\t\$else { 1 }\n\t}\n\tprintln(x)\n}')
+	assign := unit_node(a, .decl_assign)
+	assert a.child_node(&assign, 1).kind == .int_literal
+}
+
 fn test_for_post_multi_assignment() {
 	a := parse_unit_source('fn main() {\n\tfor i, j := 0, 0; i < 3; i, j = i + 1, j + 1 { }\n}')
 	loop := unit_node(a, .for_stmt)

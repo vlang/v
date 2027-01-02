@@ -1,0 +1,14 @@
+fn main() {
+	a := $match @OS {
+		'nope' { 1 }
+	}
+	println(a)
+	_ = $match @OS {}
+	_ = $match @OS {
+		@OS {}
+	}
+	_ = $match @OS {
+		$else {}
+	}
+	_ = $match unknown_subj {}
+}
