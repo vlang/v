@@ -976,3 +976,160 @@ fn main() {
 	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
 	assert guest == ['line=[hello]', 'rest=[world]'], out
 }
+
+// tour_check_c_parity runs one program in a WASM module and in a C build. It
+// returns the lines that both of them print, which must be the same.
+fn tour_check_c_parity(tag string, source string) ![]string {
+	module := tour_compile(tag, source)!
+	tour_node_bin() or { return error('node is unavailable') }
+	wasm_out, code := tour_run(tag, module, '_start')
+	assert code == 0, wasm_out
+	dir := os.join_path(tour_workspace(), tag)
+	exe := os.join_path(dir, '${tag}_c.exe')
+	build := os.exec([@VEXE, '-gc', 'none', '-o', exe, os.join_path(dir, '${tag}.v')])
+	assert build.exit_code == 0, build.output
+	run := os.exec([exe])
+	assert run.exit_code == 0, run.output
+	got := wasm_out.split_into_lines()
+	want := run.output.split_into_lines()
+	assert got.len == want.len, 'WASM printed ${got.len} lines, C printed ${want.len}'
+	for i, line in want {
+		assert got[i] == line, 'line ${i}: WASM printed `${got[i]}`, C printed `${line}`'
+	}
+	return want
+}
+
+// test_tour_array_changes_leave_slices_alone covers arrays that share a buffer:
+// deleting, inserting and appending must copy it first.
+fn test_tour_array_changes_leave_slices_alone() {
+	lines := tour_check_c_parity('array_slices', '
+struct S {
+mut:
+	a []int
+}
+
+fn (mut s S) grow() int {
+	for i in 0 .. 20 {
+		s.a << 100 + i
+	}
+	return 1
+}
+
+fn show(a []int) {
+	mut line := ""
+	for x in a {
+		line += x.str() + " "
+	}
+	println(line)
+}
+
+fn main() {
+	mut b := [1, 2, 3, 4, 5, 6]
+	mut s := S{}
+	s.a = b[0..3]
+	s.a.delete(0)
+	show(s.a)
+	show(b)
+	for i in 0 .. 3 {
+		s.a = unsafe { b[1..4] }
+		s.a.delete(i)
+		show(s.a)
+		s.a = unsafe { b[1..4] }
+		s.a.insert(i, 9)
+		show(s.a)
+		s.a = unsafe { b[1..4] }
+		s.a << i
+		show(s.a)
+		s.a = unsafe { b[1..4] }
+		s.a.delete_last()
+		s.a << [7, 8]
+		show(s.a)
+		s.a = unsafe { b[1..4] }
+		unsafe { s.a.free() }
+		show(b)
+	}
+	view := unsafe { b[1..5] }
+	b.delete(1)
+	b.delete(0)
+	show(b)
+	show(view)
+	mut one := [7]
+	one.delete(0)
+	one << 3
+	show(one)
+	s.a = [1, 2, 3]
+	s.a.delete(s.grow())
+	show(s.a)
+	mut cleared := [1, 2, 3]
+	cleared.delete(0)
+	unsafe {
+		cleared.len = 3
+	}
+	show(cleared)
+}
+') or {
+		eprintln('> ${err}')
+		return
+	}
+	assert lines[..3] == ['2 3 ', '1 2 3 4 5 6 ', '3 4 ']
+	assert lines.last() == '2 3 0 '
+}
+
+fn test_tour_delete_out_of_range_panics() {
+	for index in ['3', '-1'] {
+		tag := 'delete_out_of_range_${index.int() + 1}'
+		module := tour_compile(tag, '
+fn pick() int {
+	return ${index}
+}
+
+fn main() {
+	mut a := [1, 2, 3]
+	a.delete(pick())
+	println(a.len)
+}
+')!
+		tour_node_bin() or { return }
+		out, _ := tour_run(tag, module, '_start')
+		assert out.contains('PROC_EXIT=1'), out
+		assert out.contains('array.delete: index out of range (i,a.len):${index}, 3'), out
+	}
+}
+
+// The scratch buffer of a sort is released, and so are the buffers that a growing
+// array uses, so later arrays reuse their memory.
+fn test_tour_runtime_buffers_are_released() {
+	module := tour_compile('released_buffers', '
+fn work(n int) {
+	for i in 0 .. n {
+		mut a := [5, 3, 9, i % 7, 1, 8]
+		a.sort(a > b)
+		for j in 0 .. 20 {
+			a << j
+		}
+		mut empty := []int{}
+		empty.sort(a > b)
+		if a[0] != 9 {
+			println("wrong")
+		}
+		unsafe { a.free() }
+	}
+}
+
+fn address() u64 {
+	a := []int{len: 2000}
+	return u64(voidptr(a.data))
+}
+
+fn main() {
+	work(10)
+	before := address()
+	work(2000)
+	println(address() - before < 20000)
+}
+')!
+	tour_node_bin() or { return }
+	out, code := tour_run('released_buffers', module, '_start')
+	assert code == 0, out
+	assert out.split_into_lines() == ['true'], out
+}
