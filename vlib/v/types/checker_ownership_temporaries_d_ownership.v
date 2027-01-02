@@ -3465,26 +3465,57 @@ pub fn (tc &TypeChecker) ownership_call_array_literal_borrows_elements(id flat.N
 	mut has_ident := false
 	for i in 0 .. node.children_count {
 		element := tc.a.child(node, i)
-		kind := tc.a.node(tc.ownership_unwrap_expr(element)).kind
 		// A string literal is static, so the array can borrow it too.
-		if kind == .string_literal && element_type is String {
+		if element_type is String
+			&& tc.a.node(tc.ownership_unwrap_expr(element)).kind == .string_literal {
 			continue
 		}
-		if unalias_type(tc.resolve_type(element)).source_type_id() != element_type.source_type_id() {
-			return false
-		}
-		// An element of a map or an array, such as `features[name]`, is read without a copy.
-		// Its container still owns it.
-		if tc.ownership_array_literal_element_is_read(element) {
-			has_ident = true
-			continue
-		}
-		if kind != .ident || tc.ownership_expr_is_borrowed_projection(element) {
-			return false
-		}
+		if !tc.ownership_array_literal_element_is_borrowed(element, element_type) { return false }
 		has_ident = true
 	}
 	return has_ident
+}
+
+fn (tc &TypeChecker) ownership_array_literal_element_is_borrowed(element flat.NodeId, element_type Type) bool {
+	if unalias_type(tc.resolve_type(element)).source_type_id() != element_type.source_type_id() {
+		return false
+	}
+	// An element of a map or an array, such as `features[name]`, is read without a copy.
+	// Its container still owns it.
+	return tc.ownership_array_literal_element_is_read(element)
+		|| (tc.a.node(tc.ownership_unwrap_expr(element)).kind == .ident
+			&& !tc.ownership_expr_is_borrowed_projection(element))
+}
+
+// ownership_array_literal_fresh_elements returns the positions of the elements that are new values
+// in an array literal that also borrows elements, such as `[left, Expr{...}]`. After a call that
+// does not keep its argument, the caller frees these elements and the storage of the array.
+pub fn (mut tc TypeChecker) ownership_array_literal_fresh_elements(id flat.NodeId) []int {
+	typ := tc.resolve_type(id)
+	if typ !is Array || !tc.autofree_mode || !tc.ownership_type_requires_destruction(typ.elem_type) {
+		return []int{}
+	}
+	element_type := unalias_type(*typ.elem_type)
+	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	if node.kind != .array_literal
+		|| (element_type !is Struct && element_type !is String && element_type !is Map) {
+		return []int{}
+	}
+	mut fresh := []int{}
+	for i in 0 .. node.children_count {
+		element := tc.a.child(node, i)
+		if element_type is String
+			&& tc.a.node(tc.ownership_unwrap_expr(element)).kind == .string_literal {
+			continue
+		}
+		if tc.ownership_array_literal_element_is_borrowed(element, element_type) { continue }
+		if !tc.ownership_value_has_independent_storage(element, element_type.source_type_id(),
+			[]flat.NodeId{}, 1) {
+			return []int{}
+		}
+		fresh << i
+	}
+	return if fresh.len == node.children_count { []int{} } else { fresh }
 }
 
 fn (tc &TypeChecker) ownership_fn_declared_in_big_integer(name string) bool {

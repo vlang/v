@@ -396,6 +396,11 @@ pub fn (tc &TypeChecker) ownership_call_array_literal_borrows_elements(_ flat.No
 	return false
 }
 
+// ownership_array_literal_fresh_elements requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_array_literal_fresh_elements(_ flat.NodeId) []int {
+	return []int{}
+}
+
 // ownership_lowered_string_is_fresh requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_lowered_string_is_fresh(_ string) bool {
 	return false
