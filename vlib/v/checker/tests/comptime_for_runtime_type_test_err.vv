@@ -1,0 +1,170 @@
+@[attribute]
+struct Tag {}
+
+type MySum = int | string
+
+@[Tag]
+struct Foo {
+	a int
+	b string
+}
+
+struct Mixed {
+	s MySum
+	n int
+}
+
+fn (f Foo) get_a() int {
+	return f.a
+}
+
+fn (f Foo) get_b() string {
+	return f.b
+}
+
+fn sample_fn(a int, b string) {
+	_ = a
+	_ = b
+}
+
+enum Color {
+	red
+	green
+}
+
+fn inspect_generic[T](val T) {
+	_ = val
+	$for f in T.fields {
+		if f.typ is int {
+			println(f.name)
+		}
+		if f.typ in [int, string] {
+			println(f.name)
+		}
+	}
+}
+
+fn main() {
+	foo := Foo{}
+	mixed := Mixed{}
+	$for f in Foo.fields {
+		if f.typ is int {
+			println(f.name)
+		}
+		if f.typ !is int {
+			println(f.name)
+		}
+		if f.typ in [int, string] {
+			println(f.name)
+		}
+		if f.typ !in [int, string] {
+			println(f.name)
+		}
+		if f.typ == int {
+			println(f.name)
+		}
+		x := f.typ is int
+		println(x)
+		if foo.$(f.name) is int {
+			println(f.name)
+		}
+		v := foo.$(f.name)
+		if v is int {
+			println(f.name)
+		}
+		if (v) is int {
+			println(f.name)
+		}
+		if v in [int, string] {
+			println(f.name)
+		}
+		if (v) in [int, string] {
+			println(f.name)
+		}
+		v_ptr := &foo.$(f.name)
+		if v_ptr is int {
+			println(f.name)
+		}
+		v_ref := &v
+		if v_ref is int {
+			println(f.name)
+		}
+		if &v is int {
+			println(f.name)
+		}
+		if &v in [int, string] {
+			println(f.name)
+		}
+		defer {
+			if f.typ is int {
+				println(f.name)
+			}
+			if v is int {
+				println(f.name)
+			}
+		}
+	}
+	$for f in Mixed.fields {
+		v := mixed.$(f.name)
+		if v is int {
+			println(f.name)
+		}
+	}
+	$for m in Foo.methods {
+		if m.return_type is int {
+			println(m.name)
+		}
+		if m.return_type in [int, string] {
+			println(m.name)
+		}
+		if (foo.$m()) is int {
+			println(m.name)
+		}
+		if (foo.$m()) in [int, string] {
+			println(m.name)
+		}
+		r := foo.$m()
+		if r is int {
+			println(m.name)
+		}
+		r_ref := &r
+		if r_ref is int {
+			println(m.name)
+		}
+		r_paren := (foo.$m())
+		if r_paren is int {
+			println(m.name)
+		}
+		defer {
+			if m.return_type is int {
+				println(m.name)
+			}
+		}
+	}
+	$for p in sample_fn.params {
+		if p.typ is int {
+			println(p.name)
+		}
+	}
+	$for v in MySum.variants {
+		if v.typ is int {
+			println(v.typ)
+		}
+	}
+	$for val in Color.values {
+		if val.value is i64 {
+			println(val.name)
+		}
+	}
+	$for s in 'a,b'.split(',') {
+		if s is string {
+			println(s)
+		}
+	}
+	$for a in Foo.attributes {
+		if a is Tag {
+			println(a.name)
+		}
+	}
+	inspect_generic(foo)
+}

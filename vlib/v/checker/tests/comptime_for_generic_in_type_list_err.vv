@@ -1,0 +1,50 @@
+type MySum = int | string
+
+struct Foo {
+	a int
+	b string
+}
+
+fn (f Foo) m1() int {
+	return f.a
+}
+
+fn (f Foo) m2() string {
+	return f.b
+}
+
+fn check_field_local[T](x T) {
+	$for f in T.fields {
+		v := x.$(f.name)
+		if v in [int, string] {
+			println(f.name)
+		}
+		if v !in [int, string] {
+			println(f.name)
+		}
+	}
+}
+
+fn check_field_direct[T](x T) {
+	$for f in T.fields {
+		if x.$(f.name) in [int, string] {
+			println(f.name)
+		}
+	}
+}
+
+fn check_method_local[T](x T) {
+	$for m in T.methods {
+		r := x.$m()
+		if r in [int, string] {
+			println(m.name)
+		}
+	}
+}
+
+fn main() {
+	foo := Foo{}
+	check_field_local(foo)
+	check_field_direct(foo)
+	check_method_local(foo)
+}

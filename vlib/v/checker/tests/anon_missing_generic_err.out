@@ -5,6 +5,13 @@ vlib/v/checker/tests/anon_missing_generic_err.vv:8:2: warning: uninitialized `fn
       |     ~~~~~~~~~~~~~
     9 | }
    10 |
+vlib/v/checker/tests/anon_missing_generic_err.vv:13:6: error: `is` can only be used with sum type or interface values, not `int`; use `$if field.typ is string` for compile-time type checks
+   11 | fn inject[T](mut serv T) ! {
+   12 |     $for field in T.fields {
+   13 |         if field.typ is string {
+      |            ~~~~~~~~~~~~~~~~~~~
+   14 |             serv.$(field.name) = 'Hello world!'
+   15 |         }
 vlib/v/checker/tests/anon_missing_generic_err.vv:21:14: error: Add the generic type `E` to the anon fn generic list type, that is currently `[F]`
    19 | fn use_factory[F, E](factory fn (dep F) !E) Factory {
    20 |     return Factory{

@@ -81,17 +81,22 @@ fn (mut tc TypeChecker) check_comptime_static_metadata_if(node flat.Node, var_na
 	}
 	mut then_cases := []ComptimeStaticFieldCase{}
 	mut else_cases := []ComptimeStaticFieldCase{}
+	mut undecided := false
 	for f in field_cases.cases {
-		cond := if loop_kind == 'variants' {
+		mut cond := if loop_kind == 'variants' {
 			tc.comptime_static_subst_variant_cond(node.value, var_name, f)
 		} else {
 			tc.comptime_static_subst_field_cond(node.value, var_name, f)
+		}
+		if loop_kind == 'fields' && tc.comptime_reflected_locals.len > 0 {
+			cond = tc.comptime_subst_reflected_local_cond(cond, var_name, 'field', f.typ_text())
 		}
 		if loop_kind == 'variants' && tc.comptime_static_condition_needs_value(cond) {
 			// Earlier declarations are evaluated while the concrete loop body is unrolled.
 			continue
 		}
 		if comptime_text_references_var(cond, var_name) {
+			undecided = true
 			then_cases << f
 			else_cases << f
 			continue
@@ -101,6 +106,7 @@ fn (mut tc TypeChecker) check_comptime_static_metadata_if(node flat.Node, var_na
 				// Check dependent branches once their condition can be resolved by unrolling.
 				continue
 			}
+			undecided = true
 			then_cases << f
 			else_cases << f
 			continue
@@ -112,17 +118,623 @@ fn (mut tc TypeChecker) check_comptime_static_metadata_if(node flat.Node, var_na
 		}
 	}
 	if then_cases.len > 0 && node.children_count > 0 {
+		saved_reflected := tc.clone_comptime_reflected_locals()
+		if loop_kind == 'fields' && tc.comptime_reflected_locals.len > 0 {
+			tc.narrow_comptime_reflected_locals(var_name, 'field', comptime_static_field_case_type_ids(then_cases), undecided)
+		}
 		tc.check_comptime_static_body(tc.a.child(&node, 0), var_name, loop_kind, ComptimeStaticFieldCases{
 			known: true
 			cases: then_cases
 		}, value_cases)
+		tc.comptime_reflected_locals = saved_reflected
 	}
 	if else_cases.len > 0 && node.children_count > 1 {
+		saved_reflected := tc.clone_comptime_reflected_locals()
+		if loop_kind == 'fields' && tc.comptime_reflected_locals.len > 0 {
+			tc.narrow_comptime_reflected_locals(var_name, 'field', comptime_static_field_case_type_ids(else_cases), undecided)
+		}
 		tc.check_comptime_static_body(tc.a.child(&node, 1), var_name, loop_kind, ComptimeStaticFieldCases{
 			known: true
 			cases: else_cases
 		}, value_cases)
+		tc.comptime_reflected_locals = saved_reflected
 	}
+}
+
+fn (tc &TypeChecker) clone_comptime_reflected_locals() map[string]ComptimeReflectedLocal {
+	if tc.comptime_reflected_locals.len == 0 {
+		return map[string]ComptimeReflectedLocal{}
+	}
+	return tc.comptime_reflected_locals.clone()
+}
+
+fn (tc &TypeChecker) comptime_cond_references_reflected_local(cond string, var_name string) bool {
+	for local_name, info in tc.comptime_reflected_locals {
+		if info.loop_var == var_name && comptime_text_references_var(cond, local_name) {
+			return true
+		}
+	}
+	return false
+}
+
+fn (tc &TypeChecker) comptime_subst_reflected_local_cond(cond string, var_name string, kind string, type_text string) string {
+	mut result := cond
+	for local_name, info in tc.comptime_reflected_locals {
+		if info.loop_var == var_name && info.kind == kind {
+			result = comptime_static_replace_bare_ident(result, local_name, type_text)
+		}
+	}
+	return result
+}
+
+fn (mut tc TypeChecker) narrow_comptime_reflected_locals(var_name string, kind string, types []u32, undecided bool) {
+	for local_name in tc.comptime_reflected_locals.keys() {
+		info := tc.comptime_reflected_locals[local_name] or { continue }
+		if info.loop_var != var_name || info.kind != kind {
+			continue
+		}
+		if undecided || types.len == 0 {
+			tc.comptime_reflected_locals.delete(local_name)
+		} else {
+			tc.comptime_reflected_locals[local_name] = ComptimeReflectedLocal{
+				...info
+				types: types
+			}
+		}
+	}
+}
+
+fn (tc &TypeChecker) unwrap_comptime_reflected_expr(id flat.NodeId) flat.NodeId {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.children_count > 0
+			&& (node.kind == .paren || (node.kind == .prefix && node.op in [.amp, .mul])) {
+			cur = tc.a.child(node, 0)
+			continue
+		}
+		break
+	}
+	return cur
+}
+
+fn (tc &TypeChecker) lookup_comptime_reflected_local(id flat.NodeId) ?(string, ComptimeReflectedLocal) {
+	if tc.comptime_reflected_locals.len == 0 {
+		return none
+	}
+	base_id := tc.unwrap_comptime_reflected_expr(id)
+	base := tc.checked_node(base_id) or { return none }
+	if base.kind != .ident {
+		return none
+	}
+	info := tc.comptime_reflected_locals[base.value] or { return none }
+	return base.value, info
+}
+
+fn (tc &TypeChecker) comptime_static_is_method_var_call_expr(id flat.NodeId, var_name string) bool {
+	base_id := tc.unwrap_comptime_reflected_expr(id)
+	base := tc.checked_node(base_id) or { return false }
+	return tc.comptime_static_is_method_var_call(*base, var_name)
+}
+
+fn (mut tc TypeChecker) sync_comptime_reflected_local_decls(node flat.Node) {
+	for i := 0; i + 1 < int(node.children_count); i += 2 {
+		lhs_ident := tc.binding_ident(tc.a.child(&node, i)) or { continue }
+		rhs_id := tc.a.child(&node, i + 1)
+		scope_type := tc.cur_scope.lookup_id(lhs_ident.name_id()) or { Type(Unknown{}) }
+		if unwrap_pointer(scope_type) is Unknown {
+			if _, info := tc.lookup_comptime_reflected_local(rhs_id) {
+				tc.comptime_reflected_locals[lhs_ident.value] = info
+				continue
+			}
+		}
+		tc.comptime_reflected_locals.delete(lhs_ident.value)
+	}
+}
+
+fn comptime_static_field_case_type_ids(cases []ComptimeStaticFieldCase) []u32 {
+	mut ids := []u32{cap: cases.len}
+	for field in cases {
+		if field.typ != 0 && field.typ !in ids {
+			ids << field.typ
+		}
+	}
+	return ids
+}
+
+fn comptime_static_method_return_candidate_types(value_cases ComptimeStaticValueCases) []u32 {
+	mut ids := []u32{cap: value_cases.cases.len}
+	for item in value_cases.cases {
+		if item.return_type != 0 && item.return_type != flat.source_type_void && item.return_type !in ids {
+			ids << item.return_type
+		}
+	}
+	return ids
+}
+
+fn (mut tc TypeChecker) comptime_static_reflected_field_candidate_types(id flat.NodeId, var_name string, field_cases ComptimeStaticFieldCases) ?[]u32 {
+	if !tc.valid_node_id(id) || !field_cases.known || field_cases.cases.len == 0 {
+		return none
+	}
+	node := tc.a.nodes[int(id)]
+	if node.kind == .paren && node.children_count > 0 {
+		return tc.comptime_static_reflected_field_candidate_types(tc.a.child(&node, 0), var_name, field_cases)
+	}
+	if node.kind == .prefix && node.op == .amp && node.children_count > 0 {
+		return tc.comptime_static_reflected_field_candidate_types(tc.a.child(&node, 0), var_name, field_cases)
+	}
+	if node.kind == .call && node.children_count == 1 {
+		callee := tc.a.child_node(&node, 0)
+		if callee.kind == .selector && callee.value == 'clone' && callee.children_count > 0 {
+			return tc.comptime_static_reflected_field_candidate_types(tc.a.child(callee, 0), var_name, field_cases)
+		}
+	}
+	if node.kind != .selector || node.value != '\$' || node.children_count < 2
+		|| !tc.comptime_subtree_references_var(tc.a.child(&node, 1), var_name) {
+		return none
+	}
+	receiver_id := tc.a.child(&node, 0)
+	receiver_type := unalias_type(unwrap_pointer(tc.resolve_type(receiver_id)))
+	mut ids := []u32{cap: field_cases.cases.len}
+	for field in field_cases.cases {
+		mut typ_id := field.typ
+		if receiver_type is Struct {
+			if actual := tc.struct_field_type(receiver_type.source_type_id(), field.name) {
+				typ_id = actual.source_type_id()
+			}
+		}
+		if typ_id != 0 && typ_id !in ids {
+			ids << typ_id
+		}
+	}
+	if ids.len == 0 {
+		return none
+	}
+	return ids
+}
+
+fn (mut tc TypeChecker) check_comptime_static_expr_type_tests(id flat.NodeId, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases) {
+	node := *(tc.checked_node(id) or { return })
+	match node.kind {
+		.comptime_for, .comptime_if {
+			return
+		}
+		.is_expr {
+			tc.check_comptime_static_is_expr(id, node, var_name, loop_kind, field_cases, value_cases, false)
+			return
+		}
+		.in_expr {
+			tc.check_comptime_static_in_expr(id, node, var_name, loop_kind, field_cases, value_cases)
+			return
+		}
+		.prefix {
+			if node.op == .not && node.children_count == 1 {
+				child_id := tc.a.child(&node, 0)
+				child := tc.a.node(child_id)
+				if child.kind == .is_expr {
+					tc.check_comptime_static_is_expr(child_id, *child, var_name, loop_kind, field_cases, value_cases, true)
+					return
+				}
+				if child.kind == .in_expr {
+					tc.check_comptime_static_in_expr(child_id, *child, var_name, loop_kind, field_cases, value_cases)
+					return
+				}
+			}
+		}
+		.infix {
+			if node.op in [.eq, .ne] && node.children_count == 2 {
+				tc.check_comptime_static_type_eq_expr(id, node, var_name, loop_kind)
+			}
+		}
+		else {}
+	}
+	for i in 0 .. node.children_count {
+		tc.check_comptime_static_expr_type_tests(tc.a.child(&node, i), var_name, loop_kind, field_cases, value_cases)
+	}
+}
+
+fn (mut tc TypeChecker) check_comptime_static_is_expr(id flat.NodeId, node flat.Node, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases, negated bool) {
+	expr_id := tc.first_child_id(&node) or { return }
+	tc.check_comptime_static_expr_type_tests(expr_id, var_name, loop_kind, field_cases, value_cases)
+	if !tc.should_diagnose(id) {
+		return
+	}
+	if loop_kind == 'fields' {
+		if candidate_types := tc.comptime_static_reflected_field_candidate_types(expr_id, var_name, field_cases) {
+			tc.check_reflected_is_expr_types(id, node, expr_id, candidate_types, '${var_name}.typ', negated)
+			return
+		}
+	}
+	if loop_kind == 'methods' && value_cases.known && value_cases.cases.len > 0
+		&& tc.comptime_static_is_method_var_call_expr(expr_id, var_name) {
+		tc.check_reflected_is_expr_types(id, node, expr_id, comptime_static_method_return_candidate_types(value_cases), '${var_name}.return_type', negated)
+		return
+	}
+	raw_expr_type := if meta_type := tc.comptime_static_metadata_expr_type_deep(expr_id, var_name, loop_kind) {
+		meta_type
+	} else {
+		tc.resolve_type(expr_id)
+	}
+	if raw_expr_type is OptionType {
+		tc.record_value_error(.condition_mismatch, '${tc.source_text_for_node(expr_id)} is an Optional, it needs to be unwrapped first', expr_id)
+		return
+	}
+	expr_type := *unalias_type(unwrap_pointer(raw_expr_type))
+	if expr_type is Unknown {
+		if local_name, reflected := tc.lookup_comptime_reflected_local(expr_id) {
+			tc.check_reflected_is_expr_types(id, node, expr_id, reflected.types, local_name, negated)
+		}
+		return
+	}
+	if expr_type is SumType || expr_type is Interface {
+		return
+	}
+	op := if negated { '!is' } else { 'is' }
+	pattern := node.value_text()
+	if tc.is_comptime_type_metadata_expr(expr_id) && pattern.len > 0 {
+		tc.record_error_at(.condition_mismatch, '`is` can only be used with sum type or interface values, not `${expr_type.name()}`; use `\$if ${tc.source_text_for_node(expr_id)} ${op} ${pattern}` for compile-time type checks', id, node.pos)
+	} else {
+		tc.record_error_at(.condition_mismatch, '`is` can only be used with sum type or interface values, not `${expr_type.name()}`', id, node.pos)
+	}
+}
+
+fn (mut tc TypeChecker) check_comptime_static_in_expr(id flat.NodeId, node flat.Node, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases) {
+	if node.children_count < 2 {
+		return
+	}
+	value_id := tc.a.child(&node, 0)
+	container_id := tc.a.child(&node, 1)
+	tc.check_comptime_static_expr_type_tests(value_id, var_name, loop_kind, field_cases, value_cases)
+	container := tc.a.node(container_id)
+	if !tc.array_literal_has_type_patterns(*container) {
+		tc.check_comptime_static_expr_type_tests(container_id, var_name, loop_kind, field_cases, value_cases)
+		return
+	}
+	if !tc.should_diagnose(id) {
+		return
+	}
+	if loop_kind == 'fields' {
+		if candidate_types := tc.comptime_static_reflected_field_candidate_types(value_id, var_name, field_cases) {
+			tc.check_reflected_in_type_list(id, node, value_id, container_id, candidate_types, '${var_name}.typ')
+			return
+		}
+	}
+	if loop_kind == 'methods' && value_cases.known && value_cases.cases.len > 0
+		&& tc.comptime_static_is_method_var_call_expr(value_id, var_name) {
+		tc.check_reflected_in_type_list(id, node, value_id, container_id, comptime_static_method_return_candidate_types(value_cases), '${var_name}.return_type')
+		return
+	}
+	raw_value_type := if meta_type := tc.comptime_static_metadata_expr_type_deep(value_id, var_name, loop_kind) {
+		meta_type
+	} else {
+		tc.resolve_type(value_id)
+	}
+	if in_expr_sum_subject_type(raw_value_type) != none {
+		return
+	}
+	value_type := *unalias_type(unwrap_pointer(raw_value_type))
+	if value_type is Unknown {
+		if local_name, reflected := tc.lookup_comptime_reflected_local(value_id) {
+			tc.check_reflected_in_type_list(id, node, value_id, container_id, reflected.types, local_name)
+		}
+		return
+	}
+	op := tc.in_operator_name(value_id, container_id)
+	if tc.is_comptime_type_metadata_expr(value_id) {
+		tc.record_error_at(.condition_mismatch, '`${op}` with type list can only be used with sum types, not `${value_type.name()}`; use `\$if ${tc.source_text_for_node(value_id)} ${op} ${tc.source_text_for_node(container_id)}` for compile-time type checks', id, node.pos)
+	} else {
+		tc.record_error_at(.condition_mismatch, '`${op}` with type list can only be used with sum types, not `${value_type.name()}`', id, node.pos)
+	}
+}
+
+fn (mut tc TypeChecker) check_comptime_static_type_eq_expr(id flat.NodeId, node flat.Node, var_name string, loop_kind string) {
+	if !tc.should_diagnose(id) {
+		return
+	}
+	lhs_id := tc.a.child(&node, 0)
+	rhs_id := tc.a.child(&node, 1)
+	mut meta_id := flat.NodeId(-1)
+	mut type_id := flat.NodeId(-1)
+	if tc.is_comptime_type_metadata_expr(lhs_id) && tc.comptime_in_elem_is_type_pattern(rhs_id) {
+		meta_id = lhs_id
+		type_id = rhs_id
+	} else if tc.is_comptime_type_metadata_expr(rhs_id) && tc.comptime_in_elem_is_type_pattern(lhs_id) {
+		meta_id = rhs_id
+		type_id = lhs_id
+	} else {
+		return
+	}
+	if !tc.comptime_subtree_references_var(meta_id, var_name) && loop_kind == '' {
+		return
+	}
+	op_is := if node.op == .eq { 'is' } else { '!is' }
+	meta_src := tc.source_text_for_node(meta_id)
+	type_src := tc.source_text_for_node(type_id)
+	tc.record_error_at(.condition_mismatch, 'cannot compare `${meta_src}` with type `${type_src}`; use `\$if ${meta_src} ${op_is} ${type_src}` for compile-time type checks', id, node.pos)
+}
+
+fn (mut tc TypeChecker) check_reflected_is_expr_types(id flat.NodeId, node flat.Node, expr_id flat.NodeId, type_ids []u32, suggestion_lhs string, negated bool) {
+	if !tc.should_diagnose(id) {
+		return
+	}
+	op := if negated { '!is' } else { 'is' }
+	pattern := node.value_text()
+	for typ_id in type_ids {
+		if typ_id == 0 {
+			continue
+		}
+		raw_t := tc.parse_type(typ_id)
+		if raw_t is OptionType {
+			tc.record_value_error(.condition_mismatch, '${tc.source_text_for_node(expr_id)} is an Optional, it needs to be unwrapped first', expr_id)
+			return
+		}
+		t := *unalias_type(unwrap_pointer(raw_t))
+		if t is Unknown {
+			continue
+		}
+		if t !is SumType && t !is Interface {
+			if suggestion_lhs.len > 0 && pattern.len > 0 {
+				tc.record_error_at(.condition_mismatch, '`is` can only be used with sum type or interface values, not `${t.name()}`; use `\$if ${suggestion_lhs} ${op} ${pattern}` for compile-time type checks', id, node.pos)
+			} else {
+				tc.record_error_at(.condition_mismatch, '`is` can only be used with sum type or interface values, not `${t.name()}`', id, node.pos)
+			}
+			return
+		}
+	}
+}
+
+fn (mut tc TypeChecker) check_reflected_in_type_list(id flat.NodeId, node flat.Node, value_id flat.NodeId, container_id flat.NodeId, type_ids []u32, suggestion_lhs string) {
+	if !tc.should_diagnose(id) {
+		return
+	}
+	op := tc.in_operator_name(value_id, container_id)
+	rhs_src := tc.source_text_for_node(container_id)
+	container := tc.a.node(container_id)
+	for typ_id in type_ids {
+		if typ_id == 0 {
+			continue
+		}
+		raw_t := tc.parse_type(typ_id)
+		if value_sum_type := in_expr_sum_subject_type(raw_t) {
+			for variant_id in tc.a.children_of(container) {
+				variant := tc.a.node(variant_id)
+				pattern_source_id := tc.match_type_pattern(variant) or { continue }
+				if tc.sum_variant_type_for_pattern(value_sum_type.source_type_id(), pattern_source_id) != none {
+					continue
+				}
+				pattern := flat.source_type_name(pattern_source_id)
+				if flat.source_type_syntax(pattern_source_id).named_type() && !tc.type_name_known(pattern_source_id) {
+					tc.record_value_error(.unknown_type, tc.unknown_type_message(pattern, variant_id), variant_id)
+				} else {
+					tc.record_value_error(.condition_mismatch, '`${value_sum_type.name()}` has no variant `${tc.sum_variant_diagnostic_name(pattern)}`', variant_id)
+				}
+				return
+			}
+			continue
+		}
+		t := *unalias_type(unwrap_pointer(raw_t))
+		if t is Unknown {
+			continue
+		}
+		if suggestion_lhs.len > 0 && rhs_src.len > 0 {
+			tc.record_error_at(.condition_mismatch, '`${op}` with type list can only be used with sum types, not `${t.name()}`; use `\$if ${suggestion_lhs} ${op} ${rhs_src}` for compile-time type checks', id, node.pos)
+		} else {
+			tc.record_error_at(.condition_mismatch, '`${op}` with type list can only be used with sum types, not `${t.name()}`', id, node.pos)
+		}
+		return
+	}
+}
+
+fn (mut tc TypeChecker) check_generic_fn_comptime_for_type_tests(node flat.Node) {
+	if !tc.should_diagnose(flat.NodeId(tc.fn_context.node_id)) {
+		return
+	}
+	for i in 0 .. node.children_count {
+		tc.walk_generic_comptime_for_type_tests(tc.a.child(&node, i))
+	}
+}
+
+fn (mut tc TypeChecker) walk_generic_comptime_for_type_tests(id flat.NodeId) {
+	node := *(tc.checked_node(id) or { return })
+	if node.kind == .comptime_for {
+		parts := node.value.split('|')
+		if parts.len == 2 && parts[0].len > 0 && node.children_count > 0 {
+			body_id := tc.a.child(&node, 0)
+			tc.comptime_for_body_depth++
+			tc.push_scope()
+			tc.cur_scope.insert_id(flat.source_type_id(parts[0]), parts[0], *tc.parse_type(comptime_static_metadata_type_id(parts[1])))
+			tc.walk_generic_comptime_for_body_type_tests(body_id, parts[0], parts[1])
+			tc.pop_scope()
+			tc.comptime_for_body_depth--
+		}
+		return
+	}
+	for i in 0 .. node.children_count {
+		tc.walk_generic_comptime_for_type_tests(tc.a.child(&node, i))
+	}
+}
+
+fn (mut tc TypeChecker) walk_generic_comptime_for_body_type_tests(id flat.NodeId, var_name string, loop_kind string) {
+	node := *(tc.checked_node(id) or { return })
+	match node.kind {
+		.comptime_for {
+			tc.walk_generic_comptime_for_type_tests(id)
+			return
+		}
+		.is_expr {
+			if expr_id := tc.first_child_id(&node) {
+				if tc.is_comptime_type_metadata_expr(expr_id) {
+					tc.check_comptime_static_is_expr(id, node, var_name, loop_kind, ComptimeStaticFieldCases{}, ComptimeStaticValueCases{}, false)
+					return
+				}
+			}
+		}
+		.in_expr {
+			if node.children_count >= 2 {
+				value_id := tc.a.child(&node, 0)
+				container := tc.a.node(tc.a.child(&node, 1))
+				if tc.is_comptime_type_metadata_expr(value_id)
+					&& tc.array_literal_has_type_patterns(*container) {
+					tc.check_comptime_static_in_expr(id, node, var_name, loop_kind, ComptimeStaticFieldCases{}, ComptimeStaticValueCases{})
+					return
+				}
+			}
+		}
+		.prefix {
+			if node.op == .not && node.children_count == 1 {
+				child_id := tc.a.child(&node, 0)
+				child := tc.a.node(child_id)
+				if child.kind == .is_expr {
+					if expr_id := tc.first_child_id(child) {
+						if tc.is_comptime_type_metadata_expr(expr_id) {
+							tc.check_comptime_static_is_expr(child_id, *child, var_name, loop_kind, ComptimeStaticFieldCases{}, ComptimeStaticValueCases{}, true)
+							return
+						}
+					}
+				} else if child.kind == .in_expr && child.children_count >= 2 {
+					value_id := tc.a.child(child, 0)
+					container := tc.a.node(tc.a.child(child, 1))
+					if tc.is_comptime_type_metadata_expr(value_id)
+						&& tc.array_literal_has_type_patterns(*container) {
+						tc.check_comptime_static_in_expr(child_id, *child, var_name, loop_kind, ComptimeStaticFieldCases{}, ComptimeStaticValueCases{})
+						return
+					}
+				}
+			}
+		}
+		.infix {
+			if node.op in [.eq, .ne] && node.children_count == 2 {
+				tc.check_comptime_static_type_eq_expr(id, node, var_name, loop_kind)
+			}
+		}
+		else {}
+	}
+	for i in 0 .. node.children_count {
+		tc.walk_generic_comptime_for_body_type_tests(tc.a.child(&node, i), var_name, loop_kind)
+	}
+}
+
+fn (tc &TypeChecker) is_expr_is_negated(id flat.NodeId) bool {
+	parent_id := tc.direct_parent_id(id)
+	if !tc.valid_node_id(parent_id) {
+		return false
+	}
+	parent := tc.a.node(parent_id)
+	return parent.kind == .prefix && parent.op == .not
+}
+
+fn (tc &TypeChecker) comptime_static_metadata_expr_type_deep(id flat.NodeId, var_name string, loop_kind string) ?Type {
+	node := *(tc.checked_node(id) or { return none })
+	if node.kind == .paren && node.children_count > 0 {
+		return tc.comptime_static_metadata_expr_type_deep(tc.a.child(&node, 0), var_name, loop_kind)
+	}
+	if typ := tc.comptime_static_metadata_expr_type(id, var_name, loop_kind) {
+		return typ
+	}
+	if loop_kind == 'methods' && node.kind == .selector && node.children_count > 0 {
+		base := tc.a.child_node(&node, 0)
+		if base.kind == .index && base.children_count > 0 {
+			arr := tc.a.child_node(base, 0)
+			if arr.kind == .selector && arr.value in ['args', 'params'] && arr.children_count > 0 {
+				root := tc.a.child_node(arr, 0)
+				if root.kind == .ident && root.value == var_name {
+					return match node.value {
+						'typ' { *tc.parse_type(flat.source_type_int) }
+						'name' { *tc.parse_type(flat.source_type_string) }
+						else { none }
+					}
+				}
+			}
+		}
+	}
+	if loop_kind == 'methods' && node.kind == .index && node.children_count > 0 {
+		arr := tc.a.child_node(&node, 0)
+		if arr.kind == .selector && arr.value in ['args', 'params'] && arr.children_count > 0 {
+			root := tc.a.child_node(arr, 0)
+			if root.kind == .ident && root.value == var_name {
+				return *tc.parse_type(comptime_source_type_function_param)
+			}
+		}
+	}
+	return none
+}
+
+fn (mut tc TypeChecker) is_comptime_type_metadata_expr(id flat.NodeId) bool {
+	node := *(tc.checked_node(id) or { return false })
+	if node.kind == .paren && node.children_count > 0 {
+		return tc.is_comptime_type_metadata_expr(tc.a.child(&node, 0))
+	}
+	if node.kind == .ident {
+		base_type := unalias_and_unwrap_pointer_type(tc.resolve_type(id))
+		return base_type is Struct && base_type.source_type_id() == comptime_source_type_attribute
+	}
+	if node.kind == .selector && node.children_count > 0
+		&& node.value in ['typ', 'unaliased_typ', 'return_type'] {
+		base_id := tc.a.child(&node, 0)
+		base := tc.a.node(base_id)
+		if base.kind == .index && base.children_count > 0 {
+			arr := tc.a.child_node(base, 0)
+			if arr.kind == .selector && arr.value in ['args', 'params'] && arr.children_count > 0 {
+				root_type := unalias_and_unwrap_pointer_type(tc.resolve_type(tc.a.child(arr, 0)))
+				if root_type is Struct
+					&& root_type.source_type_id() == comptime_source_type_function_data {
+					return node.value == 'typ'
+				}
+			}
+		}
+		base_type := unalias_and_unwrap_pointer_type(tc.resolve_type(base_id))
+		if base_type is Struct {
+			sid := base_type.source_type_id()
+			return sid in [comptime_source_type_field_data, comptime_source_type_function_data,
+				comptime_source_type_function_param, comptime_source_type_variant_data]
+		}
+	}
+	return false
+}
+
+fn (tc &TypeChecker) array_literal_has_type_patterns(container flat.Node) bool {
+	if container.kind != .array_literal || container.children_count == 0 {
+		return false
+	}
+	for elem_id in tc.a.children_of(&container) {
+		if tc.comptime_in_elem_is_type_pattern(elem_id) {
+			return true
+		}
+	}
+	return false
+}
+
+fn (tc &TypeChecker) comptime_in_elem_is_type_pattern(id flat.NodeId) bool {
+	node := *(tc.checked_node(id) or { return false })
+	if node.kind == .ident {
+		name := node.value_text()
+		if tc.ident_resolves_to_value(name) || tc.const_type_for_name(name) != none
+			|| name in tc.global_names {
+			return false
+		}
+		sid := node.source_value_id()
+		return is_builtin_type_name_id(sid) || tc.type_symbol_known(sid)
+			|| tc.pattern_type_known(sid) || tc.type_name_known(sid)
+	}
+	if node.kind == .selector && node.children_count > 0 {
+		base := tc.a.child_node(&node, 0)
+		if base.kind == .ident && !tc.ident_resolves_to_value(base.value_text())
+			&& base.source_value_id() != checker_source_c
+			&& base.source_value_id() !in tc.enum_names {
+			pattern_id := flat.source_type_composition_two(.qualified, base.source_value_id(), node.source_value_id())
+			return tc.type_symbol_known(pattern_id) || tc.pattern_type_known(pattern_id)
+				|| tc.type_name_known(pattern_id)
+		}
+		return false
+	}
+	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
+		return tc.comptime_in_elem_is_type_pattern(tc.a.child(&node, 0))
+	}
+	if node.kind in [.array_init, .map_init] && node.children_count == 0
+		&& (node.typ != 0 || node.source_value_id() != 0) {
+		return !tc.source_text_for_node(id).trim_space().ends_with('}')
+	}
+	return false
 }
 
 fn (mut tc TypeChecker) check_comptime_static_value_metadata_if(node flat.Node, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases) {
@@ -583,6 +1195,7 @@ fn comptime_static_metadata_type_id(loop_kind string) u32 {
 		'attributes' { comptime_source_type_attribute }
 		'values' { comptime_source_type_enum_data }
 		'variants' { comptime_source_type_variant_data }
+		'strings' { flat.source_type_string }
 		else { comptime_source_type_field_data }
 	}
 }
@@ -7633,6 +8246,19 @@ fn (mut tc TypeChecker) check_in_expr(id flat.NodeId, node flat.Node) {
 				tc.register_synth_type(id, builtin_bool_type)
 				return
 			}
+		}
+	}
+	if tc.comptime_for_body_depth > 0 && container.kind == .array_literal
+		&& tc.array_literal_has_type_patterns(*container) {
+		if unwrap_pointer(value_type) is Unknown {
+			if local_name, reflected := tc.lookup_comptime_reflected_local(value_id) {
+				tc.check_reflected_in_type_list(id, node, value_id, container_id, reflected.types, local_name)
+				return
+			}
+		} else if value_type !is Unknown && tc.is_comptime_type_metadata_expr(value_id) {
+			op := tc.in_operator_name(value_id, container_id)
+			tc.record_error_at(.condition_mismatch, '`${op}` with type list can only be used with sum types, not `${value_type.name()}`; use `\$if ${tc.source_text_for_node(value_id)} ${op} ${tc.source_text_for_node(container_id)}` for compile-time type checks', id, node.pos)
+			return
 		}
 	}
 	mut literal_id := container_id

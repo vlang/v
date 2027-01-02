@@ -3632,15 +3632,17 @@ fn (mut tc TypeChecker) check_is_expr(id flat.NodeId, node flat.Node) {
 	// `x is T` in a generic template stays undecided until monomorphization.
 	// Only defer inside an actual generic function: in a non-generic one an
 	// unknown single-letter pattern is a real error and must be validated.
-	if node.source_value_id() != 0 && tc.type_text_has_generic_placeholder(node.source_value_id())
-		&& tc.cur_fn_is_generic_template() {
-		return
-	}
-	// A `$for v in T.variants` loop variable is substituted by the comptime
-	// unroll; `val is v` cannot be validated against the raw name.
-	if node.value_text() in tc.cur_comptime_variant_loop_vars || (flat.source_type_shape(pattern_id).has(.dotted)
-		&& flat.source_type_name(pattern_syntax.unqualified()) in tc.cur_comptime_variant_loop_vars) {
-		return
+	if !(tc.comptime_for_body_depth > 0 && tc.is_comptime_type_metadata_expr(expr_id)) {
+		if node.source_value_id() != 0 && tc.type_text_has_generic_placeholder(node.source_value_id())
+			&& tc.cur_fn_is_generic_template() {
+			return
+		}
+		// A `$for v in T.variants` loop variable is substituted by the comptime
+		// unroll; `val is v` cannot be validated against the raw name.
+		if node.value_text() in tc.cur_comptime_variant_loop_vars || (flat.source_type_shape(pattern_id).has(.dotted)
+			&& flat.source_type_name(pattern_syntax.unqualified()) in tc.cur_comptime_variant_loop_vars) {
+			return
+		}
 	}
 	raw_expr_type := tc.resolve_type(expr_id)
 	if raw_expr_type is OptionType {
@@ -3750,9 +3752,17 @@ fn (mut tc TypeChecker) check_is_expr(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if expr_type is Unknown {
+		if local_name, reflected := tc.lookup_comptime_reflected_local(expr_id) {
+			tc.check_reflected_is_expr_types(id, node, expr_id, reflected.types, local_name, tc.is_expr_is_negated(id))
+		}
 		return
 	}
 	if tc.should_diagnose(id) {
+		if tc.comptime_for_body_depth > 0 && tc.is_comptime_type_metadata_expr(expr_id) {
+			op := if tc.is_expr_is_negated(id) { '!is' } else { 'is' }
+			tc.record_error_at(.condition_mismatch, '`is` can only be used with sum type or interface values, not `${expr_type.name()}`; use `\$if ${tc.source_text_for_node(expr_id)} ${op} ${node.value_text()}` for compile-time type checks', id, node.pos)
+			return
+		}
 		tc.record_error(.condition_mismatch, '`is` can only be used with sum type or interface values, not `${expr_type.name()}`', id)
 	}
 }
