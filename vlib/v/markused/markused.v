@@ -3960,6 +3960,14 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 			}
 		}
 	}
+	// The symbol of a call that resolved to `os.join_path`; 0 when the program
+	// never spells that name, and no resolved call has the symbol 0.
+	join_path_sym := flat.source_type_existing_id('os.join_path') or { u32(0) }
+	// A scan of the whole program asks for the iterator of the same few container
+	// types over and over. The answer depends on the type and on checker state
+	// that this loop does not change: keep it by the type's interned identity.
+	memo_iterators := node_ids.len == 0
+	mut iterator_names := map[u32]string{}
 	node_count := if node_ids.len > 0 { node_ids.len } else { a.nodes.len }
 	for scan_idx in 0 .. node_count {
 		node_idx := if node_ids.len > 0 { node_ids[scan_idx] } else { scan_idx }
@@ -4146,7 +4154,17 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 					if fn_node.kind == .selector && fn_node.value in string_method_runtime_helpers {
 						enqueue('string.${fn_node.value}', mut used, mut queue)
 					}
-					if markused_call_lowers_to_join_path_single(a, fn_node, imports, tc.resolved_call_name(flat.NodeId(node_idx)) or { '' }) {
+					// A resolved call lowers when its callee is `os.join_path`: compare
+					// the symbol, not its text, for the many calls of a program.
+					resolved_sym := u32(tc.resolved_call_sym(flat.NodeId(node_idx)) or {
+						types.SymbolId(0)
+					})
+					lowers_to_join_path_single := if resolved_sym != 0 {
+						resolved_sym == join_path_sym
+					} else {
+						markused_call_lowers_to_join_path_single(a, fn_node, imports, '')
+					}
+					if lowers_to_join_path_single {
 						enqueue('join_path_single', mut used, mut queue)
 						enqueue('os.join_path_single', mut used, mut queue)
 					}
@@ -4287,9 +4305,30 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 					if types.unwrap_pointer(container_type) is types.Map {
 						scan.needs_map_iteration_snapshot = true
 					}
-					if info := tc.iterator_for_in_next_call_info(container_type) {
-						enqueue(info.name, mut used, mut queue)
-						scan.needs_optional_helpers = true
+					mut iterator_type_id := u32(0)
+					mut iterator_known := false
+					if memo_iterators {
+						if type_id := tc.semantic_type_id(container_type) {
+							iterator_type_id = u32(type_id) + 1
+							if name := iterator_names[iterator_type_id] {
+								iterator_known = true
+								if name.len > 0 {
+									enqueue(name, mut used, mut queue)
+									scan.needs_optional_helpers = true
+								}
+							}
+						}
+					}
+					if !iterator_known {
+						if info := tc.iterator_for_in_next_call_info(container_type) {
+							enqueue(info.name, mut used, mut queue)
+							scan.needs_optional_helpers = true
+							if iterator_type_id != 0 && info.name.len > 0 {
+								iterator_names[iterator_type_id] = info.name
+							}
+						} else if iterator_type_id != 0 {
+							iterator_names[iterator_type_id] = ''
+						}
 					}
 				}
 			}
