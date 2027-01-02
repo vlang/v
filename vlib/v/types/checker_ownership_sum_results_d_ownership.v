@@ -45,7 +45,8 @@ fn (mut tc TypeChecker) ownership_note_sum_result(name string, call_id flat.Node
 	}
 	mut st := tc.ownership_state()
 	if st.ownership_fn_return_descs[callee].len == 0
-		&& st.ownership_fn_return_param_descs[callee].len == 0 {
+		&& (st.ownership_fn_return_param_descs[callee].len == 0
+			|| tc.ownership_generic_result_borrows_argument(callee, call_id, flat.empty_node, '')) {
 		return false
 	}
 	mut pointer_sums := map[u32]bool{}
