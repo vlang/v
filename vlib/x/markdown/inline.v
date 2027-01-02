@@ -653,11 +653,11 @@ fn (mut p InlineParser) try_link_or_footnote() ?[]&Node {
 			return [node]
 		}
 	}
-	// Full reference [text][label]. Labels end at the first `]` and may
+	// Full reference [text][label]. Labels end at the first unescaped `]` and may
 	// not contain unescaped `[` (matching the reference definitions).
 	if p.pos < p.src.len && p.src[p.pos] == `[` {
 		ref_start := p.pos + 1
-		ref_close := p.src.index_after_(']', ref_start)
+		ref_close := find_reference_label_close(p.src, ref_start)
 		if ref_close >= 0 {
 			raw_label := p.src[ref_start..ref_close]
 			label := normalize_label(if raw_label.len > 0 { raw_label } else { link_text })
@@ -735,7 +735,7 @@ fn (mut p InlineParser) try_image_after_bang() ?[]&Node {
 	}
 	if p.pos < p.src.len && p.src[p.pos] == `[` {
 		ref_start := p.pos + 1
-		ref_close := p.src.index_after_(']', ref_start)
+		ref_close := find_reference_label_close(p.src, ref_start)
 		if ref_close >= 0 {
 			raw_label := p.src[ref_start..ref_close]
 			label := normalize_label(if raw_label.len > 0 { raw_label } else { alt_text })
@@ -787,6 +787,25 @@ fn contains_link(nodes []&Node) bool {
 		}
 	}
 	return false
+}
+
+// find_reference_label_close finds an unescaped closing bracket in a reference label.
+fn find_reference_label_close(s string, start int) int {
+	mut i := start
+	for i < s.len {
+		if s[i] == `\\` && i + 1 < s.len {
+			i += 2
+			continue
+		}
+		if s[i] == `[` {
+			return -1
+		}
+		if s[i] == `]` {
+			return i
+		}
+		i++
+	}
+	return -1
 }
 
 // find_bracket_close finds the ] matching the [ at start, handling nesting and escapes.

@@ -175,6 +175,28 @@ fn test_full_reference_does_not_fallback_to_shortcut_when_label_is_undefined() {
 	assert html == '<p>[text][missing]</p>\n'
 }
 
+fn test_full_link_reference_with_escaped_bracket() {
+	src := '[text][a\\]b]\n\n[a\\]b]: /url'
+	assert to_html(src) == '<p><a href="/url">text</a></p>\n'
+}
+
+fn test_full_image_reference_with_escaped_bracket() {
+	src := '![alt][a\\]b]\n\n[a\\]b]: /url'
+	assert to_html(src) == '<p><img src="/url" alt="alt"></p>\n'
+}
+
+fn test_reference_label_bracket_escape_parity() {
+	for label in [r'a\[b', r'a\\'] {
+		src := '[text][${label}]\n\n[${label}]: /url'
+		assert to_html(src) == '<p><a href="/url">text</a></p>\n'
+	}
+}
+
+fn test_full_reference_rejects_unescaped_open_bracket() {
+	src := '[text][a[b]]\n\n[a[b]]: /url'
+	assert to_html(src) == '<p>[text][a[b]]</p>\n<p>[a[b]]: /url</p>\n'
+}
+
 fn test_shortcut_reference_still_resolves_normally() {
 	src := '[text]: https://example.com/text\n\n[text]'
 	html := to_html(src)
