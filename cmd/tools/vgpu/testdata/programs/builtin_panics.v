@@ -1,9 +1,15 @@
-struct S { mut: n int }
+struct S {
+mut:
+	n int
+}
+
 fn f(n int) int { return n }
+
 fn g(c bool) int {
 	if c { return 4 }
 	panic('g')
 }
+
 fn case0() {
 	mut a := 3
 	mut s := S{}
@@ -43,7 +49,10 @@ fn case4() {
 	mut a := 3
 	mut s := S{}
 	mut xs := [1, 2]
-	b := match a { 3 { 5 } else { panic('q') } }
+	b := match a {
+		3 { 5 }
+		else { panic('q') }
+	}
 	c := f(b)
 	println(c)
 }

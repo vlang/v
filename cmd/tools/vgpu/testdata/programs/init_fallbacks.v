@@ -2020,9 +2020,11 @@ fn form_148() {
 }
 
 fn form_149() {
-	x := omap(7) or { {
-		'q': 3
-	} }
+	x := omap(7) or {
+		{
+			'q': 3
+		}
+	}
 	println(x.len)
 }
 

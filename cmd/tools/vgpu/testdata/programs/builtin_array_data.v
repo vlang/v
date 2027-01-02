@@ -1,5 +1,6 @@
 fn C.memset(p voidptr, c i32, n uint) voidptr
 fn C.memcpy(p voidptr, q voidptr, n uint) voidptr
+
 struct Box_ {
 mut:
 	a []u8
@@ -119,7 +120,8 @@ fn case15() {
 	b := [u8(2), 3]
 	unsafe { a.push_many(b.data, b.len) }
 	unsafe { a.push_many(&b[1], 1) }
-	unsafe { a.push_many('xy'.str, 2) }
+	xy := 'xy'
+	unsafe { a.push_many(xy.str, 2) }
 	for z in a { println(z) }
 }
 
@@ -148,7 +150,8 @@ fn case18() {
 }
 
 fn case19() {
-	p := 'hello'.str
+	hello := 'hello'
+	p := hello.str
 	b := unsafe { p.vbytes(3) }
 	for z in b { println(z) }
 	show_(unsafe { voidptr(p).vbytes(0) })
@@ -161,7 +164,8 @@ fn case20() {
 
 fn case21() {
 	mut x := Box_{}
-	unsafe { x.a.push_many('abc'.str, 3) }
+	abc := 'abc'
+	unsafe { x.a.push_many(abc.str, 3) }
 	for z in x.a { println(z) }
 	y := x.a
 	unsafe { x.a.push_many(y.data, y.len) }

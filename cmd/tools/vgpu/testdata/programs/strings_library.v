@@ -20,8 +20,8 @@ fn checked(s string) !(string, int) {
 }
 
 fn main() {
-	for s in ['', 'a', 'hello brave new world', ' b\tc\n d ', 'naïve 猫', '-12', '+', '0x1f', 'a_1', '9z',
-		'Title Case', 'UPPER', 'lower'] {
+	for s in ['', 'a', 'hello brave new world', ' b\tc\n d ', 'naïve 猫', '-12', '+', '0x1f',
+		'a_1', '9z', 'Title Case', 'UPPER', 'lower'] {
 		println('[' + s + ']')
 		println(s.index_u8(`e`))
 		println(s.last_index_u8(`e`))

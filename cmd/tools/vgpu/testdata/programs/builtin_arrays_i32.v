@@ -183,7 +183,10 @@ fn case22() {
 }
 
 fn case23() {
-	m := { 'a': i32(3), 'b': 4 }
+	m := {
+		'a': i32(3)
+		'b': 4
+	}
 	k := m.values()
 	println(k.len)
 	println(k[0] + k[1])

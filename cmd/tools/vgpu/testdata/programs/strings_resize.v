@@ -1,10 +1,17 @@
-struct B { mut: a []int names []string }
+struct B {
+mut:
+	a     []int
+	names []string
+}
+
 fn edit(mut b B) {
 	b.a.trim(3)
 	b.names.drop(1)
 	b.a.delete_many(0, 2)
 }
+
 type Id = int
+
 fn main() {
 	println(u8(5).hex() + ' ' + i8(-3).hex() + ' ' + u16(500).hex() + ' ' + i16(-2).hex() + ' ' + u32(70000).hex())
 	n := 255

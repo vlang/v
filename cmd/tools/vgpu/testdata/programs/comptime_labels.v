@@ -81,8 +81,9 @@ fn test_jump() {
 	start:
 	i++
 	if i < 5 {
-		unsafe { goto start
-		 }
+		unsafe {
+			goto start
+		}
 	}
 	println(i)
 }
