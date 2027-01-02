@@ -311,6 +311,32 @@ fn test_joint_lock_preference_and_frozen_preserve_deleted_tag_revision() {
 	]) == old
 }
 
+// The checkout that discovers a repository is the one that moves to the locked revision.
+fn test_joint_locked_revisions_need_one_clone_per_repository() {
+	repo := joint_repo('locked_clones', 'shared')!
+	old := joint_tag(repo, 'shared', 'v1.0.0', [])!
+	other := joint_repo('locked_clones', 'other')!
+	other_old := joint_tag(other, 'other', 'v1.0.0', [repo + '@^1'])!
+	project := joint_project('locked_clones', [repo, other + '@^1'])!
+	joint_cli(['install'])
+	before := os.read_file(lockfile_path(project))!
+	joint_tag(repo, 'shared', 'v1.9.0', [])!
+	joint_tag(other, 'other', 'v1.9.0', [])!
+	test_utils.set_test_env(os.join_path(joint_root, 'locked_clones', 'fresh'))
+	trace := os.join_path(joint_root, 'locked_clones', 'trace.txt')
+	os.setenv('GIT_TRACE', trace, true)
+	defer {
+		os.unsetenv('GIT_TRACE')
+	}
+	joint_cli(['install', '--locked'])
+	clones := os.read_lines(trace)!.filter(it.contains('built-in: git clone '))
+	assert clones.len == 2, clones.str()
+	store := os.join_path(joint_root, 'locked_clones', 'fresh')
+	assert head_revision(os.join_path(store, 'shared')) == old
+	assert head_revision(os.join_path(store, 'other')) == other_old
+	assert os.read_file(lockfile_path(project))! == before
+}
+
 fn test_joint_update_stays_in_range_and_precise_validates_constraints() {
 	repo := joint_repo('update', 'shared')!
 	old := joint_tag(repo, 'shared', 'v1.0.0', [])!

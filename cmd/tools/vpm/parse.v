@@ -255,7 +255,10 @@ fn (mut p Parser) parse_module(m string, mut selector VpmInstallServerSelector, 
 	}
 	mod.install_path_fmted = fmt_mod_path(mod.install_path)
 	mod.requested = m
-	mod.get_installed()
+	if !p.shallow {
+		// The resolver reads the installed state of the candidates that it selects instead.
+		mod.get_installed()
+	}
 	p.modules[key] = mod
 	if !p.shallow && mod.manifest.dependencies.len > 0 {
 		verbose_println('Found ${mod.manifest.dependencies.len} dependencies for `${mod.name}`: ${mod.manifest.dependencies}.')
