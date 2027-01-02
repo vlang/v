@@ -23564,15 +23564,41 @@ fn (mut tc TypeChecker) ownership_consume_stored_expr(expr_id flat.NodeId, targe
 	}
 }
 
-// ownership_node_is_in_defer reports a node in the body of a `defer`. Each exit of the
-// function runs the body, but a node of the body has one action for all of the exits.
-fn (tc &TypeChecker) ownership_node_is_in_defer(id flat.NodeId) bool {
-	mut parent := tc.direct_parent_id(id)
-	for tc.valid_node_id(parent) {
-		kind := tc.a.node(parent).kind
-		if kind == .defer_stmt { return true }
-		if kind in [.fn_decl, .fn_literal, .lambda_expr] { return false }
-		parent = tc.direct_parent_id(parent)
+// ownership_defer_reads_outer_local reports whether `id`, in the body of a `defer`, reads a local
+// `name` that is declared outside that body. Each exit of the function runs the body, but a node
+// of the body has one action for all of the exits. A local of the body is new in each run.
+fn (tc &TypeChecker) ownership_defer_reads_outer_local(id flat.NodeId, name string) bool {
+	mut child_id := id
+	for {
+		parent_id := tc.direct_parent_id(child_id)
+		if !tc.valid_node_id(parent_id) {
+			return false
+		}
+		parent := tc.a.node(parent_id)
+		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr]
+			|| tc.ownership_earlier_sibling_declares_local(parent, child_id, name) {
+			return false
+		}
+		if parent.kind == .defer_stmt {
+			return true
+		}
+		child_id = parent_id
+	}
+	return false
+}
+
+// ownership_earlier_sibling_declares_local reports whether a child of `parent` before `child_id`
+// declares the local `name`, as a statement, an `if` guard or a `for ... in` variable.
+fn (tc &TypeChecker) ownership_earlier_sibling_declares_local(parent &flat.Node, child_id flat.NodeId, name string) bool {
+	for i in 0 .. parent.children_count {
+		sibling_id := tc.a.child(parent, i)
+		if sibling_id == child_id {
+			return false
+		}
+		if (parent.kind == .for_in_stmt && i < 2 && tc.ownership_expr_names_local(sibling_id, name))
+			|| tc.ownership_node_declares_local(tc.a.node(sibling_id), name) {
+			return true
+		}
 	}
 	return false
 }
@@ -23606,7 +23632,7 @@ fn (mut tc TypeChecker) ownership_clone_autofree_inner_move(id flat.NodeId, name
 	} else {
 		tc.ownership_decl_frame_index(name)
 	}
-	mut owned_outside := tc.ownership_node_is_in_defer(clean_id)
+	mut owned_outside := tc.ownership_defer_reads_outer_local(clean_id, name)
 	for group in st.branch_groups {
 		if group.base.cur_fn != st.cur_fn {
 			continue

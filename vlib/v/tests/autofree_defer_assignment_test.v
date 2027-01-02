@@ -1,6 +1,7 @@
 import os
 
-// A local that a defer block assigns to a field is freed or moved at every return of the function.
+// A local that a defer block assigns to a field is freed or moved at every return of the function,
+// whether it is declared outside or inside the block.
 const autofree_defer_assignment_source = "struct Conn {
 mut:
 	name string
@@ -42,6 +43,44 @@ fn keep(mut conn Conn, count int) int {
 	return text.len
 }
 
+fn declare(mut conn Conn, count int) int {
+	defer {
+		text := double('d')
+		conn.name = text
+	}
+	if count > 1 {
+		return count * 2
+	}
+	return count
+}
+
+fn declare_nested(mut conn Conn, count int) int {
+	defer {
+		if count > 0 {
+			text := double('i')
+			conn.name = text
+		}
+		for _ in 0 .. count {
+			part := double('l')
+			conn.last = part
+		}
+		if guard := maybe(count) {
+			conn.name = guard
+		}
+	}
+	if count > 1 {
+		return count * 2
+	}
+	return count
+}
+
+fn maybe(count int) ?string {
+	if count > 1 {
+		return double('g')
+	}
+	return none
+}
+
 fn use_run(mut conn Conn) {
 	assert run(mut conn, true, false) or { -1 } == -1
 	assert conn.name == 'nn'
@@ -59,6 +98,24 @@ fn use_keep() {
 	assert conn.last == 'kk'
 }
 
+fn use_declare() {
+	mut conn := Conn{}
+	assert declare(mut conn, 1) == 1
+	assert conn.name == 'dd'
+	assert declare(mut conn, 2) == 4
+	assert conn.name == 'dd'
+}
+
+fn use_declare_nested() {
+	mut conn := Conn{}
+	assert declare_nested(mut conn, 1) == 1
+	assert conn.name == 'ii'
+	assert conn.last == 'll'
+	assert declare_nested(mut conn, 2) == 4
+	assert conn.name == 'gg'
+	assert conn.last == 'll'
+}
+
 fn main() {
 	mut conn := Conn{ name: double('n') }
 	eprintln('BEGIN run')
@@ -67,6 +124,12 @@ fn main() {
 	eprintln('BEGIN keep')
 	use_keep()
 	eprintln('END keep')
+	eprintln('BEGIN declare')
+	use_declare()
+	eprintln('END declare')
+	eprintln('BEGIN declare_nested')
+	use_declare_nested()
+	eprintln('END declare_nested')
 	println('ok')
 }
 "
@@ -90,7 +153,7 @@ fn test_autofree_defer_assignment() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['run', 'keep'] {
+		for name in ['run', 'keep', 'declare', 'declare_nested'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
