@@ -255,3 +255,14 @@ fn test_inlining_recognizes_grouped_and_stacked_attributes() {
 	assert res.exit_code == 0, res.output
 	assert_vet_diagnostics(res.output, ['${path}:6: notice: plain fn might be inlined (possibly called at least 10 times)'])
 }
+
+fn test_a_list_of_one_type_is_an_is_check() {
+	path := os.join_path(os.temp_dir(), 'vvet_one_type_${os.getpid()}.v')
+	defer { os.rm(path) or {} }
+	os.write_file(path, 'struct Leaf {}\n\nstruct Pair {}\n\ntype Tree = Leaf | Pair\n\nenum Kind {\n\tleaf\n}\n\nfn f(t Tree, r &Tree, k Kind) {\n\tprintln(t in [Leaf])\n\tprintln(*r !in [Leaf])\n\tprintln(k in [Kind.leaf])\n}\n')!
+	res := os.exec([vet_exe, 'vet', '-nocolor', path])
+	assert res.exit_code == 1, res.output
+	assert res.output.contains('${path}:12: notice: Use `t is Leaf` instead of `t in [Leaf]`'), res.output
+	assert res.output.contains('${path}:13: notice: Use `*r !is Leaf` instead of `*r !in [Leaf]`'), res.output
+	assert res.output.contains('${path}:14: error: Use `k == Kind.leaf` instead of `k in [Kind.leaf]`'), res.output
+}

@@ -64,7 +64,7 @@ pub fn default_machine(architecture string) string {
 	if arch in ['arm', 'arm64', 'aarch64'] {
 		return 'virt'
 	}
-	if arch in ['riscv64'] {
+	if arch == 'riscv64' {
 		return 'virt'
 	}
 	return 'q35'
