@@ -253,10 +253,6 @@ fn test_rsplit_nth() {
 	assert e.rsplit_nth(',', 3).len == 3
 }
 
-// An empty delimiter must split on runes, not bytes, so a multi-byte
-// character is never torn across two parts. Every existing test of an empty
-// delimiter used ASCII, where one byte and one rune are the same thing.
-// See https://github.com/vlang/v/issues/29834 .
 // Growing a copy of the result must not release the buffer that the result uses.
 fn test_split_result_survives_the_growth_of_its_copy() {
 	parts := 'a,b'.split(',')
@@ -267,6 +263,10 @@ fn test_split_result_survives_the_growth_of_its_copy() {
 	assert copy == ['a', 'b', 'c']
 }
 
+// An empty delimiter must split on runes, not bytes, so a multi-byte
+// character is never torn across two parts. Every existing test of an empty
+// delimiter used ASCII, where one byte and one rune are the same thing.
+// See https://github.com/vlang/v/issues/29834 .
 fn test_split_empty_delimiter_is_rune_wise() {
 	assert 'αβγδ'.split('') == ['α', 'β', 'γ', 'δ']
 	assert '日本語'.split('') == ['日', '本', '語']
