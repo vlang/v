@@ -98,6 +98,33 @@ fn test_js_backend_compiles_and_runs_a_program_under_node() {
 	assert run.output.trim_space() == 'hello'
 }
 
+fn test_js_backend_runs_top_level_statements() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('top_level')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	run := js_run_program(root, 'top_level.v', 'fn twice(n int) int {
+	return n * 2
+}
+
+mut total := 0
+for i in 0 .. 3 {
+	total += twice(i)
+}
+\$if linux || macos || windows || !linux {
+	shared_scope := "branch"
+}
+if total == 6 {
+	println("six")
+}
+println(total)
+println(shared_scope)
+', [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.replace('\r\n', '\n') == 'six\n6\nbranch\n', run.output
+}
+
 fn test_js_backend_rejects_a_program_without_a_main_function() {
 	root := js_new_fixture_root('nomains')!
 	defer {
@@ -276,6 +303,26 @@ fn test_js_backend_wraps_custom_integer_widths_before_printing() {
 	assert run.output.replace('\r\n', '\n').trim_space() == '0\n-64', run.output
 }
 
+fn test_js_backend_index_compound_assignment_evaluates_operands_once() ! {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('index_compound')!
+	defer { os.rmdir_all(root) or {} }
+	source := "fn idx() int { println('index') return 0 }\nfn rhs() int { println('value') return 5 }\nfn main() {\n mut a := [10]\n a[idx()] += rhs()\n println(a[0])\n}\n"
+	run := js_run_program(root, 'compound.v', source, [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['index', 'value', '15']
+}
+
+fn test_js_backend_index_integer_division_truncates_once() ! {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('index_div')!
+	defer { os.rmdir_all(root) or {} }
+	source := "fn idx() int { println('index') return 0 }\nfn rhs() int { println('value') return -2 }\nfn main() {\n mut a := [7]\n a[idx()] /= rhs()\n println(a[0])\n}\n"
+	run := js_run_program(root, 'divide.v', source, [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['index', 'value', '-3']
+}
+
 fn test_js_backend_preserves_packed_integer_arrays() {
 	os.find_abs_path_of_executable('node') or { return }
 	root := js_new_fixture_root('packed')!
@@ -288,10 +335,13 @@ fn test_js_backend_preserves_packed_integer_arrays() {
 	println(a[1])
 	println(a.len)
 	println(sizeof(a))
+	a[1]++
+	assert int(a[1]) == 88
+	println(a[1])
 }'
 	run := js_run_program(root, 'packed.v', source, [])!
 	assert run.exit_code == 0, run.output
-	assert run.output.replace('\r\n', '\n').trim_space() == '87\n3\n3', run.output
+	assert run.output.replace('\r\n', '\n').trim_space() == '87\n3\n3\n88', run.output
 }
 
 fn test_js_backend_allows_inert_startup_declarations() {
@@ -683,4 +733,65 @@ fn test_import() {
 ", [])!
 	assert run.exit_code == 0, run.output
 	assert run.output.split_into_lines() == ['test_import was called', 'test_value was called'], run.output
+}
+
+fn test_js_backend_fills_lowered_array_literals() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('lowered_array_literal')!
+	defer { os.rmdir_all(root) or {} }
+	run := js_run_program(root, 'main.v', "fn first(a []u32) int {
+	println(a.len)
+	return int(a[0])
+}
+
+fn append(mut a []string, s string) {
+	a << s
+}
+
+fn main() {
+	println(first([u32(42)]))
+	println(first([u32(7), 8]))
+	nested := [[1, 2], [3]]
+	println(nested.len)
+	println(nested[0].len)
+	println(nested[1][0])
+	mut names := []string{}
+	names << 'a'
+	append(mut names, 'b')
+	println(names.len)
+	println(names[1])
+}
+", [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.split_into_lines() == ['1', '42', '2', '7', '2', '2', '3', '2', 'b'], run.output
+}
+
+fn test_js_backend_evaluates_capacity_of_empty_array() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('empty_array_capacity')!
+	defer { os.rmdir_all(root) or {} }
+	run := js_run_program(root, 'main.v', "fn number(label string, n int) int {
+	println(label)
+	return n
+}
+
+fn size(a []int) int {
+	return a.len
+}
+
+fn main() {
+	mut ints := []int{cap: number('cap int', 3)}
+	println(ints.len)
+	ints << 5
+	println(ints[0])
+	names := []string{len: 0, cap: number('cap string', 1) + number('cap sum', 1)}
+	println(names.len)
+	println(size([]int{cap: number('cap argument', 1)}))
+	unfilled := []int{len: 0, cap: number('cap init', 1), init: number('init', 1)}
+	println(unfilled.len)
+}
+", [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.split_into_lines() == ['cap int', '0', '5', 'cap string', 'cap sum', '0',
+		'cap argument', '0', 'cap init', '0'], run.output
 }

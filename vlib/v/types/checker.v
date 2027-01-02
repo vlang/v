@@ -1577,6 +1577,7 @@ pub mut:
 	explicit_warns_are_errors     bool
 	notes_are_errors              bool
 	is_prod                       bool
+	arm64_live                    bool
 	cross_target_prefs            &pref.Preferences = unsafe { nil }
 	// orm_schema is the database snapshot behind `-orm-schema`, when it is given.
 	orm_schema                ?orm_schema.Schema
@@ -1691,14 +1692,16 @@ pub mut:
 	// the file's top-level declaration tree. The direct-parent pass records their
 	// sorted node ids so collect_top_level_idx_fast can merge them without
 	// rescanning every gap between parser-recorded declarations.
-	synthetic_top_level_type_ids  []i32
-	expected_expr_id              int  = -1
-	expected_expr_type            Type = builtin_void_type
-	cur_fn_ret_type               Type = builtin_void_type
-	channel_send_or_expr_id       int  = -1
-	smartcasts                    map[string]Type
-	enum_match_narrowings         map[string]EnumMatchNarrowing
-	ownership                     &OwnershipState = unsafe { nil }
+	synthetic_top_level_type_ids []i32
+	expected_expr_id             int  = -1
+	expected_expr_type           Type = builtin_void_type
+	cur_fn_ret_type              Type = builtin_void_type
+	channel_send_or_expr_id      int  = -1
+	smartcasts                   map[string]Type
+	enum_match_narrowings        map[string]EnumMatchNarrowing
+	ownership                    &OwnershipState = unsafe { nil }
+	// ownership_suppressed_checks is not in the ownership state: transform workers share that.
+	ownership_suppressed_checks   int
 	ownership_return_item_by_name map[string]int
 	ownership_return_edges        []u64
 	ownership_return_current_item int = -1
@@ -1752,7 +1755,7 @@ pub mut:
 	// uses resolve V-strict, see check_custom_attribute_uses.
 	attribute_schemas map[string][]AttributeSchema
 	// max_generic_instances is the `-max-generic-instances` cap passed to transform.
-	max_generic_instances u64 = 4096
+	max_generic_instances u64 = 16384
 mut:
 	checked_library_body_count int
 	// Used only by the sequential allocator argument materialization pass.
@@ -2108,6 +2111,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		explicit_warns_are_errors:             tc.explicit_warns_are_errors
 		notes_are_errors:                      tc.notes_are_errors
 		is_prod:                               tc.is_prod
+		arm64_live:                            tc.arm64_live
 		suppress_dump_output:                  tc.suppress_dump_output
 		diagnostic_files:                      tc.diagnostic_files
 		shadow_diagnostic_root:                tc.shadow_diagnostic_root
@@ -2171,6 +2175,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		expected_expr_type:                    builtin_void_type
 		smartcasts:                            tc.smartcasts
 		ownership:                             tc.ownership
+		ownership_suppressed_checks:           tc.ownership_suppressed_checks
 		callback_param_flows:                  tc.callback_param_flows
 		selfhost:                              tc.selfhost
 		fn_context:                            new_function_check_context()
@@ -2288,6 +2293,13 @@ const overlay_range_enabled = os.getenv('V3_NO_OVERLAY_RANGE') == ''
 pub fn (tc &TypeChecker) fork_for_parallel_transform(ast &flat.FlatAst) &TypeChecker {
 	mut forked := tc.fork_program_view(ast, map[int][]SymbolId{})
 	forked.fork_expr_type_base = tc.expr_type_values.len
+	// Lowering can check a `map` body again, which adds smartcasts. In the parent's
+	// map they would be shared with the other workers, and their storage would be
+	// left dangling when the arena of this fork is released.
+	forked.smartcasts = map[string]Type{}
+	// Type queries in a worker open and close scopes in the ownership state, so each worker
+	// needs its own.
+	forked.inherit_ownership_codegen_metadata_from(tc)
 	// Most transform workers only read signatures. Share the immutable base and
 	// clone it lazily if a worker actually synthesizes a declaration; eagerly
 	// cloning all maps for every scoped batch dominates self-host memory.
@@ -2837,7 +2849,7 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 			chunk.metadata_node_ids << parent_idx
 		}
 		if node.kind in [.postfix, .for_in_stmt, .comptime_for, .break_stmt, .continue_stmt,
-			.goto_stmt, .label_stmt] {
+			.goto_stmt, .label_stmt, .map_init] {
 			chunk.preflight_node_ids << parent_idx
 			if node.kind == .label_stmt {
 				chunk.label_count++
@@ -3656,7 +3668,8 @@ pub fn (mut tc TypeChecker) begin_sparse_transform_node_caches(base_nodes int) {
 }
 
 // promote_scoped_transform_interners moves additions made by a scoped
-// transform into the current compilation arena before that scope is freed.
+// transform into the current compilation arena before that scope is freed, and
+// drops the function-checking state that the transform left in it.
 pub fn (mut tc TypeChecker) promote_scoped_transform_interners(type_start int, scope voidptr) {
 	if !isnil(tc.type_cache) {
 		tc.type_cache.parsed_scalars = unsafe { nil }
@@ -3666,6 +3679,18 @@ pub fn (mut tc TypeChecker) promote_scoped_transform_interners(type_start int, s
 		mut interner := tc.type_interner
 		interner.promote_from(type_start, scope)
 	}
+	tc.drop_scoped_function_check_state()
+}
+
+// drop_scoped_function_check_state forgets the function-local state of checks that
+// lowering ran again, such as those of a `map` body. The scopes they pooled, and the
+// storage they grew in the maps and the older scopes, belong to an arena that is
+// about to be released.
+fn (mut tc TypeChecker) drop_scoped_function_check_state() {
+	tc.scope_pool = []&Scope{}
+	tc.scope_pool_index = 0
+	tc.smartcasts = map[string]Type{}
+	tc.fn_context = new_function_check_context()
 }
 
 fn reserve_symbol_cache(mut values []SymbolId, n int) {
@@ -4943,6 +4968,7 @@ fn (mut tc TypeChecker) collect_after_index(a &flat.FlatAst) {
 	if !tc.collect_resolution_tail_beside_interface_memo(a) {
 		tc.collect_resolution_tail(a)
 	}
+	tc.register_own_names_as_imports()
 	tc.timing_profile('  [ttime]     ck c resolve   ${f64(ck_c_sw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	if !isnil(tc.visible_mutation_cache) {
 		mut visible_mutation_cache := tc.visible_mutation_cache
@@ -7057,6 +7083,61 @@ pub fn (tc &TypeChecker) bare_const_key_is_visible_in_module(key string, module_
 	}
 	owner := tc.const_modules[key] or { return true }
 	return owner == 'builtin'
+}
+
+// const_key_in_module returns the key of the constant that the bare `name` names in the
+// code of `module_name`: one of that module or of builtin, never one of another module.
+pub fn (tc &TypeChecker) const_key_in_module(name string, module_name string) ?string {
+	if module_name != 'builtin' && !is_main_module_name(module_name) {
+		key := '${module_name}.${name}'
+		if key in tc.const_types { return key }
+	}
+	if key := tc.shadowed_builtin_const_key_in_module(name, module_name) { return key }
+	if name in tc.const_types && tc.bare_const_key_is_visible_in_module(name, module_name) {
+		return name
+	}
+	return none
+}
+
+// const_key_for_ident returns the key of the constant that an identifier names. The module
+// that the identifier was written in decides: a field default, a constant initializer or a
+// generic body can be lowered while another module is current.
+pub fn (tc &TypeChecker) const_key_for_ident(node &flat.Node) ?string {
+	name := node.value
+	if name.contains('.') {
+		if name in tc.const_types { return name }
+		return none
+	}
+	if tc.const_suffix_key_count == tc.const_types.len && name !in tc.const_suffixes
+		&& name !in tc.const_types {
+		return none
+	}
+	mut file := tc.cur_file
+	mut module_name := tc.cur_module
+	if source_file := tc.source_file_at(node.pos) {
+		file = source_file
+		module_name = tc.module_of_file(file)
+	}
+	if key := tc.const_key_in_module(name, module_name) { return key }
+	return tc.vsh_os_const_key_in_file(name, file)
+}
+
+// module_of_file returns the module that the source file `file` declares.
+pub fn (tc &TypeChecker) module_of_file(file string) string {
+	return tc.file_modules[file] or { 'main' }
+}
+
+// source_file_at returns the name of the file with the code at `pos`, or none for a
+// synthesized position. The code of a template belongs to the file that expands it.
+pub fn (tc &TypeChecker) source_file_at(pos token.Pos) ?string {
+	if !pos.is_valid() { return none }
+	mut file_id := int(pos.id)
+	for _ in 0 .. 8 {
+		call_site := tc.a.template_call_sites[file_id] or { break }
+		file_id = int(call_site.id)
+	}
+	file := tc.a.source_files[file_id] or { return none }
+	return file.name
 }
 
 // main_const_key returns the bare key of a const of `main` that a later stage names `main.name`.
@@ -9326,7 +9407,12 @@ fn (tc &TypeChecker) vsh_os_fn_key(name string) ?string {
 // vsh_os_const_key resolves an unqualified constant name inside a `.vsh` script
 // to its `os` declaration, under the same last-resort rule as `os` functions.
 fn (tc &TypeChecker) vsh_os_const_key(name string) ?string {
-	if !tc.vsh_script_file() || name == '' || name.contains('.') {
+	return tc.vsh_os_const_key_in_file(name, tc.cur_file)
+}
+
+// vsh_os_const_key_in_file is vsh_os_const_key for a name written in `file`.
+pub fn (tc &TypeChecker) vsh_os_const_key_in_file(name string, file string) ?string {
+	if !tc.is_vsh_script_file(file) || name == '' || name.contains('.') {
 		return none
 	}
 	key := 'os.${name}'
@@ -9341,8 +9427,12 @@ fn (tc &TypeChecker) vsh_os_const_key(name string) ?string {
 // AST-wide flag so non-script compilations never pay for it.
 @[inline]
 fn (tc &TypeChecker) vsh_script_file() bool {
-	return tc.a.has_vsh_source
-		&& (tc.cur_file.ends_with('.vsh') || tc.cur_file == tc.a.raw_vsh_file)
+	return tc.is_vsh_script_file(tc.cur_file)
+}
+
+@[inline]
+fn (tc &TypeChecker) is_vsh_script_file(file string) bool {
+	return tc.a.has_vsh_source && (file.ends_with('.vsh') || file == tc.a.raw_vsh_file)
 }
 
 // selective_import_candidates returns the spelling IDs of the declarations that
@@ -9540,6 +9630,15 @@ fn (tc &TypeChecker) resolve_imported_type_text(typ_id u32) u32 {
 				return typ_id
 			}
 			return expanded_id
+		}
+	} else {
+		// A local variable can have the name of the own module, but it has no types.
+		info := unsafe { tc.current_file_import_info() }
+		if !isnil(info) && info.own_module_alias == alias {
+			own_id := flat.source_type_composition_two(.qualified, flat.source_type_id(info.own_module), syntax.first_dot_suffix())
+			if tc.qualify_candidate_type_exists(own_id) {
+				return own_id
+			}
 		}
 	}
 	return typ_id
@@ -15980,6 +16079,35 @@ fn (tc &TypeChecker) declaration_attribute_value(node_id flat.NodeId, name strin
 	return none
 }
 
+fn (mut tc TypeChecker) check_overflow_attribute(node_id flat.NodeId, node flat.Node) {
+	mut seen := false
+	mut first_mode := ''
+	for raw in tc.declaration_attributes[int(node_id)] {
+		if !attribute_name_is(raw, 'overflow') {
+			continue
+		}
+		if !raw.contains(':') {
+			tc.record_error_at(.assignment_mismatch, "@[overflow] requires a policy value: 'wrap' or 'trap'",
+				node_id, node.pos)
+			return
+		}
+		val_raw := raw.all_after(':').trim_space()
+		mode := attribute_string_unquote(val_raw)
+		if mode !in ['wrap', 'trap'] {
+			tc.record_error_at(.assignment_mismatch, "invalid @[overflow] policy `${mode}`: expected 'wrap' or 'trap'",
+				node_id, node.pos)
+			return
+		}
+		if seen && mode != first_mode {
+			tc.record_error_at(.assignment_mismatch, 'conflicting @[overflow] policies `${first_mode}` and `${mode}` on the same function',
+				node_id, node.pos)
+			return
+		}
+		seen = true
+		first_mode = mode
+	}
+}
+
 fn (tc &TypeChecker) has_synthetic_c_entry_main() bool {
 	return tc.has_c_test_harness_main() || (!tc.has_main_module_fn_main() && tc.has_c_top_level_main())
 }
@@ -19254,6 +19382,7 @@ const builtin_attribute_names = [
 	'only',
 	'optional',
 	'options',
+	'overflow',
 	'packed',
 	'params',
 	'patch',
@@ -23177,7 +23306,7 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 	} else {
 		tc.cur_scope.lookup_id(flat.source_type_id(node.typ_text())) != none
 	}
-	source_is_fn := node.typ_text() in tc.fn_ret_types || tc.qualify_fn_name(node.typ_text()) in tc.fn_ret_types
+	source_is_fn := tc.comptime_for_source_is_fn(node.typ_text())
 	if parts[1] == 'params' && source_is_type && !source_is_fn {
 		tc.record_error_at(.unknown_type, 'iterating over `.params` is supported only for functions, and `${node.typ_text()}` is not a function', _id, tc.comptime_for_source_pos(node))
 		return
@@ -23534,6 +23663,22 @@ fn (tc &TypeChecker) source_part_pos(pos token.Pos, prefix string, part string) 
 	relative := text.index(needle) or { return pos }
 	offset := start + relative + prefix.len
 	return token.new_span(pos.id, offset, offset + part.len)
+}
+
+// comptime_for_source_is_fn reports whether a `$for` source names a function,
+// including a static type method (`Point.at` is registered as `Point@static@at`).
+fn (tc &TypeChecker) comptime_for_source_is_fn(source string) bool {
+	if source in tc.fn_ret_types || tc.qualify_fn_name(source) in tc.fn_ret_types {
+		return true
+	}
+	dot := source.last_index('.') or { return false }
+	receiver := source[..dot]
+	method := source[dot + 1..]
+	if receiver.len == 0 || method.len == 0 {
+		return false
+	}
+	key := flat.encode_static_type_method_name(receiver, method)
+	return key in tc.fn_ret_types || tc.qualify_fn_name(key) in tc.fn_ret_types
 }
 
 // comptime_for_source_is_constant reports whether a `$for` source is a constant or a field of one,
@@ -23999,6 +24144,7 @@ fn (tc &TypeChecker) comptime_static_param_cases(source string) ComptimeStaticVa
 		return ComptimeStaticValueCases{}
 	}
 	mut module_name := ''
+	mut decl_id := -1
 	for idx in tc.top_level_idx {
 		candidate := tc.a.nodes[idx]
 		if candidate.kind == .file {
@@ -24013,24 +24159,36 @@ fn (tc &TypeChecker) comptime_static_param_cases(source string) ComptimeStaticVa
 			continue
 		}
 		candidate_module := if module_name.len > 0 { module_name } else { 'main' }
-		if candidate_module != wanted.module_name || candidate.value != wanted.decl_name {
+		if candidate_module != wanted.module_name {
 			continue
 		}
-		param_start := if tc.fn_has_receiver_param(candidate) { 1 } else { 0 }
-		mut cases := []ComptimeStaticValueCase{}
-		for i in param_start .. candidate.children_count {
-			param := tc.child_of_kind(&candidate, i, .param) or { continue }
-			cases << ComptimeStaticValueCase{
-				name: param.value
-				typ:  param.typ
-			}
+		if candidate.value == wanted.decl_name {
+			decl_id = idx
+			break
 		}
-		return ComptimeStaticValueCases{
-			known: true
-			cases: cases
+		// A receiver method `P.at` wins over a static method `P@static@at` in any declaration order.
+		if decl_id < 0 && candidate.value.contains(flat.static_type_method_name_marker)
+			&& comptime_decl_reflection_name(candidate.value) == wanted.decl_name {
+			decl_id = idx
 		}
 	}
-	return ComptimeStaticValueCases{}
+	if decl_id < 0 {
+		return ComptimeStaticValueCases{}
+	}
+	decl := tc.a.nodes[decl_id]
+	param_start := if tc.fn_has_receiver_param(decl) { 1 } else { 0 }
+	mut cases := []ComptimeStaticValueCase{}
+	for i in param_start .. decl.children_count {
+		param := tc.child_of_kind(&decl, i, .param) or { continue }
+		cases << ComptimeStaticValueCase{
+			name: param.value
+			typ:  param.typ
+		}
+	}
+	return ComptimeStaticValueCases{
+		known: true
+		cases: cases
+	}
 }
 
 fn (tc &TypeChecker) comptime_static_attribute_cases(source string) ComptimeStaticValueCases {
@@ -24053,7 +24211,9 @@ fn (tc &TypeChecker) comptime_static_attribute_cases(source string) ComptimeStat
 			continue
 		}
 		candidate_module := if module_name.len > 0 { module_name } else { 'main' }
-		if candidate_module == wanted.module_name && candidate.value == wanted.decl_name {
+		if candidate_module == wanted.module_name
+			&& (candidate.value == wanted.decl_name
+				|| comptime_decl_reflection_name(candidate.value) == wanted.decl_name) {
 			decl_id = idx
 			break
 		}
@@ -24101,6 +24261,12 @@ fn (tc &TypeChecker) comptime_static_attribute_cases(source string) ComptimeStat
 	return ComptimeStaticValueCases{
 		known: true
 	}
+}
+
+// comptime_decl_reflection_name maps an internal declaration name to the
+// spelling that `$for` reflection loops use (`Point@static@at` -> `Point.at`).
+fn comptime_decl_reflection_name(decl_name string) string {
+	return decl_name.replace(flat.static_type_method_name_marker, '.')
 }
 
 fn comptime_static_method_type_text(param_types []u32, return_type_id u32) u32 {

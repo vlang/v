@@ -445,7 +445,8 @@ pub fn node_payload_at(id u32) &NodePayload {
 }
 
 // node_flag_distinct marks a nominal numeric type declaration.
-pub const node_flag_distinct = u8(4)
+// Keep it separate from node_flag_deprecated, which also applies to type aliases.
+pub const node_flag_distinct = u8(8)
 // node_flag_skip_ownership_drops marks a block/if/for/fn node whose scope must
 // not consume ownership drops (see Node.skip_ownership_drops()).
 pub const node_flag_skip_ownership_drops = u8(1)
@@ -1170,6 +1171,9 @@ pub mut:
 	missing_import_hints map[int]string
 	// resolved_module_dirs maps canonical module identities to their resolved directories.
 	resolved_module_dirs map[string]string
+	// shared_import_names holds the names that mean different modules in the files of the program
+	// (types.name_shared_imports_in_full). An array length only has one that is a full path.
+	shared_import_names map[string]bool
 	// cached_header_sources maps each module cache header parsed in place of a
 	// module's sources to one of those sources, so diagnostics and ownership can
 	// judge a warm header by the code it stands for rather than by where the

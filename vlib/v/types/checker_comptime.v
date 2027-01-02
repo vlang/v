@@ -10,6 +10,7 @@ import v.scanner
 import v.token
 import v.util
 
+const missing_map_colon_message = 'expected `:` after map key'
 const comptime_source_type_byte = flat.source_type_id('byte')
 const comptime_source_type_void_pointer = flat.source_type_id('&void')
 const comptime_source_type_any = flat.source_type_id('any')
@@ -2479,7 +2480,17 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.sizeof_expr { tc.check_sizeof_expr_node(id, node) }
 		.in_expr { tc.check_in_expr(id, node) }
 		.dump_expr { tc.check_dump_expr(node) }
-		.assert_stmt { tc.check_assert_stmt(node) }
+		.assert_stmt {
+			tc.check_assert_stmt(node)
+			$if ownership ? {
+				if tc.is_test && !tc.ownership_effects_disabled()
+					&& !tc.declaration_has_attribute(flat.NodeId(tc.fn_context.node_id), 'assert_continues')
+					&& !tc.removes_asserts_of(tc.ownership_drop_source_file()) {
+					// A failed test assertion emits its own copy of the active defers.
+					tc.ownership_record_assert_failure()
+				}
+			}
+		}
 		.array_init {
 			tc.check_array_init_node(id, node)
 			$if ownership ? {
@@ -2687,6 +2698,9 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 			tc.check_ownership_array_spread_clone(id, node)
 		}
 	} else if node.kind == .map_init {
+		if tc.check_map_missing_values(node) {
+			return
+		}
 		map_type := unalias_type(tc.parse_type(node.source_value_id()))
 		if map_type is Map {
 			if fn_type := fn_type_from_type(unalias_type(map_type.value_type)) {
@@ -3273,6 +3287,55 @@ fn (mut tc TypeChecker) check_missing_array_init_interface_type_args(id flat.Nod
 	}
 	name := flat.source_type_name(name_id)
 	tc.record_error_at(.unknown_type, 'generic interface `${name}` must specify type parameter, e.g. ${name}[int]', id, tc.type_diagnostic_pos(id, name))
+}
+
+// check_map_missing_values reports the entries of a map literal that end with the line of
+// their key. The parser leaves their values empty when no entry of the literal has a `:`.
+fn (mut tc TypeChecker) check_map_missing_values(node flat.Node) bool {
+	key_ids := tc.map_keys_with_missing_values(node)
+	for key_id in key_ids {
+		tc.record_error_at(.assignment_mismatch, missing_map_colon_message, key_id, tc.missing_map_colon_pos(key_id))
+	}
+	return key_ids.len > 0
+}
+
+fn (tc &TypeChecker) map_keys_with_missing_values(node flat.Node) []flat.NodeId {
+	mut key_ids := []flat.NodeId{}
+	for i := 0; i + 1 < node.children_count; i += 2 {
+		if tc.a.child_node(&node, i + 1).kind != .empty {
+			continue
+		}
+		key_id := tc.a.child(&node, i)
+		key := tc.a.node(key_id)
+		if key.kind != .prefix || key.value != '...' {
+			key_ids << key_id
+		}
+	}
+	return key_ids
+}
+
+fn (tc &TypeChecker) missing_map_colon_pos(key_id flat.NodeId) token.Pos {
+	pos := tc.a.node(key_id).pos
+	return token.new_span(pos.id, pos.end, pos.end + 1)
+}
+
+// maps_with_missing_values returns the map literals that check_map_missing_values rejects.
+fn (tc &TypeChecker) maps_with_missing_values() []i32 {
+	return tc.preflight_nodes(.map_init).filter(tc.map_keys_with_missing_values(tc.a.nodes[it]).len > 0)
+}
+
+// report_unvisited_map_missing_values reports map literals in code that the check skips or
+// does not diagnose, such as an unselected type `$if` branch or an uncalled function of an
+// imported module. An entry without a value is a syntax error there too.
+fn (mut tc TypeChecker) report_unvisited_map_missing_values(maps []i32) {
+	for id in maps {
+		node := tc.a.nodes[id]
+		file := tc.a.source_files[node.pos.id] or { continue }
+		tc.enter_file(file.name)
+		for key_id in tc.map_keys_with_missing_values(node) {
+			tc.errors << tc.make_type_error_at(.assignment_mismatch, missing_map_colon_message, key_id, tc.missing_map_colon_pos(key_id))
+		}
+	}
 }
 
 fn (mut tc TypeChecker) check_map_none_values(node flat.Node) {
@@ -10759,11 +10822,13 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 				}
 			}
 			raw_type := tc.resolve_type(expr_id)
-			expr_type := if field_name == 'init' {
-				unalias_type(raw_type)
+			// `unalias_type` returns a reference into its argument: keep the value in this scope.
+			value_type := if field_name == 'init' {
+				raw_type
 			} else {
-				unalias_type(tc.mut_param_expr_base(expr_id, raw_type) or { raw_type })
+				tc.mut_param_expr_base(expr_id, raw_type) or { raw_type }
 			}
+			expr_type := unalias_type(value_type)
 			if field_name in ['len', 'cap'] && !expr_type.is_integer() && expr_type !is Unknown
 				&& expr_type !is OptionType && expr_type !is ResultType
 				&& !tc.type_contains_open_generic_placeholder(expr_type) {
@@ -10930,8 +10995,9 @@ fn (tc &TypeChecker) nested_fixed_array_bound_pos(node flat.Node, bound string) 
 	if outer_close < 0 || outer_close + 1 >= text.len || text[outer_close + 1] != `[` {
 		return node.pos
 	}
-	highlight := bound.all_after_last('.')
-	highlight_relative := bound.last_index(highlight) or { 0 }
+	written := tc.written_array_bound(text, outer_close + 1, bound)
+	highlight := written.all_after_last('.')
+	highlight_relative := written.last_index(highlight) or { 0 }
 	bound_start := start + outer_close + 2 + highlight_relative
 	return token.new_span(node.pos.id, bound_start, bound_start + highlight.len)
 }
@@ -10943,9 +11009,20 @@ fn (tc &TypeChecker) fixed_array_bound_pos(node flat.Node, bound string) token.P
 	if start < end {
 		bracket := source[start..end].index('[') or { return node.pos }
 		bound_start := start + bracket + 1
-		return token.new_span(node.pos.id, bound_start, bound_start + bound.len)
+		written := tc.written_array_bound(source[start..end], bracket, bound)
+		return token.new_span(node.pos.id, bound_start, bound_start + written.len)
 	}
 	return node.pos
+}
+
+// written_array_bound returns the array bound after the bracket at `open` in `source` as the file
+// writes it, when `bound` can have the full path of a module instead (name_shared_imports_in_full).
+fn (tc &TypeChecker) written_array_bound(source string, open int, bound string) string {
+	if tc.a.shared_import_names.len == 0 || source[open + 1..].starts_with(bound) {
+		return bound
+	}
+	close := find_matching_bracket(source, open)
+	return if close > open { source[open + 1..close] } else { bound }
 }
 
 fn (mut tc TypeChecker) check_array_elements_initialized(id flat.NodeId, node flat.Node) {

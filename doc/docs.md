@@ -435,7 +435,7 @@ can track V inputs without parsing V source. C compiler dependency flags remain 
 `-cflags`.
 
 `-max-generic-instances <n>` caps the distinct generic function, struct and sum specializations
-of one compilation at `<n>` (default `4096`). When a program exceeds the cap, V reports a
+of one compilation at `<n>` (default `16384`). When a program exceeds the cap, V reports a
 diagnostic naming the limit and stops instead of exhausting time and memory on runaway
 monomorphization; raise the cap for programs that legitimately need more instances.
 
@@ -7918,13 +7918,23 @@ v test --cache=/tmp/vtests dir/
 v test --cache-refresh dir/   # discard matching entries and run again
 ```
 
-The key includes the compiler path and version, flags, test source, imported V
-sources and the V file names in their directories. Any missing input or invalid
-record causes the test to run again. A successful run saves a verdict only if
-the inputs still match and the test ran successfully. The runner bypasses
+The key includes the compiler path and version, flags, seed, test source,
+imported V sources and the V file names in their directories. Any missing input
+or invalid record causes the test to run again. A successful run saves a verdict
+only if the inputs still match and the test ran successfully. The runner bypasses
 the verdict cache when resuming a session with `VTEST_RESUME_DIR` or listing
 units with `VTEST_LIST_UNITS`. For tests that read other files or external services,
 use `--cache-refresh` or change `VTEST_CACHE_SALT` when those inputs change.
+
+To pin or draw the seed for seeded/randomized tests, pass `-seed`:
+
+```sh
+v test -seed 42 dir/      # fixed seed
+v test -seed random dir/  # draw one seed for the session (0 does the same)
+```
+
+`VTEST_SEED` sets the seed when `-seed` is absent; a failure prints the seed
+needed to repeat it.
 
 You can put additional test data, including .v source files in a folder, named
 `testdata`, right next to your _test.v files. V's test framework will *ignore*
@@ -8570,6 +8580,29 @@ non-option field (its NULL value is silently dropped) or when a column type does
 not match the V field type. `v orm check --sqlite mydb.sqlite -check app.v`
 dumps the schema and runs the compiler in one step. Keep the snapshot in the
 repository and refresh it when migrations change.
+
+### Database migrations
+
+`orm.migration` applies versioned schema changes against any driver that
+provides `execute(query string) ![]orm.Row`, recording applied versions in a
+`schema_migrations` table. Application migrations live in `db/migrations` and
+export a generic `migration_<version>_<name>[T]()` function, so one file works
+with any database type `T`.
+
+```sh
+v orm migrate create create_users
+v orm migrate up
+v orm migrate status
+v orm migrate down 1
+```
+
+`create` writes a timestamped skeleton and refreshes the generated
+`db/migrations/registry.v` list (`migrations.all[T]()`). `up`, `down` and
+`status` delegate to a project `db/migrate.vsh` entry point that connects to
+the database and calls `orm.migration`, so the CLI never guesses a connection
+URL. See the
+[orm.migration README](https://github.com/vlang/v/tree/master/vlib/orm/migration)
+for the file and hook templates.
 
 ### Troubleshooting compilation problems with SQLite
 
@@ -10934,7 +10967,25 @@ numeric value to be known to V; they are omitted for enums containing C-derived 
 
 #### <h4 id="comptime-attrs">.attributes</h4>
 
-You can read [Struct](#structs) attributes.
+You can read the attributes of functions, structs, enums, interfaces, sum types, and
+[type aliases](#type-aliases). An alias without attributes of its own has the attributes of
+its target. For an alias of another alias, the first declaration with attributes is used:
+
+```v
+@[deprecated: 'use Point']
+struct Pair {}
+
+type Coordinates = Pair
+
+fn main() {
+	$for attr in Coordinates.attributes {
+		println('${attr.name}: ${attr.arg}')
+	}
+}
+
+// Output:
+// deprecated: use Point
+```
 
 A nested `$for attr in field.attributes` iterates only the current field's attributes.
 Generic calls inside an attribute `$if` branch are instantiated only for matching attributes.
@@ -13082,7 +13133,8 @@ This will make V produce the `file.c` then stop.
 If you want to see the generated C source code for *just* a single C function,
 for example `main`, you can use: `-printfn main -o file.c`.
 
-To debug the V executable itself you need to compile from src with `./v -g -o v cmd/v`.
+To debug the V executable itself you need to compile from src with
+`./v -g -keepc -o ./vnew cmd/v` (never overwrite `./v`).
 
 You can debug tests with for example `v -g -keepc prog_test.v`. The `-keepc` flag is needed,
 so that the executable is not deleted, after it was created and ran.
@@ -14641,6 +14693,11 @@ If a rebuild fails, check the preceding diagnostics, fix the source and save aga
 For `[live] incompatible program layout or imports, restart required`, stop the program,
 **rerun the build command** and launch the new executable. Check for changes in other
 watched files too. Launching the old executable again preserves its old layout.
+
+The watcher reports `[live] compiler ready` only after it confirms that the resident
+compiler parsed the same source snapshot as the executable. If you see
+`[live] compiler sources differ from executable`, check for files added or edited
+since the build. Rebuild and restart to restore incremental compilation.
 
 To include the ARM64 backend in an optimized compiler, run
 `./v -prod -cc clang -compile-backend arm64 -o vprod cmd/v` from the V source tree.

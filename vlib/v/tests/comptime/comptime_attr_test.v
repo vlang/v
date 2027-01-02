@@ -1,3 +1,5 @@
+import attraliastarget
+
 // Whole-string metadata preserves arbitrary legacy names without a schema.
 @['bar'; 'foo']
 fn abc() {
@@ -86,4 +88,84 @@ fn test_comptime_multiline_attribute() {
 	$for a in Config.attributes {
 		assert a.arg == 'Hello\nWorld'
 	}
+}
+
+@[non_exhaustive]
+enum AttrTargetEnum {
+	first
+	second
+}
+
+type AttrTargetEnumAlias = AttrTargetEnum
+
+fn test_comptime_enum_alias_inherits_attributes() {
+	mut names := []string{}
+	$for a in AttrTargetEnumAlias.attributes {
+		names << a.name
+	}
+	assert 'non_exhaustive' in names
+}
+
+// Same shares its name with a struct in attraliastarget.
+@[deprecated: 'main']
+struct Same {}
+
+type SameAlias = Same
+type SameAliasTwice = SameAlias
+type ImportedAlias = attraliastarget.Same
+type ImportedAliasTwice = attraliastarget.SameAlias
+
+@['own']
+type OwnAttributeAlias = Same
+
+type OwnAttributeAliasTwice = OwnAttributeAlias
+
+type PlainAlias = int
+type ArrayAlias = []Same
+type PointerAlias = &Same
+
+fn alias_target_attribute_names[T]() []string {
+	mut names := []string{}
+	$for a in T.attributes {
+		names << '${a.name}:${a.arg}'
+	}
+	return names
+}
+
+fn test_comptime_struct_alias_inherits_attributes() {
+	mut names := []string{}
+	$for a in SameAlias.attributes {
+		names << '${a.name}:${a.arg}'
+	}
+	assert names == ['deprecated:main']
+	assert alias_target_attribute_names[SameAlias]() == ['deprecated:main']
+}
+
+fn test_comptime_alias_of_alias_inherits_attributes() {
+	assert alias_target_attribute_names[SameAliasTwice]() == ['deprecated:main']
+	assert alias_target_attribute_names[ImportedAliasTwice]() == ['deprecated:module']
+}
+
+fn test_comptime_imported_alias_inherits_attributes() {
+	assert alias_target_attribute_names[attraliastarget.SameAlias]() == ['deprecated:module']
+	assert alias_target_attribute_names[ImportedAlias]() == ['deprecated:module']
+	assert attraliastarget.label_text[attraliastarget.LabelledAlias]() == 'imported'
+}
+
+fn test_comptime_alias_with_own_attributes_keeps_them() {
+	assert alias_target_attribute_names[OwnAttributeAlias]() == ['own:']
+	assert alias_target_attribute_names[OwnAttributeAliasTwice]() == ['own:']
+}
+
+fn test_comptime_alias_target_ignores_same_name_in_the_reflecting_module() {
+	assert attraliastarget.attribute_names[Same]() == ['deprecated:main']
+	assert attraliastarget.attribute_names[SameAlias]() == ['deprecated:main']
+	assert attraliastarget.attribute_names[SameAliasTwice]() == ['deprecated:main']
+	assert attraliastarget.attribute_names[ImportedAlias]() == ['deprecated:module']
+}
+
+fn test_comptime_alias_of_a_composite_type_has_no_attributes() {
+	assert alias_target_attribute_names[PlainAlias]() == []
+	assert alias_target_attribute_names[ArrayAlias]() == []
+	assert alias_target_attribute_names[PointerAlias]() == []
 }

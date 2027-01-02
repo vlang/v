@@ -20,10 +20,15 @@ struct SwitchCase {
 const switch_tree_min_cases = 4
 // A leaf keeps up to this many equality tests.
 const switch_tree_leaf_cases = 2
+// Maximum span for lowering dense wasm equality chains to SSA switch (br_table).
+const wasm_switch_max_span = 256
 
-// balance_equality_chains rewrites the chains of every native function.
+// balance_equality_chains rewrites equality chains for native targets (as
+// balanced decision trees) and for wasm32 (as dense SSA switch instructions
+// that lower to WASM br_table).
 fn balance_equality_chains(mut m ssa.Module) {
-	if !m.target.uses_native_ssa() {
+	is_wasm := m.target.is_wasm()
+	if !m.target.uses_native_ssa() && !is_wasm {
 		return
 	}
 	mut changed := false
@@ -36,6 +41,16 @@ fn balance_equality_chains(mut m ssa.Module) {
 			}
 			x, cases, default, chain := equality_chain(m, int(blk)) or { continue }
 			if cases.len < switch_tree_min_cases || !switch_phis_can_follow(m, cases, default, chain) {
+				continue
+			}
+			if is_wasm {
+				if !build_wasm_dense_switch(mut m, x, cases, default, chain) {
+					continue
+				}
+				for b in chain {
+					in_chain[b] = true
+				}
+				changed = true
 				continue
 			}
 			for b in chain {
@@ -76,6 +91,53 @@ fn balance_equality_chains(mut m ssa.Module) {
 		compute_dominators(mut m, &cfg)
 		rebuild_use_lists(mut m)
 	}
+}
+
+fn build_wasm_dense_switch(mut m ssa.Module, x ssa.ValueID, cases []SwitchCase, default ssa.BlockID, chain []int) bool {
+	mut min_val := cases[0].value
+	mut max_val := cases[0].value
+	mut seen_targets := map[int]bool{}
+	for c in cases {
+		if c.value < min_val {
+			min_val = c.value
+		}
+		if c.value > max_val {
+			max_val = c.value
+		}
+		t := int(c.target)
+		if t in seen_targets {
+			for id in m.blocks[t].instrs {
+				v := m.values[id]
+				if v.kind == .instruction && m.instrs[v.index].op == .phi {
+					return false
+				}
+			}
+		}
+		seen_targets[t] = true
+	}
+	diff := u64(max_val) - u64(min_val)
+	if diff >= u64(wasm_switch_max_span) {
+		return false
+	}
+	span := int(diff) + 1
+	if cases.len * 2 < span {
+		return false
+	}
+	head := chain[0]
+	for i, c in cases {
+		rekey_phi_incoming(mut m, int(c.target), chain[i], [ssa.BlockID(head)])
+	}
+	rekey_phi_incoming(mut m, int(default), chain.last(), [ssa.BlockID(head)])
+	mut ops := []ssa.ValueID{cap: 2 + cases.len * 2}
+	ops << x
+	ops << ssa.ValueID(default)
+	for c in cases {
+		ops << c.konst
+		ops << ssa.ValueID(c.target)
+	}
+	last := m.blocks[head].instrs.last()
+	m.rewrite_instruction(last, .switch_, ops)
+	return true
 }
 
 // equality_chain follows `br (x == c), target, next` from `head` through

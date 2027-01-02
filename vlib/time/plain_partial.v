@@ -192,11 +192,28 @@ pub fn (md PlainMonthDay) to_plain_date(year int, overflow Overflow) !PlainDate 
 
 // equals compares month, day and calendar.
 pub fn (md PlainMonthDay) equals(other PlainMonthDay) bool {
-	return md.reference == other.reference && md.calendar == other.calendar
+	return md.calendar == other.calendar && md.compare(other) == 0
 }
 
-// compare orders by the ISO reference day.
+// compare orders by calendar ID, stable month code and day, ignoring the reference year.
 pub fn (md PlainMonthDay) compare(other PlainMonthDay) int {
+	if md.calendar != other.calendar {
+		return if md.calendar.id() < other.calendar.id() { -1 } else { 1 }
+	}
+	if a := md.fields() {
+		if b := other.fields() {
+			if a.month_code.number != b.month_code.number {
+				return if a.month_code.number < b.month_code.number { -1 } else { 1 }
+			}
+			if a.month_code.leap != b.month_code.leap {
+				return if a.month_code.leap { 1 } else { -1 }
+			}
+			if a.day == b.day {
+				return 0
+			}
+			return if a.day < b.day { -1 } else { 1 }
+		}
+	}
 	if md.reference < other.reference {
 		return -1
 	}

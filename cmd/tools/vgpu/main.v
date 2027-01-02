@@ -3,6 +3,7 @@ module main
 import encoding.binary
 import os
 import v.pref
+import v.util.version
 
 // Bindings shared by the GPU passes, in device argument order.
 enum Buffer {
@@ -17,14 +18,17 @@ enum Buffer {
 
 const max_source = 32 * 1024 * 1024
 const max_functions = 65536
+const need_embed = u32(23)
+const need_revision = u32(24)
 
 struct Batch {
 mut:
-	paths   []string
-	bytes   []u8
-	offsets []u32
-	modules []u32
-	objects []string
+	paths    []string
+	bytes    []u8
+	offsets  []u32
+	modules  []u32
+	objects  []string
+	revision string = '?' // Unrequested. An empty revision denotes a source archive.
 }
 
 fn load_sources(path string) !Batch {
@@ -36,34 +40,46 @@ fn load_sources(path string) !Batch {
 fn (mut batch Batch) append_sources(path string, module_id u32) ! {
 	mut paths := [path]
 	if os.is_dir(path) {
-		paths = pref.get_v_files_from_dir(path, [], 'macos')
+		// Use the portable definitions when a module also has assembly variants.
+		paths = pref.get_v_files_from_dir(path, [], 'macos').filter(!it.ends_with('.wasm.v')
+			&& !it.ends_with('.amd64.v') && !it.ends_with('.arm64.v') && !it.ends_with('.rv64.v'))
 	}
 	if paths.len == 0 {
 		return error('no V sources in ${path}')
 	}
-	if batch.offsets.len > 0 {
-		batch.offsets.pop()
-	}
+	// Plain sources precede .c.v files. For a matching pair, encode the
+	// portable file index so Metal can select definitions by name.
+	mut portable := map[string]u32{}
 	for file in paths {
-		batch.paths << file
-		// The token index fits in 25 bits. Match the standalone reader's file flag.
-		batch.modules << if file.ends_with('.c.v') {
-			module_id | u32(0x80000000)
+		mut tag := module_id
+		if file.ends_with('.c.v') {
+			tag |= u32(0x80000000)
+			if index := portable[file[..file.len - 4] + '.v'] {
+				tag = u32(0xa0000000) | index
+			}
 		} else {
-			module_id
+			portable[file] = u32(batch.paths.len)
 		}
-		if os.file_size(file) > max_source {
-			return error('file exceeds GPU input limit: ${file}')
-		}
-		source := os.read_bytes(file)!
-		if batch.bytes.len + source.len + 4 > max_source {
-			return error('GPU input exceeds 32 MiB')
-		}
-		batch.offsets << u32(batch.bytes.len)
-		batch.bytes << source
-		// Pad each file separately so lookahead cannot cross file boundaries.
-		batch.bytes << [u8(0), 0, 0, 0]
+		batch.append_file(file, tag)!
 	}
+}
+
+fn (mut batch Batch) append_file(file string, tag u32) ! {
+	if os.file_size(file) > max_source {
+		return error('file exceeds GPU input limit: ${file}')
+	}
+	source := os.read_bytes(file)!
+	if batch.bytes.len + source.len + 4 > max_source {
+		return error('GPU input exceeds 32 MiB')
+	}
+	batch.paths << file
+	batch.modules << tag
+	if batch.offsets.len == 0 {
+		batch.offsets << 0
+	}
+	batch.bytes << source
+	// Pad each file separately so lookahead cannot cross file boundaries.
+	batch.bytes << [u8(0), 0, 0, 0]
 	batch.offsets << u32(batch.bytes.len)
 }
 
@@ -92,6 +108,7 @@ fn (batch Batch) diagnostic(code u32, pos u32) IError {
 		'cyclic constant initializer',
 		'call requires an unsafe block',
 		'unsupported floating-point literal',
+		'cannot load embedded file',
 	]
 	message := if code < messages.len { messages[code] } else { 'unknown GPU error ${code}' }
 	if pos >= batch.bytes.len {
@@ -117,23 +134,67 @@ mut:
 
 fn compile(mut batch Batch) ![]u8 {
 	mut job := dispatch(batch)!
-	for job.state[0] == 16 {
-		// The device identified the import and returns its source span and
-		// token index. Resolve files relative to the program, then vlib.
-		start := job.state[1]
-		name := batch.bytes[start..start + job.state[2]].bytestr()
-		if !name.bytes().all(it.is_alnum() || it == `_` || it == `.`) {
-			return batch.diagnostic(16, start)
+	for job.state[0] in [u32(16), need_embed, need_revision] {
+		if job.state[0] == need_revision {
+			hash := version.githash(@VMODROOT) or { '' }
+			batch.revision = if hash.bytes().all(it.is_hex_digit()) { hash } else { '' }
+			job = dispatch(batch)!
+			continue
 		}
-		path := name.replace('.', os.path_separator)
-		mut dir := os.join_path(os.dir(batch.paths[0]), path)
-		if !os.is_dir(dir) {
-			dir = os.join_path(@VMODROOT, 'vlib', path)
+		// The device supplies the literal path span and a stable input tag.
+		if job.state[0] == need_embed {
+			start := job.state[1]
+			name := batch.bytes[start..start + job.state[2]].bytestr()
+			mut file := 0
+			for batch.offsets[file + 1] <= start {
+				file++
+			}
+			path := if name.starts_with('@VEXEROOT/') {
+				os.join_path(@VMODROOT, name.trim_string_left('@VEXEROOT/'))
+			} else {
+				os.join_path(os.dir(batch.paths[file]), name)
+			}
+			if os.is_abs_path(name) || !os.is_file(path) {
+				return batch.diagnostic(need_embed, start)
+			}
+			batch.append_file(path, job.state[3])!
+			job = dispatch(batch)!
+			continue
 		}
-		if !os.is_dir(dir) {
-			return batch.diagnostic(16, start)
+		// The GPU returns a batch of source spans and module identities.
+		count := int(job.state[7])
+		if count == 0 || count > job.object.len / 12 {
+			return error('invalid import list returned by GPU')
 		}
-		batch.append_sources(dir, job.state[3])!
+		source_size := batch.bytes.len
+		for i in 0 .. count {
+			pos := i * 12
+			start := binary.little_endian_u32_at(job.object, pos)
+			length := binary.little_endian_u32_at(job.object, pos + 4)
+			id := binary.little_endian_u32_at(job.object, pos + 8)
+			// A case conversion requests the builtin table and its V helpers together.
+			if length == 0 && count == 1 && id == source_size + 1 {
+				batch.append_file(os.join_path(@VMODROOT, 'vlib', 'builtin', 'rune_map.v'), id)!
+				batch.append_file(os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu', 'builtin', 'case.v'), id)!
+				continue
+			}
+			if id == 0 || id >= source_size || start >= source_size || length > source_size - start {
+				return error('invalid import span returned by GPU')
+			}
+			name := batch.bytes[start..start + length].bytestr()
+			if !name.bytes().all(it.is_alnum() || it == `_` || it == `.`) {
+				return batch.diagnostic(16, start)
+			}
+			path := name.replace('.', os.path_separator)
+			mut dir := os.join_path(os.dir(batch.paths[0]), path)
+			if !os.is_dir(dir) {
+				dir = os.join_path(@VMODROOT, 'vlib', path)
+			}
+			if !os.is_dir(dir) {
+				return batch.diagnostic(16, start)
+			}
+			batch.append_sources(dir, id)!
+		}
 		job = dispatch(batch)!
 	}
 	if job.state[0] != 0 {
@@ -185,11 +246,10 @@ fn dispatch(batch Batch) !Dispatch {
 	if sizes[Buffer.object] > 256 * 1024 * 1024 {
 		sizes[Buffer.object] = 256 * 1024 * 1024
 	}
-	threads := [u32(batch.paths.len), 1, capacity, 1, capacity]!
+	threads := [u32(batch.paths.len), 32, capacity, 32, capacity]!
 	mut job := Dispatch{
 		sizes:   sizes
 		threads: threads
-		object:  []u8{len: int(sizes[Buffer.object])}
 	}
 	job.state[4] = u32(batch.paths.len)
 	job.state[5] = capacity

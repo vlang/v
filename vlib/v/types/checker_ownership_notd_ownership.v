@@ -172,6 +172,11 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
 	return false
 }
 
+// ownership_interface_method_returns_new_value requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_interface_method_returns_new_value(_ string) bool {
+	return false
+}
+
 // ownership_unwrapped_fresh_string requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_unwrapped_fresh_string(_ flat.NodeId) bool {
 	return false
@@ -210,6 +215,11 @@ pub fn (tc &TypeChecker) ownership_array_free_drops_sliced_elements(_ flat.NodeI
 // ownership_expr_is_borrowed_projection reports no borrowed projections when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_expr_is_borrowed_projection(_ flat.NodeId) bool {
 	return false
+}
+
+// ownership_guard_copied_parts reports no copies when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_guard_copied_parts(_ flat.NodeId) []string {
+	return []
 }
 
 // ownership_copies_own_clone_receiver_fields reports no implicit copies when ownership checking is disabled.
@@ -391,6 +401,9 @@ pub fn (mut tc TypeChecker) ownership_collect_fresh_errors(_ flat.NodeId) {}
 
 // ownership_finish_fresh_errors requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_finish_fresh_errors() {}
+
+// adopt_fresh_errors_from requires ownership analysis.
+pub fn (mut tc TypeChecker) adopt_fresh_errors_from(_ &TypeChecker) {}
 
 // ownership_fresh_errors_ready requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_fresh_errors_ready() bool {

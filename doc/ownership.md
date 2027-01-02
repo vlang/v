@@ -8,6 +8,10 @@ Use [`-autofree`](autofree-semantics.md) for the experimental compatibility poli
 of the same checker. It infers cleanup while preserving ordinary V copies where possible.
 The default memory manager remains the GC.
 
+With `-v`, the driver warns when `-autofree` runs with explicit `-gc none`. Without
+`-v`, this combination is silent. The driver always warns when `-d autofree` selects
+target code without enabling ownership analysis.
+
 ## Quick start
 
 ```v okfmt
@@ -571,7 +575,27 @@ fn main() {
 ### Borrow restrictions
 
 A scalar field read through a borrow copies the scalar. A local pointer
-read through a borrow retains a loan on the backing storage.
+read through a borrow retains a loan on the backing storage. A `voidptr` or a function
+value read through a local reference is copied, unless the checker knows that it holds
+a reference to local storage. A typed pointer field such as `&T` cannot be stored directly
+in another field through a local reference.
+
+```v
+struct Slot {
+	cb fn () int = unsafe { nil }
+}
+
+fn main() {
+	slot := Slot{
+		cb: fn () int {
+			return 42
+		}
+	}
+	x := &slot
+	f := x.cb
+	println(f()) // 42
+}
+```
 
 A borrowed variable cannot be moved or reassigned while the borrow is active:
 

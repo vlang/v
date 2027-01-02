@@ -630,6 +630,44 @@ fn (g &Generator) is_local_array_pop(node &flat.Node, state State) bool {
 		&& g.local_pop_type(owner, array, state) != none
 }
 
+// A direct pop advances the memory epoch once for the call and once for
+// the statement. Carry only the fresh remainder created by this call.
+fn (mut g Generator) keep_byte_pop_tail(node &flat.Node, before int, state State) {
+	call := match node.kind {
+		.decl_assign, .assign {
+			if node.children_count != 2 || g.a.child_node(node, 0).kind != .ident { return }
+			g.a.child_node(node, 1)
+		}
+		.expr_stmt {
+			if node.children_count != 1 { return }
+			g.a.child_node(node, 0)
+		}
+		.call { node }
+		else { return }
+	}
+	if call.kind != .call || call.children_count != 1 { return }
+	callee := g.a.child_node(call, 0)
+	if callee.kind != .selector || callee.value !in ['pop', 'pop_left'] || callee.children_count != 1 {
+		return
+	}
+	owner := g.a.node(g.unparenthesized(g.a.child(callee, 0)))
+	if owner.kind != .ident { return }
+	array := (state.bindings[owner.value] or { return }).value
+	if literal := g.snapshots['byte-tail|${before}|${array.term}'] {
+		g.snapshots[g.byte_pop_key(array.term)] = literal
+	}
+}
+
+fn (g &Generator) byte_pop_literal(name string, array Value, result_type Scalar) ?Value {
+	if result_type != .unsigned8 || array.element_type != .opaque || g.escaped[name]
+		|| g.escaped_terms[array.term] {
+		return none
+	}
+	literal := g.snapshots[g.byte_pop_key(array.term)] or { return none }
+	if literal.length != array.length { return none }
+	return literal
+}
+
 // Read the removed element before shortening the array. The old last
 // index is the new length, while the first element is always at zero.
 fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, result_type Scalar, from_left bool, mut state State) Value {
@@ -640,7 +678,12 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, resu
 		g.define('(bvsub ${array.length} (_ bv1 ${g.word_bits}))', .integer).term
 	}
 	index := if from_left { g.zero_term(.integer) } else { length }
-	item := if array.element_type == .opaque && result_type != .text {
+	literal := g.byte_pop_literal(name, array, result_type) or { Value{} }
+	item := if literal.term != '' {
+		// The head counts elements removed from the left of the original literal.
+		position := if literal.head == '' { index } else { '(bvadd ${literal.head} ${index})' }
+		g.define(g.resize(literal.element_at(position), .integer, .unsigned8), .unsigned8)
+	} else if array.element_type == .opaque && result_type != .text {
 		g.fresh_scalar(g.source_text(node), result_type)
 	} else {
 		g.read_element(node, array, index)
@@ -656,6 +699,9 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, resu
 		// Both length and capacity decrease by one.
 		if spare := g.array_spare[array.term] { g.array_spare[tail] = spare }
 		tail
+	} else if literal.term != '' && count > 1 {
+		// A different header on another path may still have the original length.
+		g.fresh_array(.opaque)
 	} else if g.shares_locals && array.element_type != .opaque
 		&& (g.escaped[name] || g.escaped_terms[array.term]) {
 		// The remaining prefix has the same elements whether pop detaches
@@ -668,6 +714,15 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, resu
 		// The same term now has a different length.
 		g.array_spare.delete(array.term)
 		array.term
+	}
+	if literal.term != '' && count > 1 {
+		head := if from_left {
+			offset := if literal.head == '' { 0 } else { constant_length(literal.head) }
+			'(_ bv${offset + 1} ${g.word_bits})'
+		} else {
+			literal.head
+		}
+		g.snapshots['byte-tail|${g.memory_epoch}|${term}'] = Value{ ...literal, head: head, length: length }
 	}
 	state.bindings[name] = Binding{
 		...state.bindings[name]
@@ -1493,6 +1548,15 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 		g.boxed_array_literal(source, mut state)!
 	} else if interface_element != '' && g.is_spread(rhs_id) {
 		g.forgotten_value(g.a.child(source, 0), mut state)!
+	} else if destination.element_type.is_float() && destination.alias_name == ''
+		&& source.kind == .array_literal && source.typ == 0 && !source.is_mut
+		&& source.children_count > 0 && g.a.children_of(source).all(g.signed_literal_kind(it) in [
+		.int_literal,
+		.float_literal,
+	]) {
+		// Only an immediate list takes the destination width. Parentheses around
+		// the whole list can leave it with its own inferred storage width.
+		g.array_literal_as(source, false, '', destination.element_type, true, mut state)!
 	} else if unmodeled := g.opaque_operand(rhs_id, state) {
 		g.snapshot(rhs_id, state) or { unmodeled }
 	} else if opaque_elements {
@@ -1505,8 +1569,14 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	// V evaluates the value first: `a << f(mut a)` appends to the new `a`.
 	array := g.mutable_array(owner, state)!
 	declared_alias := array.alias_name != '' && state.bindings[owner.value].array_alias_decl != .none
-	count := g.pushed_count(node, source, array, rhs, interface_element, declared_alias)!
+	mut count := g.pushed_count(node, source, array, rhs, interface_element, declared_alias)!
 	if count != '' {
+		// push_many skips a nil source even when its header has a positive length.
+		if rhs.nil_data_when != 'false' {
+			missing := g.fresh_scalar('${g.source_text(node)} source data is nil', .boolean)
+			skip := g.path_and(rhs.nil_data_when, missing.term)
+			count = g.merge_term(skip, g.zero_term(.integer), count, .integer)
+		}
 		// `a << b` appends every element of `b`. The exact length is kept; the
 		// contents are too when the number of new elements is a small constant.
 		if array.element_bounds != '' {
@@ -1941,7 +2011,13 @@ fn (mut g Generator) merge_sequence(node &flat.Node, condition string, left Valu
 	if left.fixed_length >= 0 && inferred_rows && !right.inferred_rows {
 		inferred_rows = g.is_row_type(element_type_name(right.type_name))
 	}
-	return Value{ ...left, term: term, length: length, inferred_rows: inferred_rows }
+	return Value{
+		...left
+		term:          term
+		length:        length
+		inferred_rows: inferred_rows
+		nil_data_when: g.merge_term(condition, left.nil_data_when, right.nil_data_when, .boolean)
+	}
 }
 
 fn (mut g Generator) loop_sequence(name string, value Value, resized bool, mut state State) Value {
@@ -1964,6 +2040,7 @@ fn (mut g Generator) loop_sequence(name string, value Value, resized bool, mut s
 		// The element type of an array of unmodeled elements stays known.
 		type_name:      value.type_name
 		inferred_rows:  value.inferred_rows
+		nil_data_when:  value.nil_data_when
 		// So do the methods of an alias such as `strings.Builder`.
 		alias_name:     value.alias_name
 	}

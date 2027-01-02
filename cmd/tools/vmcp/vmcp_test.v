@@ -127,7 +127,8 @@ fn test_card_for_builds_a_valid_server_card() {
 }
 
 fn test_card_for_rejects_invalid_public_urls() {
-	for url in ['https://', 'http://:80', 'https://someone@example.com', 'https://example.com/?k=v', 'https://example.com/#top'] {
+	for url in ['https://', 'http://:80', 'https://someone@example.com', 'https://example.com/?k=v',
+		'https://example.com/#top'] {
 		if _ := card_for(url) {
 			assert false, url
 		}
@@ -798,6 +799,322 @@ fn test_veb_routes_reads_a_web_app() {
 	assert answer.contains('"/export.McpTool_name"'), answer
 }
 
+fn test_veb_routes_lists_every_method_of_one_handler() ! {
+	root := probe_root()!
+	path := os.join_path(root, 'main.v')
+	os.write_file(path, 'module main\n\nimport veb\n\nstruct App {}\nstruct Context {}\n\n' +
+		"@['/login'; get; post; trace]\npub fn (app &App) login(mut ctx Context) veb.Result {\n\treturn ctx.text('login')\n}\n")!
+	routes := veb_routes(path)
+	assert routes.len == 3
+	assert routes[0].method == 'get'
+	assert routes[1].method == 'post'
+	assert routes[2].method == 'trace'
+	assert routes[2].path == '/login'
+	assert routes[0].path == '/login'
+	assert routes[1].path == '/login'
+	assert routes[0].handler == 'App.login'
+	assert routes[1].handler == 'App.login'
+	assert routes[2].handler == 'App.login'
+	assert routes[0].line == routes[1].line
+}
+
+fn test_veb_routes_keeps_same_name_handlers_on_different_controllers() {
+	ws := probe_workspace()
+	source := 'module main\n\nimport veb\n\npub struct App {}\n\n' +
+		'pub struct Admin {}\n\n' +
+		'pub struct Context {}\n\n' +
+		"@['/'; get]\npub fn (mut app App) index(mut ctx Context) veb.Result {\n\treturn ctx.text('home')\n}\n\n" +
+		"@['/save'; post]\npub fn (mut admin Admin) index(mut ctx Context) veb.Result {\n\treturn ctx.text('saved')\n}\n\n" +
+		'fn main() {\n\tmut app := &App{}\n\tveb.run[App, Context](mut app, 8080)\n}\n'
+	os.write_file(probe_path('main.v'), source)!
+	answer := call_tool_on(ws, 'v_veb_routes', '{}')
+	data := json.decode[map[string]json.Any](answer)!
+	routes := data['routes']!.as_array()
+	assert routes.len == 2, answer
+	first := routes[0].as_map()
+	assert first['method']!.str() == 'get', answer
+	assert first['path']!.str() == '/', answer
+	assert first['handler']!.str() == 'App.index', answer
+	second := routes[1].as_map()
+	assert second['method']!.str() == 'post', answer
+	assert second['path']!.str() == '/save', answer
+	assert second['handler']!.str() == 'Admin.index', answer
+}
+
+fn test_veb_routes_lists_routes_without_http_method_attribute() ! {
+	root := probe_root()!
+	path := os.join_path(root, 'main.v')
+	os.write_file(path, 'module main\n\nimport veb\n\n' +
+		'pub struct Context {\n\tveb.Context\n}\n\n' +
+		'pub struct SubContext {\n\tContext\n}\n\n' +
+		'pub struct PlainContext {}\n\n' +
+		'pub struct HasContextField {\n\tctx veb.Context\n}\n\n' +
+		'pub struct App {}\n\n' +
+		"pub fn (app &App) index(mut ctx Context) veb.Result {\n\treturn ctx.text('home')\n}\n\n" +
+		"@['/foo']\npub fn (app &App) foo(mut ctx Context) veb.Result {\n\treturn ctx.text('foo')\n}\n\n" +
+		"@[host: 'api.example.com']\npub fn (app &App) status(mut ctx Context) !veb.Result {\n\treturn ctx.text('ok')\n}\n\n" +
+		"@['host:api.example.com']\npub fn (app &App) host_nospace(mut ctx Context) veb.Result {\n\treturn ctx.text('ok')\n}\n\n" +
+		"@[description: 'health check']\nfn (app &App) health(mut ctx Context) veb.Result {\n\treturn ctx.text('ok')\n}\n\n" +
+		"@['description:desc']\npub fn (app &App) desc_nospace(mut ctx Context) veb.Result {\n\treturn ctx.text('ok')\n}\n\n" +
+		"@[veb.McpTool]\npub fn (app &App) tools(mut ctx Context) veb.Result {\n\treturn ctx.text('tools')\n}\n\n" +
+		"@[veb.OpenApi: 'meta']\n@[OpenApiSummary: 'sum']\n@[OpenApiOperationId: 'op']\npub fn (app &App) meta(mut ctx Context) veb.Result {\n\treturn ctx.text('meta')\n}\n\n" +
+		"@[veb.OpenApi]\npub fn (app &App) bare_openapi(mut ctx Context) veb.Result {\n\treturn ctx.text('meta')\n}\n\n" +
+		"pub fn (app &PlainContext) plain_ctx(mut ctx Context) veb.Result {\n\treturn ctx.text('ok')\n}\n\n" +
+		"pub fn (app &HasContextField) field_ctx(mut ctx Context) veb.Result {\n\treturn ctx.text('ok')\n}\n\n" +
+		"pub fn (mut ctx Context) not_found() veb.Result {\n\treturn ctx.text('404')\n}\n\n" +
+		"pub fn (mut ctx SubContext) custom_error() veb.Result {\n\treturn ctx.text('err')\n}\n\n" +
+		"pub fn (app &App) helper() string {\n\treturn 'helper'\n}\n\n" +
+		'pub fn (app &App) opt() ?veb.Result {\n\treturn none\n}\n\n' +
+		'pub fn (app &App) ptr() &veb.Result {\n\treturn unsafe { nil }\n}\n\n' +
+		'pub fn (app &App) arr() []veb.Result {\n\treturn []\n}\n\n' +
+		'pub fn (app &App) mp() map[string]veb.Result {\n\treturn {}\n}\n\n' +
+		'pub fn (app &App) other_mod() my_veb.Result {\n\treturn my_veb.Result{}\n}\n\n' +
+		'pub fn (app &App) other_type() veb.ResultExtra {\n\treturn veb.ResultExtra{}\n}\n\n' +
+		'pub fn (app &App) multi_ret() !(veb.Result, int) {\n\treturn veb.Result{}, 0\n}\n\n' +
+		'pub fn (app &App) bare_result() Result {\n\treturn Result{}\n}\n\n' +
+		"pub fn top_level(mut ctx Context) veb.Result {\n\treturn ctx.text('nope')\n}\n")!
+	routes := veb_routes(path)
+	expected := [
+		'get /index App.index',
+		'get /foo App.foo',
+		'get /status App.status',
+		'get /host_nospace App.host_nospace',
+		'get /health App.health',
+		'get /desc_nospace App.desc_nospace',
+		'get /tools App.tools',
+		'get /meta App.meta',
+		'get /bare_openapi App.bare_openapi',
+		'get /plain_ctx PlainContext.plain_ctx',
+		'get /field_ctx HasContextField.field_ctx',
+	]
+	got := routes.map('${it.method} ${it.path} ${it.handler}')
+	assert got == expected, '${got}'
+}
+
+fn test_veb_routes_handles_aliased_and_selective_veb_imports() ! {
+	root := probe_root()!
+	path := os.join_path(root, 'aliased.v')
+	os.write_file(path, 'module main\n\nimport veb as web\nimport veb { Result }\nimport my.veb as mv\n\n' +
+		'struct Context {\n\tweb.Context\n}\n\n' +
+		'struct App {}\n\n' +
+		"pub fn (app &App) home(mut ctx Context) web.Result {\n\treturn ctx.text('home')\n}\n\n" +
+		"@['/alt']\npub fn (app &App) alt(mut ctx Context) !Result {\n\treturn ctx.text('alt')\n}\n\n" +
+		'pub fn (app &App) fake(mut ctx Context) mv.Result {\n\treturn mv.Result{}\n}\n\n' +
+		"pub fn (mut ctx Context) not_found() web.Result {\n\treturn ctx.text('404')\n}\n")!
+	routes := veb_routes(path)
+	assert routes.len == 2, '${routes}'
+	assert routes[0].method == 'get' && routes[0].path == '/home' && routes[0].handler == 'App.home'
+	assert routes[1].method == 'get' && routes[1].path == '/alt' && routes[1].handler == 'App.alt'
+
+	no_veb_path := os.join_path(root, 'no_veb.v')
+	os.write_file(no_veb_path, 'module main\n\nstruct App {}\n\n' +
+		'pub fn (app &App) run() veb.Result {\n\treturn veb.Result{}\n}\n')!
+	assert veb_routes(no_veb_path).len == 0
+
+	shadowed_path := os.join_path(root, 'shadowed.v')
+	os.write_file(shadowed_path, 'module main\n\nimport veb as web\nimport other as veb\n\n' +
+		'struct App {}\n\n' +
+		'pub fn (app &App) real() web.Result {\n\treturn web.Result{}\n}\n\n' +
+		'pub fn (app &App) fake() veb.Result {\n\treturn veb.Result{}\n}\n')!
+	shadowed := veb_routes(shadowed_path)
+	assert shadowed.len == 1 && shadowed[0].handler == 'App.real', '${shadowed}'
+
+	selective_ctx_path := os.join_path(root, 'selective_ctx.v')
+	os.write_file(selective_ctx_path, 'module main\n\nimport veb { Context }\n\n' +
+		'struct App {}\n\n' +
+		"pub fn (app &App) ok(mut ctx Context) veb.Result {\n\treturn ctx.text('ok')\n}\n\n" +
+		"pub fn (mut ctx Context) not_found() veb.Result {\n\treturn ctx.text('404')\n}\n")!
+	selective_ctx := veb_routes(selective_ctx_path)
+	assert selective_ctx.len == 1 && selective_ctx[0].handler == 'App.ok', '${selective_ctx}'
+
+	generic_ctx_path := os.join_path(root, 'generic_ctx.v')
+	os.write_file(generic_ctx_path, 'module main\n\nimport veb\n\n' +
+		'struct Context[T] {\n\tveb.Context\n}\n\n' +
+		'struct SubCtx {\n\tContext[int]\n}\n\n' +
+		'struct App[T] {}\n\n' +
+		"pub fn (mut ctx Context[T]) not_found() veb.Result {\n\treturn ctx.text('404')\n}\n\n" +
+		"pub fn (mut ctx SubCtx) other_err() veb.Result {\n\treturn ctx.text('err')\n}\n\n" +
+		"pub fn (app &App[T]) index(mut ctx Context[T]) veb.Result {\n\treturn ctx.text('ok')\n}\n\n" +
+		"@['/x'; post]\npub fn (mut app App[T]) save(mut ctx Context[T]) !veb.Result {\n\treturn ctx.text('saved')\n}\n")!
+	generic_ctx := veb_routes(generic_ctx_path).map('${it.method} ${it.path} ${it.handler}')
+	assert generic_ctx == ['get /index App[T].index', 'post /x App[T].save'], '${generic_ctx}'
+}
+
+// routes_of returns the routes in `source` as `method path handler`, without `line`
+// and `column`.
+fn routes_of(source string) ![]string {
+	root := probe_root()!
+	path := os.join_path(root, 'routes.v')
+	os.write_file(path, source)!
+	return veb_routes(path).map('${it.method} ${it.path} ${it.handler}')
+}
+
+fn test_veb_routes_keeps_a_struct_that_is_both_app_and_context() ! {
+	// The app is its own context.
+	assert routes_of("module main
+
+import veb
+
+struct App {
+	veb.Context
+}
+
+pub fn (mut app App) index(mut ctx App) veb.Result {
+	return ctx.text('a')
+}
+
+pub fn (mut app App) implicit() veb.Result {
+	return app.text('b')
+}
+")! == [
+		'get /index App.index',
+		'get /implicit App.implicit',
+	]
+	// The app embeds `veb.Context`, but its handlers take another context.
+	assert routes_of("module main
+
+import veb
+
+struct Context {
+	veb.Context
+}
+
+struct App {
+	veb.Context
+}
+
+pub fn (mut app App) index(mut ctx Context) veb.Result {
+	return ctx.text('a')
+}
+
+pub fn (mut ctx Context) not_found() veb.Result {
+	return ctx.text('404')
+}
+")! == ['get /index App.index']
+	// Only the attributes show that the struct is an app. veb registers all of its
+	// methods then, also the ones without attributes.
+	assert routes_of("module main
+
+import veb
+
+struct App {
+	veb.Context
+}
+
+@['/c'; post]
+pub fn (mut app App) c() veb.Result {
+	return app.text('c')
+}
+
+@['/d']
+pub fn (mut app App) d() veb.Result {
+	return app.text('d')
+}
+
+pub fn (mut app App) e() veb.Result {
+	return app.text('e')
+}
+")! == ['post /c App.c', 'get /d App.d', 'get /e App.e']
+}
+
+fn test_veb_routes_leaves_out_a_context_method_with_a_path() ! {
+	assert routes_of("module main
+
+import veb
+
+struct Context {
+	veb.Context
+}
+
+struct App {}
+
+@['/']
+pub fn (app &App) index(mut ctx Context) veb.Result {
+	return ctx.text('a')
+}
+
+@['/404'; get]
+pub fn (mut ctx Context) not_found() veb.Result {
+	return ctx.text('404')
+}
+")! == ['get / App.index']
+}
+
+fn test_veb_routes_leaves_out_a_context_declared_in_another_file() ! {
+	for context in ['Context', 'RequestCtx'] {
+		assert routes_of("module main
+
+import veb
+
+struct App {}
+
+pub fn (app &App) index(mut ctx ${context}) veb.Result {
+	return ctx.text('a')
+}
+
+pub fn (app &App) show(id int) veb.Result {
+	return ctx.text('b')
+}
+
+pub fn (mut ctx ${context}) not_found() veb.Result {
+	return ctx.text('404')
+}
+
+pub fn (mut ctx ${context}) fail(msg string) veb.Result {
+	return ctx.text(msg)
+}
+")! == ['get /index App.index', 'get /show App.show'], context
+	}
+}
+
+fn test_veb_routes_reads_the_veb_module_itself() ! {
+	assert routes_of("module veb
+
+struct Ctx {
+	veb.Context
+}
+
+struct App {}
+
+pub fn (app &App) a(mut ctx Ctx) veb.Result {
+	return ctx.text('a')
+}
+
+pub fn (app &App) b(mut ctx Ctx) !Result {
+	return ctx.text('b')
+}
+
+pub fn (mut ctx Ctx) not_found() veb.Result {
+	return ctx.text('404')
+}
+")! == ['get /a App.a', 'get /b App.b']
+}
+
+fn test_veb_routes_takes_only_attributes_with_a_slash_as_paths() ! {
+	assert routes_of("module main
+
+import veb
+
+struct App {}
+
+@[inline]
+pub fn (app &App) a() veb.Result {
+	return ctx.text('a')
+}
+
+@['foo/bar'; post]
+pub fn (app &App) b() veb.Result {
+	return ctx.text('b')
+}
+
+@[deprecated: '/not/a/path']
+@['/c/:id']
+pub fn (app &App) c(id int) veb.Result {
+	return ctx.text('c')
+}
+")! == ['get /a App.a', 'post /b App.b', 'get /c/:id App.c']
+}
+
 fn test_veb_routes_ignores_a_plain_main() {
 	answer := call_tool('v_veb_routes', '{}')
 	assert answer.contains('"routes"'), answer
@@ -1426,7 +1743,69 @@ fn test_skill_status_reports_the_bundled_catalog() {
 	assert 'bundled_dir' in parsed, answer
 	assert 'project_dir' in parsed, answer
 	assert 'global_dir' in parsed, answer
+	assert 'out_of_date' in parsed, answer
+	assert 'project_out_of_date' in parsed, answer
+	assert 'global_out_of_date' in parsed, answer
 	assert (parsed['skills'] or { []json.Any{} }) is []json.Any, answer
+}
+
+fn test_skill_status_reports_out_of_date_global_skills() {
+	ws := probe_workspace()
+	catalog := skills.catalog(ws.vroot)
+	assert catalog.len > 0, 'expected bundled skills'
+	skill := catalog[0]
+
+	old_home := os.getenv_opt('HOME')
+	old_userprofile := os.getenv_opt('USERPROFILE')
+	fake_home := os.join_path(os.vtmp_dir(), 'v_vmcp_global_skills_${os.getpid()}')
+	os.rmdir_all(fake_home) or {}
+	os.mkdir_all(fake_home)!
+	os.setenv('HOME', fake_home, true)
+	os.setenv('USERPROFILE', fake_home, true)
+	defer {
+		if val := old_home {
+			os.setenv('HOME', val, true)
+		} else {
+			os.unsetenv('HOME')
+		}
+		if val := old_userprofile {
+			os.setenv('USERPROFILE', val, true)
+		} else {
+			os.unsetenv('USERPROFILE')
+		}
+		os.rmdir_all(fake_home) or {}
+	}
+
+	global_dir := skills.target_dir(.home_dir, '')
+	os.mkdir_all(global_dir)!
+	skills.install(skill, global_dir, skills.InstallOptions{})!
+	entry_path := os.join_path(global_dir, skill.name, skills.entry_file)
+	os.write_file(entry_path, os.read_file(entry_path)! + '\n<!-- modified -->\n')!
+
+	answer := skill_status(ws)
+	parsed := json.decode[map[string]json.Any](answer) or {
+		panic('the skill status did not render: ' + answer)
+	}
+	out_of_date := parsed['out_of_date']!.as_array().map(it.str())
+	project_out_of_date := parsed['project_out_of_date']!.as_array().map(it.str())
+	global_out_of_date := parsed['global_out_of_date']!.as_array().map(it.str())
+	assert skill.name in out_of_date, answer
+	assert skill.name in global_out_of_date, answer
+	assert skill.name !in project_out_of_date, answer
+
+	mut found := false
+	for item in parsed['skills']!.as_array() {
+		entry := item.as_map()
+		if entry['name']!.str() != skill.name {
+			continue
+		}
+		found = true
+		assert entry['in_global']!.bool(), answer
+		assert entry['out_of_date']!.bool(), answer
+		assert entry['global_out_of_date']!.bool(), answer
+		assert !entry['project_out_of_date']!.bool(), answer
+	}
+	assert found, 'skill ${skill.name} not found in status: ${answer}'
 }
 
 // replace_all substitutes every occurrence, which is what reading a rendered tab
@@ -1454,6 +1833,15 @@ fn test_instructions_describe_the_working_order() {
 	assert text.contains('expected_old'), 'the instructions must name the guard'
 	assert text.contains(ws.root), 'the instructions must name the workspace'
 	assert text.contains('read-only'), 'the instructions must report the mode'
+	assert text.contains('cache: true'), 'the instructions must teach verdict reuse'
+	// Verdict reuse is safe advice only together with what the key leaves out.
+	for limit in ['only V sources', '`salt`', '`cache_refresh: true`', 'rebuilt compiler'] {
+		assert text.contains(limit), 'the instructions must limit verdict reuse: ${limit}'
+	}
+	if ws.is_v_checkout {
+		assert text.contains('-g -keepc -o ./vnew cmd/v'), 'the instructions must teach the vnew build'
+		assert !text.contains('./v self'), 'the instructions must not teach overwriting ./v'
+	}
 }
 
 struct WireTool {
@@ -2834,6 +3222,93 @@ fn git_commit_all(root string) {
 	assert commit.exit_code == 0, commit.output
 }
 
+fn test_affected_limits_git_changes_to_the_project_subfolder() {
+	root := git_affected_root('subfolder')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	project := os.join_path(root, 'backend')
+	dep := os.join_path(project, 'dep', 'dep.v')
+	outside := os.join_path(root, 'backend_extra.v')
+	os.mkdir_all(os.dir(dep))!
+	os.write_file(os.join_path(project, 'v.mod'), sample_manifest)!
+	os.write_file(dep, 'module dep\npub const value = 1\n')!
+	os.write_file(os.join_path(project, 'main_test.v'), 'module main\nimport dep\nfn test_dep() { assert dep.value > 0 }\n')!
+	os.write_file(outside, 'module main\n')!
+	git_commit_all(root)
+	os.write_file(dep, 'module dep\npub const value = 2\n')!
+	os.rm(outside)!
+	ws := new_workspace(@VEXEROOT, project, false)
+	for args in ['{}', '{"base":"HEAD~0"}'] {
+		answer := call_tool_on(ws, 'v_affected', args)
+		data := json.decode[map[string]json.Any](answer)!
+		assert data['changed']!.as_array().map(it.str()) == ['dep/dep.v'], answer
+		assert data['affected_tests']!.as_array().map(it.str()) == ['main_test.v'], answer
+	}
+}
+
+// Git prints warnings to stderr, and `os.exec` merges them into the output.
+fn test_affected_ignores_git_warnings_when_locating_the_repository() {
+	root := git_affected_root('warnings')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	project := os.join_path(root, 'backend')
+	for dir in [root, project] {
+		source := os.join_path(dir, 'dep', 'dep.v')
+		os.mkdir_all(os.dir(source))!
+		os.write_file(os.join_path(dir, 'v.mod'), sample_manifest)!
+		os.write_file(source, 'module dep\n')!
+		os.write_file(os.join_path(dir, 'main_test.v'), 'module main\nimport dep\n')!
+	}
+	git_commit_all(root)
+	assert os.exec(['git', '-C', root, 'config', 'core.fsyncMethod', 'bogus']).exit_code == 0
+	// A deleted module directory is matched to its importers by path alone.
+	os.rmdir_all(os.join_path(root, 'dep'))!
+	os.rmdir_all(os.join_path(project, 'dep'))!
+	for dir, expected in {
+		root:    ['backend/dep/dep.v', 'dep/dep.v']
+		project: ['dep/dep.v']
+	} {
+		ws := new_workspace(@VEXEROOT, dir, false)
+		for args in ['{}', '{"base":"HEAD~0"}'] {
+			answer := call_tool_on(ws, 'v_affected', args)
+			data := json.decode[map[string]json.Any](answer)!
+			assert data['changed']!.as_array().map(it.str()) == expected, answer
+			tests := data['affected_tests']!.as_array().map(it.str())
+			assert tests == expected.map(it.replace('dep/dep.v', 'main_test.v')), answer
+		}
+	}
+}
+
+fn test_affected_follows_a_module_linked_from_outside_the_project() {
+	$if windows {
+		return
+	}
+	root := git_affected_root('linked_module')
+	outside := root + '_outside'
+	defer {
+		os.rmdir_all(root) or {}
+		os.rmdir_all(outside) or {}
+	}
+	os.rmdir_all(outside) or {}
+	os.mkdir_all(outside)!
+	os.write_file(os.join_path(outside, 'lib.v'), 'module lib\n')!
+	os.write_file(os.join_path(root, 'main_test.v'), 'module main\nimport lib\n')!
+	git_commit_all(root)
+	os.symlink(outside, os.join_path(root, 'lib'))!
+	ws := new_workspace(@VEXEROOT, root, false)
+	for staged in [false, true] {
+		if staged {
+			assert os.exec(['git', '-C', root, 'add', 'lib']).exit_code == 0
+		}
+		answer := call_tool_on(ws, 'v_affected', '{}')
+		data := json.decode[map[string]json.Any](answer)!
+		assert data['changed']!.as_array().len == 1, answer
+		assert data['affected_tests']!.as_array().map(it.str()) == ['main_test.v'], answer
+	}
+}
+
 fn test_affected_keeps_deleted_sources_in_the_seeds() {
 	root := git_affected_root('deleted')
 	defer {
@@ -2920,6 +3395,196 @@ fn test_test_run_changed_runs_only_affected_tests() {
 	assert field(flat, 'exit_code') == '0', answer
 }
 
+// test_run_arguments places compiler options before `test` and runner options
+// after it, and preserves the difference between an omitted and empty `changed`.
+fn test_test_run_arguments_order_cache_and_seed() {
+	mut got := test_run_arguments(['-cc', 'tcc'], 'src', false, '', false, false, '', '')
+	assert got == ['-cc', 'tcc', '-silent', 'test', 'src'], '${got}'
+	got = test_run_arguments([], 'src', true, '', true, false, '', '42')
+	assert got == ['-silent', 'test', '-seed', '42', '--changed', '--cache', 'src'], '${got}'
+	got = test_run_arguments([], 'src', true, 'HEAD~1', false, true, '', 'random')
+	assert got == ['-silent', 'test', '-seed', 'random', '--changed=HEAD~1', '--cache',
+		'--cache-refresh', 'src'], '${got}'
+	got = test_run_arguments([], 'src', false, '', false, true, 'verdicts', '')
+	assert got == ['-silent', 'test', '--cache=verdicts', '--cache-refresh', 'src'], '${got}'
+}
+
+// Settings of an outer `v test`, or of `ci/common/runner.v`, that narrow what a
+// nested runner selects, turn its verdict cache off or change its verdict keys.
+const outer_runner_settings = ['VTEST_ONLY', 'VTEST_ONLY_FN', 'VTEST_RESUME_DIR', 'VTEST_CACHE_SALT']
+
+// unset_outer_runner_settings clears those settings and returns the ones that
+// were set, for `restore_outer_runner_settings`.
+fn unset_outer_runner_settings() map[string]string {
+	mut saved := map[string]string{}
+	for name in outer_runner_settings {
+		if value := os.getenv_opt(name) {
+			saved[name] = value
+		}
+		os.unsetenv(name)
+	}
+	return saved
+}
+
+// restore_outer_runner_settings puts the settings back. One that was not set
+// is unset again, which is not the same as setting it to an empty string.
+fn restore_outer_runner_settings(saved map[string]string) {
+	for name in outer_runner_settings {
+		if name in saved {
+			os.setenv(name, saved[name], true)
+		} else {
+			os.unsetenv(name)
+		}
+	}
+}
+
+// `v_test_run` forwards cache and seed options to the test runner.
+fn test_test_run_forwards_cache_and_seed() {
+	root := probe_root() or { panic(err) }
+	os.mkdir_all(os.join_path(root, 'seeded'))!
+	os.write_file(os.join_path(root, 'seeded', 'one_test.v'),
+		'module seeded\n\nfn test_one() {\n\tassert true\n}\n')!
+	ws := new_workspace(@VEXEROOT, root, false)
+	saved := unset_outer_runner_settings()
+	defer {
+		restore_outer_runner_settings(saved)
+	}
+	answer := call_tool_on(ws, 'v_test_run',
+		'{"path": "seeded", "cache": true, "cache_refresh": true, "seed": "42"}')
+	flat := replace_all(answer, '\t', '')
+	assert field(flat, 'exit_code') == '0', answer
+	command := json.decode[map[string]json.Any](answer)!['command']!.str()
+	expected := [
+		os.quoted_path('-silent'),
+		os.quoted_path('test'),
+		os.quoted_path('-seed'),
+		os.quoted_path('42'),
+		os.quoted_path('--cache'),
+		os.quoted_path('--cache-refresh'),
+		os.quoted_path(ws.resolve('seeded')!),
+	].join(' ')
+	assert command.ends_with(expected), command
+}
+
+// v_test_run must declare the cache and seed arguments in its input schema so
+// MCP clients can discover what TOOLS.md documents.
+fn test_test_run_declares_cache_and_seed_in_input_schema() {
+	for spec in tool_specs() {
+		if spec.tool.name != 'v_test_run' {
+			continue
+		}
+		schema := json.decode[SchemaArguments](spec.tool.input_schema, strict: true)!
+		for name in ['cache', 'cache_refresh', 'cache_dir', 'salt', 'seed'] {
+			assert name in schema.properties, 'v_test_run omits `${name}` from input_schema'
+		}
+		return
+	}
+	assert false, 'v_test_run is missing from the tool catalogue'
+}
+
+// `cache_dir` and `salt` control where verdicts are stored and which external
+// inputs they depend on, and the reply says how many verdicts were reused.
+fn test_test_run_cache_dir_and_salt() {
+	root := probe_root()!
+	os.mkdir_all(os.join_path(root, 'salted'))!
+	// The test reads a file the verdict key does not know about.
+	data := os.join_path(root, 'salted', 'data.txt')
+	os.write_file(data, 'good')!
+	os.write_file(os.join_path(root, 'salted', 'one_test.v'),
+		"module salted\n\nimport os\n\nfn test_one() {\n\tassert os.read_file(os.join_path(@VMODROOT, 'salted', 'data.txt'))! == 'good'\n}\n")!
+	ws := new_workspace(@VEXEROOT, root, false)
+	saved := unset_outer_runner_settings()
+	defer {
+		restore_outer_runner_settings(saved)
+	}
+	// A salt from the environment applies to calls without `salt`; one from a
+	// call must not leak into the long-lived MCP server.
+	os.setenv('VTEST_CACHE_SALT', 'outer', true)
+	first := call_tool_on(ws, 'v_test_run',
+		'{"path": "salted", "cache_dir": "build/verdicts", "salt": "one"}')
+	assert field(first, 'exit_code') == '0', first
+	assert field(first, 'passed_from_cache') == '0', first
+	assert os.getenv('VTEST_CACHE_SALT') == 'outer', 'salt leaked into the server'
+	// A relative directory is below the workspace root, not the server's own.
+	assert os.walk_ext(os.join_path(root, 'build', 'verdicts'), '.verdict').len == 1, first
+	// The same salt reuses the verdict, also after the data file changed.
+	os.write_file(data, 'bad')!
+	same := call_tool_on(ws, 'v_test_run',
+		'{"path": "salted", "cache_dir": "build/verdicts", "salt": "one"}')
+	assert field(same, 'exit_code') == '0', same
+	assert field(same, 'passed_from_cache') == '1', same
+	// Another salt, or a refresh, runs the test again.
+	for arguments in ['"salt": "two"', '"salt": "one", "cache_refresh": true'] {
+		again := call_tool_on(ws, 'v_test_run',
+			'{"path": "salted", "cache_dir": "build/verdicts", ${arguments}}')
+		assert field(again, 'exit_code') == '1', again
+		assert field(again, 'passed_from_cache') == '0', again
+	}
+}
+
+// Without a cache option there is no count to report.
+fn test_cached_test_files_reads_only_the_runner_report() {
+	assert cached_test_files('cache: 3 test file(s) passed from cache\n') == 3
+	assert cached_test_files('cache: 3 test file(s) passed from cache\r\n---- Testing... ----\r\n') == 3
+	assert cached_test_files('cache: could not prepare a_test.v: x\ncache: 2 test file(s) passed from cache\n') == 2
+	assert cached_test_files('') == 0
+	// A failing test can print anything, but only after the session started.
+	assert cached_test_files('---- Testing... ----\ncache: 7 test file(s) passed from cache\n') == 0
+	ws := probe_workspace()
+	plain := check_json(ws, ws.root, CompilerRun{}, [], '', 0)
+	assert !plain.contains('passed_from_cache'), plain
+}
+
+// `cache_dir` is confined to the workspace like every other path, also when the
+// directory does not exist yet or a symlink leads out.
+fn test_test_run_cache_dir_stays_inside_the_workspace() {
+	root := probe_root()!
+	outside := os.join_path(os.dir(root), 'escaped')
+	os.write_file(os.join_path(root, 'one_test.v'), 'module main\n\nfn test_one() {\n\tassert true\n}\n')!
+	ws := new_workspace(@VEXEROOT, root, false)
+	mut escapes := ['../escaped', 'build/../../escaped', outside]
+	$if !windows {
+		target := os.join_path(os.dir(root), 'link_target')
+		os.mkdir_all(target)!
+		os.symlink(target, os.join_path(root, 'link'))!
+		escapes << ['link', 'link/new/verdicts']
+	}
+	for cache_dir in escapes {
+		answer := call_tool_on(ws, 'v_test_run',
+			'{"path": "one_test.v", "cache_dir": ${json.encode(cache_dir)}}')
+		message := field(answer, 'error')
+		assert message.contains('outside the workspace root') || message.contains('cannot resolve'), '${cache_dir}: ${answer}'
+	}
+	assert !os.exists(outside)
+	assert os.walk_ext(os.dir(root), '.verdict') == []
+}
+
+// A read-only server promises that no tool writes into the project, so it takes
+// no `cache_dir`; the user cache directory keeps working.
+fn test_test_run_read_only_refuses_cache_dir() {
+	root := probe_root()!
+	os.mkdir_all(os.join_path(root, 'kept'))!
+	os.write_file(os.join_path(root, 'kept', 'one_test.v'), 'module kept\n\nfn test_one() {\n\tassert true\n}\n')!
+	ws := new_workspace(@VEXEROOT, root, true)
+	saved := unset_outer_runner_settings()
+	defer {
+		restore_outer_runner_settings(saved)
+	}
+	refused := call_tool_on(ws, 'v_test_run', '{"path": "kept", "cache_dir": "verdicts"}')
+	assert field(refused, 'error').contains('read-only'), refused
+	assert !os.exists(os.join_path(root, 'verdicts'))
+	// The first run refreshes, so an entry of an earlier process cannot be hit.
+	for refresh, expected in {
+		'true':  '0'
+		'false': '1'
+	} {
+		answer := call_tool_on(ws, 'v_test_run',
+			'{"path": "kept", "cache": true, "cache_refresh": ${refresh}}')
+		assert field(answer, 'exit_code') == '0', answer
+		assert field(answer, 'passed_from_cache') == expected, answer
+	}
+}
+
 // verify_spec returns the catalogue entry for `v_verify`.
 fn verify_spec() ToolSpec {
 	for spec in tool_specs() {
@@ -2972,6 +3637,8 @@ fn test_v_verify_validates_version_paths_and_requirements() {
 	os.write_file(probe_path('guard.v'), 'module main\nfn f(x int) int { return x }')!
 	missing := call_tool_on(ws, 'v_verify', '{"path":"guard.v","against":"missing_old.v"}')
 	assert missing.contains('workspace file'), missing
+	no_baseline := call_tool_on(ws, 'v_verify', '{"path":"guard.v","preserve_contracts":true}')
+	assert no_baseline.contains('preserve_contracts requires against'), no_baseline
 	invalid := call_tool_on(ws, 'v_verify', '{"path":"guard.v","require":"--repair"}')
 	assert invalid.contains('invalid verification requirements'), invalid
 	if solver_path() == '' { return }

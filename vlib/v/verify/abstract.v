@@ -295,29 +295,52 @@ fn (mut g Generator) share_local(node &flat.Node, name string) ! {
 	g.shares_locals = true
 }
 
-// A direct metadata assignment with a stable right-hand side cannot resize
-// the local array, even if another value holds its address.
-fn (g &Generator) array_metadata_owner(node &flat.Node, state State) string {
-	if node.op != .assign || node.children_count != 2 || g.inline_exit.active || g.in_induction {
-		return ''
-	}
-	field := g.a.child_node(node, 0)
-	if field.kind != .selector || field.children_count != 1
-		|| field.value !in ['offset', 'flags', 'cap'] {
-		return ''
-	}
-	owner := g.a.child_node(field, 0)
+// Only a local header has a unique name. Two mut parameters can refer
+// to the same array, even when their names differ.
+fn (g &Generator) is_local_scalar_array(owner &flat.Node, state State) bool {
 	if owner.kind != .ident || owner.children_count != 0 || owner.value in g.entry_bindings
-		|| g.smart_cast_roots[owner.value] {
-		return ''
+		|| g.smart_cast_roots[owner.value] || g.inline_exit.active || g.in_induction {
+		return false
 	}
-	binding := state.bindings[owner.value] or { return '' }
+	binding := state.bindings[owner.value] or { return false }
 	array := binding.value
-	if !binding.is_mut || array.typ != .array || array.fixed_length >= 0 || array.pointer
-		|| array.element_type == .opaque || !g.is_stable_operand(g.a.child(node, 1), state) {
+	return binding.is_mut && array.typ == .array && array.fixed_length < 0 && !array.pointer
+		&& array.element_type != .opaque
+}
+
+// A stable header write either leaves the length alone or has already
+// recorded its new value in set_length or append_element.
+fn (g &Generator) array_header_owner(node &flat.Node, state State) string {
+	field := if node.kind == .selector_assign && node.children_count == 2 {
+		lhs := g.a.child_node(node, 0)
+		if lhs.value != 'len' && (node.op != .assign || lhs.value !in ['offset', 'flags', 'cap']) {
+			return ''
+		}
+		if !g.is_stable_operand(g.a.child(node, 1), state) { return '' }
+		lhs
+	} else if node.kind == .expr_stmt && node.children_count == 1 {
+		expr := g.a.child_node(node, 0)
+		if is_append(expr) {
+			owner := g.a.child_node(expr, 0)
+			rhs := g.a.child(expr, 1)
+			if !g.is_local_scalar_array(owner, state) || !g.is_stable_operand(rhs, state)
+				|| (g.has_index(rhs) && g.is_method_name('[]')) {
+				return ''
+			}
+			return owner.value
+		}
+		if expr.kind != .postfix || expr.op !in [.inc, .dec] || expr.children_count != 1 {
+			return ''
+		}
+		lhs := g.a.child_node(expr, 0)
+		if lhs.value != 'len' { return '' }
+		lhs
+	} else {
 		return ''
 	}
-	return owner.value
+	if field.kind != .selector || field.children_count != 1 { return '' }
+	owner := g.a.child_node(field, 0)
+	return if g.is_local_scalar_array(owner, state) { owner.value } else { '' }
 }
 
 // writes_local_memory reports whether a statement itself writes a local that
@@ -327,8 +350,8 @@ fn (g &Generator) writes_local_memory(node &flat.Node, state State) bool {
 	match node.kind {
 		.index_assign, .asm_stmt { return true }
 		.selector_assign {
-			owner := g.array_metadata_owner(node, state)
-			return owner == '' || g.escaped_header(owner)
+			owner := g.array_header_owner(node, state)
+			return owner == '' || g.a.child_node(node, 0).value == 'len' || g.escaped_header(owner)
 		}
 		.assign, .decl_assign {
 			for index, child in g.a.children_of(node) {
@@ -1690,6 +1713,12 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		}
 		target = copy_target
 	}
+	if !named && node.children_count == 1 && value.typ == .unsigned8 && value.alias_name == ''
+		&& target == 'u8.${method}' && g.signatures[target].module_name == 'builtin' {
+		if ranges := byte_class_ranges[method] {
+			return g.define(byte_in_ranges(g.stored_value(value).term, ranges), .boolean)
+		}
+	}
 	array_call := !named && node.children_count == 1 && value.typ == .array
 	endpoint := array_call && target in ['array.first', 'array.last']
 	pop := array_call && target in ['array.pop', 'array.pop_left'] && g.builtin_array_pop(value, method)
@@ -1698,11 +1727,19 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		g.safety(node, 'array is not empty', nonempty, mut state)
 		state.path = g.path_and(state.path, nonempty)
 	}
-	// Unknown element copies or shared headers still need the abstract call.
 	if pop {
 		if result_type := g.local_pop_type(receiver, value, state) {
 			g.check_local_effect(node)!
 			return g.pop_element(node, receiver.value, value, result_type, method == 'pop_left', mut state)
+		}
+		if g.escaped_headers[receiver.value] && g.is_local_scalar_array(receiver, state) {
+			// A pointer can observe the pop. Refresh shared memory as for an
+			// abstract call, but a built-in pop still removes exactly one item.
+			g.expose_place(callee, receiver_id, state)!
+			g.unseen_effect(node, true, mut state)!
+			refreshed := state.bindings[receiver.value].value
+			return g.pop_element(node, receiver.value, Value{ ...refreshed, length: value.length },
+				value.element_type, method == 'pop_left', mut state)
 		}
 	}
 	if endpoint {
@@ -1827,6 +1864,7 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 			return result
 		}
 	}
+	facts := if named { TextCall{} } else { g.text_call(node, target, value, state) }
 	mut argument_ids := [receiver_id]
 	argument_ids << g.a.children_of(node)[1..]
 	if named {
@@ -1848,7 +1886,9 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 				value: Value{ ...value, type_name: g.type_name_in(signature.module_name, typ) }
 			}
 		}
-		return g.abstract_call(node, target, argument_ids, mut state)
+		result := g.abstract_call(node, target, argument_ids, mut state)!
+		g.assume_text_result(facts, result, mut state)
+		return result
 	}
 	// The receiver was evaluated above; pass the remaining arguments only.
 	signature := g.signatures[target]
@@ -1870,11 +1910,13 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		g.expose_place(callee, receiver_id, state)!
 	}
 	g.receiver_carries_pointers = g.carries_pointers(value) || unmodeled_global || by_address
-	return g.abstract_call_with(node, target, Signature{
+	result := g.abstract_call_with(node, target, Signature{
 		...signature
 		parameters:  signature.parameters[1..]
 		result_from: signature.result_from - 1
-	}, argument_ids[1..], mut state)
+	}, argument_ids[1..], mut state)!
+	g.assume_text_result(facts, result, mut state)
+	return result
 }
 
 // expose_place records that a call receives the address of `id`, such as
@@ -2764,16 +2806,12 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 	}
 	// An exposed header still needs fresh contents. Preserve only the length
 	// of the assignment target without changing which aliases share a term.
-	metadata_owner := if g.refreshes_memory && node.kind == .selector_assign {
-		g.array_metadata_owner(node, state)
-	} else {
-		''
-	}
+	header_owner := if g.refreshes_memory { g.array_header_owner(node, state) } else { '' }
 	mut done := map[string]bool{}
 	for variable in changed {
 		if done[variable] { continue }
 		previous := state.bindings[variable] or { continue }
-		fresh := if (keep[variable] || variable == metadata_owner) && previous.value.typ in [
+		fresh := if (keep[variable] || variable == header_owner) && previous.value.typ in [
 			.array,
 			.text,
 		] {

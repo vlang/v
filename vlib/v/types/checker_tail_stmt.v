@@ -12322,8 +12322,14 @@ pub fn (tc &TypeChecker) const_int_value_in_module(name string, module_name stri
 	}
 	mut candidates := []string{}
 	if has_dot {
-		alias_key, ambiguous := tc.const_import_alias_key(name.all_before_last('.'),
-			name.all_after_last('.'))
+		alias := name.all_before_last('.')
+		if tc.a.shared_import_names[alias] && name in tc.const_exprs && name !in seen {
+			// The full path of the constant.
+			mut next_seen := seen.clone()
+			next_seen << name
+			return tc.const_int_expr(tc.const_exprs[name], tc.const_modules[name] or { module_name }, next_seen)
+		}
+		alias_key, ambiguous := tc.const_import_alias_key(alias, name.all_after_last('.'))
 		if ambiguous {
 			return none
 		}
@@ -12533,7 +12539,13 @@ fn (tc &TypeChecker) const_int_enum_selector_value_resolving(text string, mut re
 	if dot <= 0 || dot >= expr.len - 1 {
 		return none
 	}
-	enum_name_id := tc.resolve_enum_name(flat.source_type_id(trimmed_space(expr[..dot]))) or { return none }
+	written_id := flat.source_type_id(trimmed_space(expr[..dot]))
+	// The full path of an enum comes before the imports of the file.
+	enum_name_id := if tc.a.shared_import_names[expr.all_before('.')] && written_id in tc.enum_names {
+		written_id
+	} else {
+		tc.resolve_enum_name(written_id) or { return none }
+	}
 	field := tc.enum_field_name(enum_name_id, trimmed_space(expr[dot + 1..])) or { return none }
 	for item in tc.comptime_static_enum_decl_value_cases_resolving(enum_name_id, field, mut resolving) {
 		if item.name == field && item.has_value {
@@ -12552,6 +12564,36 @@ fn (tc &TypeChecker) const_int_enum_selector_value_resolving(text string, mut re
 	return none
 }
 
+// const_selector_text returns the text of the selector `id` with the full path of its module when
+// files give the name of the module different meanings.
+fn (tc &TypeChecker) const_selector_text(id flat.NodeId, node &flat.Node) string {
+	text := tc.expr_key(id)
+	if tc.a.shared_import_names.len == 0 {
+		return text
+	}
+	alias := text.all_before('.')
+	if !tc.a.shared_import_names[alias] {
+		return text
+	}
+	file := tc.a.source_files[node.pos.id] or { return text }
+	info := tc.file_imports_by_file[file.name] or { return text }
+	if isnil(info) {
+		return text
+	}
+	module_name := info.imports[alias] or {
+		tc.resolve_own_module_alias(info, alias) or { return text }
+	}
+	return module_name + text[alias.len..]
+}
+
+// ident_is_no_const_of_its_module reports that only constants of other modules have the bare
+// name of an identifier. It cannot name them: it is a local, or it is not defined.
+fn (tc &TypeChecker) ident_is_no_const_of_its_module(node &flat.Node, module_name string) bool {
+	return node.value in tc.const_suffixes && !node.value.contains('.')
+		&& tc.const_key_in_module(node.value, module_name) == none
+		&& tc.const_key_for_ident(node) == none
+}
+
 // const_int_expr supports const int expr handling for TypeChecker.
 fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []string) ?int {
 	if int(id) < 0 {
@@ -12568,6 +12610,9 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			return match_char_literal_value(node.value)
 		}
 		.ident {
+			if tc.ident_is_no_const_of_its_module(node, module_name) {
+				return none
+			}
 			return tc.const_int_value_in_module(node.value, module_name, seen)
 		}
 		.paren {
@@ -12597,7 +12642,7 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			return tc.const_int_enum_selector_value(node.value)
 		}
 		.selector {
-			return tc.const_int_value_in_module(tc.expr_key(id), module_name, seen)
+			return tc.const_int_value_in_module(tc.const_selector_text(id, node), module_name, seen)
 		}
 		.sizeof_expr {
 			return tc.const_sizeof_type_value(node.source_value_id())
@@ -12795,6 +12840,9 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 			}
 		}
 		.ident {
+			if tc.ident_is_no_const_of_its_module(node, module_name) {
+				return none
+			}
 			if v := tc.const_uint_value_in_module(node.value, module_name, seen) {
 				return v
 			}
@@ -24064,7 +24112,7 @@ fn top_level_space_index(s string) int {
 
 // fn_type_param_head_is_name supports fn type param head is name handling for types.
 fn fn_type_param_head_is_name(head string, tail string) bool {
-	if head == '' || tail == '' || head.starts_with('fn') || head.starts_with('&') || head.starts_with('[') {
+	if head == '' || tail == '' || head.starts_with('fn') || head.starts_with('&') || head.contains('[') {
 		return false
 	}
 	if head in ['shared', 'atomic', 'chan', 'thread', 'map'] || head.contains('.') || is_builtin_type_name(head) {

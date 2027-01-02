@@ -15,6 +15,9 @@ An anonymous struct return type consumes its own braces. A V function definition
 a separate body. Both `is` and `!is` require a type on the right.
 
 Separate each map key from its value with `:`. A map spread such as `...other` needs no colon.
+When every entry is a single expression on its own line, the braces may be another construct in the
+wrong place, so the checker reports them. In a generic function or method and in a `$for` body the
+parser still reports them at once, because the checker does not see their entries there.
 
 Specify a key type between the brackets of a map type, as in `map[string]int`.
 
@@ -22,6 +25,7 @@ A constant needs a value or a declared type. A bare `const aa` is a parse error.
 
 A stray `)` at the start of a statement is a parse error.
 Where an expression is required, a stray `=`, `:=`, `:`, `==`, `]` or `)` is reported at that token.
+A cast and `dump` accept a comma after their value, as in `u8(1,)`.
 
 Parenthesized expressions may span lines, including a line break before the closing `)`.
 Line comments in a multiline condition preserve its grouping and any following `&&` or `||`.

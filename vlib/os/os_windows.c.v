@@ -624,6 +624,33 @@ fn translated_utf16le_output(raw string) bool {
 	return translated
 }
 
+// win_read_handle_to_end reads everything that remains to be read from `handle`, the read end of
+// a pipe, and returns the bytes as they came. It asks for `process_output_read_size` bytes at a
+// time, and stops when a read fails or returns nothing, which is what a pipe does once every
+// write end is closed.
+fn win_read_handle_to_end(handle &u32) string {
+	buf := process_output_block()
+	mut all := strings.new_builder(1024)
+	for {
+		mut bytes_read := u32(0)
+		// ReadFile fills at most process_output_read_size bytes of the buffer and reports how
+		// many it wrote.
+		ok := unsafe { C.ReadFile(handle, buf, u32(process_output_read_size), voidptr(&bytes_read), 0) }
+		if !ok || bytes_read == 0 {
+			break
+		}
+		// Only the first bytes_read bytes of the buffer hold data of this read.
+		unsafe { all.write_ptr(buf, int(bytes_read)) }
+	}
+	text := all.str()
+	// `text` is a copy; the builder and the buffer are not used after this.
+	unsafe {
+		all.free()
+		C.free(buf)
+	}
+	return text
+}
+
 @[manualfree]
 fn decode_windows_captured_output(raw string) string {
 	if raw.len == 0 {
@@ -1281,7 +1308,9 @@ fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
 // mkdir creates a new directory with the specified path.
 // After `\\?\` Windows takes every name as it is: `\\?\C:\a.` makes `a.`, where `C:\a.` makes `a`,
 // and `..` or a doubled separator between names is an error. A `/` in such a path still counts
-// as `\`.
+// as `\`. A path after `\\?\` or `\\.\` where Windows reports success and makes no directory, such
+// as `\\?\NUL`, is an error with code 123. Where the account may not look at the new directory,
+// the success is taken as it is.
 pub fn mkdir(path string, params MkdirParams) ! {
 	if path == '.' {
 		return
@@ -1303,6 +1332,26 @@ pub fn mkdir(path string, params MkdirParams) ! {
 		error_num := int(C.GetLastError())
 		return error_with_code('mkdir failed for "${apath}", because CreateDirectory returned: ' +
 			get_error_msg(error_num), error_num)
+	}
+	// For a device that holds no directories, such as `\\?\NUL`, CreateDirectory reports success
+	// and makes nothing. Which devices do so depends on the computer and the account.
+	if has_device_prefix(apath) {
+		attributes := C.GetFileAttributesW(w_apath)
+		// Read the code before anything else can change it.
+		look_code := if attributes == u32(C.INVALID_FILE_ATTRIBUTES) {
+			int(C.GetLastError())
+		} else {
+			0
+		}
+		is_directory := attributes != u32(C.INVALID_FILE_ATTRIBUTES)
+			&& attributes & u32(C.FILE_ATTRIBUTE_DIRECTORY) != 0
+		// 5 is ERROR_ACCESS_DENIED: the account may not look at what it made, in a folder that it
+		// may add to and not list. That says nothing about the directory, so the success stands.
+		if !is_directory && look_code != 5 {
+			// 123 is ERROR_INVALID_NAME.
+			return error_with_code('mkdir failed for "${apath}", because CreateDirectory made no directory there',
+				123)
+		}
 	}
 }
 
@@ -1564,23 +1613,7 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 	}
 	close_valid_handle(&child_stdout_write)
 	v_os_execute_unlock()
-	buf := [4096]u8{}
-	mut read_data := strings.new_builder(1024)
-	for {
-		mut result := false
-		mut bytes_read := u32(0)
-		unsafe {
-			result = C.ReadFile(child_stdout_read, &buf[0], 1000, voidptr(&bytes_read), 0)
-		}
-		if result == false || bytes_read == 0 {
-			break
-		}
-		unsafe {
-			read_data.write_ptr(&buf[0], int(bytes_read))
-		}
-	}
-	soutput := decode_windows_captured_output(read_data.str())
-	unsafe { read_data.free() }
+	soutput := decode_windows_captured_output(win_read_handle_to_end(child_stdout_read))
 	mut exit_code := u32(0)
 	C.WaitForSingleObject(proc_info.h_process, C.INFINITE)
 	// The SDK DWORD output is a 32-bit value; use its exact pointer type.

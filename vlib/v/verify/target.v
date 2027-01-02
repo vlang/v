@@ -52,7 +52,7 @@ fn (mut g Generator) size_or_value(id flat.NodeId, mut state State) !Value {
 		return g.fresh_scalar(g.source_text(node), .unsigned)
 	}
 	size := if typ == .boolean { 1 } else { g.width(typ) / 8 }
-	return Value{ typ: .unsigned, term: '(_ bv${size} 32)' }
+	return Value{ typ: .unsigned, term: '(_ bv${size} 32)', typed_integer_constant: true }
 }
 
 // CBuiltin is a C function whose documented semantics the verifier models.

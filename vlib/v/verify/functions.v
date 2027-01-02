@@ -547,12 +547,27 @@ fn (mut g Generator) check_body(function Function) ! {
 			}
 		}
 	}
+	if g.version.contracts {
+		// Both snapshots quantify over the same arbitrary result, independent of the body.
+		g.definitions << '(declare-fun candidate_result () ${g.sort(function.result_type)})'
+		g.inputs << Input{ name: 'result', symbol: 'candidate_result', type_name: function.result_type.name() }
+	}
 	for clause_id in function.requires {
 		condition := g.contract_condition(clause_id, mut state, false)!
 		g.record_fact(condition.term, g.a.child_node(g.a.node(clause_id), 0))
 		state.path = g.path_and(state.path, condition.term)
 	}
 	if function.requires.len > 0 { g.precondition_feasibility(node, state.path) }
+	if g.version.enabled { g.version.pre = state.path }
+	if g.version.contracts {
+		mut post := State{ bindings: state.bindings.clone(), path: state.path }
+		post.bindings['result'] = Binding{ value: Value{ typ: function.result_type, term: 'candidate_result' } }
+		for clause in function.ensures {
+			condition := g.contract_condition(clause, mut post, false)!
+			post.path = g.path_and(post.path, condition.term)
+		}
+		g.version.post = post.path
+	}
 	if g.implementation != '' && function.name == g.implementation {
 		g.expected_result = g.evaluate_reference(function, state.path)!
 	}

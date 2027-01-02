@@ -1422,12 +1422,16 @@ struct NestedRows {
 }
 
 fn test_nested_array_roundtrip() {
-	input := NestedRows{ rows: [[1, 2], []int{}, [3]], labels: {
-		'a': ['one', 'two']
-		'b': []string{}
-	}, bytes: {
-		1: [u8(1), 2]
-	} }
+	input := NestedRows{
+		rows:   [[1, 2], []int{}, [3]]
+		labels: {
+			'a': ['one', 'two']
+			'b': []string{}
+		}
+		bytes:  {
+			1: [u8(1), 2]
+		}
+	}
 	data := encode_binary(input)!
 	decoded := decode_binary[NestedRows](data)!
 	assert decoded.rows == input.rows

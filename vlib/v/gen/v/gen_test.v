@@ -100,6 +100,16 @@ fn test_formatter_keeps_the_spacing_of_compile_time_conditions() {
 	assert vfmt('comptime_condition_spacing', source) == source
 }
 
+fn test_formatter_preserves_comptime_arithmetic_operators() {
+	source := "const size = 5\n\nfn main() {\n\t\$if size + 1 == 2 * 3 {\n\t\tprintln('six')\n\t}\n\t\$if size - 1 == 8 / 2 {\n\t\tprintln('four')\n\t}\n\t\$if size == -5 {\n\t\tprintln('negative')\n\t}\n}\n"
+	assert vfmt('comptime_arithmetic', source) == source
+}
+
+fn test_formatter_preserves_comptime_power_and_nested_signs() {
+	source := 'const size = 5\n\nfn main() {\n\t\$if size ** 2 == 25 && size == - -5 {\n\t\tprintln(size)\n\t}\n}\n'
+	assert vfmt('comptime_power_signs', source) == source
+}
+
 fn test_formatter_keeps_binary_ampersands_after_array_literals() {
 	// `v fmt` wrote `assert a == []&&b{} == []`: the `&&` after the `]` was read as the
 	// reference prefix of an element type.
@@ -587,6 +597,14 @@ fn test_formatter_keeps_trailing_block_and_struct_update_comments_inside() {
 	out := vfmt('trailing_block_update_comments', source)
 	assert out == source, out
 	assert vfmt('trailing_block_update_comments_twice', out) == out
+}
+
+fn test_formatter_leaves_no_space_between_an_operator_and_a_comment_line() {
+	source := 'fn both(a bool, b bool) bool {\n\treturn a &&\n\t\t// the other one\n\t\tb\n}\n'
+	out := vfmt('comment_after_operator', source)
+	assert out.contains('&&\n'), out
+	assert !out.contains(' \n'), out
+	assert vfmt('comment_after_operator_twice', out) == out
 }
 
 fn test_formatter_preserves_unsafe_and_defer_source_layout() {
@@ -2074,6 +2092,11 @@ fn test_channel_ops() {
 	assert !out.contains('->')
 }
 
+fn test_formatter_preserves_comptime_accessor_zero_values() {
+	source := "fn main() {\n\tx := ?int(5)\n\tprintln(typeof(x).payload_type{})\n\tprintln(typeof(x){})\n\tprintln('__v_comptime_zero')\n}\n"
+	assert vfmt('comptime_accessor_zero', source) == source
+}
+
 fn test_comptime_selector() {
 	out := vfmt('ctsel', 'fn f[T](owned T) {\n\tdrop_owned(owned.\$(field.name))\n}\n')
 	assert out.contains('owned.\$(field.name)')
@@ -3333,4 +3356,9 @@ fn test_formatter_preserves_comptime_block() {
 }
 '
 	assert vfmt('comptime_block', source) == source
+}
+
+fn test_deprecated_type_alias_preserves_distinctness() {
+	source := '@[deprecated]\ntype Alias = int\n\ntype Count = distinct int\n'
+	assert vfmt('deprecated_type_alias', source) == source
 }

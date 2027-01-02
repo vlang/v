@@ -1016,6 +1016,10 @@ fn fastc_needs_space(last u8, next string) bool {
 	if next.len == 0 {
 		return false
 	}
+	// Keep a unary sign from forming a C increment or decrement token.
+	if last in [`+`, `-`] && next[0] == last {
+		return true
+	}
 	// C's preprocessing number grammar absorbs a sign after e/p, including
 	// a hexadecimal integer such as `0xb5e` followed by a separate `+` token.
 	return ((last.is_alnum() || last == `_`) && (next[0].is_alnum() || next[0] == `_`))

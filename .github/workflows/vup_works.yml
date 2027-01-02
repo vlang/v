@@ -34,6 +34,8 @@ jobs:
         uses: ./.github/actions/setup-v
         with:
           version: true
+          # No job shares an optimized compiler for Intel macOS, so this one builds its own.
+          use-prebuilt: ${{ matrix.os != 'macos-15-intel' }}
 
       - name: Build the current updater
         # The current updater imports newer stdlib modules that are absent from older ZIPs.

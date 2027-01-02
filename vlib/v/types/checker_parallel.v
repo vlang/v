@@ -1953,6 +1953,13 @@ pub fn (mut tc TypeChecker) check_semantics_opt(want_parallel bool) bool {
 			return false
 		}
 	}
+	// The node indexes are not trusted after the check, so find these before it.
+	incomplete_maps := tc.maps_with_missing_values()
+	defer {
+		if tc.errors.len == error_count {
+			tc.report_unvisited_map_missing_values(incomplete_maps)
+		}
+	}
 	// Semantic workers and their generic-body forks inherit this completed scan.
 	// A negative answer must not rescan the program in every disposable fork.
 	tc.comptime_methods_loop_exists()
@@ -2041,6 +2048,7 @@ fn (mut tc TypeChecker) finish_semantic_checks(final_file string, final_module s
 // bodies. It is used by the function-level incremental compiler after it has
 // proven that every top-level declaration is unchanged.
 pub fn (mut tc TypeChecker) check_semantics_selected(selected map[string]bool) {
+	error_count := tc.errors.len
 	tc.resolution_type_mode = false
 	tc.check_duplicate_fn_declarations()
 	tc.check_export_attrs()
@@ -2054,7 +2062,20 @@ pub fn (mut tc TypeChecker) check_semantics_selected(selected map[string]bool) {
 			selected_items << item
 		}
 	}
+	// The other bodies are unchanged since their check, so search only the selected ones.
+	mut incomplete_maps := []i32{}
+	for item in selected_items {
+		for id in item.range_lo .. item.fn_idx {
+			node := tc.a.node(flat.NodeId(id))
+			if node.kind == .map_init && tc.map_keys_with_missing_values(*node).len > 0 {
+				incomplete_maps << id
+			}
+		}
+	}
 	tc.check_fn_items_serial(selected_items)
+	if tc.errors.len == error_count {
+		tc.report_unvisited_map_missing_values(incomplete_maps)
+	}
 	tc.node_indexes_trusted = false
 	tc.resolution_type_mode = true
 }
@@ -4793,6 +4814,7 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 		tc.check_generic_fn_body(node, fn_idx, generic_params)
 	}
 	if !fast_valid_build {
+		tc.check_overflow_attribute(flat.NodeId(fn_idx), node)
 		if has_body {
 			tc.check_noreturn_fn_semantics(flat.NodeId(fn_idx), node, module_name)
 			tc.check_unreachable_after_noreturn_call(node)

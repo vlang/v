@@ -968,3 +968,155 @@ fn test_cookie_only_hello_retry_keeps_the_key_share() ! {
 	second_key := extract_client_hello_key_exchange_for_group(client_hello2, named_group_x25519)!
 	assert second_key == first_key
 }
+
+// Client server_name rows: one normalisation (RFC 6066 §3: the HostName has no trailing dot and
+// "Literal IPv4 and IPv6 addresses are not permitted") feeds both the ClientHello extension and
+// the name the certificate is verified against.
+
+fn sni_params(name string, group u16) ClientHandshakeParams {
+	return ClientHandshakeParams{
+		random:               []u8{len: 32, init: 0x11}
+		server_name:          name
+		transport_parameters: QuicTransportParameters{
+			initial_source_connection_id: []u8{len: 8}
+		}
+		ca_bundle_pem:        ''
+		alpn_protocols:       ['h3']
+		group:                group
+	}
+}
+
+// sent_server_name returns the host_name a ClientHello carries, or none when it has no
+// server_name extension.
+fn sent_server_name(hello []u8) !string {
+	msg, _ := parse_handshake_message(hello)!
+	parsed := parse_client_hello(msg.body)!
+	ext := find_extension(parsed.extensions, ext_server_name) or { return '' }
+	// ServerNameList length(2), NameType(1), name length(2), name.
+	return ext.data[5..].bytestr()
+}
+
+// name_row_error returns '' when `name` gives the expected extension and verification name,
+// and a description of the difference otherwise.
+fn name_row_error(name string, want_sent string, want_verify string) !string {
+	mut h, hello := Tls13ClientHandshake.start(sni_params(name, named_group_x25519))!
+	defer {
+		h.free()
+	}
+	got_sent := sent_server_name(hello)!
+	if got_sent != want_sent {
+		return '"${name}": extension "${got_sent}", want "${want_sent}"'
+	}
+	if h.server_name != want_verify {
+		return '"${name}": verification name "${h.server_name}", want "${want_verify}"'
+	}
+	return ''
+}
+
+fn check_name_rows(rows map[string][]string) ! {
+	mut wrong := []string{}
+	for name, want in rows {
+		msg := name_row_error(name, want[0], want[1])!
+		if msg != '' {
+			wrong << msg
+		}
+	}
+	assert wrong.len == 0, wrong.join('; ')
+}
+
+fn test_client_server_name_keeps_a_plain_name() ! {
+	check_name_rows({
+		'example.com':     ['example.com', 'example.com']
+		'1.2.3':           ['1.2.3', '1.2.3']
+		'a]':              ['a]', 'a]']
+		'[abc':            ['[abc', '[abc']
+		// A name with a colon that is not an IPv6 address is still a name: host:port, a
+		// colon with a non-hex character, a single colon, whitespace round an address.
+		'example.com:443': ['example.com:443', 'example.com:443']
+		'abc:443':         ['abc:443', 'abc:443']
+		' 1.2.3.4':        [' 1.2.3.4', ' 1.2.3.4']
+		'1.2.3.256':       ['1.2.3.256', '1.2.3.256']
+		'1.2.3.4.5':       ['1.2.3.4.5', '1.2.3.4.5']
+		'fe80::1%':        ['fe80::1%', 'fe80::1%']
+		'g::1':            ['g::1', 'g::1']
+		'1::g':            ['1::g', '1::g']
+		'1:g:1':           ['1:g:1', '1:g:1']
+		'1.2.3.4%eth0':    ['1.2.3.4%eth0', '1.2.3.4%eth0']
+		'1..2.3':          ['1..2.3', '1..2.3']
+		'0001.2.3.4':      ['0001.2.3.4', '0001.2.3.4']
+		'1.2.3.4a':        ['1.2.3.4a', '1.2.3.4a']
+	})!
+}
+
+fn test_client_server_name_strips_exactly_one_trailing_dot_for_both_uses() ! {
+	long_label := 'a'.repeat(63)
+	check_name_rows({
+		'example.com.':   ['example.com', 'example.com']
+		'example.com..':  ['example.com.', 'example.com.']
+		'localhost.':     ['localhost', 'localhost']
+		'${long_label}.': [long_label, long_label]
+	})!
+}
+
+fn test_client_server_name_omits_the_extension_for_an_ip_literal_and_still_verifies_the_address() ! {
+	check_name_rows({
+		'127.0.0.1':       ['', '127.0.0.1']
+		'::1':             ['', '::1']
+		'1.2.3.4.':        ['', '1.2.3.4']
+		'::ffff:1.2.3.4':  ['', '::ffff:1.2.3.4']
+		'fe80::1%eth0':    ['', 'fe80::1%eth0']
+		'2001:DB8::1':     ['', '2001:DB8::1']
+		'255.255.255.255': ['', '255.255.255.255']
+	})!
+}
+
+fn test_client_server_name_drops_the_brackets_of_an_ipv6_literal() ! {
+	check_name_rows({
+		'[::1]':           ['', '::1']
+		'[fe80::1]':       ['', 'fe80::1']
+		'[::1].':          ['', '::1']
+		'[example.com]':   ['example.com', 'example.com']
+		'[example.com].':  ['example.com', 'example.com']
+		'[example.com.]':  ['example.com', 'example.com']
+		'[example.com.].': ['example.com', 'example.com']
+	})!
+}
+
+// One dot outside the brackets and one inside are each removed, and a dot is never removed twice
+// from either place.
+fn test_client_server_name_strips_one_dot_outside_and_one_inside_the_brackets() ! {
+	check_name_rows({
+		'[example.com..]': ['example.com.', 'example.com.']
+		'[example.com]..': ['[example.com].', '[example.com].']
+		'x..':             ['x.', 'x.']
+		'a].':             ['a]', 'a]']
+		'[a.':             ['[a', '[a']
+	})!
+}
+
+fn test_client_server_name_refuses_a_name_with_nothing_left() ! {
+	for name in ['', '.', '[]', '[.]', '[].', '[.].'] {
+		Tls13ClientHandshake.start(sni_params(name, named_group_x25519)) or { continue }
+		assert false, 'start accepted the name "${name}"'
+	}
+}
+
+fn test_client_server_name_retry_hello_uses_the_same_normalised_name() ! {
+	mut wrong := []string{}
+	for row in [['example.com.', 'example.com'], ['127.0.0.1', ''], ['[::1]', '']] {
+		mut h, _ := Tls13ClientHandshake.start(sni_params(row[0], named_group_x25519))!
+		hrr := build_fake_hello_retry_request_with(none, 'cookie-only'.bytes())!
+		hrr_msg, _ := parse_handshake_message(hrr)!
+		retry := h.process_server_hello_or_retry(hrr_msg, hrr)!
+		hello2 := match retry {
+			ClientHelloRetry { retry.client_hello }
+			else { panic('expected ClientHello2') }
+		}
+		got := sent_server_name(hello2)!
+		if got != row[1] {
+			wrong << '"${row[0]}": retry extension ${got}, want ${row[1]}'
+		}
+		h.free()
+	}
+	assert wrong.len == 0, wrong.join('; ')
+}

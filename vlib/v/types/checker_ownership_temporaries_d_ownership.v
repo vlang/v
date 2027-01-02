@@ -273,7 +273,13 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 	// A generic declaration can have a concrete return type at a checked call
 	// even when the signature still contains a placeholder. Save these proofs
 	// while the source bodies are intact, rather than inspecting lowered bodies.
+	// Save swap and array-free candidates for the later pass. Field-drop
+	// analysis needs the complete generic proofs before processing them.
+	mut swap_candidates := []int{}
 	for i, node in tc.a.nodes {
+		if tc.autofree_mode && (node.kind == .call || (node.kind == .assign && node.children_count >= 4)) {
+			swap_candidates << i
+		}
 		if node.kind != .call { continue }
 		id := flat.NodeId(i)
 		name := tc.resolved_call_name(id) or { continue }
@@ -327,7 +333,7 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 	tc.ownership_prepare_sum_results()
 	tc.ownership.temporaries_ready = true
 	tc.ownership_prepare_field_drops()
-	tc.ownership_prepare_swaps()
+	tc.ownership_prepare_swaps(swap_candidates)
 }
 
 fn (tc &TypeChecker) ownership_checked_param_is_read(arg OwnershipCheckedArg) bool {
@@ -3207,6 +3213,7 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 			return true
 		}
 		if tc.ownership_call_result_owned_as_local(source, name) { return true }
+		if tc.ownership_checked_fresh_interface_string(source, name) { return true }
 		return (tc.ownership_fn_returns_fresh_owned(name)
 			|| tc.ownership_expr_creates_owned_value(source)
 			|| tc.ownership_fn_returns_fresh_string(name))
@@ -3380,11 +3387,19 @@ fn (tc &TypeChecker) ownership_checked_fresh_string(id flat.NodeId) bool {
 			if tc.resolve_type(id) !is String { return false }
 			name := tc.resolved_call_name(id) or { return false }
 			return tc.ownership_fn_returns_fresh_string(name)
+				|| tc.ownership_checked_fresh_interface_string(id, name)
 		}
 		else {
 			return false
 		}
 	}
+}
+
+// ownership_checked_fresh_interface_string reports a call of the interface method `name`, such as
+// `err.msg()`, if each implementation returns a new string.
+fn (tc &TypeChecker) ownership_checked_fresh_interface_string(id flat.NodeId, name string) bool {
+	return tc.resolve_type(id) is String
+		&& tc.ownership_interface_method_returns_new_value(name)
 }
 
 // ownership_independent_literal checks every field before dropping a literal receiver.
@@ -3903,6 +3918,18 @@ pub fn (mut tc TypeChecker) ownership_finish_fresh_errors() {
 		if !changed { break }
 	}
 	st.fresh_errors_ready = true
+}
+
+// adopt_fresh_errors_from takes over the answers that `fork`, a transform fork of this checker,
+// collected with ownership_collect_fresh_errors. The maps are shared, because the answers are
+// only read after ownership_finish_fresh_errors, so `fork` must outlive the transform.
+pub fn (mut tc TypeChecker) adopt_fresh_errors_from(fork &TypeChecker) {
+	if isnil(tc.ownership) || !fork.ownership_fresh_errors_ready() { return }
+	// A plain map assignment needs `unsafe`, because both states then use the same storage.
+	unsafe {
+		tc.ownership.fresh_error_decls = fork.ownership.fresh_error_decls
+	}
+	tc.ownership.fresh_errors_ready = true
 }
 
 // ownership_fresh_errors_ready reports whether ownership_finish_fresh_errors was called.

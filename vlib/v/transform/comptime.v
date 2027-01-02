@@ -369,6 +369,11 @@ fn (t &Transformer) comptime_local_reflection_source(name string) ?string {
 	if name == '' || t.cur_module.len == 0 || t.cur_module in ['main', 'builtin'] { return none }
 	qualified := '${t.cur_module}.${name}'
 	if qualified in t.tc.fn_ret_types || qualified in t.tc.fn_param_types { return qualified }
+	if static_key := comptime_static_type_method_key(qualified) {
+		if static_key in t.tc.fn_ret_types || static_key in t.tc.fn_param_types {
+			return qualified
+		}
+	}
 	qualified_id := flat.source_type_existing_id(qualified) or { return none }
 	if t.tc.type_aliases.contains(qualified_id) || qualified_id in t.tc.structs
 		|| qualified_id in t.tc.interface_names || qualified_id in t.tc.flag_enums
@@ -376,6 +381,16 @@ fn (t &Transformer) comptime_local_reflection_source(name string) ?string {
 		return qualified
 	}
 	return none
+}
+
+// comptime_static_type_method_key maps a reflection spelling such as
+// `Point.at` to the internal static type method key `Point@static@at`.
+fn comptime_static_type_method_key(name string) ?string {
+	dot := name.last_index('.') or { return none }
+	receiver := name[..dot]
+	method := name[dot + 1..]
+	if receiver.len == 0 || method.len == 0 { return none }
+	return flat.encode_static_type_method_name(receiver, method)
 }
 
 fn (mut t Transformer) cache_comptime_param_reflection_metadata() {
@@ -809,6 +824,16 @@ fn (t &Transformer) comptime_first_decl_named(name string, lookup_name string, l
 	return best
 }
 
+// comptime_decl_named returns the first indexed declaration with the reflection
+// name, or -1. Unlike comptime_first_decl_named, it ignores the current module.
+fn (t &Transformer) comptime_decl_named(name string) int {
+	if !isnil(t.comptime_index_parent) {
+		inherited := t.comptime_index_parent.comptime_decl_named(name)
+		if inherited >= 0 { return inherited }
+	}
+	return t.comptime_decl_first_by_name[name] or { -1 }
+}
+
 fn (t &Transformer) comptime_decl_module(node_id int) string {
 	if !isnil(t.comptime_index_parent) && node_id < t.comptime_index_parent_nodes {
 		return t.comptime_index_parent.comptime_decl_module(node_id)
@@ -1003,11 +1028,44 @@ fn comptime_attribute_piece_named(raw string, name string) bool {
 // registered schema becomes that schema struct; every other piece keeps the
 // legacy `VAttribute` view.
 fn (mut t Transformer) comptime_decl_attribute_instances(source string, loop_id NodeId, schemas []AttributeSchemaInfo) []AttributeMeta {
-	decl_idx, decl_module := t.comptime_attribute_decl(source, loop_id) or {
+	decl_idx, mut decl_module := t.comptime_attribute_decl(source, loop_id) or {
 		return []AttributeMeta{}
 	}
-	data := t.comptime_node_raw_attribute_data(decl_idx)
+	mut data := t.comptime_node_raw_attribute_data(decl_idx)
+	if data.attrs.len == 0 && t.a.nodes[decl_idx].kind == .type_decl {
+		if target_idx, target_module := t.comptime_alias_attribute_decl(decl_idx, decl_module) {
+			decl_module = target_module
+			data = t.comptime_node_raw_attribute_data(target_idx)
+		}
+	}
 	return t.comptime_attribute_instances(data, decl_module, schemas)
+}
+
+// comptime_alias_attribute_decl follows a type alias to the first declaration in
+// its chain that has attributes. The checker qualified each alias target where the
+// alias was declared, so neither the module nor the imports of the loop matter here.
+fn (mut t Transformer) comptime_alias_attribute_decl(alias_idx int, alias_module string) ?(int, string) {
+	if isnil(t.tc) { return none }
+	alias_name := t.a.nodes[alias_idx].value
+	mut alias_id := source_type_id(if qualifies_names(alias_module) {
+		'${alias_module}.${alias_name}'
+	} else {
+		alias_name
+	})
+	mut seen := []u32{}
+	for alias_id !in seen {
+		seen << alias_id
+		alias_id = t.tc.type_aliases.type_id(alias_id) or { return none }
+		name := source_type_name(alias_id).trim_string_left('main.')
+		idx := t.comptime_decl_named(name)
+		if idx < 0 || t.a.nodes[idx].kind !in [.struct_decl, .enum_decl, .interface_decl, .type_decl] {
+			return none
+		}
+		if t.comptime_node_raw_attribute_data(idx).attrs.len > 0 {
+			return idx, t.comptime_decl_module(idx)
+		}
+	}
+	return none
 }
 
 // comptime_attribute_instances materializes declaration, field, and enum-value
@@ -2140,6 +2198,8 @@ fn (t &Transformer) comptime_param_metas(fn_name string) []ParamMeta {
 	mut module_name := ''
 	mut file_name := ''
 	mut signature_fallback := []ParamMeta{}
+	mut has_static_match := false
+	mut static_match := []ParamMeta{}
 	for node_id in 0 .. t.a.nodes.len {
 		// This read-only scan keeps the borrowed AST node valid.
 		node := unsafe { &t.a.nodes[node_id] }
@@ -2160,6 +2220,10 @@ fn (t &Transformer) comptime_param_metas(fn_name string) []ParamMeta {
 		}
 		is_scoped_match := qualified == wanted
 			|| (module_name == t.cur_module && node.value == wanted)
+		// A receiver method `P.at` wins over a static method `P@static@at` in any declaration order.
+		is_static_match := !is_scoped_match && !has_static_match
+			&& node.value.contains(flat.static_type_method_name_marker)
+			&& qualified.replace(flat.static_type_method_name_marker, '.') == wanted
 		mut params := []ParamMeta{}
 		for i in 0 .. node.children_count {
 			param := t.a.child_node(node, i)
@@ -2175,6 +2239,11 @@ fn (t &Transformer) comptime_param_metas(fn_name string) []ParamMeta {
 			}
 		}
 		if is_scoped_match { return params }
+		if is_static_match {
+			has_static_match = true
+			static_match = params.clone()
+			continue
+		}
 		if wanted_syntax.function_closed() {
 			if !comptime_params_match_signature(params, node.typ, wanted_syntax.function_params(), wanted_syntax.function_result()) {
 				continue
@@ -2190,6 +2259,7 @@ fn (t &Transformer) comptime_param_metas(fn_name string) []ParamMeta {
 		}
 		return params
 	}
+	if has_static_match { return static_match }
 	return signature_fallback
 }
 

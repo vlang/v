@@ -3045,7 +3045,6 @@ fn test_v_plan_links_lto_reads_flags_on_both_sides() {
 	assert !v_plan_links_lto(cancelled.before_inputs, cancelled.after_inputs)
 }
 
-
 fn test_v_lto_linker_follows_command_order_across_flag_sources() {
 	base := V3CCompilerFlagOptions{
 		is_prod:     true

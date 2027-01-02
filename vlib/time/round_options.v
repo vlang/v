@@ -76,9 +76,13 @@ fn round_nanoseconds(value i64, unit TimeUnit, increment int, mode RoundingMode)
 		return value
 	}
 	down := q * step
-	up := (q + 1) * step
+	return if round_towards_upper_multiple(value, q, r, step, mode) { (q + 1) * step } else { down }
+}
+
+// round_towards_upper_multiple decides between adjacent multiples for a nonzero remainder.
+fn round_towards_upper_multiple(value i64, q i64, r i64, step i64, mode RoundingMode) bool {
 	distance_up := step - r
-	choose_up := match mode {
+	return match mode {
 		.ceil { true }
 		.floor { false }
 		.trunc { value < 0 }
@@ -87,7 +91,6 @@ fn round_nanoseconds(value i64, unit TimeUnit, increment int, mode RoundingMode)
 		.half_trunc { r > distance_up || (r == distance_up && value < 0) }
 		.half_even { r > distance_up || (r == distance_up && q % 2 != 0) }
 	}
-	return if choose_up { up } else { down }
 }
 
 // with returns a copy of the time with selected fields replaced.

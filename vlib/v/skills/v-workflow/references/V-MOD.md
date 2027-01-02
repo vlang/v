@@ -22,6 +22,19 @@ Module {
 }
 ```
 
+`//` line comments are allowed, on their own line or after a value. `vmod.decode`
+skips them, and `vmod.encode` does not write them back:
+
+```v
+import v.vmod
+
+fn main() {
+	manifest := vmod.decode("Module {\n\t// shown on the package page\n\tname: 'app'\n}")!
+	assert manifest.name == 'app'
+	assert !vmod.encode(manifest).contains('//')
+}
+```
+
 A dependency is a package name, optionally followed by `@` and a version range
 (`^0.1.47`, `>=0.4.0 <0.6.0`) or an exact Git ref (`@v1.2.3`). A bare name follows
 the package's default branch. vpm also reads `dev_dependencies`,
@@ -132,10 +145,10 @@ v install
 The V source tree is itself a `v.mod` project, named `V`. Working inside it means:
 
 - `v install` for a tool the repo does not vendor
-- `./v self` after touching `vlib/v/` or `cmd/v/`
-- `./v -check` for library code needs `-shared`
+- `./v -g -keepc -o ./vnew cmd/v` after touching `vlib/v/` or `cmd/v/`, then use `./vnew`
+- `./vnew -check` for library code needs `-shared`
 
-The last point catches people: `v -check vlib/v/skills/` fails with *"project must
+The last point catches people: `./vnew -check vlib/v/skills/` fails with *"project must
 include a `main` module or be a shared library"* because the target is a library.
 Add `-shared`.
 

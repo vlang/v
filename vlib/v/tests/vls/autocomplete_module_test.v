@@ -301,8 +301,7 @@ fn signature_help_text(h SignatureHelp) string {
 // check_incomplete_file_diagnostics checks what `-json-errors` reports for
 // `sample_text.vv`, whose code is being written: a JSON object for each
 // diagnostic of the file, on a line of its own, the first of them the parse
-// error at the `}` that ends `main`, before which the calls of lines 25 and 26
-// are not closed.
+// error at the `:=` of line 26, an operator in the call that line 25 leaves open.
 fn check_incomplete_file_diagnostics(output string) ! {
 	mut diagnostics := []JsonDiagnostic{}
 	for line in output.split_into_lines() {
@@ -328,9 +327,9 @@ fn check_incomplete_file_diagnostics(output string) ! {
 		}
 	}
 	first := diagnostics[0]
-	if first.severity != 'error' || first.line != 35 || first.col != 1
+	if first.severity != 'error' || first.line != 26 || first.col != 4
 		|| !first.message.contains('unexpected token') {
-		return error('json_errors: the first diagnostic is not the parse error at 35:1: ${first}')
+		return error('json_errors: the first diagnostic is not the parse error at 26:4: ${first}')
 	}
 }
 

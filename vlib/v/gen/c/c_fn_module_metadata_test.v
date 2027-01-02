@@ -1,6 +1,7 @@
 module c
 
 import v.flat
+import v.token
 import v.types
 
 fn test_c_fn_call_metadata_is_module_scoped() {
@@ -47,4 +48,33 @@ fn test_selector_base_uses_current_module_identity_before_imports() {
 	tc.file_imports['source.v\ntypes'] = 'elsewhere.types'
 	assert g.selector_base_module('types') or { '' } == 'a.types'
 	assert g.selector_base_module('a.types') or { '' } == 'a.types'
+}
+
+fn test_an_import_of_the_name_of_the_module_is_used_in_the_file_that_has_it() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut g := FlatGen.new()
+	g.a = &a
+	g.tc = &tc
+	mut files := token.FileSet.new()
+	a.source_files[1] = files.add_file('source.v', 1)
+	a.source_files[2] = files.add_file('default.v', 1)
+	here := &flat.Node{
+		pos: token.new_pos(1, 0)
+	}
+	copied := &flat.Node{
+		pos: token.new_pos(2, 0)
+	}
+	tc.cur_file = 'source.v'
+	tc.file_imports['source.v\nzone'] = 'lib.zone'
+	g.const_vals['lib.zone.both'] = flat.NodeId(1)
+	for current in ['zone', 'lib.app.zone'] {
+		tc.cur_module = current
+		g.const_vals['${current}.both'] = flat.NodeId(1)
+		assert g.selector_base_module_for_member('zone', 'both', here) or { '' } == 'lib.zone', current
+		assert g.current_module_selector_const_name('zone', 'both', here) == none, current
+		// The file `default.v` does not have the import: `zone` is its own module.
+		assert g.selector_base_module_for_member('zone', 'both', copied) or { '' } == current
+		assert g.current_module_selector_const_name('zone', 'both', copied) or { '' } == '${current}.both'
+	}
 }

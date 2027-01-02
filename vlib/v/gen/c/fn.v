@@ -934,7 +934,7 @@ fn (g &FlatGen) has_closure_module() bool {
 }
 
 fn (g &FlatGen) needs_gc_runtime_init() bool {
-	return 'gcboehm' in g.compile_defines || 'vgc' in g.compile_defines
+	return g.uses_gc(.boehm) || g.uses_gc(.vgc)
 }
 
 fn (g &FlatGen) runtime_init_is_needed() bool {
@@ -1002,7 +1002,7 @@ fn (mut g FlatGen) gen_shared_runtime_callers() {
 		g.writeln('__attribute__((constructor))')
 	}
 	g.writeln('void _vinit_caller(void) {')
-	if 'gcboehm' in g.compile_defines {
+	if g.uses_gc(.boehm) {
 		// A private collector's marker threads cannot outlive the shared image.
 		// An initialized host collector keeps its existing configuration.
 		g.writeln('#if (defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)) && defined(GC_THREADS)')
@@ -2247,6 +2247,14 @@ fn (mut g FlatGen) direct_call_name_uncached(name string) string {
 			return legacy_c_name
 		}
 	}
+	// The default of a field of a main struct is a function of main, which is also called where a
+	// generic function of another module creates the struct.
+	if (g.tc.autofree_mode || g.target.os == 'vinix') && name.starts_with('__anon_fn_') {
+		candidate := g.qualified_fn_name_in_module_c('main', name)
+		if g.c_fn_symbol_exists(candidate) {
+			return candidate
+		}
+	}
 	// Comptime-expanded calls in a library module can name a method of a
 	// main-module type without the `main.` qualifier (e.g. `Name.from_json_string`).
 	// Under -autofree its definition is `main__Name_from_json_string`.
@@ -2690,16 +2698,26 @@ fn (g &FlatGen) selector_base_module(name string) ?string {
 	return none
 }
 
-fn (g &FlatGen) selector_base_is_module(name string, member string) bool {
-	if _ := g.selector_base_module_for_member(name, member) {
+fn (g &FlatGen) selector_base_is_module(name string, member string, selector &flat.Node) bool {
+	if _ := g.selector_base_module_for_member(name, member, selector) {
 		return true
 	}
 	return false
 }
 
-fn (g &FlatGen) selector_base_module_for_member(name string, member string) ?string {
+// selector_base_module_for_member returns the module that `name` means before `member` in
+// `selector`, or in the node that was made from it.
+fn (g &FlatGen) selector_base_module_for_member(name string, member string, selector &flat.Node) ?string {
 	if g.tc != unsafe { nil } {
 		current := if g.tc.cur_module.len > 0 { g.tc.cur_module } else { 'main' }
+		// As in the checker, an import comes before the own module of the same name. The file
+		// that wrote the selector decides: a function also gets the field defaults that another
+		// file wrote.
+		if selector_base_names_module(name, current) {
+			if mod := g.import_alias_module_for_file(name, g.node_source_file(selector)) {
+				if mod != current { return mod }
+			}
+		}
 		short := current.all_after_last('.')
 		if name == current || name == short || name == g.const_storage_name(current, short)
 			|| name == '${current}.${short}' {
@@ -2737,7 +2755,7 @@ fn selector_base_names_module(base string, current string) bool {
 	return true
 }
 
-fn (g &FlatGen) current_module_selector_const_name(base string, member string) ?string {
+fn (g &FlatGen) current_module_selector_const_name(base string, member string, selector &flat.Node) ?string {
 	current := if g.tc.cur_module.len > 0 { g.tc.cur_module } else { 'main' }
 	if !selector_base_names_module(base, current) {
 		return none
@@ -2745,7 +2763,7 @@ fn (g &FlatGen) current_module_selector_const_name(base string, member string) ?
 	if g.selector_base_is_local_value(base) || g.current_module_global_type_for_ident(base) != none {
 		return none
 	}
-	mod := g.selector_base_module_for_member(base, member) or { return none }
+	mod := g.selector_base_module_for_member(base, member, selector) or { return none }
 	if mod != current {
 		return none
 	}
@@ -4250,7 +4268,7 @@ fn (g &FlatGen) c_string_pointer_arg(arg_node flat.Node, expected &types.Type) b
 		return arg_node.value.starts_with('c:')
 	}
 	if arg_node.kind == .ident {
-		const_name := g.const_ref_name(arg_node.value)
+		const_name := g.const_ref_name_for_ident(arg_node)
 		if const_name.len == 0 {
 			return false
 		}
@@ -7845,7 +7863,7 @@ fn (mut g FlatGen) gen_defers() {
 fn (mut g FlatGen) gen_all_defers() {
 	was_contract_return := g.in_contract_return_cleanup
 	g.in_contract_return_cleanup = g.cur_fn_ret is types.Void
-	g.gen_all_defers_range(0, g.defers.len)
+	g.gen_all_defers_range(0, g.defers.len, false)
 	g.in_contract_return_cleanup = was_contract_return
 }
 
@@ -7857,7 +7875,7 @@ fn (mut g FlatGen) begin_defer_cleanup(id flat.NodeId) bool {
 	return true
 }
 
-fn (mut g FlatGen) gen_all_defers_range(start int, end int) {
+fn (mut g FlatGen) gen_all_defers_range(start int, end int, assert_failure bool) {
 	cleanup_start := g.defer_cleanup_stack.len
 	defer {
 		g.defer_cleanup_stack.trim(cleanup_start)
@@ -7885,7 +7903,15 @@ fn (mut g FlatGen) gen_all_defers_range(start int, end int) {
 			}
 			continue
 		}
-		defer_node := g.a.nodes[int(g.defers[defer_index - 1])]
+		// Assertion cleanup uses the declaration position even if lowering rebuilt
+		// the block. Ordinary exits keep the original block ordering.
+		body := g.defers[defer_index - 1]
+		position_id := if assert_failure {
+			g.assert_defer_stmts[int(body)] or { body }
+		} else {
+			body
+		}
+		defer_node := g.a.nodes[int(position_id)]
 		fn_defer_node := g.a.nodes[int(g.fn_defers[fn_defer_index - 1])]
 		if defer_node.pos.id == fn_defer_node.pos.id
 			&& defer_node.pos.offset > fn_defer_node.pos.offset {
@@ -11373,29 +11399,15 @@ fn (g &FlatGen) global_name_for_ident(name string) ?string {
 	return none
 }
 
-fn (g &FlatGen) const_ident_type(name string) ?types.Type {
-	if typ := g.tc.const_types[name] {
-		return typ
-	}
-	qname := qualify_name_in_module(g.tc.cur_module, name)
-	if qname != name {
-		if typ := g.tc.const_types[qname] {
-			return typ
-		}
-	}
-	if key := g.tc.const_suffixes[name] {
-		if key.len > 0 {
-			if typ := g.tc.const_types[key] {
-				return typ
-			}
-		}
-	}
-	return none
+// const_ident_type returns the type of the constant that an identifier names.
+fn (g &FlatGen) const_ident_type(node &flat.Node) ?types.Type {
+	key := g.tc.const_key_for_ident(node)?
+	return g.tc.const_types[key] or { return none }
 }
 
 fn (g &FlatGen) const_type_for_arg_node(node flat.Node) ?types.Type {
 	if node.kind == .ident {
-		return g.const_ident_type(node.value)
+		return g.const_ident_type(node)
 	}
 	if node.kind == .selector && node.children_count > 0 {
 		base := g.a.child_node(&node, 0)
@@ -12110,6 +12122,12 @@ fn (g &FlatGen) const_fn_call_type(node flat.Node, key string, expr_id flat.Node
 }
 
 fn (g &FlatGen) const_key_for_call_target(node &flat.Node) ?string {
+	if node.kind == .index && node.children_count > 0 {
+		return g.const_key_for_call_target(g.a.child_node(node, 0))
+	}
+	if node.kind == .ident && !node.value.contains('.') {
+		return g.tc.const_key_for_ident(node)
+	}
 	name := g.call_target_key(node)
 	if name.len == 0 {
 		return none
@@ -16510,7 +16528,7 @@ fn (g &FlatGen) selector_module_call_name(id flat.NodeId, fn_node flat.Node, nod
 	if g.selector_base_is_local_value(base.value) {
 		return none
 	}
-	mod_name := g.selector_base_module(base.value) or {
+	mod_name := g.selector_base_module_for_member(base.value, fn_node.value, &fn_node) or {
 		if base.value == g.tc.cur_module {
 			base.value
 		} else {
@@ -16574,6 +16592,8 @@ fn (g &FlatGen) target_module_call_name(target string, node flat.Node) ?string {
 		if fn_node.kind == .selector && fn_node.children_count > 0 {
 			original_base := g.a.child_node(fn_node, 0)
 			if original_base.kind == .ident && g.selector_base_is_value(original_base.value) {
+				// A local value can have the last name of the own module.
+				if g.selector_base_is_local_value(original_base.value) { return none }
 				source_file := g.a.source_files[fn_node.pos.id] or { return none }
 				lexical_module := g.tc.file_imports[source_file.name + '\n' + original_base.value] or {
 					return none
@@ -16613,7 +16633,7 @@ fn (g &FlatGen) target_module_call_name(target string, node flat.Node) ?string {
 	} else if static_name in g.tc.fn_generic_params {
 		return none
 	}
-	mod_name := g.selector_base_module(base) or {
+	mod_name := g.selector_base_module_for_member(base, method, &node) or {
 		if base == g.tc.cur_module {
 			base
 		} else {
@@ -18184,7 +18204,9 @@ fn (g &FlatGen) enum_from_selector_base_name(base_id flat.NodeId) ?u32 {
 	if module_node.kind != .ident || g.selector_base_is_value(module_node.value) {
 		return none
 	}
-	module_name := g.selector_base_module(module_node.value) or { return none }
+	module_name := g.selector_base_module_for_member(module_node.value, base.value, &base) or {
+		return none
+	}
 	return g.enum_selector_base_name(flat.source_type_id('${module_name}.${base.value}'))
 }
 
@@ -18541,7 +18563,7 @@ fn (g &FlatGen) arg_is_const_ident(arg_node flat.Node) bool {
 	if _ := g.current_param_type(arg_node.value) {
 		return false
 	}
-	const_name := g.const_ref_name(arg_node.value)
+	const_name := g.const_ref_name_for_ident(arg_node)
 	if owner := g.tc.cur_scope.lookup_owner_id(arg_node.name_id()) {
 		key := owner.storage_key()
 		if !owner.belongs_to_scope(g.tc.file_scope) && key.len > 0
@@ -18553,7 +18575,7 @@ fn (g &FlatGen) arg_is_const_ident(arg_node flat.Node) bool {
 	if const_name.len > 0 {
 		return true
 	}
-	if _ := g.const_ident_type(arg_node.value) {
+	if _ := g.const_ident_type(arg_node) {
 		return true
 	}
 	return false

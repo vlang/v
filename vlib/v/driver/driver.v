@@ -3631,6 +3631,23 @@ fn ensure_v_linux_cross_sysroot() !string {
 	return sysroot
 }
 
+// v_require_emscripten_compiler returns an error with installation guidance when a build
+// for Emscripten is about to run a compiler driver of its SDK that is not installed.
+// Any other compiler (`clang`, `ccache emcc`) is left to report its own failure.
+fn v_require_emscripten_compiler(target_os string, c_compiler string) ! {
+	if target_os != 'wasm32_emscripten' {
+		return
+	}
+	driver_name := os.file_name(c_compiler).to_lower_ascii()
+	if driver_name !in ['emcc', 'emcc.bat', 'emcc.exe', 'em++', 'em++.bat', 'em++.exe']
+		|| cmdexec.program_exists(c_compiler) {
+		return
+	}
+	return error('error: cannot build for target `wasm32_emscripten`: C compiler `${c_compiler}` was not found.
+Install the Emscripten SDK (https://emscripten.org/docs/getting_started/downloads.html) and activate it so `emcc` is on PATH,
+or build a native WebAssembly module instead, which needs no Emscripten: `v -b wasm -o out.wasm input.v`.')
+}
+
 fn c_compiler_target_args(target pref.Target, c_compiler string, compiler_explicit bool, linux_cross_sysroot string) ![]string {
 	host := pref.host_target()
 	if target.os == host.os && target.arch == host.arch {
@@ -4641,8 +4658,8 @@ fn input_owns_builtin_bundle_module(input_file string, vroot string) bool {
 
 // compiler_pool_modules are the modules of the compiler that import `v.workers`, directly or
 // not. The native interface of that module has no place in the objects of a module cache.
-const compiler_pool_modules = ['v.astjson', 'v.astquery', 'v.diagserver', 'v.driver', 'v.errors',
-	'v.eval', 'v.fastcdriver', 'v.flat', 'v.fuzz', 'v.gen.amd64', 'v.gen.arm64', 'v.gen.c',
+const compiler_pool_modules = ['v.astjson', 'v.astquery', 'v.backend', 'v.diagserver', 'v.driver',
+	'v.errors', 'v.eval', 'v.fastcdriver', 'v.flat', 'v.fuzz', 'v.gen.amd64', 'v.gen.arm64', 'v.gen.c',
 	'v.gen.fastc', 'v.gen.js', 'v.gen.ts', 'v.gen.v', 'v.gen.wasm', 'v.insel', 'v.markused', 'v.meta',
 	'v.mir', 'v.modulecache', 'v.parser', 'v.ssa', 'v.ssa.optimize', 'v.transform', 'v.types',
 	'v.util', 'v.verify', 'v.workers']
@@ -6369,7 +6386,7 @@ fn js_prepare_integer_statements(a &flat.FlatAst, files []int, es_version jsgen.
 						if !es_version.at_least(.es2020) {
 							return error('custom-width integers require -es 2020 or later for BigInt support')
 						}
-						statements[jsgen.integer_statement_key(stmt.pos)] = 'console.log((${integer.code}).toString());'
+						statements[jsgen.integer_statement_key(stmt)] = 'console.log((${integer.code}).toString());'
 						continue
 					}
 				}
@@ -6383,7 +6400,7 @@ fn js_prepare_integer_statements(a &flat.FlatAst, files []int, es_version jsgen.
 			code := packed.statement(stmt) or {
 				return error('${backend_node_location(a, *stmt)}error: unsupported statement in a packed array program')
 			}
-			statements[jsgen.integer_statement_key(stmt.pos)] = prelude + code
+			statements[jsgen.integer_statement_key(stmt)] = prelude + code
 			prelude = ''
 		}
 	}
@@ -10011,6 +10028,7 @@ fn clone_flat_ast_after_transform_from_scope(ast &flat.FlatAst, scope voidptr) &
 		cached_header_module_sources:  ast.cached_header_module_sources.clone()
 		cached_auto_str_types:         clone_string_string_map(ast.cached_auto_str_types)
 		source_paths_frozen:           ast.source_paths_frozen
+		shared_import_names:           ast.shared_import_names.clone()
 		template_call_sites:           ast.template_call_sites.clone()
 		template_actions:              clone_int_string_map(ast.template_actions)
 		source_buffers:                ast.source_buffers
@@ -13065,6 +13083,7 @@ pub fn run(args []string) {
 	mut retry_compilation := true
 	mut tcc_dylib_no_retry := false
 	mut gc_mode := ''
+	mut explicit_gc_none := false
 	mut no_std := false
 	mut enable_globals_compat := false
 	mut disable_explicit_mutability := false
@@ -13101,7 +13120,7 @@ pub fn run(args []string) {
 	mut building_v := false
 	mut ownership_mode := false
 	mut meta_limit := u64(1_000_000)
-	mut max_generic_instances := u64(4096)
+	mut max_generic_instances := u64(16384)
 	mut verbose := false
 	mut partial_eval := false
 	mut show_timings := false
@@ -13540,6 +13559,7 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] == '-gc' && i + 1 < args.len {
 			gc_mode = args[i + 1]
+			explicit_gc_none = gc_mode == 'none'
 			i += 2
 		} else if args[i] == '-musl' {
 			libc_mode = 'musl'
@@ -13762,6 +13782,7 @@ pub fn run(args []string) {
 			check_casts = true
 			i++
 		} else if args[i] == '-manualfree' {
+			// Conflicting mode flags resolve last-wins (see -help).
 			ownership_mode = false
 			user_defines = user_defines.filter(it.all_before('=').trim_space() != 'autofree')
 			i++
@@ -14478,6 +14499,15 @@ pub fn run(args []string) {
 	if ownership_mode {
 		record_user_define(mut user_defines, mut compile_values, 'ownership')
 	}
+	if verbose && explicit_gc_none && gc_mode == 'none' && 'autofree' in user_defines
+		&& 'ownership' in user_defines {
+		eprintln('warning: -autofree with -gc none runs ownership analysis in a manual-GC program')
+	}
+	// Decision: warn when the raw -d autofree define is given without -d ownership,
+	// since target code is selected but lifetime analysis stays disabled.
+	if 'autofree' in user_defines && 'ownership' !in user_defines {
+		eprintln('warning: -d autofree without -d ownership selects target code but disables lifetime analysis; use -autofree')
+	}
 	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'js', 'ts', 'eval']
 		&& backend_source == '' {
 		eprintln('unknown backend `${backend}`; expected c, fastc, arm64, amd64, wasm, js, ts, or eval')
@@ -14928,6 +14958,7 @@ pub fn run(args []string) {
 		eprintln('fastc-phase driver.prefs ${driver_sw.elapsed().microseconds()}us')
 	}
 	prefs.target = target
+	prefs.wasm_cabi = 'wasm_cabi' in user_defines
 	prefs.output_cross_c = output_cross_c
 	prefs.thread_stack_size = if thread_stack_size_set {
 		thread_stack_size
@@ -16292,6 +16323,7 @@ pub fn run(args []string) {
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
+	types.name_shared_imports_in_full(mut a)
 	p.lower_imported_features()
 	meta_mode := meta_has_possible_requests(a)
 	if meta_mode {
@@ -18086,6 +18118,7 @@ pub fn run(args []string) {
 			}
 		}
 
+		pre_tc.arm64_live = arm64_live && !is_prod
 		// Checking is complete: from here on, resolve_type may serve unmodified
 		// source nodes straight from the checker's dense per-node cache
 		// (transform invalidates every id it rewrites).
@@ -18894,6 +18927,8 @@ pub fn run(args []string) {
 			}
 			m.release_codegen_analysis_metadata()
 			mut g := wasmgen.SSAGen.new(m)
+			g.set_wasm_cabi(prefs.wasm_cabi)
+			g.declare_explicit_exports(a.export_fn_names.values())
 			mut main_fn := config.main_fn
 			mut exports := config.exports.clone()
 			if main_fn.len == 0 {
@@ -20187,6 +20222,13 @@ pub fn run(args []string) {
 				early_dumped_flags << target_args
 				early_dumped_flags << resolved_c_flags
 				write_v_c_flags_dump(dump_c_flags, early_dumped_flags, cc_dir)
+			}
+			// Every mode that needs no C compiler, and every error in the V program, is done
+			// by now: the object files below are the first use of the selected compiler.
+			v_require_emscripten_compiler(prefs.normalized_target_os(), c_compiler) or {
+				eprintln(err.msg())
+				cleanup_c_build_dir(cc_dir)
+				exit(1)
 			}
 			c_object_cache_stats.vroot = prefs.vroot
 			if race && !c_only && !is_o && generate_c_project.len == 0 {
@@ -30228,6 +30270,7 @@ mut:
 	identity_source_paths         map[string]string
 	identity_source_dirs          map[string]string
 	forced_full_module_paths      map[string]bool
+	names_of_imports              map[string]bool
 	module_path_cache             map[string]V3ImportResolution
 	module_identity_cache         map[string]string
 	first_collision_seed_by_short map[string]ImportCollisionSeed
@@ -30250,13 +30293,14 @@ mut:
 
 // resolution_change returns why the program checked after the preparation
 // resolves a prepared module otherwise than the preparation did, or ''.
-fn (prepared &PreparedImports) resolution_change(prefs &pref.Preferences, project_root string, forced_full_module_paths map[string]bool, parsed_module_identities map[string]string) string {
+fn (prepared &PreparedImports) resolution_change(prefs &pref.Preferences, project_root string, forced_full_module_paths map[string]bool, names_of_imports map[string]bool, parsed_module_identities map[string]string) string {
 	if project_root != prepared.project_root {
 		return 'the project root is ${project_root}, not ${prepared.project_root}'
 	}
 	mut fresh := map[string]V3ImportResolution{}
 	for region in prepared.regions {
-		if forced_full_module_paths[region.path] != prepared.forced_full_module_paths[region.path] {
+		if forced_full_module_paths[region.path] != prepared.forced_full_module_paths[region.path]
+			|| names_of_imports[region.identity] != prepared.names_of_imports[region.identity] {
 			return 'an import collides with the prepared module ${region.path}'
 		}
 		if (parsed_module_identities[region.path] or { '' }) != (prepared.parsed_module_identities[region.path] or {
@@ -31455,7 +31499,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 	// A directory on disk is one module, however an import spells its path.
 	mut parsed_dir_identities := map[string]string{}
 	explicit_initial_imports := imports_from_file_nodes(a, initial_file_nodes)
-	canonicalize_colliding_initial_module_nodes(mut a, prefs, initial_file_nodes, explicit_initial_imports)
+	initial_own_name_imports := own_name_imports_from_file_nodes(a, initial_file_nodes)
+	canonicalize_colliding_initial_module_nodes(mut a, prefs, initial_file_nodes, explicit_initial_imports,
+		initial_own_name_imports)
 	seed_initial_module_nodes(a, initial_file_nodes, explicit_initial_imports, mut parsed_modules, mut
 		parsed_identity_dirs, mut parsed_dir_identities)
 	a.resolved_module_dirs = parsed_identity_dirs.clone()
@@ -31481,6 +31527,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 	mut identity_source_paths := map[string]string{}
 	mut identity_source_dirs := map[string]string{}
 	mut forced_full_module_paths := map[string]bool{}
+	// The names under which a module of the same name imports another one. A module only
+	// has such a name as its identity when it has no longer path.
+	mut names_of_imports := map[string]bool{}
 	mut module_path_cache := map[string]V3ImportResolution{}
 	mut module_identity_cache := map[string]string{}
 	mut first_collision_seed_by_short := map[string]ImportCollisionSeed{}
@@ -31512,11 +31561,15 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 		identity_source_paths = prepared.identity_source_paths.clone()
 		identity_source_dirs = prepared.identity_source_dirs.clone()
 		forced_full_module_paths = prepared.forced_full_module_paths.clone()
+		names_of_imports = prepared.names_of_imports.clone()
 		module_path_cache = prepared.module_path_cache.clone()
 		module_identity_cache = prepared.module_identity_cache.clone()
 		first_collision_seed_by_short = prepared.first_collision_seed_by_short.clone()
 		resolved_collision_seeds = prepared.resolved_collision_seeds.clone()
 		unresolved_modules = prepared.unresolved_modules.clone()
+	}
+	for _, module_name in initial_own_name_imports {
+		names_of_imports[module_name] = true
 	}
 	if check_overflow {
 		// C generation names the late-injected overflow helpers by their full
@@ -31817,6 +31870,20 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 					if owner_path != seed.path && owner_dir.len > 0 && scan_dir.len > 0
 						&& os.is_dir(owner_dir) && os.is_dir(scan_dir)
 						&& os.real_path(owner_dir) != os.real_path(scan_dir) {
+						if !prefs.building_v && !names_of_imports[scan_identity] {
+							// The wave can name another module of this name before the one that
+							// imports it: decide about the name here, not when that one is read.
+							mut new_dirs := []string{cap: 2}
+							if !forced_full_module_paths[owner_path] {
+								new_dirs << owner_dir
+							}
+							if !forced_full_module_paths[seed.path] {
+								new_dirs << scan_dir
+							}
+							if new_dirs.any(module_dir_imports_own_name(prefs, it, scan_identity)) {
+								names_of_imports[scan_identity] = true
+							}
+						}
 						forced_full_module_paths[owner_path] = true
 						forced_full_module_paths[seed.path] = true
 					}
@@ -31976,7 +32043,10 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 				check_reused_dir = spelling_key !in checked_dir_spellings
 				checked_dir_spellings[spelling_key] = true
 			} else {
-				if forced_full_module_paths[mod_name] {
+				if names_of_imports[module_identity] {
+					// Do not ask the cache: another program can have used the short name.
+					module_identity = mod_name
+				} else if forced_full_module_paths[mod_name] {
 					module_identity = v_cached_collision_identity(&cache_state.manager,
 						mod_name, module_identity, mod_files)
 				}
@@ -31991,15 +32061,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 					}
 				}
 			}
-			if module_identity.len > 0 {
-				set_node_value_canonical(mut a, node_idx, module_identity)
-			}
-			cache_module := if module_identity.len > 0 { module_identity } else { mod_name }
-			record_cache_module_dependency(mut cache_state, cur_module, cache_module)
 			module_resolved := mod_dir_exists && mod_files.len > 0
-			if module_resolved {
-				a.resolved_module_dirs[cache_module] = mod_real_dir
-			}
 			if !module_resolved && !is_bundle_warmup_import {
 				a.missing_imports[node_idx] = mod_name
 				record_missing_import_hint(mut a, prefs, node_idx, mod_name, importing_file)
@@ -32016,8 +32078,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 				// The source signature can supply unchanged declarations. When it
 				// cannot, preload the files concurrently and validate them in order.
 				recorded_modules := cache_state.manager.recorded_declared_modules(mod_files) or {
-					map[string]string{}
+					map[string]modulecache.DeclaredModule{}
 				}
+				needs_own_name_imports := !already_parsed && mod_name.contains('.')
 				sources := if recorded_modules.len == 0 {
 					read_module_sources_parallel(a, mod_files)
 				} else {
@@ -32025,14 +32088,33 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 				}
 				for fi, imported_file in mod_files {
 					mut declared := ''
+					mut own_name_import := ''
 					if sources.len > 0 {
 						source := sources[fi]
 						if source.read && !already_parsed && !cache_state.manager.enabled {
 							p.preload_source(imported_file, source.source)
 						}
 						declared = declared_module_in_source(source.source)
+						if needs_own_name_imports {
+							own_name_import = pref.own_name_import_in_source(source.source, declared)
+						}
 					} else {
-						declared = recorded_modules[cache_state.manager.real_source_path(imported_file)]
+						recorded := recorded_modules[cache_state.manager.real_source_path(imported_file)]
+						declared = recorded.name
+						if needs_own_name_imports {
+							own_name_import = recorded.own_name_import
+						}
+					}
+					if own_name_import.len > 0 && own_name_import != mod_name
+						&& !is_top_level_project_module(imported_file) {
+						// Generated type texts name the types of a module by its identity,
+						// and the import aliases of a file are looked up in them first. With
+						// the short name as identity, this module would find the types of
+						// the import in place of its own (issue #35936). The modules of this
+						// name that are not parsed yet take their full path too: an importer
+						// of this module binds the short name.
+						module_identity = mod_name
+						names_of_imports[expected_module] = true
 					}
 					// A source file without a module declaration (including an
 					// entirely commented file) belongs to `main`.
@@ -32053,6 +32135,14 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 						exit(1)
 					}
 				}
+			}
+			if module_identity.len > 0 {
+				set_node_value_canonical(mut a, node_idx, module_identity)
+			}
+			cache_module := if module_identity.len > 0 { module_identity } else { mod_name }
+			record_cache_module_dependency(mut cache_state, cur_module, cache_module)
+			if module_resolved {
+				a.resolved_module_dirs[cache_module] = mod_real_dir
 			}
 			if already_parsed {
 				if module_resolved {
@@ -32301,6 +32391,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 		prepared.identity_source_paths = identity_source_paths.clone()
 		prepared.identity_source_dirs = identity_source_dirs.clone()
 		prepared.forced_full_module_paths = forced_full_module_paths.clone()
+		prepared.names_of_imports = names_of_imports.clone()
 		prepared.module_path_cache = module_path_cache.clone()
 		prepared.module_identity_cache = module_identity_cache.clone()
 		prepared.first_collision_seed_by_short = first_collision_seed_by_short.clone()
@@ -32309,7 +32400,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 		prepared.resolved_module_dirs = a.resolved_module_dirs.clone()
 	} else if prepared.ready && prepared.diverged == '' {
 		prepared.diverged = prepared.resolution_change(prefs, project_root, forced_full_module_paths,
-			parsed_module_identities)
+			names_of_imports, parsed_module_identities)
 	}
 	return was_parallel
 }
@@ -32471,17 +32562,18 @@ fn seed_initial_module_nodes(a &flat.FlatAst, initial_file_nodes []int, explicit
 }
 
 // canonicalize_colliding_initial_modules qualifies initial module names that
-// collide with an explicit import or a globally available module. Like
+// collide with an explicit import, an import alias or a globally available module. Like
 // imports_from_files it records the paths it resolves in `a`.
 fn canonicalize_colliding_initial_modules(mut a flat.FlatAst, prefs &pref.Preferences, initial_files []string, explicit_imports map[string]bool) {
-	canonicalize_colliding_initial_module_nodes(mut a, prefs, selected_file_node_ids(mut a,
-		initial_files), explicit_imports)
+	file_nodes := selected_file_node_ids(mut a, initial_files)
+	canonicalize_colliding_initial_module_nodes(mut a, prefs, file_nodes, explicit_imports,
+		own_name_imports_from_file_nodes(a, file_nodes))
 }
 
 // canonicalize_colliding_initial_module_nodes is
 // canonicalize_colliding_initial_modules for the `.file` nodes of the initial
 // files.
-fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.Preferences, initial_file_nodes []int, explicit_imports map[string]bool) {
+fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.Preferences, initial_file_nodes []int, explicit_imports map[string]bool, own_name_imports map[string]string) {
 	mut global_dirs := map[string]string{}
 	for file_idx in initial_file_nodes {
 		file_node := a.nodes[file_idx]
@@ -32490,18 +32582,28 @@ fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.P
 			continue
 		}
 		explicitly_imported := module_name in explicit_imports
+		mut collides_with_global := false
 		if !explicitly_imported {
 			if module_name !in global_dirs {
 				global_dirs[module_name] = resolve_global_module_path(prefs, module_name, module_name)
 			}
 			global_dir := global_dirs[module_name]
-			if global_dir.len == 0
-				|| import_dir_real_path(global_dir) == import_dir_real_path(os.dir(file_node.value)) {
+			collides_with_global = global_dir.len > 0
+				&& import_dir_real_path(global_dir) != import_dir_real_path(os.dir(file_node.value))
+			if !collides_with_global && own_name_imports.len == 0 {
 				continue
 			}
 		}
 		identity := initial_module_path_identity(prefs, file_node.value, module_name,
-			!explicitly_imported) or { continue }
+			collides_with_global, own_name_imports.keys()) or { continue }
+		if !explicitly_imported && !collides_with_global {
+			// An import of another module under this name takes the name in the files
+			// that write it. A test can also import the module that it belongs to.
+			if !own_name_imports.keys().any(own_name_imports[it] == module_name && it != identity)
+				|| is_top_level_project_module(file_node.value) {
+				continue
+			}
+		}
 		for child_idx in 0 .. file_node.children_count {
 			child_id := int(a.child(&file_node, child_idx))
 			if child_id >= 0 && child_id < a.nodes.len && a.nodes[child_id].kind == .module_decl {
@@ -32517,8 +32619,9 @@ fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.P
 // top of a project's sources is also qualified with the project name. That only
 // suits a module that collides with a global one: an explicit import of the short
 // name resolves to the same directory, and a second identity would load the same
-// files twice.
-fn initial_module_path_identity(prefs &pref.Preferences, file string, module_name string, qualify_by_project bool) ?string {
+// files twice. Without a v.mod, the root under which the modules `imports` were
+// found is the root of the module too.
+fn initial_module_path_identity(prefs &pref.Preferences, file string, module_name string, qualify_by_project bool, imports []string) ?string {
 	mut roots := []string{}
 	if prefs.module_search_paths.len > 0 {
 		roots << prefs.module_search_paths
@@ -32530,6 +32633,15 @@ fn initial_module_path_identity(prefs &pref.Preferences, file string, module_nam
 	project_root := nearest_vmod_root_for_file(file)
 	if project_root.len > 0 {
 		roots << v_directory_source_root(project_root)
+	} else {
+		mut cache := map[string]V3ImportResolution{}
+		for import_path in imports {
+			import_dir := resolve_project_or_pref_module_path(prefs, import_path, file,
+				os.dir(file), mut cache)
+			if import_dir.len > 0 {
+				roots << module_root_for_import_dir(import_path, import_dir)
+			}
+		}
 	}
 	file_dir := os.real_path(os.dir(file)).replace('\\', '/')
 	mut seen := map[string]bool{}
@@ -32582,6 +32694,52 @@ fn imports_from_file_nodes(a &flat.FlatAst, file_nodes []int) map[string]bool {
 			child := a.child_node(&file_node, i)
 			if child.kind == .import_decl && child.value.len > 0 {
 				imports[child.value] = true
+			}
+		}
+	}
+	return imports
+}
+
+// is_top_level_project_module reports whether the module of `file` is directly below the
+// sources of its project. The checker rejects an import that takes the name of such a
+// module, so the module keeps that name.
+fn is_top_level_project_module(file string) bool {
+	project_root := nearest_vmod_root_for_file(file)
+	return project_root.len > 0
+		&& import_dir_real_path(os.dir(os.dir(file))) == import_dir_real_path(v_directory_source_root(project_root))
+}
+
+// module_dir_imports_own_name reports whether a source file in `dir` imports another module
+// under the name of its own module, `name`.
+fn module_dir_imports_own_name(prefs &pref.Preferences, dir string, name string) bool {
+	for file in module_dir_v_files(prefs, dir) {
+		source := os.read_file(file) or { continue }
+		if pref.own_name_import_in_source(source, name).len > 0
+			&& !is_top_level_project_module(file) {
+			return true
+		}
+	}
+	return false
+}
+
+// own_name_imports_from_file_nodes returns the imports of the `.file` nodes `file_nodes`
+// that take the name of the module of their file, `import lib.zone` or
+// `import lib.other as zone` in `module zone`, with that name.
+fn own_name_imports_from_file_nodes(a &flat.FlatAst, file_nodes []int) map[string]string {
+	mut imports := map[string]string{}
+	for file_idx in file_nodes {
+		file_node := a.nodes[file_idx]
+		module_name := test_file_module_name(a, file_node)
+		if module_name.len == 0 || module_name == 'main' {
+			continue
+		}
+		mut scanned := []i32{}
+		collect_import_scan_children(a, &file_node, mut scanned)
+		for id in scanned {
+			child := a.nodes[id]
+			if child.kind == .import_decl && child.value != module_name
+				&& child.typ_text() == module_name {
+				imports[child.value] = module_name
 			}
 		}
 	}

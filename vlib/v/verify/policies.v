@@ -30,6 +30,10 @@ fn (mut g Generator) verify_policy_and_body(f Function) ! {
 	if policies.any(it in effect_requirements) {
 		for param in f.parameters {
 			decl := g.a.node(param.node)
+			if g.version.enabled && param.typ in [.array, .text] && decl.op == .none
+				&& (decl.typ_text() == 'string' || decl.typ_text() == '[]${param.element_type.name()}') {
+				continue
+			}
 			if !param.typ.is_scalar() || decl.op != .none || decl.typ_text() != param.typ.name() {
 				return g.failure(node, 'effect checks require built-in scalar inputs by value')
 			}
@@ -59,7 +63,7 @@ fn (g &Generator) check_policy_nodes(id flat.NodeId, f Function, policies []stri
 			|| node.value in g.constants) {
 			return g.failure(node, 'effect checks exclude global storage')
 		}
-		if (node.kind == .prefix && node.op in [.amp, .mul]) || node.kind in [.index, .string_literal]
+		if (node.kind == .prefix && node.op in [.amp, .mul]) || (node.kind == .index && !g.version.enabled) || node.kind == .string_literal
 			|| (node.kind == .call && g.is_builtin_panic(node, false)) {
 			return g.failure(node, 'effect checks exclude references, sequences and panic')
 		}

@@ -46,7 +46,7 @@ The status stays pending until both lanes finish and succeeds when both pass.
 The tested-commit marker and the Linux lane's no-op compiler prerequisite also use `ubuntu-slim`.
 
 Existing suites are called as reusable workflows via `workflow_call`, with
-eight small, formerly standalone checks inlined in the caller to respect
+nine small, formerly standalone checks inlined in the caller to respect
 GitHub Actions' 50-unique-reusable-workflow limit. Original ordered path
 filters and lane assignments live in `ci_gate_filters/*.json`. Each lane selects
 changes since its last finished ancestor run that passed its bootstrap and VC

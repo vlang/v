@@ -790,6 +790,9 @@ fn (mut t Transformer) fork_shared_pieces(mut pieces []SharedChunkArgs, a &Share
 		wtc := t.tc.fork_for_parallel_transform(view)
 		mut ww := t.fork_worker_accumulator(view, wtc)
 		ww.defer_oor_writes = false
+		// The default of a struct field can have a function literal, which a function without
+		// one lifts where it creates the struct. Two helpers must not give it the same name.
+		ww.global_temp_counter = a.node_starts[idx]
 		pieces[idx].worker = voidptr(ww)
 		a.queue <- idx
 	}
@@ -3001,6 +3004,8 @@ fn promote_scoped_specialization_texts(values map[int]string, scope voidptr) map
 // absorb_scoped_batch publishes one batch's observable state into the helper's
 // result arena before its large scratch arena is released.
 fn (mut t Transformer) absorb_scoped_batch(batch &Transformer, scope voidptr, new_node_start int) {
+	// The next batch must not reuse the names of the function literals that this one has lifted.
+	t.global_temp_counter = int_max(t.global_temp_counter, batch.global_temp_counter)
 	t.call_param_types_recent = unsafe { nil }
 	t.clear_fn_return_name_cache()
 	t.begin_promote_text_window()
@@ -3574,6 +3579,9 @@ fn (mut t Transformer) run_parallel_transform(items []FnWorkItem, base_nodes int
 		wtc.detach_resolved_calls()
 		mut ww := t.fork_worker(wast, wtc)
 		ww.clone_base_nodes = base_nodes
+		// The names of lifted function literals must differ, see fork_shared_pieces. A helper
+		// lifts far fewer of them than the tree has nodes.
+		ww.global_temp_counter = t.global_temp_counter + base_nodes * (ci + 1)
 		transform_workers << voidptr(ww)
 		args << TransformChunkArgs{
 			worker:    voidptr(ww)
@@ -3783,6 +3791,7 @@ fn shared_region_view_without_parents(a &flat.FlatAst, nstart int, nend int, cst
 		synthesized_anon_struct_types: a.synthesized_anon_struct_types
 		source_files:                  a.source_files
 		cached_header_sources:         a.cached_header_sources
+		shared_import_names:           a.shared_import_names
 		template_call_sites:           a.template_call_sites
 		template_actions:              a.template_actions
 		source_buffers:                a.source_buffers
@@ -3937,6 +3946,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 		// entry of every copy).
 		mut ww := t.fork_worker_config(view, wtc, false)
 		ww.defer_oor_writes = false
+		ww.global_temp_counter = node_starts[ci + 1] // see fork_shared_pieces
 		args[ci + 1] = SharedChunkArgs{
 			worker:    voidptr(ww)
 			items_ptr: unsafe { voidptr(&chunks[ci + 1]) }

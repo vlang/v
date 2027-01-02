@@ -171,6 +171,32 @@ fn test_ascii_case_comparison_and_connection_close_rules() {
 	assert should_close_connection(&old_req, &resp, false) == true
 }
 
+fn test_connection_options_in_lists_and_repeated_fields() {
+	mut req := http.Request{ version: .v1_1, header: http.new_header() }
+	req.header.add(.connection, 'keep-alive')
+	req.header.add(.connection, 'TE, ClOsE')
+	assert request_has_connection_close(req)
+	assert should_close_connection(&req, &http.Response{}, false)
+	resp := http.Response{ header: http.new_header(key: .connection, value: 'close, TE') }
+	other := http.Request{
+		version: .v1_1
+		header:  http.new_header(
+			key:   .connection
+			value: 'x-close'
+		)
+	}
+	assert !request_has_connection_close(other)
+	assert should_close_connection(&other, &resp, false)
+	old := http.Request{
+		version: .v1_0
+		header:  http.new_header(
+			key:   .connection
+			value: 'TE, keep-alive'
+		)
+	}
+	assert !should_close_connection(&old, &http.Response{}, false)
+}
+
 fn test_route_path_matches_and_variadic_mismatch() {
 	assert route_path_matches([], []) == true
 	assert route_path_matches(['a'], ['a']) == true

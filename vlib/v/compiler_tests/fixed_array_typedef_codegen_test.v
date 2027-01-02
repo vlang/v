@@ -439,22 +439,35 @@ pub const max_name_size = 16
 		assert run.output.trim_space() == expected, '${name}: ${run.output}'
 	}
 
-	// A second source file gives the alias another meaning. The real fx module
-	// must not silently supply its length when the stored type cannot choose one.
+	// A second source file gives the alias another meaning. Each length is the one of the import
+	// of its own file, and not of the real fx module.
 	os.mkdir_all(os.join_path(root, 'second')) or { panic(err) }
 	os.write_file(os.join_path(root, 'second', 'second.v'), 'module second
 pub const max_name_size = 128
 ') or { panic(err) }
 	os.write_file(os.join_path(root, 'second_import.v'), 'module main
 import second as fx
-fn second_size() int {
-	return fx.max_name_size
+struct SecondNames {
+	name [fx.max_name_size]char
+	half [fx.max_name_size / 2]char
+}
+fn second_name_size(name [fx.max_name_size]char) int {
+	return name.len
+}
+fn second_sizes() string {
+	names := SecondNames{}
+	return "\${names.half.len} \${names.name.len} \${second_name_size([fx.max_name_size]char{})}"
 }
 ') or { panic(err) }
-	ambiguous_bin := os.join_path(root, 'ambiguous${exe_suffix}')
-	ambiguous := os.exec([@VEXE, '-b', 'c', '-o', ambiguous_bin, root])
-	assert ambiguous.exit_code != 0, ambiguous.output
-	assert ambiguous.output.contains('non-constant array bound `fx.max_name_size`'), ambiguous.output
+	alias_path := os.join_path(root, 'import_alias_const.v')
+	os.write_file(alias_path, files['import_alias_const.v'].replace('	println(name_size(', '	println(second_sizes())
+	println(name_size(')) or { panic(err) }
+	aliases_bin := os.join_path(root, 'aliases${exe_suffix}')
+	aliases := os.exec([@VEXE, '-b', 'c', '-o', aliases_bin, root])
+	assert aliases.exit_code == 0, aliases.output
+	aliases_run := os.exec([aliases_bin, 'import_alias_const'])
+	assert aliases_run.exit_code == 0, aliases_run.output
+	assert aliases_run.output.trim_space().split_into_lines() == ['64 128 128', '256'], aliases_run.output
 }
 
 fn test_struct_field_const_length_used_from_another_module() {
@@ -527,4 +540,41 @@ pub fn (c Carrier) total() int {
 	run := os.exec([bin])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '124\n10\n2', run.output
+}
+
+fn test_const_callback_table_slot_addresses() ! {
+	root := testdir.create('v_const_callback_table')!
+	defer { os.rmdir_all(root) or {} }
+	src := os.join_path(root, 'main.v')
+	os.write_file(src, "module main
+
+const vt = [hi, bye]!
+const vtptr = &vt[0]
+const second = &vt[1]
+const dynamic_table = [make_callback()]!
+const dynamic_slot = &dynamic_table[0]
+
+fn make_callback() fn () {
+	println('init')
+	return hi
+}
+
+fn hi() { println('hi') }
+fn bye() { println('bye') }
+
+fn main() {
+	vtptr[0]()
+	second[0]()
+	dynamic_slot[0]()
+}
+")!
+	bin := os.join_path(root, 'probe')
+	result := os.exec([@VEXE, '-nocache', '-b', 'c', '-keepc', '-o', bin, 'run', src])
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space().replace('\r', '') == 'init\nhi\nbye\nhi', result.output
+	code := os.read_file(bin + '.c')!
+	assert code.contains('const _fn_ptr_void_args_void main__vt[2] = {hi, bye};')
+	assert code.contains('const _fn_ptr_void_args_void* const main__vtptr = &main__vt[0];')
+	assert code.contains('main__second = &main__vt[1];')
+	assert !code.contains('memmove(main__vt,')
 }

@@ -164,16 +164,16 @@ fn test_verify_edits_and_version_comparison() ! {
 	verify := [@VEXE, '-no-prod-options', 'verify', '--agent', '--jobs', '1', '--solver', solver]
 	code := "module main
 fn count(n int)
-	requires n >= 0
+	requires n >= 1
 {
 	\$if v_proof ? {
 		assert n >= 0, 'hole: nonnegative'
 	}
-	mut i := 0
-	for i < n {
-		i++
+	mut i := n
+	for i > 1 {
+		i--
 	}
-	assert i == n
+	assert i == 1
 }"
 	os.write_file(source, code)!
 	repair := [...verify, '--repair', copy, source]
@@ -181,11 +181,11 @@ fn count(n int)
 	assert fixed.exit_code == 1 && fixed.output.contains('"edits_verified":true'), fixed.output
 	assert os.read_file(source)! == code
 	text := os.read_file(copy)!
-	assert !text.contains('hole:') && text.contains("assert i <= n, 'invariant'"), text
+	assert !text.contains('hole:') && text.contains("assert i >= 1, 'invariant'"), text
 	assert os.exec(repair).exit_code == 2
 	assert os.exec([...verify, copy]).exit_code == 0
 	os.rm(copy)!
-	os.write_file(source, code.replace('assert i == n', 'assert i != n'))!
+	os.write_file(source, code.replace('assert i == 1', 'assert i != 1'))!
 	bad := os.exec(repair)
 	assert bad.exit_code == 1 && !os.exists(copy), bad.output
 	os.write_file(source, 'module main\nfn successor(x int) int { return x + 1 }')!
@@ -203,6 +203,14 @@ fn count(n int)
 	changed := os.exec(compare)
 	assert changed.exit_code == 1 && changed.output.contains('same return value'), changed.output
 	assert changed.output.contains('"counterexample":[{'), changed.output
+	os.write_file(previous, 'module main\nfn pick(x int) int requires x >= 0 ensures result == x { return x }')!
+	os.write_file(source, 'module main\nfn pick(y int) int { return y }')!
+	compat := [...verify, '--only', 'pick', '--against', previous, '--preserve-contracts', source]
+	weaker := os.exec(compat)
+	assert weaker.exit_code == 1 && weaker.output.contains('preserves postconditions'), weaker.output
+	os.write_file(source, 'module main\nfn pick(y int) int ensures result == y { return y }')!
+	compatible := os.exec(compat)
+	assert compatible.exit_code == 0, compatible.output
 }
 
 fn test_verify_edits_check_vlib_candidates_without_changing_the_input() ! {

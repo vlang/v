@@ -135,6 +135,9 @@ struct Value {
 	typ             Scalar
 	is_literal      bool
 	literal_integer i64
+	// A typed integer expression that C can fold before conversion to f32.
+	// It still follows typed integer arithmetic, unlike an untyped literal.
+	typed_integer_constant bool
 	// An assert temporary has already rounded this operand to f32.
 	captured_f32 bool
 	// The type that a comparison literal takes beside unstored f64 arithmetic.
@@ -164,6 +167,8 @@ struct Value {
 	alias_name string
 	// Narrow C `|`, `&`, `^` and unary `+` are promoted until a storage or cast boundary.
 	promoted bool
+	// Condition under which an unsafe header write can leave a nonempty array with nil data.
+	nil_data_when string = 'false'
 	// A nested literal can have array elements without a known row type.
 	inferred_rows bool
 	element_type  Scalar
@@ -209,6 +214,7 @@ mut:
 	file            string
 	source          string
 	node_files      map[int]string
+	translated      map[string]bool
 	sources         map[string]string
 	modules         map[string]string
 	c_builtins      map[string]map[string]bool
@@ -772,6 +778,9 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 	}
 	mut store := ArrayStore{}
 	g.translate_statement(id, node, mut state, mut store)!
+	if g.memory_epoch == before + 2 && g.snapshots.len > 0 {
+		g.keep_byte_pop_tail(node, before, state)
+	}
 	if before != g.memory_epoch && g.mutable_array_roots.len > 0 {
 		g.keep_array_lengths_after_call(node, before, mut state)
 	}

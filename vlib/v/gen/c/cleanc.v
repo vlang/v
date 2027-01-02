@@ -1109,6 +1109,7 @@ mut:
 	scope_defer_starts             []int
 	fn_defers                      []flat.NodeId
 	fn_defer_counts                map[int]string
+	assert_defer_stmts             map[int]flat.NodeId
 	defer_err_owners               map[int]string    // defer body -> owner of the `err` it uses, see note_defer_err
 	fn_defer_err_decls             map[int]bool      // `err` declarations that a `defer(fn)` uses
 	renamed_err_by_owner           map[string]string // exact scope binding owner -> C name of an `err` that would hide a deferred one
@@ -5713,7 +5714,7 @@ fn (mut g FlatGen) write_type_declaration_block(fn_code string, const_code strin
 }
 
 fn (mut g FlatGen) gen_vgc_global_array_roots() {
-	if 'vgc' !in g.compile_defines {
+	if !g.uses_gc(.vgc) {
 		return
 	}
 	g.writeln('void v_vgc_mark_global_arrays(void) {')
@@ -5760,7 +5761,7 @@ fn (mut g FlatGen) gen_vinit() {
 	if needs_gc_init {
 		g.writeln('\tgc_runtime_init();')
 	}
-	if 'gcboehm' in g.compile_defines {
+	if g.uses_gc(.boehm) {
 		g.writeln('#if (defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)) && defined(GC_THREADS)')
 		g.writeln('\tGC_allow_register_threads();')
 		g.writeln('#endif')
@@ -14460,6 +14461,18 @@ fn enum_int_c_text(val int) string {
 	return val.str()
 }
 
+// enum_wide_int_c_text is enum_int_c_text for a value with a C type wider than `int`. MSVC
+// gives `2147483648` the type `unsigned long` of 32 bits, so negating it does not change it.
+fn enum_wide_int_c_text(val i64) string {
+	if val == min_i64 {
+		return '(-9223372036854775807LL - 1)'
+	}
+	if val == i64(min_i32) {
+		return '(-2147483647 - 1)'
+	}
+	return val.str()
+}
+
 // enum_value_for_type supports enum value for type handling for FlatGen.
 fn (g &FlatGen) enum_value_for_type(type_name_id u32, field_name string) ?int {
 	type_name := flat.source_type_name(type_name_id)
@@ -15937,7 +15950,7 @@ fn (mut g FlatGen) sum_cast_actual_type(id flat.NodeId) types.Type {
 					return scope_type
 				}
 			}
-			if const_type := g.const_ident_type(node.value) {
+			if const_type := g.const_ident_type(node) {
 				if const_type !is types.Void && const_type !is types.Unknown {
 					return const_type
 				}
@@ -16798,28 +16811,52 @@ fn (g &FlatGen) is_const_alias_name(name string) bool {
 	return g.const_primary_name(name) != name
 }
 
-// const_ref_name supports const ref name handling for FlatGen.
+// const_ref_name_in_module returns the constant that the bare `name` names in `file`, a file
+// of `module_name`: one of that module, of builtin or, in a V script, of `os`. It is never one
+// of another module.
+fn (g &FlatGen) const_ref_name_in_module(name string, module_name string, file string) string {
+	qname := g.const_storage_name(module_name, name)
+	if qname in g.const_vals {
+		return qname
+	}
+	if name in g.const_vals {
+		mod := g.const_modules[name] or { '' }
+		if mod.len == 0 || mod == module_name || mod == 'builtin' || (module_name in ['', 'main',
+			'builtin'] && mod in ['', 'main', 'builtin']) {
+			return g.const_primary_name(name)
+		}
+	}
+	if key := g.tc.vsh_os_const_key_in_file(name, file) {
+		if key in g.const_vals {
+			return key
+		}
+	}
+	return ''
+}
+
+// const_ref_name_for_ident returns the constant that an identifier names. The module that
+// the identifier was written in decides: a field default, a constant initializer or a generic
+// body can be generated while another module is current.
+fn (g &FlatGen) const_ref_name_for_ident(node &flat.Node) string {
+	name := node.value
+	if name.contains('.') || name.contains('__') {
+		return g.const_ref_name(name)
+	}
+	if !g.is_const_short_name(name) {
+		return ''
+	}
+	file := g.tc.source_file_at(node.pos) or {
+		return g.const_ref_name_in_module(name, g.tc.cur_module, g.tc.cur_file)
+	}
+	return g.const_ref_name_in_module(name, g.tc.module_of_file(file), file)
+}
+
+// const_ref_name returns the constant that `name` names in the current module.
 fn (g &FlatGen) const_ref_name(name string) string {
 	if !name.contains('.') {
-		cur_qname := g.const_storage_name(g.tc.cur_module, name)
-		if cur_qname in g.const_vals {
-			return cur_qname
-		}
-		if name in g.const_vals {
-			mod := g.const_modules[name] or { '' }
-			if mod.len == 0 || mod == g.tc.cur_module || mod == 'builtin' || (g.tc.cur_module in [
-				'',
-				'main',
-				'builtin',
-			] && mod in ['', 'main', 'builtin']) {
-				return g.const_primary_name(name)
-			}
-		}
-		if !name.contains('__') {
-			if unique := g.unique_const_ref_name(name) {
-				return unique
-			}
-			return ''
+		const_name := g.const_ref_name_in_module(name, g.tc.cur_module, g.tc.cur_file)
+		if const_name.len > 0 || !name.contains('__') {
+			return const_name
 		}
 	}
 	if name in g.const_vals {
@@ -16858,6 +16895,24 @@ fn (g &FlatGen) const_ref_name(name string) string {
 		return resolved
 	}
 	return ''
+}
+
+// is_const_short_name reports whether a constant of any module has the short name `name`.
+fn (g &FlatGen) is_const_short_name(name string) bool {
+	if isnil(g.const_short_index) || !g.const_short_index.built {
+		return true
+	}
+	return name in g.const_short_index.entries || name in g.const_vals
+}
+
+// fixed_array_len_const_name returns the constant that a bare name in the text of an array
+// length names. The text does not say in which module it was written.
+fn (g &FlatGen) fixed_array_len_const_name(name string) string {
+	const_name := g.const_ref_name(name)
+	if const_name.len > 0 || name.contains('.') || name.contains('__') {
+		return const_name
+	}
+	return g.unique_const_ref_name(name) or { '' }
 }
 
 fn (g &FlatGen) unique_const_ref_name(short_name string) ?string {
@@ -16939,7 +16994,7 @@ fn (g &FlatGen) const_ref_name_from_node(node &flat.Node) string {
 		return g.const_ref_name_from_node(g.a.node(g.a.child(node, 0)))
 	}
 	if node.kind == .ident {
-		return g.const_ref_name(node.value)
+		return g.const_ref_name_for_ident(node)
 	}
 	if node.kind == .selector && node.children_count > 0 {
 		base := g.a.node(g.a.child(node, 0))
@@ -16953,7 +17008,7 @@ fn (g &FlatGen) const_ref_name_from_node(node &flat.Node) string {
 			mut resolved_base := base.value
 			if module_name := g.import_alias_module_for_file(base.value, g.node_source_file(node)) {
 				resolved_base = module_name
-			} else if module_name := g.selector_base_module_for_member(base.value, node.value) {
+			} else if module_name := g.selector_base_module_for_member(base.value, node.value, node) {
 				resolved_base = module_name
 			}
 			return g.const_ref_name('${resolved_base}.${node.value}')
@@ -16981,35 +17036,11 @@ fn (g &FlatGen) build_unique_const_ref_names() map[string]string {
 	return unique_index
 }
 
-fn (g &FlatGen) const_ref_name_fast_for_collect(name string, unique_index map[string]string) string {
-	if name.contains('.') || name.contains('__') {
-		return g.const_ref_name(name)
-	}
-	cur_qname := g.const_storage_name(g.tc.cur_module, name)
-	if cur_qname in g.const_vals {
-		return cur_qname
-	}
-	if name in g.const_vals {
-		mod := g.const_modules[name] or { '' }
-		if mod.len == 0 || mod == g.tc.cur_module || mod == 'builtin' || (g.tc.cur_module in [
-			'',
-			'main',
-			'builtin',
-		] && mod in ['', 'main', 'builtin']) {
-			return g.const_primary_name(name)
-		}
-	}
-	if unique := unique_index[name] {
-		return unique
-	}
-	return ''
-}
-
-// cgen_name_may_be_const_ref is false when const_ref_name_fast_for_collect
-// cannot resolve `name`, or a selector member `name`, to any const: every const
-// it can return is named `name` in its last component, and such short names are
-// either bare const keys or keys of the unique short-name index (which has every
-// short name of a qualified const, ambiguous ones included).
+// cgen_name_may_be_const_ref is false when const_ref_name cannot resolve `name`, or a
+// selector member `name`, to any const: every const it can return is named `name` in its
+// last component, and such short names are either bare const keys or keys of the unique
+// short-name index (which has every short name of a qualified const, ambiguous ones
+// included).
 @[inline]
 fn cgen_name_may_be_const_ref(name string, unique_index map[string]string, const_vals map[string]flat.NodeId) bool {
 	if name.contains('.') || name.contains('__') {
@@ -17033,7 +17064,7 @@ fn (g &FlatGen) const_ref_name_from_node_cached_for_collect(node flat.Node, uniq
 		if cached := cache[cache_key] {
 			return cached
 		}
-		const_name := g.const_ref_name_fast_for_collect(node.value, unique_index)
+		const_name := g.const_ref_name(node.value)
 		cache[cache_key] = const_name
 		return const_name
 	}
@@ -17052,14 +17083,19 @@ fn (g &FlatGen) const_ref_name_from_node_cached_for_collect(node flat.Node, uniq
 			|| g.current_module_global_type_for_ident(base.value) != none {
 			return ''
 		}
-		cache_key := '${g.tc.cur_file}|${g.tc.cur_module}|selector|${base.value}|${node.value}'
+		file := if selector_base_names_module(base.value, g.tc.cur_module) {
+			g.node_source_file(&node)
+		} else {
+			g.tc.cur_file
+		}
+		cache_key := '${file}|${g.tc.cur_module}|selector|${base.value}|${node.value}'
 		if cached := cache[cache_key] {
 			return cached
 		}
-		resolved_base := g.selector_base_module_for_member(base.value, node.value) or {
+		resolved_base := g.selector_base_module_for_member(base.value, node.value, &node) or {
 			base.value
 		}
-		const_name := g.const_ref_name_fast_for_collect('${resolved_base}.${node.value}', unique_index)
+		const_name := g.const_ref_name('${resolved_base}.${node.value}')
 		cache[cache_key] = const_name
 		return const_name
 	}
@@ -18248,7 +18284,7 @@ fn (mut g FlatGen) fixed_array_len_raw(raw_len string, fallback int) string {
 	if expr := g.fixed_array_len_c_expr(raw_len) {
 		return expr
 	}
-	const_name := g.const_ref_name(raw_len)
+	const_name := g.fixed_array_len_const_name(raw_len)
 	if const_name.len > 0 {
 		expr := g.const_expr_to_string(g.const_vals[const_name], []string{})
 		if trimmed_space(expr).len > 0 {
@@ -18301,7 +18337,7 @@ fn (mut g FlatGen) fixed_array_len_c_expr(raw_len string) ?string {
 					continue
 				}
 			}
-			const_name := g.const_ref_name(ident)
+			const_name := g.fixed_array_len_const_name(ident)
 			if const_name.len > 0 {
 				expr := g.const_expr_to_string(g.const_vals[const_name], []string{})
 				if trimmed_space(expr).len > 0 {
@@ -18994,7 +19030,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			const_name := if current_const_name.len > 0 {
 				current_const_name
 			} else if !is_local && global_name.len == 0 {
-				g.const_ref_name(ident_value)
+				g.const_ref_name_for_ident(node)
 			} else {
 				''
 			}
@@ -19818,7 +19854,7 @@ fn (mut g FlatGen) skip_forwarded_propagation_cleanup() {
 	_ = g.take_propagation_ownership_drops()
 	start := g.sb.len
 	line_start := g.line_start
-	g.gen_fn_exit_lock_leaves_and_defers()
+	g.gen_fn_exit_lock_leaves_and_defers(false)
 	g.sb.go_back_to(start)
 	g.line_start = line_start
 }
@@ -19861,7 +19897,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 						return
 					}
 				}
-				if storage := g.current_module_selector_const_name(base.value, node.value) {
+				if storage := g.current_module_selector_const_name(base.value, node.value, node) {
 					g.write(g.const_ident_c_name(storage))
 					return
 				}
@@ -20124,8 +20160,8 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 				g.write(g.field_c_name(base_type0, node.value))
 			} else if base.kind == .ident && !g.selector_base_is_local_value(base.value)
 				&& g.global_type_for_ident(base.value) == none
-				&& g.selector_base_is_module(base.value, node.value) {
-				mod := g.selector_base_module_for_member(base.value, node.value) or { '' }
+				&& g.selector_base_is_module(base.value, node.value, node) {
+				mod := g.selector_base_module_for_member(base.value, node.value, node) or { '' }
 				short_mod := if mod.contains('.') {
 					mod.all_after_last('.')
 				} else {
@@ -22068,7 +22104,7 @@ fn (g &FlatGen) is_module_qualified_enum(base flat.Node) bool {
 fn (g &FlatGen) allows_coroutine_spawns() bool {
 	return !g.uses_recover && 'is_coroutine' in g.compile_defines
 		&& !g.uses_scoped_arena && 'builtin_arena' !in g.compile_defines
-		&& 'prealloc' !in g.compile_defines
+		&& !g.uses_gc(.prealloc)
 }
 
 fn (mut g FlatGen) preamble() {
@@ -22447,7 +22483,7 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 	}
 	g.portable_windows_runtime_helpers()
 	g.portable_run_signal_helpers(false)
-	if 'gcboehm' in g.compile_defines {
+	if g.uses_gc(.boehm) {
 		gc_source := $embed_file('@VEXEROOT/vlib/builtin/gc_boehm_helpers.c').to_string()
 		gc_header := $embed_file('@VEXEROOT/vlib/builtin/gc_debugger_linux.h').to_string()
 		g.write(gc_source.replace('void* v_', 'static void* v_')
@@ -22886,7 +22922,7 @@ fn (mut g FlatGen) system_libc_preamble() {
 // gc.h, so gc.h's own CreateThread redirect never applies here.
 fn (g &FlatGen) windows_spawn_create_fn() string {
 	if g.target.os == 'windows' {
-		if 'gcboehm' in g.compile_defines {
+		if g.uses_gc(.boehm) {
 			return 'GC_CreateThread'
 		}
 		if g.uses_vgc_threads() {
@@ -22899,7 +22935,7 @@ fn (g &FlatGen) windows_spawn_create_fn() string {
 
 // uses_vgc_threads reports whether vgc's functions that start threads are part of the program.
 fn (g &FlatGen) uses_vgc_threads() bool {
-	return 'vgc' in g.compile_defines && g.has_builtins && !g.no_builtin
+	return g.uses_gc(.vgc) && g.has_builtins && !g.no_builtin
 }
 
 // thread_allocation_helpers emits allocator helpers for spawn argument/result
@@ -22911,7 +22947,7 @@ fn (mut g FlatGen) thread_allocation_helpers() {
 	// call site, and mark them declared so the AST pass below cannot add a conflicting
 	// non-static prototype. That pass is skipped for cache-split objects, which left the
 	// calls below without any declaration.
-	if 'gcboehm' in g.compile_defines && (g.output_cross_c || g.object_file_mode)
+	if g.uses_gc(.boehm) && (g.output_cross_c || g.object_file_mode)
 		&& !g.no_builtin && !g.target_libc_headers {
 		g.writeln('static void* v_gc_malloc_uncollectable(size_t size);')
 		g.writeln('static void v_gc_free(void* ptr);')
@@ -22932,7 +22968,7 @@ fn (mut g FlatGen) thread_allocation_helpers() {
 		g.writeln('#endif')
 	}
 	g.emit_c_runtime_declarations(['GC_MALLOC_UNCOLLECTABLE', 'GC_FREE', 'GC_allow_register_threads'])
-	if 'gcboehm' in g.compile_defines && g.target.os != 'windows' {
+	if g.uses_gc(.boehm) && g.target.os != 'windows' {
 		g.emit_c_runtime_declarations(['v_gc_pthread_create', 'v_gc_pthread_join', 'v_gc_pthread_detach',
 			'v_gc_pthread_sigmask', 'v_gc_pthread_cancel', 'v_gc_pthread_exit', 'v_gc_dlopen'])
 		for name in ['pthread_create', 'pthread_join', 'pthread_detach', 'pthread_sigmask',
@@ -29484,6 +29520,24 @@ fn (g &FlatGen) const_refs_other_const(val_id flat.NodeId) bool {
 	return false
 }
 
+// Only direct function designators are valid here. A callback returned by a
+// call or loaded from another variable still needs runtime initialization.
+fn (g &FlatGen) is_static_callback_table(node flat.Node) bool {
+	if node.kind == .postfix && node.op == .not && node.children_count == 1 {
+		return g.is_static_callback_table(g.a.child_node(&node, 0))
+	}
+	if node.kind != .array_literal || node.children_count == 0 {
+		return false
+	}
+	for i in 0 .. node.children_count {
+		elem := g.a.child_node(&node, i)
+		if elem.kind != .ident || g.fn_value_type_for_ident(elem.value) == none {
+			return false
+		}
+	}
+	return true
+}
+
 fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 	old_module := g.tc.cur_module
 	old_file := g.tc.cur_file
@@ -29528,8 +29582,9 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 	} else {
 		g.tc.c_type(v_type)
 	}
+	is_callback_ptr := ct.starts_with('fn_ptr:') && fn_ptr_decl_pointer_depth(v_type) > 0
 	if ct.starts_with('fn_ptr:') {
-		ct = g.resolve_fn_ptr_type(ct)
+		ct = g.value_c_type(v_type)
 	}
 	qname := g.const_ident_c_name(name)
 	linkage_attr := g.object_file_variable_linkage()
@@ -29597,6 +29652,9 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 		g.expr_to_string_with_expected_type(val_id, types.Type(types.Array{
 			elem_type: elem_type
 		}))
+	} else if is_callback_ptr {
+		// Preserve the address of a callback slot instead of loading its value.
+		g.expr_to_string_with_expected_type(val_id, v_type)
 	} else if g.is_const_expr(val_id) {
 		g.const_expr_to_string(val_id, []string{})
 	} else if val_node.kind == .struct_init && v_type is types.Struct
@@ -29638,8 +29696,26 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 	}
 	if fixed := array_fixed_type(unalias_type(v_type)) {
 		elem_type := unalias_type(fixed.elem_type)
-		if elem_type is types.ArrayFixed || elem_type is types.Array {
+		if elem_type is types.FnType {
+			is_static_const = g.is_static_callback_table(val_node)
+		} else if elem_type is types.ArrayFixed || elem_type is types.Array {
 			is_static_const = false
+		}
+	}
+	if is_callback_ptr && val_node.kind == .prefix
+		&& val_node.op == .amp {
+		slot := g.a.child_node(&val_node, 0)
+		if slot.kind == .index && slot.children_count == 2
+			&& g.a.child_node(slot, 1).kind == .int_literal {
+			table := g.const_ref_name_from_node(g.a.child_node(slot, 0))
+			if table_id := g.const_vals[table] {
+				if array_fixed_type(unalias_type(g.const_value_type(table, table_id))) != none {
+					// The address is constant even if the table is populated at startup.
+					g.writeln('${linkage_attr}const ${ct} const ${qname} = ${expr_str};')
+					g.tc.cur_module = old_module
+					return
+				}
+			}
 		}
 	}
 	if !is_static_const {
@@ -30419,7 +30495,7 @@ fn (mut g FlatGen) is_const_expr_inner(id flat.NodeId, mut visiting map[int]bool
 			// A param or local is never a compile-time constant, even when a const
 			// with the same name exists in this or another module.
 			!g.ident_is_local_binding(node.value)
-				&& g.const_ref_is_static(node.value, mut visiting)
+				&& g.const_ref_is_static(g.const_ref_name_from_node(node), mut visiting)
 		}
 		.selector {
 			const_name := g.const_ref_name_from_node(node)
@@ -30492,8 +30568,7 @@ fn (mut g FlatGen) cast_target_is_interface(target_type_id u32) bool {
 	return cgen_unalias_type(g.tc.parse_type(target_type_id)) is types.Interface
 }
 
-fn (mut g FlatGen) const_ref_is_static(name string, mut visiting map[int]bool) bool {
-	const_name := g.const_ref_name(name)
+fn (mut g FlatGen) const_ref_is_static(const_name string, mut visiting map[int]bool) bool {
 	if const_name.len == 0 {
 		return false
 	}
