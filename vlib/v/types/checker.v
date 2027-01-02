@@ -5829,6 +5829,17 @@ fn c_struct_module_key(module_name string, qname_id u32) u64 {
 	return (u64(flat.source_type_id(module_name)) << 32) | u64(qname_id)
 }
 
+// seed_direct_struct_field_types fills the table of direct struct field types
+// of a compiler build again. The driver attaches a fresh type cache before C
+// generation, which drops the table that registration seeded, and each body
+// batch starts with an empty cache of its own: without the table every batch
+// walks the same large structs again for each field that it reads.
+pub fn (tc &TypeChecker) seed_direct_struct_field_types() {
+	if tc.building_v_fast {
+		tc.cache_direct_struct_field_types()
+	}
+}
+
 // Seed the frozen cache once instead of making every checker batch walk the
 // same large compiler structs. Generic applications still need substitution.
 fn (tc &TypeChecker) cache_direct_struct_field_types() {

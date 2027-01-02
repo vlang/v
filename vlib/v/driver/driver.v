@@ -19894,6 +19894,9 @@ pub fn run(args []string) {
 				track_release_thread(spawn release_unreferenced_transform_helper_scopes(a,
 					transform_helper_scopes, transform_helper_release))
 			}
+			// The fresh cache has no table of direct struct field types: the workers
+			// of a compiler build read it instead of walking the structs per batch.
+			pre_tc.seed_direct_struct_field_types()
 			pre_tc.freeze_type_cache_for_forks()
 			pre_tc.discard_type_cache_overlay_after_forks()
 			mut scoped_generated_c_flags := []string{}
