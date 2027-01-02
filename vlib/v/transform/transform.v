@@ -9944,11 +9944,17 @@ fn (mut t Transformer) collect_mut_capture_sources(id NodeId) {
 // HeapedLocalState records which locals use heap storage and their complete binding metadata.
 struct HeapedLocalState {
 	cloned                bool
-	heaped_amp_locals     map[string]bool
-	pointer_value_lvalues map[string]bool
-	pointer_value_rvalues map[string]bool
+	heaped_amp_locals     []HeapedMark
+	pointer_value_lvalues []HeapedMark
+	pointer_value_rvalues []HeapedMark
 	bindings              []VarTypeBinding
 	var_types_len         int
+}
+
+// HeapedMark is one entry of a heap-storage mark set, kept in the set's order.
+struct HeapedMark {
+	name  string
+	value bool
 }
 
 // save_heaped_local_state records the state before a lexical scope: a block, a loop, an
@@ -9966,9 +9972,9 @@ fn (t &Transformer) save_heaped_local_state() HeapedLocalState {
 	}
 	return HeapedLocalState{
 		cloned:                true
-		heaped_amp_locals:     clone_heaped_marks(t.heaped_amp_locals)
-		pointer_value_lvalues: clone_heaped_marks(t.pointer_value_lvalues)
-		pointer_value_rvalues: clone_heaped_marks(t.pointer_value_rvalues)
+		heaped_amp_locals:     saved_heaped_marks(t.heaped_amp_locals)
+		pointer_value_lvalues: saved_heaped_marks(t.pointer_value_lvalues)
+		pointer_value_rvalues: saved_heaped_marks(t.pointer_value_rvalues)
 		bindings:              t.heaped_local_bindings()
 		var_types_len:         t.var_types.len
 	}
@@ -9988,15 +9994,31 @@ fn (mut t Transformer) trim_var_types_to(new_len int) {
 	t.var_types.trim(new_len)
 }
 
-// clone_heaped_marks copies one mark set for a saved scope state. A set that was
-// cleared keeps its hash storage, so copying it would allocate for nothing; an
-// empty set is represented by a fresh map, which reads and clones the same way.
-@[inline]
-fn clone_heaped_marks(marks map[string]bool) map[string]bool {
+// saved_heaped_marks copies one mark set for a saved scope state. Most scopes
+// leave the marks as they were, so the copy is a list to compare with and to
+// rebuild the set from, not a second hash table. The names are copied: the set
+// owns its keys and frees the key of a deleted mark.
+fn saved_heaped_marks(marks map[string]bool) []HeapedMark {
 	if marks.len == 0 {
-		return map[string]bool{}
+		return []HeapedMark{}
 	}
-	return marks.clone()
+	mut saved := []HeapedMark{cap: marks.len}
+	for name, value in marks {
+		saved << HeapedMark{
+			name:  name.clone()
+			value: value
+		}
+	}
+	return saved
+}
+
+// restored_heaped_marks rebuilds a mark set from its saved entries, in their order.
+fn restored_heaped_marks(saved []HeapedMark) map[string]bool {
+	mut marks := map[string]bool{}
+	for mark in saved {
+		marks[mark.name] = mark.value
+	}
+	return marks
 }
 
 // heaped_local_bindings returns, in declaration order, the bindings of the locals
@@ -10051,15 +10073,22 @@ fn (mut t Transformer) restore_heaped_local_state(state HeapedLocalState) {
 	}
 	// Most scopes leave these marks untouched; only copy a map that changed.
 	if !heaped_marks_equal(t.heaped_amp_locals, state.heaped_amp_locals) {
-		t.heaped_amp_locals = state.heaped_amp_locals.clone()
+		t.heaped_amp_locals = restored_heaped_marks(state.heaped_amp_locals)
 	}
 	if !heaped_marks_equal(t.pointer_value_lvalues, state.pointer_value_lvalues) {
-		t.pointer_value_lvalues = state.pointer_value_lvalues.clone()
+		t.pointer_value_lvalues = restored_heaped_marks(state.pointer_value_lvalues)
 	}
 	if !heaped_marks_equal(t.pointer_value_rvalues, state.pointer_value_rvalues) {
-		t.pointer_value_rvalues = state.pointer_value_rvalues.clone()
+		t.pointer_value_rvalues = restored_heaped_marks(state.pointer_value_rvalues)
 	}
 	for binding in state.bindings {
+		// A scope that left the binding as it was has nothing to restore, and the
+		// types resolved under it stay valid.
+		current := t.var_type_index(binding.name)
+		if current >= 0 && t.var_type_indices.len == t.var_types.len
+			&& t.var_types[current] == binding {
+			continue
+		}
 		// Recreate a removed binding through the setter so indices and caches stay valid,
 		// then retain the complete incoming metadata, including its semantic heap type.
 		t.set_var_type_binding(binding.name, binding.typ, binding.raw_typ, binding.is_implicit_err)
@@ -10069,11 +10098,12 @@ fn (mut t Transformer) restore_heaped_local_state(state HeapedLocalState) {
 	}
 }
 
-fn heaped_marks_equal(a map[string]bool, b map[string]bool) bool {
-	if a.len != b.len { return false }
-	for name, value in a {
-		other := b[name] or { return false }
-		if other != value { return false }
+// heaped_marks_equal reports whether the mark set `marks` holds exactly the saved entries.
+fn heaped_marks_equal(marks map[string]bool, saved []HeapedMark) bool {
+	if marks.len != saved.len { return false }
+	for mark in saved {
+		value := marks[mark.name] or { return false }
+		if value != mark.value { return false }
 	}
 	return true
 }
