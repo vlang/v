@@ -15542,24 +15542,10 @@ fn (mut t Transformer) transform_return_stmt(id NodeId, node Node) []NodeId {
 		}
 	}
 	mut new_children := []NodeId{cap: node.children_count}
-	copy_start := t.partial_field_copies.len
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
-		// A call in another slot can change the local that this slot copies, as in
-		// `return rename(mut x), x, &x`. Take the copy between the slots before and after it.
-		copied := node.children_count > 1 && !isnil(t.tc) && t.tc.autofree_mode
-			&& t.return_value_is_copied(child_id)
-		if copied && t.return_slots_contain_call(node, 0, i) {
-			for j in 0 .. i {
-				new_children[j] = t.snapshot_return_slot(node, j, new_children[j])
-			}
-		}
 		new_children << t.transform_return_child(child_id, i, node.children_count)
-		if copied && t.return_slots_contain_call(node, i + 1, node.children_count) {
-			new_children[i] = t.snapshot_return_slot(node, i, new_children[i])
-		}
 	}
-	t.partial_field_copies.trim(copy_start)
 	if t.rewrite_children_in_place(id, new_children) { return t.with_pending_before(id) }
 	start := t.a.children.len
 	t.a.children << new_children
@@ -15661,54 +15647,6 @@ fn (mut t Transformer) return_values_with_extra(first_id NodeId, extra_ids []Nod
 	ids << first_id
 	ids << extra_ids
 	return t.return_values_from_ids(ids)
-}
-
-// snapshot_return_slot evaluates the transformed `value` of slot `idx` of the return `ret` into a
-// temporary. If a later slot propagates an error, that return frees the temporary.
-fn (mut t Transformer) snapshot_return_slot(ret Node, idx int, value NodeId) NodeId {
-	typ := t.return_child_target_type(idx, ret.children_count)
-	saved := t.snapshot_transformed_expr_for_reuse(value, typ, 'return_slot')
-	child_id := t.child(ret, idx)
-	if saved != value && !t.cur_fn_manualfree
-		&& (t.borrowed_projection_clone_required(child_id, typ)
-			|| t.tc.ownership_fresh_argument(child_id, t.autofree_generic_return_spec(child_id, false))) {
-		t.partial_field_copies << PartialFieldCopy{
-			fn_name: t.cur_fn_name
-			name:    t.node_value(saved).value
-			typ:     typ
-		}
-	}
-	return saved
-}
-
-// return_slots_contain_call reports whether a slot of `ret` from `start` up to `end` has a call.
-fn (t &Transformer) return_slots_contain_call(ret Node, start int, end int) bool {
-	for i in start .. end {
-		if t.expr_contains_call(t.child(ret, i)) { return true }
-	}
-	return false
-}
-
-// expr_contains_call reports whether evaluating `id` calls a function.
-fn (t &Transformer) expr_contains_call(id NodeId) bool {
-	node := t.checked_node(id) or { return false }
-	if node.kind in [.fn_literal, .lambda_expr] { return false }
-	if node.kind == .call { return true }
-	for i in 0 .. node.children_count {
-		if t.expr_contains_call(t.child(node, i)) { return true }
-	}
-	return false
-}
-
-// return_value_is_copied reports whether -autofree copies the value `id` or one of its branches.
-fn (t &Transformer) return_value_is_copied(id NodeId) bool {
-	node := t.checked_node(id) or { return false }
-	if node.kind in [.call, .fn_literal, .lambda_expr, .spawn_expr] { return false }
-	if t.tc.ownership_expr_is_borrowed_projection(id) { return true }
-	for i in 0 .. node.children_count {
-		if t.return_value_is_copied(t.child(node, i)) { return true }
-	}
-	return false
 }
 
 @[direct_array_access]
