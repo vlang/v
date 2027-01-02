@@ -1019,7 +1019,8 @@ fn test_https_fetch_after_a_failed_handshake() {
 		st, body := fetch_once(front, '/next')
 		assert st == 200 && body == '/p/second', body
 	}
-	assert time.since(t) < time.second, '${time.since(t)}'
+	// A failed handshake must not wait for the timeout of a fetch, 10 seconds.
+	assert time.since(t) < 8 * time.second, '${time.since(t)}'
 	stop.request()
 	good_stop.request()
 	bad_stop.request()

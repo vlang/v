@@ -1,3 +1,4 @@
+// vtest vflags: -w
 module diff
 
 import os

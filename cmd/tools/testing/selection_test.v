@@ -258,9 +258,10 @@ fn test_cone_cache_computes_each_cone_once() {
 	b_dep := os.join_path(root, 'lib', 'b.v')
 	os.write_file(a_dep, 'module lib\n')!
 	os.write_file(b_dep, 'module lib\n')!
-	mut calls := map[string]int{}
-	cone := fn [mut calls, a_dep, b_dep] (file string) ![]string {
-		calls[file]++
+	// The cache asks for the cones of several files at once.
+	calls := chan string{cap: 20}
+	cone := fn [calls, a_dep, b_dep] (file string) ![]string {
+		calls <- file
 		return if file == 'a_test.v' { [a_dep] } else { [b_dep] }
 	}
 	mut cache := ConeCache{ cone_fn: cone }
@@ -268,7 +269,12 @@ fn test_cone_cache_computes_each_cone_once() {
 	assert selected == ['a_test.v']
 	assert cache.cone_for('b_test.v')! == [b_dep]
 	assert cache.cone_for('a_test.v')! == [a_dep]
-	assert calls['a_test.v'] == 1 && calls['b_test.v'] == 1, calls.str()
+	mut asked := []string{}
+	for calls.len > 0 {
+		asked << <-calls
+	}
+	asked.sort()
+	assert asked == ['a_test.v', 'b_test.v']
 }
 
 fn test_cone_cache_remembers_a_failed_cone() {
