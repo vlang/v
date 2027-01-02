@@ -684,15 +684,16 @@ fn (g &FlatGen) cname_uncached(name string) string {
 		// The two rules below are the ones the map lookups would reach for a
 		// name this overlay has not seen, which is nearly every name that gets
 		// here: a body batch starts with an empty overlay and names each symbol
-		// a few times. Both are decided by the scan above, so they skip the two
-		// failing probes and the insert (with its key copy), and use the recent
-		// slots only. c_name is pure: a map entry could only hold the same name.
+		// a few times. Both are decided by the scan above, so they skip the
+		// failing probes. c_name is pure: a map entry could only hold the same name.
 		if shape == 1 {
 			// A plain name that is no reserved word, libc collision or special
-			// symbol is its own C name.
+			// symbol is its own C name. The overlay records it, as the rule after
+			// the probe below does.
 			if name != 'malloc' && name != 'int_str' && name != 'exit'
 				&& !c_name_is_string_literal_symbol(name)
 				&& !naming.plain_name_may_be_reserved(name) {
+				cache.entries[name] = name
 				cache.last_name = name
 				cache.last_value = name
 				cache.remember(name, name)
@@ -700,7 +701,8 @@ fn (g &FlatGen) cname_uncached(name string) string {
 			}
 		} else if shape & 4 != 0 && !name.starts_with('C.')
 			&& !naming.word_name_needs_internal_namespace(name) {
-			// A dotted name of words outside the internal namespaces.
+			// A dotted name of words outside the internal namespaces: it skips
+			// the insert (with its key copy) as well, and uses the recent slots only.
 			result := naming.sanitize(name)
 			cache.last_name = name
 			cache.last_value = result
