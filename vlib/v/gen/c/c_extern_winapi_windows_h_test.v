@@ -152,7 +152,7 @@ fn test_winsock2_owns_wsa_apis_only_in_units_that_include_it() {
 
 // unlisted_win32_apis keep V's prototype under <windows.h> on purpose, because
 // TinyCC's headers can omit them (c_winapi_unlisted_symbols in fn.v).
-const unlisted_win32_apis = ['GetTickCount64']
+const unlisted_win32_apis = ['CreateWaitableTimerExW', 'GetTickCount64']
 
 // vlib_win32_api_names returns the Win32-style (PascalCase, or `lstr*`) names of every
 // `fn C.` declaration in vlib, except this file's fixtures and unlisted_win32_apis.
