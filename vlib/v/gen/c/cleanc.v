@@ -12376,6 +12376,9 @@ fn (g &FlatGen) ordered_startup_modules(module_to_init map[string]string) []stri
 	// closure (a method value or a capturing fn literal), which needs the runtime's
 	// own consts (`closure_size`, ...) to be set already.
 	g.visit_startup_module(g.tc.closure_runtime_name('closure'), startup_modules, mut visiting, mut visited, mut result)
+	// Nor does a module have to import what reads its `$embed_file`. An initializer may do that,
+	// and then the decoders have to be registered.
+	g.visit_startup_module('embed_file', startup_modules, mut visiting, mut visited, mut result)
 	for mod, _ in g.module_imports {
 		if mod !in imported_modules {
 			g.visit_startup_module(mod, startup_modules, mut visiting, mut visited, mut result)
