@@ -44,17 +44,15 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: vlang/docs
-          # Keep the compatibility patch tied to a known generator revision.
-          ref: 66235f20a6857f72b0694f602b46e5e1ef64972a
+          ref: generator
           path: docs_generator
           persist-credentials: false
 
       - name: Generate the HTML pages from doc/docs.md
         run: |
           set -e
-          # Adapt the external generator to current V APIs and use this checkout's
-          # documentation and commit, including when validating a pull request.
-          git -C docs_generator apply ../.github/docs_site_generator.patch
+          # Use this checkout's documentation and commit, including when validating a
+          # pull request.
           COMMIT_HASH="$(git rev-parse HEAD)"
           COMMIT_TIME="$(git log -1 --format=%ct HEAD)"
           ./v -o docs_generator/generate_docs docs_generator/.

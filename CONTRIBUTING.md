@@ -238,9 +238,8 @@ build files, or the workflow. On master, documentation changes and a daily sched
 the site to <https://docs.vlang.io/>; `workflow_dispatch` can also retry a deployment manually.
 Each page's "Last updated" time comes from the V commit timestamp in UTC. Generation checks
 compare two runs so retrying the same source does not produce changes from the wall clock.
-The generator is pinned to a revision of `vlang/docs` and adapted by
-`.github/docs_site_generator.patch`. When updating that revision, check that the patch still
-applies and generation succeeds. Pull request builds only validate generation.
+The generator comes from the `generator` branch of `vlang/docs`. When a V change breaks it, fix it
+there. Pull request builds only validate generation.
 
 ## Using Github's hub CLI tool
 
