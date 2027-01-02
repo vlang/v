@@ -605,6 +605,7 @@ mut:
 	// cloning_comptime_for_depth > 0 while a generic clone descends into a `$for` body: nested
 	// generic calls there must not be specialized (the loop var members are not resolved yet).
 	cloning_comptime_for_depth int
+	cloned_callee              NodeId = flat.empty_node // the callee of the call that is being cloned
 	cloning_comptime_for_vars  []string
 	// declaring_comptime_field_locals is set while the body of a `$for` over the
 	// fields is cloned for one field. The clone then declares the locals of the
@@ -926,7 +927,7 @@ mut:
 	// statement list of the current function body.
 	grow_owned_enabled bool
 	// max_generic_instances caps distinct generic specializations in one compilation.
-	max_generic_instances u64 = 4096
+	max_generic_instances u64 = 16384
 	// generic_instantiation_limit_reported stops further specialization after the cap.
 	generic_instantiation_limit_reported bool
 	// Keep native live metadata last so ordinary transform fields retain their offsets.
@@ -3173,7 +3174,7 @@ fn new_transformer_view(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[str
 		tc:                            unsafe { tc }
 		no_checked_numeric_infix:      os.getenv('V3_NO_CHECKED_NUMERIC_INFIX') != ''
 		has_spawn_expr:                tc.threads_condition_value()
-		max_generic_instances:         if isnil(tc) { u64(4096) } else { tc.max_generic_instances }
+		max_generic_instances:         if isnil(tc) { u64(16384) } else { tc.max_generic_instances }
 		used_fns:                      used_fns.clone()
 		interface_box_param_cache:     &SourceTypeBoolCache{}
 		alias_receiver_method_cache:   &LookupCache{}
@@ -5683,15 +5684,34 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 		}
 	}
 	tl := if use_checker_tl { t.tc.top_level_idx } else { rebuilt_tl }
+	// Synthetic type declarations (an anonymous aggregate, or a function-local
+	// type) are emitted by the parser inside the subtree of the function that
+	// uses them. The checker lists them in top_level_idx so later passes find
+	// them, but they are not subtree boundaries: a parallel item's range must
+	// extend back past them to cover the whole function, otherwise an in-place
+	// rewrite of a node before the synthetic declaration falls outside the item
+	// range and is dropped at merge. The parallel escape scan excludes the same
+	// ids (see transform_parallel_notd_v3_no_parallel.v).
+	mut synthetic_ids := map[i32]bool{}
+	if use_checker_tl {
+		for id in t.tc.synthetic_top_level_type_ids {
+			synthetic_ids[id] = true
+		}
+	}
 	mut prev_tl_any := -1
 	mut const_ms := f64(0)
 	mut lit_ms := f64(0)
 	sc_profile := !isnil(t.tc) && t.tc.verbose
 	mut scsw := time.new_stopwatch()
 	for i in tl {
+		synthetic_entry := synthetic_ids[i]
+			|| (!use_checker_tl && t.a.nodes[i].kind == .struct_decl
+				&& transform_is_synthetic_type_decl_name(t.a.nodes[i].value_text()))
 		range_lo := prev_tl_any + 1
 		span_cost := i - prev_tl_any
-		prev_tl_any = i
+		if !synthetic_entry {
+			prev_tl_any = i
+		}
 		node := t.a.nodes[i]
 		kind_id := int(node.kind)
 		if kind_id == 77 {
@@ -13580,7 +13600,7 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	outer_grow_owned_enabled := t.grow_owned_enabled
 	t.grow_owned_decls = map[int]string{}
 	t.grow_owned_returns = map[int]string{}
-	t.grow_owned_enabled = !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+	t.grow_owned_enabled = !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree
 		&& !t.cur_fn_value_semantics
 	defer {
 		t.grow_owned_decls = outer_grow_owned_decls
@@ -14192,7 +14212,7 @@ fn (mut t Transformer) transform_labeled_multi_init_loop(label string, block_id 
 // transform_stmt transforms transform stmt data for transform.
 pub fn (mut t Transformer) transform_stmt(id NodeId) []NodeId {
 	mut stmts := t.transform_plain_stmt(id)
-	if !isnil(t.tc) && t.tc.autofree_enabled() { t.append_guard_part_clones(id, mut stmts) }
+	if !isnil(t.tc) && t.tc.autofree_mode { t.append_guard_part_clones(id, mut stmts) }
 	return stmts
 }
 
@@ -16382,7 +16402,7 @@ fn (mut t Transformer) inplace_struct_update_target(id NodeId, node Node, has_ow
 	if has_ownership_drops { return none }
 	if t.borrowed_projection_clone_required(base_id, lhs_type) { return none }
 	if !isnil(t.tc) {
-		if t.cur_fn_manualfree || t.tc.autofree_enabled() { return none }
+		if t.cur_fn_manualfree || t.tc.autofree_mode { return none }
 		if t.tc.ownership_assoc_base_moves_value(base_id) { return none }
 	}
 	// The temporary lowering evaluates every field value against the target and
@@ -16704,7 +16724,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		// previous value, as a local of that type does, unless that value is zero. So does a
 		// field that holds an error.
 		// Pointer sums carry an explicit runtime owner flag and release their allocation.
-		custom_drop_lvalue := t.tc.autofree_enabled()
+		custom_drop_lvalue := t.tc.autofree_mode
 			&& node.kind in [.selector_assign, .index_assign]
 			&& t.autofree_index_has_custom_drop(lhs_type) && !pointer_sum_replacement
 		custom_drop_field := custom_drop_lvalue
@@ -16716,7 +16736,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 			&& !(node.kind == .index_assign && t.index_assign_calls_overloaded_setter(lhs_node))
 			&& !t.tc.ownership_assignment_reinitializes_moved_value(id)
 			&& (!t.assignment_reuses_owned_storage(node)
-				|| (t.tc.autofree_enabled() && t.borrowed_projection_clone_required(rhs_id, lhs_type_name))
+				|| (t.tc.autofree_mode && t.borrowed_projection_clone_required(rhs_id, lhs_type_name))
 				|| t.autofree_call_returns_fresh_owned(rhs_id)) {
 			mut result := []NodeId{}
 			mut storage := new_children[0]
@@ -16724,7 +16744,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				storage = t.make_prefix(.mul, storage)
 				t.annotate(storage, sum_storage)
 			}
-			preserve_index_order := node.kind == .index_assign && t.tc.autofree_enabled()
+			preserve_index_order := node.kind == .index_assign && t.tc.autofree_mode
 			mut lvalue := storage
 			if preserve_index_order {
 				// RHS lowering can hoist statements (for example a value branch).
@@ -16960,7 +16980,7 @@ fn (mut t Transformer) make_value_is_set_check(lvalue NodeId, typ u32) NodeId {
 fn (t &Transformer) assignment_reuses_owned_storage(node flat.Node) bool {
 	lhs_id := t.a.child(&node, 0)
 	rhs_id := t.a.child(&node, 1)
-	if t.tc.autofree_enabled() && node.kind == .index_assign {
+	if t.tc.autofree_mode && node.kind == .index_assign {
 		return t.autofree_index_value_reuses_storage(rhs_id, lhs_id)
 	}
 	return t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
@@ -16993,13 +17013,13 @@ fn (t &Transformer) assoc_target_overwritten_fields(rhs_id NodeId, lhs_id NodeId
 	if node.kind != .assoc || node.children_count == 0 { return none }
 	base_id := t.unwrap_parens(t.first_child(node))
 	if !t.tc.ownership_expr_moves_storage(base_id, lhs_id) { return none }
-	if t.tc.autofree_enabled() && t.node_value(lhs_id).kind == .index
+	if t.tc.autofree_mode && t.node_value(lhs_id).kind == .index
 		&& t.autofree_clones_indexed_assoc_base(t.first_child(node)) {
 		// Only explicit initializers can still retain fields of the old element.
 		return t.struct_init_target_overwritten_fields(src_id, node, lhs_id)
 	}
 	mut fields := []string{}
-	if t.tc.autofree_enabled() && t.tc.ownership_assoc_base_moves_value(base_id) {
+	if t.tc.autofree_mode && t.tc.ownership_assoc_base_moves_value(base_id) {
 		// The struct update lowering already drops the moved base's replaced fields.
 		return fields
 	}
@@ -17191,7 +17211,7 @@ fn (mut t Transformer) try_lower_discarded_owned_call(node Node) ?[]NodeId {
 // lower_discarded_owned_call_value lowers the value `id` of a `_` target when it is a
 // call whose result the ownership-aware cleanup may have to release.
 fn (mut t Transformer) lower_discarded_owned_call_value(id NodeId) ?[]NodeId {
-	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree { return none }
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree { return none }
 	value_id := t.skip_discarded_spawn_parens(id)
 	value := t.a.node(value_id)
 	unwraps_call := value.kind in [.or_expr, .postfix]
@@ -18221,7 +18241,7 @@ fn (mut t Transformer) try_lower_struct_compound_assign(id NodeId, node Node) ?[
 		call = t.finish_autofree_call_args(t.make_call_typed(method_name, [call_lhs, call_rhs],
 			lhs_type), lhs_type, drops)
 	}
-	if lhs.kind == .ident && !isnil(t.tc) && t.tc.autofree_enabled()
+	if lhs.kind == .ident && !isnil(t.tc) && t.tc.autofree_mode
 		&& !t.cur_fn_manualfree && !t.cur_fn_value_semantics && !node.skip_ownership_drops()
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(lhs_type))
 		&& t.tc.ownership_fn_returns_fresh_owned(method_name) {
@@ -18244,7 +18264,7 @@ fn (mut t Transformer) try_lower_struct_compound_assign(id NodeId, node Node) ?[
 // value that nothing else frees, and the struct operator only reads both of its operands
 // (see lower_autofree_struct_operator).
 fn (mut t Transformer) autofree_compound_rhs_is_temporary(rhs_id NodeId, lhs_type u32, method_name string) bool {
-	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree || t.cur_fn_value_semantics
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.cur_fn_value_semantics
 		|| t.in_spawn_expr {
 		return false
 	}
@@ -19156,7 +19176,7 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(lhs_value_type_raw))
 		&& !t.tc.ownership_assignment_reinitializes_moved_value(id)
 		&& (!t.assignment_reuses_owned_storage(node)
-			|| (t.tc.autofree_enabled()
+			|| (t.tc.autofree_mode
 				&& t.borrowed_projection_clone_required(rhs_id, lhs_value_type_raw))
 			|| t.autofree_call_returns_fresh_owned(rhs_id)) {
 		mut result := []NodeId{}
@@ -20463,7 +20483,7 @@ fn (mut t Transformer) try_lower_string_compound_assign(id NodeId, node Node) ?[
 	is_string := t.resolve_expr_type(lhs_id) == flat.source_type_string || rhs.kind == .string_literal
 		|| rhs.kind == .string_interp || t.resolve_expr_type(rhs_id) == flat.source_type_string
 	if !is_string { return none }
-	cleanup := !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+	cleanup := !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree
 		&& !t.cur_fn_value_semantics && !node.skip_ownership_drops()
 	rhs_is_character := t.normalized_node_type(rhs_id) in [flat.source_type_char,
 		flat.source_type_rune]
@@ -21295,7 +21315,7 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 			rhs = t.clone_borrowed_assignment_value(rhs_id, rhs, typ)
 			t.drain_pending(mut prelude)
 		} else if typ != 0 && rhs_node.kind in [.prefix, .selector, .index] && !isnil(t.tc)
-			&& t.tc.autofree_enabled() {
+			&& t.tc.autofree_mode {
 			// `*p`, an element and a field are copied like in a declaration of one variable.
 			rhs = t.clone_borrowed_projection(rhs_id, rhs, typ)
 			t.drain_pending(mut prelude)
@@ -21440,7 +21460,7 @@ fn (mut t Transformer) try_expand_multi_return_decl(node Node) ?[]NodeId {
 // replacement that reuses their storage. Only resolved callees can prove this:
 // a function value may shadow a function with the same spelling.
 fn (t &Transformer) autofree_call_returns_fresh_owned(id NodeId) bool {
-	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree { return false }
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree { return false }
 	mut call_id := id
 	for t.valid_node_id(call_id) {
 		node := t.a.node(call_id)
@@ -25580,6 +25600,17 @@ fn transform_is_anonymous_struct_name(name_id u32) bool {
 	return query.has(.anon_struct_prefix) || query.has(.anon_union_prefix)
 }
 
+// transform_is_synthetic_type_decl_name reports whether `name`, the spelling of a
+// struct_decl node, is a type the parser synthesized inside a function body rather
+// than a top-level declaration. The checker's index lists those declaration ids
+// separately (see synthetic_top_level_type_ids) for the fast path; this recognizes
+// the same names when no such index is available.
+fn transform_is_synthetic_type_decl_name(name string) bool {
+	short := short_name_view(name)
+	return short.starts_with('AnonStruct_') || short.starts_with('AnonUnion_')
+		|| short.contains('@local@')
+}
+
 // written_type_name resolves the bare names in the type `type_id` of the literal `id` through the
 // selective imports of the file that wrote it. The type tables list the types of every module by
 // their short names too, so a name left bare can be taken for one of another module.
@@ -26210,7 +26241,7 @@ fn (mut t Transformer) transform_string_interp(id NodeId, node Node) NodeId {
 		fresh_or_value := t.string_interp_part_is_fresh_or_value(t.child(node, i))
 		mut part := t.transform_string_interp_part(t.child(node, i))
 		if node.children_count == 1 && t.string_interp_part_borrows_string(part)
-			&& (t.tc.autofree_enabled()
+			&& (t.tc.autofree_mode
 				|| t.normalize_type_alias(t.node_type(t.child(node, i))) == flat.source_type_string)
 			&& t.string_interp_result_is_stored(id) {
 			// `'${s}'` would lower to `s` itself, but the ownership checker treats an
@@ -26248,7 +26279,7 @@ fn (mut t Transformer) transform_string_interp(id NodeId, node Node) NodeId {
 // string_interp_part_borrows_string reports whether a lowered
 // interpolation part reads a string from existing storage instead of making a new one.
 fn (t &Transformer) string_interp_part_borrows_string(part NodeId) bool {
-	if isnil(t.tc) || (!t.tc.autofree_enabled() && !t.tc.ownership_mode) {
+	if isnil(t.tc) || (!t.tc.autofree_mode && !t.tc.ownership_mode) {
 		return false
 	}
 	if t.normalize_type_alias(t.node_type(part)) != flat.source_type_string {
@@ -26357,7 +26388,7 @@ fn (mut t Transformer) hoist_string_interp_part(part_id NodeId, multipart bool, 
 // exits or is a string literal. The lowering hoists the unwrapped value into a
 // temporary, which is then a new string, as the call is when it is a part inline.
 fn (t &Transformer) string_interp_part_is_fresh_or_value(id NodeId) bool {
-	if isnil(t.tc) || !t.tc.autofree_enabled() || int(id) < 0 || int(id) >= t.a.nodes.len {
+	if isnil(t.tc) || !t.tc.autofree_mode || int(id) < 0 || int(id) >= t.a.nodes.len {
 		return false
 	}
 	node := t.node_value(t.unwrap_parens(id))
@@ -30092,6 +30123,18 @@ fn (t &Transformer) smartcasts_for_expr(id NodeId) []SmartcastContext {
 	return t.smartcasts_for(t.expr_key(id))
 }
 
+// smartcast_replaces reports whether `inner` tests the same sum type or interface value as
+// `outer`. The value then has the type of `inner`, and not a part of `outer`. An `outer` cast to
+// another interface is kept, since `inner` then reads the converted interface value. A concrete
+// `outer` is replaced, also by an interface, which is converted from the original value.
+fn (t &Transformer) smartcast_replaces(inner SmartcastContext, outer SmartcastContext) bool {
+	sum_id := t.resolve_sum_name(inner.sum_type_name)
+	if t.sum_types.contains(sum_id) { return t.resolve_sum_name(outer.sum_type_name) == sum_id }
+	return inner.sum_type_name == outer.sum_type_name
+		&& t.is_interface_type_name(inner.sum_type_name)
+		&& !t.is_interface_type_name(t.trim_all_pointer_type(outer.variant_name))
+}
+
 // smartcasts_for supports smartcasts for handling for Transformer.
 fn (t &Transformer) smartcasts_for(expr_name string) []SmartcastContext {
 	if expr_name == '' || t.smartcast_stack.len == 0 {
@@ -30109,6 +30152,14 @@ fn (t &Transformer) smartcasts_for(expr_name string) []SmartcastContext {
 				}
 			}
 			if duplicate { continue }
+			// A branch for several types, as in `match a { Cat, Dog { if a is Cat { ... } } }`, is
+			// copied for each type. The inner check tests `a` again, so it replaces the outer one.
+			for i, existing in result {
+				if t.smartcast_replaces(sc, existing) {
+					result = result[..i].clone()
+					break
+				}
+			}
 			if result.len == 0 {
 				result = []SmartcastContext{cap: 1}
 			}

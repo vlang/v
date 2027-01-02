@@ -628,40 +628,18 @@ fn (app App) backup(file string) {
 
 fn (app App) git_command(command string) {
 	println('> git_command: ${command}')
-	mut git_result := os.exec(os.split_args(command) or { panic(err) })
-	if git_result.exit_code < 0 {
-		app.install_git()
-		// Try it again with (maybe) git installed
-		git_result = os.exec_or_exit(os.split_args(command) or { panic(err) })
-	}
+	git_result := os.exec(os.split_args(command) or { panic(err) })
 	if git_result.exit_code != 0 {
+		// The exit code for a program that is not there depends on the system.
+		if !os.exists_in_system_path('git') {
+			eprintln('error: `git` was not found. Install git, then run `v up` again.')
+			exit(1)
+		}
 		eprintln('Failed git command: ${command}')
 		eprintln(git_result.output)
 		exit(1)
 	}
 	app.vprintln(git_result.output)
-}
-
-fn (app App) install_git() {
-	if os.user_os() != 'windows' {
-		// Probably some kind of *nix, usually need to get using a package manager.
-		eprintln("error: Install `git` using your system's package manager")
-	}
-	println('Downloading git 32 bit for Windows, please wait.')
-	// We'll use 32 bit because maybe someone out there is using 32-bit windows
-	res_download :=
-		os.exec(['bitsadmin.exe', '/transfer', 'vgit',
-			'https://github.com/git-for-windows/git/releases/download/v2.30.0.windows.2/Git-2.30.0.2-32-bit.exe',
-			'${os.getwd()}' + '/git32.exe'])
-	if res_download.exit_code != 0 {
-		eprintln('Unable to install git automatically: please install git manually')
-		panic(res_download.output)
-	}
-	res_git32 := os.exec([os.join_path_single(os.getwd(), 'git32.exe')])
-	if res_git32.exit_code != 0 {
-		eprintln('Unable to install git automatically: please install git manually')
-		panic(res_git32.output)
-	}
 }
 
 fn get_make_cmd_name() string {

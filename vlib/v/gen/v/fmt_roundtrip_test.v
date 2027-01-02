@@ -32,7 +32,6 @@ fn rewrite_exceptions() map[string]string {
 		'array_init_it_input.vv':                                      'deprecated `it` is renamed to `index`'
 		'asserts_input.vv':                                            'redundant parentheses removed'
 		'attrs_input.vv':                                              'attributes regrouped and reordered'
-		'cast_or_dump_arg_ending_with_comma_input.vv':                 'comma expression normalized'
 		'comments_expected.vv':                                        'unclassified: comment placement differs'
 		'comments_input.vv':                                           'comment reattached across `{`'
 		'conditional_compilation_keep_in_module.vv':                   '`$if` declarations flattened and reordered'

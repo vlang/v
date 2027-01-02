@@ -1,0 +1,29 @@
+struct Foo { x int y string }
+type Any = Foo | int
+fn two(n int) (int, string) { return n, 'two' }
+fn opt(n int) ?int { r := ?int(n) return r }
+fn ref(n Any) &Any { return &Any(n) }
+fn main() {
+	a := Foo{1, 'a'}
+	b := 3
+	s := Any(a)
+	BODY
+}
+---
+println(a == s)
+println(a == b)
+println([1] == ['a'])
+println([1] == 1)
+println(a < 3)
+println([1] < [2])
+println(s < s)
+println(a in [1, 2])
+println('a' in [a])
+x, y := if b > 1 { 1, 'a' } else { 2, 3 }
+x, y := if b > 1 { 1, 'a' } else { 2 }
+x, y := if b > 1 { 1, 'a', 3 } else { 2, 'b', 4 }
+x, y := if b > 1 { 1, 'a' }
+x := if b > 1 { a } else { unsafe { nil } }
+println(int('a' + 1))
+r := opt(3) + 1
+mut m := Any(3) m = a.y

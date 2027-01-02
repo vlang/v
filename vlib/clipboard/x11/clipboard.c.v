@@ -497,7 +497,8 @@ fn (cb &Clipboard) pick_target(prop Property) Atom {
 		// next instead as the lowest common denominator
 		return cb.get_atom(.xa_string)
 	} else {
-		atom_list := &Atom(voidptr(prop.data))
+		// Xlib returns a property of format 32 as an array of longs, and an Atom is one.
+		atom_list := unsafe { &Atom(voidptr(prop.data)) }
 
 		mut to_be_requested := Atom(0)
 

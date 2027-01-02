@@ -2716,6 +2716,9 @@ fn (mut t Transformer) lower_or_body_to_multi_return_stmts_with_err_expr(body_id
 		t.leave_implicit_err_scope(err_scope)
 		return t.lower_or_body_to_stmts_with_err_expr(body_id, '', u32(0), mode, err_expr)
 	}
+	if err_expr >= 0 && t.or_body_drops_err(body_id) {
+		result << t.make_err_drop_defer()
+	}
 	if lowered := t.lower_or_multi_return_tail(body_id, target_name, target_type_id, field_types) {
 		result << lowered
 		t.leave_implicit_err_scope(err_scope)

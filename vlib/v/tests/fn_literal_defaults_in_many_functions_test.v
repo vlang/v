@@ -23,7 +23,7 @@ fn test_the_function_literals_of_struct_defaults_do_not_share_a_name() {
 	defer {
 		os.rm(path) or {}
 	}
-	result := os.execute('${os.quoted_path(vexe)} run ${os.quoted_path(path)}')
+	result := os.exec([vexe, 'run', path])
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space().ends_with('ok'), result.output
 }

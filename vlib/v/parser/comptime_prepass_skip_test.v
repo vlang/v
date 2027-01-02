@@ -94,6 +94,20 @@ fn test_comptime_const_name_scan_keeps_module_after_escaped_keywords() {
 	assert names['names\nactual'], names.str()
 }
 
+// The prepass and the full parser must agree on the names of type constants: a batch
+// parsed ahead is dropped when they do not.
+fn test_comptime_const_names_include_type_constants() {
+	path := os.join_path(os.vtmp_dir(), 'type_const_names_${os.getpid()}.v')
+	os.write_file(path, 'module names\nstruct User {}\nconst User.age = 1\nconst (\n\tUser.a = 2\n\tplain = 3\n)\n')!
+	defer { os.rm(path) or {} }
+	mut ahead := Parser.new(pref.new_preferences())
+	mut full := Parser.new(pref.new_preferences())
+	full.parse_file(path)
+	assert full.diagnostics.len == 0, full.diagnostics.str()
+	assert full.comptime_string_consts.len == 3
+	assert ahead.parallel_comptime_const_names([path], 0, 1) == full.comptime_string_consts
+}
+
 // Once a branch of a `$if` chain is taken, the conditions after it do not matter:
 // the prepass skips their branches without evaluating them, which for a
 // `$pkgconfig` condition would ask pkg-config.

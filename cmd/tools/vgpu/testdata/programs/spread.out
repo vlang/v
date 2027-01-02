@@ -1,0 +1,22 @@
+self a b
+1
+v -nocache -g -w -o out x.v -g! -w!
+v -nocache -prod -o out x.v
+6
+7
+-4
+5
+8
+-4
+5
+8
+1239123
+z,changed,b,c,end a,b,c
+abcabcxabc
+abc3
+4 100
+4 3 3
+pqqrss pqrs
+yes a b c k3
+in/a/b/c|a|b
+8

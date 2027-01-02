@@ -435,7 +435,7 @@ can track V inputs without parsing V source. C compiler dependency flags remain 
 `-cflags`.
 
 `-max-generic-instances <n>` caps the distinct generic function, struct and sum specializations
-of one compilation at `<n>` (default `4096`). When a program exceeds the cap, V reports a
+of one compilation at `<n>` (default `16384`). When a program exceeds the cap, V reports a
 diagnostic naming the limit and stops instead of exhausting time and memory on runaway
 monomorphization; raise the cap for programs that legitimately need more instances.
 
@@ -519,6 +519,7 @@ argument, e.g. `v new abc`.
     * [Access modifiers](#access-modifiers)
     * [Anonymous structs](#anonymous-structs)
     * [Static type methods](#static-type-methods)
+    * [Type constants](#type-constants)
     * [[noinit] structs](#noinit-structs)
     * [Methods](#methods)
     * [Embedded structs](#embedded-structs)
@@ -4218,6 +4219,69 @@ like other function values.
 > Note, that these are not constructors, but simple functions. V doesn't have constructors or
 > classes.
 
+### Type constants
+
+A constant can belong to a type, like a static type method does. Declare it at the module level
+as `const [Type name].[constant name]`, and read it through the type:
+
+```v
+struct User {
+	age int
+}
+
+pub const User.max_age = 150
+const User.retired_age = User.max_age - 85
+
+fn (u User) is_valid() bool {
+	return u.age <= User.max_age
+}
+
+println(User.max_age) // 150
+println(User.retired_age) // 65
+println(User{ age: 200 }.is_valid()) // false
+```
+
+It is an ordinary [constant](#constants) in every other way: it is private to its module unless
+it is declared with `pub`, it can be used as the length of a fixed array, and it is not part of
+the values of the type. Another module reads it as `module_name.User.max_age`. An alias of the
+type has the constants of the type too.
+
+Any type declared in the module can have constants: structs, enums, sum types, interfaces, and
+aliases. Types of other modules can not.
+
+In a generic function, `T.name` is the constant of the concrete type. Each type can have its own
+value, and a type without that constant is a compile-time error:
+
+```v
+struct Small {}
+
+struct Big {}
+
+const Small.capacity = 4
+const Big.capacity = 1024
+
+fn capacity_of[T]() int {
+	return T.capacity
+}
+
+println(capacity_of[Small]()) // 4
+println(capacity_of[Big]()) // 1024
+```
+
+```v failcompile
+struct User {}
+
+fn User.new() User {
+	return User{}
+}
+
+const User.new = 1 // error: `User.new` is already a static method
+```
+
+The name of a type constant can not be the name of a method, a static type method, or an enum
+value of the same type. The names of the compile-time metadata of types, such as `name`, `idx`,
+and `typ`, are reserved.
+
 ### `[noinit]` structs
 
 V supports `[noinit]` structs, which are structs that cannot be initialised outside the module
@@ -5025,6 +5089,9 @@ println(blue)
 \* WIP - for now function calls are evaluated at program start-up
 
 Global variables are not normally allowed, so this can be really useful.
+
+A constant can also belong to a type, as in `const User.max_age = 150`. See
+[Type constants](#type-constants).
 
 **Modules**
 
@@ -7918,13 +7985,24 @@ v test --cache=/tmp/vtests dir/
 v test --cache-refresh dir/   # discard matching entries and run again
 ```
 
-The key includes the compiler path and version, flags, test source, imported V
-sources and the V file names in their directories. Any missing input or invalid
-record causes the test to run again. A successful run saves a verdict only if
-the inputs still match and the test ran successfully. The runner bypasses
+The key includes the compiler path and version, flags, seed, test source,
+imported V sources, the V file names in their directories, and the timeout,
+batching and module cache settings of the run. Any missing input
+or invalid record causes the test to run again. A successful run saves a verdict
+only if the inputs still match and the test ran successfully. The runner bypasses
 the verdict cache when resuming a session with `VTEST_RESUME_DIR` or listing
 units with `VTEST_LIST_UNITS`. For tests that read other files or external services,
 use `--cache-refresh` or change `VTEST_CACHE_SALT` when those inputs change.
+
+To pin or draw the seed for seeded/randomized tests, pass `-seed`:
+
+```sh
+v test -seed 42 dir/      # fixed seed
+v test -seed random dir/  # draw one seed for the session (0 does the same)
+```
+
+`VTEST_SEED` sets the seed when `-seed` is absent; a failure prints the seed
+needed to repeat it.
 
 You can put additional test data, including .v source files in a folder, named
 `testdata`, right next to your _test.v files. V's test framework will *ignore*
@@ -8570,6 +8648,29 @@ non-option field (its NULL value is silently dropped) or when a column type does
 not match the V field type. `v orm check --sqlite mydb.sqlite -check app.v`
 dumps the schema and runs the compiler in one step. Keep the snapshot in the
 repository and refresh it when migrations change.
+
+### Database migrations
+
+`orm.migration` applies versioned schema changes against any driver that
+provides `execute(query string) ![]orm.Row`, recording applied versions in a
+`schema_migrations` table. Application migrations live in `db/migrations` and
+export a generic `migration_<version>_<name>[T]()` function, so one file works
+with any database type `T`.
+
+```sh
+v orm migrate create create_users
+v orm migrate up
+v orm migrate status
+v orm migrate down 1
+```
+
+`create` writes a timestamped skeleton and refreshes the generated
+`db/migrations/registry.v` list (`migrations.all[T]()`). `up`, `down` and
+`status` delegate to a project `db/migrate.vsh` entry point that connects to
+the database and calls `orm.migration`, so the CLI never guesses a connection
+URL. See the
+[orm.migration README](https://github.com/vlang/v/tree/master/vlib/orm/migration)
+for the file and hook templates.
 
 ### Troubleshooting compilation problems with SQLite
 
@@ -13100,7 +13201,8 @@ This will make V produce the `file.c` then stop.
 If you want to see the generated C source code for *just* a single C function,
 for example `main`, you can use: `-printfn main -o file.c`.
 
-To debug the V executable itself you need to compile from src with `./v -g -o v cmd/v`.
+To debug the V executable itself you need to compile from src with
+`./v -g -keepc -o ./vnew cmd/v` (never overwrite `./v`).
 
 You can debug tests with for example `v -g -keepc prog_test.v`. The `-keepc` flag is needed,
 so that the executable is not deleted, after it was created and ran.
@@ -13440,7 +13542,7 @@ function, for example:
 
 **Example of C function redeclaration**
 ```v oksyntax
-fn C.name_of_the_C_function(param1 int, const_param2 &char, param3 f32) f64
+fn C.name_of_the_C_function(param1 i32, const_param2 &char, param3 f32) f64
 ```
 ... and then later, you will be able to call the same way you would V function:
 ```v oksyntax

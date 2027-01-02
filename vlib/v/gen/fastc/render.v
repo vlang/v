@@ -1036,7 +1036,8 @@ fn (g &Parser) render_struct_literal_with_defaults(c_type_source_id u32, layout_
 	mut initializers := []string{}
 	mut initialized_fields := map[string]bool{}
 	for field in g.struct_field_info[layout_type] {
-		if fastc_fixed_array_element_type(field.typ) == none {
+		if flat.source_type_query(field.typ).has(.c_pointer_suffix)
+			|| fastc_fixed_array_element_type(field.typ) == none {
 			continue
 		}
 		if rendered_field := rendered_fields_by_name[field.name] {
@@ -4185,7 +4186,8 @@ fn (g &Parser) render_option_value_comparison(tokens []FastcExpressionToken) ?Fa
 	}
 	c_type := fastc_output_c_type(flat.source_type_name(payload))
 	// Fixed arrays in option payloads use the wrapper, unlike raw struct fields.
-	storage := if fastc_fixed_array_element_type(g.underlying_alias_type(payload)) != none {
+	storage := if !flat.source_type_query(g.underlying_alias_type(payload)).has(.c_pointer_suffix)
+		&& fastc_fixed_array_element_type(g.underlying_alias_type(payload)) != none {
 		'.data'
 	} else {
 		''
@@ -7597,6 +7599,7 @@ fn (g &Parser) render_fixed_array_value(tokens []FastcExpressionToken) ?string {
 		return none
 	}
 	typ := fastc_normalize_inferred_type(g.infer_expression_type(tokens) or { return none })
+	if flat.source_type_query(typ).has(.c_pointer_suffix) { return none }
 	element_type := fastc_fixed_array_element_type(typ) or { return none }
 	length := fastc_fixed_array_length_id(typ) or { return none }
 	body := tokens[open + 1..tokens.len - 1]

@@ -101,7 +101,7 @@ fn test_project_optional_ast_children_do_not_panic_or_certify_loops() ! {
 		for ; index < values.len; index += step { assert values[index] == values[index] }
 	}', 64)!
 	assert program.skipped.len == 0
-	exits := program.obligations.filter(it.description.starts_with('loop exits within'))
+	exits := program.obligations.filter(it.description.starts_with(closer_claim))
 	assert exits.len == 1 && exits[0].function_name == 'unknown_step'
 	ninth := program.obligations.filter(it.function_name == 'counting'
 		&& it.description.contains('assertion') && it.description.contains('index < 8'))

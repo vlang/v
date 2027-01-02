@@ -83,6 +83,24 @@ fn test_a_method_value_of_a_generic_struct_takes_the_type_of_its_receiver() {
 	assert p('x') == '4/x'
 }
 
+type BoxAlias = Box[int]
+type BoxAliasAlias = BoxAlias
+
+fn test_a_method_value_of_an_alias_of_a_generic_struct_takes_the_alias_target_arguments() {
+	b := BoxAlias{
+		item: 4
+	}
+	p := b.paired[string]
+	assert p('x') == '4/x'
+	o := b.own[int]
+	assert o() == 4
+	ba := BoxAliasAlias(BoxAlias{
+		item: 5
+	})
+	p2 := ba.paired[string]
+	assert p2('y') == '5/y'
+}
+
 fn test_a_generic_method_value_binds_a_pointer_receiver() {
 	h := &Host{ offset: 3 }
 	tagged := h.tagged[int]

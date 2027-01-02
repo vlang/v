@@ -91,16 +91,16 @@ fn (mut sc IsoScanner) read_date() !DateFields {
 }
 
 fn (mut sc IsoScanner) read_time() !PlainTime {
-	hour := sc.read_digits(2, 2)!
-	mut minute := 0
-	mut second := 0
-	mut nanosecond := 0
+	hours := sc.read_digits(2, 2)!
+	mut minutes := 0
+	mut seconds := 0
+	mut nanoseconds := 0
 	if sc.peek(`:`) {
 		sc.pos++
-		minute = sc.read_digits(2, 2)!
+		minutes = sc.read_digits(2, 2)!
 		if sc.peek(`:`) {
 			sc.pos++
-			second = sc.read_digits(2, 2)!
+			seconds = sc.read_digits(2, 2)!
 			if sc.peek(`.`) || sc.peek(`,`) {
 				sc.pos++
 				start := sc.pos
@@ -116,17 +116,17 @@ fn (mut sc IsoScanner) read_time() !PlainTime {
 				for _ in 0 .. 9 - (sc.pos - start) {
 					frac *= 10
 				}
-				nanosecond = int(frac)
+				nanoseconds = int(frac)
 			}
 		}
 	} else if sc.pos + 2 <= sc.s.len && sc.s[sc.pos] >= `0` && sc.s[sc.pos] <= `9` {
 		// basic form HHMM[SS]
-		minute = sc.read_digits(2, 2)!
+		minutes = sc.read_digits(2, 2)!
 		if sc.pos + 2 <= sc.s.len && sc.s[sc.pos] >= `0` && sc.s[sc.pos] <= `9` {
-			second = sc.read_digits(2, 2)!
+			seconds = sc.read_digits(2, 2)!
 		}
 	}
-	return plain_time(hour, minute, second, nanosecond)!
+	return plain_time(hours, minutes, seconds, nanoseconds)!
 }
 
 fn (mut sc IsoScanner) read_offset() !ParsedOffset {
@@ -143,28 +143,28 @@ fn (mut sc IsoScanner) read_offset() !ParsedOffset {
 	}
 	sign := if sc.peek(`-`) { -1 } else { 1 }
 	sc.pos++
-	hour := sc.read_digits(2, 2)!
-	mut minute := 0
-	mut second := 0
+	hours := sc.read_digits(2, 2)!
+	mut minutes := 0
+	mut seconds := 0
 	if sc.peek(`:`) {
 		sc.pos++
-		minute = sc.read_digits(2, 2)!
+		minutes = sc.read_digits(2, 2)!
 		if sc.peek(`:`) {
 			sc.pos++
-			second = sc.read_digits(2, 2)!
+			seconds = sc.read_digits(2, 2)!
 		}
 	} else if sc.pos + 2 <= sc.s.len && sc.s[sc.pos] >= `0` && sc.s[sc.pos] <= `9` {
-		minute = sc.read_digits(2, 2)!
+		minutes = sc.read_digits(2, 2)!
 		if sc.pos + 2 <= sc.s.len && sc.s[sc.pos] >= `0` && sc.s[sc.pos] <= `9` {
-			second = sc.read_digits(2, 2)!
+			seconds = sc.read_digits(2, 2)!
 		}
 	}
-	if hour > 23 || minute > 59 || second > 59 {
+	if hours > 23 || minutes > 59 || seconds > 59 {
 		return calendar_error(.invalid_date, 'invalid UTC offset')
 	}
 	return ParsedOffset{
 		kind:    OffsetKind.numeric
-		seconds: sign * (hour * seconds_per_hour + minute * seconds_per_minute + second)
+		seconds: sign * (hours * seconds_per_hour + minutes * seconds_per_minute + seconds)
 	}
 }
 
@@ -211,6 +211,7 @@ fn parse_iso_extended(s string) !ParsedExtended {
 		s: s
 	}
 	date := sc.read_date()!
+	iso_from_date(date)! // rejects dates that do not exist
 	mut tm := PlainTime{}
 	mut has_time := false
 	if sc.peek(`T`) || sc.peek(`t`) || sc.peek(` `) {

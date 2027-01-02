@@ -103,6 +103,56 @@ Unsigned results retain their bits: use `value >>> 0` for a `u32` or pointer res
 `BigInt.asUintN(64, value)` for `u64`. Aggregate layouts are experimental and should not be
 used as a stable host ABI. `@[export: 'name']` gives a function a stable external name.
 
+### Canonical-ABI strings
+
+`-d wasm_cabi` gives exported functions the string signatures of the WebAssembly component
+model's canonical ABI, so tools such as `wasm-tools component new` can lift them:
+
+```sh
+./v -d wasm_cabi -b wasm -o greet.wasm greet.v
+```
+
+Each `string` parameter becomes two `i32` parameters, the offset and the length of the UTF-8
+bytes. A `string` result becomes one `i32`, the offset of an 8-byte (offset, length) pair. The
+next call to an export with strings overwrites that pair, so read it first. Scalar parameters
+and results keep the types in the table above. Without the define, a string is an internal
+pointer.
+
+The module also exports `cabi_realloc(old, old_size, align, new_size) -> i32`, which hosts use to
+allocate string arguments; the name is then reserved. Resizing a block, or passing a `new_size` of
+0, returns the old block to the allocator. Blocks above 4096 bytes are not reused. The guest does
+not free its string arguments, because V code may keep them.
+
+Other aggregates (structs, arrays, options, results, multiple return values) and signatures with
+more than 16 flattened parameters are not supported. Such an export keeps its internal signature,
+and the compiler prints a warning if the function has an `@[export]` attribute.
+
+### Components
+
+`-component -wit <file.wit>` writes a WebAssembly component instead of a core module, without
+other tools. Hosts call a component with typed values, and do not handle memory themselves:
+
+```sh
+./v -b wasm -component -wit examples/wasm/component/greeter.wit -o greeter.wasm \
+	examples/wasm/component/greeter.v
+```
+
+The component exports exactly the functions that the world of the WIT file exports, with the names
+and types of the WIT. The WIT export `add-one` is the V function that is exported as `add_one`.
+`-component` implies `-d wasm_cabi`, so V functions can have `string` parameters and results. If a
+function is missing or its signature does not match the WIT, the compiler reports an error and
+writes no file. `init` functions and `main` run when a host instantiates the component. See
+[the example](../examples/wasm/component/README.md) for a host that calls a component.
+
+Limits:
+
+- The WIT file needs exactly one world. That world can only export functions, and their parameters
+  and results can only have primitive types, `string`, and aliases of these.
+- Imports of the core module are not in the WIT. Guests that print, exit or have a `main` can get
+  component imports like `imp0-wasi-snapshot-preview1-fd-write`, which standard component runtimes
+  do not provide. These imports only pass numbers, so a host cannot read the printed text either.
+- `run`, `crun`, `test`, `-shared` and `-o -` cannot be combined with `-component`.
+
 ## Generated module and supported features
 
 The output path supplied with `-o` is used exactly. Programs with `main` export a WASI `_start`
@@ -231,3 +281,19 @@ V3_TEST_WASM=1 ./v vlib/v/compiler_tests/wasm_codegen_test.v
 
 The compiler tests also run the add example under Wasmer when it is installed, and check host
 callbacks, missing imports, memory growth, and allocations shared with V code.
+
+## Emscripten output (needs the Emscripten SDK)
+
+The native backend above emits a standalone `.wasm` module and never invokes Emscripten.
+If you instead need Emscripten's JavaScript shell or HTML page, target `wasm32_emscripten`
+explicitly. V then compiles the generated C with `emcc` from an activated
+[Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html) on your `PATH`;
+`-cc emcc` is the default for this target, and `-cc` can name another path to it:
+
+```sh
+./v -os wasm32_emscripten -o hello.html examples/hello_world.v
+```
+
+Without `emcc`, such a build fails with a message about installing the SDK. Checking a program
+(`-check`) and emitting only C (`-o hello.c`) run no C compiler, so they work without
+Emscripten installed.

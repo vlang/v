@@ -80,7 +80,7 @@ pub fn (ym PlainYearMonth) add(delta CalendarDuration) !PlainYearMonth {
 pub fn (ym PlainYearMonth) until(other PlainYearMonth, largest DateUnit) !CalendarDuration {
 	a := ym.to_plain_date(1)!
 	b := other.to_plain_date(1)!
-	diff := a.until(b, largest)!
+	diff := a.until(b, if largest == .year { DateUnit.year } else { DateUnit.month })!
 	return CalendarDuration{
 		years:  diff.years
 		months: diff.months

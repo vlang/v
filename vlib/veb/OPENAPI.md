@@ -202,6 +202,18 @@ inline schemas avoid discriminator mappings to the custom top-level component.
 
 Field attributes `description: '...'` and `example: '...'` supply schema metadata. Examples
 are decoded as JSON, including objects and arrays; invalid JSON becomes a string example.
+Validation attributes understood by `ctx.bind` are reflected as well: string `min`/`max` become
+`minLength`/`maxLength`, and signed and unsigned integer `min`/`max` become `minimum`/`maximum`.
+A `required` string query parameter gets `minLength: 1`, or its larger `min`. Component schemas
+do not derive `minLength` from `required`, because responses and bodies decoded without
+`ctx.bind` may hold an empty string. `email` sets `format: 'email'` only when `minLength` is
+positive, because that format would forbid an allowed empty string. `ctx.bind` itself only checks
+for a `local@domain.tld` shape, which is looser than a strict `format: 'email'` validator.
+Option fields, fields with an alias type, fields flattened from embedded structs, and fields
+that are neither strings nor integers are skipped because `ctx.bind` does not validate them.
+`ctx.bind[T]()` checks only the direct fields of `T`. A component schema describes the
+constraints declared on its own struct, also where that struct is nested in another DTO or is an
+array element; `ctx.bind` does not check those nested values.
 Use `@[example: '"true"']` for the string `true`, or `@[example: 'true']` for the boolean.
 Default component names use the reflected module-qualified type name. Map these names
 with `schema_names` (names allow letters, digits, `.`, `_` and `-`), or call
