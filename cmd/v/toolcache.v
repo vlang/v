@@ -1185,21 +1185,48 @@ fn tool_cache_lock_path_for_uid(entry ToolCacheEntry, uid int) string {
 	return os.join_path(os.dir(entry.dir), '.${entry.name}.${uid}.toolcache.lock')
 }
 
-// tool_cache_lock_path names the persistent mutex shared by this user's cache keys for one
+// tool_cache_lock_path names the persistent lock shared by this user's cache keys for one
 // tool. Windows cache roots have private ACLs, so its synthetic UID 0 remains owner-private.
 fn tool_cache_lock_path(entry ToolCacheEntry) string {
 	return tool_cache_lock_path_for_uid(entry, os.getuid())
 }
 
-// tool_cache_lock opens the persistent lock file without removing it between owners.
-fn tool_cache_lock(entry ToolCacheEntry) !filelock.FileLock {
+// tool_cache_lock opens the persistent lock file without removing it between owners. Builds of
+// different cache keys share the lock. Whoever removes entries of the tool, such as pruning or
+// `v wipe-cache`, needs it alone, so that no entry goes while a build works in one.
+fn tool_cache_lock(entry ToolCacheEntry, mode filelock.LockMode) !filelock.FileLock {
 	path := tool_cache_lock_path(entry)
+	ensure_tool_cache_lock_file(path)!
+	return filelock.new_file(path, mode: mode)
+}
+
+// tool_cache_entry_lock_name is the lock file in a cache entry, held by the build of that entry.
+const tool_cache_entry_lock_name = 'build.lock'
+
+// tool_cache_entry_lock opens the lock that lets one process at a time build `entry`. The file
+// goes together with its entry, so the caller has to hold the lock of the tool already.
+fn tool_cache_entry_lock(entry ToolCacheEntry) !filelock.FileLock {
+	path := os.join_path(entry.dir, tool_cache_entry_lock_name)
 	ensure_tool_cache_lock_file(path)!
 	return filelock.new_file(path, mode: .exclusive)
 }
 
+// prune_stale_tool_binaries drops the invalid cache entries of the same tool, unless another
+// process is building that tool, or wiping its entries, right now. The last of several builds
+// prunes for the others.
+fn prune_stale_tool_binaries(entry ToolCacheEntry) {
+	mut tool_lock := tool_cache_lock(entry, .exclusive) or { return }
+	if !tool_lock.try_acquire() {
+		return
+	}
+	defer {
+		tool_lock.release()
+	}
+	prune_stale_tool_binaries_locked(entry)
+}
+
 // prune_stale_tool_binaries_locked drops invalid cache entries of the same tool while its
-// build lock is held, retaining fresh builds for other compiler flags and checkouts sharing
+// lock is held exclusively, retaining fresh builds for other compiler flags and checkouts sharing
 // the cache directory. Unlinking a running executable is safe on POSIX: the process keeps its
 // own already opened image.
 fn prune_stale_tool_binaries_locked(entry ToolCacheEntry) {
@@ -1357,26 +1384,40 @@ fn delete_environment_variables(mut environment map[string]string, names []strin
 // build_tool_binary compiles the tool into its cache slot and records its source closure.
 // It returns the compiler output when the build failed.
 fn build_tool_binary(vexe string, entry ToolCacheEntry) !string {
-	mut build_lock := tool_cache_lock(entry)!
-	// The lock is shared by every cache key of the tool, because pruning removes the other
-	// keys' unfinished entries. Several checkouts or flag sets each building a large tool
-	// (`v3_full`) queue behind one another, so the wait covers a queue of builds, not one.
-	if !build_lock.wait_acquire(tool_cache_build_lock_wait) {
+	if build_tool_cache_entry(vexe, entry)! {
+		prune_stale_tool_binaries(entry)
+	}
+	return ''
+}
+
+// build_tool_cache_entry builds `entry`, and reports whether it did: another process may have
+// completed the same build while this one waited for it.
+fn build_tool_cache_entry(vexe string, entry ToolCacheEntry) !bool {
+	// Several checkouts or flag sets can build the same tool at once, each in an entry of its
+	// own. Sharing the lock of the tool keeps their unfinished entries from being pruned.
+	mut tool_lock := tool_cache_lock(entry, .shared)!
+	if !tool_lock.wait_acquire(tool_cache_build_lock_wait) {
 		return error('timed out waiting to build the cached `${entry.name}` tool')
 	}
 	defer {
-		build_lock.release()
-	}
-	// Another process may have completed this exact build while this process waited.
-	if tool_cache_stale_reason(entry) == '' {
-		return ''
-	}
-	if details := unbuildable_tool_failure(entry) {
-		return error(details)
+		tool_lock.release()
 	}
 	cache_entry := open_tool_cache_entry_dir(entry.dir)!
 	defer {
 		cache_entry.close()
+	}
+	mut build_lock := tool_cache_entry_lock(entry)!
+	if !build_lock.wait_acquire(tool_cache_build_lock_wait) {
+		return error('timed out waiting for another build of the cached `${entry.name}` tool')
+	}
+	defer {
+		build_lock.release()
+	}
+	if tool_cache_stale_reason(entry) == '' {
+		return false
+	}
+	if details := unbuildable_tool_failure(entry) {
+		return error(details)
 	}
 	cache_entry.prune_abandoned_stages()
 	stage_parent := cache_entry.stage_parent(entry.dir)!
@@ -1462,8 +1503,7 @@ fn build_tool_binary(vexe string, entry ToolCacheEntry) !string {
 	cache_entry.publish(staged_manifest, os.file_name(entry.manifest))
 	cache_entry.remove(os.file_name(entry.unbuildable))
 	cache_entry.remove(os.file_name(entry.unbuildable_manifest))
-	prune_stale_tool_binaries_locked(entry)
-	return ''
+	return true
 }
 
 // exec_cached_tool hands the process over to the cached tool binary. On POSIX this is a

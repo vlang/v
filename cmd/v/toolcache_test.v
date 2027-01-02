@@ -26,6 +26,7 @@ const vup_defer_cache_wipe_env = 'VUP_DEFER_CACHE_WIPE'
 const vup_deferred_wipe_exit_code = 80
 const toolcache_lock_holder_env = 'VTEST_TOOLCACHE_LOCK_HOLDER'
 const toolcache_lock_release_env = 'VTEST_TOOLCACHE_LOCK_RELEASE'
+const toolcache_lock_exclusive_env = 'VTEST_TOOLCACHE_LOCK_EXCLUSIVE'
 const toolcache_wipe_child_env = 'VTEST_TOOLCACHE_WIPE_CHILD'
 const toolcache_wipe_ready_env = 'VTEST_TOOLCACHE_WIPE_READY'
 const toolcache_lock_probe_env = 'VTEST_TOOLCACHE_LOCK_PROBE'
@@ -290,6 +291,72 @@ fn test_cached_tool_publishes_and_tracks_its_application_manifest() ! {
 	assert !tool_cache_is_fresh(entry)
 }
 
+// One lock used to cover all builds of a tool, so checkouts that build it at the same time waited
+// for each other. Only the builds of the same entry have to.
+fn test_builds_of_different_entries_do_not_wait_for_each_other() {
+	directory := toolcache_test_dir('parallel_builds')
+	previous := os.getenv_opt(toolcache_sidecar_probe_env)
+	defer {
+		os.rmdir_all(directory) or {}
+		os.unsetenv(toolcache_lock_exclusive_env)
+		if value := previous {
+			os.setenv(toolcache_sidecar_probe_env, value, true)
+		} else {
+			os.unsetenv(toolcache_sidecar_probe_env)
+		}
+	}
+	source := os.join_path(directory, 'vdemo.v')
+	os.write_file(source, 'module main\n')!
+	modified := time.now().unix() - 2
+	os.utime(source, modified, modified)!
+	cache := os.join_path(directory, 'vdemo-' + 'a'.repeat(64))
+	entry := ToolCacheEntry{
+		name:                 'vdemo'
+		source:               source
+		vroot:                directory
+		dir:                  cache
+		binary:               os.join_path(cache, 'vdemo' + tool_exe_suffix())
+		manifest:             os.join_path(cache, 'inputs')
+		unbuildable:          os.join_path(cache, 'unbuildable')
+		unbuildable_manifest: os.join_path(cache, 'unbuildable.inputs')
+	}
+	// Another process is in the middle of a build of the same tool, in an entry of its own.
+	unfinished := os.join_path(directory, 'vdemo-' + 'b'.repeat(64))
+	os.mkdir(unfinished)!
+	os.write_file(os.join_path(unfinished, 'staged'), 'unfinished')!
+	tool_lock_path := tool_cache_lock_path(entry)
+	ensure_tool_cache_lock_file(tool_lock_path)!
+	release := os.join_path(directory, 'release')
+	mut holder := start_tool_cache_lock_holder(tool_lock_path, release)!
+	defer { holder.close() }
+	os.setenv(toolcache_sidecar_probe_env, 'none', true)
+	build_tool_binary(os.executable(), entry)!
+	assert holder.is_alive(), 'the build waited for a build of another entry'
+	assert tool_cache_is_fresh(entry), tool_cache_stale_reason(entry)
+	assert os.is_file(os.join_path(unfinished, 'staged')), 'the unfinished build was pruned'
+	os.write_file(release, '')!
+	holder.wait()
+	prune_stale_tool_binaries(entry)
+	assert !os.exists(unfinished), 'an abandoned build has to be pruned'
+	assert tool_cache_is_fresh(entry), tool_cache_stale_reason(entry)
+
+	// A second build of the same entry waits for the first one.
+	os.rm(entry.manifest)!
+	entry_release := os.join_path(directory, 'entry_release')
+	os.setenv(toolcache_lock_exclusive_env, '1', true)
+	mut builder := start_tool_cache_lock_holder(os.join_path(cache, tool_cache_entry_lock_name), entry_release)!
+	defer { builder.close() }
+	releaser := spawn fn (path string) {
+		time.sleep(300 * time.millisecond)
+		os.write_file(path, '') or { panic(err) }
+	}(entry_release)
+	build_tool_binary(os.executable(), entry)!
+	assert os.exists(entry_release), 'two builds of one entry ran at the same time'
+	releaser.wait()
+	builder.wait()
+	assert tool_cache_is_fresh(entry), tool_cache_stale_reason(entry)
+}
+
 fn toolcache_prune_probe(directory string) os.Result {
 	previous := os.getenv_opt(toolcache_prune_probe_env)
 	os.setenv(toolcache_prune_probe_env, directory, true)
@@ -314,20 +381,6 @@ fn record_unbuildable_tool(entry ToolCacheEntry, dumped string, started i64, det
 	manifest := encode_unbuildable_tool_manifest(entry, dumped, started, details)
 	os.write_file(entry.unbuildable_manifest, manifest) or { return }
 	os.write_file(entry.unbuildable, details) or {}
-}
-
-// prune_stale_tool_binaries drops the cache entries of previous builds of the same tool.
-// Unlinking an executable that another process is currently running is safe on POSIX: that
-// process keeps its own already opened image.
-fn prune_stale_tool_binaries(entry ToolCacheEntry) {
-	mut build_lock := tool_cache_lock(entry) or { return }
-	if !build_lock.try_acquire() {
-		return
-	}
-	defer {
-		build_lock.release()
-	}
-	prune_stale_tool_binaries_locked(entry)
 }
 
 // ToolCacheTestStart is what the tests started with: the settings a wipe test changes, which of
@@ -1029,11 +1082,11 @@ fn test_tool_cache_lock_path_is_persistent_between_owners() {
 	}
 	assert tool_cache_lock_path_for_uid(entry, 1000) != tool_cache_lock_path_for_uid(entry, 1001), 'accounts sharing a sticky cache root need separate mutex pathnames'
 	assert tool_cache_lock_path(entry) == tool_cache_lock_path_for_uid(entry, os.getuid())
-	mut first_owner := tool_cache_lock(entry)!
+	mut first_owner := tool_cache_lock(entry, .exclusive)!
 	first_owner.acquire()!
 	first_owner.release()
 	assert os.is_file(tool_cache_lock_path(entry)), 'the shared mutex pathname must remain stable between owners'
-	mut next_owner := tool_cache_lock(entry)!
+	mut next_owner := tool_cache_lock(entry, .exclusive)!
 	assert next_owner.try_acquire()
 	next_owner.release()
 }
@@ -2762,10 +2815,16 @@ fn test_cached_updater_wipes_caches_only_after_a_successful_child_exits() ! {
 }
 
 // hold_tool_cache_lock_until_released acts as a compiler in the middle of a tool build: it
-// takes the tool's build lock, reports that, and keeps it until `release_path` appears.
+// takes the tool's build lock, reports that, and keeps it until `release_path` appears. Builds
+// share that lock; the lock of a single entry is an exclusive one.
 @[noreturn]
 fn hold_tool_cache_lock_until_released(lock_path string, release_path string) {
-	mut build_lock := filelock.new_file(lock_path, mode: .exclusive)
+	mode := if os.getenv(toolcache_lock_exclusive_env) == '' {
+		filelock.LockMode.shared
+	} else {
+		filelock.LockMode.exclusive
+	}
+	mut build_lock := filelock.new_file(lock_path, mode: mode)
 	build_lock.acquire() or {
 		eprintln(err.msg())
 		exit(2)
