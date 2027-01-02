@@ -1,0 +1,48 @@
+type Meters = f64
+type Height = Meters
+
+type SmallMeters = f32
+type SmallHeight = SmallMeters
+
+type BigInt = i64
+type DeepBigInt = BigInt
+
+type DistinctMeters = distinct f64
+type DistinctHeight = DistinctMeters
+type DistinctSeconds = distinct f64
+type DistinctDuration = DistinctSeconds
+
+fn take_f32(n f32) {
+	_ = n
+}
+
+fn take_small_height(n SmallHeight) {
+	_ = n
+}
+
+fn take_int(n int) {
+	_ = n
+}
+
+fn take_f64(n f64) {
+	_ = n
+}
+
+fn take_distinct_seconds(n DistinctSeconds) {
+	_ = n
+}
+
+fn take_distinct_duration(n DistinctDuration) {
+	_ = n
+}
+
+fn main() {
+	take_f32(Height(2.5))
+	take_small_height(Height(2.5))
+	take_int(Height(2.5))
+	take_f64(DeepBigInt(2))
+	take_f64(DistinctMeters(2.5))
+	take_f64(DistinctHeight(2.5))
+	take_distinct_seconds(DistinctMeters(2.5))
+	take_distinct_duration(DistinctHeight(2.5))
+}
