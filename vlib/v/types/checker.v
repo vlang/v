@@ -1663,6 +1663,8 @@ pub mut:
 	selected_file_worklist []string
 	// Only a parallel body scan records its declaration edges directly.
 	selected_edges &SelectedFnEdges = unsafe { nil }
+	// What one reachability walk remembers of its own answers (see SelectedWalkMemo).
+	selected_walk &SelectedWalkMemo = unsafe { nil }
 	// The last path segment of every function signature key, armed for the
 	// duration of a reachability walk (see walk_fn_value_decl_key).
 	walk_fn_short_names &WalkFnShortNames = unsafe { nil }
@@ -15283,8 +15285,10 @@ fn (mut tc TypeChecker) collect_selected_file_called_fns_walk() {
 	saved_memo := tc.body_resolve_memo
 	tc.body_resolve_memo = unsafe { nil }
 	defer { tc.body_resolve_memo = saved_memo }
+	tc.selected_walk = new_selected_walk_memo(tc.fn_ret_types.len)
 	tc.collect_selected_file_root_called_fns()
 	tc.collect_selected_file_called_fns_transitively()
+	tc.selected_walk = unsafe { nil }
 	tc.cur_file = saved_file
 	tc.cur_module = saved_module
 	tc.cur_scope = saved_scope
@@ -15633,13 +15637,46 @@ mut:
 	callees    []i32
 }
 
+@[direct_array_access]
 fn (mut tc TypeChecker) enqueue_selected_file_fn(name string) {
+	// The walk finds the same callee through the same string again and again
+	// (see selected_file_declared_method_name_memo): remember what the last
+	// strings led to, by their address.
+	mut memo := tc.selected_walk
+	mut slot := -1
+	mut generation := 0
+	if !isnil(tc.selected_edges) {
+		generation = tc.selected_edges.generation
+	}
+	if !isnil(memo) && name.len > 0 {
+		slot = memo.enqueue_slot(name)
+		known := memo.enqueued[slot]
+		if known.name.str == name.str && known.name.len == name.len {
+			if known.decl >= 0 {
+				mut edges := tc.selected_edges
+				if edges.seen[known.decl] != generation {
+					edges.seen[known.decl] = generation
+					edges.callees << known.decl
+				}
+				return
+			}
+			if known.generation == generation {
+				return
+			}
+		}
+	}
 	if !isnil(tc.selected_edges) {
 		mut edges := tc.selected_edges
 		if di := edges.decls.index[name] {
-			if edges.seen[di] != edges.generation {
-				edges.seen[di] = edges.generation
+			if edges.seen[di] != generation {
+				edges.seen[di] = generation
 				edges.callees << i32(di)
+			}
+			if slot >= 0 {
+				memo.enqueued[slot] = SelectedWalkEnqueued{
+					name: name
+					decl: i32(di)
+				}
 			}
 			return
 		}
@@ -15647,6 +15684,13 @@ fn (mut tc TypeChecker) enqueue_selected_file_fn(name string) {
 	if name !in tc.selected_file_called_fns {
 		tc.selected_file_called_fns[name] = true
 		tc.selected_file_worklist << name
+	}
+	if slot >= 0 {
+		memo.enqueued[slot] = SelectedWalkEnqueued{
+			name:       name
+			decl:       -1
+			generation: generation
+		}
 	}
 }
 
@@ -15859,7 +15903,7 @@ fn (tc &TypeChecker) selected_file_receiver_method_name(base_id flat.NodeId, met
 		recv = recv.base_type
 	}
 	if recv !is Array && recv !is Map {
-		if found := tc.selected_file_declared_method_name(base_type, type_name, method) {
+		if found := tc.selected_file_declared_method_name_memo(base_type, type_name, method) {
 			return known_selected_call(found)
 		}
 	} else if tc.method_suffix_prescreen && tc.top_level_idx.len > 0 && method.index_u8(`.`) < 0
@@ -15916,7 +15960,7 @@ fn (tc &TypeChecker) selected_file_declared_method_name(base_type Type, type_nam
 // receiver_method_name_candidates whose receiver is not spelled as an array or map
 // type: the receiver's own name (plain, then escaped), then `array.m` or `map.m`.
 fn (tc &TypeChecker) selected_file_collection_method_without_collection_decl(base_type Type, recv Type, type_name u32, method string) ?string {
-	if found := tc.selected_file_declared_method_name(base_type, type_name, method) {
+	if found := tc.selected_file_declared_method_name_memo(base_type, type_name, method) {
 		return found
 	}
 	generic := if recv is Array { 'array.${method}' } else { 'map.${method}' }

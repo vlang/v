@@ -6926,6 +6926,7 @@ fn selected_fn_scan_thread(arg voidptr) voidptr {
 		seen:  []int{len: decls.list.len}
 	}
 	w.selected_file_called_fns = map[string]bool{}
+	w.selected_walk = new_selected_walk_memo(w.fn_ret_types.len)
 	for {
 		chunk := <-a.queue or { break }
 		for pos in unsafe { bounds[chunk] } .. unsafe { bounds[chunk + 1] } {

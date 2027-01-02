@@ -1,5 +1,6 @@
 module types
 
+import v.flat
 import v.workers
 
 const min_parallel_selected_fn_bodies = 64
@@ -138,4 +139,95 @@ fn (mut tc TypeChecker) collect_selected_file_frontier_parallel(frontier []Selec
 		}
 	}
 	return true
+}
+
+// The direct-mapped tables of a SelectedWalkMemo have a power of two of slots,
+// 2^selected_walk_min_bits for a small program and 2^selected_walk_max_bits
+// for a large one; the table of callees has a quarter of them.
+const selected_walk_min_bits = 8
+const selected_walk_max_bits = 13
+
+// SelectedWalkEnqueued is what enqueue_selected_file_fn did with `name`: `decl`
+// is its index in the scanned declarations, or -1 for a name that went to the
+// called set, while the walk was at `generation` (see SelectedFnEdges).
+struct SelectedWalkEnqueued {
+	name       string
+	decl       i32
+	generation int
+}
+
+// SelectedWalkMemo holds answers one reachability walk can reuse, as it asks
+// about the same few thousand methods in every body. It belongs to one walker
+// (a fork has none until it makes its own) and to one walk: the signature
+// tables it was computed from do not change during a walk, and the strings it
+// keeps stay alive as long as it does.
+@[heap]
+struct SelectedWalkMemo {
+mut:
+	// selected_file_declared_method_name by receiver type name and method
+	// name id: the key, and the name found ('' for none).
+	method_keys  []u64
+	method_names []string
+	enqueued     []SelectedWalkEnqueued
+	// 64 less the number of bits of a slot of each table.
+	method_shift  u32
+	enqueue_shift u32
+}
+
+// new_selected_walk_memo returns the memo of a walk over a program that
+// declares `fn_count` functions, whose tables are sized by that.
+fn new_selected_walk_memo(fn_count int) &SelectedWalkMemo {
+	mut bits := selected_walk_min_bits
+	for bits < selected_walk_max_bits && (1 << bits) < fn_count / 2 {
+		bits++
+	}
+	return &SelectedWalkMemo{
+		method_keys:   []u64{len: 1 << bits}
+		method_names:  []string{len: 1 << bits}
+		enqueued:      []SelectedWalkEnqueued{len: 1 << (bits - 2)}
+		method_shift:  u32(64 - bits)
+		enqueue_shift: u32(64 - (bits - 2))
+	}
+}
+
+@[inline]
+fn (memo &SelectedWalkMemo) enqueue_slot(name string) int {
+	// Allocations are at least 8 bytes apart.
+	address := u64(voidptr(name.str))
+	return int(((address >> 3) * u64(0x9e3779b97f4a7c15)) >> memo.enqueue_shift)
+}
+
+// selected_file_declared_method_name_memo is selected_file_declared_method_name,
+// which depends only on the receiver's type name and the method name unless the
+// method is `hex` (see method_can_be_called_on_receiver), remembered for the walk.
+@[direct_array_access]
+fn (tc &TypeChecker) selected_file_declared_method_name_memo(base_type Type, type_name u32, method string) ?string {
+	mut memo := tc.selected_walk
+	if isnil(memo) || method == 'hex' {
+		return tc.selected_file_declared_method_name(base_type, type_name, method)
+	}
+	// Every method of a receiver has its name interned (see
+	// add_receiver_method_suffix_index): one that is not resolves to nothing new.
+	method_id := flat.source_type_existing_id(method) or {
+		return tc.selected_file_declared_method_name(base_type, type_name, method)
+	}
+	key := (u64(type_name) << 32) | u64(method_id)
+	slot := int((key * u64(0x9e3779b97f4a7c15)) >> memo.method_shift)
+	if memo.method_keys[slot] == key {
+		name := memo.method_names[slot]
+		if name.len == 0 {
+			return none
+		}
+		return name
+	}
+	mut name := ''
+	if found := tc.selected_file_declared_method_name(base_type, type_name, method) {
+		name = found
+	}
+	memo.method_keys[slot] = key
+	memo.method_names[slot] = name
+	if name.len == 0 {
+		return none
+	}
+	return name
 }
