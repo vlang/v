@@ -697,26 +697,28 @@ struct StubCase {
 fn stub_additional_cases() []StubCase {
 	return [
 		StubCase{
-			tag:    'interp_plain_float'
-			stub:   'f64.str'
-			source: '
+			tag:     'interp_plain_float'
+			stub:    'f64.str - compiled from float.wasm.v, which this audit does not parse'
+			source:  '
 fn main() {
 	f := 1.5
 	println("[\${f}]")
 }
 '
-			native: '[1.5]\n'
+			native:  '[1.5]\n'
+			refuses: 'ssa: unknown function `f64.str`'
 		},
 		StubCase{
-			tag:    'float_str_method'
-			stub:   'f64.str'
-			source: '
+			tag:     'float_str_method'
+			stub:    'f64.str - compiled from float.wasm.v, which this audit does not parse'
+			source:  '
 fn main() {
 	a := 1.5.str()
 	println(a)
 }
 '
-			native: '1.5\n'
+			native:  '1.5\n'
+			refuses: 'ssa: unknown function `f64.str`'
 		},
 		StubCase{
 			tag:     'float_strg'

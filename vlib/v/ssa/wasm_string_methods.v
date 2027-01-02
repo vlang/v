@@ -707,7 +707,7 @@ fn (mut b Builder) generate_string_repeat_body(func_id int) {
 	count := b.func_add_argument(func_id, b.i64_type, 'count')
 	s_slot := b.block_instr0(.alloca, entry, ptr_string)
 	b.block_instr2(.store, entry, b.void_type, s, s_slot)
-	s_data, s_len := b.string_data_len(entry, s_slot)
+	_, s_len := b.string_data_len(entry, s_slot)
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	one := b.m.get_or_add_const(b.i64_type, '1')
 	non_positive := b.block_instr2(.le, entry, b.i1_type, count, zero)
