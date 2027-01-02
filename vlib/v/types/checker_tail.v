@@ -16422,6 +16422,13 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		mut actual := tc.resolve_expr(arg_id, arg_context_expected)
 		tc.pop_array_dsl_scope(has_dsl_scope)
 		actual = tc.wrapped_call_return_type(arg_id) or { actual }
+		// Most arguments are a plain expression of the parameter's own value
+		// type: every check below accepts that one.
+		if !param_is_mut && !mut_arg_node.is_mut && call_arg_kind_is_plain(mut_arg_node.kind)
+			&& !call_param_is_shared(info, param_idx) && !callee_name_is_c(info.name)
+			&& call_arg_has_plain_param_type(actual, expected) {
+			continue
+		}
 		if actual is Void {
 			callee := tc.a.child_node(&node, 0)
 			if callee.kind == .ident && callee.value in ['print', 'println', 'eprint', 'eprintln']
@@ -16872,6 +16879,32 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 	for arg_id in pointer_slot_call_args {
 		tc.invalidate_pointer_binding_alias_after_mut_call(arg_id)
 	}
+}
+
+// call_arg_kind_is_plain reports that an argument node of `kind` is none of
+// the forms the argument checks look into: no `mut`/`shared`/`&` prefix, no
+// parenthesized expression and no struct literal.
+@[inline]
+fn call_arg_kind_is_plain(kind flat.NodeKind) bool {
+	return kind == .ident || kind == .selector || kind == .call || kind == .index
+		|| kind == .string_literal || kind == .string_interp || kind == .infix
+}
+
+// call_arg_has_plain_param_type reports that the argument type `actual` is
+// the parameter type `expected` itself, and that this type is a value with no
+// pointer, interface, option, function or container in it, also behind an
+// alias. check_call_arg_types accepts such an argument when the parameter is
+// neither `mut` nor `shared`: the types are equal, so they are compatible, and
+// each of its other rules needs a pointer, an interface, a function, a fixed
+// array, a literal or two different numbers on one side.
+fn call_arg_has_plain_param_type(actual &Type, expected &Type) bool {
+	clean := unalias_type(expected)
+	match clean {
+		String, Struct, Enum, SumType, Primitive, ISize, USize {}
+		else { return false }
+	}
+	return semantic_types_equal(actual, expected) && !fn_param_is_voidptr_type(expected)
+		&& actual.source_type_id() == expected.source_type_id()
 }
 
 @[inline]
