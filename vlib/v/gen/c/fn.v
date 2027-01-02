@@ -13462,18 +13462,18 @@ fn (g &FlatGen) file_declares_fn(id flat.NodeId, name string) bool {
 
 // call_key updates call key state for FlatGen.
 fn (g &FlatGen) call_key(id flat.NodeId, name string) string {
-	if !name.contains('.') && g.tc.cur_file.ends_with('.vsh')
-		&& g.file_declares_fn(id, name) {
+	dotted := name.contains('.')
+	if !dotted && g.tc.cur_file.ends_with('.vsh') && g.file_declares_fn(id, name) {
 		return name
 	}
-	if name.contains('.') {
+	if dotted {
 		normalized := g.normalize_call_key(name)
 		if normalized in g.tc.fn_param_types || normalized in g.tc.fn_ret_types {
 			return normalized
 		}
 	}
 	if resolved := g.resolved_call_name(id) {
-		if resolved == name && !name.contains('.')
+		if !dotted && resolved == name
 			&& (name in g.tc.fn_param_types || name in g.tc.fn_ret_types) {
 			return name
 		}
