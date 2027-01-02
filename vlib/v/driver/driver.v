@@ -633,8 +633,8 @@ mut:
 	publish_races             int
 	input_snapshot_races      int
 	// lock_waits counts the objects another process was building when requested.
-	lock_waits                    int
-	temporary_objects             []string
+	lock_waits        int
+	temporary_objects []string
 	// temporary_object_prefix keeps the names of objects apart that several threads build.
 	temporary_object_prefix       string
 	vroot                         string
@@ -844,16 +844,16 @@ fn prebuild_c_link_objects(flags []string, start int, language string, plan &COb
 fn prebuild_c_link_object_worker(jobs []CLinkObjectJob, first int, step int, plan &CObjectFlagPlan, c_std string, cxx_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, known &CObjectCacheStats) CPrebuildWorkerResult {
 	mut result := CPrebuildWorkerResult{
 		stats: CObjectCacheStats{
-			compiler_versions:      known.compiler_versions.clone()
+			compiler_versions:       known.compiler_versions.clone()
 			// This many objects were there before, so a later call gets names of its own too.
 			temporary_object_prefix: '${known.temporary_objects.len:x}_${first:x}_'
-			vroot:                  known.vroot
-			compiler_answers:       known.compiler_answers.clone()
-			tinycc_compilers:       known.tinycc_compilers.clone()
-			error_c_std_downgrade:  known.error_c_std_downgrade
-			c_standard_diagnostics: known.c_standard_diagnostics.clone()
-			file_signatures:        known.file_signatures.clone()
-			real_paths:             known.real_paths.clone()
+			vroot:                   known.vroot
+			compiler_answers:        known.compiler_answers.clone()
+			tinycc_compilers:        known.tinycc_compilers.clone()
+			error_c_std_downgrade:   known.error_c_std_downgrade
+			c_standard_diagnostics:  known.c_standard_diagnostics.clone()
+			file_signatures:         known.file_signatures.clone()
+			real_paths:              known.real_paths.clone()
 		}
 	}
 	for j := first; j < jobs.len; j += step {
@@ -1051,7 +1051,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 			}
 			if !prebuilt
 				&& (stats.dependency_scans > scans_before || stats.lock_waits > lock_waits_before
-				|| stats.temporary_objects.len > temporaries_before) {
+					|| stats.temporary_objects.len > temporaries_before) {
 				// The cache is cold (it lacked the object, or another process was building it),
 				// or does not hold the objects of this compiler (MSVC, for example): build the
 				// other objects now, several at a time.

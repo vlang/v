@@ -2789,6 +2789,7 @@ for arg do
 		*.c) source=$arg;;
 	esac
 done
+[ -n "$source" ] || exit 0
 : > "$source.started"
 case "$source" in
 	*part1.c) other=${source%part1.c}part2.c;;
