@@ -101,92 +101,55 @@ pub fn dependency_files(vexe string, vargs []string, test_file string) ![]string
 	return files
 }
 
-// ConeLookup supplies the dependency cone of one test file.
-pub interface ConeLookup {
-mut:
-	cone_for(file string) ![]string
-}
-
-struct ConeResult {
-	files []string
-	err   string
-}
-
 // ConeCache computes each test file's dependency cone at most once, so that
 // affected-test selection and verdict caching share one `-print-v-files` call.
-// A failed cone is cached too: selection keeps the test (fail open), while the
-// verdict cache cannot reuse or store a pass for it (fail closed).
+// A failed cone is remembered as a failure: selection keeps the test (fail open),
+// while the verdict cache neither reuses nor stores a pass for it (fail closed).
+@[heap]
 pub struct ConeCache {
-	vexe  string
-	vargs []string
-	// cone_fn overrides dependency_files when injecting cones in tests.
-	cone_fn fn (string) ![]string = unsafe { nil }
+	cone_fn fn (string) ![]string @[required]
 mut:
-	cones map[string]ConeResult
+	cones  map[string][]string
+	failed map[string]IError
 }
 
 // new_cone_cache returns a cone cache backed by `vexe` and `vargs`.
-pub fn new_cone_cache(vexe string, vargs []string) ConeCache {
-	return ConeCache{
-		vexe:  vexe
-		vargs: vargs
+pub fn new_cone_cache(vexe string, vargs []string) &ConeCache {
+	return &ConeCache{
+		cone_fn: fn [vexe, vargs] (file string) ![]string {
+			return dependency_files(vexe, vargs, file)
+		}
 	}
 }
 
+// cone_for returns the dependency cone of `file`, or the error of its first computation.
 pub fn (mut c ConeCache) cone_for(file string) ![]string {
 	key := path_key(file)
-	if cached := c.cones[key] {
-		if cached.err != '' {
-			return error(cached.err)
-		}
-		return cached.files
+	if failure := c.failed[key] {
+		return failure
 	}
-	files := if isnil(c.cone_fn) {
-		dependency_files(c.vexe, c.vargs, file) or {
-			c.cones[key] = ConeResult{ err: err.msg() }
-			return error(err.msg())
-		}
-	} else {
-		c.cone_fn(file) or {
-			c.cones[key] = ConeResult{ err: err.msg() }
-			return error(err.msg())
-		}
+	if cone := c.cones[key] {
+		return cone
 	}
-	c.cones[key] = ConeResult{ files: files }
-	return files
+	cone := c.cone_fn(file) or {
+		c.failed[key] = err
+		return err
+	}
+	c.cones[key] = cone
+	return cone
 }
 
-// filter_changed keeps tests whose dependency cone, or the test file itself,
-// intersects `changed`, reusing cones already cached.
+// filter_changed is filter_changed_files_with on the cones of this cache.
 pub fn (mut c ConeCache) filter_changed(files []string, changed []string) []string {
-	return filter_changed_files_lookup(files, changed, &c)
+	return filter_changed_files_with(files, changed, fn [mut c] (file string) ![]string {
+		return c.cone_for(file)
+	})
 }
 
-// filter_changed_files keeps the test files whose dependency cone, or the test
+// filter_changed_files_with keeps the test files whose dependency cone, or the test
 // file itself, intersects `changed`. A cone that cannot be computed keeps the
 // test: selection must fail open, never silently skip coverage.
-pub fn filter_changed_files(files []string, changed []string, vexe string, vargs []string) []string {
-	mut cache := new_cone_cache(vexe, vargs)
-	return cache.filter_changed(files, changed)
-}
-
-struct ClosureConeLookup {
-	cone_fn fn (string) ![]string = unsafe { nil }
-}
-
-fn (mut l ClosureConeLookup) cone_for(file string) ![]string {
-	return l.cone_fn(file)
-}
-
-// filter_changed_files_with is filter_changed_files with an injectable cone
-// function, so selection logic is testable without invoking the compiler.
 pub fn filter_changed_files_with(files []string, changed []string, cone fn (string) ![]string) []string {
-	mut lookup := ClosureConeLookup{ cone_fn: cone }
-	return filter_changed_files_lookup(files, changed, &lookup)
-}
-
-fn filter_changed_files_lookup(files []string, changed []string,
-	lookup &ConeLookup) []string {
 	if changed.len == 0 {
 		return files
 	}
@@ -211,7 +174,7 @@ fn filter_changed_files_lookup(files []string, changed []string,
 			selected << file
 			continue
 		}
-		deps := lookup.cone_for(file) or {
+		deps := cone(file) or {
 			selected << file
 			continue
 		}

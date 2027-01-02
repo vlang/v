@@ -138,19 +138,25 @@ fn test_cone_cache_computes_each_cone_once() {
 }
 
 fn test_cone_cache_remembers_a_failed_cone() {
-	mut calls := map[string]int{}
-	cone := fn [mut calls] (file string) ![]string {
-		calls[file]++
-		return error('no cone')
+	// A compiler that is killed before it prints anything fails with an empty message.
+	for message in ['no cone', ''] {
+		mut calls := map[string]int{}
+		cone := fn [mut calls, message] (file string) ![]string {
+			calls[file]++
+			return error(message)
+		}
+		mut cache := ConeCache{ cone_fn: cone }
+		assert cache.filter_changed(['a_test.v'], ['lib/a.v']) == ['a_test.v']
+		// The second selection uses the remembered failure, and must keep the test too.
+		assert cache.filter_changed(['a_test.v'], ['lib/a.v']) == ['a_test.v']
+		mut failed := false
+		cache.cone_for('a_test.v') or {
+			assert err.msg() == message
+			failed = true
+		}
+		assert failed, 'a cached failed cone must not become a pass: `${message}`'
+		assert calls['a_test.v'] == 1, calls.str()
 	}
-	mut cache := ConeCache{ cone_fn: cone }
-	assert cache.filter_changed(['a_test.v'], ['lib/a.v']) == ['a_test.v']
-	assert calls['a_test.v'] == 1, calls.str()
-	cache.cone_for('a_test.v') or {
-		assert err.msg() == 'no cone'
-		return
-	}
-	assert false, 'a cached failed cone must not become a pass'
 }
 
 // `--changed` and `--cache` together must select affected tests and then reuse
