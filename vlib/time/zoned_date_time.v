@@ -158,7 +158,8 @@ pub fn (z ZonedDateTime) subtract(delta CalendarDuration) !ZonedDateTime {
 }
 
 // until counts whole calendar units and then the exact remainder.
-// This is correct across DST transitions but linear in the number of units.
+// This is correct across DST transitions but linear in the number of units,
+// except for months.
 pub fn (z ZonedDateTime) until(other ZonedDateTime, largest DateUnit) !CalendarDuration {
 	sign := if other.instant.compare(z.instant) >= 0 { i64(1) } else { i64(-1) }
 	start := if sign > 0 { z } else { other }
@@ -181,18 +182,26 @@ pub fn (z ZonedDateTime) until(other ZonedDateTime, largest DateUnit) !CalendarD
 		}
 	}
 	if largest == .year || largest == .month {
-		for months < 1_000_000 {
-			// Count from start, as add does: a step through a shorter month
-			// would lose the end of the month.
+		// Count from start, as add does: a step through a shorter month would
+		// lose the end of the month. add walks the years in between, so use a
+		// binary search. No calendar averages less than 28 days per month.
+		seconds := end.instant.seconds - cursor.instant.seconds
+		mut too_many := seconds / (28 * seconds_per_day) + 4
+		for months + 1 < too_many {
+			middle := (months + too_many) / 2
 			next := start.add(CalendarDuration{
 				years:  years
-				months: months + 1
-			}) or { break }
-			if next.instant.compare(end.instant) > 0 {
-				break
+				months: middle
+			}) or {
+				too_many = middle
+				continue
 			}
-			cursor = next
-			months++
+			if next.instant.compare(end.instant) > 0 {
+				too_many = middle
+			} else {
+				cursor = next
+				months = middle
+			}
 		}
 	}
 	if largest == .week {

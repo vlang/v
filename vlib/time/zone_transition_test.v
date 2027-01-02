@@ -59,6 +59,38 @@ fn test_zoned_until_keeps_the_end_of_the_month() {
 	assert leap_day.add(diff)!.to_instant() == later.to_instant()
 }
 
+fn test_end_of_week_when_its_first_day_was_skipped() {
+	// Friday 2011-12-30 does not exist in Apia.
+	apia := time.load_location('Pacific/Apia')!
+	z := zoned_local(apia, 2012, 1, 3, 12, 0)
+	assert_wall(z.start_of_week(.friday)!, 2011, 12, 31, 0, 0, 0, 0)
+	assert_wall(z.end_of_week(.friday)!, 2012, 1, 5, 23, 59, 59, 999_999_999)
+}
+
+fn test_zoned_until_counts_months_over_a_long_span() {
+	utc := time.load_location('UTC')!
+	start := zoned_local(utc, 1900, 1, 31, 12, 0)
+	end := zoned_local(utc, 2900, 3, 1, 11, 0)
+	diff := start.until(end, .month)!
+	assert diff == time.CalendarDuration{
+		months: 12_001
+		hours:  23
+	}
+	assert end.until(start, .month)! == diff.negated()
+	// 19 Hebrew years are always 235 months.
+	first := time.plain_date(time.DateFields{ year: 5700, month: 1, day: 30 }, .hebrew)!
+	last := time.plain_date(time.DateFields{ year: 5700 + 19 * 6, month: 1, day: 30 }, .hebrew)!
+	noon := time.plain_time(12, 0, 0, 0)!
+	a := time.zoned_date_time_from_plain(first.to_plain_date_time(noon), utc, .compatible)!
+	b := time.zoned_date_time_from_plain(last.to_plain_date_time(noon), utc, .compatible)!
+	assert a.until(b, .month)! == time.CalendarDuration{
+		months: 235 * 6
+	}
+	assert b.until(a, .month)! == time.CalendarDuration{
+		months: -235 * 6
+	}
+}
+
 fn test_transition_lookup() {
 	ny := time.load_location('America/New_York')!
 	at := ny.transition_at(i64(1_710_054_000)) or { panic('missing transition') }
