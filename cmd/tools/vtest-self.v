@@ -316,6 +316,12 @@ const skip_with_fsanitize_memory = [
 	'vlib/orm/orm_func_test.v',
 	'vlib/db/driver_test.v', // MSan flags uninstrumented sqlite3BtreeOpen in libsqlite3.so
 	'cmd/tools/vorm_test.v', // same uninstrumented libsqlite3.so path, through sqlite.connect
+	'cmd/tools/vorm_migrate_test.v', // same uninstrumented libsqlite3.so path, through sqlite.connect
+	'cmd/tools/vsqlite/dump_test.v',
+	'cmd/tools/vsqlite/insert_test.v',
+	'cmd/tools/vsqlite/null_test.v',
+	'cmd/tools/vsqlite/open_test.v',
+	'cmd/tools/vsqlite/results_test.v',
 	'vlib/db/sqlite/sqlite_test.v',
 	'vlib/db/sqlite/sqlite_orm_test.v',
 	'vlib/db/sqlite/sqlite_comptime_field_test.v',
@@ -426,6 +432,7 @@ const skip_on_ubuntu_musl = [
 	'vlib/net/quic/varint_test.v', // pure V, no OpenSSL of its own -- but V compiles net.quic as one package, so a sibling file's #include failure still fails this file's build
 	'vlib/db/pg_sqlite_consistency_test.v', // pg + sqlite dev headers pull in glibc-only sys/cdefs.h on musl-gcc
 	'cmd/tools/vorm_test.v', // imports db.sqlite; the musl image has no thirdparty/sqlite/sqlite3.c
+	'cmd/tools/vorm_migrate_test.v', // imports db.sqlite; the musl image has no thirdparty/sqlite/sqlite3.c
 	'vlib/db/sqlite/sqlite_test.v',
 	'vlib/db/sqlite/sqlite_orm_test.v',
 	'vlib/db/sqlite/sqlite_comptime_field_test.v',
@@ -491,15 +498,16 @@ const skip_on_ubuntu_musl = [
 	'vlib/x/gpio/gpio_test.v', // needs the GPIO v2 ABI of Linux 5.10+ headers; the image is Ubuntu 20.04
 ]
 
-// On Linux, every file of gg.canvas includes EGL/OpenGL headers. The musl
-// Docker image has neither for musl-gcc (`EGL/egl.h: No such file or directory`), so
-// none of the module's tests can compile there.
+// None of the tests in these folders can compile in the musl Docker image. On Linux, every
+// file of gg.canvas includes EGL/OpenGL headers, which are not available for musl-gcc
+// (`EGL/egl.h: No such file or directory`).
 const skip_dirs_on_ubuntu_musl = [
 	'vlib/sokol/audio', // requires musl-native ALSA headers
 	'vlib/sokol/gfx', // sokol_app.h requires musl-native OpenGL and X11 headers
 	'vlib/sokol/sapp', // the sapp module includes sokol_app.h, which needs X11/Xlib.h
 	'vlib/sokol/sfons', // imports sokol.sgl, whose sokol_app.h needs GL/gl.h
 	'vlib/gg/canvas',
+	'cmd/tools/vsqlite', // imports db.sqlite; the image has no thirdparty/sqlite/sqlite3.c
 ]
 
 // FastC's tests compile and link its C output with direct `cc`/`clang` calls and

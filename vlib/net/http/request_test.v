@@ -518,3 +518,31 @@ fn test_multipart_quoted_disposition_parameters() {
 	assert files['f;x'][0].filename == r'a;b"c\d.txt'
 	assert files['f;x'][0].data == 'data'
 }
+
+fn read_request_line_once(mut listener net.TcpListener) string {
+	mut client := listener.accept() or { return err.msg() }
+	defer {
+		client.close() or {}
+	}
+	line := client.read_line()
+	client.write_string('HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') or {}
+	return line.trim_space()
+}
+
+fn test_get_keeps_consecutive_slashes_at_the_start_of_the_path() {
+	for path, expected in {
+		'':       '/'
+		'/a':     '/a'
+		'//a':    '//a'
+		'///a?b': '///a?b'
+	} {
+		mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+		listener.set_accept_timeout(3 * time.second)
+		port := listener.addr()!.port()!
+		server := spawn read_request_line_once(mut listener)
+		http.get('http://127.0.0.1:${port}${path}')!
+		request_line := server.wait()
+		assert request_line == 'GET ${expected} HTTP/1.1'
+		listener.close()!
+	}
+}

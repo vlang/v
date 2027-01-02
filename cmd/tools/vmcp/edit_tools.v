@@ -17,10 +17,9 @@ import v.token
 // spec_edit_replace declares `v_edit_replace`.
 fn spec_edit_replace() ToolSpec {
 	return writing_spec('v_edit_replace',
-		"Replace an exact range of lines in a file. Provide `expected_old` with the
-current text of that range: the write happens only if the file still matches it,
-so an edit never silently discards someone else's change. Pass an empty
-`expected_old` to insert, and omit `new_text` to delete the range.",
+		'Replace an exact range of lines in a file. `expected_old` must match the
+current text, so concurrent edits are never overwritten. Empty `expected_old`
+inserts; omit `new_text` to delete the range.',
 		input_schema(['path', 'start_line'], {
 			'path':         SchemaProperty{
 				kind:        'string'
@@ -32,11 +31,11 @@ so an edit never silently discards someone else's change. Pass an empty
 			}
 			'end_line':     SchemaProperty{
 				kind:        'integer'
-				description: '1-based last line of the range.\nDefaults to `start_line`.'
+				description: '1-based last line; defaults\nto `start_line`.'
 			}
 			'expected_old': SchemaProperty{
 				kind:        'string'
-				description: 'The exact current text of\nthe range, including its trailing newline. An empty string means the range must\nbe empty.'
+				description: 'Exact current text of the\nrange, including trailing newline; empty means an empty range.'
 			}
 			'new_text':     SchemaProperty{
 				kind:        'string'
@@ -44,7 +43,7 @@ so an edit never silently discards someone else's change. Pass an empty
 			}
 			'create_dirs':  SchemaProperty{
 				kind:        'boolean'
-				description: 'Create missing parent\ndirectories. Defaults to false.'
+				description: 'Create missing parent dirs.\nDefaults to false.'
 			}
 		}), tool_edit_replace)
 }

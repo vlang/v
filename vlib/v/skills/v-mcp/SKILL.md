@@ -147,7 +147,7 @@ commands.
 - **The language rules**: see [v-lang](../v-lang/SKILL.md) for `?T` versus `!T`,
   sum types, `mut` and comptime code.
 - **The build loop**: see [v-workflow](../v-workflow/SKILL.md) for `v.mod`,
-  dependencies, flags and when `./v self` is required.
+  dependencies, flags and when `./vnew` must be rebuilt.
 - **Tests**: see [v-testing](../v-testing/SKILL.md) for what to assert.
 - **Proofs**: see [v-verify](../v-verify/SKILL.md) for contracts, solver setup
   and what `v_verify`'s exit codes mean.

@@ -32,7 +32,10 @@ fn main() {
 	skip_prefixes << macos_efolders.map(normalised_vroot_path(it))
 	res := testing.v_build_failing_skipped(params, 'examples', skip_prefixes, fn [project_folders] (mut session testing.TestSession) {
 		// Keep examples requiring the full JavaScript backend visible as skips.
-		session.skip_files << session.files.filter(it.ends_with('.js.v'))
+		// The browser examples call functions of the JavaScript and WASI targets only.
+		browser_examples := normalised_vroot_path('examples/browser') + '/'
+		session.skip_files << session.files.filter(it.ends_with('.js.v')
+			|| it.replace('\\', '/').starts_with(browser_examples))
 		for x in project_folders {
 			pathsegments := x.split_any('/')
 			fpath := os.real_path(os.join_path(vroot, ...pathsegments))

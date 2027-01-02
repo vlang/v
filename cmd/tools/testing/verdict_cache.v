@@ -28,8 +28,9 @@ pub fn new_verdict_context(vexe string, vargs []string) VerdictContext {
 // dependency cone. Only passes are stored; a failure always reruns.
 pub struct VerdictCache {
 pub:
-	dir     string
-	refresh bool
+	dir       string
+	refresh   bool
+	read_only bool // a refresh ignores the stored verdicts, but does not remove them
 }
 
 // new_verdict_cache returns a cache rooted at `dir`. A refresh invalidates
@@ -53,7 +54,7 @@ pub:
 // gets interrupted must not leave an earlier pass for this key.
 pub fn (c &VerdictCache) prepare(ctx VerdictContext, test_file string, cone []string) !VerdictInput {
 	key := verdict_key(ctx, test_file, cone)!
-	if c.refresh {
+	if c.refresh && !c.read_only {
 		path := os.join_path(c.dir, '${key}.verdict')
 		if os.is_file(path) {
 			os.rm(path)!
