@@ -365,6 +365,30 @@ fn test_float_compact_integer_conversions() {
 	assert u24(f64(value)) == value
 }
 
+fn test_custom_integer_float_comparisons_and_arithmetic() {
+	assert !(u24(1) == 1.5)
+	assert u24(1) != 1.5
+	assert u24(1) == 1.0
+	assert !(1.5 == u24(1))
+	assert 1.0 == u24(1)
+	assert i24(-1) < 0.5
+	assert i24(0) < 0.5
+	assert !(i24(1) < 0.5)
+	assert !(u7(1) == 1.5)
+	assert u7(1) == 1.0
+	f := 1.5
+	assert !(u24(1) == f)
+	assert u24(1) < f
+	assert f > u24(1)
+	assert !(u24(1) == f32(1.5))
+	assert u24(1) == f32(1.0)
+	assert u24(1) + 1.5 == 2.5
+	assert 1.5 + u24(1) == 2.5
+	assert u24(2) * (1.0 + 0.5) == 3.0
+	assert i24(-2) + 0.5 == -1.5
+	assert u24(1) / 2.0 == 0.5
+}
+
 fn test_compact_integer_indices() {
 	index := u24(1)
 	mut dynamic := [11, 22, 33]

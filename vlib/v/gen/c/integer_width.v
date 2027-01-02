@@ -336,7 +336,43 @@ fn (mut g FlatGen) gen_width_infix(id flat.NodeId, node flat.Node, left flat.Nod
 	if op != .power && op !in int128_arith_ops && op !in int128_comparison_ops && op !in int128_shift_ops {
 		return false
 	}
-	if !types.unalias_type(lt).is_integer() || !types.unalias_type(rt).is_integer() { return false }
+	lt_clean := types.unalias_type(lt)
+	rt_clean := types.unalias_type(rt)
+	if lt_clean.is_float() || rt_clean.is_float() {
+		if op !in int128_comparison_ops && op !in [.plus, .minus, .mul, .div] {
+			return false
+		}
+		int_type := if lt_clean.is_float() { rt } else { lt }
+		bits, _ := types.integer_precision(int_type) or { return false }
+		if bits > 64 { return false }
+		float_type := if op in int128_comparison_ops {
+			if lt_clean.is_float() { *lt_clean } else { *rt_clean }
+		} else {
+			result_type := types.unalias_type(g.usable_expr_type(id))
+			if !result_type.is_float() { return false }
+			*result_type
+		}
+		float_ct := g.value_c_type(float_type)
+		g.write('(')
+		if lt_clean.is_float() {
+			g.write('(')
+			g.gen_expr_with_expected_type(left, float_type)
+			g.write(')')
+		} else {
+			g.write('((${float_ct})(${width_unpack(g.expr_to_string(left), lt)}))')
+		}
+		g.write(' ${g.op_str(op)} ')
+		if rt_clean.is_float() {
+			g.write('(')
+			g.gen_expr_with_expected_type(right, float_type)
+			g.write(')')
+		} else {
+			g.write('((${float_ct})(${width_unpack(g.expr_to_string(right), rt)}))')
+		}
+		g.write(')')
+		return true
+	}
+	if !lt_clean.is_integer() || !rt_clean.is_integer() { return false }
 	mut typ := *g.usable_expr_type(id)
 	if op == .power {
 		if !types.unalias_type(typ).is_integer() { return false }
