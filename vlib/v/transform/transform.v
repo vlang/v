@@ -13629,6 +13629,44 @@ fn mut_param_has_builtin_pointer_value(param Node) bool {
 	return param.is_mut_builtin_pointer_param()
 }
 
+// bind_mut_scalar_param records a `mut` parameter that holds a string, a number, a bool, a rune
+// or an enum (`mut a Name` for `type Name = string`, `mut a T` specialized to `int`), and
+// reports whether `param` is one. The caller passes the address of the value, but the
+// parameter has its language type here, like any other local: transform_ident_expr adds the
+// dereference to every read, and lvalue and address lowering use the name as the address.
+fn (mut t Transformer) bind_mut_scalar_param(param Node) bool {
+	if !param.is_mut || param.op == .amp || mut_param_has_builtin_pointer_value(param) {
+		return false
+	}
+	declared := if is_pointer_type(param.typ) { raw_base(param.typ) } else { param.typ }
+	if !t.is_scalar_value_type(declared) { return false }
+	t.set_var_type_with_raw(param.value_text(), t.normalize_type_alias(declared), declared)
+	return true
+}
+
+// is_scalar_value_type reports whether `typ_id` is a string, a number, a bool, a rune, an enum
+// or an alias of one.
+fn (t &Transformer) is_scalar_value_type(typ_id u32) bool {
+	value_type := t.comptime_normalize_type_alias_chain(typ_id)
+	return value_type in [flat.source_type_string, flat.source_type_bool, flat.source_type_i32,
+		flat.source_type_u32, flat.source_type_usize] || is_numeric_type_name(value_type)
+		|| (!is_pointer_type(value_type) && t.is_enum_stringify_type(value_type))
+}
+
+// is_mut_scalar_param reports whether `name` is bound by bind_mut_scalar_param. Every other
+// pointer-backed value has a pointer type, or is a pointer itself.
+fn (t &Transformer) is_mut_scalar_param(name string) bool {
+	return t.pointer_value_rvalues[name] && t.is_scalar_value_type(t.var_type(name))
+}
+
+// is_mut_scalar_param_read reports whether `node` is the `*name` that transform_ident_expr
+// makes for a read of such a parameter.
+fn (t &Transformer) is_mut_scalar_param_read(node &Node) bool {
+	if node.kind != .prefix || node.op != .mul || node.children_count != 1 { return false }
+	operand := t.first_child_node(node)
+	return operand.kind == .ident && t.is_mut_scalar_param(operand.value)
+}
+
 // heap_fixed_array_view_params moves an escaping by-value parameter's local copy at
 // function entry: one exposed as a fixed array view, or, like V1, one whose address
 // escapes (`return Node{parent: &param}`). Reference, mut and shared parameters keep sharing
@@ -13913,8 +13951,9 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 		}
 		if child.is_mut || child.op == .amp || child_type_shape.has(.mutable_type) {
 			t.mut_param_values[child.value_text()] = true
+			scalar_value := t.bind_mut_scalar_param(child)
 			source_mut_params << child.value_text()
-			if child.op == .amp || mut_param_has_builtin_pointer_value(child) {
+			if child.op == .amp || scalar_value || mut_param_has_builtin_pointer_value(child) {
 				source_pointer_value_params << child.value_text()
 			}
 		}
@@ -14718,6 +14757,7 @@ fn (t &Transformer) promoted_sizeof_value_type(node Node) ?u32 {
 		if value.kind != .ident { return none }
 		name = value.value_text()
 	}
+	if t.is_mut_scalar_param(name) { return t.raw_var_type(name) }
 	if name !in t.heaped_amp_locals { return none }
 	// A local moved to the heap is stored as its address: `sizeof` measures the value.
 	storage_type := t.var_type(name)
@@ -15144,7 +15184,8 @@ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
 			if is_pointer_type(typ) {
 				typ = raw_base(typ)
 			}
-			dump_mut_param = true
+			// A scalar parameter is already read through its pointer.
+			dump_mut_param = !t.is_mut_scalar_param(child_node.value_text())
 		} else if t.pointer_value_rvalues[child_node.value_text()] && is_pointer_type(typ) {
 			// Heap-promoted value locals are stored as pointers, but ordinary reads
 			// (including dump) dereference them back to their source value type.
@@ -19504,6 +19545,10 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 	lhs_id := t.first_child(node)
 	lhs := t.node_value(lhs_id)
 	if lhs.kind != .ident || lhs.value_text().len == 0 { return none }
+	if node.op in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign]
+		&& t.is_mut_scalar_param(lhs.value_text()) {
+		return [t.make_assign_op(t.transform_expr(lhs_id), t.transform_expr(t.child(node, 1)), node.op)]
+	}
 	mut lhs_type := t.var_type(lhs.value_text())
 	if lhs_type == 0 {
 		lhs_type = t.node_type(lhs_id)
@@ -20023,6 +20068,12 @@ fn (mut t Transformer) pointer_storage_expr_for_value_target(id NodeId, target_t
 	value := t.make_ident_typed(source.value_text(), storage_type)
 	if t.is_optional_type_name(t.normalize_type_alias(target_type_id)) {
 		// C generation would take the pointer for a payload and wrap it in another option.
+		return t.make_deref(value, target_type_id)
+	}
+	if t.normalize_type_alias(target_type_id) == flat.source_type_string
+		&& t.trim_pointer_type(t.raw_var_type(source.value_text())) != target_type_id {
+		// Where `Name` and its alias target `string` meet, C generation would take the
+		// pointer for a value to print as an address.
 		return t.make_deref(value, target_type_id)
 	}
 	return value
@@ -20889,8 +20940,8 @@ fn (mut t Transformer) try_lower_string_compound_assign(id NodeId, node Node) ?[
 	if lhs.kind != .ident { return none }
 	rhs_id := t.child(node, 1)
 	rhs := t.node_value(rhs_id)
-	is_string := t.resolve_expr_type(lhs_id) == flat.source_type_string || rhs.kind == .string_literal
-		|| rhs.kind == .string_interp || t.resolve_expr_type(rhs_id) == flat.source_type_string
+	is_string := t.type_is_string(t.resolve_expr_type(lhs_id)) || rhs.kind == .string_literal
+		|| rhs.kind == .string_interp || t.type_is_string(t.resolve_expr_type(rhs_id))
 	if !is_string { return none }
 	cleanup := !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree
 		&& !t.cur_fn_value_semantics && !node.skip_ownership_drops()
@@ -21687,11 +21738,15 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 		mut rhs := t.transform_decl_value(rhs_id, t.decl_rhs_type(rhs_id))
 		mut prelude := []NodeId{}
 		t.drain_pending(mut prelude)
-		// Promoted locals use pointers for storage, but a copied binding reads the value.
-		lowered_rhs_node := t.node_value(rhs)
-		rhs_authority := if rhs_node.kind == .ident && rhs_node.value_text() in t.heaped_amp_locals
-			&& lowered_rhs_node.kind == .prefix && lowered_rhs_node.op == .mul {
-			t.decl_rhs_type(rhs)
+		// Promoted locals and `for mut` bindings use pointers for storage, but a copied binding
+		// reads the value.
+		lowered_rhs_node := t.node_value(t.unwrap_parens(rhs))
+		source_node := t.node_value(t.unwrap_parens(rhs_id))
+		rhs_authority := if source_node.kind == .ident
+			&& t.pointer_value_rvalues[source_node.value_text()]
+			&& lowered_rhs_node.kind == .prefix && lowered_rhs_node.op == .mul
+			&& lowered_rhs_node.typ != 0 {
+			lowered_rhs_node.typ
 		} else {
 			t.decl_rhs_type(rhs_id)
 		}
@@ -26609,6 +26664,15 @@ fn (mut t Transformer) transform_element_index_base_expr(id NodeId) NodeId {
 
 fn (mut t Transformer) transform_index_base_expr(id NodeId) NodeId {
 	node := t.a.node(id)
+	if node.kind == .ident && t.is_mut_scalar_param(node.value_text()) {
+		// `a[i]` of a string parameter indexes the string, not the address it is passed by,
+		// also when the element is a selector base (`a[i].str()`).
+		old_in_selector_base := t.in_selector_base
+		t.in_selector_base = false
+		transformed := t.transform_expr(id)
+		t.in_selector_base = old_in_selector_base
+		return transformed
+	}
 	if node.kind == .prefix && node.op == .mul && node.children_count == 1 {
 		inner_id := t.first_child(node)
 		inner := t.a.node(inner_id)
@@ -27624,8 +27688,10 @@ fn (mut t Transformer) transform_selector_expr(id NodeId, node Node) NodeId {
 		if alias_receiver_id != 0 {
 			base_type_id := t.node_type(new_base)
 			base_type_shape_4 := source_type_shape(base_type_id)
+			receiver := t.node_value(new_base)
 			if t.trim_pointer_type(base_type_id) != alias_receiver_id {
-				target := if base_type_shape_4.has(.pointer) {
+				target := if base_type_shape_4.has(.pointer)
+					|| (receiver.kind == .ident && t.is_mut_scalar_param(receiver.value)) {
 					pointer_to(alias_receiver_id)
 				} else {
 					alias_receiver_id
@@ -30265,6 +30331,16 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
 				&& is_pointer_type(typ) {
 				deref := t.make_prefix(.mul, id)
 				t.annotate(deref, raw_base(typ))
+				return deref
+			}
+			if t.is_mut_scalar_param(node.value_text()) {
+				if t.in_selector_base {
+					// `a.len` and `a.method` go through the address, as with a `mut` struct.
+					t.annotate(id, pointer_to(typ))
+					return id
+				}
+				deref := t.make_prefix(.mul, id)
+				t.annotate(deref, typ)
 				return deref
 			}
 			return id
@@ -33123,8 +33199,10 @@ fn (mut t Transformer) make_match_range(lhs NodeId, range_id NodeId) NodeId {
 	high_id := t.a.children[range.children_start + 1]
 	low := t.match_cond_value(lhs, low_id)
 	high := t.match_cond_value(lhs, high_id)
-	ge_cmp := t.make_infix(.ge, lhs, low)
-	le_cmp := t.make_infix(.le, lhs, high)
+	// A subject stored behind a pointer, such as a `mut` parameter, is compared by its value.
+	value := if t.a.nodes[int(lhs)].kind == .ident { t.transform_expr(lhs) } else { lhs }
+	ge_cmp := t.make_infix(.ge, value, low)
+	le_cmp := t.make_infix(.le, value, high)
 	return t.make_infix(.logical_and, ge_cmp, le_cmp)
 }
 

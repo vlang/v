@@ -23,9 +23,19 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 	if node.op in [.eq, .ne] && (t.expr_is_char_const(lhs_id) || t.expr_is_char_const(rhs_id)) {
 		return none
 	}
-	lhs_raw_type := t.node_type(lhs_id)
+	lhs_is_string_binding := t.is_string_pointer_binding(lhs_id)
+	lhs_raw_type := if lhs_is_string_binding {
+		flat.source_type_string
+	} else {
+		t.node_type(lhs_id)
+	}
 
-	rhs_raw_type := t.node_type(rhs_id)
+	rhs_is_string_binding := t.is_string_pointer_binding(rhs_id)
+	rhs_raw_type := if rhs_is_string_binding {
+		flat.source_type_string
+	} else {
+		t.node_type(rhs_id)
+	}
 
 	lhs_clean_type := t.normalize_type_alias(lhs_raw_type)
 
@@ -42,7 +52,7 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 	}
 
 	is_string := t.is_string_type(lhs_id) || t.is_string_type(rhs_id) || lhs_is_string_ptr
-		|| rhs_is_string_ptr
+		|| rhs_is_string_ptr || lhs_is_string_binding || rhs_is_string_binding
 
 	if !is_string { return none }
 	if result := t.lower_immediate_string_slice_comparison(_id, node) { return result }
@@ -128,6 +138,16 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 		return t.make_ident(tmp_name)
 	}
 	return result
+}
+
+// is_string_pointer_binding reports whether `id` names a string that is stored behind a
+// pointer, such as a `for mut` binding. It reads as a string, since transform_expr already
+// adds the dereference.
+fn (t &Transformer) is_string_pointer_binding(id NodeId) bool {
+	node := t.checked_node(t.unwrap_parens(id)) or { return false }
+	if node.kind != .ident || !t.pointer_value_rvalues[node.value] { return false }
+	typ := t.var_type(node.value)
+	return is_pointer_type(typ) && t.normalize_type_alias(raw_base(typ)) == flat.source_type_string
 }
 
 fn (t &Transformer) expr_is_char_const(id NodeId) bool {
@@ -825,7 +845,9 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 		}
 	}
 	mut lhs_type := t.node_type(lhs_id)
-	checker_lhs_type := t.checker_node_type(lhs_id)
+	lhs_node := t.node_value(lhs_id)
+	lhs_is_mut_scalar := lhs_node.kind == .ident && t.is_mut_scalar_param(lhs_node.value)
+	checker_lhs_type := if lhs_is_mut_scalar { lhs_type } else { t.checker_node_type(lhs_id) }
 	mut has_smartcast := false
 	if t.smartcast_stack.len > 0 {
 		lhs_key := t.expr_key(lhs_id)
@@ -840,8 +862,8 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 		|| (t.generic_arg_is_unresolved(lhs_type) && !t.generic_arg_is_unresolved(checker_lhs_type)) {
 		lhs_type = checker_lhs_type
 	}
-	lhs_node := t.node_value(lhs_id)
 	lhs_is_mut_value_param := lhs_node.kind == .ident && t.mut_param_values[lhs_node.value]
+		&& !lhs_is_mut_scalar
 	lhs_is_explicit_pointer := (is_pointer_type(lhs_type) || is_pointer_type(checker_lhs_type))
 		&& !lhs_is_mut_value_param
 	lhs_is_pointer := lhs_is_explicit_pointer || lhs_is_mut_value_param
@@ -897,10 +919,10 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 		} else {
 			t.transform_expr(lhs_id)
 		}
-		loaded_heap_value := lhs_node.kind == .ident && lhs_node.value in t.heaped_amp_locals
-			&& !t.infix_operand_is_pointer(lhs)
-		if lhs_is_pointer && !loaded_heap_value {
-			// Ordinary reads already load heap storage. A source-level pointer
+		loaded_storage_value := lhs_node.kind == .ident && (lhs_node.value in t.heaped_amp_locals
+			|| t.infix_pointer_has_value_semantics(lhs_id)) && !t.infix_operand_is_pointer(lhs)
+		if lhs_is_pointer && !loaded_storage_value {
+			// Ordinary reads already load heap storage and value bindings. A source-level pointer
 			// still needs its own pointee load before the value operator call.
 			lhs = t.make_prefix(.mul, lhs)
 			t.annotate(lhs, lhs_type)
@@ -1286,6 +1308,7 @@ fn (t &Transformer) infix_operand_pointer_type(id NodeId) ?u32 {
 	if id < 0 { return none }
 	node := t.node_value(id)
 	if node.kind == .nil_literal { return source_type_id('&void') }
+	if node.kind == .ident && t.is_mut_scalar_param(node.value) { return none }
 	if node.kind == .ident && (t.smartcast_stack.len == 0 || !t.has_smartcast(t.expr_key(id))) {
 		normalized_var := t.comptime_normalize_type_alias_chain(t.var_type(node.value))
 		if is_pointer_type(normalized_var) {
@@ -1393,7 +1416,16 @@ fn (t &Transformer) raw_alias_type_for_expr(id NodeId) u32 {
 
 	if t.is_type_alias_name(clean_id) { return raw_type_id }
 	if node.kind == .infix && node.children_count > 0 {
-		if lhs_type := t.raw_var_type_for_expr(t.first_child(node)) {
+		lhs_id := t.first_child(node)
+		if raw_lhs_type := t.raw_var_type_for_expr(lhs_id) {
+			lhs_node := t.node_value(lhs_id)
+			lhs_type := if lhs_node.kind == .ident && t.pointer_value_rvalues[lhs_node.value]
+				&& is_pointer_type(raw_lhs_type) {
+				// The operand is the value read through the binding's storage pointer.
+				raw_base(raw_lhs_type)
+			} else {
+				raw_lhs_type
+			}
 			clean_lhs_type := t.trim_pointer_type(lhs_type)
 
 			if t.is_type_alias_name(clean_lhs_type)
@@ -1449,6 +1481,12 @@ fn (t &Transformer) is_type_alias_name_uncached(name_id u32) bool {
 fn (t &Transformer) alias_eq_operator_handles_infix(lhs_id NodeId, rhs_id NodeId, op Op) bool {
 	if _ := t.operator_alias_type_for_operand(lhs_id, op) {
 		for operand_id in [lhs_id, rhs_id]! {
+			if operand_id >= 0 {
+				operand_node := t.node_value(t.unwrap_parens(operand_id))
+				if operand_node.kind == .ident && t.is_mut_scalar_param(operand_node.value) {
+					continue
+				}
+			}
 			if operand_id < 0 || t.infix_operand_is_pointer(operand_id)
 				|| is_pointer_type(t.normalize_type_alias_chain(t.node_type(operand_id)))
 				|| is_pointer_type(t.normalize_type_alias_chain(t.checker_node_type(operand_id))) {
@@ -4240,7 +4278,8 @@ fn (t &Transformer) is_stable_expr_for_reuse(id NodeId) bool {
 		}
 		.prefix {
 			// A read-only struct comparison reads `*p` in place, like a selector through `p`.
-			t.reuse_deref_operands && node.op == .mul && node.children_count == 1
+			// The read of a scalar `mut` parameter is as stable as that of any other local.
+			(t.reuse_deref_operands || t.is_mut_scalar_param_read(node)) && node.op == .mul && node.children_count == 1
 				&& t.is_stable_expr_for_reuse(t.a.children[node.children_start])
 		}
 		else {
