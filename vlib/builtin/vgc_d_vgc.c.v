@@ -1553,6 +1553,10 @@ fn vgc_malloc_noscan_in(cache_idx int, n uint, zero_fill bool) voidptr {
 					vgc_heap.caches[cache_idx].tiny_offset = off + n
 					vgc_heap.caches[cache_idx].tiny_allocs++
 				}
+				if zero_fill {
+					// The block may come from a caller that does not need zeroed memory.
+					unsafe { C.memset(ptr, 0, n) }
+				}
 				// A slot in the tiny block is no new object.
 				C.vgc_counter_add(&cache.alloc_bytes, u64(n))
 				return ptr
