@@ -9733,36 +9733,80 @@ fn ordinary_escape_param_may_borrow_local(typ types.Type, depth int) bool {
 	}
 }
 
+// Outcome bits of escape_subtree_scan_need.
+// `hard`: the subtree can seed or mark an effective escape: run the walk.
+// `soft`: the subtree holds a construct that the walk reacts to only through
+// call provenance (mark_call_provenance_argument_escapes); every other mark it
+// could cause lands on caller-owned storage, which no declaration of this frame
+// is moved for.
+// `reach`: the frame holds a narrow-scalar Result unwrap, which turns call
+// provenance on (see scalar_result_reach).
+const escape_need_soft = 1
+const escape_need_reach = 2
+const escape_need_hard = 4
+
+@[inline]
+fn escape_need_requires_scan(need int) bool {
+	return need & escape_need_hard != 0
+		|| need & (escape_need_soft | escape_need_reach) == (escape_need_soft | escape_need_reach)
+}
+
+// escape_scan_may_be_needed reports whether the full escape walk can record an
+// effective mark for this body. A body with only `soft` constructs is skipped
+// when call provenance stays off for the whole frame.
 fn (mut t Transformer) escape_scan_may_be_needed(body_ids []NodeId) bool {
+	mut need := 0
 	for id in body_ids {
-		if t.escape_subtree_may_need_scan(id) { return true }
+		need |= t.escape_subtree_scan_need(id)
+		if escape_need_requires_scan(need) { return true }
 	}
 	return false
 }
 
-// escape_arg_is_frame_independent reports whether an argument or receiver is
-// rooted at a `mut`/`&` parameter (or has no local root at all). Its address
-// then points into caller-owned storage: the escape walk may record that root,
+// EscapeArgStorage says whose storage an argument or receiver is rooted at.
+enum EscapeArgStorage {
+	frame      // a local or a by-value parameter of this frame
+	caller_ref // a non-mut parameter of pointer type
+	caller_mut // a `mut`/`&` parameter, or no local root at all
+}
+
+// escape_name_is_caller_storage reports whether `name` is a `mut`/`&` parameter or
+// a parameter of pointer type. Its referent is owned by the caller: the escape walk
+// may record the name as an address source, but heap_fixed_array_view_params skips
+// such parameters and no declaration of this frame can carry their name.
+@[inline]
+fn (t &Transformer) escape_name_is_caller_storage(name string) bool {
+	return t.mut_param_values[name] || t.var_is_ref_param(name)
+}
+
+// escape_arg_storage classifies the root of an argument or receiver. The address
+// of caller storage points outside this frame: the escape walk records that root,
 // but no declaration in this frame is moved to the heap because of it.
 @[direct_array_access]
-fn (t &Transformer) escape_arg_is_frame_independent(id NodeId) bool {
+fn (t &Transformer) escape_arg_storage(id NodeId) EscapeArgStorage {
 	mut cur := id
 	for t.valid_node_id(cur) {
 		node := t.node_value(cur)
 		match node.kind {
 			.ident {
-				return node.value_text().len == 0 || t.mut_param_values[node.value_text()]
+				name := node.value_text()
+				if name.len == 0 || t.mut_param_values[name] { return .caller_mut }
+				return if t.var_is_ref_param(name) {
+					EscapeArgStorage.caller_ref
+				} else {
+					EscapeArgStorage.frame
+				}
 			}
 			.paren, .cast_expr, .selector, .index, .prefix, .or_expr, .expr_stmt {
-				if node.children_count == 0 { return true }
+				if node.children_count == 0 { return .caller_mut }
 				cur = t.first_child(node)
 			}
 			else {
-				return true
+				return .caller_mut
 			}
 		}
 	}
-	return true
+	return .caller_mut
 }
 
 // escape_arg_value_contains_fixed_array mirrors the value-type test of
@@ -9853,77 +9897,225 @@ fn (mut t Transformer) cached_escape_value_contains_fixed_array(value_type &type
 	return value_type is types.ArrayFixed
 }
 
-// escape_call_args_contain_fixed_array checks the receiver and every argument
-// of a call. With `skip_caller_storage`, arguments rooted at a `mut`/`&`
-// parameter are ignored (see escape_arg_is_frame_independent).
-fn (mut t Transformer) escape_call_args_contain_fixed_array(node Node, skip_caller_storage bool) bool {
-	if node.children_count == 0 { return false }
+// escape_fixed_array_arg_need classifies one receiver or argument handed to a
+// reference parameter: only inline fixed-array storage can be retained as a view
+// (see mark_fixed_array_reference_argument_escape), and the mark lands on the
+// argument's root.
+fn (mut t Transformer) escape_fixed_array_arg_need(arg_id NodeId) int {
+	storage := t.escape_arg_storage(arg_id)
+	if storage == .caller_mut || !t.escape_arg_value_contains_fixed_array(arg_id) { return 0 }
+	return if storage == .frame { escape_need_hard } else { escape_need_soft }
+}
+
+// escape_call_fixed_array_arg_need checks the receiver and every argument of a call.
+fn (mut t Transformer) escape_call_fixed_array_arg_need(node Node) int {
+	if node.children_count == 0 { return 0 }
+	mut need := 0
 	callee := t.first_child_node(node)
 	if is_selector(callee) {
-		receiver_id := t.first_child(callee)
-		if !(skip_caller_storage && t.escape_arg_is_frame_independent(receiver_id))
-			&& t.escape_arg_value_contains_fixed_array(receiver_id) {
-			return true
-		}
+		need |= t.escape_fixed_array_arg_need(t.first_child(callee))
+		if need & escape_need_hard != 0 { return need }
 	}
 	for i in 1 .. node.children_count {
-		arg_id := t.child(node, i)
-		if !(skip_caller_storage && t.escape_arg_is_frame_independent(arg_id))
-			&& t.escape_arg_value_contains_fixed_array(arg_id) {
+		need |= t.escape_fixed_array_arg_need(t.child(node, i))
+		if need & escape_need_hard != 0 { return need }
+	}
+	return need
+}
+
+// escape_call_has_implicit_reference_arg mirrors call_has_local_reference_value_arg,
+// the gate of mark_implicit_reference_argument_escapes: a `mut` argument or a struct
+// value passed by name can have its address taken implicitly. Arguments rooted at
+// caller storage are left out: the mark would land on that parameter.
+fn (t &Transformer) escape_call_has_implicit_reference_arg(call Node) bool {
+	for child_idx in 1 .. call.children_count {
+		mut arg_id := t.child(call, child_idx)
+		mut arg := t.node_value(arg_id)
+		if arg.is_mut {
+			if root := t.escape_address_root_name(arg_id) {
+				if !t.escape_name_is_caller_storage(root) { return true }
+			}
+		}
+		for arg.kind in [.paren, .expr_stmt] && arg.children_count == 1 {
+			arg_id = t.first_child(arg)
+			arg = t.a.nodes[arg_id]
+		}
+		if arg.kind == .ident && !t.escape_name_is_caller_storage(arg.value_text())
+			&& escape_type_is_struct_value(t.tc.resolve_type(arg_id)) {
 			return true
 		}
 	}
 	return false
 }
 
+// escape_address_of_scan_need classifies an explicit `&expr`.
+fn (t &Transformer) escape_address_of_scan_need(node Node) int {
+	operand_id := t.first_child(node)
+	root := t.escape_address_root_name(operand_id) or {
+		// `&Struct{}` or `&call()` addresses a temporary: it has no address source.
+		return escape_need_soft
+	}
+	// `&param.field` points into caller storage. `&param` itself can still be the
+	// initializer of an escaping pointer local (see try_heap_escaping_amp).
+	if t.a.nodes[int(operand_id)].kind != .ident && t.escape_name_is_caller_storage(root) {
+		return escape_need_soft
+	}
+	return escape_need_hard
+}
+
+// escape_unresolved_call_scan_need classifies a call that the checker did not
+// resolve to a declared function. Function values stay conservative. A method of
+// an enum, array, map or string is a compiler builtin (`flags.has(..)`,
+// `list.clone()`): it is classified from what the walk can derive for it.
+fn (mut t Transformer) escape_unresolved_call_scan_need(id NodeId, node Node) int {
+	callee := t.first_child_node(node)
+	if !is_selector(callee) { return escape_need_hard }
+	receiver_id := t.first_child(callee)
+	receiver_type := types.unalias_type(t.tc.resolve_type(receiver_id))
+	value_type := types.unalias_type(types.unwrap_all_pointers(receiver_type))
+	if value_type !is types.Enum && value_type !is types.Array && value_type !is types.ArrayFixed
+		&& value_type !is types.Map && value_type !is types.String {
+		return escape_need_hard
+	}
+	if t.escape_call_has_implicit_reference_arg(node)
+		|| t.escape_call_fixed_array_arg_need(node) & escape_need_hard != 0 {
+		return escape_need_hard
+	}
+	// A value receiver passed by reference is an address source of the result.
+	if receiver_type !is types.Pointer && receiver_type !is types.Interface
+		&& t.escape_arg_storage(receiver_id) == .frame
+		&& t.method_receiver_is_reference(id, receiver_id, callee.value_text()) {
+		return escape_need_hard
+	}
+	return escape_need_soft
+}
+
+// escape_call_scan_need classifies one call from its checked signature. The
+// second result reports a result that cannot carry an address into a value
+// position (no result, or scalars only).
 @[direct_array_access]
-fn (mut t Transformer) escape_subtree_may_need_scan(id NodeId) bool {
-	idx := int(id)
-	if idx < 0 || idx >= t.a.nodes.len { return false }
-	node := t.a.nodes[idx]
-	if is_function_node(node.kind) { return false }
-	if t.takes_storage_address(&node) { return true }
+fn (mut t Transformer) escape_call_scan_need(id NodeId, node Node) (int, bool) {
 	// Void pointers, mutable interface views, and references to inline fixed-array
 	// storage can outlive a local.
 	// Checked direct calls expose their exact signature here; unresolved function-value
 	// calls stay conservative and use the full escape walk.
-	if is_call(node) {
+	name := t.tc.resolved_call_name(id) or { return t.escape_unresolved_call_scan_need(id, node), false }
+	params := t.tc.fn_param_types[name] or {
+		return t.escape_unresolved_call_scan_need(id, node), false
+	}
+	mut may_return_receiver_address := true
+	mut inert_result := false
+	if result_type := t.tc.fn_ret_types[name] {
+		may_return_receiver_address = !escape_type_is_scalar_value(result_type)
+		inert_result = result_type is types.Void || escape_call_result_is_scalar(result_type)
+	}
+	mut need := 0
+	callee := t.first_child_node(node)
+	if may_return_receiver_address && is_selector(callee) && params.len > 0
+		&& types.unalias_type(params[0]) is types.Pointer {
 		// A method whose receiver is a pointer and whose result is not a scalar
-		// can return the receiver's address. Check both with one signature lookup.
-		if isnil(t.tc) { return true }
-		callee := t.first_child_node(node)
-		name := t.tc.resolved_call_name(id) or { return true }
-		params := t.tc.fn_param_types[name] or { return true }
-		if is_selector(callee) && params.len > 0
-			&& types.unalias_type(params[0]) is types.Pointer {
-			mut may_return_receiver_address := true
-			if result_type := t.tc.fn_ret_types[name] {
-				may_return_receiver_address = !escape_type_is_scalar_value(result_type)
+		// can return the receiver's address.
+		receiver_id := t.first_child(callee)
+		storage := t.escape_arg_storage(receiver_id)
+		if storage == .caller_ref {
+			need |= escape_need_soft
+		} else if storage == .frame {
+			// A receiver that already is a pointer or an interface is passed by
+			// value: it adds no address source (see escape_aggregate_address_sources).
+			receiver_type := types.unalias_type(t.tc.resolve_type(receiver_id))
+			if !inert_result && receiver_type !is types.Pointer && receiver_type !is types.Interface {
+				return escape_need_hard, inert_result
 			}
-			if may_return_receiver_address
-				&& !t.escape_arg_is_frame_independent(t.first_child(callee)) {
-				return true
-			}
+			need |= escape_need_soft
 		}
-		mut has_reference_param := false
-		for param_idx, param in params {
-			if escape_type_is_void_pointer(param) || escape_type_is_interface(param) { return true }
-			if escape_type_is_pointer(fixed_array_reference_param_payload(param)) {
-				has_reference_param = true
-				continue
-			}
-			if param_idx == params.len - 1 && param is types.Array
-				&& t.call_is_variadic_for_node(name, node)
-				&& escape_type_is_pointer(fixed_array_reference_param_payload(param.elem_type)) {
-				has_reference_param = true
-			}
-		}
-		if has_reference_param && t.escape_call_args_contain_fixed_array(node, true) { return true }
 	}
+	mut has_reference_param := false
+	mut has_opaque_param := false
+	for param_idx, param in params {
+		if escape_type_is_void_pointer(param) || escape_type_is_interface(param) {
+			has_opaque_param = true
+			continue
+		}
+		if escape_type_is_pointer(fixed_array_reference_param_payload(param)) {
+			has_reference_param = true
+			continue
+		}
+		if param_idx == params.len - 1 && param is types.Array
+			&& t.call_is_variadic_for_node(name, node)
+			&& escape_type_is_pointer(fixed_array_reference_param_payload(param.elem_type)) {
+			has_reference_param = true
+		}
+	}
+	if has_opaque_param {
+		if t.escape_call_has_implicit_reference_arg(node) { return escape_need_hard, inert_result }
+		need |= escape_need_soft
+	}
+	if has_reference_param {
+		need |= t.escape_call_fixed_array_arg_need(node)
+	}
+	return need, inert_result
+}
+
+// escape_subtree_scan_need is the self-host prescreen of the escape walk: it
+// classifies the constructs under `id` that the walk can react to (see the
+// escape_need_* bits) and stops at the first one that requires the walk.
+@[direct_array_access]
+fn (mut t Transformer) escape_subtree_scan_need(id NodeId) int {
+	idx := int(id)
+	if idx < 0 || idx >= t.a.nodes.len { return 0 }
+	// A childless node takes no address and calls nothing.
+	if t.a.nodes[idx].children_count == 0 { return 0 }
+	node := t.a.nodes[idx]
+	mut need := 0
+	mut inert_call_result := false
+	match node.kind {
+		.fn_literal, .lambda_expr, .fn_decl {
+			return 0
+		}
+		.spawn_expr {
+			// A spawned call can keep its arguments beyond this frame.
+			return escape_need_hard
+		}
+		.prefix {
+			if node.op == .amp {
+				need = t.escape_address_of_scan_need(node)
+			}
+		}
+		.cast_expr, .or_expr {
+			if node.kind == .cast_expr && t.takes_storage_address(&node) { return escape_need_hard }
+			if !isnil(t.tc) && t.scalar_result_unwrap_reach(id, &node) != .none {
+				need = escape_need_reach
+			}
+		}
+		.call {
+			if isnil(t.tc) { return escape_need_hard }
+			need, inert_call_result = t.escape_call_scan_need(id, node)
+		}
+		else {}
+	}
+	if need & escape_need_hard != 0 { return need }
 	for i in 0 .. node.children_count {
-		if t.escape_subtree_may_need_scan(t.child(node, i)) { return true }
+		mut child_id := t.child(node, i)
+		if inert_call_result && i > 0 && t.valid_node_id(child_id) {
+			arg := t.a.nodes[int(child_id)]
+			// `f(&local)` with a result that cannot carry the address: the callee
+			// borrows it for the call, unless it is a view of inline fixed-array
+			// storage or call provenance is on.
+			if arg.kind == .prefix && arg.op == .amp && !arg.is_mut && arg.children_count > 0
+				&& !t.escape_arg_value_contains_fixed_array(child_id) {
+				need |= escape_need_soft
+				child_id = t.first_child(arg)
+			}
+		}
+		need |= t.escape_subtree_scan_need(child_id)
+		if escape_need_requires_scan(need) { return escape_need_hard }
 	}
-	return false
+	if node.kind == .comptime_for && need & escape_need_soft != 0 {
+		// The walk scans a reflected loop through its expansion, whose calls resolve
+		// per method: keep the conservative answer there.
+		return escape_need_hard
+	}
+	return need
 }
 
 @[direct_array_access]

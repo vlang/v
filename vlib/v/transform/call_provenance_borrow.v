@@ -19,29 +19,7 @@ enum ScalarResultReach {
 fn (t &Transformer) scalar_result_reach(id NodeId) ScalarResultReach {
 	node := t.a.node(id)
 	if is_function_node(node.kind) { return .none }
-	mut reach := ScalarResultReach.none
-	if node.kind in [.or_expr, .cast_expr] && node.children_count > 0 {
-		source := t.unwrap_parens(t.first_child(node))
-		if t.a.node(source).kind == .call {
-			result := types.unalias_type(t.tc.resolve_type(source))
-			consumable := if result is types.Unknown {
-				true
-			} else if result is types.ResultType {
-				success := t.tc.resolve_type(id)
-				success is types.Unknown || (escape_call_result_is_scalar(success)
-					&& !escape_scalar_result_can_encode_address(success))
-			} else {
-				false
-			}
-			if consumable {
-				reach = if t.scalar_result_call_has_provenance(source) {
-					ScalarResultReach.provenance
-				} else {
-					ScalarResultReach.narrow
-				}
-			}
-		}
-	}
+	mut reach := t.scalar_result_unwrap_reach(id, node)
 	if reach == .provenance { return .provenance }
 	for i in 0 .. node.children_count {
 		child_reach := t.scalar_result_reach(t.child(node, i))
@@ -49,6 +27,30 @@ fn (t &Transformer) scalar_result_reach(id NodeId) ScalarResultReach {
 		if child_reach == .narrow { reach = .narrow }
 	}
 	return reach
+}
+
+// scalar_result_unwrap_reach classifies the node `id` alone: a narrow-scalar
+// unwrap of a Result call, or `none`.
+fn (t &Transformer) scalar_result_unwrap_reach(id NodeId, node &Node) ScalarResultReach {
+	if node.kind !in [.or_expr, .cast_expr] || node.children_count == 0 { return .none }
+	source := t.unwrap_parens(t.first_child(node))
+	if t.a.node(source).kind != .call { return .none }
+	result := types.unalias_type(t.tc.resolve_type(source))
+	consumable := if result is types.Unknown {
+		true
+	} else if result is types.ResultType {
+		success := t.tc.resolve_type(id)
+		success is types.Unknown || (escape_call_result_is_scalar(success)
+			&& !escape_scalar_result_can_encode_address(success))
+	} else {
+		false
+	}
+	if !consumable { return .none }
+	return if t.scalar_result_call_has_provenance(source) {
+		ScalarResultReach.provenance
+	} else {
+		ScalarResultReach.narrow
+	}
 }
 
 // A resolved zero-argument function has no inputs whose provenance this unwrap
