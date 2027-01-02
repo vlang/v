@@ -776,8 +776,10 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	shares_argument := shared_result
 		&& g.check_array_result_sharing(node, matched.map(g.unwrap_value(it.id)), state)!
 	g.current_calls_unseen = true
+	// What is known about the memory behind the arguments holds after such a call.
+	only_reads := g.reads_arguments(name, signature)
 	defer {
-		g.memory_write()
+		if !only_reads { g.memory_write() }
 	}
 	mut changed := []string{}
 	// Writes through an element address or a shared array buffer keep the
@@ -890,6 +892,7 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 			if operand.kind != .ident {
 				g.expression(operand_id, mut state)!
 			}
+			if only_reads { continue }
 			// The body is not seen, and any callee can pass the pointer on to C
 			// code that writes through it, whatever V's mutability says. The
 			// pointer can also be kept and used by a later call.
@@ -916,6 +919,7 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 					if target !in state.bindings {
 						return g.failure(argument, 'reference target is out of scope')
 					}
+					if only_reads { continue }
 					g.check_local_effect(node)!
 					pointer_type := g.aliases[parameter.typ] or { parameter.typ }
 					// The type of a function value does not tell `mut r &T` from `mut r T`.
@@ -964,7 +968,7 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 					if g.carries_pointers(binding.value) { receives_opaque = true }
 					continue
 				}
-				if binding.value.typ == .text && !trusts_strings(name, signature) {
+				if binding.value.typ == .text && !only_reads && !trusts_strings(name, signature) {
 					// Unseen code can write a string's bytes through `unsafe` or C;
 					// `builtin` is trusted not to. The length stays.
 					g.check_local_effect(node)!
@@ -973,7 +977,7 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 					keep_length[argument.value] = true
 					continue
 				}
-				if binding.value.typ == .array && binding.value.fixed_length < 0 {
+				if binding.value.typ == .array && binding.value.fixed_length < 0 && !only_reads {
 					// The callee shares the buffer and V lets it write elements
 					// through a `mut` field it stores the array in.
 					g.check_local_effect(node)!
@@ -1112,6 +1116,7 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	for output in g.abstract_outputs {
 		if output.typ == .array && output.term != '' { g.escaped_terms[output.term] = true }
 	}
+	if only_reads { return result }
 	// Only the call's own effects trust `builtin`; its arguments were done.
 	saved_builtin := g.unseen_builtin
 	g.unseen_builtin = trusts_strings(name, signature)

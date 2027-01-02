@@ -1612,6 +1612,15 @@ field and write through it, and any callee can hand a pointer to C code.
   A string that a function receives beside a `mut` parameter can be such a view too, so its
   bytes, but not its length, are unknown after a direct write.
 
+These effects do not apply to a function that plainly only reads, such as
+`fn (s &Scanner) peek() u8 { return s.text[s.pos] }`: what the caller knows about its arguments
+still holds after the call. Such a function returns a number, a boolean or an enum value. Its body
+can read fields and elements and assign its own local variables. Every function or operator
+overload that it can reach has to only read too, and a call of a name that a field, a constant or
+an interface method also has does not count, since any function can be behind it. Pointer
+writes, appends, closures, string interpolation, struct literals, `for x in y` loops, `defer`,
+`spawn` and C calls rule a function out.
+
 A local escapes when a call receives its address or buffer, or when a cast or an opaque
 field takes it, and so does `s` after `s.str` or `a` after `a.data`. Code that is not seen can
 keep the pointer, so every escaped local gets a fresh value after every later abstract call,
@@ -2008,12 +2017,15 @@ An iteration can also change the variable or the bound of a range, through a poi
 `unsafe` block. The goal `the loop variable keeps its value` fails for the first; the verifier
 skips a function with the second.
 
-After `if line.starts_with(prefix)` or `ends_with`, the verifier knows that `line.len >=
+After `if line.starts_with(prefix)`, `ends_with` or `contains`, the verifier knows that `line.len >=
 prefix.len`, so `line[prefix.len..]` is in range. The argument must be a literal, a constant of
-the module with a literal value, or a local string. The results of `trim_space`, `all_before`,
-`all_after` and similar methods are not longer than the string, and `s.split(',')` has at least
-one element. These facts about `builtin` are trusted, like its signatures;
-`vlib/v/verify/text_calls_test.v` compares them with the functions.
+the module with a literal value, a local string, or one of these joined with a literal, as in
+`name + '.'`. If `index`, `last_index` or `index_after` find such an argument, all of it is inside
+of the string, so `line[at + 2..]` is in range after `at := line.index('*/') or { return '' }`.
+`index_u8`, `last_index_u8` and `index_any` give -1 or an index of the string. The results of
+`trim_space`, `all_before`, `all_after` and similar methods are not longer than the string, and
+`s.split(',')` has at least one element. These facts about `builtin` are trusted, like its
+signatures; `vlib/v/verify/text_calls_test.v` compares them with the functions.
 
 The length of an array constant, such as `os.args.len`, is the same in all of a function, also
 after calls whose effects are unknown.

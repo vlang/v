@@ -153,10 +153,13 @@ pub struct P {
 pub:
 	a int
 }
+fn C.touch(voidptr)
 pub fn ext(x int, o Opt) int {
+	C.touch(o.items.data)
 	return o.items.len
 }
 pub fn var(x int, rest ...[]int) int {
+	C.touch(rest.data)
 	return rest.len
 }
 pub fn gen[T](x T) T {

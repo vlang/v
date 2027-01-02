@@ -397,6 +397,12 @@ mut:
 	abstract_targets map[string]bool
 	// Operators that some type of the program overloads.
 	overloads map[string]bool
+	// Functions known to only read, or not to, see `readers.v`.
+	readers map[string]bool
+	// All functions and methods by the last part of their name.
+	signature_names map[string][]string
+	// Names of fields, constants, globals and interface methods.
+	held_names map[string]bool
 	// Method calls whose receiver type is known only during translation.
 	abstract_methods map[int]string
 	in_induction     bool

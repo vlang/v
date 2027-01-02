@@ -20,6 +20,12 @@ pub fn (s string) starts_with(p string) bool { return false }
 pub fn (s string) ends_with(p string) bool { return false }
 pub fn (s string) trim_space() string { return s }
 pub fn (s string) to_lower() string { return s }
+pub fn (s string) contains(p string) bool { return false }
+pub fn (s string) index(p string) ?int { return none }
+pub fn (s string) last_index(p string) ?int { return none }
+pub fn (s string) index_after(p string, start int) ?int { return none }
+pub fn (s string) index_after_(p string, start int) int { return -1 }
+pub fn (s string) index_u8(c u8) int { return -1 }
 pub fn (s string) split(d string) []string { return []string{} }
 '
 }
@@ -50,6 +56,22 @@ fn test_the_length_facts_hold_for_builtin() {
 			}
 			if s.ends_with(p) {
 				assert s.len >= p.len
+			}
+			if s.contains(p) {
+				assert s.len >= p.len
+			}
+			mut found := [s.index_(p), s.index(p) or { -1 }, s.last_index(p) or { -1 }]
+			for start in -2 .. s.len + 3 {
+				found << s.index_after(p, start) or { -1 }
+				found << s.index_after_(p, start)
+			}
+			for index in found {
+				assert index == -1 || (index >= 0 && index <= s.len - p.len), '${s} / ${p}'
+			}
+			assert s.index_any(p) >= -1 && s.index_any(p) < s.len
+			for c in p.bytes() {
+				assert s.index_u8(c) >= -1 && s.index_u8(c) < s.len
+				assert s.last_index_u8(c) >= -1 && s.last_index_u8(c) < s.len
 			}
 			if p != '' {
 				assert s.split(p).len > 0, '${s} / ${p}'
@@ -135,5 +157,72 @@ fn replaced(first string, mark_ string) string {
 	for name in ['too_far', 'not_matched', 'longer', 'second', 'no_delimiter', 'any_delimiter',
 		'replaced'] {
 		assert left[name].len > 0, name
+	}
+}
+
+fn test_found_text_is_inside_of_the_string() ! {
+	left := text_unproved('fn after(line string) string {
+	end := line.index("*/") or { return "" }
+	return line[end + 2..]
+}
+fn guard(line string) string {
+	if end := line.last_index("//") { return line[end + 2..] }
+	return line
+}
+fn marker(file string, mark string) string {
+	at := file.index(mark) or { return "" }
+	return file[at + mark.len..]
+}
+fn before(line string) string { return line[..line.index("x") or { return "" }] }
+fn or_zero(line string) string { return line[line.index("x") or { 0 }..] }
+fn later(line string) string {
+	at := line.index_after("ab", 4) or { return "" }
+	return line[at + 2..]
+}
+fn or_minus_one(line string) string {
+	at := line.index_after_("ab", 4)
+	return if at >= 0 { line[at + 2..] } else { "" }
+}
+fn byte(line string) u8 {
+	at := line.index_u8(`x`)
+	return if at >= 0 { line[at] } else { 0 }
+}
+fn contained(line string) string { return if line.contains("ab") { line[2..] } else { "" } }
+fn tab(line string) string { return if line.starts_with("a\\tb") { line[3..] } else { "" } }
+fn raw(line string) string { return if line.starts_with(r"a\\tb") { line[4..] } else { "" } }
+fn dotted(name string, module_name string) string {
+	return if name.starts_with(module_name + ".") { name[module_name.len + 1..] } else { "" }
+}
+fn too_far(line string) string {
+	end := line.index("*/") or { return "" }
+	return line[end + 3..]
+}
+fn handler(line string) string {
+	line.index("longer text") or {
+		// Nothing follows from a search that fails.
+		assert line.len >= 11
+		return ""
+	}
+	return line
+}
+fn pseudo(line string) string { return if line.starts_with(@FILE) { line[5..] } else { "" } }
+fn minus_one(line string) u8 { return line[line.index_u8(`x`)] }
+fn not_contained(line string) string { return if line.contains("ab") { "" } else { line[2..] } }
+fn tab_too_far(line string) string { return if line.starts_with("a\\tb") { line[4..] } else { "" } }
+fn raw_too_far(line string) string { return if line.starts_with(r"a\\tb") { line[5..] } else { "" } }
+fn dotted_too_far(name string, module_name string) string {
+	return if name.starts_with(module_name + ".") { name[module_name.len + 2..] } else { "" }
+}
+')!
+	if left.len == 0 { return }
+	for name in ['after', 'guard', 'marker', 'before', 'or_zero', 'later', 'or_minus_one', 'byte',
+		'contained', 'tab', 'raw'] {
+		assert name in left && left[name] == [], name
+	}
+	// Only the length of the joined text is open.
+	assert left['dotted'].all(it.starts_with('sequence length')), left['dotted'].str()
+	for name in ['too_far', 'handler', 'minus_one', 'not_contained', 'tab_too_far', 'raw_too_far',
+		'dotted_too_far', 'pseudo'] {
+		assert left[name].any(!it.starts_with('sequence length')), name
 	}
 }
