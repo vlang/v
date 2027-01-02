@@ -328,24 +328,11 @@ fn fastc_is_empty_fixed_array_literal(tokens []FastcExpressionToken) bool {
 	return false
 }
 
-// has_fixed_array_alias reports whether any type alias names a fixed array, computed once.
-fn (g &Parser) has_fixed_array_alias() bool {
-	if g.fixed_array_alias_state == 0 {
-		mut found := false
-		mut bindings := &g.alias_base_types
-		for !found && bindings != unsafe { nil } {
-			for _, base in bindings.ids {
-				if flat.source_type_query(base).has(.c_fixed_array_prefix) {
-					found = true
-					break
-				}
-			}
-			bindings = bindings.base
-		}
-		mut w := unsafe { &Parser(g) }
-		w.fixed_array_alias_state = if found { u8(2) } else { u8(1) }
-	}
-	return g.fixed_array_alias_state == 2
+// global_fixed_array_is_raw reports whether the global `key` can be a fixed array in raw C
+// storage. A global pointer to a fixed array (`__global p &[4]int`) holds a plain pointer.
+fn (g &Parser) global_fixed_array_is_raw(key string) bool {
+	typ := g.global_types.type_id(key) or { return true }
+	return !flat.source_type_query(typ).has(.c_pointer_suffix)
 }
 
 fn (g &Parser) fixed_array_uses_raw_storage(tokens []FastcExpressionToken) bool {
@@ -353,7 +340,8 @@ fn (g &Parser) fixed_array_uses_raw_storage(tokens []FastcExpressionToken) bool 
 		if tokens[0].lit in g.locals {
 			return false
 		}
-		return g.unqualified_global_key(tokens[0].lit) != none
+		key := g.unqualified_global_key(tokens[0].lit) or { return false }
+		return g.global_fixed_array_is_raw(key)
 	}
 	if tokens.len >= 3 && tokens[tokens.len - 2].tok == .dot && tokens.last().tok == .name {
 		// A module-qualified fixed array (`util.name_char_table`) mirrors the bare-name case: a
@@ -361,7 +349,8 @@ fn (g &Parser) fixed_array_uses_raw_storage(tokens []FastcExpressionToken) bool 
 		// Only a genuine struct-field fixed array is always raw C storage.
 		if tokens.len == 3 && tokens[0].tok == .name && tokens[0].lit in g.imports
 			&& tokens[0].lit !in g.locals {
-			return fastc_global_key(g.imports[tokens[0].lit], tokens[2].lit) in g.globals
+			key := fastc_global_key(g.imports[tokens[0].lit], tokens[2].lit)
+			return key in g.globals && g.global_fixed_array_is_raw(key)
 		}
 		if owner_type := g.infer_expression_type(tokens[..tokens.len - 2]) {
 			if field := g.struct_field_metadata(owner_type, tokens.last().lit) {
@@ -1655,11 +1644,13 @@ fn fastc_collect_referenced_fixed_array_type(type_id u32, mut fixed_array_types 
 	}
 }
 
-// fastc_register_fixed_array_type includes the element wrappers of nested fixed arrays.
-fn fastc_register_fixed_array_type(array_type u32, mut fixed_array_types flat.TypeTextBindings) {
+// fastc_register_fixed_array_type includes the element wrappers of nested fixed arrays. A
+// pointer to a fixed array (`&[4]int`) registers the wrapper that it points to.
+fn fastc_register_fixed_array_type(typ u32, mut fixed_array_types flat.TypeTextBindings) {
+	array_type := fastc_trim_pointer_type(typ)
 	if _ := fastc_fixed_array_length_id(array_type) {
 		element_type := fastc_fixed_array_element_type(array_type) or { return }
-		fastc_register_fixed_array_type(fastc_trim_pointer_type(element_type), mut fixed_array_types)
+		fastc_register_fixed_array_type(element_type, mut fixed_array_types)
 		// Use the expression renderer's key so declarations and literals share one typedef.
 		key := fastc_array_initializer_c_type(array_type)
 		if !fixed_array_types.contains(key) {
@@ -1668,21 +1659,24 @@ fn fastc_register_fixed_array_type(array_type u32, mut fixed_array_types flat.Ty
 	}
 }
 
-fn fastc_generate_fixed_array_declarations(fixed_array_types flat.TypeTextBindings) string {
+// fastc_generate_fixed_array_declarations returns the forward typedefs of the wrappers and
+// their definitions. A struct that precedes the definitions can hold a pointer to a wrapper.
+fn fastc_generate_fixed_array_declarations(fixed_array_types flat.TypeTextBindings) (string, string) {
 	mut names := fixed_array_types.keys()
 	names.sort()
+	mut forward := strings.new_builder(256)
 	mut out := strings.new_builder(256)
 	mut emitted := map[string]bool{}
 	for name in names {
-		fastc_write_fixed_array_declaration(name, fixed_array_types, mut emitted, mut out)
+		fastc_write_fixed_array_declaration(name, fixed_array_types, mut emitted, mut forward, mut out)
 	}
 	if out.len > 0 {
 		out.writeln('')
 	}
-	return fastc_take_string(mut out)
+	return fastc_take_string(mut forward), fastc_take_string(mut out)
 }
 
-fn fastc_write_fixed_array_declaration(name string, fixed_array_types flat.TypeTextBindings, mut emitted map[string]bool, mut out strings.Builder) {
+fn fastc_write_fixed_array_declaration(name string, fixed_array_types flat.TypeTextBindings, mut emitted map[string]bool, mut forward strings.Builder, mut out strings.Builder) {
 	if name in emitted {
 		return
 	}
@@ -1691,16 +1685,17 @@ fn fastc_write_fixed_array_declaration(name string, fixed_array_types flat.TypeT
 	element_type := fastc_fixed_array_element_type(array_type) or { return }
 	element_key := fastc_array_initializer_c_type(fastc_trim_pointer_type(element_type))
 	if fixed_array_types.contains(element_key) {
-		fastc_write_fixed_array_declaration(element_key, fixed_array_types, mut emitted, mut out)
+		fastc_write_fixed_array_declaration(element_key, fixed_array_types, mut emitted, mut forward, mut out)
 	}
 	declaration_name := if flat.source_type_composition_one(.fastc_composite_part, array_type) == array_type {
 		flat.source_type_name(array_type)
 	} else {
 		name
 	}
-	out.writeln('typedef struct { ${fastc_output_c_type(flat.source_type_name(element_type))} data[${length}]; } ${declaration_name};')
+	forward.writeln('typedef struct ${declaration_name} ${declaration_name};')
+	out.writeln('struct ${declaration_name} { ${fastc_output_c_type(flat.source_type_name(element_type))} data[${length}]; };')
 	if name != declaration_name {
-		out.writeln('typedef ${declaration_name} ${name};')
+		forward.writeln('typedef ${declaration_name} ${name};')
 	}
 	emitted[name] = true
 }

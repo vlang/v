@@ -1873,9 +1873,6 @@ mut:
 	// used_generic_sources lists the generics whose source this file read, for the
 	// file output cache.
 	used_generic_sources []string
-	// fixed_array_alias_state caches whether any alias names a fixed array: 0 unknown, 1 no,
-	// 2 yes (see has_fixed_array_alias).
-	fixed_array_alias_state u8
 	// The prototypes of hoisted function literals. They follow the file's functions rather
 	// than the enclosing function's prototype, which the reachability prune may drop while
 	// the hoisted definition is always emitted.
@@ -3001,10 +2998,11 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 		}
 	}
 	// Scalar wrappers must precede aliases such as `type Gf = [16]i64`.
-	// Wrappers containing V aggregates wait for those aggregate definitions.
-	scalar_fixed_array_declarations := fastc_generate_fixed_array_declarations(scalar_fixed_array_types)
-	fixed_array_declarations := fastc_generate_fixed_array_declarations(aggregate_fixed_array_types)
-	callback_fixed_array_declarations := fastc_generate_fixed_array_declarations(callback_fixed_array_types)
+	// Wrappers containing V aggregates wait for those aggregate definitions; their forward
+	// typedefs still precede the aliases and the struct fields that point to them.
+	scalar_fixed_array_forward, scalar_fixed_array_declarations := fastc_generate_fixed_array_declarations(scalar_fixed_array_types)
+	fixed_array_forward, fixed_array_declarations := fastc_generate_fixed_array_declarations(aggregate_fixed_array_types)
+	callback_fixed_array_forward, callback_fixed_array_declarations := fastc_generate_fixed_array_declarations(callback_fixed_array_types)
 	// V_FASTC_GC_HEAP makes the runtime box values in the collector's heap.
 	gc_heap := if fastc_program_uses_gc(prefs) { '#define V_FASTC_GC_HEAP 1\n' } else { '' }
 	preamble := if prefs.target_libc_headers {
@@ -3309,24 +3307,18 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	}
 	units.native_decl_start = pieces.len
 	pieces << fastc_piece(constant_output.macros)
-	// An alias of a fixed array of structs (`type Table = [256]Row`) names a typedef that can
-	// only follow the struct bodies.
-	declarations_head, late_head_aliases := fastc_split_aggregate_fixed_array_aliases(type_output.declarations_head,
-		fixed_array_declarations)
-	body_declarations, late_body_aliases := fastc_split_aggregate_fixed_array_aliases(type_declarations,
-		fixed_array_declarations)
-	pieces << fastc_piece(declarations_head)
+	pieces << scalar_fixed_array_forward + fixed_array_forward + callback_fixed_array_forward
+	pieces << fastc_piece(type_output.declarations_head)
 	pieces << fastc_piece(composite_typedefs)
 	pieces << scalar_fixed_array_declarations
 	callable_typedefs := fastc_callable_typedefs(composite_types)
 	pieces << if callable_typedefs == '' {
-		fastc_piece(body_declarations)
+		fastc_piece(type_declarations)
 	} else {
-		fastc_hoist_c_type_aliases(callable_typedefs + body_declarations)
+		fastc_hoist_c_type_aliases(callable_typedefs + type_declarations)
 	}
 	pieces << late_composite_declarations.str()
 	pieces << fastc_piece(fixed_array_declarations)
-	pieces << late_head_aliases + late_body_aliases
 	// Function signatures can refer to aliases, composite types, and fixed arrays.
 	mut function_type_names := spawn_typedefs.keys().filter(it.starts_with('__vf_fn_type_'))
 	function_type_names.sort()
@@ -5926,28 +5918,6 @@ fn (value &FastcMonoRequest) concrete_text() string {
 @[inline]
 fn (info &FastcEnumInfo) name_text() string {
 	return flat.source_type_name(info.name)
-}
-
-// fastc_split_aggregate_fixed_array_aliases moves `typedef FixedArray_... Alias;` lines out of
-// `head` when `fixed_array_declarations`, emitted after the struct bodies, defines the fixed
-// array.
-fn fastc_split_aggregate_fixed_array_aliases(head string, fixed_array_declarations string) (string, string) {
-	if !head.contains('typedef FixedArray_') || fixed_array_declarations == '' {
-		return head, ''
-	}
-	mut kept := strings.new_builder(head.len)
-	mut moved := strings.new_builder(256)
-	for line in head.split_into_lines() {
-		if line.starts_with('typedef FixedArray_') && line.ends_with(';') {
-			fixed_array := line['typedef '.len..].all_before(' ')
-			if fixed_array_declarations.contains('} ${fixed_array};') {
-				moved.writeln(line)
-				continue
-			}
-		}
-		kept.writeln(line)
-	}
-	return kept.str(), moved.str()
 }
 
 // FastcUnitObjectCache keeps the TinyCC object of each translation unit of one output

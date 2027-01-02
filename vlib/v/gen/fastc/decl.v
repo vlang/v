@@ -1145,7 +1145,7 @@ fn (mut g Parser) parse_one_global_declaration(attributes FastcDeclarationAttrib
 		} else {
 			out.writeln('${storage}${qualifier}${fastc_output_c_type(flat.source_type_name(typ))} ${c_name}${decoration};')
 		}
-		if !static_initializer && !flat.source_type_query(typ).has(.c_fixed_array_prefix)
+		if !static_initializer && !fastc_is_fixed_array_value_type(typ)
 			&& !(g.selfhost && key in ['g_main_argc', 'g_main_argv']) {
 			initializers.writeln('\t${c_name} = ${initializer};')
 		}

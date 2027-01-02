@@ -941,7 +941,9 @@ fn fastc_value_flow_program() !string {
 		'parallel_fixed_array':            fastc_value_flow_parallel_fixed_array
 		'parallel_fixed_array_containers': fastc_value_flow_parallel_fixed_array_containers
 		'parallel_fixed_array_globals':    fastc_value_flow_parallel_fixed_array_globals
+		'pointer_fixed_array_elements':    fastc_value_flow_pointer_fixed_array_elements
 		'pointer_fixed_array_field':       fastc_value_flow_pointer_fixed_array_field
+		'pointer_fixed_array_globals':     fastc_value_flow_pointer_fixed_array_globals
 		'type_test_flow':                  fastc_value_flow_type_test_flow
 	}
 	mut dispatch := 'module main
@@ -1828,5 +1830,194 @@ fn test_fastc_pointer_fixed_array_struct_field_swap() {
 	$if macos || linux {
 		output := run_fastc_value_flow_case('pointer_fixed_array_field')!
 		assert output.trim_space() == 'pointer fixed array field ok', output
+	}
+}
+
+// The wrappers of these fixed arrays need the definitions of their elements, which follow
+// the structs that hold the pointers.
+const fastc_value_flow_pointer_fixed_array_elements = r'module main
+
+struct PointerRow {
+	n int
+}
+
+struct PointerElements {
+mut:
+	rows   &[2]PointerRow = unsafe { nil }
+	names  &[2]string = unsafe { nil }
+	matrix &[2][3]f32 = unsafe { nil }
+}
+
+struct PointerText {
+	values &[3]int = unsafe { nil }
+	names  &[2]string = unsafe { nil }
+}
+
+fn maybe_pointer(values &[3]int, present bool) ?&[3]int {
+	if present {
+		return unsafe { values }
+	}
+	return none
+}
+
+fn check_pointer_fixed_array_elements() {
+	rows := [PointerRow{1}, PointerRow{2}]!
+	other_rows := [PointerRow{3}, PointerRow{4}]!
+	names := ["a", "b"]!
+	matrix := [[f32(1), 2, 3]!, [f32(4), 5, 6]!]!
+	mut a := unsafe { PointerElements{ rows: &rows, names: &names, matrix: &matrix } }
+	mut b := unsafe { PointerElements{ rows: &other_rows } }
+	assert isnil(b.names) && isnil(b.matrix)
+	a.rows, b.rows = b.rows, a.rows
+	assert unsafe { a.rows[1].n } == 4 && unsafe { (*b.rows)[1].n } == 2
+	assert unsafe { a.names[1] } == "b" && unsafe { (*a.names)[0] } == "a"
+	assert unsafe { a.matrix[1][2] } == 6 && unsafe { (*a.matrix)[0][1] } == 2
+	values := [7, 8, 9]!
+	text := unsafe { PointerText{ values: &values, names: &names } }
+	println("${text}")
+	println("${PointerText{}}")
+	present := maybe_pointer(unsafe { &values }, true)
+	assert present != none
+	assert present == maybe_pointer(unsafe { &values }, true)
+	assert maybe_pointer(unsafe { &values }, false) == none
+}
+'
+
+fn test_fastc_pointer_fixed_array_elements() {
+	$if macos || linux {
+		output := run_fastc_value_flow_case('pointer_fixed_array_elements')!
+		assert output.trim_space() == "PointerText{
+    values: &[7, 8, 9]
+    names: &['a', 'b']
+}
+PointerText{
+    values: &nil
+    names: &nil
+}", output
+	}
+}
+
+// A global pointer to a fixed array is a plain pointer value too.
+const fastc_value_flow_pointer_fixed_array_globals = r'@[has_globals]
+module main
+
+__global pointer_global_a &[4]int
+__global pointer_global_b &[4]int
+__global pointer_global_storage = [1, 2, 3, 4]!
+__global pointer_global_inferred = &pointer_global_storage
+
+fn check_pointer_fixed_array_globals() {
+	mut x := [9, 8, 7, 6]!
+	mut y := [3, 2, 1, 0]!
+	pointer_global_a = unsafe { &x }
+	pointer_global_b = unsafe { &y }
+	assert unsafe { pointer_global_a[1] } == 8
+	unsafe {
+		pointer_global_a[1] = 77
+	}
+	assert x[1] == 77
+	pointer_global_a, pointer_global_b = pointer_global_b, pointer_global_a
+	assert unsafe { pointer_global_a[1] } == 2 && unsafe { (*pointer_global_b)[1] } == 77
+	assert "${unsafe { pointer_global_b[1] }}" == "77"
+	pointer_global_a = unsafe { nil }
+	assert isnil(pointer_global_a)
+	// The initializer of a global pointer runs at startup.
+	assert unsafe { (*pointer_global_inferred)[1] } == 2
+	unsafe {
+		pointer_global_inferred[1] = 22
+	}
+	assert pointer_global_storage[1] == 22
+}
+'
+
+fn test_fastc_pointer_fixed_array_globals() {
+	$if macos || linux {
+		run_fastc_value_flow_case('pointer_fixed_array_globals')!
+	}
+}
+
+// No fixed array below is also used by value, so only the pointers can request their wrappers.
+const fastc_pointer_only_fixed_arrays_module = r'@[has_globals]
+module store
+
+pub struct Row {
+pub:
+	n int
+}
+
+pub __global shared_values &[12]int
+pub __global shared_rows &[13]Row
+'
+
+const fastc_pointer_only_fixed_arrays = r'module main
+
+import store
+
+struct Scalars {
+	values  &[4]int = unsafe { nil }
+	deep    &&[5]int = unsafe { nil }
+	matrix  &[6][7]f32 = unsafe { nil }
+	n       int
+}
+
+struct Aggregates {
+	rows  &[8]store.Row = unsafe { nil }
+	names &[9]string = unsafe { nil }
+}
+
+struct Generic[T] {
+	values &[10]T = unsafe { nil }
+}
+
+fn same(values &[11]i64) &[11]i64 {
+	return unsafe { values }
+}
+
+const empty = Scalars{
+	n: 3
+}
+
+fn main() {
+	scalars := Scalars{}
+	aggregates := Aggregates{}
+	numbers := Generic[int]{}
+	words := Generic[string]{}
+	assert empty.n == 3 && isnil(empty.values)
+	assert isnil(scalars.values) && isnil(scalars.deep) && isnil(scalars.matrix)
+	assert isnil(aggregates.rows) && isnil(aggregates.names)
+	assert isnil(numbers.values) && isnil(words.values)
+	assert isnil(same(unsafe { nil }))
+	values := []int{len: 12, init: index * 10}
+	rows := []store.Row{len: 13, init: store.Row{index}}
+	assert isnil(store.shared_values) && isnil(store.shared_rows)
+	store.shared_values = unsafe { values.data }
+	store.shared_rows = unsafe { rows.data }
+	assert unsafe { store.shared_values[11] } == 110
+	unsafe {
+		store.shared_values[3] = 77
+	}
+	assert values[3] == 77
+	assert unsafe { store.shared_rows[12].n } == 12
+	println("pointer only fixed arrays ok")
+}
+'
+
+fn test_fastc_pointers_to_fixed_arrays_that_are_not_used_by_value() {
+	$if macos || linux {
+		root := os.join_path(fastc_value_flow_root, 'pointer_only')
+		os.mkdir_all(os.join_path(root, 'store'))!
+		os.write_file(os.join_path(root, 'store', 'store.v'), fastc_pointer_only_fixed_arrays_module)!
+		os.write_file(os.join_path(root, 'main.v'), fastc_pointer_only_fixed_arrays)!
+		program := os.join_path(root, 'program')
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-o', program,
+			root],
+			@VEXEROOT, {
+				'VFLAGS':  ''
+				'VOSARGS': ''
+			})
+		assert build.exit_code == 0, build.output
+		run := cmdexec.run_in_merged_with_env(program, [], '', map[string]string{})
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'pointer only fixed arrays ok', run.output
 	}
 }
