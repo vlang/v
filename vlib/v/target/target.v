@@ -295,7 +295,7 @@ fn validate_manifest_path(base_dir string, field string, value string) ?string {
 // json_quote writes a JSON string, escaping quotes, backslashes and control
 // characters. Valid UTF-8 is kept as it is.
 fn json_quote(value string) string {
-	mut out := []u8{cap: value.len + 2}
+	mut out := []u8{cap: value.len}
 	out << `"`
 	for c in value.bytes() {
 		if c == `"` {
@@ -330,9 +330,9 @@ fn json_quote_array(values []string) string {
 	return '[' + values.map(json_quote(it)).join(', ') + ']'
 }
 
-// hex_digit returns the lowercase hexadecimal digit for a value below 16.
+// hex_digit returns the lowercase hexadecimal digit for the low four bits of a value.
 fn hex_digit(value u8) u8 {
-	return if value < 10 { value + `0` } else { value - 10 + `a` }
+	return '0123456789abcdef'[value & 0xF]
 }
 
 // JsonReader reads the subset of JSON that a target manifest uses. It keeps the
@@ -345,18 +345,21 @@ mut:
 
 // error returns a parse error that names the current line and column.
 fn (r &JsonReader) error(message string) IError {
-	mut line := 1
-	mut column := 1
-	limit := if r.pos < r.text.len { r.pos } else { r.text.len }
+	return r.error_at(message, r.pos)
+}
+
+// error_at returns a parse error that names the line and column of a byte offset.
+fn (r &JsonReader) error_at(message string, pos int) IError {
+	mut line := 0
+	mut line_start := 0
+	limit := if pos < r.text.len { pos } else { r.text.len }
 	for i in 0 .. limit {
 		if r.text[i] == `\n` {
 			line++
-			column = 1
-		} else {
-			column++
+			line_start = i + 1
 		}
 	}
-	return error('${message} at line ${line}, column ${column}')
+	return error('${message} at line ${i64(line) + 1}, column ${i64(limit) - line_start + 1}')
 }
 
 // skip_ws consumes JSON whitespace: space, tab, line feed and carriage return.
@@ -413,12 +416,14 @@ fn (mut r JsonReader) parse_string() !string {
 			`r` { out << 13 }
 			`t` { out << 9 }
 			`u` {
-				mut code := u32(r.parse_hex4()!)
-				if code >= 0xD800 && code <= 0xDBFF && r.pos + 1 < r.text.len
+				mut code := r.hex4()!
+				r.pos += 4
+				if code >= 0xD800 && code <= 0xDBFF && r.pos < r.text.len - 1
 					&& r.text[r.pos] == `\\` && r.text[r.pos + 1] == `u` {
 					// A high surrogate is completed by the low surrogate after it.
 					r.pos += 2
-					low := u32(r.parse_hex4()!)
+					low := r.hex4()!
+					r.pos += 4
 					if low >= 0xDC00 && low <= 0xDFFF {
 						code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
 					}
@@ -433,22 +438,24 @@ fn (mut r JsonReader) parse_string() !string {
 	return r.error('unterminated string')
 }
 
-// parse_hex4 reads the four hexadecimal digits of a `\u` escape.
-fn (mut r JsonReader) parse_hex4() !int {
-	if r.pos + 4 > r.text.len {
+// hex4 returns the value of the four hexadecimal digits of a `\u` escape at the current
+// position, without consuming them.
+fn (r &JsonReader) hex4() !u32 {
+	if r.pos < 0 || r.pos > r.text.len || r.text.len - r.pos < 4 {
 		return r.error('incomplete unicode escape')
 	}
-	mut value := 0
-	for _ in 0 .. 4 {
-		c := r.text[r.pos]
-		r.pos++
+	mut value := u32(0)
+	for i in 0 .. 4 {
+		c := r.text[r.pos + i]
 		digit := match c {
-			`0`...`9` { int(c - `0`) }
-			`a`...`f` { int(c - `a`) + 10 }
-			`A`...`F` { int(c - `A`) + 10 }
-			else { return r.error('invalid unicode escape digit `${c.ascii_str()}`') }
+			`0`...`9` { c - `0` }
+			`a`...`f` { c - `a` + 10 }
+			`A`...`F` { c - `A` + 10 }
+			else {
+				return r.error_at('invalid unicode escape digit `${c.ascii_str()}`', r.pos + i + 1)
+			}
 		}
-		value = value * 16 + digit
+		value = (value << 4) | digit
 	}
 	return value
 }
@@ -477,11 +484,12 @@ fn (mut r JsonReader) parse_int() !int {
 // parse_bool reads `true` or `false`.
 fn (mut r JsonReader) parse_bool() !bool {
 	r.skip_ws()
-	if r.pos + 4 <= r.text.len && r.text[r.pos..r.pos + 4] == 'true' {
+	rest := if r.pos < r.text.len { r.text[r.pos..] } else { '' }
+	if rest.starts_with('true') {
 		r.pos += 4
 		return true
 	}
-	if r.pos + 5 <= r.text.len && r.text[r.pos..r.pos + 5] == 'false' {
+	if rest.starts_with('false') {
 		r.pos += 5
 		return false
 	}
@@ -562,7 +570,7 @@ fn (mut r JsonReader) skip_value() ! {
 		c := r.text[r.pos]
 		if in_string {
 			r.pos++
-			if c == `\\` {
+			if c == `\\` && r.pos < r.text.len {
 				r.pos++
 			} else if c == `"` {
 				in_string = false
@@ -579,7 +587,7 @@ fn (mut r JsonReader) skip_value() ! {
 			depth++
 			r.pos++
 		} else if c == `}` || c == `]` {
-			if depth == 0 {
+			if depth <= 0 {
 				return
 			}
 			depth--

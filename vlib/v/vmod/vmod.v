@@ -114,10 +114,7 @@ fn (mut mcache ModFileCacher) traverse(mfolder string) ([]string, ModFileAndFold
 	mut cfolder := mfolder
 	mut folders_so_far := [cfolder]
 	mut levels := 0
-	for {
-		if levels > 255 {
-			break
-		}
+	for levels < 256 {
 		if cfolder == '/' || cfolder == '' {
 			break
 		}

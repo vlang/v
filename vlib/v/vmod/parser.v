@@ -127,6 +127,7 @@ fn (mut s Scanner) create_ident() string {
 
 fn (mut s Scanner) create_number() string {
 	start := s.pos
+	if start >= s.text.len { return '' }
 	for s.pos < s.text.len && (s.text[s.pos].is_digit() || s.text[s.pos] == `.`) {
 		s.pos++
 	}
@@ -160,8 +161,8 @@ fn (mut s Scanner) scan_all() {
 				s.tokenize(.module_keyword, name)
 				continue
 			} else if s.pos < s.text.len && s.text[s.pos] == `:` {
-				s.tokenize(.field_key, name + ':')
 				s.pos++
+				s.tokenize(.field_key, name + ':')
 				continue
 			} else {
 				s.tokenize(.ident, name)
@@ -175,10 +176,11 @@ fn (mut s Scanner) scan_all() {
 		if c in [`'`, `\"`] && !s.peek_char(`\\`) {
 			s.pos++
 			str := s.create_string(c)
+			if s.pos < s.text.len { s.pos++ }
 			s.tokenize(.str, str)
-			s.pos++
 			continue
 		}
+		s.pos++
 		match c {
 			`{` { s.tokenize(.lcbr, c.ascii_str()) }
 			`}` { s.tokenize(.rcbr, c.ascii_str()) }
@@ -188,58 +190,59 @@ fn (mut s Scanner) scan_all() {
 			`,` { s.tokenize(.comma, c.ascii_str()) }
 			else { s.tokenize(.unknown, c.ascii_str()) }
 		}
-
-		s.pos++
 	}
 	s.tokenize(.eof, 'eof')
 }
 
+// token_at returns the token at an index, or `.eof` past the end of the tokens.
+fn token_at(tokens []Token, i int) Token {
+	if i >= 0 && i < tokens.len { return tokens[i] }
+	line := if tokens.len > 0 { tokens[tokens.len - 1].line } else { 0 }
+	return Token{ typ: .eof, val: 'eof', line: line }
+}
+
 fn get_array_content(tokens []Token, st_idx int, allow_legacy_dependencies bool) !([]string, int) {
-	mut vals := []string{}
-	mut idx := st_idx
-	if tokens[idx].typ != .labr {
-		return error('${err_label} not a valid array, at line ${tokens[idx].line}')
+	if st_idx < 0 || st_idx >= tokens.len || tokens[st_idx].typ != .labr {
+		return error('${err_label} not a valid array, at line ${token_at(tokens, st_idx).line}')
 	}
-	idx++
-	for {
+	mut vals := []string{}
+	mut idx := st_idx + 1
+	for idx < tokens.len {
 		tok := tokens[idx]
-		match tok.typ {
-			.str, .ident, .field_key {
-				if tok.typ != .str && !allow_legacy_dependencies {
-					return error('${err_label} invalid token "${tok.val}", at line ${tok.line}')
-				}
-				mut value := tok.val
+		if tok.typ == .rabr {
+			return vals, idx + 1
+		}
+		if tok.typ !in [.str, .ident, .field_key] || (tok.typ != .str && !allow_legacy_dependencies) {
+			return error('${err_label} invalid token "${tok.val}", at line ${tok.line}')
+		}
+		mut value := tok.val
+		idx++
+		if allow_legacy_dependencies {
+			mut has_version := tok.typ == .field_key
+			if has_version {
+				value = value.trim_right(':')
+			} else if idx < tokens.len && tokens[idx].typ == .colon {
+				has_version = true
 				idx++
-				if allow_legacy_dependencies && (tok.typ == .field_key || tokens[idx].typ == .colon) {
-					if tok.typ == .field_key {
-						value = value.trim_right(':')
-					} else {
-						idx++
-					}
-					// Manifest.dependencies stores names only, so ignore legacy version values.
-					if tokens[idx].typ !in [.str, .number] {
-						return error('${err_label} invalid token "${tokens[idx].val}", at line ${tokens[idx].line}')
-					}
-					idx++
-				}
-				vals << value
-				if tokens[idx].typ !in [.comma, .rabr] {
-					return error('${err_label} invalid separator "${tokens[idx].val}", at line ${tok.line}')
-				}
-				if tokens[idx].typ == .comma {
-					idx++
-				}
 			}
-			.rabr {
+			if has_version {
+				// Manifest.dependencies stores names only, so ignore legacy version values.
+				if idx >= tokens.len || tokens[idx].typ !in [.str, .number] {
+					found := token_at(tokens, idx)
+					return error('${err_label} invalid token "${found.val}", at line ${found.line}')
+				}
 				idx++
-				break
-			}
-			else {
-				return error('${err_label} invalid token "${tok.val}", at line ${tok.line}')
 			}
 		}
+		vals << value
+		if idx < tokens.len && tokens[idx].typ == .comma {
+			idx++
+		} else if idx >= tokens.len || tokens[idx].typ != .rabr {
+			found := token_at(tokens, idx)
+			return error('${err_label} invalid separator "${found.val}", at line ${tok.line}')
+		}
 	}
-	return vals, idx
+	return error('${err_label} unterminated array')
 }
 
 fn (mut p Parser) parse() !Manifest {
@@ -249,15 +252,15 @@ fn (mut p Parser) parse() !Manifest {
 	p.scanner.scan_all()
 	tokens := p.scanner.tokens
 	mut mn := Manifest{}
-	if tokens[0].typ != .module_keyword {
-		return error('${err_label} v.mod files should start with Module, at line ${tokens[0].line}')
+	if token_at(tokens, 0).typ != .module_keyword {
+		return error('${err_label} v.mod files should start with Module, at line ${token_at(tokens, 0).line}')
 	}
 	mut i := 1
 	for i < tokens.len {
-		tok := tokens[i]
+		tok := token_at(tokens, i)
 		match tok.typ {
 			.lcbr {
-				if tokens[i + 1].typ !in [.field_key, .rcbr] {
+				if token_at(tokens, i + 1).typ !in [.field_key, .rcbr] {
 					return error('${err_label} invalid content after opening brace, at line ${tok.line}')
 				}
 				i++
@@ -272,7 +275,7 @@ fn (mut p Parser) parse() !Manifest {
 					return error('${err_label} missing value for field "${field_name}"')
 				}
 				if field_name in ['require_vprod', 'value_semantics'] {
-					value := tokens[i + 1]
+					value := token_at(tokens, i + 1)
 					if value.typ != .ident || value.val !in ['true', 'false'] {
 						return error('${err_label} value of field "${field_name}" must be a boolean, at line ${tok.line}')
 					}
@@ -285,7 +288,7 @@ fn (mut p Parser) parse() !Manifest {
 					continue
 				}
 				if field_name == 'memory' {
-					value := tokens[i + 1]
+					value := token_at(tokens, i + 1)
 					if value.typ !in [.str, .ident]
 						|| (value.val != '' && value.val !in valid_memory_models) {
 						choices := valid_memory_models.map("'${it}'").join(', ')
@@ -295,11 +298,11 @@ fn (mut p Parser) parse() !Manifest {
 					i += 2
 					continue
 				}
-				if tokens[i + 1].typ !in [.str, .labr]
-					&& !(field_name == 'catalog' && tokens[i + 1].typ == .lcbr) {
+				if token_at(tokens, i + 1).typ !in [.str, .labr]
+					&& !(field_name == 'catalog' && token_at(tokens, i + 1).typ == .lcbr) {
 					return error('${err_label} value of field "${field_name}" must be either string or an array of strings, at line ${tok.line}')
 				}
-				field_value := tokens[i + 1].val
+				field_value := token_at(tokens, i + 1).val
 				match field_name {
 					'name' {
 						mn.name = field_value
@@ -335,31 +338,31 @@ fn (mut p Parser) parse() !Manifest {
 						continue
 					}
 					'catalog' {
-						if tokens[i + 1].typ != .lcbr {
+						if token_at(tokens, i + 1).typ != .lcbr {
 							return error('${err_label} value of field "catalog" must be an object, at line ${tok.line}')
 						}
 						mut catalog := map[string]string{}
 						mut j := i + 2
-						for j < tokens.len && tokens[j].typ != .rcbr {
+						for j < tokens.len && token_at(tokens, j).typ != .rcbr {
 							mut key := ''
-							if tokens[j].typ == .field_key {
-								key = tokens[j].val.trim_right(':')
+							if token_at(tokens, j).typ == .field_key {
+								key = token_at(tokens, j).val.trim_right(':')
 								j++
-							} else if tokens[j].typ == .str && j + 1 < tokens.len && tokens[j + 1].typ == .colon {
-								key = tokens[j].val
+							} else if token_at(tokens, j).typ == .str && j + 1 < tokens.len && token_at(tokens, j + 1).typ == .colon {
+								key = token_at(tokens, j).val
 								j += 2
 							} else {
-								return error('${err_label} invalid catalog entry at line ${tokens[j].line}')
+								return error('${err_label} invalid catalog entry at line ${token_at(tokens, j).line}')
 							}
 							if key == '' || key in catalog {
 								return error('${err_label} empty or duplicate catalog key "${key}"')
 							}
-							if j >= tokens.len || tokens[j].typ != .str {
+							if j >= tokens.len || token_at(tokens, j).typ != .str {
 								return error('${err_label} catalog value for "${key}" must be a string')
 							}
-							catalog[key] = tokens[j].val
+							catalog[key] = token_at(tokens, j).val
 							j++
-							if j < tokens.len && tokens[j].typ == .comma { j++ }
+							if j < tokens.len && token_at(tokens, j).typ == .comma { j++ }
 						}
 						if j >= tokens.len {
 							return error('${err_label} unterminated catalog object')
@@ -378,7 +381,7 @@ fn (mut p Parser) parse() !Manifest {
 						continue
 					}
 					else {
-						if tokens[i + 1].typ == .labr {
+						if token_at(tokens, i + 1).typ == .labr {
 							vals, idx := get_array_content(tokens, i + 1, false)!
 							mn.unknown[field_name] = vals
 							i = idx
@@ -392,8 +395,8 @@ fn (mut p Parser) parse() !Manifest {
 				continue
 			}
 			.comma {
-				if tokens[i - 1].typ !in [.str, .rabr, .rcbr, .ident]
-					|| tokens[i + 1].typ != .field_key {
+				if i < 1 || token_at(tokens, i - 1).typ !in [.str, .rabr, .rcbr, .ident]
+					|| token_at(tokens, i + 1).typ != .field_key {
 					return error('${err_label} invalid comma placement, at line ${tok.line}')
 				}
 				i++
