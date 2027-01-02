@@ -668,7 +668,7 @@ pub fn (mut u URL) set_path(p string) !bool {
 // In general, code should call escaped_path instead of
 // reading u.raw_path directly.
 pub fn (u &URL) escaped_path() string {
-	if u.raw_path != '' && valid_encoded_path(u.raw_path)
+	if u.raw_path != '' && valid_encoded(u.raw_path, .encode_path)
 		&& raw_path_decodes_to(u.raw_path, u.path) {
 		return u.raw_path
 	}
@@ -701,7 +701,7 @@ fn (mut u URL) set_fragment(f string) ! {
 // In general, code should call escaped_fragment instead of
 // reading u.raw_fragment directly.
 pub fn (u &URL) escaped_fragment() string {
-	if u.raw_fragment != '' && valid_encoded_fragment(u.raw_fragment)
+	if u.raw_fragment != '' && valid_encoded(u.raw_fragment, .encode_fragment)
 		&& raw_fragment_decodes_to(u.raw_fragment, u.fragment) {
 		return u.raw_fragment
 	}
@@ -714,34 +714,9 @@ fn raw_fragment_decodes_to(raw_fragment string, fragment string) bool {
 	return decoded == fragment
 }
 
-// valid_encoded_fragment reports whether s is a valid encoded fragment.
-// It must not contain any bytes that require escaping during fragment encoding.
-fn valid_encoded_fragment(s string) bool {
-	for i in 0 .. s.len {
-		x := s[i]
-		match x {
-			`!`, `$`, `&`, `'`, `(`, `)`, `*`, `+`, `,`, `;`, `=`, `:`, `@` {
-				// ok
-			}
-			`[`, `]` {
-				// ok - not specified in RFC 3986 but left alone by modern browsers
-			}
-			`%` {
-				// ok - percent encoded, will decode
-			}
-			else {
-				if should_escape(s[i], .encode_fragment) {
-					return false
-				}
-			}
-		}
-	}
-	return true
-}
-
-// valid_encoded_path reports whether s is a valid encoded path.
-// It must not contain any bytes that require escaping during path encoding.
-fn valid_encoded_path(s string) bool {
+// valid_encoded reports whether s is a valid encoded path or fragment, according to mode.
+// It must not contain any bytes that require escaping during that encoding.
+fn valid_encoded(s string, mode EncodingMode) bool {
 	for i in 0 .. s.len {
 		// RFC 3986, Appendix A.
 		// pchar = unreserved / pct-encoded / sub-delims / ':' / '@'.
@@ -760,7 +735,7 @@ fn valid_encoded_path(s string) bool {
 				// ok - percent encoded, will decode
 			}
 			else {
-				if should_escape(s[i], .encode_path) {
+				if should_escape(s[i], mode) {
 					return false
 				}
 			}

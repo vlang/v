@@ -701,3 +701,21 @@ fn test_resolve_reference_keeps_raw_fragment() {
 	assert base.parse('')!.str() == 'http://a/b/c/d;p?q#title=a%26b'
 	assert base.parse('#x')!.str() == 'http://a/b/c/d;p?q#x'
 }
+
+fn test_fragment_round_trips() {
+	for url in ["https://example.com/#it's", 'https://example.com/#x%3Fy', '#%C3%A9'] {
+		assert urllib.parse(url)!.str() == url
+	}
+	base := urllib.parse('https://example.com/a')!
+	assert base.parse('b#a%26b')!.parse('')!.str() == 'https://example.com/b#a%26b'
+}
+
+fn test_assigning_fragment_ignores_stale_raw_fragment() {
+	mut u := urllib.parse('https://example.com/#a%26b')!
+	assert u.fragment == 'a&b'
+	assert u.escaped_fragment() == 'a%26b'
+	// raw_fragment still holds the parsed escapes, but no longer decodes to fragment.
+	u.fragment = 'c d'
+	assert u.escaped_fragment() == 'c%20d'
+	assert u.str() == 'https://example.com/#c%20d'
+}
