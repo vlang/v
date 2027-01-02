@@ -17889,7 +17889,8 @@ fn (mut tc TypeChecker) ownership_consume_array_literal_element(elem_id flat.Nod
 }
 
 // ownership_literal_freeing_methods lists the array methods that free the array literal they are
-// called on, with its elements, as `[a, b].map(it.len)` does.
+// called on, with its elements, as `[a, b].map(it.len)` does. Of these, only `map` also frees a
+// fixed literal (`[a, b]!`).
 const ownership_literal_freeing_methods = ['map', 'filter', 'any', 'all', 'count', 'clone', 'reverse',
 	'sorted', 'sorted_with_compare', 'repeat', 'first', 'last']!
 
@@ -17901,12 +17902,17 @@ fn (tc &TypeChecker) ownership_literal_element_is_freed(elem_id flat.NodeId) boo
 	if !tc.valid_node_id(parent) || tc.a.node(parent).kind != .array_literal {
 		return false
 	}
+	mut is_fixed := false
 	for tc.valid_node_id(parent) {
 		node := tc.a.node(parent)
-		if node.kind !in [.array_literal, .paren] && (node.kind != .postfix || node.op != .not) {
+		if node.kind == .array_literal {
+			is_fixed = false
+		} else if node.kind == .postfix && node.op == .not {
+			is_fixed = true
+		} else if node.kind != .paren {
 			return node.kind == .for_in_stmt
 				|| (node.kind == .selector && node.value in ownership_literal_freeing_methods
-					&& tc.selector_is_call_callee(parent))
+					&& (!is_fixed || node.value == 'map') && tc.selector_is_call_callee(parent))
 		}
 		parent = tc.direct_parent_id(parent)
 	}
@@ -17921,16 +17927,28 @@ fn (mut tc TypeChecker) ownership_mark_array_literal_local_clone(elem_id flat.No
 	// A loop frees the elements of its array literal (`for s in ['user', name]`), and so does a
 	// call such as `[a, name].map(it.len)`. Then the literal also needs a copy of a parameter, a
 	// field, or an element that the function doesn't own.
-	kind := tc.a.nodes[int(clean_id)].kind
+	node := tc.a.nodes[int(clean_id)]
 	is_freed := tc.ownership_literal_element_is_freed(elem_id)
-	if kind != .ident && (!is_freed || kind !in [.selector, .index]) {
+	if node.kind != .ident && (!is_freed || (node.kind !in [.selector, .index]
+		&& (node.kind != .prefix || node.op != .mul))) {
+		return false
+	}
+	// `text[a..b]` is already a new string, which only the literal owns.
+	if node.kind == .index && tc.ownership_expr_is_owned_string_range(clean_id) {
 		return false
 	}
 	mut st := tc.ownership_state()
 	if !is_freed && tc.ownership_expr_ident_name(clean_id) !in st.owned_vars {
 		return false
 	}
-	typ := tc.resolve_type(clean_id)
+	mut typ := tc.resolve_type(clean_id)
+	if is_freed && node.kind == .ident && typ is Pointer {
+		// `[x]` holds the value of a `for mut x in list` variable, not its address.
+		literal_type := unalias_type(tc.resolve_type(tc.direct_parent_id(elem_id)))
+		if literal_type is Array && unalias_type(literal_type.elem_type) !is Pointer {
+			typ = typ.base_type
+		}
+	}
 	if !tc.ownership_type_requires_destruction(typ) {
 		return false
 	}
