@@ -8518,10 +8518,15 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
 	// The source annotation remains `?T` inside `if value != none`, but the
 	// transformed expression is the narrowed `.value` selector. Prefer that
 	// smartcast type so interpolation stringifies `T`, not a second Option wrapper.
+	// An `is` or `match` test after the unwrap narrows that payload further.
 	mut typ := u32(0)
+	mut unwrapped_type := u32(0)
 	for sc in t.smartcasts_for_expr(expr_id) {
 		if sc.sum_type_name == option_unwrap_marker_id {
 			typ = sc.variant_name
+			unwrapped_type = typ
+		} else if typ != 0 {
+			typ = t.smartcast_target_type(sc)
 		}
 	}
 	expr_node := t.node_value(expr_id)
@@ -8584,7 +8589,7 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
 			typ = checked_typ
 		}
 	}
-	if ref_typ := t.string_interp_interface_smartcast_ref_type(expr_id) {
+	if ref_typ := t.string_interp_interface_smartcast_ref_type(expr_id, unwrapped_type) {
 		if !is_pointer_type(t.node_type(transformed)) {
 			transformed = t.make_prefix(.amp, transformed)
 			t.annotate(transformed, ref_typ)
@@ -8664,11 +8669,19 @@ fn (t &Transformer) string_interp_borrows_array_accessor_field(id NodeId) bool {
 	return false
 }
 
-fn (t &Transformer) string_interp_interface_smartcast_ref_type(expr_id NodeId) ?u32 {
+// string_interp_interface_smartcast_ref_type returns `&T` for an interface value narrowed to the
+// aggregate `T`. `unwrapped_type` is the payload type of an unwrapped option, or 0: its
+// variants print like those of a plain interface.
+fn (t &Transformer) string_interp_interface_smartcast_ref_type(expr_id NodeId, unwrapped_type u32) ?u32 {
 	key := t.expr_key(expr_id)
 	if key.len == 0 { return none }
 	sc := t.find_smartcast(key) or { return none }
-	source_type := t.trim_pointer_type(t.original_expr_type(expr_id))
+	if sc.sum_type_name == option_unwrap_marker_id { return none }
+	source_type := t.trim_pointer_type(if unwrapped_type != 0 {
+		unwrapped_type
+	} else {
+		t.original_expr_type(expr_id)
+	})
 
 	if !t.is_interface_type_name(source_type) { return none }
 	target_type := t.trim_pointer_type(t.smartcast_target_type(sc))

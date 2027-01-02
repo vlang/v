@@ -3167,7 +3167,7 @@ fn (t &Transformer) is_expr_subject_type(expr_id NodeId, pattern_id u32) u32 {
 			return narrowed
 		}
 	}
-	return t.original_expr_type(expr_id)
+	return t.stored_is_subject_type(expr_id, '', [])
 }
 
 // chained_is_expr_subject_type returns the `is` subject type for a later `&&` operand.
@@ -3192,9 +3192,31 @@ fn (t &Transformer) chained_is_expr_subject_type(expr_id NodeId, key string, pat
 				return narrowed
 			}
 		}
-		return t.original_expr_type(expr_id)
+		return t.stored_is_subject_type(expr_id, key, earlier[..i + 1])
 	}
 	return t.is_expr_subject_type(expr_id, pattern_id)
+}
+
+// stored_is_subject_type returns the declared type of an `is` subject, or the payload type when
+// an active smartcast or an `earlier` operand of the same `&&` chain unwraps its option: the `?T`
+// wrapper has no tag, and later `is` tests of the subject still read the payload.
+fn (t &Transformer) stored_is_subject_type(expr_id NodeId, key string, earlier []IsExprInfo) u32 {
+	for i := earlier.len - 1; i >= 0; i-- {
+		info := earlier[i]
+		if info.sum_type_name == option_unwrap_marker_id && info.expr_name == key {
+			return t.normalize_type_alias(info.variant_name)
+		}
+	}
+	if t.smartcast_stack.len > 0 {
+		subject := if key.len > 0 { key } else { t.expr_key(expr_id) }
+		for i := t.smartcast_stack.len - 1; i >= 0; i-- {
+			sc := t.smartcast_stack[i]
+			if sc.sum_type_name == option_unwrap_marker_id && sc.expr_name == subject {
+				return t.normalize_type_alias(sc.variant_name)
+			}
+		}
+	}
+	return t.original_expr_type(expr_id)
 }
 
 // sum_type_for_is_expr supports sum type for is expr handling for Transformer.

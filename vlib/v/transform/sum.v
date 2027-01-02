@@ -76,6 +76,20 @@ fn (mut t Transformer) pointer_sum_access_expr(expr_id NodeId, expr_type_id u32)
 		raw_type := t.raw_expr_type_without_smartcast(expr_id)
 		if raw_type != 0 {
 			access_type = raw_type
+			if t.is_optional_type_name(raw_type) {
+				// An unwrapped option keeps its interface value in the payload,
+				// not in the `?T` wrapper itself.
+				mut unwraps := []SmartcastContext{}
+				for sc in t.smartcasts_for(t.expr_key(expr_id)) {
+					if sc.sum_type_name == option_unwrap_marker_id {
+						unwraps << sc
+					}
+				}
+				if unwraps.len > 0 {
+					access = t.apply_smartcast_contexts(access, raw_type, unwraps)
+					access_type = t.smartcast_target_type(unwraps.last())
+				}
+			}
 		}
 	}
 	for has_shape(access_type, .pointer_chain) {
@@ -1515,6 +1529,11 @@ fn (mut t Transformer) transform_as_expr(id NodeId, node Node) NodeId {
 			t.transform_expr(expr_id)
 		}
 		value := t.make_selector(source, 'value', payload_type)
+		// The payload selector reads the option wrapper directly. Transforming it
+		// again would apply the active option smartcast a second time.
+		mut value_params := t.a.nodes[value].generic_params().clone()
+		value_params << transformed_option_unwrap_access_marker
+		t.set_node_generic_params(int(value), value_params)
 		if t.normalize_type_alias(payload_type) == t.normalize_type_alias(node.source_value_id()) {
 			return value
 		}
