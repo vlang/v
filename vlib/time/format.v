@@ -583,7 +583,13 @@ pub fn (t Time) custom_format(s string) string {
 }
 
 fn (t Time) custom_format_zone_offset(token string) string {
-	zone_offset := if t.has_location() { (t.zone() or { Zone{} }).offset } else { offset() }
+	zone_offset := if t.has_location() {
+		(t.zone() or { Zone{} }).offset
+	} else if t.is_local {
+		offset()
+	} else {
+		0
+	}
 	sign := if zone_offset < 0 { '-' } else { '+' }
 	abs_offset := if zone_offset < 0 { -zone_offset } else { zone_offset }
 	hours := abs_offset / seconds_per_hour

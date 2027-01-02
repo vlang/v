@@ -951,6 +951,16 @@ fn test_custom_format() {
 	println(date.custom_format(test_str))
 }
 
+fn test_custom_format_offset_of_utc_and_local_time() {
+	t := time.unix(1_704_067_200)
+	assert t.is_utc()
+	assert t.custom_format('YYYY-MM-DDTHH:mm:ss Z ZZ ZZZ') == '2024-01-01T00:00:00 +0 +0000 +00:00'
+
+	hours := time.offset() / 3600
+	local_z := if time.offset() < 0 { '-${-hours}' } else { '+${hours}' }
+	assert t.as_local().custom_format('Z') == local_z
+}
+
 fn test_hours() {
 	assert time.parse('2023-08-04 00:00:45')!.custom_format('ii A i a hh A h a') == '00 AM 0 am 12 AM 12 am'
 	assert time.parse('2023-08-04 01:00:45')!.custom_format('ii A i a hh A h a') == '01 AM 1 am 01 AM 1 am'
