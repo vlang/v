@@ -10,8 +10,8 @@ fn C.labs(i64) i64
 fn C.toupper(i32) i32
 fn C.pow(f64, f64) f64
 fn C.modf(f64, &f64) f64
-fn C.memcpy(voidptr, voidptr, usize) voidptr
-fn C.snprintf(&char, usize, &char, ...voidptr) i32
+fn C.memcpy(voidptr, voidptr, uint) voidptr
+fn C.snprintf(&char, uint, &char, ...voidptr) i32
 
 type Real = f64
 type Num = int
