@@ -16619,19 +16619,18 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			tc.record_argument_error(.call_arg_mismatch, 'cannot implicitly convert `${actual.name()}` to `${expected.name()}`', arg_id)
 			continue
 		}
-		// Float arithmetic also fits a nested alias of its base float type,
-		// just as it fits a direct alias.
-		if call_arg_numeric_type(expected) && call_arg_numeric_type(actual) && actual.source_type_id() != expected.source_type_id() && !(actual.source_type_id() in [
+		// Compare the underlying numeric types so aliases of any depth (including
+		// nested float aliases) match their base numeric type, while `distinct`
+		// aliases remain checked by `distinct_mismatch` and `type_compatible`.
+		if call_arg_numeric_type(expected) && call_arg_numeric_type(actual)
+			&& unalias_type(actual).source_type_id() != unalias_type(expected).source_type_id()
+			&& !(actual.source_type_id() in [
 			flat.source_type_int,
 			flat.source_type_i32,
 		] && expected.source_type_id() in [flat.source_type_int, flat.source_type_i32]) && !call_arg_implicit_numeric_widening(actual, expected) && !call_arg_byte_rune_compatible(actual, expected) && tc.integer_literal_source(arg_id) == none && tc.a.node(arg_id).kind !in [
 			.float_literal,
 			.char_literal,
-		] && !(expected is Alias && (actual.source_type_id() == expected.base_type.source_type_id()
-			|| (actual.is_float()
-				&& actual.source_type_id() == unalias_type(expected).source_type_id()))) && !(actual is Alias
-			&& actual.base_type.source_type_id() == expected.source_type_id())
-			&& !implicit_integer_to_float_compatible(actual, expected)
+		] && !implicit_integer_to_float_compatible(actual, expected)
 			&& !tc.c_call_arg_compatible(info.name, arg_id, expected, actual)
 			&& !tc.translated_numeric_expr_compatible(arg_id, actual, expected)
 			&& (tc.mut_param_expr_base(arg_id, actual) or {

@@ -1,0 +1,55 @@
+vlib/v/checker/tests/nested_float_alias_arg_mismatch_err.vv:40:11: error: cannot use `Height` as `f32` in argument 1 to `take_f32`
+   38 | 
+   39 | fn main() {
+   40 |     take_f32(Height(2.5))
+      |              ~~~~~~~~~~~
+   41 |     take_small_height(Height(2.5))
+   42 |     take_int(Height(2.5))
+vlib/v/checker/tests/nested_float_alias_arg_mismatch_err.vv:41:20: error: cannot use `Height` as `SmallHeight` in argument 1 to `take_small_height`
+   39 | fn main() {
+   40 |     take_f32(Height(2.5))
+   41 |     take_small_height(Height(2.5))
+      |                       ~~~~~~~~~~~
+   42 |     take_int(Height(2.5))
+   43 |     take_f64(DeepBigInt(2))
+vlib/v/checker/tests/nested_float_alias_arg_mismatch_err.vv:42:11: error: cannot use `Height` as `int` in argument 1 to `take_int`
+   40 |     take_f32(Height(2.5))
+   41 |     take_small_height(Height(2.5))
+   42 |     take_int(Height(2.5))
+      |              ~~~~~~~~~~~
+   43 |     take_f64(DeepBigInt(2))
+   44 |     take_f64(DistinctMeters(2.5))
+vlib/v/checker/tests/nested_float_alias_arg_mismatch_err.vv:43:11: error: cannot use `DeepBigInt` as `f64` in argument 1 to `take_f64`
+   41 |     take_small_height(Height(2.5))
+   42 |     take_int(Height(2.5))
+   43 |     take_f64(DeepBigInt(2))
+      |              ~~~~~~~~~~~~~
+   44 |     take_f64(DistinctMeters(2.5))
+   45 |     take_f64(DistinctHeight(2.5))
+vlib/v/checker/tests/nested_float_alias_arg_mismatch_err.vv:44:11: error: cannot implicitly convert `DistinctMeters` to `f64`
+   42 |     take_int(Height(2.5))
+   43 |     take_f64(DeepBigInt(2))
+   44 |     take_f64(DistinctMeters(2.5))
+      |              ~~~~~~~~~~~~~~~~~~~
+   45 |     take_f64(DistinctHeight(2.5))
+   46 |     take_distinct_seconds(DistinctMeters(2.5))
+vlib/v/checker/tests/nested_float_alias_arg_mismatch_err.vv:45:11: error: cannot use `DistinctHeight` as `f64` in argument 1 to `take_f64`
+   43 |     take_f64(DeepBigInt(2))
+   44 |     take_f64(DistinctMeters(2.5))
+   45 |     take_f64(DistinctHeight(2.5))
+      |              ~~~~~~~~~~~~~~~~~~~
+   46 |     take_distinct_seconds(DistinctMeters(2.5))
+   47 |     take_distinct_duration(DistinctHeight(2.5))
+vlib/v/checker/tests/nested_float_alias_arg_mismatch_err.vv:46:24: error: cannot implicitly convert `DistinctMeters` to `DistinctSeconds`
+   44 |     take_f64(DistinctMeters(2.5))
+   45 |     take_f64(DistinctHeight(2.5))
+   46 |     take_distinct_seconds(DistinctMeters(2.5))
+      |                           ~~~~~~~~~~~~~~~~~~~
+   47 |     take_distinct_duration(DistinctHeight(2.5))
+   48 | }
+vlib/v/checker/tests/nested_float_alias_arg_mismatch_err.vv:47:25: error: cannot use `DistinctHeight` as `DistinctDuration` in argument 1 to `take_distinct_duration`
+   45 |     take_f64(DistinctHeight(2.5))
+   46 |     take_distinct_seconds(DistinctMeters(2.5))
+   47 |     take_distinct_duration(DistinctHeight(2.5))
+      |                            ~~~~~~~~~~~~~~~~~~~
+   48 | }
