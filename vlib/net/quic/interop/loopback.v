@@ -59,6 +59,7 @@ pub fn run_loopback_smoke() !string {
 	}, now)!
 	defer {
 		conn.close(0, 'loopback smoke done')
+		conn.free()
 	}
 
 	// 1. The first flight is a padded QUIC v1 Initial.
