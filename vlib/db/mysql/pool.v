@@ -1,7 +1,8 @@
 module mysql
 
-// ConnectionPool is the legacy mysql-specific connection pool.
-@[deprecated: 'use db.open_pooled() or db.new_db() with db.Pool instead']
+// ConnectionPool is the legacy mysql-specific connection pool. Use db.open_pooled()
+// or db.new_db() with db.Pool instead: new_connection_pool, the only way to get a pool
+// that works, is deprecated.
 pub struct ConnectionPool {
 mut:
 	connections chan DB
