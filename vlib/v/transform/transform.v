@@ -19549,13 +19549,15 @@ fn (mut t Transformer) transform_expr_for_type(id NodeId, target_type_id u32) No
 				return lowered
 			}
 		}
-		if node.kind == .map_init {
+		inner_map_id := t.unwrap_parens(id)
+		inner_map_node := t.node_value(inner_map_id)
+		if inner_map_node.kind == .map_init {
 			clean_target_id := t.clean_map_type(target_type_id)
 			if is_map_type(clean_target_id) {
-				mut map_node := node
+				mut map_node := inner_map_node
 				map_node.set_source_value_id(clean_target_id)
 				map_node.typ = clean_target_id
-				return t.lower_map_init_to_runtime(id, map_node)
+				return t.lower_map_init_to_runtime(inner_map_id, map_node)
 			}
 		}
 	}
@@ -28954,6 +28956,21 @@ fn (mut t Transformer) transform_cast_expr(id NodeId, node Node) NodeId {
 	}
 	cast_child_id := t.first_child(node)
 	child := t.node_value(cast_child_id)
+	inner_cast_child_id := t.unwrap_parens(cast_child_id)
+	inner_cast_child := t.node_value(inner_cast_child_id)
+	if inner_cast_child.kind == .map_init && inner_cast_child.source_value_id() == 0 {
+		clean_map_target := t.clean_map_type(target_type)
+		if is_map_type(clean_map_target) {
+			mut map_node := inner_cast_child
+			map_node.set_source_value_id(clean_map_target)
+			map_node.typ = clean_map_target
+			lowered := t.lower_map_init_to_runtime(inner_cast_child_id, map_node)
+			if node.source_value_id() != 0 && node.source_value_id() != clean_map_target {
+				t.annotate(lowered, node.source_value_id())
+			}
+			return lowered
+		}
+	}
 	if child.kind == .array_literal {
 		if is_array_type(target_type) {
 			if lowered := t.transform_array_literal_for_type(cast_child_id, child, target_type) {

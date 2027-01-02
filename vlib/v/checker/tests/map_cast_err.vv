@@ -1,0 +1,63 @@
+enum MyEnum {
+	a
+	b
+}
+
+type MyInt = int
+type MyArr = []int
+type MyMap = map[string]int
+type MyFn = fn (int) int
+type MySum = int | map[string]int
+
+interface EmptyIface {}
+
+fn main() {
+	m := {
+		'a': 1
+	}
+	my_map := MyMap(m)
+
+	// Invalid casts from empty map literal `{}`
+	_ = int({})
+	_ = f64({})
+	_ = []int({})
+	_ = [2]int({})
+	_ = rune({})
+	_ = MyEnum({})
+	_ = MyInt({})
+	_ = MyArr({})
+	_ = MyFn({})
+	_ = char({})
+
+	// Invalid casts from map values and aliases
+	_ = int(m)
+	_ = []int(m)
+	_ = int(my_map)
+
+	// Invalid option and unsafe casts from maps
+	_ = ?int({})
+	_ = ?[]int({})
+	_ = ?MyEnum({})
+	unsafe {
+		_ = bool({})
+	}
+
+	// Invalid container literal casts across incompatible container kinds/types
+	_ = map[int]int({
+		'a': 1
+	})
+	_ = map[string]int([1, 2])
+
+	// Valid casts that must remain accepted
+	_ = map[string]int({})
+	_ = map[int]string({})
+	_ = map[string]u8({
+		'a': 1
+	})
+	_ = MyMap({})
+	_ = MyMap(m)
+	_ = MySum({})
+	_ = ?MySum({})
+	_ = EmptyIface({})
+	_ = ?EmptyIface({})
+}

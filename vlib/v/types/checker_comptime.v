@@ -5254,12 +5254,19 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	child_id := tc.first_child_id(&node) or { return }
 	target := tc.parse_type(node.source_value_id())
 	cast_child := tc.a.node(child_id)
+	inner_cast_child_id := tc.unwrap_paren_expr_id(child_id)
+	inner_cast_child := tc.a.node(inner_cast_child_id)
 	if cast_child.kind == .empty {
 		// `Type()` has no value to check; it is reported below, after the target type.
 	} else if cast_child.kind in [.array_literal, .array_init]
 		&& array_like_elem_type(unalias_type(target)) != none {
 		tc.annotate_expected_expr(child_id, unalias_type(target))
 		tc.check_node_with_expected_context(child_id, unalias_type(target))
+	} else if inner_cast_child.kind == .map_init && inner_cast_child.source_value_id() == 0
+		&& map_type_from_receiver(contextual_payload_type(target) or { target }) != none {
+		expected_map := unalias_type(contextual_payload_type(target) or { target })
+		_ = tc.resolve_expr(inner_cast_child_id, expected_map)
+		tc.check_node_with_expected_context(child_id, expected_map)
 	} else if cast_child.kind == .postfix && cast_child.op == .not
 		&& cast_child.children_count == 1
 		&& tc.a.node(tc.a.child(cast_child, 0)).kind == .array_literal
@@ -5676,7 +5683,7 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		}
 		if alias_target is Alias {
 			tc.record_error_at(.assignment_mismatch, 'cannot cast `${actual.name()}` to `${target.name()}` (alias to `${unalias_type(alias_target).name()}`)', id, pos)
-		} else if alias_target is Map {
+		} else if unalias_type(actual) is Map {
 			tc.record_error_at(.assignment_mismatch, 'cannot cast map `${actual.name()}` to `${target.name()}`', id, pos)
 		} else {
 			tc.record_error_at(.assignment_mismatch, 'cannot cast array `${actual.name()}` to `${target.name()}`', id, pos)
@@ -5843,7 +5850,30 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		}
 		return
 	}
-	target_iface := cast_target_interface(target) or { return }
+	target_iface := cast_target_interface(target) or {
+		unwrapped_target := if clean_target is OptionType {
+			unalias_type(clean_target.base_type)
+		} else {
+			clean_target
+		}
+		pos := if clean_target is OptionType {
+			tc.cast_expression_diagnostic_pos(node, clean_target.base_type.name())
+		} else {
+			node.pos
+		}
+		if clean_actual is Map {
+			if unwrapped_target !is Map && unwrapped_target !is SumType && unwrapped_target !is Unknown {
+				tc.record_error_at(.assignment_mismatch, 'cannot cast map `${actual.name()}` to `${target.name()}`', id, pos)
+			}
+		} else if unwrapped_target is Map && clean_actual !is Unknown {
+			if clean_actual is SumType {
+				tc.record_error_at(.assignment_mismatch, 'cannot cast `${actual.name()}` sum type value to `${target.name()}`, use `${tc.source_text_for_node(child_id)} as ${target.name()}` instead', id, pos)
+			} else {
+				tc.record_error_at(.assignment_mismatch, 'cannot cast `${actual.name()}` to `${target.name()}`', id, pos)
+			}
+		}
+		return
+	}
 	mut embedding_path := map[u32]bool{}
 	if tc.interface_embedding_exceeds(target_iface.source_type_id(), 0, mut embedding_path) {
 		decl_id, decl_pos := tc.interface_declaration_diagnostic(target_iface.name())
@@ -6046,8 +6076,9 @@ fn (tc &TypeChecker) container_cast_reinterprets_elems(child_id flat.NodeId, act
 		// `[1, 2, 3]!` is a fixed array literal.
 		child = tc.a.node(tc.a.child(child, 0))
 	}
-	if (child.kind == .array_literal && child.typ == 0)
-		|| (child.kind == .map_init && child.source_value_id() == 0) {
+	if (child.kind == .array_literal && child.typ == 0
+		&& (clean_target is Array || clean_target is ArrayFixed))
+		|| (child.kind == .map_init && child.source_value_id() == 0 && clean_target is Map) {
 		return false
 	}
 	if clean_actual is Array && clean_target is ArrayFixed {
