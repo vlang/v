@@ -13926,6 +13926,18 @@ fn mut_pointer_alias_slot_type(typ &Type) bool {
 	return typ is Pointer && typ.base_type is Alias && unalias_type(typ.base_type) is Pointer
 }
 
+// fn_name_has_generic_instance_marker reports whether `name` contains `_T_`,
+// the marker of an instantiated generic function name.
+@[direct_array_access]
+fn fn_name_has_generic_instance_marker(name string) bool {
+	for i := 1; i + 1 < name.len; i++ {
+		if name[i] == `T` && name[i - 1] == `_` && name[i + 1] == `_` {
+			return true
+		}
+	}
+	return false
+}
+
 // explicit_generic_source_name is the name of the generic source declaration
 // of `call`: the base of an explicit `name[T](...)` callee, or the name before
 // the `_T_` of an instantiated call name; '' when the call has neither.
@@ -13939,7 +13951,7 @@ fn (tc &TypeChecker) explicit_generic_source_name(call flat.Node, info CallInfo,
 			name = tc.generic_call_base_name(*tc.a.child_node(callee, 0)) or { '' }
 		}
 	}
-	if name.len == 0 && info.name.index_after_('_T_', 0) >= 0 {
+	if name.len == 0 && fn_name_has_generic_instance_marker(info.name) {
 		name = info.name.all_before('_T_')
 	}
 	hint.source_name_known = true
@@ -14649,8 +14661,10 @@ fn (tc &TypeChecker) map_builtin_call_info(base_type Type, m Map, method string,
 	return known_method_call(mname, params, return_type)
 }
 
+@[direct_array_access]
 fn checker_is_raw_collection_method_name(name string, prefix string) bool {
-	if !name.starts_with(prefix) {
+	// Nearly every callee is no collection method: its first byte tells.
+	if name.len <= prefix.len || name[0] != prefix[0] || !name.starts_with(prefix) {
 		return false
 	}
 	rest := name[prefix.len..]
@@ -18815,7 +18829,10 @@ fn (tc &TypeChecker) call_has_explicit_generic_args(node flat.Node) bool {
 }
 
 fn (tc &TypeChecker) call_has_explicit_generic_type_args(node flat.Node) bool {
-	fn_node := tc.first_child_node(&node) or { return false }
+	if node.children_count == 0 {
+		return false
+	}
+	fn_node := tc.a.child_node(&node, 0)
 	return fn_node.kind == .index && fn_node.value != 'range'
 		&& !tc.call_callee_index_is_value(fn_node, false)
 		&& tc.generic_call_type_arg_names(fn_node).len > 0

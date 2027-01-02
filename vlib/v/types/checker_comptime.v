@@ -16862,8 +16862,8 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		// Test files (and the preludes loaded with them) routinely declare tiny
 		// fixture functions like `fn a() {}` and then shadow them freely in the
 		// test bodies, so the notice is pure noise there.
-		mut shadows_fn := !is_regular_v_test_file(tc.cur_file)
-			&& tc.shadowed_local_fn_key(lhs_node.value) != none
+		mut shadows_fn := tc.shadowed_local_fn_key(lhs_node.value) != none
+			&& !is_regular_v_test_file(tc.cur_file)
 		if shadows_fn && tc.imported_module_prefix(lhs_id, lhs_node.value) != none
 			&& !tc.source_module_declares_fn(lhs_node.value) {
 			shadows_fn = false
