@@ -11163,6 +11163,19 @@ fn (mut tc TypeChecker) record_uninitialized_reference_field_notices(struct_type
 	}
 }
 
+// call_receiver_is_open_generic_value reports whether the method call `id` in a generic template
+// is on a value whose type is only known in an instance.
+fn (mut tc TypeChecker) call_receiver_is_open_generic_value(id flat.NodeId) bool {
+	callee := tc.a.child_node(tc.a.node(id), 0)
+	if callee.children_count == 0 {
+		return false
+	}
+	receiver_id := tc.a.child(callee, 0)
+	receiver_type := tc.resolve_type(receiver_id)
+	return tc.type_contains_open_part(receiver_type)
+		|| tc.call_receiver_is_open_generic(receiver_id, receiver_type)
+}
+
 // check_or_expr validates check or expr state for types.
 fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 	inner_id := tc.first_child_id(&node) or { return }
@@ -11184,6 +11197,7 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 			}
 		}
 	}
+	mut open_method_call := false
 	if node.children_count >= 2 && node.value !in ['!', '?']
 		&& int(id) != tc.channel_send_or_expr_id && !tc.or_expr_source_can_fail(inner_id) {
 		mut source_type := *unalias_type(tc.resolve_type(inner_id))
@@ -11195,7 +11209,12 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 		inner := tc.a.node(inner_id)
 		unresolved_method_call := inner.kind == .call && inner.children_count > 0
 			&& tc.a.child_node(inner, 0).kind == .selector
-		if (source_type !is Unknown || unresolved_method_call) && tc.should_diagnose(inner_id) {
+		// A method of a value whose type is a type parameter is known only in an instance. Check
+		// the block here as well: an instance uses the ownership scopes counted in the template.
+		open_method_call = unresolved_method_call && tc.cur_fn_is_generic_template()
+			&& tc.call_receiver_is_open_generic_value(inner_id)
+		if (source_type !is Unknown || unresolved_method_call) && !open_method_call
+			&& tc.should_diagnose(inner_id) {
 			if inner.kind == .call {
 				fallback_id := tc.a.child(&node, 1)
 				name := tc.or_block_call_display_name(inner)
@@ -11244,7 +11263,7 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 		or_scope_slot_mark = tc.ownership_scope_slot_mark()
 	}
 	tc.push_scope()
-	if tc.has_ierror_interface() && (tc.failure_has_error(inner_id)
+	if tc.has_ierror_interface() && (tc.failure_has_error(inner_id) || open_method_call
 		|| int(id) == tc.channel_send_or_expr_id) {
 		tc.cur_scope.insert_id(flat.source_type_id('err'), 'err', tc.parse_type(ierror_source_interface_name))
 	}
