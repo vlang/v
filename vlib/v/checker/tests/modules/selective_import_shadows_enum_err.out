@@ -1,0 +1,7 @@
+vlib/v/checker/tests/modules/selective_import_shadows_enum_err/main.v:6:17: error: unknown enum field `blue` for `colors.Color`
+    4 | 
+    5 | fn main() {
+    6 |     color := Color.blue
+      |                    ~~~~
+    7 |     println(color)
+    8 |     println(local_color())

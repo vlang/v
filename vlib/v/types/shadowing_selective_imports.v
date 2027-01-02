@@ -24,9 +24,12 @@ mut:
 // other files keep the type of the module. Every later stage, and every other file that reads the
 // text of a type of this one, then sees a name that means one type only.
 //
-// `declarations` has the top-level declarations of each file, and `selecting` the indexes of those
-// with an import that selects a name.
-fn qualify_shadowing_selective_imports(mut a flat.FlatAst, declarations [][]flat.NodeId, selecting []int) {
+// The result is the tree that the parser builds for the qualified names, but for the few constructs
+// in which only the unqualified name works, see QualifiedFile.
+//
+// `declarations` has the top-level declarations of each file of `file_ids`, and `selecting` the
+// indexes of those with an import that selects a name.
+fn qualify_shadowing_selective_imports(mut a flat.FlatAst, file_ids []int, declarations [][]flat.NodeId, selecting []int) {
 	mut wanted := map[string]bool{}
 	for index in selecting {
 		for id in declarations[index] {
@@ -68,25 +71,129 @@ fn qualify_shadowing_selective_imports(mut a flat.FlatAst, declarations [][]flat
 			}
 		}
 	}
+	mut files := []QualifiedFile{}
+	// The static methods that the files declare for the types that they select, which are methods
+	// of the module: `other.Item.parse`.
+	mut own_statics := map[string]bool{}
 	for index in selecting {
 		selected := take_shadowing_selections(mut a, declarations[index], modules[index], index, declared)
 		if selected.len == 0 {
 			continue
 		}
-		mut names := map[string]string{}
-		for name, typ in selected {
-			names[name] = typ.full_name
-		}
-		mut pending := declarations[index].filter(a.node(it).kind !in [.import_decl, .directive])
-		for pending.len > 0 {
-			id := pending.pop()
-			if int(id) < 0 {
-				continue
+		for id in declarations[index] {
+			node := a.node(id)
+			if node.kind == .fn_decl && node.is_static_type_method() {
+				receiver, _ := flat.decode_static_type_method_name(node.value) or { continue }
+				if receiver in selected {
+					own_statics['${modules[index]}.${node.value}'] = true
+				}
 			}
-			pending << a.children_of(a.node(id))
-			qualify_selected_types_of_node(mut a, int(id), selected, names)
+		}
+		// A file is its marker, its nodes and its own node. The anonymous types among the nodes
+		// are not in the tree of the file.
+		files << QualifiedFile{
+			first:       file_ids[index - 1] + 1
+			last:        file_ids[index]
+			module_name: modules[index]
+			selected:    selected
 		}
 	}
+	for file in files {
+		file.qualify(mut a, own_statics)
+	}
+}
+
+// QualifiedFile is a file with types to qualify.
+struct QualifiedFile {
+	first       int // its first node
+	last        int // the node after its last one
+	module_name string
+	selected    map[string]SelectedType
+}
+
+fn (file &QualifiedFile) qualify(mut a flat.FlatAst, own_statics map[string]bool) {
+	mut names := map[string]string{}
+	for name, typ in file.selected {
+		names[name] = typ.full_name
+	}
+	mut kept := map[int]bool{}
+	mut operands := map[int]bool{}
+	mut patterns := map[int]bool{}
+	for id in file.first .. file.last {
+		node := a.nodes[id]
+		match node.kind {
+			.import_decl {
+				for child in a.children_of(&node) {
+					kept[int(child)] = true
+				}
+			}
+			.selector {
+				base := int(a.child(&node, 0))
+				if own_statics.len > 0 && base >= 0 && a.nodes[base].kind == .ident
+					&& own_statics['${file.module_name}.${flat.encode_static_type_method_name(a.nodes[base].value, node.value)}'] {
+					kept[base] = true
+				}
+			}
+			.string_literal {
+				// `$zero(Item)` and `$new(Item)` have a type operand, not an expression.
+				if node.children_count == 1 && node.value in ['__v_comptime_zero', '__v_comptime_new'] {
+					operands[int(a.child(&node, 0))] = true
+				}
+			}
+			.match_branch {
+				for i in 0 .. node.value.int() {
+					patterns[int(a.child(&node, i))] = true
+				}
+			}
+			else {}
+		}
+	}
+	for id in file.first .. file.last {
+		node := a.nodes[id]
+		if id in kept || node.kind in [.import_decl, .module_decl, .directive] {
+			continue
+		}
+		if node.kind == .ident && id in operands && node.value in names {
+			a.nodes[id].set_source_value_id(flat.source_type_id(names[node.value]))
+			continue
+		}
+		if id in patterns && file.qualify_pattern(mut a, id, names) {
+			continue
+		}
+		file.qualify_node(mut a, id, names)
+	}
+}
+
+// qualify_pattern writes the type of a match branch, `Item` or `Box[int]`, as the parser does for a
+// qualified one: as a member of the module.
+fn (file &QualifiedFile) qualify_pattern(mut a flat.FlatAst, id int, names map[string]string) bool {
+	node := a.nodes[id]
+	if node.kind != .ident || node.source_value == 0 {
+		return false
+	}
+	mut member := node.value_text()
+	typ := file.selected[member.all_before('[')] or { return false }
+	if bracket := member.index('[') {
+		member = member[..bracket] + qualified_selected_types_text(member[bracket..], names, '.')
+	}
+	_, canonical := a.intern_text(member)
+	make_module_member(mut a, id, typ.alias, canonical)
+	return true
+}
+
+// make_module_member makes the node `id` what `mod.Item` is in an expression.
+fn make_module_member(mut a flat.FlatAst, id int, module_alias string, member string) {
+	base := a.add_node(flat.Node{
+		kind:  .ident
+		value: module_alias
+		pos:   a.nodes[id].pos
+	})
+	a.nodes[id].kind = .selector
+	a.nodes[id].source_value = 0
+	a.nodes[id].value = member
+	a.nodes[id].children_start = flat.child_count(a.children.len)
+	a.nodes[id].children_count = 1
+	a.children << base
 }
 
 // take_shadowing_selections removes the types that hide one of another file of the module from the
@@ -105,6 +212,9 @@ fn take_shadowing_selections(mut a flat.FlatAst, ids []flat.NodeId, module_name 
 	for id in imports {
 		node := a.nodes[int(id)]
 		alias := node.typ_text()
+		// Another import of the file can have the full name of the module.
+		other := imports.any(a.node(it).typ_text() == node.value.all_before('.')
+			&& a.node(it).value != node.value)
 		mut kept := 0
 		for i in 0 .. node.children_count {
 			child := a.child(&node, i)
@@ -112,19 +222,22 @@ fn take_shadowing_selections(mut a flat.FlatAst, ids []flat.NodeId, module_name 
 			own := declared['${module_name}.${name}'] or { DeclaredType{} }
 			imported := declared['${node.value}.${name}'] or { DeclaredType{} }
 			// The checker reports a type of the same file, a name that is selected twice, and a
-			// private type. An expression cannot use a module that is imported as `_`.
+			// private type.
 			if own.files.len > 0 && index !in own.files && selections[name] == 1 && imported.is_pub
-				&& alias != '_' {
-				// Another import of the file can have the full name of the module.
-				other := imports.any(a.node(it).typ_text() == node.value.all_before('.')
-					&& a.node(it).value != node.value)
-				if !other && alias != node.value {
+				&& !(alias == '_' && other) {
+				if alias != node.value && !other {
 					a.full_import_types['${file}\x00${node.value}'] = true
 				}
 				selected[name] = SelectedType{
-					alias:     alias
-					full_name: if other { '${alias}.${name}' } else { '${node.value}.${name}' }
+					// `_` is no name for the module: the file has its full one.
+					alias:     if alias == '_' { node.value } else { alias }
+					full_name: if other {
+						'${alias}.${name}'
+					} else {
+						'${node.value}.${name}'
+					}
 				}
+				a.selected_type_names['${file}\x00${name}'] = selected[name].full_name
 				if !imported.is_attribute {
 					continue
 				}
@@ -137,9 +250,9 @@ fn take_shadowing_selections(mut a flat.FlatAst, ids []flat.NodeId, module_name 
 	return selected
 }
 
-// qualify_selected_types_of_node writes the full names of the types that the node `id` names. Its
-// texts can be read in the context of another file, which has no such import.
-fn qualify_selected_types_of_node(mut a flat.FlatAst, id int, selected map[string]SelectedType, names map[string]string) {
+// qualify_node writes the full names of the types that the node `id` names. Its texts can be read
+// in the context of another file, which has no such import.
+fn (file &QualifiedFile) qualify_node(mut a flat.FlatAst, id int, names map[string]string) {
 	node := a.nodes[id]
 	typ := qualified_selected_type(node.typ, names)
 	if typ != node.typ {
@@ -150,22 +263,15 @@ fn qualify_selected_types_of_node(mut a flat.FlatAst, id int, selected map[strin
 		a.nodes[id].set_source_value_id(source_value)
 	}
 	if node.kind == .ident {
-		if found := selected[node.value] {
-			base := a.add_node(flat.Node{
-				kind:  .ident
-				value: found.alias
-				pos:   node.pos
-			})
-			a.nodes[id].kind = .selector
-			a.nodes[id].children_start = flat.child_count(a.children.len)
-			a.nodes[id].children_count = 1
-			a.children << base
+		if found := file.selected[node.value] {
+			make_module_member(mut a, id, found.alias, node.value)
 		}
 		return
 	}
-	// The value of an embedded field is its type, and that of a method starts with its receiver.
+	// An embedded interface has no type but its name, and the name of a method starts with its
+	// receiver. An embedded field keeps the name of its type without the module.
 	if node.kind in [.comptime_if, .sql_expr]
-		|| (node.kind == .field_decl && node.value == flat.source_type_name(node.typ))
+		|| (node.kind == .interface_field && node.op != .dot && node.typ == 0)
 		|| (node.kind == .fn_decl && !node.is_static_type_method()) {
 		separator := if node.kind == .sql_expr { ' . ' } else { '.' }
 		value := qualified_selected_types_text(node.value, names, separator)
@@ -177,7 +283,14 @@ fn qualify_selected_types_of_node(mut a flat.FlatAst, id int, selected map[strin
 	if node.payload == 0 {
 		return
 	}
-	args := node.call_type_args()
+	params := node.generic_params()
+	if node.kind == .comptime_if && params.len > 2 && params[0] == '__v_comptime_match' {
+		// The patterns of a `$match`, after its operand.
+		mut full_params := params[..2].clone()
+		full_params << params[2..].map(qualified_selected_types_text(it, names, '.'))
+		a.nodes[id].set_generic_params(full_params)
+	}
+	args := a.nodes[id].call_type_args()
 	full_args := args.map(qualified_selected_type(it, names))
 	if full_args != args {
 		a.nodes[id].set_call_type_args(full_args)

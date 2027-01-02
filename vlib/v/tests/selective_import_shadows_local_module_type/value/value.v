@@ -44,3 +44,12 @@ pub interface Shape {
 
 @[attribute]
 pub struct Skip {}
+
+pub struct Wrap[T] {
+pub mut:
+	w T
+}
+
+pub interface Speaker {
+	speak() string
+}

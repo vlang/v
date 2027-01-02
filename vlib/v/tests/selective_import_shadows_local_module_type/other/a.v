@@ -45,6 +45,14 @@ struct URL {
 	k int
 }
 
+struct Wrap[T] {
+	local T
+}
+
+interface Speaker {
+	speak() int
+}
+
 struct Holder {
 	Item
 	opt   ?Item

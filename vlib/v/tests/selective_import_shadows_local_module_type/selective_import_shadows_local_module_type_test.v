@@ -61,3 +61,42 @@ fn test_imported_attribute() {
 fn test_types_of_renamed_and_nested_modules() {
 	assert other.show_renamed_import()! == 'host.com /path http importedgreenimportedmade 9 same'
 }
+
+fn test_comptime_zero_values() {
+	expected := 'importedimported0importedimported'
+	assert other.show_zero() == expected
+	assert other.show_zero2() == expected
+}
+
+fn test_match_branches_of_generic_types() {
+	expected := 'imported 3 text g itemwrapother'
+	assert other.show_match() == expected
+	assert other.show_match2() == expected
+}
+
+fn test_anonymous_structs() {
+	expected := 'importeddeepgreensetgivenimported'
+	assert other.show_anonymous() == expected
+	assert other.show_anonymous2() == expected
+}
+
+fn test_embedded_interface() {
+	assert other.show_interface() == 'woof1'
+	assert other.show_interface2() == 'woof1'
+}
+
+fn test_embedded_fields_have_the_name_of_the_source() {
+	for text in [other.show_embedded(), other.show_embedded2()] {
+		assert text.contains('\n    Item: value.Item{')
+		assert !text.contains('value.Item:') && !text.contains('value.Wrap[int]:')
+	}
+}
+
+fn test_pointers_to_generic_types() {
+	assert other.show_pointers() == '2imported'
+	assert other.show_pointers2() == '2imported'
+}
+
+fn test_static_methods_of_the_importing_module() {
+	assert other.show_own_static_methods() == '4extraextramade'
+}

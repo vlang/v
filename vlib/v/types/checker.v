@@ -5071,6 +5071,9 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 			.import_decl {
 				tc.imports[node.typ_text()] = node.value
 				tc.register_file_import(node.typ_text(), node.value)
+				if node.typ_text() == '_' && a.full_import_types['${tc.cur_file}\x00${node.value}'] {
+					tc.register_file_import(node.value, node.value)
+				}
 				tc.register_selective_imports(node)
 			}
 			.enum_decl {

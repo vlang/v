@@ -40,7 +40,7 @@ pub fn name_shared_imports_in_full(mut a flat.FlatAst) {
 			}
 		}
 	}
-	qualify_shadowing_selective_imports(mut a, declarations, selecting)
+	qualify_shadowing_selective_imports(mut a, file_ids, declarations, selecting)
 	// The files of a module can also use its last name without an import.
 	for module_name in modules {
 		alias := module_name.all_after_last('.')
