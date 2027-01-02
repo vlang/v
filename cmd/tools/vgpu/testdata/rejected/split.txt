@@ -1,0 +1,8 @@
+fn main() {
+	line := 'a b'
+	BODY
+}
+---
+println(line.split_nth(' '))
+println(line.split_nth(' ', 'x'))
+println(line.split_n(1, ' '))

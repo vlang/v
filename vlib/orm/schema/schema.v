@@ -110,7 +110,7 @@ fn classify_pg(typ string) ColumnKind {
 	if typ == 'uuid' {
 		return .uuid
 	}
-	if typ in ['bytea'] {
+	if typ == 'bytea' {
 		return .blob
 	}
 	if typ in ['numeric', 'decimal', 'money'] || typ.starts_with('numeric(')

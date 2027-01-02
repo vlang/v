@@ -1,0 +1,19 @@
+fn main() {
+	mut n := 0
+	BODY
+	println(n)
+}
+---
+for i := 0; i < 3; i++ { i := 1 }
+for i := 0; i < 'a'; i++ {}
+for i := 0; i; i++ {}
+for i := 0; i < 3; j++ {}
+for i := 0; i < 3; i += 'a' {}
+for i := 0; i < 3 {}
+for n := 0; n < 3; n++ {}
+for i := 0; i < 3; i++ {}\nprintln(i)
+for n, n in [1] {}
+for i in 0 .. 'a' {}
+for _, mut x in 'abc' {}
+assert n
+assert n == 0, 1

@@ -102,6 +102,7 @@ fn (mut tc TypeChecker) check_dynamic_batches(mut a CheckChunkArgs, chunks &[][]
 		pulled.clear()
 		scratch_scope := tc.begin_check_batch_scope()
 		mut batch := tc.fork_for_parallel_check()
+		batch.callee_memo_store = new_callee_memo()
 		mut cost := i64(0)
 		mut chunk_idx := first
 		for {

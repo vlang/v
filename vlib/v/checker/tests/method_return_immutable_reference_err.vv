@@ -1,0 +1,65 @@
+struct MyObject {
+mut:
+	age int
+}
+
+struct Box[T] {
+	value T
+}
+
+fn (b Box[T]) get() T {
+	return b.value
+}
+
+struct Holder[T] {
+	value T
+}
+
+fn (h Holder[T]) get() T {
+	return h.value
+}
+
+struct Wrapper {
+	object MyObject
+}
+
+fn stored(limit int, h Holder[&MyObject]) &MyObject {
+	return h.value
+}
+
+fn main() {
+	o := MyObject{
+		age: 5
+	}
+	mut b := Box[&MyObject]{
+		value: &o
+	}
+	mut oo := b.get()
+	oo.age = 6
+
+	mut b2 := Box[&MyObject]{
+		value: &o
+	}
+	mut oo2 := b2.value
+	oo2.age = 6
+
+	mut h := Holder[&MyObject]{
+		value: &o
+	}
+	mut oo3 := h.get()
+	oo3.age = 6
+
+	w := Wrapper{}
+	mut b3 := Box[&MyObject]{
+		value: &w.object
+	}
+	println(b3.get().age)
+	mut oo4 := b3.value
+	oo4.age = 6
+
+	chained := Holder[&MyObject]{
+		value: h.get()
+	}
+	mut oo5 := stored(1, chained)
+	oo5.age = 6
+}

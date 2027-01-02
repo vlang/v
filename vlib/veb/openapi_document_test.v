@@ -809,15 +809,15 @@ fn test_typed_openapi_custom_encoder_precedes_reflection_and_accepts_overrides()
 	assert doc.resolve_schema(doc.schema[WireLegacyString]()).len == 0
 	assert json2.encode(WireCustomNumber{}) == '9007199254740993'
 	assert json2.encode(WireLegacyString{}) == '"custom"'
-	assert json2.encode(WireCustomChoice(WireCustomNumber{})) == '{"internal":[],"_type":"WireCustomNumber"}'
+	assert json2.encode(WireCustomChoice(WireCustomNumber{})) == '9007199254740993'
 	choice := doc.resolve_schema(doc.schema[WireCustomChoice]())
 	assert 'discriminator' !in choice
 	variants := choice['anyOf'] or { json2.Any([]json2.Any{}) }.as_array()
 	assert variants.len == 2
-	custom_variant := variants[0]
-	assert api_at(custom_variant, 'properties', 'internal', 'type').str() == 'array'
-	assert api_at(custom_variant, 'properties', '_type', 'enum').as_array()[0].str() == 'WireCustomNumber'
 	name := typeof(WireCustomNumber{}).name
+	assert variants[0].as_map() == {
+		'$ref': json2.Any('#/components/schemas/${name}')
+	}
 	doc.custom_schema(name, {
 		'type': json2.Any('integer')
 	})

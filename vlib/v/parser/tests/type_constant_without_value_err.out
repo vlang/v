@@ -1,0 +1,7 @@
+vlib/v/parser/tests/type_constant_without_value_err.vv:3:7: error: expected a value or type for constant `User.age`
+    1 | struct User {}
+    2 | 
+    3 | const User.age
+      |       ~~~~~~~~
+    4 | 
+    5 | fn main() {

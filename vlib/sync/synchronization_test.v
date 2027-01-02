@@ -559,12 +559,6 @@ fn test_mutex() {
 }
 
 fn test_try_lock_mutex() {
-	// In Windows, try_lock only avalible after Windows 7
-	$if windows {
-		$if !windows_7 ? {
-			return
-		}
-	}
 	mut mx := sync.new_mutex()
 	mx.lock()
 	try_fail := mx.try_lock()
@@ -656,12 +650,6 @@ fn test_rwmutex() {
 }
 
 fn test_try_lock_rwmutex() {
-	// In Windows, try_lock only avalible after Windows 7
-	$if windows {
-		$if !windows_7 ? {
-			return
-		}
-	}
 	mut mx := sync.new_rwmutex()
 
 	// try_rlock will always fail when mx locked
@@ -701,11 +689,6 @@ mut:
 }
 
 fn test_try_lock_zero_value_rwmutex() {
-	$if windows {
-		$if !windows_7 ? {
-			return
-		}
-	}
 	// try_rlock/try_wlock must work on a zero-value RwMutex like lock/rlock
 	// do: all four go through lazy_init(), which also installs the
 	// writer-preference kind instead of the libc default.

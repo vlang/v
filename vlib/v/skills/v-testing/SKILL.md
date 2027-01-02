@@ -37,6 +37,7 @@ builtin.
 | Only affected tests | `v test --changed[=base] dir/` |
 | Affected by explicit path | `v test --changed-path src/lib.v dir/` |
 | Preview selected tests | `v test --dry-run dir/` |
+| Batch cone computation | `v test --fast-cones --changed dir/` |
 | Reuse passed tests | `v test --cache[=dir] dir/` |
 | Changed, cached only | `v test --changed --cache dir/` |
 | Re-run cached tests | `v test --cache-refresh dir/` |
@@ -234,6 +235,13 @@ use `--cache-refresh` after a rebuild.
 
 The test builds also share a V3 module cache in `VTMP`, so unchanged modules are
 compiled once per session.
+
+On large trees, add `--fast-cones` to `--changed`, `--changed-path` or `--cache`. All
+dependency cones then come from one `-print-v-files-manifest` compiler process instead
+of one `-print-v-files` process per test file. Each is a superset of the exact cone: it
+follows the imports of every `$if` branch, and always holds modules that the compiler
+can import by itself, such as `sync`, `time` and `os`. A change can select more tests,
+never fewer. Files without such a cone are asked for with `-print-v-files`.
 
 See `references/TROUBLESHOOTING.md` for other causes of tests not running.
 

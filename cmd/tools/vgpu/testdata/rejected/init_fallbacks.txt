@@ -1,0 +1,145 @@
+struct P {
+	x int = 3
+	s string
+}
+
+enum Color {
+	red
+	green
+}
+
+type Alias = int
+
+type Name = string
+
+fn p_err(n int) ! {
+	if n > 2 {
+		return error('big ${n}')
+	}
+}
+
+fn opt(n int) ?int {
+	if n > 2 {
+		return none
+	}
+	return n
+}
+
+fn res(n int) !int {
+	if n > 2 {
+		return error('big ${n}')
+	}
+	return n
+}
+
+fn ostr(n int) ?string {
+	if n > 2 {
+		return none
+	}
+	return 's${n}'
+}
+
+fn oarr(n int) ?[]int {
+	if n > 2 {
+		return none
+	}
+	return [n]
+}
+
+fn orec(n int) ?P {
+	if n > 2 {
+		return none
+	}
+	return P{
+		x: n
+	}
+}
+
+fn oref(n int) ?&P {
+	if n > 2 {
+		return none
+	}
+	return &P{
+		x: n
+	}
+}
+
+fn omap(n int) ?map[string]int {
+	if n > 2 {
+		return none
+	}
+	return {
+		'a': n
+	}
+}
+
+fn obool(n int) ?bool {
+	if n > 2 {
+		return none
+	}
+	return n == 1
+}
+
+fn oenum(n int) ?Color {
+	if n > 2 {
+		return none
+	}
+	return .green
+}
+
+fn oalias(n int) ?Alias {
+	if n > 2 {
+		return none
+	}
+	return n
+}
+
+fn ou8(n int) ?u8 {
+	if n > 2 {
+		return none
+	}
+	return u8(n)
+}
+
+fn of64(n int) ?f64 {
+	if n > 2 {
+		return none
+	}
+	return f64(n)
+}
+
+fn main() {
+	BODY
+}
+---
+x := opt(3) or { none }\nprintln(1)
+x := ostr(3) or { none }\nprintln(1)
+x := oarr(3) or { none }\nprintln(1)
+x := orec(3) or { none }\nprintln(1)
+x := oref(3) or { none }\nprintln(1)
+x := omap(3) or { none }\nprintln(1)
+x := obool(3) or { none }\nprintln(1)
+x := oenum(3) or { none }\nprintln(1)
+fn Z_f(n int) Color {\nreturn oenum(n) or { .red }\n}@@x := Z_f(1)\nprintln(x)
+x := oenum(1) or { .red }\nprintln(x)
+x := oenum(3) or { .red }\nprintln(x)
+mut m := map[string]Color{}\nx := m['a'] or { .red }\nprintln(x)
+x := oalias(3) or { none }\nprintln(1)
+x := ou8(3) or { none }\nprintln(1)
+x := of64(3) or { none }\nprintln(1)
+fn Z_f(n int) ?(int, string) {\nreturn opt(n) or { none }, 'a'\n}@@println(1)
+fn Z_f(n int) ?int {\nreturn opt(n) or { opt(n - 2) or { none } }\n}@@println(Z_f(3) or { 9 })\nprintln(Z_f(7) or { 9 })
+fn Z_f(n int) ?int {\nreturn opt(n) or { opt(n - 2) }\n}@@println(Z_f(3) or { 9 })\nprintln(Z_f(7) or { 9 })
+fn Z_f(n int) ?int {\nreturn 1 + (opt(n) or { none })\n}@@println(1)
+fn Z_f(n int) int {\nreturn opt(n) or { none }\n}@@println(1)
+fn Z_f(n int) !int {\nreturn opt(n) or { none }\n}@@println(1)
+fn Z_f(n int) ?int {\nreturn opt(n) or { error('a') }\n}@@println(1)
+fn Z_f(n int) int {\nreturn res(n) or { error('a') }\n}@@println(1)
+fn Z_f(n int) !int {\nreturn res(n) or { 'x' }\n}@@println(1)
+fn Z_f(n int) ! {\nreturn p_err(n) or { error('c: ${err}') }\n}@@Z_f(7) or { println(err) }
+x := omap(7) or { {} }\nprintln(x.len)
+x := opt(7) or { 2.5 }\nprintln(x)
+x := ostr(7) or { 5 }\nprintln(x)
+x := opt(7) or { }\nprintln(x)
+x := opt(7) or { println('a') }\nprintln(x)
+opt(7) or { 'x' }\nprintln(1)

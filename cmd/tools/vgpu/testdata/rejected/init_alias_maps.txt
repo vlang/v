@@ -1,0 +1,12 @@
+type Block = int
+type Size = u32
+struct Rec { a int }
+enum En { a b }
+type Sum = Rec | int
+struct Box { ty Block = 7 }
+fn block(n int) Block { return Block(n) }
+fn size(n u32) Size { return Size(n) }
+---
+m := {block(5): 'a', block(6): 1}\nprintln(m.len)
+m := {'a': block(5), 'b': 'x'}\nprintln(m.len)
+mut m := map[Block][]&Rec{}\nm[block(3)] << &Rec{a: 4}\nprintln(m[block(3)][0].a)

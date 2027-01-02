@@ -142,15 +142,25 @@ int vg_import(unsigned index, unsigned field) {
 int vg_load_module(unsigned start, unsigned length, unsigned module_id) {
     @autoreleasepool {
         if (!module_id || start >= source.length || length > source.length-start) return 0;
-        // Mirror the bootstrap reader's zero-length builtin case import.
+        // Mirror the bootstrap reader's zero-length import of the builtin module.
         if (!length && module_id == source.length + 1) {
             offsets.length -= 4;
-            if (!append_file(@"vlib/builtin/rune_map.v") ||
-                !append_file(@"cmd/tools/vgpu/builtin/case.v")) return 0;
+            for (NSString *file in @[@"vlib/builtin/rune_map.v",
+                                     @"cmd/tools/vgpu/builtin/case.v",
+                                     @"cmd/tools/vgpu/builtin/channel.v",
+                                     @"cmd/tools/vgpu/builtin/equal.v",
+                                     @"cmd/tools/vgpu/builtin/format.v",
+                                     @"cmd/tools/vgpu/builtin/map.v",
+                                     @"cmd/tools/vgpu/builtin/number.v",
+                                     @"cmd/tools/vgpu/builtin/parts.v",
+                                     @"cmd/tools/vgpu/builtin/string.v",
+                                     @"cmd/tools/vgpu/builtin/support.v",
+                                     @"cmd/tools/vgpu/builtin/text.v"]) {
+                if (!append_file(file)) return 0;
+                [modules appendBytes:&module_id length:4];
+            }
             unsigned end = (unsigned)source.length;
             [offsets appendBytes:&end length:4];
-            [modules appendBytes:&module_id length:4];
-            [modules appendBytes:&module_id length:4];
             return (int)paths.count;
         }
         NSString *name = [[NSString alloc] initWithBytes:(const char *)source.bytes + start
@@ -176,6 +186,32 @@ int vg_load_embed(unsigned start, unsigned length, unsigned tag) {
         const unsigned *starts = offsets.bytes;
         NSUInteger file = 0;
         while (file+1 < paths.count && starts[file+1] <= start) file++;
+        if (start && ((const char *)source.bytes)[start-1] == '@') {
+            // The path of the requesting file, its directory or its module root.
+            char resolved[PATH_MAX];
+            if (!realpath(paths[file].fileSystemRepresentation, resolved)) return 0;
+            NSString *origin = @(resolved), *text = origin;
+            if (![name isEqualToString:@"FILE"]) text = origin.stringByDeletingLastPathComponent;
+            if ([name isEqualToString:@"VMODROOT"])
+                for (NSString *parent = text; ; parent = parent.stringByDeletingLastPathComponent) {
+                    if ([NSFileManager.defaultManager
+                            fileExistsAtPath:[parent stringByAppendingPathComponent:@"v.mod"]]) {
+                        text = parent;
+                        break;
+                    }
+                    if (parent.length < 2) break;
+                }
+            offsets.length -= 4;
+            unsigned begin = (unsigned)source.length, padding = 0;
+            [offsets appendBytes:&begin length:4];
+            [source appendBytes:text.UTF8String length:strlen(text.UTF8String)];
+            [source appendBytes:&padding length:4];
+            [paths addObject:origin];
+            [modules appendBytes:&tag length:4];
+            unsigned end = (unsigned)source.length;
+            [offsets appendBytes:&end length:4];
+            return (int)paths.count;
+        }
         NSString *prefix = @"@VEXEROOT/";
         NSString *path = [name hasPrefix:prefix]
             ? [NSFileManager.defaultManager.currentDirectoryPath
@@ -290,6 +326,32 @@ void vg_report(unsigned pos, const char *message) {
     }
 }
 
+// Compile the C support files that no toolchain has built yet. Returns the objects to link.
+static NSArray *native_objects(NSString *dir, NSString *object, NSArray *inputs) {
+    NSFileManager *fs = NSFileManager.defaultManager;
+    BOOL missing = NO;
+    for (NSString *input in inputs) missing |= [input hasSuffix:@".o"] && ![fs fileExistsAtPath:input];
+    if (!missing) return inputs;
+    NSString *root = fs.currentDirectoryPath;
+    NSTask *task = [NSTask new];
+    task.launchPath = @"/bin/sh";
+    NSMutableArray *args = [@[[root stringByAppendingPathComponent:@"cmd/tools/vgpu/standalone/native.sh"],
+                              root, dir, object] mutableCopy];
+    [args addObjectsFromArray:inputs];
+    task.arguments = args;
+    NSPipe *pipe = [NSPipe pipe];
+    task.standardOutput = pipe;
+    // Without the script, the linker reports the missing objects.
+    if (![fs fileExistsAtPath:args[0]]) return inputs;
+    if (![task launchAndReturnError:NULL]) return nil;
+    NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
+    [task waitUntilExit];
+    if (task.terminationStatus) return nil;
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return [[text stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]
+            componentsSeparatedByString:@"\n"];
+}
+
 // Use the system linker directly. The compiler never needs a V executable
 // or Clang to run another self build.
 static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild, NSArray *inputs, NSData *object) {
@@ -308,6 +370,8 @@ static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild, NSArray *
                       stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSMutableArray *args = [@[@"ld", @"-arch", @"arm64", @"-platform_version", @"macos",
                               @"11.0", @"11.0", @"-syslibroot", root, @"-o", output, obj, @"-lSystem"] mutableCopy];
+    inputs = native_objects(dir, obj, inputs);
+    if (!inputs) return NO;
     [args addObjectsFromArray:inputs];
     if (rebuild) {
         NSString *rt = [dir stringByAppendingPathComponent:@"runtime.o"];
@@ -351,7 +415,7 @@ int vg_finish(int index, int rebuild) {
             NSString *name = [[NSString alloc] initWithBytes:(const char *)source.bytes + start
                                                       length:end-start encoding:NSASCIIStringEncoding];
             if (!name.length) return 1;
-            // C dependencies must already have been built by the native toolchain.
+            // native_objects() builds missing objects from the source beside them.
             if ([name hasSuffix:@".c"] || [name hasSuffix:@".h"])
                 name = [name.stringByDeletingPathExtension stringByAppendingPathExtension:@"o"];
             [inputs addObject:[fs.currentDirectoryPath stringByAppendingPathComponent:name]];

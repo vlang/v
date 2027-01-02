@@ -6674,6 +6674,10 @@ fn (g &FlatGen) promoted_embedded_struct_path_for_selector(base_type types.Type,
 	if type_name == 0 {
 		return none
 	}
+	if g.struct_embedded_fields(type_name).len == 0 {
+		// Nothing to walk: most selector bases embed no struct.
+		return none
+	}
 	mut seen := map[u32]bool{}
 	return g.promoted_embedded_struct_path(type_name, short_name, mut seen)
 }

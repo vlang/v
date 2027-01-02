@@ -508,27 +508,170 @@ fn test_tour_module_declares_the_wasi_import_it_prints_through() {
 	assert text.contains('_start'), 'no _start export in the module'
 }
 
-// test_tour_float_is_refused_not_misanswered is the known gap, pinned. A
-// program that prints a float is not supposed to compile today: strconv's
-// formatter lives in f64_str.c.v, a C-backend file, so wasm has no body for it
-// and the SSA builder panics on an unregistered f64.str. This case exists so
-// that the day the gap is closed it fails and has to be rewritten, rather than
-// passing silently with a value nobody checked.
-fn test_tour_float_is_refused_not_misanswered() {
+// String arrays join and stringify through the builtin spellings `[]string.join`
+// and `[]string.str`, and the string/array methods the wasm runtime supplies
+// (`to_upper` ... `fields`, `clone`, array `delete`/`insert`/`sort`, `[]u8.hex`).
+// The wasm build materializes no builtin source bodies, so the SSA runtime must
+// provide those implementations; before it did, every such call resolved to an
+// empty dispatch stub and printed a blank line, a default value, or panicked.
+fn test_string_array_join_and_str_print_text() {
 	source := '
+struct Main {
+	data []string
+}
+
+fn gs() string {
+	return "  hello  "
+}
+
 fn main() {
-	f := 1.5
-	println("f=\${f}")
+	m := Main{["this", "is", "m"]}
+	a := ["this", "is", "a"]
+	println(m.data.join(" "))
+	println(a.join(" "))
+	println(m.data)
+	println(a)
+	println(a[0])
+	s := gs()
+	println(s.trim_space())
+	println(s.to_upper())
+	println(s.to_lower())
+	println(s.contains("ell"))
+	println(s.starts_with("  he"))
+	println(s.ends_with("lo  "))
+	println(s.index("l"))
+	println(s.last_index("l"))
+	println(s.replace("l", "L"))
+	println(s.reverse())
+	println(s.repeat(2))
+	println(s.substr(2, 7))
+	println(s.bytes().len)
+	println(s.split("l").len)
+	println(s.fields().len)
+	println(s.clone())
+	mut d := [3, 1, 2]
+	d.delete(0)
+	println(d.first())
+	mut ins := [1, 2, 3]
+	ins.insert(1, 9)
+	println(ins.len)
+	mut ss := ["b", "a"]
+	ss.sort()
+	println(ss.first())
+	b := [u8(104), u8(105)]
+	println(b.hex())
 }
 '
-	dir := os.join_path(tour_workspace(), 'float')
-	os.mkdir_all(dir) or { panic(err) }
-	src := os.join_path(dir, 'float.v')
-	os.write_file(src, source) or { panic(err) }
-	out := os.join_path(dir, 'float.c')
-	res := os.exec([tour_compiler(), '-gc', 'none', '-b', 'wasm', '-o', out, src])
-	assert res.exit_code != 0, 'a float program compiled, so the gap may be closed: ${res.output}'
-	assert res.output.contains('f64.str'), 'a float program failed for another reason: ${res.output}'
+	module := tour_compile('arr_str_join', source) or {
+		assert false, 'the wasm build refused a string array program: ${err.msg()}'
+		return
+	}
+	assert module.len > 8, 'the output is too short to be a wasm module'
+	assert module[0] == 0x00 && module[1] == 0x61 && module[2] == 0x73
+		&& module[3] == 0x6d, 'the output does not start with the wasm magic'
+
+	node := tour_node_bin() or {
+		eprintln('> node unavailable; the module was validated but not executed')
+		return
+	}
+	out, code := tour_run('arr_str_join', module, '_start')
+	expected := [
+		'this is m',
+		'this is a',
+		"['this', 'is', 'm']",
+		"['this', 'is', 'a']",
+		'this',
+		'hello',
+		'  HELLO  ',
+		'  hello  ',
+		'true',
+		'true',
+		'true',
+		'Option(4)',
+		'Option(5)',
+		'  heLLo  ',
+		'  olleh  ',
+		'  hello    hello  ',
+		'hello',
+		'9',
+		'3',
+		'1',
+		'  hello  ',
+		'1',
+		'4',
+		'a',
+		'6869',
+	]
+	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
+	assert guest.len == expected.len, 'expected ${expected.len} lines, got ${guest.len}: ${out}'
+	for i, want in expected {
+		assert guest[i] == want, 'line ${i}: got `${guest[i]}`, want `${want}`'
+	}
+	assert code == 0, 'the host reported a non-zero exit: ${out}'
+}
+
+// test_tour_float_print_text prints floats through `f64.str` and `f32.str`,
+// whose bodies the SSA runtime supplies. The prints cover both notations the
+// formatter chooses, the special words for zero and the infinities, and the
+// string parses that pair with them.
+fn test_tour_float_print_text() {
+	source := '
+fn gs() string {
+	return "3.5"
+}
+
+fn gf() f64 {
+	return 0.1
+}
+
+fn main() {
+	println(gf())
+	println(f64(2))
+	println(-1.5)
+	println(0.0001)
+	println(1.0e6)
+	println(6.02e23)
+	println(f32(0.1))
+	println(f32(1) / f32(3))
+	println(gs().f64())
+	println("-2.5".f64())
+	println(gs().f32())
+	println("1e3".f64())
+}
+'
+	module := tour_compile('float_print', source) or {
+		assert false, 'the wasm build refused a float program: ${err.msg()}'
+		return
+	}
+	assert module.len > 8, 'the output is too short to be a wasm module'
+	assert module[0] == 0x00 && module[1] == 0x61 && module[2] == 0x73
+		&& module[3] == 0x6d, 'the output does not start with the wasm magic'
+
+	node := tour_node_bin() or {
+		eprintln('> node unavailable; the module was validated but not executed')
+		return
+	}
+	out, code := tour_run('float_print', module, '_start')
+	expected := [
+		'0.1',
+		'2.0',
+		'-1.5',
+		'0.0001',
+		'1e+06',
+		'6.02e+23',
+		'0.1',
+		'0.33333334',
+		'3.5',
+		'-2.5',
+		'3.5',
+		'1000.0',
+	]
+	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
+	assert guest.len == expected.len, 'expected ${expected.len} lines, got ${guest.len}: ${out}'
+	for i, want in expected {
+		assert guest[i] == want, 'line ${i}: got `${guest[i]}`, want `${want}`'
+	}
+	assert code == 0, 'the host reported a non-zero exit: ${out}'
 }
 
 fn tour_check_value(name string, expected string) {
@@ -867,4 +1010,517 @@ fn main() {
 	assert code == 0, out
 	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
 	assert guest == ['line=[hello]', 'rest=[world]'], out
+}
+
+// tour_check_c_parity runs one program in a WASM module and in a C build. It
+// returns the lines that both of them print, which must be the same.
+fn tour_check_c_parity(tag string, source string) ![]string {
+	module := tour_compile(tag, source)!
+	tour_node_bin() or { return error('node is unavailable') }
+	wasm_out, code := tour_run(tag, module, '_start')
+	assert code == 0, wasm_out
+	dir := os.join_path(tour_workspace(), tag)
+	exe := os.join_path(dir, '${tag}_c.exe')
+	build := os.exec([@VEXE, '-gc', 'none', '-o', exe, os.join_path(dir, '${tag}.v')])
+	assert build.exit_code == 0, build.output
+	run := os.exec([exe])
+	assert run.exit_code == 0, run.output
+	got := wasm_out.split_into_lines()
+	want := run.output.split_into_lines()
+	assert got.len == want.len, 'WASM printed ${got.len} lines, C printed ${want.len}'
+	for i, line in want {
+		assert got[i] == line, 'line ${i}: WASM printed `${got[i]}`, C printed `${line}`'
+	}
+	return want
+}
+
+// test_tour_float_text_matches_c formats random bits, every power of two with its
+// neighbours, powers of ten and the lowest subnormals, whose shortest digits only
+// exact arithmetic finds.
+fn test_tour_float_text_matches_c() {
+	lines := tour_check_c_parity('float_text_parity', '
+import math
+
+fn show(x f64) {
+	println(x.str())
+	println((-f32(x)).str())
+}
+
+fn main() {
+	show(9007199254740992.0)
+	show(1e9 / 7.0)
+	show(1.7976931348623157e308)
+	show(0.0)
+	show(f64(f32(0.0001)))
+	mut failed := 0
+	mut s := u64(0x9E3779B97F4A7C15)
+	for _ in 0 .. 10000 {
+		s ^= s << 13
+		s ^= s >> 7
+		s ^= s << 17
+		x := math.f64_from_bits(s)
+		y := math.f32_from_bits(u32(s >> 16))
+		println(x.str())
+		println(y.str())
+		if x == x && x.str().f64() != x {
+			failed++
+		}
+		if y == y && y.str().f32() != y {
+			failed++
+		}
+		show(f64(s >> 44) / 1000)
+	}
+	println("failed round trips: " + failed.str())
+	for e in 0 .. 2048 {
+		for d in -1 .. 2 {
+			println(math.f64_from_bits((u64(e) << 52) + u64(i64(d))).str())
+			println(math.f32_from_bits((u32(e) << 23) + u32(d)).str())
+		}
+	}
+	for i in 0 .. 300 {
+		println(math.f64_from_bits(u64(i)).str())
+		println(math.f32_from_bits(u32(i)).str())
+	}
+	mut p := 1.0
+	for _ in 0 .. 25 {
+		for d in -2 .. 3 {
+			show(math.f64_from_bits(math.f64_bits(p) + u64(i64(d))))
+			show(math.f64_from_bits(math.f64_bits(1.0 / p) + u64(i64(d))))
+		}
+		p *= 10
+	}
+}
+') or {
+		eprintln('> ${err}')
+		return
+	}
+	assert lines[0] == '9.007199254740992e+15'
+	assert lines[2] == '1.4285714285714287e+08'
+	assert lines[4] == '1.7976931348623157e+308'
+	assert lines[5] == '-inf'
+	assert lines[6] == '0.0'
+	assert lines[7] == '-0.0'
+	assert 'failed round trips: 0' in lines
+}
+
+// test_tour_float_parse_matches_c parses long and random decimals, midpoints
+// between two floats, the special words and malformed numbers.
+fn test_tour_float_parse_matches_c() {
+	lines := tour_check_c_parity('float_parse_parity', '
+import math
+
+fn show(s string) {
+	println(s + " " + s.f64().str() + " " + math.f64_bits(s.f64()).str() + " " +
+		math.f32_bits(s.f32()).str())
+}
+
+fn main() {
+	for s in ["450.98857e-15", "-0", "9999999999999999999", "9223372036854775808",
+		"9007199254740993", "9007199254740993.00000000000000000000001", "-0.0", "INF", "-Infinity",
+		"NaN", "-nan", "infx", "1e", "1e+", "-1e", "1__0", "1_0", "_1", "1_", "1.2.3", ".5", "5.", ".",
+		"", "-", "e5", " 1", "1 ", "1e1_0", "1e309", "-1e400", "1e-400", "0e99999999999",
+		"1e99999999999999999999", "1.7976931348623158e308", "1.7976931348623159e308",
+		"2.4703282292062327e-324", "2.4703282292062328e-324", "2.2250738585072011e-308",
+		"1.00000000000000011102230246251565404236316680908203125",
+		"1.00000000000000011102230246251565404236316680908203126"] {
+		show(s)
+	}
+	zeros := "0".repeat(1000)
+	nines := "9".repeat(900)
+	for s in ["0." + zeros + "1e1001", "1" + zeros + "e-1000", nines + "e-900", "0." + nines,
+		"9007199254740993." + zeros + "1", "9007199254740992." + nines] {
+		show(s)
+	}
+	mut x := u64(0x9E3779B97F4A7C15)
+	for i in 0 .. 12000 {
+		mut s := ""
+		for _ in 0 .. 1 + i % 3 {
+			x ^= x << 13
+			x ^= x >> 7
+			x ^= x << 17
+			s += (x >> (x & 31)).str()
+			if s.len < 22 && i & 8 == 0 {
+				s += "."
+			}
+		}
+		if i % 4 > 0 {
+			s += if i % 4 == 1 { "e-" } else { "E+" }
+			s += (x % if i % 4 == 3 { u64(20) } else { u64(330) }).str()
+		}
+		show(s)
+	}
+}
+') or {
+		eprintln('> ${err}')
+		return
+	}
+	assert lines[1].starts_with('-0 -0.0 ')
+	assert lines[2].starts_with('9999999999999999999 1e+19 ')
+	assert lines[4].starts_with('9007199254740993 9.007199254740992e+15 ')
+	assert lines[5].contains(' 9.007199254740994e+15 ')
+}
+
+// test_tour_array_changes_leave_slices_alone covers arrays that share a buffer:
+// deleting, inserting and appending must copy it first.
+fn test_tour_array_changes_leave_slices_alone() {
+	lines := tour_check_c_parity('array_slices', '
+struct S {
+mut:
+	a []int
+}
+
+fn (mut s S) grow() int {
+	for i in 0 .. 20 {
+		s.a << 100 + i
+	}
+	return 1
+}
+
+fn show(a []int) {
+	mut line := ""
+	for x in a {
+		line += x.str() + " "
+	}
+	println(line)
+}
+
+fn main() {
+	mut b := [1, 2, 3, 4, 5, 6]
+	mut s := S{}
+	s.a = b[0..3]
+	s.a.delete(0)
+	show(s.a)
+	show(b)
+	for i in 0 .. 3 {
+		s.a = unsafe { b[1..4] }
+		s.a.delete(i)
+		show(s.a)
+		s.a = unsafe { b[1..4] }
+		s.a.insert(i, 9)
+		show(s.a)
+		s.a = unsafe { b[1..4] }
+		s.a << i
+		show(s.a)
+		s.a = unsafe { b[1..4] }
+		s.a.delete_last()
+		s.a << [7, 8]
+		show(s.a)
+		s.a = unsafe { b[1..4] }
+		unsafe { s.a.free() }
+		show(b)
+	}
+	view := unsafe { b[1..5] }
+	b.delete(1)
+	b.delete(0)
+	show(b)
+	show(view)
+	mut one := [7]
+	one.delete(0)
+	one << 3
+	show(one)
+	s.a = [1, 2, 3]
+	s.a.delete(s.grow())
+	show(s.a)
+	mut cleared := [1, 2, 3]
+	cleared.delete(0)
+	unsafe {
+		cleared.len = 3
+	}
+	show(cleared)
+}
+') or {
+		eprintln('> ${err}')
+		return
+	}
+	assert lines[..3] == ['2 3 ', '1 2 3 4 5 6 ', '3 4 ']
+	assert lines.last() == '2 3 0 '
+}
+
+// Appending to and deleting from a `[]string` must leave an array that prints and
+// joins, and earlier texts must survive the work that builds later ones.
+fn test_tour_changed_string_array_prints_and_joins() {
+	lines := tour_check_c_parity('changed_string_array', '
+fn main() {
+	mut a := ["one", "two", "three"]
+	a << "four"
+	a << ["five", "six"]
+	a.delete(1)
+	println(a)
+	println(a.join("-"))
+	a.delete(a.len - 1)
+	a.delete(0)
+	a << "seven"
+	println(a)
+	println(a.join(""))
+	mut kept := []string{}
+	for i in 0 .. 300 {
+		a << i.str()
+		kept << a.str()
+		kept << a.join(",")
+		a.delete(i % a.len)
+		if a.len > 5 {
+			a.delete(0)
+		}
+	}
+	for text in kept {
+		println(text)
+	}
+	for a.len > 0 {
+		a.delete(0)
+	}
+	println(a)
+	println(a.join(",") + "|")
+}
+') or {
+		eprintln('> ${err}')
+		return
+	}
+	assert lines[..4] == ["['one', 'three', 'four', 'five', 'six']", 'one-three-four-five-six',
+		"['three', 'four', 'five', 'seven']", 'threefourfiveseven']
+}
+
+fn test_tour_delete_out_of_range_panics() {
+	for index in ['3', '-1'] {
+		tag := 'delete_out_of_range_${index.int() + 1}'
+		module := tour_compile(tag, '
+fn pick() int {
+	return ${index}
+}
+
+fn main() {
+	mut a := [1, 2, 3]
+	a.delete(pick())
+	println(a.len)
+}
+')!
+		tour_node_bin() or { return }
+		out, _ := tour_run(tag, module, '_start')
+		assert out.contains('PROC_EXIT=1'), out
+		assert out.contains('array.delete: index out of range (i,a.len):${index}, 3'), out
+	}
+}
+
+// Case conversion and splitting run the builtin sources.
+fn test_tour_unicode_strings_match_c() {
+	lines := tour_check_c_parity('unicode_strings', '
+fn text(s string) string {
+	return s
+}
+
+fn show(parts []string) {
+	println(parts.len.str() + " " + parts.join("|"))
+}
+
+fn main() {
+	for s in ["éÀ", "Straße ÑandÚ", "ΑΒΓ αβγ", "привет МИР", "日本語a", "plain Text", "z{[@`", "", "ŉǅ"] {
+		println(s.to_upper())
+		println(s.to_lower())
+		show(s.split(""))
+	}
+	for delimiter in [",", "--", "é", "abc", ""] {
+		show(text("a,b,,c,--d--é,é").split(delimiter))
+		show(text("").split(delimiter))
+	}
+	for part in text("a,bc,,d").split(",") {
+		println(part)
+	}
+	for part in text("aaa").split("aa") {
+		println(part)
+	}
+}
+') or {
+		eprintln('> ${err}')
+		return
+	}
+	assert lines[..3] == ['ÉÀ', 'éà', '2 é|À']
+}
+
+// test_tour_copies_keep_their_elements grows arrays whose buffer a copy still uses:
+// a struct copy, a by-value parameter, a map value and the result of a split.
+fn test_tour_copies_keep_their_elements() {
+	lines := tour_check_c_parity('array_copies', '
+struct Path {
+mut:
+	pts   []int
+	names []string
+}
+
+fn (p Path) with(x int) Path {
+	mut q := p
+	q.pts << x
+	q.names << "n" + x.str()
+	return q
+}
+
+fn (p Path) inserted(x int) Path {
+	mut q := p
+	q.pts.insert(0, x)
+	return q
+}
+
+fn show(pts []int, names []string) {
+	mut line := ""
+	for x in pts {
+		line += x.str() + " "
+	}
+	println(line + names.join(","))
+}
+
+// reuse allocates arrays of many sizes, which take the buffers that were released.
+fn reuse() {
+	for n in 1 .. 40 {
+		mut numbers := []int{len: n, init: 7777}
+		numbers << 1
+		mut names := []string{}
+		for k in 0 .. n {
+			names << "other" + k.str()
+		}
+		if numbers.len + names.len == 0 {
+			println("empty")
+		}
+	}
+}
+
+fn grow_during_call(before []int, mut p Path) {
+	for i in 0 .. 6 {
+		p.pts << i
+	}
+	reuse()
+	show(before, [])
+}
+
+fn text(s string) string {
+	return s
+}
+
+fn main() {
+	a := Path{
+		pts:   [1, 2, 3]
+		names: ["x", "y"]
+	}
+	b := a.with(4)
+	c := a.inserted(5)
+	// The buffers of these have already grown once or more.
+	d := b.with(6)
+	e := d.with(7).with(8).with(9)
+	reuse()
+	for p in [0, 1, 2, 3, 4] {
+		q := if p == 0 { a } else if p == 1 { b } else if p == 2 { c } else if p == 3 { d } else { e }
+		show(q.pts, q.names)
+	}
+	mut built := Path{}
+	built.pts << 1
+	built.pts << 2
+	built.pts << 3
+	mut grown := built
+	for i in 4 .. 10 {
+		grown.pts << i
+	}
+	reuse()
+	show(built.pts, [])
+	show(grown.pts, [])
+	mut w := Path{
+		pts: [1, 2, 3]
+	}
+	grow_during_call(w.pts, mut w)
+	mut m := map[string][]int{}
+	m["k"] = [1, 2, 3]
+	saved := m["k"]
+	m["k"] << 4
+	m["k"] << [5, 6, 7, 8]
+	reuse()
+	show(saved, [])
+	show(m["k"], [])
+	for separator in ["", ","] {
+		parts := Path{
+			names: text("p,q").split(separator)
+		}
+		more := parts.with(1).with(2).with(3)
+		reuse()
+		show([], parts.names)
+		show([], more.names)
+	}
+	mut own := [1, 2, 3]
+	own << own
+	own << own[0]
+	own.insert(0, own[2])
+	show(own, [])
+}
+') or {
+		eprintln('> ${err}')
+		return
+	}
+	assert lines[..3] == ['1 2 3 x,y', '1 2 3 4 x,y,n4', '5 1 2 3 x,y']
+}
+
+// The scratch buffer of a sort is released, and so are the buffers that the float
+// conversions use, so later arrays reuse their memory.
+fn test_tour_runtime_buffers_are_released() {
+	module := tour_compile('released_buffers', '
+fn work(n int) {
+	for i in 0 .. n {
+		mut a := [5, 3, 9, i % 7, 1, 8]
+		a.sort(a > b)
+		mut empty := []int{}
+		empty.sort(a > b)
+		x := 1.0 / f64(i + 3)
+		text := x.str()
+		if a[0] != 9 || text.f64() != x {
+			println("wrong")
+		}
+		unsafe { a.free() }
+	}
+}
+
+fn address() u64 {
+	a := []int{len: 2000}
+	return u64(voidptr(a.data))
+}
+
+fn main() {
+	work(10)
+	before := address()
+	work(2000)
+	// The texts themselves take 64 bytes each.
+	println(address() - before < 200000)
+}
+')!
+	tour_node_bin() or { return }
+	out, code := tour_run('released_buffers', module, '_start')
+	assert code == 0, out
+	assert out.split_into_lines() == ['true'], out
+}
+
+// A program that imports strconv for one function only exports what it uses, not
+// the float helpers that are declared in a `$if` block of the module.
+fn test_tour_strconv_import_exports_what_it_uses() {
+	module := tour_compile('strconv_exports', '
+import strconv
+
+fn main() {
+	println(strconv.atoi("12") or { 0 })
+	println(1.5)
+}
+')!
+	text := module.bytestr()
+	assert text.contains('strconv__atoi')
+	for name in ['big_mul_add', 'shortest_decimal', 'float_to_str', 'round_ratio', 'ftoa_64', 'atof64'] {
+		assert !text.contains(name), name
+	}
+}
+
+// The allocator has no alignment beyond 16 bytes, so `C.aligned_alloc` is refused.
+fn test_tour_aligned_alloc_is_refused() {
+	tour_compile('aligned_alloc', '
+fn C.aligned_alloc(alignment usize, size usize) voidptr
+
+fn main() {
+	p := unsafe { C.aligned_alloc(64, 64) }
+	println(u64(p) % 64)
+}
+') or {
+		assert err.msg().contains('unsupported external function `C.aligned_alloc`'), err.msg()
+		return
+	}
+	assert false, 'the wasm build accepted C.aligned_alloc'
 }

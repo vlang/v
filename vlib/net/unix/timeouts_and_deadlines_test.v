@@ -281,13 +281,18 @@ fn check_write_timeout(use_deadline bool) ! {
 	} else {
 		client.set_write_timeout(unix_test_timeout)
 	}
-	sw := time.new_stopwatch()
-	timed_out := if _ := client.write(data) {
-		false
-	} else {
-		err.code() == net.err_timed_out_code
+	mut sw := time.new_stopwatch()
+	mut timed_out := false
+	mut elapsed := time.Duration(0)
+	// Windows takes a whole write of any size while the send buffer has room left.
+	for _ in 0 .. 8 {
+		sw.restart()
+		client.write(data) or {
+			elapsed = sw.elapsed()
+			timed_out = err.code() == net.err_timed_out_code
+			break
+		}
 	}
-	elapsed := sw.elapsed()
 	done <- true
 	watchdog.wait()
 	assert timed_out, 'expected write() to time out'

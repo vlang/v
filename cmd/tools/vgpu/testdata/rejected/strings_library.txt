@@ -1,0 +1,17 @@
+fn main() {
+	s := 'text'
+	BODY
+}
+---
+println(s.index_u8('e'))
+println(s.index_u8())
+println(s.index_u8(`e`, 1))
+println(s.index_after('e', 1) + 1)
+println(s.fields(1))
+println(s.repeat('a'))
+println(s.index_bytes(`e`))
+println(string_index_u8(s, `e`))
+println(builtin.string_index_u8(s, `e`))
+println(u8(1).index_u8(`e`))
+x := vgpu_string_case(s, true)
+println(unknown_function(s))

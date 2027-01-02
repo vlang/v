@@ -19,6 +19,8 @@ struct StructField {
 	enum_name    string
 	// An opaque field with a default value is never a nested record.
 	has_default bool
+	// No write of its module makes the field negative: see `mark_nonnegative_fields`.
+	nonnegative bool
 }
 
 // RecordLeaf names a stored component or a whole nested field compared
@@ -408,7 +410,11 @@ fn (mut g Generator) store_fresh_leaf(mut fields map[string]string, leaf RecordL
 			fields['${leaf.key}#len'] = length
 		}
 		else {
-			fields[leaf.key] = g.fresh_scalar(label, leaf.field.typ).term
+			term := g.fresh_scalar(label, leaf.field.typ).term
+			if leaf.field.nonnegative {
+				g.definitions << '(assert (bvsge ${term} ${g.zero_term(leaf.field.typ)}))'
+			}
+			fields[leaf.key] = term
 		}
 	}
 }

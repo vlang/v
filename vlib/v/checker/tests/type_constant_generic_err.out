@@ -1,0 +1,7 @@
+vlib/v/checker/tests/type_constant_generic_err.vv:8:9: error: unknown constant or static method `T.age`: `Other` has no `age`
+    6 | 
+    7 | fn age_of[T]() int {
+    8 |     return T.age
+      |            ~~~~~
+    9 | }
+   10 |

@@ -1,0 +1,12 @@
+struct Ea { f bool }
+type Su = Ea | int
+fn g(a Su) Su { return a }
+fn f(a Su, b Su, k int) { BODY }
+fn main() { f(Ea{ true }, 1, 2) }
+---
+mut both := a is Ea && b is Ea\n if both { println(a.f) }
+one := a is Ea || b is Ea\n if one { println(a.f) }
+one := k > 0 && a is Ea\n if !one { return }\n println(a.f)
+mut m := Su(Ea{ true })\n one := m is Ea\n m = 3\n if one { println(m.f) }
+t := match a { Ea { a } else { g(b) } }\n println(t is int)
+t := if k > 0 { Ea{ false } } else { 'x' }\n println(t)

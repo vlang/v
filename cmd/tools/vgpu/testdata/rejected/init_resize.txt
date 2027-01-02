@@ -1,0 +1,18 @@
+struct Box { mut: items []int }
+fn (mut b Box) cut(n int) { b.items.trim(n) }
+fn cut(mut a []int, n int) { a.trim(n) }
+fn show(a []int) {
+	println('${a.len}:')
+	for x in a { println(x) }
+}
+---
+mut a := [1, 2, 3]\na.trim(i64(1))\nshow(a)
+mut a := [1, 2, 3]\na.trim()\nshow(a)
+mut a := [1, 2, 3]\nx := a.trim(1)\nshow(a)
+mut a := [1, 2, 3]\na.grow_len(2)\nprintln(a.len)
+mut a := [1, 2, 3]\na.trim(u32(1))\nshow(a)
+mut a := [1, 2, 3]\na.trim(u64(1))\nshow(a)
+mut a := [1, 2, 3]\na.trim(usize(1))\nshow(a)
+mut a := [1, 2, 3]\na.trim(1.0)\nshow(a)
+mut a := [1, 2, 3]\na.delete_many(1)\nshow(a)
+mut a := [1, 2, 3]\na.delete_many(1, 1, 1)\nshow(a)

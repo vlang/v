@@ -1,0 +1,29 @@
+fn C.memset(p voidptr, c i32, n uint) voidptr
+fn C.memcpy(p voidptr, q voidptr, n uint) voidptr
+struct Box_ {
+mut:
+	a []u8
+	n []int
+	s []string
+}
+
+fn same_(a voidptr, b voidptr) bool {
+	return a == b
+}
+
+fn show_[T](a []T) {
+	println(a.len)
+	for x in a {
+		println(x)
+	}
+}
+
+fn main() {
+	BODY
+}
+---
+a := [1, 2]\na.data = 5
+a := [1, 2]\nprintln(a.data + 'a')
+a := [1, 2]!\nprintln(a.data)
+a := [1, 2]\nx := int(a.data2)
+x := voidptr(5)\nprintln(tos(5, 1))

@@ -147,6 +147,23 @@ fn source_type_spelling_shape(text string) SourceTypeShape {
 	return shape
 }
 
+// source_type_bytes is the set of the bytes of `text`, folded to 64 bits.
+fn source_type_bytes(text string) u64 {
+	mut seen := u64(0)
+	for c in text {
+		seen |= u64(1) << (c & 63)
+	}
+	return seen
+}
+
+// The byte sets of the fragments source_type_spelling_flags looks for in a
+// plain name. A set that is still zero always allows the search.
+const source_type_bytes_typeof = source_type_bytes('typeof')
+const source_type_bytes_t = source_type_bytes('_T_')
+const source_type_bytes_generic = source_type_bytes('generic')
+const source_type_bytes_unknown = source_type_bytes('unknown')
+const source_type_bytes_arc = source_type_bytes('Arc_')
+
 // Classify plain raw names together: these have no wrappers, padding, or
 // delimiters. All other spellings retain the complete legacy classifiers.
 @[direct_array_access]
@@ -157,7 +174,11 @@ fn source_type_spelling_flags(text string) (SourceTypeShape, SourceTypeQuery) {
 		shape = source_type_spelling_shape(text)
 		return shape, source_type_spelling_query(text, shape)
 	}
+	// The bytes of the name, folded to 64 bits: a fragment that has a byte the
+	// name lacks is not in it, which spares the search for most names.
+	mut seen := u64(0)
 	for i, c in text {
+		seen |= u64(1) << (c & 63)
 		if c == `.` {
 			shape.set(.dotted)
 		} else if !source_type_query_ident(c) {
@@ -188,10 +209,17 @@ fn source_type_spelling_flags(text string) (SourceTypeShape, SourceTypeQuery) {
 	if shape.has(.builtin_alias) || text in ['char', 'nil', 'none', 'i128', 'u128'] {
 		shape.set(.context_independent)
 	}
-	if text.contains('typeof') { shape.set(.typeof_name) }
-	if text.contains('_T_') { shape.set(.generic_c_name) }
-	if text.contains('generic') { query.set(.generic_word) }
-	unknown := text.contains('unknown')
+	if seen & source_type_bytes_typeof == source_type_bytes_typeof && text.contains('typeof') {
+		shape.set(.typeof_name)
+	}
+	if seen & source_type_bytes_t == source_type_bytes_t && text.contains('_T_') {
+		shape.set(.generic_c_name)
+	}
+	if seen & source_type_bytes_generic == source_type_bytes_generic && text.contains('generic') {
+		query.set(.generic_word)
+	}
+	unknown := seen & source_type_bytes_unknown == source_type_bytes_unknown
+		&& text.contains('unknown')
 	if unknown { query.set(.unknown_fragment) }
 	if unknown || text in ['array', 'map', 'struct', 'union']
 		|| (text.starts_with('Option') && (text.len == 'Option'.len || text['Option'.len] == `_`))
@@ -201,7 +229,9 @@ fn source_type_spelling_flags(text string) (SourceTypeShape, SourceTypeQuery) {
 		|| (text.starts_with('Result') && (text.len == 'Result'.len || text['Result'.len] == `_`)) {
 		shape.set(.unusable_decl)
 	}
-	if text.contains('Arc_') { query.set(.map_arc_key) }
+	if seen & source_type_bytes_arc == source_type_bytes_arc && text.contains('Arc_') {
+		query.set(.map_arc_key)
+	}
 	last := text.len - 1
 	if text.len == 1 || text[last - 1] == `.` {
 		if text[last] >= `A` && text[last] <= `Z` { query.set(.generic_fn_name) }

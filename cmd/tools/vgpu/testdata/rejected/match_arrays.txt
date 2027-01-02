@@ -1,0 +1,15 @@
+type Num = f64 | int | string
+type Prim = []Prim | int | string
+fn one(a voidptr) voidptr { return a }
+fn two(a int) voidptr { return unsafe { nil } }
+fn main() {
+	b := true
+	mut a := []Prim{}
+	a << 1
+	BODY
+}
+---
+x := if b { one } else { two }
+a << [1, 'x', true]
+a << true
+mut v := unsafe { nil } v = 'x'

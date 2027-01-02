@@ -17,9 +17,13 @@ enum Buffer {
 }
 
 const max_source = 32 * 1024 * 1024
+const instance_words = 1 << 19 // InstanceWords in frontend.h
 const max_functions = 65536
 const need_embed = u32(23)
 const need_revision = u32(24)
+// The V part of the builtin module. standalone/runtime.m has the same list.
+const builtin_sources = ['case.v', 'channel.v', 'equal.v', 'format.v', 'map.v', 'number.v', 'parts.v',
+	'string.v', 'support.v', 'text.v']
 
 struct Batch {
 mut:
@@ -68,7 +72,10 @@ fn (mut batch Batch) append_file(file string, tag u32) ! {
 	if os.file_size(file) > max_source {
 		return error('file exceeds GPU input limit: ${file}')
 	}
-	source := os.read_bytes(file)!
+	batch.append_bytes(file, os.read_bytes(file)!, tag)!
+}
+
+fn (mut batch Batch) append_bytes(file string, source []u8, tag u32) ! {
 	if batch.bytes.len + source.len + 4 > max_source {
 		return error('GPU input exceeds 32 MiB')
 	}
@@ -122,6 +129,19 @@ fn (batch Batch) diagnostic(code u32, pos u32) IError {
 	return error('${batch.paths[file]}:${prefix.count('\n') + 1}:${prefix.all_after_last('\n').len + 1}: ${message}')
 }
 
+// module_root returns the nearest parent with a v.mod file, or dir if there is none.
+fn module_root(dir string) string {
+	for parent := dir; true; parent = os.dir(parent) {
+		if os.is_file(os.join_path(parent, 'v.mod')) {
+			return parent
+		}
+		if parent == os.dir(parent) {
+			break
+		}
+	}
+	return dir
+}
+
 // The device ABI is common to the compute backends. Only dispatch needs
 // to know how to bind the buffers and launch each pass on a specific GPU.
 struct Dispatch {
@@ -149,6 +169,17 @@ fn compile(mut batch Batch) ![]u8 {
 			for batch.offsets[file + 1] <= start {
 				file++
 			}
+			if batch.bytes[start - 1] == `@` {
+				source := os.real_path(batch.paths[file])
+				text := match name {
+					'DIR' { os.dir(source) }
+					'VMODROOT' { module_root(os.dir(source)) }
+					else { source }
+				}
+				batch.append_bytes(source, text.bytes(), job.state[3])!
+				job = dispatch(batch)!
+				continue
+			}
 			path := if name.starts_with('@VEXEROOT/') {
 				os.join_path(@VMODROOT, name.trim_string_left('@VEXEROOT/'))
 			} else {
@@ -172,10 +203,13 @@ fn compile(mut batch Batch) ![]u8 {
 			start := binary.little_endian_u32_at(job.object, pos)
 			length := binary.little_endian_u32_at(job.object, pos + 4)
 			id := binary.little_endian_u32_at(job.object, pos + 8)
-			// A case conversion requests the builtin table and its V helpers together.
+			// Methods without their own machine code request the builtin module.
 			if length == 0 && count == 1 && id == source_size + 1 {
 				batch.append_file(os.join_path(@VMODROOT, 'vlib', 'builtin', 'rune_map.v'), id)!
-				batch.append_file(os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu', 'builtin', 'case.v'), id)!
+				for name in builtin_sources {
+					batch.append_file(os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu', 'builtin',
+						name), id)!
+				}
 				continue
 			}
 			if id == 0 || id >= source_size || start >= source_size || length > source_size - start {
@@ -230,8 +264,8 @@ fn compile(mut batch Batch) ![]u8 {
 
 fn dispatch(batch Batch) !Dispatch {
 	n := u32(batch.bytes.len)
-	// A token per byte, eight instruction slots per byte, plus space for
-	// Mach-O headers, relocations and the symbol table.
+	// A token per byte, eight instruction slots per byte, a fixed area for the instances of
+	// generic functions, plus space for Mach-O headers, relocations and the symbol table.
 	mut sizes := [7]u32{}
 	sizes[Buffer.source] = n
 	sizes[Buffer.files] = u32((batch.offsets.len + batch.modules.len) * 4)
@@ -239,9 +273,9 @@ fn dispatch(batch Batch) !Dispatch {
 	sizes[Buffer.tokens] = 12 * n
 	// Every function needs at least eight source bytes. Avoid launching
 	// the maximum worker count and clearing a large hash table for scripts.
-	capacity := if n / 8 < max_functions { n / 8 + 1 } else { u32(max_functions) }
+	capacity := if n / 8 + 256 < max_functions { n / 8 + 256 } else { u32(max_functions) }
 	sizes[Buffer.functions] = capacity * 64
-	sizes[Buffer.code] = 32 * n
+	sizes[Buffer.code] = 32 * n + 4 * instance_words
 	sizes[Buffer.object] = 48 * n + 512
 	if sizes[Buffer.object] > 256 * 1024 * 1024 {
 		sizes[Buffer.object] = 256 * 1024 * 1024
@@ -305,7 +339,24 @@ fn link_object(obj string, output string, extra []string) ! {
 	}
 	mut args := ['xcrun', 'ld', '-arch', 'arm64', '-platform_version', 'macos', '11.0', '11.0',
 		'-syslibroot', sdk.output.trim_space(), '-o', os.abs_path(output), obj, '-lSystem']
-	args << extra
+	if extra.any(it.ends_with('.o') && !os.exists(it)) {
+		// The program needs C support files that no toolchain has built yet.
+		dir := os.join_path(os.temp_dir(), 'vgpu_native_${os.getpid()}')
+		os.mkdir(dir)!
+		defer(fn) {
+			os.rmdir_all(dir) or {}
+		}
+		script := os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu', 'standalone', 'native.sh')
+		mut command := ['sh', script, @VMODROOT, dir, obj]
+		command << extra
+		native := os.exec(command)
+		if native.exit_code != 0 {
+			return error('could not build C support files: ${native.output}')
+		}
+		args << native.output.split_into_lines()
+	} else {
+		args << extra
+	}
 	link := os.exec(args)
 	if link.exit_code != 0 {
 		return error('link failed: ${link.output}')

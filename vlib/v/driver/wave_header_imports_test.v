@@ -23,3 +23,17 @@ fn test_header_imports_end_at_text_the_scan_does_not_know() {
 	assert source_header_imports('\$if x ? {\n\timport a\n', ['x']) == ['a']
 	assert source_header_imports('import a {\n\tb,\n\tc\n}\nimport d\n', []) == ['a', 'd']
 }
+
+fn test_embedding_sources_are_told_from_comments_and_strings() {
+	assert source_seems_to_embed("fn f() string {\n\treturn \$embed_file('a.txt').to_string()\n}\n")
+	assert source_seems_to_embed("const fs = \$embed_dir('assets')\n")
+	assert source_seems_to_embed("const fs = \$embed_files('assets/*.css')\n")
+	assert source_seems_to_embed("x := 'a' + \$embed_file('a.txt').to_string()\n")
+	assert !source_seems_to_embed('// `\$embed_file(path)` embeds a file.\n')
+	assert !source_seems_to_embed("x := 1 // not \$embed_file('a.txt')\n")
+	assert !source_seems_to_embed("println('use \$embed_file(path)')\n")
+	assert !source_seems_to_embed('println("use \$embed_dir(path)")\n')
+	assert !source_seems_to_embed('\$embed_file_name(1)\n\$embed_\n')
+	assert !source_seems_to_embed('')
+	assert !source_seems_to_embed('\$embed_')
+}

@@ -37,6 +37,140 @@ fn test_filter_changed_files_with_keeps_a_file_on_cone_error() {
 	assert filter_changed_files_with(files, ['x.v'], cone) == ['a_test.v']
 }
 
+// write_cone_files creates empty files in a new folder and returns their paths.
+fn write_cone_files(folder string, names []string) ![]string {
+	root := os.join_path(os.vtmp_dir(), '${folder}_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root)!
+	paths := names.map(os.join_path_single(root, it))
+	for path in paths {
+		os.write_file(path, '')!
+	}
+	return paths
+}
+
+fn test_prefetch_computes_each_unknown_cone_once() {
+	files := write_cone_files('vtest_prefetch', ['a_test.v', 'b_test.v', 'broken_test.v',
+		'silent_test.v', 'known_test.v', 'lib.v'])!
+	defer { os.rmdir_all(os.dir(files[0])) or {} }
+	a, b, broken, silent, known, lib := files[0], files[1], files[2], files[3], files[4], files[5]
+	calls := chan string{cap: 20}
+	mut cache := &ConeCache{
+		cone_fn: fn [calls, b, broken, silent, lib] (file string) ![]string {
+			calls <- file
+			return match file {
+				b { [file, lib] }
+				broken { error('no cone') }
+				// A compiler that is killed can end without a message.
+				silent { error('') }
+				else { [file] }
+			}
+		}
+	}
+	tests := files[..5]
+	cache.cone_for(known)!
+	pending := cache.unknown_cones([...tests, a])
+	assert pending == [a, b, broken, silent]
+	cache.prefetch_with(pending, 1)
+	assert calls.len == 1, 'one job must leave the cones to cone_for'
+	cache.prefetch_with(pending, 3)
+	assert calls.len == 5
+	assert cache.unknown_cones(tests) == []
+	assert cache.cone_for(b)! == [b, lib]
+	// A failed cone stays a failure, so its test is selected.
+	for file in [broken, silent] {
+		if cone := cache.cone_for(file) {
+			assert false, '${file}: ${cone}'
+		}
+	}
+	assert cache.filter_changed(tests, [lib]) == [b, broken, silent]
+	assert calls.len == 5
+}
+
+fn test_filter_changed_computes_no_cone_of_a_changed_test() {
+	files := write_cone_files('vtest_changed_test', ['1_test.v', '2_test.v', '3_test.v', '4_test.v'])!
+	defer { os.rmdir_all(os.dir(files[0])) or {} }
+	changed := files[..2]
+	mut cache := &ConeCache{
+		cone_fn: fn (file string) ![]string {
+			return [file]
+		}
+	}
+	assert cache.filter_changed(files, []) == files
+	assert cache.cones.len == 0
+	assert cache.filter_changed(files, changed) == changed
+	assert cache.unknown_cones(files) == changed
+}
+
+fn test_batch_dependency_files_covers_each_input() {
+	root := os.join_path(os.vtmp_dir(), 'vtest batch ${os.getpid()}')
+	os.rmdir_all(root) or {}
+	for dir in ['lib', 'deep', 'own'] {
+		os.mkdir_all(os.join_path(root, dir))!
+	}
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	lib := os.join_path(root, 'lib', 'lib.v')
+	deep := os.join_path(root, 'deep', 'deep.v')
+	own := os.join_path(root, 'own', 'own.v')
+	a := os.join_path(root, 'a_test.v')
+	b := os.join_path(root, 'b_test.v')
+	inside := os.join_path(root, 'own', 'own_test.v')
+	broken := os.join_path(root, 'broken_test.v')
+	os.write_file(lib, 'module lib\n\nimport deep\n\npub fn f() int {\n\treturn deep.f()\n}\n')!
+	os.write_file(deep, 'module deep\n\npub fn f() int {\n\treturn 1\n}\n')!
+	os.write_file(own, 'module own\n\nfn f() {}\n')!
+	os.write_file(a, 'import lib\n\nfn test_a() { assert lib.f() == 1 }\n')!
+	os.write_file(b, 'fn test_b() {}\n')!
+	os.write_file(inside, 'module own\n\nfn test_f() { f() }\n')!
+	os.write_file(broken, 'import no_such_module\n\nfn test_c() {}\n')!
+	leftovers := cone_manifests()
+	files := [a, broken, b, inside, a, 'a line break\n_test.v']
+	cones := batch_dependency_files(@VEXE, [], files)!
+	assert cone_manifests() == leftovers
+	// Only the files without an answer are left to the exact form.
+	assert cones.len == 3
+	assert path_key(broken) !in cones
+	for file in [a, b, inside] {
+		keys := cones[path_key(file)].map(path_key(it))
+		for dep in dependency_files(@VEXE, [], file)! {
+			assert path_key(dep) in keys, '${file} misses ${dep}'
+		}
+		assert path_key(os.real_path(file)) in keys
+	}
+	assert cones[path_key(a)].any(os.real_path(it) == os.real_path(deep))
+	assert !cones[path_key(b)].any(os.real_path(it) == os.real_path(deep))
+	assert cones[path_key(inside)].any(os.real_path(it) == os.real_path(own))
+}
+
+fn cone_manifests() []string {
+	return os.ls(os.vtmp_dir()) or { []string{} }.filter(it.starts_with('vtest_cones_${os.getpid()}'))
+}
+
+fn test_batch_dependency_files_reports_a_refused_batch() {
+	if _ := batch_dependency_files(@VEXE, ['-no-such-option'], ['a_test.v']) {
+		assert false, 'a compiler that fails has no cones'
+	} else {
+		assert err.msg().contains('no-such-option'), err.msg()
+	}
+}
+
+fn test_parse_cone_batch_reads_only_complete_answers() {
+	inputs := ['a_test.v', 'b_test.v']
+	good := 'warning: file a.v\n/p/a.v\t/p/b.v\nfile\t/p/a.v\nfile\t/p/with\ttab.v\ncone\t1\t2 1\nnone\t2\tno\tanswer\nend\t2\n'
+	cones := parse_cone_batch(good, inputs)!
+	assert cones.len == 1
+	assert cones[path_key('a_test.v')] == ['/p/with\ttab.v', '/p/a.v']
+	for bad in ['', good.all_before('end'), good.replace('end\t2', 'end\t1'),
+		good.replace('none\t2\tno\tanswer\n', ''), good.replace('cone\t1\t2 1', 'cone\t1\t2 3'),
+		good.replace('cone\t1\t2 1', 'cone\t3\t2 1')] {
+		if result := parse_cone_batch(bad, inputs) {
+			assert false, 'accepted ${bad}: ${result}'
+		}
+	}
+}
+
 fn test_changed_files_in_a_temporary_git_repo() {
 	original := os.getwd()
 	temp_root := os.join_path(os.temp_dir(), 'vtest_changed_${os.getpid()}')

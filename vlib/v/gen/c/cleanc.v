@@ -747,7 +747,15 @@ mut:
 	// for consecutive bodies of one module and file (see reset_body_name_memo).
 	name_generation    u32
 	name_context_valid bool
-	call_names         []BodyCallNameQuery
+	// The generations handed to the modules and files of the current run of
+	// bodies. Bodies of a few files often alternate; a body that returns to a
+	// file of this run finds the entries stored under that file's generation.
+	// The list is part of the memo: it must not move into the arena of a run.
+	name_contexts        [body_name_context_slots]BodyNameContext
+	name_context_count   int
+	name_context_next    int
+	name_generation_last u32
+	call_names           []BodyCallNameQuery
 	// usable_ident_annotation_type results by annotation spelling: the parsed
 	// reference, or nil for an annotation an identifier cannot use.
 	ident_ann_ids    []u32
@@ -757,6 +765,8 @@ mut:
 	param_queries    []BodyParamTypesQuery
 	// Owner/field pairs without shared storage (gen_shared_field_storage_selector).
 	shared_absent []BodySharedAbsentQuery
+	// Whether a sum has a variant with erased pointer storage, by sum.
+	sum_erased []BodySumErasedQuery
 	// plain_concrete_fn_name_shadows_generic results by name.
 	generic_shadows []BodyGenericShadowQuery
 	// optional_type_name results for option and result types, tagged with
@@ -767,6 +777,28 @@ mut:
 	// struct_init_c_type_name results, tagged with `generation` like `ids`/`gens`.
 	struct_init_names []BodyStructInitNameQuery
 }
+
+// BodySumErasedQuery records whether any variant of a sum needs erased pointer
+// storage (see erased_sum_pointer_field_type).
+struct BodySumErasedQuery {
+mut:
+	sum        u32
+	generation u32
+	has_erased bool
+}
+
+const body_sum_erased_slots = 128
+
+// BodyNameContext is the name generation of one module and file.
+struct BodyNameContext {
+	file       string
+	module     string
+	generation u32
+}
+
+// body_name_context_slots bounds the modules and files whose name generations
+// are remembered at a time.
+const body_name_context_slots = 32
 
 // BodyStructInitNameQuery is one struct_init_c_type_name answer of the current body.
 struct BodyStructInitNameQuery {
@@ -832,6 +864,7 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 			promoted_misses:     []BodyPromotedMissQuery{len: body_promoted_miss_slots}
 			struct_decls:        []BodyStructDeclQuery{len: body_struct_decl_query_slots}
 			shared_absent:       []BodySharedAbsentQuery{len: body_shared_absent_slots}
+			sum_erased:          []BodySumErasedQuery{len: body_sum_erased_slots}
 			generic_shadows:     []BodyGenericShadowQuery{len: body_generic_shadow_slots}
 			optional_names:      []BodyOptionalTypeQuery{len: body_optional_type_slots}
 			value_c_types:       []BodyValueCTypeQuery{len: body_value_c_type_slots}
@@ -893,11 +926,16 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 	}
 	// The name-keyed entries of the previous body stay valid while this body has
 	// the same module and file, and no arena that owns them was left in between.
+	// Another module or file gets the generation it had earlier in this run of
+	// bodies, or else a new one.
 	same_name_context := memo.name_context_valid && !isnil(g.tc) && memo.file == g.tc.cur_file
 		&& memo.module == g.tc.cur_module
-	if !same_name_context {
-		memo.name_generation++
+	if !same_name_context && !g.reuse_body_name_generation(mut memo) {
+		memo.name_generation_last++
+		memo.name_generation = memo.name_generation_last
 		if memo.name_generation == 0 {
+			memo.name_context_count = 0
+			memo.name_context_next = 0
 			for i in 0 .. memo.callee_returns.len {
 				memo.callee_returns[i] = BodyCalleeReturnQuery{}
 			}
@@ -919,6 +957,9 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 			for i in 0 .. memo.shared_absent.len {
 				memo.shared_absent[i] = BodySharedAbsentQuery{}
 			}
+			for i in 0 .. memo.sum_erased.len {
+				memo.sum_erased[i] = BodySumErasedQuery{}
+			}
 			for i in 0 .. memo.generic_shadows.len {
 				memo.generic_shadows[i] = BodyGenericShadowQuery{}
 			}
@@ -938,6 +979,21 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 				memo.param_queries[i] = BodyParamTypesQuery{}
 			}
 			memo.name_generation = 1
+			memo.name_generation_last = 1
+		}
+		if !isnil(g.tc) {
+			context := BodyNameContext{
+				file:       g.tc.cur_file
+				module:     g.tc.cur_module
+				generation: memo.name_generation
+			}
+			if memo.name_context_count < body_name_context_slots {
+				memo.name_contexts[memo.name_context_count] = context
+				memo.name_context_count++
+			} else {
+				memo.name_contexts[memo.name_context_next] = context
+				memo.name_context_next = (memo.name_context_next + 1) % body_name_context_slots
+			}
 		}
 	}
 	if !isnil(g.tc) {
@@ -946,6 +1002,34 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 		memo.name_context_valid = true
 	}
 	memo.active = true
+}
+
+// reuse_body_name_generation selects the name generation that an earlier body
+// of the current module and file used in this run of bodies, if one did. Its
+// entries depend on the key, the module and the file only, and the run's
+// arena still owns them. A new run (reset_body_name_memo) forgets them all.
+@[direct_array_access]
+fn (g &FlatGen) reuse_body_name_generation(mut memo UsableExprTypeMemo) bool {
+	if !memo.name_context_valid || isnil(g.tc) {
+		// The files and modules of an earlier run may be gone with its arena.
+		memo.name_context_count = 0
+		memo.name_context_next = 0
+		return false
+	}
+	cur_file := g.tc.cur_file
+	cur_module := g.tc.cur_module
+	for i in 0 .. memo.name_context_count {
+		context := &memo.name_contexts[i]
+		if context.file.len != cur_file.len || context.module.len != cur_module.len {
+			continue
+		}
+		if (unsafe { context.file.str == cur_file.str } || context.file == cur_file)
+			&& (unsafe { context.module.str == cur_module.str } || context.module == cur_module) {
+			memo.name_generation = context.generation
+			return true
+		}
+	}
+	return false
 }
 
 // reset_body_name_memo drops the name-keyed body memo entries before a run of
@@ -1348,7 +1432,14 @@ mut:
 	cur_param_types               map[string]&types.Type
 	cur_param_name_bits           u64
 	// Same filter for cur_mut_params: a name whose bit is clear is no mut parameter.
-	cur_mut_param_name_bits         u64
+	cur_mut_param_name_bits u64
+	// The first mut parameter of the function, which is its receiver in a method:
+	// its name, the id of that name and its binding, as cur_mut_params and
+	// cur_mut_param_owners hold them. Registering the parameters of a function
+	// resets it first, and no lookup reads it while cur_mut_params is empty.
+	cur_first_mut_param_name        string
+	cur_first_mut_param_id          u32
+	cur_first_mut_param_owner       types.ScopeBindingOwner
 	cur_concrete_optional_params    map[string]bool
 	cur_mut_params                  map[string]bool
 	cur_mut_pointer_params          map[string]bool
@@ -1807,6 +1898,17 @@ fn (mut g FlatGen) leave_conditional_branch() {
 	}
 }
 
+// tracks_ierror_pointer_alias reports whether any scope has an alias entry.
+@[direct_array_access]
+fn (g &FlatGen) tracks_ierror_pointer_alias() bool {
+	for i in 0 .. g.ierror_stack_pointer_aliases.len {
+		if g.ierror_stack_pointer_aliases[i].len > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 fn (mut g FlatGen) declare_ierror_pointer_alias(name string, needs_copy bool) {
 	if name.len == 0 {
 		return
@@ -1814,14 +1916,7 @@ fn (mut g FlatGen) declare_ierror_pointer_alias(name string, needs_copy bool) {
 	if !needs_copy {
 		// An absent entry already reads as "no copy needed". Only record the
 		// negative when an enclosing scope tracks an alias it must shadow.
-		mut any_tracked := false
-		for aliases in g.ierror_stack_pointer_aliases {
-			if aliases.len > 0 {
-				any_tracked = true
-				break
-			}
-		}
-		if !any_tracked {
+		if !g.tracks_ierror_pointer_alias() {
 			return
 		}
 	}
@@ -1834,6 +1929,11 @@ fn (mut g FlatGen) declare_ierror_pointer_alias(name string, needs_copy bool) {
 
 fn (mut g FlatGen) assign_ierror_pointer_alias(name string, needs_copy bool) {
 	if name.len == 0 {
+		return
+	}
+	if !needs_copy && !g.tracks_ierror_pointer_alias() {
+		// There is no entry to replace, and an absent one already reads as
+		// "no copy needed".
 		return
 	}
 	current_idx := g.ierror_stack_pointer_aliases.len - 1
@@ -12376,6 +12476,9 @@ fn (g &FlatGen) ordered_startup_modules(module_to_init map[string]string) []stri
 	// closure (a method value or a capturing fn literal), which needs the runtime's
 	// own consts (`closure_size`, ...) to be set already.
 	g.visit_startup_module(g.tc.closure_runtime_name('closure'), startup_modules, mut visiting, mut visited, mut result)
+	// Nor does a module have to import what reads its `$embed_file`. An initializer may do that,
+	// and then the decoders have to be registered.
+	g.visit_startup_module('embed_file', startup_modules, mut visiting, mut visited, mut result)
 	for mod, _ in g.module_imports {
 		if mod !in imported_modules {
 			g.visit_startup_module(mod, startup_modules, mut visiting, mut visited, mut result)
@@ -17320,6 +17423,22 @@ fn fixed_storage_node_scan_thread(arg voidptr) voidptr {
 	return scope
 }
 
+// fixed_candidate_node_may_match is const_ref_node_may_match_fixed_candidate
+// with the identifier test and the selector's member filter in place. The scan
+// asks for every identifier, selector base, index base and call argument of the
+// tree, nearly all of them identifiers that match no candidate; only a paren or
+// a selector whose member passes the filter makes the call.
+@[inline]
+fn (g &FlatGen) fixed_candidate_node_may_match(node &flat.Node, scan &FixedStorageNodeScanArgs, mut cache []FixedStorageCandidateNameCacheEntry) bool {
+	if node.kind == .ident {
+		return g.fixed_storage_candidate_ident_matches(node.value, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut cache)
+	}
+	if node.kind == .paren || (node.kind == .selector && node.children_count > 0 && scan.short_filter.may_match(node.value)) {
+		return g.const_ref_node_may_match_fixed_candidate(node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut cache)
+	}
+	return false
+}
+
 fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs) {
 	mut candidate_name_cache := []FixedStorageCandidateNameCacheEntry{len: 4096}
 	for idx := scan.start; idx < scan.end; idx++ {
@@ -17353,7 +17472,7 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 				}
 				base_id := g.a.child(node, 0)
 				base_node := g.a.node(base_id)
-				if g.const_ref_node_may_match_fixed_candidate(base_node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
+				if g.fixed_candidate_node_may_match(base_node, scan, mut candidate_name_cache) {
 					g.mark_const_ref_descendants(mut scan.fixed_safe_refs, base_id)
 					scan.index_base_items << FixedStorageConstRefItem{
 						id: base_id
@@ -17365,7 +17484,7 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 				if node.children_count > 0 {
 					base_id := g.a.child(node, 0)
 					base_node := g.a.node(base_id)
-					if g.const_ref_node_may_match_fixed_candidate(base_node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
+					if g.fixed_candidate_node_may_match(base_node, scan, mut candidate_name_cache) {
 						if node.value == 'len' {
 							g.mark_const_ref_descendants(mut scan.fixed_safe_refs, base_id)
 						} else {
@@ -17378,7 +17497,7 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 						}
 					}
 				}
-				if g.const_ref_node_may_match_fixed_candidate(node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
+				if g.fixed_candidate_node_may_match(node, scan, mut candidate_name_cache) {
 					scan.ref_items << FixedStorageConstRefItem{
 						id: flat.NodeId(idx)
 						at: idx
@@ -17393,7 +17512,7 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 				if fn_node.kind == .selector && fn_node.children_count > 0 {
 					base_id := g.a.child(fn_node, 0)
 					base_node := g.a.node(base_id)
-					if g.const_ref_node_may_match_fixed_candidate(base_node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
+					if g.fixed_candidate_node_may_match(base_node, scan, mut candidate_name_cache) {
 						scan.call_base_items << FixedStorageConstRefItem{
 							id: base_id
 							at: idx
@@ -17407,7 +17526,7 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 				for ai in 1 .. node.children_count {
 					arg_id := g.a.child(node, ai)
 					arg_node := g.a.node(arg_id)
-					if g.const_ref_node_may_match_fixed_candidate(arg_node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
+					if g.fixed_candidate_node_may_match(arg_node, scan, mut candidate_name_cache) {
 						scan.call_base_items << FixedStorageConstRefItem{
 							id: arg_id
 							at: idx
@@ -17416,7 +17535,7 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 				}
 			}
 			.ident, .paren {
-				if g.const_ref_node_may_match_fixed_candidate(node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
+				if g.fixed_candidate_node_may_match(node, scan, mut candidate_name_cache) {
 					scan.ref_items << FixedStorageConstRefItem{
 						id: flat.NodeId(idx)
 						at: idx
@@ -29143,7 +29262,7 @@ fn (g &FlatGen) const_collect_deps_inner(val_id flat.NodeId, mut deps []string, 
 		else {}
 	}
 
-	if node.kind == .ident || node.kind == .selector {
+	if node.kind == .ident || (node.kind == .selector && g.selector_member_may_name_const(node.value)) {
 		if !g.const_ref_base_shadowed(node, shadowed) {
 			const_name := g.const_ref_name_from_node(node)
 			if const_name.len > 0 {
@@ -29490,6 +29609,20 @@ fn (g &FlatGen) const_collect_match_branch_deps(node flat.Node, mut deps []strin
 
 // const_ref_base_shadowed reports whether `node` (an ident, or a selector whose base
 // is an ident) refers to a name bound by the current helper scope rather than a const.
+// selector_member_may_name_const is false when const_ref_name_from_node returns
+// the empty name for every selector with this member, whatever its base is. Such
+// a selector names the const `<base module>.<member>` or the bare const `<member>`,
+// and the frozen short-name index has the last component of every qualified const
+// (see cgen_name_may_be_const_ref). This skips resolving the base, which builds
+// the qualified name for several map lookups, for nearly every selector.
+@[inline]
+fn (g &FlatGen) selector_member_may_name_const(member string) bool {
+	if isnil(g.const_short_index) || !g.const_short_index.built {
+		return true
+	}
+	return cgen_name_may_be_const_ref(member, g.const_short_index.entries, g.const_vals)
+}
+
 fn (g &FlatGen) const_ref_base_shadowed(node flat.Node, shadowed &ConstShadowNames) bool {
 	if shadowed.names.len == 0 {
 		return false
@@ -29510,6 +29643,9 @@ fn (g &FlatGen) const_refs_other_const(val_id flat.NodeId) bool {
 	}
 	node := g.a.nodes[int(val_id)]
 	if node.kind == .ident || node.kind == .selector {
+		if node.kind == .selector && !g.selector_member_may_name_const(node.value) {
+			return false
+		}
 		return g.const_ref_name_from_node(node).len > 0
 	}
 	for i in 0 .. node.children_count {

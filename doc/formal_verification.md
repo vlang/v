@@ -2541,6 +2541,38 @@ deferred blocks run. Callers can use the invariant on the result and on updated 
 records after a verified direct call. This also applies to `static_predicate` and
 `dynamic_predicate` declarations.
 
+A private field of a private struct that only grows, such as the position of a scanner, needs no
+invariant. The verifier assumes that it is not negative if it is an `int`, `i32`, `i64` or `isize`
+and every write to a field of that name in the module is `++`, or adds or assigns a literal, a
+length, or a sum or product of them:
+
+```v shared
+module properties
+
+struct Cursor {
+	text string
+mut:
+	pos int
+}
+
+fn (mut c Cursor) next() u8 {
+	if c.pos >= c.text.len {
+		return 0
+	}
+	c.pos++
+	return c.text[c.pos - 1]
+}
+```
+
+Any other write, such as `c.pos = n` or `c.pos--`, in any function of the module ends that, and so
+does taking the address of the field. The same goes for a field of that name in an interface or
+one that a generic function of any module writes. A module that casts pointers, calls C functions,
+decodes JSON or uses SQL, assembly or a union with more than numbers gets no such assumption. It
+relies on the overflow goals of all functions that write the field, so it is not made with
+`--only` or when only some files of the module are given. With `--allow-skips`, an overflow in a
+skipped function that writes the field goes unnoticed. Test files are not looked at, and
+`unsafe` code of other modules is trusted not to change such a field.
+
 The `heap`, `params`, `noinit`, `markused`, `deprecated`, `aligned`, `_pack` and `minify`
 struct attributes and field attributes such as `required` or `json` leave field values
 unchanged and are accepted. Structs of imported modules, as in `t time.Time`, are modeled

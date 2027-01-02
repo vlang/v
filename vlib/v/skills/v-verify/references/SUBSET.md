@@ -1025,6 +1025,10 @@ goal of its own. They also hold for counters in fields, as in `Reader.number`, u
 the loop calls a method of the struct or passes it on. In `first_above`, another goal is
 that every iteration gets closer to the end of the loop. Use `lo + (hi - lo) / 2`,
 because `lo + hi` can overflow.
+A private `int`, `i32`, `i64` or `isize` field of a private struct is known not to be
+negative if all its writes in the module are `++` or add or assign literals and lengths,
+like `pos` of `Reader`. Any other write, its address, a pointer cast or a C call in the
+module ends that, and so do `--only` and a run on some files of a module.
 Here the first loop visits a fixed array. The second exits on its first iteration
 even when the upper bound is large. Loops over string literals and checked string
 slices visit bytes, with indices starting at zero. A loop over a mutable string
@@ -1065,7 +1069,7 @@ mut:
 }
 
 fn (mut r Reader) number() string {
-	if r.pos < 0 || r.pos > r.text.len { return '' }
+	if r.pos > r.text.len { return '' }
 	start := r.pos
 	for r.pos < r.text.len && r.text[r.pos].is_digit() {
 		r.pos++

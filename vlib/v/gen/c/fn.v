@@ -1931,6 +1931,10 @@ const c_main_runtime_shadow_fn_names = {
 }
 
 fn (g &FlatGen) main_runtime_shadow_fn_c_name(module_name string, name string) ?string {
+	if module_name.len != 0 && module_name != 'main' && !name.starts_with('main.') {
+		// Every rule below needs a function of `main`, by module or by name.
+		return none
+	}
 	// Use the reserved namespace so source names such as main__sync stay distinct.
 	if name in ['main.sync', 'main.syncfs'] {
 		return '__internal_symbol_libc_${name[5..]}'
@@ -4371,8 +4375,9 @@ fn pointer_builtin_receiver_type_for_c(typ &types.Type) u32 {
 }
 
 fn (mut g FlatGen) gen_special_c_callback_arg(fn_name string, arg_idx int, arg_id flat.NodeId, expected_param types.Type) bool {
-	clean_name := fn_name.trim_string_left('C.').all_after_last('.')
-	if clean_name == 'mbedtls_ssl_conf_sni' && arg_idx == 1 {
+	// Only a name that ends like this one can be it: most arguments skip the cut.
+	if arg_idx == 1 && fn_name.ends_with('mbedtls_ssl_conf_sni')
+		&& fn_name.trim_string_left('C.').all_after_last('.') == 'mbedtls_ssl_conf_sni' {
 		g.write('(int (*)(void *, mbedtls_ssl_context *, const unsigned char *, size_t))')
 		if !g.gen_c_callback_closure_abi_adapter(arg_id, expected_param, false) {
 			g.gen_expr(arg_id)
@@ -4740,6 +4745,11 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 		receiver_name_id = clean.source_type_id()
 		is_interface_receiver = true
 	} else if clean is types.Alias {
+		// The field rule below does not depend on the receiver: apply it before
+		// the method lookups that only name the receiver.
+		if _ := g.selector_declared_type(selector_id) {
+			return false
+		}
 		receiver_name_id = clean.source_type_id()
 		base_receiver_name_id := clean.base_type.source_type_id()
 		if g.resolve_method_name(receiver_name_id, method).len == 0
@@ -4753,6 +4763,10 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 		}
 	} else if clean is types.String || clean is types.Primitive || clean is types.Char
 		|| clean is types.Rune {
+		// As for an alias: `s.len` is a field access, whatever methods exist.
+		if _ := g.selector_declared_type(selector_id) {
+			return false
+		}
 		receiver_name_id = clean.source_type_id()
 		if g.resolve_method_name(receiver_name_id, method).len == 0 {
 			if alias_method := g.find_alias_method(receiver_name_id, method) {
@@ -6255,6 +6269,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.cur_concrete_optional_params.clear()
 	g.cur_mut_params.clear()
 	g.cur_mut_param_name_bits = 0
+	g.cur_first_mut_param_name = ''
 	g.cur_mut_pointer_params.clear()
 	g.cur_explicit_mut_pointer_params.clear()
 	g.cur_mut_param_owners.clear()
@@ -6285,7 +6300,8 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 				g.cur_param_type_values << parameter
 				g.cur_param_types[p.value] = parameter
 				g.cur_param_name_bits |= current_param_name_bit(p.value)
-				owner := g.tc.cur_scope.insert_with_owner_id(p.name_id(), p.value, param_type)
+				param_name_id := p.name_id()
+				owner := g.tc.cur_scope.insert_with_owner_id(param_name_id, p.value, param_type)
 				if indirect_value_parameter(param_type) {
 					g.declare_local_implicit_deref(owner, true)
 				}
@@ -6305,6 +6321,12 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 						}
 					}
 					g.cur_mut_param_owners[p.value] = owner
+					// A later parameter of the same name replaces the binding, as in the map.
+					if g.cur_first_mut_param_name.len == 0 || g.cur_first_mut_param_name == p.value {
+						g.cur_first_mut_param_name = p.value
+						g.cur_first_mut_param_id = param_name_id
+						g.cur_first_mut_param_owner = owner
+					}
 				}
 				if concrete_optional_params && type_is_optional_result(param_type) {
 					g.cur_concrete_optional_params[p.value] = true
@@ -7011,6 +7033,9 @@ fn (mut g FlatGen) gen_top_level_main(stmts []TopLevelStmt) {
 	old_param_type_values := g.cur_param_type_values
 	old_param_name_bits := g.cur_param_name_bits
 	old_mut_param_name_bits := g.cur_mut_param_name_bits
+	old_first_mut_param_name := g.cur_first_mut_param_name
+	old_first_mut_param_id := g.cur_first_mut_param_id
+	old_first_mut_param_owner := g.cur_first_mut_param_owner
 	mut old_param_types := g.cur_param_types.move()
 	mut old_concrete_optional_params := g.cur_concrete_optional_params.move()
 	mut old_mut_params := g.cur_mut_params.move()
@@ -7024,6 +7049,7 @@ fn (mut g FlatGen) gen_top_level_main(stmts []TopLevelStmt) {
 	g.cur_concrete_optional_params = map[string]bool{}
 	g.cur_mut_params = map[string]bool{}
 	g.cur_mut_param_name_bits = 0
+	g.cur_first_mut_param_name = ''
 	g.cur_mut_pointer_params = map[string]bool{}
 	g.cur_explicit_mut_pointer_params = map[string]bool{}
 	g.cur_mut_param_owners = map[string]types.ScopeBindingOwner{}
@@ -7087,6 +7113,9 @@ fn (mut g FlatGen) gen_top_level_main(stmts []TopLevelStmt) {
 	g.cur_concrete_optional_params = old_concrete_optional_params.move()
 	g.cur_mut_params = old_mut_params.move()
 	g.cur_mut_param_name_bits = old_mut_param_name_bits
+	g.cur_first_mut_param_name = old_first_mut_param_name
+	g.cur_first_mut_param_id = old_first_mut_param_id
+	g.cur_first_mut_param_owner = old_first_mut_param_owner
 	g.cur_mut_pointer_params = old_mut_pointer_params.move()
 	g.cur_explicit_mut_pointer_params = old_explicit_mut_pointer_params.move()
 	g.cur_mut_param_owners = old_mut_param_owners.move()
@@ -13275,25 +13304,34 @@ fn (mut g FlatGen) call_returns_concrete_optional(id flat.NodeId, node flat.Node
 }
 
 fn (g &FlatGen) call_declared_return_type_text(id flat.NodeId, node flat.Node) ?u32 {
-	mut candidates := []string{}
+	// The candidates in order: the resolved name, the target, its normalized
+	// key and its C name. The first one usually answers, so derive the later
+	// ones only when they are needed.
 	if resolved := g.resolved_call_name(id) {
-		candidates << resolved
-	}
-	target := g.call_target_name(g.a.child(&node, 0))
-	candidates << target
-	candidates << g.normalize_call_key(target)
-	candidates << g.cname(target)
-	for candidate in candidates {
-		if candidate.len == 0 {
-			continue
-		}
-		if ret_source_id := g.tc.fn_ret_type_texts.type_id(candidate) {
+		if ret_source_id := g.fn_ret_type_text_for_candidate(resolved) {
 			return ret_source_id
 		}
-		if !candidate.contains('.') {
-			if ret_source_id := g.tc.fn_ret_type_texts.type_id('main.${candidate}') {
-				return ret_source_id
-			}
+	}
+	target := g.call_target_name(g.a.child(&node, 0))
+	if ret_source_id := g.fn_ret_type_text_for_candidate(target) {
+		return ret_source_id
+	}
+	if ret_source_id := g.fn_ret_type_text_for_candidate(g.normalize_call_key(target)) {
+		return ret_source_id
+	}
+	return g.fn_ret_type_text_for_candidate(g.cname(target))
+}
+
+fn (g &FlatGen) fn_ret_type_text_for_candidate(candidate string) ?u32 {
+	if candidate.len == 0 {
+		return none
+	}
+	if ret_source_id := g.tc.fn_ret_type_texts.type_id(candidate) {
+		return ret_source_id
+	}
+	if !candidate.contains('.') {
+		if ret_source_id := g.tc.fn_ret_type_texts.type_id('main.${candidate}') {
+			return ret_source_id
 		}
 	}
 	return none
@@ -13309,11 +13347,31 @@ fn (g &FlatGen) mut_param_name_may_match(name string) bool {
 		|| g.cur_mut_param_name_bits & current_param_name_bit(name) != 0
 }
 
+// is_first_mut_param_name reports that `name` is the function's first mut
+// parameter. cur_mut_params and cur_mut_param_owners hold the binding kept in
+// cur_first_mut_param_owner for it, and cur_first_mut_param_id is the id of the
+// name: a method asks about its receiver far more often than about any other
+// name, and this answers without hashing the name three times.
+@[inline]
+fn (g &FlatGen) is_first_mut_param_name(name string) bool {
+	return name.len > 0 && g.cur_first_mut_param_name.len == name.len
+		&& g.cur_first_mut_param_name == name
+}
+
 // current_param_is_mut returns true when a current param originated from `mut name T`
 // and the identifier still resolves to that parameter (not a shadowing local).
 fn (g &FlatGen) current_param_is_mut(name string) bool {
 	if g.cur_mut_params.len == 0 || !g.mut_param_name_may_match(name) {
 		return false
+	}
+	if g.is_first_mut_param_name(name) {
+		if g.tc == unsafe { nil } || g.tc.cur_scope == unsafe { nil } {
+			return false
+		}
+		if g.cur_first_mut_param_owner.belongs_to_scope(g.tc.cur_scope) {
+			return true
+		}
+		return g.tc.cur_scope.nearest_binding_owned_by_id(g.cur_first_mut_param_id, g.cur_first_mut_param_owner)
 	}
 	if !(g.cur_mut_params[name] or { false }) {
 		return false
@@ -13335,6 +13393,15 @@ fn (g &FlatGen) current_param_is_mut_pointer(name string) bool {
 fn (g &FlatGen) current_mut_param_binding_is_shadowed(name string) bool {
 	if g.cur_mut_params.len == 0 || !g.mut_param_name_may_match(name) {
 		return false
+	}
+	if g.is_first_mut_param_name(name) {
+		if g.tc == unsafe { nil } || g.tc.cur_scope == unsafe { nil } {
+			return false
+		}
+		if g.cur_first_mut_param_owner.belongs_to_scope(g.tc.cur_scope) {
+			return false
+		}
+		return !g.tc.cur_scope.nearest_binding_owned_by_id(g.cur_first_mut_param_id, g.cur_first_mut_param_owner)
 	}
 	if !(g.cur_mut_params[name] or { false }) {
 		return false
@@ -13449,18 +13516,18 @@ fn (g &FlatGen) file_declares_fn(id flat.NodeId, name string) bool {
 
 // call_key updates call key state for FlatGen.
 fn (g &FlatGen) call_key(id flat.NodeId, name string) string {
-	if !name.contains('.') && g.tc.cur_file.ends_with('.vsh')
-		&& g.file_declares_fn(id, name) {
+	dotted := name.contains('.')
+	if !dotted && g.tc.cur_file.ends_with('.vsh') && g.file_declares_fn(id, name) {
 		return name
 	}
-	if name.contains('.') {
+	if dotted {
 		normalized := g.normalize_call_key(name)
 		if normalized in g.tc.fn_param_types || normalized in g.tc.fn_ret_types {
 			return normalized
 		}
 	}
 	if resolved := g.resolved_call_name(id) {
-		if resolved == name && !name.contains('.')
+		if !dotted && resolved == name
 			&& (name in g.tc.fn_param_types || name in g.tc.fn_ret_types) {
 			return name
 		}
@@ -18838,10 +18905,15 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 		g.tc.cur_module = item.module
 		ret_type := g.fn_node_return_type(node, item.module)
 		object_export_linkage := g.begin_object_export_linkage(qfn)
-		if export_name := g.export_fn_name_in_module(item.module, node.value) {
-			if export_name == qfn {
-				g.write(g.exported_symbol_attribute())
-			}
+		// Looked up once for both uses below: the lookup builds the dotted name.
+		mut has_export := false
+		mut export_name := ''
+		if found_export := g.export_fn_name_in_module(item.module, node.value) {
+			has_export = true
+			export_name = found_export
+		}
+		if has_export && export_name == qfn {
+			g.write(g.exported_symbol_attribute())
 		}
 		g.write_forward_noreturn(item.node_id, item.module)
 		// Keep the prototype consistent with the definition for firmware
@@ -18858,19 +18930,17 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 		g.write_fn_node_params(node)
 		g.writeln(');')
 		g.end_object_export_linkage(object_export_linkage)
-		if !g.object_file_mode {
-			if export_name := g.export_fn_name_in_module(item.module, node.value) {
-				if export_name != qfn && export_name !in forwarded_exports {
-					forwarded_exports << export_name
-					g.write(g.exported_symbol_attribute())
-					g.write(g.export_wrapper_return_c_type(node, item.module, ret_type))
-					g.write(' ')
-					g.write(g.fn_node_callconv_prefix(node))
-					g.write_macro_safe_v_function_name(export_name)
-					g.write('(')
-					g.write_export_wrapper_params(node, item.module)
-					g.writeln(');')
-				}
+		if !g.object_file_mode && has_export {
+			if export_name != qfn && export_name !in forwarded_exports {
+				forwarded_exports << export_name
+				g.write(g.exported_symbol_attribute())
+				g.write(g.export_wrapper_return_c_type(node, item.module, ret_type))
+				g.write(' ')
+				g.write(g.fn_node_callconv_prefix(node))
+				g.write_macro_safe_v_function_name(export_name)
+				g.write('(')
+				g.write_export_wrapper_params(node, item.module)
+				g.writeln(');')
 			}
 		}
 	}
@@ -20728,6 +20798,7 @@ const c_winapi_extern_symbols = {
 	'OpenProcess':                     true
 	'PeekNamedPipe':                   true
 	'PostQueuedCompletionStatus':      true
+	'PurgeComm':                       true
 	'ReadConsole':                     true
 	'ReadConsoleInput':                true
 	'ReadConsoleW':                    true
@@ -20766,6 +20837,7 @@ const c_winapi_extern_symbols = {
 	'SetHandleInformation':            true
 	'SetLastError':                    true
 	'SetUnhandledExceptionFilter':     true
+	'SetWaitableTimer':                true
 	'SetWindowLongW':                  true
 	'SetWindowPos':                    true
 	'Sleep':                           true
@@ -20808,15 +20880,18 @@ const c_winsock2_extern_symbols = {
 	'WSAIoctl':            true
 	'WSARecv':             true
 	'WSASend':             true
+	'WSASocketA':          true
 	'WSASocketW':          true
 	'WSAStartup':          true
 }
 
 // c_winapi_unlisted_symbols are WINAPI exports that keep V's prototype even under
 // windows.h, because a supported SDK header can omit them (see GetTickCount64 above).
+// TinyCC declares CreateWaitableTimerExW in synchapi.h, which its windows.h does not include.
 // Their prototype still needs the WINAPI calling convention.
 const c_winapi_unlisted_symbols = {
-	'GetTickCount64': true
+	'CreateWaitableTimerExW': true
+	'GetTickCount64':         true
 }
 
 // c_is_winapi_calling_convention_symbol reports whether V's prototype of `cfn`

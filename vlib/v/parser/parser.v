@@ -496,7 +496,10 @@ pub fn (mut p Parser) release_source_storage() {
 			kept_buffers[u64(voidptr(text.str))] = true
 		}
 	}
-	for src in p.batch_source_buffers {
+	// Index the array: a `for src in` loop clones string elements in ownership
+	// builds, and freeing the clone instead of the C-allocated buffer aborts.
+	for i in 0 .. p.batch_source_buffers.len {
+		src := p.batch_source_buffers[i]
 		if u64(voidptr(src.str)) in kept_buffers {
 			p.retained_source_buffers << borrowed_source(src)
 		} else {
@@ -3890,6 +3893,8 @@ fn (mut p Parser) const_decl() flat.NodeId {
 			if full_name == 'C' && p.tok == .dot {
 				p.next()
 				full_name = 'C.' + p.expect_name_or_keyword()
+			} else if p.tok == .dot && is_plain_capitalized_ident(cname) {
+				full_name = p.type_constant_name(cname)
 			}
 			if p.tok == .comma {
 				p.record_diagnostic_span('const declaration do not support multiple assign yet',
@@ -3935,8 +3940,9 @@ fn (mut p Parser) const_decl() flat.NodeId {
 				// const with type only (header files)
 				ctype := p.parse_type_name()
 				if ctype == 0 {
-					p.record_diagnostic_span('expected a value or type for constant `${full_name}`',
-						field_start, field_start + full_name.len)
+					display_name := flat.display_type_constants(full_name)
+					p.record_diagnostic_span('expected a value or type for constant `${display_name}`',
+						field_start, field_start + display_name.len)
 				}
 				ids << p.add_node(flat.Node{
 					kind:  .const_field
@@ -5854,6 +5860,7 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
 		// Metadata headers are stored as spelling IDs; orphan selectors can otherwise
 		// look like unresolved method values to whole-AST runtime helper scans.
 		p.discard_comptime_branch(source_id)
+		base_id = p.resolve_local_type_id(base_id)
 	}
 	if invalid_expr {
 		p.skip_block()
@@ -7549,8 +7556,12 @@ fn (mut p Parser) inline_asm_collect_const_decl(tokens []InlineAsmScanToken, sta
 		if tokens[i].kind != .name {
 			return i
 		}
-		name := tokens[i].lit
+		mut name := tokens[i].lit
 		i++
+		if i + 1 < end && tokens[i].kind == .dot && is_plain_capitalized_ident(name) {
+			name = flat.encode_type_constant_name(name, tokens[i + 1].lit)
+			i += 2
+		}
 		if i >= end || tokens[i].kind != .assign {
 			return i
 		}
@@ -13074,6 +13085,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 		}
 		// function call
 		if p.tok == .lpar {
+			lhs = p.paren_generic_callee_base(lhs)
 			mut lhs_node := p.a.nodes[int(lhs)]
 			// On the C backend vfmt writes `'text'.str()` as `c'text'()`.
 			// Restore the semantic receiver/method shape before checking; formatter
@@ -15332,6 +15344,138 @@ fn (mut p Parser) pointer_cast_expr_from_current_depth(depth int, start int) ?fl
 	p.peek_end = saved_peek_end
 	p.has_peek = saved_has_peek
 	return none
+}
+
+// paren_generic_callee_base drops the parentheses around the callee of an explicit generic
+// call, so `(kind[int])()` and `(h.names[int])(1)` are the same tree as the unparenthesized
+// forms. Other indexed callees, such as `(table[i])(x)`, keep their parentheses: the later
+// passes read a direct `table[name](x)` as a generic call when `table` is not a local value.
+fn (mut p Parser) paren_generic_callee_base(callee flat.NodeId) flat.NodeId {
+	if p.prefs.is_fmt || int(callee) < 0 || p.a.nodes[int(callee)].kind != .paren {
+		return callee
+	}
+	mut base := callee
+	for {
+		node := p.a.node(base)
+		if node.kind != .paren || node.children_count != 1 || node.value_text().len > 0 {
+			break
+		}
+		base = p.a.child(node, 0)
+	}
+	base_node := p.a.nodes[int(base)]
+	if base == callee || !p.index_is_generic_instantiation(base_node) {
+		return callee
+	}
+	// index_expr canonicalizes type arguments only when a call follows the `]`.
+	for i in 1 .. int(base_node.children_count) {
+		type_arg := p.generic_call_type_arg_id(p.a.child(&base_node, i))
+		p.a.children[int(base_node.children_start) + i] = type_arg
+	}
+	start_pos := p.a.nodes[int(callee)].pos
+	p.a.nodes[int(base)].pos = token.new_span(start_pos.id, start_pos.offset, base_node.pos.end)
+	mut paren := callee
+	for paren != base {
+		inner := p.a.child(p.a.node(paren), 0)
+		p.a.nodes[int(paren)] = flat.Node{
+			kind: .empty
+			pos:  p.a.nodes[int(paren)].pos
+		}
+		paren = inner
+	}
+	return base
+}
+
+// index_is_generic_instantiation reports whether `index` is `base[A, B]` with type arguments.
+// It is false whenever `index` may be a value: a local value, constant or global is no generic
+// function, and every argument must be spelled as a type.
+fn (mut p Parser) index_is_generic_instantiation(index flat.Node) bool {
+	if index.kind != .index || index.op == .gated_index || index.children_count < 2
+		|| index.value == 'range' {
+		return false
+	}
+	target := p.a.child_node(&index, 0)
+	if target.kind == .ident && p.is_local_binding(target.value) {
+		return false
+	}
+	for i in 1 .. int(index.children_count) {
+		if !p.index_arg_is_spelled_as_type(p.a.child(&index, i)) {
+			return false
+		}
+	}
+	// Reading the declarations of the module is left to the rare calls that get here.
+	if target.kind == .ident {
+		return !p.module_declares_value(target.value)
+	}
+	for i in 1 .. int(index.children_count) {
+		mut arg := p.a.child_node(&index, i)
+		for arg.kind in [.index, .prefix] {
+			arg = p.a.child_node(arg, 0)
+		}
+		if arg.kind == .ident && arg.typ == 0 && p.module_declares_value(arg.value) {
+			return false
+		}
+		// The fixed array value `[2]int{}` can be a map key. vfmt also writes the type
+		// arguments of `(f[[]int])()` with braces, but a dynamic array is never a key.
+		if arg.kind == .array_init && arg.typ == arg.source_value_id()
+			&& (arg.pos.end < 1 || arg.pos.end > p.s.src.len || p.s.src[arg.pos.end - 1] == `}`) {
+			return false
+		}
+	}
+	return true
+}
+
+// module_declares_value reports whether the current module has a constant or global `name`.
+fn (mut p Parser) module_declares_value(name string) bool {
+	p.scan_translated_sizeof_declarations()
+	key := p.translated_sizeof_declaration_key(name)
+	return p.translated_sizeof_const_names[key] || p.translated_sizeof_global_names[key]
+}
+
+// index_arg_is_spelled_as_type reports whether the index argument `id` reads as a type. An
+// identifier can still name a constant, see module_declares_value: translated modules have
+// capitalized ones, and some builtin type names are not reserved.
+fn (mut p Parser) index_arg_is_spelled_as_type(id flat.NodeId) bool {
+	if int(id) < 0 {
+		return false
+	}
+	node := p.a.nodes[int(id)]
+	match node.kind {
+		.ident {
+			// index_part_expr gives `&T`, `?T` and `fn (T) U` their type.
+			name_id := node.source_value_id()
+			return node.typ != 0 || flat.source_type_syntax(name_id).first_capital()
+				|| p.type_expr_is_lifetime_arg(id)
+				|| (is_builtin_type_id(name_id) && !p.is_local_binding(node.value))
+				|| p.is_generated_type_id(name_id)
+		}
+		.selector {
+			// The constants of an imported module are not known here. A name in capitals, as in
+			// `mod.LIMIT`, is likely one of a translated module.
+			if node.children_count != 1 || node.value.len == 0 || !node.value[0].is_capital()
+				|| is_all_upper_ident(node.value) {
+				return false
+			}
+			base := p.a.child_node(&node, 0)
+			return base.kind == .ident && p.imported_module_names[base.value]
+				&& !p.is_local_binding(base.value)
+		}
+		.index {
+			return node.children_count > 1 && p.index_arg_is_spelled_as_type(p.a.child(&node, 0))
+		}
+		.prefix {
+			return node.op == .amp && node.children_count == 1
+				&& p.index_arg_is_spelled_as_type(p.a.child(&node, 0))
+		}
+		.array_init {
+			return true
+		}
+		.map_init {
+			return node.source_value_id() != 0
+		}
+		else {
+			return false
+		}
+	}
 }
 
 // selector_base returns the base of `receiver.name`: `receiver` without the parentheses around

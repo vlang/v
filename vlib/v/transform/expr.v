@@ -1747,22 +1747,23 @@ fn (t &Transformer) has_struct_operator_fn(struct_type_id u32, op_name string) b
 
 // struct_operator_return_type supports struct operator return type handling for Transformer.
 fn (t &Transformer) struct_operator_return_type(fn_name string) u32 {
+	mut ret_type := u32(0)
 	if ret_id := t.fn_ret_types.type_id(fn_name) {
-		return t.normalize_type_alias(ret_id)
+		ret_type = ret_id
+	} else if !isnil(t.tc) {
+		if ret := t.tc.fn_ret_types[fn_name] { ret_type = ret.source_type_id() }
 	}
-	if !isnil(t.tc) {
-		if ret := t.tc.fn_ret_types[fn_name] { return t.normalize_type_alias(ret.source_type_id()) }
-	}
-	if fn_name.contains('.') {
+	if ret_type == 0 && fn_name.contains('.') {
 		receiver := fn_name.all_before_last('.')
 		op_name := fn_name.all_after_last('.')
 		if _ := struct_operator_name_to_op(op_name) {
 			if ret_id := t.generic_struct_operator_return_type_by_name(source_type_id(receiver), op_name) {
-				return ret_id
+				ret_type = ret_id
 			}
 		}
 	}
-	return 0
+	if ret_type == 0 { return 0 }
+	return t.normalize_type_alias(t.lock_colliding_main_generic_type_text(ret_type, t.cur_module))
 }
 
 // infix_struct_operator_result_type
@@ -2084,7 +2085,7 @@ fn (mut t Transformer) transform_infix_optional_none_ops(_id NodeId, node Node) 
 // autofree_none_cmp_owns_operand reports whether the operand of a `none` comparison is a
 // call whose option result owns a payload that nothing else will release.
 fn (t &Transformer) autofree_none_cmp_owns_operand(opt_id flat.NodeId, opt_type u32) bool {
-	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree || t.cur_fn_value_semantics {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.cur_fn_value_semantics {
 		return false
 	}
 	call := t.unwrap_parens(opt_id)
@@ -2313,6 +2314,10 @@ fn (t &Transformer) struct_lookup_name(type_name_id u32) u32 {
 		&& !t.ident_is_import_alias('main') {
 		if info := t.structs[syntax.main_base()] {
 			if info.module in ['', 'main'] { return syntax.main_base() }
+		}
+		// A locked alias of the program (`main.Point` of `type Point = P`) names its target.
+		if target := t.alias_target_type_preserving_main_lock(type_name_id) {
+			if target != type_name_id { return t.struct_lookup_name(target) }
 		}
 	}
 	if shape.has(.dotted) {
@@ -4454,16 +4459,19 @@ pub fn (mut t Transformer) make_call(fn_name string, args []NodeId) NodeId {
 // make_call_typed builds make call typed data for transform.
 pub fn (mut t Transformer) make_call_typed(fn_name string, args []NodeId, typ_id u32) NodeId {
 	call_id := t.make_call_expr_typed(t.make_ident(fn_name), args, typ_id)
-	if args.len == 1 && (fn_name in ['drop_owned', 'builtin.drop_owned']
-		|| fn_name.starts_with('drop_owned_T_') || fn_name.starts_with('builtin.drop_owned_T_')) {
+	// The first byte tells most names apart from the few spellings handled here.
+	first := if fn_name.len > 0 { fn_name[0] } else { u8(0) }
+	if args.len == 1 && (first == `d` || first == `b`)
+		&& (fn_name in ['drop_owned', 'builtin.drop_owned']
+			|| fn_name.starts_with('drop_owned_T_') || fn_name.starts_with('builtin.drop_owned_T_')) {
 		t.mark_drop_owned_destructor_used(args[0])
 	}
 	// `__v_` calls are C-generator intrinsics, not declarations in the
 	// semantic function table. Keep them unresolved so Cgen recognizes them.
-	if !fn_name.starts_with('__v_') {
+	if first != `_` || !fn_name.starts_with('__v_') {
 		t.set_generated_resolved_call(call_id, fn_name)
 	}
-	if fn_name.starts_with('v_') {
+	if first == `v` && fn_name.starts_with('v_') {
 		t.mark_prelude_helper_callees(fn_name)
 	}
 	return call_id

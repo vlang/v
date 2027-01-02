@@ -1,0 +1,26 @@
+struct S { mut: n int }
+fn f(n int) int { return n }
+fn g(c bool) int {
+	if c { return 4 }
+	panic('g')
+}
+fn main() {
+	mut a := 3
+	mut s := S{}
+	mut xs := [1, 2]
+	BODY
+	println(a + s.n + xs[0])
+}
+---
+a = panic('a')
+s.n = panic('a')
+xs[0] = panic('a')
+xs << panic('a')
+a += panic('a')
+println(f(panic('a')))
+println(1 + panic('a'))
+println(panic('a'))
+b := panic('a')\nprintln(b)
+b := [panic('a')]\nprintln(b)
+if panic('a') { println(2) }
+b := S{ n: panic('a') }\nprintln(b.n)

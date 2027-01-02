@@ -1,0 +1,6 @@
+vlib/v/checker/tests/modules/type_constant_private_err/main.v:7:10: error: constant `mod.Limits.secret` is private
+    5 | fn main() {
+    6 |     println(mod.secret())
+    7 |     println(mod.Limits.secret)
+      |             ~~~~~~~~~~~~~~~~~
+    8 | }

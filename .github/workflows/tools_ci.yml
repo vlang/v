@@ -66,6 +66,10 @@ jobs:
         uses: ./.github/actions/setup-v
         with:
           doctor: true
+      - name: Install the X11 and OpenGL headers for the gg tools
+        run: |
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install --quiet -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev
       - name: Code in cmd/ is formatted
         if: matrix.suite == 'default' && matrix.shard == 0
         run: ./v fmt -verify cmd/
@@ -107,6 +111,10 @@ jobs:
         uses: ./.github/actions/setup-v
         with:
           doctor: true
+      - name: Install the X11 and OpenGL headers for the gg tools
+        run: |
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install --quiet -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev
       - name: Test tools with undefined behavior sanitizer
         if: matrix.variant.sanitizer == 'undefined'
         run: ./v -silent -cc clang -cflags -fsanitize=undefined test-self -ubsan-compiler cmd

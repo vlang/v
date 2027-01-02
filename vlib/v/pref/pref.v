@@ -436,7 +436,8 @@ pub fn option_may_consume_value(option string) bool {
 		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
 		'-b', '-backend', '-es', '--es', '-compile-backend', '--compile-backend', '-backend-source',
 		'-path', '-bare-builtin-dir', '-target', '-platform', '-custom-prelude', '-raw-vsh-tmp-prefix',
-		'-cmain', '-line-info', '-memory-limit', '--memory-limit', '-orm-schema', '-wit']
+		'-cmain', '-line-info', '-memory-limit', '--memory-limit', '-orm-schema',
+		'-print-v-files-manifest', '-wit']
 }
 
 fn two_digits(value int) string {
