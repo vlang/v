@@ -508,23 +508,26 @@ fn is_flat(c Cubic, tol f32) bool {
 	d1 := c.p1.sub(c.p0)
 	d2 := c.p2.sub(c.p0)
 	d3 := c.p3.sub(c.p0)
-	mut max_len := math.max(d1.length(), math.max(d2.length(), d3.length()))
-	if max_len < 1e-6 {
+	if math.max(d1.length(), math.max(d2.length(), d3.length())) < 1e-6 {
 		return true
 	}
-	// Distance of control points from the chord p0->p3.
-	chord := c.p3.sub(c.p0)
-	cl := chord.length()
+	cl := d3.length()
 	if cl < 1e-6 {
 		return math.max(d1.length(), d2.length()) <= tol
 	}
-	nx := -chord.y / cl
-	ny := chord.x / cl
-	for p in [c.p1, c.p2] {
-		d := math.abs((p.x - c.p0.x) * nx + (p.y - c.p0.y) * ny)
-		max_len = math.max(max_len, d)
+	// Do not collapse curves whose control polygon can overshoot or double back along the chord.
+	end := d3.x * d3.x + d3.y * d3.y
+	proj1 := d1.x * d3.x + d1.y * d3.y
+	proj2 := d2.x * d3.x + d2.y * d3.y
+	if proj1 < 0 || proj2 < proj1 || proj2 > end {
+		return false
 	}
-	return max_len <= tol
+	// Only the perpendicular distances measure how far the curve departs from the chord.
+	nx := -d3.y / cl
+	ny := d3.x / cl
+	err1 := math.abs(d1.x * nx + d1.y * ny)
+	err2 := math.abs(d2.x * nx + d2.y * ny)
+	return math.max(err1, err2) <= tol
 }
 
 fn split_cubic(c Cubic) (Cubic, Cubic) {
@@ -591,8 +594,12 @@ pub fn (p Path) flatten_into(tol f32, mut scratch [][]Vec2, mut segs []AbsSegmen
 					scratch[0] << s.p0
 					have = true
 				}
-				for c in segment_cubics(s) {
-					flatten_cubic(c, tol, mut scratch[count], 0)
+				if s.kind == .line_to {
+					scratch[count] << s.p1
+				} else {
+					for c in segment_cubics(s) {
+						flatten_cubic(c, tol, mut scratch[count], 0)
+					}
 				}
 			}
 		}

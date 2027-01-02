@@ -161,6 +161,36 @@ fn test_path_bounds_flatten() {
 	assert lines[0].len >= 3
 }
 
+fn test_flatten_long_straight_segments() {
+	p := parse_path('M0 0L1000 0H2000V1000Z')!
+	lines := p.flatten(0.1)
+	assert lines[0].len == 5
+	assert lines == [[vec2(0, 0), vec2(1000, 0), vec2(2000, 0), vec2(2000, 1000), vec2(0, 0)]]
+
+	// Transform converts a line to a cubic, so its flatness also matters.
+	c := parse_path('M0 0 C250 0 750 0 1000 0')!
+	assert c.flatten(0.1) == [[vec2(0, 0), vec2(1000, 0)]]
+	t := parse_path('M0 0 L1000 0')!.transform(Transform.identity())
+	assert t.flatten(0.1) == [[vec2(0, 0), vec2(1000, 0)]]
+}
+
+fn test_flatten_retains_collinear_overshoot_and_curvature() {
+	p := parse_path('M0 0 C-30 0 40 0 10 0')!
+	points := p.flatten(0.1)[0]
+	assert points[0] == vec2(0, 0)
+	assert points.last() == vec2(10, 0)
+	assert points.any(it.x < 0)
+	assert points.any(it.x > 10)
+
+	c := parse_path('M0 0 C0 100 100 100 100 0')!
+	curve := c.flatten(0.1)[0]
+	assert curve.len > 2
+	assert curve.any(it.y >= 74.9)
+
+	loop := parse_path('M0 0 C5 10 -5 10 0 0')!
+	assert loop.flatten(0.1)[0].len > 2
+}
+
 fn test_path_bounds_excludes_unused_points() {
 	line := parse_path('M10 10L20 20')!.bounds()
 	assert line == rect(10, 10, 10, 10)
