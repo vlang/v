@@ -217,8 +217,8 @@ compiles and the names of the `.v` files beside them. It also holds how the test
 runs: the timeout (`-timeout`, `VTEST_TIMEOUT`, `VTEST_RUN_TIMEOUT`), the retry of
 timed out tests (`-retry-timeouts`, `VTEST_RETRY_TIMEOUT`), batching
 (`VTEST_NO_BATCH`, `VTEST_BATCH_SIZE`, `VTEST_MODULE_BATCH_SIZE`), `VTEST_NOCACHE`
-and `VTEST_NO_SHARED_V3`. These count by effect, so spelling out a default still
-reuses the pass. No other environment variable is part of the key. Combine it with
+and `VTEST_NO_SHARED_V3`. The pass is still reused with `VTEST_NO_BATCH=0` or
+the default timeout spelled out. No other environment variable is part of the key. Combine it with
 `--changed` to rebuild and re-run only what a change can reach:
 
 ```bash

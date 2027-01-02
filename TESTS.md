@@ -83,8 +83,8 @@ file are not changed.
 `v test --cache[=dir] folder` reuses a passing verdict for the same compiler,
 flags, seed, test, imported V sources and execution mode: the timeout of a test,
 whether a timed out test is retried, batching and its sizes, `VTEST_NOCACHE` and
-`VTEST_NO_SHARED_V3`. The mode counts as the runner resolves it, so an option and
-a variable with the same meaning share a verdict. `--cache-refresh` discards the
+`VTEST_NO_SHARED_V3`. The timeout counts as the runner resolves it, so
+`-timeout 60` and `VTEST_TIMEOUT=60` share a verdict. `--cache-refresh` discards the
 matching entries before running the tests. Only successful runs with unchanged
 inputs are stored. Change `VTEST_CACHE_SALT` when a test depends on other inputs,
 such as environment variables that it reads.
