@@ -156,6 +156,18 @@ fn test_plain_date_until_month_with_years_of_13_months() ! {
 	}
 }
 
+fn test_plain_date_until_month_rejects_end_outside_start_calendar() ! {
+	end := parse_plain_date('9999-12-31')!
+	for calendar in [CalendarKind.persian, .chinese] {
+		start := parse_plain_date('2026-01-31')!.with_calendar(calendar)
+		if diff := start.until(end, .month) {
+			assert false, '${calendar}: expected an error, got ${diff}'
+		} else {
+			assert err.msg().contains('out of range'), err.msg()
+		}
+	}
+}
+
 fn test_plain_date_time_until_with_an_incomplete_last_day() ! {
 	start := parse_plain_date_time('2023-01-15T12:00:00')!
 	end := parse_plain_date_time('2023-02-15T06:00:00')!

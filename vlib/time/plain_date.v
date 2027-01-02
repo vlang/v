@@ -265,7 +265,7 @@ pub fn (d PlainDate) until(other PlainDate, largest DateUnit) !CalendarDuration 
 	}
 	// Counting months from zero would make the work quadratic in the span, because
 	// every add walks all the years again. Start at the month that contains end.
-	mut months := if largest == .month { start.months_to_month_of(end) } else { i64(0) }
+	mut months := if largest == .month { start.months_to_month_of(end)! } else { i64(0) }
 	for months > 0 {
 		candidate := start.add(CalendarDuration{
 			months: months
@@ -306,15 +306,15 @@ pub fn (d PlainDate) until(other PlainDate, largest DateUnit) !CalendarDuration 
 // months_to_month_of returns the number of month steps from the month of d to the
 // month that contains end, both in the calendar of d. d must not be after end.
 // Year lengths are summed, since some calendars have years with 13 months.
-// It returns 0 when the calendar of d cannot represent the whole span.
-fn (d PlainDate) months_to_month_of(end PlainDate) i64 {
-	sf := d.fields() or { return 0 }
-	ef := d.calendar.to_date(end.iso_days) or { return 0 }
+// It returns an error when the calendar of d cannot represent the whole span.
+fn (d PlainDate) months_to_month_of(end PlainDate) !i64 {
+	sf := d.fields()!
+	ef := d.calendar.to_date(end.iso_days)!
 	mut months := i64(ef.month - sf.month)
 	for year in sf.year .. ef.year {
 		in_year := d.calendar.months_in_year(year)
 		if in_year == 0 {
-			return 0
+			return calendar_error(.out_of_range, '${d.calendar.id()} year out of range: ${year}')
 		}
 		months += in_year
 	}
