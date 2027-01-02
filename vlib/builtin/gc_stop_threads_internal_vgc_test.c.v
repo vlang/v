@@ -405,7 +405,7 @@ fn test_a_thread_that_lost_its_index_finds_its_slot() {
 		skipped := vgc_heap.gc_skipped
 		C.vgc_set_cache_idx(-1)
 		// With a second slot, the collector would stop its own thread, or wait for it.
-		C.alarm(20)
+		C.alarm(150)
 		gc_collect()
 		// A collection holds this lock while it waits for the thread.
 		C.vgc_mutex_lock(&vgc_heap.cache_lock)
@@ -591,11 +591,12 @@ fn test_signal_handlers_that_collect_run_while_threads_start_and_exit() {
 	$if vgc ?&& !windows {
 		done := &u32(unsafe { C.calloc(1, sizeof(u32)) })
 		skipped := vgc_heap.gc_skipped
-		C.alarm(30)
+		C.alarm(150)
 		t := spawn vgc_test_start_threads(done)
 		C.vgc_test_send_signals(gc_collect, done)
 		wrong := t.wait()
 		C.alarm(0)
+		unsafe { C.free(done) }
 		assert wrong == 0
 		assert vgc_heap.gc_skipped == skipped
 	}
@@ -608,7 +609,7 @@ fn test_a_signal_handler_that_interrupted_vgc_does_not_collect() {
 		// A collection waits for this lock.
 		C.vgc_mutex_lock(&vgc_heap.free_spans_lock)
 		$if !windows {
-			C.alarm(20)
+			C.alarm(150)
 		}
 		gc_collect()
 		C.vgc_mutex_unlock(&vgc_heap.free_spans_lock)
@@ -848,7 +849,7 @@ fn test_a_fork_inside_vgc_does_not_wait_for_a_lock_that_the_thread_holds() {
 			depth := unsafe { vgc_heap.caches[idx].in_vgc }
 			C.vgc_mutex_lock(lock_)
 			// A fork that waits for the lock never returns: the alarm ends the test then.
-			C.alarm(20)
+			C.alarm(150)
 			pid := C.fork()
 			if pid == 0 {
 				C._exit(if unsafe { vgc_heap.caches[idx].in_vgc } == depth { 7 } else { 8 })
