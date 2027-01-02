@@ -20813,6 +20813,14 @@ mut:
 	// symbol, of which there were deprecated_count (see no_deprecated_member).
 	deprecated_members [4]u64
 	deprecated_count   int = -1
+	// plain_primitive_ops are the operators, each with the spelling of a builtin
+	// primitive, that infix_operator_signature found no method for in the module
+	// and file named beside them (see primitive_has_no_operator).
+	plain_primitive_ops       [32]u64
+	plain_primitive_op_module string
+	plain_primitive_op_file   string
+	plain_primitive_op_epoch  u64
+	plain_primitive_op_sizes  u64 = max_u64
 }
 
 fn empty_call_info_memo() []CallInfo {
@@ -20867,6 +20875,7 @@ fn (mut memo BodyResolveMemo) begin(lo int, hi int) {
 	// whether a table was collected again since the previous one.
 	memo.open_struct_tables = max_u64
 	memo.deprecated_count = -1
+	memo.plain_primitive_op_sizes = max_u64
 	if memo.types.len < span {
 		// A type is read only after its filled byte is set for this function.
 		memo.types = unsafe { []&Type{len: span} }
@@ -23963,8 +23972,65 @@ fn (tc &TypeChecker) c_struct_infix_operator_call_info(op flat.Op, lhs Type) ?Ca
 	return tc.c_struct_operator_call_info(lhs, fallback, tc.cur_file, tc.cur_module)
 }
 
+// plain_primitive_op_key names the pair in BodyResolveMemo.plain_primitive_ops.
+@[inline]
+fn plain_primitive_op_key(op flat.Op, name_id u32) u64 {
+	return (u64(op) + 1) << 32 | u64(name_id)
+}
+
+// primitive_ops_memo returns the memo of the work item being checked, with its
+// plain_primitive_ops emptied unless they were found with the signatures, the
+// declared types, the module and the file of now: an operator method of a
+// primitive can only come from those. It is unsafe because it returns nil when
+// no work item is being checked: both callers test for that.
+@[unsafe]
+fn (tc &TypeChecker) primitive_ops_memo() &BodyResolveMemo {
+	mut memo := tc.body_resolve_memo
+	if isnil(memo) || !memo.active {
+		return unsafe { nil }
+	}
+	epoch := tc.callee_memo_epoch()
+	sizes := tc.callee_memo_table_sizes() + u64(tc.struct_generic_params.len) +
+		u64(tc.type_alias_generic_params.len)
+	if memo.plain_primitive_op_sizes != sizes || memo.plain_primitive_op_epoch != epoch
+		|| !same_string(memo.plain_primitive_op_module, tc.cur_module)
+		|| !same_string(memo.plain_primitive_op_file, tc.cur_file) {
+		memo.plain_primitive_ops = [32]u64{}
+		memo.plain_primitive_op_sizes = sizes
+		memo.plain_primitive_op_epoch = epoch
+		memo.plain_primitive_op_module = tc.cur_module
+		memo.plain_primitive_op_file = tc.cur_file
+	}
+	return memo
+}
+
+// primitive_has_no_operator reports that infix_operator_signature already
+// found no method of `op` for the builtin primitive spelled `name_id` here.
+@[direct_array_access]
+fn (tc &TypeChecker) primitive_has_no_operator(op flat.Op, name_id u32) bool {
+	memo := unsafe { tc.primitive_ops_memo() }
+	if isnil(memo) {
+		return false
+	}
+	return memo.plain_primitive_ops[int((name_id ^ u32(op)) & 31)] == plain_primitive_op_key(op, name_id)
+}
+
+@[direct_array_access]
+fn (tc &TypeChecker) remember_primitive_without_operator(op flat.Op, name_id u32) {
+	mut memo := unsafe { tc.primitive_ops_memo() }
+	if !isnil(memo) {
+		memo.plain_primitive_ops[int((name_id ^ u32(op)) & 31)] = plain_primitive_op_key(op, name_id)
+	}
+}
+
 fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperatorSignature {
 	op_name := infix_operator_name(op) or { return none }
+	// Most operands are plain numbers and booleans, which declare no operator:
+	// the search below ends where remember_primitive_without_operator is called,
+	// under the spelling resolve_type_name_for_method gives a primitive.
+	if lhs is Primitive && tc.primitive_has_no_operator(op, primitive_source_type_id(lhs.props, lhs.size)) {
+		return none
+	}
 	underlying := unalias_and_unwrap_pointer_type(lhs)
 	if underlying is Struct && flat.source_type_query(underlying.source_type_id()).has(.c_prefix) {
 		info := tc.c_struct_infix_operator_call_info(op, lhs) or { return none }
@@ -24010,7 +24076,9 @@ fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperat
 			}
 		}
 		method_name := '${flat.source_type_name(lhs_name)}.${op_name}'
+		mut declared := false
 		if ret := tc.fn_ret_types[method_name] {
+			declared = true
 			if params := tc.fn_param_types[method_name] {
 				if params.len > 0 && (tc.receiver_compatible(lhs, params[0])
 					|| tc.receiver_compatible(receiver_type, params[0])) {
@@ -24028,6 +24096,11 @@ fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperat
 			// named generic structs/aliases can supply the remaining fallback.
 			if receiver_type is Primitive && is_builtin_type_name_id(lhs_name)
 				&& !tc.primitive_infix_has_generic_receiver_candidate(lhs_name) {
+				// With no signature under the method's name at all, the answer
+				// depends on the operator and the spelling alone.
+				if !declared && lhs is Primitive {
+					tc.remember_primitive_without_operator(op, lhs_name)
+				}
 				continue
 			}
 			info := tc.resolve_generic_struct_method(lhs_name, op_name) or { continue }
