@@ -180,7 +180,8 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 		value_type := if param_type is types.Pointer { *param_type.base_type } else { param_type }
 		if arg_type is types.Unknown || arg_type is types.Pointer
 			|| (arg_type.source_type_id() != value_type.source_type_id()
-				&& !t.autofree_arg_converts_to_sum(arg_type, param_type))
+				&& !t.autofree_arg_converts_to_sum(arg_type, param_type)
+				&& !t.autofree_arg_converts_to_option(arg_type, param_type))
 			|| !t.tc.ownership_type_requires_destruction(arg_type)
 			|| (!t.tc.ownership_fresh_argument(arg, t.autofree_generic_return_spec(arg, false))
 				&& !t.is_fixed_array_slice(arg)
@@ -208,6 +209,13 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 fn (t &Transformer) autofree_arg_converts_to_sum(arg types.Type, param types.Type) bool {
 	clean := types.unalias_type(arg)
 	return types.unalias_type(param) is types.SumType && (clean is types.String || clean is types.Struct)
+}
+
+// autofree_arg_converts_to_option reports an argument that the call puts in an option, such as a
+// string for a `?string` parameter. The option then shares the storage of the argument.
+fn (t &Transformer) autofree_arg_converts_to_option(arg types.Type, param types.Type) bool {
+	clean := types.unalias_type(param)
+	return clean is types.OptionType && clean.base_type.source_type_id() == arg.source_type_id()
 }
 
 fn (t &Transformer) autofree_builtin_split(name string) bool {

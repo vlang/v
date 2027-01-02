@@ -2131,6 +2131,17 @@ fn (tc &TypeChecker) ownership_param_local_reference_reads(id flat.NodeId, param
 		return tc.ownership_local_reference_does_not_escape(declaration, id, local.value,
 			unwrap_option_or_result(option), OwnershipBorrowWalk{ ...walk, reference: false })
 	}
+	// `if x := p.f {` names the value of an option too.
+	guard_id := tc.direct_parent_id(id)
+	if tc.valid_node_id(guard_id) && tc.a.node(guard_id).kind == .if_expr
+		&& tc.a.child(tc.a.node(guard_id), 0) == id {
+		option := tc.ownership_param_projection_type(tc.a.child(node, 1), parameter, param_type) or {
+			return false
+		}
+		if unalias_type(option) !is OptionType { return false }
+		return tc.ownership_local_reference_does_not_escape(tc.a.child(tc.a.node(guard_id), 1), id,
+			local.value, unwrap_option_or_result(option), OwnershipBorrowWalk{ ...walk, reference: false })
+	}
 	if reference.kind != .prefix || reference.op != .amp || reference.children_count != 1
 		|| unalias_type(param_type) !is Struct {
 		return false

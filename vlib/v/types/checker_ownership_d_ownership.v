@@ -8824,6 +8824,9 @@ fn (tc &TypeChecker) ownership_copy_has_independent_storage(typ Type, mut seen m
 		Array {
 			return tc.ownership_copy_has_independent_storage(clean.elem_type, mut seen)
 		}
+		OptionType {
+			return tc.ownership_copy_has_independent_storage(clean.base_type, mut seen)
+		}
 		ArrayFixed {
 			return tc.ownership_copy_has_independent_storage(clean.elem_type, mut seen)
 		}
