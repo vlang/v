@@ -765,3 +765,60 @@ fn main() {
 	assert run.output.split_into_lines() == ['cap int', '0', '5', 'cap string', 'cap sum', '0',
 		'cap argument', '0', 'cap init', '0'], run.output
 }
+
+// A scalar `mut` parameter is lowered to reads and writes through its address, which
+// JavaScript does not have: the name stands for the value.
+fn test_js_backend_reads_and_writes_scalar_mut_parameters() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('scalar_mut_params')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := "type Num = int
+type Name = string
+
+fn grow[T](mut a T, b T) T {
+	a = a + b
+	return a * b
+}
+
+fn change(mut a Num, b Num) {
+	a += b
+	a -= 1
+	a++
+	a *= 3
+	a /= 2
+	println(a)
+	println(a == b)
+	println(-a)
+}
+
+fn join(mut a Name, b Name) Name {
+	a += b
+	println(a)
+	println(a.len)
+	println(a == b)
+	println(a < b)
+	return (a) + (b)
+}
+
+fn same[T](mut a T, b T) bool {
+	return a == b
+}
+
+fn main() {
+	mut i := 3
+	println(grow(mut i, 4))
+	mut n := Num(3)
+	change(mut n, Num(4))
+	mut s := Name('a')
+	println(join(mut s, Name('b')))
+	mut t := 'x'
+	println(same(mut t, 'x'))
+	println(same(mut t, 'y'))
+}
+"
+	run := js_run_program(root, 'scalar_mut_params.v', source, [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.replace('\r\n', '\n') == '28\n10\nfalse\n-10\nab\n2\nfalse\ntrue\nabb\ntrue\nfalse\n', run.output
+}

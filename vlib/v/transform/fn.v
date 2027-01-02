@@ -2521,6 +2521,14 @@ fn (mut t Transformer) transform_call_arg_for_named_param(arg_id NodeId, param_t
 	// `CreatePipe(voidptr(&handle))`).
 	if call_name.starts_with('C.') {
 		arg_node := t.node_value(arg_id)
+		if arg_node.kind == .ident && t.pointer_value_rvalues[arg_node.value] {
+			if t.is_mut_scalar_param(arg_node.value)
+				&& t.transform_param_type_is_void_pointer(param_type_id) {
+				// An opaque parameter takes the address that the caller passed.
+				return t.transform_expr_preserving_pointer_value(arg_id)
+			}
+			if t.is_scalar_value_type(param_type_id) { return t.transform_expr(arg_id) }
+		}
 		if t.transform_param_type_is_void_pointer(param_type_id)
 			|| (arg_node.kind == .cast_expr
 				&& t.transform_param_type_is_void_pointer(t.node_type(arg_id))) {
@@ -7628,6 +7636,7 @@ fn (t &Transformer) alias_str_suppress_wrapper_for_mut_param_deref(expr NodeId) 
 	if node.kind != .prefix || node.op != .mul || node.children_count == 0 { return false }
 	base := t.first_child_node(node)
 	return base.kind == .ident && t.mut_param_values[base.value]
+		&& !t.is_mut_scalar_param(base.value)
 }
 
 fn (t &Transformer) alias_str_resolved_base_type(base_type_id u32) u32 {
@@ -12879,10 +12888,8 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 				t.fixed_array_param_values[param.value] = true
 			}
 			if param.is_mut || param.op == .amp || has_shape(param.typ, .mutable_type) {
+				t.mut_param_values[param.value] = true
 				scalar_value := t.bind_mut_scalar_param(param)
-				if !scalar_value {
-					t.mut_param_values[param.value] = true
-				}
 				t.pointer_value_lvalues[param.value] = true
 				if param.op == .amp || scalar_value || mut_param_has_builtin_pointer_value(param) {
 					t.pointer_value_rvalues[param.value] = true
@@ -13073,7 +13080,10 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 				value = t.mut_optional_view_read(view_param)
 			}
 		}
-		if capture_array_param_snapshots[capture_name] or { false } {
+		if t.is_mut_scalar_param(capture_name) {
+			// The closure keeps the value, not the address the caller passed.
+			value = t.make_deref(value, t.raw_var_type(capture_name))
+		} else if capture_array_param_snapshots[capture_name] or { false } {
 			value = t.make_prefix(.mul, value)
 			t.annotate(value, context_field_type)
 		} else if capture_heap_snapshots[capture_name] or { false } {

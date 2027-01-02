@@ -408,3 +408,243 @@ fn test_for_mut_string_binding() {
 	}
 	assert names == [Name('aa'), Name('bb')]
 }
+
+type Label = Name
+
+fn (mut n Num) shown() string {
+	return n.str()
+}
+
+fn (mut n Num) next() int {
+	n = n + 1
+	return int(n)
+}
+
+fn strings(mut n Num, mut f Real, mut b Flag, mut r Letter, mut y Small, mut s Name) []string {
+	matched := match n.str() {
+		'7' { 'seven' }
+		else { 'other' }
+	}
+
+	return [n.str(), f.str(), b.str(), r.str(), y.str(), s.str(), n.shown(), matched, (n + 1).str()]
+}
+
+fn generic_str[T](mut a T) string {
+	return a.str()
+}
+
+fn test_str_method() {
+	mut n := Num(7)
+	mut f := Real(1.5)
+	mut b := Flag(true)
+	mut r := Letter(`x`)
+	mut y := Small(3)
+	mut s := Name('ab')
+	assert strings(mut n, mut f, mut b, mut r, mut y, mut s) == ['7', '1.5', 'true', 'x', '3',
+		'ab', '7', 'seven', '8']
+	mut i := 7
+	assert generic_str(mut i) == '7'
+	mut wide := i64(-9)
+	assert generic_str(mut wide) == '-9'
+	mut text := 'q'
+	assert generic_str(mut text) == 'q'
+	mut flag := true
+	assert generic_str(mut flag) == 'true'
+	mut real := 1.5
+	assert generic_str(mut real) == '1.5'
+	mut letter := `x`
+	assert generic_str(mut letter) == 'x'
+	mut small := u8(3)
+	assert generic_str(mut small) == '3'
+	mut color := Color.blue
+	assert generic_str(mut color) == 'blue'
+}
+
+fn multi_declaration(mut a Name, mut n Num, mut m Num) string {
+	b, c := a, 1
+	d, e := n, m
+	_, g := n, a
+	return b + c.str() + d.str() + e.str() + g
+}
+
+fn swap_values[T](mut a T, mut b T) T {
+	a, b = b, a
+	c, d := a, b
+	return c + d
+}
+
+fn test_multi_declaration() {
+	mut s := Name('x')
+	mut n := Num(7)
+	mut m := Num(8)
+	assert multi_declaration(mut s, mut n, mut m) == 'x178x'
+	mut left := 'l'
+	mut right := 'r'
+	assert swap_values(mut left, mut right) == 'rl'
+	assert left == 'r' && right == 'l'
+	mut names := ['a', 'b']
+	mut joined := ''
+	for mut name in names {
+		copied, index := name, 1
+		second, third := 2, name
+		name += 'z'
+		joined += copied + index.str() + second.str() + third
+	}
+	assert joined == 'a12ab12b'
+	assert names == ['az', 'bz']
+	mut numbers := [1, 2]
+	for mut number in numbers {
+		first, second := number, number
+		number += first + second
+	}
+	assert numbers == [3, 6]
+}
+
+fn parenthesized(mut a Name, b Name, mut n Num) []string {
+	x := n
+	y := a
+	return [(a == b).str(), (a < b).str(), a + a, y + b, (x + 1).str(), (n * n).str(), (-n).str()]
+}
+
+fn parenthesized_generic[T](mut a T) T {
+	x := a
+	y := a + a
+	a = a + x
+	return y
+}
+
+fn test_parenthesized_operands() {
+	mut s := Name('x')
+	mut n := Num(3)
+	assert parenthesized(mut s, Name('y'), mut n) == ['false', 'true', 'xx', 'xy', '4', '9', '-3']
+	mut i := 2
+	assert parenthesized_generic(mut i) == 4
+	assert i == 4
+	mut t := 'q'
+	assert parenthesized_generic(mut t) == 'qq'
+	assert t == 'qq'
+}
+
+fn compound(mut n Num, mut s Name, mut l Label) {
+	n += 2
+	n *= 3
+	n -= 1
+	n /= 2
+	n %= 5
+	n <<= 3
+	n >>= 1
+	n |= 1
+	n &= 0xf
+	n ^= 2
+	n >>>= 1
+	s += 'b'
+	s += s
+	l += 'd'
+	l += l
+	l = l + l
+}
+
+fn test_compound_assignment() {
+	mut n := Num(1)
+	mut s := Name('a')
+	mut l := Label('c')
+	compound(mut n, mut s, mut l)
+	mut plain := 1
+	plain += 2
+	plain *= 3
+	plain -= 1
+	plain /= 2
+	plain %= 5
+	plain <<= 3
+	plain >>= 1
+	plain |= 1
+	plain &= 0xf
+	plain ^= 2
+	plain >>>= 1
+	assert int(n) == plain
+	assert s == 'abab'
+	assert l == 'cdcdcdcd'
+}
+
+@[flag]
+enum Access {
+	read
+	write
+	run
+}
+
+fn flag_enum(mut a Access) bool {
+	a.set(.write)
+	a.clear(.read)
+	a |= .run
+	a.toggle(.write)
+	return a.has(.run) && a == .run
+}
+
+fn test_flag_enum_methods() {
+	mut a := Access.read
+	assert flag_enum(mut a)
+	assert a == .run
+}
+
+fn string_reads(mut a Name, mut n Num) []string {
+	first := a[0]
+	range := match n {
+		0...9 { 'digit' }
+		else { 'number' }
+	}
+
+	return [first.str(), a[0].str(), a[..1], a[n - 6..], a.to_upper(), a.len.str(), range,
+		sizeof(a).str()]
+}
+
+fn test_string_index_and_match_range() {
+	mut s := Name('abc')
+	mut n := Num(7)
+	assert string_reads(mut s, mut n) == ['97', '97', 'a', 'bc', 'ABC', '3', 'digit',
+		sizeof(string).str()]
+}
+
+fn method_value(mut n Num) int {
+	next := n.next
+	return next() + int(n)
+}
+
+fn test_method_value_keeps_the_receiver() {
+	mut n := Num(1)
+	assert method_value(mut n) == 4
+	assert n == Num(2)
+}
+
+fn immutable_capture(mut a Name, mut n Num) fn () string {
+	captured := fn [a, n] () string {
+		return a + n.str()
+	}
+	a = a + 'z'
+	n = n + 1
+	return captured
+}
+
+fn test_closure_keeps_the_value() {
+	mut s := Name('a')
+	mut n := Num(1)
+	captured := immutable_capture(mut s, mut n)
+	assert captured() == 'a1'
+	assert s == Name('az') && n == Num(2)
+}
+
+type Parity = int
+
+fn (a Parity) == (b Parity) bool {
+	return int(a) % 2 == int(b) % 2
+}
+
+fn same_parity(mut a Parity, b Parity) bool {
+	return a == b && b == a && !(a != b)
+}
+
+fn test_alias_equality_method() {
+	mut n := Parity(1)
+	assert same_parity(mut n, Parity(3))
+	assert !same_parity(mut n, Parity(2))
+}

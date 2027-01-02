@@ -2195,7 +2195,7 @@ fn (t &Transformer) is_string_type(id NodeId) bool {
 		raw_var_type_id := t.raw_var_type(node.value)
 
 		if raw_var_type_id != 0 {
-			return t.normalize_type_alias(raw_var_type_id) == flat.source_type_string
+			return t.type_is_string(raw_var_type_id)
 		}
 	}
 	if node.kind == .ident && !isnil(t.tc) {
@@ -2210,7 +2210,7 @@ fn (t &Transformer) is_string_type(id NodeId) bool {
 		}
 	}
 	if raw_const_type := t.raw_const_type_name_for_expr(id) {
-		return t.normalize_type_alias(raw_const_type) == flat.source_type_string
+		return t.type_is_string(raw_const_type)
 	}
 	mut typ := u32(0)
 	if sc := t.find_smartcast_for_expr(id) {
@@ -2222,7 +2222,14 @@ fn (t &Transformer) is_string_type(id NodeId) bool {
 	if typ == 0 {
 		typ = t.raw_checker_node_type(id)
 	}
-	return t.normalize_type_alias(typ) == flat.source_type_string
+	return t.type_is_string(typ)
+}
+
+// type_is_string reports whether `typ_id` is string, an alias of it, or an alias of such an alias.
+fn (t &Transformer) type_is_string(typ_id u32) bool {
+	clean := t.normalize_type_alias(typ_id)
+	return clean == flat.source_type_string
+		|| (clean != typ_id && t.comptime_normalize_type_alias_chain(clean) == flat.source_type_string)
 }
 
 // Inspect the spelling of an interned type without resolving aliases or dropping wrappers.

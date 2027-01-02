@@ -1024,7 +1024,12 @@ fn (mut g Gen) assign_str(node &flat.Node, declare bool) string {
 		g.warn('unsupported assignment shape')
 		return 'undefined = undefined'
 	}
-	target := g.a.child_node(node, 0)
+	mut target := g.a.child_node(node, 0)
+	// A value has no address in JavaScript, so `*name = value` assigns to the name itself.
+	for (target.kind == .paren || (target.kind == .prefix && target.op == .mul))
+		&& target.children_count == 1 {
+		target = g.a.child_node(target, 0)
+	}
 	if target.kind != .ident {
 		g.warn('unsupported assignment target: ${target.kind}')
 		return 'undefined = undefined'
@@ -1905,6 +1910,13 @@ fn (mut g Gen) builtin_qualified_call(node flat.Node, name string) ?string {
 		left := g.gen_expr(g.a.child(&node, 1))
 		right := g.gen_expr(g.a.child(&node, 2))
 		return '${left} + ${right}'
+	}
+	// Lowered string comparisons: `string__eq(a, b)` and `string__lt(a, b)`.
+	if typepart == 'string' && method in ['eq', 'lt'] && node.children_count == 3 {
+		left := g.gen_expr(g.a.child(&node, 1))
+		right := g.gen_expr(g.a.child(&node, 2))
+		op := if method == 'eq' { '===' } else { '<' }
+		return '((${left}) ${op} (${right}))'
 	}
 	if typepart == 'string' || typepart.starts_with('[]') || typepart.starts_with('map[') {
 		base := if typepart == 'string' {
