@@ -29246,7 +29246,7 @@ fn (g &FlatGen) const_collect_deps_inner(val_id flat.NodeId, mut deps []string, 
 		else {}
 	}
 
-	if node.kind == .ident || node.kind == .selector {
+	if node.kind == .ident || (node.kind == .selector && g.selector_member_may_name_const(node.value)) {
 		if !g.const_ref_base_shadowed(node, shadowed) {
 			const_name := g.const_ref_name_from_node(node)
 			if const_name.len > 0 {
@@ -29593,6 +29593,20 @@ fn (g &FlatGen) const_collect_match_branch_deps(node flat.Node, mut deps []strin
 
 // const_ref_base_shadowed reports whether `node` (an ident, or a selector whose base
 // is an ident) refers to a name bound by the current helper scope rather than a const.
+// selector_member_may_name_const is false when const_ref_name_from_node returns
+// the empty name for every selector with this member, whatever its base is. Such
+// a selector names the const `<base module>.<member>` or the bare const `<member>`,
+// and the frozen short-name index has the last component of every qualified const
+// (see cgen_name_may_be_const_ref). This skips resolving the base, which builds
+// the qualified name for several map lookups, for nearly every selector.
+@[inline]
+fn (g &FlatGen) selector_member_may_name_const(member string) bool {
+	if isnil(g.const_short_index) || !g.const_short_index.built {
+		return true
+	}
+	return cgen_name_may_be_const_ref(member, g.const_short_index.entries, g.const_vals)
+}
+
 fn (g &FlatGen) const_ref_base_shadowed(node flat.Node, shadowed &ConstShadowNames) bool {
 	if shadowed.names.len == 0 {
 		return false
@@ -29613,6 +29627,9 @@ fn (g &FlatGen) const_refs_other_const(val_id flat.NodeId) bool {
 	}
 	node := g.a.nodes[int(val_id)]
 	if node.kind == .ident || node.kind == .selector {
+		if node.kind == .selector && !g.selector_member_may_name_const(node.value) {
+			return false
+		}
 		return g.const_ref_name_from_node(node).len > 0
 	}
 	for i in 0 .. node.children_count {
