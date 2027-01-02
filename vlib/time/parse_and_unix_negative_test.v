@@ -434,7 +434,7 @@ fn test_parse_http_header_string() {
 	t := time.now()
 	header := t.http_header_string()
 	back_time := time.parse_http_header_string(header)!
-	assert t.str() == back_time.str()
+	assert back_time.unix() == t.unix()
 }
 
 fn test_ad_second_to_parse_result_in_2001() {

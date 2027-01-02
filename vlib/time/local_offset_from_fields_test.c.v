@@ -71,3 +71,31 @@ fn test_local_offset_from_fields_matches_tm_gmtoff() {
 		}
 	}
 }
+
+// Fixed offset zones, so that the result does not depend on the zone or the date of the run.
+fn test_http_header_of_a_local_time_is_in_gmt() {
+	$if windows || solaris {
+		return
+	} $else {
+		old_tz_ptr := C.getenv(c'TZ')
+		old_tz := if isnil(old_tz_ptr) { '' } else { unsafe { cstring_to_vstring(old_tz_ptr) } }
+		defer {
+			if isnil(old_tz_ptr) {
+				C.unsetenv(c'TZ')
+				C.tzset()
+			} else {
+				set_test_tz(old_tz)
+			}
+		}
+		for tz in ['EST5', 'IST-5:30'] {
+			set_test_tz(tz)
+			local := unix(1704067200).local()
+			assert local.is_local
+			assert local.hour != 0
+			assert local.http_header_string() == 'Mon, 01 Jan 2024 00:00:00 GMT'
+			mut buf := 'Date: '.bytes()
+			local.push_to_http_header(mut buf)
+			assert buf.bytestr() == 'Date: Mon, 01 Jan 2024 00:00:00 GMT'
+		}
+	}
+}

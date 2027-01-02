@@ -635,6 +635,11 @@ fn test_http_header_string() {
 	assert 'Fri, 11 Jul 1980 21:23:42 GMT' == time_to_test.http_header_string()
 }
 
+fn test_http_header_string_of_a_local_time_is_in_gmt() {
+	now := time.utc()
+	assert now.local().http_header_string() == now.http_header_string()
+}
+
 fn test_write_http_header() {
 	// fixed array, at an offset (a cached `Date: ...\r\n` line)
 	mut line := [37]u8{}
