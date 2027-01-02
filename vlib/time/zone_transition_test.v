@@ -287,3 +287,26 @@ fn test_round_and_time_zone_conversion() {
 	assert moved.to_instant() == z.to_instant()
 	assert_wall(moved, 2024, 6, 1, 16, 34, 0, 0)
 }
+
+fn test_round_in_the_repeated_hour_keeps_the_offset() {
+	minute := time.RoundOptions{
+		smallest_unit: .minute
+	}
+	hour := time.RoundOptions{
+		smallest_unit: .hour
+	}
+	for offset in ['-04:00', '-05:00'] {
+		// 01:30 happens twice on this day, first at -04:00 and then at -05:00.
+		z := time.parse_zoned_date_time('2024-11-03T01:30:00${offset}[America/New_York]')!
+		assert z.round(minute)!.to_instant() == z.to_instant()
+		before := time.parse_zoned_date_time('2024-11-03T01:10:00${offset}[America/New_York]')!
+		rounded := before.round(hour)!
+		assert_wall(rounded, 2024, 11, 3, 1, 0, 0, 0)
+		assert rounded.offset()! == offset
+	}
+	// The hour after 01:30 EDT is 02:00, which happens only once.
+	z := time.parse_zoned_date_time('2024-11-03T01:30:00-04:00[America/New_York]')!
+	rounded := z.round(hour)!
+	assert_wall(rounded, 2024, 11, 3, 2, 0, 0, 0)
+	assert rounded.offset()! == '-05:00'
+}
