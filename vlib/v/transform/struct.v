@@ -863,6 +863,10 @@ fn (mut t Transformer) qualify_default_names(id NodeId, module_name string, file
 	// A function literal is lowered to a function of the declaring module, and the names in a
 	// query are columns. A lambda in `.map(|x| x + size)` is lowered in place.
 	if node.kind in [.fn_literal, .sql_expr] { return }
+	if member := t.imported_default_member(node, file, locals) {
+		t.set_node(int(id), member)
+		return
+	}
 	if node.children_count == 0 { return }
 	is_guard := node.kind == .if_expr && t.a.node(t.first_child(node)).kind == .decl_assign
 	declared := t.default_declared_idents(node)
@@ -890,6 +894,12 @@ fn (mut t Transformer) qualify_default_names(id NodeId, module_name string, file
 				continue
 			}
 		}
+		if i == 0 && node.kind == .call {
+			// `mod.Enum.name()` calls a static method, which an enum value can share its name with.
+			if member := t.imported_default_member(child, file, locals) {
+				if member.kind == .enum_val { continue }
+			}
+		}
 		binds_implicit := if node.kind == .call {
 			i > 0 && child.kind != .lambda_expr
 		} else {
@@ -909,6 +919,47 @@ fn (mut t Transformer) qualify_default_names(id NodeId, module_name string, file
 			names << t.default_declared_idents(child).map(t.a.node(it).value_text())
 		}
 	}
+}
+
+// imported_default_member returns the node that replaces `node`, a part of a field default of
+// `file`, when it reads a constant or a global, `mod.name`, or an enum value, `mod.Enum.value`,
+// of an import of `file`. The qualified name does not need the imports of `file`, and a local of
+// the caller with the name of the import cannot take its place.
+fn (t &Transformer) imported_default_member(node Node, file string, locals []string) ?Node {
+	if node.kind != .selector || node.children_count == 0 { return none }
+	base := t.first_child_node(node)
+	if base.kind == .ident {
+		imported_module := t.default_import_module(base, file, locals)?
+		return Node{
+			kind:  .ident
+			value: t.qualified_default_name(node.value_text(), imported_module)?
+			typ:   node.typ
+			pos:   node.pos
+		}
+	}
+	if base.kind != .selector || base.children_count == 0
+		|| !t.enum_selector_may_match(node.value_text()) {
+		return none
+	}
+	imported_module := t.default_import_module(t.first_child_node(base), file, locals)?
+	type_id := flat.source_type_existing_id('${imported_module}.${base.value_text()}')?
+	// The type can be an alias of an enum.
+	enum_id := if type_id in t.enum_types { type_id } else { t.normalize_type_alias(type_id) }
+	fields := t.enum_types[enum_id] or { return none }
+	if node.value_text() !in fields { return none }
+	return Node{
+		kind:  .enum_val
+		value: '${flat.source_type_name(enum_id)}.${node.value_text()}'
+		typ:   if node.typ != 0 { node.typ } else { type_id }
+		pos:   node.pos
+	}
+}
+
+// default_import_module returns the module that the identifier `node`, a part of a field default,
+// names through an import of `file`.
+fn (t &Transformer) default_import_module(node Node, file string, locals []string) ?string {
+	if node.kind != .ident || node.value_text() in locals { return none }
+	return t.file_import_module(file, node.value_text())
 }
 
 // default_declared_idents returns the identifiers that `node`, a part of a field default,
