@@ -66,7 +66,7 @@ struct CalleeMemo {
 mut:
 	epoch      u64
 	sizes      u64
-	generation u32 = 1
+	generation u32          = 1
 	last       &CalleeFacts = unsafe { nil }
 	facts      []CalleeFacts
 	// The struct declarations field_facts were read from.
@@ -76,7 +76,7 @@ mut:
 	// letter (1 no, 2 yes), for the table of `sum_names_stamp` entries.
 	sum_names_state u8
 	sum_names_stamp int
-	field_facts      []FieldPublicFact
+	field_facts     []FieldPublicFact
 }
 
 fn new_callee_memo() &CalleeMemo {
@@ -134,8 +134,7 @@ fn (tc &TypeChecker) callee_memo_table_sizes() u64 {
 // callee_name_word reads the eight bytes of `name` from `at` as one word.
 @[direct_array_access; inline]
 fn callee_name_word(name string, at int) u64 {
-	return u64(name[at]) | u64(name[at + 1]) << 8 | u64(name[at + 2]) << 16 | u64(name[at + 3]) << 24 | u64(name[
-		at + 4]) << 32 | u64(name[at + 5]) << 40 | u64(name[at + 6]) << 48 | u64(name[at + 7]) << 56
+	return u64(name[at]) | u64(name[at + 1]) << 8 | u64(name[at + 2]) << 16 | u64(name[at + 3]) << 24 | u64(name[at + 4]) << 32 | u64(name[at + 5]) << 40 | u64(name[at + 6]) << 48 | u64(name[at + 7]) << 56
 }
 
 // callee_name_hash mixes the length of `name` with its first, middle and last

@@ -755,7 +755,7 @@ mut:
 	name_context_count   int
 	name_context_next    int
 	name_generation_last u32
-	call_names         []BodyCallNameQuery
+	call_names           []BodyCallNameQuery
 	// usable_ident_annotation_type results by annotation spelling: the parsed
 	// reference, or nil for an annotation an identifier cannot use.
 	ident_ann_ids    []u32
@@ -1432,14 +1432,14 @@ mut:
 	cur_param_types               map[string]&types.Type
 	cur_param_name_bits           u64
 	// Same filter for cur_mut_params: a name whose bit is clear is no mut parameter.
-	cur_mut_param_name_bits         u64
+	cur_mut_param_name_bits u64
 	// The first mut parameter of the function, which is its receiver in a method:
 	// its name, the id of that name and its binding, as cur_mut_params and
 	// cur_mut_param_owners hold them. Registering the parameters of a function
 	// resets it first, and no lookup reads it while cur_mut_params is empty.
-	cur_first_mut_param_name  string
-	cur_first_mut_param_id    u32
-	cur_first_mut_param_owner types.ScopeBindingOwner
+	cur_first_mut_param_name        string
+	cur_first_mut_param_id          u32
+	cur_first_mut_param_owner       types.ScopeBindingOwner
 	cur_concrete_optional_params    map[string]bool
 	cur_mut_params                  map[string]bool
 	cur_mut_pointer_params          map[string]bool

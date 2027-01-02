@@ -4463,7 +4463,7 @@ pub fn (mut t Transformer) make_call_typed(fn_name string, args []NodeId, typ_id
 	first := if fn_name.len > 0 { fn_name[0] } else { u8(0) }
 	if args.len == 1 && (first == `d` || first == `b`)
 		&& (fn_name in ['drop_owned', 'builtin.drop_owned']
-		|| fn_name.starts_with('drop_owned_T_') || fn_name.starts_with('builtin.drop_owned_T_')) {
+			|| fn_name.starts_with('drop_owned_T_') || fn_name.starts_with('builtin.drop_owned_T_')) {
 		t.mark_drop_owned_destructor_used(args[0])
 	}
 	// `__v_` calls are C-generator intrinsics, not declarations in the
