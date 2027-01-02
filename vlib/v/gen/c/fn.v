@@ -1931,6 +1931,10 @@ const c_main_runtime_shadow_fn_names = {
 }
 
 fn (g &FlatGen) main_runtime_shadow_fn_c_name(module_name string, name string) ?string {
+	if module_name.len != 0 && module_name != 'main' && !name.starts_with('main.') {
+		// Every rule below needs a function of `main`, by module or by name.
+		return none
+	}
 	// Use the reserved namespace so source names such as main__sync stay distinct.
 	if name in ['main.sync', 'main.syncfs'] {
 		return '__internal_symbol_libc_${name[5..]}'
