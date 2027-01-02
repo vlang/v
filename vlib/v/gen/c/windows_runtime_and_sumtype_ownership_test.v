@@ -1512,6 +1512,22 @@ fn test_windows_stack_overflow_installer_leaves_sanitizers_in_control() ! {
 	}
 }
 
+fn test_windows_stack_overflow_header_compiles_without_bool() ! {
+	cc_name := $if windows { 'gcc' } $else { 'cc' }
+	cc := os.find_abs_path_of_executable(cc_name) or { return }
+	dir := os.join_path(os.vtmp_dir(), 'windows_stack_overflow_objc_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	// MinGW's <windows.h> leaves BOOL undefined in an Objective-C build: only WINBOOL exists.
+	os.write_file(os.join_path(dir, 'windows.h'), mock_windows_stack_overflow_api.replace('BOOL',
+		'WINBOOL'))!
+	source := os.join_path(dir, 'no_bool.c')
+	os.write_file(source, '#define EXPECT_REGISTRATIONS 1\n' + mock_windows_stack_overflow_program)!
+	checked := os.exec([cc, '-Werror', '-Wall', '-fsyntax-only', '-I', dir, '-I',
+		os.join_path(@VEXEROOT, 'vlib', 'builtin'), source])
+	assert checked.exit_code == 0, checked.output
+}
+
 fn test_windows_stack_overflow_header_is_replicable() ! {
 	header := os.read_file(os.join_path(@VEXEROOT, 'vlib', 'builtin',
 		'segfault_handler_windows.h'))!

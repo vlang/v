@@ -17,7 +17,8 @@ static uint32_t v_time_get_dynamic_time_zone_information(void *info) {
 
 static int32_t v_time_get_time_zone_information_for_year(uint16_t year,
         void *dynamic_info, void *info) {
-    typedef BOOL (WINAPI *query_fn)(USHORT, void *, void *);
+    // Win32 BOOL is an int; an Objective-C build does not get BOOL from MinGW.
+    typedef int (WINAPI *query_fn)(USHORT, void *, void *);
     HMODULE kernel32 = GetModuleHandleA("kernel32.dll");
     query_fn query = kernel32
         ? (query_fn)GetProcAddress(kernel32, "GetTimeZoneInformationForYear")
