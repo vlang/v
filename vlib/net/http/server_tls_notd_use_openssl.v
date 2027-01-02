@@ -275,33 +275,11 @@ fn (mut w TlsHandlerWorker) handle_conn(mut conn mbedtls.SSLConn) {
 		mut resp := w.handler.handle(req)
 		normalize_server_response(mut resp, req)
 
-		if !resp.header.contains(.content_length) {
+		if !resp.header.contains(.content_length)
+			&& !response_has_no_content_length(resp.status_code) {
 			resp.header.set(.content_length, '${resp.body.len}')
 		}
-
-		max_reached := w.max_keep_alive_requests > 0 && request_count >= w.max_keep_alive_requests
-		req_conn := (req.header.get(.connection) or { '' }).to_lower()
-		resp_conn := (resp.header.get(.connection) or { '' }).to_lower()
-		keep_alive := if max_reached {
-			false
-		} else if resp_conn == 'close' {
-			false
-		} else if resp_conn == 'keep-alive' {
-			true
-		} else if req_conn == 'close' {
-			false
-		} else if req_conn == 'keep-alive' {
-			true
-		} else {
-			req.version == .v1_1
-		}
-		if max_reached || !resp.header.contains(.connection) {
-			if keep_alive {
-				resp.header.set(.connection, 'keep-alive')
-			} else {
-				resp.header.set(.connection, 'close')
-			}
-		}
+		keep_alive := set_connection_option(mut resp, req, request_count, w.max_keep_alive_requests)
 
 		conn.write(resp.bytes()) or {
 			$if debug {
