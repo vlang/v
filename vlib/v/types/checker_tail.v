@@ -5118,6 +5118,22 @@ fn (tc &TypeChecker) expr_has_option_result_handler(id flat.NodeId) bool {
 	return tc.node_of_kind(tc.unwrap_expr_wrappers(id, false), .or_expr) != none
 }
 
+fn (tc &TypeChecker) comptime_dollar_selector_callee_id(callee_id flat.NodeId) ?flat.NodeId {
+	mut cur := tc.unwrap_paren_expr_id(callee_id)
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .selector && node.value == '\$' {
+			return cur
+		}
+		if node.kind == .index && node.children_count > 0 {
+			cur = tc.unwrap_paren_expr_id(tc.a.child(node, 0))
+			continue
+		}
+		break
+	}
+	return none
+}
+
 fn (mut tc TypeChecker) check_valid_call_preamble(id flat.NodeId, node flat.Node) bool {
 	if node.children_count == 0 {
 		return false
@@ -5128,14 +5144,20 @@ fn (mut tc TypeChecker) check_valid_call_preamble(id flat.NodeId, node flat.Node
 	callee_id := tc.a.child(&node, 0)
 	callee := tc.a.node(callee_id)
 	callee_expr_id := tc.unwrap_paren_expr_id(callee_id)
-	if tc.a.node(callee_expr_id).kind in [.call, .fn_literal, .lambda_expr] {
+	if tc.a.node(callee_expr_id).kind in [.call, .fn_literal, .lambda_expr, .if_expr, .match_stmt,
+		.or_expr] {
 		tc.check_node(callee_expr_id)
 	}
 	if callee.kind == .selector && callee.value.starts_with('$') && callee.value.len > 1 {
 		tc.check_dynamic_comptime_method_call(id, node, callee)
 		return true
 	}
-	if callee.kind == .selector && callee.value == '$' {
+	if dollar_callee_id := tc.comptime_dollar_selector_callee_id(callee_id) {
+		dollar_callee := tc.a.node(dollar_callee_id)
+		if !tc.is_active_comptime_selector(dollar_callee) {
+			tc.check_comptime_field_selector(dollar_callee_id, *dollar_callee, '', ComptimeStaticFieldCases{})
+			tc.register_synth_type(id, builtin_void_type)
+		}
 		tc.check_explicit_call_args(node)
 		return true
 	}
@@ -5453,6 +5475,15 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		if callee.kind == .call {
 			tc.check_node(callee_id)
 		}
+		if dollar_callee_id := tc.comptime_dollar_selector_callee_id(callee_id) {
+			dollar_callee := tc.a.node(dollar_callee_id)
+			if !tc.is_active_comptime_selector(dollar_callee) {
+				tc.check_comptime_field_selector(dollar_callee_id, *dollar_callee, '', ComptimeStaticFieldCases{})
+				tc.register_synth_type(id, builtin_void_type)
+			}
+			tc.check_explicit_call_args(node)
+			return
+		}
 		if callee.kind == .index && callee.children_count > 1
 			&& !tc.call_callee_indexes_container(callee) {
 			mut has_unbound_generic_type_arg := false
@@ -5606,7 +5637,9 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			}
 		}
 		callee_expr_id := tc.unwrap_paren_expr_id(callee_id)
-		if tc.a.node(callee_expr_id).kind in [.fn_literal, .lambda_expr] {
+		if (callee_expr_id != callee_id && tc.a.node(callee_expr_id).kind == .call)
+			|| tc.a.node(callee_expr_id).kind in [.fn_literal, .lambda_expr, .if_expr,
+				.match_stmt, .or_expr] {
 			tc.check_node(callee_expr_id)
 		}
 		if callee.kind == .ident && (callee.value in tc.fn_ret_types
@@ -5627,10 +5660,6 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		}
 		if callee.kind == .selector && callee.value.starts_with('$') && callee.value.len > 1 {
 			tc.check_dynamic_comptime_method_call(id, node, callee)
-			return
-		}
-		if callee.kind == .selector && callee.value == '$' {
-			tc.check_explicit_call_args(node)
 			return
 		}
 		if callee.kind == .selector && callee.children_count > 0 {

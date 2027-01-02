@@ -81,6 +81,7 @@ fn (mut tc TypeChecker) check_comptime_static_metadata_if(node flat.Node, var_na
 	}
 	mut then_cases := []ComptimeStaticFieldCase{}
 	mut else_cases := []ComptimeStaticFieldCase{}
+	mut deferred_variant_branch := false
 	for f in field_cases.cases {
 		cond := if loop_kind == 'variants' {
 			tc.comptime_static_subst_variant_cond(node.value, var_name, f)
@@ -89,6 +90,7 @@ fn (mut tc TypeChecker) check_comptime_static_metadata_if(node flat.Node, var_na
 		}
 		if loop_kind == 'variants' && tc.comptime_static_condition_needs_value(cond) {
 			// Earlier declarations are evaluated while the concrete loop body is unrolled.
+			deferred_variant_branch = true
 			continue
 		}
 		if comptime_text_references_var(cond, var_name) {
@@ -99,6 +101,7 @@ fn (mut tc TypeChecker) check_comptime_static_metadata_if(node flat.Node, var_na
 		taken := tc.comptime_static_eval_field_cond(cond) or {
 			if loop_kind == 'variants' {
 				// Check dependent branches once their condition can be resolved by unrolling.
+				deferred_variant_branch = true
 				continue
 			}
 			then_cases << f
@@ -116,12 +119,16 @@ fn (mut tc TypeChecker) check_comptime_static_metadata_if(node flat.Node, var_na
 			known: true
 			cases: then_cases
 		}, value_cases)
+	} else if deferred_variant_branch && node.children_count > 0 {
+		tc.check_comptime_static_field_selectors(tc.a.child(&node, 0), var_name, loop_kind, ComptimeStaticFieldCases{}, false)
 	}
 	if else_cases.len > 0 && node.children_count > 1 {
 		tc.check_comptime_static_body(tc.a.child(&node, 1), var_name, loop_kind, ComptimeStaticFieldCases{
 			known: true
 			cases: else_cases
 		}, value_cases)
+	} else if deferred_variant_branch && node.children_count > 1 {
+		tc.check_comptime_static_field_selectors(tc.a.child(&node, 1), var_name, loop_kind, ComptimeStaticFieldCases{}, false)
 	}
 }
 

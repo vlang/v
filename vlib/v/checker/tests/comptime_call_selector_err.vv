@@ -1,0 +1,124 @@
+struct Foo {
+	name string
+}
+
+fn (f Foo) up() {
+	println('up')
+}
+
+fn (f Foo) label() string {
+	return 'up'
+}
+
+fn (f Foo) maybe() ?int {
+	return 1
+}
+
+fn (f Foo) ch() chan int {
+	return chan int{}
+}
+
+fn (f Foo) gen[U]() {
+	_ = U{}
+}
+
+enum Color {
+	red
+}
+
+type MySum = Foo | int
+
+fn test_outside_loop() {
+	foo := Foo{
+		name: 'up'
+	}
+	foo.$('up')()
+	name := 'up'
+	foo.$(name)()
+	foo.$(123)()
+	(foo.$('up'))()
+	foo.$('up')[int]()
+	foo.$(foo.name)()
+}
+
+fn test_methods_loop() {
+	foo := Foo{
+		name: 'up'
+	}
+	name := 'up'
+	$for m in Foo.methods {
+		foo.$('up')()
+		foo.$(name)()
+		foo.$(m.return_type)()
+		foo.$(m.location)()
+		foo.$(m.name + '_x')()
+	}
+}
+
+fn test_methods_nested_exprs() {
+	foo := Foo{}
+	$for m in Foo.methods {
+		x := match m.name {
+			'up' { foo.$('label')() }
+			else { '' }
+		}
+		_ = x
+		$if m.name == 'maybe' {
+			y := foo.$(m.name)() or {
+				for _ in [1] {
+					foo.$('up')()
+				}
+				0
+			}
+			_ = y
+		}
+		match m.name {
+			foo.$('label')() {}
+			else {}
+		}
+		select {
+			_ := <-foo.$('ch')() { _ = m.name }
+			else {}
+		}
+	}
+}
+
+fn test_fields_defer_and_variants() {
+	foo := Foo{}
+	$for f in Foo.fields {
+		defer {
+			_ = f.name
+			foo.$('up')()
+		}
+		$for v in MySum.variants {
+			_ = v
+			$if f.typ is string {
+				foo.$('up')()
+			}
+		}
+	}
+}
+
+fn test_values_loop() {
+	foo := Foo{}
+	$for v in Color.values {
+		foo.$(v.name)()
+	}
+}
+
+fn call_generic[T](t T) {
+	t.$('up')()
+	name := 'up'
+	t.$(name)()
+	(t.$('up'))()
+	t.$('gen')[int]()
+}
+
+fn main() {
+	test_outside_loop()
+	test_methods_loop()
+	test_methods_nested_exprs()
+	test_fields_defer_and_variants()
+	test_values_loop()
+	call_generic(Foo{})
+}

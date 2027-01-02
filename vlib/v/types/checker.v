@@ -1506,6 +1506,7 @@ pub mut:
 	cur_fn_mut_param_binding_owners         map[string]ScopeBindingOwner
 	cur_fn_mut_local_binding_owners         map[string]ScopeBindingOwner
 	cur_fn_shared_binding_owners            map[string]ScopeBindingOwner
+	cur_comptime_loop_vars                  []ActiveComptimeLoopVar
 	cur_comptime_variant_loop_vars          []string
 	comptime_attr_narrow_state              &ComptimeAttributeNarrowState = unsafe { nil }
 	expr_type_values                        []&Type // node_id -> complex/contextual resolved type
@@ -2080,6 +2081,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		statement_nodes:                       tc.statement_nodes
 		direct_dependencies_by_fn:             direct_dependencies_by_fn
 		method_values_by_fn:                   tc.method_values_by_fn
+		cur_comptime_loop_vars:                tc.cur_comptime_loop_vars
 		cur_comptime_variant_loop_vars:        tc.cur_comptime_variant_loop_vars
 		comptime_attr_narrow_state:            tc.comptime_attr_narrow_state
 		expr_type_values:                      tc.expr_type_values
@@ -23305,7 +23307,12 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 		}
 		tc.push_scope()
 		tc.cur_scope.insert_id(flat.source_type_id(parts[0]), parts[0], string_)
+		tc.cur_comptime_loop_vars << ActiveComptimeLoopVar{
+			name: parts[0]
+			kind: 'strings'
+		}
 		tc.check_comptime_static_body(body_id, parts[0], 'strings', ComptimeStaticFieldCases{}, ComptimeStaticValueCases{})
+		tc.cur_comptime_loop_vars.pop()
 		tc.pop_scope()
 		return
 	}
@@ -23369,6 +23376,13 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 				tc.record_error_at(.unknown_ident, 'undefined ident `${parts[0]}` in the anonymous function', use_id, tc.comptime_method_anon_fn_call_pos(use_id, parts[0]))
 			}
 		}
+	}
+	tc.cur_comptime_loop_vars << ActiveComptimeLoopVar{
+		name: parts[0]
+		kind: parts[1]
+	}
+	defer {
+		tc.cur_comptime_loop_vars.pop()
 	}
 	is_variant_loop := parts[1] == 'variants'
 	if is_variant_loop {
@@ -24046,6 +24060,9 @@ fn (tc &TypeChecker) comptime_static_deferred_cases(source_id u32, loop_kind str
 }
 
 fn (tc &TypeChecker) comptime_static_method_cases(source_id u32) ComptimeStaticValueCases {
+	if tc.active_comptime_loop_kind(flat.source_type_name(source_id)) != '' {
+		return ComptimeStaticValueCases{}
+	}
 	base_type := tc.instance_type_text(tc.comptime_static_for_base_type(source_id))
 	clean_type_id := comptime_static_unwrap_type_id(base_type)
 	syntax := flat.source_type_syntax(clean_type_id)
@@ -24659,6 +24676,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 	if node.kind == .comptime_if && loop_kind == 'variants'
 		&& tc.comptime_static_condition_has_outer_metadata(id, node.value, var_name) {
 		// The enclosing loop substitutes its metadata before the expanded body is checked.
+		tc.check_comptime_static_field_selectors(id, var_name, loop_kind, ComptimeStaticFieldCases{}, false)
 		return
 	}
 	if node.kind == .comptime_if && comptime_text_references_var(node.value, var_name) {
@@ -24673,9 +24691,10 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 		&& tc.comptime_subtree_references_var(id, var_name) {
 		tc.check_children_for_global_shadowing(&node)
 		tc.record_deferred_comptime_field_errors(id, var_name)
+		tc.check_comptime_static_field_selectors(id, var_name, loop_kind, ComptimeStaticFieldCases{}, false)
 		return
 	}
-	if loop_kind == 'fields' && tc.check_comptime_static_field_selectors(id, var_name, field_cases) {
+	if tc.check_comptime_static_field_selectors(id, var_name, loop_kind, field_cases, true) {
 		return
 	}
 	if !tc.comptime_subtree_references_var(id, var_name) {
@@ -25040,14 +25059,131 @@ fn (mut tc TypeChecker) check_comptime_static_assignment(node flat.Node, var_nam
 	}
 }
 
-fn (mut tc TypeChecker) check_comptime_static_field_selectors(id flat.NodeId, var_name string, field_cases ComptimeStaticFieldCases) bool {
+struct ActiveComptimeLoopVar {
+	name string
+	kind string
+}
+
+fn (tc &TypeChecker) active_comptime_loop_kind(name string) string {
+	for i := tc.cur_comptime_loop_vars.len - 1; i >= 0; i-- {
+		if tc.cur_comptime_loop_vars[i].name == name {
+			return tc.cur_comptime_loop_vars[i].kind
+		}
+	}
+	return ''
+}
+
+fn (tc &TypeChecker) is_active_comptime_selector(sel &flat.Node) bool {
+	if sel.kind != .selector || sel.value != '\$' || sel.children_count < 2 {
+		return false
+	}
+	expr := tc.a.child_node(sel, 1)
+	if expr.kind == .ident {
+		return tc.active_comptime_loop_kind(expr.value) == 'methods'
+	}
+	if expr.kind == .selector && expr.value == 'name' && expr.children_count > 0 {
+		base := tc.a.child_node(expr, 0)
+		return base.kind == .ident
+			&& tc.active_comptime_loop_kind(base.value) in ['fields', 'methods']
+	}
+	return false
+}
+
+fn (mut tc TypeChecker) check_comptime_static_field_selectors(id flat.NodeId, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, is_root_stmt bool) bool {
 	node := tc.checked_node(id) or { return false }
+	if node.kind == .comptime_for {
+		parts := node.value.split('|')
+		if parts.len == 2 && parts[0].len > 0 && node.children_count > 0 {
+			tc.cur_comptime_loop_vars << ActiveComptimeLoopVar{
+				name: parts[0]
+				kind: parts[1]
+			}
+			found_error := tc.check_comptime_static_field_selectors(tc.a.child(node, 0), parts[0], parts[1], ComptimeStaticFieldCases{}, false)
+			tc.cur_comptime_loop_vars.pop()
+			return found_error
+		}
+		return false
+	}
+	if is_root_stmt {
+		if node.kind == .for_in_stmt {
+			return node.children_count >= 3
+				&& tc.check_comptime_static_field_selectors(tc.a.child(node, 2), var_name, loop_kind, field_cases, false)
+		}
+		if node.kind == .for_stmt {
+			mut found_error := false
+			limit := int_min(3, int(node.children_count))
+			for i in 0 .. limit {
+				if tc.check_comptime_static_field_selectors(tc.a.child(node, i), var_name, loop_kind, field_cases, false) {
+					found_error = true
+				}
+			}
+			return found_error
+		}
+		if node.kind == .match_stmt {
+			mut found_error := node.children_count > 0
+				&& tc.check_comptime_static_field_selectors(tc.a.child(node, 0), var_name, loop_kind, field_cases, false)
+			for branch_id in tc.children_from(node, 1) {
+				branch := tc.node_of_kind(branch_id, .match_branch) or { continue }
+				body_start := if branch.value == 'else' { 0 } else { branch.value.int() }
+				limit := int_min(body_start, int(branch.children_count))
+				for i in 0 .. limit {
+					if tc.check_comptime_static_field_selectors(tc.a.child(branch, i), var_name, loop_kind, field_cases, false) {
+						found_error = true
+					}
+				}
+			}
+			return found_error
+		}
+		if node.kind == .select_stmt {
+			mut found_error := false
+			for i in 0 .. node.children_count {
+				branch := tc.child_of_kind(node, i, .select_branch) or { continue }
+				body_start := if branch.value == 'else' {
+					0
+				} else if branch.value in ['recv', 'recv_assign']
+					|| branch.value.starts_with('recv_compound:') {
+					2
+				} else {
+					1
+				}
+				limit := int_min(body_start, int(branch.children_count))
+				for j in 0 .. limit {
+					if tc.check_comptime_static_field_selectors(tc.a.child(branch, j), var_name, loop_kind, field_cases, false) {
+						found_error = true
+					}
+				}
+			}
+			return found_error
+		}
+	}
 	if node.kind == .selector && node.value == '\$' {
-		return tc.check_comptime_field_selector(id, *node, var_name, field_cases)
+		receiver_error := node.children_count > 0
+			&& tc.check_comptime_static_field_selectors(tc.a.child(node, 0), var_name, loop_kind, field_cases, false)
+		if tc.is_active_comptime_selector(node) {
+			if loop_kind == 'fields' && node.children_count >= 2 {
+				field_expr := tc.a.child_node(node, 1)
+				if field_expr.kind == .selector && field_expr.children_count > 0 {
+					field_var := tc.a.child_node(field_expr, 0)
+					if field_var.kind == .ident && field_var.value == var_name {
+						return tc.check_comptime_field_selector(id, *node, var_name, field_cases)
+							|| receiver_error
+					}
+				}
+			}
+			return receiver_error
+		}
+		effective_loop_var := if loop_kind in ['fields', 'methods'] { var_name } else { '' }
+		effective_field_cases := if loop_kind == 'fields' {
+			field_cases
+		} else {
+			ComptimeStaticFieldCases{}
+		}
+		return tc.check_comptime_field_selector(id, *node, effective_loop_var, effective_field_cases)
+			|| receiver_error
 	}
 	mut found_error := false
 	for i in 0 .. node.children_count {
-		if tc.check_comptime_static_field_selectors(tc.a.child(node, i), var_name, field_cases) {
+		if tc.check_comptime_static_field_selectors(tc.a.child(node, i), var_name, loop_kind, field_cases, false) {
 			found_error = true
 		}
 	}
@@ -25113,6 +25249,9 @@ fn (mut tc TypeChecker) check_comptime_field_selector(id flat.NodeId, node flat.
 			tc.register_synth_type(id, builtin_void_type)
 			return true
 		}
+		tc.record_error_at(.unknown_field, 'expected selector expression e.g. `\$(field.name)`', field_expr_id, field_expr.pos)
+		tc.register_synth_type(id, builtin_void_type)
+		return true
 	}
 	if field_cases.known && field_cases.cases.len > 0 {
 		receiver_id := tc.a.child(&node, 0)
@@ -25211,6 +25350,9 @@ fn (tc &TypeChecker) comptime_static_reflected_iterable_type(id flat.NodeId, var
 
 fn (mut tc TypeChecker) check_comptime_static_deferred_metadata_if(node flat.Node, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases) {
 	if !value_cases.known {
+		for i in 0 .. node.children_count {
+			tc.check_comptime_static_field_selectors(tc.a.child(&node, i), var_name, loop_kind, field_cases, false)
+		}
 		return
 	}
 	mut then_cases := []ComptimeStaticValueCase{}

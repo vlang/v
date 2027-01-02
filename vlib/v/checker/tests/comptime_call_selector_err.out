@@ -1,0 +1,189 @@
+vlib/v/checker/tests/comptime_call_selector_err.vv:35:8: error: expected selector expression e.g. `$(field.name)`
+   33 |         name: 'up'
+   34 |     }
+   35 |     foo.$('up')()
+      |           ~~~~
+   36 |     name := 'up'
+   37 |     foo.$(name)()
+vlib/v/checker/tests/comptime_call_selector_err.vv:37:8: error: expected selector expression e.g. `$(field.name)`
+   35 |     foo.$('up')()
+   36 |     name := 'up'
+   37 |     foo.$(name)()
+      |           ~~~~
+   38 |     foo.$(123)()
+   39 |     (foo.$('up'))()
+vlib/v/checker/tests/comptime_call_selector_err.vv:38:8: error: expected `string` instead of `int` (e.g. `field.name`)
+   36 |     name := 'up'
+   37 |     foo.$(name)()
+   38 |     foo.$(123)()
+      |           ~~~
+   39 |     (foo.$('up'))()
+   40 |     foo.$('up')[int]()
+vlib/v/checker/tests/comptime_call_selector_err.vv:38:8: error: expected selector expression e.g. `$(field.name)`
+   36 |     name := 'up'
+   37 |     foo.$(name)()
+   38 |     foo.$(123)()
+      |           ~~~
+   39 |     (foo.$('up'))()
+   40 |     foo.$('up')[int]()
+vlib/v/checker/tests/comptime_call_selector_err.vv:39:9: error: expected selector expression e.g. `$(field.name)`
+   37 |     foo.$(name)()
+   38 |     foo.$(123)()
+   39 |     (foo.$('up'))()
+      |            ~~~~
+   40 |     foo.$('up')[int]()
+   41 |     foo.$(foo.name)()
+vlib/v/checker/tests/comptime_call_selector_err.vv:40:8: error: expected selector expression e.g. `$(field.name)`
+   38 |     foo.$(123)()
+   39 |     (foo.$('up'))()
+   40 |     foo.$('up')[int]()
+      |           ~~~~
+   41 |     foo.$(foo.name)()
+   42 | }
+vlib/v/checker/tests/comptime_call_selector_err.vv:41:8: error: compile time field access can only be used when iterating over `T.fields`
+   39 |     (foo.$('up'))()
+   40 |     foo.$('up')[int]()
+   41 |     foo.$(foo.name)()
+      |           ~~~
+   42 | }
+   43 |
+vlib/v/checker/tests/comptime_call_selector_err.vv:41:8: error: unknown `$for` variable `foo`
+   39 |     (foo.$('up'))()
+   40 |     foo.$('up')[int]()
+   41 |     foo.$(foo.name)()
+      |           ~~~
+   42 | }
+   43 |
+vlib/v/checker/tests/comptime_call_selector_err.vv:50:9: error: expected selector expression e.g. `$(field.name)`
+   48 |     name := 'up'
+   49 |     $for m in Foo.methods {
+   50 |         foo.$('up')()
+      |               ~~~~
+   51 |         foo.$(name)()
+   52 |         foo.$(m.return_type)()
+vlib/v/checker/tests/comptime_call_selector_err.vv:51:9: error: expected selector expression e.g. `$(field.name)`
+   49 |     $for m in Foo.methods {
+   50 |         foo.$('up')()
+   51 |         foo.$(name)()
+      |               ~~~~
+   52 |         foo.$(m.return_type)()
+   53 |         foo.$(m.location)()
+vlib/v/checker/tests/comptime_call_selector_err.vv:52:11: error: expected `string` instead of `int` (e.g. `field.name`)
+   50 |         foo.$('up')()
+   51 |         foo.$(name)()
+   52 |         foo.$(m.return_type)()
+      |                 ~~~~~~~~~~~
+   53 |         foo.$(m.location)()
+   54 |         foo.$(m.name + '_x')()
+vlib/v/checker/tests/comptime_call_selector_err.vv:53:9: error: expected selector expression e.g. `$(field.name)`
+   51 |         foo.$(name)()
+   52 |         foo.$(m.return_type)()
+   53 |         foo.$(m.location)()
+      |               ~~~~~~~~~~
+   54 |         foo.$(m.name + '_x')()
+   55 |     }
+vlib/v/checker/tests/comptime_call_selector_err.vv:54:9: error: expected selector expression e.g. `$(field.name)`
+   52 |         foo.$(m.return_type)()
+   53 |         foo.$(m.location)()
+   54 |         foo.$(m.name + '_x')()
+      |               ~~~~~~~~~~~~~
+   55 |     }
+   56 | }
+vlib/v/checker/tests/comptime_call_selector_err.vv:62:17: error: expected selector expression e.g. `$(field.name)`
+   60 |     $for m in Foo.methods {
+   61 |         x := match m.name {
+   62 |             'up' { foo.$('label')() }
+      |                          ~~~~~~~
+   63 |             else { '' }
+   64 |         }
+vlib/v/checker/tests/comptime_call_selector_err.vv:65:7: error: undefined ident: `x`
+   63 |             else { '' }
+   64 |         }
+   65 |         _ = x
+      |             ^
+   66 |         $if m.name == 'maybe' {
+   67 |             y := foo.$(m.name)() or {
+vlib/v/checker/tests/comptime_call_selector_err.vv:69:12: error: expected selector expression e.g. `$(field.name)`
+   67 |             y := foo.$(m.name)() or {
+   68 |                 for _ in [1] {
+   69 |                     foo.$('up')()
+      |                           ~~~~
+   70 |                 }
+   71 |                 0
+vlib/v/checker/tests/comptime_call_selector_err.vv:73:8: error: undefined ident: `y`
+   71 |                 0
+   72 |             }
+   73 |             _ = y
+      |                 ^
+   74 |         }
+   75 |         match m.name {
+vlib/v/checker/tests/comptime_call_selector_err.vv:76:10: error: expected selector expression e.g. `$(field.name)`
+   74 |         }
+   75 |         match m.name {
+   76 |             foo.$('label')() {}
+      |                   ~~~~~~~
+   77 |             else {}
+   78 |         }
+vlib/v/checker/tests/comptime_call_selector_err.vv:80:17: error: expected selector expression e.g. `$(field.name)`
+   78 |         }
+   79 |         select {
+   80 |             _ := <-foo.$('ch')() { _ = m.name }
+      |                          ~~~~
+   81 |             else {}
+   82 |         }
+vlib/v/checker/tests/comptime_call_selector_err.vv:91:10: error: expected selector expression e.g. `$(field.name)`
+   89 |         defer {
+   90 |             _ = f.name
+   91 |             foo.$('up')()
+      |                   ~~~~
+   92 |         }
+   93 |         $for v in MySum.variants {
+vlib/v/checker/tests/comptime_call_selector_err.vv:96:11: error: expected selector expression e.g. `$(field.name)`
+   94 |             _ = v
+   95 |             $if f.typ is string {
+   96 |                 foo.$('up')()
+      |                       ~~~~
+   97 |             }
+   98 |         }
+vlib/v/checker/tests/comptime_call_selector_err.vv:105:9: error: compile time field access can only be used when iterating over `T.fields`
+  103 |     foo := Foo{}
+  104 |     $for v in Color.values {
+  105 |         foo.$(v.name)()
+      |               ^
+  106 |     }
+  107 | }
+vlib/v/checker/tests/comptime_call_selector_err.vv:105:9: error: unknown `$for` variable `v`
+  103 |     foo := Foo{}
+  104 |     $for v in Color.values {
+  105 |         foo.$(v.name)()
+      |               ^
+  106 |     }
+  107 | }
+vlib/v/checker/tests/comptime_call_selector_err.vv:110:6: error: expected selector expression e.g. `$(field.name)`
+  108 | 
+  109 | fn call_generic[T](t T) {
+  110 |     t.$('up')()
+      |         ~~~~
+  111 |     name := 'up'
+  112 |     t.$(name)()
+vlib/v/checker/tests/comptime_call_selector_err.vv:112:6: error: expected selector expression e.g. `$(field.name)`
+  110 |     t.$('up')()
+  111 |     name := 'up'
+  112 |     t.$(name)()
+      |         ~~~~
+  113 |     (t.$('up'))()
+  114 |     t.$('gen')[int]()
+vlib/v/checker/tests/comptime_call_selector_err.vv:113:7: error: expected selector expression e.g. `$(field.name)`
+  111 |     name := 'up'
+  112 |     t.$(name)()
+  113 |     (t.$('up'))()
+      |          ~~~~
+  114 |     t.$('gen')[int]()
+  115 | }
+vlib/v/checker/tests/comptime_call_selector_err.vv:114:6: error: expected selector expression e.g. `$(field.name)`
+  112 |     t.$(name)()
+  113 |     (t.$('up'))()
+  114 |     t.$('gen')[int]()
+      |         ~~~~~
+  115 | }
+  116 |

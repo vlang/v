@@ -3841,7 +3841,8 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 			|| tc.is_container_type_error(err.msg)
 			|| is_concrete_ownership_error(err)
 			|| is_concrete_index_type_error(err)
-			|| is_concrete_index_move_error(err) {
+			|| is_concrete_index_move_error(err)
+			|| is_comptime_selector_error(err.msg) {
 			kept << err
 		} else if is_unsafe_call_diagnostic(err)
 			&& !tc.errors[..errors_start].any(it.file == err.file && it.pos == err.pos
@@ -3916,6 +3917,15 @@ fn concrete_member_error_parts(msg string) ?(string, string) {
 		return quoted[3], quoted[1]
 	}
 	return quoted[1], quoted[3]
+}
+
+// is_comptime_selector_error reports whether `msg` is an invalid comptime
+// selector diagnostic produced by `check_comptime_field_selector`.
+fn is_comptime_selector_error(msg string) bool {
+	return msg == 'expected selector expression e.g. `\$(field.name)`'
+		|| msg == 'compile time field access can only be used when iterating over `T.fields`'
+		|| msg.starts_with('unknown `\$for` variable `')
+		|| (msg.starts_with('expected `string` instead of `') && msg.ends_with(' (e.g. `field.name`)'))
 }
 
 // is_concrete_member_error reports whether `msg` says that a concrete type

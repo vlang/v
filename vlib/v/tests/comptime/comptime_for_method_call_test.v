@@ -318,6 +318,47 @@ fn test_comptime_method_dispatch_on_struct_fields() {
 	assert app.cmp9.c == 42
 }
 
+struct ComptimeCallFieldHolder {
+	cb fn () string = comptime_call_field_cb
+}
+
+fn comptime_call_field_cb() string {
+	return 'cb'
+}
+
+fn test_comptime_for_method_name_selector_call() {
+	f := Foo{}
+	mut rets := []int{}
+	$for m in Foo.methods {
+		rets << f.$(m.name)()
+		rets << f.$method()
+	}
+	assert rets == [1, 1, 2, 2]
+
+	holder := ComptimeCallFieldHolder{}
+	mut nested := []string{}
+	$for field in ComptimeCallFieldHolder.fields {
+		$for m in Foo.methods {
+			$if field.typ is fn () string {
+				nested << holder.$(field.name)()
+			}
+			nested << f.$(m.name)().str()
+		}
+	}
+	assert nested == ['cb', '1', 'cb', '2']
+
+	mut reverse_nested := []string{}
+	$for m in Foo.methods {
+		$for field in ComptimeCallFieldHolder.fields {
+			reverse_nested << f.$(m.name)().str()
+			$if field.typ is fn () string {
+				reverse_nested << holder.$(field.name)()
+			}
+		}
+	}
+	assert reverse_nested == ['1', 'cb', '2', 'cb']
+}
+
 fn test_checker_fixture_rejects_forwarded_mut_value_for_pointer_storage() {
 	fixture := 'vlib/v/checker/tests/modules/comptime_forwarded_mut_pointer_storage'
 	mut args := ['-no-retry-compilation', '-nocolor', '-nocache', '-no-builtin', '-check',

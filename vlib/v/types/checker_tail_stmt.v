@@ -7573,7 +7573,9 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if node.value == '\$' {
-		tc.check_comptime_field_selector(id, node, '', ComptimeStaticFieldCases{})
+		if !tc.is_active_comptime_selector(&node) {
+			tc.check_comptime_field_selector(id, node, '', ComptimeStaticFieldCases{})
+		}
 		return
 	}
 	if tc.check_unbound_instance_method_value(id, node) {
@@ -9216,7 +9218,9 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 
 fn (mut tc TypeChecker) check_valid_selector(id flat.NodeId, node flat.Node) {
 	if node.value == '\$' {
-		tc.check_comptime_field_selector(id, node, '', ComptimeStaticFieldCases{})
+		if !tc.is_active_comptime_selector(&node) {
+			tc.check_comptime_field_selector(id, node, '', ComptimeStaticFieldCases{})
+		}
 		return
 	}
 	if typ := tc.enum_selector_type(&node) {

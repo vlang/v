@@ -11388,8 +11388,21 @@ fn (mut p Parser) match_branch_cond() flat.NodeId {
 	}
 	if p.tok == .name && p.peek() == .dot {
 		pattern_start := p.span_start()
+		base_pos := p.current_pos()
 		mod_name := p.lit
 		p.next()
+		if p.peek() == .dollar {
+			base_id := p.add_node(flat.Node{
+				kind:  .ident
+				value: mod_name
+				pos:   base_pos
+			})
+			sel := p.selector_or_method(base_id)
+			if p.tok != .lcbr && p.tok != .comma {
+				return p.expr_with_lhs(sel, .lowest)
+			}
+			return sel
+		}
 		p.next()
 		if p.tok == .name && p.lit.len > 0
 			&& ((p.lit[0] >= `A` && p.lit[0] <= `Z`)
