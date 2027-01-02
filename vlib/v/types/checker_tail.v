@@ -21549,6 +21549,9 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 		tc.ownership_note_guard_call_slots(cond_id)
 	}
 	mut prealloc_paths := tc.begin_prealloc_scope_paths()
+	// Outer narrowings a branch ends stay ended after the `if`: the branch may
+	// have run, so restoring the saved state must not resurrect them.
+	mut invalidated_smartcasts := []string{}
 	tc.check_branch_node(then_id, value_context)
 	tc.pop_scope()
 	$if ownership ? {
@@ -21558,6 +21561,9 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 		unsafe_alias_paths << tc.share_unsafe_alias_owners()
 		pointer_alias_paths << tc.share_pointer_binding_value_keys()
 		tc.add_prealloc_scope_path(mut prealloc_paths)
+		if had_saved_smartcasts {
+			invalidated_smartcasts = tc.invalidated_smartcast_keys(saved_smartcasts)
+		}
 	}
 	tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_base
 	tc.fn_context.unsafe_alias_owners_shared = true
@@ -21589,15 +21595,23 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 			unsafe_alias_paths << tc.share_unsafe_alias_owners()
 			pointer_alias_paths << tc.share_pointer_binding_value_keys()
 			tc.add_prealloc_scope_path(mut prealloc_paths)
-		}
-		if else_smartcasts.len > 0 {
 			if had_saved_smartcasts {
-				tc.smartcasts = clone_smartcasts(saved_smartcasts)
-			} else {
-				tc.smartcasts.clear()
+				for key in tc.invalidated_smartcast_keys(saved_smartcasts) {
+					if key !in invalidated_smartcasts {
+						invalidated_smartcasts << key
+					}
+				}
 			}
 		}
+		if had_saved_smartcasts {
+			tc.restore_smartcasts(saved_smartcasts, invalidated_smartcasts)
+		} else {
+			tc.smartcasts.clear()
+		}
 	} else {
+		for key in invalidated_smartcasts {
+			tc.smartcasts.delete(key)
+		}
 		if !condition_is_true {
 			unsafe_alias_paths << unsafe_alias_base
 			pointer_alias_paths << pointer_alias_base
@@ -21646,7 +21660,7 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	tc.apply_smartcasts(smartcasts)
 	then_type := tc.branch_tail_type(then_id)
 	if had_saved_smartcasts {
-		tc.smartcasts = saved_smartcasts
+		tc.restore_smartcasts(saved_smartcasts, invalidated_smartcasts)
 	} else {
 		tc.smartcasts.clear()
 	}
@@ -21826,11 +21840,15 @@ fn (mut tc TypeChecker) check_valid_if_expr(id flat.NodeId, node flat.Node) {
 			tc.fn_context.mut_local_owners[binding.name] = owner
 		}
 	}
+	mut invalidated_smartcasts := []string{}
 	tc.check_branch_node(then_id, value_context)
 	if value_context {
 		tc.branch_tail_type(then_id)
 	}
 	tc.pop_scope()
+	if had_saved_smartcasts && !tc.stmt_definitely_returns(then_id) {
+		invalidated_smartcasts = tc.invalidated_smartcast_keys(saved_smartcasts)
+	}
 	tc.add_prealloc_scope_branch(mut prealloc_paths, then_id)
 	tc.rewind_prealloc_scope_paths(prealloc_paths)
 	if had_saved_smartcasts {
@@ -21849,13 +21867,20 @@ fn (mut tc TypeChecker) check_valid_if_expr(id flat.NodeId, node flat.Node) {
 		if value_context {
 			tc.branch_tail_type(else_id)
 		}
+		if had_saved_smartcasts && !tc.stmt_definitely_returns(else_id) {
+			for key in tc.invalidated_smartcast_keys(saved_smartcasts) {
+				if key !in invalidated_smartcasts {
+					invalidated_smartcasts << key
+				}
+			}
+		}
 		tc.add_prealloc_scope_branch(mut prealloc_paths, else_id)
 	} else {
 		tc.add_prealloc_scope_base(mut prealloc_paths)
 	}
 	tc.end_prealloc_scope_paths(prealloc_paths)
 	if had_saved_smartcasts {
-		tc.smartcasts = saved_smartcasts
+		tc.restore_smartcasts(saved_smartcasts, invalidated_smartcasts)
 	} else {
 		tc.smartcasts.clear()
 	}

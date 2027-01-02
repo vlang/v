@@ -156,6 +156,42 @@ enum StatementSequence {
 	function_body
 }
 
+// invalidated_smartcast_keys returns the keys of `saved` that are no longer
+// narrowed in the current state: a write inside a nested block or branch ended
+// those narrowings, so restoring `saved` must not resurrect them. Narrowings
+// introduced inside the block or branch are still dropped by the restore.
+fn (tc &TypeChecker) invalidated_smartcast_keys(saved map[string]Type) []string {
+	mut invalidated := []string{}
+	for key, _ in saved {
+		if key !in tc.smartcasts {
+			invalidated << key
+		}
+	}
+	return invalidated
+}
+
+// merge_invalidated_smartcast_keys adds the keys of `saved` the current state
+// no longer narrows to `invalidated`, without duplicates.
+fn (tc &TypeChecker) merge_invalidated_smartcast_keys(saved map[string]Type, invalidated []string) []string {
+	mut merged := invalidated.clone()
+	for key in tc.invalidated_smartcast_keys(saved) {
+		if key !in merged {
+			merged << key
+		}
+	}
+	return merged
+}
+
+// restore_smartcasts puts back the `saved` narrowings, except the
+// `invalidated` keys a nested block or branch ended (see
+// invalidated_smartcast_keys).
+fn (mut tc TypeChecker) restore_smartcasts(saved map[string]Type, invalidated []string) {
+	tc.smartcasts = clone_smartcasts(saved)
+	for key in invalidated {
+		tc.smartcasts.delete(key)
+	}
+}
+
 @[direct_array_access]
 fn (mut tc TypeChecker) check_sequence(node &flat.Node, body_start int, kind StatementSequence) {
 	function_body := kind == .function_body
@@ -168,10 +204,16 @@ fn (mut tc TypeChecker) check_sequence(node &flat.Node, body_start int, kind Sta
 	}
 	defer {
 		if had_saved_smartcasts {
+			// A write in this sequence ended some outer narrowings; the
+			// restore must not bring them back for the statements after it.
+			invalidated := tc.invalidated_smartcast_keys(saved_smartcasts)
 			tc.smartcasts = if function_body {
 				clone_smartcasts(saved_smartcasts)
 			} else {
 				saved_smartcasts
+			}
+			for key in invalidated {
+				tc.smartcasts.delete(key)
 			}
 		} else {
 			tc.smartcasts.clear()
@@ -1643,6 +1685,10 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 	mut seen_match_values := map[int]int{}
 	mut seen_match_ranges := []MatchSeenRange{}
 	mut seen_match_patterns := map[string]int{}
+	// Outer narrowings a branch ends stay ended after the `match`, as in
+	// check_if_expr; each branch still starts from the base state.
+	base_smartcasts := clone_smartcasts(tc.smartcasts)
+	mut invalidated_smartcasts := []string{}
 	unsafe_alias_base := tc.fn_context.unsafe_reference_alias_owners.clone()
 	mut unsafe_alias_paths := []map[string]bool{}
 	pointer_alias_base := snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
@@ -1670,7 +1716,10 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 			tc.check_node(branch_id)
 			if !tc.stmt_definitely_returns(branch_id) {
 				tc.add_prealloc_scope_path(mut prealloc_paths)
+				invalidated_smartcasts = tc.merge_invalidated_smartcast_keys(base_smartcasts,
+					invalidated_smartcasts)
 			}
+			tc.smartcasts = clone_smartcasts(base_smartcasts)
 			continue
 		}
 		n_conds := if branch.value == 'else' { 0 } else { branch.value.int() }
@@ -1832,6 +1881,8 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 				}
 				if !tc.match_branch_definitely_returns(branch) {
 					tc.add_prealloc_scope_path(mut prealloc_paths)
+					invalidated_smartcasts = tc.merge_invalidated_smartcast_keys(saved_smartcasts,
+						invalidated_smartcasts)
 				}
 			}
 			if missing_value {
@@ -1888,6 +1939,10 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 		if value_context && tc.match_branch_missing_value(branch_id, branch, has_value_tail) {
 			tc.record_error_at(.if_branch_mismatch, '`match` expression requires an expression as the last statement of every branch', branch_id, branch.pos)
 		}
+		if !tc.match_branch_definitely_returns(branch) {
+			invalidated_smartcasts = tc.merge_invalidated_smartcast_keys(saved_smartcasts,
+				invalidated_smartcasts)
+		}
 		tc.smartcasts = saved_smartcasts
 		$if ownership ? {
 			tc.ownership_end_branch(branch_id)
@@ -1902,6 +1957,9 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 		unsafe_alias_paths << unsafe_alias_base.clone()
 		pointer_alias_paths << snapshot_pointer_binding_value_keys(pointer_alias_base)
 		tc.add_prealloc_scope_base(mut prealloc_paths)
+	}
+	for key in invalidated_smartcasts {
+		tc.smartcasts.delete(key)
 	}
 	tc.fn_context.unsafe_reference_alias_owners = intersect_unsafe_reference_alias_states(unsafe_alias_paths, unsafe_alias_base)
 	tc.fn_context.pointer_binding_value_keys = merge_pointer_binding_snapshots(pointer_alias_paths, pointer_alias_base)

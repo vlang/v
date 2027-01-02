@@ -1,0 +1,21 @@
+vlib/v/checker/tests/if_smartcast_nested_write_err.vv:14:13: error: field `z` does not exist or have the same type in these sumtype `NestedWriteValue` variants:
+   12 |             w = NestedWriteValue(1)
+   13 |         }
+   14 |         println(w.z)
+      |                   ^
+   15 |     }
+   16 | }
+vlib/v/checker/tests/if_smartcast_nested_write_err.vv:24:13: error: field `z` does not exist or have the same type in these sumtype `NestedWriteValue` variants:
+   22 |             w = NestedWriteValue(1)
+   23 |         }
+   24 |         println(w.z)
+      |                   ^
+   25 |     }
+   26 | }
+vlib/v/checker/tests/if_smartcast_nested_write_err.vv:35:13: error: field `z` does not exist or have the same type in these sumtype `NestedWriteValue` variants:
+   33 |             else {}
+   34 |         }
+   35 |         println(w.z)
+      |                   ^
+   36 |     }
+   37 | }
