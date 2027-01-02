@@ -503,6 +503,7 @@ fn test_build_object_path_preserves_leading_and_trailing_slashes() {
 	assert build_object_path(creds, '', '/x')! == '/b//x'
 	assert build_object_path(creds, '', 'a//b')! == '/b/a//b'
 	assert build_object_path(creds, '', 'plain.txt')! == '/b/plain.txt'
+	assert build_object_path(creds, '', 'a\\b/c d.txt')! == '/b/a%5Cb/c%20d.txt'
 }
 
 // Captured from a real ListObjectsV2 response (S3-compatible endpoint),

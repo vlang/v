@@ -303,7 +303,8 @@ pub fn build_object_path(creds Credentials, bucket_override string, key string) 
 	if key == '' {
 		return new_error('InvalidPath', 'Empty object key')
 	}
-	encoded_key := uri_encode_path(key)
+	// Not uri_encode_path, which turns a backslash into a slash.
+	encoded_key := key.split('/').map(uri_encode(it, true)).join('/')
 	extra := creds.extra_path()
 	if creds.virtual_hosted_style {
 		return '${extra}/${encoded_key}'
