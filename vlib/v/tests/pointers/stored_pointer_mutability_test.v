@@ -46,3 +46,234 @@ fn test_fresh_heap_storage_through_stored_pointer_field() {
 	alias.hits = 5
 	assert h.value.hits == 5
 }
+
+struct Slot {
+mut:
+	value &Component
+}
+
+fn (s Slot) get() &Component {
+	return s.value
+}
+
+fn (s Slot) get_or_new(limit int) &Component {
+	if s.value.hits < limit {
+		return &Component{}
+	}
+	return s.value
+}
+
+fn (mut s Slot) set(value &Component) {
+	s.value = unsafe { value }
+}
+
+fn (mut s Slot) acquire() &Component {
+	s.value = &Component{
+		hits: 1
+	}
+	return s.value
+}
+
+fn fill(mut slot Slot, value &Component) {
+	slot.value = unsafe { value }
+}
+
+fn refreshed(mut slot Slot) &Component {
+	slot = Slot{
+		value: &Component{
+			hits: 1
+		}
+	}
+	return slot.value
+}
+
+fn two(value &Component) (int, &Component) {
+	return 1, value
+}
+
+fn test_field_rebound_by_method_or_function() {
+	old := &Component{}
+	mut fresh := &Component{}
+	mut by_method := Slot{
+		value: old
+	}
+	by_method.set(fresh)
+	mut a := by_method.get()
+	a.hits = 1
+	assert fresh.hits == 1
+	mut by_function := Slot{
+		value: old
+	}
+	fill(mut by_function, fresh)
+	mut b := by_function.value
+	b.hits = 2
+	assert fresh.hits == 2
+	assert old.hits == 0
+}
+
+fn test_field_rebound_by_assignment() {
+	old := &Component{}
+	mut fresh := &Component{}
+	mut single := Slot{
+		value: old
+	}
+	single.value = fresh
+	mut a := single.value
+	a.hits = 1
+	assert fresh.hits == 1
+	mut count := 0
+	mut multi := Slot{
+		value: old
+	}
+	count, multi.value = two(fresh)
+	mut b := multi.get()
+	b.hits += count
+	assert fresh.hits == 2
+	mut whole := Slot{
+		value: old
+	}
+	whole = Slot{
+		value: fresh
+	}
+	mut c := whole.get()
+	c.hits++
+	assert fresh.hits == 3
+	assert old.hits == 0
+}
+
+fn test_field_rebound_later_in_loop() {
+	old := &Component{}
+	mut fresh := &Component{}
+	mut slot := Slot{
+		value: old
+	}
+	for i in 0 .. 3 {
+		if i > 0 {
+			mut current := slot.value
+			current.hits++
+		}
+		slot.value = fresh
+	}
+	assert fresh.hits == 2
+	assert old.hits == 0
+}
+
+fn test_field_rebound_in_closure() {
+	old := &Component{}
+	mut fresh := &Component{}
+	mut slot := Slot{
+		value: old
+	}
+	f := fn [mut slot, mut fresh] () {
+		slot.value = fresh
+		mut current := slot.value
+		current.hits = 3
+	}
+	f()
+	assert old.hits == 0
+}
+
+fn test_field_rebound_in_callee() {
+	old := &Component{}
+	mut slot := Slot{
+		value: old
+	}
+	mut a := slot.acquire()
+	a.hits = 7
+	assert slot.value.hits == 7
+	mut second := Slot{
+		value: old
+	}
+	mut b := refreshed(mut second)
+	b.hits = 8
+	assert second.value.hits == 8
+	assert old.hits == 0
+}
+
+fn test_callee_returns_fresh_storage_on_some_path() {
+	old := &Component{}
+	slot := Slot{
+		value: old
+	}
+	mut a := slot.get_or_new(5)
+	a.hits = 7
+	assert old.hits == 0
+}
+
+fn test_same_name_in_other_scopes() {
+	old := &Component{}
+	mut fresh := &Component{}
+	if fresh.hits == 0 {
+		slot := Slot{
+			value: old
+		}
+		assert slot.value.hits == 0
+	}
+	for slot in [Slot{ value: fresh }] {
+		mut current := slot.value
+		current.hits = 4
+	}
+	assert fresh.hits == 4
+	box := Slot{
+		value: old
+	}
+	f := fn (box Slot) {
+		mut current := box.value
+		current.hits = 5
+	}
+	f(Slot{ value: fresh })
+	assert fresh.hits == 5
+	assert box.value.hits == 0
+}
+
+struct Wrapper {
+mut:
+	component Component
+}
+
+fn test_address_of_field_in_mutable_storage() {
+	initial := Component{
+		hits: 1
+	}
+	mut wrapper := Wrapper{
+		component: initial
+	}
+	slot := Slot{
+		value: &wrapper.component
+	}
+	mut a := slot.value
+	a.hits = 7
+	assert wrapper.component.hits == 7
+	// The pointer binding is immutable, the storage behind it is not.
+	view := &wrapper
+	second := Slot{
+		value: &view.component
+	}
+	mut b := second.get()
+	b.hits = 8
+	assert wrapper.component.hits == 8
+	assert initial.hits == 1
+}
+
+fn test_immutable_binding_of_mutable_pointer() {
+	mut fresh := &Component{}
+	same := fresh
+	slot := Slot{
+		value: same
+	}
+	mut a := slot.value
+	a.hits = 2
+	assert fresh.hits == 2
+}
+
+fn test_alias_rebound_to_fresh_storage() {
+	old := &Component{}
+	slot := Slot{
+		value: old
+	}
+	mut a := slot.get()
+	a = &Component{}
+	a.hits = 6
+	assert a.hits == 6
+	assert old.hits == 0
+}

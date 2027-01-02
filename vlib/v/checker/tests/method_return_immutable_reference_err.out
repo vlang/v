@@ -1,41 +1,69 @@
-vlib/v/checker/tests/method_return_immutable_reference_err.vv:27:11: notice: `o` is immutable, cannot have a mutable reference to an immutable object
-   25 |     }
-   26 |     mut b := Box[&MyObject]{
-   27 |         value: &o
+vlib/v/checker/tests/method_return_immutable_reference_err.vv:35:11: notice: `o` is immutable, cannot have a mutable reference to an immutable object
+   33 |     }
+   34 |     mut b := Box[&MyObject]{
+   35 |         value: &o
       |                 ^
-   28 |     }
-   29 |     mut oo := b.get()
-vlib/v/checker/tests/method_return_immutable_reference_err.vv:33:11: notice: `o` is immutable, cannot have a mutable reference to an immutable object
-   31 | 
-   32 |     mut b2 := Box[&MyObject]{
-   33 |         value: &o
+   36 |     }
+   37 |     mut oo := b.get()
+vlib/v/checker/tests/method_return_immutable_reference_err.vv:41:11: notice: `o` is immutable, cannot have a mutable reference to an immutable object
+   39 | 
+   40 |     mut b2 := Box[&MyObject]{
+   41 |         value: &o
       |                 ^
-   34 |     }
-   35 |     mut oo2 := b2.value
-vlib/v/checker/tests/method_return_immutable_reference_err.vv:39:11: notice: `o` is immutable, cannot have a mutable reference to an immutable object
-   37 | 
-   38 |     mut h := Holder[&MyObject]{
-   39 |         value: &o
+   42 |     }
+   43 |     mut oo2 := b2.value
+vlib/v/checker/tests/method_return_immutable_reference_err.vv:47:11: notice: `o` is immutable, cannot have a mutable reference to an immutable object
+   45 | 
+   46 |     mut h := Holder[&MyObject]{
+   47 |         value: &o
       |                 ^
-   40 |     }
-   41 |     mut oo3 := h.get()
-vlib/v/checker/tests/method_return_immutable_reference_err.vv:30:5: error: `oo.age` aliases mutable data from an immutable value
-   28 |     }
-   29 |     mut oo := b.get()
-   30 |     oo.age = 6
+   48 |     }
+   49 |     mut oo3 := h.get()
+vlib/v/checker/tests/method_return_immutable_reference_err.vv:54:11: notice: `w` is immutable, cannot have a mutable reference to an immutable object
+   52 |     w := Wrapper{}
+   53 |     mut b3 := Box[&MyObject]{
+   54 |         value: &w.object
+      |                 ^
+   55 |     }
+   56 |     println(b3.get().age)
+vlib/v/checker/tests/method_return_immutable_reference_err.vv:26:11: notice: unused parameter: `limit`
+   24 | }
+   25 | 
+   26 | fn stored(limit int, h Holder[&MyObject]) &MyObject {
+      |           ~~~~~
+   27 |     return h.value
+   28 | }
+vlib/v/checker/tests/method_return_immutable_reference_err.vv:38:5: error: `oo.age` aliases mutable data from an immutable value
+   36 |     }
+   37 |     mut oo := b.get()
+   38 |     oo.age = 6
       |        ~~~
-   31 | 
-   32 |     mut b2 := Box[&MyObject]{
-vlib/v/checker/tests/method_return_immutable_reference_err.vv:36:6: error: `oo2.age` aliases mutable data from an immutable value
-   34 |     }
-   35 |     mut oo2 := b2.value
-   36 |     oo2.age = 6
+   39 | 
+   40 |     mut b2 := Box[&MyObject]{
+vlib/v/checker/tests/method_return_immutable_reference_err.vv:44:6: error: `oo2.age` aliases mutable data from an immutable value
+   42 |     }
+   43 |     mut oo2 := b2.value
+   44 |     oo2.age = 6
       |         ~~~
-   37 | 
-   38 |     mut h := Holder[&MyObject]{
-vlib/v/checker/tests/method_return_immutable_reference_err.vv:42:6: error: `oo3.age` aliases mutable data from an immutable value
-   40 |     }
-   41 |     mut oo3 := h.get()
-   42 |     oo3.age = 6
+   45 | 
+   46 |     mut h := Holder[&MyObject]{
+vlib/v/checker/tests/method_return_immutable_reference_err.vv:50:6: error: `oo3.age` aliases mutable data from an immutable value
+   48 |     }
+   49 |     mut oo3 := h.get()
+   50 |     oo3.age = 6
       |         ~~~
-   43 | }
+   51 | 
+   52 |     w := Wrapper{}
+vlib/v/checker/tests/method_return_immutable_reference_err.vv:58:6: error: `oo4.age` aliases mutable data from an immutable value
+   56 |     println(b3.get().age)
+   57 |     mut oo4 := b3.value
+   58 |     oo4.age = 6
+      |         ~~~
+   59 | 
+   60 |     chained := Holder[&MyObject]{
+vlib/v/checker/tests/method_return_immutable_reference_err.vv:64:6: error: `oo5.age` aliases mutable data from an immutable value
+   62 |     }
+   63 |     mut oo5 := stored(1, chained)
+   64 |     oo5.age = 6
+      |         ~~~
+   65 | }
