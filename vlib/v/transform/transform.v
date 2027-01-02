@@ -282,6 +282,7 @@ mut:
 	// repeated uses of the same array constant in one transform worker.
 	const_array_fixed_storage_cache     map[string]i8
 	enum_selector_filter                &EnumSelectorNameFilter = unsafe { nil }
+	struct_field_name_filter            &StructFieldNameFilter  = unsafe { nil }
 	enum_unqualified_index              &EnumUnqualifiedIndex   = unsafe { nil }
 	enum_types                          map[u32][]string
 	enum_explicit_first_values          map[u32]bool // the first member has a value, maybe not 0
@@ -3316,6 +3317,7 @@ fn (mut t Transformer) prepare() {
 	mut psw := time.new_stopwatch()
 	t.collect_types()
 	t.prepare_enum_selector_filter()
+	t.prepare_struct_field_name_filter()
 	t.rebuild_struct_autostr_recurse_index()
 	if !t.defer_pre_scan_indexes {
 		t.build_source_parent_index()
@@ -6427,6 +6429,7 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 			map[string]i8{}
 		}
 		enum_selector_filter:                   t.enum_selector_filter
+		struct_field_name_filter:               t.struct_field_name_filter
 		enum_types:                             t.enum_types
 		enum_explicit_first_values:             t.enum_explicit_first_values
 		enum_backing_types:                     t.enum_backing_types

@@ -2815,11 +2815,14 @@ fn (t &Transformer) call_param_offset(call_name string, node Node, params []type
 		|| t.is_import_alias_ident(base_id)) {
 		return 0
 	}
-	base_type := t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base_id)))
+	// The receiver type only tells a function-valued field from a method.
+	if t.struct_field_name_may_exist(fn_node.value) {
+		base_type := t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base_id)))
 
-	if t.receiver_selector_is_fn_field(base_type, fn_node.value) {
-		// Function-valued fields have no implicit receiver parameter.
-		return 0
+		if t.receiver_selector_is_fn_field(base_type, fn_node.value) {
+			// Function-valued fields have no implicit receiver parameter.
+			return 0
+		}
 	}
 
 	if base_node.kind == .ident && base_node.value.len > 0 && base_node.value[0] >= `a`
@@ -16232,6 +16235,8 @@ fn (t &Transformer) fn_field_mut_param_types(base_type_id u32, field string) ?[]
 }
 
 fn (t &Transformer) receiver_selector_is_fn_field(base_type_id u32, field string) bool {
+	// The field of no struct: the lookup below would find nothing.
+	if !t.struct_field_name_may_exist(field) { return false }
 	field_type := t.lookup_struct_field_type(base_type_id, field) or { return false }
 
 	clean_shape := source_type_shape(t.normalize_type_alias(field_type))

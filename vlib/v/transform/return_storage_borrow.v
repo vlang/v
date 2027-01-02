@@ -49,8 +49,9 @@ fn (t &Transformer) escape_call_storage_borrow(id NodeId, call Node) EscapeCallS
 		if base is types.Interface {
 			return EscapeCallStorageBorrow{}
 		}
-		base_type := t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base_id)))
-		if t.receiver_selector_is_fn_field(base_type, callee.value) {
+		// The receiver type only tells a function-valued field from a method.
+		if t.struct_field_name_may_exist(callee.value)
+			&& t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base_id))), callee.value) {
 			return EscapeCallStorageBorrow{}
 		}
 	}

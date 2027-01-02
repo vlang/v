@@ -708,8 +708,8 @@ fn (mut t Transformer) scalar_result_call_consumes_param(id NodeId, param string
 			base_type := types.unalias_type(types.unwrap_all_pointers(types.unalias_type(t.tc.resolve_type(base))))
 			if offset != 1 || base_type !is types.Struct { return false }
 			if t.fixed_array_expr_mentions_param(base, param) {
-				if t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base))),
-					callee.value) {
+				if t.struct_field_name_may_exist(callee.value)
+					&& t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base))), callee.value) {
 					return false
 				}
 				first = 0
