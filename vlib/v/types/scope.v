@@ -28,6 +28,14 @@ pub mut:
 	storage_keys     []string
 	next_generation  int
 	lifetime         int
+	// The bytes of this scope's storage keys are cut from key_chunk, and all keys
+	// of one lifetime start with key_prefix (see new_binding_storage_key).
+	key_chunk           &u8 = unsafe { nil }
+	key_chunk_left      int
+	key_prefix          [32]u8
+	key_prefix_len      int
+	key_prefix_lifetime int
+	key_owner           voidptr
 	// module_name is the module whose code this scope belongs to; child scopes inherit it.
 	module_name string
 	// module_globals lists the global names that several modules declare. Only the file
@@ -327,6 +335,87 @@ fn scope_binding_storage_key_text(ptr u64, lifetime int, index int, generation i
 	return unsafe { tos(out, n) }
 }
 
+// scope_first_key_chunk is the size of the first chunk a scope cuts its storage
+// keys from, and scope_key_chunk the size of the ones after it: a scope that is
+// not pooled often binds a single name.
+const scope_first_key_chunk = 64
+const scope_key_chunk = 256
+
+// new_binding_storage_key returns scope_binding_storage_key for the binding
+// `index` of this scope in its current lifetime, without formatting the scope
+// and the lifetime again for every binding, and without an allocation per key:
+// the keys are cut from a chunk, which is never written again below a key.
+// A chunk is allocated like the scope's own binding arrays are, when a binding
+// needs room, and is used on by the following lifetimes of a pooled scope.
+@[direct_array_access]
+fn (mut s Scope) new_binding_storage_key(index int, generation int) string {
+	$if ownership ? {
+		return scope_binding_storage_key(s, s.lifetime, index, generation)
+	}
+	if s.lifetime < 0 || index < 0 {
+		return scope_binding_storage_key(s, s.lifetime, index, generation)
+	}
+	if s.key_prefix_len == 0 || s.key_prefix_lifetime != s.lifetime || s.key_owner != voidptr(s) {
+		s.write_storage_key_prefix()
+	}
+	// The digits of an index (at most 10) and the terminating zero.
+	need := s.key_prefix_len + 11
+	if s.key_chunk_left < need {
+		size := if s.key_chunk == unsafe { nil } { scope_first_key_chunk } else { scope_key_chunk }
+		s.key_chunk = unsafe { malloc_noscan(size) }
+		s.key_chunk_left = size
+	}
+	mut out := s.key_chunk
+	mut n := s.key_prefix_len
+	// The chunk has room for the key, as tested above.
+	unsafe {
+		vmemcpy(out, &s.key_prefix[0], n)
+		if index < 10 {
+			out[n] = u8(`0` + index)
+			n++
+		} else {
+			n += write_storage_key_decimal(out + n, index)
+		}
+		out[n] = 0
+		s.key_chunk = out + n + 1
+	}
+	s.key_chunk_left -= n + 1
+	return unsafe { tos(out, n) }
+}
+
+// write_storage_key_prefix writes what the storage keys of this scope's current
+// lifetime start with: the lowercase hex digits of the scope's address (no
+// leading zeros), `:`, the lifetime in decimal and `:`.
+@[direct_array_access]
+fn (mut s Scope) write_storage_key_prefix() {
+	if s.key_owner != voidptr(s) {
+		// A copy of a scope must not write into the chunk of the scope it was copied from.
+		s.key_chunk = unsafe { nil }
+		s.key_chunk_left = 0
+		s.key_owner = voidptr(s)
+	}
+	ptr := u64(voidptr(s))
+	mut n := 0
+	mut shift := 60
+	for shift > 0 && (ptr >> u64(shift)) & 0xf == 0 {
+		shift -= 4
+	}
+	for shift >= 0 {
+		digit := u8((ptr >> u64(shift)) & 0xf)
+		s.key_prefix[n] = if digit < 10 { `0` + digit } else { `a` + digit - 10 }
+		n++
+		shift -= 4
+	}
+	s.key_prefix[n] = `:`
+	n++
+	// At most 16 hex digits, 10 decimal digits and two colons fit the 32 bytes.
+	n += write_storage_key_decimal(unsafe { &s.key_prefix[n] }, s.lifetime)
+	s.key_prefix[n] = `:`
+	n++
+	s.key_prefix_len = n
+	s.key_prefix_lifetime = s.lifetime
+}
+
 // write_storage_key_decimal writes the decimal digits of `value` (at least 0)
 // to `dst`, which has room for 20 bytes, and returns how many it wrote.
 @[direct_array_access]
@@ -451,7 +540,7 @@ pub fn (mut s Scope) insert_with_owner_id(id u32, name string, typ Type) ScopeBi
 		s.generations << s.next_generation
 		generation = s.next_generation
 	}
-	s.storage_keys << scope_binding_storage_key(s, s.lifetime, index, generation)
+	s.storage_keys << s.new_binding_storage_key(index, generation)
 	return ScopeBindingOwner{
 		scope:       s
 		index:       index
