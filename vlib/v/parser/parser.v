@@ -496,7 +496,10 @@ pub fn (mut p Parser) release_source_storage() {
 			kept_buffers[u64(voidptr(text.str))] = true
 		}
 	}
-	for src in p.batch_source_buffers {
+	// Index the array: a `for src in` loop clones string elements in ownership
+	// builds, and freeing the clone instead of the C-allocated buffer aborts.
+	for i in 0 .. p.batch_source_buffers.len {
+		src := p.batch_source_buffers[i]
 		if u64(voidptr(src.str)) in kept_buffers {
 			p.retained_source_buffers << borrowed_source(src)
 		} else {
