@@ -916,6 +916,17 @@ fn test_joint_targeted_latest_widens_relative_member_dependency_from_both_dirs()
 	joint_cli(['install', '--locked'])
 }
 
+fn test_joint_same_leaf_repositories_install_their_own_default_branches() {
+	alpha := joint_repo(os.join_path('same_leaf_plain', 'left'), 'shared')!
+	alpha_head := joint_tag(alpha, 'alpha', 'v1.0.0', [])!
+	beta := joint_repo(os.join_path('same_leaf_plain', 'right'), 'shared')!
+	beta_head := joint_tag(beta, 'beta', 'v1.0.0', [])!
+	joint_project('same_leaf_plain', [alpha, beta])!
+	joint_cli(['install'])
+	assert joint_head('same_leaf_plain', 'alpha') == alpha_head
+	assert joint_head('same_leaf_plain', 'beta') == beta_head
+}
+
 fn test_joint_removed_dev_dependencies_are_pruned_from_the_lockfile() {
 	runtime := joint_repo('dev_prune', 'runtime')!
 	joint_tag(runtime, 'runtime', 'v1.0.0', [])!
