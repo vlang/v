@@ -5872,7 +5872,21 @@ fn string_interp_format_uses_ident(format string, name string) bool {
 }
 
 fn sql_text_contains_ident(text string, name string) bool {
-	return name != '' && name in text.split(' ')
+	if name == '' {
+		return false
+	}
+	for word in text.split(' ') {
+		if word == name {
+			return true
+		}
+		// A string is one word, with its interpolated values between `\${` and `}`.
+		for part in word.split('\${')[1..] {
+			if source_mentions_name(part.all_before('}'), name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 fn (mut tc TypeChecker) fn_has_deferred_generic_return(node flat.Node, generic_params map[u32]bool) bool {

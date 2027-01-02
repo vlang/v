@@ -68,10 +68,6 @@ fn test_sql_generic_type_suffix_matches_generic_receiver_specialization() {
 	assert sql_generic_type_suffix('models.Row[[]int]') == 'models__Row_Array_int'
 }
 
-fn test_sql_interpolation_replaces_callback_binding_only() {
-	assert sql_replace_interpolation_it('it + other.it + "it"', 'current') == 'current + other.it + "it"'
-}
-
 fn test_mark_sql_db_methods_keeps_mssql_receivers_for_interface_db() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
@@ -97,5 +93,4 @@ fn test_sql_dynamic_guard_infers_bound_callback_field_type() {
 	t.sql_array_it_name = '__elem'
 	t.set_var_type('__elem', flat.source_type_id('MapSqlOptionalKey'))
 	assert flat.source_type_name(t.sql_dynamic_value_type(['it.optional_id'])) == '?int'
-	assert t.sql_bound_interpolation_text('key ' + '$' + '{it}') == 'key ' + '$' + '{__elem}'
 }

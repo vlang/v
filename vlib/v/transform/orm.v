@@ -710,73 +710,6 @@ fn (t &Transformer) sql_bound_value_name(name string) string {
 	return name
 }
 
-fn (t &Transformer) sql_bound_interpolation_text(value string) string {
-	if t.sql_array_it_name.len == 0 { return value }
-	mut result := ''
-	mut start := 0
-	mut i := 0
-	for i < value.len - 1 {
-		if value[i] != `$` || value[i + 1] != `{`
-			|| nested_interp_start_is_escaped(value, i) {
-			i++
-			continue
-		}
-		end := nested_interp_closing_brace(value, i + 2) or { return value }
-		inner := value[i + 2..end]
-		bound_inner := sql_replace_interpolation_it(inner, t.sql_array_it_name)
-		if bound_inner != inner {
-			result += value[start..i] + '$' + '{' + bound_inner + '}'
-			start = end + 1
-		}
-		i = end + 1
-	}
-	return result + value[start..]
-}
-
-fn sql_replace_interpolation_it(inner string, bound_name string) string {
-	mut result := ''
-	mut i := 0
-	mut quote := u8(0)
-	for i < inner.len {
-		ch := inner[i]
-		if quote != 0 {
-			if ch == `\\` && i + 1 < inner.len {
-				result += inner[i..i + 2]
-				i += 2
-				continue
-			}
-			if ch == quote {
-				quote = 0
-			}
-			result += inner[i..i + 1]
-			i++
-			continue
-		}
-		if ch == `'` || ch == `"` || ch == `\`` {
-			quote = ch
-			result += inner[i..i + 1]
-			i++
-			continue
-		}
-		if ch.is_letter() || ch == `_` {
-			mut end := i + 1
-			for end < inner.len && (inner[end].is_alnum() || inner[end] == `_`) {
-				end++
-			}
-			if inner[i..end] == 'it' && (i == 0 || inner[i - 1] != `.`) {
-				result += bound_name
-			} else {
-				result += inner[i..end]
-			}
-			i = end
-			continue
-		}
-		result += inner[i..i + 1]
-		i++
-	}
-	return result
-}
-
 fn (mut t Transformer) sql_value_name_expr(name string) NodeId {
 	return t.sql_qualified_selector(t.sql_bound_value_name(name))
 }
@@ -963,11 +896,11 @@ fn (mut t Transformer) sql_dynamic_query_data_expr_stmts(data_name string, scope
 
 fn (mut t Transformer) sql_dynamic_query_data_leaf_stmt(data_name string, scope SqlTransformWhereScope, tokens []string, kind SqlDynamicDataKind, is_and bool) []NodeId {
 	operator := sql_dynamic_leaf_operator(tokens) or {
-		t.record_monomorph_error('unsupported dynamic SQL predicate `${sql_value_token_text(tokens)}`')
+		t.record_monomorph_error('unsupported dynamic SQL predicate `${sql_decode_text(sql_value_token_text(tokens))}`')
 		return []NodeId{}
 	}
 	if operator.idx != 1 || !sql_token_is_plain_ident(tokens[0]) {
-		t.record_monomorph_error('unsupported dynamic SQL predicate `${sql_value_token_text(tokens)}`')
+		t.record_monomorph_error('unsupported dynamic SQL predicate `${sql_decode_text(sql_value_token_text(tokens))}`')
 		return []NodeId{}
 	}
 	if kind == .set_ && operator.op !in ['=', '=='] {
@@ -1459,11 +1392,7 @@ fn (mut t Transformer) sql_expr_from_token_for_type(token string, typ_id u32) No
 		}
 	}
 	if sql_token_is_quoted_string(token) {
-		value := sql_unquote_string_token(token)
-		if interp := t.simple_nested_string_interpolation(t.sql_bound_interpolation_text(value)) {
-			return interp
-		}
-		return t.make_string_literal(value)
+		return t.sql_string_expr(token[1..token.len - 1])
 	}
 	if or_expr := t.sql_or_expr_from_token_for_type(token, typ_id) { return or_expr }
 	if infix_expr := t.sql_infix_expr_from_token_for_type(token, typ_id) { return infix_expr }
@@ -1504,6 +1433,46 @@ fn (mut t Transformer) sql_expr_from_token_for_type(token string, typ_id u32) No
 		return t.sql_value_member_chain_expr(chain, typ_id)
 	}
 	return t.sql_value_name_expr(token)
+}
+
+// sql_string_expr lowers the text between the quotes of a string token: `${` and `}` are only
+// left unencoded around the tokens of an interpolated value (see `sql_encode_text` of parser).
+fn (mut t Transformer) sql_string_expr(text string) NodeId {
+	mut parts := []NodeId{}
+	mut rest := text
+	for rest.len > 0 {
+		start := rest.index(r'${') or { rest.len }
+		if start > 0 {
+			parts << t.make_string_literal(sql_decode_text(rest[..start]))
+		}
+		if start == rest.len { break }
+		end := rest.index('}') or { rest.len }
+		value := t.sql_expr_from_token(sql_decode_text(rest[start + 2..end]))
+		parts << t.wrap_string_conversion(value, t.node_type(value))
+		rest = rest[end + 1..]
+	}
+	if parts.len == 0 { return t.make_string_literal('') }
+	mut result := parts[0]
+	for part in parts[1..] {
+		result = t.string_plus(result, part)
+	}
+	return result
+}
+
+fn sql_decode_text(text string) string {
+	if !text.contains('\\') { return text }
+	mut out := []u8{cap: text.len}
+	mut i := 0
+	for i < text.len {
+		if text[i] == `\\` && i + 3 < text.len {
+			out << u8(text[i + 1..i + 3].parse_uint(16, 8) or { 0 })
+			i += 4
+			continue
+		}
+		out << text[i]
+		i++
+	}
+	return out.bytestr()
 }
 
 fn (mut t Transformer) sql_value_member_chain_expr(chain SqlValueMemberChain, typ_id u32) NodeId {
@@ -2744,7 +2713,7 @@ fn (t &Transformer) sql_where_condition(_table SqlTransformTableInfo, tokens []s
 		if op_tok == 'is' || op_tok == '!is' {
 			if value_tokens.len != 1 || value_tok !in ['none', 'nil'] {
 				return SqlTransformWhere{
-					error: 'unsupported static SQL `${op_tok}` predicate value `${value_tok}`'
+					error: 'unsupported static SQL `${op_tok}` predicate value `${sql_decode_text(value_tok)}`'
 				}
 			}
 			parts << '${field} ${if op_tok == 'is' { 'IS NULL' } else { 'IS NOT NULL' }}'
@@ -2779,7 +2748,7 @@ fn (t &Transformer) sql_where_condition(_table SqlTransformTableInfo, tokens []s
 		}
 		if !sql_static_where_value_is_supported(value_tokens) {
 			return SqlTransformWhere{
-				error: 'unsupported static SQL WHERE value expression `${value_tok}`'
+				error: 'unsupported static SQL WHERE value expression `${sql_decode_text(value_tok)}`'
 			}
 		}
 		parts << '${field} ${op} ?'
@@ -3038,10 +3007,10 @@ fn sql_dynamic_invalid_expr(tokens []string) ?string {
 		return sql_dynamic_invalid_expr(expr[logic.idx + 1..])
 	}
 	operator := sql_dynamic_leaf_operator(expr) or {
-		return 'unsupported dynamic SQL predicate `${sql_value_token_text(expr)}`'
+		return 'unsupported dynamic SQL predicate `${sql_decode_text(sql_value_token_text(expr))}`'
 	}
 	if operator.idx != 1 || !sql_token_is_plain_ident(expr[0]) {
-		return 'unsupported dynamic SQL predicate `${sql_value_token_text(expr)}`'
+		return 'unsupported dynamic SQL predicate `${sql_decode_text(sql_value_token_text(expr))}`'
 	}
 	return sql_dynamic_is_predicate_error(operator.op, expr[operator.idx + 1..])
 }
@@ -3050,7 +3019,7 @@ fn sql_dynamic_is_predicate_error(op string, value_tokens []string) ?string {
 	if op !in ['is', '!is'] { return none }
 	clean := sql_trim_outer_empty(value_tokens)
 	if clean.len == 1 && clean[0] in ['none', 'nil'] { return none }
-	return 'unsupported dynamic SQL `${op}` predicate value `${sql_value_token_text(clean)}`'
+	return 'unsupported dynamic SQL `${op}` predicate value `${sql_decode_text(sql_value_token_text(clean))}`'
 }
 
 fn sql_dynamic_data_from_tokens(tokens []string) ?SqlTransformDynamicData {
@@ -3525,13 +3494,8 @@ fn sql_token_is_no_arg_call(token string) bool {
 }
 
 fn sql_token_is_quoted_string(token string) bool {
-	return token.len >= 2 && ((token[0] == 39 && token[token.len - 1] == 39)
-		|| (token[0] == `"` && token[token.len - 1] == `"`))
-}
-
-fn sql_unquote_string_token(token string) string {
-	if sql_token_is_quoted_string(token) { return token[1..token.len - 1] }
-	return token
+	// The text has no quotes of its own, so `'a' + b + 'c'` does not pass for one string.
+	return token.len >= 2 && token[0] == `'` && token[1..].index_u8(`'`) == token.len - 2
 }
 
 fn sql_token_is_plain_ident(token string) bool {

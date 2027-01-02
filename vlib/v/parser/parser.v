@@ -13796,7 +13796,7 @@ fn (mut p Parser) sql_interpolated_string_token_text() string {
 			quote = lit[0]
 		}
 	}
-	mut value := strip_interp_start_quotes(lit)
+	mut value := sql_encode_text(strip_interp_start_quotes(lit))
 	p.next()
 	for p.tok == .str_dollar {
 		p.next()
@@ -13812,20 +13812,42 @@ fn (mut p Parser) sql_interpolated_string_token_text() string {
 					break
 				}
 			}
+			if p.tok == .string && p.peek() == .str_dollar {
+				expr_tokens << p.sql_interpolated_string_token_text()
+				continue
+			}
+			if p.tok == .colon && depth == 1 && !p.prefs.is_fmt {
+				p.record_diagnostic_span('format specifiers are not supported in the strings of an SQL expression; format the value into a variable first', p.tok_pos, p.tok_end)
+			}
 			text := p.sql_token_text()
 			if text.len > 0 {
 				expr_tokens << text
 			}
 			p.next()
 		}
-		value += '\${' + sql_clean_interp_tokens(expr_tokens).join(' ') + '}'
+		value += '\${' + sql_encode_text(sql_clean_interp_tokens(expr_tokens).join(' ')) + '}'
 		p.check(.rcbr)
 		if p.tok == .string {
-			value += strip_interp_quotes(p.lit, quote)
+			value += sql_encode_text(strip_interp_quotes(p.lit, quote))
 			p.next()
 		}
 	}
-	return quote.ascii_str() + value + quote.ascii_str()
+	return "'${value}'"
+}
+
+// sql_encode_text writes the decoded text of a string so that it stays one token of its SQL
+// expression, whose tokens are joined with spaces and split again by the later stages: a byte
+// that they would read as syntax becomes `\<hex>;`. `sql_decode_text` of transform reads it.
+fn sql_encode_text(text string) string {
+	mut out := strings.new_builder(text.len)
+	for ch in text {
+		if ch <= ` ` || ch in [`'`, `"`, `\\`, `$`, `{`, `}`, `[`, `]`, `,`] {
+			out.write_string('\\${ch.hex()};')
+		} else {
+			out.write_u8(ch)
+		}
+	}
+	return out.str()
 }
 
 fn sql_clean_interp_tokens(tokens []string) []string {
@@ -13845,11 +13867,7 @@ fn sql_clean_interp_tokens(tokens []string) []string {
 
 fn (p &Parser) sql_token_text() string {
 	if p.tok == .string {
-		if (p.lit.starts_with("'") && p.lit.ends_with("'"))
-			|| (p.lit.starts_with('"') && p.lit.ends_with('"')) {
-			return p.lit
-		}
-		return "'${p.lit}'"
+		return "'${sql_encode_text(strip_quotes(p.lit))}'"
 	}
 	if p.lit.len > 0 {
 		return p.lit
