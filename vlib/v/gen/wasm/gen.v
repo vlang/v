@@ -257,7 +257,11 @@ pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 	mut source_modules := map[string]string{}
 	mut source_imports := g.file_aliases.clone()
 	mut file := ''
-	for node in g.a.nodes {
+	// The modules that only builtin imports.
+	mut runtime_modules := {
+		'builtin': true
+	}
+	for i, node in g.a.nodes {
 		if node.kind == .file {
 			file = node.value
 			// Flat ASTs include a trailing file node after each file's declarations.
@@ -274,6 +278,11 @@ pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 				node.value.all_after_last('.')
 			}
 			source_imports[file][alias] = node.value
+			if i < g.a.user_code_start {
+				runtime_modules[node.value] = true
+			} else {
+				runtime_modules.delete(node.value)
+			}
 		}
 	}
 	mut bits_intrinsics := map[string]u8{}
@@ -296,8 +305,8 @@ pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 			}
 		}
 		explicit_export := g.explicit_export_fn_name(f)
-		if !is_intrinsic || key in indirect_refs || explicit_export != none
-			|| f.module in ['', 'main'] {
+		if explicit_export != none || (!runtime_modules[f.module]
+			&& (!is_intrinsic || key in indirect_refs || f.module in ['', 'main'])) {
 			exports[key] = explicit_export or { export_fn_name(f.module, f.name) }
 		}
 		if f.name == 'main' && f.module in ['', 'main'] {
@@ -556,7 +565,8 @@ fn (mut g Gen) collect_user_fns_with_indirect() ([]FnInfo, map[string]bool) {
 				}
 			}
 			.fn_decl {
-				if i < g.a.user_code_start {
+				is_builtin := i < g.a.user_code_start
+				if is_builtin && (cur_module != 'builtin' || node.value !in builtin_source_fns) {
 					continue
 				}
 				if node.generic_params().len > 0 || node.value == '' {
@@ -568,7 +578,9 @@ fn (mut g Gen) collect_user_fns_with_indirect() ([]FnInfo, map[string]bool) {
 				eff_file := if spec_file.len > 0 { spec_file } else { cur_file }
 				// Prefer the import path (distinguishes same-leaf modules); fall
 				// back to the module declaration name if no import matched.
-				mod_key := if spec_mod.len > 0 {
+				mod_key := if is_builtin {
+					cur_module
+				} else if spec_mod.len > 0 {
 					spec_mod
 				} else if cur_module_path != '' {
 					cur_module_path
@@ -690,6 +702,12 @@ fn (g &Gen) called_candidate_keys(f FnInfo, candidates map[string]FnInfo, mut in
 		0)
 	return keys
 }
+
+// builtin_source_fns are the builtin functions compiled from their V source when
+// a program reaches them. SSA supplies its own bodies for the other ones.
+const builtin_source_fns = ['string.to_upper', 'string.to_lower', 'string.is_pure_ascii', 'string.runes',
+	'rune.to_upper', 'rune.to_lower', 'rune.map_to', 'string.split', 'string.split_nth',
+	'string.substr_unsafe', 'utf8_decode_rune', 'utf8_is_continuation']
 
 // selector_path rebuilds the dotted text of a selector chain rooted at an
 // ident: `m5` for the base of `m5.names`. It returns '' when the chain has any
@@ -3181,7 +3199,7 @@ fn valtype_wtype(v u8) WType {
 // qualified_fn_key keys fn_index/fn_ret/fn_params: a bare name for the main
 // module, `module.name` for imported modules (matching call-site selectors).
 fn qualified_fn_key(mod string, name string) string {
-	if mod == '' || mod == 'main' {
+	if mod == '' || mod == 'main' || mod == 'builtin' {
 		return name
 	}
 	return '${mod}.${name}'

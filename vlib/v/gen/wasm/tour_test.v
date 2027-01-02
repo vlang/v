@@ -1096,6 +1096,41 @@ fn main() {
 	}
 }
 
+// Case conversion and splitting run the builtin sources.
+fn test_tour_unicode_strings_match_c() {
+	lines := tour_check_c_parity('unicode_strings', '
+fn text(s string) string {
+	return s
+}
+
+fn show(parts []string) {
+	println(parts.len.str() + " " + parts.join("|"))
+}
+
+fn main() {
+	for s in ["éÀ", "Straße ÑandÚ", "ΑΒΓ αβγ", "привет МИР", "日本語a", "plain Text", "z{[@`", "", "ŉǅ"] {
+		println(s.to_upper())
+		println(s.to_lower())
+		show(s.split(""))
+	}
+	for delimiter in [",", "--", "é", "abc", ""] {
+		show(text("a,b,,c,--d--é,é").split(delimiter))
+		show(text("").split(delimiter))
+	}
+	for part in text("a,bc,,d").split(",") {
+		println(part)
+	}
+	for part in text("aaa").split("aa") {
+		println(part)
+	}
+}
+') or {
+		eprintln('> ${err}')
+		return
+	}
+	assert lines[..3] == ['ÉÀ', 'éà', '2 é|À']
+}
+
 // The scratch buffer of a sort is released, and so are the buffers that a growing
 // array uses, so later arrays reuse their memory.
 fn test_tour_runtime_buffers_are_released() {

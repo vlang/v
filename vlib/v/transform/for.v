@@ -1011,7 +1011,8 @@ fn (t &Transformer) range_loop_var_type_name(low_id NodeId) u32 {
 // scan with `string.split_next`, which yields the same owned parts as `split` without
 // building the `[]string` first, and stops allocating parts at `break`. The receiver's bytes
 // are cloned once before the loop, so reassigning it or modifying its aliased backing storage
-// in the body does not change the parts, as with the eager `split`.
+// in the body does not change the parts, as with the eager `split`. The WASM backend has no
+// source for `string_index_byte`, which `split_next` calls, so it keeps `split`.
 fn (mut t Transformer) lower_split_for_in(node Node, key_id NodeId, val_id NodeId, container_id NodeId) ?[]NodeId {
 	if node.op == .amp || container_id < 0 || isnil(t.tc) || t.tc.autofree_enabled()
 		|| t.tc.ownership_type_requires_destruction(t.tc.parse_type(flat.source_type_string)) {
@@ -1032,7 +1033,7 @@ fn (mut t Transformer) lower_split_for_in(node Node, key_id NodeId, val_id NodeI
 	if t.node_type(str_id) != flat.source_type_string
 		|| t.resolve_receiver_method_name(str_id, 'split') != 'string.split'
 		|| !t.call_resolved_to_method(container_id, 'string.split')
-		|| !t.is_known_fn_name('string.split_next') {
+		|| !t.is_known_fn_name('string.split_next') || !t.is_known_fn_name('string_index_byte') {
 		return none
 	}
 	key := t.node_value(key_id)

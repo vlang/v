@@ -8,9 +8,8 @@ import v.flat
 // without these registrations every such call falls into the unknown-function
 // fallback, which mistakes `string` for an interface and emits a dispatch stub
 // returning the return type's default value (empty string, false, none, empty
-// array). The bodies mirror the builtin sources; the case conversion stops at
-// ASCII because the full tables the builtin uses live in data the wasm runtime
-// does not carry, so other bytes pass through unchanged.
+// array). The bodies mirror the builtin sources. The WASM generator compiles a few
+// methods from those sources instead, see its `builtin_source_fns`.
 fn (mut b Builder) register_wasm_string_method_stubs() {
 	if b.m.target.ptr_size != 4 {
 		return
@@ -31,10 +30,10 @@ fn (mut b Builder) register_wasm_string_method_stubs() {
 	p_str_i64_x2 << b.str_type
 	p_str_i64_x2 << b.i64_type
 	p_str_i64_x2 << b.i64_type
-	if id := b.register_runtime_function('string.to_upper', b.str_type, p1) {
+	if id := b.register_runtime_function('string.to_upper_ascii', b.str_type, p1) {
 		b.generate_string_case_body(id, 97, 122, -32)
 	}
-	if id := b.register_runtime_function('string.to_lower', b.str_type, p1) {
+	if id := b.register_runtime_function('string.to_lower_ascii', b.str_type, p1) {
 		b.generate_string_case_body(id, 65, 90, 32)
 	}
 	if id := b.register_runtime_function('string.reverse', b.str_type, p1) {
@@ -70,9 +69,6 @@ fn (mut b Builder) register_wasm_string_method_stubs() {
 	}
 	if id := b.register_runtime_function('string.bytes', b.array_type, p1) {
 		b.generate_string_bytes_body(id)
-	}
-	if id := b.register_runtime_function('string.split', b.array_type, p2) {
-		b.generate_string_split_body(id)
 	}
 	if id := b.register_runtime_function('string.fields', b.array_type, p1) {
 		b.generate_string_fields_body(id)
@@ -757,151 +753,6 @@ fn (mut b Builder) generate_string_bytes_body(func_id int) {
 	b.block_instr2(.store, entry, b.void_type, s_len32, arr_len_ptr)
 	result := b.block_instr1(.load, entry, b.array_type, arr_slot)
 	b.block_instr1(.ret, entry, b.void_type, result)
-}
-
-// generate_string_split_body builds `string.split(delim)` for the three
-// delimiter widths. An empty delimiter splits per byte (the builtin walks
-// runes; the wasm runtime carries no UTF-8 decoder).
-fn (mut b Builder) generate_string_split_body(func_id int) {
-	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
-	ptr_string := b.m.type_store.get_ptr(b.str_type)
-	ptr_array := b.m.type_store.get_ptr(b.array_type)
-	entry := b.m.add_block(func_id, 'entry')
-	s := b.func_add_argument(func_id, b.str_type, 's')
-	delim := b.func_add_argument(func_id, b.str_type, 'delim')
-	s_slot := b.block_instr0(.alloca, entry, ptr_string)
-	d_slot := b.block_instr0(.alloca, entry, ptr_string)
-	b.block_instr2(.store, entry, b.void_type, s, s_slot)
-	b.block_instr2(.store, entry, b.void_type, delim, d_slot)
-	s_data, s_len := b.string_data_len(entry, s_slot)
-	d_data, d_len := b.string_data_len(entry, d_slot)
-	zero := b.m.get_or_add_const(b.i64_type, '0')
-	one := b.m.get_or_add_const(b.i64_type, '1')
-	elem_size := b.m.get_or_add_const(b.i64_type, '${b.m.type_size(b.str_type)}')
-	capacity := b.block_instr2(.add, entry, b.i64_type, s_len, one)
-	new_ref := b.m.add_value(.func_ref, b.array_type, 'array_new',
-		b.runtime_fn_id('array_new'))
-	arr := b.block_instr4(.call, entry, b.array_type, new_ref, elem_size, zero, capacity)
-	arr_slot := b.block_instr0(.alloca, entry, ptr_array)
-	b.block_instr2(.store, entry, b.void_type, arr, arr_slot)
-	done := b.m.add_block(func_id, 'split_done')
-	// The delimiter width picks the branch: 0 (per byte), 1 (single byte
-	// needle), or more (multi byte needle).
-	del0_init := b.m.add_block(func_id, 'split_del0_init')
-	del0_loop := b.m.add_block(func_id, 'split_del0_loop')
-	del0_body := b.m.add_block(func_id, 'split_del0_body')
-	del1_head := b.m.add_block(func_id, 'split_del1_head')
-	del1_init := b.m.add_block(func_id, 'split_del1_init')
-	del1_cmp := b.m.add_block(func_id, 'split_del1_cmp')
-	del1_found := b.m.add_block(func_id, 'split_del1_found')
-	del1_next := b.m.add_block(func_id, 'split_del1_next')
-	del1_step := b.m.add_block(func_id, 'split_del1_step')
-	del1_tail := b.m.add_block(func_id, 'split_del1_tail')
-	deln_head := b.m.add_block(func_id, 'split_delN_head')
-	deln_loop := b.m.add_block(func_id, 'split_delN_loop')
-	deln_cmp := b.m.add_block(func_id, 'split_delN_cmp')
-	deln_j := b.m.add_block(func_id, 'split_delN_j')
-	deln_jb := b.m.add_block(func_id, 'split_delN_jb')
-	deln_jnext := b.m.add_block(func_id, 'split_delN_jnext')
-	deln_matched := b.m.add_block(func_id, 'split_delN_matched')
-	deln_step := b.m.add_block(func_id, 'split_delN_step')
-	deln_tail := b.m.add_block(func_id, 'split_delN_tail')
-	is_empty := b.block_instr2(.eq, entry, b.i1_type, d_len, zero)
-	b.block_instr3(.br, entry, b.void_type, is_empty, ValueID(del0_init),
-		ValueID(del1_head))
-	i0_slot := b.block_instr0(.alloca, del0_init, b.m.type_store.get_ptr(b.i64_type))
-	b.block_instr2(.store, del0_init, b.void_type, zero, i0_slot)
-	b.block_instr1(.jmp, del0_init, b.void_type, ValueID(del0_loop))
-	i0 := b.block_instr1(.load, del0_loop, b.i64_type, i0_slot)
-	more0 := b.block_instr2(.lt, del0_loop, b.i1_type, i0, s_len)
-	b.block_instr3(.br, del0_loop, b.void_type, more0, ValueID(del0_body),
-		ValueID(done))
-	src0 := b.block_instr2(.add, del0_body, ptr_i8, s_data, i0)
-	b.push_string_piece(del0_body, arr_slot, src0, one)
-	next0 := b.block_instr2(.add, del0_body, b.i64_type, i0, one)
-	b.block_instr2(.store, del0_body, b.void_type, next0, i0_slot)
-	b.block_instr1(.jmp, del0_body, b.void_type, ValueID(del0_loop))
-	db8 := b.block_instr1(.load, del1_head, b.i8_type, d_data)
-	db64 := b.block_instr1(.zext, del1_head, b.i64_type, db8)
-	is_one := b.block_instr2(.eq, del1_head, b.i1_type, d_len, one)
-	b.block_instr3(.br, del1_head, b.void_type, is_one, ValueID(del1_init),
-		ValueID(deln_head))
-	start1_slot := b.block_instr0(.alloca, del1_init, b.m.type_store.get_ptr(b.i64_type))
-	i1_slot := b.block_instr0(.alloca, del1_init, b.m.type_store.get_ptr(b.i64_type))
-	b.block_instr2(.store, del1_init, b.void_type, zero, start1_slot)
-	b.block_instr2(.store, del1_init, b.void_type, zero, i1_slot)
-	b.block_instr1(.jmp, del1_init, b.void_type, ValueID(del1_cmp))
-	i1 := b.block_instr1(.load, del1_cmp, b.i64_type, i1_slot)
-	more1 := b.block_instr2(.lt, del1_cmp, b.i1_type, i1, s_len)
-	b.block_instr3(.br, del1_cmp, b.void_type, more1, ValueID(del1_next),
-		ValueID(del1_tail))
-	ch_ptr := b.block_instr2(.add, del1_next, ptr_i8, s_data, i1)
-	ch := b.block_instr1(.load, del1_next, b.i8_type, ch_ptr)
-	ch64 := b.block_instr1(.zext, del1_next, b.i64_type, ch)
-	is_hit := b.block_instr2(.eq, del1_next, b.i1_type, ch64, db64)
-	b.block_instr3(.br, del1_next, b.void_type, is_hit, ValueID(del1_found),
-		ValueID(del1_step))
-	start1 := b.block_instr1(.load, del1_found, b.i64_type, start1_slot)
-	piece_len1 := b.block_instr2(.sub, del1_found, b.i64_type, i1, start1)
-	src1 := b.block_instr2(.add, del1_found, ptr_i8, s_data, start1)
-	b.push_string_piece(del1_found, arr_slot, src1, piece_len1)
-	next_start1 := b.block_instr2(.add, del1_found, b.i64_type, i1, one)
-	b.block_instr2(.store, del1_found, b.void_type, next_start1, start1_slot)
-	b.block_instr1(.jmp, del1_found, b.void_type, ValueID(del1_step))
-	next_i1 := b.block_instr2(.add, del1_step, b.i64_type, i1, one)
-	b.block_instr2(.store, del1_step, b.void_type, next_i1, i1_slot)
-	b.block_instr1(.jmp, del1_step, b.void_type, ValueID(del1_cmp))
-	start1_t := b.block_instr1(.load, del1_tail, b.i64_type, start1_slot)
-	piece_len1t := b.block_instr2(.sub, del1_tail, b.i64_type, s_len, start1_t)
-	src1t := b.block_instr2(.add, del1_tail, ptr_i8, s_data, start1_t)
-	b.push_string_piece(del1_tail, arr_slot, src1t, piece_len1t)
-	b.block_instr1(.jmp, del1_tail, b.void_type, ValueID(done))
-	start_n_slot := b.block_instr0(.alloca, deln_head, b.m.type_store.get_ptr(b.i64_type))
-	idx_n_slot := b.block_instr0(.alloca, deln_head, b.m.type_store.get_ptr(b.i64_type))
-	b.block_instr2(.store, deln_head, b.void_type, zero, start_n_slot)
-	b.block_instr2(.store, deln_head, b.void_type, zero, idx_n_slot)
-	b.block_instr1(.jmp, deln_head, b.void_type, ValueID(deln_loop))
-	idx_n := b.block_instr1(.load, deln_loop, b.i64_type, idx_n_slot)
-	end_n := b.block_instr2(.add, deln_loop, b.i64_type, idx_n, d_len)
-	fits_n := b.block_instr2(.le, deln_loop, b.i1_type, end_n, s_len)
-	b.block_instr3(.br, deln_loop, b.void_type, fits_n, ValueID(deln_cmp),
-		ValueID(deln_tail))
-	j_n_slot := b.block_instr0(.alloca, deln_cmp, b.m.type_store.get_ptr(b.i64_type))
-	b.block_instr2(.store, deln_cmp, b.void_type, zero, j_n_slot)
-	b.block_instr1(.jmp, deln_cmp, b.void_type, ValueID(deln_j))
-	j_n := b.block_instr1(.load, deln_j, b.i64_type, j_n_slot)
-	more_n := b.block_instr2(.lt, deln_j, b.i1_type, j_n, d_len)
-	b.block_instr3(.br, deln_j, b.void_type, more_n, ValueID(deln_jb),
-		ValueID(deln_matched))
-	combined_n := b.block_instr2(.add, deln_jb, b.i64_type, idx_n, j_n)
-	a_n_ptr := b.block_instr2(.add, deln_jb, ptr_i8, s_data, combined_n)
-	b_n_ptr := b.block_instr2(.add, deln_jb, ptr_i8, d_data, j_n)
-	a_n := b.block_instr1(.load, deln_jb, b.i8_type, a_n_ptr)
-	c_n := b.block_instr1(.load, deln_jb, b.i8_type, b_n_ptr)
-	equal_n := b.block_instr2(.eq, deln_jb, b.i1_type, a_n, c_n)
-	b.block_instr3(.br, deln_jb, b.void_type, equal_n, ValueID(deln_jnext),
-		ValueID(deln_step))
-	next_j_n := b.block_instr2(.add, deln_jnext, b.i64_type, j_n, one)
-	b.block_instr2(.store, deln_jnext, b.void_type, next_j_n, j_n_slot)
-	b.block_instr1(.jmp, deln_jnext, b.void_type, ValueID(deln_j))
-	start_n := b.block_instr1(.load, deln_matched, b.i64_type, start_n_slot)
-	piece_len_n := b.block_instr2(.sub, deln_matched, b.i64_type, idx_n, start_n)
-	src_n := b.block_instr2(.add, deln_matched, ptr_i8, s_data, start_n)
-	b.push_string_piece(deln_matched, arr_slot, src_n, piece_len_n)
-	next_idx_n := b.block_instr2(.add, deln_matched, b.i64_type, idx_n, d_len)
-	b.block_instr2(.store, deln_matched, b.void_type, next_idx_n, idx_n_slot)
-	b.block_instr2(.store, deln_matched, b.void_type, next_idx_n, start_n_slot)
-	b.block_instr1(.jmp, deln_matched, b.void_type, ValueID(deln_loop))
-	step_idx_n := b.block_instr2(.add, deln_step, b.i64_type, idx_n, one)
-	b.block_instr2(.store, deln_step, b.void_type, step_idx_n, idx_n_slot)
-	b.block_instr1(.jmp, deln_step, b.void_type, ValueID(deln_loop))
-	start_n_t := b.block_instr1(.load, deln_tail, b.i64_type, start_n_slot)
-	piece_len_nt := b.block_instr2(.sub, deln_tail, b.i64_type, s_len, start_n_t)
-	src_nt := b.block_instr2(.add, deln_tail, ptr_i8, s_data, start_n_t)
-	b.push_string_piece(deln_tail, arr_slot, src_nt, piece_len_nt)
-	b.block_instr1(.jmp, deln_tail, b.void_type, ValueID(done))
-	result := b.block_instr1(.load, done, b.array_type, arr_slot)
-	b.block_instr1(.ret, done, b.void_type, result)
 }
 
 // generate_string_fields_body builds `string.fields`, splitting on runs of the
