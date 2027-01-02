@@ -1,0 +1,52 @@
+type WideInt = u65
+type FloatVal = f64
+
+struct FloatHolder {
+	x f64
+}
+
+fn take_f64(x f64) {
+	_ = x
+}
+
+fn return_f64() f64 {
+	return u65(1)
+}
+
+fn main() {
+	mut list := [1.5]
+	list << u65(1)
+	list << u192(1)
+	mut f32_list := [f32(1.5)]
+	f32_list << i100(-1)
+	mut alias_list := [FloatVal(1.5)]
+	alias_list << WideInt(1)
+	_ = [1.5, u65(1)]
+	_ = [u65(1), 1.5]
+	_ = [1.5, u65(1)]!
+	mut f := 1.5
+	f += u65(1)
+	_ = f + u65(1)
+	_ = f ** u65(1)
+	_ = f == u65(1)
+	_ = f < u65(1)
+	take_f64(u65(1))
+	_ = return_f64()
+	_ = FloatHolder{
+		x: u65(1)
+	}
+	_ = {
+		'a': 1.5
+		'b': u65(1)
+	}
+	cond := true
+	_ = if cond { 1.5 } else { u65(1) }
+	_ = u65(1) in 0.0..2.0
+	match u65(1) {
+		1.5 {}
+		else {}
+	}
+	_ = list
+	_ = f32_list
+	_ = alias_list
+}

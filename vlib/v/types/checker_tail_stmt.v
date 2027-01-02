@@ -11377,7 +11377,8 @@ fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool 
 			if expected.props.has(.boolean) || actual.props.has(.boolean) {
 				return expected.props.has(.boolean) && actual.props.has(.boolean)
 			}
-			if (actual.props.has(.integer) && (expected.props.has(.float) || expected.props.has(.integer)))
+			if (actual.props.has(.integer) && (expected.props.has(.integer)
+				|| (expected.props.has(.float) && !(actual.size > 64 && actual.is_custom_integer()))))
 				|| (expected.props.has(.float) && actual.props.has(.float)) {
 				return true
 			}
@@ -11960,15 +11961,16 @@ fn call_arg_numeric_type(typ &Type) bool {
 }
 
 // implicit_integer_to_float_compatible reports whether an `actual` integer
-// converts to an `expected` float without a cast: every integer but `i64` and
-// `u64` does.
+// converts to an `expected` float without a cast: every integer but `i64`,
+// `u64`, and custom integers wider than 64 bits does.
 pub fn implicit_integer_to_float_compatible(actual &Type, expected &Type) bool {
 	clean_actual := unalias_type(actual)
 	clean_expected := unalias_type(expected)
-	return clean_actual.is_integer() && clean_actual.source_type_id() !in [
-		flat.source_type_i64,
-		flat.source_type_u64,
-	]
+	return clean_actual.is_integer() && !is_wide_custom_integer(clean_actual)
+		&& clean_actual.source_type_id() !in [
+			flat.source_type_i64,
+			flat.source_type_u64,
+		]
 		&& clean_expected.is_float()
 }
 
@@ -19955,7 +19957,7 @@ fn (tc &TypeChecker) array_literal_elem_type(node flat.Node) Type {
 	for child_id in tc.a.children_of(&node) {
 		child_type := tc.array_literal_child_elem_type(child_id)
 		child_is_float := child_type.is_float()
-		if !(child_type.is_integer() || child_is_float) {
+		if !(child_type.is_integer() || child_is_float) || is_wide_custom_integer(child_type) {
 			all_numeric = false
 		}
 		if child_is_float {

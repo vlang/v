@@ -1,0 +1,140 @@
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:13:9: error: cannot use `u65` as type `f64` in return argument
+   11 | 
+   12 | fn return_f64() f64 {
+   13 |     return u65(1)
+      |            ~~~~~~
+   14 | }
+   15 |
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:18:10: error: cannot append `u65` to `[]f64`
+   16 | fn main() {
+   17 |     mut list := [1.5]
+   18 |     list << u65(1)
+      |             ~~~~~~
+   19 |     list << u192(1)
+   20 |     mut f32_list := [f32(1.5)]
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:19:10: error: cannot append `u192` to `[]f64`
+   17 |     mut list := [1.5]
+   18 |     list << u65(1)
+   19 |     list << u192(1)
+      |             ~~~~~~~
+   20 |     mut f32_list := [f32(1.5)]
+   21 |     f32_list << i100(-1)
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:21:14: error: cannot append `i100` to `[]f32`
+   19 |     list << u192(1)
+   20 |     mut f32_list := [f32(1.5)]
+   21 |     f32_list << i100(-1)
+      |                 ~~~~~~~~
+   22 |     mut alias_list := [FloatVal(1.5)]
+   23 |     alias_list << WideInt(1)
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:23:16: error: cannot append `WideInt` to `[]FloatVal`
+   21 |     f32_list << i100(-1)
+   22 |     mut alias_list := [FloatVal(1.5)]
+   23 |     alias_list << WideInt(1)
+      |                   ~~~~~~~~~~
+   24 |     _ = [1.5, u65(1)]
+   25 |     _ = [u65(1), 1.5]
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:24:12: error: invalid array element: expected `float literal`, not `u65`
+   22 |     mut alias_list := [FloatVal(1.5)]
+   23 |     alias_list << WideInt(1)
+   24 |     _ = [1.5, u65(1)]
+      |               ~~~~~~
+   25 |     _ = [u65(1), 1.5]
+   26 |     _ = [1.5, u65(1)]!
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:25:15: error: invalid array element: expected `u65`, not `float literal`
+   23 |     alias_list << WideInt(1)
+   24 |     _ = [1.5, u65(1)]
+   25 |     _ = [u65(1), 1.5]
+      |                  ~~~
+   26 |     _ = [1.5, u65(1)]!
+   27 |     mut f := 1.5
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:26:12: error: invalid array element: expected `float literal`, not `u65`
+   24 |     _ = [1.5, u65(1)]
+   25 |     _ = [u65(1), 1.5]
+   26 |     _ = [1.5, u65(1)]!
+      |               ~~~~~~
+   27 |     mut f := 1.5
+   28 |     f += u65(1)
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:28:7: error: cannot assign to `f`: expected `f64`, not `u65`
+   26 |     _ = [1.5, u65(1)]!
+   27 |     mut f := 1.5
+   28 |     f += u65(1)
+      |          ~~~~~~
+   29 |     _ = f + u65(1)
+   30 |     _ = f ** u65(1)
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:29:6: error: mismatched types `f64` and `u65`
+   27 |     mut f := 1.5
+   28 |     f += u65(1)
+   29 |     _ = f + u65(1)
+      |         ~~~~~~~~~~
+   30 |     _ = f ** u65(1)
+   31 |     _ = f == u65(1)
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:29:6: error: infix expr: cannot use `u65` (right expression) as `f64`
+   27 |     mut f := 1.5
+   28 |     f += u65(1)
+   29 |     _ = f + u65(1)
+      |         ~~~~~~~~~~
+   30 |     _ = f ** u65(1)
+   31 |     _ = f == u65(1)
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:30:6: error: mismatched types `f64` and `u65`
+   28 |     f += u65(1)
+   29 |     _ = f + u65(1)
+   30 |     _ = f ** u65(1)
+      |         ~~~~~~~~~~~
+   31 |     _ = f == u65(1)
+   32 |     _ = f < u65(1)
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:31:6: error: infix expr: cannot use `u65` (right expression) as `f64`
+   29 |     _ = f + u65(1)
+   30 |     _ = f ** u65(1)
+   31 |     _ = f == u65(1)
+      |         ~~~~~~~~~~~
+   32 |     _ = f < u65(1)
+   33 |     take_f64(u65(1))
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:32:6: error: infix expr: cannot use `u65` (right expression) as `f64`
+   30 |     _ = f ** u65(1)
+   31 |     _ = f == u65(1)
+   32 |     _ = f < u65(1)
+      |         ~~~~~~~~~~
+   33 |     take_f64(u65(1))
+   34 |     _ = return_f64()
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:33:11: error: cannot use `u65` as `f64` in argument 1 to `take_f64`
+   31 |     _ = f == u65(1)
+   32 |     _ = f < u65(1)
+   33 |     take_f64(u65(1))
+      |              ~~~~~~
+   34 |     _ = return_f64()
+   35 |     _ = FloatHolder{
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:36:3: error: cannot assign to field `x`: expected `f64`, not `u65`
+   34 |     _ = return_f64()
+   35 |     _ = FloatHolder{
+   36 |         x: u65(1)
+      |         ~~~~~~~~~
+   37 |     }
+   38 |     _ = {
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:40:8: error: invalid map value: expected `f64`, not `u65`
+   38 |     _ = {
+   39 |         'a': 1.5
+   40 |         'b': u65(1)
+      |              ~~~~~~
+   41 |     }
+   42 |     cond := true
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:43:6: error: mismatched types `float literal` and `u65`
+   41 |     }
+   42 |     cond := true
+   43 |     _ = if cond { 1.5 } else { u65(1) }
+      |         ~~
+   44 |     _ = u65(1) in 0.0..2.0
+   45 |     match u65(1) {
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:44:13: error: `u65` is an invalid type for range expression
+   42 |     cond := true
+   43 |     _ = if cond { 1.5 } else { u65(1) }
+   44 |     _ = u65(1) in 0.0..2.0
+      |                ~~
+   45 |     match u65(1) {
+   46 |         1.5 {}
+vlib/v/checker/tests/arbitrary_width_integer_float_ops_err.vv:46:3: error: cannot match `u65` with `float literal`
+   44 |     _ = u65(1) in 0.0..2.0
+   45 |     match u65(1) {
+   46 |         1.5 {}
+      |         ~~~
+   47 |         else {}
+   48 |     }

@@ -30452,6 +30452,9 @@ fn (mut g FlatGen) is_const_expr_inner(id flat.NodeId, mut visiting map[int]bool
 	if g.int128_float_expr_uses_helpers(id, node) {
 		return false
 	}
+	if g.integer_widths.len > 0 && types.is_custom_integer(g.usable_expr_type(id)) {
+		return false
+	}
 	return match node.kind {
 		.int_literal, .float_literal, .bool_literal, .char_literal, .string_literal, .enum_val,
 		.nil_literal, .sizeof_expr, .offsetof_expr {
@@ -31572,7 +31575,7 @@ fn (mut g FlatGen) gen_power_expr(lhs_id flat.NodeId, rhs_id flat.NodeId, result
 }
 
 fn (mut g FlatGen) gen_power_expr_from_lhs_text(lhs string, rhs_id flat.NodeId, result_type types.Type) {
-	rhs := g.expr_to_string(rhs_id)
+	rhs := width_unpack(g.expr_to_string(rhs_id), g.usable_expr_type(rhs_id))
 	g.write(g.power_expr_string(lhs, rhs, result_type))
 }
 

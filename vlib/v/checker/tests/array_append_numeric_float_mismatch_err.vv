@@ -1,0 +1,16 @@
+fn main() {
+	mut list := [1.5]
+	u24_arr := [u24(1), u24(2)]
+	list << u24_arr
+	int_arr := [1, 2]
+	list << int_arr
+	f32_arr := [f32(1.0)]
+	list << f32_arr
+	u65_arr := [u65(1)]
+	list << u65_arr
+	mut f32_list := [f32(1.5)]
+	f64_arr := [1.0]
+	f32_list << f64_arr
+	_ = list
+	_ = f32_list
+}

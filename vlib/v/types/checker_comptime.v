@@ -5685,9 +5685,7 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	}
 	clean_target := unalias_type(target)
 	clean_actual := unalias_type(actual)
-	if (clean_target is Primitive && clean_target.size > 64 && clean_target.is_custom_integer()
-		&& clean_actual.is_float()) || (clean_actual is Primitive && clean_actual.size > 64
-		&& clean_actual.is_custom_integer() && clean_target.is_float()) {
+	if is_unsupported_float_custom_integer_mix(clean_actual, clean_target) {
 		tc.record_error_at(.assignment_mismatch, 'cannot cast `${actual.name()}` to `${target.name()}`: floating-point conversions for custom integers wider than 64 bits are unsupported', id, node.pos)
 		return
 	}
@@ -7752,6 +7750,14 @@ fn (mut tc TypeChecker) check_in_expr(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if value_type is Unknown || value_type.is_integer() || value_type.is_float() {
+		if container.children_count >= 2 {
+			low_type := tc.resolve_type(tc.a.child(container, 0))
+			high_type := tc.resolve_type(tc.a.child(container, 1))
+			if is_unsupported_float_custom_integer_mix(value_type, low_type)
+				|| is_unsupported_float_custom_integer_mix(value_type, high_type) {
+				tc.record_error_at(.condition_mismatch, '`${tc.diagnostic_expr_type_name(value_id, value_type)}` is an invalid type for range expression', id, tc.in_operator_pos(value_id, container_id))
+			}
+		}
 		return
 	}
 	tc.record_error_at(.condition_mismatch, '`${tc.diagnostic_expr_type_name(value_id, value_type)}` is an invalid type for range expression', id, tc.in_operator_pos(value_id, container_id))
@@ -9713,7 +9719,8 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 			tc.record_error(.assignment_mismatch, 'undefined operation `${lhs_type.name()}` - `${rhs_type.name()}`', id)
 			return
 		}
-		if (infix_power_type_is_numeric(lhs_type) && infix_power_type_is_numeric(rhs_type))
+		if (infix_power_type_is_numeric(lhs_type) && infix_power_type_is_numeric(rhs_type)
+			&& !is_unsupported_float_custom_integer_mix(lhs_type, rhs_type))
 			|| tc.translated_numeric_expr_compatible(id, lhs_type, rhs_type)
 			|| tc.infix_operator_return_type(node.op, lhs_type, rhs_type) != none {
 			return
@@ -9742,6 +9749,8 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 		}
 		if !infix_power_type_is_numeric(lhs_type) || !infix_power_type_is_numeric(rhs_type) {
 			tc.record_error(.assignment_mismatch, 'operator `**` requires numeric operands; got `${lhs_type.name()}` and `${rhs_type.name()}`', id)
+		} else if is_unsupported_float_custom_integer_mix(lhs_type, rhs_type) {
+			tc.record_error(.assignment_mismatch, 'mismatched types `${tc.diagnostic_expr_type_name(lhs_id, lhs_type)}` and `${tc.diagnostic_expr_type_name(rhs_id, rhs_type)}`', id)
 		}
 		return
 	}
@@ -9787,7 +9796,8 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 	if lhs_type is Unknown || rhs_type is Unknown {
 		return
 	}
-	if (infix_power_type_is_numeric(lhs_type) && infix_power_type_is_numeric(rhs_type))
+	if (infix_power_type_is_numeric(lhs_type) && infix_power_type_is_numeric(rhs_type)
+		&& !is_unsupported_float_custom_integer_mix(lhs_type, rhs_type))
 		|| tc.translated_numeric_expr_compatible(id, lhs_type, rhs_type)
 		|| tc.infix_operator_return_type(node.op, lhs_type, rhs_type) != none
 		|| (lhs_type is Pointer && rhs_pointer_offset)
@@ -9859,7 +9869,8 @@ fn (mut tc TypeChecker) check_ordered_comparison(id flat.NodeId, node flat.Node,
 	lhs_clean := unalias_type(lhs_type)
 	rhs_clean := unalias_type(rhs_type)
 	// Numbers compare across their types, as V1 has it: most comparisons end here.
-	if ordered_number(lhs_clean) && ordered_number(rhs_clean) {
+	if ordered_number(lhs_clean) && ordered_number(rhs_clean)
+		&& !is_unsupported_float_custom_integer_mix(lhs_clean, rhs_clean) {
 		return
 	}
 	// `.sort()` reports a thread handle on the left of its comparison itself.
@@ -10340,6 +10351,10 @@ fn (mut tc TypeChecker) array_append_rhs_compatible(rhs_id flat.NodeId, rhs_type
 	if rhs_array := array_type_from_receiver(clean_rhs) {
 		clean_rhs_elem := unalias_type(rhs_array.elem_type)
 		if clean_rhs_elem.is_integer() && clean_elem.is_integer() {
+			return clean_rhs_elem.source_type_id() == clean_elem.source_type_id()
+		}
+		if (clean_rhs_elem.is_integer() || clean_rhs_elem.is_float()) && clean_elem.is_float()
+			&& rhs.kind != .array_literal {
 			return clean_rhs_elem.source_type_id() == clean_elem.source_type_id()
 		}
 		return tc.type_compatible(rhs_array.elem_type, elem_type)
@@ -19872,10 +19887,11 @@ fn (tc &TypeChecker) promoted_multi_tail_type(current Type, actual Type) ?Type {
 	if tc.type_compatible(actual, current) {
 		return current
 	}
-	if tc.type_compatible(current, actual) || (current.is_integer() && actual.is_float()) {
+	if tc.type_compatible(current, actual)
+		|| (current.is_integer() && !is_wide_custom_integer(current) && actual.is_float()) {
 		return actual
 	}
-	if current.is_float() && actual.is_integer() {
+	if current.is_float() && actual.is_integer() && !is_wide_custom_integer(actual) {
 		return current
 	}
 	return none

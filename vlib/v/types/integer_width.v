@@ -48,6 +48,24 @@ pub fn is_custom_integer(typ &Type) bool {
 	return t is Primitive && t.props.has(.integer) && t.size !in [u16(0), 8, 16, 32, 64, 128]
 }
 
+// is_wide_custom_integer reports whether a value has a nonstandard integer
+// width greater than 64 bits, through aliases.
+@[inline]
+pub fn is_wide_custom_integer(typ &Type) bool {
+	t := unalias_type(typ)
+	return t is Primitive && t.size > 64 && t.is_custom_integer()
+}
+
+// is_unsupported_float_custom_integer_mix reports whether two operands combine
+// a floating-point type with a custom integer wider than 64 bits.
+@[inline]
+pub fn is_unsupported_float_custom_integer_mix(a &Type, b &Type) bool {
+	clean_a := unalias_type(a)
+	clean_b := unalias_type(b)
+	return (is_wide_custom_integer(clean_a) && clean_b.is_float())
+		|| (is_wide_custom_integer(clean_b) && clean_a.is_float())
+}
+
 fn width_can_widen(actual &Type, expected &Type) bool {
 	a, a_signed := integer_precision(actual) or { return false }
 	b, b_signed := integer_precision(expected) or { return false }

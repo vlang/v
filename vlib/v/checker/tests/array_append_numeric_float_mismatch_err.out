@@ -1,0 +1,35 @@
+vlib/v/checker/tests/array_append_numeric_float_mismatch_err.vv:4:10: error: cannot append `[]u24` to `[]f64`
+    2 |     mut list := [1.5]
+    3 |     u24_arr := [u24(1), u24(2)]
+    4 |     list << u24_arr
+      |             ~~~~~~~
+    5 |     int_arr := [1, 2]
+    6 |     list << int_arr
+vlib/v/checker/tests/array_append_numeric_float_mismatch_err.vv:6:10: error: cannot append `[]int` to `[]f64`
+    4 |     list << u24_arr
+    5 |     int_arr := [1, 2]
+    6 |     list << int_arr
+      |             ~~~~~~~
+    7 |     f32_arr := [f32(1.0)]
+    8 |     list << f32_arr
+vlib/v/checker/tests/array_append_numeric_float_mismatch_err.vv:8:10: error: cannot append `[]f32` to `[]f64`
+    6 |     list << int_arr
+    7 |     f32_arr := [f32(1.0)]
+    8 |     list << f32_arr
+      |             ~~~~~~~
+    9 |     u65_arr := [u65(1)]
+   10 |     list << u65_arr
+vlib/v/checker/tests/array_append_numeric_float_mismatch_err.vv:10:10: error: cannot append `[]u65` to `[]f64`
+    8 |     list << f32_arr
+    9 |     u65_arr := [u65(1)]
+   10 |     list << u65_arr
+      |             ~~~~~~~
+   11 |     mut f32_list := [f32(1.5)]
+   12 |     f64_arr := [1.0]
+vlib/v/checker/tests/array_append_numeric_float_mismatch_err.vv:13:14: error: cannot append `[]f64` to `[]f32`
+   11 |     mut f32_list := [f32(1.5)]
+   12 |     f64_arr := [1.0]
+   13 |     f32_list << f64_arr
+      |                 ~~~~~~~
+   14 |     _ = list
+   15 |     _ = f32_list
