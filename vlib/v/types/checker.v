@@ -1666,6 +1666,9 @@ pub mut:
 	selected_edges &SelectedFnEdges = unsafe { nil }
 	// What one reachability walk remembers of its own answers (see SelectedWalkMemo).
 	selected_walk &SelectedWalkMemo = unsafe { nil }
+	// The declared type spellings settled for the file at hand, while the
+	// signature of a top-level declaration is checked (see DeclTypeMemo).
+	decl_type_memo &DeclTypeMemo = unsafe { nil }
 	// The last path segment of every function signature key, armed for the
 	// duration of a reachability walk (see walk_fn_value_decl_key).
 	walk_fn_short_names &WalkFnShortNames = unsafe { nil }
@@ -18106,111 +18109,151 @@ fn (tc &TypeChecker) collect_generic_param_candidates(typ_id u32, mut counts map
 // check_type_string_for_unsupported_generics
 // validates helper state for types.
 fn (mut tc TypeChecker) check_type_string_for_unsupported_generics(typ_id u32, node_id flat.NodeId, generic_params map[u32]bool) {
+	tc.check_type_string_settles(typ_id, node_id, generic_params)
+}
+
+// check_type_string_settles is check_type_string_for_unsupported_generics. It
+// reports whether the spelling is settled: the check leaves it without a report
+// at every node of the file and with every set of type parameters, which
+// a DeclTypeMemo remembers.
+@[direct_array_access]
+fn (mut tc TypeChecker) check_type_string_settles(typ_id u32, node_id flat.NodeId, generic_params map[u32]bool) bool {
 	if flat.source_type_shape(typ_id).has(.builtin_alias) {
-		return
+		return true
 	}
+	if tc.decl_type_memo == unsafe { nil } || !tc.decl_type_memo_ready(node_id) {
+		return tc.check_type_string_parts_settle(typ_id, node_id, generic_params)
+	}
+	mut memo := tc.decl_type_memo
+	slot := decl_type_memo_slot(typ_id)
+	if memo.ids[slot] == typ_id {
+		return true
+	}
+	epoch := memo.epoch
+	settled := tc.check_type_string_parts_settle(typ_id, node_id, generic_params)
+	// The parts of the spelling were looked up in the same context.
+	if settled && memo.epoch == epoch {
+		memo.ids[slot] = typ_id
+	}
+	return settled
+}
+
+fn (mut tc TypeChecker) check_type_string_parts_settle(typ_id u32, node_id flat.NodeId, generic_params map[u32]bool) bool {
 	clean_id := trimmed_source_type_id(typ_id)
 	if clean_id == 0 {
-		return
+		return true
 	}
 	node := tc.a.node(node_id)
 	if node.kind == .sql_expr && node.value.starts_with('querydata ') && clean_id == checker_source_orm_query_data {
-		return
+		return false
 	}
 	if node.kind == .fn_decl && clean_id == flat.source_type_meta {
-		return
+		return false
 	}
 	if clean_id in [flat.source_type_generic, checker_source_params, checker_source_union] {
-		return
+		return true
 	}
 	if clean_id == comptime_source_type_any {
 		tc.record_invalid_any_decl_type(node_id)
-		return
+		return false
 	}
 	syntax := flat.source_type_syntax(clean_id)
 	shape := flat.source_type_shape(clean_id)
 	if syntax.bare_generic() {
 		if node.kind == .ident {
-			return
+			return false
 		}
 		if node.kind == .type_decl && clean_id !in generic_params && !tc.type_name_known(clean_id) {
 			name := flat.source_type_name(clean_id)
 			tc.record_error_at(.unknown_type, 'unknown aliased type `${name}`', node_id, tc.type_diagnostic_pos(node_id, name))
-			return
+			return false
 		}
 	}
 	if shape.has(.pointer) || shape.has(.optional) || shape.has(.shared_type) {
-		tc.check_type_string_for_unsupported_generics(syntax.raw_base(), node_id, generic_params)
-		return
+		return tc.check_type_string_settles(syntax.raw_base(), node_id, generic_params)
 	}
 	if clean_id == checker_source_thread || clean_id == checker_source_chan {
-		return
+		return true
 	}
 	if shape.has(.thread_type) || shape.has(.channel_type) || shape.has(.variadic)
 		|| shape.has(.array_type) {
-		tc.check_type_string_for_unsupported_generics(syntax.raw_base(), node_id, generic_params)
-		return
+		return tc.check_type_string_settles(syntax.raw_base(), node_id, generic_params)
 	}
 	if shape.has(.map_type) {
 		if syntax.bracket_closed() {
-			tc.check_type_string_for_unsupported_generics(syntax.bracket_inner(), node_id, generic_params)
-			tc.check_type_string_for_unsupported_generics(syntax.bracket_base(), node_id, generic_params)
+			inner := tc.check_type_string_settles(syntax.bracket_inner(), node_id, generic_params)
+			base := tc.check_type_string_settles(syntax.bracket_base(), node_id, generic_params)
+			return inner && base
 		}
-		return
+		return true
 	}
 	if shape.has(.leading_bracket) {
 		if syntax.first_bracket_closed() {
-			tc.check_type_string_for_unsupported_generics(syntax.first_bracket_base(), node_id, generic_params)
+			return tc.check_type_string_settles(syntax.first_bracket_base(), node_id, generic_params)
 		}
-		return
+		return true
 	}
 	if syntax.tuple_like() {
+		mut settled := true
 		for part in syntax.checker_tuple_components() {
-			tc.check_type_string_for_unsupported_generics(part, node_id, generic_params)
+			if !tc.check_type_string_settles(part, node_id, generic_params) {
+				settled = false
+			}
 		}
-		return
+		return settled
 	}
 	if shape.has(.function_compact) || shape.has(.function_spaced) {
 		tc.check_fn_type_string_for_unsupported_generics(clean_id, node_id, generic_params)
-		return
+		return false
 	}
 	if syntax.application_valid() {
 		if tc.reject_unsupported_generics {
 			tc.record_unsupported_generic('unsupported generic type application `${flat.source_type_name(clean_id)}`', node_id)
-			return
+			return false
 		}
+		mut settled := syntax.bracket_closed()
 		base_id := trimmed_source_type_id(syntax.application_base())
 		if flat.source_type_syntax(base_id).named_type() && !tc.type_name_known(base_id) {
 			tc.record_unknown_decl_type_id(base_id, node_id)
+			settled = false
 		}
 		if syntax.bracket_closed() {
 			for part in syntax.application_args() {
-				tc.check_type_string_for_unsupported_generics(part, node_id, generic_params)
+				if !tc.check_type_string_settles(part, node_id, generic_params) {
+					settled = false
+				}
 			}
 		}
-		return
+		return settled
 	}
 	clean := flat.source_type_name(clean_id)
 	if syntax.bare_generic() && !tc.type_name_known(clean_id) {
 		if tc.reject_unsupported_generics {
 			tc.record_unsupported_generic('unsupported generic type parameter `${clean}`', node_id)
-			return
+			return false
 		}
 		if clean_id in generic_params || tc.active_generic_param_id(clean_id)
 			|| tc.node_has_enclosing_generic_param(node_id, clean) {
-			return
+			return false
 		}
 	}
-	if syntax.named_type() && !tc.struct_init_is_synthetic_embed(node_id)
-		&& tc.record_invalid_type_module_qualifier(clean, node_id) {
-		return
+	if !syntax.named_type() {
+		return false
 	}
-	if syntax.named_type() && !tc.type_name_known(clean_id) {
+	// A node that skips the lookup of the module qualifier settles nothing for
+	// the nodes that do not.
+	qualifier_checked := !tc.struct_init_is_synthetic_embed(node_id)
+	if qualifier_checked && tc.record_invalid_type_module_qualifier(clean, node_id) {
+		return false
+	}
+	if !tc.type_name_known(clean_id) {
 		if syntax.bare_generic() && tc.unmentioned_generic_type_was_reported(clean, node_id) {
-			return
+			return false
 		}
 		tc.record_unknown_decl_type_id(clean_id, node_id)
+		return false
 	}
+	return qualifier_checked && !syntax.bare_generic()
 }
 
 fn (mut tc TypeChecker) check_sum_type_decl(node_id flat.NodeId, node flat.Node) {

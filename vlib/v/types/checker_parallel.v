@@ -2462,6 +2462,8 @@ fn (mut tc TypeChecker) check_top_level_declarations_filtered(do_values bool, al
 	// was checked with its module when the module was cached, and these checks
 	// only report on the declaration itself. See collect_parallel_check_items.
 	mut in_cache_header := false
+	// The declared types that the signature checks settle (see DeclTypeMemo).
+	mut decl_types := DeclTypeMemo{}
 	for i in tc.top_level_idx {
 		node := tc.a.nodes[i]
 		if node.kind == .file {
@@ -2500,7 +2502,11 @@ fn (mut tc TypeChecker) check_top_level_declarations_filtered(do_values bool, al
 			tc.enter_module(node.value)
 		}
 		if do_signatures {
+			// The memo is on the stack of this function: it is attached only
+			// while a signature is checked.
+			tc.decl_type_memo = unsafe { &decl_types }
 			tc.check_top_level_signature(node_id, node)
+			tc.decl_type_memo = unsafe { nil }
 			if node.kind == .struct_decl {
 				tc.check_struct_attribute_schema(node_id, node)
 			}
