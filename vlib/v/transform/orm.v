@@ -1467,6 +1467,7 @@ fn (mut t Transformer) sql_expr_from_token_for_type(token string, typ_id u32) No
 	}
 	if or_expr := t.sql_or_expr_from_token_for_type(token, typ_id) { return or_expr }
 	if infix_expr := t.sql_infix_expr_from_token_for_type(token, typ_id) { return infix_expr }
+	if unary_expr := t.sql_unary_expr_from_token_for_type(token, typ_id) { return unary_expr }
 	if index_expr := t.sql_index_expr_from_token_for_type(token, typ_id) { return index_expr }
 	if fn_name, args := sql_value_call_parts(token) {
 		return t.sql_value_call_expr(fn_name, args, typ_id)
@@ -1863,6 +1864,35 @@ fn (mut t Transformer) sql_infix_expr_from_token_for_type(token string, typ_id u
 		t.annotate(expr, result_type)
 	}
 	return expr
+}
+
+fn (mut t Transformer) sql_unary_expr_from_token_for_type(token string, typ_id u32) ?NodeId {
+	if sql_token_is_int_literal(token) || sql_token_is_float_literal(token) { return none }
+	clean := sql_trim_outer_empty(sql_clean_tokens(token.split(' ')))
+	op_text, operand_tokens := sql_unary_value_parts(clean) or { return none }
+	operand := t.sql_expr_from_token_for_type(sql_value_token_text(operand_tokens), typ_id)
+	operand_type := t.node_type(operand)
+	result_type := if operand_type != 0 { operand_type } else { typ_id }
+	op := if op_text == '-' { Op.minus } else { Op.plus }
+	expr := t.make_prefix(op, operand)
+	if result_type != 0 {
+		t.annotate(expr, result_type)
+	}
+	return expr
+}
+
+fn sql_unary_value_parts(tokens []string) ?(string, []string) {
+	clean := sql_trim_outer_empty(tokens)
+	if clean.len >= 2 && clean[0] in ['-', '+'] {
+		operand := sql_trim_outer_empty(clean[1..])
+		if operand.len > 0 {
+			return clean[0], operand
+		}
+	}
+	if clean.len == 1 && clean[0].len > 1 && clean[0][0] in [`-`, `+`] {
+		return clean[0][..1], [clean[0][1..]]
+	}
+	return none
 }
 
 fn sql_split_infix_value_tokens(tokens []string) ?(string, string, string) {
@@ -2983,6 +3013,9 @@ fn sql_static_where_value_is_supported(tokens []string) bool {
 	if lhs_text, _, rhs_text := sql_split_infix_value_tokens(clean) {
 		return sql_static_where_value_is_supported(sql_clean_tokens(sql_index_token_parts(lhs_text)))
 			&& sql_static_where_value_is_supported(sql_clean_tokens(sql_index_token_parts(rhs_text)))
+	}
+	if _, operand := sql_unary_value_parts(clean) {
+		return sql_static_where_value_is_supported(operand)
 	}
 	if _, args := sql_value_call_parts(text) { return sql_static_where_values_are_supported(args) }
 	if chain := sql_value_member_chain_parts(text) {

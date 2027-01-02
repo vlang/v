@@ -99,3 +99,18 @@ fn test_sql_dynamic_guard_infers_bound_callback_field_type() {
 	assert flat.source_type_name(t.sql_dynamic_value_type(['it.optional_id'])) == '?int'
 	assert t.sql_bound_interpolation_text('key ' + '$' + '{it}') == 'key ' + '$' + '{__elem}'
 }
+
+fn test_sql_unary_value_parts_and_static_where_support() {
+	op, operand := sql_unary_value_parts(['-', 'x']) or { panic('expected unary minus') }
+	assert op == '-'
+	assert operand == ['x']
+	assert sql_static_where_value_is_supported(['-', 'x'])
+	assert sql_static_where_value_is_supported(['+', 'x'])
+	assert sql_static_where_value_is_supported(['-', '5'])
+	assert sql_static_where_value_is_supported(['-', '(', 'x', '+', '1', ')'])
+	assert sql_static_where_value_is_supported(['-', 'x', '+', '1'])
+	assert sql_static_where_value_is_supported(['2', '*', '-', 'x'])
+	assert sql_static_where_value_is_supported(['-', '-', 'x'])
+	assert !sql_static_where_value_is_supported(['-'])
+	assert !sql_static_where_value_is_supported(['-', ''])
+}
