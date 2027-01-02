@@ -145,7 +145,9 @@ fn (mut g FlatGen) gen_interpolation_part_assignments(parts []flat.NodeId, name 
 			}
 		}
 		g.write('${name}[${i}] = ')
-		if interpolation {
+		if g.autofree_string_join_parts() && g.is_string_pad_call(part) {
+			g.gen_joined_string_pad(part, '${name}_p${i}')
+		} else if interpolation {
 			g.gen_string_interp_child_expr(part)
 		} else {
 			g.gen_expr_as_string(part)

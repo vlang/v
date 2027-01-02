@@ -30740,7 +30740,9 @@ fn (g &FlatGen) string_plus_call_is_nested(_id flat.NodeId, node flat.Node) bool
 	}
 	if g.autofree_string_join_parts()
 		&& (g.string_join_part_is_owned(g.a.child(&node, 1))
-			|| g.string_join_part_is_owned(g.a.child(&node, 2))) {
+			|| g.string_join_part_is_owned(g.a.child(&node, 2))
+			|| g.is_string_pad_call(g.a.child(&node, 1))
+			|| g.is_string_pad_call(g.a.child(&node, 2))) {
 		return true
 	}
 	if _ := g.interpolation_buffer_size(g.a.child(&node, 1), 0) {
