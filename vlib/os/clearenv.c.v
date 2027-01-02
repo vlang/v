@@ -12,6 +12,8 @@ fn C.SetEnvironmentVariableW(name &u16, value &u16) i32
 // clearenv removes all environment variables from the current process.
 // It is safe to call repeatedly, including when the environment is already empty.
 pub fn clearenv() {
+	os_env_lock()
+	defer { os_env_unlock() }
 	$if freestanding && (linux || (macos && amd64)) && !native {
 		fsys_environment_clear()
 	} $else {
@@ -23,10 +25,10 @@ pub fn clearenv() {
 			environment := clearenv_windows_environment(block)
 			C.FreeEnvironmentStringsW(block)
 			// Initialize and snapshot the CRT table before unsetenv can reallocate it.
-			getenv('PATH')
+			_ := environment_getenv_opt('PATH') or { '' }
 			crt_environment := unsafe { &&u16(voidptr(C._wenviron)) }
 			for name in clearenv_windows_crt_names(crt_environment) {
-				unsetenv(name)
+				environment_unsetenv(name)
 			}
 			for name, _ in environment {
 				// Win32 also contains hidden names and names absent from the CRT cache.
@@ -38,8 +40,8 @@ pub fn clearenv() {
 			if unsafe { voidptr(C.environ) } == unsafe { nil } {
 				return
 			}
-			for key, _ in environ() {
-				unsetenv(key)
+			for key, _ in environment_environ() {
+				environment_unsetenv(key)
 			}
 		}
 	}
