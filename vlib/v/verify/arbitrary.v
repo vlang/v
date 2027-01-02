@@ -55,6 +55,8 @@ struct ArbitraryLoop {
 	result  flat.NodeId = flat.empty_node
 	given   map[string]Binding
 	reached string
+	// The comparison whose distance must shrink, for a loop that may not end otherwise.
+	measure flat.NodeId = flat.empty_node
 }
 
 // LoopChanges names what iterations change: `x` for a scalar or the contents of
@@ -89,6 +91,8 @@ mut:
 	exit   State
 	paces  []LoopPace
 	guards []ExitGuard
+	// The distance of `loop.measure` at the start of the iteration.
+	distance ?LoopDistance
 }
 
 // LoopPace says that `name` grows by at most one in an iteration, and what grows by at
@@ -243,6 +247,8 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 		g.check_counters(node, loop, changes, state, outcome.backs)
 		g.check_paces(node, outcome)
 		g.check_exit_guards(node, state, outcome)
+		g.check_narrowing(node, loop, changes, state, outcome.backs)
+		g.check_measure(node, loop, changes, state, outcome)
 		names := state.bindings.keys()
 		for name in names {
 			state.bindings[name] = outcome.exit.bindings[name] or {
@@ -266,9 +272,20 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 // A chain of multiplications, as `n = n * 10 + digit` gives, is out of reach for solvers.
 fn (mut g Generator) translates_arbitrary(node &flat.Node, loop ArbitraryLoop, start Checkpoint, unfinished string, mut state State) bool {
 	if g.in_contract || g.constant_stack.len > 0 || g.describes_calls
-		|| 'total' in g.policies[g.function_name] || !g.surely_ends(loop)
-		|| !(loop.body.any(g.multiplies_itself(it))
-			|| has_witness(g.definitions, g.path_and(state.path, unfinished))) {
+		|| 'total' in g.policies[g.function_name] {
+		return false
+	}
+	found := has_witness(g.definitions, g.path_and(state.path, unfinished))
+	// Without a plain reason to end, every iteration has to prove that it gets closer.
+	measure := if g.surely_ends(loop) {
+		flat.empty_node
+	} else {
+		g.loop_measure(loop) or { return false }
+	}
+	if measure != flat.empty_node {
+		if !found { return false }
+	} else if !(found || loop.body.any(g.multiplies_itself(it))
+		|| g.may_need_more(loop, start.path, unfinished)) {
 		return false
 	}
 	expanded := g.checkpoint(state)
@@ -281,7 +298,8 @@ fn (mut g Generator) translates_arbitrary(node &flat.Node, loop ArbitraryLoop, s
 	// Loops in the abandoned expansion do not count. Inside an arbitrary iteration no
 	// other loop is expanded first, so this cannot repeat at every level of nesting.
 	g.loop_passes_left = start.passes
-	g.arbitrary_loop(node, loop, 'loop expansion budget exceeded', mut state) or {
+	g.arbitrary_loop(node, ArbitraryLoop{ ...loop, measure: measure }, 'loop expansion budget exceeded', mut
+		state) or {
 		g.inputs = inputs
 		g.definitions = definitions
 		g.obligations = obligations
@@ -300,6 +318,7 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, ch
 	mut index := ''
 	mut array := loop.array
 	mut guard := 'true'
+	mut distance := ?LoopDistance(none)
 	mut typed_index := Value{}
 	mut paces := []LoopPace{}
 	guards := g.exit_guards(loop, changes, entry)
@@ -328,8 +347,17 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, ch
 	} else if loop.form == .typed_range {
 		typed_index, guard = g.typed_guard(node, loop, mut current)!
 	} else if loop.form == .conditional {
+		if range := g.narrowing(loop, changes, entry) {
+			inside, ordered := g.narrowing_conditions(range, entry, current) or { 'true', 'true' }
+			current.path = g.path_and(g.path_and(current.path, inside), ordered)
+		}
 		paces = g.loop_paces(loop, changes, entry, '')
 		g.assume_paces(paces, mut current)
+		if loop.measure != flat.empty_node {
+			distance = g.loop_distance(loop.measure, current) or {
+				return g.failure(node, 'the distance to the end of the loop is unknown')
+			}
+		}
 		guard = g.loop_guard(node, loop.condition, mut current)!.term
 	} else {
 		index = g.fresh_scalar(if loop.key in ['', '_'] { 'loop index' } else { loop.key }, .integer).term
@@ -368,9 +396,10 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, ch
 		guard = g.define('(bvslt ${index} ${high})', .boolean).term
 	}
 	mut outcome := LoopOutcome{
-		paces:  paces
-		guards: guards
-		exit:   State{
+		paces:    paces
+		guards:   guards
+		distance: distance
+		exit:     State{
 			bindings: current.bindings.clone()
 			path:     g.path_and(current.path, negate(guard))
 		}
@@ -384,6 +413,9 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, ch
 	} else if loop.form == .conditional {
 		names := head.bindings.keys()
 		g.loop_frames << g.loop_frame(node)
+		outer := g.narrowed
+		g.narrowed = g.narrowing(loop, changes, entry) or { Narrowing{} }
+		defer { g.narrowed = outer }
 		g.statements(loop.body, mut iteration) or {
 			g.loop_frames.delete_last()
 			return err

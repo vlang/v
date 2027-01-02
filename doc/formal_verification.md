@@ -1914,7 +1914,11 @@ guard is false after the last expansion, so the expansion covers every execution
 A loop that can run longer is checked for [one
 arbitrary iteration](#loops-beyond-the-expansion-budget) when its condition compares a local with
 a bound that the loop does not write and every iteration steps the local towards that bound by a
-literal, as in `for i < s.len && s[i] == x { i++ }`. Other expanded loops keep the exit goal.
+literal, as in `for i < s.len && s[i] == x { i++ }`. For another loop with a comparison of locals
+and fields in its condition, such as `lo < hi` or `i + 1 < n`, the goal `every iteration gets
+closer to the end of the loop` has to show that the distance between the two sides shrinks. A
+binary search passes it, and one that assigns `lo = mid` fails. Other expanded loops keep the
+exit goal.
 A C-style loop `for init; condition; post {}` follows the same rules. The `init` statement runs
 once in the loop's scope and `post` runs after the body and after every
 `continue`. A `for {}` without a condition is expanded when its body can leave through `break` or
@@ -1986,13 +1990,18 @@ also bound its increase by the number of iterations. For example, after
 `mut n := 0` and `for x in a { if x > 0 { n++ } }`, it can prove `n <= a.len`.
 A comparison that ends the loop, as `if n > 1000 { return }` in the body, also bounds `n` in the
 next iteration if nothing writes `n` after it and the loop has no `continue`. After a loop such
-as `for i < s.len { i++ }` that starts below the bound, `i <= s.len` holds. A number built as
+as `for i < s.len { i++ }` that starts below the bound, `i <= s.len` holds. Larger steps and
+conditions such as `i + 1 < n` get a similar bound. In a loop that narrows a range, as a binary
+search does with `mid := lo + (hi - lo) / 2`, `lo` and `hi` stay inside the first range, and
+`mid` is known to be between them. The sum in `(lo + hi) / 2` can overflow for an array without
+a known limit for its length, which is a goal too. A number built as
 in ``n = n * 10 + int(c - `0`)`` stays at or above zero. The calls `c.is_digit()`, `is_letter()`
 and the other predicates of `u8` are exact.
 Each such guess is a goal of its own, such as
 `the loop keeps x at or above its first value`. A claim that needs more, such as `pairs <= limit`,
 fails here; use a conditional loop with invariants to prove it. Like invariants, one arbitrary
-iteration proves partial correctness and makes no termination claim. Changing a map, channel or
+iteration proves partial correctness. It makes no termination claim, apart from the goal about
+the distance above. Changing a map, channel or
 thread in such a loop skips the function. A loop inside a `defer` block follows the same rules.
 
 An iteration can also change the variable or the bound of a range, through a pointer or in an
