@@ -714,6 +714,24 @@ fn test_cookie_jar_replaced_cookie_keeps_its_place() {
 	// A cookie that was deleted starts again at the end.
 	j.set_cookies('https://example.com/', cookie_jar_response_cookies(['a=; Max-Age=0', 'a=3']))
 	assert j.cookies_header('https://example.com/') == 'b=1; a=3'
+	// The same holds for a deletion through a past `Expires`.
+	past := 'Expires=Thu, 01 Jan 1998 00:00:00 GMT'
+	j.set_cookies('https://example.com/', cookie_jar_response_cookies(['b=; ${past}', 'b=4']))
+	assert j.cookies_header('https://example.com/') == 'a=3; b=4'
+	// Max-Age wins over Expires, so this is a replacement.
+	j.set_cookies('https://example.com/', cookie_jar_response_cookies([
+		'a=5; Max-Age=3600; ${past}',
+	]))
+	assert j.cookies_header('https://example.com/') == 'a=5; b=4'
+}
+
+fn test_cookie_jar_copy_is_independent() {
+	mut a := new_cookie_jar()
+	a.set_cookies('https://example.com/', cookie_jar_response_cookies(['s=alice', 't=1']))
+	mut b := a
+	b.set_cookies('https://example.com/', cookie_jar_response_cookies(['s=bob']))
+	assert a.cookies_header('https://example.com/') == 's=alice; t=1'
+	assert b.cookies_header('https://example.com/') == 's=bob; t=1'
 }
 
 fn test_cookie_jar_domain_matching() {

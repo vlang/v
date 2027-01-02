@@ -95,6 +95,9 @@ pub fn (mut j CookieJar) set_cookies(raw_url string, cookies []Cookie) {
 	}
 	req_path := jar_path_of(raw_url)
 	now := time.now()
+	// Drop expired cookies first, so that one that is set again does not keep its old place
+	// (RFC 6265 §5.3). `filter` returns a new array, so copies of the jar are not changed below.
+	j.cookies = j.cookies.filter(it.expires.is_zero() || it.expires >= now)
 	for c in cookies {
 		mut cookie := c
 		if cookie.domain == '' {
@@ -136,7 +139,7 @@ pub fn (mut j CookieJar) set_cookies(raw_url string, cookies []Cookie) {
 		if cookie.max_age > 0 {
 			cookie.expires = now.add_seconds(cookie.max_age)
 		}
-		if cookie.max_age < 0 {
+		if cookie.max_age < 0 || (!cookie.expires.is_zero() && cookie.expires < now) {
 			// delete: remove matching cookies
 			j.cookies = j.cookies.filter(!(it.name == cookie.name
 				&& it.domain == cookie.domain && it.path == cookie.path))
@@ -157,8 +160,6 @@ pub fn (mut j CookieJar) set_cookies(raw_url string, cookies []Cookie) {
 			j.cookies << cookie
 		}
 	}
-	// drop expired
-	j.cookies = j.cookies.filter(!(!it.expires.is_zero() && it.expires < now))
 }
 
 // cookies returns the cookies that should be sent with a request to `raw_url`.
@@ -190,12 +191,12 @@ pub fn (j CookieJar) cookies(raw_url string) []Cookie {
 		if !c.expires.is_zero() && c.expires < now {
 			continue
 		}
-		mut pos := out.len
-		for pos > 0 && out[pos - 1].path.len < c.path.len {
-			pos--
-		}
-		out.insert(pos, c)
+		out << c
 	}
+	// The sort is stable, so cookies with equally long paths stay in creation order.
+	out.sort_with_compare(fn (a &Cookie, b &Cookie) int {
+		return b.path.len - a.path.len
+	})
 	return out
 }
 
