@@ -9,6 +9,22 @@ fn path_key(path string) string {
 	return if os.user_os() == 'windows' { normalized.to_lower() } else { normalized }
 }
 
+// resolved_path_key is path_key of the file that `path` names after following symbolic links,
+// as in the paths that the compiler prints. A missing file, such as a deleted source, is named
+// through its nearest existing parent directory.
+fn resolved_path_key(path string) string {
+	full := if os.is_abs_path(path) { path } else { os.getwd() + os.path_separator + path }
+	mut existing := full
+	for !os.exists(existing) {
+		parent := os.dir(existing)
+		if parent == existing || parent == '.' {
+			return path_key(path)
+		}
+		existing = parent
+	}
+	return path_key(os.real_path(existing) + os.path_separator + full[existing.len..])
+}
+
 // unique_paths keeps the first spelling of each path, comparing path keys.
 fn unique_paths(paths []string) []string {
 	mut seen := map[string]bool{}
@@ -42,7 +58,12 @@ pub fn changed_files(base string) ![]string {
 	// in a subdirectory. A rename must include the path that disappeared.
 	commands << ['git', '-C', root, 'diff', '--name-only', '--no-renames', '-z', '--end-of-options',
 		'${ref}...HEAD', '--']
-	commands << ['git', '-C', root, 'diff', '--name-only', '--no-renames', '-z', 'HEAD', '--']
+	// Only this command reads the working tree contents, so only it can warn about
+	// an LF->CRLF conversion, e.g. with core.autocrlf=true on Windows. V's os.exec
+	// merges stderr into stdout, so the warning would corrupt the first path.
+	// `-c core.safecrlf=false` disables the warning, not the conversion.
+	commands << ['git', '-c', 'core.safecrlf=false', '-C', root, 'diff', '--name-only', '--no-renames',
+		'-z', 'HEAD', '--']
 	commands << ['git', '-C', root, 'ls-files', '-z', '--others', '--exclude-standard']
 	mut changed := []string{}
 	for command in commands {
@@ -80,17 +101,54 @@ pub fn dependency_files(vexe string, vargs []string, test_file string) ![]string
 	return files
 }
 
-// filter_changed_files keeps the test files whose dependency cone, or the test
-// file itself, intersects `changed`. A cone that cannot be computed keeps the
-// test: selection must fail open, never silently skip coverage.
-pub fn filter_changed_files(files []string, changed []string, vexe string, vargs []string) []string {
-	return filter_changed_files_with(files, changed, fn [vexe, vargs] (file string) ![]string {
-		return dependency_files(vexe, vargs, file)
+// ConeCache computes each test file's dependency cone at most once, so that
+// affected-test selection and verdict caching share one `-print-v-files` call.
+// A failed cone is remembered as a failure: selection keeps the test (fail open),
+// while the verdict cache neither reuses nor stores a pass for it (fail closed).
+@[heap]
+pub struct ConeCache {
+	cone_fn fn (string) ![]string @[required]
+mut:
+	cones  map[string][]string
+	failed map[string]IError
+}
+
+// new_cone_cache returns a cone cache backed by `vexe` and `vargs`.
+pub fn new_cone_cache(vexe string, vargs []string) &ConeCache {
+	return &ConeCache{
+		cone_fn: fn [vexe, vargs] (file string) ![]string {
+			return dependency_files(vexe, vargs, file)
+		}
+	}
+}
+
+// cone_for returns the dependency cone of `file`, or the error of its first computation.
+pub fn (mut c ConeCache) cone_for(file string) ![]string {
+	key := path_key(file)
+	if failure := c.failed[key] {
+		return failure
+	}
+	if cone := c.cones[key] {
+		return cone
+	}
+	cone := c.cone_fn(file) or {
+		c.failed[key] = err
+		return err
+	}
+	c.cones[key] = cone
+	return cone
+}
+
+// filter_changed is filter_changed_files_with on the cones of this cache.
+pub fn (mut c ConeCache) filter_changed(files []string, changed []string) []string {
+	return filter_changed_files_with(files, changed, fn [mut c] (file string) ![]string {
+		return c.cone_for(file)
 	})
 }
 
-// filter_changed_files_with is filter_changed_files with an injectable cone
-// function, so selection logic is testable without invoking the compiler.
+// filter_changed_files_with keeps the test files whose dependency cone, or the test
+// file itself, intersects `changed`. A cone that cannot be computed keeps the
+// test: selection must fail open, never silently skip coverage.
 pub fn filter_changed_files_with(files []string, changed []string, cone fn (string) ![]string) []string {
 	if changed.len == 0 {
 		return files
@@ -98,18 +156,21 @@ pub fn filter_changed_files_with(files []string, changed []string, cone fn (stri
 	mut changed_keys := map[string]bool{}
 	mut removed_dirs := map[string]bool{}
 	for path in changed {
-		key := path_key(path)
-		changed_keys[key] = true
+		changed_keys[resolved_path_key(path)] = true
 		// Deleted sources no longer appear in the current dependency list.
 		// Keep tests in, or importing, the affected module directory.
 		if !os.exists(path) {
-			removed_dirs[os.dir(key)] = true
+			removed_dirs[resolved_path_key(os.dir(path.trim_right('/' + os.path_separator)))] = true
 		}
+	}
+	// A source that is itself a link belongs to the directory of the link.
+	is_affected := fn [changed_keys, removed_dirs] (path string) bool {
+		return changed_keys[resolved_path_key(path)]
+			|| (removed_dirs.len > 0 && removed_dirs[resolved_path_key(os.dir(path))])
 	}
 	mut selected := []string{}
 	for file in files {
-		key := path_key(file)
-		if changed_keys[key] || removed_dirs[os.dir(key)] {
+		if is_affected(file) {
 			selected << file
 			continue
 		}
@@ -117,15 +178,7 @@ pub fn filter_changed_files_with(files []string, changed []string, cone fn (stri
 			selected << file
 			continue
 		}
-		mut affected := false
-		for dep in deps {
-			dep_key := path_key(dep)
-			if changed_keys[dep_key] || removed_dirs[os.dir(dep_key)] {
-				affected = true
-				break
-			}
-		}
-		if affected {
+		if deps.any(is_affected(it)) {
 			selected << file
 		}
 	}

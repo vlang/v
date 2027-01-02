@@ -100,10 +100,13 @@ pub fn (rp &ReverseProxy) proxy(mut req Request) !Response {
 	target := rp.config.target
 	target_query := target.raw_query
 
-	// Parse incoming request target/URL
-	mut req_url := urllib.parse(req.url) or {
-		return error('reverse_proxy: malformed request url "${req.url}"')
-	}
+	// Parse incoming request target/URL. An origin-form target has no authority,
+	// so the leading `//` of `//a/b` belongs to its path.
+	mut req_url := if req.url.starts_with('/') {
+		urllib.parse_request_uri(req.url.all_before('#'))
+	} else {
+		urllib.parse(req.url)
+	} or { return error('reverse_proxy: malformed request url "${req.url}"') }
 	incoming_host := if req.host != '' { req.host } else { req.header.get(.host) or { '' } }
 	incoming_proto := if req_url.scheme == 'https' { 'https' } else { 'http' }
 	incoming_version := req.version

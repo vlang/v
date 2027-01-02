@@ -160,3 +160,23 @@ fn test_path_bounds_flatten() {
 	assert lines.len == 1
 	assert lines[0].len >= 3
 }
+
+fn test_path_bounds_excludes_unused_points() {
+	line := parse_path('M10 10L20 20')!.bounds()
+	assert line == rect(10, 10, 10, 10)
+
+	quad := parse_path('M10 10 Q20 30 40 20')!.bounds()
+	assert quad == rect(10, 10, 30, 20)
+
+	cubic := parse_path('M10 20 C15 5 35 40 50 25')!.bounds()
+	assert cubic == rect(10, 5, 40, 35)
+
+	arc := parse_path('M10 20 A5 5 0 0 1 30 40')!.bounds()
+	assert arc == rect(10, 20, 20, 20)
+
+	closed := parse_path('M10 10 L30 10 L30 40 Z')!.bounds()
+	assert closed == rect(10, 10, 20, 30)
+
+	move_only := parse_path('M10 10')!.bounds()
+	assert move_only == rect(10, 10, 0, 0)
+}
