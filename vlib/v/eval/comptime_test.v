@@ -420,3 +420,72 @@ fn test_comptime_rejects_target_layout_in_portable_c_output() {
 	}
 	assert false, 'missing answer constant'
 }
+
+fn test_comptime_index_or_and_if_guard_handle_bounds_and_element_types() {
+	for source, expected in {
+		'fn at(list []int, i int) int { return list[i] or { 7 } }\nconst answer = at([1, 2], 1)':                                                Value(i64(2))
+		'fn at(list []int, i int) int { return list[i] or { 7 } }\nconst answer = at([1, 2], 5)':                                                Value(i64(7))
+		'fn at(list []int, i int) int { return list[i] or { 7 } }\nconst answer = at([1, 2], -1)':                                               Value(i64(7))
+		'fn at(list []int, i i64) int { return list[i] or { 7 } }\nconst answer = at([1, 2], i64(1) << 32)':                                     Value(i64(7))
+		'fn at(list []int, i int) int { return list[i] or { 7 } }\nconst answer = at([]int{}, 0)':                                               Value(i64(7))
+		'fn at(list []bool, i int) bool { return list[i] or { true } }\nconst answer = at([false, true], 0)':                                    Value(false)
+		'fn at(list []bool, i int) bool { return list[i] or { true } }\nconst answer = at([false, true], 5)':                                    Value(true)
+		'fn at(list []?int, i int) int { return list[i] or { 7 } }\nconst answer = at([?int(3), none], 0)':                                      Value(i64(3))
+		'fn at(list []?int, i int) int { return list[i] or { 7 } }\nconst answer = at([?int(3), none], 1)':                                      Value(i64(7))
+		'fn at(list []?int, i int) int { return list[i] or { 7 } }\nconst answer = at([?int(3), none], 5)':                                      Value(i64(7))
+		'fn at(s string, i int) u8 { return s[i] or { `x` } }\nconst answer = at("abc", 1)':                                                     Value(i64(`b`))
+		'fn at(s string, i int) u8 { return s[i] or { `x` } }\nconst answer = at("abc", 5)':                                                     Value(i64(`x`))
+		'fn at(s string, i int) u8 { return s[i] or { `x` } }\nconst answer = at("abc", -1)':                                                    Value(i64(`x`))
+		'fn at(s string, i int) u8 { return s[i] or { `x` } }\nconst answer = at("", 0)':                                                        Value(i64(`x`))
+		'fn at(a [2]int, i int) int { return a[i] or { 9 } }\nconst answer = at([10, 20]!, 1)':                                                  Value(i64(20))
+		'fn at(a [2]int, i int) int { return a[i] or { 9 } }\nconst answer = at([10, 20]!, 5)':                                                  Value(i64(9))
+		'fn at(a [2]int, i int) int { return a[i] or { 9 } }\nconst answer = at([10, 20]!, -1)':                                                 Value(i64(9))
+		'fn at(list []int, i int) int { x := list[i] or { return 99 }; return x + 1 }\nconst answer = at([10, 20], 0)':                          Value(i64(11))
+		'fn at(list []int, i int) int { x := list[i] or { return 99 }; return x + 1 }\nconst answer = at([10, 20], 5)':                          Value(i64(99))
+		'fn at(list []int, i int) int { err := 42; return list[i] or { err } }\nconst answer = at([1, 2], 5)':                                   Value(i64(42))
+		'fn at(list []int, i int) int { if x := list[i] { return x } else { return 7 } }\nconst answer = at([1, 2], 1)':                         Value(i64(2))
+		'fn at(list []int, i int) int { if x := list[i] { return x } else { return 7 } }\nconst answer = at([1, 2], 5)':                         Value(i64(7))
+		'fn at(list []int, i int) int { if x := list[i] { return x } else { return 7 } }\nconst answer = at([1, 2], -1)':                        Value(i64(7))
+		'fn at(list []int, i int) int { return if x := list[i] { x * 10 } else { 77 } }\nconst answer = at([1, 2], 5)':                          Value(i64(77))
+		'fn at(list []bool, i int) int { if x := list[i] { return if x { 1 } else { 2 } } return 3 }\nconst answer = at([false, true], 0)':      Value(i64(2))
+		'fn at(list []bool, i int) int { if x := list[i] { return if x { 1 } else { 2 } } return 3 }\nconst answer = at([false, true], 5)':      Value(i64(3))
+		'fn at(s string, i int) int { if c := s[i] { return int(c) } else { return -1 } }\nconst answer = at("abc", 1)':                         Value(i64(`b`))
+		'fn at(s string, i int) int { if c := s[i] { return int(c) } else { return -1 } }\nconst answer = at("abc", 5)':                         Value(i64(-1))
+		'fn at(s string, i int) int { if c := s[i] { return int(c) } else { return -1 } }\nconst answer = at("abc", -1)':                        Value(i64(-1))
+		'fn at(a [2]int, i int) int { if x := a[i] { return x } else { return 9 } }\nconst answer = at([10, 20]!, 0)':                           Value(i64(10))
+		'fn at(a [2]int, i int) int { if x := a[i] { return x } else { return 9 } }\nconst answer = at([10, 20]!, 5)':                           Value(i64(9))
+		'fn at(m map[string]?int, k string) int { return m[k] or { 7 } }\nconst answer = at({"a": ?int(3), "b": none}, "a")':                    Value(i64(3))
+		'fn at(m map[string]?int, k string) int { return m[k] or { 7 } }\nconst answer = at({"a": ?int(3), "b": none}, "b")':                    Value(i64(7))
+		'fn at(m map[string]?int, k string) int { return m[k] or { 7 } }\nconst answer = at({"a": ?int(3), "b": none}, "c")':                    Value(i64(7))
+		'fn at(m map[string]?int, k string) int { if x := m[k] { return x } return 7 }\nconst answer = at({"a": ?int(3), "b": none}, "a")':      Value(i64(3))
+		'fn at(m map[string]?int, k string) int { if x := m[k] { return x } return 7 }\nconst answer = at({"a": ?int(3), "b": none}, "b")':      Value(i64(7))
+		'fn at(m map[string]?int, k string) int { if x := m[k] { return x } return 7 }\nconst answer = at({"a": ?int(3), "b": none}, "c")':      Value(i64(7))
+		'fn at(list []int, i int) int { return list#[i] or { 7 } }\nconst answer = at([10, 20], -1)':                                            Value(i64(20))
+		'fn at(list []int, i int) int { return list#[i] or { 7 } }\nconst answer = at([10, 20], -5)':                                            Value(i64(7))
+		'fn at(s string, lo int, hi int) string { return s[lo..hi] or { "fallback" } }\nconst answer = at("abc", 1, 3)':                         Value('bc')
+		'fn at(s string, lo int, hi int) string { return s[lo..hi] or { "fallback" } }\nconst answer = at("abc", 1, 5)':                         Value('fallback')
+		'fn at(s string, lo int, hi int) string { return s[lo..hi] or { "fallback" } }\nconst answer = at("abc", 2, 1)':                         Value('fallback')
+		'fn prop(list []int, i int) !int { x := list[i]!; return x + 1 }\nfn run(list []int, i int) int { return prop(list, i) or { -1 } }\nconst answer = run([10, 20], 5)': Value(i64(-1))
+		'fn prop(m map[string]int, k string) !int { x := m[k]!; return x + 1 }\nfn run(m map[string]int, k string) string { prop(m, k) or { return err.msg() }; return "ok" }\nconst answer = run({"a": 1}, "z")': Value('map key does not exist')
+	} {
+		assert comptime_value(source, 0)! == expected, source
+	}
+}
+
+fn test_comptime_unguarded_out_of_bounds_index_still_errors() {
+	for source, expected in {
+		'fn at(list []int, i int) int { return list[i] }\nconst answer = at([1, 2], 5)':                         'array index out of bounds'
+		'fn at(list []int, i int) int { return list[i] }\nconst answer = at([1, 2], -1)':                        'array index out of bounds'
+		'fn at(list []int, i i64) int { return list[i] }\nconst answer = at([1, 2], i64(1) << 32)':              'array index out of bounds'
+		'fn at(a [2]int, i int) int { return a[i] }\nconst answer = at([1, 2]!, 5)':                             'array index out of bounds'
+		'fn at(s string, i int) u8 { return s[i] }\nconst answer = at("abc", 5)':                                'string index out of bounds'
+		'fn at(s string, i int) u8 { return s[i] }\nconst answer = at("abc", -1)':                               'string index out of bounds'
+		'fn at(m [][]int, i int, j int) int { return m[i][j] or { 7 } }\nconst answer = at([[1, 2]], 5, 0)':     'array index out of bounds'
+	} {
+		comptime_value(source, 0) or {
+			assert err.msg().contains(expected), '${source}: ${err.msg()}'
+			continue
+		}
+		assert false, 'out-of-bounds index unexpectedly succeeded: ${source}'
+	}
+}
