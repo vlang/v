@@ -6305,7 +6305,7 @@ fn js_validate_initializers(a &flat.FlatAst, decl &flat.Node) ! {
 			}
 		}
 		kind := if decl.kind == .const_decl { 'constant' } else { 'global' }
-		return error('${backend_node_location(a, *field)}error: the JavaScript/TypeScript backend does not support this ${kind} initializer for `${field.value}`')
+		return error('${backend_node_location(a, *field)}error: the JavaScript/TypeScript backend does not support this ${kind} initializer for `${flat.display_type_constants(field.value)}`')
 	}
 }
 

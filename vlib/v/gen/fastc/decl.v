@@ -288,6 +288,7 @@ fn collect_constant_names(source string, path string, module_name string, prefs 
 						// `const C.name type` declares an external C constant; the C
 						// headers already provide the symbol, so FastC does not track it.
 						if scan.lit != 'C' {
+							fastc_reject_type_constant(scan, path)!
 							fastc_register_constant(module_name, scan.lit, is_public, path, mut constants, mut public_constants, mut constant_paths)!
 						}
 						at_declaration_start = false
@@ -308,6 +309,7 @@ fn collect_constant_names(source string, path string, module_name string, prefs 
 			// `const C.name type` declares an external C constant; the C headers
 			// already provide the symbol, so FastC does not track it.
 			if scan.lit != 'C' {
+				fastc_reject_type_constant(scan, path)!
 				fastc_register_constant(module_name, scan.lit, is_public, path, mut constants, mut public_constants, mut constant_paths)!
 			}
 			tok = scan.scan()
@@ -461,6 +463,15 @@ fn fastc_declaration_source(source_file FastcSourceFile, source string, origins 
 			origin.source_offset + end - origin.filtered_offset, origin.filtered_offset)
 	}
 	return FastcDeclarationSource{ source: source, origins: mapped }
+}
+
+// fastc_reject_type_constant reports `const User.max_age = 150`; `scan` is at `User`.
+fn fastc_reject_type_constant(scan scanner.Scanner, path string) ! {
+	mut lookahead := scan
+	if lookahead.scan() == .dot {
+		lookahead.scan()
+		return error('fastc parser does not support type constant `${scan.lit}.${lookahead.lit}` in ${path}')
+	}
 }
 
 fn fastc_register_constant(module_name string, name string, is_public bool, path string, mut constants map[string]string, mut public_constants map[string]bool, mut constant_paths map[string]string) ! {

@@ -278,6 +278,7 @@ fn snapshot_module(target string) !ApiSnapshot {
 	mut parser_ := parser.Parser.new(prefs)
 	parser_.no_source_digests = true
 	a := parser_.parse_files(files)
+	parser_.lower_imported_features()
 	if parser_.diagnostics.len > 0 {
 		return error('parse failed: ${parser_.diagnostics.str()}')
 	}
@@ -579,7 +580,7 @@ fn consts_from_node(a &flat.FlatAst, tc &types.TypeChecker, idx int, mod_name st
 			typ_name = 'unknown'
 		}
 		out << ApiConst{
-			name:  cn.value
+			name:  flat.display_type_constants(cn.value)
 			typ:   typ_name
 			attrs: attrs.clone()
 		}

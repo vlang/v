@@ -1,0 +1,6 @@
+struct User {}
+
+const User.age
+
+fn main() {
+}
