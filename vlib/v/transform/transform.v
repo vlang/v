@@ -23873,7 +23873,9 @@ fn (mut t Transformer) comptime_type_matches_id(actual u32, expected u32) ?bool 
 		t.normalize_type_alias(clean_actual_id)
 	}
 	normalized_shape := source_type_shape(normalized_id)
+	// The condition can name the module by its import (`zone.Opt` for `lib.zone.Opt`).
 	if is_alias_actual && (clean_actual_id == expected_id
+		|| clean_actual_id == t.resolve_imported_type_name(expected_id) or { 0 }
 		|| t.qualify_type(clean_actual_id) == t.qualify_type(expected_id)
 		|| t.comptime_field_type_id_key(clean_actual_id, t.cur_module) == t.comptime_field_type_id_key(expected_id, t.cur_module)) {
 		return true

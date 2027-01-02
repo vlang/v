@@ -94,8 +94,6 @@ fn test_a_wiped_cipher_does_not_encrypt() ! {
 
 // Code outside the module uses its types in its own declarations. testdata/old_path_uses.vv has
 // the uses that stop working when the types become aliases of those in the new modules.
-// `Options` is such an alias, and its type check there passes only because no folder named chacha20
-// is beside the file: with one, the compiler does not match an alias of another module's type.
 fn test_code_that_uses_the_old_paths() {
 	$if autofree {
 		// With `-autofree` a type that holds an array, like Poly1305, cannot be embedded by copying it.
