@@ -221,3 +221,33 @@ fn test_parenthesized_map_index() {
 	assert (by_key[ParenIndexKey.dec])(5) == 4
 	assert (by_key[.dec])(5) == 4
 }
+
+fn test_parenthesized_translated_constant_index() {
+	assert (paren_callee_tables.ops[paren_callee_tables.LAST_OP])(5) == 4
+	assert (paren_index_table[paren_callee_tables.LAST_OP])(5) == 4
+	assert (paren_index_table[paren_callee_tables.LastOp])(5) == 4
+	assert paren_callee_tables.call_last_ops(5) == [4, 4]
+}
+
+// usize names a deprecated type but is not reserved.
+const usize = 1
+
+fn test_parenthesized_index_with_values_that_resemble_types() {
+	x := 1
+	by_type := {
+		typeof(x).typ: paren_index_dec
+	}
+	by_fixed := {
+		[0, 0]!: paren_index_dec
+	}
+	assert (by_type[typeof(x).typ])(5) == 4
+	assert (paren_index_by_type[typeof(x).typ])(5) == 4
+	assert (by_fixed[[2]int{}])(5) == 4
+	assert (by_fixed[[2]int{init: 0}])(5) == 4
+	assert (paren_callee_tables.by_fixed_array[[2]int{init: index + 1}])(5) == 4
+	assert (paren_index_table[usize])(5) == 4
+}
+
+const paren_index_by_type = {
+	typeof[int]().typ: paren_index_dec
+}

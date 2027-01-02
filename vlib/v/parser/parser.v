@@ -15343,7 +15343,7 @@ fn (mut p Parser) paren_generic_callee_base(callee flat.NodeId) flat.NodeId {
 		base = p.a.child(node, 0)
 	}
 	base_node := p.a.nodes[int(base)]
-	if base == callee || !p.index_has_only_type_args(base_node) {
+	if base == callee || !p.index_is_generic_instantiation(base_node) {
 		return callee
 	}
 	// index_expr canonicalizes type arguments only when a call follows the `]`.
@@ -15365,57 +15365,86 @@ fn (mut p Parser) paren_generic_callee_base(callee flat.NodeId) flat.NodeId {
 	return base
 }
 
-// index_has_only_type_args reports whether `index` is `base[A, B]` with arguments that are all
-// spelled as types, which only an instantiation can have.
-fn (mut p Parser) index_has_only_type_args(index flat.Node) bool {
+// index_is_generic_instantiation reports whether `index` is `base[A, B]` with type arguments.
+// It is false whenever `index` may be a value: a local value, constant or global is no generic
+// function, and every argument must be spelled as a type.
+fn (mut p Parser) index_is_generic_instantiation(index flat.Node) bool {
 	if index.kind != .index || index.op == .gated_index || index.children_count < 2
 		|| index.value == 'range' {
 		return false
 	}
+	target := p.a.child_node(&index, 0)
+	if target.kind == .ident && p.is_local_binding(target.value) {
+		return false
+	}
 	for i in 1 .. int(index.children_count) {
-		if !p.index_arg_is_type(p.a.child(&index, i)) {
+		if !p.index_arg_is_spelled_as_type(p.a.child(&index, i)) {
+			return false
+		}
+	}
+	// Reading the declarations of the module is left to the rare calls that get here.
+	if target.kind == .ident {
+		return !p.module_declares_value(target.value)
+	}
+	for i in 1 .. int(index.children_count) {
+		mut arg := p.a.child_node(&index, i)
+		for arg.kind in [.index, .prefix] {
+			arg = p.a.child_node(arg, 0)
+		}
+		if arg.kind == .ident && arg.typ == 0 && p.module_declares_value(arg.value) {
+			return false
+		}
+		// The fixed array value `[2]int{}` can be a map key. vfmt also writes the type
+		// arguments of `(f[[]int])()` with braces, but a dynamic array is never a key.
+		if arg.kind == .array_init && arg.typ == arg.source_value_id()
+			&& (arg.pos.end < 1 || arg.pos.end > p.s.src.len || p.s.src[arg.pos.end - 1] == `}`) {
 			return false
 		}
 	}
 	return true
 }
 
-// index_arg_is_type reports whether the index argument `id` can only be a type. Constants,
-// variables, fields and enum values start with a lowercase letter, types with a capital one,
-// except for the builtin types and the types of generated modules.
-fn (mut p Parser) index_arg_is_type(id flat.NodeId) bool {
+// module_declares_value reports whether the current module has a constant or global `name`.
+fn (mut p Parser) module_declares_value(name string) bool {
+	p.scan_translated_sizeof_declarations()
+	key := p.translated_sizeof_declaration_key(name)
+	return p.translated_sizeof_const_names[key] || p.translated_sizeof_global_names[key]
+}
+
+// index_arg_is_spelled_as_type reports whether the index argument `id` reads as a type. An
+// identifier can still name a constant, see module_declares_value: translated modules have
+// capitalized ones, and some builtin type names are not reserved.
+fn (mut p Parser) index_arg_is_spelled_as_type(id flat.NodeId) bool {
 	if int(id) < 0 {
 		return false
 	}
 	node := p.a.nodes[int(id)]
 	match node.kind {
 		.ident {
-			// index_part_expr gives `&T`, `?T` and `fn (T) U` their type. The excluded
-			// builtin names are not reserved, so a constant can have them.
+			// index_part_expr gives `&T`, `?T` and `fn (T) U` their type.
 			name_id := node.source_value_id()
 			return node.typ != 0 || flat.source_type_syntax(name_id).first_capital()
 				|| p.type_expr_is_lifetime_arg(id)
-				|| (is_builtin_type_id(name_id) && node.value !in ['any', 'array', 'mapnode']
-					&& !p.is_local_binding(node.value))
+				|| (is_builtin_type_id(name_id) && !p.is_local_binding(node.value))
 				|| p.is_generated_type_id(name_id)
 		}
 		.selector {
-			if node.children_count != 1 || node.value.len == 0 {
+			// The constants of an imported module are not known here. A name in capitals, as in
+			// `mod.LIMIT`, is likely one of a translated module.
+			if node.children_count != 1 || node.value.len == 0 || !node.value[0].is_capital()
+				|| is_all_upper_ident(node.value) {
 				return false
 			}
 			base := p.a.child_node(&node, 0)
-			if node.value[0].is_capital() {
-				// `C.NAME` is usually a macro.
-				return base.kind == .ident && base.value != 'C'
-			}
-			return p.is_comptime_type_accessor(id)
+			return base.kind == .ident && p.imported_module_names[base.value]
+				&& !p.is_local_binding(base.value)
 		}
 		.index {
-			return node.children_count > 1 && p.index_arg_is_type(p.a.child(&node, 0))
+			return node.children_count > 1 && p.index_arg_is_spelled_as_type(p.a.child(&node, 0))
 		}
 		.prefix {
 			return node.op == .amp && node.children_count == 1
-				&& p.index_arg_is_type(p.a.child(&node, 0))
+				&& p.index_arg_is_spelled_as_type(p.a.child(&node, 0))
 		}
 		.array_init {
 			return true

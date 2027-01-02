@@ -27,3 +27,13 @@ pub fn pair[A, B](a A, b B) string {
 pub fn call_global_op(x int) int {
 	return (ops[paren_callee_global_index])(x)
 }
+
+pub const by_fixed_array = {
+	[0, 0]!: ops[0]
+	[1, 2]!: ops[1]
+}
+
+// call_last_ops calls an entry through constants of a translated file of this module.
+pub fn call_last_ops(x int) []int {
+	return [(ops[LAST_OP])(x), (ops[LastOp])(x)]
+}
