@@ -9829,10 +9829,11 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 }
 
 fn (g &FlatGen) decl_shared_alias_pointer_type(node flat.Node, lhs flat.Node, rhs flat.Node) ?types.Type {
-	for typ_text in [lhs.typ, node.typ] {
-		if shared_alias_ptr := g.shared_alias_pointer_type_from_text(typ_text) {
-			return shared_alias_ptr
-		}
+	if shared_alias_ptr := g.shared_alias_pointer_type_from_text(lhs.typ) {
+		return shared_alias_ptr
+	}
+	if shared_alias_ptr := g.shared_alias_pointer_type_from_text(node.typ) {
+		return shared_alias_ptr
 	}
 	if rhs.kind in [.cast_expr, .as_expr] && rhs.source_value_id() != 0 {
 		if shared_alias_ptr := g.shared_alias_pointer_type_from_text(rhs.source_value_id()) {
