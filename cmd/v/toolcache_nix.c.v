@@ -96,9 +96,10 @@ fn (entry ToolCacheEntryDir) read_metadata(name string) ?string {
 	}
 }
 
-// ensure_tool_cache_lock_file creates the persistent inode used to serialize every cache key
-// for one tool. It is intentionally never unlinked: releasing a lock while removing its
-// pathname can split waiters across two independently locked inodes.
+// ensure_tool_cache_lock_file creates the inode of a lock: the persistent one of a tool, or the
+// one of a cache entry. It is intentionally never unlinked on release: removing the pathname can
+// split waiters across two independently locked inodes. The lock of an entry goes with its entry,
+// which nobody waits for then (see `tool_cache_lock`).
 fn ensure_tool_cache_lock_file(path string) ! {
 	fd := C.open(&char(path.str), C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, 0o600)
 	if fd >= 0 {

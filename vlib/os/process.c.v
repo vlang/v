@@ -301,7 +301,7 @@ fn (mut p Process) _slurp_from(pkind ChildProcessPipeKind) string {
 	$if windows {
 		return p.win_slurp(int(pkind))
 	} $else {
-		return fd_slurp(p.stdio_fd[pkind]).join('')
+		return fd_slurp_string(p.stdio_fd[pkind])
 	}
 }
 

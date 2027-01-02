@@ -8,7 +8,7 @@ fn (mut g FlatGen) gen_builder_interpolation_call(node &flat.Node, target string
 	$if ownership ? {
 		return false
 	}
-	if g.tc.autofree_enabled() || node.children_count != 3
+	if g.tc.autofree_mode || node.children_count != 3
 		|| target !in ['strings.Builder.write_string', 'strings__Builder__write_string']
 		|| (resolved != '' && resolved != 'strings.Builder.write_string') {
 		return false

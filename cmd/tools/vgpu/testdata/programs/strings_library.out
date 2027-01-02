@@ -1,0 +1,558 @@
+[]
+-1
+-1
+false
+-1
+false
+true
+false
+-1
+-5
+-5
+0
+0
+0: 
+0: 
+0: 
+0: 
+.
+
+//
+
+false
+false
+false
+false
+
+false
+true
+true
+true
+false
+0
+0
+
+...<><>
+-1
+
+false
+false
+false
+[a]
+-1
+-1
+false
+-1
+false
+false
+false
+-1
+-5
+-5
+0
+0
+1: a
+1: a
+1: a
+1: a
+a.aa
+1
+/a/aaaaaa
+a
+true
+false
+false
+false
+AaA
+false
+false
+true
+true
+true
+0
+97
+61
+a...<><>aa
+-1
+aaa
+false
+false
+true
+[hello brave new world]
+1
+13
+true
+1
+true
+false
+true
+10
+1
+1
+3
+0
+4: hello|brave|new|world
+4: hello|brave|new|world
+21: h|e|l|l|o| |b|r|a|v|e| |n|e|w| |w|o|r|l|d
+4: hello|brave|new|world
+hEEllo brave new world.hello brave new worldhello brave new world
+h22llo br1v22 n22 orld
+/hello brave new world/hello brave new worldhello brave new worldhello brave new worldhello brave new worldhello brave new worldhello brave new world
+hello 
+true
+false
+false
+false
+Hello brave new worldhello brave new worldHello Brave New World
+false
+false
+true
+true
+false
+0
+295690788
+68656c6c6f206272617665206e657720776f726c64
+hello brave new world...<><>hello brave new worldhello brave new world
+1
+llo brave new worldhw worldllo brav
+true
+true
+false
+[ b	c
+ d ]
+-1
+-1
+true
+0
+false
+false
+false
+-1
+1
+-5
+0
+0
+3: b|c|d
+3: |b	c
+|d
+8:  |b|	|c|
+| |d| 
+3: b|c|d
+ b	c
+ d . b	c
+ d  b	c
+ d 
+ b	c
+ d 
+/ b	c
+ d / b	c
+ d  b	c
+ d  b	c
+ d  b	c
+ d  b	c
+ d  b	c
+ d 
+ b	c
+ 
+true
+false
+false
+false
+ b	c
+ d  b	c
+ d  B	c
+ D 
+false
+false
+false
+true
+false
+1
+1360793422
+206209630a206420
+ b	c
+ d ...<><> b	c
+ d  b	c
+ d 
+-1
+ b	c
+ d  b	c
+ d  b	c
+ d 
+false
+true
+false
+[naïve 猫]
+5
+5
+true
+5
+false
+false
+false
+5
+1
+5
+1
+0
+2: naïve|猫
+3: na|ve|猫
+7: n|a|ï|v|e| |猫
+2: naïve|猫
+naïvEE 猫.naïve 猫naïve 猫
+n1ïv22 猫
+/naïve 猫/naïve 猫naïve 猫naïve 猫naïve 猫naïve 猫naïve 猫
+naïve 
+true
+false
+false
+false
+Naïve 猫naïve 猫Naïve 猫
+false
+false
+false
+false
+false
+0
+1046575572
+6e61c3af766520e78cab
+naïve 猫...<><>naïve 猫naïve 猫
+1
+ 猫naïv 猫
+true
+true
+false
+[-12]
+-1
+-1
+false
+-1
+true
+true
+false
+-1
+1
+-5
+0
+0
+1: -12
+1: -12
+3: -|1|2
+1: -12
+-12.-12-12
+-12
+/-12/-12-12-12-12-12-12
+-12
+false
+false
+false
+false
+-12-12-12
+true
+false
+true
+true
+false
+0
+44814
+2d3132
+-12...<><>-12-12
+-1
+-12-12-12
+false
+false
+false
+[+]
+-1
+-1
+false
+-1
+false
+false
+false
+-1
+-5
+-5
+0
+0
+1: +
+1: +
+1: +
+1: +
++.++
++
+/+/++++++
++
+false
+false
+false
+false
++++
+false
+false
+true
+true
+false
+0
+43
+2b
++...<><>++
+-1
++++
+false
+true
+true
+[0x1f]
+-1
+-1
+false
+1
+true
+false
+false
+-1
+1
+-5
+0
+0
+1: 0x1f
+1: 0x1f
+4: 0|x|1|f
+1: 0x1f
+0x1f.0x1f0x1f
+0x1f
+/0x1f/0x1f0x1f0x1f0x1f0x1f0x1f
+0x1f
+true
+false
+false
+false
+0x1f0x1f0x1f
+false
+false
+true
+true
+false
+0
+1546909
+30783166
+0x1f...<><>0x1f0x1f
+-1
+0x1f0x1f0x1f
+false
+true
+false
+[a_1]
+-1
+-1
+false
+-1
+true
+false
+false
+-1
+1
+-5
+0
+0
+1: a_1
+1: a_1
+3: a|_|1
+1: a_1
+a_1.a_1a_1
+1_1
+/a_1/a_1a_1a_1a_1a_1a_1
+a_1
+true
+false
+false
+false
+A_1a_1A_1
+false
+false
+true
+true
+true
+0
+96211
+615f31
+a_1...<><>a_1a_1
+-1
+a_1a_1a_1
+false
+false
+false
+[9z]
+-1
+-1
+false
+1
+false
+false
+false
+-1
+1
+-5
+0
+0
+1: 9z
+1: 9z
+2: 9|z
+1: 9z
+9z.9z9z
+9z
+/9z/9z9z9z9z9z9z
+9z
+true
+false
+false
+false
+9z9z9z
+false
+false
+true
+true
+false
+0
+1889
+397a
+9z...<><>9z9z
+-1
+9z9z9z
+false
+true
+false
+[Title Case]
+4
+9
+true
+4
+false
+false
+false
+4
+1
+4
+2
+0
+2: Title|Case
+2: Title|Case
+10: T|i|t|l|e| |C|a|s|e
+2: Title|Case
+TitlEE Case.Title CaseTitle Case
+Titl22 C1s22
+/Title Case/Title CaseTitle CaseTitle CaseTitle CaseTitle CaseTitle Case
+Title 
+false
+false
+false
+true
+Title Casetitle CaseTitle Case
+false
+false
+true
+true
+false
+0
+160452664
+5469746c652043617365
+Title Case...<><>Title CaseTitle Case
+-1
+ CaseTitl Cas
+true
+true
+false
+[UPPER]
+-1
+-1
+false
+-1
+false
+false
+false
+-1
+1
+-5
+0
+0
+1: UPPER
+1: UPPER
+5: U|P|P|E|R
+1: UPPER
+UPPER.UPPERUPPER
+UPPER
+/UPPER/UPPERUPPERUPPERUPPERUPPERUPPER
+UPPER
+false
+true
+false
+true
+UPPERuPPERUPPER
+false
+false
+true
+true
+true
+0
+80961666
+5550504552
+UPPER...<><>UPPERUPPER
+-1
+UPPERUPPERUPPER
+false
+true
+false
+[lower]
+3
+3
+false
+3
+true
+false
+false
+3
+1
+3
+1
+0
+1: lower
+1: lower
+5: l|o|w|e|r
+1: lower
+lowEEr.lowerlower
+lo22r
+/lower/lowerlowerlowerlowerlowerlower
+lower
+true
+false
+false
+false
+LowerlowerLower
+false
+false
+true
+true
+true
+0
+103164673
+6c6f776572
+lower...<><>lowerlower
+1
+rlowr
+true
+true
+false
+bccd
+file ts.dts
+file.ts dts
+xy
+4
+path
+3
+2: dir|name
+a
+b
+leftright
+noneat all
+key3
+no value in key

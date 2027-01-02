@@ -20,9 +20,8 @@ const ast_byte_limit = 400000
 // spec_ast declares `v_ast`.
 fn spec_ast() ToolSpec {
 	return read_only_spec('v_ast',
-		'Return the V AST of one file as JSON, in exactly the format `v ast -p`
-prints. Use `terse` for the tree shape and `skip_defaults` to drop zero-valued
-properties; they keep the answer small enough to read in full.',
+		'Return the V AST of one file as JSON, in the format `v ast -p` prints.
+Use `terse` and `skip_defaults` to keep it small.',
 		input_schema(['path'], {
 			'path':          SchemaProperty{
 				kind:        'string'
@@ -80,9 +79,8 @@ fn tool_ast(ws &Workspace, arguments string) string {
 // spec_symbols declares `v_symbols`.
 fn spec_symbols() ToolSpec {
 	return read_only_spec('v_symbols',
-		'List what a file declares: functions, methods, structs and their fields,
-enums, interfaces, sum types, constants and globals, each with its line, column
-and doc comment. Use it to understand a file without reading all of it.',
+		'List declarations of a file: functions, methods, structs, enums,
+interfaces, sum types, constants and globals, with line, column and doc comment.',
 		input_schema(['path'], {
 			'path':           SchemaProperty{
 				kind:        'string'
@@ -184,8 +182,7 @@ fn declaration_json(ws &Workspace, decl astquery.Declaration) string {
 fn spec_symbol_at() ToolSpec {
 	return read_only_spec('v_symbol_at',
 		'Identify what is written at a source position, for example the cursor.
-Returns the innermost name at that position and, when it is a declaration, the
-kind it declares and the line it starts on.',
+Returns the innermost name and, for a declaration, its kind and start line.',
 		input_schema(['path', 'line', 'column'], {
 			'path':   SchemaProperty{
 				kind:        'string'

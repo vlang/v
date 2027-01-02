@@ -106,6 +106,93 @@ pub fn fd_slurp(fd int) []string {
 	return res
 }
 
+// process_output_read_size is the largest number of bytes that one read asks for when everything
+// that a child process writes is collected. On Unix it is also the size of one block of
+// `fd_slurp_string`.
+const process_output_read_size = 65536
+
+$if !freestanding && !syscalls {
+	// fd_read_into reads up to `maxbytes` bytes from the file descriptor into `buf`, which must
+	// have room for them, with the `read` of the C library. It returns how many bytes it read,
+	// 0 at the end of the data, and a negative number when the read failed. A read that a
+	// signal interrupted is retried, as in `fd_read`.
+	fn fd_read_into(fd int, buf &u8, maxbytes int) int {
+		for {
+			nbytes := int(C.read(fd, buf, maxbytes))
+			$if !windows {
+				if nbytes < 0 && C.errno == C.EINTR {
+					continue
+				}
+			}
+			return nbytes
+		}
+		return -1
+	}
+
+	// process_output_block returns room for `process_output_read_size` bytes, from the allocator
+	// of the C library. The caller gives it back with `C.free`. It is not from the allocator of
+	// V, because a program built with `-prealloc` never gives that memory back.
+	fn process_output_block() &u8 {
+		block := unsafe { &u8(C.malloc(process_output_read_size)) }
+		if block == unsafe { nil } {
+			panic('os: no memory for a block of the output of a process')
+		}
+		return block
+	}
+}
+
+// fd_slurp_string reads all the remaining data from the file descriptor and returns it as one
+// string. It reads straight into blocks of `process_output_read_size` bytes, filling each one
+// before it starts the next, and it stops at the end of the data or at the first read error.
+// The blocks come from the C library (`process_output_block`), are copied once into the string
+// that it returns, and are given back before it returns.
+// For the descriptor -1 it returns an empty string and reads nothing.
+// A build without the C library joins what `fd_slurp` returns, as before.
+fn fd_slurp_string(fd int) string {
+	$if freestanding || syscalls {
+		return fd_slurp(fd).join('')
+	} $else {
+		if fd == -1 {
+			return ''
+		}
+		mut blocks := []&u8{}
+		// No slice of `blocks` is taken, so when it grows it can free the buffer that it outgrew.
+		unsafe { blocks.flags.set(.noslices) }
+		// The first `used` bytes of the last block hold data. It starts as a full block, so
+		// that the first read gets a new one.
+		mut used := process_output_read_size
+		mut total := 0
+		for {
+			if used == process_output_read_size {
+				blocks << process_output_block()
+				used = 0
+			}
+			// The last block has room for `process_output_read_size - used` bytes after its data.
+			count := fd_read_into(fd, unsafe { blocks[blocks.len - 1] + used }, process_output_read_size - used)
+			if count <= 0 {
+				break
+			}
+			used += count
+			total += count
+		}
+		unsafe {
+			// One byte more than the data, for the 0 that ends a string.
+			buf := malloc_noscan(total + 1)
+			mut at := 0
+			for i, block in blocks {
+				// Every block but the last one is full.
+				n := if i == blocks.len - 1 { used } else { process_output_read_size }
+				vmemcpy(buf + at, block, n)
+				at += n
+				C.free(block)
+			}
+			buf[total] = 0
+			blocks.free()
+			return tos(buf, total)
+		}
+	}
+}
+
 // fd_read reads up to maxbytes from the file descriptor. It returns the data and byte count,
 // zero at EOF or for fd -1, and a negative count on a read error. Use last_error() on Unix.
 // On signal interruption (EINTR), the read is retried so callers do not see spurious empty results

@@ -806,6 +806,41 @@ fn test_shared_array_text_requires_runtime_formatting() {
 	}
 }
 
+// Regression: printing a []string with println/str() and joining it must
+// render the same text as the C backend. The transformer calls `[]string.str`
+// and `[]string.join` by receiver name; without wasm stub bodies those calls
+// resolved to empty interface dispatch stubs and printed nothing.
+fn test_tour_string_array_printing_and_join() {
+	source := '
+struct Main {
+	data []string
+}
+
+fn main() {
+	m := Main{["this", "is", "m"]}
+	a := ["this", "is", "a"]
+	println(m.data.join(" "))
+	println(a.join(" "))
+	println(m.data)
+	println(a)
+	println(a.str())
+}
+'
+	module := tour_compile('string_array_print', source) or {
+		assert false, 'the wasm build refused string array printing: ${err.msg()}'
+		return
+	}
+	_ := tour_node_bin() or {
+		eprintln('> node unavailable; the module was validated but not executed')
+		return
+	}
+	out, code := tour_run('string_array_print', module, '_start')
+	assert code == 0, out
+	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
+	assert guest == ['this is m', 'this is a', "['this', 'is', 'm']", "['this', 'is', 'a']",
+		"['this', 'is', 'a']"], out
+}
+
 // os reads stdin through the WASI fd_read import. The host serves a fixed
 // input, and each reader must consume exactly its own part of it: the line
 // reader stops after the first newline, and the raw reader takes the rest.

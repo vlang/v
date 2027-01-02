@@ -212,7 +212,8 @@ fn test_selective_import_function_calls_and_values() {
 	fn_value := selective_import_c_case(generated, 'fn_value')
 	assert fn_value.contains('mymodules__add_xy'), fn_value
 	assert fn_value.contains('f(2, 3)'), fn_value
-	assert !fn_value.contains('i64 f = mymodules__add_xy'), fn_value
+	// The type name of a function pointer ends with `i64` too.
+	assert !fn_value.contains('\ti64 f = mymodules__add_xy'), fn_value
 
 	alias_call := selective_import_c_case(generated, 'alias')
 	assert alias_call.contains('mymodules__add_xy(4, 5)'), alias_call

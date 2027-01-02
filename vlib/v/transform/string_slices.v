@@ -8,7 +8,7 @@ fn (t &Transformer) immediate_string_slice_context(id NodeId) bool {
 	$if ownership ? {
 		return false
 	}
-	if isnil(t.tc) || t.tc.autofree_enabled() || t.tc.is_js_backend || t.in_spawn_expr {
+	if isnil(t.tc) || t.tc.autofree_mode || t.tc.is_js_backend || t.in_spawn_expr {
 		return false
 	}
 	mut parent := int(id)

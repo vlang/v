@@ -586,7 +586,11 @@ fn vls_name_span(node flat.Node, source string) ?(int, int) {
 	if node.kind in [.field_decl, .const_field, .interface_field, .fn_decl] {
 		// A declaration starts with its name, which its node may not span; a
 		// method's node names its receiver's type too.
-		name := if node.kind == .fn_decl { vls_declared_fn_name(node.value) } else { node.value }
+		name := if node.kind == .fn_decl {
+			vls_declared_fn_name(node.value)
+		} else {
+			flat.display_type_constants(node.value)
+		}
 		name_end := start + name.len
 		if name.len == 0 || !vls_holds_at(source, start, name) {
 			return none
@@ -601,7 +605,9 @@ fn vls_name_span(node flat.Node, source string) ?(int, int) {
 	}
 	match node.kind {
 		.ident {
-			return start, end
+			// `User.max_age` is the identifier of the constant that holds it.
+			_, member := flat.decode_type_constant_name(node.value) or { return start, end }
+			return end - member.len, end
 		}
 		.param {
 			// A receiver's position is not its name: only a parameter whose
@@ -612,7 +618,7 @@ fn vls_name_span(node flat.Node, source string) ?(int, int) {
 			return start, end
 		}
 		.selector {
-			member := node.value
+			_, member := flat.decode_type_constant_name(node.value) or { '', node.value }
 			if member.len == 0 || member.len > end - start
 				|| !vls_holds_at(source, end - member.len, member) {
 				return none

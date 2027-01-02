@@ -47,18 +47,18 @@ fn run_native_backend_cli(args []string, root string, vflags string) os.Result {
 fn run_native_backend_cli_tool(args []string, root string, vflags string) os.Result {
 	tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
 	has_tcc := os.is_executable(tcc)
-	// Each VFLAGS value needs its own build. Without TinyCC, keep the existing
-	// production build for the formatter alone.
-	if vflags != '' || (!has_tcc && 'fmt' !in args) {
+	// Without TinyCC, keep the existing production build for the formatter alone.
+	if !has_tcc && 'fmt' !in args {
 		return cmdexec.run_in_merged_with_env(native_backend_cli_compiler, args, root, {
 			'VFLAGS':          vflags
 			'VTOOLS_NO_CACHE': '1'
 		})
 	}
-	// The aliases share a host tool. TinyCC skips the launcher's production build.
+	// The aliases share a host tool, also when they come from VFLAGS. TinyCC skips the
+	// launcher's production build.
 	tool_args := if has_tcc { ['-cc', 'tcc', ...args] } else { args }
 	return cmdexec.run_in_merged_with_env(native_backend_cli_compiler, tool_args, root, {
-		'VFLAGS':           ''
+		'VFLAGS':           vflags
 		'VTOOLS_CACHE_DIR': native_backend_cli_tools
 	})
 }

@@ -3,9 +3,11 @@ module main
 import bindings
 import errors
 import items
+import kinds
 import second.part
 import settings as conf
 import store
+import via
 
 struct Mine {
 	store.Limits
@@ -172,4 +174,122 @@ fn test_default_reads_err_in_lambda_around_the_struct() {
 		check_error_in_lambdas(errors.Lambdas{})
 		assert err.msg() == 'failed'
 	}
+}
+
+struct DepsLocal {
+	size  int
+	level int
+	items []int
+}
+
+// Issue #39219: a default that reads an import of its own file keeps reading that import,
+// also where the caller has a variable with the name of the import.
+fn test_default_import_selector_not_shadowed_by_caller_local() {
+	deps := DepsLocal{
+		size:  77
+		level: 78
+		items: [9, 8]
+	}
+	v := via.Via{}
+	assert v.const_sel == 3
+	assert v.call_arg == 6
+	assert v.fn_call == 6
+	assert v.fn_ret == 4
+	assert int(v.enum_val) == 1
+	assert v.conf_level == 9
+	assert v.items_len == 3
+	assert v.items_first == 5
+	assert deps.size == 77
+	assert deps.level == 78
+	assert deps.items.len == 2
+}
+
+fn test_default_import_selector_not_shadowed_by_loop_or_lambda_name() {
+	mut sum := 0
+	for deps in [DepsLocal{
+		size:  1
+		level: 2
+		items: [3]
+	}] {
+		v := via.Via{}
+		sum += v.const_sel + v.conf_level + deps.size
+	}
+	assert sum == 13
+	mapped := [DepsLocal{
+		size:  4
+		level: 5
+		items: [6]
+	}].map(|deps| via.Via{}.const_sel + deps.size)
+	assert mapped == [7]
+}
+
+fn check_generic_kinds(g kinds.Generic[int]) {
+	assert int(g.kind) == 1
+	assert int(g.alias) == 1
+	assert int(g.nested) == 1
+	assert int(g.renamed) == 2
+	assert g.number == 11
+	assert g.text == 'large'
+	assert !g.same
+	assert g.list.map(int(it)) == [1, 0]
+	assert int(g.picked) == 1
+	assert int(g.pick) == 2
+}
+
+fn check_lambda_kinds(w kinds.WithLambda, l kinds.InLambda) {
+	assert int(w.kind) == 1
+	assert int(w.alias) == 1
+	assert int(w.nested) == 1
+	assert int(w.renamed) == 2
+	assert w.numbers == [2, 3]
+	assert l.kinds.map(int(it)) == [0, 1]
+	assert l.numbers == [2, 3]
+	assert l.sizes == [4]
+}
+
+fn test_default_reads_enum_value_of_import() {
+	check_generic_kinds(kinds.Generic[int]{})
+	check_lambda_kinds(kinds.WithLambda{}, kinds.InLambda{})
+}
+
+// A lowered default is a part of the function that creates the struct, where a variable can have
+// the name of the import in `deps.Kind.large`.
+fn test_default_enum_value_of_generic_struct_not_shadowed_by_caller_local() {
+	deps := DepsLocal{
+		size: 77
+	}
+	inner, other := 78, 79
+	check_generic_kinds(kinds.Generic[int]{})
+	assert deps.size + inner + other == 234
+}
+
+fn test_default_enum_value_with_lambda_default_not_shadowed_by_caller_local() {
+	deps := DepsLocal{
+		size: 77
+	}
+	inner, other := 78, 79
+	w := kinds.WithLambda{}
+	assert int(w.kind) == 1
+	assert int(w.nested) == 1
+	assert int(w.renamed) == 2
+	assert deps.size + inner + other == 234
+}
+
+fn test_default_enum_value_in_lambda_not_shadowed_by_caller_local() {
+	deps := DepsLocal{
+		size: 77
+	}
+	inner, other := 78, 79
+	check_lambda_kinds(kinds.WithLambda{}, kinds.InLambda{})
+	assert deps.size + inner + other == 234
+}
+
+// The program of issue #39219: `sizes.twice(a)`, where `a` is a constant of the module.
+fn test_default_passes_constants_to_imported_function() {
+	a, b, it := 1000, 2000, 3000
+	args := kinds.Arguments{}
+	assert args.first == 12
+	assert args.second == 14
+	assert args.third == 16
+	assert a + b + it == 6000
 }

@@ -130,6 +130,13 @@ accordingly in the steps below.)
      before committing (if you have not run the commands from 3.1)
    - If you changed Markdown (`.md`) files, check them `v check-md YOUR_MODIFIED_FILES`
      before committing.
+   - If your change affects flags, commands, diagnostics, APIs, or the build/test workflow that
+     `v mcp` or the bundled skills describe, update them in the same PR: `cmd/tools/vmcp/` (tool
+     catalog, schemas, instructions), `vlib/v/skills/` (including `v-mcp/references/TOOLS.md`),
+     and `v mcp` / `v skills` help, READMEs, or `doc/docs.md` when their CLI behavior changed.
+     Search those surfaces for the affected behavior first; internal refactors need no update.
+     Back new claims with `check-md` examples or tests under `vlib/v/skills/` or
+     `cmd/tools/vmcp/`.
 6. `git push pullrequest` Note: The `pullrequest` remote was setup on step 4
 
 7. On GitHub's web interface, go to: https://github.com/vlang/v/pulls

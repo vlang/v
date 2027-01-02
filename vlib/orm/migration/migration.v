@@ -16,30 +16,38 @@ const journal_version_len = 255
 // `YYYYMMDDHHMMSS_name`, e.g. `20241015120000_create_users`; anything outside
 // `[A-Za-z0-9_]` is rejected rather than interpolated into SQL.
 //
-// A migration file conventionally lives at `db/migrations/<version>.v` and
-// returns its struct from a `migration()` function over the app's concrete
-// database type, so `up` bodies can use the full `sql db {}` DSL:
+// A migration file conventionally lives at `db/migrations/<version>_<name>.v`
+// in a `migrations` module and exports a generic function named
+// `migration_<version>_<name>[T]()` over the database type `T`, so the same
+// file works with any driver and `up` bodies can use the full `sql db {}` DSL:
 //
 // ```v ignore
-// import db.sqlite
-// import orm.migration
+// module migrations
 //
-// pub fn migration() migration.Migration[sqlite.DB] {
-//     return migration.Migration[sqlite.DB]{
+// import orm.migration
+// import models
+//
+// pub fn migration_20241015120000_create_users[T]() migration.Migration[T] {
+//     return migration.Migration[T]{
 //         version: '20241015120000_create_users'
-//         up:      fn (mut db sqlite.DB) ! {
+//         up:      fn [T](mut db T) ! {
 //             sql db {
-//                 create table User
+//                 create table models.User
 //             }!
 //         }
-//         down:    fn (mut db sqlite.DB) ! {
+//         down:    fn [T](mut db T) ! {
 //             sql db {
-//                 drop table User
+//                 drop table models.User
 //             }!
 //         }
 //     }
 // }
 // ```
+//
+// `v orm migrate create <name>` writes such a file and refreshes the generated
+// `db/migrations/registry.v` list (`migrations.all[T]()`); `v orm migrate
+// up|down|status` delegates to a project `db/migrate.vsh` entry point that owns
+// the database connection and calls the runner. See README.md for details.
 pub struct Migration[T] {
 pub:
 	version string          @[required]

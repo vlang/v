@@ -683,7 +683,6 @@ fn (mut encoder Encoder) encode_sumtype[T](val &T) {
 								sumtype_variant_name(typeof(variant.typ.unaliased_typ).name))
 						}
 					}
-					''
 				} $else $if variant.typ is $array_dynamic {
 					if T.name in ['x.json2.Any', 'json2.Any', 'Any'] {
 						variant_value := val

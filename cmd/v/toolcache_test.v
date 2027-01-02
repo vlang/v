@@ -26,6 +26,7 @@ const vup_defer_cache_wipe_env = 'VUP_DEFER_CACHE_WIPE'
 const vup_deferred_wipe_exit_code = 80
 const toolcache_lock_holder_env = 'VTEST_TOOLCACHE_LOCK_HOLDER'
 const toolcache_lock_release_env = 'VTEST_TOOLCACHE_LOCK_RELEASE'
+const toolcache_lock_exclusive_env = 'VTEST_TOOLCACHE_LOCK_EXCLUSIVE'
 const toolcache_wipe_child_env = 'VTEST_TOOLCACHE_WIPE_CHILD'
 const toolcache_wipe_ready_env = 'VTEST_TOOLCACHE_WIPE_READY'
 const toolcache_lock_probe_env = 'VTEST_TOOLCACHE_LOCK_PROBE'
@@ -290,6 +291,72 @@ fn test_cached_tool_publishes_and_tracks_its_application_manifest() ! {
 	assert !tool_cache_is_fresh(entry)
 }
 
+// One lock used to cover all builds of a tool, so checkouts that build it at the same time waited
+// for each other. Only the builds of the same entry have to.
+fn test_builds_of_different_entries_do_not_wait_for_each_other() {
+	directory := toolcache_test_dir('parallel_builds')
+	previous := os.getenv_opt(toolcache_sidecar_probe_env)
+	defer {
+		os.rmdir_all(directory) or {}
+		os.unsetenv(toolcache_lock_exclusive_env)
+		if value := previous {
+			os.setenv(toolcache_sidecar_probe_env, value, true)
+		} else {
+			os.unsetenv(toolcache_sidecar_probe_env)
+		}
+	}
+	source := os.join_path(directory, 'vdemo.v')
+	os.write_file(source, 'module main\n')!
+	modified := time.now().unix() - 2
+	os.utime(source, modified, modified)!
+	cache := os.join_path(directory, 'vdemo-' + 'a'.repeat(64))
+	entry := ToolCacheEntry{
+		name:                 'vdemo'
+		source:               source
+		vroot:                directory
+		dir:                  cache
+		binary:               os.join_path(cache, 'vdemo' + tool_exe_suffix())
+		manifest:             os.join_path(cache, 'inputs')
+		unbuildable:          os.join_path(cache, 'unbuildable')
+		unbuildable_manifest: os.join_path(cache, 'unbuildable.inputs')
+	}
+	// Another process is in the middle of a build of the same tool, in an entry of its own.
+	unfinished := os.join_path(directory, 'vdemo-' + 'b'.repeat(64))
+	os.mkdir(unfinished)!
+	os.write_file(os.join_path(unfinished, 'staged'), 'unfinished')!
+	tool_lock_path := tool_cache_lock_path(entry)
+	ensure_tool_cache_lock_file(tool_lock_path)!
+	release := os.join_path(directory, 'release')
+	mut holder := start_tool_cache_lock_holder(tool_lock_path, release)!
+	defer { holder.close() }
+	os.setenv(toolcache_sidecar_probe_env, 'none', true)
+	build_tool_binary(os.executable(), entry)!
+	assert holder.is_alive(), 'the build waited for a build of another entry'
+	assert tool_cache_is_fresh(entry), tool_cache_stale_reason(entry)
+	assert os.is_file(os.join_path(unfinished, 'staged')), 'the unfinished build was pruned'
+	os.write_file(release, '')!
+	holder.wait()
+	prune_stale_tool_binaries(entry)
+	assert !os.exists(unfinished), 'an abandoned build has to be pruned'
+	assert tool_cache_is_fresh(entry), tool_cache_stale_reason(entry)
+
+	// A second build of the same entry waits for the first one.
+	os.rm(entry.manifest)!
+	entry_release := os.join_path(directory, 'entry_release')
+	os.setenv(toolcache_lock_exclusive_env, '1', true)
+	mut builder := start_tool_cache_lock_holder(os.join_path(cache, tool_cache_entry_lock_name), entry_release)!
+	defer { builder.close() }
+	releaser := spawn fn (path string) {
+		time.sleep(300 * time.millisecond)
+		os.write_file(path, '') or { panic(err) }
+	}(entry_release)
+	build_tool_binary(os.executable(), entry)!
+	assert os.exists(entry_release), 'two builds of one entry ran at the same time'
+	releaser.wait()
+	builder.wait()
+	assert tool_cache_is_fresh(entry), tool_cache_stale_reason(entry)
+}
+
 fn toolcache_prune_probe(directory string) os.Result {
 	previous := os.getenv_opt(toolcache_prune_probe_env)
 	os.setenv(toolcache_prune_probe_env, directory, true)
@@ -314,20 +381,6 @@ fn record_unbuildable_tool(entry ToolCacheEntry, dumped string, started i64, det
 	manifest := encode_unbuildable_tool_manifest(entry, dumped, started, details)
 	os.write_file(entry.unbuildable_manifest, manifest) or { return }
 	os.write_file(entry.unbuildable, details) or {}
-}
-
-// prune_stale_tool_binaries drops the cache entries of previous builds of the same tool.
-// Unlinking an executable that another process is currently running is safe on POSIX: that
-// process keeps its own already opened image.
-fn prune_stale_tool_binaries(entry ToolCacheEntry) {
-	mut build_lock := tool_cache_lock(entry) or { return }
-	if !build_lock.try_acquire() {
-		return
-	}
-	defer {
-		build_lock.release()
-	}
-	prune_stale_tool_binaries_locked(entry)
 }
 
 // ToolCacheTestStart is what the tests started with: the settings a wipe test changes, which of
@@ -594,15 +647,26 @@ fn test_the_cache_key_covers_vflags() {
 		os.setenv('VFLAGS', previous, true)
 	}
 
-	os.setenv('VFLAGS', '-cc clang', true)
-	baseline := tool_cache_key(vexe, 'vdemo', [source], [])
+	// VFLAGS reaches a build only through its arguments, so the same flags share one binary,
+	// whether they come from VFLAGS or from the command line.
+	flags := ['-cc', 'clang']
+	os.unsetenv('VFLAGS')
+	baseline := tool_cache_key(vexe, 'vdemo', [source], external_tool_build_args('vdemo', flags))
 	optional := ToolCacheBuildOptions{
 		optional_compiler: true
 	}
 	compiler_baseline := tool_cache_key(vexe, 'v3_full', [source], ['-all-backends'], optional)
-	assert tool_build_environment('v3_full', true)['VFLAGS'] == ''
+	os.setenv('VFLAGS', flags.join(' '), true)
+	assert tool_build_environment('vdemo')['VFLAGS'] == ''
+	assert tool_build_environment('v3_full', optional_compiler: true)['VFLAGS'] == ''
+	merged := merged_v_args()#[..flags.len]
+	assert merged == flags
+	assert tool_cache_key(vexe, 'vdemo', [source], external_tool_build_args('vdemo', merged)) == baseline
+	// Other flags in VFLAGS still select another binary.
 	os.setenv('VFLAGS', '-cc clang -prod', true)
-	assert tool_cache_key(vexe, 'vdemo', [source], []) != baseline, 'VFLAGS must be part of the key'
+	changed := merged_v_args()#[..flags.len + 1]
+	assert changed == ['-cc', 'clang', '-prod']
+	assert tool_cache_key(vexe, 'vdemo', [source], external_tool_build_args('vdemo', changed)) != baseline, 'the flags of VFLAGS must be part of the key'
 	// The optional compilers are built without VFLAGS: one build serves all of its values.
 	assert tool_cache_key(vexe, 'v3_full', [source], ['-all-backends'], optional) == compiler_baseline
 	assert tool_cache_key(vexe, 'v3_full', [source], ['-all-backends', '-d', 'ownership'], optional) != compiler_baseline
@@ -1018,11 +1082,11 @@ fn test_tool_cache_lock_path_is_persistent_between_owners() {
 	}
 	assert tool_cache_lock_path_for_uid(entry, 1000) != tool_cache_lock_path_for_uid(entry, 1001), 'accounts sharing a sticky cache root need separate mutex pathnames'
 	assert tool_cache_lock_path(entry) == tool_cache_lock_path_for_uid(entry, os.getuid())
-	mut first_owner := tool_cache_lock(entry)!
+	mut first_owner := tool_cache_lock(entry, .exclusive)!
 	first_owner.acquire()!
 	first_owner.release()
 	assert os.is_file(tool_cache_lock_path(entry)), 'the shared mutex pathname must remain stable between owners'
-	mut next_owner := tool_cache_lock(entry)!
+	mut next_owner := tool_cache_lock(entry, .exclusive)!
 	assert next_owner.try_acquire()
 	next_owner.release()
 }
@@ -1413,7 +1477,7 @@ fn test_the_cache_key_covers_ambient_native_flags() {
 		os.setenv('ldflags', 'target-only.o', true)
 		assert os.getenv('CFLAGS') == '-DOPTIONAL_TARGET=1'
 		assert os.getenv('LDFLAGS') == 'target-only.o'
-		assert tool_build_environment('v3_full', true).keys().all(it.to_upper_ascii() !in [
+		assert tool_build_environment('v3_full', optional_compiler: true).keys().all(it.to_upper_ascii() !in [
 			'CFLAGS',
 			'LDFLAGS',
 		])
@@ -1446,9 +1510,53 @@ fn test_the_test_runner_is_built_without_the_coverage_folder() {
 		os.setenv('VCOVDIR', folder, true)
 		runner := tool in tools_built_without_coverage
 		assert (tool_cache_key(vexe, tool, [source], []) == baseline) == runner, tool
-		assert (tool_build_environment(tool, false)['VCOVDIR'] or { '' } == '') == runner, tool
+		assert (tool_build_environment(tool)['VCOVDIR'] or { '' } == '') == runner, tool
 	}
 	assert tools_built_without_coverage == ['vtest', 'vtest-self']
+}
+
+// The session runners pass `CFLAGS` and `LDFLAGS` to the tests they compile, but their own
+// binary is built without them: a sanitizer in them instruments the runner and reports its
+// own leaks, and the folder of the user's target toolchain is no reason to rebuild the runner.
+fn test_the_test_session_runners_are_built_without_target_c_flags() {
+	directory := toolcache_test_dir('session_target_flags')
+	defer {
+		os.rmdir_all(directory) or {}
+	}
+	vexe := os.join_path(directory, 'v')
+	os.write_file(vexe, 'a pretend V executable')!
+	source := os.join_path(directory, 'vtest.v')
+	os.write_file(source, 'module main\n')!
+	mut previous := map[string]string{}
+	for name in optional_compiler_target_flags {
+		previous[name] = os.getenv(name)
+		os.setenv(name, '', true)
+	}
+	defer {
+		for name, value in previous {
+			os.setenv(name, value, true)
+		}
+	}
+	mut tools := ['vdemo', 'vfmt']
+	tools << test_session_tools
+	for tool in tools {
+		session := tool in test_session_tools
+		for name in optional_compiler_target_flags {
+			os.setenv(name, '', true)
+		}
+		baseline := tool_cache_key(vexe, tool, [source], [])
+		for name in optional_compiler_target_flags {
+			os.setenv(name, '-O0 -fsanitize=address,leak', true)
+			assert (tool_cache_key(vexe, tool, [source], []) == baseline) == session, '${tool} ${name}'
+			assert (tool_build_environment(tool)[name] or { '' } == '') == session, '${tool} ${name}'
+			// The fallback build gets them, so they are also part of its identity.
+			assert tool_cache_key(vexe, tool, [source], [], caller_flags: true) != baseline, '${tool} ${name}'
+			assert tool_build_environment(tool, caller_flags: true)[name] == '-O0 -fsanitize=address,leak', '${tool} ${name}'
+			os.setenv(name, '', true)
+		}
+	}
+	assert test_session_tools.contains('vtest') && test_session_tools.contains('vtest-self')
+	assert test_session_tools.contains('vbuild-tools') && test_session_tools.contains('vtest-cleancode')
 }
 
 // A tool that compiles local C sources or includes local headers has to be rebuilt when any
@@ -2125,7 +2233,7 @@ fn test_a_new_vmodules_folder_reuses_the_tools_that_import_only_vlib() {
 		}
 	}
 	folder := os.join_path(directory, 'elsewhere')
-	for tool in ['vfmt', 'vrepl', 'vtest', 'vtest-self', 'vdemo'] {
+	for tool in ['vfmt', 'vpm', 'vrepl', 'vtest', 'vtest-self', 'vdemo'] {
 		for args in [[]string{}, ['-path', '@vmodules|@vlib']] {
 			os.setenv('VMODULES', '', true)
 			baseline := tool_cache_key(vexe, tool, [source], args)
@@ -2209,6 +2317,9 @@ fn test_a_missing_embedded_asset_is_recorded_and_invalidates_the_cache() {
 	assert unbuildable_tool_failure(entry) == none, 'restoring the asset must retry the failed production build'
 	rebuilt := os.exec([...build_args, '-dump-files', dumped, '-o', binary, source])
 	assert rebuilt.exit_code == 0, rebuilt.output
+	// A production binary carries the payload without its path, and still depends on the file.
+	rebuilt_recorded := os.read_file(dumped)!.split_into_lines()
+	assert os.real_path(asset) in rebuilt_recorded || asset in rebuilt_recorded
 	ran := os.exec([binary])
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.trim_space() == '14', ran.output
@@ -2748,10 +2859,16 @@ fn test_cached_updater_wipes_caches_only_after_a_successful_child_exits() ! {
 }
 
 // hold_tool_cache_lock_until_released acts as a compiler in the middle of a tool build: it
-// takes the tool's build lock, reports that, and keeps it until `release_path` appears.
+// takes the tool's build lock, reports that, and keeps it until `release_path` appears. Builds
+// share that lock; the lock of a single entry is an exclusive one.
 @[noreturn]
 fn hold_tool_cache_lock_until_released(lock_path string, release_path string) {
-	mut build_lock := filelock.new_file(lock_path, mode: .exclusive)
+	mode := if os.getenv(toolcache_lock_exclusive_env) == '' {
+		filelock.LockMode.shared
+	} else {
+		filelock.LockMode.exclusive
+	}
+	mut build_lock := filelock.new_file(lock_path, mode: mode)
 	build_lock.acquire() or {
 		eprintln(err.msg())
 		exit(2)
@@ -3263,11 +3380,11 @@ fn test_lock_names_are_taken_apart_exactly() {
 		'.vfmt..toolcache.lock', '.vfmt.x7.toolcache.lock', '.vfmt.7x.toolcache.lock',
 		'.vfmt.-7.toolcache.lock', '.vfmt.007.toolcache.lock', '.vfmt.4294967296.toolcache.lock',
 		'.vfmt.99999999999.toolcache.lock', 'vfmt.7.toolcache.lock', '.vfmt.7.toolcache.lock.bak',
-		'.vfmt.7.toolcache.locks', '.vfmt.7.toolcache', '', 
+		'.vfmt.7.toolcache.locks', '.vfmt.7.toolcache', '',
 		// A sign that no number follows, a second sign, a plus sign.
 		'.vfmt.-.toolcache.lock', '.vfmt.--7.toolcache.lock', '.vfmt.+7.toolcache.lock',
 		// An empty tool before a user id, in a name long enough to hold both.
-		'..1000.toolcache.lock', 
+		'..1000.toolcache.lock',
 		// Another ending of the same length, after a tool and a user id.
 		'.vfmt.7' + 'x'.repeat(tool_cache_lock_ending.len)] {
 		if _ := tool_cache_lock_name_parts(name) {

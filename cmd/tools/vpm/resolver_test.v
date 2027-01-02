@@ -1,8 +1,12 @@
 module main
 
+import compress.zlib
+import crypto.sha1
+import encoding.hex
 import os
 import rand
 import test_utils { cmd_fail_args, cmd_ok_args }
+import time
 import v.vmod
 
 const joint_root = os.join_path(os.temp_dir(), 'vpm_joint_${rand.ulid()}')
@@ -34,21 +38,61 @@ fn joint_git(path string, args []string) string {
 fn joint_repo(case string, name string) !string {
 	path := os.join_path(joint_root, case, name + '_repo')
 	os.mkdir_all(path)!
-	joint_git(path, ['init', '-q'])
-	os.write_file(os.join_path(path, '.git', 'HEAD'), 'ref: refs/heads/main\n')!
+	// Every repository starts as a copy of the same empty one.
+	empty := os.join_path(joint_root, 'empty_repo')
+	if !os.exists(empty) {
+		os.mkdir_all(empty)!
+		joint_git(empty, ['init', '-q'])
+		os.write_file(os.join_path(empty, '.git', 'HEAD'), 'ref: refs/heads/main\n')!
+	}
+	os.cp_all(os.join_path(empty, '.git'), os.join_path(path, '.git'), false)!
 	return path.replace(os.path_separator, '/')
 }
 
 fn joint_tag_manifest(repo string, tag string, manifest string) ! {
-	path := os.join_path(repo, 'v.mod')
-	first := !os.exists(path)
-	os.write_file(path, manifest)!
-	// Only the first release needs git add. Commit subsequent edits by path.
-	if first {
-		joint_git(repo, ['add', 'v.mod'])
+	os.write_file(os.join_path(repo, 'v.mod'), manifest)!
+	// Write the commit and its lightweight tag as Git does, without starting it. The tree holds
+	// only the manifest, and the index is left alone: see joint_index.
+	files := os.ls(repo)!.filter(it != '.git')
+	assert files == ['v.mod'], 'joint_tag_manifest commits only v.mod, not ${files}'
+	assert os.read_file(os.join_path(repo, '.git', 'HEAD'))! == 'ref: refs/heads/main\n'
+	blob := joint_object(repo, 'blob', manifest.bytes())!
+	mut entry := '100644 v.mod\0'.bytes()
+	entry << hex.decode(blob)!
+	tree := joint_object(repo, 'tree', entry)!
+	main_ref := os.join_path(repo, '.git', 'refs', 'heads', 'main')
+	parent := if os.exists(main_ref) { 'parent ${os.read_file(main_ref)!}' } else { '' }
+	date := os.getenv('GIT_COMMITTER_DATE')
+	seconds := if date == '' { time.now().unix() } else { time.parse_iso8601(date)!.unix() }
+	person := 'V CI <ci@vlang.io> ${seconds} +0000'
+	commit := joint_object(repo, 'commit',
+		'tree ${tree}\n${parent}author ${person}\ncommitter ${person}\n\n${tag}\n'.bytes())!
+	refs := os.join_path(repo, '.git', 'refs')
+	os.mkdir_all(os.join_path(refs, 'heads'))!
+	os.mkdir_all(os.join_path(refs, 'tags'))!
+	assert !os.exists(os.join_path(refs, 'tags', tag))
+	os.write_file(main_ref, commit + '\n')!
+	os.write_file(os.join_path(refs, 'tags', tag), commit + '\n')!
+}
+
+// joint_object stores a loose Git object in `repo`, and returns its name.
+fn joint_object(repo string, kind string, content []u8) !string {
+	mut object := '${kind} ${content.len}\0'.bytes()
+	object << content
+	id := sha1.sum(object).hex()
+	folder := os.join_path(repo, '.git', 'objects', id[..2])
+	path := os.join_path(folder, id[2..])
+	if !os.exists(path) {
+		os.mkdir_all(folder)!
+		os.write_file_array(path, zlib.compress(object)!)!
 	}
-	joint_git(repo, ['commit', '-m', tag, '--', 'v.mod'])
-	joint_git(repo, ['tag', tag])
+	return id
+}
+
+// joint_index brings the index of `repo` up to its last release. Call it before the Git commands
+// that use the index.
+fn joint_index(repo string) {
+	joint_git(repo, ['read-tree', 'HEAD'])
 }
 
 fn joint_tag(repo string, name string, tag string, deps []string) !string {
@@ -181,6 +225,7 @@ fn test_joint_retractions_allow_backtracking_past_a_manifestless_release() {
 	repo := joint_repo('retracted_manifestless', 'shared')!
 	old := joint_tag(repo, 'shared', 'v1.0.0', [])!
 	manifest := os.read_file(os.join_path(repo, 'v.mod'))!
+	joint_index(repo)
 	joint_git(repo, ['rm', 'v.mod'])
 	joint_git(repo, ['commit', '-m', 'release without a manifest'])
 	joint_git(repo, ['tag', 'v1.1.0'])
@@ -262,6 +307,7 @@ fn test_joint_cycles_terminate_and_exact_pins_constrain_ranges() {
 fn test_joint_bare_requirements_share_exact_branch_pins_in_any_order() {
 	repo := joint_repo('branch_pin', 'shared')!
 	joint_tag(repo, 'shared', 'v1.0.0', [])!
+	joint_index(repo)
 	joint_git(repo, ['switch', '-c', 'feature'])
 	os.write_file(os.join_path(repo, 'feature.txt'), 'feature branch')!
 	joint_git(repo, ['add', 'feature.txt'])
@@ -299,6 +345,32 @@ fn test_joint_lock_preference_and_frozen_preserve_deleted_tag_revision() {
 		'rev-parse',
 		'HEAD',
 	]) == old
+}
+
+// The checkout that discovers a repository is the one that moves to the locked revision.
+fn test_joint_locked_revisions_need_one_clone_per_repository() {
+	repo := joint_repo('locked_clones', 'shared')!
+	old := joint_tag(repo, 'shared', 'v1.0.0', [])!
+	other := joint_repo('locked_clones', 'other')!
+	other_old := joint_tag(other, 'other', 'v1.0.0', [repo + '@^1'])!
+	project := joint_project('locked_clones', [repo, other + '@^1'])!
+	joint_cli(['install'])
+	before := os.read_file(lockfile_path(project))!
+	joint_tag(repo, 'shared', 'v1.9.0', [])!
+	joint_tag(other, 'other', 'v1.9.0', [])!
+	test_utils.set_test_env(os.join_path(joint_root, 'locked_clones', 'fresh'))
+	trace := os.join_path(joint_root, 'locked_clones', 'trace.txt')
+	os.setenv('GIT_TRACE', trace, true)
+	defer {
+		os.unsetenv('GIT_TRACE')
+	}
+	joint_cli(['install', '--locked'])
+	clones := os.read_lines(trace)!.filter(it.contains('built-in: git clone '))
+	assert clones.len == 2, clones.str()
+	store := os.join_path(joint_root, 'locked_clones', 'fresh')
+	assert head_revision(os.join_path(store, 'shared')) == old
+	assert head_revision(os.join_path(store, 'other')) == other_old
+	assert os.read_file(lockfile_path(project))! == before
 }
 
 fn test_joint_update_stays_in_range_and_precise_validates_constraints() {
@@ -589,6 +661,7 @@ fn test_joint_root_dev_dependencies_install_explain_and_vendor_only_runtime_tran
 	tool := joint_repo('dev_graph', 'devtool')!
 	joint_tag(tool, 'devtool', 'v1.0.0', [child + '@^1'])!
 	joint_set_dev_dependencies(tool, [os.join_path(joint_root, 'missing_dev_dependency') + '@^1'])!
+	joint_index(tool)
 	joint_git(tool, ['add', 'v.mod'])
 	joint_git(tool, ['commit', '-m', 'development requirements'])
 	joint_git(tool, ['tag', '-f', 'v1.0.0'])
@@ -904,6 +977,17 @@ fn test_joint_targeted_latest_widens_relative_member_dependency_from_both_dirs()
 	assert read_lockfile(root)!.modules.values().any(it.requested.contains('@^3.0.0'))
 	os.chdir(root)!
 	joint_cli(['install', '--locked'])
+}
+
+fn test_joint_same_leaf_repositories_install_their_own_default_branches() {
+	alpha := joint_repo(os.join_path('same_leaf_plain', 'left'), 'shared')!
+	alpha_head := joint_tag(alpha, 'alpha', 'v1.0.0', [])!
+	beta := joint_repo(os.join_path('same_leaf_plain', 'right'), 'shared')!
+	beta_head := joint_tag(beta, 'beta', 'v1.0.0', [])!
+	joint_project('same_leaf_plain', [alpha, beta])!
+	joint_cli(['install'])
+	assert joint_head('same_leaf_plain', 'alpha') == alpha_head
+	assert joint_head('same_leaf_plain', 'beta') == beta_head
 }
 
 fn test_joint_removed_dev_dependencies_are_pruned_from_the_lockfile() {
