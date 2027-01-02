@@ -134,6 +134,10 @@ fn (g &FlatGen) string_join_part_is_owned(id flat.NodeId) bool {
 		if node.kind == .string_interp || g.is_string_plus_call(node) {
 			return true
 		}
+		// With -autofree, a string slice is always a new string.
+		if node.kind == .index && node.value == 'range' && node.children_count > 0 {
+			return g.tc.resolve_type(g.a.child(&node, 0)) is types.String
+		}
 		if node.kind == .ident {
 			// A part hoisted to keep evaluation order is owned like its initializer.
 			return g.owned_interp_part_temps[node.value]

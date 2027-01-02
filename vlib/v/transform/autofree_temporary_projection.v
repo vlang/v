@@ -17,6 +17,11 @@ fn (mut t Transformer) autofree_temporary_projection_root(id flat.NodeId) ?flat.
 		if t.node_value(base).kind == .string_interp && t.tc.ownership_string_interp_allocates(base) {
 			return base
 		}
+		// A string slice is a new string too.
+		if t.is_range_index_expr(base)
+			&& t.tc.resolve_type(t.first_child(t.node_value(base))) is types.String {
+			return base
+		}
 	}
 	root := t.tc.ownership_temporary_projection_root(id, t.autofree_generic_return_spec(id, true)) or { return none }
 	value := types.unalias_type(t.tc.resolve_type(id))
@@ -97,6 +102,7 @@ fn (mut t Transformer) autofree_operand_is_fresh(id NodeId) bool {
 		// Only the `.str()` of a number is known here. Resolving another call again
 		// reports the loop variable that `xs.any(...)` makes for `it` as undefined.
 		return t.tc.ownership_fresh_argument(id, spec)
+			|| (typ is types.String && t.autofree_call_makes_string(t.unwrap_parens(id)))
 	}
 	if t.tc.ownership_temporary_call_is_fresh(id, spec) { return true }
 	return t.tc.ownership_call_result_source_args(id).len == 0
@@ -229,4 +235,85 @@ fn (mut t Transformer) autofree_struct_operand_is_fresh(id NodeId) bool {
 	return t.tc.ownership_fresh_operator_result(id)
 		|| (t.node_value(t.unwrap_parens(id)).kind == .call
 			&& t.tc.ownership_temporary_call_is_fresh(id, t.autofree_generic_return_spec(id, false)))
+}
+
+// autofree_call_makes_string reports a call of a declared function whose every result is a new
+// string or a literal. The body of `xs.any(...)` is a copy that the checker has not resolved, so
+// the name comes from the declarations. A local function value with the same name proves nothing.
+fn (t &Transformer) autofree_call_makes_string(id NodeId) bool {
+	return t.autofree_string_call_name(id) != ''
+}
+
+// autofree_string_call_name returns the name of the function for autofree_call_makes_string, or ''.
+fn (t &Transformer) autofree_string_call_name(id NodeId) string {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree { return '' }
+	node := t.node_value(id)
+	if node.kind != .call || node.children_count == 0 { return '' }
+	callee := t.first_child_node(node)
+	if callee.kind == .ident && t.var_type(callee.value) != 0 { return '' }
+	name := t.call_name_for_node(id, node)
+	if name != '' && (t.tc.ownership_fn_returns_fresh_string(name)
+		|| t.tc.ownership_builtin_returns_fresh_string(name)) {
+		return name
+	}
+	return ''
+}
+
+// record_string_operand_call records that the lowered operand `value` calls `name` if the
+// checker did not record a function, as in the copied body of `xs.any(...)`. The C backend needs
+// it to know that the operand is a new string, which it frees after the concatenation.
+// `name` is the autofree_string_call_name of the operand before it was lowered.
+fn (mut t Transformer) record_string_operand_call(value NodeId, name string) {
+	if name != '' && t.node_value(value).kind == .call && t.tc.resolved_call_name(value) == none {
+		t.set_generated_resolved_call(value, name)
+	}
+}
+
+// name_fresh_string_operand names the temporary `value` of the string operand `source_id` so that
+// the C backend frees it after the concatenation, as it frees a new string that is an inline operand.
+fn (mut t Transformer) name_fresh_string_operand(source_id NodeId, value NodeId) NodeId {
+	if value == source_id || isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree
+		|| t.node_value(t.unwrap_parens(value)).kind != .ident
+		|| t.normalize_type_alias(t.node_type(value)) != flat.source_type_string {
+		return value
+	}
+	// Do not resolve the operand again: that reports a loop variable in it as undefined.
+	source := t.unwrap_parens(source_id)
+	node := t.node_value(source)
+	fresh := match node.kind {
+		.call { t.autofree_call_makes_string(source) }
+		.infix { node.op == .plus }
+		.string_interp { t.tc.ownership_string_interp_allocates(source) }
+		.index { t.is_range_index_expr(source) }
+		else { t.string_interp_part_is_fresh_or_value(source_id) }
+	}
+	if !fresh { return value }
+	name := t.new_temp('interp_owned')
+	t.pending_stmts << t.make_decl_assign_typed(name, value, flat.source_type_string)
+	return t.make_ident_typed(name, flat.source_type_string)
+}
+
+// lower_autofree_string_slice frees the string that `f()[1..]` slices, because the slice is a
+// copy. The slice itself belongs to the expression that reads it.
+fn (mut t Transformer) lower_autofree_string_slice(id NodeId, node Node) ?NodeId {
+	if !t.is_range_index_expr(id) { return none }
+	base := t.first_child(node)
+	if t.tc.resolve_type(base) !is types.String || !t.autofree_operand_is_fresh(base) {
+		return none
+	}
+	mut drops := []NodeId{}
+	owner := t.materialize_autofree_operand(base, true, mut drops) or { return none }
+	mut children := [owner]
+	for i in 1 .. node.children_count {
+		children << t.child(node, i)
+	}
+	slice := t.copy_node_with_children(node, children)
+	return t.finish_autofree_call_args(t.transform_index_storage(slice, t.node_value(slice)), flat.source_type_string, drops)
+}
+
+// autofree_loop_container_root returns the call of `for x in f()!.items`. The loop reads one field
+// of its result, and all fields are freed after the loop.
+fn (mut t Transformer) autofree_loop_container_root(container_id NodeId) ?NodeId {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree { return none }
+	return t.tc.ownership_temporary_projection_root(container_id, t.autofree_generic_return_spec(container_id, true))
 }

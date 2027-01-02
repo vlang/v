@@ -47,6 +47,12 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 	if !is_string { return none }
 	if result := t.lower_immediate_string_slice_comparison(_id, node) { return result }
 
+	mut lhs_call := ''
+	mut rhs_call := ''
+	if node.op == .plus {
+		lhs_call = t.autofree_string_call_name(t.unwrap_parens(lhs_id))
+		rhs_call = t.autofree_string_call_name(t.unwrap_parens(rhs_id))
+	}
 	outer_pending := t.take_pending()
 	mut new_lhs := t.transform_expr(lhs_id)
 	lhs_pending := t.take_pending()
@@ -86,6 +92,8 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 			if lhs.kind == .string_literal && rhs.kind == .string_literal {
 				result = t.make_string_literal(lhs.value + rhs.value)
 			} else {
+				t.record_string_operand_call(new_lhs, lhs_call)
+				t.record_string_operand_call(new_rhs, rhs_call)
 				result = t.make_call('string__plus', [new_lhs, new_rhs])
 			}
 		}
