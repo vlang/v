@@ -365,6 +365,92 @@ fn test_float_compact_integer_conversions() {
 	assert u24(f64(value)) == value
 }
 
+struct FloatConstRecord {
+	x f64
+}
+
+const const_u24_add_f64 = 1.5 + u24(1)
+const const_u24_lt_f64 = 1.5 < u24(2)
+const const_u24_to_f64 = f64(u24(1))
+const const_u24_to_f32 = f32(u24(1))
+const const_u24_fixed_f64 = [1.5, u24(1)]!
+const const_u24_struct_f64 = FloatConstRecord{
+	x: u24(1)
+}
+const const_u24_sum = u24(1) + u24(2)
+
+fn test_float_compact_integer_operations() {
+	assert const_u24_add_f64 == 2.5
+	assert const_u24_lt_f64
+	assert const_u24_to_f64 == 1.0
+	assert const_u24_to_f32 == f32(1.0)
+	assert const_u24_fixed_f64[0] == 1.5 && const_u24_fixed_f64[1] == 1.0
+	assert const_u24_struct_f64.x == 1.0
+	assert const_u24_sum == u24(3)
+
+	mut list := [1.5]
+	list << u24(1)
+	list << i24(-2)
+	list << u7(3)
+	list << Count(4)
+	list << [u24(5), u24(6)]
+	assert list == [1.5, 1.0, -2.0, 3.0, 4.0, 5.0, 6.0]
+	assert [1.5, u24(2)] == [1.5, 2.0]
+	assert [f32(1.5), u24(2)] == [f32(1.5), f32(2.0)]
+	fixed := [1.5, u24(2)]!
+	assert fixed[0] == 1.5 && fixed[1] == 2.0
+
+	mut x := 1.5
+	x += u24(2)
+	assert x == 3.5
+	x -= i24(-1)
+	assert x == 4.5
+	x *= u24(2)
+	assert x == 9.0
+	x /= u24(3)
+	assert x == 3.0
+	x **= u24(2)
+	assert x == 9.0
+
+	assert 1.5 + u24(1) == 2.5
+	assert u24(1) + 1.5 == 2.5
+	assert x + u24(1) == 10.0
+	assert u24(1) + x == 10.0
+	assert 1.5 - i24(-2) == 3.5
+	assert 1.5 * u24(3) == 4.5
+	assert 3.0 / u24(2) == 1.5
+	assert 1.5 ** u24(2) == 2.25
+	assert -i24(2) ** 2.0 == -4.0
+	assert (-i24(2)) ** 2.0 == 4.0
+	assert f32(1.5) + u24(1) == f32(2.5)
+
+	assert 1.0 == u24(1)
+	assert 1.5 != u24(1)
+	assert 1.5 < u24(2)
+	assert u24(2) > 1.5
+	assert u24(1) in 0.0..2.0
+
+	m := {
+		'a': 1.5
+		'b': u24(2)
+		'c': u7(3)
+		'd': Count(4)
+	}
+	assert m['a'] == 1.5
+	assert m['b'] == 2.0
+	assert m['c'] == 3.0
+	assert m['d'] == 4.0
+
+	mut calls := [0]
+	next_u24 := fn [mut calls] () u24 {
+		calls[0]++
+		return u24(2)
+	}
+	sum := 1.5 + next_u24()
+	assert sum == 3.5
+	assert calls[0] == 1
+}
+
 fn test_compact_integer_indices() {
 	index := u24(1)
 	mut dynamic := [11, 22, 33]

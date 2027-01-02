@@ -336,7 +336,51 @@ fn (mut g FlatGen) gen_width_infix(id flat.NodeId, node flat.Node, left flat.Nod
 	if op != .power && op !in int128_arith_ops && op !in int128_comparison_ops && op !in int128_shift_ops {
 		return false
 	}
-	if !types.unalias_type(lt).is_integer() || !types.unalias_type(rt).is_integer() { return false }
+	lt_clean := types.unalias_type(lt)
+	rt_clean := types.unalias_type(rt)
+	if lt_clean.is_float() || rt_clean.is_float() {
+		if types.is_wide_custom_integer(lt) || types.is_wide_custom_integer(rt) { return false }
+		if op == .power {
+			lhs_node := g.a.nodes[int(left)]
+			negate := lhs_node.kind == .prefix && lhs_node.op == .minus && lhs_node.children_count == 1
+			base_id := if negate { g.a.child(&lhs_node, 0) } else { left }
+			base_expr := if types.is_custom_integer(lt) {
+				width_unpack(g.expr_to_string(base_id), lt)
+			} else {
+				g.expr_to_string(base_id)
+			}
+			exp_expr := if types.is_custom_integer(rt) {
+				width_unpack(g.expr_to_string(right), rt)
+			} else {
+				g.expr_to_string(right)
+			}
+			if negate { g.write('-') }
+			g.write(g.power_expr_string(base_expr, exp_expr, *g.usable_expr_type(id)))
+			return true
+		}
+		if op in [.plus, .minus, .mul, .div] || op in int128_comparison_ops {
+			float_type := if op in int128_comparison_ops {
+				if lt_clean.is_float() { lt } else { rt }
+			} else {
+				*g.usable_expr_type(id)
+			}
+			float_ct := g.value_c_type(float_type)
+			lhs_expr := if types.is_custom_integer(lt) {
+				'((${float_ct})(${width_unpack(g.expr_to_string(left), lt)}))'
+			} else {
+				'(${g.expr_to_string(left)})'
+			}
+			rhs_expr := if types.is_custom_integer(rt) {
+				'((${float_ct})(${width_unpack(g.expr_to_string(right), rt)}))'
+			} else {
+				'(${g.expr_to_string(right)})'
+			}
+			g.write('(${lhs_expr} ${g.op_str(op)} ${rhs_expr})')
+			return true
+		}
+		return false
+	}
+	if !lt_clean.is_integer() || !rt_clean.is_integer() { return false }
 	mut typ := *g.usable_expr_type(id)
 	if op == .power {
 		if !types.unalias_type(typ).is_integer() { return false }

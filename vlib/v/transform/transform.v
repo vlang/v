@@ -20485,8 +20485,15 @@ fn (mut t Transformer) coerce_transformed_expr_to_type(expr NodeId, source_id No
 			return addr
 		}
 	}
-	if is_float_type(target_id) && t.is_integer_type_name(expr_type_id) {
-		return t.cast_to(target_id, expr)
+	clean_target_id := t.normalize_type_alias(target_id)
+	if is_float_type(target_id) || is_float_type(clean_target_id) {
+		clean_expr_id := t.normalize_type_alias(expr_type_id)
+		clean_expr_name := source_type_name(clean_expr_id)
+		if t.is_integer_type_name(expr_type_id) || t.is_integer_type_name(clean_expr_id)
+			|| (flat.is_custom_integer_name(clean_expr_name)
+				&& flat.integer_width(clean_expr_name) <= 64) {
+			return t.cast_to(target_id, expr)
+		}
 	}
 	if target_shape.has(.pointer) {
 		if t.expr_is_nil_like(source_id) {

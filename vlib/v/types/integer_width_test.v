@@ -26,3 +26,22 @@ fn test_integer_width_storage_and_interner() {
 		}
 	}
 }
+
+fn test_wide_custom_integer_float_mix() {
+	u24_type := Type(Primitive{ props: .integer | .unsigned, size: 24 })
+	u65_type := Type(Primitive{ props: .integer | .unsigned, size: 65 })
+	u192_type := Type(Primitive{ props: .integer | .unsigned, size: 192 })
+	f64_type := Type(f64_)
+	f32_type := Type(f32_)
+	assert !is_wide_custom_integer(u24_type)
+	assert !is_wide_custom_integer(Type(i128_))
+	assert !is_wide_custom_integer(Type(u128_))
+	assert is_wide_custom_integer(u65_type)
+	assert is_wide_custom_integer(u192_type)
+	assert !is_unsupported_float_custom_integer_mix(u24_type, f64_type)
+	assert !is_unsupported_float_custom_integer_mix(Type(i128_), f64_type)
+	assert is_unsupported_float_custom_integer_mix(u65_type, f64_type)
+	assert is_unsupported_float_custom_integer_mix(f32_type, u65_type)
+	assert is_unsupported_float_custom_integer_mix(u192_type, f64_type)
+	assert !is_unsupported_float_custom_integer_mix(u65_type, u192_type)
+}
