@@ -1,0 +1,68 @@
+struct P {
+	x int
+	y string = 'd'
+	z []int
+}
+
+struct B {
+mut:
+	a int = 4
+}
+
+struct E {
+	B
+mut:
+	c int = 5
+	d [3]int
+}
+
+type Sum = int | string
+
+enum En {
+	a
+	b
+	c
+}
+
+fn bump(mut a []int) int {
+	a << 1
+	return a.len
+}
+
+fn spread(p &P) P {
+	return P{
+		...p
+		x: 9
+	}
+}
+
+fn spread_ref(p &P) &P {
+	return &P{
+		...*p
+		y: 'r'
+	}
+}
+
+fn show(p P) {
+	println('${p.x} ${p.y} ${p.z.len}')
+}
+
+fn main() {
+	BODY
+}
+---
+x := []&P{len: 2}\nprintln(x.len)
+x := []voidptr{len: 2}\nprintln(x.len)
+x := []int{init: 2}\nprintln(x.len)
+x := []int{len: 2, len: 3}\nprintln(x.len)
+x := []int{len: 'a'}\nprintln(x.len)
+x := []int{len: 2, init: 'a'}\nprintln(x.len)
+x := []string{len: 2, init: 1}\nprintln(x.len)
+x := []int{foo: 2}\nprintln(x.len)
+x := []Sum{len: 2}\nprintln(x[1] is int)
+e := E{a: 8, c: 9}\nmut f := E{...e, c: 1}\nf.a = 3\nprintln('${e.a} ${e.c} ${f.a} ${f.c}')
+p := P{...B{}, x: 1}\nshow(p)
+p := P{...3, x: 1}\nshow(p)
+p := P{...P{}, q: 1}\nshow(p)
+p := P{x: 1, ...P{}}\nshow(p)
+p := P{...P{}, x: 'a'}\nshow(p)

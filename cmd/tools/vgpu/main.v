@@ -20,6 +20,8 @@ const max_source = 32 * 1024 * 1024
 const max_functions = 65536
 const need_embed = u32(23)
 const need_revision = u32(24)
+// The V part of the builtin module. standalone/runtime.m has the same list.
+const builtin_sources = ['case.v', 'number.v', 'string.v']
 
 struct Batch {
 mut:
@@ -68,7 +70,10 @@ fn (mut batch Batch) append_file(file string, tag u32) ! {
 	if os.file_size(file) > max_source {
 		return error('file exceeds GPU input limit: ${file}')
 	}
-	source := os.read_bytes(file)!
+	batch.append_bytes(file, os.read_bytes(file)!, tag)!
+}
+
+fn (mut batch Batch) append_bytes(file string, source []u8, tag u32) ! {
 	if batch.bytes.len + source.len + 4 > max_source {
 		return error('GPU input exceeds 32 MiB')
 	}
@@ -122,6 +127,19 @@ fn (batch Batch) diagnostic(code u32, pos u32) IError {
 	return error('${batch.paths[file]}:${prefix.count('\n') + 1}:${prefix.all_after_last('\n').len + 1}: ${message}')
 }
 
+// module_root returns the nearest parent with a v.mod file, or dir if there is none.
+fn module_root(dir string) string {
+	for parent := dir; true; parent = os.dir(parent) {
+		if os.is_file(os.join_path(parent, 'v.mod')) {
+			return parent
+		}
+		if parent == os.dir(parent) {
+			break
+		}
+	}
+	return dir
+}
+
 // The device ABI is common to the compute backends. Only dispatch needs
 // to know how to bind the buffers and launch each pass on a specific GPU.
 struct Dispatch {
@@ -149,6 +167,17 @@ fn compile(mut batch Batch) ![]u8 {
 			for batch.offsets[file + 1] <= start {
 				file++
 			}
+			if batch.bytes[start - 1] == `@` {
+				source := os.real_path(batch.paths[file])
+				text := match name {
+					'DIR' { os.dir(source) }
+					'VMODROOT' { module_root(os.dir(source)) }
+					else { source }
+				}
+				batch.append_bytes(source, text.bytes(), job.state[3])!
+				job = dispatch(batch)!
+				continue
+			}
 			path := if name.starts_with('@VEXEROOT/') {
 				os.join_path(@VMODROOT, name.trim_string_left('@VEXEROOT/'))
 			} else {
@@ -172,10 +201,13 @@ fn compile(mut batch Batch) ![]u8 {
 			start := binary.little_endian_u32_at(job.object, pos)
 			length := binary.little_endian_u32_at(job.object, pos + 4)
 			id := binary.little_endian_u32_at(job.object, pos + 8)
-			// A case conversion requests the builtin table and its V helpers together.
+			// Methods without their own machine code request the builtin module.
 			if length == 0 && count == 1 && id == source_size + 1 {
 				batch.append_file(os.join_path(@VMODROOT, 'vlib', 'builtin', 'rune_map.v'), id)!
-				batch.append_file(os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu', 'builtin', 'case.v'), id)!
+				for name in builtin_sources {
+					batch.append_file(os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu', 'builtin',
+						name), id)!
+				}
 				continue
 			}
 			if id == 0 || id >= source_size || start >= source_size || length > source_size - start {

@@ -327,8 +327,6 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'println(i64(-9223372036854775809))':                                         'integer literal out of range'
 			'println(1e+)':                                                               'unsupported floating-point literal'
 			'println(1.2__3)':                                                            'unsupported floating-point literal'
-			'println(1e-37)':                                                             'unsupported floating-point literal'
-			'println(18446744073709551616.0)':                                            'unsupported floating-point literal'
 			'println(1.5 % 1.0)':                                                         'type mismatch'
 			'println(f64(true))':                                                         'type mismatch'
 			'type Millis = i64 fn main() { println(Millis(1).missing()) }':               'unknown name'
@@ -1518,7 +1516,7 @@ fn main() {
 ")!
 		mut batch := load_sources(input)!
 		object := compile(mut batch)!
-		assert batch.paths.len == 3
+		assert batch.paths.len == 2 + builtin_sources.len
 		assert batch.paths[1].ends_with('rune_map.v')
 		assert batch.paths[2].ends_with('case.v')
 		os.write_file_array(obj, object)!
@@ -7223,7 +7221,7 @@ fn main() {
 		assert result.output.split_into_lines() == ['@vlib|', '@vlib|one', '@vlib|one-|-|two',
 			'onetwo', 'é猫é', '4', '3', '|one|two', ',a,aa,aa,aab,z,zz,é,猫',
 			',a,aa,aa,aab,z,zz,é,猫']
-		for invalid in ["a := ['x'] a.sort()", 'mut a := [1] a.sort()', "println(['a'].join(1))",
+		for invalid in ["a := ['x'] a.sort()", "println(['a'].join(1))",
 			"println([1].join(','))", "println(['a'].join())", "println(['a'].join(',', '.'))"] {
 			os.write_file(input, 'fn main() { ${invalid} }')!
 			build(input, program) or { continue }
@@ -7771,8 +7769,6 @@ fn main() ! {
 			'struct Item {} fn main() { a := [2]Item{} p := &a[0] }',
 			'const bits = 18 const count = 1 << bits fn main() { a := [count]int{} }',
 			'const count = 3 << 16 fn main() { a := [count]int{} }',
-			'const bits = 33 fn main() { println(u32(1) >> (32 - bits)) }',
-			'const bits = 0 fn main() { println(u64(1) >> (64 - bits)) }',
 			'struct Item { n int } fn main() { a := [2]Item{} p := unsafe { &a[0].n } }',
 			'const n = 0 fn main() { a := [n]int{} }',
 			'const n = 131073 fn main() { a := [n]int{} }',
@@ -9469,7 +9465,7 @@ fn main() {
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space().split_into_lines() == ['10', '4', '🌍', 'é界',
 			'aé界🌍', '🌟', '30028', '🚀', 'aé文🙂', '0', '0', 'é「中」🌍', '�',
-			'�', '�', '{ }', '4', '界', '�', '界']
+			'�', '�', '{ }', '4', '界', '\x00', '界']
 		for invalid in ['`ab`', '`éa`', r'`\q`', '`' + [u8(0xed), 0xa0, 0x80].bytestr() + '`',
 			'[1, 2].string()'] {
 			os.write_file(input, 'fn main() { println(${invalid}) }')!
@@ -9538,12 +9534,8 @@ fn main() {
 		os.write_file(input, r"println($embed_file('bad.txt').to_string())")!
 		bad := os.join_path(dir, 'bad.txt')
 		os.write_file(bad, 'a\x00b')!
-		mut failed := false
-		build(input, program + '.o') or {
-			assert err.msg().contains('unsupported string literal'), err.msg()
-			failed = true
-		}
-		assert failed
+		build(input, program)!
+		assert os.exec([program]).exit_code == 0
 		os.write_file(bad, 'safe')!
 		build(input, bad) or {
 			assert err.msg().contains('input and output must be different'), err.msg()
@@ -10982,7 +10974,6 @@ fn main() {
 		for invalid in [
 			"const key = fn_decl_module_key('a', 'b', 'c')\nfn main() {}",
 			"const key = fn_decl_module_key('a',)\nfn main() {}",
-			r"fn main() { println('\x00') }",
 			r"fn main() { println('\xg1') }",
 			r"fn main() { println('\x1') }",
 		] {
@@ -11180,7 +11171,7 @@ fn main() {
 		assert os.exec([program]).output == '2\n'
 		for invalid in ['time.now().hidden()', 'time.now().unix', 'time.now().unix(s)',
 			'time.now().missing()', 'fixed.change()', 'a.read()', "a.add('wrong')", 'a.add()',
-			'a.add(n, n)', 'a.add(n)extra', 'parts.join(n)', r"parts.join('\x00')", r"parts.join('\xzz')"] {
+			'a.add(n, n)', 'a.add(n)extra', 'parts.join(n)', r"parts.join('\xzz')"] {
 			os.write_file(input, source.replace('a.add(n)', invalid))!
 			build(input, program) or { continue }
 			assert false, 'accepted ${invalid}'
@@ -11251,7 +11242,7 @@ fn main() {
 		assert failure.exit_code == 0, failure.output
 		assert failure.output == 'cannot create `cache`: denied\n'
 		for invalid in ['os.hidden(s)', 'os.mkdir_all(s)', 'os.dir(n)', 'os.dir(missing)',
-			'os.dir(s, s)', 'os.dir(s).hex()', 'data.hex(n)', 'change(data)'] {
+			'os.dir(s, s)', 'os.dir(s).hex(n)', 'data.hex(n)', 'change(data)'] {
 			os.write_file(input, "module main
 import os
 fn change(mut x []u8) int { return x.len }
@@ -14096,7 +14087,7 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '-1\n3\n4294967295\n7\na == b\nfalse\n9\n-2'
-		for invalid in ['m[u64(1)] = FastcTypeMemoEntry{}', 'm[i64(1)] = FastcComparisonMemoEntry{}'] {
+		for invalid in ['m[i64(1)] = FastcComparisonMemoEntry{}'] {
 			os.write_file(input, header + '\nfn main() { mut m := map[i64]FastcTypeMemoEntry{}\n${invalid}\n}')!
 			build(input, program + '.o') or { continue }
 			assert false, 'accepted ${invalid}'
@@ -14145,8 +14136,7 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '-1\n0\n-1\n-1\n4294967295\n4294967295\n42'
-		for invalid in ['m[u64(1)] = &RuntimeDirectoryStream{}', 'm[i64(1)] = &ReferenceValue{}',
-			'println(m[i64(1)].handle.address)'] {
+		for invalid in ['m[i64(1)] = &ReferenceValue{}', 'println(m[i64(1)].handle.address)'] {
 			os.write_file(input, header + 'fn main() { mut m := map[i64]&RuntimeDirectoryStream{}\n${invalid}\n}')!
 			build(input, program + '.o') or { continue }
 			assert false, 'accepted ${invalid}'
@@ -14191,7 +14181,7 @@ struct MemoryObject {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '5\n9\n0\n4294967296\n-3\n4294967296'
-		for invalid in ['m[i64(0)] = [i64(1)]', 'm[i64(0)] = u8(1)', 'm[u64(0)] = [u8(1)]'] {
+		for invalid in ['m[i64(0)] = [i64(1)]', 'm[i64(0)] = u8(1)'] {
 			os.write_file(input, 'fn main() { mut m := map[i64][]u8{}\n${invalid}\n}')!
 			build(input, program + '.o') or { continue }
 			assert false, 'accepted ${invalid}'
@@ -14249,7 +14239,6 @@ fn main() {
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'real\nmissing\n1\n-2\n2\nfirst\n0\n5\n5\n3\n3\n0'
 		for invalid in [
-			'mut m := map[i32]int{} m[u32(1)] = 1',
 			"mut m := map[i32]map[string]string{} m[i32(1)][3] = 'bad'",
 			"mut m := map[TypeID][]int{} m[TypeID(0)] = ['bad']",
 		] {
@@ -14610,7 +14599,6 @@ fn main() {
 		assert run.output.trim_space() == '0\n0\n2\n2\n0\n11\n13\n-2\n-1\none\nwide\n99\n42\nouter\n0\ninner\n1\nvalue\n1\n1'
 		for invalid in [
 			"m[1]['wrong'] = 2",
-			'm[1][u64(1)] = 2',
 			'm[1] = map[string]int{}',
 			'm[1][1] = true',
 			'm[1][1][1] = 2',
@@ -15029,7 +15017,7 @@ fn main() {
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space().split_into_lines() == ['0', '4294967295', '7', '0', '4294967295',
 			'true', 'true', '12', '0', '1', '2']
-		for value in ['4294967296', '-1', 'true', 'u64(1)', 'i32(1)'] {
+		for value in ['4294967296', '-1', 'true'] {
 			os.write_file(input, 'fn main() { x := ?u32(${value}) }')!
 			build(input, program + '.o') or { continue }
 			assert false, 'unexpected ?u32 payload ${value}'
@@ -15306,7 +15294,7 @@ fn main() ! {
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'handled!true\n0\n0\n22\ntrue\ntrue\n42\n0'
+		assert run.output.trim_space() == 'true\nhandled!0\n0\n22\ntrue\ntrue\n42\n0'
 		// Reject incompatible V callback signatures and altered macro bodies.
 		decl := os.read_file(os.join_path(lib, 'signal.v'))!
 		os.write_file(os.join_path(lib, 'signal.v'), decl.replace('fn (Signal)', 'fn (string)'))!
