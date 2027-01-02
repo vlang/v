@@ -12991,6 +12991,9 @@ fn (t &Transformer) generic_clone_decl_alias_type(id NodeId) u32 {
 			else {}
 		}
 	}
+	if node.kind == .infix && node.children_count >= 2 {
+		return t.raw_infix_operator_decl_return_type(node) or { u32(0) }
+	}
 	if node.kind == .or_expr && node.children_count > 0 {
 		wrapped := t.generic_clone_decl_alias_type(t.first_child(node))
 		if has_shape(wrapped, .optional) {
