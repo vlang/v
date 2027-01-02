@@ -30,6 +30,57 @@ fn test_verdict_key_is_deterministic_and_order_independent() {
 	assert verdict_key(ctx, a, [a, b])! != k1
 }
 
+fn test_verdict_key_includes_the_execution_mode() {
+	names := ['VTEST_NO_BATCH', 'VTEST_BATCH_SIZE', 'VTEST_MODULE_BATCH_SIZE', 'VTEST_NOCACHE',
+		'VTEST_NO_SHARED_V3', 'VTEST_FAIL_FAST', 'VTEST_FAIL_FLAKY', 'VTEST_MAX_COMPILATION_RETRIES',
+		'VTEST_BATCH_MEMORY_LIMIT', 'CI', 'GITHUB_ACTIONS']
+	mut saved := map[string]string{}
+	for name in names {
+		if value := os.getenv_opt(name) {
+			saved[name] = value
+		}
+		os.unsetenv(name)
+	}
+	root := temp_root('verdict_env')
+	defer {
+		for name in names {
+			if name in saved {
+				os.setenv(name, saved[name], true)
+			} else {
+				os.unsetenv(name)
+			}
+		}
+		os.rmdir_all(root) or {}
+	}
+	a := os.join_path(root, 'a.v')
+	os.write_file(a, 'const a = 1\n')!
+	ctx := VerdictContext{
+		vexe:      'v'
+		version:   'test'
+		timeout_s: default_test_timeout_s
+	}
+	base := verdict_key(ctx, a, [a])!
+	for setting in ['VTEST_NO_BATCH=1', 'VTEST_BATCH_SIZE=1', 'VTEST_MODULE_BATCH_SIZE=1',
+		'VTEST_NOCACHE=1', 'VTEST_NO_SHARED_V3=1'] {
+		name, value := setting.split_once('=') or { panic(setting) }
+		os.setenv(name, value, true)
+		assert verdict_key(ctx, a, [a])! != base, '${setting} is missing from the verdict key'
+		os.unsetenv(name)
+	}
+	// Other spellings of the defaults, and settings that cannot invalidate a pass.
+	for setting in ['VTEST_NO_BATCH=', 'VTEST_NO_BATCH=0', 'VTEST_BATCH_SIZE=',
+		'VTEST_MODULE_BATCH_SIZE=${default_test_module_batch_size}', 'VTEST_NOCACHE=0',
+		'VTEST_NO_SHARED_V3=0', 'VTEST_FAIL_FAST=1', 'VTEST_FAIL_FLAKY=1',
+		'VTEST_MAX_COMPILATION_RETRIES=1', 'VTEST_BATCH_MEMORY_LIMIT=1', 'CI=1', 'GITHUB_ACTIONS=1'] {
+		name, value := setting.split_once('=') or { panic(setting) }
+		os.setenv(name, value, true)
+		assert verdict_key(ctx, a, [a])! == base, '${setting} changes the verdict key'
+		os.unsetenv(name)
+	}
+	assert verdict_key(VerdictContext{ ...ctx, timeout_s: 1 }, a, [a])! != base
+	assert verdict_key(VerdictContext{ ...ctx, retry_timeouts: true }, a, [a])! != base
+}
+
 fn test_verdict_key_detects_a_new_source_file_in_a_cone_dir() {
 	root := temp_root('verdict_listing')
 	defer {

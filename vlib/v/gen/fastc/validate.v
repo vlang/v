@@ -1620,7 +1620,8 @@ fn (g &Parser) validate_struct_literal_field_visibility(tokens []FastcExpression
 		} else {
 			[field_token]
 		}
-		if fastc_fixed_array_element_type(field.typ) != none {
+		if !flat.source_type_query(field.typ).has(.c_pointer_suffix)
+			&& fastc_fixed_array_element_type(field.typ) != none {
 			g.validate_fixed_array_struct_field_length(c_type, field, value_tokens)!
 		}
 	}

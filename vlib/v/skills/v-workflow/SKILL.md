@@ -85,6 +85,7 @@ non-zero code as a plain failure. See [v-verify](../v-verify/SKILL.md).
 | Only affected tests | `v test --changed[=base] dir/` |
 | Affected by explicit path | `v test --changed-path src/lib.v dir/` |
 | Preview selected tests | `v test --dry-run dir/` |
+| Batch cone computation | `v test --fast-cones --changed dir/` |
 | Reuse passed tests | `v test --cache[=dir] dir/` |
 | Only changed, cached | `v test --changed --cache dir/` |
 | Re-run cached tests | `v test --cache-refresh dir/` |

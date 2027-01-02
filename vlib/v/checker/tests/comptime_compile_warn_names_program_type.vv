@@ -1,0 +1,24 @@
+struct Foo {
+	x int
+}
+
+fn inferred[T](a T) string {
+	$compile_warn('main.inferred used with ${T.name}')
+	return '${a}'
+}
+
+fn explicit[T](a T) string {
+	$compile_warn('explicit used with ${T.name}')
+	return '${a}'
+}
+
+fn of_array[T](a T) string {
+	$compile_warn('of_array used with ${T.name}')
+	return '${a}'
+}
+
+fn main() {
+	println(inferred(Foo{1}))
+	println(explicit[Foo](Foo{1}))
+	println(of_array([Foo{1}]))
+}

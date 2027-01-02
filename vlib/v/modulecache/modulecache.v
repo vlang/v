@@ -6566,6 +6566,22 @@ pub fn module_header_with_const_order(a &flat.FlatAst, tc &types.TypeChecker, mo
 	return module_header_indexed(a, tc, module_name, vroot, import_paths, const_order, index, mut source_cache)
 }
 
+// header_with_type_constants spells the type constants of a header as the source does.
+fn header_with_type_constants(header string, tc &types.TypeChecker) string {
+	if !header.contains(flat.type_constant_marker) {
+		return header
+	}
+	mut names := map[string]bool{}
+	for name, _ in tc.const_types {
+		if name.contains(flat.type_constant_marker) {
+			names[name.all_after_last('.')] = true
+		}
+	}
+	return flat.type_constants_in_source_spelling(header, fn [names] (name string) bool {
+		return name in names
+	})
+}
+
 fn module_header_indexed(a &flat.FlatAst, tc &types.TypeChecker, module_name string, vroot string, import_paths map[string]string, const_order []string, index &ModuleHeaderIndex, mut source_cache map[string]string) string {
 	mut out := strings.new_builder(4096)
 	declaration_attrs := index.attrs
@@ -6762,7 +6778,7 @@ fn module_header_indexed(a &flat.FlatAst, tc &types.TypeChecker, module_name str
 		out.writeln(text)
 		out.writeln('')
 	}
-	return out.str()
+	return header_with_type_constants(out.str(), tc)
 }
 
 struct CachedDeclarationAttrs {
@@ -7753,7 +7769,7 @@ fn declaration_source_start(a &flat.FlatAst, source string, node flat.Node, anch
 	if node.kind in [.const_decl, .global_decl] {
 		mut names := []string{cap: node.children_count}
 		for i in 0 .. node.children_count {
-			name := a.child_node(&node, i).value
+			name := flat.display_type_constants(a.child_node(&node, i).value)
 			if name.len > 0 {
 				names << name
 			}

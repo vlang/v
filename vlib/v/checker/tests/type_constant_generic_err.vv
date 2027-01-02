@@ -1,0 +1,14 @@
+struct User {}
+
+struct Other {}
+
+const User.age = 1
+
+fn age_of[T]() int {
+	return T.age
+}
+
+fn main() {
+	println(age_of[User]())
+	println(age_of[Other]())
+}

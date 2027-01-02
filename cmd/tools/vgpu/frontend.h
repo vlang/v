@@ -38,7 +38,8 @@ struct Input {
 
 enum Kind {
     Eof = 0, Name = 256, Number, FloatLit, StringLit, EmbedLit, RuneLit, Bad, Declare, Eq, Ne, Le, Ge,
-    Inc, Dec, AddAssign, SubAssign, OrAssign, AndAssign, And, Or, Append, ShiftRight, Arrow
+    Inc, Dec, AddAssign, SubAssign, OrAssign, AndAssign, And, Or, Append, ShiftRight, Arrow,
+    MulAssign, DivAssign, ModAssign, XorAssign, ShlAssign, ShrAssign, UshrAssign, UShiftRight
 };
 
 GPU bool digit(uint c) { return c >= '0' && c <= '9'; }
@@ -129,6 +130,9 @@ GPU_NOINLINE uint scan_token(GLOBAL uchar *s, LOCAL uint &p, uint end) {
         if (c == '0' && s[p] == 'x') {
             p++;
             while (hex_digit(s[p]) < 16 || s[p] == '_') p++;
+        } else if (c == '0' && s[p] == 'b') {
+            p++;
+            while (s[p] == '0' || s[p] == '1' || s[p] == '_') p++;
         } else {
             bool octal = c == '0' && s[p] == 'o';
             if (octal) p++;
@@ -164,7 +168,11 @@ GPU_NOINLINE uint scan_token(GLOBAL uchar *s, LOCAL uint &p, uint end) {
     else if (c == '|' && s[p] == '|') { p++; k = Or; }
     else if (c == '<' && s[p] == '-') { p++; k = Arrow; }
     else if (c == '<' && s[p] == '<') { p++; k = Append; }
-    else if (c == '>' && s[p] == '>') { p++; k = ShiftRight; }
+    else if (c == '>' && s[p] == '>') {
+        p++;
+        k = ShiftRight;
+        if (s[p] == '>') { p++; k = UShiftRight; }
+    }
     else if (s[p] == '=') {
         switch (c) {
             case ':': k = Declare; break;
@@ -176,8 +184,16 @@ GPU_NOINLINE uint scan_token(GLOBAL uchar *s, LOCAL uint &p, uint end) {
             case '-': k = SubAssign; break;
             case '|': k = OrAssign; break;
             case '&': k = AndAssign; break;
+            case '*': k = MulAssign; break;
+            case '/': k = DivAssign; break;
+            case '%': k = ModAssign; break;
+            case '^': k = XorAssign; break;
         }
         if (k != c) p++;
+    }
+    if ((k == Append || k == ShiftRight || k == UShiftRight) && s[p] == '=') {
+        p++;
+        k = k == Append ? ShlAssign : k == ShiftRight ? ShrAssign : UshrAssign;
     }
     return k;
 }
@@ -259,6 +275,30 @@ GPU_NOINLINE bool word(Input b, uint i, LITERAL const char *s) {
 
 GPU uint type_predicate(Input b, uint caller, uint name, LOCAL uint &cursor, LOCAL bool &enabled);
 
+// Whether a blank separated list has the word at the token.
+GPU_NOINLINE bool listed_word(Input b, uint i, LITERAL const char *list) {
+    Token t = b.tokens[i];
+    while (*list) {
+        uint p = t.start;
+        while (p < t.end && *list == b.src[p]) { p++; list++; }
+        if (p == t.end && *list <= ' ') return true;
+        while (*list > ' ') list++;
+        if (*list) list++;
+    }
+    return false;
+}
+
+// Return 2 for a name that V does not define. No C compiler builds the program,
+// so the names of the compilers are off.
+GPU uint target_flag(Input b, uint i) {
+    if (listed_word(b, i, "macos darwin mac bsd posix unix arm64 aarch64 x64 little_endian")) return 1;
+    return listed_word(b, i, "windows linux ios android termux freebsd openbsd netbsd dragonfly solaris qnx "
+        "haiku serenity vinix plan9 wasm32_emscripten amd64 i386 x86 arm32 rv32 riscv32 rv64 riscv64 s390x ppc "
+        "ppc64 ppc64le loongarch64 mips64 mips64el mips64le sparc64 wasm32 x32 big_endian debug prod test native "
+        "js wasm tinyc gcc clang mingw msvc cplusplus freestanding syscalls prealloc autofree fast_math threads "
+        "no_backtrace no_bounds_checking nofloat") ? 0 : 2;
+}
+
 // Target predicates describe the generated program, independently of the
 // compute API. No optional build defines are set by the standalone driver.
 GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL uint &resume, uint caller = ~0u) {
@@ -283,21 +323,24 @@ GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL
                     cursor++;
                     continue;
                 }
-                if (t[cursor].kind != Name) return 7;
-                uint key = cursor++;
                 bool enabled = false;
-                if (caller != ~0u && word(b, cursor, "is")) {
+                uint key = cursor++;
+                if (t[key].kind == '@' && word(b, cursor, "BACKEND")) {
+                    // Only the name of this backend compares equal.
+                    uint op = t[cursor+1].kind;
+                    if ((op != Eq && op != Ne) || t[cursor+2].kind != StringLit) return 7;
+                    enabled = (word(b, cursor+2, "'metal'") || word(b, cursor+2, "\"metal\"")) == (op == Eq);
+                    cursor += 3;
+                } else if (t[key].kind != Name) return 7;
+                else if (caller != ~0u && word(b, cursor, "is")) {
                     uint err = type_predicate(b, caller, key, cursor, enabled);
                     if (err) return err;
                 } else if (t[cursor].kind == '?') cursor++;
-                else if (word(b, key, "macos") || word(b, key, "arm64")) enabled = true;
-                else if (!word(b, key, "windows") && !word(b, key, "linux") && !word(b, key, "ios") &&
-                         !word(b, key, "solaris") && !word(b, key, "amd64") && !word(b, key, "i386") &&
-                         !word(b, key, "tinyc") && !word(b, key, "freebsd") &&
-                         !word(b, key, "test") && !word(b, key, "native") &&
-                         !word(b, key, "js") && !word(b, key, "wasm") &&
-                         !word(b, key, "freestanding") && !word(b, key, "syscalls") &&
-                         !word(b, key, "prod") && !word(b, key, "prealloc")) return 9;
+                else {
+                    uint flag = target_flag(b, key);
+                    if (flag > 1) return 9;
+                    enabled = flag;
+                }
                 take = take && (enabled != negate);
                 while (depth && t[cursor].kind == ')') {
                     uint outer = groups[--depth];
@@ -339,7 +382,6 @@ GPU bool has_globals(Input b, uint i) {
 // Body workers handle statement and expression branches after numeric defaults.
 GPU uint select_declarations(Input b, uint begin, uint end) {
     if (has_globals(b, begin)) begin += 4;
-    bool has_module = word(b, begin, "module");
     GLOBAL Token *t = b.tokens;
     uint close[32], resume[32];
     uint i = begin, out = begin, braces = 0, depth = 0;
@@ -357,8 +399,8 @@ GPU uint select_declarations(Input b, uint begin, uint end) {
             i += 7;
             continue;
         }
-        if (has_module && !braces && t[i].kind == '$' && word(b, i+1, "if") &&
-            out > begin && t[out-1].kind != '=' && !word(b, out-1, "else")) {
+        if (!braces && t[i].kind == '$' && word(b, i+1, "if") &&
+            (out == begin || t[out-1].kind != '=') && (out == begin || !word(b, out-1, "else"))) {
             uint last = 0, next = 0;
             if (depth == 32 || select_branch(b, i, last, next)) {
                 t[out++] = Token{t[i].start, t[i].end, Bad};
@@ -415,7 +457,7 @@ GPU uint file_tag(Input b, uint file) {
 // Opaque inputs carry the requesting '$' token instead of a module ID.
 // A paired .c.v input points to the earlier .v file instead of a module.
 // Both file indices and token indices fit below bit 29 (32 MiB input cap).
-enum { EmbedTag = 0x40000000u, PairedTag = 0x20000000u, NeedEmbed = 23, NeedRevision = 24, NeedCase = 25 };
+enum { EmbedTag = 0x40000000u, PairedTag = 0x20000000u, NeedEmbed = 23, NeedRevision = 24, NeedLibrary = 25 };
 GPU uint file_module(Input b, uint file) {
     uint tag = file_tag(b, file);
     if (tag & PairedTag) return file_tag(b, tag & (PairedTag-1));
@@ -492,6 +534,12 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 enum { JoinSymbol = 8, BuiltinSymbols = 16 };
 GPU LITERAL const char *runtime_symbol(uint j) {
     switch (j) {
+        case 1: return "writev";
+        case 2: return "snprintf";
+        case 3: return "malloc";
+        case 4: return "memcmp";
+        case 5: return "strlen";
+        case 6: return "__error";
         case 7: return "pthread_create";
         case JoinSymbol: return "pthread_join";
         case 9: return "pthread_detach";
@@ -867,14 +915,24 @@ GPU LITERAL const char *arithmetic_method(uint op) {
     }
 }
 
+// Compare a declared name with a literal prefix followed by a token.
+GPU bool joined_name(Input b, LITERAL const char *prefix, uint n, Token a, uint name) {
+    Token z = b.tokens[name];
+    if (z.end - z.start != n + a.end - a.start) return false;
+    for (uint p = 0; p < n; p++)
+        if (b.src[z.start + p] != uint(prefix[p])) return false;
+    for (uint p = 0; p < a.end - a.start; p++)
+        if (b.src[z.start + n + p] != b.src[a.start + p]) return false;
+    return true;
+}
+
 // Share the hash and probe loops across identifier and method lookups.
 GPU_NOINLINE uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const char *method = nullptr) {
-    uint hash = external ? ~0u : mod;
-    if (method) {
-        for (uint p = 0; method[p]; p++) hash = (hash ^ method[p]) * 16777619u;
-    } else {
-        for (uint p = t.start; p < t.end; p++) hash = (hash ^ b.src[p]) * 16777619u;
-    }
+    uint hash = external ? ~0u : mod, prefix = 0;
+    // A literal name can precede the token, which is empty for a literal alone.
+    if (method)
+        for (; method[prefix]; prefix++) hash = (hash ^ method[prefix]) * 16777619u;
+    for (uint p = t.start; p < t.end; p++) hash = (hash ^ b.src[p]) * 16777619u;
     uint n = table_size(b), slot = hash % n;
     for (uint probes = 0; probes < n; probes++) {
         uint entry = b.object[slot];
@@ -890,7 +948,7 @@ GPU_NOINLINE uint function_slot(Input b, Token t, uint mod, bool external, LITER
                           same(b, f.name-2, owner.name);
             } else matches = f.kind != Method && f.kind != StaticMethod && file_module(b, f.file) == mod;
         }
-        if (matches && (method ? word(b, f.name, method) : same_name(b, t, f.name))) return slot;
+        if (matches && (method ? joined_name(b, method, prefix, t, f.name) : same_name(b, t, f.name))) return slot;
         if (++slot == n) slot = 0;
     }
     return n;
@@ -2434,15 +2492,17 @@ GPU_NOINLINE void resolve_constants(Input b) {
     }
 }
 
-// Metal has no native double. Keep the decimal as an exact ratio and
-// round once to the destination precision. Only normal values and zero
-// occur in the supported range.
+// Metal has no native double. Hold the digits as one large integer, then scale it by the
+// power of ten exactly: multiply for a positive scale, or shift left and divide for a
+// negative one. A lost remainder only matters as a sticky bit for the single rounding.
 GPU_NOINLINE uint float_bits(Input b, uint i, uint type, LOCAL ulong &bits) {
     Token t = b.tokens[i];
-    ulong n = 0, d = 1;
-    bool fraction = false;
-    int scale = 0;
-    uint p = t.start;
+    uint limbs[56];
+    for (uint j = 0; j < 56; j++) limbs[j] = 0;
+    uint count = 0, p = t.start;
+    int scale = 0, exponent = 0;
+    bool fraction = false, sticky = false, negative = false;
+    bits = 0;
     for (; p < t.end; p++) {
         uint ch = b.src[p];
         if (ch == '.') { fraction = true; continue; }
@@ -2451,75 +2511,76 @@ GPU_NOINLINE uint float_bits(Input b, uint i, uint type, LOCAL ulong &bits) {
             continue;
         }
         if (!digit(ch)) break;
-        uint v = ch - '0';
-        if (n > (~0ul - v) / 10) return 22;
-        n = n * 10 + v;
+        ulong carry = ch - '0';
+        for (uint j = 0; j < count || carry; j++) {
+            if (j == 10) return 22;
+            carry += ulong(limbs[j]) * 10;
+            limbs[j] = uint(carry);
+            carry >>= 32;
+            count = max(count, j+1);
+        }
         if (fraction) scale--;
     }
     if (p < t.end) {
+        if (b.src[p] != 'e' && b.src[p] != 'E') return 22;
         p++;
-        bool negative = b.src[p] == '-';
+        negative = b.src[p] == '-';
         if (negative || b.src[p] == '+') p++;
         if (p == t.end) return 22;
-        int exponent = 0;
         for (; p < t.end; p++) {
-            if (exponent > 100000000) return 22;
+            if (exponent > 9999 || !digit(b.src[p])) return 22;
             exponent = exponent * 10 + int(b.src[p] - '0');
         }
         scale += negative ? -exponent : exponent;
     }
-    bits = 0;
-    if (!n) return 0;
-    while (scale < 0 && n % 10 == 0) { n /= 10; scale++; }
-    if (scale < -36 || scale > 19) return 22;
-    uint width = type == F32 ? 23 : 52;
-    int bias = type == F32 ? 127 : 1023;
-    if (scale < -19) {
-        // The denominator exceeds u64. Split the remainder at 10^18 so
-        // both parts can double without overflow. The ratio starts below 1.
-        const ulong base = 1000000000000000000ul;
-        ulong hi = n / base, lo = n % base;
-        for (; scale < -18; scale++) d *= 10;
-        // Generate the leading bit, fraction and one rounding bit.
-        for (uint j = 0; j <= width+1; ) {
-            lo += lo;
-            hi += hi;
-            if (lo >= base) { lo -= base; hi++; }
-            bool bit = hi >= d;
-            if (bit) hi -= d;
-            if (!j) {
-                bias--;
-                if (!bit) continue;
-                bits = ulong(bias);
-            } else if (j <= width) bits = (bits << 1) | ulong(bit);
-            else if (bit && (hi || lo || (bits & 1))) bits++;
-            j++;
+    if (!count) return 0;
+    if (scale < -400 || scale > 308) return 22;
+    int shift = 0;
+    if (scale < 0) {
+        // Leave at least 64 quotient bits. Ten takes fewer than 3.4 bits per power.
+        uint up = uint(-scale) * 34 / 320 + 3;
+        if (count + up > 56) return 22;
+        for (uint j = count; j--; ) { limbs[j+up] = limbs[j]; limbs[j] = 0; }
+        count += up;
+        shift = -32 * int(up);
+    }
+    while (scale) {
+        uint power = 1;
+        bool divide = scale < 0;
+        for (uint j = 0; j < 9 && scale; j++) { power *= 10; scale += divide ? 1 : -1; }
+        ulong carry = 0;
+        if (divide) {
+            for (uint j = count; j--; ) {
+                carry = (carry << 32) | limbs[j];
+                limbs[j] = uint(carry / power);
+                carry %= power;
+            }
+            sticky = sticky || carry;
+            continue;
         }
-        return 0;
+        for (uint j = 0; j < count || carry; j++) {
+            if (j == 56) return 22;
+            carry += ulong(limbs[j]) * power;
+            limbs[j] = uint(carry);
+            carry >>= 32;
+            count = max(count, j+1);
+        }
     }
-    for (; scale < 0; scale++) d *= 10;
-    for (; scale > 0; scale--) {
-        if (n > ~0ul / 10) return 22;
-        n *= 10;
-    }
-    // Normalize n/d to [1,2) and subtract the implicit leading bit.
-    // Compare n with d-n to avoid overflow when doubling a remainder.
-    if (n >= d) {
-        while (n - d >= d) { d += d; bias++; }
-        n -= d;
-    } else {
-        while (n < d - n) { n += n; bias--; }
-        n -= d - n;
-        bias--;
-    }
-    bits = ulong(bias);
-    for (uint j = 0; j < width; j++) {
-        bits <<= 1;
-        if (n >= d - n) { n -= d - n; bits++; }
-        else n += n;
-    }
-    if (n > d - n || (n == d - n && (bits & 1))) bits++;
-    return 0;
+    while (!limbs[count-1]) count--;
+    int top = int(count) * 32 - 1;
+    while (!((limbs[top >> 5] >> (top & 31)) & 1)) top--;
+    int width = type == F32 ? 23 : 52, bias = type == F32 ? 127 : 1023;
+    int power = top + shift + bias;
+    // A subnormal keeps the bits above its fixed exponent and has no implicit one.
+    int low = top - width + (power < 1 ? 1 - power : 0);
+    for (int j = top; j >= low; j--) bits = (bits << 1) | (j < 0 ? 0 : (limbs[j >> 5] >> (j & 31)) & 1);
+    if (low > top + 1) return 0;
+    bool above_half = low > 0 && ((limbs[(low-1) >> 5] >> ((low-1) & 31)) & 1);
+    for (int j = 0; j < low-1 && !sticky; j++) sticky = (limbs[j >> 5] >> (j & 31)) & 1;
+    // The implicit one adds a unit to the exponent field, as does a carry out of the fraction.
+    if (power > 0) bits += ulong(power-1) << width;
+    if (above_half && (sticky || (bits & 1))) bits++;
+    return (bits >> width) >= ulong(2*bias + 1) ? 22 : 0;
 }
 
 // Fold the sign in unsigned arithmetic so both signed minima are representable.
@@ -2535,8 +2596,8 @@ GPU_NOINLINE uint parse_integer(Input b, uint i, uint type, bool negative, LOCAL
     if (type == U16) limit = 65535;
     uint p = token.start;
     bool octal = b.src[p+1] == 'o';
-    bool hex = b.src[p+1] == 'x';
-    if (octal || hex) p += 2;
+    bool hex = b.src[p+1] == 'x', binary = b.src[p+1] == 'b';
+    if (octal || hex || binary) p += 2;
     if (p >= token.end) return 17;
     value = 0;
     for (; p < token.end; p++) {
@@ -2552,6 +2613,9 @@ GPU_NOINLINE uint parse_integer(Input b, uint i, uint type, bool negative, LOCAL
             d = hex_digit(b.src[p]);
             if (d > 15 || value > ((limit - d) >> 4)) return 17;
             value = (value << 4) + d;
+        } else if (binary) {
+            if (value > ((limit - d) >> 1)) return 17;
+            value = (value << 1) + d;
         } else if (octal) {
             if (d > 7 || value > ((limit - d) >> 3)) return 17;
             value = (value << 3) + d;
@@ -2776,8 +2840,9 @@ GPU_NOINLINE void specialize_calls(Input b, uint templates) {
 GPU uint compiler_string_end(Input b, uint i) {
     GLOBAL Token *t = b.tokens;
     if (t[i].kind != '@') return 0;
-    if (word(b, i+1, "VCURRENTHASH")) return i+1;
-    if (!word(b, i+1, "VEXEROOT")) return 0;
+    if (listed_word(b, i+1, "VCURRENTHASH VHASH FILE DIR VMODROOT FN METHOD MOD STRUCT LINE COLUMN OS PLATFORM BACKEND"))
+        return i+1;
+    if (!listed_word(b, i+1, "VEXEROOT VROOT")) return 0;
     return t[i+2].kind == '+' && t[i+3].kind == StringLit ? i+3 : i+1;
 }
 
@@ -2951,9 +3016,12 @@ GPU_NOINLINE uint embedded_file(Input b, uint i) {
     return b.state->file_count;
 }
 
+// A span after '@' names a path that only the host knows, such as FILE or VMODROOT.
 GPU void request_embed(Input b, uint i) {
-    Token path = b.tokens[i+3];
+    bool pseudo = b.tokens[i].kind == '@';
+    Token path = b.tokens[i + (pseudo ? 1 : 3)];
     b.state->error = NeedEmbed;
+    if (pseudo) { path.start--; path.end++; }
     b.state->pos = path.start+1;
     b.state->size = path.end-path.start-2;
     b.state->count = EmbedTag | i;
@@ -3968,19 +4036,10 @@ GPU void index_program(Input b) {
                     }
                     // Atomic helpers lower to instructions and need no external symbol.
                     if (f.kind == AtomicPointerOp) next_symbol--;
-                    if (word(b, f.name, "main") || word(b, f.name, "puts") ||
-                        word(b, f.name, "printf")) return fail(b, f.name, 4);
-                    if (word(b, f.name, "malloc")) return fail(b, f.name, 4);
-                    if (word(b, f.name, "__error")) {
-                        if (f.argc || f.result != I32Pointer) return fail(b, f.name, 3);
-                        f.external = 6;
-                        next_symbol--;
-                    }
-                    if (word(b, f.name, "strcmp") || word(b, f.name, "strlen")) {
-                        f.external = word(b, f.name, "strcmp") ? 4 : 5;
-                        next_symbol--;
-                    }
-                    for (uint j = 7; j < BuiltinSymbols; j++) {
+                    if (word(b, f.name, "main") || word(b, f.name, "malloc")) return fail(b, f.name, 4);
+                    if (word(b, f.name, "__error") && (f.argc || f.result != I32Pointer))
+                        return fail(b, f.name, 3);
+                    for (uint j = 1; j < BuiltinSymbols; j++) {
                         if (word(b, f.name, runtime_symbol(j))) {
                             f.external = ushort(j);
                             next_symbol--;

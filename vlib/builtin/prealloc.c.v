@@ -93,6 +93,10 @@ __global g_prealloc_limit_bytes i64
 __global g_prealloc_keep_at_exit bool
 // Read by every thread that frees a block, through the `_i32` atomics.
 __global g_prealloc_keep_freed i32
+// Claimed once by the first thread that creates a base arena, which is the
+// main thread in every ordinary program (builtin_init initializes its arena
+// before user code can spawn). Only that arena requests huge pages on Linux.
+__global g_prealloc_main_arena_claimed i32
 
 // Scoped stage batches begin and free thousands of short-lived blocks, and
 // munmap+mmap churn (page-table teardown plus refaulting fresh zero pages,
@@ -508,8 +512,12 @@ mut:
 	heap_scope_depth int
 	is_scope         bool
 	mmap_allocated   bool
-	id               int // 4
-	mallocs          int // 4
+	// main_thread is set on the blocks of the main thread's arena, including
+	// scopes nested in it. Worker arenas leave it clear: each worker maps its
+	// own arena, so transparent huge pages multiply their resident memory.
+	main_thread bool
+	id          int // 4
+	mallocs     int // 4
 }
 
 @[heap]
@@ -706,6 +714,40 @@ fn vmemory_block_new(prev &VMemoryBlock, at_least int, align int) &VMemoryBlock 
 	return mb
 }
 
+// prealloc_advise_hugepage sets the Linux transparent-huge-page advice for an
+// arena block. Only the main thread's arena requests huge pages: worker arenas
+// opt out explicitly, so a system-wide `always` THP policy does not grow them
+// either. Blocks below the huge page size cannot contain one, so no advice is
+// needed for them. The advice is advisory; failure is harmless.
+@[inline]
+fn prealloc_advise_hugepage(start voidptr, block_size int, main_thread bool) {
+	$if linux && !freestanding && !vinix {
+		if block_size >= 2 * 1024 * 1024 {
+			// MADV_HUGEPAGE (14) cuts TLB misses on the main thread's large arenas;
+			// MADV_NOHUGEPAGE (15) keeps worker arenas on regular pages, including a
+			// recycled block that was hinted while the main thread owned it.
+			C.madvise(start, uint(block_size), if main_thread { 14 } else { 15 })
+		}
+	}
+}
+
+// prealloc_block_set_main_thread moves a block of a reused scope to the huge page
+// policy of the arena that the scope now belongs to. Storage from libc's
+// allocator is left alone: its pages outlive the block and hold other data.
+@[inline; unsafe]
+fn prealloc_block_set_main_thread(block &VMemoryBlock, main_thread bool) {
+	unsafe {
+		mut mb := block
+		if mb.main_thread == main_thread {
+			return
+		}
+		mb.main_thread = main_thread
+		if mb.mmap_allocated {
+			prealloc_advise_hugepage(mb.start, int(vmemory_block_size(mb)), main_thread)
+		}
+	}
+}
+
 @[unsafe]
 fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_block_size int, report_limit bool) &VMemoryBlock {
 	vmem_block_size := sizeof(VMemoryBlock)
@@ -714,6 +756,18 @@ fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_bloc
 	if unsafe { prev != 0 } {
 		v.id = prev.id + 1
 	}
+	// A base block starts a thread's arena: the first base block ever created
+	// belongs to the main thread. Scopes and grown blocks inherit the arena of
+	// the block they extend, so a worker's arenas never inherit the hint.
+	mut main_thread := false
+	$if linux && !freestanding && !vinix {
+		if unsafe { prev == 0 } {
+			main_thread = C.v_prealloc_atomic_cas_i32(&g_prealloc_main_arena_claimed, 0, 1) != 0
+		} else {
+			main_thread = unsafe { prev.main_thread }
+		}
+	}
+	v.main_thread = main_thread
 
 	v.previous = prev
 	if unsafe { prev != 0 } {
@@ -767,6 +821,9 @@ fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_bloc
 						v.mmap_allocated = true
 						from_pool = true
 						block_size = pooled_size
+						// A pooled block keeps the advice of the arena that freed it,
+						// so bind it to this arena's owner again.
+						prealloc_advise_hugepage(v.start, block_size, v.main_thread)
 						$if prealloc_memset ? {
 							unsafe { C.memset(v.start, int($d('prealloc_memset_value', 0)), block_size) }
 						}
@@ -795,13 +852,7 @@ fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_bloc
 						v.start = &u8(mmap_ptr)
 						v.mmap_allocated = true
 						fresh_mmap = true
-						$if linux {
-							// MADV_HUGEPAGE (14) cuts TLB misses on large arenas.
-							// The hint is advisory; failure is harmless.
-							if block_size >= 2 * 1024 * 1024 {
-								C.madvise(v.start, uint(block_size), 14)
-							}
-						}
+						prealloc_advise_hugepage(v.start, block_size, v.main_thread)
 					}
 				}
 			}
@@ -1516,6 +1567,7 @@ pub fn prealloc_scope_reenter(scope_ptr voidptr, keep_bytes int) bool {
 				// Rewound storage may be dirty, so calloc must zero it again.
 				mb.zero_until = mb.start
 				mb.floor = mb.start
+				prealloc_block_set_main_thread(mb, parent.main_thread)
 				kept += size
 				last_kept = mb
 				mb = mb.next
@@ -1561,6 +1613,11 @@ fn prealloc_scope_rejoin(scope_ptr voidptr) bool {
 				return false
 			}
 			parent := vmemory_block_current_or_new()
+			mut mb := scope.first
+			for mb != 0 && mb.is_scope && mb.scope == scope {
+				prealloc_block_set_main_thread(mb, parent.main_thread)
+				mb = mb.next
+			}
 			scope.previous = parent
 			scope.saved_next = parent.next
 			parent.next = scope.first

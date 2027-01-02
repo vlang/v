@@ -225,6 +225,46 @@ fn test_server_tls_receives_a_streamed_request_body() ! {
 	}
 }
 
+struct StatusHandler {}
+
+fn (h StatusHandler) handle(req http.Request) http.Response {
+	return http.Response{ status_code: req.url.all_after_last('/').int() }
+}
+
+fn test_server_tls_reads_connection_as_a_list_and_adds_content_length_only_where_allowed() ! {
+	$if use_openssl ? {
+		return // The OpenSSL backend does not implement net.http.Server TLS termination.
+	}
+	port := pick_port()!
+	mut srv := &http.Server{
+		worker_num:             1
+		pool_channel_slots:     1
+		addr:                   '127.0.0.1:${port}'
+		cert:                   server_tls_cert
+		cert_key:               server_tls_key
+		in_memory_verification: true
+		accept_timeout:         tls_handshake_budget
+		handler:                StatusHandler{}
+		show_startup_message:   false
+	}
+	t := start_tls_test_server(mut srv)!
+	defer {
+		close_and_wake_tls_server(mut srv)
+		t.wait()
+	}
+	for code, expected in {
+		200: true
+		204: false
+	} {
+		// This returns an error when the server does not close the connection.
+		response := tls_server_request_response(port, 'GET /${code} HTTP/1.1\r\nHost: localhost\r\nConnection: close, TE\r\n\r\n')!
+		head := response.all_before('\r\n\r\n').to_lower_ascii()
+		assert head.starts_with('http/1.1 ${code}')
+		assert head.contains('content-length') == expected, 'status ${code}'
+		assert head.contains('connection: close')
+	}
+}
+
 const tls_request_head_timeout = 150 * time.millisecond
 
 fn send_slow_tls_request_head(port int, ready chan bool, stop chan bool) {

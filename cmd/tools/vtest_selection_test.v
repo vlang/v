@@ -1,4 +1,5 @@
 import os
+import testing
 import v.cmdexec
 import v.pref
 
@@ -19,7 +20,7 @@ fn testsuite_begin() {
 	// Isolate discovery from the outer runner's filters, without discarding the
 	// C compiler or libc requested by VFLAGS in the CI lane.
 	for name in ['VTEST_ONLY', 'VTEST_ONLY_FN', 'VTEST_RUNNER', 'VTEST_RESUME_DIR', 'VTEST_LIST_UNITS',
-		'VTEST_FAILED_LIST', 'VTEST_KEEP_SESSION'] {
+		'VTEST_FAILED_LIST', 'VTEST_KEEP_SESSION', 'VTEST_FAIL_FAST'] {
 		os.unsetenv(name)
 	}
 	os.setenv('VEXE', @VEXE, true)
@@ -422,6 +423,210 @@ fn test_changed_path_follows_symlinks() {
 	}
 }
 
+const cone_batch_stub_source = 'module main\nimport os\nfn main() {\n' +
+	'\targs := os.args[1..]\n' +
+	'\tif args.len > 0 && args[0] == "-print-v-files-manifest" {\n' +
+	'\t\tmut f := os.open_file(os.getenv("VTEST_CONE_LOG"), "a")!\n' +
+	'\t\tf.write_string("manifest\\n")!\n' +
+	'\t\tf.close()\n' +
+	'\t} else if args.len > 0 && args[0] == "-print-v-files" {\n' +
+	'\t\tmut f := os.open_file(os.getenv("VTEST_CONE_LOG"), "a")!\n' +
+	'\t\tf.write_string("exact\\n")!\n' +
+	'\t\tf.close()\n' +
+	'\t}\n' +
+	'\treal := os.getenv("VTEST_REAL_VEXE")\n' +
+	'\tmut cmd := [real]\n' +
+	'\tcmd << args\n' +
+	'\tres := os.exec(cmd)\n' +
+	'\tif res.output != "" { print(res.output) }\n' +
+	'\texit(res.exit_code)\n}\n'
+
+// start_cone_log makes the runner use a compiler that notes each question for cones.
+fn start_cone_log() ! {
+	stub := os.join_path(selection_root, 'cone_batch_stub.exe')
+	if !os.is_file(stub) {
+		stub_src := os.join_path(selection_root, 'cone_batch_stub.v')
+		os.write_file(stub_src, cone_batch_stub_source)!
+		build := cmdexec.run_with_timeout(@VEXE, ['-cc', 'tcc', '-o', stub, stub_src], 180_000)
+		assert build.exit_code == 0, build.output
+		write_selection_fixture('cmd/tools/testing/output_normal.v', 'module testing\n')
+	}
+	os.setenv('VEXE', stub, true)
+	os.setenv('VTEST_CONE_LOG', os.join_path(selection_root, 'cone_batch_calls.log'), true)
+	os.setenv('VTEST_REAL_VEXE', @VEXE, true)
+}
+
+fn stop_cone_log() {
+	os.setenv('VEXE', @VEXE, true)
+	os.unsetenv('VTEST_CONE_LOG')
+	os.unsetenv('VTEST_REAL_VEXE')
+}
+
+// take_cone_calls returns the questions for cones since the last call, and forgets them.
+fn take_cone_calls() []string {
+	log := os.join_path(selection_root, 'cone_batch_calls.log')
+	calls := os.read_file(log) or { return [] }
+	os.rm(log) or { panic(err) }
+	return calls.split_into_lines().filter(it != '')
+}
+
+// `--fast-cones` asks for all cones in one compiler invocation.
+fn test_fast_cones_uses_one_manifest_call() {
+	os.chdir(selection_root)!
+	write_selection_fixture('fastcone/lib/lib.v', 'module lib\n\npub fn value() int { return 1 }\n')
+	write_selection_fixture('fastcone/a_test.v',
+		'import lib\n\nfn test_a() { assert lib.value() == 1 }\n')
+	write_selection_fixture('fastcone/b_test.v', 'fn test_b() { assert true }\n')
+	// The batch has no cone for this one, which must cost one exact call and no more.
+	write_selection_fixture('fastcone/c_test.v',
+		'\$if !always_absent ? {\n} \$else {\n\timport no_such_module\n}\n\nfn test_c() { assert true }\n')
+	start_cone_log()!
+	defer { stop_cone_log() }
+	cache_dir := os.join_path(selection_root, 'fastcone verdicts')
+	result := run_selection(['test', '--fast-cones', '--cache=${cache_dir}', 'fastcone'])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('3 passed, 3 total'), result.output
+	calls := take_cone_calls()
+	assert calls == ['manifest', 'exact'], calls.str()
+}
+
+// The batch serves `--changed-path` with and without links in the paths, like the exact cones.
+fn test_fast_cones_serve_changed_path() {
+	os.chdir(selection_root)!
+	write_cone_project('conepath/project')
+	mut names := ['conepath/project']
+	$if !windows {
+		os.symlink('project', 'conepath/link')!
+		names << 'conepath/link'
+	}
+	start_cone_log()!
+	defer { stop_cone_log() }
+	for folder in names {
+		for changed in names {
+			for name, test in {
+				'deep/deep.v':    'indirect_test.v'
+				'deep':           'indirect_test.v'
+				'deep/deleted.v': 'indirect_test.v'
+				'own/own.v':      'own/own_test.v'
+				'alone_test.v':   'alone_test.v'
+			} {
+				args := ['--changed-path', '${changed}/${name}', folder]
+				exact, exact_notes := run_dry_selection(args)
+				assert exact == ['${folder}/${test}'], '${args}: ${exact_notes}'
+				assert 'manifest' !in take_cone_calls()
+				batch, notes := run_dry_selection(['--fast-cones', ...args])
+				assert batch == exact, '${args}: ${notes}'
+				calls := take_cone_calls()
+				assert calls == ['manifest'], '${args}: ${calls}'
+			}
+		}
+	}
+	// Without a changed file there is no cone to ask for.
+	write_selection_fixture('conepath/assets/page.html', '<p></p>\n')
+	paths, _ := run_dry_selection(['--fast-cones', '--changed-path', 'conepath/assets', names[0]])
+	assert paths == []
+	assert take_cone_calls() == []
+}
+
+// The notes about a batch without answers go to stderr, and nothing stays behind.
+fn test_fast_cones_dry_run_prints_only_paths_and_changes_nothing() {
+	os.chdir(selection_root)!
+	write_cone_project('conedry')
+	cache_dir := os.join_path(selection_root, 'dry cone verdicts')
+	args := ['--fast-cones', '--cache=${cache_dir}', '--changed-path', 'conedry/deep/deep.v', 'conedry']
+	old_vtmp := os.getenv('VTMP')
+	old_vflags := os.getenv_opt('VFLAGS')
+	vtmp := os.join_path(selection_root, 'dry vtmp')
+	os.mkdir_all(vtmp)!
+	os.setenv('VTMP', vtmp, true)
+	defer {
+		os.setenv('VTMP', old_vtmp, true)
+		if old_vtmp == '' {
+			os.unsetenv('VTMP')
+		}
+		if value := old_vflags {
+			os.setenv('VFLAGS', value, true)
+		} else {
+			os.unsetenv('VFLAGS')
+		}
+	}
+	paths, notes := run_dry_selection(args)
+	assert paths == ['conedry/indirect_test.v']
+	assert !notes.contains('--fast-cones:'), notes
+	// The batch refuses call tracing, so every cone is an exact one.
+	os.setenv('VFLAGS', '${old_vflags or { '' }} -trace-calls'.trim_space(), true)
+	refused, reason := run_dry_selection(args)
+	assert refused == paths
+	assert reason.contains('--fast-cones:'), reason
+	assert reason.contains('falling back to exact cones'), reason
+	assert !os.exists(cache_dir)
+	left := os.walk_ext(vtmp, '.txt').filter(os.file_name(it).starts_with('vtest_cones'))
+	assert left == []
+}
+
+// write_cone_project writes three tests: one that reaches `deep` through another module, one
+// inside a module, and one that depends on neither.
+fn write_cone_project(dir string) {
+	marked := "{ os.write_file(@FILE + '.executed', 'passed')!; assert value() == 1 }\n"
+	write_selection_fixture('${dir}/v.mod', "Module {\n\tname: 'cones'\n}\n")
+	write_selection_fixture('${dir}/deep/deep.v',
+		'module deep\n\npub fn value() int { return 1 }\n')
+	write_selection_fixture('${dir}/near/near.v',
+		'module near\n\nimport deep\n\npub fn value() int { return deep.value() }\n')
+	write_selection_fixture('${dir}/own/own.v', 'module own\n\nfn value() int { return 1 }\n')
+	write_selection_fixture('${dir}/indirect_test.v',
+		'import os\nimport near\n\nfn value() int { return near.value() }\n\nfn test_indirect() ' + marked)
+	write_selection_fixture('${dir}/own/own_test.v',
+		'module own\n\nimport os\n\nfn test_inside() ' + marked)
+	write_selection_fixture('${dir}/alone_test.v',
+		'import os\n\nfn value() int { return 1 }\n\nfn test_alone() ' + marked)
+}
+
+// A pass must not be reused, and a test not be left out, when a file changed that the test
+// only reaches through another module, or that is a part of its own module.
+fn test_fast_cones_rerun_tests_after_a_dependency_changed() {
+	os.chdir(selection_root)!
+	write_cone_project('conecache')
+	cache_dir := os.join_path(selection_root, 'cone verdicts')
+	args := ['test', '--fast-cones', '--cache=${cache_dir}', 'conecache']
+	assert_selection_summary(run_selection(args), 0, '3 passed, 3 total')
+	again := run_selection(args)
+	assert again.exit_code == 0, again.output
+	assert again.output.contains('cache: 3 test file(s) passed from cache'), again.output
+	for changed in [
+		['deep/deep.v', 'pub fn value() int { return 2 }', 'indirect_test.v'],
+		['own/own.v', 'fn value() int { return 2 }', 'own_test.v'],
+	] {
+		path := os.join_path(selection_root, 'conecache', changed[0])
+		original := os.read_file(path)!
+		os.write_file(path, original.all_before('\n') + '\n\n' + changed[1] + '\n')!
+		result := run_selection(args)
+		os.write_file(path, original)!
+		assert result.exit_code == 1, '${changed[0]}: ${result.output}'
+		assert result.output.contains(changed[2]), result.output
+		assert result.output.contains('cache: 2 test file(s) passed from cache'), result.output
+		assert result.output.contains('1 failed, 1 total'), result.output
+	}
+}
+
+fn test_fast_cones_select_tests_of_a_changed_dependency() {
+	os.chdir(selection_root)!
+	write_cone_project('conechanged')
+	os.exec_opt(['git', 'add', '.'])!
+	os.exec_opt(['git', '-c', 'user.email=test@example.com', '-c', 'user.name=test', 'commit',
+		'-q', '-m', 'cone fixtures'])!
+	args := ['test', '--fast-cones', '--changed', 'conechanged']
+	for changed in [['deep/deep.v', 'indirect_test.v'], ['own/own.v', 'own/own_test.v']] {
+		path := os.join_path(selection_root, 'conechanged', changed[0])
+		original := os.read_file(path)!
+		os.write_file(path, original + '\n// changed\n')!
+		result := run_selection(args)
+		os.write_file(path, original)!
+		assert_selection_summary(result, 0, '1 passed, 1 total')
+		assert os.is_file(os.join_path(selection_root, 'conechanged', changed[1] + '.executed')), result.output
+	}
+}
+
 fn test_cache_skips_a_passing_test_on_the_second_run() {
 	os.chdir(selection_root)!
 	cache_dir := os.join_path(selection_root, 'verdict cache')
@@ -452,4 +657,128 @@ fn test_cache_does_not_record_constraint_skips() {
 	result := run_selection(['test', '--cache=${cache_dir}', 'constraints/multiwindow_test.v'])
 	assert_selection_summary(result, 0, '1 skipped, 1 total')
 	assert os.walk_ext(cache_dir, '.verdict').len == 0
+}
+
+// A pass is reused only under the same execution mode, however that mode is spelled.
+// Dry runs show what the cache would skip without building the test again.
+fn test_cache_is_not_shared_between_execution_modes() {
+	os.chdir(selection_root)!
+	names := ['VTEST_TIMEOUT', 'VTEST_RUN_TIMEOUT', 'VTEST_RETRY_TIMEOUT', 'VTEST_NO_BATCH',
+		'VTEST_BATCH_SIZE', 'VTEST_MODULE_BATCH_SIZE', 'VTEST_NOCACHE', 'VTEST_NO_SHARED_V3',
+		'VTEST_FAIL_FAST']
+	mut saved := map[string]string{}
+	for name in names {
+		if value := os.getenv_opt(name) {
+			saved[name] = value
+		}
+		os.unsetenv(name)
+	}
+	defer {
+		for name in names {
+			if name in saved {
+				os.setenv(name, saved[name], true)
+			} else {
+				os.unsetenv(name)
+			}
+		}
+	}
+	test_file := 'ordinary/pass_test.v'
+	cache_arg := '--cache=' + os.join_path(selection_root, 'mode verdicts')
+	first := run_selection(['test', cache_arg, test_file])
+	assert_selection_summary(first, 0, '1 passed, 1 total')
+	default_timeout := testing.default_test_timeout_s.str()
+	for reused, modes in {
+		'yes': [
+			[''],
+			['', '-timeout', default_timeout],
+			['VTEST_TIMEOUT=${default_timeout}'],
+			['VTEST_RUN_TIMEOUT=${default_timeout}'],
+			['VTEST_TIMEOUT=1', '-timeout', default_timeout],
+			['VTEST_NO_BATCH=0'],
+			['VTEST_FAIL_FAST=1'],
+		]
+		'no':  [
+			['', '-timeout', '1'],
+			['VTEST_TIMEOUT=1'],
+			['VTEST_RUN_TIMEOUT=1'],
+			['', '-retry-timeouts'],
+			['VTEST_RETRY_TIMEOUT=1'],
+			['VTEST_NO_BATCH=1'],
+		]
+	} {
+		for mode in modes {
+			name, value := mode[0].split_once('=') or { '', '' }
+			if name != '' {
+				os.setenv(name, value, true)
+			}
+			mut args := mode[1..].clone()
+			args << [cache_arg, test_file]
+			paths, notes := run_dry_selection(args)
+			if name != '' {
+				os.unsetenv(name)
+			}
+			expected := if reused == 'yes' { []string{} } else { [test_file] }
+			assert paths == expected, '${mode}: ${notes}'
+		}
+	}
+}
+
+const cone_stub_source = 'module main\nimport os\nfn main() {\n' +
+	'\targs := os.args[1..]\n' +
+	'\tif args.len > 0 && args[0] == "-print-v-files" {\n' +
+	'\t\tlog := os.getenv("VTEST_CONE_LOG")\n' +
+	'\t\tif log != "" {\n' +
+	'\t\t\tmut f := os.open_file(log, "a")!\n' +
+	'\t\t\tf.write_string(args.last() + "\\n")!\n' +
+	'\t\t\tf.close()\n' +
+	'\t\t}\n' +
+	'\t}\n' +
+	'\treal := os.getenv("VTEST_REAL_VEXE")\n' +
+	'\tmut cmd := [real]\n' +
+	'\tcmd << args\n' +
+	'\tres := os.exec(cmd)\n' +
+	'\tif res.output != "" { print(res.output) }\n' +
+	'\texit(res.exit_code)\n}\n'
+
+// `--changed --cache` must compute each test file's dependency cone only once.
+fn test_changed_and_cache_compute_each_cone_once() {
+	os.chdir(selection_root)!
+	os.exec_opt(['git', 'config', 'core.autocrlf', 'false'])!
+	ext := $if windows { '.exe' } $else { '' }
+	stub := os.join_path(selection_root, 'cone_stub' + ext)
+	stub_src := os.join_path(selection_root, 'cone_stub.v')
+	os.write_file(stub_src, cone_stub_source)!
+	build := cmdexec.run_with_timeout(@VEXE, ['-cc', 'tcc', '-o', stub, stub_src], 180_000)
+	assert build.exit_code == 0, build.output
+	runner_file := os.join_path(selection_root, 'cmd/tools/testing/output_normal.v')
+	os.mkdir_all(os.dir(runner_file))!
+	os.write_file(runner_file, 'module testing\n')!
+	write_selection_fixture('cone/lib/lib.v', 'module lib\n\npub fn value() int { return 1 }\n')
+	write_selection_fixture('cone/a_test.v',
+		'import lib\n\nfn test_a() { assert lib.value() >= 1 }\n')
+	write_selection_fixture('cone/b_test.v',
+		'import lib\n\nfn test_b() { assert lib.value() >= 1 }\n')
+	os.exec_opt(['git', 'add', 'cone'])!
+	os.exec_opt(['git', '-c', 'user.email=test@example.com', '-c', 'user.name=test', 'commit',
+		'-q', '-m', 'cone fixtures'])!
+	write_selection_fixture('cone/lib/lib.v', 'module lib\n\npub fn value() int { return 2 }\n')
+	log := os.join_path(selection_root, 'cone_calls.log')
+	os.rm(log) or {}
+	saved_vexe := os.getenv('VEXE')
+	saved_log := os.getenv_opt('VTEST_CONE_LOG') or { '' }
+	saved_real := os.getenv_opt('VTEST_REAL_VEXE') or { '' }
+	defer {
+		os.setenv('VEXE', saved_vexe, true)
+		os.setenv('VTEST_CONE_LOG', saved_log, true)
+		os.setenv('VTEST_REAL_VEXE', saved_real, true)
+	}
+	os.setenv('VEXE', stub, true)
+	os.setenv('VTEST_CONE_LOG', log, true)
+	os.setenv('VTEST_REAL_VEXE', @VEXE, true)
+	cache_dir := os.join_path(selection_root, 'cone verdicts')
+	result := run_selection(['test', '--changed', '--cache=${cache_dir}', 'cone'])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('2 passed, 2 total'), result.output
+	calls := os.read_file(log) or { panic(err) }.split_into_lines().filter(it != '')
+	assert calls.len == 2, 'expected one -print-v-files call per test file, got: ${calls}'
 }

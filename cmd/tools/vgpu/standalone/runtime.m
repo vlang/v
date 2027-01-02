@@ -142,15 +142,16 @@ int vg_import(unsigned index, unsigned field) {
 int vg_load_module(unsigned start, unsigned length, unsigned module_id) {
     @autoreleasepool {
         if (!module_id || start >= source.length || length > source.length-start) return 0;
-        // Mirror the bootstrap reader's zero-length builtin case import.
+        // Mirror the bootstrap reader's zero-length import of the builtin module.
         if (!length && module_id == source.length + 1) {
             offsets.length -= 4;
-            if (!append_file(@"vlib/builtin/rune_map.v") ||
-                !append_file(@"cmd/tools/vgpu/builtin/case.v")) return 0;
+            for (NSString *file in @[@"vlib/builtin/rune_map.v", @"cmd/tools/vgpu/builtin/case.v",
+                                     @"cmd/tools/vgpu/builtin/number.v", @"cmd/tools/vgpu/builtin/string.v"]) {
+                if (!append_file(file)) return 0;
+                [modules appendBytes:&module_id length:4];
+            }
             unsigned end = (unsigned)source.length;
             [offsets appendBytes:&end length:4];
-            [modules appendBytes:&module_id length:4];
-            [modules appendBytes:&module_id length:4];
             return (int)paths.count;
         }
         NSString *name = [[NSString alloc] initWithBytes:(const char *)source.bytes + start
@@ -176,6 +177,32 @@ int vg_load_embed(unsigned start, unsigned length, unsigned tag) {
         const unsigned *starts = offsets.bytes;
         NSUInteger file = 0;
         while (file+1 < paths.count && starts[file+1] <= start) file++;
+        if (start && ((const char *)source.bytes)[start-1] == '@') {
+            // The path of the requesting file, its directory or its module root.
+            char resolved[PATH_MAX];
+            if (!realpath(paths[file].fileSystemRepresentation, resolved)) return 0;
+            NSString *origin = @(resolved), *text = origin;
+            if (![name isEqualToString:@"FILE"]) text = origin.stringByDeletingLastPathComponent;
+            if ([name isEqualToString:@"VMODROOT"])
+                for (NSString *parent = text; ; parent = parent.stringByDeletingLastPathComponent) {
+                    if ([NSFileManager.defaultManager
+                            fileExistsAtPath:[parent stringByAppendingPathComponent:@"v.mod"]]) {
+                        text = parent;
+                        break;
+                    }
+                    if (parent.length < 2) break;
+                }
+            offsets.length -= 4;
+            unsigned begin = (unsigned)source.length, padding = 0;
+            [offsets appendBytes:&begin length:4];
+            [source appendBytes:text.UTF8String length:strlen(text.UTF8String)];
+            [source appendBytes:&padding length:4];
+            [paths addObject:origin];
+            [modules appendBytes:&tag length:4];
+            unsigned end = (unsigned)source.length;
+            [offsets appendBytes:&end length:4];
+            return (int)paths.count;
+        }
         NSString *prefix = @"@VEXEROOT/";
         NSString *path = [name hasPrefix:prefix]
             ? [NSFileManager.defaultManager.currentDirectoryPath

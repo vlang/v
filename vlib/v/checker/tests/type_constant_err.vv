@@ -1,0 +1,25 @@
+struct User {}
+
+enum Color {
+	red
+}
+
+type Percent = int in 0 .. 100
+
+fn User.new() User {
+	return User{}
+}
+
+fn (u User) limit() int {
+	return 1
+}
+
+const User.new = 1
+const User.limit = 2
+const User.name = 'x'
+const Color.red = 1
+const Percent.max = 3
+const Nope.x = 1
+
+fn main() {
+}

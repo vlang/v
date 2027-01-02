@@ -7084,7 +7084,8 @@ pub fn (tc &TypeChecker) bare_const_key_is_visible_in_module(key string, module_
 		return true
 	}
 	owner := tc.const_modules[key] or { return true }
-	return owner == 'builtin'
+	// Only the lowering of `T.max_age` names a type constant of main in another module.
+	return owner == 'builtin' || key.contains(flat.type_constant_marker)
 }
 
 // const_key_in_module returns the key of the constant that the bare `name` names in the
@@ -10392,6 +10393,9 @@ mut:
 struct PrivateConstCandidate {
 	index       int
 	file_module string
+	// Found by the member of a type constant alone, which only `T.max_age` in a generic
+	// body names: which type it is called with is not known there.
+	by_member bool
 }
 
 // diagnose_unused_private_declarations reports private declarations that are not reachable from used code.
@@ -10779,6 +10783,12 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 			const_keys[field.value] << key
 			if qname != field.value {
 				const_keys[qname] << key
+			}
+			if _, member := flat.decode_type_constant_name(field.value) {
+				const_keys[member] << PrivateConstCandidate{
+					...key
+					by_member: true
+				}
 			}
 		}
 	}
@@ -21783,11 +21793,6 @@ fn attribute_name_is(raw string, name string) bool {
 	return end - start == name.len && string_bytes_equal_at(raw, start, name)
 }
 
-// autofree_enabled reports whether compatibility autofree lowering is active.
-pub fn (tc &TypeChecker) autofree_enabled() bool {
-	return tc.autofree_mode
-}
-
 // destructor_method_name returns the cleanup method name for owned values:
 // `free` under -autofree, `drop` otherwise. Every pass that roots or emits a
 // destructor uses this single spelling, so the two modes cannot drift apart.
@@ -22108,7 +22113,7 @@ fn (mut tc TypeChecker) check_const_field_values(node flat.Node) {
 				tc.check_generated_value_name(field_id, field.value, 'const name', tc.node_value_diagnostic_pos(field_id))
 			}
 		} else if tc.should_check_source_name(field_id) && !field.value.starts_with('C.')
-			&& field.value != field.value.to_lower() {
+			&& type_constant_member(field.value) != type_constant_member(field.value).to_lower() {
 			tc.record_value_error(.duplicate_decl, 'const names cannot contain uppercase letters, use snake_case instead', field_id)
 		}
 		if tc.has_explicit_import(field.value) {
@@ -22135,6 +22140,13 @@ fn (mut tc TypeChecker) check_const_field_values(node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, 'overflow in implicit type `int`, use explicit type casting instead', expr_id, tc.a.nodes[int(expr_id)].pos)
 		}
 	}
+}
+
+// type_constant_member returns `max_age` for the constant that holds `User.max_age`, and
+// the name itself for any other constant.
+fn type_constant_member(name string) string {
+	_, member := flat.decode_type_constant_name(name) or { return name }
+	return member
 }
 
 fn (tc &TypeChecker) addressed_fixed_array_const_self_reference(qname string, expr_id flat.NodeId, name string) bool {

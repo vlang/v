@@ -62,6 +62,7 @@ $if !skip_ssa ? {
 
 $if !skip_wasm ? {
 	import v.gen.wasm as wasmgen
+	import wit
 }
 import v.gen.js as jsgen
 import v.gen.ts as tsgen
@@ -6304,7 +6305,7 @@ fn js_validate_initializers(a &flat.FlatAst, decl &flat.Node) ! {
 			}
 		}
 		kind := if decl.kind == .const_decl { 'constant' } else { 'global' }
-		return error('${backend_node_location(a, *field)}error: the JavaScript/TypeScript backend does not support this ${kind} initializer for `${field.value}`')
+		return error('${backend_node_location(a, *field)}error: the JavaScript/TypeScript backend does not support this ${kind} initializer for `${flat.display_type_constants(field.value)}`')
 	}
 }
 
@@ -12084,7 +12085,22 @@ fn v_driver_option_requires_value(option string) bool {
 		'-printfn', '-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns',
 		'-subsystem', '-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon',
 		'-line-info', '-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
-		'-max-generic-instances', '-std', '-c-extensions', '-cxx-std']
+		'-print-v-files-manifest', '-max-generic-instances', '-std', '-c-extensions', '-cxx-std',
+		'-wit']
+}
+
+// read_component_wit returns the source of the WIT file of `-component`, which has to be valid
+// and to declare exactly one world.
+fn read_component_wit(path string) !string {
+	source := os.read_file(path) or { return error('cannot read `${path}`: ${err.msg()}') }
+	$if !skip_wasm ? {
+		doc := wit.parse(source) or { return error('${path}:${err.msg()}') }
+		wit.validate(doc) or { return error('${path}:${err.msg()}') }
+		if doc.worlds.len != 1 {
+			return error('${path}: -component needs a WIT file with exactly one world, but this one has ${doc.worlds.len}')
+		}
+	}
+	return source
 }
 
 // format_v_dumped_c_flags keeps value-taking flags on one line with their value, as V 0.5.2
@@ -13098,6 +13114,9 @@ pub fn run(args []string) {
 	mut is_livemain := false
 	mut is_liveshared := false
 	mut hot_fn := ''
+	mut is_component := false
+	mut wit_file := ''
+	mut wit_source := ''
 	mut subsystem := pref.Subsystem.auto
 	mut icon_path := ''
 	mut is_strict := false
@@ -13150,6 +13169,7 @@ pub fn run(args []string) {
 	mut static_analysis := false
 	mut hide_warnings := false
 	mut print_v_files := false
+	mut cone_manifest := ''
 	mut print_watched_files := false
 	mut only_check_syntax := false
 	mut check_only := false
@@ -13302,6 +13322,12 @@ pub fn run(args []string) {
 			ext_backend_command = flag.ext_backend_command
 			backend_explicit = !backend_from_project
 			i++
+		} else if args[i] == '-component' {
+			is_component = true
+			i++
+		} else if args[i] == '-wit' && i + 1 < args.len {
+			wit_file = args[i + 1]
+			i += 2
 		} else if args[i] in ['-es', '--es'] && i + 1 < args.len {
 			es_version = jsgen.parse_es_version(args[i + 1]) or {
 				eprintln('invalid value for `${args[i]}`: ${args[i + 1]} (expected ${jsgen.es_version_values})')
@@ -13892,6 +13918,13 @@ pub fn run(args []string) {
 		} else if args[i] == '-Wfatal-errors' {
 			fatal_errors = true
 			i++
+		} else if args[i] == '-print-v-files-manifest' && i + 1 < args.len {
+			// Every input goes through the front end that `-print-v-files` uses, up to the
+			// parser. No C compiler or module cache takes part.
+			cone_manifest = args[i + 1]
+			print_v_files = true
+			no_cache = true
+			i += 2
 		} else if args[i] == '-print-v-files' {
 			print_v_files = true
 			i++
@@ -14003,6 +14036,22 @@ pub fn run(args []string) {
 				}
 			}
 			i++
+		}
+	}
+	mut cone_inputs := []ConeInput{}
+	if cone_manifest != '' {
+		if input_file != '' {
+			eprintln('`-print-v-files-manifest` takes its inputs from the manifest, not from the command line')
+			exit(1)
+		}
+		cone_inputs = read_cone_manifest(cone_manifest) or {
+			eprintln('cannot read the `-print-v-files-manifest` file `${cone_manifest}`: ${err.msg()}')
+			exit(1)
+		}
+		input_file = cone_representative(cone_inputs)
+		if input_file == '' {
+			print_rejected_cone_inputs(cone_inputs)
+			return
 		}
 	}
 	// A target manifest is data: read and validate it before the target is
@@ -14263,6 +14312,31 @@ pub fn run(args []string) {
 		no_cache = true
 	}
 	should_run = should_run && !skip_running
+	if is_component || wit_file != '' {
+		problem := if !is_component {
+			'-wit requires -component'
+		} else if wit_file == '' {
+			'-component requires -wit <file.wit>'
+		} else if backend != 'wasm' {
+			'-component requires -b wasm'
+		} else if should_run || is_test_command || is_v_test_file(input_file, backend, pref.host_target()) {
+			'-component cannot be used with run, crun or test'
+		} else if is_shared {
+			'-component cannot be used with -shared'
+		} else if output_file == '-' {
+			'-component cannot write to standard output'
+		} else {
+			''
+		}
+		if problem != '' {
+			eprintln('error: ${problem}')
+			exit(1)
+		}
+		wit_source = read_component_wit(wit_file) or {
+			eprintln('error: ${err.msg()}')
+			exit(1)
+		}
+	}
 	if c_opt_level != '' {
 		// A first-class -O level and an -O smuggled through -cflags or CFLAGS
 		// cannot both apply: refuse rather than letting the C compiler's
@@ -14958,7 +15032,7 @@ pub fn run(args []string) {
 		eprintln('fastc-phase driver.prefs ${driver_sw.elapsed().microseconds()}us')
 	}
 	prefs.target = target
-	prefs.wasm_cabi = 'wasm_cabi' in user_defines
+	prefs.wasm_cabi = is_component || 'wasm_cabi' in user_defines
 	prefs.output_cross_c = output_cross_c
 	prefs.thread_stack_size = if thread_stack_size_set {
 		thread_stack_size
@@ -14972,13 +15046,8 @@ pub fn run(args []string) {
 		// a production benchmark binary in /tmp). The explicit compiler entry owns
 		// this build, so resolve builtin and vlib beside that input instead of VEXE.
 		resolve_vroot_for_input(prefs.vroot, os.real_path(input_file))
-	} else if pref.has_macos_v_caller_environment() && prefs.vexe.len > 0 {
-		// The macOS dispatcher sets VEXE to the invoking compiler. Preserve that
-		// checkout instead of selecting another V checkout around the input. A
-		// compiler produced with `v self -o /other/path` still uses its baked root.
-		embedded_vroot(prefs.vroot, prefs.vexe, input_file)
 	} else {
-		resolve_vroot_for_input(prefs.vroot, input_file)
+		v_entry_vroot(prefs, input_file)
 	}
 	// Cgen derives its root from real source paths, while an input reached through a
 	// symlink (`/tmp` and `/var` on macOS) yields the unresolved spelling. Cached
@@ -15952,6 +16021,22 @@ pub fn run(args []string) {
 	}
 	if no_builtin {
 		builtin_files = []
+	}
+	if cone_manifest != '' {
+		if backend != 'c' || building_v || is_prof || is_trace_calls || is_livemain || is_liveshared
+			|| manifest_preludes.len > 0 || file_list.len > 0 {
+			eprintln('`-print-v-files-manifest` supports the C backend, without compiler builds, profiling, call tracing, live reloading, manifest preludes or file lists')
+			exit(1)
+		}
+		mut implicit_modules := [sync_import_node().value, closure_import_node().value]
+		if check_overflow || check_casts {
+			implicit_modules << overflow_import_node().value
+		}
+		if 'is_coroutine' in prefs.user_defines {
+			implicit_modules << 'coroutines'
+		}
+		print_cone_batch(mut p.a, mut prefs, cone_inputs, builtin_files, implicit_modules)
+		return
 	}
 	if minimal_literal_output && (target.os == 'macos' || native_ssa_backend) {
 		builtin_files = builtin_files.filter(is_minimal_literal_output_builtin_file(it))
@@ -18928,6 +19013,7 @@ pub fn run(args []string) {
 			m.release_codegen_analysis_metadata()
 			mut g := wasmgen.SSAGen.new(m)
 			g.set_wasm_cabi(prefs.wasm_cabi)
+			g.set_start_on_instantiation(is_component) // a component does not export `_start`
 			g.declare_explicit_exports(a.export_fn_names.values())
 			mut main_fn := config.main_fn
 			mut exports := config.exports.clone()
@@ -18948,13 +19034,21 @@ pub fn run(args []string) {
 				eprintln(err.msg())
 				exit(1)
 			}
-			wasm_existed_before := os.exists(output_file)
-			g.write(output_file) or {
-				eprintln('error writing ${output_file}')
-				exit(1)
-			}
 			for warning in g.warnings_list() {
 				eprintln('wasm: ${warning}')
+			}
+			mut wasm_bytes := g.compile()
+			if is_component {
+				doc := wit.parse(wit_source) or { panic(err) } // read_component_wit checked it
+				wasm_bytes = wit.wrap_component(wasm_bytes, doc, '') or {
+					eprintln('error: ${wit_file}:${err.msg()}')
+					exit(1)
+				}
+			}
+			wasm_existed_before := os.exists(output_file)
+			os.write_file_array(output_file, wasm_bytes) or {
+				eprintln('error writing ${output_file}')
+				exit(1)
 			}
 			b.step('wasm gen')
 			if should_run {
@@ -25857,6 +25951,14 @@ fn v_directory_user_files(mut a flat.FlatAst, dir string, prefs &pref.Preference
 	return files
 }
 
+// imported_module_files lists the source files that an import of the module in `dir` loads.
+fn imported_module_files(mut a flat.FlatAst, dir string, prefs &pref.Preferences) []string {
+	return v_directory_user_files(mut a, dir, prefs, false, false) or {
+		prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(dir, prefs.user_defines,
+			prefs.backend, prefs.target))
+	}
+}
+
 fn collect_v_directory_user_files_rec(mut a flat.FlatAst, module_root string, dir string, prefs &pref.Preferences, is_test_command bool, mut seen_dirs map[string]bool, mut seen_files map[string]bool, mut files []string) {
 	if !os.is_dir(dir) {
 		return
@@ -26027,8 +26129,7 @@ fn expand_single_test_file_inputs(mut a flat.FlatAst, user_files []string, prefs
 
 fn same_dir_module_source_files(mut a flat.FlatAst, test_file string, module_name string, prefs &pref.Preferences) []string {
 	dir := os.dir(test_file)
-	mut all_files := prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(dir,
-		prefs.user_defines, prefs.backend, prefs.target))
+	mut all_files := module_dir_v_files(prefs, dir)
 	// A `subdirs` manifest makes several directories one source module. When a
 	// test file sits in one of those virtual directories, include
 	// the complete module instead of only its physical-directory siblings.
@@ -26204,6 +26305,18 @@ fn v_module_resolution_root(input string) string {
 
 fn nearest_vmod_root_for_file(path string) string {
 	return util.nearest_vmod_root(path) or { '' }
+}
+
+// v_entry_vroot returns the V checkout that a build of `input_file` uses, given default
+// preferences.
+fn v_entry_vroot(prefs &pref.Preferences, input_file string) string {
+	if pref.has_macos_v_caller_environment() && prefs.vexe.len > 0 {
+		// The macOS dispatcher sets VEXE to the invoking compiler. Preserve that
+		// checkout instead of selecting another V checkout around the input. A
+		// compiler produced with `v self -o /other/path` still uses its baked root.
+		return embedded_vroot(prefs.vroot, prefs.vexe, input_file)
+	}
+	return resolve_vroot_for_input(prefs.vroot, input_file)
 }
 
 // resolve_vroot_for_input resolves the V repo root for the compiler being built.
@@ -27945,6 +28058,7 @@ fn skipped_backend_modules(prefs &pref.Preferences) map[string]bool {
 	}
 	if 'skip_wasm' in prefs.user_defines {
 		skipped['v.gen.wasm'] = true
+		skipped['wit'] = true
 	}
 	if 'skip_ssa' in prefs.user_defines {
 		skipped['v.ssa'] = true
@@ -32002,10 +32116,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 			mod_dir_exists := mod_dir.len > 0 && os.is_dir(mod_dir)
 			mod_real_dir := if mod_dir_exists { a.record_source_path(mod_dir) } else { '' }
 			mod_files := if mod_dir_exists {
-				v_directory_user_files(mut a, mod_dir, prefs, false, false) or {
-					prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(mod_dir,
-						prefs.user_defines, prefs.backend, prefs.target))
-				}
+				imported_module_files(mut a, mod_dir, prefs)
 			} else {
 				[]string{}
 			}
