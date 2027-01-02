@@ -11,10 +11,11 @@ struct Inner {
 }
 
 struct Item {
-	name  ?Name
-	text  ?string
-	list  ?[]string
-	inner Inner
+	name   ?Name
+	text   ?string
+	list   ?[]string
+	inner  Inner
+	backup Name
 }
 
 type Value = Item | string
@@ -29,6 +30,13 @@ struct Pair {
 }
 
 type Tree = Leaf | Pair
+
+struct Ref {
+	text string
+	next &Leaf
+}
+
+type Link = Leaf | Ref
 
 fn double(text string) string {
 	return text.repeat(2)
@@ -77,6 +85,30 @@ fn text_of_name() string {
 	return (item.name or { Name{} }).text
 }
 
+fn backup_text() string {
+	item := Item{
+		backup: new_name('b')
+	}
+	return item.text or { item.backup.text }
+}
+
+fn backup_list() []string {
+	item := Item{
+		backup: new_name('b')
+	}
+	return item.list or {
+		name := item.name or { Name{} }
+		if name.text.len > 0 { name.parts } else { item.backup.parts }
+	}
+}
+
+fn backup_name() Name {
+	item := Item{
+		backup: new_name('b')
+	}
+	return item.name or { (item.backup) }
+}
+
 fn use_or() {
 	first := name_of() or { Name{} }
 	assert first.text == 'nn' && first.parts == ['nn']
@@ -90,11 +122,99 @@ fn use_or() {
 	assert fifth == ['ll']
 	sixth := text_of_name()
 	assert sixth == 'nn'
+	seventh := backup_text()
+	assert seventh == 'bb'
+	eighth := backup_list()
+	assert eighth == ['bb']
+	ninth := backup_name()
+	assert ninth.text == 'bb' && ninth.parts == ['bb']
 }
 
 fn new_tree() Tree {
 	leaf := Tree(Leaf{double('p')})
 	return Tree(Pair{double('f'), &leaf})
+}
+
+// The slot with the address takes the storage of the local, so the other slot is a copy.
+fn cast_and_local() (Tree, Tree) {
+	leaf := Tree(Leaf{double('p')})
+	return Tree(Pair{double('f'), &leaf}), leaf
+}
+
+fn local_and_cast() (Tree, Tree) {
+	leaf := Tree(Leaf{double('p')})
+	return leaf, Tree(Pair{double('f'), &leaf})
+}
+
+fn sum_and_local() (Tree, Tree) {
+	leaf := Tree(Leaf{double('p')})
+	return Pair{double('f'), &leaf}, leaf
+}
+
+fn struct_and_local() (Pair, Tree) {
+	leaf := Tree(Leaf{double('p')})
+	return Pair{double('f'), &leaf}, leaf
+}
+
+fn cast_and_branch(use_leaf bool) (Tree, Tree) {
+	leaf := Tree(Leaf{double('p')})
+	return Tree(Pair{double('f'), &leaf}), if use_leaf { leaf } else { Tree(Leaf{'z'}) }
+}
+
+fn cast_and_field() (Link, string) {
+	leaf := Leaf{double('p')}
+	return Link(Ref{double('f'), &leaf}), leaf.text
+}
+
+fn two_addresses() (Tree, Tree) {
+	leaf := Tree(Leaf{double('p')})
+	return Tree(Pair{double('f'), &leaf}), Tree(Pair{double('g'), &leaf})
+}
+
+// Each of these functions frees one slot of the result and gives the other one back.
+fn first_slot(kind int) Tree {
+	if kind == 0 {
+		tree, leaf := cast_and_local()
+		assert tree_text(leaf) == 'pp'
+		return tree
+	}
+	if kind == 1 {
+		tree, leaf := sum_and_local()
+		assert tree_text(leaf) == 'pp'
+		return tree
+	}
+	if kind == 2 {
+		pair, leaf := struct_and_local()
+		assert tree_text(leaf) == 'pp'
+		return pair
+	}
+	if kind == 3 {
+		tree, leaf := cast_and_branch(true)
+		assert tree_text(leaf) == 'pp'
+		return tree
+	}
+	tree, other := two_addresses()
+	assert tree_text(other) == 'ggpp'
+	return tree
+}
+
+fn second_slot() Tree {
+	leaf, tree := local_and_cast()
+	assert tree_text(leaf) == 'pp'
+	return tree
+}
+
+fn first_link() Link {
+	link, text := cast_and_field()
+	assert text == 'pp'
+	return link
+}
+
+fn link_text(link Link) string {
+	return match link {
+		Leaf { link.text.clone() }
+		Ref { link.text + link.next.text }
+	}
 }
 
 fn tree_text(tree Tree) string {
@@ -113,6 +233,20 @@ fn main() {
 		tree := new_tree()
 		assert tree_text(tree) == 'ffpp'
 	}
+	for kind in 0 .. 5 {
+		tree := first_slot(kind)
+		// New strings take the storage that the first slot would share with the freed one.
+		others := [double('1'), double('2'), double('3')]
+		assert tree_text(tree) == 'ffpp', kind.str()
+		assert others.len == 3
+	}
+	tree := second_slot()
+	others := [double('1'), double('2'), double('3')]
+	assert tree_text(tree) == 'ffpp'
+	link := first_link()
+	more := [double('1'), double('2'), double('3')]
+	assert link_text(link) == 'ffpp'
+	assert others.len == more.len
 	println('ok')
 }
 "
@@ -144,4 +278,43 @@ fn test_autofree_returned_local_part() {
 			assert r.count('free ptr:') == allocs, '${jobs} ${name}: ${out.output}'
 		}
 	}
+}
+
+// A value that has no copy cannot be in a slot after the one that keeps its address.
+fn test_autofree_returned_uncopyable_local_and_its_address() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_returned_uncopyable_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'struct Handle {
+mut:
+	data voidptr
+}
+
+fn (mut h Handle) free() {
+	unsafe { free(h.data) }
+}
+
+struct Holder {
+	next &Handle
+}
+
+type Value = Holder | int
+
+fn both() (Value, Handle) {
+	handle := Handle{unsafe { malloc(8) }}
+	return Value(Holder{&handle}), handle
+}
+
+fn main() {
+	_, handle := both()
+	println(isnil(handle.data))
+}
+') or {
+		panic(err)
+	}
+	out := os.exec([@VEXE, '-no-retry-compilation', '-autofree', '-gc', 'none', '-o',
+		os.join_path(root, 'main.c'), source])
+	assert out.exit_code != 0, out.output
+	assert out.output.contains('cannot move `handle` because this `return` also gives `&handle`'), out.output
 }
