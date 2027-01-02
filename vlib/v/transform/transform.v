@@ -8534,16 +8534,16 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
 			typ = raw_type
 		}
 	}
-	if typ == 0 {
+	if !is_known_type(typ) {
 		typ = t.node_type(transformed)
 	}
-	if typ == 0 {
+	if !is_known_type(typ) {
 		typ = t.reliable_stringify_type(transformed)
 	}
-	if typ == 0 {
+	if !is_known_type(typ) {
 		typ = t.reliable_stringify_type(expr_id)
 	}
-	if typ == 0 {
+	if !is_known_type(typ) {
 		typ = t.node_type(expr_id)
 	}
 	if t.stringify_type_has_generic_placeholder(typ) {
@@ -14806,11 +14806,14 @@ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
 	}
 	// route a value `match`/`if` dumped operand (e.g. `dump(match x { ... })`)
 	// through value lowering so its propagating arms are lowered as values.
+	saved_in_call_callee := t.in_call_callee
+	t.in_call_callee = false
 	mut child := if t.is_value_match_or_if_operand(child_id) {
 		t.transform_value_operand(child_id)
 	} else {
 		t.transform_expr(child_id)
 	}
+	t.in_call_callee = saved_in_call_callee
 	if child_node.kind == .dump_expr {
 		// The inner dump already read a variable through the pointer that stores it.
 		inner_type := t.node_type(child)
@@ -27170,12 +27173,10 @@ fn (mut t Transformer) transform_selector_expr(id NodeId, node Node) NodeId {
 		// struct, and C generation picks the method of the type it sees.
 		if alias_receiver_id != 0 {
 			base_type_id := t.node_type(new_base)
-			base_type_shape_4 := source_type_shape(base_type_id)
-			if t.trim_pointer_type(base_type_id) != alias_receiver_id {
-				target := if base_type_shape_4.has(.pointer) {
-					pointer_to(alias_receiver_id)
-				} else {
-					alias_receiver_id
+			if t.trim_all_pointer_type(base_type_id) != alias_receiver_id {
+				mut target := alias_receiver_id
+				for _ in 0 .. dump_pointer_depth_id(base_type_id) {
+					target = pointer_to(target)
 				}
 				new_base = t.cast_to(target, new_base)
 			}

@@ -4742,14 +4742,32 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 	} else if clean is types.Alias {
 		receiver_name_id = clean.source_type_id()
 		base_receiver_name_id := clean.base_type.source_type_id()
-		if g.resolve_method_name(receiver_name_id, method).len == 0
-			&& g.resolve_method_name(base_receiver_name_id, method).len > 0 {
-			// A true alias (`type A = S`) inherits methods declared on its
-			// underlying type. Use that declaration's receiver/signature for
-			// the method-value wrapper when the alias has no method of its own.
-			receiver_name_id = base_receiver_name_id
-		} else if alias_method := g.find_alias_method(base_receiver_name_id, method) {
-			receiver_name_id = flat.source_type_id(alias_method.all_before_last('.'))
+		if g.resolve_method_name(receiver_name_id, method).len == 0 {
+			underlying := types.unalias_type(clean.base_type)
+			if g.resolve_method_name(base_receiver_name_id, method).len > 0 {
+				// A true alias (`type A = S`) inherits methods declared on its
+				// underlying type. Use that declaration's receiver/signature for
+				// the method-value wrapper when the alias has no method of its own.
+				receiver_name_id = base_receiver_name_id
+			} else if underlying is types.Array
+				&& g.resolve_method_name(flat.source_type_id('array'), method).len > 0 {
+				receiver_name_id = flat.source_type_id('array')
+			} else if underlying is types.Map
+				&& g.resolve_method_name(flat.source_type_id('map'), method).len > 0 {
+				receiver_name_id = flat.source_type_id('map')
+			} else if alias_method := g.find_alias_method(base_receiver_name_id, method) {
+				receiver_name_id = flat.source_type_id(alias_method.all_before_last('.'))
+			}
+		}
+	} else if clean is types.Array {
+		receiver_name_id = clean.source_type_id()
+		if g.resolve_method_name(receiver_name_id, method).len == 0 {
+			receiver_name_id = flat.source_type_id('array')
+		}
+	} else if clean is types.Map {
+		receiver_name_id = clean.source_type_id()
+		if g.resolve_method_name(receiver_name_id, method).len == 0 {
+			receiver_name_id = flat.source_type_id('map')
 		}
 	} else if clean is types.String || clean is types.Primitive || clean is types.Char
 		|| clean is types.Rune {
@@ -4779,8 +4797,15 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 	// are registered on the corresponding builtin structs. They follow the same
 	// field-before-method rule (`s.str` is string storage, not the bound `str()`
 	// method).
-	if clean is types.String || clean is types.Array || clean is types.Map {
-		if _ := g.usable_struct_field_type(clean.source_type_id(), method) {
+	underlying_builtin := types.unalias_type(clean)
+	builtin_storage_id := match underlying_builtin {
+		types.String { flat.source_type_string }
+		types.Array { flat.source_type_id('array') }
+		types.Map { flat.source_type_id('map') }
+		else { u32(0) }
+	}
+	if builtin_storage_id != 0 {
+		if _ := g.usable_struct_field_type(builtin_storage_id, method) {
 			return false
 		}
 	}

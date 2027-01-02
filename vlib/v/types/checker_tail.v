@@ -5450,7 +5450,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 				return
 			}
 		}
-		if callee.kind == .call {
+		if callee.kind in [.call, .dump_expr, .paren] {
 			tc.check_node(callee_id)
 		}
 		if callee.kind == .index && callee.children_count > 1
