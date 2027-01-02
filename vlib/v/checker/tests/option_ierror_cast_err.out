@@ -1,0 +1,48 @@
+vlib/v/checker/tests/option_ierror_cast_err.vv:12:7: error: cannot cast `IError` to `?int`
+   10 |
+   11 | fn main() {
+   12 |     _ := ?int(error('no'))
+      |          ~~~~~~~~~~~~~~~~~
+   13 |     _ := ?string(error('no'))
+   14 |     _ := ?bool(error('no'))
+vlib/v/checker/tests/option_ierror_cast_err.vv:13:7: error: cannot cast `IError` to `?string`
+   11 | fn main() {
+   12 |     _ := ?int(error('no'))
+   13 |     _ := ?string(error('no'))
+      |          ~~~~~~~~~~~~~~~~~~~~
+   14 |     _ := ?bool(error('no'))
+   15 |     _ := ?Point(error('no'))
+vlib/v/checker/tests/option_ierror_cast_err.vv:14:7: error: cannot cast `IError` to `?bool`
+   12 |     _ := ?int(error('no'))
+   13 |     _ := ?string(error('no'))
+   14 |     _ := ?bool(error('no'))
+      |          ~~~~~~~~~~~~~~~~~~
+   15 |     _ := ?Point(error('no'))
+   16 |     _ := ?MyStrAlias(error('no'))
+vlib/v/checker/tests/option_ierror_cast_err.vv:15:7: error: cannot cast `IError` to `?Point`
+   13 |     _ := ?string(error('no'))
+   14 |     _ := ?bool(error('no'))
+   15 |     _ := ?Point(error('no'))
+      |          ~~~~~~~~~~~~~~~~~~~
+   16 |     _ := ?MyStrAlias(error('no'))
+   17 |     _ := ?&int(error('no'))
+vlib/v/checker/tests/option_ierror_cast_err.vv:16:7: error: cannot cast `IError` to `?MyStrAlias`
+   14 |     _ := ?bool(error('no'))
+   15 |     _ := ?Point(error('no'))
+   16 |     _ := ?MyStrAlias(error('no'))
+      |          ~~~~~~~~~~~~~~~~~~~~~~~~
+   17 |     _ := ?&int(error('no'))
+   18 |     _ := ?Unrelated(error('no'))
+vlib/v/checker/tests/option_ierror_cast_err.vv:17:7: error: cannot cast `IError` to `?&int`
+   15 |     _ := ?Point(error('no'))
+   16 |     _ := ?MyStrAlias(error('no'))
+   17 |     _ := ?&int(error('no'))
+      |          ~~~~~~~~~~~~~~~~~~
+   18 |     _ := ?Unrelated(error('no'))
+   19 | }
+vlib/v/checker/tests/option_ierror_cast_err.vv:18:7: error: cannot cast `IError` to `?Unrelated`
+   16 |     _ := ?MyStrAlias(error('no'))
+   17 |     _ := ?&int(error('no'))
+   18 |     _ := ?Unrelated(error('no'))
+      |          ~~~~~~~~~~~~~~~~~~~~~~~
+   19 | }

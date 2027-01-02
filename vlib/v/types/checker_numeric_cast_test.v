@@ -215,3 +215,42 @@ fn main() {}
 	assert tc.errors.any(it.msg == 'value `300` overflows `u8`'), tc.errors.str()
 	assert tc.errors.any(it.msg == 'value `65536` overflows `u16`'), tc.errors.str()
 }
+
+fn test_option_ierror_cast_rejects_incompatible_payloads() {
+	tc := numeric_cast_checker('option_ierror_cast', "module main
+struct Point {
+	x int
+}
+type MyStrAlias = string
+interface Unrelated {
+	missing()
+}
+fn main() {
+	err := error('no')
+	_ := ?int(err)
+	_ := ?string(err)
+	_ := ?bool(err)
+	_ := ?Point(err)
+	_ := ?MyStrAlias(err)
+	_ := ?&int(err)
+	_ := ?Unrelated(err)
+	// Valid option casts remain accepted.
+	_ := ?IError(err)
+	_ := ?IError(none)
+	_ := ?int(1)
+	_ := ?f64(1)
+	s := 'ok'
+	_ := ?&string(s)
+	_ := ?Point(Point{ x: 1 })
+}
+")
+	assert tc.errors.map(it.msg) == [
+		'cannot cast `IError` to `?int`',
+		'cannot cast `IError` to `?string`',
+		'cannot cast `IError` to `?bool`',
+		'cannot cast `IError` to `?Point`',
+		'cannot cast `IError` to `?MyStrAlias`',
+		'cannot cast `IError` to `?&int`',
+		'cannot cast `IError` to `?Unrelated`',
+	], tc.errors.str()
+}
