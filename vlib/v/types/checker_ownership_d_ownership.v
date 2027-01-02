@@ -5500,6 +5500,11 @@ fn (mut tc TypeChecker) ownership_after_collect() {
 			if !method_name.ends_with('.free') {
 				continue
 			}
+			// A native declaration such as `fn C.free(ptr voidptr)` is not the free() method
+			// of a V struct named `C`; only a V declaration carries a semantic name.
+			if method_name !in tc.v_fn_semantic_names {
+				continue
+			}
 			// A receiver that was never interned names no collected struct.
 			receiver_id := flat.source_type_existing_id(method_name.all_before_last('.')) or {
 				continue
