@@ -278,6 +278,16 @@ pub fn (tc &TypeChecker) ownership_assignment_reinitializes_moved_value(_ flat.N
 	return false
 }
 
+// ownership_type_has_explicit_drop reports no Drop methods when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_type_has_explicit_drop(_ u32) bool {
+	return false
+}
+
+// ownership_moved_paths_before_assign returns no moved projections when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_moved_paths_before_assign(_ flat.NodeId) []string {
+	return []string{}
+}
+
 // ownership_fn_value_returns_owned reports no owned function-value returns when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_fn_value_returns_owned(_ flat.NodeId, _ string, _ string) bool {
 	return false

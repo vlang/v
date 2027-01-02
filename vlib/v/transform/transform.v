@@ -16824,8 +16824,12 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				result << t.make_expr_stmt(replace)
 			} else {
 				mut drops := []NodeId{}
+				moved_paths := t.tc.ownership_moved_paths_before_assign(id)
 				if fields := assoc_drop_fields {
-					t.append_assoc_target_field_drops(lvalue, lhs_type_name, fields, mut drops)
+					t.append_assoc_target_field_drops(lvalue, lhs_type_name, fields, moved_paths, mut
+						drops)
+				} else if moved_paths.len > 0 {
+					t.append_owned_lvalue_drop_except(lvalue, lhs_type_name, moved_paths, mut drops)
 				} else {
 					drops << t.make_expr_stmt(t.make_call_typed('drop_owned', [lvalue], flat.source_type_void))
 				}
@@ -17152,12 +17156,51 @@ fn (t &Transformer) replacement_retains_any_field_key(id NodeId, keys []string) 
 
 // append_assoc_target_field_drops drops the old values of `fields` in the struct
 // stored at `lvalue` before a struct update spreading that storage replaces it.
-fn (mut t Transformer) append_assoc_target_field_drops(lvalue NodeId, struct_type u32, fields []string, mut result []NodeId) {
+// `moved_paths` lists the projections (such as `.field`) that were moved out of it.
+fn (mut t Transformer) append_assoc_target_field_drops(lvalue NodeId, struct_type u32, fields []string, moved_paths []string, mut result []NodeId) {
 	for name in fields {
 		field_type := t.lookup_struct_field_type(struct_type, name) or { continue }
-		t.append_owned_lvalue_drop_before_assign(t.make_selector(lvalue, name, field_type),
-			field_type, mut result)
+		t.append_owned_lvalue_drop_except(t.make_selector(lvalue, name, field_type), field_type,
+			moved_projections_below(moved_paths, name), mut result)
 	}
+}
+
+// append_owned_lvalue_drop_except is append_owned_lvalue_drop_before_assign for a value with
+// the projections `moved_paths` (such as `.field.name`) moved out of it. They belong to
+// another value now, so only the other fields are dropped. A value whose moved part cannot be
+// told apart, such as an array element, is not dropped at all.
+fn (mut t Transformer) append_owned_lvalue_drop_except(lvalue NodeId, type_id u32, moved_paths []string, mut result []NodeId) {
+	if moved_paths.len == 0 || t.tc.ownership_type_has_explicit_drop(t.trim_pointer_type(type_id)) {
+		t.append_owned_lvalue_drop_before_assign(lvalue, type_id, mut result)
+		return
+	}
+	info := t.lookup_struct_info(t.trim_pointer_type(type_id)) or { return }
+	for path in moved_paths {
+		if !info.fields.any(moved_projections_below([path], it.name).len > 0) {
+			return
+		}
+	}
+	for field in info.fields {
+		if has_shape(field.typ, .shared_type) {
+			continue
+		}
+		t.append_owned_lvalue_drop_except(t.make_selector(lvalue, field.name, field.typ), field.typ,
+			moved_projections_below(moved_paths, field.name), mut result)
+	}
+}
+
+// moved_projections_below returns the projections in `paths` that start with the field
+// `name`, relative to that field. The result has an empty path for the field itself.
+fn moved_projections_below(paths []string, name string) []string {
+	mut below := []string{}
+	for path in paths {
+		end := name.len + 1
+		if path.len >= end && path[0] == `.` && path[1..end] == name
+			&& (path.len == end || path[end] in [`.`, `[`]) {
+			below << path[end..]
+		}
+	}
+	return below
 }
 
 fn (t &Transformer) autofree_index_value_reuses_storage(id flat.NodeId, target_id flat.NodeId) bool {
@@ -19201,10 +19244,12 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 		t.drain_pending(mut result)
 		tmp_name := t.new_temp('drop_assign')
 		result << t.make_decl_assign_typed(tmp_name, cloned_value, lhs_value_type_raw)
+		moved_paths := t.tc.ownership_moved_paths_before_assign(id)
 		if fields := assoc_drop_fields {
-			t.append_assoc_target_field_drops(new_lhs, lhs_value_type_raw, fields, mut result)
+			t.append_assoc_target_field_drops(new_lhs, lhs_value_type_raw, fields, moved_paths, mut
+				result)
 		} else {
-			t.append_owned_lvalue_drop_before_assign(new_lhs, lhs_value_type_raw, mut result)
+			t.append_owned_lvalue_drop_except(new_lhs, lhs_value_type_raw, moved_paths, mut result)
 		}
 		result << t.make_assign_after_owned_drop(new_lhs, t.make_ident(tmp_name))
 		return result
@@ -21550,7 +21595,8 @@ fn (mut t Transformer) try_expand_multi_return_assign(node Node) ?[]NodeId {
 				&& t.tc.ownership_type_requires_destruction(field_type) {
 				lvalue = t.stabilize_transformed_lvalue_for_reuse(lvalue)
 				t.drain_pending(mut result)
-				t.append_owned_lvalue_drop_before_assign(lvalue, field_type_id, mut result)
+				t.append_owned_lvalue_drop_except(lvalue, field_type_id,
+					t.tc.ownership_moved_paths_before_assign(lhs_id), mut result)
 			}
 			mut value := field
 			// A `[]Item` slot assigned to a `[]Named` (or `[]Shape`) target is converted
@@ -21694,7 +21740,8 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node Node) ?[]NodeId {
 			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(lhs_type)) {
 			lvalue = t.stabilize_transformed_lvalue_for_reuse(lvalue)
 			t.drain_pending(mut result)
-			t.append_owned_lvalue_drop_before_assign(lvalue, lhs_type, mut result)
+			t.append_owned_lvalue_drop_except(lvalue, lhs_type,
+				t.tc.ownership_moved_paths_before_assign(lhs_id), mut result)
 		}
 		result << t.make_assign_after_owned_drop(lvalue, t.make_ident(tmp_names[i]))
 	}
@@ -22385,7 +22432,8 @@ fn (mut t Transformer) multi_if_multi_return_assign_block(block_id NodeId, tail 
 			&& t.tc.ownership_type_requires_destruction(items[i]) {
 			lvalue = t.stabilize_transformed_lvalue_for_reuse(lvalue)
 			t.drain_pending(mut stmts)
-			t.append_owned_lvalue_drop_before_assign(lvalue, field_type, mut stmts)
+			t.append_owned_lvalue_drop_except(lvalue, field_type,
+				t.tc.ownership_moved_paths_before_assign(lhs_id), mut stmts)
 		}
 		stmts << t.make_assign_after_owned_drop(lvalue, field)
 	}
@@ -22447,7 +22495,8 @@ fn (mut t Transformer) multi_if_assign_stmts(parts TupleBlockParts, tail GuardRe
 			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(lhs_type)) {
 			lvalue = t.stabilize_transformed_lvalue_for_reuse(lvalue)
 			t.drain_pending(mut stmts)
-			t.append_owned_lvalue_drop_before_assign(lvalue, lhs_type, mut stmts)
+			t.append_owned_lvalue_drop_except(lvalue, lhs_type,
+				t.tc.ownership_moved_paths_before_assign(lhs_id), mut stmts)
 		}
 		stmts << t.make_assign_after_owned_drop(lvalue, t.make_ident(tmp_name))
 	}

@@ -127,3 +127,96 @@ fn main() {
 	assert out.exit_code != 0, out.output
 	assert out.output.contains('use of moved value: `s`'), out.output
 }
+
+// A field read into another value keeps its storage when the whole struct is replaced, whether
+// its function is declared before or after the function that returns the struct, and whatever
+// takes the field: a local, a container, a literal, a `mut` argument, or a call that returns it.
+fn test_stored_field_survives_replaced_struct() {
+	types := '
+struct Inner {
+mut:
+	a []string
+}
+
+struct Item {
+mut:
+	tag   []string
+	name  string
+	inner Inner
+}
+
+struct Holder {
+mut:
+	item Item
+}
+'
+	helpers := "
+fn item(i int) Item {
+	return Item{['tag\${i}'], 'name\${i}', Inner{['inner\${i}']}}
+}
+
+fn same(a []string) []string {
+	return a
+}
+
+fn keep(mut list []string, s string) {
+	list << s
+}
+
+fn (mut i Inner) set(a []string) {
+	i.a = a
+}
+"
+	main_fn := "
+fn main() {
+	for i in 0 .. 3 {
+		mut p := item(i)
+		tag := p.tag
+		p = item(10)
+		inner := p.inner.a
+		p = item(11)
+		returned := same(p.tag)
+		p = item(12)
+		mut names := []string{}
+		names << p.name
+		p = item(13)
+		keep(mut names, p.name)
+		p = item(14)
+		literal := Inner{p.tag}
+		p = item(15)
+		mut stored := Inner{}
+		stored.set(p.tag)
+		p = item(16)
+		mut lists := [][]string{}
+		for k in 20 .. 22 {
+			p = item(k)
+			lists << p.tag
+		}
+		mut h := Holder{item(17)}
+		held := h.item.tag
+		h.item = item(18)
+		mut picked := []string{}
+		if i >= 0 {
+			picked = h.item.tag
+		}
+		h = Holder{item(19)}
+		println('\${tag} \${inner} \${returned} \${names} \${literal.a} \${stored.a}')
+		println('\${lists} \${held} \${picked} \${p.tag} \${h.item.tag}')
+	}
+}
+"
+	line := "['tag#'] ['inner10'] ['tag11'] ['name12', 'name13'] ['tag14'] ['tag15']\n" +
+		"[['tag20'], ['tag21']] ['tag17'] ['tag18'] ['tag21'] ['tag19']\n"
+	mut expected := ''
+	for i in 0 .. 3 {
+		expected += line.replace('#', i.str())
+	}
+	for name, body in {
+		'callers_first': types + main_fn + helpers
+		'callers_last':  types + helpers + main_fn
+	} {
+		out := run_reassign_after_move(name, body)
+		assert out.exit_code == 0, '${name}: ${out.output}'
+		assert out.output.ends_with(expected), '${name}: ${out.output}'
+	}
+}

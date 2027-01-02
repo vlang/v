@@ -338,8 +338,9 @@ fn (mut t Transformer) finish_guard_assignments(scope NodeId, tail GuardReturnTa
 			lvalue = t.stabilize_transformed_lvalue_for_reuse(lvalue)
 			t.drain_pending(mut stmts)
 			mut drops := []NodeId{}
-			t.append_owned_lvalue_drop_before_assign(lvalue,
-				t.lvalue_type(staging.tail.assign_lhs_ids[i]), mut drops)
+			t.append_owned_lvalue_drop_except(lvalue,
+				t.lvalue_type(staging.tail.assign_lhs_ids[i]),
+				t.tc.ownership_moved_paths_before_assign(lhs_id), mut drops)
 			stmts << t.make_if_with_skip_ownership_drops(t.make_prefix(.not,
 				t.make_ident(move_flag)), t.make_block_skip_scope_drops(drops), t.make_empty())
 		}
