@@ -85,9 +85,10 @@ fn inprocess_backend_compiler_is_required(args []string) bool {
 	if backend_source_dir(args) == '' {
 		return false
 	}
-	// A builtin backend stays on its own path; the driver reports the misuse
+	// A builtin or an external backend stays on its own path; the driver reports the misuse
 	// of combining it with `-backend-source`.
-	if selected_backend(args) in ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'eval'] {
+	backend := selected_backend(args)
+	if backend in ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'eval'] || backend.starts_with('ext:') {
 		return false
 	}
 	$if inprocess_backend ? {

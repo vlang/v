@@ -45,6 +45,9 @@ returned; smaller trees keep their normal AST object.
 
 `v_veb_routes` lists each explicit HTTP method in attribute order. For example,
 `@['/login'; get; post]` produces two entries with the same path and handler.
+A handler without an HTTP method attribute gets one `get` entry. Its path defaults
+to `/<method name>` unless a path attribute overrides it. Methods of the request
+context, for example `not_found`, are left out: veb does not register them.
 
 Use `v_stdlib_doc` with a receiver name to select a method, for example
 `strings.Builder.write_string`. The shorter `strings.write_string` query matches
@@ -77,6 +80,21 @@ An undocumented member returns a single `found` field set to
 one non-test `.v` file. The file name need not match the directory name.
 
 `v_files` defaults to 500 entries and caps explicit limits at 2000.
+
+`v_test_run` accepts `cache`, `cache_refresh`, `cache_dir`, `salt` and `seed`
+for the recent `v test --cache`, `--cache-refresh` and `-seed` options. Verdicts
+live in the user cache directory unless `cache_dir` names a directory, which is
+relative to the workspace root and must stay inside it. A `--read-only` server
+refuses `cache_dir` and keeps using the user cache directory. `cache_refresh` and
+`cache_dir` imply `cache`, and the reply then reports the test files that did not
+run again as `passed_from_cache`.
+
+The cache notices changes in the V sources of a test, not in files the test reads
+when it runs, nor a compiler rebuilt from the same commit. `salt` sets
+`VTEST_CACHE_SALT` for the call only: change it when such a file changes, and pass
+`cache_refresh` after rebuilding the compiler. A numeric `seed` fixes random
+inputs while `random` or `0` draws one for the session. Combining `changed` with
+`cache` rebuilds and re-runs only what a change to V sources can reach.
 
 Compiler flags for `v_run`, `v_check` and `v_test_run` are placed before the
 command and target. Program arguments keep their original boundaries, including
@@ -114,6 +132,13 @@ untouched, including when `write: true` is requested.
 `v_rename_symbol` rejects V keywords such as `match` as the new name.
 It includes named struct initializer and update keys, so renaming a
 field also updates values initialized with that field name.
+
+## Affected tests
+
+`v_affected` considers Git changes under the project root, even when the project lives in a
+repository subfolder. For example, with a project rooted at `backend`, a change to
+`backend/dep/dep.v` appears as `dep/dep.v` in `changed`. Tests in `dep` and its importers
+appear in `affected_tests`.
 
 ## Resources
 

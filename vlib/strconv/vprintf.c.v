@@ -405,8 +405,9 @@ pub fn v_sprintf(str string, pt ...voidptr) string {
 						x := *(&i64(pt[p_index]))
 						s = x.hex()
 					}
+					// the 32 bits of a C `unsigned int`, no matter how wide `int` is
 					else {
-						x := *(&int(pt[p_index]))
+						x := *(&u32(pt[p_index]))
 						s = x.hex()
 					}
 				}

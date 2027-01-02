@@ -375,8 +375,8 @@ assertion. These candidates are unproved. Check them before using them.
 
 `v verify --agent --repair fixed.v current.v` tries to close solver-confirmed proof holes
 by removing their labels. It can insert a leading loop invariant for a single increment or
-decrement toward a simple bound. For example, after `for i < n { i++ }`, an unproved
-`assert i == n` can prompt the suggestion `assert i <= n, 'invariant'` even when the
+decrement toward a simple bound. For example, after `for i > 1 { i-- }`, an unproved
+`assert i == 1` can prompt the suggestion `assert i >= 1, 'invariant'` even when the
 verifier checked one arbitrary iteration. A countdown to zero can get a decreasing measure.
 These loop assertions execute at runtime. The verifier checks the entire edited file again
 and writes a new copy only after type checking and all proofs succeed. Review the copy
@@ -1116,7 +1116,8 @@ proves `a.len == 1` after `x := a.pop()`. On little-endian hosts it also proves
 `x == 255`. The first byte of each stored integer holds its low eight bits.
 This rule applies to a fresh local byte array alias initialized with bare integer
 literals from 0 to 255, before a possible write or escape. Otherwise the verifier
-still knows the result is a `u8`.
+still knows the result is a `u8`. For lists of up to 16 elements, successive pops
+can use either end. In the example above, a following `a.pop_left()` returns 1.
 
 For an array alias parameter or a local initialized with a fresh alias constructor,
 the verifier can use a method's single unconditional return. The method must take
@@ -1983,6 +1984,11 @@ above its value before the loop, and one that it only decrements stays at or bel
 counter that starts at a constant and increases by at most one per iteration, the verifier can
 also bound its increase by the number of iterations. For example, after
 `mut n := 0` and `for x in a { if x > 0 { n++ } }`, it can prove `n <= a.len`.
+A comparison that ends the loop, as `if n > 1000 { return }` in the body, also bounds `n` in the
+next iteration if nothing writes `n` after it and the loop has no `continue`. After a loop such
+as `for i < s.len { i++ }` that starts below the bound, `i <= s.len` holds. A number built as
+in ``n = n * 10 + int(c - `0`)`` stays at or above zero. The calls `c.is_digit()`, `is_letter()`
+and the other predicates of `u8` are exact.
 Each such guess is a goal of its own, such as
 `the loop keeps x at or above its first value`. A claim that needs more, such as `pairs <= limit`,
 fails here; use a conditional loop with invariants to prove it. Like invariants, one arbitrary
@@ -1992,6 +1998,44 @@ thread in such a loop skips the function. A loop inside a `defer` block follows 
 An iteration can also change the variable or the bound of a range, through a pointer or in an
 `unsafe` block. The goal `the loop variable keeps its value` fails for the first; the verifier
 skips a function with the second.
+
+After `if line.starts_with(prefix)` or `ends_with`, the verifier knows that `line.len >=
+prefix.len`, so `line[prefix.len..]` is in range. The argument must be a literal, a constant of
+the module with a literal value, or a local string. The results of `trim_space`, `all_before`,
+`all_after` and similar methods are not longer than the string, and `s.split(',')` has at least
+one element. These facts about `builtin` are trusted, like its signatures;
+`vlib/v/verify/text_calls_test.v` compares them with the functions.
+
+The length of an array constant, such as `os.args.len`, is the same in all of a function, also
+after calls whose effects are unknown.
+
+```v
+module main
+
+import os
+
+fn parse_number(text string) i64 {
+	mut n := i64(0)
+	for c in text {
+		if !c.is_digit() {
+			return -1
+		}
+		n = n * 10 + i64(c - `0`)
+		if n > max_i32 {
+			return -1
+		}
+	}
+	assert n >= 0 && n <= max_i32
+	return n
+}
+
+fn main() {
+	if os.args.len == 2 {
+		println('parsing')
+		println(parse_number(os.args[1]))
+	}
+}
+```
 
 ### Panics
 

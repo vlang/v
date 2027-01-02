@@ -588,6 +588,39 @@ fn test_request_components_preserve_escaped_path() {
 	assert c.component_value('@request-target')! == '/files/a%2Fb?download=1'
 }
 
+fn test_request_components_keep_consecutive_slashes_at_the_start_of_the_path() {
+	key := Key.hmac_sha256(test_secret.bytes())!
+	components := ['@method', '@target-uri', '@authority', '@path', '@query', '@request-target']
+	for target, path in {
+		'/a':          '/a'
+		'/%2Fa':       '/%2Fa'
+		'//a':         '//a'
+		'//a/b':       '//a/b'
+		'//a:x/b':     '//a:x/b'
+		'///a':        '///a'
+		'//a/b?x=1':   '//a/b'
+		'//a%20b?x=1': '//a%20b'
+	} {
+		mut req := build_request('https://example.com${target}')
+		sign_request(mut req, key, components: components)!
+		// The server sees the request target that the client sends.
+		mut received := req
+		received.url = target
+		received.host = 'example.com'
+		verify_request(received, key, required_components: components)!
+
+		outgoing := request_components(req, 'https', .outgoing)!
+		incoming := request_components(received, 'https', .incoming)!
+		for c in [outgoing, incoming] {
+			assert c.component_value('@path')! == path
+			assert c.component_value('@query')! == if target.contains('?') { '?x=1' } else { '?' }
+			assert c.component_value('@request-target')! == target
+			assert c.component_value('@authority')! == 'example.com'
+			assert c.component_value('@target-uri')! == 'https://example.com${target}'
+		}
+	}
+}
+
 fn test_request_components_normalize_empty_absolute_path() {
 	req := build_request('https://example.com')
 	c := request_components(req, 'https', .outgoing)!

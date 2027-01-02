@@ -440,7 +440,7 @@ fn redirected_method(method Method, status Status) Method {
 fn (req &Request) method_and_url_to_response(method Method, url urllib.URL, data string, header Header) !Response {
 	host_name := url.hostname()
 	scheme := url.scheme
-	p := url.escaped_path().trim_left('/')
+	p := url.escaped_path().trim_string_left('/')
 	path := if url.query().len > 0 { '/${p}?${url.query().encode()}' } else { '/${p}' }
 	mut nport := url.port().int()
 	if nport == 0 {

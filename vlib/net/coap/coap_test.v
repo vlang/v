@@ -897,7 +897,8 @@ fn test_notification_first_block_and_retry_schedule() ! {
 		options: uri_path_options('/temp')
 	}
 	request.set_option(uint_option(opt_observe, 0))
-	peer := socket.sock.address()!
+	// The socket is bound to 0.0.0.0 on Windows, which can not be a destination there.
+	peer := net.resolve_addrs('127.0.0.1:${socket.sock.address()!.port()!}', .ip, .udp)![0]
 	assert server.process(request, peer).code == code_content
 	payload := large_body()
 	assert server.notify('/temp', payload, none)! == 1

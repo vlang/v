@@ -86,3 +86,52 @@ fn test_run_keeps_the_local_executable_selected_before_spawning() {
 	assert from_path.exit_code == 0, from_path.output
 	assert from_path.output.split_into_lines() == expected, from_path.output
 }
+
+fn test_program_exists_accepts_what_run_can_start() {
+	parent := os.getwd()
+	root := os.join_path(os.vtmp_dir(), 'cmdexec program exists ${os.getpid()}')
+	path_dir := os.join_path(root, 'path')
+	tools := os.join_path(root, 'tools')
+	os.mkdir_all(path_dir)!
+	os.mkdir_all(tools)!
+	previous_path := os.getenv('PATH')
+	defer {
+		os.chdir(parent) or { panic(err) }
+		os.setenv('PATH', previous_path, true)
+		os.unsetenv('CMDEXEC_TEST_TOOLS')
+		os.rmdir_all(root) or {}
+	}
+	suffix := $if windows { '.exe' } $else { '' }
+	for file in [os.join_path(root, 'local_tool'), os.join_path(path_dir, 'path_tool'),
+		os.join_path(tools, 'tool')] {
+		os.write_file(file + suffix, '')!
+		os.chmod(file + suffix, 0o755)!
+	}
+	plain_file := os.join_path(tools, 'plain.txt')
+	os.write_file(plain_file, '')!
+	os.chmod(plain_file, 0o644)!
+	os.setenv('PATH', path_dir, true)
+	os.chdir(root)!
+	for program in ['local_tool' + suffix, 'path_tool', 'tools/tool', './tools/tool',
+		os.join_path(tools, 'tool'), 'tools/plain.txt', plain_file] {
+		assert program_exists(program), program
+	}
+	for program in ['missing_tool', 'tools/missing_tool', os.join_path(root, 'missing', 'tool')] {
+		assert !program_exists(program), program
+	}
+	$if windows {
+		os.setenv('CMDEXEC_TEST_TOOLS', tools, true)
+		assert program_exists('tools\\tool')
+		assert program_exists('%CMDEXEC_TEST_TOOLS%\\tool')
+	} $else {
+		// A file is not a folder that could hide the program.
+		assert !program_exists('tools/plain.txt/tool')
+		if os.geteuid() != 0 {
+			// Root may search every folder.
+			os.chmod(tools, 0o600)!
+			hidden := program_exists('tools/folder/tool')
+			os.chmod(tools, 0o700)!
+			assert hidden
+		}
+	}
+}
