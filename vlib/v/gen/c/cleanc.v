@@ -1200,6 +1200,8 @@ mut:
 	or_err_owners                  map[string]bool   // the renamed `err` bindings that belong to `or` blocks
 	defer_capture_names            []string
 	defer_capture_types            map[string]types.Type
+	defer_held_drops               []types.OwnershipDropEntry // defer-captured locals saved for function exit
+	defer_emit_held_drops          bool
 	uses_recover                   bool // the program calls `recover()`, so every `defer` links a panic frame
 	uses_scoped_arena              bool // scoped allocators share OS-thread TLS across coroutine stacks
 	program_recover_known          bool // the driver said whether the program calls `recover()`, see set_program_uses_recover
@@ -2467,6 +2469,7 @@ pub fn FlatGen.new() FlatGen {
 		callback_target_overrides:          map[int]string{}
 		defer_capture_names:                []string{}
 		defer_capture_types:                map[string]types.Type{}
+		defer_held_drops:                   []types.OwnershipDropEntry{}
 		const_runtime_inits:                []string{}
 		const_runtime_init_modules:         []string{}
 		runtime_inits:                      []string{}
@@ -4551,6 +4554,8 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.fn_defer_counts.clear()
 	g.defer_capture_names = []string{}
 	g.defer_capture_types.clear()
+	g.defer_held_drops = []types.OwnershipDropEntry{}
+	g.defer_emit_held_drops = false
 	g.const_runtime_inits = []string{}
 	g.const_runtime_init_modules = []string{}
 	g.runtime_inits = []string{}

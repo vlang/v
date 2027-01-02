@@ -947,6 +947,7 @@ fn (mut g FlatGen) gen_return_cleanup() {
 	g.gen_fn_exit_lock_leaves_and_defers(false)
 	g.gen_profile_fn_exit()
 	g.gen_current_return_ownership_drops()
+	g.emit_held_defer_capture_drops()
 	// Defers and drops can still read a loop value that refers to a loop temporary.
 	g.gen_all_loop_early_exit_cleanups()
 }
@@ -1228,17 +1229,52 @@ fn (mut g FlatGen) gen_loop_iteration_ownership_drops() {
 	g.gen_ownership_drops(entries)
 }
 
+// emit_held_defer_capture_drops emits the drops of defer-captured locals after the
+// defers at each function exit. Each exit path gets its own copy of the drops.
+fn (mut g FlatGen) emit_held_defer_capture_drops() {
+	if g.defer_held_drops.len == 0 {
+		return
+	}
+	entries := g.defer_held_drops.clone()
+	old_emitting := g.defer_emit_held_drops
+	g.defer_emit_held_drops = true
+	g.gen_ownership_drops(entries)
+	g.defer_emit_held_drops = old_emitting
+}
+
 fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 	if g.cur_fn_manualfree {
 		return
 	}
-	for entry in entries {
+	mut emitting_entries := entries.clone()
+	if !g.defer_emit_held_drops && g.defer_capture_types.len > 0 {
+		mut kept := []types.OwnershipDropEntry{cap: entries.len}
+		mut held := map[string]bool{}
+		for h in g.defer_held_drops {
+			held[h.name] = true
+		}
+		for entry in entries {
+			if entry.name in g.defer_capture_types {
+				if entry.name !in held {
+					held[entry.name] = true
+					g.defer_held_drops << entry
+				}
+			} else {
+				kept << entry
+			}
+		}
+		emitting_entries = kept.clone()
+	}
+	for entry in emitting_entries {
 		if g.or_err_owners.len > 0 && entry.name == 'err' {
 			scope := g.scope_outside_or_errs()
 			if voidptr(scope) != voidptr(g.tc.cur_scope) {
 				exit_scope := g.tc.cur_scope
 				g.tc.cur_scope = scope
+				old_emitting := g.defer_emit_held_drops
+				g.defer_emit_held_drops = true
 				g.gen_ownership_drops([entry])
+				g.defer_emit_held_drops = old_emitting
 				g.tc.cur_scope = exit_scope
 				continue
 			}

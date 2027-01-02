@@ -6261,6 +6261,8 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.fn_defer_counts.clear()
 	g.defer_capture_names.clear()
 	g.defer_capture_types.clear()
+	g.defer_held_drops = []types.OwnershipDropEntry{}
+	g.defer_emit_held_drops = false
 	g.set_cur_fn_ret(cgen_void_type)
 	g.cur_param_names.clear()
 	g.cur_param_type_values.clear()
@@ -6506,6 +6508,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	}
 	g.shared_defer_tmp = ''
 	g.gen_ownership_drops(fn_drops)
+	g.emit_held_defer_capture_drops()
 	if is_entry_main {
 		g.writeln('return 0;')
 	} else if g.cur_fn_ret_is_optional {
@@ -7025,6 +7028,8 @@ fn (mut g FlatGen) gen_top_level_main(stmts []TopLevelStmt) {
 	g.fn_defer_counts = map[int]string{}
 	g.defer_capture_names = []string{}
 	g.defer_capture_types = map[string]types.Type{}
+	g.defer_held_drops = []types.OwnershipDropEntry{}
+	g.defer_emit_held_drops = false
 	g.defer_err_owners.clear()
 	g.renamed_err_by_owner.clear()
 	g.or_err_owners.clear()
@@ -7097,6 +7102,7 @@ fn (mut g FlatGen) gen_top_level_main(stmts []TopLevelStmt) {
 		g.gen_top_level_main_stmt(stmt.id)
 	}
 	g.gen_all_defers()
+	g.emit_held_defer_capture_drops()
 	g.gen_profile_fn_exit()
 	g.writeln('return 0;')
 	g.indent--
