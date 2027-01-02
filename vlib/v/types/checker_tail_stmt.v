@@ -17901,6 +17901,13 @@ pub fn (tc &TypeChecker) sum_variant_type_for_pattern(sum_name_id u32, variant_n
 		}
 	}
 	result := tc.sum_variant_type_for_pattern_depth(sum_name_id, variant_name_id, 0) or { u32(0) }
+	if !isnil(context) && cache.sum_variant_pattern_recent == context
+		&& cache.sum_variant_pattern_recent_count == cache.sum_variant_pattern_entries.len {
+		// The context found above is still this file's and module's.
+		context.values[key] = result
+		if result == 0 { return none }
+		return result
+	}
 	// Resolution can populate this context recursively; acquire its current tables again.
 	mut file_entries := cache.sum_variant_pattern_entries[tc.cur_file] or {
 		created := &SumVariantPatternFileEntries{ file: tc.cur_file.clone() }
