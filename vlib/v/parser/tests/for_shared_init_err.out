@@ -1,0 +1,97 @@
+vlib/v/parser/tests/for_shared_init_err.vv:2:6: error: the `shared` keyword is invalid here
+    1 | fn main() {
+    2 |     for shared i := 0; i < 2; i++ {
+      |         ~~~~~~
+    3 |         println(i)
+    4 |     }
+vlib/v/parser/tests/for_shared_init_err.vv:5:6: error: the `shared` keyword is invalid here
+    3 |         println(i)
+    4 |     }
+    5 |     for shared i, j := 0, 1; i < 2; i++ {
+      |         ~~~~~~
+    6 |         println(i + j)
+    7 |     }
+vlib/v/parser/tests/for_shared_init_err.vv:8:9: error: the `shared` keyword is invalid here
+    6 |         println(i + j)
+    7 |     }
+    8 |     for i, shared j := 0, 1; i < 2; i++ {
+      |            ~~~~~~
+    9 |         println(i + j)
+   10 |     }
+vlib/v/parser/tests/for_shared_init_err.vv:11:10: error: the `shared` keyword is invalid here
+    9 |         println(i + j)
+   10 |     }
+   11 |     for mut shared i := 0; i < 2; i++ {
+      |             ~~~~~~
+   12 |         println(i)
+   13 |     }
+vlib/v/parser/tests/for_shared_init_err.vv:14:6: error: the `shared` keyword is invalid here
+   12 |         println(i)
+   13 |     }
+   14 |     for shared mut i := 0; i < 2; i++ {
+      |         ~~~~~~
+   15 |         println(i)
+   16 |     }
+vlib/v/parser/tests/for_shared_init_err.vv:17:6: error: the `shared` keyword is invalid here
+   15 |         println(i)
+   16 |     }
+   17 |     for shared x in [1, 2] {
+      |         ~~~~~~
+   18 |         println(x)
+   19 |     }
+vlib/v/parser/tests/for_shared_init_err.vv:20:9: error: the `shared` keyword is invalid here
+   18 |         println(x)
+   19 |     }
+   20 |     for i, shared x in [1, 2] {
+      |            ~~~~~~
+   21 |         println(i + x)
+   22 |     }
+vlib/v/parser/tests/for_shared_init_err.vv:23:10: error: invalid expression: unexpected keyword `static`
+   21 |         println(i + x)
+   22 |     }
+   23 |     for mut static i := 0; i < 2; i++ {
+      |             ~~~~~~
+   24 |         println(i)
+   25 |     }
+vlib/v/parser/tests/for_shared_init_err.vv:26:10: error: invalid expression: unexpected keyword `atomic`
+   24 |         println(i)
+   25 |     }
+   26 |     for mut atomic i := 0; i < 2; i++ {
+      |             ~~~~~~
+   27 |         println(i)
+   28 |     }
+vlib/v/parser/tests/for_shared_init_err.vv:29:6: error: the `mut` keyword is invalid here
+   27 |         println(i)
+   28 |     }
+   29 |     for mut mut i := 0; i < 2; i++ {
+      |         ~~~
+   30 |         println(i)
+   31 |     }
+vlib/v/parser/tests/for_shared_init_err.vv:32:6: error: the `mut` keyword is invalid here
+   30 |         println(i)
+   31 |     }
+   32 |     for mut i, j := 0, 1; i < 2; i++ {
+      |         ~~~
+   33 |         println(i + j)
+   34 |     }
+vlib/v/parser/tests/for_shared_init_err.vv:35:9: error: the `mut` keyword is invalid here
+   33 |         println(i + j)
+   34 |     }
+   35 |     for i, mut j := 0, 1; i < 2; i++ {
+      |            ~~~
+   36 |         println(i + j)
+   37 |     }
+vlib/v/parser/tests/for_shared_init_err.vv:39:6: error: the `mut` keyword is invalid here
+   37 |     }
+   38 |     mut n := 0
+   39 |     for mut n < 2 {
+      |         ~~~
+   40 |         println(n)
+   41 |         n++
+vlib/v/parser/tests/for_shared_init_err.vv:43:6: error: the `mut` keyword is invalid here
+   41 |         n++
+   42 |     }
+   43 |     for mut true {
+      |         ~~~
+   44 |         break
+   45 |     }

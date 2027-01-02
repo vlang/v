@@ -10742,20 +10742,42 @@ fn (mut p Parser) for_stmt() flat.NodeId {
 		return p.record_formatter_for_span(p.for_in(first_expr, false), for_start)
 	}
 	if p.tok == .key_mut {
+		mut_start := p.tok_pos
+		mut_end := p.tok_end
+		diag_before := p.diagnostics.len
 		p.next()
+		if p.tok == .lcbr {
+			if !p.prefs.is_fmt {
+				p.record_diagnostic_span('the `mut` keyword is invalid here', mut_start, mut_end)
+			}
+			body_ids := p.parse_block_body()
+			init_empty := p.add(flat.NodeKind.empty)
+			cond_empty := p.add(flat.NodeKind.empty)
+			post_empty := p.add(flat.NodeKind.empty)
+			mut ids := []flat.NodeId{}
+			ids << init_empty
+			ids << cond_empty
+			ids << post_empty
+			for id in body_ids {
+				ids << id
+			}
+			start := p.add_children(ids)
+			return p.record_formatter_for_span(p.add_node(flat.Node{
+				kind:           .for_stmt
+				children_start: start
+				children_count: flat.child_count(ids.len)
+			}), for_start)
+		}
 		mut first_expr := flat.empty_node
-		if p.tok_can_be_decl_name() {
+		pk := p.peek()
+		if p.tok_can_be_decl_name()
+			&& (pk in [.key_in, .comma, .decl_assign] || token_is_assignment(pk)) {
 			name_pos := p.tok_pos
-			ident := p.a.add_node(flat.Node{
+			first_expr = p.a.add_node(flat.Node{
 				kind:  .ident
 				value: p.expect_name_or_keyword()
 				pos:   p.span_to(name_pos)
 			})
-			if p.tok == .key_in || p.tok == .comma {
-				first_expr = ident
-			} else {
-				first_expr = p.expr_with_lhs(ident, .lowest)
-			}
 		} else {
 			first_expr = p.expr(.lowest)
 		}
@@ -10763,9 +10785,19 @@ fn (mut p Parser) for_stmt() flat.NodeId {
 			return p.record_formatter_for_span(p.for_in(first_expr, true), for_start)
 		}
 		if p.tok == .comma {
-			return p.record_formatter_for_span(p.for_comma_header(first_expr, true), for_start)
+			return p.record_formatter_for_span(p.for_comma_header(first_expr, true, mut_start,
+				mut_end), for_start)
+		}
+		if p.tok == .decl_assign || token_is_assignment(p.tok) {
+			if p.diagnostics.len == diag_before && !p.prefs.is_fmt {
+				p.record_diagnostic_span('the `mut` keyword is invalid here', mut_start, mut_end)
+			}
+			return p.record_formatter_for_span(p.for_c_style(first_expr), for_start)
 		}
 		if p.tok == .lcbr {
+			if p.diagnostics.len == diag_before && !p.prefs.is_fmt {
+				p.record_diagnostic_span('the `mut` keyword is invalid here', mut_start, mut_end)
+			}
 			p.reject_range_condition_expr(first_expr)
 			body_ids := p.parse_block_body()
 			init_empty := p.add(flat.NodeKind.empty)
@@ -10784,6 +10816,16 @@ fn (mut p Parser) for_stmt() flat.NodeId {
 				children_count: flat.child_count(ids.len)
 			}), for_start)
 		}
+		if p.diagnostics.len == diag_before && !p.prefs.is_fmt {
+			p.record_diagnostic_span('the `mut` keyword is invalid here', mut_start, mut_end)
+		}
+		for p.tok != .lcbr && p.tok != .rcbr && p.tok != .eof {
+			p.next()
+		}
+		if p.tok == .lcbr {
+			_ = p.parse_block_body()
+		}
+		return flat.empty_node
 	}
 
 	if p.tok == .semicolon {
@@ -10826,7 +10868,7 @@ fn (mut p Parser) for_stmt() flat.NodeId {
 		return p.record_formatter_for_span(p.for_in(first_expr, false), for_start)
 	}
 	if p.tok == .comma {
-		return p.record_formatter_for_span(p.for_comma_header(first_expr, false), for_start)
+		return p.record_formatter_for_span(p.for_comma_header(first_expr, false, 0, 0), for_start)
 	}
 
 	// C-style: `for i := 0; ...`
@@ -10947,16 +10989,26 @@ fn (mut p Parser) record_formatter_for_span(id flat.NodeId, start int) flat.Node
 	return id
 }
 
-fn (mut p Parser) for_comma_header(first_expr flat.NodeId, first_is_mut bool) flat.NodeId {
+fn (mut p Parser) for_comma_header(first_expr flat.NodeId, first_is_mut bool, first_mut_start int, first_mut_end int) flat.NodeId {
 	mut lhs_ids := []flat.NodeId{}
 	lhs_ids << first_expr
 	mut val_id := flat.empty_node
 	mut second_is_mut := false
+	mut mut_starts := []int{}
+	mut mut_ends := []int{}
+	if first_is_mut {
+		mut_starts << first_mut_start
+		mut_ends << first_mut_end
+	}
 	for p.tok == .comma {
 		p.next()
 		if p.tok == .key_mut {
+			mut_starts << p.tok_pos
+			mut_ends << p.tok_end
 			p.next()
-			second_is_mut = true
+			if lhs_ids.len == 1 {
+				second_is_mut = true
+			}
 		}
 		next_lhs := p.expr(.sum)
 		lhs_ids << next_lhs
@@ -10976,6 +11028,12 @@ fn (mut p Parser) for_comma_header(first_expr flat.NodeId, first_is_mut bool) fl
 		return for_id
 	}
 	if p.tok == .decl_assign || token_is_assignment(p.tok) {
+		if !p.prefs.is_fmt {
+			for i in 0 .. mut_starts.len {
+				p.record_diagnostic_span('the `mut` keyword is invalid here', mut_starts[i],
+					mut_ends[i])
+			}
+		}
 		return p.for_c_style_multi(lhs_ids)
 	}
 	return flat.empty_node
@@ -14443,6 +14501,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					pos:   token.new_span(p.cur_file_id, name_pos, name_end)
 				})
 			}
+			p.record_diagnostic_span('the `shared` keyword is invalid here', p.tok_pos, p.tok_end)
 			p.next()
 			return p.prefix_expr(stop_at_struct_field)
 		}
@@ -19134,7 +19193,7 @@ fn (mut p Parser) shared_token_is_identifier(allow_multiline_modifier bool) bool
 	if !token_can_start_type_name(next) && next != .key_union {
 		return true
 	}
-	if next == .amp {
+	if next in [.amp, .and] {
 		return true
 	}
 	// Calls and indexes attach directly to an identifier. A shared modifier is

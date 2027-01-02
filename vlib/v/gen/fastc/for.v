@@ -20,6 +20,9 @@ fn (mut g Parser) parse_for() !bool {
 		g.next()
 	}
 	if g.tok == .semicolon {
+		if item_is_mut {
+			return g.unsupported('`mut` before C-style for loop')
+		}
 		g.next()
 		condition := g.read_condition_expression([token.Token.semicolon])!
 		g.expect(.semicolon)!
@@ -43,6 +46,9 @@ fn (mut g Parser) parse_for() !bool {
 		mut value_name := ''
 		mut value_is_mut := false
 		if g.tok == .comma {
+			if item_is_mut {
+				return g.unsupported('`mut` before index or key in for loop')
+			}
 			g.next()
 			if g.tok == .key_mut {
 				// `for k, mut v in m` and `for i, mut x in arr`: the value binds
@@ -353,6 +359,9 @@ fn (mut g Parser) parse_for() !bool {
 			return false
 		}
 		if g.tok in [.decl_assign, .assign] {
+			if item_is_mut || value_is_mut || value_name != '' {
+				return g.unsupported('`mut` or multi-binding in C-style for loop')
+			}
 			is_declaration := g.tok == .decl_assign
 			if is_declaration && name in g.locals {
 				return g.unsupported('redeclaration of `${name}`')
@@ -396,6 +405,9 @@ fn (mut g Parser) parse_for() !bool {
 			g.write_line('}')
 			return false
 		}
+		if item_is_mut || value_is_mut || value_name != '' {
+			return g.unsupported('`mut` before condition for loop')
+		}
 		g.validate_expression_name(name, .unknown)!
 		condition := g.read_loop_condition(name)!
 		condition_tokens := g.last_expression.clone()
@@ -409,6 +421,9 @@ fn (mut g Parser) parse_for() !bool {
 		g.indent--
 		g.write_line('}')
 		return false
+	}
+	if item_is_mut {
+		return g.unsupported('`mut` before condition for loop')
 	}
 	condition := g.read_loop_condition('')!
 	condition_tokens := g.last_expression.clone()
