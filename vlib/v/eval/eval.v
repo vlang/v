@@ -72,6 +72,9 @@ pub struct FnValue {
 	captures      map[string]Value
 	capture_types flat.TypeTextBindings
 	type_bindings map[u32]u32
+	param_types   []u32
+	param_is_muts []bool
+	return_type   u32
 }
 
 pub struct MapEntry {
@@ -2126,12 +2129,7 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 		return e.qualify_nested_type_name(e.current_module_name(), node.source_value_id())
 	}
 	if node.kind == .fn_literal {
-		mut parts := e.fn_literal_param_type_names(node)
-		if node.typ == 0 || node.typ == flat.source_type_void {
-			return flat.source_type_composition(.void_function_type, parts)
-		}
-		parts << e.qualify_nested_type_name(e.current_module_name(), node.typ)
-		return flat.source_type_composition(.function_type, parts)
+		return e.fn_node_signature_type_name(node, e.current_module_name())
 	}
 	if node.typ != 0 {
 		return e.qualify_expected_type_name(e.current_module_name(), node.typ)
@@ -2154,8 +2152,16 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 				found := e.lookup_var(node.value_text())
 				if found.found { return e.runtime_type_id(found.value) }
 			}
-			if e.comptime_mode && !e.lookup_var(node.value_text()).found {
-				return e.sizeof_const_type_name(node.value_text(), []) or { u32(0) }
+			if !e.lookup_var(node.value_text()).found {
+				if e.comptime_mode {
+					if typ := e.sizeof_const_type_name(node.value_text(), []) {
+						if typ != 0 { return typ }
+					}
+				}
+				if target := e.function_def(e.unqualified_call_module(node.value_text()),
+					node.value_text()) {
+					return e.fn_decl_type_name(target)
+				}
 			}
 		}
 		.infix {
@@ -2202,7 +2208,9 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 		.call {
 			if node.children_count > 0 {
 				if typ := e.comptime_call_return_type(node) { return typ }
-				return e.infer_call_return_type_name(e.child(node, 0), true)
+				ret := e.infer_call_return_type_name(e.child(node, 0), true)
+				if ret != 0 { return ret }
+				return e.infer_array_callback_return_type(node)
 			}
 		}
 		.selector {
@@ -2222,6 +2230,12 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 				if e.comptime_mode && base.kind == .ident && !e.lookup_var(base.value).found {
 					if typ := e.sizeof_const_type_name('${e.resolve_module_name(base.value)}.${node.value}', []) {
 						return typ
+					}
+				}
+				if base.kind == .ident && !e.lookup_var(base.value_text()).found {
+					if target := e.function_def(e.resolve_module_name(base.value_text()),
+						node.value_text()) {
+						return e.fn_decl_type_name(target)
 					}
 				}
 				if typ_source_id := e.type_value_name_from_expr(e.child(node, 0)) {
@@ -2250,7 +2264,7 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 		}
 		.index {
 			if node.children_count > 0 {
-				container_type := e.infer_expr_type_name(e.child(node, 0))
+				container_type := e.comptime_unaliased_type(e.infer_expr_type_name(e.child(node, 0)))
 				if node.value == 'range' {
 					// Slicing keeps the outer dimension. A fixed array yields a dynamic slice.
 					sliced := eval_pointer_base_type_id(container_type)
@@ -2275,6 +2289,18 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 			elem_type_name := e.array_literal_elem_type_name(node)
 			if elem_type_name != 0 {
 				return flat.source_type_composition_one(.array, elem_type_name)
+			}
+		}
+		.map_init {
+			if node.source_value_id() != 0 {
+				return e.qualify_nested_type_name(e.current_module_name(), node.source_value_id())
+			}
+			if node.children_count >= 2 {
+				key_type := e.infer_expr_type_name(e.child(node, 0))
+				value_type := e.infer_expr_type_name(e.child(node, 1))
+				if key_type != 0 && value_type != 0 {
+					return flat.source_type_composition_two(.map, key_type, value_type)
+				}
 			}
 		}
 		else {}
@@ -2311,7 +2337,17 @@ fn (e &Eval) infer_call_return_type_name(callee_id flat.NodeId, allow_locals boo
 			for i := e.scopes.len - 1; i >= 0 && i >= scope_start; i-- {
 				if value := e.scopes[i].vars[callee.value_text()] {
 					if value is FnValue {
-						return e.qualify_declared_type_name(value.module_name, value.file_name, e.node(value.node).typ)
+						ret := e.fn_value_return_type_name(value)
+						if ret != 0 {
+							return ret
+						}
+					}
+					if e.scopes[i].types.contains(callee.value_text()) {
+						sig := e.resolve_function_signature(e.scopes[i].types.value_id(callee.value_text()),
+							e.current_module_name())
+						if sig.found {
+							return sig.return_type
+						}
 					}
 					return u32(0)
 				}
@@ -2354,6 +2390,13 @@ fn (e &Eval) infer_call_return_type_name(callee_id flat.NodeId, allow_locals boo
 			if target := e.resolve_method_target(eval_pointer_base_type_id(receiver_type), callee.value_text()) {
 				return e.qualify_declared_type_name(target.module_name, target.file_name, e.node(target.node).typ)
 			}
+			field_type := e.struct_field_type_name_by_type(receiver_type, callee.value_text())
+			if field_type != 0 {
+				sig := e.resolve_function_signature(field_type, e.current_module_name())
+				if sig.found {
+					return sig.return_type
+				}
+			}
 			if alias := e.type_alias_info_in_module(receiver_type, e.current_module_name()) {
 				receiver_type = e.qualify_declared_type_name(alias.module_name, alias.file_name, eval_pointer_base_type_id(alias.target))
 			} else {
@@ -2363,6 +2406,13 @@ fn (e &Eval) infer_call_return_type_name(callee_id flat.NodeId, allow_locals boo
 	}
 	if callee.kind == .fn_literal {
 		return e.qualify_nested_type_name(e.current_module_name(), callee.typ)
+	}
+	if allow_locals && callee.kind in [.index, .call, .paren, .or_expr] {
+		callee_type := e.infer_expr_type_name(callee_id)
+		sig := e.resolve_function_signature(callee_type, e.current_module_name())
+		if sig.found {
+			return sig.return_type
+		}
 	}
 	return u32(0)
 }
@@ -3404,6 +3454,9 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 		.fn_literal {
 			return Value(e.eval_fn_literal(id, node)!)
 		}
+		.lambda_expr {
+			return Value(e.eval_lambda_expr(id, node, u32(0))!)
+		}
 		else {
 			return error('v.eval: unsupported expression `${node.kind}` in `${e.current_function_label()}`')
 		}
@@ -3578,6 +3631,9 @@ fn (mut e Eval) eval_expr_flow_expected(id flat.NodeId, expected_type_id u32) !F
 			if value := e.lookup_enum_value(expected_type_id, node.value) {
 				return value_flow(value)
 			}
+		}
+		if node.kind == .lambda_expr {
+			return value_flow(Value(e.eval_lambda_expr(id, node, expected_type_id)!))
 		}
 		if expected_type_id != 0 {
 			match node.kind {
@@ -4206,6 +4262,9 @@ fn (e &Eval) qualify_expected_type_name(module_name string, type_name_id u32) u3
 }
 
 fn (e &Eval) fn_value_param_type_names(fv FnValue) []u32 {
+	if e.node(fv.node).kind == .lambda_expr {
+		return fv.param_types.clone()
+	}
 	context := e.fn_value_type_context(fv)
 	return context.fn_literal_param_type_names_in_module(e.node(fv.node), fv.module_name)
 }
@@ -4576,8 +4635,11 @@ fn (mut e Eval) call_fn_value(fv FnValue, args []Value) !CallResult {
 	e.comptime_call_step()!
 	type_args := e.comptime_type_args.clone()
 	e.comptime_type_args.clear()
-	bindings := e.fn_value_type_bindings(fv, args, type_args)
 	node := e.node(fv.node)
+	if node.kind == .lambda_expr {
+		return e.call_lambda_value(fv, node, args)
+	}
+	bindings := e.fn_value_type_bindings(fv, args, type_args)
 	mut params := []flat.NodeId{}
 	mut body_start := 0
 	children := e.children(node)
@@ -4704,6 +4766,13 @@ fn (mut e Eval) eval_selector_value(left Value, field string) !Value {
 			if !e.comptime_mode && left.name == 'time' {
 				constant := runtime_time_constant(field)
 				if constant.found { return constant.value }
+			}
+			if target := e.function_def(left.name, field) {
+				return FnValue{
+					node:        target.node
+					module_name: target.module_name
+					file_name:   target.file_name
+				}
 			}
 			return TypeValue{
 				name: flat.source_type_id('${left.name}.${field}')
@@ -7359,6 +7428,31 @@ fn (e &Eval) qualify_nested_type_name(module_name string, type_name_id u32) u32 
 		key, value := split_map_type(name)
 		return flat.source_type_composition_two(.map,
 			e.qualify_nested_type_name(module_name, key), e.qualify_nested_type_name(module_name, value))
+	}
+	if shape.has(.function_compact) || shape.has(.function_spaced) {
+		syntax := flat.source_type_syntax(name)
+		mut parts := []u32{}
+		for param in syntax.function_params() {
+			ps := flat.source_type_syntax(param)
+			param_type := e.qualify_expected_type_name(module_name, ps.parameter_type())
+			parts << if ps.parameter_is_mut() {
+				flat.source_type_composition_one(.mutable_parameter,
+					flat.source_type_syntax(param_type).raw_base())
+			} else {
+				param_type
+			}
+		}
+		ret := syntax.function_result()
+		if ret == 0 || ret == flat.source_type_void {
+			return flat.source_type_composition(.void_function_type, parts)
+		}
+		parts << e.qualify_nested_type_name(module_name, ret)
+		return flat.source_type_composition(.function_type, parts)
+	}
+	tuple_parts := split_multi_return_types(name)
+	if tuple_parts.len > 0 {
+		return flat.source_type_composition(.multi_return,
+			tuple_parts.map(e.qualify_nested_type_name(module_name, it)))
 	}
 	return e.qualify_type_name(module_name, name)
 }
