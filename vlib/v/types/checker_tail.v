@@ -1546,11 +1546,14 @@ fn (mut tc TypeChecker) check_lvalue_field_mutability(id flat.NodeId) {
 		// section.
 		return
 	}
-	for field in tc.struct_fields_for_init(struct_type.source_type_id()) {
-		if field.name != node.value {
+	// A struct can have hundreds of fields: compare the lengths before the
+	// names, and do not copy the fields that are passed over.
+	fields := tc.struct_fields_for_init(struct_type.source_type_id())
+	for i in 0 .. fields.len {
+		if fields[i].name.len != node.value.len || fields[i].name != node.value {
 			continue
 		}
-		if !field.is_mut && !field.is_embed {
+		if !fields[i].is_mut && !fields[i].is_embed {
 			tc.record_error_at(.assignment_mismatch, 'field `${node.value}` of struct `${raw_base_type.name()}` is immutable', id, tc.selector_field_diagnostic_pos(id, node.value))
 		}
 		return
@@ -21556,7 +21559,8 @@ fn (tc &TypeChecker) call_has_ambiguous_selective_import(node flat.Node) bool {
 fn (tc &TypeChecker) c_va_macro_call_name(node flat.Node) string {
 	callee := tc.first_child_node(&node) or { return '' }
 	if callee.kind == .selector && callee.children_count > 0 {
-		if tc.a.child_node(callee, 0).value != 'C' {
+		base_name := tc.a.child_node(callee, 0).value
+		if base_name.len != 1 || base_name != 'C' {
 			return ''
 		}
 		return match callee.value {
@@ -21573,6 +21577,10 @@ fn (tc &TypeChecker) c_va_macro_call_name(node flat.Node) string {
 		tc.call_display_name(node)
 	} else {
 		''
+	}
+	// Each of the four names starts with `C.va_`.
+	if name.len < 8 || name[0] != `C` {
+		return ''
 	}
 	return if name in ['C.va_arg', 'C.va_start', 'C.va_end', 'C.va_copy'] { name } else { '' }
 }

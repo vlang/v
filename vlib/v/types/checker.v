@@ -7127,7 +7127,7 @@ pub fn (tc &TypeChecker) shadowed_builtin_const_key_in_module(name string, modul
 }
 
 fn is_main_module_name(module_name string) bool {
-	return module_name.len == 0 || module_name == 'main'
+	return module_name.len == 0 || (module_name.len == 4 && module_name == 'main')
 }
 
 // bare_const_key_is_visible reports whether code in the current module sees the
@@ -8436,8 +8436,11 @@ fn (tc &TypeChecker) private_visibility_or_none(visibility DeclarationVisibility
 
 @[inline]
 fn declaration_visibility_is_private(visibility DeclarationVisibility, current_module string) bool {
-	same_main_module := visibility.module_name in ['', 'main'] && current_module in ['', 'main']
-	return !visibility.is_pub && visibility.module_name != current_module && !same_main_module
+	// A public declaration or one of the current module is the common case.
+	if visibility.is_pub || visibility.module_name == current_module {
+		return false
+	}
+	return !(visibility.module_name in ['', 'main'] && current_module in ['', 'main'])
 }
 
 fn (mut tc TypeChecker) check_selective_const_imports(node flat.Node, module_path string) {

@@ -18900,7 +18900,7 @@ fn (mut tc TypeChecker) mark_shared_array_binding_owner(name string, owner Scope
 }
 
 fn (tc &TypeChecker) current_binding_is_shared(name string) bool {
-	if name == '' || tc.cur_scope == unsafe { nil } {
+	if name.len == 0 || tc.cur_scope == unsafe { nil } {
 		return false
 	}
 	// Without a `shared` global only the local bindings below can be shared.
