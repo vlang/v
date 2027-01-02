@@ -4,10 +4,12 @@ module builtin
 // the types in a string with one definition per type. The first is the type of the operands:
 //
 // A T ;       an array with elements of the type T
+// I size: T ; an array that contains structs with this size in bytes
 // 0 T ;       an array of adjacent numbers. The digit is the logarithm of their size
 // M K V ;     a map
 // O T ; B T ; an option, and one with its value in a box
-// R T U ;     a struct with its fields
+// R P T ;     a struct with its fields. The place P is the offset in bytes, a ':', and 'i' for a
+//             struct or the digit of an array, plus 4 if the number is signed
 // S T U ;     a sum type, in the order of its tags
 //
 // and a type in a definition is one of
@@ -64,6 +66,9 @@ fn (r &EqualReader) value(at int, a u64, b u64) bool {
 		`A` {
 			return r.elements(at + 1, x, y)
 		}
+		`I` {
+			return r.structs(at + 1, x, y)
+		}
 		`M` {
 			return r.entries(at + 1, x, y)
 		}
@@ -90,8 +95,31 @@ fn (r &EqualReader) elements(at int, a u64, b u64) bool {
 	if count != memory_word(b) {
 		return false
 	}
-	for i in u64(1) .. count + 1 {
-		if !r.item(at, a + 8 * i, b + 8 * i) {
+	x, y := memory_word(a + 8), memory_word(b + 8)
+	for i in u64(0) .. count {
+		if !r.item(at, x + 8 * i, y + 8 * i) {
+			return false
+		}
+	}
+	return true
+}
+
+fn (r &EqualReader) structs(start int, a u64, b u64) bool {
+	count := memory_word(a)
+	if count != memory_word(b) {
+		return false
+	}
+	x, y := memory_word(a + 8), memory_word(b + 8)
+	mut at := start
+	mut size := u64(0)
+	for r.description[at] != `:` {
+		size = size * 10 + u64(r.description[at] - `0`)
+		at++
+	}
+	for i in u64(0) .. count {
+		// The comparison of structs needs slots with their addresses.
+		slots := [x + size * i, y + size * i]!
+		if !r.item(at + 1, u64(voidptr(&slots[0])), u64(voidptr(&slots[1]))) {
 			return false
 		}
 	}
@@ -103,13 +131,14 @@ fn (r &EqualReader) numbers(at int, size u8, a u64, b u64) bool {
 	if count != memory_word(b) {
 		return false
 	}
+	x, y := memory_word(a + 8), memory_word(b + 8)
 	shift := size - `0`
 	for i in u64(0) .. count {
-		offset := 8 + (i << shift)
+		offset := i << shift
 		equal := if r.description[at] == `g` {
-			r.item(at, a + offset, b + offset)
+			r.item(at, x + offset, y + offset)
 		} else {
-			memory_number(a + offset, size) == memory_number(b + offset, size)
+			memory_number(x + offset, size) == memory_number(y + offset, size)
 		}
 		if !equal {
 			return false
@@ -129,9 +158,9 @@ fn (r &EqualReader) entries(at int, a u64, b u64) bool {
 	for node != 0 {
 		// Maps with the same history have the same order.
 		if other == 0 || !r.item(at, node, other) {
-			other = memory_word(b)
-			for other != 0 && !r.item(at, node, other) {
-				other = memory_word(other + 16)
+			other = unsafe {
+				u64(voidptr(vgpu_map_find(memory_word(node), &VgpuMap(voidptr(b)),
+					r.description[at] == `s`)))
 			}
 			if other == 0 {
 				return false
@@ -148,13 +177,24 @@ fn (r &EqualReader) entries(at int, a u64, b u64) bool {
 
 fn (r &EqualReader) fields(start int, a u64, b u64) bool {
 	mut at := start
-	mut offset := u64(0)
 	for r.description[at] != `;` {
-		if !r.item(at, a + offset, b + offset) {
+		mut offset := u64(0)
+		for r.description[at] != `:` {
+			offset = offset * 10 + u64(r.description[at] - `0`)
+			at++
+		}
+		storage := r.description[at + 1]
+		at += 2
+		// The comparison needs slots with the values.
+		slots := if storage == `i` {
+			[a + offset, b + offset]!
+		} else {
+			[memory_number(a + offset, storage), memory_number(b + offset, storage)]!
+		}
+		if !r.item(at, u64(voidptr(&slots[0])), u64(voidptr(&slots[1]))) {
 			return false
 		}
 		at = after_type(r.description, at)
-		offset += 8
 	}
 	return true
 }
@@ -178,7 +218,20 @@ fn parts_equal(a u64, b u64, description string, functions []PartEqual) bool {
 	for at < description.len {
 		starts << at
 		at++
+		if description[starts.last()] == `I` {
+			for description[at] != `:` {
+				at++
+			}
+			at++
+		}
+		fields := description[starts.last()] == `R`
 		for description[at] != `;` {
+			if fields {
+				for description[at] != `:` {
+					at++
+				}
+				at += 2
+			}
 			at = after_type(description, at)
 		}
 		at++

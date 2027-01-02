@@ -1,0 +1,8 @@
+fn take(n int) int { return n }
+fn main() {
+	BODY
+}
+---
+println(take(sizeof(u64)))
+x := &u8(nil)
+x := malloc(4)

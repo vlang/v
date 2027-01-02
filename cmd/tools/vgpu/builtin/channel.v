@@ -395,7 +395,9 @@ fn vgpu_channel_select_now(words []i64, first int, sends int, values []i64, oper
 		receives := (sends >> i) & 1 == 0
 		mut state := ChanState.closed
 		mut value := i64(0)
-		if receives {
+		if receives && timeout < 0 && c.closed {
+			// A select with else skips a closed channel, even with values in its buffer.
+		} else if receives {
 			new_state, received := c.take()
 			state = new_state
 			value = received

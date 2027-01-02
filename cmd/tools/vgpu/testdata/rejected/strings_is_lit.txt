@@ -1,0 +1,8 @@
+fn main() {
+	s := 'abc'
+	println(s)
+	BODY
+}
+---
+println(s.is_lit == 'a')
+println(s.is_list)

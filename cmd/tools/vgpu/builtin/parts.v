@@ -8,12 +8,14 @@ module builtin
 // c                  a rune without backticks
 // C and a letter     a type with its own text function, as an index from `0`
 // A T                an array with elements of the type T
+// I size: T          an array that contains structs with this size in bytes
 // P and a digit, T   an array of adjacent numbers. The digit is the logarithm of their size,
 //                    plus 4 if they are signed
 // M K V              a map
 // O T, B T           an option, and one with its value in a box
 // & T                a reference
-// R Name{ a:T b:U }  a struct with its fields, without the spaces
+// R Name{ a:P T }    a struct with its fields, without the spaces. The place P of a field is its
+//                    offset in bytes, a ':', and 'i' for a struct or the digit of an array
 // S Name( T U )      a sum type, in the order of its tags
 // N Name( T          a field of an alias type
 
@@ -55,6 +57,10 @@ fn (mut r PartReader) skip() {
 		`A`, `O`, `B`, `&` {
 			r.skip()
 		}
+		`I` {
+			r.name(`:`)
+			r.skip()
+		}
 		`M` {
 			r.skip()
 			r.skip()
@@ -67,6 +73,8 @@ fn (mut r PartReader) skip() {
 			r.name(`{`)
 			for r.description[r.at] != `}` {
 				r.name(`:`)
+				r.name(`:`)
+				r.kind()
 				r.skip()
 			}
 			r.at++
@@ -88,7 +96,7 @@ fn (r PartReader) generated() bool {
 	for r.description[i] in [`O`, `B`, `&`] {
 		i++
 	}
-	return r.description[i] in [`A`, `P`, `M`, `R`, `S`]
+	return r.description[i] in [`A`, `I`, `P`, `M`, `R`, `S`]
 }
 
 // number returns the text of a value that is not a string and has no parts.
@@ -146,6 +154,10 @@ fn (mut r PartReader) text(slot u64) string {
 			r.at++
 			return r.elements(value)
 		}
+		`I` {
+			r.at++
+			return r.structs(value, r.name(`:`).u64())
+		}
 		`P` {
 			r.at++
 			return r.adjacent(value, r.kind())
@@ -177,12 +189,27 @@ fn (mut r PartReader) text(slot u64) string {
 }
 
 fn (mut r PartReader) elements(array u64) string {
-	count := memory_word(array)
+	count, data := memory_word(array), memory_word(array + 8)
 	start := r.at
 	mut parts := []string{}
 	for i in u64(0) .. count {
 		r.at = start
-		parts << r.text(array + 8 + 8 * i)
+		parts << r.text(data + 8 * i)
+	}
+	r.at = start
+	r.skip()
+	return '[' + parts.join(', ') + ']'
+}
+
+fn (mut r PartReader) structs(array u64, size u64) string {
+	count, data := memory_word(array), memory_word(array + 8)
+	start := r.at
+	mut parts := []string{}
+	for i in u64(0) .. count {
+		r.at = start
+		// The text of a struct needs a slot with its address.
+		address := [data + size * i]!
+		parts << r.text(u64(voidptr(&address[0])))
 	}
 	r.at = start
 	r.skip()
@@ -190,13 +217,13 @@ fn (mut r PartReader) elements(array u64) string {
 }
 
 fn (mut r PartReader) adjacent(array u64, size u8) string {
-	count := memory_word(array)
+	count, data := memory_word(array), memory_word(array + 8)
 	shift := (size - `0`) & 3
 	start := r.at
 	mut parts := []string{}
 	for i in u64(0) .. count {
 		r.at = start
-		parts << r.number(memory_number(array + 8 + (i << shift), size))
+		parts << r.number(memory_number(data + (i << shift), size))
 	}
 	r.at = start
 	r.skip()
@@ -231,16 +258,20 @@ fn (mut r PartReader) pointee(slot u64, value u64) string {
 
 fn (mut r PartReader) fields(record u64) string {
 	mut text := r.name(`{`) + '{'
-	mut slot := record
+	mut count := 0
 	for r.description[r.at] != `}` {
 		text += '\n    ' + r.name(`:`) + ': '
+		at := record + r.name(`:`).u64()
+		storage := r.kind()
 		generated := r.generated()
-		part := r.text(slot)
+		// The text needs a slot with the value.
+		value := [if storage == `i` { at } else { memory_number(at, storage) }]!
+		part := r.text(u64(voidptr(&value[0])))
 		text += if generated { part.replace('\n', '\n    ') } else { part }
-		slot += 8
+		count++
 	}
 	r.at++
-	return text + if slot == record { '}' } else { '\n}' }
+	return text + if count == 0 { '}' } else { '\n}' }
 }
 
 fn (mut r PartReader) variant(sum u64) string {

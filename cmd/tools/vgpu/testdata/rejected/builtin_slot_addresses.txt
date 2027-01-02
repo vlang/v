@@ -1,0 +1,33 @@
+@[has_globals]
+module main
+
+
+__global g_p &voidptr
+__global g_u &u64
+__global g_v voidptr
+struct C_ {
+mut:
+	n i64
+	p &u8 = unsafe { nil }
+	q &C_ = unsafe { nil }
+}
+fn load_(p voidptr) voidptr {
+	return unsafe { (&voidptr(p))[0] }
+}
+fn store_(p voidptr, v voidptr) {
+	unsafe {
+		(&voidptr(p))[0] = v
+	}
+}
+fn null_(n int) &u8 {
+	return if n > 0 { unsafe { malloc(n) } } else { &u8(unsafe { nil }) }
+}
+fn main() {
+	BODY
+}
+---
+mut p := [3]voidptr{}\nstore_(unsafe { voidptr(&p[1]) }, voidptr(u64(4)))\nprintln(u64(p[1]))
+mut b := [u8(1), 2, 3]\nbase := unsafe { voidptr(&b[0]) }\n(&u8(base))[1] = 9\nprintln(b[1])
+mut b := [u8(1), 2, 3]\nbase := unsafe { voidptr(&b[0]) }\nunsafe { (&u8(base))[1] = 'a' }\nprintln(b[1])
+mut s := [u8(1), 2, 3]\np := unsafe { &(&u8(&s[0]))[1] }\nprintln(unsafe { p[1] })\nq := unsafe { &(s[1..])[1] }\nprintln(unsafe { q[0] })
+mut s := [u32(1), 2, 3]\nbase := unsafe { voidptr(&s[0]) }\nunsafe { (&u32(base))[1] = 1 << 31 }\nprintln(s)\nunsafe { (&u32(base))[1] = -1 }
