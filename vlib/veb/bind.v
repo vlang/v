@@ -150,14 +150,29 @@ fn validate_bound_value[T](res T) ! {
 					return error('field "${field.name}" is not a valid email address')
 				}
 			}
-		} $else $if field.typ is int {
-			value := res.$(field.name)
-			if min := bind_int_attr(field.attrs, 'min') {
+		} $else $if field.typ in [u8, u16, u32, u64, uint, usize] {
+			value := u64(res.$(field.name))
+			if min := bind_unsigned_attr(field.attrs, 'min') {
+				if !min.negative && value < min.magnitude {
+					return error('field "${field.name}" is smaller than ${min.magnitude}')
+				}
+			}
+			if max := bind_unsigned_attr(field.attrs, 'max') {
+				if max.negative {
+					return error('field "${field.name}" is larger than -${max.magnitude}')
+				}
+				if value > max.magnitude {
+					return error('field "${field.name}" is larger than ${max.magnitude}')
+				}
+			}
+		} $else $if field.typ in [i8, i16, int, i32, i64, isize] {
+			value := i64(res.$(field.name))
+			if min := bind_signed_attr(field.attrs, 'min') {
 				if value < min {
 					return error('field "${field.name}" is smaller than ${min}')
 				}
 			}
-			if max := bind_int_attr(field.attrs, 'max') {
+			if max := bind_signed_attr(field.attrs, 'max') {
 				if value > max {
 					return error('field "${field.name}" is larger than ${max}')
 				}
@@ -221,9 +236,35 @@ fn bind_has_attr(attrs []string, name string) bool {
 // bind_int_attr reads a valued attribute like `min: 12`, or returns `none`
 // when it is absent or unparsable.
 fn bind_int_attr(attrs []string, name string) ?int {
+	text := bind_attr_text(attrs, name)?
+	return strconv.atoi(text) or { none }
+}
+
+fn bind_signed_attr(attrs []string, name string) ?i64 {
+	text := bind_attr_text(attrs, name)?
+	return strconv.atoi64(text) or { none }
+}
+
+struct BindUnsignedBound {
+	magnitude u64
+	negative  bool
+}
+
+fn bind_unsigned_attr(attrs []string, name string) ?BindUnsignedBound {
+	text := bind_attr_text(attrs, name)?
+	negative := text.starts_with('-')
+	digits := if negative || text.starts_with('+') { text[1..] } else { text }
+	value := strconv.common_parse_uint(digits, 10, 64, true, true) or { return none }
+	return BindUnsignedBound{
+		magnitude: value
+		negative:  negative && value != 0
+	}
+}
+
+fn bind_attr_text(attrs []string, name string) ?string {
 	for attr in attrs {
 		if attr.starts_with(name + ':') {
-			return strconv.atoi(attr.all_after(':').trim_space()) or { none }
+			return attr.all_after(':').trim_space()
 		}
 	}
 	return none

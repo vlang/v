@@ -174,12 +174,15 @@ pub fn (mut p Parser) release_source_texts() {
 	p.discard_speculated_batch()
 	p.drop_batch_preloads()
 	p.a.source_texts.clear()
-	for source in p.batch_source_buffers {
-		unsafe { C.free(source.str) }
+	// Index the arrays: a `for source in` loop clones string elements in
+	// ownership builds, and freeing the clone instead of the C-allocated buffer
+	// aborts.
+	for i in 0 .. p.batch_source_buffers.len {
+		unsafe { C.free(p.batch_source_buffers[i].str) }
 	}
 	p.batch_source_buffers = []string{}
-	for source in p.retained_source_buffers {
-		unsafe { C.free(source.str) }
+	for i in 0 .. p.retained_source_buffers.len {
+		unsafe { C.free(p.retained_source_buffers[i].str) }
 	}
 	p.retained_source_buffers = []string{}
 	p.a.source_buffers = []string{}

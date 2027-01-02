@@ -23,12 +23,22 @@ $if !use_openssl ? {
 	// write_until_stalled fills the socket, and returns the number of records sent.
 	// The next one is then partly sent.
 	fn write_until_stalled(mut d DuplexConn, records [][]u8, first int) !int {
-		for i in first .. records.len {
-			step, _ := d.step(records[i].data, records[i].len, true)!
+		mut next := first
+		mut stalls := 0
+		for next < records.len {
+			step, _ := d.step(records[next].data, records[next].len, true)!
 			if step == .write {
-				return i
+				stalls++
+				if stalls == 4 {
+					return next
+				}
+				// The system can still grow the socket buffers, and then there is room again.
+				time.sleep(50 * time.millisecond)
+				continue
 			}
 			assert step == .done
+			stalls = 0
+			next++
 		}
 		return error('the write did not stall')
 	}
@@ -86,6 +96,10 @@ fn test_duplex_write_retry_survives_a_read_that_refuses_renegotiation() ! {
 			ret := C.mbedtls_ssl_renegotiate(&server.ssl)
 			assert ret == 0
 			time.sleep(100 * time.millisecond)
+			if !drain_first {
+				// The segment with the request can make the system send more of what waits.
+				next = write_until_stalled(mut d, records, next)!
+			}
 			step, _ := d.step(dummy.data, 1, false)!
 			if drain_first {
 				assert step == .read

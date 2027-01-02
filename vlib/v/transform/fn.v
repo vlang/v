@@ -139,10 +139,46 @@ fn (t &Transformer) local_fn_value_return_type_from_type(typ_id u32) ?u32 {
 	return fn_type_return_type_text(t.normalize_type_alias(typ_id))
 }
 
+// fn_value_call_no_return marks a memoized `none` of fn_value_call_return_type.
+const fn_value_call_no_return = u32(0xffff_ffff)
+
+// fn_value_call_return_type returns the return type of `node` when it calls a fn
+// value (a local, a field or another expression of a fn type) and not a declared
+// fn. The answer depends on the callee alone, under the bindings and the context
+// that node_type memoizes for, so it shares that memo's generations.
+@[direct_array_access]
 fn (t &Transformer) fn_value_call_return_type(node Node) ?u32 {
 	if !is_call(node) { return none }
 	callee_id := t.first_child(node)
 	if callee_id < 0 { return none }
+	if isnil(t.node_type_memo) { return t.fn_value_call_return_type_uncached(callee_id) }
+	mut memo := t.node_type_memo
+	idx := int(callee_id)
+	if !memo.active || idx < memo.lo || idx > memo.hi {
+		return t.fn_value_call_return_type_uncached(callee_id)
+	}
+	t.sync_node_type_memo_context()
+	slot := idx - memo.lo
+	if memo.fn_value_filled[slot] == memo.generation {
+		ret := memo.fn_value_rets[slot]
+		if ret == fn_value_call_no_return { return none }
+		return ret
+	}
+	generation := memo.generation
+	mut ret := fn_value_call_no_return
+	if found := t.fn_value_call_return_type_uncached(callee_id) {
+		ret = found
+	}
+	// Resolution can change the context; publish only an answer of this generation.
+	if memo.generation == generation {
+		memo.fn_value_rets[slot] = ret
+		memo.fn_value_filled[slot] = generation
+	}
+	if ret == fn_value_call_no_return { return none }
+	return ret
+}
+
+fn (t &Transformer) fn_value_call_return_type_uncached(callee_id NodeId) ?u32 {
 	callee := t.node_value(callee_id)
 	if callee.kind == .ident {
 		local_type := t.var_type(callee.value)
@@ -2521,6 +2557,14 @@ fn (mut t Transformer) transform_call_arg_for_named_param(arg_id NodeId, param_t
 	// `CreatePipe(voidptr(&handle))`).
 	if call_name.starts_with('C.') {
 		arg_node := t.node_value(arg_id)
+		if arg_node.kind == .ident && t.pointer_value_rvalues[arg_node.value] {
+			if t.is_mut_scalar_param(arg_node.value)
+				&& t.transform_param_type_is_void_pointer(param_type_id) {
+				// An opaque parameter takes the address that the caller passed.
+				return t.transform_expr_preserving_pointer_value(arg_id)
+			}
+			if t.is_scalar_value_type(param_type_id) { return t.transform_expr(arg_id) }
+		}
 		if t.transform_param_type_is_void_pointer(param_type_id)
 			|| (arg_node.kind == .cast_expr
 				&& t.transform_param_type_is_void_pointer(t.node_type(arg_id))) {
@@ -2779,11 +2823,14 @@ fn (t &Transformer) call_param_offset(call_name string, node Node, params []type
 		|| t.is_import_alias_ident(base_id)) {
 		return 0
 	}
-	base_type := t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base_id)))
+	// The receiver type only tells a function-valued field from a method.
+	if t.struct_field_name_may_exist(fn_node.value) {
+		base_type := t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base_id)))
 
-	if t.receiver_selector_is_fn_field(base_type, fn_node.value) {
-		// Function-valued fields have no implicit receiver parameter.
-		return 0
+		if t.receiver_selector_is_fn_field(base_type, fn_node.value) {
+			// Function-valued fields have no implicit receiver parameter.
+			return 0
+		}
 	}
 
 	if base_node.kind == .ident && base_node.value.len > 0 && base_node.value[0] >= `a`
@@ -3194,14 +3241,7 @@ fn (t &Transformer) is_import_alias_ident(id NodeId) bool {
 	// retain an expression type for the identifier, but their binding table still
 	// records the value type.
 	if t.raw_var_type(node.value) != 0 { return false }
-	if typ := t.tc.expr_type(id) {
-		name_id := t.semantic_type_name(typ)
-
-		if is_known_type(name_id) && name_id != flat.source_type_void {
-			return false
-		}
-	}
-	return true
+	return !t.ident_has_value_type(id)
 }
 
 fn (t &Transformer) static_assoc_type_candidates(type_id u32) []u32 {
@@ -7635,6 +7675,7 @@ fn (t &Transformer) alias_str_suppress_wrapper_for_mut_param_deref(expr NodeId) 
 	if node.kind != .prefix || node.op != .mul || node.children_count == 0 { return false }
 	base := t.first_child_node(node)
 	return base.kind == .ident && t.mut_param_values[base.value]
+		&& !t.is_mut_scalar_param(base.value)
 }
 
 fn (t &Transformer) alias_str_resolved_base_type(base_type_id u32) u32 {
@@ -8723,9 +8764,9 @@ fn (mut t Transformer) build_sum_str_chain(base NodeId, tag NodeId, sum_name_id 
 	mut then_stmts := t.take_pending_since(pending_start)
 	then_stmts << t.make_expr_stmt(value_text)
 	cond := t.make_infix(.eq, tag, t.make_int_literal(t.sum_type_index(sum_name_id, variant_comparison_type_id)))
-	then_block := t.make_block(then_stmts)
+	then_block := t.make_block_skip_scope_drops(then_stmts)
 	else_expr := t.build_sum_str_chain(base, tag, sum_name_id, sum_display, variants_ids.clone(), idx + 1)
-	else_block := t.make_block([t.make_expr_stmt(else_expr)])
+	else_block := t.make_block_skip_scope_drops([t.make_expr_stmt(else_expr)])
 	return t.make_typed_if(cond, then_block, else_block, flat.source_type_string)
 }
 
@@ -10559,7 +10600,7 @@ fn (mut t Transformer) make_compiler_default_sum_clone_value(source NodeId, sum_
 		mut body := t.take_pending_since(pending_start)
 		wrapped := t.make_sum_literal(resolved_sum_source_id, qvariant_id, cloned_payload)
 		body << t.make_assign_without_ownership_drop(t.make_ident(out_name), wrapped)
-		if t.tc.autofree_enabled() {
+		if t.tc.autofree_mode {
 			variant_type := types.unalias_type(t.tc.parse_type(qvariant_id))
 			if variant_type is types.Pointer
 				&& t.compiler_default_clone_can_copy_pointee(variant_type.base_type) {
@@ -11730,7 +11771,7 @@ fn (mut t Transformer) lower_owned_array_removal_call(node Node, base_id NodeId,
 	if t.cur_fn_value_semantics && method != 'free' { return none }
 	// A bulk append can transfer the elements while leaving the source
 	// readable. Only drop a local's elements if the checker excluded aliases.
-	if method == 'clear' && t.tc.autofree_enabled()
+	if method == 'clear' && t.tc.autofree_mode
 		&& (base_is_pointer || t.cur_fn_manualfree
 			|| !t.autofree_field_assign_drops_previous(base_id, base_id, t.tc.parse_type(elem_type_id))) {
 		return none
@@ -12539,7 +12580,7 @@ fn (mut t Transformer) lower_copied_channel_try_push(call_id NodeId, node Node, 
 	if node.children_count != 2 { return none }
 	value_id := t.child(node, 1)
 	kind := t.node_value(t.unwrap_parens(value_id)).kind
-	if (kind != .ident && !(kind in [.selector, .index] && t.tc.autofree_enabled()))
+	if (kind != .ident && !(kind in [.selector, .index] && t.tc.autofree_mode))
 		|| !t.borrowed_projection_clone_required(value_id, elem_type_id) {
 		return none
 	}
@@ -12639,7 +12680,12 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 	// The literal becomes a function of its own, also when it is written in a `defer` body.
 	old_in_defer_body := t.in_defer_body
 	t.in_defer_body = false
-	defer { t.in_defer_body = old_in_defer_body }
+	old_in_removed_assert := t.in_removed_assert
+	t.in_removed_assert = false
+	defer {
+		t.in_defer_body = old_in_defer_body
+		t.in_removed_assert = old_in_removed_assert
+	}
 	name := t.new_fn_literal_name()
 	if !isnil(t.tc) {
 		ownership_name := t.tc.ownership_fn_literal_cleanup_name(_id, t.cur_fn_name, t.cur_module)
@@ -12887,8 +12933,9 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 			}
 			if param.is_mut || param.op == .amp || has_shape(param.typ, .mutable_type) {
 				t.mut_param_values[param.value] = true
+				scalar_value := t.bind_mut_scalar_param(param)
 				t.pointer_value_lvalues[param.value] = true
-				if param.op == .amp || mut_param_has_builtin_pointer_value(param) {
+				if param.op == .amp || scalar_value || mut_param_has_builtin_pointer_value(param) {
 					t.pointer_value_rvalues[param.value] = true
 				}
 			}
@@ -13077,7 +13124,10 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 				value = t.mut_optional_view_read(view_param)
 			}
 		}
-		if capture_array_param_snapshots[capture_name] or { false } {
+		if t.is_mut_scalar_param(capture_name) {
+			// The closure keeps the value, not the address the caller passed.
+			value = t.make_deref(value, t.raw_var_type(capture_name))
+		} else if capture_array_param_snapshots[capture_name] or { false } {
 			value = t.make_prefix(.mul, value)
 			t.annotate(value, context_field_type)
 		} else if capture_heap_snapshots[capture_name] or { false } {
@@ -16203,6 +16253,8 @@ fn (t &Transformer) fn_field_mut_param_types(base_type_id u32, field string) ?[]
 }
 
 fn (t &Transformer) receiver_selector_is_fn_field(base_type_id u32, field string) bool {
+	// The field of no struct: the lookup below would find nothing.
+	if !t.struct_field_name_may_exist(field) { return false }
 	field_type := t.lookup_struct_field_type(base_type_id, field) or { return false }
 
 	clean_shape := source_type_shape(t.normalize_type_alias(field_type))
@@ -17955,7 +18007,7 @@ fn (mut t Transformer) lower_normalized_string_literal_compare(node Node) ?NodeI
 		return none
 	}
 	call := t.node_value(call_id)
-	if call.children_count != 1 || isnil(t.tc) || t.tc.autofree_enabled()
+	if call.children_count != 1 || isnil(t.tc) || t.tc.autofree_mode
 		|| t.node_type(lit_id) != flat.source_type_string {
 		return none
 	}
@@ -18252,10 +18304,19 @@ fn (t &Transformer) generic_call_declared_return_type(id NodeId, node Node) ?u32
 	return t.normalize_type_in_module(resolved, decl_module)
 }
 
+// current_fn_may_have_receiver_type_args reports whether the receiver of the current
+// function can have type arguments: they are either spelled in the function's name,
+// of which the receiver is a part (`Box[int].get`), or recorded for a specialization.
+fn (t &Transformer) current_fn_may_have_receiver_type_args() bool {
+	if t.cur_fn_name.contains_u8(`[`) || t.generic_specialization_args.len != 0 { return true }
+	return !isnil(t.generic_specialization_args_parent) && t.generic_specialization_args_parent.len != 0
+}
+
 fn (t &Transformer) current_generic_receiver_call_return_type(node Node) ?u32 {
 	if node.children_count == 0 { return none }
 	callee := t.first_child_node(node)
 	if !is_selector(callee) { return none }
+	if !t.current_fn_may_have_receiver_type_args() { return none }
 	current_receiver := t.current_fn_receiver_type()
 	current_syntax := source_type_syntax(current_receiver)
 	current_args := if current_syntax.generic_app_valid() {
@@ -18570,6 +18631,10 @@ fn (t &Transformer) call_return_type_name_in_module(ret_name_id u32, node Node, 
 		if generic_arg != 0 {
 			typ = t.specialize_generic_type_name(typ, generic_arg)
 		}
+	}
+	if module_name in ['', 'main'] && qualifies_names(t.cur_module) {
+		// A return type written in the program must not bind a homonym of the current module.
+		typ = t.lock_colliding_main_generic_type_text(typ, t.cur_module)
 	}
 	return t.normalize_type_in_module(typ, module_name)
 }

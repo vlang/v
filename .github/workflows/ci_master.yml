@@ -608,16 +608,38 @@ jobs:
         with:
           prettier_options: --check cmd/tools/vdoc/theme
 
-  more_extensive_but_slower_tests_ci:
+  inline_more_extensive_but_slower_tests_ci:
     needs: [preflight, gen_vc_ci, bootstrap-macos, bootstrap-windows]
     if: >-
       !cancelled() && needs.preflight.result == 'success' && needs.gen_vc_ci.result == 'success' &&
       needs.bootstrap-macos.result == 'success' && needs.bootstrap-windows.result == 'success' &&
       needs.preflight.outputs.more_extensive_but_slower_tests_ci == 'true'
-    uses: ./.github/workflows/more_extensive_but_slower_tests_ci.yml
-    permissions:
-      contents: read
-    secrets: inherit
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      # Stop a failing test session at its first failure instead of
+      # running the whole suite to completion; the remaining files
+      # add no signal.
+      VTEST_FAIL_FAST: '1'
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build V
+        if: runner.os != 'Windows'
+        uses: ./.github/actions/setup-v
+      - name: Build V (Windows)
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/setup-v
+
+      - name: Run additional crypto tests
+        run: |
+          v retry -- git clone --depth 1 https://github.com/vlang/slower_tests
+          v test slower_tests/
 
   multiwindow_musl_exclusion_smoke:
     needs: [preflight, gen_vc_ci]
@@ -894,14 +916,6 @@ jobs:
       - name: Clone current Vinix
         run: |
           v retry -- git clone --depth=1 --branch master https://github.com/vlang/vinix.git
-          # Remove once Vinix initializes the fn fields WorkloadLease.retire and
-          # pagecache.Cache.writeback, which -prod rejects as uninitialized fn fields.
-          vinix_patch="$GITHUB_WORKSPACE/.github/vinix_current_v.patch"
-          if git -C vinix apply --check "$vinix_patch"; then
-            git -C vinix apply "$vinix_patch"
-          else
-            git -C vinix apply --reverse --check "$vinix_patch"
-          fi
 
       - name: Download Vinix kernel dependencies
         run: cd vinix/kernel && v retry -- ./get-deps

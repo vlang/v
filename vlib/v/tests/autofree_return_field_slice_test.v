@@ -65,6 +65,7 @@ fn test_autofree_frees_slice_of_receiver_field() {
 	for output in run_traced('autofree_return_field_slice', autofree_return_field_slice_source) {
 		plain := frees_in(output, 'plain')
 		assert plain > 0, output
-		assert frees_in(output, 'slice') == plain, output
+		// The assert also frees the literal that it compares with the result.
+		assert frees_in(output, 'slice') == plain + 1, output
 	}
 }

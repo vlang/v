@@ -2,6 +2,16 @@ module main
 
 import os
 
+fn testsuite_begin() {
+	$if macos {
+		// Metal in a virtual machine has a paravirtual GPU, whose driver cannot compile the kernels.
+		if os.exec(['sysctl', '-n', 'kern.hv_vmm_present']).output.trim_space() == '1' {
+			eprintln('> skipping: the GPU of a macOS virtual machine cannot run the compiler')
+			exit(0)
+		}
+	}
+}
+
 fn test_gpu_uses_portable_bits_sources() ! {
 	batch := load_sources(os.join_path(@VMODROOT, 'vlib', 'math', 'bits'))!
 	names := batch.paths.map(os.file_name(it))

@@ -1,0 +1,38 @@
+enum Color { red green }
+
+struct Item {
+	name string
+}
+
+fn main() {
+	n := 1
+	u := u8(2)
+	f := 1.5
+	s := 'a'
+	t := true
+	c := Color.red
+	i := Item{'x'}
+	p := &Item{'y'}
+	BODY
+	println(n + int(u) + s.len + p.name.len + i.name.len)
+	println(t)
+	println(c)
+	println(f)
+}
+---
+println('${n:f}')
+println('${n:u}')
+println('${n:s}')
+println('${n:+x}')
+println('${n:xx}')
+println('${n:>5}')
+println('${n:q}')
+println('${u:d}')
+println('${f:d}')
+println('${f:x}')
+println('${s:d}')
+println('${s:x}')
+println('${t:d}')
+println('${c:x}')
+println('${n:p}')
+println('${i:d}')

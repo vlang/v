@@ -28,6 +28,8 @@ MANIFEST_DIR = ROOT / "ci_gate_filters"
 CALLER = ROOT / "ci_master.yml"
 LANE_WORKFLOWS = {"master": CALLER, "portability": ROOT / "ci_master_portability.yml"}
 STATUS_WORKFLOW = ROOT / "ci_master_status.yml"
+# GitHub rejects a workflow that calls more, before any of its jobs start.
+MAX_REUSABLE_WORKFLOWS = 50
 SHARED_COMPILER_FILES = {
     ".github/workflows/bootstrapping_ci.yml",
     ".github/workflows/build_test_compilers.sh",
@@ -138,6 +140,20 @@ def load_entries():
     return entries
 
 
+def reusable_workflows(path):
+    """Return every workflow that path calls, including nested calls, as GitHub counts them."""
+    called = set()
+    pending = [path]
+    while pending:
+        source = pending.pop().read_text(encoding="utf-8")
+        for name in re.findall(r"(?m)^    uses: ([^\s#]+)", source):
+            if name not in called:
+                called.add(name)
+                if name.startswith("./"):
+                    pending.append(ROOT / Path(name).name)
+    return called
+
+
 def validate(entries):
     """Catch direct-push bypasses, missing inlined tests and call-limit overflows."""
     if not entries:
@@ -184,10 +200,11 @@ def validate(entries):
         if any(branch == "master" or not re.fullmatch(r"[a-zA-Z0-9_./-]+", branch)
                for branch in branches):
             raise ValueError(f"ungated master-push workflow: {path.name}")
-    # The portability caller adds the shared gate to both bootstrap workflows
-    # and the called suites.
-    if sum(not entry.get("inline") for entry in entries) + 3 > 50:
-        raise ValueError("too many unique reusable workflows (>50)")
+    for path in LANE_WORKFLOWS.values():
+        count = len(reusable_workflows(path))
+        if count > MAX_REUSABLE_WORKFLOWS:
+            raise ValueError(f"too many unique reusable workflows in {path.name} "
+                             f"({count} > {MAX_REUSABLE_WORKFLOWS})")
     assert path_is_selected("cmd/tools/builders/build.v", "paths-ignore",
                             ["cmd/tools/**", "!cmd/tools/builders/**.v"])
     assert not path_is_selected("cmd/tools/oldv.v", "paths-ignore",

@@ -98,6 +98,33 @@ fn test_js_backend_compiles_and_runs_a_program_under_node() {
 	assert run.output.trim_space() == 'hello'
 }
 
+fn test_js_backend_runs_top_level_statements() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('top_level')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	run := js_run_program(root, 'top_level.v', 'fn twice(n int) int {
+	return n * 2
+}
+
+mut total := 0
+for i in 0 .. 3 {
+	total += twice(i)
+}
+\$if linux || macos || windows || !linux {
+	shared_scope := "branch"
+}
+if total == 6 {
+	println("six")
+}
+println(total)
+println(shared_scope)
+', [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.replace('\r\n', '\n') == 'six\n6\nbranch\n', run.output
+}
+
 fn test_js_backend_rejects_a_program_without_a_main_function() {
 	root := js_new_fixture_root('nomains')!
 	defer {
@@ -276,6 +303,26 @@ fn test_js_backend_wraps_custom_integer_widths_before_printing() {
 	assert run.output.replace('\r\n', '\n').trim_space() == '0\n-64', run.output
 }
 
+fn test_js_backend_index_compound_assignment_evaluates_operands_once() ! {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('index_compound')!
+	defer { os.rmdir_all(root) or {} }
+	source := "fn idx() int { println('index') return 0 }\nfn rhs() int { println('value') return 5 }\nfn main() {\n mut a := [10]\n a[idx()] += rhs()\n println(a[0])\n}\n"
+	run := js_run_program(root, 'compound.v', source, [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['index', 'value', '15']
+}
+
+fn test_js_backend_index_integer_division_truncates_once() ! {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('index_div')!
+	defer { os.rmdir_all(root) or {} }
+	source := "fn idx() int { println('index') return 0 }\nfn rhs() int { println('value') return -2 }\nfn main() {\n mut a := [7]\n a[idx()] /= rhs()\n println(a[0])\n}\n"
+	run := js_run_program(root, 'divide.v', source, [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['index', 'value', '-3']
+}
+
 fn test_js_backend_preserves_packed_integer_arrays() {
 	os.find_abs_path_of_executable('node') or { return }
 	root := js_new_fixture_root('packed')!
@@ -288,10 +335,13 @@ fn test_js_backend_preserves_packed_integer_arrays() {
 	println(a[1])
 	println(a.len)
 	println(sizeof(a))
+	a[1]++
+	assert int(a[1]) == 88
+	println(a[1])
 }'
 	run := js_run_program(root, 'packed.v', source, [])!
 	assert run.exit_code == 0, run.output
-	assert run.output.replace('\r\n', '\n').trim_space() == '87\n3\n3', run.output
+	assert run.output.replace('\r\n', '\n').trim_space() == '87\n3\n3\n88', run.output
 }
 
 fn test_js_backend_allows_inert_startup_declarations() {
@@ -744,4 +794,61 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.split_into_lines() == ['cap int', '0', '5', 'cap string', 'cap sum', '0',
 		'cap argument', '0', 'cap init', '0'], run.output
+}
+
+// A scalar `mut` parameter is lowered to reads and writes through its address, which
+// JavaScript does not have: the name stands for the value.
+fn test_js_backend_reads_and_writes_scalar_mut_parameters() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('scalar_mut_params')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := "type Num = int
+type Name = string
+
+fn grow[T](mut a T, b T) T {
+	a = a + b
+	return a * b
+}
+
+fn change(mut a Num, b Num) {
+	a += b
+	a -= 1
+	a++
+	a *= 3
+	a /= 2
+	println(a)
+	println(a == b)
+	println(-a)
+}
+
+fn join(mut a Name, b Name) Name {
+	a += b
+	println(a)
+	println(a.len)
+	println(a == b)
+	println(a < b)
+	return (a) + (b)
+}
+
+fn same[T](mut a T, b T) bool {
+	return a == b
+}
+
+fn main() {
+	mut i := 3
+	println(grow(mut i, 4))
+	mut n := Num(3)
+	change(mut n, Num(4))
+	mut s := Name('a')
+	println(join(mut s, Name('b')))
+	mut t := 'x'
+	println(same(mut t, 'x'))
+	println(same(mut t, 'y'))
+}
+"
+	run := js_run_program(root, 'scalar_mut_params.v', source, [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.replace('\r\n', '\n') == '28\n10\nfalse\n-10\nab\n2\nfalse\ntrue\nabb\ntrue\nfalse\n', run.output
 }

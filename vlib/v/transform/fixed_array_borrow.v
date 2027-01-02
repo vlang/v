@@ -370,6 +370,10 @@ fn (mut t Transformer) fixed_array_param_body_borrows(c BorrowCandidate, mut dep
 
 fn (mut t Transformer) begin_borrow_param_mentions(c BorrowCandidate, node &Node) {
 	if isnil(t.borrow_param_mentions) { return }
+	if t.index_operators_known == 0 && !isnil(t.tc) {
+		// Lets index_result_is_overloaded answer for a program without `[]` methods.
+		t.has_index_operators()
+	}
 	mut memo := t.borrow_param_mentions
 	if memo.element_locals.len > 0 { memo.element_locals.clear() }
 	if memo.decl != c.decl {
@@ -533,6 +537,15 @@ fn (t &Transformer) fixed_array_expr_mentions_param(id NodeId, param string) boo
 	return false
 }
 
+// index_result_is_overloaded is expr_is_overloaded_index_result, answered at once
+// when the program is known to declare no `[]` method (see has_index_operators):
+// no receiver has one to resolve then, whatever the type of the indexed value.
+@[inline]
+fn (t &Transformer) index_result_is_overloaded(id NodeId) bool {
+	if t.index_operators_known < 0 { return false }
+	return t.expr_is_overloaded_index_result(id)
+}
+
 // fixed_array_unwrap_arg looks through the wrappers an argument may carry: parentheses, an
 // expression statement, and the one-expression block an `unsafe { ... }` argument becomes.
 fn (t &Transformer) fixed_array_unwrap_arg(id NodeId) NodeId {
@@ -570,7 +583,7 @@ fn (t &Transformer) fixed_array_arg_hands_param_storage(arg_id NodeId, param str
 			return false
 		}
 		// an index through a `[]` method is a call that receives the base, not storage
-		if node.kind == .index && t.expr_is_overloaded_index_result(cur) { return false }
+		if node.kind == .index && t.index_result_is_overloaded(cur) { return false }
 		base_id := t.first_child(node)
 		base := t.a.node(base_id)
 		// the parameter's own referent, or storage held by value inside it
@@ -761,6 +774,7 @@ fn (t &Transformer) fixed_array_storage_arg_borrows(name string, call Node, para
 	explicit_address := arg.kind == .prefix && arg.op == .amp
 	param_type := types.unalias_type(params[index])
 	copied := param_type is types.ArrayFixed || param_type is types.Struct
+		|| param_type is types.String
 		|| escape_type_is_scalar_value(param_type)
 	if (!explicit_address && !arg.is_mut && copied) || t.fixed_array_call_param_borrows(name, call, index) {
 		return true
@@ -910,7 +924,7 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, st
 		if node.children_count == 0 { return false }
 		if node.value == 'range' { return t.slice_bounds_borrow(node, param, mut dependencies) }
 		if node.kind == .index {
-			if t.expr_is_overloaded_index_result(id) { return false }
+			if t.index_result_is_overloaded(id) { return false }
 			base_id := t.first_child(node)
 			base_expr_type := t.fixed_array_borrow_type(base_id) or { return false }
 			source_base_type := types.unalias_type(base_expr_type)
@@ -938,7 +952,13 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, st
 		}
 		return true
 	}
-	if node.kind == .prefix && node.op == .amp { return false }
+	if node.kind == .prefix && node.op == .amp {
+		// `&Node{ size: p.size }` is the address of a new struct. It holds the parameter only if a
+		// field does.
+		if node.children_count != 1 || t.a.child_node(node, 0).kind != .struct_init {
+			return false
+		}
+	}
 	for i in 0 .. node.children_count {
 		writes_storage := i == 0 && ((node.kind in [.assign, .selector_assign, .index_assign])
 			|| (node.kind == .postfix && node.op in [.inc, .dec]))

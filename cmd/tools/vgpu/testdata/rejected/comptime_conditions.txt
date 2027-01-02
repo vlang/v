@@ -1,0 +1,19 @@
+fn split(text string) ?(string, int) {
+	return text, text.len
+}
+
+fn blank(_ int, _ int) int {
+	return 1
+}
+
+fn main() {
+	BODY
+}
+---
+$if no_such_flag { println(1) }
+println(@NO_SUCH_NAME)
+if a := split('x') { println('a') }
+if a, b, c := split('x') { println('a') }
+if a, a := split('x') { println('a') }
+if a, b := 1, 2 { println('a') }
+if a, b := split('x') { println(c) }

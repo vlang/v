@@ -412,7 +412,14 @@ fn (mut g Parser) fastc_pointer_str_name(pointer_c_type_id u32) ?string {
 	}
 	// Reserve the name first so a self-referential pointee does not recurse forever.
 	g.spawn_helpers[fn_name] = ''
-	pointee_text := g.fastc_struct_field_str_expression('(*it)', pointee_id) or {
+	// A pointer to a fixed-array wrapper (`FixedArray_N_T*`) holds the wrapper's
+	// element storage in `.data`, not the wrapper struct itself.
+	pointee_source := if fastc_fixed_array_element_type(pointee_id) != none {
+		'(*it).data'
+	} else {
+		'(*it)'
+	}
+	pointee_text := g.fastc_struct_field_str_expression(pointee_source, pointee_id) or {
 		g.spawn_helpers.delete(fn_name)
 		return none
 	}
@@ -1015,6 +1022,10 @@ fn fastc_c_string_value(value string) string {
 fn fastc_needs_space(last u8, next string) bool {
 	if next.len == 0 {
 		return false
+	}
+	// Keep a unary sign from forming a C increment or decrement token.
+	if last in [`+`, `-`] && next[0] == last {
+		return true
 	}
 	// C's preprocessing number grammar absorbs a sign after e/p, including
 	// a hexadecimal integer such as `0xb5e` followed by a separate `+` token.

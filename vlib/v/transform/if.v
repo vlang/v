@@ -105,6 +105,35 @@ fn (mut t Transformer) preserve_guard_binding_mutability(guard Node, decls []Nod
 	}
 }
 
+// finish_guard_binding completes the declarations `decls` of the variables of an `if` guard.
+fn (mut t Transformer) finish_guard_binding(if_node Node, mut decls []NodeId) {
+	t.preserve_guard_binding_mutability(if_node, decls)
+	if isnil(t.tc) { return }
+	t.append_guard_part_clones(t.child(if_node, 0), mut decls)
+}
+
+// append_guard_part_clones gives the variable of a guard its own copy of the parts that the block
+// replaces and frees after `id`, the guard or a statement of the block. Something else still has
+// these parts (see ownership_copy_changed_guard).
+fn (mut t Transformer) append_guard_part_clones(id NodeId, mut stmts []NodeId) {
+	for part in t.tc.ownership_guard_copied_parts(id) {
+		names := part.split('.')
+		mut selector := t.make_ident(names[0])
+		for field in names[1..] {
+			typ := t.lookup_struct_field_type(t.trim_pointer_type(t.node_type(selector)), field) or {
+				u32(0)
+			}
+			selector = t.make_selector(selector, field, typ)
+		}
+		outer_pending := t.take_pending()
+		target := t.transform_expr(selector)
+		cloned := t.make_compiler_default_borrowed_clone_value(target, t.node_type(target), true)
+		t.drain_pending(mut stmts)
+		t.pending_stmts = outer_pending
+		stmts << t.make_assign_without_ownership_drop(target, cloned)
+	}
+}
+
 // mut_optional_param_payload_ref returns `a.value` when `rhs_id` is a `mut a ?T` parameter
 // whose body reads it as `?T` (mut_optional_view_param): the reference to the caller's
 // payload. A `mut` guard binding of it refers to the caller's payload, as in V 0.5.2, where
@@ -235,13 +264,7 @@ fn (mut t Transformer) stage_guard_assignments(tail GuardReturnTail, has_binding
 			targets << lhs_id
 			continue
 		}
-		mut typ := t.lvalue_type(lhs_id)
-		if typ == 0 {
-			typ = t.original_expr_type(lhs_id)
-		}
-		if lhs.kind == .ident && t.heaped_amp_locals[lhs.value] && is_pointer_type(typ) {
-			typ = t.trim_pointer_type(typ)
-		}
+		typ := t.multi_assign_target_type(lhs_id)
 		name := t.new_temp('guard_assign')
 		decls << t.make_staging_value_decl(name, typ)
 		targets << t.make_ident(name)
@@ -308,19 +331,16 @@ fn (mut t Transformer) finish_guard_assignments(scope NodeId, tail GuardReturnTa
 	for i, lhs_id in tail.assign_lhs_ids {
 		lhs := t.node_value(lhs_id)
 		if lhs.kind == .ident && lhs.value == '_' { continue }
-		mut lvalue := if lhs.kind == .ident && t.heaped_amp_locals[lhs.value] {
-			t.make_prefix(.mul, t.make_ident(lhs.value))
-		} else {
-			t.transform_lvalue(lhs_id)
-		}
+		mut lvalue := t.multi_assign_target_lvalue(lhs_id)
 		t.drain_pending(mut stmts)
 		move_flag := staging.tail.assign_move_flags[i]
 		if move_flag.len > 0 {
 			lvalue = t.stabilize_transformed_lvalue_for_reuse(lvalue)
 			t.drain_pending(mut stmts)
 			mut drops := []NodeId{}
-			t.append_owned_lvalue_drop_before_assign(lvalue,
-				t.lvalue_type(staging.tail.assign_lhs_ids[i]), mut drops)
+			t.append_owned_lvalue_drop_except(lvalue,
+				t.lvalue_type(staging.tail.assign_lhs_ids[i]),
+				t.tc.ownership_moved_paths_before_assign(lhs_id), mut drops)
 			stmts << t.make_if_with_skip_ownership_drops(t.make_prefix(.not,
 				t.make_ident(move_flag)), t.make_block_skip_scope_drops(drops), t.make_empty())
 		}
@@ -451,7 +471,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
 
 	then_id := t.child(node, 1)
 	mut then_children := []NodeId{}
-	t.preserve_guard_binding_mutability(node, value_decls)
+	t.finish_guard_binding(node, mut value_decls)
 	then_children << value_decls
 	then_children << blank_drops
 	then_children << t.guard_branch_stmts(then_id, guard_assignment_tail(tail, binding_names))
@@ -503,7 +523,7 @@ fn (mut t Transformer) expand_channel_receive_if_guard(node Node, lhs_name strin
 	if lhs_name != '_' {
 		then_children << t.make_guard_value_decls(lhs_name, t.make_ident(val_name), info.value_type)
 	}
-	t.preserve_guard_binding_mutability(node, then_children)
+	t.finish_guard_binding(node, mut then_children)
 	then_children << t.guard_branch_stmts(then_id, guard_assignment_tail(tail, [lhs_name]))
 	then_invalidated := t.reset_guard_smartcasts(smartcasts)
 	t.restore_var_types(saved_var_types)
@@ -675,7 +695,7 @@ fn (mut t Transformer) expand_map_index_if_guard(node Node, lhs_name string, inf
 		value := t.clone_map_guard_value(node, value_expr, guard_value_type, mut then_children)
 		then_children << t.make_guard_value_decls(lhs_name, value, guard_value_type)
 	}
-	t.preserve_guard_binding_mutability(node, then_children)
+	t.finish_guard_binding(node, mut then_children)
 	then_children << t.guard_branch_stmts(then_id, guard_assignment_tail(tail, [lhs_name]))
 	then_block := t.make_block_prefix_scope_drops(then_children)
 	then_invalidated := t.reset_guard_smartcasts(smartcasts)
@@ -778,7 +798,7 @@ fn (mut t Transformer) expand_array_index_if_guard(node Node, lhs_name string, i
 	source_id := t.child(t.child_value(node, 0), 1)
 	value_expr = t.clone_found_value(source_id, value_expr, guard_value_type, mut then_children)
 	then_children << t.make_guard_value_decls(lhs_name, value_expr, guard_value_type)
-	t.preserve_guard_binding_mutability(node, then_children)
+	t.finish_guard_binding(node, mut then_children)
 	then_children << t.guard_branch_stmts(then_id, guard_assignment_tail(tail, [lhs_name]))
 	then_invalidated := t.reset_guard_smartcasts(smartcasts)
 	t.restore_var_types(saved_var_types)
@@ -1933,7 +1953,7 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node Node, target_name stri
 	if value_decls.len == 0 && lhs.value != '_' && value_type != flat.source_type_void {
 		value_decls << t.make_guard_value_decls(lhs.value, t.make_named_selector(tmp_name, 'value', value_type), value_type)
 	}
-	t.preserve_guard_binding_mutability(if_node, value_decls)
+	t.finish_guard_binding(if_node, mut value_decls)
 	then_block0 := t.if_value_branch_block(t.child(if_node, 1), target_name, target_type_id)
 	mut then_children := []NodeId{cap: int(t.a.nodes[then_block0].children_count) +
 		value_decls.len + blank_drops.len}
@@ -1990,7 +2010,7 @@ fn (mut t Transformer) build_map_index_if_value_guard_chain(if_node Node, lhs_na
 		value := t.clone_map_guard_value(if_node, ptr_value, info.value_type, mut then_children)
 		then_children << t.make_guard_value_decls(lhs_name, value, info.value_type)
 	}
-	t.preserve_guard_binding_mutability(if_node, then_children)
+	t.finish_guard_binding(if_node, mut then_children)
 	then_block0 := t.if_value_branch_block(t.child(if_node, 1), target_name, target_type_id)
 	then_children << t.a.children_of(&t.a.nodes[then_block0])
 	then_block := t.make_block_prefix_scope_drops(then_children)
@@ -2043,7 +2063,7 @@ fn (mut t Transformer) build_array_index_if_value_guard_chain(if_node Node, lhs_
 		opt_name = t.new_temp('arr_opt')
 		opt_decl = t.make_decl_assign_typed(opt_name, t.make_index(array_expr, t.make_ident(index_name), info.value_type), info.value_type)
 	}
-	t.preserve_guard_binding_mutability(if_node, then_children)
+	t.finish_guard_binding(if_node, mut then_children)
 	then_block0 := t.if_value_branch_block(t.child(if_node, 1), target_name, target_type_id)
 	then_children << t.a.children_of(&t.a.nodes[then_block0])
 	then_block := t.make_block_prefix_scope_drops(then_children)

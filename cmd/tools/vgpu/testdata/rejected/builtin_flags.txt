@@ -1,0 +1,43 @@
+module main
+
+@[flag]
+enum Access {
+	read
+	write
+	exec
+}
+
+struct Box {
+mut:
+	a Access
+	n int
+}
+
+fn get(n int) Access { return if n == 0 { Access.read } else { Access.read | .write } }
+
+fn twice(a Access) bool { return a.has(.write) && a.all(.read | .write) }
+
+fn main() {
+	mut a := Access.read
+	mut b := Box{a: .write}
+	BODY
+	println(a.has(.read))
+	println(a.has(.write))
+	println(a.has(.exec))
+	println(b.a.has(.read))
+	println(b.a.has(.write))
+	println(b.a.has(.exec))
+	println(twice(a))
+}
+---
+a.has(.foo)
+a.has()
+println(a.has())
+println(a.has(.read, .write))
+println(a.has(.foo))
+println(b.has(.read))
+println(b.n.has(.read))
+b.set(.read)
+a.set(.foo)
+a.set()
+a.set(.read, .write)

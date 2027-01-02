@@ -307,9 +307,11 @@ $if native && macos {
 			}
 			if lc.cmd == cu_lc_segment_64 && lc.cmdsize >= u32(sizeof(C.segment_command_64)) {
 				seg := unsafe { &C.segment_command_64(cmd_ptr) }
-				// __PAGEZERO may precede __TEXT but has no bytes in the file.
-				// Use the segment that maps the Mach-O header.
-				if seg.fileoff == 0 && seg.filesize > 0 {
+				// `__TEXT` maps the Mach-O header. Its file offset is 0 in a file, but in
+				// the dyld shared cache it is an offset in the cache, so compare the name.
+				if seg.segname[0] == `_` && seg.segname[1] == `_` && seg.segname[2] == `T`
+					&& seg.segname[3] == `E` && seg.segname[4] == `X` && seg.segname[5] == `T`
+					&& seg.segname[6] == 0 {
 					slide = u64(base) - seg.vmaddr
 					got_slide = true
 					break

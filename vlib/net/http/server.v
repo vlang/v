@@ -464,41 +464,12 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 		}
 
 		// Implemented by developers?
-		if !resp.header.contains(.content_length) {
+		if !resp.header.contains(.content_length)
+			&& !response_has_no_content_length(resp.status_code) {
 			resp.header.set(.content_length, '${resp.body.len}')
 		}
 
-		// Check if max keep-alive requests limit reached
-		max_reached := w.max_keep_alive_requests > 0 && request_count >= w.max_keep_alive_requests
-
-		// Determine if connection should be kept alive
-		// HTTP/1.1 defaults to keep-alive, HTTP/1.0 defaults to close
-		req_conn := (req.header.get(.connection) or { '' }).to_lower()
-		resp_conn := (resp.header.get(.connection) or { '' }).to_lower()
-		keep_alive := if max_reached {
-			false
-		} else if resp_conn == 'close' {
-			false
-		} else if resp_conn == 'keep-alive' {
-			true
-		} else if req_conn == 'close' {
-			false
-		} else if req_conn == 'keep-alive' {
-			true
-		} else {
-			// Default behavior based on HTTP version
-			req.version == .v1_1
-		}
-
-		// Set Connection header in response
-		// Always override if max requests reached, otherwise only set if not already present
-		if max_reached || !resp.header.contains(.connection) {
-			if keep_alive {
-				resp.header.set(.connection, 'keep-alive')
-			} else {
-				resp.header.set(.connection, 'close')
-			}
-		}
+		keep_alive := set_connection_option(mut resp, req, request_count, w.max_keep_alive_requests)
 
 		conn.write(resp.bytes()) or {
 			eprintln('error sending response: ${err}')
@@ -509,6 +480,39 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 			return
 		}
 	}
+}
+
+// connection_options returns the lower-case options of the Connection header,
+// which is a comma-separated list (RFC 9110 §7.6.1).
+fn connection_options(header Header) []string {
+	return header.values(.connection).join(',').to_lower().split(',').map(it.trim_space())
+}
+
+// set_connection_option decides whether the connection stays open after `resp`,
+// writes that to its Connection header, and returns it. `close` from either side
+// wins (RFC 9112 §9.3, §9.6). Other options set by the handler are kept.
+fn set_connection_option(mut resp Response, req Request, request_count int, max_requests int) bool {
+	max_reached := max_requests > 0 && request_count >= max_requests
+	req_conn := connection_options(req.header)
+	resp_conn := connection_options(resp.header)
+	if max_reached || 'close' in resp_conn || 'close' in req_conn
+		|| ('keep-alive' !in resp_conn && 'keep-alive' !in req_conn && req.version != .v1_1) {
+		mut options := resp_conn.filter(it !in ['', 'close', 'keep-alive'])
+		options << 'close'
+		resp.header.set(.connection, options.join(', '))
+		return false
+	}
+	if !resp.header.contains(.connection) {
+		resp.header.set(.connection, 'keep-alive')
+	}
+	return true
+}
+
+// response_has_no_content_length reports the statuses for which the server adds no
+// Content-Length. 1xx and 204 must not have one. For 304 it would have to be the
+// length of the 200 response, which is not known here (RFC 9110 §8.6).
+fn response_has_no_content_length(status_code int) bool {
+	return (status_code >= 100 && status_code < 200) || status_code in [204, 304]
 }
 
 // stream_response writes the head of a streamed response, then hands its
@@ -541,8 +545,7 @@ fn stream_response(mut conn net.TcpConn, mut resp Response, method Method) {
 // because the client does not parse interim responses: for a `100 Continue`
 // it reads on to the final response.
 fn streamed_response_has_no_body(method Method, status_code int) bool {
-	return method == .head || (status_code >= 100 && status_code < 200)
-		|| status_code in [204, 304]
+	return method == .head || response_has_no_content_length(status_code)
 }
 
 fn normalize_server_response(mut resp Response, req Request) {

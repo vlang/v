@@ -671,8 +671,11 @@ fn test_vup_rebuilds_for_transitive_dependencies_and_honors_rebuild_options() ! 
 		os.mkdir_all(os.dir(file))!
 		os.write_file(file, 'original\n')!
 	}
+	// Without the setting, the commit leaves a background process behind, which adds and removes
+	// files below .git while the checkout is copied.
 	for arguments in [['init', '-q'], ['add', '.'], ['-c', 'user.name=V test', '-c',
-		'user.email=test@example.invalid', 'commit', '-qm', 'fixture']] {
+		'user.email=test@example.invalid', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', 'commit',
+		'-qm', 'fixture']] {
 		mut command := [git, '-C', sources]
 		command << arguments
 		result := os.exec(command)
@@ -1195,4 +1198,20 @@ fn test_vup_says_whether_tcc_changed() ! {
 	unknown := run_vup(root, home, tool, bin_dir)!
 	assert unknown.exit_code == 0, unknown.output
 	assert os.read_file(log)!.contains('v wipe-cache\n')
+}
+
+fn test_vup_asks_to_install_a_missing_git() ! {
+	$if windows {
+		// The tools of this fixture are shell scripts.
+		return
+	}
+	root, home, tool, bin_dir := vup_report_fixture()!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.rm(os.join_path(bin_dir, 'git'))!
+	result := run_vup(root, home, tool, bin_dir)!
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('Install git, then run `v up` again.'), result.output
+	assert !result.output.contains('Failed git command'), result.output
 }

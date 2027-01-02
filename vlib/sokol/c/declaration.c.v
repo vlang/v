@@ -147,6 +147,11 @@ $if !no_sokol_app ? {
 		#define SOKOL_APP_IMPL
 	}
 
+	$if windows && tinyc {
+		// sokol_app.h uses SRW locks; TinyCC's <synchapi.h> leaves their functions out.
+		#include <windows.h>
+		#insert "@VEXEROOT/vlib/sync/sync_windows_tcc.h"
+	}
 	@[use_once]
 	#include "sokol_app.h"
 }

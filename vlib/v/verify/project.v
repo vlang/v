@@ -22,6 +22,8 @@ pub:
 	// A signature file of a declaration that this build leaves out, as in
 	// `impl_d_flag.v`. It only describes functions no other source declares.
 	is_inactive bool
+	// The module has other files that are not among the sources.
+	is_partial bool
 	// Errors of V's type checker in this file. A function that contains one is
 	// skipped, and so is what depends on its body.
 	type_errors []SourceError
@@ -147,32 +149,40 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 @[params]
 pub struct Selection {
 pub:
-	only            string
-	equivalent      string
-	with_context    bool
-	requirements    []string
-	replay          bool
-	against         []SourceFile
-	infer_contracts bool
+	only               string
+	equivalent         string
+	with_context       bool
+	requirements       []string
+	replay             bool
+	against            []SourceFile
+	preserve_contracts bool
+	infer_contracts    bool
 }
 
 // generate_selected verifies one exact root name and its dependencies, or all
 // roots when only is empty. The compiler must still check the complete snapshot.
 pub fn generate_selected(sources []SourceFile, word_bits int, selection Selection) !Program {
 	if selection.against.len == 0 {
+		if selection.preserve_contracts { return error('--preserve-contracts requires --against') }
 		mut unused := VersionTrace{}
 		return generate_snapshot(sources, word_bits, selection, mut unused)
 	}
 	if selection.only == '' || selection.equivalent != '' || selection.infer_contracts {
 		return error('version comparison requires one --only name without --equivalent or inference')
 	}
-	mut old := VersionTrace{ enabled: true }
+	mut old := VersionTrace{ enabled: true, contracts: selection.preserve_contracts }
 	before := generate_snapshot(selection.against, word_bits, selection, mut old)!
-	mut current := VersionTrace{ enabled: true, next_symbol: old.next_symbol }
+	mut current := VersionTrace{ enabled: true, contracts: selection.preserve_contracts, next_symbol: old.next_symbol }
 	after := generate_snapshot(sources, word_bits, selection, mut current)!
 	goal := compare_returns(old, current)!
 	mut goals := before.obligations.clone()
 	goals << after.obligations
+	if selection.preserve_contracts {
+		goals << comparison_goal(current, goal.definitions, 'accepts all inputs allowed by ${old.file}',
+			'(=> ${old.pre} ${current.pre})')
+		goals << comparison_goal(current, goal.definitions, 'preserves postconditions of ${old.file}',
+			'(=> (and ${old.pre} ${current.post}) ${old.post})')
+	}
 	goals << goal
 	return Program{ ...after, obligations: goals, functions: before.functions + after.functions }
 }
@@ -251,6 +261,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	mut levels := map[string]string{}
 	mut covered := map[string]bool{}
 	mut unsupported_files := map[string]string{}
+	mut translated_files := map[string]bool{}
 	mut unsupported_modules := map[string]string{}
 	// Declarations inside a top-level `$if` are verified whichever branch the
 	// target selects, like the declarations of a target-specific file family.
@@ -309,6 +320,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 					replay_modules[file] = node.value
 				}
 				for attr in attributes[int(child)] {
+					if attribute_name(attr) == 'translated' { translated_files[file] = true }
 					if attribute_name(attr) != 'verify' { continue }
 					level := attr.all_after(':').trim_space().trim("'").trim('"')
 					if module_name in levels && levels[module_name] != level {
@@ -379,6 +391,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 		a:              a
 		word_bits:      word_bits
 		node_files:     node_files
+		translated:     translated_files
 		sources:        source_texts
 		modules:        modules
 	}
@@ -507,6 +520,14 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 		}
 	}
 	g.collect_structs(false, attributes)!
+	if selection.only == '' {
+		// For one function, the goals of the others that write a field are not checked.
+		mut partial := map[string]bool{}
+		for input in sources {
+			if input.is_partial { partial[modules[input.file]] = true }
+		}
+		g.mark_nonnegative_fields(partial)
+	}
 	c_decls := g.standard_c_decls()
 	// The compiler accepts one declaration per target-specific file of a family,
 	// such as `bits.v` and `bits.c.v`. Verify each declaration separately; a
@@ -631,9 +652,12 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	}
 	if trace.enabled {
 		target := g.functions[only] or { return error('unavailable comparison function `${only}`') }
-		if target.calls.len > 0 || target.measure != '' || target.requires.len > 0
+		if target.calls.len > 0 || target.measure != '' || (target.requires.len > 0 && !trace.contracts)
 			|| !target.result_type.is_scalar() || target.parameters.any(it.name == '_') {
 			return error('version comparison requires a scalar function without calls, recursion or preconditions')
+		}
+		if target.parameters.any(it.typ in [.array, .text]) && selection.requirements.any(it in effect_requirements) {
+			return error('effect requirements need scalar comparison inputs')
 		}
 		g.policies[only] << ['total', 'no_alloc']
 	}

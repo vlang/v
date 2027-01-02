@@ -36,6 +36,7 @@ fn load_verification_project(paths []string) !VerificationProject {
 	mut import_directories := map[string]string{}
 	mut root_modules := []string{}
 	mut root_files := map[string]bool{}
+	mut partial_files := map[string]bool{}
 	for path in paths {
 		if !os.is_dir(path) && (!os.is_file(path) || os.file_ext(path) != '.v') {
 			return error('expected a V source file or module directory, got `${path}`')
@@ -64,6 +65,7 @@ fn load_verification_project(paths []string) !VerificationProject {
 			file := os.real_path(input)
 			if file in root_files { continue }
 			root_files[file] = true
+			if files.len < selected.len { partial_files[file] = true }
 			file_modules[file] = directory_modules[directory]
 			pending << file
 		}
@@ -120,6 +122,7 @@ fn load_verification_project(paths []string) !VerificationProject {
 			module_name:   file_modules[file]
 			imports:       aliases
 			is_dependency: file !in root_files
+			is_partial:    file in partial_files
 		}
 	}
 	// Builtin functions and methods are never proved here, but their declared

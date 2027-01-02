@@ -26,3 +26,10 @@ vlib/v/checker/tests/prealloc_scope_epoch_warn.vv:43:19: warning: `p` was alloca
       |                      ^
    44 |     a.pop()
    45 |     a.reset()
+vlib/v/checker/tests/prealloc_scope_epoch_warn.vv:130:19: warning: `local` was allocated in a prealloc/arena scope that `arena.Arena.free` invalidated; clone/copy it before resetting or freeing the scope
+  128 |     a.free()
+  129 |     unsafe { println(heap[0]) }
+  130 |     unsafe { println(local[0]) }
+      |                      ~~~~~
+  131 | }
+  132 |

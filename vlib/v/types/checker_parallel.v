@@ -2139,11 +2139,18 @@ pub fn (mut tc TypeChecker) check_semantics_reachable(selected map[string]bool) 
 }
 
 // Use source positions because a parallel shard may start inside a file.
-fn (tc &TypeChecker) mark_private_const_hits(file_id int, hits []PrivateConstCandidate, mut alive []bool) {
-	file := tc.a.source_files[file_id] or { return }
+fn (tc &TypeChecker) mark_private_const_hits(node &flat.Node, hits []PrivateConstCandidate, mut alive []bool) {
+	file := tc.a.source_files[node.pos.id] or { return }
 	file_module := tc.file_modules[file.name] or { 'main' }
 	for hit in hits {
-		if hit.file_module == file_module {
+		if hit.by_member {
+			if node.kind == .selector && node.children_count == 1 {
+				base := tc.a.child_node(node, 0)
+				if base.kind == .ident && base.value.len == 1 && base.value[0].is_capital() {
+					alive[hit.index] = true
+				}
+			}
+		} else if hit.file_module == file_module {
 			alive[hit.index] = true
 		}
 	}
@@ -2156,12 +2163,12 @@ fn (tc &TypeChecker) scan_unused_alive_range(fn_keys map[string][]int, const_key
 		node := tc.a.nodes[i]
 		if node.kind in [.ident, .selector] && node.value.len > 0 {
 			if hits := const_keys[node.value] {
-				tc.mark_private_const_hits(node.pos.id, hits, mut alive)
+				tc.mark_private_const_hits(&node, hits, mut alive)
 			}
 			short_name := short_name_view(node.value)
 			if short_name.len != node.value.len {
 				if hits := const_keys[short_name] {
-					tc.mark_private_const_hits(node.pos.id, hits, mut alive)
+					tc.mark_private_const_hits(&node, hits, mut alive)
 				}
 			}
 			if resolved := tc.resolved_fn_value_name(flat.NodeId(i)) {
@@ -2455,6 +2462,8 @@ fn (mut tc TypeChecker) check_top_level_declarations_filtered(do_values bool, al
 	// was checked with its module when the module was cached, and these checks
 	// only report on the declaration itself. See collect_parallel_check_items.
 	mut in_cache_header := false
+	// The declared types that the signature checks settle (see DeclTypeMemo).
+	mut decl_types := DeclTypeMemo{}
 	for i in tc.top_level_idx {
 		node := tc.a.nodes[i]
 		if node.kind == .file {
@@ -2493,7 +2502,11 @@ fn (mut tc TypeChecker) check_top_level_declarations_filtered(do_values bool, al
 			tc.enter_module(node.value)
 		}
 		if do_signatures {
+			// The memo is on the stack of this function: it is attached only
+			// while a signature is checked.
+			tc.decl_type_memo = unsafe { &decl_types }
 			tc.check_top_level_signature(node_id, node)
+			tc.decl_type_memo = unsafe { nil }
 			if node.kind == .struct_decl {
 				tc.check_struct_attribute_schema(node_id, node)
 			}
@@ -3739,6 +3752,13 @@ fn (mut tc TypeChecker) check_fn_items_serial(items []CheckWorkItem) {
 		mut reusable_context := new_function_check_context()
 		// So does the smartcast key filter, which is only armed here.
 		mut smartcast_keys := &SmartcastKeyFilter{}
+		// And the callee memo, unless a batch fork brought its own (see
+		// check_dynamic_batches). A few bodies do not repay a new one.
+		if tc.callee_memo_store != unsafe { nil } {
+			tc.callee_memo = tc.callee_memo_store
+		} else if items.len >= callee_memo_min_items {
+			tc.callee_memo = new_callee_memo()
+		}
 		for it in items {
 			node := tc.a.nodes[it.fn_idx]
 			tc.check_range_lo = it.range_lo
@@ -3746,6 +3766,8 @@ fn (mut tc TypeChecker) check_fn_items_serial(items []CheckWorkItem) {
 			memo.begin(it.range_lo, it.fn_idx)
 			smartcast_keys.arm(it.range_lo, it.fn_idx)
 			tc.smartcast_key_filter = smartcast_keys
+			tc.diagnosed_fn_memo_armed = true
+			tc.diagnosed_fn_memo_id = -1
 			tc.check_fn_decl_semantics_with_context(it.fn_idx, node, it.file, it.module,
 				mut reusable_context)
 			reusable_context.reset_for_sibling_check()
@@ -3761,6 +3783,8 @@ fn (mut tc TypeChecker) check_fn_items_serial(items []CheckWorkItem) {
 	}
 	memo.active = false
 	tc.smartcast_key_filter = unsafe { nil }
+	tc.callee_memo = unsafe { nil }
+	tc.diagnosed_fn_memo_armed = false
 	tc.check_range_lo = -1
 	tc.check_range_hi = -1
 }
@@ -6919,6 +6943,7 @@ fn selected_fn_scan_thread(arg voidptr) voidptr {
 		seen:  []int{len: decls.list.len}
 	}
 	w.selected_file_called_fns = map[string]bool{}
+	w.selected_walk = new_selected_walk_memo(w.fn_ret_types.len)
 	for {
 		chunk := <-a.queue or { break }
 		for pos in unsafe { bounds[chunk] } .. unsafe { bounds[chunk + 1] } {

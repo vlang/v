@@ -244,3 +244,65 @@ fn test_a_prefix_without_a_root_makes_nothing() {
 		}
 	}
 }
+
+// Windows reports success for a device that holds no folders, such as `NUL`, and makes nothing.
+// Which devices do so depends on the computer and on the account. A folder that is not there
+// afterwards is an error.
+fn test_a_success_that_made_no_folder_is_an_error() {
+	folder := new_folder('no_folder')!
+	os.chdir(folder)!
+	nul_paths := ['\\\\?\\NUL', '\\\\.\\NUL', '//?/NUL', '\\\\?\\nul\\', '\\\\?\\NUL\\a']
+	// `\\?\PIPE\` is a directory, the one that holds the named pipes, so mkdir_all has nothing to
+	// make there.
+	mut mkdir_paths := nul_paths.clone()
+	mkdir_paths << ['\\\\?\\PIPE', '\\\\.\\CONIN$']
+	for path in mkdir_paths {
+		mut code := 0
+		os.mkdir(path) or { code = err.code() }
+		assert code == 123, path
+		assert os.ls(folder)! == [], path
+	}
+	for path in nul_paths {
+		mut code := 0
+		os.mkdir_all(path) or { code = err.code() }
+		assert code == 123, path
+		assert !os.exists(path), path
+		assert os.ls(folder)! == [], path
+	}
+}
+
+// In a folder that an account may add to and not list, the look at the new folder is refused.
+// That says nothing about the folder, which is there.
+fn test_a_new_folder_that_can_not_be_looked_at_is_no_error() {
+	folder := new_folder('unseen')!
+	// `*S-1-1-0` is everyone: no listing of `folder`, and no reading of the attributes of what
+	// is put into it.
+	for rule in ['*S-1-1-0:(RD)', '*S-1-1-0:(OI)(CI)(IO)(RA)'] {
+		assert os.exec(['icacls', folder, '/deny', rule]).exit_code == 0, rule
+	}
+	made := '\\\\?\\${folder}\\made'
+	made_all := '\\\\?\\${folder}\\made_all'
+	mut errors := []string{}
+	os.mkdir(made) or { errors << 'mkdir: ${err}' }
+	refused := !os.is_dir(made)
+	os.mkdir_all(made_all) or { errors << 'mkdir_all: ${err}' }
+	// The rules go before the checks, so that the folder can be removed after a failure too.
+	assert os.exec(['icacls', folder, '/remove:d', '*S-1-1-0', '/T']).exit_code == 0
+	assert errors == []
+	if !refused {
+		eprintln('the look at `${made}` was not refused, so only the plain case was tested')
+	}
+	mut names := os.ls(folder)!
+	names.sort()
+	assert names == ['made', 'made_all']
+}
+
+// Without a prefix mkdir does not look: `NUL` is a device in every folder, Windows reports success
+// for it, and so does mkdir.
+fn test_a_device_name_without_a_prefix_is_not_looked_at() {
+	folder := new_folder('plain_device')!
+	os.chdir(folder)!
+	os.mkdir('NUL')!
+	os.mkdir(os.join_path(folder, 'NUL'))!
+	assert os.ls(folder)! == []
+}

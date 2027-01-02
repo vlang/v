@@ -37,11 +37,9 @@ fn (mut t Transformer) make_return_values(vals []NodeId, ret_typ_id u32) NodeId 
 	return t.add_with_children(vals, Node{ kind: .return_stmt, typ: ret_typ_id })
 }
 
-fn transformed_return_value(id NodeId) string {
-	return '${transformed_return_value_prefix}${int(id)}'
-}
-
-fn transformed_return_source_id(value string) ?NodeId {
+// transformed_return_source returns the source node in the mark of a return: its id, and for a
+// copy of a match branch body the patterns that it was copied for (`12;1`).
+fn transformed_return_source(value string) ?string {
 	prefix := if value.starts_with(transformed_return_value_prefix) {
 		transformed_return_value_prefix
 	} else if value.starts_with(transformed_direct_optional_forward_value_prefix) {
@@ -51,7 +49,7 @@ fn transformed_return_source_id(value string) ?NodeId {
 	}
 	text := value[prefix.len..]
 	if text.len == 0 { return none }
-	return NodeId(text.int())
+	return text
 }
 
 fn (mut t Transformer) transformed_direct_optional_forward_return(value_id NodeId, ret_typ_id u32, source_return_id NodeId) ?NodeId {
@@ -66,18 +64,24 @@ fn (mut t Transformer) transformed_direct_optional_forward_return(value_id NodeI
 	value := t.clone_borrowed_storage_projection(value_id, t.transform_optional_wrapper_expr(value_id), qualified_ret_id)
 	t.annotate(value, qualified_ret_id)
 	ret := t.make_return(value, qualified_ret_id)
-	t.set_node_value(int(ret), '${transformed_direct_optional_forward_value_prefix}${int(source_return_id)}')
+	t.set_node_value(int(ret), transformed_direct_optional_forward_value_prefix +
+		t.return_drop_source(source_return_id))
 	return ret
 }
 
-fn (t &Transformer) return_drop_source_id(id NodeId, node Node) NodeId {
-	if source_id := transformed_return_source_id(node.value) { return source_id }
-	return id
+// return_drop_source returns the source of the drop list of the return `id`, which can be a
+// source node or a return that is already marked with its source.
+fn (t &Transformer) return_drop_source(id NodeId) string {
+	return transformed_return_source(t.node_value(id).value) or { int(id).str() }
+}
+
+fn (t &Transformer) transformed_return_value(source_id NodeId) string {
+	return transformed_return_value_prefix + t.return_drop_source(source_id)
 }
 
 fn (mut t Transformer) mark_transformed_return(ret_id NodeId, source_id NodeId) {
 	if source_id == flat.empty_node { return }
-	t.set_node_value(int(ret_id), transformed_return_value(source_id))
+	t.set_node_value(int(ret_id), t.transformed_return_value(source_id))
 }
 
 fn (mut t Transformer) make_transformed_return(val NodeId, ret_typ_id u32, source_id NodeId) NodeId {
@@ -987,9 +991,10 @@ fn (mut t Transformer) build_return_map_index_if_guard_chain(if_node Node, ret_t
 	mut then_children := []NodeId{}
 	if lhs.value != '_' {
 		ptr_value := t.make_prefix(.mul, t.make_cast(pointer_to(info.value_type), t.make_ident(ptr_name), pointer_to(info.value_type)))
-		then_children << t.make_guard_value_decls(lhs.value, ptr_value, info.value_type)
+		value := t.clone_map_guard_value(if_node, ptr_value, info.value_type, mut then_children)
+		then_children << t.make_guard_value_decls(lhs.value, value, info.value_type)
 	}
-	t.preserve_guard_binding_mutability(if_node, then_children)
+	t.finish_guard_binding(if_node, mut then_children)
 	then_id := t.child(if_node, 1)
 	then_block0 := t.return_block_from_branch(then_id, ret_typ_id, extra_return_vals, source_return_id)
 	then_children << t.a.children_of(&t.a.nodes[then_block0])
@@ -1243,7 +1248,7 @@ fn (mut t Transformer) return_or_result_tail_as_return(node Node, source_return_
 		kind:  .return_stmt
 		op:    node.op
 		pos:   node.pos
-		value: transformed_return_value(source_return_id)
+		value: t.transformed_return_value(source_return_id)
 		typ:   node.typ
 	})
 }

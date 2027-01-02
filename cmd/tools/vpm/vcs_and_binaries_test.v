@@ -322,6 +322,38 @@ fn test_recorded_git_head_is_the_revision_of_git() {
 	}
 }
 
+// A checkout is at a tag when that names its commit, as a lightweight or an annotated tag, and
+// whether Git keeps the tag in a file of its own or packed with others.
+fn test_head_is_at_tag_follows_lightweight_annotated_and_packed_tags() {
+	root := os.join_path(os.vtmp_dir(), 'vpm_head_at_tag_${rand.ulid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	assert !head_is_at_tag(os.join_path(root, 'missing'), 'v1.0.0')
+	repo := vcs_test_repo(root, 'repo')!
+	first := head_revision(repo)
+	vcs_test_git(repo, ['tag', 'v1.0.0'])
+	vcs_test_git(repo, ['tag', '-a', '-m', 'annotated', 'v1.0.1'])
+	vcs_test_git(repo, ['commit', '--quiet', '--allow-empty', '-m', 'second'])
+	second := head_revision(repo)
+	assert second != first
+	vcs_test_git(repo, ['tag', 'v2.0.0'])
+	vcs_test_git(repo, ['tag', '-a', '-m', 'annotated', 'v2.0.1'])
+	for packed in [false, true] {
+		if packed {
+			vcs_test_git(repo, ['pack-refs', '--all'])
+			assert !os.exists(os.join_path(repo, '.git', 'refs', 'tags', 'v2.0.0'))
+		}
+		at := ['v1.0.0', 'v1.0.1', 'v2.0.0', 'v2.0.1', 'v3.0.0', ''].filter(head_is_at_tag(repo, it))
+		assert at == ['v2.0.0', 'v2.0.1'], 'packed: ${packed}'
+	}
+	assert git_has_commit(repo, first)
+	assert git_has_commit(repo, second)
+	assert !git_has_commit(repo, '0'.repeat(40))
+	assert !git_has_commit(repo, '')
+}
+
 fn testsuite_begin() {
 	// Run the CLI in the child with the environment supplied by the fixture.
 	if os.args.len > 1 && parse_vpm_command(os.args[1..]) != '' {

@@ -13,15 +13,16 @@ For the next compiler comparison, use the
 `VJOBS=1`. It stops after C generation, before the external C compiler and linker.
 
 The dated result sections are historical records of their stated inputs and commands. The newer
-November self-host results do not replace that reference:
+self-host results do not replace that reference:
 
 | Workload | Parsed `.v` lines | Input and output | Use |
 | --- | ---: | --- | --- |
 | Fixed reference | 559,990 | `cmd/v` to C | New fixed-fixture comparisons |
 | 2026-11-03 self-host | 492,696 | `vlib/v/v.v` to an executable | Historical results |
 | 2026-11-21 self-host | 505,109 | `vlib/v/v.v` to an executable | Historical results |
+| 2027-01-02 self-host | 603,112 | `vlib/v/v.v` to an executable | Historical results |
 
-The November command, `./v3 -nocache -building-v -o v4 -v v.v`, runs from `vlib/v` and includes
+The self-host command, `./v3 -nocache -building-v -o v4 -v v.v`, runs from `vlib/v` and includes
 the external C compilation; those reports also use their own worker settings. Their instruction
 totals and normalized scores must not be compared with the fixed reference's
 **50,399,100,000-instruction target**. That target is 90,000 instructions/line multiplied by the
@@ -30,6 +31,101 @@ reference's 559,990 parsed lines, and applies only to that fixture and workload.
 To adopt a different reference, record its commit, content manifest, command, parsed-file list,
 and line count, and establish a new matched baseline. Do not infer a replacement fixture from
 the date of a result or copy a historical denominator into a new run.
+
+## Stages outside tcc, retired instructions, 2027-01-02
+
+The request was for the self-host command, the second line of
+
+```sh
+cd vlib/v && ../../v -gc none -prealloc -prod -o v3 v.v
+./v3 -nocache -building-v -o v4 -v v.v
+```
+
+with every stage other than `tcc` 15% faster, measured in retired instructions because the host
+was under heavy load (load average 60 to 150 on 18 cores). **The stages outside `tcc` together
+retire 17.55% fewer instructions. Parse, markused and finalize pass 15% on their own; check,
+transform and cgen do not.** Against master `aad8456a89d009165b2eb2b8b42d568c7eb46f3b`, ten
+alternating pairs, the candidate lower in 10 of 10:
+
+| Stage, median G instructions | Before | After | Change | Pairs worse |
+| --- | ---: | ---: | ---: | ---: |
+| parse setup, parse .v, resolve imports | 8.168 | 4.925 | -39.71% | 0/10 |
+| check | 11.988 | 10.852 | -9.48% | 0/10 |
+| markused | 3.923 | 2.982 | -24.00% | 0/10 |
+| transform | 10.938 | 9.720 | -11.14% | 0/10 |
+| finalize | 0.728 | 0.004 | -99.45% | 0/10 |
+| cgen | 10.536 | 9.734 | -7.61% | 0/10 |
+| All stages except tcc | 46.314 | 38.188 | -17.55% | 0/10 |
+| tcc | 0.281 | 0.268 | -4.46% | 0/10 |
+
+| Median metric, whole process | Before | After |
+| --- | ---: | ---: |
+| Retired instructions | 46,629,120,670.5 | 38,490,954,611.5 |
+| Parsed physical source lines | 603,112 | 603,112 |
+| Retired instructions/parsed line | 77,314.20 | 63,820.57 |
+| Peak memory footprint, MB | 1,290 | 1,018 |
+| Page reclaims | 166,700 | 138,090 |
+| Elapsed time on the loaded host, s | 2.40 | 1.96 |
+
+The stage numbers are the `-show-instructions` column of `-v`, which counts every thread of the
+process over the wall window of the stage. The median paired difference outside `tcc` is
+`-8.047 G`; the minima are 46.094 G and 38.062 G.
+
+What changed, largest first:
+
+- **Parse.** The wave parsed ahead of the import graph was dropped and parsed again for 442 of 758
+  files, because the predicted import list lacked `v.embed_file`, which the driver adds for files
+  using `$embed_file`. The prediction now includes it. Declarations are walked for type
+  associations only when one can apply.
+- **Finalize and check.** The FFI lifetime scan over every call site ran twice per build, once in
+  the check and once in finalize. It now runs only when a declaration carries `@[nonnull]`, which
+  also removes most of the peak memory difference. The lanes that follow pass 2 sleep on a
+  semaphore instead of polling. The body check keeps per-callee facts in a memo, reads the source
+  text of the checked file once, and settles a declared type spelling once per file.
+- **Markused.** Two root lookups no longer visit every declaration, the runtime-helper scan asks
+  each type spelling once, bodies are collected in eight pieces per checker fork, and the
+  preparation of the transformer that runs in this window skips per-call probes that cannot apply.
+- **Transform.** The self-host escape walk runs for 1,959 of 19,202 function bodies instead of
+  10,117: a body that can only mark caller storage is skipped, and the prescreen follows the
+  position a value flows to. The 161 heap promotions are the same. Heap-storage marks are saved as
+  lists, and the static method names are listed once for the stage.
+- **Cgen.** The parent index is built before the body workers start, a run of bodies keeps the
+  name memo of each file, and a body job holds four chunks instead of sixteen, which cuts the
+  worker setups per compile from 327 to 111.
+
+Generated C is byte-identical to master's for the self-host build at the default worker count
+(five runs) and with `VJOBS=1`, `2` and `4`. For 3,039 other programs (every `_test.v` under
+`vlib/v/tests` and `examples/*.v`) the C is identical for 3,015 after normalizing the embedded
+compiler hash, path and build time; the other 24 need flags and are rejected with the same output
+by both compilers. The self-hosted compiler builds and runs `hello_world`.
+
+Both compilers were built with the first command above from matched trees (Apple clang 21.0.0,
+profile-guided with LTO, Apple M5 Max). The input of every run is the `vlib/v` directory of the
+master commit: **603,112 physical lines in 758 parsed `.v` files**, no `.vh` files. One warmup per
+role, alternating AB/BA order, `SOURCE_DATE_EPOCH=0`, a private `VTMP` per role. The raw
+`base-*.log`, `cand-*.log` and `.time` samples are in
+`/Users/alex/code/v-self15-tools/ab/pgo-final/`.
+
+Three build tiers were used, and they do not agree. A TinyCC-built compiler (369 G per compile)
+overstates helper-level changes: five helper-level cgen commits measured -10.6% of the stage
+there, -2% with `clang -O3` and -0.5% with the profile-guided LTO build, which already inlines and
+orders those paths. Removed scans, passes and repeated derivations carried over at their full
+size. Decide with the recipe of the request; use the faster builds only to reject a change.
+
+Left for a next round, in the profile-guided build, per compile:
+
+- `infer_unannotated_expr_type` is reached 804k times from the check, 250k from transform and 142k
+  from cgen, with 262k and 158k repeats in the first two; transform never arms the per-body
+  resolve memo.
+- Cgen derives callee facts per call node: about 1.2 G over 221k calls (`declared_call_return_type`,
+  `direct_call_name_for_call_node`, `fn_value_call_param_types`, `mut_receiver_arg_wants_addr`).
+  A table of declaration-only facts per resolved callee, built before the pool, would replace them.
+- `Node.name_id()` interns the name text on every call; storing the id at parse time needs a free
+  `u32` in the 56-byte node.
+- The remaining escape walks start from `&` in a flow position (733 bodies), fixed-array reference
+  arguments (687) and method calls on a frame value (458); going further means fusing the walk
+  into the transform walk or keeping "returns fresh storage" facts per callee.
+- The parallel path costs 6 to 9% more instructions than `VJOBS=1` in check, transform and cgen.
 
 ## Stages outside tcc and peak memory, 2026-11-21
 

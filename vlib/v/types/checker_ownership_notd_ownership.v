@@ -48,7 +48,7 @@ pub fn (tc &TypeChecker) ownership_drop_entries_at_return(_ string, _ string, _ 
 }
 
 // ownership_drop_entries_at_return_node returns no destructor entries when ownership checking is disabled.
-pub fn (tc &TypeChecker) ownership_drop_entries_at_return_node(_ string, _ string, _ flat.NodeId) []OwnershipDropEntry {
+pub fn (tc &TypeChecker) ownership_drop_entries_at_return_node(_ string, _ string, _ string) []OwnershipDropEntry {
 	return []OwnershipDropEntry{}
 }
 
@@ -172,6 +172,11 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
 	return false
 }
 
+// ownership_interface_method_returns_new_value requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_interface_method_returns_new_value(_ string) bool {
+	return false
+}
+
 // ownership_unwrapped_fresh_string requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_unwrapped_fresh_string(_ flat.NodeId) bool {
 	return false
@@ -212,8 +217,18 @@ pub fn (tc &TypeChecker) ownership_expr_is_borrowed_projection(_ flat.NodeId) bo
 	return false
 }
 
+// ownership_guard_copied_parts reports no copies when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_guard_copied_parts(_ flat.NodeId) []string {
+	return []
+}
+
 // ownership_copies_own_clone_receiver_fields reports no implicit copies when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_copies_own_clone_receiver_fields(_ int, _ flat.NodeId, _ Type) bool {
+	return false
+}
+
+// match_branch_is_checked_per_type reports no per-type drop lists when ownership checking is disabled.
+pub fn (tc &TypeChecker) match_branch_is_checked_per_type(_ flat.NodeId) bool {
 	return false
 }
 
@@ -261,6 +276,16 @@ pub fn (tc &TypeChecker) ownership_guard_read_moves_value(_ flat.NodeId) bool {
 // ownership_assignment_reinitializes_moved_value reports no moved-value reinitialization when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_assignment_reinitializes_moved_value(_ flat.NodeId) bool {
 	return false
+}
+
+// ownership_type_has_explicit_drop reports no Drop methods when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_type_has_explicit_drop(_ u32) bool {
+	return false
+}
+
+// ownership_moved_paths_before_assign returns no moved projections when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_moved_paths_before_assign(_ flat.NodeId) []string {
+	return []string{}
 }
 
 // ownership_fn_value_returns_owned reports no owned function-value returns when ownership checking is disabled.

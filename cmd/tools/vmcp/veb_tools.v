@@ -1,12 +1,18 @@
 // Reading the routes a veb web application registers.
 //
-// A route is a method decorated with an attribute naming an HTTP method:
+// In veb, a route is a method on an app or controller struct that returns
+// `veb.Result` or `!veb.Result`:
 //
-//	@[get]
 //	pub fn (mut app App) index(mut ctx Context) veb.Result { ... }
+//
+//	@['/foo']
+//	pub fn (app &App) foo(mut ctx Context) veb.Result { ... }
 //
 //	@[post; /submit]
 //	pub fn (mut app App) submit(mut ctx Context) veb.Result { ... }
+//
+// When a handler omits an HTTP method attribute (or has no attributes at all),
+// veb registers it as `get` at `/<method>` unless a path attribute overrides it.
 //
 // The parser keeps the attribute list in a `.directive` node whose value names the
 // node it belongs to (`@attributes:<node index>`), and the attribute text itself in
@@ -14,12 +20,10 @@
 // to the handler it serves without re-parsing the source text.
 module main
 
+import net.http
 import v.astjson
 import v.astquery
 import v.flat
-
-// http_methods are the attribute names that register a route.
-const http_methods = ['get', 'post', 'put', 'delete', 'patch', 'head', 'options']
 
 // Route is one registered web route.
 pub struct Route {
@@ -67,43 +71,107 @@ fn routes_json(routes []Route) string {
 
 // veb_routes returns every route registered in `path`, in source order.
 //
-// The file is parsed once: the same AST answers both which functions exist and
-// which attributes each one carries.
+// veb registers the methods of the app and controller structs, but a file does not
+// say which structs those are. The request context has methods returning
+// `veb.Result` too, for example `not_found`; those are not routes.
 fn veb_routes(path string) []Route {
 	a := astquery.parse(path)
+	handlers := veb_result_methods(a)
 	attributes := attributes_by_target(a)
+	contexts := context_types(a, handlers, attributes)
 	mut out := []Route{}
-	for decl in astquery.declarations(a) {
-		if decl.kind != .fn && decl.kind != .method {
-			continue
+	for index in handlers {
+		if receiver_name(a.nodes[index]) !in contexts {
+			out << routes_from_attributes(a, attributes[index], a.nodes[index])
 		}
-		index := fn_node_index(a, decl) or { continue }
-		list := attributes[index] or { continue }
-		if !list.any(is_http_method) {
-			continue
-		}
-		out << route_from_attributes(list, decl)
 	}
 	return out
 }
 
-// fn_node_index returns the node index of the function declaration `decl`
-// describes, matched on the name the AST gives the function.
-fn fn_node_index(a &flat.FlatAst, decl astquery.Declaration) ?int {
-	for index, node in a.nodes {
-		if node.kind != .fn_decl && node.kind != .c_fn_decl {
-			continue
-		}
-		if node.value == decl.name || node.value.all_after_last('.') == decl.name {
-			return index
+// veb_result_methods returns the node indexes of the methods in `a` that return
+// `veb.Result` or `!veb.Result`, under any name the file has for that type.
+fn veb_result_methods(a &flat.FlatAst) []int {
+	mut result_types := []string{}
+	for node in a.nodes {
+		if node.kind == .module_decl && node.value == 'veb' {
+			result_types << ['Result', 'veb.Result']
+		} else if node.kind == .import_decl && node.value == 'veb' {
+			result_types << '${node.typ_text()}.Result'
+			if a.children_of(node).any(a.node(it).value == 'Result') {
+				result_types << 'Result'
+			}
 		}
 	}
-	return none
+	mut out := []int{}
+	for index, node in a.nodes {
+		// The parser marks a method receiver with `.dot`; a static method has none.
+		if node.kind == .fn_decl && a.child_node(node, 0).op == .dot
+			&& node.typ_text().trim_string_left('!') in result_types {
+			out << index
+		}
+	}
+	return out
+}
+
+// context_types returns the structs that are request contexts and not also apps.
+fn context_types(a &flat.FlatAst, handlers []int, attributes map[int][]string) []string {
+	mut contexts := ['Context']
+	// A context embeds `veb.Context`, or another context declared before or after it.
+	for known := 0; known < contexts.len; {
+		known = contexts.len
+		for node in a.nodes {
+			if node.kind == .struct_decl && struct_name(node.value) !in contexts
+				&& a.children_of(node).any(is_embed_of(a.node(it), contexts)) {
+				contexts << struct_name(node.value)
+			}
+		}
+	}
+	mut apps := []string{}
+	for index in handlers {
+		receiver := receiver_name(a.nodes[index])
+		// An app can embed `veb.Context` too. Its route attributes tell it apart, but
+		// the compiler never takes a struct named `Context` for an app by itself.
+		if receiver != 'Context'
+			&& attributes[index].any(is_http_method(it) || it.starts_with('/')) {
+			apps << receiver
+		}
+		// The context is the first parameter after the receiver, and always `mut`.
+		param := a.child_node(a.nodes[index], 1)
+		if param.kind != .param || !param.is_mut {
+			continue
+		}
+		context := struct_name(param.typ_text())
+		if context == receiver || context in contexts {
+			apps << receiver
+		} else if receiver !in contexts {
+			// The context struct is declared in another file.
+			contexts << context
+		}
+	}
+	return contexts.filter(it !in apps)
+}
+
+// is_embed_of reports whether `field` embeds one of the structs in `names`.
+fn is_embed_of(field &flat.Node, names []string) bool {
+	flags := field.generic_params()
+	return field.kind == .field_decl && flags.len > 0 && flags[0].contains('e')
+		&& struct_name(field.typ_text()) in names
+}
+
+// receiver_name returns the name of the struct that `method` belongs to.
+fn receiver_name(method &flat.Node) string {
+	return struct_name(method.value.all_before_last('.'))
+}
+
+// struct_name returns the name in `typ`, without `&`, type arguments and module.
+fn struct_name(typ string) string {
+	return typ.trim_left('&').all_before('[').all_after_last('.')
 }
 
 // is_http_method reports whether an attribute names an HTTP method.
 fn is_http_method(entry string) bool {
-	return entry.to_lower() in http_methods
+	upper := entry.to_upper()
+	return upper == 'GET' || http.method_from_str(upper) != .get
 }
 
 // attributes_by_target maps a declaration's node index to its attribute text.
@@ -126,49 +194,31 @@ fn attributes_by_target(a &flat.FlatAst) map[int][]string {
 	return out
 }
 
-// route_from_attributes turns one attribute list into a route.
-//
-// veb's own rules are followed: the first named method wins, `unsafe` and
-// `key: value` entries configure rather than route, and a handler with no path
-// attribute is served at `/<name>`.
-fn route_from_attributes(attributes []string, decl astquery.Declaration) Route {
-	mut route := Route{
-		method:  ''
-		path:    ''
-		handler: decl.name
-		line:    decl.line
-		column:  decl.column
-	}
+// routes_from_attributes emits one route per method in attribute order.
+// All methods on the handler share a path, defaulting to `/<name>`.
+fn routes_from_attributes(a &flat.FlatAst, attributes []string, handler &flat.Node) []Route {
+	mut methods := []string{}
+	mut path := ''
 	for entry in attributes {
-		lower := entry.to_lower()
-		if lower in http_methods {
-			if route.method == '' {
-				route.method = lower
-			}
-			continue
-		}
-		if entry.starts_with('/') {
-			if route.path == '' {
-				route.path = entry
-			}
-			continue
-		}
-		attr_name := entry.all_before(':').all_after_last('.').to_lower()
-		if attr_name == 'mcptool' || attr_name.starts_with('mcptool_') {
-			continue
-		}
-		if lower == 'unsafe' || entry.contains(': ') {
-			continue
-		}
-		if route.path == '' {
-			route.path = '/' + entry
+		if is_http_method(entry) {
+			methods << entry.to_lower()
+		} else if path == '' && entry.starts_with('/') {
+			path = entry
 		}
 	}
-	if route.method == '' {
-		route.method = 'get'
+	if methods.len == 0 {
+		methods << 'get'
 	}
-	if route.path == '' {
-		route.path = '/' + decl.name.all_after_last('.')
+	if path == '' {
+		path = '/' + handler.value.all_after_last('.')
 	}
-	return route
+	file := a.source_files[handler.pos.id] or { return [] }
+	position := file.position(handler.pos)
+	return methods.map(Route{
+		method:  it
+		path:    path
+		handler: handler.value
+		line:    position.line
+		column:  position.column
+	})
 }

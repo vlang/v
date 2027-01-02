@@ -18,8 +18,19 @@ fn write_header(sysroot string, header string, content string) {
 	os.write_file(path, content) or { panic(err) }
 }
 
+// undef_keeps_has_include reports whether `cc -undef` still has `__has_include`. Before
+// version 10, it was a predefined macro of GCC, and `-undef` removes those.
+fn undef_keeps_has_include(sysroot string) bool {
+	source := os.join_path(sysroot, 'has_include.c')
+	os.write_file(source, '#ifdef __has_include\nint kept;\n#endif\n') or { panic(err) }
+	return cmdexec.run('cc', ['-E', '-P', '-undef', source]).output.contains('int kept;')
+}
+
 fn preprocess(c_file string, sysroot string, defines []string) os.Result {
 	mut args := ['-E', '-P', '-undef', '-nostdinc', '-I', sysroot]
+	if !undef_keeps_has_include(sysroot) {
+		args << '-D__has_include(header)=__has_include__(header)'
+	}
 	args << defines.map('-D${it}')
 	args << c_file
 	return cmdexec.run('cc', args)

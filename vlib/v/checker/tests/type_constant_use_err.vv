@@ -1,0 +1,11 @@
+struct User {}
+
+const User.age = 1
+const User.age = 2
+const User.Big = 3
+const User.cycle = User.cycle + 1
+
+fn main() {
+	User.age = 5
+	println(User.nope)
+}

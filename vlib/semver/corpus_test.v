@@ -127,6 +127,31 @@ const conforming = [
 	Case{'0.0.1', '', true, ''},
 	Case{'1.2.3', '   ', true, 'whitespace only trims to the empty range'},
 	Case{'1.2.3', ' 1.2.3 ', true, 'surrounding spaces are trimmed'},
+	// white space after an operator, and between comparators
+	Case{'1.4.9', '^  1.2 <  1.5', true, ''},
+	Case{'1.5.0', '^  1.2 <  1.5', false, ''},
+	Case{'3.0.0', '~ 1.4.0 || = 3.0.0', true, ''},
+	Case{'1.2.5', '>=1.2.0\r\n<1.3.0', true, ''},
+	Case{'1.5.0', '>=1.2.0\r\n<1.3.0', false, ''},
+	Case{'1.2.5', '>=1.2.0\f<1.3.0', true, ''},
+	Case{'1.5.0', '>=1.2.0\f<1.3.0', false, ''},
+	Case{'1.5.0', '>=\v1.2.0', true, ''},
+	Case{'1.2.5', '>=\v1.2.0', true, ''},
+	Case{'1.1.9', '>=\v1.2.0', false, ''},
+	Case{'5.0.0', '^1.0.0 ||\v\f', true, 'an arm of white space is the empty range'},
+	// any white space around the `-` of a hyphen range
+	Case{'1.5.0', '1.2.3\t-\t2.0.0', true, ''},
+	Case{'2.0.1', '1.2.3\t-\t2.0.0', false, ''},
+	Case{'1.5.0', '1.2.3\n- 2.0.0', true, ''},
+	Case{'1.2.2', '1.2.3\n- 2.0.0', false, ''},
+	Case{'1.5.0', '1.2.3 -\n2.0.0', true, ''},
+	Case{'2.0.1', '1.2.3 -\n2.0.0', false, ''},
+	Case{'1.5.0', '1.2.3 \r\n-\v\f2.0.0', true, ''},
+	Case{'2.0.1', '1.2.3 \r\n-\v\f2.0.0', false, ''},
+	Case{'2.9.9', '1.2\t- 2', true, ''},
+	Case{'3.0.0', '1.2\t- 2', false, ''},
+	Case{'1.2.3-beta', '1.2.3-beta\t-\t2.0.0', true, ''},
+	Case{'1.2.3-alpha', '1.2.3-beta\t-\t2.0.0', false, ''},
 	Case{'1.2.3', '>=1.2.3', true, ''},
 	Case{'1.2.3', '<=1.2.3', true, ''},
 	Case{'1.2.3', '>1.2.3', false, ''},
@@ -196,6 +221,10 @@ const rejected = [
 	Case{'1.0.0', 'a', false, ''},
 	Case{'1.0.0', 'a.x', false, ''},
 	Case{'1.0.0', 'not-a-range', false, ''},
+	Case{'1.0.0', '>= < 2.0.0', false, 'an operator without a version'},
+	Case{'1.5.0', '1.2.3\t-', false, ''},
+	Case{'1.5.0', '-\t2.0.0', false, ''},
+	Case{'1.5.0', '1.0.0\t-\t2.0.0\t<1.6.0', false, 'a hyphen range stands alone'},
 	Case{'1.0.0', '1.2.3 - ', false, 'the grammar needs a partial on both sides'},
 	Case{'1.2.5', '1.2-beta', false, 'a prerelease needs all three components'},
 	Case{'2.5.0', '1.2.3 - 2-beta', false, ''},
@@ -243,19 +272,33 @@ const unreadable_ranges = ['>=', '>=1.0.0 <', 'not-a-range', '^a', '1.2.3 - ']!
 
 // Version.satisfies answers with a bool and has no way to report a range it could
 // not read, so a malformed constraint and a genuine miss look identical to the
-// caller. That still bites ranges node-semver accepts but this module cannot read,
-// such as a space between an operator and its version (`>= 1.0.0`); the limitation
-// is a property of the signature, so it is pinned here.
+// caller. That limitation is a property of the signature, so it is pinned here.
 fn test_an_unreadable_range_is_reported_as_no_match() {
 	version := semver.build(1, 2, 3)
 	// each of these is outside the grammar, and each reports the same way
 	for bad in unreadable_ranges {
 		assert !version.satisfies(bad), bad
 	}
-	// node-semver reads this as `>=1.0.0`, so true; here it is unreadable, so false
-	assert satisfies('1.5.0', '>= 1.0.0') == false
-	// and a well formed range beside them still answers
+	// a well formed range beside them still answers
 	assert version.satisfies('>=1.0.0 <2.0.0')
+}
+
+// node-semver reads a space between an operator and its version, and treats any
+// white space as a comparator separator.
+fn test_operators_and_comparators_separated_by_white_space() {
+	assert satisfies('1.5.0', '>= 1.2.0 < 2.0.0')
+	assert satisfies('1.5.0', '>= 1.2.0')
+	assert satisfies('1.5.0', '>= 1.2.0\t<2.0.0')
+	assert !satisfies('1.5.0', '>=1.2.0\t<1.3.0')
+	assert semver.is_valid_range('>= 1.2.0')
+	assert semver.is_valid_range('>=1.2.0\t<1.3.0')
+	assert semver.is_valid_range('>=1.2.0\n<1.3.0')
+	assert !satisfies('1.5.0', '>=1.2.0\n<1.3.0')
+	assert satisfies('1.4.9', '~ 1.4.0')
+	assert satisfies('1.5.0', '^ 1.4.0')
+	assert !satisfies('1.5.0', '> 2.0.0')
+	assert !satisfies('1.5.0', '>= 1.2.0 < 1.4.0 || > 2.0.0')
+	assert satisfies('3.0.0', '>= 1.2.0 < 1.4.0 || > 2.0.0')
 }
 
 // A prerelease sorts below the release it precedes, and every ordering operator

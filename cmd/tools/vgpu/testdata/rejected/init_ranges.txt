@@ -1,0 +1,11 @@
+enum Part { first second }
+fn main() {
+	s := 'abc'
+	m := {1: 2}
+	BODY
+}
+---
+println(s[Part.second..])
+println(m[Part.second])
+println(Part.second in [1, 2])
+println(s in 1 .. 3)

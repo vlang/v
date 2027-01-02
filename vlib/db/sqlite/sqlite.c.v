@@ -267,7 +267,7 @@ pub fn connect_from_bytes(data []u8) !DB {
 		buf[18] = 1
 		buf[19] = 1
 	}
-	code := C.sqlite3_deserialize(db.conn, 0, &u8(buf_ptr), i64(data.len), i64(data.len + 20),
+	code := C.sqlite3_deserialize(db.conn, 0, unsafe { &u8(buf_ptr) }, i64(data.len), i64(data.len + 20),
 		sqlite_deserialize_freeonclose | sqlite_deserialize_resizeable)
 	if code != 0 {
 		// With FREEONCLOSE, SQLite has already freed `buf_ptr`, including on

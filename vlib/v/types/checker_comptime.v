@@ -10822,11 +10822,13 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 				}
 			}
 			raw_type := tc.resolve_type(expr_id)
-			expr_type := if field_name == 'init' {
-				unalias_type(raw_type)
+			// `unalias_type` returns a reference into its argument: keep the value in this scope.
+			value_type := if field_name == 'init' {
+				raw_type
 			} else {
-				unalias_type(tc.mut_param_expr_base(expr_id, raw_type) or { raw_type })
+				tc.mut_param_expr_base(expr_id, raw_type) or { raw_type }
 			}
+			expr_type := unalias_type(value_type)
 			if field_name in ['len', 'cap'] && !expr_type.is_integer() && expr_type !is Unknown
 				&& expr_type !is OptionType && expr_type !is ResultType
 				&& !tc.type_contains_open_generic_placeholder(expr_type) {
@@ -10993,8 +10995,9 @@ fn (tc &TypeChecker) nested_fixed_array_bound_pos(node flat.Node, bound string) 
 	if outer_close < 0 || outer_close + 1 >= text.len || text[outer_close + 1] != `[` {
 		return node.pos
 	}
-	highlight := bound.all_after_last('.')
-	highlight_relative := bound.last_index(highlight) or { 0 }
+	written := tc.written_array_bound(text, outer_close + 1, bound)
+	highlight := written.all_after_last('.')
+	highlight_relative := written.last_index(highlight) or { 0 }
 	bound_start := start + outer_close + 2 + highlight_relative
 	return token.new_span(node.pos.id, bound_start, bound_start + highlight.len)
 }
@@ -11006,9 +11009,20 @@ fn (tc &TypeChecker) fixed_array_bound_pos(node flat.Node, bound string) token.P
 	if start < end {
 		bracket := source[start..end].index('[') or { return node.pos }
 		bound_start := start + bracket + 1
-		return token.new_span(node.pos.id, bound_start, bound_start + bound.len)
+		written := tc.written_array_bound(source[start..end], bracket, bound)
+		return token.new_span(node.pos.id, bound_start, bound_start + written.len)
 	}
 	return node.pos
+}
+
+// written_array_bound returns the array bound after the bracket at `open` in `source` as the file
+// writes it, when `bound` can have the full path of a module instead (name_shared_imports_in_full).
+fn (tc &TypeChecker) written_array_bound(source string, open int, bound string) string {
+	if tc.a.shared_import_names.len == 0 || source[open + 1..].starts_with(bound) {
+		return bound
+	}
+	close := find_matching_bracket(source, open)
+	return if close > open { source[open + 1..close] } else { bound }
 }
 
 fn (mut tc TypeChecker) check_array_elements_initialized(id flat.NodeId, node flat.Node) {
@@ -11149,6 +11163,19 @@ fn (mut tc TypeChecker) record_uninitialized_reference_field_notices(struct_type
 	}
 }
 
+// call_receiver_is_open_generic_value reports whether the method call `id` in a generic template
+// is on a value whose type is only known in an instance.
+fn (mut tc TypeChecker) call_receiver_is_open_generic_value(id flat.NodeId) bool {
+	callee := tc.a.child_node(tc.a.node(id), 0)
+	if callee.children_count == 0 {
+		return false
+	}
+	receiver_id := tc.a.child(callee, 0)
+	receiver_type := tc.resolve_type(receiver_id)
+	return tc.type_contains_open_part(receiver_type)
+		|| tc.call_receiver_is_open_generic(receiver_id, receiver_type)
+}
+
 // check_or_expr validates check or expr state for types.
 fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 	inner_id := tc.first_child_id(&node) or { return }
@@ -11170,6 +11197,7 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 			}
 		}
 	}
+	mut open_method_call := false
 	if node.children_count >= 2 && node.value !in ['!', '?']
 		&& int(id) != tc.channel_send_or_expr_id && !tc.or_expr_source_can_fail(inner_id) {
 		mut source_type := *unalias_type(tc.resolve_type(inner_id))
@@ -11181,7 +11209,12 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 		inner := tc.a.node(inner_id)
 		unresolved_method_call := inner.kind == .call && inner.children_count > 0
 			&& tc.a.child_node(inner, 0).kind == .selector
-		if (source_type !is Unknown || unresolved_method_call) && tc.should_diagnose(inner_id) {
+		// A method of a value whose type is a type parameter is known only in an instance. Check
+		// the block here as well: an instance uses the ownership scopes counted in the template.
+		open_method_call = unresolved_method_call && tc.cur_fn_is_generic_template()
+			&& tc.call_receiver_is_open_generic_value(inner_id)
+		if (source_type !is Unknown || unresolved_method_call) && !open_method_call
+			&& tc.should_diagnose(inner_id) {
 			if inner.kind == .call {
 				fallback_id := tc.a.child(&node, 1)
 				name := tc.or_block_call_display_name(inner)
@@ -11230,7 +11263,7 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 		or_scope_slot_mark = tc.ownership_scope_slot_mark()
 	}
 	tc.push_scope()
-	if tc.has_ierror_interface() && (tc.failure_has_error(inner_id)
+	if tc.has_ierror_interface() && (tc.failure_has_error(inner_id) || open_method_call
 		|| int(id) == tc.channel_send_or_expr_id) {
 		tc.cur_scope.insert_id(flat.source_type_id('err'), 'err', tc.parse_type(ierror_source_interface_name))
 	}
@@ -16829,8 +16862,8 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		// Test files (and the preludes loaded with them) routinely declare tiny
 		// fixture functions like `fn a() {}` and then shadow them freely in the
 		// test bodies, so the notice is pure noise there.
-		mut shadows_fn := !is_regular_v_test_file(tc.cur_file)
-			&& tc.shadowed_local_fn_key(lhs_node.value) != none
+		mut shadows_fn := tc.shadowed_local_fn_key(lhs_node.value) != none
+			&& !is_regular_v_test_file(tc.cur_file)
 		if shadows_fn && tc.imported_module_prefix(lhs_id, lhs_node.value) != none
 			&& !tc.source_module_declares_fn(lhs_node.value) {
 			shadows_fn = false
@@ -16855,7 +16888,10 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		}
 		error_count := tc.errors.len
 		saved_mut_binding_value_id := tc.mut_binding_value_id
-		if lhs_node.value != '_' && tc.decl_lhs_is_mut(node, lhs_id) {
+		// Read from the declaration and its source line alone: the same before
+		// and after the initializer is checked.
+		lhs_is_mut := tc.decl_lhs_is_mut(node, lhs_id)
+		if lhs_node.value != '_' && lhs_is_mut {
 			tc.mut_binding_value_id = int(rhs_id)
 		}
 		tc.fn_context.undefined_variable_context_depth++
@@ -16947,7 +16983,6 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 			i += 2
 			continue
 		}
-		lhs_is_mut := tc.decl_lhs_is_mut(node, lhs_id)
 		tc.check_const_reference_assignment(lhs_id, rhs_id, true, lhs_is_mut)
 		if lhs_node.value != '_' && tc.unsafe_depth == 0
 			&& (lhs_is_mut || tc.slice_expr_base_is_mutable(rhs_id)) {
@@ -17110,7 +17145,12 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		if lhs_node.value != '_' && lhs_is_mut {
 			tc.check_mutable_array_immutable_references(rhs_id)
 			tc.record_mutable_decl_branch_immutable_notices(rhs_id)
-			if immutable_source_id := tc.immutable_reference_source(rhs_id, rhs_type) {
+			immutable_source_id := tc.immutable_reference_source(rhs_id, rhs_type) or {
+				tc.stored_immutable_reference_source(lhs_node.value, rhs_id, rhs_type) or {
+					flat.empty_node
+				}
+			}
+			if immutable_source_id != flat.empty_node {
 				source := tc.a.node(immutable_source_id)
 				tc.record_notice_at(.assignment_mismatch, '`${source.value}` is immutable, cannot have a mutable reference to an immutable object', immutable_source_id, tc.node_value_diagnostic_pos(immutable_source_id))
 				tc.fn_context.immutable_reference_aliases[lhs_node.value] = true
@@ -18129,6 +18169,8 @@ fn (tc &TypeChecker) immutable_alias_argument(id flat.NodeId) ?flat.NodeId {
 	return none
 }
 
+// immutable_reference_source returns the immutable binding that a pointer expression
+// aliases directly or through the return paths of a call.
 fn (mut tc TypeChecker) immutable_reference_source(id flat.NodeId, typ Type) ?flat.NodeId {
 	if unalias_type(typ) !is Pointer || !tc.valid_node_id(id) {
 		return none
@@ -18145,6 +18187,373 @@ fn (mut tc TypeChecker) immutable_reference_source(id flat.NodeId, typ Type) ?fl
 	// returning an alias of them. Inspect the callee's return paths instead of
 	// conservatively tainting every such result.
 	return tc.call_immutable_alias_source(id)
+}
+
+// BindingUse summarizes every occurrence of one name in a function.
+struct BindingUse {
+mut:
+	declarations int      // parameters and single declarations with this name
+	rebound      bool     // the name itself is used other than as a plain read
+	copied       bool     // the name itself is read as a whole value
+	field_used   bool     // one of its fields is used other than as a plain read
+	members      []string // members selected from it without a call
+	methods      []string // methods called on it
+	passed       []PassedArg
+}
+
+// PassedArg is a name passed as a whole to a function called by its plain name.
+struct PassedArg {
+	callee string
+	index  int
+	count  int
+}
+
+// FnBindingUses is a flow-insensitive summary of a function body, closures included.
+@[heap]
+struct FnBindingUses {
+mut:
+	names   map[string]BindingUse
+	returns []flat.NodeId // the function's own return statements
+}
+
+// fn_binding_uses returns the binding summary of `fn_id`, built once per checked function.
+fn (mut tc TypeChecker) fn_binding_uses(fn_id flat.NodeId) &FnBindingUses {
+	if uses := tc.fn_context.binding_uses[int(fn_id)] {
+		return uses
+	}
+	mut uses := &FnBindingUses{}
+	for child_id in tc.a.children_of(tc.a.node(fn_id)) {
+		tc.collect_binding_uses(child_id, false, mut uses)
+	}
+	tc.fn_context.binding_uses[int(fn_id)] = uses
+	return uses
+}
+
+// collect_binding_uses records the names that occur in `id`. `plain` tells that the
+// parent only reads the value of `id`; parents that are not known to do so pass false.
+fn (tc &TypeChecker) collect_binding_uses(id flat.NodeId, plain bool, mut uses FnBindingUses) {
+	node := tc.checked_node(id) or { return }
+	mut first_plain := false
+	mut rest_plain := true
+	match node.kind {
+		.ident {
+			if !plain || node.is_mut {
+				uses.names[node.value].rebound = true
+			} else {
+				uses.names[node.value].copied = true
+			}
+			return
+		}
+		.param {
+			uses.names[node.value].declarations++
+		}
+		.selector {
+			first_plain = plain && !node.is_mut
+			base := tc.child_of_kind(node, 0, .ident) or { &flat.Node{} }
+			if base.kind == .ident {
+				if !first_plain {
+					uses.names[base.value].field_used = true
+				}
+				if node.value !in uses.names[base.value].members {
+					uses.names[base.value].members << node.value
+				}
+				return
+			}
+		}
+		.paren, .index {
+			first_plain = plain && !node.is_mut
+		}
+		.decl_assign, .assign, .selector_assign, .index_assign {
+			// Longer forms mix targets and values, so none of their children is plain.
+			rest_plain = node.children_count == 2
+			if node.kind == .decl_assign && rest_plain {
+				if lhs := tc.child_of_kind(node, 0, .ident) {
+					uses.names[lhs.value].declarations++
+					tc.collect_binding_uses(tc.a.child(node, 1), true, mut uses)
+					return
+				}
+			}
+		}
+		.call {
+			first_plain = true
+			callee := tc.a.child_node(node, 0)
+			for i in 1 .. node.children_count {
+				arg_id := tc.unwrap_paren_expr_id(tc.a.child(node, i))
+				arg := tc.node_of_kind(arg_id, .ident) or { continue }
+				passed := PassedArg{callee.value, i - 1, node.children_count - 1}
+				if callee.kind != .ident {
+					// The argument may be taken by reference, and the callee is not known here.
+					uses.names[arg.value].field_used = true
+				} else if passed !in uses.names[arg.value].passed {
+					uses.names[arg.value].passed << passed
+				}
+			}
+			if callee.kind == .selector {
+				if receiver := tc.child_of_kind(callee, 0, .ident) {
+					if callee.value !in uses.names[receiver.value].methods {
+						uses.names[receiver.value].methods << callee.value
+					}
+					for i in 1 .. node.children_count {
+						tc.collect_binding_uses(tc.a.child(node, i), true, mut uses)
+					}
+					return
+				}
+			}
+		}
+		.infix {
+			first_plain = node.op != .left_shift
+		}
+		.prefix {
+			first_plain = node.op in [.not, .minus, .bit_not, .mul]
+			rest_plain = first_plain
+		}
+		.return_stmt {
+			uses.returns << id
+			first_plain = true
+		}
+		.fn_literal, .lambda_expr {
+			outer_returns := uses.returns.len
+			for child_id in tc.a.children_of(node) {
+				tc.collect_binding_uses(child_id, false, mut uses)
+			}
+			uses.returns.trim(outer_returns)
+			return
+		}
+		.expr_stmt, .block, .if_expr, .for_stmt, .match_stmt, .match_branch, .or_expr,
+		.string_interp, .struct_init, .assoc, .field_init, .array_literal, .map_init, .cast_expr,
+		.as_expr, .is_expr, .in_expr, .range, .assert_stmt, .dump_expr {
+			first_plain = true
+		}
+		else {
+			rest_plain = false
+		}
+	}
+	for i, child_id in tc.a.children_of(node) {
+		tc.collect_binding_uses(child_id, if i == 0 { first_plain } else { rest_plain }, mut uses)
+	}
+}
+
+// binding_keeps_fields reports whether the local `name`, a struct of type `typ`, certainly
+// keeps the field values it was declared with: the function declares the name once and only
+// reads it, and so does every method and function that receives it.
+fn (mut tc TypeChecker) binding_keeps_fields(name string, typ Type) bool {
+	uses := tc.fn_binding_uses(flat.NodeId(tc.fn_context.node_id))
+	use := uses.names[name] or { return false }
+	receiver := unwrap_pointer(unalias_type(typ))
+	if !tc.binding_only_reads_fields(use, receiver) {
+		return false
+	}
+	for method in use.methods {
+		mut reads_receiver := false
+		for candidate in receiver_method_name_candidates(receiver, method, tc.cur_module) {
+			decl := tc.visible_mutation_fn_decl(candidate, '') or { continue }
+			reads_receiver = tc.param_only_reads_fields(decl, 0, receiver)
+			break
+		}
+		if !reads_receiver {
+			return false
+		}
+	}
+	for arg in use.passed {
+		// A local function value can have the name of a declared function.
+		if arg.callee in uses.names && uses.names[arg.callee].declarations > 0 {
+			return false
+		}
+		decl := tc.visible_mutation_fn_decl(arg.callee, tc.cur_module) or { return false }
+		params := tc.a.children_of(tc.a.node(flat.NodeId(decl.idx))).filter(tc.a.node(it).kind == .param)
+		if params.len != arg.count || !tc.param_only_reads_fields(decl, arg.index, receiver) {
+			return false
+		}
+	}
+	return true
+}
+
+// binding_only_reads_fields reports whether `use` declares a name once and selects nothing
+// but plainly read fields of the struct `typ` from it, apart from calls.
+fn (tc &TypeChecker) binding_only_reads_fields(use BindingUse, typ Type) bool {
+	return use.declarations == 1 && !use.rebound && !use.field_used
+		&& use.members.all(tc.struct_field_type(typ.source_type_id(), it) != none)
+}
+
+// param_only_reads_fields reports whether a function does no more with a parameter than read
+// fields of it. A reference parameter could otherwise write to the caller's struct in
+// `unsafe` code, directly or through a copy of the reference.
+fn (mut tc TypeChecker) param_only_reads_fields(decl VisibleMutationFnDecl, index int, typ Type) bool {
+	fn_id := flat.NodeId(decl.idx)
+	param := tc.child_of_kind(tc.a.node(fn_id), index, .param) or { return false }
+	if param.is_mut {
+		return false
+	}
+	use := tc.fn_binding_uses(fn_id).names[param.value] or { return false }
+	return use.methods.len == 0 && !use.copied && tc.binding_only_reads_fields(use, typ)
+}
+
+// stored_immutable_reference_source returns the immutable binding that `name := id` aliases
+// through a struct field. It answers only when the field certainly still holds the pointer
+// stored by the struct literal, and `name` keeps its initial value.
+fn (mut tc TypeChecker) stored_immutable_reference_source(name string, id flat.NodeId, typ Type) ?flat.NodeId {
+	// A closure sees its captures, whose declarations belong to the enclosing function.
+	if unalias_type(typ) !is Pointer || tc.fn_context.closure_scope != unsafe { nil } {
+		return none
+	}
+	if tc.a.node(tc.unwrap_paren_expr_id(id)).kind !in [.selector, .call] {
+		return none
+	}
+	source_id := tc.stored_pointer_source(id, 16)?
+	use := tc.fn_binding_uses(flat.NodeId(tc.fn_context.node_id)).names[name] or { return none }
+	if use.declarations != 1 || use.rebound {
+		return none
+	}
+	return source_id
+}
+
+// stored_pointer_source follows the value of a pointer expression to the immutable storage it
+// certainly points to. `depth` bounds the number of bindings on the way there.
+fn (mut tc TypeChecker) stored_pointer_source(id flat.NodeId, depth int) ?flat.NodeId {
+	expr_id := tc.unwrap_paren_expr_id(id)
+	node := tc.checked_node(expr_id)?
+	if depth == 0 {
+		return none
+	}
+	if node.kind == .ident {
+		// An immutable binding may hold a pointer to mutable data, so its initializer decides.
+		use := tc.fn_binding_uses(flat.NodeId(tc.fn_context.node_id)).names[node.value] or {
+			return none
+		}
+		rhs_id := tc.local_decl_rhs_before(node.value, expr_id)?
+		if use.declarations != 1 || use.rebound || tc.ident_is_mutable_lvalue(node.value) {
+			return none
+		}
+		if address := tc.nonempty_node_of_kind(rhs_id, .prefix) {
+			if address.op == .amp && tc.a.child_node(address, 0).kind == .struct_init {
+				return expr_id
+			}
+		}
+		return tc.stored_pointer_source(rhs_id, depth - 1)
+	}
+	if node.children_count == 0 {
+		return none
+	}
+	if node.kind == .prefix && node.op == .amp {
+		return tc.immutable_storage_root(tc.a.child(node, 0))
+	}
+	if node.kind == .selector {
+		return tc.stored_field_source(tc.a.child(node, 0), node.value, depth)
+	}
+	if node.kind == .call {
+		arg_id, field := tc.call_returned_field(expr_id, *node)?
+		return tc.stored_field_source(arg_id, field, depth)
+	}
+	return none
+}
+
+// local_struct_literal returns the struct literal that initializes the local `base_id`.
+fn (tc &TypeChecker) local_struct_literal(base_id flat.NodeId) ?&flat.Node {
+	base := tc.node_of_kind(base_id, .ident)?
+	literal := tc.checked_node(tc.local_decl_rhs_before(base.value, base_id)?)?
+	if literal.kind !in [.struct_init, .assoc] {
+		return none
+	}
+	return literal
+}
+
+// stored_field_source traces the pointer that the literal of `base_id` stores in `field`.
+fn (mut tc TypeChecker) stored_field_source(base_id flat.NodeId, field string, depth int) ?flat.NodeId {
+	literal := tc.local_struct_literal(base_id)?
+	for child_id in tc.a.children_of(literal) {
+		init := tc.nonempty_node_of_kind(child_id, .field_init) or { continue }
+		if init.value != field {
+			continue
+		}
+		value_id := tc.a.child(init, 0)
+		source_id := tc.stored_pointer_source(value_id, depth - 1)?
+		base := tc.a.node(base_id)
+		if !tc.binding_keeps_fields(base.value, tc.resolve_type(base_id)) {
+			return none
+		}
+		return source_id
+	}
+	return none
+}
+
+// immutable_storage_root returns the immutable local whose own storage holds the lvalue `id`.
+// A field reached through a pointer or an interface lives elsewhere.
+fn (tc &TypeChecker) immutable_storage_root(id flat.NodeId) ?flat.NodeId {
+	root_id := tc.unwrap_paren_expr_id(id)
+	node := tc.checked_node(root_id)?
+	if node.kind == .selector && node.children_count > 0 {
+		base_id := tc.a.child(node, 0)
+		if unalias_type(tc.resolve_type(base_id)) !is Struct {
+			return none
+		}
+		return tc.immutable_storage_root(base_id)
+	}
+	if node.kind != .ident || tc.ident_is_mutable_lvalue(node.value) {
+		return none
+	}
+	owner := tc.cur_scope.lookup_owner_id(node.name_id())?
+	if tc.binding_owner_is_global(owner) {
+		return none
+	}
+	return root_id
+}
+
+// call_returned_field returns the argument and the field of it that every return statement
+// of the called function returns unchanged.
+fn (mut tc TypeChecker) call_returned_field(id flat.NodeId, call flat.Node) ?(flat.NodeId, string) {
+	mut args := []flat.NodeId{cap: int(call.children_count)}
+	mut callee := tc.a.child_node(&call, 0)
+	if callee.kind == .index && callee.children_count > 0 {
+		callee = tc.a.child_node(callee, 0)
+	}
+	if callee.kind == .selector && callee.children_count > 0 {
+		args << tc.a.child(callee, 0)
+	}
+	for i in 1 .. call.children_count {
+		args << tc.a.child(&call, i)
+	}
+	// Most calls take no local struct literal, and need no look at the callee.
+	if !args.any(tc.local_struct_literal(it) != none) {
+		return none
+	}
+	info := tc.resolve_call_info(id, call)?
+	if callee.kind == .selector && !info.has_receiver {
+		args.delete(0)
+	}
+	decl_module := tc.fn_type_modules[info.name] or { tc.cur_module }
+	decl := tc.visible_mutation_fn_decl(info.name, decl_module)?
+	fn_id := flat.NodeId(decl.idx)
+	returns := tc.fn_binding_uses(fn_id).returns
+	if returns.len == 0 {
+		return none
+	}
+	mut param_name := ''
+	mut field := ''
+	for i, return_id in returns {
+		return_node := tc.a.node(return_id)
+		if return_node.children_count != 1 {
+			return none
+		}
+		selector := tc.nonempty_node_of_kind(tc.unwrap_paren_expr_id(tc.a.child(return_node, 0)), .selector)?
+		base := tc.child_of_kind(selector, 0, .ident)?
+		if i > 0 && (base.value != param_name || selector.value != field) {
+			return none
+		}
+		param_name = base.value
+		field = selector.value
+	}
+	params := tc.a.children_of(tc.a.node(fn_id)).filter(tc.a.node(it).kind == .param)
+	// Spread, omitted and collapsed arguments do not pair up with the parameters.
+	if params.len != args.len {
+		return none
+	}
+	for i, param_id in params {
+		if tc.a.node(param_id).value == param_name {
+			// stored_field_source checks that the callee keeps the field of its argument.
+			return args[i], field
+		}
+	}
+	return none
 }
 
 fn (mut tc TypeChecker) record_invalid_decl_assign_lhs(node flat.Node, lhs_id flat.NodeId, rhs_id flat.NodeId) bool {
@@ -18493,7 +18902,7 @@ fn (mut tc TypeChecker) mark_shared_array_binding_owner(name string, owner Scope
 }
 
 fn (tc &TypeChecker) current_binding_is_shared(name string) bool {
-	if name == '' || tc.cur_scope == unsafe { nil } {
+	if name.len == 0 || tc.cur_scope == unsafe { nil } {
 		return false
 	}
 	// Without a `shared` global only the local bindings below can be shared.
@@ -19718,7 +20127,8 @@ fn (mut tc TypeChecker) insert_decl_lhs(lhs_id flat.NodeId, typ Type, is_mut boo
 	}
 	lhs := tc.a.nodes[int(lhs_id)]
 	if lhs.kind in [.ident, .param] && lhs.value.len > 0 {
-		if lhs.value != '_' && (tc.visible_local_scope_owns_name(lhs.value)
+		name_id := lhs.name_id()
+		if lhs.value != '_' && (tc.visible_local_scope_owns_id(name_id)
 			|| tc.visible_mut_param_binding_owns_name(lhs.value))
 			&& !(tc.unsafe_depth > tc.defer_unsafe_depth + 1
 				&& !tc.current_local_scope_owns_name(lhs.value))
@@ -19726,7 +20136,7 @@ fn (mut tc TypeChecker) insert_decl_lhs(lhs_id flat.NodeId, typ Type, is_mut boo
 			tc.record_error(.assignment_mismatch, 'redefinition of `${lhs.value}`', lhs_id)
 			return ScopeBindingOwner{}
 		}
-		owner := tc.cur_scope.insert_with_owner_id(lhs.name_id(), lhs.value, typ)
+		owner := tc.cur_scope.insert_with_owner_id(name_id, lhs.value, typ)
 		if lhs.value != '_' {
 			// The alias marker is keyed by name; an earlier binding of the same name in
 			// a finished sibling scope must not taint this one. check_decl_assign sets
@@ -19792,9 +20202,11 @@ fn (tc &TypeChecker) current_local_scope_owns_name(name string) bool {
 }
 
 fn (mut tc TypeChecker) record_bool_condition_binding(owner ScopeBindingOwner, rhs_id flat.NodeId, typ Type, is_mut bool) {
+	if is_mut || !tc.condition_type_is_bool_like(typ) {
+		return
+	}
 	key := owner.storage_key()
-	if key.len == 0 || is_mut || !tc.condition_type_is_bool_like(typ)
-		|| tc.condition_references_mutable_binding(rhs_id) {
+	if key.len == 0 || tc.condition_references_mutable_binding(rhs_id) {
 		return
 	}
 	tc.fn_context.bool_condition_exprs[key] = rhs_id
@@ -19833,6 +20245,29 @@ fn (tc &TypeChecker) visible_mut_param_binding_owns_name(name string) bool {
 	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return false }
 	return voidptr(owner.scope) == voidptr(param_owner.scope) && owner.index == param_owner.index
 		&& owner.generation == param_owner.generation
+}
+
+// visible_local_scope_owns_id is visible_local_scope_owns_name for the name
+// spelled `id`: every binding is inserted under the id of its name, and a
+// scope whose name mask lacks the id's bit does not bind it.
+@[direct_array_access]
+fn (tc &TypeChecker) visible_local_scope_owns_id(id u32) bool {
+	if id == 0 || tc.cur_scope == unsafe { nil } {
+		return false
+	}
+	bit := scope_id_bit(id)
+	mut scope := unsafe { &Scope(tc.cur_scope) }
+	for scope != unsafe { nil } && voidptr(scope) != voidptr(tc.file_scope) {
+		if scope.name_mask & bit != 0 && scope.own_binding_index(id) >= 0 {
+			return true
+		}
+		if tc.fn_context.closure_scope != unsafe { nil }
+			&& voidptr(scope) == voidptr(tc.fn_context.closure_scope) {
+			return false
+		}
+		scope = scope.parent
+	}
+	return false
 }
 
 fn (tc &TypeChecker) visible_local_scope_owns_name(name string) bool {

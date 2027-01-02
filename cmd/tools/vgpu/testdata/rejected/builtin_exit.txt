@@ -1,0 +1,41 @@
+struct L {
+	a int
+}
+
+struct T {
+mut:
+	loc &L = unsafe { nil }
+}
+
+struct NoCode {
+	n int
+}
+
+fn (e NoCode) msg() string {
+	return 'c'
+}
+
+fn take(l &L) int {
+	return l.a
+}
+
+fn main() {
+	mut t := T{}
+	BODY
+}
+---
+p := nil\nprintln(p == nil)
+println(take(nil))
+t.loc = nil
+x := T{loc: nil}\nprintln(x.loc == nil)
+nil := 5\nprintln(nil)
+println(5 == nil)
+println(t == nil)
+println([1] == nil)
+e := IError(NoCode{n: 4})\nprintln(e.msg())
+e := IError(L{a: 4})\nprintln(e.msg())
+e := IError(5)\nprintln(e.msg())
+e := IError('a')\nprintln(e.msg())
+println(_likely_(true, false))
+at_exit(1) or {}
+at_exit() or {}

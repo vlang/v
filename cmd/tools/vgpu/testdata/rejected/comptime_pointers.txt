@@ -1,0 +1,13 @@
+struct S {
+	x int
+}
+
+fn main() {
+	BODY
+	println(isnil(s))
+}
+---
+s := &S(0)
+s := &S('a')
+s := &int(5)
+s := &u64(0)

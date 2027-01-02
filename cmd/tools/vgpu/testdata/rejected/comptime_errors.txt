@@ -1,0 +1,11 @@
+struct Plain {
+	n int
+}
+
+fn main() {
+	BODY
+}
+---
+println(IError(Plain{1}).msg())
+println(IError(1).msg())
+println(IError('a').msg())

@@ -1020,6 +1020,17 @@ fn (h StreamingHandler) handle(req http.Request) http.Response {
 			status_code: 200
 		}
 	}
+	if req.url == '/keep-alive-upgrade' {
+		return http.Response{
+			status_code: 200
+			header:      http.new_header(key: .connection, value: 'Keep-Alive, Upgrade')
+		}
+	}
+	if req.url.starts_with('/plain-status/') {
+		return http.Response{
+			status_code: req.url.all_after_last('/').int()
+		}
+	}
 	if req.url.starts_with('/status/') {
 		return http.Response{
 			status_code: req.url.all_after_last('/').int()
@@ -1160,6 +1171,65 @@ fn test_a_response_without_a_body_is_its_head_alone() {
 		assert !status_head.contains('content-length'), 'status ${code}'
 		assert text.all_after('\r\n\r\n') == '', 'status ${code} sent a body'
 	}
+}
+
+fn test_the_server_adds_content_length_only_where_it_is_allowed() {
+	mut server, serving, address := start_server(StreamingHandler{})!
+	defer {
+		server.close()
+		serving.wait()
+	}
+	for code, expected in {
+		200: true
+		204: false
+		304: false
+	} {
+		text := request(address, 'GET /plain-status/${code} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n')!
+		head := text.all_before('\r\n\r\n').to_lower_ascii()
+		assert head.starts_with('http/1.1 ${code}')
+		assert head.contains('content-length') == expected, 'status ${code}'
+	}
+}
+
+fn test_the_server_finds_close_and_keep_alive_in_a_list_of_connection_options() {
+	mut server, serving, address := start_server(StreamingHandler{})!
+	defer {
+		server.close()
+		serving.wait()
+	}
+	for version, options in {
+		'1.1': 'close, TE'
+		'1.0': 'Keep-Alive, TE'
+	} {
+		text := request(address, 'GET /plain HTTP/${version}\r\nHost: test\r\nConnection: ${options}\r\n\r\n' +
+			if version == '1.0' { 'GET /plain HTTP/1.0\r\nHost: test\r\n\r\n' } else { '' })!
+		// Without `close` the read would only end at its timeout.
+		expected := if version == '1.0' { ['keep-alive', 'close'] } else { ['close'] }
+		assert text.to_lower_ascii().split('\r\n').filter(it.starts_with('connection: ')).map(it.all_after(': ')) == expected
+	}
+}
+
+fn test_close_from_the_client_wins_over_keep_alive_from_the_handler() {
+	mut server, serving, address := start_server(StreamingHandler{})!
+	defer {
+		server.close()
+		serving.wait()
+	}
+	mut conn := net.dial_tcp(address)!
+	defer { conn.close() or {} }
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('GET /keep-alive-upgrade HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n')!
+	mut text := ''
+	mut buffer := []u8{len: 1024}
+	for {
+		n := conn.read(mut buffer) or {
+			assert err is io.Eof, 'the server kept the connection open: ${err}'
+			break
+		}
+		text += buffer[..n].bytestr()
+	}
+	connection := text.to_lower_ascii().split('\r\n').filter(it.starts_with('connection: '))
+	assert connection == ['connection: upgrade, close']
 }
 
 // A server may send interim (1xx) responses, such as `100 Continue` or

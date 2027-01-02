@@ -9,17 +9,21 @@ const transform_source_type_chan = source_type_id('chan')
 @[heap]
 struct NodeTypeMemo {
 mut:
-	active        bool
-	lo            int
-	hi            int
-	values        []u32
-	filled        []u32
-	generation    u32
-	module        string
-	file          string
-	expected_type u32
-	context_flags u8
-	type_tables   int
+	active bool
+	lo     int
+	hi     int
+	values []u32
+	filled []u32
+	// Return type of a call through the fn value in the callee node of the slot
+	// (fn_value_call_return_type), valid for the same generation as `values`.
+	fn_value_rets   []u32
+	fn_value_filled []u32
+	generation      u32
+	module          string
+	file            string
+	expected_type   u32
+	context_flags   u8
+	type_tables     int
 }
 
 fn (mut t Transformer) begin_node_type_memo(lo int, hi int) {
@@ -35,16 +39,23 @@ fn (mut t Transformer) begin_node_type_memo(lo int, hi int) {
 	if n > memo.values.cap {
 		memo.values = []u32{len: n}
 		memo.filled = []u32{len: n}
+		memo.fn_value_rets = []u32{len: n}
+		memo.fn_value_filled = []u32{len: n}
 	} else {
 		if n <= memo.values.len {
 			memo.values.trim(n)
 			memo.filled.trim(n)
+			memo.fn_value_rets.trim(n)
+			memo.fn_value_filled.trim(n)
 		} else {
 			old_len := memo.filled.len
 			unsafe {
 				memo.values.grow_len(n - memo.values.len)
 				memo.filled.grow_len(n - memo.filled.len)
+				memo.fn_value_rets.grow_len(n - memo.fn_value_rets.len)
+				memo.fn_value_filled.grow_len(n - memo.fn_value_filled.len)
 				vmemset(&memo.filled[old_len], 0, (n - old_len) * int(sizeof(u32)))
+				vmemset(&memo.fn_value_filled[old_len], 0, (n - old_len) * int(sizeof(u32)))
 			}
 		}
 	}
@@ -69,7 +80,10 @@ fn (t &Transformer) clear_node_type_memo() {
 		memo.generation++
 		if memo.generation == 0 {
 			// Wrapped tags must not make an earlier context's entries visible.
-			unsafe { vmemset(memo.filled.data, 0, memo.filled.len * int(sizeof(u32))) }
+			unsafe {
+				vmemset(memo.filled.data, 0, memo.filled.len * int(sizeof(u32)))
+				vmemset(memo.fn_value_filled.data, 0, memo.fn_value_filled.len * int(sizeof(u32)))
+			}
 			memo.generation = 1
 		}
 	}
@@ -1055,6 +1069,20 @@ fn (t &Transformer) normalize_field_type_with_owner_substitution(typ_id u32, own
 			flat.SourceTypeComposition.result
 		}, inner)
 	}
+	// Function types in a field keep the types written in the declaring module.
+	if shape.has(.function_compact) || shape.has(.function_spaced) {
+		if !syntax.function_closed() { return t.normalize_type_alias(typ_id) }
+		mut parts := []u32{cap: syntax.function_params().len + 1}
+		for param in syntax.function_params() {
+			parts << t.normalize_field_type_with_owner_substitution(source_type_syntax(param).legacy_parameter_mut_type(), owner_type_id, allow_owner_substitution)
+		}
+		if syntax.function_result() != 0 {
+			ret := fn_type_return_type_text(typ_id) or { syntax.function_result() }
+			parts << t.normalize_field_type_with_owner_substitution(ret, owner_type_id, allow_owner_substitution)
+			return flat.source_type_composition(.function_type_spaced, parts)
+		}
+		return flat.source_type_composition(.void_function_type_spaced, parts)
+	}
 	if shape.has(.map_type) {
 		if !syntax.first_bracket_closed() { return t.normalize_type_alias(typ_id) }
 		key_type := t.normalize_field_type_with_owner_substitution(syntax.first_bracket_raw_inner(), owner_type_id, allow_owner_substitution)
@@ -1698,6 +1726,31 @@ fn (t &Transformer) node_or_lvalue_type(id NodeId) u32 {
 	return if typ != 0 { typ } else { t.lvalue_type(id) }
 }
 
+// sync_node_type_memo_context starts a new generation of the active memo when the
+// resolution context differs from the one its entries were resolved in.
+@[inline]
+fn (t &Transformer) sync_node_type_memo_context() {
+	mut memo := t.node_type_memo
+	type_tables := if isnil(t.tc) {
+		0
+	} else {
+		t.tc.structs.len + t.tc.type_aliases.ids.len + t.tc.sum_types.ids.len +
+			t.tc.interface_names.len + t.tc.enum_names.len + t.tc.fn_ret_types.len
+	}
+	context_flags := u8(t.in_const_init) | (u8(t.validating_generic_spec) << 1) |
+		(u8(t.fn_body_locals_in_scope) << 2) | (u8(t.in_monomorphize_scan) << 3)
+	if memo.expected_type != t.expected_expr_type || memo.context_flags != context_flags
+		|| memo.type_tables != type_tables || !same_transform_text(memo.module, t.cur_module)
+		|| !same_transform_text(memo.file, t.cur_file) {
+		t.clear_node_type_memo()
+		memo.expected_type = t.expected_expr_type
+		memo.context_flags = context_flags
+		memo.type_tables = type_tables
+		memo.module = t.cur_module
+		memo.file = t.cur_file
+	}
+}
+
 // node_type returns the interned source type of an expression node, preferring the
 // precise type recorded by the type checker (tc.expr_types, populated before
 // transform) and falling back to the transformer's local heuristics. This is the
@@ -1745,25 +1798,7 @@ fn (t &Transformer) node_type(id NodeId) u32 {
 	if !isnil(t.node_type_memo) {
 		mut memo := t.node_type_memo
 		if memo.active && idx >= memo.lo && idx <= memo.hi {
-			type_tables := if isnil(t.tc) {
-				0
-			} else {
-				t.tc.structs.len + t.tc.type_aliases.ids.len + t.tc.sum_types.ids.len +
-					t.tc.interface_names.len + t.tc.enum_names.len + t.tc.fn_ret_types.len
-			}
-			context_flags := u8(t.in_const_init) | (u8(t.validating_generic_spec) << 1) |
-				(u8(t.fn_body_locals_in_scope) << 2) | (u8(t.in_monomorphize_scan) << 3)
-			if memo.expected_type != t.expected_expr_type
-				|| memo.context_flags != context_flags || memo.type_tables != type_tables
-				|| !same_transform_text(memo.module, t.cur_module)
-				|| !same_transform_text(memo.file, t.cur_file) {
-				t.clear_node_type_memo()
-				memo.expected_type = t.expected_expr_type
-				memo.context_flags = context_flags
-				memo.type_tables = type_tables
-				memo.module = t.cur_module
-				memo.file = t.cur_file
-			}
+			t.sync_node_type_memo_context()
 			slot := idx - memo.lo
 			if memo.filled[slot] == memo.generation { return memo.values[slot] }
 			return t.node_type_memo_miss(id, slot)
@@ -2048,6 +2083,11 @@ fn (t &Transformer) array_call_type_name(id NodeId, node Node) ?u32 {
 	if node.children_count == 0 { return none }
 	fn_node := t.first_child_node(node)
 	if !is_selector(fn_node) { return none }
+	// Only these builtins take their result type from the receiver; resolve it for them alone.
+	if fn_node.value !in ['filter', 'clone', 'reverse', 'sorted', 'sorted_with_compare', 'repeat',
+		'repeat_to_depth', 'first', 'last', 'pop', 'pop_left'] {
+		return none
+	}
 	base_type0_id := t.first_child_type(fn_node)
 	base_type := (if is_pointer_type(base_type0_id) {
 		raw_base(base_type0_id)
@@ -2195,7 +2235,7 @@ fn (t &Transformer) is_string_type(id NodeId) bool {
 		raw_var_type_id := t.raw_var_type(node.value)
 
 		if raw_var_type_id != 0 {
-			return t.normalize_type_alias(raw_var_type_id) == flat.source_type_string
+			return t.type_is_string(raw_var_type_id)
 		}
 	}
 	if node.kind == .ident && !isnil(t.tc) {
@@ -2210,7 +2250,7 @@ fn (t &Transformer) is_string_type(id NodeId) bool {
 		}
 	}
 	if raw_const_type := t.raw_const_type_name_for_expr(id) {
-		return t.normalize_type_alias(raw_const_type) == flat.source_type_string
+		return t.type_is_string(raw_const_type)
 	}
 	mut typ := u32(0)
 	if sc := t.find_smartcast_for_expr(id) {
@@ -2222,7 +2262,14 @@ fn (t &Transformer) is_string_type(id NodeId) bool {
 	if typ == 0 {
 		typ = t.raw_checker_node_type(id)
 	}
-	return t.normalize_type_alias(typ) == flat.source_type_string
+	return t.type_is_string(typ)
+}
+
+// type_is_string reports whether `typ_id` is string, an alias of it, or an alias of such an alias.
+fn (t &Transformer) type_is_string(typ_id u32) bool {
+	clean := t.normalize_type_alias(typ_id)
+	return clean == flat.source_type_string
+		|| (clean != typ_id && t.comptime_normalize_type_alias_chain(clean) == flat.source_type_string)
 }
 
 // Inspect the spelling of an interned type without resolving aliases or dropping wrappers.

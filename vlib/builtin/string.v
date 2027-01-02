@@ -1372,7 +1372,6 @@ pub fn (s string) split_n(delim string, n int) []string {
 pub fn (s string) split_nth(delim string, nth int) []string {
 	mut res := []string{}
 	unsafe { res.flags.set(.noslices) } // allow freeing of old data during <<
-	defer { unsafe { res.flags.clear(.noslices) } }
 	match delim.len {
 		0 {
 			// Walk runes, keeping the byte offset of each, so a part is always a
@@ -1430,7 +1429,8 @@ pub fn (s string) split_nth(delim string, nth int) []string {
 			}
 		}
 	}
-
+	// Copies of the result share its buffer. A defer would clear only the local flag.
+	unsafe { res.flags.clear(.noslices) }
 	return res
 }
 

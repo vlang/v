@@ -109,3 +109,51 @@ fn test_nested_module_does_not_shadow_stdlib_dependencies() ! {
 	assert import_module_identity_with_path_cache(prefs, 'alias.io', '', '', alias_io, mut
 		cache) == 'io'
 }
+
+fn test_initial_module_takes_its_path_when_an_import_binds_its_name() ! {
+	root := os.join_path(os.vtmp_dir(), 'v_initial_own_name_import_' + os.getpid().str())
+	defer { os.rmdir_all(root) or {} }
+	inner := os.join_path(root, 'lib', 'app', 'zone')
+	top := os.join_path(root, 'zone')
+	for dir in [inner, top] {
+		os.mkdir_all(dir)!
+	}
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'probe' }\n")!
+	mut prefs := pref.new_preferences()
+	prefs.vroot = os.join_path(root, 'toolchain')
+	prefs.module_search_paths = [os.join_path(prefs.vroot, 'vlib')]
+	for case in [
+		['import lib.zone', 'lib.app.zone'],
+		['import lib.other as zone', 'lib.app.zone'],
+		['import lib.zone as other', 'zone'],
+		// a test can import the module that it belongs to
+		['import lib.app.zone', 'zone'],
+	] {
+		source := os.join_path(inner, 'zone.v')
+		test_file := os.join_path(inner, 'zone_test.v')
+		os.write_file(source, 'module zone\n${case[0]}\n')!
+		os.write_file(test_file, 'module zone\n')!
+		assert initial_module_names(prefs, [source, test_file]) == [case[1], case[1]], case[0]
+	}
+	// A module at the top of a project may not import another one under its own name:
+	// it keeps the name that the checker reports.
+	source := os.join_path(top, 'zone.v')
+	os.write_file(source, 'module zone\nimport lib.zone\n')!
+	assert initial_module_names(prefs, [source]) == ['zone']
+
+	// Without a v.mod, the import tells where the modules of the project start.
+	os.rm(os.join_path(root, 'v.mod'))!
+	os.mkdir_all(os.join_path(root, 'lib', 'zone'))!
+	os.write_file(os.join_path(root, 'lib', 'zone', 'zone.v'), 'module zone\n')!
+	nested := os.join_path(inner, 'zone.v')
+	os.write_file(nested, 'module zone\nimport lib.zone\n')!
+	assert initial_module_names(prefs, [nested]) == ['lib.app.zone']
+	assert initial_module_names(prefs, [source]) == ['zone']
+}
+
+fn initial_module_names(prefs &pref.Preferences, files []string) []string {
+	mut p := parser.Parser.new(prefs)
+	mut a := p.parse_files(files)
+	canonicalize_colliding_initial_modules(mut a, prefs, files, imports_from_files(mut a, files))
+	return selected_file_node_ids(mut a, files).map(test_file_module_name(a, a.nodes[it]))
+}

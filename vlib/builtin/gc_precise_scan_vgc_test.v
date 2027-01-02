@@ -15,10 +15,27 @@ mut:
 	pad [120]u64
 }
 
+fn vp_new_pair() &VPPair {
+	$if vgc ? {
+		p := unsafe { &VPPair(vgc_malloc_typed(uint(sizeof(VPPair)), u64(3), u8(2))) }
+		assert p != unsafe { nil }
+		return p
+	} $else {
+		return &VPPair{}
+	}
+}
+
 fn test_vgc_precise_scan_kernel_follows_all_pointer_words() {
 	$if vgc ? {
-		mut p := unsafe { &VPPair(vgc_malloc_typed(uint(sizeof(VPPair)), u64(3), u8(2))) }
-		assert p != unsafe { nil }
+		// A span that already has objects with another layout is scanned word by word. The
+		// other tests of the same binary can leave such a span: fill it until a new one comes.
+		mut p := vp_new_pair()
+		for _ in 0 .. 1000 {
+			if vgc_find_span(voidptr(p)).has_ptrmap {
+				break
+			}
+			p = vp_new_pair()
+		}
 		p.a = &VPCNode{ v: 11 }
 		p.b = &VPCNode{ v: 22 }
 		span := vgc_find_span(voidptr(p))

@@ -24,3 +24,9 @@ fn test_valid_delimiters_and_equality_after_operands() {
 	p.parse_text('operand.v', "fn main() {\nitems := {'a': [1, 2]}\nassert (items['a'][0] == 1)\n}\n")
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
+
+fn test_trailing_comma_in_cast_and_dump() {
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('trailing_comma.v', 'fn main() {\nprintln(u8(1,),)\ndump(1,)\na := f64(\n2,\n)\ndump(\na,\n)\n}\n')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+}

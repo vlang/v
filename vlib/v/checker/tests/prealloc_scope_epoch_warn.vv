@@ -115,6 +115,21 @@ fn lifetime_query_after_reset() {
 	println(a.owns(p))
 }
 
+// A suspended arena does not get the allocations, so it does not invalidate them.
+@[unsafe]
+fn read_of_heap_memory_from_a_suspended_arena() {
+	mut a := arena.new()
+	a.push()
+	previous := unsafe { v_arena_suspend() }
+	heap := malloc(16)
+	unsafe { v_arena_resume(previous) }
+	local := malloc(16)
+	a.pop()
+	a.free()
+	unsafe { println(heap[0]) }
+	unsafe { println(local[0]) }
+}
+
 fn main() {
 	unsafe {
 		read_after_reset()
@@ -126,5 +141,6 @@ fn main() {
 		loop_push_work_reset()
 		reassigned_after_reset()
 		lifetime_query_after_reset()
+		read_of_heap_memory_from_a_suspended_arena()
 	}
 }

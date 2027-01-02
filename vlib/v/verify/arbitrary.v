@@ -55,10 +55,13 @@ struct ArbitraryLoop {
 	result  flat.NodeId = flat.empty_node
 	given   map[string]Binding
 	reached string
+	// The comparison whose distance must shrink, for a loop that may not end otherwise.
+	measure flat.NodeId = flat.empty_node
 }
 
 // LoopChanges names what iterations change: `x` for a scalar or the contents of
-// a sequence, `x#len` for its length, and `x.field` for a leaf of a struct.
+// a sequence, `x#len` for its length, `x#nil_data` for a potentially missing
+// array buffer and `x.field` for a leaf of a struct.
 struct LoopChanges {
 mut:
 	keys map[string]bool
@@ -87,6 +90,9 @@ mut:
 	breaks []State
 	exit   State
 	paces  []LoopPace
+	guards []ExitGuard
+	// The distance of `loop.measure` at the start of the iteration.
+	distance ?LoopDistance
 }
 
 // LoopPace says that `name` grows by at most one in an iteration, and what grows by at
@@ -240,6 +246,9 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 		}
 		g.check_counters(node, loop, changes, state, outcome.backs)
 		g.check_paces(node, outcome)
+		g.check_exit_guards(node, state, outcome)
+		g.check_narrowing(node, loop, changes, state, outcome.backs)
+		g.check_measure(node, loop, changes, state, outcome)
 		names := state.bindings.keys()
 		for name in names {
 			state.bindings[name] = outcome.exit.bindings[name] or {
@@ -260,10 +269,23 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 // arbitrary iteration, and reports whether it did. `unfinished` holds when another
 // iteration would follow. The expansion stays when no values are found for which it does,
 // when the loop has no other translation, or when it may never end: its goal says so.
+// A chain of multiplications, as `n = n * 10 + digit` gives, is out of reach for solvers.
 fn (mut g Generator) translates_arbitrary(node &flat.Node, loop ArbitraryLoop, start Checkpoint, unfinished string, mut state State) bool {
 	if g.in_contract || g.constant_stack.len > 0 || g.describes_calls
-		|| 'total' in g.policies[g.function_name] || !g.surely_ends(loop)
-		|| !has_witness(g.definitions, g.path_and(state.path, unfinished)) {
+		|| 'total' in g.policies[g.function_name] {
+		return false
+	}
+	found := has_witness(g.definitions, g.path_and(state.path, unfinished))
+	// Without a plain reason to end, every iteration has to prove that it gets closer.
+	measure := if g.surely_ends(loop) {
+		flat.empty_node
+	} else {
+		g.loop_measure(loop) or { return false }
+	}
+	if measure != flat.empty_node {
+		if !found { return false }
+	} else if !(found || loop.body.any(g.multiplies_itself(it))
+		|| g.may_need_more(loop, start.path, unfinished)) {
 		return false
 	}
 	expanded := g.checkpoint(state)
@@ -276,7 +298,8 @@ fn (mut g Generator) translates_arbitrary(node &flat.Node, loop ArbitraryLoop, s
 	// Loops in the abandoned expansion do not count. Inside an arbitrary iteration no
 	// other loop is expanded first, so this cannot repeat at every level of nesting.
 	g.loop_passes_left = start.passes
-	g.arbitrary_loop(node, loop, 'loop expansion budget exceeded', mut state) or {
+	g.arbitrary_loop(node, ArbitraryLoop{ ...loop, measure: measure }, 'loop expansion budget exceeded', mut
+		state) or {
 		g.inputs = inputs
 		g.definitions = definitions
 		g.obligations = obligations
@@ -295,8 +318,15 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, ch
 	mut index := ''
 	mut array := loop.array
 	mut guard := 'true'
+	mut distance := ?LoopDistance(none)
 	mut typed_index := Value{}
 	mut paces := []LoopPace{}
+	guards := g.exit_guards(loop, changes, entry)
+	for leaving in guards {
+		if condition := g.exit_guard_condition(leaving, entry, current) {
+			current.path = g.path_and(current.path, condition)
+		}
+	}
 	outer_scope := g.comptime_scope
 	defer {
 		g.comptime_scope = outer_scope
@@ -317,8 +347,17 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, ch
 	} else if loop.form == .typed_range {
 		typed_index, guard = g.typed_guard(node, loop, mut current)!
 	} else if loop.form == .conditional {
+		if range := g.narrowing(loop, changes, entry) {
+			inside, ordered := g.narrowing_conditions(range, entry, current) or { 'true', 'true' }
+			current.path = g.path_and(g.path_and(current.path, inside), ordered)
+		}
 		paces = g.loop_paces(loop, changes, entry, '')
 		g.assume_paces(paces, mut current)
+		if loop.measure != flat.empty_node {
+			distance = g.loop_distance(loop.measure, current) or {
+				return g.failure(node, 'the distance to the end of the loop is unknown')
+			}
+		}
 		guard = g.loop_guard(node, loop.condition, mut current)!.term
 	} else {
 		index = g.fresh_scalar(if loop.key in ['', '_'] { 'loop index' } else { loop.key }, .integer).term
@@ -357,8 +396,10 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, ch
 		guard = g.define('(bvslt ${index} ${high})', .boolean).term
 	}
 	mut outcome := LoopOutcome{
-		paces: paces
-		exit:  State{
+		paces:    paces
+		guards:   guards
+		distance: distance
+		exit:     State{
 			bindings: current.bindings.clone()
 			path:     g.path_and(current.path, negate(guard))
 		}
@@ -372,6 +413,9 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, ch
 	} else if loop.form == .conditional {
 		names := head.bindings.keys()
 		g.loop_frames << g.loop_frame(node)
+		outer := g.narrowed
+		g.narrowed = g.narrowing(loop, changes, entry) or { Narrowing{} }
+		defer { g.narrowed = outer }
 		g.statements(loop.body, mut iteration) or {
 			g.loop_frames.delete_last()
 			return err
@@ -514,6 +558,10 @@ fn (mut g Generator) loop_head(node &flat.Node, loop ArbitraryLoop, changes Loop
 				modeled['${leaf.key}#len'] = true
 				if changes.keys[key] || changes.keys['${key}#len'] {
 					g.store_fresh_leaf(mut fields, leaf, 'loop ${key}')
+					if relation := g.field_direction(loop, key, leaf.field.typ) {
+						head.path = g.path_and(head.path,
+							'(${relation} ${fields[leaf.key]} ${value.fields[leaf.key]})')
+					}
 				}
 				if changes.shared[key] { g.escaped_terms[fields[leaf.key]] = true }
 			}
@@ -534,6 +582,9 @@ fn (mut g Generator) loop_head(node &flat.Node, loop ArbitraryLoop, changes Loop
 					buffers[value.term] = fresh.term
 				}
 			}
+			if changes.keys['${name}#nil_data'] {
+				fresh = Value{ ...fresh, nil_data_when: 'true' }
+			}
 			if changes.shared[name] { g.escaped_terms[fresh.term] = true }
 		} else if changes.keys[name] {
 			fresh = Value{
@@ -545,6 +596,8 @@ fn (mut g Generator) loop_head(node &flat.Node, loop ArbitraryLoop, changes Loop
 				head.path = g.path_and(head.path, '(bvsge ${fresh.term} ${value.term})')
 			} else if g.counts_down(loop, name, value.typ) {
 				head.path = g.path_and(head.path, '(bvsle ${fresh.term} ${value.term})')
+			} else if g.accumulates(loop, name, value, entry) {
+				head.path = g.path_and(head.path, g.sign_condition(fresh, value))
 			}
 		}
 		head.bindings[name] = Binding{ ...binding, value: fresh }
@@ -592,6 +645,9 @@ fn (mut g Generator) add_changes(node &flat.Node, head State, back State, mut ch
 			if before.length != after.length {
 				changes.keys[name] = true
 				changes.keys['${name}#len'] = true
+			}
+			if after.nil_data_when != 'false' && after.nil_data_when != before.nil_data_when {
+				changes.keys['${name}#nil_data'] = true
 			}
 			if g.escaped_terms[after.term] && !g.escaped_terms[before.term] {
 				changes.shared[name] = true
@@ -679,7 +735,7 @@ fn (g &Generator) loop_facts(head State) LoopFacts {
 // to it only. The head then assumes that it is at least its value at entry, and
 // `check_counters` has every iteration prove that: this is only a guess.
 fn (g &Generator) counts_up(loop ArbitraryLoop, name string, typ Scalar) bool {
-	if !typ.is_integer() || typ.is_unsigned() { return false }
+	if !typ.is_integer() || typ.is_unsigned() || g.hands_out_owner(loop, name) { return false }
 	mut ids := loop.body.clone()
 	if loop.post != flat.empty_node { ids << loop.post }
 	return ids.any(g.adds_to(it, name)) && !ids.any(g.lowers(it, name))
@@ -688,9 +744,9 @@ fn (g &Generator) counts_up(loop ArbitraryLoop, name string, typ Scalar) bool {
 fn (g &Generator) adds_to(id flat.NodeId, name string) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
-	if node.children_count > 0 && g.a.child_node(node, 0).kind == .ident
-		&& g.a.child_node(node, 0).value == name && ((node.kind == .postfix && node.op == .inc)
-		|| (node.kind == .assign && node.op == .plus_assign)) {
+	if node.children_count > 0 && g.names(g.a.child(node, 0), name)
+		&& ((node.kind == .postfix && node.op == .inc)
+			|| (node.kind in [.assign, .selector_assign] && node.op == .plus_assign)) {
 		return true
 	}
 	return g.a.children_of(node).any(g.adds_to(it, name))
@@ -701,18 +757,18 @@ fn (g &Generator) adds_to(id flat.NodeId, name string) bool {
 fn (g &Generator) lowers(id flat.NodeId, name string) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
-	if node.kind == .ident && node.value == name && node.is_mut { return true }
-	if node.kind == .assign && node.children_count >= 2 {
+	if node.is_mut && g.names(id, name) { return true }
+	if node.kind in [.assign, .selector_assign] && node.children_count >= 2 {
 		if node.children_count > 2 {
-			if g.a.children_of(node).any(g.a.node(it).value == name) { return true }
-		} else if g.a.child_node(node, 0).value == name && (node.op != .plus_assign
+			if g.a.children_of(node).any(g.names(it, name)) { return true }
+		} else if g.names(g.a.child(node, 0), name) && (node.op != .plus_assign
 			|| g.a.child_node(node, 1).kind != .int_literal) {
 			return true
 		}
 	}
-	if node.children_count == 1 && g.a.child_node(node, 0).kind == .ident
-		&& g.a.child_node(node, 0).value == name && ((node.kind == .postfix && node.op == .dec)
-		|| (node.kind == .prefix && node.op == .amp)) {
+	if node.children_count == 1 && g.names(g.a.child(node, 0), name)
+		&& ((node.kind == .postfix && node.op == .dec)
+			|| (node.kind == .prefix && node.op == .amp)) {
 		return true
 	}
 	return g.a.children_of(node).any(g.lowers(it, name))
@@ -720,7 +776,7 @@ fn (g &Generator) lowers(id flat.NodeId, name string) bool {
 
 // counts_down is counts_up for a loop that only subtracts from `name`.
 fn (g &Generator) counts_down(loop ArbitraryLoop, name string, typ Scalar) bool {
-	if !typ.is_integer() || typ.is_unsigned() { return false }
+	if !typ.is_integer() || typ.is_unsigned() || g.hands_out_owner(loop, name) { return false }
 	mut ids := loop.body.clone()
 	if loop.post != flat.empty_node { ids << loop.post }
 	return ids.any(g.steps_down(it, name)) && !ids.any(g.moves_back(it, name, false))
@@ -735,10 +791,20 @@ fn (g &Generator) steps_down(id flat.NodeId, name string) bool {
 // check_counters proves that no iteration takes a counter below its value at
 // entry, or above it for one that counts down, which the head of the loop assumes.
 fn (mut g Generator) check_counters(node &flat.Node, loop ArbitraryLoop, changes LoopChanges, entry State, backs []State) {
+	g.check_field_counters(node, loop, changes, entry, backs)
 	for name, binding in entry.bindings {
 		if !changes.keys[name] { continue }
 		up := g.counts_up(loop, name, binding.value.typ)
-		if !up && !g.counts_down(loop, name, binding.value.typ) { continue }
+		if !up && !g.counts_down(loop, name, binding.value.typ) {
+			if !g.accumulates(loop, name, binding.value, entry) { continue }
+			for back in backs {
+				if back.path == 'false' { continue }
+				after := back.bindings[name] or { continue }
+				g.obligation(node, 'the loop keeps `${name}` at or above zero',
+					g.sign_condition(after.value, binding.value), back.path)
+			}
+			continue
+		}
 		for back in backs {
 			if back.path == 'false' { continue }
 			after := back.bindings[name] or { continue }
@@ -909,14 +975,11 @@ fn (g &Generator) writes_operand(loop ArbitraryLoop, id flat.NodeId) bool {
 // step_direction tells how a statement moves the local `name` by a literal: 1 for up, -1
 // for down and 0 for anything else.
 fn (g &Generator) step_direction(node &flat.Node, name string) int {
-	if node.children_count == 0 || g.a.child_node(node, 0).kind != .ident
-		|| g.a.child_node(node, 0).value != name {
-		return 0
-	}
+	if node.children_count == 0 || !g.names(g.a.child(node, 0), name) { return 0 }
 	if node.kind == .postfix {
 		return if node.op == .inc { 1 } else { -1 }
 	}
-	if node.kind == .assign && node.children_count == 2
+	if node.kind in [.assign, .selector_assign] && node.children_count == 2
 		&& g.a.child_node(node, 1).kind == .int_literal && g.a.child_node(node, 1).value != '0' {
 		if node.op == .plus_assign { return 1 }
 		if node.op == .minus_assign { return -1 }
@@ -939,13 +1002,12 @@ fn (g &Generator) moves_back(id flat.NodeId, name string, up bool) bool {
 	node := g.a.node(id)
 	step := g.step_direction(node, name)
 	if step != 0 { return (step > 0) != up }
-	if node.kind == .assign && g.a.children_of(node).any(g.a.node(it).value == name
-		&& g.a.node(it).kind == .ident) && (node.children_count > 2
-		|| g.a.child_node(node, 0).value == name) {
+	if node.kind in [.assign, .selector_assign] && g.a.children_of(node).any(g.names(it, name))
+		&& (node.children_count > 2 || g.names(g.a.child(node, 0), name)) {
 		return true
 	}
-	if node.kind == .ident && node.value == name && node.is_mut { return true }
-	if node.kind == .prefix && node.op == .amp && g.a.child_node(node, 0).value == name {
+	if node.is_mut && g.names(id, name) { return true }
+	if node.kind == .prefix && node.op == .amp && g.names(g.a.child(node, 0), name) {
 		return true
 	}
 	return g.a.children_of(node).any(g.moves_back(it, name, up))

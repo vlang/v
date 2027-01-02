@@ -37,6 +37,24 @@ pub fn run_in_with_timeout(program string, args []string, work_folder string, ti
 	return run_in_mode(program, args, work_folder, false, timeout_ms)
 }
 
+// program_exists reports whether the functions of this module find something to start for
+// `program`. It uses their own lookup, so a path to an existing file that is not executable
+// counts as found: starting it reports the actual error. So does a path whose folder cannot
+// be looked at, because one of its parents may not be searched.
+pub fn program_exists(program string) bool {
+	path := resolve_program(program) or { return false }
+	$if windows {
+		return true
+	}
+	// A path in a missing folder is resolved too, for its launch to report. It is missing
+	// when the nearest existing parent can be searched.
+	mut existing := path
+	for !os.exists(existing) && os.dir(existing) != existing {
+		existing = os.dir(existing)
+	}
+	return existing == path || (os.is_dir(existing) && !os.is_executable(existing))
+}
+
 // resolve_program returns the executable to hand to os.Process, or none when
 // nothing can be started. Deciding this up front turns a command that cannot
 // start into an ordinary failing result that the caller can report, or fall
@@ -303,6 +321,14 @@ fn run_in_mode_with_env_timed(program string, args []string, work_folder string,
 	if env.len > 0 {
 		mut child_env := os.environ()
 		for name, value in env {
+			$if windows {
+				// The names of Windows variables have no case: `PATH` replaces `Path`.
+				for old_name in child_env.keys() {
+					if old_name != name && old_name.to_lower_ascii() == name.to_lower_ascii() {
+						child_env.delete(old_name)
+					}
+				}
+			}
 			child_env[name] = value
 		}
 		process.set_environment(child_env)

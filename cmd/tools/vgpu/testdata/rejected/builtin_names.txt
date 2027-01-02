@@ -1,0 +1,71 @@
+module main
+
+@[noreturn]
+fn stop(n int) {
+	eprintln('stop')
+	exit(n)
+}
+
+fn get(n int) !int {
+	if n == 0 {
+		return error('zero')
+	}
+	return n
+}
+
+fn opt(n int) ?string {
+	if n == 0 {
+		return none
+	}
+	return 's'
+}
+
+fn pick(n int) int {
+	if n == 3 {
+		return 4
+	}
+	panic('pick')
+}
+
+fn choose(n string) int {
+	match n {
+		'1' { return 2 }
+		else { panic('choose') }
+	}
+}
+
+fn (b Box) len() int { return b.n }
+
+struct Box {
+mut:
+	n int
+}
+
+fn main() {
+	mut a := 7
+	mut b := Box{n: 3}
+	s := 'hello'
+	BODY
+	println(a + b.len() + s.len)
+}
+---
+unknown_function(1)
+println(unknown)
+int_max(1)
+x := int_max(1, 2, 3)
+panic()
+panic('a', 'b')
+x := panic('a')
+println(panic('a'))
+a = panic('b')
+x := 1 + panic('b')
+int_max = 3
+println(is_null_page(unsafe { voidptr(s.str) }))
+write_text(1, 'a')
+n := C.strlen(c'abc')
+println(C.system(c'true'))
+println(C.unknown(1))
+println(u8(200) >> 8)
+println(i16(200) << 16)
+println(1 << 'a')
+x := get(0) or { stop(3) 'a' }

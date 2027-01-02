@@ -235,6 +235,10 @@ so veb middleware does not run; a handler response with status >= 400 is
 reported as `isError`. Only handlers returning `veb.Result` or
 `!veb.Result` are registered.
 
+Pass `headers: 'param:Header, ...'` to annotate parameters with
+`x-mcp-header` (SEP-2243), so the MCP runtime mirrors the argument into
+the `Mcp-Param-{Header}` header.
+
 ## Cancellation, progress and logs
 
 Tool/resource/prompt handlers receive a `Context`. When the client supplies a

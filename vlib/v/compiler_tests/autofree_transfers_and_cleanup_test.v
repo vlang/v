@@ -500,8 +500,9 @@ fn test_autofree_releases_a_string_whose_bytes_are_returned() {
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 		assert !result.output.contains('double string.free'), '${mode}: ${result.output}'
 		for region, expected in {
-			// The string and the returned array, in each of the three iterations.
-			'id':     6
+			// The string, the returned array, and the literal that the assert compares with it, in
+			// each of the three iterations.
+			'id':     9
 			'local':  2
 			// The string moves into the returned struct, which frees it once.
 			'stored': 1

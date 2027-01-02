@@ -108,11 +108,18 @@ mut:
 	// field on the app struct into every request context; an app that does not
 	// declare one gets the empty list, so `ip()` answers the socket peer.
 	trusted_proxies []string
-	// access_log_start_ns is the monotonic clock reading (`time.sys_mono_now()`)
-	// the access-log middleware stamped when the request arrived, so its finish
-	// half can log the latency. Zero means unstamped.
-	access_log_start_ns i64
-	pending_json_form   bool
+	// middleware_start_ns is the monotonic clock reading (`time.sys_mono_now()`)
+	// access-log or metrics middleware stamped when the request arrived, so its
+	// finish half can measure the latency. Zero means unstamped.
+	middleware_start_ns i64
+	// matched_route_path is the route pattern the router matched for this
+	// request (`/users/:id`), or empty when no route matched (for example a
+	// static file). It is relative to controller_mount_path.
+	matched_route_path string
+	// controller_mount_path joins the mount paths of the controllers that took
+	// this request, outermost first. It is empty for a route of the main app.
+	controller_mount_path string
+	pending_json_form     bool
 pub:
 	// TODO: move this to `handle_request`
 	// time.ticks() from start of veb connection handle.
@@ -741,7 +748,7 @@ fn (mut ctx Context) send_fs_file(content_type string, filesystem fs.FS, path st
 // send_fs_encoded serves an already compressed body read from a filesystem.
 fn (mut ctx Context) send_fs_encoded(content_type string, compressed []u8, encoding_name string) Result {
 	ctx.res.header.set(.content_encoding, encoding_name)
-	ctx.res.header.set(.vary, 'Accept-Encoding')
+	ctx.vary_static_encoding()
 	ctx.already_compressed = true
 	if result := ctx.encoded_if_none_match_star() {
 		return result
@@ -814,7 +821,7 @@ fn (mut ctx Context) serve_compressed_path_if_fresh(content_type string, compres
 	}
 	// Serve existing compressed file in streaming mode (zero-copy)
 	ctx.res.header.set(.content_encoding, encoding_name)
-	ctx.res.header.set(.vary, 'Accept-Encoding')
+	ctx.vary_static_encoding()
 	compressed_size := os.file_size(compressed_path)
 	ctx.res.header.set(.content_length, compressed_size.str())
 	ctx.send_response_to_client(content_type, '')
@@ -902,7 +909,7 @@ fn (mut ctx Context) serve_compressed_static(content_type string, cache_base str
 	if write_success {
 		// Serve the newly cached file in streaming mode (zero-copy)
 		ctx.res.header.set(.content_encoding, encoding_name)
-		ctx.res.header.set(.vary, 'Accept-Encoding')
+		ctx.vary_static_encoding()
 		ctx.res.header.set(.content_length, compressed.len.str())
 		result := ctx.send_response_to_client(content_type, '')
 		// Arm the streaming transfer only after the send finalizes the
@@ -916,7 +923,7 @@ fn (mut ctx Context) serve_compressed_static(content_type string, cache_base str
 	} else {
 		// Fallback: serve compressed content from memory (no caching)
 		ctx.res.header.set(.content_encoding, encoding_name)
-		ctx.res.header.set(.vary, 'Accept-Encoding')
+		ctx.vary_static_encoding()
 		if ctx.req.method == .head {
 			ctx.res.header.set(.content_length, compressed.len.str())
 			return ctx.send_response_to_client(content_type, '')

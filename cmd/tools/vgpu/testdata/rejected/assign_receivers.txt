@@ -1,0 +1,10 @@
+interface Node { mut: bump() }
+struct Leaf { mut: n int }
+fn (mut l Leaf) bump() { l.n++ }
+struct Tree { mut: node Node }
+fn main() {
+	BODY
+}
+---
+t := Tree{node: Leaf{}}\nt.node.bump()
+t := [Node(Leaf{})]\nt[0].bump()

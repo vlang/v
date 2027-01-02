@@ -1,0 +1,35 @@
+struct Item {
+	name string
+}
+
+fn limit() int {
+	return 3
+}
+
+fn main() {
+	xs := [3, 1, 2]
+	mut ys := [3, 1, 2]
+	mut items := [Item{'a'}]
+	m := map[string]int{}
+	mut n := map[string]int{}
+	BODY
+	println(xs.len + ys.len + items.len + m.len + n.len)
+}
+---
+xs.sort()
+xs.reverse_in_place()
+m.delete('a')
+m.clear()
+println(ys.index('a'))
+println(ys.contains(true))
+println(ys.repeat('a'))
+n.delete(1)
+items.sort()
+ys.sort(a + b)
+ys.sort(a <= b)
+ys.sort(a + 1 < b)
+ys.sort(a % 2 < b % 2)
+ys.sort(a < limit())
+items.sort(a < b)
+items.sort(a.size < b.size)
+ys.sort_with_compare(limit)

@@ -1,0 +1,13 @@
+fn main() {
+	n := 5
+	mut m := 4
+	BODY
+	println(n + m)
+}
+---
+a, b := if n > 1 { 1, 'a' } else { 1, 2 }; println(a); println(b)
+a, b := if n > 1 { 1, 2, 3 } else { 1, 2 }; println(a + b)
+a, b := if n > 1 { 1, 2 }; println(a + b)
+a, a := if n > 1 { 1, 2 } else { 2, 3 }; println(a)
+n, m = if n > 1 { 1, 2 } else { 2, 3 }
+m, _ = if n > 1 { 'a', 2 } else { 'b', 3 }

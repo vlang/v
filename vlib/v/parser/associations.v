@@ -43,10 +43,70 @@ fn (mut p Parser) lower_associations(ids []flat.NodeId, files []int) {
 		file := p.a.nodes[raw]
 		if !exports_enum_arrays && file.flags & association_feature == 0 { continue }
 		for i in 0 .. file.children_count {
+			id := p.a.child(file, i)
+			if !exports_enum_arrays && !p.association_may_apply(id, scope) { continue }
 			mut arrays := map[string]string{}
-			p.associate_expr(p.a.child(file, i), scope, mut arrays)
+			p.associate_expr(id, scope, mut arrays)
 		}
 	}
+}
+
+// type_text_may_bind_enum_array tells whether AssociationScope.binding can return an
+// enum array (`[]Enum`) for `typ`: only for a fixed array spelling, behind its `&`s.
+@[direct_array_access]
+fn type_text_may_bind_enum_array(typ string) bool {
+	mut i := 0
+	for i < typ.len && typ[i] == `&` {
+		i++
+	}
+	return i < typ.len && typ[i] == `[`
+}
+
+// returns_fixed_arrays tells whether a function of the scope returns a fixed array,
+// which a call of it can bind as an enum array.
+fn (scope &AssociationScope) returns_fixed_arrays() bool {
+	for _, decl in scope.functions {
+		if type_text_may_bind_enum_array(decl.typ_text()) { return true }
+	}
+	return false
+}
+
+// association_may_apply tells whether associate_expr can change or reject anything in
+// the tree of `id`, for a scope whose functions and fields bind no enum array. It only
+// rewrites and reports at nodes that bind an enum array, at indexes of one, and at calls
+// with a named argument; without an enum array from the scope, the first kind is a
+// node of this tree whose own type or value spells one. Every other node only passes
+// bindings on, so the walk of a tree without such nodes does nothing, and most trees
+// have none: this reads each node once, with no scope lookup and no allocation.
+@[direct_array_access]
+fn (p &Parser) association_may_apply(id flat.NodeId, scope &AssociationScope) bool {
+	if u64(int(id)) >= u64(p.a.nodes.len) { return false }
+	// A read-only walk: the node array does not grow under this pointer.
+	n := unsafe { &p.a.nodes[int(id)] }
+	match n.kind {
+		.call {
+			if n.children_count > 1 && p.a.child_node(n, 1).kind == .field_init { return true }
+		}
+		.param, .field_decl, .fn_decl, .fn_literal, .array_init, .array_literal {
+			if n.typ != 0 {
+				typ := n.typ_text()
+				if type_text_may_bind_enum_array(typ) && scope.binding(typ).starts_with('[]') {
+					return true
+				}
+			}
+		}
+		.struct_init {
+			value := if n.value.len > 0 { n.value } else { flat.source_type_name(n.source_value) }
+			if type_text_may_bind_enum_array(value) && scope.binding(value).starts_with('[]') {
+				return true
+			}
+		}
+		else {}
+	}
+	for i in 0 .. n.children_count {
+		if p.association_may_apply(p.a.child(n, i), scope) { return true }
+	}
+	return false
 }
 
 // Preserve the enum identity while lowering the physical array length.

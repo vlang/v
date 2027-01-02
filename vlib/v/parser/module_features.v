@@ -10,6 +10,7 @@ const invariant_feature = u8(2)
 const range_feature = u8(4)
 const frame_feature = u8(8)
 const qualified_feature = u8(16)
+const type_constant_feature = u8(32)
 
 // lower_modules resolves declarations after all files in a parse batch are available.
 // The verifier supplies a batch of in-memory snapshots instead of compiler input paths.
@@ -99,7 +100,9 @@ fn (mut p Parser) module_error(message string, pos token.Pos) {
 // lower_imported_features resolves qualified names after import discovery.
 // Use the resolver's directory identities and the importing file's own aliases.
 pub fn (mut p Parser) lower_imported_features() {
-	if p.a.file_index_incomplete || p.a.resolved_module_dirs.len == 0 { return }
+	if p.a.file_index_incomplete { return }
+	p.lower_type_constants()
+	if p.a.resolved_module_dirs.len == 0 { return }
 	mut by_dir := map[string][]int{}
 	mut constrained := map[string]bool{}
 	for raw in p.a.file_node_ids {
@@ -159,9 +162,12 @@ pub fn (mut p Parser) lower_imported_features() {
 				if decl.kind == .struct_decl { p.collect_range_fields(*decl, '', mut ranges) }
 			}
 		}
+		associates := scope.functions.len != 0 || scope.enums.len != 0
+		// The imported scope has no fields: only its functions can bind an enum array.
+		binds_enum_arrays := associates && scope.returns_fixed_arrays()
 		for i in 0 .. file.children_count {
 			id := p.a.child(file, i)
-			if scope.functions.len != 0 || scope.enums.len != 0 {
+			if associates && (binds_enum_arrays || p.association_may_apply(id, scope)) {
 				mut arrays := map[string]string{}
 				p.associate_expr(id, scope, mut arrays)
 			}

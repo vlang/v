@@ -584,8 +584,7 @@ fn h3_test_wait_response_error(headers []quic.QpackFieldLine, trailers []quic.Qp
 }
 
 // h3_test_mutex_is_free reports whether `mu` can be acquired from another
-// thread within 500ms. Deliberately not try_lock(): on Windows that always
-// fails unless built with -d windows_7.
+// thread within 500ms.
 fn h3_test_mutex_is_free(mut mu sync.Mutex) bool {
 	done := chan bool{cap: 1}
 	spawn h3_test_lock_then_unlock(mut mu, done)

@@ -755,10 +755,11 @@ fn test_option_may_consume_value_lists_the_value_taking_options() {
 		'-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output', '-b', '-backend',
 		'-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir', '-target', '-platform',
 		'-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit',
-		'--memory-limit'] {
+		'--memory-limit', '-wit'] {
 		assert option_may_consume_value(option), '`${option}` should consume a value'
 	}
-	for option in ['-prod', '-g', '-cg', '-silent', '-h', '-version', '', 'not-an-option', '-ccflags'] {
+	for option in ['-prod', '-g', '-cg', '-silent', '-h', '-version', '', 'not-an-option', '-ccflags',
+		'-component'] {
 		assert !option_may_consume_value(option), '`${option}` should not consume a value'
 	}
 }
@@ -907,5 +908,28 @@ fn test_host_target_is_self_consistent() {
 		2 * 1024 * 1024
 	} else {
 		8 * 1024 * 1024
+	}
+}
+
+fn test_own_name_import_in_source_reads_what_binds_the_name_of_the_module() {
+	for source, expected in {
+		'module zone\nimport lib.zone\n':                                        'lib.zone'
+		'module zone\r\n\r\nimport os\r\nimport lib.zone\r\n':                   'lib.zone'
+		'module zone\nimport lib.zone { State }\n':                              'lib.zone'
+		'module zone\nimport lib.zone // the outer one\n':                       'lib.zone'
+		'module zone\nimport lib.zone as zone\n':                                'lib.zone'
+		'module zone\nimport lib.other as zone\n':                               'lib.other'
+		'module zone\n\$if linux {\n\timport lib.zone\n}\n':                     'lib.zone'
+		'@[has_globals]\nmodule zone\n#flag -lm\n/*\nfn x\n*/\nimport a.zone\n': 'a.zone'
+		'module zone\nimport lib.zone as other\n':                               ''
+		'module zone\nimport lib.zones\nimport lib.ozone\nimport zone.lib\n':    ''
+		'module zone\nimport zone\n':                                            ''
+		'module zone\n/*\nimport lib.zone\n*/\n// import lib.zone\n':            ''
+		"module zone\npub const text = '\nimport lib.zone\n'\n":                 ''
+		'module main\nimport lib.main\n':                                        ''
+		'import lib.zone\n':                                                     ''
+		'':                                                                      ''
+	} {
+		assert own_name_import_in_source(source, declared_module_in_source(source)) == expected, source
 	}
 }

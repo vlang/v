@@ -1,0 +1,11 @@
+fn make[T](n int) T {
+	println(n)
+	return T{}
+}
+
+fn main() {
+	t := spawn make(3)
+	println(t.wait())
+	explicit := spawn make[int](4)
+	println(explicit.wait())
+}

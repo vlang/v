@@ -163,8 +163,7 @@
     "mode": "paths",
     "patterns": [
       "doc/docs.md",
-      "**/docs_site_ci.yml",
-      ".github/docs_site_generator.patch"
+      "**/docs_site_ci.yml"
     ],
     "permissions": "contents: read"
   },

@@ -16,17 +16,21 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 		}
 	}
 	if target.is_float() {
+		if wide := g.wide_float_operand(operand_id) {
+			return g.integer_as_float(wide, target)
+		}
 		value := if g.a.node(operand_id).kind in [.infix, .paren, .prefix] {
 			g.expression_for_storage(operand_id, target, mut state)!
 		} else {
 			g.size_or_value(operand_id, mut state)!
 		}
 		if value.typ.is_integer() {
-			// C converts an integer to the nearest float, ties to even, under
-			// the default rounding mode.
-			conversion := if value.typ.is_unsigned() { 'to_fp_unsigned' } else { 'to_fp' }
-			g.uses_floats = true
-			return g.define('((_ ${conversion} ${target.fp_format()}) RNE ${value.term})', target)
+			// A negation can leave an unknown magnitude in a symbolic int.
+			// Its signed range need not contain the actual cast operand.
+			if value.unknown_literal || (!value.is_literal && g.signed_literal_kind(operand_id) == .int_literal) {
+				return g.fresh_scalar(g.source_text(node), target)
+			}
+			return g.integer_as_float(value, target)
 		}
 		if value.typ == .opaque || (value.typ == .boolean && !g.in_contract
 			&& g.constant_stack.len == 0) {
@@ -63,13 +67,18 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 		}
 	}
 	value := g.size_or_value(operand_id, mut state)!
-	if value.typ == .boolean {
-		// C converts a Boolean to 0 or 1.
-		width := g.width(target)
-		return g.define('(ite ${value.term} (_ bv1 ${width}) (_ bv0 ${width}))', target)
-	}
-	if value.typ.is_float() {
-		return g.float_to_integer(node, value, target, mut state)
+	if value.typ == .boolean || value.typ.is_float() {
+		result := if value.typ == .boolean {
+			// C converts a Boolean to 0 or 1.
+			width := g.width(target)
+			g.define('(ite ${value.term} (_ bv1 ${width}) (_ bv0 ${width}))', target)
+		} else {
+			g.float_to_integer(node, value, target, mut state)!
+		}
+		return Value{
+			...result
+			typed_integer_constant: g.is_static_constant(operand_id, g.constants, 0)
+		}
 	}
 	if value.typ == .opaque {
 		return g.cast_unmodeled(node, operand_id, value, target, mut state)
@@ -82,9 +91,12 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 	if !value.typ.is_integer() {
 		return g.failure(node, 'integer casts require an integer operand')
 	}
-	if value.typ == target && !value.promoted { return g.stored_value(value) }
+	if value.typ == target && !value.promoted {
+		return Value{ ...g.stored_value(value), typed_integer_constant: value.is_integer_constant() }
+	}
 	g.safety(node, 'cast to ${target.name()} is in range', g.cast_condition(value, target), mut state)
-	return g.define(g.resize(value.term, g.actual_type(value), target), target)
+	result := g.define(g.resize(value.term, g.actual_type(value), target), target)
+	return Value{ ...result, typed_integer_constant: value.is_integer_constant() }
 }
 
 // cast_unmodeled casts an unmodeled value to an integer. The bits of a pointer and
@@ -125,7 +137,46 @@ fn (g &Generator) is_c_call(id flat.NodeId) bool {
 	return owner.kind == .ident && owner.value == 'C'
 }
 
-fn (mut g Generator) literal_cast(node &flat.Node, literal &flat.Node, negative bool, target Scalar, mut state State) !Value {
+// A literal can be wider than the target's signed int. Apply its sign at
+// the C operand width before literal_value would replace it with an unknown int.
+fn (g &Generator) wide_float_operand(id flat.NodeId) ?Value {
+	mut child := g.a.node(g.unparenthesized(id))
+	mut negative := false
+	mut inner_plus := false
+	for child.kind == .prefix && child.op in [.plus, .minus] && child.children_count == 1 {
+		if child.op == .minus {
+			if negative { return none }
+			negative = true
+		} else if negative {
+			inner_plus = true
+		}
+		child = g.a.node(g.unparenthesized(g.a.child(child, 0)))
+	}
+	if child.kind != .int_literal { return none }
+	magnitude := g.cast_magnitude(child) or { return none }
+	if magnitude <= 2147483647 { return none }
+	if !negative { return g.wide_value(magnitude, .unsigned64) }
+	// cast_magnitude rejects decimal literals with leading zeros.
+	nondecimal := child.value.starts_with('0')
+	mut typ := Scalar.signed64
+	if magnitude > g.maximum(.signed64) {
+		// C gets an unsigned literal except for decimal 2^63, which the
+		// backend leaves unsuffixed and whose type depends on the compiler.
+		if !nondecimal && magnitude == u64(1) << 63 { return none }
+		typ = .unsigned64
+	} else if magnitude <= g.maximum(.unsigned) {
+		// The backend adds LL through parentheses, but not through unary +.
+		// A constant from a translated file also keeps C's unsigned type.
+		if inner_plus && !nondecimal { return none }
+		if nondecimal && (inner_plus || g.translated[g.node_source_file(child)]) {
+			typ = .unsigned
+		}
+	}
+	value := g.wide_value(magnitude, typ)?
+	return Value{ ...value, term: '(bvneg ${value.term})' }
+}
+
+fn (g &Generator) cast_magnitude(literal &flat.Node) !u64 {
 	text := literal.value.replace('_', '').to_lower_ascii()
 	mut base := 10
 	mut digits := text
@@ -142,9 +193,13 @@ fn (mut g Generator) literal_cast(node &flat.Node, literal &flat.Node, negative 
 	if base == 10 && text.len > 1 && text.starts_with('0') {
 		return g.failure(literal, 'leading-zero integer literals are unsupported in verification')
 	}
-	magnitude := strconv.parse_uint(digits, base, 64) or {
+	return strconv.parse_uint(digits, base, 64) or {
 		return g.failure(literal, 'integer literal is outside the supported range')
 	}
+}
+
+fn (mut g Generator) literal_cast(node &flat.Node, literal &flat.Node, negative bool, target Scalar, mut state State) !Value {
+	magnitude := g.cast_magnitude(literal)!
 	width := g.width(target)
 	limit := g.maximum(target)
 	in_range := if target.is_unsigned() {
@@ -157,7 +212,7 @@ fn (mut g Generator) literal_cast(node &flat.Node, literal &flat.Node, negative 
 	constant := '(_ bv${magnitude} ${width})'
 	term := if negative { '(bvneg ${constant})' } else { constant }
 	g.safety(node, 'cast to ${target.name()} is in range', if in_range { 'true' } else { 'false' }, mut state)
-	return g.define(term, target)
+	return Value{ ...g.define(term, target), typed_integer_constant: true }
 }
 
 fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {

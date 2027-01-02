@@ -1997,10 +1997,12 @@ fn vgc_on_suspend_signal(frame voidptr) {
 	}
 	// On another stack than its own (a coroutine or a context of its own), the thread's stack is out
 	// of sight, as on an alternate signal stack. The collector asks again until it is back.
-	if !vgc_on_own_stack(idx, uint(frame)) {
+	// ASan can keep the variable that `frame` points to on its fake stack.
+	sp := C.vgc_real_stack_address(C.vgc_current_fake_stack(), uint(frame))
+	if !vgc_on_own_stack(idx, sp) {
 		return
 	}
-	vgc_safepoint_wait(voidptr(int(idx)), frame)
+	vgc_safepoint_wait(voidptr(int(idx)), voidptr(sp))
 }
 
 // vgc_on_own_stack reports whether sp lies in the stack of the thread with cache index idx, or

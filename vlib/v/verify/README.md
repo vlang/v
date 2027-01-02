@@ -54,6 +54,21 @@ In a condition or Boolean assignment, arithmetic with a computed constant can
 keep its full `f64` result while a decimal on the other side rounds to `f32`.
 The verifier tracks those two precisions separately.
 
+In explicit casts such as `f64(0xffffffffffffffff)`, the verifier converts the
+positive integer literal at its full magnitude up to the maximum `u64` value.
+For a negated literal, the integer type determines whether negation wraps
+before the float conversion. For example, `f64(-(0xffffffff))` is
+`-4294967295.0`, while `f64(-(+0xffffffff))` and `f64(-0xffffffffffffffff)`
+both give `1.0`. The verifier leaves the sign of `f64(-9223372036854775808)`
+unknown because the C compiler determines the type of that decimal literal.
+
+An integer can land just above or below the midpoint between two `f32` values.
+Rounding to `f64` first can turn that into a tie, so the verifier considers
+both paths for large integer literals and typed integer constant expressions
+converted to `f32`. For example, `f32(i64(2305843146652647425))` can round
+to either neighboring value. An integer read from a local variable rounds
+directly. An explicit intermediate `f64` cast selects the two-step conversion.
+
 For bare hexadecimal, octal or binary literals above `2147483647`, the verifier
 models C conversions in direct comparisons with integer variables and
 built-in `pop()` results. For example, a stored `i32(-1)` compares equal to
@@ -299,6 +314,18 @@ the buffer information used to follow later writes through a view.
 If the address of the local header has been taken, the verifier still keeps
 the target's length across these assignments. It treats exposed elements
 as unknown and checks the next index or pop against the retained length.
+After a direct write to `len`, including `a.len -= 1` and `a.len--`, the
+verifier uses the updated length under the same conditions. Both built-in
+pops shorten the exposed local array by one. The verifier checks for negative
+lengths but does not establish that the allocation is large enough.
+
+An append with a side-effect-free operand updates the known length of a local
+scalar array even with a writable view and a pointer to its header. The view
+keeps its own length. Element values and reads through the pointer can remain
+unknown. An unsafe write to `src.data` or an increase in an empty array's
+`src.len` can leave a positive length with a `nil` pointer. The runtime skips
+a bulk append from a `nil` pointer, so the verifier allows `a << src` to add
+zero or `src.len` elements in these cases.
 
 For `type Scores = []int`, a direct `mut a := Scores([1, 2])` uses the underlying
 array for `a[i]`, `a[i] = x` and `a[i] += x` on the C backend. A named initializer such as
@@ -348,7 +375,11 @@ alias, the spread stays abstract.
 
 In `[N]T[...]`, the verifier stores scalar elements at the declared width of `T`.
 For example, `[1]f32[16777217]` rounds the integer to `16777216.0` on storage.
-In `[...]` and `[...]!`, it infers the floating-point precision from the elements.
+In an ordinary `[...]` or `[...]!` literal, it infers the floating-point precision
+from the elements. A list of integer or decimal literals appended directly to a
+plain `[]f32` or `[]f64` takes the destination precision, even when individual
+literals have signs or parentheses. For example, `a << [(-16777217.0), 2]`
+stores `-16777216.0` in an `[]f32` and `-16777217.0` in an `[]f64`.
 For a local dynamic array of scalars, `a[p.x] = f(mut p)` saves the index before
 the direct call. Compound integer and floating-point updates also use the saved index
 to identify which elements remain unchanged. The verifier still checks shift counts
@@ -441,9 +472,13 @@ the width of numeric literals in `main.Bytes([1, 255])` or an imported
 `pkg.Bytes([1, 255])`. A chain, parentheses around the list or an alias with
 `callconv` can leave the storage width uncertain. An empty `Bytes{}` initializer
 on an alias with `callconv` can also lack an element size.
-Even with uncertain storage width, a built-in `pop()` on a fresh local numeric
-array alias shortens the array by one. The verifier gives the result a fresh
-value of the declared element type and checks later reads against the new length.
+Even with uncertain storage width, built-in `pop()` and `pop_left()` shorten
+a fresh local numeric array alias by one. The verifier checks later reads
+against the new length. On little-endian hosts it can also recover the removed
+byte from a fresh `[]u8` alias initialized with bare integer literals from 0 to 255.
+For lists of up to 16 elements it tracks successive pops from either end.
+It uses the original list only before a possible write or escape. Direct indexing
+can use a different element size, so indexed values remain unknown in this case.
 The verifier retains the alias to resolve user methods,
 including inherited overrides of `pop()`. A cast of an existing array can share its buffer.
 On an array alias parameter or a local created with a fresh alias constructor,

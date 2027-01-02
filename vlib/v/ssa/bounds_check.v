@@ -352,6 +352,17 @@ fn (mut b Builder) build_index_lvalue_addr(lhs_id flat.NodeId, lhs flat.Node, op
 	b.index_store_pending = op == .assign && lhs.kind == .index
 	addr := b.build_lvalue_addr(lhs_id)
 	b.index_store_pending = false
+	if op == .assign && lhs.kind == .index && lhs.children_count > 0 {
+		// The row of a nested fixed array is addressed as the pointer to its
+		// elements. A store needs the type of the whole row, or it would write
+		// the address of the new value instead of its elements.
+		base_name := b.fixed_array_expr_type_name(b.a.child(&lhs, 0)) or { return addr }
+		row_name := b.fixed_array_elem_type_name(base_name)
+		if b.is_fixed_array_type_name(row_name) {
+			row_type := b.resolve_struct_storage_type(row_name, b.cur_module)
+			return b.emit1(.bitcast, b.m.type_store.get_ptr(row_type), addr)
+		}
+	}
 	return addr
 }
 

@@ -1080,7 +1080,7 @@ fn (mut tc TypeChecker) vls_hover_ident(id flat.NodeId, node flat.Node) string {
 		}
 	}
 	if typ := tc.vls_const_type(name) {
-		return 'const ${name.all_after_last('.')} ${tc.vls_type_text(typ)}'
+		return 'const ${flat.display_type_constants(name.all_after_last('.'))} ${tc.vls_type_text(typ)}'
 	}
 	if tc.vls_is_global(name) {
 		typ := tc.expr_type(id) or { return '' }
@@ -1160,7 +1160,7 @@ fn (tc &TypeChecker) vls_enum_receiver(receiver &flat.Node) ?u32 {
 fn (tc &TypeChecker) vls_module_member_declaration(module_name string, member string) ?string {
 	qualified := tc.vls_member_name(module_name, member)
 	if typ := tc.vls_const_type(qualified) {
-		return 'const ${member} ${tc.vls_type_text(typ)}'
+		return 'const ${flat.display_type_constants(member)} ${tc.vls_type_text(typ)}'
 	}
 	return tc.vls_fn_signature(qualified) or { return tc.vls_type_declaration(qualified) }
 }

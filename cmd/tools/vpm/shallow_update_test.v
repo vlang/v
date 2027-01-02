@@ -287,3 +287,22 @@ fn test_update_dry_run_sha256() ! {
 	assert preview.output.contains('would update (${before[..7]} -> ${after[..7]})'), preview.output
 	assert shallow_git(installed, ['rev-parse', 'HEAD']) == before
 }
+
+fn test_update_dry_run_skips_pinned_detached_module() ! {
+	case := 'dry_run_pin'
+	repo := shallow_repo(case)!
+	tagged := shallow_git(repo, ['rev-parse', 'HEAD'])
+	shallow_git(repo, ['tag', 'v1.0.0'])
+	app := os.getwd()
+	os.write_file(os.join_path(app, 'v.mod'), "Module { name: 'pinned_app' dependencies: ['${shallow_query(repo, 'v1.0.0')}'] }\n")!
+	cmd_ok_args(@LOCATION, [shallow_tool, 'install'])
+	installed := os.join_path(shallow_root, case, 'store', 'update_pkg')
+	assert head_is_detached(installed)
+	assert shallow_git(installed, ['rev-parse', 'HEAD']) == tagged
+	shallow_commit(repo, 'main second')!
+	preview := cmd_ok_args(@LOCATION, [shallow_tool, 'update', '--dry-run', 'update_pkg'])
+	assert preview.output.contains('Skipping module `update_pkg` pinned at `v1.0.0`.'), preview.output
+	assert !preview.output.contains('would update'), preview.output
+	assert !preview.output.contains('All modules are up to date.'), preview.output
+	assert shallow_git(installed, ['rev-parse', 'HEAD']) == tagged
+}

@@ -77,6 +77,59 @@ fn main() {
 	}
 }
 
+// A loop over `s.split(',')` builds no array of the parts. Its lowering must not depend on
+// a function that only string.split_next calls, as a cached interface leaves that out.
+fn test_cached_build_keeps_the_lowering_of_split_loops() ! {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'cached_split_loop_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	binary := os.join_path(root, 'probe')
+	environment := {
+		'VFLAGS':                              ''
+		'V3_INTERNAL_CACHE_FORCE_SOURCE':      ''
+		'V3_CACHE_FORCE_SOURCE':               ''
+		'V3_CACHE_ALL_DECLARATIONS':           ''
+		'V3CACHE':                             os.join_path(root, 'cache')
+		'V3_CACHE_TRACE':                      '1'
+		'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE': '1'
+		'V3_DISABLE_UNCHANGED_BUILD_CACHE':    '1'
+	}
+	for phase in ['cold', 'warm'] {
+		// Splitting a million commas before the loop takes more than 50 MB.
+		os.write_file(source, "import runtime
+
+fn first_${phase}(s string) string {
+	for part in s.split(',') {
+		return part
+	}
+	return 'none'
+}
+
+fn main() {
+	text := 'a' + ','.repeat(1_000_000)
+	before := runtime.used_memory()!
+	println(first_${phase}(text))
+	after := runtime.used_memory()!
+	println(after < before + 16 * 1024 * 1024)
+}
+")!
+		compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-show-timings', '-o',
+			binary, source],
+			'', environment)
+		assert compiled.exit_code == 0, '${phase}: ${compiled.output}'
+		if phase == 'warm' {
+			assert compiled.output.all_after('parsed .vh files').trim_space().int() > 0, compiled.output
+		}
+		run := os.exec([binary])
+		assert run.exit_code == 0, '${phase}: ${run.output}'
+		assert run.output.split_into_lines() == ['a', 'true'], '${phase}: ${run.output}'
+	}
+}
+
 // Stringifying a value of `Value` calls the auto-str helper of the type for the
 // values of its map variant.
 const cached_auto_str_module = 'module cachedstr

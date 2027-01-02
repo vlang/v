@@ -76,7 +76,7 @@ pub fn parse_ignore(data string) IgnoreRules {
 			continue
 		}
 		res.rules << IgnoreRule{
-			pat:      pat.runes()
+			pat:      normalize_stars(pat.runes(), anchored)
 			negated:  negated
 			dir_only: dir_only
 			anchored: anchored
@@ -182,6 +182,45 @@ fn rule_matches(rule IgnoreRule, rel string) bool {
 		}
 	}
 	return false
+}
+
+// normalize_stars shortens every run of stars to `*`, or to `**` where git lets the run
+// cross `/`, so that glob_match can treat each remaining `**` as deep. As in git, a run is
+// deep only in an anchored pattern, when it has two or more stars and fills its path
+// component: a `/` or the end of the pattern follows it, and a `/` or the start of the
+// pattern precedes it. Git matches the literal prefix of a pattern separately and applies
+// this test to the rest, so the first run is also deep right after literal text: `a**/b`
+// matches `a/x/b`, but `a/?**/b` does not match `a/x/y/b`.
+fn normalize_stars(pat []rune, anchored bool) []rune {
+	mut out := []rune{cap: pat.len}
+	mut in_literal_prefix := true
+	mut i := 0
+	for i < pat.len {
+		start := i
+		for i < pat.len && pat[i] == `*` {
+			i++
+		}
+		if i > start {
+			out << `*`
+			if anchored && i - start > 1 && (in_literal_prefix || pat[start - 1] == `/`)
+				&& (i == pat.len || pat[i] == `/`) {
+				out << `*`
+			}
+			in_literal_prefix = false
+			continue
+		}
+		if pat[i] in [`?`, `[`, `\\`] {
+			in_literal_prefix = false
+		}
+		if pat[i] == `\\` && i + 1 < pat.len {
+			// Copy the escaped character too: `\*` is not a wildcard.
+			out << pat[i]
+			i++
+		}
+		out << pat[i]
+		i++
+	}
+	return out
 }
 
 struct GlobBudget {

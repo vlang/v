@@ -66,21 +66,22 @@ static VGPUContext *vgpu_context(NSString *shader, NSData *library, const char *
 
 // The bridge owns Metal resources only. All compiler state stays in GPU buffers
 // across dispatches, including the object layout and the first error location.
-static int vgpu_submit(void *handle, const char *root, const unsigned char *source,
+static int vgpu_submit(void *handle, const char *root, const char *revision,
+                       const unsigned char *source,
                        const unsigned *files, const unsigned *sizes,
                        const unsigned *threads, unsigned *result,
                        char *message) {
     @autoreleasepool {
         VGPUContext *ctx = (__bridge VGPUContext *)handle;
         id<MTLDevice> gpu = ctx->queue.device;
-        // Append the NUL-terminated compiler root after the last file sentinel.
+        // Append the NUL-terminated compiler root and revision after the last file sentinel.
         // It is input metadata, outside all lexed spans and source diagnostics.
-        size_t root_size = strlen(root) + 1;
+        size_t root_size = strlen(root) + 1, revision_size = strlen(revision) + 1;
         // Each submission waits for completion. The next import pass can
         // overwrite the inputs and reuse scratch without an in-flight reader.
         id<MTLBuffer> __strong *buffers = ctx->buffers;
         for (int i = 0; i < 7; i++) {
-            NSUInteger required = sizes[i] + (i == 0 ? root_size : 0);
+            NSUInteger required = sizes[i] + (i == 0 ? root_size + revision_size : 0);
             NSUInteger previous = buffers[i].length;
             if (previous >= required) continue;
             // Round to whole pages. On growth allow some space for
@@ -97,7 +98,9 @@ static int vgpu_submit(void *handle, const char *root, const unsigned char *sour
             }
         }
         memcpy(buffers[0].contents, source, sizes[0]);
-        memcpy((unsigned char *)buffers[0].contents + sizes[0], root, root_size);
+        unsigned char *metadata = (unsigned char *)buffers[0].contents + sizes[0];
+        memcpy(metadata, root, root_size);
+        memcpy(metadata + root_size, revision, revision_size);
         memcpy(buffers[1].contents, files, sizes[1]);
         unsigned *state = buffers[2].contents;
         memcpy(state, result, sizes[2]);

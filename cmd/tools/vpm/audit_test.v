@@ -213,3 +213,33 @@ fn test_audit_option_values_are_not_module_queries() {
 	assert parse_vpm_command(args) == 'audit'
 	assert parse_query_args(args, 'audit') == ['publisher.pkg']
 }
+
+fn test_audit_prints_matches_when_another_named_module_is_missing() {
+	vmodules := os.join_path(audit_test_path, 'vmodules_missing_and_match')
+	install_audit_module(vmodules, 'author.vulnerable', 'v1.1.0')
+	feed_path := os.join_path(audit_test_path, 'missing_and_match_advisories.json')
+	os.write_file(feed_path, '[{"id":"V-2026-0099","module":"author.vulnerable","affected":">=1.0.0 <1.2.0","severity":"high","summary":"bad parser input","url":""}]')!
+	vpm_bin := os.join_path(audit_test_path, $if windows { 'vpm_audit_test.exe' } $else { 'vpm_audit_test' })
+	cmd_ok_args(@LOCATION, [@VEXE, '-o', vpm_bin, os.dir(@FILE)])
+	mut env := os.environ()
+	env['VMODULES'] = vmodules
+	env['VTMP'] = os.join_path(audit_test_path, 'tmp')
+	env['VEXE'] = @VEXE
+	env['VPM_NO_INCREMENT'] = '1'
+	env['VPM_FAIL_ON_PROMPT'] = '1'
+	mut proc := os.new_process(vpm_bin)
+	proc.set_environment(env)
+	proc.set_args(['audit', '--advisories', feed_path, 'author.vulnerable', 'author.missing'])
+	proc.set_redirect_stdio()
+	proc.run()
+	stdout := proc.stdout_slurp()
+	stderr := proc.stderr_slurp()
+	proc.wait()
+	exit_code := proc.code
+	proc.close()
+	assert exit_code == 1, 'stdout:\n${stdout}\nstderr:\n${stderr}'
+	assert stderr.contains('failed to find `author.missing`'), 'stderr:\n${stderr}'
+	assert stdout.contains('author.vulnerable'), 'stdout:\n${stdout}'
+	assert stdout.contains('V-2026-0099'), 'stdout:\n${stdout}'
+	assert stdout.contains('1 advisory match(es) in 1 module(s), out of 1 checked.'), 'stdout:\n${stdout}'
+}

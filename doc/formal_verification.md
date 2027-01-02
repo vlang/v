@@ -375,8 +375,8 @@ assertion. These candidates are unproved. Check them before using them.
 
 `v verify --agent --repair fixed.v current.v` tries to close solver-confirmed proof holes
 by removing their labels. It can insert a leading loop invariant for a single increment or
-decrement toward a simple bound. For example, after `for i < n { i++ }`, an unproved
-`assert i == n` can prompt the suggestion `assert i <= n, 'invariant'` even when the
+decrement toward a simple bound. For example, after `for i > 1 { i-- }`, an unproved
+`assert i == 1` can prompt the suggestion `assert i >= 1, 'invariant'` even when the
 verifier checked one arbitrary iteration. A countdown to zero can get a decreasing measure.
 These loop assertions execute at runtime. The verifier checks the entire edited file again
 and writes a new copy only after type checking and all proofs succeed. Review the copy
@@ -408,10 +408,21 @@ Run `v verify --agent --only pick --against old.v current.v` to compare the retu
 of the same function in two independently type-checked files. The verifier checks safety
 on both sides and compares the results for every positional input, including paths through
 branches and local assignments. A mismatch can produce a counterexample using the current
-parameter names. Both versions need matching built-in integer or Boolean inputs by value
-and a matching scalar result. The comparison requires total, modeled functions without
+parameter names. Both versions need matching inputs and scalar results. Inputs can be built-in
+integers, Booleans, strings or immutable dynamic arrays of integers or Booleans. Both
+versions see the same symbolic contents and lengths. A counterexample can report a
+length without listing the elements. The comparison requires total, modeled functions without
 preconditions, calls, recursion or extra symbolic inputs. It excludes I/O, shared state and
 allocation. It makes no claim about performance or functions outside the selection.
+
+Add `--preserve-contracts` to `--against` to allow preconditions and check compatibility.
+For every input allowed by the old preconditions, the new function must accept that input
+and return the same value. On those inputs, **every** result allowed by the new postconditions
+must satisfy the old ones. This catches a deleted guarantee even when the body is unchanged.
+For example, replacing `ensures result == x` with `ensures result >= 0` for nonnegative
+`x` fails because the new contract permits other nonnegative results. The counterexample's
+`result` is a hypothetical value allowed by the contract. Each body is also checked under
+its own preconditions. Postcondition expressions must be safe for arbitrary result values.
 
 Each of these modes takes one current file. Use them separately from builds, certificates,
 partial coverage, C checks, test output and `--equivalent`.
@@ -736,6 +747,14 @@ copies of the same shape.
 For a scalar array, `a << x` appends one scalar and `a << b` appends every element of
 an array `b` of the same type as `a`. The verifier tracks the new length and keeps the
 contents when `b` has a known length of at most 16 elements.
+When you append a list of integer or decimal literals directly to a plain
+`[]f32` or `[]f64`, the verifier rounds each value to the destination precision.
+Individual literals can have signs and parentheses. For example, after
+`mut a := [f32(0)]` and `a << [(-16777217.0), 0.25, 16777217]`, it can prove
+`a.len == 4`, `f64(a[1]) == -16777216.0` and `f64(a[3]) == 16777216.0`.
+Parentheses around the entire list can change its storage width, so the
+verifier does not assume this conversion for `a << ([16777217.0, 0.25])`.
+
 For `mut rows := [[1], [2]]`, both `rows << [3, 4]` and `rows << []int{}` add one row.
 The same rule applies to a cloned slice of a fixed array of rows.
 
@@ -980,6 +999,28 @@ side still preserves that array's length. The verifier can use this length
 to check a subsequent index or pop. It can lose track of the elements and
 of the length after a call that might resize the array.
 
+The verifier also tracks the new length after an append with a side-effect-free
+operand, even when a local scalar array has both a writable view and a pointer
+to its header. Starting with `mut a := [3, 7]`, `mut part := unsafe { a[..] }`
+and `ptr := &a`, the appends `a << 11` and `a << [13, 17]` leave `a.len == 5`
+and `part.len == 2`. The verifier can check the bounds of `a[4]` while leaving
+the element values and reads through `ptr` unknown.
+
+If `unsafe` code assigns directly to `src.data` or increases `src.len` on
+an empty array without allocating storage, the source pointer may be `nil`
+even when `src.len > 0`. The runtime skips a bulk append from a `nil` pointer.
+The verifier allows `a << src` to add either zero or `src.len` elements when
+the pointer could be `nil`.
+
+For a direct write to `a.len` with a side-effect-free right-hand side, the
+verifier checks that the new length is nonnegative and uses it for later
+bounds checks, even after `ptr := &a`. It also tracks `a.len++` and `a.len--`.
+For example, shortening a four-element array with `unsafe { a.len = 2 }`
+makes `a[2]` out of bounds. A saved view keeps its own length. A successful
+built-in `pop()` or `pop_left()` then reduces `a.len` to one. The verifier
+leaves exposed element values unknown and does not check that a new length
+fits the allocation.
+
 Reassigning a local array to a fresh literal, an initializer such as
 `[]int{len: 2, init: 5}` or a built-in clone also leaves a saved slice on
 the old buffer. The verifier tracks these replacements when the operands
@@ -1066,11 +1107,17 @@ type even when the name is qualified or imported. With `type Bytes = []u8`,
 The C backend can retain the original width of the literal through a second
 alias, with extra parentheses around the list, or with a `callconv` attribute.
 For types in `main`, V can also find this attribute on a same-named type in an
-imported module. The verifier leaves element values unknown when the widths differ.
-For a fresh local numeric array alias, each successful built-in `pop()` still
-reduces the length by one. For example, given `type More = Bytes` and
-`mut a := More([1, 255])`, the verifier proves `a.len == 1` after `x := a.pop()`.
-It knows that `x` is a `u8` and leaves its exact value unknown.
+imported module. When the widths can differ, the verifier leaves indexed reads
+unknown because direct indexing can use the declared width.
+
+Built-in `pop()` and `pop_left()` use the stored element size and shorten the
+array by one. Given `type More = Bytes` and `mut a := More([1, 255])`, the verifier
+proves `a.len == 1` after `x := a.pop()`. On little-endian hosts it also proves
+`x == 255`. The first byte of each stored integer holds its low eight bits.
+This rule applies to a fresh local byte array alias initialized with bare integer
+literals from 0 to 255, before a possible write or escape. Otherwise the verifier
+still knows the result is a `u8`. For lists of up to 16 elements, successive pops
+can use either end. In the example above, a following `a.pop_left()` returns 1.
 
 For an array alias parameter or a local initialized with a fresh alias constructor,
 the verifier can use a method's single unconditional return. The method must take
@@ -1867,7 +1914,11 @@ guard is false after the last expansion, so the expansion covers every execution
 A loop that can run longer is checked for [one
 arbitrary iteration](#loops-beyond-the-expansion-budget) when its condition compares a local with
 a bound that the loop does not write and every iteration steps the local towards that bound by a
-literal, as in `for i < s.len && s[i] == x { i++ }`. Other expanded loops keep the exit goal.
+literal, as in `for i < s.len && s[i] == x { i++ }`. For another loop with a comparison of locals
+and fields in its condition, such as `lo < hi` or `i + 1 < n`, the goal `every iteration gets
+closer to the end of the loop` has to show that the distance between the two sides shrinks. A
+binary search passes it, and one that assigns `lo = mid` fails. Other expanded loops keep the
+exit goal.
 A C-style loop `for init; condition; post {}` follows the same rules. The `init` statement runs
 once in the loop's scope and `post` runs after the body and after every
 `continue`. A `for {}` without a condition is expanded when its body can leave through `break` or
@@ -1937,15 +1988,63 @@ above its value before the loop, and one that it only decrements stays at or bel
 counter that starts at a constant and increases by at most one per iteration, the verifier can
 also bound its increase by the number of iterations. For example, after
 `mut n := 0` and `for x in a { if x > 0 { n++ } }`, it can prove `n <= a.len`.
-Each such guess is a goal of its own, such as
-`the loop keeps x at or above its first value`. A claim that needs more, such as `pairs <= limit`,
-fails here; use a conditional loop with invariants to prove it. Like invariants, one arbitrary
-iteration proves partial correctness and makes no termination claim. Changing a map, channel or
-thread in such a loop skips the function. A loop inside a `defer` block follows the same rules.
+A comparison that ends the loop, as `if n > 1000 { return }` in the body, also bounds `n` in the
+next iteration if nothing writes `n` after it and the loop has no `continue`. After a loop such
+as `for i < s.len { i++ }` that starts below the bound, `i <= s.len` holds. Larger steps and
+conditions such as `i + 1 < n` get a similar bound. The same holds for a direct field of a local
+struct, as `s.pos` in `for s.pos < s.text.len { s.pos++ }`, unless the loop calls a method of `s`
+or passes `s` on. In a loop that narrows a range, as a binary search does with
+`mid := lo + (hi - lo) / 2`, `lo` and `hi` stay inside the first range, and `mid` is known to be
+between them. The sum in `(lo + hi) / 2` can overflow for an array without a known limit for its
+length, which is a goal too. A number built as in ``n = n * 10 + int(c - `0`)`` stays at or above
+zero. The calls `c.is_digit()`, `is_letter()` and the other predicates of `u8` are exact. Each
+such guess is a goal of its own, such as `the loop keeps x at or above its first value`. A claim
+that needs more, such as `pairs <= limit`, fails here; use a conditional loop with invariants to
+prove it. Like invariants, one arbitrary iteration proves partial correctness. It makes no
+termination claim, apart from the goal about the distance above. Changing a map, channel or thread
+in such a loop skips the function. A loop inside a `defer` block follows the same rules.
 
 An iteration can also change the variable or the bound of a range, through a pointer or in an
 `unsafe` block. The goal `the loop variable keeps its value` fails for the first; the verifier
 skips a function with the second.
+
+After `if line.starts_with(prefix)` or `ends_with`, the verifier knows that `line.len >=
+prefix.len`, so `line[prefix.len..]` is in range. The argument must be a literal, a constant of
+the module with a literal value, or a local string. The results of `trim_space`, `all_before`,
+`all_after` and similar methods are not longer than the string, and `s.split(',')` has at least
+one element. These facts about `builtin` are trusted, like its signatures;
+`vlib/v/verify/text_calls_test.v` compares them with the functions.
+
+The length of an array constant, such as `os.args.len`, is the same in all of a function, also
+after calls whose effects are unknown.
+
+```v
+module main
+
+import os
+
+fn parse_number(text string) i64 {
+	mut n := i64(0)
+	for c in text {
+		if !c.is_digit() {
+			return -1
+		}
+		n = n * 10 + i64(c - `0`)
+		if n > max_i32 {
+			return -1
+		}
+	}
+	assert n >= 0 && n <= max_i32
+	return n
+}
+
+fn main() {
+	if os.args.len == 2 {
+		println('parsing')
+		println(parse_number(os.args[1]))
+	}
+}
+```
 
 ### Panics
 
@@ -2442,6 +2541,38 @@ deferred blocks run. Callers can use the invariant on the result and on updated 
 records after a verified direct call. This also applies to `static_predicate` and
 `dynamic_predicate` declarations.
 
+A private field of a private struct that only grows, such as the position of a scanner, needs no
+invariant. The verifier assumes that it is not negative if it is an `int`, `i32`, `i64` or `isize`
+and every write to a field of that name in the module is `++`, or adds or assigns a literal, a
+length, or a sum or product of them:
+
+```v shared
+module properties
+
+struct Cursor {
+	text string
+mut:
+	pos int
+}
+
+fn (mut c Cursor) next() u8 {
+	if c.pos >= c.text.len {
+		return 0
+	}
+	c.pos++
+	return c.text[c.pos - 1]
+}
+```
+
+Any other write, such as `c.pos = n` or `c.pos--`, in any function of the module ends that, and so
+does taking the address of the field. The same goes for a field of that name in an interface or
+one that a generic function of any module writes. A module that casts pointers, calls C functions,
+decodes JSON or uses SQL, assembly or a union with more than numbers gets no such assumption. It
+relies on the overflow goals of all functions that write the field, so it is not made with
+`--only` or when only some files of the module are given. With `--allow-skips`, an overflow in a
+skipped function that writes the field goes unnoticed. Test files are not looked at, and
+`unsafe` code of other modules is trusted not to change such a field.
+
 The `heap`, `params`, `noinit`, `markused`, `deprecated`, `aligned`, `_pack` and `minify`
 struct attributes and field attributes such as `required` or `json` leave field values
 unchanged and are accepted. Structs of imported modules, as in `t time.Time`, are modeled
@@ -2834,8 +2965,30 @@ rules. A hexadecimal, octal or binary literal above `2147483647` can take the ot
 integer type when it fits. This applies to arithmetic, bitwise operations and comparisons,
 including `word & 0x8080808080808080` and `mask &= 0xffffffff`.
 
+An explicit `f32` or `f64` cast of a positive integer literal uses its full magnitude
+through `18446744073709551615`, even on a 32-bit target. Parentheses and unary `+`
+preserve that magnitude. For example, `f64(0xffffffffffffffff)` rounds to
+`18446744073709551616.0`. For large integers near an `f32` rounding boundary,
+the verifier allows both direct rounding and rounding through `f64` first.
+This also applies when the C compiler can fold a typed integer expression, as in
+`f32(i64(2305843146652647424) + 1)` or `f32(0) + i64(2305843146652647425)`.
+Storing the integer in a local variable before conversion uses direct rounding.
+
+In an explicit float cast, negation happens at the integer operand's width before rounding.
+For magnitudes from `2147483648` through `9223372036854775807`, the C backend uses signed
+64-bit negation on a literal. Parentheses preserve this rule. For example, `f64(-(0xffffffff))`
+is `-4294967295.0`. An intervening unary `+` keeps the unsigned 32-bit type of `0xffffffff`,
+so `f64(-(+0xffffffff))` is `1.0`. Constants declared in `@[translated]` files also retain
+the C unsigned type for nondecimal literals in the unsigned 32-bit range above `2147483647`.
+
+For magnitudes from `9223372036854775808` through `18446744073709551615`, negation wraps
+at 64 bits. For example, `f64(-0xffffffffffffffff)` is `1.0`. The decimal spelling
+`9223372036854775808` is an exception. Its C type depends on the compiler, so its negation
+can give an unknown floating-point value. An intervening unary `+` can also make a decimal
+magnitude from `2147483648` through `4294967295` ambiguous.
+
 In a function body, a direct comparison of an integer variable or a built-in `a.pop()` result
-with such a bare literal also works when the literal exceeds that type's maximum.
+with a bare hexadecimal, octal or binary literal also works when it exceeds that type's maximum.
 The verifier follows the C conversion to `u32`, `i64` or `u64` according to the literal's
 value. For example, a local holding `i32(-1)` compares equal to `0xffffffff`. A local
 holding `i64(-1)` compares less than the same literal. The result for an `int` depends on

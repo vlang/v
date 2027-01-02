@@ -47,6 +47,7 @@ mut:
 	ra_preds         []int
 	ra_live_stamp    []int
 	ra_def_stamp     []int
+	ra_loop_weight   []int
 	ra_stamp         int
 	ra_list          []LiveInterval
 	ra_live          []LiveInterval
@@ -1029,6 +1030,10 @@ fn (mut g Gen) block_emission_order(func &ssa.Function) []int {
 		// Follow an unplaced successor so jumps disappear and conditional
 		// branches need only one target. Restart at the first gap on a join.
 		left, right := g.regalloc_successors(blk_id)
+		// SSA predecessor lists have been released. Reuse the allocator's
+		// cleared block index to count edges until gen_blocks visits each block.
+		if left >= 0 { g.ra_block_index[left - g.block_offset_base]++ }
+		if right >= 0 { g.ra_block_index[right - g.block_offset_base]++ }
 		left_free := left >= 0 && left !in placed
 		right_free := right >= 0 && right !in placed
 		// Prefer the continuation of a conditional guard over its body.
@@ -1206,11 +1211,50 @@ fn (g &Gen) reaches_without(from int, to int, avoid int) bool {
 	return false
 }
 
+// A balanced match tests x < pivot, then x == pivot in the right leaf.
+// B.cond preserves NZCV. Both comparisons must feed only their branch,
+// and neither a join nor a jump bypassing a zero test can inherit flags.
+fn (g &Gen) can_reuse_pivot_flags(prev int, block int) bool {
+	ids := g.m.blocks[block].instrs
+	if ids.len != 2 || g.value_home_reg(ids[0]) != flags_home_base + int(cond_eq)
+		|| g.text_words.len == 0 || g.text_words.last() & 0xfffffff0 != asm_b_cond(0, 0) {
+		return false
+	}
+	before := g.m.blocks[prev].instrs
+	if before.len < 2 { return false }
+	test := before[before.len - 2]
+	br := g.m.instrs[g.m.values[before.last()].index]
+	if br.op != .br || br.operands[0] != test || br.operands[2] != block
+		|| g.value_home_reg(test) !in [flags_home_base + int(cond_lt), flags_home_base + int(cond_lo)] {
+		return false
+	}
+	cmp := g.m.instrs[g.m.values[test].index]
+	eq := g.m.instrs[g.m.values[ids[0]].index]
+	next := g.m.instrs[g.m.values[ids[1]].index]
+	return next.op == .br && next.operands[0] == ids[0] && eq.op == .eq
+		&& cmp.op in [.lt, .ult] && cmp.operands == eq.operands
+		&& g.m.values[cmp.operands[1]].kind == .constant && !g.is_zero_const(cmp.operands[1])
+		&& !g.is_float_type(g.m.values[cmp.operands[0]].typ)
+}
+
 fn (mut g Gen) gen_blocks(func &ssa.Function) {
 	order := g.block_emission_order(func)
 	for bi, blk_id in order {
 		g.set_block_offset(blk_id, g.text_offset())
 		g.fallthrough_block = order[bi + 1] or { -1 }
+		index := blk_id - g.block_offset_base
+		incoming := g.ra_block_index[index]
+		g.ra_block_index[index] = 0
+		// Jump tables have already dispatched around these comparisons.
+		if incoming == -1 { continue }
+		if g.fallthrough_block >= 0 && g.ra_block_index[g.fallthrough_block - g.block_offset_base] == -1 {
+			g.fallthrough_block = -1
+		}
+		if bi > 0 && incoming == 1
+			&& g.can_reuse_pivot_flags(order[bi - 1], blk_id) {
+			g.gen_instr(g.m.blocks[blk_id].instrs.last())
+			continue
+		}
 		g.gen_block_body(blk_id)
 	}
 }
@@ -1271,6 +1315,11 @@ fn (mut g Gen) gen_block_body(blk_id int) {
 		if i + 1 < blk.instrs.len && g.gen_product_pair(id, blk.instrs[i + 1]) {
 			i++
 			continue
+		}
+		if i == blk.instrs.len - 2 && !g.long_branches
+			&& g.value_home_reg(id) == flags_home_base + int(cond_lt)
+			&& g.emit_jump_table(blk_id, block_start) {
+			return
 		}
 		g.gen_instr(id)
 		if g.m.values[id].kind == .instruction {
@@ -2220,6 +2269,17 @@ fn (mut g Gen) gen_instr(val_id int) {
 						int(xzr)
 					} else {
 						g.load_val(src_id, 8)
+					}
+					size := g.m.type_size(store_typ)
+					if size in [3, 5, 6, 7] {
+						// No single instruction stores such a small struct, and a
+						// whole word would overwrite the fields that follow it.
+						// The source may live in a register that is read again.
+						if src_reg != 8 && src_reg != int(xzr) {
+							g.emit32(asm_mov_reg(Reg(8), Reg(src_reg)))
+						}
+						g.emit_store_partial(if src_reg == int(xzr) { xzr } else { Reg(8) }, Reg(ptr_reg), 0, size)
+						return
 					}
 					g.emit_store_offset(src_reg, ptr_reg, store_typ, offset)
 				}
@@ -3968,6 +4028,24 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 						}
 						continue
 					}
+					if g.value_home_reg(arg_id) == indirect_arg_home {
+						// The allocator kept the original address live through call setup.
+						src := g.m.instrs[arg_val.index].operands[0]
+						if arg_reg + 2 <= 8 {
+							g.emit_pair_load(src, arg_reg)
+							arg_reg += 2
+						} else {
+							g.emit_pair_load(src, 8)
+							if stack_off < 512 {
+								g.emit32(asm_stp_offset(Reg(8), Reg(9), sp, i32(stack_off / 8)))
+							} else {
+								g.emit_store_sp(8, stack_off)
+								g.emit_store_sp(9, stack_off + 8)
+							}
+							stack_off += 16
+						}
+						continue
+					}
 					if g.is_string_struct_type(arg_type_id) {
 						if arg_reg + 2 <= 8 {
 							if off := g.stack_slot(arg_id) {
@@ -4108,7 +4186,8 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 		g.store_homogeneous_float_aggregate_result(val_id, c_return_hfa)
 		return
 	}
-	if ret_indirect {
+	// A forwarded two-word result stays in x0/x1 through the epilogue.
+	if ret_indirect || g.value_home_reg(val_id) == return_buffer_home {
 		return
 	}
 
@@ -4405,7 +4484,7 @@ fn (g &Gen) can_copy_directly(id int, next int) bool {
 	size := g.m.type_size(value.typ)
 	if g.aggregate_load_size(src, value.typ) != size { return false }
 	if consumer.op == .ret {
-		return g.cur_func_sret_offset != 0 || g.cur_func_sret_reg != 0
+		return size == 16 || g.cur_func_sret_offset != 0 || g.cur_func_sret_reg != 0
 	}
 	return g.aggregate_store_size(consumer.operands[1], value.typ) == size
 }
@@ -4460,6 +4539,12 @@ fn (mut g Gen) emit_direct_copy(id int, next int) {
 	consumer := g.m.instrs[g.m.values[next].index]
 	returning := consumer.op == .ret
 	size := g.m.type_size(value.typ)
+	// A complete two-word load can target the ABI result registers directly.
+	if returning && size == 16 {
+		g.emit_pair_load(src, 0)
+		g.emit_function_return()
+		return
+	}
 	if !returning {
 		if src_off := g.copy_slot(src) {
 			if dst_off := g.copy_slot(consumer.operands[1]) {
@@ -5546,16 +5631,27 @@ fn (mut g Gen) emit_load_string_regs_from_fp(off int, data_reg int, len_reg int,
 	}
 }
 
+fn (g &Gen) address_parts(ptr int) (int, int) {
+	if g.value_home_reg(ptr) != folded_address_home { return ptr, 0 }
+	mut addr := g.m.instrs[g.m.values[ptr].index]
+	if addr.op == .bitcast { addr = g.m.instrs[g.m.values[addr.operands[0]].index] }
+	return int(addr.operands[0]), int(parse_arm64_int(g.m.values[addr.operands[1]].name))
+}
+
+fn (mut g Gen) emit_pair_load(ptr int, dst int) {
+	base, bytes := g.address_parts(ptr)
+	if off := g.copy_slot(base) {
+		g.emit_load_argument_words(off + bytes, dst, 2)
+		return
+	}
+	from := g.load_val(base, 9)
+	g.emit32(asm_ldp_offset(Reg(dst), Reg(dst + 1), Reg(from), i32(bytes / 8)))
+}
+
 // memory_address returns the base register and the offset in units of
 // the access width. A stack slot can often be addressed directly from SP.
 fn (mut g Gen) memory_address(ptr int, size int) (int, int) {
-	mut base := ptr
-	mut bytes := 0
-	if g.value_home_reg(ptr) == folded_address_home {
-		addr := g.m.instrs[g.m.values[ptr].index]
-		base = int(addr.operands[0])
-		bytes = int(parse_arm64_int(g.m.values[addr.operands[1]].name))
-	}
+	base, bytes := g.address_parts(ptr)
 	if size in [1, 2, 4, 8] {
 		if slot := g.alloca_slot(base) {
 			from_fp := slot + bytes

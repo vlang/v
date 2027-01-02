@@ -1,0 +1,31 @@
+enum Color { red green blue }
+enum Num { a = 5 b = -7 c }
+enum Small as u8 { x = 250 y }
+@[flag] enum Fl { one two three }
+struct Box { mut: c Color f Fl s Small }
+fn (c Color) n() int { return int(c) * 10 }
+fn take(c Color) { println(int(c)) }
+fn opt(n int) ?Color { if n == 1 { return unsafe { Color(n) } }
+ return none }
+---
+c := Color(1)\nprintln(c)
+v := 1\nc := Color(v)\nprintln(c)
+c := Color(7)\nprintln(c)
+c := Num(-7)\nprintln(c)
+c := Num(0)\nprintln(c)
+c := Small(251)\nprintln(c)
+v := 'a'\nc := unsafe { Color(v) }\nprintln(int(c))
+c := Color('red')\nprintln(int(c))
+f := Fl(3)\nprintln(f.has(.two))
+f := Fl(0)\nprintln(f.is_empty())
+v := 1\nmut b := Box{}\nb.c = Color(v + 1)\nprintln(b.c)
+x := opt(2) or { Color(2) }\nprintln(x)
+c := Color()\nprintln(c)
+c := unsafe { Color(1, 2) }\nprintln(c)
+c := Color(red)\nprintln(c)
+c := Color(1 + 1)\nprintln(c)
+c := Color(0x2)\nprintln(c)
+c := Color(u8(2))\nprintln(c)
+c := Color(int(Color.blue))\nprintln(c)
+c := Color(-1)\nprintln(int(c))
+c := Small(300)\nprintln(int(c))

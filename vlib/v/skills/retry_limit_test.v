@@ -13,7 +13,7 @@ fn test_retry_requires_a_positive_attempt_limit() {
 fn testsuite_begin() {
 	if os.args.len == 3 && os.args[1] == 'retry-timeout-probe' {
 		os.write_file(os.args[2], 'started') or { panic(err) }
-		time.sleep(time.second)
+		time.sleep(3 * time.second)
 		os.write_file(os.args[2], 'finished') or { panic(err) }
 		exit(0)
 	}
@@ -40,13 +40,13 @@ fn test_retry_stops_the_running_command_on_timeout() ! {
 			'-no-prod-options',
 			'retry',
 			'-t',
-			'0.5',
+			'2',
 			...command,
 		], 60000, stdin_path)
 		assert !timed_out, res.output
 		assert res.exit_code == 1, res.output
 		assert res.output.contains('exceeded maximum timeout'), res.output
-		time.sleep(time.second)
+		time.sleep(2 * time.second)
 		assert os.read_file(path)! == 'started'
 	}
 }

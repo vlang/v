@@ -2147,7 +2147,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 	// the existing conservative memdup path.
 	mut vgc_ptrmap := ''
 	mut vgc_ptr_words := 0
-	if 'vgc' in g.compile_defines && !is_union_init && !is_sum_literal
+	if g.uses_gc(.vgc) && !is_union_init && !is_sum_literal
 		&& interface_fixed_fields.len == 0 && clean_init_type is types.Struct {
 		vgc_ptrmap, vgc_ptr_words = g.vgc_struct_ptrmap_expr(lookup_name, name)
 	}
@@ -5654,7 +5654,26 @@ fn (g &FlatGen) find_struct_decl_uncached(type_name_id u32) ?StructDeclInfo {
 			return info
 		}
 	}
+	if g.bare_name_is_interface_or_sum_type(type_name_id) {
+		return none
+	}
 	return g.find_struct_decl_fallback(type_name_id)
+}
+
+// bare_name_is_interface_or_sum_type reports whether the unqualified name `type_name_id` is
+// that of an interface or a sum type here. Such a name never stands for a struct with the same
+// short name in another module, which find_struct_decl_fallback finds for it: a boxed value
+// is a literal of its interface.
+fn (g &FlatGen) bare_name_is_interface_or_sum_type(type_name_id u32) bool {
+	shape := flat.source_type_shape(type_name_id)
+	if shape.has(.dotted) || shape.has(.bracketed) {
+		return false
+	}
+	if type_name_id in g.tc.interface_names || type_name_id in g.tc.sum_types.ids {
+		return true
+	}
+	qualified_id := g.tc.qualify_type_name(type_name_id)
+	return qualified_id in g.tc.interface_names || qualified_id in g.tc.sum_types.ids
 }
 
 // StructFieldIndexBase maps each large checked field list, by the identity of
@@ -6672,6 +6691,10 @@ fn (g &FlatGen) embedded_field_path_for_promoted_field_inner(type_name_id u32, f
 fn (g &FlatGen) promoted_embedded_struct_path_for_selector(base_type types.Type, short_name string) ?[]types.StructField {
 	type_name := g.type_lookup_name(base_type)
 	if type_name == 0 {
+		return none
+	}
+	if g.struct_embedded_fields(type_name).len == 0 {
+		// Nothing to walk: most selector bases embed no struct.
 		return none
 	}
 	mut seen := map[u32]bool{}

@@ -83,7 +83,7 @@ fn run_autofree(name string, source string) string {
 	defer { os.rmdir_all(dir) or {} }
 	path := os.join_path(dir, '${name}.v')
 	os.write_file(path, source) or { panic(err) }
-	res := os.execute('${os.quoted_path(@VEXE)} -autofree -gc none run ${os.quoted_path(path)}')
+	res := os.exec([@VEXE, '-autofree', '-gc', 'none', 'run', path])
 	assert res.exit_code == 0, res.output
 	return res.output.trim_space().replace('\r\n', '\n')
 }

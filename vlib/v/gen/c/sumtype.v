@@ -181,9 +181,31 @@ fn (mut g FlatGen) sum_slot_aware_field_type(typ &types.Type) ?string {
 
 fn (mut g FlatGen) erased_sum_pointer_field_type(base_type &types.Type, field string) ?types.Type {
 	sum := g.sum_type_name_for_type(base_type) or { return none }
+	// Few sums have such a variant. The body memo learns that once per sum, so
+	// that a selector does not spell the field of every variant. Its entries
+	// belong to the body's module and file: take it before the module changes.
+	mut memo := unsafe { g.body_context_type_memo() }
 	old_module := g.tc.cur_module
 	g.tc.cur_module = module_from_source_type_name(flat.source_type_syntax(sum).generic_base())
 	defer { g.tc.cur_module = old_module }
+	if !isnil(memo) && memo.sum_erased.len > 0 {
+		slot := int(((u64(sum) * u64(0x9e3779b1)) >> 7) & u64(body_sum_erased_slots - 1))
+		// The masked slot is in bounds.
+		mut entry := unsafe { &memo.sum_erased[slot] }
+		if entry.generation != memo.name_generation || entry.sum != sum {
+			mut has_erased := false
+			for variant in g.tc.sum_types.type_ids(sum) or { []u32{} } {
+				if sum_pointer_needs_erased_storage(g.tc.parse_canonical_type(variant)) {
+					has_erased = true
+					break
+				}
+			}
+			entry.sum = sum
+			entry.generation = memo.name_generation
+			entry.has_erased = has_erased
+		}
+		if !entry.has_erased { return none }
+	}
 	for variant in g.tc.sum_types.type_ids(sum) or { []u32{} } {
 		if sum_field_name(flat.source_type_name(variant)) != field { continue }
 		typ := g.tc.parse_canonical_type(variant)

@@ -17,6 +17,8 @@ const min_markused_parallel_bodies = 512
 // The body list is cut into about this many pieces of similar size (see
 // markused_precollect_pieces).
 const markused_piece_count = 256
+// A thread collects this many pieces with one fork of the checker and its caches.
+const markused_pieces_per_fork = 8
 
 // MarkusedPrecollectShared is what the tasks of one parallel body collection
 // share. The tasks only read it, apart from the result slots of the pieces
@@ -81,15 +83,32 @@ fn markused_piece_thread(arg voidptr) voidptr {
 		}
 		batch_tc := c.tc.fork_for_parallel_transform(c.a)
 		batch := c.fork_with_tc(batch_tc)
-		for k in start .. end {
-			slot := shared.order[k]
-			node := c.a.node(flat.NodeId(shared.body_ids[slot]))
-			shared.results[slot] = batch.collect_body(node, shared.modules[slot], batch.imports(shared.import_contexts[slot]))
+		// A fork starts with empty caches, so the pieces of ordinary bodies share
+		// one, a few at a time. A large body stays a fork by itself: its piece is
+		// as much work as several others.
+		mut taken := [markused_pieces_per_fork]int{}
+		mut ntaken := 0
+		mut next := piece
+		for {
+			taken[ntaken] = next
+			ntaken++
+			for k in shared.piece_starts[next] .. shared.piece_starts[next + 1] {
+				slot := shared.order[k]
+				node := c.a.node(flat.NodeId(shared.body_ids[slot]))
+				shared.results[slot] = batch.collect_body(node, shared.modules[slot],
+					batch.imports(shared.import_contexts[slot]))
+			}
+			if ntaken == markused_pieces_per_fork || end - start == 1 {
+				break
+			}
+			next = <-shared.queue or { break }
 		}
 		markused_worker_scope_leave(scratch_scope)
-		for k in start .. end {
-			slot := shared.order[k]
-			shared.results[slot] = clone_body_calls(shared.results[slot])
+		for i in 0 .. ntaken {
+			for k in shared.piece_starts[taken[i]] .. shared.piece_starts[taken[i] + 1] {
+				slot := shared.order[k]
+				shared.results[slot] = clone_body_calls(shared.results[slot])
+			}
 		}
 	}
 	markused_worker_scope_free(scratch_scope)

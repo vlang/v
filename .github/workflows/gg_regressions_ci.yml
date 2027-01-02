@@ -65,6 +65,11 @@ jobs:
           if [ "$(git hash-object "$raven")" = "77d77f464b3a916a3cb538755b90cf547553fa16" ]; then
             cp .github/gg/raven_text_rendering_5.png "$raven"
           fi
+          # x.ttf uses the mapped advances for widths, layout and rendering since #37960.
+          example_ttf=gg-regression-images/examples/ttf_font/example_ttf_5.png
+          if [ "$(git hash-object "$example_ttf")" = "1eb0af1793a8ff304d14c669a3dc54fc972ee70b" ]; then
+            cp .github/gg/example_ttf_5.png "$example_ttf"
+          fi
           chmod +x ./imgur.sh
 
       - name: Check Wayland pipe descriptor ABI

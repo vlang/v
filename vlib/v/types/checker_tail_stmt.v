@@ -855,7 +855,7 @@ fn (mut tc TypeChecker) apply_post_statement_smartcasts(id flat.NodeId) {
 // that unwrap to new declarations (`y := key` gets the option's base type), unlike
 // the other fallthrough narrowings (`!is` guards, asserts, `||` conditions).
 fn (tc &TypeChecker) none_guard_fallthrough_unwraps(id flat.NodeId, key string) bool {
-	return tc.none_guard_fallthrough_unwraps_in_layer(id, key, false)
+	return tc.none_guard_fallthrough_unwraps_in_layer(id, key, false, flat.empty_node)
 }
 
 fn (tc &TypeChecker) condition_refines_type_of_key(id flat.NodeId, key string, depth int) bool {
@@ -902,7 +902,7 @@ fn (tc &TypeChecker) statement_refines_type_of_key(id flat.NodeId, key string, d
 	return key in layer.keys
 }
 
-fn (tc &TypeChecker) none_guard_fallthrough_unwraps_in_layer(id flat.NodeId, key string, stop_at_refinement bool) bool {
+fn (tc &TypeChecker) none_guard_fallthrough_unwraps_in_layer(id flat.NodeId, key string, stop_at_refinement bool, guard_limit flat.NodeId) bool {
 	if key.len == 0 || !valid_string_data(key) {
 		return false
 	}
@@ -954,7 +954,7 @@ fn (tc &TypeChecker) none_guard_fallthrough_unwraps_in_layer(id flat.NodeId, key
 				}
 			}
 		}
-		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] {
+		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] || parent_id == guard_limit {
 			return false
 		}
 		current = parent_id
@@ -1130,6 +1130,23 @@ fn (tc &TypeChecker) expr_contains_invalid_variable_binding(id flat.NodeId) bool
 }
 
 fn (tc &TypeChecker) condition_type_is_bool_like(typ &Type) bool {
+	// type_compatible with `bool` accepts only a boolean among the primitives,
+	// and no string or plain struct: it gives these neither an equal spelling
+	// nor an unknown part, an alias, or generic arguments to match through.
+	match typ {
+		Primitive {
+			return typ.props.has(.boolean)
+		}
+		String {
+			return false
+		}
+		Struct {
+			if !flat.source_type_shape(typ.name_id).has(.bracketed) {
+				return false
+			}
+		}
+		else {}
+	}
 	return tc.type_compatible(typ, Type(bool_))
 }
 
@@ -1821,8 +1838,10 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 				tc.push_scope()
 				$if ownership ? {
 					tc.ownership_mark_scope_node(branch_id)
+					tc.ownership_check_match_arm(branch_id, branch, j, n_conds, value_context)
+				} $else {
+					tc.check_statement_sequence(branch, n_conds, value_context)
 				}
-				tc.check_statement_sequence(branch, n_conds, value_context)
 				tc.pop_scope()
 				if value_context && !missing_value && tc.match_branch_missing_value(branch_id, branch, has_value_tail) {
 					missing_value = true
@@ -5082,8 +5101,10 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 				tc.check_node(field_id)
 				continue
 			}
-			if deprecation := tc.deprecated_symbols['${init_name}.${field.value}'] {
-				tc.record_deprecation(field_id, 'field', deprecation, tc.struct_init_field_deprecation_pos(field))
+			if !tc.no_deprecated_member(field.value) {
+				if deprecation := tc.deprecated_symbols['${init_name}.${field.value}'] {
+					tc.record_deprecation(field_id, 'field', deprecation, tc.struct_init_field_deprecation_pos(field))
+				}
 			}
 			value_id := tc.a.child(&field, 0)
 			mut expected := builtin_void_type
@@ -7547,6 +7568,87 @@ fn (mut tc TypeChecker) register_c_selector(id flat.NodeId, node flat.Node) bool
 	return true
 }
 
+// selector_struct_is_open reports that a selector on the struct `struct_id` has
+// no visibility error to report here: the struct is not private to the current
+// module and file, and its fields are those of the current module, which
+// struct_field_is_private_outside_module settles first. The answer is remembered
+// for the work item being checked, while the module, the file and the tables
+// that decide it stay as they are; false only says that the checks have to run.
+@[direct_array_access]
+fn (tc &TypeChecker) selector_struct_is_open(struct_id u32) bool {
+	mut memo := tc.body_resolve_memo
+	if isnil(memo) || !memo.active {
+		return false
+	}
+	tables := (u64(tc.declaration_visibility.len) << 42) ^ (u64(tc.struct_modules.len) << 21) ^ u64(tc.interface_names.len)
+	epoch := tc.callee_memo_epoch()
+	slot := int(struct_id & 15)
+	if memo.open_struct_tables != tables || memo.open_struct_epoch != epoch
+		|| !same_string(memo.open_struct_module, tc.cur_module)
+		|| !same_string(memo.open_struct_file, tc.cur_file) {
+		memo.open_structs = [16]u32{}
+		memo.open_struct_closed = 0
+		memo.open_struct_tables = tables
+		memo.open_struct_epoch = epoch
+		memo.open_struct_module = tc.cur_module
+		memo.open_struct_file = tc.cur_file
+	} else if memo.open_structs[slot] == struct_id {
+		return memo.open_struct_closed & (u32(1) << slot) == 0
+	}
+	if struct_id == 0 {
+		return false
+	}
+	is_open := tc.selector_struct_is_open_now(struct_id)
+	memo.open_structs[slot] = struct_id
+	if is_open {
+		memo.open_struct_closed &= ~(u32(1) << slot)
+	} else {
+		memo.open_struct_closed |= u32(1) << slot
+	}
+	return is_open
+}
+
+fn (tc &TypeChecker) selector_struct_is_open_now(struct_id u32) bool {
+	// A C or JS name is private by rules of its own (see private_declaration_any_file).
+	query := flat.source_type_query(struct_id)
+	if query.has(.c_prefix) || query.has(.js_prefix) {
+		return false
+	}
+	decl_mod := tc.struct_module_for_type(struct_id)
+	if !(decl_mod == '' || decl_mod == tc.cur_module
+		|| (decl_mod == 'main' && tc.cur_module in ['', 'main'])) {
+		return false
+	}
+	return tc.private_type_declaration(struct_id) == none
+}
+
+// no_deprecated_member reports that no deprecated symbol is named
+// `<owner>.<member>`, whatever the owner: every such key ends in the last name
+// segment of `member`, and no deprecated symbol has that segment. A program has
+// few deprecated symbols, so a small filter over their last segments, filled
+// once for the work item being checked, saves building the key of each field.
+@[direct_array_access]
+fn (tc &TypeChecker) no_deprecated_member(member string) bool {
+	count := tc.deprecated_symbols.len
+	if count == 0 {
+		return true
+	}
+	mut memo := tc.body_resolve_memo
+	if count > 64 || isnil(memo) || !memo.active {
+		return false
+	}
+	if memo.deprecated_count != count {
+		memo.deprecated_members = [4]u64{}
+		for key, _ in tc.deprecated_symbols {
+			bit := name_bloom_bit(short_name_view(key)) & 255
+			memo.deprecated_members[bit >> 6] |= u64(1) << (bit & 63)
+		}
+		memo.deprecated_count = count
+	}
+	bit := name_bloom_bit(short_name_view(member)) & 255
+	return memo.deprecated_members[bit >> 6] & (u64(1) << (bit & 63)) == 0
+}
+
 fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 	if tc.ravenscar_modules.len > 0 && tc.ravenscar_modules[tc.cur_module] && node.children_count == 1 {
 		base := tc.a.child_node(node, 0)
@@ -7564,16 +7666,28 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		tc.check_valid_selector(id, node)
 		return
 	}
+	// A generic clone keeps a `T.max_age` that the concrete type does not have, which was
+	// reported when it was cloned.
+	if tc.errors.len > 0 && tc.errors.any(it.kind == .compile_error && it.pos == node.pos) {
+		tc.register_synth_type(id, Type(Unknown{}))
+		return
+	}
 	if node.value == '\$' {
 		tc.check_comptime_field_selector(id, node, '', ComptimeStaticFieldCases{})
 		return
 	}
-	if tc.check_unbound_instance_method_value(id, node) {
+	base_id := tc.a.child(&node, 0)
+	base := tc.a.nodes[int(base_id)]
+	// Most selectors are on a name that is a value here. Such a selector is no
+	// namespace member and, unless the name is `C`, selector_fn_value_key has no
+	// function for it: the three questions below that start by looking the name
+	// up in the scopes are settled by looking it up once.
+	base_is_value := base.kind == .ident && tc.ident_resolves_to_value(base.value)
+	names_no_fn := base_is_value && base.value != 'C'
+	if !names_no_fn && tc.check_unbound_instance_method_value(id, node) {
 		return
 	}
 	// Check imported enum visibility before resolving a valid member.
-	base_id := tc.a.child(&node, 0)
-	base := tc.a.nodes[int(base_id)]
 	if base.kind == .selector && base.children_count > 0 {
 		module_node := tc.a.child_node(&base, 0)
 		if module_node.kind == .ident && tc.has_active_import(module_node.value)
@@ -7625,7 +7739,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		tc.record_error_at(.assignment_mismatch, 'should not create object instance on the heap to simply access a member', id, token.new_span(node.pos.id, base.pos.offset, node.pos.end))
 		return
 	}
-	if tc.is_namespace_selector(node, base) {
+	if !base_is_value && tc.is_namespace_selector(node, base) {
 		module_name := tc.resolve_import_alias(base.value) or { base.value }
 		display_module_name := tc.current_file_import_path_for_alias(base.value) or { module_name }
 		display_type_name := '${display_module_name}.${node.value}'
@@ -7675,7 +7789,8 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		if deprecation := tc.deprecated_symbols['${module_name}.${node.value}'] {
 			tc.record_deprecation(id, 'const', deprecation, tc.node_value_diagnostic_pos(id))
 		}
-		if !tc.register_selector_fn_value(id, node) && tc.ident_may_be_type_id(base.source_value_id())
+		is_fn_value := tc.register_selector_fn_value(id, node)
+		if !is_fn_value && tc.ident_may_be_type_id(base.source_value_id())
 			&& !tc.has_active_import(base.value) {
 			alias_id := tc.qualify_type_name(base.source_value_id())
 			if tc.type_aliases.contains(alias_id) && unalias_type(tc.parse_type(alias_id)) is FnType {
@@ -7728,10 +7843,19 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 			message := util.new_suggestion(name, candidates).say('undefined ident: `${display_name}`')
 			tc.record_value_error(.unknown_ident, message, id)
 			tc.register_synth_type(id, builtin_void_type)
+			return
+		}
+		if !is_fn_value && base.value != 'C' && !tc.has_active_import(base.value)
+			&& node.value !in flat.type_metadata_members
+			&& !tc.ident_is_call_callee_or_generic_base(id)
+			&& tc.type_name_known(tc.qualify_type_name(base.source_value_id()))
+			&& tc.resolve_enum_name(base.source_value_id()) == none {
+			tc.record_value_error(.unknown_ident, 'unknown constant or static method `${base.value}.${node.value}`', id)
+			tc.register_synth_type(id, builtin_void_type)
 		}
 		return
 	}
-	if tc.register_selector_fn_value(id, node) {
+	if !names_no_fn && tc.register_selector_fn_value(id, node) {
 		return
 	}
 	tc.check_storage_path_base_node(base_id)
@@ -7933,7 +8057,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 	// Every branch below only records an error at this selector. Phases after the
 	// check (trust_checked_expr_types) select again mostly code that cannot be
 	// diagnosed, so they test that first; the check itself diagnoses nearly all.
-	if visibility_recv is Struct
+	if visibility_recv is Struct && !tc.selector_struct_is_open(visibility_recv.source_type_id())
 		&& (!tc.trust_checked_expr_types || tc.should_diagnose(id))
 		&& !tc.expr_is_rooted_in_c_namespace(base_id) {
 		if visibility := tc.private_type_declaration(visibility_recv.source_type_id()) {
@@ -7984,8 +8108,10 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		}
 	}
 	if clean_recv is Struct {
-		if deprecation := tc.deprecated_symbols['${clean_recv.name()}.${node.value}'] {
-			tc.record_deprecation(id, 'field', deprecation, tc.node_value_diagnostic_pos(id))
+		if !tc.no_deprecated_member(node.value) {
+			if deprecation := tc.deprecated_symbols['${clean_recv.name()}.${node.value}'] {
+				tc.record_deprecation(id, 'field', deprecation, tc.node_value_diagnostic_pos(id))
+			}
 		}
 		field_candidates := flat.TypeTextList{ ids: tc.embedded_field_candidates(clean_recv.source_type_id(), node.value) }.names()
 		if field_candidates.len > 1 {
@@ -8901,6 +9027,13 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 	// call, `h.first[int]`, as `first[int]` names a function.
 	if generic_base_node.kind == .selector && !tc.ident_is_call_callee_or_generic_base(id) {
 		if method_type := tc.check_generic_method_value(id, node) {
+			// The method is bound to this value, so the value is used here. Its
+			// recorded type also tells the transform that an identifier is a value
+			// and not a module of that name. The method lookup checks a call itself.
+			receiver_id := tc.a.child(generic_base_node, 0)
+			if tc.a.node(receiver_id).kind != .call {
+				tc.check_storage_path_base_node(receiver_id)
+			}
 			tc.register_synth_type(id, method_type)
 			return
 		}
@@ -9489,6 +9622,169 @@ fn (t &Type) is_meta_type() bool {
 	return t is Struct && t.name_id == flat.source_type_meta
 }
 
+// option_ident_smartcast_type returns the narrowed type for an option identifier
+// only when its guard still holds where it is read, so a stale entry in
+// `tc.smartcasts` restored after a branch write cannot be cached. The result of an
+// array callback, `xs.map(o)`, can also be a plain option, so there the guard has to
+// hold for every run of the read. Any other read was checked as the unwrapped value.
+fn (tc &TypeChecker) option_ident_smartcast_type(id flat.NodeId, name string) ?Type {
+	smart_type := tc.smartcast_type(id)?
+	tc.begin_name_write_query(id, name)
+	holds := if tc.is_array_dsl_result(id) {
+		tc.option_narrowing_holds(id, name)
+	} else {
+		tc.option_guard_reaches(id, name, flat.empty_node)
+	}
+	tc.end_name_write_query()
+	return if holds { smart_type } else { none }
+}
+
+// is_array_dsl_result reports whether `id` itself is the callback result of an inline
+// array method, as in `xs.map(o)`, `xs.map((o))` and `xs.map(|x| o)`.
+fn (tc &TypeChecker) is_array_dsl_result(id flat.NodeId) bool {
+	mut current := id
+	mut parent_id := tc.direct_parent_id(current)
+	for {
+		parent := tc.checked_node(parent_id) or { return false }
+		if parent.kind != .paren && (parent.kind != .lambda_expr
+			|| tc.a.child(parent, parent.children_count - 1) != current) {
+			return tc.a.child(parent, 0) != current && tc.is_array_dsl_call(parent_id)
+		}
+		current = parent_id
+		parent_id = tc.direct_parent_id(current)
+	}
+	return false
+}
+
+// option_narrowing_holds reports whether a lexical guard or a `key == none` exit
+// guard unwraps the option `name` every time the read `id` runs.
+pub fn (tc &TypeChecker) option_narrowing_holds(id flat.NodeId, name string) bool {
+	guard_limit := tc.smartcast_guard_limit(id, name) or { return false }
+	return tc.option_guard_reaches(id, name, guard_limit)
+}
+
+// option_guard_reaches reports whether a guard inside of `guard_limit` (see
+// smartcast_guard_limit) unwraps the option `name` at the read `id`, with no write
+// between them.
+fn (tc &TypeChecker) option_guard_reaches(id flat.NodeId, name string, guard_limit flat.NodeId) bool {
+	mut query_id := id
+	for _ in 0 .. 16 {
+		if tc.lexical_smartcast_type_for_ident(query_id, name, guard_limit) != none
+			|| tc.none_guard_fallthrough_unwraps_in_layer(query_id, name, false, guard_limit) {
+			return true
+		}
+		// Inline array DSL lambdas (`xs.map(|x| x + o)`) stop the lexical walk
+		// at `.lambda_expr`; continue from the lambda when it does not shadow `name`.
+		mut cur := query_id
+		mut stepped := false
+		for _ in 0 .. 64 {
+			parent_id := tc.direct_parent_id(cur)
+			if !tc.valid_node_id(parent_id) || cur == guard_limit {
+				break
+			}
+			parent := tc.a.node(parent_id)
+			if parent.kind == .lambda_expr {
+				for i in 0 .. parent.children_count - 1 {
+					if tc.a.child_node(parent, i).value == name {
+						return false
+					}
+				}
+				if tc.is_array_dsl_call(tc.direct_parent_id(parent_id)) {
+					query_id = parent_id
+					stepped = true
+				}
+				break
+			}
+			if parent.kind in [.fn_decl, .fn_literal] {
+				break
+			}
+			cur = parent_id
+		}
+		if !stepped {
+			break
+		}
+	}
+	return false
+}
+
+// is_array_dsl_call reports whether `id` is a call of an array method that runs
+// its argument inline for each element.
+fn (tc &TypeChecker) is_array_dsl_call(id flat.NodeId) bool {
+	node := tc.nonempty_node_of_kind(id, .call) or { return false }
+	if node.children_count < 2 {
+		return false
+	}
+	callee := tc.a.child_node(node, 0)
+	return callee.kind == .selector && callee.value in ['map', 'filter', 'any', 'all', 'count']
+}
+
+// enclosing_fn_has_goto reports whether the function around `id` has a `goto`.
+fn (tc &TypeChecker) enclosing_fn_has_goto(id flat.NodeId) bool {
+	if tc.ensure_smartcast_filter(int(id)) {
+		return tc.smartcast_key_filter.has_goto
+	}
+	mut current := id
+	for {
+		parent_id := tc.direct_parent_id(current)
+		parent := tc.checked_node(parent_id) or { break }
+		current = parent_id
+		if parent.kind == .fn_decl {
+			break
+		}
+	}
+	return tc.subtree_has_goto(current)
+}
+
+fn (tc &TypeChecker) subtree_has_goto(root flat.NodeId) bool {
+	node := tc.checked_node(root) or { return false }
+	return node.kind == .goto_stmt || tc.a.children_of(node).any(tc.subtree_has_goto(it))
+}
+
+// smartcast_guard_limit returns the innermost node around the read `id` that can run
+// the read after a later write of `key`, as a loop or a `defer` does. A guard outside
+// of it does not hold for that read, while a loop condition, or a guard in the body, is
+// checked again. It returns the empty node when there is no such node, and none when no
+// guard is known to hold: a `goto` can repeat the read after any write in the function.
+fn (tc &TypeChecker) smartcast_guard_limit(id flat.NodeId, key string) ?flat.NodeId {
+	mut current := id
+	mut defer_id := flat.empty_node
+	for {
+		parent_id := tc.direct_parent_id(current)
+		parent := tc.checked_node(parent_id) or { break }
+		repeats := match parent.kind {
+			// The init statement runs once.
+			.for_stmt { tc.a.child(parent, 0) != current }
+			// The iterated container is evaluated once.
+			.for_in_stmt { tc.a.children_of(parent).index(current) >= parent.value.int() }
+			.call { tc.a.child(parent, 0) != current && tc.is_array_dsl_call(parent_id) }
+			else { false }
+		}
+		if repeats && tc.subtree_assigns_key(parent_id, key) {
+			return if defer_id == flat.empty_node { parent_id } else { defer_id }
+		}
+		if defer_id != flat.empty_node {
+			mut follows := false
+			for child_id in tc.a.children_of(parent) {
+				if follows && tc.subtree_assigns_key(child_id, key) {
+					return defer_id
+				}
+				follows = follows || child_id == current
+			}
+		}
+		if parent.kind in [.fn_decl, .fn_literal] {
+			if tc.enclosing_fn_has_goto(id) && tc.subtree_assigns_key(parent_id, key) {
+				return none
+			}
+			break
+		}
+		if parent.kind == .defer_stmt && defer_id == flat.empty_node {
+			defer_id = parent_id
+		}
+		current = parent_id
+	}
+	return flat.empty_node
+}
+
 // check_ident validates check ident state for types.
 fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	name := node.value_text()
@@ -9634,7 +9930,14 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 				tc.fn_context.continue_after_unknown_ident = true
 				return
 			}
-			tc.register_synth_type(id, typ)
+			// Keep the narrowed type when an option binding is smartcast so
+			// later cached lookups do not see the wrapped `?T` declared type.
+			resolved_typ := if typ is OptionType {
+				tc.option_ident_smartcast_type(id, name) or { typ }
+			} else {
+				typ
+			}
+			tc.register_synth_type(id, resolved_typ)
 			return
 		}
 	}
@@ -12322,8 +12625,14 @@ pub fn (tc &TypeChecker) const_int_value_in_module(name string, module_name stri
 	}
 	mut candidates := []string{}
 	if has_dot {
-		alias_key, ambiguous := tc.const_import_alias_key(name.all_before_last('.'),
-			name.all_after_last('.'))
+		alias := name.all_before_last('.')
+		if tc.a.shared_import_names[alias] && name in tc.const_exprs && name !in seen {
+			// The full path of the constant.
+			mut next_seen := seen.clone()
+			next_seen << name
+			return tc.const_int_expr(tc.const_exprs[name], tc.const_modules[name] or { module_name }, next_seen)
+		}
+		alias_key, ambiguous := tc.const_import_alias_key(alias, name.all_after_last('.'))
 		if ambiguous {
 			return none
 		}
@@ -12533,7 +12842,13 @@ fn (tc &TypeChecker) const_int_enum_selector_value_resolving(text string, mut re
 	if dot <= 0 || dot >= expr.len - 1 {
 		return none
 	}
-	enum_name_id := tc.resolve_enum_name(flat.source_type_id(trimmed_space(expr[..dot]))) or { return none }
+	written_id := flat.source_type_id(trimmed_space(expr[..dot]))
+	// The full path of an enum comes before the imports of the file.
+	enum_name_id := if tc.a.shared_import_names[expr.all_before('.')] && written_id in tc.enum_names {
+		written_id
+	} else {
+		tc.resolve_enum_name(written_id) or { return none }
+	}
 	field := tc.enum_field_name(enum_name_id, trimmed_space(expr[dot + 1..])) or { return none }
 	for item in tc.comptime_static_enum_decl_value_cases_resolving(enum_name_id, field, mut resolving) {
 		if item.name == field && item.has_value {
@@ -12550,6 +12865,28 @@ fn (tc &TypeChecker) const_int_enum_selector_value_resolving(text string, mut re
 		}
 	}
 	return none
+}
+
+// const_selector_text returns the text of the selector `id` with the full path of its module when
+// files give the name of the module different meanings.
+fn (tc &TypeChecker) const_selector_text(id flat.NodeId, node &flat.Node) string {
+	text := tc.expr_key(id)
+	if tc.a.shared_import_names.len == 0 {
+		return text
+	}
+	alias := text.all_before('.')
+	if !tc.a.shared_import_names[alias] {
+		return text
+	}
+	file := tc.a.source_files[node.pos.id] or { return text }
+	info := tc.file_imports_by_file[file.name] or { return text }
+	if isnil(info) {
+		return text
+	}
+	module_name := info.imports[alias] or {
+		tc.resolve_own_module_alias(info, alias) or { return text }
+	}
+	return module_name + text[alias.len..]
 }
 
 // ident_is_no_const_of_its_module reports that only constants of other modules have the bare
@@ -12608,7 +12945,7 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			return tc.const_int_enum_selector_value(node.value)
 		}
 		.selector {
-			return tc.const_int_value_in_module(tc.expr_key(id), module_name, seen)
+			return tc.const_int_value_in_module(tc.const_selector_text(id, node), module_name, seen)
 		}
 		.sizeof_expr {
 			return tc.const_sizeof_type_value(node.source_value_id())
@@ -17679,6 +18016,13 @@ pub fn (tc &TypeChecker) sum_variant_type_for_pattern(sum_name_id u32, variant_n
 		}
 	}
 	result := tc.sum_variant_type_for_pattern_depth(sum_name_id, variant_name_id, 0) or { u32(0) }
+	if !isnil(context) && cache.sum_variant_pattern_recent == context
+		&& cache.sum_variant_pattern_recent_count == cache.sum_variant_pattern_entries.len {
+		// The context found above is still this file's and module's.
+		context.values[key] = result
+		if result == 0 { return none }
+		return result
+	}
 	// Resolution can populate this context recursively; acquire its current tables again.
 	mut file_entries := cache.sum_variant_pattern_entries[tc.cur_file] or {
 		created := &SumVariantPatternFileEntries{ file: tc.cur_file.clone() }
@@ -18024,7 +18368,7 @@ fn (tc &TypeChecker) smartcast_type_miss(id flat.NodeId, parsed bool, state u32)
 			// A reflected option payload must retain lexical none-guard unwrapping.
 			// Writes and later type refinements end the current guard's option layer.
 			concrete := unalias_type(typ)
-			if concrete is OptionType && tc.none_guard_fallthrough_unwraps_in_layer(id, key, true) {
+			if concrete is OptionType && tc.none_guard_fallthrough_unwraps_in_layer(id, key, true, flat.empty_node) {
 				return *concrete.base_type
 			}
 		}
@@ -18064,6 +18408,13 @@ fn (tc &TypeChecker) remember_lexical_smartcast_miss(idx int) {
 
 fn (tc &TypeChecker) lexical_smartcast_type(id flat.NodeId, key string) ?Type {
 	return tc.lexical_smartcast_type_in_parents(id, key, false)
+}
+
+// lexical_smartcast_type_for_ident is lexical_smartcast_type for a parsed or generated
+// identifier. It ignores the guards outside of `guard_limit` (see smartcast_guard_limit).
+fn (tc &TypeChecker) lexical_smartcast_type_for_ident(id flat.NodeId, key string, guard_limit flat.NodeId) ?Type {
+	return tc.lexical_smartcast_type_in_parents_with_mode(id, key, false, int(id) >= tc.parsed_nodes_len,
+		guard_limit)
 }
 
 // Reject unrelated conditions before resolving their types or allocating bindings.
@@ -18108,8 +18459,13 @@ fn (tc &TypeChecker) condition_may_smartcast_key(id flat.NodeId, key string) boo
 // if/for/match walks repeated the same parent lookups and evaluated outer
 // conditions even when a closer branch already determined the type.
 fn (tc &TypeChecker) lexical_smartcast_type_in_parents(id flat.NodeId, key string, match_only bool) ?Type {
+	return tc.lexical_smartcast_type_in_parents_with_mode(id, key, match_only, false, flat.empty_node)
+}
+
+fn (tc &TypeChecker) lexical_smartcast_type_in_parents_with_mode(id flat.NodeId, key string, match_only bool, allow_generated bool, guard_limit flat.NodeId) ?Type {
 	idx := int(id)
-	if idx < 0 || idx >= tc.parsed_nodes_len || key == '' || !valid_string_data(key) {
+	if idx < 0 || (!allow_generated && idx >= tc.parsed_nodes_len) || key == ''
+		|| !valid_string_data(key) {
 		return none
 	}
 	mut current := id
@@ -18118,7 +18474,9 @@ fn (tc &TypeChecker) lexical_smartcast_type_in_parents(id flat.NodeId, key strin
 	mut depth := 1
 	// Every query resolves its narrowing from the current scope. Only the
 	// parent links are shared across repeated queries and function bodies.
-	use_parent_links := tc.cache_lexical_parents && tc.node_indexes_trusted
+	// They skip loops and calls, so a walk that ends at one follows each parent.
+	use_parent_links := !allow_generated && guard_limit == flat.empty_node
+		&& tc.cache_lexical_parents && tc.node_indexes_trusted
 	if use_parent_links {
 		linked_parent, linked_child, linked_depth := tc.lexical_parent_link(id)
 		parent_id = linked_parent
@@ -18189,7 +18547,7 @@ fn (tc &TypeChecker) lexical_smartcast_type_in_parents(id flat.NodeId, key strin
 			// An unrelated inner match leaves an enclosing narrowing available.
 			match_branch = flat.empty_node
 		}
-		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] {
+		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] || parent_id == guard_limit {
 			return none
 		}
 		current = parent_id
@@ -18364,6 +18722,9 @@ fn (tc &TypeChecker) write_keeps_narrowing(node &flat.Node, i int, exact bool, n
 // assignment_keeps_narrowing) is not a write. Without `narrowed`, every
 // assignment is one. Mutating calls count only with `calls`.
 fn (tc &TypeChecker) subtree_ends_narrowing(root flat.NodeId, key string, narrowed ?Type, calls bool) bool {
+	if tc.subtree_lacks_name_write(root, key) {
+		return false
+	}
 	node := tc.checked_node(root) or { return false }
 	// The parser gives `b.v = x` and `a[i] = x` their own kinds.
 	if node.kind in [.assign, .selector_assign, .index_assign] {
@@ -19255,11 +19616,21 @@ fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
 	for arg in syntax.application_args() {
 		arg_id := trimmed_source_type_id(arg)
 		arg_syntax := flat.source_type_syntax(arg_id)
-		preserved_parts << if arg_syntax.named_type() && flat.source_type_syntax(arg_syntax.unqualified()).bare_generic() {
-			arg_syntax.unqualified()
-		} else {
-			arg_id
+		if arg_syntax.named_type() && flat.source_type_syntax(arg_syntax.unqualified()).bare_generic() {
+			preserved_parts << arg_syntax.unqualified()
+			continue
 		}
+		// Qualify the concrete names inside an argument that contains a type
+		// parameter, so `Pair[T, map[Mode]T]` declared in a module keeps that
+		// module's `Mode` and matches `Pair[int, map[mid.Mode]int]` from a caller.
+		// Leave the active type parameters and unknown single-letter placeholders bare.
+		mut leave_params := tc.fn_context.generic_params.clone()
+		for mention in arg_syntax.generic_mentions() {
+			if mention !in leave_params && !tc.is_known_type_text(mention) {
+				leave_params << mention
+			}
+		}
+		preserved_parts << tc.qualify_type_text_impl(arg_id, false, leave_params)
 	}
 	return make_struct_type(flat.source_type_composition(.generic, preserved_parts))
 }
@@ -19393,7 +19764,7 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 		// while preserving unresolved generic placeholders for later substitution.
 		payload_id := syntax.raw_base()
 		payload_type := tc.parse_type(payload_id)
-		payload_name := if payload_type is Unknown {
+		payload_name := if type_contains_unknown(payload_type) {
 			payload_id
 		} else {
 			payload_type.source_type_id()
@@ -20436,6 +20807,27 @@ mut:
 	// A slot is read only after its node id and generation match. Initialize
 	// entries when publishing a call result, avoiding 2048 unused defaults.
 	call_infos []CallInfo = empty_call_info_memo()
+	// open_structs are structs for which selector_struct_is_open was answered in
+	// the module and file named beside them, while the tables that decide it are
+	// as they were; a bit of open_struct_closed marks a slot whose answer is no.
+	open_structs       [16]u32
+	open_struct_closed u32
+	open_struct_module string
+	open_struct_file   string
+	open_struct_tables u64
+	open_struct_epoch  u64
+	// deprecated_members has a bit for the last name segment of every deprecated
+	// symbol, of which there were deprecated_count (see no_deprecated_member).
+	deprecated_members [4]u64
+	deprecated_count   int = -1
+	// plain_primitive_ops are the operators, each with the spelling of a builtin
+	// primitive, that infix_operator_signature found no method for in the module
+	// and file named beside them (see primitive_has_no_operator).
+	plain_primitive_ops       [32]u64
+	plain_primitive_op_module string
+	plain_primitive_op_file   string
+	plain_primitive_op_epoch  u64
+	plain_primitive_op_sizes  u64 = max_u64
 }
 
 fn empty_call_info_memo() []CallInfo {
@@ -20486,6 +20878,11 @@ fn (mut memo BodyResolveMemo) begin(lo int, hi int) {
 	memo.hi = hi
 	memo.advance_call_generation()
 	memo.type_generation = 1
+	// The two member filters are filled again for every work item: nothing tells
+	// whether a table was collected again since the previous one.
+	memo.open_struct_tables = max_u64
+	memo.deprecated_count = -1
+	memo.plain_primitive_op_sizes = max_u64
 	if memo.types.len < span {
 		// A type is read only after its filled byte is set for this function.
 		memo.types = unsafe { []&Type{len: span} }
@@ -20938,8 +21335,17 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			} else {
 				tc.resolve_type(child_id)
 			}
-			if spawn_ret is Unknown && child_node.kind == .call {
+			if child_node.kind == .call && tc.type_contains_open_part(spawn_ret) {
+				// The declared return type of an implicit generic call is open. Checking
+				// the call recorded its specialized type. Before that, the handle type is
+				// unknown, as the type of the call itself is: a bare `thread` is a void
+				// handle, which its users would accept as the final type.
+				declared_generic := generic_semantic_type_has_placeholder(spawn_ret)
+					|| !type_contains_unknown(spawn_ret)
 				spawn_ret = tc.resolve_type(child_id)
+				if declared_generic && tc.type_contains_open_part(spawn_ret) {
+					return unknown_type('unresolved generic spawn result')
+				}
 			}
 			if spawn_ret is Void || spawn_ret is Unknown {
 				return *tc.parse_type(checker_source_thread)
@@ -23573,8 +23979,65 @@ fn (tc &TypeChecker) c_struct_infix_operator_call_info(op flat.Op, lhs Type) ?Ca
 	return tc.c_struct_operator_call_info(lhs, fallback, tc.cur_file, tc.cur_module)
 }
 
+// plain_primitive_op_key names the pair in BodyResolveMemo.plain_primitive_ops.
+@[inline]
+fn plain_primitive_op_key(op flat.Op, name_id u32) u64 {
+	return (u64(op) + 1) << 32 | u64(name_id)
+}
+
+// primitive_ops_memo returns the memo of the work item being checked, with its
+// plain_primitive_ops emptied unless they were found with the signatures, the
+// declared types, the module and the file of now: an operator method of a
+// primitive can only come from those. It is unsafe because it returns nil when
+// no work item is being checked: both callers test for that.
+@[unsafe]
+fn (tc &TypeChecker) primitive_ops_memo() &BodyResolveMemo {
+	mut memo := tc.body_resolve_memo
+	if isnil(memo) || !memo.active {
+		return unsafe { nil }
+	}
+	epoch := tc.callee_memo_epoch()
+	sizes := tc.callee_memo_table_sizes() + u64(tc.struct_generic_params.len) +
+		u64(tc.type_alias_generic_params.len)
+	if memo.plain_primitive_op_sizes != sizes || memo.plain_primitive_op_epoch != epoch
+		|| !same_string(memo.plain_primitive_op_module, tc.cur_module)
+		|| !same_string(memo.plain_primitive_op_file, tc.cur_file) {
+		memo.plain_primitive_ops = [32]u64{}
+		memo.plain_primitive_op_sizes = sizes
+		memo.plain_primitive_op_epoch = epoch
+		memo.plain_primitive_op_module = tc.cur_module
+		memo.plain_primitive_op_file = tc.cur_file
+	}
+	return memo
+}
+
+// primitive_has_no_operator reports that infix_operator_signature already
+// found no method of `op` for the builtin primitive spelled `name_id` here.
+@[direct_array_access]
+fn (tc &TypeChecker) primitive_has_no_operator(op flat.Op, name_id u32) bool {
+	memo := unsafe { tc.primitive_ops_memo() }
+	if isnil(memo) {
+		return false
+	}
+	return memo.plain_primitive_ops[int((name_id ^ u32(op)) & 31)] == plain_primitive_op_key(op, name_id)
+}
+
+@[direct_array_access]
+fn (tc &TypeChecker) remember_primitive_without_operator(op flat.Op, name_id u32) {
+	mut memo := unsafe { tc.primitive_ops_memo() }
+	if !isnil(memo) {
+		memo.plain_primitive_ops[int((name_id ^ u32(op)) & 31)] = plain_primitive_op_key(op, name_id)
+	}
+}
+
 fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperatorSignature {
 	op_name := infix_operator_name(op) or { return none }
+	// Most operands are plain numbers and booleans, which declare no operator:
+	// the search below ends where remember_primitive_without_operator is called,
+	// under the spelling resolve_type_name_for_method gives a primitive.
+	if lhs is Primitive && tc.primitive_has_no_operator(op, primitive_source_type_id(lhs.props, lhs.size)) {
+		return none
+	}
 	underlying := unalias_and_unwrap_pointer_type(lhs)
 	if underlying is Struct && flat.source_type_query(underlying.source_type_id()).has(.c_prefix) {
 		info := tc.c_struct_infix_operator_call_info(op, lhs) or { return none }
@@ -23620,7 +24083,9 @@ fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperat
 			}
 		}
 		method_name := '${flat.source_type_name(lhs_name)}.${op_name}'
+		mut declared := false
 		if ret := tc.fn_ret_types[method_name] {
+			declared = true
 			if params := tc.fn_param_types[method_name] {
 				if params.len > 0 && (tc.receiver_compatible(lhs, params[0])
 					|| tc.receiver_compatible(receiver_type, params[0])) {
@@ -23638,6 +24103,11 @@ fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperat
 			// named generic structs/aliases can supply the remaining fallback.
 			if receiver_type is Primitive && is_builtin_type_name_id(lhs_name)
 				&& !tc.primitive_infix_has_generic_receiver_candidate(lhs_name) {
+				// With no signature under the method's name at all, the answer
+				// depends on the operator and the spelling alone.
+				if !declared && lhs is Primitive {
+					tc.remember_primitive_without_operator(op, lhs_name)
+				}
 				continue
 			}
 			info := tc.resolve_generic_struct_method(lhs_name, op_name) or { continue }
@@ -24078,7 +24548,7 @@ fn top_level_space_index(s string) int {
 
 // fn_type_param_head_is_name supports fn type param head is name handling for types.
 fn fn_type_param_head_is_name(head string, tail string) bool {
-	if head == '' || tail == '' || head.starts_with('fn') || head.starts_with('&') || head.starts_with('[') {
+	if head == '' || tail == '' || head.starts_with('fn') || head.starts_with('&') || head.contains('[') {
 		return false
 	}
 	if head in ['shared', 'atomic', 'chan', 'thread', 'map'] || head.contains('.') || is_builtin_type_name(head) {

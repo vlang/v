@@ -62,6 +62,7 @@ $if !skip_ssa ? {
 
 $if !skip_wasm ? {
 	import v.gen.wasm as wasmgen
+	import wit
 }
 import v.gen.js as jsgen
 import v.gen.ts as tsgen
@@ -632,8 +633,10 @@ mut:
 	publish_races             int
 	input_snapshot_races      int
 	// lock_waits counts the objects another process was building when requested.
-	lock_waits                    int
-	temporary_objects             []string
+	lock_waits        int
+	temporary_objects []string
+	// temporary_object_prefix keeps the names of objects apart that several threads build.
+	temporary_object_prefix       string
 	vroot                         string
 	compiler_versions             map[string]string
 	compiler_answers              map[string]os.Result
@@ -768,8 +771,8 @@ fn c_link_object_jobs(flags []string, start int, language string) []CLinkObjectJ
 }
 
 // prebuild_c_link_objects builds the objects of the link inputs `flags` from `start` on, once
-// prepare_c_flags_for_link met one that the cache did not have, or that another process was
-// building: a cold native dependency (mbedtls is 109 sources) built one by one took most of a
+// prepare_c_flags_for_link met one that the cache did not have (it never has those of MSVC), or
+// that another process was building: a cold native dependency (mbedtls is 109 sources) built one by one took most of a
 // cold build. Threads (VJOBS) build several objects at a time, and an object that another
 // process builds is left to it: test runners that need the same objects share the work
 // instead of waiting for each other. It returns what it made of each object, by its index in
@@ -841,14 +844,16 @@ fn prebuild_c_link_objects(flags []string, start int, language string, plan &COb
 fn prebuild_c_link_object_worker(jobs []CLinkObjectJob, first int, step int, plan &CObjectFlagPlan, c_std string, cxx_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, known &CObjectCacheStats) CPrebuildWorkerResult {
 	mut result := CPrebuildWorkerResult{
 		stats: CObjectCacheStats{
-			compiler_versions:      known.compiler_versions.clone()
-			vroot:                  known.vroot
-			compiler_answers:       known.compiler_answers.clone()
-			tinycc_compilers:       known.tinycc_compilers.clone()
-			error_c_std_downgrade:  known.error_c_std_downgrade
-			c_standard_diagnostics: known.c_standard_diagnostics.clone()
-			file_signatures:        known.file_signatures.clone()
-			real_paths:             known.real_paths.clone()
+			compiler_versions:       known.compiler_versions.clone()
+			// This many objects were there before, so a later call gets names of its own too.
+			temporary_object_prefix: '${known.temporary_objects.len:x}_${first:x}_'
+			vroot:                   known.vroot
+			compiler_answers:        known.compiler_answers.clone()
+			tinycc_compilers:        known.tinycc_compilers.clone()
+			error_c_std_downgrade:   known.error_c_std_downgrade
+			c_standard_diagnostics:  known.c_standard_diagnostics.clone()
+			file_signatures:         known.file_signatures.clone()
+			real_paths:              known.real_paths.clone()
 		}
 	}
 	for j := first; j < jobs.len; j += step {
@@ -1024,6 +1029,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 			stats.requests++
 			scans_before := stats.dependency_scans
 			lock_waits_before := stats.lock_waits
+			temporaries_before := stats.temporary_objects.len
 			adjacent_language := if !os.exists(clean) {
 				if source_file := c_source_from_object_file(clean) {
 					c_source_language(source_file, active_language)
@@ -1044,9 +1050,11 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 					uncached_dir, mut stats)!
 			}
 			if !prebuilt
-				&& (stats.dependency_scans > scans_before || stats.lock_waits > lock_waits_before) {
-				// The cache is cold (it lacked the object, or another process was building it):
-				// build the other objects now, several at a time.
+				&& (stats.dependency_scans > scans_before || stats.lock_waits > lock_waits_before
+					|| stats.temporary_objects.len > temporaries_before) {
+				// The cache is cold (it lacked the object, or another process was building it),
+				// or does not hold the objects of this compiler (MSVC, for example): build the
+				// other objects now, several at a time.
 				prebuilt = true
 				prebuilt_objects = prebuild_c_link_objects(flags, i + 1, active_language,
 					&compile_plan, c_std, cxx_std, no_std, pic_flag, target_args, target, c_compiler,
@@ -2522,7 +2530,7 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 		// Private build directories need short names to stay below MAX_PATH.
 		// C-only exports have no such directory, so their objects need unique names.
 		object_name := if uncached_dir.len > 0 {
-			'native_${stats.temporary_objects.len:x}.obj'
+			'native_${stats.temporary_object_prefix}${stats.temporary_objects.len:x}.obj'
 		} else {
 			'native_${tempname.unique_token()}.obj'
 		}
@@ -3631,6 +3639,23 @@ fn ensure_v_linux_cross_sysroot() !string {
 	return sysroot
 }
 
+// v_require_emscripten_compiler returns an error with installation guidance when a build
+// for Emscripten is about to run a compiler driver of its SDK that is not installed.
+// Any other compiler (`clang`, `ccache emcc`) is left to report its own failure.
+fn v_require_emscripten_compiler(target_os string, c_compiler string) ! {
+	if target_os != 'wasm32_emscripten' {
+		return
+	}
+	driver_name := os.file_name(c_compiler).to_lower_ascii()
+	if driver_name !in ['emcc', 'emcc.bat', 'emcc.exe', 'em++', 'em++.bat', 'em++.exe']
+		|| cmdexec.program_exists(c_compiler) {
+		return
+	}
+	return error('error: cannot build for target `wasm32_emscripten`: C compiler `${c_compiler}` was not found.
+Install the Emscripten SDK (https://emscripten.org/docs/getting_started/downloads.html) and activate it so `emcc` is on PATH,
+or build a native WebAssembly module instead, which needs no Emscripten: `v -b wasm -o out.wasm input.v`.')
+}
+
 fn c_compiler_target_args(target pref.Target, c_compiler string, compiler_explicit bool, linux_cross_sysroot string) ![]string {
 	host := pref.host_target()
 	if target.os == host.os && target.arch == host.arch {
@@ -4641,8 +4666,8 @@ fn input_owns_builtin_bundle_module(input_file string, vroot string) bool {
 
 // compiler_pool_modules are the modules of the compiler that import `v.workers`, directly or
 // not. The native interface of that module has no place in the objects of a module cache.
-const compiler_pool_modules = ['v.astjson', 'v.astquery', 'v.diagserver', 'v.driver', 'v.errors',
-	'v.eval', 'v.fastcdriver', 'v.flat', 'v.fuzz', 'v.gen.amd64', 'v.gen.arm64', 'v.gen.c',
+const compiler_pool_modules = ['v.astjson', 'v.astquery', 'v.backend', 'v.diagserver', 'v.driver',
+	'v.errors', 'v.eval', 'v.fastcdriver', 'v.flat', 'v.fuzz', 'v.gen.amd64', 'v.gen.arm64', 'v.gen.c',
 	'v.gen.fastc', 'v.gen.js', 'v.gen.ts', 'v.gen.v', 'v.gen.wasm', 'v.insel', 'v.markused', 'v.meta',
 	'v.mir', 'v.modulecache', 'v.parser', 'v.ssa', 'v.ssa.optimize', 'v.transform', 'v.types',
 	'v.util', 'v.verify', 'v.workers']
@@ -6287,7 +6312,7 @@ fn js_validate_initializers(a &flat.FlatAst, decl &flat.Node) ! {
 			}
 		}
 		kind := if decl.kind == .const_decl { 'constant' } else { 'global' }
-		return error('${backend_node_location(a, *field)}error: the JavaScript/TypeScript backend does not support this ${kind} initializer for `${field.value}`')
+		return error('${backend_node_location(a, *field)}error: the JavaScript/TypeScript backend does not support this ${kind} initializer for `${flat.display_type_constants(field.value)}`')
 	}
 }
 
@@ -6369,7 +6394,7 @@ fn js_prepare_integer_statements(a &flat.FlatAst, files []int, es_version jsgen.
 						if !es_version.at_least(.es2020) {
 							return error('custom-width integers require -es 2020 or later for BigInt support')
 						}
-						statements[jsgen.integer_statement_key(stmt.pos)] = 'console.log((${integer.code}).toString());'
+						statements[jsgen.integer_statement_key(stmt)] = 'console.log((${integer.code}).toString());'
 						continue
 					}
 				}
@@ -6383,7 +6408,7 @@ fn js_prepare_integer_statements(a &flat.FlatAst, files []int, es_version jsgen.
 			code := packed.statement(stmt) or {
 				return error('${backend_node_location(a, *stmt)}error: unsupported statement in a packed array program')
 			}
-			statements[jsgen.integer_statement_key(stmt.pos)] = prelude + code
+			statements[jsgen.integer_statement_key(stmt)] = prelude + code
 			prelude = ''
 		}
 	}
@@ -10011,6 +10036,7 @@ fn clone_flat_ast_after_transform_from_scope(ast &flat.FlatAst, scope voidptr) &
 		cached_header_module_sources:  ast.cached_header_module_sources.clone()
 		cached_auto_str_types:         clone_string_string_map(ast.cached_auto_str_types)
 		source_paths_frozen:           ast.source_paths_frozen
+		shared_import_names:           ast.shared_import_names.clone()
 		template_call_sites:           ast.template_call_sites.clone()
 		template_actions:              clone_int_string_map(ast.template_actions)
 		source_buffers:                ast.source_buffers
@@ -12066,7 +12092,22 @@ fn v_driver_option_requires_value(option string) bool {
 		'-printfn', '-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns',
 		'-subsystem', '-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon',
 		'-line-info', '-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
-		'-max-generic-instances', '-std', '-c-extensions', '-cxx-std']
+		'-print-v-files-manifest', '-max-generic-instances', '-std', '-c-extensions', '-cxx-std',
+		'-wit']
+}
+
+// read_component_wit returns the source of the WIT file of `-component`, which has to be valid
+// and to declare exactly one world.
+fn read_component_wit(path string) !string {
+	source := os.read_file(path) or { return error('cannot read `${path}`: ${err.msg()}') }
+	$if !skip_wasm ? {
+		doc := wit.parse(source) or { return error('${path}:${err.msg()}') }
+		wit.validate(doc) or { return error('${path}:${err.msg()}') }
+		if doc.worlds.len != 1 {
+			return error('${path}: -component needs a WIT file with exactly one world, but this one has ${doc.worlds.len}')
+		}
+	}
+	return source
 }
 
 // format_v_dumped_c_flags keeps value-taking flags on one line with their value, as V 0.5.2
@@ -13065,6 +13106,7 @@ pub fn run(args []string) {
 	mut retry_compilation := true
 	mut tcc_dylib_no_retry := false
 	mut gc_mode := ''
+	mut explicit_gc_none := false
 	mut no_std := false
 	mut enable_globals_compat := false
 	mut disable_explicit_mutability := false
@@ -13079,6 +13121,9 @@ pub fn run(args []string) {
 	mut is_livemain := false
 	mut is_liveshared := false
 	mut hot_fn := ''
+	mut is_component := false
+	mut wit_file := ''
+	mut wit_source := ''
 	mut subsystem := pref.Subsystem.auto
 	mut icon_path := ''
 	mut is_strict := false
@@ -13101,7 +13146,7 @@ pub fn run(args []string) {
 	mut building_v := false
 	mut ownership_mode := false
 	mut meta_limit := u64(1_000_000)
-	mut max_generic_instances := u64(4096)
+	mut max_generic_instances := u64(16384)
 	mut verbose := false
 	mut partial_eval := false
 	mut show_timings := false
@@ -13131,6 +13176,7 @@ pub fn run(args []string) {
 	mut static_analysis := false
 	mut hide_warnings := false
 	mut print_v_files := false
+	mut cone_manifest := ''
 	mut print_watched_files := false
 	mut only_check_syntax := false
 	mut check_only := false
@@ -13283,6 +13329,12 @@ pub fn run(args []string) {
 			ext_backend_command = flag.ext_backend_command
 			backend_explicit = !backend_from_project
 			i++
+		} else if args[i] == '-component' {
+			is_component = true
+			i++
+		} else if args[i] == '-wit' && i + 1 < args.len {
+			wit_file = args[i + 1]
+			i += 2
 		} else if args[i] in ['-es', '--es'] && i + 1 < args.len {
 			es_version = jsgen.parse_es_version(args[i + 1]) or {
 				eprintln('invalid value for `${args[i]}`: ${args[i + 1]} (expected ${jsgen.es_version_values})')
@@ -13540,6 +13592,7 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] == '-gc' && i + 1 < args.len {
 			gc_mode = args[i + 1]
+			explicit_gc_none = gc_mode == 'none'
 			i += 2
 		} else if args[i] == '-musl' {
 			libc_mode = 'musl'
@@ -13762,6 +13815,7 @@ pub fn run(args []string) {
 			check_casts = true
 			i++
 		} else if args[i] == '-manualfree' {
+			// Conflicting mode flags resolve last-wins (see -help).
 			ownership_mode = false
 			user_defines = user_defines.filter(it.all_before('=').trim_space() != 'autofree')
 			i++
@@ -13871,6 +13925,13 @@ pub fn run(args []string) {
 		} else if args[i] == '-Wfatal-errors' {
 			fatal_errors = true
 			i++
+		} else if args[i] == '-print-v-files-manifest' && i + 1 < args.len {
+			// Every input goes through the front end that `-print-v-files` uses, up to the
+			// parser. No C compiler or module cache takes part.
+			cone_manifest = args[i + 1]
+			print_v_files = true
+			no_cache = true
+			i += 2
 		} else if args[i] == '-print-v-files' {
 			print_v_files = true
 			i++
@@ -13982,6 +14043,22 @@ pub fn run(args []string) {
 				}
 			}
 			i++
+		}
+	}
+	mut cone_inputs := []ConeInput{}
+	if cone_manifest != '' {
+		if input_file != '' {
+			eprintln('`-print-v-files-manifest` takes its inputs from the manifest, not from the command line')
+			exit(1)
+		}
+		cone_inputs = read_cone_manifest(cone_manifest) or {
+			eprintln('cannot read the `-print-v-files-manifest` file `${cone_manifest}`: ${err.msg()}')
+			exit(1)
+		}
+		input_file = cone_representative(cone_inputs)
+		if input_file == '' {
+			print_rejected_cone_inputs(cone_inputs)
+			return
 		}
 	}
 	// A target manifest is data: read and validate it before the target is
@@ -14242,6 +14319,31 @@ pub fn run(args []string) {
 		no_cache = true
 	}
 	should_run = should_run && !skip_running
+	if is_component || wit_file != '' {
+		problem := if !is_component {
+			'-wit requires -component'
+		} else if wit_file == '' {
+			'-component requires -wit <file.wit>'
+		} else if backend != 'wasm' {
+			'-component requires -b wasm'
+		} else if should_run || is_test_command || is_v_test_file(input_file, backend, pref.host_target()) {
+			'-component cannot be used with run, crun or test'
+		} else if is_shared {
+			'-component cannot be used with -shared'
+		} else if output_file == '-' {
+			'-component cannot write to standard output'
+		} else {
+			''
+		}
+		if problem != '' {
+			eprintln('error: ${problem}')
+			exit(1)
+		}
+		wit_source = read_component_wit(wit_file) or {
+			eprintln('error: ${err.msg()}')
+			exit(1)
+		}
+	}
 	if c_opt_level != '' {
 		// A first-class -O level and an -O smuggled through -cflags or CFLAGS
 		// cannot both apply: refuse rather than letting the C compiler's
@@ -14477,6 +14579,15 @@ pub fn run(args []string) {
 	}
 	if ownership_mode {
 		record_user_define(mut user_defines, mut compile_values, 'ownership')
+	}
+	if verbose && explicit_gc_none && gc_mode == 'none' && 'autofree' in user_defines
+		&& 'ownership' in user_defines {
+		eprintln('warning: -autofree with -gc none runs ownership analysis in a manual-GC program')
+	}
+	// Decision: warn when the raw -d autofree define is given without -d ownership,
+	// since target code is selected but lifetime analysis stays disabled.
+	if 'autofree' in user_defines && 'ownership' !in user_defines {
+		eprintln('warning: -d autofree without -d ownership selects target code but disables lifetime analysis; use -autofree')
 	}
 	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'js', 'ts', 'eval']
 		&& backend_source == '' {
@@ -14928,6 +15039,7 @@ pub fn run(args []string) {
 		eprintln('fastc-phase driver.prefs ${driver_sw.elapsed().microseconds()}us')
 	}
 	prefs.target = target
+	prefs.wasm_cabi = is_component || 'wasm_cabi' in user_defines
 	prefs.output_cross_c = output_cross_c
 	prefs.thread_stack_size = if thread_stack_size_set {
 		thread_stack_size
@@ -14941,13 +15053,8 @@ pub fn run(args []string) {
 		// a production benchmark binary in /tmp). The explicit compiler entry owns
 		// this build, so resolve builtin and vlib beside that input instead of VEXE.
 		resolve_vroot_for_input(prefs.vroot, os.real_path(input_file))
-	} else if pref.has_macos_v_caller_environment() && prefs.vexe.len > 0 {
-		// The macOS dispatcher sets VEXE to the invoking compiler. Preserve that
-		// checkout instead of selecting another V checkout around the input. A
-		// compiler produced with `v self -o /other/path` still uses its baked root.
-		embedded_vroot(prefs.vroot, prefs.vexe, input_file)
 	} else {
-		resolve_vroot_for_input(prefs.vroot, input_file)
+		v_entry_vroot(prefs, input_file)
 	}
 	// Cgen derives its root from real source paths, while an input reached through a
 	// symlink (`/tmp` and `/var` on macOS) yields the unresolved spelling. Cached
@@ -15922,6 +16029,22 @@ pub fn run(args []string) {
 	if no_builtin {
 		builtin_files = []
 	}
+	if cone_manifest != '' {
+		if backend != 'c' || building_v || is_prof || is_trace_calls || is_livemain || is_liveshared
+			|| manifest_preludes.len > 0 || file_list.len > 0 {
+			eprintln('`-print-v-files-manifest` supports the C backend, without compiler builds, profiling, call tracing, live reloading, manifest preludes or file lists')
+			exit(1)
+		}
+		mut implicit_modules := [sync_import_node().value, closure_import_node().value]
+		if check_overflow || check_casts {
+			implicit_modules << overflow_import_node().value
+		}
+		if 'is_coroutine' in prefs.user_defines {
+			implicit_modules << 'coroutines'
+		}
+		print_cone_batch(mut p.a, mut prefs, cone_inputs, builtin_files, implicit_modules)
+		return
+	}
 	if minimal_literal_output && (target.os == 'macos' || native_ssa_backend) {
 		builtin_files = builtin_files.filter(is_minimal_literal_output_builtin_file(it))
 	}
@@ -16292,6 +16415,7 @@ pub fn run(args []string) {
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
+	types.name_shared_imports_in_full(mut a)
 	p.lower_imported_features()
 	meta_mode := meta_has_possible_requests(a)
 	if meta_mode {
@@ -18086,6 +18210,7 @@ pub fn run(args []string) {
 			}
 		}
 
+		pre_tc.arm64_live = arm64_live && !is_prod
 		// Checking is complete: from here on, resolve_type may serve unmodified
 		// source nodes straight from the checker's dense per-node cache
 		// (transform invalidates every id it rewrites).
@@ -18894,6 +19019,9 @@ pub fn run(args []string) {
 			}
 			m.release_codegen_analysis_metadata()
 			mut g := wasmgen.SSAGen.new(m)
+			g.set_wasm_cabi(prefs.wasm_cabi)
+			g.set_start_on_instantiation(is_component) // a component does not export `_start`
+			g.declare_explicit_exports(a.export_fn_names.values())
 			mut main_fn := config.main_fn
 			mut exports := config.exports.clone()
 			if main_fn.len == 0 {
@@ -18913,13 +19041,21 @@ pub fn run(args []string) {
 				eprintln(err.msg())
 				exit(1)
 			}
-			wasm_existed_before := os.exists(output_file)
-			g.write(output_file) or {
-				eprintln('error writing ${output_file}')
-				exit(1)
-			}
 			for warning in g.warnings_list() {
 				eprintln('wasm: ${warning}')
+			}
+			mut wasm_bytes := g.compile()
+			if is_component {
+				doc := wit.parse(wit_source) or { panic(err) } // read_component_wit checked it
+				wasm_bytes = wit.wrap_component(wasm_bytes, doc, '') or {
+					eprintln('error: ${wit_file}:${err.msg()}')
+					exit(1)
+				}
+			}
+			wasm_existed_before := os.exists(output_file)
+			os.write_file_array(output_file, wasm_bytes) or {
+				eprintln('error writing ${output_file}')
+				exit(1)
 			}
 			b.step('wasm gen')
 			if should_run {
@@ -19765,6 +19901,9 @@ pub fn run(args []string) {
 				track_release_thread(spawn release_unreferenced_transform_helper_scopes(a,
 					transform_helper_scopes, transform_helper_release))
 			}
+			// The fresh cache has no table of direct struct field types: the workers
+			// of a compiler build read it instead of walking the structs per batch.
+			pre_tc.seed_direct_struct_field_types()
 			pre_tc.freeze_type_cache_for_forks()
 			pre_tc.discard_type_cache_overlay_after_forks()
 			mut scoped_generated_c_flags := []string{}
@@ -20187,6 +20326,13 @@ pub fn run(args []string) {
 				early_dumped_flags << target_args
 				early_dumped_flags << resolved_c_flags
 				write_v_c_flags_dump(dump_c_flags, early_dumped_flags, cc_dir)
+			}
+			// Every mode that needs no C compiler, and every error in the V program, is done
+			// by now: the object files below are the first use of the selected compiler.
+			v_require_emscripten_compiler(prefs.normalized_target_os(), c_compiler) or {
+				eprintln(err.msg())
+				cleanup_c_build_dir(cc_dir)
+				exit(1)
 			}
 			c_object_cache_stats.vroot = prefs.vroot
 			if race && !c_only && !is_o && generate_c_project.len == 0 {
@@ -25815,6 +25961,14 @@ fn v_directory_user_files(mut a flat.FlatAst, dir string, prefs &pref.Preference
 	return files
 }
 
+// imported_module_files lists the source files that an import of the module in `dir` loads.
+fn imported_module_files(mut a flat.FlatAst, dir string, prefs &pref.Preferences) []string {
+	return v_directory_user_files(mut a, dir, prefs, false, false) or {
+		prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(dir, prefs.user_defines,
+			prefs.backend, prefs.target))
+	}
+}
+
 fn collect_v_directory_user_files_rec(mut a flat.FlatAst, module_root string, dir string, prefs &pref.Preferences, is_test_command bool, mut seen_dirs map[string]bool, mut seen_files map[string]bool, mut files []string) {
 	if !os.is_dir(dir) {
 		return
@@ -25985,8 +26139,7 @@ fn expand_single_test_file_inputs(mut a flat.FlatAst, user_files []string, prefs
 
 fn same_dir_module_source_files(mut a flat.FlatAst, test_file string, module_name string, prefs &pref.Preferences) []string {
 	dir := os.dir(test_file)
-	mut all_files := prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(dir,
-		prefs.user_defines, prefs.backend, prefs.target))
+	mut all_files := module_dir_v_files(prefs, dir)
 	// A `subdirs` manifest makes several directories one source module. When a
 	// test file sits in one of those virtual directories, include
 	// the complete module instead of only its physical-directory siblings.
@@ -26162,6 +26315,18 @@ fn v_module_resolution_root(input string) string {
 
 fn nearest_vmod_root_for_file(path string) string {
 	return util.nearest_vmod_root(path) or { '' }
+}
+
+// v_entry_vroot returns the V checkout that a build of `input_file` uses, given default
+// preferences.
+fn v_entry_vroot(prefs &pref.Preferences, input_file string) string {
+	if pref.has_macos_v_caller_environment() && prefs.vexe.len > 0 {
+		// The macOS dispatcher sets VEXE to the invoking compiler. Preserve that
+		// checkout instead of selecting another V checkout around the input. A
+		// compiler produced with `v self -o /other/path` still uses its baked root.
+		return embedded_vroot(prefs.vroot, prefs.vexe, input_file)
+	}
+	return resolve_vroot_for_input(prefs.vroot, input_file)
 }
 
 // resolve_vroot_for_input resolves the V repo root for the compiler being built.
@@ -27903,6 +28068,7 @@ fn skipped_backend_modules(prefs &pref.Preferences) map[string]bool {
 	}
 	if 'skip_wasm' in prefs.user_defines {
 		skipped['v.gen.wasm'] = true
+		skipped['wit'] = true
 	}
 	if 'skip_ssa' in prefs.user_defines {
 		skipped['v.ssa'] = true
@@ -30084,6 +30250,7 @@ fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg
 	tc.no_main = 'no_main' in prefs.user_defines
 	tc.nofloat = 'nofloat' in prefs.user_defines
 	tc.is_js_backend = cfg.backend in ['js', 'ts']
+	tc.is_wasm_backend = cfg.backend == 'wasm'
 	tc.warn_about_allocs = prefs.warn_about_allocs
 	tc.warns_are_errors = cfg.warns_are_errors
 	tc.explicit_warns_are_errors = cfg.explicit_warns_are_errors
@@ -30228,6 +30395,7 @@ mut:
 	identity_source_paths         map[string]string
 	identity_source_dirs          map[string]string
 	forced_full_module_paths      map[string]bool
+	names_of_imports              map[string]bool
 	module_path_cache             map[string]V3ImportResolution
 	module_identity_cache         map[string]string
 	first_collision_seed_by_short map[string]ImportCollisionSeed
@@ -30250,13 +30418,14 @@ mut:
 
 // resolution_change returns why the program checked after the preparation
 // resolves a prepared module otherwise than the preparation did, or ''.
-fn (prepared &PreparedImports) resolution_change(prefs &pref.Preferences, project_root string, forced_full_module_paths map[string]bool, parsed_module_identities map[string]string) string {
+fn (prepared &PreparedImports) resolution_change(prefs &pref.Preferences, project_root string, forced_full_module_paths map[string]bool, names_of_imports map[string]bool, parsed_module_identities map[string]string) string {
 	if project_root != prepared.project_root {
 		return 'the project root is ${project_root}, not ${prepared.project_root}'
 	}
 	mut fresh := map[string]V3ImportResolution{}
 	for region in prepared.regions {
-		if forced_full_module_paths[region.path] != prepared.forced_full_module_paths[region.path] {
+		if forced_full_module_paths[region.path] != prepared.forced_full_module_paths[region.path]
+			|| names_of_imports[region.identity] != prepared.names_of_imports[region.identity] {
 			return 'an import collides with the prepared module ${region.path}'
 		}
 		if (parsed_module_identities[region.path] or { '' }) != (prepared.parsed_module_identities[region.path] or {
@@ -31019,14 +31188,15 @@ fn source_imports_fast_parallel(a &flat.FlatAst, files []string) []EagerSelfhost
 	return scans
 }
 
-// WaveHeaderScan is a file of an import wave that is about to be parsed: its text
-// and the modules that its header imports.
+// WaveHeaderScan is a file of an import wave that is about to be parsed: its text,
+// the modules that its header imports, and whether it seems to embed a file.
 struct WaveHeaderScan {
 	path    string
 	defines voidptr // &[]string
 mut:
 	source  string
 	imports []string
+	embeds  bool
 }
 
 fn wave_header_scan_thread(arg voidptr) voidptr {
@@ -31034,8 +31204,54 @@ fn wave_header_scan_thread(arg voidptr) voidptr {
 	scan.source = parser.read_batch_source(scan.path)
 	if scan.source.len > 0 {
 		scan.imports = source_header_imports(scan.source, unsafe { *(&[]string(scan.defines)) })
+		scan.embeds = source_seems_to_embed(scan.source)
 	}
 	return unsafe { nil }
+}
+
+// source_seems_to_embed tells whether `source` calls `$embed_file`, `$embed_dir` or
+// `$embed_files` outside a line comment and outside a string literal of one line: the
+// calls that the parser turns into values of `v.embed_file`, which the resolver then
+// imports behind the module of the file (see scan_implicit_imports). Like
+// source_header_imports it reads bytes, not tokens; nothing but the prediction of the
+// next import wave may depend on it.
+@[direct_array_access]
+fn source_seems_to_embed(source string) bool {
+	mut pos := 0
+	for {
+		at := source.index_after_('\$embed_', pos)
+		if at < 0 {
+			return false
+		}
+		pos = at + 7
+		rest := unsafe { tos(source.str + pos, source.len - pos) }
+		if !rest.starts_with('file(') && !rest.starts_with('dir(') && !rest.starts_with('files(') {
+			continue
+		}
+		mut line_start := at
+		for line_start > 0 && source[line_start - 1] != `\n` {
+			line_start--
+		}
+		mut single_quotes := 0
+		mut double_quotes := 0
+		mut in_comment := false
+		for i in line_start .. at {
+			c := source[i]
+			if c == `'` {
+				single_quotes++
+			} else if c == `"` {
+				double_quotes++
+			} else if c == `/` && source[i + 1] == `/` && single_quotes & 1 == 0
+				&& double_quotes & 1 == 0 {
+				in_comment = true
+				break
+			}
+		}
+		if !in_comment && single_quotes & 1 == 0 && double_quotes & 1 == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // source_line_end returns the index of the line end at or after `i`.
@@ -31209,9 +31425,11 @@ fn source_header_imports(source string, defines []string) []string {
 // the import lines of these files tell: the modules that they import and that no wave
 // parsed, in the order in which the resolver finds their import nodes. The imports in
 // `pending_synthetic` are the ones that the resolver splices in behind the first module
-// of the wave. The resolver stays the authority: the parser takes the files parsed
-// ahead only for a wave of exactly these files (see Parser.speculate_next_batch).
-fn predict_next_wave_files(a &flat.FlatAst, mut p parser.Parser, prefs &pref.Preferences, wave_files []string, wave_module_file_ends []int, pending_synthetic []string, parsed_modules map[string]bool, parsed_module_identities map[string]string, project_root string, mut module_path_cache map[string]V3ImportResolution, mut module_identity_cache map[string]string) []string {
+// of the wave. With `expect_embed_import`, no module imports `v.embed_file` yet and the
+// resolver splices it in behind the first module of the wave that embeds a file, ahead
+// of the closure runtime. The resolver stays the authority: the parser takes the files
+// parsed ahead only for a wave of exactly these files (see Parser.speculate_next_batch).
+fn predict_next_wave_files(a &flat.FlatAst, mut p parser.Parser, prefs &pref.Preferences, wave_files []string, wave_module_file_ends []int, pending_synthetic []string, expect_embed_import bool, parsed_modules map[string]bool, parsed_module_identities map[string]string, project_root string, mut module_path_cache map[string]V3ImportResolution, mut module_identity_cache map[string]string) []string {
 	if isnil(a.worker_pool) || a.worker_pool.size() == 0 {
 		return []string{}
 	}
@@ -31234,14 +31452,56 @@ fn predict_next_wave_files(a &flat.FlatAst, mut p parser.Parser, prefs &pref.Pre
 	for scan in scans {
 		p.preload_batch_source(scan.path, scan.source)
 	}
+	// The imports that the resolver is expected to splice in behind each module.
+	mut module_synthetic := [][]string{len: wave_module_file_ends.len}
+	mut synthetic_start := 0
+	mut pending_placed := false
+	mut embed_expected := expect_embed_import
+	embed_import := embed_file_import_node().value
+	closure_import := closure_import_node().value
+	debugger_import := debugger_import_node().value
+	for mi, module_file_end in wave_module_file_ends {
+		if module_file_end == synthetic_start {
+			continue
+		}
+		mut module_embeds := false
+		if embed_expected {
+			for fi in synthetic_start .. module_file_end {
+				if embed_import in scans[fi].imports {
+					// The file imports the module itself.
+					embed_expected = false
+					module_embeds = false
+					break
+				}
+				module_embeds = module_embeds || scans[fi].embeds
+			}
+			if module_embeds {
+				embed_expected = false
+			}
+		}
+		if !pending_placed {
+			pending_placed = true
+			// In the order of SyntheticImportsAdded.insertions_at.
+			for mod_name in pending_synthetic {
+				if module_embeds && mod_name in [closure_import, debugger_import] {
+					module_synthetic[mi] << embed_import
+					module_embeds = false
+				}
+				module_synthetic[mi] << mod_name
+			}
+		}
+		if module_embeds {
+			module_synthetic[mi] << embed_import
+		}
+		synthetic_start = module_file_end
+	}
 	// The modules that the loop below resolves, each for its first importer:
 	// the pool resolves them side by side, and the loop and the wave that
 	// parses them find the answers (see warm_import_resolutions).
 	mut warm_requests := []EagerSelfhostImport{}
 	mut warm_requested := map[string]bool{}
 	mut warm_module_start := 0
-	mut warm_synthetic_placed := false
-	for module_file_end in wave_module_file_ends {
+	for mi, module_file_end in wave_module_file_ends {
 		if module_file_end == warm_module_start {
 			continue
 		}
@@ -31257,16 +31517,13 @@ fn predict_next_wave_files(a &flat.FlatAst, mut p parser.Parser, prefs &pref.Pre
 				}
 			}
 		}
-		if !warm_synthetic_placed {
-			warm_synthetic_placed = true
-			for mod_name in pending_synthetic {
-				if mod_name !in warm_requested && mod_name !in parsed_modules
-					&& mod_name !in parsed_module_identities {
-					warm_requested[mod_name] = true
-					warm_requests << EagerSelfhostImport{
-						path:           mod_name
-						importing_file: wave_files[module_file_end - 1]
-					}
+		for mod_name in module_synthetic[mi] {
+			if mod_name !in warm_requested && mod_name !in parsed_modules
+				&& mod_name !in parsed_module_identities {
+				warm_requested[mod_name] = true
+				warm_requests << EagerSelfhostImport{
+					path:           mod_name
+					importing_file: wave_files[module_file_end - 1]
 				}
 			}
 		}
@@ -31278,8 +31535,7 @@ fn predict_next_wave_files(a &flat.FlatAst, mut p parser.Parser, prefs &pref.Pre
 	mut seen_dirs := map[string]bool{}
 	mut files := []string{}
 	mut module_start := 0
-	mut synthetic_placed := false
-	for module_file_end in wave_module_file_ends {
+	for mi, module_file_end in wave_module_file_ends {
 		if module_file_end == module_start {
 			continue
 		}
@@ -31289,13 +31545,10 @@ fn predict_next_wave_files(a &flat.FlatAst, mut p parser.Parser, prefs &pref.Pre
 					project_root, mut module_path_cache, mut seen, mut seen_dirs, mut files)
 			}
 		}
-		if !synthetic_placed {
-			synthetic_placed = true
-			for mod_name in pending_synthetic {
-				predict_wave_module(prefs, mod_name, wave_files[module_file_end - 1], parsed_modules,
-					parsed_module_identities, project_root, mut module_path_cache, mut seen, mut
-					seen_dirs, mut files)
-			}
+		for mod_name in module_synthetic[mi] {
+			predict_wave_module(prefs, mod_name, wave_files[module_file_end - 1], parsed_modules,
+				parsed_module_identities, project_root, mut module_path_cache, mut seen, mut
+				seen_dirs, mut files)
 		}
 		module_start = module_file_end
 	}
@@ -31455,7 +31708,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 	// A directory on disk is one module, however an import spells its path.
 	mut parsed_dir_identities := map[string]string{}
 	explicit_initial_imports := imports_from_file_nodes(a, initial_file_nodes)
-	canonicalize_colliding_initial_module_nodes(mut a, prefs, initial_file_nodes, explicit_initial_imports)
+	initial_own_name_imports := own_name_imports_from_file_nodes(a, initial_file_nodes)
+	canonicalize_colliding_initial_module_nodes(mut a, prefs, initial_file_nodes, explicit_initial_imports,
+		initial_own_name_imports)
 	seed_initial_module_nodes(a, initial_file_nodes, explicit_initial_imports, mut parsed_modules, mut
 		parsed_identity_dirs, mut parsed_dir_identities)
 	a.resolved_module_dirs = parsed_identity_dirs.clone()
@@ -31481,6 +31736,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 	mut identity_source_paths := map[string]string{}
 	mut identity_source_dirs := map[string]string{}
 	mut forced_full_module_paths := map[string]bool{}
+	// The names under which a module of the same name imports another one. A module only
+	// has such a name as its identity when it has no longer path.
+	mut names_of_imports := map[string]bool{}
 	mut module_path_cache := map[string]V3ImportResolution{}
 	mut module_identity_cache := map[string]string{}
 	mut first_collision_seed_by_short := map[string]ImportCollisionSeed{}
@@ -31512,11 +31770,15 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 		identity_source_paths = prepared.identity_source_paths.clone()
 		identity_source_dirs = prepared.identity_source_dirs.clone()
 		forced_full_module_paths = prepared.forced_full_module_paths.clone()
+		names_of_imports = prepared.names_of_imports.clone()
 		module_path_cache = prepared.module_path_cache.clone()
 		module_identity_cache = prepared.module_identity_cache.clone()
 		first_collision_seed_by_short = prepared.first_collision_seed_by_short.clone()
 		resolved_collision_seeds = prepared.resolved_collision_seeds.clone()
 		unresolved_modules = prepared.unresolved_modules.clone()
+	}
+	for _, module_name in initial_own_name_imports {
+		names_of_imports[module_name] = true
 	}
 	if check_overflow {
 		// C generation names the late-injected overflow helpers by their full
@@ -31817,6 +32079,20 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 					if owner_path != seed.path && owner_dir.len > 0 && scan_dir.len > 0
 						&& os.is_dir(owner_dir) && os.is_dir(scan_dir)
 						&& os.real_path(owner_dir) != os.real_path(scan_dir) {
+						if !prefs.building_v && !names_of_imports[scan_identity] {
+							// The wave can name another module of this name before the one that
+							// imports it: decide about the name here, not when that one is read.
+							mut new_dirs := []string{cap: 2}
+							if !forced_full_module_paths[owner_path] {
+								new_dirs << owner_dir
+							}
+							if !forced_full_module_paths[seed.path] {
+								new_dirs << scan_dir
+							}
+							if new_dirs.any(module_dir_imports_own_name(prefs, it, scan_identity)) {
+								names_of_imports[scan_identity] = true
+							}
+						}
 						forced_full_module_paths[owner_path] = true
 						forced_full_module_paths[seed.path] = true
 					}
@@ -31934,10 +32210,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 			mod_dir_exists := mod_dir.len > 0 && os.is_dir(mod_dir)
 			mod_real_dir := if mod_dir_exists { a.record_source_path(mod_dir) } else { '' }
 			mod_files := if mod_dir_exists {
-				v_directory_user_files(mut a, mod_dir, prefs, false, false) or {
-					prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(mod_dir,
-						prefs.user_defines, prefs.backend, prefs.target))
-				}
+				imported_module_files(mut a, mod_dir, prefs)
 			} else {
 				[]string{}
 			}
@@ -31976,7 +32249,10 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 				check_reused_dir = spelling_key !in checked_dir_spellings
 				checked_dir_spellings[spelling_key] = true
 			} else {
-				if forced_full_module_paths[mod_name] {
+				if names_of_imports[module_identity] {
+					// Do not ask the cache: another program can have used the short name.
+					module_identity = mod_name
+				} else if forced_full_module_paths[mod_name] {
 					module_identity = v_cached_collision_identity(&cache_state.manager,
 						mod_name, module_identity, mod_files)
 				}
@@ -31991,15 +32267,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 					}
 				}
 			}
-			if module_identity.len > 0 {
-				set_node_value_canonical(mut a, node_idx, module_identity)
-			}
-			cache_module := if module_identity.len > 0 { module_identity } else { mod_name }
-			record_cache_module_dependency(mut cache_state, cur_module, cache_module)
 			module_resolved := mod_dir_exists && mod_files.len > 0
-			if module_resolved {
-				a.resolved_module_dirs[cache_module] = mod_real_dir
-			}
 			if !module_resolved && !is_bundle_warmup_import {
 				a.missing_imports[node_idx] = mod_name
 				record_missing_import_hint(mut a, prefs, node_idx, mod_name, importing_file)
@@ -32016,8 +32284,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 				// The source signature can supply unchanged declarations. When it
 				// cannot, preload the files concurrently and validate them in order.
 				recorded_modules := cache_state.manager.recorded_declared_modules(mod_files) or {
-					map[string]string{}
+					map[string]modulecache.DeclaredModule{}
 				}
+				needs_own_name_imports := !already_parsed && mod_name.contains('.')
 				sources := if recorded_modules.len == 0 {
 					read_module_sources_parallel(a, mod_files)
 				} else {
@@ -32025,14 +32294,33 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 				}
 				for fi, imported_file in mod_files {
 					mut declared := ''
+					mut own_name_import := ''
 					if sources.len > 0 {
 						source := sources[fi]
 						if source.read && !already_parsed && !cache_state.manager.enabled {
 							p.preload_source(imported_file, source.source)
 						}
 						declared = declared_module_in_source(source.source)
+						if needs_own_name_imports {
+							own_name_import = pref.own_name_import_in_source(source.source, declared)
+						}
 					} else {
-						declared = recorded_modules[cache_state.manager.real_source_path(imported_file)]
+						recorded := recorded_modules[cache_state.manager.real_source_path(imported_file)]
+						declared = recorded.name
+						if needs_own_name_imports {
+							own_name_import = recorded.own_name_import
+						}
+					}
+					if own_name_import.len > 0 && own_name_import != mod_name
+						&& !is_top_level_project_module(imported_file) {
+						// Generated type texts name the types of a module by its identity,
+						// and the import aliases of a file are looked up in them first. With
+						// the short name as identity, this module would find the types of
+						// the import in place of its own (issue #35936). The modules of this
+						// name that are not parsed yet take their full path too: an importer
+						// of this module binds the short name.
+						module_identity = mod_name
+						names_of_imports[expected_module] = true
 					}
 					// A source file without a module declaration (including an
 					// entirely commented file) belongs to `main`.
@@ -32053,6 +32341,14 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 						exit(1)
 					}
 				}
+			}
+			if module_identity.len > 0 {
+				set_node_value_canonical(mut a, node_idx, module_identity)
+			}
+			cache_module := if module_identity.len > 0 { module_identity } else { mod_name }
+			record_cache_module_dependency(mut cache_state, cur_module, cache_module)
+			if module_resolved {
+				a.resolved_module_dirs[cache_module] = mod_real_dir
 			}
 			if already_parsed {
 				if module_resolved {
@@ -32198,9 +32494,12 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 			if !skip_closure_runtime && !pending.closure && !implicit_imports.has_closure {
 				pending_synthetic << closure_import_node().value
 			}
+			// The runtime of embedded files is spliced in like that, behind the first
+			// module of this wave that embeds one.
+			expect_embed_import := !pending.embed && !implicit_imports.has_embed_import
 			p.speculate_next_batch(predict_next_wave_files(a, mut p, prefs, wave_files, wave_module_file_ends,
-				pending_synthetic, parsed_modules, parsed_module_identities, project_root, mut
-				module_path_cache, mut module_identity_cache))
+				pending_synthetic, expect_embed_import, parsed_modules, parsed_module_identities,
+				project_root, mut module_path_cache, mut module_identity_cache))
 			ri_predict_ns += time.sys_mono_now() - ri_t2
 		}
 		starts, wave_parallel := parse_files_dispatch_profiled(mut p, wave_files, allow_parallel, mut parse_timing)
@@ -32301,6 +32600,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 		prepared.identity_source_paths = identity_source_paths.clone()
 		prepared.identity_source_dirs = identity_source_dirs.clone()
 		prepared.forced_full_module_paths = forced_full_module_paths.clone()
+		prepared.names_of_imports = names_of_imports.clone()
 		prepared.module_path_cache = module_path_cache.clone()
 		prepared.module_identity_cache = module_identity_cache.clone()
 		prepared.first_collision_seed_by_short = first_collision_seed_by_short.clone()
@@ -32309,7 +32609,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 		prepared.resolved_module_dirs = a.resolved_module_dirs.clone()
 	} else if prepared.ready && prepared.diverged == '' {
 		prepared.diverged = prepared.resolution_change(prefs, project_root, forced_full_module_paths,
-			parsed_module_identities)
+			names_of_imports, parsed_module_identities)
 	}
 	return was_parallel
 }
@@ -32471,17 +32771,18 @@ fn seed_initial_module_nodes(a &flat.FlatAst, initial_file_nodes []int, explicit
 }
 
 // canonicalize_colliding_initial_modules qualifies initial module names that
-// collide with an explicit import or a globally available module. Like
+// collide with an explicit import, an import alias or a globally available module. Like
 // imports_from_files it records the paths it resolves in `a`.
 fn canonicalize_colliding_initial_modules(mut a flat.FlatAst, prefs &pref.Preferences, initial_files []string, explicit_imports map[string]bool) {
-	canonicalize_colliding_initial_module_nodes(mut a, prefs, selected_file_node_ids(mut a,
-		initial_files), explicit_imports)
+	file_nodes := selected_file_node_ids(mut a, initial_files)
+	canonicalize_colliding_initial_module_nodes(mut a, prefs, file_nodes, explicit_imports,
+		own_name_imports_from_file_nodes(a, file_nodes))
 }
 
 // canonicalize_colliding_initial_module_nodes is
 // canonicalize_colliding_initial_modules for the `.file` nodes of the initial
 // files.
-fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.Preferences, initial_file_nodes []int, explicit_imports map[string]bool) {
+fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.Preferences, initial_file_nodes []int, explicit_imports map[string]bool, own_name_imports map[string]string) {
 	mut global_dirs := map[string]string{}
 	for file_idx in initial_file_nodes {
 		file_node := a.nodes[file_idx]
@@ -32490,18 +32791,28 @@ fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.P
 			continue
 		}
 		explicitly_imported := module_name in explicit_imports
+		mut collides_with_global := false
 		if !explicitly_imported {
 			if module_name !in global_dirs {
 				global_dirs[module_name] = resolve_global_module_path(prefs, module_name, module_name)
 			}
 			global_dir := global_dirs[module_name]
-			if global_dir.len == 0
-				|| import_dir_real_path(global_dir) == import_dir_real_path(os.dir(file_node.value)) {
+			collides_with_global = global_dir.len > 0
+				&& import_dir_real_path(global_dir) != import_dir_real_path(os.dir(file_node.value))
+			if !collides_with_global && own_name_imports.len == 0 {
 				continue
 			}
 		}
 		identity := initial_module_path_identity(prefs, file_node.value, module_name,
-			!explicitly_imported) or { continue }
+			collides_with_global, own_name_imports.keys()) or { continue }
+		if !explicitly_imported && !collides_with_global {
+			// An import of another module under this name takes the name in the files
+			// that write it. A test can also import the module that it belongs to.
+			if !own_name_imports.keys().any(own_name_imports[it] == module_name && it != identity)
+				|| is_top_level_project_module(file_node.value) {
+				continue
+			}
+		}
 		for child_idx in 0 .. file_node.children_count {
 			child_id := int(a.child(&file_node, child_idx))
 			if child_id >= 0 && child_id < a.nodes.len && a.nodes[child_id].kind == .module_decl {
@@ -32517,8 +32828,9 @@ fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.P
 // top of a project's sources is also qualified with the project name. That only
 // suits a module that collides with a global one: an explicit import of the short
 // name resolves to the same directory, and a second identity would load the same
-// files twice.
-fn initial_module_path_identity(prefs &pref.Preferences, file string, module_name string, qualify_by_project bool) ?string {
+// files twice. Without a v.mod, the root under which the modules `imports` were
+// found is the root of the module too.
+fn initial_module_path_identity(prefs &pref.Preferences, file string, module_name string, qualify_by_project bool, imports []string) ?string {
 	mut roots := []string{}
 	if prefs.module_search_paths.len > 0 {
 		roots << prefs.module_search_paths
@@ -32530,6 +32842,15 @@ fn initial_module_path_identity(prefs &pref.Preferences, file string, module_nam
 	project_root := nearest_vmod_root_for_file(file)
 	if project_root.len > 0 {
 		roots << v_directory_source_root(project_root)
+	} else {
+		mut cache := map[string]V3ImportResolution{}
+		for import_path in imports {
+			import_dir := resolve_project_or_pref_module_path(prefs, import_path, file,
+				os.dir(file), mut cache)
+			if import_dir.len > 0 {
+				roots << module_root_for_import_dir(import_path, import_dir)
+			}
+		}
 	}
 	file_dir := os.real_path(os.dir(file)).replace('\\', '/')
 	mut seen := map[string]bool{}
@@ -32582,6 +32903,52 @@ fn imports_from_file_nodes(a &flat.FlatAst, file_nodes []int) map[string]bool {
 			child := a.child_node(&file_node, i)
 			if child.kind == .import_decl && child.value.len > 0 {
 				imports[child.value] = true
+			}
+		}
+	}
+	return imports
+}
+
+// is_top_level_project_module reports whether the module of `file` is directly below the
+// sources of its project. The checker rejects an import that takes the name of such a
+// module, so the module keeps that name.
+fn is_top_level_project_module(file string) bool {
+	project_root := nearest_vmod_root_for_file(file)
+	return project_root.len > 0
+		&& import_dir_real_path(os.dir(os.dir(file))) == import_dir_real_path(v_directory_source_root(project_root))
+}
+
+// module_dir_imports_own_name reports whether a source file in `dir` imports another module
+// under the name of its own module, `name`.
+fn module_dir_imports_own_name(prefs &pref.Preferences, dir string, name string) bool {
+	for file in module_dir_v_files(prefs, dir) {
+		source := os.read_file(file) or { continue }
+		if pref.own_name_import_in_source(source, name).len > 0
+			&& !is_top_level_project_module(file) {
+			return true
+		}
+	}
+	return false
+}
+
+// own_name_imports_from_file_nodes returns the imports of the `.file` nodes `file_nodes`
+// that take the name of the module of their file, `import lib.zone` or
+// `import lib.other as zone` in `module zone`, with that name.
+fn own_name_imports_from_file_nodes(a &flat.FlatAst, file_nodes []int) map[string]string {
+	mut imports := map[string]string{}
+	for file_idx in file_nodes {
+		file_node := a.nodes[file_idx]
+		module_name := test_file_module_name(a, file_node)
+		if module_name.len == 0 || module_name == 'main' {
+			continue
+		}
+		mut scanned := []i32{}
+		collect_import_scan_children(a, &file_node, mut scanned)
+		for id in scanned {
+			child := a.nodes[id]
+			if child.kind == .import_decl && child.value != module_name
+				&& child.typ_text() == module_name {
+				imports[child.value] = module_name
 			}
 		}
 	}

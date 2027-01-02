@@ -22,6 +22,25 @@ Declare host callbacks with @[wasm_import_namespace: 'host'] in a .wasm.v file.
 Only called imports are emitted. The -os browser and -os wasi aliases select the
 same wasm32 ABI; they do not supply host services or remove imports.
 
+-d wasm_cabi gives exports that use strings their component-model canonical-ABI
+signatures and exports cabi_realloc. A string parameter becomes (i32 ptr, i32 len);
+a string result becomes an i32 pointer to a (ptr, len) pair. An @[export] function
+with another aggregate type, or more than 16 flat parameters, keeps its internal
+signature and is reported with a warning.
+
+-component -wit <file.wit> writes a WebAssembly component instead of a core module.
+It exports exactly the functions of the world in the WIT file, and implies
+-d wasm_cabi. The WIT export add-one is the V function that is exported as add_one.
+init functions and main run when a host instantiates the component. Limits:
+- The WIT file needs exactly one world. The world can only export functions, with
+  parameters and results of primitive types and string.
+- Guests that print, exit or have a main function can get imports like
+  imp0-wasi-snapshot-preview1-fd-write. Standard component runtimes do not provide
+  them.
+- run, crun, test, -shared and -o - are not possible.
+
+  v -b wasm -component -wit greeter.wit -o greeter.wasm greeter.v
+
 The standard C-only compiler automatically builds and runs a cached full compiler
 for this backend. Use v -compile-backend wasm self to include it in the main
 executable, or -all-backends to include every backend. A standalone compiler build

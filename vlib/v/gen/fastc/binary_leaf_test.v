@@ -27,3 +27,20 @@ fn test_fastc_overloaded_binary_dispatch_leaves_single_tokens_unchanged() {
 	assert value.source == '*(pointer)'
 	assert value.typ == flat.source_type_int
 }
+
+fn test_fastc_keeps_unary_signs_separate_from_binary_operators() ! {
+	c := generate('module main
+fn main() {
+	a := 7
+	b := 2
+	x := a -
+		-1
+	y := a - -b
+	z := a + +b
+	println(x + y + z)
+}
+', 'unary_signs.v', pref.new_preferences())!
+	assert c.contains('a- -1')
+	assert c.contains('a- -b')
+	assert c.contains('a+ +b')
+}

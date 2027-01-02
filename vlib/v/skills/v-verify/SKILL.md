@@ -34,6 +34,7 @@ allow. A contract that compiles is not a contract that is proved.
 | Check emitted unsigned arithmetic | `v verify --check-c-backend mix.v` |
 | Write a checked proof repair | `v verify --agent --repair fixed.v current.v` |
 | Preview a contract | `v verify --agent --only successor --infer-contracts current.v` |
+| Check contract compatibility | Add `--preserve-contracts` to the version comparison below |
 | Compare versions | `v verify --agent --only pick --against old.v current.v` |
 | Compare scalar functions | `v verify --only optimized --equivalent reference .` |
 | Build after verification | `v verify --build ./app .` |
@@ -101,8 +102,8 @@ For repairs and contract previews, inspect `edits_verified` separately from `exi
 The original input may still fail. Review proposed preconditions before adopting them.
 For a file in `vlib`, both commands check the edited copy and leave the input unchanged.
 
-If the verifier cannot prove `assert i == n` after `for i < n { i++ }`, `--repair`
-can insert `assert i <= n, 'invariant'` at the start of the loop in the verified copy.
+If the verifier cannot prove `assert i == 1` after `for i > 1 { i-- }`, `--repair`
+can insert `assert i >= 1, 'invariant'` at the start of the loop in the verified copy.
 
 ## Choosing proof obligations
 

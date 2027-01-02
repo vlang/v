@@ -765,11 +765,86 @@ fn (mut t Transformer) qualify_struct_default_names() {
 	for _, info in t.structs {
 		for field in info.fields {
 			node := t.checked_node(field.default_expr) or { continue }
-			if node.kind != .ident && node.children_count == 0 { continue }
 			source_file := t.a.source_files[node.pos.id] or { continue }
+			short := info.module.all_after_last('.')
+			if t.a.shared_import_names[short] {
+				t.name_module_of_default_in_full(field.default_expr, short, t.file_import_module(source_file.name, short) or {
+					info.module
+				})
+			}
+			if node.kind != .ident && node.children_count == 0 { continue }
 			t.qualify_default_names(field.default_expr, info.module, source_file.name, [])
 		}
 	}
+}
+
+// shared_imports_of_file returns the modules that `file` imports under names that mean other
+// modules in other files.
+fn (t &Transformer) shared_imports_of_file(file string) map[string]string {
+	mut imports := map[string]string{}
+	for name, _ in t.a.shared_import_names {
+		imports[name] = t.file_import_module(file, name) or { continue }
+	}
+	return imports
+}
+
+// name_module_of_default_in_full writes `module_name` for `name`, the name of the module that
+// declares the struct, in the field default `id`. An import can give that name to another module
+// in the file of the default or in one that creates the struct.
+fn (mut t Transformer) name_module_of_default_in_full(id NodeId, name string, module_name string) {
+	node := t.checked_node(id) or { return }
+	// A lambda parameter, a loop variable or the variable of an if guard can have the name too.
+	mut declared := t.default_declared_idents(node)
+	if node.children_count > 0 && t.a.node(t.first_child(node)).kind == .decl_assign {
+		declared << t.default_declared_idents(t.a.node(t.first_child(node)))
+	}
+	if declared.any(t.a.node(it).value_text() == name) { return }
+	names := {
+		name: module_name
+	}
+	typ := types.type_with_full_modules(node.typ, names, true)
+	if typ != node.typ {
+		t.set_node_typ(int(id), typ)
+	}
+	value := types.type_with_full_modules(node.source_value, names, true)
+	if value != node.source_value {
+		t.set_node_source_value(int(id), value)
+	}
+	args := node.call_type_args()
+	full_args := args.map(types.type_with_full_modules(it, names, true))
+	if full_args != args {
+		t.set_node_call_type_args(int(id), full_args)
+	}
+	if qualified := t.member_of_named_module(node, name, module_name) {
+		t.set_node(int(id), Node{ kind: .ident, value: qualified, typ: node.typ, pos: node.pos })
+		return
+	}
+	for i in 0 .. node.children_count {
+		child_id := t.child(node, i)
+		child := t.checked_node(child_id) or { continue }
+		if i == 0 && node.kind == .selector && child.kind == .ident && child.value_text() == name {
+			t.set_node_value(int(child_id), module_name)
+			continue
+		}
+		t.name_module_of_default_in_full(child_id, name, module_name)
+	}
+}
+
+// member_of_named_module returns the full name of the constant, global, function or static method
+// that `node` reads through `name`: `zone.limit`, `zone.number` or `zone.State.make`.
+fn (t &Transformer) member_of_named_module(node Node, name string, module_name string) ?string {
+	if node.kind != .selector || node.children_count == 0 { return none }
+	base := t.first_child_node(node)
+	if base.kind == .ident && base.value_text() == name {
+		if qualified := t.qualified_default_name(node.value, module_name) { return qualified }
+		qualified := '${module_name}.${node.value}'
+		return if t.is_known_fn_name(qualified) { qualified } else { none }
+	}
+	if base.kind != .selector || base.children_count == 0 { return none }
+	inner := t.first_child_node(base)
+	if inner.kind != .ident || inner.value_text() != name { return none }
+	method := flat.encode_static_type_method_name('${module_name}.${base.value}', node.value)
+	return if t.is_known_fn_name(method) { method } else { none }
 }
 
 // qualify_default_names qualifies the names in `id`, a part of a field default of `file`,
@@ -788,6 +863,10 @@ fn (mut t Transformer) qualify_default_names(id NodeId, module_name string, file
 	// A function literal is lowered to a function of the declaring module, and the names in a
 	// query are columns. A lambda in `.map(|x| x + size)` is lowered in place.
 	if node.kind in [.fn_literal, .sql_expr] { return }
+	if member := t.imported_default_member(node, file, locals) {
+		t.set_node(int(id), member)
+		return
+	}
 	if node.children_count == 0 { return }
 	is_guard := node.kind == .if_expr && t.a.node(t.first_child(node)).kind == .decl_assign
 	declared := t.default_declared_idents(node)
@@ -815,6 +894,12 @@ fn (mut t Transformer) qualify_default_names(id NodeId, module_name string, file
 				continue
 			}
 		}
+		if i == 0 && node.kind == .call {
+			// `mod.Enum.name()` calls a static method, which an enum value can share its name with.
+			if member := t.imported_default_member(child, file, locals) {
+				if member.kind == .enum_val { continue }
+			}
+		}
 		binds_implicit := if node.kind == .call {
 			i > 0 && child.kind != .lambda_expr
 		} else {
@@ -834,6 +919,47 @@ fn (mut t Transformer) qualify_default_names(id NodeId, module_name string, file
 			names << t.default_declared_idents(child).map(t.a.node(it).value_text())
 		}
 	}
+}
+
+// imported_default_member returns the node that replaces `node`, a part of a field default of
+// `file`, when it reads a constant or a global, `mod.name`, or an enum value, `mod.Enum.value`,
+// of an import of `file`. The qualified name does not need the imports of `file`, and a local of
+// the caller with the name of the import cannot take its place.
+fn (t &Transformer) imported_default_member(node Node, file string, locals []string) ?Node {
+	if node.kind != .selector || node.children_count == 0 { return none }
+	base := t.first_child_node(node)
+	if base.kind == .ident {
+		imported_module := t.default_import_module(base, file, locals)?
+		return Node{
+			kind:  .ident
+			value: t.qualified_default_name(node.value_text(), imported_module)?
+			typ:   node.typ
+			pos:   node.pos
+		}
+	}
+	if base.kind != .selector || base.children_count == 0
+		|| !t.enum_selector_may_match(node.value_text()) {
+		return none
+	}
+	imported_module := t.default_import_module(t.first_child_node(base), file, locals)?
+	type_id := flat.source_type_existing_id('${imported_module}.${base.value_text()}')?
+	// The type can be an alias of an enum.
+	enum_id := if type_id in t.enum_types { type_id } else { t.normalize_type_alias(type_id) }
+	fields := t.enum_types[enum_id] or { return none }
+	if node.value_text() !in fields { return none }
+	return Node{
+		kind:  .enum_val
+		value: '${flat.source_type_name(enum_id)}.${node.value_text()}'
+		typ:   if node.typ != 0 { node.typ } else { type_id }
+		pos:   node.pos
+	}
+}
+
+// default_import_module returns the module that the identifier `node`, a part of a field default,
+// names through an import of `file`.
+fn (t &Transformer) default_import_module(node Node, file string, locals []string) ?string {
+	if node.kind != .ident || node.value_text() in locals { return none }
+	return t.file_import_module(file, node.value_text())
 }
 
 // default_declared_idents returns the identifiers that `node`, a part of a field default,
@@ -1611,7 +1737,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 	// `n = T{...n, k: 1}` for a `mut n` keeps the fields that it does not set.
 	clone_base := (!is_pointer_type(base_type) || int(id) != t.self_update_assoc_node_id)
 		&& t.borrowed_projection_clone_required(base_id, t.trim_pointer_type(base_type))
-	cleanup_base := clone_base || (!isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+	cleanup_base := clone_base || (!isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree
 		&& (t.tc.ownership_assoc_base_moves_value(base_id) || t.assoc_base_is_new_value(base_id)))
 	// The assignment target itself is the base: its fields can be updated in
 	// place instead of copying the whole struct into a temporary.
@@ -1808,7 +1934,7 @@ fn (mut t Transformer) assoc_base_is_new_value(id NodeId) bool {
 // assoc_replacement_is_new_string is true for a value that reads strings, but keeps none of them:
 // a concatenation, or a call whose result has no part of an argument.
 fn (mut t Transformer) assoc_replacement_is_new_string(id NodeId) bool {
-	if !t.valid_node_id(id) || !t.tc.autofree_enabled() || t.cur_fn_manualfree { return false }
+	if !t.valid_node_id(id) || !t.tc.autofree_mode || t.cur_fn_manualfree { return false }
 	node := t.node_value(id)
 	if (node.kind == .paren && node.children_count == 1)
 		|| (node.kind == .or_expr && node.value in ['!', '?'] && node.children_count > 0) {
