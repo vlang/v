@@ -2263,7 +2263,8 @@ fn (h SessionHandler) handle(req http.Request) http.Response {
 		resp.set_status(.accepted)
 		return resp
 	}
-	time.sleep(time.second)
+	// longer than the request timeout of the client
+	time.sleep(3 * time.second)
 	mut resp := http.new_response(
 		body: '{"jsonrpc":"2.0","id":${envelope.id},"result":{"tools":[]}}'
 	)
@@ -2283,7 +2284,7 @@ fn test_http_2025_client_cancels_a_timed_out_request() {
 	}
 	spawn host.listen_and_serve()
 	host.wait_till_running(max_retries: 500, retry_period_ms: 10)!
-	mut client := connect_http('http://${host.addr}/mcp', request_timeout: 700 * time.millisecond)!
+	mut client := connect_http('http://${host.addr}/mcp', request_timeout: 2 * time.second)!
 	client.initialize()!
 	initialized := <-seen
 	assert initialized.contains('notifications/initialized')

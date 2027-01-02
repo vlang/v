@@ -318,7 +318,7 @@ subcommand
 }
 
 // helper functions
-fn empty_func(cmd flag.Command) ! {
+fn empty_func(_ flag.Command) ! {
 }
 
 fn test_if_string_flag_parses() {
