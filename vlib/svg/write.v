@@ -70,14 +70,19 @@ fn write_element(mut sb strings.Builder, e Element, depth int, opts WriteOptions
 	write_indent(mut sb, depth, opts)
 	sb.write_u8(`<`)
 	sb.write_string(e.tag)
+	has_style := e.style.len() > 0
 	for a in e.attrs {
+		// Parsed styles also have a raw attribute. Prefer the current properties.
+		if has_style && a.name == 'style' {
+			continue
+		}
 		sb.write_string(' ')
 		sb.write_string(a.name)
 		sb.write_string('="')
 		sb.write_string(escape_attr(a.value))
 		sb.write_u8(`"`)
 	}
-	if e.style.len() > 0 {
+	if has_style {
 		sb.write_string(' style="')
 		sb.write_string(escape_attr(e.style.str()))
 		sb.write_u8(`"`)
