@@ -5,8 +5,8 @@
 module hpke
 
 import crypto.aes
-import x.crypto.chacha20
-import x.crypto.chacha20poly1305
+import crypto.chacha20
+import crypto.chacha20poly1305
 
 // aead_nonce_length is Nn, the nonce length shared by all supported AEADs.
 const aead_nonce_length = 12

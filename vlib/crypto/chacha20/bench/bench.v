@@ -1,4 +1,4 @@
-// This is a benchmark for`x.crypto.chacha20` encryption and decryption
+// This is a benchmark for`crypto.chacha20` encryption and decryption
 //
 // Current output on my tests
 //
@@ -28,7 +28,7 @@
 //
 import x.benchmark
 import encoding.hex
-import x.crypto.chacha20
+import crypto.chacha20
 
 // randomly generated key and nonce, 32-bytes of key, 12-bytes of nonce
 const key = hex.decode('9d9603f4fc460e273b80795ea50eab5873c04f589226c7d591b5336feb32fcba')!

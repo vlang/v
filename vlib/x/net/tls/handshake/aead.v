@@ -7,8 +7,8 @@ module handshake
 
 import crypto.aes
 import crypto.cipher
-import x.crypto.chacha20poly1305
-import x.crypto.chacha20
+import crypto.chacha20poly1305
+import crypto.chacha20
 
 // aead_nonce_len is the fixed 12-byte AEAD nonce size for every TLS 1.3 cipher suite
 // (RFC 8446 §5.3 / RFC 8439 §2.8); the key schedule derives the nonce base to this length.

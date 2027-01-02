@@ -13,8 +13,8 @@ import crypto.scrypt
 import crypto.sha256
 import crypto.subtle
 import crypto.x25519
-import x.crypto.chacha20
-import x.crypto.chacha20poly1305
+import crypto.chacha20
+import crypto.chacha20poly1305
 
 // file_key_size is the size of the symmetric age file key in bytes.
 const file_key_size = 16

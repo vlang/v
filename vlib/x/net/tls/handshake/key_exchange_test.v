@@ -9,7 +9,7 @@ module handshake
 import crypto.ecdsa
 import crypto.subtle
 import tls.pki
-import x.crypto.curve25519
+import crypto.x25519
 
 // empty_store_validator builds a Validator over an empty trust store; none of
 // these tests reach chain verification. V compiles each _test.v file on its own,
@@ -155,7 +155,7 @@ fn test_rejects_invalid_uncompressed_p256_share() ! {
 // a genuine random peer share must produce its matching shared secret.
 fn test_valid_x25519_share_is_accepted() ! {
 	mut h := core_with_group(.x25519)!
-	peer := curve25519.PrivateKey.new()!
+	peer := x25519.PrivateKey.new()!
 	peer_pub := peer.public_key()!
 	share := peer_pub.bytes()!
 	secret := h.compute_shared_secret(KeyShareEntry{

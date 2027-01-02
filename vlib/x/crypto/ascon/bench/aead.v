@@ -2,7 +2,7 @@
 // already stocked `x.crypto.cacha20poly1305 for AEAD functionalities.
 //
 // Here is output in my tests, first item was `x.crypto.ascon` and the later
-// for `x.crypto.chacha20poly1305` on encryption or decryption part.
+// for `crypto.chacha20poly1305` on encryption or decryption part.
 //
 // Encryption..
 // -----------
@@ -17,7 +17,7 @@
 import encoding.hex
 import x.benchmark
 import x.crypto.ascon
-import x.crypto.chacha20poly1305
+import crypto.chacha20poly1305
 
 // randomly generated key and nonce, 16-bytes of ascon key and 32-bytes of chacha20poly1305 key.
 const key_ascon = hex.decode('7857bfb462c654d1d1b02971be021235')!
