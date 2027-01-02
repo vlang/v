@@ -629,10 +629,13 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
 	receiver_params := t.generic_receiver_param_names(decl)
 	declaring_receiver := t.generic_method_value_declaring_receiver(receiver_type, decl,
 		module_name) or { GenericMethodValueReceiver{ typ: receiver_type } }
-	mut fixed := t.receiver_fixed_type_args(decl, declaring_receiver.typ)
+	// An alias of a generic struct, `type Names = Holder[string]`, fixes the
+	// receiver's type parameters through its target: `Names` has no arguments.
+	fixed_receiver_type := t.normalize_type_alias_chain(declaring_receiver.typ)
+	mut fixed := t.receiver_fixed_type_args(decl, fixed_receiver_type)
 	if decl.node.children_count > 0 {
 		receiver_param := t.a.child_node(&decl.node, 0)
-		t.infer_generic_receiver_suffix_args(receiver_param.typ, declaring_receiver.typ, mut fixed)
+		t.infer_generic_receiver_suffix_args(receiver_param.typ, fixed_receiver_type, mut fixed)
 	}
 	explicit := normalize_generic_args(type_args, module_name)
 	own := param_names.filter(it !in receiver_params)
