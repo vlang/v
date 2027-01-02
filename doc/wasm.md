@@ -173,11 +173,10 @@ Reading `err` inside an `or` block produces a compile-time diagnostic. A Result'
 propagate to a Result-returning caller. When `!` would panic and print the error, compilation
 reports that the error value is unsupported. Use `or { ... }` to handle the failure.
 
-Floating-point calculations are supported, and `f64.str` and `f32.str` format a float as
-the shortest decimal that reads back as the same value, in plain decimal notation between
-`0.0001` and a million and scientific notation outside it. `string.f64`, `string.f32`,
-and `string.bool` parse text back into numbers and booleans. Values whose shortest form
-needs the last digits of an extreme exponent (`1e+308` scale) may print one digit short.
+Floating-point calculations are supported. `f64.str` and `f32.str` give the same text as the C
+backend: the shortest decimal digits that read back as the same value, in plain notation from
+`0.0001` up to a million and in scientific notation outside that range. `string.f64` rounds to the
+nearest value, and `string.f32` narrows that result. All of them are exact for every finite value.
 Fixed float interpolation is rejected instead of returning a placeholder value.
 
 Host functions can be declared in a `.wasm.v` file with a module import namespace:

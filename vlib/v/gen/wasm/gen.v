@@ -705,9 +705,10 @@ fn (g &Gen) called_candidate_keys(f FnInfo, candidates map[string]FnInfo, mut in
 
 // builtin_source_fns are the builtin functions compiled from their V source when
 // a program reaches them. SSA supplies its own bodies for the other ones.
-const builtin_source_fns = ['string.to_upper', 'string.to_lower', 'string.is_pure_ascii', 'string.runes',
-	'rune.to_upper', 'rune.to_lower', 'rune.map_to', 'string.split', 'string.split_nth',
-	'string.substr_unsafe', 'utf8_decode_rune', 'utf8_is_continuation']
+const builtin_source_fns = ['f64.str', 'f32.str', 'string.f64', 'string.f32', 'string.to_upper',
+	'string.to_lower', 'string.is_pure_ascii', 'string.runes', 'rune.to_upper', 'rune.to_lower',
+	'rune.map_to', 'string.split', 'string.split_nth', 'string.substr_unsafe', 'utf8_decode_rune',
+	'utf8_is_continuation']
 
 // selector_path rebuilds the dotted text of a selector chain rooted at an
 // ident: `m5` for the base of `m5.names`. It returns '' when the chain has any

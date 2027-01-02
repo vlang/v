@@ -2610,7 +2610,6 @@ fn (mut b Builder) register_functions() {
 	b.register_string_builder_stubs()
 	b.register_wasm_string_method_stubs()
 	b.register_wasm_array_method_stubs()
-	b.register_wasm_number_method_stubs()
 	b.register_path_runtime_stubs()
 	b.register_map_runtime_stubs()
 	if b.m.target.ptr_size == 8 { b.register_native_map_format_helpers() }
@@ -3275,7 +3274,9 @@ fn (b &Builder) skip_source_fn_in_module(name string, module_name string) bool {
 		return name in ['is_dir', 'is_link', 'ls', 'check_fwrite', 'check_fread']
 	}
 	if module_name == 'strconv' {
-		return name in ['f32_to_str_l', 'f32_to_str_l_with_dot', 'f64_to_str_l', 'f64_to_str_l_with_dot']
+		// The 32-bit target compiles the bodies of `float.wasm.v`.
+		return b.m.target.ptr_size == 8 && name in ['f32_to_str_l', 'f32_to_str_l_with_dot',
+			'f64_to_str_l', 'f64_to_str_l_with_dot']
 	}
 	if module_name == 'rand' {
 		return name in ['PRNG.seed', 'PRNG.free', 'PRNG.u8', 'PRNG.u16', 'PRNG.u32', 'PRNG.u64',

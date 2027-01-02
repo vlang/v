@@ -76,6 +76,9 @@ fn (mut b Builder) register_wasm_string_method_stubs() {
 	if id := b.register_runtime_function('string.clone', b.str_type, p1) {
 		b.generate_string_clone_body(id)
 	}
+	if id := b.register_runtime_function('string.bool', b.i1_type, p1) {
+		b.generate_string_bool_body(id)
+	}
 	// `[]u8.hex`: the ptr-8 body bitcasts the string value holding the digit
 	// table straight to a byte pointer, which only holds where a string value
 	// is its pointer. The wasm string is a struct, so it needs this body.
@@ -85,6 +88,45 @@ fn (mut b Builder) register_wasm_string_method_stubs() {
 	if id := b.register_runtime_function('Array_u8__hex', b.str_type, p1) {
 		b.generate_array_hex_body(id)
 	}
+}
+
+// generate_string_bool_body builds `string.bool`: the result is true for
+// the words `true` and `t`, compared one byte at a time.
+fn (mut b Builder) generate_string_bool_body(func_id int) {
+	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
+	entry := b.m.add_block(func_id, 'entry')
+	s := b.func_add_argument(func_id, b.str_type, 's')
+	s_slot := b.block_instr0(.alloca, entry, b.m.type_store.get_ptr(b.str_type))
+	b.block_instr2(.store, entry, b.void_type, s, s_slot)
+	data, len64 := b.string_data_len(entry, s_slot)
+	four := b.m.get_or_add_const(b.i64_type, '4')
+	len_is_four := b.block_instr2(.eq, entry, b.i1_type, len64, four)
+	c0 := b.block_instr1(.load, entry, b.i8_type, data)
+	c1_ptr := b.block_instr2(.add, entry, ptr_i8, data, b.m.get_or_add_const(b.i64_type, '1'))
+	c1 := b.block_instr1(.load, entry, b.i8_type, c1_ptr)
+	c2_ptr := b.block_instr2(.add, entry, ptr_i8, data, b.m.get_or_add_const(b.i64_type, '2'))
+	c2 := b.block_instr1(.load, entry, b.i8_type, c2_ptr)
+	c3_ptr := b.block_instr2(.add, entry, ptr_i8, data, b.m.get_or_add_const(b.i64_type, '3'))
+	c3 := b.block_instr1(.load, entry, b.i8_type, c3_ptr)
+	bchar_t := b.m.get_or_add_const(b.i8_type, '116')
+	bchar_r := b.m.get_or_add_const(b.i8_type, '114')
+	bchar_u := b.m.get_or_add_const(b.i8_type, '117')
+	bchar_e := b.m.get_or_add_const(b.i8_type, '101')
+	m0 := b.block_instr2(.eq, entry, b.i1_type, c0, bchar_t)
+	m1 := b.block_instr2(.eq, entry, b.i1_type, c1, bchar_r)
+	m2 := b.block_instr2(.eq, entry, b.i1_type, c2, bchar_u)
+	m3 := b.block_instr2(.eq, entry, b.i1_type, c3, bchar_e)
+	m01 := b.block_instr2(.and_, entry, b.i1_type, m0, m1)
+	m23 := b.block_instr2(.and_, entry, b.i1_type, m2, m3)
+	is_true_word := b.block_instr2(.and_, entry, b.i1_type, m01, m23)
+	is_true := b.block_instr2(.and_, entry, b.i1_type, len_is_four, is_true_word)
+	one := b.m.get_or_add_const(b.i64_type, '1')
+	len_is_one := b.block_instr2(.eq, entry, b.i1_type, len64, one)
+	first := b.block_instr1(.load, entry, b.i8_type, data)
+	is_t := b.block_instr2(.eq, entry, b.i1_type, first, bchar_t)
+	is_t_word := b.block_instr2(.and_, entry, b.i1_type, len_is_one, is_t)
+	result := b.block_instr2(.or_, entry, b.i1_type, is_true, is_t_word)
+	b.block_instr1(.ret, entry, b.void_type, result)
 }
 
 // generate_string_clone_body builds `string.clone`: one owned copy of the bytes.

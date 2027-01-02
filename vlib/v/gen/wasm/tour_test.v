@@ -999,6 +999,132 @@ fn tour_check_c_parity(tag string, source string) ![]string {
 	return want
 }
 
+// test_tour_float_text_matches_c formats random bits, every power of two with its
+// neighbours, powers of ten and the lowest subnormals, whose shortest digits only
+// exact arithmetic finds.
+fn test_tour_float_text_matches_c() {
+	lines := tour_check_c_parity('float_text_parity', '
+import math
+
+fn show(x f64) {
+	println(x.str())
+	println((-f32(x)).str())
+}
+
+fn main() {
+	show(9007199254740992.0)
+	show(1e9 / 7.0)
+	show(1.7976931348623157e308)
+	show(0.0)
+	show(f64(f32(0.0001)))
+	mut failed := 0
+	mut s := u64(0x9E3779B97F4A7C15)
+	for _ in 0 .. 10000 {
+		s ^= s << 13
+		s ^= s >> 7
+		s ^= s << 17
+		x := math.f64_from_bits(s)
+		y := math.f32_from_bits(u32(s >> 16))
+		println(x.str())
+		println(y.str())
+		if x == x && x.str().f64() != x {
+			failed++
+		}
+		if y == y && y.str().f32() != y {
+			failed++
+		}
+		show(f64(s >> 44) / 1000)
+	}
+	println("failed round trips: " + failed.str())
+	for e in 0 .. 2048 {
+		for d in -1 .. 2 {
+			println(math.f64_from_bits((u64(e) << 52) + u64(i64(d))).str())
+			println(math.f32_from_bits((u32(e) << 23) + u32(d)).str())
+		}
+	}
+	for i in 0 .. 300 {
+		println(math.f64_from_bits(u64(i)).str())
+		println(math.f32_from_bits(u32(i)).str())
+	}
+	mut p := 1.0
+	for _ in 0 .. 25 {
+		for d in -2 .. 3 {
+			show(math.f64_from_bits(math.f64_bits(p) + u64(i64(d))))
+			show(math.f64_from_bits(math.f64_bits(1.0 / p) + u64(i64(d))))
+		}
+		p *= 10
+	}
+}
+') or {
+		eprintln('> ${err}')
+		return
+	}
+	assert lines[0] == '9.007199254740992e+15'
+	assert lines[2] == '1.4285714285714287e+08'
+	assert lines[4] == '1.7976931348623157e+308'
+	assert lines[5] == '-inf'
+	assert lines[6] == '0.0'
+	assert lines[7] == '-0.0'
+	assert 'failed round trips: 0' in lines
+}
+
+// test_tour_float_parse_matches_c parses long and random decimals, midpoints
+// between two floats, the special words and malformed numbers.
+fn test_tour_float_parse_matches_c() {
+	lines := tour_check_c_parity('float_parse_parity', '
+import math
+
+fn show(s string) {
+	println(s + " " + s.f64().str() + " " + math.f64_bits(s.f64()).str() + " " +
+		math.f32_bits(s.f32()).str())
+}
+
+fn main() {
+	for s in ["450.98857e-15", "-0", "9999999999999999999", "9223372036854775808",
+		"9007199254740993", "9007199254740993.00000000000000000000001", "-0.0", "INF", "-Infinity",
+		"NaN", "-nan", "infx", "1e", "1e+", "-1e", "1__0", "1_0", "_1", "1_", "1.2.3", ".5", "5.", ".",
+		"", "-", "e5", " 1", "1 ", "1e1_0", "1e309", "-1e400", "1e-400", "0e99999999999",
+		"1e99999999999999999999", "1.7976931348623158e308", "1.7976931348623159e308",
+		"2.4703282292062327e-324", "2.4703282292062328e-324", "2.2250738585072011e-308",
+		"1.00000000000000011102230246251565404236316680908203125",
+		"1.00000000000000011102230246251565404236316680908203126"] {
+		show(s)
+	}
+	zeros := "0".repeat(1000)
+	nines := "9".repeat(900)
+	for s in ["0." + zeros + "1e1001", "1" + zeros + "e-1000", nines + "e-900", "0." + nines,
+		"9007199254740993." + zeros + "1", "9007199254740992." + nines] {
+		show(s)
+	}
+	mut x := u64(0x9E3779B97F4A7C15)
+	for i in 0 .. 12000 {
+		mut s := ""
+		for _ in 0 .. 1 + i % 3 {
+			x ^= x << 13
+			x ^= x >> 7
+			x ^= x << 17
+			s += (x >> (x & 31)).str()
+			if s.len < 22 && i & 8 == 0 {
+				s += "."
+			}
+		}
+		if i % 4 > 0 {
+			s += if i % 4 == 1 { "e-" } else { "E+" }
+			s += (x % if i % 4 == 3 { u64(20) } else { u64(330) }).str()
+		}
+		show(s)
+	}
+}
+') or {
+		eprintln('> ${err}')
+		return
+	}
+	assert lines[1].starts_with('-0 -0.0 ')
+	assert lines[2].starts_with('9999999999999999999 1e+19 ')
+	assert lines[4].starts_with('9007199254740993 9.007199254740992e+15 ')
+	assert lines[5].contains(' 9.007199254740994e+15 ')
+}
+
 // test_tour_array_changes_leave_slices_alone covers arrays that share a buffer:
 // deleting, inserting and appending must copy it first.
 fn test_tour_array_changes_leave_slices_alone() {
@@ -1132,7 +1258,7 @@ fn main() {
 }
 
 // The scratch buffer of a sort is released, and so are the buffers that a growing
-// array uses, so later arrays reuse their memory.
+// array and the float conversions use, so later arrays reuse their memory.
 fn test_tour_runtime_buffers_are_released() {
 	module := tour_compile('released_buffers', '
 fn work(n int) {
@@ -1144,7 +1270,9 @@ fn work(n int) {
 		}
 		mut empty := []int{}
 		empty.sort(a > b)
-		if a[0] != 9 {
+		x := 1.0 / f64(i + 3)
+		text := x.str()
+		if a[0] != 9 || text.f64() != x {
 			println("wrong")
 		}
 		unsafe { a.free() }
@@ -1160,7 +1288,8 @@ fn main() {
 	work(10)
 	before := address()
 	work(2000)
-	println(address() - before < 20000)
+	// The texts themselves take 64 bytes each.
+	println(address() - before < 200000)
 }
 ')!
 	tour_node_bin() or { return }
