@@ -2663,16 +2663,21 @@ fn (mut tc TypeChecker) track_prealloc_scope_assign(lhs_id flat.NodeId, rhs_id f
 // resetting releases it and marks the epoch dead. Deferred bodies are skipped:
 // they are checked where they are written, not where they run.
 fn (mut tc TypeChecker) track_prealloc_scope_call(name string, id flat.NodeId) {
-	if tc.is_in_defer(id) {
+	// Only the few calls named below are followed: classify the name before
+	// walking up to an enclosing `defer`.
+	begins := scope_lint_name_is(name, 'prealloc_scope_begin') || name == 'arena.Arena.push'
+		|| name == 'arena.Arena.temp_begin'
+	ends := !begins && (scope_lint_name_is(name, 'prealloc_scope_end')
+		|| scope_lint_name_is(name, 'prealloc_scope_free_after') || name == 'arena.Arena.reset'
+		|| name == 'arena.Arena.free' || name == 'arena.Arena.temp_end')
+	pops := !begins && !ends && (name == 'arena.Arena.pop' || name == 'arena.Arena.temp_keep')
+	if (!begins && !ends && !pops) || tc.is_in_defer(id) {
 		return
 	}
-	if scope_lint_name_is(name, 'prealloc_scope_begin') || name == 'arena.Arena.push'
-		|| name == 'arena.Arena.temp_begin' {
+	if begins {
 		tc.fn_context.scope_epoch_counter++
 		tc.fn_context.scope_epoch_stack << tc.fn_context.scope_epoch_counter
-	} else if scope_lint_name_is(name, 'prealloc_scope_end')
-		|| scope_lint_name_is(name, 'prealloc_scope_free_after') || name == 'arena.Arena.reset'
-		|| name == 'arena.Arena.free' || name == 'arena.Arena.temp_end' {
+	} else if ends {
 		mut epoch := 0
 		if tc.fn_context.scope_epoch_stack.len > 0 {
 			epoch = tc.fn_context.scope_epoch_stack.pop()
@@ -2682,7 +2687,7 @@ fn (mut tc TypeChecker) track_prealloc_scope_call(name string, id flat.NodeId) {
 		if epoch > 0 {
 			tc.fn_context.scope_dead_epochs[epoch] = name
 		}
-	} else if name == 'arena.Arena.pop' || name == 'arena.Arena.temp_keep' {
+	} else if pops {
 		if tc.fn_context.scope_epoch_stack.len > 0 {
 			tc.fn_context.scope_retired_epochs << tc.fn_context.scope_epoch_stack.pop()
 		}
@@ -5866,11 +5871,14 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		// The safe array.repeat wrapper resolves to its unsafe helper for reachability.
 		calls_safe_array_repeat := info.name == 'array.repeat_to_depth' && callee.kind == .selector
 			&& callee.value == 'repeat'
-		if tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id)
-			&& !tc.current_fn_declared_unsafe()
-			&& !tc.node_is_in_translated_file(id)
+		// Few callees require `unsafe`: ask that first, before the enclosing
+		// blocks and the attributes of the function around the call.
+		if tc.unsafe_depth == 0
 			&& (info.is_unsafe_interface_method || tc.is_declared_unsafe_fn(info.name)
 				|| tc.is_builtin_unsafe_c_call(node, info.name))
+			&& !tc.expr_is_inside_unsafe_block(id)
+			&& !tc.current_fn_declared_unsafe()
+			&& !tc.node_is_in_translated_file(id)
 			&& info.name !in ['map.delete', 'builtin.map.delete'] && !calls_safe_array_repeat {
 			if info.has_receiver && callee.kind == .selector {
 				method_name := info.name.trim_string_left('main.')
