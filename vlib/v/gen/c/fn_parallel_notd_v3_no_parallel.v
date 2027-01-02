@@ -24,11 +24,13 @@ const min_flat_cgen_parallel_items = 128
 // 16 batches keep most of that warmth while still bounding the scratch.
 const scoped_cgen_worker_batches = 16
 const min_scoped_cgen_batch_cost = 16_384
-// Each dynamic chunk starts a worker batch with cold caches as well. Sixteen
-// chunks per job still let fast cores take over the work of slow or descheduled
-// ones; thirty-two retired 2% more instructions in the stage for the same
-// balance, eight keep 14 MB more scratch alive at the peak.
-const flat_cgen_chunks_per_job = 16
+// Each dynamic chunk starts a worker batch with cold caches as well, and the
+// first derivations after a cold start are a measurable part of the stage.
+// Against sixteen chunks per job, eight retire 0.23 G fewer instructions in a
+// self compile, four 0.35 G and two 0.47 G. Four still give fast cores chunks
+// to take over from slow or descheduled ones and leave the peak footprint
+// unchanged; three keep 12 MB and two 37 MB more scratch alive at the peak.
+const flat_cgen_chunks_per_job = 4
 
 // parallel_codegen_available keeps preparation and dispatch in the same mode
 // when the compilation's pool has no workers. Standalone generators retain
