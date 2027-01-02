@@ -224,12 +224,12 @@ fn (mut t Transformer) transform_multi_sql_expr(stmts []SqlTransformStmt, db_exp
 				t.make_assign(t.make_ident(err_name), t.make_selector(t.make_ident(stmt_name),
 					'err', source_type_id('IError'))),
 			]
-			body << t.make_if(t.make_prefix(.not, t.make_selector(t.make_ident(stmt_name), 'ok',
+			body << t.make_if_with_skip_ownership_drops(t.make_prefix(.not, t.make_selector(t.make_ident(stmt_name), 'ok',
 				flat.source_type_bool)), t.make_block(fail_body), t.make_empty())
 		}
-		t.pending_stmts << t.make_if(t.make_ident(ok_name), t.make_block(body), t.make_empty())
+		t.pending_stmts << t.make_if_with_skip_ownership_drops(t.make_ident(ok_name), t.make_block(body), t.make_empty())
 	}
-	t.pending_stmts << t.make_if(t.make_prefix(.not, t.make_ident(ok_name)), t.make_block([
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(t.make_prefix(.not, t.make_ident(ok_name)), t.make_block([
 		t.make_assign(t.make_ident(result_name), t.make_optional_none_with_err(result_type,
 			t.make_ident(err_name))),
 	]), t.make_empty())
@@ -890,7 +890,7 @@ fn (mut t Transformer) sql_dynamic_query_data_item_stmts(data_name string, scope
 		}
 		cond_expr := t.sql_dynamic_condition_expr(if_item.cond)
 		return [
-			t.make_if(cond_expr, t.make_block(body_stmts), t.make_empty()),
+			t.make_if_with_skip_ownership_drops(cond_expr, t.make_block(body_stmts), t.make_empty()),
 		]
 	}
 	return t.sql_dynamic_query_data_expr_stmts(data_name, scope, item, kind, is_and)
@@ -925,7 +925,7 @@ fn (mut t Transformer) sql_dynamic_guard_item_stmts(data_name string, scope SqlT
 	then_stmts << body_stmts
 	return [
 		t.make_decl_assign_typed(tmp_name, rhs_expr, opt_type),
-		t.make_if(t.make_named_selector(tmp_name, 'ok', flat.source_type_bool), t.make_block(then_stmts),
+		t.make_if_with_skip_ownership_drops(t.make_named_selector(tmp_name, 'ok', flat.source_type_bool), t.make_block(then_stmts),
 			t.make_empty()),
 	]
 }
@@ -1064,8 +1064,10 @@ fn (mut t Transformer) sql_dynamic_if_value_expr(tokens []string, typ_id u32) No
 	cond := t.sql_dynamic_condition_expr(tokens[1..open_idx])
 	then_expr := t.sql_dynamic_value_expr(tokens[open_idx + 1..close_idx], typ_id)
 	else_expr := t.sql_dynamic_value_expr(tokens[else_idx + 2..else_close_idx], typ_id)
-	then_block := t.make_block([t.make_expr_stmt(then_expr)])
-	node := t.make_if(cond, then_block, t.make_block([t.make_expr_stmt(else_expr)]))
+	then_block := t.make_block_skip_scope_drops([t.make_expr_stmt(then_expr)])
+	node := t.make_if(cond, then_block, t.make_block_skip_scope_drops([
+		t.make_expr_stmt(else_expr),
+	]))
 	if typ_id != u32(0) {
 		t.annotate(node, typ_id)
 	}

@@ -581,7 +581,7 @@ fn (mut t Transformer) map_index_inner_map_slot(id NodeId) ?NodeId {
 		deferred_drop := t.make_call_stmt('drop_owned', [
 			t.make_ident(lookup_key_name),
 		])
-		defer_body := t.make_block([deferred_drop])
+		defer_body := t.make_block_skip_scope_drops([deferred_drop])
 		stmts << t.add_unary(defer_body, Node{ kind: .defer_stmt })
 	}
 	cleanup_key, existing_key_name := t.prepare_owned_map_set_key_cleanup(key_is_owned, info.key_type, map_expr, info.base_type, key_name, mut stmts)
@@ -957,8 +957,8 @@ fn (mut t Transformer) transform_map_index_or_expr(id NodeId, node Node) NodeId 
 	} else {
 		flat.empty_node
 	}
-	else_block := t.make_block(t.lower_map_or_body_to_stmts(body_id, val_name, result_type,
-		node.value, failure))
+	else_block := t.make_or_else_block(node.value, t.lower_map_or_body_to_stmts(body_id, val_name,
+		result_type, node.value, failure))
 	ptr_value := t.make_prefix(.mul, t.make_cast(pointer_to(info.value_type), t.make_ident(ptr_name), pointer_to(info.value_type)))
 	then_block := if source_is_optional {
 		opt_name := t.new_temp('map_opt')
@@ -989,7 +989,7 @@ fn (mut t Transformer) transform_map_index_or_expr(id NodeId, node Node) NodeId 
 			opt_else_stmts << t.make_clear_map_ptr_value(ptr_name, info.value_type)
 		}
 		opt_else_stmts << t.lower_map_or_body_to_stmts(body_id, val_name, result_type, node.value, opt_err_expr)
-		opt_else_block := t.make_block(opt_else_stmts)
+		opt_else_block := t.make_block_shared_scope_drops(t.make_or_else_block(node.value, opt_else_stmts))
 		// Only the `or` body has a checker scope; the found branches don't take drop slots.
 		t.make_block_skip_scope_drops([opt_decl, t.make_if(ok_cond, t.make_block_skip_scope_drops(ok_stmts),
 			opt_else_block)])
@@ -1813,7 +1813,7 @@ fn (mut t Transformer) make_map_key_drop_defer(key_name string, guard_name strin
 	} else {
 		drop_stmt
 	}
-	defer_body := t.make_block([guarded_stmt])
+	defer_body := t.make_block_skip_scope_drops([guarded_stmt])
 	return t.add_unary(defer_body, Node{ kind: .defer_stmt })
 }
 

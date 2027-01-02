@@ -20,6 +20,8 @@ const pending_loop_label_marker = '__v_pending_loop_label:'
 const skip_scope_drops_block_value = '__v_skip_scope_drops'
 const comptime_for_iteration_block_value = '__v_comptime_for_iteration'
 const prefix_scope_drops_block_value = '__v_prefix_scope_drops'
+const shared_scope_drops_block_value = '__v_shared_scope_drops'
+const no_scope_drops_block_value = '__v_no_scope_drops'
 // An `or` body annotated by the transformer with the scope-drop slots the checker
 // recorded for it, and an empty block that only consumes that many slots.
 const or_scope_slots_block_prefix = '__v_or_scope_slots:'
@@ -2917,6 +2919,12 @@ fn (mut g FlatGen) gen_lock_expr(id flat.NodeId, node flat.Node) {
 				}
 				g.gen_defers_from(defer_start)
 				g.trim_defers(defer_start)
+				if g.block_consumes_scope_ownership_drops(body) {
+					// The value can share the storage of a local of the block, so the locals
+					// are not freed here. The record is still used, or the next scopes would
+					// free the wrong locals.
+					_ = g.take_scope_ownership_drops()
+				}
 			} else {
 				g.gen_lock_expr_result_assign(tmp, result_type, body_id)
 			}
@@ -3984,6 +3992,15 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				g.take_scope_ownership_drop_count(node.value[consume_scope_drops_block_prefix.len..].int())
 				return
 			}
+			if node.value == shared_scope_drops_block_value {
+				// Another copy of this body follows and uses the same records.
+				records := g.ownership_record_indexes()
+				for i in 0 .. node.children_count {
+					g.gen_node(g.a.child(&node, i))
+				}
+				g.set_ownership_record_indexes(records)
+				return
+			}
 			if g.cur_fn_is_naked && g.block_is_only_asm(&node) {
 				// Clang accepts nothing but asm statements in a naked function, so
 				// not even the braces of a selected `$if` arm may surround them.
@@ -3991,6 +4008,13 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 					g.gen_node(g.a.child(&node, i))
 				}
 				return
+			}
+			slots_paused := g.ownership_slots_paused
+			if node.value == no_scope_drops_block_value {
+				g.ownership_slots_paused = true
+			}
+			defer {
+				g.ownership_slots_paused = slots_paused
 			}
 			iteration_start := g.begin_comptime_for_iteration(node.value)
 			g.writeln('{')
@@ -4073,7 +4097,12 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 					// like a `return` does, or a later test that locks them blocks forever.
 					was_contract_return := g.in_contract_return_cleanup
 					g.in_contract_return_cleanup = false
+					// The checker does not check the defers for this exit, so this copy of
+					// them uses no drop records.
+					paused := g.ownership_slots_paused
+					g.ownership_slots_paused = true
 					g.gen_fn_exit_lock_leaves_and_defers(true)
+					g.ownership_slots_paused = paused
 					g.gen_scope_ownership_drops()
 					g.in_contract_return_cleanup = was_contract_return
 					g.writeln('extern void __v_test_fail_transfer(void);')

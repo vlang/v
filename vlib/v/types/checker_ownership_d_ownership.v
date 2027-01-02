@@ -2569,9 +2569,9 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 		// in their own block.
 		return
 	}
-	if scope_node.kind == .block && tc.direct_parent_kind(frame.scope_id) == .defer_stmt {
-		// The root defer block is emitted inline by cgen each time the defer runs. It
-		// does not consume a scope-drop slot; nested blocks still do.
+	if scope_node.kind == .block && scope_node.value == flat.fn_contract_runtime_marker {
+		// cgen writes the block of a function contract only at some exits. It has no
+		// locals and does not consume a scope-drop slot; nested blocks still do.
 		return
 	}
 	if tc.comptime_for_body_depth > 0 {
@@ -2602,15 +2602,18 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 }
 
 // ownership_comma_exprs_is_inline_value_list reports whether the `comma_exprs`
-// block `id` holds the values of an `if` branch or of an `or { x, y }` fallback,
-// which are emitted inline without a block of their own.
+// block `id` holds the values of an `if` branch, a `lock` block, an `or { x, y }` fallback or a
+// branch of a returned `match`, which are emitted inline without a block of their own.
 fn (tc &TypeChecker) ownership_comma_exprs_is_inline_value_list(id flat.NodeId) bool {
 	parent_id := tc.direct_parent_id(id)
-	if !tc.valid_node_id(parent_id) || tc.a.node(parent_id).kind != .block {
+	if !tc.valid_node_id(parent_id) {
 		return false
 	}
-	parent_kind := tc.direct_parent_kind(parent_id)
-	return parent_kind == .if_expr || parent_kind == .or_expr
+	if tc.a.node(parent_id).kind == .match_branch {
+		return tc.direct_parent_kind(tc.direct_parent_id(parent_id)) == .return_stmt
+	}
+	return tc.a.node(parent_id).kind == .block
+		&& tc.direct_parent_kind(parent_id) in [.if_expr, .or_expr, .lock_expr]
 }
 
 fn (mut tc TypeChecker) ownership_live_drop_entry(name string) ?OwnershipDropEntry {
@@ -14663,6 +14666,11 @@ fn (mut tc TypeChecker) ownership_after_stmt_node(id flat.NodeId) {
 	}
 
 	if tc.ownership != unsafe { nil } && tc.ownership.pending_loop_label.len > 0 {
+		parent_id := tc.direct_parent_id(id)
+		if tc.valid_node_id(parent_id) && tc.a.node(parent_id).value == 'for_c_style_multi' {
+			// `for i, j := 0, 0; …` declares its variables before the labelled loop.
+			return
+		}
 		tc.ownership.pending_loop_label = ''
 	}
 }
@@ -14675,28 +14683,97 @@ fn (mut tc TypeChecker) ownership_add_loop_exit_snapshot(label string) {
 	if tc.ownership_effects_disabled() {
 		return
 	}
+	exit := tc.ownership_begin_loop_exit(label)
 	snapshot := tc.ownership_snapshot_frame()
-	tc.ownership_add_loop_branch_frame(snapshot, label)
+	tc.ownership_add_loop_branch_frame(snapshot, label, exit.record_index)
+	tc.ownership_restore_frame(exit.frame)
 }
 
 fn (mut tc TypeChecker) ownership_add_loop_continue_snapshot(label string) {
 	if tc.ownership_effects_disabled() {
 		return
 	}
+	exit := tc.ownership_begin_loop_exit(label)
 	snapshot := tc.ownership_snapshot_frame()
 	mut st := tc.ownership_state()
 	for i := st.branch_groups.len; i > 0; i-- {
 		group_idx := i - 1
 		if ownership_loop_group_matches(st.branch_groups[group_idx], label) {
 			base := st.branch_groups[group_idx].base
-			tc.ownership_record_loop_control_drops(base, snapshot)
+			tc.ownership_record_loop_control_drops(base, snapshot, exit.record_index)
 			st.branch_groups[group_idx].continues << ownership_frame_without_loop_locals(base, snapshot)
-			return
+			break
 		}
+	}
+	tc.ownership_restore_frame(exit.frame)
+}
+
+struct OwnershipLoopExit {
+	frame        OwnershipFrame
+	record_index int = -1
+}
+
+// ownership_begin_loop_exit checks the defers that run at a `break` or a `continue`: those of
+// the scopes inside the loop, innermost first. C generation writes these blocks again at each
+// exit, so each copy needs its own drop records. They run before the drops of the exit, so the
+// caller takes its snapshot after this and then restores `frame`. The record of the exit comes
+// before those of the loops in the deferred blocks, as in the generated code.
+fn (mut tc TypeChecker) ownership_begin_loop_exit(label string) OwnershipLoopExit {
+	frame := tc.ownership_snapshot_frame()
+	mut st := tc.ownership_state()
+	mut group_idx := st.branch_groups.len - 1
+	for group_idx >= 0 && !ownership_loop_group_matches(st.branch_groups[group_idx], label) {
+		group_idx--
+	}
+	if group_idx < 0 {
+		return OwnershipLoopExit{
+			frame: frame
+		}
+	}
+	mut record_index := -1
+	if tc.comptime_for_body_depth == 0 {
+		record_index = st.drop_loop_control_counts[st.cur_fn] or { 0 }
+		st.own_drop_records()
+		st.drop_loop_control_counts[st.cur_fn] = record_index + 1
+	}
+	tc.ownership_check_loop_defers(st.branch_groups[group_idx].base)
+	return OwnershipLoopExit{
+		frame:        frame
+		record_index: record_index
 	}
 }
 
-fn (mut tc TypeChecker) ownership_add_loop_branch_frame(frame OwnershipFrame, label string) {
+// ownership_check_loop_defers checks the defers registered since `base`, the frame at the start
+// of a loop body, innermost first. The body shares its scope with the loop variables, so the
+// last scope of `base` can hold some of them.
+fn (mut tc TypeChecker) ownership_check_loop_defers(base OwnershipFrame) {
+	st := tc.ownership_state()
+	mut defer_stmts := []flat.NodeId{}
+	for i := st.scope_frames.len; i > 0 && i >= base.scope_frames.len; i-- {
+		first := if i == base.scope_frames.len {
+			base.scope_frames[i - 1].defer_stmts.len
+		} else {
+			0
+		}
+		scope := st.scope_frames[i - 1]
+		for j := scope.defer_stmts.len; j > first; j-- {
+			defer_stmts << scope.defer_stmts[j - 1]
+		}
+	}
+	for defer_id in defer_stmts {
+		if tc.valid_node_id(defer_id) {
+			tc.ownership_check_defer_body_at_exit(defer_id, tc.a.nodes[int(defer_id)])
+		}
+	}
+	// They must not run again when the scope of the loop variables ends.
+	mut live := tc.ownership_state()
+	if base.scope_frames.len > 0 && live.scope_frames.len >= base.scope_frames.len {
+		idx := base.scope_frames.len - 1
+		live.scope_frames[idx].defer_stmts = base.scope_frames[idx].defer_stmts.clone()
+	}
+}
+
+fn (mut tc TypeChecker) ownership_add_loop_branch_frame(frame OwnershipFrame, label string, record_index int) {
 	if tc.ownership_checks_suppressed() {
 		return
 	}
@@ -14706,9 +14783,9 @@ fn (mut tc TypeChecker) ownership_add_loop_branch_frame(frame OwnershipFrame, la
 		if ownership_loop_group_matches(st.branch_groups[group_idx], label) {
 			base := st.branch_groups[group_idx].base
 			if label != '' {
-				tc.ownership_record_labelled_loop_break_drops(base, frame)
+				tc.ownership_record_labelled_loop_break_drops(base, frame, record_index)
 			} else {
-				tc.ownership_record_loop_control_drops(base, frame)
+				tc.ownership_record_loop_control_drops(base, frame, record_index)
 			}
 			st.branch_groups[group_idx].branches << ownership_frame_without_loop_locals(base, frame)
 			return
@@ -14735,7 +14812,6 @@ fn (mut tc TypeChecker) ownership_record_current_loop_iteration_drops(end_body_l
 	if tc.ownership_checks_suppressed() {
 		return
 	}
-	snapshot := tc.ownership_snapshot_frame()
 	mut base := OwnershipFrame{}
 	mut found := false
 	{
@@ -14752,10 +14828,13 @@ fn (mut tc TypeChecker) ownership_record_current_loop_iteration_drops(end_body_l
 	if !found {
 		return
 	}
+	// The defers of the body run before its drops.
+	tc.ownership_check_loop_defers(base)
+	mut st := tc.ownership_state()
+	snapshot := tc.ownership_snapshot_frame()
 	tc.ownership_check_must_consume_since_frame(base, snapshot)
 	if tc.comptime_for_body_depth == 0 {
 		entries := tc.ownership_drop_entries_since_frame(base, snapshot)
-		mut st := tc.ownership_state()
 		st.own_drop_records()
 		index := st.drop_loop_iteration_counts[st.cur_fn] or { 0 }
 		st.drop_loop_iteration_counts[st.cur_fn] = index + 1
@@ -14768,28 +14847,26 @@ fn (mut tc TypeChecker) ownership_record_current_loop_iteration_drops(end_body_l
 	}
 }
 
-fn (mut tc TypeChecker) ownership_record_loop_control_drops(base OwnershipFrame, snapshot OwnershipFrame) {
+fn (mut tc TypeChecker) ownership_record_loop_control_drops(base OwnershipFrame, snapshot OwnershipFrame, record_index int) {
 	tc.ownership_check_must_consume_since_frame(base, snapshot)
 	entries := tc.ownership_drop_entries_since_frame(base, snapshot)
-	tc.ownership_record_loop_control_entries(entries)
+	tc.ownership_record_loop_control_entries(entries, record_index)
 }
 
-fn (mut tc TypeChecker) ownership_record_labelled_loop_break_drops(base OwnershipFrame, snapshot OwnershipFrame) {
+fn (mut tc TypeChecker) ownership_record_labelled_loop_break_drops(base OwnershipFrame, snapshot OwnershipFrame, record_index int) {
 	tc.ownership_check_must_consume_since_frame(base, snapshot)
 	mut entries := tc.ownership_drop_entries_since_frame(base, snapshot)
 	entries << tc.ownership_drop_entries_for_loop_base_scope(base, snapshot)
-	tc.ownership_record_loop_control_entries(entries)
+	tc.ownership_record_loop_control_entries(entries, record_index)
 }
 
-fn (mut tc TypeChecker) ownership_record_loop_control_entries(entries []OwnershipDropEntry) {
-	if tc.comptime_for_body_depth > 0 {
+fn (mut tc TypeChecker) ownership_record_loop_control_entries(entries []OwnershipDropEntry, record_index int) {
+	if record_index < 0 {
 		return
 	}
 	mut st := tc.ownership_state()
 	st.own_drop_records()
-	index := st.drop_loop_control_counts[st.cur_fn] or { 0 }
-	st.drop_loop_control_counts[st.cur_fn] = index + 1
-	st.drop_at_loop_controls['${st.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${index}'] = entries
+	st.drop_at_loop_controls['${st.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${record_index}'] = entries
 	tc.ownership_note_drop_types(st.cur_fn, entries)
 }
 

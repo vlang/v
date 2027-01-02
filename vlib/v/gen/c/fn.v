@@ -8256,6 +8256,11 @@ fn (mut g FlatGen) gen_deferred_stmts(body_id flat.NodeId) {
 	for i in 0 .. body.children_count {
 		g.gen_node(g.a.child(&body, i))
 	}
+	if body.kind == .block && body.value != flat.fn_contract_runtime_marker
+		&& g.block_consumes_scope_ownership_drops(body) {
+		// The checker checks the block again for each exit that runs it.
+		g.gen_scope_ownership_drops()
+	}
 	g.tc.cur_scope = exit_scope
 }
 

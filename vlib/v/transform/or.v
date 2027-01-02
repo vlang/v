@@ -406,8 +406,8 @@ fn (mut t Transformer) transform_channel_receive_or_expr(id NodeId, node Node) N
 	err_expr := t.make_call_typed('sync__Channel__closed_error', [
 		t.make_ident(channel_name),
 	], source_type_id('IError'))
-	else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name,
-		info.value_type, node.value, err_expr))
+	else_block := t.make_or_else_block(node.value, t.lower_or_body_to_stmts_with_err_expr(body_id,
+		val_name, info.value_type, node.value, err_expr))
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
 	t.pending_stmts << t.make_if(t.make_prefix(.not, t.make_ident(ok_name)), else_block,
@@ -462,9 +462,9 @@ fn (mut t Transformer) transform_slice_or_expr(id NodeId, node Node) NodeId {
 	mut found_stmts := []NodeId{}
 	found_slice := t.clone_found_value(expr_id, slice_call, result_type, mut found_stmts)
 	found_stmts << t.make_named_assign(val_name, found_slice)
-	then_block := t.make_block(found_stmts)
-	else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name, result_type,
-		node.value, flat.empty_node))
+	then_block := t.make_block_skip_scope_drops(found_stmts)
+	else_block := t.make_or_else_block(node.value, t.lower_or_body_to_stmts_with_err_expr(body_id,
+		val_name, result_type, node.value, flat.empty_node))
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
 	t.pending_stmts << t.make_if(bounds_ok, then_block, else_block)
@@ -536,15 +536,15 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
 		neg_cond := t.make_infix(.lt, t.make_ident(index_name), t.make_int_literal(0))
 		wrap_assign := t.make_assign(t.make_ident(index_name), t.make_infix(.plus,
 			t.make_ident(index_name), t.array_index_len_expr(info, base_expr)))
-		prelude << t.make_if(neg_cond, t.make_block([wrap_assign]), t.make_empty())
+		prelude << t.make_if_with_skip_ownership_drops(neg_cond, t.make_block([wrap_assign]), t.make_empty())
 	}
 	prelude << t.make_decl_assign_typed(val_name, t.zero_value_for_type(result_type), result_type)
 
 	lower_ok := t.make_infix(.ge, t.make_ident(index_name), t.make_int_literal(0))
 	upper_ok := t.make_infix(.lt, t.make_ident(index_name), t.array_index_len_expr(info, base_expr))
 	found_cond := t.make_infix(.logical_and, lower_ok, upper_ok)
-	else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name,
-		result_type, node.value, flat.empty_node))
+	else_block := t.make_or_else_block(node.value, t.lower_or_body_to_stmts_with_err_expr(body_id,
+		val_name, result_type, node.value, flat.empty_node))
 	index_value0 := t.make_index(base_expr, t.make_ident(index_name), info.value_type)
 	if source_is_optional && !info.base_optional && !t.subtree_mentions_err(body_id) {
 		// The checker gives the or body one cleanup slot, so it is emitted once,
@@ -588,10 +588,10 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
 		found_stmts << t.make_named_assign(val_name, index_value)
 		ok_cond := t.make_named_selector(opt_name, 'ok', flat.source_type_bool)
 		opt_err_expr := t.result_error_expr(t.make_ident(opt_name))
-		opt_else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name,
-			result_type, node.value, opt_err_expr))
-		then_block = t.make_block([opt_decl,
-			t.make_if(ok_cond, t.make_block(found_stmts), opt_else_block)])
+		opt_else_block := t.make_block_shared_scope_drops(t.make_or_else_block(node.value,
+			t.lower_or_body_to_stmts_with_err_expr(body_id, val_name, result_type, node.value, opt_err_expr)))
+		then_block = t.make_block_skip_scope_drops([opt_decl,
+			t.make_if(ok_cond, t.make_block_skip_scope_drops(found_stmts), opt_else_block)])
 	} else {
 		// The array still owns its element, so the result gets a copy (as for a map).
 		found_value := t.clone_borrowed_projection(expr_id, index_value0, info.value_type)
@@ -608,14 +608,14 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
 	mut opt_else := flat.empty_node
 	if info.base_optional {
 		opt_err := t.result_error_expr(t.make_ident(base_opt_name))
-		opt_else = t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name,
+		opt_else = t.make_block_skip_scope_drops(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name,
 			result_type, node.value, opt_err))
 	}
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
 	if info.base_optional {
 		opt_ok := t.make_named_selector(base_opt_name, 'ok', flat.source_type_bool)
-		t.pending_stmts << t.make_if(opt_ok, t.make_block([
+		t.pending_stmts << t.make_if(opt_ok, t.make_block_skip_scope_drops([
 			t.make_if(found_cond, then_block, else_block),
 		]), opt_else)
 	} else {
@@ -2082,7 +2082,7 @@ fn (mut t Transformer) lower_nested_optional_logical_infix_part(expr Node, expr_
 		lhs_part.expr
 	}
 	lhs_assign := t.make_named_assign(logic_name, lhs_part.expr)
-	logical_if := t.make_if(cond, t.make_block(rhs_stmts), t.make_block([lhs_assign]))
+	logical_if := t.make_if_with_skip_ownership_drops(cond, t.make_block(rhs_stmts), t.make_block([lhs_assign]))
 	stmts << t.make_guarded_nested_optional_step(ok_name, [logical_if])
 	return NestedOptionalPart{
 		expr:    t.make_ident(logic_name)
@@ -2177,7 +2177,7 @@ fn (mut t Transformer) nested_optional_assign_stmts(target_name string, expr_id 
 }
 
 fn (mut t Transformer) make_guarded_nested_optional_step(ok_name string, stmts []NodeId) NodeId {
-	return t.make_if(t.make_ident(ok_name), t.make_block(stmts), t.make_empty())
+	return t.make_if_with_skip_ownership_drops(t.make_ident(ok_name), t.make_block(stmts), t.make_empty())
 }
 
 fn (mut t Transformer) nested_optional_value_type(expr_id NodeId, fallback_id u32) u32 {
@@ -2668,7 +2668,7 @@ fn (t &Transformer) or_err_is_borrowed_arg(id flat.NodeId, call flat.Node, calle
 fn (mut t Transformer) make_err_drop_defer() flat.NodeId {
 	drop_stmt := t.make_expr_stmt(t.make_call_typed('drop_owned', [t.make_ident('err')],
 		flat.source_type_void))
-	defer_body := t.make_block([drop_stmt])
+	defer_body := t.make_block_skip_scope_drops([drop_stmt])
 	defer_start := t.a.children.len
 	t.a.children << defer_body
 	return t.a.add_node(flat.Node{

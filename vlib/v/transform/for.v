@@ -183,7 +183,7 @@ fn (mut t Transformer) unsigned_inclusive_for_post_body(cond_id NodeId, post_id 
 	mut post_body := []NodeId{}
 	done := t.unsigned_loop_post_would_overflow(loop_node.value, loop_type, post_expr.op)
 	t.annotate(done, flat.source_type_bool)
-	post_body << t.make_if(done, t.make_block([t.make_added_break()]), t.make_empty())
+	post_body << t.make_if_with_skip_ownership_drops(done, t.make_block([t.make_added_break()]), t.make_empty())
 	post_body << t.transform_stmt(post_id)
 	return UnsignedInclusiveForPost{
 		cond:        new_cond
@@ -800,7 +800,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 		guarded_drop := t.make_if_with_skip_ownership_drops(t.make_ident(cleanup_guard_name), t.make_block([
 			deferred_drop,
 		]), t.make_empty())
-		defer_body := t.make_block([guarded_drop])
+		defer_body := t.make_block_skip_scope_drops([guarded_drop])
 		prefix << t.add_unary(defer_body, Node{ kind: .defer_stmt })
 	}
 	prefix << t.a.add_node(Node{
@@ -1141,7 +1141,7 @@ fn (mut t Transformer) lower_iterator_for_in(id NodeId, node Node, key_id NodeId
 	], optional_elem_type)
 	next_decl := t.make_decl_assign_typed(next_name, next_call, optional_elem_type)
 	no_value := t.make_prefix(.not, t.make_named_selector(next_name, 'ok', flat.source_type_bool))
-	break_if_done := t.make_if(no_value, t.make_block([t.make_added_break()]), t.make_empty())
+	break_if_done := t.make_if_with_skip_ownership_drops(no_value, t.make_block([t.make_added_break()]), t.make_empty())
 	elem_decls := t.make_guard_value_decls(elem_name, t.make_selector(t.make_ident(next_name),
 		'value', elem_type_id), elem_type_id)
 	mut loop_body := []NodeId{}
@@ -1479,7 +1479,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 		guarded_drop := t.make_if_with_skip_ownership_drops(t.make_ident(cleanup_guard_name), t.make_block([
 			deferred_drop,
 		]), t.make_empty())
-		defer_body := t.make_block([guarded_drop])
+		defer_body := t.make_block_skip_scope_drops([guarded_drop])
 		prefix << t.add_unary(defer_body, Node{ kind: .defer_stmt })
 	}
 	for_stmt := t.make_for_stmt(init, cond, post, new_body, node)
@@ -1487,7 +1487,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 		ok_cond := t.make_selector(optional_container, 'ok', flat.source_type_bool)
 		mut selected_body := retained_backing_stmts.clone()
 		selected_body << for_stmt
-		prefix << t.make_if(ok_cond, t.make_block(selected_body), t.make_empty())
+		prefix << t.make_if_with_skip_ownership_drops(ok_cond, t.make_block(selected_body), t.make_empty())
 	} else {
 		prefix << for_stmt
 	}

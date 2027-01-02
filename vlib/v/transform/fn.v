@@ -2083,14 +2083,14 @@ fn (mut t Transformer) transform_mut_optional_value_call_arg(arg_id NodeId, para
 	payload := t.make_selector(lvalue, 'value', payload_type)
 	payload_addr := t.make_address(payload, target_payload_id)
 	set_some := t.make_assign(t.make_ident(tmp_name), t.make_optional_some(payload_addr, target_option))
-	t.pending_stmts << t.make_if(t.make_selector(lvalue, 'ok', flat.source_type_bool), t.make_block([set_some]), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(t.make_selector(lvalue, 'ok', flat.source_type_bool), t.make_block([set_some]), t.make_empty())
 
 	tmp := t.make_ident_typed(tmp_name, target_option)
 	result_payload_ptr := t.make_selector(tmp, 'value', target_payload_id)
 	result_payload := t.make_deref(result_payload_ptr, payload_type)
 	write_some := t.make_assign(lvalue, t.make_optional_some(result_payload, arg_type))
 	write_none := t.make_assign(lvalue, t.make_optional_none(arg_type))
-	writeback := t.make_if(t.make_selector(tmp, 'ok', flat.source_type_bool), t.make_block([write_some]), t.make_block([write_none]))
+	writeback := t.make_if_with_skip_ownership_drops(t.make_selector(tmp, 'ok', flat.source_type_bool), t.make_block([write_some]), t.make_block([write_none]))
 
 	addr := t.make_address(tmp, param_type_id)
 	t.mark_mut_optional_arg(addr, arg_type)
@@ -8059,7 +8059,7 @@ fn (mut t Transformer) lower_charptr_struct_field_str(expr NodeId) NodeId {
 	quoted := t.string_plus(t.string_plus(t.make_string_literal('C"'), raw), t.make_string_literal('"'))
 	then_body := t.make_block([t.make_named_assign(res_name, quoted)])
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-	t.pending_stmts << t.make_if(cond, then_body, t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, then_body, t.make_empty())
 	return t.make_ident(res_name)
 }
 
@@ -9135,7 +9135,7 @@ fn (mut t Transformer) lower_pointer_format_s(expr NodeId, typ_id u32, elem_type
 	value_str := t.string_plus(t.make_string_literal('&'), t.wrap_string_conversion(value, elem_type_id))
 	then_body := t.make_block([t.make_named_assign(res_name, value_str)])
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-	t.pending_stmts << t.make_if(cond, then_body, t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, then_body, t.make_empty())
 	return t.make_ident(res_name)
 }
 
@@ -9225,7 +9225,7 @@ fn (mut t Transformer) signed_plus_string(expr NodeId, typ_id u32) NodeId {
 	then_body := t.make_block([
 		t.make_assign(t.make_ident(text_name), t.string_plus(t.make_string_literal('+'), t.make_ident(text_name))),
 	])
-	t.pending_stmts << t.make_if(cond, then_body, t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, then_body, t.make_empty())
 	return t.make_ident(text_name)
 }
 

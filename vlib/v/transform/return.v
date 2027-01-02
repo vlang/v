@@ -680,7 +680,7 @@ fn (mut t Transformer) convert_forwarded_optional_result(value_id NodeId, actual
 	failure := t.make_optional_none_with_err(t.semantic_type_name(expected_wrapper), return_err)
 	mut else_body := t.take_pending_since(pending_start)
 	else_body << t.make_named_assign(result_name, failure)
-	t.pending_stmts << t.make_if(t.make_selector(source, 'ok', flat.source_type_bool), t.make_block(then_body), t.make_block(else_body))
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(t.make_selector(source, 'ok', flat.source_type_bool), t.make_block(then_body), t.make_block(else_body))
 	result := t.make_ident(result_name)
 	t.annotate(result, t.semantic_type_name(expected_type))
 	return result
@@ -917,7 +917,9 @@ fn (mut t Transformer) build_return_if_chain(if_id NodeId, ret_typ_id u32, extra
 		extra_return_vals: extra_return_vals
 		source_return_id:  source_return_id
 	}
-	if expanded := t.try_expand_if_guard_with_tail(if_node, tail) { return t.make_block(expanded) }
+	if expanded := t.try_expand_if_guard_with_tail(if_node, tail) {
+		return t.make_block_skip_scope_drops(expanded)
+	}
 	cond_id := t.first_child(if_node)
 	cond_smartcasts := t.extract_all_is_exprs(cond_id)
 	else_smartcasts := t.extract_else_branch_smartcasts(cond_id)
@@ -942,7 +944,7 @@ fn (mut t Transformer) build_return_if_chain(if_id NodeId, ret_typ_id u32, extra
 		if else_node.kind == .if_expr {
 			// else-if chain: recurse, wrap resulting if-stmt in a block
 			inner := t.build_return_if_chain(else_id, ret_typ_id, extra_return_vals, source_return_id)
-			else_block = t.make_block([inner])
+			else_block = t.make_block_skip_scope_drops([inner])
 		} else {
 			else_block = t.return_block_from_branch(else_id, ret_typ_id, extra_return_vals, source_return_id)
 		}
@@ -953,7 +955,7 @@ fn (mut t Transformer) build_return_if_chain(if_id NodeId, ret_typ_id u32, extra
 	new_if := t.make_if(new_cond, then_block, else_block)
 	if cond_prelude.len == 0 { return new_if }
 	cond_prelude << new_if
-	return t.make_block(cond_prelude)
+	return t.make_block_skip_scope_drops(cond_prelude)
 }
 
 // build_return_map_index_if_guard_chain preserves the presence check while lowering a map
@@ -1007,7 +1009,7 @@ fn (mut t Transformer) build_return_map_index_if_guard_chain(if_node Node, ret_t
 		else_id := t.child(if_node, 2)
 		else_node := t.node_value(else_id)
 		else_block = if else_node.kind == .if_expr {
-			t.make_block([
+			t.make_block_skip_scope_drops([
 				t.build_return_if_chain(else_id, ret_typ_id, extra_return_vals, source_return_id),
 			])
 		} else {
@@ -1016,7 +1018,7 @@ fn (mut t Transformer) build_return_map_index_if_guard_chain(if_node Node, ret_t
 	}
 	t.pending_stmts = outer_pending
 	result << t.make_if(found_cond, then_block, else_block)
-	return t.make_block(result)
+	return t.make_block_skip_scope_drops(result)
 }
 
 // try_expand_return_if detects a `return if cond { a } else { b }` pattern
