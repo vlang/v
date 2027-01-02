@@ -364,7 +364,7 @@ fn (mut t Transformer) clone_map_lookup_hit(value NodeId, typ u32, hit NodeId, a
 // entry of the map and not the default of a missing key. It returns none for other values, and
 // for a default that does not allocate. Only -autofree copies such a read implicitly.
 fn (mut t Transformer) map_lookup_hit(value NodeId) ?NodeId {
-	if isnil(t.tc) || !t.tc.autofree_enabled() { return none }
+	if isnil(t.tc) || !t.tc.autofree_mode { return none }
 	mut id := t.unwrap_parens(value)
 	if t.a.node(id).kind == .prefix && t.a.node(id).op == .mul {
 		id = t.unwrap_parens(t.first_child(t.a.node(id)))
@@ -386,7 +386,7 @@ fn (mut t Transformer) map_lookup_hit(value NodeId) ?NodeId {
 // the block that contains the lookup. Plain -ownership keeps that placement, because this fix
 // must not change its output.
 fn (mut t Transformer) make_map_lookup_if(cond NodeId, then_stmts []NodeId, else_stmts []NodeId) NodeId {
-	marks_blocks := !isnil(t.tc) && t.tc.autofree_enabled()
+	marks_blocks := !isnil(t.tc) && t.tc.autofree_mode
 	then_block := if marks_blocks {
 		t.make_block_skip_scope_drops(then_stmts)
 	} else {
@@ -1335,7 +1335,7 @@ fn (t &Transformer) map_key_expr_creates_owned_value(id NodeId, key_type_name_id
 // interpolation `node` has a single unformatted string part read from existing
 // storage, which the transform lowers to that string instead of a new one.
 fn (t &Transformer) string_interp_lowers_to_borrowed_string(node flat.Node) bool {
-	if node.children_count != 1 || isnil(t.tc) || !t.tc.autofree_enabled() {
+	if node.children_count != 1 || isnil(t.tc) || !t.tc.autofree_mode {
 		return false
 	}
 	part := t.a.nodes[int(t.a.child(&node, 0))]

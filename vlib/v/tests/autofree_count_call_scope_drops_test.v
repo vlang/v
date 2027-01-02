@@ -19,8 +19,8 @@ fn test_ownership_count_call_takes_no_drop_record() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_count_call_scope_drops_source)!
 	for flag in ['-autofree', '-ownership'] {
-		args := [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-gc', 'none', '-d',
-			'trace_free', '-d', 'trace_malloc', flag, 'run', source]
+		args := [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-gc', 'none', '-d', 'trace_free',
+			'-d', 'trace_malloc', flag, 'run', source]
 		out := os.exec(args)
 		assert out.exit_code == 0, '${flag}: ${out.output}'
 		assert out.output.contains("['a', 'b2']"), '${flag}: ${out.output}'

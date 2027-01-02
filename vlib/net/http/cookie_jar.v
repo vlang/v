@@ -86,7 +86,7 @@ fn path_matches(request_path string, cookie_path string) bool {
 }
 
 // set_cookies stores the cookies returned for `raw_url`. Existing cookies
-// with the same name, domain and path are replaced.
+// with the same name, domain and path are replaced, and keep their place.
 // Invalid, hostless and non-HTTP(S) URLs are ignored, as are invalid or unrelated domains.
 pub fn (mut j CookieJar) set_cookies(raw_url string, cookies []Cookie) {
 	host := jar_host_of(raw_url)
@@ -95,6 +95,9 @@ pub fn (mut j CookieJar) set_cookies(raw_url string, cookies []Cookie) {
 	}
 	req_path := jar_path_of(raw_url)
 	now := time.now()
+	// Drop expired cookies first, so that one that is set again does not keep its old place
+	// (RFC 6265 §5.3). `filter` returns a new array, so copies of the jar are not changed below.
+	j.cookies = j.cookies.filter(it.expires.is_zero() || it.expires >= now)
 	for c in cookies {
 		mut cookie := c
 		if cookie.domain == '' {
@@ -136,23 +139,31 @@ pub fn (mut j CookieJar) set_cookies(raw_url string, cookies []Cookie) {
 		if cookie.max_age > 0 {
 			cookie.expires = now.add_seconds(cookie.max_age)
 		}
-		if cookie.max_age < 0 {
+		if cookie.max_age < 0 || (!cookie.expires.is_zero() && cookie.expires < now) {
 			// delete: remove matching cookies
 			j.cookies = j.cookies.filter(!(it.name == cookie.name
 				&& it.domain == cookie.domain && it.path == cookie.path))
 			continue
 		}
-		// remove existing
-		j.cookies = j.cookies.filter(!(it.name == cookie.name
-			&& it.domain == cookie.domain && it.path == cookie.path))
 		// Secure controls transmission; cookies are filtered when read.
-		j.cookies << cookie
+		mut existing := -1
+		for i, stored in j.cookies {
+			if stored.name == cookie.name && stored.domain == cookie.domain
+				&& stored.path == cookie.path {
+				existing = i
+				break
+			}
+		}
+		if existing >= 0 {
+			j.cookies[existing] = cookie
+		} else {
+			j.cookies << cookie
+		}
 	}
-	// drop expired
-	j.cookies = j.cookies.filter(!(!it.expires.is_zero() && it.expires < now))
 }
 
 // cookies returns the cookies that should be sent with a request to `raw_url`.
+// Cookies with longer paths come first, then the ones that were stored first (RFC 6265 §5.4).
 // Invalid, hostless and non-HTTP(S) URLs return no cookies.
 pub fn (j CookieJar) cookies(raw_url string) []Cookie {
 	host := jar_host_of(raw_url)
@@ -182,6 +193,10 @@ pub fn (j CookieJar) cookies(raw_url string) []Cookie {
 		}
 		out << c
 	}
+	// The sort is stable, so cookies with equally long paths stay in creation order.
+	out.sort_with_compare(fn (a &Cookie, b &Cookie) int {
+		return b.path.len - a.path.len
+	})
 	return out
 }
 

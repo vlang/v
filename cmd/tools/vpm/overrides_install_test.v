@@ -162,13 +162,18 @@ fn override_metadata_once(mut listener net.TcpListener, repo string) {
 
 fn test_min_v_rejection_for_registered_and_direct_repositories() {
 	for index, required in ['99.0.0', 'not-a-version'] {
+		expected := if index == 0 {
+			'requires V ${required}'
+		} else {
+			'malformed `min_v` value `${required}`'
+		}
 		repo := override_repo('min-v-${index}')!
 		override_tag(repo, 'pkg', 'v1.0.0', required, ['does.not.exist'], [])!
 		override_project('min-v-project-${index}', [], [])!
 		store := os.join_path(override_test_root, 'min-v-store-${index}')
 		test_utils.set_test_env(store)
 		direct := cmd_fail_args(@LOCATION, [override_vpm_exe, 'install', repo])
-		assert direct.output.contains('requires V ${required}'), direct.output
+		assert direct.output.contains(expected), direct.output
 		assert !direct.output.contains('Scanning `does.not.exist`'), direct.output
 		assert !os.exists(os.join_path(store, 'pkg'))
 		mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
@@ -178,7 +183,7 @@ fn test_min_v_rejection_for_registered_and_direct_repositories() {
 			'install', 'publisher.pkg'])
 		server.wait()
 		listener.close()!
-		assert registered.output.contains('requires V ${required}'), registered.output
+		assert registered.output.contains(expected), registered.output
 		assert !registered.output.contains('Scanning `does.not.exist`'), registered.output
 		assert !os.exists(os.join_path(store, 'publisher', 'pkg'))
 	}

@@ -55,6 +55,17 @@ fn (ts &TestSession) test_resume(file string) !TestResume {
 	return ts.read_test_resume(file, os.read_file(file)!)
 }
 
+// already_passed reports whether the progress of an earlier run has a success record for `file`.
+// It writes nothing. The worker reports the records that cannot be read.
+fn (ts &TestSession) already_passed(file string) bool {
+	if !ts.can_resume_file(file) {
+		return false
+	}
+	source := os.read_file(file) or { return false }
+	resume := ts.read_test_resume(file, source) or { return false }
+	return resume.passed
+}
+
 fn (ts &TestSession) read_test_resume(file string, source string) !TestResume {
 	// Separate files and compiler options, including function filters. Hash the
 	// test source too, so editing a previously successful test makes it pending.

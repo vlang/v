@@ -334,19 +334,30 @@ static void start_worker(void) {
     close(pair[1]);
 }
 
-static int incremental(void) {
-    if (channel < 0) return 0;
-    unsigned char actual[32], expected[32];
-    if (!initialized) {
-        ssize_t n = recv(channel, actual, 32, MSG_PEEK | MSG_DONTWAIT);
-        if (n < 32) return 0;
-        if (recv(channel, actual, 32, MSG_WAITALL) != 32 ||
-            !recent[0].entries || memcmp(actual, recent[0].digest, 32)) {
-            stop_worker();
-            return 0;
-        }
-        initialized = 1;
+// Only the host can tell whether the worker parsed the executable's sources.
+// Check even before the first save so a stale build never looks ready.
+static void check_worker(void) {
+    if (initialized || channel < 0) return;
+    unsigned char actual[32];
+    ssize_t n = recv(channel, actual, sizeof actual, MSG_PEEK | MSG_DONTWAIT);
+    if (n != sizeof actual) return;
+    if (recv(channel, actual, sizeof actual, MSG_WAITALL) != sizeof actual) {
+        stop_worker();
+        return;
     }
+    if (!recent[0].entries || memcmp(actual, recent[0].digest, sizeof actual)) {
+        fprintf(stderr, "[live] compiler sources differ from executable; rebuild and restart for incremental reloads\n");
+        stop_worker();
+        return;
+    }
+    initialized = 1;
+    fprintf(stderr, "[live] compiler ready\n");
+}
+
+static int incremental(void) {
+    check_worker();
+    if (!initialized || channel < 0) return 0;
+    unsigned char actual[32], expected[32];
     size_t idx = LIVE_FILES;
     for (size_t i = 0; i < LIVE_FILES; i++) {
         if (!memcmp(sources[i].bytes, baseline[i].bytes, 32)) continue;
@@ -424,6 +435,7 @@ static void *watch_sources(void *unused) {
             stop_worker();
             worker = 0;
         }
+        check_worker();
         if (!pending) {
             wait_for_save();
             if (!changed()) continue;

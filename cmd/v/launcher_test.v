@@ -107,6 +107,7 @@ fn test_native_backend_aliases_reach_self_and_test_without_targeting_the_helper(
 
 fn test_external_tool_build_args_drop_non_binary_modes() {
 	assert external_tool_build_args('vfmt', ['-cross', '-os', 'windows', '-arch', 'x64']) == []string{}
+	assert external_tool_build_args('vtest', ['-b', 'wasm', '-component', '-wit', 'a.wit']) == []string{}
 	assert external_tool_build_args('vfmt', ['-silent', '-N', '-W', '-check', '-check-syntax']) == [
 		'-silent',
 		'-N',
@@ -143,7 +144,7 @@ fn test_tool_build_args_leave_the_test_selection_to_the_tool() {
 		]
 	}
 	// Here it is the value of another option.
-	assert external_tool_build_args('vtest', ['-cflags', '-run-only']) == ['-cflags', '-run-only']
+	assert external_tool_build_args('vtest', ['-d', '-run-only']) == ['-d', '-run-only']
 }
 
 fn test_diagnostic_external_tool_build_args_disable_gc() {
@@ -168,9 +169,15 @@ fn test_diagnostic_external_tool_build_args_disable_gc() {
 fn test_external_tool_build_args_leave_ownership_modes_to_the_tool() {
 	// Ownership modes describe the programs a helper compiles. The launcher passes them
 	// to the tool again at run time, so they must not be part of the helper's own build.
-	assert external_tool_compile_args('vtest', ['-ownership', '-autofree', '-gc', 'none']) == [
+	prefix := ['-ownership', '-autofree', '-gc', 'none']
+	assert external_tool_compile_args('vtest', prefix) == []string{}
+	assert external_tool_runtime_args('test', prefix, ['test', 'f_test.v']) == [
+		'-ownership',
+		'-autofree',
 		'-gc',
 		'none',
+		'test',
+		'f_test.v',
 	]
 	assert external_tool_compile_args('vbug-report-send', ['--ownership', '-cc', 'gcc']) == [
 		'-cc',
@@ -275,7 +282,7 @@ fn test_formatter_backend_options_are_runtime_preferences() {
 			'fmt',
 			'source.v',
 		]
-		assert external_tool_compile_args('vtest', prefix) == ['-cc', 'clang', '-gc', 'none']
+		assert external_tool_compile_args('vtest', prefix) == ['-cc', 'clang']
 		joined_prefix := ['-cc', 'clang', '${flag}=js', '-gc', 'none']
 		assert external_tool_compile_args('vfmt', joined_prefix) == ['-cc', 'clang', '-gc', 'none']
 		assert external_tool_runtime_args('fmt', joined_prefix, ['fmt', 'source.v']) == [
@@ -283,7 +290,7 @@ fn test_formatter_backend_options_are_runtime_preferences() {
 			'fmt',
 			'source.v',
 		]
-		assert external_tool_compile_args('vtest', joined_prefix) == ['-cc', 'clang', '-gc', 'none']
+		assert external_tool_compile_args('vtest', joined_prefix) == ['-cc', 'clang']
 	}
 }
 
@@ -691,15 +698,109 @@ fn test_test_runners_are_built_without_the_coverage_folder() {
 
 fn test_host_tool_filters_preserve_other_option_operands() {
 	for value in ['-arch', '-os', '-cross', '-arch=amd64', '-os=linux', '-b', '-backend=wasm'] {
-		for option in ['-cflags', '-ldflags', '-d', '-o', '-cf'] {
+		for option in ['-d', '-o', '-cf'] {
 			prefix := [option, value]
 			assert external_tool_compile_args('vtest', prefix) == prefix
 			assert external_tool_build_args('vtest', prefix) == prefix
 		}
 	}
 	prefix := ['-cc', 'clang', '-cflags', '-arch', '-cflags', 'arm64', '-arch', 'amd64']
-	assert external_tool_compile_args('vtest', prefix) == ['-cc', 'clang', '-cflags', '-arch',
-		'-cflags', 'arm64']
+	assert external_tool_compile_args('vtest', prefix) == ['-cc', 'clang']
+	// `-cflags` and `-ldflags` describe the tests, so the session runner is built without them.
+	for option in ['-cflags', '-ldflags'] {
+		for value in ['-arch', '-os', '-d', '-o', '-cf', '-fsanitize=address'] {
+			assert external_tool_compile_args('vtest', [option, value]) == []string{}, option
+		}
+	}
+}
+
+fn test_test_session_runners_are_built_without_the_test_target_flags() {
+	// The session compiles its tests with these options; its own runner must not inherit them.
+	for tool in test_session_tools {
+		assert external_tool_compile_args(tool, ['-gc', 'none', '-g', '-cc', 'gcc', '-cflags',
+			'-O0 -fno-omit-frame-pointer -fsanitize=address,leak']) == [
+			'-g',
+			'-cc',
+			'gcc',
+		], tool
+		assert external_tool_compile_args(tool, ['-ldflags', '-fsanitize=address', '-race']) == []string{}, tool
+		assert external_tool_compile_args(tool, ['-prealloc', '-d', 'track_heap', '-d',
+			'track_heap_test_stub']) == []string{}, tool
+		assert external_tool_compile_args(tool, ['-d', 'vrace', '-d', 'prealloc_stats', '-d',
+			'prealloc_trace_malloc']) == []string{}, tool
+	}
+	// A define that is not an allocator or heap-tracking switch stays in the runner build.
+	assert external_tool_compile_args('vtest', ['-d', 'custom_flag', '-d', '-track_heap']) == [
+		'-d',
+		'custom_flag',
+		'-d',
+		'-track_heap',
+	]
+	// Other launcher helpers keep the caller's options.
+	assert external_tool_compile_args('vdemo', ['-gc', 'none', '-cflags', '-O0']) == [
+		'-gc',
+		'none',
+		'-cflags',
+		'-O0',
+	]
+	// The tests that the runner compiles still receive the caller's flags.
+	prefix := ['-gc', 'none', '-cflags', '-O0 -fsanitize=address,leak', '-race', '-prealloc', '-d',
+		'track_heap']
+	assert external_tool_runtime_args('test', prefix, ['test', 'one_test.v']) == [
+		...prefix,
+		'test',
+		'one_test.v',
+	]
+}
+
+fn test_test_session_fallback_build_keeps_the_flags_of_the_caller() {
+	mut previous := map[string]string{}
+	for name in optional_compiler_target_flags {
+		previous[name] = os.getenv(name)
+		os.setenv(name, '', true)
+	}
+	defer {
+		for name, value in previous {
+			os.setenv(name, value, true)
+		}
+	}
+	prefix := ['-check', '-g', '-gc', 'none', '-cflags', '--sysroot=/opt/sdk', '-b', 'js', '-arch',
+		'arm64']
+	for tool in test_session_tools {
+		// Backend and target options still describe only the tests.
+		assert test_session_fallback_build_args(tool, prefix)? == ['-g', '-gc', 'none', '-cflags',
+			'--sysroot=/opt/sdk'], tool
+		// A second build with the same flags would only fail again.
+		assert test_session_fallback_build_args(tool, ['-g', '-cc', 'gcc', '-b', 'js']) == none, tool
+		assert test_session_fallback_build_args(tool, ['-cc', 'musl-gcc']) == none, tool
+	}
+	assert test_session_fallback_build_args('vfmt', prefix) == none
+	os.setenv('LDFLAGS', '-L/opt/sdk/lib', true)
+	assert test_session_fallback_build_args('vtest', ['-g'])? == ['-g']
+	assert test_session_fallback_build_args('vfmt', ['-g']) == none
+}
+
+fn test_test_session_runner_keeps_the_c_allocator_for_a_musl_target_compiler() {
+	// A musl-gcc session runner links no collector: musl images do not install a musl libgc.
+	assert external_tool_compile_args('vtest', ['-cc', 'musl-gcc', '-gc', 'none']) == [
+		'-cc',
+		'musl-gcc',
+		'-gc',
+		'none',
+	]
+	assert external_tool_compile_args('vtest', ['-cc', 'musl-gcc', '-cflags',
+		'-ftrack-macro-expansion=0']) == ['-cc', 'musl-gcc', '-gc', 'none']
+	assert external_tool_compile_args('vtest', ['-cc', '/usr/bin/x86_64-linux-musl-gcc']) == [
+		'-cc',
+		'/usr/bin/x86_64-linux-musl-gcc',
+		'-gc',
+		'none',
+	]
+	assert external_tool_compile_args('vtest', ['-cc', 'gcc']) == ['-cc', 'gcc']
+	assert external_tool_compile_args('vtest', ['-cc', 'clang', '-cflags', '-cc=musl-gcc']) == [
+		'-cc',
+		'clang',
+	]
 }
 
 fn test_standalone_pgo_only_runs_the_in_tree_compiler() {

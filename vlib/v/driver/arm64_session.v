@@ -39,7 +39,6 @@ $if !skip_arm64 ? {
 		mut initial := []u8{}
 		for digest in digests { initial << digest }
 		os.fd_write(0, sha256.sum256(initial).bytestr())
-		eprintln('[live] compiler ready')
 		for {
 			request := os.get_line()
 			if request == '' { return }

@@ -178,16 +178,22 @@ fn test_connection_options_in_lists_and_repeated_fields() {
 	assert request_has_connection_close(req)
 	assert should_close_connection(&req, &http.Response{}, false)
 	resp := http.Response{ header: http.new_header(key: .connection, value: 'close, TE') }
-	other := http.Request{ version: .v1_1, header: http.new_header(
-		key:   .connection
-		value: 'x-close'
-	) }
+	other := http.Request{
+		version: .v1_1
+		header:  http.new_header(
+			key:   .connection
+			value: 'x-close'
+		)
+	}
 	assert !request_has_connection_close(other)
 	assert should_close_connection(&other, &resp, false)
-	old := http.Request{ version: .v1_0, header: http.new_header(
-		key:   .connection
-		value: 'TE, keep-alive'
-	) }
+	old := http.Request{
+		version: .v1_0
+		header:  http.new_header(
+			key:   .connection
+			value: 'TE, keep-alive'
+		)
+	}
 	assert !should_close_connection(&old, &http.Response{}, false)
 }
 

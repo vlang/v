@@ -148,7 +148,7 @@ fn test_raw_decode_string() {
 }
 
 fn test_raw_decode_string_escape() {
-	jstr := json.decode[json.Any]('"\u001b"')!
+	jstr := json.decode[json.Any](r'"\u001b"')!
 	str := jstr.str()
 	assert str.len == 1
 	assert str[0] == 27

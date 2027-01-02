@@ -21,7 +21,12 @@ fn (g &Parser) render_struct_literal_field_value(value_tokens []FastcExpressionT
 			field_value:    '(chan){0}'
 		}
 	}
-	if fixed_element_type_source_id := fastc_fixed_array_element_type(expected_type_source_id) {
+	fixed_element_type_source_id := if flat.source_type_query(expected_type_source_id).has(.c_pointer_suffix) {
+		u32(0)
+	} else {
+		fastc_fixed_array_element_type(expected_type_source_id) or { u32(0) }
+	}
+	if fixed_element_type_source_id != 0 {
 		fixed_element_type := fixed_element_type_source_id
 
 		array_end := if value_tokens.len > 0 && value_tokens.last().tok == .not {
@@ -150,7 +155,8 @@ fn (g &Parser) erased_generic_struct_literal_type(tokens []FastcExpressionToken)
 // fastc_struct_field_initializer emits braces for a nested compound literal
 // used in a static initializer. GCC rejects nested compound literal expressions here.
 fn fastc_struct_field_initializer(field_type u32, value string) string {
-	if fastc_fixed_array_element_type(field_type) != none {
+	if !flat.source_type_query(field_type).has(.c_pointer_suffix)
+		&& fastc_fixed_array_element_type(field_type) != none {
 		return fastc_static_fixed_array_initializer(value)
 	}
 	mut inner := value

@@ -146,3 +146,66 @@ fn test_serves_files_with_coop_and_coep() {
 	assert head.status_code == 200
 	assert head.body == ''
 }
+
+struct ServedPage {
+	url    string
+	status int
+	body   string
+}
+
+// fetch_from_serve_command builds the tool, runs `serve <dir> --port 0`, and fetches the URL that
+// the tool prints. It returns errors instead of asserting, because a test function that fails with
+// `!` does not run its `defer` blocks, and the child process would be left running.
+fn fetch_from_serve_command() !ServedPage {
+	root := new_test_root('serve')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	site := os.join_path(root, 'site')
+	os.mkdir(site)!
+	os.write_file(os.join_path(site, 'index.html'), 'served')!
+	exe := os.join_path(root, 'vbrowser.exe')
+	build := os.exec([@VEXE, '-o', exe, @DIR])
+	if build.exit_code != 0 {
+		return error('could not build the tool: ${build.output}')
+	}
+	mut p := os.new_process(exe)
+	p.set_args(['serve', site, '--port', '0'])
+	p.set_redirect_stdio_merged()
+	p.run()
+	defer {
+		p.signal_kill()
+		p.wait()
+		p.close()
+	}
+	mut output := ''
+	sw := time.new_stopwatch()
+	// The last banner line contains `SharedArrayBuffer`.
+	for !output.contains('SharedArrayBuffer') {
+		if sw.elapsed() > 20 * time.second {
+			return error('no banner after ${sw.elapsed()}, output: `${output}`')
+		}
+		is_alive := p.is_alive()
+		if chunk := p.pipe_read(.stdout) {
+			output += chunk
+		} else if !is_alive {
+			return error('the tool exited with code ${p.code}, output: `${output}`')
+		} else {
+			time.sleep(5 * time.millisecond)
+		}
+	}
+	url := output.find_between(' at ', '\n').trim_space()
+	response := http.get(url) or { return error('could not fetch `${url}`: ${err.msg()}') }
+	return ServedPage{url, response.status_code, response.body}
+}
+
+fn test_serve_prints_the_bound_address() {
+	page := fetch_from_serve_command() or {
+		assert false, err.msg()
+		return
+	}
+	assert page.url.starts_with('http://127.0.0.1:')
+	assert page.url.all_after_last(':').int() > 0
+	assert page.status == 200
+	assert page.body == 'served'
+}

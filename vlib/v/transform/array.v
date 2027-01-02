@@ -593,7 +593,7 @@ fn (mut t Transformer) lower_array_init_to_runtime(id NodeId, node Node) NodeId 
 // The fill loop evaluates its initializer once per row. A constructor or a
 // clone already inserted for a borrowed source supplies independent storage.
 fn (t &Transformer) array_init_has_independent_row(source NodeId, value NodeId) bool {
-	if source < 0 || isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree {
+	if source < 0 || isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree {
 		return false
 	}
 	if t.a.node(source).kind == .array_init { return true }
@@ -821,7 +821,7 @@ fn (mut t Transformer) build_runtime_array_literal(node Node, array_type u32, el
 	// Propagation can leave the literal partially filled. Use the same cleanup
 	// order as struct field copies, including when the two literals nest.
 	copy_start := t.partial_field_copies.len
-	track := !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+	track := !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree
 		&& t.fixed_array_literal_needs_ordered_temps(node)
 	if track {
 		t.partial_field_copies << PartialFieldCopy{
@@ -1677,7 +1677,7 @@ fn (mut t Transformer) detach_owned_array_slice_for_mutation(array_value NodeId,
 }
 
 fn (mut t Transformer) autofree_array_append_owns_buffer(id flat.NodeId) bool {
-	return !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+	return !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree
 		&& t.tc.ownership_fresh_array_buffer(id, true)
 }
 
@@ -1846,10 +1846,11 @@ fn (t &Transformer) borrowed_read_clone_type(source_id NodeId, value NodeId, typ
 			transform_identity_builtin_ierror] {
 		return typ_id
 	}
-	source_type_id := t.node_type(source_id)
-	struct_type_id := t.trim_pointer_type(source_type_id)
+	// After `if err is MyError`, the value of `err` is a pointer to the checked type.
+	value_type_id := t.node_type(value)
+	struct_type_id := t.trim_pointer_type(value_type_id)
 	if types.unalias_type(t.tc.parse_type(struct_type_id)) is types.Struct
-		&& t.node_type(value) == source_type_id {
+		&& (value_type_id == t.node_type(source_id) || t.node_type(source_id) == typ_id) {
 		return struct_type_id
 	}
 	return typ_id
@@ -1860,8 +1861,13 @@ fn (t &Transformer) borrowed_read_clone_type(source_id NodeId, value NodeId, typ
 // instead of copying them.
 fn (mut t Transformer) make_borrowed_read_clone(source_id NodeId, value NodeId, typ_id u32) NodeId {
 	clone_type_id := t.borrowed_read_clone_type(source_id, value, typ_id)
+	source := if clone_type_id != typ_id && is_pointer_type(t.node_type(value)) {
+		t.make_deref(value, clone_type_id)
+	} else {
+		value
+	}
 	if clone_type_id != typ_id && !t.compiler_default_clone_type_needs_work(clone_type_id) {
-		return value
+		return source
 	}
 	// The type's own `clone()` can't copy its receiver by calling itself.
 	in_own_clone := t.cur_fn_name.ends_with('.clone') && !isnil(t.tc)
@@ -1871,7 +1877,7 @@ fn (mut t Transformer) make_borrowed_read_clone(source_id NodeId, value NodeId, 
 	cloned := if hit := t.map_lookup_hit(value) {
 		t.clone_map_lookup_hit(value, clone_type_id, hit, !in_own_clone)
 	} else {
-		t.make_compiler_default_borrowed_clone_value(value, clone_type_id, !in_own_clone)
+		t.make_compiler_default_borrowed_clone_value(source, clone_type_id, !in_own_clone)
 	}
 	t.clone_shares_literals = old_shares_literals
 	return cloned
@@ -1885,11 +1891,11 @@ fn (t &Transformer) array_append_clones_borrowed_value(source_id NodeId, elem_ty
 	// Ordinary append copies the element value, including nested array headers,
 	// just like assignment and array literals. Independent storage is explicit.
 	$if !ownership ? {
-		if !t.tc.autofree_enabled() { return false }
+		if !t.tc.autofree_mode { return false }
 	}
 	// Autofree parameters, including value receivers, borrow the caller's storage.
 	// A field or element appended from one needs an owner independent of that storage.
-	if t.tc.autofree_enabled() && t.compiler_default_clone_type_needs_work(elem_type_id)
+	if t.tc.autofree_mode && t.compiler_default_clone_type_needs_work(elem_type_id)
 		&& t.array_append_reads_parameter_projection(source_id) {
 		return true
 	}
@@ -2823,7 +2829,7 @@ fn (mut t Transformer) lower_array_push_many_call(node Node, fn_node Node, base_
 fn (mut t Transformer) lower_append_string_bytes(node Node) ?NodeId {
 	lhs_id, rhs_id := t.operands(node)
 	rhs := t.node_value(rhs_id)
-	if rhs.kind != .call || rhs.children_count != 1 || isnil(t.tc) || t.tc.autofree_enabled()
+	if rhs.kind != .call || rhs.children_count != 1 || isnil(t.tc) || t.tc.autofree_mode
 		|| !t.expr_is_plain_lvalue(lhs_id) {
 		return none
 	}
@@ -6612,7 +6618,7 @@ fn (mut t Transformer) lower_array_any_all_call(node Node, fn_node Node, base_ty
 fn (mut t Transformer) lower_string_bytes_any_all_call(node Node, bytes_call_id NodeId, method string) ?NodeId {
 	bytes_call := t.node_value(bytes_call_id)
 	if bytes_call.kind != .call || bytes_call.children_count != 1 || isnil(t.tc)
-		|| t.tc.autofree_enabled() {
+		|| t.tc.autofree_mode {
 		return none
 	}
 	selector := t.first_child_node(bytes_call)

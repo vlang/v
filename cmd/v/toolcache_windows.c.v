@@ -147,9 +147,10 @@ fn (entry ToolCacheEntryDir) read_metadata(name string) ?string {
 	}
 }
 
-// ensure_tool_cache_lock_file creates the persistent file used to serialize every cache key
-// for one tool. It is never deleted, so a new owner cannot lock a different file while a
-// previous waiter still holds the old file open.
+// ensure_tool_cache_lock_file creates the file of a lock: the persistent one of a tool, or the one
+// of a cache entry. It is never deleted on release, so a new owner cannot lock a different file
+// while a previous waiter still holds the old file open. The lock of an entry goes with its entry,
+// which nobody waits for then (see `tool_cache_lock`).
 fn ensure_tool_cache_lock_file(path string) ! {
 	w_path := path.replace('/', '\\').to_wide()
 	// to_wide allocates outside V's managed heap, so release its buffer after the final

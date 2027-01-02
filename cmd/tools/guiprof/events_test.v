@@ -1,3 +1,4 @@
+// vtest build: !musl? && !self_ubuntu_musl_ci? && !freebsd && !openbsd // gg needs X11/GL headers
 module main
 
 import gg

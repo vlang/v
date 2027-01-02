@@ -1128,7 +1128,16 @@ fn (mut p Parser) cast_value_expr() flat.NodeId {
 	if p.tok == .rpar {
 		return p.add(flat.NodeKind.empty)
 	}
-	return p.expr(.lowest)
+	value := p.expr(.lowest)
+	p.skip_trailing_comma()
+	return value
+}
+
+// skip_trailing_comma skips the `,` that may follow the only argument of a cast or a `dump`.
+fn (mut p Parser) skip_trailing_comma() {
+	if p.tok == .comma && p.peek() == .rpar {
+		p.next()
+	}
 }
 
 // is_receiver_generic_param reports whether `name` is a generic parameter of the
@@ -3881,6 +3890,8 @@ fn (mut p Parser) const_decl() flat.NodeId {
 			if full_name == 'C' && p.tok == .dot {
 				p.next()
 				full_name = 'C.' + p.expect_name_or_keyword()
+			} else if p.tok == .dot && is_plain_capitalized_ident(cname) {
+				full_name = p.type_constant_name(cname)
 			}
 			if p.tok == .comma {
 				p.record_diagnostic_span('const declaration do not support multiple assign yet',
@@ -3926,8 +3937,9 @@ fn (mut p Parser) const_decl() flat.NodeId {
 				// const with type only (header files)
 				ctype := p.parse_type_name()
 				if ctype == 0 {
-					p.record_diagnostic_span('expected a value or type for constant `${full_name}`',
-						field_start, field_start + full_name.len)
+					display_name := flat.display_type_constants(full_name)
+					p.record_diagnostic_span('expected a value or type for constant `${display_name}`',
+						field_start, field_start + display_name.len)
 				}
 				ids << p.add_node(flat.Node{
 					kind:  .const_field
@@ -7540,8 +7552,12 @@ fn (mut p Parser) inline_asm_collect_const_decl(tokens []InlineAsmScanToken, sta
 		if tokens[i].kind != .name {
 			return i
 		}
-		name := tokens[i].lit
+		mut name := tokens[i].lit
 		i++
+		if i + 1 < end && tokens[i].kind == .dot && is_plain_capitalized_ident(name) {
+			name = flat.encode_type_constant_name(name, tokens[i + 1].lit)
+			i += 2
+		}
 		if i >= end || tokens[i].kind != .assign {
 			return i
 		}
@@ -9684,6 +9700,11 @@ fn (mut p Parser) embed_file_payload(apath string, compression_type string, sour
 	if !p.embed_file_payload_is_embedded() {
 		return none
 	}
+	if apath.len > 0 {
+		// The payload has no runtime apath. Reuse the template input marker, so that dependency
+		// lists and file watchers still track the source file, also while it is missing.
+		p.add_node(flat.veb_template_input_node(apath))
+	}
 	if apath.len == 0 || !os.is_file(apath) {
 		p.record_diagnostic_span('cannot embed file "${apath}": not a regular file', source_start, p.prev_tok_end)
 		return none
@@ -9691,11 +9712,6 @@ fn (mut p Parser) embed_file_payload(apath string, compression_type string, sour
 	mut bytes := os.read_bytes(apath) or {
 		p.record_diagnostic_span('cannot embed file "${apath}": ${err.msg()}', source_start, p.prev_tok_end)
 		return none
-	}
-	if p.prefs.target.arch == 'wasm32' {
-		// The payload has no runtime apath. Reuse the template input marker
-		// so dependency lists and file watchers still track the source file.
-		p.add_node(flat.veb_template_input_node(apath))
 	}
 	mut payload_bytes := bytes
 	mut stored_compression := 'none'
@@ -18629,6 +18645,7 @@ fn (mut p Parser) dump_expr() flat.NodeId {
 	} else {
 		p.expr(.lowest)
 	}
+	p.skip_trailing_comma()
 	if p.current_token_is_newline_semicolon() && p.peek_is(.rpar) {
 		p.next()
 	}

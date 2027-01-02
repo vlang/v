@@ -250,7 +250,13 @@ fn (mut doc OpenApiDocument) schema_struct_fields[T](value T, mut properties map
 			if name != '' {
 				key := if name in used_keys || name in reserved_keys { prefix + name } else { name }
 				if key == name { used_keys << name }
-				properties[key] = doc.schema_field(value.$(field.name), field.attrs)
+				// ctx.bind does not validate promoted fields of embedded structs.
+				usage := if prefix == '' {
+					OpenApiFieldUsage.component
+				} else {
+					OpenApiFieldUsage.embedded
+				}
+				properties[key] = doc.schema_field(value.$(field.name), field.attrs, usage)
 				$if field.typ is $option {
 					if ('required' in field.attrs || 'json_null' in field.attrs)
 						&& 'omitempty' !in field.attrs {
@@ -266,7 +272,14 @@ fn (mut doc OpenApiDocument) schema_struct_fields[T](value T, mut properties map
 	}
 }
 
-fn (mut doc OpenApiDocument) schema_field[T](value T, attrs []string) OpenApiSchema {
+// OpenApiFieldUsage selects which ctx.bind rules a field schema can state.
+enum OpenApiFieldUsage {
+	component // shared by bound requests, other request bodies, and responses
+	embedded  // flattened from an embedded struct, which ctx.bind does not validate
+	query     // a query parameter, always filled by ctx.bind
+}
+
+fn (mut doc OpenApiDocument) schema_field[T](value T, attrs []string, usage OpenApiFieldUsage) OpenApiSchema {
 	mut schema := doc.schema_value(value)
 	$if T is $option {
 		if 'json_null' in attrs { schema = doc.nullable_schema(schema) }
@@ -282,6 +295,54 @@ fn (mut doc OpenApiDocument) schema_field[T](value T, attrs []string) OpenApiSch
 		} else if attr.starts_with('example:') {
 			example := openapi_example_value(attr)
 			schema['example'] = json2.decode[json2.Any](example) or { json2.Any(example) }
+		}
+	}
+	if usage == .embedded {
+		return schema
+	}
+	// Mirror the validation vocabulary ctx.bind understands. Aliases, options and
+	// non-string/non-integer fields are skipped because bind does not validate them.
+	$if T is $alias {
+		return schema
+	} $else $if T is string {
+		// Outside ctx.bind, `required` only means that the key is present.
+		mut min_len := if usage == .query && bind_has_attr(attrs, 'required') { 1 } else { 0 }
+		if min := bind_int_attr(attrs, 'min') {
+			if min > min_len { min_len = min }
+		}
+		if min_len > 0 {
+			schema['minLength'] = json2.Any(min_len)
+		}
+		if max := bind_int_attr(attrs, 'max') {
+			if max >= 0 {
+				schema['maxLength'] = json2.Any(max)
+			}
+		}
+		// ctx.bind accepts an empty optional email, which `format: 'email'` would forbid.
+		if min_len > 0 && bind_has_attr(attrs, 'email') {
+			schema['format'] = json2.Any('email')
+		}
+	} $else $if T is u8 || T is u16 || T is u32 || T is u64 || T is uint || T is usize {
+		if min := bind_unsigned_attr(attrs, 'min') {
+			if !min.negative {
+				schema['minimum'] = json2.Any(min.magnitude)
+			}
+		}
+		if max := bind_unsigned_attr(attrs, 'max') {
+			if max.negative {
+				// Unsigned values are >= 0, so a negative maximum rejects every value.
+				schema['minimum'] = json2.Any(0)
+				schema['maximum'] = json2.Any(-1)
+			} else {
+				schema['maximum'] = json2.Any(max.magnitude)
+			}
+		}
+	} $else $if T is i8 || T is i16 || T is int || T is i32 || T is i64 || T is isize {
+		if min := bind_signed_attr(attrs, 'min') {
+			schema['minimum'] = json2.Any(min)
+		}
+		if max := bind_signed_attr(attrs, 'max') {
+			schema['maximum'] = json2.Any(max)
 		}
 	}
 	return schema

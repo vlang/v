@@ -1,5 +1,6 @@
 module main
 
+import crypto.sha256
 import os
 import net.http
 import v.vmod
@@ -139,7 +140,7 @@ fn (mut p Parser) parse_module(m string, mut selector VpmInstallServerSelector, 
 				details: 'Support for `http` is deprecated, use `https` to ensure future compatibility.'
 			)
 		}
-		publisher, name := get_ident_from_url(if kind == .ssh {
+		publisher, _ := get_ident_from_url(if kind == .ssh {
 			'https://' + ident['git@'.len..].replace(':', '/')
 		} else {
 			ident
@@ -156,7 +157,9 @@ fn (mut p Parser) parse_module(m string, mut selector VpmInstallServerSelector, 
 				exit(1)
 			}
 		}
-		tmp_path := get_tmp_path(settings.tmp_path, os.join_path(p.temporary_namespace, publisher, name, version_tmp_name(version))) or {
+		// Repositories in different places can have the same name, so name the folder by the source.
+		source_dir := sha256.hexhash(ident)[0..tmp_name_length]
+		tmp_path := get_tmp_path(settings.tmp_path, os.join_path(p.temporary_namespace, source_dir, version_tmp_name(version))) or {
 			p.module_error('failed to get temporary directory for `${ident}`.', details: err.msg())
 			p.errors++
 			return
@@ -252,7 +255,10 @@ fn (mut p Parser) parse_module(m string, mut selector VpmInstallServerSelector, 
 	}
 	mod.install_path_fmted = fmt_mod_path(mod.install_path)
 	mod.requested = m
-	mod.get_installed()
+	if !p.shallow {
+		// The resolver reads the installed state of the candidates that it selects instead.
+		mod.get_installed()
+	}
 	p.modules[key] = mod
 	if !p.shallow && mod.manifest.dependencies.len > 0 {
 		verbose_println('Found ${mod.manifest.dependencies.len} dependencies for `${mod.name}`: ${mod.manifest.dependencies}.')

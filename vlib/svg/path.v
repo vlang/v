@@ -603,21 +603,42 @@ pub fn (p Path) flatten_into(tol f32, mut scratch [][]Vec2, mut segs []AbsSegmen
 	return count
 }
 
+fn expand_path_bounds(mut r Rect, set bool, pt Vec2) bool {
+	if !set {
+		r = Rect{ x: pt.x, y: pt.y, w: 0, h: 0 }
+		return true
+	}
+	x0 := math.min(r.x, pt.x)
+	y0 := math.min(r.y, pt.y)
+	x1 := math.max(r.max_x(), pt.x)
+	y1 := math.max(r.max_y(), pt.y)
+	r = Rect{ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+	return true
+}
+
 // bounds returns the axis-aligned bounds of the path (including control points).
 pub fn (p Path) bounds() Rect {
 	mut r := Rect{}
 	mut set := false
 	for s in p.segments() {
-		for pt in [s.p0, s.p1, s.p2, s.p3] {
-			if !set {
-				r = Rect{ x: pt.x, y: pt.y, w: 0, h: 0 }
-				set = true
-			} else {
-				x0 := math.min(r.x, pt.x)
-				y0 := math.min(r.y, pt.y)
-				x1 := math.max(r.max_x(), pt.x)
-				y1 := math.max(r.max_y(), pt.y)
-				r = Rect{ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+		match s.kind {
+			.move_to {
+				set = expand_path_bounds(mut r, set, s.p1)
+			}
+			.line_to, .h_line_to, .v_line_to, .a_arc, .close {
+				set = expand_path_bounds(mut r, set, s.p0)
+				set = expand_path_bounds(mut r, set, s.p1)
+			}
+			.q_curve, .t_curve {
+				set = expand_path_bounds(mut r, set, s.p0)
+				set = expand_path_bounds(mut r, set, s.p1)
+				set = expand_path_bounds(mut r, set, s.p3)
+			}
+			.c_curve, .s_curve {
+				set = expand_path_bounds(mut r, set, s.p0)
+				set = expand_path_bounds(mut r, set, s.p1)
+				set = expand_path_bounds(mut r, set, s.p2)
+				set = expand_path_bounds(mut r, set, s.p3)
 			}
 		}
 	}

@@ -62,7 +62,7 @@ GPU_NOINLINE void order_startup(Input b, uint count, GLOBAL uint *order) {
             Function f = b.functions[work[--top]];
             for (uint j = 0; j < f.words; j++) {
                 uint v = b.code[f.base+j];
-                if (v == Literal) {
+                if (v == Literal || v == Text) {
                     j += b.code[f.base+j+1] & 0x3ffffff;
                     continue;
                 }
@@ -152,7 +152,7 @@ GPU_NOINLINE void select_functions(Input b) {
         if (f.error) continue;
         for (uint j = 0; j < f.words; j++) {
             uint op = b.code[f.base+j];
-            if (op == Literal) {
+            if (op == Literal || op == Text) {
                 j += b.code[f.base+j+1] & 0x3ffffff;
                 continue;
             }
@@ -228,8 +228,8 @@ GPU void layout_macho(Input b, Layout total) {
     GLOBAL State &st = *b.state;
     GLOBAL uint *out = b.object;
     uint initializers = st.size, nrel = total.relocs, symbols = BuiltinSymbols + total.symbols;
-    uint string_bytes = 54 + total.strings, inputs = total.inputs, words = total.words;
-    for (uint j = 7; j < BuiltinSymbols; j++) {
+    uint string_bytes = 7 + total.strings, inputs = total.inputs, words = total.words;
+    for (uint j = 1; j < BuiltinSymbols; j++) {
         LITERAL const char *name = runtime_symbol(j);
         string_bytes += 2;
         while (*name++) string_bytes++;
@@ -275,17 +275,11 @@ GPU void layout_macho(Input b, Layout total) {
 
     for (uint i = sym; i < str + string_bytes/4; i++) out[i] = 0;
     out[sym] = 1; out[sym+1] = 0x10f; // _main, N_SECT | N_EXT
-    out[sym+4] = 7; out[sym+5] = 1;
-    out[sym+8] = 13; out[sym+9] = 1;
-    out[sym+12] = 21; out[sym+13] = 1;
-    out[sym+16] = 29; out[sym+17] = 1;
-    out[sym+20] = 37; out[sym+21] = 1;
-    out[sym+24] = 45; out[sym+25] = 1;
-    LITERAL const char *names = "\0_main\0_puts\0_printf\0_malloc\0_strcmp\0_strlen\0___error";
+    LITERAL const char *names = "\0_main\0";
     GLOBAL uchar *bytes = (GLOBAL uchar *)(out+str);
-    for (uint i = 0; i < 54; i++) bytes[i] = names[i];
-    uint pos = 54;
-    for (uint j = 7; j < BuiltinSymbols; j++) {
+    for (uint i = 0; i < 7; i++) bytes[i] = names[i];
+    uint pos = 7;
+    for (uint j = 1; j < BuiltinSymbols; j++) {
         out[sym+4*j] = pos;
         out[sym+4*j+1] = 1;
         bytes[pos++] = '_';
@@ -331,15 +325,15 @@ GPU void write_function(Input b, uint id) {
     for (uint j = 0; j < f.words; j++) {
         uint v = b.code[f.base+j], pc = f.offset + j;
         if (skip) skip--;
-        else if (v == Literal) skip = b.code[f.base+j+1] & 0x3ffffff;
+        else if (v == Literal || v == Text) skip = b.code[f.base+j+1] & 0x3ffffff;
         else if ((v & 0xffff0000) == AddressLow || (v & 0xffff0000) == AddressHigh) {
             bool high = (v & 0xffff0000) == AddressHigh;
             uint adr = pc - (high ? 2u : 1u);
             uint delta = (b.functions[v & 65535].offset - adr) * 4;
             uint part = high ? delta >> 16 : delta & 65535;
             v = (high ? 0x72a00009 : 0x52800009) | (part << 5); // movk/movz w9
-        } else if ((v & 0xfc000000) == Call || (v >= CallPuts && v <= CallExit)) {
-            uint symbol = v >= CallPuts ? v - CallPuts + 1 : b.functions[v-Call].external;
+        } else if ((v & 0xfc000000) == Call || (v >= CallWritev && v <= CallExit)) {
+            uint symbol = v >= CallWritev ? v - CallWritev + 1 : b.functions[v-Call].external;
             if (symbol) {
                 r -= 2;
                 out[r] = 4*pc;
