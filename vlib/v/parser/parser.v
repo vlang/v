@@ -5026,18 +5026,40 @@ fn (mut p Parser) skip_attrs() {
 
 fn (mut p Parser) parse_attribute_comptime_cond() string {
 	mut cond := strings.new_builder(32)
+	mut cond_tokens := []ComptimeCondToken{}
+	mut has_bang := false
+	mut in_attr_cond := true
 	for p.tok != .rsbr && p.tok != .eof {
+		if in_attr_cond && p.tok == .semicolon && p.tok_pos >= 0 && p.tok_pos < p.s.src.len
+			&& p.s.src[p.tok_pos] == `;` {
+			in_attr_cond = false
+		}
 		raw_tok_str := p.comptime_cond_token_text()
 		tok_str := if !p.prefs.is_fmt && raw_tok_str.starts_with('@') {
 			p.resolve_comptime_at_values_at(raw_tok_str, p.tok_pos)
 		} else {
 			raw_tok_str
 		}
+		if in_attr_cond && tok_str.len > 0 {
+			if p.tok == .not && tok_str == '!' {
+				has_bang = true
+			}
+			cond_tokens << ComptimeCondToken{
+				tok:             p.tok
+				text:            tok_str
+				pos:             p.tok_pos
+				end:             p.tok_end
+				and_starts_type: tok_str == '&&' && p.comptime_and_starts_type()
+			}
+		}
 		if cond.len > 0 && (tok_str != '?' || p.prefs.is_fmt) {
 			cond.write_string(' ')
 		}
 		cond.write_string(tok_str)
 		p.next()
+	}
+	if has_bang {
+		p.validate_comptime_cond_bangs(cond_tokens)
 	}
 	return cond.str()
 }
@@ -6366,11 +6388,225 @@ fn (mut p Parser) parse_top_level_block_body() []flat.NodeId {
 	return ids
 }
 
+struct ComptimeCondToken {
+	tok             token.Token
+	text            string
+	pos             int
+	end             int
+	and_starts_type bool
+}
+
+fn comptime_token_starts_type(t ComptimeCondToken) bool {
+	return t.tok in [.name, .key_fn, .key_shared, .key_atomic, .key_struct, .key_interface,
+		.key_enum, .key_union] || t.text in ['[', '(', '&', '$', '?']
+		|| (t.text == '&&' && t.and_starts_type)
+}
+
+fn comptime_token_starts_bool_operand(t ComptimeCondToken) bool {
+	return t.tok in [.name, .lpar, .dollar]
+		|| (t.tok.is_keyword() && t.tok !in [.key_is, .key_in, .key_as, .key_or])
+		|| (t.tok == .not && t.text == '!')
+}
+
+fn comptime_and_is_type_prefix_at(tokens []ComptimeCondToken, i int, span_start int, closes_fn_params []bool) bool {
+	if !tokens[i].and_starts_type {
+		return false
+	}
+	if i == span_start {
+		return true
+	}
+	prev := tokens[i - 1].text
+	return closes_fn_params[i - 1]
+		|| prev in ['is', '!is', '(', '[', ',', ']', '&', '&&', '||', '!', '?', 'chan', 'shared',
+			'atomic', 'thread']
+}
+
+fn (mut p Parser) validate_comptime_cond_bangs(tokens []ComptimeCondToken) {
+	mut closes_fn_params := []bool{len: tokens.len}
+	mut paren_is_fn := []bool{}
+	for i, t in tokens {
+		if t.text == '(' {
+			paren_is_fn << (i > 0 && tokens[i - 1].text == 'fn')
+		} else if t.text == ')' && paren_is_fn.len > 0 {
+			closes_fn_params[i] = paren_is_fn.pop()
+		}
+	}
+	mut is_type := []bool{len: tokens.len}
+	for i, t in tokens {
+		// Mark `sizeof`, `typeof`, `isreftype`, and `__offsetof` type arguments.
+		if t.text in ['sizeof', 'typeof', 'isreftype', '__offsetof'] && i + 1 < tokens.len {
+			open := tokens[i + 1].text
+			close := if open == '(' {
+				')'
+			} else if open == '[' {
+				']'
+			} else {
+				''
+			}
+			if close.len > 0 {
+				mut depth := 1
+				for j := i + 2; j < tokens.len; j++ {
+					if tokens[j].text == open {
+						depth++
+					} else if tokens[j].text == close {
+						depth--
+						if depth == 0 {
+							break
+						}
+					}
+					is_type[j] = true
+				}
+			}
+		}
+		if t.text !in ['is', '!is', 'in', '!in'] {
+			continue
+		}
+		// Mark the LHS of `is`/`!is`/`in`/`!in` back to the start of the current clause.
+		mut paren_depth := 0
+		mut bracket_depth := 0
+		for j := i - 1; j >= 0; j-- {
+			tok_text := tokens[j].text
+			if tok_text == ')' {
+				paren_depth++
+			} else if tok_text == '(' {
+				if paren_depth == 0 {
+					break
+				}
+				paren_depth--
+			} else if tok_text == ']' {
+				bracket_depth++
+			} else if tok_text == '[' {
+				if bracket_depth == 0 {
+					break
+				}
+				bracket_depth--
+			} else if paren_depth == 0 && bracket_depth == 0 {
+				if tok_text in ['||', ',', '==', '!=', '<', '>', '<=', '>=', 'is', '!is', 'in',
+					'!in'] {
+					break
+				}
+				if tok_text == '&&'
+					&& !comptime_and_is_type_prefix_at(tokens, j, 0, closes_fn_params) {
+					break
+				}
+			}
+			is_type[j] = true
+		}
+		// Mark the RHS of `is`/`!is`, or the `[...]` type list of `in`/`!in`.
+		if t.text in ['is', '!is'] {
+			paren_depth = 0
+			bracket_depth = 0
+			for j := i + 1; j < tokens.len; j++ {
+				tok_text := tokens[j].text
+				if tok_text == '(' {
+					paren_depth++
+				} else if tok_text == ')' {
+					if paren_depth == 0 {
+						break
+					}
+					paren_depth--
+				} else if tok_text == '[' {
+					bracket_depth++
+				} else if tok_text == ']' {
+					if bracket_depth == 0 {
+						break
+					}
+					bracket_depth--
+				} else if paren_depth == 0 && bracket_depth == 0 {
+					if tok_text in ['||', ',', '==', '!=', '<', '>', '<=', '>=', 'is', '!is',
+						'in', '!in'] {
+						break
+					}
+					if tok_text == '&&'
+						&& !comptime_and_is_type_prefix_at(tokens, j, i + 1, closes_fn_params) {
+						break
+					}
+				}
+				is_type[j] = true
+			}
+		} else if i + 1 < tokens.len && tokens[i + 1].text == '[' {
+			mut depth := 1
+			for j := i + 2; j < tokens.len; j++ {
+				if tokens[j].text == '[' {
+					depth++
+				} else if tokens[j].text == ']' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+				is_type[j] = true
+			}
+		}
+	}
+	mut valid_bool_bang := []bool{len: tokens.len}
+	for i, t in tokens {
+		if t.tok != .not || t.text != '!' {
+			continue
+		}
+		if is_type[i] {
+			is_bare_or_prefix := i == 0 || !is_type[i - 1]
+				|| tokens[i - 1].text in ['(', '[', ','] || closes_fn_params[i - 1]
+				|| (tokens[i - 1].text == 'thread' && (i < 2 || tokens[i - 2].text != '.'))
+			if is_bare_or_prefix {
+				// Valid as bare void Result `!` (at end of type) or `!T` (followed by a type).
+				// A consecutive `!` (e.g. `T is !!int`) is reported at the second `!`.
+				valid_next := i + 1 == tokens.len || !is_type[i + 1]
+					|| tokens[i + 1].text in [',', ')', ']']
+					|| (tokens[i + 1].tok == .not && tokens[i + 1].text == '!')
+					|| comptime_token_starts_type(tokens[i + 1])
+				if !valid_next {
+					p.record_diagnostic_span('unexpected token `!`', t.pos, t.end)
+				}
+				continue
+			}
+			// Inside a compound type, `!T` may follow `&`, `&&`, or `[]`/`[N]`/`map[K]`.
+			mut valid_compound_prefix := tokens[i - 1].text in ['&', '&&']
+			if !valid_compound_prefix && tokens[i - 1].text == ']' {
+				mut open_idx := i - 1
+				mut depth := 0
+				for open_idx >= 0 {
+					if tokens[open_idx].text == ']' {
+						depth++
+					} else if tokens[open_idx].text == '[' {
+						depth--
+						if depth == 0 {
+							break
+						}
+					}
+					open_idx--
+				}
+				valid_compound_prefix = open_idx >= 0 && (open_idx == 0
+					|| !is_type[open_idx - 1] || tokens[open_idx - 1].text == 'map'
+					|| tokens[open_idx - 1].text in ['(', '[', ',', ']', '&', '&&', '!', '?',
+						'chan', 'shared', 'atomic', 'thread']
+					|| closes_fn_params[open_idx - 1])
+			}
+			if valid_compound_prefix && i + 1 < tokens.len && is_type[i + 1]
+				&& comptime_token_starts_type(tokens[i + 1]) {
+				continue
+			}
+			p.record_diagnostic_span('unexpected token `!`', t.pos, t.end)
+			continue
+		}
+		valid_prev := i == 0 || tokens[i - 1].text in ['(', '&&', '||', '==', '!=', ',']
+			|| (tokens[i - 1].tok == .not && tokens[i - 1].text == '!' && valid_bool_bang[i - 1])
+		valid_next := i + 1 < tokens.len && comptime_token_starts_bool_operand(tokens[i + 1])
+		if valid_prev && valid_next {
+			valid_bool_bang[i] = true
+		} else {
+			p.record_diagnostic_span('unexpected token `!`', t.pos, t.end)
+		}
+	}
+}
+
 fn (mut p Parser) parse_comptime_cond() string {
 	mut cond := strings.new_builder(64)
 	mut prev_tok_str := ''
 	mut prev_and_starts_type := false
 	mut prev_unary := false
+	mut cond_tokens := []ComptimeCondToken{}
+	mut has_bang := false
 	for p.tok != .lcbr && p.tok != .eof {
 		raw_tok_str := p.comptime_cond_token_text()
 		tok_str := if raw_tok_str.starts_with('@') && !p.prefs.is_fmt {
@@ -6394,6 +6630,16 @@ fn (mut p Parser) parse_comptime_cond() string {
 			|| (p.prefs.is_fmt && tok_str == '?')
 			|| (p.prefs.is_fmt && tok_str == '[' && prev_tok_str in ['in', '!in'])
 		and_starts_type := tok_str == '&&' && p.comptime_and_starts_type()
+		if p.tok == .not && tok_str == '!' {
+			has_bang = true
+		}
+		cond_tokens << ComptimeCondToken{
+			tok:             p.tok
+			text:            tok_str
+			pos:             p.tok_pos
+			end:             p.tok_end
+			and_starts_type: and_starts_type
+		}
 		if p.prefs.is_fmt {
 			needs_space = comptime_cond_fmt_needs_space(prev_tok_str, tok_str, needs_space,
 				and_starts_type, prev_and_starts_type)
@@ -6409,6 +6655,9 @@ fn (mut p Parser) parse_comptime_cond() string {
 		prev_tok_str = tok_str
 		prev_and_starts_type = and_starts_type
 		p.next()
+	}
+	if has_bang {
+		p.validate_comptime_cond_bangs(cond_tokens)
 	}
 	return cond.str()
 }
@@ -7006,8 +7255,26 @@ fn (mut p Parser) skip_comptime_else() {
 		}
 		p.next() // skip $
 		p.next() // skip if
+		mut cond_tokens := []ComptimeCondToken{}
+		mut has_bang := false
 		for p.tok != .lcbr && p.tok != .eof {
+			tok_str := p.comptime_cond_token_text()
+			if tok_str.len > 0 {
+				if p.tok == .not && tok_str == '!' {
+					has_bang = true
+				}
+				cond_tokens << ComptimeCondToken{
+					tok:             p.tok
+					text:            tok_str
+					pos:             p.tok_pos
+					end:             p.tok_end
+					and_starts_type: tok_str == '&&' && p.comptime_and_starts_type()
+				}
+			}
 			p.next()
+		}
+		if has_bang {
+			p.validate_comptime_cond_bangs(cond_tokens)
 		}
 		p.skip_comptime_block()
 	}
