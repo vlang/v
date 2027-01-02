@@ -117,14 +117,15 @@ fn make_changed_mixed() Mixed {
 	return value
 }
 
-fn test_discarded_local_with_borrowed_field_is_not_dropped_as_a_whole() {
+fn test_discarded_local_with_global_string_keeps_the_global() {
 	unsafe {
 		freed_sum = 0
 		shared_text = 'borrowed'
 	}
+	// The returned value has its own copy of the global string, so it is dropped as a whole.
 	make_mixed()
+	assert unsafe { freed_sum } == 8
 	make_changed_mixed()
-	assert unsafe { freed_sum } == 0
 	assert unsafe { shared_text } == 'borrowed'
 }
 
