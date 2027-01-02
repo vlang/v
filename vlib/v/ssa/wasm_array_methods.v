@@ -116,8 +116,9 @@ fn (mut b Builder) generate_wasm_array_free_body(func_id int) {
 
 // register_wasm_array_growth registers `array__free(arr)`, for the scratch buffer
 // of a lowered sort too, and `__ssa_array_grow(arr, cap)`, which moves
-// the elements to a buffer with room for `cap` of them. It releases the old
-// buffer, unless a slice still refers to it or the array borrows it itself.
+// the elements to a buffer with room for `cap` of them. Copies of the array, in
+// another struct for example, can still use the old buffer, so it is only released
+// when the array is `.noslices`, as in `array.ensure_cap`.
 fn (mut b Builder) register_wasm_array_growth() {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_array := b.m.type_store.get_ptr(b.array_type)
@@ -133,6 +134,7 @@ fn (mut b Builder) register_wasm_array_growth() {
 	entry := b.m.add_block(func_id, 'entry')
 	arr := b.func_add_argument(func_id, ptr_array, 'arr')
 	cap := b.func_add_argument(func_id, b.i64_type, 'cap')
+	check_shared := b.m.add_block(func_id, 'array_grow_check_shared')
 	release := b.m.add_block(func_id, 'array_grow_release')
 	finish := b.m.add_block(func_id, 'array_grow_finish')
 	old_slot := b.block_instr0(.alloca, entry, ptr_array)
@@ -148,7 +150,9 @@ fn (mut b Builder) register_wasm_array_growth() {
 	memcpy_ref := b.m.add_value(.func_ref, b.void_type, 'memcpy', b.runtime_fn_id('memcpy'))
 	b.block_instr4(.call, entry, ptr_i8, memcpy_ref, data, old_data, b.block_instr2(.mul, entry,
 		b.i64_type, len, elem_size))
-	b.branch_if_wasm_array_shared(func_id, entry, old_slot, finish, release)
+	unaliased := b.block_wasm_array_flag(entry, old_slot, '1')
+	b.block_instr3(.br, entry, b.void_type, unaliased, ValueID(check_shared), ValueID(finish))
+	b.branch_if_wasm_array_shared(func_id, check_shared, old_slot, finish, release)
 	free_ref := b.m.add_value(.func_ref, b.void_type, 'array__free', b.runtime_fn_id('array__free'))
 	b.block_instr2(.call, release, b.void_type, free_ref, old_slot)
 	b.block_instr1(.jmp, release, b.void_type, ValueID(finish))

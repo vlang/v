@@ -1335,17 +1335,132 @@ fn main() {
 	assert lines[..3] == ['ÉÀ', 'éà', '2 é|À']
 }
 
-// The scratch buffer of a sort is released, and so are the buffers that a growing
-// array and the float conversions use, so later arrays reuse their memory.
+// test_tour_copies_keep_their_elements grows arrays whose buffer a copy still uses:
+// a struct copy, a by-value parameter, a map value and the result of a split.
+fn test_tour_copies_keep_their_elements() {
+	lines := tour_check_c_parity('array_copies', '
+struct Path {
+mut:
+	pts   []int
+	names []string
+}
+
+fn (p Path) with(x int) Path {
+	mut q := p
+	q.pts << x
+	q.names << "n" + x.str()
+	return q
+}
+
+fn (p Path) inserted(x int) Path {
+	mut q := p
+	q.pts.insert(0, x)
+	return q
+}
+
+fn show(pts []int, names []string) {
+	mut line := ""
+	for x in pts {
+		line += x.str() + " "
+	}
+	println(line + names.join(","))
+}
+
+// reuse allocates arrays of many sizes, which take the buffers that were released.
+fn reuse() {
+	for n in 1 .. 40 {
+		mut numbers := []int{len: n, init: 7777}
+		numbers << 1
+		mut names := []string{}
+		for k in 0 .. n {
+			names << "other" + k.str()
+		}
+		if numbers.len + names.len == 0 {
+			println("empty")
+		}
+	}
+}
+
+fn grow_during_call(before []int, mut p Path) {
+	for i in 0 .. 6 {
+		p.pts << i
+	}
+	reuse()
+	show(before, [])
+}
+
+fn text(s string) string {
+	return s
+}
+
+fn main() {
+	a := Path{
+		pts:   [1, 2, 3]
+		names: ["x", "y"]
+	}
+	b := a.with(4)
+	c := a.inserted(5)
+	// The buffers of these have already grown once or more.
+	d := b.with(6)
+	e := d.with(7).with(8).with(9)
+	reuse()
+	for p in [0, 1, 2, 3, 4] {
+		q := if p == 0 { a } else if p == 1 { b } else if p == 2 { c } else if p == 3 { d } else { e }
+		show(q.pts, q.names)
+	}
+	mut built := Path{}
+	built.pts << 1
+	built.pts << 2
+	built.pts << 3
+	mut grown := built
+	for i in 4 .. 10 {
+		grown.pts << i
+	}
+	reuse()
+	show(built.pts, [])
+	show(grown.pts, [])
+	mut w := Path{
+		pts: [1, 2, 3]
+	}
+	grow_during_call(w.pts, mut w)
+	mut m := map[string][]int{}
+	m["k"] = [1, 2, 3]
+	saved := m["k"]
+	m["k"] << 4
+	m["k"] << [5, 6, 7, 8]
+	reuse()
+	show(saved, [])
+	show(m["k"], [])
+	for separator in ["", ","] {
+		parts := Path{
+			names: text("p,q").split(separator)
+		}
+		more := parts.with(1).with(2).with(3)
+		reuse()
+		show([], parts.names)
+		show([], more.names)
+	}
+	mut own := [1, 2, 3]
+	own << own
+	own << own[0]
+	own.insert(0, own[2])
+	show(own, [])
+}
+') or {
+		eprintln('> ${err}')
+		return
+	}
+	assert lines[..3] == ['1 2 3 x,y', '1 2 3 4 x,y,n4', '5 1 2 3 x,y']
+}
+
+// The scratch buffer of a sort is released, and so are the buffers that the float
+// conversions use, so later arrays reuse their memory.
 fn test_tour_runtime_buffers_are_released() {
 	module := tour_compile('released_buffers', '
 fn work(n int) {
 	for i in 0 .. n {
 		mut a := [5, 3, 9, i % 7, 1, 8]
 		a.sort(a > b)
-		for j in 0 .. 20 {
-			a << j
-		}
 		mut empty := []int{}
 		empty.sort(a > b)
 		x := 1.0 / f64(i + 3)

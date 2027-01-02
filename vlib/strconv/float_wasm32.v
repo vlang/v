@@ -12,6 +12,19 @@ $if @BACKEND == 'wasm' {
 	// whether the number is above the kept ones.
 	const max_parsed_digits = 800
 
+	// big_number returns a big number that releases the buffers it outgrows.
+	fn big_number(value u64) []u32 {
+		mut a := []u32{cap: 8}
+		unsafe { a.flags.set(.noslices) }
+		if value > 0 {
+			a << u32(value)
+		}
+		if value >> 32 != 0 {
+			a << u32(value >> 32)
+		}
+		return a
+	}
+
 	// big_mul_add sets `a` to `a * m + add`, for `m` and `add` below 2^32.
 	fn big_mul_add(mut a []u32, m u64, add u64) {
 		mut carry := add
@@ -142,12 +155,9 @@ $if @BACKEND == 'wasm' {
 		// The value is r / s, and the numbers that round to it lie between
 		// (r - margin) / s and (r + margin * above) / s.
 		above := if near_below { i64(2) } else { i64(1) }
-		mut r := [u32(mantissa)]
-		if mantissa >> 32 != 0 {
-			r << u32(mantissa >> 32)
-		}
-		mut s := [u32(1)]
-		mut margin := [u32(1)]
+		mut r := big_number(mantissa)
+		mut s := big_number(1)
+		mut margin := big_number(1)
 		if exponent > 0 {
 			big_scale(mut r, 2, exponent)
 			big_scale(mut margin, 2, exponent)
@@ -389,7 +399,7 @@ $if @BACKEND == 'wasm' {
 			}
 		}
 		// Read the digits as an integer times a power of ten.
-		mut r := []u32{}
+		mut r := big_number(0)
 		mut power := 0
 		mut kept := 0
 		mut truncated := false
@@ -469,7 +479,7 @@ $if @BACKEND == 'wasm' {
 		if kept > 0 && kept + power > 310 {
 			bits = infinity
 		} else if kept > 0 && kept + power >= -324 {
-			mut divisor := [u32(1)]
+			mut divisor := big_number(1)
 			if power > 0 {
 				big_scale(mut r, 10, power)
 			} else {

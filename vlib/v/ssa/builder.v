@@ -5107,6 +5107,16 @@ fn (mut b Builder) generate_builder_new_body(func_id int) {
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	fn_ref := b.m.add_value(.func_ref, b.void_type, 'array_new', b.runtime_fn_id('array_new'))
 	builder := b.block_instr4(.call, entry, b.array_type, fn_ref, one, zero, initial_size)
+	if b.m.target.ptr_size == 4 {
+		// A builder is `.noslices | .managed`, so that it releases the buffers it outgrows.
+		slot := b.block_instr0(.alloca, entry, b.m.type_store.get_ptr(b.array_type))
+		b.block_instr2(.store, entry, b.void_type, builder, slot)
+		b.block_instr2(.store, entry, b.void_type, b.m.get_or_add_const(b.u32_type, '17'),
+			b.block_struct_field_ptr(entry, slot, b.array_type, 4))
+		result := b.block_instr1(.load, entry, b.array_type, slot)
+		b.block_instr1(.ret, entry, b.void_type, result)
+		return
+	}
 	b.block_instr1(.ret, entry, b.void_type, builder)
 }
 
