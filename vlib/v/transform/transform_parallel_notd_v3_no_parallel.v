@@ -3260,6 +3260,8 @@ fn (mut t Transformer) transform_scoped_helper_batches(items []FnWorkItem, max_b
 			t.tc.refresh_transform_static_method_names_added(t.static_method_added_names)
 			t.static_method_added_names.clear()
 			t.refresh_alias_receiver_fns()
+		} else {
+			t.keep_alias_receiver_fns_listed()
 		}
 		if scratch_scope == unsafe { nil }
 			|| !transform_worker_scope_reenter(scratch_scope, keep_bytes) {
@@ -3316,6 +3318,35 @@ fn (mut t Transformer) transform_scoped_helper_batches(items []FnWorkItem, max_b
 	}
 	t.worker_scope = unsafe { nil }
 	return start
+}
+
+// keep_alias_receiver_fns_listed keeps the inherited list of alias receiver signatures
+// current in a helper whose batches merge into its own checker: the signatures a
+// batch registered are logged, and as long as none of them has an alias receiver the
+// list already is what a scan of all signatures would build. Only a signature with an
+// alias receiver extends a copy of the list (refresh_alias_receiver_fns); a helper
+// never scans every signature for it.
+fn (mut t Transformer) keep_alias_receiver_fns_listed() {
+	if isnil(t.tc) || t.alias_receiver_fns_signatures < 0
+		|| t.alias_receiver_fns_aliases != t.tc.type_aliases.ids.len {
+		return
+	}
+	added := t.alias_receiver_added_names.len
+	if added == 0 || t.alias_receiver_fns_signatures + added != t.tc.fn_param_types.len { return }
+	for name in t.alias_receiver_added_names {
+		dot := name.last_index_u8(`.`)
+		if dot <= 0 { continue }
+		// The receiver view is only probed while `name` owns its backing bytes.
+		receiver_id := flat.source_type_existing_id(unsafe { name.substr_unsafe(0, dot) }) or {
+			continue
+		}
+		if receiver_id in t.tc.type_aliases.ids {
+			t.refresh_alias_receiver_fns()
+			return
+		}
+	}
+	t.alias_receiver_fns_signatures = t.tc.fn_param_types.len
+	t.alias_receiver_added_names.clear()
 }
 
 // transform_late_candidates_scoped lowers dynamically discovered function bodies in bounded
@@ -3866,6 +3897,10 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 		t.scoped_owned_base_log.ensure_cap(t.scoped_owned_base_log.len +
 			base_nodes / shared_owned_base_log_per_base_nodes)
 	}
+	// Every helper inherits the list of alias receiver signatures with the number of
+	// signatures it covers. A prepared transformer listed them from another checker:
+	// list them again while the stage arena is current, before the first fork.
+	t.refresh_alias_receiver_fns()
 	// The chunk partition, its cost tables and the helper forks below are
 	// only read until the join; keep them out of the retained stage arena.
 	setup_scope := transform_worker_scope_begin(t.scope_parallel_workers)
