@@ -251,7 +251,7 @@ fn vpm_remove(query []string) {
 fn vpm_show(query []string) {
 	installed_modules := get_installed_modules()
 	for m in query {
-		if m !in installed_modules {
+		if !module_is_installed(m, installed_modules) {
 			info := get_mod_vpm_info(m) or { continue }
 			print('Name: ${info.name}
 Homepage: ${info.url}
@@ -261,7 +261,7 @@ Installed: False
 ')
 			continue
 		}
-		path := os.join_path(settings.vmodules_path, m.replace('.', os.path_separator))
+		path := os.join_path(settings.vmodules_path, normalize_mod_path(m).replace('.', os.path_separator))
 		mod := vmod.from_file(os.join_path(path, 'v.mod')) or { continue }
 		print('Name: ${mod.name}
 Version: ${mod.version}

@@ -33,7 +33,11 @@ fn vpm_search(keywords []string) {
 			} else {
 				parts[0] = ' by ${parts[0]} '
 			}
-			installed := if mod in installed_modules { ' (installed)' } else { '' }
+			installed := if module_is_installed(mod, installed_modules) {
+				' (installed)'
+			} else {
+				''
+			}
 			println('${index}. ${parts[1]}${parts[0]}[${mod}]${installed}')
 			break
 		}

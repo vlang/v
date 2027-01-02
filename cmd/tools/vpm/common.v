@@ -393,6 +393,12 @@ fn normalize_mod_path(path string) string {
 	return path.replace('-', '_').to_lower()
 }
 
+// module_is_installed reports whether `mod` names an entry of `installed_modules`,
+// whose paths are normalized on disk, regardless of the name the user typed.
+fn module_is_installed(mod string, installed_modules []string) bool {
+	return normalize_mod_path(mod) in installed_modules
+}
+
 // Derive the import path of an installed module from its location relative to
 // `vmodules`. E.g. `<vmodules>/spytheman/vtray` -> `spytheman.vtray`.
 // Normalize both sides via `real_path` so macOS's `/tmp` -> `/private/tmp`
