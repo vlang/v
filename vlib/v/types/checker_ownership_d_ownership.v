@@ -19040,12 +19040,13 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 		param_idx := tc.ownership_call_arg_decl_param_idx(info, i) +
 			tc.ownership_call_arg_shift(node, info)
 		if is_aggregate {
-			tc.ownership_autofree_copy_generic_aggregate_arg(value_id, decl.idx, param_idx)
+			tc.ownership_autofree_copy_generic_aggregate_arg(id, value_id, decl.idx, param_idx)
 		}
 		if param := tc.ownership_checked_param(decl.idx, param_idx) {
 			tc.ownership_autofree_copy_retained_value(arg_id, OwnershipCheckedArg{
 				decl:  decl.idx
 				param: param
+				call:  int(id)
 			})
 		}
 	}
@@ -19085,7 +19086,7 @@ fn (tc &TypeChecker) ownership_autofree_reads_borrowed_value(id flat.NodeId) boo
 // owner (see ownership_autofree_reads_borrowed_value). Like a string, the callee stores it as a
 // `T` without a copy, while its owner still frees the original. ownership_prepare_temporaries
 // makes the copy only when the callee may keep the argument (see ownership_generic_arg_is_copied).
-fn (mut tc TypeChecker) ownership_autofree_copy_generic_aggregate_arg(id flat.NodeId, decl int, param_idx int) {
+fn (mut tc TypeChecker) ownership_autofree_copy_generic_aggregate_arg(call_id flat.NodeId, id flat.NodeId, decl int, param_idx int) {
 	param := tc.ownership_checked_param(decl, param_idx) or { return }
 	if !tc.ownership_checked_param_is_generic(decl, param) {
 		return
@@ -19104,7 +19105,7 @@ fn (mut tc TypeChecker) ownership_autofree_copy_generic_aggregate_arg(id flat.No
 				} else {
 					tc.branch_tail_expr_id(branch_id)
 				}
-				tc.ownership_autofree_copy_generic_aggregate_arg(value_id, decl, param_idx)
+				tc.ownership_autofree_copy_generic_aggregate_arg(call_id, value_id, decl, param_idx)
 			}
 		}
 		.ident, .selector, .index, .dump_expr {
@@ -19133,13 +19134,14 @@ fn (mut tc TypeChecker) ownership_autofree_copy_generic_aggregate_arg(id flat.No
 					decl:         decl
 					param:        param
 					is_aggregate: true
+					call:         int(call_id)
 				}
 			}
 		}
 		else {
 			// `Sum(x)` is lowered from the cast, which takes the copy.
 			payload_id := tc.ownership_sum_constructor_payload(clean_id) or { return }
-			tc.ownership_autofree_copy_generic_aggregate_arg(payload_id, decl, param_idx)
+			tc.ownership_autofree_copy_generic_aggregate_arg(call_id, payload_id, decl, param_idx)
 		}
 	}
 }

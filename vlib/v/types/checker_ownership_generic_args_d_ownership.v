@@ -40,17 +40,18 @@ mut:
 	mut_params []string // the `mut x T` parameters, which take a copy (see copy_generic_mut_params)
 }
 
-// ownership_generic_arg_is_copied reports whether an argument of the generic parameter
-// `param` of `decl` needs a copy: the callee may store or return it, or a part of it. The body
-// of a generic function has no ownership checks, so it stores a `T` without a copy. Any other
-// callee copies what it keeps.
-fn (tc &TypeChecker) ownership_generic_arg_is_copied(decl int, param int, mut state OwnershipGenericArgState) bool {
-	key := ownership_generic_arg_key(decl, param)
+// ownership_generic_arg_is_copied reports whether `arg`, an argument of a generic parameter,
+// needs a copy: the callee may store or return it, or a part of it. The body of a generic
+// function has no ownership checks, so it stores a `T` without a copy. Any other callee copies
+// what it keeps. If the callee only returns the argument and the caller copies the result, the
+// result can share the original: nothing would free another copy.
+fn (tc &TypeChecker) ownership_generic_arg_is_copied(arg OwnershipCheckedArg, mut state OwnershipGenericArgState) bool {
+	key := ownership_generic_arg_key(arg.decl, arg.param)
 	if !state.done[key] {
 		for {
 			state.changed = false
 			state.visited = map[u64]bool{}
-			tc.ownership_generic_arg_fact(decl, param, mut state)
+			tc.ownership_generic_arg_fact(arg.decl, arg.param, mut state)
 			if !state.changed { break }
 		}
 		for visited, _ in state.visited {
@@ -58,7 +59,9 @@ fn (tc &TypeChecker) ownership_generic_arg_is_copied(decl int, param int, mut st
 		}
 	}
 	fact := state.facts[key]
-	return fact.stored || fact.returned
+	if fact.stored || !fact.returned { return fact.stored }
+	action := tc.ownership.borrowed_projection_actions[arg.call] or { return true }
+	return action != .clone_value
 }
 
 fn ownership_generic_arg_key(decl int, param int) u64 {
@@ -141,10 +144,21 @@ fn (tc &TypeChecker) ownership_generic_arg_scan(id flat.NodeId, mut scan Ownersh
 				if i % 2 == 0 && node.children_count > 1 && node.children_count % 2 == 0 {
 					continue
 				}
+				local := tc.a.child_node(node, 0)
+				value := tc.a.child_node(node, i)
+				if value.kind == .array_literal && node.children_count == 2
+					&& node.value != 'static' && local.kind == .ident && !local.is_mut {
+					// The array of `one := [v]` does not free `v`, so the local only shares it.
+					for j in 0 .. value.children_count {
+						if tc.ownership_generic_arg_scan(tc.a.child(value, j), mut scan, mut state) {
+							scan.names[local.value] = true
+						}
+					}
+					continue
+				}
 				if !tc.ownership_generic_arg_scan(tc.a.child(node, i), mut scan, mut state) {
 					continue
 				}
-				local := tc.a.child_node(node, 0)
 				if node.children_count == 2 && node.value != 'static' && local.kind == .ident {
 					scan.names[local.value] = true
 				} else {
