@@ -1696,10 +1696,11 @@ fn (mut b Builder) register_consts() {
 			cur_module = b.source_module_name(node)
 			continue
 		}
-		// Native builds register constants by declared module name. Import aliases
-		// are file-scoped, so two files in one module can reuse an alias.
+		// Native builds register constants by the name of their module: its last name, or
+		// the full path when another module has the same last name. Import aliases are
+		// file-scoped, so two files in one module can reuse an alias.
 		if node.kind == .import_decl && node.typ != 0 && b.source_modules.len == 0 {
-			b.const_imports[node.pos.id][node.typ_text()] = node.value_text().all_after_last('.')
+			b.const_imports[node.pos.id][node.typ_text()] = node.value_text()
 			continue
 		}
 		if node.kind == .const_decl {
@@ -20098,6 +20099,9 @@ fn (mut b Builder) build_selector(id flat.NodeId, node flat.Node) ValueID {
 		mut owner := base.value_text()
 		if b.const_imports.len > 0 && (b.const_expr_depth > 0 || !b.vars.has(owner)) {
 			owner = b.const_imports[node.pos.id][owner] or { owner }
+			if owner.contains('.') && '${owner}.${field_name}' !in b.const_exprs {
+				owner = owner.all_after_last('.')
+			}
 		}
 		const_name := owner + '.' + field_name
 		if expr_id := b.lookup_const_expr(const_name) {

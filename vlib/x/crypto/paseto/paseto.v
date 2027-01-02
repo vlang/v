@@ -11,8 +11,8 @@ import encoding.base64
 import encoding.binary
 import json2
 import time
-import x.crypto.chacha20
-import x.crypto.chacha20poly1305
+import crypto.chacha20
+import crypto.chacha20poly1305
 
 // local_key_size is the size in bytes of the symmetric key used by v2.local tokens.
 pub const local_key_size = 32

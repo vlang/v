@@ -1,0 +1,114 @@
+import x.crypto.chacha20
+import x.crypto.chacha20poly1305
+import x.crypto.poly1305
+
+// structs that embed the types
+struct Wrapped {
+	chacha20.Cipher
+	n int
+}
+
+struct Mac {
+	poly1305.Poly1305
+	n int
+}
+
+struct Sealer {
+	chacha20poly1305.Chacha20Poly1305
+	n int
+}
+
+// a sum type, an interface and an alias
+type Secret = chacha20.Cipher | poly1305.Poly1305
+
+interface Cloner {
+	clone() &poly1305.Poly1305
+}
+
+type MyCipher = chacha20.Cipher
+
+struct Fields {
+	cipher  &chacha20.Cipher
+	options chacha20.Options
+	mac     poly1305.Poly1305
+	aead    chacha20poly1305.Chacha20Poly1305
+}
+
+fn kind(s Secret) string {
+	return match s {
+		chacha20.Cipher { 'cipher' }
+		poly1305.Poly1305 { 'mac' }
+	}
+}
+
+fn main() {
+	key := []u8{len: 32, init: u8(index + 1)}
+	nonce := []u8{len: 12, init: u8(index + 100)}
+	msg := [u8(1), 2, 3]
+	expected := chacha20.encrypt(key, nonce, msg)!
+	assert chacha20.decrypt(key, nonce, expected)! == msg
+
+	mut wrapped := Wrapped{*chacha20.new_cipher(key, nonce)!, 1}
+	mut out := []u8{len: 3}
+	wrapped.xor_key_stream(mut out, msg)
+	assert out == expected
+	mut mine := MyCipher(*chacha20.new_cipher(key, nonce)!)
+	mine.xor_key_stream(mut out, msg)
+	assert out == expected
+
+	mut tag := []u8{len: 16}
+	poly1305.create_tag(mut tag, msg, key)!
+	assert poly1305.verify_tag(tag, msg, key)
+	mut mac := Mac{*poly1305.new(key)!, 1}
+	mac.update(msg)
+	mut other_tag := []u8{len: 16}
+	mac.finish(mut other_tag)
+	assert other_tag == tag
+	mut source := poly1305.new(key)!
+	source.update(msg)
+	assert Cloner(source).clone().verify(tag)
+
+	assert kind(*chacha20.new_cipher(key, nonce)!) == 'cipher'
+	assert kind(*poly1305.new(key)!) == 'mac'
+
+	// the keyword form and the struct form of the options
+	x_nonce := []u8{len: 24, init: u8(index)}
+	options := chacha20.Options{
+		use_64bit_counter: true
+	}
+	sealed := chacha20poly1305.encrypt(msg, key, x_nonce, [], use_64bit_counter: true)!
+	assert chacha20poly1305.decrypt(sealed, key, x_nonce, [], options)! == msg
+	mut aead := chacha20poly1305.new(key, 24, options)!
+	assert aead.encrypt(msg, x_nonce, [])! == sealed
+	if mut aead is chacha20poly1305.Chacha20Poly1305 {
+		sealer := Sealer{*aead, 1}
+		aead.wipe()
+		assert sealer.decrypt(sealed, x_nonce, [])! == msg
+	}
+	if _ := aead.encrypt(msg, x_nonce, []) {
+		assert false, 'encrypted after wipe'
+	}
+
+	// type checks at compile time
+	mut found := []string{}
+	$for field in Fields.fields {
+		$if field.typ is &chacha20.Cipher {
+			found << 'cipher'
+		} $else $if field.typ is chacha20.Options {
+			found << 'options'
+		} $else $if field.typ is poly1305.Poly1305 {
+			found << 'mac'
+		} $else $if field.typ is chacha20poly1305.Chacha20Poly1305 {
+			found << 'aead'
+		} $else {
+			found << 'unknown ${field.name}'
+		}
+	}
+	assert found == ['cipher', 'options', 'mac', 'aead']
+
+	mut state := chacha20.State{}
+	state[0] = 5
+	state.qround(10)
+	assert state != chacha20.State{}
+	println('all uses work')
+}

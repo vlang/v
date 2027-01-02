@@ -195,3 +195,33 @@ fn test_arm64_output_does_not_depend_on_parallel_schedule() {
 		assert outputs[i] == outputs[0], 'schedule ${i} changed the binary'
 	}
 }
+
+// A module that imports something under its own name keeps its full path, and so do the other
+// modules with that last name.
+fn test_native_constants_of_modules_with_one_last_name() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'v_native_same_named_consts_${os.getpid()}')
+		os.rmdir_all(root) or {}
+		defer {
+			os.rmdir_all(root) or {}
+		}
+		for path, source in {
+			'v.mod':             "Module { name: 'same_named_consts' }\n"
+			'other/zone/zone.v': 'module zone\n\npub const limit = 7\n'
+			'lib/zone/zone.v':   'module zone\n\nimport other.zone\n\npub const limit = zone.limit + 30\n'
+			'plain/area/area.v': 'module area\n\npub const limit = 5\n'
+			'main.v':            'module main\n\nimport lib.zone\nimport other.zone as inner\nimport plain.area\n\nconst twice = zone.limit * 2\n\nfn main() {\n\tprintln(zone.limit)\n\tprintln(inner.limit)\n\tprintln(area.limit)\n\tprintln(twice)\n\tprintln([]u8{len: inner.limit}.len)\n}\n'
+		} {
+			file := os.join_path(root, path)
+			os.mkdir_all(os.dir(file)) or { panic(err) }
+			os.write_file(file, source) or { panic(err) }
+		}
+		output := os.join_path(root, 'out')
+		build := compile_ssa_production_fixture(root, ['-gc', 'none', '-nocache', '-b', 'arm64',
+			'-o', output, root])
+		assert build.exit_code == 0, build.output
+		run := cmdexec.run(output, [])
+		assert run.exit_code == 0, run.output
+		assert run.output.split_into_lines() == ['37', '7', '5', '74', '7'], run.output
+	}
+}

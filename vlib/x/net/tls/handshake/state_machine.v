@@ -16,7 +16,7 @@ import crypto.ecdsa
 import crypto.rand
 import crypto.subtle
 import tls.pki
-import x.crypto.curve25519
+import crypto.x25519
 
 // HandshakeState is the client handshake state machine, mirroring the client states of
 // RFC 8446 Appendix A.1 (all-caps RFC names carry no formal meaning, so rendered here in
@@ -119,7 +119,7 @@ mut:
 	// ClientHello settings and key exchange state.
 	config      ClientHelloConfig // settings used to build or retry the ClientHello
 	ecdhe_group NamedGroup        // key exchange group used for the shared secret
-	priv_x25519 &curve25519.PrivateKey = unsafe { nil } // client's X25519 private key, if used
+	priv_x25519 &x25519.PrivateKey = unsafe { nil } // client's X25519 private key, if used
 	priv_p256   ?ecdsa.PrivateKey // client's P-256 private key, if used
 
 	// Transcript and negotiated cipher suite.

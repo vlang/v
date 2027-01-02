@@ -102,6 +102,10 @@ vlib/crypto/blake2b/blake2b_test.v
 vlib/crypto/blake2s/blake2s_test.v
 vlib/crypto/blake3/blake3_test.v
 vlib/crypto/blowfish/blowfish_test.v
+vlib/crypto/chacha20/chacha_64bitctr_and_xchacha_test.v
+vlib/crypto/chacha20/chacha_test.v
+vlib/crypto/chacha20poly1305/chacha20poly1305_and_xchacha20poly1305_test.v
+vlib/crypto/chacha20poly1305/chacha20poly1305_test.v
 vlib/crypto/cipher/cipher_modes_test.v
 vlib/crypto/des/des_test.v
 vlib/crypto/ecdsa/ecdsa_test.v
@@ -117,6 +121,7 @@ vlib/crypto/hmac/hmac_test.v
 vlib/crypto/md5/md5_test.v
 vlib/crypto/pbkdf2/pbkdf2_test.v
 vlib/crypto/pem/pem_test.v
+vlib/crypto/poly1305/poly1305_test.v
 vlib/crypto/rand/crypto_rand_bytes_test.v
 vlib/crypto/rc4/rc4_test.v
 vlib/crypto/ripemd160/ripemd160_test.v
@@ -2084,13 +2089,8 @@ vlib/x/async/tests/veb/veb_integration_test.v
 vlib/x/async/timeout_test.v
 vlib/x/benchmark/benchmark_test.v
 vlib/x/crypto/ascon/ascon_test.v
-vlib/x/crypto/chacha20/chacha_64bitctr_and_xchacha_test.v
-vlib/x/crypto/chacha20/chacha_test.v
-vlib/x/crypto/chacha20poly1305/chacha20poly1305_test.v
-vlib/x/crypto/chacha20poly1305/chacha20poly1305_and_xchacha20poly1305_test.v
 vlib/x/crypto/curve25519/curve25519_test.v
 vlib/x/crypto/mldsa/usage_test.v
-vlib/x/crypto/poly1305/poly1305_test.v
 vlib/x/crypto/slhdsa/base_test.v
 vlib/x/crypto/slhdsa/slhdsa_siggen_test.v
 vlib/x/crypto/slhdsa/slhdsa_sigver_test.v
