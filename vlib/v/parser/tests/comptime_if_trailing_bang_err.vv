@@ -1,0 +1,41 @@
+$if linux! {
+	const a = 1
+}
+
+@[if linux!]
+fn guarded_a() {}
+
+@[if !; inline]
+fn guarded_b() {}
+
+fn main() {
+	$if linux! {
+		println('a')
+	} $else {
+		println('b')
+	}
+	$if linux! && x64 {
+		println('c')
+	}
+	$if (linux)! {
+		println('d')
+	}
+	$if linux ? ! {
+		println('e')
+	}
+	$if ! {
+		println('f')
+	}
+	$if !&&x64 {
+		println('g')
+	}
+	$if foo[0]!&&x64 {
+		println('h')
+	}
+	$if true {
+		println('i')
+	} $else $if macos! {
+		println('j')
+	}
+	_ := $if linux! { 1 } $else { 2 }
+}
