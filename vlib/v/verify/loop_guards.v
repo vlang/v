@@ -92,8 +92,8 @@ fn (g &Generator) bounded_counters(loop ArbitraryLoop, changes LoopChanges, entr
 		if !changes.keys[name] || !g.is_steady(g.a.child_node(comparison, 1), changes, entry) {
 			continue
 		}
-		binding := entry.bindings[name] or { continue }
-		if !g.counts_up(loop, name, binding.value.typ) { continue }
+		first := g.place_value(entry, name) or { continue }
+		if !g.counts_up(loop, name, first.typ) { continue }
 		most := g.most_added_by(ids, name) or { continue }
 		slack := most - 1 - offset + if comparison.op == .le { 1 } else { 0 }
 		guards << ExitGuard{
@@ -113,11 +113,10 @@ fn (g &Generator) counter_and_offset(id flat.NodeId) ?(string, int) {
 	if node.kind == .paren && node.children_count == 1 {
 		return g.counter_and_offset(g.a.child(node, 0))
 	}
-	if node.kind == .ident && node.children_count == 0 { return node.value, 0 }
+	if path := g.place_name(id) { return path, 0 }
 	if node.kind != .infix || node.op != .plus || node.children_count != 2 { return none }
-	left := g.a.child_node(node, 0)
-	if left.kind != .ident || left.children_count != 0 { return none }
-	return left.value, g.small_literal(g.a.child_node(node, 1)) or { return none }
+	left := g.place_name(g.a.child(node, 0))?
+	return left, g.small_literal(g.a.child_node(node, 1)) or { return none }
 }
 
 fn (g &Generator) small_literal(node &flat.Node) ?int {
@@ -134,7 +133,7 @@ fn (g &Generator) most_added(id flat.NodeId, name string) ?int {
 	if int(id) < 0 || int(id) >= g.a.nodes.len || !g.adds_to(id, name) { return 0 }
 	node := g.a.node(id)
 	if node.kind == .postfix { return 1 }
-	if node.kind == .assign { return g.small_literal(g.a.child_node(node, 1)) }
+	if node.kind in [.assign, .selector_assign] { return g.small_literal(g.a.child_node(node, 1)) }
 	if node.kind !in [.expr_stmt, .if_expr, .block, .match_stmt, .match_branch] { return none }
 	mut most := 0
 	for child in g.a.children_of(node) { most += g.most_added(child, name)? }
@@ -184,6 +183,12 @@ fn (g &Generator) is_steady(node &flat.Node, changes LoopChanges, entry State) b
 	if node.kind == .int_literal { return true }
 	if node.kind == .selector && node.value == 'len' && node.children_count == 1 {
 		owner := g.a.child_node(node, 0)
+		if owner.kind == .selector {
+			path := g.place_name(g.a.child(node, 0)) or { return false }
+			sequence := g.place_value(entry, path) or { return false }
+			return sequence.typ in [.text, .array] && !changes.keys['${path}#len']
+				&& !changes.keys[path]
+		}
 		if owner.kind != .ident || owner.children_count != 0 { return false }
 		sequence := (entry.bindings[owner.value] or { return false }).value
 		return sequence.typ in [.text, .array] && !changes.keys['${owner.value}#len']
@@ -208,16 +213,19 @@ fn (g &Generator) may_change_local(id flat.NodeId, name string) bool {
 	return g.a.children_of(node).any(g.may_change_local(it, name))
 }
 
+// names reports whether an expression is the local `name`, or the field for a path `s.pos`.
 fn (g &Generator) names(id flat.NodeId, name string) bool {
 	node := g.a.node(id)
-	return node.kind == .ident && node.value == name
+	if node.kind == .ident { return node.value == name }
+	return node.kind == .selector && node.children_count == 1 && name.ends_with('.${node.value}')
+		&& g.names(g.a.child(node, 0), name.all_before_last('.'))
 }
 
 // exit_guard_condition says that the local of `guard` has its first value or that the
 // comparison is false. It is none when the comparison has no fixed meaning here.
 fn (mut g Generator) exit_guard_condition(guard ExitGuard, entry State, state State) ?string {
-	first := (entry.bindings[guard.name] or { return none }).value
-	current := (state.bindings[guard.name] or { return none }).value
+	first := g.place_value(entry, guard.name)?
+	current := g.place_value(state, guard.name)?
 	inputs := g.inputs.len
 	obligations := g.obligations.len
 	if guard.is_loose {

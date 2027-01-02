@@ -1021,8 +1021,10 @@ When it finds inputs that exceed the expansion budget, it can check one arbitrar
 iteration, as in `matching` below. A local that the loop changes is then unknown
 after it, apart from simple bounds on counters, accumulators and the ends of a binary
 search, as in `first_word`, `parse_number` and `first_above`. Each of these bounds is a
-goal of its own. In `first_above`, another goal is that every iteration gets closer to the
-end of the loop. Use `lo + (hi - lo) / 2`, because `lo + hi` can overflow.
+goal of its own. They also hold for counters in fields, as in `Reader.number`, unless
+the loop calls a method of the struct or passes it on. In `first_above`, another goal is
+that every iteration gets closer to the end of the loop. Use `lo + (hi - lo) / 2`,
+because `lo + hi` can overflow.
 Here the first loop visits a fixed array. The second exits on its first iteration
 even when the upper bound is large. Loops over string literals and checked string
 slices visit bytes, with indices starting at zero. A loop over a mutable string
@@ -1054,6 +1056,21 @@ fn first_above(sorted []int, limit int) int {
 	}
 	assert lo >= 0 && lo <= sorted.len
 	return lo
+}
+
+struct Reader {
+	text string
+mut:
+	pos int
+}
+
+fn (mut r Reader) number() string {
+	if r.pos < 0 || r.pos > r.text.len { return '' }
+	start := r.pos
+	for r.pos < r.text.len && r.text[r.pos].is_digit() {
+		r.pos++
+	}
+	return r.text[start..r.pos]
 }
 
 fn first_word(text string) string {
