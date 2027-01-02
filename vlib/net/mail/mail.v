@@ -199,8 +199,8 @@ fn wrap_base64(s string) string {
 }
 
 // parse reads RFC 5322 text back into a Message: headers (with folding),
-// text/html bodies, and base64 or 7bit attachments. Quoted-printable parts
-// are an error (no decoder in vlib); header values pass through verbatim.
+// text/HTML bodies and attachments. It decodes base64 and quoted-printable
+// body parts and passes header values through verbatim.
 pub fn parse(raw string) !Message {
 	if raw.trim_space() == '' {
 		return error('mail: empty message')
@@ -372,7 +372,61 @@ fn split_entity(raw string) !(map[string]string, string) {
 	return parse_headers(raw[..sep].replace('\r\n', '\n')), raw[sep + width..]
 }
 
+// Decode a MIME leaf after boundary splitting. RFC 2045 section 6.7 requires
+// trimming transport padding before decoding, so encoded spaces survive.
+fn decode_quoted_printable(body string) !string {
+	mut out := []u8{cap: body.len}
+	mut start := 0
+	for start < body.len {
+		nl := body.index_after('\n', start) or { body.len }
+		crlf := nl < body.len && nl > start && body[nl - 1] == `\r`
+		mut end := if crlf { nl - 1 } else { nl }
+		for end > start && body[end - 1] in [` `, `\t`] {
+			end--
+		}
+		soft := nl < body.len && end > start && body[end - 1] == `=`
+		if soft {
+			end--
+		}
+		mut i := start
+		for i < end {
+			if body[i] != `=` {
+				out << body[i]
+				i++
+				continue
+			}
+			if end - i < 3 {
+				return error('mail: incomplete quoted-printable escape')
+			}
+			hi := qp_nibble(body[i + 1])!
+			lo := qp_nibble(body[i + 2])!
+			out << (hi << 4) | lo
+			i += 3
+		}
+		if !soft && nl < body.len {
+			if crlf {
+				out << `\r`
+			}
+			out << `\n`
+		}
+		start = nl + 1
+	}
+	return out.bytestr()
+}
+
+fn qp_nibble(ch u8) !u8 {
+	return match ch {
+		`0`...`9` { ch - `0` }
+		`A`...`F` { ch - `A` + 10 }
+		`a`...`f` { ch - `a` + 10 }
+		else { return error('mail: malformed quoted-printable escape') }
+	}
+}
+
 fn decode_body(body string, encoding string) !string {
+	if encoding == 'quoted-printable' {
+		return decode_quoted_printable(body)
+	}
 	if encoding == 'base64' {
 		clean := body.replace('\r', '').replace('\n', '').replace(' ', '').replace('\t', '')
 		padding := clean.len - clean.trim_right('=').len
@@ -416,7 +470,9 @@ fn (mut m Message) fill_from_parts(parts []string, depth int) ! {
 			|| (ctype == 'text/html' && m.html_body == '')
 		if !is_attachment && needs_body {
 			mut text := decoded.replace('\r\n', '\n').replace('\r', '\n')
-			if depth == 0 && enc != 'base64' && text.ends_with('\n') { text = text[..text.len - 1] }
+			if depth == 0 && enc !in ['base64', 'quoted-printable'] && text.ends_with('\n') {
+				text = text[..text.len - 1]
+			}
 			if ctype == 'text/plain' {
 				m.text_body = text
 			} else {

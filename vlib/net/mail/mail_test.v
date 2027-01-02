@@ -148,9 +148,71 @@ fn test_mail_encoding_rejects_header_injection_and_bad_boundaries() {
 	}
 }
 
+fn test_mail_quoted_printable_single_part() ! {
+	header := 'Content-Transfer-Encoding: quoted-printable\n\n'
+	for input, want in {
+		'':                   ''
+		'x=20y':              'x y'
+		'a_b=3Dc=3d':         'a_b=c='
+		'a=\nb=\r\nc':        'abc'
+		'a \t\r\nb=20=09 \t': 'a\nb \t'
+		'a= \t\r\nb=0D=0A':   'ab\n'
+		'=3D\r\nx':           '=\nx'
+	} {
+		msg := parse(header + input)!
+		assert msg.text_body == want
+	}
+}
+
+fn test_mail_quoted_printable_nested_parts() ! {
+	raw := [
+		'Subject: =?UTF-8?Q?a_b?=',
+		'Content-Type: multipart/mixed; boundary=outer',
+		'',
+		'--outer',
+		'Content-Type: multipart/alternative; boundary=inner',
+		'',
+		'--inner',
+		'Content-Type: text/plain; charset=utf-8',
+		'Content-Transfer-Encoding: Quoted-Printable',
+		'',
+		'caf=C3=',
+		'=a9',
+		'=2D=2Dinner',
+		'--inner',
+		'Content-Type: text/html; charset=utf-8',
+		'Content-Transfer-Encoding: quoted-printable',
+		'',
+		'<p id=3D"test">ok</p>',
+		'--inner--',
+		'--outer',
+		'Content-Type: application/octet-stream',
+		'Content-Disposition: attachment; filename="test.bin"',
+		'Content-Transfer-Encoding: quoted-printable',
+		'',
+		'=00=FF=20',
+		'=09=0D=0A',
+		'--outer--',
+	].join('\r\n')
+	msg := parse(raw)!
+	assert msg.subject == '=?UTF-8?Q?a_b?='
+	assert msg.text_body == 'café\n--inner'
+	assert msg.html_body == '<p id="test">ok</p>'
+	assert msg.attachments.len == 1
+	assert msg.attachments[0].data == [u8(0), 255, 32, 13, 10, 9, 13, 10]
+}
+
+fn test_mail_quoted_printable_bad_escapes() {
+	for body in ['=', '=0', '=G1', '=1z', '=A\nB', '==\r\n', '=\r'] {
+		if _ := parse('Content-Transfer-Encoding: quoted-printable\n\n' + body) {
+			assert false, body
+		}
+	}
+}
+
 fn test_mail_transfer_and_boundary_errors() {
 	for raw in [
-		'Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\nx=20y',
+		'Content-Type: text/plain\nContent-Transfer-Encoding: x-unknown\n\nx=20y',
 		'Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n%%%%',
 		'Content-Type: multipart/mixed; boundary="x"\n\n--x\nContent-Type: text/plain\n\nx',
 		'Content-Type: multipart/mixed; boundary=""\n\n--\n',

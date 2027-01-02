@@ -8,13 +8,18 @@ boundaries, and boundary lines present in text bodies return errors. Use `set_bo
 choose another delimiter.
 
 `parse(raw)` supports empty or folded headers, nested multiparts, text and HTML bodies, and
-base64, 7bit, 8bit, or binary attachments. Delimiters match complete lines; preamble and
-epilogue are ignored. Attachment bytes are preserved. Body text is normalized to LF; a single
-final line ending on a plain single-part body is omitted. Multipart body text and decoded base64
-text retain their payload line endings after normalization. The first nonempty inline part of
-each type fills `text_body` or `html_body`. Later parts of that type are kept in `attachments`
-with their decoded bytes and MIME type. Missing closing delimiters,
-malformed base64, unsupported transfer encodings, and nesting beyond 32 levels return errors.
-Quoted-printable and RFC 2047 encoded words are not decoded; header values pass through
-unchanged. Recipient lists use comma-separated addresses and do not implement quoted
-display-name address parsing.
+attachments. It decodes base64 and quoted-printable alongside 7bit, 8bit and binary parts.
+Delimiters match complete lines. The parser ignores the preamble and epilogue and preserves
+decoded attachment bytes. For quoted-printable parts, it joins soft line breaks, discards
+literal trailing spaces and tabs, and preserves whitespace encoded as `=20` or `=09`.
+
+Body text is normalized to LF. A single final line ending on a plain single-part body is
+omitted. Multipart text and decoded base64 and quoted-printable text retain their payload
+line endings after normalization. The first nonempty inline part of each type fills
+`text_body` or `html_body`. Later parts of that type are kept in `attachments` with their
+decoded bytes and MIME type.
+
+Missing closing delimiters, malformed base64 or quoted-printable escapes, unsupported
+transfer encodings, and nesting beyond 32 levels return errors. Header values pass through
+unchanged, including RFC 2047 encoded words. Recipient lists use comma-separated addresses
+and do not implement quoted display-name address parsing.
