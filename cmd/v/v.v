@@ -503,7 +503,7 @@ fn run_uncached_optional_compiler(vexe string, compiler_source string, name stri
 	build_args << ['-d', 'v_cached_tool', '-o', binary, compiler_source]
 	mut build := os.new_process(vexe)
 	build.set_args(build_args)
-	build.set_environment(tool_build_environment(name, true))
+	build.set_environment(tool_build_environment(name, optional_compiler: true))
 	build.wait()
 	build_code := build.code
 	build.close()
@@ -812,6 +812,7 @@ fn launch_external_tool(vroot string, tool_name string, tool_source string, pref
 		exec_cached_tool(bundled, tool_args)
 	}
 	compile_args := external_tool_compile_args(tool_name, prefix_args)
+	fallback_args := test_session_fallback_build_args(tool_name, prefix_args)
 	if !tool_cache_is_disabled() {
 		vexe := os.real_path(os.executable())
 		// A working plain build is reused before the production build is tried.
@@ -825,21 +826,67 @@ fn launch_external_tool(vroot string, tool_name string, tool_source string, pref
 			}
 			exec_cached_tool(plain, tool_args)
 		}
+		prod_args := prod_tool_build_args(tool_name, build_args) or { []string{} }
+		if args := fallback_args {
+			// This binary exists only because the builds without the caller's flags
+			// failed, so look for it before repeating them, but after their binaries.
+			mut runner := ?string(none)
+			if prod_args.len > 0 {
+				runner = fresh_cached_tool_binary(vexe, vroot, tool_name, tool_source, prod_args)
+			}
+			if runner == none {
+				runner = fresh_cached_tool_binary(vexe, vroot, tool_name, tool_source, args,
+					caller_flags: true
+				)
+			}
+			if binary := runner {
+				if tool_cache_is_verbose() {
+					eprintln('> reusing the cached `${tool_name}` at `${binary}`')
+				}
+				exec_cached_tool(binary, tool_args)
+			}
+		}
 		// A production binary runs every invocation faster for the cost of one
 		// slower build, so the cached build tries `-prod` first. Each variant
 		// has its own cache key, and a failed production build falls back to
 		// the plain one instead of failing the invocation.
-		if prod_args := prod_tool_build_args(tool_name, build_args) {
-			if run_cached_tool_entry(vexe, vroot, tool_name, tool_source, compile_args, prod_args, tool_args, true) {
+		if prod_args.len > 0 {
+			if run_cached_tool_entry(vexe, vroot, tool_name, tool_source, compile_args, prod_args, tool_args, 'production build') {
 				return
 			}
 		}
-		if run_cached_tool_entry(vexe, vroot, tool_name, tool_source, compile_args, build_args, tool_args, false) {
+		attempt := if fallback_args == none { '' } else { 'build without the target flags' }
+		if run_cached_tool_entry(vexe, vroot, tool_name, tool_source, compile_args, build_args, tool_args, attempt) {
 			return
+		}
+		if args := fallback_args {
+			if run_cached_tool_entry(vexe, vroot, tool_name, tool_source, compile_args, args,
+				tool_args, '',
+				caller_flags: true
+			) {
+				return
+			}
 		}
 	}
 	install_external_tool_modules(tool_name, tool_source, compile_args)
-	exit(run_uncached_external_tool(os.executable(), tool_name, tool_source, build_args, tool_args))
+	exit(run_uncached_external_tool(os.executable(), tool_name, tool_source, build_args, tool_args, fallback_args))
+}
+
+// test_session_fallback_build_args returns the build arguments of a test session runner with the
+// caller's own `-gc`, `-cflags`, ... left in, or none when the runner is not built without any of
+// the caller's flags. Some toolchains link nothing without them: `-gc none` where no libgc is
+// installed, or a sysroot in `-cflags` or `LDFLAGS`. The runner is built with these arguments
+// only after the build without them failed.
+fn test_session_fallback_build_args(tool_name string, prefix_args []string) ?[]string {
+	if tool_name !in test_session_tools {
+		return none
+	}
+	args := external_tool_host_args(tool_name, prefix_args)
+	if args == external_tool_args_without_test_target_flags(args)
+		&& optional_compiler_target_flags.all(os.getenv(it) == '') {
+		return none
+	}
+	return external_tool_args_with_output(args)
 }
 
 // prod_tool_build_args returns the build arguments with `-prod` appended, or
@@ -862,8 +909,8 @@ fn prod_tool_build_args(tool_name string, build_args []string) ?[]string {
 // still match, or none when that entry has to be built or rebuilt. Keeping the
 // lookup separate from run_cached_tool_entry lets the launcher reuse a working
 // fallback before attempting a production build that may fail again.
-fn fresh_cached_tool_binary(vexe string, vroot string, tool_name string, tool_source string, build_args []string) ?string {
-	entry := tool_cache_entry(vexe, vroot, tool_name, tool_source, build_args) or {
+fn fresh_cached_tool_binary(vexe string, vroot string, tool_name string, tool_source string, build_args []string, options ToolCacheBuildOptions) ?string {
+	entry := tool_cache_entry(vexe, vroot, tool_name, tool_source, build_args, options) or {
 		return none
 	}
 	if tool_cache_stale_reason(entry) != '' {
@@ -876,10 +923,11 @@ fn fresh_cached_tool_binary(vexe string, vroot string, tool_name string, tool_so
 // fresh, else installs the tool's external modules, refuses a recorded
 // failure, builds, and execs. It never returns on success, since exec replaces
 // the process. False means the caller should try another entry: no usable
-// cache slot, a recorded failure, or a failed build. A failed production
-// build is one such case: the caller falls back to the plain entry.
-fn run_cached_tool_entry(vexe string, vroot string, tool_name string, tool_source string, compile_args []string, build_args []string, tool_args []string, is_prod_fallback bool) bool {
-	entry := tool_cache_entry(vexe, vroot, tool_name, tool_source, build_args) or {
+// cache slot, a recorded failure, or a failed build. `attempt` describes a
+// build that the caller has a fallback for, such as a production build. It is
+// empty for the last build, whose failure is reported and ends the launcher.
+fn run_cached_tool_entry(vexe string, vroot string, tool_name string, tool_source string, compile_args []string, build_args []string, tool_args []string, attempt string, options ToolCacheBuildOptions) bool {
+	entry := tool_cache_entry(vexe, vroot, tool_name, tool_source, build_args, options) or {
 		if tool_cache_is_verbose() {
 			eprintln('> running `${tool_name}` from source, because ${err.msg()}')
 		}
@@ -896,9 +944,9 @@ fn run_cached_tool_entry(vexe string, vroot string, tool_name string, tool_sourc
 	// `cannot import module` failure below stale, since it stamps the missing module.
 	install_external_tool_modules(tool_name, tool_source, compile_args)
 	if recorded := unbuildable_tool_failure(entry) {
-		if is_prod_fallback {
-			// A production build already known to fail for these sources is
-			// not an error: the plain build below may still succeed.
+		if attempt != '' {
+			// A build already known to fail for these sources is not an
+			// error: the next one may still succeed.
 			return false
 		}
 		// Rebuilding a tool that is already known to not compile would cost seconds on
@@ -910,9 +958,9 @@ fn run_cached_tool_entry(vexe string, vroot string, tool_name string, tool_sourc
 		eprintln('> recompiling `${tool_name}`, because ${reason}')
 	}
 	build_tool_binary(vexe, entry) or {
-		if is_prod_fallback {
+		if attempt != '' {
 			if tool_cache_is_verbose() {
-				eprintln('> production build of `${tool_name}` failed, falling back: ${err.msg().trim_space()}')
+				eprintln('> ${attempt} of `${tool_name}` failed, falling back: ${err.msg().trim_space()}')
 			}
 			return false
 		}
@@ -926,24 +974,25 @@ fn run_cached_tool_entry(vexe string, vroot string, tool_name string, tool_sourc
 // run_uncached_external_tool keeps directory inputs from publishing a shared executable
 // beside their sources. Wait for both children so Windows has released their image locks
 // before removing the private build, including when compilation or the tool fails.
-fn run_uncached_external_tool(vexe string, tool_name string, tool_source string, compiler_build_args []string, tool_args []string) int {
+// `fallback_args` build the tool with the caller's own flags when the first build fails.
+fn run_uncached_external_tool(vexe string, tool_name string, tool_source string, compiler_build_args []string, tool_args []string, fallback_args ?[]string) int {
 	stage_dir := create_tool_cache_stage_dir(os.vtmp_dir()) or {
 		eprintln('cannot build `${tool_name}`: ${err.msg()}')
 		return 1
 	}
 	defer { remove_tool_stage_dir(stage_dir) }
 	binary := os.join_path(stage_dir, '${tool_name}${tool_exe_suffix()}')
-	mut build_args := compiler_build_args.clone()
-	build_args << ['-d', 'v_cached_tool', '-o', binary, tool_source]
-	// The prefix already includes VFLAGS. Build with tool_build_environment, which clears
-	// it (and VCOVDIR for the test runners), so the flags are not prepended twice, and do
-	// not retry the build with another compiler.
-	mut build := os.new_process(vexe)
-	build.set_args(build_args)
-	build.set_environment(tool_build_environment(tool_name, false))
-	build.wait()
-	build_code := build.code
-	build.close()
+	mut build_code := 0
+	if args := fallback_args {
+		build_code = build_uncached_tool(vexe, tool_name, tool_source, compiler_build_args, binary, true)
+		if build_code != 0 {
+			build_code = build_uncached_tool(vexe, tool_name, tool_source, args, binary, false,
+				caller_flags: true
+			)
+		}
+	} else {
+		build_code = build_uncached_tool(vexe, tool_name, tool_source, compiler_build_args, binary, false)
+	}
 	if build_code != 0 {
 		return build_code
 	}
@@ -963,6 +1012,37 @@ fn run_uncached_external_tool(vexe string, tool_name string, tool_source string,
 		eprintln('cannot run `${tool_name}`: ${err.msg()}')
 		return 1
 	}
+}
+
+// build_uncached_tool compiles a tool to `binary` and returns the exit code of the compiler. When
+// `has_fallback` is set, a failure is explained only in verbose mode: the next build reports its own.
+fn build_uncached_tool(vexe string, tool_name string, tool_source string, compiler_build_args []string, binary string, has_fallback bool, options ToolCacheBuildOptions) int {
+	mut build_args := compiler_build_args.clone()
+	build_args << ['-d', 'v_cached_tool', '-o', binary, tool_source]
+	// The prefix already includes VFLAGS. Build with tool_build_environment, which clears
+	// it (and VCOVDIR for the test runners), so the flags are not prepended twice, and do
+	// not retry the build with another compiler.
+	mut build := os.new_process(vexe)
+	build.set_args(build_args)
+	build.set_environment(tool_build_environment(tool_name, options))
+	mut output := ''
+	if has_fallback {
+		build.set_redirect_stdio_merged()
+		build.run()
+		// Drain the pipe before waiting, as build_tool_binary does.
+		output = build.stdout_slurp().trim_space()
+	}
+	build.wait()
+	code := build.code
+	build.close()
+	if output != '' {
+		if code == 0 {
+			eprintln(output)
+		} else if tool_cache_is_verbose() {
+			eprintln('> build without the target flags of `${tool_name}` failed, falling back: ${output}')
+		}
+	}
+	return code
 }
 
 // install_external_tool_modules installs modules outside vlib, listed in a tool's `v.mod`
@@ -990,11 +1070,24 @@ fn install_external_tool_modules(tool_name string, tool_source string, compile_a
 // Diagnostic tools used to be built this way by `util.launch_tool`: keep them GC-free so
 // they can start even when libgc cannot allocate executable pages or cannot be loaded.
 fn external_tool_compile_args(tool_name string, prefix_args []string) []string {
+	mut compile_args := external_tool_host_args(tool_name, prefix_args)
+	if tool_name in test_session_tools {
+		compile_args = external_tool_args_without_test_target_flags(compile_args)
+		if test_session_tool_c_compiler_needs_gc_none(compile_args) {
+			compile_args << ['-gc', 'none']
+		}
+	}
+	return compile_args
+}
+
+// external_tool_host_args removes the options that never apply to the build of a helper, and
+// keeps the target flags that only the test session runners are built without.
+fn external_tool_host_args(tool_name string, prefix_args []string) []string {
 	mut compile_args := external_tool_args_without_ownership(prefix_args)
 	// `-run-only` selects test functions. A tool has none: with the names in its build, `v test`
 	// compiled its runner again for every selection.
 	compile_args = external_tool_args_without_options(compile_args, ['-run-only'])
-	if tool_name in ['vfmt', 'vself', 'vtest'] {
+	if tool_name in ['vfmt', 'vself'] || tool_name in test_session_tools {
 		// Backend/target options describe formatting rules, the replacement
 		// compiler, or test programs. Build the helper for the host C backend.
 		_, native_args := split_tool_backend_args(compile_args)
@@ -1164,6 +1257,91 @@ fn external_tool_args_without_gc(args []string) []string {
 	return result
 }
 
+// external_tool_args_without_test_target_flags removes the compiler options that describe the
+// programs a test session compiles and runs, so they must not describe the runner itself:
+// `-gc none` and sanitizer `-cflags` make a sanitizer report the runner's own allocations, while
+// `-race`, `-prealloc` and the allocator-tracking defines do not build it at all. Whether the
+// session also receives them as runtime arguments is up to `external_tool_runtime_args`.
+fn external_tool_args_without_test_target_flags(args []string) []string {
+	mut result := []string{cap: args.len}
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		if arg in ['-gc', '-cflags', '-ldflags'] {
+			i += 2
+			continue
+		}
+		if arg.starts_with('-gc=') || arg.starts_with('-cflags=') || arg.starts_with('-ldflags=') {
+			i++
+			continue
+		}
+		if arg in ['-race', '-prealloc', '-musl', '-glibc'] {
+			i++
+			continue
+		}
+		if arg in ['-d', '-define'] && i + 1 < args.len
+			&& arg_uses_test_target_flag(args[i + 1]) {
+			i += 2
+			continue
+		}
+		if arg.starts_with('-d') && arg.len > 2 && arg_uses_test_target_flag(arg[2..]) {
+			i++
+			continue
+		}
+		result << arg
+		i++
+		// Keep the operand of any other option as it is, even when it spells a flag here.
+		if arg in ['-prof', '-profile'] {
+			if i < args.len && profile_option_consumes_value(args, i - 1) {
+				result << args[i]
+				i++
+			}
+		} else if arg == '-cf' || pref.option_may_consume_value(arg) {
+			if i < args.len {
+				result << args[i]
+				i++
+			}
+		}
+	}
+	return result
+}
+
+// arg_uses_test_target_flag reports whether the compiler define selects the allocator or heap
+// tracking of the programs under test.
+fn arg_uses_test_target_flag(define string) bool {
+	name := define.all_before('=').trim_space()
+	return name in ['prealloc', 'track_heap', 'track_heap_test_stub', 'vrace']
+		|| name.starts_with('prealloc_')
+}
+
+// test_session_tool_c_compiler_needs_gc_none reports whether the test session runner has to
+// keep the C allocator because its C compiler cannot link the default Boehm collector.
+// `musl-gcc` links `-lgc`, and the musl images that use it as a target toolchain do not install
+// a musl-built libgc. The runner starts on the host, so it can run without a collector.
+fn test_session_tool_c_compiler_needs_gc_none(args []string) bool {
+	mut ccompiler := ''
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		if arg == '-cc' && i + 1 < args.len {
+			ccompiler = args[i + 1]
+			i += 2
+			continue
+		}
+		if arg.starts_with('-cc=') {
+			ccompiler = arg['-cc='.len..]
+			i++
+			continue
+		}
+		if arg in ['-prof', '-profile'] {
+			i += if profile_option_consumes_value(args, i) { 2 } else { 1 }
+			continue
+		}
+		i += if arg == '-cf' || pref.option_may_consume_value(arg) { 2 } else { 1 }
+	}
+	return os.file_name(ccompiler).ends_with('musl-gcc')
+}
+
 // external_tool_args_without_ownership removes the ownership modes from the build of a
 // `cmd/tools/` helper. They describe the programs the tool compiles (and are passed to it
 // again at run time), not the tool itself, whose sources are not ownership-clean.
@@ -1194,8 +1372,12 @@ fn external_tool_args_without_ownership(args []string) []string {
 // command, but passing `-check` to the private tool build makes the compiler exit successfully
 // without creating the executable that the launcher must run.
 fn external_tool_build_args(tool_name string, prefix_args []string) []string {
-	return external_tool_compile_args(tool_name, prefix_args).filter(it !in ['-check', '-check-syntax',
-		'-c'])
+	return external_tool_args_with_output(external_tool_compile_args(tool_name, prefix_args))
+}
+
+// external_tool_args_with_output drops the modes that do not produce an executable.
+fn external_tool_args_with_output(args []string) []string {
+	return args.filter(it !in ['-check', '-check-syntax', '-c'])
 }
 
 fn print_help(args []string, command_index int) {

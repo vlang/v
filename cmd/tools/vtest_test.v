@@ -561,6 +561,50 @@ fn test_compilation_completed() {
 	}
 }
 
+// A `-gc none` session with ASan/LSan flags must instrument the test target, not the test
+// runner: the runner's own allocations are never freed and would fail LeakSanitizer.
+fn asan_leak_sanitizer_works() bool {
+	$if !linux {
+		return false
+	}
+	cc := os.find_abs_path_of_executable(@CCOMPILER) or {
+		os.find_abs_path_of_executable('gcc') or { return false }
+	}
+	dir := os.join_path(tpath, 'asan_probe')
+	os.mkdir_all(dir) or { return false }
+	source := os.join_path(dir, 'probe.c')
+	exe := os.join_path(dir, 'probe')
+	os.write_file(source, 'int main(void) { return 0; }\n') or { return false }
+	compiled := os.exec([cc, '-fsanitize=address,leak', '-o', exe, source])
+	if compiled.exit_code != 0 {
+		return false
+	}
+	mut environment := os.environ()
+	environment['ASAN_OPTIONS'] = 'detect_leaks=1'
+	ran := cmdexec.run_in_merged_with_env(exe, []string{}, dir, environment)
+	return ran.exit_code == 0
+}
+
+fn test_gc_none_session_with_asan_flags_does_not_instrument_the_test_runner() {
+	if !asan_leak_sanitizer_works() {
+		return
+	}
+	path := os.join_path(tpath, 'asan_leak_test.v')
+	os.write_file(path, 'module main
+
+fn test_empty() {
+	assert 1 + 1 == 2
+}
+')!
+	mut environment := os.environ()
+	environment['ASAN_OPTIONS'] = 'detect_leaks=1'
+	result := cmdexec.run_in_merged_with_env(vexe, ['-no-prod-options', '-g', '-cc', @CCOMPILER,
+		'-gc', 'none', '-cflags', '-O0 -fno-omit-frame-pointer -fsanitize=address,leak', 'test',
+		path], vroot, environment)
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('1 passed, 1 total'), result.output
+}
+
 // The first run of the batch does not finish. Its files then run one by one, and pass.
 fn test_batch_over_the_run_timeout_is_killed_and_its_files_run_one_by_one() {
 	$if windows {
