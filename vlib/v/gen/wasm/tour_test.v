@@ -949,6 +949,41 @@ fn test_shared_array_text_requires_runtime_formatting() {
 	}
 }
 
+// Regression: printing a []string with println/str() and joining it must
+// render the same text as the C backend. The transformer calls `[]string.str`
+// and `[]string.join` by receiver name; without wasm stub bodies those calls
+// resolved to empty interface dispatch stubs and printed nothing.
+fn test_tour_string_array_printing_and_join() {
+	source := '
+struct Main {
+	data []string
+}
+
+fn main() {
+	m := Main{["this", "is", "m"]}
+	a := ["this", "is", "a"]
+	println(m.data.join(" "))
+	println(a.join(" "))
+	println(m.data)
+	println(a)
+	println(a.str())
+}
+'
+	module := tour_compile('string_array_print', source) or {
+		assert false, 'the wasm build refused string array printing: ${err.msg()}'
+		return
+	}
+	_ := tour_node_bin() or {
+		eprintln('> node unavailable; the module was validated but not executed')
+		return
+	}
+	out, code := tour_run('string_array_print', module, '_start')
+	assert code == 0, out
+	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
+	assert guest == ['this is m', 'this is a', "['this', 'is', 'm']", "['this', 'is', 'a']",
+		"['this', 'is', 'a']"], out
+}
+
 // os reads stdin through the WASI fd_read import. The host serves a fixed
 // input, and each reader must consume exactly its own part of it: the line
 // reader stops after the first newline, and the raw reader takes the rest.
@@ -1199,6 +1234,49 @@ fn main() {
 	}
 	assert lines[..3] == ['2 3 ', '1 2 3 4 5 6 ', '3 4 ']
 	assert lines.last() == '2 3 0 '
+}
+
+// Appending to and deleting from a `[]string` must leave an array that prints and
+// joins, and earlier texts must survive the work that builds later ones.
+fn test_tour_changed_string_array_prints_and_joins() {
+	lines := tour_check_c_parity('changed_string_array', '
+fn main() {
+	mut a := ["one", "two", "three"]
+	a << "four"
+	a << ["five", "six"]
+	a.delete(1)
+	println(a)
+	println(a.join("-"))
+	a.delete(a.len - 1)
+	a.delete(0)
+	a << "seven"
+	println(a)
+	println(a.join(""))
+	mut kept := []string{}
+	for i in 0 .. 300 {
+		a << i.str()
+		kept << a.str()
+		kept << a.join(",")
+		a.delete(i % a.len)
+		if a.len > 5 {
+			a.delete(0)
+		}
+	}
+	for text in kept {
+		println(text)
+	}
+	for a.len > 0 {
+		a.delete(0)
+	}
+	println(a)
+	println(a.join(",") + "|")
+}
+') or {
+		eprintln('> ${err}')
+		return
+	}
+	assert lines[..4] == ["['one', 'three', 'four', 'five', 'six']", 'one-three-four-five-six',
+		"['three', 'four', 'five', 'seven']", 'threefourfiveseven']
 }
 
 fn test_tour_delete_out_of_range_panics() {
