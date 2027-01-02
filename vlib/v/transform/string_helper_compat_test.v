@@ -40,14 +40,19 @@ fn test_normalized_literal_compare_requires_builtin_helper() {
 }
 
 fn test_split_for_in_requires_builtin_helper() {
-	for available in [false, true] {
+	// split_next calls string_index_byte, which the WASM backend does not have.
+	for known in [[]string{}, ['string.split_next'], ['string.split_next', 'string_index_byte']] {
+		available := known.len == 2
 		mut a := flat.FlatAst.new()
 		mut tc := types.TypeChecker.new(&a)
 		tc.begin_sparse_transform_node_caches(0)
 		mut t := new_transformer(mut a, &tc, map[string]bool{})
 		t.fn_ret_types.set_id('string.split', flat.source_type_id('[]string'))
-		if available {
+		if known.len > 0 {
 			t.fn_ret_types.set_id('string.split_next', flat.source_type_string)
+		}
+		if available {
+			t.fn_ret_types.set_id('string_index_byte', flat.source_type_int)
 		}
 		t.set_var_type('text', flat.source_type_string)
 		receiver := t.make_ident('text')

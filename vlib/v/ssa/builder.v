@@ -3274,9 +3274,7 @@ fn (b &Builder) skip_source_fn_in_module(name string, module_name string) bool {
 		return name in ['is_dir', 'is_link', 'ls', 'check_fwrite', 'check_fread']
 	}
 	if module_name == 'strconv' {
-		// The 32-bit target compiles the bodies of `float.wasm.v`.
-		return b.m.target.ptr_size == 8 && name in ['f32_to_str_l', 'f32_to_str_l_with_dot',
-			'f64_to_str_l', 'f64_to_str_l_with_dot']
+		return name in ['f32_to_str_l', 'f32_to_str_l_with_dot', 'f64_to_str_l', 'f64_to_str_l_with_dot']
 	}
 	if module_name == 'rand' {
 		return name in ['PRNG.seed', 'PRNG.free', 'PRNG.u8', 'PRNG.u16', 'PRNG.u32', 'PRNG.u64',
