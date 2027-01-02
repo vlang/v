@@ -1,0 +1,56 @@
+vlib/v/checker/tests/generic_struct_field_default_in_generic_fn_err.vv:21:9: error: cannot initialize field `v` with `string`; expected `int`
+   19 | 
+   20 | fn make_box[T]() Box[T] {
+   21 |     return Box[T]{}
+      |            ~~~~~~~~
+   22 | }
+   23 |
+vlib/v/checker/tests/generic_struct_field_default_in_generic_fn_err.vv:25:9: error: cannot initialize field `v` with `string`; expected `int`
+   23 | 
+   24 | fn make_arr[T]() []Box[T] {
+   25 |     return []Box[T]{len: 1}
+      |            ~~~~~~~~~
+   26 | }
+   27 |
+vlib/v/checker/tests/generic_struct_field_default_in_generic_fn_err.vv:29:9: error: cannot initialize field `v` with `string`; expected `int`
+   27 | 
+   28 | fn get_map_val[T](m map[string]Box[T]) Box[T] {
+   29 |     return m['k']
+      |            ~~~~~~
+   30 | }
+   31 |
+vlib/v/checker/tests/generic_struct_field_default_in_generic_fn_err.vv:33:9: error: cannot initialize field `v` with `string`; expected `int`
+   31 | 
+   32 | fn make_sum[T]() MySum[T] {
+   33 |     return MySum[T]{}
+      |            ~~~~~~~~~~
+   34 | }
+   35 |
+vlib/v/checker/tests/generic_struct_field_default_in_generic_fn_err.vv:37:9: error: cannot initialize field `v` with `string`; expected `int`
+   35 | 
+   36 | fn make_alias_arr[T]() BoxArr[T] {
+   37 |     return BoxArr[T]{len: 1}
+      |            ~~~~~~~~~~
+   38 | }
+   39 |
+vlib/v/checker/tests/generic_struct_field_default_in_generic_fn_err.vv:41:9: error: cannot initialize field `v` with `string`; expected `int`
+   39 | 
+   40 | fn make_alias_fixed_arr[T]() FixedBoxArr[T] {
+   41 |     return FixedBoxArr[T]{}
+      |            ~~~~~~~~~~~~~~~~
+   42 | }
+   43 |
+vlib/v/checker/tests/generic_struct_field_default_in_generic_fn_err.vv:45:9: error: cannot initialize field `b` with `string`; expected `int`
+   43 | 
+   44 | fn make_inferred[T](x T) Inferred[T] {
+   45 |     return Inferred{
+      |            ~~~~~~~~~
+   46 |         a: x
+   47 |     }
+vlib/v/checker/tests/generic_struct_field_default_in_generic_fn_err.vv:55:27: error: cannot initialize field `v` with `string`; expected `int`
+   53 | 
+   54 | fn call_param_pair[T]() T {
+   55 |     return use_param_pair[T](a: 1)
+      |                              ~~~~
+   56 | }
+   57 |

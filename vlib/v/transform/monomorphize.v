@@ -12691,6 +12691,9 @@ fn (mut t Transformer) clone_generic_node_from(source_id NodeId, node Node, args
 	if node.kind == .struct_init && specialized_struct_type != 0 {
 		t.tc.check_specialized_struct_init(clone_id, cloned_node, specialized_struct_type, 0)
 	}
+	if node.kind == .array_init && final_typ != 0 && final_typ != node.typ {
+		t.tc.check_specialized_array_init(clone_id, cloned_node, final_typ)
+	}
 	if node.kind in [.block, .index] {
 		nominal_type := t.generic_clone_decl_alias_type(clone_id)
 		if t.generic_type_text_contains_alias(nominal_type, t.cur_module) {

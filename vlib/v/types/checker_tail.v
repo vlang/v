@@ -15393,16 +15393,20 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 					|| clean_target is String || clean_target is Primitive {
 					tc.record_error(.call_arg_mismatch, 'cannot use `key: value` arguments as `${info.params[param_idx].name()}` in call to `${tc.call_display_name(node)}`', id)
 				}
-				if clean_target is Struct
-					&& (tc.has_required_fields || tc.required_fields_ast_nodes != tc.a.nodes.len) {
+				if clean_target is Struct {
 					mut supplied_fields := map[string]bool{}
 					for i in first_field_arg_idx .. node.children_count {
 						field := tc.child_of_kind(&node, i, .field_init) or { continue }
 						supplied_fields[field.value] = true
 					}
-					for missing in tc.missing_required_struct_fields(clean_target.source_type_id(), supplied_fields, []u32{}) {
-						tc.record_error_at(.assignment_mismatch, 'field `${missing}` must be initialized', tc.a.child(&node, first_field_arg_idx), tc.a.child_node(&node, first_field_arg_idx).pos)
+					if tc.has_required_fields || tc.required_fields_ast_nodes != tc.a.nodes.len {
+						for missing in tc.missing_required_struct_fields(clean_target.source_type_id(), supplied_fields, []u32{}) {
+							tc.record_error_at(.assignment_mismatch, 'field `${missing}` must be initialized', tc.a.child(&node, first_field_arg_idx), tc.a.child_node(&node, first_field_arg_idx).pos)
+						}
 					}
+					tc.check_generic_struct_field_defaults(tc.a.child(&node, first_field_arg_idx),
+						tc.a.child_node(&node, first_field_arg_idx).pos,
+						clean_target.source_type_id(), supplied_fields, false)
 				}
 			}
 		}
@@ -15430,6 +15434,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			for missing in tc.missing_required_struct_fields(param_struct.source_type_id(), map[string]bool{}, []u32{}) {
 				tc.record_error_at(.assignment_mismatch, 'field `${missing}` must be initialized', id, pos)
 			}
+			tc.check_generic_struct_field_defaults(id, pos, param_struct.source_type_id(),
+				map[string]bool{}, false)
 			if _ := tc.private_type_declaration(param_struct.source_type_id()) {
 				inside_module := if tc.cur_module.len > 0 { tc.cur_module } else { 'main' }
 				display_name := tc.diagnostic_type_name(Type(param_struct))
@@ -17636,6 +17642,8 @@ fn (mut tc TypeChecker) check_builtin_array_short_struct_arg(node flat.Node, fie
 	for missing in tc.missing_required_struct_fields(init_struct.source_type_id(), supplied_fields, []u32{}) {
 		tc.record_error_at(.assignment_mismatch, 'field `${missing}` must be initialized', tc.a.child(&node, field_start), tc.a.child_node(&node, field_start).pos)
 	}
+	tc.check_generic_struct_field_defaults(tc.a.child(&node, field_start),
+		tc.a.child_node(&node, field_start).pos, init_struct.source_type_id(), supplied_fields, false)
 }
 
 fn (tc &TypeChecker) array_map_result_propagation_pos(id flat.NodeId) ?token.Pos {

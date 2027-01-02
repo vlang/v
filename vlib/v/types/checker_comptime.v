@@ -10696,7 +10696,7 @@ fn (mut tc TypeChecker) check_select_stmt(node flat.Node) {
 // expression may reference the magic `index` variable (the current element index),
 // or its deprecated `it` alias, so both are bound while it is checked.
 fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
-	if tc.fn_context.generic_params.len == 0
+	if tc.fn_context.generic_params.len == 0 && tc.type_param_texts.len == 0
 		&& tc.type_text_has_generic_struct_placeholder_application(node.typ) {
 		tc.discard_unknown_type_errors_inside_node(node)
 		tc.record_error_at(.unsupported_generic, 'generic struct cannot be used in non-generic function', id, tc.array_init_head_pos(node))
@@ -11041,6 +11041,10 @@ fn (mut tc TypeChecker) check_array_elements_initialized(id flat.NodeId, node fl
 	}
 	if !is_fixed && !has_len {
 		return
+	}
+	if !has_init {
+		default_pos := if is_fixed { node.pos } else { tc.array_init_type_prefix_pos(node) }
+		tc.check_type_generic_struct_field_defaults(id, default_pos, elem_type, false)
 	}
 	// Reference-field notices also apply to initialized and unsafe arrays.
 	if !has_init && tc.unsafe_depth == 0 && !tc.translated_files[tc.cur_file] {

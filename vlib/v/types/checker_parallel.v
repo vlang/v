@@ -3816,12 +3816,14 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 	notices_start := tc.notices.len
 	tc.invalidate_lexical_parent_memo()
 	tc.concrete_guard_options = map[flat.NodeId]bool{}
+	tc.concrete_generic_default_errors = map[int]bool{}
 	tc.checking_concrete_members = true
 	tc.check_concrete_fn_semantics(fn_idx, file, module_name)
 	tc.checking_concrete_members = false
 	mut kept := []TypeError{}
-	for err in tc.errors[errors_start..] {
-		if err.kind == .thread_safety
+	for idx, err in tc.errors[errors_start..] {
+		if (errors_start + idx) in tc.concrete_generic_default_errors
+			|| err.kind == .thread_safety
 			|| (is_concrete_member_error(err.msg) && !tc.member_of_an_alias_argument(err.msg, args))
 			|| (is_concrete_operator_error(err.msg) && tc.operator_operands_are_plain(err.node))
 			|| tc.is_concrete_ordering_error(err, fn_idx)

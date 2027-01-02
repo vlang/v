@@ -1,0 +1,62 @@
+struct Box[T] {
+	v T = 'a'
+}
+
+struct Outer {
+	b Box[int]
+}
+
+struct Wrap[T] {
+	b Box[T]
+}
+
+struct Pair[T, U] {
+	a T = 'x'
+	b U = 1
+}
+
+struct Inferred[T] {
+	a T
+	b T = 'a'
+}
+
+struct EmbedOuter {
+	Box[int]
+}
+
+type IntBox = Box[int]
+
+struct ArrBox[T] {
+	v []T = [1]
+}
+
+struct OptBox[T] {
+	v ?T = 'a'
+}
+
+struct CastBox[T] {
+	v T = T(42)
+}
+
+fn main() {
+	_ := Box[int]{}
+	_ := &Box[int]{}
+	_ := []Box[int]{len: 1}
+	_ := [2]Box[int]{}
+	_ := Outer{}
+	_ := Wrap[int]{}
+	_ := Pair[int, string]{}
+	_ := Pair[int, string]{
+		a: 2
+	}
+	_ := Inferred{
+		a: 1
+	}
+	_ := EmbedOuter{}
+	_ := IntBox{}
+	m := map[string]Box[int]{}
+	_ := m['k']
+	_ := ArrBox[string]{}
+	_ := OptBox[int]{}
+	_ := CastBox[string]{}
+}
