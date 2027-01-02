@@ -8839,7 +8839,14 @@ fn (tc &TypeChecker) ownership_copy_has_independent_storage(typ Type, mut seen m
 			}
 			if seen[name] { return true }
 			seen[name] = true
+			// Only the struct knows which member of its union is set. With its own `free()` and
+			// `clone()`, a copy is a new owner, as it is for a local variable of the type.
+			owns_unions := tc.autofree_mode && tc.ownership_type_has_explicit_drop(name)
+				&& tc.ownership_type_has_clone_method(clean)
 			for field in tc.struct_fields_for_type(name) {
+				if owns_unions && unalias_type(field.typ).source_type_id() in tc.unions {
+					continue
+				}
 				if tc.struct_field_is_shared(name, field.name)
 					|| !tc.ownership_copy_has_independent_storage(field.typ, mut seen) {
 					return false
