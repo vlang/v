@@ -1,0 +1,126 @@
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:31:6: error: cannot cast `bool` to `&bool` outside `unsafe`
+   29 |     mch := MyChar(65)
+   30 | 
+   31 |     _ = &bool(b)
+      |         ~~~~~~~~
+   32 |     _ = &&bool(b)
+   33 |     _ = &Box(b)
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:32:6: error: cannot cast `bool` to `&&bool` outside `unsafe`
+   30 | 
+   31 |     _ = &bool(b)
+   32 |     _ = &&bool(b)
+      |         ~~~~~~~~~
+   33 |     _ = &Box(b)
+   34 |     _ = &Box(true)
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:33:6: error: cannot cast `bool` to `&Box` outside `unsafe`
+   31 |     _ = &bool(b)
+   32 |     _ = &&bool(b)
+   33 |     _ = &Box(b)
+      |         ~~~~~~~
+   34 |     _ = &Box(true)
+   35 |     _ = BoolPtr(b)
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:34:6: error: cannot cast `bool` to `&Box` outside `unsafe`
+   32 |     _ = &&bool(b)
+   33 |     _ = &Box(b)
+   34 |     _ = &Box(true)
+      |         ~~~~~~~~~~
+   35 |     _ = BoolPtr(b)
+   36 |     _ = voidptr(b)
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:35:6: error: cannot cast `bool` to `BoolPtr` outside `unsafe`
+   33 |     _ = &Box(b)
+   34 |     _ = &Box(true)
+   35 |     _ = BoolPtr(b)
+      |         ~~~~~~~~~~
+   36 |     _ = voidptr(b)
+   37 |     _ = byteptr(b)
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:36:6: error: cannot cast `bool` to `voidptr` outside `unsafe`
+   34 |     _ = &Box(true)
+   35 |     _ = BoolPtr(b)
+   36 |     _ = voidptr(b)
+      |         ~~~~~~~~~~
+   37 |     _ = byteptr(b)
+   38 |     _ = &bool(mb)
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:37:6: error: cannot cast `bool` to `byteptr` outside `unsafe`
+   35 |     _ = BoolPtr(b)
+   36 |     _ = voidptr(b)
+   37 |     _ = byteptr(b)
+      |         ~~~~~~~~~~
+   38 |     _ = &bool(mb)
+   39 |     _ = &MyBool(mb)
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:38:6: error: cannot cast `MyBool` to `&bool` outside `unsafe`
+   36 |     _ = voidptr(b)
+   37 |     _ = byteptr(b)
+   38 |     _ = &bool(mb)
+      |         ~~~~~~~~~
+   39 |     _ = &MyBool(mb)
+   40 |
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:39:6: error: cannot cast `MyBool` to `&MyBool` outside `unsafe`
+   37 |     _ = byteptr(b)
+   38 |     _ = &bool(mb)
+   39 |     _ = &MyBool(mb)
+      |         ~~~~~~~~~~~
+   40 | 
+   41 |     _ = &Color(c)
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:41:6: error: cannot cast `Color` to `&Color` outside `unsafe`
+   39 |     _ = &MyBool(mb)
+   40 | 
+   41 |     _ = &Color(c)
+      |         ~~~~~~~~~
+   42 |     _ = &&Color(c)
+   43 |     _ = &Box(Color.blue)
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:42:6: error: cannot cast `Color` to `&&Color` outside `unsafe`
+   40 | 
+   41 |     _ = &Color(c)
+   42 |     _ = &&Color(c)
+      |         ~~~~~~~~~~
+   43 |     _ = &Box(Color.blue)
+   44 |     _ = ColorPtr(c)
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:43:6: error: cannot cast `Color` to `&Box` outside `unsafe`
+   41 |     _ = &Color(c)
+   42 |     _ = &&Color(c)
+   43 |     _ = &Box(Color.blue)
+      |         ~~~~~~~~~~~~~~~~
+   44 |     _ = ColorPtr(c)
+   45 |     _ = charptr(c)
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:44:6: error: cannot cast `Color` to `ColorPtr` outside `unsafe`
+   42 |     _ = &&Color(c)
+   43 |     _ = &Box(Color.blue)
+   44 |     _ = ColorPtr(c)
+      |         ~~~~~~~~~~~
+   45 |     _ = charptr(c)
+   46 |     _ = &Color(mc)
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:45:6: error: cannot cast `Color` to `charptr` outside `unsafe`
+   43 |     _ = &Box(Color.blue)
+   44 |     _ = ColorPtr(c)
+   45 |     _ = charptr(c)
+      |         ~~~~~~~~~~
+   46 |     _ = &Color(mc)
+   47 |     _ = &Perm(perm)
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:46:6: error: cannot cast `MyColor` to `&Color` outside `unsafe`
+   44 |     _ = ColorPtr(c)
+   45 |     _ = charptr(c)
+   46 |     _ = &Color(mc)
+      |         ~~~~~~~~~~
+   47 |     _ = &Perm(perm)
+   48 |
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:47:6: error: cannot cast `Perm` to `&Perm` outside `unsafe`
+   45 |     _ = charptr(c)
+   46 |     _ = &Color(mc)
+   47 |     _ = &Perm(perm)
+      |         ~~~~~~~~~~~
+   48 | 
+   49 |     _ = &char(ch)
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:49:6: error: cannot cast `char` to `&char` outside `unsafe`
+   47 |     _ = &Perm(perm)
+   48 | 
+   49 |     _ = &char(ch)
+      |         ~~~~~~~~~
+   50 |     _ = &char(mch)
+   51 |
+vlib/v/checker/tests/pointer_cast_bool_enum_outside_unsafe_err.vv:50:6: error: cannot cast `MyChar` to `&char` outside `unsafe`
+   48 | 
+   49 |     _ = &char(ch)
+   50 |     _ = &char(mch)
+      |         ~~~~~~~~~~
+   51 | 
+   52 |     // Valid inside unsafe and for address-of / pointer-to-pointer casts.

@@ -5655,6 +5655,14 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 			return
 		}
 		clean_actual := unalias_type(actual)
+		if ((clean_actual is Primitive && clean_actual.props.has(.boolean))
+			|| clean_actual is Enum || clean_actual is Char)
+			&& cast_target_interface(target) == none
+			&& !tc.node_is_in_translated_file(id)
+			&& tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id) {
+			tc.record_error_at(.assignment_mismatch, 'cannot cast `${actual.name()}` to `${target_name}` outside `unsafe`', id, node.pos)
+			return
+		}
 		// `Ref(&inode)` with `type Ref = &Inode` only renames the pointer type. An
 		// alias of the pointee (`&LocalMessage(msg)`) is a distinct type and still warns.
 		same_pointee := clean_actual is Pointer
