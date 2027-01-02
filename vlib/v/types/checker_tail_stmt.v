@@ -1130,6 +1130,23 @@ fn (tc &TypeChecker) expr_contains_invalid_variable_binding(id flat.NodeId) bool
 }
 
 fn (tc &TypeChecker) condition_type_is_bool_like(typ &Type) bool {
+	// type_compatible with `bool` accepts only a boolean among the primitives,
+	// and no string or plain struct: it gives these neither an equal spelling
+	// nor an unknown part, an alias, or generic arguments to match through.
+	match typ {
+		Primitive {
+			return typ.props.has(.boolean)
+		}
+		String {
+			return false
+		}
+		Struct {
+			if !flat.source_type_shape(typ.name_id).has(.bracketed) {
+				return false
+			}
+		}
+		else {}
+	}
 	return tc.type_compatible(typ, Type(bool_))
 }
 
