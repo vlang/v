@@ -1,0 +1,25 @@
+struct T {
+	a int
+	b int
+}
+
+@[unsafe]
+fn plain(p &int) int {
+	return p[0]
+}
+
+fn take(t T) int {
+	return t.a
+}
+
+fn main() {
+	mut n := 1
+	p := unsafe { &n }
+	BODY
+	println(n)
+}
+---
+println(plain(p))
+*(p + 0) = 3
+println(take(c: 3))
+println(p == 1)

@@ -139,10 +139,46 @@ fn (t &Transformer) local_fn_value_return_type_from_type(typ_id u32) ?u32 {
 	return fn_type_return_type_text(t.normalize_type_alias(typ_id))
 }
 
+// fn_value_call_no_return marks a memoized `none` of fn_value_call_return_type.
+const fn_value_call_no_return = u32(0xffff_ffff)
+
+// fn_value_call_return_type returns the return type of `node` when it calls a fn
+// value (a local, a field or another expression of a fn type) and not a declared
+// fn. The answer depends on the callee alone, under the bindings and the context
+// that node_type memoizes for, so it shares that memo's generations.
+@[direct_array_access]
 fn (t &Transformer) fn_value_call_return_type(node Node) ?u32 {
 	if !is_call(node) { return none }
 	callee_id := t.first_child(node)
 	if callee_id < 0 { return none }
+	if isnil(t.node_type_memo) { return t.fn_value_call_return_type_uncached(callee_id) }
+	mut memo := t.node_type_memo
+	idx := int(callee_id)
+	if !memo.active || idx < memo.lo || idx > memo.hi {
+		return t.fn_value_call_return_type_uncached(callee_id)
+	}
+	t.sync_node_type_memo_context()
+	slot := idx - memo.lo
+	if memo.fn_value_filled[slot] == memo.generation {
+		ret := memo.fn_value_rets[slot]
+		if ret == fn_value_call_no_return { return none }
+		return ret
+	}
+	generation := memo.generation
+	mut ret := fn_value_call_no_return
+	if found := t.fn_value_call_return_type_uncached(callee_id) {
+		ret = found
+	}
+	// Resolution can change the context; publish only an answer of this generation.
+	if memo.generation == generation {
+		memo.fn_value_rets[slot] = ret
+		memo.fn_value_filled[slot] = generation
+	}
+	if ret == fn_value_call_no_return { return none }
+	return ret
+}
+
+fn (t &Transformer) fn_value_call_return_type_uncached(callee_id NodeId) ?u32 {
 	callee := t.node_value(callee_id)
 	if callee.kind == .ident {
 		local_type := t.var_type(callee.value)
@@ -2779,11 +2815,14 @@ fn (t &Transformer) call_param_offset(call_name string, node Node, params []type
 		|| t.is_import_alias_ident(base_id)) {
 		return 0
 	}
-	base_type := t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base_id)))
+	// The receiver type only tells a function-valued field from a method.
+	if t.struct_field_name_may_exist(fn_node.value) {
+		base_type := t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base_id)))
 
-	if t.receiver_selector_is_fn_field(base_type, fn_node.value) {
-		// Function-valued fields have no implicit receiver parameter.
-		return 0
+		if t.receiver_selector_is_fn_field(base_type, fn_node.value) {
+			// Function-valued fields have no implicit receiver parameter.
+			return 0
+		}
 	}
 
 	if base_node.kind == .ident && base_node.value.len > 0 && base_node.value[0] >= `a`
@@ -16198,6 +16237,8 @@ fn (t &Transformer) fn_field_mut_param_types(base_type_id u32, field string) ?[]
 }
 
 fn (t &Transformer) receiver_selector_is_fn_field(base_type_id u32, field string) bool {
+	// The field of no struct: the lookup below would find nothing.
+	if !t.struct_field_name_may_exist(field) { return false }
 	field_type := t.lookup_struct_field_type(base_type_id, field) or { return false }
 
 	clean_shape := source_type_shape(t.normalize_type_alias(field_type))
@@ -18247,10 +18288,19 @@ fn (t &Transformer) generic_call_declared_return_type(id NodeId, node Node) ?u32
 	return t.normalize_type_in_module(resolved, decl_module)
 }
 
+// current_fn_may_have_receiver_type_args reports whether the receiver of the current
+// function can have type arguments: they are either spelled in the function's name,
+// of which the receiver is a part (`Box[int].get`), or recorded for a specialization.
+fn (t &Transformer) current_fn_may_have_receiver_type_args() bool {
+	if t.cur_fn_name.contains_u8(`[`) || t.generic_specialization_args.len != 0 { return true }
+	return !isnil(t.generic_specialization_args_parent) && t.generic_specialization_args_parent.len != 0
+}
+
 fn (t &Transformer) current_generic_receiver_call_return_type(node Node) ?u32 {
 	if node.children_count == 0 { return none }
 	callee := t.first_child_node(node)
 	if !is_selector(callee) { return none }
+	if !t.current_fn_may_have_receiver_type_args() { return none }
 	current_receiver := t.current_fn_receiver_type()
 	current_syntax := source_type_syntax(current_receiver)
 	current_args := if current_syntax.generic_app_valid() {

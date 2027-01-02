@@ -1,0 +1,14 @@
+fn one(n int) !int { if n == 0 { return error('zero') } return n }
+fn opt(n int) ?int { if n == 0 { return none } return n }
+fn txt(n int) ?string { if n == 0 { return none } return 'text' }
+fn two(n int) !(int, string) { if n == 0 { return error('zero two') } return n, 'x' }
+fn nothing(n int) ! { if n == 0 { return error('nothing') } println('ok') }
+fn main() {
+	BODY
+}
+---
+m := {'a': 1}\nprintln(m['a']?)
+defer { one(1)! }
+println(one(1)?)
+println(opt(1)!)
+x := 3\nprintln(x?)

@@ -2765,3 +2765,67 @@ fn test_marker_stays_while_native_inputs_keep_the_build_uncached() {
 		}
 	})
 }
+
+// MSVC objects are never cached: every build compiles all of them, several at a time too. The
+// threads share one build directory, where each object needs a name of its own.
+fn test_uncached_msvc_objects_are_built_ahead_under_their_own_names() ! {
+	$if windows {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'c_link_object_prebuild_msvc_${os.getpid()}')
+	build_dir := os.join_path(root, 'build')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(build_dir)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	// The mock `cl` copies its source to its object. The second and the third object can only
+	// be built at the same time: each waits for the other.
+	compiler := os.join_path(root, 'mock-msvc')
+	os.write_file(compiler, r'#!/bin/sh
+for arg do
+	case "$arg" in
+		/Fo*) output=${arg#/Fo};;
+		*.c) source=$arg;;
+	esac
+done
+[ -n "$source" ] || exit 0
+: > "$source.started"
+case "$source" in
+	*part1.c) other=${source%part1.c}part2.c;;
+	*part2.c) other=${source%part2.c}part1.c;;
+	*) other=$source;;
+esac
+tries=0
+while [ ! -e "$other.started" ]; do
+	tries=$((tries + 1))
+	[ "$tries" -lt 300 ] || exit 1
+	sleep 0.1
+done
+cp "$source" "$output"
+')!
+	os.chmod(compiler, 0o755)!
+	mut flags := []string{}
+	for i in 0 .. 9 {
+		os.write_file(os.join_path(root, 'part${i}.c'), 'source ${i}')!
+		flags << os.join_path(root, 'part${i}.o')
+	}
+	saved_jobs := os.getenv_opt('VJOBS')
+	os.setenv('VJOBS', '4', true)
+	defer {
+		if jobs := saved_jobs {
+			os.setenv('VJOBS', jobs, true)
+		} else {
+			os.unsetenv('VJOBS')
+		}
+	}
+	mut stats := CObjectCacheStats{}
+	linked := prepare_c_flags_for_link(flags, [], [], [], '', '', false, '', [],
+		pref.target_from('windows', 'amd64')!, compiler, false, build_dir, mut stats)!
+	objects := linked.filter(it.ends_with('.obj'))
+	assert objects.len == flags.len, linked.str()
+	for i, object in objects {
+		assert os.read_file(object)! == 'source ${i}'
+	}
+	assert stats.temporary_objects.len == flags.len
+}

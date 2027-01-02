@@ -8,17 +8,19 @@ import time
 // Child processes must not inherit the sockets that SChannel clients open: while a child that has
 // a copy is running, the server never sees the end of a connection that the client closed.
 
-// The header wraps the three calls that make a socket and counts the sockets that a child process
-// could inherit at the moment they are made. It comes before every other include, vschannel.c's
-// among them.
+// The header wraps the three calls that make a socket. It notes each socket, and counts those that
+// a child process could inherit at the moment they are made. It comes before every other include,
+// vschannel.c's among them.
 #preinclude "@VEXEROOT/vlib/net/http/testdata/vschannel_socket_windows_hooks.h"
 
 fn C.GetHandleInformation(hObject voidptr, lpdwFlags voidptr) bool
 fn C.v_schannel_test_inheritable_socket_count() int
+fn C.v_schannel_test_forget_sockets()
+fn C.v_schannel_test_noted_socket(index i32) uint
 fn C.WSASocketA(af i32, typ i32, protocol i32, lpProtocolInfo voidptr, g u32, dwFlags u32) uint
 
 struct ClientSockets {
-	sockets     int  // how many handles of this process have the client's local port
+	sockets     int  // how many sockets made by this process have the client's local port
 	inheritable bool // whether a child process inherits one of them
 }
 
@@ -31,8 +33,12 @@ struct ClientSocketReport {
 fn find_client_sockets(client_port u16, found chan ClientSockets) {
 	mut sockets := 0
 	mut inheritable := false
-	for handle := 4; handle < 20_000; handle += 4 {
-		// Most handles are no sockets, and those have no address.
+	for index := 0; true; index++ {
+		handle := int(C.v_schannel_test_noted_socket(index))
+		if handle == 0 {
+			break
+		}
+		// A socket that is closed by now has no address.
 		addr := net.addr_from_socket_handle(handle) or { continue }
 		port := addr.port() or { continue }
 		if port != client_port {
@@ -99,6 +105,7 @@ fn watch_client_socket(mut listener net.TcpListener) !ClientSocketReport {
 }
 
 fn check_client_socket(client fn (port int)) ! {
+	C.v_schannel_test_forget_sockets()
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	// A client that never connects has to fail the test, not hang it.
 	listener.set_accept_timeout(30 * time.second)

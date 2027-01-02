@@ -17,11 +17,13 @@ enum Buffer {
 }
 
 const max_source = 32 * 1024 * 1024
+const instance_words = 1 << 19 // InstanceWords in frontend.h
 const max_functions = 65536
 const need_embed = u32(23)
 const need_revision = u32(24)
 // The V part of the builtin module. standalone/runtime.m has the same list.
-const builtin_sources = ['case.v', 'number.v', 'string.v']
+const builtin_sources = ['case.v', 'channel.v', 'equal.v', 'format.v', 'map.v', 'number.v', 'parts.v',
+	'string.v', 'support.v', 'text.v']
 
 struct Batch {
 mut:
@@ -262,8 +264,8 @@ fn compile(mut batch Batch) ![]u8 {
 
 fn dispatch(batch Batch) !Dispatch {
 	n := u32(batch.bytes.len)
-	// A token per byte, eight instruction slots per byte, plus space for
-	// Mach-O headers, relocations and the symbol table.
+	// A token per byte, eight instruction slots per byte, a fixed area for the instances of
+	// generic functions, plus space for Mach-O headers, relocations and the symbol table.
 	mut sizes := [7]u32{}
 	sizes[Buffer.source] = n
 	sizes[Buffer.files] = u32((batch.offsets.len + batch.modules.len) * 4)
@@ -271,9 +273,9 @@ fn dispatch(batch Batch) !Dispatch {
 	sizes[Buffer.tokens] = 12 * n
 	// Every function needs at least eight source bytes. Avoid launching
 	// the maximum worker count and clearing a large hash table for scripts.
-	capacity := if n / 8 < max_functions { n / 8 + 1 } else { u32(max_functions) }
+	capacity := if n / 8 + 256 < max_functions { n / 8 + 256 } else { u32(max_functions) }
 	sizes[Buffer.functions] = capacity * 64
-	sizes[Buffer.code] = 32 * n
+	sizes[Buffer.code] = 32 * n + 4 * instance_words
 	sizes[Buffer.object] = 48 * n + 512
 	if sizes[Buffer.object] > 256 * 1024 * 1024 {
 		sizes[Buffer.object] = 256 * 1024 * 1024
@@ -337,7 +339,24 @@ fn link_object(obj string, output string, extra []string) ! {
 	}
 	mut args := ['xcrun', 'ld', '-arch', 'arm64', '-platform_version', 'macos', '11.0', '11.0',
 		'-syslibroot', sdk.output.trim_space(), '-o', os.abs_path(output), obj, '-lSystem']
-	args << extra
+	if extra.any(it.ends_with('.o') && !os.exists(it)) {
+		// The program needs C support files that no toolchain has built yet.
+		dir := os.join_path(os.temp_dir(), 'vgpu_native_${os.getpid()}')
+		os.mkdir(dir)!
+		defer(fn) {
+			os.rmdir_all(dir) or {}
+		}
+		script := os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu', 'standalone', 'native.sh')
+		mut command := ['sh', script, @VMODROOT, dir, obj]
+		command << extra
+		native := os.exec(command)
+		if native.exit_code != 0 {
+			return error('could not build C support files: ${native.output}')
+		}
+		args << native.output.split_into_lines()
+	} else {
+		args << extra
+	}
 	link := os.exec(args)
 	if link.exit_code != 0 {
 		return error('link failed: ${link.output}')

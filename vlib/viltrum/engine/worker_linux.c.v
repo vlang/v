@@ -51,7 +51,9 @@ const max_wait_ns = i64(1_000_000_000)
 const sendfile_max = i64(1024 * 1024 * 1024) // per call; Linux moves at most ~2 GiB in one
 const linger_idle_ms = 5000 // a lingering client quiet this long is closed
 const linger_max_ms = 30000 // and any lingering client after this long
-const linger_rcvbuf = 16 * 1024 // the socket's receive buffer while lingering
+// The socket's receive buffer while lingering. It has to hold a whole loopback segment
+// (64 KB): with a smaller window the client only sends when its TCP probe timer fires.
+const linger_rcvbuf = 64 * 1024
 const ring_entries = 512 // sends a batch at most (as many as the events of one wait); past it, send()
 const gc_max_per_sec = u64(10) // collections a second past which gc_pace grows the heap
 const gc_heap_max = u64(1) << 30 // gc_pace grows the GC heap up to this

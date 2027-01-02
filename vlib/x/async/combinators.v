@@ -138,7 +138,8 @@ fn race_ok_tasks[T](parent context.Context, tasks []fn (mut context.Context) !T)
 
 fn all_tasks[T](parent context.Context, tasks []fn (mut context.Context) !T) ![]T {
 	if tasks.len == 0 {
-		empty_err := parent.err()
+		mut empty_ctx := parent
+		empty_err := empty_ctx.err()
 		if empty_err !is none {
 			return empty_err
 		}

@@ -928,7 +928,9 @@ fn (mut a Association) expire_retransmissions() {
 		// Resending into a full window is not a sign of loss while the peer keeps
 		// sending SACKs (RFC 9260 section 6.1). A silent peer must still reach the
 		// retransmission limit.
-		probe := a.last_sack_at > chunk.sent_at && a.peer_has_no_room(chunk)
+		// The reply to a probe can have the time of the probe: the clock of Windows advances
+		// in steps of up to 16 ms.
+		probe := a.last_sack_at >= chunk.sent_at && a.peer_has_no_room(chunk)
 		if probe {
 			probed = true
 		} else {

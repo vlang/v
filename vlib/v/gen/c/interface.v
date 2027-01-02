@@ -251,6 +251,14 @@ fn (g &FlatGen) interface_dispatch_target_is_emitted(concrete_key string) bool {
 		&& g.used_interface_dispatch_key(short_key)
 }
 
+// interface_method_is_in_cached_module reports whether the type's own `method` is declared by the
+// header of a cached module. Its functions, and the values that they box, are not in this program.
+fn (g &FlatGen) interface_method_is_in_cached_module(concrete_id u32, method string) bool {
+	key := g.tc.concrete_method_signature_key(concrete_id, method) or { return false }
+	source_file := g.tc.fn_type_files[key] or { return false }
+	return source_file.ends_with('.vh')
+}
+
 fn (g &FlatGen) interface_dispatch_method_is_required(concrete_key string) bool {
 	return concrete_key in g.interface_dispatch_required
 }
@@ -1147,6 +1155,10 @@ fn (g &FlatGen) ierror_pointer_payload_expr_needs_heap_copy(node flat.Node) bool
 	if g.ierror_pointer_payload_needs_heap_copy(clean) {
 		return true
 	}
+	if !g.tracks_ierror_pointer_alias() {
+		// The remaining rules only read the alias entries.
+		return false
+	}
 	if g.ierror_array_get_pointer_alias_needs_copy(clean) {
 		return true
 	}
@@ -1970,7 +1982,8 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 			concrete_is_fn_type := g.interface_unaliased_type(concrete_type_for_dispatch) is types.FnType
 			if str_dispatch_is_boxed_only && concrete_id !in g.tc.interface_names
 				&& !concrete_is_fn_type
-				&& !g.interface_boxed_type_marked_for_dispatch(iface_name_id, concrete_id) {
+				&& !g.interface_boxed_type_marked_for_dispatch(iface_name_id, concrete_id)
+				&& !g.interface_method_is_in_cached_module(concrete_id, method) {
 				continue
 			}
 			if concrete_id in g.tc.interface_names {

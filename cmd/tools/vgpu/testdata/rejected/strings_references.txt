@@ -1,0 +1,33 @@
+type Bytes = []u8
+
+struct Num {
+	n int
+}
+
+type Value = Num | string
+
+fn sum(a int, b int) int {
+	return a + b
+}
+
+fn main() {
+	data := [u8(1), 2]
+	n := 5
+	names := {
+		'a': 1
+	}
+	mut bytes := Bytes([]u8{})
+	BODY
+	println(bytes.len + data.len + n + names.len)
+}
+---
+println(sum(1, 2, 3,))
+println(sum(1,))
+println(sum(1, 2,,))
+println(sum(,))
+p := &names; println(p['a'])
+a := [&names, 1]; println(a.len)
+bytes << 'abc'
+bytes << [1, 2]
+values := [Value('a'), 1]!; println(values.len)
+println(&data[0] < 'a')

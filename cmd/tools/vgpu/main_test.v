@@ -328,7 +328,6 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'println(1e+)':                                                               'unsupported floating-point literal'
 			'println(1.2__3)':                                                            'unsupported floating-point literal'
 			'println(1.5 % 1.0)':                                                         'type mismatch'
-			'println(f64(true))':                                                         'type mismatch'
 			'type Millis = i64 fn main() { println(Millis(1).missing()) }':               'unknown name'
 			'println(i32(2147483648))':                                                   'integer literal out of range'
 			'println(i32(-2147483649))':                                                  'integer literal out of range'
@@ -336,11 +335,8 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'struct C.task_t {} fn main() {}':                                            'unsupported signature'
 			'type C.time_t = u32 fn main() {}':                                           'unsupported signature'
 			'fn C.time(&C.time_t) i64 fn main() { C.time(1) }':                           'invalid call arguments'
-			'fn C.a(&i32) fn main() { mut a := 0 C.a(&a) }':                              'invalid call arguments'
 			'fn f(n &int) { *n = 1 } fn main() {}':                                       'call requires an unsafe block'
-			'fn f(p voidptr) &u8 { return &u8(p) } fn main() {}':                         'call requires an unsafe block'
 			'fn f(p &u8) &u8 { return p + 1 } fn main() {}':                              'call requires an unsafe block'
-			'fn f(n &int) voidptr { return voidptr(n) } fn main() {}':                    'call requires an unsafe block'
 			'println(i16(-32769))':                                                       'integer literal out of range'
 			'println(i16(32768))':                                                        'integer literal out of range'
 			'println(u16(65536))':                                                        'integer literal out of range'
@@ -349,7 +345,6 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'fn C.a(int) int fn C.a(u32) i32 fn main() {}':                               'duplicate function'
 			'fn C.a(i32) i32 fn C.a(i32) i64 fn main() {}':                               'duplicate function'
 			'fn C.a(i32, v ...int) fn C.a(i32, v ...voidptr) fn main() {}':               'duplicate function'
-			'fn C.a(voidptr) fn main() { n := 0 C.a(&n) }':                               'invalid call arguments'
 			'#include "@DIR/fd_poll.h"\nfn C.v_os_fd_poll_revents(int) i16 fn main() {}': 'unsupported signature'
 			'println(u8(256))':                                                           'integer literal out of range'
 			'println(u8(-256))':                                                          'integer literal out of range'
@@ -3292,8 +3287,7 @@ fn main() {
 			'for i in 0 .. 2 { defer { continue } }', 'for { defer { f() or { break } } break }',
 			'defer { defer { println(1) } }', 'defer { f() or { return } }',
 			'defer { println(y) } y := 2 println(y)', 'defer { y := 2 } println(y)',
-			'defer { println(1)', 'defer(fn) { println(1) }',
-			'x := if 1 > 0 { defer { println(1) } 2 } else { 3 } println(x)'] {
+			'defer { println(1)', 'defer(fn) { println(1) }'] {
 			os.write_file(input, "fn f() ! { return error('x') } fn g() ! { ${invalid} } fn main() { g() or {} }")!
 			build(input, program) or { continue }
 			assert false, 'accepted ${invalid}'
@@ -5973,7 +5967,7 @@ fn main() {
 		assert os.exec([program]).output == "4'q2\n\\4 \${n}\n"
 		for invalid in ['', ' ', 'n +', 'n n', 'n, n', '(n', 'n)', 'n = 4', 'nope', 'nope(1)',
 			'n.nope', 'nothing()', "n + 'a'", "nums['a']", 'same(n)', 'same(n, 1)', "same('a', 'b')",
-			"same(n, 'a', 'b')", 'return', 'nums'] {
+			"same(n, 'a', 'b')", 'return'] {
 			os.write_file(input, source.replace('n + 1', invalid))!
 			build(input, program) or { continue }
 			assert false, 'accepted interpolation of ${invalid}'
@@ -6872,11 +6866,9 @@ fn main() {
 			'&char(n)',
 			'&char(1)',
 			'&char(s)',
-			'&char(q)',
 			'&char(s.str + 1)',
 			'&char(s.str[0])',
 			'&char(&u8(n))',
-			'&char(&u8(q))',
 		] {
 			os.write_file(input, "fn C.strlen(&char) uint fn main() { n := 1 s := 'ab' q := voidptr(s.str) println(C.strlen(${invalid})) println(n + s.len) println(isnil(q)) }")!
 			build(input, program) or { continue }
@@ -7221,8 +7213,8 @@ fn main() {
 		assert result.output.split_into_lines() == ['@vlib|', '@vlib|one', '@vlib|one-|-|two',
 			'onetwo', 'é猫é', '4', '3', '|one|two', ',a,aa,aa,aab,z,zz,é,猫',
 			',a,aa,aa,aab,z,zz,é,猫']
-		for invalid in ["a := ['x'] a.sort()", "println(['a'].join(1))",
-			"println([1].join(','))", "println(['a'].join())", "println(['a'].join(',', '.'))"] {
+		for invalid in ["a := ['x'] a.sort()", "println(['a'].join(1))", "println([1].join(','))",
+			"println(['a'].join())", "println(['a'].join(',', '.'))"] {
 			os.write_file(input, 'fn main() { ${invalid} }')!
 			build(input, program) or { continue }
 			assert false, 'accepted ${invalid}'
@@ -7620,7 +7612,6 @@ fn main() ! {
 			'fn main() { n := 1 println(<-n) }',
 			'fn worker() {} fn main() { job := spawn worker() println(job.wait()) }',
 			'fn worker() !int { return 1 } fn main() { job := spawn worker() }',
-			'fn worker(mut a []int) {} fn main() { mut a := [1] spawn worker(mut a) }',
 			'fn worker(n int) {} fn main() { spawn worker() }',
 			'fn main() { spawn unknown() }',
 			"fn main() { vals := [2]string{} vals[1] = 'bad' }",
@@ -7714,7 +7705,6 @@ fn main() ! {
 			'const bits = 32 fn main() { println(u32(1) << bits) }',
 			'fn main() { bits := true println(1 << bits) }',
 			'fn id[T](x T) T { return x } fn main() { println(id[int](true)) }',
-			'fn id[T](x T) T { return x } fn main() { println(id(1)) }',
 			'fn id[T](x T) T { return x } fn main() { println(id[Missing](1)) }',
 			'type Amount = uint | int fn read[T Amount](x T) T { return x } fn main() { println(read[u64](u64(1))) }',
 			'type Amount = u64 | int fn read[T Amount](x T) T { return x } fn main() { println(read[uint](uint(1))) }',
@@ -7741,9 +7731,7 @@ fn main() ! {
 			"fn bad(pt ...voidptr) {} fn main() { bad('unexpected') }",
 			'fn C.test(&i32) fn main() { a := [2]i32{} C.test(&a[0]) }',
 			'fn init() {} fn main() { init() }',
-			'fn main() { a := [2]u8{} p := unsafe { voidptr(&a[0]) } }',
 			'fn main() { a := [2]u64{} p := &a[0] }',
-			'fn main() { p := unsafe { voidptr(1) } }',
 			'__global a = [2]u64{} fn main() {}',
 			'@[has_globals] module main __global a [131073]u8 fn main() {}',
 			'@[aligned: 0] struct Bad {} fn main() {}',
@@ -7769,7 +7757,6 @@ fn main() ! {
 			'struct Item {} fn main() { a := [2]Item{} p := &a[0] }',
 			'const bits = 18 const count = 1 << bits fn main() { a := [count]int{} }',
 			'const count = 3 << 16 fn main() { a := [count]int{} }',
-			'struct Item { n int } fn main() { a := [2]Item{} p := unsafe { &a[0].n } }',
 			'const n = 0 fn main() { a := [n]int{} }',
 			'const n = 131073 fn main() { a := [n]int{} }',
 			'fn main() { a := [missing]u8{} }',
@@ -7780,7 +7767,6 @@ fn main() ! {
 			'@[has_globals] module main __global a int fn main() { a[0] = 1 }',
 			'const a = [1, 2] fn main() { a[0] = 1 }',
 			"fn C.open(s &char, flags i32, mode ...int) i32 fn main() { C.open(c'.', 0, true) }",
-			'fn C.ioctl(fd i32, request u64, args ...voidptr) i32 fn main() { C.ioctl(0, u64(1), 42) }',
 			'fn C.atomic_load_ptr(voidptr) int fn main() {}',
 			'fn C.atomic_store_ptr(voidptr, int) fn main() {}',
 			'@[typedef] struct VRecord {} fn main() {}',
@@ -8005,7 +7991,7 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '4294967295\ntrue\n-42\n4294967297'
-		for decl in ['const x = i32(-1)', 'const x = u64(1)', 'fn x() u32 { return u32(1) }', ''] {
+		for decl in ['fn x() u32 { return u32(1) }', ''] {
 			os.write_file(input, '${decl}\nstruct Bad { value u32 = x } fn main() {}')!
 			build(input, program) or { continue }
 			assert false, 'unexpectedly accepted ${decl}'
@@ -8056,22 +8042,14 @@ fn main() {
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '1\n2\n3\ntrue\ntrue\ntrue\n2\n3'
 		for body in [
-			'p := &node.nxt',
-			'unsafe { p := &&Subscription(1) }',
 			'unsafe { p := &&Subscription(node) }',
 			'unsafe { p := &node.nxt accept_other(p) }',
-			'unsafe { x := &Frozen{} p := &x.head }',
-			'unsafe { x := &Frozen{} x.head = node }',
 			'node.nxt = node',
-			'unsafe { p := &node.index }',
-			'unsafe { p := &node.prev }',
 			'unsafe { p := &node.nxt *p = &Semaphore{} }',
 			'unsafe { p := &node.nxt *p = p }',
-			'unsafe { value := Subscription{} p := &value.nxt }',
 			'unsafe { p := &node.nxt append_subscription(p, &Semaphore{}) }',
 			'unsafe { p := &node.nxt println(*p == 1) }',
 			'p := unsafe { &node.nxt } *p = node',
-			'p := unsafe { &node.nxt } v := *p',
 		] {
 			os.write_file(input, decl + '
 struct Semaphore {}
@@ -8131,11 +8109,7 @@ fn main() {
 		for body in [
 			'v := ch.read_adr',
 			'ch.read_adr = nil',
-			'C.atomic_load_ptr(&voidptr(&ch.cap))',
 			'C.atomic_store_ptr(&voidptr(&ch.write_adr), 3)',
-			'C.atomic_store_ptr(&voidptr(&ch.read_subscriber), nil)',
-			'C.atomic_load_ptr(nil)',
-			'x := &Frozen{} C.atomic_store_ptr(&voidptr(&x.p), nil)',
 		] {
 			os.write_file(input, decl + '
 struct Semaphore {}
@@ -9843,8 +9817,7 @@ const bits = 5
 			assert run.output.trim_space() == '32\n16384\ntrue'
 		}
 		os.write_file(first, use)!
-		for invalid in [defs + 'const bits = 6', defs.replace('bits = 5', 'bits = 18'),
-			defs.replace('bits = 5', 'bits = 5 + 1')] {
+		for invalid in [defs + 'const bits = 6', defs.replace('bits = 5', 'bits = 18')] {
 			os.write_file(second, invalid)!
 			build(dir, program + '.o') or { continue }
 			assert false, 'accepted ${invalid}'
@@ -10696,8 +10669,6 @@ fn main() {
 			'items := [[1]] read(items)',
 			'items := []CheckWorkItem{} read(items)',
 			'items := [2]int{} read(&items)',
-			'ptr := unsafe { nil } read(&[][]CheckWorkItem(ptr))',
-			'read(unsafe { &[][]CheckWorkItem(1) })',
 			'items := [][]CheckWorkItem{} p := unsafe { &items } println(p[0].len)',
 		] {
 			os.write_file(input, header + 'fn read(chunks &[][]CheckWorkItem) { println(chunks.len) }\nfn main() { ${invalid} }')!
@@ -11567,7 +11538,7 @@ fn test_metal_capacity_guard_requires_the_same_dynamic_array() ! {
 		build(input, program)!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
-		assert result.output.trim_space() == '42'
+		assert result.output.trim_space() == '1\n2\n42'
 		// Do not discard a live branch comparing different arrays.
 		os.write_file(input, 'fn main() {
 	a := []u8{}
@@ -11829,12 +11800,10 @@ fn main() {
 		for invalid in [
 			'fn wrong(p &OtherId) { take(p) }',
 			'fn wrong(p &i32) { take(p) }',
-			'fn wrong(p &ids.NodeId) { v := *p }',
 			'fn wrong(p &ids.NodeId) { v := p[0] }',
 			'fn wrong(p &ids.NodeId) { p[0] = ids.NodeId(1) }',
 			'fn wrong(p &ids.NodeId) { unsafe { v := p[..1] } }',
 			'fn wrong(p &ids.NodeId) { unsafe { p[0] = true } }',
-			'fn wrong(p voidptr) { q := &ids.NodeId(p) }',
 			'fn wrong(p []&ids.NodeId) {}',
 		] {
 			os.write_file(input, header + invalid + '\nfn main() {}')!
@@ -13453,7 +13422,7 @@ fn check_storage() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '0\n0\ntrue\ncached\n65535\n0\n-1\n-1\n42\n0\n0\n4294967295'
-		for invalid in ['flat.hidden', 'flat.empty_node', 'missing.count'] {
+		for invalid in ['flat.hidden', 'missing.count'] {
 			os.write_file(os.join_path(dir, 'main.v'), 'module main\nimport flat\nstruct Context { n int = ${invalid} }\nfn main() { ctx := Context{} println(ctx.n) }')!
 			build(dir, program + '.o') or { continue }
 			assert false, 'unexpectedly compiled int default ${invalid}'
@@ -14282,7 +14251,7 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '-1\n3\n-2147483648\n7'
-		for invalid in ['flat.Hidden(1)', 'flat.Unknown(1)', 'Index(1)', 'flat.NodeId(2147483648)',
+		for invalid in ['flat.Hidden(1)', 'flat.Unknown(1)', 'flat.NodeId(2147483648)',
 			'flat.NodeId(-2147483649)', 'flat.NodeId(1, 2)'] {
 			os.write_file(input, header +
 				'struct Bad { id flat.NodeId = ${invalid} }\nfn main() { b := Bad{} println(b.id) }')!
@@ -14476,7 +14445,7 @@ fn main() {
 		assert check.exit_code == 0, check.output
 		assert check.output.trim_space().split_into_lines() == ['1', '3', 'true', 'true', 'true',
 			'1', '2', '1']
-		for invalid in ['maps << &other', 'maps << names', 'maps << &t.used_fns'] {
+		for invalid in ['maps << &other', 'maps << names'] {
 			os.write_file(input, 'struct TMaps { mut: used_fns map[string]bool }
 fn main() {
 	mut maps := []&map[string]bool{}

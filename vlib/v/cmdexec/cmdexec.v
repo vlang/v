@@ -321,6 +321,14 @@ fn run_in_mode_with_env_timed(program string, args []string, work_folder string,
 	if env.len > 0 {
 		mut child_env := os.environ()
 		for name, value in env {
+			$if windows {
+				// The names of Windows variables have no case: `PATH` replaces `Path`.
+				for old_name in child_env.keys() {
+					if old_name != name && old_name.to_lower_ascii() == name.to_lower_ascii() {
+						child_env.delete(old_name)
+					}
+				}
+			}
 			child_env[name] = value
 		}
 		process.set_environment(child_env)

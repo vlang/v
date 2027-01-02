@@ -2006,6 +2006,8 @@ fn (mut t Transformer) clone_fixed_array_slice_projection(source_id NodeId, valu
 // which were introduced after the checker recorded ordinary projection ownership.
 // Call-time borrowed arguments use clone_borrowed_projection instead.
 fn (mut t Transformer) clone_borrowed_storage_projection(source_id NodeId, value NodeId, typ_id u32) NodeId {
+	// Without the ownership checker no type requires destruction: nothing is cloned.
+	if !ownership_checker_compiled() { return value }
 	if t.is_owned_array_storage_value(value) { return value }
 	cloned := t.clone_borrowed_projection(source_id, value, typ_id)
 	if cloned != value { return cloned }
@@ -2163,7 +2165,8 @@ fn (mut t Transformer) clone_owned_array_storage_value(value NodeId, typ_id u32,
 }
 
 fn (mut t Transformer) clone_owned_array_storage_value_with_pointer_borrow(value NodeId, typ_id u32, clone_owned_value bool, preserve_managed_pointer bool) NodeId {
-	if t.is_owned_array_storage_value(value) || t.is_noreturn_call(value) { return value }
+	if !ownership_checker_compiled() { return value }
+	if t.is_owned_array_storage_value(value) { return value }
 	resolved_type := t.comptime_normalize_type_alias_chain(typ_id)
 	resolved_type_shape := source_type_shape(resolved_type)
 	if resolved_type_shape.has(.pointer) && !clone_owned_value {
@@ -2184,7 +2187,12 @@ fn (mut t Transformer) clone_owned_array_storage_value_with_pointer_borrow(value
 		storage_type
 	}
 	storage_is_sum := !storage_type_shape.has(.pointer) && t.is_sum_type_name(storage_type)
-	if (!is_array_type(array_type) && !storage_is_sum) || storage_type_shape.has(.pointer_chain) || isnil(t.tc)
+	if (!is_array_type(array_type) && !storage_is_sum) || storage_type_shape.has(.pointer_chain) || isnil(t.tc) {
+		return value
+	}
+	// A call that never returns yields no value to acquire. Most values fail the
+	// storage type test above, which costs less than resolving a callee.
+	if t.is_noreturn_call(value)
 		|| !t.tc.ownership_type_requires_destruction(t.tc.parse_type(array_type)) {
 		return value
 	}
@@ -3445,7 +3453,7 @@ fn (mut t Transformer) transform_array_predicate(predicate_id NodeId, default_el
 		}
 	} else if fn_name := t.resolve_fn_value_expr(predicate_id, predicate_node) {
 		predicate_fn_name = fn_name
-	} else if predicate_node.kind == .ident {
+	} else if predicate_node.kind == .ident && t.smartcasts_for_expr(predicate_id).len == 0 {
 		if ret_type := t.fn_value_return_type_name(predicate_id) {
 			if ret_type == flat.source_type_bool {
 				predicate_fn_name = predicate_node.value
@@ -3557,7 +3565,7 @@ fn (mut t Transformer) lower_array_filter_call(node Node, fn_node Node, base_typ
 		}
 	} else if fn_name := t.resolve_fn_value_expr(predicate_id, predicate_node) {
 		predicate_fn_name = fn_name
-	} else if predicate_node.kind == .ident {
+	} else if predicate_node.kind == .ident && t.smartcasts_for_expr(predicate_id).len == 0 {
 		if ret_type := t.fn_value_return_type_name(predicate_id) {
 			if ret_type == flat.source_type_bool {
 				predicate_fn_name = predicate_node.value
@@ -3738,7 +3746,7 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 				result_elem_type = t.normalize_type_alias(ret_type.source_type_id())
 			}
 		}
-	} else if map_expr.kind == .ident {
+	} else if map_expr.kind == .ident && t.smartcasts_for_expr(map_expr_id).len == 0 {
 		if ret_type_id := t.fn_value_return_type_name(map_expr_id) {
 			map_fn_name = map_expr.value
 			result_elem_type = ret_type_id
@@ -3750,6 +3758,24 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 	}
 	if result_elem_type == 0 {
 		result_elem_type = t.reliable_stringify_type(map_expr_id)
+	}
+	// Checking has settled the result type of a plain function; an instance of a generic
+	// one has the declared option type of the narrowed value.
+	if t.active_specialization_args.ids.len > 0 && t.smartcast_stack.len > 0
+		&& map_fn_name.len == 0 && !map_expr_is_fn_value
+		&& !map_callback_allocates_closure && t.is_optional_type_name(result_elem_type) {
+		unwrapped_src := t.unwrap_parens(mapped_source)
+		contexts := t.smartcasts_for_expr(unwrapped_src)
+		// The smartcast stack does not see a write that an enclosing loop runs later.
+		source_ident := t.node_value(t.unwrap_parens(map_id))
+		if contexts.len > 0 && contexts.any(it.sum_type_name == option_unwrap_marker_id)
+			&& (isnil(t.tc) || source_ident.kind != .ident
+				|| t.tc.option_narrowing_holds(map_id, source_ident.value)) {
+			smart_target := t.smartcast_target_type(contexts[contexts.len - 1])
+			if decl_type_is_usable(smart_target) && smart_target != flat.source_type_void {
+				result_elem_type = smart_target
+			}
+		}
 	}
 	bound_method_info := t.array_map_bound_method_info(mapped_source_node, elem_name, elem_type, result_elem_type) or { BoundMethodArrayInfo{} }
 	has_bound_method_array := bound_method_info.receiver_type != 0
@@ -3811,7 +3837,10 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 		t.unset_var_type(elem_name)
 	}
 	mapped_type := t.node_type(mapped_expr)
+	plain_option_preserved := t.is_optional_type_name(result_elem_type)
+		&& t.valid_node_id(mapped_expr) && t.is_optional_type_name(t.a.nodes[mapped_expr].typ)
 	if decl_type_is_usable(mapped_type) && mapped_type != flat.source_type_void
+		&& !plain_option_preserved
 		&& (!checker_result_elem_type_is_usable || t.active_specialization_args.ids.len > 0) {
 		result_elem_type = mapped_type
 	}

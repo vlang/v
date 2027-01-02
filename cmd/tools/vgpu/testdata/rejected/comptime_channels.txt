@@ -1,0 +1,20 @@
+fn take(c chan int) int {
+	return <-c
+}
+
+fn main() {
+	c := chan int{cap: 1}
+	n := 5
+	BODY
+	println(n)
+}
+---
+c <- 'text'
+n <- 1
+println(<-n)
+println(c.size)
+c.len = 3
+x := c.close()
+select { x := <-c { println(x) } 'text' {} }
+select { x := <-n { println(x) } }
+select { c <- 'text' {} }

@@ -14,6 +14,34 @@
 
 static int v_schannel_test_inheritable_sockets = 0;
 
+/* The sockets that the wrapped calls made, closed ones included. The tests look for a socket here,
+ * and not among all handles of the process: a socket call on another kind of handle, such as a pipe
+ * that a second process reads from, can block, and every other socket call of the process with it. */
+#define V_SCHANNEL_TEST_MAX_SOCKETS 256
+static volatile int v_schannel_test_socket_count = 0;
+static volatile SOCKET v_schannel_test_sockets[V_SCHANNEL_TEST_MAX_SOCKETS];
+
+static SOCKET v_schannel_test_note_socket(SOCKET s)
+{
+	int n = v_schannel_test_socket_count;
+	if (s != INVALID_SOCKET && n < V_SCHANNEL_TEST_MAX_SOCKETS) {
+		v_schannel_test_sockets[n] = s;
+		v_schannel_test_socket_count = n + 1;
+	}
+	return s;
+}
+
+static void v_schannel_test_forget_sockets(void)
+{
+	v_schannel_test_socket_count = 0;
+}
+
+/* The socket with this index, or 0 after the last one. */
+static size_t v_schannel_test_noted_socket(int index)
+{
+	return index < v_schannel_test_socket_count ? (size_t)v_schannel_test_sockets[index] : 0;
+}
+
 /* How many sockets were asked for in a way that lets child processes inherit them. */
 static int v_schannel_test_inheritable_socket_count(void)
 {
@@ -25,7 +53,7 @@ static SOCKET v_schannel_test_WSASocketW(int af, int type, int protocol, LPWSAPR
 	if ((flags & V_SCHANNEL_TEST_NO_HANDLE_INHERIT) == 0) {
 		v_schannel_test_inheritable_sockets++;
 	}
-	return WSASocketW(af, type, protocol, info, g, flags);
+	return v_schannel_test_note_socket(WSASocketW(af, type, protocol, info, g, flags));
 }
 
 static SOCKET v_schannel_test_WSASocketA(int af, int type, int protocol, LPWSAPROTOCOL_INFOA info, GROUP g, DWORD flags)
@@ -33,13 +61,13 @@ static SOCKET v_schannel_test_WSASocketA(int af, int type, int protocol, LPWSAPR
 	if ((flags & V_SCHANNEL_TEST_NO_HANDLE_INHERIT) == 0) {
 		v_schannel_test_inheritable_sockets++;
 	}
-	return WSASocketA(af, type, protocol, info, g, flags);
+	return v_schannel_test_note_socket(WSASocketA(af, type, protocol, info, g, flags));
 }
 
 static SOCKET v_schannel_test_socket(int af, int type, int protocol)
 {
 	v_schannel_test_inheritable_sockets++;
-	return socket(af, type, protocol);
+	return v_schannel_test_note_socket(socket(af, type, protocol));
 }
 
 #define WSASocketW v_schannel_test_WSASocketW

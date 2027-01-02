@@ -1,6 +1,7 @@
 module types
 
 import os
+import sync
 import time
 import v.flat
 import v.workers
@@ -12,6 +13,12 @@ fn C.atomic_store_u32(voidptr, u32)
 // pass2_stream_publish_step is the number of top-level declarations after
 // which pass 2 publishes what it recorded to the lanes that follow it.
 const pass2_stream_publish_step = 64
+
+// pass2_stream_wake_step is the number of publications after which pass 2
+// wakes the lanes that sleep: a lane replays a list far faster than pass 2
+// fills it, so it sleeps most of the time, and a wake-up costs a system call
+// on either side.
+const pass2_stream_wake_step = 8
 
 // pass2_stream_start_timeout is how long pass 2 waits, where it reads the
 // tables of the lanes that follow it, for a lane that the pool has not
@@ -28,6 +35,14 @@ const pass2_stream_start_timeout = u64(250_000_000)
 // replays the published entries of its list into its own tables, which
 // nothing else reads or writes until the lanes are joined. `finished` ends
 // the lanes once they have replayed everything.
+//
+// A lane with nothing to replay sleeps on its semaphore. It sets `waiting`
+// first and then looks once more at `aborted`, `finished` and the published
+// length, while the collecting thread stores those first and then looks at
+// `waiting` (pass2_stream_wake): one of the two sees the other's store, so a
+// lane never sleeps through the end of pass 2, an abort, or the entries that
+// pass2_stream_sync waits for. A wake-up for a lane that did not go to sleep
+// after all stays in its semaphore and costs it one more look.
 //
 // A list that runs out of room would move its buffer. The collecting thread
 // then sets `aborted` and waits until no lane is `busy`: a lane announces
@@ -47,6 +62,9 @@ mut:
 	started [pass2_ancillary_groups]u32
 	busy    [pass2_ancillary_groups]u32
 	done    [pass2_ancillary_groups]u32
+	// By group: its lane sleeps on `wake`, or is about to (atomic).
+	waiting [pass2_ancillary_groups]u32
+	wake    []&sync.Semaphore
 	// The lists' buffers.
 	data [pass2_lists]voidptr
 	// The collecting thread's own: the declarations since it last published,
@@ -54,6 +72,8 @@ mut:
 	step    int
 	stopped bool
 	syncs   int
+	// The publications since it last woke the lanes.
+	unwoken int
 	// The lane of the receiver method index added a generic receiver method,
 	// which invalidates the receiver patterns memoized in the type cache: the
 	// collecting thread clears them, since the lanes leave that cache alone
@@ -97,7 +117,6 @@ fn (mut tc TypeChecker) follow_pass2_stream(group int, expected int) {
 	list := pass2_group_list(group)
 	mut begun := false
 	mut done := 0
-	mut idle := 0
 	C.atomic_store_u32(&stream.started[group], 1)
 	for {
 		if C.atomic_load_u32(&stream.aborted) != 0 {
@@ -121,13 +140,19 @@ fn (mut tc TypeChecker) follow_pass2_stream(group int, expected int) {
 			done = published
 			C.atomic_store_u32(&stream.done[group], u32(done))
 			C.atomic_store_u32(&stream.busy[group], 0)
-			idle = 0
 			continue
 		}
 		if finished {
 			break
 		}
-		pass2_stream_wait(mut &idle)
+		// See Pass2Stream for why no wake-up is lost.
+		C.atomic_store_u32(&stream.waiting[group], 1)
+		if C.atomic_load_u32(&stream.aborted) != 0 || C.atomic_load_u32(&stream.finished) != 0
+			|| int(C.atomic_load_u32(&stream.published[list])) > done {
+			continue
+		}
+		mut wake := stream.wake[group]
+		wake.wait()
 	}
 }
 
@@ -172,6 +197,7 @@ fn pass2_serial_stream_thread(arg voidptr) voidptr {
 		tc.pass2_stream_publish()
 	}
 	C.atomic_store_u32(&stream.finished, 1)
+	tc.pass2_stream_wake()
 	return unsafe { nil }
 }
 
@@ -195,6 +221,10 @@ fn (mut tc TypeChecker) collect_pass2_streamed(a &flat.FlatAst, preps []Pass2FnP
 	mut stream := &Pass2Stream{}
 	for list in 0 .. pass2_lists {
 		stream.data[list] = tc.pass2_list_data(list)
+	}
+	stream.wake = []&sync.Semaphore{cap: pass2_ancillary_groups}
+	for _ in 0 .. pass2_ancillary_groups {
+		stream.wake << sync.new_semaphore()
 	}
 	tc.pass2_stream = stream
 	mut args := []Pass2StreamArgs{cap: pass2_ancillary_groups + 2}
@@ -226,6 +256,10 @@ fn (mut tc TypeChecker) collect_pass2_streamed(a &flat.FlatAst, preps []Pass2FnP
 	}
 	pool.run(tasks)
 	tc.pass2_stream = unsafe { nil }
+	for i in 0 .. stream.wake.len {
+		mut wake := stream.wake[i]
+		wake.destroy()
+	}
 	if tc.verbose {
 		eprintln('  [ttime]         p2 lane waits   ${stream.syncs:7}')
 	}
@@ -273,6 +307,20 @@ fn (mut tc TypeChecker) pass2_stream_publish() {
 	}
 }
 
+// pass2_stream_wake wakes, on the collecting thread, the lanes that sleep
+// until pass 2 has more for them.
+fn (mut tc TypeChecker) pass2_stream_wake() {
+	mut stream := tc.pass2_stream
+	stream.unwoken = 0
+	for group in 0 .. pass2_ancillary_groups {
+		if C.atomic_load_u32(&stream.waiting[group]) != 0 {
+			C.atomic_store_u32(&stream.waiting[group], 0)
+			mut wake := stream.wake[group]
+			wake.post()
+		}
+	}
+}
+
 // pass2_stream_step is pass 2's call before each top-level declaration while
 // lanes follow it: it publishes now and then, and stops the lanes before a
 // list would outgrow its buffer.
@@ -298,6 +346,10 @@ fn (mut tc TypeChecker) pass2_stream_step(node &flat.Node) {
 	if stream.step >= pass2_stream_publish_step {
 		stream.step = 0
 		tc.pass2_stream_publish()
+		stream.unwoken++
+		if stream.unwoken >= pass2_stream_wake_step {
+			tc.pass2_stream_wake()
+		}
 	}
 }
 
@@ -310,6 +362,7 @@ fn (mut tc TypeChecker) pass2_stream_abort() {
 		eprintln('  [ttime]         p2 lanes stopped at ${tc.fn_ancillary_registrations.len} of ${tc.fn_ancillary_registrations.cap} registrations')
 	}
 	C.atomic_store_u32(&stream.aborted, 1)
+	tc.pass2_stream_wake()
 	mut idle := 0
 	for group in 0 .. pass2_ancillary_groups {
 		for C.atomic_load_u32(&stream.busy[group]) != 0 {
@@ -358,6 +411,7 @@ fn (mut tc TypeChecker) pass2_stream_sync() {
 	stream.syncs++
 	if !stream.stopped {
 		tc.pass2_stream_publish()
+		tc.pass2_stream_wake()
 		// A lane that runs catches up in a moment, and an idle pool starts
 		// every lane within a few milliseconds even on a loaded host. A lane
 		// that has not started long after that waits for a pool that is busy

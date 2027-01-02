@@ -982,7 +982,7 @@ fn (mut g FlatGen) take_return_ownership_drops_for_node(id flat.NodeId) []types.
 	fn_name := ownership_cleanup_fn_name(g.tc.cur_module, g.cur_fn_name)
 	positional := g.take_return_ownership_drops()
 	if g.tc.ownership_has_return_node(fn_name, g.cur_fn_source_file, id) {
-		return g.take_return_node_ownership_drops(id)
+		return g.take_return_node_ownership_drops(int(id).str())
 	}
 	return positional
 }
@@ -998,7 +998,9 @@ fn (mut g FlatGen) take_return_ownership_drops() []types.OwnershipDropEntry {
 	return entries
 }
 
-fn transformed_return_source_id(value string) ?flat.NodeId {
+// transformed_return_source returns the source node of a return that the transformer made: its
+// id, and for a copy of a match branch body the patterns that it was copied for (`12;1`).
+fn transformed_return_source(value string) ?string {
 	prefix := if value.starts_with(transformed_return_value_prefix) {
 		transformed_return_value_prefix
 	} else if value.starts_with(transformed_direct_optional_forward_value_prefix) {
@@ -1010,7 +1012,12 @@ fn transformed_return_source_id(value string) ?flat.NodeId {
 	if text.len == 0 {
 		return none
 	}
-	return flat.NodeId(text.int())
+	return text
+}
+
+fn transformed_return_source_id(value string) ?flat.NodeId {
+	source := transformed_return_source(value)?
+	return flat.NodeId(source.all_before(';').int())
 }
 
 fn return_node_is_direct_optional_forward(value string) bool {
@@ -1018,18 +1025,17 @@ fn return_node_is_direct_optional_forward(value string) bool {
 		|| value.starts_with(transformed_direct_optional_forward_value_prefix)
 }
 
-fn (mut g FlatGen) take_return_node_ownership_drops(id flat.NodeId) []types.OwnershipDropEntry {
+fn (mut g FlatGen) take_return_node_ownership_drops(source string) []types.OwnershipDropEntry {
 	fn_name := ownership_cleanup_fn_name(g.tc.cur_module, g.cur_fn_name)
-	return g.tc.ownership_drop_entries_at_return_node(fn_name, g.cur_fn_source_file, id)
+	return g.tc.ownership_drop_entries_at_return_node(fn_name, g.cur_fn_source_file, source)
 }
 
-fn (mut g FlatGen) take_transformed_return_ownership_drops(source_id flat.NodeId) []types.OwnershipDropEntry {
-	source_key := int(source_id).str()
-	if source_key !in g.ownership_seen_return_sources {
-		g.ownership_seen_return_sources[source_key] = true
+fn (mut g FlatGen) take_transformed_return_ownership_drops(source string) []types.OwnershipDropEntry {
+	if source !in g.ownership_seen_return_sources {
+		g.ownership_seen_return_sources[source] = true
 		g.ownership_return_index++
 	}
-	return g.take_return_node_ownership_drops(source_id)
+	return g.take_return_node_ownership_drops(source)
 }
 
 // OwnershipRecordIndexes are the indexes of the next ownership records of a function.
@@ -1101,8 +1107,8 @@ fn (mut g FlatGen) take_propagation_ownership_drops() []types.OwnershipDropEntry
 
 fn (mut g FlatGen) take_return_stmt_ownership_drops(node flat.Node, id flat.NodeId) []types.OwnershipDropEntry {
 	mut entries := []types.OwnershipDropEntry{}
-	if source_id := transformed_return_source_id(node.value) {
-		entries = g.take_transformed_return_ownership_drops(source_id)
+	if source := transformed_return_source(node.value) {
+		entries = g.take_transformed_return_ownership_drops(source)
 	} else if node.value == propagation_return_value {
 		entries = g.take_propagation_ownership_drops()
 	} else if node.typ == 0 {
@@ -9823,10 +9829,11 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 }
 
 fn (g &FlatGen) decl_shared_alias_pointer_type(node flat.Node, lhs flat.Node, rhs flat.Node) ?types.Type {
-	for typ_text in [lhs.typ, node.typ] {
-		if shared_alias_ptr := g.shared_alias_pointer_type_from_text(typ_text) {
-			return shared_alias_ptr
-		}
+	if shared_alias_ptr := g.shared_alias_pointer_type_from_text(lhs.typ) {
+		return shared_alias_ptr
+	}
+	if shared_alias_ptr := g.shared_alias_pointer_type_from_text(node.typ) {
+		return shared_alias_ptr
 	}
 	if rhs.kind in [.cast_expr, .as_expr] && rhs.source_value_id() != 0 {
 		if shared_alias_ptr := g.shared_alias_pointer_type_from_text(rhs.source_value_id()) {
@@ -10003,7 +10010,7 @@ fn (mut g FlatGen) track_local_fn_value_decl(lhs flat.Node, owner types.ScopeBin
 	if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
 		return
 	}
-	if c_name := g.runtime_closure_lifted_c_name(rhs) {
+	if c_name := g.runtime_closure_lifted_c_name_in(&rhs) {
 		g.declare_local_fn_value_c_name(owner, c_name)
 	} else {
 		g.declare_local_fn_value_c_name(owner, '')
@@ -10011,11 +10018,19 @@ fn (mut g FlatGen) track_local_fn_value_decl(lhs flat.Node, owner types.ScopeBin
 }
 
 fn (g &FlatGen) runtime_closure_lifted_c_name(node flat.Node) ?string {
-	if node.kind == .ident && node.value.contains('__anon_fn_') {
-		return g.cname(node.value)
+	return g.runtime_closure_lifted_c_name_in(&node)
+}
+
+// runtime_closure_lifted_c_name_in walks the tree in place: every declaration
+// asks this about its whole initializer.
+fn (g &FlatGen) runtime_closure_lifted_c_name_in(node &flat.Node) ?string {
+	if node.kind == .ident {
+		if node.value.len >= 10 && node.value.contains('__anon_fn_') {
+			return g.cname(node.value)
+		}
 	}
 	for i in 0 .. node.children_count {
-		if c_name := g.runtime_closure_lifted_c_name(g.a.node(g.a.child(&node, i))) {
+		if c_name := g.runtime_closure_lifted_c_name_in(g.a.node(g.a.child(node, i))) {
 			return c_name
 		}
 	}

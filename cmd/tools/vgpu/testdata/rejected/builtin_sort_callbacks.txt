@@ -1,0 +1,86 @@
+type Id_ = u32
+
+enum E_ { a b c }
+@[heap]
+struct P_ { x int }
+type Sum_ = int | string | P_
+struct H_ {
+mut:
+	s Sum_
+	l []Sum_
+	m map[string]Sum_
+}
+fn cu_(a &u32, b &u32) int {
+	return if *a < *b { -1 } else if *a > *b { 1 } else { 0 }
+}
+fn ci_(a &int, b &int) int {
+	return *b - *a
+}
+fn cb_(a &u8, b &u8) int {
+	return int(*a) - int(*b)
+}
+fn cl_(a &i64, b &i64) int {
+	return if *a < *b { -1 } else { 1 }
+}
+fn cs_(a &string, b &string) int {
+	return a.len - b.len
+}
+fn cs2_(a &string, b &string) int {
+	return compare_strings(*b, *a)
+}
+fn cd_(a &Id_, b &Id_) int {
+	return if *a < *b { -1 } else { 1 }
+}
+fn cf_(a &f64, b &f64) int {
+	return if *a < *b { -1 } else { 1 }
+}
+fn cp_(a &P_, b &P_) int {
+	return a.x - b.x
+}
+fn cpp_(a &&P_, b &&P_) int {
+	return (*a).x - (*b).x
+}
+fn show_(x &Sum_) string {
+	return match *x {
+		int { 'i' }
+		string { 's' }
+		P_ { 'p' }
+	}
+}
+fn eq_(a &Sum_, b &Sum_) bool {
+	return *a == *b && a == b
+}
+fn id_(a &Sum_) voidptr {
+	return voidptr(a)
+}
+fn len_(a &string) int {
+	return a.len
+}
+fn num_(a &int) int {
+	return *a
+}
+fn arr_(a &[]int) int {
+	return a.len
+}
+fn last_(a []Sum_) &Sum_ {
+	return unsafe { &a[a.len - 1] }
+}
+fn join_(a []u32) string {
+	return a.map(it.str()).join(',')
+}
+fn main() {
+	BODY
+}
+---
+mut a := [&P_{3}, &P_{1}]\na.sort_with_compare(cp_)\nprintln(a[0].x)
+mut a := [u32(3), 1]\na.sort_with_compare(ci_)
+mut a := [3, 1]\na.sort_with_compare(cu_)
+mut a := [u32(3), 1]\na.sort_with_compare(cs_)
+mut a := [u32(3), 1]\na.sort_with_compare(cb_)
+a := [u32(3), 1]\na.sort_with_compare(cu_)
+println(compare_strings('a', 'b'))\nprintln(compare_strings('b', 'a'))\nprintln(compare_strings('a', 'a'))\nprintln(compare_strings('', 'a'))\nprintln(compare_strings('ab', 'a'))
+println(compare_strings(1, 2))
+println(len_('abc'))\ns := ['a', 'bc']\nprintln(len_(s[1]))
+println(num_(5))
+x := i64(5)\nprintln(num_(x))
+x := true\nprintln(num_(x))

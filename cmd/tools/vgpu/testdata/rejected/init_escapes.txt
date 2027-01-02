@@ -1,0 +1,88 @@
+const esc = 'a\tb\x41\v\$c'
+
+const dollar = '$'
+
+const zero = `\0`
+
+const tab = `\v`
+
+fn show(s string) {
+	println(s.len)
+	println(s)
+}
+
+fn bytes(s string) {
+	for c in s {
+		println(c)
+	}
+}
+
+fn main() {
+	BODY
+}
+---
+bytes('a\x4z')
+bytes('a\xz')
+bytes('a\u41z')
+bytes('a\U1F600z')
+bytes('a\u{1F600}z')
+bytes('a\u{41}z')
+bytes('a\ud800z')
+bytes('a\qz')
+bytes('a\X41z')
+bytes('a\x4Gz')
+bytes('a\u004z')
+bytes('a\sz')
+bytes('a\/z')
+bytes('a\%z')
+bytes('a\&z')
+bytes('a\400z')
+bytes("a\x4z")
+bytes("a\xz")
+bytes("a\u41z")
+bytes("a\U1F600z")
+bytes("a\u{1F600}z")
+bytes("a\u{41}z")
+bytes("a\ud800z")
+bytes("a\qz")
+bytes("a\X41z")
+bytes("a\x4Gz")
+bytes("a\u004z")
+bytes("a\sz")
+bytes("a\/z")
+bytes("a\%z")
+bytes("a\&z")
+bytes("a\400z")
+x := `\u{1F600}`\nprintln(int(x))
+x := u8(`\u{1F600}`)\nprintln(x)
+println('a${u8(`\u{1F600}`)}b')
+y := u8(5)\nprintln(y == `\u{1F600}`)
+x := `\q`\nprintln(int(x))
+x := u8(`\q`)\nprintln(x)
+println('a${u8(`\q`)}b')
+y := u8(5)\nprintln(y == `\q`)
+x := `ab`\nprintln(int(x))
+x := u8(`ab`)\nprintln(x)
+println('a${u8(`ab`)}b')
+y := u8(5)\nprintln(y == `ab`)
+x := `\12`\nprintln(int(x))
+x := u8(`\12`)\nprintln(x)
+println('a${u8(`\12`)}b')
+y := u8(5)\nprintln(y == `\12`)
+x := `\777`\nprintln(int(x))
+x := u8(`\777`)\nprintln(x)
+println('a${u8(`\777`)}b')
+y := u8(5)\nprintln(y == `\777`)
+x := `\x4`\nprintln(int(x))
+x := u8(`\x4`)\nprintln(x)
+println('a${u8(`\x4`)}b')
+y := u8(5)\nprintln(y == `\x4`)
+x := `\u41`\nprintln(int(x))
+x := u8(`\u41`)\nprintln(x)
+println('a${u8(`\u41`)}b')
+y := u8(5)\nprintln(y == `\u41`)
+x := `\ud800`\nprintln(int(x))
+x := u8(`\ud800`)\nprintln(x)
+println('a${u8(`\ud800`)}b')
+y := u8(5)\nprintln(y == `\ud800`)
+show('`@{...}` is not `\\${...}`')

@@ -1,0 +1,25 @@
+struct S { mut: x int }
+struct Q { name string }
+type Kind = Q | int
+fn take(p voidptr) bool { return p != unsafe { nil } }
+fn val(k Kind) int { return if k is int { k } else { 0 } }
+fn main() {
+	mut s := S{}
+	n := 7
+	p := voidptr(&s)
+	k := Kind(3)
+BODY
+}
+---
+println(take(5))
+println(take(n + 1))
+println(take('abc'.len))
+println(val(&k))
+println(voidptr(s) == p)
+println(&S(s) == unsafe { nil })
+q := &n + 1
+q := &S(0)
+println(p[0])
+println(p.x)
+mut q := &k\nq = 4
+q := &int(p)\nprintln(q[0])

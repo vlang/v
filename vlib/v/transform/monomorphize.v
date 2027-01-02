@@ -599,8 +599,18 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
 	selector := t.first_child_node(node)
 	if !is_selector(selector) { return none }
 	// The generic method the check resolved it to.
-	method_key := t.tc.resolved_call_name(id) or { return none }
-	if (t.tc.fn_generic_params[method_key] or { []u32{} }).len == 0 {
+	cloned_key := if t.cloning_generic_fn_depth > 0
+		|| (t.validating_generic_spec && t.fn_body_locals_in_scope) {
+		t.cloned_generic_method_value_key(node, module_name, decls) or { '' }
+	} else {
+		''
+	}
+	method_key := if cloned_key != '' {
+		cloned_key
+	} else {
+		t.tc.resolved_call_name(id) or { return none }
+	}
+	if cloned_key == '' && (t.tc.fn_generic_params[method_key] or { []u32{} }).len == 0 {
 		return none
 	}
 	// The checker resolved the index as a method value. The selector alone can
@@ -629,10 +639,13 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
 	receiver_params := t.generic_receiver_param_names(decl)
 	declaring_receiver := t.generic_method_value_declaring_receiver(receiver_type, decl,
 		module_name) or { GenericMethodValueReceiver{ typ: receiver_type } }
-	mut fixed := t.receiver_fixed_type_args(decl, declaring_receiver.typ)
+	// An alias of a generic struct, `type Names = Holder[string]`, fixes the
+	// receiver's type parameters through its target: `Names` has no arguments.
+	fixed_receiver_type := t.normalize_type_alias_chain(declaring_receiver.typ)
+	mut fixed := t.receiver_fixed_type_args(decl, fixed_receiver_type)
 	if decl.node.children_count > 0 {
 		receiver_param := t.a.child_node(&decl.node, 0)
-		t.infer_generic_receiver_suffix_args(receiver_param.typ, declaring_receiver.typ, mut fixed)
+		t.infer_generic_receiver_suffix_args(receiver_param.typ, fixed_receiver_type, mut fixed)
 	}
 	explicit := normalize_generic_args(type_args, module_name)
 	own := param_names.filter(it !in receiver_params)
@@ -660,14 +673,128 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
 	return decl, scoped_source_ids.clone()
 }
 
+// cloned_generic_method_value_key returns the declaration of the generic method that the index
+// `node` names on a value while the body of a generic function is cloned or its clone is
+// lowered. The check records nothing there, but the types of the locals are bound.
+fn (mut t Transformer) cloned_generic_method_value_key(node Node, module_name string, decls map[string]GenericFnDecl) ?string {
+	selector := t.first_child_node(node)
+	keys := t.generic_receiver_methods_by_name[selector.value_text()] or { return none }
+	for arg in t.generic_index_type_args(node) {
+		if !t.explicit_generic_arg_is_known_type_id(arg, module_name) { return none }
+	}
+	receiver_type := t.generic_call_arg_type_for_inference(t.first_child(selector))
+	if receiver_type == 0 { return none }
+	mut best := ''
+	mut best_rank := max_int
+	for key in keys {
+		decl := decls[key] or { continue }
+		found := t.exact_method_value_receiver(receiver_type, decl, module_name) or { continue }
+		if found.rank < best_rank {
+			best = key
+			best_rank = found.rank
+			// Its own method: no other one can come before it.
+			if found.rank == 0 { break }
+		}
+	}
+	return if best == '' { none } else { best }
+}
+
+// exact_method_value_receiver returns the receiver type of `decl` that a value of
+// `receiver_type_id` has: its own type, a type that it is an alias of, or the same of a struct
+// that it embeds, the nearest first. Types are compared with their modules. The lowest rank
+// belongs to the method that the value selects.
+fn (t &Transformer) exact_method_value_receiver(receiver_type_id u32, decl GenericFnDecl, module_name string) ?GenericMethodValueReceiver {
+	declared := t.generic_receiver_spelling(source_type_id(generic_fn_decl_base_value(decl.node.value).all_before_last('.')),
+		decl.module)
+	mut pending := [t.trim_all_pointer_type(transform_unshared_receiver_type(t.trimmed_type_id(receiver_type_id)))]
+	mut modules := [module_name]
+	mut paths := [][]FieldInfo{}
+	paths << []FieldInfo{}
+	mut seen := map[u32]bool{}
+	for next := 0; next < pending.len; next++ {
+		path := paths[next]
+		mut owner := modules[next]
+		mut current := pending[next]
+		for distance in 0 .. 16 {
+			spelling := t.generic_receiver_spelling(current, owner)
+			if spelling == declared {
+				return GenericMethodValueReceiver{
+					typ:  current
+					path: path
+					rank: path.len * 16 + distance
+				}
+			}
+			syntax := source_type_syntax(current)
+			target := if syntax.generic_app_valid() {
+				t.expand_generic_type_alias(current) or { break }
+			} else {
+				// The alias of a module is also known by its bare name, which can be that of a
+				// struct of the program.
+				if !is_dotted_type(spelling) && spelling in t.tc.structs { break }
+				t.tc.type_aliases.type_id(spelling) or { break }
+			}
+			owner = if is_dotted_type(spelling) {
+				source_type_name(source_type_syntax(spelling).qualifier())
+			} else {
+				''
+			}
+			current = t.method_value_receiver_text(t.trim_all_pointer_type(target), owner)
+		}
+		if current in seen { continue }
+		seen[current] = true
+		info := t.lookup_struct_info(current) or { continue }
+		for field in info.fields {
+			if !t.is_embedded_field(field) { continue }
+			field_type := if field.raw_typ != 0 { field.raw_typ } else { field.typ }
+			pending << t.method_value_receiver_text(t.trim_all_pointer_type(field_type), info.module)
+			modules << info.module
+			mut field_path := path.clone()
+			field_path << field
+			paths << field_path
+		}
+	}
+	return none
+}
+
+// generic_receiver_spelling is the base of a receiver type, qualified by the module that
+// declares it. In a module, a type of the program is spelled `main.Box`, or `Box` when the
+// module has no type of that name.
+fn (t &Transformer) generic_receiver_spelling(type_id u32, module_name string) u32 {
+	base := generic_receiver_match_base(type_id)
+	unlocked := source_type_syntax(base).main_unlocked()
+	if unlocked != base || is_dotted_type(base) || !qualifies_names(module_name) { return unlocked }
+	qualified := type_in_module(module_name, base)
+	return if t.type_authority_has(qualified) { qualified } else { base }
+}
+
+// method_value_receiver_text spells a type that the module `owner` names so that it is the
+// same type in the module that is transformed.
+fn (t &Transformer) method_value_receiver_text(type_id u32, owner string) u32 {
+	base := generic_receiver_match_base(type_id)
+	mut spelling := t.generic_receiver_spelling(type_id, owner)
+	if !is_dotted_type(spelling) && qualifies_names(t.cur_module)
+		&& t.type_authority_has(type_in_module(t.cur_module, spelling)) {
+		spelling = type_in_module('main', spelling)
+	}
+	if spelling == base { return type_id }
+	syntax := source_type_syntax(type_id)
+	return if syntax.generic_app_valid() {
+		flat.source_type_composition_two(.concat, spelling, syntax.generic_app_legacy_suffix())
+	} else {
+		spelling
+	}
+}
+
 struct GenericMethodValueReceiver {
 	typ  u32
 	path []FieldInfo
+	rank int
 }
 
 // generic_method_value_declaring_receiver follows concrete embedded fields
 // so a generic wrapper retains the declaring receiver's substituted arguments.
 fn (t &Transformer) generic_method_value_declaring_receiver(receiver_type_id u32, decl GenericFnDecl, module_name string) ?GenericMethodValueReceiver {
+	if exact := t.exact_method_value_receiver(receiver_type_id, decl, module_name) { return exact }
 	mut pending := [receiver_type_id]
 	mut paths := [][]FieldInfo{}
 	paths << []FieldInfo{}
@@ -769,7 +896,11 @@ fn (mut t Transformer) bind_explicit_generic_method_value(id NodeId, node Node, 
 		value:          selector.value
 		typ:            t.semantic_type_name(method_type)
 	})
-	t.tc.remember_method_value_call(id, spec_name)
+	if isnil(t.tc.fork_overlay) {
+		t.tc.remember_method_value_call(id, spec_name)
+	} else {
+		t.set_generated_resolved_call(id, spec_name)
+	}
 	return asked
 }
 
@@ -880,7 +1011,8 @@ fn (t &Transformer) explicit_generic_fn_value_decl_candidates(id NodeId, base_id
 	if static_candidates.len > 0 {
 		return static_candidates
 	}
-	qualifier := t.first_child_node(base)
+	qualifier_id := t.first_child(base)
+	qualifier := t.a.node(qualifier_id)
 	if qualifier.kind != .ident {
 		return []string{}
 	}
@@ -892,6 +1024,9 @@ fn (t &Transformer) explicit_generic_fn_value_decl_candidates(id NodeId, base_id
 	} else {
 		return []string{}
 	}
+	// A local value hides a module of the same name: `shape.names[int]` names a
+	// generic method value, not a function of the module `shape`.
+	if t.ident_names_local_value(qualifier_id) { return []string{} }
 	return ['${imported_module}.${base.value_text()}']
 }
 
@@ -8714,6 +8849,7 @@ fn (mut t Transformer) unshadowed_generic_call_decl_key(id NodeId, node Node, ca
 				key := generic_fn_decl_base_value(candidate)
 				if decl := decls[key] {
 					if !t.generic_call_arg_count_matches_decl(node, decl) { continue }
+					if t.ident_names_local_value(base_id) { break }
 					return key
 				}
 			}
@@ -12260,8 +12396,23 @@ fn (mut t Transformer) clone_generic_node_from(source_id NodeId, node Node, args
 		}
 		t.generic_typeof_smartcasts.trim(typeof_smartcasts_len)
 		t.generic_clone_children[scratch_start + i] = child
+		if int(child) >= 0 && t.a.nodes[int(child)].kind == .index
+			&& !(node.kind == .call && i == 0) && !t.index_selects_from_module(t.child(node, i)) {
+			// Here the locals of the clone are bound, unlike in the scan of its nodes.
+			t.bind_explicit_generic_method_value(child, t.a.nodes[int(child)], t.cur_module,
+				t.cached_generic_fn_decls()) or {}
+		}
 		if node.kind == .if_expr && i == 0 {
 			t.unwrap_cloned_if_guard_binding(child)
+		}
+		if node.kind == .select_branch && i == 1 && node.value_text() == 'recv' {
+			received := t.generic_clone_children[scratch_start]
+			received_type := t.node_type(child)
+			if t.a.node(received).kind == .ident && received_type != 0
+				&& !t.generic_arg_is_unresolved(received_type) {
+				t.annotate(received, received_type)
+				t.set_var_type(t.node_value(received).value, received_type)
+			}
 		}
 		if node.kind == .for_in_stmt && i == 2 {
 			t.seed_cloned_generic_for_in_bindings(node, t.generic_clone_children[scratch_start], t.generic_clone_children[scratch_start + 1], child)
@@ -14104,7 +14255,8 @@ fn (mut t Transformer) copy_cloned_resolution(src_id NodeId, dst_id NodeId) {
 	if call_name := t.tc.resolved_call_name(src_id) {
 		if !t.cloned_call_has_exact_generic_callee(dst_idx)
 			&& (!t.resolved_call_is_generic_fn(call_name)
-				|| t.tc.c_backed_alias_method_name(call_name)) {
+				|| t.tc.c_backed_alias_method_name(call_name)
+				|| t.a.nodes[dst_idx].kind == .index) {
 			t.set_resolved_call_entry(dst_idx, call_name)
 		}
 	}
@@ -14126,7 +14278,7 @@ fn (mut t Transformer) copy_cloned_resolution_forked(src_idx int, dst_idx int) {
 	call_name := source_type_name(call_sym)
 	if call_name.len > 0 && !t.cloned_call_has_exact_generic_callee(dst_idx)
 		&& (!t.resolved_call_is_generic_fn(call_name)
-			|| t.tc.c_backed_alias_method_name(call_name)) {
+			|| t.tc.c_backed_alias_method_name(call_name) || t.a.nodes[dst_idx].kind == .index) {
 		overlay.resolved_calls[dst_idx] = call_sym
 	}
 	mut fn_value := if src_idx >= overlay.base_node_count {
@@ -17044,6 +17196,38 @@ fn (t &Transformer) ident_has_value_type(id NodeId) bool {
 	typ := t.tc.expr_type(id) or { return false }
 	name_id := t.semantic_type_name(typ)
 	return is_known_type(name_id) && name_id != flat.source_type_void
+}
+
+// ident_names_local_value reports whether the identifier `id` names a local value, which hides
+// a module of its name. The checker records no types in the body of a generic function, and a
+// clone of it is scanned before its locals are bound, so the declarations around the use decide.
+fn (t &Transformer) ident_names_local_value(id NodeId) bool {
+	if t.ident_has_value_type(id) { return true }
+	name := t.a.node(id).value_text()
+	mut path := [int(id)]
+	for _ in 0 .. t.a.nodes.len {
+		parent_id := t.a.parent(NodeId(path.last()))
+		if !t.valid_node_id(parent_id) { break }
+		path << int(parent_id)
+		// A function literal only sees the locals that it captures.
+		if t.a.node(parent_id).kind == .fn_decl {
+			return t.local_binding_flags_on_path(name, path) != none
+		}
+	}
+	// A node that is not part of a function yet: the bindings of its clone decide.
+	return t.raw_var_type(name) != 0
+}
+
+// index_selects_from_module reports whether the index `id` has a member of a module as its base,
+// `mod.name[int]`. The bindings of a clone can still hold a loop variable named like the module
+// after its loop, so the scopes decide.
+fn (t &Transformer) index_selects_from_module(id NodeId) bool {
+	base := t.first_child_node(t.a.node(id))
+	if !is_selector(base) { return false }
+	qualifier_id := t.first_child(base)
+	qualifier := t.a.node(qualifier_id)
+	return qualifier.kind == .ident && t.ident_is_import_alias(qualifier.value_text())
+		&& !t.ident_names_local_value(qualifier_id)
 }
 
 fn (t &Transformer) import_alias_module(name string) string {

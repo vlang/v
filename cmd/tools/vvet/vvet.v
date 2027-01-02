@@ -660,6 +660,12 @@ fn (mut vt Vet) vet_in_condition(expr &flat.Node) {
 	right_source := vt.node_source(vt.a.child_node(right, 0))
 	is_not_in := vt.node_source(expr).contains('!in')
 	op := if is_not_in { '!in' } else { 'in' }
+	// A variant of a sum type, or an implementer of an interface: `==` does not take a type.
+	if right_source.all_before('[').all_after_last('.').starts_with_capital() {
+		is_op := if is_not_in { '!is' } else { 'is' }
+		vt.notice('Use `${left_source} ${is_op} ${right_source}` instead of `${left_source} ${op} [${right_source}]`', vt.node_line(expr) - 1, .unknown)
+		return
+	}
 	eq := if is_not_in { '!=' } else { '==' }
 	vt.error('Use `${left_source} ${eq} ${right_source}` instead of `${left_source} ${op} [${right_source}]`', vt.node_line(expr) - 1, .vfmt)
 }

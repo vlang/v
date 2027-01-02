@@ -343,7 +343,8 @@ fn affected_changed_files(ws &Workspace, base string) ![]string {
 		os.exec(['git', '-C', ws.project_root, 'status', '--porcelain', '--untracked-files=all',
 			'--', '.'])
 	} else {
-		os.exec(['git', '-C', ws.project_root, 'diff', '--name-only', '--no-relative',
+		// The setting, unlike the `--no-relative` option of git 2.28, is accepted by older gits.
+		os.exec(['git', '-c', 'diff.relative=false', '-C', ws.project_root, 'diff', '--name-only',
 			'--end-of-options', base, '--', '.'])
 	}
 	if res.exit_code != 0 {

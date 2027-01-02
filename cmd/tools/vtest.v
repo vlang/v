@@ -177,6 +177,7 @@ fn main() {
 			read_only: ctx.dry_run
 		}
 		verdict_ctx = testing.new_verdict_context(ts, session_args)
+		cones.prefetch(ts.files.filter(it !in ts.skip_files && os.abs_path(it) !in ts.skip_files))
 		mut selected := []string{}
 		mut cached := 0
 		for file in ts.files {

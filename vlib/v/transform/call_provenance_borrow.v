@@ -19,29 +19,7 @@ enum ScalarResultReach {
 fn (t &Transformer) scalar_result_reach(id NodeId) ScalarResultReach {
 	node := t.a.node(id)
 	if is_function_node(node.kind) { return .none }
-	mut reach := ScalarResultReach.none
-	if node.kind in [.or_expr, .cast_expr] && node.children_count > 0 {
-		source := t.unwrap_parens(t.first_child(node))
-		if t.a.node(source).kind == .call {
-			result := types.unalias_type(t.tc.resolve_type(source))
-			consumable := if result is types.Unknown {
-				true
-			} else if result is types.ResultType {
-				success := t.tc.resolve_type(id)
-				success is types.Unknown || (escape_call_result_is_scalar(success)
-					&& !escape_scalar_result_can_encode_address(success))
-			} else {
-				false
-			}
-			if consumable {
-				reach = if t.scalar_result_call_has_provenance(source) {
-					ScalarResultReach.provenance
-				} else {
-					ScalarResultReach.narrow
-				}
-			}
-		}
-	}
+	mut reach := t.scalar_result_unwrap_reach(id, node)
 	if reach == .provenance { return .provenance }
 	for i in 0 .. node.children_count {
 		child_reach := t.scalar_result_reach(t.child(node, i))
@@ -49,6 +27,30 @@ fn (t &Transformer) scalar_result_reach(id NodeId) ScalarResultReach {
 		if child_reach == .narrow { reach = .narrow }
 	}
 	return reach
+}
+
+// scalar_result_unwrap_reach classifies the node `id` alone: a narrow-scalar
+// unwrap of a Result call, or `none`.
+fn (t &Transformer) scalar_result_unwrap_reach(id NodeId, node &Node) ScalarResultReach {
+	if node.kind !in [.or_expr, .cast_expr] || node.children_count == 0 { return .none }
+	source := t.unwrap_parens(t.first_child(node))
+	if t.a.node(source).kind != .call { return .none }
+	result := types.unalias_type(t.tc.resolve_type(source))
+	consumable := if result is types.Unknown {
+		true
+	} else if result is types.ResultType {
+		success := t.tc.resolve_type(id)
+		success is types.Unknown || (escape_call_result_is_scalar(success)
+			&& !escape_scalar_result_can_encode_address(success))
+	} else {
+		false
+	}
+	if !consumable { return .none }
+	return if t.scalar_result_call_has_provenance(source) {
+		ScalarResultReach.provenance
+	} else {
+		ScalarResultReach.narrow
+	}
 }
 
 // A resolved zero-argument function has no inputs whose provenance this unwrap
@@ -480,7 +482,7 @@ fn (mut t Transformer) scalar_result_param_consumed(id NodeId, param string, sto
 	if node.kind == .prefix && node.op == .amp { return false }
 	if node.kind in [.selector, .index] || (node.kind == .prefix && node.op == .mul) {
 		if node.children_count == 0 || node.value == 'range'
-			|| (node.kind == .index && t.expr_is_overloaded_index_result(id)) {
+			|| (node.kind == .index && t.index_result_is_overloaded(id)) {
 			return false
 		}
 		if !storage {
@@ -551,7 +553,7 @@ fn (t &Transformer) scalar_result_byte_view(id NodeId, call &Node, param string)
 			return index.kind == .index && index.value != 'range' && index.children_count == 2
 				&& t.byte_view_count(t.child(index, 1), param)
 				&& t.byte_view_field(t.first_child(index), param)
-				&& !t.expr_is_overloaded_index_result(t.first_child(node))
+				&& !t.index_result_is_overloaded(t.first_child(node))
 		}
 		if node.kind != .infix || node.op !in [.plus, .minus] || node.children_count != 2
 			|| !t.byte_view_count(t.child(node, 1), param) {
@@ -629,7 +631,7 @@ fn (mut t Transformer) scalar_result_return_is_pure(id NodeId, param string, mut
 		.for_stmt, .for_in_stmt, .comptime_for] {
 		return false
 	}
-	if node.kind == .index && t.expr_is_overloaded_index_result(id) { return false }
+	if node.kind == .index && t.index_result_is_overloaded(id) { return false }
 	if node.kind == .infix || node.kind == .cast_expr {
 		for i in 0 .. node.children_count {
 			typ := t.fixed_array_borrow_type(t.child(node, i)) or { return false }
@@ -706,8 +708,8 @@ fn (mut t Transformer) scalar_result_call_consumes_param(id NodeId, param string
 			base_type := types.unalias_type(types.unwrap_all_pointers(types.unalias_type(t.tc.resolve_type(base))))
 			if offset != 1 || base_type !is types.Struct { return false }
 			if t.fixed_array_expr_mentions_param(base, param) {
-				if t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base))),
-					callee.value) {
+				if t.struct_field_name_may_exist(callee.value)
+					&& t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base))), callee.value) {
 					return false
 				}
 				first = 0

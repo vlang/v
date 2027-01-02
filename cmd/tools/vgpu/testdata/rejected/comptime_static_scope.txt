@@ -1,0 +1,11 @@
+fn count() int {
+	BODY
+	return n
+}
+
+fn main() {
+	println(count())
+}
+---
+mut static n := 1
+unsafe { mut static n := 1 }

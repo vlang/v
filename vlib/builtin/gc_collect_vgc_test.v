@@ -149,6 +149,11 @@ fn test_threads_allocate_while_another_thread_collects() {
 
 fn test_free_slots_of_partly_used_spans_are_reused() {
 	$if vgc ? {
+		// An automatic collection between these allocations would leave fewer free slots.
+		vgc_test_pin_floor()
+		defer {
+			vgc_test_unpin_floor()
+		}
 		// 1500 bytes: five objects per span, a size class that nothing else uses.
 		mut kept := []voidptr{cap: 80}
 		for i in 0 .. 400 {

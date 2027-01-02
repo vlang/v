@@ -1,0 +1,12 @@
+fn main() {
+	p := [u8(1), 2].data
+	a := [3, 2, 1]!
+	println(a)
+	BODY
+	println(p)
+}
+---
+(&u8(p))[0] = 1
+unsafe { (&u8(p))[0] = 'a' }
+unsafe { (&u8(p))['a'] = 1 }
+a[..2].sort()

@@ -197,17 +197,57 @@ pub fn (mut bindings TypeTextBindings) free() {
 	unsafe { bindings.ids.free() }
 }
 
+// NodeTypeIds maps node numbers to source type identities. A body binds most of its
+// identifier nodes, so this is an open-addressing table over the node numbers: small
+// integers that need no hashing.
+pub struct NodeTypeIds {
+mut:
+	// Node number + 1 per slot, 0 for a free slot. The length is a power of two.
+	keys   []u32
+	values []u32
+pub mut:
+	len int
+}
+
+// slot returns the slot of the key `node + 1`, or the free slot where it belongs.
+@[direct_array_access; inline]
+fn (ids &NodeTypeIds) slot(key u32) int {
+	mask := u32(ids.keys.len - 1)
+	mut slot := key & mask
+	for ids.keys[slot] != 0 && ids.keys[slot] != key {
+		slot = (slot + 1) & mask
+	}
+	return int(slot)
+}
+
+// grow doubles the table, so that it stays at most half full.
+@[direct_array_access]
+fn (mut ids NodeTypeIds) grow() {
+	old_keys := ids.keys
+	old_values := ids.values
+	size := if old_keys.len == 0 { 64 } else { old_keys.len * 2 }
+	ids.keys = []u32{len: size}
+	ids.values = []u32{len: size}
+	for i in 0 .. old_keys.len {
+		if old_keys[i] != 0 {
+			slot := ids.slot(old_keys[i])
+			ids.keys[slot] = old_keys[i]
+			ids.values[slot] = old_values[i]
+		}
+	}
+}
+
 // NodeTypeTextBindings stores source type spellings by numeric identity within one table.
 pub struct NodeTypeTextBindings {
 pub:
 	texts &TypeTextTable = &TypeTextTable{}
 pub mut:
-	ids map[int]u32
+	ids NodeTypeIds
 }
 
 // get returns the spelling of a present binding, including an explicitly empty one.
 pub fn (bindings &NodeTypeTextBindings) get(node int) ?string {
-	id := bindings.ids[node] or { return none }
+	id := bindings.type_id(node) or { return none }
 	return bindings.texts.text(id)
 }
 
@@ -219,28 +259,53 @@ pub fn (bindings &NodeTypeTextBindings) value(node int) string {
 // value_id returns a node binding's source identity, or zero when it is absent.
 @[inline]
 pub fn (bindings &NodeTypeTextBindings) value_id(node int) u32 {
-	return bindings.ids[node] or { 0 }
+	return bindings.type_id(node) or { 0 }
 }
 
 // type_id returns the numeric source-spelling identity of a present node binding.
+@[direct_array_access]
 pub fn (bindings &NodeTypeTextBindings) type_id(node int) ?u32 {
-	return bindings.ids[node] or { return none }
+	if bindings.ids.len == 0 || node < 0 {
+		return none
+	}
+	slot := bindings.ids.slot(u32(node) + 1)
+	if bindings.ids.keys[slot] == 0 {
+		return none
+	}
+	return bindings.ids.values[slot]
 }
 
 // set_id records an existing source identity without resolving its spelling.
+@[direct_array_access]
 pub fn (mut bindings NodeTypeTextBindings) set_id(node int, id u32) {
-	bindings.ids[node] = id
+	if node < 0 {
+		return
+	}
+	if (bindings.ids.len + 1) * 2 > bindings.ids.keys.len {
+		bindings.ids.grow()
+	}
+	key := u32(node) + 1
+	slot := bindings.ids.slot(key)
+	if bindings.ids.keys[slot] == 0 {
+		bindings.ids.keys[slot] = key
+		bindings.ids.len++
+	}
+	bindings.ids.values[slot] = id
 }
 
 // set interns a source spelling and records its identity for the binding.
 pub fn (mut bindings NodeTypeTextBindings) set(node int, text string) {
 	mut table := bindings.texts
-	bindings.ids[node] = table.intern(text)
+	bindings.set_id(node, table.intern(text))
 }
 
 // contains reports whether a binding exists, including one with an empty spelling.
+@[direct_array_access]
 pub fn (bindings &NodeTypeTextBindings) contains(node int) bool {
-	return node in bindings.ids
+	if bindings.ids.len == 0 || node < 0 {
+		return false
+	}
+	return bindings.ids.keys[bindings.ids.slot(u32(node) + 1)] != 0
 }
 
 // fork copies bindings and the private lookup cache for an independent worker.

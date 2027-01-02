@@ -1,0 +1,31 @@
+13
+-4
+4
+default bc
+Counted{
+    a: 7
+    b: 0
+    c: 2
+}
+Counted{
+    a: 2
+    b: 0
+    c: 1
+}
+2
+default a
+default bc
+[4, 5, 6]
+2
+4
+default size
+4
+3
+[4, Sa]
+p q [5]
+6
+222
+true
+true
+8
+92

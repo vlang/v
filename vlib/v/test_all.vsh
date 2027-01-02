@@ -910,7 +910,8 @@ fn enabled_unit_tests(cfg Config, paths []string) []string {
 	mut enabled := []string{cap: paths.len}
 	for path in paths {
 		relative_path := repo_relative_path(cfg, path)
-		if relative_path == 'vlib/v/compiler_errors_test.v'
+		// The files in `testdata` belong to other tests, which can expect them to fail.
+		if relative_path == 'vlib/v/compiler_errors_test.v' || relative_path.contains('/testdata/')
 			|| separately_run_test_prefixes.any(relative_path.starts_with(it)) {
 			continue
 		}

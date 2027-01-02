@@ -78,12 +78,18 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 	if !tc.has_ffi_lifetime_contracts() {
 		return
 	}
+	// Only `@[nonnull]` constrains call sites and only `@[returns_owned]` names
+	// another declaration; a program with neither needs no function table.
+	mut has_nonnull := false
+	mut has_returns_owned := false
 	for index, attributes in tc.declaration_attributes {
 		mut family := []string{}
 		for attribute in attributes {
 			name := attribute.all_before(':').trim_space()
 			if ffi_lifetime_contract_family(name) {
 				family << attribute
+				has_nonnull = has_nonnull || name == 'nonnull'
+				has_returns_owned = has_returns_owned || name == 'returns_owned'
 			}
 		}
 		if family.len == 0 {
@@ -183,6 +189,14 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 			}
 		}
 	}
+	if !has_nonnull && !has_returns_owned {
+		if lowered || tc.c_noescape_params.len == 0 {
+			return
+		}
+		if tc.drop_redeclared_c_noescape_params() {
+			return
+		}
+	}
 	mut scan := FfiLifetimeScan{
 		tc:      &tc
 		lowered: lowered
@@ -241,7 +255,42 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 			}
 		}
 	}
-	scan.check_call_sites()
+	if has_nonnull {
+		scan.check_call_sites()
+	}
+}
+
+// drop_redeclared_c_noescape_params applies the rule that a C symbol declared
+// more than once keeps no noescape summary, without the table of every
+// function that a scan of call sites needs. Only the `C.` name of a foreign
+// declaration can collide with a C declaration, unless a V module is named `C`
+// or lives below one; the caller then builds the whole table (result false).
+@[direct_array_access]
+fn (mut tc TypeChecker) drop_redeclared_c_noescape_params() bool {
+	for _, module_name in tc.file_modules {
+		if module_name == 'C' || module_name.starts_with('C.') {
+			return false
+		}
+	}
+	for _, module_name in tc.a.specialized_fn_modules {
+		if module_name == 'C' || module_name.starts_with('C.') {
+			return false
+		}
+	}
+	mut declared := map[string]bool{}
+	for index in 0 .. tc.a.nodes.len {
+		node := &tc.a.nodes[index]
+		if node.kind != .c_fn_decl && (node.kind != .fn_decl || !node.value.starts_with('C.')) {
+			continue
+		}
+		_ := tc.a.source_files[node.pos.id] or { continue }
+		name := if node.value.starts_with('C.') { node.value } else { 'C.${node.value}' }
+		if node.kind == .c_fn_decl && name in declared {
+			tc.c_noescape_params.delete(name)
+		}
+		declared[name] = true
+	}
+	return true
 }
 
 // FfiLifetimeContract holds the parsed parameter contracts of one declaration.

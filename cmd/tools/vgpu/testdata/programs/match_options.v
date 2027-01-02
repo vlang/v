@@ -117,11 +117,13 @@ fn check_7() {
 }
 
 fn f8(k Kind) int {
-	x := opt(3) or { match k {
-		.a { 5 }
-		.b { return 9 }
-		else { 7 }
-	} }
+	x := opt(3) or {
+		match k {
+			.a { 5 }
+			.b { return 9 }
+			else { 7 }
+		}
+	}
 	return x + 1
 }
 

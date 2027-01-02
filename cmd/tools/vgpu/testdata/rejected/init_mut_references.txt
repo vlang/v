@@ -1,0 +1,15 @@
+struct P { mut: x int }
+struct H { p &P }
+fn grow(mut p P) { p.x++ }
+fn hold(p P) H { return H{} }
+fn main() {
+	mut l := P{}
+	mut all := [P{}]
+	h := H{ p: &P{} }
+	BODY
+}
+---
+grow(mut *l)
+grow(mut *all[0])
+h2 := H{ p: l }; println(h2.p.x)
+q := *l; println(q.x)

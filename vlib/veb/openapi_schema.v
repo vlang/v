@@ -168,13 +168,12 @@ fn (mut doc OpenApiDocument) schema_sum_variant[T](value T) OpenApiSchema {
 			})
 			'required':   json2.Any([json2.Any('_type'), json2.Any('value')])
 		}
+	} $else $if T is json2.JsonEncoder || T is json2.Encodable {
+		// A custom encoder also writes the value of a variant, without a type tag.
+		return doc.schema_value(value)
 	} $else $if T is $struct {
 		base := doc.schema_value(value)
 		mut choice := doc.resolve_schema(base).clone()
-		$if T is json2.JsonEncoder || T is json2.Encodable {
-			// Sum structs bypass custom hooks and encode their fields with a type tag.
-			choice = doc.schema_struct(value)
-		}
 		if choice.len == 0 {
 			choice['allOf'] = json2.Any([json2.Any(base)])
 		}

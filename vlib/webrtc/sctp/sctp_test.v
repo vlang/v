@@ -1723,6 +1723,24 @@ fn test_a_reopened_window_drops_the_probing_backoff() {
 	assert a.control_queue.len == 1
 }
 
+// The clock of Windows advances in steps of up to 16 ms: a probe and its SACK can have one time.
+fn test_a_probe_answered_within_a_clock_step_is_not_a_loss() {
+	mut a := established_receiver(100000)
+	a.rto = 50 * time.millisecond
+	a.peer_receive_window = 0
+	sent_at := time.now().add(-time.second)
+	a.last_sack_at = sent_at
+	a.inflight[1] = InflightChunk{
+		data:        whole_message(1, 0, 0, 1000)
+		sent_at:     sent_at
+		retransmits: a.config.max_retransmits
+	}
+	a.expire_retransmissions()
+	assert a.state != .aborted
+	assert a.inflight[1].uncounted == 1
+	assert a.rto_before_probing == 50 * time.millisecond
+}
+
 fn test_a_silent_peer_with_a_full_window_still_times_out() {
 	mut client_pipe, mut server_pipe := new_pipe_pair()
 	mut pair := fill_window(mut client_pipe, mut server_pipe, 60, 100 * time.millisecond)!

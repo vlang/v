@@ -1,0 +1,34 @@
+import strings
+type Bytes_ = []u8
+struct W_ {
+mut:
+	sb strings.Builder
+}
+fn (b &Bytes_) at_(n int) u8 {
+	return unsafe { (&[]u8(b))[n] }
+}
+fn (mut b Bytes_) plain_() []u8 {
+	return *b
+}
+fn (mut b Bytes_) take_(mut o Bytes_) {
+	if o.len > 0 {
+		b << *o
+	}
+	o = new_(3)
+}
+fn (mut b Bytes_) len_() int {
+	mut a := unsafe { &[]u8(b) }
+	return a.len
+}
+fn (mut b Bytes_) grow_() {
+	b << 7
+}
+fn new_(n int) Bytes_ {
+	mut r := Bytes_([]u8{cap: n})
+	return r
+}
+fn main() {
+	BODY
+}
+---
+b := Bytes_(5)\nprintln(b.len)

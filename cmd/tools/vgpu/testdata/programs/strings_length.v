@@ -58,7 +58,11 @@ fn main() {
 	i := Item{'x', 1}
 	println(i == Item{'x', 1})
 	println(i.name.len)
-	s := match 'abc' { 'ab' { 1 } 'abc', 'd' { 2 } else { 3 } }
+	s := match 'abc' {
+		'ab' { 1 }
+		'abc', 'd' { 2 }
+		else { 3 }
+	}
 	println(s)
 	println('abc'.starts_with('ab') && !'ab'.starts_with('abc') && 'abc'.ends_with('bc') && !'c'.ends_with('bc') && 'x'.ends_with(''))
 	println('a-b'.replace('-', '+++') + 'aaa'.replace('a', ''))

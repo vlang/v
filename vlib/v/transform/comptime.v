@@ -277,18 +277,64 @@ fn (t &Transformer) comptime_for_value_source_type(raw_id u32) ?u32 {
 	if clean_id == 0 { return none }
 	parts := source_type_syntax(clean_id).dotted_parts()
 	if parts.len == 0 { return none }
-	mut typ := t.comptime_for_var_source_type(source_type_name(parts[0])) or { return none }
-	for field in parts[1..] {
+	mut fields := parts[1..]
+	mut typ := u32(0)
+	if global_typ := t.comptime_for_module_global_source_type(parts) {
+		typ = t.comptime_for_value_type_base(global_typ)
+		fields = parts[2..]
+	} else {
+		typ = t.comptime_for_var_source_type(source_type_name(parts[0])) or { return none }
+	}
+	for field in fields {
 		typ = t.comptime_for_field_source_type(typ, source_type_name(field)) or { return none }
 	}
 	return typ
 }
 
 fn (t &Transformer) comptime_for_var_source_type(name string) ?u32 {
-	raw_typ := t.trimmed_type_id(t.raw_var_type(name))
-	if raw_typ != 0 { return t.comptime_for_value_type_base(raw_typ) }
-	typ := t.trimmed_type_id(t.var_type(name))
-	if typ != 0 { return t.comptime_for_value_type_base(typ) }
+	i := t.var_type_index(name)
+	if i >= 0 {
+		binding := t.var_types[i]
+		raw_typ := t.trimmed_type_id(binding.raw_typ)
+		if raw_typ != 0 { return t.comptime_for_value_type_base(raw_typ) }
+		typ := t.trimmed_type_id(binding.typ)
+		if typ != 0 { return t.comptime_for_value_type_base(typ) }
+	}
+	if global_typ := t.comptime_for_global_source_type(name) {
+		return t.comptime_for_value_type_base(global_typ)
+	}
+	return none
+}
+
+// comptime_for_module_global_source_type returns the type of the global that a `$for` source
+// names as `module.name`, where `module` is an import of the current file (or its alias), or
+// the short name of the current module. A local variable with that name hides the
+// module until its scope ends.
+fn (t &Transformer) comptime_for_module_global_source_type(parts []u32) ?u32 {
+	if parts.len < 2 { return none }
+	alias := source_type_name(parts[0])
+	if t.var_type_index(alias) >= 0 { return none }
+	name := source_type_name(parts[1])
+	if module_name := t.file_import_module(t.cur_file, alias) {
+		return t.current_module_global_type('${module_name}.${name}')
+	}
+	// A file without a `module` line belongs to main.
+	own_name := if t.cur_module == '' { 'main' } else { t.cur_module.all_after_last('.') }
+	// A global of the current module named like the module hides it too.
+	if own_name != alias || t.current_module_global_type(alias) != none {
+		return none
+	}
+	return t.current_module_global_type(name)
+}
+
+// comptime_for_global_source_type resolves a `$for` source that starts with the bare name of
+// a global: one of the active module, or one that `imported_global_name` finds.
+fn (t &Transformer) comptime_for_global_source_type(name string) ?u32 {
+	if global_typ := t.current_module_global_type(name) { return global_typ }
+	if global_name := t.imported_global_name(name) {
+		typ := t.globals.value_id(global_name)
+		if typ != 0 { return typ }
+	}
 	return none
 }
 
@@ -297,11 +343,21 @@ fn (t &Transformer) comptime_for_field_source_type(owner_type_id u32, field_name
 	info := t.lookup_struct_info(base_id) or {
 		t.generic_struct_info_for_stringify(base_id) or { return none }
 	}
-	for field in info.fields {
-		if field.name == field_name {
-			ftyp := if field.typ != 0 { field.typ } else { field.raw_typ }
-			return t.comptime_for_value_type_base(ftyp)
+	if field := info.field(field_name) {
+		ftyp := if field.typ != 0 { field.typ } else { field.raw_typ }
+		return t.comptime_for_value_type_base(ftyp)
+	}
+	// A field promoted from an embedded struct is reached through its path; the path
+	// holds the embedded fields, and the last one's type declares the field.
+	if path := t.struct_field_path_for_field(base_id, field_name) {
+		if path.len == 0 { return none }
+		owner := t.comptime_for_value_type_base(path.last().typ)
+		owner_info := t.lookup_struct_info(owner) or {
+			t.generic_struct_info_for_stringify(owner) or { return none }
 		}
+		leaf := owner_info.field(field_name) or { return none }
+		ftyp := if leaf.typ != 0 { leaf.typ } else { leaf.raw_typ }
+		return t.comptime_for_value_type_base(ftyp)
 	}
 	return none
 }
@@ -1736,7 +1792,11 @@ fn (mut t Transformer) clone_attribute_subst_scoped(id NodeId, var_name string, 
 			}
 		}
 	}
-	return t.clone_attribute_subst_children(node, var_name, attr, inner_vars, schemas)
+	result := t.clone_attribute_subst_children(node, var_name, attr, inner_vars, schemas)
+	if result != id {
+		t.copy_comptime_clone_resolution(id, result)
+	}
+	return result
 }
 
 fn (t &Transformer) subst_attribute_cond(cond string, var_name string, attr AttributeMeta, schemas []AttributeSchemaInfo) string {
@@ -2342,7 +2402,11 @@ fn (mut t Transformer) clone_param_subst_scoped(id NodeId, var_name string, para
 		}
 		return t.clone_param_subst_children_with_value(node, var_name, param, inner_vars, cond)
 	}
-	return t.clone_param_subst_children(node, var_name, param, inner_vars)
+	result := t.clone_param_subst_children(node, var_name, param, inner_vars)
+	if result != id {
+		t.copy_comptime_clone_resolution(id, result)
+	}
+	return result
 }
 
 fn (t &Transformer) typeof_arg_is_param_typ(id NodeId, var_name string) bool {
@@ -2954,6 +3018,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 		}
 	}
 	clone := t.clone_method_subst_children(node, var_name, method, inner_vars) or { return none }
+	t.copy_comptime_clone_resolution(id, clone)
 	if node.kind == .ident {
 		semantic_type := t.node_type(id)
 
@@ -4055,6 +4120,7 @@ fn (mut t Transformer) clone_value_subst_scoped(id NodeId, var_name string, item
 		}
 	}
 	clone_id := t.add_comptime_clone(node, value, node.typ, children)
+	t.copy_comptime_clone_resolution(id, clone_id)
 	if attr_var.len > 0 {
 		return t.unroll_reflected_attributes_loop(clone_id, attr_var, item.raw_attribute_data(), source_type_name(item.attribute_module_id), inner_vars)
 	}
@@ -4621,6 +4687,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
 	if node.kind == .ident && t.mut_param_values[node.value] {
 		t.mut_value_ident_nodes[int(clone_id)] = true
 	}
+	t.copy_comptime_clone_resolution(id, clone_id)
 	return clone_id
 }
 
@@ -5626,7 +5693,9 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 		}
 		return t.clone_field_subst_children_with_value(node, var_name, fm, inner_vars, cond)
 	}
-	return t.clone_field_subst_children(node, var_name, fm, inner_vars)
+	result := t.clone_field_subst_children(node, var_name, fm, inner_vars) or { return none }
+	t.copy_comptime_clone_resolution(id, result)
+	return result
 }
 
 fn (t &Transformer) reflected_field_value_selector(id NodeId, var_name string) bool {
@@ -6905,6 +6974,24 @@ fn (value &MethodMeta) return_type_text() string {
 @[inline]
 fn (value &EnumValueMeta) enum_name_text() string {
 	return source_type_name(value.enum_name)
+}
+
+// copy_comptime_clone_resolution copies the checker's records of `src_id` in a `$for` body to its
+// clone `dst_id`. The checker resolves a generic method value `h.names[int]` on the index node.
+// Monomorphization binds the clone by the resolved name, but a call that takes it, such as
+// `a.map(h.names[int])`, can be lowered before that and needs its function type to tell it from an
+// element expression. Generic function clones do not come here: their types need substitution.
+fn (mut t Transformer) copy_comptime_clone_resolution(src_id NodeId, dst_id NodeId) {
+	t.copy_cloned_resolution(src_id, dst_id)
+	if src_id == dst_id || !t.valid_node_id(dst_id) || t.a.nodes[dst_id].kind != .index || isnil(t.tc) {
+		return
+	}
+	method := t.tc.resolved_call_name(src_id) or { return }
+	if method !in t.tc.fn_generic_params { return }
+	typ := t.fn_value_type_name(src_id) or { return }
+	if !t.generic_arg_is_unresolved(typ) {
+		t.annotate(dst_id, typ)
+	}
 }
 
 fn (mut t Transformer) add_comptime_clone(node Node, value string, typ u32, children []NodeId) NodeId {

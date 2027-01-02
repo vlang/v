@@ -319,6 +319,35 @@ fn test_unset_interface_field_is_nil() {
 	}
 }
 
+fn test_warm_cached_module_keeps_the_str_of_a_value_that_it_boxes() {
+	// FlagSet.duration puts a DurationValue in an interface. With flag cached, its body
+	// is not in the program, whose dispatcher of Value.str had no case for that type.
+	v3_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v3_cached_module_boxed_str_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	test_file := os.join_path(root, 'duration_test.v')
+	write_module_cache_file(root, 'duration_test.v', "import flag
+import time
+
+fn test_duration_flag() {
+	mut fs := flag.new_flag_set('demo', .continue_on_error)
+	d := fs.duration('d', time.second, 'timeout')
+	fs.parse(['-d', '1m2s'])!
+	assert d.value == 62 * time.second
+}
+")
+	cache_dir := os.join_path(root, 'cache')
+	for name in ['cold', 'warm'] {
+		output := os.join_path(root, name)
+		compile_module_cache_project(v3_bin, cache_dir, test_file, output)
+		run_module_cache_binary(output)
+	}
+}
+
 fn test_cached_program_preserves_selective_import_call_target() {
 	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v_cached_selective_import_${os.getpid()}')
