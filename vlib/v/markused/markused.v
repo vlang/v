@@ -2720,6 +2720,8 @@ fn markused_module_has_reachable_initializer(module_name string, reachable_modul
 	return module_name in reachable_modules
 }
 
+const embed_file_module = 'embed_file'
+
 fn markused_reachable_modules(a &flat.FlatAst, tc &types.TypeChecker) map[string]bool {
 	mut module_imports := map[string][]string{}
 	mut roots := []string{}
@@ -2751,6 +2753,11 @@ fn markused_reachable_modules(a &flat.FlatAst, tc &types.TypeChecker) map[string
 			}
 		}
 		module_imports[module_name] = imports
+	}
+	// The compiler adds the import for `$embed_file` itself, outside every file. The `init` of
+	// that module registers the decoders that a compressed file needs.
+	if embed_file_module in module_imports {
+		roots << embed_file_module
 	}
 	roots << ''
 	roots << 'main'

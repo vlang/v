@@ -1,0 +1,37 @@
+1 1 1 1 1 1 0 0
+2 0 0 0 0 0 0
+3 1 0 1 0 3
+4 1 0 1
+5 -98761234 0 -98761234 -98761234 -98761234  0 0 0 true true true
+5 -98761234 1 -98761234 -98761234 -98761234 a 1 0 0 true true true
+5 -98761234 2 -98761234 -98761234 -98761234 ab 2 0 0 true true true
+5 -98761234 3 -98761234 -98761234 -98761234 ab3 3 0 0 true true true
+5 0 0 0 0 0  0 0 0 true true true
+5 0 1 0 0 0 a 1 0 0 true true true
+5 0 2 0 0 0 ab 2 0 0 true true true
+5 0 3 0 0 0 ab3 3 0 0 true true true
+5 1 0 1 1 1  0 0 0 true true true
+5 1 1 1 1 1 a 1 0 0 true true true
+5 1 2 1 1 1 ab 2 0 0 true true true
+5 1 3 1 1 1 ab3 3 0 0 true true true
+5 2 0 2 2 2  0 0 0 true true true
+5 2 1 2 2 2 a 1 0 0 true true true
+5 2 2 2 2 2 ab 2 0 0 true true true
+5 2 3 2 2 2 ab3 3 0 0 true true true
+5 -1 0 -1 -1 -1  0 0 0 true true true
+5 -1 1 -1 -1 -1 a 1 0 0 true true true
+5 -1 2 -1 -1 -1 ab 2 0 0 true true true
+5 -1 3 -1 -1 -1 ab3 3 0 0 true true true
+5 2147483647 0 2147483647 2147483647 2147483647  0 0 0 true true true
+5 2147483647 1 2147483647 2147483647 2147483647 a 1 0 0 true true true
+5 2147483647 2 2147483647 2147483647 2147483647 ab 2 0 0 true true true
+5 2147483647 3 2147483647 2147483647 2147483647 ab3 3 0 0 true true true
+5 -2147483648 0 -2147483648 -2147483648 -2147483648  0 0 0 true true true
+5 -2147483648 1 -2147483648 -2147483648 -2147483648 a 1 0 0 true true true
+5 -2147483648 2 -2147483648 -2147483648 -2147483648 ab 2 0 0 true true true
+5 -2147483648 3 -2147483648 -2147483648 -2147483648 ab3 3 0 0 true true true
+6 0 true true 0 true 0 true ""
+7 1 false false false
+8 0 34236 6231 ['a', 'bb', ' ccc', 'dddd', '', 'eeeee', ' f', 'a', 'bb', ' ccc,dddd,,eeeee, f', 'a,bb', 'ccc,dddd,,eeeee', 'f', 'a,bb', 'ccc,dddd,,eeeee', 'f', 'a', ',', 'b', 'b', ',', ' ', 'c', 'c', 'c', ',', 'd', 'd', 'd', 'd', ',', ',', 'e', 'e', 'e', 'e', 'e', ',', ' ', 'f', 'a', ',', 'bb, ccc,dddd,,eeeee, f', 'one', 'two', 'three', '', 'four5', 'one', 'two', 'three', 'four', 'xyzb3cd', 'AB3CD', 'b3cd', '0114', 'aé', 'é', 'A', '1.5', '['x', 'ab3cd', 'ab4cd']']
+9 1 1 0 ab true
+10 abz 0

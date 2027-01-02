@@ -21654,17 +21654,7 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node Node) ?[]NodeId {
 			tmp_names << ''
 			continue
 		}
-		mut lhs_type := if lhs.kind in [.selector, .index] {
-			t.lvalue_type(lhs_id)
-		} else {
-			t.original_expr_type(lhs_id)
-		}
-		if lhs_type == 0 {
-			lhs_type = t.lvalue_type(lhs_id)
-		}
-		if lhs.kind == .ident && t.pointer_value_lvalues[lhs.value_text()] && is_pointer_type(lhs_type) {
-			lhs_type = t.trim_pointer_type(lhs_type)
-		}
+		lhs_type := t.multi_assign_target_type(lhs_id)
 		mut rhs := if lhs_type != 0 {
 			t.transform_expr_for_type(rhs_id, lhs_type)
 		} else {
@@ -21693,21 +21683,8 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node Node) ?[]NodeId {
 	for i, lhs_id in lhs_ids {
 		lhs := t.node_value(lhs_id)
 		if lhs.kind == .ident && lhs.value_text() == '_' { continue }
-		if lhs.kind == .ident {
-			if view_param := t.mut_optional_view_param(lhs.value_text()) {
-				// See try_lower_mut_optional_view_assign.
-				tmp := t.make_ident_typed(tmp_names[i], view_param.view)
-				stored := t.mut_optional_view_store(view_param, tmp, view_param.view)
-				t.drain_pending(mut result)
-				result << t.make_assign(t.mut_optional_view_storage(view_param), stored)
-				continue
-			}
-		}
-		mut lvalue := if lhs.kind == .ident && t.pointer_value_lvalues[lhs.value_text()] {
-			t.make_prefix(.mul, t.make_ident(lhs.value_text()))
-		} else {
-			t.transform_lvalue_without_smartcast(lhs_id)
-		}
+		if t.append_mut_optional_view_store(lhs, tmp_names[i], mut result) { continue }
+		mut lvalue := t.multi_assign_target_lvalue(lhs_id)
 		t.drain_pending(mut result)
 		mut lhs_type := t.lvalue_type(lhs_id)
 		if lhs_type == 0 {
@@ -21722,6 +21699,52 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node Node) ?[]NodeId {
 		result << t.make_assign_after_owned_drop(lvalue, t.make_ident(tmp_names[i]))
 	}
 	return result
+}
+
+// multi_assign_target_type returns the type of the value that an assignment to `lhs_id`
+// stores. A `mut` parameter or capture and a local moved to the heap are references to it.
+fn (t &Transformer) multi_assign_target_type(lhs_id NodeId) u32 {
+	lhs := t.node_value(lhs_id)
+	mut lhs_type := if lhs.kind in [.selector, .index] {
+		t.lvalue_type(lhs_id)
+	} else {
+		t.original_expr_type(lhs_id)
+	}
+	if lhs_type == 0 {
+		lhs_type = t.lvalue_type(lhs_id)
+	}
+	if t.is_reference_backed_target(lhs) && is_pointer_type(lhs_type) {
+		lhs_type = t.trim_pointer_type(lhs_type)
+	}
+	return lhs_type
+}
+
+// is_reference_backed_target reports whether the local `lhs` is a reference to its value.
+fn (t &Transformer) is_reference_backed_target(lhs Node) bool {
+	return lhs.kind == .ident
+		&& (t.pointer_value_lvalues[lhs.value_text()] || t.heaped_amp_locals[lhs.value_text()])
+}
+
+// multi_assign_target_lvalue returns the lowered destination for a value of
+// multi_assign_target_type(lhs_id).
+fn (mut t Transformer) multi_assign_target_lvalue(lhs_id NodeId) NodeId {
+	lhs := t.node_value(lhs_id)
+	if t.is_reference_backed_target(lhs) {
+		return t.make_prefix(.mul, t.make_ident(lhs.value_text()))
+	}
+	return t.transform_lvalue_without_smartcast(lhs_id)
+}
+
+// append_mut_optional_view_store stores the temporary `tmp_name`, when `lhs` is a
+// `mut a ?T` parameter that its body reads as `?T` (see try_lower_mut_optional_view_assign).
+fn (mut t Transformer) append_mut_optional_view_store(lhs Node, tmp_name string, mut stmts []NodeId) bool {
+	if lhs.kind != .ident { return false }
+	view_param := t.mut_optional_view_param(lhs.value_text()) or { return false }
+	tmp := t.make_ident_typed(tmp_name, view_param.view)
+	stored := t.mut_optional_view_store(view_param, tmp, view_param.view)
+	t.drain_pending(mut stmts)
+	stmts << t.make_assign(t.mut_optional_view_storage(view_param), stored)
+	return true
 }
 
 // multi_assign_lhs_ids supports multi assign lhs ids handling for Transformer.
@@ -22354,7 +22377,7 @@ fn (mut t Transformer) multi_if_multi_return_assign_block(block_id NodeId, tail 
 		if lhs.kind == .ident && lhs.value_text() == '_' { continue }
 		field_type := items[i].source_type_id()
 		field := t.make_selector(t.make_ident(tmp_name), 'arg${i}', field_type)
-		mut lvalue := t.transform_lvalue(lhs_id)
+		mut lvalue := t.multi_assign_target_lvalue(lhs_id)
 		t.drain_pending(mut stmts)
 		moved := t.multi_if_assign_target_was_moved(tail, i, [expr_id])
 		t.append_multi_if_assign_move_flag(tail, i, moved, mut stmts)
@@ -22385,7 +22408,7 @@ fn (mut t Transformer) multi_if_assign_stmts(parts TupleBlockParts, tail GuardRe
 			false
 		}
 		target_type := (if i < lhs_ids.len && !is_blank {
-			t.lvalue_type(lhs_ids[i])
+			t.multi_assign_target_type(lhs_ids[i])
 		} else {
 			u32(0)
 		})
@@ -22415,12 +22438,10 @@ fn (mut t Transformer) multi_if_assign_stmts(parts TupleBlockParts, tail GuardRe
 		lhs_id := lhs_ids[i]
 		lhs := t.node_value(lhs_id)
 		if lhs.kind == .ident && lhs.value_text() == '_' { continue }
-		mut lvalue := t.transform_lvalue(lhs_id)
+		if t.append_mut_optional_view_store(lhs, tmp_name, mut stmts) { continue }
+		mut lvalue := t.multi_assign_target_lvalue(lhs_id)
 		t.drain_pending(mut stmts)
-		mut lhs_type := t.lvalue_type(lhs_id)
-		if lhs_type == 0 {
-			lhs_type = t.original_expr_type(lhs_id)
-		}
+		lhs_type := t.multi_assign_target_type(lhs_id)
 		t.append_multi_if_assign_move_flag(tail, i, lhs_was_moved[i], mut stmts)
 		if tail.assign_original_lhs_ids.len == 0 && !lhs_was_moved[i] && !isnil(t.tc) && lhs_type != 0
 			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(lhs_type)) {

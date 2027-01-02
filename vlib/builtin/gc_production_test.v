@@ -1,5 +1,6 @@
 // vtest build: linux || macos
 import os
+import v.cmdexec
 
 const production_gc_dir = os.join_path(os.vtmp_dir(), 'gc_production_${os.getpid()}')
 const production_gc_probe = os.join_path(production_gc_dir, 'gc_probe')
@@ -7,6 +8,18 @@ const production_gc_probe = os.join_path(production_gc_dir, 'gc_probe')
 // There, only the shared probe is built, and each fork probe runs once.
 const production_gc_emulated = $if s390x || rv64 { true } $else { false }
 const production_gc_fork_runs = if production_gc_emulated { 1 } else { 5 }
+
+// A probe takes seconds. One that hangs is reported by its name after this time, instead of
+// keeping the whole test busy until the limit of the test runner, which is an hour under QEMU.
+const production_gc_probe_timeout_ms = if production_gc_emulated { 600_000 } else { 180_000 }
+
+fn run_production_gc_probe(program string, args ...string) os.Result {
+	result := cmdexec.run_with_timeout(program, args, production_gc_probe_timeout_ms)
+	return os.Result{
+		exit_code: result.exit_code
+		output:    '${os.file_name(program)} ${args}: ${result.output}'
+	}
+}
 
 fn build_production_gc_probe(program string, extra_flags []string) {
 	fixture := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'testdata', 'gc_production')
@@ -27,7 +40,7 @@ fn testsuite_end() {
 }
 
 fn test_deferred_initial_collection() {
-	result := os.exec([production_gc_probe, 'first-collection'])
+	result := run_production_gc_probe(production_gc_probe, 'first-collection')
 	assert result.exit_code == 0, result.output
 }
 
@@ -36,27 +49,27 @@ fn test_deferred_initial_collection() {
 // its first collection (`pthread_kill failed at suspend`).
 fn test_forked_child_of_a_multi_threaded_program_can_collect() {
 	for run in 0 .. production_gc_fork_runs {
-		result := os.exec([production_gc_probe, 'fork'])
+		result := run_production_gc_probe(production_gc_probe, 'fork')
 		assert result.exit_code == 0, 'run ${run}: exit code ${result.exit_code}\n${result.output}'
 		assert result.output.contains('child ok'), result.output
 	}
 }
 
 fn test_production_bundled_gc_returns_free_pages() {
-	result := os.exec([production_gc_probe, 'unmap'])
+	result := run_production_gc_probe(production_gc_probe, 'unmap')
 	assert result.exit_code == 0, result.output
 }
 
 // A production build may retain live pointers in misaligned stack slots (#30995).
 fn test_production_bundled_gc_scans_misaligned_stack_slots() {
-	result := os.exec([production_gc_probe, 'misaligned-stack'])
+	result := run_production_gc_probe(production_gc_probe, 'misaligned-stack')
 	assert result.exit_code == 0, result.output
 }
 
 // The bundled `gc.c` amalgamation only has `PARALLEL_MARK` through the `-DPARALLEL_MARK=1`
 // flag that `-d gc_parallel_mark` adds in builtin_d_gcboehm.c.v, on Linux and macOS.
 fn test_production_bundled_gc_parallel_mark_opt_in() {
-	result := os.exec([production_gc_probe, 'parallel-mark'])
+	result := run_production_gc_probe(production_gc_probe, 'parallel-mark')
 	assert result.exit_code == 0, result.output
 	if production_gc_emulated {
 		return
@@ -64,7 +77,7 @@ fn test_production_bundled_gc_parallel_mark_opt_in() {
 
 	parallel_probe := os.join_path(production_gc_dir, 'gc_parallel_probe')
 	build_production_gc_probe(parallel_probe, ['-d', 'gc_parallel_mark'])
-	parallel_result := os.exec([parallel_probe, 'parallel-mark'])
+	parallel_result := run_production_gc_probe(parallel_probe, 'parallel-mark')
 	assert parallel_result.exit_code == 0, parallel_result.output
 }
 
@@ -87,7 +100,7 @@ fn test_fork_from_a_thread_the_collector_does_not_know() {
 		program, fixture])
 	assert build.exit_code == 0, build.output
 	for run in 0 .. 5 {
-		result := os.exec([program])
+		result := run_production_gc_probe(program)
 		assert result.exit_code == 0, 'run ${run}: exit code ${result.exit_code}\n${result.output}'
 		assert result.output.contains('child ok'), result.output
 	}
@@ -112,7 +125,7 @@ fn test_incremental_mode_without_gc_threads() {
 	build := os.exec([@VEXE, '-prod', '-cc', 'cc', '-gc', 'boehm_incr', '-d', 'no_gc_threads',
 		'-o', program, fixture])
 	assert build.exit_code == 0, build.output
-	result := os.exec([program])
+	result := run_production_gc_probe(program)
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('incremental=1'), result.output
 	assert !result.output.contains('GC Warning'), result.output

@@ -1577,6 +1577,7 @@ pub mut:
 	no_main                       bool
 	nofloat                       bool
 	is_js_backend                 bool
+	is_wasm_backend               bool
 	warn_about_allocs             bool
 	warns_are_errors              bool
 	explicit_warns_are_errors     bool
@@ -1938,6 +1939,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		valid_diagnostic_fast:                 tc.valid_diagnostic_fast
 		valid_resolution_fast:                 tc.valid_resolution_fast
 		is_js_backend:                         tc.is_js_backend
+		is_wasm_backend:                       tc.is_wasm_backend
 		cross_target_prefs:                    tc.cross_target_prefs
 		max_generic_instances:                 tc.max_generic_instances
 		orm_schema:                            tc.orm_schema
@@ -24811,6 +24813,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 	}
 	if node.kind in [.assign, .selector_assign, .index_assign] {
 		tc.check_children_for_global_shadowing(&node)
+		tc.resolve_comptime_static_method_values(id, var_name)
 		tc.check_comptime_static_assignment(node, var_name, field_cases)
 		return
 	}
@@ -24832,6 +24835,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			// The initializer itself is not semantically checked when it depends on
 			// reflection metadata, but nested source bindings still need diagnostics.
 			tc.check_generic_body_node_global_shadowing(rhs_id)
+			tc.resolve_comptime_static_method_values(rhs_id, var_name)
 			lhs_id := tc.a.child(&node, i)
 			_ := tc.binding_ident(lhs_id) or { continue }
 			rhs_typ := tc.comptime_static_method_call_return_type(rhs_id, var_name, loop_kind, value_cases) or { tc.resolve_type(rhs_id) }
@@ -24856,6 +24860,97 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 	// Reflection-dependent nodes without dedicated semantic handling are still
 	// unrolled later, so inspect all source bindings they contain.
 	tc.check_generic_body_node_global_shadowing(id)
+	tc.resolve_comptime_static_method_values(id, var_name)
+}
+
+// index_arg_names_type reports whether the index argument `id` names a type, as in
+// `h.names[int]`, and not a value, as in `m.names[key]`. Both parse to the same nodes, so a name
+// has to be that of a known type and not that of a value in scope.
+fn (tc &TypeChecker) index_arg_names_type(id flat.NodeId) bool {
+	node := tc.checked_node(id) or { return false }
+	match node.kind {
+		.ident {
+			name := node.value_text()
+			// The parser keeps a composite type such as `chan int` in one ident.
+			if name.contains_any(' &[?!(') { return true }
+			// These builtin structs are no type arguments, but usual names of values.
+			if name in ['array', 'map'] || tc.ident_resolves_to_value(name) { return false }
+			if _ := tc.const_type_for_name(name) { return false }
+		}
+		.selector {
+			base := tc.first_child_node(node) or { return false }
+			if base.kind != .ident || tc.ident_resolves_to_value(base.value_text()) { return false }
+		}
+		.index {
+			base_id := tc.first_child_id(node) or { return false }
+			return tc.index_arg_names_type(base_id)
+		}
+		.prefix {
+			child_id := tc.first_child_id(node) or { return false }
+			return node.op == .amp && tc.index_arg_names_type(child_id)
+		}
+		.array_init, .map_init {
+			return true
+		}
+		else {
+			return false
+		}
+	}
+	type_id := tc.type_expr_source_id(id, false)
+	// `C.name` is as well a C constant; only a declared one is surely a type.
+	if flat.source_type_query(type_id).has(.c_prefix) { return tc.type_symbol_known(type_id) }
+	return tc.type_name_known(type_id)
+}
+
+// static_receiver_is_known reports whether the local that the receiver `id` starts from, such as
+// `q` in `q.me()[0].names`, is declared with a type. Loop-dependent multi-returns and `if` guards
+// declare locals that are not in the scope of a `$for` body that is not unrolled yet.
+fn (tc &TypeChecker) static_receiver_is_known(id flat.NodeId) bool {
+	mut current := id
+	mut is_callee := false
+	for {
+		node := tc.checked_node(current) or { return false }
+		if node.kind == .ident {
+			name := node.value_text()
+			if typ := tc.cur_scope.lookup_id(node.name_id()) {
+				return typ !is Unknown && typ !is MultiReturn
+			}
+			if is_callee || name in tc.imports || name in tc.global_names { return true }
+			if _ := tc.const_type_for_name(name) { return true }
+			return tc.type_symbol_known(node.source_value_id())
+		}
+		if node.children_count == 0 { return true }
+		is_callee = node.kind == .call
+		current = tc.a.child(node, 0)
+	}
+	return false
+}
+
+// resolve_comptime_static_method_values resolves the generic method values that the expression `id`
+// of a `$for` body contains, such as `h.names[int]` in `'${field.name} ${a.map(h.names[int])}'`.
+// The expression itself depends on the loop variable and is not checked before the loop is
+// unrolled, but the transformer binds a method value by the record the check leaves on it.
+// An index of a value is left alone, and so is a receiver that is not known yet.
+fn (mut tc TypeChecker) resolve_comptime_static_method_values(id flat.NodeId, var_name string) {
+	node := *(tc.checked_node(id) or { return })
+	if node.kind in [.fn_literal, .lambda_expr, .comptime_if, .comptime_for, .if_expr, .match_stmt,
+		.block, .or_expr] {
+		return
+	}
+	if node.kind == .index && node.children_count > 1
+		&& tc.a.child_node(&node, 0).kind == .selector
+		&& tc.children_from(&node, 1).all(tc.index_arg_names_type(it))
+		&& tc.static_receiver_is_known(tc.a.child(&node, 0))
+		&& !tc.ident_is_call_callee_or_generic_base(id)
+		&& !tc.comptime_subtree_references_var(id, var_name) {
+		if method_type := tc.check_generic_method_value(id, node) {
+			tc.register_synth_type(id, method_type)
+			return
+		}
+	}
+	for i in 0 .. node.children_count {
+		tc.resolve_comptime_static_method_values(tc.a.child(&node, i), var_name)
+	}
 }
 
 fn (tc &TypeChecker) comptime_field_access_pos(pos token.Pos) token.Pos {

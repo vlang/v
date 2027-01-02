@@ -15527,9 +15527,13 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			$if ownership ? {
 				// Like a value argument (see ownership_should_defer_call_arg_aggregate_consumption),
 				// a literal value receiver does not move its fields while it is checked. A
-				// method that can return its receiver keeps them, so they are moved.
+				// method that can return its receiver keeps them, so they are moved. So are they
+				// for `sorted` and `repeat`, which free a literal `[a, b]` with its elements (but not
+				// a fixed one).
 				tc.ownership_check_node_with_aggregate_consumption_mode(recv_id,
-					unalias_type(info.params[0]) !is Pointer && !tc.ownership_method_returns_receiver(info.name),
+					unalias_type(info.params[0]) !is Pointer && !tc.ownership_method_returns_receiver(info.name)
+						&& !(fn_node.value in ['sorted', 'repeat'] && info.name.starts_with('array.')
+							&& unalias_type(info.params[0]) is Array),
 					.call_arg)
 			} $else {
 				tc.check_node(recv_id)

@@ -260,7 +260,11 @@ pub fn panic(s string) {
 
 // vgpu_missing returns the error of an index without an element: 0 for a map and 1 for the others.
 fn vgpu_missing(kind int) IError {
-	return if kind == 0 { error('map key does not exist') } else { error('none') }
+	return if kind == 0 {
+		error('map key does not exist')
+	} else {
+		error(if kind == 4 { '' } else { 'none' }) // 4 is a slice
+	}
 }
 
 // vgpu_unset ends main() when '!' or '?' follows a value that is missing. The value 2 is an option.
@@ -268,7 +272,7 @@ fn vgpu_missing(kind int) IError {
 fn vgpu_unset(kind int) {
 	match kind {
 		0 { panic('map key does not exist') }
-		1 { panic('result not set ()') }
+		1, 4 { panic('result not set ()') }
 		else { panic('option not set ()') }
 	}
 }
@@ -314,7 +318,6 @@ pub fn malloc_noscan(n int) &u8 {
 }
 
 // vcalloc allocates n zeroed bytes.
-@[unsafe]
 pub fn vcalloc(n int) &u8 {
 	p := unsafe { malloc(n) }
 	unsafe { C.memset(p, 0, uint(n)) }
@@ -322,13 +325,11 @@ pub fn vcalloc(n int) &u8 {
 }
 
 // vcalloc_noscan allocates n zeroed bytes without pointers.
-@[unsafe]
 pub fn vcalloc_noscan(n int) &u8 {
 	return unsafe { vcalloc(n) }
 }
 
 // vcalloc_heap allocates n zeroed bytes.
-@[unsafe]
 pub fn vcalloc_heap(n int) &u8 {
 	return unsafe { vcalloc(n) }
 }
@@ -389,22 +390,13 @@ fn is_null_page(p voidptr) bool {
 	return u64(p) <= 0xffff
 }
 
-// tos returns the text of len bytes.
+// tos returns the text of len bytes at s, which stays its .str.
 @[unsafe]
 pub fn tos(s &u8, len int) string {
 	if isnil(s) {
 		panic('tos(): nil string')
 	}
-	p := unsafe { malloc(len + 1) }
-	unsafe { C.memcpy(voidptr(p), voidptr(s), uint(len)) }
-	unsafe { C.memset(voidptr(p + len), 0, 1) }
-	// The text can contain zero bytes.
-	mut text := unsafe { cstring_to_vstring(&char(p)) }
-	for text.len < len {
-		at := text.len + 1
-		text += [u8(0)].bytestr() + unsafe { cstring_to_vstring(&char(p + at)) }
-	}
-	return text
+	return flagged_string(s, len, 0)
 }
 
 // tos2 returns the text up to a zero byte.
@@ -413,13 +405,13 @@ pub fn tos2(s &u8) string {
 	if isnil(s) {
 		panic('tos2: nil string')
 	}
-	return unsafe { cstring_to_vstring(&char(s)) }
+	return flagged_string(s, unsafe { vstrlen(s) }, 0)
 }
 
 // tos_clone returns a copy of the text up to a zero byte.
 @[unsafe]
 pub fn tos_clone(const_s &u8) string {
-	return unsafe { tos2(const_s) }
+	return unsafe { cstring_to_vstring(&char(const_s)) }
 }
 
 // tos3 returns the text up to a zero byte.
@@ -428,7 +420,7 @@ pub fn tos3(s &char) string {
 	if isnil(s) {
 		panic('tos3: nil string')
 	}
-	return unsafe { cstring_to_vstring(s) }
+	return flagged_string(&u8(s), unsafe { vstrlen_char(s) }, 0)
 }
 
 // tos4 returns the text up to a zero byte or an empty string for nil.
@@ -437,7 +429,7 @@ pub fn tos4(s &u8) string {
 	if isnil(s) {
 		return ''
 	}
-	return unsafe { cstring_to_vstring(&char(s)) }
+	return flagged_string(s, unsafe { vstrlen(s) }, 0)
 }
 
 // tos5 returns the text up to a zero byte or an empty string for nil.
@@ -446,7 +438,7 @@ pub fn tos5(s &char) string {
 	if isnil(s) {
 		return ''
 	}
-	return unsafe { cstring_to_vstring(s) }
+	return flagged_string(&u8(s), unsafe { vstrlen_char(s) }, 0)
 }
 
 // panic_error_number adds the description of a C error number to the message of a panic.
@@ -508,6 +500,36 @@ pub fn copy(mut dst []u8, src []u8) int {
 	return n
 }
 
+// copy_u16 is copy for arrays with elements of 2 bytes.
+pub fn copy_u16(mut dst []u16, src []u16) int {
+	n := if dst.len < src.len { dst.len } else { src.len }
+	source := src[..n].clone()
+	for i in 0 .. n {
+		dst[i] = source[i]
+	}
+	return n
+}
+
+// copy_u32 is copy for arrays with elements of 4 bytes.
+pub fn copy_u32(mut dst []u32, src []u32) int {
+	n := if dst.len < src.len { dst.len } else { src.len }
+	source := src[..n].clone()
+	for i in 0 .. n {
+		dst[i] = source[i]
+	}
+	return n
+}
+
+// copy_u64 is copy for arrays with elements of 8 bytes.
+pub fn copy_u64(mut dst []u64, src []u64) int {
+	n := if dst.len < src.len { dst.len } else { src.len }
+	source := src[..n].clone()
+	for i in 0 .. n {
+		dst[i] = source[i]
+	}
+	return n
+}
+
 // memdup_noscan is memdup for memory without pointers.
 @[unsafe]
 pub fn memdup_noscan(src voidptr, sz int) voidptr {
@@ -518,4 +540,325 @@ pub fn memdup_noscan(src voidptr, sz int) voidptr {
 @[unsafe]
 pub fn malloc_uncollectable(n int) &u8 {
 	return unsafe { malloc(n) }
+}
+
+// bytes_pointer_vstring returns the text up to a zero byte.
+@[unsafe]
+fn bytes_pointer_vstring(s &u8) string {
+	return flagged_string(s, unsafe { vstrlen(s) }, 0)
+}
+
+// bytes_pointer_vstring_with_len returns the text of len bytes.
+@[unsafe]
+fn bytes_pointer_vstring_with_len(s &u8, len int) string {
+	return flagged_string(s, len, 0)
+}
+
+// bytes_pointer_vstring_literal returns the text up to a zero byte.
+@[unsafe]
+fn bytes_pointer_vstring_literal(s &u8) string {
+	return flagged_string(s, unsafe { vstrlen_char(&char(s)) }, 1)
+}
+
+// bytes_pointer_vstring_literal_with_len returns the text of len bytes.
+@[unsafe]
+fn bytes_pointer_vstring_literal_with_len(s &u8, len int) string {
+	return flagged_string(s, len, 1)
+}
+
+// chars_pointer_vstring returns the text up to a zero byte.
+@[unsafe]
+fn chars_pointer_vstring(s &char) string {
+	return flagged_string(&u8(s), unsafe { vstrlen_char(s) }, 0)
+}
+
+// chars_pointer_vstring_with_len returns the text of len bytes.
+@[unsafe]
+fn chars_pointer_vstring_with_len(s &char, len int) string {
+	return flagged_string(&u8(s), len, 0)
+}
+
+// chars_pointer_vstring_literal returns the text up to a zero byte.
+@[unsafe]
+fn chars_pointer_vstring_literal(s &char) string {
+	return flagged_string(&u8(s), unsafe { vstrlen_char(s) }, 1)
+}
+
+// chars_pointer_vstring_literal_with_len returns the text of len bytes.
+@[unsafe]
+fn chars_pointer_vstring_literal_with_len(s &char, len int) string {
+	return flagged_string(&u8(s), len, 1)
+}
+
+fn C._NSGetArgc() voidptr
+fn C._NSGetArgv() voidptr
+
+// arguments returns the command line arguments after the name of the program.
+pub fn arguments() []string {
+	mut res := []string{}
+	unsafe {
+		count := int(*(&i32(C._NSGetArgc())))
+		argv := &u64(voidptr(*(&u64(C._NSGetArgv()))))
+		for i in 0 .. count {
+			res << cstring_to_vstring(&char(voidptr(argv[i])))
+		}
+	}
+	return res
+}
+
+// vcurrent_hash returns the commit of the compiler.
+pub fn vcurrent_hash() string {
+	return @VCURRENTHASH
+}
+
+// v_gettid returns an identifier of the thread.
+pub fn v_gettid() u64 {
+	mut tid := u64(0)
+	C.pthread_threadid_np(unsafe { nil }, &tid)
+	return tid
+}
+
+// utf32_to_str_no_malloc writes the UTF-8 encoding of the rune and a zero byte to buf.
+@[unsafe]
+pub fn utf32_to_str_no_malloc(code u32, mut buf &u8) string {
+	text := rune(if code > 0x10ffff || (code >= 0xd800 && code < 0xe000) {
+		0xfffd
+	} else {
+		int(code)
+	}).str()
+	unsafe { C.memcpy(buf, text.str, uint(text.len + 1)) }
+	return text
+}
+
+// utf32_decode_to_buffer writes the UTF-8 encoding of the rune to buf.
+@[unsafe]
+pub fn utf32_decode_to_buffer(code u32, mut buf &u8) int {
+	text := rune(if code > 0x10ffff || (code >= 0xd800 && code < 0xe000) {
+		0xfffd
+	} else {
+		int(code)
+	}).str()
+	unsafe { C.memcpy(buf, text.str, uint(text.len)) }
+	return text.len
+}
+
+// string_from_wide returns the text of UTF-16 units up to a zero.
+@[unsafe]
+pub fn string_from_wide(wstr &u16) string {
+	mut len := 0
+	for unsafe { wstr[len] } != 0 {
+		len++
+	}
+	return unsafe { string_from_wide2(wstr, len) }
+}
+
+// string_from_wide2 returns the text of len UTF-16 units. An unpaired surrogate keeps its three bytes.
+@[unsafe]
+pub fn string_from_wide2(wstr &u16, len int) string {
+	mut text := []u8{}
+	mut i := 0
+	for i < len {
+		unit := int(unsafe { wstr[i] })
+		i++
+		if unit >= 0xd800 && unit < 0xdc00 && i < len {
+			low := int(unsafe { wstr[i] })
+			if low >= 0xdc00 && low < 0xe000 {
+				text << rune(0x10000 + ((unit - 0xd800) << 10) + low - 0xdc00).str().bytes()
+				i++
+				continue
+			}
+		}
+		if unit >= 0xd800 && unit < 0xe000 {
+			text << u8(0xe0 | (unit >> 12))
+			text << u8(0x80 | ((unit >> 6) & 0x3f))
+			text << u8(0x80 | (unit & 0x3f))
+		} else {
+			text << rune(unit).str().bytes()
+		}
+	}
+	return text.bytestr()
+}
+
+fn C.statvfs(const_path &char, buf &C.statvfs) i32
+
+// vstrlen returns the length of the C string s.
+@[unsafe]
+pub fn vstrlen(s &u8) int {
+	return int(unsafe { C.strlen(&char(s)) })
+}
+
+// vstrlen_char returns the length of the C string s.
+@[unsafe]
+pub fn vstrlen_char(s &char) int {
+	return int(unsafe { C.strlen(s) })
+}
+
+// ArrayFlags has the flags of an array. Only is_slice and nogrow have an effect here.
+@[flag]
+pub enum ArrayFlags {
+	noslices
+	noshrink
+	nogrow
+	nofree
+	managed
+	noscan_data
+	is_slice
+}
+
+struct ArrayHeader {
+	data         voidptr
+	offset       int
+	len          int
+	cap          int
+	flags        ArrayFlags
+	element_size int
+}
+
+struct StringHeader {
+	str    &u8 = c''
+	len    int
+	is_lit int
+}
+
+// array_of_header makes the array that an array{} literal describes. It shares the memory at
+// header.data. The last word of its header stands for the one in front of a buffer.
+fn array_of_header(header &ArrayHeader, size int) voidptr {
+	if header.len > 0 && header.element_size != size {
+		panic('array.element_size does not match the element type')
+	}
+	unsafe {
+		array := &u64(C.malloc(40))
+		array[0] = u64(header.len)
+		array[1] = u64(header.data)
+		array[2] = u64(header.cap)
+		array[3] = (u64(header.data) - u64(voidptr(array)) - 40) << 8 | u64(int(header.flags))
+		array[4] = 0
+		return voidptr(array)
+	}
+}
+
+// change_array_flags gives the array in a slot a header with other flags.
+fn change_array_flags(slot &voidptr, cleared u64, added u64) {
+	unsafe {
+		old := &u64(*slot)
+		array := &u64(C.malloc(32))
+		C.memcpy(voidptr(array), voidptr(old), 32)
+		array[3] = (array[3] & ~cleared) | added
+		*slot = voidptr(array)
+	}
+}
+
+// bytes_at makes an array that shares the len bytes at data, for data.vbytes(len).
+fn bytes_at(data voidptr, len int) voidptr {
+	if len < 0 {
+		panic('vbytes: negative length: ${len}')
+	}
+	return unsafe {
+		array_of_header(&ArrayHeader{
+			element_size: 1
+			data:         data
+			len:          len
+			cap:          len
+		}, 1)
+	}
+}
+
+// string_of_header copies the bytes that a string{} literal describes, and keeps their address.
+fn string_of_header(header &StringHeader) string {
+	return flagged_string(header.str, header.len, header.is_lit)
+}
+
+// flagged_string copies len bytes at p to a string that keeps p and the flag in front of it. Bit 1 of
+// its address, which is clear in other strings, tells that they are there.
+fn flagged_string(p &u8, len int, flag int) string {
+	unsafe {
+		block := &u8(C.malloc(uint(len + 19)))
+		*(&u64(voidptr(block))) = u64(p)
+		*(&i32(voidptr(block + 8))) = i32(flag)
+		C.memcpy(voidptr(block + 14), voidptr(&len), 4)
+		if len > 0 {
+			C.memcpy(voidptr(block + 18), voidptr(p), uint(len))
+		}
+		C.memset(voidptr(block + 18 + len), 0, 1)
+		text := voidptr(block + 18)
+		return *(&string(voidptr(&text)))
+	}
+}
+
+fn C._dyld_get_image_header(index u32) voidptr
+
+// string_is_lit returns the field is_lit of the string: the value that a string{} literal gave it, or
+// whether the text is part of the program.
+fn string_is_lit(text voidptr) int {
+	unsafe {
+		if u64(text) & 2 != 0 {
+			return int(*(&i32(voidptr(&u8(text) - 10))))
+		}
+		// The code is in the segment __TEXT, which starts at the header of the program.
+		start := &u8(C._dyld_get_image_header(0))
+		mut command := start + 32
+		for *(&u32(voidptr(command))) != 0x19 || command[10] != `T` {
+			command = command + int(*(&u32(voidptr(command + 4))))
+		}
+		size := *(&u64(voidptr(command + 32)))
+		return int(u64(text) >= u64(start) && u64(text) - u64(start) < size)
+	}
+}
+
+const vgpu_wyp = [u64(0x2d358dccaa6c78a5), 0x8bb84b93962eacc9, 0x4b33a62ed433d4a3, 0x4d5a2da51de1aa47]
+
+// c__wyp is the table of seeds that the C backend writes for wyhash().
+fn c__wyp() voidptr {
+	return unsafe { voidptr(&vgpu_wyp[0]) }
+}
+
+fn vgpu_wymix(a u64, b u64) u64 {
+	low := (a & 0xffffffff) * (b & 0xffffffff)
+	middle := (a >> 32) * (b & 0xffffffff) + (low >> 32)
+	middle2 := (a & 0xffffffff) * (b >> 32) + (middle & 0xffffffff)
+	return (a * b) ^ ((a >> 32) * (b >> 32) + (middle >> 32) + (middle2 >> 32))
+}
+
+// c_wyhash64 and c_wyhash are the functions that the C backend writes.
+fn c_wyhash64(a u64, b u64) u64 {
+	return vgpu_wymix(a ^ u64(0x2d358dccaa6c78a5), 0xa0761d6478bd642f) ^ vgpu_wymix(b ^ u64(0x8bb84b93962eacc9), 0xe7037ed1a0b428db)
+}
+
+fn c_wyhash(key voidptr, len u64, seed u64, secret &u64) u64 {
+	mut hash := seed ^ unsafe { secret[0] } ^ (len * u64(0x9e3779b97f4a7c15))
+	mut at := u64(key)
+	end := at + len
+	for end - at >= 8 {
+		hash = (hash ^ unsafe { *(&u64(voidptr(at))) }) * u64(0xa0761d6478bd642f)
+		hash ^= hash >> 29
+		at += 8
+	}
+	if at < end {
+		mut word := u64(0)
+		for i in at .. end {
+			word |= u64(unsafe { *(&u8(voidptr(i))) }) << ((i - at) * 8)
+		}
+		hash = (hash ^ word) * u64(0xe7037ed1a0b428db)
+		hash ^= hash >> 29
+	}
+	hash *= u64(0x8ebc6af09c88c6e3)
+	hash ^= hash >> 32
+	hash *= u64(0x589965cc75374cc3)
+	return hash ^ (hash >> 29)
+}
+
+// c_V_COMMIT_HASH stands for the C macro, which is empty unless the build of the compiler defines it.
+fn c_V_COMMIT_HASH() voidptr {
+	return voidptr(c'')
+}
+
+// prealloc_discard_pages does nothing without -prealloc.
+@[unsafe]
+pub fn prealloc_discard_pages(start voidptr, size uint) {
+}
+
+// prealloc_scope_owns is always false, as there are no scopes without -prealloc.
+@[unsafe]
+pub fn prealloc_scope_owns(scope_ptr voidptr, ptr voidptr) bool {
+	return false
 }

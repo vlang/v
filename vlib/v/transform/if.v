@@ -264,13 +264,7 @@ fn (mut t Transformer) stage_guard_assignments(tail GuardReturnTail, has_binding
 			targets << lhs_id
 			continue
 		}
-		mut typ := t.lvalue_type(lhs_id)
-		if typ == 0 {
-			typ = t.original_expr_type(lhs_id)
-		}
-		if lhs.kind == .ident && t.heaped_amp_locals[lhs.value] && is_pointer_type(typ) {
-			typ = t.trim_pointer_type(typ)
-		}
+		typ := t.multi_assign_target_type(lhs_id)
 		name := t.new_temp('guard_assign')
 		decls << t.make_staging_value_decl(name, typ)
 		targets << t.make_ident(name)
@@ -337,11 +331,7 @@ fn (mut t Transformer) finish_guard_assignments(scope NodeId, tail GuardReturnTa
 	for i, lhs_id in tail.assign_lhs_ids {
 		lhs := t.node_value(lhs_id)
 		if lhs.kind == .ident && lhs.value == '_' { continue }
-		mut lvalue := if lhs.kind == .ident && t.heaped_amp_locals[lhs.value] {
-			t.make_prefix(.mul, t.make_ident(lhs.value))
-		} else {
-			t.transform_lvalue(lhs_id)
-		}
+		mut lvalue := t.multi_assign_target_lvalue(lhs_id)
 		t.drain_pending(mut stmts)
 		move_flag := staging.tail.assign_move_flags[i]
 		if move_flag.len > 0 {

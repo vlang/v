@@ -1,0 +1,38 @@
+show 1
+show 2
+put 1
+write 2
+failed too large
+show 1
+show 2
+put 1
+write 2
+put 3
+end
+2
+3
+deferred
+text
+0
+2
+1
+3
+4
+deferred
+text
+7
+2 0 1
+3
+1
+2 0
+2 9 3 1
+3 3
+2
+3
+4
+5 6
+different
+same
+put 0
+put 1
+leave too large

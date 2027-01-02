@@ -1,0 +1,16 @@
+fn take(p voidptr) int {
+	return if p == unsafe { nil } { 0 } else { 1 }
+}
+
+fn main() {
+	mut n := 1
+	text := 'abc'
+	BODY
+	println(n)
+	println(text)
+}
+---
+x := text[..2] or { 4 }; println(x)
+p := &n; *p = 4
+q := &text; println(q + 1)
+mut r := &n; r = text

@@ -1,0 +1,16 @@
+false
+true
+[1, 2, 3] 4 true
+false
+false false 0
+[1] 4 true
+[1, 9] 4 true
+false
+[1, 9, 0, 1, 2, 3, 4] 8
+true true false
+false
+true
+false false true
+[1, 2]
+8 0
+0 16

@@ -1143,7 +1143,10 @@ pub fn (mut s SSLConn) dial(hostname string, port int) ! {
 		if !connected {
 			C.mbedtls_net_free(&s.server_fd)
 			s.owns_socket = false
-			s.shutdown() or {}
+			s.shutdown() or {
+				// A connection that was shut down before has only the host name of this dial.
+				C.mbedtls_ssl_free(&s.ssl)
+			}
 			s.handle = 0
 		}
 	}

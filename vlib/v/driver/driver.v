@@ -30240,6 +30240,7 @@ fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg
 	tc.no_main = 'no_main' in prefs.user_defines
 	tc.nofloat = 'nofloat' in prefs.user_defines
 	tc.is_js_backend = cfg.backend in ['js', 'ts']
+	tc.is_wasm_backend = cfg.backend == 'wasm'
 	tc.warn_about_allocs = prefs.warn_about_allocs
 	tc.warns_are_errors = cfg.warns_are_errors
 	tc.explicit_warns_are_errors = cfg.explicit_warns_are_errors

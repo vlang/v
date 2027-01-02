@@ -6,7 +6,17 @@ struct Token {
     uint start, end, kind;
 };
 // Structs reuse the variadic function bit for @[params].
-enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, ParamsStruct = PointerVarargs, EmbedsRecord = 32, NoInit = 64, Disabled = 128 };
+enum FunctionAttribute {
+    NoReturn = 1,
+    RequiresUnsafe = 2,
+    EmbedsError = 4,
+    PackedArgs = 8,
+    PointerVarargs = 16,
+    ParamsStruct = PointerVarargs,
+    EmbedsRecord = 32,
+    NoInit = 64,
+    Disabled = 128
+};
 // AArch64 scaled loads address 4096 words of eight bytes each. Each
 // initializer needs a value and a state word relative to x28.
 enum { MaxStartup = 2048 };
@@ -22,7 +32,8 @@ static_assert(sizeof(Token) == 12 && sizeof(Function) <= 64 && sizeof(State) == 
               "device buffer layout changed");
 // The optional '?' or '!' token fits in six bits. Keep two flags
 // alongside it so the declaration still fits in 64 bytes.
-enum { Exported = 128, HasCVariant = 64 };
+// A struct uses the second one for default values with calls.
+enum { Exported = 128, HasCVariant = 64, CallDefaults = 64 };
 GPU bool is_exported(Function f) { return f.modifiers & Exported; }
 GPU uint error_kind(Function f) { return f.modifiers & 63; }
 
@@ -125,6 +136,15 @@ GPU_NOINLINE uint scan_token(GLOBAL uchar *s, LOCAL uint &p, uint end) {
     } else if (letter(c)) {
         while (letter(s[p]) || digit(s[p])) p++;
         k = Name;
+    } else if (c == '.' && digit(s[p]) && p > 1 && (s[p-2] <= ' ' || s[p-2] == '(' || s[p-2] == '[' || s[p-2] == '-')) {
+        // .5 after an operand would be a member.
+        k = FloatLit;
+        while (digit(s[p]) || s[p] == '_') p++;
+        if (s[p] == 'e' || s[p] == 'E') {
+            p++;
+            if (s[p] == '+' || s[p] == '-') p++;
+            while (digit(s[p])) p++;
+        }
     } else if (digit(c)) {
         k = Number;
         if (c == '0' && s[p] == 'x') {
@@ -299,6 +319,22 @@ GPU uint target_flag(Input b, uint i) {
         "no_backtrace no_bounds_checking nofloat") ? 0 : 2;
 }
 
+// Whether a string literal has no prefix, escape or interpolation.
+GPU_NOINLINE bool plain_text(Input b, uint literal) {
+    Token t = b.tokens[literal];
+    if (b.src[t.start] != '\'' && b.src[t.start] != '"') return false;
+    for (uint i = t.start; i < t.end; i++) if (b.src[i] == '\\' || b.src[i] == '$') return false;
+    return true;
+}
+
+// Whether two plain literals have the same contents. Their quotes can differ.
+GPU_NOINLINE bool same_text(Input b, uint left, uint right) {
+    Token x = b.tokens[left], y = b.tokens[right];
+    if (x.end - x.start != y.end - y.start) return false;
+    for (uint i = 1; i + 1 < x.end - x.start; i++) if (b.src[x.start+i] != b.src[y.start+i]) return false;
+    return true;
+}
+
 // Target predicates describe the generated program, independently of the
 // compute API. No optional build defines are set by the standalone driver.
 GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL uint &resume, uint caller = ~0u) {
@@ -331,11 +367,20 @@ GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL
                     if ((op != Eq && op != Ne) || t[cursor+2].kind != StringLit) return 7;
                     enabled = (word(b, cursor+2, "'metal'") || word(b, cursor+2, "\"metal\"")) == (op == Eq);
                     cursor += 3;
+                } else if (t[key].kind == StringLit && (t[cursor].kind == Eq || t[cursor].kind == Ne) &&
+                           t[cursor+1].kind == StringLit) {
+                    if (!plain_text(b, key) || !plain_text(b, cursor+1)) return 7;
+                    bool same = same_text(b, key, cursor+1);
+                    enabled = same == (t[cursor].kind == Eq);
+                    cursor += 2;
                 } else if (t[key].kind != Name) return 7;
                 else if (caller != ~0u && word(b, cursor, "is")) {
                     uint err = type_predicate(b, caller, key, cursor, enabled);
                     if (err) return err;
-                } else if (t[cursor].kind == '?') cursor++;
+                } else if (t[cursor].kind == '?') {
+                    enabled = word(b, key, "new_int"); // int has 64 bits
+                    cursor++;
+                }
                 else {
                     uint flag = target_flag(b, key);
                     if (flag > 1) return 9;
@@ -565,13 +610,98 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "exit";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, StringAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, WorkerCreate, WorkerFree, ProcRusage, PollRevents, CachePublish, SignalBinding, StructDecl, RecordTemplate, FunctionTemplate, UnionDecl, IntrinsicOp, EmbeddedText, AliasPair, ReferenceAlias, RecordAlias, FloatBinding, ExitBinding };
+enum Declaration {
+    Plain,
+    ConstantDecl,
+    StartupDecl,
+    Method,
+    StaticMethod,
+    IntegerAlias,
+    StringAlias,
+    ByteArrayAlias,
+    EnumDecl,
+    SumDecl,
+    InterfaceDecl,
+    InterfaceMethod,
+    Signature,
+    Variadic,
+    LinkInput,
+    ModuleInit,
+    WorkerCreate,
+    WorkerFree,
+    ProcRusage,
+    PollRevents,
+    CachePublish,
+    SignalBinding,
+    StructDecl,
+    RecordTemplate,
+    FunctionTemplate,
+    UnionDecl,
+    IntrinsicOp,
+    EmbeddedText,
+    AliasPair,
+    ReferenceAlias,
+    RecordAlias,
+    FloatBinding,
+    ExitBinding
+};
 enum { EnumHeader = 2 }; // words in front of the table of an enum
 GPU bool static_owner(uint kind) { return kind == StructDecl || kind == EnumDecl; }
 GPU bool record_decl(uint kind) { return kind == StructDecl || kind == UnionDecl || kind == RecordAlias; }
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CStat, Rune, AtomicSlot,
-    CMutex, CCond, CRwLock, CRwLockAttr, CCondAttr, OptionalU64, OptionalU32, ISize, USize, Pthread,
+    Void,
+    Int,
+    Bool,
+    Str,
+    CStr,
+    Wide,
+    U8,
+    I8,
+    I16,
+    I32,
+    U16,
+    U32,
+    U64,
+    Nil,
+    ErrorValue,
+    OptionalError,
+    NoneValue,
+    TypeParam,
+    RefParam,
+    RawArray,
+    SignalError,
+    Timespec,
+    OpaqueSlot,
+    OptionalInt,
+    OptionalWide,
+    OptionalString,
+    F32,
+    F64,
+    CTimespec,
+    CTm,
+    CTimeval,
+    CTimebase,
+    CStat,
+    CDirent,
+    CUtsname,
+    CUtimbuf,
+    CStatvfs,
+    CTaskInfo,
+    CIovec,
+    Rune,
+    AtomicSlot,
+    CMutex,
+    CCond,
+    CRwLock,
+    CRwLockAttr,
+    CCondAttr,
+    OptionalU64,
+    OptionalU32,
+    ISize,
+    USize,
+    Pthread,
+    OptionalBool,
+    ByteRefSlot,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18,
     StringAliasBase = CallbackBase + SumBase, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase, OptionalSum = OptionalEnum + SumBase,
@@ -617,15 +747,47 @@ enum ValueType {
     MatrixBase = ArrayUnit + Reference + SumBase, FixedBase = ArrayUnit + Reference + FixedUnit,
     FixedTags = 13, FixedEnd = FixedBase + FixedTags * FixedUnit,
     FixedSumRefBase = FixedSumBase + 16 * ArrayUnit, FixedRecordRefBase = FixedSumRefBase + 16 * ArrayUnit,
-    Opaque = FixedRecordRefBase + 16 * ArrayUnit, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, I64Pointer, U16Pointer, U16PointerPointer, CStrPointer, VoidptrPointer, StringPointer, BoolPointer, F32Pointer, F64Pointer, I8Pointer, I16Pointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, CStatPointer,
+    Opaque = FixedRecordRefBase + 16 * ArrayUnit,
+    IntPointer,
+    I32Pointer,
+    U32Pointer,
+    U8Pointer,
+    U64Pointer,
+    I64Pointer,
+    U16Pointer,
+    U16PointerPointer,
+    CStrPointer,
+    VoidptrPointer,
+    StringPointer,
+    BoolPointer,
+    F32Pointer,
+    F64Pointer,
+    I8Pointer,
+    I16Pointer,
+    RunePointer,
+    TimespecPointer,
+    CTmPointer,
+    CTimevalPointer,
+    CTimebasePointer,
+    CStatPointer,
+    CDirentPointer,
+    CUtsnamePointer,
+    CUtimbufPointer,
+    CStatvfsPointer,
+    CTaskInfoPointer,
+    CIovecPointer,
     // V pointers carry declaration IDs. Named C pointers carry token indices.
-    PthreadPointer, AliasPointer, RecordLink = AliasPointer + SumBase, MapPointer = RecordLink + SumBase,
+    PthreadPointer,
+    AliasPointer,
+    RecordLink = AliasPointer + SumBase,
+    MapPointer = RecordLink + SumBase,
     ArrayPointer = MapPointer + (AliasBase - MapBase),
     NamedPointer = ArrayPointer + 32u * ArrayUnit,
     // Token indices of C pointers end far below these. Element types without a tag above hold
     // their scalar type over the same length bits, or an enum or an array of scalars with 12 length bits.
     FixedScalarBase = 200u * ArrayUnit, FixedEnumBase = FixedScalarBase + ArrayUnit,
-    FixedListBase = FixedEnumBase + 16u * ArrayUnit, FixedListEnd = FixedListBase + ArrayUnit
+    FixedListBase = FixedEnumBase + 16u * ArrayUnit, FixedListEnd = FixedListBase + ArrayUnit,
+    OptionalReference = FixedListEnd
 };
 
 GPU bool interface_type(uint type) { return type >= InterfaceBase && type < ThreadBase; }
@@ -692,8 +854,9 @@ GPU_NOINLINE uint fixed_of(uint elem, uint count) {
     return Void;
 }
 
-// The pointer tag lies outside the range of inline array element tags.
-GPU uint array_of(uint type) { return ArrayUnit + (type == Opaque ? OpaqueSlot : type); }
+// Pointer tags lie outside the range of inline array element tags.
+GPU uint element_tag(uint type) { return type == Opaque ? uint(OpaqueSlot) : type == U8Pointer ? uint(ByteRefSlot) : type; }
+GPU uint array_of(uint type) { return ArrayUnit + element_tag(type); }
 
 GPU_NOINLINE uint element_type(uint type) {
     if (type >= MapPointerList && type < MapPointerList + (AliasBase - MapBase))
@@ -705,6 +868,7 @@ GPU_NOINLINE uint element_type(uint type) {
     if (matrix_type(type))
         return FixedBase + ((type - MatrixBase) >> 11) * FixedUnit + ((type >> 5) & 63);
     if (type == ArrayUnit + OpaqueSlot) return Opaque;
+    if (type == ArrayUnit + ByteRefSlot) return U8Pointer;
     if (fixed_other(type))
         return type < FixedEnumBase ? (type - FixedScalarBase) / FixedUnit :
                type < FixedListBase ? EnumBase + (type & 65535) : ArrayUnit + (type & 255);
@@ -732,9 +896,10 @@ static_assert(OptionalAlias + SumBase <= EnumBase, "optional type overlap");
 GPU bool optional_enum(uint type) { return type >= OptionalEnum && type < OptionalEnum + SumBase; }
 GPU bool optional_sum(uint type) { return type >= OptionalSum && type < OptionalSum + SumBase; }
 GPU bool optional_alias(uint type) { return type >= OptionalAlias && type < OptionalAlias + SumBase; }
+GPU bool optional_reference(uint type) { return type >= OptionalReference && type < OptionalReference + SumBase; }
 GPU bool boxed_optional(uint type) {
-    return type == OptionalInt || type == OptionalWide || type == OptionalU64 || type == OptionalU32 ||
-           optional_enum(type) || optional_alias(type);
+    return type == OptionalInt || type == OptionalWide || type == OptionalU64 || type == OptionalU32 || type == OptionalBool ||
+           optional_enum(type) || optional_alias(type) || optional_reference(type);
 }
 // All optional values use a null pointer for none.
 GPU_NOINLINE uint optional_payload(GLOBAL Function *decls, uint type) {
@@ -744,6 +909,7 @@ GPU_NOINLINE uint optional_payload(GLOBAL Function *decls, uint type) {
         case OptionalSum: return SumBase + id;
         case OptionalEnum: return EnumBase + id;
         case OptionalRecord: return Record + id;
+        case OptionalReference: return Reference + id;
         case OptionalArray:
         case OptionalArray + SumBase: return ArrayUnit + (type - OptionalArray);
         case OptionalRecordArray: return ArrayUnit + Record + id;
@@ -754,6 +920,7 @@ GPU_NOINLINE uint optional_payload(GLOBAL Function *decls, uint type) {
     if (type == OptionalWide) return Wide;
     if (type == OptionalU64) return U64;
     if (type == OptionalU32) return U32;
+    if (type == OptionalBool) return Bool;
     if (type == OptionalString) return Str;
     if (type == OptionalError) return ErrorValue;
     return Void;
@@ -767,7 +934,7 @@ GPU bool record_link(uint type) { return type >= RecordLink && type < MapPointer
 GPU bool record_ref(uint type) { return type >= Reference && type < ArrayUnit; }
 GPU bool pointer_type(uint type) {
     return type == CStr || callback_type(type) || handler_type(type) || type == SignalError ||
-           record_ref(type) || sum_ref(type) || (type >= Opaque && !fixed_other(type));
+           record_ref(type) || sum_ref(type) || (type >= Opaque && type < OptionalReference && !fixed_other(type));
 }
 GPU uint record_id(uint type) { return type - (record_ref(type) ? Reference : Record); }
 // Keep the alias id for signatures and method lookup. Only the original
@@ -1014,93 +1181,111 @@ GPU_NOINLINE uint integer_type(Input b, uint i) {
     return Void;
 }
 
-// The Darwin ABI fixes these layouts independently of V's ordinary record slots.
+enum { PositionalField = 1u << 31 };
+
 // Keep record and pointer tags in the same order. Other C records stay opaque.
-GPU bool native_record(uint type) { return type >= CTimespec && type <= CStat; }
-GPU bool native_pointer(uint type) { return type >= TimespecPointer && type <= CStatPointer; }
+GPU bool native_record(uint type) { return type >= CTimespec && type <= CIovec; }
+GPU bool native_pointer(uint type) { return type >= TimespecPointer && type <= CIovecPointer; }
+
+// The layouts that the Darwin arm64 ABI fixes: the C name, the size in bytes, and the fields that V
+// declares, in its order, each with a code for the C and V types and the offset.
+//   i i32    u u32    s u16    a u8    w i64    q u64    n int (a C long)
+//   v uint for a 32-bit C field    z uint for a 64-bit one    c characters, whose value is their address
+//   p voidptr
+//   x reserved space of two i64 without a value
+GPU_NOINLINE LITERAL const char *native_layout(uint record) {
+    switch (record) {
+        case CTimespec: return "timespec 16 tv_sec n0 tv_nsec n8 ";
+        case CTm: return "tm 56 tm_sec i0 tm_min i4 tm_hour i8 tm_mday i12 tm_mon i16 tm_year i20 "
+                         "tm_wday i24 tm_yday i28 tm_isdst i32 tm_gmtoff n40 ";
+        case CTimeval: return "timeval 16 tv_sec w0 tv_usec i8 ";
+        case CTimebase: return "mach_timebase_info_data_t 8 numer u0 denom u4 ";
+        case CStat: return "stat 144 st_dev i0 st_mode s4 st_nlink s6 st_ino q8 st_uid u16 st_gid u20 st_rdev i24 "
+                           "st_atime w32 st_atimensec w40 st_mtime w48 st_mtimensec w56 st_ctime w64 "
+                           "st_ctimensec w72 st_birthtime w80 st_birthtimensec w88 st_size w96 st_blocks w104 "
+                           "st_blksize i112 st_flags u116 st_gen u120 st_lspare i124 st_qspare x128 ";
+        case CDirent: return "dirent 1048 d_ino q0 d_seekoff q8 d_reclen s16 d_namlen s18 d_type a20 d_name c21 ";
+        case CUtsname: return "utsname 1280 sysname c0 nodename c256 release c512 version c768 machine c1024 ";
+        case CUtimbuf: return "utimbuf 16 actime w0 modtime w8 ";
+        case CTaskInfo: return "task_basic_info 40 resident_size q12 "; // packed to four bytes
+        case CIovec: return "iovec 16 iov_base p0 iov_len z8 ";
+        default: return "statvfs 64 f_bsize z0 f_frsize z8 f_blocks v16 f_bfree v20 f_bavail v24 ";
+    }
+}
 
 // Darwin Mach port names are passed by value as unsigned 32-bit integers.
 GPU bool mach_port_type(Input b, uint name) {
     return word(b, name, "host_t") || word(b, name, "task_t");
 }
 
-GPU uint native_record_type(Input b, uint name) {
-    if (word(b, name, "timespec")) return CTimespec;
-    if (word(b, name, "tm")) return CTm;
-    if (word(b, name, "timeval")) return CTimeval;
-    if (word(b, name, "mach_timebase_info_data_t")) return CTimebase;
-    if (word(b, name, "stat")) return CStat;
+// Compare a token with the word of a layout at 'at', and move 'at' to the next word.
+GPU_NOINLINE bool layout_word(Input b, uint name, LITERAL const char *layout, LOCAL uint &at) {
+    Token t = b.tokens[name];
+    uint p = t.start;
+    bool equal = true;
+    for (; layout[at] != ' '; at++) {
+        equal = equal && p < t.end && b.src[p] == layout[at];
+        p++;
+    }
+    at++;
+    return equal && p == t.end;
+}
+
+GPU uint layout_number(LITERAL const char *layout, LOCAL uint &at) {
+    uint number = 0;
+    for (; layout[at] != ' '; at++) number = number * 10 + uint(layout[at] - '0');
+    at++;
+    return number;
+}
+
+GPU_NOINLINE uint native_record_type(Input b, uint name) {
+    for (uint type = CTimespec; type <= CIovec; type++) {
+        uint at = 0;
+        if (layout_word(b, name, native_layout(type), at)) return type;
+    }
     return Void;
 }
 
-GPU uint native_field_count(uint type) { return type == CStat ? 21 : type == CTm ? 10 : 2; }
-
-GPU_NOINLINE LITERAL const char *stat_field_name(uint j) {
-    switch (j) {
-        case 0: return "st_dev";
-        case 1: return "st_mode";
-        case 2: return "st_nlink";
-        case 3: return "st_ino";
-        case 4: return "st_uid";
-        case 5: return "st_gid";
-        case 6: return "st_rdev";
-        case 7: return "st_atime";
-        case 8: return "st_atimensec";
-        case 9: return "st_mtime";
-        case 10: return "st_mtimensec";
-        case 11: return "st_ctime";
-        case 12: return "st_ctimensec";
-        case 13: return "st_birthtime";
-        case 14: return "st_birthtimensec";
-        case 15: return "st_size";
-        case 16: return "st_blocks";
-        case 17: return "st_blksize";
-        case 18: return "st_flags";
-        case 19: return "st_gen";
-        default: return "st_lspare";
-    }
+GPU_NOINLINE uint native_size(uint type) {
+    LITERAL const char *layout = native_layout(type);
+    uint at = 0;
+    while (layout[at++] != ' ');
+    return layout_number(layout, at);
 }
 
-GPU LITERAL const char *native_field_name(uint type, uint j) {
-    if (type == CStat) return stat_field_name(j);
-    if (type == CTimespec) return j ? "tv_nsec" : "tv_sec";
-    if (type == CTimeval) return j ? "tv_usec" : "tv_sec";
-    if (type == CTimebase) return j ? "denom" : "numer";
-    switch (j) {
-        case 0: return "tm_sec";
-        case 1: return "tm_min";
-        case 2: return "tm_hour";
-        case 3: return "tm_mday";
-        case 4: return "tm_mon";
-        case 5: return "tm_year";
-        case 6: return "tm_wday";
-        case 7: return "tm_yday";
-        case 8: return "tm_isdst";
-        default: return "tm_gmtoff";
-    }
-}
-
-GPU uint native_field_type(uint type, uint j) {
-    if (type == CTimespec) return Int;
-    if (type == CStat) return j == 1 || j == 2 ? U16 : j == 3 ? U64 : j >= 7 && j <= 16 ? Wide :
-                              j == 0 || j == 6 || j == 17 || j == 20 ? I32 : U32;
-    if (type == CTimeval) return j ? I32 : Wide;
-    if (type == CTimebase) return U32;
-    return j == 9 ? Int : I32;
-}
-
+// The type code of a field, or zero. The name is a token, or PositionalField with the field's index.
 GPU_NOINLINE uint native_field(Input b, uint type, uint name, LOCAL uint &offset) {
-    for (uint j = 0; j < native_field_count(type); j++) {
-        if (!word(b, name, native_field_name(type, j))) continue;
-        // Darwin aligns the long after tm_isdst to eight bytes.
-        // In struct stat the device, mode and link count fill the first eight bytes, and
-        // four bytes of padding follow st_rdev.
-        if (type == CStat) offset = j < 3 ? (j ? 2 + 2*j : 0) : j == 3 ? 8 : j < 7 ? 4*j :
-                                    j < 17 ? 8*j - 24 : 4*j + 44;
-        else offset = type == CTimeval || type == CTimespec ? 8*j : j == 9 ? 40 : 4*j;
-        return native_field_type(type, j);
+    LITERAL const char *layout = native_layout(type);
+    uint at = 0, j = 0;
+    while (layout[at++] != ' ');
+    layout_number(layout, at);
+    for (; layout[at]; j++) {
+        bool found;
+        if (name & PositionalField) {
+            found = j == (name & ~PositionalField);
+            while (layout[at++] != ' ');
+        } else found = layout_word(b, name, layout, at);
+        uint code = layout[at++];
+        offset = layout_number(layout, at);
+        if (found) return code;
     }
-    return Void;
+    return 0;
+}
+
+GPU uint native_field_type(uint code) {
+    switch (code) {
+        case 'i': return I32;
+        case 'u': return U32;
+        case 's': return U16;
+        case 'a': return U8;
+        case 'w': return Wide;
+        case 'q': return U64;
+        case 'n': return Int;
+        case 'v': case 'z': return USize;
+        case 'c': return CStr;
+        case 'p': return Opaque;
+        default: return Void;
+    }
 }
 
 GPU_NOINLINE uint numeric_type(Input b, uint i) {
@@ -1136,6 +1321,7 @@ GPU uint fixed_element(Input b, LOCAL uint &i, uint file) {
     if (word(b, i, "thread")) return ThreadBase;
     if (word(b, i, "voidptr")) return OpaqueSlot;
     if (word(b, i, "string")) return Str;
+    if (word(b, i, "char")) return U8;
     uint scalar = numeric_type(b, i);
     if (scalar || b.tokens[i].kind != Name) return scalar;
     uint id = named_decl(b, i, file);
@@ -1329,13 +1515,73 @@ GPU uint concrete_record(Input b, Function decl, LOCAL uint &name) {
     return id;
 }
 
+// The declaration of a map from a scalar or enum key to a value that no other tag can hold.
+GPU_NOINLINE uint scalar_pair(Input b, uint key, uint value) {
+    for (uint id = b.state->count; id; id--) {
+        GLOBAL Function &pair = b.functions[id-1];
+        if (pair.kind == AliasPair && pair.second && pair.result == key && pair.body == value) return AliasPairMap + id-1;
+    }
+    return Void;
+}
+
+// The type of an element of a scalar pair, with the cursor moved past it.
+GPU_NOINLINE uint pair_value(Input b, LOCAL uint &i, uint file) {
+    uint at = i;
+    bool list = b.tokens[at].kind == '[' && b.tokens[at+1].kind == ']';
+    if (list) at += 2;
+    bool ref = b.tokens[at].kind == '&';
+    if (ref) at++;
+    if (b.tokens[at].kind != Name) return Void;
+    uint type = ref ? uint(Void) : word(b, at, "voidptr") ? uint(Opaque) : scalar_argument(b, at);
+    if (!type) {
+        uint id = named_decl(b, at, file);
+        if (id == ~0u) return Void;
+        uint kind = b.functions[id].kind;
+        if (kind == SumDecl) type = (ref ? SumRef : SumBase) + id;
+        else if (kind == StructDecl) type = (ref ? Reference : Record) + id;
+        else if (!ref && (kind == IntegerAlias || kind == EnumDecl)) type = b.functions[id].result;
+    }
+    if (!type) return Void;
+    i = at+1;
+    return list ? array_of(type) : type;
+}
+
+// Keys with their own map tags come first, so a type never has two tags.
+GPU_NOINLINE uint scalar_key_map(Input b, LOCAL uint &i, uint file, bool reserve) {
+    uint at = i+2;
+    uint key = word(b, at, "voidptr") ? uint(Opaque) : scalar_argument(b, at);
+    if (!key) {
+        uint id = named_decl(b, at, file);
+        if (id != ~0u && b.functions[id].kind == EnumDecl) key = b.functions[id].result;
+    }
+    if (!key || key == Str || key == Int || key == U32 || key == U64 || key == F32 || b.tokens[at+1].kind != ']') return Void;
+    at += 2;
+    uint value = pair_value(b, at, file);
+    if (!value) return Void;
+    uint type = scalar_pair(b, key, value);
+    if (!type && reserve) {
+        GLOBAL State &st = *b.state;
+        if (st.count == st.capacity) { fail(b, i, 11); return Void; }
+        Function pair = {};
+        pair.kind = AliasPair;
+        pair.second = 1;
+        pair.result = key;
+        pair.body = value;
+        b.functions[st.count++] = pair;
+        type = AliasPairMap + st.count-1;
+    }
+    if (type) i = at;
+    return type;
+}
+
 // The map tag has room for one declaration id. Distinct named types share a
 // pair declaration with the key type in result and the value type in body.
 // Only the reservation pass extends the per-key list, before body workers run.
 GPU_NOINLINE uint alias_key_map(Input b, LOCAL uint &i, uint file, bool reserve = false) {
     uint name = i+2;
     uint id = named_decl(b, name, file);
-    if (id == ~0u || b.functions[id].kind != IntegerAlias || b.tokens[name+1].kind != ']') return Void;
+    if (id == ~0u || b.functions[id].kind != IntegerAlias || b.tokens[name+1].kind != ']')
+        return scalar_key_map(b, i, file, reserve);
     if (b.tokens[name+2].kind == '[' && b.tokens[name+3].kind == ']' && word(b, name+4, "int")) {
         i = name+5;
         return AliasIntArrayMap + id;
@@ -1375,6 +1621,24 @@ GPU_NOINLINE uint alias_key_map(Input b, LOCAL uint &i, uint file, bool reserve 
     if (value < Int || value > U64 || value == CStr) return Void;
     i = name+3;
     return AliasKeyMap + ((value - Int) << 16) + id;
+}
+
+// A map with i64 keys and a value that has its own map tag.
+GPU_NOINLINE uint wide_key_map(Input b, LOCAL uint &i, uint file) {
+    uint name = i+4;
+    bool ref = b.tokens[name].kind == '&';
+    bool array = b.tokens[name].kind == '[' && b.tokens[name+1].kind == ']';
+    name += ref + 2*uint(array);
+    if (b.tokens[name].kind != Name) return Void;
+    uint value = ref ? uint(Void) : scalar_argument(b, name);
+    if (!value) {
+        uint id = array ? ~0u : named_decl(b, name, file);
+        if (id == ~0u || b.functions[id].kind != StructDecl) return Void;
+        i = name+1;
+        return (ref ? AliasKeyMap : AliasPairMap) + id;
+    }
+    i = name+1;
+    return (array ? I64ArrayMap : I64Map) + value;
 }
 
 GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
@@ -1456,25 +1720,14 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
                 at += 4;
             }
             uint value = scalar_argument(b, at);
-            if (!value || float_type(value)) return Void;
-            i = at+1;
-            return base + value + rank * ArrayUnit;
+            if (value) {
+                i = at+1;
+                return base + value + rank * ArrayUnit;
+            }
         }
         if (key == 4 && b.tokens[i+3].kind == ']' && word(b, i+2, "i64")) {
-            bool ref = b.tokens[i+4].kind == '&';
-            bool array = b.tokens[i+4].kind == '[' && b.tokens[i+5].kind == ']';
-            uint name = i+4+uint(ref)+2*uint(array);
-            if (b.tokens[name].kind != Name) { i = start; return Void; }
-            uint value = ref ? Void : scalar_argument(b, name);
-            if (value && !float_type(value)) {
-                i = name+1;
-                return rank * ArrayUnit + (array ? I64ArrayMap : I64Map) + value;
-            }
-            if (array) { i = start; return Void; }
-            uint id = named_decl(b, name, file);
-            if (id == ~0u || b.functions[id].kind != StructDecl) { i = start; return Void; }
-            i = name+1;
-            return rank * ArrayUnit + (ref ? AliasKeyMap : AliasPairMap) + id;
+            uint type = wide_key_map(b, i, file);
+            if (type) return type + rank * ArrayUnit;
         }
         if (key == 4) {
             uint type = alias_key_map(b, i, file);
@@ -1531,6 +1784,10 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         i += 2;
         return ArrayUnit + CStr;
     }
+    if (rank && !map && !external && b.tokens[i].kind == '&' && word(b, i+1, "u8")) {
+        i += 2;
+        return rank * ArrayUnit + ByteRefSlot;
+    }
     bool link = !external && !rank && !map && b.tokens[i].kind == And;
     bool reference = b.tokens[i].kind == '&' || link;
     bool optional = !external && !rank && !map && b.tokens[i].kind == '?';
@@ -1541,6 +1798,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (word(b, i, "i64")) { i++; return OptionalWide; }
         if (word(b, i, "u64")) { i++; return OptionalU64; }
         if (word(b, i, "u32")) { i++; return OptionalU32; }
+        if (word(b, i, "bool")) { i++; return OptionalBool; }
         if (word(b, i, "string")) { i++; return OptionalString; }
     } else if (map && reference) {
         if (flags >= MapSpan && (flags & MapArrayFlag)) { i = start; return Void; }
@@ -1572,6 +1830,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (word(b, i+1, "f64")) { i += 2; return F64Pointer; }
         if (word(b, i+1, "i8")) { i += 2; return I8Pointer; }
         if (word(b, i+1, "i16")) { i += 2; return I16Pointer; }
+        if (word(b, i+1, "rune")) { i += 2; return RunePointer; }
         if (word(b, i+1, "byte")) { i += 2; return U8Pointer; }
         if (!external && word(b, i+1, "string")) { i += 2; return StringPointer; }
         // Only the V declaration names the pointee. Never inspect its C layout.
@@ -1684,6 +1943,13 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (elem && elem < OptionalRecord) return OptionalArray + elem;
         if (elem >= Record && elem < Reference) return OptionalRecordArray + record_id(elem);
         if (enum_type(elem)) return OptionalEnumArray + (elem - EnumBase);
+        i = start;
+        return Void;
+    }
+    if (!external && b.tokens[i].kind == '?' && b.tokens[i+1].kind == '&') {
+        i++;
+        uint type = plain_type(b, i, false, file);
+        if (record_ref(type)) return OptionalReference + record_id(type);
         i = start;
         return Void;
     }
@@ -1870,6 +2136,8 @@ GPU_NOINLINE uint field_default(Input b, uint i, uint type) {
         if (!k || k == '}' || k == ';' || (i > start && k == '@')) return i > start ? i : 0;
         if (i > start && k == Name && starts_line(b, i) && !word(b, i, "else")) {
             uint last = t[i-1].kind;
+            // The '!' after a fixed array or a call is a part of the value.
+            if ((last == '!' || last == '?') && i > start+1) last = t[i-2].kind == Name ? 0u : t[i-2].kind;
             if ((last >= Name && last <= RuneLit) || last == ')' || last == ']' || last == '}') return i;
         }
         if (k == '(' || k == '[' || k == '{') {
@@ -2006,7 +2274,14 @@ GPU_NOINLINE void index_literals(Input b, LOCAL Function &owner, LOCAL uint &ini
             // The variable is a startup value of its own, whose name is not visible elsewhere.
             // The body worker reports a value that is not a literal.
             uint value = i + 4 + uint(t[i+4].kind == '-'), kind = t[value].kind;
-            if (kind != Number && kind != StringLit && !word(b, value, "true") && !word(b, value, "false")) continue;
+            uint reference = word(b, value, "unsafe") && t[value+1].kind == '{' && t[value+2].kind == '&' ? value+2 : 0;
+            uint type = reference ? read_type(b, reference, false, owner.file) : uint(Void);
+            if (type) {
+                // unsafe { &Record(nil) }
+                if (!record_ref(type) || t[reference].kind != '(' || !word(b, reference+1, "nil") ||
+                    t[reference+2].kind != ')' || t[reference+3].kind != '}') continue;
+                value = reference+3;
+            } else if (kind != Number && kind != StringLit && !word(b, value, "true") && !word(b, value, "false")) continue;
             if (st.count == st.capacity || initializers == MaxStartup) return fail(b, i, 11);
             Function f = {};
             f.kind = StartupDecl;
@@ -2014,7 +2289,7 @@ GPU_NOINLINE void index_literals(Input b, LOCAL Function &owner, LOCAL uint &ini
             f.file = owner.file;
             f.body = i+4;
             f.end = value+1;
-            f.result = kind == Number ? Int : kind == StringLit ? Str : Bool;
+            f.result = type ? type : kind == Number ? Int : kind == StringLit ? Str : Bool;
             f.second = ushort(initializers++);
             uint size = (t[f.end].end - t[i].start) * 8;
             owner.limit -= size;
@@ -2073,7 +2348,7 @@ GPU_NOINLINE uint param_type(Input b, Function f, uint index) {
 // Different files may name the same C symbol with different parameter names.
 // Compare named C pointees by spelling because their token offsets differ.
 GPU bool same_c_type(Input b, uint a, uint z) {
-    return a == z || (a >= NamedPointer && z >= NamedPointer && same(b, a-NamedPointer, z-NamedPointer));
+    return a == z || (a >= NamedPointer && z >= NamedPointer && a < OptionalReference && z < OptionalReference && same(b, a-NamedPointer, z-NamedPointer));
 }
 
 // Darwin passes both legacy int and i32 declarations in a 32-bit C slot.
@@ -2161,6 +2436,12 @@ GPU_NOINLINE bool same_c_signature(Input b, Function a, Function z) {
     return true;
 }
 
+// A pointer to a value of V or C, but not a function or a handle.
+GPU_NOINLINE bool value_pointer(uint type) {
+    return type == CStr || record_ref(type) || record_link(type) || alias_pointer(type) ||
+           (type >= IntPointer && type <= I16Pointer) || (type >= NamedPointer && type < OptionalReference && !array_type(type));
+}
+
 GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
     expected = underlying_integer(expected);
     actual = underlying_integer(actual);
@@ -2171,8 +2452,11 @@ GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
         return underlying_integer(element_type(expected)) == underlying_integer(element_type(actual));
     uint payload = optional_payload(b.functions, expected);
     if (payload) return actual == NoneValue || actual == payload;
+    // voidptr converts to and from pointers to values.
+    if (expected == Opaque && value_pointer(actual)) return true;
+    if (actual == Opaque && value_pointer(expected)) return true;
     if (record_ref(expected) || sum_ref(expected) || expected == CStr) return actual == Nil;
-    if (expected >= Opaque && !fixed_other(expected))
+    if (expected >= Opaque && expected < OptionalReference && !fixed_other(expected))
         return actual == Nil || same_c_type(b, expected, actual);
     if (!callback_type(expected)) return false;
     if (actual == Nil) return true;
@@ -2203,6 +2487,33 @@ GPU bool field_section(Input b, LOCAL uint &i, bool writable) {
     return mut;
 }
 
+// Check the fields of a V declaration against the layout. Return the end of the fields, or zero.
+GPU_NOINLINE uint native_declaration(Input b, uint record, uint i) {
+    GLOBAL Token *t = b.tokens;
+    for (uint j = 0;; j++) {
+        uint offset = 0, found = 0, code = native_field(b, record, PositionalField | j, offset);
+        if (!code) break;
+        field_section(b, i, false);
+        if (t[i].kind != Name || native_field(b, record, i, found) != code || found != offset) return 0;
+        i++;
+        if (code == 'c' && t[i].kind == '&' && word(b, i+1, "char")) i += 2;
+        else if (code == 'p') {
+            if (!word(b, i, "voidptr")) return 0;
+            i++;
+        }
+        else if (code == 'c' || code == 'x') {
+            if (t[i].kind != '[' || t[i+1].kind != Number || t[i+2].kind != ']' ||
+                !(code == 'c' ? word(b, i+3, "char") : word(b, i+1, "2") && word(b, i+3, "i64"))) return 0;
+            i += 4;
+        } else {
+            uint type = integer_type(b, i), want = native_field_type(code);
+            if (type != want && underlying_integer(type) != want) return 0;
+            i++;
+        }
+    }
+    return t[i].kind == '}' ? i : 0;
+}
+
 // Darwin writes an inline UUID followed by 35 counters for flavor 4.
 // Validate the V declaration after indexing, including forward declarations.
 GPU_NOINLINE bool rusage_layout(Input b, uint ref) {
@@ -2229,7 +2540,6 @@ GPU_NOINLINE bool rusage_layout(Input b, uint ref) {
 // Keep both markers outside the preceding range of field indices.
 enum { MaxFields = 4096, EmbeddedOffset = MaxFields, UnionOffset = 2 * MaxFields, RequiredFieldBits = 64 };
 // Positional literals index fields by ordinal instead of a name token.
-enum { PositionalField = 1u << 31 };
 GPU_NOINLINE uint direct_field(Input b, Function f, Token name, LOCAL uint &offset, bool writing,
                                bool public_only = false) {
     uint i = f.body;
@@ -2253,7 +2563,7 @@ GPU_NOINLINE uint field_type(Input b, uint type, uint name, LOCAL uint &offset, 
                              uint reader = ~0u) {
     if (native_record(type)) {
         if (writing && type != CTm && type != CTimespec) return Void;
-        return native_field(b, type, name, offset);
+        return native_field_type(native_field(b, type, name, offset));
     }
     if (type < Record || type >= ArrayUnit) return Void;
     Function f = b.functions[record_origin(b, record_id(type))];
@@ -2366,7 +2676,7 @@ GPU_NOINLINE void scan_types(Input b, uint file) {
 // reading signatures, so file order never determines whether a type exists.
 GPU_NOINLINE void declare_types(Input b) {
     bool records = false;
-    uint aliases = 0, references = 0;
+    uint references = 0;
     GLOBAL Token *t = b.tokens;
     GLOBAL State &st = *b.state;
     for (uint file = 0; file < st.file_count; file++) {
@@ -2374,7 +2684,6 @@ GPU_NOINLINE void declare_types(Input b) {
         for (uint cursor = first*8+12; cursor < end; cursor += 8) {
             uint i = b.code[cursor], kind = b.code[cursor+1];
             uint integer = b.code[cursor+2], width = b.code[cursor+3];
-            if (integer) aliases++;
             uint slot = function_slot(b, i+1, file_module(b, file), false);
             if (st.count == st.capacity || slot == table_size(b)) return fail(b, i+1, 11);
             if (b.object[slot]) return fail(b, i+1, 4);
@@ -2419,7 +2728,7 @@ GPU_NOINLINE void declare_types(Input b) {
         alias.result = type;
         alias.end = i;
     }
-    if (records || aliases) reserve_instances(b, records);
+    reserve_instances(b, records);
 }
 
 // Interface methods occupy consecutive signature slots. The declaration
@@ -2558,92 +2867,32 @@ GPU_NOINLINE uint memory_order_value(Input b, uint i) {
 
 // Darwin ABI values from VlibcErrno in builtin/macos_bare/syscalls.v.
 // Only these explicit target constants are available without C headers.
+LITERAL char darwin_names[] =
+    "ETIMEDOUT VM_FLAGS_FIXED VM_FLAGS_OVERWRITE VM_INHERIT_NONE "
+    "CLOCK_REALTIME WNOHANG PT_TRACE_ME _SC_PHYS_PAGES "
+    "PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP CLOCK_MONOTONIC SEEK_SET SEEK_CUR SEEK_END "
+    "EINTR EIO EBADF ENOMEM EAGAIN EINVAL SIG_BLOCK STDIN_FILENO STDOUT_FILENO STDERR_FILENO "
+    "TCSANOW ECHO ICANON FIONREAD POLLIN POLLERR POLLHUP POLLNVAL EPERM ENOENT EACCES EEXIST "
+    "O_RDONLY O_WRONLY O_RDWR O_NONBLOCK O_APPEND O_SYNC O_CREAT O_TRUNC O_EXCL O_NOCTTY "
+    "LOCK_EX LOCK_NB ENOTDIR ERANGE EWOULDBLOCK O_NOFOLLOW O_DIRECTORY O_CLOEXEC AT_FDCWD "
+    "AT_REMOVEDIR F_SETFD LOCK_SH LOCK_UN S_IFMT S_IFIFO S_IFDIR S_IFREG S_IFLNK S_IRUSR "
+    "S_IWUSR S_IXUSR SIGHUP SIGINT SIGKILL SIGPIPE SIGTERM SIGSTOP SIGTSTP SIGCONT SIGTTIN "
+    "SIGTTOU SIG_UNBLOCK _SC_PAGESIZE _SC_NPROCESSORS_ONLN MS_SYNC PROT_READ PROT_WRITE "
+    "MAP_SHARED MAP_PRIVATE MAP_ANON _IOFBF _IOLBF _IONBF FD_CLOEXEC PTHREAD_PROCESS_PRIVATE "
+    "PTHREAD_PROCESS_SHARED VM_FLAGS_ANYWHERE V_THREAD_STACK_SIZE PT_DETACH "
+    "TASK_BASIC_INFO MACH_TASK_BASIC_INFO_COUNT KERN_SUCCESS ";
+LITERAL uint darwin_values[] = {
+    60, 0, 0x4000, 2,
+    0, 1, 0, 200, 0, 6, 0, 1, 2, 4, 5, 9, 12, 35, 22, 1, 0, 1, 2, 0, 8, 256, 0x4004667f, 1, 8,
+    16, 32, 1, 2, 13, 17, 0, 1, 2, 4, 8, 128, 512, 1024, 2048, 131072, 2, 4, 20, 34, 35, 256, 1u
+    << 20, 1u << 24, uint(-2), 128, 2, 1, 8, 61440, 4096, 16384, 32768, 40960, 256, 128, 64, 1,
+    2, 9, 13, 15, 17, 18, 19, 21, 22, 2, 29, 58, 16, 1, 2, 1, 2, 4096, 0, 1, 2, 1, 2, 1, 1, 8 <<
+    20, 11, 18, 12, 0
+};
 GPU_NOINLINE uint darwin_constant(Input b, uint i) {
-    // The Darwin FIONREAD request is also used in vlib/os/fd.c.v.
-    if (word(b, i, "CLOCK_REALTIME")) return 0;
-    if (word(b, i, "WNOHANG")) return 1;
-    if (word(b, i, "PT_TRACE_ME")) return 0;
-    if (word(b, i, "_SC_PHYS_PAGES")) return 200;
-    if (word(b, i, "PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP")) return 0;
-    if (word(b, i, "CLOCK_MONOTONIC")) return 6;
-    if (word(b, i, "SEEK_SET")) return 0;
-    if (word(b, i, "SEEK_CUR")) return 1;
-    if (word(b, i, "SEEK_END")) return 2;
-    if (word(b, i, "EINTR")) return 4;
-    if (word(b, i, "EIO")) return 5;
-    if (word(b, i, "EBADF")) return 9;
-    if (word(b, i, "ENOMEM")) return 12;
-    if (word(b, i, "EAGAIN")) return 35;
-    if (word(b, i, "EINVAL")) return 22;
-    if (word(b, i, "SIG_BLOCK")) return 1;
-    if (word(b, i, "STDIN_FILENO")) return 0;
-    if (word(b, i, "STDOUT_FILENO")) return 1;
-    if (word(b, i, "STDERR_FILENO")) return 2;
-    if (word(b, i, "TCSANOW")) return 0;
-    if (word(b, i, "ECHO")) return 8;
-    if (word(b, i, "ICANON")) return 256;
-    if (word(b, i, "FIONREAD")) return 0x4004667f;
-    if (word(b, i, "POLLIN")) return 1;
-    if (word(b, i, "POLLERR")) return 8;
-    if (word(b, i, "POLLHUP")) return 16;
-    if (word(b, i, "POLLNVAL")) return 32;
-    if (word(b, i, "EPERM")) return 1;
-    if (word(b, i, "ENOENT")) return 2;
-    if (word(b, i, "EACCES")) return 13;
-    if (word(b, i, "EEXIST")) return 17;
-    if (word(b, i, "O_RDONLY")) return 0;
-    if (word(b, i, "O_WRONLY")) return 1;
-    if (word(b, i, "O_RDWR")) return 2;
-    if (word(b, i, "O_NONBLOCK")) return 4;
-    if (word(b, i, "O_APPEND")) return 8;
-    if (word(b, i, "O_SYNC")) return 128;
-    if (word(b, i, "O_CREAT")) return 512;
-    if (word(b, i, "O_TRUNC")) return 1024;
-    if (word(b, i, "O_EXCL")) return 2048;
-    if (word(b, i, "O_NOCTTY")) return 131072;
-    if (word(b, i, "LOCK_EX")) return 2;
-    if (word(b, i, "LOCK_NB")) return 4;
-    if (word(b, i, "ENOTDIR")) return 20;
-    if (word(b, i, "ERANGE")) return 34;
-    if (word(b, i, "EWOULDBLOCK")) return 35;
-    if (word(b, i, "O_NOFOLLOW")) return 256;
-    if (word(b, i, "O_DIRECTORY")) return 1u << 20;
-    if (word(b, i, "O_CLOEXEC")) return 1u << 24;
-    if (word(b, i, "AT_FDCWD")) return uint(-2);
-    if (word(b, i, "AT_REMOVEDIR")) return 128;
-    if (word(b, i, "F_SETFD")) return 2;
-    if (word(b, i, "LOCK_SH")) return 1;
-    if (word(b, i, "LOCK_UN")) return 8;
-    if (word(b, i, "S_IFMT")) return 61440;
-    if (word(b, i, "S_IFIFO")) return 4096;
-    if (word(b, i, "S_IFDIR")) return 16384;
-    if (word(b, i, "S_IFREG")) return 32768;
-    if (word(b, i, "S_IFLNK")) return 40960;
-    if (word(b, i, "S_IRUSR")) return 256;
-    if (word(b, i, "S_IWUSR")) return 128;
-    if (word(b, i, "S_IXUSR")) return 64;
-    if (word(b, i, "SIGHUP")) return 1;
-    if (word(b, i, "SIGINT")) return 2;
-    if (word(b, i, "SIGKILL")) return 9;
-    if (word(b, i, "SIGPIPE")) return 13;
-    if (word(b, i, "SIGTERM")) return 15;
-    if (word(b, i, "SIGSTOP")) return 17;
-    if (word(b, i, "SIGTSTP")) return 18;
-    if (word(b, i, "SIGCONT")) return 19;
-    if (word(b, i, "SIGTTIN")) return 21;
-    if (word(b, i, "SIGTTOU")) return 22;
-    if (word(b, i, "SIG_UNBLOCK")) return 2;
-    if (word(b, i, "_SC_PAGESIZE")) return 29;
-    if (word(b, i, "_SC_NPROCESSORS_ONLN")) return 58;
-    if (word(b, i, "MS_SYNC")) return 16;
-    if (word(b, i, "PROT_READ")) return 1;
-    if (word(b, i, "PROT_WRITE")) return 2;
-    if (word(b, i, "MAP_SHARED")) return 1;
-    if (word(b, i, "MAP_PRIVATE")) return 2;
-    if (word(b, i, "MAP_ANON")) return 4096;
-    if (word(b, i, "_IOFBF")) return 0;
-    if (word(b, i, "_IOLBF")) return 1;
-    if (word(b, i, "_IONBF")) return 2;
+    Token t = b.tokens[i];
+    uint rest = 0, at = list_position(b, t.start, t.end, darwin_names, rest);
+    if (at) return darwin_values[at-1];
     return ~0u;
 }
 
@@ -2672,13 +2921,15 @@ GPU_NOINLINE uint map_of(Input b, uint key, uint value) {
         else for (uint p = b.functions[id].reloc_start; p && !type; p = b.functions[p-1].reloc_start)
             if (b.functions[p-1].body == value) type = AliasPairMap + p-1;
         if (!type) return Void;
+    } else if (key != I32 && key != Wide && key != Int && key != U32 && key != U64 && key != Str) {
+        return scalar_pair(b, key, value);
     } else if (integer_alias(value)) type = AliasMap + tag * SumBase + (value & 65535);
     else if (key == I32 || key == Wide) {
         if (value < 256) type = (key == I32 ? I32Map : I64Map) + value;
         else if (array_type(value)) type = I64ArrayMap + (value & 255);
         else if (record_ref(value)) type = AliasKeyMap + (value - Reference);
         else if (value >= Record && value < Reference) type = AliasPairMap + (value - Record);
-        else return Void;
+        if (map_key(b, type) != key || map_value(b, type) != whole) return scalar_pair(b, key, value);
     } else if (record_ref(value)) type = RecordRefMap + tag * SumBase + (value - Reference);
     else if (sum_ref(value)) type = SumRefMap + tag * SumBase + sum_id(value);
     else if (map_type(value)) type = NestedMapBase + tag * MapSpan + (value - MapBase);
@@ -2791,6 +3042,8 @@ GPU_NOINLINE void resolve_constants(Input b) {
                 }
                 if (word(b, i, "sizeof") && b.tokens[i+1].kind == '(' &&
                     b.tokens[i+2].kind == Name && b.tokens[i+3].kind == ')') {
+                    bool cast = i >= f.body+2 && b.tokens[i-1].kind == '(' && numeric_type(b, i-2);
+                    if (type == Int && !cast) type = U32;
                     i += 3;
                     continue;
                 }
@@ -2841,8 +3094,8 @@ GPU_NOINLINE void resolve_constants(Input b) {
                     if (!word(b, dep.name-1, "const")) return fail(b, i, 18);
                     continue;
                 }
-                if (start == f.body && i+1 == f.end && dep.result >= Record &&
-                    dep.result < Reference && word(b, dep.name-1, "const")) {
+                if (start == f.body && i+1 == f.end && !signed_type(dep.result) && !unsigned_type(dep.result) &&
+                    !float_type(dep.result) && word(b, dep.name-1, "const")) {
                     type = dep.result;
                     continue;
                 }
@@ -3312,6 +3565,7 @@ GPU_NOINLINE void index_fields(Input b, Function f, uint index, LOCAL uint &i) {
             if (f.argc < 32) f.mut_args |= 1u << f.argc;
             else f.offset |= 1u << (f.argc-32);
         }
+        for (uint j = i; j < next; j++) if (t[j].kind == '(') f.modifiers |= CallDefaults;
         i = after_field(b, next);
         f.argc++;
     }
@@ -3706,6 +3960,16 @@ GPU_NOINLINE void declaration_header(Input b, LOCAL Declaring &d) {
         }
         index_fields(b, f, index, i);
         if (st.error) return;
+        // A function literal in a default value captures nothing. It compiles on its own.
+        uint first = st.count;
+        f = b.functions[index];
+        index_literals(b, f, d.initializers);
+        b.functions[index].limit = f.limit;
+        for (uint j = first, end = 0; j < st.count; j++) {
+            if (!literal_function(b, b.functions[j]) || b.functions[j].name < end) continue;
+            b.functions[j].modifiers |= Exported;
+            end = b.functions[j].end;
+        }
         { d.done = true; return; }
     }
     previous = b.object[slot];
@@ -3893,7 +4157,8 @@ GPU_NOINLINE void constant_declaration(Input b, LOCAL Declaring &d) {
         // Resolve named elements after all scalar constants have their types.
         uint first = t[i+1].kind == '-' ? t[i+2].kind : t[i+1].kind;
         uint element = first == FloatLit ? F64 : first == Number ? Int :
-                       first == RuneLit ? Rune : Str;
+                       first == RuneLit ? Rune :
+                       word(b, i+1, "true") || word(b, i+1, "false") ? Bool : Str;
         f.result = ArrayUnit + element;
         uint count = 0;
         i++;
@@ -4284,23 +4549,13 @@ GPU void index_program(Input b) {
             }
             // The Linux timerfd declarations are inert on Darwin.
             if (t[i].kind == '#' && directive(b, i, "#include linux <sys/timerfd.h>")) continue;
-            // These system directives accompany explicit V declarations.
+            // The headers of the system accompany explicit V declarations.
             // No preprocessing or header lookup is needed.
-            if (t[i].kind == '#' && directive(b, i, "#include <CommonCrypto/CommonDigest.h>")) continue;
-            if (t[i].kind == '#' && word(b, i+1, "include") && t[i+2].kind == '<' &&
-                (word(b, i+3, "dirent") || word(b, i+3, "time") || word(b, i+3, "errno") ||
-                 word(b, i+3, "signal") || word(b, i+3, "stdio") || word(b, i+3, "unistd")) &&
-                t[i+4].kind == '.' && word(b, i+5, "h") &&
-                t[i+6].kind == '>') {
-                i += 7;
-                continue;
-            }
-            if (t[i].kind == '#' && word(b, i+1, "include") && t[i+2].kind == '<' &&
-                word(b, i+3, "sys") && t[i+4].kind == '/' &&
-                (word(b, i+5, "mman") || word(b, i+5, "random") || word(b, i+5, "uio") ||
-                 word(b, i+5, "file") || word(b, i+5, "wait")) &&
-                t[i+6].kind == '.' && word(b, i+7, "h") && t[i+8].kind == '>') {
-                i += 9;
+            if (t[i].kind == '#' && word(b, i+1, "include") && t[i+2].kind == '<') {
+                uint end = i+3;
+                while (t[end].kind && t[end].kind != '>' && !starts_line(b, end)) end++;
+                if (t[end].kind != '>') return fail(b, i, 3);
+                i = end+1;
                 continue;
             }
             // This particular V binding has a native Darwin implementation.
@@ -4431,18 +4686,9 @@ GPU void index_program(Input b) {
                 uint record = native_record_type(b, i);
                 i += 2;
                 if (record) {
-                    for (uint j = 0; j < native_field_count(record); j++) {
-                        field_section(b, i, false);
-                        if (!word(b, i, native_field_name(record, j)) ||
-                            underlying_integer(integer_type(b, i+1)) != native_field_type(record, j)) return fail(b, i, 3);
-                        i += 2;
-                    }
-                    if (record == CStat) { // st_qspare [2]i64
-                        if (!word(b, i, "st_qspare") || t[i+1].kind != '[' || !word(b, i+2, "2") ||
-                            t[i+3].kind != ']' || !word(b, i+4, "i64")) return fail(b, i, 3);
-                        i += 5;
-                    }
-                    if (t[i].kind != '}') return fail(b, i, 3);
+                    uint last = native_declaration(b, record, i);
+                    if (!last) return fail(b, i, 3);
+                    i = last;
                     i++;
                     continue;
                 }
@@ -4749,9 +4995,11 @@ GPU void finish_index(Input b) {
         if (f.kind == ConstantDecl && t[f.body].kind == '[' && t[f.body+1].kind == Name) {
             uint first = f.body+1;
             uint id = named_decl(b, first, f.file);
-            if (id != ~0u && b.functions[id].result == Int) {
+            uint type = id == ~0u ? uint(Void) : uint(b.functions[id].result);
+            if (signed_type(type) || unsigned_type(type) || float_type(type) || type == Bool || type == Rune) {
                 uint length = fixed_length(f.result);
-                f.result = length ? FixedBase + length-1 : ArrayUnit + Int;
+                uint array = length ? fixed_of(type, length) : ArrayUnit + type;
+                if (array) f.result = array;
             }
         }
         if (f.kind == ConstantDecl && sum_ref(f.result) && t[f.body].kind == '&') {

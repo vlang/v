@@ -1,0 +1,47 @@
+struct E_ {
+	bytes &u8 = unsafe { nil }
+	len   int
+	id    u32
+}
+fn join_(a []u32) string {
+	return a.map(it.str()).join(',')
+}
+fn (e &E_) text() string {
+	return unsafe { string{ str: e.bytes, len: e.len } }
+}
+fn one_(v &u32) []u32 {
+	return unsafe {
+		array{
+			data:         voidptr(v)
+			len:          1
+			cap:          1
+			element_size: sizeof(u32)
+			flags:        .nogrow | .nofree
+		}
+	}
+}
+fn part_(p &u8, offset int, len int) []bool {
+	return unsafe {
+		array{
+			data:         if len == 0 {
+				nil
+			} else {
+				voidptr(&u8(p) + offset)
+			}
+			len:          int(len)
+			cap:          int(len)
+			element_size: sizeof(bool)
+			flags:        .nogrow | .nofree
+		}
+	}
+}
+fn empty_() []u32 {
+	return unsafe { array{ element_size: sizeof(u32), flags: .managed } }
+}
+fn main() {
+	BODY
+}
+---
+parts := [u32(3), 5]!\nprintln(join_(array{ data: &parts[0], len: parts.len, cap: parts.len, element_size: sizeof(u32) }))
+parts := [u32(3), 5]!\nprintln(join_(unsafe { array{ data: &parts[0], length: 1 } }))
+a := [1, 2]\nprintln(join_([]u32(a)))

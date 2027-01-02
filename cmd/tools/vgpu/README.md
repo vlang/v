@@ -812,6 +812,19 @@ These additions take precedence over the limits named above.
   variable declared with `unsafe { nil }` is a `voidptr`.
 - `a << b` appends one element if the array `b` is a variant of the sum type of the elements and
   is a literal or a variable, as in V.
+- `==` and `!=` of two references compare the structs, as V does, unless an operand is a parameter
+  with a reference or `&` of a variable. A `==` method is used where the type has one.
+- `==` and `!=` compare maps, and structs, arrays and sum types that contain maps, options or
+  themselves.
+- An immutable bool keeps the smart casts of the tests that it is declared with: `both := a is T
+  && b is T`.
+- Arms of an `if` can mix a sum type and its variants, `else if` arms can have sums and options,
+  and `&x` of a sum variable works for arguments, arms and struct variants.
+- A rune is an unsigned 32-bit number. An operation of a character literal with a small integer is
+  a C int until it is stored, as in V: `s[0] - \`0\` < 0`.
+- Constant arrays of bools and of named numbers, `x == []`; a `select` with `else` skips a closed
+  channel.
+- Calls of generic functions in the default value of a field.
 - A struct argument fits a `&Struct` parameter and a struct reference fits a `Struct` parameter,
   as in `child(node, 0)`. References to variables, fields and elements (`&x`, `&x.f`,
   `&x.items[i].f`) see later changes to them.
@@ -825,10 +838,19 @@ These additions take precedence over the limits named above.
 - A `voidptr` parameter takes any pointer, a literal `0`, or a variable, which is passed by its
   address.
 - A reference to a sum type fits a parameter of the sum type.
-- `sort_with_compare()` takes a comparison function for elements of any type. `mut *p` passes what
-  a reference points to.
+- `sort_with_compare()` takes a comparison function for elements of any type.
 - Any pointer is stored as a `voidptr`, and a `voidptr` fits any pointer parameter of a C
   function.
+- Arrays have a header with a length, the address of the elements, a capacity and a slice flag.
+  Slices, `.data`, `.cap`, `len = n`, `ensure_cap()` and appending within the capacity share
+  elements as in standard V; slices that safe code stores are cloned.
+- Dynamic and fixed arrays contain their structs, as in V: `&a[i]` is the address in the array, a
+  value that is read from it is a copy, `.data` and `element_size` describe the same memory.
+  Structs with `@[aligned]` keep their alignment in fixed arrays.
+- `if x := a[i] {` for arrays.
+- Struct fields have the offsets and sizes of C and nested structs are inline, so `sizeof(T)`,
+  `&x.f.g` and memory functions agree with standard V for scalars and structs. Strings, arrays,
+  maps, options, sums and enums take eight bytes, and fixed arrays are behind a pointer.
 - Assignments, all compound operators, `++`, `--` and `<<` accept any target: nested fields,
   elements, map values, globals, embedded records and dereferenced pointers, also in multiple
   assignments.
@@ -856,6 +878,34 @@ These additions take precedence over the limits named above.
   captured values of a closure are an exception.
 - `$if 'text' == 'text'` compares string literals. Code after `exit()` in an `or` block is dropped
   or compiled as unreachable code.
+- `x in [Variant, Other]` and `!in` test the variant of a sum type. A mutable `&Sum` variable
+  returns as a `Sum` without `*`.
+- Operations and shifts of untyped literals stay literals: `emit(x | (1 << 5) | 17)` for a `u32`
+  parameter.
+- `@[unsafe]` functions call each other without a block, `m[k].field` works on `map[K]&T` in
+  `unsafe`, `&(p)[i]` and `*(&u32(&f))` work on pointers.
+- Loops over unsigned counters with an inclusive bound (`i <= 255`, `i >= 0`) end after the last
+  value, as in V. A `mut x T` argument can refer to another object (`x = other_reference`), `f =
+  fn [f] ...` calls itself, and returned constant maps are copies.
+- `cap` in an array literal with `len` reserves the memory, `a.flags.has(.is_slice)` and
+  `a.offset` work, and an append to a slice never writes into the array.
+- `&T(&a)` and `byteptr(&a)` for an array `a` give the address of its elements, as in V.
+  `voidptr(&a)` is the address of the variable.
+- `(&T(p))[i] = x` and its compound forms in `unsafe`. `sort()`, `sort_with_compare()` and
+  `reverse_in_place()` of a slice of a fixed array change the array.
+- Comparisons of captured reference arguments, and of operands in parentheses, compare addresses
+  like those of the arguments themselves. A closure that captures a `mut p &T` argument without
+  `mut` keeps the reference of that time.
+- `a.data = p` and `a.cap = n` in `unsafe`, for arrays of numbers and pointers. `&[]T(a)` of a
+  mutable variable refers to the variable, so it sees later appends.
+- A variable, field or element passed for a `&string` or `&int` parameter is passed by address, as
+  in V, so the callee can change it.
+- `free()` in `unsafe` empties an array or a map in a variable, a field, an element or a `mut`
+  argument, so its length is 0 afterwards. A slice keeps its length.
+- Assignments evaluate the indices of their target and the value in the order of V. Targets whose
+  indices V evaluates twice, such as `list[f()].table[k] += 1`, are rejected if that can be
+  noticed.
+- Fixed arrays of structs in the fields of a printed struct are not indented, as in V.
 - `[]T{len: n, cap: m, init: x}` with every element type; `init` runs for each element and can use
   `index`, in fixed arrays too.
 - Struct spread `S{...old, x: 1}`.
@@ -883,6 +933,17 @@ These additions take precedence over the limits named above.
 - A `mut t T` argument or receiver stands for a reference where one is expected, as in `Node{
   parent: t }`, `items << t` or `&T(t)`, and `*t` copies it. `f(mut *p)` passes what a reference
   or a pointer to an array points at.
+- `x in from .. to` and `!in` for integers and runes. An enum value can be an index of an array or
+  a string.
+- A fixed array fits where an array is expected: arguments, fields, results, elements and
+  assignments.
+- Maps with `u8`, `u16`, `i8`, `i16`, `rune`, `bool`, `f64`, `voidptr` and enum keys, and
+  `i32`/`i64` keys with any named value; arrays `[]&u8`.
+- A sum type's own `str()` in `println`, interpolations and containers; function literals as
+  default values of fields; default values run only for the fields that a literal leaves out;
+  `f32` compared with constant arithmetic; captures without `mut` copy the value.
+- `>>>` of a signed integer has the unsigned type of the same width, as in V; `>>>=` keeps the
+  type of the target.
 - Flag enum methods `has`, `all`, `is_empty`, `set`, `clear`, `toggle`, `set_all` and `clear_all`.
 - Functions and constants of `builtin`: `panic`, `panic_n`, `print`, `eprint`, `flush_stdout`,
   `int_min`, `int_max`, `malloc`, `vcalloc`, `tos` and related ones, `vmemcpy`, `vmemcmp`,
@@ -910,6 +971,22 @@ These additions take precedence over the limits named above.
 - `vstring`, `vstring_with_len`, `vstring_literal` of `&u8`/`&char`, `arguments()`,
   `string_from_wide`, `utf32_to_str_no_malloc`, `map_clone_sharing_keys`, `v_gettid`,
   `vcurrent_hash`.
+- `sort_with_compare` with callbacks for elements of any type, `compare_strings`, `.len` and
+  methods through `&string`.
+- `&x.field` and `&a[i]` of a sum as an argument or result; integers, strings and arrays for `&T`
+  parameters.
+- `array{data: p, len: n, ...}` and `string{str: p, len: n}` copy the memory; `.offset`,
+  `.flags.has(.is_slice)` and `.data` of any array as a `voidptr`; `[]T(x)`.
+- `*b`, `&[]T(b)` for array parameters, `&x.ptr` and `&global` as `voidptr`, `(&T(p))[i] = x`,
+  `&(&T(p))[i]`, `push_many` for strings and sums.
+- Maps have a hash index. A loop that deletes entries of its own map runs over a copy of it, as in
+  V; other loops visit entries that the body adds.
+- `array{data: p, len: n, cap: c}` shares the memory at p, and `.offset` and
+  `.flags.has(.is_slice)` give the values of V.
+- C text like c'abc' is a value of type &u8 anywhere, `is_lit` of strings works, and constants
+  like 1 << 12 take the type of their context.
+- A variable, field or element given for a `&string`, `&int` or `&[]T` parameter passes its
+  address, as in V. `vbytes()` shares memory.
 - String methods such as `index_u8`, `index_after`, `contains_any`, `fields`, `split_any`,
   `split_once`, `repeat`, `replace_each`, `match_glob`, `title` and `is_int`, and `max_int`,
   `min_i32` and the other limits. They are V code in `cmd/tools/vgpu/builtin`, which is loaded
@@ -929,12 +1006,26 @@ These additions take precedence over the limits named above.
   `hex2()` and `hex_full()`, and `u8` has `ascii_str()`.
 - Arrays have `trim()`, `drop()`, `delete_many()`, `pop_left()`, `grow_len()`, `push_many()` and
   `cap`, which is always the length. `vbytes()` copies bytes from an address.
-- `s#[a..b]` and `a#[a..b]`, with negative and out of range bounds.
 - The remaining string methods: `rsplit`, `rsplit_any`, `rsplit_nth`, `trim_indent`,
   `strip_margin`, `camel_to_snake`, `snake_to_camel`, `expand_tabs`, `format`, `substr_ni`,
   `substr_or`, `u8_array`, `is_hex`, `is_bin`, `is_oct`, `lfill`, `rfill`, `len_utf8` and others;
   `sort_by_len()` and `sort_ignore_case()`; `repeat()`, `bytes()`, `length_in_bytes()` of runes.
   They are in `builtin/text.v`.
+- `println`, interpolation and `str()` take arrays, maps, structs, sum types, options and
+  references, with the texts that V generates. They are in `builtin/parts.v`.
+- Formats with variables such as `${name:-(width)}` and `${x:(width).(digits)f}`, `voidptr`
+  values, `count(it > 1)` of arrays, `err.free()` and `p - q` of two pointers in `unsafe`.
+- A call that returns `?T` or `!T` can be a statement, which ignores a failure, and the `or` block
+  of a call with several results can end in such a call with its own `or` block.
+- A call can have a comma after its last argument. Pointers to numbers and `voidptr` have an
+  order. `&m` of a map can be an element of an array, and `p[key]` reads the map behind it in
+  `unsafe`.
+- A list of sum values makes a fixed array with `]!`, an array of bytes appends to an alias of
+  `[]u8`, and a list of results dereferences `&Sum`.
+- `string.is_lit` is 1 for text in the program and 0 for other text. `string{str: p, len: n,
+  is_lit: x}` keeps `x` and `p`; its address has bit 1 set, and every other string address is a
+  multiple of four. V reads 1 in a few more places, where it folds methods of literals or returns
+  an empty literal.
 - `$if` knows every target, compiler and build flag of V, also around declarations of a file
   without a `module` line; `@BACKEND` is `metal`.
 - `@FN`, `@METHOD`, `@STRUCT`, `@MOD` (in the main module), `@LINE`, `@COLUMN`, `@OS`,
@@ -967,6 +1058,30 @@ These additions take precedence over the limits named above.
   references to numbers.
 - `f(a: 1)` for a last parameter of any struct type, with a field per line, `mut []T{}` arguments,
   `*(p + n) = x`, channels compared with `==`, and pointers compared with `0`.
+- References to number, string and boolean variables (`p := &n`) can be stored and returned.
+  `a[i..j] or { ... }` and `a[i..j]!`.
+- `&rune`, `trim_space_left()`, `trim_space_right()`, `rune.bytes()`, and `c'...'` for a `voidptr`
+  parameter.
+- `(*p)++` and `(*p)--` in safe code, `(*p) = x` in unsafe code.
+- `defer` in value blocks: the arms of `x := if`, `match` and `unsafe`, and `or` blocks.
+- `if _ := f()` with a function that returns `!`.
+- `strings.Builder{}`, and methods that change a `&strings.Builder` field.
+- Loops read a variable, field or element that they iterate over, and the second bound of a range,
+  again for each iteration, like standard V. `for x in queue { queue << y }` visits the new
+  elements. A loop over a map visits entries that the body adds. With `m.delete(k)` in its body,
+  it iterates over a copy. An assignment to the map or `clear()` in the body is not supported.
+- `&Variant(sum_reference)` is the value of the sum. The text of an enum value without a name is a
+  signed number, unless the enum has an unsigned type.
+- `clone()`, `reverse()`, `sorted()`, `repeat()` and `init:` copy inner arrays as well, at most 8
+  levels deep.
+- `copy(mut a, b)` takes arrays of any scalar, string, reference or array elements. Both arrays
+  must have elements of the same size.
+- A `mut` argument also selects the instance of a generic function.
+- `mut *p` takes a reference to a map if the called function only changes its entries.
+- A function can have 510 variables at once (252 before).
+- `?&T` is a type for variables, fields and parameters, also in `?&T(none)`.
+- The two variables of `for k, v in x` can hide a variable outside of the scope around the loop,
+  like in V.
 
 ## Execution
 

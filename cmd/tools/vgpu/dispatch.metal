@@ -18,6 +18,10 @@ kernel void index_functions(ARGS, uint group [[threads_per_threadgroup]]) {
     if (state->size) resolve_startups(INPUT, id, group);
     threadgroup_barrier(mem_flags::mem_device);
     if (!id) finish_index(INPUT);
+    for (uint pass = 0; pass <= LayoutPasses; pass++) {
+        threadgroup_barrier(mem_flags::mem_device);
+        layout_structs(INPUT, id, group, pass);
+    }
 }
 
 kernel void compile_functions(ARGS) {

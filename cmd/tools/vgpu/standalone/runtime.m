@@ -145,10 +145,17 @@ int vg_load_module(unsigned start, unsigned length, unsigned module_id) {
         // Mirror the bootstrap reader's zero-length import of the builtin module.
         if (!length && module_id == source.length + 1) {
             offsets.length -= 4;
-            for (NSString *file in @[@"vlib/builtin/rune_map.v", @"cmd/tools/vgpu/builtin/case.v", @"cmd/tools/vgpu/builtin/channel.v",
+            for (NSString *file in @[@"vlib/builtin/rune_map.v",
+                                     @"cmd/tools/vgpu/builtin/case.v",
+                                     @"cmd/tools/vgpu/builtin/channel.v",
+                                     @"cmd/tools/vgpu/builtin/equal.v",
                                      @"cmd/tools/vgpu/builtin/format.v",
-                                     @"cmd/tools/vgpu/builtin/number.v", @"cmd/tools/vgpu/builtin/string.v",
-                                     @"cmd/tools/vgpu/builtin/support.v"]) {
+                                     @"cmd/tools/vgpu/builtin/map.v",
+                                     @"cmd/tools/vgpu/builtin/number.v",
+                                     @"cmd/tools/vgpu/builtin/parts.v",
+                                     @"cmd/tools/vgpu/builtin/string.v",
+                                     @"cmd/tools/vgpu/builtin/support.v",
+                                     @"cmd/tools/vgpu/builtin/text.v"]) {
                 if (!append_file(file)) return 0;
                 [modules appendBytes:&module_id length:4];
             }

@@ -1,0 +1,8 @@
+fn main() {
+	mut a := [1, 2]
+	b := [3, 4]
+	BODY
+	println('${a} ${b}')
+}
+---
+unsafe { a.cap = 'x' }

@@ -1,0 +1,24 @@
+fn step(n int) ! {
+	if n == 0 {
+		return error('zero')
+	}
+}
+
+fn show(n int) {
+	println(n)
+}
+
+fn change(n &int) {
+	BODY
+}
+
+fn main() {
+	x := 1
+	change(&x)
+}
+---
+(*n) += 1
+(*n) = 2
+if x := step(*n) { println('a') }
+if _ := show(1) { println('b') }
+step(1) or { return error('c') }

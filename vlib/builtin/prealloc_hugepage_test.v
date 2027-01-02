@@ -43,14 +43,39 @@ fn hugepage_parse_hex(value string) u64 {
 	return parsed
 }
 
+// hugepage_hint_is_visible reports whether /proc/self/smaps shows the huge page hint of
+// a new mapping. QEMU's user mode emulation ignores the hint and writes its own smaps.
+fn hugepage_hint_is_visible() bool {
+	size := 4 * 1024 * 1024
+	// The raw mapping is only passed to madvise and munmap, and never accessed.
+	unsafe {
+		p := C.mmap(nil, uint(size), C.PROT_READ | C.PROT_WRITE, C.MAP_ANONYMOUS | C.MAP_PRIVATE,
+			-1, 0)
+		if p == voidptr(-1) {
+			return false
+		}
+		C.madvise(p, uint(size), 14) // MADV_HUGEPAGE
+		visible := smaps_vmflags(u64(p)).contains(' hg')
+		C.munmap(p, uint(size))
+		return visible
+	}
+}
+
 // hugepage_vmflags returns the VmFlags of the mapping that contains `addr`, or
 // an empty string when the kernel has no transparent huge page support, or when
-// /proc/self/smaps is unavailable or has no match.
+// /proc/self/smaps is unavailable, has no match, or does not show the hint.
 fn hugepage_vmflags(addr u64) string {
 	if !os.exists('/sys/kernel/mm/transparent_hugepage/enabled') {
 		// madvise rejects both hints on such kernels, so the flags never appear.
 		return ''
 	}
+	if !hugepage_hint_is_visible() {
+		return ''
+	}
+	return smaps_vmflags(addr)
+}
+
+fn smaps_vmflags(addr u64) string {
 	smaps := os.read_file('/proc/self/smaps') or { return '' }
 	lines := smaps.split_into_lines()
 	mut matched := false
