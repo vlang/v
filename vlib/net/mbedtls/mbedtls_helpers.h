@@ -158,6 +158,15 @@ static inline int v_mbedtls_x509_crt_get_public_key_curve_id(mbedtls_x509_crt *c
 	return v_mbedtls_pk_ec_group_id(&crt->pk);
 }
 
+/* v_mbedtls_x509_crt_raw_len returns the number of bytes of its DER input
+ * that crt's certificate occupies (its raw.len), which excludes any bytes
+ * the caller passed after the certificate.
+ */
+static inline int v_mbedtls_x509_crt_raw_len(mbedtls_x509_crt *crt)
+{
+	return (int)crt->raw.len;
+}
+
 /* v_mbedtls_check_server_cert_usage verifies the leaf certificate's
  * keyUsage (if present) allows digitalSignature and its extendedKeyUsage
  * (if present) allows serverAuth -- the two checks a full TLS handshake's

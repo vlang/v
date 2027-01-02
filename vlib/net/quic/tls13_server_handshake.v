@@ -672,11 +672,46 @@ pub fn (c &ServerCredentials) free() {
 	c.signing_key.free()
 }
 
+// refuse_private_key_blocks returns an error when `pem_text` holds a PEM block
+// whose label ends in PRIVATE KEY (PRIVATE KEY, EC PRIVATE KEY, RSA PRIVATE KEY,
+// ENCRYPTED PRIVATE KEY). A chain file is public, so a key in it is a mistake the
+// owner should hear about; other labels are left for the certificate parser to skip.
+fn refuse_private_key_blocks(pem_text string) ! {
+	marker := '-----BEGIN '
+	mut rest := pem_text
+	for {
+		start := rest.index(marker) or { break }
+		after := rest[start + marker.len..]
+		label_end := after.index('-----') or { break }
+		label := after[..label_end].trim_space()
+		if label.ends_with('PRIVATE KEY') {
+			return error('quic: the certificate chain holds a ${label} block; keep the private key out of the chain file')
+		}
+		rest = after[label_end + 5..]
+	}
+}
+
+// refuse_bytes_after_certificates returns an error when a certificate block
+// holds more bytes than its certificate, such as a second certificate in the
+// same block. mbedTLS accepts such input and ignores the rest, but the whole
+// block would be sent to the peer as one certificate.
+fn refuse_bytes_after_certificates(chain []CertificateEntry) ! {
+	for i, entry in chain {
+		parsed := mbedtls.parsed_der_length(entry.cert_data)!
+		if parsed < entry.cert_data.len {
+			return error('quic: certificate block ${i} holds ${entry.cert_data.len - parsed} bytes after the certificate')
+		}
+	}
+}
+
 // load_server_credentials parses a PEM certificate chain (leaf first) and
 // an unencrypted PEM EC private key (SEC1 or PKCS#8), and proves the key
 // matches the leaf certificate's public key before returning them.
+// It refuses chain text that holds a private key block, and a certificate
+// block that holds bytes after its certificate.
 pub fn load_server_credentials(certificate_chain_pem string, private_key_pem string) !ServerCredentials {
 	certificate_chain := parse_certificate_chain_pem(certificate_chain_pem)!
+	refuse_bytes_after_certificates(certificate_chain)!
 	mut signing_key := ecdsa.privkey_from_string(private_key_pem)!
 	match_signing_key_to_leaf(certificate_chain, signing_key) or {
 		signing_key.free()
@@ -690,7 +725,9 @@ pub fn load_server_credentials(certificate_chain_pem string, private_key_pem str
 
 // parse_certificate_chain_pem splits a PEM bundle into DER CertificateEntry
 // values, preserving the bundle's order (the leaf must come first).
+// It refuses text that holds a private key block (see refuse_private_key_blocks).
 fn parse_certificate_chain_pem(pem_text string) ![]CertificateEntry {
+	refuse_private_key_blocks(pem_text)!
 	mut entries := []CertificateEntry{}
 	blocks := pem_text.split('-----BEGIN CERTIFICATE-----')
 	for i in 1 .. blocks.len {

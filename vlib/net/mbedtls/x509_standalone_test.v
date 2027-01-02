@@ -299,3 +299,14 @@ fn test_explicit_ca_bundle_with_an_unsupported_certificate_is_rejected() ! {
 		assert err.msg().contains('failed to parse CA bundle')
 	}
 }
+
+fn test_parsed_der_length_excludes_bytes_after_the_certificate() ! {
+	server := pem_to_der(standalone_test_cert)
+	client := pem_to_der(os.read_file(os.join_path(test_cert_dir, 'client.crt'))!)
+	assert server.len != client.len, 'the two certificates must differ in size for this test to tell them apart'
+	mut padded := client.clone()
+	padded << [u8(1), 2, 3]
+	assert parsed_der_length(server)! == server.len
+	assert parsed_der_length(client)! == client.len
+	assert parsed_der_length(padded)! == client.len
+}
