@@ -94,6 +94,7 @@ fn vpm_install(query []string) {
 			for i, m in modules {
 				if m.name in installed_modules {
 					already_installed << m.name
+					scope.record(m)
 					i_deleted << i
 				}
 			}
@@ -105,7 +106,11 @@ fn vpm_install(query []string) {
 			verbose_println('Already installed modules: ${already_installed}')
 			if already_installed.len == num_to_install {
 				println('All modules are already installed.')
-				exit(if is_incomplete { 1 } else { 0 })
+				if is_incomplete {
+					exit(1)
+				}
+				scope.finish()
+				exit(0)
 			}
 		}
 	}
