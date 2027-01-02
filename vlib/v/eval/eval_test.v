@@ -1445,6 +1445,104 @@ fn main() {
 	assert e.stdout() == '0\n2\n16\n3\n'
 }
 
+fn test_eval_variadic_spread_expands_array_arguments() {
+	mut e := create()
+	e.run_text('
+struct Acc {
+mut:
+	total int
+}
+
+fn (a Acc) weighted(xs ...int) int {
+	mut total := a.total
+	for i, x in xs {
+		total += (i + 1) * x
+	}
+	return total
+}
+
+fn add_to(mut acc Acc, xs ...int) {
+	for x in xs {
+		acc.total += x
+	}
+}
+
+fn size(xs ...int) int {
+	return xs.len
+}
+
+fn weighted_sum(base int, xs ...int) int {
+	mut total := base
+	for i, x in xs {
+		total += (i + 1) * x
+	}
+	return total
+}
+
+fn all(list []int) int {
+	return size(...list)
+}
+
+fn wrap(xs ...int) int {
+	return weighted_sum(100, ...xs)
+}
+
+fn pair(a int, b int) int {
+	return a * 10 + b
+}
+
+fn main() {
+	nums := [10, 20, 30]
+	println(int_str(size(...[1, 2])))
+	println(int_str(size(...[]int{})))
+	println(int_str(all(nums)))
+	println(int_str(weighted_sum(5, ...nums)))
+	println(int_str(weighted_sum(5, ...[]int{})))
+	println(int_str(weighted_sum(...nums)))
+	println(int_str(wrap(2, 3, 4)))
+	println(int_str(wrap()))
+	println(int_str(weighted_sum(0, ...nums[1..3])))
+	println(int_str(pair(...[3, 4])))
+	println(int_str(pair(...[1, 2, 3])))
+	println(int_str(pair(1, ...[2, 3])))
+	fixed_nums := [1, 2, 3]!
+	println(int_str(size(...fixed_nums[..])))
+	mut acc := Acc{ total: 7 }
+	add_to(mut acc, ...nums)
+	println(int_str(acc.total))
+	println(int_str(acc.weighted(...[1, 2])))
+	f := fn (xs ...int) int {
+		return weighted_sum(0, ...xs)
+	}
+	println(int_str(f(...[4, 5])))
+	g := fn (a int, b int) int {
+		return a * 10 + b
+	}
+	println(int_str(g(...[1, 2, 3])))
+}
+	') or {
+		panic(err)
+	}
+	assert e.stdout() == '2\n0\n3\n145\n5\n90\n120\n100\n80\n34\n12\n12\n3\n67\n72\n14\n12\n'
+}
+
+fn test_eval_variadic_spread_rejects_invalid_calls() {
+	for source, expected in {
+		'fn size(xs ...int) int { return xs.len }\nfn main() { a := [1, 2, 3]!; println(int_str(size(...a))) }':                         'direct decomposition of fixed array'
+		'fn main() { f := fn (_ int, _ int) int { return 99 }; arr := []int{}; println(int_str(f(...arr))) }':                           'expected 2 arguments, got 0'
+		'fn main() { f := fn (a int, b int) int { return a + b }; arr := []int{}; println(int_str(f(...arr))) }':                        'expected 2 arguments, got 0'
+		'fn pair(a int, b int) int { return a + b }\nfn main() { println(int_str(pair(1, 2, ...[]int{}))) }':                            'too many arguments for spread'
+		'fn pair(a int, b int) int { return a + b }\nfn main() { println(int_str(pair(1, 2, ...[3]))) }':                                'too many arguments for spread'
+	} {
+		mut e := create()
+		e.run_text(source) or {
+			assert err.msg().contains(expected), err.msg()
+			continue
+		}
+		assert false, 'invalid spread was accepted: ${source}'
+	}
+}
+
 fn test_eval_function_literal_captures_escaping_scope() {
 	mut e := create()
 	e.run_text('

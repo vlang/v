@@ -847,8 +847,10 @@ fn (e &Eval) comptime_inferred_call_type_args(node &flat.Node, module_name strin
 	}
 	for i in 0 .. decl.children_count {
 		param := e.child_node(decl, i)
-		if param.kind != .param || i + 1 >= node.children_count { break }
-		comptime_infer_binding(param.typ, e.infer_expr_type_name(e.child(node, i + 1)), params, mut bindings)
+		if param.kind != .param { break }
+		actual_type := e.call_arg_inferred_type_name(node, i + 1)
+		if actual_type == 0 && i + 1 >= node.children_count { break }
+		comptime_infer_binding(param.typ, actual_type, params, mut bindings)
 	}
 	mut args := []u32{cap: params.len}
 	for param in params { args << bindings[flat.source_type_id(param)] or { u32(0) } }
@@ -899,8 +901,9 @@ fn (e &Eval) comptime_call_return_type(node &flat.Node) ?u32 {
 			continue
 		}
 		arg_index := i + if receiver_type != 0 { 0 } else { 1 }
-		if arg_index >= node.children_count { break }
-		comptime_infer_binding(param.typ, e.infer_expr_type_name(e.child(node, arg_index)), params, mut bindings)
+		actual_type := e.call_arg_inferred_type_name(node, arg_index)
+		if actual_type == 0 && arg_index >= node.children_count { break }
+		comptime_infer_binding(param.typ, actual_type, params, mut bindings)
 	}
 	return e.qualify_declared_type_name(target.module_name, target.file_name, comptime_substitute_type(decl.typ, bindings))
 }

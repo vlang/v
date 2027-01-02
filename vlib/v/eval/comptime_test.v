@@ -420,3 +420,49 @@ fn test_comptime_rejects_target_layout_in_portable_c_output() {
 	}
 	assert false, 'missing answer constant'
 }
+
+fn test_comptime_variadic_spread_expands_arrays_and_forwards_varargs() {
+	for source, expected in {
+		'fn size(n ...int) int { return n.len }\nconst answer = size(...[1, 2])':                                                                        i64(2)
+		'fn size(n ...int) int { return n.len }\nconst answer = size(...[]int{})':                                                                       i64(0)
+		'fn size(n ...int) int { return n.len }\nfn all(list []int) int { return size(...list) }\nconst answer = all([1, 2])':                           i64(2)
+		'fn weighted(base int, xs ...int) int {\n\tmut t := base\n\tfor i, x in xs { t += (i + 1) * x }\n\treturn t\n}\nconst answer = weighted(5, ...[10, 20, 30])': i64(145)
+		'fn weighted(base int, xs ...int) int {\n\tmut t := base\n\tfor i, x in xs { t += (i + 1) * x }\n\treturn t\n}\nconst answer = weighted(5, ...[]int{})':       i64(5)
+		'fn weighted(base int, xs ...int) int {\n\tmut t := base\n\tfor i, x in xs { t += (i + 1) * x }\n\treturn t\n}\nconst answer = weighted(...[10, 20, 30])':     i64(90)
+		'fn weighted(xs ...int) int {\n\tmut t := 0\n\tfor i, x in xs { t += (i + 1) * x }\n\treturn t\n}\nfn wrap(n ...int) int { return weighted(...n) }\nconst answer = wrap(2, 3, 4)': i64(20)
+		'fn first[T](xs ...T) T { return xs[0] }\nconst answer = first(...[7, 8, 9])':                                                                   i64(7)
+		'fn count[T](xs ...T) int { return xs.len }\nconst answer = count(...[]string{})':                                                               i64(0)
+		'fn pair(a int, b int) int { return a * 10 + b }\nconst answer = pair(...[3, 4])':                                                               i64(34)
+		'fn pair(a int, b int) int { return a * 10 + b }\nconst answer = pair(...[1, 2, 3])':                                                            i64(12)
+		'fn pair(a int, b int) int { return a * 10 + b }\nconst answer = pair(1, ...[2, 3])':                                                            i64(12)
+		'struct Acc { total int }\nfn (a Acc) pair(x int, y int) int { return a.total + x * 10 + y }\nfn run() int {\n\tacc := Acc{ total: 100 }\n\treturn acc.pair(...[1, 2, 3])\n}\nconst answer = run()': i64(112)
+		'fn run() int {\n\tf := fn (a int, b int) int { return a * 10 + b }\n\treturn f(...[1, 2, 3])\n}\nconst answer = run()':                         i64(12)
+		'fn size(n ...int) int { return n.len }\nfn run() int {\n\ta := [1, 2, 3]!\n\treturn size(...a[..])\n}\nconst answer = run()':                   i64(3)
+	} {
+		assert comptime_value(source, 0)! == Value(expected), source
+	}
+}
+
+fn test_comptime_rejects_invalid_spread_arguments() {
+	for source, expected in {
+		'fn size(n ...int) int { return n.len }\nconst answer = size(...42)':                                                                            'spread argument must be an array'
+		'fn size(n ...int) int { return n.len }\nfn run() int { a := [1, 2, 3]!; return size(...a) }\nconst answer = run()':                             'direct decomposition of fixed array'
+		'fn sum_from(base int, xs ...int) int { return base + xs.len }\nfn run() int { a := [1, 2, 3]!; return sum_from(10, ...a) }\nconst answer = run()': 'direct decomposition of fixed array'
+		'fn run() int { f := fn (_ int, _ int) int { return 99 }; arr := []int{}; return f(...arr) }\nconst answer = run()':                             'expected 2 arguments, got 0'
+		'fn run() int { f := fn (a int, b int) int { return a * 10 + b }; arr := []int{}; return f(...arr) }\nconst answer = run()':                     'expected 2 arguments, got 0'
+		'fn pair(a int, b int) int { return a * 10 + b }\nconst answer = pair(1, 2, 3)':                                                                 'expected 2 arguments, got 3'
+		'fn zero() int { return 0 }\nconst answer = zero(...[1, 2])':                                                                                    'expected 0 arguments, got 2'
+		'fn pair(a int, b int) int { return a * 10 + b }\nconst answer = pair(1, 2, ...[3])':                                                            'too many arguments for spread'
+		'fn pair(a int, b int) int { return a * 10 + b }\nconst answer = pair(1, 2, ...[]int{})':                                                        'too many arguments for spread'
+		'fn pair(a int, b int) int { return a * 10 + b }\nconst answer = pair(...[1])':                                                                  'expected 2 arguments, got 1'
+		'fn pair(a int, b int) int { return a * 10 + b }\nconst answer = pair(...[]int{})':                                                              'expected 2 arguments, got 0'
+		'fn sum_from(base int, xs ...int) int { return base + xs.len }\nconst answer = sum_from(...[]int{})':                                            'expected 1 arguments, got 0'
+		'fn run() int { f := fn (a int, b int) int { return a + b }; return f(1, 2, 3) }\nconst answer = run()':                                         'expected 2 arguments, got 3'
+	} {
+		comptime_value(source, 0) or {
+			assert err.msg().contains(expected), '${source}: ${err.msg()}'
+			continue
+		}
+		assert false, 'invalid spread argument was accepted: ${source}'
+	}
+}

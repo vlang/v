@@ -2133,6 +2133,9 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 		parts << e.qualify_nested_type_name(e.current_module_name(), node.typ)
 		return flat.source_type_composition(.function_type, parts)
 	}
+	if _ := e.spread_expr_id(id) {
+		return e.spread_elem_type_name(id)
+	}
 	if node.typ != 0 {
 		return e.qualify_expected_type_name(e.current_module_name(), node.typ)
 	}
@@ -3523,19 +3526,7 @@ fn (mut e Eval) eval_expr_flow(id flat.NodeId) !FlowSignal {
 		}
 		.in_expr { return e.eval_in_expr_flow(node) }
 		.array_literal {
-			mut values := []Value{}
-			elem_type_name := e.array_literal_elem_type_name(node)
-			for child_id in e.children(node) {
-				child_signal := e.eval_expr_flow_expected(child_id, elem_type_name)!
-				if child_signal.kind != .normal {
-					return child_signal
-				}
-				values << e.adapt_value_to_type_name(flow_value(child_signal), elem_type_name)
-			}
-			return value_flow(ArrayValue{
-				elem_type_name: elem_type_name
-				values:         values
-			})
+			return e.eval_array_literal_flow_expected(node, e.array_literal_elem_type_name(node))
 		}
 		.array_init {
 			return e.eval_array_init_flow(node)
@@ -3593,6 +3584,15 @@ fn (mut e Eval) eval_expr_flow_expected(id flat.NodeId, expected_type_id u32) !F
 				.paren {
 					return e.eval_expr_flow_expected(e.child(node, 0), expected_type_id)
 				}
+				.array_literal {
+					elem_type_name := e.array_literal_elem_type_name(node)
+					resolved_elem := if elem_type_name != 0 {
+						elem_type_name
+					} else {
+						array_elem_type_name_from_type(e.comptime_unaliased_type(expected_type_id))
+					}
+					return e.eval_array_literal_flow_expected(node, resolved_elem)
+				}
 				else {}
 			}
 		}
@@ -3607,6 +3607,21 @@ fn (mut e Eval) eval_expr_flow_expected(id flat.NodeId, expected_type_id u32) !F
 		return value_flow(comptime_error_result(flow_value(signal)))
 	}
 	return signal
+}
+
+fn (mut e Eval) eval_array_literal_flow_expected(node &flat.Node, elem_type_name u32) !FlowSignal {
+	mut values := []Value{}
+	for child_id in e.children(node) {
+		child_signal := e.eval_expr_flow_expected(child_id, elem_type_name)!
+		if child_signal.kind != .normal {
+			return child_signal
+		}
+		values << e.adapt_value_to_type_name(flow_value(child_signal), elem_type_name)
+	}
+	return value_flow(ArrayValue{
+		elem_type_name: elem_type_name
+		values:         values
+	})
 }
 
 fn (e &Eval) current_return_type() u32 {
@@ -4274,14 +4289,103 @@ fn (e &Eval) map_method_param_type_names(receiver MapValue, method_name string) 
 	}
 }
 
+fn (e &Eval) spread_expr_id(id flat.NodeId) ?flat.NodeId {
+	if int(id) < 0 {
+		return none
+	}
+	node := e.node(id)
+	if node.kind == .prefix && node.op == .none && node.value_text() == '...'
+		&& node.children_count > 0 {
+		return e.child(node, 0)
+	}
+	return none
+}
+
+fn (e &Eval) spread_elem_type_name(id flat.NodeId) u32 {
+	spread_id := e.spread_expr_id(id) or { return 0 }
+	spread_type := e.infer_expr_type_name(spread_id)
+	if spread_type == 0 {
+		return 0
+	}
+	unwrapped := e.comptime_unaliased_type(eval_pointer_base_type_id(e.comptime_unaliased_type(spread_type)))
+	return array_elem_type_name_from_type(unwrapped)
+}
+
+fn (e &Eval) call_arg_inferred_type_name(call &flat.Node, arg_index int) u32 {
+	if arg_index < call.children_count {
+		return e.infer_expr_type_name(e.child(call, arg_index))
+	}
+	if call.children_count > 1 {
+		last_id := e.child(call, call.children_count - 1)
+		if _ := e.spread_expr_id(last_id) {
+			return e.infer_expr_type_name(last_id)
+		}
+	}
+	return 0
+}
+
 fn (mut e Eval) eval_call_arg_values(node &flat.Node, expected_types_ids []u32) !FlowSignal {
 	mut args := []Value{}
 	mut mut_lvalues := map[int]ResolvedLvalue{}
 	for child_index in 1 .. node.children_count {
-		arg_index := child_index - 1
+		arg_index := args.len
 		expected_type := call_arg_expected_type(expected_types_ids, arg_index)
 		value_expected_type := call_arg_value_expected_type(expected_type)
 		arg_id := e.child(node, child_index)
+		if spread_id := e.spread_expr_id(arg_id) {
+			is_variadic := expected_types_ids.len > 0
+				&& flat.source_type_shape(expected_types_ids.last()).has(.variadic)
+			if !is_variadic && expected_types_ids.len > 0 && args.len >= expected_types_ids.len {
+				return error(if e.comptime_mode {
+					'vmeta: too many arguments for spread'
+				} else {
+					'v.eval: too many arguments for spread'
+				})
+			}
+			if e.comptime_mode && value_expected_type != 0 {
+				e.comptime_check_error_interface_conversion(e.spread_elem_type_name(arg_id),
+					value_expected_type)!
+			}
+			spread_expected_type := if value_expected_type != 0 {
+				flat.source_type_composition_one(.array, value_expected_type)
+			} else {
+				u32(0)
+			}
+			signal := e.eval_expr_flow_expected(spread_id, spread_expected_type)!
+			if signal.kind != .normal { return signal }
+			mut spread_value := flow_value(signal)
+			for spread_value is ReferenceValue {
+				spread_value = e.reference_read(spread_value as ReferenceValue)!
+			}
+			if spread_value !is ArrayValue {
+				return error(if e.comptime_mode {
+					'vmeta: spread argument must be an array'
+				} else {
+					'v.eval: spread argument must be an array'
+				})
+			}
+			spread_array := spread_value as ArrayValue
+			if spread_array.is_fixed && is_variadic && arg_index == expected_types_ids.len - 1 {
+				return error(if e.comptime_mode {
+					'vmeta: direct decomposition of fixed array is not allowed, convert the fixed array to normal array via arr[..]'
+				} else {
+					'v.eval: direct decomposition of fixed array is not allowed, convert the fixed array to normal array via arr[..]'
+				})
+			}
+			items := e.array_values(spread_array)!
+			if !is_variadic && expected_types_ids.len > 0 {
+				remaining := expected_types_ids.len - args.len
+				limit := if items.len > remaining { remaining } else { items.len }
+				for item in items[..limit] {
+					args << item
+				}
+			} else {
+				for item in items {
+					args << item
+				}
+			}
+			continue
+		}
 		if e.node(arg_id).kind == .field_init {
 			signal := e.eval_named_call_arg_values(node, child_index, value_expected_type)!
 			if signal.kind != .normal { return signal }
@@ -4542,12 +4646,18 @@ fn (mut e Eval) write_back_fn_value(callee_id flat.NodeId, result CallResult) ! 
 }
 
 fn (mut e Eval) write_back_mutated_arg_values(node &flat.Node, mutated_args map[int]Value, mut_lvalues map[int]ResolvedLvalue) ! {
+	mut written := map[int]bool{}
 	for child_index := 1; child_index < node.children_count; child_index++ {
+		arg_id := e.child(node, child_index)
+		if _ := e.spread_expr_id(arg_id) {
+			break
+		}
 		arg_index := child_index - 1
 		if arg_index !in mutated_args {
 			continue
 		}
 		value := mutated_args[arg_index] or { continue }
+		written[arg_index] = true
 		if resolved := mut_lvalues[arg_index] {
 			signal := e.write_resolved_lvalue_flow(resolved, value)!
 			if signal.kind != .normal {
@@ -4555,9 +4665,19 @@ fn (mut e Eval) write_back_mutated_arg_values(node &flat.Node, mutated_args map[
 			}
 			continue
 		}
-		arg_id := e.child(node, child_index)
 		if e.is_assignable_target(arg_id) {
 			e.update_target(arg_id, value)!
+		}
+	}
+	for arg_index, value in mutated_args {
+		if written[arg_index] {
+			continue
+		}
+		if resolved := mut_lvalues[arg_index] {
+			signal := e.write_resolved_lvalue_flow(resolved, value)!
+			if signal.kind != .normal {
+				return error('v.eval: unexpected `${signal.kind}` escaped mut argument writeback')
+			}
 		}
 	}
 }
@@ -4597,6 +4717,14 @@ fn (mut e Eval) call_fn_value(fv FnValue, args []Value) !CallResult {
 			continue
 		}
 		break
+	}
+	min_args := e.minimum_arg_count(params)
+	if args.len < min_args {
+		return error('v.eval: `${fv.module_name}.<anonymous>` expected ${min_args} arguments, got ${args.len}')
+	}
+	if e.comptime_mode && args.len > params.len
+		&& (params.len == 0 || !flat.source_type_shape(e.node(params[params.len - 1]).typ).has(.variadic)) {
+		return error('vmeta: `${fv.module_name}.<anonymous>` expected ${params.len} arguments, got ${args.len}')
 	}
 	e.open_scope()
 	e.call_stack << CallFrame{
