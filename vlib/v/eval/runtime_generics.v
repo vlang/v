@@ -75,6 +75,7 @@ fn (e &Eval) specialized_call_param_type_names(call &flat.Node, target FunctionD
 		if arg_index >= call.children_count { break }
 		comptime_infer_binding(param.typ, e.infer_expr_type_name(e.child(call, arg_index)), params, mut bindings)
 	}
+	e.infer_generic_lambda_bindings(call, decl, receiver_type, params, mut bindings)
 	mut types := []u32{}
 	for i in 0 .. decl.children_count {
 		param := e.child_node(decl, i)
@@ -145,6 +146,9 @@ fn (e &Eval) fn_value_call_return_type(call &flat.Node) ?u32 {
 	}
 	mut bindings := e.fn_value_type_bindings(fv, [], type_args)
 	decl := e.node(fv.node)
+	if decl.kind == .lambda_expr {
+		return if fv.return_type != 0 { fv.return_type } else { none }
+	}
 	params := decl.generic_params()
 	mut arg_index := 1
 	for child_id in e.children(decl) {
@@ -173,7 +177,11 @@ fn (mut e Eval) eval_generic_closure_call(call &flat.Node, callee &flat.Node) !G
 		file_name:     fv.file_name
 		type_bindings: e.fn_value_type_bindings(fv, [], type_args)
 	}]
-	expected := context.fn_literal_param_type_names_in_module(e.node(fv.node), fv.module_name)
+	expected := if e.node(fv.node).kind == .lambda_expr {
+		fv.param_types.clone()
+	} else {
+		context.fn_literal_param_type_names_in_module(e.node(fv.node), fv.module_name)
+	}
 	args := e.eval_call_arg_values(call, expected)!
 	if args.kind != .normal { return GenericClosureCall{ found: true, signal: args } }
 	e.comptime_type_args = type_args
@@ -298,6 +306,7 @@ fn (e &Eval) inferred_method_type_args(node &flat.Node, receiver Value, receiver
 			comptime_infer_binding(param.typ, e.infer_expr_type_name(e.child(node, i)), params, mut bindings)
 		}
 	}
+	e.infer_generic_lambda_bindings(node, decl, typ, params, mut bindings)
 	mut args := []u32{cap: explicit_params.len}
 	for param in explicit_params { args << bindings[flat.source_type_id(param)] or { u32(0) } }
 	return args

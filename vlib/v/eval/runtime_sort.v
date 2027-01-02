@@ -116,22 +116,22 @@ fn (mut e Eval) array_sort_precedes(receiver ArrayValue, left_index int, right_i
 			e.close_scope()!
 			return error('v.eval: array sorting lambda expects two parameters')
 		}
-		left_name := e.node(e.child(expression, 0)).value
-		right_name := e.node(e.child(expression, 1)).value
+		left_param := e.child(expression, 0)
+		right_param := e.child(expression, 1)
 		if comparator.compare_int {
 			pointer_type := flat.source_type_composition_one(.pointer, receiver.elem_type_name)
-			e.declare_var_typed(left_name, e.container_element_reference(receiver, Value(i64(left_index)))!, pointer_type)
-			e.declare_var_typed(right_name, e.container_element_reference(receiver, Value(i64(right_index)))!, pointer_type)
+			e.declare_node_var_typed(left_param, e.container_element_reference(receiver, Value(i64(left_index)))!, pointer_type)
+			e.declare_node_var_typed(right_param, e.container_element_reference(receiver, Value(i64(right_index)))!, pointer_type)
 		} else {
-			e.declare_var_typed(left_name, left, receiver.elem_type_name)
-			e.declare_var_typed(right_name, right, receiver.elem_type_name)
+			e.declare_node_var_typed(left_param, left, receiver.elem_type_name)
+			e.declare_node_var_typed(right_param, right, receiver.elem_type_name)
 		}
 		body = e.child(expression, 2)
 	} else {
 		e.declare_var_typed('a', left, receiver.elem_type_name)
 		e.declare_var_typed('b', right, receiver.elem_type_name)
 	}
-	signal := e.eval_expr_flow(body)!
+	signal := e.eval_value_expr_flow(body)!
 	e.close_scope()!
 	if signal.kind != .normal { return signal }
 	if comparator.compare_int {

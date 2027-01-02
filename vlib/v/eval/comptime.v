@@ -248,6 +248,8 @@ fn (e &Eval) comptime_unaliased_type(typ u32) u32 {
 		seen[resolved] = true
 		if alias := e.type_alias_info_in_module(resolved, e.current_module_name()) {
 			resolved = e.qualify_declared_type_name(alias.module_name, alias.file_name, alias.target)
+		} else if alias := e.generic_alias_info(resolved, e.current_module_name()) {
+			resolved = e.qualify_declared_type_name(alias.module_name, alias.file_name, alias.target)
 		} else {
 			return resolved
 		}
@@ -850,6 +852,7 @@ fn (e &Eval) comptime_inferred_call_type_args(node &flat.Node, module_name strin
 		if param.kind != .param || i + 1 >= node.children_count { break }
 		comptime_infer_binding(param.typ, e.infer_expr_type_name(e.child(node, i + 1)), params, mut bindings)
 	}
+	e.infer_generic_lambda_bindings(node, decl, 0, params, mut bindings)
 	mut args := []u32{cap: params.len}
 	for param in params { args << bindings[flat.source_type_id(param)] or { u32(0) } }
 	return args
@@ -902,6 +905,7 @@ fn (e &Eval) comptime_call_return_type(node &flat.Node) ?u32 {
 		if arg_index >= node.children_count { break }
 		comptime_infer_binding(param.typ, e.infer_expr_type_name(e.child(node, arg_index)), params, mut bindings)
 	}
+	e.infer_generic_lambda_bindings(node, decl, receiver_type, params, mut bindings)
 	return e.qualify_declared_type_name(target.module_name, target.file_name, comptime_substitute_type(decl.typ, bindings))
 }
 
