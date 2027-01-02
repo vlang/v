@@ -264,3 +264,24 @@ pub fn in_out_bounce(x f64) f64 {
 		(1.0 + out_bounce(2.0 * x - 1.0)) / 2.0
 	}
 }
+
+// animate samples `easing` across `frames` evenly spaced points in `[0.0, 1.0]`,
+// linearly mapping each eased value into the range `[from, to]`.
+// Returns an empty slice when `frames <= 0`, and a single sample evaluated at
+// `t = 0.0` when `frames == 1`.
+// Originally ported from vlang-science/vsl (`vsl.easings.animate`).
+pub fn animate(easing EasingFN, from f64, to f64, frames int) []f64 {
+	if frames <= 0 {
+		return []f64{}
+	}
+	span := to - from
+	if frames == 1 {
+		return [from + easing(0.0) * span]
+	}
+	mut result := []f64{len: frames}
+	inv := 1.0 / f64(frames - 1)
+	for i in 0 .. frames {
+		result[i] = from + easing(f64(i) * inv) * span
+	}
+	return result
+}
