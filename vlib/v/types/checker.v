@@ -1736,6 +1736,15 @@ pub mut:
 	// What the signature tables say about the callees of the bodies being
 	// checked (see CalleeMemo); nil outside check_fn_items_serial.
 	callee_memo &CalleeMemo = unsafe { nil }
+	// should_diagnose_with_dependencies for the function being checked
+	// (see current_fn_is_diagnosed). States: 0 not asked yet, 1 false, 2 true.
+	diagnosed_fn_memo_armed  bool
+	diagnosed_fn_memo_id     int = -1
+	diagnosed_fn_memo_sizes  int
+	diagnosed_fn_memo_flags  int
+	diagnosed_fn_memo_file   string
+	diagnosed_fn_memo_module string
+	diagnosed_fn_memo_states [2]u8
 	// The memo of a batch fork, which lives and dies with the fork's arena and
 	// serves every chunk of the batch.
 	callee_memo_store &CalleeMemo = unsafe { nil }

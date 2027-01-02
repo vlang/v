@@ -8875,6 +8875,47 @@ fn (tc &TypeChecker) should_diagnose_with_dependencies(id flat.NodeId, include_d
 		&& tc.node_is_on_multiple_module_import_line(id) {
 		return false
 	}
+	// What is left asks about the function being checked and the file it is
+	// checked in, not about the node: the answer stays while those two and the
+	// tables of selected files and of the functions they call do. It is kept
+	// for one body of check_fn_items_serial, whose node ids do not change.
+	fn_id := tc.fn_context.node_id
+	if fn_id < 0 || !tc.diagnosed_fn_memo_armed {
+		return tc.current_fn_is_diagnosed(include_dependencies)
+	}
+	sizes := tc.diagnostic_files.len + tc.selected_file_called_fns.len
+	// The rest of what current_fn_is_diagnosed reads of the function's context.
+	flags := (tc.fn_context.generic_params.len << 2) | (int(tc.fn_context.concrete_generic_receiver_specialization) << 1) | int(tc.checker_fixture_mode)
+	slot := if include_dependencies { 1 } else { 0 }
+	// The memo is a cache behind a read-only query, like the other checker memos.
+	mut wtc := unsafe { tc }
+	if tc.diagnosed_fn_memo_id != fn_id || tc.diagnosed_fn_memo_sizes != sizes
+		|| tc.diagnosed_fn_memo_flags != flags
+		|| tc.diagnosed_fn_memo_file.str != tc.cur_file.str
+		|| tc.diagnosed_fn_memo_file.len != tc.cur_file.len
+		|| tc.diagnosed_fn_memo_module.str != tc.cur_module.str
+		|| tc.diagnosed_fn_memo_module.len != tc.cur_module.len {
+		wtc.diagnosed_fn_memo_id = fn_id
+		wtc.diagnosed_fn_memo_sizes = sizes
+		wtc.diagnosed_fn_memo_flags = flags
+		wtc.diagnosed_fn_memo_file = tc.cur_file
+		wtc.diagnosed_fn_memo_module = tc.cur_module
+		wtc.diagnosed_fn_memo_states[0] = 0
+		wtc.diagnosed_fn_memo_states[1] = 0
+	}
+	if tc.diagnosed_fn_memo_states[slot] == 0 {
+		wtc.diagnosed_fn_memo_states[slot] = if tc.current_fn_is_diagnosed(include_dependencies) {
+			u8(2)
+		} else {
+			u8(1)
+		}
+	}
+	return tc.diagnosed_fn_memo_states[slot] == 2
+}
+
+// current_fn_is_diagnosed is the part of should_diagnose_with_dependencies
+// that the function being checked and its file decide.
+fn (tc &TypeChecker) current_fn_is_diagnosed(include_dependencies bool) bool {
 	if tc.fn_context.node_id >= 0 && tc.fn_context.node_id < tc.a.specialized_fn_nodes.len
 		&& tc.a.specialized_fn_nodes[tc.fn_context.node_id] {
 		if tc.checker_fixture_mode && tc.diagnostic_files.len > 0 {

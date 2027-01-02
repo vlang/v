@@ -3760,6 +3760,8 @@ fn (mut tc TypeChecker) check_fn_items_serial(items []CheckWorkItem) {
 			memo.begin(it.range_lo, it.fn_idx)
 			smartcast_keys.arm(it.range_lo, it.fn_idx)
 			tc.smartcast_key_filter = smartcast_keys
+			tc.diagnosed_fn_memo_armed = true
+			tc.diagnosed_fn_memo_id = -1
 			tc.check_fn_decl_semantics_with_context(it.fn_idx, node, it.file, it.module,
 				mut reusable_context)
 			reusable_context.reset_for_sibling_check()
@@ -3776,6 +3778,7 @@ fn (mut tc TypeChecker) check_fn_items_serial(items []CheckWorkItem) {
 	memo.active = false
 	tc.smartcast_key_filter = unsafe { nil }
 	tc.callee_memo = unsafe { nil }
+	tc.diagnosed_fn_memo_armed = false
 	tc.check_range_lo = -1
 	tc.check_range_hi = -1
 }
