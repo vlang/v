@@ -2608,6 +2608,8 @@ fn (mut b Builder) register_functions() {
 		b.register_bounds_panic_stub()
 	}
 	b.register_string_builder_stubs()
+	b.register_wasm_string_method_stubs()
+	b.register_wasm_array_method_stubs()
 	b.register_path_runtime_stubs()
 	b.register_map_runtime_stubs()
 	if b.m.target.ptr_size == 8 { b.register_native_map_format_helpers() }
@@ -4563,7 +4565,11 @@ fn (mut b Builder) generate_string_plus_many_body(func_id int) {
 fn (mut b Builder) register_array_runtime_stubs() {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_array := b.m.type_store.get_ptr(b.array_type)
-	b.register_native_array_growth()
+	if b.m.target.ptr_size == 4 {
+		b.register_wasm_array_growth()
+	} else {
+		b.register_native_array_growth()
+	}
 
 	mut p3 := []TypeID{}
 	p3 << b.i64_type
@@ -5101,15 +5107,21 @@ fn (mut b Builder) generate_builder_new_body(func_id int) {
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	fn_ref := b.m.add_value(.func_ref, b.void_type, 'array_new', b.runtime_fn_id('array_new'))
 	builder := b.block_instr4(.call, entry, b.array_type, fn_ref, one, zero, initial_size)
+	if b.m.target.ptr_size == 4 {
+		// A builder is `.noslices | .managed`, so that it releases the buffers it outgrows.
+		slot := b.block_instr0(.alloca, entry, b.m.type_store.get_ptr(b.array_type))
+		b.block_instr2(.store, entry, b.void_type, builder, slot)
+		b.block_instr2(.store, entry, b.void_type, b.m.get_or_add_const(b.u32_type, '17'),
+			b.block_struct_field_ptr(entry, slot, b.array_type, 4))
+		result := b.block_instr1(.load, entry, b.array_type, slot)
+		b.block_instr1(.ret, entry, b.void_type, result)
+		return
+	}
 	b.block_instr1(.ret, entry, b.void_type, builder)
 }
 
-// Native slices borrow their backing storage even when the append fits in capacity.
+// Slices borrow their backing storage even when the append fits in capacity.
 fn (mut b Builder) branch_for_bulk_append(func_id int, entry BlockID, arr ValueID, cap ValueID, needs_grow ValueID, grow BlockID, copy_block BlockID) {
-	if b.m.target.ptr_size == 4 {
-		b.block_instr3(.br, entry, b.void_type, needs_grow, ValueID(grow), ValueID(copy_block))
-		return
-	}
 	check := b.m.add_block(func_id, 'append_check_slice')
 	detach := b.m.add_block(func_id, 'append_detach')
 	b.block_instr3(.br, entry, b.void_type, needs_grow, ValueID(grow), ValueID(check))
@@ -5118,7 +5130,7 @@ fn (mut b Builder) branch_for_bulk_append(func_id int, entry BlockID, arr ValueI
 	bits := b.block_instr2(.and_, check, b.u32_type, flags, b.m.get_or_add_const(b.u32_type, '64'))
 	is_slice := b.block_instr2(.ne, check, b.i1_type, bits, b.m.get_or_add_const(b.u32_type, '0'))
 	b.block_instr3(.br, check, b.void_type, is_slice, ValueID(detach), ValueID(copy_block))
-	grow_ref := b.m.add_value(.func_ref, b.void_type, '__ssa_array_grow', b.fn_ids['__ssa_array_grow'])
+	grow_ref := b.m.add_value(.func_ref, b.void_type, '__ssa_array_grow', b.runtime_fn_id('__ssa_array_grow'))
 	b.block_instr3(.call, detach, b.void_type, grow_ref, arr, cap)
 	b.block_instr1(.jmp, detach, b.void_type, ValueID(copy_block))
 }
@@ -5147,16 +5159,8 @@ fn (mut b Builder) emit_builder_append(func_id int, start BlockID, builder_ptr V
 	two := b.m.get_or_add_const(b.i64_type, '2')
 	double_needed := b.block_instr2(.mul, blk_grow, b.i64_type, needed, two)
 	new_cap := b.block_instr2(.add, blk_grow, b.i64_type, double_needed, two)
-	if b.m.target.ptr_size == 4 {
-		old_data := b.block_instr1(.load, blk_grow, ptr_i8, data_ptr)
-		realloc_ref := b.m.add_value(.func_ref, b.void_type, 'realloc', b.runtime_fn_id('realloc'))
-		new_data := b.block_instr3(.call, blk_grow, ptr_i8, realloc_ref, old_data, new_cap)
-		b.block_instr2(.store, blk_grow, b.void_type, new_data, data_ptr)
-		b.block_instr2(.store, blk_grow, b.void_type, new_cap, cap_ptr)
-	} else {
-		grow_ref := b.m.add_value(.func_ref, b.void_type, '__ssa_array_grow', b.fn_ids['__ssa_array_grow'])
-		b.block_instr3(.call, blk_grow, b.void_type, grow_ref, builder_ptr, new_cap)
-	}
+	grow_ref := b.m.add_value(.func_ref, b.void_type, '__ssa_array_grow', b.runtime_fn_id('__ssa_array_grow'))
+	b.block_instr3(.call, blk_grow, b.void_type, grow_ref, builder_ptr, new_cap)
 	b.block_instr1(.jmp, blk_grow, b.void_type, ValueID(blk_copy))
 
 	data := b.block_instr1(.load, blk_copy, ptr_i8, data_ptr)
@@ -9202,19 +9206,8 @@ fn (mut b Builder) generate_array_push_body(func_id int) {
 	empty_addend := b.block_instr1(.zext, blk_grow, b.i64_type, empty_cap)
 	empty_addend_scaled := b.block_instr2(.mul, blk_grow, b.i64_type, empty_addend, two)
 	new_cap := b.block_instr2(.add, blk_grow, b.i64_type, double_cap, empty_addend_scaled)
-	if b.m.target.ptr_size == 4 {
-		old_data := b.block_instr1(.load, blk_grow, ptr_i8, data_ptr)
-		elem_size_grow32 := b.block_load_native_int(blk_grow, elem_size_ptr)
-		elem_size_grow := b.block_instr1(.zext, blk_grow, b.i64_type, elem_size_grow32)
-		new_size := b.block_instr2(.mul, blk_grow, b.i64_type, new_cap, elem_size_grow)
-		realloc_ref := b.m.add_value(.func_ref, b.void_type, 'realloc', b.runtime_fn_id('realloc'))
-		new_data := b.block_instr3(.call, blk_grow, ptr_i8, realloc_ref, old_data, new_size)
-		b.block_instr2(.store, blk_grow, b.void_type, new_data, data_ptr)
-		b.block_instr2(.store, blk_grow, b.void_type, new_cap, cap_ptr)
-	} else {
-		grow_ref := b.m.add_value(.func_ref, b.void_type, '__ssa_array_grow', b.fn_ids['__ssa_array_grow'])
-		b.block_instr3(.call, blk_grow, b.void_type, grow_ref, arr_ptr, new_cap)
-	}
+	grow_ref := b.m.add_value(.func_ref, b.void_type, '__ssa_array_grow', b.runtime_fn_id('__ssa_array_grow'))
+	b.block_instr3(.call, blk_grow, b.void_type, grow_ref, arr_ptr, new_cap)
 	b.block_instr1(.jmp, blk_grow, b.void_type, ValueID(blk_store))
 
 	flags := b.block_instr1(.load, blk_check_unique, b.u32_type, flags_ptr)
@@ -9277,19 +9270,8 @@ fn (mut b Builder) generate_array_push_many_body(func_id int) {
 	two := b.m.get_or_add_const(b.i64_type, '2')
 	new_cap_base := b.block_instr2(.mul, blk_grow, b.i64_type, new_len, two)
 	new_cap := b.block_instr2(.add, blk_grow, b.i64_type, new_cap_base, two)
-	if b.m.target.ptr_size == 4 {
-		old_data := b.block_instr1(.load, blk_grow, ptr_i8, data_ptr)
-		elem_size_grow32 := b.block_load_native_int(blk_grow, elem_size_ptr)
-		elem_size_grow := b.block_instr1(.zext, blk_grow, b.i64_type, elem_size_grow32)
-		new_size := b.block_instr2(.mul, blk_grow, b.i64_type, new_cap, elem_size_grow)
-		realloc_ref := b.m.add_value(.func_ref, b.void_type, 'realloc', b.runtime_fn_id('realloc'))
-		new_data := b.block_instr3(.call, blk_grow, ptr_i8, realloc_ref, old_data, new_size)
-		b.block_instr2(.store, blk_grow, b.void_type, new_data, data_ptr)
-		b.block_instr2(.store, blk_grow, b.void_type, new_cap, cap_ptr)
-	} else {
-		grow_ref := b.m.add_value(.func_ref, b.void_type, '__ssa_array_grow', b.fn_ids['__ssa_array_grow'])
-		b.block_instr3(.call, blk_grow, b.void_type, grow_ref, arr_ptr, new_cap)
-	}
+	grow_ref := b.m.add_value(.func_ref, b.void_type, '__ssa_array_grow', b.runtime_fn_id('__ssa_array_grow'))
+	b.block_instr3(.call, blk_grow, b.void_type, grow_ref, arr_ptr, new_cap)
 	b.block_instr1(.jmp, blk_grow, b.void_type, ValueID(blk_copy))
 
 	data := b.block_instr1(.load, blk_copy, ptr_i8, data_ptr)
@@ -17324,6 +17306,19 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 		}
 		if fn_node.value_text() == 'repeat_to_depth' && node.children_count > 2 {
 			return b.build_array_repeat_call(base_id, b.a.child(&node, 1), b.a.child(&node, 2))
+		}
+		// The WASM build has no builtin source body for these, and the suffix
+		// fallback above binds them to an unrelated map or builder stub. The index
+		// can change the array, so evaluate it before taking the address.
+		if fn_node.value_text() == 'delete' && node.children_count > 1
+			&& b.m.target.ptr_size == 4 {
+			index := b.coerce_int_value(b.build_expr(b.a.child(&node, 1)), b.i64_type)
+			arr := b.build_lvalue_addr(base_id)
+			return b.emit_runtime_call('array__delete', b.void_type, [arr, index])
+		}
+		if fn_node.value_text() == 'free' && b.m.target.ptr_size == 4 {
+			arr := b.build_lvalue_addr(base_id)
+			return b.emit_runtime_call('array__free', b.void_type, [arr])
 		}
 	}
 	if fn_node.kind == .selector && fn_node.value_text() == 'delete' && node.children_count > 1

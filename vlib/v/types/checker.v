@@ -1577,6 +1577,7 @@ pub mut:
 	no_main                       bool
 	nofloat                       bool
 	is_js_backend                 bool
+	is_wasm_backend               bool
 	warn_about_allocs             bool
 	warns_are_errors              bool
 	explicit_warns_are_errors     bool
@@ -1938,6 +1939,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		valid_diagnostic_fast:                 tc.valid_diagnostic_fast
 		valid_resolution_fast:                 tc.valid_resolution_fast
 		is_js_backend:                         tc.is_js_backend
+		is_wasm_backend:                       tc.is_wasm_backend
 		cross_target_prefs:                    tc.cross_target_prefs
 		max_generic_instances:                 tc.max_generic_instances
 		orm_schema:                            tc.orm_schema

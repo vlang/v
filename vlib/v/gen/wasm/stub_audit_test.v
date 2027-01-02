@@ -698,7 +698,7 @@ fn stub_additional_cases() []StubCase {
 	return [
 		StubCase{
 			tag:     'interp_plain_float'
-			stub:    'f64.str - not registered for wasm'
+			stub:    'f64.str - compiled from float_wasm32.v, which this audit does not parse'
 			source:  '
 fn main() {
 	f := 1.5
@@ -710,7 +710,7 @@ fn main() {
 		},
 		StubCase{
 			tag:     'float_str_method'
-			stub:    'f64.str - not registered for wasm'
+			stub:    'f64.str - compiled from float_wasm32.v, which this audit does not parse'
 			source:  '
 fn main() {
 	a := 1.5.str()

@@ -253,6 +253,16 @@ fn test_rsplit_nth() {
 	assert e.rsplit_nth(',', 3).len == 3
 }
 
+// Growing a copy of the result must not release the buffer that the result uses.
+fn test_split_result_survives_the_growth_of_its_copy() {
+	parts := 'a,b'.split(',')
+	assert !parts.flags.has(.noslices)
+	mut copy := parts
+	copy << 'c'
+	assert parts == ['a', 'b']
+	assert copy == ['a', 'b', 'c']
+}
+
 // An empty delimiter must split on runes, not bytes, so a multi-byte
 // character is never torn across two parts. Every existing test of an empty
 // delimiter used ASCII, where one byte and one rune are the same thing.

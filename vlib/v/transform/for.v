@@ -1011,9 +1011,10 @@ fn (t &Transformer) range_loop_var_type_name(low_id NodeId) u32 {
 // scan with `string.split_next`, which yields the same owned parts as `split` without
 // building the `[]string` first, and stops allocating parts at `break`. The receiver's bytes
 // are cloned once before the loop, so reassigning it or modifying its aliased backing storage
-// in the body does not change the parts, as with the eager `split`.
+// in the body does not change the parts, as with the eager `split`. The WASM backend has no
+// source for `string_index_byte`, which `split_next` calls, so it keeps `split`.
 fn (mut t Transformer) lower_split_for_in(node Node, key_id NodeId, val_id NodeId, container_id NodeId) ?[]NodeId {
-	if node.op == .amp || container_id < 0 || isnil(t.tc) || t.tc.autofree_mode
+	if node.op == .amp || container_id < 0 || isnil(t.tc) || t.tc.autofree_mode || t.tc.is_wasm_backend
 		|| t.tc.ownership_type_requires_destruction(t.tc.parse_type(flat.source_type_string)) {
 		return none
 	}
