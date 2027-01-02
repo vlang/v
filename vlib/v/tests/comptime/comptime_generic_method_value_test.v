@@ -33,6 +33,28 @@ enum ComptimeEnum {
 
 type ComptimeSum = int | string
 
+// Its field has the name of a generic method, so `box.with_arg[key]` is a map lookup.
+struct ComptimeBox {
+	with_arg map[string]string
+}
+
+fn new_comptime_box(value string) ComptimeBox {
+	return ComptimeBox{{
+		'k': value
+	}}
+}
+
+fn (b ComptimeBox) me() ComptimeBox {
+	return b
+}
+
+fn find_comptime_box(name string) ?ComptimeBox {
+	if name == 'a' { return new_comptime_box('found') }
+	return none
+}
+
+type ComptimeBoxSum = ComptimeBox | int
+
 fn test_generic_method_value_in_comptime_fields_loop() {
 	h := GenericMethodHolder[string]{'q'}
 	mut names := []string{}
@@ -123,4 +145,94 @@ fn test_generic_method_value_in_nested_comptime_loops() {
 		}
 	}
 	assert names == ["a red q1 ['q2']", "a green q1 ['q2']", "b red q1 ['q2']", "b green q1 ['q2']"]
+}
+
+fn test_branch_locals_in_loop_dependent_expressions() {
+	key := 'k'
+	mut values := []string{}
+	$for field in ComptimeFieldsOwner.fields {
+		from_if := if field.name == 'a' {
+			s := new_comptime_box('if')
+			s.me().with_arg[key]
+		} else {
+			'-'
+		}
+		from_match := match field.name {
+			'a' {
+				s := new_comptime_box('match')
+				s.me().with_arg[key]
+			}
+			else {
+				'-'
+			}
+		}
+		from_or := find_comptime_box(field.name) or {
+			s := new_comptime_box('or')
+			s.me()
+		}
+		from_guard := if box := find_comptime_box(field.name) {
+			box.me().with_arg[key]
+		} else {
+			'-'
+		}
+		from_unsafe := unsafe {
+			s := new_comptime_box(field.name)
+			s.me().with_arg[key]
+		}
+		values << [from_if, from_match, from_or.with_arg[key], from_guard, from_unsafe].join(' ')
+	}
+	assert values == ['if match found found a', '- - or - b']
+}
+
+fn comptime_branch_locals[T](_ T) []string {
+	key := 'k'
+	mut values := []string{}
+	$for field in T.fields {
+		value := if field.name == 'a' {
+			s := new_comptime_box('generic')
+			s.me().with_arg[key]
+		} else {
+			field.name
+		}
+		values << value
+	}
+	return values
+}
+
+fn test_branch_locals_in_loop_dependent_expressions_of_generic_fn() {
+	assert comptime_branch_locals(ComptimeFieldsOwner{}) == ['generic', 'b']
+	assert comptime_branch_locals(ComptimeBox{}) == ['with_arg']
+}
+
+fn test_shadowed_generic_method_receiver_in_comptime_loop() {
+	h := GenericCallbackHolder[string]{'q'}
+	a := h
+	it := h
+	key := 'k'
+	mut values := []string{}
+	$for field in ComptimeFieldsOwner.fields {
+		from_if := if field.name == 'a' {
+			h := new_comptime_box('inner')
+			h.with_arg[key]
+		} else {
+			'-'
+		}
+		boxes := [new_comptime_box('y'), new_comptime_box('x')]
+		from_it := field.name + boxes.map(it.with_arg[key]).join('')
+		from_sorted := field.name + boxes.sorted(a.with_arg[key] < b.with_arg[key])[0].with_arg[key]
+		values << [from_if, from_it, from_sorted].join(' ')
+	}
+	assert values == ['inner ayx ax', '- byx bx']
+	assert a.with_arg(1) + it.with_arg(2) == 'q1q2'
+}
+
+fn test_smartcast_operand_in_comptime_loop() {
+	value := ComptimeBoxSum(new_comptime_box('cast'))
+	key := 'k'
+	mut results := []bool{}
+	$for field in ComptimeFieldsOwner.fields {
+		results << value is ComptimeBox && value.me().with_arg[key] != field.name
+		results << value !is ComptimeBox || value.me().with_arg[key] == field.name
+	}
+	assert results == [true, false, true, false]
 }
