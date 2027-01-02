@@ -127,6 +127,39 @@ fn test_indirect_and_in_module_dependencies_are_in_the_cone() {
 	}
 }
 
+// The parser takes blanks, lines and comments between `$` and the name of a compile-time call.
+fn test_spaced_compile_time_calls_import_their_runtimes() {
+	mut files := []string{}
+	mut runtimes := []string{}
+	for i, gap in [' ', '\t', '\n\t', '/**/', ' /* a /* b */ */ ', ' // c\n\t'] {
+		for call in ["embed_file('data.txt')", "embed_dir('b')", "embed_files('b/*.v')"] {
+			name := 'spaced/embed${i}_${call.all_before('(')}_test.v'
+			write_cone_source(name, 'const data = \$${gap}${call}\n\nfn test_x() {\n}\n')
+			files << cone_file(name)
+			runtimes << 'vlib/v/embed_file/embed_file.v'
+		}
+		name := 'spaced/dbg${i}_test.v'
+		write_cone_source(name, 'fn test_x() {\n\t\$${gap}dbg\n}\n')
+		files << cone_file(name)
+		runtimes << 'vlib/v/debug/debug.v'
+	}
+	write_cone_source('spaced/data.txt', 'data')
+	write_cone_source('spaced/b/b.v', 'module b\n')
+	write_cone_source('spaced/page.txt', 'page')
+	write_cone_source('spaced/tmpl_test.v',
+		"fn test_x() {\n\tassert \$ tmpl('page.txt') != ''\n}\n")
+	files << cone_file('spaced/tmpl_test.v')
+	runtimes << 'vlib/v/embed_file/embed_file.v'
+	write_cone_source('spaced/literal_test.v',
+		'const data = embed_file . EmbedFileData{}\n\nfn test_x() {\n}\n')
+	files << cone_file('spaced/literal_test.v')
+	runtimes << 'vlib/v/embed_file/embed_file.v'
+	answer := assert_covers_exact_cones(files, [])
+	for i, runtime in runtimes {
+		assert os.real_path(os.join_path(@VEXEROOT, runtime)) in answer.cones[i + 1], files[i]
+	}
+}
+
 fn test_every_branch_counts_but_no_comment_or_string() {
 	answer := assert_covers_exact_cones([cone_file('branches_test.v'), cone_file('text_test.v')], [])
 	assert cone_file('a/a.v') in answer.cones[1]

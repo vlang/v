@@ -431,13 +431,11 @@ fn (mut batch ConeBatch) source(path string) ConeSource {
 		''
 	}
 	mut imports, unused := batch.scan_imports(text)
-	// `$embed_file`, `$embed_dir`, `$embed_files` and `$dbg` import their runtimes. A
-	// template is V code as well, which can use them.
-	from_template := text.contains('$tmpl') || text.contains('.html(')
-	if text.contains('$embed') || from_template {
+	needs_embed, needs_debugger := batch.scan_runtime_calls(text)
+	if needs_embed {
 		imports << embed_file_import_node().value
 	}
-	if text.contains('$dbg') || from_template {
+	if needs_debugger {
 		imports << debugger_import_node().value
 	}
 	source := ConeSource{
@@ -449,6 +447,35 @@ fn (mut batch ConeBatch) source(path string) ConeSource {
 	}
 	batch.sources[path] = source
 	return source
+}
+
+// scan_runtime_calls tells whether `text` can need the runtime of `$embed_file` and its
+// variants, and that of `$dbg`. Both are imported without an `import`. Every `$` counts,
+// also in a string, but what follows it is read by the scanner: blanks, lines and comments
+// can stand between `$` and the name.
+fn (mut batch ConeBatch) scan_runtime_calls(text string) (bool, bool) {
+	// The literals of these types need the runtime as well.
+	mut embed := text.contains('EmbedFileData') || text.contains('EmbeddedFS')
+	mut debugger := false
+	if !text.contains('embed_') && !text.contains('dbg') && !text.contains('tmpl')
+		&& !text.contains('html') {
+		return embed, debugger
+	}
+	for i, c in text {
+		if c != `$` {
+			continue
+		}
+		batch.scanner.init(unsafe { nil }, text[i + 1..])
+		if batch.scanner.scan() != .name {
+			continue
+		}
+		name := batch.scanner.lit
+		// A template is V code as well, which can use both.
+		from_template := name in ['tmpl', 'html', 'veb', 'vweb']
+		embed = embed || from_template || name.starts_with('embed_')
+		debugger = debugger || from_template || name == 'dbg'
+	}
+	return embed, debugger
 }
 
 // scan_imports returns the modules that `text` imports, in any `$if` branch, and those of
