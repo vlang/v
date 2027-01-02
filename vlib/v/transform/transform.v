@@ -4235,13 +4235,25 @@ fn (mut t Transformer) reset_var_types() {
 	if !isnil(t.var_type_cache) {
 		t.var_type_cache.clear()
 	}
-	t.fn_value_locals.clear()
-	t.mut_param_values.clear()
-	t.fixed_array_param_values.clear()
+	if t.fn_value_locals.len > 0 {
+		t.fn_value_locals.clear()
+	}
+	if t.mut_param_values.len > 0 {
+		t.mut_param_values.clear()
+	}
+	if t.fixed_array_param_values.len > 0 {
+		t.fixed_array_param_values.clear()
+	}
 	t.interface_var_concrete_types.clear()
-	t.addr_lvalue_pointer_locals.clear()
-	t.orm_initialized_fields.clear()
-	t.sql_query_data_aliases.clear()
+	if t.addr_lvalue_pointer_locals.len > 0 {
+		t.addr_lvalue_pointer_locals.clear()
+	}
+	if t.orm_initialized_fields.len > 0 {
+		t.orm_initialized_fields.clear()
+	}
+	if t.sql_query_data_aliases.len > 0 {
+		t.sql_query_data_aliases.clear()
+	}
 }
 
 // detach_function_local_state preserves the outer containers while a lifted
@@ -10134,21 +10146,47 @@ fn (mut t Transformer) transform_scope_stmts(ids []NodeId) []NodeId {
 }
 
 fn (mut t Transformer) reset_escaping_amp_state() {
-	t.escaping_amp_ptrs.clear()
-	t.escaping_amp_sources.clear()
-	t.escape_decl_depths.clear()
+	// Clearing a map zeroes its whole table, which has grown to the largest function
+	// this transformer has lowered; most of these sets are empty for most functions.
+	if t.escaping_amp_ptrs.len > 0 {
+		t.escaping_amp_ptrs.clear()
+	}
+	if t.escaping_amp_sources.len > 0 {
+		t.escaping_amp_sources.clear()
+	}
+	if t.escape_decl_depths.len > 0 {
+		t.escape_decl_depths.clear()
+	}
 	t.escape_scope_depth = 0
-	t.escaping_fixed_array_view_sources.clear()
-	t.outer_scope_stored_sources.clear()
-	t.heaped_amp_locals.clear()
-	t.escaping_interface_box_locals.clear()
-	t.mut_fixed_array_capture_sources.clear()
+	if t.escaping_fixed_array_view_sources.len > 0 {
+		t.escaping_fixed_array_view_sources.clear()
+	}
+	if t.outer_scope_stored_sources.len > 0 {
+		t.outer_scope_stored_sources.clear()
+	}
+	if t.heaped_amp_locals.len > 0 {
+		t.heaped_amp_locals.clear()
+	}
+	if t.escaping_interface_box_locals.len > 0 {
+		t.escaping_interface_box_locals.clear()
+	}
+	if t.mut_fixed_array_capture_sources.len > 0 {
+		t.mut_fixed_array_capture_sources.clear()
+	}
 	// Cleared per function: heaped locals add their names below (in heap_escaping_source_decl);
 	// for-loop element vars set and restore their own entries within the loop body.
-	t.pointer_value_lvalues.clear()
-	t.pointer_value_rvalues.clear()
-	t.fixed_array_value_rvalues.clear()
-	t.addr_lvalue_pointer_locals.clear()
+	if t.pointer_value_lvalues.len > 0 {
+		t.pointer_value_lvalues.clear()
+	}
+	if t.pointer_value_rvalues.len > 0 {
+		t.pointer_value_rvalues.clear()
+	}
+	if t.fixed_array_value_rvalues.len > 0 {
+		t.fixed_array_value_rvalues.clear()
+	}
+	if t.addr_lvalue_pointer_locals.len > 0 {
+		t.addr_lvalue_pointer_locals.clear()
+	}
 }
 
 fn (mut t Transformer) mark_local_closure_cleanup_decls(body_ids []NodeId) {
@@ -10156,10 +10194,18 @@ fn (mut t Transformer) mark_local_closure_cleanup_decls(body_ids []NodeId) {
 }
 
 fn (mut t Transformer) mark_local_closure_cleanup_decls_with_proof(body_ids []NodeId, has_ordinary_escape_proof bool) {
-	t.local_closure_cleanup_decls.clear()
-	t.local_closure_cleanup_values.clear()
-	t.local_closure_cleanup_assigns.clear()
-	t.local_closure_field_cleanups.clear()
+	if t.local_closure_cleanup_decls.len > 0 {
+		t.local_closure_cleanup_decls.clear()
+	}
+	if t.local_closure_cleanup_values.len > 0 {
+		t.local_closure_cleanup_values.clear()
+	}
+	if t.local_closure_cleanup_assigns.len > 0 {
+		t.local_closure_cleanup_assigns.clear()
+	}
+	if t.local_closure_field_cleanups.len > 0 {
+		t.local_closure_field_cleanups.clear()
+	}
 	// The compiler build excludes the optional backend sources that contain
 	// capturing literals, and its remaining function literal is non-capturing.
 	// Avoid the whole-body escape analysis for every compiler function.
@@ -13474,10 +13520,16 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	t.cur_fn_variadic_param = ''
 	t.clear_node_type_memo()
 	t.smartcast_stack.clear()
-	t.invalidated_smartcasts.clear()
+	if t.invalidated_smartcasts.len > 0 {
+		t.invalidated_smartcasts.clear()
+	}
 	t.smartcast_event_id = 0
-	t.smartcast_invalidation_event_ids.clear()
-	t.smartcast_reestablishment_event_ids.clear()
+	if t.smartcast_invalidation_event_ids.len > 0 {
+		t.smartcast_invalidation_event_ids.clear()
+	}
+	if t.smartcast_reestablishment_event_ids.len > 0 {
+		t.smartcast_reestablishment_event_ids.clear()
+	}
 	// Collect param types
 	mut param_idx := 0
 	mut source_mut_params := []string{}
