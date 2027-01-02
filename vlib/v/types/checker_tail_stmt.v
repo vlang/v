@@ -24112,7 +24112,7 @@ fn top_level_space_index(s string) int {
 
 // fn_type_param_head_is_name supports fn type param head is name handling for types.
 fn fn_type_param_head_is_name(head string, tail string) bool {
-	if head == '' || tail == '' || head.starts_with('fn') || head.starts_with('&') || head.starts_with('[') {
+	if head == '' || tail == '' || head.starts_with('fn') || head.starts_with('&') || head.contains('[') {
 		return false
 	}
 	if head in ['shared', 'atomic', 'chan', 'thread', 'map'] || head.contains('.') || is_builtin_type_name(head) {

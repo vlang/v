@@ -348,7 +348,7 @@ pub fn (mut c TcpConn) write_ptr(b &u8, len int) !int {
 }
 
 fn (mut c TcpConn) write_until(b &u8, len int, deadline time.Time, timed bool) !int {
-	flags := if timed { msg_nosignal | msg_dontwait } else { msg_nosignal }
+	flags := if timed { msg_nosignal | msg_send_dontwait } else { msg_nosignal }
 	mut total_sent := 0
 	for total_sent < len {
 		if timed && time.now() >= deadline {

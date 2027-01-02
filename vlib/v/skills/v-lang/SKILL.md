@@ -496,7 +496,7 @@ Run both before you report the change done. See `v-workflow` for the full loop.
 ## Related Skills
 
 - **The build and test loop**: see [v-workflow](../v-workflow/SKILL.md) for
-  `v.mod`, dependencies, when `./v self` is required, and the flags that go
+  `v.mod`, dependencies, when `./vnew` must be rebuilt, and the flags that go
   before the subcommand.
 - **Writing tests**: see [v-testing](../v-testing/SKILL.md) when the change needs
   a `_test.v` file, or when `?T` and `!T` need asserting.

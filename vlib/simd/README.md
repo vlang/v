@@ -127,8 +127,8 @@ conversions are scalar V code on every path. The non-C backends use scalar V cod
 The aligned load and store variants assert the buffer alignment with
 `__builtin_assume_aligned` on the C backend, so the compiler can emit aligned moves.
 The C backend uses `fmaf` for f32 lanes and `fma` for f64 lanes. Other backends use
-a compensated sum for f32 and `math.fma` for f64. The byte mask reductions `all`, `any`, `count` and `bitmask` have SSE2 and NEON
-versions, and use scalar C loops elsewhere.
+a compensated sum for f32 and `math.fma` for f64. The byte mask reductions `all`, `any`, `count` and
+`bitmask` have SSE2 and NEON versions, and use scalar C loops elsewhere.
 
 `vectors_generated.v`, `vectors_generated.c.v`, `simd.h` and `vectors_generated_test.v` are
 written by `gen.vsh`. After editing it, regenerate them with `v run vlib/simd/gen.vsh`.

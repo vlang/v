@@ -7,7 +7,31 @@ const tfolder = os.join_path(os.vtmp_dir(), 'os_execute_legacy_${os.getpid()}')
 const output_exe = os.join_path(tfolder, $if windows { 'stream output.exe' } $else { 'stream output' })
 const output_probe_arg = '--vtest-execute-output'
 
+// sized_text returns `size` bytes in which every 8 bytes hold their own position, as 7 digits and
+// a semicolon, so that a lost, doubled or misplaced piece changes the text.
+fn sized_text(size int) []u8 {
+	mut text := []u8{len: size}
+	for i in 0 .. size {
+		at := i % 8
+		if at == 7 {
+			text[i] = `;`
+			continue
+		}
+		mut rest := i - at
+		for _ in at .. 6 {
+			rest /= 10
+		}
+		text[i] = u8(`0`) + u8(rest % 10)
+	}
+	return text
+}
+
 fn emit_probe_output(mode string) {
+	if mode.starts_with('sized-') {
+		mut out := os.stdout()
+		out.write(sized_text(mode.all_after('sized-').int())) or { panic(err) }
+		return
+	}
 	match mode {
 		'nul' {
 			mut out := os.stdout()
@@ -112,6 +136,18 @@ fn test_execute_preserves_nul_delimited_output() {
 	result := os.execute(output_probe_command('nul_delimited'))
 	assert result.exit_code == 0, result.output
 	assert result.output == expected, result.output.hex()
+}
+
+fn test_execute_returns_output_of_every_size_whole() {
+	// The output is collected in pieces of 64 KB; these sizes lie around a piece boundary and
+	// around the older 4096 byte boundary.
+	assert sized_text(17).bytestr() == '0000000;0000008;0'
+	for size in [0, 1, 4095, 4096, 4097, 65535, 65536, 65537, 131073, 1500000] {
+		result := os.execute(output_probe_command('sized-${size}'))
+		assert result.exit_code == 0, 'size ${size}'
+		assert result.output.len == size, 'size ${size}'
+		assert result.output == sized_text(size).bytestr(), 'size ${size}'
+	}
 }
 
 fn test_execute_with_stderr_redirection() {
