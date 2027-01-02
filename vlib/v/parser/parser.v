@@ -13065,7 +13065,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 		}
 		// function call
 		if p.tok == .lpar {
-			lhs = p.paren_index_callee_base(lhs)
+			lhs = p.paren_generic_callee_base(lhs)
 			mut lhs_node := p.a.nodes[int(lhs)]
 			// On the C backend vfmt writes `'text'.str()` as `c'text'()`.
 			// Restore the semantic receiver/method shape before checking; formatter
@@ -15326,9 +15326,11 @@ fn (mut p Parser) pointer_cast_expr_from_current_depth(depth int, start int) ?fl
 	return none
 }
 
-// paren_index_callee_base drops the parentheses around a generic call callee, so
-// `(kind[int])()` and `(h.names[int])(1)` are the same tree as the unparenthesized forms.
-fn (mut p Parser) paren_index_callee_base(callee flat.NodeId) flat.NodeId {
+// paren_generic_callee_base drops the parentheses around the callee of an explicit generic
+// call, so `(kind[int])()` and `(h.names[int])(1)` are the same tree as the unparenthesized
+// forms. Other indexed callees, such as `(table[i])(x)`, keep their parentheses: the later
+// passes read a direct `table[name](x)` as a generic call when `table` is not a local value.
+fn (mut p Parser) paren_generic_callee_base(callee flat.NodeId) flat.NodeId {
 	if p.prefs.is_fmt || int(callee) < 0 || p.a.nodes[int(callee)].kind != .paren {
 		return callee
 	}
@@ -15340,11 +15342,16 @@ fn (mut p Parser) paren_index_callee_base(callee flat.NodeId) flat.NodeId {
 		}
 		base = p.a.child(node, 0)
 	}
-	if base == callee || p.a.nodes[int(base)].kind != .index {
+	base_node := p.a.nodes[int(base)]
+	if base == callee || !p.index_has_only_type_args(base_node) {
 		return callee
 	}
+	// index_expr canonicalizes type arguments only when a call follows the `]`.
+	for i in 1 .. int(base_node.children_count) {
+		type_arg := p.generic_call_type_arg_id(p.a.child(&base_node, i))
+		p.a.children[int(base_node.children_start) + i] = type_arg
+	}
 	start_pos := p.a.nodes[int(callee)].pos
-	base_node := p.a.nodes[int(base)]
 	p.a.nodes[int(base)].pos = token.new_span(start_pos.id, start_pos.offset, base_node.pos.end)
 	mut paren := callee
 	for paren != base {
@@ -15356,6 +15363,70 @@ fn (mut p Parser) paren_index_callee_base(callee flat.NodeId) flat.NodeId {
 		paren = inner
 	}
 	return base
+}
+
+// index_has_only_type_args reports whether `index` is `base[A, B]` with arguments that are all
+// spelled as types, which only an instantiation can have.
+fn (mut p Parser) index_has_only_type_args(index flat.Node) bool {
+	if index.kind != .index || index.op == .gated_index || index.children_count < 2
+		|| index.value == 'range' {
+		return false
+	}
+	for i in 1 .. int(index.children_count) {
+		if !p.index_arg_is_type(p.a.child(&index, i)) {
+			return false
+		}
+	}
+	return true
+}
+
+// index_arg_is_type reports whether the index argument `id` can only be a type. Constants,
+// variables, fields and enum values start with a lowercase letter, types with a capital one,
+// except for the builtin types and the types of generated modules.
+fn (mut p Parser) index_arg_is_type(id flat.NodeId) bool {
+	if int(id) < 0 {
+		return false
+	}
+	node := p.a.nodes[int(id)]
+	match node.kind {
+		.ident {
+			// index_part_expr gives `&T`, `?T` and `fn (T) U` their type. The excluded
+			// builtin names are not reserved, so a constant can have them.
+			name_id := node.source_value_id()
+			return node.typ != 0 || flat.source_type_syntax(name_id).first_capital()
+				|| p.type_expr_is_lifetime_arg(id)
+				|| (is_builtin_type_id(name_id) && node.value !in ['any', 'array', 'mapnode']
+					&& !p.is_local_binding(node.value))
+				|| p.is_generated_type_id(name_id)
+		}
+		.selector {
+			if node.children_count != 1 || node.value.len == 0 {
+				return false
+			}
+			base := p.a.child_node(&node, 0)
+			if node.value[0].is_capital() {
+				// `C.NAME` is usually a macro.
+				return base.kind == .ident && base.value != 'C'
+			}
+			return p.is_comptime_type_accessor(id)
+		}
+		.index {
+			return node.children_count > 1 && p.index_arg_is_type(p.a.child(&node, 0))
+		}
+		.prefix {
+			return node.op == .amp && node.children_count == 1
+				&& p.index_arg_is_type(p.a.child(&node, 0))
+		}
+		.array_init {
+			return true
+		}
+		.map_init {
+			return node.source_value_id() != 0
+		}
+		else {
+			return false
+		}
+	}
 }
 
 // selector_base returns the base of `receiver.name`: `receiver` without the parentheses around
