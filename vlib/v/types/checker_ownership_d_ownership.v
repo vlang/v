@@ -28139,6 +28139,7 @@ fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.Nod
 	}
 	is_string_view := tc.ownership_expr_is_string_view(id)
 	returns_view := tc.ownership_call_returns_unsafe_view(clean_id)
+		|| tc.ownership_fn_value_call_may_return_view(clean_id)
 	if !retained && !is_string_view && !returns_view && !tc.ownership_expr_borrows_storage(id) {
 		return .not_borrowed
 	}

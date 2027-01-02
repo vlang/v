@@ -238,6 +238,51 @@ fn (tc &TypeChecker) ownership_call_returns_unsafe_view(id flat.NodeId) bool {
 		&& tc.ownership.returns_borrowed_view(tc.ownership_call_name(id))
 }
 
+// ownership_fn_value_call_may_return_view reports a call of a function value, such as a
+// callback parameter, that can be a function which returns an `unsafe` view: one with the same
+// parameters and the same result.
+fn (tc &TypeChecker) ownership_fn_value_call_may_return_view(id flat.NodeId) bool {
+	if !tc.autofree_mode || tc.ownership.unsafe_view_returns.len == 0 || !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind != .call || node.children_count == 0 || tc.resolved_call_name(id) != none {
+		return false
+	}
+	// `return get(u)` passes the string on, and its caller does not free it either.
+	parent := tc.direct_parent_id(id)
+	if tc.valid_node_id(parent) && tc.a.node(parent).kind == .return_stmt {
+		return false
+	}
+	callee := tc.ownership_unwrap_expr(tc.a.child(node, 0))
+	if !tc.valid_node_id(callee) || tc.a.node(callee).kind !in [.ident, .selector, .index] {
+		return false
+	}
+	typ := unalias_type(tc.resolve_type(callee))
+	if typ !is FnType {
+		return false
+	}
+	for name, returns_view in tc.ownership.unsafe_view_returns {
+		if !returns_view || !tc.ownership.returns_borrowed_view(name) {
+			continue
+		}
+		result := tc.fn_ret_types[name] or { continue }
+		params := tc.fn_param_types[name] or { continue }
+		if params.len == typ.params.len && result.source_type_id() == typ.return_type.source_type_id()
+			&& ownership_same_param_types(params, typ.params) {
+			return true
+		}
+	}
+	return false
+}
+
+fn ownership_same_param_types(a []Type, b []FnParam) bool {
+	for i, typ in a {
+		if typ.source_type_id() != b[i].typ.source_type_id() { return false }
+	}
+	return true
+}
+
 // ownership_prescan_local_copies_unsafe_view reports a returned local `name` that the function
 // being prescanned declares from a call that returns an `unsafe` view. The body check gives
 // such a local a copy, which the caller of the function then owns.
