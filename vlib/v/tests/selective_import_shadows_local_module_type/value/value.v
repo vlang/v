@@ -53,3 +53,16 @@ pub mut:
 pub interface Speaker {
 	speak() string
 }
+
+// named returns a text that tells the method of this module from that of `other`.
+pub fn Item.named(text string) string {
+	return 'value ${text}'
+}
+
+pub type Renamed = Item
+
+pub fn Wrap.of[T](v T) Wrap[T] {
+	return Wrap[T]{
+		w: v
+	}
+}

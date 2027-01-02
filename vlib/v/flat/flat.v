@@ -40,6 +40,19 @@ pub fn attribute_use_end(kinds []int, start int) int {
 	return end
 }
 
+const import_marker = '@import'
+
+// import_marker_name returns the name in the tree of a module that is imported as `alias`, where a
+// local variable named `alias` must not hide it. The source cannot spell it.
+pub fn import_marker_name(alias string) string {
+	return alias + import_marker
+}
+
+// written_import_name returns the alias of a name of import_marker_name, and other names as they are.
+pub fn written_import_name(name string) string {
+	return name.trim_string_right(import_marker)
+}
+
 pub const static_type_method_name_marker = '@static@'
 
 // empty_node_ids returns `len` ids that are all empty_node. A single memset
@@ -1175,7 +1188,8 @@ pub mut:
 	// (types.name_shared_imports_in_full). An array length only has one that is a full path.
 	shared_import_names map[string]bool
 	// full_import_types has `<file>\x00<module>` for each file where types of that module have its
-	// full name instead of the alias of the import (types.name_shared_imports_in_full).
+	// full name instead of the alias of the import, and the marker name of the import in
+	// expressions (types.name_shared_imports_in_full).
 	full_import_types map[string]bool
 	// selected_type_names has the full name of each type that stands for `<file>\x00<name>`, where
 	// the name is no longer in the import of the file, for questions about its source text.

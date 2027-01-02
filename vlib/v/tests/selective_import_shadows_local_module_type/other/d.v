@@ -136,3 +136,16 @@ pub fn show_own_static_methods() string {
 	extra := Item.extra
 	return Item.parse('abc').str() + Item.extra() + extra() + Item.make().k
 }
+
+fn Item.named(text string) string {
+	return 'other ${text}'
+}
+
+fn Wrap.label() string {
+	return 'label'
+}
+
+pub fn show_static_methods_of_both() string {
+	named := Item.named
+	return Item.named('d') + ' ' + named('d') + ' ' + Wrap.label()
+}

@@ -5,8 +5,9 @@ import v.flat
 // SelectedType is a type that an import selects while another file of the importing module
 // declares a type of the same name.
 struct SelectedType {
-	alias     string // the name of its module in the importing file
-	full_name string // the name that means this type in every file
+	module_name   string // the name of its module in an expression, see flat.import_marker_name
+	declared_name string // its name with the module that declares it
+	full_name     string // the name that means this type in every file
 }
 
 // DeclaredType is what the top-level declarations of a program say about the types of one name.
@@ -73,7 +74,7 @@ fn qualify_shadowing_selective_imports(mut a flat.FlatAst, file_ids []int, decla
 	}
 	mut files := []QualifiedFile{}
 	// The static methods that the files declare for the types that they select, which are methods
-	// of the module: `other.Item.parse`.
+	// of the module: `other.Item.parse`. A method of the selected type itself comes first.
 	mut own_statics := map[string]bool{}
 	for index in selecting {
 		selected := take_shadowing_selections(mut a, declarations[index], modules[index], index, declared)
@@ -98,9 +99,72 @@ fn qualify_shadowing_selective_imports(mut a flat.FlatAst, file_ids []int, decla
 			selected:    selected
 		}
 	}
-	for file in files {
-		file.qualify(mut a, own_statics)
+	imported_statics := if own_statics.len > 0 {
+		static_methods(a, declarations, modules)
+	} else {
+		StaticMethods{}
 	}
+	for file in files {
+		file.qualify(mut a, own_statics, imported_statics)
+	}
+}
+
+// StaticMethods has the static methods of a program, and its aliases, which have those of their
+// targets too. All names are full.
+struct StaticMethods {
+mut:
+	methods map[string]bool
+	aliases map[string]string
+}
+
+fn static_methods(a &flat.FlatAst, declarations [][]flat.NodeId, modules []string) StaticMethods {
+	mut found := StaticMethods{}
+	for index, ids in declarations {
+		mut imports := map[string]string{}
+		mut selected := map[string]string{}
+		for id in ids {
+			node := a.node(id)
+			match node.kind {
+				.import_decl {
+					imports[node.typ_text()] = node.value
+					for child in a.children_of(node) {
+						selected[a.node(child).value] = '${node.value}.${a.node(child).value}'
+					}
+				}
+				.fn_decl {
+					if node.is_static_type_method() {
+						found.methods['${modules[index]}.${node.value}'] = true
+					}
+				}
+				.type_decl {
+					// Sum types have children, and function types no such name.
+					target := node.typ_text().all_before('[')
+					if node.children_count == 0 && target.len > 0 {
+						alias, name := target.split_once('.') or { '', target }
+						found.aliases['${modules[index]}.${node.value}'] = if alias.len > 0 {
+							'${imports[alias] or { alias }}.${name}'
+						} else {
+							selected[name] or { '${modules[index]}.${name}' }
+						}
+					}
+				}
+				else {}
+			}
+		}
+	}
+	return found
+}
+
+fn (statics &StaticMethods) has(type_name string, method string) bool {
+	mut name := type_name
+	// An alias of itself is an error that the checker reports.
+	for _ in 0 .. 64 {
+		if flat.encode_static_type_method_name(name, method) in statics.methods {
+			return true
+		}
+		name = statics.aliases[name] or { return false }
+	}
+	return false
 }
 
 // QualifiedFile is a file with types to qualify.
@@ -111,7 +175,7 @@ struct QualifiedFile {
 	selected    map[string]SelectedType
 }
 
-fn (file &QualifiedFile) qualify(mut a flat.FlatAst, own_statics map[string]bool) {
+fn (file &QualifiedFile) qualify(mut a flat.FlatAst, own_statics map[string]bool, imported_statics StaticMethods) {
 	mut names := map[string]string{}
 	for name, typ in file.selected {
 		names[name] = typ.full_name
@@ -129,9 +193,13 @@ fn (file &QualifiedFile) qualify(mut a flat.FlatAst, own_statics map[string]bool
 			}
 			.selector {
 				base := int(a.child(&node, 0))
-				if own_statics.len > 0 && base >= 0 && a.nodes[base].kind == .ident
-					&& own_statics['${file.module_name}.${flat.encode_static_type_method_name(a.nodes[base].value, node.value)}'] {
-					kept[base] = true
+				if own_statics.len > 0 && base >= 0 && a.nodes[base].kind == .ident {
+					name := a.nodes[base].value
+					typ := file.selected[name] or { continue }
+					if own_statics['${file.module_name}.${flat.encode_static_type_method_name(name, node.value)}']
+						&& !imported_statics.has(typ.declared_name, node.value) {
+						kept[base] = true
+					}
 				}
 			}
 			.string_literal {
@@ -177,15 +245,16 @@ fn (file &QualifiedFile) qualify_pattern(mut a flat.FlatAst, id int, names map[s
 		member = member[..bracket] + qualified_selected_types_text(member[bracket..], names, '.')
 	}
 	_, canonical := a.intern_text(member)
-	make_module_member(mut a, id, typ.alias, canonical)
+	make_module_member(mut a, id, typ.module_name, canonical)
 	return true
 }
 
-// make_module_member makes the node `id` what `mod.Item` is in an expression.
-fn make_module_member(mut a flat.FlatAst, id int, module_alias string, member string) {
+// make_module_member makes the node `id` what `mod.Item` is in an expression. A local variable can
+// have the name `mod`, so the module has a name that the source cannot spell.
+fn make_module_member(mut a flat.FlatAst, id int, module_name string, member string) {
 	base := a.add_node(flat.Node{
 		kind:  .ident
-		value: module_alias
+		value: module_name
 		pos:   a.nodes[id].pos
 	})
 	a.nodes[id].kind = .selector
@@ -225,13 +294,11 @@ fn take_shadowing_selections(mut a flat.FlatAst, ids []flat.NodeId, module_name 
 			// private type.
 			if own.files.len > 0 && index !in own.files && selections[name] == 1 && imported.is_pub
 				&& !(alias == '_' && other) {
-				if alias != node.value && !other {
-					a.full_import_types['${file}\x00${node.value}'] = true
-				}
+				a.full_import_types['${file}\x00${node.value}'] = true
 				selected[name] = SelectedType{
-					// `_` is no name for the module: the file has its full one.
-					alias:     if alias == '_' { node.value } else { alias }
-					full_name: if other {
+					module_name:   flat.import_marker_name(alias)
+					declared_name: '${node.value}.${name}'
+					full_name:     if other {
 						'${alias}.${name}'
 					} else {
 						'${node.value}.${name}'
@@ -264,7 +331,7 @@ fn (file &QualifiedFile) qualify_node(mut a flat.FlatAst, id int, names map[stri
 	}
 	if node.kind == .ident {
 		if found := file.selected[node.value] {
-			make_module_member(mut a, id, found.alias, node.value)
+			make_module_member(mut a, id, found.module_name, node.value)
 		}
 		return
 	}

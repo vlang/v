@@ -8322,7 +8322,7 @@ fn generic_call_source_name(a &flat.FlatAst, id flat.NodeId) ?string {
 	node := a.nodes[int(id)]
 	match node.kind {
 		.ident {
-			return node.value_text()
+			return flat.written_import_name(node.value_text())
 		}
 		.selector {
 			if node.children_count == 0 {
@@ -8330,7 +8330,7 @@ fn generic_call_source_name(a &flat.FlatAst, id flat.NodeId) ?string {
 			}
 			base := a.child_node(&node, 0)
 			if base.kind == .ident && base.value_text().len > 0 && node.value_text().len > 0 {
-				return '${base.value_text()}.${node.value_text()}'
+				return '${flat.written_import_name(base.value_text())}.${node.value_text()}'
 			}
 		}
 		.index, .paren {
@@ -9320,8 +9320,11 @@ fn expr_text(a &flat.FlatAst, id flat.NodeId) string {
 	}
 	node := a.nodes[int(id)]
 	return match node.kind {
-		.int_literal, .float_literal, .bool_literal, .ident {
+		.int_literal, .float_literal, .bool_literal {
 			node.value_text()
+		}
+		.ident {
+			flat.written_import_name(node.value_text())
 		}
 		.char_literal {
 			if node.value.starts_with('c:') {

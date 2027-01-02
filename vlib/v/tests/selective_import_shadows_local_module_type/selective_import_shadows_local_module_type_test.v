@@ -100,3 +100,16 @@ fn test_pointers_to_generic_types() {
 fn test_static_methods_of_the_importing_module() {
 	assert other.show_own_static_methods() == '4extraextramade'
 }
+
+fn test_local_variables_with_the_name_of_the_module() {
+	expected := '1 red madeimportedvalue.Item imported2 madetruefalse g 5 imported 41'
+	for form in ['for', 'for index', 'for value', 'if', 'if several', 'select'] {
+		assert other.show_hidden_module_name(form) == expected, form
+	}
+	assert other.show_hidden_module_name_in_lambdas() == 'true green1 green0 made1 made0 value.Item1 value.Item0 1 0 1 0 green red'
+}
+
+fn test_static_methods_of_the_imported_type_come_first() {
+	assert other.show_static_methods_of_both() == 'value d value d label'
+	assert other.show_static_methods_of_imported_type() == 'value f value renamed made'
+}

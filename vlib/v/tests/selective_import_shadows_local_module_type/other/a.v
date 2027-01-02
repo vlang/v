@@ -178,3 +178,5 @@ pub fn local_uses() string {
 	out << url.host + URL{}.k.str()
 	return out.join(' ')
 }
+
+type Renamed = int

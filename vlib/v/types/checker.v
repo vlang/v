@@ -3398,7 +3398,11 @@ fn (mut tc TypeChecker) index_file_declarations(a &flat.FlatAst, entries []i32) 
 				tc.file_import_alias_paths['${file_name}\x00${node.typ_text()}'] = path
 			}
 			if a.full_import_types.len > 0 && a.full_import_types['${file_name}\x00${node.value}'] {
-				tc.file_import_alias_paths['${file_name}\x00${node.value}'] = path
+				// Another import can have the full name as its alias.
+				if '${file_name}\x00${node.value}' !in tc.file_import_alias_paths {
+					tc.file_import_alias_paths['${file_name}\x00${node.value}'] = path
+				}
+				tc.file_import_alias_paths['${file_name}\x00${flat.import_marker_name(node.typ_text())}'] = path
 			}
 			if path.contains('.') {
 				suffix_key := '${file_name}\x00${path.all_after_last('.')}'
@@ -5071,8 +5075,8 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 			.import_decl {
 				tc.imports[node.typ_text()] = node.value
 				tc.register_file_import(node.typ_text(), node.value)
-				if node.typ_text() == '_' && a.full_import_types['${tc.cur_file}\x00${node.value}'] {
-					tc.register_file_import(node.value, node.value)
+				if a.full_import_types['${tc.cur_file}\x00${node.value}'] {
+					tc.register_file_import(flat.import_marker_name(node.typ_text()), node.value)
 				}
 				tc.register_selective_imports(node)
 			}
@@ -8878,7 +8882,7 @@ fn (tc &TypeChecker) import_is_used(import_id flat.NodeId, import_node flat.Node
 		}
 		if node.kind == .selector && node.children_count > 0 {
 			base := tc.a.child_node(&node, 0)
-			if base.kind == .ident && base.value == alias_text {
+			if base.kind == .ident && flat.written_import_name(base.value) == alias_text {
 				return true
 			}
 			if base.kind == .ident && base.value == 'C'

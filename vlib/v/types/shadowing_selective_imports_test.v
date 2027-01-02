@@ -393,7 +393,7 @@ fn described_node(a &flat.FlatAst, id flat.NodeId) string {
 		node.enum_backing_type_id(),
 		node.fn_value_type_id(),
 	]]
-	mut value := node.value_text()
+	mut value := flat.written_import_name(node.value_text())
 	if node.kind == .field_decl && node.generic_params().len > 0
 		&& node.generic_params()[0].contains('e') {
 		// The name of an embedded field is shown, without the module that the source does not have.
