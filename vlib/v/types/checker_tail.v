@@ -6306,7 +6306,7 @@ fn (mut tc TypeChecker) check_call_privacy(id flat.NodeId, node flat.Node, info 
 			} else {
 				'${receiver_name}.${callee.value}' in tc.fn_ret_types
 			}
-			selected_visibility = tc.private_declaration(info.name)
+			selected_visibility = tc.callee_private_declaration(info.name)
 			selected_visibility_known = true
 			selected_is_private := selected_visibility != none
 			if !has_direct_method && !selected_is_private {
@@ -6325,7 +6325,7 @@ fn (mut tc TypeChecker) check_call_privacy(id flat.NodeId, node flat.Node, info 
 	declaration_visibility := if selected_visibility_known && declaration_name == info.name {
 		selected_visibility
 	} else {
-		tc.private_declaration(declaration_name)
+		tc.callee_private_declaration(declaration_name)
 	}
 	if _ := declaration_visibility {
 		callee := tc.a.child_node(&node, 0)
@@ -6731,6 +6731,15 @@ fn (mut tc TypeChecker) record_empty_array_generic_call_errors(node flat.Node, i
 	return found
 }
 
+// remember_nongeneric_callee notes in the callee memo that `name` is no
+// generic function, whatever module and file call it.
+fn (tc &TypeChecker) remember_nongeneric_callee(name string) {
+	mut facts := unsafe { tc.callee_facts(name) }
+	if facts != unsafe { nil } {
+		facts.nongeneric = true
+	}
+}
+
 fn (mut tc TypeChecker) remember_nongeneric_call(call flat.Node, info CallInfo) {
 	tc.nongeneric_call_start = call.children_start
 	tc.nongeneric_call_name = info.name
@@ -6806,13 +6815,25 @@ fn (mut tc TypeChecker) generic_compile_error_instantiation(call flat.Node, info
 		&& tc.nongeneric_call_module.len == tc.cur_module.len {
 		return none
 	}
+	facts := unsafe { tc.callee_facts(info.name) }
+	if facts != unsafe { nil } && facts.nongeneric {
+		return none
+	}
 	return tc.resolve_generic_compile_error_instantiation(call, info)
 }
 
 fn (mut tc TypeChecker) resolve_generic_compile_error_instantiation(call flat.Node, info CallInfo) ?GenericCompileErrorInstantiation {
-	decl_module := tc.fn_type_modules[info.name] or { tc.cur_module }
+	// Without a registered module the current one selects the declaration.
+	mut module_registered := true
+	decl_module := tc.fn_type_modules[info.name] or {
+		module_registered = false
+		tc.cur_module
+	}
 	decl := tc.visible_mutation_fn_decl(info.name, decl_module) or {
 		tc.remember_nongeneric_call(call, info)
+		if module_registered {
+			tc.remember_nongeneric_callee(info.name)
+		}
 		return none
 	}
 	decl_id := flat.NodeId(decl.idx)
@@ -6824,6 +6845,11 @@ fn (mut tc TypeChecker) resolve_generic_compile_error_instantiation(call flat.No
 	}
 	if generic_params.len == 0 {
 		tc.remember_nongeneric_call(call, info)
+		// The tables or the declaration's own spelling said so, for every caller.
+		if module_registered && fn_node.generic_params().len == 0
+			&& !tc.decl_receiver_may_carry_generic_params(fn_node) {
+			tc.remember_nongeneric_callee(info.name)
+		}
 		return none
 	}
 	saved_generic_decl_file := tc.generic_decl_file
@@ -11536,6 +11562,24 @@ pub fn (tc &TypeChecker) visible_c_fn_module(name string) ?string {
 
 // call_info updates call info state for TypeChecker.
 fn (tc &TypeChecker) call_info(name string, has_receiver bool) CallInfo {
+	// The signature of a C function depends on the module that asks.
+	if !callee_name_is_c(name) {
+		mut facts := unsafe { tc.callee_facts(name) }
+		if facts != unsafe { nil } {
+			if !facts.has_info {
+				facts.info = tc.call_info_uncached(name, has_receiver)
+				facts.has_info = true
+			}
+			return CallInfo{
+				...facts.info
+				has_receiver: has_receiver
+			}
+		}
+	}
+	return tc.call_info_uncached(name, has_receiver)
+}
+
+fn (tc &TypeChecker) call_info_uncached(name string, has_receiver bool) CallInfo {
 	if name.starts_with('C.') {
 		if module_name := tc.visible_c_fn_module(name) {
 			module_key := c_fn_module_signature_key(module_name, name)
@@ -12210,6 +12254,7 @@ fn (mut tc TypeChecker) register_visible_mutation_fn_decl_keys(idx int, module_n
 	if isnil(tc.visible_mutation_cache) {
 		return
 	}
+	tc.fn_table_epoch++
 	mut cache := tc.visible_mutation_cache
 	cache.register_fn_decl_keys(tc.a, idx, module_name, qname, source_name, c_qname, c_source_name)
 }
@@ -13887,12 +13932,12 @@ fn (tc &TypeChecker) visible_call_param(info CallInfo, param_idx int) ?flat.Node
 fn (tc &TypeChecker) visible_call_param_hinted(info CallInfo, param_idx int, mut hint CallParamHint) ?flat.Node {
 	if !hint.decl_known {
 		hint.decl_known = true
-		decl_module := if info.name.starts_with('C.') {
-			tc.cur_module
+		found_decl := if info.name.starts_with('C.') {
+			tc.visible_mutation_fn_decl(info.name, tc.cur_module)
 		} else {
-			tc.fn_type_modules[info.name] or { '' }
+			tc.callee_visible_fn_decl(info.name)
 		}
-		if found := tc.visible_mutation_fn_decl(info.name, decl_module) {
+		if found := found_decl {
 			hint.decl = found
 			hint.decl_found = true
 		}
@@ -14373,6 +14418,27 @@ fn (mut tc TypeChecker) record_mut_pointer_slot_arg_error(node flat.Node, info C
 }
 
 fn (tc &TypeChecker) visible_mutation_struct_field_is_public(receiver_type_id u32, field_name string, decl_mod string) ?bool {
+	mut memo := tc.callee_memo
+	if memo == unsafe { nil } {
+		return tc.struct_decl_field_is_public(receiver_type_id, field_name, decl_mod)
+	}
+	// The answer is read from the struct declarations alone.
+	mut fact := memo.field_fact(receiver_type_id, field_name, decl_mod, u64(tc.a.nodes.len) +
+		u64(tc.type_declaration_ids.len) + u64(tc.file_modules.len))
+	if fact.state == 0 {
+		fact.state = if is_public := tc.struct_decl_field_is_public(receiver_type_id, field_name, decl_mod) {
+			if is_public { u8(3) } else { u8(2) }
+		} else {
+			u8(1)
+		}
+	}
+	if fact.state == 1 {
+		return none
+	}
+	return fact.state == 3
+}
+
+fn (tc &TypeChecker) struct_decl_field_is_public(receiver_type_id u32, field_name string, decl_mod string) ?bool {
 	type_name_id := visible_mutation_receiver_type_name(receiver_type_id)
 	short_id := flat.source_type_syntax(type_name_id).unqualified()
 	// Every struct declaration whose name (or qualified name) can match is
@@ -15549,7 +15615,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		builtin_map_mutating_receiver := unalias_and_unwrap_pointer_type(recv_type) is Map
 			&& fn_node.value in ['clear', 'delete', 'move', 'reserve', 'try_put']
 			&& (info.name.len == 0 || info.name.starts_with('map.'))
-		mutating_receiver := tc.mut_receiver_methods[info.name] || builtin_map_mutating_receiver
+		mutating_receiver := tc.callee_is_mut_receiver_method(info.name)
+			|| builtin_map_mutating_receiver
 		if mutating_receiver {
 			tc.check_locked_shared_mut_receiver_mutation(recv_id)
 		}

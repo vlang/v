@@ -1293,6 +1293,7 @@ pub mut:
 	disable_explicit_mutability      bool
 	fn_ret_types                     map[string]Type
 	fn_ret_types_revision            u64
+	fn_table_epoch                   u64 // see callee_memo_epoch
 	fn_param_types                   map[string][]Type
 	v_fn_semantic_names              map[string]bool
 	c_fn_module_ret_types            map[string]Type
@@ -1732,6 +1733,12 @@ pub mut:
 	// The smartcast keys of the body being checked (see SmartcastKeyFilter);
 	// nil outside check_fn_items_serial.
 	smartcast_key_filter &SmartcastKeyFilter = unsafe { nil }
+	// What the signature tables say about the callees of the bodies being
+	// checked (see CalleeMemo); nil outside check_fn_items_serial.
+	callee_memo &CalleeMemo = unsafe { nil }
+	// The memo of a batch fork, which lives and dies with the fork's arena and
+	// serves every chunk of the batch.
+	callee_memo_store &CalleeMemo = unsafe { nil }
 	// Nanoseconds spent in the ownership checker's per-fn boundary passes.
 	// Only `-d ownership` builds ever write it (every writer lives in
 	// checker_ownership_d_ownership.v), so plain builds report exactly 0.
@@ -4805,6 +4812,7 @@ fn type_id_contains_symbol(type_id u32, name_id u32) bool {
 // filter of private last name segments (private_decl_bloom) in step with the
 // table: it is valid while its count is the table's size.
 fn (mut tc TypeChecker) set_declaration_visibility(name string, visibility DeclarationVisibility) {
+	tc.fn_table_epoch++
 	tc.declaration_visibility[name] = visibility
 	if !visibility.is_pub {
 		tc.private_decl_bloom.add(short_name_view(name))
@@ -8329,7 +8337,57 @@ fn (tc &TypeChecker) private_declaration(name string) ?DeclarationVisibility {
 // private_type_declaration is private_declaration for the type spelled `type_id`;
 // declaration visibility is keyed by symbol text.
 fn (tc &TypeChecker) private_type_declaration(type_id u32) ?DeclarationVisibility {
-	return tc.private_declaration(flat.source_type_name(type_id))
+	return tc.callee_private_declaration(flat.source_type_name(type_id))
+}
+
+// deciding_declaration_visibility returns the visibility of the declaration
+// that decides whether `name` is private, whatever module asks; none when
+// there is no such declaration.
+fn (tc &TypeChecker) deciding_declaration_visibility(name string) ?DeclarationVisibility {
+	mut declaration_name := name
+	if name.contains('.') {
+		receiver_name := owner_name_view(visible_mutation_fn_lookup_name(name))
+		if receiver_id := flat.source_type_existing_id(receiver_name) {
+			if receiver_id in tc.interface_names {
+				// Inherited methods use the base interface's declaration for access checks.
+				declaration_name = tc.interface_method_signature_key(receiver_id,
+					short_name_view(name)) or { name }
+			}
+		}
+	}
+	// Every candidate ends in the last segment of declaration_name, and only a
+	// non-pub entry can be private: a segment no such entry has settles the
+	// lookup without probing the table.
+	if tc.private_decl_bloom.excludes(short_name_view(declaration_name), u64(tc.declaration_visibility.len)) {
+		return none
+	}
+	if visibility := tc.declaration_visibility[declaration_name] {
+		return visibility
+	}
+	// The first declared candidate decides: the generic-free spelling, then each
+	// shorter owner path with its generic-free spelling. A repeated candidate
+	// misses again, so the candidates need no list.
+	if visibility := tc.declaration_visibility_candidate(visible_mutation_fn_lookup_name(declaration_name)) {
+		return visibility
+	}
+	mut shortened := declaration_name
+	for {
+		dot := shortened.index_u8(`.`)
+		if dot < 0 {
+			break
+		}
+		tail := unsafe { shortened.substr_unsafe(dot + 1, shortened.len) }
+		if tail.index_u8(`.`) < 0 {
+			break
+		}
+		shortened = tail
+		if visibility := tc.declaration_visibility_candidate(shortened) {
+			return visibility
+		}
+		visibility := tc.declaration_visibility_candidate(visible_mutation_fn_lookup_name(shortened)) or { continue }
+		return visibility
+	}
+	return none
 }
 
 // private_declaration_any_file is `private_declaration` without the test-file
@@ -8347,53 +8405,8 @@ fn (tc &TypeChecker) private_declaration_any_file(name string) ?DeclarationVisib
 			}
 		}
 	}
-	mut declaration_name := name
-	if name.contains('.') {
-		receiver_name := owner_name_view(visible_mutation_fn_lookup_name(name))
-		if receiver_id := flat.source_type_existing_id(receiver_name) {
-			if receiver_id in tc.interface_names {
-				// Inherited methods use the base interface's declaration for access checks.
-				declaration_name = tc.interface_method_signature_key(receiver_id,
-					short_name_view(name)) or { name }
-			}
-		}
-	}
-	// Every candidate below ends in the last segment of declaration_name, and
-	// only a non-pub entry can be private: a segment no such entry has settles
-	// the lookup without probing the table.
-	if tc.private_decl_bloom.excludes(short_name_view(declaration_name), u64(tc.declaration_visibility.len)) {
-		return none
-	}
-	if visibility := tc.declaration_visibility[declaration_name] {
-		if declaration_visibility_is_private(visibility, tc.cur_module) {
-			return visibility
-		}
-		return none
-	}
-	// The first declared candidate decides: the generic-free spelling, then each
-	// shorter owner path with its generic-free spelling. A repeated candidate
-	// misses again, so the candidates need no list.
-	if visibility := tc.declaration_visibility_candidate(visible_mutation_fn_lookup_name(declaration_name)) {
-		return tc.private_visibility_or_none(visibility)
-	}
-	mut shortened := declaration_name
-	for {
-		dot := shortened.index_u8(`.`)
-		if dot < 0 {
-			break
-		}
-		tail := unsafe { shortened.substr_unsafe(dot + 1, shortened.len) }
-		if tail.index_u8(`.`) < 0 {
-			break
-		}
-		shortened = tail
-		if visibility := tc.declaration_visibility_candidate(shortened) {
-			return tc.private_visibility_or_none(visibility)
-		}
-		visibility := tc.declaration_visibility_candidate(visible_mutation_fn_lookup_name(shortened)) or { continue }
-		return tc.private_visibility_or_none(visibility)
-	}
-	return none
+	visibility := tc.deciding_declaration_visibility(name)?
+	return tc.private_visibility_or_none(visibility)
 }
 
 fn (tc &TypeChecker) declaration_visibility_candidate(candidate string) ?DeclarationVisibility {
@@ -9806,6 +9819,7 @@ fn (mut tc TypeChecker) register_mut_receiver_method_with_lowered(name string, l
 }
 
 fn (mut tc TypeChecker) set_mut_receiver_method(name string, lowered_name string) {
+	tc.fn_table_epoch++
 	tc.mut_receiver_methods[name] = true
 	if lowered_name != name {
 		tc.mut_receiver_methods[lowered_name] = true
@@ -9873,6 +9887,7 @@ fn (mut tc TypeChecker) register_fn_name_alias_owned(name string, ret_type Type,
 			}
 		}
 	}
+	tc.fn_table_epoch++
 	if !tc.defer_fn_params {
 		tc.fn_param_types[name] = params
 	}
@@ -9909,6 +9924,7 @@ fn (mut tc TypeChecker) register_fn_name_alias_owned(name string, ret_type Type,
 }
 
 fn (mut tc TypeChecker) register_fn_ancillary_owned(name string, shared_params []bool, is_variadic bool, implicit_veb_ctx bool) {
+	tc.fn_table_epoch++
 	tc.disable_call_flag_bloom()
 	if shared_params.len > 0 {
 		tc.fn_shared_params[name] = shared_params
@@ -9967,6 +9983,7 @@ pub fn (mut tc TypeChecker) unregister_generated_fn_return_type(name string) {
 // register_generated_fn_param_types records a synthesized function signature
 // and keeps the receiver/method suffix index complete for post-check phases.
 pub fn (mut tc TypeChecker) register_generated_fn_param_types(name string, params []Type) {
+	tc.fn_table_epoch++
 	tc.fn_param_types[name] = params
 	tc.add_receiver_method_suffix_index(name)
 	if tc.transform_signature_maps_changed {
@@ -10005,6 +10022,7 @@ fn (mut tc TypeChecker) register_fn_ret_type_text(name string, text_id u32) {
 		}
 		return
 	}
+	tc.fn_table_epoch++
 	tc.fn_ret_type_texts.set_id(name, text_id)
 }
 
@@ -13256,7 +13274,7 @@ fn (mut tc TypeChecker) remember_resolved_call(id flat.NodeId, name string) {
 	if idx < 0 {
 		return
 	}
-	sym := flat.source_type_id(name)
+	sym := tc.callee_symbol_id(name)
 	tc.record_direct_dependency(sym)
 	if tc.needs_sparse_node_write(idx, tc.resolved_calls.len) {
 		tc.sparse_resolved_calls[idx] = sym

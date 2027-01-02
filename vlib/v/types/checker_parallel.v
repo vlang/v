@@ -3746,6 +3746,13 @@ fn (mut tc TypeChecker) check_fn_items_serial(items []CheckWorkItem) {
 		mut reusable_context := new_function_check_context()
 		// So does the smartcast key filter, which is only armed here.
 		mut smartcast_keys := &SmartcastKeyFilter{}
+		// And the callee memo, unless a batch fork brought its own (see
+		// check_dynamic_batches). A few bodies do not repay a new one.
+		if tc.callee_memo_store != unsafe { nil } {
+			tc.callee_memo = tc.callee_memo_store
+		} else if items.len >= callee_memo_min_items {
+			tc.callee_memo = new_callee_memo()
+		}
 		for it in items {
 			node := tc.a.nodes[it.fn_idx]
 			tc.check_range_lo = it.range_lo
@@ -3768,6 +3775,7 @@ fn (mut tc TypeChecker) check_fn_items_serial(items []CheckWorkItem) {
 	}
 	memo.active = false
 	tc.smartcast_key_filter = unsafe { nil }
+	tc.callee_memo = unsafe { nil }
 	tc.check_range_lo = -1
 	tc.check_range_hi = -1
 }
