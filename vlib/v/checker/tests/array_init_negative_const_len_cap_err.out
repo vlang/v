@@ -1,0 +1,90 @@
+vlib/v/checker/tests/array_init_negative_const_len_cap_err.vv:8:17: error: array len can not be negative
+    6 | 
+    7 | fn main() {
+    8 |     _ = []int{len: size}
+      |                    ~~~~
+    9 |     _ = []int{cap: size}
+   10 |     _ = chan int{cap: size}
+vlib/v/checker/tests/array_init_negative_const_len_cap_err.vv:9:17: error: array cap can not be negative
+    7 | fn main() {
+    8 |     _ = []int{len: size}
+    9 |     _ = []int{cap: size}
+      |                    ~~~~
+   10 |     _ = chan int{cap: size}
+   11 |     _ = []int{len: diff}
+vlib/v/checker/tests/array_init_negative_const_len_cap_err.vv:10:20: error: channel cap can not be negative
+    8 |     _ = []int{len: size}
+    9 |     _ = []int{cap: size}
+   10 |     _ = chan int{cap: size}
+      |                       ~~~~
+   11 |     _ = []int{len: diff}
+   12 |     _ = []int{cap: diff}
+vlib/v/checker/tests/array_init_negative_const_len_cap_err.vv:11:17: error: array len can not be negative
+    9 |     _ = []int{cap: size}
+   10 |     _ = chan int{cap: size}
+   11 |     _ = []int{len: diff}
+      |                    ~~~~
+   12 |     _ = []int{cap: diff}
+   13 |     _ = []int{len: -pos}
+vlib/v/checker/tests/array_init_negative_const_len_cap_err.vv:12:17: error: array cap can not be negative
+   10 |     _ = chan int{cap: size}
+   11 |     _ = []int{len: diff}
+   12 |     _ = []int{cap: diff}
+      |                    ~~~~
+   13 |     _ = []int{len: -pos}
+   14 |     _ = []int{cap: -pos}
+vlib/v/checker/tests/array_init_negative_const_len_cap_err.vv:13:17: error: array len can not be negative
+   11 |     _ = []int{len: diff}
+   12 |     _ = []int{cap: diff}
+   13 |     _ = []int{len: -pos}
+      |                    ~~~~
+   14 |     _ = []int{cap: -pos}
+   15 |     _ = []int{len: size * 2}
+vlib/v/checker/tests/array_init_negative_const_len_cap_err.vv:14:17: error: array cap can not be negative
+   12 |     _ = []int{cap: diff}
+   13 |     _ = []int{len: -pos}
+   14 |     _ = []int{cap: -pos}
+      |                    ~~~~
+   15 |     _ = []int{len: size * 2}
+   16 |     _ = []int{cap: (-4) / 2}
+vlib/v/checker/tests/array_init_negative_const_len_cap_err.vv:15:17: error: array len can not be negative
+   13 |     _ = []int{len: -pos}
+   14 |     _ = []int{cap: -pos}
+   15 |     _ = []int{len: size * 2}
+      |                    ~~~~~~~~
+   16 |     _ = []int{cap: (-4) / 2}
+   17 |     _ = []int{len: i16(-1)}
+vlib/v/checker/tests/array_init_negative_const_len_cap_err.vv:16:17: error: array cap can not be negative
+   14 |     _ = []int{cap: -pos}
+   15 |     _ = []int{len: size * 2}
+   16 |     _ = []int{cap: (-4) / 2}
+      |                    ~~~~~~~~
+   17 |     _ = []int{len: i16(-1)}
+   18 |     _ = []int{cap: int(i16(-1))}
+vlib/v/checker/tests/array_init_negative_const_len_cap_err.vv:17:17: error: array len can not be negative
+   15 |     _ = []int{len: size * 2}
+   16 |     _ = []int{cap: (-4) / 2}
+   17 |     _ = []int{len: i16(-1)}
+      |                    ~~~~~~~
+   18 |     _ = []int{cap: int(i16(-1))}
+   19 |     _ = Ints{len: size}
+vlib/v/checker/tests/array_init_negative_const_len_cap_err.vv:18:17: error: array cap can not be negative
+   16 |     _ = []int{cap: (-4) / 2}
+   17 |     _ = []int{len: i16(-1)}
+   18 |     _ = []int{cap: int(i16(-1))}
+      |                    ~~~~~~~~~~~~
+   19 |     _ = Ints{len: size}
+   20 |     _ = Ints{cap: -1}
+vlib/v/checker/tests/array_init_negative_const_len_cap_err.vv:19:16: error: array len can not be negative
+   17 |     _ = []int{len: i16(-1)}
+   18 |     _ = []int{cap: int(i16(-1))}
+   19 |     _ = Ints{len: size}
+      |                   ~~~~
+   20 |     _ = Ints{cap: -1}
+   21 | }
+vlib/v/checker/tests/array_init_negative_const_len_cap_err.vv:20:16: error: array cap can not be negative
+   18 |     _ = []int{cap: int(i16(-1))}
+   19 |     _ = Ints{len: size}
+   20 |     _ = Ints{cap: -1}
+      |                   ~~
+   21 | }
