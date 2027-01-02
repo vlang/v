@@ -5504,6 +5504,13 @@ fn (mut tc TypeChecker) ownership_after_collect() {
 			receiver_id := flat.source_type_existing_id(method_name.all_before_last('.')) or {
 				continue
 			}
+			// `C.free` is also the C function, which is not a method of a V struct with the name `C`.
+			if method_name == 'C.free' {
+				params := tc.fn_param_types[method_name] or { continue }
+				if params.len == 0 || unwrap_pointer(params[0]).source_type_id() != receiver_id {
+					continue
+				}
+			}
 			if receiver_id in tc.structs {
 				st.own_summaries()
 				st.drop_structs[receiver_id] = true
