@@ -12629,8 +12629,8 @@ fn (mut t Transformer) clone_generic_node_from(source_id NodeId, node Node, args
 			}
 			if !has_concrete_substituted_type && rhs_typ != 0
 				&& !t.generic_arg_is_unresolved(rhs_typ) {
-				cloned_typ = rhs_typ
-				t.annotate(children[0], rhs_typ)
+				cloned_typ = t.lock_colliding_main_generic_type_text(rhs_typ, t.cur_module)
+				t.annotate(children[0], cloned_typ)
 			}
 			lhs_typ := (if has_concrete_substituted_type {
 				cloned_typ
