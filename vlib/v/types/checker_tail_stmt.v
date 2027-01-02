@@ -2553,13 +2553,21 @@ fn (mut tc TypeChecker) check_match_condition_type(subject_type Type, cond_id fl
 		tc.check_node(cond_id)
 	}
 	condition_type := tc.resolve_type(cond_id)
-	if cond.kind == .enum_val && clean_subject is Enum {
-		enum_name_id := tc.resolve_enum_name(clean_subject.source_type_id()) or { clean_subject.source_type_id() }
-		if !tc.enum_value_matches(cond.value, enum_name_id) {
-			enum_name := flat.source_type_name(enum_name_id)
-			tc.record_error_at(.unknown_field, 'unknown enum field `${cond.value.all_after_last('.')}` for `${enum_name}`', cond_id, cond.pos)
+	cond_enum_id := tc.unwrap_paren_expr_id(cond_id)
+	cond_enum := tc.a.node(cond_enum_id)
+	if cond_enum.kind == .enum_val {
+		if clean_subject is Enum {
+			enum_name_id := tc.resolve_enum_name(clean_subject.source_type_id()) or { clean_subject.source_type_id() }
+			if !tc.enum_value_matches(cond_enum.value, enum_name_id) {
+				enum_name := flat.source_type_name(enum_name_id)
+				tc.record_error_at(.unknown_field, 'unknown enum field `${cond_enum.value.all_after_last('.')}` for `${enum_name}`', cond_enum_id, cond_enum.pos)
+			}
+			return
 		}
-		return
+		if clean_subject !is Unknown && clean_subject !is Void && tc.enum_field_value_depth == 0 {
+			tc.record_error_at(.assignment_mismatch, 'expected type is not an enum (`${subject_type.name()}`)', cond_enum_id, cond_enum.pos)
+			return
+		}
 	}
 	if unalias_type(condition_type) is Unknown || tc.type_compatible(condition_type, subject_type)
 		|| tc.type_compatible(subject_type, condition_type) {
@@ -2890,6 +2898,32 @@ fn (mut tc TypeChecker) check_match_range_types(subject_id flat.NodeId, subject_
 	}
 	low_id := tc.a.child(cond, 0)
 	high_id := tc.a.child(cond, 1)
+	clean_subject := unalias_type(subject_type)
+	mut had_enum_endpoint_error := false
+	for endpoint_id in [low_id, high_id] {
+		ep_id := tc.unwrap_paren_expr_id(endpoint_id)
+		ep := tc.a.node(ep_id)
+		if ep.kind != .enum_val {
+			continue
+		}
+		if clean_subject is Enum {
+			enum_name_id := tc.resolve_enum_name(clean_subject.source_type_id()) or {
+				clean_subject.source_type_id()
+			}
+			if !tc.enum_value_matches(ep.value, enum_name_id) {
+				enum_name := flat.source_type_name(enum_name_id)
+				tc.record_error_at(.unknown_field, 'unknown enum field `${ep.value.all_after_last('.')}` for `${enum_name}`', ep_id, ep.pos)
+				had_enum_endpoint_error = true
+			}
+		} else if clean_subject !is Unknown && clean_subject !is Void && clean_subject !is OptionType
+			&& tc.enum_field_value_depth == 0 {
+			tc.record_error_at(.assignment_mismatch, 'expected type is not an enum (`${subject_type.name()}`)', ep_id, ep.pos)
+			had_enum_endpoint_error = true
+		}
+	}
+	if had_enum_endpoint_error {
+		return
+	}
 	low_type := unalias_type(tc.resolve_type(low_id))
 	high_type := unalias_type(tc.resolve_type(high_id))
 	if low_type is Unknown || high_type is Unknown {
@@ -2918,7 +2952,6 @@ fn (mut tc TypeChecker) check_match_range_types(subject_id flat.NodeId, subject_
 			])
 		}
 	}
-	clean_subject := unalias_type(subject_type)
 	rune_range_matches_byte := range_type is Rune && clean_subject.source_type_id() in [
 		flat.source_type_u8,
 		flat.source_type_char,

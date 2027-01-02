@@ -25,6 +25,10 @@ fn (tc &TypeChecker) concrete_value_error_is_reliable(err TypeError, fn_idx int)
 			|| err.msg.starts_with('cannot shift non-integer type `') {
 			return tc.concrete_value_is_reliable(err.node, fn_idx, 0)
 		}
+		if err.msg.starts_with('expected type is not an enum (`')
+			|| err.msg.starts_with('unknown enum field `') {
+			return !tc.node_is_in_comptime_for(err.node, fn_idx)
+		}
 		parent_id := tc.direct_parent_id(err.node)
 		if !tc.valid_node_id(parent_id) {
 			return false
@@ -54,6 +58,14 @@ fn (tc &TypeChecker) concrete_value_error_is_reliable(err TypeError, fn_idx int)
 			}
 		}
 		return true
+	}
+	if err.kind == .unknown_field && err.msg.starts_with('unknown enum field `')
+		&& !err.msg.contains('`voidptr`') {
+		return !tc.node_is_in_comptime_for(err.node, fn_idx)
+	}
+	if err.kind == .condition_mismatch
+		&& err.msg == '`match` expression with Option type only checks against `none`, to match its value you must unwrap it first `var?`' {
+		return !tc.node_is_in_comptime_for(err.node, fn_idx)
 	}
 	if err.kind == .if_branch_mismatch
 		&& err.msg.starts_with('return type mismatch, it should be ')

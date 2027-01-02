@@ -1,0 +1,63 @@
+vlib/v/checker/tests/generic_enum_shorthand_non_enum_err.vv:9:14: error: expected type is not an enum (`int`)
+    7 | 
+    8 | fn same_eq[T](a T) bool {
+    9 |     return a == .green
+      |                 ~~~~~~
+   10 | }
+   11 |
+vlib/v/checker/tests/generic_enum_shorthand_non_enum_err.vv:9:9: error: cannot use `void` as type `bool` in return argument
+    7 | 
+    8 | fn same_eq[T](a T) bool {
+    9 |     return a == .green
+      |            ~~~~~~~~~~~
+   10 | }
+   11 |
+vlib/v/checker/tests/generic_enum_shorthand_non_enum_err.vv:13:14: error: expected type is not an enum (`string`)
+   11 | 
+   12 | fn same_nope[T](a T) bool {
+   13 |     return a == .nope
+      |                 ~~~~~
+   14 | }
+   15 |
+vlib/v/checker/tests/generic_enum_shorthand_non_enum_err.vv:13:9: error: cannot use `void` as type `bool` in return argument
+   11 | 
+   12 | fn same_nope[T](a T) bool {
+   13 |     return a == .nope
+      |            ~~~~~~~~~~
+   14 | }
+   15 |
+vlib/v/checker/tests/generic_enum_shorthand_non_enum_err.vv:13:14: error: unknown enum field `nope` for `Color`
+   11 | 
+   12 | fn same_nope[T](a T) bool {
+   13 |     return a == .nope
+      |                 ~~~~~
+   14 | }
+   15 |
+vlib/v/checker/tests/generic_enum_shorthand_non_enum_err.vv:13:9: error: infix expr: cannot use `int` (right expression) as `Color`
+   11 | 
+   12 | fn same_nope[T](a T) bool {
+   13 |     return a == .nope
+      |            ~~~~~~~~~~
+   14 | }
+   15 |
+vlib/v/checker/tests/generic_enum_shorthand_non_enum_err.vv:13:9: error: infix expr: cannot use `int` (right expression) as `MyColor`
+   11 | 
+   12 | fn same_nope[T](a T) bool {
+   13 |     return a == .nope
+      |            ~~~~~~~~~~
+   14 | }
+   15 |
+vlib/v/checker/tests/generic_enum_shorthand_non_enum_err.vv:17:15: error: expected type is not an enum (`int`)
+   15 | 
+   16 | fn has_in[T](a T) bool {
+   17 |     return a in [.green, .red]
+      |                  ~~~~~~
+   18 | }
+   19 |
+vlib/v/checker/tests/generic_enum_shorthand_non_enum_err.vv:17:23: error: expected type is not an enum (`int`)
+   15 | 
+   16 | fn has_in[T](a T) bool {
+   17 |     return a in [.green, .red]
+      |                          ~~~~
+   18 | }
+   19 |
