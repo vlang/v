@@ -15,6 +15,14 @@ fn test_comptime_for_over_global() {
 	assert names == ['n']
 }
 
+fn test_comptime_for_over_global_qualified_with_its_own_module() {
+	mut names := []string{}
+	$for field in main.state.fields {
+		names << field.name
+	}
+	assert names == ['n']
+}
+
 struct PromotedInner {
 	n int
 }
