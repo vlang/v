@@ -541,7 +541,19 @@ fn (mut g Gen) collect_exported_global(idx int, node flat.Node) {
 	}
 }
 
-fn (mut g Gen) ident_name(name string) string {
+// selector_module_name returns the module of `base.Type`. The checker names the module of a type
+// that an import selects over one of the own module with a marker, where the source has no name.
+fn (g &Gen) selector_module_name(base &flat.Node) string {
+	if !flat.is_import_marker_name(base.value) {
+		return base.value
+	}
+	return norm_mod_key(g.tc.imported_module_for_ident(base) or {
+		flat.written_import_name(base.value)
+	})
+}
+
+fn (mut g Gen) ident_name(written_name string) string {
+	name := flat.written_import_name(written_name)
 	if g.cur_module == '' && name in g.exported_globals {
 		return '\$global.${name}'
 	}
@@ -1666,9 +1678,12 @@ fn (mut g Gen) gen_expr(id flat.NodeId) string {
 			if storage := g.selector_global(&base_node, node.value) {
 				return storage
 			}
-			if base_node.kind == .ident && base_node.value in g.modules {
-				g.mark_enum_use_in(base_node.value, node.value)
-				return '${js_name(base_node.value)}__${js_name(node.value)}'
+			if base_node.kind == .ident {
+				module_name := g.selector_module_name(&base_node)
+				if module_name in g.modules {
+					g.mark_enum_use_in(module_name, node.value)
+					return '${js_name(module_name)}__${js_name(node.value)}'
+				}
 			}
 			base := g.gen_expr(base_id)
 			if base_node.kind == .ident {

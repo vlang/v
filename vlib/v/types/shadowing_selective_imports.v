@@ -73,6 +73,12 @@ fn qualify_shadowing_selective_imports(mut a flat.FlatAst, file_ids []int, decla
 		}
 	}
 	mut files := []QualifiedFile{}
+	// Read the imports of every file before they lose the names of the selected types.
+	imported_statics := if selecting.any(declares_static_method_of(a, declarations[it], wanted)) {
+		static_methods(a, declarations, modules)
+	} else {
+		StaticMethods{}
+	}
 	// The static methods that the files declare for the types that they select, which are methods
 	// of the module: `other.Item.parse`. A method of the selected type itself comes first.
 	mut own_statics := map[string]bool{}
@@ -95,18 +101,27 @@ fn qualify_shadowing_selective_imports(mut a flat.FlatAst, file_ids []int, decla
 		files << QualifiedFile{
 			first:       file_ids[index - 1] + 1
 			last:        file_ids[index]
+			roots:       declarations[index]
 			module_name: modules[index]
 			selected:    selected
 		}
 	}
-	imported_statics := if own_statics.len > 0 {
-		static_methods(a, declarations, modules)
-	} else {
-		StaticMethods{}
-	}
 	for file in files {
 		file.qualify(mut a, own_statics, imported_statics)
 	}
+}
+
+fn declares_static_method_of(a &flat.FlatAst, ids []flat.NodeId, types map[string]bool) bool {
+	for id in ids {
+		node := a.node(id)
+		if node.kind == .fn_decl && node.is_static_type_method() {
+			receiver, _ := flat.decode_static_type_method_name(node.value) or { continue }
+			if receiver in types {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // StaticMethods has the static methods of a program, and its aliases, which have those of their
@@ -137,9 +152,10 @@ fn static_methods(a &flat.FlatAst, declarations [][]flat.NodeId, modules []strin
 					}
 				}
 				.type_decl {
-					// Sum types have children, and function types no such name.
-					target := node.typ_text().all_before('[')
-					if node.children_count == 0 && target.len > 0 {
+					// Sum types have children. An alias of an instance of a generic type does not
+					// have the methods of that type.
+					target := node.typ_text()
+					if node.children_count == 0 && target.len > 0 && !target.contains('[') {
 						alias, name := target.split_once('.') or { '', target }
 						found.aliases['${modules[index]}.${node.value}'] = if alias.len > 0 {
 							'${imports[alias] or { alias }}.${name}'
@@ -169,8 +185,9 @@ fn (statics &StaticMethods) has(type_name string, method string) bool {
 
 // QualifiedFile is a file with types to qualify.
 struct QualifiedFile {
-	first       int // its first node
-	last        int // the node after its last one
+	first       int           // its first node
+	last        int           // the node after its last one
+	roots       []flat.NodeId // its declarations
 	module_name string
 	selected    map[string]SelectedType
 }
@@ -180,10 +197,11 @@ fn (file &QualifiedFile) qualify(mut a flat.FlatAst, own_statics map[string]bool
 	for name, typ in file.selected {
 		names[name] = typ.full_name
 	}
+	ids := file.node_ids(a)
 	mut kept := map[int]bool{}
 	mut operands := map[int]bool{}
 	mut patterns := map[int]bool{}
-	for id in file.first .. file.last {
+	for id in ids {
 		node := a.nodes[id]
 		match node.kind {
 			.import_decl {
@@ -216,7 +234,7 @@ fn (file &QualifiedFile) qualify(mut a flat.FlatAst, own_statics map[string]bool
 			else {}
 		}
 	}
-	for id in file.first .. file.last {
+	for id in ids {
 		node := a.nodes[id]
 		if id in kept || node.kind in [.import_decl, .module_decl, .directive] {
 			continue
@@ -230,6 +248,26 @@ fn (file &QualifiedFile) qualify(mut a flat.FlatAst, own_statics map[string]bool
 		}
 		file.qualify_node(mut a, id, names)
 	}
+}
+
+// node_ids returns the nodes of the file, with those that the parser added for it after the nodes of
+// all the files, such as the checks of invariants and ranges.
+fn (file &QualifiedFile) node_ids(a &flat.FlatAst) []int {
+	mut ids := []int{len: file.last - file.first, init: file.first + index}
+	mut added := map[int]bool{}
+	mut pending := file.roots.clone()
+	for pending.len > 0 {
+		id := int(pending.pop())
+		if id < 0 || id in added {
+			continue
+		}
+		if id < file.first || id >= file.last {
+			added[id] = true
+			ids << id
+		}
+		pending << a.children_of(a.node(flat.NodeId(id)))
+	}
+	return ids
 }
 
 // qualify_pattern writes the type of a match branch, `Item` or `Box[int]`, as the parser does for a
@@ -384,7 +422,8 @@ fn qualified_selected_type(type_id u32, names map[string]string) u32 {
 }
 
 // qualified_selected_types_text returns `text` with the full names of the types of `names`. A name
-// after a dot belongs to another module, and one in quotes is not a type.
+// after a dot belongs to another module, one in quotes is not a type, and one after `@` is a part of
+// the name of a type constant, `max@of@Item`.
 fn qualified_selected_types_text(text string, names map[string]string, separator string) string {
 	mut full := ''
 	mut done := 0
@@ -413,7 +452,7 @@ fn qualified_selected_types_text(text string, names map[string]string, separator
 		}
 		if name := names[text[start..i]] {
 			before := text[..start].trim_right(' ')
-			if before.ends_with('.') && !before.ends_with('...') {
+			if before.ends_with('@') || (before.ends_with('.') && !before.ends_with('...')) {
 				continue
 			}
 			full += text[done..start] + name.replace('.', separator)

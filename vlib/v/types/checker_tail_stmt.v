@@ -3094,7 +3094,7 @@ fn (mut tc TypeChecker) record_match_duplicate(branch &flat.Node, branch_index i
 			pos = token.new_span(pos.id, first_pos.offset, pos.end)
 		}
 	}
-	tc.record_error_at(.condition_mismatch, 'match case `${display}` is handled more than once', cond_id, pos)
+	tc.record_error_at(.condition_mismatch, 'match case `${flat.display_import_names(display)}` is handled more than once', cond_id, pos)
 }
 
 fn (tc &TypeChecker) match_condition_pattern_key(id flat.NodeId) (string, string) {
@@ -3260,7 +3260,8 @@ fn (tc &TypeChecker) match_condition_diagnostic_pos(id flat.NodeId) token.Pos {
 		}
 		return pos
 	}
-	if node.kind == .ident {
+	if node.kind == .ident || flat.is_import_marker_name(tc.a.child_node(node, 0).value) {
+		// The second is a selected type, which the source has as an identifier too.
 		return tc.node_value_diagnostic_pos(id)
 	}
 	return node.pos

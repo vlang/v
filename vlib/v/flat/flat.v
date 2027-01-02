@@ -40,7 +40,7 @@ pub fn attribute_use_end(kinds []int, start int) int {
 	return end
 }
 
-const import_marker = '@import'
+const import_marker = '@import@'
 
 // import_marker_name returns the name in the tree of a module that is imported as `alias`, where a
 // local variable named `alias` must not hide it. The source cannot spell it.
@@ -48,9 +48,19 @@ pub fn import_marker_name(alias string) string {
 	return alias + import_marker
 }
 
+// is_import_marker_name reports whether `name` is one of import_marker_name.
+pub fn is_import_marker_name(name string) bool {
+	return name.ends_with(import_marker)
+}
+
 // written_import_name returns the alias of a name of import_marker_name, and other names as they are.
 pub fn written_import_name(name string) string {
 	return name.trim_string_right(import_marker)
+}
+
+// display_import_names replaces the names of import_marker_name in a text that the user sees.
+pub fn display_import_names(text string) string {
+	return text.replace(import_marker, '')
 }
 
 pub const static_type_method_name_marker = '@static@'

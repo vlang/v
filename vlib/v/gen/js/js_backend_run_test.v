@@ -795,3 +795,68 @@ fn main() {
 	assert run.output.split_into_lines() == ['cap int', '0', '5', 'cap string', 'cap sum', '0',
 		'cap argument', '0', 'cap init', '0'], run.output
 }
+
+fn test_js_backend_names_the_module_of_a_selected_type_that_hides_one_of_the_module() {
+	os.find_abs_path_of_executable('node') or {
+		eprintln('Skipping Node.js execution: node is unavailable')
+		return
+	}
+	root := js_new_fixture_root('selected_type')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.mkdir_all(os.join_path(root, 'colors'))!
+	os.mkdir_all(os.join_path(root, 'other'))!
+	js_write_fixture(root, 'v.mod', "Module {\n\tname: 'selected_type'\n}\n")!
+	js_write_fixture(os.join_path(root, 'colors'), 'colors.v', 'module colors
+
+pub enum Color {
+	red
+	green
+}
+')!
+	js_write_fixture(os.join_path(root, 'other'), 'a.v', 'module other
+
+pub enum Color {
+	green
+	blue
+}
+')!
+	js_write_fixture(os.join_path(root, 'other'), 'b.v', 'module other
+
+import colors { Color }
+
+fn never(n int) int {
+	if n > 100 {
+		println(int(Color.green))
+	}
+	return n
+}
+
+pub fn show() int {
+	mut sum := never(1)
+	color := Color.green
+	if color == Color.green {
+		sum += 10
+	}
+	for colors in [100] {
+		sum += int(Color.green) + colors
+	}
+	return sum
+}
+')!
+	for alias in ['', ' as paint'] {
+		js_write_fixture(os.join_path(root, 'other'), 'b.v', os.read_file(os.join_path(root, 'other', 'b.v'))!
+			.replace_once('import colors {', 'import colors${alias} {'))!
+		run := js_run_program(root, 'main.v', 'module main
+
+import other
+
+fn main() {
+	println(other.show())
+}
+', [])!
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '112'
+	}
+}

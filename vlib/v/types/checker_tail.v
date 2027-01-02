@@ -18047,7 +18047,12 @@ fn (mut tc TypeChecker) check_array_sort_call(id flat.NodeId, node flat.Node, ca
 	}
 	if invalid_id := tc.sort_first_invalid_ident(arg_id) {
 		invalid := tc.a.nodes[int(invalid_id)]
-		tc.record_value_error(.unknown_ident, 'can not access external variable `${invalid.value}`', invalid_id)
+		mut name := invalid.value
+		if flat.is_import_marker_name(name) {
+			// The source has the type without its module.
+			name = tc.a.node(tc.direct_parent_id(invalid_id)).value
+		}
+		tc.record_value_error(.unknown_ident, 'can not access external variable `${name}`', invalid_id)
 		if tc.cur_scope.lookup_id(invalid.name_id()) == none {
 			tc.record_error_at(.call_arg_mismatch, '`.sort()` can only use `a` or `b` as argument, e.g. `arr.sort(a < b)`', id, method_pos)
 		}

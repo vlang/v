@@ -16415,8 +16415,9 @@ pub fn run(args []string) {
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
-	types.name_shared_imports_in_full(mut a)
+	// This reads the names of types and the imports as the files have them.
 	p.lower_imported_features()
+	types.name_shared_imports_in_full(mut a)
 	meta_mode := meta_has_possible_requests(a)
 	if meta_mode {
 		if served.from_server || prepared_imports.ready {

@@ -149,7 +149,7 @@ fn write_json_message(mut out strings.Builder, kind string, message string, deta
 	if label != severity {
 		out.write_string(',"label":"${json_escape(label)}"')
 	}
-	out.write_string(',"message":"${json_escape(flat.display_type_constants(message))}"')
+	out.write_string(',"message":"${json_escape(flat.display_import_names(flat.display_type_constants(message)))}"')
 	if details.len > 0 {
 		out.write_string(',"details":"${json_escape(details.join('\n'))}"')
 	}

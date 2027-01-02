@@ -180,3 +180,21 @@ pub fn local_uses() string {
 }
 
 type Renamed = int
+
+// Constants of the types of this module, two of which the types of `value` have too.
+const Item.max = 'own'
+const Item.size = 4
+const Item.only = 11
+const Color.best = Color.yellow
+const Wrap.cap = 50
+
+pub fn local_type_constants() string {
+	sized := [Item.size]int{}
+	lengths, item, color := make_sized()
+	return '${Item.max} ${sized.len} ${Item.only} ${Color.best} ${Wrap.cap} ${lengths.len} ${item.k} ${color}'
+}
+
+type OfInstance = string
+type OfSelected = string
+type OfQualified = string
+type OfAlias = string

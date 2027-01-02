@@ -113,3 +113,13 @@ fn test_static_methods_of_the_imported_type_come_first() {
 	assert other.show_static_methods_of_both() == 'value d value d label'
 	assert other.show_static_methods_of_imported_type() == 'value f value renamed made'
 }
+
+fn test_type_constants() {
+	assert other.show_type_constants() == '3 2 green 5 6 3 2 7 3 green first 2 4 3 2 first green max best [4, 5][3, 3]'
+	assert other.show_own_type_constants() == '7 3 red 7'
+	assert other.local_type_constants() == 'own 4 11 yellow 50 2 first green'
+}
+
+fn test_static_methods_of_aliases() {
+	assert other.show_static_methods_of_aliases() == 'own a base b base c base d'
+}

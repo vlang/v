@@ -66,3 +66,12 @@ pub fn Wrap.of[T](v T) Wrap[T] {
 		w: v
 	}
 }
+
+pub const Item.max = 3
+pub const Item.size = 2
+pub const Item.first = Item{
+	k: 'first'
+}
+pub const Color.best = Color.green
+pub const Wrap.cap = 5
+pub const Renamed.limit = 6
