@@ -29840,8 +29840,12 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
 				t.annotate(deref, raw_base(typ))
 				return deref
 			}
-			// `a.len` and `a.method` go through the address, as with a `mut` struct.
-			if !t.in_selector_base && t.is_mut_scalar_param(node.value_text()) {
+			if t.is_mut_scalar_param(node.value_text()) {
+				if t.in_selector_base {
+					// `a.len` and `a.method` go through the address, as with a `mut` struct.
+					t.annotate(id, pointer_to(typ))
+					return id
+				}
 				deref := t.make_prefix(.mul, id)
 				t.annotate(deref, typ)
 				return deref

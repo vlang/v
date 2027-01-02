@@ -2516,9 +2516,13 @@ fn (mut g Gen) selector_field(base_id flat.NodeId, field string) string {
 }
 
 // base_type_name resolves an expression to its V type name without the
-// `main.` qualifier.
+// `main.` qualifier. A string held by reference, such as a `mut` parameter, is a string.
 fn (mut g Gen) base_type_name(id flat.NodeId) string {
-	return g.tc.resolve_type(id).name().trim_string_left('main.')
+	typ := g.tc.resolve_type(id)
+	if typ is types.Pointer && types.unalias_type(typ.base_type) is types.String {
+		return 'string'
+	}
+	return typ.name().trim_string_left('main.')
 }
 
 // is_string_type reports whether an expression has V type `string`.
