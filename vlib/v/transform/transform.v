@@ -605,6 +605,7 @@ mut:
 	// cloning_comptime_for_depth > 0 while a generic clone descends into a `$for` body: nested
 	// generic calls there must not be specialized (the loop var members are not resolved yet).
 	cloning_comptime_for_depth int
+	cloned_callee              NodeId = flat.empty_node // the callee of the call that is being cloned
 	cloning_comptime_for_vars  []string
 	// declaring_comptime_field_locals is set while the body of a `$for` over the
 	// fields is cloned for one field. The clone then declares the locals of the

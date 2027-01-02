@@ -811,6 +811,12 @@ fn test_formatter_keeps_consts_adjacent_after_trailing_comment() {
 	assert vfmt('const_trailing_comment_blank_lines_twice', out) == out
 }
 
+fn test_formatter_keeps_type_constants() {
+	source := 'struct User {}\n\npub const User.max_age = 150\nconst User.twice = User.max_age * 2\n\nconst User.hint int\n\nfn main() {\n\tprintln(User.twice)\n\tages := [User.max_age]int{}\n\tmatch ages.len {\n\t\tUser.max_age {}\n\t\telse {}\n\t}\n}\n'
+	out := vfmt('type_constants', source)
+	assert out == source, out
+}
+
 fn test_formatter_keeps_singleton_grouped_const_comments_before_declaration() {
 	source := 'const (\n\t// only docs\n\tonly = 1\n)\n'
 	expected := '// only docs\nconst only = 1\n'

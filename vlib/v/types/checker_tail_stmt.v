@@ -7564,6 +7564,12 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		tc.check_valid_selector(id, node)
 		return
 	}
+	// A generic clone keeps a `T.max_age` that the concrete type does not have, which was
+	// reported when it was cloned.
+	if tc.errors.len > 0 && tc.errors.any(it.kind == .compile_error && it.pos == node.pos) {
+		tc.register_synth_type(id, Type(Unknown{}))
+		return
+	}
 	if node.value == '\$' {
 		tc.check_comptime_field_selector(id, node, '', ComptimeStaticFieldCases{})
 		return
@@ -7675,7 +7681,8 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		if deprecation := tc.deprecated_symbols['${module_name}.${node.value}'] {
 			tc.record_deprecation(id, 'const', deprecation, tc.node_value_diagnostic_pos(id))
 		}
-		if !tc.register_selector_fn_value(id, node) && tc.ident_may_be_type_id(base.source_value_id())
+		is_fn_value := tc.register_selector_fn_value(id, node)
+		if !is_fn_value && tc.ident_may_be_type_id(base.source_value_id())
 			&& !tc.has_active_import(base.value) {
 			alias_id := tc.qualify_type_name(base.source_value_id())
 			if tc.type_aliases.contains(alias_id) && unalias_type(tc.parse_type(alias_id)) is FnType {
@@ -7727,6 +7734,15 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 			display_name := '${tc.diagnostic_module_display_name(module_name)}.${node.value}'
 			message := util.new_suggestion(name, candidates).say('undefined ident: `${display_name}`')
 			tc.record_value_error(.unknown_ident, message, id)
+			tc.register_synth_type(id, builtin_void_type)
+			return
+		}
+		if !is_fn_value && base.value != 'C' && !tc.has_active_import(base.value)
+			&& node.value !in flat.type_metadata_members
+			&& !tc.ident_is_call_callee_or_generic_base(id)
+			&& tc.type_name_known(tc.qualify_type_name(base.source_value_id()))
+			&& tc.resolve_enum_name(base.source_value_id()) == none {
+			tc.record_value_error(.unknown_ident, 'unknown constant or static method `${base.value}.${node.value}`', id)
 			tc.register_synth_type(id, builtin_void_type)
 		}
 		return
