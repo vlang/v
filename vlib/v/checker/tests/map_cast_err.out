@@ -1,0 +1,133 @@
+vlib/v/checker/tests/map_cast_err.vv:21:6: error: cannot cast map `map[string]int` to `int`
+   19 | 
+   20 |     // Invalid casts from empty map literal `{}`
+   21 |     _ = int({})
+      |         ~~~~~~~
+   22 |     _ = f64({})
+   23 |     _ = []int({})
+vlib/v/checker/tests/map_cast_err.vv:22:6: error: cannot cast map `map[string]int` to `f64`
+   20 |     // Invalid casts from empty map literal `{}`
+   21 |     _ = int({})
+   22 |     _ = f64({})
+      |         ~~~~~~~
+   23 |     _ = []int({})
+   24 |     _ = [2]int({})
+vlib/v/checker/tests/map_cast_err.vv:23:6: error: cannot cast map `map[string]int` to `[]int`
+   21 |     _ = int({})
+   22 |     _ = f64({})
+   23 |     _ = []int({})
+      |         ~~~~~~~~~
+   24 |     _ = [2]int({})
+   25 |     _ = rune({})
+vlib/v/checker/tests/map_cast_err.vv:24:6: error: cannot cast map `map[string]int` to `[2]int`
+   22 |     _ = f64({})
+   23 |     _ = []int({})
+   24 |     _ = [2]int({})
+      |         ~~~~~~~~~~
+   25 |     _ = rune({})
+   26 |     _ = MyEnum({})
+vlib/v/checker/tests/map_cast_err.vv:25:6: error: cannot cast map `map[string]int` to `rune`
+   23 |     _ = []int({})
+   24 |     _ = [2]int({})
+   25 |     _ = rune({})
+      |         ~~~~~~~~
+   26 |     _ = MyEnum({})
+   27 |     _ = MyInt({})
+vlib/v/checker/tests/map_cast_err.vv:26:6: error: cannot cast map `map[string]int` to `MyEnum`
+   24 |     _ = [2]int({})
+   25 |     _ = rune({})
+   26 |     _ = MyEnum({})
+      |         ~~~~~~~~~~
+   27 |     _ = MyInt({})
+   28 |     _ = MyArr({})
+vlib/v/checker/tests/map_cast_err.vv:27:6: error: cannot cast map `map[string]int` to `MyInt`
+   25 |     _ = rune({})
+   26 |     _ = MyEnum({})
+   27 |     _ = MyInt({})
+      |         ~~~~~~~~~
+   28 |     _ = MyArr({})
+   29 |     _ = MyFn({})
+vlib/v/checker/tests/map_cast_err.vv:28:6: error: cannot cast `map[string]int` to `MyArr` (alias to `[]int`)
+   26 |     _ = MyEnum({})
+   27 |     _ = MyInt({})
+   28 |     _ = MyArr({})
+      |         ~~~~~~~~~
+   29 |     _ = MyFn({})
+   30 |     _ = char({})
+vlib/v/checker/tests/map_cast_err.vv:29:6: error: cannot cast map `map[string]int` to `MyFn`
+   27 |     _ = MyInt({})
+   28 |     _ = MyArr({})
+   29 |     _ = MyFn({})
+      |         ~~~~~~~~
+   30 |     _ = char({})
+   31 |
+vlib/v/checker/tests/map_cast_err.vv:30:6: error: cannot cast map `map[string]int` to `char`
+   28 |     _ = MyArr({})
+   29 |     _ = MyFn({})
+   30 |     _ = char({})
+      |         ~~~~~~~~
+   31 | 
+   32 |     // Invalid casts from map values and aliases
+vlib/v/checker/tests/map_cast_err.vv:33:6: error: cannot cast map `map[string]int` to `int`
+   31 | 
+   32 |     // Invalid casts from map values and aliases
+   33 |     _ = int(m)
+      |         ~~~~~~
+   34 |     _ = []int(m)
+   35 |     _ = int(my_map)
+vlib/v/checker/tests/map_cast_err.vv:34:6: error: cannot cast map `map[string]int` to `[]int`
+   32 |     // Invalid casts from map values and aliases
+   33 |     _ = int(m)
+   34 |     _ = []int(m)
+      |         ~~~~~~~~
+   35 |     _ = int(my_map)
+   36 |
+vlib/v/checker/tests/map_cast_err.vv:35:6: error: cannot cast map `MyMap` to `int`
+   33 |     _ = int(m)
+   34 |     _ = []int(m)
+   35 |     _ = int(my_map)
+      |         ~~~~~~~~~~~
+   36 | 
+   37 |     // Invalid option and unsafe casts from maps
+vlib/v/checker/tests/map_cast_err.vv:38:7: error: cannot cast map `map[string]int` to `?int`
+   36 | 
+   37 |     // Invalid option and unsafe casts from maps
+   38 |     _ = ?int({})
+      |          ~~~~~~~
+   39 |     _ = ?[]int({})
+   40 |     _ = ?MyEnum({})
+vlib/v/checker/tests/map_cast_err.vv:39:7: error: cannot cast map `map[string]int` to `?[]int`
+   37 |     // Invalid option and unsafe casts from maps
+   38 |     _ = ?int({})
+   39 |     _ = ?[]int({})
+      |          ~~~~~~~~~
+   40 |     _ = ?MyEnum({})
+   41 |     unsafe {
+vlib/v/checker/tests/map_cast_err.vv:40:7: error: cannot cast map `map[string]int` to `?MyEnum`
+   38 |     _ = ?int({})
+   39 |     _ = ?[]int({})
+   40 |     _ = ?MyEnum({})
+      |          ~~~~~~~~~~
+   41 |     unsafe {
+   42 |         _ = bool({})
+vlib/v/checker/tests/map_cast_err.vv:42:7: error: cannot cast map `map[string]int` to `bool`
+   40 |     _ = ?MyEnum({})
+   41 |     unsafe {
+   42 |         _ = bool({})
+      |             ~~~~~~~~
+   43 |     }
+   44 |
+vlib/v/checker/tests/map_cast_err.vv:47:3: error: invalid map key: expected `int`, not `string`
+   45 |     // Invalid container literal casts across incompatible container kinds/types
+   46 |     _ = map[int]int({
+   47 |         'a': 1
+      |         ~~~
+   48 |     })
+   49 |     _ = map[string]int([1, 2])
+vlib/v/checker/tests/map_cast_err.vv:49:6: error: cannot cast array `[]int` to `map[string]int`
+   47 |         'a': 1
+   48 |     })
+   49 |     _ = map[string]int([1, 2])
+      |         ~~~~~~~~~~~~~~~~~~~~~~
+   50 | 
+   51 |     // Valid casts that must remain accepted

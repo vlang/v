@@ -1,0 +1,67 @@
+enum MyEnum {
+	a
+	b
+}
+
+struct MyStruct {
+	x int
+}
+
+type MyMap = map[string]int
+type MySum = int | map[string]int
+
+fn cast_empty_generic[T]() {
+	_ = T({})
+}
+
+fn cast_map_generic[T](m map[string]int) {
+	_ = T(m)
+}
+
+fn cast_param_to_int[T](x T) {
+	_ = int(x)
+}
+
+fn cast_param_to_map[T](x T) {
+	_ = map[string]int(x)
+}
+
+fn sample_fn() {}
+
+fn main() {
+	// Invalid casts from non-map values to map / map alias / option map
+	x := 1
+	s := 'hi'
+	b := true
+	f := 1.5
+	st := MyStruct{}
+	ev := MyEnum.a
+	p := voidptr(0)
+	u := MySum({})
+	_ = map[string]int(x)
+	_ = ?map[string]int(x)
+	_ = MyMap(x)
+	_ = map[string]int(s)
+	_ = map[string]int(b)
+	_ = map[string]int(f)
+	_ = map[string]int(st)
+	_ = map[string]int(ev)
+	_ = map[string]int(p)
+	_ = map[string]int(sample_fn)
+	_ = map[string]int(u)
+
+	// Invalid generic casts involving maps
+	cast_empty_generic[int]()
+	cast_empty_generic[f64]()
+	cast_empty_generic[MyEnum]()
+	cast_empty_generic[MyStruct]()
+	cast_empty_generic[string]()
+	cast_empty_generic[voidptr]()
+	cast_map_generic[int]({
+		'a': 1
+	})
+	cast_param_to_int({
+		'a': 1
+	})
+	cast_param_to_map(1)
+}

@@ -1,0 +1,140 @@
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:41:6: error: cannot cast `int` to `map[string]int`
+   39 |     p := voidptr(0)
+   40 |     u := MySum({})
+   41 |     _ = map[string]int(x)
+      |         ~~~~~~~~~~~~~~~~~
+   42 |     _ = ?map[string]int(x)
+   43 |     _ = MyMap(x)
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:42:7: error: cannot cast `int` to `?map[string]int`
+   40 |     u := MySum({})
+   41 |     _ = map[string]int(x)
+   42 |     _ = ?map[string]int(x)
+      |          ~~~~~~~~~~~~~~~~~
+   43 |     _ = MyMap(x)
+   44 |     _ = map[string]int(s)
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:43:6: error: cannot cast `int` to `MyMap`
+   41 |     _ = map[string]int(x)
+   42 |     _ = ?map[string]int(x)
+   43 |     _ = MyMap(x)
+      |         ~~~~~~~~
+   44 |     _ = map[string]int(s)
+   45 |     _ = map[string]int(b)
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:44:6: error: cannot cast `string` to `map[string]int`
+   42 |     _ = ?map[string]int(x)
+   43 |     _ = MyMap(x)
+   44 |     _ = map[string]int(s)
+      |         ~~~~~~~~~~~~~~~~~
+   45 |     _ = map[string]int(b)
+   46 |     _ = map[string]int(f)
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:45:6: error: cannot cast `bool` to `map[string]int`
+   43 |     _ = MyMap(x)
+   44 |     _ = map[string]int(s)
+   45 |     _ = map[string]int(b)
+      |         ~~~~~~~~~~~~~~~~~
+   46 |     _ = map[string]int(f)
+   47 |     _ = map[string]int(st)
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:46:6: error: cannot cast `f64` to `map[string]int`
+   44 |     _ = map[string]int(s)
+   45 |     _ = map[string]int(b)
+   46 |     _ = map[string]int(f)
+      |         ~~~~~~~~~~~~~~~~~
+   47 |     _ = map[string]int(st)
+   48 |     _ = map[string]int(ev)
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:47:6: error: cannot cast `MyStruct` to `map[string]int`
+   45 |     _ = map[string]int(b)
+   46 |     _ = map[string]int(f)
+   47 |     _ = map[string]int(st)
+      |         ~~~~~~~~~~~~~~~~~~
+   48 |     _ = map[string]int(ev)
+   49 |     _ = map[string]int(p)
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:48:6: error: cannot cast `MyEnum` to `map[string]int`
+   46 |     _ = map[string]int(f)
+   47 |     _ = map[string]int(st)
+   48 |     _ = map[string]int(ev)
+      |         ~~~~~~~~~~~~~~~~~~
+   49 |     _ = map[string]int(p)
+   50 |     _ = map[string]int(sample_fn)
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:49:6: error: cannot cast `voidptr` to `map[string]int`
+   47 |     _ = map[string]int(st)
+   48 |     _ = map[string]int(ev)
+   49 |     _ = map[string]int(p)
+      |         ~~~~~~~~~~~~~~~~~
+   50 |     _ = map[string]int(sample_fn)
+   51 |     _ = map[string]int(u)
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:50:6: error: cannot cast `fn()` to `map[string]int`
+   48 |     _ = map[string]int(ev)
+   49 |     _ = map[string]int(p)
+   50 |     _ = map[string]int(sample_fn)
+      |         ~~~~~~~~~~~~~~~~~~~~~~~~~
+   51 |     _ = map[string]int(u)
+   52 |
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:51:6: error: cannot cast `MySum` sum type value to `map[string]int`, use `u as map[string]int` instead
+   49 |     _ = map[string]int(p)
+   50 |     _ = map[string]int(sample_fn)
+   51 |     _ = map[string]int(u)
+      |         ~~~~~~~~~~~~~~~~~
+   52 | 
+   53 |     // Invalid generic casts involving maps
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:14:6: error: cannot cast map `map[string]int` to `int`
+   12 | 
+   13 | fn cast_empty_generic[T]() {
+   14 |     _ = T({})
+      |         ~~~~~
+   15 | }
+   16 |
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:14:6: error: cannot cast map `map[string]int` to `f64`
+   12 | 
+   13 | fn cast_empty_generic[T]() {
+   14 |     _ = T({})
+      |         ~~~~~
+   15 | }
+   16 |
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:14:6: error: cannot cast map `map[string]int` to `MyEnum`
+   12 | 
+   13 | fn cast_empty_generic[T]() {
+   14 |     _ = T({})
+      |         ~~~~~
+   15 | }
+   16 |
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:14:6: error: cannot cast `map[string]int` to struct
+   12 | 
+   13 | fn cast_empty_generic[T]() {
+   14 |     _ = T({})
+      |         ~~~~~
+   15 | }
+   16 |
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:14:6: error: cannot cast map to string.
+   12 | 
+   13 | fn cast_empty_generic[T]() {
+   14 |     _ = T({})
+      |         ~~~~~
+   15 | }
+   16 |
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:14:6: error: cannot cast map `map[string]int` to `voidptr`
+   12 | 
+   13 | fn cast_empty_generic[T]() {
+   14 |     _ = T({})
+      |         ~~~~~
+   15 | }
+   16 |
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:18:6: error: cannot cast map `map[string]int` to `int`
+   16 | 
+   17 | fn cast_map_generic[T](m map[string]int) {
+   18 |     _ = T(m)
+      |         ~~~~
+   19 | }
+   20 |
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:22:6: error: cannot cast map `map[string]int` to `int`
+   20 | 
+   21 | fn cast_param_to_int[T](x T) {
+   22 |     _ = int(x)
+      |         ~~~~~~
+   23 | }
+   24 |
+vlib/v/checker/tests/map_cast_generic_and_source_err.vv:26:6: error: cannot cast `int` to `map[string]int`
+   24 | 
+   25 | fn cast_param_to_map[T](x T) {
+   26 |     _ = map[string]int(x)
+      |         ~~~~~~~~~~~~~~~~~
+   27 | }
+   28 |

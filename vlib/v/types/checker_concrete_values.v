@@ -17,6 +17,32 @@ fn (tc &TypeChecker) concrete_value_error_is_reliable(err TypeError, fn_idx int)
 		if err.msg.starts_with('`') && err.msg.ends_with('` must be initialized') {
 			return node.kind in [.ident, .selector]
 		}
+		if node.kind == .cast_expr && node.children_count == 1
+			&& (err.msg.starts_with('cannot cast map ')
+				|| err.msg == 'cannot cast map to string.'
+				|| err.msg.starts_with('cannot cast to bool')
+				|| (err.msg.starts_with('cannot cast `') && err.msg.ends_with('` to struct'))
+				|| (err.msg.starts_with('cannot cast `') && err.msg.contains('` to `'))
+				|| err.msg.starts_with('cannot cast literal value to ')
+				|| err.msg.contains(', cannot cast `')) {
+			child_id := tc.a.child(node, 0)
+			if tc.concrete_value_is_reliable(child_id, fn_idx, 0) {
+				actual := unalias_type(tc.resolve_type(child_id))
+				target := unalias_type(tc.parse_type(node.source_value_id()))
+				unwrapped_target := if target is OptionType {
+					unalias_type(target.base_type)
+				} else {
+					target
+				}
+				if actual is Map {
+					return !err.msg.contains('`voidptr`')
+						|| node.source_value_id() == flat.source_type_voidptr
+				}
+				if unwrapped_target is Map {
+					return !err.msg.contains('`voidptr`')
+				}
+			}
+		}
 		if err.msg.contains('`voidptr`') {
 			return false
 		}
@@ -77,6 +103,17 @@ fn (tc &TypeChecker) concrete_value_is_reliable(id flat.NodeId, fn_idx int, dept
 			&& tc.locals_have_plain_initializers(id, fn_idx, 0)
 	}
 	node := tc.a.node(id)
+	if node.kind == .paren && node.children_count == 1 {
+		return tc.concrete_value_is_reliable(tc.a.child(node, 0), fn_idx, depth + 1)
+	}
+	if node.kind == .map_init {
+		for i in 0 .. node.children_count {
+			if !tc.concrete_value_is_reliable(tc.a.child(node, i), fn_idx, depth + 1) {
+				return false
+			}
+		}
+		return true
+	}
 	if (node.kind == .array_literal && node.children_count > 0)
 		|| (node.kind == .index && node.children_count == 2) {
 		for i in 0 .. node.children_count {
