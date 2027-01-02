@@ -2269,6 +2269,17 @@ fn (mut g Gen) gen_instr(val_id int) {
 					} else {
 						g.load_val(src_id, 8)
 					}
+					size := g.m.type_size(store_typ)
+					if size in [3, 5, 6, 7] {
+						// No single instruction stores such a small struct, and a
+						// whole word would overwrite the fields that follow it.
+						// The source may live in a register that is read again.
+						if src_reg != 8 && src_reg != int(xzr) {
+							g.emit32(asm_mov_reg(Reg(8), Reg(src_reg)))
+						}
+						g.emit_store_partial(if src_reg == int(xzr) { xzr } else { Reg(8) }, Reg(ptr_reg), 0, size)
+						return
+					}
 					g.emit_store_offset(src_reg, ptr_reg, store_typ, offset)
 				}
 			}
