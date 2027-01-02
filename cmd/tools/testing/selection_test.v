@@ -37,6 +37,71 @@ fn test_filter_changed_files_with_keeps_a_file_on_cone_error() {
 	assert filter_changed_files_with(files, ['x.v'], cone) == ['a_test.v']
 }
 
+// write_cone_files creates empty files in a new folder and returns their paths.
+fn write_cone_files(folder string, names []string) ![]string {
+	root := os.join_path(os.vtmp_dir(), '${folder}_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root)!
+	paths := names.map(os.join_path_single(root, it))
+	for path in paths {
+		os.write_file(path, '')!
+	}
+	return paths
+}
+
+fn test_prefetch_computes_each_unknown_cone_once() {
+	files := write_cone_files('vtest_prefetch', ['a_test.v', 'b_test.v', 'broken_test.v',
+		'silent_test.v', 'known_test.v', 'lib.v'])!
+	defer { os.rmdir_all(os.dir(files[0])) or {} }
+	a, b, broken, silent, known, lib := files[0], files[1], files[2], files[3], files[4], files[5]
+	calls := chan string{cap: 20}
+	mut cache := &ConeCache{
+		cone_fn: fn [calls, b, broken, silent, lib] (file string) ![]string {
+			calls <- file
+			return match file {
+				b { [file, lib] }
+				broken { error('no cone') }
+				// A compiler that is killed can end without a message.
+				silent { error('') }
+				else { [file] }
+			}
+		}
+	}
+	tests := files[..5]
+	cache.cone_for(known)!
+	pending := cache.unknown_cones([...tests, a])
+	assert pending == [a, b, broken, silent]
+	cache.prefetch_with(pending, 1)
+	assert calls.len == 1, 'one job must leave the cones to cone_for'
+	cache.prefetch_with(pending, 3)
+	assert calls.len == 5
+	assert cache.unknown_cones(tests) == []
+	assert cache.cone_for(b)! == [b, lib]
+	// A failed cone stays a failure, so its test is selected.
+	for file in [broken, silent] {
+		if cone := cache.cone_for(file) {
+			assert false, '${file}: ${cone}'
+		}
+	}
+	assert cache.filter_changed(tests, [lib]) == [b, broken, silent]
+	assert calls.len == 5
+}
+
+fn test_filter_changed_computes_no_cone_of_a_changed_test() {
+	files := write_cone_files('vtest_changed_test', ['1_test.v', '2_test.v', '3_test.v', '4_test.v'])!
+	defer { os.rmdir_all(os.dir(files[0])) or {} }
+	changed := files[..2]
+	mut cache := &ConeCache{
+		cone_fn: fn (file string) ![]string {
+			return [file]
+		}
+	}
+	assert cache.filter_changed(files, []) == files
+	assert cache.cones.len == 0
+	assert cache.filter_changed(files, changed) == changed
+	assert cache.unknown_cones(files) == changed
+}
+
 fn test_batch_dependency_files_covers_each_input() {
 	root := os.join_path(os.vtmp_dir(), 'vtest batch ${os.getpid()}')
 	os.rmdir_all(root) or {}

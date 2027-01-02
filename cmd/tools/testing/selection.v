@@ -179,6 +179,7 @@ fn parse_cone_batch(output string, inputs []string) !map[string][]string {
 // affected-test selection and verdict caching share one `-print-v-files` call.
 // A failed cone is remembered as a failure: selection keeps the test (fail open),
 // while the verdict cache neither reuses nor stores a pass for it (fail closed).
+// Its cone function runs in several threads at once during a prefetch.
 @[heap]
 pub struct ConeCache {
 	cone_fn fn (string) ![]string @[required]
@@ -221,9 +222,90 @@ pub fn (mut c ConeCache) add_batch(vexe string, vargs []string, files []string) 
 	}
 }
 
-// filter_changed is filter_changed_files_with on the cones of this cache.
+// ConeAnswer is the cone of one file, or the error of its computation.
+struct ConeAnswer {
+	file    string
+	cone    []string
+	failure ?IError
+}
+
+// prefetch computes the unknown cones of `files` in parallel, for later cone_for calls. It
+// starts as many compilers at once as the session starts tests, see test_runner_jobs.
+pub fn (mut c ConeCache) prefetch(files []string) {
+	pending := c.unknown_cones(files)
+	if pending.len > 1 {
+		c.prefetch_with(pending, test_runner_jobs(true))
+	}
+}
+
+// unknown_cones returns the files that cone_for would have to compute a cone for.
+fn (c &ConeCache) unknown_cones(files []string) []string {
+	return unique_paths(files).filter(path_key(it) !in c.cones && path_key(it) !in c.failed)
+}
+
+// prefetch_with computes the cones of `pending` in `jobs` threads. Only the calling thread
+// changes the cache. With one job, the cones are left to the cone_for calls.
+fn (mut c ConeCache) prefetch_with(pending []string, jobs int) {
+	workers := if jobs < pending.len { jobs } else { pending.len }
+	if workers < 2 {
+		return
+	}
+	queue := chan string{cap: pending.len}
+	for file in pending {
+		queue <- file
+	}
+	queue.close()
+	mut threads := []thread []ConeAnswer{cap: workers}
+	for _ in 0 .. workers {
+		threads << spawn compute_cones(queue, c.cone_fn)
+	}
+	for answers in threads.wait() {
+		for answer in answers {
+			key := path_key(answer.file)
+			if failure := answer.failure {
+				c.failed[key] = failure
+			} else {
+				c.cones[key] = answer.cone
+			}
+		}
+	}
+}
+
+// compute_cones answers the files of `queue` until it is empty.
+fn compute_cones(queue chan string, cone_fn fn (string) ![]string) []ConeAnswer {
+	mut answers := []ConeAnswer{}
+	for {
+		file := <-queue or { break }
+		cone := cone_fn(file) or {
+			answers << ConeAnswer{
+				file:    file
+				failure: err
+			}
+			continue
+		}
+		answers << ConeAnswer{
+			file: file
+			cone: cone
+		}
+	}
+	return answers
+}
+
+// filter_changed is filter_changed_files_with on the cones of this cache. It computes the
+// cones in parallel, except those of changed test files, which are selected without a cone.
 pub fn (mut c ConeCache) filter_changed(files []string, changed []string) []string {
-	return filter_changed_files_with(files, changed, fn [mut c] (file string) ![]string {
+	if changed.len == 0 {
+		return files
+	}
+	mut lookup := new_changed_lookup(changed)
+	mut undecided := []string{cap: files.len}
+	for file in files {
+		if !lookup.is_affected(file) {
+			undecided << file
+		}
+	}
+	c.prefetch(undecided)
+	return lookup.filter(files, fn [mut c] (file string) ![]string {
 		return c.cone_for(file)
 	})
 }
@@ -235,6 +317,20 @@ mut:
 	removed_dirs map[string]bool
 	// Resolving links reads the file system, and most cones share most of their files.
 	known map[string]bool
+}
+
+// new_changed_lookup returns the lookup for the paths `changed`.
+fn new_changed_lookup(changed []string) ChangedLookup {
+	mut lookup := ChangedLookup{}
+	for path in changed {
+		lookup.keys[resolved_path_key(path)] = true
+		// Deleted sources no longer appear in the current dependency list.
+		// Keep tests in, or importing, the affected module directory.
+		if !os.exists(path) {
+			lookup.removed_dirs[resolved_path_key(os.dir(path.trim_right('/' + os.path_separator)))] = true
+		}
+	}
+	return lookup
 }
 
 fn (mut lookup ChangedLookup) is_affected(path string) bool {
@@ -255,15 +351,12 @@ pub fn filter_changed_files_with(files []string, changed []string, cone fn (stri
 	if changed.len == 0 {
 		return files
 	}
-	mut lookup := ChangedLookup{}
-	for path in changed {
-		lookup.keys[resolved_path_key(path)] = true
-		// Deleted sources no longer appear in the current dependency list.
-		// Keep tests in, or importing, the affected module directory.
-		if !os.exists(path) {
-			lookup.removed_dirs[resolved_path_key(os.dir(path.trim_right('/' + os.path_separator)))] = true
-		}
-	}
+	mut lookup := new_changed_lookup(changed)
+	return lookup.filter(files, cone)
+}
+
+// filter does the work of filter_changed_files_with for the changed files of this lookup.
+fn (mut lookup ChangedLookup) filter(files []string, cone fn (string) ![]string) []string {
 	mut selected := []string{}
 	for file in files {
 		if lookup.is_affected(file) {
