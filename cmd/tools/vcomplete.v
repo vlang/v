@@ -174,6 +174,8 @@ const auto_complete_commands = [
 // * Long flags, e.g.: "--version", should be entered: '--version'
 // * Single-dash flags, e.g.: "-version", should be entered: '-version'
 const auto_complete_flags = [
+	'-component',
+	'-wit',
 	'-wasm-validate',
 	'-wasm-stack-top',
 	'-apk',

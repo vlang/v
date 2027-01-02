@@ -755,10 +755,11 @@ fn test_option_may_consume_value_lists_the_value_taking_options() {
 		'-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output', '-b', '-backend',
 		'-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir', '-target', '-platform',
 		'-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit',
-		'--memory-limit'] {
+		'--memory-limit', '-wit'] {
 		assert option_may_consume_value(option), '`${option}` should consume a value'
 	}
-	for option in ['-prod', '-g', '-cg', '-silent', '-h', '-version', '', 'not-an-option', '-ccflags'] {
+	for option in ['-prod', '-g', '-cg', '-silent', '-h', '-version', '', 'not-an-option', '-ccflags',
+		'-component'] {
 		assert !option_may_consume_value(option), '`${option}` should not consume a value'
 	}
 }
