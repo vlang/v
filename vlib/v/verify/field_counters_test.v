@@ -63,10 +63,16 @@ fn test_a_position_in_a_field_stays_in_bounds() {
 
 fn test_false_claims_about_fields_are_not_proved() {
 	config := fields_config() or { return }
-	// The position can be negative at the start.
-	assert open_fields('fn (mut s Reader) blanks() {
+	blanks := 'fn (mut s Reader) blanks() {
 	for s.pos < s.text.len && s.text[s.pos] == ` ` { s.pos++ }
-}', config)! == ['element index is in bounds: s.text[s.pos]']
+}
+'
+	// The position can be negative at the start if something can set it to that.
+	assert open_fields(blanks + 'fn (mut s Reader) set(n int) { s.pos = n }', config)! == [
+		'element index is in bounds: s.text[s.pos]',
+	]
+	// Otherwise it is at least zero, see `private_fields.v`.
+	assert open_fields(blanks, config)! == []
 	// After the loop it can be at the end.
 	assert open_fields('fn (mut s Reader) next() u8 {
 	if s.pos < 0 || s.pos > s.text.len { return 0 }
