@@ -420,3 +420,79 @@ fn test_comptime_rejects_target_layout_in_portable_c_output() {
 	}
 	assert false, 'missing answer constant'
 }
+
+fn test_comptime_gated_slices_clamp_array_and_string_bounds() {
+	for source, expected in {
+		'const answer = [1, 2, 3]#[-1..]':                                               [i64(3)]
+		'const answer = [1, 2, 3]#[-10..]':                                              [
+			i64(1),
+			2,
+			3,
+		]
+		'const answer = [1, 2, 3]#[1..9]':                                               [
+			i64(2),
+			3,
+		]
+		'const answer = [1, 2, 3]#[..-1]':                                               [
+			i64(1),
+			2,
+		]
+		'const answer = [1, 2, 3]#[..-10]':                                              []i64{}
+		'const answer = [1, 2, 3]#[-2..-1]':                                             [i64(2)]
+		'const answer = [1, 2, 3]#[-1..-2]':                                             []i64{}
+		'const answer = [1, 2, 3]#[2..1]':                                               []i64{}
+		'const answer = [1, 2, 3]#[3..]':                                                []i64{}
+		'const answer = [1, 2, 3]#[5..9]':                                               []i64{}
+		'fn empty() []int { a := []int{}; return a#[-1..] }\nconst answer = empty()':    []i64{}
+		'fn fixed() []int { a := [1, 2, 3]!; return a#[-1..] }\nconst answer = fixed()': [
+			i64(3),
+		]
+		'fn fixed() []int { a := [1, 2, 3]!; return a#[1..9] }\nconst answer = fixed()': [
+			i64(2),
+			3,
+		]
+		'fn fixed() []int { a := [1, 2, 3]!; return a#[5..] }\nconst answer = fixed()':  []i64{}
+	} {
+		value := comptime_value(source, 0)!
+		assert value is ArrayValue, source
+		if value is ArrayValue {
+			mut actual := []i64{}
+			for elem in value.values {
+				actual << elem as i64
+			}
+			assert actual == expected, source
+		}
+	}
+	for source, expected in {
+		"const answer = 'abc'#[-1..]":   'c'
+		"const answer = 'abc'#[-10..]":  'abc'
+		"const answer = 'abc'#[1..9]":   'bc'
+		"const answer = 'abc'#[..-1]":   'ab'
+		"const answer = 'abc'#[..-10]":  ''
+		"const answer = 'abc'#[-2..-1]": 'b'
+		"const answer = 'abc'#[-1..-2]": ''
+		"const answer = 'abc'#[2..1]":   ''
+		"const answer = 'abc'#[3..]":    ''
+		"const answer = 'abc'#[5..9]":   ''
+		"const answer = ''#[-1..]":      ''
+	} {
+		assert comptime_value(source, 0)! == Value(expected), source
+	}
+}
+
+fn test_comptime_plain_slices_remain_bounds_checked() {
+	for source, expected_error in {
+		'const answer = [1, 2, 3][-1..]': 'array slice out of bounds'
+		'const answer = [1, 2, 3][1..9]': 'array slice out of bounds'
+		'const answer = [1, 2, 3][2..1]': 'array slice out of bounds'
+		"const answer = 'abc'[-1..]":     'string slice out of bounds'
+		"const answer = 'abc'[1..9]":     'string slice out of bounds'
+		"const answer = 'abc'[2..1]":     'string slice out of bounds'
+	} {
+		comptime_value(source, 0) or {
+			assert err.msg().contains(expected_error), '${source}: ${err.msg()}'
+			continue
+		}
+		assert false, 'expected out-of-bounds error for: ${source}'
+	}
+}

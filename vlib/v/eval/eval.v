@@ -4913,33 +4913,85 @@ fn (mut e Eval) index_value(container Value, index Value) !Value {
 	}
 }
 
-fn (e &Eval) slice_value(container Value, start int, end int) !Value {
+// clamp_gated_slice_bounds mirrors runtime slice_ni/substr_ni clamping for `a#[start..end]`.
+fn clamp_gated_slice_bounds(len int, start int, end int) (int, int, bool) {
+	mut from := start
+	mut to := end
+	if from < 0 {
+		from = len + from
+		if from < 0 {
+			from = 0
+		}
+	}
+	if to < 0 {
+		to = len + to
+		if to < 0 {
+			to = 0
+		}
+	}
+	if to >= len {
+		to = len
+	}
+	if from >= len || from > to {
+		return 0, 0, true
+	}
+	return from, to, false
+}
+
+fn (e &Eval) slice_value(container Value, start int, end int, gated bool) !Value {
 	match container {
 		ArrayValue {
-			if start < 0 || end < start || end > container.array_len() {
+			len := container.array_len()
+			mut from := start
+			mut to := end
+			mut empty := false
+			if gated {
+				from, to, empty = clamp_gated_slice_bounds(len, start, end)
+				if empty {
+					if container.has_native_data {
+						return ArrayValue{
+							...container
+							native_len: 0
+							native_cap: 0
+						}
+					}
+					return ArrayValue{
+						elem_type_name: container.elem_type_name
+						values:         []Value{}
+					}
+				}
+			} else if from < 0 || to < from || to > len {
 				return error('v.eval: array slice out of bounds')
 			}
 			if container.has_native_data {
 				return ArrayValue{
 					...container
-					native_data: e.reference_offset(container.native_data, start)!
-					native_len:  end - start
-					native_cap:  end - start
-					offset:      container.offset + start
+					native_data: e.reference_offset(container.native_data, from)!
+					native_len:  to - from
+					native_cap:  to - from
+					offset:      container.offset + from
 				}
 			}
 			container.array_storage_cell()
 			mut arr := container
-			arr.values = arr.values[start..end]
-			arr.offset += start
+			arr.values = arr.values[from..to]
+			arr.offset += from
 			arr.is_fixed = false
 			return arr
 		}
 		string {
-			if start < 0 || end < start || end > container.len {
+			mut from := start
+			mut to := end
+			mut empty := false
+			if gated {
+				from, to, empty = clamp_gated_slice_bounds(container.len, start, end)
+				if empty {
+					return Value('')
+				}
+			} else if from < 0 || to < from || to > container.len {
 				return error('v.eval: string slice out of bounds')
 			}
-			sliced := container[start..end]
+			sliced := container[from..to]
 			return Value(sliced)
 		}
 		else {
