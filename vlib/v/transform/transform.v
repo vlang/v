@@ -13567,8 +13567,14 @@ fn (mut t Transformer) collect_return_escape_idents(id NodeId, mut names map[str
 		.selector, .index {
 			if !isnil(t.tc) && escape_type_is_scalar_value(t.tc.resolve_type(id)) { return }
 		}
+		.string_interp {
+			if t.string_interp_joins_parts(node) { return }
+		}
 		.call {
-			if !isnil(t.tc) && escape_call_result_is_scalar(t.tc.resolve_type(id)) { return }
+			if !isnil(t.tc) && (escape_call_result_is_scalar(t.tc.resolve_type(id))
+				|| t.tc.resolved_call_name(id) or { '' } == 'string.clone') {
+				return
+			}
 		}
 		.prefix {
 			// `&x` propagates an address (which may escape); any other prefix (`*x`, `!x`, `-x`)
@@ -13581,6 +13587,17 @@ fn (mut t Transformer) collect_return_escape_idents(id NodeId, mut names map[str
 	for i in 0 .. node.children_count {
 		t.collect_return_escape_idents(t.child(node, i), mut names)
 	}
+}
+
+// string_interp_joins_parts reports that an interpolation copies its parts into new text, as
+// `+` does. With only one part, such as `'${s}'`, the result can be that part itself.
+fn (t &Transformer) string_interp_joins_parts(node &Node) bool {
+	if node.children_count < 2 { return false }
+	for i in 0 .. node.children_count {
+		part := t.a.child_node(node, i)
+		if part.kind == .string_literal && part.value_text().contains('\${') { return false }
+	}
+	return true
 }
 
 fn (t &Transformer) next_temp_counter_for_fn(fn_node Node) int {
